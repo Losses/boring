@@ -510,8 +510,54 @@ class Main {
                 fail('unknown bundle id "$id"; this project declares ${known.join(", ")}');
             }
         }
-        return out;
+        return orderByDependency(out);
     }
+
+    /** The selection in dependency order. A bundle is emitted only after
+        every dependency it declares and that this selection includes has been
+        emitted, so a caller may name the bundles in any order. Dependencies
+        outside the selection are assumed to be generated already. **/
+    static function orderByDependency(selected:Array<BundleSpec>):Array<BundleSpec> {
+        final ordered:Array<BundleSpec> = [];
+        final placed:Array<String> = [];
+        var remaining = selected.length;
+        while (remaining > 0) {
+            var pickedIndex = -1;
+            for (i in 0...selected.length) {
+                final bundle = selected[i];
+                if (placed.indexOf(bundle.id) >= 0) continue;
+                var ready = true;
+                for (dep in bundle.dependsOn) {
+                    if (placed.indexOf(dep) < 0 && containsBundle(selected, dep)) ready = false;
+                }
+                if (ready) {
+                    pickedIndex = i;
+                    break;
+                }
+            }
+            if (pickedIndex < 0) {
+                // Config validation rejects cycles, so this only guards the
+                // walk itself: keep the requested order for what is left.
+                for (bundle in selected) {
+                    if (placed.indexOf(bundle.id) < 0) {
+                        ordered.push(bundle);
+                        placed.push(bundle.id);
+                    }
+                }
+                return ordered;
+            }
+            ordered.push(selected[pickedIndex]);
+            placed.push(selected[pickedIndex].id);
+            remaining -= 1;
+        }
+        return ordered;
+    }
+
+    static function containsBundle(list:Array<BundleSpec>, id:String):Bool {
+        for (item in list) if (item.id == id) return true;
+        return false;
+    }
+
 
     /**
         The Gradle project that produces the Kotlin Multiplatform publication of
