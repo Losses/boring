@@ -729,6 +729,7 @@ class Main {
             final generated = genDir(project, bundle);
             final genTests = genTestsDir(project, bundle);
             makeDirs(generated);
+            Host.deleteTree(genTests);
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
             final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);
