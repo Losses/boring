@@ -2991,6 +2991,7 @@ class TsExpr {
             case "readDir": "readdirSync(p)";
             case "isDirectory": "statSync(p).isDirectory()";
             case "deleteFile": "unlinkSync(p)";
+            case "deleteTree": "rmSync(p, { recursive: true })";
             case "rename": "renameSync(p, d)";
             case _:
                 Context.error("std.Fs has no lowering for member " + name, fn.pos);
@@ -3024,8 +3025,13 @@ class TsExpr {
         // isDirectory is a non-fallible pre-checked predicate: every
         // statSync failure (missing, permission, not-a-directory) answers
         // false and never raises an FsException; existsSync is already total.
+        // deleteTree removes a directory tree without following symbolic links;
+        // a path that is not a directory raises the ENOTDIR code the mapping reads.
         final rawBody = (name == "isDirectory")
             ? "try { return fs.statSync(p).isDirectory(); } catch { return false; }"
+            : (name == "deleteTree")
+            ? "if (!fs.lstatSync(p).isDirectory()) { throw Object.assign(new Error(\"ENOTDIR: not a directory, \" + p), { code: \"ENOTDIR\" }); } fs."
+                + member + ";"
             : (returns ? "return fs." + member + retCast + ";" : "fs." + member + ";");
         // stdlib/17: a failing read/write member maps the host failure to
         // std.FsException carrying the normalized std.FsError kind, the
@@ -3070,6 +3076,10 @@ class TsExpr {
             // and a two-param rename lowering, so the structural-alias scheme
             // needs HostFsModule aliases for both like every other member.
             case "deleteFile": "{ unlinkSync: HostFsFn" + upper + " }; type HostFsFn" + upper + " = (p: string) => void;";
+            case "deleteTree": "{ lstatSync: HostFsFnLstat" + upper + "; rmSync: HostFsFn" + upper + " }; type HostFsFn" + upper
+                + " = (p: string, options: Record<string, boolean>) => void; type HostFsFnLstat" + upper + " = (p: string) => HostFsLstat"
+                + upper + "; type HostFsLstat" + upper + " = { isDirectory: HostFsFnLstatIsDirectory" + upper
+                + " }; type HostFsFnLstatIsDirectory" + upper + " = () => boolean;";
             case "rename": "{ renameSync: HostFsFn" + upper + " }; type HostFsFn" + upper + " = (p: string, d: string) => void;";
             case _: "";
         };

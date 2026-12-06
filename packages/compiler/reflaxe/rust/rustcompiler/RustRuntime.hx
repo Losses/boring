@@ -513,6 +513,22 @@ impl Fs {
             .map_err(|e| FsError::host("deleteFile", path, e))
     }
 
+    pub fn delete_tree(path: &UStr) -> Result<(), FsError> {
+        let text = path.to_utf8_lossy();
+        let metadata = std::fs::symlink_metadata(text.as_str())
+            .map_err(|e| FsError::host("deleteTree", path, e))?;
+        if !metadata.is_dir() {
+            return Err(FsError {
+                operation: UString::from("deleteTree"),
+                path: UString::from(text.as_str()),
+                kind: FsErrorKind::NotDirectory,
+                native_detail: UString::from("ENOTDIR"),
+            });
+        }
+        std::fs::remove_dir_all(text.as_str())
+            .map_err(|e| FsError::host("deleteTree", path, e))
+    }
+
     pub fn rename(from: &UStr, to: &UStr) -> Result<(), FsError> {
         std::fs::rename(from.to_utf8_lossy().as_str(), to.to_utf8_lossy().as_str())
             .map_err(|e| FsError::host("rename", from, e))

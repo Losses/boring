@@ -3,6 +3,7 @@ package swiftcompiler;
 #if (macro || reflaxe_runtime)
 import haxe.macro.Context;
 import haxe.macro.Type;
+import CompilationUnits;
 import StructuralKeyValidator;
 import PolicyQueries;
 import SourceComparisonAnalysis;
@@ -141,10 +142,11 @@ class SwiftType {
                         "SortedSetTableBuilder<" + of(params[0]) + ">";
                     case _:
                         imports.value(cls.module, cls.name);
+                        final name = classTypeName(cls);
                         // A generic class referenced with its arguments
                         // carries them; Swift binds the bare name to
                         // <Any, Any>, so the arguments always render.
-                        params.length > 0 ? cls.name + "<" + [for (p in params) of(p)].join(", ") + ">" : cls.name;
+                        params.length > 0 ? name + "<" + [for (p in params) of(p)].join(", ") + ">" : name;
                 }
             case TType(def, params):
                 final d = def.get();
@@ -159,14 +161,14 @@ class SwiftType {
                     ofSubstituted(d.type, d.params, params);
                 } else if (params.length == 0) {
                     imports.type(d.module, d.name);
-                    d.name;
+                    libraryTypeName(d.module, d.name);
                 } else {
                     fail(t);
                 }
             case TEnum(e, _):
                 final en = e.get();
                 imports.type(en.module, en.name);
-                en.name;
+                en.isExtern ? en.name : libraryTypeName(en.module, en.name);
             case TFun(args, ret):
                 "(" + [for (arg in args) of(arg.t)].join(", ")
                     + ")"
@@ -233,7 +235,7 @@ class SwiftType {
                         }
                         switch (cls.kind) {
                             case KTypeParameter(_): of(args[resolveParam(params, cls.name)]);
-                            case _: cls.name;
+                            case _: classTypeName(cls);
                         }
                 }
             case TType(def, params2):
@@ -242,14 +244,14 @@ class SwiftType {
                     ofSubstituted(d.type, d.params, [for (p in params2) substituteType(p, params, args)]);
                 } else if (params2.length == 0) {
                     imports.type(d.module, d.name);
-                    d.name;
+                    libraryTypeName(d.module, d.name);
                 } else {
                     fail(t);
                 }
             case TEnum(e, _):
                 final en = e.get();
                 imports.type(en.module, en.name);
-                en.name;
+                en.isExtern ? en.name : libraryTypeName(en.module, en.name);
             case TFun(args2, ret):
                 "(" + [for (arg in args2) ofSubstituted(arg.t, params, args)].join(", ")
                     + ")"
@@ -259,6 +261,26 @@ class SwiftType {
             case TLazy(f): ofSubstituted(f(), params, args);
             case _: fail(t);
         }
+    }
+
+    /** The Swift spelling of a class type, module-qualified when `libraryTypeName` applies. */
+    function classTypeName(cls:ClassType):String {
+        return switch (cls.kind) {
+            case KTypeParameter(_): cls.name;
+            case _ if (cls.isExtern): cls.name;
+            case _: libraryTypeName(cls.module, cls.name);
+        };
+    }
+
+    /** A library type named from a test-tree file, prefixed with the `swift-test-import` module. */
+    function libraryTypeName(module:String, name:String):String {
+        final testImport = Context.definedValue("swift-test-import");
+        if (testImport == null
+            || !CompilationUnits.isTestModule(imports.selfModule)
+            || CompilationUnits.isTestModule(module)
+            || PackageDependencies.provides(module))
+            return name;
+        return testImport + "." + name;
     }
 
     static function resolveParam(params:Array<TypeParameter>, name:String):Int {

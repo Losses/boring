@@ -413,6 +413,22 @@ class $mainName {
                 } catch (e:Dynamic) {
                     throw new haxe.Exception(from + " -> " + to + ": " + Std.string(e));
                 }
+            },
+            deleteTree: function(p:String):Void {
+                var st:Dynamic = null;
+                try {
+                    st = nodeFs.lstatSync(p);
+                } catch (e:Dynamic) {
+                    throw new haxe.Exception(p + ": " + Std.string(e));
+                }
+                if (!st.isDirectory()) {
+                    throw new haxe.Exception(p + ": ENOTDIR: not a directory");
+                }
+                try {
+                    nodeFs.rmSync(p, {recursive: true});
+                } catch (e:Dynamic) {
+                    throw new haxe.Exception(p + ": " + Std.string(e));
+                }
             }
         };
         js.Syntax.code(\'globalThis.std.Fs = {0};\', fsOracle);

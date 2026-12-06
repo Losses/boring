@@ -5879,6 +5879,16 @@ class DartExpr {
                 "FileSystemEntity.isDirectorySync(" + p + ")";
             case "deleteFile":
                 "File(" + p + ").deleteSync()";
+            case "deleteTree":
+                // stdlib/17: deleteTree removes a directory tree without following
+                // symbolic links; a path that is not a directory raises NotDirectory.
+                final notDirectory = "throw " + qualifiedRef("std.FsException", "FsException") + "("
+                    + qualifiedRef("std.FsError", DartDecl.constructClassName("FsError", "NotDirectory"))
+                    + "(\"" + name + "\", __fsTreePath, \"ENOTDIR\"))";
+                "((String __fsTreePath) { final __fsTreeType = FileSystemEntity.typeSync(__fsTreePath, followLinks: false); "
+                + "if (__fsTreeType != FileSystemEntityType.notFound && __fsTreeType != FileSystemEntityType.directory) { "
+                + notDirectory + "; } "
+                + "Directory(__fsTreePath).deleteSync(recursive: true); })(" + p + ")";
             case "rename":
                 "File(" + p + ").renameSync(" + expr(args[1]) + ")";
             case _:

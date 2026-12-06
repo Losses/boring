@@ -37,6 +37,11 @@ extern class Fs {
     /** Delete a regular file. Raises std.FsException on failure. */
     public static function deleteFile(path:String):Void;
 
+    /** Delete a directory and every entry under it. Symbolic links are
+        removed and never followed; a path that is not a directory raises
+        NotDirectory. Raises std.FsException on failure. */
+    public static function deleteTree(path:String):Void;
+
     /** Rename a path, replacing an existing regular file destination. Raises std.FsException on failure. */
     public static function rename(from:String, to:String):Void;
 }

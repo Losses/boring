@@ -52,6 +52,7 @@ extern class Fs {
 	static function readDir(path:String):Array<String>;
 	static function isDirectory(path:String):Bool;
 	static function deleteFile(path:String):Void;
+	static function deleteTree(path:String):Void;
 	static function rename(from:String, to:String):Void;
 }
 
@@ -80,7 +81,14 @@ extern class Env {
 applies the listed environment entries, and captures both output streams.
 It returns the exit code even when the child exits with failure. Host errors
 while starting or waiting for the child raise the target exception mapping.
-`deleteFile` removes a regular file and raises on failure. `rename` moves a
+`deleteFile` removes a regular file and raises on failure. `deleteTree`
+removes a directory and every entry under it and raises on failure. It removes
+symbolic links inside the tree and never follows them; a path that is not a
+directory, a symbolic link included, raises `NotDirectory`, and a missing path
+raises `NotFound`. Each target uses its native recursive removal: Node
+`rmSync` with `recursive`, Rust `remove_dir_all`, Dart
+`Directory.deleteSync(recursive: true)`, Swift `FileManager.removeItem`, and a
+Kotlin walk over `java.nio.file` entries with `NOFOLLOW_LINKS`. `rename` moves a
 path and replaces an existing regular file destination where the host supports
 that operation. It raises when the host cannot complete the rename. A caller
 can write a sibling temporary file and rename it into place for an atomic
@@ -283,7 +291,7 @@ reconciled by keeping R8's shape. The Haxe public face stays
 `readText(path):String` and friends; the failure channel is the ordinary
 exception control flow. The compiler's unified fallibility propagation
 carries the error: `readText`, `writeText`, `appendText`, `makeDirs`,
-`readDir`, `deleteFile` and `rename` are fallible with `std.FsError` as
+`readDir`, `deleteFile`, `deleteTree` and `rename` are fallible with `std.FsError` as
 their error domain, so the Rust target rewrites the *enclosing* function to
 `Result<T, FsError>` and propagates with `?` (R5) while `std.Fs` itself
 never panics (R6), and the Swift target infects the enclosing function

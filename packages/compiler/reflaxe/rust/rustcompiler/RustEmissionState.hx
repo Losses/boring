@@ -375,7 +375,7 @@ class RustEmissionState {
         if (module != "std.Fs")
             return false;
         return switch (name) {
-            case "readText" | "writeText" | "appendText" | "makeDirs" | "readDir" | "deleteFile" | "rename": true;
+            case "readText" | "writeText" | "appendText" | "makeDirs" | "readDir" | "deleteFile" | "deleteTree" | "rename": true;
             case _: false;
         };
     }
