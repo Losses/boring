@@ -46,6 +46,33 @@ class PlatformModulesTests {
         Test.equals("new content", Fs.readText(destination));
     }
 
+    @:test("std.Fs deleteTree removes a directory and every entry under it")
+    public static function fsDeleteTree():Void {
+        PlatformModulesTestSupport.ensureDir();
+        final root = PlatformModulesTestSupport.DIR + "/delete-tree";
+        Fs.makeDirs(root + "/a/b");
+        Fs.writeText(root + "/top.txt", "top");
+        Fs.writeText(root + "/a/b/leaf.txt", "leaf");
+        Test.equals("deleted", PlatformModulesTestSupport.deleteTreeOutcome(root));
+        Test.equals(false, Fs.exists(root));
+    }
+
+    @:test("std.Fs deleteTree refuses a regular file", except = ["haxe"])
+    public static function fsDeleteTreeFile():Void {
+        PlatformModulesTestSupport.ensureDir();
+        final file = PlatformModulesTestSupport.textPath("delete-tree-file");
+        Fs.writeText(file, "kept");
+        Test.equals("NotDirectory", PlatformModulesTestSupport.deleteTreeOutcome(file));
+        Test.equals("kept", Fs.readText(file));
+    }
+
+    @:test("std.Fs deleteTree reports a missing path as NotFound", except = ["haxe"])
+    public static function fsDeleteTreeMissing():Void {
+        final missing = PlatformModulesTestSupport.DIR + "/delete-tree-missing";
+        Test.equals(false, Fs.exists(missing));
+        Test.equals("NotFound", PlatformModulesTestSupport.deleteTreeOutcome(missing));
+    }
+
     @:test("std.Fs makeDirs creates a nested directory")
     public static function fsMakeDirs():Void {
         PlatformModulesTestSupport.ensureDir();

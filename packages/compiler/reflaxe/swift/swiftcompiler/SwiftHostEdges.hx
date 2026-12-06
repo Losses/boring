@@ -35,6 +35,7 @@ class SwiftHostEdges {
         "Fs.makeDirs",
         "Fs.readDir",
         "Fs.deleteFile",
+        "Fs.deleteTree",
         "Fs.rename",
         "Process.run",
         "Process.exit",
@@ -56,6 +57,7 @@ class SwiftHostEdges {
             case "Fs.makeDirs": "boringFsMakeDirs";
             case "Fs.readDir": "boringFsReadDir";
             case "Fs.deleteFile": "boringFsDeleteFile";
+            case "Fs.deleteTree": "boringFsDeleteTree";
             case "Fs.rename": "boringFsRename";
             case "Process.run": "boringProcessRun";
             case "Process.exit": "boringProcessExit";
@@ -67,7 +69,7 @@ class SwiftHostEdges {
     /** Whether the helper throws on failure (features/06 mapping). */
     public static function throws(key:String):Bool {
         return switch (key) {
-            case "Fs.readText" | "Fs.writeText" | "Fs.appendText" | "Fs.makeDirs" | "Fs.readDir" | "Fs.deleteFile" | "Fs.rename": true;
+            case "Fs.readText" | "Fs.writeText" | "Fs.appendText" | "Fs.makeDirs" | "Fs.readDir" | "Fs.deleteFile" | "Fs.deleteTree" | "Fs.rename": true;
             case _: false;
         };
     }
@@ -79,7 +81,7 @@ class SwiftHostEdges {
 
     public static function needsFoundationEssentials(key:String):Bool {
         return switch (key) {
-            case "Fs.exists" | "Fs.isDirectory" | "Fs.error" | "Fs.rename" | "Fs.readText" | "Fs.writeText" | "Fs.makeDirs" | "Fs.readDir" | "Fs.deleteFile": true;
+            case "Fs.exists" | "Fs.isDirectory" | "Fs.error" | "Fs.rename" | "Fs.readText" | "Fs.writeText" | "Fs.makeDirs" | "Fs.readDir" | "Fs.deleteFile" | "Fs.deleteTree": true;
             case _: false;
         }
     }
@@ -99,6 +101,7 @@ class SwiftHostEdges {
             case "Fs.makeDirs": FS_MAKE_DIRS;
             case "Fs.readDir": FS_READ_DIR;
             case "Fs.deleteFile": FS_DELETE_FILE;
+            case "Fs.deleteTree": FS_DELETE_TREE;
             case "Fs.rename": FS_RENAME;
             case "Process.run": PROCESS_RUN;
             case "Process.exit": PROCESS_EXIT;
@@ -391,6 +394,51 @@ private func boringFsDeleteFile(_ path: [UInt16]) throws {
     }
     #else
     throw FsException(FsError.unavailable(operation: Array("deleteFile".utf16), path: path))
+    #endif
+}
+';
+
+    static final FS_DELETE_TREE = '
+private func boringFsDeleteTree(_ path: [UInt16]) throws {
+    #if canImport(FoundationEssentials) || canImport(Darwin)
+    let text = String(decoding: path, as: UTF16.self)
+    // stdlib/17: deleteTree removes a directory tree without following symbolic
+    // links; a path that is not a directory raises notDirectory.
+    #if canImport(Glibc)
+    var info = Glibc.stat()
+    if text.withCString({ Glibc.lstat($0, &info) }) != 0 {
+        throw boringFsError(Array("deleteTree".utf16), path, NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil))
+    }
+    let isDirectory = (info.st_mode & mode_t(Glibc.S_IFMT)) == mode_t(Glibc.S_IFDIR)
+    #elseif canImport(Darwin)
+    var info = Darwin.stat()
+    if text.withCString({ Darwin.lstat($0, &info) }) != 0 {
+        throw boringFsError(Array("deleteTree".utf16), path, NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil))
+    }
+    let isDirectory = (info.st_mode & mode_t(Darwin.S_IFMT)) == mode_t(Darwin.S_IFDIR)
+    #elseif canImport(FoundationEssentials)
+    var directory = false
+    if !FileManager.default.fileExists(atPath: text, isDirectory: &directory) {
+        throw FsException(FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)))
+    }
+    let isDirectory = directory
+    #else
+    var directory = ObjCBool(false)
+    if !FileManager.default.fileExists(atPath: text, isDirectory: &directory) {
+        throw FsException(FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)))
+    }
+    let isDirectory = directory.boolValue
+    #endif
+    if !isDirectory {
+        throw FsException(FsError.notDirectory(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOTDIR".utf16)))
+    }
+    do {
+        try FileManager.default.removeItem(atPath: text)
+    } catch {
+        throw boringFsError(Array("deleteTree".utf16), path, error)
+    }
+    #else
+    throw FsException(FsError.unavailable(operation: Array("deleteTree".utf16), path: path))
     #endif
 }
 ';

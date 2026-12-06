@@ -1,6 +1,8 @@
 package tests;
 
 import std.Fs;
+import std.FsError;
+import std.FsException;
 
 /**
  * Shared paths of the platform-module tests
@@ -30,6 +32,31 @@ class PlatformModulesTestSupport {
             }
         }
         return false;
+    }
+
+    /** `deleted`, or the FsError kind that deleteTree raised for the path. */
+    public static function deleteTreeOutcome(path:String):String {
+        var outcome = "deleted";
+        try {
+            Fs.deleteTree(path);
+        } catch (e:FsException) {
+            outcome = kindName(e.error);
+        }
+        return outcome;
+    }
+
+    /** The variant name of an FsError. */
+    static function kindName(error:FsError):String {
+        return switch (error) {
+            case NotFound(_, _, _): "NotFound";
+            case PermissionDenied(_, _, _): "PermissionDenied";
+            case NotDirectory(_, _, _): "NotDirectory";
+            case AlreadyExists(_, _, _): "AlreadyExists";
+            case InvalidInput(_, _, _): "InvalidInput";
+            case IsDirectory(_, _, _): "IsDirectory";
+            case Unavailable(_, _): "Unavailable";
+            case Other(_, _, _): "Other";
+        }
     }
 
     /** True when the listing is free of the dot entries. */

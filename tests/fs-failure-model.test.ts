@@ -24,7 +24,7 @@ function read(path: string): string {
   return readFileSync(full, "utf8");
 }
 
-const FALLIBLE = ["readText", "writeText", "appendText", "makeDirs", "readDir", "deleteFile", "rename"];
+const FALLIBLE = ["readText", "writeText", "appendText", "makeDirs", "readDir", "deleteFile", "deleteTree", "rename"];
 const KINDS = ["NotFound", "PermissionDenied", "NotDirectory", "IsDirectory", "AlreadyExists", "InvalidInput", "Unavailable", "Other"];
 
 describe("std.Fs failure model", () => {

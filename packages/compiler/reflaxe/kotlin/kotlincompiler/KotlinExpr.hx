@@ -7824,6 +7824,20 @@ class KotlinExpr {
                 + "; if (java.nio.file.Files.isDirectory(__fsDeleteTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
                 + "throw FsException.IsDirectory(" + '"' + name + '"' + ", __fsDeletePath, \"EISDIR\")"
                 + " } else { java.nio.file.Files.delete(__fsDeleteTarget) } }";
+            case "deleteTree":
+                // stdlib/17: deleteTree removes a directory tree without following
+                // symbolic links; a path that is not a directory raises NotDirectory.
+                imports.require("java.nio.file.LinkOption");
+                "run { val __fsTreePath = " + p
+                + "; val __fsTreeTarget = java.nio.file.Paths.get(__fsTreePath)"
+                + "; if (java.nio.file.Files.exists(__fsTreeTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)"
+                + " && !java.nio.file.Files.isDirectory(__fsTreeTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
+                + "throw FsException.NotDirectory(" + '"' + name + '"' + ", __fsTreePath, \"ENOTDIR\") }"
+                + "; fun __fsDeleteEntry(entry: java.nio.file.Path) { "
+                + "if (java.nio.file.Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
+                + "java.nio.file.Files.newDirectoryStream(entry).use { s -> s.forEach { __fsDeleteEntry(it) } } }"
+                + "; java.nio.file.Files.delete(entry) }"
+                + "; __fsDeleteEntry(__fsTreeTarget) }";
             case "rename":
                 imports.require("java.nio.file.StandardCopyOption");
                 "Files.move(Paths.get(" + p + "), Paths.get(" + expr(args[1])
