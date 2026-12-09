@@ -183,9 +183,11 @@ roots and target defines, writing translated code to
 Before Haxe runs, `gen` deletes `<outRoot>/<id>/gen-tests` with every entry
 under it and creates the directory again; symbolic links inside it are
 removed without following them. When `<outRoot>/<id>/gen-tests` is itself a
-symbolic link, `gen` removes the link, leaves its target unchanged, and
-creates a directory in its place. A failed deletion fails `gen`. `gen` does
-not empty `<outRoot>/<id>/gen`.
+symbolic link, whether or not its target exists, `gen` removes the link,
+leaves its target unchanged, and creates a directory in its place. A failed
+deletion fails `gen` with exit code 1 and the message
+`Error: cannot delete <path>: <std.Fs failure>`. `gen` does not empty
+`<outRoot>/<id>/gen`.
 For `target: haxe`, the roots HXML selects the JavaScript output. If the
 configuration has `afterGen`, `gen` runs that command from the project root
 after Haxe succeeds. A failed `afterGen` fails `gen`.
