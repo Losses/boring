@@ -180,6 +180,12 @@ remains to be verified beyond that fixture.
 `gen` takes one or more configuration ids. It runs Haxe with the selected
 roots and target defines, writing translated code to
 `<outRoot>/<id>/gen` and generated tests to `<outRoot>/<id>/gen-tests`.
+Before Haxe runs, `gen` deletes `<outRoot>/<id>/gen-tests` with every entry
+under it and creates the directory again; symbolic links inside it are
+removed without following them. When `<outRoot>/<id>/gen-tests` is itself a
+symbolic link, `gen` removes the link, leaves its target unchanged, and
+creates a directory in its place. A failed deletion fails `gen`. `gen` does
+not empty `<outRoot>/<id>/gen`.
 For `target: haxe`, the roots HXML selects the JavaScript output. If the
 configuration has `afterGen`, `gen` runs that command from the project root
 after Haxe succeeds. A failed `afterGen` fails `gen`.
