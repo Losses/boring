@@ -81,7 +81,9 @@ extern class Env {
 applies the listed environment entries, and captures both output streams.
 It returns the exit code even when the child exits with failure. Host errors
 while starting or waiting for the child raise the target exception mapping.
-`deleteFile` removes a regular file and raises on failure. `deleteTree`
+`deleteFile` removes a regular file and raises on failure. When the path is a
+symbolic link, `deleteFile` removes the link itself and leaves its target
+unchanged, including a link to a directory. `deleteTree`
 removes a directory and every entry under it and raises on failure. It removes
 symbolic links inside the tree and never follows them; a path that is not a
 directory, a symbolic link included, raises `NotDirectory`, and a missing path
