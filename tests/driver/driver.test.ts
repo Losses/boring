@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -151,6 +151,46 @@ test("gen replaces a symbolic link at the generated test tree and keeps the link
   expect(lstatSync(generatedTests).isSymbolicLink()).toBe(false);
   expect(readdirSync(generatedTests)).toEqual([]);
   expect(readFileSync(join(outside, "Kept.txt"), "utf8")).toBe("kept\n");
+});
+
+test("gen replaces a symbolic link to a missing directory at the generated test tree", () => {
+  const { dir, file } = fixture({});
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const fakeHaxe = join(bin, "haxe");
+  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
+  chmodSync(fakeHaxe, 0o755);
+  const generatedTests = join(dir, "out", "reference", "gen-tests");
+  mkdirSync(join(dir, "out", "reference"), { recursive: true });
+  symlinkSync(join(dir, "missing"), generatedTests);
+  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  expect(result.code, result.output).toBe(0);
+  expect(lstatSync(generatedTests).isSymbolicLink()).toBe(false);
+  expect(readdirSync(generatedTests)).toEqual([]);
+  expect(existsSync(join(dir, "missing"))).toBe(false);
+});
+
+test.skipIf(process.getuid?.() === 0)("gen reports a failed deletion of the generated test tree", () => {
+  const { dir, file } = fixture({});
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const fakeHaxe = join(bin, "haxe");
+  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
+  chmodSync(fakeHaxe, 0o755);
+  const generatedTests = join(dir, "out", "reference", "gen-tests");
+  const locked = join(generatedTests, "locked");
+  mkdirSync(locked, { recursive: true });
+  writeFileSync(join(locked, "Stale.test.ts"), "stale\n");
+  chmodSync(locked, 0o500);
+  try {
+    const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain(
+      `Error: cannot delete ${generatedTests}: std.Fs.deleteTree: ${generatedTests}: permission denied: `,
+    );
+  } finally {
+    chmodSync(locked, 0o700);
+  }
 });
 
 test("pack runs the maven publication command with the substituted output directory", () => {

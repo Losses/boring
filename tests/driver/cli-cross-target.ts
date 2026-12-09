@@ -4,10 +4,10 @@
 // construction live in packages/test/fixtures/cli-driver-fixture.ts, the
 // command executor in packages/test/bin/cli-command.ts. This file keeps the
 // per-backend orchestration and every pass/fail decision.
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { command } from "../../packages/test/bin/cli-command.ts";
+import { command, commandOutcome, type CommandResult } from "../../packages/test/bin/cli-command.ts";
 import { createCliFixture, type CliFixture } from "../../packages/test/fixtures/cli-driver-fixture.ts";
 
 const root = resolve(".");
@@ -68,32 +68,63 @@ function roots(program: string, args: string[]): string {
   return contents;
 }
 
-function linkedGen(program: string, args: string[]): string {
-  const generatedTests = join(verifyRoot, "out", "only", "gen-tests");
+const generatedTests = join(verifyRoot, "out", "only", "gen-tests");
+
+function genOver(program: string, args: string[], label: string): string {
+  writeFileSync(afterGenLog, "");
+  const output = command(program, [...args, "gen", "only", "--project", join(verifyRoot, "boring.json")], fakeToolsEnv).output;
+  const start = output.indexOf("[gen]");
+  const end = output.indexOf("bundle driver: ok", start);
+  if (start < 0 || end < 0) throw new Error(`${program} did not complete gen over ${label}:\n${output}`);
+  if (lstatSync(generatedTests).isSymbolicLink() || readdirSync(generatedTests).length !== 0) {
+    throw new Error(`${program} did not replace ${label} with an empty directory`);
+  }
+  return output.slice(start, end + "bundle driver: ok".length).trim();
+}
+
+// gen over a gen-tests link to a directory, a gen-tests link to a missing
+// directory, and a gen-tests tree whose deletion fails.
+function genScenarios(program: string, args: string[]): string {
   const linkTarget = join(fixture, "linked-gen-tests");
+  const missingTarget = join(fixture, "missing-gen-tests");
   rmSync(generatedTests, { recursive: true, force: true });
   rmSync(linkTarget, { recursive: true, force: true });
   mkdirSync(linkTarget);
   writeFileSync(join(linkTarget, "Kept.txt"), "kept\n");
   mkdirSync(dirname(generatedTests), { recursive: true });
   symlinkSync(linkTarget, generatedTests);
-  writeFileSync(afterGenLog, "");
-  const output = command(program, [...args, "gen", "only", "--project", join(verifyRoot, "boring.json")], fakeToolsEnv).output;
-  const start = output.indexOf("[gen]");
-  const end = output.indexOf("bundle driver: ok", start);
-  if (start < 0 || end < 0) throw new Error(`${program} did not complete gen over a linked gen-tests:\n${output}`);
-  if (lstatSync(generatedTests).isSymbolicLink() || readdirSync(generatedTests).length !== 0) {
-    throw new Error(`${program} did not replace the linked gen-tests with an empty directory`);
-  }
+  const linked = genOver(program, args, "a linked gen-tests");
   if (readFileSync(join(linkTarget, "Kept.txt"), "utf8") !== "kept\n") {
     throw new Error(`${program} changed the target of the linked gen-tests`);
   }
-  return output.slice(start, end + "bundle driver: ok".length).trim();
+
+  rmSync(generatedTests, { recursive: true, force: true });
+  symlinkSync(missingTarget, generatedTests);
+  const dangling = genOver(program, args, "a gen-tests link to a missing directory");
+  if (existsSync(missingTarget)) throw new Error(`${program} created the target of the gen-tests link`);
+
+  if (process.getuid?.() === 0) return [linked, dangling].join("\n");
+  const locked = join(generatedTests, "locked");
+  mkdirSync(locked);
+  writeFileSync(join(locked, "Stale.test.ts"), "stale\n");
+  chmodSync(locked, 0o500);
+  let failure: CommandResult;
+  try {
+    failure = commandOutcome(program, [...args, "gen", "only", "--project", join(verifyRoot, "boring.json")], fakeToolsEnv);
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+  const prefix = `Error: cannot delete ${generatedTests}: std.Fs.deleteTree: ${generatedTests}: permission denied: `;
+  const reported = failure.output.split("\n").some((line) => line.startsWith(prefix));
+  if (failure.code === 0 || !reported) {
+    throw new Error(`${program} did not report the failed deletion of gen-tests (${failure.code}):\n${failure.output}`);
+  }
+  return [linked, dangling, `exit ${failure.code}: ${prefix}`].join("\n");
 }
 
 try {
   const outputs: string[] = [];
-  const linkedGens: string[] = [];
+  const genRuns: string[] = [];
   const verifications: string[] = [];
   const rootFiles: string[] = [];
 
@@ -101,14 +132,14 @@ try {
   outputs.push(compare(process.execPath, ["out/driver/driver.js"]));
   verifications.push(verify(process.execPath, ["out/driver/driver.js"]));
   rootFiles.push(roots(process.execPath, ["out/driver/driver.js"]));
-  linkedGens.push(linkedGen(process.execPath, ["out/driver/driver.js"]));
+  genRuns.push(genScenarios(process.execPath, ["out/driver/driver.js"]));
   process.stdout.write("haxe-js: CLI comparison and verification passed\n");
 
   command("haxe", ["packages/driver/ts.hxml"]);
   outputs.push(compare(process.execPath, ["packages/driver/launchers/ts.ts"]));
   verifications.push(verify(process.execPath, ["packages/driver/launchers/ts.ts"]));
   rootFiles.push(roots(process.execPath, ["packages/driver/launchers/ts.ts"]));
-  linkedGens.push(linkedGen(process.execPath, ["packages/driver/launchers/ts.ts"]));
+  genRuns.push(genScenarios(process.execPath, ["packages/driver/launchers/ts.ts"]));
   process.stdout.write("ts: CLI comparison passed\n");
 
   command("haxe", ["packages/driver/kotlin.hxml"]);
@@ -117,14 +148,14 @@ try {
   outputs.push(compare("java", ["-jar", "out/driver/kotlin/driver.jar"]));
   verifications.push(verify("java", ["-jar", "out/driver/kotlin/driver.jar"]));
   rootFiles.push(roots("java", ["-jar", "out/driver/kotlin/driver.jar"]));
-  linkedGens.push(linkedGen("java", ["-jar", "out/driver/kotlin/driver.jar"]));
+  genRuns.push(genScenarios("java", ["-jar", "out/driver/kotlin/driver.jar"]));
   process.stdout.write("kotlin: CLI comparison passed\n");
 
   command("haxe", ["packages/driver/rust.hxml"]);
   outputs.push(compare("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   verifications.push(verify("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   rootFiles.push(roots("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
-  linkedGens.push(linkedGen("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
+  genRuns.push(genScenarios("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   process.stdout.write("rust: CLI comparison passed\n");
 
   command("haxe", ["packages/driver/swift.hxml"]);
@@ -133,14 +164,14 @@ try {
   outputs.push(compare("out/driver/swift/driver", []));
   verifications.push(verify("out/driver/swift/driver", []));
   rootFiles.push(roots("out/driver/swift/driver", []));
-  linkedGens.push(linkedGen("out/driver/swift/driver", []));
+  genRuns.push(genScenarios("out/driver/swift/driver", []));
   process.stdout.write("swift: CLI comparison passed\n");
 
   command("haxe", ["packages/driver/dart.hxml"]);
   outputs.push(compare("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
   verifications.push(verify("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
   rootFiles.push(roots("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
-  linkedGens.push(linkedGen("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
+  genRuns.push(genScenarios("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
   process.stdout.write("dart: CLI comparison passed\n");
 
   for (const output of outputs) {
@@ -152,10 +183,10 @@ try {
   for (const contents of rootFiles) {
     if (contents !== rootFiles[0]) throw new Error(`CLI roots differ by target:\n${rootFiles.join("\n---\n")}`);
   }
-  for (const output of linkedGens) {
-    if (output !== linkedGens[0]) throw new Error(`CLI gen over a linked gen-tests differs by target:\n${linkedGens.join("\n---\n")}`);
+  for (const output of genRuns) {
+    if (output !== genRuns[0]) throw new Error(`CLI gen over gen-tests links and an undeletable gen-tests differs by target:\n${genRuns.join("\n---\n")}`);
   }
-  process.stdout.write("The JS and five translated CLIs produced the same comparison, verification, roots file, and gen over a linked gen-tests.\n");
+  process.stdout.write("The JS and five translated CLIs produced the same comparison, verification, roots file, and gen over gen-tests links and an undeletable gen-tests.\n");
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
