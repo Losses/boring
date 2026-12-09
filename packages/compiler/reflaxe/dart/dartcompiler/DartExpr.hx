@@ -5878,7 +5878,9 @@ class DartExpr {
             case "isDirectory":
                 "FileSystemEntity.isDirectorySync(" + p + ")";
             case "deleteFile":
-                "File(" + p + ").deleteSync()";
+                // stdlib/17: a symbolic link is removed itself, its target untouched.
+                "((String __fsFilePath) { if (FileSystemEntity.typeSync(__fsFilePath, followLinks: false) == FileSystemEntityType.link) { "
+                + "Link(__fsFilePath).deleteSync(); } else { File(__fsFilePath).deleteSync(); } })(" + p + ")";
             case "deleteTree":
                 // stdlib/17: deleteTree removes a directory tree without following
                 // symbolic links; a path that is not a directory raises NotDirectory.
