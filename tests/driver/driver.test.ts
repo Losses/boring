@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -107,6 +107,50 @@ test("gen runs afterGen with the project as working directory", () => {
   const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
   expect(result.code).toBe(0);
   expect(readFileSync(join(dir, "marker.txt"), "utf8")).toBe("generated");
+});
+
+test("gen empties the generated test tree and keeps the library tree", () => {
+  const { dir, file } = fixture({});
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const fakeHaxe = join(bin, "haxe");
+  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
+  chmodSync(fakeHaxe, 0o755);
+  const generated = join(dir, "out", "reference", "gen");
+  const generatedTests = join(dir, "out", "reference", "gen-tests");
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, "Kept.ts"), "kept\n");
+  mkdirSync(join(generatedTests, "removed"), { recursive: true });
+  writeFileSync(join(generatedTests, "removed", "Stale.test.ts"), "stale\n");
+  const outside = join(dir, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "Kept.txt"), "kept\n");
+  symlinkSync(outside, join(generatedTests, "linked"));
+  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  expect(result.code, result.output).toBe(0);
+  expect(readdirSync(generatedTests)).toEqual([]);
+  expect(readFileSync(join(generated, "Kept.ts"), "utf8")).toBe("kept\n");
+  expect(readFileSync(join(outside, "Kept.txt"), "utf8")).toBe("kept\n");
+});
+
+test("gen replaces a symbolic link at the generated test tree and keeps the link target", () => {
+  const { dir, file } = fixture({});
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const fakeHaxe = join(bin, "haxe");
+  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
+  chmodSync(fakeHaxe, 0o755);
+  const outside = join(dir, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "Kept.txt"), "kept\n");
+  const generatedTests = join(dir, "out", "reference", "gen-tests");
+  mkdirSync(join(dir, "out", "reference"), { recursive: true });
+  symlinkSync(outside, generatedTests);
+  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  expect(result.code, result.output).toBe(0);
+  expect(lstatSync(generatedTests).isSymbolicLink()).toBe(false);
+  expect(readdirSync(generatedTests)).toEqual([]);
+  expect(readFileSync(join(outside, "Kept.txt"), "utf8")).toBe("kept\n");
 });
 
 test("pack runs the maven publication command with the substituted output directory", () => {
