@@ -29,26 +29,28 @@ class Main {
         Host.makeDirs(path);
     }
 
+    /** Removes the file or symbolic link at the path and fails the run when the removal fails; a missing path is not a failure. */
     static function deleteFile(path:String):Void {
-        Host.deleteFile(path);
+        try {
+            Host.deleteFile(path);
+        } catch (e:std.FsException) {
+            if (!Host.isNotFound(e.error)) fail('cannot delete $path: ${e.message}');
+        }
     }
 
-    /** Removes a directory tree, or the symbolic link or file at the path, and fails the run when the removal fails. */
+    /** Removes a directory tree, or the symbolic link or file at the path, and fails the run when the removal fails; a missing path is not a failure. */
     static function deleteTree(path:String):Void {
         var linkOrFile = false;
         try {
             Host.deleteTree(path);
         } catch (e:std.FsException) {
-            linkOrFile = Host.isNotDirectory(e.error);
-            if (!linkOrFile) fail('cannot delete $path: ${e.message}');
-        }
-        if (linkOrFile) {
-            try {
-                Host.deleteFile(path);
-            } catch (e:std.FsException) {
+            if (Host.isNotDirectory(e.error)) {
+                linkOrFile = true;
+            } else if (!Host.isNotFound(e.error)) {
                 fail('cannot delete $path: ${e.message}');
             }
         }
+        if (linkOrFile) deleteFile(path);
     }
 
     static function joinPath(a:String, b:String):String {

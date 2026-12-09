@@ -51,25 +51,60 @@ class Host {
         #end
     }
 
+    /** Removes the file or symbolic link at the path. A failure raises
+        std.FsException; outside the JavaScript driver a missing path
+        raises it with NotFound. */
     public static function deleteFile(path:String):Void {
-        if (!exists(path)) return;
         #if js
-        Syntax.code("require('fs').rmSync({0}, {force: true})", path);
+        nodeRemove("deleteFile", path, false);
         #else
         std.Fs.deleteFile(path);
         #end
     }
 
-    /** Removes one directory and every entry under it. Outside the
-        JavaScript driver, a symbolic link or file at the path raises
-        std.FsException with NotDirectory. */
+    /** Removes one directory and every entry under it. A failure raises
+        std.FsException. Outside the JavaScript driver, a symbolic link or
+        file at the path raises it with NotDirectory and a missing path
+        with NotFound. */
     public static function deleteTree(path:String):Void {
-        if (!exists(path)) return;
         #if js
-        Syntax.code("require('fs').rmSync({0}, {recursive: true, force: true})", path);
+        nodeRemove("deleteTree", path, true);
         #else
         std.Fs.deleteTree(path);
         #end
+    }
+
+    #if js
+    /** Node rmSync with force; a Node failure raises std.FsException. */
+    static function nodeRemove(operation:String, path:String, recursive:Bool):Void {
+        try {
+            Syntax.code("require('fs').rmSync({0}, {recursive: {1}, force: true})", path, recursive);
+        } catch (e:js.lib.Error) {
+            final code:Null<String> = Syntax.code("{0}.code", e);
+            final detail:String = Syntax.code("String({0})", e);
+            throw new std.FsException(switch (code) {
+                case "ENOENT": std.FsError.NotFound(operation, path, detail);
+                case "EACCES" | "EPERM": std.FsError.PermissionDenied(operation, path, detail);
+                case "ENOTDIR": std.FsError.NotDirectory(operation, path, detail);
+                case "EISDIR": std.FsError.IsDirectory(operation, path, detail);
+                case _: std.FsError.Other(operation, path, detail);
+            });
+        }
+    }
+    #end
+
+    /** True when a std.Fs failure is NotFound. */
+    public static function isNotFound(error:std.FsError):Bool {
+        return switch (error) {
+            case NotFound(_, _, _): true;
+            case PermissionDenied(_, _, _): false;
+            case NotDirectory(_, _, _): false;
+            case AlreadyExists(_, _, _): false;
+            case InvalidInput(_, _, _): false;
+            case IsDirectory(_, _, _): false;
+            case Unavailable(_, _): false;
+            case Other(_, _, _): false;
+        };
     }
 
     /** True when a std.Fs failure is NotDirectory. */
