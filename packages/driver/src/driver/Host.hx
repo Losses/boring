@@ -60,7 +60,9 @@ class Host {
         #end
     }
 
-    /** Removes one directory and every entry under it. */
+    /** Removes one directory and every entry under it. Outside the
+        JavaScript driver, a symbolic link or file at the path raises
+        std.FsException with NotDirectory. */
     public static function deleteTree(path:String):Void {
         if (!exists(path)) return;
         #if js
@@ -68,6 +70,20 @@ class Host {
         #else
         std.Fs.deleteTree(path);
         #end
+    }
+
+    /** True when a std.Fs failure is NotDirectory. */
+    public static function isNotDirectory(error:std.FsError):Bool {
+        return switch (error) {
+            case NotDirectory(_, _, _): true;
+            case NotFound(_, _, _): false;
+            case PermissionDenied(_, _, _): false;
+            case AlreadyExists(_, _, _): false;
+            case InvalidInput(_, _, _): false;
+            case IsDirectory(_, _, _): false;
+            case Unavailable(_, _): false;
+            case Other(_, _, _): false;
+        };
     }
 
     /** Copies one directory tree into a new directory. */

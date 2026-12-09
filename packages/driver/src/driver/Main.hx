@@ -33,6 +33,24 @@ class Main {
         Host.deleteFile(path);
     }
 
+    /** Removes a directory tree, or the symbolic link or file at the path, and fails the run when the removal fails. */
+    static function deleteTree(path:String):Void {
+        var linkOrFile = false;
+        try {
+            Host.deleteTree(path);
+        } catch (e:std.FsException) {
+            linkOrFile = Host.isNotDirectory(e.error);
+            if (!linkOrFile) fail('cannot delete $path: ${e.message}');
+        }
+        if (linkOrFile) {
+            try {
+                Host.deleteFile(path);
+            } catch (e:std.FsException) {
+                fail('cannot delete $path: ${e.message}');
+            }
+        }
+    }
+
     static function joinPath(a:String, b:String):String {
         return Host.join(a, b);
     }
@@ -695,9 +713,9 @@ class Main {
         ];
         var attempt = 1;
         while (true) {
-            Host.deleteTree(mavenDir);
+            deleteTree(mavenDir);
             makeDirs(mavenDir);
-            Host.deleteTree(runDir);
+            deleteTree(runDir);
             Host.copyTree(projectDir, runDir);
             makeDirs(buildDir);
             makeDirs(cacheDir);
@@ -729,7 +747,7 @@ class Main {
             final generated = genDir(project, bundle);
             final genTests = genTestsDir(project, bundle);
             makeDirs(generated);
-            Host.deleteTree(genTests);
+            deleteTree(genTests);
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
             final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);
@@ -750,7 +768,7 @@ class Main {
             }
             if (pack && publication != null) {
                 final mavenDir = joinPath(joinPath(resolveAgainst(project.root, project.outRoot), bundle.id), "maven");
-                Host.deleteTree(mavenDir);
+                deleteTree(mavenDir);
                 makeDirs(mavenDir);
                 final publicationEnv:Array<EnvVar> = [];
                 for (variable in publication.env) {
