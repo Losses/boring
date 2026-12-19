@@ -2693,7 +2693,9 @@ class RustDecl {
         return found;
     }
 
-    public static function argIsMutated(body:Null<TypedExpr>, name:String, depth:Int = 0):Bool {
+    static var argIsMutatedCache:Map<String, Bool> = new Map();
+
+    public static function argIsMutated(body:Null<TypedExpr>, name:String, depth:Int = 0, ?cacheKey:String):Bool {
         if (body == null)
             return false;
         // A recursive callee (a helper that calls itself with the same
@@ -2702,6 +2704,9 @@ class RustDecl {
         // above the recursion, so a deep chain stops conservatively.
         if (depth > 8)
             return false;
+        final memoKey = cacheKey != null ? cacheKey : (body.pos != null ? Std.string(body.pos) + "::" + name : null);
+        if (memoKey != null && argIsMutatedCache.exists(memoKey))
+            return argIsMutatedCache.get(memoKey);
         var found = false;
         function root(e:TypedExpr):Bool
             return switch (e.expr) {
@@ -2812,6 +2817,8 @@ class RustDecl {
             haxe.macro.TypedExprTools.iter(e, walk);
         }
         walk(body);
+        if (memoKey != null && (found || depth == 0))
+            argIsMutatedCache.set(memoKey, found);
         return found;
     }
 
@@ -2978,10 +2985,6 @@ class RustDecl {
         final visitKey = clsKey + "::" + (isStatic ? "s:" : "i:") + cf.name + "::" + name;
         if (readOnlyStructParamCache.exists(visitKey))
             return readOnlyStructParamCache.get(visitKey);
-        if (argIsMutated(body, name)) {
-            readOnlyStructParamCache.set(visitKey, false);
-            return false;
-        }
         if (visited == null)
             visited = new Map();
         if (cycleFlag == null)
@@ -2990,7 +2993,12 @@ class RustDecl {
             cycleFlag[0] = true;
             return false;
         }
-        final cycleMark = cycleFlag[0];
+        if (argIsMutated(body, name, 0, visitKey)) {
+            readOnlyStructParamCache.set(visitKey, false);
+            return false;
+        }
+        final savedCycle = cycleFlag[0];
+        cycleFlag[0] = false;
         visited.set(visitKey, true);
         var safe = true;
         function containsBareLocal(e:TypedExpr):Bool {
@@ -3098,7 +3106,10 @@ class RustDecl {
             haxe.macro.TypedExprTools.iter(e, walk);
         }
         walk(body);
-        if (safe || cycleFlag[0] == cycleMark)
+        final hitCycle = cycleFlag[0];
+        cycleFlag[0] = savedCycle || hitCycle;
+        visited.remove(visitKey);
+        if (safe || !hitCycle)
             readOnlyStructParamCache.set(visitKey, safe);
         return safe;
     }

@@ -184,6 +184,8 @@ class RustExpr {
     final borrowedVecAliasIds:Map<Int, Bool> = [];
     final borrowedArrayElemIds:Map<Int, Bool> = [];
     final lastUseMoveIds:Map<Int, Bool> = [];
+    final deadOptionLocalIds:Map<Int, Bool> = [];
+    final movedOptionBindings:Map<String, Bool> = [];
     final stackClosureIds:Map<Int, Bool> = [];
     final stackClosureFnParamPos:Map<Int, Map<Int, Bool>> = [];
     final ownedNonCopyParamIds:Map<Int, Bool> = [];
@@ -4365,7 +4367,7 @@ class RustExpr {
         if (!hasNonCopyBlockVar) {
             for (si in 0...stmts.length) {
                 switch (stmts[si].expr) {
-                    case TVar(v, _) if (!isTypeCopy(v.t) && !isNullType(v.t)):
+                    case TVar(v, _) if (!isTypeCopy(v.t) && (!isNullType(v.t) || !isTypeCopy(getNullInnerType(v.t)))):
                         hasNonCopyBlockVar = true;
                         break;
                     case _:
@@ -4396,6 +4398,7 @@ class RustExpr {
         }
 
         final blockLocalIds:Map<Int, Bool> = [];
+        final optionBlockLocalIds:Map<Int, Bool> = [];
         if (includeOwnedParams) {
             for (pid in ownedNonCopyParamIds.keys())
                 blockLocalIds.set(pid, true);
@@ -4450,18 +4453,25 @@ class RustExpr {
                             }
                         }
                         blockLocalIds.set(v.id, true);
+                    } else if (isNullType(v.t) && !isTypeCopy(getNullInnerType(v.t))) {
+                        optionBlockLocalIds.set(v.id, true);
                     }
                 case TVar(v, _):
                     if (!isTypeCopy(v.t) && !isNullType(v.t))
                         blockLocalIds.set(v.id, true);
+                    else if (!isTypeCopy(v.t) && isNullType(v.t) && !isTypeCopy(getNullInnerType(v.t)))
+                        optionBlockLocalIds.set(v.id, true);
                 case _:
             }
             if (TerminationAnalysis.alwaysTerminates(stmts[i])) {
-                if (lastMentionIdx != null && hasNonCopyBlockVar)
+                if (lastMentionIdx != null && hasNonCopyBlockVar) {
                     populateLastUseMoveIds(stmts[i], i, lastMentionIdx, blockLocalIds);
+                    populateDeadOptionLocalIds(stmts[i], i, lastMentionIdx, optionBlockLocalIds);
+                }
                 for (l in stmtLines(stmts[i], depth))
                     out.push(l);
                 lastUseMoveIds.clear();
+                deadOptionLocalIds.clear();
                 break;
             }
             final fused = fillFusion(stmts, i, depth);
@@ -4478,11 +4488,14 @@ class RustExpr {
                 i += 1;
                 continue;
             }
-            if (lastMentionIdx != null && hasNonCopyBlockVar)
+            if (lastMentionIdx != null && hasNonCopyBlockVar) {
                 populateLastUseMoveIds(stmts[i], i, lastMentionIdx, blockLocalIds);
+                populateDeadOptionLocalIds(stmts[i], i, lastMentionIdx, optionBlockLocalIds);
+            }
             for (l in stmtLines(stmts[i], depth))
                 out.push(l);
             lastUseMoveIds.clear();
+            deadOptionLocalIds.clear();
             final fill = fillNarrowingOf(stmts[i]);
             if (fill != null)
                 fillNarrowings.push(fill);
@@ -4901,6 +4914,77 @@ class RustExpr {
             if (lastIdx <= stmtIdx)
                 lastUseMoveIds.set(id, true);
         }
+    }
+
+    function populateDeadOptionLocalIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, optionBlockLocalIds:Map<Int, Bool>):Void {
+        deadOptionLocalIds.clear();
+        switch (stripWrap(stmt).expr) {
+            case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
+                return;
+            case _:
+        }
+        for (id in optionBlockLocalIds.keys()) {
+            final lastIdx = lastMentionIdx.exists(id) ? lastMentionIdx.get(id) : -1;
+            if (lastIdx <= stmtIdx)
+                deadOptionLocalIds.set(id, true);
+        }
+    }
+
+    function canMoveOptionMatchSubject(subject:TypedExpr, narrowedBranch:TypedExpr, otherBranch:Null<TypedExpr>, prefixTail:Null<TypedExpr>):Bool {
+        final v = switch (stripWrap(subject).expr) {
+            case TLocal(local): local;
+            case _: return false;
+        };
+        if (!deadOptionLocalIds.exists(v.id))
+            return false;
+        if (isTypeCopy(getNullInnerType(subject.t)) || isBorrowedOptVecParamLocal(v))
+            return false;
+        if ((paramVarIds.exists(v.id) && !ownedNonCopyParamIds.exists(v.id))
+            || isBorrowedLocal(v)
+            || borrowedLoopVarIds.exists(v.id)
+            || borrowedVecAliasIds.exists(v.id)
+            || borrowedArrayElemIds.exists(v.id)
+            || sharedClosureArrays.exists(v.id)
+            || sharedClosureScalars.exists(v.id))
+            return false;
+        function refsVar(node:Null<TypedExpr>):Bool {
+            if (node == null)
+                return false;
+            var hit = false;
+            function scan(e:TypedExpr):Void {
+                if (hit)
+                    return;
+                switch (e.expr) {
+                    case TLocal(lv) if (lv.id == v.id):
+                        hit = true;
+                        return;
+                    case _:
+                        TypedExprTools.iter(e, scan);
+                }
+            }
+            scan(node);
+            return hit;
+        }
+        if (refsVar(prefixTail) || refsVar(otherBranch))
+            return false;
+        function isDirectLocal(e:TypedExpr):Bool {
+            return switch (stripWrap(e).expr) {
+                case TLocal(lv): lv.id == v.id;
+                case _: false;
+            };
+        }
+        final stripped = stripWrap(narrowedBranch);
+        if (isDirectLocal(stripped))
+            return true;
+        return switch (stripped.expr) {
+            case TReturn(ret) if (ret != null): isDirectLocal(ret);
+            case TBlock(stmts) if (stmts.length == 1):
+                switch (stripWrap(stmts[0]).expr) {
+                    case TReturn(ret) if (ret != null): isDirectLocal(ret);
+                    case _: isDirectLocal(stmts[0]);
+                }
+            case _: false;
+        };
     }
 
     function transformCountdownLoops(stmts:Array<TypedExpr>):Array<TypedExpr> {
@@ -6137,7 +6221,7 @@ class RustExpr {
             return argStr + ".to_vec()";
         if ((isReusableOwnedRead(arg) || borrowedArrayRead(arg))
             && !alreadyOwnedRendered(argStr))
-            return ownedNullableReadText(argStr);
+            return ownedNullableReadTextFor(arg, argStr);
         return argStr;
     }
 
@@ -6924,6 +7008,9 @@ class RustExpr {
         // there.
         final narrowedBranch = info.noneWhenTrue ? ifFalse : ifTrue;
         final noneBranch = info.noneWhenTrue ? ifTrue : ifFalse;
+        final moveScrutinee = canMoveOptionMatchSubject(info.subject, narrowedBranch, noneBranch, prefix == null ? null : prefix.tail);
+        if (moveScrutinee)
+            movedOptionBindings.set(name, true);
         // A nullable result wraps both arms only when a sibling branch is
         // the null literal, so the arms reach the Option result shape. A
         // non-null sibling branch keeps the unwrapped value shape for both
@@ -6938,6 +7025,8 @@ class RustExpr {
         final tailText = prefix == null ? null : expr(prefix.tail);
         final hit = optionNarrowingHitCount > countBefore;
         optionNarrowings.pop();
+        if (moveScrutinee)
+            movedOptionBindings.remove(name);
         if (!hit)
             return null;
         // An arm that reads only the binding is a reference to the inner
@@ -6948,7 +7037,7 @@ class RustExpr {
         var narrowedBindingArm = false;
         if (narrowedText == name) {
             final innerType = getNullInnerType(info.subject.t);
-            narrowedText = isTypeCopy(innerType) ? "*" + name : "(*" + name + ").clone()";
+            narrowedText = isTypeCopy(innerType) ? "*" + name : (moveScrutinee ? name : "(*" + name + ").clone()");
             if (nullableResult && isInterfaceType(innerType))
                 narrowedText = "Some(" + narrowedText + ")";
             narrowedBindingArm = !StringTools.startsWith(narrowedText, "Some(");
@@ -7051,7 +7140,7 @@ class RustExpr {
         // predicate has already run on the raw text. (FloatSlotAliasCast)
         narrowedText = floatSlotAliasCast(narrowedText);
         noneText = floatSlotAliasCast(noneText);
-        final scrutinee = matchOptionScrutinee(info.subject, subjectText);
+        final scrutinee = moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText);
         final matchText = info.noneWhenTrue ? "match "
             + scrutinee
             + " { None => "
@@ -7111,9 +7200,13 @@ class RustExpr {
         final narrowedBranch = info.noneWhenTrue ? ifFalse : ifTrue;
         if (narrowedBranch == null)
             return null;
+        final otherBranch = info.noneWhenTrue ? ifTrue : ifFalse;
+        final moveScrutinee = canMoveOptionMatchSubject(info.subject, narrowedBranch, otherBranch, prefix == null ? null : prefix.tail);
         final name = freshRegionName("__option");
         final countBefore = optionNarrowingHitCount;
         optionNarrowings.push({subjectText: subjectTextOf(info.subject), name: name});
+        if (moveScrutinee)
+            movedOptionBindings.set(name, true);
         // A boolean-chain guard (`a != null && b != null`) proves every
         // subject non-null when the body runs; register the siblings so
         // value slots unwrap them. The first subject is already narrowed
@@ -7146,14 +7239,16 @@ class RustExpr {
         }
         final hit = optionNarrowingHitCount > countBefore;
         optionNarrowings.pop();
+        if (moveScrutinee)
+            movedOptionBindings.remove(name);
         for (v in chainSiblings)
             provenNonNullVarIds.remove(v.id);
         if (!hit)
             return null;
-        final otherBranch = info.noneWhenTrue ? ifTrue : ifFalse;
         final other = otherBranch == null ? [] : blockLines(statementsOf(otherBranch), depth + 2);
         final subjectText = expr(info.subject);
-        final out = [indent(depth) + "match " + matchOptionScrutinee(info.subject, subjectText) + " {"];
+        final scrutinee = moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText);
+        final out = [indent(depth) + "match " + scrutinee + " {"];
         function arm(tag:String, lines:Array<String>):Void {
             out.push(indent(depth + 1) + tag + " => {");
             for (line in lines)
@@ -15033,10 +15128,10 @@ class RustExpr {
                         if (RustDecl.isStructRefCandidateType(ps[i].t)
                             && RustDecl.isReadOnlyStructParam(cls, cf, body, ps[i].name, isStatic, false))
                             out.push(i);
-                    structRefParamPositionsCache.set(key, out);
                 }
             case _:
         }
+        structRefParamPositionsCache.set(key, out);
         return out;
     }
 
@@ -19486,7 +19581,7 @@ class RustExpr {
         if (!isNullType(expected) && isNullType(actual.t)) {
             final narrowed = narrowedSubject(actual);
             if (narrowed != null && !isTypeCopy(getNullInnerType(actual.t)))
-                return "(*" + narrowed + ").clone()";
+                return movedOptionBindings.exists(narrowed) ? narrowed : "(*" + narrowed + ").clone()";
         }
         if (isNullType(expected) && isInterfaceType(getNullInnerType(expected)) && !isNullType(actual.t)) {
             if (rendered == "None" || StringTools.startsWith(rendered, "Some("))
