@@ -833,7 +833,7 @@ class SwiftExpr {
                 }
                 final annotation = hasTypeAnnotation ? ": " + (optionalNullAnnotation ? types.of(localType) + "?" : types.of(localType)) : "";
                 final unwrapNullableInitializer = isNullLeafType(init.t) && coalescing == null && !isNullLeafType(v.t) && hasTypeAnnotation
-                    && !optionalNullAnnotation;
+                    && !optionalNullAnnotation && !isIfLetShadowed(init);
                 final arrayBoundary = SwiftArrayBoundary.isBoundary(init.t, v.t);
                 var boundaryResult:Null<SwiftArrayPreparedOperand> = null;
                 var initText = if (arrayBoundary) {

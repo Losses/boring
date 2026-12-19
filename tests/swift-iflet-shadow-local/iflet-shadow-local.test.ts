@@ -46,6 +46,8 @@ test("a shadowed optional local renders bare / Float-converted, never force-unwr
 
   // Discriminator: no force-unwrap is applied to the non-optional shadow.
   expect(source, "no force-unwrap on the shadowed local").not.toContain("x!");
+  expect(source, "if-let shadow binding emitted for next").toContain("if let next = next {");
+  expect(source, "no force-unwrap on the shadowed Int local next").not.toContain("next!");
 
   // Generation succeeded above; this proves the generated code typechecks.
   const typecheck = Bun.spawnSync(

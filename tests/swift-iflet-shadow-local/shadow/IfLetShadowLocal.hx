@@ -1,5 +1,7 @@
 package shadow;
 
+import std.ReadOnlyArray;
+
 /**
     Minimal shape of the if-let shadowed-local force-unwrap leak: an optional
     numeric local guarded by 'if (x != null)' lowers to 'if let x = x', making
@@ -29,5 +31,14 @@ class IfLetShadowLocal {
             return x + x;
         }
         return -1.0;
+    }
+
+    /** init site: shadowed optional Int local initializing a typed non-null Int local */
+    public static function pickReadOnly(items:ReadOnlyArray<Int>, next:Null<Int>):Int {
+        if (next != null) {
+            final index:Int = next;
+            return items[index];
+        }
+        return -1;
     }
 }
