@@ -977,6 +977,27 @@
       ]
     },
     {
+      "path": "tests/haxe/rust-piece2-alloc-elision/gen/rust.hxml",
+      "mode": "compile",
+      "targets": [
+        "rust"
+      ]
+    },
+    {
+      "path": "tests/haxe/rust-policy-a-clone-elision/gen/rust.hxml",
+      "mode": "compile",
+      "targets": [
+        "rust"
+      ]
+    },
+    {
+      "path": "tests/haxe/rust-readonly-receiver-borrow/gen/rust.hxml",
+      "mode": "compile",
+      "targets": [
+        "rust"
+      ]
+    },
+    {
       "path": "tests/haxe/rust-refer-unresolved/rust.hxml",
       "mode": "compile",
       "targets": [

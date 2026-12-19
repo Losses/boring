@@ -16,6 +16,7 @@ reference/kotlin/gen/
 reference/kotlin/gen-tests/
 reference/rust/gen/
 reference/rust/gen-tests/
+reference/rust/modules.txt
 reference/haxe/gen/
 reference/haxe/gen-tests/
 # Build and pack output of the bundle driver (feature spec 59): the
@@ -34,6 +35,7 @@ reference/haxe-f32/gen/
 reference/haxe-f32/gen-tests/
 reference/rust-f32/gen/
 reference/rust-f32/gen-tests/
+reference/rust-f32/modules.txt
 reference/swift-f32/build/
 reference/swift/gen/
 reference/swift/gen-tests/

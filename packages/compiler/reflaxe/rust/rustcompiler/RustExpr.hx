@@ -5504,10 +5504,172 @@ class RustExpr {
     function reusableReadText(text:String):Bool {
         if (text == "None" || text == "true" || text == "false" || text.length == 0)
             return false;
+        if (StringTools.contains(text, ".borrow()") || StringTools.contains(text, ".borrow_mut()"))
+            return false;
         return switch (text.charAt(text.length - 1)) {
             case ")" | "]" | "}" | "\"": false;
             case _: true;
         };
+    }
+
+    /**
+        Scans a rendered Rust expression for `.borrow()` / `.borrow_mut()`
+        outside string and char literals while tracking paren/bracket/brace
+        depth. Returns `guard` and `tail` only when there is exactly one
+        top-level (depth 0) `.borrow().` / `.borrow_mut().` and the remaining
+        tail contains no further `.borrow()` / `.borrow_mut()` calls.
+    **/
+    function analyzeJoinBorrow(text:String):{hasBorrow:Bool, guard:Null<String>, tail:Null<String>} {
+        final s = stripRenderedParens(StringTools.trim(text));
+        var parenDepth = 0;
+        var bracketDepth = 0;
+        var braceDepth = 0;
+        var inString = false;
+        var inChar = false;
+        var hasBorrow = false;
+        var topLevelCount = 0;
+        var topLevelSplitEnd = -1;
+        var i = 0;
+        final len = s.length;
+        while (i < len) {
+            final ch = s.charAt(i);
+            if (inString) {
+                if (ch == "\\" && i + 1 < len) {
+                    i += 2;
+                    continue;
+                }
+                if (ch == "\"") inString = false;
+                i++;
+                continue;
+            }
+            if (inChar) {
+                if (ch == "\\" && i + 1 < len) {
+                    i += 2;
+                    continue;
+                }
+                if (ch == "'") inChar = false;
+                i++;
+                continue;
+            }
+            if (ch == "\"") {
+                inString = true;
+                i++;
+                continue;
+            }
+            if (ch == "'") {
+                // Distinguish char literals ('a', '\n') from Rust lifetimes ('a).
+                if ((i + 2 < len && s.charAt(i + 2) == "'")
+                    || (i + 3 < len && s.charAt(i + 1) == "\\" && s.charAt(i + 3) == "'")) {
+                    inChar = true;
+                }
+                i++;
+                continue;
+            }
+            if (ch == "(") {
+                parenDepth++;
+                i++;
+                continue;
+            }
+            if (ch == ")") {
+                if (parenDepth > 0) parenDepth--;
+                i++;
+                continue;
+            }
+            if (ch == "[") {
+                bracketDepth++;
+                i++;
+                continue;
+            }
+            if (ch == "]") {
+                if (bracketDepth > 0) bracketDepth--;
+                i++;
+                continue;
+            }
+            if (ch == "{") {
+                braceDepth++;
+                i++;
+                continue;
+            }
+            if (ch == "}") {
+                if (braceDepth > 0) braceDepth--;
+                i++;
+                continue;
+            }
+            if (ch == ".") {
+                final marker = StringTools.startsWith(s.substr(i), ".borrow_mut()") ? ".borrow_mut()"
+                    : StringTools.startsWith(s.substr(i), ".borrow()") ? ".borrow()" : null;
+                if (marker != null) {
+                    final afterIdx = i + marker.length;
+                    final nextCh = afterIdx < len ? s.charAt(afterIdx) : "";
+                    final isExactCall = nextCh == "" || nextCh == "." || nextCh == ")" || nextCh == "]" || nextCh == "}"
+                        || nextCh == " " || nextCh == "\t" || nextCh == "\n" || nextCh == ";" || nextCh == ",";
+                    if (isExactCall) {
+                        hasBorrow = true;
+                        if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && nextCh == ".") {
+                            topLevelCount++;
+                            topLevelSplitEnd = afterIdx;
+                        }
+                        i = afterIdx;
+                        continue;
+                    }
+                }
+            }
+            i++;
+        }
+        if (!hasBorrow || topLevelCount != 1 || topLevelSplitEnd < 0) {
+            return {hasBorrow: hasBorrow, guard: null, tail: null};
+        }
+        final guard = s.substr(0, topLevelSplitEnd);
+        final prefix = StringTools.endsWith(guard, ".borrow_mut()")
+            ? guard.substr(0, guard.length - ".borrow_mut()".length)
+            : StringTools.endsWith(guard, ".borrow()")
+                ? guard.substr(0, guard.length - ".borrow()".length)
+                : "";
+        final tail = s.substr(topLevelSplitEnd);
+        if (prefix.length == 0 || !reusableReadText(stripRenderedParens(prefix))
+            || tail.length <= 1 || !StringTools.startsWith(tail, ".") || containsBorrowCall(tail)) {
+            return {hasBorrow: true, guard: null, tail: null};
+        }
+        return {hasBorrow: true, guard: guard, tail: tail};
+    }
+
+    function containsBorrowCall(s:String):Bool {
+        var inString = false;
+        var inChar = false;
+        var i = 0;
+        final len = s.length;
+        while (i < len) {
+            final ch = s.charAt(i);
+            if (inString) {
+                if (ch == "\\" && i + 1 < len) { i += 2; continue; }
+                if (ch == "\"") inString = false;
+                i++;
+                continue;
+            }
+            if (inChar) {
+                if (ch == "\\" && i + 1 < len) { i += 2; continue; }
+                if (ch == "'") inChar = false;
+                i++;
+                continue;
+            }
+            if (ch == "\"") { inString = true; i++; continue; }
+            if (ch == "'") {
+                if ((i + 2 < len && s.charAt(i + 2) == "'")
+                    || (i + 3 < len && s.charAt(i + 1) == "\\" && s.charAt(i + 3) == "'")) {
+                    inChar = true;
+                }
+                i++;
+                continue;
+            }
+            if (ch == ".") {
+                if (StringTools.startsWith(s.substr(i), ".borrow_mut()")
+                    || StringTools.startsWith(s.substr(i), ".borrow()")) {
+                    return true;
+                }
+            }
+            i++;
+        }
+        return false;
     }
 
     function renderPushArg(arg:TypedExpr, elementType:Null<Type> = null):String {
@@ -13176,22 +13338,63 @@ class RustExpr {
                             && !reusableReadText(stripRenderedParens(StringTools.replace(receiver, ".as_ref().unwrap()", "")));
                         // The separator feeds std String::push_str, a &str
                         // slot: a literal stays a raw str literal, every
-                        // other string expression converts to UTF-8 once.
+                        // other string expression is evaluated and converted
+                        // to UTF-8 once BEFORE acquiring any RefCell borrow
+                        // guard (preventing re-entrant BorrowError/BorrowMutError
+                        // and avoiding per-iteration conversion).
                         // The builder's out is std String for write!; the
                         // Haxe String result converts once at the end.
-                        final sepText = !isStringType(args[0].t) ? renderedArgs : switch (stripWrap(args[0]).expr) {
-                            case TConst(TString(s)): quoteString(s);
-                            case _: "&(" + expr(args[0]) + ").to_utf8_lossy()";
+                        final isLiteralSep = isStringType(args[0].t) && switch (stripWrap(args[0]).expr) {
+                            case TConst(TString(_)): true;
+                            case _: false;
                         };
+                        var sepDecl = "";
+                        var sepText = "";
+                        if (isLiteralSep) {
+                            sepText = switch (stripWrap(args[0]).expr) {
+                                case TConst(TString(s)): quoteString(s);
+                                case _: renderedArgs;
+                            };
+                        } else {
+                            final jsep = freshRegionName("_jsep");
+                            final rawSep = !isStringType(args[0].t) ? renderedArgs : "(" + expr(args[0]) + ").to_utf8_lossy()";
+                            sepDecl = "let " + jsep + " = " + rawSep + "; ";
+                            sepText = "&" + jsep;
+                        }
                         if (needsSplit) {
                             final tmp = freshRegionName("_jtmp");
                             final cloneExpr = StringTools.replace(receiver, ".as_ref().unwrap()", "");
-                            return "{ let " + tmp + " = " + cloneExpr + "; let " + joined + " = " + tmp + ".as_ref().unwrap(); let mut out = String::new(); let n = "
+                            final borrowInfo = analyzeJoinBorrow(cloneExpr);
+                            if (borrowInfo.guard != null) {
+                                return "{ " + sepDecl + "let " + tmp + " = " + borrowInfo.guard + "; let " + joined + " = " + tmp + borrowInfo.tail
+                                    + ".as_ref().unwrap(); let mut out = String::new(); let n = "
+                                    + joined + ".len(); let mut " + index + " = 0usize; while " + index + " < n { if " + index
+                                    + " > 0 { out.push_str(" + sepText + "); } let _ = write!(out, \"{}\", " + joined + "[" + index + "]); "
+                                    + index + " += 1; } UString::from(out.as_str()) }";
+                            }
+                            final boundExpr = borrowInfo.hasBorrow ? "(" + cloneExpr + ").clone()" : cloneExpr;
+                            return "{ " + sepDecl + "let " + tmp + " = " + boundExpr + "; let " + joined + " = " + tmp + ".as_ref().unwrap(); let mut out = String::new(); let n = "
                                 + joined + ".len(); let mut " + index + " = 0usize; while " + index + " < n { if " + index
                                 + " > 0 { out.push_str(" + sepText + "); } let _ = write!(out, \"{}\", " + joined + "[" + index + "]); "
                                 + index + " += 1; } UString::from(out.as_str()) }";
                         }
-                        return "{ let " + joined + " = " + joinSource + "; let mut out = String::new(); let n = "
+                        final borrowInfo = analyzeJoinBorrow(joinSource);
+                        if (borrowInfo.hasBorrow) {
+                            final tmp = freshRegionName("_jtmp");
+                            if (borrowInfo.guard != null) {
+                                return "{ " + sepDecl + "let " + tmp + " = " + borrowInfo.guard + "; let " + joined + " = &" + tmp + borrowInfo.tail
+                                    + "; let mut out = String::new(); let n = "
+                                    + joined + ".len(); let mut " + index + " = 0usize; while " + index + " < n { if " + index
+                                    + " > 0 { out.push_str(" + sepText + "); } let _ = write!(out, \"{}\", " + joined + "[" + index + "]); "
+                                    + index + " += 1; } UString::from(out.as_str()) }";
+                            }
+                            return "{ " + sepDecl + "let " + tmp + " = (" + joinSource + ").clone(); let " + joined + " = &" + tmp
+                                + "; let mut out = String::new(); let n = "
+                                + joined + ".len(); let mut " + index + " = 0usize; while " + index + " < n { if " + index
+                                + " > 0 { out.push_str(" + sepText + "); } let _ = write!(out, \"{}\", " + joined + "[" + index + "]); "
+                                + index + " += 1; } UString::from(out.as_str()) }";
+                        }
+                        return "{ " + sepDecl + "let " + joined + " = " + joinSource + "; let mut out = String::new(); let n = "
                             + joined + ".len(); let mut " + index + " = 0usize; while " + index + " < n { if " + index
                             + " > 0 { out.push_str(" + sepText + "); } let _ = write!(out, \"{}\", " + joined + "[" + index + "]); "
                             + index + " += 1; } UString::from(out.as_str()) }";

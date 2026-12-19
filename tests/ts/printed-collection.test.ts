@@ -26,8 +26,8 @@ describe("record collection printed members", () => {
       ["swift", "reference/swift/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["swift-f32", "reference/swift-f32/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["dart", "reference/dart/gen/lib/boring/printed_collection.dart", "StringBuffer(\"[\")", "sb.write(this.points[i].toString())"],
-      ["rust", "reference/rust/gen/boring/printed_collection.rs", "String::new()", "let arr = (self.points).clone();"],
-      ["rust-f32", "reference/rust-f32/gen/boring/printed_collection.rs", "String::new()", "let arr = (self.points).clone();"],
+      ["rust", "reference/rust/gen/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
+      ["rust-f32", "reference/rust-f32/gen/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
     ] as const;
     for (const [target, file, builder, element] of trees) {
       withTargetTree(target, "printed-collection: non-Kotlin targets route collection fields through single-pass builders", () => {
@@ -47,10 +47,8 @@ describe("record collection printed members", () => {
       "reference/rust-f32/gen/boring/printed_collection.rs",
     ]) {
       const content = read(file);
-      // The point of the hoist: one clone, then indexed reads. A regression that
-      // recloned inside the loop would satisfy the builder check above and fail
-      // here.
-      expect(content).toContain("let arr = (self.points).clone();");
+      // The point of the hoist: borrow the Vec once, then indexed reads with no clone.
+      expect(content).toContain("let arr = &(self.points);");
       expect(content).toContain("arr[i].to_string()");
       expect(content).not.toContain("(self.points).clone()[i]");
     }
