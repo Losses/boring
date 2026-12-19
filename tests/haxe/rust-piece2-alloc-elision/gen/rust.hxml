@@ -1,0 +1,12 @@
+-lib boring
+-cp packages/compiler
+-cp packages/compiler/reflaxe/rust/std-shadow
+-cp packages/compiler/reflaxe/rust
+-cp tests/haxe/rust-piece2-alloc-elision
+-cp samples
+--macro Intercept.run(['samples', 'tests/haxe/rust-piece2-alloc-elision'])
+--macro rustcompiler.Compiler.use()
+-D runtime-import=crate::runtime
+-D runtime-emit=runtime
+probe.Piece2AllocElision
+runtime.UString

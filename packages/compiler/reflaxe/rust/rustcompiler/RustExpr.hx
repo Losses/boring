@@ -85,6 +85,9 @@ class RustExpr {
     // Suppresses whole-field `.clone()` without upgrading `Rc<RefCell<...>>`
     // borrows to `.borrow_mut()`. (ReadOnlyReceiverBorrow)
     var renderingReadOnlyReceiver:Bool = false;
+    // Root typed expression of the enclosing function/constructor/closure body
+    // for conservative last-use move checks on local Sorted*Builder values.
+    var currentBodyRoot:Null<TypedExpr> = null;
     // Whether the enclosing function's receiver is a mutable self reference.
     // Set once at function-body entry; the receiver-rendering flag above is
     // narrower and is overridden around each receiver, so this separate flag
@@ -1142,6 +1145,7 @@ class RustExpr {
         // a reassignment.
         final fusedRoot = fuseWithin(f.expr);
         f.expr.expr = fusedRoot.expr;
+        currentBodyRoot = f.expr;
         scanLocals(f.expr);
         scanMutableRefLends(f.expr);
         scanSharedClosureArrays(f.expr);
@@ -1231,6 +1235,7 @@ class RustExpr {
         LoopCounterGuard.prepare(f.expr);
         PipelineExpander.expandRootExpr(f.expr);
         EnumQueryExpander.expandRootExpr(f.expr);
+        currentBodyRoot = f.expr;
         currentClass = cls;
         currentMethodName = f.field.name;
         currentLocalName = null;
@@ -1286,6 +1291,7 @@ class RustExpr {
         }
         final fusedRoot = fuseWithin(f.expr);
         f.expr.expr = fusedRoot.expr;
+        currentBodyRoot = f.expr;
         scanLocals(f.expr);
         scanMutableRefLends(f.expr);
         scanLocalFunctionFallibility(f.expr);
@@ -3068,6 +3074,261 @@ class RustExpr {
     }
 
     /**
+        Returns true when `e` is a non-null Haxe `String` field place whose
+        underlying Rust storage is already `UString`, so a `&UStr` view can
+        borrow directly with `.as_ustr()` without allocating `.to_ustring()`.
+    **/
+    function isDirectUStringPlace(e:TypedExpr):Bool {
+        if (!isStringType(e.t) || isNullType(e.t))
+            return false;
+        return switch (stripWrap(e).expr) {
+            case TField(_, FInstance(_, _, cf) | FAnon(cf) | FClosure(_, cf)):
+                cf.get().name != "length" && isStringType(cf.get().type) && !isNullType(cf.get().type);
+            case _: false;
+        };
+    }
+
+    /**
+        Conservative check for whether any sibling argument other than
+        `selfIndex` could mutate state (including `RefCell::borrow_mut()` or
+        `&mut self`), which would conflict with holding a direct field borrow
+        across the call argument list.
+    **/
+    function hasPotentiallyMutatingSibling(args:Array<TypedExpr>, selfIndex:Int):Bool {
+        for (j in 0...args.length) {
+            if (j == selfIndex)
+                continue;
+            if (exprCouldMutateForBorrow(args[j]))
+                return true;
+        }
+        return false;
+    }
+
+    function exprCouldMutateForBorrow(e:TypedExpr):Bool {
+        var found = false;
+        function walk(node:TypedExpr):Void {
+            if (found)
+                return;
+            switch (node.expr) {
+                case TCall(_, _) | TNew(_, _, _) | TBinop(OpAssign | OpAssignOp(_), _, _)
+                    | TUnop(OpIncrement | OpDecrement, _, _) | TThrow(_):
+                    found = true;
+                    return;
+                case TFunction(_):
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(node, walk);
+        }
+        walk(e);
+        return found;
+    }
+
+    /**
+        Render a `String` expression for a `&UStr` view slot. Direct `UString`
+        fields borrow in place without `.to_ustring()`, unless doing so could
+        hold a `RefCell` borrow across a mutating sibling argument.
+    **/
+    function renderStringViewExpr(e:TypedExpr, allowBorrowWithSiblings:Bool = true):String {
+        if (allowBorrowWithSiblings && isDirectUStringPlace(e)) {
+            final prev = renderingReadOnlyReceiver;
+            renderingReadOnlyReceiver = true;
+            final rendered = expr(e);
+            renderingReadOnlyReceiver = prev;
+            return rendered;
+        }
+        return expr(e);
+    }
+
+    /**
+        Avoid `.clone().to_vec()` double-copies by replacing a trailing
+        `.clone()` with a single `.to_vec()`.
+    **/
+    function toVecOnce(text:String):String {
+        final core = stripMatchingOuterParens(text);
+        if (StringTools.endsWith(core, ".to_vec()"))
+            return core;
+        if (StringTools.endsWith(core, ".clone()"))
+            return core.substr(0, core.length - ".clone()".length) + ".to_vec()";
+        return text + ".to_vec()";
+    }
+
+    /**
+        Conservative last-use move check for `SortedMapTableBuilder.build()` /
+        `SortedSetTableBuilder.build()`. Returns true when the receiver can be
+        consumed directly with `.build()` without `.clone().build()`:
+        - fresh constructor/call temporaries (`TCall`, `TNew`), or
+        - local variables (`TLocal(v)`) declared in the same function/closure
+          body, never referenced in any nested closure, never built inside a
+          loop that encloses them, and never referenced after this `.build()`.
+    **/
+    function canMoveSortedBuilderAtBuild(subj:TypedExpr):Bool {
+        final target = stripWrap(subj);
+        switch (target.expr) {
+            case TCall(_, _) | TNew(_, _, _):
+                return true;
+            case TLocal(v):
+                final root = currentBodyRoot;
+                if (root == null)
+                    return false;
+                if (paramVarIds.exists(v.id)
+                    || closureParamIds.exists(v.id)
+                    || sharedClosureArrays.exists(v.id)
+                    || sharedClosureScalars.exists(v.id))
+                    return false;
+                // 1. Disallow any capture/reference inside a nested closure.
+                var usedInClosure = false;
+                function scanClosures(node:TypedExpr, inClosure:Bool):Void {
+                    if (usedInClosure)
+                        return;
+                    switch (node.expr) {
+                        case TFunction(fn):
+                            scanClosures(fn.expr, true);
+                            return;
+                        case TLocal(local) if (inClosure && local.id == v.id):
+                            usedInClosure = true;
+                            return;
+                        case _:
+                    }
+                    TypedExprTools.iter(node, function(child) scanClosures(child, inClosure));
+                }
+                scanClosures(root, false);
+                if (usedInClosure)
+                    return false;
+                // 2. Walk the enclosing body in evaluation order.
+                var declaredLoopDepth:Null<Int> = null;
+                var targetLoopDepth:Null<Int> = null;
+                var seenTarget = false;
+                var unsafeAfter = false;
+                var walk:TypedExpr->Int->Void = null;
+                function walkOrderedChildren(children:Array<TypedExpr>, loopDepth:Int):Void {
+                    var priorMention = false;
+                    for (child in children) {
+                        if (unsafeAfter)
+                            return;
+                        final before = seenTarget;
+                        walk(child, loopDepth);
+                        if (seenTarget && !before && priorMention) {
+                            unsafeAfter = true;
+                            return;
+                        }
+                        if (mentionsLocal(child, v))
+                            priorMention = true;
+                    }
+                }
+                walk = function(node:TypedExpr, loopDepth:Int):Void {
+                    if (unsafeAfter)
+                        return;
+                    if (node == target) {
+                        if (seenTarget) {
+                            unsafeAfter = true;
+                            return;
+                        }
+                        seenTarget = true;
+                        targetLoopDepth = loopDepth;
+                        return;
+                    }
+                    switch (node.expr) {
+                        case TVar(declVar, init):
+                            if (init != null)
+                                walk(init, loopDepth);
+                            if (declVar.id == v.id) {
+                                declaredLoopDepth = loopDepth;
+                            }
+                        case TLocal(local) if (local.id == v.id):
+                            if (seenTarget) {
+                                unsafeAfter = true;
+                                return;
+                            }
+                        case TBlock(stmts):
+                            for (stmt in stmts)
+                                walk(stmt, loopDepth);
+                        case TCall(callee, callArgs):
+                            final ordered:Array<TypedExpr> = [callee];
+                            for (a in callArgs)
+                                ordered.push(a);
+                            walkOrderedChildren(ordered, loopDepth);
+                        case TNew(_, _, ctorArgs):
+                            walkOrderedChildren(ctorArgs, loopDepth);
+                        case TBinop(_, e1, e2):
+                            walkOrderedChildren([e1, e2], loopDepth);
+                        case TArray(e1, e2):
+                            walkOrderedChildren([e1, e2], loopDepth);
+                        case TIf(cond, eif, eelse):
+                            walk(cond, loopDepth);
+                            final seenBeforeBranch = seenTarget;
+                            walk(eif, loopDepth);
+                            final seenInIf = seenTarget && !seenBeforeBranch;
+                            if (eelse != null) {
+                                final savedSeen = seenTarget;
+                                seenTarget = seenBeforeBranch;
+                                walk(eelse, loopDepth);
+                                seenTarget = savedSeen || seenTarget;
+                            }
+                            if (seenInIf && eelse == null) {
+                                // Still keep seenTarget = true so any later use fails.
+                            }
+                        case TSwitch(subject, cases, edef):
+                            walk(subject, loopDepth);
+                            final seenBeforeSwitch = seenTarget;
+                            var seenInAnyArm = seenBeforeSwitch;
+                            for (c in cases) {
+                                seenTarget = seenBeforeSwitch;
+                                walk(c.expr, loopDepth);
+                                if (seenTarget)
+                                    seenInAnyArm = true;
+                            }
+                            if (edef != null) {
+                                seenTarget = seenBeforeSwitch;
+                                walk(edef, loopDepth);
+                                if (seenTarget)
+                                    seenInAnyArm = true;
+                            }
+                            seenTarget = seenInAnyArm;
+                        case TWhile(cond, body, _):
+                            walk(cond, loopDepth + 1);
+                            walk(body, loopDepth + 1);
+                        case TFor(_, iter, body):
+                            walk(iter, loopDepth);
+                            walk(body, loopDepth + 1);
+                        case TTry(tryExpr, catches):
+                            final seenBeforeTry = seenTarget;
+                            walk(tryExpr, loopDepth);
+                            final seenInTry = seenTarget && !seenBeforeTry;
+                            var seenInAny = seenTarget;
+                            for (ct in catches) {
+                                // If target occurred in tryExpr, keep seenTarget = true
+                                // so any reference in a catch arm sets unsafeAfter = true.
+                                seenTarget = seenBeforeTry || seenInTry;
+                                walk(ct.expr, loopDepth);
+                                if (seenTarget)
+                                    seenInAny = true;
+                            }
+                            seenTarget = seenInAny;
+                        case TObjectDecl(fields):
+                            walkOrderedChildren([for (f in fields) f.expr], loopDepth);
+                        case TArrayDecl(values):
+                            walkOrderedChildren(values, loopDepth);
+                        case TFunction(_):
+                            // Already checked for v.id references above.
+                        case _:
+                            TypedExprTools.iter(node, function(child) walk(child, loopDepth));
+                    }
+                }
+                walk(root, 0);
+                if (!seenTarget || unsafeAfter)
+                    return false;
+                if (declaredLoopDepth == null || targetLoopDepth == null)
+                    return false;
+                if (targetLoopDepth > declaredLoopDepth)
+                    return false;
+                return true;
+            case _:
+                return false;
+        }
+    }
+
+    /**
         A nullable String slot takes the owned conversion: an already
         converted rendering passes through, a std-String-shaped rendering
         wraps through UString::from, a plain rendering converts with
@@ -3094,7 +3355,7 @@ class RustExpr {
         a .name() label), which converts through UString::from first.
     **/
     function stringViewArg(arg:TypedExpr):String {
-        final rendered = expr(arg);
+        final rendered = isStringType(arg.t) ? renderStringViewExpr(arg, true) : expr(arg);
         if (!isStringType(arg.t))
             return rendered;
         return switch (stripWrap(arg).expr) {
@@ -3121,7 +3382,7 @@ class RustExpr {
         borrowed UStr view, which both owned and borrowed values carry.
     **/
     function stdStrViewArg(arg:TypedExpr):String {
-        final rendered = expr(arg);
+        final rendered = isStringType(arg.t) ? renderStringViewExpr(arg, true) : expr(arg);
         if (!isStringType(arg.t))
             return rendered;
         imports.requireType("runtime.UString", "UStr");
@@ -9988,7 +10249,7 @@ class RustExpr {
                     return "(" + access + ").as_ref()";
                 }
                 if (name != "length" && isConstructedStaticRead(subj) && StaticFieldHelper.isStringType(cf.get().type))
-                    return "(" + access + ").to_ustring()";
+                    return renderingReadOnlyReceiver ? access : "(" + access + ").to_ustring()";
                 if (name != "length" && isConstructedStaticRead(subj) && !isTypeCopy(cf.get().type) && !renderingReadOnlyReceiver)
                     return "(" + access + ").clone()";
                 if (name != "length" && isNullType(cf.get().type)) {
@@ -10007,7 +10268,7 @@ class RustExpr {
                     return access;
                 }
                 if (name != "length" && (isStringType(cf.get().type) || isRecordValueType(cf.get().type))) {
-                    return isStringType(cf.get().type) ? "(" + access + ").to_ustring()" : (renderingReadOnlyReceiver ? access : "(" + access + ").clone()");
+                    return isStringType(cf.get().type) ? (renderingReadOnlyReceiver ? access : "(" + access + ").to_ustring()") : (renderingReadOnlyReceiver ? access : "(" + access + ").clone()");
                 }
                 if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && !isTypeCopy(cf.get().type)
                     && !RustDecl.isBorrowedByteField(imports.selfModule, name)
@@ -12269,7 +12530,8 @@ class RustExpr {
                         final receiver = expr(args[0]);
                         final receiverText = StringTools.startsWith(receiver, "*") ? "(" + receiver + ")" : receiver;
                         return callWithSiblingReadHoist(receiverText + "." + RustImports.toSnakeCase(name), isOrderNeutralArg(args[0]),
-                            cf.get().type, args.slice(1), null, 1, mutableParamPositions(cf.get()), args[0].t, q);
+                            cf.get().type, args.slice(1), null, 1, mutableParamPositions(cf.get()), args[0].t, q,
+                            null, null, RustDecl.methodWritesReceiver(cf.get()));
                     }
                     return callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, null, 0, mutableParamPositions(cf.get()), null, q);
                 }
@@ -12281,7 +12543,7 @@ class RustExpr {
                     if (func != null && func.args.length == 1) {
                         final paramName = RustImports.toSnakeCase(func.args[0].v.name);
                         final keyExpr = expr(lambdaBody(func.expr));
-                        return "{\n    let mut _sorted = " + expr(receiver) + ".to_vec();\n    _sorted.sort_by_key(|" + paramName + "| " + keyExpr
+                        return "{\n    let mut _sorted = " + toVecOnce(expr(receiver)) + ";\n    _sorted.sort_by_key(|" + paramName + "| " + keyExpr
                             + ");\n    _sorted\n}";
                     }
                 }
@@ -12329,7 +12591,7 @@ class RustExpr {
             case TField(_, FStatic(c, cf)) if (c.get().module == "haxe.io.Bytes" && cf.get().name == "ofString" && args.length == 1):
                 return expr(args[0]) + ".as_bytes().to_vec()";
             case TField(_, FStatic(c, cf)) if (c.get().module == "haxe.io.Bytes" && cf.get().name == "concat" && args.length == 2):
-                return "{ let mut v = " + expr(args[0]) + ".to_vec(); v.extend_from_slice(&" + expr(args[1]) + "); v }";
+                return "{ let mut v = " + toVecOnce(expr(args[0])) + "; v.extend_from_slice(&" + expr(args[1]) + "); v }";
             case TField(_, FStatic(c, cf)) if (RustEmissionState.nodeFsExternFallibleMember(c.get(), cf.get().name)):
                 // The trace writer's file extern binds node:fs, which has
                 // no rust face; both members lower to the resident file
@@ -12777,11 +13039,12 @@ class RustExpr {
                     // A build consumes the builder in Rust, but Haxe
                     // builders are reference objects: the same builder can
                     // build again, and callers keep using it after a
-                    // build. Both builders derive Clone, so every build
-                    // clones its receiver and consumes the clone. Shared
-                    // (Mutex-guarded) receivers clone through the guard the
-                    // same way. (SharedClosureArrays, BuilderSnapshot)
-                    return ownedReceiver + ".clone().build()";
+                    // build. Consume directly when the receiver is a fresh
+                    // temporary or a provably last-use local; otherwise clone
+                    // and consume the clone. (SharedClosureArrays, BuilderSnapshot)
+                    return canMoveSortedBuilderAtBuild(subj)
+                        ? ownedReceiver + ".build()"
+                        : ownedReceiver + ".clone().build()";
                 }
                 if ((name == "get" || name == "has") && (isSortedTable(subj) || isSortedBuilder(subj))) {
                     final receiver = nullableMethodReceiver(subj, false, args);
@@ -12831,7 +13094,7 @@ class RustExpr {
                             // chain (paramOffset 1 reads the declared V slot)
                             // so the borrowed-binding and proven adaptations
                             // apply. (SortedPutValueAdaptation)
-                            renderCallArgs(cf.get().type, [args[1]], null, 1, null, subj.t);
+                            renderCallArgs(cf.get().type, [args[1]], null, 1, null, subj.t, null, null, null, true);
                         };
                         return nullableMethodReceiver(subj, true) + ".put(" + kExpr + ", " + vExpr + ")";
                     } else {
@@ -13110,7 +13373,7 @@ class RustExpr {
                     // A plain-class handle opens its Rc borrow before the
                     // function-field read so the closure read reaches the
                     // shared object. (ClassParamHandle)
-                    return "(" + expr(subj) + (receiverNeedsRcBorrow(subj) ? ".borrow()" : "") + "." + snake + ").borrow_mut()(" + renderCallArgs(cf.get().type, args, null, 0, null, subj.t) + ")";
+                    return "(" + expr(subj) + (receiverNeedsRcBorrow(subj) ? ".borrow()" : "") + "." + snake + ").borrow_mut()(" + renderCallArgs(cf.get().type, args, null, 0, null, subj.t, null, null, null, true) + ")";
                 }
                 final isMethodFallible = isFallibleCallee(c, cf, false);
                 final q = isFallible ? (isMethodFallible ? errorPropagationSuffix(c, cf, false) : "") : (isMethodFallible ? ".unwrap()" : "");
@@ -13234,7 +13497,7 @@ class RustExpr {
                     // into a &Rc<RefCell<T>>, so the receiver arg carries no
                     // extra borrow; a bare handle takes &handle.
                     final receiverArg = isInnerCall ? subjStr : (narrowed != null || receiverCarriesFallibleWrapper(subj) ? "" : "&") + subjStr;
-                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null);
+                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null, null, null, mutCall);
                     final allArgs = argsText.length > 0 ? receiverArg + ", " + argsText : receiverArg;
                     return clsName + "::" + callName + "(" + allArgs + ")" + q;
                 }
@@ -13242,7 +13505,7 @@ class RustExpr {
                 final receiverOrderNeutral = narrowed == null && !throughGuardClone
                     && !receiverCarriesFallibleWrapper(subj) && isOrderNeutralArg(subj);
                 return callWithSiblingReadHoist(callReceiver + "." + snake, receiverOrderNeutral, cf.get().type, args, null, 0,
-                    mutableParamPositions(cf.get()), subj.t, q);
+                    mutableParamPositions(cf.get()), subj.t, q, null, null, mutCall);
             case TField(_, FStatic(c, cf)):
                 final cls = c.get();
                 final name = cf.get().name;
@@ -13684,7 +13947,7 @@ class RustExpr {
                 // A fallible local function returns Result; propagate the
                 // throw to the enclosing error domain at the call.
                 final localQ = fallibleLocalFunctionErrors.exists(v.id) ? (isFallible ? "?" : ".unwrap()") : "";
-                return expr(fn) + ".borrow_mut()(" + renderCallArgs(fn.t, args) + ")" + localQ;
+                return expr(fn) + ".borrow_mut()(" + renderCallArgs(fn.t, args, null, 0, null, null, null, null, null, true) + ")" + localQ;
             case _:
                 // A class-static callee has typed parameters: when any of
                 // them is a mutable-reference position, the args must route
@@ -13693,8 +13956,13 @@ class RustExpr {
                 switch (stripWrap(fn).expr) {
                     case TField(_, FStatic(c, cf)) | TField(_, FInstance(c, _, cf)):
                         final positions = mutableParamPositions(cf.get());
-                        if (positions.length > 0)
-                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "");
+                        if (positions.length > 0) {
+                            final recvMut = switch (stripWrap(fn).expr) {
+                                case TField(_, FInstance(_, _, _)): RustDecl.methodWritesReceiver(cf.get());
+                                case _: false;
+                            };
+                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "", null, null, recvMut);
+                        }
                     case _:
                 }
                 // A function value reached here (a returned function, a cast,
@@ -13838,7 +14106,15 @@ class RustExpr {
                 indent(2) + "let mut " + RustImports.toSnakeCase(localName(v)) + " = ("
                     + RustImports.toSnakeCase(localName(v)) + ").clone();"
         ];
-        final body = mutShadows.concat(coalescingNormalizationLines(f.expr, 2, [for (a in f.args) a.v.name]).concat(blockLines(statementsOf(f.expr), 2, true)));
+        final previousBodyRoot = currentBodyRoot;
+        currentBodyRoot = f.expr;
+        final body = try {
+            mutShadows.concat(coalescingNormalizationLines(f.expr, 2, [for (a in f.args) a.v.name]).concat(blockLines(statementsOf(f.expr), 2, true)));
+        } catch (e:Dynamic) {
+            currentBodyRoot = previousBodyRoot;
+            throw e;
+        }
+        currentBodyRoot = previousBodyRoot;
         returnUnsigned = previousReturnUnsigned;
         returnTypeName = previousReturnTypeName;
         currentReturnType = previousReturnType;
@@ -15282,8 +15558,7 @@ class RustExpr {
         // ReadOnlyArray literals and direct static arrays are emitted as Rust
         // arrays, while an owned constructor slot is Vec<T>.
         if (StaticFieldHelper.isArrayType(expected) && StaticFieldHelper.isArrayType(arg.t)) {
-            if (!StringTools.endsWith(text, ".to_vec()"))
-                return text + ".to_vec()";
+            return toVecOnce(text);
         }
         // A value expression can still be rendered as a borrow after a
         // field or parameter read. Clone the referent to produce the
@@ -15582,7 +15857,7 @@ class RustExpr {
                         case TConst(TString(_)): "&(" + argStr + ")";
                         case _ if (nullableStringViewArg(arg)): "(" + expr(arg) + ").as_deref().unwrap_or(UStr::new(&[]))";
                         case TLocal(v) if (isBorrowedParamLocal(v)): argStr;
-                        case _: ustringViewShapedText(argStr);
+                        case _: ustringViewShapedText(renderStringViewExpr(arg, !hasPotentiallyMutatingSibling(args, i)));
                     });
                     continue;
                 }
@@ -18116,7 +18391,7 @@ class RustExpr {
     function renderCallArgs(fnType:Null<Type>, args:Array<TypedExpr>, signedPositions:Null<Array<Int>> = null, paramOffset:Int = 0,
             mutablePositions:Null<Array<Int>> = null, receiverType:Null<Type> = null,
             hoistOut:Null<Array<{name:String, bind:String}>> = null, fallibleBlockIdx:Null<Array<Int>> = null,
-            fallibleBlockKey:Null<String> = null):String {
+            fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false):String {
         final paramTypes = if (fnType != null) {
             final applied = appliedReceiverParamTypes(fnType, receiverType);
             if (applied != null)
@@ -18617,11 +18892,18 @@ class RustExpr {
                         argStr = "&(" + argStr + "u32)";
                     }
                     if (!stdTableReceiver && stringLikeType(pt) && stringLikeType(arg.t)) {
+                        final callReceiverMayMutate = receiverMayMutate || (receiverType != null && (
+                            (mutablePositions != null && mutablePositions.length > 0)
+                            || switch (Context.follow(receiverType)) {
+                                case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                                case _: false;
+                            }
+                        ));
                         argStr = switch (stripWrap(arg).expr) {
                             case TConst(TString(_)): argStr;
                             case _ if (nullableStringViewArg(arg)): "(" + expr(arg) + ").as_deref().unwrap_or(UStr::new(&[]))";
                             case TLocal(v) if (isBorrowedParamLocal(v)): expr(arg);
-                            case _: ustringViewShapedText(expr(arg));
+                            case _: ustringViewShapedText(renderStringViewExpr(arg, !callReceiverMayMutate && !hasPotentiallyMutatingSibling(args, i)));
                         };
                     }
                 } else if (isRecordValueType(arg.t) && switch (stripWrap(arg).expr) {
@@ -18719,7 +19001,17 @@ class RustExpr {
             // to_vec) are wrapped: a &-prefixed reference into the borrow
             // must keep its lifetime, and a hoisted sibling read already
             // binds ahead of the call. (HandleBorrowCallArgScope)
-            if (StringTools.contains(argStr, ".borrow()")
+            final hasRefCellBorrow = StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()");
+            if (hasRefCellBorrow
+                && !StringTools.startsWith(argStr, "&")
+                && !(hoistOut != null && hoistNames.exists(i))
+                && StringTools.endsWith(argStr, ".as_ustr()")) {
+                final innerUstr = stripMatchingOuterParens(argStr.substr(0, argStr.length - ".as_ustr()".length));
+                if (StringTools.endsWith(innerUstr, ".to_ustring()")) {
+                    final temp = freshRegionName("__handle_read");
+                    argStr = "{ let " + temp + " = " + innerUstr + "; " + temp + " }.as_ustr()";
+                }
+            } else if (hasRefCellBorrow
                 && !StringTools.startsWith(argStr, "&")
                 && !(hoistOut != null && hoistNames.exists(i))
                 && (StringTools.endsWith(argStr, ".clone()")
@@ -18893,11 +19185,11 @@ class RustExpr {
     **/
     function callWithSiblingReadHoist(callee:String, calleeOrderNeutral:Bool, fnType:Null<Type>, args:Array<TypedExpr>,
             signedPositions:Null<Array<Int>>, paramOffset:Int, mutablePositions:Array<Int>, receiverType:Null<Type>, suffix:String,
-            fallibleBlockIdx:Null<Array<Int>> = null, fallibleBlockKey:Null<String> = null):String {
+            fallibleBlockIdx:Null<Array<Int>> = null, fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false):String {
         if (!calleeOrderNeutral || mutablePositions.length == 0)
-            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey) + ")" + suffix;
+            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate) + ")" + suffix;
         final hoist:Array<{name:String, bind:String}> = [];
-        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey) + ")" + suffix;
+        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate) + ")" + suffix;
         if (hoist.length == 0)
             return text;
         return "{ " + [for (h in hoist) "let " + h.name + " = " + h.bind + ";"].join(" ") + " " + text + " }";
