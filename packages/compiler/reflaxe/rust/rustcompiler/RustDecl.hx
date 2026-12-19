@@ -2566,6 +2566,18 @@ class RustDecl {
                     && StringTools.startsWith(pType, "Option<Vec<")
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, true, false)) {
                     pType = optVecRefTypeName(pType);
+                } else if (isStructRefCandidateType(a.type)
+                    && !StringTools.startsWith(pType, "&")
+                    && !StringTools.startsWith(pType, "Rc<")
+                    && !StringTools.startsWith(pType, "Box<")
+                    && !StringTools.startsWith(pType, "Option<")
+                    && !StringTools.startsWith(pType, "Vec<")
+                    && !StringTools.startsWith(pType, "dyn ")
+                    && !StringTools.startsWith(pType, "UString")
+                    && !StringTools.startsWith(pType, "UStr")
+                    && !StringTools.startsWith(pType, "Sorted")
+                    && isReadOnlyStructParam(cls, f.field, f.expr, a.name, true, false)) {
+                    pType = "&" + pType;
                 }
                 expr.setArgType(a.name, pType);
                 final mut = mutatedArg && !StringTools.startsWith(pType, "&mut") ? "mut " : "";
@@ -2909,6 +2921,185 @@ class RustDecl {
             haxe.macro.TypedExprTools.iter(e, walk);
         }
         walk(body);
+        return safe;
+    }
+
+    public static function isStructRefCandidateType(t:Null<Type>):Bool {
+        if (t == null)
+            return false;
+        switch (t) {
+            case TAbstract(a, _) if (a.get().name == "Null"):
+                return false;
+            case _:
+        }
+        return switch (Context.follow(t)) {
+            case TInst(c, params):
+                final cls = c.get();
+                params.length == 0
+                    && !cls.isInterface
+                    && !cls.isExtern
+                    && cls.superClass == null
+                    && !usesHandleIdentity(cls)
+                    && !RuntimeResidents.isResident(cls.module)
+                    && cls.name != "Array"
+                    && cls.name != "String"
+                    && cls.name != "StringBuf"
+                    && cls.name != "Class"
+                    && cls.name != "Dynamic"
+                    && !(cls.pack.join(".") == "haxe.io" && cls.name == "Bytes")
+                    && !StringTools.startsWith(cls.name, "SortedMap")
+                    && !StringTools.startsWith(cls.name, "SortedSet")
+                    && !StringTools.startsWith(cls.name, "SortedTable");
+            case _: false;
+        };
+    }
+
+    static var readOnlyStructParamCache:Map<String, Bool> = new Map();
+
+    public static function isReadOnlyStructParam(
+        cls:Null<ClassType>,
+        cf:ClassField,
+        body:Null<TypedExpr>,
+        name:String,
+        isStatic:Bool,
+        isTraitImpl:Bool = false,
+        visited:Null<Map<String, Bool>> = null,
+        cycleFlag:Null<Array<Bool>> = null
+    ):Bool {
+        if (body == null || isTraitImpl)
+            return false;
+        if (cls != null && (cls.isExtern || cls.isInterface))
+            return false;
+        if (cf.isExtern || cf.meta.has(":extern"))
+            return false;
+        if (!isStatic && (cls == null || cls.superClass != null || usesHandleIdentity(cls) || isVirtualOrInterfaceMethod(cls, cf, false)))
+            return false;
+        final clsKey = cls != null ? cls.module + "." + cls.name : "";
+        final visitKey = clsKey + "::" + (isStatic ? "s:" : "i:") + cf.name + "::" + name;
+        if (readOnlyStructParamCache.exists(visitKey))
+            return readOnlyStructParamCache.get(visitKey);
+        if (argIsMutated(body, name)) {
+            readOnlyStructParamCache.set(visitKey, false);
+            return false;
+        }
+        if (visited == null)
+            visited = new Map();
+        if (cycleFlag == null)
+            cycleFlag = [false];
+        if (visited.exists(visitKey)) {
+            cycleFlag[0] = true;
+            return false;
+        }
+        final cycleMark = cycleFlag[0];
+        visited.set(visitKey, true);
+        var safe = true;
+        function containsBareLocal(e:TypedExpr):Bool {
+            return switch (e.expr) {
+                case TLocal(v): v.name == name;
+                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
+                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
+                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
+                case _: false;
+            };
+        }
+        function walkClosure(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TLocal(v) if (v.name == name):
+                    safe = false;
+                case _:
+                    haxe.macro.TypedExprTools.iter(e, walkClosure);
+            }
+        }
+        function walk(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TFunction(fn):
+                    walkClosure(fn.expr);
+                    return;
+                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
+                    safe = false;
+                    return;
+                case TThrow(ex) if (containsBareLocal(ex)):
+                    safe = false;
+                    return;
+                case TBinop(OpAssign | OpAssignOp(_) | OpEq | OpNotEq, lhs, rhs)
+                    if (containsBareLocal(lhs) || containsBareLocal(rhs)):
+                    safe = false;
+                    return;
+                case TVar(_, init) if (init != null && containsBareLocal(init)):
+                    safe = false;
+                    return;
+                case TObjectDecl(fields):
+                    for (fl in fields)
+                        if (containsBareLocal(fl.expr)) {
+                            safe = false;
+                            return;
+                        }
+                case TArrayDecl(elems):
+                    for (el in elems)
+                        if (containsBareLocal(el)) {
+                            safe = false;
+                            return;
+                        }
+                case TNew(_, _, args):
+                    for (a in args)
+                        if (containsBareLocal(a)) {
+                            safe = false;
+                            return;
+                        }
+                case TCall(target, args):
+                    switch (target.expr) {
+                        case TField(_, FStatic(c, calleeCf)):
+                            final calleeCls = c.get();
+                            final calleeField = calleeCf.get();
+                            final calleeRaw = calleeField.expr();
+                            final calleeBody = calleeRaw != null ? (switch (calleeRaw.expr) { case TFunction(tf): tf.expr; case _: calleeRaw; }) : null;
+                            final calleeParams = switch (Context.follow(calleeField.type)) { case TFun(ps, _): ps; case _: null; };
+                            for (ai in 0...args.length) {
+                                if (!containsBareLocal(args[ai]))
+                                    continue;
+                                final acceptsRef = calleeParams != null && ai < calleeParams.length && calleeBody != null
+                                    && isStructRefCandidateType(calleeParams[ai].t)
+                                    && isReadOnlyStructParam(calleeCls, calleeField, calleeBody, calleeParams[ai].name, true, false, visited, cycleFlag);
+                                if (!acceptsRef) {
+                                    safe = false;
+                                    return;
+                                }
+                            }
+                        case TField(_, FInstance(c, _, calleeCf)):
+                            final calleeCls = c.get();
+                            final calleeField = calleeCf.get();
+                            final calleeRaw = calleeField.expr();
+                            final calleeBody = calleeRaw != null ? (switch (calleeRaw.expr) { case TFunction(tf): tf.expr; case _: calleeRaw; }) : null;
+                            final calleeParams = switch (Context.follow(calleeField.type)) { case TFun(ps, _): ps; case _: null; };
+                            for (ai in 0...args.length) {
+                                if (!containsBareLocal(args[ai]))
+                                    continue;
+                                final acceptsRef = calleeParams != null && ai < calleeParams.length && calleeBody != null
+                                    && isStructRefCandidateType(calleeParams[ai].t)
+                                    && isReadOnlyStructParam(calleeCls, calleeField, calleeBody, calleeParams[ai].name, false, false, visited, cycleFlag);
+                                if (!acceptsRef) {
+                                    safe = false;
+                                    return;
+                                }
+                            }
+                        case _:
+                            for (a in args)
+                                if (containsBareLocal(a)) {
+                                    safe = false;
+                                    return;
+                                }
+                    }
+                case _:
+            }
+            haxe.macro.TypedExprTools.iter(e, walk);
+        }
+        walk(body);
+        if (safe || cycleFlag[0] == cycleMark)
+            readOnlyStructParamCache.set(visitKey, safe);
         return safe;
     }
 
@@ -3544,6 +3735,19 @@ class RustDecl {
                     && StringTools.startsWith(pType, "Option<Vec<")
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl)) {
                     pType = optVecRefTypeName(pType);
+                } else if (interfaceShape == null
+                    && isStructRefCandidateType(a.type)
+                    && !StringTools.startsWith(pType, "&")
+                    && !StringTools.startsWith(pType, "Rc<")
+                    && !StringTools.startsWith(pType, "Box<")
+                    && !StringTools.startsWith(pType, "Option<")
+                    && !StringTools.startsWith(pType, "Vec<")
+                    && !StringTools.startsWith(pType, "dyn ")
+                    && !StringTools.startsWith(pType, "UString")
+                    && !StringTools.startsWith(pType, "UStr")
+                    && !StringTools.startsWith(pType, "Sorted")
+                    && isReadOnlyStructParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl)) {
+                    pType = "&" + pType;
                 }
                 expr.setArgType(a.name, pType);
                 final mentioned = argIsMentioned(f.expr, a.name) || coalescedParams.exists(a.name);
