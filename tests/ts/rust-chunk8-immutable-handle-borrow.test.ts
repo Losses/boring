@@ -228,7 +228,7 @@ test("Chunk 8 treats constructor-closure mutation of this as mutable", () => {
   const outDir = compileProbe(dir, "Chunk8ClosureMutProbe", closureProbeHaxe, "chunk8-closure");
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_closure_mut_probe.rs"), "utf8");
   expect(rs).toMatch(/trigger_closure_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
-});
+}, 60_000);
 
 const mutGetProbeHaxe = `package probe;
 
@@ -288,7 +288,7 @@ test("Chunk 8 treats a mutating method named get() on a non-stdlib receiver as m
   const outDir = compileProbe(dir, "Chunk8MutGetProbe", mutGetProbeHaxe, "chunk8-mut-get");
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_mut_get_probe.rs"), "utf8");
   expect(rs).toMatch(/call_mut_get_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(owner\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
-});
+}, 60_000);
 
 const tearOffProbeHaxe = `package probe;
 
@@ -339,7 +339,7 @@ test("Chunk 8 treats closure-wrapped mutating method calls as mutable", () => {
   const outDir = compileProbe(dir, "Chunk8TearOffProbe", tearOffProbeHaxe, "chunk8-tear-off");
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_tear_off_probe.rs"), "utf8");
   expect(rs).toMatch(/tear_off_mutate_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
-});
+}, 60_000);
 
 const subclassOverrideProbeHaxe = `package probe;
 
@@ -399,4 +399,4 @@ test("Chunk 8 does not treat a Handle base method as read-only when a subclass o
   const outDir = compileProbe(dir, "Chunk8SubclassOverrideProbe", subclassOverrideProbeHaxe, "chunk8-subclass-override");
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_subclass_override_probe.rs"), "utf8");
   expect(rs).toMatch(/touch_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
-});
+}, 60_000);

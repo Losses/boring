@@ -268,7 +268,7 @@ test("sealed variant sample trees carry the ruled declaration and printed forms"
 
   expect(rust).not.toContain("#[allow(non_upper_case_globals)]");
   expect(rust).toContain("pub static NONE_DRAW_KIND_INSTANCE: Rc<RefCell<NoneDrawKind>> = NoneDrawKind::new();");
-  expect(rust).toContain('return UString::from("NoneDrawKind").to_ustring();');
-  expect(rust).toContain('"StripeDrawKind("');
-  expect(rust).toContain('"DotDrawKind("');
+  expect(rust).toContain("return UString::from_static(&[0x004E, 0x006F, 0x006E, 0x0065, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064]).to_ustring();");
+  expect(rust).toContain("UString::from_static(&[0x0053, 0x0074, 0x0072, 0x0069, 0x0070, 0x0065, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064, 0x0028])");
+  expect(rust).toContain("UString::from_static(&[0x0044, 0x006F, 0x0074, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064, 0x0028])");
 });

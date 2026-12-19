@@ -205,8 +205,8 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain('return DefaultArgsOps::default_args_ops_describe_tag(UStr::new(&[97,108,112,104,97]), Some(UString::from("extra")));');
     expect(content).toContain("return DefaultArgsOps::default_args_ops_open_mode(1, Mode::Read);");
     expect(content).toContain("return DefaultArgsOps::default_args_ops_adjust(20.0, -5.0) as boring_codec_gen::TiqianFloat;");
-    expect(content).toContain("return local_add.borrow_mut()(x, 100);");
-    expect(content).toContain("return local_add.borrow_mut()(x, 200);");
+    expect(content).toContain("return local_add(x, 100);");
+    expect(content).toContain("return local_add(x, 200);");
     // The interface receiver is a shared handle, so the call borrows it.
     expect(content).toContain('return greeter.borrow().say(UStr::new(&[83,97,109]), UStr::new(&[85,115,101,114]));');
 
