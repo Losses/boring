@@ -4402,24 +4402,43 @@ class RustExpr {
                 blockLocalIds.set(pid, true);
         }
         final localStackClosures:Array<Int> = [];
+        final stackClosureCandidates:Array<{idx:Int, v:TVar, fn:TFunc}> = [];
+        for (ci in 0...stmts.length) {
+            switch (stmts[ci].expr) {
+                case TVar(cv, cinit) if (cinit != null):
+                    switch (stripWrap(cinit).expr) {
+                        case TFunction(cfn) if (stmts.length - (ci + 1) <= 128):
+                            stackClosureCandidates.push({idx: ci, v: cv, fn: cfn});
+                        case _:
+                    }
+                case _:
+            }
+        }
+        var scPass = 0;
+        var scChanged = true;
+        while (scChanged && scPass < 3 && stackClosureCandidates.length > 0) {
+            scChanged = false;
+            scPass++;
+            for (cand in stackClosureCandidates) {
+                if (stackClosureIds.exists(cand.v.id))
+                    continue;
+                var fnRest = stmts.slice(cand.idx + 1);
+                if (trailingExprs != null)
+                    fnRest = fnRest.concat(trailingExprs);
+                final fnParamPos = analyzeStackClosure(cand.v, cand.fn, fnRest);
+                if (fnParamPos != null) {
+                    stackClosureIds.set(cand.v.id, true);
+                    if (fnParamPos.keys().hasNext())
+                        stackClosureFnParamPos.set(cand.v.id, fnParamPos);
+                    localStackClosures.push(cand.v.id);
+                    scChanged = true;
+                }
+            }
+        }
         var i = 0;
         while (i < stmts.length) {
             switch (stmts[i].expr) {
                 case TVar(v, init) if (init != null):
-                    switch (stripWrap(init).expr) {
-                        case TFunction(fn) if (stmts.length - (i + 1) <= 128):
-                            var fnRest = stmts.slice(i + 1);
-                            if (trailingExprs != null)
-                                fnRest = fnRest.concat(trailingExprs);
-                            final fnParamPos = analyzeStackClosure(v, fn, fnRest);
-                            if (fnParamPos != null) {
-                                stackClosureIds.set(v.id, true);
-                                if (fnParamPos.keys().hasNext())
-                                    stackClosureFnParamPos.set(v.id, fnParamPos);
-                                localStackClosures.push(v.id);
-                            }
-                        case _:
-                    }
                     if (!isTypeCopy(v.t) && !isNullType(v.t)) {
                         if (stmts.length - (i + 1) <= 32 && stmts.length - (i + 1) > 0) {
                             var aliasRest = stmts.slice(i + 1);
@@ -15232,8 +15251,10 @@ class RustExpr {
         the closure must stay boxed as Rc<RefCell<dyn FnMut...>>.
     **/
     function analyzeStackClosure(v:TVar, f:TFunc, rest:Array<TypedExpr>):Null<Map<Int, Bool>> {
-        if (v.capture
-            || mutated.exists(v.id)
+        // Do not reject on v.capture: Haxe sets capture=true on every local
+        // `function name() {}` declaration even when checkRest proves it
+        // never escapes.
+        if (mutated.exists(v.id)
             || reassignedLocals.exists(v.id)
             || sharedClosureArrays.exists(v.id)
             || sharedClosureScalars.exists(v.id)
@@ -15258,21 +15279,82 @@ class RustExpr {
         checkSelf(f.expr);
         if (selfRef)
             return null;
-        // Reject any capture that is reassigned or mutated (except shared Rc<RefCell<...>> locals).
+        function rootLocalId(e:TypedExpr):Null<Int> {
+            var inner = e;
+            while (true) {
+                switch (stripWrap(inner).expr) {
+                    case TLocal(l):
+                        return l.id;
+                    case TField(next, _) | TArray(next, _):
+                        inner = next;
+                    case _:
+                        return null;
+                }
+            }
+        }
+        function exprMentionsId(e:TypedExpr, targetId:Int):Bool {
+            var found = false;
+            function walk(node:TypedExpr):Void {
+                if (found)
+                    return;
+                switch (node.expr) {
+                    case TLocal(u) if (u.id == targetId):
+                        found = true;
+                        return;
+                    case _:
+                }
+                TypedExprTools.iter(node, walk);
+            }
+            walk(e);
+            return found;
+        }
+        // Find the last statement index in `rest` that mentions `v`.
+        // Under Rust NLL, a `&mut c` borrow held by `v` ends right after this statement.
+        var lastUseIdx = -1;
+        for (ri in 0...rest.length) {
+            if (exprMentionsId(rest[ri], v.id))
+                lastUseIdx = ri;
+        }
+        // Reject any capture that is reassigned or mutated (except shared Rc<RefCell<...>> locals),
+        // unless every access to `c` in `rest` occurs strictly after `lastUseIdx` and no other
+        // closure in `rest[0..lastUseIdx+1]` mentions `c` (Rule A: disjoint live range under NLL).
         final captures = closureOwnedCaptures(f);
         final mutatedCaps = captureMutatedCopies(f, captures);
         for (c in captures) {
             if (sharedClosureArrays.exists(c.id) || sharedClosureScalars.exists(c.id))
                 continue;
-            if (reassignedLocals.exists(c.id) || mutated.exists(c.id) || mutatedCaps.exists(c.id))
-                return null;
-            // Also check if `rest` calls a mutating method on `c`.
+            final cIsMut = reassignedLocals.exists(c.id) || mutated.exists(c.id) || mutatedCaps.exists(c.id);
+            if (cIsMut) {
+                if (lastUseIdx < 0)
+                    continue;
+                var conflict = false;
+                for (ri in 0...(lastUseIdx + 1)) {
+                    if (exprMentionsId(rest[ri], c.id)) {
+                        conflict = true;
+                        break;
+                    }
+                }
+                if (conflict)
+                    return null;
+                continue;
+            }
+            // Also check if `rest` mutates `c` via a mutating method call or direct field/index/local write.
             for (rs in rest) {
                 var restMut = false;
                 function checkRestMut(e:TypedExpr):Void {
                     if (restMut)
                         return;
                     switch (e.expr) {
+                        case TBinop(OpAssign | OpAssignOp(_), lhs, _):
+                            if (rootLocalId(lhs) == c.id) {
+                                restMut = true;
+                                return;
+                            }
+                        case TUnop(OpIncrement | OpDecrement, _, target):
+                            if (rootLocalId(target) == c.id) {
+                                restMut = true;
+                                return;
+                            }
                         case TCall(fnExpr, _):
                             switch (stripWrap(fnExpr).expr) {
                                 case TField(subj, FInstance(_, _, cf)):
@@ -15280,18 +15362,9 @@ class RustExpr {
                                         case TInst(ic, _) if (ic.get().isInterface): interfaceMethodWritesReceiver(ic, cf.get());
                                         case _: RustDecl.methodWritesReceiver(cf.get());
                                     };
-                                    if (isMut) {
-                                        var inner = subj;
-                                        while (true) {
-                                            switch (stripWrap(inner).expr) {
-                                                case TLocal(l):
-                                                    if (l.id == c.id)
-                                                        restMut = true;
-                                                    break;
-                                                case TField(next, _): inner = next;
-                                                case _: break;
-                                            }
-                                        }
+                                    if (isMut && rootLocalId(subj) == c.id) {
+                                        restMut = true;
+                                        return;
                                     }
                                 case _:
                             }
@@ -15305,7 +15378,8 @@ class RustExpr {
             }
         }
         // Track function-typed parameter indices that are always called directly
-        // inside `f.expr` and always passed inline function literals at every call site.
+        // inside `f.expr` (never inside a nested TFunction) and always passed
+        // inline function literals at every call site.
         final fnParamAllLiterals:Map<Int, Bool> = [];
         final fnParamIdToIdx:Map<Int, Int> = [];
         for (pi in 0...f.args.length) {
@@ -15314,13 +15388,18 @@ class RustExpr {
                 fnParamIdToIdx.set(f.args[pi].v.id, pi);
             }
         }
-        function checkParamUses(e:TypedExpr):Void {
+        function checkParamUses(e:TypedExpr, inNestedFn:Bool):Void {
             switch (e.expr) {
+                case TFunction(_):
+                    TypedExprTools.iter(e, child -> checkParamUses(child, true));
+                    return;
                 case TCall(callee, args):
                     switch (stripWrap(callee).expr) {
                         case TLocal(u) if (fnParamIdToIdx.exists(u.id)):
+                            if (inNestedFn)
+                                fnParamAllLiterals.set(fnParamIdToIdx.get(u.id), false);
                             for (a in args)
-                                checkParamUses(a);
+                                checkParamUses(a, inNestedFn);
                             return;
                         case _:
                     }
@@ -15329,10 +15408,10 @@ class RustExpr {
                     return;
                 case _:
             }
-            TypedExprTools.iter(e, checkParamUses);
+            TypedExprTools.iter(e, child -> checkParamUses(child, inNestedFn));
         }
         if (fnParamIdToIdx.keys().hasNext())
-            checkParamUses(f.expr);
+            checkParamUses(f.expr, false);
         // Verify every mention of `v` in `rest` is a direct callee `TCall(TLocal(v), args)`
         // and never inside an escaping closure.
         var escapes = false;
