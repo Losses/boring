@@ -3200,20 +3200,20 @@ class RustExpr {
                 var targetLoopDepth:Null<Int> = null;
                 var seenTarget = false;
                 var unsafeAfter = false;
+                var mentionCount = 0;
                 var walk:TypedExpr->Int->Void = null;
                 function walkOrderedChildren(children:Array<TypedExpr>, loopDepth:Int):Void {
-                    var priorMention = false;
+                    final priorMentionCount = mentionCount;
                     for (child in children) {
                         if (unsafeAfter)
                             return;
-                        final before = seenTarget;
+                        final beforeSeen = seenTarget;
+                        final beforeMentions = mentionCount;
                         walk(child, loopDepth);
-                        if (seenTarget && !before && priorMention) {
+                        if (seenTarget && !beforeSeen && beforeMentions > priorMentionCount) {
                             unsafeAfter = true;
                             return;
                         }
-                        if (mentionsLocal(child, v))
-                            priorMention = true;
                     }
                 }
                 walk = function(node:TypedExpr, loopDepth:Int):Void {
@@ -3240,6 +3240,7 @@ class RustExpr {
                                 unsafeAfter = true;
                                 return;
                             }
+                            mentionCount++;
                         case TBlock(stmts):
                             for (stmt in stmts)
                                 walk(stmt, loopDepth);
