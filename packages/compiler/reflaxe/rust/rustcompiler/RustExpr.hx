@@ -80,6 +80,11 @@ class RustExpr {
     // A field used as a method receiver remains borrowed; value reads clone
     // non-Copy fields unless this narrow receiver context applies.
     var renderingMethodReceiver:Bool = false;
+    // True while rendering a read-only place receiver (`.len()` or a `&self`
+    // method call such as `SortedMapTable::get/has/size/key_at/value_at`).
+    // Suppresses whole-field `.clone()` without upgrading `Rc<RefCell<...>>`
+    // borrows to `.borrow_mut()`. (ReadOnlyReceiverBorrow)
+    var renderingReadOnlyReceiver:Bool = false;
     // Whether the enclosing function's receiver is a mutable self reference.
     // Set once at function-body entry; the receiver-rendering flag above is
     // narrower and is overridden around each receiver, so this separate flag
@@ -575,6 +580,8 @@ class RustExpr {
                 isTypeCopy(targetType) ? fieldText : "(" + fieldText + ").clone()";
             case CLocalRead(name): RustImports.toSnakeCase(name);
             case CFieldAccess(CParameterRead(staticPath), ""): coalescingStaticFieldText(staticPath, targetType);
+            case CFieldAccess(CInstanceFieldRead(name), "length"):
+                rustU32Length("(self." + RustImports.toSnakeCase(name) + ").len()");
             case CFieldAccess(receiver, fieldName):
                 fieldName == "length" ? rustU32Length("(" + coalescingDefaultText(receiver,
                     targetType, false, nested, inClosure) + ").len()") : coalescingDefaultText(receiver, targetType, false, nested, inClosure) + "."
@@ -4841,13 +4848,16 @@ class RustExpr {
         // bound would panic at runtime. (LoopBoundImmutableRead)
         final prevAssignReceiver = renderingAssignTargetReceiver;
         final prevMethodReceiver = renderingMethodReceiver;
+        final prevReadOnlyReceiver = renderingReadOnlyReceiver;
         final prevMutatorReceiver = renderingInPlaceMutatorReceiver;
         renderingAssignTargetReceiver = false;
         renderingMethodReceiver = false;
+        renderingReadOnlyReceiver = false;
         renderingInPlaceMutatorReceiver = false;
         final result = loopBoundInner(bound);
         renderingAssignTargetReceiver = prevAssignReceiver;
         renderingMethodReceiver = prevMethodReceiver;
+        renderingReadOnlyReceiver = prevReadOnlyReceiver;
         renderingInPlaceMutatorReceiver = prevMutatorReceiver;
         return result;
     }
@@ -4867,7 +4877,7 @@ class RustExpr {
                     };
                     final narrowed = narrowedSubject(subj);
                     if (collapsed)
-                        return rustU32Length(expr(subj) + ".len()");
+                        return rustU32Length(readOnlyReceiverText(subj) + ".len()");
                     if (narrowed != null) {
                         optionNarrowingHitCount++;
                         return rustU32Length(narrowed + ".len()");
@@ -4879,7 +4889,7 @@ class RustExpr {
                 // count runs the bound past the end. (StringLengthLoopBound)
                 if (isString(subj))
                     return rustU32Length(stringUnitCount(expr(subj)));
-                return rustU32Length(expr(subj) + ".len()");
+                return rustU32Length(readOnlyReceiverText(subj) + ".len()");
             case TBinop(OpSub, value, amount):
                 // A length-minus-constant loop bound underflows when the
                 // collection is shorter than the constant: Haxe's signed
@@ -5348,14 +5358,14 @@ class RustExpr {
                     };
                     final narrowed = narrowedSubject(subj);
                     if (collapsed)
-                        return expr(subj) + ".len()";
+                        return readOnlyReceiverText(subj) + ".len()";
                     if (narrowed != null) {
                         optionNarrowingHitCount++;
                         return narrowed + ".len()";
                     }
                     return nullableLengthRead(expr(subj));
                 }
-                return expr(subj) + ".len()";
+                return readOnlyReceiverText(subj) + ".len()";
             case _:
                 if (errorTypeName == null || countOverflowVariant == null) {
                     // Haxe Int is u32; the T3 index form widens it to usize
@@ -6062,6 +6072,27 @@ class RustExpr {
     }
 
     function expr(e:TypedExpr):String {
+        if (renderingReadOnlyReceiver) {
+            final keepReadOnly = switch (e.expr) {
+                case TField(_, _) | TParenthesis(_) | TMeta(_, _) | TConst(TThis) | TLocal(_): true;
+                case _: false;
+            };
+            if (!keepReadOnly) {
+                renderingReadOnlyReceiver = false;
+                try {
+                    final result = exprInner(e);
+                    renderingReadOnlyReceiver = true;
+                    return result;
+                } catch (err:Dynamic) {
+                    renderingReadOnlyReceiver = true;
+                    throw err;
+                }
+            }
+        }
+        return exprInner(e);
+    }
+
+    function exprInner(e:TypedExpr):String {
         final int64Expr = int64Expression(e);
         if (int64Expr != null)
             return int64Expr;
@@ -6187,7 +6218,10 @@ class RustExpr {
             case TArray(arr, idx):
                 final mapReceiver = mapBackingReceiver(arr);
                 if (mapReceiver != null) {
-                    return expr(mapReceiver) + ".get(&" + rustMapKey(idx) + ").cloned()";
+                    final mapRecvText = readOnlyArgsSafeForReceiver(mapReceiver, [idx])
+                        ? readOnlyReceiverText(mapReceiver)
+                        : scopedReceiverClone(mapReceiver, [idx], expr(mapReceiver));
+                    return mapRecvText + ".get(&" + rustMapKey(idx) + ").cloned()";
                 }
                 final staticGuard = staticGuardOfNullable(arr, false);
                 if (staticGuard != null) {
@@ -7819,10 +7853,11 @@ class RustExpr {
         // type is not Null<T>; its field reads must unwrap the wrapper.
         return isImplicitNullableLocal(subj) && !isNullableCollapsedLocal(subj);
     }
-    function nullableMethodReceiver(subj:TypedExpr, mutable:Bool):String {
+    function nullableMethodReceiver(subj:TypedExpr, mutable:Bool, ?args:Array<TypedExpr>):String {
         // A has-guarded ternary local holds the bare inner value (its
         // declaration unwrapped the Option); reads must not force-read
         // again. (HasGuardedTernaryLocals)
+        final readOnly = !mutable && readOnlyArgsSafeForReceiver(subj, args);
         final guardedCollapse = switch (stripWrap(subj).expr) {
             case TLocal(v): nullableCollapsedLocals.exists(v.id)
                 || hasGuardedTernaryLocals.exists(v.id);
@@ -7831,7 +7866,9 @@ class RustExpr {
         final nullableFieldReceiver:Null<String> = switch (stripWrap(subj).expr) {
             case TField(base, FInstance(_, _, cf)) | TField(base, FAnon(cf)):
                 (isNullType(base.t) || fieldReceiverCarriesFallibleWrapper(base))
-                    ? expr(base) + ".as_ref().unwrap()." + RustImports.toSnakeCase(cf.get().name)
+                    ? (readOnly
+                        ? readOnlyReceiverText(base)
+                        : "(" + scopedReceiverClone(base, args, expr(base)) + ")") + ".as_ref().unwrap()." + RustImports.toSnakeCase(cf.get().name)
                     : null;
             case _: null;
         };
@@ -7857,14 +7894,20 @@ class RustExpr {
                 renderingInPlaceMutatorReceiver = previousMutatorReceiver;
                 return r;
             }
-            return expr(subj);
+            if (readOnly)
+                return readOnlyReceiverText(subj);
+            final cloned = expr(subj);
+            return scopedReceiverClone(subj, args, cloned);
         }
         final previousReceiverContext = renderingMethodReceiver;
+        final previousReadOnlyContext = renderingReadOnlyReceiver;
         final previousMutatorReceiver = renderingInPlaceMutatorReceiver;
         if (mutable) renderingMethodReceiver = true;
         if (mutable) renderingInPlaceMutatorReceiver = true;
+        if (readOnly) renderingReadOnlyReceiver = true;
         final base = expr(subj);
         renderingInPlaceMutatorReceiver = previousMutatorReceiver;
+        renderingReadOnlyReceiver = previousReadOnlyContext;
         renderingMethodReceiver = previousReceiverContext;
         // A null guard or a null-coalescing match already bound the inner
         // value; the binding holds the inner reference itself, so the
@@ -7876,7 +7919,7 @@ class RustExpr {
             return narrowed;
         }
         if (!receiverCarriesFallibleWrapper(subj))
-            return base;
+            return (!mutable && !readOnly) ? scopedReceiverClone(subj, args, base) : base;
         // A borrowed static/container expression is already the inner table
         // view. Calling as_ref on it asks Rust to find AsRef for
         // &SortedMapTable/&SortedSetTable and produces E0599. Keep the
@@ -7884,7 +7927,8 @@ class RustExpr {
         // (BorrowedSortedTableReceiver).
         if (borrowedSortedTableReceiver(base))
             return base;
-        return mutable ? "(" + base + ").as_mut().unwrap()" : "(" + base + ").as_ref().unwrap()";
+        final scoped = (!mutable && !readOnly) ? scopedReceiverClone(subj, args, base) : base;
+        return mutable ? "(" + base + ").as_mut().unwrap()" : "(" + scoped + ").as_ref().unwrap()";
     }
 
     /**
@@ -9739,8 +9783,8 @@ class RustExpr {
                 if (isImmutableLazyStatic(cls, cf.get())) {
                     // LazyLock owns its value. Static reads cross Haxe value
                     // boundaries, so clone the referent before passing it
-                    // to constructors.
-                    return "(*" + staticItemPath(cls, name) + ").clone()";
+                    // to constructors unless the caller only needs a read-only borrow.
+                    return renderingReadOnlyReceiver ? "(*" + staticItemPath(cls, name) + ")" : "(*" + staticItemPath(cls, name) + ").clone()";
                 }
                 if (isGuardStaticField(cls, name)) {
                     if (StaticFieldHelper.isConstruction(cf.get().expr()) && !StaticFieldHelper.isSelfConstruction(cf.get(), cls)) {
@@ -9855,11 +9899,11 @@ class RustExpr {
                     // container lengths join index arithmetic, so the read
                     // narrows here the way UStringPlatform end inlines.
                     if (RuntimeResidents.isResident(imports.selfModule)) {
-                        return RustConversions.narrowI32("(" + expr(subj) + ").len()");
+                        return RustConversions.narrowI32("(" + readOnlyReceiverText(subj) + ").len()");
                     }
                     if (i32ComparisonTarget)
-                        return "(" + RustConversions.narrowI32("(" + expr(subj) + ").len()") + ")";
-                    final receiver = expr(subj);
+                        return "(" + RustConversions.narrowI32("(" + readOnlyReceiverText(subj) + ").len()") + ")";
+                    final receiver = readOnlyReceiverText(subj);
                     final receiverText = StringTools.startsWith(receiver, "&*") ? "(" + receiver + ")" : receiver;
                     return RustConversions.truncate(receiverText + ".len()", "u32");
                 }
@@ -9884,7 +9928,7 @@ class RustExpr {
                 if (narrowedFull != null) {
                     optionNarrowingHitCount++;
                     final inner = getNullInnerType(cf.get().type);
-                    return isTypeCopy(inner) ? "*" + narrowedFull : "(*" + narrowedFull + ").clone()";
+                    return (isTypeCopy(inner) || renderingReadOnlyReceiver) ? "*" + narrowedFull : "(*" + narrowedFull + ").clone()";
                 }
                 // A null guard narrows the complete field path. For example,
                 // `glyph.bounds` is narrowed as one access path.
@@ -9945,7 +9989,7 @@ class RustExpr {
                 }
                 if (name != "length" && isConstructedStaticRead(subj) && StaticFieldHelper.isStringType(cf.get().type))
                     return "(" + access + ").to_ustring()";
-                if (name != "length" && isConstructedStaticRead(subj) && !isTypeCopy(cf.get().type))
+                if (name != "length" && isConstructedStaticRead(subj) && !isTypeCopy(cf.get().type) && !renderingReadOnlyReceiver)
                     return "(" + access + ").clone()";
                 if (name != "length" && isNullType(cf.get().type)) {
                     // `Std.string` and string comparisons observe nullable values;
@@ -9954,7 +9998,7 @@ class RustExpr {
                     // clones so the read produces an owned Option; the non-cloned form does not
                     // perform a move out of a reference. A method receiver keeps its
                     // borrow so mutations reach the original storage.
-                    if (!isTypeCopy(getNullInnerType(cf.get().type)) && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && switch (subj.expr) {
+                    if (!isTypeCopy(getNullInnerType(cf.get().type)) && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && switch (subj.expr) {
                         case TConst(TThis): true;
                         case _: isBorrowedExpression(subj) || StringTools.contains(subjStr, ".as_ref().unwrap()") || rcBorrow;
                     }) {
@@ -9963,9 +10007,9 @@ class RustExpr {
                     return access;
                 }
                 if (name != "length" && (isStringType(cf.get().type) || isRecordValueType(cf.get().type))) {
-                    return isStringType(cf.get().type) ? "(" + access + ").to_ustring()" : "(" + access + ").clone()";
+                    return isStringType(cf.get().type) ? "(" + access + ").to_ustring()" : (renderingReadOnlyReceiver ? access : "(" + access + ").clone()");
                 }
-                if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !isTypeCopy(cf.get().type)
+                if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && !isTypeCopy(cf.get().type)
                     && !RustDecl.isBorrowedByteField(imports.selfModule, name)
                     && switch (subj.expr) {
                         case TConst(TThis): true;
@@ -9984,7 +10028,7 @@ class RustExpr {
                 // double-reference clone. The `TThis` arm above already skips it;
                 // this arm reaches the same field through a borrowed subject or
                 // an Rc borrow, so it needs the same guard. (BorrowedByteFieldClone)
-                if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !isTypeCopy(cf.get().type)
+                if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && !isTypeCopy(cf.get().type)
                     && !RustDecl.isBorrowedByteField(imports.selfModule, name)
                     && (isBorrowedExpression(subj) || StringTools.contains(subjStr, ".as_ref().unwrap()") || rcBorrow)) {
                     return "(" + access + ").clone()";
@@ -10025,6 +10069,171 @@ class RustExpr {
         if (receiverNeedsRcBorrow(subj))
             text = text + (mut ? ".borrow_mut()" : ".borrow()");
         return text;
+    }
+
+    /**
+        Render a receiver expression for a read-only place operation (`.len()`
+        or a `&self` method call). Suppresses whole-field `.clone()` on owned
+        non-Copy fields without upgrading `Rc<RefCell<...>>` borrows to
+        `.borrow_mut()`. (ReadOnlyReceiverBorrow)
+    **/
+    function readOnlyReceiverText(subj:TypedExpr):String {
+        final previous = renderingReadOnlyReceiver;
+        renderingReadOnlyReceiver = true;
+        final text = expr(subj);
+        renderingReadOnlyReceiver = previous;
+        return text;
+    }
+
+    /**
+        Whether the receiver expression (or any prefix of field/array accesses)
+        crosses an `Rc<RefCell<...>>` borrow. (ReadOnlyReceiverBorrow)
+    **/
+    function receiverContainsRcBorrow(e:TypedExpr):Bool {
+        if (e == null)
+            return false;
+        var cur = stripWrap(e);
+        while (cur != null) {
+            if (receiverNeedsRcBorrow(cur) || receiverNeedsSharedLock(cur))
+                return true;
+            switch (cur.expr) {
+                case TField(inner, _):
+                    cur = stripWrap(inner);
+                case TArray(arr, _):
+                    cur = stripWrap(arr);
+                case _:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /**
+        When a RefCell-borrowed receiver falls back to cloning because an
+        argument expression may mutate or re-enter the RefCell, bind the clone
+        in a block so the temporary `Ref` guard drops before argument evaluation.
+        (ReadOnlyReceiverBorrow)
+    **/
+    function scopedReceiverClone(subj:TypedExpr, args:Null<Array<TypedExpr>>, rendered:String):String {
+        if (args != null && args.length > 0 && receiverContainsRcBorrow(subj)
+            && StringTools.endsWith(stripMatchingOuterParens(rendered), ".clone()")
+            && (StringTools.contains(rendered, ".borrow()") || StringTools.contains(rendered, ".borrow_mut()")))
+            return "{ let __recv = " + rendered + "; __recv }";
+        return rendered;
+    }
+
+    /**
+        Conservative borrow-safety check for read-only receiver borrowing:
+        - If the receiver crosses an `Rc<RefCell<...>>` borrow, any argument
+          containing a call, constructor, assignment, or increment/decrement
+          is unsafe because it could re-enter the same or an aliased RefCell.
+        - Otherwise, returns false if any argument expression mutates, calls a
+          method on, or passes the same root (`this` or the same local variable).
+        Pure arguments (literals, locals, arithmetic, and non-mutating field
+        reads) remain zero-clone. (ReadOnlyReceiverBorrow)
+    **/
+    function readOnlyArgsSafeForReceiver(subj:TypedExpr, args:Null<Array<TypedExpr>>):Bool {
+        if (args == null || args.length == 0)
+            return true;
+        final hasRcBorrow = receiverContainsRcBorrow(subj);
+        final root = receiverRootBase(subj);
+        if (!hasRcBorrow && root == null)
+            return true;
+        for (arg in args) {
+            if (arg != null && exprMayMutateOrCallOnRoot(arg, root, hasRcBorrow))
+                return false;
+        }
+        return true;
+    }
+
+    function receiverRootBase(e:TypedExpr):Null<String> {
+        return switch (stripWrap(e).expr) {
+            case TConst(TThis): "this";
+            case TLocal(v): "local:" + v.id;
+            case TField(inner, _): receiverRootBase(inner);
+            case TArray(arr, _): receiverRootBase(arr);
+            case _: null;
+        };
+    }
+
+    function exprMayMutateOrCallOnRoot(e:TypedExpr, root:Null<String>, hasRcBorrow:Bool):Bool {
+        var unsafe = false;
+        function exprMentionsRoot(node:TypedExpr):Bool {
+            if (root == null || node == null)
+                return false;
+            var found = false;
+            function find(n:TypedExpr) {
+                if (found || n == null)
+                    return;
+                if (receiverRootBase(n) == root) {
+                    found = true;
+                    return;
+                }
+                haxe.macro.TypedExprTools.iter(n, find);
+            }
+            find(node);
+            return found;
+        }
+        function walk(node:TypedExpr) {
+            if (unsafe || node == null)
+                return;
+            switch (node.expr) {
+                case TCall(fn, callArgs):
+                    if (hasRcBorrow) {
+                        unsafe = true;
+                        return;
+                    }
+                    switch (stripWrap(fn).expr) {
+                        case TField(recv, _):
+                            if (root != null && receiverRootBase(recv) == root) {
+                                unsafe = true;
+                                return;
+                            }
+                        case _:
+                    }
+                    for (a in callArgs) {
+                        if (exprMentionsRoot(a)) {
+                            unsafe = true;
+                            return;
+                        }
+                    }
+                    walk(fn);
+                    for (a in callArgs)
+                        walk(a);
+                case TNew(_, _, ctorArgs):
+                    if (hasRcBorrow) {
+                        unsafe = true;
+                        return;
+                    }
+                    for (a in ctorArgs) {
+                        if (exprMentionsRoot(a)) {
+                            unsafe = true;
+                            return;
+                        }
+                    }
+                    for (a in ctorArgs)
+                        walk(a);
+                case TBinop(OpAssign | OpAssignOp(_), lhs, rhs):
+                    if (hasRcBorrow || (root != null && receiverRootBase(lhs) == root)) {
+                        unsafe = true;
+                        return;
+                    }
+                    walk(lhs);
+                    walk(rhs);
+                case TUnop(OpIncrement | OpDecrement, _, lhs):
+                    if (hasRcBorrow || (root != null && receiverRootBase(lhs) == root)) {
+                        unsafe = true;
+                        return;
+                    }
+                    walk(lhs);
+                case TField(inner, _) if (hasRcBorrow && receiverContainsRcBorrow(inner)):
+                    walk(inner);
+                case _:
+                    haxe.macro.TypedExprTools.iter(node, walk);
+            }
+        }
+        walk(e);
+        return unsafe;
     }
 
     /**
@@ -11497,6 +11706,70 @@ class RustExpr {
         return subjectRead + ".__haxe_type_name() == " + nameTest;
     }
 
+    static function stripMatchingOuterParens(s:String):String {
+        var trimmed = StringTools.trim(s);
+        while (trimmed.length >= 2 && trimmed.charAt(0) == "(" && trimmed.charAt(trimmed.length - 1) == ")") {
+            var depth = 0;
+            var wrapsAll = true;
+            var inString = false;
+            var escaped = false;
+            for (i in 0...trimmed.length - 1) {
+                final ch = trimmed.charAt(i);
+                if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (ch == "\\") {
+                        escaped = true;
+                    } else if (ch == "\"") {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (ch == "\"") {
+                    inString = true;
+                } else if (ch == "(") {
+                    depth++;
+                } else if (ch == ")") {
+                    depth--;
+                    if (depth == 0) {
+                        wrapsAll = false;
+                        break;
+                    }
+                }
+            }
+            if (!wrapsAll) break;
+            trimmed = StringTools.trim(trimmed.substr(1, trimmed.length - 2));
+        }
+        return trimmed;
+    }
+
+    /**
+        Choose the loop binding for `Std.string` on a `SortedSet` / `SortedMap`.
+        When the expression crosses a `RefCell` borrow, keep the clone so the
+        temporary `Ref` guard drops at the `let __tbl = ...;` semicolon rather
+        than staying live across element `toString()` calls. Otherwise strip a
+        trailing `.clone()` (even inside matching outer parens) and borrow in
+        place. (ReadOnlyReceiverBorrow)
+    **/
+    function sortedTableStdStringBind(value:String):String {
+        if (StringTools.contains(value, ".borrow()") || StringTools.contains(value, ".borrow_mut()"))
+            return value;
+        final unwrapped = stripMatchingOuterParens(value);
+        final uncloned = StringTools.endsWith(unwrapped, ".clone()")
+            ? unwrapped.substr(0, unwrapped.length - 8)
+            : value;
+        return "&" + uncloned;
+    }
+
+    function renderSortedTableStdString(value:String, depth:Int, open:String, close:String, entryFmt:String, buildArgs:(String, String)->String):String {
+        imports.require("std::fmt::Write");
+        final index = depth == 0 ? "i" : "i" + depth;
+        final tbl = depth == 0 ? "__tbl" : "__tbl" + depth;
+        final bindVal = sortedTableStdStringBind(value);
+        final args = buildArgs(tbl, index);
+        return '{\n        let mut out = String::new();\n        out.push(\'${open}\');\n        let ${tbl} = ${bindVal};\n        let n = ${tbl}.size();\n        let mut ${index} = 0;\n        while ${index} < n {\n            if ${index} > 0 { out.push_str(", "); }\n            let _ = write!(out, "${entryFmt}", ${args});\n            ${index} += 1;\n        }\n        out.push(\'${close}\');\n        out\n    }';
+    }
+
     function stdStringType(t:Type, value:String, inConcat:Bool, origin:TypedExpr, depth:Int = 0, optionLocal:Bool = false):String {
         // Context.follow may expose the wrapped value type of Null<T> before
         // the category classifier runs. Preserve the Option match whenever
@@ -11563,16 +11836,13 @@ class RustExpr {
                 final bind = depth > 0 ? "&" + value : value;
                 '{\n        let mut out = String::new();\n        out.push(\'[\');\n        let arr = ${bind};\n        let n = arr.len();\n        let mut ${index} = 0usize;\n        while ${index} < n {\n            if ${index} > 0 { out.push_str(", "); }\n            let _ = write!(out, "{}", ${item});\n            ${index} += 1;\n        }\n        out.push(\']\');\n        out\n    }';
             case IsSortedSet(element):
-                imports.require("std::fmt::Write");
-                final index = depth == 0 ? "i" : "i" + depth;
-                final item = iterableItemText(element, stdStringType(element, value + ".at(" + index + ")", true, origin, depth + 1));
-                '{\n        let mut out = String::new();\n        out.push(\'[\');\n        let n = ${value}.size();\n        let mut ${index} = 0;\n        while ${index} < n {\n            if ${index} > 0 { out.push_str(", "); }\n            let _ = write!(out, "{}", ${item});\n            ${index} += 1;\n        }\n        out.push(\']\');\n        out\n    }';
+                renderSortedTableStdString(value, depth, "[", "]", "{}", (tbl, index) ->
+                    iterableItemText(element, stdStringType(element, tbl + ".at(" + index + ")", true, origin, depth + 1)));
             case IsSortedMap(key, val):
-                imports.require("std::fmt::Write");
-                final index = depth == 0 ? "i" : "i" + depth;
-                final itemKey = iterableItemText(key, stdStringType(key, value + ".key_at(" + index + ")", true, origin, depth + 1));
-                final itemVal = iterableItemText(val, stdStringType(val, value + ".value_at(" + index + ")", true, origin, depth + 1));
-                '{\n        let mut out = String::new();\n        out.push(\'{\');\n        let n = ${value}.size();\n        let mut ${index} = 0;\n        while ${index} < n {\n            if ${index} > 0 { out.push_str(", "); }\n            let _ = write!(out, "{}={}", ${itemKey}, ${itemVal});\n            ${index} += 1;\n        }\n        out.push(\'}\');\n        out\n    }';
+                renderSortedTableStdString(value, depth, "{", "}", "{}={}", (tbl, index) ->
+                    iterableItemText(key, stdStringType(key, tbl + ".key_at(" + index + ")", true, origin, depth + 1))
+                    + ", "
+                    + iterableItemText(val, stdStringType(val, tbl + ".value_at(" + index + ")", true, origin, depth + 1)));
             case IsTypeParameter:
                 state.memberPrintsTypeParam = true;
                 "format!(\"{:?}\", " + value + ")";
@@ -12111,10 +12381,18 @@ class RustExpr {
                 }
                 final snake = RustImports.toSnakeCase(name);
                 if (isMapType(subj.t)) {
-                    if (name == "exists" && args.length == 1)
-                        return expr(subj) + ".contains_key(&" + rustMapKey(args[0]) + ")";
-                    if (name == "get" && args.length == 1)
-                        return expr(subj) + ".get(&" + rustMapKey(args[0]) + ").cloned()";
+                    if (name == "exists" && args.length == 1) {
+                        final mapRecvText = readOnlyArgsSafeForReceiver(subj, args)
+                            ? readOnlyReceiverText(subj)
+                            : scopedReceiverClone(subj, args, expr(subj));
+                        return mapRecvText + ".contains_key(&" + rustMapKey(args[0]) + ")";
+                    }
+                    if (name == "get" && args.length == 1) {
+                        final mapRecvText = readOnlyArgsSafeForReceiver(subj, args)
+                            ? readOnlyReceiverText(subj)
+                            : scopedReceiverClone(subj, args, expr(subj));
+                        return mapRecvText + ".get(&" + rustMapKey(args[0]) + ").cloned()";
+                    }
                     if (name == "set" && args.length == 2)
                         return mutableReceiver(subj) + ".insert(" + rustMapKey(args[0]) + ", " + rustMapValue(args[1]) + ")";
                     if (name == "remove" && args.length == 1)
@@ -12506,7 +12784,7 @@ class RustExpr {
                     return ownedReceiver + ".clone().build()";
                 }
                 if ((name == "get" || name == "has") && (isSortedTable(subj) || isSortedBuilder(subj))) {
-                    final receiver = nullableMethodReceiver(subj, false);
+                    final receiver = nullableMethodReceiver(subj, false, args);
                     final call = receiver + "." + name + "(" + sortedRefArg(args[0]) + ")";
                     // SortedMap<K, Null<V>>.get returns Option<Option<V>> in
                     // Rust (the resident get wraps the stored Option<V>),
@@ -12523,13 +12801,13 @@ class RustExpr {
                     // Under a signed comparison target the read narrows to i32
                     // instead, matching the other operand's domain.
                     // (ResidentI32Comparison)
-                    final sizeRead = nullableMethodReceiver(subj, false) + ".size()";
+                    final sizeRead = nullableMethodReceiver(subj, false, args) + ".size()";
                     return i32ComparisonTarget
                         ? RustConversions.reinterpret(sizeRead, "i32")
                         : RustConversions.reinterpret(sizeRead, "u32");
                 }
                 if ((name == "keyAt" || name == "valueAt" || name == "at") && isSortedTable(subj)) {
-                    return nullableMethodReceiver(subj, false) + "." + RustImports.toSnakeCase(name) + "(" + castSignedI32(args[0]) + ")";
+                    return nullableMethodReceiver(subj, false, args) + "." + RustImports.toSnakeCase(name) + "(" + castSignedI32(args[0]) + ")";
                 }
                 if (name == "put" && isSortedBuilder(subj)) {
                     final kExpr = switch (args[0].expr) {
@@ -12574,7 +12852,7 @@ class RustExpr {
                     } else {
                         expr(args[0]);
                     };
-                    return nullableMethodReceiver(subj, false) + "." + name + "(" + kExpr + ")";
+                    return nullableMethodReceiver(subj, false, args) + "." + name + "(" + kExpr + ")";
                 }
                 if (name == "push") {
                     // An indexed element receiver must stay a place
@@ -12881,11 +13159,17 @@ class RustExpr {
                 // correct - it is wasteful on a collection and loses the
                 // internal state of a stateful object (a shaper, a
                 // classifier, a cache). (SelfFieldReceiverBorrow)
+                final consumesSelf = RustDecl.methodConsumesSelf(cf.get());
+                final readOnlySafe = !mutCall && !consumesSelf && readOnlyArgsSafeForReceiver(subj, args);
                 final previousReceiverContext = renderingMethodReceiver;
+                final previousReadOnlyContext = renderingReadOnlyReceiver;
                 final previousMutatorReceiver = renderingInPlaceMutatorReceiver;
-                renderingMethodReceiver = mutCall || isSelfRootedReceiver(subj);
+                renderingMethodReceiver = mutCall || (!readOnlySafe && !receiverContainsRcBorrow(subj) && isSelfRootedReceiver(subj));
+                renderingReadOnlyReceiver = readOnlySafe;
                 renderingInPlaceMutatorReceiver = inPlaceMutatorName(cf.get().name);
                 var subjText = expr(subj);
+                if (!readOnlySafe && !mutCall)
+                    subjText = scopedReceiverClone(subj, args, subjText);
                 // A fresh constructor of a shared implementor used directly
                 // as a receiver builds the shared handle inline, so the
                 // lock below reaches a real handle. (ClassHandleShare)
@@ -12896,6 +13180,7 @@ class RustExpr {
                     subjText = "Rc::new(RefCell::new(" + subjText + "))";
                 }
                 renderingInPlaceMutatorReceiver = previousMutatorReceiver;
+                renderingReadOnlyReceiver = previousReadOnlyContext;
                 renderingMethodReceiver = previousReceiverContext;
                 final narrowed = narrowedSubject(subj);
                 if (narrowed != null)
