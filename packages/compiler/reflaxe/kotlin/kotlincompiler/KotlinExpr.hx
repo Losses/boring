@@ -2023,8 +2023,7 @@ class KotlinExpr {
                 }
             }
             out.push(indent(depth) + "}");
-            if (decodeBoundary)
-                asListReturn.set(plan.arr.id, "asList()");
+            // mutableListOf<T>() already implements List<T> and has no .asList().
         } else {
             final boundStr = loopBound(plan.loop.bound);
             out.push(indent(depth) + "val " + arrName + " = Array(" + boundStr + ") { " + localName(plan.loop.index) + " ->");
