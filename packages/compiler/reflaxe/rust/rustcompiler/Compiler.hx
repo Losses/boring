@@ -540,6 +540,7 @@ class Compiler extends PluginCompiler<Compiler> {
         emitShim("std.Process", "process.rs", RustRuntime.PROCESS_SOURCE);
         emitShim("std.Functional", "functional.rs", RustRuntime.functionalSource());
         emitShim("std.IntText", "int_text.rs", RustRuntime.INT_TEXT_SOURCE);
+        emitShim("std.ReadOnlyArray", "shared_slice.rs", RustRuntime.SHARED_SLICE_SOURCE);
         emitShim(RustTestBinding.externModule(), RustTestBinding.shimPath(), RustRuntime.TEST_SOURCE);
 
         final emitDir = RuntimeConfig.emitDir();
@@ -563,6 +564,8 @@ class Compiler extends PluginCompiler<Compiler> {
                 runtimeMods.push("functional");
             if (state.shimsUsed.exists("std.IntText"))
                 runtimeMods.push("int_text");
+            if (state.shimsUsed.exists("std.ReadOnlyArray"))
+                runtimeMods.push("shared_slice");
             // The test shim file (RustTestBinding.shimPath, written above by
             // emitShim) is declared on shim usage like the other shims. The
             // compiled resident files (test_core, u_string, string_tools,
@@ -1483,6 +1486,7 @@ class Compiler extends PluginCompiler<Compiler> {
         RustSymbols.state = state;
         ErrorDomainRegistry.state = state;
         RustOwnershipSummary.reset();
+        RustDecl.resetCaches();
         CompilationUnits.registerFromModuleTypes(mtypes, false);
         // Asset carriers are test-unit modules like any other: they move
         // into the per-test support crate that needs them, so the library
@@ -1518,8 +1522,10 @@ class Compiler extends PluginCompiler<Compiler> {
                     break;
                 }
             }
-            if (allClone)
+            if (allClone) {
                 state.sealedCloneInterfaces.set(key, true);
+                RustDecl.resetCaches();
+            }
         }
         // A recursive interface (an implementor holding a Box<dyn SameTrait>)
         // only becomes Clone-capable once its own clone_box is decided, so
@@ -1539,6 +1545,7 @@ class Compiler extends PluginCompiler<Compiler> {
                 }
                 if (allClone) {
                     state.sealedCloneInterfaces.set(key, true);
+                    RustDecl.resetCaches();
                     changed = true;
                 }
             }

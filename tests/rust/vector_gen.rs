@@ -55,7 +55,7 @@ fn expected_records() -> Vec<GlyphMetrics> {
 
 #[test]
 fn decoded_binary_matches_expected_records() {
-    assert_eq!(VectorCodec::decode(VECTOR_BYTES), Ok(expected_records()));
+    assert_eq!(VectorCodec::decode(VECTOR_BYTES).as_deref(), Ok(expected_records().as_slice()));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn reencoding_reproduces_the_committed_bytes() {
 fn round_trip_preserves_every_record() {
     let encoded = VectorCodec::encode(&expected_records(), FloatWidth::F64);
     let decoded = encoded.and_then(|bytes| VectorCodec::decode(&bytes));
-    assert_eq!(decoded, Ok(expected_records()));
+    assert_eq!(decoded.as_deref(), Ok(expected_records().as_slice()));
 }
 
 #[test]

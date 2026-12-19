@@ -2321,7 +2321,11 @@ class RustDecl {
                     }
                 }
                 imports.require("std::sync::LazyLock");
-                final item = '${vis}static ${name}: LazyLock<${typeStr}> = LazyLock::new(|| ${expr.rawExpression(init)});';
+                final rawInit = expr.rawExpression(init);
+                final wrappedInit = (StringTools.startsWith(typeStr, "SharedSlice<") && !StringTools.startsWith(rawInit, "SharedSlice::"))
+                    ? 'SharedSlice::from_vec(${rawInit})'
+                    : rawInit;
+                final item = '${vis}static ${name}: LazyLock<${typeStr}> = LazyLock::new(|| ${wrappedInit});';
                 RustStaticRealization.verifyItem(mode, item, label, field.pos);
                 return [item];
             case ThreadAffine:
@@ -3218,8 +3222,17 @@ class RustDecl {
                 if (parts.fieldInits.exists(a.name) && !thisAsValue) {
                     final fieldType = getFieldOptType(cls, a.name);
                     final value = parts.fieldInits.get(a.name);
-                    if (fieldType != null && StringTools.startsWith(fieldType, "Option<")
-                        && !StringTools.startsWith(types.of(a.type, false), "Option<")
+                    final argTypeStr = types.of(a.type, false);
+                    if (fieldType != null && StringTools.startsWith(fieldType, "SharedSlice<")
+                        && (StringTools.startsWith(argTypeStr, "Vec<") || StringTools.startsWith(argTypeStr, "Option<Vec<"))
+                        && !StringTools.startsWith(value, "SharedSlice::")) {
+                        lines.push('            $sname: SharedSlice::from_vec($value),');
+                    } else if (fieldType != null && StringTools.startsWith(fieldType, "Option<SharedSlice<")
+                        && StringTools.startsWith(argTypeStr, "Vec<")
+                        && value != "None" && !StringTools.startsWith(value, "Some(")) {
+                        lines.push('            $sname: Some(SharedSlice::from_vec($value)),');
+                    } else if (fieldType != null && StringTools.startsWith(fieldType, "Option<")
+                        && !StringTools.startsWith(argTypeStr, "Option<")
                         && value != "None" && !StringTools.startsWith(value, "Some(")) {
                         lines.push('            $sname: Some($value),');
                     } else {
@@ -3288,6 +3301,13 @@ class RustDecl {
                         // non-Copy parameter the body still reads must not be
                         // moved into the literal; clone it there instead.
                         lines.push('            $sname: $sname.clone(),');
+                    } else if (StringTools.startsWith(fieldTypeStr, "SharedSlice<")
+                        && (StringTools.startsWith(argTypeStr, "Vec<") || StringTools.startsWith(argTypeStr, "Option<Vec<"))) {
+                        lines.push('            $sname: SharedSlice::from_vec($sname),');
+                    } else if (StringTools.startsWith(fieldTypeStr, "Option<SharedSlice<") && StringTools.startsWith(argTypeStr, "Option<Vec<")) {
+                        lines.push('            $sname: match $sname { Some(v) => Some(SharedSlice::from_vec(v)), None => None },');
+                    } else if (StringTools.startsWith(fieldTypeStr, "Option<SharedSlice<") && StringTools.startsWith(argTypeStr, "Vec<")) {
+                        lines.push('            $sname: Some(SharedSlice::from_vec($sname)),');
                     } else {
                         // A generic class constructor borrows its type
                         // parameter (RustType parameter face) while the field
@@ -4399,6 +4419,24 @@ lines.push("        }");
         return true;
     }
 
+    static var cloneClassCache:Map<String, Bool> = new Map();
+    static var cloneClassVisiting:Map<String, Bool> = new Map();
+    static var cloneHitDepthCap:Bool = false;
+    static var cloneHitCycle:Bool = false;
+
+    public static function resetCaches():Void {
+        cloneClassCache = new Map();
+        cloneClassVisiting = new Map();
+        cloneHitDepthCap = false;
+        cloneHitCycle = false;
+    }
+
+    static function cloneCacheKey(kind:String, cls:ClassType, root:Null<ClassType>, selfIfaceKey:Null<String>):String {
+        final rootKey = root != null ? root.module + "::" + root.name : "";
+        final ifaceKey = selfIfaceKey != null ? selfIfaceKey : "";
+        return kind + "|" + rootKey + "|" + ifaceKey + "|" + cls.module + "::" + cls.name;
+    }
+
     function isCloneType(t:Type):Bool {
         return isCloneTypeDepth(t, 0, null, state.sealedCloneInterfaces, null);
     }
@@ -4476,8 +4514,24 @@ lines.push("        }");
         alias chain from recursing forever.
     **/
     static function dataClassFieldsAllClone(cls:ClassType, depth:Int, root:Null<ClassType>, sealedCloneInterfaces:Map<String, Bool>, selfIfaceKey:Null<String>):Bool {
-        if (depth > 8)
+        if (depth > 8) {
+            cloneHitDepthCap = true;
             return false;
+        }
+        final clsKey = cls.module + "::" + cls.name;
+        if (cloneClassVisiting.exists(clsKey)) {
+            cloneHitCycle = true;
+            return true;
+        }
+        final key = cloneCacheKey("D", cls, root, selfIfaceKey);
+        if (cloneClassCache.exists(key))
+            return cloneClassCache.get(key);
+        final prevCap = cloneHitDepthCap;
+        final prevCycle = cloneHitCycle;
+        cloneHitDepthCap = false;
+        cloneHitCycle = false;
+        cloneClassVisiting.set(clsKey, true);
+        var allClone = true;
         // `fields` lists instance members only; statics live on `statics`.
         for (f in cls.fields.get()) {
             switch (f.kind) {
@@ -4485,10 +4539,19 @@ lines.push("        }");
                     continue;
                 case _:
             }
-            if (!isCloneTypeDepth(f.type, depth + 1, root, sealedCloneInterfaces, selfIfaceKey))
-                return false;
+            if (!isCloneTypeDepth(f.type, depth + 1, root, sealedCloneInterfaces, selfIfaceKey)) {
+                allClone = false;
+                break;
+            }
         }
-        return true;
+        cloneClassVisiting.remove(clsKey);
+        final hitCap = cloneHitDepthCap;
+        final hitCycle = cloneHitCycle;
+        cloneHitDepthCap = prevCap || hitCap;
+        cloneHitCycle = prevCycle || hitCycle;
+        if (!hitCap && (!hitCycle || !allClone))
+            cloneClassCache.set(key, allClone);
+        return allClone;
     }
 
     /**
@@ -4515,24 +4578,49 @@ lines.push("        }");
         `.clone()` calls depend on.
     **/
     static function plainClassAllClone(cls:ClassType, depth:Int, root:Null<ClassType>, sealedCloneInterfaces:Map<String, Bool>, selfIfaceKey:Null<String>):Bool {
-        if (depth > 8)
+        if (depth > 8) {
+            cloneHitDepthCap = true;
             return false;
+        }
         // Only business classes join the plain-class descent; std/haxe
         // wrappers keep their explicit Clone list above.
         if (!isRecordModule(cls.module))
             return false;
         if (cls.params.length > 0 || StaticFieldHelper.hasSelfConstructionStatic(cls))
             return false;
+        final clsKey = cls.module + "::" + cls.name;
+        if (cloneClassVisiting.exists(clsKey)) {
+            cloneHitCycle = true;
+            return true;
+        }
+        final key = cloneCacheKey("P", cls, root, selfIfaceKey);
+        if (cloneClassCache.exists(key))
+            return cloneClassCache.get(key);
+        final prevCap = cloneHitDepthCap;
+        final prevCycle = cloneHitCycle;
+        cloneHitDepthCap = false;
+        cloneHitCycle = false;
+        cloneClassVisiting.set(clsKey, true);
+        var allClone = true;
         for (f in cls.fields.get()) {
             switch (f.kind) {
                 case FMethod(_):
                     continue;
                 case _:
             }
-            if (!isCloneTypeDepth(f.type, depth + 1, root, sealedCloneInterfaces, selfIfaceKey))
-                return false;
+            if (!isCloneTypeDepth(f.type, depth + 1, root, sealedCloneInterfaces, selfIfaceKey)) {
+                allClone = false;
+                break;
+            }
         }
-        return true;
+        cloneClassVisiting.remove(clsKey);
+        final hitCap = cloneHitDepthCap;
+        final hitCycle = cloneHitCycle;
+        cloneHitDepthCap = prevCap || hitCap;
+        cloneHitCycle = prevCycle || hitCycle;
+        if (!hitCap && (!hitCycle || !allClone))
+            cloneClassCache.set(key, allClone);
+        return allClone;
     }
 
     function isAllCopy(fields:Array<ClassField>):Bool {

@@ -129,7 +129,12 @@ class RustType {
                         imports.require("std::collections::HashMap");
                         "HashMap<" + of(params[0]) + ", " + of(params[1]) + ">";
                     case "std.ReadOnlyArray" | "ReadOnlyArray":
-                        isParam ? "&[" + of(params[0]) + "]" : "Vec<" + of(params[0]) + ">";
+                        if (isParam) {
+                            "&[" + of(params[0]) + "]";
+                        } else {
+                            imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                            "SharedSlice<" + of(params[0]) + ">";
+                        }
                     case "haxe.Int64":
                         "i64";
                     case _: of(abs.type, isParam);

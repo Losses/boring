@@ -2785,5 +2785,270 @@ pub fn boundaries(s: &UStr) -> Vec<u32> {
     out
 }
 ';
+
+    /**
+        Zero-unsafe, Send + Sync immutable shared slice backing std.ReadOnlyArray<T>.
+        Empty values allocate nothing (None); clones are O(1) atomic refcount bumps.
+    **/
+    public static final SHARED_SLICE_SOURCE = '
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::sync::Arc;
+
+pub struct SharedSlice<T>(Option<Arc<[T]>>);
+
+const _: () = assert!(std::mem::size_of::<SharedSlice<i32>>() == 16);
+
+impl<T> Clone for SharedSlice<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        match &self.0 {
+            None => Self(None),
+            Some(arc) => Self(Some(Arc::clone(arc))),
+        }
+    }
+}
+
+impl<T> Default for SharedSlice<T> {
+    #[inline]
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> SharedSlice<T> {
+    #[inline]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub fn from_vec(v: Vec<T>) -> Self {
+        if v.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Arc::from(v)))
+        }
+    }
+
+    #[inline]
+    pub fn from_slice(s: &[T]) -> Self
+    where
+        T: Clone,
+    {
+        if s.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Arc::from(s)))
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
+        match &self.0 {
+            None => &[],
+            Some(arc) => arc,
+        }
+    }
+
+    #[inline]
+    pub fn to_vec(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.as_slice().to_vec()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    #[inline]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl<T> Deref for SharedSlice<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> AsRef<[T]> for SharedSlice<T> {
+    #[inline]
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for SharedSlice<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_slice(), f)
+    }
+}
+
+impl<T: PartialEq> PartialEq for SharedSlice<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq> Eq for SharedSlice<T> {}
+
+impl<T: PartialOrd> PartialOrd for SharedSlice<T> {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        self.as_slice().partial_cmp(other.as_slice())
+    }
+}
+
+impl<T: Ord> Ord for SharedSlice<T> {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl<T: Hash> Hash for SharedSlice<T> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl<T: PartialEq> PartialEq<Vec<T>> for SharedSlice<T> {
+    #[inline]
+    fn eq(&self, other: &Vec<T>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: PartialEq> PartialEq<SharedSlice<T>> for Vec<T> {
+    #[inline]
+    fn eq(&self, other: &SharedSlice<T>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: PartialEq> PartialEq<[T]> for SharedSlice<T> {
+    #[inline]
+    fn eq(&self, other: &[T]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<T: PartialEq> PartialEq<&[T]> for SharedSlice<T> {
+    #[inline]
+    fn eq(&self, other: &&[T]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<T> From<Vec<T>> for SharedSlice<T> {
+    #[inline]
+    fn from(v: Vec<T>) -> Self {
+        Self::from_vec(v)
+    }
+}
+
+impl<T: Clone> From<&[T]> for SharedSlice<T> {
+    #[inline]
+    fn from(s: &[T]) -> Self {
+        Self::from_slice(s)
+    }
+}
+
+impl<\'a, T> IntoIterator for &\'a SharedSlice<T> {
+    type Item = &\'a T;
+    type IntoIter = std::slice::Iter<\'a, T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<T: Clone> IntoIterator for SharedSlice<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.to_vec().into_iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SharedSlice;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn shared_slice_is_send_sync() {
+        assert_send_sync::<SharedSlice<i32>>();
+        assert_send_sync::<SharedSlice<String>>();
+    }
+
+    #[test]
+    fn empty_is_zero_alloc_and_equal() {
+        let a: SharedSlice<i32> = SharedSlice::new();
+        let b: SharedSlice<i32> = SharedSlice::default();
+        let c: SharedSlice<i32> = SharedSlice::from_vec(Vec::new());
+        let d: SharedSlice<i32> = SharedSlice::from_slice(&[]);
+        assert!(a.is_empty());
+        assert_eq!(a.len(), 0);
+        assert_eq!(a, b);
+        assert_eq!(a, c);
+        assert_eq!(a, d);
+        assert!(a.ptr_eq(&b));
+        assert!(a.ptr_eq(&c));
+        assert!(a.ptr_eq(&d));
+    }
+
+    #[test]
+    fn clone_shares_buffer_o1() {
+        let a = SharedSlice::from_vec(vec![10, 20, 30]);
+        let b = a.clone();
+        assert!(a.ptr_eq(&b));
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[0], 10);
+        assert_eq!(b[2], 30);
+        assert_eq!(a, b);
+        assert_eq!(a, vec![10, 20, 30]);
+        assert_eq!(a, &[10, 20, 30][..]);
+        let mut sum = 0;
+        for item in &b {
+            sum += *item;
+        }
+        assert_eq!(sum, 60);
+    }
+
+    #[test]
+    fn from_slice_and_to_vec_roundtrip() {
+        let src = [1i32, 2, 3, 4];
+        let shared = SharedSlice::from_slice(&src);
+        let owned = shared.to_vec();
+        assert_eq!(owned, vec![1, 2, 3, 4]);
+    }
+}
+';
 }
 #end

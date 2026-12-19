@@ -565,7 +565,13 @@ class RustExpr {
                 return nested ? staticUstrLiteral(s) : lit;
             case CBool(b): b ? "true" : "false";
             case CNull: "None";
-            case CEmptyArray: "vec![]";
+            case CEmptyArray:
+                if (targetType != null && StaticFieldHelper.isReadOnlyArrayType(targetType)) {
+                    imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                    "SharedSlice::new()";
+                } else {
+                    "vec![]";
+                }
             case CEmptyMap:
                 imports.require("std::collections::HashMap");
                 "HashMap::new()";
@@ -878,8 +884,14 @@ class RustExpr {
                     // nullable coalescing boundary owns its storage.
                     if (isOwnedVecType(getNullInnerType(targetType)) || isOwnedVecType(targetType)) {
                         final field = staticFieldOf(cls, fieldName);
-                        if (field != null && isDirectArrayStaticField(field))
+                        if (field != null && isDirectArrayStaticField(field)) {
+                            final innerTarget = isNullType(targetType) ? getNullInnerType(targetType) : targetType;
+                            if (StaticFieldHelper.isReadOnlyArrayType(innerTarget)) {
+                                imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                                return "SharedSlice::from_vec(" + rendered + ".to_vec())";
+                            }
                             return rendered + ".to_vec()";
+                        }
                     }
                     return isStringType(targetType)
                         && !StringTools.endsWith(rendered, ".to_ustring()") ? rendered + ".to_ustring()" : rendered;
@@ -2671,6 +2683,34 @@ class RustExpr {
                 if (StringTools.startsWith(returnTypeName, "Option<")
                     && StringTools.startsWith(retStr, "*") && !StringTools.startsWith(retStr, "*("))
                     retStr = "Some(" + retStr + ")";
+                if (returnTypeName != null && StringTools.startsWith(returnTypeName, "SharedSlice<")
+                    && !StringTools.startsWith(retStr, "SharedSlice::")) {
+                    imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                    final innerRet = stripWrap(ret);
+                    final retEmitted = emittedType(ret);
+                    if (StaticFieldHelper.isArrayType(retEmitted)) {
+                        if (alreadyOwnedRendered(retStr)) {
+                            retStr = "SharedSlice::from_vec(" + retStr + ")";
+                        } else {
+                            final isBorrowed = switch (innerRet.expr) {
+                                case TLocal(v): isBorrowedLocal(v) || borrowedLoopVarIds.exists(v.id);
+                                case _: false;
+                            };
+                            retStr = isBorrowed ? "SharedSlice::from_slice(" + retStr + ")" : "SharedSlice::from_vec(" + retStr + ")";
+                        }
+                    } else if (StaticFieldHelper.isReadOnlyArrayType(retEmitted)) {
+                        final isBorrowed = !alreadyOwnedRendered(retStr) && (switch (innerRet.expr) {
+                            case TLocal(v): isBorrowedLocal(v);
+                            case _: false;
+                        });
+                        if (isBorrowed)
+                            retStr = "SharedSlice::from_slice(" + retStr + ")";
+                    }
+                } else if (returnTypeName != null && StringTools.startsWith(returnTypeName, "Vec<")
+                    && StaticFieldHelper.isReadOnlyArrayType(emittedType(ret))
+                    && !StringTools.endsWith(retStr, ".to_vec()")) {
+                    retStr = "(" + retStr + ").to_vec()";
+                }
                 if (isFallible) {
                     // The guard read is cloned to an owned value before it
                     // leaves the return slot. A RefCell static clones inside
@@ -7531,6 +7571,15 @@ class RustExpr {
                             else
                                 inner = "Rc::new(RefCell::new(" + inner + ")) as " + types.of(elemType, false);
                         }
+                        final targetReadOnly = elemType != null
+                            && (StaticFieldHelper.isReadOnlyArrayType(elemType)
+                                || (isNullableElem && StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(elemType))));
+                        if (targetReadOnly
+                            && !StringTools.startsWith(inner, "SharedSlice::")
+                            && isArrayType(emittedType(x))) {
+                            imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                            inner = "SharedSlice::from_vec(" + inner + ")";
+                        }
                         if (isNullableElem && !isTNull(x) && !StaticFieldHelper.isNullableType(x.t)) {
                             "Some(" + inner + ")";
                         } else {
@@ -9555,7 +9604,7 @@ class RustExpr {
             case OpAssign:
                 final map = mapAssignment(l);
                 if (map != null) {
-                    return expr(map.receiver) + ".insert(" + rustMapKey(map.key) + ", " + rustMapValue(r) + ")";
+                    return expr(map.receiver) + ".insert(" + rustMapKey(map.key) + ", " + rustMapValue(r, mapInsertValueType(map.receiver.t)) + ")";
                 }
                 // A RefCell static assigns inside the with-closure: the
                 // borrow_mut guard must not outlive it. The same form carries
@@ -13620,7 +13669,7 @@ class RustExpr {
                         return mapRecvText + ".get(&" + rustMapKey(args[0]) + ").cloned()";
                     }
                     if (name == "set" && args.length == 2)
-                        return mutableReceiver(subj) + ".insert(" + rustMapKey(args[0]) + ", " + rustMapValue(args[1]) + ")";
+                        return mutableReceiver(subj) + ".insert(" + rustMapKey(args[0]) + ", " + rustMapValue(args[1], mapInsertValueType(subj.t)) + ")";
                     if (name == "remove" && args.length == 1)
                         return mutableReceiver(subj) + ".remove(&" + rustMapKey(args[0]) + ").is_some()";
                     if (name == "clear" && args.length == 0)
@@ -16796,7 +16845,15 @@ class RustExpr {
             || StringTools.startsWith(text, "concat!(");
     }
 
-    function rustMapValue(e:TypedExpr):String {
+    function mapInsertValueType(mapType:Type):Null<Type> {
+        return switch (Context.follow(mapType)) {
+            case TInst(_, params) if (params.length >= 2): params[1];
+            case TAbstract(_, params) if (params.length >= 2): params[1];
+            case _: null;
+        };
+    }
+
+    function rustMapValue(e:TypedExpr, expectedValueType:Null<Type> = null):String {
         var rendered = expr(e);
         // A proven-non-null nullable local (a null guard proved the Option
         // holds Some) unwraps to its inner value before the map owns it.
@@ -16806,6 +16863,12 @@ class RustExpr {
         }) {
             final inner = getNullInnerType(e.t);
             rendered = isTypeCopy(inner) ? "*((" + rendered + ").as_ref().unwrap())" : "(" + rendered + ").as_ref().unwrap().clone()";
+        }
+        if (expectedValueType != null && StaticFieldHelper.isReadOnlyArrayType(expectedValueType)
+            && !StringTools.startsWith(rendered, "SharedSlice::")
+            && StaticFieldHelper.isArrayType(emittedType(e))) {
+            imports.requireType("std.ReadOnlyArray", "SharedSlice");
+            rendered = "SharedSlice::from_vec(" + rendered + ")";
         }
         return isStringType(e.t) ? switch (stripWrap(e).expr) {
             case TConst(TString(_)): rendered + ".to_ustring()";
@@ -16886,6 +16949,16 @@ class RustExpr {
                 case _: false;
             }) {
             text = ownedReadCloneText(arg, text);
+        }
+        if (isNullType(expected) && isNullType(arg.t)
+            && StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(expected))
+            && isArrayType(getNullInnerType(arg.t))
+            && text != "None"
+            && !StringTools.startsWith(text, "Some(SharedSlice::")
+            && !StringTools.startsWith(text, "SharedSlice::")
+            && !StringTools.endsWith(text, ".map(SharedSlice::from_vec)")) {
+            imports.requireType("std.ReadOnlyArray", "SharedSlice");
+            text = "(" + text + ").map(SharedSlice::from_vec)";
         }
         return text;
     }
@@ -17080,7 +17153,10 @@ class RustExpr {
                         out.push("Some(" + nullableStringArgText(argStr) + ")");
                     else if (isTypeCopy(inner))
                         out.push("Some(" + argStr + ")");
-                    else
+                    else if (StaticFieldHelper.isReadOnlyArrayType(inner) && (isArrayType(getNullInnerType(arg.t)) || isVecRenderedForReadOnly(arg)) && !StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        out.push("Some(SharedSlice::from_vec(" + ownedNullableReadTextFor(arg, argStr) + "))");
+                    } else
                         out.push("Some(" + ownedNullableReadTextFor(arg, argStr) + ")");
                     continue;
                 }
@@ -17106,7 +17182,10 @@ class RustExpr {
                     && renderedArgShape(argStr, arg) == RustShape.ShapeBare) {
                     if (isTypeCopy(getNullInnerType(pt)))
                         out.push("Some(" + argStr + ")");
-                    else
+                    else if (StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(pt)) && (isArrayType(getNullInnerType(arg.t)) || isVecRenderedForReadOnly(arg)) && !StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        out.push("Some(SharedSlice::from_vec(" + ownedNullableReadTextFor(arg, argStr) + "))");
+                    } else
                         out.push("Some(" + ownedNullableReadTextFor(arg, argStr) + ")");
                     continue;
                 }
@@ -17142,7 +17221,21 @@ class RustExpr {
                             // borrowed array parameter is a &Vec view; the
                             // nullable Vec slot owns its elements, so the
                             // Some payload converts once at the boundary.
-                            nullableArrayPayload(arg, argStr);
+                            final payload = nullableArrayPayload(arg, argStr);
+                            if (StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(pt))
+                                && !StringTools.startsWith(payload, "SharedSlice::")) {
+                                final argEmitted = emittedType(arg);
+                                if (StaticFieldHelper.isArrayType(argEmitted)
+                                    || StringTools.endsWith(payload, ".to_vec()")
+                                    || payload == "vec![]") {
+                                    imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                                    "SharedSlice::from_vec(" + payload + ")";
+                                } else {
+                                    payload;
+                                }
+                            } else {
+                                payload;
+                            }
                         case _:
                             if (isInterfaceType(getNullInnerType(pt)) && !isInterfaceType(arg.t))
                                 renderValueForType(getNullInnerType(pt), arg, argStr, DestinationContract.Param);
@@ -17194,6 +17287,32 @@ class RustExpr {
                     final pt = paramTypes[i];
                     if (isFloatType(pt) && isIntType(emittedType(arg))) {
                         argStr = numericAssignmentValue(pt, arg, argStr);
+                    } else if (StaticFieldHelper.isReadOnlyArrayType(pt)
+                        && !StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        final argEmitted = emittedType(arg);
+                        if (StaticFieldHelper.isArrayType(argEmitted)) {
+                            if (alreadyOwnedRendered(argStr)) {
+                                argStr = "SharedSlice::from_vec(" + argStr + ")";
+                            } else {
+                                final isBorrowed = switch (stripWrap(arg).expr) {
+                                    case TLocal(v): isBorrowedLocal(v) || borrowedLoopVarIds.exists(v.id);
+                                    case _: false;
+                                };
+                                final isReusableOwned = !isBorrowed && (switch (stripWrap(arg).expr) {
+                                    case TLocal(_): !isLastUseMoveLocal(arg);
+                                    case _: false;
+                                });
+                                argStr = isBorrowed ? "SharedSlice::from_slice(" + argStr + ")" : (isReusableOwned ? "SharedSlice::from_slice(&" + argStr + ")" : "SharedSlice::from_vec(" + argStr + ")");
+                            }
+                        } else if (StaticFieldHelper.isReadOnlyArrayType(argEmitted)) {
+                            final isBorrowed = !alreadyOwnedRendered(argStr) && (switch (stripWrap(arg).expr) {
+                                case TLocal(v): isBorrowedLocal(v);
+                                case _: false;
+                            });
+                            if (isBorrowed)
+                                argStr = "SharedSlice::from_slice(" + argStr + ")";
+                        }
                     }
                 }
             }
@@ -20107,7 +20226,10 @@ class RustExpr {
                         argStr = "Some(" + nullableStringArgText(argStr) + ")";
                     else if (isTypeCopy(inner))
                         argStr = "Some(" + argStr + ")";
-                    else
+                    else if (StaticFieldHelper.isReadOnlyArrayType(inner) && (isArrayType(getNullInnerType(arg.t)) || isVecRenderedForReadOnly(arg)) && !StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        argStr = "Some(SharedSlice::from_vec(" + ownedNullableReadTextFor(arg, argStr) + "))";
+                    } else
                         argStr = "Some(" + ownedNullableReadTextFor(arg, argStr) + ")";
                 } else if (isNullType(pt) && isNullType(arg.t) && narrowedSubject(arg) != null) {
                     // A narrowed Option binding renders as a reference to the
@@ -20136,7 +20258,12 @@ class RustExpr {
                     // non-null renders a plain scalar (a null-guard match
                     // leaves both arms unwrapped); the Option parameter
                     // boundary wraps it in Some.
-                    argStr = "Some(" + argStr + ")";
+                    if (StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(pt)) && (isArrayType(getNullInnerType(arg.t)) || isVecRenderedForReadOnly(arg)) && !StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        argStr = "Some(SharedSlice::from_vec(" + argStr + "))";
+                    } else {
+                        argStr = "Some(" + argStr + ")";
+                    }
                 } else if (isNullType(pt) && (!isNullType(arg.t) || isNullableCollapsedLocal(arg))) {
                     if (argStr == "None" || StringTools.startsWith(argStr, "Some(")) {
                         // already None or Some(...)
@@ -20151,7 +20278,21 @@ class RustExpr {
                                 // (SignedIntToFloatNullableCallArg)
                                 intToFloatSignedText(argStr);
                             case _ if (isOwnedVecType(getNullInnerType(pt))):
-                                nullableArrayPayload(arg, argStr);
+                                final payload = nullableArrayPayload(arg, argStr);
+                                if (StaticFieldHelper.isReadOnlyArrayType(getNullInnerType(pt))
+                                    && !StringTools.startsWith(payload, "SharedSlice::")) {
+                                    final argEmitted = emittedType(arg);
+                                    if (StaticFieldHelper.isArrayType(argEmitted)
+                                        || StringTools.endsWith(payload, ".to_vec()")
+                                        || payload == "vec![]") {
+                                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                                        "SharedSlice::from_vec(" + payload + ")";
+                                    } else {
+                                        payload;
+                                    }
+                                } else {
+                                    payload;
+                                }
                             case TLocal(v) if (borrowedLoopVarIds.exists(v.id) && isInterfaceType(getNullInnerType(pt)) && isInterfaceType(arg.t)):
                                 "(*" + argStr + ").clone()";
                             case _:
@@ -22154,6 +22295,24 @@ class RustExpr {
                 final guard = nullGuardOf(cond);
                 guard != null && !isTNull(ifTrue) && !isTNull(ifFalse);
             case _: false;
+        };
+    }
+
+    /**
+        Whether an expression intended for a ReadOnlyArray slot renders as a
+        Vec<T> (for example, an array literal or a ternary like
+        `features == null ? [] : features` whose arms include an array literal).
+    **/
+    function isVecRenderedForReadOnly(arg:TypedExpr):Bool {
+        return switch (arg.expr) {
+            case TArrayDecl(_):
+                true;
+            case TIf(_, e1, e2) if (e2 != null):
+                isVecRenderedForReadOnly(e1) || isVecRenderedForReadOnly(e2);
+            case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+                isVecRenderedForReadOnly(inner);
+            case _:
+                isArrayType(emittedType(arg));
         };
     }
 

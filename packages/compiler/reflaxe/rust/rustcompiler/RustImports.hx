@@ -79,6 +79,12 @@ class RustImports {
             require(runtimePackage + "::sorted_table::" + sortedClass);
             return;
         }
+        if (module == "std.ReadOnlyArray" && name == "SharedSlice") {
+            final runtimePackage = RuntimeConfig.requireImportName("module " + module);
+            state.shimsUsed.set(module, true);
+            require(runtimePackage + "::shared_slice::SharedSlice");
+            return;
+        }
         if (module == "std.Process" && (name == "ProcessEnv" || name == "ProcessResult")) {
             require("crate::std::process::" + name);
             return;
