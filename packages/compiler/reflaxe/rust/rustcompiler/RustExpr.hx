@@ -20570,14 +20570,32 @@ class RustExpr {
                     return false;
                 if (!receiverNeedsRcBorrow(subj))
                     return false;
+                final subjCls = switch (Context.follow(subj.t)) {
+                    case TAbstract(a, [inner]) if (a.get().name == "Null"):
+                        switch (Context.follow(inner)) {
+                            case TInst(c, _): c.get();
+                            case _: null;
+                        }
+                    case TInst(c, _): c.get();
+                    case _: null;
+                };
                 switch (stripWrap(subj).expr) {
-                    case TLocal(v): v;
+                    case TLocal(v): {v: v, cls: subjCls};
                     case _: null;
                 }
             case _: null;
         };
         if (rootInfo == null)
             return false;
+        // A Handle class proven immutable after construction never receives
+        // borrow_mut() anywhere in the program, so borrowing its field
+        // cannot panic with BorrowMutError regardless of sibling arguments
+        // or receivers.
+        if (rootInfo.cls != null
+            && RustDecl.usesHandleIdentity(rootInfo.cls)
+            && !state.isMutatedHandleClass(rootInfo.cls)) {
+            return true;
+        }
         final visited = new Map<String, Bool>();
         var hitCycle = false;
         var hitDepth = false;
@@ -20750,7 +20768,7 @@ class RustExpr {
             if (mayMutateOrCall(sib) || typeCanReachHandleOrDynamic(sib.t))
                 return false;
             if (sibIsMut) {
-                if (mentionsLocalId(sib, rootInfo.id))
+                if (mentionsLocalId(sib, rootInfo.v.id))
                     return false;
                 continue;
             }
@@ -20760,13 +20778,13 @@ class RustExpr {
             final isSameRootFieldRead = switch (stripWrap(sib).expr) {
                 case TField(sibSubj, FInstance(_, _, sibCf)):
                     switch (stripWrap(sibSubj).expr) {
-                        case TLocal(sv) if (sv.id == rootInfo.id):
+                        case TLocal(sv) if (sv.id == rootInfo.v.id):
                             isTypeCopy(sibCf.get().type) || isStringType(sibCf.get().type) || (sibPt != null && isPassByRef(sibPt));
                         case _: false;
                     }
                 case _: false;
             };
-            if (!isSameRootFieldRead && mentionsLocalId(sib, rootInfo.id))
+            if (!isSameRootFieldRead && mentionsLocalId(sib, rootInfo.v.id))
                 return false;
         }
         return true;

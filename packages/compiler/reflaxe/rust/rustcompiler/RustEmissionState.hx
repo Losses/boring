@@ -400,6 +400,23 @@ class RustEmissionState {
     /** Modules containing @:test methods. */
     public final testModules:Map<String, Bool> = [];
 
+    /**
+        Handle classes that may be mutably borrowed after construction.
+        Computed conservatively in Compiler.scanMutatedHandleClasses; any
+        Handle class absent from this map is provably immutable after new.
+    **/
+    public final mutatedHandleClasses:Map<String, Bool> = [];
+
+    public static function handleClassKey(cls:ClassType):String {
+        return identityKey(cls.module, cls.name);
+    }
+
+    public function isMutatedHandleClass(cls:ClassType):Bool {
+        if (cls == null || cls.isExtern || cls.isInterface)
+            return true;
+        return mutatedHandleClasses.exists(handleClassKey(cls));
+    }
+
     public function new() {}
 }
 #end

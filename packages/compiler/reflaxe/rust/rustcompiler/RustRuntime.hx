@@ -1209,6 +1209,40 @@ impl UString {
 
     #[inline]
     pub fn from_str_utf16(s: &str) -> UString {
+        if s.is_ascii() {
+            let bytes = s.as_bytes();
+            if bytes.len() <= USTRING_INLINE_CAP {
+                let mut buf = [0u16; USTRING_INLINE_CAP];
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    buf[i] = bytes[i] as u16;
+                    i += 1;
+                }
+                return UString(UStringRepr::Inline { len: bytes.len() as u8, buf });
+            }
+            struct AsciiUtf16<\'a> {
+                bytes: std::slice::Iter<\'a, u8>,
+            }
+            impl<\'a> Iterator for AsciiUtf16<\'a> {
+                type Item = u16;
+                #[inline]
+                fn next(&mut self) -> Option<u16> {
+                    match self.bytes.next() {
+                        Some(&b) => Some(b as u16),
+                        None => None,
+                    }
+                }
+                #[inline]
+                fn size_hint(&self) -> (usize, Option<usize>) {
+                    let len = self.bytes.len();
+                    (len, Some(len))
+                }
+            }
+            impl<\'a> ExactSizeIterator for AsciiUtf16<\'a> {}
+            return UString(UStringRepr::Heap(Arc::<[u16]>::from_iter(AsciiUtf16 {
+                bytes: bytes.iter(),
+            })));
+        }
         let mut buf = [0u16; USTRING_INLINE_CAP];
         let mut len = 0usize;
         let mut iter = s.encode_utf16();

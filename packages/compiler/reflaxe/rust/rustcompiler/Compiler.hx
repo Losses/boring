@@ -1642,6 +1642,7 @@ class Compiler extends PluginCompiler<Compiler> {
         scanInterfaceMethodShapes(mtypes);
         scanFieldProjections(mtypes);
         scanEscapingHandleMethods(mtypes);
+        scanMutatedHandleClasses(mtypes);
     }
     /**
         Field-projection scan (FieldProjection): a static function whose
@@ -1920,6 +1921,602 @@ class Compiler extends PluginCompiler<Compiler> {
                         }
                     }
                 case _:
+            }
+        }
+    }
+
+    /**
+        Whole-program conservative handle-immutability analysis.
+        A Handle class is marked mutated if any expression outside its own
+        non-closure constructor body (on `this`) may mutate its fields, call
+        a non-read-only method on a field rooted at it, escape it to
+        Dynamic/Any/extern, or share an inheritance/interface edge with a
+        mutated or extern class.
+        Any Handle class not marked here never receives borrow_mut() after
+        construction.
+    **/
+    function scanMutatedHandleClasses(mtypes:Array<haxe.macro.Type.ModuleType>):Void {
+        final classesByKey:Map<String, ClassType> = [];
+        final subclasses:Map<String, Array<ClassType>> = [];
+        final interfaceImpls:Map<String, Array<ClassType>> = [];
+        final externInterfaces:Map<String, Bool> = [];
+
+        function classOfType(t:Null<Type>):Null<ClassType> {
+            if (t == null)
+                return null;
+            return switch (Context.follow(t)) {
+                case TAbstract(a, [inner]) if (a.get().name == "Null"):
+                    classOfType(inner);
+                case TInst(c, _):
+                    c.get();
+                case _:
+                    null;
+            };
+        }
+
+        function isDynamicOrAny(t:Null<Type>):Bool {
+            if (t == null)
+                return false;
+            return switch (Context.follow(t)) {
+                case TAbstract(a, [inner]) if (a.get().name == "Null"):
+                    isDynamicOrAny(inner);
+                case TAbstract(a, _):
+                    a.get().name == "Any";
+                case TDynamic(_):
+                    true;
+                case _:
+                    false;
+            };
+        }
+
+        function isReadOnlyReceiverMethod(recvType:Null<Type>, methodName:String):Bool {
+            if (recvType == null)
+                return false;
+            final cls = classOfType(recvType);
+            if (cls == null) {
+                return switch (Context.follow(recvType)) {
+                    case TAbstract(a, [inner]) if (a.get().name == "Null"):
+                        isReadOnlyReceiverMethod(inner, methodName);
+                    case TAbstract(a, _):
+                        final ab = a.get();
+                        final abName = ab.name;
+                        final abPack = ab.pack.join(".");
+                        if (abName == "UString") {
+                            switch (methodName) {
+                                case "charAt" | "charCodeAt" | "indexOf" | "lastIndexOf"
+                                    | "substr" | "substring" | "split" | "toLowerCase"
+                                    | "toUpperCase" | "toString" | "length":
+                                    true;
+                                case _:
+                                    false;
+                            }
+                        } else if (abName == "Map" && abPack == "haxe.ds") {
+                            switch (methodName) {
+                                case "exists" | "get" | "keys" | "iterator"
+                                    | "keyValueIterator" | "copy" | "toString":
+                                    true;
+                                case _:
+                                    false;
+                            }
+                        } else {
+                            false;
+                        }
+                    case _:
+                        false;
+                };
+            }
+            final clsName = cls.name;
+            final clsPack = cls.pack.join(".");
+            if (clsName == "String" || clsName == "UString") {
+                return switch (methodName) {
+                    case "charAt" | "charCodeAt" | "indexOf" | "lastIndexOf"
+                        | "substr" | "substring" | "split" | "toLowerCase"
+                        | "toUpperCase" | "toString" | "length":
+                        true;
+                    case _:
+                        false;
+                };
+            }
+            if (clsName == "Array") {
+                return switch (methodName) {
+                    case "length" | "concat" | "copy" | "slice" | "join"
+                        | "indexOf" | "lastIndexOf" | "contains"
+                        | "iterator" | "keyValueIterator" | "toString":
+                        true;
+                    case _:
+                        false;
+                };
+            }
+            if (clsName == "SortedMapTable" || clsName == "SortedSetTable") {
+                return switch (methodName) {
+                    case "has" | "get" | "size" | "keyAt" | "valueAt" | "at"
+                        | "contentEquals" | "toString" | "keys" | "values"
+                        | "entries" | "iterator":
+                        true;
+                    case _:
+                        false;
+                };
+            }
+            if (clsPack == "haxe.ds" && (clsName == "IntMap" || clsName == "StringMap"
+                || clsName == "ObjectMap" || clsName == "EnumValueMap" || clsName == "IMap")) {
+                return switch (methodName) {
+                    case "exists" | "get" | "keys" | "iterator"
+                        | "keyValueIterator" | "copy" | "toString":
+                        true;
+                    case _:
+                        false;
+                };
+            }
+            return false;
+        }
+
+        final readOnlyMethodCache:Map<String, Bool> = [];
+        final readOnlyMethodVisiting:Map<String, Bool> = [];
+
+        function isRootedAtThis(e:TypedExpr):Bool {
+            var cur = stripDecorations(e);
+            while (true) {
+                switch (cur.expr) {
+                    case TConst(TThis):
+                        return true;
+                    case TField(subj, _) | TArray(subj, _):
+                        cur = stripDecorations(subj);
+                    case _:
+                        return false;
+                }
+            }
+        }
+
+        function isReadOnlyNonHandleMethod(cls:Null<ClassType>, cf:Null<ClassField>):Bool {
+            if (cls == null || cf == null || cls.isExtern || cls.isInterface || RustDecl.usesHandleIdentity(cls))
+                return false;
+            final key = RustEmissionState.handleClassKey(cls) + "::" + cf.name;
+            if (readOnlyMethodCache.exists(key))
+                return readOnlyMethodCache.get(key);
+            if (readOnlyMethodVisiting.exists(key))
+                return false;
+            final body = cf.expr();
+            if (body == null)
+                return false;
+            readOnlyMethodVisiting.set(key, true);
+            var safe = true;
+            function check(e:TypedExpr, inClosure:Bool):Void {
+                if (!safe || e == null)
+                    return;
+                switch (e.expr) {
+                    case TConst(TThis) if (inClosure):
+                        safe = false;
+                    case TFunction(tf):
+                        check(tf.expr, true);
+                    case TBinop(OpAssign | OpAssignOp(_), left, right):
+                        if (isRootedAtThis(left)) {
+                            safe = false;
+                            return;
+                        }
+                        check(left, inClosure);
+                        check(right, inClosure);
+                    case TUnop(OpIncrement | OpDecrement, _, target):
+                        if (isRootedAtThis(target)) {
+                            safe = false;
+                            return;
+                        }
+                        check(target, inClosure);
+                    case TCall(callFn, callArgs):
+                        final callFnStripped = stripDecorations(callFn);
+                        var isExt = false;
+                        var params:Array<{name:String, t:Type, opt:Bool}> = [];
+                        switch (callFnStripped.expr) {
+                            case TField(r, FInstance(rc, _, rcf)):
+                                final rCls = rc.get();
+                                isExt = rCls.isExtern;
+                                params = switch (Context.follow(rcf.get().type)) {
+                                    case TFun(pa, _): pa;
+                                    case _: [];
+                                };
+                                if (isRootedAtThis(r)
+                                    && !isReadOnlyReceiverMethod(r.t, rcf.get().name)
+                                    && !isReadOnlyNonHandleMethod(rCls, rcf.get())) {
+                                    safe = false;
+                                    return;
+                                }
+                            case TField(_, FStatic(sc, scf)):
+                                isExt = sc.get().isExtern;
+                                params = switch (Context.follow(scf.get().type)) {
+                                    case TFun(pa, _): pa;
+                                    case _: [];
+                                };
+                            case _:
+                                params = switch (Context.follow(callFn.t)) {
+                                    case TFun(pa, _): pa;
+                                    case _: [];
+                                };
+                        }
+                        for (i in 0...callArgs.length) {
+                            final a = callArgs[i];
+                            if (isRootedAtThis(a) && (isExt || (i < params.length && isDynamicOrAny(params[i].t)))) {
+                                safe = false;
+                                return;
+                            }
+                            check(a, inClosure);
+                        }
+                        switch (callFnStripped.expr) {
+                            case TField(recv, _):
+                                check(recv, inClosure);
+                            case _:
+                                check(callFn, inClosure);
+                        }
+                    case TField(recv, FInstance(rc, _, rcf)):
+                        final field = rcf.get();
+                        switch (field.kind) {
+                            case FMethod(_):
+                                if (isRootedAtThis(recv)
+                                    && !isReadOnlyReceiverMethod(recv.t, field.name)
+                                    && !isReadOnlyNonHandleMethod(rc.get(), field)) {
+                                    safe = false;
+                                    return;
+                                }
+                            case _:
+                        }
+                        check(recv, inClosure);
+                    case TField(recv, FClosure(rcOpt, rcf)):
+                        final field = rcf.get();
+                        final rCls = rcOpt != null ? rcOpt.c.get() : classOfType(recv.t);
+                        if (isRootedAtThis(recv)
+                            && !isReadOnlyReceiverMethod(recv.t, field.name)
+                            && !isReadOnlyNonHandleMethod(rCls, field)) {
+                            safe = false;
+                            return;
+                        }
+                        check(recv, inClosure);
+                    case _:
+                        haxe.macro.TypedExprTools.iter(e, sub -> check(sub, inClosure));
+                }
+            }
+            final rootBody = switch (body.expr) {
+                case TFunction(tf): tf.expr;
+                case _: body;
+            };
+            check(rootBody, false);
+            readOnlyMethodVisiting.remove(key);
+            readOnlyMethodCache.set(key, safe);
+            return safe;
+        }
+
+        function markMutated(cls:Null<ClassType>):Void {
+            if (cls == null)
+                return;
+            final queue:Array<ClassType> = [cls];
+            while (queue.length > 0) {
+                final cur = queue.pop();
+                if (cur == null)
+                    continue;
+                final key = RustEmissionState.handleClassKey(cur);
+                if (state.mutatedHandleClasses.exists(key))
+                    continue;
+                state.mutatedHandleClasses.set(key, true);
+                if (cur.superClass != null)
+                    queue.push(cur.superClass.t.get());
+                final subs = subclasses.get(key);
+                if (subs != null) {
+                    for (s in subs)
+                        queue.push(s);
+                }
+            }
+        }
+
+        for (mt in mtypes) switch (mt) {
+            case TClassDecl(c):
+                final cls = c.get();
+                final key = RustEmissionState.handleClassKey(cls);
+                classesByKey.set(key, cls);
+                if (cls.superClass != null) {
+                    final supKey = RustEmissionState.handleClassKey(cls.superClass.t.get());
+                    var arr = subclasses.get(supKey);
+                    if (arr == null) {
+                        arr = [];
+                        subclasses.set(supKey, arr);
+                    }
+                    arr.push(cls);
+                }
+                for (ifaceRef in cls.interfaces) {
+                    final iface = ifaceRef.t.get();
+                    final ifaceKey = RustEmissionState.handleClassKey(iface);
+                    var arr = interfaceImpls.get(ifaceKey);
+                    if (arr == null) {
+                        arr = [];
+                        interfaceImpls.set(ifaceKey, arr);
+                    }
+                    arr.push(cls);
+                    if (iface.isExtern)
+                        externInterfaces.set(ifaceKey, true);
+                }
+            case _:
+        }
+
+        for (key in classesByKey.keys()) {
+            final cls = classesByKey.get(key);
+            if (cls.isExtern)
+                markMutated(cls);
+        }
+        for (ifaceKey in externInterfaces.keys()) {
+            final impls = interfaceImpls.get(ifaceKey);
+            if (impls != null) {
+                for (impl in impls)
+                    markMutated(impl);
+            }
+        }
+
+        function markHandleEscape(e:TypedExpr):Void {
+            if (e == null)
+                return;
+            final cls = classOfType(e.t);
+            if (cls != null && RustDecl.usesHandleIdentity(cls))
+                markMutated(cls);
+        }
+
+        function isThisRoot(e:TypedExpr):Bool {
+            return switch (stripDecorations(e).expr) {
+                case TConst(TThis): true;
+                case _: false;
+            };
+        }
+
+        function isSelfCtorTarget(e:TypedExpr, currentCls:Null<ClassType>, inCtor:Bool, closureDepth:Int):Bool {
+            if (!inCtor || closureDepth > 0 || currentCls == null)
+                return false;
+            var cur = stripDecorations(e);
+            while (true) {
+                switch (cur.expr) {
+                    case TArray(arr, _):
+                        cur = stripDecorations(arr);
+                    case TField(subj, _):
+                        if (isThisRoot(subj))
+                            return true;
+                        final subjCls = classOfType(subj.t);
+                        if (subjCls != null && RustDecl.usesHandleIdentity(subjCls))
+                            return false;
+                        cur = stripDecorations(subj);
+                    case _:
+                        return false;
+                }
+            }
+        }
+
+        function markTargetMutated(e:TypedExpr, currentCls:Null<ClassType>, inCtor:Bool, closureDepth:Int):Void {
+            if (e == null)
+                return;
+            if (isSelfCtorTarget(e, currentCls, inCtor, closureDepth))
+                return;
+            var cur = stripDecorations(e);
+            while (true) {
+                switch (cur.expr) {
+                    case TArray(arr, _):
+                        cur = stripDecorations(arr);
+                    case TField(subj, _):
+                        final subjCls = classOfType(subj.t);
+                        if (subjCls != null && RustDecl.usesHandleIdentity(subjCls)) {
+                            markMutated(subjCls);
+                        }
+                        if (subjCls != null && subjCls.isInterface) {
+                            final ifaceKey = RustEmissionState.handleClassKey(subjCls);
+                            final impls = interfaceImpls.get(ifaceKey);
+                            if (impls != null) {
+                                for (impl in impls)
+                                    markMutated(impl);
+                            }
+                            return;
+                        }
+                        cur = stripDecorations(subj);
+                    case _:
+                        return;
+                }
+            }
+        }
+
+        function walkExpr(e:TypedExpr, currentCls:Null<ClassType>, inCtor:Bool, closureDepth:Int):Void {
+            if (e == null)
+                return;
+            switch (e.expr) {
+                case TBinop(OpAssign | OpAssignOp(_), left, right):
+                    markTargetMutated(left, currentCls, inCtor, closureDepth);
+                    if (isDynamicOrAny(left.t))
+                        markHandleEscape(right);
+                    walkExpr(left, currentCls, inCtor, closureDepth);
+                    walkExpr(right, currentCls, inCtor, closureDepth);
+                case TUnop(OpIncrement | OpDecrement, _, target):
+                    markTargetMutated(target, currentCls, inCtor, closureDepth);
+                    walkExpr(target, currentCls, inCtor, closureDepth);
+                case TVar(v, init):
+                    if (init != null && isDynamicOrAny(v.t))
+                        markHandleEscape(init);
+                    if (init != null)
+                        walkExpr(init, currentCls, inCtor, closureDepth);
+                case TCast(inner, t):
+                    if (t != null && isDynamicOrAny(e.t))
+                        markHandleEscape(inner);
+                    walkExpr(inner, currentCls, inCtor, closureDepth);
+                case TFunction(tf):
+                    walkExpr(tf.expr, currentCls, inCtor, closureDepth + 1);
+                case TCall(fn, args):
+                    final fnStripped = stripDecorations(fn);
+                    var calleeParams:Array<{name:String, t:Type, opt:Bool}> = [];
+                    var calleeIsExtern = false;
+                    switch (fnStripped.expr) {
+                        case TField(recv, FInstance(c, _, cf)):
+                            final targetCls = c.get();
+                            calleeIsExtern = targetCls.isExtern;
+                            calleeParams = switch (Context.follow(cf.get().type)) {
+                                case TFun(pa, _): pa;
+                                case _: [];
+                            };
+                            final mName = cf.get().name;
+                            final recvStripped = stripDecorations(recv);
+                            final recvIsFieldRoot = switch (recvStripped.expr) {
+                                case TField(_, _) | TArray(_, _): true;
+                                case _: false;
+                            };
+                            if (recvIsFieldRoot && !isReadOnlyReceiverMethod(recv.t, mName)) {
+                                final recvCls = classOfType(recv.t);
+                                if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                                    markMutated(recvCls);
+                                }
+                                if (!isReadOnlyNonHandleMethod(targetCls, cf.get())) {
+                                    markTargetMutated(recv, currentCls, inCtor, closureDepth);
+                                }
+                            }
+                            if (targetCls.isInterface && !isReadOnlyReceiverMethod(recv.t, mName)) {
+                                final ifaceKey = RustEmissionState.handleClassKey(targetCls);
+                                final impls = interfaceImpls.get(ifaceKey);
+                                if (impls != null) {
+                                    for (impl in impls)
+                                        markMutated(impl);
+                                }
+                            }
+                        case TField(_, FStatic(c, cf)):
+                            calleeIsExtern = c.get().isExtern;
+                            calleeParams = switch (Context.follow(cf.get().type)) {
+                                case TFun(pa, _): pa;
+                                case _: [];
+                            };
+                        case _:
+                            calleeParams = switch (Context.follow(fn.t)) {
+                                case TFun(pa, _): pa;
+                                case _: [];
+                            };
+                    }
+                    for (i in 0...args.length) {
+                        final a = args[i];
+                        if (calleeIsExtern) {
+                            markHandleEscape(a);
+                        } else if (i < calleeParams.length && isDynamicOrAny(calleeParams[i].t)) {
+                            markHandleEscape(a);
+                        }
+                        walkExpr(a, currentCls, inCtor, closureDepth);
+                    }
+                    switch (fnStripped.expr) {
+                        case TField(recv, _):
+                            walkExpr(recv, currentCls, inCtor, closureDepth);
+                        case _:
+                            walkExpr(fn, currentCls, inCtor, closureDepth);
+                    }
+                case TField(recv, FInstance(c, _, cf)):
+                    final field = cf.get();
+                    switch (field.kind) {
+                        case FMethod(_):
+                            final targetCls = c.get();
+                            final mName = field.name;
+                            if (!isReadOnlyReceiverMethod(recv.t, mName)) {
+                                final recvCls = classOfType(recv.t);
+                                if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                                    markMutated(recvCls);
+                                }
+                                if (!isReadOnlyNonHandleMethod(targetCls, field)) {
+                                    markTargetMutated(recv, currentCls, inCtor, closureDepth);
+                                }
+                                if (targetCls.isInterface) {
+                                    final ifaceKey = RustEmissionState.handleClassKey(targetCls);
+                                    final impls = interfaceImpls.get(ifaceKey);
+                                    if (impls != null) {
+                                        for (impl in impls)
+                                            markMutated(impl);
+                                    }
+                                }
+                            }
+                        case _:
+                    }
+                    walkExpr(recv, currentCls, inCtor, closureDepth);
+                case TField(recv, FClosure(cOpt, cf)):
+                    final field = cf.get();
+                    final targetCls = cOpt != null ? cOpt.c.get() : classOfType(recv.t);
+                    final mName = field.name;
+                    if (!isReadOnlyReceiverMethod(recv.t, mName)) {
+                        final recvCls = classOfType(recv.t);
+                        if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                            markMutated(recvCls);
+                        }
+                        if (targetCls == null || !isReadOnlyNonHandleMethod(targetCls, field)) {
+                            markTargetMutated(recv, currentCls, inCtor, closureDepth);
+                        }
+                        if (targetCls != null && targetCls.isInterface) {
+                            final ifaceKey = RustEmissionState.handleClassKey(targetCls);
+                            final impls = interfaceImpls.get(ifaceKey);
+                            if (impls != null) {
+                                for (impl in impls)
+                                    markMutated(impl);
+                            }
+                        }
+                    }
+                    walkExpr(recv, currentCls, inCtor, closureDepth);
+                case TNew(c, _, args):
+                    final newCls = c.get();
+                    final ctorIsExtern = newCls.isExtern;
+                    final ctorParams = newCls.constructor != null ? switch (Context.follow(newCls.constructor.get().type)) {
+                        case TFun(pa, _): pa;
+                        case _: [];
+                    } : [];
+                    for (i in 0...args.length) {
+                        final a = args[i];
+                        if (ctorIsExtern || (i < ctorParams.length && isDynamicOrAny(ctorParams[i].t)))
+                            markHandleEscape(a);
+                        walkExpr(a, currentCls, inCtor, closureDepth);
+                    }
+                case _:
+                    haxe.macro.TypedExprTools.iter(e, sub -> walkExpr(sub, currentCls, inCtor, closureDepth));
+            }
+        }
+
+        for (mt in mtypes) switch (mt) {
+            case TClassDecl(c):
+                final cls = c.get();
+                if (cls.isExtern || !inSourceScope(cls.pos))
+                    continue;
+                final ctor = cls.constructor != null ? cls.constructor.get() : null;
+                if (ctor != null && ctor.expr() != null) {
+                    switch (ctor.expr().expr) {
+                        case TFunction(tf):
+                            walkExpr(tf.expr, cls, true, 0);
+                        case _:
+                            walkExpr(ctor.expr(), cls, true, 0);
+                    }
+                }
+                for (f in cls.fields.get()) {
+                    final body = f.expr();
+                    if (body != null)
+                        walkExpr(body, cls, false, 0);
+                }
+                for (f in cls.statics.get()) {
+                    final body = f.expr();
+                    if (body != null)
+                        walkExpr(body, cls, false, 0);
+                }
+            case _:
+        }
+
+        // Propagate interface mutability: if any implementor of an interface is
+        // mutated, conservatively mark all sibling implementors mutated too.
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (ifaceKey in interfaceImpls.keys()) {
+                final impls = interfaceImpls.get(ifaceKey);
+                if (impls == null || impls.length == 0)
+                    continue;
+                var anyMut = false;
+                for (impl in impls) {
+                    if (state.mutatedHandleClasses.exists(RustEmissionState.handleClassKey(impl))) {
+                        anyMut = true;
+                        break;
+                    }
+                }
+                if (anyMut) {
+                    for (impl in impls) {
+                        final k = RustEmissionState.handleClassKey(impl);
+                        if (!state.mutatedHandleClasses.exists(k)) {
+                            markMutated(impl);
+                            changed = true;
+                        }
+                    }
+                }
             }
         }
     }
