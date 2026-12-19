@@ -1,5 +1,26 @@
 # Language overview and grammar
 
+> **Status: Partially Superseded (Read Before Implementing)**
+>
+> Sections below contain historical Wren-derived draft rules. Apply the following confirmed Beep 1.0 updates:
+> - **Not Wren-compatible:** Beep does **NOT** aim to be Wren-compatible. Wren is only an architectural reference for the C VM engine foundation and lightweight embedding model.
+> - **Superseded Sept-2026 rules:**
+>   - Default `Int` is **`i32`** (not `i64`).
+>   - **Composition + `interface` + `impl I for T` (with orphan rules)** replaces single class inheritance.
+>   - **`.unwrap()` is removed** (use explicit matching or non-panicking helpers such as `unwrap_or`).
+>   - **No separate "v2" split:** Beep targets **1.0 only**.
+> - **Compiler architecture:** `boring` remains standard Haxe with Reflaxe backends; only Boring's Typer is re-implemented with a thin Reflaxe-compatible extension layer so `boring` becomes a standalone compiler supporting Beep extensions.
+>
+> Original draft text is preserved below for historical reference.
+
+### Confirmed Beep 1.0 `Result` Lowering, Debug Trace, and Type Rules
+
+- **Default value-based `Result<T, E>` lowering:** Across all 5 `boring` targets (TS, Kotlin, Rust, Swift, Dart), `Result<T, E>` lowers to a value-based representation by default. Frequent-`Err` paths (such as parsers, `ByteReader`, and `decode`) must avoid V8 TurboFan `kLazyDeopt`, Kotlin/Native stack-unwinding overhead, and Dart stack-trace allocation.
+- **`@cold` exception boundary:** Lightweight `_BoringErr` exception lowering is reserved strictly for explicitly cold/coarse-grained propagation boundaries where `Err` is rare. Generated code must never rely on `catch_unwind` under Rust `panic = "abort"`.
+- **Debug mode & static causal trace (single generated codebase):** Preserve static `.beep` source-location injection at `Err(...)` origin sites and cross-domain `mapErr` boundaries (avoiding 5-language source maps). A runtime toggle (`BORING_CAPTURE_STACK`) attaches causal traces and optional host stack traces to `Err` values in both value-`Result` and `@cold` paths when enabled, while remaining zero-allocation in release mode.
+- **Strict `panic` vs `fault` boundary:** `.unwrap()` is removed. `panic` (overflow, OOB, invariant violation) is unrecoverable/abort. Island `fault` covers only explicit `Result` failures and `budget` exceeded.
+- **Standard library `Decimal` & `type` calculations:** `Decimal` belongs in the Beep 1.0 standard library as `std.decimal` (not a core primitive). Compile-time `type` calculations execute in the Beep VM with operator overloading (`+`, `-`) and 3-tier pre-bake lowering.
+
 ## 1. Scope and conformance
 
 Beep source semantics are target-independent. The compiler resolves every reachable module, parses it, performs complete static checking, generates bytecode, and verifies bytecode before user code runs. This document defines lexical syntax, declarations, statements, literals, and expression precedence. Type rules are in 02-types-and-inference.md.

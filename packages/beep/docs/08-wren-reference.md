@@ -1,5 +1,11 @@
 # Wren source and behavior map
 
+> **Status: Reference Only (Not Compatibility Target)**
+>
+> Beep does **NOT** aim for Wren syntax, semantic, inheritance, or Fiber compatibility.
+> Wren is used solely as an architectural reference for the C VM engine foundation and lightweight embedding model (e.g., non-moving mark-sweep GC, stack-based bytecode dispatch, per-VM opaque host configuration, handles, and callbacks).
+> Do not treat Wren language rules or source mappings below as compatibility requirements for Beep 1.0.
+
 ## 1. Pinned revision
 
 Repository: https://github.com/wren-lang/wren. Inspected commit: 99d2f0b8fc2686134b32b18166e037639f7e9f2c. Every source link in this document pins that revision. Updating the pin requires review and rerunning comparison fixtures.

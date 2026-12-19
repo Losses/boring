@@ -1,5 +1,11 @@
 # Classes, methods, closures, and patterns
 
+> **Status: Deprecated / Superseded**
+>
+> The single-inheritance class model documented below (`class Sub is Base`, `super`, inherited field layouts, and Wren-style method/dispatch forms) is **superseded by the Beep 1.0 specification**.
+> Beep 1.0 replaces single inheritance with **composition + `interface` + `impl I for T` (with orphan rules)**.
+> Original content is preserved below for historical reference only.
+
 ## 1. Wren baseline
 
 Wren defines class/member forms in the [Classes guide](https://wren.io/classes.html) and compiles signatures in [wren_compiler.c](https://github.com/wren-lang/wren/blob/99d2f0b8fc2686134b32b18166e037639f7e9f2c/src/vm/wren_compiler.c). Runtime classes and instances are created by [wrenNewClass, wrenBindSuperclass, and wrenNewInstance](https://github.com/wren-lang/wren/blob/99d2f0b8fc2686134b32b18166e037639f7e9f2c/src/vm/wren_value.c). Wren uses one superclass and method signatures based on name and arity. Beep retains these forms and checks signatures statically.

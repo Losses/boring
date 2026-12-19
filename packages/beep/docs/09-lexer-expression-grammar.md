@@ -1,5 +1,10 @@
 # Lexer and expression grammar
 
+> **Status: Deprecated / Superseded**
+>
+> The Wren-derived lexer and expression grammar documented below (including `class ... is Base`, `construct`, `super`, and Wren-style name+arity method dispatch) is **superseded by the Beep 1.0 specification**.
+> Original content is preserved below for historical reference only; do not implement new parser or grammar behavior from this document without cross-checking Beep 1.0 decisions.
+
 ## 1. Token model
 
 The scanner consumes UTF-8 bytes and emits tokens with kind, byte start, byte end, decoded payload, and line/column start. The end offset is exclusive. Invalid UTF-8 emits one diagnostic and a recovery token covering the invalid sequence. The parser never receives an invalid scalar.
