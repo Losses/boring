@@ -184,6 +184,9 @@ class RustExpr {
     final borrowedVecAliasIds:Map<Int, Bool> = [];
     final borrowedArrayElemIds:Map<Int, Bool> = [];
     final lastUseMoveIds:Map<Int, Bool> = [];
+    final stackClosureIds:Map<Int, Bool> = [];
+    final stackClosureFnParamPos:Map<Int, Map<Int, Bool>> = [];
+    final ownedNonCopyParamIds:Map<Int, Bool> = [];
     final provenNonNullVarIds:Map<Int, Bool> = [];
     // Array locals captured by two or more nested functions whose scan
     // proved a write. Each capturing closure clones the Arc, so the writes
@@ -1121,6 +1124,9 @@ class RustExpr {
         borrowedVecAliasIds.clear();
         borrowedArrayElemIds.clear();
         lastUseMoveIds.clear();
+        stackClosureIds.clear();
+        stackClosureFnParamPos.clear();
+        ownedNonCopyParamIds.clear();
         unsignedLocals.clear();
         nullableCollapsedLocals.clear();
         optionRenderedLocals.clear();
@@ -1198,7 +1204,20 @@ class RustExpr {
         // between them. Reject that shape on the body the renderer is about
         // to lower. (P-1a compound operation)
         RustStaticCompound.audit(f.expr, isSharedStaticField);
-        final lines = blockLines(statementsOf(f.expr), 1, true);
+        ownedNonCopyParamIds.clear();
+        for (a in f.args) {
+            if (a.tvar != null) {
+                final stored = argTypes.get(a.tvar.name);
+                if (stored != null
+                    && !StringTools.startsWith(stored, "&")
+                    && !StringTools.startsWith(stored, "Option<&Vec<")
+                    && !isTypeCopy(a.tvar.t)
+                    && !isNullType(a.tvar.t)) {
+                    ownedNonCopyParamIds.set(a.tvar.id, true);
+                }
+            }
+        }
+        final lines = blockLines(statementsOf(f.expr), 1, true, null, true);
         final normalized = coalescingNormalizationLines(f.expr, 1, [for (a in f.args) a.name]);
         currentFunctionMutatesSelf = previousFunctionMutatesSelf;
         // Prepend hoisted string-param materializations before the body.
@@ -1972,6 +1991,9 @@ class RustExpr {
                     return [indent(depth) + kw + " " + name + explicitType + " = " + unwrapped + ";"];
                 }
                 var initStr = switch (init.expr) {
+                    case TFunction(fn) if (stackClosureIds.exists(v.id)):
+                        final text = stackClosureLiteral(fn, init.t, stackClosureFnParamPos.get(v.id));
+                        return [indent(depth) + "let mut " + name + " = " + text + ";"];
                     case TFunction(fn):
                         localFunctionErrorName = fallibleLocalFunctionErrors.get(v.id);
                         final text = functionValueLiteralNamed(v.name, fn, init.t);
@@ -4326,7 +4348,7 @@ class RustExpr {
         return found;
     }
 
-    function blockLines(stmts:Array<TypedExpr>, depth:Int, tailScope:Bool = false, trailingExprs:Null<Array<TypedExpr>> = null):Array<String> {
+    function blockLines(stmts:Array<TypedExpr>, depth:Int, tailScope:Bool = false, trailingExprs:Null<Array<TypedExpr>> = null, includeOwnedParams:Bool = false):Array<String> {
         stmts = fuseUninitializedVars(stmts);
         stmts = stripDeadInits(stmts);
         stmts = fuseArrayCompoundAssign(stmts);
@@ -4340,13 +4362,15 @@ class RustExpr {
         final fillBase = fillNarrowings.length;
 
         var lastMentionIdx:Null<Map<Int, Int>> = null;
-        var hasNonCopyBlockVar = false;
-        for (si in 0...stmts.length) {
-            switch (stmts[si].expr) {
-                case TVar(v, _) if (!isTypeCopy(v.t) && !isNullType(v.t)):
-                    hasNonCopyBlockVar = true;
-                    break;
-                case _:
+        var hasNonCopyBlockVar = includeOwnedParams && ownedNonCopyParamIds.keys().hasNext();
+        if (!hasNonCopyBlockVar) {
+            for (si in 0...stmts.length) {
+                switch (stmts[si].expr) {
+                    case TVar(v, _) if (!isTypeCopy(v.t) && !isNullType(v.t)):
+                        hasNonCopyBlockVar = true;
+                        break;
+                    case _:
+                }
             }
         }
         if (hasNonCopyBlockVar && stmts.length <= 4096) {
@@ -4373,10 +4397,29 @@ class RustExpr {
         }
 
         final blockLocalIds:Map<Int, Bool> = [];
+        if (includeOwnedParams) {
+            for (pid in ownedNonCopyParamIds.keys())
+                blockLocalIds.set(pid, true);
+        }
+        final localStackClosures:Array<Int> = [];
         var i = 0;
         while (i < stmts.length) {
             switch (stmts[i].expr) {
                 case TVar(v, init) if (init != null):
+                    switch (stripWrap(init).expr) {
+                        case TFunction(fn) if (stmts.length - (i + 1) <= 128):
+                            var fnRest = stmts.slice(i + 1);
+                            if (trailingExprs != null)
+                                fnRest = fnRest.concat(trailingExprs);
+                            final fnParamPos = analyzeStackClosure(v, fn, fnRest);
+                            if (fnParamPos != null) {
+                                stackClosureIds.set(v.id, true);
+                                if (fnParamPos.keys().hasNext())
+                                    stackClosureFnParamPos.set(v.id, fnParamPos);
+                                localStackClosures.push(v.id);
+                            }
+                        case _:
+                    }
                     if (!isTypeCopy(v.t) && !isNullType(v.t)) {
                         if (stmts.length - (i + 1) <= 32 && stmts.length - (i + 1) > 0) {
                             var aliasRest = stmts.slice(i + 1);
@@ -4448,6 +4491,10 @@ class RustExpr {
             }
         }
 
+        for (id in localStackClosures) {
+            stackClosureIds.remove(id);
+            stackClosureFnParamPos.remove(id);
+        }
         for (id in provenByGuard)
             provenNonNullVarIds.remove(id);
         while (fillNarrowings.length > fillBase)
@@ -4814,7 +4861,7 @@ class RustExpr {
                     if (inNestedControl) {
                         unsafe.set(v.id, true);
                     } else if (blockLocalIds.exists(v.id)
-                        && !paramVarIds.exists(v.id)
+                        && (!paramVarIds.exists(v.id) || ownedNonCopyParamIds.exists(v.id))
                         && !isBorrowedLocal(v)
                         && !borrowedLoopVarIds.exists(v.id)
                         && !borrowedVecAliasIds.exists(v.id)
@@ -5765,6 +5812,34 @@ class RustExpr {
         } else {
             boundStr;
         };
+        final fusedLocalIds:Map<Int, Bool> = [];
+        final fusedLastMentionIdx:Map<Int, Int> = [];
+        for (stepIdx in 0...plan.steps.length) {
+            final step = plan.steps[stepIdx];
+            function recordFusedLocal(node:TypedExpr):Void {
+                switch (node.expr) {
+                    case TLocal(v):
+                        fusedLastMentionIdx.set(v.id, stepIdx);
+                    case _:
+                }
+                TypedExprTools.iter(node, recordFusedLocal);
+            }
+            switch (step) {
+                case NonStoreBatch(batch):
+                    for (s in batch) {
+                        switch (s.expr) {
+                            case TVar(v, _) if (!isTypeCopy(v.t) && !isNullType(v.t)):
+                                fusedLocalIds.set(v.id, true);
+                            case _:
+                        }
+                        recordFusedLocal(s);
+                    }
+                case StoreValue(v):
+                    recordFusedLocal(v);
+                case PushValue(a):
+                    recordFusedLocal(a);
+            }
+        }
         out.push(indent(depth) + "for " + loopVar + " in 0.." + loopBoundStr + " {");
         for (stepIdx in 0...plan.steps.length) {
             final step = plan.steps[stepIdx];
@@ -5784,9 +5859,13 @@ class RustExpr {
                     for (l in blockLines(batch, depth + 1, false, trailing))
                         out.push(l);
                 case StoreValue(value):
+                    populateLastUseMoveIds(value, stepIdx, fusedLastMentionIdx, fusedLocalIds);
                     out.push(indent(depth + 1) + arrName + ".push(" + renderPushArg(value, arrElementType) + ");");
+                    lastUseMoveIds.clear();
                 case PushValue(arg):
+                    populateLastUseMoveIds(arg, stepIdx, fusedLastMentionIdx, fusedLocalIds);
                     out.push(indent(depth + 1) + arrName + ".push(" + renderPushArg(arg, arrElementType) + ");");
+                    lastUseMoveIds.clear();
             }
         }
         out.push(indent(depth) + "}");
@@ -14757,6 +14836,37 @@ class RustExpr {
             case TConst(TSuper):
                 return "super(" + renderedArgs + ")";
             case TLocal(v):
+                if (stackClosureIds.exists(v.id)) {
+                    final localQ = fallibleLocalFunctionErrors.exists(v.id) ? (isFallible ? "?" : ".unwrap()") : "";
+                    final fnParamPos = stackClosureFnParamPos.get(v.id);
+                    if (fnParamPos != null) {
+                        final fnArgTypes = switch (Context.follow(fn.t)) {
+                            case TFun(fargs, _): fargs;
+                            case _: [];
+                        };
+                        final fnRet = switch (Context.follow(fn.t)) {
+                            case TFun(_, r): r;
+                            case _: fn.t;
+                        };
+                        final parts = [for (ai in 0...args.length) {
+                            final a = args[ai];
+                            if (fnParamPos.exists(ai)) {
+                                switch (stripWrap(a).expr) {
+                                    case TFunction(pf):
+                                        "&mut " + stackClosureLiteral(pf, a.t, null);
+                                    case _:
+                                        final singleFn = ai < fnArgTypes.length ? TFun([fnArgTypes[ai]], fnRet) : fn.t;
+                                        renderCallArgs(singleFn, [a], null, 0, null, null, null, null, null, true);
+                                }
+                            } else {
+                                final singleFn = ai < fnArgTypes.length ? TFun([fnArgTypes[ai]], fnRet) : fn.t;
+                                renderCallArgs(singleFn, [a], null, 0, null, null, null, null, null, true);
+                            }
+                        }];
+                        return expr(fn) + "(" + parts.join(", ") + ")" + localQ;
+                    }
+                    return expr(fn) + "(" + renderCallArgs(fn.t, args, null, 0, null, null, null, null, null, true) + ")" + localQ;
+                }
                 // A fallible local function returns Result; propagate the
                 // throw to the enclosing error domain at the call.
                 final localQ = fallibleLocalFunctionErrors.exists(v.id) ? (isFallible ? "?" : ".unwrap()") : "";
@@ -14873,7 +14983,7 @@ class RustExpr {
         return out;
     }
 
-    function functionLiteral(f:TFunc, functionType:Null<Type>):String {
+    function functionLiteral(f:TFunc, functionType:Null<Type>, isStackClosure:Bool = false, stackFnParamPos:Null<Map<Int, Bool>> = null):String {
         final fnArgs = switch (functionType) {
             case null: null;
             case _: switch (Context.follow(functionType)) {
@@ -14886,11 +14996,19 @@ class RustExpr {
         // from that signature and needs no explicit types. isParam=true renders
         // params (&UStr, &Vec<T>) exactly as the Fn signature expects.
         // (ClosureParamAnnotation)
+        final addedStackParams:Array<Int> = [];
         final params = [for (i in 0...f.args.length) {
             final a = f.args[i];
-            final ptype = (!closureBorrowedParamIds.exists(a.v.id) && fnArgs != null && i < fnArgs.length)
-                ? (closureBorrowGenericParams ? "&" + types.of(fnArgs[i].t, false) : types.of(fnArgs[i].t, true))
-                : null;
+            final isStackFnParam = isStackClosure && stackFnParamPos != null && stackFnParamPos.exists(i) && fnArgs != null && i < fnArgs.length;
+            if (isStackFnParam)
+                addedStackParams.push(a.v.id);
+            final ptype = if (isStackFnParam) {
+                types.stackFnMutParamOf(fnArgs[i].t);
+            } else if (!closureBorrowedParamIds.exists(a.v.id) && fnArgs != null && i < fnArgs.length) {
+                (closureBorrowGenericParams ? "&" + types.of(fnArgs[i].t, false) : types.of(fnArgs[i].t, true));
+            } else {
+                null;
+            };
             (unusedLocalIds.exists(a.v.id) ? "_" : "") + RustImports.toSnakeCase(a.v.name) + (ptype != null && ptype != "" ? ": " + ptype : "");
         }].join(", ");
         final previousReturnUnsigned = returnUnsigned;
@@ -14942,20 +15060,26 @@ class RustExpr {
         // the value. Only this closure's own captures are shadowed, so a
         // nested body never sees the enclosing closure's marks.
         // (ClosureCaptureMutation)
-        final mutShadows = [for (v in closureOwnedCaptures(f))
+        final mutShadows = isStackClosure ? [] : [for (v in closureOwnedCaptures(f))
             if (currentCaptureMut.exists(v.id) && !sharedClosureArrays.exists(v.id) && !sharedClosureScalars.exists(v.id))
                 indent(2) + "let mut " + RustImports.toSnakeCase(localName(v)) + " = ("
                     + RustImports.toSnakeCase(localName(v)) + ").clone();"
         ];
+        for (pid in addedStackParams)
+            stackClosureIds.set(pid, true);
         final previousBodyRoot = currentBodyRoot;
         currentBodyRoot = f.expr;
         final body = try {
             mutShadows.concat(coalescingNormalizationLines(f.expr, 2, [for (a in f.args) a.v.name]).concat(blockLines(statementsOf(f.expr), 2, true)));
         } catch (e:Dynamic) {
             currentBodyRoot = previousBodyRoot;
+            for (pid in addedStackParams)
+                stackClosureIds.remove(pid);
             throw e;
         }
         currentBodyRoot = previousBodyRoot;
+        for (pid in addedStackParams)
+            stackClosureIds.remove(pid);
         returnUnsigned = previousReturnUnsigned;
         returnTypeName = previousReturnTypeName;
         currentReturnType = previousReturnType;
@@ -14968,7 +15092,9 @@ class RustExpr {
         closureParamIds.clear();
         for (id in previousClosureParams.keys())
             closureParamIds.set(id, true);
-        final closureText = 'move |$params| {\n' + body.join("\n") + '\n}';
+        final closureText = (isStackClosure ? '|' : 'move |') + params + '| {\n' + body.join("\n") + '\n}';
+        if (isStackClosure)
+            return closureText;
         // A nested closure that captures a shared closure array or scalar
         // clones the Arc and leaves the enclosing Fn binding in place
         // closure, whose captured bindings are immutable
@@ -15097,6 +15223,189 @@ class RustExpr {
         }
         walk(f.expr);
         return preludes;
+    }
+
+    /**
+        Returns a map of callback parameter indices that are always passed as
+        inline function literals if local closure `v` never escapes `rest` and
+        only borrows read-only or Rc<RefCell<...>> captures. Returns null if
+        the closure must stay boxed as Rc<RefCell<dyn FnMut...>>.
+    **/
+    function analyzeStackClosure(v:TVar, f:TFunc, rest:Array<TypedExpr>):Null<Map<Int, Bool>> {
+        if (v.capture
+            || mutated.exists(v.id)
+            || reassignedLocals.exists(v.id)
+            || sharedClosureArrays.exists(v.id)
+            || sharedClosureScalars.exists(v.id)
+            || fallibleLocalFunctionErrors.exists(v.id)
+            || isTypeCopy(v.t)
+            || !isFunctionType(v.t)) {
+            return null;
+        }
+        // Reject self-recursion.
+        var selfRef = false;
+        function checkSelf(e:TypedExpr):Void {
+            if (selfRef)
+                return;
+            switch (e.expr) {
+                case TLocal(u) if (u.id == v.id):
+                    selfRef = true;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, checkSelf);
+        }
+        checkSelf(f.expr);
+        if (selfRef)
+            return null;
+        // Reject any capture that is reassigned or mutated (except shared Rc<RefCell<...>> locals).
+        final captures = closureOwnedCaptures(f);
+        final mutatedCaps = captureMutatedCopies(f, captures);
+        for (c in captures) {
+            if (sharedClosureArrays.exists(c.id) || sharedClosureScalars.exists(c.id))
+                continue;
+            if (reassignedLocals.exists(c.id) || mutated.exists(c.id) || mutatedCaps.exists(c.id))
+                return null;
+            // Also check if `rest` calls a mutating method on `c`.
+            for (rs in rest) {
+                var restMut = false;
+                function checkRestMut(e:TypedExpr):Void {
+                    if (restMut)
+                        return;
+                    switch (e.expr) {
+                        case TCall(fnExpr, _):
+                            switch (stripWrap(fnExpr).expr) {
+                                case TField(subj, FInstance(_, _, cf)):
+                                    final isMut = switch (Context.follow(subj.t)) {
+                                        case TInst(ic, _) if (ic.get().isInterface): interfaceMethodWritesReceiver(ic, cf.get());
+                                        case _: RustDecl.methodWritesReceiver(cf.get());
+                                    };
+                                    if (isMut) {
+                                        var inner = subj;
+                                        while (true) {
+                                            switch (stripWrap(inner).expr) {
+                                                case TLocal(l):
+                                                    if (l.id == c.id)
+                                                        restMut = true;
+                                                    break;
+                                                case TField(next, _): inner = next;
+                                                case _: break;
+                                            }
+                                        }
+                                    }
+                                case _:
+                            }
+                        case _:
+                    }
+                    TypedExprTools.iter(e, checkRestMut);
+                }
+                checkRestMut(rs);
+                if (restMut)
+                    return null;
+            }
+        }
+        // Track function-typed parameter indices that are always called directly
+        // inside `f.expr` and always passed inline function literals at every call site.
+        final fnParamAllLiterals:Map<Int, Bool> = [];
+        final fnParamIdToIdx:Map<Int, Int> = [];
+        for (pi in 0...f.args.length) {
+            if (isFunctionType(f.args[pi].v.t)) {
+                fnParamAllLiterals.set(pi, true);
+                fnParamIdToIdx.set(f.args[pi].v.id, pi);
+            }
+        }
+        function checkParamUses(e:TypedExpr):Void {
+            switch (e.expr) {
+                case TCall(callee, args):
+                    switch (stripWrap(callee).expr) {
+                        case TLocal(u) if (fnParamIdToIdx.exists(u.id)):
+                            for (a in args)
+                                checkParamUses(a);
+                            return;
+                        case _:
+                    }
+                case TLocal(u) if (fnParamIdToIdx.exists(u.id)):
+                    fnParamAllLiterals.set(fnParamIdToIdx.get(u.id), false);
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, checkParamUses);
+        }
+        if (fnParamIdToIdx.keys().hasNext())
+            checkParamUses(f.expr);
+        // Verify every mention of `v` in `rest` is a direct callee `TCall(TLocal(v), args)`
+        // and never inside an escaping closure.
+        var escapes = false;
+        function checkRest(e:TypedExpr, inEscapingClosure:Bool):Void {
+            if (escapes)
+                return;
+            switch (e.expr) {
+                case TCall(callee, args):
+                    switch (stripWrap(callee).expr) {
+                        case TLocal(u) if (u.id == v.id):
+                            if (inEscapingClosure) {
+                                escapes = true;
+                                return;
+                            }
+                            for (pi in fnParamAllLiterals.keys()) {
+                                if (pi >= args.length || !stripWrap(args[pi]).expr.match(TFunction(_)))
+                                    fnParamAllLiterals.set(pi, false);
+                            }
+                            for (a in args)
+                                checkRest(a, inEscapingClosure);
+                            return;
+                        case TLocal(other) if (stackClosureIds.exists(other.id)):
+                            final otherFnPos = stackClosureFnParamPos.get(other.id);
+                            for (ai in 0...args.length) {
+                                final argExpr = stripWrap(args[ai]);
+                                if (otherFnPos != null && otherFnPos.exists(ai)) {
+                                    switch (argExpr.expr) {
+                                        case TFunction(argFn):
+                                            checkRest(argFn.expr, inEscapingClosure);
+                                        case _:
+                                            checkRest(args[ai], inEscapingClosure);
+                                    }
+                                } else {
+                                    checkRest(args[ai], inEscapingClosure);
+                                }
+                            }
+                            return;
+                        case _:
+                    }
+                case TFunction(_):
+                    TypedExprTools.iter(e, child -> checkRest(child, true));
+                    return;
+                case TLocal(u) if (u.id == v.id):
+                    escapes = true;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, child -> checkRest(child, inEscapingClosure));
+        }
+        for (rs in rest)
+            checkRest(rs, false);
+        if (escapes)
+            return null;
+        final result:Map<Int, Bool> = [];
+        for (pi => ok in fnParamAllLiterals) {
+            if (ok)
+                result.set(pi, true);
+        }
+        return result;
+    }
+
+    function stackClosureLiteral(f:TFunc, functionType:Null<Type>, stackFnParamPos:Null<Map<Int, Bool>>):String {
+        final previousClones = currentCaptureClones;
+        final previousMut = currentCaptureMut;
+        final previousOwnedStrings = captureOwnedStringCopies;
+        currentCaptureClones = [];
+        currentCaptureMut = [];
+        captureOwnedStringCopies = [];
+        final text = functionLiteral(f, functionType, true, stackFnParamPos);
+        currentCaptureClones = previousClones;
+        currentCaptureMut = previousMut;
+        captureOwnedStringCopies = previousOwnedStrings;
+        return text;
     }
 
     function functionValueLiteral(f:TFunc, functionType:Null<Type>):String {

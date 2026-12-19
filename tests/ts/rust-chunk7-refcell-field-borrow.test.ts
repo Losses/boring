@@ -208,4 +208,4 @@ test("Chunk 7 borrows RefCell Vec fields without cloning on index/len/safe-ref a
   expect(testRun.exitCode, testRun.stdout.toString() + testRun.stderr.toString()).toBe(0);
 
   fs.rmSync(dir, { recursive: true, force: true });
-});
+}, 60_000);

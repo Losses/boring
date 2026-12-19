@@ -294,6 +294,20 @@ class RustType {
     }
 
     /**
+        Parameter type for a non-escaping stack closure callback parameter.
+        Borrows the callee closure without Rc/RefCell or 'static bounds.
+    **/
+    public function stackFnMutParamOf(t:Null<Type>):String {
+        return switch (Context.follow(t)) {
+            case TFun(args, ret):
+                final argStrs = [for (arg in args) of(arg.t, true)];
+                "&mut dyn FnMut(" + argStrs.join(", ") + ") -> " + of(ret, false);
+            case _:
+                of(t, true);
+        };
+    }
+
+    /**
         A local function value that can throw carries `Result<ret, error>` so
         every call site can propagate the throw into the enclosing error
         domain. The argument and lifetime rules match `functionReturnOf`.

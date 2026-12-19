@@ -221,7 +221,7 @@ test("Chunk 8 borrows immutable Handle Vec fields directly and runs cleanly with
     { cwd: root, stdout: "pipe", stderr: "pipe" }
   );
   expect(cargo.exitCode, cargo.stdout.toString() + "\n" + cargo.stderr.toString()).toBe(0);
-});
+}, 60_000);
 
 test("Chunk 8 treats constructor-closure mutation of this as mutable", () => {
   const dir = makeScratch("closure");

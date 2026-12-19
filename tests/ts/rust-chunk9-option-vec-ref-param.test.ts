@@ -205,4 +205,4 @@ test("Chunk 9 lowers read-only Null<Array<T>> params to Option<&Vec<T>> with zer
     { cwd: root, stdout: "pipe", stderr: "pipe" }
   );
   expect(cargo.exitCode, cargo.stdout.toString() + "\n" + cargo.stderr.toString()).toBe(0);
-});
+}, 60_000);

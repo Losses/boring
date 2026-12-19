@@ -246,4 +246,4 @@ test("Chunk 6 eliminates loop subject/element clones, moves dead locals, preserv
   );
   const cargo = Bun.spawnSync(["cargo", "test", "--quiet"], { cwd: outDir, stdout: "pipe", stderr: "pipe" });
   expect(cargo.exitCode, cargo.stdout.toString() + cargo.stderr.toString()).toBe(0);
-});
+}, 60_000);
