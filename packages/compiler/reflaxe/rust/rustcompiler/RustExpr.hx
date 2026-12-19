@@ -15057,82 +15057,16 @@ class RustExpr {
         haxe.macro.TypedExprTools.iter(e, scanMutableRefLends);
     }
 
-    static var mutableParamPositionsCache:Map<String, Array<Int>> = new Map();
-
     function mutableParamPositions(cf:ClassField):Array<Int> {
-        // The verdict depends only on the callee body, which is fixed for
-        // the whole generation: memoize per field position. (PositionMemo)
-        final key = Std.string(cf.pos);
-        if (mutableParamPositionsCache.exists(key))
-            return mutableParamPositionsCache.get(key);
-        final out:Array<Int> = [];
-        switch (Context.follow(cf.type)) {
-            case TFun(ps, _):
-                final body = cf.expr();
-                if (body != null) {
-                    // An unavailable body leaves the verdict unknown: the
-                    // result must not cache, or an early empty answer
-                    // poisons every later call. (PositionMemo)
-                    for (i in 0...ps.length)
-                        if (RustDecl.argIsMutated(body, ps[i].name))
-                            out.push(i);
-                    mutableParamPositionsCache.set(key, out);
-                }
-            case _:
-        }
-        return out;
+        return RustOwnershipSummary.mutableParamPositions(cf);
     }
-
-    static var optVecRefParamPositionsCache:Map<String, Array<Int>> = new Map();
 
     function optVecRefParamPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
-        final key = (isStatic ? "S:" : "I:") + (cls != null ? cls.module + "." + cls.name + ":" : "") + Std.string(cf.pos);
-        if (optVecRefParamPositionsCache.exists(key))
-            return optVecRefParamPositionsCache.get(key);
-        final out:Array<Int> = [];
-        switch (Context.follow(cf.type)) {
-            case TFun(ps, _):
-                final rawBody = cf.expr();
-                if (rawBody != null) {
-                    final body = switch (rawBody.expr) {
-                        case TFunction(tf): tf.expr;
-                        case _: rawBody;
-                    };
-                    for (i in 0...ps.length)
-                        if (RustDecl.isNullArrayParamType(ps[i].t)
-                            && RustDecl.isReadOnlyNullArrayParam(cls, cf, body, ps[i].name, isStatic, false))
-                            out.push(i);
-                    optVecRefParamPositionsCache.set(key, out);
-                }
-            case _:
-        }
-        return out;
+        return RustOwnershipSummary.optVecRefParamPositions(cls, cf, isStatic);
     }
 
-    static var structRefParamPositionsCache:Map<String, Array<Int>> = new Map();
-
     function structRefParamPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
-        final key = (isStatic ? "S:" : "I:") + (cls != null ? cls.module + "." + cls.name + ":" : "") + Std.string(cf.pos);
-        if (structRefParamPositionsCache.exists(key))
-            return structRefParamPositionsCache.get(key);
-        final out:Array<Int> = [];
-        switch (Context.follow(cf.type)) {
-            case TFun(ps, _):
-                final rawBody = cf.expr();
-                if (rawBody != null) {
-                    final body = switch (rawBody.expr) {
-                        case TFunction(tf): tf.expr;
-                        case _: rawBody;
-                    };
-                    for (i in 0...ps.length)
-                        if (RustDecl.isStructRefCandidateType(ps[i].t)
-                            && RustDecl.isReadOnlyStructParam(cls, cf, body, ps[i].name, isStatic, false))
-                            out.push(i);
-                }
-            case _:
-        }
-        structRefParamPositionsCache.set(key, out);
-        return out;
+        return RustOwnershipSummary.structRefParamPositions(cls, cf, isStatic);
     }
 
     function functionLiteral(f:TFunc, functionType:Null<Type>, isStackClosure:Bool = false, stackFnParamPos:Null<Map<Int, Bool>> = null):String {

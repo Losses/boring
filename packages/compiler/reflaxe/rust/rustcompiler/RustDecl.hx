@@ -61,10 +61,6 @@ class RustDecl {
         return cls.isInterface && cls.meta.has(":sharedHandle");
     }
 
-    // Method names visited by the current bodyMutatesSelf recursion; breaks
-    // self-call cycles when a mutating method transitively calls itself.
-    static var mutationVisited:Map<String, Bool> = [];
-
     public function new(selfModule:String, state:RustEmissionState) {
         this.imports = new RustImports(selfModule, state);
         this.state = state;
@@ -2693,133 +2689,8 @@ class RustDecl {
         return found;
     }
 
-    static var argIsMutatedCache:Map<String, Bool> = new Map();
-
     public static function argIsMutated(body:Null<TypedExpr>, name:String, depth:Int = 0, ?cacheKey:String):Bool {
-        if (body == null)
-            return false;
-        // A recursive callee (a helper that calls itself with the same
-        // array argument) would analyze its own body forever; the
-        // direct mutations the walk detects already settled the answer
-        // above the recursion, so a deep chain stops conservatively.
-        if (depth > 8)
-            return false;
-        final memoKey = cacheKey != null ? cacheKey : (body.pos != null ? Std.string(body.pos) + "::" + name : null);
-        if (memoKey != null && argIsMutatedCache.exists(memoKey))
-            return argIsMutatedCache.get(memoKey);
-        var found = false;
-        function root(e:TypedExpr):Bool
-            return switch (e.expr) {
-                case TLocal(v): v.name == name;
-                case TField(s, _): root(s);
-                case TArray(s, _): root(s);
-                case TParenthesis(s): root(s);
-                case TMeta(_, s): root(s);
-                case _: false;
-            };
-        function walk(e:TypedExpr) {
-            switch (e.expr) {
-                case TBinop(OpAssign, l, _) | TBinop(OpAssignOp(_), l, _) | TUnop(OpIncrement | OpDecrement, _, l):
-                    // A compound or increment assignment through a field or
-                    // element of the argument mutates the binding itself: the
-                    // emitter renders the update on the owned binding, so the
-                    // parameter needs the mutable marker exactly like a plain
-                    // assignment does. Covers the parameter field-update family.
-                    if (root(l))
-                        found = true;
-                case TCall(fn, args):
-                    // A call to a helper that mutates an Array argument mutates
-                    // the corresponding caller argument as well; otherwise the
-                    // declaration is emitted as &Vec while the call requires &mut.
-                    switch (fn.expr) {
-                        case TField(_, FStatic(_, cf)) | TField(_, FInstance(_, _, cf)) | TField(_, FAnon(cf)):
-                            final calleeArgs = switch (Context.follow(cf.get().type)) {
-                                case TFun(ps, _): ps;
-                                case _: [];
-                            };
-                            for (i in 0...args.length)
-                                if (i < calleeArgs.length && root(args[i])) {
-                                    final p = calleeArgs[i];
-                                    if (switch (Context.follow(p.t)) {
-                                            // The borrowed-array family and the
-                                            // mutable-reference class family
-                                            // both forward writes to the
-                                            // callee: a pass-through argument
-                                            // inherits the callee's mutation.
-                                            // (MutableRefObjectParam)
-                                            case TInst(c, _): c.get().name == "Array" || isMutableRefParamType(p.t);
-                                            case _: false;
-                                        }) {
-                                        final calleeBody = cf.get().expr();
-                                        if (calleeBody != null && argIsMutated(calleeBody, p.name, depth + 1))
-                                            found = true;
-                                        }
-                                }
-                        case _:
-                    }
-                    switch (fn.expr) {
-                        case TField(s, FInstance(c, _, cf)) if (root(s)):
-                            if ([
-                                "push",
-                                "insert",
-                                "pop",
-                                "shift",
-                                "unshift",
-                                "remove",
-                                "removeAt",
-                                "splice",
-                                "reverse",
-                                "sort",
-                                "set",
-                                "add",
-                                "addChar"
-                            ].indexOf(cf.get().name) >= 0) found = true;
-                            // A field call to a trait method emitted with a
-                            // `&mut self` receiver mutates the owned field, so
-                            // the parameter binding holding it needs mut. The
-                            // registry is keyed by interface and method: a
-                            // bare-name match would taint every same-named
-                            // method call program-wide (for example a
-                            // mutating `get` on one interface marking the
-                            // read-only SortedMapTable.get as mutating).
-                            // (InterfaceKeyedTraitMutation)
-                            if (mutatingTraitMethods.exists(RustEmissionState.interfaceMethodKey(c.get().module, c.get().name, cf.get().name)))
-                                found = true;
-                            // The declaration side decides `&mut self` from
-                            // bodyMutatesSelf on the callee body; the
-                            // parameter side must reach the same verdict for
-                            // any receiver rooted at this binding; the earlier rule covered
-                            // for the closed name list.
-                            if (!found && cf.get().expr() != null && fieldWritesReceiver(cf.get()))
-                                found = true;
-                        case TField(s, FAnon(cf)) if (root(s)):
-                            if ([
-                                "push",
-                                "insert",
-                                "pop",
-                                "shift",
-                                "unshift",
-                                "remove",
-                                "removeAt",
-                                "splice",
-                                "reverse",
-                                "sort",
-                                "set",
-                                "add",
-                                "addChar"
-                            ].indexOf(cf.get().name) >= 0) found = true;
-                            if (!found && cf.get().expr() != null && fieldWritesReceiver(cf.get()))
-                                found = true;
-                        case _:
-                    }
-                case _:
-            }
-            haxe.macro.TypedExprTools.iter(e, walk);
-        }
-        walk(body);
-        if (memoKey != null && (found || depth == 0))
-            argIsMutatedCache.set(memoKey, found);
-        return found;
+        return RustOwnershipSummary.argIsMutated(body, name, depth, cacheKey);
     }
 
     public static function isNullArrayParamType(t:Null<Type>):Bool {
@@ -2865,70 +2736,7 @@ class RustDecl {
         isStatic:Bool,
         isTraitImpl:Bool = false
     ):Bool {
-        if (body == null || isTraitImpl)
-            return false;
-        if (cls != null && (cls.isExtern || cls.isInterface))
-            return false;
-        if (cf.isExtern || cf.meta.has(":extern"))
-            return false;
-        if (!isStatic && (cls == null || cls.superClass != null || isVirtualOrInterfaceMethod(cls, cf, false)))
-            return false;
-        if (argIsMutated(body, name))
-            return false;
-        var safe = true;
-        function containsBareLocal(e:TypedExpr):Bool {
-            return switch (e.expr) {
-                case TLocal(v): v.name == name;
-                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
-                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
-                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
-                case _: false;
-            };
-        }
-        function walkClosure(e:TypedExpr):Void {
-            if (!safe)
-                return;
-            switch (e.expr) {
-                case TLocal(v) if (v.name == name):
-                    safe = false;
-                case _:
-                    haxe.macro.TypedExprTools.iter(e, walkClosure);
-            }
-        }
-        function walk(e:TypedExpr):Void {
-            if (!safe)
-                return;
-            switch (e.expr) {
-                case TFunction(fn):
-                    walkClosure(fn.expr);
-                    return;
-                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
-                    safe = false;
-                    return;
-                case TBinop(OpAssign | OpAssignOp(_), _, rhs) if (containsBareLocal(rhs)):
-                    safe = false;
-                    return;
-                case TVar(_, init) if (init != null && containsBareLocal(init)):
-                    safe = false;
-                    return;
-                case TObjectDecl(fields):
-                    for (fl in fields)
-                        if (containsBareLocal(fl.expr)) {
-                            safe = false;
-                            return;
-                        }
-                case TArrayDecl(elems):
-                    for (el in elems)
-                        if (containsBareLocal(el)) {
-                            safe = false;
-                            return;
-                        }
-                case _:
-            }
-            haxe.macro.TypedExprTools.iter(e, walk);
-        }
-        walk(body);
-        return safe;
+        return RustOwnershipSummary.isReadOnlyNullArrayParam(cls, cf, body, name, isStatic, isTraitImpl);
     }
 
     public static function isStructRefCandidateType(t:Null<Type>):Bool {
@@ -2961,8 +2769,6 @@ class RustDecl {
         };
     }
 
-    static var readOnlyStructParamCache:Map<String, Bool> = new Map();
-
     public static function isReadOnlyStructParam(
         cls:Null<ClassType>,
         cf:ClassField,
@@ -2973,145 +2779,7 @@ class RustDecl {
         visited:Null<Map<String, Bool>> = null,
         cycleFlag:Null<Array<Bool>> = null
     ):Bool {
-        if (body == null || isTraitImpl)
-            return false;
-        if (cls != null && (cls.isExtern || cls.isInterface))
-            return false;
-        if (cf.isExtern || cf.meta.has(":extern"))
-            return false;
-        if (!isStatic && (cls == null || cls.superClass != null || usesHandleIdentity(cls) || isVirtualOrInterfaceMethod(cls, cf, false)))
-            return false;
-        final clsKey = cls != null ? cls.module + "." + cls.name : "";
-        final visitKey = clsKey + "::" + (isStatic ? "s:" : "i:") + cf.name + "::" + name;
-        if (readOnlyStructParamCache.exists(visitKey))
-            return readOnlyStructParamCache.get(visitKey);
-        if (visited == null)
-            visited = new Map();
-        if (cycleFlag == null)
-            cycleFlag = [false];
-        if (visited.exists(visitKey)) {
-            cycleFlag[0] = true;
-            return false;
-        }
-        if (argIsMutated(body, name, 0, visitKey)) {
-            readOnlyStructParamCache.set(visitKey, false);
-            return false;
-        }
-        final savedCycle = cycleFlag[0];
-        cycleFlag[0] = false;
-        visited.set(visitKey, true);
-        var safe = true;
-        function containsBareLocal(e:TypedExpr):Bool {
-            return switch (e.expr) {
-                case TLocal(v): v.name == name;
-                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
-                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
-                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
-                case _: false;
-            };
-        }
-        function walkClosure(e:TypedExpr):Void {
-            if (!safe)
-                return;
-            switch (e.expr) {
-                case TLocal(v) if (v.name == name):
-                    safe = false;
-                case _:
-                    haxe.macro.TypedExprTools.iter(e, walkClosure);
-            }
-        }
-        function walk(e:TypedExpr):Void {
-            if (!safe)
-                return;
-            switch (e.expr) {
-                case TFunction(fn):
-                    walkClosure(fn.expr);
-                    return;
-                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
-                    safe = false;
-                    return;
-                case TThrow(ex) if (containsBareLocal(ex)):
-                    safe = false;
-                    return;
-                case TBinop(OpAssign | OpAssignOp(_) | OpEq | OpNotEq, lhs, rhs)
-                    if (containsBareLocal(lhs) || containsBareLocal(rhs)):
-                    safe = false;
-                    return;
-                case TVar(_, init) if (init != null && containsBareLocal(init)):
-                    safe = false;
-                    return;
-                case TObjectDecl(fields):
-                    for (fl in fields)
-                        if (containsBareLocal(fl.expr)) {
-                            safe = false;
-                            return;
-                        }
-                case TArrayDecl(elems):
-                    for (el in elems)
-                        if (containsBareLocal(el)) {
-                            safe = false;
-                            return;
-                        }
-                case TNew(_, _, args):
-                    for (a in args)
-                        if (containsBareLocal(a)) {
-                            safe = false;
-                            return;
-                        }
-                case TCall(target, args):
-                    switch (target.expr) {
-                        case TField(_, FStatic(c, calleeCf)):
-                            final calleeCls = c.get();
-                            final calleeField = calleeCf.get();
-                            final calleeRaw = calleeField.expr();
-                            final calleeBody = calleeRaw != null ? (switch (calleeRaw.expr) { case TFunction(tf): tf.expr; case _: calleeRaw; }) : null;
-                            final calleeParams = switch (Context.follow(calleeField.type)) { case TFun(ps, _): ps; case _: null; };
-                            for (ai in 0...args.length) {
-                                if (!containsBareLocal(args[ai]))
-                                    continue;
-                                final acceptsRef = calleeParams != null && ai < calleeParams.length && calleeBody != null
-                                    && isStructRefCandidateType(calleeParams[ai].t)
-                                    && isReadOnlyStructParam(calleeCls, calleeField, calleeBody, calleeParams[ai].name, true, false, visited, cycleFlag);
-                                if (!acceptsRef) {
-                                    safe = false;
-                                    return;
-                                }
-                            }
-                        case TField(_, FInstance(c, _, calleeCf)):
-                            final calleeCls = c.get();
-                            final calleeField = calleeCf.get();
-                            final calleeRaw = calleeField.expr();
-                            final calleeBody = calleeRaw != null ? (switch (calleeRaw.expr) { case TFunction(tf): tf.expr; case _: calleeRaw; }) : null;
-                            final calleeParams = switch (Context.follow(calleeField.type)) { case TFun(ps, _): ps; case _: null; };
-                            for (ai in 0...args.length) {
-                                if (!containsBareLocal(args[ai]))
-                                    continue;
-                                final acceptsRef = calleeParams != null && ai < calleeParams.length && calleeBody != null
-                                    && isStructRefCandidateType(calleeParams[ai].t)
-                                    && isReadOnlyStructParam(calleeCls, calleeField, calleeBody, calleeParams[ai].name, false, false, visited, cycleFlag);
-                                if (!acceptsRef) {
-                                    safe = false;
-                                    return;
-                                }
-                            }
-                        case _:
-                            for (a in args)
-                                if (containsBareLocal(a)) {
-                                    safe = false;
-                                    return;
-                                }
-                    }
-                case _:
-            }
-            haxe.macro.TypedExprTools.iter(e, walk);
-        }
-        walk(body);
-        final hitCycle = cycleFlag[0];
-        cycleFlag[0] = savedCycle || hitCycle;
-        visited.remove(visitKey);
-        if (safe || !hitCycle)
-            readOnlyStructParamCache.set(visitKey, safe);
-        return safe;
+        return RustOwnershipSummary.isReadOnlyStructParam(cls, cf, body, name, isStatic, isTraitImpl, visited, cycleFlag);
     }
 
     function receiverBodyName(t:Type):String {
@@ -4129,7 +3797,7 @@ class RustDecl {
         runtime tables own.
     **/
     public static function fieldWritesReceiver(cf:ClassField):Bool {
-        return bodyMutatesSelf(cf.expr());
+        return RustOwnershipSummary.fieldWritesReceiver(cf);
     }
 
     /**
@@ -4155,55 +3823,7 @@ class RustDecl {
     }
 
     static function bodyMutatesSelf(body:Null<TypedExpr>):Bool {
-        if (body == null) {
-            return false;
-        }
-        var mutates = false;
-        function walk(e:TypedExpr) {
-            switch (e.expr) {
-                case TBinop(OpAssign, lhs, _) | TBinop(OpAssignOp(_), lhs, _) | TUnop(OpIncrement | OpDecrement, _, lhs):
-                    if (ownFieldRoot(lhs)) {
-                        mutates = true;
-                    }
-                case TCall(fn, _):
-                    switch (fn.expr) {
-                        case TField(subj, FInstance(_, _, cf) | FAnon(cf)):
-                            final n = cf.get().name;
-                            if (n == "addByte" || n == "add" || n == "addChar" || n == "set" || n == "blit" || n == "fill" || n == "put" || n == "update"
-                                || n == "writeU16" || n == "writeU32" || n == "writeF64" || n == "writeF32" || n == "writeF16" || n == "writeAscii"
-                                || n == "push" || n == "insert" || n == "pop" || n == "shift" || n == "unshift" || n == "remove" || n == "removeAt"
-                                || n == "splice" || n == "reverse" || n == "sort" || n == "finish" || n == "getBytes") {
-                                if (ownFieldRoot(subj)) {
-                                    mutates = true;
-                                }
-                            }
-                            // A call to a method on self delegates the
-                            // mutation check to the callee: if the
-                            // called method mutates self, the caller
-                            // does too. The visited set breaks cycles.
-                            if (!mutates && subj != null && ownFieldRoot(subj)) {
-                                final key = cf.get().name;
-                                final visiting = mutationVisited;
-                                if (!visiting.exists(key)) {
-                                    visiting.set(key, true);
-                                    final body = cf.get().expr();
-                                    if (body != null && bodyMutatesSelf(body))
-                                        mutates = true;
-                                    // The break-recursion entry guards only
-                                    // the active recursion chain: leaving it
-                                    // set poisons every later independent
-                                    // query for the same method name.
-                                    visiting.remove(key);
-                                }
-                            }
-                        case _:
-                    }
-                case _:
-            }
-            haxe.macro.TypedExprTools.iter(e, walk);
-        }
-        walk(body);
-        return mutates;
+        return RustOwnershipSummary.bodyMutatesSelf(body);
     }
 
     // Whether an expression reads storage rooted at `this`: the

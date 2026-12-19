@@ -1482,6 +1482,7 @@ class Compiler extends PluginCompiler<Compiler> {
     function preScan(mtypes:Array<haxe.macro.Type.ModuleType>):Void {
         RustSymbols.state = state;
         ErrorDomainRegistry.state = state;
+        RustOwnershipSummary.reset();
         CompilationUnits.registerFromModuleTypes(mtypes, false);
         // Asset carriers are test-unit modules like any other: they move
         // into the per-test support crate that needs them, so the library
@@ -2592,6 +2593,8 @@ class Compiler extends PluginCompiler<Compiler> {
                 }
             case _:
         }
+        RustOwnershipSummary.invalidateParamCaches();
+        RustOwnershipSummary.scanTornOffFunctions(mtypes);
         // Reconcile interface union member lists after implementations'
         // error sets have been fully resolved by scanFallibility. An
         // implementation whose resolved union carries members the interface
