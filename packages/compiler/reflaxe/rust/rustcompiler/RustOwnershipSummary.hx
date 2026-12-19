@@ -56,6 +56,9 @@ class RustOwnershipSummary {
     static var mutableParamPositionsCache:Map<String, Array<Int>> = new Map();
     static var optVecRefParamPositionsCache:Map<String, Array<Int>> = new Map();
     static var structRefParamPositionsCache:Map<String, Array<Int>> = new Map();
+    static var readOnlyArraySliceCache:Map<String, Bool> = new Map();
+    static var escapingReadOnlyArrayCache:Map<String, Bool> = new Map();
+    static var escapingReadOnlyArrayPositionsCache:Map<String, Array<Int>> = new Map();
     static var tornOffMethods:Map<String, Bool> = new Map();
 
     static var receiverMutationVisiting:Map<String, Bool> = new Map();
@@ -74,6 +77,9 @@ class RustOwnershipSummary {
         mutableParamPositionsCache = new Map();
         optVecRefParamPositionsCache = new Map();
         structRefParamPositionsCache = new Map();
+        readOnlyArraySliceCache = new Map();
+        escapingReadOnlyArrayCache = new Map();
+        escapingReadOnlyArrayPositionsCache = new Map();
         tornOffMethods = new Map();
         receiverMutationVisiting = new Map();
         argMutationVisiting = new Map();
@@ -94,6 +100,9 @@ class RustOwnershipSummary {
         mutableParamPositionsCache = new Map();
         optVecRefParamPositionsCache = new Map();
         structRefParamPositionsCache = new Map();
+        readOnlyArraySliceCache = new Map();
+        escapingReadOnlyArrayCache = new Map();
+        escapingReadOnlyArrayPositionsCache = new Map();
         argMutationVisiting = new Map();
     }
 
@@ -941,6 +950,325 @@ class RustOwnershipSummary {
             case _:
         }
         structRefParamPositionsCache.set(key, out);
+        return out;
+    }
+
+    public static function isReadOnlyArrayParamType(t:Null<Type>):Bool {
+        if (t == null)
+            return false;
+        return switch (t) {
+            case TAbstract(a, params) if (params.length == 1
+                && (a.get().name == "ReadOnlyArray"
+                    || (a.get().pack.join(".") == "std" && a.get().name == "ReadOnlyArray"))): true;
+            case _: false;
+        };
+    }
+
+    public static function isArrayParamType(t:Null<Type>):Bool {
+        if (t == null)
+            return false;
+        return switch (Context.follow(t)) {
+            case TInst(c, params): c.get().name == "Array" && params.length == 1;
+            case _: false;
+        };
+    }
+
+    static function isSafeSliceReadMethod(name:String):Bool {
+        return switch (name) {
+            case "iterator" | "keyValueIterator" | "slice" | "concat" | "join" | "toString" | "indexOf" | "lastIndexOf" | "contains" | "filter" | "map" | "length": true;
+            case _: false;
+        };
+    }
+
+    /**
+        True when a `std.ReadOnlyArray<T>` parameter escapes as an owned
+        `SharedSlice<T>` (returned, stored in a field/object/array, passed to
+        a constructor, assigned, or captured by a closure). Such parameters
+        lower to `SharedSlice<T>` so escaping uses an O(1) Arc::clone rather
+        than an O(N) slice-to-Vec copy.
+    **/
+    public static function isEscapingReadOnlyArrayParam(
+        cls:Null<ClassType>,
+        cf:ClassField,
+        body:Null<TypedExpr>,
+        name:String,
+        isStatic:Bool,
+        isTraitImpl:Bool = false
+    ):Bool {
+        if (body == null || isTraitImpl)
+            return false;
+        if (cls != null && (cls.isExtern || cls.isInterface))
+            return false;
+        if (cf.isExtern || cf.meta.has(":extern"))
+            return false;
+        if (isTornOff(cls, cf, isStatic))
+            return false;
+        if (!isStatic && (cls == null || cls.superClass != null || RustDecl.isVirtualOrInterfaceMethod(cls, cf, false)))
+            return false;
+        final clsKey = cls != null ? cls.module + "." + cls.name : "";
+        final visitKey = clsKey + "::" + (isStatic ? "s:" : "i:") + cf.name + "::roesc::" + name;
+        if (escapingReadOnlyArrayCache.exists(visitKey))
+            return escapingReadOnlyArrayCache.get(visitKey);
+        var escapes = false;
+        function containsBareLocal(e:TypedExpr):Bool {
+            return switch (e.expr) {
+                case TLocal(v): v.name == name;
+                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
+                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
+                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
+                case _: false;
+            };
+        }
+        function walkClosure(e:TypedExpr):Void {
+            if (escapes)
+                return;
+            switch (e.expr) {
+                case TLocal(v) if (v.name == name):
+                    escapes = true;
+                case _:
+                    TypedExprTools.iter(e, walkClosure);
+            }
+        }
+        function walk(e:TypedExpr):Void {
+            if (escapes)
+                return;
+            switch (e.expr) {
+                case TFunction(fn):
+                    walkClosure(fn.expr);
+                    return;
+                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
+                    escapes = true;
+                    return;
+                case TBinop(OpAssign | OpAssignOp(_), _, rhs) if (containsBareLocal(rhs)):
+                    escapes = true;
+                    return;
+                case TVar(_, init) if (init != null && containsBareLocal(init)):
+                    escapes = true;
+                    return;
+                case TNew(_, _, args):
+                    for (a in args) {
+                        if (containsBareLocal(a)) {
+                            escapes = true;
+                            return;
+                        }
+                    }
+                case TObjectDecl(fields):
+                    for (fl in fields) {
+                        if (containsBareLocal(fl.expr)) {
+                            escapes = true;
+                            return;
+                        }
+                    }
+                case TArrayDecl(elems):
+                    for (el in elems) {
+                        if (containsBareLocal(el)) {
+                            escapes = true;
+                            return;
+                        }
+                    }
+                case _:
+            }
+            TypedExprTools.iter(e, walk);
+        }
+        walk(body);
+        escapingReadOnlyArrayCache.set(visitKey, escapes);
+        return escapes;
+    }
+
+    /**
+        True when a non-escaping, unmutated `Array<T>` parameter can lower from
+        `&Vec<T>` to `&[T]`, allowing `SharedSlice<T>`, `Vec<T>`, and `&[T]`
+        callers to pass a slice borrow with zero `.to_vec()` copy.
+    **/
+    public static function isReadOnlySliceArrayParam(
+        cls:Null<ClassType>,
+        cf:ClassField,
+        body:Null<TypedExpr>,
+        name:String,
+        isStatic:Bool,
+        isTraitImpl:Bool = false,
+        visited:Null<Map<String, Bool>> = null,
+        cycleFlag:Null<Array<Bool>> = null,
+        depth:Int = 0
+    ):Bool {
+        if (body == null || isTraitImpl)
+            return false;
+        if (cls != null && (cls.isExtern || cls.isInterface))
+            return false;
+        if (cf.isExtern || cf.meta.has(":extern"))
+            return false;
+        if (isTornOff(cls, cf, isStatic))
+            return false;
+        if (!isStatic && (cls == null || cls.superClass != null || RustDecl.isVirtualOrInterfaceMethod(cls, cf, false)))
+            return false;
+        final clsKey = cls != null ? cls.module + "." + cls.name : "";
+        final visitKey = clsKey + "::" + (isStatic ? "s:" : "i:") + cf.name + "::arrslice::" + name;
+        if (readOnlyArraySliceCache.exists(visitKey))
+            return readOnlyArraySliceCache.get(visitKey);
+        final isTopLevel = visited == null;
+        if (visited == null)
+            visited = new Map();
+        if (cycleFlag == null)
+            cycleFlag = [false];
+        if (depth > 8 || visited.exists(visitKey)) {
+            cycleFlag[0] = true;
+            return false;
+        }
+        if (argIsMutated(body, name, 0, visitKey + "::mut")) {
+            readOnlyArraySliceCache.set(visitKey, false);
+            return false;
+        }
+        final savedCycle = cycleFlag[0];
+        cycleFlag[0] = false;
+        visited.set(visitKey, true);
+
+        var safe = true;
+        function containsBareLocal(e:TypedExpr):Bool {
+            return switch (e.expr) {
+                case TLocal(v): v.name == name;
+                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
+                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
+                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
+                case _: false;
+            };
+        }
+        function walkClosure(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TLocal(v) if (v.name == name):
+                    safe = false;
+                case _:
+                    TypedExprTools.iter(e, walkClosure);
+            }
+        }
+        function checkCalleeArg(calleeCls:Null<ClassType>, calleeField:ClassField, calleeIsStatic:Bool, paramIndex:Int):Void {
+            if (!safe)
+                return;
+            final calleeParams = switch (Context.follow(calleeField.type)) {
+                case TFun(ps, _): ps;
+                case _: null;
+            };
+            if (calleeParams == null || paramIndex >= calleeParams.length) {
+                safe = false;
+                return;
+            }
+            final pt = calleeParams[paramIndex].t;
+            final pname = calleeParams[paramIndex].name;
+            if (isReadOnlyArrayParamType(pt)) {
+                final calleeRaw = fieldExpr(calleeCls, calleeField, calleeIsStatic);
+                final calleeBody = unwrapFuncBody(calleeRaw);
+                if (calleeBody != null && isEscapingReadOnlyArrayParam(calleeCls, calleeField, calleeBody, pname, calleeIsStatic, false))
+                    safe = false;
+                return;
+            }
+            if (isArrayParamType(pt)) {
+                final calleeRaw = fieldExpr(calleeCls, calleeField, calleeIsStatic);
+                final calleeBody = unwrapFuncBody(calleeRaw);
+                if (calleeBody == null
+                    || !isReadOnlySliceArrayParam(calleeCls, calleeField, calleeBody, pname, calleeIsStatic, false, visited, cycleFlag, depth + 1))
+                    safe = false;
+                return;
+            }
+            safe = false;
+        }
+        function walk(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TFunction(fn):
+                    walkClosure(fn.expr);
+                    return;
+                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
+                    safe = false;
+                    return;
+                case TThrow(ex) if (containsBareLocal(ex)):
+                    safe = false;
+                    return;
+                case TBinop(OpAssign | OpAssignOp(_), lhs, rhs) if (containsBareLocal(lhs) || containsBareLocal(rhs)):
+                    safe = false;
+                    return;
+                case TVar(_, init) if (init != null && containsBareLocal(init)):
+                    safe = false;
+                    return;
+                case TNew(_, _, args):
+                    for (a in args) {
+                        if (containsBareLocal(a)) {
+                            safe = false;
+                            return;
+                        }
+                    }
+                case TObjectDecl(fields):
+                    for (fl in fields) {
+                        if (containsBareLocal(fl.expr)) {
+                            safe = false;
+                            return;
+                        }
+                    }
+                case TArrayDecl(elems):
+                    for (el in elems) {
+                        if (containsBareLocal(el)) {
+                            safe = false;
+                            return;
+                        }
+                    }
+                case TCall(target, args):
+                    final stripped = stripDecorations(target);
+                    switch (stripped.expr) {
+                        case TField(subj, FInstance(_, _, mf)) if (subj != null && containsBareLocal(subj)):
+                            if (!isSafeSliceReadMethod(mf.get().name)) {
+                                safe = false;
+                                return;
+                            }
+                        case TField(_, FStatic(c, calleeCf)):
+                            for (ai in 0...args.length) {
+                                if (containsBareLocal(args[ai]))
+                                    checkCalleeArg(c.get(), calleeCf.get(), true, ai);
+                            }
+                        case TField(_, FInstance(c, _, calleeCf)):
+                            for (ai in 0...args.length) {
+                                if (containsBareLocal(args[ai]))
+                                    checkCalleeArg(c.get(), calleeCf.get(), false, ai);
+                            }
+                        case _:
+                            for (a in args) {
+                                if (containsBareLocal(a)) {
+                                    safe = false;
+                                    return;
+                                }
+                            }
+                    }
+                case _:
+            }
+            TypedExprTools.iter(e, walk);
+        }
+        walk(body);
+        final hitCycle = cycleFlag[0];
+        cycleFlag[0] = savedCycle || hitCycle;
+        visited.remove(visitKey);
+        if (safe || !hitCycle || isTopLevel)
+            readOnlyArraySliceCache.set(visitKey, safe);
+        return safe;
+    }
+
+    public static function escapingReadOnlyArrayPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
+        final key = cls != null ? methodKey(cls, cf, isStatic) : ((isStatic ? "S:" : "I:") + fieldPosKey(cf));
+        if (escapingReadOnlyArrayPositionsCache.exists(key))
+            return escapingReadOnlyArrayPositionsCache.get(key);
+        final out:Array<Int> = [];
+        switch (Context.follow(cf.type)) {
+            case TFun(ps, _):
+                final body = unwrapFuncBody(fieldExpr(cls, cf, isStatic));
+                if (body != null) {
+                    for (i in 0...ps.length) {
+                        if (isReadOnlyArrayParamType(ps[i].t)
+                            && isEscapingReadOnlyArrayParam(cls, cf, body, ps[i].name, isStatic, false))
+                            out.push(i);
+                    }
+                }
+            case _:
+        }
+        escapingReadOnlyArrayPositionsCache.set(key, out);
         return out;
     }
 }

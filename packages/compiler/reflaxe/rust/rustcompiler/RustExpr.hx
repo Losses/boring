@@ -13137,15 +13137,16 @@ class RustExpr {
                     final isStaticFallible = isFallibleCallee(c, cf, true);
                     final q = isFallible ? (isStaticFallible ? "?" : "") : (isStaticFallible ? ".unwrap()" : "");
                     final structRefPos = structRefParamPositions(cls, cf.get(), true);
+                    final escapingRoPos = escapingReadOnlyArrayPositions(cls, cf.get(), true);
                     if (isOwnedExtension) {
                         final receiver = expr(args[0]);
                         final receiverText = StringTools.startsWith(receiver, "*") ? "(" + receiver + ")" : receiver;
                         return callWithSiblingReadHoist(receiverText + "." + RustImports.toSnakeCase(name), isOrderNeutralArg(args[0]),
                             cf.get().type, args.slice(1), null, 1, mutableParamPositions(cf.get()), args[0].t, q,
-                            null, null, RustDecl.methodWritesReceiver(cf.get()), optVecRefParamPositions(cls, cf.get(), true), structRefPos);
+                            null, null, RustDecl.methodWritesReceiver(cf.get()), optVecRefParamPositions(cls, cf.get(), true), structRefPos, escapingRoPos);
                     }
                     return callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, null, 0, mutableParamPositions(cf.get()), null, q,
-                        null, null, false, optVecRefParamPositions(cls, cf.get(), true), structRefPos);
+                        null, null, false, optVecRefParamPositions(cls, cf.get(), true), structRefPos, escapingRoPos);
                 }
                 if ((cls.name == "Functional" || cls.name == "__functional_shim" || path == "std.Functional" || cls.module == "std.Functional")
                     && name == "sortedBy") {
@@ -14150,7 +14151,7 @@ class RustExpr {
                     // into a &Rc<RefCell<T>>, so the receiver arg carries no
                     // extra borrow; a bare handle takes &handle.
                     final receiverArg = isInnerCall ? subjStr : (narrowed != null || receiverCarriesFallibleWrapper(subj) ? "" : "&") + subjStr;
-                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false), structRefParamPositions(c.get(), cf.get(), false));
+                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false), structRefParamPositions(c.get(), cf.get(), false), escapingReadOnlyArrayPositions(c.get(), cf.get(), false));
                     final allArgs = argsText.length > 0 ? receiverArg + ", " + argsText : receiverArg;
                     return clsName + "::" + callName + "(" + allArgs + ")" + q;
                 }
@@ -14158,7 +14159,7 @@ class RustExpr {
                 final receiverOrderNeutral = narrowed == null && !throughGuardClone
                     && !receiverCarriesFallibleWrapper(subj) && isOrderNeutralArg(subj);
                 return callWithSiblingReadHoist(callReceiver + "." + snake, receiverOrderNeutral, cf.get().type, args, null, 0,
-                    mutableParamPositions(cf.get()), subj.t, q, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false), structRefParamPositions(c.get(), cf.get(), false));
+                    mutableParamPositions(cf.get()), subj.t, q, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false), structRefParamPositions(c.get(), cf.get(), false), escapingReadOnlyArrayPositions(c.get(), cf.get(), false));
             case TField(_, FStatic(c, cf)):
                 final cls = c.get();
                 final name = cf.get().name;
@@ -14558,6 +14559,7 @@ class RustExpr {
                 final projStatic = state.fieldProjections.get(fbKey);
                 final optVecRefPos = optVecRefParamPositions(cls, cf.get(), true);
                 final structRefPos = structRefParamPositions(cls, cf.get(), true);
+                final escapingRoPos = escapingReadOnlyArrayPositions(cls, cf.get(), true);
                 final callStr = if (projStatic != null) {
                     final pc = projectedStaticCallArgs(cf.get().type, args, projStatic);
                     if (pc != null) {
@@ -14571,14 +14573,15 @@ class RustExpr {
                         final delta = engPos >= 0 ? projStatic.fields.length - 1 : 0;
                         final projOptVecRef = [for (idx in optVecRefPos) idx > engPos ? idx + delta : idx];
                         final projStructRef = [for (idx in structRefPos) idx > engPos ? idx + delta : idx];
+                        final projEscapingRo = [for (idx in escapingRoPos) idx > engPos ? idx + delta : idx];
                         callWithSiblingReadHoist(staticRef(cls, name), true, pc.fnType, pc.args, signedPositions, 0,
-                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, projOptVecRef, projStructRef);
+                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, projOptVecRef, projStructRef, projEscapingRo);
                     } else
                         callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, signedPositions, 0,
-                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos, structRefPos);
+                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos, structRefPos, escapingRoPos);
                 } else {
                     callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, signedPositions, 0,
-                        mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos, structRefPos);
+                        mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos, structRefPos, escapingRoPos);
                 };
                 if (calleeResident != callerResident && returnsInt(cf.get().type)) {
                     // An Int result crosses between the two conventions;
@@ -14655,12 +14658,13 @@ class RustExpr {
                         final isStat = switch (stripWrap(fn).expr) { case TField(_, FStatic(_, _)): true; case _: false; };
                         final optVecRefPos = optVecRefParamPositions(c.get(), cf.get(), isStat);
                         final structRefPos = structRefParamPositions(c.get(), cf.get(), isStat);
-                        if (positions.length > 0 || optVecRefPos.length > 0 || structRefPos.length > 0) {
+                        final escapingRoPos = escapingReadOnlyArrayPositions(c.get(), cf.get(), isStat);
+                        if (positions.length > 0 || optVecRefPos.length > 0 || structRefPos.length > 0 || escapingRoPos.length > 0) {
                             final recvMut = switch (stripWrap(fn).expr) {
                                 case TField(_, FInstance(_, _, _)): RustDecl.methodWritesReceiver(cf.get());
                                 case _: false;
                             };
-                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "", null, null, recvMut, optVecRefPos, structRefPos);
+                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "", null, null, recvMut, optVecRefPos, structRefPos, escapingRoPos);
                         }
                     case _:
                 }
@@ -14715,6 +14719,10 @@ class RustExpr {
 
     function structRefParamPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
         return RustOwnershipSummary.structRefParamPositions(cls, cf, isStatic);
+    }
+
+    function escapingReadOnlyArrayPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
+        return RustOwnershipSummary.escapingReadOnlyArrayPositions(cls, cf, isStatic);
     }
 
     function functionLiteral(f:TFunc, functionType:Null<Type>, isStackClosure:Bool = false, stackFnParamPos:Null<Map<Int, Bool>> = null):String {
@@ -19419,7 +19427,8 @@ class RustExpr {
             mutablePositions:Null<Array<Int>> = null, receiverType:Null<Type> = null,
             hoistOut:Null<Array<{name:String, bind:String}>> = null, fallibleBlockIdx:Null<Array<Int>> = null,
             fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false,
-            optVecRefPositions:Null<Array<Int>> = null, structRefPositions:Null<Array<Int>> = null):String {
+            optVecRefPositions:Null<Array<Int>> = null, structRefPositions:Null<Array<Int>> = null,
+            escapingRoPositions:Null<Array<Int>> = null):String {
         final paramTypes = if (fnType != null) {
             final applied = appliedReceiverParamTypes(fnType, receiverType);
             if (applied != null)
@@ -19764,6 +19773,33 @@ class RustExpr {
                     })
                     && !StringTools.endsWith(argStr, ".clone()")) {
                     argStr = "(" + expr(arg) + ").clone()";
+                } else if (escapingRoPositions != null && escapingRoPositions.indexOf(paramIndex) >= 0 && pt != null && RustOwnershipSummary.isReadOnlyArrayParamType(pt)) {
+                    final argEmitted = emittedType(arg);
+                    if (!StringTools.startsWith(argStr, "SharedSlice::")) {
+                        imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                        if (StaticFieldHelper.isArrayType(argEmitted)) {
+                            if (alreadyOwnedRendered(argStr)) {
+                                argStr = "SharedSlice::from_vec(" + argStr + ")";
+                            } else {
+                                final isBorrowed = switch (stripWrap(arg).expr) {
+                                    case TLocal(v): isBorrowedLocal(v) || borrowedLoopVarIds.exists(v.id);
+                                    case _: false;
+                                };
+                                final isReusableOwned = !isBorrowed && (switch (stripWrap(arg).expr) {
+                                    case TLocal(_): !isLastUseMoveLocal(arg);
+                                    case _: false;
+                                });
+                                argStr = isBorrowed ? "SharedSlice::from_slice(" + argStr + ")" : (isReusableOwned ? "SharedSlice::from_slice(&" + argStr + ")" : "SharedSlice::from_vec(" + argStr + ")");
+                            }
+                        } else if (StaticFieldHelper.isReadOnlyArrayType(argEmitted)) {
+                            final isBorrowed = !alreadyOwnedRendered(argStr) && (switch (stripWrap(arg).expr) {
+                                case TLocal(v): isBorrowedLocal(v);
+                                case _: false;
+                            });
+                            if (isBorrowed)
+                                argStr = "SharedSlice::from_slice(" + argStr + ")";
+                        }
+                    }
                 } else if (optVecRefPositions != null && optVecRefPositions.indexOf(paramIndex) >= 0 && pt != null && RustDecl.isNullArrayParamType(pt)) {
                     final argIsNullLit = isTNull(arg) || argStr == "None";
                     final isBorrowedOptVec = switch (stripWrap(arg).expr) {
@@ -20348,11 +20384,12 @@ class RustExpr {
     function callWithSiblingReadHoist(callee:String, calleeOrderNeutral:Bool, fnType:Null<Type>, args:Array<TypedExpr>,
             signedPositions:Null<Array<Int>>, paramOffset:Int, mutablePositions:Array<Int>, receiverType:Null<Type>, suffix:String,
             fallibleBlockIdx:Null<Array<Int>> = null, fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false,
-            optVecRefPositions:Null<Array<Int>> = null, structRefPositions:Null<Array<Int>> = null):String {
+            optVecRefPositions:Null<Array<Int>> = null, structRefPositions:Null<Array<Int>> = null,
+            escapingRoPositions:Null<Array<Int>> = null):String {
         if (!calleeOrderNeutral || mutablePositions.length == 0)
-            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions, structRefPositions) + ")" + suffix;
+            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions, structRefPositions, escapingRoPositions) + ")" + suffix;
         final hoist:Array<{name:String, bind:String}> = [];
-        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions, structRefPositions) + ")" + suffix;
+        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions, structRefPositions, escapingRoPositions) + ")" + suffix;
         if (hoist.length == 0)
             return text;
         return "{ " + [for (h in hoist) "let " + h.name + " = " + h.bind + ";"].join(" ") + " " + text + " }";

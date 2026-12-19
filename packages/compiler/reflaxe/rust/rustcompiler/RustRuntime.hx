@@ -2797,9 +2797,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
-pub struct SharedSlice<T>(Option<Arc<[T]>>);
+pub struct SharedSlice<T>(Option<Arc<Vec<T>>>);
 
-const _: () = assert!(std::mem::size_of::<SharedSlice<i32>>() == 16);
+const _: () = assert!(std::mem::size_of::<SharedSlice<i32>>() == 8);
 
 impl<T> Clone for SharedSlice<T> {
     #[inline]
@@ -2829,7 +2829,7 @@ impl<T> SharedSlice<T> {
         if v.is_empty() {
             Self(None)
         } else {
-            Self(Some(Arc::from(v)))
+            Self(Some(Arc::new(v)))
         }
     }
 
@@ -2841,7 +2841,7 @@ impl<T> SharedSlice<T> {
         if s.is_empty() {
             Self(None)
         } else {
-            Self(Some(Arc::from(s)))
+            Self(Some(Arc::new(s.to_vec())))
         }
     }
 
@@ -2849,7 +2849,7 @@ impl<T> SharedSlice<T> {
     pub fn as_slice(&self) -> &[T] {
         match &self.0 {
             None => &[],
-            Some(arc) => arc,
+            Some(arc) => arc.as_slice(),
         }
     }
 

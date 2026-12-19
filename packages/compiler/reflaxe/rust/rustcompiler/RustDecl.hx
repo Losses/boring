@@ -2566,6 +2566,17 @@ class RustDecl {
                     && StringTools.startsWith(pType, "Option<Vec<")
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, true, false)) {
                     pType = optVecRefTypeName(pType);
+                } else if (RustOwnershipSummary.isReadOnlyArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "&[")
+                    && StringTools.endsWith(pType, "]")
+                    && RustOwnershipSummary.isEscapingReadOnlyArrayParam(cls, f.field, f.expr, a.name, true, false)) {
+                    imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                    pType = "SharedSlice<" + pType.substr(2, pType.length - 3) + ">";
+                } else if (RustOwnershipSummary.isArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "&Vec<")
+                    && StringTools.endsWith(pType, ">")
+                    && RustOwnershipSummary.isReadOnlySliceArrayParam(cls, f.field, f.expr, a.name, true, false)) {
+                    pType = "&[" + pType.substr(5, pType.length - 6) + "]";
                 } else if (isStructRefCandidateType(a.type)
                     && !StringTools.startsWith(pType, "&")
                     && !StringTools.startsWith(pType, "Rc<")
@@ -3434,6 +3445,19 @@ class RustDecl {
                     && StringTools.startsWith(pType, "Option<Vec<")
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl)) {
                     pType = optVecRefTypeName(pType);
+                } else if (interfaceShape == null
+                    && RustOwnershipSummary.isReadOnlyArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "&[")
+                    && StringTools.endsWith(pType, "]")
+                    && RustOwnershipSummary.isEscapingReadOnlyArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl && interfaceName != null)) {
+                    imports.requireType("std.ReadOnlyArray", "SharedSlice");
+                    pType = "SharedSlice<" + pType.substr(2, pType.length - 3) + ">";
+                } else if (interfaceShape == null
+                    && RustOwnershipSummary.isArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "&Vec<")
+                    && StringTools.endsWith(pType, ">")
+                    && RustOwnershipSummary.isReadOnlySliceArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl && interfaceName != null)) {
+                    pType = "&[" + pType.substr(5, pType.length - 6) + "]";
                 } else if (interfaceShape == null
                     && isStructRefCandidateType(a.type)
                     && !StringTools.startsWith(pType, "&")
