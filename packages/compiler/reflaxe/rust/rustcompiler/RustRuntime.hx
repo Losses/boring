@@ -1000,9 +1000,57 @@ fn byte_to_unit(s: &str, byte: usize) -> u32 {
 
 use std::fmt;
 use std::ops::Deref;
+use std::sync::Arc;
 
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UString(Vec<u16>);
+pub const USTRING_INLINE_CAP: usize = 10;
+
+#[derive(Clone)]
+enum UStringRepr {
+    Inline { len: u8, buf: [u16; USTRING_INLINE_CAP] },
+    Heap(Arc<[u16]>),
+}
+
+#[derive(Clone)]
+pub struct UString(UStringRepr);
+
+const _: () = assert!(std::mem::size_of::<UString>() == 24);
+
+impl Default for UString {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for UString {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for UString {}
+
+impl PartialOrd for UString {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for UString {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl std::hash::Hash for UString {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -1037,7 +1085,7 @@ impl UStr {
     }
 
     pub fn to_ustring(&self) -> UString {
-        UString(self.0.to_vec())
+        UString::from_slice_units(&self.0)
     }
 
     pub fn to_utf8_lossy(&self) -> String {
@@ -1052,14 +1100,14 @@ impl UStr {
     /// receivers (`&UStr`) and owned `UString` (through Deref) both reach
     /// here; the result is an owned Haxe String.
     pub fn to_lowercase(&self) -> UString {
-        UString(self.to_utf8_lossy().to_lowercase().encode_utf16().collect())
+        UString::from_str_utf16(&self.to_utf8_lossy().to_lowercase())
     }
 
     /// Unicode uppercase of the text (String.toUpperCase). Mirrors
     /// to_lowercase: borrowed receivers and owned UString (through
     /// Deref) both reach here; the result is an owned Haxe String.
     pub fn to_uppercase(&self) -> UString {
-        UString(self.to_utf8_lossy().to_uppercase().encode_utf16().collect())
+        UString::from_str_utf16(&self.to_utf8_lossy().to_uppercase())
     }
 
     /// The UTF-16 code units as an iterator (String.encodeUtf16). Mirrors
@@ -1088,7 +1136,7 @@ impl UStr {
         while end > start && is_ws(units[end - 1]) {
             end -= 1;
         }
-        UString(units[start..end].to_vec())
+        UString::from_slice_units(&units[start..end])
     }
 
     /// Index of the last occurrence of needle in the unit domain
@@ -1124,20 +1172,102 @@ impl UStr {
 }
 
 impl UString {
-    pub fn new() -> UString {
-        UString(Vec::new())
+    #[inline]
+    pub const fn new() -> UString {
+        UString(UStringRepr::Inline { len: 0, buf: [0u16; USTRING_INLINE_CAP] })
     }
 
+    #[inline]
+    pub fn as_slice(&self) -> &[u16] {
+        match &self.0 {
+            UStringRepr::Inline { len, buf } => &buf[..*len as usize],
+            UStringRepr::Heap(arc) => arc,
+        }
+    }
+
+    #[inline]
+    pub fn from_slice_units(units: &[u16]) -> UString {
+        if units.len() <= USTRING_INLINE_CAP {
+            let mut buf = [0u16; USTRING_INLINE_CAP];
+            buf[..units.len()].copy_from_slice(units);
+            UString(UStringRepr::Inline { len: units.len() as u8, buf })
+        } else {
+            UString(UStringRepr::Heap(Arc::from(units)))
+        }
+    }
+
+    #[inline]
+    pub fn from_utf16_vec(units: Vec<u16>) -> UString {
+        if units.len() <= USTRING_INLINE_CAP {
+            let mut buf = [0u16; USTRING_INLINE_CAP];
+            buf[..units.len()].copy_from_slice(&units);
+            UString(UStringRepr::Inline { len: units.len() as u8, buf })
+        } else {
+            UString(UStringRepr::Heap(Arc::from(units)))
+        }
+    }
+
+    #[inline]
+    pub fn from_str_utf16(s: &str) -> UString {
+        let mut buf = [0u16; USTRING_INLINE_CAP];
+        let mut len = 0usize;
+        let mut iter = s.encode_utf16();
+        while let Some(u) = iter.next() {
+            if len < USTRING_INLINE_CAP {
+                buf[len] = u;
+                len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(len + 1 + s.len());
+                vec.extend_from_slice(&buf[..len]);
+                vec.push(u);
+                vec.extend(iter);
+                return UString(UStringRepr::Heap(Arc::from(vec)));
+            }
+        }
+        UString(UStringRepr::Inline { len: len as u8, buf })
+    }
+
+    #[inline]
     pub fn as_ustr(&self) -> &UStr {
-        UStr::new(&self.0)
+        UStr::from_slice(self.as_slice())
     }
 
     pub fn to_utf8_lossy(&self) -> String {
-        String::from_utf16_lossy(&self.0)
+        String::from_utf16_lossy(self.as_slice())
     }
 
     pub fn to_utf8(&self) -> Option<String> {
-        String::from_utf16(&self.0).ok()
+        String::from_utf16(self.as_slice()).ok()
+    }
+
+    fn append_units(&mut self, rhs: &[u16]) {
+        if rhs.is_empty() {
+            return;
+        }
+        match &mut self.0 {
+            UStringRepr::Inline { len, buf } => {
+                let cur = *len as usize;
+                let total = cur + rhs.len();
+                if total <= USTRING_INLINE_CAP {
+                    buf[cur..total].copy_from_slice(rhs);
+                    *len = total as u8;
+                } else {
+                    let mut vec = Vec::with_capacity(total);
+                    vec.extend_from_slice(&buf[..cur]);
+                    vec.extend_from_slice(rhs);
+                    self.0 = UStringRepr::Heap(Arc::from(vec));
+                }
+            }
+            UStringRepr::Heap(arc) => {
+                // Keep UString at 24 bytes (Send + Sync, zero unsafe) with immutable
+                // Arc<[u16]> storage. Reallocates on Heap +=; hot concatenation loops
+                // lower to std String builders instead.
+                let mut vec = Vec::with_capacity(arc.len() + rhs.len());
+                vec.extend_from_slice(arc);
+                vec.extend_from_slice(rhs);
+                *arc = Arc::from(vec);
+            }
+        }
     }
 }
 
@@ -1147,7 +1277,7 @@ impl UString {
     /// the unit index of the unpaired lead). (StringBufferFromUtf16)
     pub fn from_utf16(units: &[u16]) -> Result<UString, usize> {
         match String::from_utf16(units) {
-            Ok(_) => Ok(UString(units.to_vec())),
+            Ok(_) => Ok(UString::from_slice_units(units)),
             Err(_) => {
                 // The declared Err payload is the unit index of the first
                 // unpaired surrogate; String::from_utf16 wraps that detail
@@ -1174,18 +1304,21 @@ impl UString {
 }
 
 impl From<&str> for UString {
+    #[inline]
     fn from(s: &str) -> UString {
-        UString(s.encode_utf16().collect())
+        UString::from_str_utf16(s)
     }
 }
 
 impl From<&UStr> for UString {
+    #[inline]
     fn from(s: &UStr) -> UString {
-        UString(s.as_slice().to_vec())
+        UString::from_slice_units(s.as_slice())
     }
 }
 
 impl From<&String> for UString {
+    #[inline]
     fn from(s: &String) -> UString {
         UString::from(s.as_str())
     }
@@ -1193,13 +1326,15 @@ impl From<&String> for UString {
 
 impl Deref for UString {
     type Target = UStr;
+    #[inline]
     fn deref(&self) -> &UStr {
-        UStr::new(&self.0)
+        UStr::from_slice(self.as_slice())
     }
 }
 
 impl Deref for UStr {
     type Target = [u16];
+    #[inline]
     fn deref(&self) -> &[u16] {
         self.as_slice()
     }
@@ -1209,22 +1344,22 @@ impl Deref for UStr {
 // owned value (and vice versa) in char and prefix checks; the same unit
 // slice decides both directions.
 impl PartialOrd<UString> for UStr {
-    fn partial_cmp(&self, other: &UString) -> Option<std::cmp::Ordering> { self.as_slice().partial_cmp(other.0.as_slice()) }
+    fn partial_cmp(&self, other: &UString) -> Option<std::cmp::Ordering> { self.as_slice().partial_cmp(other.as_slice()) }
 }
 
 impl PartialOrd<UStr> for UString {
-    fn partial_cmp(&self, other: &UStr) -> Option<std::cmp::Ordering> { self.0.as_slice().partial_cmp(other.as_slice()) }
+    fn partial_cmp(&self, other: &UStr) -> Option<std::cmp::Ordering> { self.as_slice().partial_cmp(other.as_slice()) }
 }
 
 impl fmt::Display for UString {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", String::from_utf16_lossy(&self.0))
+        write!(f, "{}", String::from_utf16_lossy(self.as_slice()))
     }
 }
 
 impl fmt::Debug for UString {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "UString({:?})", String::from_utf16_lossy(&self.0))
+        write!(f, "UString({:?})", String::from_utf16_lossy(self.as_slice()))
     }
 }
 
@@ -1248,13 +1383,13 @@ impl PartialEq<UString> for &UStr {
 
 impl PartialEq<&UString> for UString {
     fn eq(&self, other: &&UString) -> bool {
-        self.0 == other.0
+        self.as_slice() == other.as_slice()
     }
 }
 
 impl PartialEq<UString> for &UString {
     fn eq(&self, other: &UString) -> bool {
-        self.0 == other.0
+        self.as_slice() == other.as_slice()
     }
 }
 
@@ -1306,7 +1441,7 @@ impl UString {
     /// so this is the slice itself, with no re-encoding. (String.encodeUtf16)
     /// Items are owned `u16`, matching the std String encode_utf16 item type.
     pub fn encode_utf16(&self) -> std::iter::Copied<std::slice::Iter<\'_, u16>> {
-        self.0.iter().copied()
+        self.as_slice().iter().copied()
     }
 }
 
@@ -1314,17 +1449,43 @@ impl UString {
 // a borrowed Rust str, and an owned std String.
 impl std::ops::AddAssign<&UStr> for UString {
     fn add_assign(&mut self, rhs: &UStr) {
-        self.0.extend_from_slice(rhs.as_slice());
+        self.append_units(rhs.as_slice());
     }
 }
 impl std::ops::AddAssign<&str> for UString {
     fn add_assign(&mut self, rhs: &str) {
-        self.0.extend(rhs.encode_utf16());
+        if rhs.is_empty() {
+            return;
+        }
+        if let UStringRepr::Inline { len, buf } = &mut self.0 {
+            let cur = *len as usize;
+            let mut next = cur;
+            let mut iter = rhs.encode_utf16();
+            while let Some(u) = iter.next() {
+                if next < USTRING_INLINE_CAP {
+                    buf[next] = u;
+                    next += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(next + 1 + rhs.len());
+                    vec.extend_from_slice(&buf[..next]);
+                    vec.push(u);
+                    vec.extend(iter);
+                    self.0 = UStringRepr::Heap(Arc::from(vec));
+                    return;
+                }
+            }
+            *len = next as u8;
+        } else if let UStringRepr::Heap(arc) = &mut self.0 {
+            let mut vec = Vec::with_capacity(arc.len() + rhs.len());
+            vec.extend_from_slice(arc);
+            vec.extend(rhs.encode_utf16());
+            *arc = Arc::from(vec);
+        }
     }
 }
 impl std::ops::AddAssign<&UString> for UString {
     fn add_assign(&mut self, rhs: &UString) {
-        self.0.extend_from_slice(rhs.as_slice());
+        self.append_units(rhs.as_slice());
     }
 }
 impl std::ops::AddAssign<&String> for UString {
@@ -1342,17 +1503,17 @@ impl std::ops::AddAssign<String> for UString {
 // UTF-16 unit sequence, the same order the unit-based storage defines.
 impl PartialEq<UString> for UStr {
     fn eq(&self, other: &UString) -> bool {
-        self.0 == other.0[..]
+        self.as_slice() == other.as_slice()
     }
 }
 impl PartialEq<UStr> for UString {
     fn eq(&self, other: &UStr) -> bool {
-        self.0[..] == other.0
+        self.as_slice() == other.as_slice()
     }
 }
 impl PartialEq<str> for UStr {
     fn eq(&self, other: &str) -> bool {
-        self.0 == other.encode_utf16().collect::<Vec<u16>>()[..]
+        self.0.iter().copied().eq(other.encode_utf16())
     }
 }
 impl PartialEq<UStr> for str {
@@ -1424,7 +1585,7 @@ pub fn unit_at_from(units: &[u16], index: u32) -> Option<u32> {
 pub fn char_at_from(units: &[u16], index: u32) -> UString {
     let i = usize::try_from(index).unwrap_or(0);
     if i < units.len() {
-        UString(units[i..i + 1].to_vec())
+        UString::from_slice_units(&units[i..i + 1])
     } else {
         UString::new()
     }
@@ -1479,7 +1640,7 @@ pub fn split(s: &UStr, separator: &UStr) -> Vec<UString> {
     if needle.is_empty() {
         let mut out = Vec::new();
         for unit in source {
-            out.push(UString(vec![*unit]));
+            out.push(UString::from_slice_units(&[*unit]));
         }
         return out;
     }
@@ -1488,14 +1649,14 @@ pub fn split(s: &UStr, separator: &UStr) -> Vec<UString> {
     let mut cursor = 0usize;
     while cursor + needle.len() <= source.len() {
         if &source[cursor..cursor + needle.len()] == needle {
-            out.push(UString(source[start..cursor].to_vec()));
+            out.push(UString::from_slice_units(&source[start..cursor]));
             cursor += needle.len();
             start = cursor;
         } else {
             cursor += 1;
         }
     }
-    out.push(UString(source[start..].to_vec()));
+    out.push(UString::from_slice_units(&source[start..]));
     out
 }
 
@@ -1534,7 +1695,7 @@ pub fn slice(s: &UStr, from: i32, to: i32) -> UString {
         }
         cursor += 1;
     }
-    UString(s.as_slice()[start_cursor..cursor].to_vec())
+    UString::from_slice_units(&s.as_slice()[start_cursor..cursor])
 }
 
 pub fn to_code_points(s: &UStr) -> Vec<u32> {
@@ -1561,21 +1722,40 @@ pub fn to_code_points(s: &UStr) -> Vec<u32> {
 /// lone surrogate stays an unpaired unit, exactly as Haxe/JS strings
 /// carry it. (UStringFromUnits)
 pub fn from_units(units: &[u16]) -> UString {
-    UString(units.to_vec())
+    UString::from_slice_units(units)
 }
 
 pub fn from_code_point(code: u32) -> UString {
     if code <= 0xFFFF {
-        UString(vec![code as u16])
+        UString::from_slice_units(&[code as u16])
     } else if code <= 0x10FFFF {
         let adjusted = code - 0x10000;
-        UString(vec![(0xD800 | (adjusted >> 10)) as u16, (0xDC00 | (adjusted & 0x3FF)) as u16])
+        UString::from_slice_units(&[(0xD800 | (adjusted >> 10)) as u16, (0xDC00 | (adjusted & 0x3FF)) as u16])
     } else {
-        UString(vec![0x003F]) // replacement character
+        UString::from_slice_units(&[0x003F]) // replacement character
     }
 }
 
 pub fn from_code_points(codes: &Vec<u32>) -> UString {
+    if codes.len() <= USTRING_INLINE_CAP / 2 {
+        let mut buf = [0u16; USTRING_INLINE_CAP];
+        let mut len = 0usize;
+        for code in codes {
+            if *code <= 0xFFFF {
+                buf[len] = *code as u16;
+                len += 1;
+            } else if *code <= 0x10FFFF {
+                let adjusted = code - 0x10000;
+                buf[len] = (0xD800 | (adjusted >> 10)) as u16;
+                buf[len + 1] = (0xDC00 | (adjusted & 0x3FF)) as u16;
+                len += 2;
+            } else {
+                buf[len] = 0x003F;
+                len += 1;
+            }
+        }
+        return UString::from_slice_units(&buf[..len]);
+    }
     let mut units = Vec::with_capacity(codes.len());
     for code in codes {
         if *code <= 0xFFFF {
@@ -1588,7 +1768,7 @@ pub fn from_code_points(codes: &Vec<u32>) -> UString {
             units.push(0x003F);
         }
     }
-    UString(units)
+    UString::from_utf16_vec(units)
 }
 
 // substring keeps i32 bounds for the same clamping reason as slice:
@@ -1609,7 +1789,7 @@ pub fn substring(s: &UStr, from: i32, to: i32) -> UString {
     if end > len {
         end = len;
     }
-    UString(units[start as usize..end as usize].to_vec())
+    UString::from_slice_units(&units[start as usize..end as usize])
 }
 
 pub fn substring_from(s: &UStr, from: i32) -> UString {
@@ -1618,7 +1798,7 @@ pub fn substring_from(s: &UStr, from: i32) -> UString {
     if start as usize >= units.len() {
         return UString::new();
     }
-    UString(units[start as usize..].to_vec())
+    UString::from_slice_units(&units[start as usize..])
 }
 
 // substr: pos and len count units per the std rule.
@@ -1646,7 +1826,7 @@ pub fn substr(s: &UStr, pos: i32, len: Option<i32>) -> UString {
     if start >= end {
         return UString::new();
     }
-    UString(units[start as usize..end as usize].to_vec())
+    UString::from_slice_units(&units[start as usize..end as usize])
 }
 
 // Haxe Std.parseFloat lowers here.
@@ -1831,6 +2011,665 @@ mod ustr_safety_tests {
     fn new_and_from_slice_agree() {
         let units = [0x66u16, 0x69u16, 0x6cu16, 0x65u16];
         assert_eq!(UStr::new(&units), UStr::from_slice(&units));
+    }
+
+    #[test]
+    fn ustring_size_and_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<UString>();
+        assert_eq!(size_of::<UString>(), 24);
+    }
+
+    #[test]
+    fn ustring_inline_and_heap_roundtrip_eq_ord_hash() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        fn hash_of<T: Hash>(value: &T) -> u64 {
+            let mut h = DefaultHasher::new();
+            value.hash(&mut h);
+            h.finish()
+        }
+
+        let cases = [0usize, 1, 10, 11, 100];
+        for n in cases {
+            let mut units: Vec<u16> = Vec::with_capacity(n);
+            for i in 0..n {
+                units.push(0x41u16 + (i as u16 % 26));
+            }
+            let s = from_units(&units);
+            assert_eq!(s.as_slice(), &units[..]);
+            assert_eq!(s.len(), n);
+            assert_eq!(s.to_ustring(), s);
+            assert_eq!(hash_of(&s), hash_of(&s.as_ustr()));
+
+            let cloned = s.clone();
+            assert_eq!(cloned, s);
+            if n > USTRING_INLINE_CAP {
+                assert_eq!(cloned.as_slice().as_ptr(), s.as_slice().as_ptr());
+            }
+
+            let utf8: String = String::from_utf16(&units).unwrap();
+            let from_str_val = UString::from(utf8.as_str());
+            assert_eq!(from_str_val, s);
+            assert_eq!(from_str_val.as_ustr(), utf8.as_str());
+            assert_eq!(hash_of(&from_str_val), hash_of(&s));
+        }
+
+        let mut a = UString::from("12345678");
+        a += "90";
+        assert_eq!(a.len(), 10);
+        assert!(matches!(a.0, UStringRepr::Inline { .. }));
+        a += "!";
+        assert_eq!(a.len(), 11);
+        assert!(matches!(a.0, UStringRepr::Heap(_)));
+        assert_eq!(a.to_utf8_lossy(), "1234567890!");
+
+        let mut b = UString::from("12345678");
+        b += UString::from("90!").as_ustr();
+        assert_eq!(a, b);
+        assert_eq!(a.cmp(&UString::from("1234567890")), std::cmp::Ordering::Greater);
+        assert_eq!(UString::from("abc").cmp(&UString::from("abcdefghijk")), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn ustring_surrogates_and_slicing() {
+        let emoji = from_code_point(0x1F600);
+        assert_eq!(emoji.len(), 2);
+        assert_eq!(emoji.to_utf8(), Some("\u{1F600}".to_string()));
+        assert_eq!(count(emoji.as_ustr()), 1);
+
+        let long = UString::from("abcdefghijklmno");
+        assert_eq!(slice(long.as_ustr(), 2, 7).to_utf8_lossy(), "cdefg");
+        assert_eq!(substring(long.as_ustr(), 10, 15).to_utf8_lossy(), "klmno");
+        assert_eq!(substr(long.as_ustr(), -3, None).to_utf8_lossy(), "mno");
+
+        let bad = [0x0041u16, 0xD800u16, 0x0042u16];
+        assert_eq!(UString::from_utf16(&bad), Err(1));
+        assert_eq!(from_units(&bad).as_slice(), &bad[..]);
+    }
+}
+';
+
+    /**
+        Hand-written immutable SortedMapTable / SortedSetTable runtime for
+        runtime.SortedTable in sorted_table.rs:
+        - Keys and values are stored in `Rc<[K]>` / `Rc<[V]>` so `clone()` is
+          O(1) with zero Vec allocations.
+        - `locate`, builder `get`, and builder `build` merge-sort compare by
+          reference without cloning keys on every step.
+    **/
+    public static final SORTED_TABLE_SOURCE = '
+use crate::runtime::u_string::UStr;
+use crate::runtime::u_string::UString;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub struct SortedTable;
+
+impl SortedTable {
+    #[inline]
+    pub fn sorted_table_compare_ints(a: i32, b: i32) -> i32 {
+        if a < b {
+            -1
+        } else if a > b {
+            1
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn sorted_table_compare_strings(a: &UStr, b: &UStr) -> i32 {
+        let ua = a.as_slice();
+        let ub = b.as_slice();
+        let end = ua.len().min(ub.len());
+        let mut i = 0usize;
+        while i < end {
+            let ca = ua[i];
+            let cb = ub[i];
+            if ca != cb {
+                return if ca < cb { -1 } else { 1 };
+            }
+            i += 1;
+        }
+        if ua.len() < ub.len() {
+            -1
+        } else if ua.len() > ub.len() {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn sorted_table_map_builder<K: Clone, V: Clone>(compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> SortedMapTableBuilder<K, V> {
+        SortedMapTableBuilder::<K, V>::new(Vec::new(), Vec::new(), compare)
+    }
+
+    pub fn sorted_table_set_builder<K: Clone>(compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> SortedSetTableBuilder<K> {
+        SortedSetTableBuilder::<K>::new(Vec::new(), compare)
+    }
+}
+
+pub struct SortedMapTable<K, V> {
+    pub keys: Rc<[K]>,
+    pub values: Rc<[V]>,
+    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K, V> Clone for SortedMapTable<K, V> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            keys: Rc::clone(&self.keys),
+            values: Rc::clone(&self.values),
+            compare: Rc::clone(&self.compare),
+        }
+    }
+}
+
+impl<K: PartialEq, V: PartialEq> PartialEq for SortedMapTable<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.keys == other.keys && self.values == other.values
+    }
+}
+impl<K: Eq, V: Eq> Eq for SortedMapTable<K, V> {}
+impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTable<K, V> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.keys.hash(state);
+        self.values.hash(state);
+    }
+}
+
+impl<K: Clone, V: Clone> SortedMapTable<K, V> {
+    pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        Self {
+            keys: Rc::from(keys),
+            values: Rc::from(values),
+            compare,
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, key: &K) -> Option<V> {
+        let index = self.locate(key);
+        if index < 0 {
+            return None;
+        }
+        Some(self.values[usize::try_from(index).unwrap_or(0)].clone())
+    }
+
+    #[inline]
+    pub fn has(&self, key: &K) -> bool {
+        self.locate(key) >= 0
+    }
+
+    #[inline]
+    pub fn size(&self) -> i32 {
+        i32::from_ne_bytes(u32::try_from(self.keys.len() & 4294967295).unwrap_or(0).to_ne_bytes())
+    }
+
+    #[inline]
+    pub fn key_at(&self, index: i32) -> K {
+        self.keys[usize::try_from(index).unwrap_or(0)].clone()
+    }
+
+    #[inline]
+    pub fn value_at(&self, index: i32) -> V {
+        self.values[usize::try_from(index).unwrap_or(0)].clone()
+    }
+
+    #[inline]
+    fn locate(&self, key: &K) -> i32 {
+        let mut low = 0usize;
+        let mut high = self.keys.len();
+        let mut cmp = self.compare.borrow_mut();
+        while low < high {
+            let mid = low + ((high - low) >> 1);
+            let order = cmp(&self.keys[mid], key);
+            if order < 0 {
+                low = mid + 1;
+            } else if order > 0 {
+                high = mid;
+            } else {
+                return i32::try_from(mid).unwrap_or(-1);
+            }
+        }
+        -1
+    }
+}
+
+impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V> {
+    pub fn to_string(&self) -> UString {
+        let mut out = UString::from("{");
+        let mut i = 0usize;
+        while i < self.keys.len() {
+            if i > 0 {
+                out += ", ";
+            }
+            out += format!("{:?}={:?}", &self.keys[i], &self.values[i]).as_str();
+            i += 1;
+        }
+        out += "}";
+        out
+    }
+}
+
+impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
+    pub fn content_equals(&self, other: SortedMapTable<K, V>) -> bool {
+        if self.keys.len() != other.keys.len() {
+            return false;
+        }
+        self.keys == other.keys && self.values == other.values
+    }
+}
+
+#[derive(Clone)]
+pub struct SortedMapTableBuilder<K, V> {
+    pub keys: Vec<K>,
+    pub values: Vec<V>,
+    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
+    pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        Self {
+            keys,
+            values,
+            compare,
+        }
+    }
+
+    pub fn put(&mut self, key: &K, value: &V) {
+        self.keys.push((*key).clone());
+        self.values.push((*value).clone());
+    }
+
+    pub fn get(&self, key: &K) -> Option<V> {
+        let mut index = self.keys.len();
+        let mut cmp = self.compare.borrow_mut();
+        while index > 0 {
+            index -= 1;
+            if cmp(&self.keys[index], key) == 0 {
+                return Some(self.values[index].clone());
+            }
+        }
+        None
+    }
+
+    pub fn build(self) -> SortedMapTable<K, V> {
+        let total = self.keys.len();
+        let mut order: Vec<usize> = (0..total).collect();
+        let mut tmp: Vec<usize> = vec![0; total];
+        {
+            let mut cmp = self.compare.borrow_mut();
+            let mut width = 1usize;
+            while width < total {
+                let step = width.saturating_mul(2);
+                let mut start = 0usize;
+                while start < total {
+                    let mid = (start + width).min(total);
+                    let end = (start + step).min(total);
+                    let mut left = start;
+                    let mut right = mid;
+                    let mut k = start;
+                    while left < mid && right < end {
+                        if cmp(&self.keys[order[left]], &self.keys[order[right]]) > 0 {
+                            tmp[k] = order[right];
+                            right += 1;
+                        } else {
+                            tmp[k] = order[left];
+                            left += 1;
+                        }
+                        k += 1;
+                    }
+                    while left < mid {
+                        tmp[k] = order[left];
+                        left += 1;
+                        k += 1;
+                    }
+                    while right < end {
+                        tmp[k] = order[right];
+                        right += 1;
+                        k += 1;
+                    }
+                    order[start..end].copy_from_slice(&tmp[start..end]);
+                    start += step;
+                }
+                width = step;
+            }
+        }
+        let mut out_keys: Vec<K> = Vec::with_capacity(total);
+        let mut out_values: Vec<V> = Vec::with_capacity(total);
+        {
+            let mut cmp = self.compare.borrow_mut();
+            let mut i = 0usize;
+            while i < total {
+                let mut run = i;
+                while run + 1 < total && cmp(&self.keys[order[run + 1]], &self.keys[order[i]]) == 0 {
+                    run += 1;
+                }
+                let idx = order[run];
+                out_keys.push(self.keys[idx].clone());
+                out_values.push(self.values[idx].clone());
+                i = run + 1;
+            }
+        }
+        SortedMapTable {
+            keys: Rc::from(out_keys),
+            values: Rc::from(out_values),
+            compare: self.compare,
+        }
+    }
+}
+
+pub struct SortedSetTable<K> {
+    pub keys: Rc<[K]>,
+    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K> Clone for SortedSetTable<K> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            keys: Rc::clone(&self.keys),
+            compare: Rc::clone(&self.compare),
+        }
+    }
+}
+
+impl<K: PartialEq> PartialEq for SortedSetTable<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.keys == other.keys
+    }
+}
+impl<K: Eq> Eq for SortedSetTable<K> {}
+impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.keys.hash(state);
+    }
+}
+
+impl<K: Clone> SortedSetTable<K> {
+    pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        Self {
+            keys: Rc::from(keys),
+            compare,
+        }
+    }
+
+    #[inline]
+    pub fn has(&self, key: &K) -> bool {
+        self.locate(key) >= 0
+    }
+
+    #[inline]
+    pub fn size(&self) -> i32 {
+        i32::from_ne_bytes(u32::try_from(self.keys.len() & 4294967295).unwrap_or(0).to_ne_bytes())
+    }
+
+    #[inline]
+    pub fn at(&self, index: i32) -> K {
+        self.keys[usize::try_from(index).unwrap_or(0)].clone()
+    }
+
+    #[inline]
+    fn locate(&self, key: &K) -> i32 {
+        let mut low = 0usize;
+        let mut high = self.keys.len();
+        let mut cmp = self.compare.borrow_mut();
+        while low < high {
+            let mid = low + ((high - low) >> 1);
+            let order = cmp(&self.keys[mid], key);
+            if order < 0 {
+                low = mid + 1;
+            } else if order > 0 {
+                high = mid;
+            } else {
+                return i32::try_from(mid).unwrap_or(-1);
+            }
+        }
+        -1
+    }
+}
+
+impl<K: Clone + std::fmt::Debug> SortedSetTable<K> {
+    pub fn to_string(&self) -> UString {
+        let mut out = UString::from("[");
+        let mut i = 0usize;
+        while i < self.keys.len() {
+            if i > 0 {
+                out += ", ";
+            }
+            out += format!("{:?}", &self.keys[i]).as_str();
+            i += 1;
+        }
+        out += "]";
+        out
+    }
+}
+
+impl<K: Clone + PartialEq> SortedSetTable<K> {
+    pub fn content_equals(&self, other: SortedSetTable<K>) -> bool {
+        self.keys == other.keys
+    }
+}
+
+#[derive(Clone)]
+pub struct SortedSetTableBuilder<K> {
+    pub keys: Vec<K>,
+    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K: Clone> SortedSetTableBuilder<K> {
+    pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        Self {
+            keys,
+            compare,
+        }
+    }
+
+    pub fn put(&mut self, key: &K) {
+        self.keys.push((*key).clone());
+    }
+
+    pub fn build(self) -> SortedSetTable<K> {
+        let total = self.keys.len();
+        let mut order: Vec<usize> = (0..total).collect();
+        let mut tmp: Vec<usize> = vec![0; total];
+        {
+            let mut cmp = self.compare.borrow_mut();
+            let mut width = 1usize;
+            while width < total {
+                let step = width.saturating_mul(2);
+                let mut start = 0usize;
+                while start < total {
+                    let mid = (start + width).min(total);
+                    let end = (start + step).min(total);
+                    let mut left = start;
+                    let mut right = mid;
+                    let mut k = start;
+                    while left < mid && right < end {
+                        if cmp(&self.keys[order[left]], &self.keys[order[right]]) > 0 {
+                            tmp[k] = order[right];
+                            right += 1;
+                        } else {
+                            tmp[k] = order[left];
+                            left += 1;
+                        }
+                        k += 1;
+                    }
+                    while left < mid {
+                        tmp[k] = order[left];
+                        left += 1;
+                        k += 1;
+                    }
+                    while right < end {
+                        tmp[k] = order[right];
+                        right += 1;
+                        k += 1;
+                    }
+                    order[start..end].copy_from_slice(&tmp[start..end]);
+                    start += step;
+                }
+                width = step;
+            }
+        }
+        let mut out_keys: Vec<K> = Vec::with_capacity(total);
+        {
+            let mut cmp = self.compare.borrow_mut();
+            let mut i = 0usize;
+            while i < total {
+                let mut run = i;
+                while run + 1 < total && cmp(&self.keys[order[run + 1]], &self.keys[order[i]]) == 0 {
+                    run += 1;
+                }
+                out_keys.push(self.keys[order[run]].clone());
+                i = run + 1;
+            }
+        }
+        SortedSetTable {
+            keys: Rc::from(out_keys),
+            compare: self.compare,
+        }
+    }
+}
+
+#[cfg(test)]
+mod sorted_table_sharing_tests {
+    use super::*;
+
+    fn str_cmp() -> Rc<RefCell<dyn FnMut(&UString, &UString) -> i32>> {
+        Rc::new(RefCell::new(|a: &UString, b: &UString| {
+            SortedTable::sorted_table_compare_strings(a.as_ustr(), b.as_ustr())
+        }))
+    }
+
+    fn int_cmp() -> Rc<RefCell<dyn FnMut(&i32, &i32) -> i32>> {
+        Rc::new(RefCell::new(|a: &i32, b: &i32| {
+            SortedTable::sorted_table_compare_ints(*a, *b)
+        }))
+    }
+
+    #[test]
+    fn sorted_table_compare_parity() {
+        assert_eq!(SortedTable::sorted_table_compare_ints(-5, 3), -1);
+        assert_eq!(SortedTable::sorted_table_compare_ints(3, -5), 1);
+        assert_eq!(SortedTable::sorted_table_compare_ints(7, 7), 0);
+
+        assert_eq!(SortedTable::sorted_table_compare_strings(UString::from("a").as_ustr(), UString::from("ab").as_ustr()), -1);
+        assert_eq!(SortedTable::sorted_table_compare_strings(UString::from("ab").as_ustr(), UString::from("a").as_ustr()), 1);
+        assert_eq!(SortedTable::sorted_table_compare_strings(UString::from("ab").as_ustr(), UString::from("ab").as_ustr()), 0);
+
+        // UTF-16 code-unit order: astral lead surrogate (0xD83D) sorts before BMP >= 0xE000 (0xFF21).
+        let astral = UString::from("\u{1F600}");
+        let fullwidth = UString::from("\u{FF21}");
+        assert_eq!(SortedTable::sorted_table_compare_strings(astral.as_ustr(), fullwidth.as_ustr()), -1);
+        assert_eq!(SortedTable::sorted_table_compare_strings(fullwidth.as_ustr(), astral.as_ustr()), 1);
+    }
+
+    #[test]
+    fn sorted_map_table_clone_is_o1_shared_and_dedups_last_put() {
+        let mut b = SortedTable::sorted_table_map_builder::<UString, i32>(str_cmp());
+        b.put(&UString::from("b"), &1);
+        b.put(&UString::from("a"), &2);
+        b.put(&UString::from("b"), &3);
+        assert_eq!(b.get(&UString::from("b")), Some(3));
+        assert_eq!(b.get(&UString::from("missing")), None);
+
+        // Cloned builder mutates independently without altering original builder or built table.
+        let mut b_branch = b.clone();
+        b_branch.put(&UString::from("c"), &9);
+        b_branch.put(&UString::from("a"), &99);
+
+        let t1 = b.build();
+        let t2 = t1.clone();
+        let t_branch = b_branch.build();
+
+        assert!(Rc::ptr_eq(&t1.keys, &t2.keys));
+        assert!(Rc::ptr_eq(&t1.values, &t2.values));
+        assert!(Rc::ptr_eq(&t1.compare, &t2.compare));
+        assert_eq!(t1.size(), 2);
+        assert_eq!(t1.key_at(0), UString::from("a"));
+        assert_eq!(t1.value_at(0), 2);
+        assert_eq!(t1.key_at(1), UString::from("b"));
+        assert_eq!(t1.value_at(1), 3);
+        assert!(t1.has(&UString::from("a")));
+        assert!(!t1.has(&UString::from("c")));
+        assert_eq!(t1.get(&UString::from("a")), Some(2));
+        assert_eq!(t1.get(&UString::from("b")), Some(3));
+        assert_eq!(t1.get(&UString::from("c")), None);
+        assert!(t1.content_equals(t2));
+        assert!(!t1.content_equals(t_branch.clone()));
+        assert_eq!(t_branch.size(), 3);
+        assert_eq!(t_branch.get(&UString::from("a")), Some(99));
+        assert_eq!(t_branch.get(&UString::from("c")), Some(9));
+
+        let empty = SortedTable::sorted_table_map_builder::<UString, i32>(str_cmp()).build();
+        assert_eq!(empty.size(), 0);
+        assert!(!empty.has(&UString::from("a")));
+        assert_eq!(empty.get(&UString::from("a")), None);
+        assert_eq!(empty.to_string(), UString::from("{}"));
+    }
+
+    #[test]
+    fn sorted_map_table_content_equals_checks_keys_and_values() {
+        let mut b1 = SortedTable::sorted_table_map_builder::<i32, i32>(int_cmp());
+        b1.put(&2, &20);
+        b1.put(&1, &10);
+        let t1 = b1.build();
+
+        let mut b2 = SortedTable::sorted_table_map_builder::<i32, i32>(int_cmp());
+        b2.put(&1, &10);
+        b2.put(&2, &20);
+        let t2 = b2.build();
+        assert!(t1.content_equals(t2));
+
+        let mut b3 = SortedTable::sorted_table_map_builder::<i32, i32>(int_cmp());
+        b3.put(&1, &10);
+        b3.put(&2, &21);
+        assert!(!t1.content_equals(b3.build()));
+
+        let mut b4 = SortedTable::sorted_table_map_builder::<i32, i32>(int_cmp());
+        b4.put(&1, &10);
+        b4.put(&3, &20);
+        assert!(!t1.content_equals(b4.build()));
+    }
+
+    #[test]
+    fn sorted_set_table_clone_is_o1_shared_and_dedups() {
+        let mut b = SortedTable::sorted_table_set_builder::<i32>(int_cmp());
+        b.put(&3);
+        b.put(&-1);
+        b.put(&3);
+        b.put(&2);
+
+        let mut b_branch = b.clone();
+        b_branch.put(&10);
+
+        let s1 = b.build();
+        let s2 = s1.clone();
+        let s_branch = b_branch.build();
+
+        assert!(Rc::ptr_eq(&s1.keys, &s2.keys));
+        assert!(Rc::ptr_eq(&s1.compare, &s2.compare));
+        assert_eq!(s1.size(), 3);
+        assert_eq!(s1.at(0), -1);
+        assert_eq!(s1.at(1), 2);
+        assert_eq!(s1.at(2), 3);
+        assert!(s1.has(&2));
+        assert!(!s1.has(&4));
+        assert!(!s1.has(&10));
+        assert!(s1.content_equals(s2));
+        assert!(!s1.content_equals(s_branch.clone()));
+        assert_eq!(s_branch.size(), 4);
+        assert!(s_branch.has(&10));
+
+        let empty = SortedTable::sorted_table_set_builder::<i32>(int_cmp()).build();
+        assert_eq!(empty.size(), 0);
+        assert!(!empty.has(&0));
+        assert_eq!(empty.to_string(), UString::from("[]"));
     }
 }
 ';

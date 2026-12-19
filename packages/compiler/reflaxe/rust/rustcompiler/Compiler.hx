@@ -1373,11 +1373,14 @@ class Compiler extends PluginCompiler<Compiler> {
         final abiSource = module == "runtime.UString"
             ? "\n" + StringTools.trim(RustRuntime.USTRING_TYPE_SOURCE) + "\n"
                 + StringTools.trim(RustRuntime.USTRING_ABI_SOURCE_NEW) + "\n"
+            : module == "runtime.SortedTable"
+            ? StringTools.trim(RustRuntime.SORTED_TABLE_SOURCE) + "\n"
             : module == "runtime.Graphemes"
             ? "\n" + StringTools.trim(RustRuntime.GRAPHEMES_ABI_SOURCE) + "\n"
             : "";
-        final bodyUsed = module == "runtime.UString" ? "" : body;
-        final content = imports + (imports.length > 0 ? "\n" : "") + bodyUsed + abiSource + "\n";
+        final importsUsed = module == "runtime.SortedTable" ? "" : imports;
+        final bodyUsed = (module == "runtime.UString" || module == "runtime.SortedTable") ? "" : body;
+        final content = importsUsed + (importsUsed.length > 0 ? "\n" : "") + bodyUsed + abiSource + "\n";
         saveTreeFile(RuntimeConfig.emitPath(dir, fileName), content);
         return true;
     }
