@@ -115,7 +115,7 @@ fn chunk11_runtime_behavior() {
             ],
         },
     };
-    assert_eq!(Chunk11Probe::chunk11_probe_sum_nested_field_index(plan), 21);
+    assert_eq!(Chunk11Probe::chunk11_probe_sum_nested_field_index(&plan), 21);
 
     let wrapped_dead = Chunk11Probe::chunk11_probe_wrap_dead_local(4, 9);
     assert_eq!(wrapped_dead.primary.unwrap().values, vec![4, 9]);

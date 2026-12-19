@@ -142,7 +142,7 @@ fn chunk6_runtime_behavior() {
             Line { cells: vec![Cell { value: 11, label: UString::from("c") }] },
         ],
     };
-    assert_eq!(Chunk6CloneElision::chunk6_clone_elision_sum_cells(plan), 18);
+    assert_eq!(Chunk6CloneElision::chunk6_clone_elision_sum_cells(&plan), 18);
 
     let labels = vec![UString::from("hi"), UString::from("world")];
     assert_eq!(Chunk6CloneElision::chunk6_clone_elision_read_only_labels(&labels), 7);

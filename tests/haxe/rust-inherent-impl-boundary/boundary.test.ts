@@ -63,10 +63,10 @@ test("two extensions claiming one method name for one receiver stay distinct and
   // Both parts keep the method's own name, in their own module: neither an
   // inherent impl (E0592) nor one module's method shadowing the other.
   expect(readGenerated(out, "layout_result_fns")).toContain(
-    "pub fn positioned_clusters(result: LayoutResult) -> u32",
+    "pub fn positioned_clusters(result: &LayoutResult) -> u32",
   );
   expect(readGenerated(out, "layout_result_line_fns")).toContain(
-    "pub fn positioned_clusters(result: LayoutResult, line: u32) -> u32",
+    "pub fn positioned_clusters(result: &LayoutResult, line: u32) -> u32",
   );
   // No inherent impl survives anywhere in the crate.
   const modules = fs.readdirSync(path.join(out, "boundaryscope")).filter((name) => name.endsWith(".rs"));
