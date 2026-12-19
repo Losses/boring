@@ -340,3 +340,63 @@ test("Chunk 8 treats closure-wrapped mutating method calls as mutable", () => {
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_tear_off_probe.rs"), "utf8");
   expect(rs).toMatch(/tear_off_mutate_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 });
+
+const subclassOverrideProbeHaxe = `package probe;
+
+@:dataClass
+class Item {
+  public final value:Int;
+  public function new(value:Int) {
+    this.value = value;
+  }
+}
+
+class BaseCtx {
+  public var items:Array<Item>;
+  public function new(items:Array<Item>) {
+    this.items = items;
+  }
+  public function touch():Int {
+    return this.items.length;
+  }
+}
+
+class DerivedCtx extends BaseCtx {
+  public function new(items:Array<Item>) {
+    super(items);
+  }
+  override public function touch():Int {
+    this.items.push(new Item(77));
+    return this.items.length;
+  }
+}
+
+class BaseWrapper {
+  public var ctx:BaseCtx;
+  public function new(ctx:BaseCtx) {
+    this.ctx = ctx;
+  }
+}
+
+class Chunk8SubclassOverrideProbe {
+  static function touchAndSum(w:BaseWrapper, arr:Array<Item>):Int {
+    var n = w.ctx.touch();
+    var total = n;
+    for (item in arr) {
+      total += item.value;
+    }
+    return total;
+  }
+
+  public static function overrideCall(w:BaseWrapper, ctx:BaseCtx):Int {
+    return touchAndSum(w, ctx.items) + ctx.items.length;
+  }
+}
+`;
+
+test("Chunk 8 does not treat a Handle base method as read-only when a subclass overrides it", () => {
+  const dir = makeScratch("subclass-override");
+  const outDir = compileProbe(dir, "Chunk8SubclassOverrideProbe", subclassOverrideProbeHaxe, "chunk8-subclass-override");
+  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_subclass_override_probe.rs"), "utf8");
+  expect(rs).toMatch(/touch_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+});

@@ -20793,7 +20793,7 @@ class RustExpr {
                             return true;
                     }
                     if (name == "Array" || name == "Map" || name == "IMap" || name == "StringMap" || name == "IntMap" || name == "ObjectMap"
-                        || (cls.module == "runtime.SortedTable" && (name == "SortedMapTable" || name == "SortedSetTable")))
+                        || RustType.isContentEqSortedTable(cls))
                         return false;
                     final key = "cls:" + cls.module + "." + cls.name;
                     if (typeReachesHandleCache.exists(key))

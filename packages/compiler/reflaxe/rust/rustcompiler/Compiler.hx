@@ -2027,7 +2027,7 @@ class Compiler extends PluginCompiler<Compiler> {
                         false;
                 };
             }
-            if (clsName == "SortedMapTable" || clsName == "SortedSetTable") {
+            if (RustType.isContentEqSortedTable(cls)) {
                 return switch (methodName) {
                     case "has" | "get" | "size" | "keyAt" | "valueAt" | "at"
                         | "contentEquals" | "toString" | "keys" | "values"
@@ -2068,9 +2068,12 @@ class Compiler extends PluginCompiler<Compiler> {
         }
 
         function isReadOnlyNonHandleMethod(cls:Null<ClassType>, cf:Null<ClassField>):Bool {
-            if (cls == null || cf == null || cls.isExtern || cls.isInterface || RustDecl.usesHandleIdentity(cls))
+            if (cls == null || cf == null || cls.isExtern || cls.isInterface)
                 return false;
-            final key = RustEmissionState.handleClassKey(cls) + "::" + cf.name;
+            final clsKey = RustEmissionState.handleClassKey(cls);
+            if (subclasses.exists(clsKey))
+                return false;
+            final key = clsKey + "::" + cf.name;
             if (readOnlyMethodCache.exists(key))
                 return readOnlyMethodCache.get(key);
             if (readOnlyMethodVisiting.exists(key))
@@ -2357,10 +2360,10 @@ class Compiler extends PluginCompiler<Compiler> {
                             };
                             if (recvIsFieldRoot && !isReadOnlyReceiverMethod(recv.t, mName)) {
                                 final recvCls = classOfType(recv.t);
-                                if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
-                                    markMutated(recvCls);
-                                }
                                 if (!isReadOnlyNonHandleMethod(targetCls, cf.get())) {
+                                    if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                                        markMutated(recvCls);
+                                    }
                                     markTargetMutated(recv, currentCls, inCtor, closureDepth);
                                 }
                             }
@@ -2407,10 +2410,10 @@ class Compiler extends PluginCompiler<Compiler> {
                             final mName = field.name;
                             if (!isReadOnlyReceiverMethod(recv.t, mName)) {
                                 final recvCls = classOfType(recv.t);
-                                if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
-                                    markMutated(recvCls);
-                                }
                                 if (!isReadOnlyNonHandleMethod(targetCls, field)) {
+                                    if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                                        markMutated(recvCls);
+                                    }
                                     markTargetMutated(recv, currentCls, inCtor, closureDepth);
                                 }
                                 if (targetCls.isInterface) {
@@ -2431,10 +2434,10 @@ class Compiler extends PluginCompiler<Compiler> {
                     final mName = field.name;
                     if (!isReadOnlyReceiverMethod(recv.t, mName)) {
                         final recvCls = classOfType(recv.t);
-                        if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
-                            markMutated(recvCls);
-                        }
                         if (targetCls == null || !isReadOnlyNonHandleMethod(targetCls, field)) {
+                            if (recvCls != null && RustDecl.usesHandleIdentity(recvCls)) {
+                                markMutated(recvCls);
+                            }
                             markTargetMutated(recv, currentCls, inCtor, closureDepth);
                         }
                         if (targetCls != null && targetCls.isInterface) {
