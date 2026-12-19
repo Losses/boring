@@ -2105,6 +2105,7 @@ class RustExpr {
                         if (isOwnedVecType(v.t) && !isTypeCopy(v.t) && !alreadyOwnedRendered(initStr))
                             initStr = "(" + initStr + ").clone()";
                     case TLocal(source) if (!isTypeCopy(v.t) && readsAfterDeclaration.exists(source.id)
+                        && !lastUseMoveIds.exists(source.id)
                         // A haxe.io.Bytes source lowers to the shared
                         // byte-slice borrow, which is Copy: cloning the read
                         // is redundant and rustc flags it.
@@ -16785,8 +16786,14 @@ class RustExpr {
             return ownedStringSlotText(text);
         }
         // ReadOnlyArray literals and direct static arrays are emitted as Rust
-        // arrays, while an owned constructor slot is Vec<T>.
+        // arrays, while an owned constructor slot is Vec<T>. A dead owned Vec
+        // local can move directly without allocating a copy.
         if (StaticFieldHelper.isArrayType(expected) && StaticFieldHelper.isArrayType(arg.t)) {
+            if (!StringTools.startsWith(text, "&")
+                && !isDirectArrayStaticRead(arg)
+                && isLastUseMoveLocal(arg)) {
+                return text;
+            }
             return toVecOnce(text);
         }
         // A value expression can still be rendered as a borrow after a
@@ -17086,11 +17093,14 @@ class RustExpr {
                     continue;
                 }
                 if (stringLikeType(pt) && stringLikeType(arg.t)) {
+                    final allowUstrBorrow = (isDirectUStringPlace(arg)
+                        && canBorrowNonRefCellFieldChainArg(arg, args, i, 0, null))
+                        || !hasPotentiallyMutatingSibling(args, i);
                     out.push(switch (stripWrap(arg).expr) {
                         case TConst(TString(_)): "&(" + argStr + ")";
                         case _ if (nullableStringViewArg(arg)): "(" + expr(arg) + ").as_deref().unwrap_or(UStr::new(&[]))";
                         case TLocal(v) if (isBorrowedParamLocal(v)): argStr;
-                        case _: ustringViewShapedText(renderStringViewExpr(arg, !hasPotentiallyMutatingSibling(args, i)));
+                        case _: ustringViewShapedText(renderStringViewExpr(arg, allowUstrBorrow));
                     });
                     continue;
                 }
@@ -19637,6 +19647,13 @@ class RustExpr {
                 };
         } else [];
         final stdTableReceiver = receiverType != null && isStdTableType(receiverType);
+        final callReceiverMayMutate = receiverMayMutate || (receiverType != null && (
+            (mutablePositions != null && mutablePositions.length > 0)
+            || switch (Context.follow(receiverType)) {
+                case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                case _: false;
+            }
+        ));
         // A `&mut <place>` argument borrows its root local for the whole
         // call, so a sibling argument that reads the same root (directly or
         // through a field or Deref chain) violates the borrow rules (E0502).
@@ -19954,6 +19971,8 @@ class RustExpr {
                             argStr = "Some(" + rawArg + ")";
                         } else if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
                             argStr = "Some(&" + readOnlyReceiverText(arg) + ")";
+                        } else if (!callReceiverMayMutate && canBorrowNonRefCellFieldChainArg(arg, args, i, paramOffset, mutablePositions)) {
+                            argStr = "Some(&" + nonRefCellFieldChainPath(arg) + ")";
                         } else if (StringTools.contains(rawArg, ".borrow()") || StringTools.contains(rawArg, ".borrow_mut()")
                             || StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()")) {
                             final innerRead = StringTools.endsWith(rawArg, ".clone()") ? rawArg : "(" + rawArg + ").clone()";
@@ -20139,6 +20158,8 @@ class RustExpr {
                         } else if (!StringTools.startsWith(argStr, "&")) {
                             if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
                                 argStr = "&" + readOnlyReceiverText(arg);
+                            } else if (!callReceiverMayMutate && canBorrowNonRefCellFieldChainArg(arg, args, i, paramOffset, mutablePositions)) {
+                                argStr = "&" + nonRefCellFieldChainPath(arg);
                             } else {
                                 argStr = prefix + argStr;
                             }
@@ -20175,18 +20196,15 @@ class RustExpr {
                         argStr = "&(" + argStr + "u32)";
                     }
                     if (!stdTableReceiver && stringLikeType(pt) && stringLikeType(arg.t)) {
-                        final callReceiverMayMutate = receiverMayMutate || (receiverType != null && (
-                            (mutablePositions != null && mutablePositions.length > 0)
-                            || switch (Context.follow(receiverType)) {
-                                case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                                case _: false;
-                            }
-                        ));
+                        final allowUstrBorrow = !callReceiverMayMutate
+                            && ((isDirectUStringPlace(arg)
+                                && canBorrowNonRefCellFieldChainArg(arg, args, i, paramOffset, mutablePositions))
+                                || !hasPotentiallyMutatingSibling(args, i));
                         argStr = switch (stripWrap(arg).expr) {
                             case TConst(TString(_)): argStr;
                             case _ if (nullableStringViewArg(arg)): "(" + expr(arg) + ").as_deref().unwrap_or(UStr::new(&[]))";
                             case TLocal(v) if (isBorrowedParamLocal(v)): expr(arg);
-                            case _: ustringViewShapedText(renderStringViewExpr(arg, !callReceiverMayMutate && !hasPotentiallyMutatingSibling(args, i)));
+                            case _: ustringViewShapedText(renderStringViewExpr(arg, allowUstrBorrow));
                         };
                     }
                 } else if (isRecordValueType(arg.t) && switch (stripWrap(arg).expr) {
@@ -21132,6 +21150,152 @@ class RustExpr {
             case _:
                 null;
         };
+    }
+
+    function nonRefCellChainRootLocal(e:TypedExpr):Null<TVar> {
+        return switch (stripWrap(e).expr) {
+            case TLocal(v): v;
+            case TField(base, FInstance(_, _, _) | FAnon(_)): nonRefCellChainRootLocal(base);
+            case _: null;
+        };
+    }
+
+    function exprMentionsLocal(e:TypedExpr, localId:Int):Bool {
+        var found = false;
+        function walk(node:TypedExpr):Void {
+            if (found)
+                return;
+            switch (node.expr) {
+                case TLocal(v) if (v.id == localId):
+                    found = true;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(node, walk);
+        }
+        walk(e);
+        return found;
+    }
+
+    function exprHasCallOrClosureMentioningLocal(e:TypedExpr, localId:Int):Bool {
+        var found = false;
+        function checkArg(node:TypedExpr):Void {
+            if (found)
+                return;
+            switch (stripWrap(node).expr) {
+                case TLocal(v) if (v.id == localId):
+                    found = true;
+                    return;
+                case TField(base, _) if (isTypeCopy(node.t)):
+                    // Reading a pure non-RefCell Copy field (such as a u32/f64
+                    // scalar) copies its value and cannot mutate or borrow the
+                    // root struct. Otherwise recurse into the base expression.
+                    if (nonRefCellFieldChainPath(node) != null)
+                        return;
+                    checkArg(base);
+                    return;
+                case TField(_, _):
+                    if (exprMentionsLocal(node, localId)) {
+                        found = true;
+                        return;
+                    }
+                case _:
+                    TypedExprTools.iter(node, checkArg);
+            }
+        }
+        function walk(node:TypedExpr):Void {
+            if (found)
+                return;
+            switch (node.expr) {
+                case TCall(callee, callArgs):
+                    walk(callee);
+                    for (ca in callArgs)
+                        checkArg(ca);
+                    return;
+                case TNew(_, _, ctorArgs):
+                    for (ca in ctorArgs)
+                        checkArg(ca);
+                    return;
+                case TFunction(_):
+                    if (exprMentionsLocal(node, localId)) {
+                        found = true;
+                        return;
+                    }
+                case _:
+            }
+            TypedExprTools.iter(node, walk);
+        }
+        walk(e);
+        return found;
+    }
+
+    function exprMutatesLocal(e:TypedExpr, localId:Int):Bool {
+        var found = false;
+        function walk(node:TypedExpr):Void {
+            if (found || node == null)
+                return;
+            switch (node.expr) {
+                case TBinop(OpAssign | OpAssignOp(_), lhs, rhs):
+                    if (targetMentions(lhs, localId)) {
+                        found = true;
+                        return;
+                    }
+                    walk(lhs);
+                    walk(rhs);
+                    return;
+                case TUnop(OpIncrement | OpDecrement, _, subj):
+                    if (targetMentions(subj, localId)) {
+                        found = true;
+                        return;
+                    }
+                    walk(subj);
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(node, walk);
+        }
+        walk(e);
+        return found;
+    }
+
+    function siblingMayMutateChainRoot(
+        allArgs:Array<TypedExpr>,
+        argIndex:Int,
+        rootId:Int,
+        paramOffset:Int,
+        mutablePositions:Null<Array<Int>>
+    ):Bool {
+        for (j in 0...allArgs.length) {
+            if (j == argIndex)
+                continue;
+            final sibling = allArgs[j];
+            if (exprMutatesLocal(sibling, rootId))
+                return true;
+            final sibParamIndex = j + paramOffset;
+            if (mutablePositions != null && mutablePositions.indexOf(sibParamIndex) >= 0 && exprMentionsLocal(sibling, rootId))
+                return true;
+            if (exprHasCallOrClosureMentioningLocal(sibling, rootId))
+                return true;
+        }
+        return false;
+    }
+
+    function canBorrowNonRefCellFieldChainArg(
+        arg:TypedExpr,
+        allArgs:Array<TypedExpr>,
+        argIndex:Int,
+        paramOffset:Int,
+        mutablePositions:Null<Array<Int>>
+    ):Bool {
+        if (arg == null || isNullType(arg.t))
+            return false;
+        final path = nonRefCellFieldChainPath(arg);
+        if (path == null || path.indexOf(".") < 0)
+            return false;
+        final root = nonRefCellChainRootLocal(arg);
+        if (root == null)
+            return false;
+        return !siblingMayMutateChainRoot(allArgs, argIndex, root.id, paramOffset, mutablePositions);
     }
 
     /**
