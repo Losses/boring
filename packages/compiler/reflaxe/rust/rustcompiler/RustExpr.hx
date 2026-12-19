@@ -51,6 +51,8 @@ import SemanticPolicy.StaticStorage;
 /**
     Statement and expression lowering from the Haxe typed AST to Rust.
 **/
+@:allow(rustcompiler.RustPlaceBorrow)
+@:allow(rustcompiler.RustLivenessMove)
 class RustExpr {
     // EnumCycleDetector classification is shared by PolicyQueries.
     // Runtime shim parameters that take i32 where the haxe declaration
@@ -287,6 +289,7 @@ class RustExpr {
     // reads inside the closure body borrow the copy as a &str view.
     // (ClosureCaptureOwnedCopy)
     var captureOwnedStringCopies:Map<Int, Bool> = [];
+    var vecCapacityHints:Map<Int, String> = [];
     // Synthetic local ids bound by the field-capture preludes of the current
     // function value. The move closure takes them by value, so
     // closureOwnedCaptures must not add a clone line for them. The ids come
@@ -2285,6 +2288,9 @@ class RustExpr {
                 // trip rustc's unused_parens lint at this position.
                 if (StringTools.startsWith(initStr, "(") && StringTools.endsWith(initStr, ")") && matchingParens(initStr)) {
                     initStr = initStr.substr(1, initStr.length - 2);
+                }
+                if (vecCapacityHints.exists(v.id) && (initStr == "Vec::new()" || initStr == "vec![]")) {
+                    initStr = "Vec::with_capacity(" + vecCapacityHints.get(v.id) + ")";
                 }
                 // A bare-value builder construction binds the stripped
                 // value type: the builder's own declaration already lost
@@ -4532,8 +4538,13 @@ class RustExpr {
                 populateLastUseMoveIds(stmts[i], i, lastMentionIdx, blockLocalIds);
                 populateDeadOptionLocalIds(stmts[i], i, lastMentionIdx, optionBlockLocalIds);
             }
+            final capHint = (i + 1 < stmts.length) ? RustLivenessMove.inferVecCapacityHint(this, stmts[i], stmts[i + 1]) : null;
+            if (capHint != null)
+                vecCapacityHints.set(capHint.varId, capHint.expr);
             for (l in stmtLines(stmts[i], depth))
                 out.push(l);
+            if (capHint != null)
+                vecCapacityHints.remove(capHint.varId);
             lastUseMoveIds.clear();
             deadOptionLocalIds.clear();
             final fill = fillNarrowingOf(stmts[i]);
@@ -4573,459 +4584,47 @@ class RustExpr {
         return out;
     }
 
-    function isNonRefCellPlaceChain(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TLocal(v):
-                final isHandle = switch (Context.follow(v.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                !isNullType(v.t)
-                && !sharedClosureArrays.exists(v.id)
-                && !sharedClosureScalars.exists(v.id)
-                && !isHandle;
-            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                !isNullType(e.t) && !isHandle && isNonRefCellPlaceChain(base);
-            case _: false;
-        };
-    }
+    function isNonRefCellPlaceChain(e:TypedExpr):Bool
+        return RustLivenessMove.isNonRefCellPlaceChain(this, e);
 
-    function placeRootLocalId(e:TypedExpr):Int {
-        return switch (stripWrap(e).expr) {
-            case TLocal(v): v.id;
-            case TField(base, _): placeRootLocalId(base);
-            case TArray(base, _): placeRootLocalId(base);
-            case _: -1;
-        };
-    }
+    function placeRootLocalId(e:TypedExpr):Int
+        return RustLivenessMove.placeRootLocalId(this, e);
 
-    function isPurePlaceChain(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TLocal(_): true;
-            case TField(base, _): isPurePlaceChain(base);
-            case _: false;
-        };
-    }
+    function isPurePlaceChain(e:TypedExpr):Bool
+        return RustLivenessMove.isPurePlaceChain(this, e);
 
-    static function isReadOnlyRootMethod(name:String):Bool {
-        return name == "length" || name == "len" || name == "get" || name == "has"
-            || name == "size" || name == "keyAt" || name == "valueAt"
-            || name == "charCodeAt" || name == "indexOf" || name == "lastIndexOf"
-            || name == "iterator" || name == "keyValueIterator" || name == "contains"
-            || name == "startsWith" || name == "endsWith" || name == "toString"
-            || name == "charAt" || name == "substr" || name == "substring"
-            || name == "split" || name == "toLowerCase" || name == "toUpperCase"
-            || name == "trim";
-    }
+    static function isReadOnlyRootMethod(name:String):Bool
+        return RustLivenessMove.isReadOnlyRootMethod(name);
 
-    function mutatesRootInRest(stmts:Array<TypedExpr>, rootId:Int):Bool {
-        if (rootId < 0)
-            return false;
-        var found = false;
-        function walk(node:TypedExpr):Void {
-            if (found)
-                return;
-            switch (stripWrap(node).expr) {
-                case TFunction(_):
-                    if (exprMentionsLocalId(node, rootId)) {
-                        found = true;
-                        return;
-                    }
-                    return;
-                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
-                    if (placeRootLocalId(target) == rootId) {
-                        found = true;
-                        return;
-                    }
-                    walk(target);
-                    walk(rhs);
-                    return;
-                case TUnop(OpIncrement | OpDecrement, _, target):
-                    if (placeRootLocalId(target) == rootId) {
-                        found = true;
-                        return;
-                    }
-                    walk(target);
-                    return;
-                case TCall({expr: TField(subj, fa)}, args):
-                    if (placeRootLocalId(subj) == rootId) {
-                        if (!isPurePlaceChain(subj) || !isReadOnlyRootMethod(fieldName(fa))) {
-                            found = true;
-                            return;
-                        }
-                        for (a in args)
-                            walk(a);
-                        return;
-                    }
-                case TField(subj, _):
-                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == rootId)
-                        return;
-                case TArray(subj, idx):
-                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == rootId) {
-                        walk(idx);
-                        return;
-                    }
-                case TFor(_, iter, body):
-                    if (isPurePlaceChain(iter) && placeRootLocalId(iter) == rootId) {
-                        walk(body);
-                        return;
-                    }
-                case TLocal(v) if (v.id == rootId):
-                    found = true;
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(node, walk);
-        }
-        for (s in stmts) {
-            walk(s);
-            if (found)
-                return true;
-        }
-        return false;
-    }
+    function mutatesRootInRest(stmts:Array<TypedExpr>, rootId:Int):Bool
+        return RustLivenessMove.mutatesRootInRest(this, stmts, rootId);
 
-    function isReadOnlyVecAliasExpr(node:TypedExpr, aliasId:Int):Bool {
-        var ok = true;
-        function walk(e:TypedExpr):Void {
-            if (!ok)
-                return;
-            switch (stripWrap(e).expr) {
-                case TFunction(_):
-                    if (exprMentionsLocalId(e, aliasId)) {
-                        ok = false;
-                    }
-                    return;
-                case TField(subj, fa):
-                    switch (stripWrap(subj).expr) {
-                        case TLocal(v) if (v.id == aliasId):
-                            if (fieldName(fa) != "length") {
-                                ok = false;
-                            }
-                            return;
-                        case _:
-                    }
-                case TCall({expr: TField(subj, fa)}, args):
-                    switch (stripWrap(subj).expr) {
-                        case TLocal(v) if (v.id == aliasId):
-                            final fn = fieldName(fa);
-                            if (fn != "iterator" && fn != "keyValueIterator" && fn != "get") {
-                                ok = false;
-                                return;
-                            }
-                            for (a in args)
-                                walk(a);
-                            return;
-                        case _:
-                    }
-                case TArray(subj, idx):
-                    switch (stripWrap(subj).expr) {
-                        case TLocal(v) if (v.id == aliasId):
-                            walk(idx);
-                            return;
-                        case _:
-                    }
-                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
-                    if (placeRootLocalId(target) == aliasId) {
-                        ok = false;
-                        return;
-                    }
-                    switch (stripWrap(target).expr) {
-                        case TArray(subj, _):
-                            switch (stripWrap(subj).expr) {
-                                case TLocal(v) if (v.id == aliasId):
-                                    ok = false;
-                                    return;
-                                case _:
-                            }
-                        case _:
-                    }
-                    walk(target);
-                    walk(rhs);
-                    return;
-                case TLocal(v) if (v.id == aliasId):
-                    ok = false;
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(e, walk);
-        }
-        walk(node);
-        return ok;
-    }
+    function isReadOnlyVecAliasExpr(node:TypedExpr, aliasId:Int):Bool
+        return RustLivenessMove.isReadOnlyVecAliasExpr(this, node, aliasId);
 
-    function exprMentionsLocalId(node:TypedExpr, id:Int):Bool {
-        var found = false;
-        function walk(e:TypedExpr):Void {
-            if (found)
-                return;
-            switch (e.expr) {
-                case TLocal(v) if (v.id == id):
-                    found = true;
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(e, walk);
-        }
-        walk(node);
-        return found;
-    }
+    function exprMentionsLocalId(node:TypedExpr, id:Int):Bool
+        return RustLivenessMove.exprMentionsLocalId(node, id);
 
-    function canBorrowVecAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool {
-        if (!isOwnedVecType(v.t) || isTypeCopy(v.t) || isNullType(v.t) || mutated.exists(v.id))
-            return false;
-        if (rest.length == 0)
-            return false;
-        final inner = stripWrap(init);
-        final placeOk = switch (inner.expr) {
-            case TLocal(src):
-                !paramVarIds.exists(src.id)
-                && !isBorrowedLocal(src)
-                && !borrowedLoopVarIds.exists(src.id)
-                && !borrowedVecAliasIds.exists(src.id)
-                && !borrowedArrayElemIds.exists(src.id)
-                && !sharedClosureArrays.exists(src.id)
-                && !sharedClosureScalars.exists(src.id)
-                && !isNullType(src.t);
-            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
-                isNonRefCellPlaceChain(base);
-            case _: false;
-        };
-        if (!placeOk)
-            return false;
-        final rootId = placeRootLocalId(inner);
-        if (mutatesRootInRest(rest, rootId))
-            return false;
-        var seen = false;
-        for (s in rest) {
-            if (!isReadOnlyVecAliasExpr(s, v.id))
-                return false;
-            if (exprMentionsLocalId(s, v.id))
-                seen = true;
-        }
-        return seen;
-    }
+    function canBorrowVecAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool
+        return RustLivenessMove.canBorrowVecAlias(this, v, init, rest);
 
-    static function isReadOnlyElemMethod(name:String):Bool {
-        return name == "len" || name == "toString" || name == "charAt" || name == "charCodeAt"
-            || name == "substr" || name == "substring" || name == "indexOf" || name == "lastIndexOf"
-            || name == "split" || name == "toLowerCase" || name == "toUpperCase"
-            || name == "startsWith" || name == "endsWith" || name == "trim"
-            || name == "get" || name == "has" || name == "contains" || name == "size";
-    }
+    static function isReadOnlyElemMethod(name:String):Bool
+        return RustLivenessMove.isReadOnlyElemMethod(name);
 
-    function isReadOnlyBorrowedElemExpr(node:TypedExpr, aliasId:Int):Bool {
-        var ok = true;
-        function walk(e:TypedExpr):Void {
-            if (!ok)
-                return;
-            switch (stripWrap(e).expr) {
-                case TFunction(_):
-                    if (exprMentionsLocalId(e, aliasId))
-                        ok = false;
-                    return;
-                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
-                    if (placeRootLocalId(target) == aliasId) {
-                        ok = false;
-                        return;
-                    }
-                    walk(target);
-                    walk(rhs);
-                    return;
-                case TUnop(OpIncrement | OpDecrement, _, target):
-                    if (placeRootLocalId(target) == aliasId) {
-                        ok = false;
-                        return;
-                    }
-                    walk(target);
-                    return;
-                case TCall({expr: TField(subj, fa)}, args):
-                    if (placeRootLocalId(subj) == aliasId) {
-                        if (!isPurePlaceChain(subj) || !isReadOnlyElemMethod(fieldName(fa))) {
-                            ok = false;
-                            return;
-                        }
-                        for (a in args)
-                            walk(a);
-                        return;
-                    }
-                case TField(subj, _):
-                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == aliasId) {
-                        return;
-                    }
-                case TLocal(v) if (v.id == aliasId):
-                    ok = false;
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(e, walk);
-        }
-        walk(node);
-        return ok;
-    }
+    function isReadOnlyBorrowedElemExpr(node:TypedExpr, aliasId:Int):Bool
+        return RustLivenessMove.isReadOnlyBorrowedElemExpr(this, node, aliasId);
 
-    function canBorrowArrayElemAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool {
-        if (isTypeCopy(v.t) || isNullType(v.t) || mutated.exists(v.id))
-            return false;
-        if (rest.length == 0)
-            return false;
-        // Skip class handles (Rc<RefCell<T>>) and interfaces for conservative safety.
-        switch (Context.follow(v.t)) {
-            case TInst(c, _) if (RustDecl.usesHandleIdentity(c.get()) || c.get().isInterface):
-                return false;
-            case _:
-        }
-        final arr = switch (stripWrap(init).expr) {
-            case TArray(a, _): a;
-            case _: return false;
-        };
-        if (mapBackingReceiver(arr) != null || staticGuardOfNullable(arr, false) != null)
-            return false;
-        final arrInner = stripWrap(arr);
-        final arrOk = switch (arrInner.expr) {
-            case TLocal(arrVar):
-                !sharedClosureArrays.exists(arrVar.id)
-                && !sharedClosureScalars.exists(arrVar.id)
-                && !isNullType(arrVar.t);
-            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
-                isNonRefCellPlaceChain(base);
-            case _: false;
-        };
-        if (!arrOk)
-            return false;
-        final rootId = placeRootLocalId(arrInner);
-        if (mutatesRootInRest(rest, rootId))
-            return false;
-        var seen = false;
-        for (s in rest) {
-            if (!isReadOnlyBorrowedElemExpr(s, v.id))
-                return false;
-            if (exprMentionsLocalId(s, v.id))
-                seen = true;
-        }
-        return seen;
-    }
+    function canBorrowArrayElemAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool
+        return RustLivenessMove.canBorrowArrayElemAlias(this, v, init, rest);
 
-    function populateLastUseMoveIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, blockLocalIds:Map<Int, Bool>):Void {
-        lastUseMoveIds.clear();
-        switch (stripWrap(stmt).expr) {
-            case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
-                return;
-            case _:
-        }
-        final counts:Map<Int, Int> = [];
-        final unsafe:Map<Int, Bool> = [];
-        var inNestedControl = false;
-        function collect(node:TypedExpr):Void {
-            switch (node.expr) {
-                case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
-                    final prev = inNestedControl;
-                    inNestedControl = true;
-                    TypedExprTools.iter(node, collect);
-                    inNestedControl = prev;
-                    return;
-                case TLocal(v):
-                    if (inNestedControl) {
-                        unsafe.set(v.id, true);
-                    } else if (blockLocalIds.exists(v.id)
-                        && (!paramVarIds.exists(v.id) || ownedNonCopyParamIds.exists(v.id))
-                        && !isBorrowedLocal(v)
-                        && !borrowedLoopVarIds.exists(v.id)
-                        && !borrowedVecAliasIds.exists(v.id)
-                        && !borrowedArrayElemIds.exists(v.id)
-                        && !sharedClosureArrays.exists(v.id)
-                        && !sharedClosureScalars.exists(v.id)) {
-                        counts.set(v.id, (counts.exists(v.id) ? counts.get(v.id) : 0) + 1);
-                    }
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(node, collect);
-        }
-        collect(stmt);
-        for (id => c in counts) {
-            if (c != 1 || unsafe.exists(id))
-                continue;
-            final lastIdx = lastMentionIdx.exists(id) ? lastMentionIdx.get(id) : -1;
-            if (lastIdx <= stmtIdx)
-                lastUseMoveIds.set(id, true);
-        }
-    }
+    function populateLastUseMoveIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, blockLocalIds:Map<Int, Bool>):Void
+        RustLivenessMove.populateLastUseMoveIds(this, stmt, stmtIdx, lastMentionIdx, blockLocalIds);
 
-    function populateDeadOptionLocalIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, optionBlockLocalIds:Map<Int, Bool>):Void {
-        deadOptionLocalIds.clear();
-        switch (stripWrap(stmt).expr) {
-            case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
-                return;
-            case _:
-        }
-        for (id in optionBlockLocalIds.keys()) {
-            final lastIdx = lastMentionIdx.exists(id) ? lastMentionIdx.get(id) : -1;
-            if (lastIdx <= stmtIdx)
-                deadOptionLocalIds.set(id, true);
-        }
-    }
+    function populateDeadOptionLocalIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, optionBlockLocalIds:Map<Int, Bool>):Void
+        RustLivenessMove.populateDeadOptionLocalIds(this, stmt, stmtIdx, lastMentionIdx, optionBlockLocalIds);
 
-    function canMoveOptionMatchSubject(subject:TypedExpr, narrowedBranch:TypedExpr, otherBranch:Null<TypedExpr>, prefixTail:Null<TypedExpr>):Bool {
-        final v = switch (stripWrap(subject).expr) {
-            case TLocal(local): local;
-            case _: return false;
-        };
-        if (!deadOptionLocalIds.exists(v.id))
-            return false;
-        if (isTypeCopy(getNullInnerType(subject.t)) || isBorrowedOptVecParamLocal(v))
-            return false;
-        if ((paramVarIds.exists(v.id) && !ownedNonCopyParamIds.exists(v.id))
-            || isBorrowedLocal(v)
-            || borrowedLoopVarIds.exists(v.id)
-            || borrowedVecAliasIds.exists(v.id)
-            || borrowedArrayElemIds.exists(v.id)
-            || sharedClosureArrays.exists(v.id)
-            || sharedClosureScalars.exists(v.id))
-            return false;
-        function refsVar(node:Null<TypedExpr>):Bool {
-            if (node == null)
-                return false;
-            var hit = false;
-            function scan(e:TypedExpr):Void {
-                if (hit)
-                    return;
-                switch (e.expr) {
-                    case TLocal(lv) if (lv.id == v.id):
-                        hit = true;
-                        return;
-                    case _:
-                        TypedExprTools.iter(e, scan);
-                }
-            }
-            scan(node);
-            return hit;
-        }
-        if (refsVar(prefixTail) || refsVar(otherBranch))
-            return false;
-        function isDirectLocal(e:TypedExpr):Bool {
-            return switch (stripWrap(e).expr) {
-                case TLocal(lv): lv.id == v.id;
-                case _: false;
-            };
-        }
-        final stripped = stripWrap(narrowedBranch);
-        if (isDirectLocal(stripped))
-            return true;
-        return switch (stripped.expr) {
-            case TReturn(ret) if (ret != null): isDirectLocal(ret);
-            case TBlock(stmts) if (stmts.length == 1):
-                switch (stripWrap(stmts[0]).expr) {
-                    case TReturn(ret) if (ret != null): isDirectLocal(ret);
-                    case _: isDirectLocal(stmts[0]);
-                }
-            case _: false;
-        };
-    }
+    function canMoveOptionMatchSubject(subject:TypedExpr, narrowedBranch:TypedExpr, otherBranch:Null<TypedExpr>, prefixTail:Null<TypedExpr>):Bool
+        return RustLivenessMove.canMoveOptionMatchSubject(this, subject, narrowedBranch, otherBranch, prefixTail);
 
     function transformCountdownLoops(stmts:Array<TypedExpr>):Array<TypedExpr> {
         final out:Array<TypedExpr> = [];
@@ -21323,193 +20922,23 @@ class RustExpr {
         field clones the whole container at the read site; indexing wants
         the field in place so the element-read clone alone covers the read.
     **/
-    function ownedVecFieldIndexPath(arr:TypedExpr):Null<String> {
-        if (isNullType(arr.t))
-            return null;
-        if (!isOwnedVecType(arr.t))
-            return null;
-        // Rebuild the same field path field() renders, without the
-        // whole-container clone. Covers this/borrowed-subject field reads.
-        return switch (stripWrap(arr).expr) {
-            case TField(subj, FInstance(_, _, cf)):
-                final name = cf.get().name;
-                if (name == "length")
-                    return null;
-                if (isTypeCopy(cf.get().type) || isNullType(cf.get().type))
-                    return null;
-                // The field() value read clones the whole Vec when the
-                // receiver is `this` or a borrowed subject (E0507); both
-                // cases index the field in place here.
-                final thisField = switch (stripWrap(subj).expr) {
-                    case TConst(TThis): true;
-                    case _: false;
-                };
-                if (thisField) {
-                    final access = receiverNeedsRcBorrow(subj) ? expr(subj) + ".borrow()" : expr(subj);
-                    return access + "." + RustImports.toSnakeCase(name);
-                }
-                final chainPath = nonRefCellFieldChainPath(subj);
-                if (chainPath != null)
-                    return chainPath + "." + RustImports.toSnakeCase(name);
-                if (isBorrowedExpression(subj))
-                    return readOnlyReceiverText(subj) + "." + RustImports.toSnakeCase(name);
-                return null;
-            case _:
-                return null;
-        };
-    }
+    function ownedVecFieldIndexPath(arr:TypedExpr):Null<String>
+        return RustPlaceBorrow.ownedVecFieldIndexPath(this, arr);
 
-    /**
-        nonRefCellFieldChainPath: renders a pure non-Handle, non-Option
-        local/field chain directly (e.g. `plan.line_solution`) so indexing a
-        nested Vec field borrows the place without cloning intermediate structs
-        or the outer Vec. (NonHandleFieldVecIndexBorrow)
-    **/
-    function nonRefCellFieldChainPath(e:TypedExpr):Null<String> {
-        return switch (stripWrap(e).expr) {
-            case TLocal(v):
-                if (subst.exists(v.id)
-                    || (optionNarrowings.length > 0 && narrowedSubject(e) != null)
-                    || sharedClosureArrays.exists(v.id)
-                    || sharedClosureScalars.exists(v.id)
-                    || captureOwnedStringCopies.exists(v.id)
-                    || f64AccumLocals.exists(v.id)
-                    || isNullType(v.t))
-                    return null;
-                final isHandle = switch (Context.follow(v.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                RustImports.toSnakeCase(localName(v));
-            case TField(base, FInstance(_, _, cf)):
-                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                final basePath = nonRefCellFieldChainPath(base);
-                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
-            case TField(base, FAnon(cf)):
-                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                final basePath = nonRefCellFieldChainPath(base);
-                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
-            case _:
-                null;
-        };
-    }
+    function nonRefCellFieldChainPath(e:TypedExpr):Null<String>
+        return RustPlaceBorrow.nonRefCellFieldChainPath(this, e);
 
-    function nonRefCellChainRootLocal(e:TypedExpr):Null<TVar> {
-        return switch (stripWrap(e).expr) {
-            case TLocal(v): v;
-            case TField(base, FInstance(_, _, _) | FAnon(_)): nonRefCellChainRootLocal(base);
-            case _: null;
-        };
-    }
+    function nonRefCellChainRootLocal(e:TypedExpr):Null<TVar>
+        return RustPlaceBorrow.nonRefCellChainRootLocal(this, e);
 
-    function exprMentionsLocal(e:TypedExpr, localId:Int):Bool {
-        var found = false;
-        function walk(node:TypedExpr):Void {
-            if (found)
-                return;
-            switch (node.expr) {
-                case TLocal(v) if (v.id == localId):
-                    found = true;
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(node, walk);
-        }
-        walk(e);
-        return found;
-    }
+    function exprMentionsLocal(e:TypedExpr, localId:Int):Bool
+        return RustPlaceBorrow.exprMentionsLocal(e, localId);
 
-    function exprHasCallOrClosureMentioningLocal(e:TypedExpr, localId:Int):Bool {
-        var found = false;
-        function checkArg(node:TypedExpr):Void {
-            if (found)
-                return;
-            switch (stripWrap(node).expr) {
-                case TLocal(v) if (v.id == localId):
-                    found = true;
-                    return;
-                case TField(base, _) if (isTypeCopy(node.t)):
-                    // Reading a pure non-RefCell Copy field (such as a u32/f64
-                    // scalar) copies its value and cannot mutate or borrow the
-                    // root struct. Otherwise recurse into the base expression.
-                    if (nonRefCellFieldChainPath(node) != null)
-                        return;
-                    checkArg(base);
-                    return;
-                case TField(_, _):
-                    if (exprMentionsLocal(node, localId)) {
-                        found = true;
-                        return;
-                    }
-                case _:
-                    TypedExprTools.iter(node, checkArg);
-            }
-        }
-        function walk(node:TypedExpr):Void {
-            if (found)
-                return;
-            switch (node.expr) {
-                case TCall(callee, callArgs):
-                    walk(callee);
-                    for (ca in callArgs)
-                        checkArg(ca);
-                    return;
-                case TNew(_, _, ctorArgs):
-                    for (ca in ctorArgs)
-                        checkArg(ca);
-                    return;
-                case TFunction(_):
-                    if (exprMentionsLocal(node, localId)) {
-                        found = true;
-                        return;
-                    }
-                case _:
-            }
-            TypedExprTools.iter(node, walk);
-        }
-        walk(e);
-        return found;
-    }
+    function exprHasCallOrClosureMentioningLocal(e:TypedExpr, localId:Int):Bool
+        return RustPlaceBorrow.exprHasCallOrClosureMentioningLocal(this, e, localId);
 
-    function exprMutatesLocal(e:TypedExpr, localId:Int):Bool {
-        var found = false;
-        function walk(node:TypedExpr):Void {
-            if (found || node == null)
-                return;
-            switch (node.expr) {
-                case TBinop(OpAssign | OpAssignOp(_), lhs, rhs):
-                    if (targetMentions(lhs, localId)) {
-                        found = true;
-                        return;
-                    }
-                    walk(lhs);
-                    walk(rhs);
-                    return;
-                case TUnop(OpIncrement | OpDecrement, _, subj):
-                    if (targetMentions(subj, localId)) {
-                        found = true;
-                        return;
-                    }
-                    walk(subj);
-                    return;
-                case _:
-            }
-            TypedExprTools.iter(node, walk);
-        }
-        walk(e);
-        return found;
-    }
+    function exprMutatesLocal(e:TypedExpr, localId:Int):Bool
+        return RustPlaceBorrow.exprMutatesLocal(this, e, localId);
 
     function siblingMayMutateChainRoot(
         allArgs:Array<TypedExpr>,
@@ -21517,86 +20946,14 @@ class RustExpr {
         rootId:Int,
         paramOffset:Int,
         mutablePositions:Null<Array<Int>>
-    ):Bool {
-        for (j in 0...allArgs.length) {
-            if (j == argIndex)
-                continue;
-            final sibling = allArgs[j];
-            if (exprMutatesLocal(sibling, rootId))
-                return true;
-            final sibParamIndex = j + paramOffset;
-            if (mutablePositions != null && mutablePositions.indexOf(sibParamIndex) >= 0 && exprMentionsLocal(sibling, rootId))
-                return true;
-            if (exprHasCallOrClosureMentioningLocal(sibling, rootId))
-                return true;
-        }
-        return false;
-    }
+    ):Bool
+        return RustPlaceBorrow.siblingMayMutateChainRoot(this, allArgs, argIndex, rootId, paramOffset, mutablePositions);
 
-    function borrowStructRefPlacePath(e:TypedExpr):Null<String> {
-        return switch (stripWrap(e).expr) {
-            case TConst(TThis):
-                thisBindingName;
-            case TLocal(v):
-                if (subst.exists(v.id)
-                    || (optionNarrowings.length > 0 && narrowedSubject(e) != null)
-                    || sharedClosureArrays.exists(v.id)
-                    || sharedClosureScalars.exists(v.id)
-                    || captureOwnedStringCopies.exists(v.id)
-                    || f64AccumLocals.exists(v.id)
-                    || isNullType(v.t))
-                    return null;
-                final isHandle = switch (Context.follow(v.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                RustImports.toSnakeCase(localName(v));
-            case TField(base, FInstance(_, _, cf)):
-                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                final basePath = borrowStructRefPlacePath(base);
-                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
-            case TField(base, FAnon(cf)):
-                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                final basePath = borrowStructRefPlacePath(base);
-                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
-            case TArray(arr, idx):
-                if (isNullType(arr.t) || !isOwnedVecType(arr.t) || isNullType(e.t)) return null;
-                final isHandle = switch (Context.follow(e.t)) {
-                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
-                    case _: false;
-                };
-                if (isHandle) return null;
-                final arrPath = borrowStructRefPlacePath(arr);
-                if (arrPath == null) return null;
-                final root = structRefPlaceRootLocal(arr);
-                if (root != null && exprHasCallOrClosureMentioningLocal(idx, root.id)) return null;
-                final idxStr = expr(idx);
-                if (StringTools.contains(idxStr, "?") || StringTools.contains(idxStr, ".borrow_mut()")) return null;
-                arrPath + "[usize::try_from(" + idxStr + ").unwrap_or(0)]";
-            case _:
-                null;
-        };
-    }
+    function borrowStructRefPlacePath(e:TypedExpr):Null<String>
+        return RustPlaceBorrow.borrowStructRefPlacePath(this, e);
 
-    function structRefPlaceRootLocal(e:TypedExpr):Null<TVar> {
-        return switch (stripWrap(e).expr) {
-            case TLocal(v): v;
-            case TField(base, FInstance(_, _, _) | FAnon(_)): structRefPlaceRootLocal(base);
-            case TArray(arr, _): structRefPlaceRootLocal(arr);
-            case _: null;
-        };
-    }
+    function structRefPlaceRootLocal(e:TypedExpr):Null<TVar>
+        return RustPlaceBorrow.structRefPlaceRootLocal(this, e);
 
     function canBorrowStructRefPlaceArg(
         arg:TypedExpr,
@@ -21604,17 +20961,8 @@ class RustExpr {
         argIndex:Int,
         paramOffset:Int,
         mutablePositions:Null<Array<Int>>
-    ):Bool {
-        if (arg == null || isNullType(arg.t))
-            return false;
-        final path = borrowStructRefPlacePath(arg);
-        if (path == null || (path.indexOf(".") < 0 && path.indexOf("[") < 0))
-            return false;
-        final root = structRefPlaceRootLocal(arg);
-        if (root != null)
-            return !siblingMayMutateChainRoot(allArgs, argIndex, root.id, paramOffset, mutablePositions);
-        return true;
-    }
+    ):Bool
+        return RustPlaceBorrow.canBorrowStructRefPlaceArg(this, arg, allArgs, argIndex, paramOffset, mutablePositions);
 
     function canBorrowNonRefCellFieldChainArg(
         arg:TypedExpr,
@@ -21622,17 +20970,8 @@ class RustExpr {
         argIndex:Int,
         paramOffset:Int,
         mutablePositions:Null<Array<Int>>
-    ):Bool {
-        if (arg == null || isNullType(arg.t))
-            return false;
-        final path = nonRefCellFieldChainPath(arg);
-        if (path == null || path.indexOf(".") < 0)
-            return false;
-        final root = nonRefCellChainRootLocal(arg);
-        if (root == null)
-            return false;
-        return !siblingMayMutateChainRoot(allArgs, argIndex, root.id, paramOffset, mutablePositions);
-    }
+    ):Bool
+        return RustPlaceBorrow.canBorrowNonRefCellFieldChainArg(this, arg, allArgs, argIndex, paramOffset, mutablePositions);
 
     /**
         isRcBorrowVecField: true when `arr` is a non-null, non-Copy owned Vec
