@@ -2047,7 +2047,7 @@ class RustExpr {
                                 // which owns the value. A second clone copies it
                                 // again and changes nothing the local holds.
                                 // (LetBindingFieldClone)
-                                if (!StringTools.endsWith(initStr, ".clone()"))
+                                if (!alreadyOwnedRendered(initStr))
                                     initStr += ".clone()";
                             case _:
                         }
@@ -2055,7 +2055,7 @@ class RustExpr {
                         // local consumes the field's storage and leaves later
                         // uses (such as .len() calls) dangling. Clone protects
                         // the source. Covers the for-loop field-move family (E0382).
-                        if (isOwnedVecType(v.t) && !isTypeCopy(v.t) && !StringTools.endsWith(initStr, ".clone()"))
+                        if (isOwnedVecType(v.t) && !isTypeCopy(v.t) && !alreadyOwnedRendered(initStr))
                             initStr = "(" + initStr + ").clone()";
                     case TLocal(source) if (!isTypeCopy(v.t) && readsAfterDeclaration.exists(source.id)
                         // A haxe.io.Bytes source lowers to the shared
@@ -2460,9 +2460,11 @@ class RustExpr {
                         imports.require("std::cell::RefCell");
                         retStr = "Rc::new(RefCell::new(" + retStr + ".clone()))";
                     case TConst(TThis) if (!isTypeCopy(ret.t)):
-                        retStr = "(" + retStr + ").clone()";
+                        if (!alreadyOwnedRendered(retStr))
+                            retStr = "(" + retStr + ").clone()";
                     case TField(_, _) if (!isTypeCopy(ret.t)):
-                        retStr = "(" + retStr + ").clone()";
+                        if (!alreadyOwnedRendered(retStr))
+                            retStr = "(" + retStr + ").clone()";
                     case TLocal(v) if (isBorrowedLocal(v) && !isTypeCopy(ret.t) && isOwnedVecType(ret.t)
                         && (returnTypeName == null || !StringTools.startsWith(returnTypeName, "&"))):
                         // An owned Vec return slot receiving a borrowed array
@@ -2493,7 +2495,8 @@ class RustExpr {
                 if (RustType.isTypeParam(ret.t)) {
                     switch (stripWrap(ret).expr) {
                         case TArray(_, _) | TField(_, _) | TLocal(_):
-                            retStr = "(" + retStr + ").clone()";
+                            if (!alreadyOwnedRendered(retStr))
+                                retStr = "(" + retStr + ").clone()";
                         case _:
                     }
                 }
@@ -5470,7 +5473,7 @@ class RustExpr {
         if (isDirectArrayStaticRead(arg))
             return argStr + ".to_vec()";
         if ((isReusableOwnedRead(arg) || borrowedArrayRead(arg))
-            && !StringTools.endsWith(argStr, ".clone()") && !StringTools.endsWith(argStr, ".to_vec()"))
+            && !alreadyOwnedRendered(argStr))
             return ownedNullableReadText(argStr);
         return argStr;
     }
@@ -5486,8 +5489,7 @@ class RustExpr {
         final inner = getNullInnerType(pt);
         return !isTypeCopy(inner) && !isStringType(inner)
             && (isReusableOwnedRead(arg) || borrowedArrayRead(arg))
-            && !StringTools.endsWith(argStr, ".clone()")
-            && !StringTools.endsWith(argStr, ".to_vec()");
+            && !alreadyOwnedRendered(argStr);
     }
 
     function ownedNullableReadText(argStr:String):String {
@@ -5528,9 +5530,7 @@ class RustExpr {
         // requires (E0308). Owned inners clone so the array owns its element.
         if (elementType != null && isNullType(elementType) && isNullType(arg.t) && !isTNull(arg)) {
             if (!isTypeCopy(getNullInnerType(arg.t))) {
-                if (!StringTools.endsWith(argStr, ".clone()")
-                    && !StringTools.endsWith(argStr, ".to_vec()")
-                    && !StringTools.endsWith(argStr, ".to_ustring()")) {
+                if (!alreadyOwnedRendered(argStr)) {
                     argStr = argStr + ".clone()";
                 }
             }
@@ -5561,9 +5561,7 @@ class RustExpr {
             }
             argStr = argStr + (isTypeCopy(getNullInnerType(arg.t)) ? ".unwrap()" : ".as_ref().unwrap()");
             if (!isTypeCopy(getNullInnerType(arg.t))) {
-                if (!StringTools.endsWith(argStr, ".clone()")
-                    && !StringTools.endsWith(argStr, ".to_vec()")
-                    && !StringTools.endsWith(argStr, ".to_ustring()")) {
+                if (!alreadyOwnedRendered(argStr)) {
                     argStr = argStr + ".clone()";
                 }
             } else if (isIntType(getNullInnerType(arg.t)) && (parseIntLocals.exists(switch (stripWrap(arg).expr) {
@@ -5593,9 +5591,7 @@ class RustExpr {
                     // so the array owns its element.
                     argStr = isStringType(arg.t) ? argStr + ".to_ustring()" : "(*" + argStr + ").clone()";
                 case TLocal(_) | TField(_) | TArray(_, _):
-                    if (!StringTools.endsWith(argStr, ".clone()")
-                        && !StringTools.endsWith(argStr, ".to_vec()")
-                        && !StringTools.endsWith(argStr, ".to_ustring()")) {
+                    if (!alreadyOwnedRendered(argStr)) {
                         argStr = argStr + ".clone()";
                     }
                 default:
@@ -10174,11 +10170,16 @@ class RustExpr {
                 // field is Copy skips the element clone: the Index borrow
                 // suffices for a Copy field read, and cloning a non-Copy
                 // element for every loop iteration is O(n^2) waste.
+                // (ProjectionChainReadBorrow) Read-only field projections
+                // borrow intermediate places without cloning; only the
+                // outermost non-Copy field clones once when consumed by value.
                 final subjText = switch (stripWrap(subj).expr) {
                     case TArray(arr, idx) if (!isTypeCopy(subj.t) && isTypeCopy(cf.get().type)):
                         optionContainerIndexAccess(arr, idx, false);
                     case _:
-                        expr(subj);
+                        (!renderingAssignTargetReceiver && !renderingInPlaceMutatorReceiver && !renderingMethodReceiver)
+                            ? readOnlyReceiverText(subj)
+                            : expr(subj);
                 };
                 // A null guard narrows the complete field path. For example,
                 // `glyph.bounds != null` registers the whole `glyph.bounds`
@@ -10260,10 +10261,7 @@ class RustExpr {
                     // clones so the read produces an owned Option; the non-cloned form does not
                     // perform a move out of a reference. A method receiver keeps its
                     // borrow so mutations reach the original storage.
-                    if (!isTypeCopy(getNullInnerType(cf.get().type)) && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && switch (subj.expr) {
-                        case TConst(TThis): true;
-                        case _: isBorrowedExpression(subj) || StringTools.contains(subjStr, ".as_ref().unwrap()") || rcBorrow;
-                    }) {
+                    if (!isTypeCopy(getNullInnerType(cf.get().type)) && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && needsLeafFieldClone(subj, subjStr, rcBorrow)) {
                         return "(" + access + ").clone()";
                     }
                     return access;
@@ -10271,28 +10269,19 @@ class RustExpr {
                 if (name != "length" && (isStringType(cf.get().type) || isRecordValueType(cf.get().type))) {
                     return isStringType(cf.get().type) ? (renderingReadOnlyReceiver ? access : "(" + access + ").to_ustring()") : (renderingReadOnlyReceiver ? access : "(" + access + ").clone()");
                 }
-                if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && !isTypeCopy(cf.get().type)
-                    && !RustDecl.isBorrowedByteField(imports.selfModule, name)
-                    && switch (subj.expr) {
-                        case TConst(TThis): true;
-                        case _: false;
-                    }) {
-                    return "(" + access + ").clone()";
-                }
                 // A field read through a borrowed subject (parameter, loop
                 // variable, or chained reference) yields a reference to the
                 // field. Non-Copy fields must clone at the read site so the
                 // value slots that consume them receive an owned copy.
-                // Covers the borrowed-field-read family (E0507).
+                // Covers the borrowed-field-read family (E0507) and nested
+                // field projections (E0382 partial move).
                 // A borrowed byte field is the exception: its Rust type is
                 // already `&[u8]`, which is Copy, so a clone here is
                 // `&[u8] -> &[u8]` - rustc reports it as a no-op clone and as a
-                // double-reference clone. The `TThis` arm above already skips it;
-                // this arm reaches the same field through a borrowed subject or
-                // an Rc borrow, so it needs the same guard. (BorrowedByteFieldClone)
+                // double-reference clone. (BorrowedByteFieldClone)
                 if (name != "length" && !renderingMethodReceiver && !renderingInPlaceMutatorReceiver && !renderingAssignTargetReceiver && !renderingReadOnlyReceiver && !isTypeCopy(cf.get().type)
                     && !RustDecl.isBorrowedByteField(imports.selfModule, name)
-                    && (isBorrowedExpression(subj) || StringTools.contains(subjStr, ".as_ref().unwrap()") || rcBorrow)) {
+                    && needsLeafFieldClone(subj, subjStr, rcBorrow)) {
                     return "(" + access + ").clone()";
                 }
                 return access;
@@ -10304,6 +10293,20 @@ class RustExpr {
             case FClosure(_):
                 return fail(subj, "closure has no lowering");
         }
+    }
+
+    /**
+        Shared guard for both nullable and non-null non-Copy leaf field reads
+        so the two arms cannot drift (avoids E0382 partial moves on chained
+        field projections as well as E0507 moves out of references).
+    **/
+    function needsLeafFieldClone(subj:TypedExpr, subjStr:String, rcBorrow:Bool):Bool {
+        final unwrappedSubj = stripMatchingOuterParens(subjStr);
+        return switch (stripWrap(subj).expr) {
+            case TConst(TThis): true;
+            case TField(_, _): true;
+            case _: isBorrowedExpression(subj) || StringTools.contains(subjStr, ".as_ref().unwrap()") || StringTools.contains(subjStr, ".borrow()") || StringTools.startsWith(unwrappedSubj, "*") || StringTools.startsWith(unwrappedSubj, "self.") || rcBorrow;
+        };
     }
 
     /**
@@ -12006,6 +12009,18 @@ class RustExpr {
     }
 
     /**
+        Whether a rendered Rust expression is already guaranteed to yield an
+        owned value (after unwrapping matching outer parens), so adding
+        another `.clone()` would be pure waste. (PolicyACloneElision)
+    **/
+    static function alreadyOwnedRendered(text:String):Bool {
+        final unwrapped = stripMatchingOuterParens(text);
+        return StringTools.endsWith(unwrapped, ".clone()")
+            || StringTools.endsWith(unwrapped, ".to_ustring()")
+            || StringTools.endsWith(unwrapped, ".to_vec()");
+    }
+
+    /**
         Choose the loop binding for `Std.string` on a `SortedSet` / `SortedMap`.
         When the expression crosses a `RefCell` borrow, keep the clone so the
         temporary `Ref` guard drops at the `let __tbl = ...;` semicolon rather
@@ -12090,12 +12105,12 @@ class RustExpr {
                 imports.require("std::fmt::Write");
                 final index = depth == 0 ? "i" : "i" + depth;
                 final item = iterableItemText(element, stdStringType(element, "arr[" + index + "]", true, origin, depth + 1));
-                // A nested array element read is a place expression whose
-                // value is an owned Vec; binding it by value moves it out
-                // of the parent container (E0507). Bind by reference at
-                // depth > 0 so the element stays inside the parent.
-                // (NestedArrayElementMove)
-                final bind = depth > 0 ? "&" + value : value;
+                // (NestedArrayElementMove, ArrayStdStringBorrow) Reuse the
+                // RefCell-safe borrow helper: keep the single clone when the
+                // expression crosses a RefCell borrow so the Ref guard drops
+                // before element to_string calls; otherwise borrow in place
+                // with zero Vec clone.
+                final bind = depth > 0 ? "&" + value : sortedTableStdStringBind(value);
                 '{\n        let mut out = String::new();\n        out.push(\'[\');\n        let arr = ${bind};\n        let n = arr.len();\n        let mut ${index} = 0usize;\n        while ${index} < n {\n            if ${index} > 0 { out.push_str(", "); }\n            let _ = write!(out, "{}", ${item});\n            ${index} += 1;\n        }\n        out.push(\']\');\n        out\n    }';
             case IsSortedSet(element):
                 renderSortedTableStdString(value, depth, "[", "]", "{}", (tbl, index) ->
@@ -15579,9 +15594,7 @@ class RustExpr {
             // redundant and rustc flags it. (BorrowedBytesNoArgClone)
             && !isBytes(arg)
             && !StringTools.startsWith(text, "&")
-            && !StringTools.endsWith(text, ".clone()")
-            && !StringTools.endsWith(text, ".to_vec()")
-            && !StringTools.endsWith(text, ".to_ustring()")) {
+            && !alreadyOwnedRendered(text)) {
             text = ownedReadCloneText(arg, text);
         }
         return text;
@@ -18928,9 +18941,7 @@ class RustExpr {
                     })
                     && !isBytes(arg)
                     && !StringTools.startsWith(argStr, "&")
-                    && !StringTools.endsWith(argStr, ".clone()")
-                    && !StringTools.endsWith(argStr, ".to_vec()")
-                    && !StringTools.endsWith(argStr, ".to_ustring()")) {
+                    && !alreadyOwnedRendered(argStr)) {
                     final provenEnum = switch (stripWrap(arg).expr) {
                         case TLocal(v) if (provenNonNullVarIds.exists(v.id) && isNullType(arg.t)): true;
                         case _: false;
