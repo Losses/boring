@@ -5914,6 +5914,20 @@ class RustExpr {
         return paramVarIds.get(v.id) == true;
     }
 
+    function isBorrowedOptVecParamLocal(v:haxe.macro.Type.TVar):Bool {
+        if (!paramVarIds.exists(v.id))
+            return false;
+        final stored = argTypes.get(v.name);
+        return stored != null && StringTools.startsWith(stored, "Option<&Vec<");
+    }
+
+    function matchOptionScrutinee(subject:TypedExpr, subjectText:String):String {
+        return switch (stripWrap(subject).expr) {
+            case TLocal(v) if (isBorrowedOptVecParamLocal(v)): subjectText;
+            case _: "&(" + subjectText + ")";
+        };
+    }
+
     /**
         borrowedArrayRead: an ordinary Array<T> parameter lowers to a &Vec<T>
         view whose storage stays with the caller. An owned Vec slot that
@@ -6868,17 +6882,18 @@ class RustExpr {
         // predicate has already run on the raw text. (FloatSlotAliasCast)
         narrowedText = floatSlotAliasCast(narrowedText);
         noneText = floatSlotAliasCast(noneText);
-        final matchText = info.noneWhenTrue ? "match &("
-            + subjectText
-            + ") { None => "
+        final scrutinee = matchOptionScrutinee(info.subject, subjectText);
+        final matchText = info.noneWhenTrue ? "match "
+            + scrutinee
+            + " { None => "
             + noneText
             + ", Some("
             + name
             + ") => "
             + narrowedText
-            + " }" : "match &("
-            + subjectText
-            + ") { Some("
+            + " }" : "match "
+            + scrutinee
+            + " { Some("
             + name
             + ") => "
             + narrowedText
@@ -6969,7 +6984,7 @@ class RustExpr {
         final otherBranch = info.noneWhenTrue ? ifTrue : ifFalse;
         final other = otherBranch == null ? [] : blockLines(statementsOf(otherBranch), depth + 2);
         final subjectText = expr(info.subject);
-        final out = [indent(depth) + "match &(" + subjectText + ") {"];
+        final out = [indent(depth) + "match " + matchOptionScrutinee(info.subject, subjectText) + " {"];
         function arm(tag:String, lines:Array<String>):Void {
             out.push(indent(depth + 1) + tag + " => {");
             for (line in lines)
@@ -9214,7 +9229,7 @@ class RustExpr {
                     for (v in provenNow)
                         provenNonNullVarIds.remove(v.id);
                     if (hit)
-                        return "(match &(" + expr(chainGuard.subject) + ") { Some(" + name + ") => " + terms.join(" && ") + ", None => false })";
+                        return "(match " + matchOptionScrutinee(chainGuard.subject, expr(chainGuard.subject)) + " { Some(" + name + ") => " + terms.join(" && ") + ", None => false })";
                 }
                 final guard = nullGuardOf(l);
                 if (guard != null && !guard.noneWhenTrue) {
@@ -9224,7 +9239,7 @@ class RustExpr {
                     final hit = narrowedSubject(guard.subject) != null;
                     optionNarrowings.pop();
                     if (hit)
-                        return "(match &(" + expr(guard.subject) + ") { Some(" + name + ") => " + boolOperand(r, right, OpBoolAnd, true) + ", None => false })";
+                        return "(match " + matchOptionScrutinee(guard.subject, expr(guard.subject)) + " { Some(" + name + ") => " + boolOperand(r, right, OpBoolAnd, true) + ", None => false })";
                 }
                 final proven = provenNonNullLocal(l);
                 if (proven != null) {
@@ -9255,7 +9270,7 @@ class RustExpr {
                     final hit = narrowedSubject(guard.subject) != null;
                     optionNarrowings.pop();
                     if (hit)
-                        return "(match &(" + expr(guard.subject) + ") { None => true, Some(" + name + ") => " + boolOperand(r, right, OpBoolOr, true) + " })";
+                        return "(match " + matchOptionScrutinee(guard.subject, expr(guard.subject)) + " { None => true, Some(" + name + ") => " + boolOperand(r, right, OpBoolOr, true) + " })";
                 }
                 // A `||` chain of `== null` checks proves every checked
                 // local for the right operand: the chain is true when any
@@ -13214,9 +13229,10 @@ class RustExpr {
                         final receiverText = StringTools.startsWith(receiver, "*") ? "(" + receiver + ")" : receiver;
                         return callWithSiblingReadHoist(receiverText + "." + RustImports.toSnakeCase(name), isOrderNeutralArg(args[0]),
                             cf.get().type, args.slice(1), null, 1, mutableParamPositions(cf.get()), args[0].t, q,
-                            null, null, RustDecl.methodWritesReceiver(cf.get()));
+                            null, null, RustDecl.methodWritesReceiver(cf.get()), optVecRefParamPositions(cls, cf.get(), true));
                     }
-                    return callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, null, 0, mutableParamPositions(cf.get()), null, q);
+                    return callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, null, 0, mutableParamPositions(cf.get()), null, q,
+                        null, null, false, optVecRefParamPositions(cls, cf.get(), true));
                 }
                 if ((cls.name == "Functional" || cls.name == "__functional_shim" || path == "std.Functional" || cls.module == "std.Functional")
                     && name == "sortedBy") {
@@ -14221,7 +14237,7 @@ class RustExpr {
                     // into a &Rc<RefCell<T>>, so the receiver arg carries no
                     // extra borrow; a bare handle takes &handle.
                     final receiverArg = isInnerCall ? subjStr : (narrowed != null || receiverCarriesFallibleWrapper(subj) ? "" : "&") + subjStr;
-                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null, null, null, mutCall);
+                    final argsText = renderCallArgs(cf.get().type, args, null, 0, mutableParamPositions(cf.get()), subj.t, null, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false));
                     final allArgs = argsText.length > 0 ? receiverArg + ", " + argsText : receiverArg;
                     return clsName + "::" + callName + "(" + allArgs + ")" + q;
                 }
@@ -14229,7 +14245,7 @@ class RustExpr {
                 final receiverOrderNeutral = narrowed == null && !throughGuardClone
                     && !receiverCarriesFallibleWrapper(subj) && isOrderNeutralArg(subj);
                 return callWithSiblingReadHoist(callReceiver + "." + snake, receiverOrderNeutral, cf.get().type, args, null, 0,
-                    mutableParamPositions(cf.get()), subj.t, q, null, null, mutCall);
+                    mutableParamPositions(cf.get()), subj.t, q, null, null, mutCall, optVecRefParamPositions(c.get(), cf.get(), false));
             case TField(_, FStatic(c, cf)):
                 final cls = c.get();
                 final name = cf.get().name;
@@ -14627,17 +14643,18 @@ class RustExpr {
                 // FieldProjection: a projected static call expands its handle
                 // argument into one field-clone argument per projected field.
                 final projStatic = state.fieldProjections.get(fbKey);
+                final optVecRefPos = optVecRefParamPositions(cls, cf.get(), true);
                 final callStr = if (projStatic != null) {
                     final pc = projectedStaticCallArgs(cf.get().type, args, projStatic);
                     if (pc != null)
                         callWithSiblingReadHoist(staticRef(cls, name), true, pc.fnType, pc.args, signedPositions, 0,
-                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey);
+                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos);
                     else
                         callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, signedPositions, 0,
-                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey);
+                            mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos);
                 } else {
                     callWithSiblingReadHoist(staticRef(cls, name), true, cf.get().type, args, signedPositions, 0,
-                        mutableParamPositions(cf.get()), null, q, fbIdx, fbKey);
+                        mutableParamPositions(cf.get()), null, q, fbIdx, fbKey, false, optVecRefPos);
                 };
                 if (calleeResident != callerResident && returnsInt(cf.get().type)) {
                     // An Int result crosses between the two conventions;
@@ -14680,12 +14697,14 @@ class RustExpr {
                 switch (stripWrap(fn).expr) {
                     case TField(_, FStatic(c, cf)) | TField(_, FInstance(c, _, cf)):
                         final positions = mutableParamPositions(cf.get());
-                        if (positions.length > 0) {
+                        final isStat = switch (stripWrap(fn).expr) { case TField(_, FStatic(_, _)): true; case _: false; };
+                        final optVecRefPos = optVecRefParamPositions(c.get(), cf.get(), isStat);
+                        if (positions.length > 0 || optVecRefPos.length > 0) {
                             final recvMut = switch (stripWrap(fn).expr) {
                                 case TField(_, FInstance(_, _, _)): RustDecl.methodWritesReceiver(cf.get());
                                 case _: false;
                             };
-                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "", null, null, recvMut);
+                            return callWithSiblingReadHoist(expr(fn), isOrderNeutralArg(fn), cf.get().type, args, null, 0, positions, null, "", null, null, recvMut, optVecRefPos);
                         }
                     case _:
                 }
@@ -14750,6 +14769,32 @@ class RustExpr {
                         if (RustDecl.argIsMutated(body, ps[i].name))
                             out.push(i);
                     mutableParamPositionsCache.set(key, out);
+                }
+            case _:
+        }
+        return out;
+    }
+
+    static var optVecRefParamPositionsCache:Map<String, Array<Int>> = new Map();
+
+    function optVecRefParamPositions(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Array<Int> {
+        final key = (isStatic ? "S:" : "I:") + (cls != null ? cls.module + "." + cls.name + ":" : "") + Std.string(cf.pos);
+        if (optVecRefParamPositionsCache.exists(key))
+            return optVecRefParamPositionsCache.get(key);
+        final out:Array<Int> = [];
+        switch (Context.follow(cf.type)) {
+            case TFun(ps, _):
+                final rawBody = cf.expr();
+                if (rawBody != null) {
+                    final body = switch (rawBody.expr) {
+                        case TFunction(tf): tf.expr;
+                        case _: rawBody;
+                    };
+                    for (i in 0...ps.length)
+                        if (RustDecl.isNullArrayParamType(ps[i].t)
+                            && RustDecl.isReadOnlyNullArrayParam(cls, cf, body, ps[i].name, isStatic, false))
+                            out.push(i);
+                    optVecRefParamPositionsCache.set(key, out);
                 }
             case _:
         }
@@ -16317,6 +16362,8 @@ class RustExpr {
     **/
     function ownedReadCloneText(arg:TypedExpr, text:String):String {
         switch (stripWrap(arg).expr) {
+            case TLocal(v) if (isBorrowedOptVecParamLocal(v)):
+                return "(" + text + ").cloned()";
             case TLocal(v) if (borrowedLoopVarIds.exists(v.id)):
                 return ownedLoopItemCloneText(arg.t, text);
             case _:
@@ -19115,7 +19162,8 @@ class RustExpr {
     function renderCallArgs(fnType:Null<Type>, args:Array<TypedExpr>, signedPositions:Null<Array<Int>> = null, paramOffset:Int = 0,
             mutablePositions:Null<Array<Int>> = null, receiverType:Null<Type> = null,
             hoistOut:Null<Array<{name:String, bind:String}>> = null, fallibleBlockIdx:Null<Array<Int>> = null,
-            fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false):String {
+            fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false,
+            optVecRefPositions:Null<Array<Int>> = null):String {
         final paramTypes = if (fnType != null) {
             final applied = appliedReceiverParamTypes(fnType, receiverType);
             if (applied != null)
@@ -19407,7 +19455,52 @@ class RustExpr {
                             case x: Std.string(x).substr(0, 20);
                         }), arg.pos);
 #end
-                if (isNullType(pt) && isNullType(arg.t)
+                if (optVecRefPositions != null && optVecRefPositions.indexOf(paramIndex) >= 0 && pt != null && RustDecl.isNullArrayParamType(pt)) {
+                    final argIsNullLit = isTNull(arg) || argStr == "None";
+                    final isBorrowedOptVec = switch (stripWrap(arg).expr) {
+                        case TLocal(v): isBorrowedOptVecParamLocal(v);
+                        case _: false;
+                    };
+                    if (argIsNullLit) {
+                        argStr = "None";
+                    } else if (isBorrowedOptVec) {
+                        argStr = expr(arg);
+                    } else if (isNullType(arg.t) && !isNonNullRenderedLocal(arg) && !isNonNullRenderedConditional(arg)) {
+                        final narrowed = narrowedSubject(arg);
+                        final rawArg = expr(arg);
+                        if (narrowed != null) {
+                            argStr = "Some(" + narrowed + ")";
+                        } else if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
+                            argStr = "(" + readOnlyReceiverText(arg) + ").as_ref()";
+                        } else if (StringTools.contains(rawArg, ".borrow()") || StringTools.contains(rawArg, ".borrow_mut()")
+                            || StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()")) {
+                            final innerRead = StringTools.endsWith(rawArg, ".clone()") ? rawArg : "(" + rawArg + ").clone()";
+                            argStr = "(&{ let __handle_read = " + innerRead + "; __handle_read }).as_ref()";
+                        } else {
+                            argStr = "(" + argStr + ").as_ref()";
+                        }
+                    } else {
+                        final rawArg = expr(arg);
+                        if (isDirectArrayStaticRead(arg)) {
+                            argStr = "Some(&" + rawArg + ".to_vec())";
+                        } else if (StringTools.startsWith(argStr, "&")) {
+                            argStr = "Some(" + argStr + ")";
+                        } else if (switch (stripWrap(arg).expr) {
+                            case TLocal(v): isBorrowedLocal(v);
+                            case _: false;
+                        }) {
+                            argStr = "Some(" + rawArg + ")";
+                        } else if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
+                            argStr = "Some(&" + readOnlyReceiverText(arg) + ")";
+                        } else if (StringTools.contains(rawArg, ".borrow()") || StringTools.contains(rawArg, ".borrow_mut()")
+                            || StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()")) {
+                            final innerRead = StringTools.endsWith(rawArg, ".clone()") ? rawArg : "(" + rawArg + ").clone()";
+                            argStr = "Some(&{ let __handle_read = " + innerRead + "; __handle_read })";
+                        } else {
+                            argStr = "Some(&(" + argStr + "))";
+                        }
+                    }
+                } else if (isNullType(pt) && isNullType(arg.t)
                     && (isNonNullRenderedLocal(arg) || isNonNullRenderedConditional(arg))
                     && !StringTools.startsWith(argStr, "Some(") && argStr != "None") {
                     // A null-coalesced local or inline ternary usually renders
@@ -19922,11 +20015,12 @@ class RustExpr {
     **/
     function callWithSiblingReadHoist(callee:String, calleeOrderNeutral:Bool, fnType:Null<Type>, args:Array<TypedExpr>,
             signedPositions:Null<Array<Int>>, paramOffset:Int, mutablePositions:Array<Int>, receiverType:Null<Type>, suffix:String,
-            fallibleBlockIdx:Null<Array<Int>> = null, fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false):String {
+            fallibleBlockIdx:Null<Array<Int>> = null, fallibleBlockKey:Null<String> = null, receiverMayMutate:Bool = false,
+            optVecRefPositions:Null<Array<Int>> = null):String {
         if (!calleeOrderNeutral || mutablePositions.length == 0)
-            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate) + ")" + suffix;
+            return callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, null, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions) + ")" + suffix;
         final hoist:Array<{name:String, bind:String}> = [];
-        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate) + ")" + suffix;
+        final text = callee + "(" + renderCallArgs(fnType, args, signedPositions, paramOffset, mutablePositions, receiverType, hoist, fallibleBlockIdx, fallibleBlockKey, receiverMayMutate, optVecRefPositions) + ")" + suffix;
         if (hoist.length == 0)
             return text;
         return "{ " + [for (h in hoist) "let " + h.name + " = " + h.bind + ";"].join(" ") + " " + text + " }";
@@ -20698,7 +20792,8 @@ class RustExpr {
                         if (typeCanReachHandleOrDynamic(p, depth + 1))
                             return true;
                     }
-                    if (name == "Array" || name == "Map" || name == "IMap" || name == "StringMap" || name == "IntMap" || name == "ObjectMap")
+                    if (name == "Array" || name == "Map" || name == "IMap" || name == "StringMap" || name == "IntMap" || name == "ObjectMap"
+                        || (cls.module == "runtime.SortedTable" && (name == "SortedMapTable" || name == "SortedSetTable")))
                         return false;
                     final key = "cls:" + cls.module + "." + cls.name;
                     if (typeReachesHandleCache.exists(key))

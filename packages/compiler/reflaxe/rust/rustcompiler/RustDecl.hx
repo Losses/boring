@@ -2562,7 +2562,12 @@ class RustDecl {
                         pType = "&mut " + pType.substr(1);
                     else if (isMutableRefParamType(a.type) && !StringTools.startsWith(pType, "Rc<RefCell<"))
                         pType = "&mut " + pType;
+                } else if (isNullArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "Option<Vec<")
+                    && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, true, false)) {
+                    pType = optVecRefTypeName(pType);
                 }
+                expr.setArgType(a.name, pType);
                 final mut = mutatedArg && !StringTools.startsWith(pType, "&mut") ? "mut " : "";
                 final mentioned = argIsMentioned(f.expr, a.name) || coalescedParams.exists(a.name);
                 argsList.push(mut + (mentioned ? "" : "_") + RustImports.toSnakeCase(a.name) + ": " + pType);
@@ -2796,6 +2801,115 @@ class RustDecl {
         }
         walk(body);
         return found;
+    }
+
+    public static function isNullArrayParamType(t:Null<Type>):Bool {
+        if (t == null)
+            return false;
+        return switch (t) {
+            case TAbstract(a, params) if (a.get().name == "Null" && params.length == 1):
+                switch (Context.follow(params[0])) {
+                    case TInst(c, cparams): c.get().name == "Array" && cparams.length == 1;
+                    case _: false;
+                }
+            case _: false;
+        };
+    }
+
+    public static function optVecRefTypeName(pType:String):String {
+        return StringTools.startsWith(pType, "Option<Vec<")
+            ? "Option<&Vec<" + pType.substr("Option<Vec<".length)
+            : pType;
+    }
+
+    public static function isVirtualOrInterfaceMethod(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Bool {
+        if (isStatic || cls == null)
+            return false;
+        if (cls.isInterface)
+            return true;
+        for (ov in cls.overrides)
+            if (ov.get().name == cf.name)
+                return true;
+        for (iface in cls.interfaces) {
+            for (mf in iface.t.get().fields.get())
+                if (mf.name == cf.name)
+                    return true;
+        }
+        return false;
+    }
+
+    public static function isReadOnlyNullArrayParam(
+        cls:Null<ClassType>,
+        cf:ClassField,
+        body:Null<TypedExpr>,
+        name:String,
+        isStatic:Bool,
+        isTraitImpl:Bool = false
+    ):Bool {
+        if (body == null || isTraitImpl)
+            return false;
+        if (cls != null && (cls.isExtern || cls.isInterface))
+            return false;
+        if (cf.isExtern || cf.meta.has(":extern"))
+            return false;
+        if (!isStatic && (cls == null || cls.superClass != null || isVirtualOrInterfaceMethod(cls, cf, false)))
+            return false;
+        if (argIsMutated(body, name))
+            return false;
+        var safe = true;
+        function containsBareLocal(e:TypedExpr):Bool {
+            return switch (e.expr) {
+                case TLocal(v): v.name == name;
+                case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _): containsBareLocal(inner);
+                case TIf(_, t, f): containsBareLocal(t) || (f != null && containsBareLocal(f));
+                case TBlock(stmts): stmts.length > 0 && containsBareLocal(stmts[stmts.length - 1]);
+                case _: false;
+            };
+        }
+        function walkClosure(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TLocal(v) if (v.name == name):
+                    safe = false;
+                case _:
+                    haxe.macro.TypedExprTools.iter(e, walkClosure);
+            }
+        }
+        function walk(e:TypedExpr):Void {
+            if (!safe)
+                return;
+            switch (e.expr) {
+                case TFunction(fn):
+                    walkClosure(fn.expr);
+                    return;
+                case TReturn(ret) if (ret != null && containsBareLocal(ret)):
+                    safe = false;
+                    return;
+                case TBinop(OpAssign | OpAssignOp(_), _, rhs) if (containsBareLocal(rhs)):
+                    safe = false;
+                    return;
+                case TVar(_, init) if (init != null && containsBareLocal(init)):
+                    safe = false;
+                    return;
+                case TObjectDecl(fields):
+                    for (fl in fields)
+                        if (containsBareLocal(fl.expr)) {
+                            safe = false;
+                            return;
+                        }
+                case TArrayDecl(elems):
+                    for (el in elems)
+                        if (containsBareLocal(el)) {
+                            safe = false;
+                            return;
+                        }
+                case _:
+            }
+            haxe.macro.TypedExprTools.iter(e, walk);
+        }
+        walk(body);
+        return safe;
     }
 
     function receiverBodyName(t:Type):String {
@@ -3425,6 +3539,12 @@ class RustDecl {
                     imports.requireType("runtime.UString", "UString");
                 if (argIsMutated(f.expr, a.name) && StringTools.startsWith(pType, "&Vec<")) pType = "&mut " + pType.substr(1);
                 else if (argIsMutated(f.expr, a.name) && isMutableRefParamType(a.type) && !StringTools.startsWith(pType, "Rc<RefCell<")) pType = "&mut " + pType;
+                else if (interfaceShape == null
+                    && isNullArrayParamType(a.type)
+                    && StringTools.startsWith(pType, "Option<Vec<")
+                    && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl)) {
+                    pType = optVecRefTypeName(pType);
+                }
                 expr.setArgType(a.name, pType);
                 final mentioned = argIsMentioned(f.expr, a.name) || coalescedParams.exists(a.name);
                 (mentioned ? "" : "_") + RustImports.toSnakeCase(a.name) + ": " + pType;
