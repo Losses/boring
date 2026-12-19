@@ -1007,6 +1007,7 @@ pub const USTRING_INLINE_CAP: usize = 10;
 #[derive(Clone)]
 enum UStringRepr {
     Inline { len: u8, buf: [u16; USTRING_INLINE_CAP] },
+    Static(&\'static [u16]),
     Heap(Arc<[u16]>),
 }
 
@@ -1178,9 +1179,15 @@ impl UString {
     }
 
     #[inline]
+    pub const fn from_static(units: &\'static [u16]) -> UString {
+        UString(UStringRepr::Static(units))
+    }
+
+    #[inline]
     pub fn as_slice(&self) -> &[u16] {
         match &self.0 {
             UStringRepr::Inline { len, buf } => &buf[..*len as usize],
+            UStringRepr::Static(units) => units,
             UStringRepr::Heap(arc) => arc,
         }
     }
@@ -1291,6 +1298,12 @@ impl UString {
                     vec.extend_from_slice(rhs);
                     self.0 = UStringRepr::Heap(Arc::from(vec));
                 }
+            }
+            UStringRepr::Static(units) => {
+                let mut vec = Vec::with_capacity(units.len() + rhs.len());
+                vec.extend_from_slice(units);
+                vec.extend_from_slice(rhs);
+                self.0 = UStringRepr::Heap(Arc::from(vec));
             }
             UStringRepr::Heap(arc) => {
                 // Keep UString at 24 bytes (Send + Sync, zero unsafe) with immutable
@@ -1509,6 +1522,11 @@ impl std::ops::AddAssign<&str> for UString {
                 }
             }
             *len = next as u8;
+        } else if let UStringRepr::Static(units) = &self.0 {
+            let mut vec = Vec::with_capacity(units.len() + rhs.len());
+            vec.extend_from_slice(units);
+            vec.extend(rhs.encode_utf16());
+            self.0 = UStringRepr::Heap(Arc::from(vec));
         } else if let UStringRepr::Heap(arc) = &mut self.0 {
             let mut vec = Vec::with_capacity(arc.len() + rhs.len());
             vec.extend_from_slice(arc);
@@ -2104,6 +2122,43 @@ mod ustr_safety_tests {
         assert_eq!(a, b);
         assert_eq!(a.cmp(&UString::from("1234567890")), std::cmp::Ordering::Greater);
         assert_eq!(UString::from("abc").cmp(&UString::from("abcdefghijk")), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn ustring_static_repr_safety_and_growth() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        fn hash_of<T: Hash>(value: &T) -> u64 {
+            let mut h = DefaultHasher::new();
+            value.hash(&mut h);
+            h.finish()
+        }
+
+        const UNITS: &[u16] = &[
+            0x0048, 0x0065, 0x006C, 0x006C, 0x006F, 0x0057, 0x006F, 0x0072,
+            0x006C, 0x0064, 0x0021, 0x0021,
+        ];
+        let s = UString::from_static(UNITS);
+        assert!(matches!(s.0, UStringRepr::Static(_)));
+        let cloned = s.clone();
+        assert!(matches!(cloned.0, UStringRepr::Static(_)));
+        let owned = UString::from("HelloWorld!!");
+        assert_eq!(s, owned);
+        assert_eq!(s.cmp(&owned), std::cmp::Ordering::Equal);
+        assert_eq!(hash_of(&s), hash_of(&owned));
+        assert_eq!(s.to_utf8_lossy(), "HelloWorld!!");
+
+        let mut grown = s;
+        grown += "++";
+        assert!(matches!(grown.0, UStringRepr::Heap(_)));
+        assert_eq!(grown.to_utf8_lossy(), "HelloWorld!!++");
+        assert_eq!(cloned.to_utf8_lossy(), "HelloWorld!!");
+
+        let mut grown_units = UString::from_static(UNITS);
+        grown_units += UString::from("??").as_ustr();
+        assert!(matches!(grown_units.0, UStringRepr::Heap(_)));
+        assert_eq!(grown_units.to_utf8_lossy(), "HelloWorld!!??");
     }
 
     #[test]

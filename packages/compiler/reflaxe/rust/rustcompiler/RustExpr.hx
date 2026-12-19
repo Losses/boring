@@ -2127,6 +2127,7 @@ class RustExpr {
                             if (stdStringShapedText(initStr)
                                 && !isNullType(v.t)
                                 && !StringTools.startsWith(initStr, "UString::from(")
+                                && !StringTools.startsWith(initStr, "UString::from_static(")
                                 && !StringTools.endsWith(initStr, ".to_ustring()")
                                 && !StringTools.endsWith(initStr, ".clone()")
                                 && !(StringTools.startsWith(initStr, "{") && initStr.indexOf("UString") >= 0))
@@ -3382,9 +3383,66 @@ class RustExpr {
         return stdStringShapedText(text) ? ustringFromStdText(text) : "(" + text + ").to_ustring()";
     }
 
+    static function utf16UnitsOf(s:String):Null<Array<Int>> {
+        final bytes = haxe.io.Bytes.ofString(s, UTF8);
+        final units:Array<Int> = [];
+        var i = 0;
+        while (i < bytes.length) {
+            final b0 = bytes.get(i);
+            var cp = 0;
+            if (b0 < 0x80) {
+                cp = b0;
+                i += 1;
+            } else if ((b0 & 0xE0) == 0xC0 && i + 1 < bytes.length) {
+                final b1 = bytes.get(i + 1);
+                if ((b1 & 0xC0) != 0x80) return null;
+                cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+                if (cp < 0x80) return null;
+                i += 2;
+            } else if ((b0 & 0xF0) == 0xE0 && i + 2 < bytes.length) {
+                final b1 = bytes.get(i + 1);
+                final b2 = bytes.get(i + 2);
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return null;
+                cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+                if (cp < 0x800) return null;
+                i += 3;
+            } else if ((b0 & 0xF8) == 0xF0 && i + 3 < bytes.length) {
+                final b1 = bytes.get(i + 1);
+                final b2 = bytes.get(i + 2);
+                final b3 = bytes.get(i + 3);
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return null;
+                cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+                if (cp < 0x10000) return null;
+                i += 4;
+            } else {
+                return null;
+            }
+            if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+                return null;
+            if (cp <= 0xFFFF) {
+                units.push(cp);
+            } else {
+                final v = cp - 0x10000;
+                units.push(0xD800 + (v >> 10));
+                units.push(0xDC00 + (v & 0x3FF));
+            }
+        }
+        return units;
+    }
+
+    function ustringLiteral(s:String):String {
+        final units = utf16UnitsOf(s);
+        if (units != null && units.length > 10) {
+            final parts = [for (u in units) "0x" + StringTools.hex(u, 4)];
+            return "UString::from_static(&[" + parts.join(", ") + "])";
+        }
+        return "UString::from(" + quoteString(s) + ")";
+    }
+
     function ownedStringSlotText(text:String):String {
         if (alreadyOwnedRendered(text)
-            || StringTools.startsWith(text, "UString::from("))
+            || StringTools.startsWith(text, "UString::from(")
+            || StringTools.startsWith(text, "UString::from_static("))
             return text;
         return stdStringShapedText(text) ? ustringFromStdText(text) : text + ".to_ustring()";
     }
@@ -4291,7 +4349,7 @@ class RustExpr {
                 case _:
             }
         }
-        if (hasNonCopyBlockVar && stmts.length <= 256) {
+        if (hasNonCopyBlockVar && stmts.length <= 4096) {
             final map:Map<Int, Int> = [];
             var curSi = 0;
             function recordLocal(node:TypedExpr):Void {
@@ -5993,15 +6051,29 @@ class RustExpr {
         freshly constructed value passes through. This covers arrays and
         resident containers that enter nullable parameters.
     **/
+    function isLastUseMoveLocal(arg:TypedExpr):Bool {
+        return switch (stripWrap(arg).expr) {
+            case TLocal(v): lastUseMoveIds.exists(v.id);
+            case _: false;
+        };
+    }
+
     function isReusableNullableRead(pt:Type, arg:TypedExpr, argStr:String):Bool {
         final inner = getNullInnerType(pt);
         return !isTypeCopy(inner) && !isStringType(inner)
             && (isReusableOwnedRead(arg) || borrowedArrayRead(arg))
-            && !alreadyOwnedRendered(argStr);
+            && !alreadyOwnedRendered(argStr)
+            && (StringTools.startsWith(argStr, "&") || !isLastUseMoveLocal(arg));
     }
 
     function ownedNullableReadText(argStr:String):String {
         return StringTools.startsWith(argStr, "&") ? "(*" + argStr + ").clone()" : "(" + argStr + ").clone()";
+    }
+
+    function ownedNullableReadTextFor(arg:TypedExpr, argStr:String):String {
+        if (!StringTools.startsWith(argStr, "&") && isLastUseMoveLocal(arg))
+            return argStr;
+        return ownedNullableReadText(argStr);
     }
 
     /**
@@ -7089,7 +7161,7 @@ class RustExpr {
                         return padded;
                     case TString(s):
                         imports.requireType("runtime.UString", "UString");
-                        return "UString::from(" + quoteString(s) + ")";
+                        return ustringLiteral(s);
                     case TBool(b): return b ? "true" : "false";
                     case TNull: return "None";
                     case TThis: return thisBindingName;
@@ -16318,7 +16390,9 @@ class RustExpr {
             return "Rc::clone(" + text + ")";
         }
         if (isStringType(expected) && isStringType(arg.t)) {
-            if (alreadyOwnedRendered(text) || StringTools.startsWith(text, "UString::from("))
+            if (alreadyOwnedRendered(text)
+                || StringTools.startsWith(text, "UString::from(")
+                || StringTools.startsWith(text, "UString::from_static("))
                 return text;
             return ownedStringSlotText(text);
         }
@@ -16546,7 +16620,7 @@ class RustExpr {
                     else if (isTypeCopy(inner))
                         out.push("Some(" + argStr + ")");
                     else
-                        out.push("Some(" + ownedNullableReadText(argStr) + ")");
+                        out.push("Some(" + ownedNullableReadTextFor(arg, argStr) + ")");
                     continue;
                 }
                 if (isNullType(pt) && isNullType(arg.t) && narrowedSubject(arg) != null) {
@@ -16572,7 +16646,7 @@ class RustExpr {
                     if (isTypeCopy(getNullInnerType(pt)))
                         out.push("Some(" + argStr + ")");
                     else
-                        out.push("Some(" + ownedNullableReadText(argStr) + ")");
+                        out.push("Some(" + ownedNullableReadTextFor(arg, argStr) + ")");
                     continue;
                 }
                 if (isNullType(pt) && isStringType(getNullInnerType(pt)) && isNullType(arg.t)) {
@@ -19515,7 +19589,7 @@ class RustExpr {
                     else if (isTypeCopy(inner))
                         argStr = "Some(" + argStr + ")";
                     else
-                        argStr = "Some(" + ownedNullableReadText(argStr) + ")";
+                        argStr = "Some(" + ownedNullableReadTextFor(arg, argStr) + ")";
                 } else if (isNullType(pt) && isNullType(arg.t) && narrowedSubject(arg) != null) {
                     // A narrowed Option binding renders as a reference to the
                     // inner value (the match binding); an Option parameter
@@ -20602,7 +20676,7 @@ class RustExpr {
                 final name = cf.get().name;
                 if (name == "length")
                     return null;
-                if (isTypeCopy(cf.get().type))
+                if (isTypeCopy(cf.get().type) || isNullType(cf.get().type))
                     return null;
                 // The field() value read clones the whole Vec when the
                 // receiver is `this` or a borrowed subject (E0507); both
@@ -20617,9 +20691,58 @@ class RustExpr {
                 }
                 if (isBorrowedExpression(subj))
                     return expr(subj) + "." + RustImports.toSnakeCase(name);
+                final chainPath = nonRefCellFieldChainPath(subj);
+                if (chainPath != null)
+                    return chainPath + "." + RustImports.toSnakeCase(name);
                 return null;
             case _:
                 return null;
+        };
+    }
+
+    /**
+        nonRefCellFieldChainPath: renders a pure non-Handle, non-Option
+        local/field chain directly (e.g. `plan.line_solution`) so indexing a
+        nested Vec field borrows the place without cloning intermediate structs
+        or the outer Vec. (NonHandleFieldVecIndexBorrow)
+    **/
+    function nonRefCellFieldChainPath(e:TypedExpr):Null<String> {
+        return switch (stripWrap(e).expr) {
+            case TLocal(v):
+                if (subst.exists(v.id)
+                    || (optionNarrowings.length > 0 && narrowedSubject(e) != null)
+                    || sharedClosureArrays.exists(v.id)
+                    || sharedClosureScalars.exists(v.id)
+                    || captureOwnedStringCopies.exists(v.id)
+                    || f64AccumLocals.exists(v.id)
+                    || isNullType(v.t))
+                    return null;
+                final isHandle = switch (Context.follow(v.t)) {
+                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                    case _: false;
+                };
+                if (isHandle) return null;
+                RustImports.toSnakeCase(localName(v));
+            case TField(base, FInstance(_, _, cf)):
+                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
+                final isHandle = switch (Context.follow(e.t)) {
+                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                    case _: false;
+                };
+                if (isHandle) return null;
+                final basePath = nonRefCellFieldChainPath(base);
+                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
+            case TField(base, FAnon(cf)):
+                if (cf.get().name == "length" || isNullType(e.t) || isNullType(cf.get().type)) return null;
+                final isHandle = switch (Context.follow(e.t)) {
+                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                    case _: false;
+                };
+                if (isHandle) return null;
+                final basePath = nonRefCellFieldChainPath(base);
+                basePath == null ? null : basePath + "." + RustImports.toSnakeCase(cf.get().name);
+            case _:
+                null;
         };
     }
 
