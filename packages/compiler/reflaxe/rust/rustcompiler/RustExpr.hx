@@ -177,6 +177,9 @@ class RustExpr {
     // (GenericFnParamClosureBorrow)
     var closureBorrowGenericParams:Bool = false;
     final borrowedLoopVarIds:Map<Int, Bool> = [];
+    final borrowedVecAliasIds:Map<Int, Bool> = [];
+    final borrowedArrayElemIds:Map<Int, Bool> = [];
+    final lastUseMoveIds:Map<Int, Bool> = [];
     final provenNonNullVarIds:Map<Int, Bool> = [];
     // Array locals captured by two or more nested functions whose scan
     // proved a write. Each capturing closure clones the Arc, so the writes
@@ -1111,6 +1114,9 @@ class RustExpr {
         currentLocalName = null;
         paramVarIds.clear();
         borrowedLoopVarIds.clear();
+        borrowedVecAliasIds.clear();
+        borrowedArrayElemIds.clear();
+        lastUseMoveIds.clear();
         unsignedLocals.clear();
         nullableCollapsedLocals.clear();
         optionRenderedLocals.clear();
@@ -1773,6 +1779,21 @@ class RustExpr {
                 final kw = isMut ? "let mut" : "let";
                 final raw = RustImports.toSnakeCase(localName(v));
                 final name = unusedLocalIds.exists(v.id) ? "_" + raw : raw;
+                if (borrowedVecAliasIds.exists(v.id)) {
+                    final prevMut = renderingInPlaceMutatorReceiver;
+                    renderingInPlaceMutatorReceiver = true;
+                    final placeText = expr(init);
+                    renderingInPlaceMutatorReceiver = prevMut;
+                    return [indent(depth) + "let " + name + " = &" + placeText + ";"];
+                }
+                if (borrowedArrayElemIds.exists(v.id)) {
+                    final prevMut = renderingInPlaceMutatorReceiver;
+                    renderingInPlaceMutatorReceiver = true;
+                    final placeText = expr(init);
+                    renderingInPlaceMutatorReceiver = prevMut;
+                    borrowedLoopVarIds.set(v.id, true);
+                    return [indent(depth) + "let " + name + " = &" + placeText + ";"];
+                }
                 // A declaration whose initializer is provably dead renders
                 // as a typed binding; the later store initializes it, and
                 // rustc's definite-assignment dataflow backs the proof
@@ -2494,8 +2515,21 @@ class RustExpr {
                 }
                 if (RustType.isTypeParam(ret.t)) {
                     switch (stripWrap(ret).expr) {
-                        case TArray(_, _) | TField(_, _) | TLocal(_):
+                        case TArray(_, _) | TField(_, _):
                             if (!alreadyOwnedRendered(retStr))
+                                retStr = "(" + retStr + ").clone()";
+                        case TLocal(v):
+                            // An owned, non-borrowed, non-param, non-shared local
+                            // returned directly exits the function frame immediately,
+                            // so it moves (UseMode.Move) without cloning.
+                            final canMove = !paramVarIds.exists(v.id)
+                                && !isBorrowedLocal(v)
+                                && !borrowedLoopVarIds.exists(v.id)
+                                && !borrowedVecAliasIds.exists(v.id)
+                                && !borrowedArrayElemIds.exists(v.id)
+                                && !sharedClosureArrays.exists(v.id)
+                                && !sharedClosureScalars.exists(v.id);
+                            if (!canMove && !alreadyOwnedRendered(retStr))
                                 retStr = "(" + retStr + ").clone()";
                         case _:
                     }
@@ -3345,7 +3379,7 @@ class RustExpr {
     }
 
     function ownedStringSlotText(text:String):String {
-        if (StringTools.endsWith(text, ".to_ustring()") || StringTools.endsWith(text, ".clone()")
+        if (alreadyOwnedRendered(text)
             || StringTools.startsWith(text, "UString::from("))
             return text;
         return stdStringShapedText(text) ? ustringFromStdText(text) : text + ".to_ustring()";
@@ -4230,7 +4264,7 @@ class RustExpr {
         return found;
     }
 
-    function blockLines(stmts:Array<TypedExpr>, depth:Int, tailScope:Bool = false):Array<String> {
+    function blockLines(stmts:Array<TypedExpr>, depth:Int, tailScope:Bool = false, trailingExprs:Null<Array<TypedExpr>> = null):Array<String> {
         stmts = fuseUninitializedVars(stmts);
         stmts = stripDeadInits(stmts);
         stmts = fuseArrayCompoundAssign(stmts);
@@ -4243,11 +4277,68 @@ class RustExpr {
             provenNonNullVarIds.set(id, true);
         final fillBase = fillNarrowings.length;
 
+        var lastMentionIdx:Null<Map<Int, Int>> = null;
+        var hasNonCopyBlockVar = false;
+        for (si in 0...stmts.length) {
+            switch (stmts[si].expr) {
+                case TVar(v, _) if (!isTypeCopy(v.t) && !isNullType(v.t)):
+                    hasNonCopyBlockVar = true;
+                    break;
+                case _:
+            }
+        }
+        if (hasNonCopyBlockVar && stmts.length <= 256) {
+            final map:Map<Int, Int> = [];
+            var curSi = 0;
+            function recordLocal(node:TypedExpr):Void {
+                switch (node.expr) {
+                    case TLocal(v):
+                        map.set(v.id, curSi);
+                    case _:
+                }
+                TypedExprTools.iter(node, recordLocal);
+            }
+            for (si in 0...stmts.length) {
+                curSi = si;
+                recordLocal(stmts[si]);
+            }
+            if (trailingExprs != null) {
+                curSi = stmts.length;
+                for (te in trailingExprs)
+                    recordLocal(te);
+            }
+            lastMentionIdx = map;
+        }
+
+        final blockLocalIds:Map<Int, Bool> = [];
         var i = 0;
         while (i < stmts.length) {
+            switch (stmts[i].expr) {
+                case TVar(v, init) if (init != null):
+                    if (!isTypeCopy(v.t) && !isNullType(v.t)) {
+                        if (stmts.length - (i + 1) <= 32 && stmts.length - (i + 1) > 0) {
+                            var aliasRest = stmts.slice(i + 1);
+                            if (trailingExprs != null)
+                                aliasRest = aliasRest.concat(trailingExprs);
+                            if (canBorrowVecAlias(v, init, aliasRest)) {
+                                borrowedVecAliasIds.set(v.id, true);
+                            } else if (canBorrowArrayElemAlias(v, init, aliasRest)) {
+                                borrowedArrayElemIds.set(v.id, true);
+                            }
+                        }
+                        blockLocalIds.set(v.id, true);
+                    }
+                case TVar(v, _):
+                    if (!isTypeCopy(v.t) && !isNullType(v.t))
+                        blockLocalIds.set(v.id, true);
+                case _:
+            }
             if (TerminationAnalysis.alwaysTerminates(stmts[i])) {
+                if (lastMentionIdx != null && hasNonCopyBlockVar)
+                    populateLastUseMoveIds(stmts[i], i, lastMentionIdx, blockLocalIds);
                 for (l in stmtLines(stmts[i], depth))
                     out.push(l);
+                lastUseMoveIds.clear();
                 break;
             }
             final fused = fillFusion(stmts, i, depth);
@@ -4264,8 +4355,11 @@ class RustExpr {
                 i += 1;
                 continue;
             }
+            if (lastMentionIdx != null && hasNonCopyBlockVar)
+                populateLastUseMoveIds(stmts[i], i, lastMentionIdx, blockLocalIds);
             for (l in stmtLines(stmts[i], depth))
                 out.push(l);
+            lastUseMoveIds.clear();
             final fill = fillNarrowingOf(stmts[i]);
             if (fill != null)
                 fillNarrowings.push(fill);
@@ -4297,6 +4391,389 @@ class RustExpr {
         while (fillNarrowings.length > fillBase)
             fillNarrowings.pop();
         return out;
+    }
+
+    function isNonRefCellPlaceChain(e:TypedExpr):Bool {
+        return switch (stripWrap(e).expr) {
+            case TLocal(v):
+                final isHandle = switch (Context.follow(v.t)) {
+                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                    case _: false;
+                };
+                !isNullType(v.t)
+                && !sharedClosureArrays.exists(v.id)
+                && !sharedClosureScalars.exists(v.id)
+                && !isHandle;
+            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
+                final isHandle = switch (Context.follow(e.t)) {
+                    case TInst(c, _): RustDecl.usesHandleIdentity(c.get());
+                    case _: false;
+                };
+                !isNullType(e.t) && !isHandle && isNonRefCellPlaceChain(base);
+            case _: false;
+        };
+    }
+
+    function placeRootLocalId(e:TypedExpr):Int {
+        return switch (stripWrap(e).expr) {
+            case TLocal(v): v.id;
+            case TField(base, _): placeRootLocalId(base);
+            case TArray(base, _): placeRootLocalId(base);
+            case _: -1;
+        };
+    }
+
+    function isPurePlaceChain(e:TypedExpr):Bool {
+        return switch (stripWrap(e).expr) {
+            case TLocal(_): true;
+            case TField(base, _): isPurePlaceChain(base);
+            case _: false;
+        };
+    }
+
+    static function isReadOnlyRootMethod(name:String):Bool {
+        return name == "length" || name == "len" || name == "get" || name == "has"
+            || name == "size" || name == "keyAt" || name == "valueAt"
+            || name == "charCodeAt" || name == "indexOf" || name == "lastIndexOf"
+            || name == "iterator" || name == "keyValueIterator" || name == "contains"
+            || name == "startsWith" || name == "endsWith" || name == "toString"
+            || name == "charAt" || name == "substr" || name == "substring"
+            || name == "split" || name == "toLowerCase" || name == "toUpperCase"
+            || name == "trim";
+    }
+
+    function mutatesRootInRest(stmts:Array<TypedExpr>, rootId:Int):Bool {
+        if (rootId < 0)
+            return false;
+        var found = false;
+        function walk(node:TypedExpr):Void {
+            if (found)
+                return;
+            switch (stripWrap(node).expr) {
+                case TFunction(_):
+                    if (exprMentionsLocalId(node, rootId)) {
+                        found = true;
+                        return;
+                    }
+                    return;
+                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
+                    if (placeRootLocalId(target) == rootId) {
+                        found = true;
+                        return;
+                    }
+                    walk(target);
+                    walk(rhs);
+                    return;
+                case TUnop(OpIncrement | OpDecrement, _, target):
+                    if (placeRootLocalId(target) == rootId) {
+                        found = true;
+                        return;
+                    }
+                    walk(target);
+                    return;
+                case TCall({expr: TField(subj, fa)}, args):
+                    if (placeRootLocalId(subj) == rootId) {
+                        if (!isPurePlaceChain(subj) || !isReadOnlyRootMethod(fieldName(fa))) {
+                            found = true;
+                            return;
+                        }
+                        for (a in args)
+                            walk(a);
+                        return;
+                    }
+                case TField(subj, _):
+                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == rootId)
+                        return;
+                case TArray(subj, idx):
+                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == rootId) {
+                        walk(idx);
+                        return;
+                    }
+                case TFor(_, iter, body):
+                    if (isPurePlaceChain(iter) && placeRootLocalId(iter) == rootId) {
+                        walk(body);
+                        return;
+                    }
+                case TLocal(v) if (v.id == rootId):
+                    found = true;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(node, walk);
+        }
+        for (s in stmts) {
+            walk(s);
+            if (found)
+                return true;
+        }
+        return false;
+    }
+
+    function isReadOnlyVecAliasExpr(node:TypedExpr, aliasId:Int):Bool {
+        var ok = true;
+        function walk(e:TypedExpr):Void {
+            if (!ok)
+                return;
+            switch (stripWrap(e).expr) {
+                case TFunction(_):
+                    if (exprMentionsLocalId(e, aliasId)) {
+                        ok = false;
+                    }
+                    return;
+                case TField(subj, fa):
+                    switch (stripWrap(subj).expr) {
+                        case TLocal(v) if (v.id == aliasId):
+                            if (fieldName(fa) != "length") {
+                                ok = false;
+                            }
+                            return;
+                        case _:
+                    }
+                case TCall({expr: TField(subj, fa)}, args):
+                    switch (stripWrap(subj).expr) {
+                        case TLocal(v) if (v.id == aliasId):
+                            final fn = fieldName(fa);
+                            if (fn != "iterator" && fn != "keyValueIterator" && fn != "get") {
+                                ok = false;
+                                return;
+                            }
+                            for (a in args)
+                                walk(a);
+                            return;
+                        case _:
+                    }
+                case TArray(subj, idx):
+                    switch (stripWrap(subj).expr) {
+                        case TLocal(v) if (v.id == aliasId):
+                            walk(idx);
+                            return;
+                        case _:
+                    }
+                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
+                    if (placeRootLocalId(target) == aliasId) {
+                        ok = false;
+                        return;
+                    }
+                    switch (stripWrap(target).expr) {
+                        case TArray(subj, _):
+                            switch (stripWrap(subj).expr) {
+                                case TLocal(v) if (v.id == aliasId):
+                                    ok = false;
+                                    return;
+                                case _:
+                            }
+                        case _:
+                    }
+                    walk(target);
+                    walk(rhs);
+                    return;
+                case TLocal(v) if (v.id == aliasId):
+                    ok = false;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, walk);
+        }
+        walk(node);
+        return ok;
+    }
+
+    function exprMentionsLocalId(node:TypedExpr, id:Int):Bool {
+        var found = false;
+        function walk(e:TypedExpr):Void {
+            if (found)
+                return;
+            switch (e.expr) {
+                case TLocal(v) if (v.id == id):
+                    found = true;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, walk);
+        }
+        walk(node);
+        return found;
+    }
+
+    function canBorrowVecAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool {
+        if (!isOwnedVecType(v.t) || isTypeCopy(v.t) || isNullType(v.t) || mutated.exists(v.id))
+            return false;
+        if (rest.length == 0)
+            return false;
+        final inner = stripWrap(init);
+        final placeOk = switch (inner.expr) {
+            case TLocal(src):
+                !paramVarIds.exists(src.id)
+                && !isBorrowedLocal(src)
+                && !borrowedLoopVarIds.exists(src.id)
+                && !borrowedVecAliasIds.exists(src.id)
+                && !borrowedArrayElemIds.exists(src.id)
+                && !sharedClosureArrays.exists(src.id)
+                && !sharedClosureScalars.exists(src.id)
+                && !isNullType(src.t);
+            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
+                isNonRefCellPlaceChain(base);
+            case _: false;
+        };
+        if (!placeOk)
+            return false;
+        final rootId = placeRootLocalId(inner);
+        if (mutatesRootInRest(rest, rootId))
+            return false;
+        var seen = false;
+        for (s in rest) {
+            if (!isReadOnlyVecAliasExpr(s, v.id))
+                return false;
+            if (exprMentionsLocalId(s, v.id))
+                seen = true;
+        }
+        return seen;
+    }
+
+    static function isReadOnlyElemMethod(name:String):Bool {
+        return name == "len" || name == "toString" || name == "charAt" || name == "charCodeAt"
+            || name == "substr" || name == "substring" || name == "indexOf" || name == "lastIndexOf"
+            || name == "split" || name == "toLowerCase" || name == "toUpperCase"
+            || name == "startsWith" || name == "endsWith" || name == "trim"
+            || name == "get" || name == "has" || name == "contains" || name == "size";
+    }
+
+    function isReadOnlyBorrowedElemExpr(node:TypedExpr, aliasId:Int):Bool {
+        var ok = true;
+        function walk(e:TypedExpr):Void {
+            if (!ok)
+                return;
+            switch (stripWrap(e).expr) {
+                case TFunction(_):
+                    if (exprMentionsLocalId(e, aliasId))
+                        ok = false;
+                    return;
+                case TBinop(OpAssign, target, rhs) | TBinop(OpAssignOp(_), target, rhs):
+                    if (placeRootLocalId(target) == aliasId) {
+                        ok = false;
+                        return;
+                    }
+                    walk(target);
+                    walk(rhs);
+                    return;
+                case TUnop(OpIncrement | OpDecrement, _, target):
+                    if (placeRootLocalId(target) == aliasId) {
+                        ok = false;
+                        return;
+                    }
+                    walk(target);
+                    return;
+                case TCall({expr: TField(subj, fa)}, args):
+                    if (placeRootLocalId(subj) == aliasId) {
+                        if (!isPurePlaceChain(subj) || !isReadOnlyElemMethod(fieldName(fa))) {
+                            ok = false;
+                            return;
+                        }
+                        for (a in args)
+                            walk(a);
+                        return;
+                    }
+                case TField(subj, _):
+                    if (isPurePlaceChain(subj) && placeRootLocalId(subj) == aliasId) {
+                        return;
+                    }
+                case TLocal(v) if (v.id == aliasId):
+                    ok = false;
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(e, walk);
+        }
+        walk(node);
+        return ok;
+    }
+
+    function canBorrowArrayElemAlias(v:TVar, init:TypedExpr, rest:Array<TypedExpr>):Bool {
+        if (isTypeCopy(v.t) || isNullType(v.t) || mutated.exists(v.id))
+            return false;
+        if (rest.length == 0)
+            return false;
+        // Skip class handles (Rc<RefCell<T>>) and interfaces for conservative safety.
+        switch (Context.follow(v.t)) {
+            case TInst(c, _) if (RustDecl.usesHandleIdentity(c.get()) || c.get().isInterface):
+                return false;
+            case _:
+        }
+        final arr = switch (stripWrap(init).expr) {
+            case TArray(a, _): a;
+            case _: return false;
+        };
+        if (mapBackingReceiver(arr) != null || staticGuardOfNullable(arr, false) != null)
+            return false;
+        final arrInner = stripWrap(arr);
+        final arrOk = switch (arrInner.expr) {
+            case TLocal(arrVar):
+                !sharedClosureArrays.exists(arrVar.id)
+                && !sharedClosureScalars.exists(arrVar.id)
+                && !isNullType(arrVar.t);
+            case TField(base, FInstance(_, _, _)) | TField(base, FAnon(_)):
+                isNonRefCellPlaceChain(base);
+            case _: false;
+        };
+        if (!arrOk)
+            return false;
+        final rootId = placeRootLocalId(arrInner);
+        if (mutatesRootInRest(rest, rootId))
+            return false;
+        var seen = false;
+        for (s in rest) {
+            if (!isReadOnlyBorrowedElemExpr(s, v.id))
+                return false;
+            if (exprMentionsLocalId(s, v.id))
+                seen = true;
+        }
+        return seen;
+    }
+
+    function populateLastUseMoveIds(stmt:TypedExpr, stmtIdx:Int, lastMentionIdx:Map<Int, Int>, blockLocalIds:Map<Int, Bool>):Void {
+        lastUseMoveIds.clear();
+        switch (stripWrap(stmt).expr) {
+            case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
+                return;
+            case _:
+        }
+        final counts:Map<Int, Int> = [];
+        final unsafe:Map<Int, Bool> = [];
+        var inNestedControl = false;
+        function collect(node:TypedExpr):Void {
+            switch (node.expr) {
+                case TWhile(_, _, _) | TFor(_, _, _) | TFunction(_):
+                    final prev = inNestedControl;
+                    inNestedControl = true;
+                    TypedExprTools.iter(node, collect);
+                    inNestedControl = prev;
+                    return;
+                case TLocal(v):
+                    if (inNestedControl) {
+                        unsafe.set(v.id, true);
+                    } else if (blockLocalIds.exists(v.id)
+                        && !paramVarIds.exists(v.id)
+                        && !isBorrowedLocal(v)
+                        && !borrowedLoopVarIds.exists(v.id)
+                        && !borrowedVecAliasIds.exists(v.id)
+                        && !borrowedArrayElemIds.exists(v.id)
+                        && !sharedClosureArrays.exists(v.id)
+                        && !sharedClosureScalars.exists(v.id)) {
+                        counts.set(v.id, (counts.exists(v.id) ? counts.get(v.id) : 0) + 1);
+                    }
+                    return;
+                case _:
+            }
+            TypedExprTools.iter(node, collect);
+        }
+        collect(stmt);
+        for (id => c in counts) {
+            if (c != 1 || unsafe.exists(id))
+                continue;
+            final lastIdx = lastMentionIdx.exists(id) ? lastMentionIdx.get(id) : -1;
+            if (lastIdx <= stmtIdx)
+                lastUseMoveIds.set(id, true);
+        }
     }
 
     function transformCountdownLoops(stmts:Array<TypedExpr>):Array<TypedExpr> {
@@ -4693,7 +5170,8 @@ class RustExpr {
                 };
                 final captureCloneSubject = subjectLocalId >= 0 && currentCaptureClones.exists(subjectLocalId);
                 final referenceSubject = !captureCloneSubject
-                    && ((argType != null && StringTools.startsWith(argType, "&"))
+                    && (borrowedVecAliasIds.exists(subjectLocalId)
+                    || (argType != null && StringTools.startsWith(argType, "&"))
                     || isClosureParam(sliceSubj) || narrowedSubject(sliceSubj) != null);
                 // A scalar loop over an owned local array borrows the array: the
                 // pattern takes a reference and the array stays usable after the
@@ -4832,7 +5310,7 @@ class RustExpr {
                     final out:Array<String> = [];
                     for (l in loopOpen)
                         out.push(l);
-                    for (l in blockLines(gb.prefix, depth + 1))
+                    for (l in blockLines(gb.prefix, depth + 1, false, [gb.entryInit, gb.builderSubj, gb.keyArg, gb.valArg]))
                         out.push(l);
                     out.push(indent(depth + 1) + "let " + entryName + " = " + entryExprStr + ";");
                     out.push(indent(depth + 1) + "let mut pipeline_bucket = match " + builderStr + ".get(" + kGetExpr + ") {");
@@ -5226,10 +5704,22 @@ class RustExpr {
             boundStr;
         };
         out.push(indent(depth) + "for " + loopVar + " in 0.." + loopBoundStr + " {");
-        for (step in plan.steps) {
+        for (stepIdx in 0...plan.steps.length) {
+            final step = plan.steps[stepIdx];
             switch (step) {
                 case NonStoreBatch(batch):
-                    for (l in blockLines(batch, depth + 1))
+                    final trailing:Array<TypedExpr> = [];
+                    for (nextIdx in (stepIdx + 1)...plan.steps.length) {
+                        switch (plan.steps[nextIdx]) {
+                            case NonStoreBatch(b):
+                                for (s in b) trailing.push(s);
+                            case StoreValue(v):
+                                trailing.push(v);
+                            case PushValue(a):
+                                trailing.push(a);
+                        }
+                    }
+                    for (l in blockLines(batch, depth + 1, false, trailing))
                         out.push(l);
                 case StoreValue(value):
                     out.push(indent(depth + 1) + arrName + ".push(" + renderPushArg(value, arrElementType) + ");");
@@ -5752,6 +6242,8 @@ class RustExpr {
                     // to_string(); any other reference clones the referent
                     // so the array owns its element.
                     argStr = isStringType(arg.t) ? argStr + ".to_ustring()" : "(*" + argStr + ").clone()";
+                case TLocal(v) if (lastUseMoveIds.exists(v.id)):
+                    // Dead owned local: move directly into Vec::push (UseMode.Move).
                 case TLocal(_) | TField(_) | TArray(_, _):
                     if (!alreadyOwnedRendered(argStr)) {
                         argStr = argStr + ".clone()";
@@ -11760,10 +12252,9 @@ class RustExpr {
         if (StaticFieldHelper.isStringType(e.t)) {
             if (rendered.indexOf("&*") >= 0)
                 return rendered + ".to_ustring()";
-            return StringTools.endsWith(rendered, ".to_ustring()")
-                || StringTools.endsWith(rendered, ".clone()") ? rendered : rendered + ".to_ustring()";
+            return alreadyOwnedRendered(rendered) ? rendered : rendered + ".to_ustring()";
         }
-        if (!isTypeCopy(e.t) && !StringTools.endsWith(rendered, ".clone()") && !StringTools.endsWith(rendered, ".to_vec()")) {
+        if (!isTypeCopy(e.t) && !alreadyOwnedRendered(rendered)) {
             return rendered + ".clone()";
         }
         return rendered;
@@ -11775,7 +12266,7 @@ class RustExpr {
             return rendered;
         if (StaticFieldHelper.isArrayType(e.t))
             return rendered + ".to_vec()";
-        if (StaticFieldHelper.isStringType(e.t) && !StringTools.endsWith(rendered, ".clone()")) {
+        if (StaticFieldHelper.isStringType(e.t) && !alreadyOwnedRendered(rendered)) {
             return rendered + ".to_ustring()";
         }
         // A nullable value pushed into a non-null static container unwraps
@@ -15768,9 +16259,7 @@ class RustExpr {
             return "Rc::clone(" + text + ")";
         }
         if (isStringType(expected) && isStringType(arg.t)) {
-            if (StringTools.endsWith(text, ".to_ustring()") || StringTools.endsWith(text, ".clone())"))
-                return text;
-            if (StringTools.startsWith(text, "UString::from("))
+            if (alreadyOwnedRendered(text) || StringTools.startsWith(text, "UString::from("))
                 return text;
             return ownedStringSlotText(text);
         }
@@ -15797,7 +16286,11 @@ class RustExpr {
             // redundant and rustc flags it. (BorrowedBytesNoArgClone)
             && !isBytes(arg)
             && !StringTools.startsWith(text, "&")
-            && !alreadyOwnedRendered(text)) {
+            && !alreadyOwnedRendered(text)
+            && !switch (stripWrap(arg).expr) {
+                case TLocal(v): lastUseMoveIds.exists(v.id);
+                case _: false;
+            }) {
             text = ownedReadCloneText(arg, text);
         }
         return text;
