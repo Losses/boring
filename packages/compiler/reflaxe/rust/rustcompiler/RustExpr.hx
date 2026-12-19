@@ -65,6 +65,10 @@ class RustExpr {
     final imports:RustImports;
     final types:RustType;
     final state:RustEmissionState;
+    // Persistent cache for RefCell field borrow reachability checks (keyed by
+    // abstract/enum/class full key), populated only when no active cycle or
+    // depth cutoff affected the node's result. (RefCellVecFieldArgBorrow)
+    final typeReachesHandleCache:Map<String, Bool> = new Map();
 
     var isFallible:Bool = false;
     var countOverflowVariant:Null<String> = null;
@@ -7156,6 +7160,16 @@ class RustExpr {
                     }
                     final base = staticGuard + "[" + staticIndex(idx) + "]";
                     return !isTypeCopy(e.t) && !renderingInPlaceMutatorReceiver ? "(" + base + ").clone()" : base;
+                }
+                if (!renderingInPlaceMutatorReceiver && isRcBorrowVecField(arr) && !readOnlyArgsSafeForReceiver(arr, [idx])) {
+                    // Evaluate a potentially mutating/re-entrant index before
+                    // opening the RefCell borrow so the guard never collides
+                    // with BorrowMutError and the outer Vec is never cloned.
+                    // (RefCellVecFieldIndexBorrow)
+                    final idxVar = freshRegionName("__idx");
+                    final elemAccess = readOnlyReceiverText(arr) + "[" + idxVar + "]";
+                    return "{ let " + idxVar + " = " + castArg(idx, "usize") + "; "
+                        + (!isTypeCopy(e.t) ? "(" + elemAccess + ").clone()" : elemAccess) + " }";
                 }
                 final base = optionContainerIndexAccess(arr, idx, false);
                 // Reading a String element moves it out of the Vec, so a
@@ -19568,7 +19582,11 @@ class RustExpr {
                             else
                                 argStr = "&mut " + argStr;
                         } else if (!StringTools.startsWith(argStr, "&")) {
-                            argStr = prefix + argStr;
+                            if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
+                                argStr = "&" + readOnlyReceiverText(arg);
+                            } else {
+                                argStr = prefix + argStr;
+                            }
                         }
                     }
 #if rust_fold_debug
@@ -19691,11 +19709,13 @@ class RustExpr {
                     case _: false;
                 })
                 argStr = "&(" + argStr + "u32)";
+            var wasHoisted = false;
             if (hoistOut != null && hoistNames.exists(i) && pt != null) {
                 final hoisted = hoistedSiblingReadArg(arg, pt, argStr, hoistNames.get(i));
                 if (hoisted != null) {
                     hoistOut.push({name: hoistNames.get(i), bind: hoisted.bind});
                     argStr = hoisted.usage;
+                    wasHoisted = true;
                 }
             }
             // A call argument whose rendering opens an Rc borrow
@@ -19712,7 +19732,7 @@ class RustExpr {
             final hasRefCellBorrow = StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()");
             if (hasRefCellBorrow
                 && !StringTools.startsWith(argStr, "&")
-                && !(hoistOut != null && hoistNames.exists(i))
+                && !wasHoisted
                 && StringTools.endsWith(argStr, ".as_ustr()")) {
                 final innerUstr = stripMatchingOuterParens(argStr.substr(0, argStr.length - ".as_ustr()".length));
                 if (StringTools.endsWith(innerUstr, ".to_ustring()")) {
@@ -19720,8 +19740,17 @@ class RustExpr {
                     argStr = "{ let " + temp + " = " + innerUstr + "; " + temp + " }.as_ustr()";
                 }
             } else if (hasRefCellBorrow
+                && StringTools.startsWith(argStr, "&")
+                && !StringTools.startsWith(argStr, "&mut ")
+                && !wasHoisted) {
+                final innerClone = stripMatchingOuterParens(argStr.substr(1));
+                if (StringTools.endsWith(innerClone, ".clone()")) {
+                    final temp = freshRegionName("__handle_read");
+                    argStr = "&{ let " + temp + " = " + innerClone + "; " + temp + " }";
+                }
+            } else if (hasRefCellBorrow
                 && !StringTools.startsWith(argStr, "&")
-                && !(hoistOut != null && hoistNames.exists(i))
+                && !wasHoisted
                 && (StringTools.endsWith(argStr, ".clone()")
                     || StringTools.endsWith(argStr, ".to_ustring()")
                     || StringTools.endsWith(argStr, ".to_vec()"))) {
@@ -20114,6 +20143,8 @@ class RustExpr {
             final fieldPath = ownedVecFieldIndexPath(arr);
             if (fieldPath != null)
                 return fieldPath + "[" + castArg(idx, "usize") + "]";
+            if (isRcBorrowVecField(arr) && readOnlyArgsSafeForReceiver(arr, [idx]))
+                return readOnlyReceiverText(arr) + "[" + castArg(idx, "usize") + "]";
         }
         // A mutable index target has to be the place itself. The value read
         // of a non-Copy field clones the whole container, and assigning into
@@ -20496,6 +20527,249 @@ class RustExpr {
             case _:
                 return null;
         };
+    }
+
+    /**
+        isRcBorrowVecField: true when `arr` is a non-null, non-Copy owned Vec
+        instance field projected through an `Rc<RefCell<...>>` handle borrow.
+        (RefCellVecFieldIndexBorrow)
+    **/
+    function isRcBorrowVecField(arr:TypedExpr):Bool {
+        if (arr == null || isNullType(arr.t) || !isOwnedVecType(arr.t))
+            return false;
+        return switch (stripWrap(arr).expr) {
+            case TField(subj, FInstance(_, _, cf)):
+                cf.get().name != "length"
+                    && !isTypeCopy(cf.get().type)
+                    && (receiverNeedsRcBorrow(subj) || receiverNeedsSharedLock(subj));
+            case _: false;
+        };
+    }
+
+    /**
+        canBorrowRefCellFieldArg: strictly sound check for passing
+        `&obj.borrow().vec_field` directly to a callee without cloning the Vec.
+        Rejects any case where the callee or a sibling argument could mutably
+        borrow `obj` (which would trigger a RefCell BorrowMutError panic).
+        (RefCellVecFieldArgBorrow)
+    **/
+    function canBorrowRefCellFieldArg(
+        arg:TypedExpr,
+        allArgs:Array<TypedExpr>,
+        argIndex:Int,
+        paramTypes:Array<Type>,
+        paramOffset:Int,
+        mutablePositions:Null<Array<Int>>,
+        receiverType:Null<Type>
+    ):Bool {
+        if (arg == null || isNullType(arg.t) || !isOwnedVecType(arg.t))
+            return false;
+        final rootInfo = switch (stripWrap(arg).expr) {
+            case TField(subj, FInstance(_, _, cf)):
+                if (cf.get().name == "length" || isTypeCopy(cf.get().type))
+                    return false;
+                if (!receiverNeedsRcBorrow(subj))
+                    return false;
+                switch (stripWrap(subj).expr) {
+                    case TLocal(v): v;
+                    case _: null;
+                }
+            case _: null;
+        };
+        if (rootInfo == null)
+            return false;
+        final visited = new Map<String, Bool>();
+        var hitCycle = false;
+        var hitDepth = false;
+        function typeCanReachHandleOrDynamic(t:Null<Type>, depth:Int = 0):Bool {
+            if (t == null)
+                return true;
+            if (depth > 8) {
+                hitDepth = true;
+                return true;
+            }
+            return switch (Context.follow(t)) {
+                case TMono(_) | TDynamic(_) | TType(_, _) | TFun(_, _): true;
+                case TLazy(f): typeCanReachHandleOrDynamic(f(), depth + 1);
+                case TAbstract(a, params):
+                    final abs = a.get();
+                    if (abs.name == "Any")
+                        return true;
+                    for (p in params) {
+                        if (typeCanReachHandleOrDynamic(p, depth + 1))
+                            return true;
+                    }
+                    if (abs.name == "Null" || abs.name == "Int" || abs.name == "Float" || abs.name == "Bool"
+                        || abs.name == "UInt" || abs.name == "Single" || abs.name == "Int64" || abs.name == "UInt64"
+                        || abs.name == "Void")
+                        return false;
+                    final key = "abs:" + abs.module + "." + abs.name;
+                    if (typeReachesHandleCache.exists(key))
+                        return typeReachesHandleCache.get(key);
+                    if (visited.exists(key)) {
+                        hitCycle = true;
+                        return false;
+                    }
+                    visited.set(key, true);
+                    final savedCycle = hitCycle;
+                    final savedDepth = hitDepth;
+                    hitCycle = false;
+                    hitDepth = false;
+                    final found = typeCanReachHandleOrDynamic(abs.type, depth + 1);
+                    final nodeCycle = hitCycle;
+                    final nodeDepth = hitDepth;
+                    hitCycle = savedCycle || nodeCycle;
+                    hitDepth = savedDepth || nodeDepth;
+                    if (!nodeCycle && !nodeDepth)
+                        typeReachesHandleCache.set(key, found);
+                    found;
+                case TAnonymous(a):
+                    for (f in a.get().fields) {
+                        if (typeCanReachHandleOrDynamic(f.type, depth + 1))
+                            return true;
+                    }
+                    false;
+                case TEnum(e, params):
+                    final et = e.get();
+                    for (p in params) {
+                        if (typeCanReachHandleOrDynamic(p, depth + 1))
+                            return true;
+                    }
+                    final key = "enum:" + et.module + "." + et.name;
+                    if (typeReachesHandleCache.exists(key))
+                        return typeReachesHandleCache.get(key);
+                    if (visited.exists(key)) {
+                        hitCycle = true;
+                        return false;
+                    }
+                    visited.set(key, true);
+                    final savedCycle = hitCycle;
+                    final savedDepth = hitDepth;
+                    hitCycle = false;
+                    hitDepth = false;
+                    var found = false;
+                    for (c in et.constructs) {
+                        switch (Context.follow(c.type)) {
+                            case TFun(cargs, _):
+                                for (ca in cargs) {
+                                    if (typeCanReachHandleOrDynamic(ca.t, depth + 1)) {
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                            case _:
+                        }
+                        if (found)
+                            break;
+                    }
+                    final nodeCycle = hitCycle;
+                    final nodeDepth = hitDepth;
+                    hitCycle = savedCycle || nodeCycle;
+                    hitDepth = savedDepth || nodeDepth;
+                    if (!nodeCycle && !nodeDepth)
+                        typeReachesHandleCache.set(key, found);
+                    found;
+                case TInst(c, params):
+                    final cls = c.get();
+                    if (cls.isInterface || RustDecl.usesHandleIdentity(cls))
+                        return true;
+                    final name = cls.name;
+                    if (name == "String" || name == "Bytes" || name == "StringBuf")
+                        return false;
+                    for (p in params) {
+                        if (typeCanReachHandleOrDynamic(p, depth + 1))
+                            return true;
+                    }
+                    if (name == "Array" || name == "Map" || name == "IMap" || name == "StringMap" || name == "IntMap" || name == "ObjectMap")
+                        return false;
+                    final key = "cls:" + cls.module + "." + cls.name;
+                    if (typeReachesHandleCache.exists(key))
+                        return typeReachesHandleCache.get(key);
+                    if (visited.exists(key)) {
+                        hitCycle = true;
+                        return false;
+                    }
+                    visited.set(key, true);
+                    final savedCycle = hitCycle;
+                    final savedDepth = hitDepth;
+                    hitCycle = false;
+                    hitDepth = false;
+                    var found = false;
+                    for (f in cls.fields.get()) {
+                        switch (f.kind) {
+                            case FVar(_, _):
+                                if (typeCanReachHandleOrDynamic(f.type, depth + 1)) {
+                                    found = true;
+                                    break;
+                                }
+                            case _:
+                        }
+                    }
+                    if (!found && cls.superClass != null) {
+                        if (typeCanReachHandleOrDynamic(TInst(cls.superClass.t, cls.superClass.params), depth + 1))
+                            found = true;
+                    }
+                    final nodeCycle = hitCycle;
+                    final nodeDepth = hitDepth;
+                    hitCycle = savedCycle || nodeCycle;
+                    hitDepth = savedDepth || nodeDepth;
+                    if (!nodeCycle && !nodeDepth)
+                        typeReachesHandleCache.set(key, found);
+                    found;
+            };
+        }
+        function mayMutateOrCall(node:TypedExpr):Bool {
+            var bad = false;
+            function walk(n:TypedExpr) {
+                if (bad || n == null)
+                    return;
+                switch (n.expr) {
+                    case TCall(_, _) | TNew(_, _, _) | TFunction(_) | TBinop(OpAssign | OpAssignOp(_), _, _) | TUnop(OpIncrement | OpDecrement, _, _):
+                        bad = true;
+                    case _:
+                        haxe.macro.TypedExprTools.iter(n, walk);
+                }
+            }
+            walk(node);
+            return bad;
+        }
+        // Without a verified whole-program immutability proof for the Handle
+        // class, treat it as mutable: reject any receiver or sibling whose type
+        // can transitively reach a Handle, interface, closure, or Dynamic.
+        if (receiverType != null && typeCanReachHandleOrDynamic(receiverType))
+            return false;
+        for (j in 0...allArgs.length) {
+            if (j == argIndex)
+                continue;
+            final sib = allArgs[j];
+            if (sib == null)
+                continue;
+            final sibParamIdx = j + paramOffset;
+            final sibPt = sibParamIdx < paramTypes.length ? paramTypes[sibParamIdx] : null;
+            final sibIsMut = mutablePositions != null && mutablePositions.indexOf(sibParamIdx) >= 0;
+            if (mayMutateOrCall(sib) || typeCanReachHandleOrDynamic(sib.t))
+                return false;
+            if (sibIsMut) {
+                if (mentionsLocalId(sib, rootInfo.id))
+                    return false;
+                continue;
+            }
+            // Allow another read-only field projection on the same handle local
+            // (RefCell supports multiple concurrent immutable borrows), since
+            // its type cannot reach any Handle, closure, interface, or Dynamic.
+            final isSameRootFieldRead = switch (stripWrap(sib).expr) {
+                case TField(sibSubj, FInstance(_, _, sibCf)):
+                    switch (stripWrap(sibSubj).expr) {
+                        case TLocal(sv) if (sv.id == rootInfo.id):
+                            isTypeCopy(sibCf.get().type) || isStringType(sibCf.get().type) || (sibPt != null && isPassByRef(sibPt));
+                        case _: false;
+                    }
+                case _: false;
+            };
+            if (!isSameRootFieldRead && mentionsLocalId(sib, rootInfo.id))
+                return false;
+        }
+        return true;
     }
 
     function arrayArgBorrow(e:TypedExpr):String {
