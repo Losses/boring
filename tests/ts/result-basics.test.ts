@@ -123,4 +123,33 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
       }),
     ).toThrow(TypeError);
   });
+
+  test("nested error enum switch on Result<T, E> compares kind strings", () => {
+    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(2)))).toBe("ok:50");
+    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(0)))).toBe("zero");
+    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(-3)))).toBe("neg:-3");
+    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(150)))).toBe("big:150");
+  });
+
+  test("return Err(err) inside a switch arm throws _BoringErr alongside try_", () => {
+    expect(ResultBasics.rethrowErrFromSwitchWithTry(3, 4)).toBe(7);
+
+    expect(
+      ResultBasics.describeLeafResult(
+        boringCapture(() => ResultBasics.rethrowErrFromSwitchWithTry(-1, 4)),
+      ),
+    ).toBe("neg:-1");
+
+    let caught: unknown;
+    try {
+      ResultBasics.rethrowErrFromSwitchWithTry(3, -5);
+    } catch (ex) {
+      caught = ex;
+    }
+    expect(caught).toBeInstanceOf(_BoringErr);
+    expect((caught as _BoringErr).payload).toEqual({
+      kind: "NegativeInput",
+      value: -5,
+    });
+  });
 });

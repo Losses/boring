@@ -1889,6 +1889,12 @@ class TsExpr {
                 return operand(l, op, false) + " + " + operand(r, op, true);
             case OpEq | OpNotEq:
                 final sym = op == OpEq ? "===" : "!==";
+                final leftIdxCmp = enumIndexCompare(l, r, sym);
+                if (leftIdxCmp != null)
+                    return leftIdxCmp;
+                final rightIdxCmp = enumIndexCompare(r, l, sym);
+                if (rightIdxCmp != null)
+                    return rightIdxCmp;
                 final leftEnum = isEnumConstruct(l);
                 final rightEnum = isEnumConstruct(r);
                 if (leftEnum != null && rightEnum == null) {
@@ -4487,6 +4493,14 @@ class TsExpr {
                         case TReturn(ret) if (armTailPrefix != null):
                             if (ret == null) {
                                 out.push(indent(depth) + "return;");
+                            } else if (currentResultParams != null) {
+                                final resultRet = resultReturnLines(ret, depth);
+                                if (resultRet != null) {
+                                    for (rl in resultRet)
+                                        out.push(rl);
+                                } else {
+                                    out.push(indent(depth) + "return " + returnValue(ret) + ";");
+                                }
                             } else {
                                 out.push(indent(depth) + "return " + returnValue(ret) + ";");
                             }
@@ -4518,6 +4532,32 @@ class TsExpr {
             }
         }
         return out;
+    }
+
+    function enumIndexCompare(idxExpr:TypedExpr, intExpr:TypedExpr, sym:String):Null<String> {
+        final inner = switch (stripWrap(idxExpr).expr) {
+            case TEnumIndex(x): stripWrap(x);
+            case _: return null;
+        };
+        final index = switch (stripWrap(intExpr).expr) {
+            case TConst(TInt(i)): i;
+            case _: return null;
+        };
+        switch (inner.t) {
+            case TEnum(e, _):
+                final en = e.get();
+                for (_ => ef in en.constructs) {
+                    if (ef.index == index) {
+                        if (TsType.isStdResultEnum(en)) {
+                            final flag = ef.name == "Ok" ? "true" : "false";
+                            return expr(inner) + ".ok " + sym + " " + flag;
+                        }
+                        return expr(inner) + ".kind " + sym + ' "${ef.name}"';
+                    }
+                }
+            case _:
+        }
+        return null;
     }
 
     function enumTable(se:TypedExpr):Map<Int, {name:String}> {

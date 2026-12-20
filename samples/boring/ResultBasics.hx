@@ -117,4 +117,26 @@ class ResultBasics {
             case Err(TooLarge(_)): -2;
         };
     }
+
+    public static function classifyErrorFromResult(res:Result<Int, OuterError>):String {
+        return switch (res) {
+            case Ok(v): 'ok:$v';
+            case Err(err):
+                switch (err) {
+                    case ZeroForbidden: "zero";
+                    case Leaf(NegativeInput(v)): 'neg:$v';
+                    case Leaf(TooLarge(v)): 'big:$v';
+                };
+        };
+    }
+
+    public static function rethrowErrFromSwitchWithTry(a:Int, b:Int):Result<Int, LeafError> {
+        final first = ResultTools.try_(validatePositive(a));
+        switch (validatePositive(b)) {
+            case Ok(second):
+                return Ok(first + second);
+            case Err(err):
+                return Err(err);
+        }
+    }
 }
