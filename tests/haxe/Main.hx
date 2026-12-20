@@ -6,14 +6,13 @@ import std.Console;
 import boring.GlyphMetrics;
 import std.Process;
 import std.ReadOnlyArray;
+import std.Result;
 import std.UString;
-import std.UStringException;
 import std.UStringFault;
 import boring.VectorCodec;
 import boring.VectorError;
 import boring.FloatWidth;
 import boring.ResultBasics;
-import boring.VectorException;
 import boring.VectorSort;
 import runtime.Graphemes;
 import runtime.UString as RuntimeUString;
@@ -133,10 +132,16 @@ class Main {
         expectTrue("encoded length matches the committed vector", encoded.length == 184);
         expectTrue("encoded hex matches the committed vector", encoded.toHex() == EXPECTED_HEX);
 
-        final decoded = VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX));
+        final decoded = switch (VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX))) {
+            case Ok(records): records;
+            case Err(_): [];
+        };
         expectTrue("decoded records match the source records", recordsEqual(decoded, VECTOR_RECORDS));
 
-        final roundTripped = VectorCodec.decode(VectorCodec.encode(VECTOR_RECORDS));
+        final roundTripped = switch (VectorCodec.decode(VectorCodec.encode(VECTOR_RECORDS))) {
+            case Ok(records): records;
+            case Err(_): [];
+        };
         expectTrue("round trip preserves every record", recordsEqual(roundTripped, VECTOR_RECORDS));
 
         // Block float widths per binary spec 05: the committed f32 and f16
@@ -145,17 +150,27 @@ class Main {
         final encodedF32 = VectorCodec.encode(VECTOR_RECORDS, F32);
         expectTrue("f32 encoded length matches the committed vector", encodedF32.length == 104);
         expectTrue("f32 encoded hex matches the committed vector", encodedF32.toHex() == EXPECTED_HEX_F32);
-        final decodedF32 = VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX_F32));
+        final decodedF32 = switch (VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX_F32))) {
+            case Ok(records): records;
+            case Err(_): [];
+        };
         expectTrue("f32 decoded records match the source records", recordsEqual(decodedF32, VECTOR_RECORDS));
 
         final encodedF16 = VectorCodec.encode(VECTOR_RECORDS, F16);
         expectTrue("f16 encoded length matches the committed vector", encodedF16.length == 64);
         expectTrue("f16 encoded hex matches the committed vector", encodedF16.toHex() == EXPECTED_HEX_F16);
-        final decodedF16 = VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX_F16));
+        final decodedF16 = switch (VectorCodec.decode(Bytes.ofHex(EXPECTED_HEX_F16))) {
+            case Ok(records): records;
+            case Err(_): [];
+        };
         expectTrue("f16 decoded records match the source records", recordsEqual(decodedF16, VECTOR_RECORDS));
 
         final mixedWidthReader = new BinaryReader(Bytes.ofHex(EXPECTED_HEX_F16));
-        expectTrue("f16 magic reads back", mixedWidthReader.readAscii(4) == "BRG3");
+        final magic = switch (mixedWidthReader.readAscii(4)) {
+            case Ok(s): s;
+            case Err(_): "";
+        };
+        expectTrue("f16 magic reads back", magic == "BRG3");
         expectTrue("BRG1 declares f64 blocks", VectorCodec.widthOfMagic("BRG1") == F64);
         expectTrue("BRG2 declares f32 blocks", VectorCodec.widthOfMagic("BRG2") == F32);
         expectTrue("BRG3 declares f16 blocks", VectorCodec.widthOfMagic("BRG3") == F16);
@@ -167,76 +182,64 @@ class Main {
         writer.writeF32(0.25);
         writer.writeF16(-0.75);
         final reader = new BinaryReader(writer.finish());
-        expectTrue("u16 round trip", reader.readU16() == 0x1234);
-        expectTrue("u32 round trip", reader.readU32() == 0x56789abc);
-        expectTrue("f32 round trip", reader.readF32() == 0.25);
-        expectTrue("f16 round trip", reader.readF16() == -0.75);
+        final u16Val = switch (reader.readU16()) { case Ok(v): v; case Err(_): -1; };
+        final u32Val = switch (reader.readU32()) { case Ok(v): v; case Err(_): -1; };
+        final f32Val = switch (reader.readF32()) { case Ok(v): v; case Err(_): 0.0; };
+        final f16Val = switch (reader.readF16()) { case Ok(v): v; case Err(_): 0.0; };
+        expectTrue("u16 round trip", u16Val == 0x1234);
+        expectTrue("u32 round trip", u32Val == 0x56789abc);
+        expectTrue("f32 round trip", f32Val == 0.25);
+        expectTrue("f16 round trip", f16Val == -0.75);
         expectTrue("reader fully consumed", reader.remaining() == 0);
 
-        var badMagicVariant:Null<VectorError> = null;
-        try {
-            VectorCodec.decode(Bytes.ofHex("5858585800000000"));
-        } catch (error:VectorException) {
-            badMagicVariant = error.error;
-        }
-        expectTrue("bad magic throws the BadMagic variant", badMagicVariant == BadMagic);
+        final badMagicVariant:Null<VectorError> = switch (VectorCodec.decode(Bytes.ofHex("5858585800000000"))) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("bad magic returns the BadMagic variant", badMagicVariant == BadMagic);
 
         // A future width magic must be rejected explicitly, never misread.
-        var unknownWidthVariant:Null<VectorError> = null;
-        try {
-            VectorCodec.decode(Bytes.ofHex("4252473400000000"));
-        } catch (error:VectorException) {
-            unknownWidthVariant = error.error;
-        }
-        expectTrue("unknown width magic throws the BadMagic variant", unknownWidthVariant == BadMagic);
+        final unknownWidthVariant:Null<VectorError> = switch (VectorCodec.decode(Bytes.ofHex("4252473400000000"))) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("unknown width magic returns the BadMagic variant", unknownWidthVariant == BadMagic);
 
-        var truncatedVariant:Null<VectorError> = null;
-        try {
-            VectorCodec.decode(Bytes.ofHex("4252473100000001"));
-        } catch (error:VectorException) {
-            truncatedVariant = error.error;
-        }
-        expectTrue("truncated vector throws the UnexpectedEof variant", truncatedVariant == UnexpectedEof);
+        final truncatedVariant:Null<VectorError> = switch (VectorCodec.decode(Bytes.ofHex("4252473100000001"))) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("truncated vector returns the UnexpectedEof variant", truncatedVariant == UnexpectedEof);
 
         // The decodable count domain is [0, 2^31) per docs/specs/binary/01-binary-record-layout.md.
-        var hugeCountVariant:Null<VectorError> = null;
-        try {
-            VectorCodec.decode(Bytes.ofHex("42524731ffffffff"));
-        } catch (error:VectorException) {
-            hugeCountVariant = error.error;
-        }
-        expectTrue("huge count throws the CountOverflow variant", hugeCountVariant == CountOverflow);
+        final hugeCountVariant:Null<VectorError> = switch (VectorCodec.decode(Bytes.ofHex("42524731ffffffff"))) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("huge count returns the CountOverflow variant", hugeCountVariant == CountOverflow);
 
-        var boundaryCountVariant:Null<VectorError> = null;
-        try {
-            VectorCodec.decode(Bytes.ofHex("4252473180000000"));
-        } catch (error:VectorException) {
-            boundaryCountVariant = error.error;
-        }
-        expectTrue("boundary count throws the CountOverflow variant", boundaryCountVariant == CountOverflow);
+        final boundaryCountVariant:Null<VectorError> = switch (VectorCodec.decode(Bytes.ofHex("4252473180000000"))) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("boundary count returns the CountOverflow variant", boundaryCountVariant == CountOverflow);
 
         // std.UString construction domain and stage-one value answers per
-        // docs/specs/stdlib/10-unicode-string-access.md. The fault paths run
-        // here because typed catch has no transpiler lowering yet; the
-        // four-side harness covers the value paths in tests.UStringTests.
+        // docs/specs/stdlib/10-unicode-string-access.md.
         expectTrue("bmp cjk counts by code point", UString.count("提椠排版") == 4);
         expectTrue("supplementary cjk reads whole", UString.at("𠀀一𠀁", 2) == 0x20001);
 
-        var surrogateFault:Null<UStringFault> = null;
-        try {
-            UString.fromCodePoint(0xD800);
-        } catch (error:UStringException) {
-            surrogateFault = error.fault;
-        }
-        expectTrue("surrogate code point throws the InvalidCodePoint variant", faultEquals(surrogateFault, InvalidCodePoint(0xD800)));
+        final surrogateFault:Null<UStringFault> = switch (UString.fromCodePoint(0xD800)) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("surrogate code point returns the InvalidCodePoint variant", faultEquals(surrogateFault, InvalidCodePoint(0xD800)));
 
-        var negativeFault:Null<UStringFault> = null;
-        try {
-            UString.fromCodePoints([0x4E2D, -1]);
-        } catch (error:UStringException) {
-            negativeFault = error.fault;
-        }
-        expectTrue("negative code point throws the InvalidCodePoint variant", faultEquals(negativeFault, InvalidCodePoint(-1)));
+        final negativeFault:Null<UStringFault> = switch (UString.fromCodePoints([0x4E2D, -1])) {
+            case Ok(_): null;
+            case Err(e): e;
+        };
+        expectTrue("negative code point returns the InvalidCodePoint variant", faultEquals(negativeFault, InvalidCodePoint(-1)));
 
         runSortChecks();
         runResultChecks();

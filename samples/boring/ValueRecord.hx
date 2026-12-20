@@ -8,6 +8,8 @@
 
 package boring;
 
+import std.Result;
+
 @:dataClass
 class ValueRecord {
     public final start:Int;
@@ -17,15 +19,19 @@ class ValueRecord {
     public var length(get, never):Int;
 
     public function new(start:Int, end:Int, label:String) {
-        if (start > end) {
-            throw new ValueException(StartAfterEnd);
-        }
-        if (start < 0) {
-            throw new ValueException(NegativeStart);
-        }
         this.start = start;
         this.end = end;
         this.label = label;
+    }
+
+    public static function create(start:Int, end:Int, label:String):Result<ValueRecord, ValueError> {
+        if (start > end) {
+            return Err(StartAfterEnd);
+        }
+        if (start < 0) {
+            return Err(NegativeStart);
+        }
+        return Ok(new ValueRecord(start, end, label));
     }
 
     public function get_length():Int {

@@ -13,24 +13,10 @@
 -D rust_output
 boring.ValueRecord
 boring.VectorCodec
-boring.TryOps
-boring.UnionChainOps
-boring.StringBufUnionOps
-boring.HaxeExceptionOps
-boring.InterfaceUnionOps
-boring.InterfaceUnionBeta
-boring.FallibleLocalFunctionOps
-boring.BorrowedStringReturnOps
-boring.InterfaceFallibleOps
-boring.NarrowedOptionReturnOps
 boring.OverrideMemberOps
 boring.SealedChildParent
-boring.DataClassCtorGuardOps
-boring.FusedPushThrowOps
-boring.SwiftGlobalThrowOps
 boring.ValueTypeOps
 boring.BinaryReader
-boring.TraitSignOps
 boring.NoSuchElementFaultException
 runtime.UString
 runtime.SortedTable

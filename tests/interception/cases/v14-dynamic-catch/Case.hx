@@ -1,4 +1,4 @@
-// expect: V14 DynamicCatch
+// expect: V20 BannedTryCatch
 import std.Console;
 
 class Case {

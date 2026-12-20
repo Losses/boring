@@ -3,7 +3,10 @@ package boring;
 import std.Process;
 import std.Process.ProcessEnv;
 import std.Fs;
+import std.FsError;
 import std.Console;
+import std.Result;
+import std.Result.ResultTools;
 
 class ProcessOps {
     public static function run(command:String, args:Array<String>, cwd:String, env:Array<ProcessEnv>):String {
@@ -15,23 +18,24 @@ class ProcessOps {
         return Process.cwd();
     }
 
-    public static function hostProbe():Bool {
+    public static function hostProbe():Result<Bool, FsError> {
         if (!probeEnvInheritance()) {
-            return false;
+            return Ok(false);
         }
         final path = Process.cwd() + "/boring-process-probe.txt";
-        Fs.writeText(path, "working");
-        Fs.deleteFile(path);
+        ResultTools.try_(Fs.writeText(path, "working"));
+        ResultTools.try_(Fs.deleteFile(path));
         if (Fs.exists(path)) {
-            return false;
+            return Ok(false);
         }
         final source = Process.cwd() + "/boring-process-probe-source.txt";
-        Fs.writeText(source, "new content");
-        Fs.writeText(path, "old content");
-        Fs.rename(source, path);
-        final replaced = !Fs.exists(source) && Fs.readText(path) == "new content";
-        Fs.deleteFile(path);
-        return replaced && !Fs.exists(path);
+        ResultTools.try_(Fs.writeText(source, "new content"));
+        ResultTools.try_(Fs.writeText(path, "old content"));
+        ResultTools.try_(Fs.rename(source, path));
+        final content = ResultTools.try_(Fs.readText(path));
+        final replaced = !Fs.exists(source) && content == "new content";
+        ResultTools.try_(Fs.deleteFile(path));
+        return Ok(replaced && !Fs.exists(path));
     }
 
     /** The env-inheritance half of the probe. A POSIX host reads the

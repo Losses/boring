@@ -565,7 +565,11 @@ class DartDecl {
                 case Binary(_): 1;
                 case Unary(_): f.args.length;
             }) : (receiver ? 1 : 0);
-            final ret = types.of(f.ret);
+            final retType = DartType.isStdResultType(f.ret) ? switch (Context.follow(f.ret)) {
+                case TEnum(_, [ok, _]): ok;
+                case _: f.ret;
+            } : f.ret;
+            final ret = types.of(retType);
             final signature = if (isOperator) {
                 switch (op) {
                     case Binary(_): ret + " operator " + dartOperatorName(op) + "(" + info.name + " other)";

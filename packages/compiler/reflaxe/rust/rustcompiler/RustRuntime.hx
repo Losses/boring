@@ -62,6 +62,7 @@ impl Functional {
 
 
     public static final BYTES_BUFFER_SOURCE = '
+#[derive(Debug, Clone)]
 pub struct BytesBuffer {
     bytes: Vec<u8>,
 }
@@ -81,7 +82,7 @@ impl BytesBuffer {
         self.bytes.push(byte);
     }
 
-    pub fn add(&mut self, bytes: &Vec<u8>) {
+    pub fn add(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
     }
 
@@ -467,12 +468,13 @@ impl Fs {
         Ok(UString::from(String::from_utf8_lossy(&bytes).into_owned().as_str()))
     }
 
-    pub fn write_text(path: &UStr, data: &UStr) -> Result<(), FsError> {
+    pub fn write_text(path: &UStr, data: &UStr) -> Result<bool, FsError> {
         std::fs::write(path.to_utf8_lossy().as_str(), data.as_bytes())
+            .map(|_| true)
             .map_err(|e| FsError::host("writeText", path, e))
     }
 
-    pub fn append_text(path: &UStr, data: &UStr) -> Result<(), FsError> {
+    pub fn append_text(path: &UStr, data: &UStr) -> Result<bool, FsError> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -480,11 +482,13 @@ impl Fs {
             .open(path.to_utf8_lossy().as_str())
             .map_err(|e| FsError::host("appendText", path, e))?;
         file.write_all(&data.as_bytes())
+            .map(|_| true)
             .map_err(|e| FsError::host("appendText", path, e))
     }
 
-    pub fn make_dirs(path: &UStr) -> Result<(), FsError> {
+    pub fn make_dirs(path: &UStr) -> Result<bool, FsError> {
         std::fs::create_dir_all(path.to_utf8_lossy().as_str())
+            .map(|_| true)
             .map_err(|e| FsError::host("makeDirs", path, e))
     }
 
@@ -508,12 +512,13 @@ impl Fs {
         }
     }
 
-    pub fn delete_file(path: &UStr) -> Result<(), FsError> {
+    pub fn delete_file(path: &UStr) -> Result<bool, FsError> {
         std::fs::remove_file(path.to_utf8_lossy().as_str())
+            .map(|_| true)
             .map_err(|e| FsError::host("deleteFile", path, e))
     }
 
-    pub fn delete_tree(path: &UStr) -> Result<(), FsError> {
+    pub fn delete_tree(path: &UStr) -> Result<bool, FsError> {
         let text = path.to_utf8_lossy();
         let metadata = std::fs::symlink_metadata(text.as_str())
             .map_err(|e| FsError::host("deleteTree", path, e))?;
@@ -526,11 +531,13 @@ impl Fs {
             });
         }
         std::fs::remove_dir_all(text.as_str())
+            .map(|_| true)
             .map_err(|e| FsError::host("deleteTree", path, e))
     }
 
-    pub fn rename(from: &UStr, to: &UStr) -> Result<(), FsError> {
+    pub fn rename(from: &UStr, to: &UStr) -> Result<bool, FsError> {
         std::fs::rename(from.to_utf8_lossy().as_str(), to.to_utf8_lossy().as_str())
+            .map(|_| true)
             .map_err(|e| FsError::host("rename", from, e))
     }
 }

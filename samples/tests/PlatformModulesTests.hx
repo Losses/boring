@@ -22,48 +22,93 @@ import tests.PlatformModulesTestSupport;
 class PlatformModulesTests {
     @:test("std.Process runs a child with cwd and environment and std.Fs deletes its output", except = ["haxe"])
     public static function childProcessAndDelete():Void {
-        Test.equals(true, ProcessOps.hostProbe());
+        switch (ProcessOps.hostProbe()) {
+            case Ok(ok): Test.equals(true, ok);
+            case Err(e): Test.fail("hostProbe failed: " + PlatformModulesTestSupport.kindName(e));
+        }
     }
 
     @:test("std.Fs write append and read round-trip")
     public static function fsRoundTrip():Void {
-        PlatformModulesTestSupport.ensureDir();
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         final path = PlatformModulesTestSupport.textPath("roundtrip");
-        Test.equals("firstsecond", PlatformOps.writeAppendRead(path, "first", "second"));
+        switch (PlatformOps.writeAppendRead(path, "first", "second")) {
+            case Ok(text): Test.equals("firstsecond", text);
+            case Err(e): Test.fail("writeAppendRead failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals(true, Fs.exists(path));
         Test.equals(true, Fs.isDirectory(PlatformModulesTestSupport.DIR));
     }
 
     @:test("std.Fs rename replaces an existing file")
     public static function fsRenameReplace():Void {
-        PlatformModulesTestSupport.ensureDir();
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         final source = PlatformModulesTestSupport.textPath("rename-source");
         final destination = PlatformModulesTestSupport.textPath("rename-destination");
-        Fs.writeText(source, "new content");
-        Fs.writeText(destination, "old content");
-        Fs.rename(source, destination);
+        switch (Fs.writeText(source, "new content")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("writeText source failed: " + PlatformModulesTestSupport.kindName(e));
+        }
+        switch (Fs.writeText(destination, "old content")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("writeText destination failed: " + PlatformModulesTestSupport.kindName(e));
+        }
+        switch (Fs.rename(source, destination)) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("rename failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals(false, Fs.exists(source));
-        Test.equals("new content", Fs.readText(destination));
+        switch (Fs.readText(destination)) {
+            case Ok(text): Test.equals("new content", text);
+            case Err(e): Test.fail("readText failed: " + PlatformModulesTestSupport.kindName(e));
+        }
     }
 
     @:test("std.Fs deleteTree removes a directory and every entry under it")
     public static function fsDeleteTree():Void {
-        PlatformModulesTestSupport.ensureDir();
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         final root = PlatformModulesTestSupport.DIR + "/delete-tree";
-        Fs.makeDirs(root + "/a/b");
-        Fs.writeText(root + "/top.txt", "top");
-        Fs.writeText(root + "/a/b/leaf.txt", "leaf");
+        switch (Fs.makeDirs(root + "/a/b")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("makeDirs failed: " + PlatformModulesTestSupport.kindName(e));
+        }
+        switch (Fs.writeText(root + "/top.txt", "top")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("writeText top failed: " + PlatformModulesTestSupport.kindName(e));
+        }
+        switch (Fs.writeText(root + "/a/b/leaf.txt", "leaf")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("writeText leaf failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals("deleted", PlatformModulesTestSupport.deleteTreeOutcome(root));
         Test.equals(false, Fs.exists(root));
     }
 
     @:test("std.Fs deleteTree refuses a regular file", except = ["haxe"])
     public static function fsDeleteTreeFile():Void {
-        PlatformModulesTestSupport.ensureDir();
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         final file = PlatformModulesTestSupport.textPath("delete-tree-file");
-        Fs.writeText(file, "kept");
+        switch (Fs.writeText(file, "kept")) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("writeText failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals("NotDirectory", PlatformModulesTestSupport.deleteTreeOutcome(file));
-        Test.equals("kept", Fs.readText(file));
+        switch (Fs.readText(file)) {
+            case Ok(text): Test.equals("kept", text);
+            case Err(e): Test.fail("readText failed: " + PlatformModulesTestSupport.kindName(e));
+        }
     }
 
     @:test("std.Fs deleteTree reports a missing path as NotFound", except = ["haxe"])
@@ -75,9 +120,15 @@ class PlatformModulesTests {
 
     @:test("std.Fs makeDirs creates a nested directory")
     public static function fsMakeDirs():Void {
-        PlatformModulesTestSupport.ensureDir();
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         final nested = PlatformModulesTestSupport.DIR + "/a/b/c";
-        Test.equals(true, PlatformOps.makeDirsCheck(nested));
+        switch (PlatformOps.makeDirsCheck(nested)) {
+            case Ok(ok): Test.equals(true, ok);
+            case Err(e): Test.fail("makeDirsCheck failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals(true, Fs.isDirectory(PlatformModulesTestSupport.DIR + "/a/b"));
     }
 
@@ -92,8 +143,14 @@ class PlatformModulesTests {
 
     @:test("std.Fs readDir omits the dot entries")
     public static function fsReadDir():Void {
-        PlatformModulesTestSupport.ensureDir();
-        Test.equals(true, PlatformModulesTestSupport.noDotEntries(PlatformModulesTestSupport.DIR));
+        switch (PlatformModulesTestSupport.ensureDir()) {
+            case Ok(_): Test.ok(true);
+            case Err(e): Test.fail("ensureDir failed: " + PlatformModulesTestSupport.kindName(e));
+        }
+        switch (PlatformModulesTestSupport.noDotEntries(PlatformModulesTestSupport.DIR)) {
+            case Ok(ok): Test.equals(true, ok);
+            case Err(e): Test.fail("noDotEntries failed: " + PlatformModulesTestSupport.kindName(e));
+        }
         Test.equals(true, Fs.exists(PlatformModulesTestSupport.DIR));
     }
 

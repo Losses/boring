@@ -52,12 +52,147 @@ class RustType {
         this.state = state;
     }
 
+    static final directEnumCycleCache:Map<String, Bool> = [];
+    static final directEnumReachCache:Map<String, Bool> = [];
+
+    public static function hasDirectEnumCycle(root:EnumType):Bool {
+        final key = root.module + ":" + root.name;
+        final cached = directEnumCycleCache.get(key);
+        if (cached != null)
+            return cached;
+        var found = false;
+        final visiting:Map<String, Bool> = [];
+        for (ctor in root.constructs) {
+            switch (ctor.type) {
+                case TFun(args, _):
+                    for (arg in args) {
+                        if (typeReachesEnumDirectly(root, arg.t, visiting)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                case _:
+            }
+            if (found)
+                break;
+        }
+        directEnumCycleCache.set(key, found);
+        return found;
+    }
+
+    public static function typeReachesEnumDirectly(root:EnumType, t:Type, visiting:Map<String, Bool>, depth:Int = 0, ?visitedAnons:Array<AnonType>):Bool {
+        if (depth > 16)
+            return false;
+        var topCacheKey:Null<String> = null;
+        if (depth == 0) {
+            switch (t) {
+                case TType(def, _):
+                    final td = def.get();
+                    topCacheKey = root.module + ":" + root.name + "|T:" + td.module + ":" + td.name;
+                case TEnum(e, _):
+                    final en = e.get();
+                    topCacheKey = root.module + ":" + root.name + "|E:" + en.module + ":" + en.name;
+                case TInst(c, _):
+                    final cl = c.get();
+                    topCacheKey = root.module + ":" + root.name + "|C:" + cl.module + ":" + cl.name;
+                case _:
+            }
+            if (topCacheKey != null) {
+                final cached = directEnumReachCache.get(topCacheKey);
+                if (cached != null)
+                    return cached;
+            }
+        }
+        final result = typeReachesEnumDirectlyImpl(root, t, visiting, depth, visitedAnons);
+        if (topCacheKey != null)
+            directEnumReachCache.set(topCacheKey, result);
+        return result;
+    }
+
+    static function typeReachesEnumDirectlyImpl(root:EnumType, t:Type, visiting:Map<String, Bool>, depth:Int = 0, ?visitedAnons:Array<AnonType>):Bool {
+        if (depth > 16)
+            return false;
+        if (visitedAnons == null)
+            visitedAnons = [];
+        var cur = t;
+        while (true) {
+            switch (cur) {
+                case TType(def, _):
+                    final td = def.get();
+                    final tkey = "T:" + td.module + ":" + td.name;
+                    if (visiting.exists(tkey))
+                        return false;
+                    visiting.set(tkey, true);
+                    cur = Context.follow(cur, true);
+                case _:
+                    break;
+            }
+        }
+        return switch (Context.follow(cur)) {
+            case TAbstract(a, params) if (a.get().name == "Null" && params.length == 1):
+                typeReachesEnumDirectly(root, params[0], visiting, depth + 1, visitedAnons);
+            case TEnum(e, _):
+                final target = e.get();
+                if (target.module == root.module && target.name == root.name)
+                    return true;
+                final key = "E:" + target.module + ":" + target.name;
+                if (visiting.exists(key))
+                    return false;
+                visiting.set(key, true);
+                for (ctor in target.constructs) {
+                    switch (ctor.type) {
+                        case TFun(args, _):
+                            for (arg in args)
+                                if (typeReachesEnumDirectly(root, arg.t, visiting, depth + 1, visitedAnons))
+                                    return true;
+                        case _:
+                    }
+                }
+                false;
+            case TInst(c, _):
+                final cls = c.get();
+                final cn = cls.name;
+                if (cn == "Array" || cn == "String" || cn == "StringBuf" || cn == "Bytes" || cn == "BytesBuffer"
+                    || cls.module == "std.ReadOnlyArray" || cls.module == "std.SortedSet" || cls.module == "std.SortedMap"
+                    || cls.module == "std.HashMap" || cls.isExtern || cls.isInterface)
+                    return false;
+                final key = "C:" + cls.module + ":" + cls.name;
+                if (visiting.exists(key))
+                    return false;
+                visiting.set(key, true);
+                for (f in cls.fields.get()) {
+                    switch (f.kind) {
+                        case FVar(_, _):
+                            if (typeReachesEnumDirectly(root, f.type, visiting, depth + 1, visitedAnons))
+                                return true;
+                        case _:
+                    }
+                }
+                false;
+            case TAnonymous(a):
+                if (depth > 4)
+                    return false;
+                for (f in a.get().fields) {
+                    if (typeReachesEnumDirectly(root, f.type, visiting, depth + 1, visitedAnons))
+                        return true;
+                }
+                false;
+            case _: false;
+        };
+    }
+
     public function recursiveEnumField(t:Type, root:EnumType):String {
-        return switch (Context.follow(t)) {
-            case TEnum(e, _) if (e.get().module == root.module && e.get().name == root.name): "Box<" + root.name + ">";
-            case TInst(c, [element]) if (c.get().name == "Array"): "Vec<" + of(element) + ">";
+        return switch (t) {
             case TAbstract(a, params) if (a.get().name == "Null" && params.length == 1): "Option<" + recursiveEnumField(params[0], root) + ">";
-            case _: of(t);
+            case _:
+                switch (Context.follow(t)) {
+                    case TEnum(e, _) if (e.get().module == root.module && e.get().name == root.name): "Box<" + root.name + ">";
+                    case TEnum(_, _) if (typeReachesEnumDirectly(root, t, [])): "Box<" + of(t) + ">";
+                    case TInst(c, [element]) if (c.get().name == "Array"): "Vec<" + of(element) + ">";
+                    case TInst(_, _) if (typeReachesEnumDirectly(root, t, [])): "Box<" + of(t) + ">";
+                    case TAnonymous(_) if (typeReachesEnumDirectly(root, t, [])): "Box<" + of(t) + ">";
+                    case _: of(t);
+                }
         };
     }
 

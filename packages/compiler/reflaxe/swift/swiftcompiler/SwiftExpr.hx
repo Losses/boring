@@ -247,6 +247,7 @@ class SwiftExpr {
 
     /** Return type of the function currently being lowered; null outside function context. */
     var currentReturnType:Null<Type> = null;
+    var suppressHostEdgeCapture = false;
 
     public function new(imports:SwiftImports, types:SwiftType) {
         this.imports = imports;
@@ -5128,6 +5129,13 @@ class SwiftExpr {
             case TFun(_, r): r;
             case _: null;
         };
+        if (ret != null && SwiftType.isStdResultType(ret) && SwiftHostEdges.throws(key)) {
+            if (suppressHostEdgeCapture)
+                return key == "Fs.readDir" ? arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")") : text;
+            imports.runtime("BoringResult");
+            final inner = key == "Fs.readDir" ? arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")") : text;
+            return "(boringCapture { return try " + inner + " } as " + types.of(ret) + ")";
+        }
         if (ret != null && arrayElementType(ret) != null) {
             return arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")");
         }
@@ -6539,7 +6547,12 @@ class SwiftExpr {
                         out.push(indent(depth) + "let " + localName(v) + " = " + expr(init));
                     }
                 case PlainDecl(v, init):
-                    out.push(indent(depth) + "let " + localName(v) + " = " + expr(init));
+                    if (SwiftType.isStdResultType(v.t) && isDirectResultCall(init)) {
+                        imports.runtime("BoringResult");
+                        out.push(indent(depth) + "let " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }");
+                    } else {
+                        out.push(indent(depth) + "let " + localName(v) + " = " + expr(init));
+                    }
                 case OtherStatement(s, returnValue, isLast):
                     // Every side-effect statement renders: an earlier
                     // assignment demotes to a plain statement so a multi-
@@ -6550,16 +6563,26 @@ class SwiftExpr {
                     // outranks the enclosing function's return type.
                     final boundaryDestination = destination != null ? destination : currentReturnType;
                     if (returnValue != null) {
+                        if (statementArms && destination == null && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) {
+                            for (line in resultReturnLines(returnValue, depth))
+                                out.push(line);
+                            return out;
+                        }
                         valueIsReturn = true;
                         value = boundaryDestination != null
                             && StaticFieldHelper.isReadOnlyArrayType(boundaryDestination)
                             && SwiftArrayBoundary.isBoundary(returnValue.t,
                                 boundaryDestination) ? arrayBoundaryText(returnValue, boundaryDestination) : expr(returnValue);
+                    } else if (statementArms && switch (stripWrap(s).expr) { case TReturn(null): true; case _: false; }) {
+                        valueIsReturn = true;
+                        value = "";
                     } else {
                         valueIsReturn = false;
                         value = isLast && destination != null
                             && StaticFieldHelper.isReadOnlyArrayType(destination)
                             && SwiftArrayBoundary.isBoundary(s.t, destination) ? arrayBoundaryText(s, destination) : expr(s);
+                        if (statementArms && !valueIsReturn && containsThrowingCall(s))
+                            value = "try " + value;
                     }
                 case MissingInit(s):
                     Context.error("swift target: declaration without initializer has no lowering", s.pos);
@@ -6580,7 +6603,7 @@ class SwiftExpr {
             // statement-position arms whose last step is an explicit
             // `return` emit the return: it returns from the enclosing
             // function. (StatementArmReturnPreserved)
-            out.push(indent(depth) + "return " + value);
+            out.push(indent(depth) + (value == "" ? "return" : "return " + value));
         }
         return out;
     }
@@ -8151,7 +8174,11 @@ class SwiftExpr {
                     case TField(_, FStatic(c, cf)):
                         SwiftFallibility.isResultReturning(c.get().module, c.get().name, cf.get().name, true);
                     case TField(_, FInstance(c, _, cf)):
-                        SwiftFallibility.isResultReturning(c.get().module, c.get().name, cf.get().name, false);
+                        SwiftFallibility.isResultReturning(c.get().module, c.get().name, cf.get().name, false)
+                            || (switch (Context.follow(cf.get().type)) {
+                                case TFun(_, ret): SwiftType.isStdResultType(ret);
+                                case _: false;
+                            });
                     case TLocal(v):
                         switch (Context.follow(v.t)) {
                             case TFun(_, ret) if (SwiftType.isStdResultType(ret)): true;
@@ -8401,7 +8428,10 @@ class SwiftExpr {
                 out.push(line);
         }
         final kw = mutated.exists(v.id) ? "var" : "let";
+        final prevSuppress = suppressHostEdgeCapture;
+        suppressHostEdgeCapture = true;
         final callText = expr(prop.callExpr);
+        suppressHostEdgeCapture = prevSuppress;
         if (prop.mapFn == null) {
             out.push(indent(depth) + kw + " " + localName(v) + " = try " + callText);
             return out;
@@ -8427,7 +8457,10 @@ class SwiftExpr {
             for (line in stmtLines(p, depth))
                 out.push(line);
         }
+        final prevSuppress = suppressHostEdgeCapture;
+        suppressHostEdgeCapture = true;
         final callText = expr(prop.callExpr);
+        suppressHostEdgeCapture = prevSuppress;
         if (prop.mapFn == null) {
             out.push(indent(depth) + (isReturn ? "return " : "let " + name + " = ") + "try " + callText);
             return out;

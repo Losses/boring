@@ -2,8 +2,11 @@ package boring;
 
 import std.Env;
 import std.Fs;
+import std.FsError;
 import std.Path;
 import std.Process;
+import std.Result;
+import std.Result.ResultTools;
 
 /**
  * Host-edge exercises for the platform modules
@@ -19,21 +22,21 @@ class PlatformOps {
     }
 
     /** A whole file read back as text. */
-    public static function readText(path:String):String {
+    public static function readText(path:String):Result<String, FsError> {
         return Fs.readText(path);
     }
 
     /** Write, append, then read the file back. */
-    public static function writeAppendRead(path:String, first:String, second:String):String {
-        Fs.writeText(path, first);
-        Fs.appendText(path, second);
+    public static function writeAppendRead(path:String, first:String, second:String):Result<String, FsError> {
+        ResultTools.try_(Fs.writeText(path, first));
+        ResultTools.try_(Fs.appendText(path, second));
         return Fs.readText(path);
     }
 
     /** Create a nested directory tree and report it as a directory. */
-    public static function makeDirsCheck(path:String):Bool {
-        Fs.makeDirs(path);
-        return Fs.isDirectory(path);
+    public static function makeDirsCheck(path:String):Result<Bool, FsError> {
+        ResultTools.try_(Fs.makeDirs(path));
+        return Ok(Fs.isDirectory(path));
     }
 
     /** Whether a path names a directory; a missing path yields false. */
@@ -42,7 +45,7 @@ class PlatformOps {
     }
 
     /** The names of a directory (order is host-native and unspecified). */
-    public static function listDir(path:String):Array<String> {
+    public static function listDir(path:String):Result<Array<String>, FsError> {
         return Fs.readDir(path);
     }
 

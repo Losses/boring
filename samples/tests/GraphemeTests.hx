@@ -2,7 +2,6 @@ package tests;
 
 import boring.GraphemeOps;
 import std.Test;
-import std.UString;
 
 class GraphemeTests {
     @:test("cjk text counts one cluster per character")
@@ -15,8 +14,8 @@ class GraphemeTests {
 
     @:test("combining marks join their base character")
     public static function testCombiningMarks():Void {
-        final decomposed = UString.fromCodePoint(0x0065) + UString.fromCodePoint(0x0301);
-        final precomposed = UString.fromCodePoint(0x00E9);
+        final decomposed = TestData.cp(0x0065) + TestData.cp(0x0301);
+        final precomposed = TestData.cp(0x00E9);
         Test.equals(1, GraphemeOps.graphemeCount(decomposed));
         Test.equals(1, GraphemeOps.graphemeCount(precomposed));
         Test.equals(2, GraphemeOps.codePointCount(decomposed));
@@ -25,7 +24,7 @@ class GraphemeTests {
 
     @:test("hangul jamo runs form one cluster")
     public static function testHangul():Void {
-        final jamo = UString.fromCodePoint(0x1100) + UString.fromCodePoint(0x1161) + UString.fromCodePoint(0x11A8);
+        final jamo = TestData.cp(0x1100) + TestData.cp(0x1161) + TestData.cp(0x11A8);
         final syllables = "한국어";
         Test.equals(1, GraphemeOps.graphemeCount(jamo));
         Test.equals(3, GraphemeOps.graphemeCount(syllables));
@@ -43,10 +42,10 @@ class GraphemeTests {
 
     @:test("emoji sequences with joiners and modifiers form one cluster")
     public static function testEmojiSequences():Void {
-        final family = UString.fromCodePoint(0x1F468) + UString.fromCodePoint(0x200D) + UString.fromCodePoint(0x1F469) + UString.fromCodePoint(0x200D)
-            + UString.fromCodePoint(0x1F467) + UString.fromCodePoint(0x200D) + UString.fromCodePoint(0x1F466);
-        final thumbsUpWithTone = UString.fromCodePoint(0x1F44D) + UString.fromCodePoint(0x1F3FD);
-        final keycap = UString.fromCodePoint(0x0031) + UString.fromCodePoint(0xFE0F) + UString.fromCodePoint(0x20E3);
+        final family = TestData.cp(0x1F468) + TestData.cp(0x200D) + TestData.cp(0x1F469) + TestData.cp(0x200D)
+            + TestData.cp(0x1F467) + TestData.cp(0x200D) + TestData.cp(0x1F466);
+        final thumbsUpWithTone = TestData.cp(0x1F44D) + TestData.cp(0x1F3FD);
+        final keycap = TestData.cp(0x0031) + TestData.cp(0xFE0F) + TestData.cp(0x20E3);
         Test.equals(1, GraphemeOps.graphemeCount(family));
         Test.equals(7, GraphemeOps.codePointCount(family));
         Test.equals(1, GraphemeOps.graphemeCount(thumbsUpWithTone));
@@ -58,12 +57,12 @@ class GraphemeTests {
 
     @:test("regional indicators pair up")
     public static function testRegionalIndicators():Void {
-        final single = UString.fromCodePoint(0x1F1E8);
-        final china = UString.fromCodePoint(0x1F1E8) + UString.fromCodePoint(0x1F1F3);
-        final chinaJapan = UString.fromCodePoint(0x1F1E8)
-            + UString.fromCodePoint(0x1F1F3)
-            + UString.fromCodePoint(0x1F1EF)
-            + UString.fromCodePoint(0x1F1F5);
+        final single = TestData.cp(0x1F1E8);
+        final china = TestData.cp(0x1F1E8) + TestData.cp(0x1F1F3);
+        final chinaJapan = TestData.cp(0x1F1E8)
+            + TestData.cp(0x1F1F3)
+            + TestData.cp(0x1F1EF)
+            + TestData.cp(0x1F1F5);
         Test.equals(1, GraphemeOps.graphemeCount(single));
         Test.equals(1, GraphemeOps.graphemeCount(china));
         Test.equals(2, GraphemeOps.graphemeCount(chinaJapan));
@@ -73,12 +72,12 @@ class GraphemeTests {
 
     @:test("devanagari conjuncts with a virama linker stay whole")
     public static function testDevanagariConjunct():Void {
-        final conjunct = UString.fromCodePoint(0x0915) + UString.fromCodePoint(0x094D) + UString.fromCodePoint(0x0915);
-        final withExtend = UString.fromCodePoint(0x0915)
-            + UString.fromCodePoint(0x094D)
-            + UString.fromCodePoint(0x0300)
-            + UString.fromCodePoint(0x0915);
-        final noSecondConsonant = UString.fromCodePoint(0x0915) + UString.fromCodePoint(0x094D) + UString.fromCodePoint(0x0020);
+        final conjunct = TestData.cp(0x0915) + TestData.cp(0x094D) + TestData.cp(0x0915);
+        final withExtend = TestData.cp(0x0915)
+            + TestData.cp(0x094D)
+            + TestData.cp(0x0300)
+            + TestData.cp(0x0915);
+        final noSecondConsonant = TestData.cp(0x0915) + TestData.cp(0x094D) + TestData.cp(0x0020);
         Test.equals(1, GraphemeOps.graphemeCount(conjunct));
         Test.equals(3, GraphemeOps.codePointCount(conjunct));
         Test.equals(1, GraphemeOps.graphemeCount(withExtend));
@@ -87,20 +86,20 @@ class GraphemeTests {
 
     @:test("prepend characters join the following cluster")
     public static function testPrepend():Void {
-        final arabicNumberSign = UString.fromCodePoint(0x0600) + UString.fromCodePoint(0x0031) + UString.fromCodePoint(0x0032);
+        final arabicNumberSign = TestData.cp(0x0600) + TestData.cp(0x0031) + TestData.cp(0x0032);
         Test.equals(2, GraphemeOps.graphemeCount(arabicNumberSign));
         Test.equals(3, GraphemeOps.codePointCount(arabicNumberSign));
-        Test.equals(UString.fromCodePoint(0x0600) + UString.fromCodePoint(0x0031), GraphemeOps.clusterAt(arabicNumberSign, 0));
+        Test.equals(TestData.cp(0x0600) + TestData.cp(0x0031), GraphemeOps.clusterAt(arabicNumberSign, 0));
     }
 
     @:test("cluster slicing clamps like the code-point tier")
     public static function testSlicing():Void {
-        final mixed = UString.fromCodePoint(0x1F44D)
-            + UString.fromCodePoint(0x1F3FD)
-            + UString.fromCodePoint(0x63D0)
-            + UString.fromCodePoint(0x6920);
+        final mixed = TestData.cp(0x1F44D)
+            + TestData.cp(0x1F3FD)
+            + TestData.cp(0x63D0)
+            + TestData.cp(0x6920);
         Test.equals(3, GraphemeOps.graphemeCount(mixed));
-        Test.equals(UString.fromCodePoint(0x1F44D) + UString.fromCodePoint(0x1F3FD), GraphemeOps.clusterSlice(mixed, 0, 1));
+        Test.equals(TestData.cp(0x1F44D) + TestData.cp(0x1F3FD), GraphemeOps.clusterSlice(mixed, 0, 1));
         Test.equals("提椠", GraphemeOps.clusterSlice(mixed, 1, 3));
         Test.equals(mixed, GraphemeOps.clampedSlice(mixed));
         Test.equals("", GraphemeOps.clusterSlice(mixed, 2, 1));
@@ -108,12 +107,12 @@ class GraphemeTests {
 
     @:test("parts enumerate every cluster and join back to the source")
     public static function testParts():Void {
-        final mixed = UString.fromCodePoint(0x1F44D)
-            + UString.fromCodePoint(0x1F3FD)
-            + UString.fromCodePoint(0x63D5)
-            + UString.fromCodePoint(0x6920);
+        final mixed = TestData.cp(0x1F44D)
+            + TestData.cp(0x1F3FD)
+            + TestData.cp(0x63D5)
+            + TestData.cp(0x6920);
         Test.equals(3, GraphemeOps.partCount(mixed));
-        Test.equals(UString.fromCodePoint(0x1F44D) + UString.fromCodePoint(0x1F3FD), GraphemeOps.firstPart(mixed));
+        Test.equals(TestData.cp(0x1F44D) + TestData.cp(0x1F3FD), GraphemeOps.firstPart(mixed));
         Test.equals("椠", GraphemeOps.lastPart(mixed));
         Test.equals(mixed, GraphemeOps.joinedParts(mixed));
         Test.equals(0, GraphemeOps.partCount(""));
@@ -121,10 +120,10 @@ class GraphemeTests {
 
     @:test("boundary offsets list every cluster edge in string units")
     public static function testBoundaries():Void {
-        final mixed = UString.fromCodePoint(0x1F44D)
-            + UString.fromCodePoint(0x1F3FD)
-            + UString.fromCodePoint(0x63D0)
-            + UString.fromCodePoint(0x0301);
+        final mixed = TestData.cp(0x1F44D)
+            + TestData.cp(0x1F3FD)
+            + TestData.cp(0x63D0)
+            + TestData.cp(0x0301);
         final mixedBoundaries = GraphemeOps.graphemeBoundaries(mixed);
         Test.equals(3, mixedBoundaries.length);
         Test.equals(0, mixedBoundaries[0]);
@@ -133,7 +132,7 @@ class GraphemeTests {
         final cjkBoundaries = GraphemeOps.graphemeBoundaries("提椠排版");
         Test.equals(5, cjkBoundaries.length);
         Test.equals(4, cjkBoundaries[4]);
-        final prepend = UString.fromCodePoint(0x0600) + UString.fromCodePoint(0x0031) + UString.fromCodePoint(0x0032);
+        final prepend = TestData.cp(0x0600) + TestData.cp(0x0031) + TestData.cp(0x0032);
         final prependBoundaries = GraphemeOps.graphemeBoundaries(prepend);
         Test.equals(3, prependBoundaries.length);
         Test.equals(2, prependBoundaries[1]);

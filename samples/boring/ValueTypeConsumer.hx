@@ -2,6 +2,7 @@ package boring;
 
 import boring.ValueTypeOps.FontFaceId;
 import boring.ValueTypeOps.Ic;
+import std.Result;
 
 /** Cross-module uses of both marked wrapper shapes. */
 @:dataClass
@@ -29,13 +30,11 @@ class ValueTypeConsumer {
     }
 
     public static function blankRejected():Bool {
-        var rejected = false;
-        try {
-            new FontFaceId(" ");
-        } catch (_:ValueException) {
-            rejected = true;
-        }
-        return rejected;
+        final res = FontFaceId.create(" ");
+        return switch (res) {
+            case Ok(_): false;
+            case Err(_): true;
+        };
     }
 
     public static function optionalIcPresent():Float {

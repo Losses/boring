@@ -1,7 +1,6 @@
 package boring;
 
 import std.StringBuf;
-import std.UStringException;
 
 private class NullableBufHolder {
     public final text:StringBuf;
@@ -35,20 +34,6 @@ class NullableBufFieldOps {
             return "";
         }
         holder.text.add(part);
-        return holder.render();
-    }
-
-    public static function caughtFault(present:Bool, lead:Int, part:String):String {
-        final holder = findHolder(present);
-        if (holder == null) {
-            return "";
-        }
-        try {
-            holder.text.addChar(lead);
-            holder.text.add(part);
-        } catch (error:UStringException) {
-            return "fault";
-        }
         return holder.render();
     }
 }

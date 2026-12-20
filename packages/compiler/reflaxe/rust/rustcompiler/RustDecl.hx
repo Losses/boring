@@ -2591,7 +2591,8 @@ class RustDecl {
                     pType = "&" + pType;
                 }
                 expr.setArgType(a.name, pType);
-                final mut = mutatedArg && !StringTools.startsWith(pType, "&mut") ? "mut " : "";
+                final needsOwnedOptVecMut = isNullArrayParamType(a.type) && StringTools.startsWith(pType, "Option<Vec<");
+                final mut = (mutatedArg || needsOwnedOptVecMut) && !StringTools.startsWith(pType, "&mut") ? "mut " : "";
                 final mentioned = argIsMentioned(f.expr, a.name) || coalescedParams.exists(a.name);
                 argsList.push(mut + (mentioned ? "" : "_") + RustImports.toSnakeCase(a.name) + ": " + pType);
             }
@@ -3473,8 +3474,10 @@ class RustDecl {
                     pType = "&" + pType;
                 }
                 expr.setArgType(a.name, pType);
+                final needsOwnedOptVecMut = isNullArrayParamType(a.type) && StringTools.startsWith(pType, "Option<Vec<");
+                final mut = needsOwnedOptVecMut ? "mut " : "";
                 final mentioned = argIsMentioned(f.expr, a.name) || coalescedParams.exists(a.name);
-                (mentioned ? "" : "_") + RustImports.toSnakeCase(a.name) + ": " + pType;
+                mut + (mentioned ? "" : "_") + RustImports.toSnakeCase(a.name) + ": " + pType;
             }
         ].join(", ");
         final allArgs = selfParam.length == 0 ? otherArgs : (otherArgs.length > 0 ? selfParam + ", " + otherArgs : selfParam);
@@ -3802,6 +3805,20 @@ class RustDecl {
     }
 
     function methodReturnType(t:Type, funcName:String):String {
+        if (RustType.isStdResultType(t)) {
+            return switch (Context.follow(t)) {
+                case TEnum(_, [ok, err]):
+                    final okStr = switch (funcName) {
+                        case "readU16": "u16";
+                        case "readU32": "u32";
+                        case "readF64" | "readF32" | "readF16": "crate::TiqianFloat";
+                        case "readAscii": "UString";
+                        case _: types.of(ok);
+                    };
+                    "Result<" + okStr + ", " + types.of(err) + ">";
+                case _: types.functionReturnOf(t);
+            };
+        }
         if (funcName == "readU16")
             return "u16";
         if (funcName == "readU32")
@@ -4100,7 +4117,7 @@ class RustDecl {
             } else {
                 final params = [
                     for (arg in o.args)
-                        RustImports.toSnakeCase(arg.name) + ": " + (EnumCycleDetector.isCyclic(en) ? types.recursiveEnumField(arg.type,
+                        RustImports.toSnakeCase(arg.name) + ": " + ((EnumCycleDetector.isCyclic(en) || RustType.hasDirectEnumCycle(en)) ? types.recursiveEnumField(arg.type,
                             en) : types.of(arg.type))
                 ].join(", ");
                 lines.push("    " + RustImports.toUpperCamelCase(o.name) + " { " + params + " },");

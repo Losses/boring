@@ -7,17 +7,15 @@
 
 package tests;
 
-import boring.ValueException;
 import boring.ValueRecord;
+import std.Result;
 
 class ValueRecordProbes {
     public static function ctorRejected(start:Int, end:Int):Bool {
-        var rejected = false;
-        try {
-            new ValueRecord(start, end, "probe");
-        } catch (_:ValueException) {
-            rejected = true;
-        }
-        return rejected;
+        final res = ValueRecord.create(start, end, "probe");
+        return switch (res) {
+            case Ok(_): false;
+            case Err(_): true;
+        };
     }
 }

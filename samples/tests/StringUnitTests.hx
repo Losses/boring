@@ -2,7 +2,6 @@ package tests;
 
 import boring.StringUnitOps;
 import std.Test;
-import std.UString;
 
 class StringUnitTests {
     @:test("code-unit reads and splits follow the unit domain")
@@ -35,7 +34,7 @@ class StringUnitTests {
         Test.equals(98, StringUnitOps.codeAt("ab", 1));
         Test.equals(true, StringUnitOps.codeAt("ab", 2) == null);
 
-        final text = "a" + UString.fromCodePoint(0x1F600) + "b";
+        final text = "a" + TestData.cp(0x1F600) + "b";
         Test.equals(97, StringUnitOps.codeAt(text, 0));
         Test.equals(0xD83D, StringUnitOps.codeAt(text, 1));
         Test.equals(0xDE00, StringUnitOps.codeAt(text, 2));
@@ -48,7 +47,7 @@ class StringUnitTests {
     // astral character and answers neither part.
     @:test("substr counts UTF-16 code units")
     public static function substrUnitDomain():Void {
-        final astral = UString.fromCodePoint(0x1F600);
+        final astral = TestData.cp(0x1F600);
         final text = "a" + astral + "b";
         Test.equals("a", StringUnitOps.unitCut(text, 0, 1));
         Test.equals(astral, StringUnitOps.unitCut(text, 1, 2));
@@ -81,7 +80,7 @@ class StringUnitTests {
 
     @:test("empty delimiter keeps a surrogate pair as two units")
     public static function splitEmptyDelimiterSurrogates():Void {
-        final astral = UString.fromCodePoint(0x1F600);
+        final astral = TestData.cp(0x1F600);
         final text = "a" + astral + "b";
         // Spec 15 defines s.length as the UTF-16 code unit count on every
         // target, so the astral pair counts as two units here too.

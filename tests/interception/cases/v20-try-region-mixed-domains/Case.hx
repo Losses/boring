@@ -1,4 +1,4 @@
-// expect: V20 TryRegionMixedDomains
+// expect: V20 BannedTryCatch
 import std.Console;
 import boring.VectorException;
 import std.UStringException;

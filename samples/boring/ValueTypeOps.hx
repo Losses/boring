@@ -1,5 +1,7 @@
 package boring;
 
+import std.Result;
+
 /**
  * The two value-wrapper shapes from the planned abstract-types
  * extension: an arithmetic Float wrapper and a validating String
@@ -31,11 +33,14 @@ abstract Ic(Float) from Float {
 
 @:valueType
 abstract FontFaceId(String) from String {
-    public function new(value:String) {
-        if (StringTools.trim(value) == "") {
-            throw new ValueException(BlankValue);
-        }
+    public inline function new(value:String)
         this = value;
+
+    public static function create(value:String):Result<FontFaceId, ValueError> {
+        if (StringTools.trim(value) == "") {
+            return Err(BlankValue);
+        }
+        return Ok(new FontFaceId(value));
     }
 
     public function toString():String

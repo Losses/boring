@@ -365,7 +365,8 @@ class RustImports {
         "unsized" => true,
         "virtual" => true,
         "yield" => true,
-        "try" => true
+        "try" => true,
+        "gen" => true
     ];
 
     static function rawSnakeCase(s:String):String {

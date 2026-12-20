@@ -2,7 +2,6 @@ package boring;
 
 #if swift_output
 import std.StringBuf;
-import std.UStringException;
 
 /**
     A `final StringBuf` field renders as a mutable unit array, so the
@@ -17,10 +16,8 @@ class MutableBufFieldOps {
     }
 
     public function append(text:String):Void {
-        try {
-            this.buf.add(text);
-            this.buf.add("\n");
-        } catch (e:UStringException) {}
+        this.buf.add(text);
+        this.buf.add("\n");
     }
 
     public function length():Int {

@@ -1,6 +1,8 @@
 package boring;
 
 import haxe.io.Bytes;
+import std.Result;
+import std.Result.ResultTools;
 
 /**
  * Cursor-based big-endian reader over an immutable byte buffer. Assembled u32
@@ -17,45 +19,48 @@ class BinaryReader {
         offset = 0;
     }
 
-    function ensureRemaining(length:Int):Void {
+    function ensureRemaining(length:Int):Result<Bool, VectorError> {
         if (bytes.length - offset < length) {
-            throw new VectorException(UnexpectedEof);
+            return Err(UnexpectedEof);
         }
+        return Ok(true);
     }
 
-    public function readU16():Int {
-        ensureRemaining(2);
+    public function readU16():Result<Int, VectorError> {
+        final _ok = ResultTools.try_(ensureRemaining(2));
         final value = (bytes.get(offset) << 8) | bytes.get(offset + 1);
         offset += 2;
-        return value;
+        return Ok(value);
     }
 
-    public function readU32():Int {
-        ensureRemaining(4);
+    public function readU32():Result<Int, VectorError> {
+        final _ok = ResultTools.try_(ensureRemaining(4));
         final value = (bytes.get(offset) << 24) | (bytes.get(offset + 1) << 16) | (bytes.get(offset + 2) << 8) | bytes.get(offset + 3);
         offset += 4;
-        return value;
+        return Ok(value);
     }
 
-    public function readF64():Float {
-        final high = readU32();
-        final low = readU32();
-        return haxe.io.FPHelper.i64ToDouble(low, high);
+    public function readF64():Result<Float, VectorError> {
+        final high = ResultTools.try_(readU32());
+        final low = ResultTools.try_(readU32());
+        return Ok(haxe.io.FPHelper.i64ToDouble(low, high));
     }
 
-    public function readF32():Float {
-        return Fp32.fromBits(readU32());
+    public function readF32():Result<Float, VectorError> {
+        final bits = ResultTools.try_(readU32());
+        return Ok(Fp32.fromBits(bits));
     }
 
-    public function readF16():Float {
-        return Fp32.fromBits(Fp16.f16ToF32Bits(readU16()));
+    public function readF16():Result<Float, VectorError> {
+        final bits = ResultTools.try_(readU16());
+        return Ok(Fp32.fromBits(Fp16.f16ToF32Bits(bits)));
     }
 
-    public function readAscii(length:Int):String {
-        ensureRemaining(length);
+    public function readAscii(length:Int):Result<String, VectorError> {
+        final _ok = ResultTools.try_(ensureRemaining(length));
         final text = bytes.getString(offset, length);
         offset += length;
-        return text;
+        return Ok(text);
     }
 
     public function remaining():Int {

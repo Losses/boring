@@ -170,8 +170,8 @@ object Main {
         var badMagicVariant: VectorException? = null
         try {
             VectorCodec.decode(hexToBytes("5858585800000000"))
-        } catch (error: VectorException) {
-            badMagicVariant = error
+        } catch (error: _BoringErr) {
+            badMagicVariant = error.payload as? VectorException
         }
         expectTrue("bad magic throws the BadMagic variant", badMagicVariant == VectorException.BadMagic)
 
@@ -179,16 +179,16 @@ object Main {
         var unknownWidthVariant: VectorException? = null
         try {
             VectorCodec.decode(hexToBytes("4252473400000000"))
-        } catch (error: VectorException) {
-            unknownWidthVariant = error
+        } catch (error: _BoringErr) {
+            unknownWidthVariant = error.payload as? VectorException
         }
         expectTrue("unknown width magic throws the BadMagic variant", unknownWidthVariant == VectorException.BadMagic)
 
         var truncatedVariant: VectorException? = null
         try {
             VectorCodec.decode(hexToBytes("4252473100000001"))
-        } catch (error: VectorException) {
-            truncatedVariant = error
+        } catch (error: _BoringErr) {
+            truncatedVariant = error.payload as? VectorException
         }
         expectTrue("truncated vector throws the UnexpectedEof variant", truncatedVariant == VectorException.UnexpectedEof)
 
@@ -196,16 +196,16 @@ object Main {
         var hugeCountVariant: VectorException? = null
         try {
             VectorCodec.decode(hexToBytes("42524731ffffffff"))
-        } catch (error: VectorException) {
-            hugeCountVariant = error
+        } catch (error: _BoringErr) {
+            hugeCountVariant = error.payload as? VectorException
         }
         expectTrue("huge count throws the CountOverflow variant", hugeCountVariant == VectorException.CountOverflow)
 
         var boundaryCountVariant: VectorException? = null
         try {
             VectorCodec.decode(hexToBytes("4252473180000000"))
-        } catch (error: VectorException) {
-            boundaryCountVariant = error
+        } catch (error: _BoringErr) {
+            boundaryCountVariant = error.payload as? VectorException
         }
         expectTrue("boundary count throws the CountOverflow variant", boundaryCountVariant == VectorException.CountOverflow)
 
@@ -213,8 +213,8 @@ object Main {
         try {
             val padded = hexToBytes(EXPECTED_HEX) + byteArrayOf(0)
             VectorCodec.decode(padded)
-        } catch (error: VectorException) {
-            trailingBytesVariant = error
+        } catch (error: _BoringErr) {
+            trailingBytesVariant = error.payload as? VectorException
         }
         expectTrue("trailing bytes throws the TrailingBytes variant", trailingBytesVariant == VectorException.TrailingBytes(1))
 

@@ -33,36 +33,44 @@ enum Result<T, E> {
 | Kotlin | Zero-allocation return-position `T` + `_BoringErr` throw/catch lowering. | Same `BORING_CAPTURE_STACK`, compile-time Haxe origin / `map_err` trail, pass-through of non-`_BoringErr` bugs, and automatic materialization on escape. |
 | Dart | Zero-allocation return-position `T` + `_BoringErr` throw/catch lowering. | Same `BORING_CAPTURE_STACK`, compile-time Haxe origin / `map_err` trail, pass-through of non-`_BoringErr` bugs, and automatic materialization on escape. |
 
-## Haxe construct (transitional exception model)
+## Banned Haxe constructs (`throw` and `try / catch`)
 
-> **Transitional status**: The `haxe.Exception` + `throw`/`catch` model documented below remains supported while existing fixtures and `tiqian` migrate to `std.Result<T, E>`.
+Both `throw` (`TThrow`) and `try / catch` (`TTry`) are permanently disallowed in Boring by `packages/compiler/Intercept.hx`:
 
-Haxe uses structured exceptions derived from `haxe.Exception` for error propagation. The `throw` expression accepts any value in plain Haxe; the translatable subset restricts it as ruled below.
+- **`V04 BannedThrow`**: `throw` is disallowed in Boring (`features/06`). Return `std.Result<T, E>` with `Ok(value)` or `Err(error)`, propagate with `ResultTools.try_(expr)` or `ResultTools.tryMap(expr, mapErr)`, and construct validating types via a static factory `create(...):std.Result<Self, E>`.
+- **`V20 BannedTryCatch`**: `try / catch` is disallowed in Boring (`features/06`). Match `std.Result<T, E>` exhaustively with `switch (result) { case Ok(v): ...; case Err(e): ...; }` or propagate with `ResultTools.try_(expr)` / `ResultTools.tryMap(expr, mapErr)`.
 
-```haxe
-if (magic != MAGIC) {
-	throw new VectorException(BadMagic);
-}
-```
+Every `V04` and `V20` check fires unconditionally on any `TThrow` or `TTry` node inside guarded roots, including typed `haxe.Exception` subclasses and single-domain `try / catch` regions. In the Haxe typed AST, these nodes are `haxe.macro.TypedExprDef.TThrow` and `haxe.macro.TypedExprDef.TTry`.
 
-Exceptions unwind the call stack until intercepted by a `try ... catch` block:
+### Replacement pattern
 
 ```haxe
-try {
-	VectorCodec.decode(bytes);
-} catch (error:VectorException) {
-	switch (error.error) {
-		case BadMagic:
-			Console.log("bad vector magic");
-		case TrailingBytes(remaining):
-			Console.log('trailing bytes in vector: $remaining');
-		case CountOverflow | UnexpectedEof:
-			Console.log(error.message);
+public static function decode(bytes:Bytes):std.Result<Array<GlyphMetrics>, VectorError> {
+	if (magic != MAGIC) {
+		return std.Result.Err(BadMagic);
 	}
+	return std.Result.Ok(records);
 }
 ```
 
-The failure identity is a Haxe enum as ruled in `docs/specs/features/01-enums-and-pattern-matching.md`; the exception class carries the enum instance:
+```haxe
+switch (VectorCodec.decode(bytes)) {
+	case Ok(records):
+		handle(records);
+	case Err(BadMagic):
+		Console.log("bad vector magic");
+	case Err(TrailingBytes(remaining)):
+		Console.log('trailing bytes in vector: $remaining');
+	case Err(CountOverflow | UnexpectedEof):
+		Console.log("decode failed");
+}
+```
+
+For constructors that validate inputs, expose a static factory returning `std.Result<Self, E>`.
+
+### Historical reference (`haxe.Exception` lowering)
+
+The historical `haxe.Exception` examples below document the prior exception lowering preserved in older fixtures while they migrate to `std.Result<T, E>`.
 
 ```haxe
 enum VectorError {
@@ -81,10 +89,6 @@ class VectorException extends haxe.Exception {
 	}
 }
 ```
-
-Throwing any value that is not an instance of such an enum-carrying `haxe.Exception` subclass is rejected before generation by the interception defined in `docs/specs/style/01-haxe-style-standard.md`. A bare `throw "string"`, a `throw` of a Haxe enum value without the exception wrapper, and a `throw` of `new haxe.Exception(message)` whose identity lives only in the message are all rejections.
-
-In the Haxe typed AST, exception operations are represented by `haxe.macro.TypedExprDef.TThrow(e:TypedExpr)` and `haxe.macro.TypedExprDef.TTry(e:TypedExpr, catches:Array<{v:TVar, expr:TypedExpr}>)`. In the macro expression AST, these map to `haxe.macro.Expr.ExprDef.EThrow` and `haxe.macro.Expr.ExprDef.ETry`.
 
 ## Current translations
 

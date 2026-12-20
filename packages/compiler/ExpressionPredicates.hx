@@ -68,14 +68,14 @@ class ExpressionPredicates {
         function walk(x:TypedExpr) {
             switch (x.expr) {
                 case TBinop(OpAssign, t, _) | TBinop(OpAssignOp(_), t, _):
-                    switch (stripCast(t).expr) {
+                    switch (stripWrap(t).expr) {
                         case TLocal(v) if (v.id == varId): found = true;
                         case _:
                     }
                 // An increment or decrement reassigns the local, so the
                 // declaration needs var even without a plain assignment.
                 case TUnop(OpIncrement, _, t) | TUnop(OpDecrement, _, t):
-                    switch (stripCast(t).expr) {
+                    switch (stripWrap(t).expr) {
                         case TLocal(v) if (v.id == varId): found = true;
                         case _:
                     }

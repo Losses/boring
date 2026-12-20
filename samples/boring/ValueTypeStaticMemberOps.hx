@@ -1,16 +1,16 @@
 package boring;
 
 #if (swift_output || dart_output)
+import std.Result;
+
 /**
     A value wrapper with static members. The samples had static value-type
     fields and operator statics, so a plain static factory and a static
-    member whose body throws were never emitted; Swift rendered both as
-    instance methods and dropped the throws marker on the factory.
+    member whose body returns Result were migrated from exceptions.
 **/
-class ValueTypeStaticMemberFault extends haxe.Exception {
-    public function new(message:String) {
-        super(message);
-    }
+enum ValueTypeStaticMemberError {
+    Blank;
+    Empty;
 }
 
 @:valueType
@@ -21,19 +21,19 @@ abstract ValueTypeStaticFace(String) from String {
     public static function plain(value:String):ValueTypeStaticFace
         return new ValueTypeStaticFace(value);
 
-    public static function of(value:String):ValueTypeStaticFace {
+    public static function of(value:String):Result<ValueTypeStaticFace, ValueTypeStaticMemberError> {
         if (StringTools.trim(value) == "")
-            throw new ValueTypeStaticMemberFault("blank");
-        return new ValueTypeStaticFace(value);
+            return Err(Blank);
+        return Ok(new ValueTypeStaticFace(value));
     }
 
     public static function units(value:String):Int
         return value.length;
 
-    public function requireText():String {
+    public function requireText():Result<String, ValueTypeStaticMemberError> {
         if (this.length == 0)
-            throw new ValueTypeStaticMemberFault("empty");
-        return this;
+            return Err(Empty);
+        return Ok(this);
     }
 
     public function toString():String
@@ -42,21 +42,27 @@ abstract ValueTypeStaticFace(String) from String {
 
 class ValueTypeStaticMemberOps {
     public static function describe(raw:String):String {
-        final face = ValueTypeStaticFace.of(raw);
-        return face.requireText();
+        final res = ValueTypeStaticFace.of(raw);
+        return switch (res) {
+            case Ok(face):
+                final textRes = face.requireText();
+                switch (textRes) {
+                    case Ok(text): text;
+                    case Err(_): "";
+                }
+            case Err(_): "";
+        };
     }
 
     public static function plainUnits(raw:String):Int
         return ValueTypeStaticFace.units(ValueTypeStaticFace.plain(raw).toString());
 
     public static function rejectsBlank(raw:String):Bool {
-        var rejected = false;
-        try {
-            ValueTypeStaticFace.of(raw);
-        } catch (_:ValueTypeStaticMemberFault) {
-            rejected = true;
-        }
-        return rejected;
+        final res = ValueTypeStaticFace.of(raw);
+        return switch (res) {
+            case Ok(_): false;
+            case Err(_): true;
+        };
     }
 }
 #else

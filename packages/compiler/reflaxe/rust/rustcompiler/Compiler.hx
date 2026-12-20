@@ -3111,7 +3111,11 @@ class Compiler extends PluginCompiler<Compiler> {
                                                     }
                                                 case TField(_, FStatic(cc, cf)):
                                                     final calleeName = cf.get().name;
-                                                    if (RustEmissionState.stdFsFallibleMember(cc.get().module, calleeName)
+                                                    final fsReturnsStdResult = switch (Context.follow(cf.get().type)) {
+                                                        case TFun(_, ret): RustType.isStdResultType(ret);
+                                                        case _: false;
+                                                    };
+                                                    if ((RustEmissionState.stdFsFallibleMember(cc.get().module, calleeName) && !fsReturnsStdResult)
                                                         || RustEmissionState.nodeFsExternFallibleMember(cc.get(), calleeName)) {
                                                         // A std.Fs host operation fails with the
                                                         // canonical std.FsError domain; a call the

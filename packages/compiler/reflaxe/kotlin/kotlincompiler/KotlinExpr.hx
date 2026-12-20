@@ -3085,7 +3085,11 @@ class KotlinExpr {
                     // write arm keeps all its writes. (MultiStatementArm)
                     if (valueExpr != null)
                         sideStmts.push(value);
-                    value = expr(s);
+                    value = switch (stripWrap(s).expr) {
+                        case TReturn(null): inTestRunnerLambda ? "return@run" : "return";
+                        case TReturn(ret): (inTestRunnerLambda ? "return@run " : "return ") + expr(ret);
+                        case _: expr(s);
+                    };
                     valueExpr = s;
                 case MissingInit(s):
                     Context.error("kotlin target: declaration without initializer has no lowering", s.pos);
@@ -8198,78 +8202,56 @@ class KotlinExpr {
                 // unchanged.
                 "String(Files.readAllBytes(Paths.get(" + p + ")), Charsets.UTF_8)";
             case "writeText":
-                "Files.write(Paths.get(" + p + "), (" + expr(args[1]) + ").toByteArray(Charsets.UTF_8))";
+                "run { Files.write(Paths.get(" + p + "), (" + expr(args[1]) + ").toByteArray(Charsets.UTF_8)); true }";
             case "appendText":
                 imports.require("java.nio.file.StandardOpenOption");
-                "Files.write(Paths.get("
+                "run { Files.write(Paths.get("
                 + p
                 + "), ("
                 + expr(args[1])
-                + ").toByteArray(Charsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND)";
+                + ").toByteArray(Charsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND); true }";
             case "makeDirs":
-                "Files.createDirectories(Paths.get(" + p + "))";
+                "run { Files.createDirectories(Paths.get(" + p + ")); true }";
             case "readDir":
                 "Files.newDirectoryStream(Paths.get(" + p + ")).use { s -> s.map { it.fileName.toString() }.toMutableList() }";
             case "isDirectory":
                 "Files.isDirectory(Paths.get(" + p + "))";
             case "deleteFile":
-                // stdlib/17: deleteFile removes a regular file, but Files.delete
-                // also removes an *empty* directory (a non-empty one raises
-                // DirectoryNotEmptyException, a case the Haxe failure model lacks). The
-                // target type therefore decides before the call: a directory
-                // entry raises IsDirectory and the directory survives the
-                // refusal. NOFOLLOW_LINKS keeps a symlink-to-directory a file
-                // entry, so the link itself is deleted as unlink does on the
-                // other targets. The path is bound once (guard, delete and error
-                // message share it) and the probe stays inside the try so
-                // Paths.get's InvalidPathException still maps to InvalidInput.
-                // There is no host exception to borrow a message from, so the
-                // synthesized IsDirectory names the POSIX condition as its
-                // nativeDetail.
                 imports.require("java.nio.file.LinkOption");
                 "run { val __fsDeletePath = " + p
                 + "; val __fsDeleteTarget = java.nio.file.Paths.get(__fsDeletePath)"
                 + "; if (java.nio.file.Files.isDirectory(__fsDeleteTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
-                + "throw FsException.IsDirectory(" + '"' + name + '"' + ", __fsDeletePath, \"EISDIR\")"
-                + " } else { java.nio.file.Files.delete(__fsDeleteTarget) } }";
+                + "throw _BoringErr(FsException.IsDirectory(" + '"' + name + '"' + ", __fsDeletePath, \"EISDIR\"), \"std/Fs.hx:0\")"
+                + " } else { java.nio.file.Files.delete(__fsDeleteTarget); true } }";
             case "deleteTree":
-                // stdlib/17: deleteTree removes a directory tree without following
-                // symbolic links; a path that is not a directory raises NotDirectory.
                 imports.require("java.nio.file.LinkOption");
                 "run { val __fsTreePath = " + p
                 + "; val __fsTreeTarget = java.nio.file.Paths.get(__fsTreePath)"
                 + "; if (java.nio.file.Files.exists(__fsTreeTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)"
                 + " && !java.nio.file.Files.isDirectory(__fsTreeTarget, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
-                + "throw FsException.NotDirectory(" + '"' + name + '"' + ", __fsTreePath, \"ENOTDIR\") }"
+                + "throw _BoringErr(FsException.NotDirectory(" + '"' + name + '"' + ", __fsTreePath, \"ENOTDIR\"), \"std/Fs.hx:0\") }"
                 + "; fun __fsDeleteEntry(entry: java.nio.file.Path) { "
                 + "if (java.nio.file.Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "
                 + "java.nio.file.Files.newDirectoryStream(entry).use { s -> s.forEach { __fsDeleteEntry(it) } } }"
                 + "; java.nio.file.Files.delete(entry) }"
-                + "; __fsDeleteEntry(__fsTreeTarget) }";
+                + "; __fsDeleteEntry(__fsTreeTarget); true }";
             case "rename":
                 imports.require("java.nio.file.StandardCopyOption");
-                "Files.move(Paths.get(" + p + "), Paths.get(" + expr(args[1])
-                + "), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)";
+                "run { Files.move(Paths.get(" + p + "), Paths.get(" + expr(args[1])
+                + "), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); true }";
             case _:
                 Context.error("std.Fs has no lowering for member " + name, fn.pos);
                 "null";
         };
-        // stdlib/17: exists/isDirectory are pre-checked predicates and keep
-        // their Bool return type. Every other member maps the host failure to
-        // std.FsException carrying the normalized std.FsError kind; the
-        // native message is attached as nativeDetail for display only.
         if (name == "exists" || name == "isDirectory") {
             return raw;
         }
+        imports.requireBoringErr();
         imports.requireType("std.FsException", "FsException");
         final op = '"' + name + '"';
         final detail = "e.message ?: e.toString()";
-        // The Kotlin lowering of an exception class exposes one companion
-        // factory per carried enum variant (the shape the generic emitter
-        // writes for `throw new FsException(FsError.NotFound(...))`), so the
-        // host mapping throws through that factory.
         final throwKind = function(kind:String):String {
-            return "throw FsException." + kind + "(" + op + ", " + p + ", " + detail + ")";
+            return "throw _BoringErr(FsException." + kind + "(" + op + ", " + p + ", " + detail + "), \"std/Fs.hx:0\")";
         };
         // A directory path is the EISDIR condition only for the members that read or
         // write one file: reading or writing a directory necessarily fails with

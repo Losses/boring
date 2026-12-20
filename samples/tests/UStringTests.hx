@@ -2,7 +2,6 @@ package tests;
 
 import boring.UStringOps;
 import std.Test;
-import std.UString;
 
 class UStringTests {
     @:test("ascii content counts and reads through the general tier")
@@ -41,8 +40,8 @@ class UStringTests {
     public static function testRoundTrip():Void {
         Test.equals("提椠排版", UStringOps.roundTrip("提椠排版"));
         Test.equals("𠀀一𠀁", UStringOps.roundTrip("𠀀一𠀁"));
-        Test.equals("𠀀", UString.fromCodePoint(0x20000));
-        Test.equals("一", UString.fromCodePoint(0x4E00));
+        Test.equals("𠀀", TestData.cp(0x20000));
+        Test.equals("一", TestData.cp(0x4E00));
     }
 
     @:test("character reversal keeps supplementary characters whole")

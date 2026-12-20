@@ -228,17 +228,12 @@ private func boringFsIsDirectory(_ path: [UInt16]) -> Bool {
     // this helper does not unwrap, so those call sites still classify as
     // FsError.other. (MacFSIsDirectoryCurrency)
     static final FS_ERROR = '
-private func boringFsError(_ operation: [UInt16], _ path: [UInt16], _ error: Error) -> FsException {
+private func boringFsError(_ operation: [UInt16], _ path: [UInt16], _ error: Error) -> BoringThrownErr {
     #if canImport(FoundationEssentials) || canImport(Darwin)
     let outer = error as NSError
     let detail = Array(outer.localizedDescription.utf16)
     var ns = outer
     #if canImport(Darwin)
-    // Foundation wraps the POSIX cause of its file helpers: the outer error is
-    // NSCocoaErrorDomain and the errno sits in NSUnderlyingErrorKey. Descend
-    // only into a POSIX underlying error, so an unrelated userInfo entry cannot
-    // reclassify a Cocoa error, and classify by that errno once for every
-    // helper. (UnderlyingPosixCause)
     var depth = 0
     while ns.domain == NSCocoaErrorDomain, depth < 4,
           let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError,
@@ -251,11 +246,11 @@ private func boringFsError(_ operation: [UInt16], _ path: [UInt16], _ error: Err
     if ns.domain == NSCocoaErrorDomain {
         switch ns.code {
         case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
-            return FsException(FsError.notFound(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.notFound(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case NSFileReadNoPermissionError, NSFileWriteNoPermissionError:
-            return FsException(FsError.permissionDenied(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.permissionDenied(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case NSFileWriteFileExistsError:
-            return FsException(FsError.alreadyExists(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.alreadyExists(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         default:
             break
         }
@@ -264,24 +259,24 @@ private func boringFsError(_ operation: [UInt16], _ path: [UInt16], _ error: Err
     if ns.domain == NSPOSIXErrorDomain {
         switch Int32(ns.code) {
         case ENOENT:
-            return FsException(FsError.notFound(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.notFound(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case ENOTDIR:
-            return FsException(FsError.notDirectory(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.notDirectory(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case EACCES, EPERM:
-            return FsException(FsError.permissionDenied(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.permissionDenied(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case EEXIST:
-            return FsException(FsError.alreadyExists(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.alreadyExists(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case EINVAL, ENAMETOOLONG:
-            return FsException(FsError.invalidInput(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.invalidInput(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         case EISDIR:
-            return FsException(FsError.isDirectory(operation: operation, path: path, nativeDetail: detail))
+            return BoringThrownErr(payload: FsError.isDirectory(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
         default:
             break
         }
     }
-    return FsException(FsError.other(operation: operation, path: path, nativeDetail: detail))
+    return BoringThrownErr(payload: FsError.other(operation: operation, path: path, nativeDetail: detail), origin: "std/Fs.hx:0")
     #else
-    return FsException(FsError.other(operation: operation, path: path, nativeDetail: Array(String(describing: error).utf16)))
+    return BoringThrownErr(payload: FsError.other(operation: operation, path: path, nativeDetail: Array(String(describing: error).utf16)), origin: "std/Fs.hx:0")
     #endif
 }
 ';
@@ -296,28 +291,29 @@ private func boringFsReadText(_ path: [UInt16]) throws -> [UInt16] {
         throw boringFsError(Array("readText".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("readText".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("readText".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_WRITE_TEXT = '
-private func boringFsWriteText(_ path: [UInt16], _ data: [UInt16]) throws {
+private func boringFsWriteText(_ path: [UInt16], _ data: [UInt16]) throws -> Bool {
     #if canImport(FoundationEssentials) || canImport(Darwin)
     do {
         let bytes = Data(String(decoding: data, as: UTF16.self).utf8)
         try bytes.write(to: URL(fileURLWithPath: String(decoding: path, as: UTF16.self)))
+        return true
     } catch {
         throw boringFsError(Array("writeText".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("writeText".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("writeText".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_APPEND_TEXT = '
-private func boringFsAppendText(_ path: [UInt16], _ data: [UInt16]) throws {
+private func boringFsAppendText(_ path: [UInt16], _ data: [UInt16]) throws -> Bool {
     #if canImport(SystemPackage)
     do {
         let handle = try FileDescriptor.open(FilePath(String(decoding: path, as: UTF16.self)), .writeOnly,
@@ -325,25 +321,27 @@ private func boringFsAppendText(_ path: [UInt16], _ data: [UInt16]) throws {
         let _ = try handle.closeAfter {
             try Array(String(decoding: data, as: UTF16.self).utf8).withUnsafeBytes { try handle.writeAll($0) }
         }
+        return true
     } catch {
         throw boringFsError(Array("appendText".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("appendText".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("appendText".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_MAKE_DIRS = '
-private func boringFsMakeDirs(_ path: [UInt16]) throws {
+private func boringFsMakeDirs(_ path: [UInt16]) throws -> Bool {
     #if canImport(FoundationEssentials) || canImport(Darwin)
     do {
         try FileManager.default.createDirectory(atPath: String(decoding: path, as: UTF16.self), withIntermediateDirectories: true)
+        return true
     } catch {
         throw boringFsError(Array("makeDirs".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("makeDirs".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("makeDirs".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
@@ -357,20 +355,15 @@ private func boringFsReadDir(_ path: [UInt16]) throws -> [[UInt16]] {
         throw boringFsError(Array("readDir".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("readDir".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("readDir".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_DELETE_FILE = '
-private func boringFsDeleteFile(_ path: [UInt16]) throws {
+private func boringFsDeleteFile(_ path: [UInt16]) throws -> Bool {
     #if canImport(FoundationEssentials) || canImport(Darwin)
     let text = String(decoding: path, as: UTF16.self)
-    // stdlib/17: deleteFile removes a regular file. FileManager.removeItem
-    // removes a directory tree recursively, so the target type decides before
-    // the call: a directory entry raises isDirectory and the tree survives.
-    // lstat keeps a symlink-to-directory a file entry, so the link itself is
-    // removed as unlink does on the other targets. (DeleteFileDirectoryGuard)
     #if canImport(Glibc)
     var info = Glibc.stat()
     let isDirectory = text.withCString { Glibc.lstat($0, &info) == 0 && (info.st_mode & mode_t(Glibc.S_IFMT)) == mode_t(Glibc.S_IFDIR) }
@@ -385,25 +378,24 @@ private func boringFsDeleteFile(_ path: [UInt16]) throws {
     let isDirectory = FileManager.default.fileExists(atPath: text, isDirectory: &directory) && directory.boolValue
     #endif
     if isDirectory {
-        throw FsException(FsError.isDirectory(operation: Array("deleteFile".utf16), path: path, nativeDetail: Array("EISDIR".utf16)))
+        throw BoringThrownErr(payload: FsError.isDirectory(operation: Array("deleteFile".utf16), path: path, nativeDetail: Array("EISDIR".utf16)), origin: "std/Fs.hx:0")
     }
     do {
         try FileManager.default.removeItem(atPath: text)
+        return true
     } catch {
         throw boringFsError(Array("deleteFile".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("deleteFile".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("deleteFile".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_DELETE_TREE = '
-private func boringFsDeleteTree(_ path: [UInt16]) throws {
+private func boringFsDeleteTree(_ path: [UInt16]) throws -> Bool {
     #if canImport(FoundationEssentials) || canImport(Darwin)
     let text = String(decoding: path, as: UTF16.self)
-    // stdlib/17: deleteTree removes a directory tree without following symbolic
-    // links; a path that is not a directory raises notDirectory.
     #if canImport(Glibc)
     var info = Glibc.stat()
     if text.withCString({ Glibc.lstat($0, &info) }) != 0 {
@@ -419,38 +411,41 @@ private func boringFsDeleteTree(_ path: [UInt16]) throws {
     #elseif canImport(FoundationEssentials)
     var directory = false
     if !FileManager.default.fileExists(atPath: text, isDirectory: &directory) {
-        throw FsException(FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)))
+        throw BoringThrownErr(payload: FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)), origin: "std/Fs.hx:0")
     }
     let isDirectory = directory
     #else
     var directory = ObjCBool(false)
     if !FileManager.default.fileExists(atPath: text, isDirectory: &directory) {
-        throw FsException(FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)))
+        throw BoringThrownErr(payload: FsError.notFound(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOENT".utf16)), origin: "std/Fs.hx:0")
     }
     let isDirectory = directory.boolValue
     #endif
     if !isDirectory {
-        throw FsException(FsError.notDirectory(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOTDIR".utf16)))
+        throw BoringThrownErr(payload: FsError.notDirectory(operation: Array("deleteTree".utf16), path: path, nativeDetail: Array("ENOTDIR".utf16)), origin: "std/Fs.hx:0")
     }
     do {
         try FileManager.default.removeItem(atPath: text)
+        return true
     } catch {
         throw boringFsError(Array("deleteTree".utf16), path, error)
     }
     #else
-    throw FsException(FsError.unavailable(operation: Array("deleteTree".utf16), path: path))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("deleteTree".utf16), path: path), origin: "std/Fs.hx:0")
     #endif
 }
 ';
 
     static final FS_RENAME = '
-private func boringFsRename(_ from: [UInt16], _ to: [UInt16]) throws {
+private func boringFsRename(_ from: [UInt16], _ to: [UInt16]) throws -> Bool {
     #if canImport(Glibc)
     let result = String(decoding: from, as: UTF16.self).withCString { source in String(decoding: to, as: UTF16.self).withCString { target in Glibc.rename(source, target) } }
     if result != 0 { throw boringFsError(Array("rename".utf16), from, NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil)) }
+    return true
     #elseif canImport(Darwin)
     let result = String(decoding: from, as: UTF16.self).withCString { source in String(decoding: to, as: UTF16.self).withCString { target in Darwin.rename(source, target) } }
     if result != 0 { throw boringFsError(Array("rename".utf16), from, NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil)) }
+    return true
     #elseif canImport(WinSDK)
     let source = from + [UInt16(0)]
     let target = to + [UInt16(0)]
@@ -459,13 +454,10 @@ private func boringFsRename(_ from: [UInt16], _ to: [UInt16]) throws {
             MoveFileExW(s.baseAddress, t.baseAddress, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         }
     }
-    // Win32 MoveFileExW returns BOOL, and the Swift WinSDK overlay imports
-    // BOOL as Bool (nonzero is true): success is `result`, failure is
-    // `!result`. Comparing to 0 is the C spelling and does not typecheck
-    // on Windows (windows CI: binary operator == (Bool, Int)).
-    if !result { throw FsException(FsError.other(operation: Array("rename".utf16), path: from, nativeDetail: to + Array(": rename failed".utf16))) }
+    if !result { throw BoringThrownErr(payload: FsError.other(operation: Array("rename".utf16), path: from, nativeDetail: to + Array(": rename failed".utf16)), origin: "std/Fs.hx:0") }
+    return true
     #else
-    throw FsException(FsError.unavailable(operation: Array("rename".utf16), path: from))
+    throw BoringThrownErr(payload: FsError.unavailable(operation: Array("rename".utf16), path: from), origin: "std/Fs.hx:0")
     #endif
 }
 ';

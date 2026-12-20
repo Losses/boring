@@ -3094,7 +3094,7 @@ class TsExpr {
             case "exists" | "isDirectory": ": boolean";
             case "readText": ": string";
             case "readDir": ": string[]";
-            case _: "";
+            case _: ": boolean";
         };
         final retCast = switch (name) {
             case "exists" | "isDirectory": " as boolean";
@@ -3102,7 +3102,7 @@ class TsExpr {
             case "readDir": " as string[]";
             case _: "";
         };
-        final returns = (name == "writeText" || name == "appendText" || name == "makeDirs") ? false : true;
+        final returns = (name == "writeText" || name == "appendText" || name == "makeDirs" || name == "deleteFile" || name == "deleteTree" || name == "rename") ? false : true;
         // A path that does not exist is not a directory: the predicate
         // returns false, so the host stat error never escapes. That
         // is the cross-target ruling recorded for stdlib/17 (Kotlin, Dart and
@@ -3110,40 +3110,36 @@ class TsExpr {
         // the stat call; the unavailability throw above still escapes.
         // isDirectory is a non-fallible pre-checked predicate: every
         // statSync failure (missing, permission, not-a-directory) answers
-        // false and never raises an FsException; existsSync is already total.
+        // false and never fails; existsSync is already total.
         // deleteTree removes a directory tree without following symbolic links;
         // a path that is not a directory raises the ENOTDIR code the mapping reads.
         final rawBody = (name == "isDirectory")
             ? "try { return fs.statSync(p).isDirectory(); } catch { return false; }"
             : (name == "deleteTree")
             ? "if (!fs.lstatSync(p).isDirectory()) { throw Object.assign(new Error(\"ENOTDIR: not a directory, \" + p), { code: \"ENOTDIR\" }); } fs."
-                + member + ";"
-            : (returns ? "return fs." + member + retCast + ";" : "fs." + member + ";");
+                + member + "; return true;"
+            : (returns ? "return fs." + member + retCast + ";" : "fs." + member + "; return true;");
         // stdlib/17: a failing read/write member maps the host failure to
-        // std.FsException carrying the normalized std.FsError kind, the
+        // _BoringErr carrying the normalized std.FsError kind, the
         // operation and the path; the native error text is attached for
         // display only. The pre-checked predicates exists/isDirectory keep
         // their Bool return type and stay raw.
-        final exceptionName = imports.valueName("std.FsException", "FsException");
+        imports.runtime("_BoringErr");
         final kindTest = "const detail = String(e); const code = (e as { code?: string } | null)?.code;";
         function kindThrow(code:String, kind:String):String {
-            return " if (code === \"" + code + "\") { throw new " + exceptionName
-                + "({ kind: \"" + kind + "\", operation: \"" + name
-                + "\", path: p, nativeDetail: detail }); }";
+            return " if (code === \"" + code + "\") { throw new _BoringErr({ kind: \"" + kind + "\", operation: \"" + name
+                + "\", path: p, nativeDetail: detail }, \"std/Fs.hx:0\"); }";
         }
         final body = (name == "exists" || name == "isDirectory") ? rawBody : (
             "try { " + rawBody + " } catch (e) {"
             + " " + kindTest
             + kindThrow("ENOENT", "NotFound")
             + kindThrow("ENOTDIR", "NotDirectory")
-            + " if (code === \"EACCES\" || code === \"EPERM\") { throw new " + exceptionName
-            + "({ kind: \"PermissionDenied\", operation: \"" + name + "\", path: p, nativeDetail: detail }); }"
+            + " if (code === \"EACCES\" || code === \"EPERM\") { throw new _BoringErr({ kind: \"PermissionDenied\", operation: \"" + name + "\", path: p, nativeDetail: detail }, \"std/Fs.hx:0\"); }"
             + kindThrow("EEXIST", "AlreadyExists")
-            + " if (code === \"EINVAL\" || code === \"ENAMETOOLONG\") { throw new " + exceptionName
-            + "({ kind: \"InvalidInput\", operation: \"" + name + "\", path: p, nativeDetail: detail }); }"
+            + " if (code === \"EINVAL\" || code === \"ENAMETOOLONG\") { throw new _BoringErr({ kind: \"InvalidInput\", operation: \"" + name + "\", path: p, nativeDetail: detail }, \"std/Fs.hx:0\"); }"
             + kindThrow("EISDIR", "IsDirectory")
-            + " throw new " + exceptionName + "({ kind: \"Other\", operation: \"" + name
-            + "\", path: p, nativeDetail: detail });"
+            + " throw new _BoringErr({ kind: \"Other\", operation: \"" + name + "\", path: p, nativeDetail: detail }, \"std/Fs.hx:0\");"
             + " }"
         );
         // The module alias is a named structural type whose members return
@@ -3193,9 +3189,7 @@ class TsExpr {
             + " | undefined;"
             + " const fs = probe !== undefined ? probe(\"node:fs\") as HostFsModule"
             + upper
-            + " : null; if (fs === null) { throw new "
-            + exceptionName
-            + "({ kind: \"Unavailable\", operation: \"" + name + "\", path: p }); } "
+            + " : null; if (fs === null) { throw new _BoringErr({ kind: \"Unavailable\", operation: \"" + name + "\", path: p }, \"std/Fs.hx:0\"); } "
             + body
             + " };");
         return helper + "(" + rendered.join(", ") + ")";
@@ -3332,15 +3326,7 @@ class TsExpr {
         final names = payloadNames(ef);
         for (i in 0...args.length) {
             final pname = i < names.length ? names[i] : "v" + i;
-            final shorthand = switch (args[i].expr) {
-                case TLocal(v): v.name == pname;
-                case _: false;
-            }
-            if (shorthand) {
-                parts.push(pname);
-            } else {
-                parts.push(pname + ": " + expr(args[i]));
-            }
+            parts.push(pname + ": " + expr(args[i]));
         }
         // Object literals widen string members when they occur as call
         // arguments.  Keep the enum's discriminated-union type at the
@@ -3806,13 +3792,7 @@ class TsExpr {
     function objectLiteral(fields:Array<{name:String, expr:TypedExpr}>, freeze:Bool):String {
         final parts = [];
         for (f in fields) {
-            final shorthand = switch (f.expr.expr) {
-                case TLocal(v): v.name == f.name;
-                case _: false;
-            }
-            if (shorthand) {
-                parts.push(f.name);
-            } else if (freeze) {
+            if (freeze) {
                 parts.push(f.name + ": " + frozenValue(f.expr));
             } else if (isResultReturningCall(f.expr)) {
                 parts.push(f.name + ": " + materializeResultCall(f.expr));
@@ -4316,46 +4296,11 @@ class TsExpr {
     }
 
     function switchStatement(sw:TypedExpr, depth:Int):Array<String> {
-        final lines = switchReturn(sw, depth);
-        final hasSwitch = lines.length > 0 && StringTools.startsWith(StringTools.trim(lines[0]), "switch (");
-        final out:Array<String> = [];
-        for (line in lines) {
-            final marker = "return ";
-            final p = line.indexOf(marker);
-            if (p >= 0) {
-                out.push(line.substr(0, p) + line.substr(p + marker.length));
-                // Statement-position switch arms must not fall through to the
-                // next variant. Return-position arms retain their returns.
-                // Result switches lower to if/else or try/catch, where break is illegal.
-                if (hasSwitch) {
-                    out.push(indent(depth + 2) + "break;");
-                }
-            } else {
-                out.push(line);
-            }
-        }
-        return out;
+        return switchReturn(sw, depth, "");
     }
 
     function switchAssign(target:TypedExpr, sw:TypedExpr, depth:Int):Array<String> {
-        final lines = switchReturn(sw, depth);
-        final hasSwitch = lines.length > 0 && StringTools.startsWith(StringTools.trim(lines[0]), "switch (");
-        final prefix = indent(depth + 2) + "return ";
-        final out:Array<String> = [];
-        for (line in lines) {
-            if (StringTools.startsWith(line, prefix)) {
-                out.push(indent(depth + 2) + expr(target) + " = " + line.substr(prefix.length));
-                // Statement-position switch arms must not fall through to the
-                // next variant. Return-position arms retain their returns.
-                // Result switches lower to if/else or try/catch, where break is illegal.
-                if (hasSwitch) {
-                    out.push(indent(depth + 2) + "break;");
-                }
-            } else {
-                out.push(line);
-            }
-        }
-        return out;
+        return switchReturn(sw, depth, expr(target) + " = ");
     }
 
     function switchExpression(sw:TypedExpr):String {
@@ -4399,7 +4344,7 @@ class TsExpr {
         return null;
     }
 
-    function switchReturn(sw:TypedExpr, depth:Int):Array<String> {
+    function switchReturn(sw:TypedExpr, depth:Int, armTailPrefix:Null<String> = null):Array<String> {
         sw = stripWrap(sw);
         final switchParts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
@@ -4410,7 +4355,7 @@ class TsExpr {
             case TEnumIndex(inner): inner;
             case _: subj;
         }
-        final resultSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth);
+        final resultSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth, armTailPrefix);
         if (resultSwitch != null) {
             return resultSwitch;
         }
@@ -4437,11 +4382,11 @@ class TsExpr {
             pushNarrowedVariant(se, names[0]);
             if (armHasDeclarations(c.expr)) {
                 out.push(indent(depth + 1) + "{");
-                for (l in armLines(c.expr, depth + 2))
+                for (l in armLines(c.expr, depth + 2, armTailPrefix, true))
                     out.push(l);
                 out.push(indent(depth + 1) + "}");
             } else {
-                for (l in armLines(c.expr, depth + 2))
+                for (l in armLines(c.expr, depth + 2, armTailPrefix, true))
                     out.push(l);
             }
             popNarrowedVariant();
@@ -4450,11 +4395,11 @@ class TsExpr {
             out.push(indent(depth) + "  default:");
             if (armHasDeclarations(switchParts.def)) {
                 out.push(indent(depth + 1) + "{");
-                for (l in armLines(switchParts.def, depth + 2))
+                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true))
                     out.push(l);
                 out.push(indent(depth + 1) + "}");
             } else {
-                for (l in armLines(switchParts.def, depth + 2))
+                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true))
                     out.push(l);
             }
         }
@@ -4503,9 +4448,10 @@ class TsExpr {
         walk(e);
     }
 
-    function armLines(e:TypedExpr, depth:Int):Array<String> {
+    function armLines(e:TypedExpr, depth:Int, armTailPrefix:Null<String> = null, emitBreak:Bool = false):Array<String> {
         final out:Array<String> = [];
         var value:Null<String> = null;
+        var emittedReturn = false;
         seedNestedPatternBindings(e);
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
@@ -4518,29 +4464,59 @@ class TsExpr {
                     if (subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        out.push(indent(depth) + "const " + localName(v) + " = " + expr(init) + ";");
+                        final kw = mutated.exists(v.id) ? "let" : "const";
+                        final initText = (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init))
+                            ? materializeResultCall(init)
+                            : expr(init);
+                        out.push(indent(depth) + kw + " " + localName(v) + " = " + initText + ";");
                     }
                 case PlainDecl(v, init):
-                    out.push(indent(depth) + "const " + localName(v) + " = " + expr(init) + ";");
+                    final kw = mutated.exists(v.id) ? "let" : "const";
+                    final initText = (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init))
+                        ? materializeResultCall(init)
+                        : expr(init);
+                    out.push(indent(depth) + kw + " " + localName(v) + " = " + initText + ";");
                 case OtherStatement(s, _, isLast):
                     // A case body may carry statements before its value
                     // expression (an argument check that throws, a
                     // mutation); each renders before the branch value's
                     // return, and the final expression is the value.
-                    if (isLast) {
-                        value = expr(s);
-                    } else {
-                        for (l in stmtLines(s, depth))
-                            out.push(l);
+                    // In statement-position arms, a trailing bare `return;`
+                    // (TReturn(null)) lowers directly to a return statement.
+                    switch (stripWrap(s).expr) {
+                        case TReturn(ret) if (armTailPrefix != null):
+                            if (ret == null) {
+                                out.push(indent(depth) + "return;");
+                            } else {
+                                out.push(indent(depth) + "return " + returnValue(ret) + ";");
+                            }
+                            emittedReturn = true;
+                        case _:
+                            if (isLast) {
+                                value = expr(s);
+                            } else {
+                                for (l in stmtLines(s, depth))
+                                    out.push(l);
+                            }
                     }
                 case MissingInit(s):
                     Context.error("ts target: declaration without initializer has no lowering", s.pos);
             }
         }
+        if (emittedReturn && value == null) {
+            return out;
+        }
         if (value == null) {
             return fail(e, "variant switch arm has no value");
         }
-        out.push(indent(depth) + "return " + value + ";");
+        if (armTailPrefix == null) {
+            out.push(indent(depth) + "return " + value + ";");
+        } else {
+            out.push(indent(depth) + armTailPrefix + value + ";");
+            if (emitBreak) {
+                out.push(indent(depth) + "break;");
+            }
+        }
         return out;
     }
 
@@ -4633,14 +4609,14 @@ class TsExpr {
                     nullableBindings.set(v.id, true);
                 }
             case TBinop(OpAssign, t, _) | TBinop(OpAssignOp(_), t, _):
-                switch (t.expr) {
+                switch (stripWrap(t).expr) {
                     case TLocal(v): mutated.set(v.id, true);
                     case _:
                 }
             // An increment or decrement reassigns the local, so the
             // declaration needs let even without a plain assignment.
             case TUnop(OpIncrement, _, t) | TUnop(OpDecrement, _, t):
-                switch (t.expr) {
+                switch (stripWrap(t).expr) {
                     case TLocal(v): mutated.set(v.id, true);
                     case _:
                 }
@@ -5274,7 +5250,8 @@ class TsExpr {
         se:TypedExpr,
         cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
         def:Null<TypedExpr>,
-        depth:Int
+        depth:Int,
+        armTailPrefix:Null<String> = null
     ):Null<Array<String>> {
         final rp = TsType.stdResultParams(se.t);
         if (rp == null)
@@ -5304,7 +5281,7 @@ class TsExpr {
         final prop = matchResultPropagation(se, cases, def);
         if (prop != null) {
             if (prop.kind == "try") {
-                return [indent(depth) + "return " + expr(prop.subject) + ";"];
+                return [indent(depth) + (armTailPrefix == null ? "return " : armTailPrefix) + expr(prop.subject) + ";"];
             }
             final errType = types.of(rp.err);
             final exName = "__ex" + (resultTempCounter++);
@@ -5313,7 +5290,7 @@ class TsExpr {
             final mapped = renderResultMapCall(prop.mapFn, '($exName.payload as $errType)');
             return [
                 indent(depth) + 'try {',
-                indent(depth + 1) + 'return ${expr(prop.subject)};',
+                indent(depth + 1) + (armTailPrefix == null ? "return " : armTailPrefix) + '${expr(prop.subject)};',
                 indent(depth) + '} catch ($exName) {',
                 indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;',
                 indent(depth + 1) + '$exName.pushTrace("$site");',
@@ -5332,17 +5309,17 @@ class TsExpr {
             out.push(indent(depth) + "try {");
             out.push(indent(depth + 1) + 'const $okTmp = ${expr(se)};');
             for (c in okCases) {
-                for (l in armLinesWithResultOverride(c.expr, se, okEf.index, okTmp, depth + 1))
+                for (l in armLinesWithResultOverride(c.expr, se, okEf.index, okTmp, depth + 1, armTailPrefix))
                     out.push(l);
             }
             out.push(indent(depth) + '} catch ($exName) {');
             out.push(indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;');
             out.push(indent(depth + 1) + 'const $errTmp = $exName.payload as $errType;');
             if (errCases.length == 1) {
-                for (l in armLinesWithResultOverride(errCases[0].expr, se, errEf.index, errTmp, depth + 1))
+                for (l in armLinesWithResultOverride(errCases[0].expr, se, errEf.index, errTmp, depth + 1, armTailPrefix))
                     out.push(l);
             } else if (def != null) {
-                for (l in armLines(def, depth + 1))
+                for (l in armLines(def, depth + 1, armTailPrefix))
                     out.push(l);
             }
             out.push(indent(depth) + "}");
@@ -5360,22 +5337,22 @@ class TsExpr {
         };
         out.push(indent(depth) + 'if ($subjName.ok === true) {');
         for (c in okCases) {
-            for (l in armLines(c.expr, depth + 1))
+            for (l in armLines(c.expr, depth + 1, armTailPrefix))
                 out.push(l);
         }
         out.push(indent(depth) + '} else if ($subjName.ok === false) {');
         if (errCases.length == 1) {
-            for (l in armLines(errCases[0].expr, depth + 1))
+            for (l in armLines(errCases[0].expr, depth + 1, armTailPrefix))
                 out.push(l);
         } else if (def != null) {
-            for (l in armLines(def, depth + 1))
+            for (l in armLines(def, depth + 1, armTailPrefix))
                 out.push(l);
         }
         out.push(indent(depth) + '}');
         return out;
     }
 
-    function armLinesWithResultOverride(armExpr:TypedExpr, se:TypedExpr, efIndex:Int, replacement:String, depth:Int):Array<String> {
+    function armLinesWithResultOverride(armExpr:TypedExpr, se:TypedExpr, efIndex:Int, replacement:String, depth:Int, armTailPrefix:Null<String> = null):Array<String> {
         final seId = switch (se.expr) {
             case TLocal(v): v.id;
             case _: -1;
@@ -5401,7 +5378,7 @@ class TsExpr {
             TypedExprTools.iter(x, overrideWalk);
         }
         overrideWalk(armExpr);
-        final lines = armLines(armExpr, depth);
+        final lines = armLines(armExpr, depth, armTailPrefix);
         for (entry in saved) {
             if (entry.prev == null) subst.remove(entry.id) else subst.set(entry.id, entry.prev);
         }

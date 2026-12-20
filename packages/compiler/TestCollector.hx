@@ -188,7 +188,9 @@ import runtime.TestCore;
 import runtime.UString;
 import std.Env;
 import std.Fs;
+import std.FsError;
 import std.Path;
+import std.Result;
 import std.UStringException;
 import std.UStringFault;
 
@@ -360,43 +362,58 @@ class $mainName {
         };
         js.Syntax.code(\'globalThis.std.Env = {0};\', envOracle);
         var nodeFs:Dynamic = js.Syntax.code(\'require("node:fs")\');
+        var fsErr = function(op:String, p:String, e:Dynamic):Dynamic {
+            var detail = Std.string(e);
+            var code:Dynamic = js.Syntax.code(\'{0} && {0}.code\', e);
+            var err:FsError = if (code == "ENOENT") NotFound(op, p, detail)
+                else if (code == "ENOTDIR") NotDirectory(op, p, detail)
+                else if (code == "EACCES" || code == "EPERM") PermissionDenied(op, p, detail)
+                else if (code == "EEXIST") AlreadyExists(op, p, detail)
+                else if (code == "EINVAL" || code == "ENAMETOOLONG") InvalidInput(op, p, detail)
+                else if (code == "EISDIR") IsDirectory(op, p, detail)
+                else Other(op, p, detail);
+            return Err(err);
+        };
         var fsOracle = {
             exists: function(p:String):Bool {
                 return cast nodeFs.existsSync(p);
             },
-            readText: function(p:String):String {
+            readText: function(p:String):Result<String, FsError> {
                 try {
-                    return cast nodeFs.readFileSync(p, "utf8");
+                    return Ok(cast nodeFs.readFileSync(p, "utf8"));
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("readText", p, e);
                 }
             },
-            writeText: function(p:String, data:String):Void {
+            writeText: function(p:String, data:String):Result<Bool, FsError> {
                 try {
                     nodeFs.writeFileSync(p, data, "utf8");
+                    return Ok(true);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("writeText", p, e);
                 }
             },
-            appendText: function(p:String, data:String):Void {
+            appendText: function(p:String, data:String):Result<Bool, FsError> {
                 try {
                     nodeFs.appendFileSync(p, data, "utf8");
+                    return Ok(true);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("appendText", p, e);
                 }
             },
-            makeDirs: function(p:String):Void {
+            makeDirs: function(p:String):Result<Bool, FsError> {
                 try {
                     nodeFs.mkdirSync(p, {recursive: true});
+                    return Ok(true);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("makeDirs", p, e);
                 }
             },
-            readDir: function(p:String):Array<String> {
+            readDir: function(p:String):Result<Array<String>, FsError> {
                 try {
-                    return cast nodeFs.readdirSync(p);
+                    return Ok(cast nodeFs.readdirSync(p));
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("readDir", p, e);
                 }
             },
             isDirectory: function(p:String):Bool {
@@ -407,27 +424,37 @@ class $mainName {
                     return false;
                 }
             },
-            rename: function(from:String, to:String):Void {
+            rename: function(from:String, to:String):Result<Bool, FsError> {
                 try {
                     nodeFs.renameSync(from, to);
+                    return Ok(true);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(from + " -> " + to + ": " + Std.string(e));
+                    return fsErr("rename", from, e);
                 }
             },
-            deleteTree: function(p:String):Void {
+            deleteFile: function(p:String):Result<Bool, FsError> {
+                try {
+                    nodeFs.unlinkSync(p);
+                    return Ok(true);
+                } catch (e:Dynamic) {
+                    return fsErr("deleteFile", p, e);
+                }
+            },
+            deleteTree: function(p:String):Result<Bool, FsError> {
                 var st:Dynamic = null;
                 try {
                     st = nodeFs.lstatSync(p);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("deleteTree", p, e);
                 }
                 if (!st.isDirectory()) {
-                    throw new haxe.Exception(p + ": ENOTDIR: not a directory");
+                    return Err(NotDirectory("deleteTree", p, "ENOTDIR"));
                 }
                 try {
                     nodeFs.rmSync(p, {recursive: true});
+                    return Ok(true);
                 } catch (e:Dynamic) {
-                    throw new haxe.Exception(p + ": " + Std.string(e));
+                    return fsErr("deleteTree", p, e);
                 }
             }
         };

@@ -106,8 +106,17 @@ class DartType {
             case TFun(args, ret):
                 // Dart spells a function type with the return first.
                 of(ret) + " Function(" + [for (arg in args) of(arg.t)].join(", ") + ")";
-            case TAnonymous(_):
-                Context.error("anonymous structure types must be named typedefs before translation", Context.currentPos());
+            case TAnonymous(anon):
+                final resolved = resolveAnonymousStructTypedef(anon);
+                if (resolved != null) {
+                    final prefix = imports.type(resolved.module, resolved.name);
+                    return prefix.length > 0 ? prefix + "." + resolved.name : resolved.name;
+                }
+                final fields = anon.get().fields;
+                final fieldNames = [for (f in fields) f.name];
+                fieldNames.sort((a, b) -> Reflect.compare(a, b));
+                final pos = fields.length > 0 ? fields[0].pos : Context.currentPos();
+                Context.error("anonymous structure types must be named typedefs before translation (fields: " + fieldNames.join(", ") + ")", pos);
                 null;
             case TDynamic(_) | TMono(_):
                 fail(t);
@@ -298,6 +307,15 @@ class DartType {
 
     public static function isStdResultType(t:Null<Type>):Bool {
         return stdResultParams(t) != null;
+    }
+
+    static function resolveAnonymousStructTypedef(anon:Ref<AnonType>):Null<DefType> {
+        final def = DartDecl.structTypedefs.get(DartDecl.structureSignature(anon));
+        if (def != null) {
+            return def.get();
+        }
+        final unified = PolicyQueries.matchStructTypedefDefByUnification(anon, DartDecl.structTypedefs);
+        return unified == null ? null : unified.get();
     }
 
     function fail(t:Type):String {

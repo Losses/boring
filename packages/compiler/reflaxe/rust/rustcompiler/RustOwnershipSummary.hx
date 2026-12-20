@@ -283,7 +283,7 @@ class RustOwnershipSummary {
 
     static function isKnownMutatingMethodName(name:String):Bool {
         return switch (name) {
-            case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "reverse" | "sort" | "set" | "add" | "addChar": true;
+            case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "reverse" | "sort" | "set" | "add" | "addByte" | "addChar": true;
             case _: false;
         };
     }

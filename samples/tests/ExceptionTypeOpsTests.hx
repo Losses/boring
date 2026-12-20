@@ -12,7 +12,7 @@ class ExceptionTypeOpsTests {
     @:test("a base-typed exception instance is non-null")
     public static function testHasCause():Void {
         #if swift_output
-        final cause = new UStringException(UStringFault.InvalidCodePoint(1));
+        final cause = new UStringException(InvalidCodePoint(1));
         Test.equals(true, ExceptionTypeOps.hasCause(cause));
         #else
         Test.equals(true, true);

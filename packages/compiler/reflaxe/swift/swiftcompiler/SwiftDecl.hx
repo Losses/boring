@@ -364,7 +364,11 @@ class SwiftDecl {
             final receiver = ValueTypeSupport.hasReceiver(f.field);
             final start = isOperator ? 0 : (receiver ? 1 : 0);
             final name = isOperator ? swiftOperatorName(op) : f.field.name;
-            final ret = types.of(f.ret);
+            final retType = SwiftType.isStdResultType(f.ret) ? switch (Context.follow(f.ret)) {
+                case TEnum(_, [ok, _]): ok;
+                case _: f.ret;
+            } : f.ret;
+            final ret = types.of(retType);
             final head = if (isOperator) {
                 switch (op) {
                     case Binary(_): "    public static func " + name + "(lhs: " + info.name + ", rhs: " + info.name + ") -> " + ret + " {";

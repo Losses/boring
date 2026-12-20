@@ -4,7 +4,7 @@
 -cp packages/compiler/reflaxe/ts
 -cp samples
 -cp packages/registry/src
---macro Intercept.run(['samples', 'packages/registry/src'])
+--macro Intercept.run(['samples', 'packages/registry/src'], ['packages/registry/src/registry/Core.hx', 'packages/registry/src/registry/Json.hx', 'packages/registry/src/registry/Main.hx', 'packages/registry/src/registry/Semver.hx', 'samples/tests/RegistryParseArgsTests.hx'])
 --macro haxe.macro.Compiler.keep('std.Path')
 --macro tscompiler.Compiler.use()
 -D ts-output=packages/registry/gen

@@ -1,5 +1,6 @@
 package boring;
 
+import std.Result;
 import std.UString;
 
 /**
@@ -51,6 +52,10 @@ class RuntimeExportOps {
 
 	/** Re-encoding code points round-trips the string. */
 	public static function codePointsRoundTrip(text:String):String {
-		return UString.fromCodePoints(UString.toCodePoints(text));
+		final res = UString.fromCodePoints(UString.toCodePoints(text));
+		return switch (res) {
+			case Ok(s): s;
+			case Err(_): "";
+		};
 	}
 }

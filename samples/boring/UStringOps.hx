@@ -1,5 +1,6 @@
 package boring;
 
+import std.Result;
 import std.UString;
 
 /**
@@ -39,11 +40,19 @@ class UStringOps {
         for (index in 0...codes.length) {
             reversed.push(codes[codes.length - 1 - index]);
         }
-        return UString.fromCodePoints(reversed);
+        final res = UString.fromCodePoints(reversed);
+        return switch (res) {
+            case Ok(s): s;
+            case Err(_): "";
+        };
     }
 
     public static function roundTrip(text:String):String {
-        return UString.fromCodePoints(UString.toCodePoints(text));
+        final res = UString.fromCodePoints(UString.toCodePoints(text));
+        return switch (res) {
+            case Ok(s): s;
+            case Err(_): "";
+        };
     }
 
     /**

@@ -7,28 +7,35 @@ import boring.GlyphMetrics;
 import boring.VectorCodec;
 import boring.VectorError;
 import std.ReadOnlyArray;
+import std.Result;
 import std.Test;
 
 class VectorCodecTests {
     @:test("encode then decode returns the input records")
     public static function roundtrip():Void {
         final records:ReadOnlyArray<GlyphMetrics> = TestData.glyphSamples();
-        final decoded = VectorCodec.decode(VectorCodec.encode(records));
-        Test.equals(records, decoded, "decode(encode(records)) must equal the input");
+        switch (VectorCodec.decode(VectorCodec.encode(records))) {
+            case Ok(decoded): Test.equals(records, decoded, "decode(encode(records)) must equal the input");
+            case Err(_): Test.fail("decode(encode(records)) must succeed");
+        }
     }
 
     @:test("f32 blocks round trip every record")
     public static function roundtripF32():Void {
         final records:ReadOnlyArray<GlyphMetrics> = TestData.glyphSamples();
-        final decoded = VectorCodec.decode(VectorCodec.encode(records, F32));
-        Test.equals(records, decoded, "decode(encode(records, F32)) must equal the input");
+        switch (VectorCodec.decode(VectorCodec.encode(records, F32))) {
+            case Ok(decoded): Test.equals(records, decoded, "decode(encode(records, F32)) must equal the input");
+            case Err(_): Test.fail("decode(encode(records, F32)) must succeed");
+        }
     }
 
     @:test("f16 blocks round trip every record")
     public static function roundtripF16():Void {
         final records:ReadOnlyArray<GlyphMetrics> = TestData.glyphSamples();
-        final decoded = VectorCodec.decode(VectorCodec.encode(records, F16));
-        Test.equals(records, decoded, "decode(encode(records, F16)) must equal the input");
+        switch (VectorCodec.decode(VectorCodec.encode(records, F16))) {
+            case Ok(decoded): Test.equals(records, decoded, "decode(encode(records, F16)) must equal the input");
+            case Err(_): Test.fail("decode(encode(records, F16)) must succeed");
+        }
     }
 
     @:test("block lengths follow the width marker")
@@ -85,7 +92,7 @@ class VectorCodecTests {
 
     @:test("enum assertion")
     public static function testEnum():Void {
-        Test.equals(VectorError.BadMagic, VectorError.BadMagic);
+        Test.equals(BadMagic, BadMagic);
     }
 
     @:test("nan assertion using ok")
@@ -103,9 +110,15 @@ class VectorCodecTests {
     public static function asciiCodecsRoundTrip():Void {
         final writer = new BinaryWriter();
         writer.writeAscii("BRG9");
-        Test.equals("BRG9", new BinaryReader(writer.finish()).readAscii(4));
+        switch (new BinaryReader(writer.finish()).readAscii(4)) {
+            case Ok(text): Test.equals("BRG9", text);
+            case Err(_): Test.fail("readAscii(4) must succeed");
+        }
         final wide = new BinaryWriter();
         wide.writeAscii("汉");
-        Test.equals("汉", new BinaryReader(wide.finish()).readAscii(3));
+        switch (new BinaryReader(wide.finish()).readAscii(3)) {
+            case Ok(text): Test.equals("汉", text);
+            case Err(_): Test.fail("readAscii(3) must succeed");
+        }
     }
 }

@@ -6004,9 +6004,9 @@ class DartExpr {
             case "deleteTree":
                 // stdlib/17: deleteTree removes a directory tree without following
                 // symbolic links; a path that is not a directory raises NotDirectory.
-                final notDirectory = "throw " + qualifiedRef("std.FsException", "FsException") + "("
+                final notDirectory = "throw " + runtimeName("BoringThrownErr") + "("
                     + qualifiedRef("std.FsError", DartDecl.constructClassName("FsError", "NotDirectory"))
-                    + "(\"" + name + "\", __fsTreePath, \"ENOTDIR\"))";
+                    + "(\"" + name + "\", __fsTreePath, \"ENOTDIR\"), \"std/Fs.hx:0\")";
                 "((String __fsTreePath) { final __fsTreeType = FileSystemEntity.typeSync(__fsTreePath, followLinks: false); "
                 + "if (__fsTreeType != FileSystemEntityType.notFound && __fsTreeType != FileSystemEntityType.directory) { "
                 + notDirectory + "; } "
@@ -6017,25 +6017,18 @@ class DartExpr {
                 fail(fn, "std.Fs has no lowering for member " + name);
                 "null";
         };
-        // stdlib/17: exists/isDirectory are pre-checked predicates and keep
-        // their Bool return type. Every other member maps the dart:io failure
-        // to std.FsException carrying the normalized std.FsError kind; the
-        // native text is attached as nativeDetail for display only. The
-        // specific subclasses are matched before the errno ladder, and the
-        // ladder reads OSError.errorCode for the kinds without a subclass.
         if (name == "exists" || name == "isDirectory") {
             return raw;
         }
-        final exceptionRef = qualifiedRef("std.FsException", "FsException");
         final op = '"' + name + '"';
         final detail = "e.toString()";
         final kindThrow = function(kind:String):String {
-            return "throw " + exceptionRef + "("
+            return "throw " + runtimeName("BoringThrownErr") + "("
                 + qualifiedRef("std.FsError", DartDecl.constructClassName("FsError", kind))
-                + "(" + op + ", " + p + ", " + detail + "))";
+                + "(" + op + ", " + p + ", " + detail + "), \"std/Fs.hx:0\")";
         };
         final isValue = name == "readText" || name == "readDir";
-        final tryBody = isValue ? "return " + raw + "; " : raw + "; ";
+        final tryBody = isValue ? "return " + raw + "; " : raw + "; return true; ";
         return "(() { try { " + tryBody + "} "
             + "on PathNotFoundException catch (e) { " + kindThrow("NotFound") + "; } "
             + "on PathAccessException catch (e) { " + kindThrow("PermissionDenied") + "; } "
@@ -6176,6 +6169,16 @@ class DartExpr {
         final capture = runtimeName("boringCapture") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">";
         switch (stripWrap(e).expr) {
             case TCall(fn, args) if (args.length > 0):
+                final isInlineStatic = switch (stripWrap(fn).expr) {
+                    case TField(_, FStatic(cRef, _)):
+                        final cls = cRef.get();
+                        final m = cls.module != "" ? cls.module : (cls.pack.length == 0 ? cls.name : cls.pack.join(".") + "." + cls.name);
+                        m == "std.Fs" || m == "std.Env" || m == "std.Process" || m == "std.UStringPlatform" || m == "Std";
+                    case _: false;
+                };
+                if (isInlineStatic) {
+                    return capture + "(() => " + expr(e) + ")";
+                }
                 // Evaluate arguments outside the boringCapture closure so Dart's
                 // flow-analysis non-null promotion on outer locals is preserved.
                 final paramDecls = new Array<String>();

@@ -9,10 +9,4 @@ class NullableBufFieldTests {
         Test.equals("hi", NullableBufFieldOps.appendGuarded(true, "hi"));
         Test.equals("", NullableBufFieldOps.appendGuarded(false, "hi"));
     }
-
-    @:test("a stranded lead in a nullable buffer field faults through the catch")
-    public static function caughtFault():Void {
-        Test.equals("fault", NullableBufFieldOps.caughtFault(true, 0xD800, "x"));
-        Test.equals("", NullableBufFieldOps.caughtFault(false, 0xD800, "x"));
-    }
 }

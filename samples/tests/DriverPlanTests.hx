@@ -143,7 +143,7 @@ class DriverPlanTests {
     public static function comparison():Void {
         final baseline:ResultInput = {id: "baseline", text: '{"id":"same","name":"same","verdict":"pass"}\n'};
         final other:ResultInput = {id: "other", text: '{"id":"same","name":"same","verdict":"fail"}\n'};
-        final result = CompareCore.run([baseline, other], "baseline");
+        final result = CompareCore.run([baseline, other], "baseline", null);
         if (result.errors.length != 1 || result.errors[0] != "[other] Verdict mismatch on same: baseline=pass, actual=fail"
             || result.allIds.join(",") != "same") {
             throw new DriverException(InvalidConfig("driver comparison differs"));

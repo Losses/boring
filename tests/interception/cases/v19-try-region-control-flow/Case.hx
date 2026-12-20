@@ -1,4 +1,4 @@
-// expect: V19 TryRegionControlFlow
+// expect: V20 BannedTryCatch
 import std.Console;
 import boring.VectorException;
 

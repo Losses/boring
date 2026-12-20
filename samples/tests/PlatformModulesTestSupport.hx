@@ -2,15 +2,13 @@ package tests;
 
 import std.Fs;
 import std.FsError;
-import std.FsException;
+import std.Result;
+import std.Result.ResultTools;
 
 /**
  * Shared paths of the platform-module tests
  * (docs/specs/stdlib/17-platform-modules.md): test classes carry only
- * @:test methods, so the working directory and helpers live here. The
- * std.Fs face has no delete, so the tests are idempotent: every run
- * writes the same fixed paths and asserts on their contents, never on
- * the total contents of a directory that earlier runs may have filled.
+ * @:test methods, so the working directory and helpers live here.
  */
 class PlatformModulesTestSupport {
     public static final DIR = "out/platform-modules";
@@ -19,13 +17,17 @@ class PlatformModulesTestSupport {
         return DIR + "/" + name + ".txt";
     }
 
-    public static function ensureDir():Void {
-        Fs.makeDirs(DIR);
+    public static function ensureDir():Result<Bool, FsError> {
+        return Fs.makeDirs(DIR);
     }
 
     /** True when a name occurs in the directory listing. */
-    public static function hasEntry(dir:String, name:String):Bool {
-        final names = Fs.readDir(dir);
+    public static function hasEntry(dir:String, name:String):Result<Bool, FsError> {
+        final names = ResultTools.try_(Fs.readDir(dir));
+        return Ok(containsName(names, name));
+    }
+
+    static function containsName(names:Array<String>, name:String):Bool {
         for (i in 0...names.length) {
             if (names[i] == name) {
                 return true;
@@ -34,19 +36,17 @@ class PlatformModulesTestSupport {
         return false;
     }
 
-    /** `deleted`, or the FsError kind that deleteTree raised for the path. */
+    /** `deleted`, or the FsError kind that deleteTree returned for the path. */
     public static function deleteTreeOutcome(path:String):String {
-        var outcome = "deleted";
-        try {
-            Fs.deleteTree(path);
-        } catch (e:FsException) {
-            outcome = kindName(e.error);
-        }
-        return outcome;
+        final res = Fs.deleteTree(path);
+        return switch (res) {
+            case Ok(_): "deleted";
+            case Err(e): kindName(e);
+        };
     }
 
     /** The variant name of an FsError. */
-    static function kindName(error:FsError):String {
+    public static function kindName(error:FsError):String {
         return switch (error) {
             case NotFound(_, _, _): "NotFound";
             case PermissionDenied(_, _, _): "PermissionDenied";
@@ -56,12 +56,16 @@ class PlatformModulesTestSupport {
             case IsDirectory(_, _, _): "IsDirectory";
             case Unavailable(_, _): "Unavailable";
             case Other(_, _, _): "Other";
-        }
+        };
     }
 
     /** True when the listing is free of the dot entries. */
-    public static function noDotEntries(dir:String):Bool {
-        final names = Fs.readDir(dir);
+    public static function noDotEntries(dir:String):Result<Bool, FsError> {
+        final names = ResultTools.try_(Fs.readDir(dir));
+        return Ok(hasNoDotEntries(names));
+    }
+
+    static function hasNoDotEntries(names:Array<String>):Bool {
         for (i in 0...names.length) {
             if (names[i] == "." || names[i] == "..") {
                 return false;
