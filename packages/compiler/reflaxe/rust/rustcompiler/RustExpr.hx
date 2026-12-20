@@ -14522,10 +14522,15 @@ class RustExpr {
                 if ((name == "concat" || name == "concat_array") && isVecType(subj) && args.length == 1) {
                     final lhsElem = arrayElementType(subj.t);
                     final rhsElem = arrayElementType(args[0].t);
+                    final rhsExpr = expr(args[0]);
+                    final rhsIsOpt = isNullType(args[0].t) || isImplicitNullableLocal(args[0]) || isNoneInitializedLocal(args[0]);
+                    final extendStmt = rhsIsOpt
+                        ? "if let Some(ref __ext) = (" + rhsExpr + ") { result.extend(__ext.iter().cloned()); }"
+                        : "result.extend(" + rhsExpr + ".iter().cloned());";
                     if (lhsElem != null && rhsElem != null && isNullType(lhsElem) && !isNullType(rhsElem)) {
-                        return "{ let mut result = " + expr(subj) + ".iter().filter_map(|x| x.clone()).collect::<Vec<_>>(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
+                        return "{ let mut result = " + expr(subj) + ".iter().filter_map(|x| x.clone()).collect::<Vec<_>>(); " + extendStmt + " result }";
                     }
-                    return "{ let mut result = " + expr(subj) + ".to_vec(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
+                    return "{ let mut result = " + expr(subj) + ".to_vec(); " + extendStmt + " result }";
                 }
                 if (name == "shift" && isVecType(subj)) {
                     return "{ if " + expr(subj) + ".is_empty() { None } else { Some(" + mutableReceiver(subj) + ".remove(0)) } }";
@@ -17875,18 +17880,21 @@ class RustExpr {
                     return base;
                 return RustConversions.reinterpret("(" + base + ")", target);
             }
+            final alreadyUnwrapped = StringTools.endsWith(base, ".unwrap()") || StringTools.endsWith(base, ".unwrap_or(0)");
             // A collapsed Null<Int> renders its inner scalar; when that
             // scalar's domain is already the assignment target the
             // unwrap alone suffices.
             if ((target == "u32" || target == "i32") && isIntType(getNullInnerType(actual.t))) {
                 final innerDomain = RuntimeResidents.isResident(imports.selfModule) ? "i32" : "u32";
                 if (innerDomain == target) {
+                    if (alreadyUnwrapped)
+                        return base;
                     // Parentheses stay only when the base carries top-level
                     // operators that would change `.unwrap_or` binding.
                     return isSimpleValueText(base) ? base + ".unwrap_or(0)" : "(" + base + ".unwrap_or(0))";
                 }
             }
-            return RustConversions.reinterpret("(" + base + ".unwrap_or(0))", target);
+            return RustConversions.reinterpret(alreadyUnwrapped ? "(" + base + ")" : "(" + base + ".unwrap_or(0))", target);
         }
         if (!isIntType(actual.t))
             return rendered;
