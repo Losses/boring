@@ -1228,6 +1228,7 @@ class RustExpr {
                 if (stored != null
                     && !StringTools.startsWith(stored, "&")
                     && !StringTools.startsWith(stored, "Option<&Vec<")
+                    && !StringTools.startsWith(stored, "Option<&[")
                     && !isTypeCopy(a.tvar.t)
                     && !isNullType(a.tvar.t)) {
                     ownedNonCopyParamIds.set(a.tvar.id, true);
@@ -5796,7 +5797,7 @@ class RustExpr {
         if (!paramVarIds.exists(v.id))
             return false;
         final stored = argTypes.get(v.name);
-        return stored != null && StringTools.startsWith(stored, "Option<&Vec<");
+        return stored != null && (StringTools.startsWith(stored, "Option<&Vec<") || StringTools.startsWith(stored, "Option<&["));
     }
 
     function matchOptionScrutinee(subject:TypedExpr, subjectText:String):String {
@@ -16578,7 +16579,10 @@ class RustExpr {
     function ownedReadCloneText(arg:TypedExpr, text:String):String {
         switch (stripWrap(arg).expr) {
             case TLocal(v) if (isBorrowedOptVecParamLocal(v)):
-                return "(" + text + ").cloned()";
+                final stored = argTypes.get(v.name);
+                return (stored != null && StringTools.startsWith(stored, "Option<&["))
+                    ? "(" + text + ").map(|s| s.to_vec())"
+                    : "(" + text + ").cloned()";
             case TLocal(v) if (borrowedLoopVarIds.exists(v.id)):
                 return ownedLoopItemCloneText(arg.t, text);
             case _:
@@ -19816,13 +19820,13 @@ class RustExpr {
                         if (narrowed != null) {
                             argStr = "Some(" + narrowed + ")";
                         } else if (canBorrowRefCellFieldArg(arg, args, i, paramTypes, paramOffset, mutablePositions, receiverType)) {
-                            argStr = "(" + readOnlyReceiverText(arg) + ").as_ref()";
+                            argStr = "(" + readOnlyReceiverText(arg) + ").as_deref()";
                         } else if (StringTools.contains(rawArg, ".borrow()") || StringTools.contains(rawArg, ".borrow_mut()")
                             || StringTools.contains(argStr, ".borrow()") || StringTools.contains(argStr, ".borrow_mut()")) {
                             final innerRead = StringTools.endsWith(rawArg, ".clone()") ? rawArg : "(" + rawArg + ").clone()";
-                            argStr = "(&{ let __handle_read = " + innerRead + "; __handle_read }).as_ref()";
+                            argStr = "(&{ let __handle_read = " + innerRead + "; __handle_read }).as_deref()";
                         } else {
-                            argStr = "(" + argStr + ").as_ref()";
+                            argStr = "(" + argStr + ").as_deref()";
                         }
                     } else {
                         final rawArg = expr(arg);

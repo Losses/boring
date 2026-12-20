@@ -170,7 +170,7 @@ test("RustOwnershipSummary handles torn-off structs, &Struct, Option<&Vec>, and 
     expect(callBorrowedFn).not.toContain(".clone()");
 
     const optVecFn = fnSlice(rs, "chunk17_probe_sum_opt_vec");
-    expect(optVecFn).toContain("Option<&Vec<");
+    expect(optVecFn).toContain("Option<&[");
 
     const appendFn = fnSlice(rs, "chunk17_probe_append_item");
     expect(appendFn).toContain("&mut Vec<");

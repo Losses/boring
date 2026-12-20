@@ -64,6 +64,21 @@ class Chunk20Probe {
   public static function sumFromHolder(holder:Holder20):Int {
     return forwardRoToArr(holder.values);
   }
+
+  public static function sumOptArr(values:Null<Array<Int>>):Int {
+    if (values == null) {
+      return 0;
+    }
+    var total = 0;
+    for (i in 0...values.length) {
+      total += values[i];
+    }
+    return total;
+  }
+
+  public static function forwardArrToOpt(values:Array<Int>):Int {
+    return sumOptArr(values);
+  }
 }
 `;
 
@@ -77,9 +92,17 @@ fn chunk20_shared_slice_and_borrow() {
     let vec_data = vec![5u32, 10, 15];
     assert_eq!(Chunk20Probe::chunk20_probe_sum_read_only_arr(&vec_data), 30);
     assert_eq!(Chunk20Probe::chunk20_probe_sum_via_forward(&vec_data), 30);
+    assert_eq!(Chunk20Probe::chunk20_probe_forward_arr_to_opt(&vec_data), 30);
+
+    let opt_vec: Option<Vec<u32>> = Some(vec_data.clone());
+    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(opt_vec.as_deref()), 30);
+    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(None), 0);
 
     let shared = SharedSlice::from_vec(vec_data);
     assert_eq!(Chunk20Probe::chunk20_probe_forward_ro_to_arr(shared.as_slice()), 30);
+    let opt_shared: Option<SharedSlice<u32>> = Some(shared.clone());
+    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(opt_shared.as_deref()), 30);
+    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(None), 0);
 
     let holder: Holder20 = Chunk20Probe::chunk20_probe_wrap_escaping(shared.clone(), 42);
     assert!(holder.values.ptr_eq(&shared));
@@ -136,6 +159,8 @@ test("chunk20: zero-copy SharedSlice<T> and unified &[T] borrow", () => {
   expect(rs).toContain("pub fn chunk20_probe_forward_ro_to_arr(values: &[u32])");
   expect(rs).toContain("pub fn chunk20_probe_wrap_escaping(values: SharedSlice<u32>, tag: u32) -> Holder20");
   expect(rs).toContain("pub fn chunk20_probe_return_escaping(values: SharedSlice<u32>) -> SharedSlice<u32>");
+  expect(rs).toContain("pub fn chunk20_probe_sum_opt_arr(values: Option<&[u32]>) -> u32");
+  expect(rs).toContain("pub fn chunk20_probe_forward_arr_to_opt(values: &[u32]) -> u32");
   expect(rs).not.toContain(".to_vec()");
 
   const testsDir = path.join(outDir, "tests");

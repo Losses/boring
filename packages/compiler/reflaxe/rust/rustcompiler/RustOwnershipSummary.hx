@@ -654,6 +654,13 @@ class RustOwnershipSummary {
                             safe = false;
                             return;
                         }
+                case TCall(target, _):
+                    switch (stripDecorations(target).expr) {
+                        case TField(subj, FInstance(_, _, mf)) if (subj != null && containsBareLocal(subj) && mf.get().name == "copy"):
+                            safe = false;
+                            return;
+                        case _:
+                    }
                 case _:
             }
             TypedExprTools.iter(e, walk);
@@ -1167,6 +1174,14 @@ class RustOwnershipSummary {
                 final calleeBody = unwrapFuncBody(calleeRaw);
                 if (calleeBody == null
                     || !isReadOnlySliceArrayParam(calleeCls, calleeField, calleeBody, pname, calleeIsStatic, false, visited, cycleFlag, depth + 1))
+                    safe = false;
+                return;
+            }
+            if (RustDecl.isNullArrayParamType(pt)) {
+                final calleeRaw = fieldExpr(calleeCls, calleeField, calleeIsStatic);
+                final calleeBody = unwrapFuncBody(calleeRaw);
+                if (calleeBody == null
+                    || !isReadOnlyNullArrayParam(calleeCls, calleeField, calleeBody, pname, calleeIsStatic, false))
                     safe = false;
                 return;
             }

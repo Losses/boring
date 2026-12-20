@@ -2563,7 +2563,7 @@ class RustDecl {
                     else if (isMutableRefParamType(a.type) && !StringTools.startsWith(pType, "Rc<RefCell<"))
                         pType = "&mut " + pType;
                 } else if (isNullArrayParamType(a.type)
-                    && StringTools.startsWith(pType, "Option<Vec<")
+                    && (StringTools.startsWith(pType, "Option<Vec<") || StringTools.startsWith(pType, "Option<SharedSlice<"))
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, true, false)) {
                     pType = optVecRefTypeName(pType);
                 } else if (RustOwnershipSummary.isReadOnlyArrayParamType(a.type)
@@ -2713,18 +2713,18 @@ class RustDecl {
             return false;
         return switch (t) {
             case TAbstract(a, params) if (a.get().name == "Null" && params.length == 1):
-                switch (Context.follow(params[0])) {
-                    case TInst(c, cparams): c.get().name == "Array" && cparams.length == 1;
-                    case _: false;
-                }
+                RustOwnershipSummary.isArrayParamType(params[0]);
             case _: false;
         };
     }
 
     public static function optVecRefTypeName(pType:String):String {
-        return StringTools.startsWith(pType, "Option<Vec<")
-            ? "Option<&Vec<" + pType.substr("Option<Vec<".length)
-            : pType;
+        return if (StringTools.startsWith(pType, "Option<Vec<") && StringTools.endsWith(pType, ">>"))
+            "Option<&[" + pType.substr("Option<Vec<".length, pType.length - "Option<Vec<".length - 2) + "]>"
+        else if (StringTools.startsWith(pType, "Option<SharedSlice<") && StringTools.endsWith(pType, ">>"))
+            "Option<&[" + pType.substr("Option<SharedSlice<".length, pType.length - "Option<SharedSlice<".length - 2) + "]>"
+        else
+            pType;
     }
 
     public static function isVirtualOrInterfaceMethod(cls:Null<ClassType>, cf:ClassField, isStatic:Bool):Bool {
@@ -3442,7 +3442,7 @@ class RustDecl {
                 else if (argIsMutated(f.expr, a.name) && isMutableRefParamType(a.type) && !StringTools.startsWith(pType, "Rc<RefCell<")) pType = "&mut " + pType;
                 else if (interfaceShape == null
                     && isNullArrayParamType(a.type)
-                    && StringTools.startsWith(pType, "Option<Vec<")
+                    && (StringTools.startsWith(pType, "Option<Vec<") || StringTools.startsWith(pType, "Option<SharedSlice<"))
                     && isReadOnlyNullArrayParam(cls, f.field, f.expr, a.name, f.isStatic, isTraitImpl)) {
                     pType = optVecRefTypeName(pType);
                 } else if (interfaceShape == null

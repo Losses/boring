@@ -180,8 +180,8 @@ test("Chunk 9 lowers read-only Null<Array<T>> params to Option<&Vec<T>> with zer
   const outDir = compileProbe(dir, "Chunk9OptionVecRefParam", probeHaxe, "chunk9-probe");
   const rs = fs.readFileSync(path.join(outDir, "probe", "chunk9_option_vec_ref_param.rs"), "utf8");
 
-  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_inner_sum(items: Option<&Vec<Item>>, idx: u32) -> u32");
-  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_outer_forward(items: Option<&Vec<Item>>, idx: u32) -> u32");
+  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_inner_sum(items: Option<&[Item]>, idx: u32) -> u32");
+  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_outer_forward(items: Option<&[Item]>, idx: u32) -> u32");
   expect(rs).toContain("pub fn chunk9_option_vec_ref_param_return_owned(items: Option<Vec<Item>>) -> Option<Vec<Item>>");
   expect(rs).toContain("chunk9_option_vec_ref_param_inner_sum(items, idx)");
   expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(None, 0)");
@@ -189,7 +189,7 @@ test("Chunk 9 lowers read-only Null<Array<T>> params to Option<&Vec<T>> with zer
   expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(Some(&ctx.borrow().items), 0)");
   expect(rs).toContain("Some(&ctx.borrow().items), 0");
   expect(rs).toMatch(/with_sorted_map\([^;]*Some\(&ctx\.borrow\(\)\.items\), 0\)/);
-  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward((kept).as_ref(), 0)");
+  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward((kept).as_deref(), 0)");
   expect(rs).toMatch(/mutate_and_read\(\(w\)\.clone\(\), Some\(&\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)\)/);
 
   const testsDir = path.join(outDir, "tests");
