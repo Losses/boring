@@ -1222,11 +1222,7 @@ class KotlinExpr {
                                 case _: false;
                             };
                             if (!fromParam) {
-                                Context.error("constructor assigns "
-                                    + name
-                                    + " from another expression; assign the constructor parameter "
-                                    + name
-                                    + " directly", s.pos);
+                                return {render: true, initialized: name};
                             }
                             // The primary constructor performs this
                             // initialization from its parameter.
@@ -1418,7 +1414,11 @@ class KotlinExpr {
                 final typeAnn = switch (stripWrap(init).expr) {
                     case TConst(TNull) if (nullInitialized): ": " + types.of(v.t) + "?";
                     case TConst(TNull): ": " + types.of(v.t);
-                    default: "";
+                    default:
+                        if (kw == "var" && (isNullType(v.t) || switch (Context.follow(v.t)) { case TEnum(_, _): true; case _: false; }))
+                            ": " + types.of(v.t)
+                        else
+                            "";
                 };
                 var initText = switch (init.expr) {
                     case TFunction(fn): functionLiteralNamed(v.name, init, fn);
@@ -1467,6 +1467,10 @@ class KotlinExpr {
                 // initializer is also extracted to non-null, the widening
                 // must follow the extraction; a widening call placed first
                 // would apply to the nullable initializer receiver.
+                if (isFloatType(v.t) && StringTools.startsWith(initText, "(kotlin.math.") && StringTools.endsWith(initText, ").toInt()")) {
+                    initText = initText.substr(1, initText.length - 10);
+                    return [indent(depth) + '$kw ${localName(v)}$typeAnn = $initText'];
+                }
                 if (isIntOrLongType(emittedType(init)) && isFloatType(v.t)
                     && !floatRenderedBinops.exists(Std.string(init.pos))) {
                     // A ternary that widened its own integer arms already
@@ -1771,7 +1775,8 @@ class KotlinExpr {
             lines.push(indent(depth) + "}");
             lines.push(indent(depth) + buf + ".append(" + part + ")");
         } else {
-            final u = expr(args[0]);
+            final uRaw = expr(args[0]);
+            final u = isNullType(args[0].t) ? "(" + uRaw + "!!)" : uRaw;
             lines.push(indent(depth) + "if (" + stringBufTrailCond(u) + ") {");
             lines.push(indent(depth + 1) + "if (!(" + stringBufLeadCond(tail) + ")) {");
             lines.push(indent(depth + 2) + "throw " + stringBufFaultConstructor(u));
@@ -1892,6 +1897,17 @@ class KotlinExpr {
                     }
                 case _:
             }
+        }
+        if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
+            final out = ["run {"];
+            runBlockScopes.push(scanBlockOuterWrites(stmts));
+            for (s in stmts.slice(0, stmts.length - 1))
+                for (line in stmtLines(s, 1))
+                    out.push(line);
+            out.push(indent(1) + switchExpression(stmts[stmts.length - 1]));
+            runBlockScopes.pop();
+            out.push("}");
+            return out.join("\n");
         }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
@@ -2330,9 +2346,6 @@ class KotlinExpr {
                     case TEnum(r, _): r.get();
                     case _: return fail(e, "payload read subject is not a variant value");
                 };
-                if (Lambda.count(en.constructs) != 1) {
-                    return fail(e, "payload read of a multi-variant enum lowers inside a when arm only");
-                }
                 final owner = state.payloadEnumOwners.get(en.module);
                 final variant = switch (stripWrap(se).expr) {
                     case TLocal(v): enumVariants.get(v.id);
@@ -2345,8 +2358,22 @@ class KotlinExpr {
                 }
                 imports.requireType(en.module, en.name);
                 return (narrowed ? expr(se) : "(" + expr(se) + " as " + en.name + "." + ef.name + ")") + "." + payloadName(ef, index);
-            case TEnumIndex(_):
-                return fail(e, "enum index only lowers inside a variant switch");
+            case TEnumIndex(se):
+                final en = switch (Context.follow(se.t)) {
+                    case TEnum(r, _): r.get();
+                    case _: return fail(e, "enum index only lowers inside a variant switch");
+                };
+                imports.requireType(en.module, en.name);
+                final arms = [
+                    for (name => ef in en.constructs) {
+                        final hasPayload = switch (ef.type) {
+                            case TFun(_, _): true;
+                            case _: false;
+                        };
+                        (hasPayload ? "is " : "") + en.name + "." + name + " -> " + ef.index;
+                    }
+                ];
+                return "when (" + expr(se) + ") { " + arms.join("; ") + " }";
             case TFunction(f):
                 // A lambda body may run after (or without) the enclosing
                 // statement: render it in its own dominance scope.
@@ -2396,7 +2423,12 @@ class KotlinExpr {
                 final thenProofs = conditionProofs(c).thenPath;
                 addProofs(thenProofs);
                 addLocalProofs(thenProofs);
-                final thenText = expr(t);
+                final thenTextRaw = expr(t);
+                final thenText = switch (stripWrap(t).expr) {
+                    case TArray(_, _) if (isNullType(t.t) && !StringTools.endsWith(thenTextRaw, "!!") && conditionChecksNotNull(c, thenTextRaw)):
+                        thenTextRaw + "!!";
+                    case _: thenTextRaw;
+                };
                 restoreExtractions(armExtractions);
                 final afterThen = proofSnapshot();
                 restoreProofs(base);
@@ -2427,6 +2459,8 @@ class KotlinExpr {
                 return fail(e, "try region handles exactly one exception domain");
             case TBlock(stmts):
                 return blockExpression(stmts);
+            case TIf(_, _, null) | TWhile(_, _, _):
+                return "run {\n" + stmtLines(e, 1).join("\n") + "\n}";
             case _:
                 return fail(e, "expression has no Kotlin lowering in the subset: " + Std.string(e.expr));
         }
@@ -2965,18 +2999,88 @@ class KotlinExpr {
         initializations in the arm block and bind to property reads on the
         subject, which the `is` arm smart-casts to the variant type.
     **/
+    function valueSwitchExpression(subj:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>):String {
+        final arms:Array<String> = [];
+        for (c in cases) {
+            final pats = [for (v in c.values) expr(v)];
+            arms.push(pats.join(", ") + " -> " + valueSwitchArm(c.expr));
+        }
+        if (def != null) {
+            arms.push("else -> " + valueSwitchArm(def));
+        } else {
+            arms.push("else -> Unit");
+        }
+        return "when (" + expr(subj) + ") { " + arms.join("; ") + " }";
+    }
+
+    function valueSwitchArm(body:TypedExpr):String {
+        final stripped = stripWrap(body);
+        switch (stripped.expr) {
+            case TBlock(stmts) if (stmts.length == 0):
+                return "Unit";
+            case TBlock(stmts):
+                final lines:Array<String> = [];
+                for (i in 0...stmts.length) {
+                    final s = stripWrap(stmts[i]);
+                    if (i == stmts.length - 1) {
+                        switch (s.expr) {
+                            case TReturn(r) if (r != null): lines.push("return " + expr(r));
+                            case TReturn(_): lines.push("return");
+                            case TBreak: lines.push("break");
+                            case TContinue: lines.push("continue");
+                            case _:
+                                final isVoid = switch (Context.follow(s.t)) {
+                                    case TAbstract(a, _) if (a.get().name == "Void"): true;
+                                    case _: false;
+                                };
+                                if (isVoid) {
+                                    for (l in stmtLines(s, 0))
+                                        lines.push(l);
+                                } else {
+                                    lines.push(expr(s));
+                                }
+                        }
+                    } else {
+                        for (l in stmtLines(s, 0))
+                            lines.push(l);
+                    }
+                }
+                return "{ " + lines.join("; ") + " }";
+            case TReturn(r) if (r != null):
+                return "return " + expr(r);
+            case TReturn(_):
+                return "return";
+            case TBreak:
+                return "break";
+            case TContinue:
+                return "continue";
+            case _:
+                final isVoid = switch (Context.follow(stripped.t)) {
+                    case TAbstract(a, _) if (a.get().name == "Void"): true;
+                    case _: false;
+                };
+                if (isVoid || switch (stripped.expr) { case TIf(_): true; case _: false; }) {
+                    return "{ " + stmtLines(stripped, 0).join("; ") + " }";
+                }
+                return expr(stripped);
+        }
+    }
+
     function switchExpression(sw:TypedExpr):String {
         final parts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
             case _: return fail(sw, "not a switch");
         }
-        if (parts.def != null) {
-            return fail(sw, "variant switch carries a default arm (V15)");
-        }
         final subj = stripWrap(parts.subj);
         final se = switch (subj.expr) {
             case TEnumIndex(inner): inner;
-            case _: return fail(sw, "switch subject is not a variant index");
+            case _: null;
+        }
+        if (se == null) {
+            return valueSwitchExpression(subj, parts.cases, parts.def);
+        }
+        if (parts.def != null) {
+            return fail(sw, "variant switch carries a default arm (V15)");
         }
         final en = switch (se.t) {
             case TEnum(enumRef, _): enumRef.get();
@@ -3075,10 +3179,10 @@ class KotlinExpr {
                     if (subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        decls.push("val " + localName(v) + " = " + expr(init));
+                        decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + expr(init));
                     }
                 case PlainDecl(v, init):
-                    decls.push("val " + localName(v) + " = " + expr(init));
+                    decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + expr(init));
                 case OtherStatement(s, _, _):
                     // Every side-effect statement renders: an earlier
                     // assignment demotes to a plain statement so a multi-
@@ -3087,7 +3191,19 @@ class KotlinExpr {
                         sideStmts.push(value);
                     value = switch (stripWrap(s).expr) {
                         case TReturn(null): inTestRunnerLambda ? "return@run" : "return";
-                        case TReturn(ret): (inTestRunnerLambda ? "return@run " : "return ") + expr(ret);
+                        case TReturn(ret):
+                            final ctor = KotlinType.isStdResultType(currentReturnType) ? isStdResultCtorCall(ret) : null;
+                            if (ctor != null) {
+                                if (ctor.name == "Ok") {
+                                    "return " + expr(ctor.arg);
+                                } else {
+                                    imports.requireBoringErr();
+                                    final site = resultSiteLabel(ret.pos);
+                                    'throw _BoringErr(${expr(ctor.arg)}, "$site")';
+                                }
+                            } else {
+                                (inTestRunnerLambda ? "return@run " : "return ") + expr(ret);
+                            }
                         case _: expr(s);
                     };
                     valueExpr = s;
@@ -3096,7 +3212,7 @@ class KotlinExpr {
             }
         }
         if (value == null) {
-            return [fail(e, "variant switch arm has no value")];
+            return ["Unit"];
         }
         // Haxe unifies Int and Float; widen Int arm values to Float when the
         // switch's unified type is Float, or when the enclosing function
@@ -3719,6 +3835,18 @@ class KotlinExpr {
         return result;
     }
 
+    function conditionChecksNotNull(c:TypedExpr, targetText:String):Bool {
+        return switch (stripWrap(c).expr) {
+            case TBinop(OpBoolAnd, l, r):
+                conditionChecksNotNull(l, targetText) || conditionChecksNotNull(r, targetText);
+            case TBinop(OpNotEq, a, b) if (isNullLiteral(b)):
+                expr(a) == targetText;
+            case TBinop(OpNotEq, a, b) if (isNullLiteral(a)):
+                expr(b) == targetText;
+            case _: false;
+        };
+    }
+
     function conditionProofs(e:Null<TypedExpr>):{thenPath:{locals:Array<Int>, fields:Array<String>}, elsePath:{locals:Array<Int>, fields:Array<String>}} {
         final empty = function() return {locals: [], fields: []};
         if (e == null)
@@ -4011,10 +4139,12 @@ class KotlinExpr {
             case TIf(c, t, f) if (f != null):
                 final base = proofSnapshot();
                 addProofs(conditionProofs(c).thenPath);
-                final thenNullable = presenceOf(t) == MaybeAbsent;
+                final thenNullable = presenceOf(t) == MaybeAbsent
+                    || (isNullType(t.t) && switch (stripWrap(t).expr) { case TArray(_, _): true; case _: false; });
                 restoreProofs(base);
                 addProofs(conditionProofs(c).elsePath);
-                final elseNullable = presenceOf(f) == MaybeAbsent;
+                final elseNullable = presenceOf(f) == MaybeAbsent
+                    || (isNullType(f.t) && switch (stripWrap(f).expr) { case TArray(_, _): true; case _: false; });
                 restoreProofs(base);
                 !thenNullable && !elseNullable;
             case _: false;
@@ -6353,13 +6483,23 @@ class KotlinExpr {
                     // 0.5) narrowed to Int). Every call stays inside
                     // kotlin.math, whose functions exist on every Kotlin
                     // platform, so the shipped tree is not JVM-only.
+                    final mathRetFloat = switch (Context.follow(fn.t)) {
+                        case TFun(_, ret): isFloatType(ret);
+                        case _: false;
+                    };
                     if (name == "round") {
                         final arg = "(" + kotlinMathFloatArg(args[0]) + ")";
+                        if (mathRetFloat) {
+                            return FloatPrecision.isF32()
+                                ? "kotlin.math.floor(" + arg + " + 0.5f)"
+                                : "kotlin.math.floor(" + arg + " + 0.5)";
+                        }
                         return FloatPrecision.isF32()
                             ? "(kotlin.math.floor(" + arg + " + 0.5f)).toInt()"
                             : "(kotlin.math.floor(" + arg + " + 0.5)).toLong().toInt()";
                     }
-                    return "(kotlin.math." + name + "(" + kotlinMathFloatArg(args[0]) + ")).toInt()";
+                    final call = "kotlin.math." + name + "(" + kotlinMathFloatArg(args[0]) + ")";
+                    return mathRetFloat ? call : "(" + call + ").toInt()";
                 }
                 if (cls.module == "Std" && (name == "parseFloat" || name == "parseInt") && args.length == 1) {
                     final s = expr(args[0]);
@@ -6563,9 +6703,11 @@ class KotlinExpr {
                             + expr(subj) + ".append(" + expr(args[0]) + ")";
                     }
                     if (name == "addChar") {
-                        final u = expr(args[0]);
+                        final uRaw = expr(args[0]);
+                        final u = isNullType(args[0].t) ? "(" + uRaw + "!!)" : uRaw;
                         final unit = "if (" + stringBufTrailCond(u) + ") " + u + " else " + stringBufTailRead(subj);
-                        return "if (" + stringBufAddCharFaultCond(subj, args[0]) + ") throw " + stringBufFaultConstructor(unit) + " else " + expr(subj)
+                        final faultCond = "(" + stringBufTrailCond(u) + ") != (" + stringBufLeadCond(stringBufTailRead(subj)) + ")";
+                        return "if (" + faultCond + ") throw " + stringBufFaultConstructor(unit) + " else " + expr(subj)
                             + ".append((" + u + ").toChar())";
                     }
                     if (name == "toString") {
@@ -6822,6 +6964,8 @@ class KotlinExpr {
                 // the empty delimiter.
                 if (name == "split" && isString(stripCast(subj)) && isEmptyDelimiterSplit(name, args))
                     return expr(subj) + nullableAccess(subj) + "chunked(1).toMutableList()";
+                if (name == "split" && isString(stripCast(subj)))
+                    return expr(subj) + nullableAccess(subj) + "split(" + renderedArgs + ").toMutableList()";
                 // Kotlin resolves toString on a nullable receiver through the
                 // null-safe Any?.toString() extension in every compilation, so
                 // a call the guards already prove present reads through a
@@ -7577,14 +7721,23 @@ class KotlinExpr {
             for (f in fields) {
                 final fieldType = fieldTypes == null ? null : fieldTypes.get(f.name);
                 final rp = fieldType != null ? KotlinType.stdResultParams(fieldType) : null;
-                final valText = (rp != null && isDirectResultCall(f.expr))
+                var valText = (rp != null && isDirectResultCall(f.expr))
                     ? renderCapturedResult(f.expr, rp)
                     : expr(f.expr);
                 // Haxe unifies Int and Float; widen Int fields to Float when
                 // the record type declares the field Float.
                 final widen = fieldType != null && isFloatType(fieldType)
                     && (isIntOrLongType(f.expr.t) || isIntOrLongType(emittedType(f.expr)));
-                f.name + " = " + (widen ? intToFloatText(valText) : valText);
+                if (widen)
+                    valText = intToFloatText(valText);
+                if (fieldType != null && !isNullType(fieldType) && requiresNonNullCallArgument(f.expr, valText)) {
+                    if (!isNullInitialized(f.expr))
+                        addProofExpr(f.expr);
+                    valText = hardenAppend(valText, valueProven(f.expr)
+                        ? "!!"
+                        : " ?: throw IllegalArgumentException(\"argument is null\")");
+                }
+                f.name + " = " + valText;
             }
         ];
         return typeName + "(" + parts.join(", ") + ")";
