@@ -7045,6 +7045,10 @@ class KotlinExpr {
 
     function renderCallArg(a:TypedExpr, i:Int, params:Array<Type>, owner:Null<ClassType>, fieldName:Null<String>, allowNullable:Bool = false):String {
         final expected = i < params.length ? params[i] : null;
+        final resultParams = expected != null ? KotlinType.stdResultParams(expected) : null;
+        if (resultParams != null && isDirectResultCall(a)) {
+            return renderCapturedResult(a, resultParams);
+        }
         final registered = owner != null && fieldName != null ? DefaultArgExpander.defaultAt(owner, fieldName, i) : null;
         final wasFunctionTypeExpected = functionTypeExpected;
         functionTypeExpected = PolicyQueries.isFunctionType(expected);

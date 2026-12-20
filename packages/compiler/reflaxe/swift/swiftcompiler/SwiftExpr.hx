@@ -5540,7 +5540,10 @@ class SwiftExpr {
             for (i in 0...args.length) {
                 final p = i < ps.length ? ps[i] : null;
                 final d = target == null ? null : DefaultArgExpander.defaultAt(target.c, target.n, i);
-                if (p != null && StaticFieldHelper.isReadOnlyArrayType(p)) {
+                if (p != null && SwiftType.isStdResultType(p) && isDirectResultCall(args[i])) {
+                    imports.runtime("BoringResult");
+                    "boringCapture { return try " + expr(stripResultCasts(args[i])) + " }";
+                } else if (p != null && StaticFieldHelper.isReadOnlyArrayType(p)) {
                     if (d != null && isNullLiteral(args[i]))
                         defaultArgText(d, p);
                     else {
