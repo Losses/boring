@@ -145,6 +145,7 @@ class TsExpr {
 
     /** Type parameters of the enclosing function's std.Result return, or null. */
     var currentResultParams:Null<{ok:Type, err:Type}> = null;
+    var currentStringBufReturn:Null<String> = null;
 
     /** Locals bound to unboxed Result calls (consumed only by try_/tryMap). */
     final unboxedResultLocals:Map<Int, Bool> = [];
@@ -443,6 +444,14 @@ class TsExpr {
             case TFun(_, ret): TsType.stdResultParams(ret);
             case _: null;
         };
+        currentStringBufReturn = null;
+        for (a in f.args) {
+            if (isStringBufType(a.type)
+                && TsStringBufParams.isMutatedStringBufParam(cls.module, cls.name, f.field.name, a.name, a.index)) {
+                currentStringBufReturn = a.name;
+                break;
+            }
+        }
         unboxedResultLocals.clear();
         activeLoopParseHoists = null;
         parseHelperOrdinal = 0;
@@ -703,7 +712,7 @@ class TsExpr {
             case TReturn(ret) if (ret != null && isStringBufToStringCall(ret)):
                 return stringBufToStringReturnLines(stripWrap(ret), depth);
             case TReturn(ret) if (ret == null):
-                return [indent(depth) + "return;"];
+                return [indent(depth) + (currentStringBufReturn != null ? "return " + currentStringBufReturn + ";" : "return;")];
             case TReturn(ret) if (ret != null && currentResultParams != null):
                 final resultRet = resultTailLines(ret, depth);
                 if (resultRet != null) {
@@ -834,11 +843,39 @@ class TsExpr {
                 return out.join("\n");
             }
         }
-        stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message),
-            e ->
-                e == null ? "expression block must end in a value statement (features/43)" : "expression block must end in a value statement (features/43): " +
-                Std.string(e.expr),
-            "expression block allows only declarations before its value statement (features/43)");
+        if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
+            final out = ["(() => {"];
+            for (s in stmts.slice(0, stmts.length - 1))
+                for (line in stmtLines(s, 1))
+                    out.push(line);
+            for (line in switchReturn(stmts[stmts.length - 1], 1))
+                out.push(line);
+            out.push("})()");
+            return out.join("\n");
+        }
+        var normalized = stmts;
+        var wrapped = true;
+        while (wrapped && normalized.length > 0) {
+            wrapped = switch (normalized[normalized.length - 1].expr) {
+                case TBlock(inner):
+                    normalized = normalized.slice(0, normalized.length - 1).concat(inner);
+                    true;
+                case _:
+                    false;
+            };
+        }
+        if (normalized.length == 0) {
+            return fail(null, "expression block must end in a value statement (features/43)");
+        }
+        switch (normalized[normalized.length - 1].expr) {
+            case TReturn(_) | TThrow(_) | TVar(_, _) | TIf(_, _, _) | TWhile(_, _, _) | TFor(_, _, _) |
+                TSwitch(_, _, _) | TTry(_, _) | TBlock(_) | TBreak | TContinue |
+                TBinop(OpAssign, _, _) | TBinop(OpAssignOp(_), _, _):
+                return fail(normalized[normalized.length - 1],
+                    "expression block must end in a value statement (features/43): " + Std.string(normalized[normalized.length - 1].expr));
+            case _:
+        }
+        stmts = normalized;
         final out = ["(() => {"];
         for (s in stmts.slice(0, stmts.length - 1))
             for (line in stmtLines(s, 1))
@@ -1827,11 +1864,14 @@ class TsExpr {
             }
         ].join(", ");
         final savedResultParams = currentResultParams;
+        final savedStringBufReturn = currentStringBufReturn;
         final resultRet = TsType.stdResultParams(f.t);
         currentResultParams = resultRet;
+        currentStringBufReturn = null;
         final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.t);
         final bodyText = blockLines(statementsOf(f.expr), 2).join("\n");
         currentResultParams = savedResultParams;
+        currentStringBufReturn = savedStringBufReturn;
         return '($params): $ret => {\n' + bodyText + '\n}';
     }
 
@@ -2807,6 +2847,9 @@ class TsExpr {
                     if (name == "toUpperCase")
                         return expr(subj) + ".toUpperCase()";
                 }
+                if (isArraySubject(subj) && (name == "pop" || name == "shift") && args.length == 0) {
+                    return "(" + expr(subj) + "." + name + "() ?? null)";
+                }
                 if (isMapType(subj.t)) {
                     imports.runtime("dictKey");
                     if (name == "exists" && args.length == 1)
@@ -2854,7 +2897,7 @@ class TsExpr {
                         return fail(subj, "string buffer addChar has no expression lowering: keep the mutation a statement (stdlib/08)");
                     }
                     if (name == "toString") {
-                        return fail(subj, "string buffer toString has no expression lowering: bind it to a local or return it (stdlib/08)");
+                        return expr(subj) + '.join("")';
                     }
                     if (name == "get_length" || name == "length") {
                         return expr(subj) + '.join("").length';
@@ -4363,6 +4406,32 @@ class TsExpr {
         if (resultSwitch != null) {
             return resultSwitch;
         }
+        final isEnumSubject = switch (subj.expr) {
+            case TEnumIndex(_): true;
+            case _:
+                switch (Context.follow(se.t)) {
+                    case TEnum(_, _): true;
+                    case _: false;
+                }
+        };
+        if (!isEnumSubject) {
+            final subjRendered = expr(se);
+            final out = [indent(depth) + "switch (" + subjRendered + ") {"];
+            for (c in switchParts.cases) {
+                for (v in c.values) {
+                    out.push(indent(depth) + "  case " + expr(v) + ":");
+                }
+                for (l in valueSwitchArmLines(c.expr, depth + 2, armTailPrefix, unboxResultTail))
+                    out.push(l);
+            }
+            if (switchParts.def != null) {
+                out.push(indent(depth) + "  default:");
+                for (l in valueSwitchArmLines(switchParts.def, depth + 2, armTailPrefix, unboxResultTail))
+                    out.push(l);
+            }
+            out.push(indent(depth) + "}");
+            return out;
+        }
         final subjRendered = expr(se);
         final table = enumTable(se);
         final out = [indent(depth) + "switch (" + subjRendered + ".kind) {"];
@@ -4472,14 +4541,20 @@ class TsExpr {
                         final initText = (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init))
                             ? materializeResultCall(init)
                             : expr(init);
-                        out.push(indent(depth) + kw + " " + localName(v) + " = " + initText + ";");
+                        final ann = (TsType.isStdResultType(v.t) && unboxedResultLocals.exists(v.id))
+                            ? ""
+                            : localTypeAnnotation(v, init);
+                        out.push(indent(depth) + kw + " " + localName(v) + ann + " = " + initText + ";");
                     }
                 case PlainDecl(v, init):
                     final kw = mutated.exists(v.id) ? "let" : "const";
                     final initText = (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init))
                         ? materializeResultCall(init)
                         : expr(init);
-                    out.push(indent(depth) + kw + " " + localName(v) + " = " + initText + ";");
+                    final ann = (TsType.isStdResultType(v.t) && unboxedResultLocals.exists(v.id))
+                        ? ""
+                        : localTypeAnnotation(v, init);
+                    out.push(indent(depth) + kw + " " + localName(v) + ann + " = " + initText + ";");
                 case OtherStatement(s, _, isLast):
                     // A case body may carry statements before its value
                     // expression (an argument check that throws, a
@@ -4490,7 +4565,7 @@ class TsExpr {
                     switch (stripWrap(s).expr) {
                         case TReturn(ret) if (armTailPrefix != null):
                             if (ret == null) {
-                                out.push(indent(depth) + "return;");
+                                out.push(indent(depth) + (currentStringBufReturn != null ? "return " + currentStringBufReturn + ";" : "return;"));
                             } else if (currentResultParams != null) {
                                 final resultRet = resultReturnLines(ret, depth);
                                 if (resultRet != null) {
@@ -4504,7 +4579,7 @@ class TsExpr {
                             }
                             emittedReturn = true;
                         case _:
-                            if (isLast) {
+                            if (isLast && armTailPrefix != "") {
                                 if (armTailPrefix == null && unboxResultTail && currentResultParams != null) {
                                     final resultRet = resultTailLines(s, depth);
                                     if (resultRet != null) {
@@ -4528,6 +4603,12 @@ class TsExpr {
             return out;
         }
         if (value == null) {
+            if (armTailPrefix == "") {
+                if (emitBreak) {
+                    out.push(indent(depth) + "break;");
+                }
+                return out;
+            }
             return fail(e, "variant switch arm has no value");
         }
         if (armTailPrefix == null) {
@@ -4537,6 +4618,77 @@ class TsExpr {
             if (emitBreak) {
                 out.push(indent(depth) + "break;");
             }
+        }
+        return out;
+    }
+
+    function valueSwitchArmLines(e:TypedExpr, depth:Int, armTailPrefix:Null<String>, unboxResultTail:Bool = false):Array<String> {
+        final out:Array<String> = [];
+        final stmts = switch (stripWrap(e).expr) {
+            case TBlock(ss): ss;
+            case _: [e];
+        };
+        if (stmts.length == 0) {
+            if (armTailPrefix == "") {
+                out.push(indent(depth) + "break;");
+                return out;
+            }
+            return fail(e, "switch arm has no value");
+        }
+        var emittedReturn = false;
+        var value:Null<String> = null;
+        for (i in 0...stmts.length) {
+            final s = stripWrap(stmts[i]);
+            final isLast = i == stmts.length - 1;
+            switch (s.expr) {
+                case TReturn(ret):
+                    if (ret == null) {
+                        out.push(indent(depth) + (currentStringBufReturn != null ? "return " + currentStringBufReturn + ";" : "return;"));
+                    } else if (currentResultParams != null) {
+                        final resultRet = resultReturnLines(ret, depth);
+                        if (resultRet != null) {
+                            for (rl in resultRet)
+                                out.push(rl);
+                        } else {
+                            out.push(indent(depth) + "return " + returnValue(ret) + ";");
+                        }
+                    } else {
+                        out.push(indent(depth) + "return " + returnValue(ret) + ";");
+                    }
+                    emittedReturn = true;
+                case _:
+                    if (isLast && armTailPrefix != "") {
+                        if (armTailPrefix == null && unboxResultTail && currentResultParams != null) {
+                            final resultRet = resultTailLines(s, depth);
+                            if (resultRet != null) {
+                                for (rl in resultRet)
+                                    out.push(rl);
+                                emittedReturn = true;
+                                continue;
+                            }
+                        }
+                        value = expr(s);
+                    } else {
+                        for (l in stmtLines(s, depth))
+                            out.push(l);
+                    }
+            }
+        }
+        if (emittedReturn && value == null) {
+            return out;
+        }
+        if (value == null) {
+            if (armTailPrefix == "") {
+                out.push(indent(depth) + "break;");
+                return out;
+            }
+            return fail(e, "switch arm has no value");
+        }
+        if (armTailPrefix == null) {
+            out.push(indent(depth) + "return " + value + ";");
+        } else {
+            out.push(indent(depth) + armTailPrefix + value + ";");
+            out.push(indent(depth) + "break;");
         }
         return out;
     }
@@ -4849,16 +5001,27 @@ class TsExpr {
             return ": " + types.of(v.t);
         }
         return switch (stripWrap(init).expr) {
-            case TConst(TNull) | TField(_, FEnum(_, _)): ": " + types.of(v.t);
+            case TConst(TNull) | TConst(TThis) | TField(_, FEnum(_, _)): ": " + types.of(v.t);
             case TArrayDecl(elements) if (elements.length == 0): ": " + types.of(v.t);
+            case TObjectDecl(fields):
+                var hasEmptyArray = false;
+                for (f in fields) {
+                    switch (stripWrap(f.expr).expr) {
+                        case TArrayDecl(elements) if (elements.length == 0):
+                            hasEmptyArray = true;
+                        case _:
+                    }
+                }
+                hasEmptyArray ? ": " + types.of(v.t) : "";
             // A StringBuf lowers to a mutable string[] initialized by the
             // empty literal, so the declaration must name the element type
             // or the local is an implicit any[] (noImplicitAny).
             case TNew(_, _, _) if (isStringBufType(v.t)): ": " + types.of(v.t);
-            case TLocal(_):
+            case TLocal(_) | TCall(_, _):
                 // When the declared type is nullable, the explicit
                 // annotation keeps TS from inferring a non-null type from
-                // a narrowed init. (NullableLocalAnnotation)
+                // a narrowed init (and breaks TS7022 circular initializers
+                // for Map.get loops). (NullableLocalAnnotation)
                 if (PolicyQueries.isNullableType(v.t))
                     return ": " + types.of(v.t);
                 "";
