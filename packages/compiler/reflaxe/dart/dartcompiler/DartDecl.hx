@@ -97,6 +97,7 @@ class DartDecl {
         this.imports = new DartImports(selfModule);
         this.types = new DartType(imports);
         this.expr = new DartExpr(imports, types);
+        reserveModuleFlattenedNames();
     }
 
     /** Whether this module references any runtime-package symbol. */
@@ -142,7 +143,20 @@ class DartDecl {
     function reserveModuleFlattenedNames():Void {
         for (moduleType in Context.getModule(imports.selfModule)) {
             switch (moduleType) {
-                case TInst(ref, _): reserveFlattenedNames(ref.get());
+                case TInst(ref, _):
+                    final cls = ref.get();
+                    reserveFlattenedNames(cls);
+                    for (field in cls.fields.get()) {
+                        imports.reserveName(dartMemberName(field));
+                    }
+                case TType(ref, _):
+                    switch (Context.follow(ref.get().type)) {
+                        case TAnonymous(a):
+                            for (field in a.get().fields) {
+                                imports.reserveName(dartMemberName(field));
+                            }
+                        default:
+                    }
                 default:
             }
         }
@@ -1022,10 +1036,13 @@ class DartDecl {
         for (a in f.args) {
             expr.reserveName(a.name);
         }
-        // Scoped names must be assigned before the parameter list renders:
-        // a parameter colliding with a top-level function or an import
-        // prefix renames in the body, and the signature must use the same
-        // name. functionBody re-runs the assignment, which is idempotent.
+        // Pre-register signature type imports before assigning scoped local
+        // names so parameters colliding with an import prefix rename
+        // consistently in both the signature and the body.
+        for (a in f.args) {
+            types.of(a.type);
+        }
+        resultReturnType(f.ret);
         expr.assignScopedLocalNames(f);
         final methodParams = collectMethodTypeParams(cls, f);
         final genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
@@ -1038,7 +1055,7 @@ class DartDecl {
                 // A regular Dart entry receives arguments directly. Store
                 // them for std.Process.args in any generated module.
                 imports.platformHost();
-                return ["void main(List<String> args) {", "  platform_host.storeArgs(args);"]
+                return ["void main(List<String> _cliArgs) {", "  platform_host.storeArgs(_cliArgs);"]
                     .concat(expr.functionBody(cls, f, 1)).concat(["}"]);
             }
             final retText = resultReturnType(f.ret);

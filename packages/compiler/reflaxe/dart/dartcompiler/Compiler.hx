@@ -115,6 +115,8 @@ class Compiler extends PluginCompiler<Compiler> {
         // test host that names it, so force its typing exactly like the
         // Kotlin target does.
         if (RuntimeConfig.importName() != null) {
+            Context.getType("std.UStringException");
+            Context.getType("std.UStringFault");
             Context.getType("runtime.StringTools");
             Context.getType("runtime.UString");
             Context.getType("runtime.TestCore");

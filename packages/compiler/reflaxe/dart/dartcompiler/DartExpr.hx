@@ -474,10 +474,67 @@ class DartExpr {
 
         scanLocals(f.expr);
         scanClassValueAliasReads(f.expr);
-        final result = blockLines(statementsOf(f.expr), depth, true);
+        final bodyStmts = statementsOf(f.expr);
+        final returnsValue = currentReturnType != null && !switch (Context.follow(currentReturnType)) {
+            case TAbstract(a, _) if (a.get().name == "Void"): true;
+            case _: false;
+        };
+        final normalizedStmts = if (returnsValue && bodyStmts.length > 0 && tailEndsWithSwitch(bodyStmts[bodyStmts.length - 1])) {
+            final copy = bodyStmts.copy();
+            copy[copy.length - 1] = wrapTailSwitchAsReturn(copy[copy.length - 1]);
+            copy;
+        } else {
+            bodyStmts;
+        };
+        final result = blockLines(normalizedStmts, depth, true);
         currentReturnType = null;
         currentResultParams = null;
         return result;
+    }
+
+    function tailEndsWithSwitch(e:TypedExpr):Bool {
+        return switch (stripWrap(e).expr) {
+            case TSwitch(subj, cases, def):
+                final unwrapped = stripWrap(subj);
+                final se = switch (unwrapped.expr) {
+                    case TEnumIndex(inner): inner;
+                    case _: unwrapped;
+                };
+                if (switch (Context.follow(se.t)) {
+                    case TEnum(r, _) if (DartType.isStdResultEnum(r.get())): true;
+                    case _: false;
+                }) return false;
+                final arms = [for (c in cases) c.expr];
+                if (def != null) arms.push(def);
+                if (arms.length == 0) return false;
+                for (arm in arms) {
+                    if (TerminationAnalysis.alwaysTerminates(arm)) continue;
+                    final inner = switch (stripWrap(arm).expr) {
+                        case TBlock(ss) if (ss.length > 0): ss[ss.length - 1];
+                        case _: arm;
+                    };
+                    final isVoid = switch (Context.follow(inner.t)) {
+                        case TAbstract(a, _) if (a.get().name == "Void"): true;
+                        case _: false;
+                    };
+                    if (isVoid) return false;
+                }
+                true;
+            case TBlock(inner) if (inner.length > 0): tailEndsWithSwitch(inner[inner.length - 1]);
+            case _: false;
+        };
+    }
+
+    function wrapTailSwitchAsReturn(e:TypedExpr):TypedExpr {
+        return switch (stripWrap(e).expr) {
+            case TSwitch(_, _, _):
+                {expr: TReturn(e), pos: e.pos, t: e.t};
+            case TBlock(inner) if (inner.length > 0):
+                final copy = inner.copy();
+                copy[copy.length - 1] = wrapTailSwitchAsReturn(copy[copy.length - 1]);
+                {expr: TBlock(copy), pos: e.pos, t: e.t};
+            case _: e;
+        };
     }
 
     /** Body lowering for a member declared on a value wrapper. */
@@ -653,7 +710,7 @@ class DartExpr {
                                 }
                             } else if (param != null && parameterFields.exists(param) && parameterFields.get(param).length > 1) {
                                 fieldInits.push(field + " = " + valueText);
-                            } else if (mentionsConstructorLocalExpr(value, constructorLocals)) {
+                            } else if (mentionsConstructorLocalExpr(value, constructorLocals) || mentionsThisExpr(value)) {
                                 for (l in stmtLines(stmt, 2))
                                     body.push(l);
                                 statementIndex++;
@@ -760,6 +817,22 @@ class DartExpr {
         function walk(x:TypedExpr):Void {
             switch (x.expr) {
                 case TLocal(v) if (locals.exists(v.name)):
+                    found = true;
+                case _:
+            }
+            if (!found)
+                TypedExprTools.iter(x, walk);
+        }
+        walk(e);
+        return found;
+    }
+
+    /** Whether a typed value references `this` (disallowed in Dart initializer lists). */
+    function mentionsThisExpr(e:TypedExpr):Bool {
+        var found = false;
+        function walk(x:TypedExpr):Void {
+            switch (x.expr) {
+                case TConst(TThis):
                     found = true;
                 case _:
             }
@@ -938,6 +1011,8 @@ class DartExpr {
                         // a later "!" on it reports no effect.
                         if (!mutated.exists(v.id))
                             flowPromotedNonNull.set(v.id, true);
+                    } else {
+                        optionalInferred.set(v.id, true);
                     }
                     var initText = switch (init.expr) {
                         case TFunction(fn): functionLiteralNamed(v.name, fn);
@@ -968,8 +1043,14 @@ class DartExpr {
                             }
                         }
                 };
+                if (isFloatType(v.t) && (StringTools.endsWith(initText, ").floor()") || StringTools.endsWith(initText, ").ceil()") || StringTools.endsWith(initText, ").round()"))) {
+                    final dot = initText.lastIndexOf(".");
+                    initText = initText.substr(0, dot + 1) + initText.substr(dot + 1, initText.length - dot - 3) + "ToDouble()";
+                }
                 if (isIntOrLongType(emittedType(init)) && isFloatType(v.t))
                     initText = intToFloatText(initText);
+                if (mutated.exists(v.id) && switch (Context.follow(v.t)) { case TEnum(_, _): true; case _: false; })
+                    return [indent(depth) + types.of(v.t) + " " + localName(v) + " = " + initText];
                 return [indent(depth) + kw + " " + localName(v) + " = " + initText];
             case TVar(v, _):
                 // A declaration without initializer: definite
@@ -1334,6 +1415,21 @@ class DartExpr {
                 return out.join("\n");
             }
         }
+        if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
+            final out = ["(() {"];
+            for (s in stmts.slice(0, stmts.length - 1))
+                for (line in stmtLines(s, 1))
+                    out.push(line);
+            for (line in switchReturn(stmts[stmts.length - 1], 1)) {
+                final trimmed = StringTools.rtrim(line);
+                if (StringTools.startsWith(StringTools.ltrim(trimmed), "return ") && !StringTools.endsWith(trimmed, ";"))
+                    out.push(trimmed + ";");
+                else
+                    out.push(trimmed);
+            }
+            out.push("})()");
+            return out.join("\n");
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
         markUnboxedResultLocals(stmts);
@@ -1666,23 +1762,39 @@ class DartExpr {
                 return expr(inner);
             case TEnumParameter(se, ef, index):
                 final en = switch (Context.follow(se.t)) {
-                    case TEnum(r, _) if (Lambda.count(r.get().constructs) == 1): r.get();
+                    case TEnum(r, _): r.get();
                     case _: return fail(e, "enum payload only lowers inside a variant switch arm");
                 };
                 final n = payloadName(ef, index);
+                final cls = qualifiedRef(en.module, DartDecl.constructClassName(en.name, ef.name));
+                final defArm = Lambda.count(en.constructs) > 1 ? " default: throw StateError('unreachable enum payload');" : "";
                 return "(() { final _v = "
                     + expr(se)
                     + "; switch (_v) { case "
-                    + qualifiedRef(en.module, DartDecl.constructClassName(en.name, ef.name))
+                    + cls
                     + "("
                     + n
                     + ": var "
                     + n
                     + "): return "
                     + n
-                    + "; } })()";
-            case TEnumIndex(_):
-                return fail(e, "enum index only lowers inside a variant switch");
+                    + ";"
+                    + defArm
+                    + " } })()";
+            case TEnumIndex(se):
+                final en = switch (Context.follow(se.t)) {
+                    case TEnum(r, _): r.get();
+                    case _: return fail(e, "enum index only lowers inside a variant switch");
+                };
+                final valueEnum = isValueEnum(en);
+                final arms = [
+                    for (name => ef in en.constructs) {
+                        final pat = valueEnum ? qualifiedRef(en.module, en.name) + "." + DartDecl.lowerFirst(name) : qualifiedRef(en.module,
+                            DartDecl.constructClassName(en.name, name)) + "()";
+                        pat + " => " + ef.index;
+                    }
+                ];
+                return "(switch (" + expr(se) + ") { " + arms.join(", ") + " })";
             case TFunction(f):
                 return functionLiteral(f);
             case TIf(c, t, f) if (f != null):
@@ -1710,7 +1822,13 @@ class DartExpr {
                 // renders once, and the unwrap uses its saved text through
                 // requiredValueTextOf. A second requiredValueText render
                 // would read changed promotion state.
-                final tGuardProven = guarded != null && isNotNullGuard(c) && structurallySame(t, guarded);
+                final andGuardCond = switch (stripWrap(c).expr) {
+                    case TBinop(OpBoolAnd, _, r): r;
+                    case _: c;
+                };
+                final andGuarded = andGuardCond != c ? nullGuardExpr(andGuardCond) : null;
+                final tGuardProven = (guarded != null && isNotNullGuard(c) && structurallySame(t, guarded))
+                    || (andGuarded != null && isNotNullGuard(andGuardCond) && structurallySame(t, andGuarded));
                 final fGuardProven = guarded != null && !isNotNullGuard(c) && structurallySame(f, guarded);
                 final tMapRead = hasGuarded != null && isGuardedMapRead(t, hasGuarded);
                 final fMapRead = hasGuarded != null && isGuardedMapRead(f, hasGuarded);
@@ -1761,6 +1879,8 @@ class DartExpr {
                 return "(" + condText + " ? " + tFinal + " : " + fFinal + ")";
             case TBlock(stmts):
                 return blockExpression(stmts);
+            case TIf(_, _, null) | TWhile(_, _, _):
+                return "(() {\n" + stmtLines(e, 1).join("\n") + "\n})()";
             case _:
                 return fail(e, "expression has no Dart lowering in the subset");
         }
@@ -2706,12 +2826,16 @@ class DartExpr {
     function guardedTernaryNonNullInit(e:TypedExpr):Bool {
         return switch (stripWrap(e).expr) {
             case TIf(c, t, f) if (f != null):
-                final guarded = nullGuardExpr(c);
+                final guardCond = switch (stripWrap(c).expr) {
+                    case TBinop(OpBoolAnd, _, r): r;
+                    case _: c;
+                };
+                final guarded = nullGuardExpr(guardCond);
                 if (guarded == null)
                     false;
                 else {
-                    final provenArm = isNotNullGuard(c) ? t : f;
-                    final otherArm = isNotNullGuard(c) ? f : t;
+                    final provenArm = isNotNullGuard(guardCond) ? t : f;
+                    final otherArm = isNotNullGuard(guardCond) ? f : t;
                     structurallySame(provenArm, guarded) && !nullableValue(otherArm);
                 }
             case _: false;
@@ -3215,14 +3339,27 @@ class DartExpr {
                 if (module == "Math") {
                     // Members with no bare-function form lower onto the
                     // core member of the argument.
+                    final mathRetFloat = switch (Context.follow(fn.t)) {
+                        case TFun(_, ret): isFloatType(ret);
+                        case _: false;
+                    };
                     switch (fName) {
-                        case "floor": return "(" + expr(args[0]) + ").floor()";
-                        case "ceil": return "(" + expr(args[0]) + ").ceil()";
-                        case "round": return "(" + expr(args[0]) + ").round()";
+                        case "floor":
+                            final m = mathRetFloat ? "floorToDouble" : "floor";
+                            return "(" + expr(args[0]) + ")." + m + "()";
+                        case "ceil":
+                            final m = mathRetFloat ? "ceilToDouble" : "ceil";
+                            return "(" + expr(args[0]) + ")." + m + "()";
+                        case "round":
+                            final m = mathRetFloat ? "roundToDouble" : "round";
+                            return "(" + expr(args[0]) + ")." + m + "()";
                         case "abs": return "(" + mathFloatArg(args[0]) + ").abs()";
                         case "sqrt":
                             imports.useDartMath();
                             return "math.sqrt(" + mathFloatArg(args[0]) + ")";
+                        case "log":
+                            imports.useDartMath();
+                            return "math.log(" + mathFloatArg(args[0]) + ")";
                         case "min":
                             // Dart's math.min returns num when an int
                             // literal meets a double operand; Haxe's
@@ -3390,7 +3527,7 @@ class DartExpr {
                         return fail(subj, "string buffer addChar has no expression lowering: keep the mutation a statement (stdlib/08)");
                     }
                     if (name == "toString") {
-                        return fail(subj, "string buffer toString has no expression lowering: bind it to a local or return it (stdlib/08)");
+                        return "String.fromCharCodes(" + expr(subj) + ")";
                     }
                 }
                 final folded = constantAsciiFold(subj, name, args);
@@ -3924,7 +4061,20 @@ class DartExpr {
         final enumHead = enumPrefix.length > 0 ? enumPrefix + "." + enumDef.name : enumDef.name;
         if (isValueEnum(enumDef))
             return enumHead + "." + DartDecl.dartSafeName(DartDecl.lowerFirst(ef.name));
-        final parts = [for (a in args) expr(a)];
+        final paramTypes = switch (Context.follow(ef.type)) {
+            case TFun(v, _): [for (x in v) x.t];
+            case _: [];
+        };
+        final parts = [
+            for (i in 0...args.length) {
+                final a = args[i];
+                final pt = i < paramTypes.length ? paramTypes[i] : null;
+                if (pt != null && !isNullLeafType(pt) && !isNullLiteral(a) && nullableValue(a))
+                    requiredValueText(a);
+                else
+                    expr(a);
+            }
+        ];
         final cls = DartDecl.constructClassName(enumDef.name, ef.name);
         return (enumPrefix.length > 0 ? enumPrefix + "." : "") + cls + "(" + parts.join(", ") + ")";
     }
@@ -4038,7 +4188,7 @@ class DartExpr {
                         // non-nullable, coalescing to null is a no-op in Dart;
                         // apply the null assertion instead, deriving it from
                         // the slot's pre-rendered text.
-                        requiredValueTextOf(padded[i], args[i]);
+                        out.push(requiredValueTextOf(padded[i], args[i]));
                     } else if (guardTernaryNonNull(args[i])) {
                         // A guard ternary whose arms dart reads non-null
                         // makes the call-site fallback dead.
@@ -4714,7 +4864,8 @@ class DartExpr {
             lines.push(indent(depth) + "}");
             lines.push(indent(depth) + buf + ".addAll(" + partParen + ".codeUnits)");
         } else {
-            final u = expr(args[0]);
+            final uRaw = expr(args[0]);
+            final u = isNullLeafType(args[0].t) ? "(" + uRaw + ")!" : uRaw;
             lines.push(indent(depth) + "if (" + u + " >= 56320 && " + u + " <= 57343) {");
             lines.push(indent(depth + 1) + "if (!(" + tail + " >= 55296 && " + tail + " <= 56319)) {");
             lines.push(stringBufFaultThrow(depth + 2, u));
@@ -4864,6 +5015,31 @@ class DartExpr {
         if (rSwitch != null) {
             return rSwitch;
         }
+        final isEnumSubject = switch (subj.expr) {
+            case TEnumIndex(_): true;
+            case _:
+                switch (Context.follow(se.t)) {
+                    case TEnum(_, _): true;
+                    case _: false;
+                }
+        };
+        if (!isEnumSubject) {
+            final out = [indent(depth) + "switch (" + expr(se) + ") {"];
+            for (c in switchParts.cases) {
+                for (v in c.values) {
+                    out.push(indent(depth + 1) + "case " + expr(v) + ":");
+                }
+                for (l in valueSwitchArmLines(c.expr, depth + 2))
+                    out.push(l);
+            }
+            if (switchParts.def != null) {
+                out.push(indent(depth + 1) + "default:");
+                for (l in valueSwitchArmLines(switchParts.def, depth + 2))
+                    out.push(l);
+            }
+            out.push(indent(depth) + "}");
+            return out;
+        }
         final subjRendered = expr(se);
         final table = enumTable(se);
         final out = [indent(depth) + "switch (" + subjRendered + ") {"];
@@ -4919,10 +5095,12 @@ class DartExpr {
                     if (subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        out.push(indent(depth) + "final " + localName(v) + " = " + expr(init));
+                        final kw = mutated.exists(v.id) ? "var " : "final ";
+                        out.push(indent(depth) + kw + localName(v) + " = " + expr(init));
                     }
                 case PlainDecl(v, init):
-                    out.push(indent(depth) + "final " + localName(v) + " = " + expr(init));
+                    final kw = mutated.exists(v.id) ? "var " : "final ";
+                    out.push(indent(depth) + kw + localName(v) + " = " + expr(init));
                 case OtherStatement(s, returnValue, isLast):
                     if (isLast) {
                         // A Float-typed switch with an int literal arm types
@@ -4945,9 +5123,68 @@ class DartExpr {
             }
         }
         if (value == null) {
+            final isVoid = switch (Context.follow(e.t)) {
+                case TAbstract(a, _) if (a.get().name == "Void"): true;
+                case _: false;
+            };
+            if (isVoid) {
+                out.push(indent(depth) + "break;");
+                return out;
+            }
             return fail(e, "variant switch arm has no value");
         }
         out.push(indent(depth) + "return " + value);
+        return out;
+    }
+
+    function valueSwitchArmLines(e:TypedExpr, depth:Int):Array<String> {
+        final out:Array<String> = [];
+        final stmts = switch (stripWrap(e).expr) {
+            case TBlock(ss): ss;
+            case _: [e];
+        };
+        if (stmts.length == 0) {
+            out.push(indent(depth) + "break;");
+            return out;
+        }
+        final isVoid = switch (Context.follow(e.t)) {
+            case TAbstract(a, _) if (a.get().name == "Void"): true;
+            case _: false;
+        };
+        var emittedReturn = false;
+        var value:Null<String> = null;
+        for (i in 0...stmts.length) {
+            final s = stripWrap(stmts[i]);
+            final isLast = i == stmts.length - 1;
+            switch (s.expr) {
+                case TReturn(ret):
+                    if (ret == null) {
+                        out.push(indent(depth) + "return;");
+                    } else {
+                        out.push(indent(depth) + "return " + expr(ret) + ";");
+                    }
+                    emittedReturn = true;
+                case TBreak | TContinue:
+                    for (l in stmtLines(s, depth))
+                        out.push(l);
+                    emittedReturn = true;
+                case _:
+                    if (isLast && !isVoid) {
+                        value = expr(s);
+                    } else {
+                        for (l in stmtLines(s, depth))
+                            out.push(l);
+                    }
+            }
+        }
+        if (emittedReturn && value == null) {
+            return out;
+        }
+        if (value == null) {
+            out.push(indent(depth) + "break;");
+            return out;
+        }
+        out.push(indent(depth) + "return " + value + ";");
         return out;
     }
 
@@ -5583,7 +5820,7 @@ class DartExpr {
         final count = scopedNameCounts.exists(v.name) ? scopedNameCounts.get(v.name) + 1 : 1;
         scopedNameCounts.set(v.name, count);
         scopedLocalNames.set(v.id, count == 1 ? v.name : v.name + count);
-        final reserved = reservedTopLevelNames.exists(v.name) || (isLocal && imports.hasPrefix(v.name));
+        final reserved = reservedTopLevelNames.exists(v.name) || imports.hasPrefix(v.name);
         scopedLocalNames.set(v.id, count == 1 && !reserved ? v.name : v.name + (count + (reserved ? 1 : 0)));
     }
 
@@ -5980,27 +6217,28 @@ class DartExpr {
     function fsCall(name:String, args:Array<TypedExpr>, fn:TypedExpr):String {
         imports.useDartIo();
         final p = expr(args[0]);
+        final pRef = (name == "exists" || name == "isDirectory") ? p : "__fsPath";
         final raw = switch (name) {
             case "exists":
                 // A comparison lowering is not an atom: a surrounding
                 // unary ! would otherwise bind to the first operand.
-                "(FileSystemEntity.typeSync(" + p + ") != FileSystemEntityType.notFound)";
+                "(FileSystemEntity.typeSync(" + pRef + ") != FileSystemEntityType.notFound)";
             case "readText":
-                "File(" + p + ").readAsStringSync()";
+                "File(" + pRef + ").readAsStringSync()";
             case "writeText":
-                "File(" + p + ").writeAsStringSync(" + expr(args[1]) + ")";
+                "File(" + pRef + ").writeAsStringSync(" + expr(args[1]) + ")";
             case "appendText":
-                "File(" + p + ").writeAsStringSync(" + expr(args[1]) + ", mode: FileMode.append)";
+                "File(" + pRef + ").writeAsStringSync(" + expr(args[1]) + ", mode: FileMode.append)";
             case "makeDirs":
-                "Directory(" + p + ").createSync(recursive: true)";
+                "Directory(" + pRef + ").createSync(recursive: true)";
             case "readDir":
-                "Directory(" + p + ").listSync().map((e) => e.path.split(RegExp(r'[/\\\\]')).last).toList()";
+                "Directory(" + pRef + ").listSync().map((e) => e.path.split(RegExp(r'[/\\\\]')).last).toList()";
             case "isDirectory":
-                "FileSystemEntity.isDirectorySync(" + p + ")";
+                "FileSystemEntity.isDirectorySync(" + pRef + ")";
             case "deleteFile":
                 // stdlib/17: a symbolic link is removed itself, its target untouched.
                 "((String __fsFilePath) { if (FileSystemEntity.typeSync(__fsFilePath, followLinks: false) == FileSystemEntityType.link) { "
-                + "Link(__fsFilePath).deleteSync(); } else { File(__fsFilePath).deleteSync(); } })(" + p + ")";
+                + "Link(__fsFilePath).deleteSync(); } else { File(__fsFilePath).deleteSync(); } })(" + pRef + ")";
             case "deleteTree":
                 // stdlib/17: deleteTree removes a directory tree without following
                 // symbolic links; a path that is not a directory raises NotDirectory.
@@ -6010,9 +6248,9 @@ class DartExpr {
                 "((String __fsTreePath) { final __fsTreeType = FileSystemEntity.typeSync(__fsTreePath, followLinks: false); "
                 + "if (__fsTreeType != FileSystemEntityType.notFound && __fsTreeType != FileSystemEntityType.directory) { "
                 + notDirectory + "; } "
-                + "Directory(__fsTreePath).deleteSync(recursive: true); })(" + p + ")";
+                + "Directory(__fsTreePath).deleteSync(recursive: true); })(" + pRef + ")";
             case "rename":
-                "File(" + p + ").renameSync(" + expr(args[1]) + ")";
+                "File(" + pRef + ").renameSync(" + expr(args[1]) + ")";
             case _:
                 fail(fn, "std.Fs has no lowering for member " + name);
                 "null";
@@ -6025,11 +6263,11 @@ class DartExpr {
         final kindThrow = function(kind:String):String {
             return "throw " + runtimeName("BoringThrownErr") + "("
                 + qualifiedRef("std.FsError", DartDecl.constructClassName("FsError", kind))
-                + "(" + op + ", " + p + ", " + detail + "), \"std/Fs.hx:0\")";
+                + "(" + op + ", " + pRef + ", " + detail + "), \"std/Fs.hx:0\")";
         };
         final isValue = name == "readText" || name == "readDir";
         final tryBody = isValue ? "return " + raw + "; " : raw + "; return true; ";
-        return "(() { try { " + tryBody + "} "
+        return "((String __fsPath) { try { " + tryBody + "} "
             + "on PathNotFoundException catch (e) { " + kindThrow("NotFound") + "; } "
             + "on PathAccessException catch (e) { " + kindThrow("PermissionDenied") + "; } "
             + "on PathExistsException catch (e) { " + kindThrow("AlreadyExists") + "; } "
@@ -6040,7 +6278,7 @@ class DartExpr {
             + "if (code == 17) { " + kindThrow("AlreadyExists") + "; } "
             + "if (code == 22) { " + kindThrow("InvalidInput") + "; } "
             + "if (code == 21) { " + kindThrow("IsDirectory") + "; } "
-            + kindThrow("Other") + "; } })()";
+            + kindThrow("Other") + "; } })(" + p + ")";
     }
 
     /**
