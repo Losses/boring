@@ -1,0 +1,207 @@
+// 12-long-cpu-job.beep
+// Long CPU job sliced by cooperative budget checkpoints: nested flow fn calls via await,
+// credit-based progress backpressure, histogram budget reaction, and fault supervision.
+
+record SieveArgs {
+  n: Int,
+  every: Int,
+}
+
+record SieveResult {
+  n: Int,
+  count: Int,
+}
+
+record Progress {
+  done: Int,
+  of: Int,
+}
+
+record Echo {
+  n: Int,
+  sentAt: Int,
+}
+
+record Hist {
+  version: Int,
+  hist: Array<Int>,
+}
+
+enum JobStatus {
+  Running,
+  Cancelling,
+  Cancelled,
+  Done,
+}
+
+enum HistTimer {
+  Expire,
+}
+
+flow fn markMultiples(comp: MutArray<Int>, p: Int, n: Int) -> Int {
+  var marked: Int = 0
+  var m: Int = p * p
+  while m <= n {
+    if comp[m] == 0 {
+      marked = marked + 1
+    }
+    comp[m] = 1
+    m = m + p
+    checkpoint
+  }
+  return marked
+}
+
+flow fn sieveRange(comp: MutArray<Int>, from: Int, to: Int, n: Int) -> Int {
+  var count: Int = 0
+  for p in from..=to {
+    if comp[p] == 0 {
+      count = count + 1
+      let _ = await markMultiples(comp, p, n)
+    }
+    checkpoint
+  }
+  return count
+}
+
+flow fn sieve(args: SieveArgs) progress Progress -> SieveResult {
+  var comp: MutArray<Int> = MutArray.filled(args.n + 1, 0)
+  var count: Int = 0
+  var from: Int = 2
+  while from <= args.n {
+    let to = min(args.n, from + args.every - 1)
+    count = count + await sieveRange(comp, from, to, args.n)
+    progress Progress { done: to, of: args.n }
+    from = to + 1
+  }
+  return SieveResult { n: args.n, count }
+}
+
+island Primes {
+  in start: Int
+  in cancel: Unit
+  out progress: Int
+  out result: SieveResult
+  out status: JobStatus
+
+  state {
+    running: Bool = false
+  }
+
+  @on(start)
+  fn onStart(n: Int) {
+    if state.running {
+      sieve.cancel()
+    }
+    state.running = true
+    let step = if n >= 10 { n / 10 } else { 1 }
+    sieve.start(SieveArgs { n, every: step }, credits: 2)
+    status <- JobStatus.Running
+  }
+
+  @on(cancel)
+  fn onCancel(_: Unit) {
+    if !state.running {
+      return
+    }
+    state.running = false
+    sieve.cancel()
+    status <- JobStatus.Cancelling
+  }
+
+  @on(sieve)
+  fn onSieve(ev: FlowEvent<Progress, SieveResult>) {
+    match ev {
+      FlowEvent.Cancelled => status <- JobStatus.Cancelled,
+      _ if !state.running => {},
+      FlowEvent.Progress(p) => {
+        progress <- p.done * 100 / p.of
+        sieve.credit(1)
+      },
+      FlowEvent.Done(r) => {
+        state.running = false
+        result <- r
+        status <- JobStatus.Done
+      },
+    }
+  }
+}
+
+island Clicker {
+  in click: Int
+  out echo: Echo
+
+  state {
+    n: Int = 0
+  }
+
+  @on(click)
+  fn onClick(t: Int) {
+    state.n = state.n + 1
+    echo <- Echo { state.n, sentAt: t }
+  }
+}
+
+fn bucketize(xs: Array<Int>) -> Array<Int> {
+  var b: MutArray<Int> = MutArray.filled(4, 0)
+  for x in xs {
+    let idx = min(3, max(0, x / 25))
+    b[idx] = b[idx] + 1
+  }
+  return b.freeze()
+}
+
+island Histogram {
+  in samples: Array<Int>
+  out hist: Hist
+
+  state {
+    version: Int = 0
+    lastSize: Int = 0
+    hist: Array<Int> = [0, 0, 0, 0]
+  }
+
+  @on(samples, budget: 300)
+  fn onSamples(xs: Array<Int>) {
+    state.version = state.version + 1
+    state.lastSize = xs.length
+    after(1s, HistTimer.Expire)
+    state.hist = bucketize(xs)
+    hist <- Hist { state.version, state.hist }
+  }
+
+  @on(timer)
+  fn onTimer(ev: HistTimer) {
+    match ev {
+      HistTimer.Expire => {},
+    }
+  }
+}
+
+island Supervisor {
+  in fault: Fault
+  out alert: String
+
+  @on(fault)
+  fn onFault(f: Fault) {
+    alert <- "%(f.island).%(f.reaction): %(f.kind)"
+  }
+}
+
+graph App {
+  user.start        -> Primes.start      policy latest
+  user.cancel       -> Primes.cancel     policy latest
+  user.click        -> Clicker.click     policy bounded(16)
+  Primes.progress   -> ui.progress       policy latest
+  Primes.result     -> ui.result         policy latest
+  Primes.status     -> ui.status         policy latest
+  Clicker.echo      -> ui.echo           policy bounded(16)
+  feed.samples      -> Histogram.samples policy bounded(4)
+  Histogram.hist    -> ui.hist           policy latest
+  Histogram.$fault  -> Supervisor.fault  policy bounded(8)
+  Supervisor.$fault -> ui.alert          policy bounded(8)
+  Supervisor.alert  -> ui.alert          policy bounded(8)
+  discard Primes.$fault, Clicker.$fault
+}
+
+host FrameHost(frame: 16ms, fuel: 2000)

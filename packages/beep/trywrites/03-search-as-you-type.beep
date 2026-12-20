@@ -1,0 +1,64 @@
+// Search-as-you-type with debounce, distinct filtering, and automatic cancellation of stale requests.
+
+record Hit {
+  id: Int
+  title: String
+}
+
+record SearchBody {
+  hits: Array<Hit>
+}
+
+enum SearchView {
+  Idle
+  Loading(query: String)
+  Hits(query: String, hits: Array<Hit>)
+  Failed(query: String, message: String)
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  message: String
+}
+
+interface Http {
+  flow fn get(path: String) -> Result<HttpRes, HttpErr>
+}
+
+island Search {
+  in text: String
+  out view: SearchView
+  uses api: Http
+
+  @on(text, budget: 200) fn onText(query: String) {
+    if query.length < 2 {
+      cancel flow search
+      view <- SearchView.Idle
+      return
+    }
+
+    // Starting a flow with the same name cancels the previous in-flight request automatically.
+    flow search {
+      view <- SearchView.Loading(query: query)
+      let res = await api.get("/search?q=%(query)")
+      let nextView = match res {
+        Ok(ok) => match decode::<SearchBody>(ok.body) {
+          Ok(body) => SearchView.Hits(query: query, hits: body.hits),
+          Err(err) => SearchView.Failed(query: query, message: err.message),
+        },
+        Err(err) => SearchView.Failed(query: query, message: err.message),
+      }
+      view <- nextView
+    }
+  }
+}
+
+graph App {
+  ui.input |> debounce(250ms) |> distinct -> Search.text     policy latest
+  Search.view                             -> ui.searchView   policy latest
+}

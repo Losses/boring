@@ -1,0 +1,43 @@
+// Scenario 35: 3-producer fan-in + shared Timers + slow consumer
+// Demonstrates per-channel backpressure replacing Pony whole-island mute.
+
+island ProducerA {
+  out data: Int
+  flow fn run() {
+    for i in 0..10 {
+      data <- i
+    }
+  }
+}
+
+island ProducerB {
+  out data: Int
+  flow fn run() {
+    for i in 0..10 {
+      data <- 100 + i
+    }
+  }
+}
+
+island ProducerC {
+  out data: Int
+  @on(tick) fn onTick(t: Int) {
+    let r = trySend(out.data, 200 + t)
+    if !r.ok {
+      // r.err == "Full": handle backpressure without muting the Island
+    }
+  }
+}
+
+island SlowConsumer {
+  in fromA: Int
+  in fromB: Int
+  in fromC: Int
+  @on(drain) fn onDrain() {}
+}
+
+graph {
+  ProducerA.data -> SlowConsumer.fromA policy bounded(5)
+  ProducerB.data -> SlowConsumer.fromB policy dropOldest(5)
+  ProducerC.data -> SlowConsumer.fromC policy bounded(5)
+}

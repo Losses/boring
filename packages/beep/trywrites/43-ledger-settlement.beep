@@ -1,0 +1,214 @@
+// Trywrite 43: Financial Ledger & Settlement Engine
+
+import std.arith { ArithErr }
+import std.decimal { Decimal, RoundingMode, Dec }
+
+// 1. Domain errors & types
+
+enum SettlementErr {
+  BadInput(reason: String),
+  Arith(err: ArithErr),
+  InvalidSplit(expected: Decimal, actual: Decimal),
+  UnevenExactDiv(numerator: Decimal, denominator: Decimal),
+  EmptyBatch,
+}
+
+// Ledger entry: business identity depends on accountId, currency, and amount.
+// Operational metadata fields are excluded from `==`, `hash`, `Set`, and `Map`.
+record LedgerEntry {
+  accountId: String,
+  currency: String,
+  amount: Decimal,
+  @ignoreEq auditNote: String,
+  @ignoreEq traceId: String,
+}
+
+record OrderRequest {
+  qty: Int,
+  unitPriceCents: Int,
+  discountCents: Int,
+  refundFlag: Int,
+  splitParts: Int,
+  pageTotalItems: Int,
+  pageSize: Int,
+}
+
+record PageWindow {
+  pageCount: Int,
+  remainder: Int,
+  netCents: Int,
+  perPartCents: Int,
+  signedAdj: Int,
+}
+
+record SettlementLine {
+  entry: LedgerEntry,
+  gross: Decimal,
+  tax: Decimal,
+  net: Decimal,
+}
+
+record BatchSummary {
+  settledCount: Int,
+  dedupedEntryCount: Int,
+  totalNet: Decimal,
+  // Decimal keys compare by canonical numeric value (1.0d == 1.00d, -0.0d == 0d).
+  buckets: Map<Decimal, Decimal>,
+}
+
+// 2. Explicit checked arithmetic on untrusted external inputs
+
+// Helper using default integer arithmetic (panics on overflow or division by zero).
+fn rawScale(x: Int, factor: Int) -> Int {
+  return x * factor
+}
+
+fn computeOrderWindow(req: OrderRequest) -> Result<PageWindow, SettlementErr> {
+  // Validate and scale untrusted inputs with explicit checked methods returning Result::<T, ArithErr>.
+  let grossCents = req.qty.checkedMul(req.unitPriceCents).mapErr(SettlementErr.Arith)?
+  let netCents = grossCents.checkedSub(req.discountCents).mapErr(SettlementErr.Arith)?
+  let perPartCents = netCents.checkedDiv(req.splitParts).mapErr(SettlementErr.Arith)?
+  let pageCount = req.pageTotalItems.checkedDiv(req.pageSize).mapErr(SettlementErr.Arith)?
+  let remainder = req.pageTotalItems.checkedRem(req.pageSize).mapErr(SettlementErr.Arith)?
+  // Negating Int32.min produces ArithErr.Overflow.
+  let signedAdj = req.refundFlag.checkedNeg().mapErr(SettlementErr.Arith)?
+
+  return Ok(PageWindow {
+    pageCount,
+    remainder,
+    netCents,
+    perPartCents,
+    signedAdj,
+  })
+}
+
+// Checked division and remainder for signed integer edge cases.
+fn safeSplitQuota(totalCents: Int, divisor: Int) -> Result<Int, SettlementErr> {
+  let q = totalCents.checkedDiv(divisor).mapErr(SettlementErr.Arith)?
+  let rem = totalCents.checkedRem(divisor).mapErr(SettlementErr.Arith)?
+  return q.checkedAdd(rem).mapErr(SettlementErr.Arith)
+}
+
+// 3. Decimal128 arithmetic, CanonicalKey, and @ignoreEq
+
+const DEFAULT_TAX_RATE: Decimal = 0.13d
+const HUNDRED_CENTS: Decimal = 100d
+
+fn centsToDecimal(cents: Int) -> Decimal {
+  // Convert Int to Decimal explicitly.
+  return Dec.fromInt(cents).div(HUNDRED_CENTS, 2, RoundingMode.HalfUp)
+}
+
+fn settleLineExact(
+  entry: LedgerEntry,
+  taxRate: Decimal,
+  splitInto: Int,
+) -> Result<SettlementLine, SettlementErr> {
+  if splitInto <= 0 {
+    return Err(SettlementErr.BadInput(reason: "splitInto must be positive"))
+  }
+
+  // Exact decimal division without silent rounding.
+  let partBase = entry.amount
+    .divExact(Dec.fromInt(splitInto))
+    .mapErr(fn(_) {
+      SettlementErr.UnevenExactDiv(
+        numerator: entry.amount,
+        denominator: Dec.fromInt(splitInto),
+      )
+    })?
+
+  // Catch 34-digit Decimal overflow explicitly.
+  let rawTax = partBase.checkedMul(taxRate).mapErr(SettlementErr.Arith)?
+  let tax = rawTax.setScale(2, RoundingMode.HalfUp)
+  let net = partBase.checkedAdd(tax).mapErr(SettlementErr.Arith)?
+  return Ok(SettlementLine {
+    entry,
+    gross: partBase,
+    tax,
+    net,
+  })
+}
+
+// Aggregate balances by canonical Decimal key and deduplicate entries with `@ignoreEq`.
+fn aggregateBuckets(entries: Array<LedgerEntry>) -> Result<BatchSummary, SettlementErr> {
+  if entries.length == 0 {
+    return Err(SettlementErr.EmptyBatch)
+  }
+
+  var seenEntries: Set<LedgerEntry> = Set.new()
+  var buckets: Map<Decimal, Decimal> = Map.new()
+  var totalNet: Decimal = 0.00d
+
+  for entry in entries {
+    // `@ignoreEq` excludes auditNote and traceId from equality and hashing.
+    if seenEntries.contains(entry) {
+      continue
+    }
+    seenEntries = seenEntries.insert(entry)
+
+    let line = settleLineExact(entry, DEFAULT_TAX_RATE, 1)?
+    let prev = match buckets.get(entry.amount) {
+      Some(v) => v,
+      None => 0.00d,
+    }
+    let nextBucket = prev.checkedAdd(line.net).mapErr(SettlementErr.Arith)?
+    let nextTotal = totalNet.checkedAdd(line.net).mapErr(SettlementErr.Arith)?
+    buckets = buckets.insert(entry.amount, nextBucket)
+    totalNet = nextTotal
+  }
+
+  return Ok(BatchSummary {
+    settledCount: seenEntries.length,
+    dedupedEntryCount: entries.length - seenEntries.length,
+    totalNet: totalNet.setScale(2, RoundingMode.HalfUp),
+    buckets,
+  })
+}
+
+// 4. Unified value-based Result across hot, batch, and callback paths
+
+// Hot-path validator returning a value-based Result.
+fn settleOrderHot(req: OrderRequest, accountId: String) -> Result<SettlementLine, SettlementErr> {
+  let win = computeOrderWindow(req)?
+  let entry = LedgerEntry {
+    accountId,
+    currency: "CAD",
+    amount: centsToDecimal(win.netCents),
+    auditNote: "hot-path",
+    traceId: "trace-hot",
+  }
+  return settleLineExact(entry, DEFAULT_TAX_RATE, 1)
+}
+
+// Batch entry point using unified value-based Result.
+fn settleBatch(
+  entries: Array<LedgerEntry>,
+  req: OrderRequest,
+) -> Result<BatchSummary, SettlementErr> {
+  let _ = computeOrderWindow(req)?
+  return aggregateBuckets(entries)
+}
+
+// Single-entry helper passed directly as a callback.
+fn validateSingle(entry: LedgerEntry) -> Result<SettlementLine, SettlementErr> {
+  return settleLineExact(entry, DEFAULT_TAX_RATE, 1)
+}
+
+// Passing a Result-returning function into `Array.map` preserves value-based Result.
+fn validateBatchCollectAll(entries: Array<LedgerEntry>) -> Array<Result<SettlementLine, SettlementErr>> {
+  return entries.map(validateSingle)
+}
+
+// Consume Results directly with `match`.
+fn runSettlementReport(entries: Array<LedgerEntry>, req: OrderRequest) -> String {
+  return match settleBatch(entries, req) {
+    Ok(s) => "settled=%(s.settledCount) deduped=%(s.dedupedEntryCount) total=%(s.totalNet)",
+    Err(SettlementErr.EmptyBatch) => "empty batch",
+    Err(SettlementErr.Arith(ArithErr.Overflow)) => "arithmetic overflow",
+    Err(SettlementErr.Arith(ArithErr.DivByZero)) => "division by zero",
+    Err(SettlementErr.BadInput(reason)) => "bad input: %(reason)",
+    Err(SettlementErr.InvalidSplit(expected, actual)) => "split mismatch: %(expected) != %(actual)",
+    Err(SettlementErr.UnevenExactDiv(num, den)) => "uneven exact div: %(num) / %(den)",
+  }
+}

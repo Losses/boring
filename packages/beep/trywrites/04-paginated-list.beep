@@ -1,0 +1,243 @@
+// Paginated feed with per-row island instances, explicit lifecycle, optimistic likes, and shutdown cleanup.
+
+record Item {
+  id: Int
+  title: String
+  likes: Int
+  liked: Bool
+}
+
+record Page {
+  items: Array<Item>
+  next: Option<Int>
+}
+
+record LikeBody {
+  likes: Int
+  liked: Bool
+}
+
+enum FeedStatus {
+  Idle
+  Loading
+  End
+  Failed(message: String)
+}
+
+record FeedView {
+  ids: Array<Int>
+  status: FeedStatus
+}
+
+record RowView {
+  id: Int
+  title: String
+  likes: Int
+  liked: Bool
+  pending: Bool
+  flash: Option<String>
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  message: String
+}
+
+interface Http {
+  flow fn get(path: String) -> Result<HttpRes, HttpErr>
+  flow fn post(path: String, body: String) -> Result<HttpRes, HttpErr>
+}
+
+island Feed {
+  in more: Unit
+  in refresh: Unit
+  in removed: Int
+  out items: Array<Item>
+  out view: FeedView
+  uses api: Http
+
+  state {
+    items: Array<Item> = []
+    next: Option<Int> = Some(0)
+    loading: Bool = false
+  }
+
+  fn currentIds() -> Array<Int> {
+    let out = MutArray::<Int>.new()
+    for item in state.items {
+      out.push(item.id)
+    }
+    return out.freeze()
+  }
+
+  fn emitView(status: FeedStatus) {
+    view <- FeedView { ids: currentIds(), status: status }
+  }
+
+  fn startLoad(cursor: Int, replace: Bool) {
+    flow page {
+      state.loading = true
+      emitView(FeedStatus.Loading)
+
+      let outcome = race {
+        r = await api.get("/feed?cursor=%(cursor)&limit=20") => r,
+        _ = await sleep(3000ms) => Err(HttpErr { status: None, message: "timeout" }),
+      }
+      state.loading = false
+
+      let pageRes = match outcome {
+        Ok(ok) => decode::<Page>(ok.body).mapErr(fn(e) { e.message }),
+        Err(err) => Err(err.message),
+      }
+
+      match pageRes {
+        Err(msg) => emitView(FeedStatus.Failed(message: msg)),
+        Ok(pageData) => {
+          let merged = MutArray::<Item>.new()
+          let seen: MutMap<Int, Bool> = MutMap.new()
+
+          if !replace {
+            for existing in state.items {
+              merged.push(existing)
+              seen.set(existing.id, true)
+            }
+          }
+          for incoming in pageData.items {
+            if !seen.has(incoming.id) {
+              merged.push(incoming)
+              seen.set(incoming.id, true)
+            }
+          }
+
+          state.items = merged.freeze()
+          state.next = pageData.next
+          items <- state.items
+          let nextStatus = match state.next {
+            None => FeedStatus.End,
+            Some(_) => FeedStatus.Idle,
+          }
+          emitView(nextStatus)
+        },
+      }
+    }
+  }
+
+  @on(more) fn onMore(_: Unit) {
+    if state.loading {
+      return
+    }
+    match state.next {
+      Some(cursor) => startLoad(cursor, false),
+      None => {},
+    }
+  }
+
+  @on(refresh) fn onRefresh(_: Unit) {
+    // Restarting the named `page` flow cancels and aborts any in-flight page load.
+    startLoad(0, true)
+  }
+
+  @on(removed) fn onRemoved(id: Int) {
+    let nextItems = MutArray::<Item>.new()
+    for item in state.items {
+      if item.id != id {
+        nextItems.push(item)
+      }
+    }
+    state.items = nextItems.freeze()
+    items <- state.items
+    emitView(FeedStatus.Idle)
+  }
+}
+
+island Row[key: Int] lifecycle explicit {
+  in item: Item
+  in like: Unit
+  out view: RowView
+  out gone: Int
+  uses api: Http
+
+  state {
+    item: Option<Item> = None
+    liked: Bool = false
+    likes: Int = 0
+    pending: Bool = false
+  }
+
+  fn render(flash: Option<String>) -> RowView {
+    let title = match state.item {
+      Some(it) => it.title,
+      None => "",
+    }
+    return RowView {
+      id: key,
+      title: title,
+      likes: state.likes,
+      liked: state.liked,
+      pending: state.pending,
+      flash: flash,
+    }
+  }
+
+  @on(item, budget: 50) fn onItem(it: Item) {
+    state.item = Some(it)
+    // Preserve optimistic state while a like request is in flight.
+    if !state.pending {
+      state.liked = it.liked
+      state.likes = it.likes
+    }
+    view <- render(None)
+  }
+
+  @on(like) fn onLike(_: Unit) {
+    let prevLiked = state.liked
+    let prevLikes = state.likes
+    let targetLiked = !state.liked
+    state.liked = targetLiked
+    state.likes = state.likes + (if targetLiked { 1 } else { -1 })
+    state.pending = true
+    view <- render(None)
+
+    // Double-click cancels the previous in-flight like request automatically.
+    flow likeReq {
+      let res = await api.post("/items/%(key)/like", encode({ liked: targetLiked }))
+      state.pending = false
+      match res {
+        Ok(ok) => match decode::<LikeBody>(ok.body) {
+          Ok(body) => {
+            state.likes = body.likes
+            state.liked = body.liked
+            view <- render(None)
+          },
+          Err(_) => { view <- render(Some("invalid response format")) },
+        },
+        Err(_) => {
+          state.liked = prevLiked
+          state.likes = prevLikes
+          view <- render(Some("like failed"))
+        },
+      }
+    }
+  }
+
+  // Runtime cancels active flows on this instance before executing shutdown.
+  @on(shutdown) fn onShutdown(_: Unit) {
+    gone <- key
+  }
+}
+
+graph App {
+  ui.scrollEnd                              -> Feed.more      policy dropOldest(1)
+  ui.pullRefresh                            -> Feed.refresh   policy latest
+  push.removed                              -> Feed.removed   policy bounded(16)
+  Feed.items |> each(skipSame) { it.id }    -> Row.item       policy latest
+  ui.like |> keyed { it.id }                -> Row.like       policy bounded(4)
+  Feed.view                                 -> ui.feed        policy latest
+  Row.view                                  -> ui.row         policy latest
+  Row.gone                                  -> ui.rowGone     policy bounded(64)
+}

@@ -1,0 +1,153 @@
+// Scenario 27: Binary Glyph Metrics Table
+// Encodes and decodes a little-endian binary table with CRC32 verification,
+// strict UTF-8 & Unicode scalar CodePoint validation, and typed offset safety.
+
+module tiqian.glyph_table
+
+import std.bytes { Bytes, BytesView, Buffer, ByteReader, ByteWriter, ReadError }
+import std.unicode { CodePoint, Utf16Offset }
+
+// 1. Table schema & error domain
+
+// Compile-time target float precision selected per build configuration.
+type Real = if build.floatPrecision == "f32" { Float32 } else { Float }
+
+record GlyphRow {
+  cp: CodePoint
+  advance: Real
+  flags: UInt8
+  name: String
+}
+
+enum TableError {
+  BadMagic(found: Bytes)
+  BadVersion(found: UInt16)
+  TooManyRows(count: Int)
+  NameTooLong(row: Int, byteLen: Int)
+  Truncated(at: Int, need: Int)
+  BadUtf8(at: Int)
+  BadCodePoint(row: Int, value: UInt32)
+  BadChecksum(stored: UInt32, computed: UInt32)
+  IndexOutOfRange(field: String, value: UInt32)
+}
+
+fn mapReadErr(e: ReadError) -> TableError {
+  match e {
+    ReadError.Truncated(at, need) => TableError.Truncated(at, need),
+    ReadError.BadUtf8(at) => TableError.BadUtf8(at),
+  }
+}
+
+const MAGIC: Bytes = b"TQT1"
+const TABLE_VERSION: UInt16 = 1
+const FLAG_CJK: UInt8 = 0x01
+const FLAG_PUNCT: UInt8 = 0x02
+
+// 2. Encoder: growable writer returning owning `Buffer`
+
+fn encodeTable(rows: Array<GlyphRow>) -> Result<Buffer, TableError> {
+  let rowCountU32 = UInt32.tryFrom(rows.length)
+    .okOr(TableError.TooManyRows(rows.length))?
+
+  let w = Buffer.writer(capacity: 64)
+  w.bytes(MAGIC)
+  w.u16le(TABLE_VERSION)
+  w.u32le(rowCountU32)
+
+  for i in 0..rows.length {
+    let row = rows[i]
+    w.u32le(row.cp.value)
+    match Real {
+      Float32 => w.f32le(row.advance),
+      Float => w.f64le(row.advance),
+    }
+    w.u8(row.flags)
+
+    let nameBytes = row.name.utf8ByteLength()
+    let nameLenU16 = UInt16.tryFrom(nameBytes)
+      .okOr(TableError.NameTooLong(i, nameBytes))?
+    w.u16le(nameLenU16)
+    w.utf8(row.name)
+  }
+
+  let checksum = crc32(w.writtenView())
+  w.u32le(checksum)
+  Ok(w.finish())
+}
+
+// 3. Decoder: zero-copy header/body view, CRC32 check, explicit checked casts
+
+fn decodeTable(b: Bytes) -> Result<Array<GlyphRow>, TableError> {
+  if b.length < 4 {
+    return Err(TableError.Truncated(b.length, 4))
+  }
+
+  let bodyLen = b.length - 4
+  let body: BytesView = b.sliceView(0, bodyLen)
+  let stored = b.u32leAt(bodyLen).mapErr(mapReadErr)?
+  let computed = crc32(body)
+  if stored != computed {
+    return Err(TableError.BadChecksum(stored, computed))
+  }
+
+  let r = ByteReader.fromView(body)
+  let magic = r.bytes(4).mapErr(mapReadErr)?
+  if magic != MAGIC {
+    return Err(TableError.BadMagic(magic))
+  }
+
+  let version = r.u16le().mapErr(mapReadErr)?
+  if version != TABLE_VERSION {
+    return Err(TableError.BadVersion(version))
+  }
+
+  // `UInt32 -> Int` is narrowing/signedness-changing, so use `.toI32Checked()`.
+  let rawCount: UInt32 = r.u32le().mapErr(mapReadErr)?
+  let count = rawCount.toI32Checked()
+    .mapErr(fn(_) { TableError.IndexOutOfRange("rowCount", rawCount) })?
+
+  let rows = MutArray::<GlyphRow>.new()
+  for i in 0..count {
+    let rawCp: UInt32 = r.u32le().mapErr(mapReadErr)?
+    let cp = CodePoint.tryFrom(rawCp)
+      .okOr(TableError.BadCodePoint(i, rawCp))?
+
+    let advance: Real = match Real {
+      Float32 => r.f32le().mapErr(mapReadErr)?,
+      Float => r.f64le().mapErr(mapReadErr)?,
+    }
+
+    let flags = r.u8().mapErr(mapReadErr)?
+    // `UInt16 -> Int` is lossless widening.
+    let nameLen = Int.from(r.u16le().mapErr(mapReadErr)?)
+    let name = r.utf8(nameLen).mapErr(mapReadErr)?
+
+    rows.push(GlyphRow { cp, advance, flags, name })
+  }
+
+  Ok(rows.freeze())
+}
+
+// 4. CRC32 checksum over fixed-width `UInt32` wrapping arithmetic
+
+fn crc32(view: BytesView) -> UInt32 {
+  var c: UInt32 = 0xFFFFFFFF
+  for byte in view {
+    c = c ^ UInt32.from(byte)
+    for _ in 0..8 {
+      c = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
+    }
+  }
+  c ^ 0xFFFFFFFF
+}
+
+// 5. Boundary conversion: UTF-16 host offset -> Unicode scalar offset
+
+fn rowAt(rows: Array<GlyphRow>, text: String, at: Utf16Offset) -> Option<GlyphRow> {
+  let cpOffset = text.utf16ToCodePointOffset(at)
+  let targetCp = text.codePointAt(cpOffset)?
+  rows.find(fn(r) { r.cp == targetCp })
+}
+
+// Passing `at: Utf16Offset` directly to `text.codePointAt(...)` is a compile error;
+// callers must explicitly convert at the boundary.

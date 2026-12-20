@@ -1,0 +1,267 @@
+// 07-chat-feed.beep
+// Real-time chat feed: startup reconnect flow with exponential backoff, per-reaction
+// emits cycle analysis (Conn <-> Chat without delay), and bounded queue overflow resync.
+
+record Msg {
+  seq: Int,
+  from: String,
+  clientId: String,
+  text: String,
+}
+
+record Ack {
+  clientId: String,
+  seq: Int,
+}
+
+record Typing {
+  from: String,
+  on: Bool,
+}
+
+enum SockStatus {
+  Up,
+  Down,
+}
+
+record Overflow<T> {
+  edge: String,
+  key: String,
+  value: T,
+}
+
+record Pending {
+  clientId: String,
+  text: String,
+}
+
+record ChatView {
+  messages: Array<Msg>,
+  sending: Array<String>,
+}
+
+enum ChatTimer {
+  Resync,
+}
+
+enum TypingTimer {
+  Clear(from: String),
+}
+
+// Connection management: persistent reconnect loop
+
+island Conn {
+  in status: SockStatus
+  in resume: Int
+  out connect: Unit
+  out online: Bool
+  out subscribe: Int
+
+  state {
+    up: Bool = false
+  }
+
+  @on(startup)
+  fn init() {
+    flow conn {
+      var backoff = 500ms
+      loop {
+        connect <- ()
+        if (await status) == SockStatus.Up {
+          backoff = 500ms
+          state.up = true
+          online <- true
+          await status where it == SockStatus.Down
+          state.up = false
+          online <- false
+        }
+        await sleep(backoff)
+        backoff = min(backoff * 2, 8s)
+      }
+    }
+  }
+
+  // Emits only `subscribe`, so Chat.resume -> Conn.resume forms no dependency cycle.
+  @on(resume)
+  fn onResume(since: Int) {
+    if state.up {
+      subscribe <- since
+    }
+  }
+}
+
+// Message feed: ordering, deduplication, offline outbox, gap resync
+
+island Chat {
+  in online: Bool
+  in msg: Msg
+  in ack: Ack
+  in compose: String
+  in gap: Overflow<Msg>
+  out send: Pending
+  out resume: Int
+  out appended: Array<Msg>
+  out view: ChatView
+
+  state {
+    msgs: Array<Msg> = []
+    seen: Set<Int> = Set.new()
+    missing: Set<Int> = Set.new()
+    lastSeq: Int = 0
+    outbox: Array<Pending> = []
+    online: Bool = false
+    nextId: Int = 0
+  }
+
+  @on(online)
+  fn onOnline(isUp: Bool) {
+    state.online = isUp
+    if isUp {
+      resume <- state.lastSeq
+      for p in state.outbox {
+        send <- p
+      }
+    }
+  }
+
+  @on(compose)
+  fn onCompose(text: String) {
+    state.nextId = state.nextId + 1
+    let p = Pending { clientId: "me-%(nextId)", text }
+    state.outbox = state.outbox.push(p)
+    if state.online {
+      send <- p
+    }
+    show()
+  }
+
+  @on(ack)
+  fn onAck(a: Ack) {
+    state.outbox = state.outbox.filter(fn(p) => p.clientId != a.clientId)
+    show()
+  }
+
+  @on(msg)
+  fn onMsg(m: Msg) {
+    if state.seen.contains(m.seq) {
+      return
+    }
+    state.seen = state.seen.insert(m.seq)
+    state.missing = state.missing.remove(m.seq)
+    state.msgs = state.msgs.insertSorted(m, fn(x) => x.seq)
+    state.lastSeq = max(state.lastSeq, m.seq)
+    state.outbox = state.outbox.filter(fn(p) => p.clientId != m.clientId)
+    appended <- [m]
+    show()
+  }
+
+  @on(gap)
+  fn onGap(o: Overflow<Msg>) {
+    if !state.seen.contains(o.value.seq) {
+      state.missing = state.missing.insert(o.value.seq)
+    }
+    after(50ms, ChatTimer.Resync)
+  }
+
+  @on(timer)
+  fn onTimer(ev: ChatTimer) {
+    match ev {
+      ChatTimer.Resync => {
+        if state.online && !state.missing.isEmpty {
+          match state.missing.min() {
+            Some(m) => resume <- m - 1,
+            None => {},
+          }
+        }
+      },
+    }
+  }
+
+  fn show() {
+    view <- ChatView {
+      messages: state.msgs,
+      sending: state.outbox.map(fn(p) => p.text),
+    }
+  }
+}
+
+// Typing indicator and unread counter
+
+island TypingView {
+  in typing: Typing
+  out view: Array<String>
+
+  state {
+    who: Set<String> = Set.new()
+  }
+
+  @on(typing)
+  fn onTyping(t: Typing) {
+    if t.on {
+      state.who = state.who.insert(t.from)
+      after(3s, TypingTimer.Clear(from: t.from))
+    } else {
+      state.who = state.who.remove(t.from)
+    }
+    view <- state.who.freeze()
+  }
+
+  @on(timer)
+  fn onTimer(ev: TypingTimer) {
+    match ev {
+      TypingTimer.Clear(from) => {
+        state.who = state.who.remove(from)
+        view <- state.who.freeze()
+      },
+    }
+  }
+}
+
+island Unread {
+  in add: Array<Msg>
+  in focus: Bool
+  out count: Int
+
+  state {
+    focused: Bool = true
+    total: Int = 0
+  }
+
+  @on(add)
+  fn onAdd(ms: Array<Msg>) {
+    if !state.focused {
+      state.total = state.total + ms.count(fn(m) => m.from != "me")
+    }
+    count <- state.total
+  }
+
+  @on(focus)
+  fn onFocus(isFocused: Bool) {
+    state.focused = isFocused
+    if isFocused {
+      state.total = 0
+    }
+    count <- state.total
+  }
+}
+
+// Wiring graph
+
+graph App {
+  sock.status                     -> Conn.status       policy bounded(4)
+  Conn.connect                    -> sock.connect      policy latest
+  Conn.subscribe                  -> sock.subscribe    policy latest
+  Conn.online                     -> Chat.online       policy latest
+  Chat.resume                     -> Conn.resume       policy latest
+  ui.compose                      -> Chat.compose      policy bounded(32)
+  Chat.send                       -> sock.send         policy bounded(64)
+  sock.msg                        -> Chat.msg          policy bounded(16) onOverflow Chat.gap
+  sock.ack                        -> Chat.ack          policy bounded(64)
+  sock.typing                     -> TypingView.typing policy latest
+  ui.keystroke |> throttle(1s)    -> sock.typingOut    policy dropNewest(1)
+  Chat.appended                   -> Unread.add        policy bounded(64)
+  ui.focus                        -> Unread.focus      policy latest
+  Chat.view                       -> ui.chat           policy latest
+  TypingView.view                 -> ui.typing         policy latest
+  Unread.count                    -> ui.unread         policy latest
+}

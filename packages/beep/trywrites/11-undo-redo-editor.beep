@@ -1,0 +1,174 @@
+// 11-undo-redo-editor.beep
+// Undo/redo block editor: value-semantic CoW Array snapshots for history stacks,
+// timer-coalesced edits, full symmetric undo/redo, debounced autosave, and fault routing.
+
+record Block {
+  id: Int,
+  text: String,
+}
+
+record Doc {
+  title: String,
+  blocks: Array<Block>,
+}
+
+record TypeEdit {
+  id: Int,
+  text: String,
+}
+
+record StoragePut {
+  key: String,
+  value: Json,
+}
+
+record EditorView {
+  title: String,
+  blocks: Array<Block>,
+  canUndo: Bool,
+  canRedo: Bool,
+}
+
+enum EditorTimer {
+  Seal,
+}
+
+enum EditorErr {
+  Decode(err: DecodeError),
+}
+
+const MAX_HISTORY: Int = 100
+
+fn makeInitialBlocks() -> Array<Block> {
+  var buf: MutArray<Block> = MutArray.new()
+  for i in 0..3 {
+    buf.push(Block { id: i + 1, text: "" })
+  }
+  return buf.freeze()
+}
+
+fn replaceBlock(blocks: Array<Block>, index: Int, next: Block) -> Array<Block> {
+  var buf: MutArray<Block> = MutArray.new()
+  for i in 0..blocks.length {
+    if i == index {
+      buf.push(next)
+    } else {
+      buf.push(blocks[i])
+    }
+  }
+  return buf.freeze()
+}
+
+island Editor {
+  in type: TypeEdit
+  in undo: Unit
+  in redo: Unit
+  in loaded: StorageValue
+  out get: StorageKey
+  out doc: Doc
+  out view: EditorView
+
+  state {
+    doc: Doc = Doc {
+      title: "Untitled",
+      blocks: makeInitialBlocks(),
+    }
+    past: Array<Doc> = []
+    future: Array<Doc> = []
+    coalescing: Option<Int> = None
+  }
+
+  @on(startup)
+  fn init() {
+    get <- "doc"
+  }
+
+  @on(type, budget: 300)
+  fn onType(edit: TypeEdit) {
+    if state.coalescing != Some(edit.id) {
+      state.past = state.past.push(state.doc).takeLast(MAX_HISTORY)
+      state.future = []
+      state.coalescing = Some(edit.id)
+    }
+    let idx = edit.id - 1
+    if idx >= 0 && idx < state.doc.blocks.length {
+      let nextBlocks = replaceBlock(state.doc.blocks, idx, Block { id: edit.id, text: edit.text })
+      state.doc = Doc { ..doc, blocks: nextBlocks }
+    }
+    after(1s, EditorTimer.Seal)
+    doc <- state.doc
+    view <- render()
+  }
+
+  @on(timer)
+  fn onTimer(ev: EditorTimer) {
+    match ev {
+      EditorTimer.Seal => state.coalescing = None,
+    }
+  }
+
+  @on(undo)
+  fn onUndo(_: Unit) {
+    let prev = match state.past.last() {
+      Some(p) => p,
+      None => return,
+    }
+    state.future = state.future.push(state.doc)
+    state.doc = prev
+    state.past = state.past.dropLast()
+    state.coalescing = None
+    cancel(EditorTimer.Seal)
+    doc <- state.doc
+    view <- render()
+  }
+
+  @on(redo)
+  fn onRedo(_: Unit) {
+    let next = match state.future.last() {
+      Some(n) => n,
+      None => return,
+    }
+    state.past = state.past.push(state.doc).takeLast(MAX_HISTORY)
+    state.doc = next
+    state.future = state.future.dropLast()
+    state.coalescing = None
+    cancel(EditorTimer.Seal)
+    doc <- state.doc
+    view <- render()
+  }
+
+  @on(loaded)
+  fn onLoaded(v: StorageValue) -> Result<Unit, EditorErr> {
+    match v.value {
+      Some(raw) => {
+        state.doc = decode::<Doc>(raw).mapErr(EditorErr.Decode)?
+        state.past = []
+        state.future = []
+        state.coalescing = None
+      },
+      None => {},
+    }
+    view <- render()
+    return Ok(())
+  }
+
+  fn render() -> EditorView {
+    return EditorView {
+      title: state.doc.title,
+      blocks: state.doc.blocks,
+      canUndo: !state.past.isEmpty,
+      canRedo: !state.future.isEmpty,
+    }
+  }
+}
+
+graph App {
+  user.type    -> Editor.type   policy bounded(64)
+  user.undo    -> Editor.undo   policy bounded(8)
+  user.redo    -> Editor.redo   policy bounded(8)
+  Editor.get   -> store.get     policy bounded(2)
+  store.value  -> Editor.loaded policy bounded(2)
+  Editor.doc |> debounce(1500ms) |> map(fn(d) =>  StoragePut { key: "doc", value: encodeJson(d) }) -> store.put policy latest
+  Editor.view  -> ui.editor     policy latest
+  Editor.$fault -> ui.fault     policy bounded(8)
+}

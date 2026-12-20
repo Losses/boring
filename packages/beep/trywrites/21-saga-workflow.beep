@@ -1,0 +1,304 @@
+enum Step {
+  Reserve,
+  Charge,
+  Ship,
+  Refund,
+  Release,
+}
+
+enum OrderStatus {
+  New,
+  Running,
+  Done,
+  Failed,
+  Manual,
+  Stopped,
+}
+
+enum Service {
+  Inv,
+  Pay,
+  Ship,
+}
+
+enum Outcome {
+  Ok,
+  Timeout,
+  Failed(String),
+}
+
+record NewOrder {
+  id: String,
+  items: Array<String>,
+  amount: Int,
+}
+
+record SavedOrder {
+  id: String,
+  items: Array<String>,
+  amount: Int,
+  status: OrderStatus,
+  steps: Map<String, Outcome>,
+}
+
+record SaveEntry {
+  key: String,
+  value: SavedOrder,
+}
+
+record OrderResult {
+  status: OrderStatus,
+  reason: String,
+}
+
+record StepRequest {
+  order: String,
+  items: Array<String>,
+  amount: Int,
+  idem: String,
+}
+
+fn hostOf(s: Step) -> Service {
+  return match s {
+    Step.Reserve => Service.Inv,
+    Step.Release => Service.Inv,
+    Step.Charge => Service.Pay,
+    Step.Refund => Service.Pay,
+    Step.Ship => Service.Ship,
+  }
+}
+
+fn timeoutOf(s: Step) -> Int {
+  return match s {
+    Step.Charge => 1000,
+    Step.Refund => 1000,
+    Step.Ship => 800,
+    _ => 500,
+  }
+}
+
+fn compensationOf(s: Step) -> Option<Step> {
+  return match s {
+    Step.Reserve => Option.Some(Step.Release),
+    Step.Charge => Option.Some(Step.Refund),
+    _ => Option.None,
+  }
+}
+
+island Order[key: String] lifecycle explicit tombstone {
+  in place: NewOrder
+  in resume: SavedOrder
+  in stop: Unit
+  out save: SaveEntry
+  out active: Bool
+  out result: OrderResult
+  calls inv: Http
+  calls pay: Http
+  calls ship: Http
+
+  state {
+    items: Array<String> = []
+    amount: Int = 0
+    status: OrderStatus = OrderStatus.New
+    steps: Map<String, Outcome> = Map.empty()
+    reason: String = ""
+  }
+
+  @on(place)
+  fn onPlace(o: NewOrder) {
+    flow(mode: exclusive) saga {
+      state.items = o.items
+      state.amount = o.amount
+      state.status = OrderStatus.Running
+      active <- true
+      persist()
+      await run()
+    }
+  }
+
+  @on(resume)
+  fn onResume(saved: SavedOrder) {
+    state.items = saved.items
+    state.amount = saved.amount
+    state.status = saved.status
+    state.steps = saved.steps
+    if state.status == OrderStatus.Running {
+      flow saga {
+        await run()
+      }
+    }
+  }
+
+  @on(stop)
+  fn onStop(_: Unit) {
+    if !hasFlow(saga) {
+      return
+    }
+    cancelFlow(saga)
+    state.reason = "%(reason); stopped by operator"
+    finish(OrderStatus.Stopped)
+  }
+
+  fn clientFor(svc: Service) -> Http {
+    return match svc {
+      Service.Inv => inv,
+      Service.Pay => pay,
+      Service.Ship => ship,
+    }
+  }
+
+  flow fn step(name: String, s: Step) -> Outcome {
+    let r = durable(state.steps, name) {
+      let req = StepRequest {
+        order: key,
+        items: state.items,
+        amount: state.amount,
+        idem: "%(s)-%(key)",
+      }
+      let client = clientFor(hostOf(s))
+      race {
+        res = client.post("/%(s)", req) => match res {
+          Result.Ok(_) => Outcome.Ok,
+          Result.Err(e) => Outcome.Failed(e.message),
+        },
+        sleep(timeoutOf(s).ms) => Outcome.Timeout,
+      }
+    }
+    persist()
+    return r
+  }
+
+  flow fn undo(c: Step) -> Result<Unit, String> {
+    var attempt: Int = 1
+    while attempt <= 5 {
+      match await step("%(c)#%(attempt)", c) {
+        Outcome.Ok => return Result.Ok(()),
+        Outcome.Failed(msg) if msg.startsWith("HTTP 4") || attempt >= 5 => {
+          return Result.Err("%(c): %(msg)")
+        },
+        other if attempt >= 5 => {
+          return Result.Err("%(c): %(other)")
+        },
+        _ => {
+          await sleep((200 * attempt).ms)
+          attempt = attempt + 1
+        },
+      }
+    }
+    return Result.Err("%(c): exceeded retries")
+  }
+
+  flow fn run() {
+    let comps = MutArray::<Step>.new(3)
+    for s in [Step.Reserve, Step.Charge, Step.Ship] {
+      match await step("%(s)", s) {
+        Outcome.Ok => {
+          match compensationOf(s) {
+            Option.Some(c) => comps.push(c),
+            Option.None => {},
+          }
+        },
+        r => {
+          state.reason = "%(s): %(r)"
+          if s == Step.Charge && r == Outcome.Timeout {
+            comps.push(Step.Refund)
+          }
+          let compList = comps.freeze()
+          var taskBuf = MutArray<Task<Result<Unit, String>>>.new(compList.length)
+          for c in compList {
+            taskBuf.push(spawn { await undo(c) })
+          }
+          let undone = await allSettled(taskBuf.freeze())
+          let manual = MutArray::<String>.new(undone.length)
+          for u in undone {
+            match u {
+              Result.Err(msg) => manual.push(msg),
+              Result.Ok(_) => {},
+            }
+          }
+          let manualList = manual.freeze()
+          if !manualList.isEmpty {
+            state.reason = "%(reason); manual: %(manualList.join(\", \"))"
+          }
+          finish(if manualList.isEmpty { OrderStatus.Failed } else { OrderStatus.Manual })
+          despawn()
+          return
+        },
+      }
+    }
+    finish(OrderStatus.Done)
+    despawn()
+  }
+
+  fn persist() {
+    let saved = SavedOrder {
+      id: key,
+      items: state.items,
+      amount: state.amount,
+      status: state.status,
+      steps: state.steps,
+    }
+    save <- SaveEntry { key: "order:%(key)", value: saved }
+  }
+
+  fn finish(st: OrderStatus) {
+    state.status = st
+    persist()
+    active <- false
+    result <- OrderResult { status: st, reason: state.reason }
+  }
+}
+
+island Registry {
+  in active: Keyed<Bool>
+  out resume: SavedOrder
+  calls disk: Storage
+
+  state {
+    ids: Array<String> = []
+  }
+
+  @on(startup)
+  fn init() {
+    flow {
+      let loaded = match await disk.get("orders:active") {
+        Option.Some(xs) => xs,
+        Option.None => [],
+      }
+      state.ids = loaded.union(state.ids)
+      let fetches = loaded.map(fn(id: String) { disk.get("order:%(id)") })
+      for item in await all(fetches) {
+        match item {
+          Option.Some(saved) => resume <- saved,
+          Option.None => {},
+        }
+      }
+    }
+  }
+
+  @on(active)
+  fn onActive(kv: Keyed<Bool>) {
+    state.ids = if kv.value {
+      state.ids.union([kv.key])
+    } else {
+      state.ids.filter(fn(x: String) -> Bool { x != kv.key })
+    }
+    disk.put("orders:active", state.ids)
+  }
+}
+
+graph Shop requireFault {
+  orders.place |> keyed(fn(o: NewOrder) -> String { o.id }, spawn) -> Order.place policy bounded(4)
+  orders.stop |> keyed(fn(id: String) -> String { id }) -> Order.stop policy bounded(4)
+  Registry.resume |> keyed(fn(s: SavedOrder) -> String { s.id }, spawn) -> Order.resume policy bounded(4)
+  Order.inv <-> inv policy bounded(64)
+  Order.pay <-> pay policy bounded(64)
+  Order.ship <-> ship policy bounded(64)
+  Order.save |> unkey -> disk.put policy bounded(256)
+  Order.active -> Registry.active policy bounded(64)
+  Registry.disk <-> disk policy bounded(64)
+  Order.result -> ui.result policy bounded(16)
+  Order.$fault -> ui.fault policy bounded(16)
+  Order.$dead -> ui.duplicate policy bounded(16)
+  Registry.$fault -> ui.fault policy bounded(16)
+}

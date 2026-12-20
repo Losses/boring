@@ -1,0 +1,258 @@
+// Trywrite 45: Cancellable Batch Analytics Pipeline & Feedback Loop
+
+// Data Records, Errors, Cleanup Token & Budget
+
+record MetricSample {
+  sourceId: Int
+  seq: Int
+  value: Int
+}
+
+record WindowSnapshot {
+  version: Int
+  count: Int
+  sum: Int
+  samples: Array<Int>
+}
+
+record RateHint {
+  targetBatchSize: Int
+  paused: Bool
+}
+
+enum PipelineErr {
+  InvalidBatch(size: Int)
+  QueueFull(port: String)
+  BudgetExhausted(remaining: Int)
+  Cancelled(reason: String)
+}
+
+budget BatchBudget {
+  vmFuel: 20000
+  nativeEpoch: 500
+}
+
+// Local affine cleanup token released deterministically via `defer` and `Closeable`.
+interface ScratchLease extends Closeable {
+  fn close(mut self) -> Unit
+  fn recordMetric(name: String, value: Int) -> Unit
+}
+
+// Tiered `emits` declarations across helpers, dynamic observers, and exports
+
+// Pure helpers omit `emits`.
+fn clampBatchSize(raw: Int) -> Int {
+  if raw < 1 { return 1 }
+  if raw > 64 { return 64 }
+  return raw
+}
+
+fn computeChecksum(acc: Int, value: Int) -> Int {
+  return (acc * 31 + value) & 0x7fffffff
+}
+
+// Object-safe dynamic observer interface for heterogeneous fan-out.
+interface Observer {
+  fn onEvent(self, tag: String, value: Int) -> Unit
+}
+
+// Ordinary Core exports omit `emits`; island ports and `Observer` carry the boundary.
+pub fn notifyAll(observers: Array<dyn Observer>, tag: String, value: Int) -> Unit {
+  for i in 0..observers.length {
+    observers[i].onEvent(tag, value)
+  }
+}
+
+// Multi-producer fan-in with `bounded(8)` and `dropOldest(4)` queues
+
+island HighReliabilityProducer with BatchBudget {
+  in trigger: Int
+  in rateHint: RateHint
+  out data: MetricSample
+
+  state {
+    seq: Int = 0
+    batchSize: Int = 8
+  }
+
+  @on(rateHint) fn onRateHint(hint: RateHint) {
+    state.batchSize = clampBatchSize(hint.targetBatchSize)
+  }
+
+  @on(trigger) fn onTrigger(count: Int) {
+    flow produceBatch {
+      let n = if count > 0 { clampBatchSize(count) } else { state.batchSize }
+      for i in 0..n {
+        state.seq = state.seq + 1
+        // Suspends only this flow when the queue is full.
+        data <- MetricSample { sourceId: 1, seq: state.seq, value: (i + 1) * 10 }
+        checkpoint("prod-hi-%(i)")
+      }
+    }
+  }
+}
+
+island TelemetryProducer {
+  in tick: Int
+  out data: MetricSample
+  out droppedCount: Int
+
+  state {
+    seq: Int = 0
+    dropped: Int = 0
+  }
+
+  @on(tick) fn onTick(value: Int) {
+    state.seq = state.seq + 1
+    // Non-blocking `trySend` on a `dropOldest(4)` edge.
+    let res = trySend(out.data, MetricSample { sourceId: 2, seq: state.seq, value })
+    match res {
+      SendOutcome.EvictedOldest | SendOutcome.DroppedNewest | SendOutcome.Full => {
+        state.dropped = state.dropped + 1
+        droppedCount <- state.dropped
+      },
+      SendOutcome.Sent => {},
+    }
+  }
+}
+
+// Aggregator island with cooperative `checkpoint` and `BatchBudget`
+
+island Aggregator with BatchBudget {
+  in hiData: MetricSample
+  in loData: MetricSample
+  in flushBatch: Array<MetricSample>
+  in ping: String
+
+  out progress: Int
+  out snapshotOut: WindowSnapshot
+  out loadLevel: Int
+  out cancelAck: String
+  out fault: PipelineErr
+
+  state {
+    // Persistent island-owned sample buffer updated in place across ticks.
+    samples: Array<Int>
+    windowVersion: Int = 0
+    runningSum: Int = 0
+    checksum: Int = 0
+    lastSnapshot: WindowSnapshot = WindowSnapshot { version: 0, count: 0, sum: 0, samples: [] }
+    auditCount: Int = 0
+  }
+
+  // Incoming `@on` messages buffer in the mailbox while a flow is active.
+  @on(ping) fn onPing(_tag: String) {
+    state.auditCount = state.auditCount + 1
+  }
+
+  // Control-plane cancellation handler interrupting the active `batch` flow.
+  @on($cancel) fn onCancel(reason: String) {
+    cancel flow batch
+    cancelAck <- reason
+  }
+
+  // Ordinary tick update mutating `state.samples` in place.
+  @on(hiData) fn onHiData(sample: MetricSample) {
+    state.samples = state.samples.append(sample.value)
+    state.runningSum = state.runningSum + sample.value
+    state.checksum = computeChecksum(state.checksum, sample.value)
+    loadLevel <- state.samples.length
+  }
+
+  @on(loData) fn onLoData(sample: MetricSample) {
+    state.samples = state.samples.append(sample.value)
+    state.runningSum = state.runningSum + sample.value
+    loadLevel <- state.samples.length
+  }
+
+  @on(flushBatch) fn onFlushBatch(batchItems: Array<MetricSample>) {
+    flow batch {
+      let _ = await processBatch(batchItems)
+    }
+  }
+
+  // Cancellable batch flow: stage totals locally and commit once all slices succeed.
+  flow fn processBatch(
+    batchItems: Array<MetricSample>,
+  ) -> Result<WindowSnapshot, PipelineErr> {
+    if batchItems.length == 0 {
+      return Err(PipelineErr.InvalidBatch(size: 0))
+    }
+
+    // Acquire a local cleanup token released on normal exit or cancellation.
+    let lease: ScratchLease = acquireScratchLease("agg-batch")
+    defer {
+      lease.close()
+    }
+    defer {
+      lease.recordMetric("batch.finished", batchItems.length)
+    }
+
+    // Stage batch totals locally to keep island state atomic on cancellation.
+    let staged = MutArray::<Int>.new()
+    var stagedSum = 0
+    var stagedChecksum = state.checksum
+
+    // Iterate in chunks and yield at `checkpoint` boundaries.
+    for i in 0..batchItems.length {
+      let s = batchItems[i]
+      staged.push(s.value)
+      stagedSum = stagedSum + s.value
+      stagedChecksum = computeChecksum(stagedChecksum, s.value)
+
+      // Commit this slice so `progress` updates are immediately visible.
+      if (i + 1) % 4 == 0 {
+        progress <- i + 1
+      }
+      checkpoint("agg-slice-%(i)")
+    }
+
+    // Commit staged batch results to island state.
+    let committedValues = staged.freeze()
+    for i in 0..committedValues.length {
+      state.samples = state.samples.append(committedValues[i])
+    }
+    state.runningSum = state.runningSum + stagedSum
+    state.checksum = stagedChecksum
+    state.windowVersion = state.windowVersion + 1
+
+    // Publish the immutable snapshot directly as `Array<Int>`.
+    let snap = WindowSnapshot {
+      version: state.windowVersion,
+      count: state.samples.length,
+      sum: state.runningSum,
+      samples: state.samples,
+    }
+    state.lastSnapshot = snap
+    snapshotOut <- snap
+    return Ok(snap)
+  }
+}
+
+// Feedback rate controller (1-tick delayed cycle)
+
+island RateController {
+  in loadLevel: Int
+  out rateHint: RateHint
+
+  @on(loadLevel) fn onLoad(level: Int) {
+    let hint = if level >= 32 {
+      RateHint { targetBatchSize: 2, paused: true }
+    } else if level >= 16 {
+      RateHint { targetBatchSize: 4, paused: false }
+    } else {
+      RateHint { targetBatchSize: 8, paused: false }
+    }
+    rateHint <- hint
+  }
+}
+
+// Graph wiring: EdgeQueue policies and 1-tick feedback loop
+
+graph AnalyticsPipeline {
+  HighReliabilityProducer.data -> Aggregator.hiData          policy bounded(8)
+  TelemetryProducer.data       -> Aggregator.loData          policy dropOldest(4)
+  Aggregator.loadLevel         -> RateController.loadLevel   policy latest
+  // 1-tick delayed feedback edge breaking the same-tick cycle.
+  RateController.rateHint      -> HighReliabilityProducer.rateHint  delay policy latest
+}

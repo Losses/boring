@@ -1,9 +1,17 @@
-# Beep
+# Beep 1.0
 
-> **Documentation Status:** Several drafts under `docs/` are early Wren-derived specs that are **deprecated, superseded, or reference-only**. Beep does **NOT** aim for Wren compatibility (Wren is only a reference for the C VM engine foundation). See [docs/index.md](docs/index.md) for the current document status table before implementing from any spec.
+Beep 1.0 is a statically typed, value-semantic language with optional Islands & Flows concurrency and plugin sandboxing. Its standalone frontend compiles `.beep` source files into a Sectioned Binary IR (`.bir`, `formatVersion = 1`) consumed by two Tier-1 targets:
 
-Beep is a statically typed language with an embeddable source compiler and virtual machine. Its syntax and execution structure are based on Wren where those choices fit static typing and explicit error handling.
+1. **Five native targets** (TypeScript, Kotlin, Rust, Swift, Dart) via the read-only `boring.ir.*` Shadow Shim feeding the OCaml Haxe Reflaxe backends.
+2. **BeepVM**, a zero-`unsafe` paged linear-memory bytecode virtual machine written in Boring.
 
-## Specifications
+## Repository Layout
 
-See [docs/index.md](docs/index.md) for the normative topic specifications and implementation plan. In particular, [compiler architecture and implementation references](docs/12-compiler-architecture-and-references.md) defines AST ownership, compiler phases, symbol/type tables, type-checker workflow, CFG analysis, lowering invariants, and how to use other compiler implementations as references.
+| Path | Contents |
+| --- | --- |
+| `docs/index.md` | Specification index and architecture overview |
+| `docs/language-spec.md` | Language grammar, type system, numerics, text, error model, memory, concurrency, `@host` ABI, and `@codec` |
+| `docs/bir-binary.md` | Sectioned Binary `.bir` (`formatVersion = 1`) container, opcodes, hashing, and `boring.ir.*` Shadow Shim |
+| `docs/vm-memory.md` | BeepVM paged linear-memory layout, reference counting, and sandbox metering |
+| `docs/implementation-plan.md` | Compiler frontend modules (in Boring) and cross-target integration plan |
+| `trywrites/` | 48 canonical `.beep` sample programs (`01`-`48`) |

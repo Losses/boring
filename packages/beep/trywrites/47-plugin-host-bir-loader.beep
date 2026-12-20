@@ -1,0 +1,481 @@
+// Trywrite 47: Hot-Reload Plugin Host & Binary `.bir` Incremental Loader
+
+import std.sys { Fs, FsError, Clock, Path, Instant, Duration }
+import std.bytes { Bytes, BytesView, ByteReader }
+import std.crypto { sha256First16, sha256First16Pair, sha256First16Triple }
+import std.json { JsonError, parseJsonStrict, decodeAs }
+import beep.vm { BeepVm, CompiledModule, VmError, VmFuel }
+
+// 1. Dynamic plugin interfaces (read-only metadata vs mutable session)
+
+// Read-only plugin metadata interface.
+interface PluginMeta {
+  fn id(self) -> String
+  fn apiVersion(self) -> Int
+  fn capabilities(self) -> Array<String>
+}
+
+// Stateful mutable plugin session interface.
+interface PluginSession {
+  fn meta(self) -> PluginMeta
+  fn handleEvent(mut self, ev: PluginEvent, now: Instant) -> Result<PluginReply, PluginFault>
+  fn stats(self) -> SessionStats
+  fn shutdown(mut self) -> Result<Unit, PluginFault>
+}
+
+record SessionStats {
+  handledCount: Int
+  lastEventUnixMs: Int64
+  unknownEventCount: Int
+}
+
+record PluginReply {
+  handled: Bool
+  note: String
+}
+
+// 2. Wire protocol: `@open enum` + strict JSON decoding
+
+// Forward-compatible wire event enum (compiler provides `Unknown(tag, raw)`).
+@open enum PluginEvent {
+  Ping(seq: Int)
+  ConfigReload(path: String, revision: Int)
+  Invoke(command: String, payloadJson: String)
+}
+
+enum PluginFault {
+  BadHeader(reason: String)
+  UnsupportedFormatVersion(found: Int)
+  ReservedFieldNonZero(field: String, value: Int64)
+  MissingSection(sectionId: Int)
+  DuplicateSection(sectionId: Int)
+  SectionOutOfBounds(sectionId: Int, offset: Int64, length: Int64, fileLen: Int64)
+  OverlappingSections(a: Int, b: Int)
+  UnsupportedRequiredExtension(sectionId: Int)
+  IndexOutOfRange(field: String, value: UInt32)
+  DuplicatePluginId(pluginId: String)
+  BadJson(detail: String)
+  FsFailed(err: FsError)
+  VmFailed(err: VmError)
+  HandlerFailed(code: String, message: String)
+}
+
+from FsError -> PluginFault.FsFailed
+from VmError -> PluginFault.VmFailed
+
+// Decode untrusted plugin event JSON strictly (depth limit 512, no duplicate keys).
+fn decodePluginEvent(rawJson: String) -> Result<PluginEvent, PluginFault> {
+  let doc = parseJsonStrict(rawJson, maxDepth: 512)
+    .mapErr(fn(e: JsonError) => PluginFault.BadJson(e.message))?
+  decodeAs::<PluginEvent>(doc)
+    .mapErr(fn(e: JsonError) => PluginFault.BadJson(e.message))
+}
+
+// 3. Sectioned binary `.bir` header/directory parser (skips BODY)
+
+const BBIR_MAGIC: UInt32 = 0x52494242 // ASCII "BBIR" in Little-Endian u32
+const BBIR_FORMAT_VERSION: Int = 1
+const BBIR_HEADER_BYTES: Int64 = 12
+const BBIR_DIR_ENTRY_BYTES: Int64 = 16
+
+const SEC_META: Int = 0x0001
+const SEC_POOL: Int = 0x0002
+const SEC_BODY: Int = 0x0003
+const SEC_SMAP: Int = 0x0004
+const SEC_DATA: Int = 0x0005
+const SEC_EXT_MIN: Int = 0x0100
+const HEADER_FLAGS_MASK: Int = 0x0003 // Bit 0: hasDebugSmap, Bit 1: untrustedPlugin
+const SEC_FLAG_OPTIONAL: Int = 0x0001
+const SEC_FLAGS_MASK: Int = 0x0001
+
+record SectionEntry {
+  id: Int
+  flags: Int
+  offset: UInt32
+  length: UInt32
+}
+
+record BirHeaderIndex {
+  formatVersion: Int
+  flags: Int
+  meta: SectionEntry
+  pool: SectionEntry
+  body: SectionEntry
+  skippedOptionalExts: Array<Int>
+}
+
+fn isAligned4(offset: UInt32) -> Bool {
+  (offset & 3) == 0
+}
+
+// Convert UInt32 offsets/lengths to Int via checked narrowing.
+fn u32ToIndex(field: String, v: UInt32) -> Result<Int, PluginFault> {
+  v.toI32Checked().mapErr(fn(_) => PluginFault.IndexOutOfRange(field, v))
+}
+
+// Parse the 12B Header and 16B Section Directory without reading BODY bytes.
+fn parseBirIndex(bytes: Bytes) -> Result<BirHeaderIndex, PluginFault> {
+  let fileLen: Int64 = Int64.from(bytes.length)
+  if fileLen < BBIR_HEADER_BYTES {
+    return Err(PluginFault.BadHeader("file shorter than 12-byte BBIR header"))
+  }
+
+  let r = ByteReader.fromBytes(bytes)
+  let magic: UInt32 = r.u32le().mapErr(fn(_) => PluginFault.BadHeader("cannot read magic"))?
+  if magic != BBIR_MAGIC {
+    return Err(PluginFault.BadHeader("invalid BBIR magic"))
+  }
+
+  // Lossless widening from UInt16 to Int.
+  let version = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("cannot read formatVersion"))?)
+  if version != BBIR_FORMAT_VERSION {
+    return Err(PluginFault.UnsupportedFormatVersion(version))
+  }
+
+  let containerFlags = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("cannot read flags"))?)
+  if (containerFlags & ~HEADER_FLAGS_MASK) != 0 {
+    return Err(PluginFault.ReservedFieldNonZero("header.flags", Int64.from(containerFlags)))
+  }
+  let sectionCount = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("cannot read sectionCount"))?)
+  let headerReserved = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("cannot read reserved"))?)
+  if headerReserved != 0 {
+    return Err(PluginFault.ReservedFieldNonZero("header.reserved", Int64.from(headerReserved)))
+  }
+
+  // Checked directory table offset calculation in Int64.
+  let dirBytes = Int64.from(sectionCount).checkedMul(BBIR_DIR_ENTRY_BYTES)
+    .mapErr(fn(_) => PluginFault.BadHeader("sectionCount overflow"))?
+  let dirEnd = BBIR_HEADER_BYTES.checkedAdd(dirBytes)
+    .mapErr(fn(_) => PluginFault.BadHeader("directory size overflow"))?
+  if dirEnd > fileLen {
+    return Err(PluginFault.BadHeader("section directory exceeds file length"))
+  }
+
+  var metaOpt: Option<SectionEntry> = None
+  var poolOpt: Option<SectionEntry> = None
+  var bodyOpt: Option<SectionEntry> = None
+  let seenRanges = MutArray::<SectionEntry>.new()
+  let skippedExts = MutArray::<Int>.new()
+  var prevEnd64: Int64 = dirEnd
+  var prevOffset64: Int64 = -1
+
+  for _ in 0..sectionCount {
+    let secId = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("truncated sectionId"))?)
+    let secFlags = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("truncated sectionFlags"))?)
+    // Preserve section offset, length, and reserved fields as UInt32.
+    let offset: UInt32 = r.u32le().mapErr(fn(_) => PluginFault.BadHeader("truncated offset"))?
+    let length: UInt32 = r.u32le().mapErr(fn(_) => PluginFault.BadHeader("truncated length"))?
+    let reserved: UInt32 = r.u32le().mapErr(fn(_) => PluginFault.BadHeader("truncated reserved"))?
+
+    if (secFlags & ~SEC_FLAGS_MASK) != 0 {
+      return Err(PluginFault.ReservedFieldNonZero("section.flags", Int64.from(secFlags)))
+    }
+    if reserved != 0 {
+      return Err(PluginFault.ReservedFieldNonZero("section.reserved", Int64.from(reserved)))
+    }
+    if !isAligned4(offset) {
+      return Err(PluginFault.BadHeader("section %(secId) offset %(offset) is not 4-byte aligned"))
+    }
+
+    let offset64 = Int64.from(offset)
+    let length64 = Int64.from(length)
+    let end64 = offset64.checkedAdd(length64)
+      .mapErr(fn(_) => PluginFault.SectionOutOfBounds(secId, offset64, length64, fileLen))?
+    if offset64 < dirEnd || end64 > fileLen {
+      return Err(PluginFault.SectionOutOfBounds(secId, offset64, length64, fileLen))
+    }
+
+    // Enforce unique sectionId across all sections (including SMAP, DATA, and EXT_*).
+    for prev in seenRanges {
+      if prev.id == secId {
+        return Err(PluginFault.DuplicateSection(secId))
+      }
+    }
+
+    // Enforce strictly ascending offset order, non-overlap, and zero-valued 0..3B alignment padding.
+    if prevOffset64 >= 0 && offset64 <= prevOffset64 {
+      return Err(PluginFault.BadHeader("section %(secId) offset is not strictly ascending"))
+    }
+    if offset64 < prevEnd64 {
+      return Err(PluginFault.OverlappingSections(seenRanges[seenRanges.length - 1].id, secId))
+    }
+    let expectedAlignedStart = (prevEnd64 + 3) & ~3
+    if offset64 != expectedAlignedStart {
+      return Err(PluginFault.BadHeader("unexpected gap before section %(secId)"))
+    }
+    for padPos in prevEnd64..offset64 {
+      let idxInt = padPos.toI32Checked().mapErr(fn(_) => PluginFault.BadHeader("padding index overflow"))?
+      if bytes[idxInt] != 0 {
+        return Err(PluginFault.ReservedFieldNonZero("section.padding", Int64.from(bytes[idxInt])))
+      }
+    }
+
+    let entry = SectionEntry { id: secId, flags: secFlags, offset, length }
+    seenRanges.push(entry)
+    prevOffset64 = offset64
+    prevEnd64 = end64
+
+    match secId {
+      SEC_META => metaOpt = Some(entry),
+      SEC_POOL => poolOpt = Some(entry),
+      SEC_BODY => bodyOpt = Some(entry),
+      SEC_SMAP => {
+        // Optional source map section (0x0004): skipped by headless plugin host
+      },
+      SEC_DATA => {
+        // Optional chunked static data section (0x0005): validated during module load
+      },
+      _ => {
+        if secId >= SEC_EXT_MIN && (secFlags & SEC_FLAG_OPTIONAL) != 0 {
+          // Skip unknown optional extension sections safely.
+          skippedExts.push(secId)
+        } else {
+          return Err(PluginFault.UnsupportedRequiredExtension(secId))
+        }
+      }
+    }
+  }
+
+  // Enforce zero-valued final alignment padding and no trailing bytes after the last section.
+  let finalAlignedEnd = (prevEnd64 + 3) & ~3
+  if finalAlignedEnd != fileLen {
+    return Err(PluginFault.BadHeader("unexpected trailing bytes after final aligned section"))
+  }
+  for padPos in prevEnd64..fileLen {
+    let idxInt = padPos.toI32Checked().mapErr(fn(_) => PluginFault.BadHeader("trailing padding index overflow"))?
+    if bytes[idxInt] != 0 {
+      return Err(PluginFault.ReservedFieldNonZero("section.trailingPadding", Int64.from(bytes[idxInt])))
+    }
+  }
+
+  let meta = metaOpt.okOr(PluginFault.MissingSection(SEC_META))?
+  let pool = poolOpt.okOr(PluginFault.MissingSection(SEC_POOL))?
+  let body = bodyOpt.okOr(PluginFault.MissingSection(SEC_BODY))?
+
+  Ok(BirHeaderIndex {
+    formatVersion: version,
+    flags: containerFlags,
+    meta,
+    pool,
+    body,
+    skippedOptionalExts: skippedExts.freeze(),
+  })
+}
+
+// Flat content hash: SHA-256(META || POOL || BODY)[0..16] over zero-copy BytesView.
+fn computeContentHash(bytes: Bytes, idx: BirHeaderIndex) -> Result<Bytes, PluginFault> {
+  let metaStart = u32ToIndex("meta.offset", idx.meta.offset)?
+  let metaLen = u32ToIndex("meta.length", idx.meta.length)?
+  let poolStart = u32ToIndex("pool.offset", idx.pool.offset)?
+  let poolLen = u32ToIndex("pool.length", idx.pool.length)?
+  let bodyStart = u32ToIndex("body.offset", idx.body.offset)?
+  let bodyLen = u32ToIndex("body.length", idx.body.length)?
+  let metaView: BytesView = bytes.sliceView(metaStart, metaLen)
+  let poolView: BytesView = bytes.sliceView(poolStart, poolLen)
+  let bodyView: BytesView = bytes.sliceView(bodyStart, bodyLen)
+  Ok(sha256First16Triple(metaView, poolView, bodyView))
+}
+
+fn computeSignatureHash(bytes: Bytes, idx: BirHeaderIndex) -> Result<Bytes, PluginFault> {
+  let metaStart = u32ToIndex("meta.offset", idx.meta.offset)?
+  let metaLen = u32ToIndex("meta.length", idx.meta.length)?
+  let poolStart = u32ToIndex("pool.offset", idx.pool.offset)?
+  let poolLen = u32ToIndex("pool.length", idx.pool.length)?
+  let metaView: BytesView = bytes.sliceView(metaStart, metaLen)
+  let poolView: BytesView = bytes.sliceView(poolStart, poolLen)
+  Ok(sha256First16Pair(metaView, poolView))
+}
+
+// Hash BODY section only on cache miss.
+fn computeBodyHash(bytes: Bytes, body: SectionEntry) -> Result<Bytes, PluginFault> {
+  let bodyStart = u32ToIndex("body.offset", body.offset)?
+  let bodyLen = u32ToIndex("body.length", body.length)?
+  let bodyView: BytesView = bytes.sliceView(bodyStart, bodyLen)
+  Ok(sha256First16(bodyView))
+}
+
+// 4. Case-insensitive registry key (`CanonicalKey`) & host cache
+
+// Case-insensitive plugin name key via `CanonicalKey`.
+record PluginNameKey {
+  raw: String
+}
+
+impl CanonicalKey for PluginNameKey {
+  type Key = String
+  fn canonicalKey(self) -> String {
+    self.raw.toLowerAscii()
+  }
+}
+
+// Loaded plugin entry holding metadata and session handles.
+record CachedPlugin {
+  pluginId: String
+  pathKey: String
+  signatureHash: Bytes
+  bodyHash: Bytes
+  contentHash: Bytes
+  bodySnapshot: Bytes
+  loadedAt: Instant
+  loadCost: Duration
+  meta: PluginMeta
+  session: PluginSession
+  module: CompiledModule
+}
+
+record LoadReport {
+  pluginId: String
+  cacheHit: Bool
+  skippedExts: Array<Int>
+  elapsed: Duration
+}
+
+// Single-threaded `@host class` managing loaded plugins and signature cache.
+@host class PluginHost {
+  var vm: BeepVm
+  var cacheByPath: MutMap<String, CachedPlugin>
+  var registryByName: MutMap<PluginNameKey, CachedPlugin>
+  var defaultFuel: VmFuel
+  var unknownEventCount: Int
+
+  fn new(vm: BeepVm, defaultFuel: VmFuel) -> PluginHost {
+    PluginHost {
+      vm,
+      cacheByPath: MutMap.new(),
+      registryByName: MutMap.new(),
+      defaultFuel,
+      unknownEventCount: 0,
+    }
+  }
+
+  // Incremental `.bir` loader: check META+POOL signature before parsing BODY.
+  fn loadOrReload(mut self, fs: Fs, clock: Clock, birPath: Path) -> Result<LoadReport, PluginFault> {
+    let t0 = clock.monotonic()
+    let pathKey = birPath.toString()
+    let raw = fs.read(birPath)?
+    let idx = parseBirIndex(raw)?
+    let sigHash = computeSignatureHash(raw, idx)?
+    var contentHashOpt: Option<Bytes> = None
+
+    let existingOpt = self.cacheByPath.get(pathKey)
+    match existingOpt {
+      Some(existing) => {
+        if existing.signatureHash == sigHash {
+          let ch = computeContentHash(raw, idx)?
+          if existing.contentHash == ch {
+            let elapsed = Duration { ns: clock.monotonic().ns - t0.ns }
+            return Ok(LoadReport {
+              pluginId: existing.pluginId,
+              cacheHit: true,
+              skippedExts: idx.skippedOptionalExts,
+              elapsed,
+            })
+          }
+          contentHashOpt = Some(ch)
+        }
+      },
+      None => ()
+    }
+
+    // Cache miss: compute contentHash (if not already computed) and instantiate plugin module.
+    let contentHash = match contentHashOpt {
+      Some(ch) => ch,
+      None => computeContentHash(raw, idx)?,
+    }
+    let module = self.vm.loadBir(raw, idx.meta, idx.pool, idx.body)?
+    let session = self.vm.instantiateSession(module, self.defaultFuel)?
+    let meta = session.meta()
+    let pluginId = meta.id()
+    let newNameKey = PluginNameKey { raw: pluginId }
+
+    // Reject duplicate plugin IDs owned by a different `.bir` path.
+    match self.registryByName.get(newNameKey) {
+      Some(other) => {
+        if other.pathKey != pathKey {
+          let _ = session.shutdown()
+          return Err(PluginFault.DuplicatePluginId(pluginId))
+        }
+      },
+      None => ()
+    }
+
+    // Hash BODY only on cache miss.
+    let bodyHash = computeBodyHash(raw, idx.body)?
+    let bodyStart = u32ToIndex("body.offset", idx.body.offset)?
+    let bodyLen = u32ToIndex("body.length", idx.body.length)?
+    let bodySnapshot: Bytes = raw.sliceCopy(bodyStart, bodyLen)
+
+    // Shut down replaced plugin and remove its previous name entry.
+    match existingOpt {
+      Some(existing) => {
+        existing.session.shutdown()?
+        self.registryByName.remove(PluginNameKey { raw: existing.pluginId })
+      },
+      None => ()
+    }
+
+    let loadedAt = clock.now()
+    let elapsed = Duration { ns: clock.monotonic().ns - t0.ns }
+    let entry = CachedPlugin {
+      pluginId,
+      pathKey,
+      signatureHash: sigHash,
+      bodyHash,
+      contentHash,
+      bodySnapshot,
+      loadedAt,
+      loadCost: elapsed,
+      meta,
+      session,
+      module,
+    }
+    self.cacheByPath.set(pathKey, entry)
+    self.registryByName.set(newNameKey, entry)
+
+    Ok(LoadReport {
+      pluginId,
+      cacheHit: false,
+      skippedExts: idx.skippedOptionalExts,
+      elapsed,
+    })
+  }
+
+  // Case-insensitive lookup via `PluginNameKey`.
+  fn findMeta(self, pluginName: String) -> Option<PluginMeta> {
+    match self.registryByName.get(PluginNameKey { raw: pluginName }) {
+      Some(entry) => Some(entry.meta),
+      None => None
+    }
+  }
+
+  // Strictly decode an incoming JSON event and dispatch to the plugin session.
+  fn dispatchJson(
+    mut self,
+    clock: Clock,
+    pluginName: String,
+    rawJson: String
+  ) -> Result<PluginReply, PluginFault> {
+    let entry = self.registryByName.get(PluginNameKey { raw: pluginName })
+      .okOr(PluginFault.HandlerFailed("NOT_FOUND", "unknown plugin %(pluginName)"))?
+    let ev = decodePluginEvent(rawJson)?
+    match ev {
+      PluginEvent.Unknown(_, _) => {
+        self.unknownEventCount = self.unknownEventCount + 1
+      },
+      _ => ()
+    }
+    entry.session.handleEvent(ev, clock.now())
+  }
+}
+
+// Host entry point using injected `Fs` and `Clock`.
+fn reloadAndPing(
+  host: PluginHost,
+  fs: Fs,
+  clock: Clock,
+  birPath: Path,
+  pluginName: String
+) -> Result<PluginReply, PluginFault> {
+  let _ = host.loadOrReload(fs, clock, birPath)?
+  host.dispatchJson(clock, pluginName, "{\"tag\":\"Ping\",\"seq\":1}")
+}

@@ -1,0 +1,261 @@
+// Scenario 26: Paragraph Layout Library
+// Host-implemented synchronous interfaces plus an exported stateful layout engine.
+// Designed for pure library usage (one engine per thread, no islands required),
+// while also allowing pure/read-only host interfaces to be injected into islands.
+
+module tiqian.paragraph
+
+import std.collections { Map, MutMap, Set }
+
+// 1. Host-implemented synchronous interfaces (`extern interface`)
+
+enum FontKey {
+  Serif
+  Sans
+  Fallback
+}
+
+record Run {
+  text: String
+  font: FontKey
+  size: Float32
+}
+
+record Shaped {
+  advances: Array<Float32>
+}
+
+enum ShapeError {
+  MissingFont(font: FontKey)
+}
+
+// `@pureHost` permits internal read-only caching (e.g. Skia/HarfBuzz/CoreText)
+// scoped strictly to an immutable instance handle.
+@pureHost extern interface TextShaper {
+  pure fn shape(run: Run) -> Result<Shaped, ShapeError>
+}
+
+@pureHost extern interface FontMetrics {
+  reads fn lineHeight(font: FontKey, size: Float32) -> Float32
+}
+
+// Contains a `writes fn` method: cannot enter an island (host writes cannot be rolled back).
+extern interface Trace {
+  writes fn note(line: String)
+}
+
+// 2. Beep interface values (stored in fields, dispatched without downcasting)
+
+record Line {
+  from: Int
+  to: Int
+  width: Float32
+}
+
+interface LineBreaker {
+  fn lines(
+    self,
+    chars: ReadOnlySlice<String>,
+    advances: ReadOnlySlice<Float32>,
+    maxWidth: Float32,
+  ) -> Array<Line>
+}
+
+record Greedy {}
+
+impl LineBreaker for Greedy {
+  fn lines(
+    self,
+    chars: ReadOnlySlice<String>,
+    advances: ReadOnlySlice<Float32>,
+    maxWidth: Float32,
+  ) -> Array<Line> {
+    let out = MutArray::<Line>.new()
+    var lineStart = 0
+    var accWidth: Float = 0.0
+    let count = chars.length
+
+    for i in 0..count {
+      let w = advances[i].toF64()
+      if i > lineStart && (accWidth + w).toF32() > maxWidth {
+        out.push(Line { from: lineStart, to: i, width: accWidth.toF32() })
+        lineStart = i
+        accWidth = w
+      } else {
+        accWidth = accWidth + w
+      }
+    }
+
+    if lineStart < count {
+      out.push(Line { from: lineStart, to: count, width: accWidth.toF32() })
+    }
+    out.freeze()
+  }
+}
+
+record Kinsoku {
+  noStart: Set<String>
+}
+
+impl LineBreaker for Kinsoku {
+  fn lines(
+    self,
+    chars: ReadOnlySlice<String>,
+    advances: ReadOnlySlice<Float32>,
+    maxWidth: Float32,
+  ) -> Array<Line> {
+    let out = MutArray::<Line>.new()
+    var lineStart = 0
+    var accWidth: Float = 0.0
+    let maxW64 = maxWidth.toF64()
+    let count = chars.length
+
+    for i in 0..count {
+      let w = advances[i].toF64()
+      if i > lineStart && accWidth + w > maxW64 {
+        // Pull the previous character onto the next line if the current char cannot start a line.
+        var breakAt = i
+        if self.noStart.contains(chars[i]) && i - 1 > lineStart {
+          breakAt = i - 1
+        }
+        var lineW: Float = 0.0
+        for j in lineStart..breakAt {
+          lineW = lineW + advances[j].toF64()
+        }
+        out.push(Line { from: lineStart, to: breakAt, width: lineW.toF32() })
+        lineStart = breakAt
+        accWidth = 0.0
+        for j in breakAt..i {
+          accWidth = accWidth + advances[j].toF64()
+        }
+        accWidth = accWidth + w
+      } else {
+        accWidth = accWidth + w
+      }
+    }
+
+    if lineStart < count {
+      out.push(Line { from: lineStart, to: count, width: accWidth.toF32() })
+    }
+    out.freeze()
+  }
+}
+
+enum BreakStyle {
+  Greedy
+  Kinsoku
+}
+
+const DEFAULT_NO_START: Set<String> = Set.of([
+  "\uFF0C", "\u3002", "\u3001", "\uFF01", "\uFF1F", "\u300D", "\uFF09", "\uFF1A", "\uFF1B",
+])
+
+// 3. Exported stateful engine (`@host class`)
+
+record Paragraph {
+  text: String
+  font: FontKey
+  size: Float32
+}
+
+record ShapedEntry {
+  font: FontKey
+  shaped: Shaped
+}
+
+record Layout {
+  lines: Array<Line>
+  lineHeight: Float32
+  usedFont: FontKey
+}
+
+record Stats {
+  cached: Int
+  shapeCalls: Int
+}
+
+fn shapeWithFallback(shaper: TextShaper, p: Paragraph) -> Result<ShapedEntry, ShapeError> {
+  let primary = shaper.shape(Run { text: p.text, font: p.font, size: p.size })
+  match primary {
+    Ok(shaped) => Ok(ShapedEntry { font: p.font, shaped }),
+    Err(ShapeError.MissingFont(_)) => {
+      let fallback = shaper.shape(Run { text: p.text, font: FontKey.Fallback, size: p.size })?
+      Ok(ShapedEntry { font: FontKey.Fallback, shaped: fallback })
+    },
+  }
+}
+
+// Fields are never exported; hosts see only the constructor and public methods.
+// Each instance is single-threaded (not Sendable) and acts as a reference handle.
+@host class ParagraphEngine {
+  shaper: TextShaper
+  metrics: FontMetrics
+  breaker: LineBreaker
+  var shapedCache: MutMap<Paragraph, ShapedEntry>
+  var shapeCalls: Int
+
+  fn new(shaper: TextShaper, metrics: FontMetrics, style: BreakStyle) -> ParagraphEngine {
+    let breaker: LineBreaker = match style {
+      BreakStyle.Greedy => Greedy {},
+      BreakStyle.Kinsoku => Kinsoku { noStart: DEFAULT_NO_START },
+    }
+    ParagraphEngine {
+      shaper,
+      metrics,
+      breaker,
+      shapedCache: MutMap.new(),
+      shapeCalls: 0,
+    }
+  }
+
+  fn layout(mut self, p: Paragraph, maxWidth: Float32) -> Result<Layout, ShapeError> {
+    let entry = match self.shapedCache.get(p) {
+      Some(hit) => hit,
+      None => {
+        let shaped = shapeWithFallback(self.shaper, p)?
+        self.shapeCalls = self.shapeCalls + 1
+        self.shapedCache.set(p, shaped)
+        shaped
+      },
+    }
+    let chars = p.text.chars()
+    let lines = self.breaker.lines(chars.asSlice(), entry.shaped.advances.asSlice(), maxWidth)
+    let lh = self.metrics.lineHeight(entry.font, p.size)
+    Ok(Layout { lines, lineHeight: lh, usedFont: entry.font })
+  }
+
+  fn stats(self) -> Stats {
+    Stats { cached: self.shapedCache.length, shapeCalls: self.shapeCalls }
+  }
+
+  // Only host callers can supply `Trace` because it has a `writes fn` method.
+  fn dump(self, layout: Layout, trace: Trace) {
+    for line in layout.lines {
+      trace.note("%(line.from)-%(line.to) %(line.width)")
+    }
+  }
+}
+
+// 4. Optional island integration (pure host handles only)
+
+// `@pureHost` interfaces (`TextShaper`, `FontMetrics`) can enter an island.
+// Injecting `Trace` (`writes fn`) into an island is rejected at compile time.
+island Preview {
+  local host shaper: TextShaper
+  local host metrics: FontMetrics
+  in text: String
+  in maxWidth: Float32
+  out measuredHeight: Float32
+
+  @on(text) fn onText(t: String) {
+    let p = Paragraph { text: t, font: FontKey.Sans, size: 14.0 }
+    match shapeWithFallback(self.shaper, p) {
+      Ok(entry) => {
+        measuredHeight <- self.metrics.lineHeight(entry.font, p.size)
+      },
+      Err(_) => {
+        measuredHeight <- 0.0
+      },
+    }
+  }
+}

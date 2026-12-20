@@ -1,0 +1,128 @@
+enum HttpError {
+  Unauthorized,
+  NotFound,
+  Unavailable(String),
+}
+
+flow fn withRetry<T, E>(
+  maxAttempts: Int,
+  backoff: Duration,
+  action: flow fn() -> Result<T, E>,
+) -> Result<T, E> {
+  var attempt: Int = 1
+  while attempt <= maxAttempts {
+    match await action() limit(maxAttempts) {
+      Result.Ok(value) => return Result.Ok(value),
+      Result.Err(err) => {
+        if attempt >= maxAttempts {
+          return Result.Err(err)
+        }
+        await sleep(backoff * attempt)
+        attempt = attempt + 1
+      },
+    }
+  }
+  panic("withRetry requires maxAttempts >= 1")
+}
+
+record LogEntry {
+  name: String,
+  argsSummary: String,
+  ok: Bool,
+  ms: Int,
+}
+
+fn withLog<T, E>(
+  name: String,
+  argsSummary: String,
+  logFn: fn(LogEntry) -> Unit,
+  action: fn() -> Result<T, E>,
+) -> Result<T, E> {
+  let t0 = now()
+  let result = action()
+  logFn(LogEntry {
+    name: name,
+    argsSummary: argsSummary,
+    ok: result.isOk(),
+    ms: now() - t0,
+  })
+  return result
+}
+
+flow fn withLogFlow<T, E>(
+  name: String,
+  argsSummary: String,
+  logFn: fn(LogEntry) -> Unit,
+  action: flow fn() -> Result<T, E>,
+) -> Result<T, E> {
+  let t0 = now()
+  let result = await action()
+  logFn(LogEntry {
+    name: name,
+    argsSummary: argsSummary,
+    ok: result.isOk(),
+    ms: now() - t0,
+  })
+  return result
+}
+
+flow fn withAuth<T>(
+  req: Request,
+  allow: fn(Claims) -> Bool,
+  action: flow fn() -> Result<T, HttpError>,
+) -> Result<T, HttpError> {
+  return match verify(req.token) {
+    Option.Some(claims) if allow(claims) => await action(),
+    _ => Result.Err(HttpError.Unauthorized),
+  }
+}
+
+flow fn getUser(req: Request, id: Int) -> Result<User, HttpError> {
+  return fetchUserFromDb(req, id)
+}
+
+flow fn listOrders(req: Request, userId: Int, page: Page) -> Result<Array<Order>, HttpError> {
+  return fetchOrdersFromDb(req, userId, page)
+}
+
+flow fn getUserSafe(
+  req: Request,
+  id: Int,
+  logFn: fn(LogEntry) -> Unit,
+) -> Result<User, HttpError> {
+  return await withAuth(req, isStaff, flow fn() -> Result<User, HttpError> {
+    return await withLogFlow("getUser", "id=%(id)", logFn, flow fn() -> Result<User, HttpError> {
+      return await withRetry(3, 100ms, flow fn() -> Result<User, HttpError> {
+        return await getUser(req, id)
+      })
+    })
+  })
+}
+
+flow fn listOrdersSafe(
+  req: Request,
+  userId: Int,
+  page: Page,
+  logFn: fn(LogEntry) -> Unit,
+) -> Result<Array<Order>, HttpError> {
+  return await withAuth(req, isStaff, flow fn() -> Result<Array<Order>, HttpError> {
+    return await withLogFlow("listOrders", "user=%(userId)", logFn, flow fn() -> Result<Array<Order>, HttpError> {
+      return await withRetry(3, 100ms, flow fn() -> Result<Array<Order>, HttpError> {
+        return await listOrders(req, userId, page)
+      })
+    })
+  })
+}
+
+flow fn getUsersBatch(
+  req: Request,
+  ids: Array<Int>,
+  logFn: fn(LogEntry) -> Unit,
+) -> Result<Array<User>, HttpError> {
+  let out = MutArray::<User>.new(ids.length)
+  for id in ids {
+    let user = await getUserSafe(req, id, logFn) limit(1000)?
+    out.push(user)
+  }
+  return Result.Ok(out.freeze())
+}

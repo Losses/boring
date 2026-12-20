@@ -1,0 +1,324 @@
+// 10-reporting-pivot.beep
+// Reporting pivot table: bounded dimension generics, declarative type-level pivot shapes,
+// Iso-owned mutable Grid handoff from background aggregation, and multi-view rendering.
+
+enum Region {
+  North,
+  South,
+  East,
+  West,
+}
+
+enum Category {
+  Hardware,
+  Software,
+  Services,
+}
+
+record Sale {
+  id: Int,
+  region: Region,
+  category: Category,
+  amount: Int,
+}
+
+type Dim = Region | Category
+
+type Key<By extends Dim>: { [By.name]: By } =
+  record([(By.name.lowerFirst(), By)])
+
+type Cols<Across extends Dim>: { [Across.cases]: Int } =
+  renameKeys(recordFromKeys(Across.cases, Int), CaseStyle.Camel)
+
+type PivotRow<Across extends Dim, By extends Dim>: { [By.name]: By, [Across.cases]: Int, total: Int } =
+  if Across == By {
+    compileError("row and column dimensions must differ")
+  } else {
+    Key<By> + Cols<Across> + { total: Int }
+  }
+
+type PivotBody<Across extends Dim, By extends Dim> = {
+  rows: Array<PivotRow<Across, By>>,
+  colTotals: Cols<Across>,
+  grand: Int,
+}
+
+enum Pivot tag "layout" {
+  ByRegion(body: PivotBody<Region, Category>) = "byRegion",
+  ByCategory(body: PivotBody<Category, Region>) = "byCategory",
+}
+
+enum Layout {
+  ByRegion = "byRegion",
+  ByCategory = "byCategory",
+}
+
+enum Cell {
+  IntVal(v: Int),
+  StrVal(v: String),
+}
+
+fn cellText(c: Cell) -> String {
+  match c {
+    Cell.IntVal(v) => "%(v)",
+    Cell.StrVal(v) => v,
+  }
+}
+
+fn build(c: Grid<Int>, layout: Layout) -> Pivot {
+  match layout {
+    Layout.ByRegion => Pivot.ByRegion(body: body::<Region, Category>(c)),
+    Layout.ByCategory => Pivot.ByCategory(body: body::<Category, Region>(c)),
+  }
+}
+
+fn body<Across extends Dim, By extends Dim>(c: Grid<Int>) -> PivotBody<Across, By> {
+  let rows = By.cases.map(fn(b) => {
+    let cols = Record.fromKeys(Across.cases, fn(a) => c.at(b, a))
+    let total = cols.values.sum()
+    PivotRow { ..cols, key: b, total: total }
+  })
+  let colTotals = Record.fromKeys(Across.cases, fn(a) => {
+    By.cases.sum(fn(b) => c.at(b, a))
+  })
+  return PivotBody {
+    rows,
+    colTotals,
+    grand: colTotals.values.sum(),
+  }
+}
+
+fn regionLabel(r: Region) -> String {
+  match r {
+    Region.North => "North",
+    Region.South => "South",
+    Region.East => "East",
+    Region.West => "West",
+  }
+}
+
+record AggregateResult {
+  cells: Iso<Grid<Int>>,
+  invalid: Int,
+  samples: Array<String>,
+}
+
+record SaleDelta {
+  before: Sale,
+  after: Sale,
+}
+
+record RawChange {
+  before: Json,
+  after: Json,
+}
+
+flow fn aggregate(rows: Array<Json>) progress Int -> AggregateResult {
+  var cells = Grid.filled(Category.count, Region.count, 0)
+  var invalid: Int = 0
+  var samples: MutArray<String> = MutArray.new()
+
+  for i in 0..rows.length {
+    match decode::<Sale>(rows[i]) {
+      Ok(s) => {
+        cells[s.category][s.region] = cells[s.category][s.region] + s.amount
+      },
+      Err(e) => {
+        invalid = invalid + 1
+        if samples.length < 5 {
+          samples.push("row %(i): %(e)")
+        }
+      },
+    }
+    if (i + 1) % 10000 == 0 {
+      progress i + 1
+    }
+    checkpoint
+  }
+
+  return AggregateResult {
+    cells: Iso.new { cells },
+    invalid,
+    samples: samples.freeze(),
+  }
+}
+
+island Report {
+  in table: Array<Json>
+  in change: RawChange
+  in layout: Json
+  out pivot: Pivot
+  out status: String
+
+  state {
+    cells: Option<Grid<Int>> = None
+    layout: Layout = Layout.ByRegion
+    running: Bool = false
+    pending: Array<SaleDelta> = []
+  }
+
+  @on(table)
+  fn onTable(rows: Array<Json>) {
+    if state.running {
+      aggregate.cancel()
+    }
+    state.running = true
+    state.pending = []
+    aggregate.start(rows)
+  }
+
+  @on(layout)
+  fn onLayout(j: Json) {
+    match decode::<Layout>(j) {
+      Ok(nextLayout) => {
+        state.layout = nextLayout
+        match state.cells {
+          Some(c) => pivot <- build(c, state.layout),
+          None => {},
+        }
+      },
+      Err(e) => status <- "bad layout: %(e)",
+    }
+  }
+
+  @on(change, budget: 60)
+  fn onChange(ch: RawChange) {
+    let bRes = decode::<Sale>(ch.before)
+    let aRes = decode::<Sale>(ch.after)
+    match (bRes, aRes, state.cells) {
+      (Ok(b), Ok(a), Some(c)) => {
+        c.apply(b, a)
+        pivot <- build(c, state.layout)
+      },
+      (Ok(b), Ok(a), None) => {
+        state.pending = state.pending.push(SaleDelta { before: b, after: a })
+      },
+      _ => status <- "bad change",
+    }
+  }
+
+  @on(aggregate)
+  fn onAggregate(ev: FlowEvent<Int, AggregateResult>) {
+    match ev {
+      FlowEvent.Progress(n) => status <- "aggregated %(n)",
+      FlowEvent.Done(r) => {
+        state.running = false
+        var c = r.cells.take()
+        for p in state.pending {
+          c.apply(p.before, p.after)
+        }
+        state.pending = []
+        state.cells = Some(c)
+        pivot <- build(c, state.layout)
+      },
+      FlowEvent.Cancelled => {},
+    }
+  }
+}
+
+island Render {
+  in pivot: Pivot
+  out table: Array<String>
+  out csv: Array<Array<Cell>>
+
+  @on(pivot)
+  fn onPivot(p: Pivot) {
+    let (head, rows) = match p {
+      Pivot.ByRegion(b) => cellsOf(b),
+      Pivot.ByCategory(b) => cellsOf(b),
+    }
+    var lines: MutArray<String> = MutArray.new()
+    lines.push(head.join("\t"))
+    for row in rows {
+      lines.push(row.map(cellText).join("\t"))
+    }
+    table <- lines.freeze()
+    csv <- [head.map(fn(h) => Cell.StrVal(v: h))] + rows
+  }
+}
+
+fn cellsOf<Across extends Dim, By extends Dim>(
+  b: PivotBody<Across, By>,
+) -> (Array<String>, Array<Array<Cell>>) {
+  let headers = fieldNames(PivotRow<Across, By>)
+  let rows = b.rows.map(fn(r) => keys(PivotRow<Across, By>).map(fn(k) => cell(r[k])))
+  return (headers, rows)
+}
+
+fn cell<T extends Region | Category | Int>(v: T) -> Cell {
+  return match T {
+    Int => Cell.IntVal(v: v),
+    Region | Category => Cell.StrVal(v: v.raw),
+  }
+}
+
+record TableView {
+  columns: Array<String>,
+  rows: Array<Array<Cell>>,
+  error: Option<String>,
+}
+
+island Table {
+  in pivot: Pivot
+  in sortBy: String
+  out view: TableView
+
+  state {
+    lastPivot: Option<Pivot> = None
+    lastSortBy: String = ""
+  }
+
+  @on(pivot)
+  fn onPivot(p: Pivot) {
+    state.lastPivot = Some(p)
+    emitView()
+  }
+
+  @on(sortBy)
+  fn onSortBy(col: String) {
+    state.lastSortBy = col
+    emitView()
+  }
+
+  fn emitView() {
+    let p = match state.lastPivot {
+      Some(v) => v,
+      None => return,
+    }
+    let (headers, rows) = match p {
+      Pivot.ByRegion(b) => cellsOf(b),
+      Pivot.ByCategory(b) => cellsOf(b),
+    }
+    if state.lastSortBy == "" {
+      view <- TableView { columns: headers, rows, error: None }
+      return
+    }
+    let idx = headers.indexOf(state.lastSortBy)
+    match idx {
+      Some(colIdx) => {
+        let sorted = rows.sortedBy(fn(r) => cellText(r[colIdx]))
+        view <- TableView { columns: headers, rows: sorted, error: None }
+      },
+      None => {
+        view <- TableView {
+          columns: headers,
+          rows,
+          error: Some("no column: %(lastSortBy)"),
+        }
+      },
+    }
+  }
+}
+
+graph Reporting {
+  src.table     -> Report.table   policy latest
+  src.change    -> Report.change  policy bounded(64)
+  ui.layout     -> Report.layout  policy latest
+  ui.sortBy     -> Table.sortBy   policy latest
+  Report.pivot  -> Table.pivot    policy latest
+  Report.pivot  -> Render.pivot   policy latest
+  Report.status -> ui.status      policy latest
+  Render.table  -> ui.table       policy latest
+  Render.csv    -> ui.csv         policy latest
+  Table.view    -> ui.view        policy latest
+}

@@ -1,0 +1,69 @@
+// Rate limiting and bounded concurrency for a keyed island family.
+// Producers use `await send` against a per-channel `bounded(5)` edge for explicit backpressure
+// (no whole-island blocking). `rate` governs new instance admission per second, not retries.
+
+record Job {
+  id: Int
+  path: String
+}
+
+record Done {
+  id: Int
+  ok: Bool
+}
+
+island Producer {
+  in  burst: Int
+  out job:   Job
+
+  state {
+    nextId: Int = 0
+  }
+
+  @on(burst) fn onBurst(k: Int) {
+    if k <= 0 {
+      return
+    }
+    // Reserve contiguous IDs up front before yielding on edge backpressure.
+    let base = state.nextId
+    state.nextId = state.nextId + k
+    spawn emitBurst(base, k)
+  }
+
+  flow fn emitBurst(base: Int, k: Int) {
+    for i in 1..=k {
+      let id = base + i
+      // Suspends only this flow until the bounded(5) edge frees a slot.
+      job <- Job { id, path: "/work/%(id)" }
+    }
+  }
+}
+
+// Up to 3 active instances, queue depth 5, reject on overflow, max 5 admitted per second.
+island Req[key: Int] lifecycle explicit max 3 queue 5 reject rate 5 per 1s {
+  in  job:  Job
+  call api: HttpReq -> HttpRes
+  out done: Done
+
+  @on(job) fn onJob(j: Job) {
+    spawn handle(j)
+  }
+
+  flow fn handle(j: Job) {
+    let r = await api(HttpReq.get(j.path))
+    done <- Done { id: j.id, ok: r.isOk() }
+    despawn()
+  }
+}
+
+graph App {
+  ui.burst                                 -> Producer.burst  policy bounded(8)
+  Producer.job |> keyed(j -> j.id)         -> Req.job         policy bounded(5)
+  Req.api                                  <-> api            policy bounded(8)
+  Req.done                                 -> ui.done         policy bounded(64)
+  Req.$rejected |> map(_ -> 429)           -> ui.rejected     policy bounded(64)
+}
+
+// Cross-domain deployment keeps producer backpressure isolated from UI ticks:
+// domain ui   { ui }
+// domain work { Producer, Req }

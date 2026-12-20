@@ -1,0 +1,242 @@
+// 08-offline-sync.beep
+// Background sync and offline outbox: exclusive sync flow, poison handling moving
+// repeatedly failing ops to a dead-letter list, and race-based backoff cancellation.
+
+record Op {
+  opId: String,
+  docId: String,
+  base: Int,
+  text: String,
+}
+
+@codec(unknown: collect)
+record DocState {
+  version: Int,
+  text: String,
+  extra: Map<String, Json>,
+}
+
+record Conflict {
+  docId: String,
+  mine: String,
+  theirs: String,
+}
+
+record Stuck {
+  docId: String,
+  text: String,
+  failures: Int,
+  message: String,
+}
+
+record EditInput {
+  docId: String,
+  text: String,
+}
+
+enum SyncStatus {
+  Booting,
+  Offline,
+  Idle,
+  Syncing(pending: Int),
+  Backoff(attempt: Int),
+}
+
+enum SyncErr {
+  Decode(err: DecodeError),
+  Transport(message: String),
+}
+
+island Outbox poison 2 {
+  in loaded: StorageValue
+  in edit: EditInput
+  in online: Bool
+  in poisoned: Poison
+  out get: StorageKey
+  out put: StorageEntry<Json>
+  out conflict: Conflict
+  out deadLetter: Stuck
+  out view: SyncStatus
+  call api: HttpReq<Op> -> Result<HttpRes, HttpErr>
+
+  state {
+    ready: Bool = false
+    queue: Array<Op> = []
+    early: Array<Op> = []
+    stuck: Array<Op> = []
+    versions: Map<String, Int> = Map.new()
+    online: Bool = false
+    inFlight: String = ""
+  }
+
+  @on(startup)
+  fn init() {
+    get <- "outbox"
+    get <- "versions"
+    view <- SyncStatus.Booting
+    flow boot {
+      let (o, v) = await all(
+        loaded where it.key == "outbox",
+        loaded where it.key == "versions",
+      )
+      state.queue = match o.value {
+        Some(raw) => match decode::<Array<Op>>(raw) {
+          Ok(items) => items + state.early,
+          Err(_) => state.early,
+        },
+        None => state.early,
+      }
+      state.versions = match v.value {
+        Some(raw) => match decode::<Map<String, Int>>(raw) {
+          Ok(map) => map,
+          Err(_) => Map.new(),
+        },
+        None => Map.new(),
+      }
+      state.early = []
+      state.ready = true
+      persist()
+      flow(mode: exclusive) sync {
+        let _ = await drain()
+      }
+    }
+  }
+
+  @on(edit)
+  fn onEdit(e: EditInput) {
+    let base = match state.versions.get(e.docId) {
+      Some(v) => v,
+      None => 0,
+    }
+    let op = Op { opId: uuid(), docId: e.docId, base, text: e.text }
+    if !state.ready {
+      state.early = state.early.push(op)
+      return
+    }
+    state.queue = state.queue.push(op)
+    persist()
+    flow(mode: exclusive) sync {
+      let _ = await drain()
+    }
+  }
+
+  @on(online, seeAwaited: true)
+  fn onOnline(isUp: Bool) {
+    state.online = isUp
+    if !state.ready {
+      return
+    }
+    if !isUp {
+      view <- SyncStatus.Offline
+      return
+    }
+    flow(mode: exclusive) sync {
+      let _ = await drain()
+    }
+  }
+
+  @on(poisoned)
+  fn onPoisoned(p: Poison) {
+    let op = match state.queue.find(fn(item) => item.opId == state.inFlight) {
+      Some(found) => found,
+      None => return,
+    }
+    state.queue = state.queue.filter(fn(item) => item.opId != op.opId)
+    state.stuck = state.stuck.push(op)
+    persist()
+    deadLetter <- Stuck {
+      docId: op.docId,
+      text: op.text,
+      failures: p.failures,
+      message: p.message,
+    }
+    flow(mode: exclusive) sync {
+      let _ = await drain()
+    }
+  }
+
+  flow fn drain() -> Result<Unit, SyncErr> {
+    var attempt: Int = 0
+    while state.online && !state.queue.isEmpty {
+      let op = match state.queue.first() {
+        Some(head) => head,
+        None => break,
+      }
+      view <- SyncStatus.Syncing(pending: state.queue.length)
+      state.inFlight = op.opId
+      let req = HttpReq {
+        method: HttpMethod.Put,
+        path: "/docs/%(op.docId)",
+        headers: Map.of([("Idempotency-Key", op.opId)]),
+        body: op,
+      }
+      match await api(req) {
+        Ok(ok) => {
+          let doc = decode::<DocState>(ok.body).mapErr(SyncErr.Decode)?
+          state.versions = state.versions.insert(op.docId, doc.version)
+          state.queue = state.queue.drop(1).map(fn(item) => {
+            if item.docId == op.docId && item.base == op.base {
+              Op { ..item, base: doc.version }
+            } else {
+              item
+            }
+          })
+          attempt = 0
+          persist()
+        },
+        Err(e) if e.status == Some(409) => {
+          let theirs = decode::<DocState>(e.body).mapErr(SyncErr.Decode)?
+          conflict <- Conflict {
+            docId: op.docId,
+            mine: op.text,
+            theirs: theirs.text,
+          }
+          state.versions = state.versions.insert(op.docId, theirs.version)
+          state.queue = state.queue.drop(1).map(fn(item) => {
+            if item.docId == op.docId {
+              Op { ..item, base: theirs.version }
+            } else {
+              item
+            }
+          })
+          persist()
+        },
+        Err(_) => {
+          attempt = attempt + 1
+          view <- SyncStatus.Backoff(attempt: attempt)
+          let delayMs = 150ms * pow2(min(attempt - 1, 6))
+          race {
+            _ = await online where it == true => {
+              state.online = true
+            },
+            _ = await sleep(delayMs) => {},
+          }
+        },
+      }
+    }
+    view <- if state.online { SyncStatus.Idle } else { SyncStatus.Offline }
+    return Ok(())
+  }
+
+  fn persist() {
+    put <- StorageEntry { key: "outbox", value: encodeJson(state.queue) }
+    put <- StorageEntry { key: "versions", value: encodeJson(state.versions) }
+    if !state.stuck.isEmpty {
+      put <- StorageEntry { key: "stuck", value: encodeJson(state.stuck) }
+    }
+  }
+}
+
+graph App {
+  storage.value     -> Outbox.loaded     policy bounded(4)
+  Outbox.get        -> storage.get       policy bounded(4)
+  Outbox.put        -> storage.put       policy bounded(8)
+  ui.edit           -> Outbox.edit       policy bounded(64)
+  net.status        -> Outbox.online     policy latest
+  Outbox.api        <-> api              policy bounded(1)
+  Outbox.conflict   -> ui.conflict       policy bounded(8)
+  Outbox.deadLetter -> ui.dead           policy bounded(8)
+  Outbox.$poison    -> Outbox.poisoned   policy bounded(4) delay
+  Outbox.view       -> ui.sync           policy latest
+  Outbox.$fault     -> ui.fault          policy bounded(4)
+}

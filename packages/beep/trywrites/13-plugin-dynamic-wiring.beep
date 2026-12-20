@@ -1,0 +1,176 @@
+// Dynamic plugin wiring with adapter contracts (errorAs, fault forwarding, and abort).
+// All plugins attach strictly to ports declared on the adapter; opaque CallIds prevent spoofing.
+
+record PluginResult {
+  name: String
+  value: String
+  score: Int
+}
+
+record PluginErr {
+  kind: String
+  message: String
+}
+
+record PluginReq {
+  id: CallId
+  text: String
+}
+
+record PluginRes {
+  id: CallId
+  result: Result<PluginResult, PluginErr>
+}
+
+enum Slot {
+  A
+  B
+}
+
+record EditorView {
+  text: String
+  results: Map<Slot, String>
+  problems: Map<Slot, String>
+  timeouts: Array<Slot>
+}
+
+// Adapter contract checked at plugin load time:
+// - `errorAs` requires plugin panics to be translated into `Result.Err(PluginErr)`.
+// - `fault` requires plugin `$fault` to be wired for monitoring.
+// - `abort text -> abort` propagates caller cancellation to the plugin.
+adapter TextPlugin contract(errorAs, fault, abort text -> abort) {
+  in  text:   PluginReq where text.text.codePoints.length() <= 200
+  in  abort:  CallId
+  out result: PluginRes where match result.result {
+    Err(_) => true
+    Ok(v)  => v.score >= 0
+  }
+  out fault:  Fault
+}
+
+island Editor {
+  in  text:    String
+  in  trouble: Fault
+  out view:    EditorView
+  call a:      PluginReq -> PluginRes abort
+  call b:      PluginReq -> PluginRes abort
+
+  state {
+    currentText: String = ""
+    results: Map<Slot, String> = {}
+    problems: Map<Slot, String> = {}
+    timeouts: MutArray<Slot> = MutArray()
+  }
+
+  @on(text) fn onText(t: String) {
+    state.currentText = t
+    state.results = {}
+    state.problems = {}
+    state.timeouts = MutArray()
+    spawn dispatchAll(t)
+  }
+
+  @on(trouble) fn onTrouble(f: Fault) {
+    // Unclaimed adapter faults (including abort sent into an empty slot) arrive here.
+    let slot = match f.port {
+      "a" => Some(Slot.A)
+      "b" => Some(Slot.B)
+      _   => None
+    }
+    match slot {
+      Some(s) => { state.problems[s] = "%(f.kind)@%(f.port)" }
+      None    => {}
+    }
+  }
+
+  flow fn dispatchAll(t: String) {
+    let slots: Array<Slot> = [Slot.A, Slot.B]
+    for s in slots {
+      spawn callSlot(s, t)
+    }
+  }
+
+  flow fn callSlot(slot: Slot, t: String) {
+    let req = match slot {
+      Slot.A => send(a, PluginReq { id: CallId.next(), text: t })
+      Slot.B => send(b, PluginReq { id: CallId.next(), text: t })
+    }
+    race {
+      res = await wait(req) => {
+        match res.result {
+          Ok(v)  => { state.results[slot] = "%(v.name):%(v.value)" }
+          Err(e) => { state.problems[slot] = "Err:%(e.kind)" }
+        }
+      }
+      f = await trouble where f.requestId == req.id => {
+        state.problems[slot] = "%(f.kind)@%(f.port)"
+      }
+      _ = await sleep(50ms) => {
+        // Timeout cancels the flow and sends abort to the active plugin call.
+        state.timeouts.push(slot)
+      }
+    }
+    view <- EditorView {
+      text: state.currentText,
+      results: state.results,
+      problems: state.problems,
+      timeouts: state.timeouts.freeze(),
+    }
+  }
+}
+
+slot slotA: TextPlugin
+slot slotB: TextPlugin
+
+graph App requireFault {
+  user.text     -> Editor.text     policy latest
+  Editor.a      <-> slotA          policy bounded(8)
+  Editor.b      <-> slotB          policy bounded(8)
+  slotA.$fault  -> Editor.trouble  policy bounded(8)
+  slotB.$fault  -> Editor.trouble  policy bounded(8)
+  slotA.fault   -> ui.pluginFault  policy bounded(8)
+  slotB.fault   -> ui.pluginFault  policy bounded(8)
+  Editor.view   -> ui.view         policy latest
+  Editor.$fault -> ui.fault        policy bounded(8)
+}
+
+load Upper into slotA
+
+plugin Upper : TextPlugin {
+  island P replies(
+    text -> result,
+    errorAs: f -> PluginRes {
+      id: f.requestId,
+      result: Err(PluginErr { kind: "crashed", message: f.message }),
+    },
+  ) {
+    in  text:   PluginReq
+    in  abort:  CallId
+    out result: PluginRes
+
+    state {
+      calls: Int = 0
+    }
+
+    @on(text) fn onText(r: PluginReq) {
+      state.calls = state.calls + 1
+      let out = PluginResult {
+        name: "upper",
+        value: "%(r.text.toUpper())#%(state.calls)",
+        score: r.text.codePoints.length(),
+      }
+      reply r, PluginRes { id: r.id, result: Ok(out) }
+    }
+
+    @on(abort) fn onAbort(_id: CallId) {
+      // Synchronous plugin holds no in-flight work; async plugins cancel timers here.
+    }
+  }
+
+  graph {
+    plugin.text   -> P.text        policy bounded(8)
+    plugin.abort  -> P.abort       policy bounded(8)
+    P.result      -> plugin.result policy bounded(8)
+    P.$fault      -> plugin.fault  policy bounded(8)
+  }
+}

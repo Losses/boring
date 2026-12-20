@@ -1,0 +1,158 @@
+// Scenario 42: tiqian zero-copy host slices, `@pureHost` FontMetrics,
+// value-based capability soundness (`extern interface` with `writes fn`), closed `Iso.new` transfer,
+// `clusters: ReadOnlySlice<Int>` + UTF-16 code unit offsets, Float32/f64 mixed precision policy.
+
+import std.typed { Float32Array, Int32Array }
+
+const UNICODE_LINE_BREAK_CLASSES: Int32Array = Int32Array.of(
+  1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
+)
+
+const DEFAULT_SPACE_CLASS: Int = 12
+const MANDATORY_BREAK_CLASS: Int = 1
+
+extern interface Fs {
+  writes fn append(path: String, line: String) -> Unit
+}
+
+// Host-internal cached interface (Skia/HarfBuzz/CoreText glyph cache):
+// externally deterministic, allowed inside an Island via `@pureHost`.
+@pureHost
+extern interface FontMetrics {
+  reads fn advanceOf(glyphId: Int) -> Float32
+}
+
+// Value-based capability soundness: any implementation holding Fs exposes `writes fn` and cannot enter an Island.
+extern interface TraceSink {
+  writes fn recordLine(runIndex: Int, width: Float32) -> Unit
+}
+
+class FileTrace {
+  fs: Fs
+}
+
+impl TraceSink for FileTrace {
+  fn recordLine(runIndex: Int, width: Float32) -> Unit {
+    self.fs.append("tiqian.trace", "run=%(runIndex) width=%(width)")
+  }
+}
+
+enum LayoutErr {
+  EmptyGlyphs
+  InvalidLineWidth(raw: Float)
+  MismatchedLengths(glyphs: Int, advances: Int)
+}
+
+record LineRun {
+  startGlyph: Int
+  endGlyph: Int
+  startUtf16: Int
+  endUtf16: Int
+  width: Float32
+  breakClass: Int
+}
+
+record ParagraphResult {
+  runs: Array<LineRun>
+  totalWidth: Float32
+  glyphCount: Int
+}
+
+fn lookupBreakClass(clusterClass: Int) -> Int {
+  let idx = clusterClass % UNICODE_LINE_BREAK_CLASSES.length
+  if idx < 0 {
+    return DEFAULT_SPACE_CLASS
+  }
+  return UNICODE_LINE_BREAK_CLASSES[idx]
+}
+
+// Zero-copy @host layout entry point:
+//   - `glyphIds: ReadOnlySlice<Int>`, `clusters: ReadOnlySlice<Int>`, `utf16Offsets: ReadOnlySlice<Int>`
+//     are non-escaping borrowed views (cannot be stored, returned, or live across flow suspend).
+//   - Accumulation uses Float (f64); boundary compare widens `maxWidth.toF64()` in f64; narrows via `.toF32()` once on Float32 output writeback.
+@host
+fn layoutParagraph(
+  glyphIds: ReadOnlySlice<Int>,
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  advances: Float32Array,
+  maxWidth: Float32,
+  metrics: FontMetrics
+) -> Result<ParagraphResult, LayoutErr> {
+  if glyphIds.length == 0 {
+    return Err(LayoutErr.EmptyGlyphs)
+  }
+  if glyphIds.length != advances.length {
+    return Err(LayoutErr.MismatchedLengths(glyphs: glyphIds.length, advances: advances.length))
+  }
+  let limit = maxWidth.toF64()
+  if limit <= 0.0 {
+    return Err(LayoutErr.InvalidLineWidth(raw: limit))
+  }
+
+  var lineAcc: Float = 0.0
+  var totalAcc: Float = 0.0
+  var lineStart: Int = 0
+  let runs = MutArray::<LineRun>.new()
+
+  for i in 0..glyphIds.length {
+    let adv = advances[i].toF64()
+    let gid = glyphIds[i]
+    let fallbackAdv = metrics.advanceOf(gid).toF64()
+    let step = if adv > 0.0 { adv } else { fallbackAdv }
+    let bc = if i < clusters.length { lookupBreakClass(clusters[i]) } else { DEFAULT_SPACE_CLASS }
+
+    if lineAcc + step > limit && i > lineStart {
+      runs.push(LineRun {
+        startGlyph: lineStart,
+        endGlyph: i,
+        startUtf16: utf16Offsets[lineStart],
+        endUtf16: utf16Offsets[i],
+        width: lineAcc.toF32(),
+        breakClass: bc,
+      })
+      lineStart = i
+      lineAcc = 0.0
+    }
+    lineAcc = lineAcc + step
+    totalAcc = totalAcc + step
+    if bc == MANDATORY_BREAK_CLASS {
+      runs.push(LineRun {
+        startGlyph: lineStart,
+        endGlyph: i + 1,
+        startUtf16: utf16Offsets[lineStart],
+        endUtf16: utf16Offsets[i + 1],
+        width: lineAcc.toF32(),
+        breakClass: bc,
+      })
+      lineStart = i + 1
+      lineAcc = 0.0
+    }
+  }
+
+  if lineStart < glyphIds.length {
+    runs.push(LineRun {
+      startGlyph: lineStart,
+      endGlyph: glyphIds.length,
+      startUtf16: utf16Offsets[lineStart],
+      endUtf16: utf16Offsets[glyphIds.length],
+      width: lineAcc.toF32(),
+      breakClass: DEFAULT_SPACE_CLASS,
+    })
+  }
+
+  return Ok(ParagraphResult {
+    runs: runs.freeze(),
+    totalWidth: totalAcc.toF32(),
+    glyphCount: glyphIds.length,
+  })
+}
+
+fn buildTransferBuffer(glyphs: Iso<Buffer>, maxWidth: Int) -> Iso<Buffer> {
+  return Iso.new {
+    let count = glyphs.length
+    let header = Int32Array.of(count, maxWidth)
+    let _ = header
+    return glyphs
+  }
+}

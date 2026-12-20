@@ -1,0 +1,355 @@
+// Login and session lifecycle: startup restore, backoff retry, shared refresh, queued calls, and logout cancellation.
+
+record Session {
+  access: String
+  refresh: String
+  expiresAt: Int
+}
+
+record TokenBody {
+  access: String
+  refresh: String
+  expiresIn: Int
+}
+
+record Credentials {
+  user: String
+  pass: String
+}
+
+enum CallError {
+  Unauthorized
+  Cancelled
+  Failed(message: String)
+  Crashed(message: String)
+}
+
+enum Phase {
+  Booting
+  LoggedOut
+  LoggingIn
+  Backoff
+  LoggedIn
+  Refreshing
+}
+
+record AuthView {
+  phase: Phase
+  error: Option<String>
+}
+
+record DashView {
+  path: String
+  ok: Bool
+  detail: Result<Json, CallError>
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  message: String
+}
+
+interface Http {
+  flow fn post(path: String, body: String, auth: Option<String>) -> Result<HttpRes, HttpErr>
+  flow fn get(path: String, auth: String) -> Result<HttpRes, HttpErr>
+}
+
+interface Storage {
+  flow fn get(key: String) -> Option<String>
+  fn put(key: String, value: String)
+  fn del(key: String)
+}
+
+fn backoffMs(attempt: Int) -> Int {
+  var mult = 1
+  for _ in 1..attempt {
+    mult = mult * 2
+  }
+  return 500 * mult
+}
+
+island Auth {
+  serves call: (String) -> Result<Json, CallError>
+  replies call errorAs(fn(f) => Err(CallError.Crashed(message: f.message)))
+               cancelAs(fn(_) => Err(CallError.Cancelled))
+  in login: Credentials
+  in logout: Unit
+  out view: AuthView
+  uses api: Http
+  uses store: Storage
+
+  state {
+    phase: Phase = Phase.Booting
+    error: Option<String> = None
+    session: Option<Session> = None
+    pending: Option<Handle> = None
+  }
+
+  fn show() {
+    view <- AuthView { phase: state.phase, error: state.error }
+  }
+
+  fn startKeepalive() {
+    flow keepalive {
+      await runKeepalive()
+    }
+  }
+
+  fn establish(b: TokenBody) {
+    let next = Session {
+      access: b.access,
+      refresh: b.refresh,
+      expiresAt: now() + b.expiresIn,
+    }
+    state.session = Some(next)
+    store.put("session", encode(next))
+    state.phase = Phase.LoggedIn
+    state.error = None
+    show()
+    startKeepalive()
+  }
+
+  fn sessionLost() {
+    if state.phase == Phase.LoggedOut {
+      return
+    }
+    state.session = None
+    store.del("session")
+    state.phase = Phase.LoggedOut
+    state.error = Some("session error, please sign in again")
+    show()
+    cancel flow keepalive
+  }
+
+  fn ensureRefresh() -> Handle {
+    let handle = flow refresh {
+      state.phase = Phase.Refreshing
+      show()
+      let refreshToken = match state.session {
+        Some(s) => s.refresh,
+        None => {
+          sessionLost()
+          return
+        },
+      }
+      let res = await api.post("/refresh", encode({ refresh: refreshToken }), None)
+      match res {
+        Ok(ok) => match decode::<TokenBody>(ok.body) {
+          Ok(body) => establish(body),
+          Err(_) => sessionLost(),
+        },
+        Err(_) => {
+          state.session = None
+          store.del("session")
+          state.phase = Phase.LoggedOut
+          state.error = Some("session expired")
+          show()
+        },
+      }
+    }
+    state.pending = Some(handle)
+    return handle
+  }
+
+  @on(startup) fn onInit(_: Unit) {
+    show()
+    let handle = flow boot {
+      match await store.get("session") {
+        None => {
+          state.phase = Phase.LoggedOut
+          show()
+          return
+        },
+        Some(raw) => match decode::<Session>(raw) {
+          Ok(s) => {
+            state.session = Some(s)
+            if s.expiresAt - 2000 > now() {
+              state.phase = Phase.LoggedIn
+              show()
+            }
+          },
+          Err(_) => {
+            store.del("session")
+            state.phase = Phase.LoggedOut
+            show()
+            return
+          },
+        },
+      }
+      startKeepalive()
+    }
+    state.pending = Some(handle)
+  }
+
+  @on(login, budget: 300) fn onLogin(c: Credentials) {
+    if state.phase != Phase.LoggedOut {
+      return
+    }
+    state.error = None
+    let handle = flow loginFlow {
+      match await loginWithRetry(c.user, c.pass) {
+        Err(msg) => {
+          state.phase = Phase.LoggedOut
+          state.error = Some(msg)
+          show()
+        },
+        Ok(body) => establish(body),
+      }
+    }
+    state.pending = Some(handle)
+  }
+
+  flow fn loginWithRetry(user: String, pass: String) -> Result<TokenBody, String> {
+    for attempt in 1..=3 {
+      state.phase = Phase.LoggingIn
+      show()
+      let outcome = race {
+        r = await api.post("/login", encode({ user, pass }), None) => r,
+        _ = await sleep(3000ms) => Err(HttpErr { status: None, message: "timeout" }),
+      }
+      match outcome {
+        Ok(res) => match decode::<TokenBody>(res.body) {
+          Ok(body) => return Ok(body),
+          Err(e) => return Err(e.message),
+        },
+        Err(e) if e.status == Some(401) => return Err("invalid credentials"),
+        Err(_) => {},
+      }
+      if attempt == 3 {
+        return Err("network unavailable")
+      }
+      state.phase = Phase.Backoff
+      show()
+      await sleep(backoffMs(attempt))
+    }
+    return Err("network unavailable")
+  }
+
+  flow fn runKeepalive() {
+    while state.phase != Phase.LoggedOut {
+      let cur = match state.session {
+        Some(s) => s,
+        None => return,
+      }
+      let wait = cur.expiresAt - 2000 - now()
+      if wait > 0 {
+        await sleep(wait)
+        continue
+      }
+      let joined = await join ensureRefresh()
+      match joined {
+        Err(JoinError.Failed(_)) => sessionLost(),
+        Err(JoinError.Crashed(_)) => sessionLost(),
+        _ => {},
+      }
+    }
+  }
+
+  flow fn acquireToken() -> Result<String, CallError> {
+    while true {
+      match state.phase {
+        Phase.LoggedOut => return Err(CallError.Unauthorized),
+        Phase.LoggedIn => match state.session {
+          Some(s) if now() < s.expiresAt => return Ok(s.access),
+          Some(_) => { let _ = ensureRefresh() },
+          None => return Err(CallError.Unauthorized),
+        },
+        _ => {},
+      }
+      let pendingHandle = match state.pending {
+        Some(h) => h,
+        None => return Err(CallError.Unauthorized),
+      }
+      let joined = await join pendingHandle
+      match joined {
+        Err(JoinError.Failed(_)) => sessionLost(),
+        Err(JoinError.Crashed(_)) => sessionLost(),
+        _ => {},
+      }
+    }
+    return Err(CallError.Unauthorized)
+  }
+
+  @on(call, budget: 200) fn onCall(path: String) {
+    flow callFlow {
+      for retried in [false, true] {
+        let tok = match await acquireToken() {
+          Ok(t) => t,
+          Err(e) => {
+            reply(Err(e))
+            return
+          },
+        }
+        match await api.get(path, tok) {
+          Ok(res) => {
+            reply(Ok(res.body))
+            return
+          },
+          Err(e) if e.status == Some(401) && !retried => {
+            match state.session {
+              Some(s) if state.phase == Phase.LoggedIn && s.access == tok => {
+                let _ = ensureRefresh()
+              },
+              _ => {},
+            }
+          },
+          Err(e) => {
+            reply(Err(CallError.Failed(message: e.message)))
+            return
+          },
+        }
+      }
+    }
+  }
+
+  @on(logout) fn onLogout(_: Unit) {
+    let prevSession = state.session
+    cancel all flows
+    state.phase = Phase.LoggedOut
+    match prevSession {
+      Some(s) => {
+        flow bye {
+          let _ = await api.post("/logout", "", Some(s.access))
+        }
+      },
+      None => {},
+    }
+    store.del("session")
+    state.session = None
+    state.error = None
+    show()
+  }
+}
+
+island Dashboard {
+  in refresh: Array<String>
+  out view: DashView
+  calls auth: Auth.call
+
+  @on(refresh) fn onRefresh(paths: Array<String>) {
+    for p in paths {
+      flow loadCard {
+        let r = await auth.call(p)
+        let isOk = match r { Ok(_) => true, Err(_) => false }
+        view <- DashView { path: p, ok: isOk, detail: r }
+      }
+    }
+  }
+}
+
+graph App {
+  thread ui  { Dashboard }
+  thread net { Auth }
+  user.login      -> Auth.login         policy dropNewest(1)
+  user.logout     -> Auth.logout        policy dropNewest(1)
+  user.refresh    -> Dashboard.refresh  policy latest
+  Dashboard.auth  -> Auth.call          policy bounded(32)
+  Auth.fault      -> ui.fault           policy bounded(8)
+  Auth.view       -> ui.auth            policy latest
+  Dashboard.view  -> ui.dash            policy bounded(32)
+}

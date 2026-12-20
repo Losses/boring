@@ -1,0 +1,267 @@
+// Trywrite 48: Type-Level HTTP Router Parameter Extraction & Snake-to-Camel ORM DTO Mapping
+
+import std.text { split as splitText, isEmpty, stripPrefix }
+pub import router.errors { HttpError }
+
+// 1. Domain errors, HTTP methods & union pruning via `members` / `unionOf`
+
+pub enum RouteErr {
+  SegmentCountMismatch(expected: Int, actual: Int),
+  StaticSegmentMismatch(segmentIndex: Int, expected: String, actual: String),
+  EmptyParam(paramName: String),
+  MethodNotAllowed(method: String),
+  InvalidRowField(field: String, reason: String),
+  LookupLimitExceeded(limit: Int),
+}
+
+pub type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+
+// Closed pure `TypeExpr` union pruning via `match` + `unionOf` (zero lambdas).
+pub type Exclude<U, Excluded> = match U {
+  "GET" => match Excluded { "GET" => Never, _ => "GET" },
+  "POST" => match Excluded { "POST" => Never, _ => "POST" },
+  "PUT" => match Excluded { "PUT" => Never, _ => "PUT" },
+  "PATCH" => match Excluded { "PATCH" => Never, _ => "PATCH" },
+  "DELETE" => match Excluded { "DELETE" => Never, _ => "DELETE" },
+  _ => U,
+}
+
+pub type SafeMethod = unionOf([literal("GET"), literal("POST"), literal("PUT"), literal("PATCH")])
+// Equivalent to: Exclude<HttpMethod, "DELETE">
+
+pub type ReadOnlyMethod = unionOf([literal("GET"), literal("PATCH")])
+// Equivalent to: Exclude<Exclude<SafeMethod, "POST">, "PUT">
+
+// 2. Closed pure `TypeExpr` route parameter extraction: `ParseRouteParams<Path>`
+// Uses generic closed linear O(N) pure `TypeExpr` combinators `extractPrefixed` + `recordFromKeys`
+// with zero lambdas, zero imperative loops, and zero hardcoded lookup tables.
+
+pub type ParseRouteParams<Path extends String> = recordFromKeys(extractPrefixed(Path, "/", ":"), String)
+
+pub type UserOrderPath = literal("/users/:userId/orders/:orderId")
+pub type UserOrderParams = ParseRouteParams<UserOrderPath>
+// Evaluates at compile time to: { userId: String, orderId: String }
+
+// Deterministic runtime scanner matching route templates against incoming paths.
+pub fn scanRouteParams(template: String, incoming: String) -> Result<Map<String, String>, RouteErr> {
+  let expectedSegs = splitText(template, "/")
+  let actualSegs = splitText(incoming, "/")
+  if expectedSegs.length != actualSegs.length {
+    return Err(RouteErr.SegmentCountMismatch(
+      expected: expectedSegs.length,
+      actual: actualSegs.length,
+    ))
+  }
+
+  var extracted = MutMap::<String, String>.new()
+  var i = 0
+  while i < expectedSegs.length {
+    let exp = expectedSegs[i]
+    let act = actualSegs[i]
+    match stripPrefix(exp, ":") {
+      Some(paramName) => {
+        if isEmpty(act) {
+          return Err(RouteErr.EmptyParam(paramName: paramName))
+        }
+        extracted.set(paramName, act)
+      },
+      None => {
+        if exp != act {
+          return Err(RouteErr.StaticSegmentMismatch(
+            segmentIndex: i,
+            expected: exp,
+            actual: act,
+          ))
+        }
+      },
+    }
+    i = i + 1
+  }
+  return Ok(extracted.freeze())
+}
+
+pub fn parseUserOrderParams(path: String) -> Result<UserOrderParams, RouteErr> {
+  let kv = scanRouteParams("/users/:userId/orders/:orderId", path)?
+  let userId = kv.get("userId").okOr(RouteErr.EmptyParam(paramName: "userId"))?
+  let orderId = kv.get("orderId").okOr(RouteErr.EmptyParam(paramName: "orderId"))?
+  return Ok(UserOrderParams { userId: userId, orderId: orderId })
+}
+
+// 3. ORM snake_case row -> camelCase DTO & `PickByType<R, V>` (pure `TypeExpr`)
+
+pub record SnakeOrderRow {
+  order_id: String,
+  customer_email: String,
+  total_cents: Int64,
+  created_at_ms: Int64,
+  internal_audit_note: String,
+}
+
+// Closed linear O(N) pure `TypeExpr` built-ins:
+// `renameKeys(R, CaseStyle)` (`CamelCase`/`SnakeCase`/`PascalCase`; `kebab_case` belongs in `@codec`)
+// and `filterFields(R, V)` (zero lambdas and zero hardcoded lookup tables).
+pub type CamelCaseKeys<R extends Record> = renameKeys(R, CamelCase)
+
+pub type PickByType<R extends Record, V> = filterFields(R, V)
+
+pub type CamelOrderDto = CamelCaseKeys<SnakeOrderRow>
+// Evaluates to:
+// {
+//   orderId: String,
+//   customerEmail: String,
+//   totalCents: Int64,
+//   createdAtMs: Int64,
+//   internalAuditNote: String,
+// }
+
+// Public API DTO omits internal audit metadata at the type level (`-` preserves declaration order).
+pub type PublicOrderDto = CamelOrderDto - { internalAuditNote }
+
+// Compile-time key reflection check via `keys(...)` and `+` record extension.
+pub type PublicOrderKey = keys(PublicOrderDto)
+
+// Search index document keeps only String fields for full-text indexing.
+pub type OrderSearchFields = PickByType<PublicOrderDto, String>
+// Evaluates to: { orderId: String, customerEmail: String }
+
+pub fn mapOrderRowToCamel(row: SnakeOrderRow) -> Result<CamelOrderDto, RouteErr> {
+  if isEmpty(row.order_id) {
+    return Err(RouteErr.InvalidRowField(field: "order_id", reason: "must not be empty"))
+  }
+  if isEmpty(row.customer_email) {
+    return Err(RouteErr.InvalidRowField(field: "customer_email", reason: "must not be empty"))
+  }
+  return Ok(CamelOrderDto {
+    orderId: row.order_id,
+    customerEmail: row.customer_email,
+    totalCents: row.total_cents,
+    createdAtMs: row.created_at_ms,
+    internalAuditNote: row.internal_audit_note,
+  })
+}
+
+// Static record spread projection: drops `internalAuditNote` at compile time.
+pub fn toPublicOrderDto(camelRow: CamelOrderDto) -> PublicOrderDto {
+  return PublicOrderDto { ..camelRow }
+}
+
+pub fn extractOrderSearchFields(dto: PublicOrderDto) -> OrderSearchFields {
+  return OrderSearchFields { ..dto }
+}
+
+// 5. Host cache contract (`@pureHost`), SearchableText & typed route handler
+
+@pureHost
+extern interface RouteIndexCache {
+  reads fn lookupOrder(orderId: String) -> Option<SnakeOrderRow>
+}
+
+pub interface SearchableText {
+  fn toSearchText(self) -> String
+}
+
+impl SearchableText for String {
+  fn toSearchText(self) -> String = self
+}
+
+pub record HttpResponse {
+  status: Int,
+  port: UInt16,
+  servedAtMs: Int64,
+  body: PublicOrderDto,
+  searchTerms: Array<String>,
+}
+
+pub record ServerConfig {
+  port: UInt16,
+  defaultTimestampMs: Int64,
+  maxLookups: Int,
+}
+
+pub fn defaultServerConfig() -> ServerConfig {
+  // Suffix-free integer literals infer target widths bidirectionally.
+  let port: UInt16 = 8080
+  let ts: Int64 = 0
+  let maxLookups: Int = 64
+  return ServerConfig {
+    port: port,
+    defaultTimestampMs: ts,
+    maxLookups: maxLookups,
+  }
+}
+
+pub fn requireSafeMethod(raw: String) -> Result<SafeMethod, RouteErr> {
+  match raw {
+    "GET" => Ok("GET"),
+    "POST" => Ok("POST"),
+    "PUT" => Ok("PUT"),
+    "PATCH" => Ok("PATCH"),
+    _ => Err(RouteErr.MethodNotAllowed(method: raw)),
+  }
+}
+
+pub fn indexOrderSearchFields(doc: OrderSearchFields) -> Result<Array<String>, RouteErr> {
+  var terms = MutArray::<String>.new()
+  let idText = doc.orderId.toSearchText()
+  if isEmpty(idText) {
+    return Err(RouteErr.InvalidRowField(field: "orderId", reason: "searchable text must not be empty"))
+  }
+  terms.push(idText)
+  let emailText = doc.customerEmail.toSearchText()
+  if isEmpty(emailText) {
+    return Err(RouteErr.InvalidRowField(field: "customerEmail", reason: "searchable text must not be empty"))
+  }
+  terms.push(emailText)
+  return Ok(terms.freeze())
+}
+
+pub fn lookupOrdersBounded(
+  cache: RouteIndexCache,
+  orderIds: Array<String>,
+  maxLookups: Int,
+) -> Result<Array<SnakeOrderRow>, RouteErr> {
+  var found = MutArray::<SnakeOrderRow>.new()
+  var attempts = 0
+  for orderId in orderIds {
+    if attempts >= maxLookups {
+      return Err(RouteErr.LookupLimitExceeded(limit: maxLookups))
+    }
+    attempts = attempts + 1
+    match cache.lookupOrder(orderId) {
+      Some(row) => found.push(row),
+      None => (),
+    }
+  }
+  return Ok(found.freeze())
+}
+
+pub fn handleGetOrder(
+  cache: RouteIndexCache,
+  cfg: ServerConfig,
+  rawMethod: String,
+  path: String,
+) -> Result<HttpResponse, RouteErr> {
+  let _method: SafeMethod = requireSafeMethod(rawMethod)?
+  let params: UserOrderParams = parseUserOrderParams(path)?
+
+  let rows = lookupOrdersBounded(cache, [params.orderId], cfg.maxLookups)?
+  if rows.length == 0 {
+    return Err(RouteErr.InvalidRowField(
+      field: "order_id",
+      reason: "order %(params.orderId) not found for user %(params.userId)",
+    ))
+  }
+
+  let camelRow: CamelOrderDto = mapOrderRowToCamel(rows[0])?
+  let pubDto: PublicOrderDto = toPublicOrderDto(camelRow)
+  let searchDoc: OrderSearchFields = extractOrderSearchFields(pubDto)
+  let terms: Array<String> = indexOrderSearchFields(searchDoc)?
+
+  return Ok(HttpResponse {
+    status: 200,
+    port: cfg.port,
+    servedAtMs: cfg.defaultTimestampMs,
+    body: pubDto,
+    searchTerms: terms,
+  })
+}

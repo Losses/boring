@@ -1,0 +1,268 @@
+// Errors, bounded retries with jittered backoff, circuit breaker, supervisor, and point-to-point replies.
+// Request/reply ports deliver strictly to the caller; broadcast streams use dedicated output ports.
+
+enum CallErr {
+  CircuitOpen
+  Timeout
+  Http(status: Int)
+  Net(reason: String)
+  Crashed(message: String)
+}
+
+enum ParseErr {
+  InvalidInt(raw: String)
+  Crashed(message: String)
+}
+
+enum Mode {
+  Closed
+  Open
+  HalfOpen
+}
+
+record Job {
+  id: String
+  path: String
+}
+
+record Done {
+  attempts: Int
+  body: String
+}
+
+record Failed {
+  attempts: Int
+  error: CallErr
+}
+
+record Sched {
+  attempt: Int
+  delayMs: Int
+}
+
+record HttpOk {
+  status: Int
+  body: String
+}
+
+record Parsed {
+  line: String
+  result: Result<Int, ParseErr>
+}
+
+record Outcome {
+  line: String
+  result: Option<Result<Int, ParseErr>>
+}
+
+record FailedSummary {
+  key: String
+  error: String
+}
+
+fn retryable(e: CallErr) -> Bool {
+  return match e {
+    CallErr.Http(status) => status >= 500
+    CallErr.Crashed(_)   => false
+    _                    => true
+  }
+}
+
+fn backoffMs(r: Float, attempt: Int) -> Int {
+  let shifted = if attempt >= 10 { 2000 } else { 100 * (1 << attempt) }
+  let capped = if shifted < 2000 { shifted } else { 2000 }
+  let half = capped / 2
+  return half + (r * Float.from(half)).floor()
+}
+
+island Caller[key: String] {
+  in  submit: Job
+  out done:   Done
+  out failed: Failed
+  out sched:  Sched
+  calls breaker: Breaker
+
+  @on(submit) fn onSubmit(j: Job) -> Result<Unit, String> {
+    if j.path.startsWith("!") {
+      return Err("invalid path")
+    }
+    spawn runJob(j)
+    return Ok(())
+  }
+
+  flow fn runJob(j: Job) {
+    let maxAttempts = 8
+    for attempt in 0..maxAttempts {
+      let r = await breaker.call(j.path) limit(8)
+      match r {
+        Ok(res) => {
+          done <- Done { attempts: attempt + 1, body: res.body }
+          return
+        }
+        Err(e) => {
+          if !retryable(e) || attempt + 1 >= maxAttempts {
+            failed <- Failed { attempts: attempt + 1, error: e }
+            return
+          }
+          let d = backoffMs(random(), attempt)
+          sched <- Sched { attempt, delayMs: d }
+          await sleep(d.ms)
+        }
+      }
+    }
+  }
+}
+
+island Breaker replies(
+  call -> reply,
+  errorAs: f -> Err(CallErr.Crashed(message: f.message)),
+) {
+  serves call: (String) -> Result<HttpOk, CallErr>
+  out stateOut: Mode
+  calls api: Http
+
+  state {
+    mode: Mode = Mode.Closed
+    fails: Int = 0
+    probe: Option<CallId> = None
+  }
+
+  @on(call) fn onCall(req: CallReq<String>) {
+    if state.mode == Mode.Open || (state.mode == Mode.HalfOpen && state.probe != None) {
+      reply req, Err(CallErr.CircuitOpen)
+      return
+    }
+    if state.mode == Mode.HalfOpen {
+      state.probe = Some(req.id)
+    }
+    spawn forward(req)
+  }
+
+  flow fn forward(req: CallReq<String>) {
+    let r = await api.get(req.payload)
+    match r {
+      Ok(b) => {
+        if b.body.startsWith("<") {
+          panic("upstream returned HTML")
+        }
+      }
+      Err(_) => {}
+    }
+    if recordOutcome(r) {
+      spawn cooldown()
+    }
+    reply req, r
+  }
+
+  // Cooldown runs detached from caller origin; a panic here only reports to `$fault`.
+  flow fn cooldown() {
+    await sleep(500ms)
+    if state.mode == Mode.Open {
+      state.mode = Mode.HalfOpen
+      stateOut <- state.mode
+    }
+  }
+
+  fn recordOutcome(r: Result<HttpOk, CallErr>) -> Bool {
+    let serverFault = match r {
+      Err(CallErr.Http(status)) => status >= 500
+      Err(_)                    => true
+      Ok(_)                     => false
+    }
+    if !serverFault {
+      state.fails = 0
+      if state.mode == Mode.HalfOpen {
+        state.mode = Mode.Closed
+        stateOut <- state.mode
+      }
+      state.probe = None
+      return false
+    }
+    state.fails = state.fails + 1
+    if state.mode != Mode.Open && (state.mode == Mode.HalfOpen || state.fails >= 3) {
+      state.mode = Mode.Open
+      state.probe = None
+      stateOut <- state.mode
+      return true
+    }
+    return false
+  }
+}
+
+island Supervisor {
+  in  fault: Fault
+  out alert: Fault
+  out failed: FailedSummary
+
+  @on(fault) fn onFault(f: Fault) {
+    alert <- Fault { ..f, originId: sender(f.originId) }
+    if f.island == "Caller" {
+      failed <- FailedSummary { key: f.key, error: f.kind.name() }
+    }
+  }
+}
+
+island Parser replies(
+  ask -> parsed,
+  errorAs: f -> Err(ParseErr.Crashed(message: f.message)),
+) {
+  in  line: String
+  serves ask: (String) -> Result<Int, ParseErr>
+  out results: Parsed
+
+  state {
+    seen: Int = 0
+  }
+
+  @on(line, budget: 50) fn onLine(l: String) {
+    results <- parseLine(l)
+  }
+
+  @on(ask, budget: 50) fn onAsk(req: CallReq<String>) {
+    let p = parseLine(req.payload)
+    reply req, p.result
+    results <- p
+  }
+
+  fn parseLine(l: String) -> Parsed {
+    state.seen = state.seen + 1
+    if l == "boom" {
+      panic("invariant violated")
+    }
+    let parsed = Int.parse(l).mapErr(fn(_) => ParseErr.InvalidInt(raw: l))
+    return Parsed { line: l, result: parsed }
+  }
+}
+
+island Client {
+  in  go: String
+  out outcome: Outcome
+  calls parse: Parser
+
+  @on(go) fn onGo(line: String) {
+    spawn askParser(line)
+  }
+
+  flow fn askParser(line: String) {
+    let r = race {
+      v = await parse.ask(line) => Some(v)
+      _ = await sleep(200ms)    => None
+    }
+    outcome <- Outcome { line, result: r }
+  }
+}
+
+graph App requireFault {
+  jobs.submit |> keyed(j -> j.id) -> Caller.submit     policy bounded(4)
+  Caller.breaker                  <-> Breaker.call     policy bounded(64)
+  Breaker.api                     <-> api              policy bounded(64)
+  Caller.done                     -> ui.done           policy bounded(16)
+  Caller.$fault                   -> Supervisor.fault  policy bounded(16)
+  Breaker.$fault                  -> Supervisor.fault  policy bounded(16)
+  Parser.$fault                   -> Supervisor.fault  policy bounded(16)
+  lines.line                      -> Parser.line       policy bounded(8)
+  Client.parse                    <-> Parser.ask       policy bounded(8)
+  Parser.results                  -> ui.parsed         policy bounded(8)
+  Supervisor.$fault               -> discard
+  tele.res                        -> discard
+}

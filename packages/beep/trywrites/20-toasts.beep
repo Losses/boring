@@ -1,0 +1,157 @@
+record ToastRequest {
+  text: String,
+  ms: Int,
+}
+
+record ToastSpec {
+  id: Int,
+  text: String,
+  ms: Int,
+}
+
+record ToastView {
+  text: String,
+  paused: Bool,
+}
+
+record Hover {
+  id: Int,
+  on: Bool,
+}
+
+record ToastOrder {
+  ids: Array<Int>,
+  waiting: Int,
+  dropped: Int,
+}
+
+island Toasts {
+  in notify: ToastRequest
+  in close: Int
+  in closed: Int
+  in dismissAll: Unit
+  out visible: Array<ToastSpec>
+  out order: ToastOrder
+
+  state {
+    visible: Array<ToastSpec> = []
+    waiting: Array<ToastSpec> = []
+    dropped: Int = 0
+    nextId: Int = 0
+  }
+  let MAX_VISIBLE: Int = 3
+  let MAX_WAITING: Int = 5
+
+  @on(notify, budget: 200)
+  fn onNotify(req: ToastRequest) {
+    state.nextId = state.nextId + 1
+    let item = ToastSpec { id: state.nextId, text: req.text, ms: req.ms }
+    if state.visible.length < MAX_VISIBLE {
+      state.visible = state.visible.push(item)
+    } else {
+      state.waiting = state.waiting.push(item)
+      if state.waiting.length > MAX_WAITING {
+        state.waiting = state.waiting.dropFirst()
+        state.dropped = state.dropped + 1
+      }
+    }
+    publish()
+  }
+
+  @on(close, closed)
+  fn onClose(id: Int) {
+    remove(id)
+    publish()
+  }
+
+  @on(dismissAll)
+  fn onDismissAll(_: Unit) {
+    state.visible = []
+    state.waiting = []
+    publish()
+  }
+
+  fn remove(id: Int) {
+    state.visible = state.visible.filter(fn(t: ToastSpec) -> Bool { t.id != id })
+    while state.visible.length < MAX_VISIBLE && !state.waiting.isEmpty {
+      match state.waiting.first() {
+        Option.Some(next) => {
+          state.visible = state.visible.push(next)
+          state.waiting = state.waiting.dropFirst()
+        },
+        Option.None => break,
+      }
+    }
+  }
+
+  fn publish() {
+    let ids = state.visible.map(fn(t: ToastSpec) -> Int { t.id })
+    visible <- state.visible
+    order <- ToastOrder { ids: ids, waiting: state.waiting.length, dropped: state.dropped }
+  }
+}
+
+island Toast[key: Int] lifecycle explicit {
+  in cfg: ToastSpec
+  in hover: Hover
+  out expired: Int
+  out view: ToastView
+
+  state {
+    text: String = ""
+    remaining: Int = 0
+    startedAt: Int = 0
+    paused: Bool = false
+  }
+
+  @on(cfg)
+  fn onCfg(spec: ToastSpec) {
+    state.text = spec.text
+    state.remaining = spec.ms
+    state.startedAt = now()
+    after(state.remaining.ms, ToastTimer.Dismiss)
+    view <- ToastView { text: state.text, paused: false }
+  }
+
+  @on(hover)
+  fn onHover(h: Hover) {
+    match (h.on, state.paused) {
+      (true, false) => {
+        state.paused = true
+        state.remaining = state.remaining - (now() - state.startedAt)
+        cancel(ToastTimer.Dismiss)
+      },
+      (false, true) => {
+        state.paused = false
+        state.startedAt = now()
+        after(state.remaining.ms, ToastTimer.Dismiss)
+      },
+      _ => {},
+    }
+    view <- ToastView { text: state.text, paused: state.paused }
+  }
+
+  @on(timer)
+  fn onTimer(tag: ToastTimer) {
+    match tag {
+      ToastTimer.Dismiss => {
+        expired <- key
+      },
+    }
+  }
+}
+
+enum ToastTimer {
+  Dismiss,
+}
+
+graph App ordered {
+  user.notify -> Toasts.notify policy bounded(32)
+  user.close -> Toasts.close policy bounded(8)
+  user.dismissAll -> Toasts.dismissAll policy dropNewest(1)
+  user.hover |> keyed(fn(h: Hover) -> Int { h.id }) -> Toast.hover policy latest
+  Toasts.visible |> each(skipSame, fn(t: ToastSpec) -> Int { t.id }) -> Toast.cfg policy latest
+  Toast.expired -> Toasts.closed policy bounded(8)
+  Toast.view -> ui.toast policy bounded(16)
+  Toasts.order -> ui.order policy latest
+}

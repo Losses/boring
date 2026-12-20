@@ -1,0 +1,19 @@
+// Scenario 30: Dual Tier-1 Target Core Parity (BeepVM + boring 5 targets)
+// Same Core source runs identically on VM and TS / Kotlin / Rust / Swift / Dart.
+
+enum PriceErr {
+  NegativeQty,
+  Overflow,
+}
+
+record LineItem {
+  sku: String,
+  qty: Int,          // default native i32 (checked overflow on all 6 Tier-1 targets)
+  unitPrice: Decimal, // IEEE 754 Decimal128 (34 significant digits, preserved quantum)
+}
+
+fn lineSubtotal(item: LineItem) -> Result<Decimal, PriceErr> {
+  if item.qty < 0 { return Err(PriceErr.NegativeQty) }
+  let q = Decimal.fromInt(item.qty)
+  Ok((item.unitPrice * q).setScale(2, .HalfUp))
+}

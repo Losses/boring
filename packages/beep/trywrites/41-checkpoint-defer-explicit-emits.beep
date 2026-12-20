@@ -1,0 +1,96 @@
+// Scenario 41: Slice-committing `checkpoint`, priority control-plane `@on($cancel)`,
+// per-frame `defer` (external cleanup only, never mutating rollbackable Island `state`),
+// `BatchBudget` integration (`vmFuel` / `nativeEpoch`), and explicit `emits(...)` signatures.
+
+enum BatchErr {
+  SliceFault(slice: Int)
+  FuelExhausted(remaining: Int)
+  Cancelled(reason: String)
+}
+
+budget BatchBudget {
+  vmFuel: 10000
+  nativeEpoch: 500
+}
+
+// Part 1: Slice-committing `checkpoint` + priority `@on($cancel)` + pure `defer`
+island BatchProcessor with BatchBudget {
+  in startBatch: Int
+  in ping: String
+  out progress: Int
+  out done: Int
+  out fault: BatchErr
+
+  state {
+    results: MutArray<Int>
+    auditLog: MutArray<String>
+    processed: Int = 0
+  }
+
+  // Control-plane priority cancellation: bypasses normal busy mailbox and signals active flow.
+  @on($cancel) fn onCancel(reason: String) {
+    // Runtime raises cancelSignal immediately; next checkpoint aborts, rolls back, and runs defer LIFO.
+  }
+
+  // Normal @on messages arriving during a checkpointed loop buffer while `activeFlow == true`.
+  @on(ping) fn onPing(tag: String) {
+    state.auditLog.push("ping:%(tag)")
+  }
+
+  @on(startBatch) fn onStart(faultAtSlice: Int) {
+    spawn runBatch(50, faultAtSlice)
+  }
+
+  // Each `checkpoint` commits the current slice (for all-or-nothing, stage in locals and write `state` at end).
+  // `defer` runs LIFO on Done/Err/Cancel and never mutates rollbackable Island `state`.
+  flow fn runBatch(totalSlices: Int, faultAtSlice: Int) -> Result<Int, BatchErr> {
+    defer {
+      hostReleaseScratch()
+    }
+    defer {
+      hostFlushMetrics()
+    }
+
+    for i in 1..=totalSlices {
+      if i == faultAtSlice {
+        return Err(BatchErr.SliceFault(slice: i))
+      }
+      state.results.push(i * 10)
+      state.processed = i
+      // Slice-commit yield: commits current slice, keeps `activeFlow = true`, releases `stepRunning`, checks cancelSignal.
+      checkpoint("slice-%(i)")
+    }
+
+    return Ok(state.processed)
+  }
+}
+
+// Part 2: Two-way binding (explicit `emits(...)` without body inlining)
+interface ModelObserver {
+  fn onChange(value: String) -> Unit
+}
+
+island ViewBinding {
+  in userInput: String
+  out PortA: String
+
+  @on(userInput) fn notifyModel(value: String) -> Unit emits(PortA) {
+    PortA <- value
+  }
+}
+
+island ModelBinding {
+  in fromView: String
+  out PortB: String
+
+  @on(fromView) fn syncFromView(value: String) -> Unit emits(PortB) {
+    PortB <- value
+  }
+}
+
+graph {
+  // Valid acyclic binding with explicit backpressure policy
+  ViewBinding.PortA -> ModelBinding.fromView policy bounded(64)
+  // Cross-tick delayed feedback (delay: 1) is allowed and does NOT form a same-tick `signature_cycle`.
+  // A delay: 0 edge `ModelBinding.PortB -> ViewBinding.userInput` IS rejected as `signature_cycle`.
+}

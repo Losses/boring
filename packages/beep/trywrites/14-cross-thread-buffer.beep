@@ -1,0 +1,280 @@
+// Cross-thread buffer and Iso transfer between UI and worker tick domains.
+// `Iso<LayerStack>` move across domains; if an island touches an unrollbackable buffer and faults,
+// the island despawns and is rebuilt by its supervisor (no `$fault.returned` mutable buffer recovery).
+
+record ImageMsg {
+  w: Int
+  h: Int
+  radius: Int
+  pixels: Buffer
+}
+
+record Strip {
+  tile: Int
+  n: Int
+  y0: Int
+  from: Int
+  to: Int
+  h: Int
+  pixels: Bytes
+}
+
+record Part {
+  tile: Int
+  n: Int
+  y0: Int
+  from: Int
+  to: Int
+  pixels: Buffer
+}
+
+record Layer {
+  name: String
+  opacity: Float
+  radius: Int = 0
+}
+
+class LayerStack {
+  layers: MutArray<Layer>
+  log: MutArray<String>
+}
+
+record DocMsg {
+  radius: Int
+  doc: Iso<LayerStack>
+}
+
+record PreviewMsg {
+  img: Bytes
+}
+
+record AssembledMsg {
+  pixels: Buffer
+}
+
+enum EditorView {
+  Open(checksum: Int)
+  Busy
+  Blurred(checksum: Int)
+  DocBlurred(summary: String)
+  DocBusy
+  Fault(message: String)
+  Assembled(checksum: Int)
+}
+
+@pureHost
+extern interface ImageOps {
+  fn loadImage() -> Bytes
+  fn checksum(bytes: ReadOnlySlice<Int>) -> Int
+  fn boxBlurInPlace(buf: Buffer, w: Int, h: Int, radius: Int) -> Unit
+  fn blurStrip(src: Bytes, w: Int, h: Int, radius: Int) -> Buffer
+  fn copyTileInto(dst: Buffer, part: Part, w: Int) -> Unit
+}
+
+const W: Int = 1024
+const H: Int = 1024
+
+island Editor {
+  in  open: Unit
+  in  apply: Int
+  in  applyDoc: Int
+  in  split: Int
+  in  done: ImageMsg
+  in  docBack: DocMsg
+  in  assembled: AssembledMsg
+  in  blurFault: Fault
+  out toWorker: ImageMsg
+  out toWorkerDoc: DocMsg
+  out tiles: Strip
+  out preview: PreviewMsg
+  out view: EditorView
+
+  state {
+    ops: ImageOps
+    image: Option<Buffer> = None
+    doc: Option<Iso<LayerStack>> = Some(Iso.new {
+      let layers = MutArray::<Layer>.new()
+      layers.push(Layer { name: "bg", opacity: 1.0 })
+      layers.push(Layer { name: "text", opacity: 0.8 })
+      layers.push(Layer { name: "logo", opacity: 0.5 })
+      LayerStack { layers, log: MutArray() }
+    })
+  }
+
+  @on(open) fn onOpen(_: Unit) {
+    let buf = Buffer.fromBytes(state.ops.loadImage())
+    let sum = state.ops.checksum(buf.asSlice())
+    state.image = Some(buf)
+    view <- EditorView.Open(checksum: sum)
+  }
+
+  @on(apply) fn onApply(r: Int) {
+    match state.image.take() {
+      Some(buf) => { toWorker <- ImageMsg { w: W, h: H, radius: r, pixels: buf } }
+      None      => { view <- EditorView.Busy }
+    }
+  }
+
+  @on(applyDoc) fn onApplyDoc(r: Int) {
+    match state.doc.take() {
+      Some(d) => { toWorkerDoc <- DocMsg { radius: r, doc: d } }
+      None    => { view <- EditorView.DocBusy }
+    }
+  }
+
+  @on(split) fn onSplit(n: Int) {
+    let raw = match state.image.take() {
+      Some(b) => b
+      None    => return
+    }
+    if n <= 0 || H % n != 0 {
+      // Restore moved buffer before failing so the transaction stays consistent.
+      state.image = Some(raw)
+      panic("rows do not divide evenly")
+    }
+    let img = raw.freeze()
+    let rows = H / n
+    for t in 0..n {
+      let y0 = if t * rows - 1 > 0 { t * rows - 1 } else { 0 }
+      let y1 = if (t + 1) * rows + 1 < H { (t + 1) * rows + 1 } else { H }
+      tiles <- Strip {
+        tile: t,
+        n,
+        y0,
+        from: t * rows,
+        to: (t + 1) * rows,
+        h: y1 - y0,
+        pixels: img.sliceCopy(y0 * W, (y1 - y0) * W),
+      }
+    }
+    // Immutable Bytes fans out safely to multiple downstream consumers.
+    preview <- PreviewMsg { img }
+  }
+
+  @on(done) fn onDone(m: ImageMsg) {
+    let sum = state.ops.checksum(m.pixels.asSlice())
+    state.image = Some(m.pixels)
+    view <- EditorView.Blurred(checksum: sum)
+  }
+
+  @on(docBack) fn onDocBack(m: DocMsg) {
+    let summary = m.doc.borrow(fn(d) {
+      var out = ""
+      for i in 0..d.layers.length {
+        let l = d.layers[i]
+        if i > 0 { out = "%(out)," }
+        out = "%(out)%(l.name)=%(l.radius)"
+      }
+      out
+    })
+    state.doc = Some(m.doc)
+    view <- EditorView.DocBlurred(summary)
+  }
+
+  @on(assembled) fn onAssembled(m: AssembledMsg) {
+    let sum = state.ops.checksum(m.pixels.asSlice())
+    state.image = Some(m.pixels)
+    view <- EditorView.Assembled(checksum: sum)
+  }
+
+  // Worker touching an unrollbackable buffer and faulting despawns; supervisor rebuilds clean state.
+  @on(blurFault) fn onBlurFault(f: Fault) {
+    state.image = None
+    view <- EditorView.Fault(message: f.message)
+  }
+}
+
+island Blur {
+  in  img: ImageMsg
+  in  doc: DocMsg
+  out done: ImageMsg
+  out docDone: DocMsg
+
+  state {
+    ops: ImageOps
+  }
+
+  @on(img) fn onImg(m: ImageMsg) {
+    state.ops.boxBlurInPlace(m.pixels, m.w, m.h, m.radius)
+    done <- m
+  }
+
+  @on(doc) fn onDoc(m: DocMsg) {
+    m.doc.borrow(fn(d) {
+      for i in 0..d.layers.length {
+        let layer = d.layers[i]
+        let newRadius = Float.from(m.radius) * layer.opacity
+        d.layers[i] = Layer { ..layer, radius: newRadius.round() }
+      }
+      d.log.push("worker")
+    })
+    docDone <- m
+  }
+}
+
+island BlurTile[key: Int] {
+  in  tile: Strip
+  out out: Part
+
+  state {
+    ops: ImageOps
+  }
+
+  @on(tile) fn onTile(m: Strip) {
+    let blurred = state.ops.blurStrip(m.pixels, W, m.h, 1)
+    out <- Part {
+      tile: m.tile,
+      n: m.n,
+      y0: m.y0,
+      from: m.from,
+      to: m.to,
+      pixels: blurred,
+    }
+  }
+}
+
+island Assemble {
+  in  part: Part
+  out image: AssembledMsg
+
+  state {
+    ops: ImageOps
+    canvas: Option<Buffer> = None
+    received: Int = 0
+  }
+
+  @on(part) fn onPart(p: Part) {
+    let dst = match state.canvas.take() {
+      Some(b) => b
+      None    => Buffer.alloc(W * H)
+    }
+    state.ops.copyTileInto(dst, p, W)
+    state.received = state.received + 1
+    if state.received == p.n {
+      let finished = dst
+      state.received = 0
+      image <- AssembledMsg { pixels: finished }
+    }
+  }
+}
+
+graph EditorGraph {
+  ui.open            -> Editor.open                        policy bounded(4)
+  ui.apply           -> Editor.apply                       policy bounded(4)
+  ui.applyDoc        -> Editor.applyDoc                    policy bounded(4)
+  ui.split           -> Editor.split                       policy bounded(4)
+  Editor.toWorker    -> Blur.img                           policy bounded(2)
+  Blur.done          -> Editor.done                        policy bounded(2)
+  Editor.toWorkerDoc -> Blur.doc                           policy bounded(2)
+  Blur.docDone       -> Editor.docBack                     policy bounded(2)
+  Blur.fault         -> Editor.blurFault                   policy bounded(4)
+  Editor.tiles       |> keyed(s -> s.tile) -> BlurTile.tile policy bounded(8)
+  BlurTile.out       -> Assemble.part                      policy bounded(8)
+  Assemble.image     -> Editor.assembled                   policy bounded(1)
+  Editor.preview     -> Thumb.img                          policy latest
+  Editor.preview     -> Histo.img                          policy latest
+  Editor.view        -> ui.view                            policy bounded(32)
+}
+
+domain ui   { Editor, Assemble, Thumb, Histo }
+domain work { Blur, BlurTile }

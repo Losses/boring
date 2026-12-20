@@ -1,0 +1,294 @@
+// Trywrite 44: Generic API Projection, ORM & DataGrid Export Library
+
+// 1. Codec interface and structural derivation (`gridexport.codec`)
+
+pub enum CodecErr {
+  InvalidField(path: String, reason: String),
+  EncodeFailed(reason: String),
+}
+
+pub interface Codec {
+  fn encodeJson(self) -> Result<String, CodecErr>
+}
+
+pub interface Display {
+  fn display(self) -> String
+}
+
+// Built-in primitive Codec implementations.
+impl Codec for Int {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok("%(self)")
+}
+
+impl Codec for Int64 {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok("\"%(self)\"") // Encode Int64 as JSON string
+}
+
+impl Codec for String {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok(escapeJsonString(self))
+}
+
+impl Codec for Bool {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok(if (self) "true" else "false")
+}
+
+impl Codec for Decimal {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok("\"%(self)\"")
+}
+
+// Blanket structural derive for records whose fields implement `Codec`.
+// Applies strictly to anonymous structural records (never overrides nominal impl).
+@structuralDerive
+impl<R extends AnonymousRecord> Codec for R where allFields<R>(Codec) {
+  fn encodeJson(self) -> Result<String, CodecErr> {
+    var entries = MutArray::<String>.new()
+    for field in fields(R) {
+      let encoded = field.value.encodeJson()?
+      entries.push("%(escapeJsonString(field.name)):%(encoded)")
+    }
+    return Ok("{%(entries.freeze().join(\",\"))}")
+  }
+}
+
+pub interface JsonSink {
+  fn postJson(self, endpoint: String, body: String) -> Result<Int, CodecErr>
+}
+
+pub fn sendJson<T extends Codec>(sink: JsonSink, endpoint: String, payload: T) -> Result<Int, CodecErr> {
+  let body = payload.encodeJson()?
+  return sink.postJson(endpoint, body)
+}
+
+// 2. Domain value types, newtypes, and operator traits
+
+pub enum Currency {
+  USD,
+  CAD,
+  EUR,
+}
+
+impl Codec for Currency {
+  fn encodeJson(self) -> Result<String, CodecErr> {
+    return match self {
+      Currency.USD => Ok("\"USD\""),
+      Currency.CAD => Ok("\"CAD\""),
+      Currency.EUR => Ok("\"EUR\""),
+    }
+  }
+}
+
+pub record Money {
+  amount: Decimal,
+  currency: Currency,
+}
+
+pub record Fee {
+  amount: Decimal,
+  currency: Currency,
+  basisPoints: Int,
+}
+
+pub record Duration {
+  ms: Int64,
+}
+
+pub record Instant {
+  unixMs: Int64,
+}
+
+// Heterogeneous operator traits with associated `Output` type.
+// Operator bodies are non-fallible; callers needing error results use `addFeeChecked`.
+impl Add<Fee> for Money {
+  type Output = Money
+  fn add(self, rhs: Fee) -> Money {
+    return Money {
+      amount: self.amount + rhs.amount,
+      currency: self.currency,
+    }
+  }
+}
+
+impl Sub<Instant> for Instant {
+  type Output = Duration
+  fn sub(self, rhs: Instant) -> Duration {
+    return Duration { ms: self.unixMs - rhs.unixMs }
+  }
+}
+
+impl Codec for Duration {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok("%(self.ms)")
+}
+
+impl Codec for Instant {
+  fn encodeJson(self) -> Result<String, CodecErr> = Ok("\"%(self.unixMs)\"")
+}
+
+// Single-field newtype with an explicit compact wire format.
+pub record MoneyWire {
+  inner: Money,
+}
+
+impl Codec for MoneyWire {
+  fn encodeJson(self) -> Result<String, CodecErr> {
+    let cur = match self.inner.currency {
+      Currency.USD => "USD",
+      Currency.CAD => "CAD",
+      Currency.EUR => "EUR",
+    }
+    return Ok("\"%(self.inner.amount) %(cur)\"")
+  }
+}
+
+// Explicit `Codec` implementations for `Fee` and `Money`.
+impl Codec for Fee {
+  fn encodeJson(self) -> Result<String, CodecErr> {
+    return Ok("{\"amount\":\"%(self.amount)\",\"bps\":%(self.basisPoints)}")
+  }
+}
+
+impl Codec for Money {
+  fn encodeJson(self) -> Result<String, CodecErr> {
+    return Ok("{\"amount\":\"%(self.amount)\"}")
+  }
+}
+
+// 3. ORM entities, `@ignoreEq`, `CanonicalKey`, and record projections
+
+pub record User {
+  id: Int,
+  email: String,
+  password: String,
+  role: String,
+  @ignoreEq lastSeenMs: Int64,
+}
+
+pub record Order {
+  orderId: String,
+  subtotal: MoneyWire,
+  fee: Fee,
+  createdAt: Instant,
+  settledAt: Instant,
+  internalAuditNote: String,
+  reviewerNote: String,
+}
+
+// Case-insensitive email key via `CanonicalKey`.
+pub record NormalizedEmail {
+  raw: String,
+}
+
+impl CanonicalKey for NormalizedEmail {
+  type Key = String
+  fn canonicalKey(self) -> String = self.raw.trim().toLowerCase()
+}
+
+// Projected record types with sensitive or internal fields removed.
+pub type PublicUser = User - { password }
+pub type PublicOrder = Order - { internalAuditNote, reviewerNote }
+pub type IndexedRow<Row extends Record> = Row + { rowIndex: Int }
+
+// 4. Generic DataGrid & API export functions
+
+// Generic row encoder with disjointness and field-level `Codec` bounds.
+pub fn indexRows<Row extends Record>(rows: Array<Row>) -> Array<IndexedRow<Row>>
+  where disjoint(Row, { rowIndex: Int }) {
+  return rows.mapWithIndex(fn(row, idx) {
+    return IndexedRow { ..row, rowIndex: idx }
+  })
+}
+
+pub fn exportGridJson<Row extends Record>(
+  sink: JsonSink,
+  endpoint: String,
+  rows: Array<Row>
+) -> Result<Int, CodecErr>
+  where disjoint(Row, { rowIndex: Int }), allFields<Row>(Codec) {
+  let indexed = indexRows(rows)
+  let encodedRows = MutArray::<String>.new(indexed.length)
+  for row in indexed {
+    // `IndexedRow<Row>` derives `Codec` structurally.
+    encodedRows.push(row.encodeJson()?)
+  }
+  let body = "[%(encodedRows.freeze().join(\",\"))]"
+  return sink.postJson(endpoint, body)
+}
+
+// Single-field and multi-field record projection helpers.
+pub fn exportPublicUser(sink: JsonSink, user: User) -> Result<Int, CodecErr> {
+  let pub = PublicUser { ..user }
+  return sendJson(sink, "/api/users", pub)
+}
+
+pub fn projectPublicOrder(order: Order) -> PublicOrder {
+  return PublicOrder { ..order }
+}
+
+pub fn attachRowIndex<Row extends Record>(pub: Row, idx: Int) -> IndexedRow<Row>
+  where disjoint(Row, { rowIndex: Int }) {
+  return IndexedRow { ..pub, rowIndex: idx }
+}
+
+// Compute order total and settlement latency using heterogeneous operators.
+pub record OrderSummary derive(Codec) {
+  orderId: String,
+  total: MoneyWire,
+  settlementTime: Duration,
+}
+
+pub fn summarizeOrder(o: Order) -> OrderSummary {
+  let totalMoney: Money = o.subtotal.inner + o.fee
+  let elapsed: Duration = o.settledAt - o.createdAt
+  return OrderSummary {
+    orderId: o.orderId,
+    total: MoneyWire { inner: totalMoney },
+    settlementTime: elapsed,
+  }
+}
+
+// Deduplicate exported users by normalized email.
+pub fn dedupUsersByEmail(users: Array<User>) -> Array<PublicUser> {
+  var seen: MutMap<NormalizedEmail, User> = MutMap.new()
+  let out = MutArray::<PublicUser>.new(users.length)
+  for user in users {
+    let key = NormalizedEmail { raw: user.email }
+    match seen.get(key) {
+      Some(_) => continue,
+      None => {
+        seen.set(key, user)
+        out.push(PublicUser { ..user })
+      },
+    }
+  }
+  return out.freeze()
+}
+
+// 5. `@host` export boundary
+
+// Closed-set host export enum carrying typed row arrays.
+pub enum ExportRows {
+  Users(Array<PublicUser>),
+  Orders(Array<PublicOrder>),
+  Summaries(Array<OrderSummary>),
+}
+
+// Compile-time column header derivation for the closed export set.
+pub type PublicUserColumns = keys(PublicUser)
+pub type PublicOrderColumns = keys(PublicOrder)
+pub type OrderSummaryColumns = keys(OrderSummary)
+
+// Host export entry point covering projected and named record tables.
+@host
+pub fn exportTableForHost(
+  sink: JsonSink,
+  endpoint: String,
+  batch: ExportRows
+) -> Result<Int, CodecErr> {
+  return match batch {
+    ExportRows.Users(rows)     => exportGridJson(sink, endpoint, rows),
+    ExportRows.Orders(rows)    => exportGridJson(sink, endpoint, rows),
+    ExportRows.Summaries(rows) => exportGridJson(sink, endpoint, rows),
+  }
+}
+
+// Placeholder for JSON string escaping (provided by `std.json`).
+private fn escapeJsonString(s: String) -> String = "\"%(s)\""

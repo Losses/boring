@@ -1,0 +1,278 @@
+// Chunked file upload with two concurrent retry lanes, pause/resume, cancellation, and background FNV checksum.
+
+enum UpErr {
+  ChunkFailed(message: String)
+  ReadFailed(message: String)
+}
+
+enum UpStatus {
+  Idle
+  Reading
+  Uploading
+  Paused
+  Finalizing
+  Done
+  Cancelled
+  Failed(message: String)
+}
+
+record Progress {
+  sent: Int
+  total: Int
+  status: UpStatus
+}
+
+record Chunk {
+  upload: Int
+  idx: Int
+  data: Bytes
+}
+
+record FileData {
+  size: Int
+  data: Bytes
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  message: String
+}
+
+interface FsRead {
+  flow fn read(path: String) -> Result<FileData, String>
+}
+
+interface UploadApi {
+  flow fn putChunk(path: String, chunk: Chunk) -> Result<HttpRes, HttpErr>
+  flow fn finalize(path: String, size: Int, hash: Int) -> Result<HttpRes, HttpErr>
+}
+
+fn minInt(a: Int, b: Int) -> Int {
+  if a < b { return a }
+  return b
+}
+
+@pureHost
+fn fnvStep(hash: Int, byte: Int) -> Int {
+  return ((hash ^ byte) * 16777619) & 0xffffffff
+}
+
+flow fn computeChecksum(data: Bytes) -> Int {
+  var h = 2166136261
+  var i = 0
+  let step = 65536
+  while i < data.length {
+    let end = minInt(i + step, data.length)
+    let view: BytesView = data.sliceView(i, end - i)
+    for b in view {
+      h = fnvStep(h, b)
+    }
+    i = end
+    checkpoint("checksum-%(i)")
+  }
+  return h
+}
+
+island Uploader {
+  in start: String
+  in pause: Unit
+  in resume: Unit
+  in cancel: Unit
+  out view: Progress
+  uses fs: FsRead
+  uses api: UploadApi
+
+  state {
+    chunkSize: Int = 65536
+    file: Option<Bytes> = None
+    size: Int = 0
+    next: Int = 0
+    retryQ: Array<Int> = []
+    acked: Int = 0
+    status: UpStatus = UpStatus.Idle
+    uploadId: Int = 0
+  }
+
+  fn show() {
+    let sent = minInt(state.acked * state.chunkSize, state.size)
+    view <- Progress { sent: sent, total: state.size, status: state.status }
+  }
+
+  fn popRetryOrNext() -> Option<Int> {
+    if state.retryQ.length > 0 {
+      let head = state.retryQ[0]
+      let tail = MutArray::<Int>.new()
+      for i in 1..state.retryQ.length {
+        tail.push(state.retryQ[i])
+      }
+      state.retryQ = tail.freeze()
+      return Some(head)
+    }
+    if state.next * state.chunkSize < state.size {
+      let idx = state.next
+      state.next = state.next + 1
+      return Some(idx)
+    }
+    return None
+  }
+
+  fn pushRetry(idx: Int) {
+    let nextQ = MutArray::<Int>.new()
+    for item in state.retryQ {
+      nextQ.push(item)
+    }
+    nextQ.push(idx)
+    state.retryQ = nextQ.freeze()
+  }
+
+  flow fn lane() -> Result<Unit, UpErr> {
+    while state.status == UpStatus.Uploading {
+      let idx = match popRetryOrNext() {
+        Some(i) => i,
+        None => return Ok(()),
+      }
+      let curFile = match state.file {
+        Some(bytes) => bytes,
+        None => return Ok(()),
+      }
+
+      for attempt in 1..=3 {
+        let start = idx * state.chunkSize
+        let len = minInt(start + state.chunkSize, state.size) - start
+        let piece: Bytes = curFile.sliceCopy(start, len)
+        let chunk = Chunk { upload: state.uploadId, idx: idx, data: piece }
+        let res = await api.putChunk("/up/%(state.uploadId)/%(idx)", chunk)
+        match res {
+          Ok(_) => {
+            state.acked = state.acked + 1
+            show()
+            break
+          },
+          Err(_) => {
+            if attempt == 3 {
+              return Err(UpErr.ChunkFailed(message: "chunk %(idx) failed after 3 attempts"))
+            }
+            await sleep(200 * attempt)
+            if state.status != UpStatus.Uploading {
+              pushRetry(idx)
+              return Ok(())
+            }
+          },
+        }
+      }
+    }
+    return Ok(())
+  }
+
+  @on(start) fn onStart(path: String) {
+    // Starting a new `upload` flow cancels the previous upload, lanes, timers, and checksum task.
+    flow upload {
+      state.uploadId = state.uploadId + 1
+      state.next = 0
+      state.acked = 0
+      state.retryQ = []
+      state.status = UpStatus.Reading
+      show()
+
+      let fileRes = await fs.read(path)
+      let fileData = match fileRes {
+        Ok(f) => f,
+        Err(msg) => {
+          state.status = UpStatus.Failed(message: msg)
+          show()
+          return
+        },
+      }
+
+      state.file = Some(fileData.data)
+      state.size = fileData.size
+      let hashTask = spawn { await computeChecksum(fileData.data) }
+
+      state.status = UpStatus.Uploading
+      show()
+
+      while state.acked * state.chunkSize < state.size {
+        let batch = all { lane(), lane() }
+        match batch {
+          Err(UpErr.ChunkFailed(msg)) => {
+            state.status = UpStatus.Failed(message: msg)
+            state.file = None
+            show()
+            return
+          },
+          Err(UpErr.ReadFailed(msg)) => {
+            state.status = UpStatus.Failed(message: msg)
+            state.file = None
+            show()
+            return
+          },
+          Ok(_) => {},
+        }
+        if state.status == UpStatus.Paused {
+          let _ = await resume
+          state.status = UpStatus.Uploading
+          show()
+        }
+      }
+
+      let hashVal = await join hashTask
+      state.status = UpStatus.Finalizing
+      show()
+
+      let finRes = await api.finalize("/up/%(state.uploadId)/done", state.size, hashVal)
+      state.status = match finRes {
+        Ok(_) => UpStatus.Done,
+        Err(_) => UpStatus.Failed(message: "finalize failed"),
+      }
+      state.file = None
+      show()
+    }
+  }
+
+  @on(pause) fn onPause(_: Unit) {
+    if state.status == UpStatus.Uploading {
+      state.status = UpStatus.Paused
+      show()
+    }
+  }
+
+  @on(resume) fn onResume(_: Unit) {
+    if state.status == UpStatus.Paused {
+      state.status = UpStatus.Uploading
+      show()
+    }
+  }
+
+  @on(cancel) fn onCancel(_: Unit) {
+    cancel flow upload
+    state.file = None
+    state.status = UpStatus.Cancelled
+    show()
+  }
+}
+
+island Hasher {
+  serves q: (Bytes) -> Int
+
+  @on(q) fn onHash(data: Bytes) {
+    var h = 2166136261
+    for b in data.sliceView(0, data.length) {
+      h = fnvStep(h, b)
+    }
+    reply(h)
+  }
+}
+
+graph App {
+  thread work { Hasher }
+  ui.pick       -> Uploader.start  policy latest
+  ui.pause      -> Uploader.pause  policy latest
+  ui.resume     -> Uploader.resume policy latest
+  ui.cancel     -> Uploader.cancel policy latest
+  Uploader.view -> ui.progress     policy latest
+}

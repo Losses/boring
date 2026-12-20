@@ -1,0 +1,28 @@
+// Scenario 33: Cross-Enclave Diamond Convergence (NO `~>` operator, NO syntax sugar)
+// Raw `->` cross-enclave diamond into OrderView is rejected at compile time with a clear diagnostic.
+// Pulling the converging branches into a `flow` with `all { ... }` (mode: replace) commits atomically
+// in a single UI tick: zero glitches (never sees 44) and zero UI thread blocking.
+
+record OrderTotals {
+  price: Decimal,
+  taxed: Decimal,
+  shipping: Decimal,
+  total: Decimal,
+}
+
+island OrderView {
+  state {
+    totals: OrderTotals = OrderTotals { price: 100d, taxed: 110d, shipping: 0d, total: 110d }
+  }
+
+  @on(priceChanged) fn onPriceChanged(price: Decimal) {
+    // mode: replace cancels any stale in-flight alignment flow when a newer price arrives
+    flow(mode: replace) alignTotals {
+      let (taxed, shipping) = all {
+        await localTax.calc(price),          // local enclave
+        await workerShipping.calc(price),    // worker enclave (20ms)
+      }?
+      state.totals = OrderTotals { price, taxed, shipping, total: taxed + shipping }
+    }
+  }
+}

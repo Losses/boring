@@ -1,0 +1,254 @@
+project { unknown: reject }
+
+record Query {
+  token: String,
+  q: String,
+}
+
+record AuthBody {
+  user: String,
+}
+
+record Profile {
+  name: String,
+}
+
+record StartRequest {
+  rid: String,
+  body: String,
+}
+
+record StartedEvent {
+  rid: String,
+}
+
+record QuotaQuery {
+  user: String,
+}
+
+record AuditBody {
+  user: String,
+  q: String,
+}
+
+record QueryBody {
+  user: String,
+  q: String,
+}
+
+enum Body tag "kind" {
+  Ok("ok")(items: Array<String>, profile: Profile, remaining: Int, ms: Int),
+  Error("error")(message: String),
+}
+
+record Response {
+  rid: String,
+  status: Int,
+  json: String,
+}
+
+record Res {
+  status: Int,
+  body: Body,
+}
+
+enum QuotaError {
+  Crashed(message: String),
+  Exhausted,
+}
+
+enum HttpMethod {
+  Get,
+  Post,
+}
+
+record HttpReq {
+  id: String,
+  method: HttpMethod,
+  path: String,
+  body: String,
+}
+
+island Quota replies(q -> r, errorAs: f -> Result.Err(QuotaError.Crashed(f.message))) {
+  in q: Request<QuotaQuery, Result<Int, QuotaError>>
+  out r: Reply<Result<Int, QuotaError>>
+
+  state {
+    used: Map<String, Int> = Map.empty()
+  }
+
+  @on(q)
+  fn onQuery(req: Request<QuotaQuery, Result<Int, QuotaError>>) {
+    if req.user == "crash" {
+      panic("quota table corrupt")
+    }
+    let next = match state.used.get(req.user) {
+      Some(n) => n + 1,
+      None => 1,
+    }
+    state.used = state.used.set(req.user, next)
+    reply(req, Result.Ok(100 - next))
+  }
+}
+
+island Handler[key: String] lifecycle explicit max 3 queue 5 reject tombstone endsWith main
+  replies(
+    start -> response,
+    id: r -> r.rid,
+    as: (rid, x) -> Response { rid: rid, status: x.status, json: encode(x.body) },
+    errorAs: f -> Res { status: 500, body: Body.Error("internal error") },
+  ) {
+  in start: StartRequest
+  call auth: HttpReq -> HttpRes
+  call db: HttpReq -> HttpRes
+  call svc: HttpReq -> HttpRes noabort
+  call quota: Quota.q
+  out audit: HttpReq
+  out response: Response
+  out started: StartedEvent
+
+  @on(startup)
+  fn init() {
+    started <- StartedEvent { rid: key }
+  }
+
+  @on(start)
+  fn onStart(r: StartRequest) {
+    flow main {
+      let t0 = now()
+      let q = match decode::<Query>(r.body) {
+        Result.Ok(parsed) => parsed,
+        Result.Err(e) => {
+          reply(r, Res { status: 400, body: Body.Error(e.show()) })
+          return
+        },
+      }
+      if q.token == "" {
+        reply(r, Res { status: 401, body: Body.Error("missing token") })
+        return
+      }
+      let result = race {
+        work => serve(q, t0),
+        deadline => {
+          await sleep(300ms)
+          Res { status: 504, body: Body.Error("deadline exceeded") }
+        },
+      }
+      reply(r, result)
+    }
+  }
+
+  flow fn serve(q: Query, t0: Time) -> Res {
+    let authRes = await auth(HttpReq {
+      id: "%(key):auth",
+      method: HttpMethod.Get,
+      path: "/verify?token=%(q.token)",
+      body: "",
+    })
+    let user = match authRes {
+      Result.Err(e) => {
+        let code = if e.status == Option.Some(401) { 401 } else { 502 }
+        return Res { status: code, body: Body.Error("auth failed") }
+      },
+      Result.Ok(resp) => match decode::<AuthBody>(resp.body) {
+        Result.Ok(b) => b.user,
+        Result.Err(e) => return Res { status: 502, body: Body.Error("auth: %(e)") },
+      },
+    }
+
+    let remaining = match await quota(QuotaQuery { user: user }) {
+      Result.Ok(n) => n,
+      Result.Err(e) => return Res { status: 500, body: Body.Error("quota: %(e)") },
+    }
+
+    let (items, profile) = match await all {
+      db => fetchItems(user, q.q),
+      svc => fetchProfile(user),
+    } {
+      Result.Ok(both) => both,
+      Result.Err(service) => return Res { status: 502, body: Body.Error("%(service) failed") },
+    }
+
+    let auditBody = encode(AuditBody { user: user, q: q.q })
+    audit <- HttpReq {
+      id: "%(key):audit",
+      method: HttpMethod.Post,
+      path: "/audit",
+      body: auditBody,
+    }
+    return Res {
+      status: 200,
+      body: Body.Ok(items, profile, remaining, now() - t0),
+    }
+  }
+
+  flow fn fetchItems(user: String, query: String) -> Result<Array<String>, String> {
+    let reqBody = encode(QueryBody { user: user, q: query })
+    let resp = (await db(HttpReq {
+      id: "%(key):db",
+      method: HttpMethod.Post,
+      path: "/query",
+      body: reqBody,
+    })).mapErr(fn(_) -> String { "db" })?
+    return decode::<Array<String>>(resp.body).mapErr(fn(_) -> String { "db" })
+  }
+
+  flow fn fetchProfile(user: String) -> Result<Profile, String> {
+    let resp = (await svc(HttpReq {
+      id: "%(key):svc",
+      method: HttpMethod.Get,
+      path: "/profile/%(user)",
+      body: "",
+    })).mapErr(fn(_) -> String { "svc" })?
+    return decode::<Profile>(resp.body).mapErr(fn(_) -> String { "svc" })
+  }
+}
+
+graph Api requireFault {
+  server.request |> spawn(fn(r: StartRequest) -> String { r.rid }) -> Handler.start policy bounded(100)
+  Handler.$rejected |> map(503) -> server.response policy bounded(100)
+  Handler.response |> unkey -> server.response policy bounded(100)
+  Handler.started |> unkey -> server.started policy bounded(100)
+  Handler.auth <-> auth policy bounded(64)
+  Handler.db <-> db policy bounded(64)
+  Handler.svc <-> svc policy bounded(64)
+  Handler.quota <-> Quota policy bounded(8)
+  Handler.audit |> unkey -> svc.req replyTo Audit.ack policy bounded(64)
+  svc.res -> Audit.ack policy bounded(64)
+  Handler.$fault -> Mon.fault policy bounded(16)
+  Handler.$dead -> Mon.dead policy bounded(16)
+  Quota.$fault -> Mon.fault policy bounded(16)
+}
+
+//   var r = await quota(QuotaQuery { user: user })
+//   while r is Result.Err(_) {
+//     r = await quota(QuotaQuery { user: user }) limit(2) else {
+//       return Res { status: 500, body: Body.Error("quota: gave up") }
+//     }
+//   }
+
+interface Entity {
+  type Id
+  fn id(self) -> Self.Id
+}
+
+@host
+fn findById<T extends Entity>(id: Int) -> Option<T>
+
+@host
+fn findPage<T extends Entity>(p: Page) -> Array<T>
+
+@host
+fn save<T extends Entity>(e: T) -> Result<T.Id, DbError>
+
+type UserPatch = patchOf(User - { id })
+
+@host
+fn updateUser(id: Int, patch: UserPatch) -> Result<User, DbError>
+
+type UserField = keys(User - { id })
+
+@host(expand K as "where_%(K)")
+fn where<K extends UserField>(value: User[K]) -> Array<User> {
+  return db.where(K, value)
+}

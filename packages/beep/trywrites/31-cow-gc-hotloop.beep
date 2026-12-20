@@ -1,0 +1,12 @@
+// Scenario 31: GC-Target CoW Hot Loop with MutArray.freeze() (zero extra clones on TS/Kotlin/Dart)
+// No fake GC refcount claims: local hot loops use MutArray and O(1) zero-copy freeze into Sendable Array.
+
+fn buildGlyphOffsets(count: Int) -> Array<Int> {
+  let buf = MutArray::<Int>.new()
+  var acc = 0
+  for i in 0..count {
+    acc = acc + (i & 7)
+    buf.push(acc)
+  }
+  buf.freeze() // O(1) zero-copy into shared, Sendable Array<Int>
+}

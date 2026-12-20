@@ -1,0 +1,623 @@
+// CRUD form with validation, patch diffing, optimistic list updates, and 422 error handling.
+
+record Contact {
+  id: Int
+  name: String
+  email: String
+  age: Int
+  note: Option<String>
+}
+
+// Type-level subtraction replaces omit(...) helpers.
+type Editable = Contact - { id }
+
+record FormText {
+  name: String
+  email: String
+  age: String
+  note: String
+}
+
+record FormErrors {
+  name: Option<String>
+  email: Option<String>
+  age: Option<String>
+  note: Option<String>
+}
+
+enum ContactField {
+  Name
+  Email
+  Age
+  Note
+}
+
+@open enum ServerField {
+  Name
+  Email
+  Age
+  Note
+  // `@open enum` auto-synthesizes `Unknown(tag: String, raw: RawJson)`
+}
+
+record FieldError {
+  field: ServerField
+  message: String
+}
+
+@codec(unknown: collect)
+record Unprocessable {
+  errors: Array<FieldError>
+  extra: Map<String, Json>
+}
+
+enum FieldPatch<T> {
+  Absent
+  Clear
+  Set(value: T)
+}
+
+record ContactPatch {
+  name: FieldPatch<String>
+  email: FieldPatch<String>
+  age: FieldPatch<Int>
+  note: FieldPatch<Option<String>>
+}
+
+enum RowStatus {
+  Pending
+  Confirmed
+}
+
+record Row {
+  key: String
+  contact: Contact
+  status: RowStatus
+}
+
+enum Prior {
+  New
+  Was(row: Row)
+}
+
+enum Mode {
+  New
+  Editing(orig: Contact)
+}
+
+enum ListOp {
+  Upsert(key: String, contact: Contact)
+  Confirm(key: String, contact: Contact)
+  Revert(key: String)
+}
+
+enum FormErr {
+  ValidationFailed(errors: FormErrors)
+  RequestFailed(status: Option<Int>, message: String)
+}
+
+record HttpReq {
+  method: String
+  path: String
+  body: Option<String>
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  body: String
+  message: String
+}
+
+interface Http {
+  flow fn call(req: HttpReq) -> Result<HttpRes, HttpErr>
+}
+
+fn blankFormText() -> FormText {
+  return FormText { name: "", email: "", age: "", note: "" }
+}
+
+fn emptyFormErrors() -> FormErrors {
+  return FormErrors { name: None, email: None, age: None, note: None }
+}
+
+fn formTextFromContact(c: Option<Contact>) -> FormText {
+  match c {
+    None => return blankFormText(),
+    Some(contact) => {
+      let noteText = match contact.note {
+        Some(n) => n,
+        None => "",
+      }
+      return FormText {
+        name: contact.name,
+        email: contact.email,
+        age: "%(contact.age)",
+        note: noteText,
+      }
+    },
+  }
+}
+
+fn setFormField(text: FormText, field: ContactField, value: String) -> FormText {
+  match field {
+    ContactField.Name => return FormText { ..text, name: value },
+    ContactField.Email => return FormText { ..text, email: value },
+    ContactField.Age => return FormText { ..text, age: value },
+    ContactField.Note => return FormText { ..text, note: value },
+  }
+}
+
+fn setErrorField(errs: FormErrors, field: ContactField, value: Option<String>) -> FormErrors {
+  match field {
+    ContactField.Name => return FormErrors { ..errs, name: value },
+    ContactField.Email => return FormErrors { ..errs, email: value },
+    ContactField.Age => return FormErrors { ..errs, age: value },
+    ContactField.Note => return FormErrors { ..errs, note: value },
+  }
+}
+
+fn parseRequired(s: String) -> Result<String, String> {
+  let trimmed = s.trim()
+  if trimmed.isEmpty {
+    return Err("required")
+  }
+  return Ok(trimmed)
+}
+
+fn parseIntField(s: String) -> Result<Int, String> {
+  let trimmed = s.trim()
+  return trimmed.toInt().okOr("must be an integer")
+}
+
+fn parseOptional(s: String) -> Result<Option<String>, String> {
+  let trimmed = s.trim()
+  if trimmed.isEmpty {
+    return Ok(None)
+  }
+  return Ok(Some(trimmed))
+}
+
+fn looksLikeEmail(s: String) -> Bool {
+  return s.contains("@") && s.contains(".")
+}
+
+fn validate(text: FormText) -> Result<Editable, FormErrors> {
+  var errs = emptyFormErrors()
+  var hasError = false
+
+  let nameRes = parseRequired(text.name).andThen(fn(v) {
+    if v.length > 40 { Err("too long") } else { Ok(v) }
+  })
+  let emailRes = parseRequired(text.email).andThen(fn(v) {
+    if looksLikeEmail(v) { Ok(v) } else { Err("invalid email") }
+  })
+  let ageRes = parseIntField(text.age).andThen(fn(v) {
+    if v >= 0 && v <= 150 { Ok(v) } else { Err("must be 0-150") }
+  })
+  let noteRes = parseOptional(text.note).andThen(fn(opt) {
+    match opt {
+      Some(v) if v.length > 200 => Err("too long"),
+      _ => Ok(opt),
+    }
+  })
+
+  match nameRes {
+    Err(m) => { errs = FormErrors { ..errs, name: Some(m) }; hasError = true },
+    Ok(_) => {},
+  }
+  match emailRes {
+    Err(m) => { errs = FormErrors { ..errs, email: Some(m) }; hasError = true },
+    Ok(_) => {},
+  }
+  match ageRes {
+    Err(m) => { errs = FormErrors { ..errs, age: Some(m) }; hasError = true },
+    Ok(_) => {},
+  }
+  match noteRes {
+    Err(m) => { errs = FormErrors { ..errs, note: Some(m) }; hasError = true },
+    Ok(_) => {},
+  }
+
+  if hasError {
+    return Err(errs)
+  }
+  match (nameRes, emailRes, ageRes, noteRes) {
+    (Ok(name), Ok(email), Ok(age), Ok(note)) =>
+      return Ok(Editable { name, email, age, note }),
+    _ => return Err(errs),
+  }
+}
+
+fn fieldPatch<T>(a: T, b: T) -> FieldPatch<T> {
+  if a == b {
+    return FieldPatch.Absent
+  }
+  return FieldPatch.Set(value: b)
+}
+
+fn optionalFieldPatch(a: Option<String>, b: Option<String>) -> FieldPatch<Option<String>> {
+  if a == b {
+    return FieldPatch.Absent
+  }
+  match b {
+    None => return FieldPatch.Clear,
+    Some(v) => return FieldPatch.Set(value: Some(v)),
+  }
+}
+
+fn diff(orig: Editable, now: Editable) -> ContactPatch {
+  return ContactPatch {
+    name: fieldPatch(orig.name, now.name),
+    email: fieldPatch(orig.email, now.email),
+    age: fieldPatch(orig.age, now.age),
+    note: optionalFieldPatch(orig.note, now.note),
+  }
+}
+
+fn applyPatch(orig: Contact, patch: ContactPatch) -> Contact {
+  let name = match patch.name { FieldPatch.Set(v) => v, _ => orig.name }
+  let email = match patch.email { FieldPatch.Set(v) => v, _ => orig.email }
+  let age = match patch.age { FieldPatch.Set(v) => v, _ => orig.age }
+  let note = match patch.note {
+    FieldPatch.Clear => None,
+    FieldPatch.Set(v) => v,
+    FieldPatch.Absent => orig.note,
+  }
+  return Contact { id: orig.id, name, email, age, note }
+}
+
+record FormView {
+  mode: Mode
+  text: FormText
+  errors: FormErrors
+  formError: Option<String>
+  errorCode: Option<String>
+  saving: Bool
+}
+
+record RowView {
+  key: String
+  contact: Contact
+  pending: Bool
+}
+
+record EditEvent {
+  field: ContactField
+  value: String
+}
+
+budget FormBudget {
+  vmFuel: 1000
+  nativeEpoch: 100
+}
+
+island Form with FormBudget {
+  in open: Option<Contact>
+  in edit: EditEvent
+  in submit: Unit
+  out view: FormView
+  out list: ListOp
+  uses api: Http
+
+  state {
+    mode: Mode = Mode.New
+    text: FormText = blankFormText()
+    errors: FormErrors = emptyFormErrors()
+    formError: Option<String> = None
+    errorCode: Option<String> = None
+    saving: Bool = false
+  }
+
+  fn render() -> FormView {
+    return FormView {
+      mode: state.mode,
+      text: state.text,
+      errors: state.errors,
+      formError: state.formError,
+      errorCode: state.errorCode,
+      saving: state.saving,
+    }
+  }
+
+  fn resetForm() {
+    state.mode = Mode.New
+    state.text = blankFormText()
+    state.errors = emptyFormErrors()
+    state.formError = None
+    state.errorCode = None
+    state.saving = false
+  }
+
+  @on(edit, budget: 300) fn onEdit(ev: EditEvent) {
+    state.text = setFormField(state.text, ev.field, ev.value)
+    state.errors = setErrorField(state.errors, ev.field, None)
+    view <- render()
+  }
+
+  @on(open) fn onOpen(c: Option<Contact>) {
+    state.mode = match c {
+      Some(contact) => Mode.Editing(orig: contact),
+      None => Mode.New,
+    }
+    state.text = formTextFromContact(c)
+    state.errors = emptyFormErrors()
+    state.formError = None
+    state.errorCode = None
+    view <- render()
+  }
+
+  @on(submit, budget: 1000) fn onSubmit(_: Unit) {
+    let parsed = match validate(state.text) {
+      Ok(p) => p,
+      Err(e) => {
+        state.errors = e
+        view <- render()
+        return
+      },
+    }
+
+    flow save {
+      if state.saving {
+        return
+      }
+      var rowKey = "tmp"
+      var req = HttpReq { method: "POST", path: "/contacts", body: Some(encode(parsed)) }
+
+      match state.mode {
+        Mode.New => {
+          let optimistic = Contact { id: -1, ..parsed }
+          list <- ListOp.Upsert(key: "tmp", contact: optimistic)
+          rowKey = "tmp"
+          req = HttpReq { method: "POST", path: "/contacts", body: Some(encode(parsed)) }
+        },
+        Mode.Editing(orig) => {
+          let origEditable = Editable { name: orig.name, email: orig.email, age: orig.age, note: orig.note }
+          let patch = diff(origEditable, parsed)
+          let optimistic = applyPatch(orig, patch)
+          rowKey = "row-%(orig.id)"
+          list <- ListOp.Upsert(key: rowKey, contact: optimistic)
+          req = HttpReq { method: "PATCH", path: "/contacts/%(orig.id)", body: Some(encode(patch)) }
+        },
+      }
+
+      state.saving = true
+      view <- render()
+
+      let res = await api.call(req)
+      state.saving = false
+
+      match res {
+        Ok(ok) => match decode::<Contact>(ok.body) {
+          Ok(saved) => {
+            list <- ListOp.Confirm(key: rowKey, contact: saved)
+            resetForm()
+          },
+          Err(decErr) => {
+            list <- ListOp.Revert(key: rowKey)
+            state.formError = Some(decErr.message)
+          },
+        },
+        Err(httpErr) => {
+          list <- ListOp.Revert(key: rowKey)
+          match decode::<Unprocessable>(httpErr.body) {
+            Ok(u) if httpErr.status == Some(422) => {
+              for fe in u.errors {
+                match fe.field {
+                  ServerField.Unknown(tag, _) => {
+                    state.formError = Some("%(tag): %(fe.message)")
+                  },
+                  ServerField.Name => state.errors = setErrorField(state.errors, ContactField.Name, Some(fe.message)),
+                  ServerField.Email => state.errors = setErrorField(state.errors, ContactField.Email, Some(fe.message)),
+                  ServerField.Age => state.errors = setErrorField(state.errors, ContactField.Age, Some(fe.message)),
+                  ServerField.Note => state.errors = setErrorField(state.errors, ContactField.Note, Some(fe.message)),
+                }
+              }
+              state.errorCode = match u.extra.get("code") {
+                Some(v) => v.asString(),
+                None => None,
+              }
+            },
+            _ => state.formError = Some(httpErr.message),
+          }
+        },
+      }
+      view <- render()
+    }
+  }
+}
+
+island ContactList {
+  in load: Unit
+  in op: ListOp
+  in del: Int
+  in editRow: Int
+  out view: Array<RowView>
+  out open: Option<Contact>
+  out loadErrors: Array<String>
+  uses api: Http
+
+  state {
+    rows: Array<Row> = []
+    backup: MutMap<String, Prior> = MutMap.new()
+  }
+
+  fn renderRows() -> Array<RowView> {
+    let out = MutArray::<RowView>.new()
+    for row in state.rows {
+      out.push(RowView {
+        key: row.key,
+        contact: row.contact,
+        pending: row.status == RowStatus.Pending,
+      })
+    }
+    return out.freeze()
+  }
+
+  fn findRowByKey(key: String) -> Option<Row> {
+    for row in state.rows {
+      if row.key == key {
+        return Some(row)
+      }
+    }
+    return None
+  }
+
+  fn findRowById(id: Int) -> Option<Row> {
+    for row in state.rows {
+      if row.contact.id == id {
+        return Some(row)
+      }
+    }
+    return None
+  }
+
+  fn upsertRow(key: String, contact: Contact, status: RowStatus) {
+    let next = MutArray::<Row>.new()
+    var replaced = false
+    for row in state.rows {
+      if row.key == key {
+        next.push(Row { key, contact, status })
+        replaced = true
+      } else {
+        next.push(row)
+      }
+    }
+    if !replaced {
+      next.push(Row { key, contact, status })
+    }
+    state.rows = next.freeze()
+  }
+
+  fn removeRowByKey(key: String) {
+    let next = MutArray::<Row>.new()
+    for row in state.rows {
+      if row.key != key {
+        next.push(row)
+      }
+    }
+    state.rows = next.freeze()
+  }
+
+  @on(load) fn onLoad(_: Unit) {
+    flow loadContacts {
+      let res = await api.call(HttpReq { method: "GET", path: "/contacts", body: None })
+      match res {
+        Err(e) => {
+          loadErrors <- [e.message]
+          return
+        },
+        Ok(ok) => match decode::<Array<Lenient<Contact>>>(ok.body) {
+          Err(e) => {
+            loadErrors <- [e.message]
+            return
+          },
+          Ok(items) => {
+            let nextRows = MutArray::<Row>.new()
+            let errs = MutArray::<String>.new()
+            for item in items {
+              match item {
+                Ok(c) => nextRows.push(Row { key: "row-%(c.id)", contact: c, status: RowStatus.Confirmed }),
+                Err(e) => errs.push("row %(e.rawId): %(e.message)"),
+              }
+            }
+            state.rows = nextRows.freeze()
+            loadErrors <- errs.freeze()
+            view <- renderRows()
+          },
+        },
+      }
+    }
+  }
+
+  @on(op) fn onOp(o: ListOp) {
+    match o {
+      ListOp.Upsert(k, c) => {
+        let prior = match findRowByKey(k) {
+          Some(existing) => Prior.Was(row: existing),
+          None => Prior.New,
+        }
+        state.backup.set(k, prior)
+        upsertRow(k, c, RowStatus.Pending)
+      },
+      ListOp.Confirm(k, c) => {
+        state.backup.remove(k)
+        upsertRow(k, c, RowStatus.Confirmed)
+      },
+      ListOp.Revert(k) => match state.backup.remove(k) {
+        None => return,
+        Some(Prior.New) => removeRowByKey(k),
+        Some(Prior.Was(r)) => upsertRow(k, r.contact, r.status),
+      },
+    }
+    view <- renderRows()
+  }
+
+  @on(del) fn onDelete(id: Int) {
+    var removedIndex = -1
+    var removedRow: Option<Row> = None
+    let next = MutArray::<Row>.new()
+    for i in 0..state.rows.length {
+      let row = state.rows[i]
+      if row.contact.id == id && removedIndex < 0 {
+        removedIndex = i
+        removedRow = Some(row)
+      } else {
+        next.push(row)
+      }
+    }
+    let row = match removedRow {
+      Some(r) => r,
+      None => return,
+    }
+    state.rows = next.freeze()
+    view <- renderRows()
+
+    flow deleteContact {
+      let res = await api.call(HttpReq { method: "DELETE", path: "/contacts/%(id)", body: None })
+      match res {
+        Ok(_) => {},
+        Err(_) => {
+          let restored = MutArray::<Row>.new()
+          let insertAt = if removedIndex < state.rows.length { removedIndex } else { state.rows.length }
+          for i in 0..state.rows.length {
+            if i == insertAt {
+              restored.push(row)
+            }
+            restored.push(state.rows[i])
+          }
+          if insertAt >= state.rows.length {
+            restored.push(row)
+          }
+          state.rows = restored.freeze()
+          view <- renderRows()
+        },
+      }
+    }
+  }
+
+  @on(editRow) fn onEditRow(id: Int) {
+    let contact = match findRowById(id) {
+      Some(r) => Some(r.contact),
+      None => None,
+    }
+    open <- contact
+  }
+}
+
+graph App {
+  user.start             -> ContactList.load        policy dropOldest(1)
+  user.edit              -> Form.edit               policy bounded(16)
+  user.submit            -> Form.submit             policy dropNewest(1)
+  user.del               -> ContactList.del         policy bounded(8)
+  user.editRow           -> ContactList.editRow     policy latest
+  Form.list              -> ContactList.op          policy bounded(8)
+  ContactList.open       -> Form.open               policy latest
+  Form.view              -> ui.form                 policy latest
+  ContactList.view       -> ui.list                 policy latest
+  ContactList.loadErrors -> ui.loadErrors           policy latest
+}

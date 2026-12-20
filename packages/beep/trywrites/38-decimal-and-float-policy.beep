@@ -1,0 +1,53 @@
+// Scenario 38: std.decimal decoupling, generic numeric suffixes (100d, 50ms),
+// mixed float precision policy (Float32 Value storage + f64 Accumulator), Int32Array glyph buffer,
+// and Result propagation.
+
+import std.decimal { Decimal, d }
+import std.time { Duration, ms }
+import std.typed { Float32Array, Int32Array }
+
+record TiqianLayoutMetrics {
+  glyphAdvances: Float32Array
+  glyphIds: Int32Array
+  totalWidth: Float32
+  budget: Duration
+  unitPrice: Decimal
+}
+
+enum LayoutErr {
+  EmptyBuffer
+  InvalidMetric(raw: String)
+}
+
+fn computeTotalWidth(advances: Float32Array) -> Result<Float32, LayoutErr> {
+  if advances.length == 0 {
+    return Err(LayoutErr.EmptyBuffer)
+  }
+  // Accumulator role is ALWAYS Float (f64); narrowed EXACTLY ONCE on store to Float32 Value.
+  var acc: Float = 0.0
+  for i in 0..advances.length {
+    acc = acc + Float.from(advances[i])
+  }
+  return Ok(acc.toF32())
+}
+
+fn buildMetrics(advances: Float32Array, glyphIds: Int32Array) -> Result<TiqianLayoutMetrics, LayoutErr> {
+  let width = computeTotalWidth(advances)?
+  let unitPrice: Decimal = 100d
+  let budget: Duration = 50ms
+  return Ok(TiqianLayoutMetrics {
+    glyphAdvances: advances,
+    glyphIds,
+    totalWidth: width,
+    budget,
+    unitPrice,
+  })
+}
+
+fn renderSummary(advances: Float32Array, glyphIds: Int32Array) -> String {
+  match buildMetrics(advances, glyphIds) {
+    Ok(m) => "width=%(m.totalWidth) glyphs=%(m.glyphIds.length) price=%(m.unitPrice) budget=%(m.budget)",
+    Err(LayoutErr.EmptyBuffer) => "empty",
+    Err(LayoutErr.InvalidMetric(raw)) => "invalid:%(raw)",
+  }
+}

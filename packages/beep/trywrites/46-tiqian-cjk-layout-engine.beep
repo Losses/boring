@@ -1,0 +1,361 @@
+// Trywrite 46: CJK Paragraph Layout Engine (`tiqian`)
+
+import std.typed { Int32Array, Float32Array }
+
+// Constants (Unicode UAX #14 CJK line-break subset)
+const LB_ID: Int = 1 // Ideographic (CJK unified hanzi)
+const LB_OP: Int = 2
+const LB_CL: Int = 3
+const LB_NS: Int = 4
+const LB_SP: Int = 5 // Space
+const LB_BK: Int = 6 // Mandatory break (\n)
+const LB_AL: Int = 7 // Alphabetic
+
+const CHUNK_SIZE: Int = 256
+
+// Host interfaces: pure font metrics (Island-safe) vs mutable debug canvas
+
+// Immutable font instance metrics handle safe for `@pureHost` caching.
+@pureHost extern interface FontMetrics {
+  pure fn advanceOf(glyphId: Int) -> Float32
+  pure fn lineBreakClassAt(utf16Offset: Int) -> Int
+  pure fn isKinsokuAllowed(prevClass: Int, nextClass: Int) -> Bool
+}
+
+// Mutable host debug surface restricted to host-side code outside Islands.
+extern interface DebugCanvas {
+  writes fn drawRunBox(utf16Start: Int, utf16End: Int, width: Float32, lineIndex: Int) -> Unit
+}
+
+// Domain types
+enum LayoutErr {
+  EmptyInput
+  LengthMismatch(clusters: Int, utf16Offsets: Int, advances: Int)
+  InvalidMaxWidth(raw: Float32)
+}
+
+type LineRun = {
+  clusterStart: Int
+  clusterEnd: Int
+  utf16Start: Int
+  utf16End: Int
+  width: Float32
+  lineIndex: Int
+}
+
+record LayoutResult {
+  runs: Array<LineRun>
+  totalWidth: Float32
+  lineCount: Int
+  glyphCount: Int
+}
+
+// Owned snapshot passed into chunked `flow fn` layout across `checkpoint` yields.
+record OwnedParagraphSnapshot {
+  clusters: Int32Array
+  utf16Offsets: Int32Array
+  advances: Float32Array
+}
+
+// Mutable line-break cursor carried across chunks.
+record LayoutCursor {
+  lineAcc: Float = 0.0 // f64 accumulator to avoid Float32 rounding drift
+  totalAcc: Float = 0.0
+  lineStartIdx: Int = 0
+  lineIndex: Int = 0
+  prevClass: Int = LB_SP
+}
+
+// Helpers: validation & explicit owned snapshot copy
+fn copySliceToInt32(src: ReadOnlySlice<Int>) -> Int32Array {
+  let out = Int32Array(src.length)
+  for i in 0..src.length {
+    out[i] = src[i]
+  }
+  return out
+}
+
+fn copyAdvances(src: Float32Array) -> Float32Array {
+  let out = Float32Array(src.length)
+  for i in 0..src.length {
+    out[i] = src[i]
+  }
+  return out
+}
+
+fn validateInput(
+  clusterLen: Int,
+  utf16Len: Int,
+  advLen: Int,
+  maxWidth: Float32
+) -> Result<Unit, LayoutErr> {
+  if clusterLen == 0 {
+    return Err(LayoutErr.EmptyInput)
+  }
+  if clusterLen != utf16Len || clusterLen != advLen {
+    return Err(LayoutErr.LengthMismatch(
+      clusters: clusterLen,
+      utf16Offsets: utf16Len,
+      advances: advLen
+    ))
+  }
+  if maxWidth.toF64() <= 0.0 {
+    return Err(LayoutErr.InvalidMaxWidth(raw: maxWidth))
+  }
+  return Ok(())
+}
+
+fn makeRun(
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  startIdx: Int,
+  endIdx: Int,
+  widthF64: Float,
+  lineIndex: Int
+) -> LineRun {
+  let cStart = clusters[startIdx]
+  let cEnd = if endIdx < clusters.length { clusters[endIdx] } else { clusters[clusters.length - 1] + 1 }
+  let uStart = utf16Offsets[startIdx]
+  let uEnd = if endIdx < utf16Offsets.length { utf16Offsets[endIdx] } else { utf16Offsets[utf16Offsets.length - 1] + 1 }
+  return LineRun {
+    clusterStart: cStart,
+    clusterEnd: cEnd,
+    utf16Start: uStart,
+    utf16End: uEnd,
+    width: widthF64.toF32(),
+    lineIndex,
+  }
+}
+
+// Shared CJK line-break step function used by both sync and chunked paths
+fn layoutChunkStep(
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  advances: Float32Array,
+  startIdx: Int,
+  endIdx: Int,
+  maxWidth: Float32,
+  metrics: FontMetrics,
+  inout cursor: LayoutCursor,
+  runs: MutArray<LineRun>
+) -> Unit {
+  for i in startIdx..endIdx {
+    let clusterId = clusters[i]
+    let utf16Pos = utf16Offsets[i]
+    let adv = advances[i].toF64()
+    let step: Float = if adv > 0.0 {
+      adv
+    } else {
+      metrics.advanceOf(clusterId).toF64()
+    }
+    let curClass = metrics.lineBreakClassAt(utf16Pos)
+    let candidate = cursor.lineAcc + step
+    let canBreakHere = metrics.isKinsokuAllowed(cursor.prevClass, curClass)
+
+    // Compare against maxWidth in f64 (v1 mixed rule); narrow to Float32 only on output writeback.
+    let limit = maxWidth.toF64()
+    if i > cursor.lineStartIdx && canBreakHere && candidate > limit {
+      runs.push(makeRun(clusters, utf16Offsets, cursor.lineStartIdx, i, cursor.lineAcc, cursor.lineIndex))
+      cursor.lineIndex = cursor.lineIndex + 1
+      cursor.lineStartIdx = i
+      cursor.lineAcc = 0.0
+    }
+
+    cursor.lineAcc = cursor.lineAcc + step
+    cursor.totalAcc = cursor.totalAcc + step
+    cursor.prevClass = curClass
+
+    // Mandatory line break (`\n`): finish current run and advance.
+    if curClass == LB_BK {
+      runs.push(makeRun(clusters, utf16Offsets, cursor.lineStartIdx, i + 1, cursor.lineAcc, cursor.lineIndex))
+      cursor.lineIndex = cursor.lineIndex + 1
+      cursor.lineStartIdx = i + 1
+      cursor.lineAcc = 0.0
+      cursor.prevClass = LB_SP
+    }
+  }
+}
+
+fn finalizeLayout(
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  inout cursor: LayoutCursor,
+  runs: MutArray<LineRun>
+) -> LayoutResult {
+  if cursor.lineStartIdx < clusters.length {
+    runs.push(makeRun(clusters, utf16Offsets, cursor.lineStartIdx, clusters.length, cursor.lineAcc, cursor.lineIndex))
+    cursor.lineIndex = cursor.lineIndex + 1
+  }
+  return LayoutResult {
+    runs: runs.freeze(),
+    totalWidth: cursor.totalAcc.toF32(),
+    lineCount: cursor.lineIndex,
+    glyphCount: clusters.length,
+  }
+}
+
+// 1. Synchronous zero-copy `@host` entry point
+@host
+fn layoutParagraphSync(
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  advances: Float32Array,
+  maxWidth: Float32,
+  metrics: FontMetrics
+) -> Result<LayoutResult, LayoutErr> {
+  validateInput(clusters.length, utf16Offsets.length, advances.length, maxWidth)?
+  var cursor = LayoutCursor { lineStartIdx: 0, lineAcc: 0.0, prevClass: LB_AL }
+  let runs = MutArray::<LineRun>.new()
+  layoutChunkStep(clusters, utf16Offsets, advances, 0, clusters.length, maxWidth, metrics, inout cursor, runs)
+  return Ok(finalizeLayout(clusters, utf16Offsets, inout cursor, runs))
+}
+
+// 2. Island hosting `FontMetrics` and chunked `flow fn` layout
+island ParagraphLayoutIsland {
+  in layoutLarge: OwnedParagraphSnapshot
+  in maxWidth: Float32
+  out completed: LayoutResult
+  out fault: LayoutErr
+  out progress: Int
+  out cancelled: Int
+
+  state {
+    metrics: FontMetrics
+    currentMaxWidth: Float32 = 320.0
+    lastLineCount: Int = 0
+    processedInFlight: Int = 0
+  }
+
+  @on(maxWidth) fn onMaxWidth(width: Float32) {
+    if width.toF64() <= 0.0 {
+      fault <- LayoutErr.InvalidMaxWidth(raw: width)
+      return
+    }
+    state.currentMaxWidth = width
+  }
+
+  @on(layoutLarge) fn onLayoutLarge(snap: OwnedParagraphSnapshot) {
+    match validateInput(snap.clusters.length, snap.utf16Offsets.length, snap.advances.length, state.currentMaxWidth) {
+      Err(err) => {
+        fault <- err
+        return
+      }
+      Ok(_) => {
+        state.processedInFlight = 0
+        spawn layoutLargeParagraph(snap, state.currentMaxWidth)
+      }
+    }
+  }
+
+  // Control-plane cancellation handler reporting cancelled glyph count.
+  @on($cancel) fn onCancel() {
+    cancelled <- state.processedInFlight
+  }
+
+  // Materialize an owned snapshot before starting the chunked flow.
+  // Synchronous host entry: copy borrowed slices into an owned snapshot before spawning the flow.
+  fn submitLarge(
+    clusters: ReadOnlySlice<Int>,
+    utf16Offsets: ReadOnlySlice<Int>,
+    advances: Float32Array,
+    maxWidth: Float32
+  ) -> Result<Unit, LayoutErr> {
+    validateInput(clusters.length, utf16Offsets.length, advances.length, maxWidth)?
+    let snapshot = OwnedParagraphSnapshot {
+      clusters: copySliceToInt32(clusters),
+      utf16Offsets: copySliceToInt32(utf16Offsets),
+      advances: copyAdvances(advances),
+    }
+    state.currentMaxWidth = maxWidth
+    state.processedInFlight = 0
+    spawn layoutLargeParagraph(snapshot, maxWidth)
+    return Ok(())
+  }
+
+  // Chunked `flow fn` borrowing slices strictly within each synchronous chunk.
+  flow fn layoutLargeParagraph(
+    snap: OwnedParagraphSnapshot,
+    maxWidth: Float32
+  ) -> Result<LayoutResult, LayoutErr> {
+    let total = snap.clusters.length
+    var cursor = LayoutCursor { lineStartIdx: 0, lineAcc: 0.0, prevClass: LB_AL }
+    let runs = MutArray::<LineRun>.new()
+    var startIdx: Int = 0
+
+    while startIdx < total {
+      let endIdx = if startIdx + CHUNK_SIZE < total { startIdx + CHUNK_SIZE } else { total }
+
+      // Borrow zero-copy slices strictly within this chunk before `checkpoint`.
+      layoutChunkStep(
+        snap.clusters.asSlice(),
+        snap.utf16Offsets.asSlice(),
+        snap.advances,
+        startIdx,
+        endIdx,
+        maxWidth,
+        state.metrics,
+        inout cursor,
+        runs
+      )
+
+      state.processedInFlight = endIdx
+      progress <- endIdx
+      startIdx = endIdx
+
+      if startIdx < total {
+        // Yield point where `progress` commits and `$cancel` can interrupt.
+        checkpoint("cjk-chunk-%(startIdx)")
+      }
+    }
+
+    let res = finalizeLayout(snap.clusters.asSlice(), snap.utf16Offsets.asSlice(), inout cursor, runs)
+    state.lastLineCount = res.lineCount
+    completed <- res
+    return Ok(res)
+  }
+}
+
+// 3. Host-side debug driver (outside Island)
+fn debugRenderParagraph(
+  canvas: DebugCanvas,
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  advances: Float32Array,
+  maxWidth: Float32,
+  metrics: FontMetrics
+) -> Result<Int, LayoutErr> {
+  let result = layoutParagraphSync(clusters, utf16Offsets, advances, maxWidth, metrics)?
+  for i in 0..result.runs.length {
+    let run = result.runs[i]
+    canvas.drawRunBox(run.utf16Start, run.utf16End, run.width, run.lineIndex)
+  }
+  return Ok(result.lineCount)
+}
+
+// 5. Realistic tiqian extras: paged Unicode 18.0.0 DATA table, mmap ReadOnlyBytesBlob,
+//    Utf16Offset typed offsets, and multi-slice `from <param>` borrow return
+
+// Static paged lookup table lowered into `.bir` DATA section (avoids JVM 64KB <clinit> limit).
+const UNICODE_18_STAGE1_SHIFT: Int = 8
+const UNICODE_18_STAGE1_LEN: Int = 4352 // 0x110000 >> 8
+
+@host extern interface FontBlobHost {
+  // Immutable mmap-backed font blob: Sendable and safe to hold across flow `checkpoint` yields.
+  reads fn openMmapFont(path: Path) -> Result<ReadOnlyBytesBlob, String>
+  reads fn glyphTableSlice(blob: ReadOnlyBytesBlob, tag: Int) -> ReadOnlySlice<Byte> from blob
+}
+
+// Multi-input borrowed slice helper using explicit `from clusters` lifetime binding.
+pub fn sliceParagraphClusters(
+  clusters: ReadOnlySlice<Int>,
+  utf16Offsets: ReadOnlySlice<Int>,
+  start: Utf16Offset,
+  end: Utf16Offset,
+) -> Result<ReadOnlySlice<Int>, String> from clusters {
+  let lo = start.value
+  let hi = end.value
+  if lo < 0 || hi < lo || hi > utf16Offsets.length || hi > clusters.length {
+    return Err("Utf16Offset range out of bounds")
+  }
+  Ok(clusters.slice(lo, hi))
+}

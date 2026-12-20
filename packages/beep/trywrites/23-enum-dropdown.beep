@@ -1,0 +1,105 @@
+type Labels<E extends Enum> = recordFromKeys(E.cases, String)
+type PartialLabels<E extends Enum> = recordFromKeys(E.cases, Option<String>)
+
+fn select<E extends Enum>(
+  value: E,
+  labels: Labels<E>,
+  onPick: fn(E) -> Unit,
+) -> Html {
+  let options = E.cases.map(fn(e: E) ->  Html {
+    return Html.option(value: e.name, text: labels[e])
+  })
+  return Html.select(
+    value: value.name,
+    options: options,
+    onChange: fn(s: String) {
+      match E.fromName(s) {
+        Option.Some(e) => onPick(e),
+        Option.None => {},
+      }
+    },
+  )
+}
+
+fn selectOpt<E extends Enum>(
+  value: Option<E>,
+  labels: Labels<E>,
+  placeholder: String,
+  onPick: fn(Option<E>) -> Unit,
+) -> Html {
+  let current = match value {
+    Option.Some(e) => e.name,
+    Option.None => "",
+  }
+  let options = E.cases.map(fn(e: E) ->  Html {
+    return Html.option(value: e.name, text: labels[e])
+  })
+  return Html.select(
+    value: current,
+    placeholder: placeholder,
+    options: options,
+    onChange: fn(s: String) {
+      onPick(E.fromName(s))
+    },
+  )
+}
+
+fn label<E extends Enum>(
+  e: E,
+  partial: PartialLabels<E>,
+  full: Labels<E>,
+) -> String {
+  return match partial[e] {
+    Option.Some(text) => text,
+    Option.None => full[e],
+  }
+}
+
+enum Status {
+  Active,
+  Paused,
+  Archived,
+}
+
+enum Priority {
+  Low,
+  Normal,
+  High,
+}
+
+enum Locale {
+  Zh,
+  En,
+  Ja,
+}
+
+let STATUS_ZH: Labels<Status> = { active: "Active (ZH)", paused: "Paused (ZH)", archived: "Archived (ZH)" }
+let STATUS_EN: Labels<Status> = { active: "Active", paused: "Paused", archived: "Archived" }
+let STATUS_JA: PartialLabels<Status> = {
+  active: Option.Some("Active (JA)"),
+  paused: Option.None,
+  archived: Option.None,
+}
+
+type Translations<E extends Enum> = recordFromKeys(Locale.cases, Labels<E>)
+
+let PRIORITY: Translations<Priority> = {
+  zh: { low: "Low", normal: "Normal", high: "High" },
+  en: { low: "Low", normal: "Normal", high: "High" },
+  ja: { low: "Low", normal: "Normal (JA)", high: "High" },
+}
+
+fn statusPicker(s: Status, loc: Locale, onPick: fn(Status) -> Unit) -> Html {
+  let table = match loc {
+    Locale.Zh => STATUS_ZH,
+    Locale.En => STATUS_EN,
+    Locale.Ja => Record.fromKeys(Status.cases, fn(st: Status) ->  String {
+      return label(st, STATUS_JA, STATUS_EN)
+    }),
+  }
+  return select(s, table, onPick)
+}
+
+fn priorityPicker(p: Priority, loc: Locale, onPick: fn(Priority) -> Unit) -> Html {
+  return select(p, PRIORITY[loc], onPick)
+}

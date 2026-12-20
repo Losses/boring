@@ -1,0 +1,237 @@
+// Scenario 25: Generic Table Grid
+// Columns are derived from any record type whose fields fall within `Cell`.
+// Formatting, sorting, column hiding, and header completeness are checked at compile time.
+
+module ui.grid
+
+import std.decimal { Decimal }
+import std.json { JsonError, parseJsonStrict, decodeAs }
+
+// 1. Library: bounded cell types, formatting, and ordering
+
+// Closed set of displayable field types. `Enum` matches any payload-free enum.
+type Scalar = Int | String | Bool | Decimal | Enum
+type Cell = Scalar | Option<Scalar>
+
+enum Ordering {
+  Less
+  Equal
+  Greater
+}
+
+enum SortDir {
+  Asc
+  Desc
+}
+
+record SortSpec<R extends Record> where allFields<R>(Cell) {
+  col: keys(R)
+  dir: SortDir
+}
+
+record View<R extends Record> where allFields<R>(Cell) {
+  hidden: Array<keys(R)>
+  sort: Option<SortSpec<R>>
+}
+
+// Header map must cover every field of `R`; missing headers fail to compile.
+type Titles<R extends Record> = recordOf(
+  fields(R).map(fn(f) ->  FieldDesc { name: f.name, ty: String }),
+) where allFields<R>(Cell)
+
+record HtmlTable {
+  head: Array<String>
+  body: Array<Array<String>>
+}
+
+record ColumnOverride<R extends Record, K extends keys(R)> where allFields<R>(Cell) {
+  col: K
+  format: fn(R[K]) -> String
+}
+
+// Format a single cell value by its static type.
+fn fmt<X extends Cell>(x: X) -> String {
+  match X {
+    Int => x.toString(),
+    String => x,
+    Bool => if x { "Yes" } else { "No" },
+    Decimal => x.toText(scale: 2),
+    Enum => x.wireName(),
+    Option<U> => match x {
+      Some(v) => fmt::<U>(v),
+      None => "",
+    },
+  }
+}
+
+// Compare two cells of the same static type.
+// `None` sorts after `Some(_)`; enums compare by declaration order.
+fn compare<X extends Cell>(a: X, b: X) -> Ordering {
+  match X {
+    Int => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal },
+    String => a.compare(b),
+    Bool => if a == b { Ordering.Equal } else if !a { Ordering.Less } else { Ordering.Greater },
+    Decimal => a.compare(b),
+    Enum => {
+      let ai = a.ordinal()
+      let bi = b.ordinal()
+      if ai < bi { Ordering.Less } else if ai > bi { Ordering.Greater } else { Ordering.Equal }
+    },
+    Option<U> => match (a, b) {
+      (None, None) => Ordering.Equal,
+      (None, Some(_)) => Ordering.Greater,
+      (Some(_), None) => Ordering.Less,
+      (Some(av), Some(bv)) => compare::<U>(av, bv),
+    },
+  }
+}
+
+// 2. Grid builder: declared over `R extends Record where allFields<R>(Cell)`
+
+// `fmt(row[k])` and `compare(a[spec.col], b[spec.col])` are verified once here
+// against the bound `Cell`, rather than failing inside callers' instantiations.
+fn grid<R extends Record>(
+  rows: Array<R>,
+  titles: Titles<R>,
+  view: View<R>,
+) -> HtmlTable where allFields<R>(Cell) {
+  // Column order follows the declaration order of `R`.
+  let cols = keys(R).filter(fn(k) { !view.hidden.contains(k) })
+
+  let sorted = match view.sort {
+    Some(spec) => rows.sortBy(fn(a, b) {
+      let ord = compare(a[spec.col], b[spec.col])
+      match spec.dir {
+        SortDir.Asc => ord,
+        SortDir.Desc => match ord {
+          Ordering.Less => Ordering.Greater,
+          Ordering.Equal => Ordering.Equal,
+          Ordering.Greater => Ordering.Less,
+        },
+      }
+    }),
+    None => rows,
+  }
+
+  let head = cols.map(fn(k) { titles[k] })
+  let body = sorted.map(fn(row) {
+    cols.map(fn(k) { fmt(row[k]) })
+  })
+
+  HtmlTable { head, body }
+}
+
+// Grid variant supporting a strongly typed formatter override for a single column.
+fn gridWithOverride<R extends Record, K extends keys(R)>(
+  rows: Array<R>,
+  titles: Titles<R>,
+  view: View<R>,
+  ov: ColumnOverride<R, K>,
+) -> HtmlTable where allFields<R>(Cell) {
+  let cols = keys(R).filter(fn(k) { !view.hidden.contains(k) })
+  let sorted = match view.sort {
+    Some(spec) => rows.sortBy(fn(a, b) {
+      let ord = compare(a[spec.col], b[spec.col])
+      match spec.dir {
+        SortDir.Asc => ord,
+        SortDir.Desc => match ord {
+          Ordering.Less => Ordering.Greater,
+          Ordering.Equal => Ordering.Equal,
+          Ordering.Greater => Ordering.Less,
+        },
+      }
+    }),
+    None => rows,
+  }
+
+  let head = cols.map(fn(k) { titles[k] })
+  let body = sorted.map(fn(row) {
+    cols.map(fn(k) {
+      if k == ov.col { ov.format(row[ov.col]) } else { fmt(row[k]) }
+    })
+  })
+
+  HtmlTable { head, body }
+}
+
+// 3. Application: customer table & strict view decoding
+
+enum Tier {
+  Free
+  Pro
+  Team
+}
+
+record Customer {
+  id: Int
+  name: String
+  tier: Tier
+  balance: Decimal
+  note: Option<String>
+}
+
+// Adding a field to `Customer` causes a compile-time missing-field error here;
+// `grid` itself needs no modification.
+const CUSTOMER_TITLES: Titles<Customer> = {
+  id: "ID",
+  name: "Name",
+  tier: "Tier",
+  balance: "Balance",
+  note: "Note",
+}
+
+fn tierZh(t: Tier) -> String {
+  match t {
+    Tier.Free => "Free",
+    Tier.Pro => "Pro",
+    Tier.Team => "Team",
+  }
+}
+
+fn decodeCustomerView(rawJson: String) -> Result<View<Customer>, JsonError> {
+  let doc = parseJsonStrict(rawJson, maxDepth: 64)?
+  // Unknown column names (e.g. `"nope"`) fail strict decoding as `JsonError`.
+  decodeAs::<View<Customer>>(doc)
+}
+
+fn renderCustomers(rows: Array<Customer>, view: View<Customer>) -> HtmlTable {
+  grid(rows, CUSTOMER_TITLES, view)
+}
+
+fn renderCustomersLocalized(rows: Array<Customer>, view: View<Customer>) -> HtmlTable {
+  let ov = ColumnOverride<Customer, "tier"> {
+    col: "tier",
+    format: tierZh,
+  }
+  gridWithOverride(rows, CUSTOMER_TITLES, view, ov)
+}
+
+// Projecting out non-scalar fields satisfies `R extends Record where allFields<R>(Cell)` at call sites:
+record Account {
+  id: Int
+  name: String
+  city: String
+  tags: Array<String>
+}
+
+// Type-level projection removes unsupported `tags: Array<String>` field.
+type AccountRow = Account - { tags }
+
+const ACCOUNT_TITLES: Titles<AccountRow> = {
+  id: "ID",
+  name: "Account",
+  city: "City",
+}
+
+fn renderAccounts(accounts: Array<Account>, view: View<AccountRow>) -> HtmlTable {
+  // Static record spread copies matching fields cleanly without runtime key subtraction.
+  let flat: Array<AccountRow> = accounts.map(fn(a) {
+    AccountRow { ..a }
+  })
+  grid(flat, ACCOUNT_TITLES, view)
+}
+
+// Passing raw `accounts: Array<Account>` directly to `grid` is a compile error:
+//   field `tags: Array<String>` is not in `Cell`.
+// Passing `fn(s: String) { ... }` as the `"tier"` override is a compile error:
+//   expected `fn(Tier) -> String`, found `fn(String) -> String`.

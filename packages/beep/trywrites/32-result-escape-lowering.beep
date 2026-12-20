@@ -1,0 +1,23 @@
+// Scenario 32: Result<T, E> Unified Value-Based Lowering & Bug Pass-Through
+
+enum ParseErr { BadInt(String) }
+enum BatchErr { Row(ParseErr), Empty }
+
+fn parseRow(s: String) -> Result<Int, ParseErr> {
+  // Unified value-based Result<T, E> across normal and cross-domain call chains (zero exception overhead)
+  Int.parse(s).okOr(ParseErr.BadInt(s))
+}
+
+fn sumRows(lines: Array<String>) -> Result<Int, BatchErr> {
+  if lines.length == 0 { return Err(BatchErr.Empty) }
+  var total = 0
+  for line in lines {
+    total = total + parseRow(line).mapErr(BatchErr.Row)?   // cross-domain boundary injects static site
+  }
+  Ok(total)
+}
+
+fn collectAll(lines: Array<String>) -> Array<Result<Int, ParseErr>> {
+  // Escapes into Array<Result<...>> -> compiler auto-boxes at this site only (no expressiveness loss)
+  lines.map(fn(line) { parseRow(line) })
+}

@@ -1,0 +1,109 @@
+// Scenario 39: 3-layer middleware (withAuth + withLog<T, E> + flow fn withRetry)
+// expressed WITHOUT parameter packs or function pattern bounds.
+// Uses `record`, trailing closures, Result<T, E> + `?`, generic numeric suffixes (50ms / 100ms),
+// explicit checked arithmetic methods, and explicit value-based capability passing (`audit: AuditLog`).
+
+import std.time { Duration, ms }
+
+record Request {
+  requestId: String
+  token: String
+  path: String
+}
+
+record Order {
+  orderId: String
+  totalCents: Int
+}
+
+record OrderResponse {
+  status: Int
+  order: Order
+}
+
+enum MiddlewareErr {
+  Unauthorized(reason: String)
+  Transient(attempt: Int, reason: String)
+  Exhausted(attempts: Int, lastReason: String)
+}
+
+interface AuditLog {
+  record(entry: String)
+}
+
+fn verifyToken(token: String) -> Result<String, MiddlewareErr> {
+  if token == "" || token == "invalid" {
+    return Err(MiddlewareErr.Unauthorized(reason: "missing or invalid token"))
+  }
+  return Ok("user:alice")
+}
+
+fn fetchOrder(req: Request, orderId: String) -> Result<OrderResponse, MiddlewareErr> {
+  if orderId == "" {
+    return Err(MiddlewareErr.Transient(attempt: 1, reason: "empty orderId"))
+  }
+  return Ok(OrderResponse {
+    status: 200,
+    order: Order { orderId, totalCents: 4200 },
+  })
+}
+
+fn withAuth<T>(req: Request, next: fn(String) -> Result<T, MiddlewareErr>) -> Result<T, MiddlewareErr> {
+  let principal = verifyToken(req.token)?
+  return next(principal)
+}
+
+fn withLog<T, E>(
+  audit: AuditLog,
+  req: Request,
+  principal: String,
+  timeout: Duration,
+  next: fn() -> Result<T, E>,
+) -> Result<T, E> {
+  audit.record("start:%(req.requestId):%(principal):budget=%(timeout)")
+  let result = next()
+  match result {
+    Ok(_) => {
+      audit.record("ok:%(req.requestId)")
+      return result
+    },
+    Err(e) => {
+      audit.record("err:%(req.requestId):%(e)")
+      return result
+    },
+  }
+}
+
+flow fn withRetry<T>(
+  maxAttempts: Int,
+  backoff: Duration,
+  op: fn(Int) -> Result<T, MiddlewareErr>,
+) -> Result<T, MiddlewareErr> {
+  var attempt = 1
+  while attempt <= maxAttempts {
+    let res = op(attempt)
+    match res {
+      Ok(val) => return Ok(val),
+      Err(MiddlewareErr.Transient(_, reason)) => {
+        if attempt == maxAttempts {
+          return Err(MiddlewareErr.Exhausted(attempts: maxAttempts, lastReason: reason))
+        }
+        await sleep(backoff)
+        attempt = attempt + 1
+      },
+      Err(other) => return Err(other),
+    }
+  }
+  return Err(MiddlewareErr.Exhausted(attempts: maxAttempts, lastReason: "no attempts"))
+}
+
+flow fn handleGetOrder(audit: AuditLog, req: Request, orderId: String) -> Result<OrderResponse, MiddlewareErr> {
+  let logBudget: Duration = 50ms
+  return withAuth(req, fn(principal) {
+    withLog(audit, req, principal, logBudget, fn() {
+      await withRetry(3, 100ms, fn(_attempt) {
+        fetchOrder(req, orderId)
+      })
+    })
+  })
+}

@@ -1,0 +1,238 @@
+// Scenario 28: Boring-Style Multi-Target AST Printer
+// Demonstrates composition with interface default methods instead of class inheritance,
+// `Result`-based diagnostics for unsupported nodes, nested enum/or/guard patterns,
+// and explicit per-compilation `Ctx` state (zero mutable module globals).
+
+module boring.print
+
+import std.collections { MutArray, MutSet }
+
+// 1. Arena-indexed AST (immutable values, no cyclic pointers)
+
+type ExprId = Int
+
+enum BinOp {
+  Add
+  Sub
+  Mul
+  Eq
+  Lt
+}
+
+enum Lit {
+  Int(value: Int)
+  Str(value: String)
+  Bool(value: Bool)
+}
+
+enum Expr {
+  Lit(lit: Lit)
+  Local(name: String)
+  Field(obj: ExprId, name: String)
+  Binop(op: BinOp, lhs: ExprId, rhs: ExprId)
+  Call(callee: ExprId, args: Array<ExprId>)
+  Return(value: Option<ExprId>)
+  Block(stmts: Array<ExprId>)
+  // Supported in TypeScript, rejected as a diagnostic in Rust.
+  Throw(value: ExprId)
+}
+
+record Arena {
+  exprs: Array<Expr>
+}
+
+// 2. Shared printer interface & per-compilation context
+
+enum PrintErr {
+  Unsupported(id: ExprId, reason: String)
+  InvalidExprId(id: ExprId)
+}
+
+// Fresh per-compilation printer state with zero global mutable maps.
+class Ctx {
+  var runtime: MutSet<String>
+  var diagnostics: MutArray<PrintErr>
+
+  fn new() -> Ctx {
+    Ctx {
+      runtime: MutSet.new(),
+      diagnostics: MutArray.new(),
+    }
+  }
+}
+
+fn indent(text: String) -> String {
+  text.split("\n").map(fn(line) { "  %(line)" }).join("\n")
+}
+
+interface Printer {
+  fn arena(self) -> Arena
+  fn ctx(self) -> Ctx
+  fn expr(self, id: ExprId) -> Result<String, PrintErr>
+  fn quote(self, s: String) -> String
+
+  fn op(self, o: BinOp) -> String {
+    match o {
+      BinOp.Add => "+",
+      BinOp.Sub => "-",
+      BinOp.Mul => "*",
+      BinOp.Eq => "==",
+      BinOp.Lt => "<",
+    }
+  }
+
+  fn block(self, ids: ReadOnlySlice<ExprId>) -> Result<String, PrintErr> {
+    let lines = blockLines(self, ids)
+    Ok("{\n%(indent(lines.join("\n")))\n}")
+  }
+
+  // Isolates a single unsupported statement so printing can continue and collect diagnostics.
+  fn stmt(self, id: ExprId) -> String {
+    match self.expr(id) {
+      Ok(s) => s,
+      Err(e) => {
+        self.ctx().diagnostics.push(e)
+        "/* unsupported */"
+      },
+    }
+  }
+}
+
+fn blockLines<P extends Printer>(p: P, ids: ReadOnlySlice<ExprId>) -> Array<String> {
+  ids.map(fn(id) { "%(p.stmt(id));" })
+}
+
+fn printArgs<P extends Printer>(p: P, args: Array<ExprId>) -> Result<String, PrintErr> {
+  let out = MutArray::<String>.new()
+  for argId in args {
+    out.push(p.expr(argId)?)
+  }
+  Ok(out.freeze().join(", "))
+}
+
+fn lookupExpr(arena: Arena, id: ExprId) -> Result<Expr, PrintErr> {
+  if id < 0 || id >= arena.exprs.length {
+    return Err(PrintErr.InvalidExprId(id))
+  }
+  Ok(arena.exprs[id])
+}
+
+// 3. TypeScript printer
+
+class TsPrinter {
+  a: Arena
+  c: Ctx
+}
+
+impl Printer for TsPrinter {
+  fn arena(self) -> Arena { self.a }
+  fn ctx(self) -> Ctx { self.c }
+  fn quote(self, s: String) -> String { "\"%(s)\"" }
+
+  fn expr(self, id: ExprId) -> Result<String, PrintErr> {
+    let node = lookupExpr(self.a, id)?
+    match node {
+      Expr.Lit(Lit.Int(n)) => Ok("%(n)"),
+      Expr.Lit(Lit.Str(s)) => Ok(self.quote(s)),
+      Expr.Lit(Lit.Bool(b)) => Ok(if b { "true" } else { "false" }),
+      Expr.Local("this" | "self") => Ok("this"),
+      Expr.Local(n) => Ok(n),
+      Expr.Field(o, f) => Ok("%(self.expr(o)?).%(f)"),
+      Expr.Binop(op, l, r) => Ok("%(self.expr(l)?) %(self.op(op)) %(self.expr(r)?)"),
+      Expr.Call(f, args) => {
+        let callee = self.expr(f)?
+        let renderedArgs = printArgs(self, args)?
+        Ok("%(callee)(%(renderedArgs))")
+      },
+      Expr.Return(Some(v)) => Ok("return %(self.expr(v)?)"),
+      Expr.Return(None) => Ok("return"),
+      Expr.Block(ids) => self.block(ids.asSlice()),
+      Expr.Throw(v) => {
+        self.c.runtime.insert("BoringError")
+        Ok("throw new BoringError(%(self.expr(v)?))")
+      },
+    }
+  }
+}
+
+// 4. Rust printer (overrides `block` and rejects `Throw`)
+
+class RustPrinter {
+  a: Arena
+  c: Ctx
+}
+
+impl Printer for RustPrinter {
+  fn arena(self) -> Arena { self.a }
+  fn ctx(self) -> Ctx { self.c }
+  fn quote(self, s: String) -> String { "String::from(\"%(s)\")" }
+
+  // Tail expression override: drop trailing `return` in Rust blocks.
+  fn block(self, ids: ReadOnlySlice<ExprId>) -> Result<String, PrintErr> {
+    if ids.length == 0 {
+      return Ok("{}")
+    }
+    let last = ids[ids.length - 1]
+    let lastNode = lookupExpr(self.a, last)?
+    let tail = match lastNode {
+      Expr.Return(Some(v)) => self.stmt(v),
+      _ => "%(self.stmt(last));",
+    }
+    let headIds = ids.slice(0, ids.length - 1)
+    let headLines = blockLines(self, headIds)
+    let all = MutArray::<String>.new()
+    for line in headLines { all.push(line) }
+    all.push(tail)
+    Ok("{\n%(indent(all.freeze().join("\n")))\n}")
+  }
+
+  fn expr(self, id: ExprId) -> Result<String, PrintErr> {
+    let node = lookupExpr(self.a, id)?
+    match node {
+      Expr.Call(f, args) if args.length > 0 && self.a.exprs[f] is Expr.Field(o, "push" | "append") => {
+        Ok("%(self.expr(o)?).push(%(self.expr(args[0])?))")
+      },
+      Expr.Field(o, "length") => Ok("(%(self.expr(o)?).len() as i64)"),
+      Expr.Lit(Lit.Int(n)) => Ok("%(n)i64"),
+      Expr.Lit(Lit.Str(s)) => Ok(self.quote(s)),
+      Expr.Lit(Lit.Bool(b)) => Ok(if b { "true" } else { "false" }),
+      Expr.Local("this" | "self") => Ok("self"),
+      Expr.Local(n) => Ok(n),
+      Expr.Field(o, f) => Ok("%(self.expr(o)?).%(f)"),
+      Expr.Binop(BinOp.Add, l, r) if self.a.exprs[l] is Expr.Lit(Lit.Str(_)) => {
+        Ok("format!(\"{}{}\", %(self.expr(l)?), %(self.expr(r)?))")
+      },
+      Expr.Binop(op, l, r) => Ok("%(self.expr(l)?) %(self.op(op)) %(self.expr(r)?)"),
+      Expr.Call(f, args) => {
+        let callee = self.expr(f)?
+        let renderedArgs = printArgs(self, args)?
+        Ok("%(callee)(%(renderedArgs))")
+      },
+      Expr.Return(Some(v)) => Ok("return %(self.expr(v)?)"),
+      Expr.Return(None) => Ok("return"),
+      Expr.Block(ids) => self.block(ids.asSlice()),
+      Expr.Throw(_) => Err(PrintErr.Unsupported(id, "throw: Rust target has no exceptions")),
+    }
+  }
+}
+
+// 5. Entry point: isolated `Ctx` per compilation
+
+record PrintOutput {
+  ts: String
+  rust: String
+  runtimeImports: Array<String>
+  diagnostics: Array<PrintErr>
+}
+
+fn printAll(arena: Arena, root: ExprId) -> PrintOutput {
+  let ctx = Ctx.new()
+  let ts = TsPrinter { a: arena, c: ctx }.stmt(root)
+  let rust = RustPrinter { a: arena, c: ctx }.stmt(root)
+  PrintOutput {
+    ts,
+    rust,
+    runtimeImports: ctx.runtime.freeze(),
+    diagnostics: ctx.diagnostics.freeze(),
+  }
+}

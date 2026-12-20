@@ -1,0 +1,39 @@
+// Scenario 37: Beep VM `type` Evaluation, RecordType `+`/`-`, `match T`, 3-Tier Pre-Bake & Tagged `@open enum`
+
+record User {
+  id: Int,
+  name: String,
+  email: String,
+}
+
+record Order {
+  orderId: String,
+  total: Int,
+}
+
+// RecordType `-` operator overloading
+type UserDraft = User - { id }
+
+// RecordType `+` operator overloading inside a Beep VM `type` function
+type Stamped<T> = T + { at: Int }
+type StampedOrder = Stamped<Order>
+
+// `keys(...)` produces a finite string-literal enum lowered at Tier 2
+type UserField = keys(User - { id })
+
+// Compile-time `match T` branching on concrete instantiated types
+type WireRepr<T> = match T {
+  Int => String,
+  Bool => Int,
+  _ => T,
+}
+
+// `@open enum` with tagged payload variants for forward-compatible wire evolution
+@open
+enum DomainEvent {
+  Created { id: Int, title: String },
+  Deleted { id: Int },
+  // Unknown wire tags decode to:
+  //   Unknown(tag: String, raw: RawJson)
+  // preserving raw payload for lossless round-trip encoding.
+}

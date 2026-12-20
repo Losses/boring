@@ -1,0 +1,435 @@
+// Recursive tree-shaped business data: nested comments, category tree, and org hierarchy.
+// Recursion goes through enums; JSON shapes decode strictly via `@codec(unknown: reject)`.
+
+record LiveComment {
+  id: Int
+  text: String
+  replies: Array<Comment>
+  extra: Map<String, Json>
+}
+
+record DeletedComment {
+  id: Int
+  deletedBy: String
+  replies: Array<Comment>
+  extra: Map<String, Json>
+}
+
+@codec(unknown: reject)
+enum Comment {
+  Live(LiveComment)
+  Deleted(DeletedComment)
+}
+
+record CategoryNode {
+  id: Int
+  name: String
+  children: Array<Category>
+}
+
+@codec(unknown: reject)
+enum Category {
+  Node(CategoryNode)
+}
+
+record EmployeeNode {
+  id: Int
+  name: String
+  manager: Option<Employee>
+}
+
+@codec(unknown: reject)
+enum Employee {
+  Node(EmployeeNode)
+}
+
+record ReplyForm {
+  parent: Int
+  text: String
+}
+
+record MoveCmd {
+  id: Int
+  to: Int
+}
+
+record VisibleRow {
+  id: Int
+  depth: Int
+  text: String
+  open: Bool
+  replies: Int
+}
+
+// Dedicated enum avoids nested Option<Option<Int>> from Map.get.
+enum Parent {
+  Root
+  Under(id: Int)
+}
+
+enum StoreErr {
+  Decode(message: String)
+  UnknownNode(id: Int)
+  UnknownParent(id: Int)
+  WouldCreateCycle(id: Int, to: Int)
+  Http(message: String)
+}
+
+fn commentId(c: Comment) -> Int {
+  return match c {
+    Comment.Live(x)    => x.id
+    Comment.Deleted(x) => x.id
+  }
+}
+
+fn commentText(c: Comment) -> String {
+  return match c {
+    Comment.Live(x)    => x.text
+    Comment.Deleted(x) => "[deleted by %(x.deletedBy)]"
+  }
+}
+
+fn commentKids(c: Comment) -> Array<Comment> {
+  return match c {
+    Comment.Live(x)    => x.replies
+    Comment.Deleted(x) => x.replies
+  }
+}
+
+fn withKids(c: Comment, nextKids: Array<Comment>) -> Comment {
+  return match c {
+    Comment.Live(x)    => Comment.Live(LiveComment { ..x, replies: nextKids })
+    Comment.Deleted(x) => Comment.Deleted(DeletedComment { ..x, replies: nextKids })
+  }
+}
+
+fn countNodes(forest: Array<Comment>) -> Int {
+  var total = 0
+  for c in forest {
+    total = total + 1 + countNodes(commentKids(c))
+  }
+  return total
+}
+
+fn removeNode(forest: Array<Comment>, targetId: Int) -> (Array<Comment>, Option<Comment>) {
+  let out = MutArray::<Comment>.new()
+  var removed: Option<Comment> = None
+  for c in forest {
+    if commentId(c) == targetId {
+      removed = Some(c)
+    } else {
+      let (nextKids, found) = removeNode(commentKids(c), targetId)
+      match found {
+        Some(n) => {
+          removed = Some(n)
+          out.push(withKids(c, nextKids))
+        }
+        None => { out.push(c) }
+      }
+    }
+  }
+  return (out.freeze(), removed)
+}
+
+fn insertUnder(forest: Array<Comment>, parentId: Int, node: Comment) -> Option<Array<Comment>> {
+  if parentId == 0 {
+    let out = MutArray::<Comment>.new()
+    for c in forest { out.push(c) }
+    out.push(node)
+    return Some(out.freeze())
+  }
+  let out = MutArray::<Comment>.new()
+  var inserted = false
+  for c in forest {
+    if commentId(c) == parentId {
+      let nextKids = MutArray::<Comment>.new()
+      for k in commentKids(c) { nextKids.push(k) }
+      nextKids.push(node)
+      out.push(withKids(c, nextKids.freeze()))
+      inserted = true
+    } else {
+      match insertUnder(commentKids(c), parentId, node) {
+        Some(nextKids) => {
+          out.push(withKids(c, nextKids))
+          inserted = true
+        }
+        None => { out.push(c) }
+      }
+    }
+  }
+  return if inserted { Some(out.freeze()) } else { None }
+}
+
+fn preorder(forest: Array<Comment>, into: MutArray<Comment>) {
+  for c in forest {
+    into.push(c)
+    preorder(commentKids(c), into)
+  }
+}
+
+fn parentIndex(forest: Array<Comment>, p: Parent, into: Map<Int, Parent>) {
+  for c in forest {
+    let cid = commentId(c)
+    into[cid] = p
+    parentIndex(commentKids(c), Parent.Under(id: cid), into)
+  }
+}
+
+fn skipLevelBoss(e: Employee) -> Option<String> {
+  return match e {
+    Employee.Node(x) => match x.manager {
+      Some(Employee.Node(m)) => match m.manager {
+        Some(Employee.Node(grand)) => Some(grand.name)
+        None                       => None
+      }
+      None => None
+    }
+  }
+}
+
+island Loader {
+  in  load: Unit
+  out tree: Array<Comment>
+  out broken: Array<Lenient<Comment>>
+  out error: String
+  calls api: Http
+
+  @on(load) fn onLoad(_: Unit) {
+    spawn fetchThread()
+  }
+
+  flow fn fetchThread() {
+    let res = await api.get("/thread/1")
+    let body = match res {
+      Ok(r)  => r.body
+      Err(e) => {
+        error <- "load failed: %(e)"
+        return
+      }
+    }
+    match decodeJson::<Array<Lenient<Comment>>>(body) {
+      Ok(items) => {
+        let goods = MutArray::<Comment>.new()
+        let bads = MutArray<Lenient<Comment>>()
+        for item in items {
+          match item {
+            Ok(c)  => { goods.push(c) }
+            Err(e) => {
+              error <- "root skipped: %(e.display())"
+              bads.push(Err(e))
+            }
+          }
+        }
+        tree <- goods.freeze()
+        broken <- bads.freeze()
+      }
+      Err(e) => { error <- e.display() }
+    }
+  }
+}
+
+island Store {
+  in  tree:   Array<Comment>
+  in  broken: Array<Lenient<Comment>>
+  in  move:   MoveCmd
+  in  reply:  ReplyForm
+  in  remove: Int
+  in  save:   Unit
+  out tree:   Array<Comment>
+  out nodes:  Array<Comment>
+  out error:  String
+  out saved:  String
+  calls api: Http
+
+  state {
+    forest: Array<Comment> = []
+    broken: Array<Lenient<Comment>> = []
+    parentOf: Map<Int, Parent> = {}
+  }
+
+  @on(tree) fn onTree(f: Array<Comment>) {
+    state.forest = f
+    publish()
+  }
+
+  @on(broken) fn onBroken(b: Array<Lenient<Comment>>) {
+    state.broken = b
+  }
+
+  @on(move) fn onMove(m: MoveCmd) {
+    match state.parentOf.get(m.id) {
+      None    => { error <- "unknown node"; return }
+      Some(_) => {}
+    }
+    if m.to != 0 {
+      match state.parentOf.get(m.to) {
+        None    => { error <- "unknown parent"; return }
+        Some(_) => {}
+      }
+    }
+    // Walk ancestors to reject moves that would introduce a cycle before mutating.
+    var p = m.to
+    while p != 0 {
+      if p == m.id {
+        error <- "would create a cycle"
+        return
+      }
+      p = match state.parentOf.get(p) {
+        Some(Parent.Under(q)) => q
+        _                     => 0
+      }
+    }
+    let (rest, movedOpt) = removeNode(state.forest, m.id)
+    let moved = match movedOpt {
+      Some(n) => n
+      None    => { error <- "unknown node"; return }
+    }
+    match insertUnder(rest, m.to, moved) {
+      Some(next) => {
+        state.forest = next
+        publish()
+      }
+      None => { error <- "unknown parent" }
+    }
+  }
+
+  @on(reply) fn onReply(r: ReplyForm) {
+    spawn postReply(r)
+  }
+
+  flow fn postReply(r: ReplyForm) -> Result<Unit, StoreErr> {
+    let body = encodeForm::<ReplyForm>(r)
+    let res = (await api.post("/thread/1/replies", body)).mapErr(fn(e) => StoreErr.Http(message: "%(e)"))?
+    let c = decodeJson::<Comment>(res.body).mapErr(fn(e) => StoreErr.Decode(message: e.display()))?
+    match insertUnder(state.forest, r.parent, c) {
+      Some(next) => {
+        state.forest = next
+        publish()
+        return Ok(())
+      }
+      None => {
+        error <- "unknown parent"
+        return Err(StoreErr.UnknownParent(id: r.parent))
+      }
+    }
+  }
+
+  @on(remove) fn onRemove(targetId: Int) {
+    let (rest, _) = removeNode(state.forest, targetId)
+    state.forest = rest
+    publish()
+  }
+
+  @on(save) fn onSave(_: Unit) {
+    spawn saveThread()
+  }
+
+  flow fn saveThread() {
+    let payload = MutArray<Lenient<Comment>>()
+    for c in state.forest { payload.push(Ok(c)) }
+    for b in state.broken { payload.push(b) }
+    let body = encodeJson::<Array<Lenient<Comment>>>(payload.freeze())
+    let res = await api.put("/thread/1", body)
+    saved <- match res {
+      Ok(_)  => "saved"
+      Err(e) => "save failed: %(e)"
+    }
+  }
+
+  fn publish() {
+    let index: Map<Int, Parent> = {}
+    parentIndex(state.forest, Parent.Root, index)
+    state.parentOf = index
+    let flat = MutArray::<Comment>.new()
+    preorder(state.forest, flat)
+    tree <- state.forest
+    nodes <- flat.freeze()
+  }
+}
+
+island Fold[key: Int] lifecycle explicit {
+  in  node:   Comment
+  in  toggle: Unit
+  out fold:   Bool
+
+  state {
+    expanded: Bool = true
+  }
+
+  @on(startup) fn onInit() {
+    fold <- state.expanded
+  }
+
+  @on(node) fn onNode(_: Comment) {}
+
+  @on(toggle) fn onToggle(_: Unit) {
+    state.expanded = !state.expanded
+    fold <- state.expanded
+  }
+}
+
+island View {
+  in  tree: Array<Comment>
+  in  fold: Keyed<Bool>
+  out rows: Array<VisibleRow>
+
+  state {
+    forest: Option<Array<Comment>> = None
+    folds: Map<Int, Bool> = {}
+  }
+
+  @on(tree) fn onTree(f: Array<Comment>) {
+    state.forest = Some(f)
+  }
+
+  @on(fold) fn onFold(kv: Keyed<Bool>) {
+    state.folds[kv.key] = kv.value
+  }
+
+  @on(tree, fold) fn onTreeFold() {
+    let f = match state.forest {
+      Some(v) => v
+      None    => return
+    }
+    let out = MutArray::<VisibleRow>.new()
+    walkVisible(f, 0, state.folds, out)
+    rows <- out.freeze()
+  }
+}
+
+fn walkVisible(forest: Array<Comment>, depth: Int, folds: Map<Int, Bool>, out: MutArray<VisibleRow>) {
+  for c in forest {
+    let cid = commentId(c)
+    let isOpen = match folds.get(cid) {
+      Some(v) => v
+      None    => true
+    }
+    out.push(VisibleRow {
+      id: cid,
+      depth,
+      text: commentText(c),
+      open: isOpen,
+      replies: countNodes(commentKids(c)),
+    })
+    if isOpen {
+      walkVisible(commentKids(c), depth + 1, folds, out)
+    }
+  }
+}
+
+graph Thread {
+  user.load     -> Loader.load                                  policy dropOldest(1)
+  Loader.tree   -> Store.tree                                   policy latest
+  Loader.broken -> Store.broken                                 policy latest
+  user.move     -> Store.move                                   policy bounded(8)
+  user.reply    -> Store.reply                                  policy bounded(8)
+  user.remove   -> Store.remove                                 policy bounded(8)
+  user.save     -> Store.save                                   policy dropNewest(1)
+  Store.tree    -> View.tree                                    policy latest
+  Store.nodes   |> each(c -> commentId(c), skipSame) -> Fold.node policy latest
+  user.toggle   |> keyed(x -> x) -> Fold.toggle                 policy bounded(4)
+  Fold.fold     -> View.fold                                    policy bounded(64)
+  View.rows     -> ui.rows                                      policy latest
+  Loader.api    <-> api                                         policy bounded(4)
+  Store.api     <-> api                                         policy bounded(4)
+}

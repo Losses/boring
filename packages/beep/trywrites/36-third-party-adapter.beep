@@ -1,0 +1,33 @@
+// Scenario 36: Third-Party Adapter (Package C bridging A.Codec and B.Money)
+// Package A defines interface Codec { fn encode(self) -> Bytes }
+// Package B defines record Money { amount: Decimal, currency: String }
+// Package C cannot write `impl A.Codec for B.Money` (rejected by Rust-style orphan rule).
+// Instead, Package C uses:
+//   1. A zero-cost `@:valueType` single-field newtype `MoneyWire` wrapping `B.Money`
+//   2. An explicit adapter value `CompactMoneyFmt` implementing local/foreign formatting cleanly
+
+import A { Codec }
+import B { Money }
+
+// REJECTED by orphan rule:
+// impl A.Codec for B.Money {
+//   fn encode(self) -> Bytes = ...
+// }
+
+// ACCEPTED: local zero-cost single-field newtype wrapper
+@:valueType
+pub record MoneyWire {
+  inner: B.Money
+}
+
+impl A.Codec for MoneyWire {
+  fn encode(self) -> Bytes = encodeCompact(self.inner)
+}
+
+// Explicit adapter value (alternative to newtype when caller controls the formatter)
+pub record CompactMoneyFmt {
+  prefix: String
+}
+
+pub fn formatMoney(fmt: CompactMoneyFmt, m: B.Money) -> String =
+  "%(fmt.prefix)%(m.amount) %(m.currency)"

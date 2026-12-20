@@ -1,0 +1,13 @@
+// Scenario 34: Forward-Compatible @open Enum Wire Evolution, Decimal128 Bounds & Monomorphization Guard
+
+@open
+enum EventKind {
+  OrderCreated,
+  OrderPaid,
+}
+
+record WireEvent {
+  seq: Int,          // strict JSON integer lexical check (rejects 3.0 / 1e2)
+  kind: EventKind,   // unknown wire strings decode to EventKind.Unknown(tag, raw)
+  amount: Decimal,   // IEEE 754 Decimal128 (34 significant digits)
+}

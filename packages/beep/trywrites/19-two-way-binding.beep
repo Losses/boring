@@ -1,0 +1,305 @@
+fn toF(c: Decimal) -> Decimal {
+  return (c * 9d).div(5d, 2, RoundingMode.HalfUp) + 32d
+}
+
+fn toC(f: Decimal) -> Decimal {
+  return ((f - 32d) * 5d).div(9d, 2, RoundingMode.HalfUp)
+}
+
+island CField {
+  in user: Decimal
+  in sync: Decimal
+  out value: Decimal
+  out text: Decimal
+
+  @on(user)
+  fn onUser(v: Decimal) {
+    text <- v
+    value <- toF(v)
+  }
+
+  @on(sync)
+  fn onSync(v: Decimal) {
+    text <- v
+  }
+}
+
+island FField {
+  in user: Decimal
+  in sync: Decimal
+  out value: Decimal
+  out text: Decimal
+
+  @on(user)
+  fn onUser(v: Decimal) {
+    text <- v
+    value <- toC(v)
+  }
+
+  @on(sync)
+  fn onSync(v: Decimal) {
+    text <- v
+  }
+}
+
+graph TwoBoxes {
+  ui.c -> CField.user policy latest
+  ui.f -> FField.user policy latest
+  CField.value -> FField.sync policy latest
+  FField.value -> CField.sync policy latest
+  CField.text -> ui.cText policy latest
+  FField.text -> ui.fText policy latest
+}
+
+fn sendValue(outPort: Out<Decimal>, x: Decimal) {
+  outPort <- x
+}
+
+enum TempOrigin {
+  C,
+  F,
+}
+
+island Temperature {
+  in setC: Decimal
+  in setF: Decimal
+  out cText: Decimal
+  out fText: Decimal
+
+  state {
+    c: Decimal = 0d
+    origin: TempOrigin = TempOrigin.C
+    raw: Decimal = 0d
+  }
+
+  @on(setC)
+  fn onSetC(v: Decimal) {
+    state.c = v
+    state.origin = TempOrigin.C
+    state.raw = v
+  }
+
+  @on(setF)
+  fn onSetF(v: Decimal) {
+    state.c = toC(v)
+    state.origin = TempOrigin.F
+    state.raw = v
+  }
+
+  @on(setC, setF)
+  fn publish() {
+    cText <- if state.origin == TempOrigin.C { state.raw } else { state.c }
+    fText <- if state.origin == TempOrigin.F { state.raw } else { toF(state.c) }
+  }
+}
+
+enum ShippingMethod {
+  Express,
+  Standard,
+  Freight,
+}
+
+island MethodField {
+  in user: ShippingMethod
+  in weight: Int
+  out method: ShippingMethod
+  out options: Array<ShippingMethod>
+
+  @on(user)
+  fn onUser(m: ShippingMethod) {
+    method <- m
+  }
+
+  @on(weight)
+  fn onWeight(w: Int) {
+    options <- optionsFor(w)
+  }
+}
+
+island WeightField {
+  in user: Int
+  in method: ShippingMethod
+  out weight: Int
+  out valid: Bool
+
+  state {
+    w: Int = 1
+  }
+
+  @on(user)
+  fn onUser(x: Int) {
+    state.w = x
+    weight <- x
+  }
+
+  @on(method)
+  fn onMethod(m: ShippingMethod) {
+    valid <- weightOk(m, state.w)
+  }
+}
+
+island AutoMethod {
+  in weight: Int
+  out method: ShippingMethod
+
+  state {
+    m: Option<ShippingMethod> = Option.None
+  }
+
+  @on(weight)
+  fn onWeight(w: Int) {
+    let next = if w >= 10 { ShippingMethod.Freight } else { ShippingMethod.Express }
+    if state.m != Option.Some(next) {
+      state.m = Option.Some(next)
+      method <- next
+    }
+  }
+}
+
+island AutoWeight {
+  in user: Int
+  in method: ShippingMethod
+  in restore: Unit
+  out weight: Int
+  out shown: Int
+
+  state {
+    w: Int = 0
+    userW: Int = 0
+  }
+
+  @on(user)
+  fn onUser(x: Int) {
+    state.w = x
+    state.userW = x
+    weight <- x
+    shown <- x
+  }
+
+  @on(method)
+  fn onMethod(m: ShippingMethod) {
+    state.w = if m == ShippingMethod.Freight { state.w - 6 } else { state.w + 6 }
+    weight <- state.w
+    shown <- state.w
+  }
+
+  @on(restore)
+  fn onRestore(_: Unit) {
+    state.w = state.userW
+    shown <- state.w
+  }
+}
+
+island Conflict {
+  in fault: Fault
+  out error: String
+  out restore: Unit
+
+  @on(fault)
+  fn onFault(f: Fault) {
+    if f.kind == FaultKind.Livelock {
+      error <- "Shipping method and weight auto-correction rules conflict"
+      restore <- ()
+    }
+  }
+}
+
+graph Auto {
+  ui.weight -> AutoWeight.user policy latest
+  AutoWeight.weight -> AutoMethod.weight |> distinct policy latest delay(1tick) limit(50)
+  AutoMethod.method -> AutoWeight.method |> distinct policy latest
+  AutoMethod.$fault -> Conflict.fault policy bounded(4)
+  Conflict.restore -> AutoWeight.restore policy latest
+  Conflict.error -> ui.error policy latest
+}
+
+record AutoFormView {
+  m: ShippingMethod,
+  w: Int,
+}
+
+island AutoForm {
+  in weight: Int
+  out view: AutoFormView
+  out error: String
+
+  state {
+    m: ShippingMethod = ShippingMethod.Express
+    w: Int = 0
+  }
+
+  @on(weight)
+  fn onWeight(w0: Int) {
+    var mm: ShippingMethod = state.m
+    var ww: Int = w0
+    let seen = MutArray::<(ShippingMethod, Int)>.new(10)
+    for _ in 0..10 {
+      if seen.contains((mm, ww)) {
+        error <- "Auto-correction rules failed to converge"
+        return
+      }
+      seen.push((mm, ww))
+      let next = if ww >= 10 { ShippingMethod.Freight } else { ShippingMethod.Express }
+      if next == mm {
+        state.m = mm
+        state.w = ww
+        view <- AutoFormView { m: mm, w: ww }
+        return
+      }
+      ww = if next == ShippingMethod.Freight { ww - 6 } else { ww + 6 }
+      mm = next
+    }
+    error <- "Auto-correction rules exceeded maximum iterations"
+  }
+}
+
+island Drain {
+  in items: Array<Int>
+  in next: Unit
+  out next: Unit
+  out done: Int
+
+  state {
+    left: Array<Int> = []
+    sum: Int = 0
+  }
+
+  @on(items)
+  fn onItems(xs: Array<Int>) {
+    state.left = xs
+    state.sum = 0
+    next <- ()
+  }
+
+  @on(next)
+  fn onNext(_: Unit) {
+    match state.left.shift() {
+      Option.Some(x) => {
+        state.sum = state.sum + x
+        next <- ()
+      },
+      Option.None => {
+        done <- state.sum
+      },
+    }
+  }
+}
+
+graph DrainLoop {
+  Drain.next -> Drain.next policy latest delay(1tick) limit(decreasing: left.length)
+}
+
+fn optionsFor(weight: Int) -> Array<ShippingMethod> {
+  if weight >= 10 {
+    return [ShippingMethod.Freight, ShippingMethod.Standard]
+  }
+  return [ShippingMethod.Express, ShippingMethod.Standard]
+}
+
+fn weightOk(method: ShippingMethod, weight: Int) -> Bool {
+  return match method {
+    ShippingMethod.Freight => weight >= 10,
+    ShippingMethod.Express => weight < 10,
+    ShippingMethod.Standard => weight >= 0,
+  }
+}

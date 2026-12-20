@@ -1,0 +1,420 @@
+// Shopping cart and checkout state machine with quote, price-change confirmation, reservation, payment, and cancellation.
+
+record Line {
+  sku: String
+  qty: Int
+}
+
+record Price {
+  subtotal: Int
+  discount: Int
+  shipping: Int
+  tax: Int
+  total: Int
+}
+
+record Quote {
+  total: Int
+}
+
+record Unavailable {
+  sku: String
+  available: Int
+}
+
+record UnavailableBody {
+  unavailable: Array<Unavailable>
+}
+
+record PayBody {
+  orderId: String
+}
+
+record PayStatusBody {
+  status: String
+}
+
+record CartSnapshot {
+  lines: Array<Line>
+  price: Price
+}
+
+enum CartCmd {
+  Adjust(items: Array<Unavailable>)
+  Clear
+}
+
+// Non-recursive wrapper guarantees CancelPending can only hold in-flight payment states.
+enum InFlight {
+  Paying(quote: Quote)
+  Verifying(quote: Quote, attempt: Int)
+}
+
+enum Checkout {
+  Browsing(notice: Option<String>)
+  Quoting
+  Reviewing(quote: Quote, priceChanged: Bool)
+  Reserving(quote: Quote)
+  Paying(quote: Quote)
+  Verifying(quote: Quote, attempt: Int)
+  CancelPending(inner: InFlight)
+  Confirmed(orderId: String)
+  Failed(message: String)
+  Cancelled(refunded: Bool)
+}
+
+record CartView {
+  lines: Array<Line>
+  price: Price
+}
+
+record CheckoutView {
+  status: Checkout
+}
+
+record HttpRes {
+  status: Int
+  body: String
+}
+
+record HttpErr {
+  status: Option<Int>
+  body: String
+  message: String
+}
+
+interface Http {
+  flow fn post(path: String, body: String) -> Result<HttpRes, HttpErr>
+  flow fn get(path: String) -> Result<HttpRes, HttpErr>
+  fn firePost(path: String, body: String)
+}
+
+fn zeroPrice() -> Price {
+  return Price { subtotal: 0, discount: 0, shipping: 0, tax: 0, total: 0 }
+}
+
+fn computePrice(lines: Array<Line>, catalog: Map<String, Int>) -> Price {
+  var subtotal = 0
+  for line in lines {
+    let unit = match catalog.get(line.sku) {
+      Some(p) => p,
+      None => 0,
+    }
+    subtotal = subtotal + unit * line.qty
+  }
+  let discount = if subtotal >= 10000 { subtotal / 10 } else { 0 }
+  let afterDiscount = subtotal - discount
+  let shipping = if afterDiscount == 0 || afterDiscount >= 5000 { 0 } else { 500 }
+  let tax = afterDiscount / 20
+  let total = afterDiscount + shipping + tax
+  return Price {
+    subtotal: subtotal,
+    discount: discount,
+    shipping: shipping,
+    tax: tax,
+    total: total,
+  }
+}
+
+island Cart {
+  in add: String
+  in setQty: Line
+  in cmd: CartCmd
+  out view: CartView
+  out snapshot: CartSnapshot
+
+  state {
+    lines: Array<Line> = []
+    catalog: Map<String, Int> = {}
+  }
+
+  fn publish() {
+    let p = computePrice(state.lines, state.catalog)
+    view <- CartView { lines: state.lines, price: p }
+    snapshot <- CartSnapshot { lines: state.lines, price: p }
+  }
+
+  @on(add) fn onAdd(sku: String) {
+    let next = MutArray::<Line>.new()
+    var found = false
+    for line in state.lines {
+      if line.sku == sku {
+        next.push(Line { sku: sku, qty: line.qty + 1 })
+        found = true
+      } else {
+        next.push(line)
+      }
+    }
+    if !found {
+      next.push(Line { sku: sku, qty: 1 })
+    }
+    state.lines = next.freeze()
+    publish()
+  }
+
+  @on(setQty) fn onSetQty(update: Line) {
+    let next = MutArray::<Line>.new()
+    for line in state.lines {
+      if line.sku == update.sku {
+        if update.qty > 0 {
+          next.push(Line { sku: update.sku, qty: update.qty })
+        }
+      } else {
+        next.push(line)
+      }
+    }
+    state.lines = next.freeze()
+    publish()
+  }
+
+  @on(cmd) fn onCmd(c: CartCmd) {
+    match c {
+      CartCmd.Clear => state.lines = [],
+      CartCmd.Adjust(items) => {
+        let caps: MutMap<String, Int> = MutMap.new()
+        for u in items {
+          caps.set(u.sku, u.available)
+        }
+        let next = MutArray::<Line>.new()
+        for line in state.lines {
+          match caps.get(line.sku) {
+            Some(avail) => {
+              if avail > 0 {
+                let qty = if line.qty < avail { line.qty } else { avail }
+                next.push(Line { sku: line.sku, qty: qty })
+              }
+            },
+            None => next.push(line),
+          }
+        }
+        state.lines = next.freeze()
+      },
+    }
+    publish()
+  }
+}
+
+island CheckoutFlow {
+  in cart: CartSnapshot
+  in checkout: Unit
+  in confirm: Unit
+  in acceptPrice: Unit
+  in cancel: Unit
+  out cartCmd: CartCmd
+  out view: CheckoutView
+  uses api: Http
+
+  state {
+    st: Checkout = Checkout.Browsing(notice: None)
+    cart: CartSnapshot = CartSnapshot { lines: [], price: zeroPrice() }
+  }
+
+  fn go(next: Checkout) {
+    state.st = next
+    view <- CheckoutView { status: next }
+  }
+
+  fn step(next: InFlight) {
+    let wrapped = match state.st {
+      Checkout.CancelPending(_) => Checkout.CancelPending(inner: next),
+      _ => match next {
+        InFlight.Paying(q) => Checkout.Paying(quote: q),
+        InFlight.Verifying(q, a) => Checkout.Verifying(quote: q, attempt: a),
+      },
+    }
+    go(wrapped)
+  }
+
+  fn settle(payKey: String, rsvKey: String, outcome: Result<String, String>) {
+    let isCancelling = match state.st {
+      Checkout.CancelPending(_) => true,
+      _ => false,
+    }
+    match outcome {
+      Ok(_) if isCancelling => {
+        api.firePost("/refund", encode({ key: payKey }))
+        go(Checkout.Cancelled(refunded: true))
+      },
+      Ok(orderId) => {
+        go(Checkout.Confirmed(orderId: orderId))
+        cartCmd <- CartCmd.Clear
+      },
+      Err(msg) => {
+        api.firePost("/release", encode({ key: rsvKey }))
+        if isCancelling {
+          go(Checkout.Cancelled(refunded: false))
+        } else {
+          go(Checkout.Failed(message: msg))
+        }
+      },
+    }
+  }
+
+  fn canStart() -> Bool {
+    match state.st {
+      Checkout.Browsing(_) => return true,
+      Checkout.Failed(_) => return true,
+      Checkout.Cancelled(_) => return true,
+      Checkout.Confirmed(_) => return true,
+      _ => return false,
+    }
+  }
+
+  @on(cart) fn onCart(snap: CartSnapshot) {
+    state.cart = snap
+  }
+
+  @on(checkout) fn onCheckout(_: Unit) {
+    if !canStart() || state.cart.lines.length == 0 {
+      return
+    }
+
+    flow checkoutRun {
+      let lines = state.cart.lines
+      let expectedTotal = state.cart.price.total
+      go(Checkout.Quoting)
+
+      let quoteRes = race {
+        r = await api.post("/quote", encode({ lines: lines })) => r,
+        _ = await cancel => {
+          go(Checkout.Browsing(notice: None))
+          return
+        },
+      }
+      let quote = match quoteRes {
+        Ok(ok) => match decode::<Quote>(ok.body) {
+          Ok(q) => q,
+          Err(_) => {
+            go(Checkout.Failed(message: "invalid quote response"))
+            return
+          },
+        },
+        Err(_) => {
+          go(Checkout.Failed(message: "quote failed"))
+          return
+        },
+      }
+
+      let changed = quote.total != expectedTotal
+      go(Checkout.Reviewing(quote: quote, priceChanged: changed))
+      if changed {
+        let accepted = race {
+          _ = await acceptPrice => true,
+          _ = await cancel => false,
+        }
+        if !accepted {
+          go(Checkout.Browsing(notice: None))
+          return
+        }
+        go(Checkout.Reviewing(quote: quote, priceChanged: false))
+      }
+
+      let confirmed = race {
+        _ = await confirm => true,
+        _ = await cancel => false,
+      }
+      if !confirmed {
+        go(Checkout.Browsing(notice: None))
+        return
+      }
+
+      let rsvKey = "rsv-%(uuid())"
+      go(Checkout.Reserving(quote: quote))
+      let reserveRes = race {
+        r = await api.post("/reserve", encode({ key: rsvKey, lines: lines })) => r,
+        _ = await cancel => {
+          api.firePost("/release", encode({ key: rsvKey }))
+          go(Checkout.Cancelled(refunded: false))
+          return
+        },
+      }
+      match reserveRes {
+        Ok(_) => {},
+        Err(e) if e.status == Some(409) => {
+          match decode::<UnavailableBody>(e.body) {
+            Ok(body) => { cartCmd <- CartCmd.Adjust(items: body.unavailable) },
+            Err(_) => {},
+          }
+          go(Checkout.Browsing(notice: Some("some items are out of stock; quantities adjusted")))
+          return
+        },
+        Err(_) => {
+          go(Checkout.Failed(message: "inventory service unavailable"))
+          return
+        },
+      }
+
+      // Once payment may have been dispatched, cancel wraps state in CancelPending instead of aborting.
+      let payKey = "pay-%(uuid())"
+      step(InFlight.Paying(quote: quote))
+      let payRes = race {
+        r = await api.post("/pay", encode({ key: payKey, amount: quote.total, reservation: rsvKey })) => Some(r),
+        _ = await sleep(8000ms) => None,
+      }
+      match payRes {
+        Some(Ok(ok)) => match decode::<PayBody>(ok.body) {
+          Ok(body) => {
+            settle(payKey, rsvKey, Ok(body.orderId))
+            return
+          },
+          Err(_) => {},
+        },
+        Some(Err(e)) if e.status == Some(402) => {
+          settle(payKey, rsvKey, Err("payment declined"))
+          return
+        },
+        _ => {},
+      }
+
+      for attempt in 1..=3 {
+        step(InFlight.Verifying(quote: quote, attempt: attempt))
+        let statusRes = await api.get("/payments/%(payKey)")
+        match statusRes {
+          Ok(ok) => match decode::<PayStatusBody>(ok.body) {
+            Ok(body) if body.status == "succeeded" => {
+              settle(payKey, rsvKey, Ok(payKey))
+              return
+            },
+            Ok(body) if body.status == "failed" => {
+              settle(payKey, rsvKey, Err("payment failed"))
+              return
+            },
+            _ => {},
+          },
+          Err(_) => {},
+        }
+        if attempt < 3 {
+          await sleep(2000ms)
+        }
+      }
+      go(Checkout.Failed(message: "payment status unknown; check orders shortly"))
+    }
+  }
+
+  @on(confirm) fn onConfirm(_: Unit) {
+    log("confirm ignored in current state")
+  }
+
+  @on(acceptPrice) fn onAcceptPrice(_: Unit) {}
+
+  @on(cancel) fn onCancel(_: Unit) {
+    match state.st {
+      Checkout.Paying(q) => go(Checkout.CancelPending(inner: InFlight.Paying(quote: q))),
+      Checkout.Verifying(q, a) => go(Checkout.CancelPending(inner: InFlight.Verifying(quote: q, attempt: a))),
+      _ => {},
+    }
+  }
+}
+
+graph Shop {
+  user.add             -> Cart.add                 policy bounded(16)
+  user.setQty          -> Cart.setQty              policy bounded(16)
+  Cart.snapshot        -> CheckoutFlow.cart        policy latest
+  CheckoutFlow.cartCmd -> Cart.cmd                 policy bounded(4)
+  user.checkout        -> CheckoutFlow.checkout    policy dropNewest(1)
+  user.confirm         -> CheckoutFlow.confirm     policy dropNewest(1)
+  user.acceptPrice     -> CheckoutFlow.acceptPrice policy dropNewest(1)
+  user.cancel          -> CheckoutFlow.cancel      policy dropNewest(1)
+  Cart.view            -> ui.cart                  policy latest
+  CheckoutFlow.view    -> ui.checkout              policy latest
+}

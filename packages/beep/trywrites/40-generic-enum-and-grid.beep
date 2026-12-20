@@ -1,0 +1,71 @@
+// Scenario 40: Generic Enum Dropdown & Open-Generic Data Grid
+// Uses `record`, `-> T`, consistent enum prefixes, open generic `Row extends Record` with
+// `where disjoint(...)` / `where allFields<Row>(...)`, `@structuralDerive`, `CanonicalKey`,
+// `@ignoreEq`, heterogeneous `CellFormat<T>`, and Pre-Bake `@host` gating.
+
+enum OrderStatus {
+  Pending,
+  Paid,
+  Shipped,
+  Cancelled,
+}
+
+record Order {
+  orderId: String,
+  amount: Int,
+  status: OrderStatus,
+  archived: Bool,
+  internalNotes: String,
+  @ignoreEq updatedAtMs: Int,
+}
+
+@structuralDerive // applies strictly to anonymous structural records
+impl<R extends AnonymousRecord> Codec for R where allFields<R>(Codec)
+
+// RecordType `-` removes internal-only columns before rendering in the grid
+type VisibleOrder = Order - { internalNotes }
+
+// RecordType `+` adds grid metadata via a Beep VM `type` function
+type GridRow<T extends Record> = T + { rowIndex: Int }
+type OrderGridRow = GridRow<VisibleOrder>
+
+// `keys(...)` derives a finite string-literal enum of visible column headers
+type OrderColumn = keys(Order - { internalNotes })
+
+// Compile-time `match T` returns HETEROGENEOUS formatter output types per column type
+type CellFormat<T> = match T {
+  Int => Int,
+  String => String,
+  Bool => Bool,
+  OrderStatus => String,
+}
+
+record DropdownOption {
+  value: OrderStatus,
+  label: String,
+}
+
+fn statusLabel(status: OrderStatus) -> String {
+  return match status {
+    OrderStatus.Pending => "Pending",
+    OrderStatus.Paid => "Paid",
+    OrderStatus.Shipped => "Shipped",
+    OrderStatus.Cancelled => "Cancelled",
+  }
+}
+
+fn statusDropdownOptions() -> Array<DropdownOption> {
+  return [
+    DropdownOption { value: OrderStatus.Pending, label: statusLabel(OrderStatus.Pending) },
+    DropdownOption { value: OrderStatus.Paid, label: statusLabel(OrderStatus.Paid) },
+    DropdownOption { value: OrderStatus.Shipped, label: statusLabel(OrderStatus.Shipped) },
+    DropdownOption { value: OrderStatus.Cancelled, label: statusLabel(OrderStatus.Cancelled) },
+  ]
+}
+
+fn renderGrid<Row extends Record>(rows: Array<Row>) -> Array<GridRow<Row>>
+  where disjoint(Row, { rowIndex: Int }), allFields<Row>(Display) {
+  return rows.mapWithIndex(fn(row, idx) {
+    return GridRow { ..row, rowIndex: idx }
+  })
+}

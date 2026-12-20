@@ -1,0 +1,372 @@
+// Scenario 29: Command-Line Build Tool (`boringc build <project> [--target ts] [--check]`)
+// All host capabilities (`Fs`, `Process`, `Console`, `Clock`, `Entropy`) are injected
+// via parameters with zero globals. Tests substitute in-memory implementations (`MemFs`).
+
+module boring.cli
+
+import std.bytes { Bytes }
+import std.collections { Map, MutArray, MutMap }
+import std.json { JsonError, parseJsonStrict, decodeAs }
+import std.sys { Path, Instant, Duration, FsError, WithFileError, ProcessError, Command, Output, OpenMode, FileHandle }
+import std.text { Scanner, StringBuilder }
+
+// 1. Standard system capability interfaces (`std.sys` shape)
+
+extern interface ReadFs {
+  reads fn readText(path: Path) -> Result<String, FsError>
+  reads fn read(path: Path) -> Result<Bytes, FsError>
+  reads fn list(dir: Path) -> Result<Array<String>, FsError>
+  reads fn exists(path: Path) -> Bool
+}
+
+extern interface Fs extends ReadFs {
+  writes fn writeText(path: Path, text: String) -> Result<Unit, FsError>
+  writes fn write(path: Path, bytes: Bytes) -> Result<Unit, FsError>
+  writes fn mkdirs(path: Path) -> Result<Unit, FsError>
+  writes fn remove(path: Path) -> Result<Unit, FsError>
+  writes fn openFile(path: Path, mode: OpenMode) -> Result<FileHandle, FsError>
+}
+
+// std.sys-style scoped helper over non-generic extern Fs (avoids generic FFI method on host)
+pub fn withFile<T, E>(
+  fs: Fs,
+  path: Path,
+  mode: OpenMode,
+  f: fn(FileHandle) -> Result<T, E>,
+) -> Result<T, WithFileError<E>> {
+  let handle = match fs.openFile(path, mode) {
+    Ok(h) => h,
+    Err(e) => return Err(WithFileError.Io(e)),
+  }
+  defer handle.close()
+  match f(handle) {
+    Ok(v) => Ok(v),
+    Err(e) => Err(WithFileError.Inner(e)),
+  }
+}
+
+extern interface Process {
+  writes fn run(cmd: Command) -> Result<Output, ProcessError>
+}
+
+extern interface Console {
+  writes fn out(text: String)
+  writes fn err(text: String)
+}
+
+extern interface Clock {
+  reads fn now() -> Instant
+  reads fn monotonic() -> Duration
+}
+
+extern interface Entropy {
+  reads fn seed() -> UInt64
+}
+
+record Sys {
+  args: Array<String>
+  env: Map<String, String>
+  fs: Fs
+  proc: Process
+  console: Console
+  clock: Clock
+  entropy: Entropy
+}
+
+// 2. CLI types & errors
+
+enum CliError {
+  Usage(message: String)
+  NoConfig(dir: Path)
+  BadConfig(path: Path, detail: String)
+  Fs(err: FsError)
+  NoTsc(program: String)
+  from FsError -> Fs
+}
+
+record Config {
+  name: String
+  src: String
+  out: String
+}
+
+record Opts {
+  project: Path
+  target: String
+  check: Bool
+}
+
+record TscLoc {
+  file: String
+  line: Int
+  column: Int
+}
+
+// 3. Argument parsing & config loading
+
+fn parseArgs(args: Array<String>) -> Result<Opts, CliError> {
+  match args.get(0) {
+    Some("build") => (),
+    Some(cmd) => return Err(CliError.Usage("unknown command %(cmd)")),
+    None => return Err(CliError.Usage("no command")),
+  }
+
+  let project = match args.get(1) {
+    Some(p) if !p.startsWith("--") => p,
+    _ => return Err(CliError.Usage("build needs a project directory")),
+  }
+
+  var target = "ts"
+  var check = false
+  let rest = args.drop(2)
+  var i = 0
+  while i < rest.length {
+    let flag = rest[i]
+    match flag {
+      "--check" => check = true,
+      "--target" => {
+        match rest.get(i + 1) {
+          Some(t) => {
+            target = t
+            i = i + 1
+          },
+          None => return Err(CliError.Usage("--target expects a target name")),
+        }
+      },
+      _ => return Err(CliError.Usage("unknown flag %(flag)")),
+    }
+    i = i + 1
+  }
+
+  Ok(Opts { project, target, check })
+}
+
+fn loadConfig(fs: Fs, dir: Path) -> Result<Config, CliError> {
+  let configPath = dir.join("boring.json")
+  let text = match fs.readText(configPath) {
+    Ok(t) => t,
+    Err(FsError.NotFound(_)) => return Err(CliError.NoConfig(dir)),
+    Err(e) => return Err(CliError.Fs(e)),
+  }
+  let doc = parseJsonStrict(text, maxDepth: 64)
+    .mapErr(fn(e: JsonError) { CliError.BadConfig(configPath, e.message) })?
+  decodeAs::<Config>(doc)
+    .mapErr(fn(e: JsonError) { CliError.BadConfig(configPath, e.message) })
+}
+
+// 4. Compilation & `tsc --noEmit` check
+
+fn compileFile(name: String, hx: String) -> String {
+  let out = StringBuilder.new()
+  out.add("// generated from %(name).hx\n")
+  for line in hx.lines() {
+    let s = Scanner.from(line)
+    if s.take("import ") {
+      let modPath = s.takeWhile(fn(c) { c != ';' })
+      let parts = modPath.split(".")
+      let alias = match parts.last() {
+        Some(a) => a,
+        None => modPath,
+      }
+      let rel = modPath.replace(".", "/")
+      out.add("import * as %(alias) from \"./%(rel).ts\";\n")
+    }
+  }
+  stripTsImportExtensions(out.build(), "")
+}
+
+fn buildProject(fs: Fs, dir: Path, cfg: Config) -> Result<Array<Path>, CliError> {
+  let src = dir.join(cfg.src)
+  let out = dir.join(cfg.out)
+  fs.mkdirs(out)?
+
+  let written = MutArray::<Path>.new()
+  let entries = fs.list(src)?
+  for name in entries {
+    if !name.endsWith(".hx") {
+      continue
+    }
+    let base = name.dropLast(3)
+    let hx = fs.readText(src.join(name))?
+    let outPath = out.join("%(base).ts")
+    fs.writeText(outPath, compileFile(base, hx))?
+    written.push(Path.of(cfg.out).join("%(base).ts"))
+  }
+  Ok(written.freeze())
+}
+
+fn typecheck(
+  proc: Process,
+  env: Map<String, String>,
+  dir: Path,
+  cfg: Config,
+) -> Result<Option<TscLoc>, CliError> {
+  let program = env.get("BORING_TSC").or("tsc")
+  let cmd = Command {
+    program,
+    args: ["--noEmit", "-p", cfg.out],
+    cwd: Some(dir),
+  }
+  let res = proc.run(cmd)
+    .mapErr(fn(_) { CliError.NoTsc(program) })?
+  if res.code == 0 {
+    Ok(None)
+  } else {
+    let loc = firstTscLocation(res.stdout, res.stderr)
+      .or(TscLoc { file: "?", line: 0, column: 0 })
+    Ok(Some(loc))
+  }
+}
+
+fn main(sys: Sys) -> Result<Int, CliError> {
+  let t0 = sys.clock.monotonic()
+  let opts = match parseArgs(sys.args) {
+    Ok(o) => o,
+    Err(e) => {
+      sys.console.err("%(e)\n")
+      return Ok(2)
+    },
+  }
+  let cfg = loadConfig(sys.fs, opts.project)?
+  let files = buildProject(sys.fs, opts.project, cfg)?
+  if opts.check {
+    match typecheck(sys.proc, sys.env, opts.project, cfg)? {
+      Some(loc) => {
+        sys.console.err("%(loc.file):%(loc.line):%(loc.column): type error\n")
+        return Ok(1)
+      },
+      None => (),
+    }
+  }
+  let elapsedNs = sys.clock.monotonic().ns - t0.ns
+  sys.console.out("built %(files.length) files of %(cfg.name) (%(opts.target)) in %(elapsedNs)ns\n")
+  Ok(0)
+}
+
+// 5. In-memory test implementation of `Fs`
+
+class MemFs {
+  var files: MutMap<Path, Bytes>
+
+  fn new() -> MemFs {
+    MemFs { files: MutMap.new() }
+  }
+}
+
+impl Fs for MemFs {
+  fn read(self, path: Path) -> Result<Bytes, FsError> {
+    match self.files.get(path) {
+      Some(data) => Ok(data),
+      None => Err(FsError.NotFound(path)),
+    }
+  }
+
+  fn readText(self, path: Path) -> Result<String, FsError> {
+    let data = self.read(path)?
+    data.decodeUtf8().mapErr(fn(_) { FsError.Io(path, "invalid UTF-8") })
+  }
+
+  fn list(self, dir: Path) -> Result<Array<String>, FsError> {
+    let out = MutArray::<String>.new()
+    for path in self.files.keys() {
+      match path.relativeTo(dir) {
+        Some(rel) => out.push(rel.toString()),
+        None => (),
+      }
+    }
+    Ok(out.freeze().sorted())
+  }
+
+  fn exists(self, path: Path) -> Bool {
+    self.files.containsKey(path)
+  }
+
+  fn write(mut self, path: Path, bytes: Bytes) -> Result<Unit, FsError> {
+    self.files.set(path, bytes)
+    Ok(())
+  }
+
+  fn writeText(mut self, path: Path, text: String) -> Result<Unit, FsError> {
+    self.write(path, text.utf8Bytes())
+  }
+
+  fn mkdirs(mut self, _path: Path) -> Result<Unit, FsError> {
+    Ok(())
+  }
+
+  fn remove(mut self, path: Path) -> Result<Unit, FsError> {
+    self.files.remove(path)
+    Ok(())
+  }
+
+  fn openFile(
+    mut self,
+    path: Path,
+    mode: OpenMode,
+  ) -> Result<FileHandle, FsError> {
+    Ok(FileHandle.openMemory(self.files, path, mode))
+  }
+}
+
+// 6. Scanner-based replacements for regular expressions
+
+fn stripTsImportExtensions(content: String, ext: String) -> String {
+  let s = Scanner.from(content)
+  let out = StringBuilder.new()
+  loop {
+    match s.until("from \"") {
+      None => {
+        out.add(s.rest())
+        break
+      },
+      Some(before) => out.add(before),
+    }
+    s.take("from \"")
+    out.add("from \"")
+    let mark = s.mark()
+    if s.take("../") || s.take("./") {
+      match s.until("\"") {
+        Some(path) if path.endsWith(".ts") && path.codePointLength() > 3 => {
+          out.add(s.slice(mark, s.retreat(3)))
+          out.add(ext)
+          continue
+        },
+        _ => (),
+      }
+    }
+    s.reset(mark)
+  }
+  out.build()
+}
+
+fn tscLine(line: String) -> Option<TscLoc> {
+  let s = Scanner.from(line)
+  var from = s.advance(s.start, 1)
+  loop {
+    let i = s.find(".ts(", from)?
+    s.reset(s.advance(i, 4))
+    let lc = s.int().andThen(fn(l) {
+      if s.take(",") {
+        s.int().map(fn(c) { (l, c) })
+      } else {
+        None
+      }
+    })
+    if lc is Some((l, c)) && s.take("): error TS") && s.digits().isSome() && s.take(":") {
+      return Some(TscLoc { file: s.slice(s.start, s.advance(i, 3)), line: l, column: c })
+    }
+    from = s.advance(i, 1)
+  }
+}
+
+fn firstTscLocation(stdout: String, stderr: String) -> Option<TscLoc> {
+  for stream in [stderr, stdout] {
+    for line in stream.lines() {
+      match tscLine(line) {
+        Some(loc) => return Some(loc),
+        None => (),
+      }
+    }
+  }
+  None
+}

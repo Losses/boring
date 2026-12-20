@@ -1,0 +1,191 @@
+// Diamond dependency dashboard: prices + fx + filter -> Quotes -> {Totals, Breakdown} -> Header.
+// Exact Decimal math rounds once at quote generation (scale 2, HalfUp) so total == sum(bySector).
+
+enum Sector {
+  Tech
+  Energy
+  Health
+}
+
+record Pos {
+  sym: String
+  qty: Int
+  sector: Sector
+}
+
+record HeaderView {
+  total: Decimal
+  sectorSum: Decimal
+  consistent: Bool
+}
+
+type Prices = Map<String, Decimal>
+type Quotes = Map<String, Decimal>
+
+const POSITIONS: Array<Pos> = [
+  Pos { sym: "AAPL", qty: 10, sector: Sector.Tech },
+  Pos { sym: "XOM",  qty: 20, sector: Sector.Energy },
+]
+
+const QUOTE_SCALE: Int = 2
+const QUOTE_ROUNDING: Rounding = Rounding.HalfUp
+
+fn toEur(usd: Decimal, fx: Decimal) -> Decimal {
+  return (usd * fx).setScale(QUOTE_SCALE, QUOTE_ROUNDING)
+}
+
+fn lineValue(p: Pos, quotes: Quotes) -> Decimal {
+  let price = match quotes.get(p.sym) {
+    Some(v) => v
+    None    => 0d
+  }
+  return price * Decimal.from(p.qty)
+}
+
+fn visiblePositions(filter: Array<Sector>) -> Array<Pos> {
+  let out = MutArray::<Pos>.new()
+  for p in POSITIONS {
+    if filter.contains(p.sector) {
+      out.push(p)
+    }
+  }
+  return out.freeze()
+}
+
+// Market host decodes exact decimal numbers from JSON token text (preserving trailing zeroes).
+host market {
+  out prices: Prices decode json(decimalNumbers: exact)
+  out fx:     Decimal decode json
+  out filter: Array<Sector>
+}
+
+island QuotesIsland {
+  in  prices: Prices
+  in  fx:     Decimal
+  out quotes: Quotes
+
+  @on(prices, fx) fn onPricesFx(p: Prices, r: Decimal) {
+    let next: Quotes = {}
+    for sym, usd in p {
+      next[sym] = toEur(usd, r)
+    }
+    quotes <- next
+  }
+}
+
+island Totals {
+  in  quotes: Quotes
+  in  filter: Array<Sector>
+  out total:  Decimal
+
+  @on(quotes, filter) fn onQuotesFilter(q: Quotes, f: Array<Sector>) {
+    var sum: Decimal = 0d
+    for p in visiblePositions(f) {
+      sum = sum + lineValue(p, q)
+    }
+    total <- sum
+  }
+}
+
+island Breakdown {
+  in  quotes:   Quotes
+  in  filter:   Array<Sector>
+  out bySector: Map<Sector, Decimal>
+
+  @on(quotes, filter) fn onQuotesFilter(q: Quotes, f: Array<Sector>) {
+    let grouped: Map<Sector, Decimal> = {}
+    for p in visiblePositions(f) {
+      let prev = match grouped.get(p.sector) {
+        Some(v) => v
+        None    => 0d
+      }
+      grouped[p.sector] = prev + lineValue(p, q)
+    }
+    bySector <- grouped
+  }
+}
+
+island Header {
+  in  total:    Decimal
+  in  bySector: Map<Sector, Decimal>
+  out header:   HeaderView
+
+  @on(total, bySector) fn onTotalBySector(t: Decimal, b: Map<Sector, Decimal>) {
+    var s: Decimal = 0d
+    for _, v in b {
+      s = s + v
+    }
+    // Canonical Decimal equality compares by numeric value (e.g. 7549.50d == 7549.5d).
+    header <- HeaderView {
+      total: t,
+      sectorSum: s,
+      consistent: t == s,
+    }
+  }
+}
+
+// Anti-pattern preserved for reference: separate handlers on a diamond cause transient glitches
+// where a new `total` is paired with a stale `bySector`.
+island HeaderNaive {
+  in  total:    Decimal
+  in  bySector: Map<Sector, Decimal>
+  out header:   HeaderView
+
+  state {
+    t: Option<Decimal> = None
+    b: Option<Map<Sector, Decimal>> = None
+  }
+
+  @on(total) fn onTotal(v: Decimal) {
+    state.t = Some(v)
+    emitIfReady()
+  }
+
+  @on(bySector) fn onBySector(v: Map<Sector, Decimal>) {
+    state.b = Some(v)
+    emitIfReady()
+  }
+
+  fn emitIfReady() {
+    match state.t {
+      Some(t) => match state.b {
+        Some(b) => {
+          var s: Decimal = 0d
+          for _, v in b {
+            s = s + v
+          }
+          header <- HeaderView { total: t, sectorSum: s, consistent: t == s }
+        }
+        None => {}
+      }
+      None => {}
+    }
+  }
+}
+
+// Fan-in to a single port preserves upstream execution order.
+island Activity {
+  in  event: String
+  out line:  String
+
+  @on(event) fn onEvent(e: String) {
+    line <- e
+  }
+}
+
+graph Dashboard {
+  market.prices       -> QuotesIsland.prices                        policy latest
+  market.fx           -> QuotesIsland.fx                            policy latest
+  market.filter       -> Totals.filter                              policy latest
+  market.filter       -> Breakdown.filter                           policy latest
+  QuotesIsland.quotes -> Totals.quotes                              policy latest
+  QuotesIsland.quotes -> Breakdown.quotes                           policy latest
+  Totals.total        -> Header.total                               policy latest
+  Breakdown.bySector  -> Header.bySector                            policy latest
+  Totals.total        -> ui.total                                   policy latest
+  Breakdown.bySector  -> ui.breakdown                               policy latest
+  Header.header       -> ui.header                                  policy latest
+  Totals.total        |> map(t -> "total %(t)") -> Activity.event   policy bounded(4)
+  Breakdown.bySector  |> map(b -> "sectors %(b.length)") -> Activity.event policy bounded(4)
+  Activity.line       -> ui.activity                                policy bounded(8)
+}

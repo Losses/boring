@@ -1,0 +1,288 @@
+// 09-etl-json-schema.beep
+// ETL pipeline: strict decoding with Decimal128 amounts, credit-based batched transform
+// flow, DB window pumping with retry on failure, and fault supervision.
+// External schema-to-Beep generation is handled outside the core language.
+
+import std.decimal { Decimal, RoundingMode, Dec }
+
+enum OrderStatus {
+  Pending,
+  Paid,
+  Shipped,
+  Cancelled,
+}
+
+enum OrderCurrency {
+  EUR,
+  USD,
+  CNY,
+}
+
+record OrderItem {
+  sku: String,
+  qty: Int,
+}
+
+@codec(unknown: reject)
+record Order {
+  id: String,
+  customer: String,
+  status: OrderStatus,
+  currency: OrderCurrency,
+  @codec(numbers: exact) amount: Decimal,
+  items: Array<OrderItem>,
+  note: Option<String>,
+}
+
+type OrderV2 = Order + { channel: String }
+
+@codec(unknown: reject)
+record DbRow {
+  id: String,
+  customer: String,
+  status: Int,
+  @codec(as: string) eur: Decimal,
+  lines: Int,
+  qty: Int,
+  note: String,
+}
+
+record RowErr {
+  row: Int,
+  id: String,
+  errors: DecodeErrors,
+}
+
+record Batch {
+  rows: Array<DbRow>,
+  errs: Array<RowErr>,
+  skipped: Int,
+}
+
+record InsertBatch {
+  id: Int,
+  rows: Array<DbRow>,
+}
+
+record EtlReport {
+  total: Int,
+  loaded: Int,
+  eurTotal: Decimal,
+  skippedCancelled: Int,
+  rejected: Int,
+  errors: Array<RowErr>,
+}
+
+enum OrderAny tag "schema" {
+  V1(order: Order) = 1,
+  V2(order: OrderV2) = 2,
+}
+
+const BATCH_SIZE: Int = 500
+const DB_WINDOW: Int = 2
+
+const RATE: Map<OrderCurrency, Decimal> = Map.of([
+  (OrderCurrency.EUR, 1d),
+  (OrderCurrency.USD, 0.92d),
+  (OrderCurrency.CNY, 0.13d),
+])
+
+fn rateFor(currency: OrderCurrency) -> Decimal {
+  match RATE.get(currency) {
+    Some(r) => r,
+    None => 1d,
+  }
+}
+
+fn transform(o: Order) -> Option<DbRow> {
+  let code = match o.status {
+    OrderStatus.Pending => 0,
+    OrderStatus.Paid => 1,
+    OrderStatus.Shipped => 2,
+    OrderStatus.Cancelled => return None,
+  }
+  let noteText = match o.note {
+    Some(n) => n,
+    None => "",
+  }
+  let totalQty = o.items.sum(fn(it) => it.qty)
+  let eurAmount = (o.amount * rateFor(o.currency)).setScale(2, RoundingMode.HalfUp)
+  return Some(DbRow {
+    id: o.id,
+    customer: o.customer,
+    status: code,
+    eur: eurAmount,
+    lines: o.items.length,
+    qty: totalQty,
+    note: noteText,
+  })
+}
+
+flow fn transformRows(rows: Array<Lenient<Order>>) progress Batch -> Int {
+  var batchRows: MutArray<DbRow> = MutArray.new()
+  var batchErrs: MutArray<RowErr> = MutArray.new()
+  var skipped: Int = 0
+
+  for i in 0..rows.length {
+    match rows[i] {
+      Ok(o) => match transform(o) {
+        Some(r) => batchRows.push(r),
+        None => skipped = skipped + 1,
+      },
+      Err(e) => {
+        let rawId = match e.raw.field("id").asString() {
+          Some(s) => s,
+          None => "?",
+        }
+        batchErrs.push(RowErr {
+          row: i,
+          id: rawId,
+          errors: e.errors,
+        })
+      },
+    }
+    if (i + 1) % BATCH_SIZE == 0 || i + 1 == rows.length {
+      progress Batch {
+        rows: batchRows.freeze(),
+        errs: batchErrs.freeze(),
+        skipped,
+      }
+      batchRows = MutArray.new()
+      batchErrs = MutArray.new()
+      skipped = 0
+    }
+    checkpoint
+  }
+  return rows.length
+}
+
+enum EtlErr {
+  Decode(err: DecodeError),
+}
+
+island Etl {
+  in start: String
+  in text: FileRes
+  in ack: DbAck
+  out read: String
+  out insert: InsertBatch
+  out report: EtlReport
+  out status: String
+
+  state {
+    totalRows: Int = 0
+    ready: Array<InsertBatch> = []
+    inflight: Map<Int, InsertBatch> = Map.new()
+    batchId: Int = 0
+    loaded: Int = 0
+    eurTotal: Decimal = 0.00d
+    skipped: Int = 0
+    errors: Array<RowErr> = []
+  }
+
+  @on(start)
+  fn onStart(path: String) {
+    read <- path
+  }
+
+  @on(text)
+  fn onText(r: FileRes) -> Result<Unit, EtlErr> {
+    let body = match r.result {
+      Ok(t) => t,
+      Err(e) => {
+        status <- "read failed: %(e.message)"
+        return Ok(())
+      },
+    }
+    // Decode amounts directly from raw JSON number text to preserve Decimal scale.
+    let rows = decode::<Array<Lenient<Order>>>(body).mapErr(EtlErr.Decode)?
+    state.totalRows = rows.length
+    transformRows.start(rows, credits: DB_WINDOW)
+    return Ok(())
+  }
+
+  @on(transformRows)
+  fn onTransform(ev: FlowEvent<Batch, Int>) {
+    match ev {
+      FlowEvent.Progress(b) => {
+        state.errors = state.errors + b.errs
+        state.skipped = state.skipped + b.skipped
+        if b.rows.isEmpty {
+          transformRows.credit(1)
+        } else {
+          state.batchId = state.batchId + 1
+          state.ready = state.ready.push(InsertBatch { id: state.batchId, rows: b.rows })
+        }
+      },
+      FlowEvent.Done(_) => {},
+      FlowEvent.Cancelled => {},
+    }
+    pump()
+  }
+
+  @on(ack)
+  fn onAck(a: DbAck) {
+    let b = match state.inflight.get(a.id) {
+      Some(found) => found,
+      None => return,
+    }
+    state.inflight = state.inflight.remove(a.id)
+    match a.result {
+      Ok(count) => {
+        state.loaded = state.loaded + count
+        for row in b.rows {
+          state.eurTotal = state.eurTotal + row.eur
+        }
+        transformRows.credit(1)
+      },
+      Err(_) => {
+        state.ready = [b] + state.ready
+      },
+    }
+    pump()
+  }
+
+  fn pump() {
+    while !state.ready.isEmpty && state.inflight.length < DB_WINDOW {
+      let head = match state.ready.first() {
+        Some(b) => b,
+        None => break,
+      }
+      state.ready = state.ready.drop(1)
+      state.inflight = state.inflight.insert(head.id, head)
+      insert <- head
+    }
+    if state.totalRows > 0 && !transformRows.running && state.ready.isEmpty && state.inflight.isEmpty {
+      report <- EtlReport {
+        total: state.totalRows,
+        state.loaded,
+        state.eurTotal,
+        skippedCancelled: state.skipped,
+        rejected: state.errors.length,
+        state.errors,
+      }
+    }
+  }
+}
+
+island Supervisor {
+  in fault: Fault
+  out alert: Fault
+
+  @on(fault)
+  fn onFault(f: Fault) {
+    alert <- f
+  }
+}
+
+graph EtlGraph {
+  user.start        -> Etl.start        policy latest
+  Etl.read          -> files.read       policy bounded(1)
+  files.text        -> Etl.text         policy bounded(1)
+  Etl.insert        -> db.insert        policy bounded(2)
+  db.ack            -> Etl.ack          policy bounded(2)
+  Etl.report        -> ui.report        policy latest
+  Etl.$fault        -> Supervisor.fault policy bounded(4)
+  Supervisor.alert  -> ui.alert         policy bounded(4)
+  discard Supervisor.$fault
+}
