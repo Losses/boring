@@ -1274,7 +1274,7 @@ class SwiftDecl {
             // class) drops the conformance so the declaration compiles.
             // Recursive payload enums require indirect storage in Swift.
             "public "
-            + (EnumCycleDetector.isCyclic(en) ? "indirect " : "")
+            + (enumNeedsIndirect(en) ? "indirect " : "")
             + "enum "
             + en.name
             + (equatable ? ": Equatable {" : " {")];
@@ -1283,12 +1283,116 @@ class SwiftDecl {
             if (o.args.length == 0) {
                 lines.push("    case " + caseName);
             } else {
-                final payloads = [for (arg in o.args) arg.name + ": " + types.of(arg.type)].join(", ");
+                final payloads = [for (arg in o.args) SwiftNameEscape.escape(arg.name) + ": " + types.of(arg.type)].join(", ");
                 lines.push("    case " + caseName + "(" + payloads + ")");
             }
         }
         lines.push("}");
         return lines.join("\n");
+    }
+
+    /** Whether a Swift enum must be marked `indirect` because it reaches itself
+        through value types (other enums, `Null<T>`/`Optional`, or record
+        typedef structs). Class types and `BoringArray` break the cycle. */
+    function enumNeedsIndirect(en:EnumType):Bool {
+        if (EnumCycleDetector.isCyclic(en)) {
+            return true;
+        }
+        final targetKey = en.pack.join(".") + "." + en.name;
+        final visiting = new Map<String, Bool>();
+        function reaches(t:Type):Bool {
+            return switch (t) {
+                case TLazy(f): reaches(f());
+                case TMono(r):
+                    final v = r.get();
+                    v != null && reaches(v);
+                case TEnum(r, params):
+                    final other = r.get();
+                    final key = other.pack.join(".") + "." + other.name;
+                    if (key == targetKey) {
+                        return true;
+                    }
+                    if (visiting.exists(key)) {
+                        return false;
+                    }
+                    visiting.set(key, true);
+                    for (ef in other.constructs) {
+                        switch (ef.type) {
+                            case TFun(args, _):
+                                for (a in args) {
+                                    if (reaches(a.t)) {
+                                        visiting.remove(key);
+                                        return true;
+                                    }
+                                }
+                            case _:
+                        }
+                    }
+                    visiting.remove(key);
+                    for (p in params) {
+                        if (reaches(p)) {
+                            return true;
+                        }
+                    }
+                    false;
+                case TAbstract(r, params):
+                    final ab = r.get();
+                    if (ab.name == "Null" && ab.pack.length == 0 && params.length == 1) {
+                        reaches(params[0]);
+                    } else {
+                        false;
+                    }
+                case TType(r, params):
+                    final def = r.get();
+                    final key = "T:" + def.pack.join(".") + "." + def.name;
+                    if (visiting.exists(key)) {
+                        return false;
+                    }
+                    visiting.set(key, true);
+                    final hit = switch (def.type) {
+                        case TAnonymous(anonRef):
+                            var found = false;
+                            for (f in anonRef.get().fields) {
+                                if (reaches(f.type)) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            found;
+                        case other: reaches(other);
+                    };
+                    visiting.remove(key);
+                    if (hit) {
+                        return true;
+                    }
+                    for (p in params) {
+                        if (reaches(p)) {
+                            return true;
+                        }
+                    }
+                    false;
+                case TAnonymous(anonRef):
+                    for (f in anonRef.get().fields) {
+                        if (reaches(f.type)) {
+                            return true;
+                        }
+                    }
+                    false;
+                case _: false;
+            };
+        }
+        for (ef in en.constructs) {
+            switch (ef.type) {
+                case TFun(args, _):
+                    for (a in args) {
+                        if (reaches(a.t)) {
+                            return true;
+                        }
+                    }
+                case _:
+            }
+        }
+        return false;
     }
 
     public static function lowerFirst(s:String):String {
@@ -1312,16 +1416,17 @@ class SwiftDecl {
                 final equatable = recordFieldsSupportEquatable(fields, []) ? ": Equatable" : "";
                 final lines:Array<String> = ["public struct " + def.name + equatable + " {"];
                 for (field in fields) {
-                    lines.push("    public var " + field.name + ": " + types.of(field.type));
+                    lines.push("    public var " + SwiftNameEscape.escape(field.name) + ": " + types.of(field.type));
                 }
                 // The synthesized memberwise init is internal; the record
                 // crosses the module boundary into the test tree, so the
                 // init renders public with the labeled parameters in
                 // declaration order, matching the memberwise form.
-                final initArgs = [for (field in fields) field.name + ": " + types.of(field.type)].join(", ");
+                final initArgs = [for (field in fields) SwiftNameEscape.escape(field.name) + ": " + types.of(field.type)].join(", ");
                 lines.push("    public init(" + initArgs + ") {");
                 for (field in fields) {
-                    lines.push("        self." + field.name + " = " + field.name);
+                    final esc = SwiftNameEscape.escape(field.name);
+                    lines.push("        self." + esc + " = " + esc);
                 }
                 lines.push("    }");
                 lines.push("}");
@@ -1341,7 +1446,7 @@ class SwiftDecl {
         those, nested records, and enums. A class or interface field does
         not, so the record must drop the conformance.
     **/
-    function recordFieldsSupportEquatable(fields:Array<{type:Type}>, seen:Array<String>):Bool {
+    public static function recordFieldsSupportEquatable(fields:Array<{type:Type}>, seen:Array<String>):Bool {
         for (field in fields) {
             if (!fieldTypeSupportsEquatable(field.type, seen)) {
                 return false;
@@ -1356,7 +1461,7 @@ class SwiftDecl {
         indirect enum holding Array<Self>) resolves its own cycle through the
         declaration's conformance, so the recursion is assumed to hold rather
         than rejecting the whole cluster. (EnumEquatableCircularity) */
-    function enumSupportsEquatable(en:EnumType, seen:Array<String>):Bool {
+    public static function enumSupportsEquatable(en:EnumType, seen:Array<String>):Bool {
         if (seen.indexOf(en.name) >= 0) {
             return true;
         }
@@ -1375,7 +1480,7 @@ class SwiftDecl {
         return true;
     }
 
-    function fieldTypeSupportsEquatable(t:Null<Type>, seen:Array<String>):Bool {
+    public static function fieldTypeSupportsEquatable(t:Null<Type>, seen:Array<String>):Bool {
         if (t == null) {
             return false;
         }

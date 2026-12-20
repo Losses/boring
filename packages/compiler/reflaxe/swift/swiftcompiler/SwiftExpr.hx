@@ -1013,8 +1013,11 @@ class SwiftExpr {
                 final growing = map == null ? growingArrayStoreLines(l, r, depth, tryKw) : null;
                 if (growing != null)
                     return growing;
-                final target = map == null ? assignTarget(l) + " = " : expr(map.receiver) + "[" + mapKeyText(map.key) + "] = ";
-                return [indent(depth) + target + tryKw + assignmentValue(l, r)];
+                final targetText = map == null ? assignTarget(l) : expr(map.receiver) + "[" + mapKeyText(map.key) + "]";
+                final rhsText = tryKw + assignmentValue(l, r);
+                if (map == null && targetText == rhsText)
+                    return [indent(depth) + "_ = ()"];
+                return [indent(depth) + targetText + " = " + rhsText];
             case TBinop(OpAssignOp(inner), l, r):
                 final tryKw = containsThrowingCall(r) ? "try " : "";
                 // Haxe appends any value to a String with its string form;
@@ -1075,7 +1078,8 @@ class SwiftExpr {
         // 'if let x = x {' makes the Swift binding non-optional inside the
         // branch, so value uses render bare.
         final shadow = ifLetLocalGuard(c);
-        final header = shadow == null ? folded : (bodyUsesLocal(statementsOf(t), shadow.id) ? "let " + shadow.name + " = " + shadow.name : "let _ = " + shadow.name);
+        final bindKw = shadow != null && mutated.exists(shadow.id) ? "var " : "let ";
+        final header = shadow == null ? folded : (bodyUsesLocal(statementsOf(t), shadow.id) ? bindKw + shadow.name + " = " + shadow.name : "let _ = " + shadow.name);
         final out = [indent(depth) + "if " + header + " {"];
         final trueSnapshot = saveNarrowed();
         applyNarrowed(c, true);
@@ -1409,6 +1413,17 @@ class SwiftExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
+        if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
+            final last = stmts[stmts.length - 1];
+            final out = ["({ () -> " + types.of(last.t) + " in"];
+            for (s in stmts.slice(0, stmts.length - 1))
+                for (line in stmtLines(s, 1))
+                    out.push(line);
+            for (line in switchReturn(last, 1))
+                out.push(line);
+            out.push("})()");
+            return out.join("\n");
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
         final out = ["({ () -> " + types.of(stmts[stmts.length - 1].t) + " in"];
@@ -2280,12 +2295,15 @@ class SwiftExpr {
                 return castText(inner, e.t);
             case TEnumParameter(se, ef, index):
                 final en = switch (Context.follow(se.t)) {
-                    case TEnum(r, _) if (Lambda.count(r.get().constructs) == 1): r.get();
+                    case TEnum(r, _): r.get();
                     case _: return fail(e, "enum payload only lowers inside a variant switch arm");
                 };
-                final n = payloadName(ef, index);
-                return "({ () -> " + types.of(e.t) + " in\n    switch " + expr(se) + " {\n    case ." + SwiftDecl.lowerFirst(ef.name) + "(let " + n
-                    + "): return " + n + "\n    }\n})()";
+                final names = payloadNames(ef);
+                final pat = [for (i in 0...names.length) i == index ? "let " + names[i] : "_"].join(", ");
+                final n = names[index];
+                final defArm = Lambda.count(en.constructs) > 1 ? "\n    default: fatalError(\"unreachable enum payload\")" : "";
+                return "({ () -> " + types.of(e.t) + " in\n    switch " + expr(se) + " {\n    case ." + SwiftDecl.lowerFirst(ef.name) + "(" + pat
+                    + "): return " + n + defArm + "\n    }\n})()";
             case TEnumIndex(inner):
                 return expr(inner);
             case TFunction(f):
@@ -2332,6 +2350,8 @@ class SwiftExpr {
                     return resultPropExpr(prop);
                 }
                 return blockExpression(stmts);
+            case TIf(_, _, null) | TWhile(_, _, _):
+                return "({\n" + stmtLines(e, 1).join("\n") + "\n})()";
             case _:
                 return fail(e, "expression has no Swift lowering in the subset");
         }
@@ -2364,6 +2384,44 @@ class SwiftExpr {
         if (isInterfaceType(whole.t) && isNamedRefType(b.t) && types.of(b.t) != types.of(whole.t))
             text = "(" + text + " as " + types.of(whole.t) + ")";
         return text;
+    }
+
+    function enumIndexEqualityExpr(l:TypedExpr, r:TypedExpr, op:Binop):Null<String> {
+        final lIsInt = switch (stripWrap(l).expr) { case TConst(TInt(_)): true; case _: false; };
+        final rIsInt = switch (stripWrap(r).expr) { case TConst(TInt(_)): true; case _: false; };
+        if (lIsInt == rIsInt)
+            return null;
+        final intSide = lIsInt ? l : r;
+        final otherSide = lIsInt ? r : l;
+        final enumSide = switch (stripWrap(otherSide).expr) {
+            case TEnumIndex(inner): inner;
+            case _: otherSide;
+        };
+        final idx = switch (stripWrap(intSide).expr) {
+            case TConst(TInt(v)): v;
+            case _: return null;
+        };
+        final en = switch (Context.follow(enumSide.t)) {
+            case TEnum(eRef, _): eRef.get();
+            case _: return null;
+        };
+        var matched:Null<EnumField> = null;
+        for (ef in en.constructs) {
+            if (ef.index == idx) {
+                matched = ef;
+                break;
+            }
+        }
+        if (matched == null)
+            return null;
+        final argCount = switch (matched.type) {
+            case TFun(args, _): args.length;
+            case _: 0;
+        };
+        final pat = "." + SwiftDecl.lowerFirst(matched.name) + (argCount > 0 ? "(" + [for (_ in 0...argCount) "_"].join(", ") + ")" : "");
+        final hit = op == OpEq ? "true" : "false";
+        final miss = op == OpEq ? "false" : "true";
+        return "({ switch " + expr(enumSide) + " { case " + pat + ": return " + hit + "; default: return " + miss + " } })()";
     }
 
     function isNamedRefType(t:Null<Type>):Bool {
@@ -2832,6 +2890,14 @@ class SwiftExpr {
                     final identity = op == OpEq ? "===" : "!==";
                     return identityOperand(l, op, false) + " " + identity + " " + identityOperand(r, op, true);
                 }
+                if (!isNullConstant(l) && !isNullConstant(r) && SwiftInoutParams.isArrayType(l.t) && SwiftInoutParams.isArrayType(r.t)
+                    && (!SwiftDecl.fieldTypeSupportsEquatable(l.t, []) || !SwiftDecl.fieldTypeSupportsEquatable(r.t, []))) {
+                    final identity = op == OpEq ? "===" : "!==";
+                    return identityOperand(l, op, false) + " " + identity + " " + identityOperand(r, op, true);
+                }
+                final enumIdxCmp = enumIndexEqualityExpr(l, r, op);
+                if (enumIdxCmp != null)
+                    return enumIdxCmp;
                 final nullSide = isNullConstant(l) || isNullConstant(r);
                 // A subject whose emitted binding is non-optional never
                 // compares equal to the null literal: Swift rejects the
@@ -4581,6 +4647,7 @@ class SwiftExpr {
                         case "ceil": return "Int32((" + mathFloatArg(args[0]) + ").rounded(.up))";
                         case "round": return "Int32((" + expr(args[0]) + ").rounded())";
                         case "sqrt": return "(" + mathFloatArg(args[0]) + ").squareRoot()";
+                        case "log": return "log(" + mathFloatArg(args[0]) + ")";
                         case "isNaN": return "(" + mathFloatArg(args[0]) + ").isNaN";
                         case "isFinite": return "(" + mathFloatArg(args[0]) + ").isFinite";
                         case _:
@@ -4719,7 +4786,7 @@ class SwiftExpr {
                         return fail(subj, "string buffer addChar has no expression lowering: keep the mutation a statement (stdlib/08)");
                     }
                     if (name == "toString") {
-                        return fail(subj, "string buffer toString has no expression lowering: bind it to a local or return it (stdlib/08)");
+                        return expr(subj);
                     }
                 }
                 final folded = constantAsciiFold(subj, name, args);
@@ -6434,8 +6501,9 @@ class SwiftExpr {
             };
         };
         final dest = usable ? destination : sw.t;
-        final lines = switchReturn(sw, 1, false, dest);
-        final out = ["({ () -> " + types.of(dest) + " in"];
+        final lines = switchReturn(sw, 1, true, dest);
+        final isThrowing = containsThrowingCall(sw);
+        final out = ["({ () " + (isThrowing ? "throws " : "") + "-> " + types.of(dest) + " in"];
         for (line in lines)
             out.push(line);
         out.push("})()");
@@ -6491,6 +6559,33 @@ class SwiftExpr {
             case TEnumIndex(inner): inner;
             case _: subj;
         }
+        final isEnumSubject = switch (subj.expr) {
+            case TEnumIndex(_): true;
+            case _:
+                switch (Context.follow(se.t)) {
+                    case TEnum(_, _): true;
+                    case _: false;
+                }
+        };
+        if (!isEnumSubject) {
+            final out = [indent(depth) + "switch " + expr(se) + " {"];
+            for (c in switchParts.cases) {
+                final labels = [for (v in c.values) expr(v)].join(", ");
+                out.push(indent(depth + 1) + "case " + labels + ":");
+                for (l in valueSwitchArmLines(c.expr, depth + 2, statementArms))
+                    out.push(l);
+            }
+            if (switchParts.def != null) {
+                out.push(indent(depth + 1) + "default:");
+                for (l in valueSwitchArmLines(switchParts.def, depth + 2, statementArms))
+                    out.push(l);
+            } else if (statementArms) {
+                out.push(indent(depth + 1) + "default:");
+                out.push(indent(depth + 2) + "break");
+            }
+            out.push(indent(depth) + "}");
+            return out;
+        }
         final subjRendered = expr(se);
         final table = enumTable(se);
         final out = [indent(depth) + "switch " + subjRendered + " {"];
@@ -6509,9 +6604,27 @@ class SwiftExpr {
                 }
                 final names = payloadNames(info.field);
                 final used = usedPayloadIndices(c.expr, info.field);
+                final mutatedPayload = new Map<Int, Bool>();
+                final payloadIdxById = new Map<Int, Int>();
+                for (step in PolicyQueries.variantArmPlan(c.expr)) {
+                    switch (step) {
+                        case PayloadCapture(v, _, _, idx):
+                            payloadIdxById.set(v.id, idx);
+                            if (mutated.exists(v.id))
+                                mutatedPayload.set(idx, true);
+                        case ForwardOrDecl(v, _, source):
+                            if (payloadIdxById.exists(source.id)) {
+                                final idx = payloadIdxById.get(source.id);
+                                payloadIdxById.set(v.id, idx);
+                                if (mutated.exists(v.id))
+                                    mutatedPayload.set(idx, true);
+                            }
+                        case _:
+                    }
+                }
                 final bindings = [
                     for (i in 0...names.length)
-                        used.indexOf(i) >= 0 ? "let " + (reservedPayloadNames ? payloadBindingName(info.field, i) : names[i]) : "_"
+                        used.indexOf(i) >= 0 ? (mutatedPayload.exists(i) ? "var " : "let ") + (reservedPayloadNames ? payloadBindingName(info.field, i) : names[i]) : "_"
                 ].join(", ");
                 out.push(indent(depth + 1) + "case ." + SwiftDecl.lowerFirst(info.name) + (names.length > 0 ? "(" + bindings + ")" : "") + ":");
                 for (l in armLines(c.expr, depth + 2, reservedPayloadNames, destination, statementArms))
@@ -6544,14 +6657,18 @@ class SwiftExpr {
                     if (subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        out.push(indent(depth) + "let " + localName(v) + " = " + expr(init));
+                        final kw = mutated.exists(v.id) ? "var" : "let";
+                        final tryKw = containsThrowingCall(init) ? "try " : "";
+                        out.push(indent(depth) + kw + " " + localName(v) + " = " + tryKw + expr(init));
                     }
                 case PlainDecl(v, init):
+                    final kw = mutated.exists(v.id) ? "var" : "let";
                     if (SwiftType.isStdResultType(v.t) && isDirectResultCall(init)) {
                         imports.runtime("BoringResult");
-                        out.push(indent(depth) + "let " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }");
+                        out.push(indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }");
                     } else {
-                        out.push(indent(depth) + "let " + localName(v) + " = " + expr(init));
+                        final tryKw = containsThrowingCall(init) ? "try " : "";
+                        out.push(indent(depth) + kw + " " + localName(v) + " = " + tryKw + expr(init));
                     }
                 case OtherStatement(s, returnValue, isLast):
                     // Every side-effect statement renders: an earlier
@@ -6569,19 +6686,28 @@ class SwiftExpr {
                             return out;
                         }
                         valueIsReturn = true;
-                        value = boundaryDestination != null
+                        final rawVal = boundaryDestination != null
                             && StaticFieldHelper.isReadOnlyArrayType(boundaryDestination)
                             && SwiftArrayBoundary.isBoundary(returnValue.t,
                                 boundaryDestination) ? arrayBoundaryText(returnValue, boundaryDestination) : expr(returnValue);
+                        value = containsThrowingCall(returnValue) && !(rawVal.substr(0, 4) == "try ") ? "try " + rawVal : rawVal;
                     } else if (statementArms && switch (stripWrap(s).expr) { case TReturn(null): true; case _: false; }) {
                         valueIsReturn = true;
                         value = "";
+                    } else if (statementArms && switch (stripWrap(s).expr) { case TBinop(OpAssign, l, r) if (assignTarget(l) == assignmentValue(l, r)): true; case _: false; }) {
+                        valueIsReturn = false;
+                        value = "()";
+                    } else if (statementArms && switch (stripWrap(s).expr) { case TIf(_, _, _): true; case _: false; }) {
+                        valueIsReturn = false;
+                        value = null;
+                        for (line in stmtLines(s, depth))
+                            out.push(line);
                     } else {
                         valueIsReturn = false;
                         value = isLast && destination != null
                             && StaticFieldHelper.isReadOnlyArrayType(destination)
                             && SwiftArrayBoundary.isBoundary(s.t, destination) ? arrayBoundaryText(s, destination) : expr(s);
-                        if (statementArms && !valueIsReturn && containsThrowingCall(s))
+                        if (!valueIsReturn && containsThrowingCall(s) && !(value.substr(0, 4) == "try "))
                             value = "try " + value;
                     }
                 case MissingInit(s):
@@ -6589,6 +6715,11 @@ class SwiftExpr {
             }
         }
         if (value == null) {
+            if (statementArms) {
+                if (out.length == 0)
+                    out.push(indent(depth) + "break");
+                return out;
+            }
             return fail(e, "variant switch arm has no value");
         }
         if (statementArms && !valueIsReturn) {
@@ -6608,6 +6739,55 @@ class SwiftExpr {
         return out;
     }
 
+    function valueSwitchArmLines(e:TypedExpr, depth:Int, statementArms:Bool):Array<String> {
+        final out:Array<String> = [];
+        final stmts = switch (stripWrap(e).expr) {
+            case TBlock(ss): ss;
+            case _: [e];
+        };
+        if (stmts.length == 0) {
+            if (statementArms) {
+                out.push(indent(depth) + "break");
+                return out;
+            }
+            return fail(e, "switch arm has no value");
+        }
+        var emittedReturn = false;
+        var value:Null<String> = null;
+        for (i in 0...stmts.length) {
+            final s = stripWrap(stmts[i]);
+            final isLast = i == stmts.length - 1;
+            switch (s.expr) {
+                case TReturn(ret):
+                    if (ret == null) {
+                        out.push(indent(depth) + "return");
+                    } else {
+                        out.push(indent(depth) + "return " + expr(ret));
+                    }
+                    emittedReturn = true;
+                case _:
+                    if (isLast && !statementArms) {
+                        value = expr(s);
+                    } else {
+                        for (l in stmtLines(s, depth))
+                            out.push(l);
+                    }
+            }
+        }
+        if (emittedReturn && value == null) {
+            return out;
+        }
+        if (value == null) {
+            if (statementArms) {
+                out.push(indent(depth) + "break");
+                return out;
+            }
+            return fail(e, "switch arm has no value");
+        }
+        out.push(indent(depth) + "return " + value);
+        return out;
+    }
+
     function enumTable(se:TypedExpr):Map<Int, {name:String, field:EnumField}> {
         final table = new Map<Int, {name:String, field:EnumField}>();
         switch (se.t) {
@@ -6623,7 +6803,7 @@ class SwiftExpr {
     }
 
     function payloadNames(ef:EnumField):Array<String> {
-        return PolicyQueries.payloadNames(ef);
+        return [for (n in PolicyQueries.payloadNames(ef)) SwiftNameEscape.escape(n)];
     }
 
     /**
@@ -7257,19 +7437,18 @@ class SwiftExpr {
                 switch (t.expr) {
                     case TLocal(v): markMutated(v);
                     case TField(subj, FInstance(_, _, _)) | TField(subj, FAnon(_)):
-                        switch (stripWrap(subj).expr) {
-                            case TLocal(v):
-                                if (isClassInstanceType(v.t)) {
-                                    // A class instance's property writes do not require var;
-                                    // keep the name marker so parameter shadow emission is
-                                    // byte-identical, but the local can stay let.
-                                    if (v.name != "`") {
-                                        mutatedNames.set(v.name, true);
-                                    }
-                                } else {
-                                    markMutated(v);
+                        final v = SwiftInoutParams.rootLocal(subj);
+                        if (v != null) {
+                            if (isClassInstanceType(v.t)) {
+                                // A class instance's property writes do not require var;
+                                // keep the name marker so parameter shadow emission is
+                                // byte-identical, but the local can stay let.
+                                if (v.name != "`") {
+                                    mutatedNames.set(v.name, true);
                                 }
-                            case _:
+                            } else {
+                                markMutated(v);
+                            }
                         }
                     case TArray(arr, _):
                         final receiver = mapBackingReceiver(arr);
@@ -7302,10 +7481,9 @@ class SwiftExpr {
             case TCall(fn, args):
                 for (i in 0...args.length) {
                     if (SwiftInoutParams.isMutatingCallArg(fn, i)) {
-                        switch (stripWrap(args[i]).expr) {
-                            case TLocal(v):
-                                markMutated(v);
-                            case _:
+                        final v = SwiftInoutParams.rootLocal(args[i]);
+                        if (v != null) {
+                            markMutated(v);
                         }
                     }
                 }
@@ -7571,10 +7749,10 @@ class SwiftExpr {
                 return base;
             }
             var suffix = 1;
-            var candidate = base + suffix;
+            var candidate = SwiftNameEscape.escape(v.name + suffix);
             while (usedNames.exists(candidate) || localNameAssigned(candidate)) {
                 suffix += 1;
-                candidate = base + suffix;
+                candidate = SwiftNameEscape.escape(v.name + suffix);
             }
             assignedLocalNames.set(v.id, candidate);
             usedNames.set(candidate, true);

@@ -61,6 +61,7 @@ class SwiftInoutParams {
 		for(k in mutatingParamNames.keys()) mutatingParamNames.remove(k);
 		for(k in mutatingParamIndices.keys()) mutatingParamIndices.remove(k);
 
+		final funcs: Array<{module: String, className: String, fieldName: String, tfunc: TFunc, params: Map<Int, {name: String, index: Int}>}> = [];
 		for(mt in mtypes) {
 			switch(mt) {
 				case TClassDecl(c):
@@ -70,17 +71,76 @@ class SwiftInoutParams {
 						continue;
 					}
 					for(field in cls.statics.get()) {
-						scanField(cls.module, cls.name, field);
+						collectFieldFunc(cls.module, cls.name, field, funcs);
 					}
 					for(field in cls.fields.get()) {
-						scanField(cls.module, cls.name, field);
+						collectFieldFunc(cls.module, cls.name, field, funcs);
 					}
 					final ctor = cls.constructor;
 					if(ctor != null) {
-						scanField(cls.module, cls.name, ctor.get());
+						collectFieldFunc(cls.module, cls.name, ctor.get(), funcs);
 					}
 				case _:
 			}
+		}
+
+		// Fixed-point loop: propagate direct mutations and transitive inout calls.
+		var changed = true;
+		while(changed) {
+			changed = false;
+			for(fnInfo in funcs) {
+				final k = key(fnInfo.module, fnInfo.className, fnInfo.fieldName);
+				var mutatedNames = mutatingParamNames.get(k);
+				var mutatedIndices = mutatingParamIndices.get(k);
+				if(mutatedNames == null) mutatedNames = [];
+				if(mutatedIndices == null) mutatedIndices = [];
+				final before = countKeys(mutatedIndices);
+				scanExprForMutations(fnInfo.tfunc.expr, fnInfo.params, mutatedNames, mutatedIndices);
+				final after = countKeys(mutatedIndices);
+				if(after > 0) {
+					mutatingParamNames.set(k, mutatedNames);
+					mutatingParamIndices.set(k, mutatedIndices);
+				}
+				if(after > before) {
+					changed = true;
+				}
+			}
+		}
+	}
+
+	static function countKeys(m: Map<Int, Bool>): Int {
+		var n = 0;
+		for(_ in m.keys()) n++;
+		return n;
+	}
+
+	static function collectFieldFunc(
+		module: String,
+		className: String,
+		field: ClassField,
+		out: Array<{module: String, className: String, fieldName: String, tfunc: TFunc, params: Map<Int, {name: String, index: Int}>}>
+	): Void {
+		switch(field.kind) {
+			case FMethod(_):
+				final e = field.expr();
+				if(e == null) return;
+				switch(e.expr) {
+					case TFunction(tfunc):
+						final params: Map<Int, {name: String, index: Int}> = [];
+						var hasParam = false;
+						for(i in 0...tfunc.args.length) {
+							final arg = tfunc.args[i];
+							if(isMutatableValueType(arg.v.t)) {
+								params.set(arg.v.id, {name: arg.v.name, index: i});
+								hasParam = true;
+							}
+						}
+						if(hasParam) {
+							out.push({module: module, className: className, fieldName: field.name, tfunc: tfunc, params: params});
+						}
+					case _:
+				}
+			case _:
 		}
 	}
 
@@ -97,7 +157,7 @@ class SwiftInoutParams {
 		return false;
 	}
 
-	static function isArrayType(t: Type): Bool {
+	public static function isArrayType(t: Type): Bool {
 		return switch(Context.follow(t)) {
 			case TInst(c, _):
 				final cls = c.get();
@@ -117,8 +177,32 @@ class SwiftInoutParams {
 		};
 	}
 
+	static function isMapType(t: Type): Bool {
+		return switch(Context.follow(t)) {
+			case TInst(c, _):
+				final cls = c.get();
+				final n = cls.name;
+				final p = cls.pack.join(".");
+				(p == "haxe.ds" && (n == "StringMap" || n == "IntMap" || n == "ObjectMap" || n == "EnumValueMap" || n == "BalancedTree"))
+					|| (p == "" && n == "Map");
+			case _: false;
+		};
+	}
+
+	static function isStructTypedefType(t: Type): Bool {
+		return switch(t) {
+			case TType(ref, _):
+				switch(Context.follow(t)) {
+					case TAnonymous(_): true;
+					case _: false;
+				}
+			case TAnonymous(_): true;
+			case _: false;
+		};
+	}
+
 	static function isMutatableValueType(t: Type): Bool {
-		return isArrayType(t) || isStringBufType(t);
+		return isArrayType(t) || isStringBufType(t) || isMapType(t) || isStructTypedefType(t);
 	}
 
 	public static function stripWrap(e: TypedExpr): TypedExpr {
@@ -128,45 +212,13 @@ class SwiftInoutParams {
 		};
 	}
 
-	static function scanField(module: String, className: String, field: ClassField): Void {
-		switch(field.kind) {
-			case FMethod(_):
-				final e = field.expr();
-				if(e == null) return;
-				switch(e.expr) {
-					case TFunction(tfunc):
-						final arrayParams: Map<Int, {name: String, index: Int}> = [];
-						for(i in 0...tfunc.args.length) {
-							final arg = tfunc.args[i];
-							if(isMutatableValueType(arg.v.t)) {
-								arrayParams.set(arg.v.id, {name: arg.v.name, index: i});
-							}
-						}
-						var hasArrayParam = false;
-						for(_ in arrayParams.keys()) {
-							hasArrayParam = true;
-							break;
-						}
-						if(!hasArrayParam) return;
-
-						final mutatedNames: Map<String, Bool> = [];
-						final mutatedIndices: Map<Int, Bool> = [];
-						scanExprForMutations(tfunc.expr, arrayParams, mutatedNames, mutatedIndices);
-
-						var hasMutated = false;
-						for(_ in mutatedNames.keys()) {
-							hasMutated = true;
-							break;
-						}
-						if(hasMutated) {
-							final k = key(module, className, field.name);
-							mutatingParamNames.set(k, mutatedNames);
-							mutatingParamIndices.set(k, mutatedIndices);
-						}
-					case _:
-				}
-			case _:
-		}
+	public static function rootLocal(e: TypedExpr): Null<TVar> {
+		return switch(stripWrap(e).expr) {
+			case TLocal(v): v;
+			case TField(subj, _): rootLocal(subj);
+			case TArray(arr, _): rootLocal(arr);
+			case _: null;
+		};
 	}
 
 	static function scanExprForMutations(
@@ -177,36 +229,48 @@ class SwiftInoutParams {
 	): Void {
 		switch(e.expr) {
 			case TBinop(OpAssign, t, _) | TBinop(OpAssignOp(_), t, _):
-				switch(t.expr) {
+				switch(stripWrap(t).expr) {
 					case TArray(arr, _):
-						switch(stripWrap(arr).expr) {
-							case TLocal(v) if(arrayParams.exists(v.id)):
-								final info = arrayParams.get(v.id);
-								mutatedNames.set(info.name, true);
-								mutatedIndices.set(info.index, true);
-							case _:
+						final v = rootLocal(arr);
+						if(v != null && arrayParams.exists(v.id)) {
+							final info = arrayParams.get(v.id);
+							mutatedNames.set(info.name, true);
+							mutatedIndices.set(info.index, true);
+						}
+					case TField(subj, _):
+						final v = rootLocal(subj);
+						if(v != null && arrayParams.exists(v.id)) {
+							final info = arrayParams.get(v.id);
+							mutatedNames.set(info.name, true);
+							mutatedIndices.set(info.index, true);
 						}
 					case _:
 				}
-			case TCall(fn, _):
+			case TCall(fn, args):
+				for(i in 0...args.length) {
+					if(isMutatingCallArg(fn, i)) {
+						final v = rootLocal(args[i]);
+						if(v != null && arrayParams.exists(v.id)) {
+							final info = arrayParams.get(v.id);
+							mutatedNames.set(info.name, true);
+							mutatedIndices.set(info.index, true);
+						}
+					}
+				}
 				switch(stripWrap(fn).expr) {
 					case TField(subj, FInstance(_, _, cf)):
 						final n = cf.get().name;
 						// StringBuf mutates through add/addChar; Array through the
-						// element mutators. A mutatable value-type parameter that is
-						// the receiver of one of these must lower to inout so the
-						// mutation reaches the caller (StringBuf is a class in Haxe
-						// but a value type in Swift).
+						// element mutators; Map through set/remove/clear.
 						final mutates = n == "push" || n == "pop" || n == "shift" || n == "unshift"
-							|| n == "splice" || n == "set" || n == "insert"
-							|| n == "add" || n == "addChar";
+							|| n == "splice" || n == "set" || n == "insert" || n == "remove" || n == "clear"
+							|| n == "add" || n == "addChar" || n == "append";
 						if(mutates) {
-							switch(stripWrap(subj).expr) {
-								case TLocal(v) if(arrayParams.exists(v.id)):
-									final info = arrayParams.get(v.id);
-									mutatedNames.set(info.name, true);
-									mutatedIndices.set(info.index, true);
-								case _:
+							final v = rootLocal(subj);
+							if(v != null && arrayParams.exists(v.id)) {
+								final info = arrayParams.get(v.id);
+								mutatedNames.set(info.name, true);
+								mutatedIndices.set(info.index, true);
 							}
 						}
 					case _:
