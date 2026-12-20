@@ -420,11 +420,11 @@ object Test {
     /**
         Zero-allocation typed Result carrier and materialized wrapper for
         std.Result<T, E> (docs/specs/features/06-errors-and-results.md).
-        When boringCaptureStack is false, _BoringErr overrides
-        fillInStackTrace() to skip JVM stack trace capture completely.
+        Kept Kotlin Multiplatform-safe (no JVM-only @JvmField or
+        fillInStackTrace overrides) so commonMain compiles across JVM,
+        Android, and Kotlin/Native targets.
     **/
-    public static final RESULT_SOURCE = "@JvmField
-var boringCaptureStack: Boolean = false
+    public static final RESULT_SOURCE = "var boringCaptureStack: Boolean = false
 
 fun setBoringCaptureStack(enabled: Boolean) {
     boringCaptureStack = enabled
@@ -437,9 +437,6 @@ class _BoringErr(
     val origin: String,
     val trail: MutableList<String> = mutableListOf(),
 ) : RuntimeException() {
-    override fun fillInStackTrace(): Throwable =
-        if (boringCaptureStack) super.fillInStackTrace() else this
-
     fun pushTrace(site: String): _BoringErr {
         trail.add(site)
         return this

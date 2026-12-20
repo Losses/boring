@@ -373,7 +373,7 @@ object Main {
         expectTrue("result local stored neg", ResultBasics.localStoredResult(-4) == -1)
         expectTrue("result local stored big", ResultBasics.localStoredResult(101) == -2)
 
-        // (c) _BoringErr origin, stackTrace capture toggle, and cross-domain trail.
+        // (c) _BoringErr origin, capture toggle, and cross-domain trail.
         expectTrue("boringCaptureStack defaults to false", !getBoringCaptureStack())
         var caughtDefault: _BoringErr? = null
         try {
@@ -383,12 +383,12 @@ object Main {
         }
         expectTrue("boringErr caught on cross-domain failure", caughtDefault != null)
         expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("boringErr stackTrace empty when capture disabled", caughtDefault?.stackTrace?.isEmpty() == true)
         expectTrue("boringErr trail populated across tryMap", caughtDefault?.trail?.isNotEmpty() == true)
 
         setBoringCaptureStack(true)
         var caughtWithStack: _BoringErr? = null
         try {
+            expectTrue("boringCaptureStack enabled", getBoringCaptureStack())
             try {
                 ResultBasics.outerPipeline(150)
             } catch (ex: _BoringErr) {
@@ -397,7 +397,8 @@ object Main {
         } finally {
             setBoringCaptureStack(false)
         }
-        expectTrue("boringErr stackTrace non-empty when capture enabled", caughtWithStack?.stackTrace?.isNotEmpty() == true)
+        expectTrue("boringErr caught when capture enabled", caughtWithStack != null)
+        expectTrue("boringErr origin preserved when capture enabled", caughtWithStack?.origin?.contains("ResultBasics.hx:") == true)
         expectTrue("boringCaptureStack reset to false", !getBoringCaptureStack())
 
         // (d) boringCapture must rethrow non-_BoringErr JVM exceptions untouched.
