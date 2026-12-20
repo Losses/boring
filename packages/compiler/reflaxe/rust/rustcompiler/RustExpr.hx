@@ -137,6 +137,8 @@ class RustExpr {
         the unit type; mixing None with () would not compile.
     **/
     var discardingStatementSwitch:Bool = false;
+    /** Nesting depth for enum pattern binders so inner matches never shadow outer `_pN`. */
+    var matchBindDepth:Int = 0;
     final deferredLocals:Map<Int, Bool> = [];
     final usedNames:Map<String, Bool> = [];
 
@@ -4071,20 +4073,22 @@ class RustExpr {
     function earlyExitGuardIds(stmts:Array<TypedExpr>):Array<Int> {
         final ids = [];
         for (i in 0...stmts.length) {
-            final localId = earlyExitGuardLocal(stmts[i]);
-            if (localId != null && !writesLocalAfter(stmts, i, localId))
-                ids.push(localId);
+            for (localId in earlyExitGuardLocals(stmts[i])) {
+                if (!writesLocalAfter(stmts, i, localId))
+                    ids.push(localId);
+            }
         }
         return ids;
     }
 
-    /** The local an early-exit null guard statement proves, or null. */
-    function earlyExitGuardLocal(stmt:TypedExpr):Null<Int> {
+    /** Every local an early-exit null guard statement proves (`x == null` or `x == null || y == null`). */
+    function earlyExitGuardLocals(stmt:TypedExpr):Array<Int> {
         return switch (stripWrap(stmt).expr) {
-            case TIf(cond, thenBody, null):
+            case TIf(cond, thenBody, null) if (TerminationAnalysis.alwaysTerminates(thenBody)):
                 final localId = nullEqLocal(cond);
-                if (localId != null && TerminationAnalysis.alwaysTerminates(thenBody)) localId else null;
-            case _: null;
+                if (localId != null) [localId]
+                else [for (v in provenNonNullOrChain(cond)) v.id];
+            case _: [];
         };
     }
 
@@ -8794,11 +8798,12 @@ class RustExpr {
             } else {
                 [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name)].join(" | ");
             };
+            final bindPrefix = matchBindDepth == 0 ? "_p" : "_p" + matchBindDepth + "_";
             if (argCount > 0) {
                 if (isStdResult) {
                     final bindings:Array<String> = [];
                     for (idx in 0...argCount) {
-                        bindings.push(Lambda.has(usedIndices, idx) ? "_p" + idx : "_");
+                        bindings.push(Lambda.has(usedIndices, idx) ? bindPrefix + idx : "_");
                     }
                     pattern = [for (idx in indices) table.get(idx).name + "(" + bindings.join(", ") + ")"].join(" | ");
                 } else {
@@ -8810,7 +8815,7 @@ class RustExpr {
                             // pattern binding; an unused payload before a used
                             // one binds the same way, and the leading underscore
                             // keeps the binding warning-free.
-                            bindings.push(payloadName(ef, idx) + ": _p" + idx);
+                            bindings.push(payloadName(ef, idx) + ": " + bindPrefix + idx);
                         } else {
                             // Everything from the first unused tail payload on
                             // represents the remaining fields with the rest pattern.
@@ -8822,14 +8827,17 @@ class RustExpr {
                 }
             }
             final armTarget = matchNumericTarget(parts.cases, sw.t);
-            final arm = armBlock(c.expr, armTarget, sw.t);
+            final prevBindDepth = matchBindDepth;
+            matchBindDepth = prevBindDepth + 1;
+            final arm = armBlock(c.expr, armTarget, sw.t, bindPrefix);
+            matchBindDepth = prevBindDepth;
             for (i in 0...arm.length) {
                 var armText = arm[i];
                 // Under the statement-discard flag a null-literal arm (a
                 // whole-arm render of the single line "None") becomes an
                 // empty block, unifying with the side-effect block arms.
                 if (discardingStatementSwitch && arm.length == 1) {
-                    if (armText == "None" || armText == "{}") {
+                    if (armText == null || armText == "None" || armText == "{}") {
                         armText = "{}";
                     } else {
                         armText = "{ let _ = " + armText + "; }";
@@ -8872,7 +8880,7 @@ class RustExpr {
         single-expression arm renders inline, anything longer renders as a
         block.
     **/
-    function armBlock(e:TypedExpr, numericTarget:Null<String> = null, resultType:Null<Type> = null):Array<String> {
+    function armBlock(e:TypedExpr, numericTarget:Null<String> = null, resultType:Null<Type> = null, bindPrefix:String = "_p"):Array<String> {
         final decls:Array<String> = [];
         final sideStmts:Array<String> = [];
         var value:Null<String> = null;
@@ -8903,11 +8911,15 @@ class RustExpr {
                                 };
                                 final isBoxedPayload = fieldTy != null && StringTools.startsWith(fieldTy, "Box<");
                                 final isOptBoxedPayload = fieldTy != null && StringTools.startsWith(fieldTy, "Option<Box<");
-                                subst.set(v.id, isBoxedPayload ? "(*_p" + index + ")" : (isOptBoxedPayload ? "_p" + index + ".as_deref().cloned()" : "_p" + index));
+                                final pName = bindPrefix + index;
+                                subst.set(v.id, isBoxedPayload ? "(*" + pName + ")" : (isOptBoxedPayload ? pName + ".as_deref().cloned()" : pName));
                             case TLocal(source) if (subst.exists(source.id)):
                                 subst.set(v.id, subst.get(source.id));
                             case _:
+                                final prevDiscard = discardingStatementSwitch;
+                                discardingStatementSwitch = false;
                                 final initStr = expr(init);
+                                discardingStatementSwitch = prevDiscard;
                                 switch (stripWrap(init).expr) {
                                     case TIf(cond, _, _) if (nullGuardOf(cond) != null):
                                         final optionShapedMatch = initStr.indexOf("match &(") == 0 && initStr.indexOf("=> Some(") >= 0;
@@ -8958,17 +8970,33 @@ class RustExpr {
                             if (ret == null) {
                                 sideStmts.push(isFallible ? "return Ok(());" : "return;");
                             } else {
-                                final retStr = if (returnUnsigned && isUsizeExpr(ret)) {
+                                final prevDiscard = discardingStatementSwitch;
+                                discardingStatementSwitch = false;
+                                var retStr = if (returnUnsigned && isUsizeExpr(ret)) {
                                     RustConversions.truncate(expr(ret), "u32");
                                 } else {
                                     renderValueForType(currentReturnType, ret, expr(ret), DestinationContract.Return);
                                 };
+                                discardingStatementSwitch = prevDiscard;
+                                if (isFallible && !RustType.isStdResultType(currentReturnType)) {
+                                    if (isNullType(currentReturnType) && !isNullType(ret.t) && retStr != "None" && !StringTools.startsWith(retStr, "Some("))
+                                        retStr = "Some(" + retStr + ")";
+                                    retStr = "Ok(" + retStr + ")";
+                                }
                                 sideStmts.push("return " + retStr + ";");
                             }
                             emittedReturn = true;
                         } else {
                             sawReturn = true;
                         }
+                    case TWhile(_, _, _) | TFor(_, _, _) | TIf(_, _, null):
+                        if (value != null) {
+                            sideStmts.push(StringTools.endsWith(value, ";") ? value : value + ";");
+                            value = null;
+                            valueNode = null;
+                        }
+                        for (line in stmtLines(s, 0))
+                            sideStmts.push(line);
                     case _:
                         // Every side-effect statement renders: an earlier
                         // assignment demotes to a plain statement so a
@@ -15185,7 +15213,7 @@ class RustExpr {
                     case _: false;
                 });
                 if (fsResultMapErr)
-                    imports.requireType("std.FsException", "FsError");
+                    imports.requireType("std.FsError", "FsError");
                 final q = (fsResultMapErr ? ".map_err(FsError::from)" : "")
                     + (isFallible ? (isStaticFallible ? errorPropagationSuffix(c, cf, true) : "") : (isStaticFallible ? ".unwrap()" : ""));
                 final shimKey = if (cls.module == "std.UStringRT") {

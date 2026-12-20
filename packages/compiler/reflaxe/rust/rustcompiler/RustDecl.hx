@@ -4291,7 +4291,7 @@ lines.push("        }");
                 final hasRecordFloat = (function() { for (field in fields) if (RustType.isDirectFloatType(field.type) || RustType.isNullableFloatType(field.type)) return true; return false; })();
                 final allRecordHashWithFloat = (function() { for (field in fields) if (!RustType.isHashTypeWithFloat(field.type)) return false; return true; })();
                 var recordHashImpl = "";
-                if (hasRecordFloat && allRecordHashWithFloat && RustType.fieldsAllPartialEq(fields)) {
+                if (!fieldsHash && (hasRecordFloat || allRecordHashWithFloat) && allRecordHashWithFloat && allPartialEq) {
                     final rname = def.name;
                     recordHashImpl = "\n\nimpl Eq for " + rname + " {}\nimpl core::hash::Hash for " + rname + " {\n    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {\n";
                     for (field in fields) {
