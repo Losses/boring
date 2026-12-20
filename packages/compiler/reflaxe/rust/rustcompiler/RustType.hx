@@ -257,10 +257,14 @@ class RustType {
                 } else {
                     fail(t);
                 }
-            case TEnum(e, _):
+            case TEnum(e, params):
                 final en = e.get();
-                imports.requireType(en.module, en.name);
-                en.name;
+                if (isStdResultEnum(en) && params.length == 2) {
+                    "Result<" + of(params[0]) + ", " + of(params[1]) + ">";
+                } else {
+                    imports.requireType(en.module, en.name);
+                    en.name;
+                }
             case TFun(args, ret):
                 functionValueOf(args, ret);
             case TAnonymous(_):
@@ -367,6 +371,20 @@ class RustType {
 
     public static function classifyKey(t:Null<Type>, ?pos:haxe.macro.Expr.Position):KeyDomain {
         return PolicyQueries.classifyKey(t, pos);
+    }
+
+    public static function isStdResultEnum(en:EnumType):Bool {
+        return en.pack.join(".") == "std" && en.name == "Result";
+    }
+
+    public static function isStdResultType(t:Null<Type>):Bool {
+        if (t == null) {
+            return false;
+        }
+        return switch (Context.follow(t)) {
+            case TEnum(e, params): isStdResultEnum(e.get()) && params.length == 2;
+            case _: false;
+        };
     }
 
     public static function isTypeParam(t:Null<Type>):Bool {

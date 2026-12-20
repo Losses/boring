@@ -3,9 +3,17 @@ import boring.BinaryReader
 import boring.BinaryWriter
 import boring.FloatWidth
 import boring.GlyphMetrics
+import boring.LeafError
+import boring.OuterError
+import boring.ResultBasics
 import boring.VectorCodec
 import boring.VectorException
 import boring.VectorSort
+import boring.runtime.BoringResult
+import boring.runtime._BoringErr
+import boring.runtime.boringCapture
+import boring.runtime.getBoringCaptureStack
+import boring.runtime.setBoringCaptureStack
 import java.util.ArrayList
 import kotlin.system.exitProcess
 
@@ -211,6 +219,7 @@ object Main {
         expectTrue("trailing bytes throws the TrailingBytes variant", trailingBytesVariant == VectorException.TrailingBytes(1))
 
         runSortChecks()
+        runResultBasicsChecks()
 
         if (failures > 0) {
             println("$failures failure(s)")
@@ -271,6 +280,136 @@ object Main {
             }
         }
         expectTrue("equal keys keep input order", stable)
+    }
+
+    private fun runResultBasicsChecks() {
+        // (b) Zero-allocation raw Int return on happy path.
+        val rawOk: Int = ResultBasics.validatePositive(5)
+        expectTrue("result validatePositive returns raw Int", rawOk == 5)
+
+        // (a) Ok/Err construction & exhaustive switch.
+        expectTrue(
+            "result ok switch",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(7) }) == "ok:7"
+        )
+        expectTrue(
+            "result err negative switch",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(-3) }) == "neg:-3"
+        )
+        expectTrue(
+            "result err too large switch",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(101) }) == "big:101"
+        )
+
+        // Same-domain try_ propagation.
+        expectTrue(
+            "result try_ happy chain",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(5) }) == "ok:11"
+        )
+        expectTrue(
+            "result try_ error chain",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
+        )
+
+        // Cross-domain tryMap propagation (static fn, closure, ctor).
+        expectTrue(
+            "result tryMap happy",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
+        )
+        expectTrue(
+            "result tryMap outer err",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
+        )
+        expectTrue(
+            "result tryMap wrapped leaf err",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
+        )
+        expectTrue(
+            "result tryMap closure happy",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
+        )
+        expectTrue(
+            "result tryMap closure err",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
+        )
+        expectTrue(
+            "result tryMap ctor happy",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
+        )
+        expectTrue(
+            "result tryMap ctor err",
+            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
+        )
+
+        // Single-eval try_.
+        val evalOk = ResultBasics.countEvalTry_(4)
+        expectTrue("result try_ eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5")
+        expectTrue("result try_ eval once ok count", evalOk.count == 1)
+        val evalErr = ResultBasics.countEvalTry_(-2)
+        expectTrue("result try_ eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2")
+        expectTrue("result try_ eval once err count", evalErr.count == 1)
+
+        // Nested try_ calls in single function.
+        expectTrue(
+            "result nested try_ happy",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 4) }) == "ok:11"
+        )
+        expectTrue(
+            "result nested try_ first err",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(-1, 4) }) == "neg:-1"
+        )
+        expectTrue(
+            "result nested try_ second err",
+            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 200) }) == "big:200"
+        )
+
+        // Stored & escaping Results.
+        val batch: MutableList<BoringResult<Int, LeafError>> = ResultBasics.collectBatch(mutableListOf(2, -5, 105))
+        expectTrue("result batch length", batch.size == 3)
+        expectTrue("result batch[0] ok", ResultBasics.describeLeafResult(batch[0]) == "ok:2")
+        expectTrue("result batch[1] neg", ResultBasics.describeLeafResult(batch[1]) == "neg:-5")
+        expectTrue("result batch[2] big", ResultBasics.describeLeafResult(batch[2]) == "big:105")
+        expectTrue("result local stored ok", ResultBasics.localStoredResult(9) == 9)
+        expectTrue("result local stored neg", ResultBasics.localStoredResult(-4) == -1)
+        expectTrue("result local stored big", ResultBasics.localStoredResult(101) == -2)
+
+        // (c) _BoringErr origin, stackTrace capture toggle, and cross-domain trail.
+        expectTrue("boringCaptureStack defaults to false", !getBoringCaptureStack())
+        var caughtDefault: _BoringErr? = null
+        try {
+            ResultBasics.outerPipeline(150)
+        } catch (ex: _BoringErr) {
+            caughtDefault = ex
+        }
+        expectTrue("boringErr caught on cross-domain failure", caughtDefault != null)
+        expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
+        expectTrue("boringErr stackTrace empty when capture disabled", caughtDefault?.stackTrace?.isEmpty() == true)
+        expectTrue("boringErr trail populated across tryMap", caughtDefault?.trail?.isNotEmpty() == true)
+
+        setBoringCaptureStack(true)
+        var caughtWithStack: _BoringErr? = null
+        try {
+            try {
+                ResultBasics.outerPipeline(150)
+            } catch (ex: _BoringErr) {
+                caughtWithStack = ex
+            }
+        } finally {
+            setBoringCaptureStack(false)
+        }
+        expectTrue("boringErr stackTrace non-empty when capture enabled", caughtWithStack?.stackTrace?.isNotEmpty() == true)
+        expectTrue("boringCaptureStack reset to false", !getBoringCaptureStack())
+
+        // (d) boringCapture must rethrow non-_BoringErr JVM exceptions untouched.
+        var rethrownIllegalState = false
+        try {
+            boringCapture<Int, LeafError> {
+                throw IllegalStateException("boom")
+            }
+        } catch (ex: IllegalStateException) {
+            rethrownIllegalState = ex.message == "boom"
+        }
+        expectTrue("boringCapture rethrows IllegalStateException untouched", rethrownIllegalState)
     }
 }
 

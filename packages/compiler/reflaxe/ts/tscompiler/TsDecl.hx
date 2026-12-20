@@ -87,7 +87,8 @@ class TsDecl {
                 final args = [
                     for (a in f.args) paramText(cls, f, a)
                 ].join(", ");
-                final ret = types.of(f.ret);
+                final resultRet = TsType.stdResultParams(f.ret);
+                final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
                 typeAliases.push('export type $aliasName = ($args) => $ret;');
                 members.push('  readonly ${f.field.name}: $aliasName;');
             }
@@ -276,9 +277,14 @@ class TsDecl {
                     for (param in params)
                         registerTypeImports(param);
                 }
-            case TEnum(e, _):
+            case TEnum(e, params):
                 final en = e.get();
-                imports.observeType(en.module, en.name);
+                if (TsType.isStdResultEnum(en)) {
+                    for (param in params)
+                        registerTypeImports(param);
+                } else {
+                    imports.observeType(en.module, en.name);
+                }
             case TAbstract(a, params):
                 final abs = a.get();
                 if (ValueTypeSupport.isMarkedAbstract(abs)) {
@@ -870,7 +876,8 @@ class TsDecl {
         for (a in f.args) {
             expr.reserveName(paramName(a));
         }
-        final ret = types.of(f.ret);
+        final resultRet = TsType.stdResultParams(f.ret);
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
         final bodyPrefix = optionalNullNormalizations(cls, f, "    ");
         final bodyFragment = SourceOriginFragment.join([
             SourceOriginFragment.plain(bodyPrefix.join("\n")),
@@ -913,7 +920,8 @@ class TsDecl {
         final args = [
             for (a in f.args) paramText(cls, f, a)
         ].join(", ");
-        final ret = types.of(f.ret);
+        final resultRet = TsType.stdResultParams(f.ret);
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
         final methodParams = collectMethodTypeParams(cls, f);
         final genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
         final vis = f.field.isPublic ? "export " : "";

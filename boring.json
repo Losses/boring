@@ -15,6 +15,11 @@
 // under the guarded classpaths.
 // @only-in: precision:binary64 registry.Main
 // @only-in: target:rust tests.EscapingTraitIdentityTests
+// @only-in: target:rust boring.ResultBasics
+// @only-in: target:ts boring.ResultBasics
+// @only-in: target:kotlin boring.ResultBasics
+// @only-in: target:dart boring.ResultBasics
+// @only-in: target:swift boring.ResultBasics
 // @dormant: rust tests.E0308FiTests
 // @only-in: precision:f32 tests.f32.PrintedFloatTests
 {
@@ -34,6 +39,7 @@
     },
     "ts": {
       "types": [
+        "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -621,6 +627,7 @@
     },
     "kotlin": {
       "types": [
+        "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -1220,6 +1227,7 @@
     },
     "dart": {
       "types": [
+        "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -1808,6 +1816,7 @@
     },
     "rust": {
       "types": [
+        "boring.ResultBasics",
         "boring.BinaryReader",
         "boring.BinaryWriter",
         "boring.DataClassStringCompare",
@@ -2407,6 +2416,7 @@
     },
     "swift": {
       "types": [
+        "boring.ResultBasics",
         "boring.BinaryReader",
         "boring.BinaryWriter",
         "boring.Int64Ops",
@@ -4977,7 +4987,7 @@
         "-D",
         "package-license=MIT",
         "-D",
-        "package-test=vector_gen:../../../tests/rust/vector_gen.rs;escaping_trait:../../../tests/rust/escaping_trait.rs"
+        "package-test=vector_gen:../../../tests/rust/vector_gen.rs;escaping_trait:../../../tests/rust/escaping_trait.rs;result_basics:../../../tests/rust/result_basics.rs"
       ]
     },
     {

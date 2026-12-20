@@ -141,6 +141,9 @@ class Compiler extends PluginCompiler<Compiler> {
             parts.get(classType.module).push(result);
             return result;
         }
+        if (classType.module == "std.Result" && classType.name == "ResultTools") {
+            return null;
+        }
         if (classType.isExtern || (!isResident && !isGuaranteedStd && !inScope)) {
             return null;
         }
@@ -247,7 +250,7 @@ class Compiler extends PluginCompiler<Compiler> {
     }
 
     public function compileEnumImpl(enumType:EnumType, options:Array<EnumOptionData>):Null<String> {
-        if (!inSourceScope(enumType.pos)) {
+        if (!inSourceScope(enumType.pos) || KotlinType.isStdResultEnum(enumType)) {
             return null;
         }
         SealedVariantHelper.validateEnum(enumType);
@@ -355,6 +358,7 @@ class Compiler extends PluginCompiler<Compiler> {
         emitShim("std.Console", "Console.kt", KotlinRuntime.CONSOLE_SOURCE);
         emitShim("std.Env", "Env.kt", KotlinRuntime.ENV_SOURCE);
         emitShim("std.Process", "Process.kt", KotlinRuntime.PROCESS_SOURCE);
+        emitShim("std.Result", "BoringResult.kt", KotlinRuntime.RESULT_SOURCE);
         emitTestHostShim();
         // std.SortedMap and std.SortedSet no longer emit shims: the
         // sorted tables compile from the runtime.SortedTable resident,

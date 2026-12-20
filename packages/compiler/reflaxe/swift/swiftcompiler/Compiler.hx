@@ -152,6 +152,9 @@ class Compiler extends PluginCompiler<Compiler> {
         if (SwiftInterop.isSupportClass(classType)) {
             return null;
         }
+        if (classType.module == "std.Result" && classType.name == "ResultTools") {
+            return null;
+        }
         // Resident runtime modules sit under src/runtime, outside the
         // sample source roots, but compile through this same pipeline.
         final isResident = RuntimeResidents.isResident(classType.module);
@@ -293,6 +296,9 @@ class Compiler extends PluginCompiler<Compiler> {
     }
 
     public function compileEnumImpl(enumType:EnumType, options:Array<EnumOptionData>):Null<String> {
+        if (SwiftType.isStdResultEnum(enumType)) {
+            return null;
+        }
         final isResident = RuntimeResidents.isResident(enumType.module);
         if (!isResident && !SwiftImports.isGuaranteedStdModule(enumType.module) && !inSourceScope(enumType.pos)) {
             return null;

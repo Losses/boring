@@ -198,6 +198,7 @@ class TsImports {
     static final runtimeProvidedModules:Map<String, Bool> = [
         "std.Functional" => true,
         "std.ReadOnlyArray" => true,
+        "std.Result" => true,
         "std.SortedMap" => true,
         "std.SortedMapBuilder" => true,
         "std.SortedSet" => true,
@@ -330,7 +331,8 @@ class TsImports {
             for (name in runtimeNames.keys())
                 names.push(name);
             names.sort(Reflect.compare);
-            lines.push('import { ${names.join(", ")} } from "' + runtimeSpecifierFrom(moduleDirPath(selfModule), "", false) + '";');
+            final formatted = [for (n in names) n == "BoringResult" ? "type BoringResult" : n];
+            lines.push('import { ${formatted.join(", ")} } from "' + runtimeSpecifierFrom(moduleDirPath(selfModule), "", false) + '";');
         }
         if (hasAnyKey(runtimeTestNames)) {
             final names = [];
@@ -365,7 +367,8 @@ class TsImports {
             for (name in runtimeNames.keys())
                 names.push(name);
             names.sort(Reflect.compare);
-            lines.push('import { ${names.join(", ")} } from "' + runtimeSpecifierFrom(fromDir, mainOutputDir, false) + '";');
+            final formatted = [for (n in names) n == "BoringResult" ? "type BoringResult" : n];
+            lines.push('import { ${formatted.join(", ")} } from "' + runtimeSpecifierFrom(fromDir, mainOutputDir, false) + '";');
         }
         if (hasAnyKey(runtimeTestNames)) {
             final names = [];

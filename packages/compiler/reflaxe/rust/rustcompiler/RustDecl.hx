@@ -3887,6 +3887,8 @@ class RustDecl {
     function funcIsFallible(f:ClassFuncData):Bool {
         if (f.expr == null)
             return false;
+        if (RustType.isStdResultType(f.ret))
+            return false;
         // The preScan fixpoint owns fallibility: direct throws, runtime-shim
         // calls, u32 length writes, and inheritance through call edges all
         // appear in the registry.

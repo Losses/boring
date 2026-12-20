@@ -1607,8 +1607,9 @@ class RustExpr {
             // default value is authoritative: null defaults retain the
             // Option and avoid calling unwrap_or_else with a None payload.
             final defaultIsNull = containsNullDefault(value);
+            final useMatchForFallible = isFallible && !defaultIsNull;
             final rawDefaultText = value != null ? coalescingDefaultText(value, DefaultArgExpander.withoutNull(site.valueExpr.t),
-                defaultIsNull, false, true) : expr(site.defaultExpr);
+                defaultIsNull, false, !useMatchForFallible) : expr(site.defaultExpr);
             // When a string parameter read appears inside unwrap_or_else, Rust needs
             // the owned form (&str → String).
             final isStringDefault = switch (value) {
@@ -1620,7 +1621,7 @@ class RustExpr {
             final ownedDefault = StringTools.endsWith(rawDefaultText, ".as_ustr()")
                 ? rawDefaultText.substr(0, rawDefaultText.length - ".as_ustr()".length) : rawDefaultText;
             final defaultText = isStringDefault ? rawDefaultText + ".to_ustring()" : ownedDefault;
-            final combinator = defaultIsNull ? ".or_else(|| " : ".unwrap_or_else(|| ";
+            final paramSnake = RustImports.toSnakeCase(site.parameter);
             // The rebound parameter only needs mutability when the body
             // assigns it again or a try block captures an assignment; the
             // same condition as plain local declarations.
@@ -1630,8 +1631,14 @@ class RustExpr {
             };
             final bindingKw = paramVar != null
                 && (mutated.exists(paramVar.id) || tryCapturedAssignments.exists(paramVar.id)) ? "let mut " : "let ";
-            out.push(indent(depth) + bindingKw + RustImports.toSnakeCase(site.parameter) + " = " + RustImports.toSnakeCase(site.parameter) + combinator
-                + defaultText + ");");
+            if (useMatchForFallible && defaultText.indexOf("?") >= 0) {
+                // Propagate fallible default errors via `?` in the enclosing
+                // function; an `unwrap_or_else` closure traps via `.unwrap()`.
+                out.push(indent(depth) + bindingKw + paramSnake + " = match " + paramSnake + " { Some(__v) => __v, None => " + defaultText + " };");
+            } else {
+                final combinator = defaultIsNull ? ".or_else(|| " : ".unwrap_or_else(|| ";
+                out.push(indent(depth) + bindingKw + paramSnake + " = " + paramSnake + combinator + defaultText + ");");
+            }
         }
         return out;
     }
@@ -2787,6 +2794,9 @@ class RustExpr {
                 if (isFallible) {
                     return [indent(depth) + "return Err(" + throwVariant(x) + ");"];
                 }
+                if (RustType.isStdResultType(currentReturnType)) {
+                    return [fail(e, "cannot throw inside a std.Result-returning function; return Err(...) instead")];
+                }
                 // A non-fallible body cannot return Err. A throw still
                 // raises: panic with the exception's Display text, which the
                 // test runner catches and reports as the failure message.
@@ -3642,6 +3652,8 @@ class RustExpr {
             // `.unwrap()` (docs/specs/stdlib/17-platform-modules.md).
             if (hostFsFailure)
                 Context.error(hostFsOperationLabel(c, cf) + " can fail, but no error-carrying Result slot encloses this call; catch std.FsException around it or move it into a fallible function", cf.get().pos);
+            else if (RustType.isStdResultType(currentReturnType) && isFallibleCallee(c, cf, isStatic))
+                Context.error(c.get().name + "." + cf.get().name + " can throw, but a std.Result-returning function cannot propagate exceptions; catch it or return Err(...) instead", cf.get().pos);
             return isFallibleCallee(c, cf, isStatic) ? ".unwrap()" : "";
         }
         if (!isFallibleCallee(c, cf, isStatic))
@@ -4117,6 +4129,53 @@ class RustExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
+        // Fold macro-expanded `ResultTools.try_` / `ResultTools.tryMap` temp-var
+        // blocks `{ var _g = expr; switch (_g) { case Ok(v): v; case Err(e): return Err(...); } }`
+        // directly into `expr?` / `expr.map_err(...)?`.
+        if (stmts.length >= 2) {
+            final last = stripWrap(stmts[stmts.length - 1]);
+            switch (last.expr) {
+                case TSwitch(subj, cases, def) if (def == null):
+                    final se = switch (stripWrap(subj).expr) {
+                        case TEnumIndex(inner): inner;
+                        case _: null;
+                    };
+                    if (se != null) {
+                        final en = switch (Context.follow(se.t)) {
+                            case TEnum(enumRef, _): enumRef.get();
+                            case _: null;
+                        };
+                        if (en != null && RustType.isStdResultEnum(en)) {
+                            switch (stripWrap(se).expr) {
+                                case TLocal(l):
+                                    final lastPrev = stripWrap(stmts[stmts.length - 2]);
+                                    switch (lastPrev.expr) {
+                                        case TVar(tmp, init) if (init != null && tmp.id == l.id):
+                                            final initStr = switch (stripWrap(init).expr) {
+                                                case TBlock(innerStmts) if (innerStmts.length >= 2):
+                                                    final prefixLines = [for (s in innerStmts.slice(0, innerStmts.length - 1)) for (line in stmtLines(s, 1)) line];
+                                                    final tailStr = expr(innerStmts[innerStmts.length - 1]);
+                                                    "{\n" + prefixLines.join("\n") + "\n" + indent(1) + tailStr + "\n}";
+                                                case _:
+                                                    expr(init);
+                                            };
+                                            final propagated = tryResultPropagation(cases, def, se, en, initStr);
+                                            if (propagated != null) {
+                                                if (stmts.length == 2) {
+                                                    return propagated;
+                                                }
+                                                final prefix = [for (s in stmts.slice(0, stmts.length - 2)) for (line in stmtLines(s, 1)) line];
+                                                return "{\n" + prefix.join("\n") + "\n" + indent(1) + propagated + "\n}";
+                                            }
+                                        case _:
+                                    }
+                                case _:
+                            }
+                        }
+                    }
+                case _:
+            }
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
         final out = ["{"];
@@ -7823,6 +7882,9 @@ class RustExpr {
     }
 
     function requireEnum(enumModule:String, enumName:String):Void {
+        if (enumModule == "std.Result" && enumName == "Result") {
+            return;
+        }
         final emittedIn = state.payloadEnumModules.exists(RustEmissionState.identityKey(enumModule, enumName)) ? state.payloadEnumModules.get(RustEmissionState.identityKey(enumModule, enumName)) : enumModule;
         imports.requireType(emittedIn, enumName);
     }
@@ -7959,6 +8021,47 @@ class RustExpr {
         return out;
     }
 
+    /** Finds a synthetic union fault called inside a try body that contains payload. */
+    function regionCalleeUnion(body:TypedExpr, payload:{module:String, name:String}):Null<{module:String, name:String, variant:String}> {
+        var found:Null<{module:String, name:String, variant:String}> = null;
+        function walk(e:TypedExpr):Void {
+            if (found != null || e == null)
+                return;
+            switch (e.expr) {
+                case TCall(fn, args):
+                    switch (stripWrap(fn).expr) {
+                        case TField(_, FStatic(c, cf)):
+                            final err = state.funcErrorTypes.get(RustEmissionState.funcKey(c.get().module, cf.get().name, true));
+                            if (err != null && StringTools.endsWith(err.name, "Fault")) {
+                                final v = state.syntheticErrorVariant(err.name, payload);
+                                if (v != null) {
+                                    found = {module: err.module, name: err.name, variant: v};
+                                    return;
+                                }
+                            }
+                        case TField(_, FInstance(c, _, cf)):
+                            final err = state.funcErrorTypes.get(RustEmissionState.funcKey(c.get().module, cf.get().name, false));
+                            if (err != null && StringTools.endsWith(err.name, "Fault")) {
+                                final v = state.syntheticErrorVariant(err.name, payload);
+                                if (v != null) {
+                                    found = {module: err.module, name: err.name, variant: v};
+                                    return;
+                                }
+                            }
+                        case _:
+                    }
+                    walk(fn);
+                    for (a in args)
+                        walk(a);
+                case TTry(_, _):
+                case _:
+                    haxe.macro.TypedExprTools.iter(e, walk);
+            }
+        }
+        walk(body);
+        return found;
+    }
+
     /** Statement-position region: run the closure, act on the Err arm only. */
     function regionStatementLines(body:TypedExpr, c:{v:TVar, expr:TypedExpr}, depth:Int):Array<String> {
         final payload = caughtPayloadEnum(c);
@@ -7969,13 +8072,27 @@ class RustExpr {
         final outcome = freshRegionName("__outcome");
         final tail = regionTailValue(statementsOf(body));
         final valueType = tail != null ? tail.t : null;
+        // When the enclosing function returns a synthetic fault union that
+        // contains the caught payload, type the region closure with the union
+        // so non-matching variants re-propagate through `return Err(__other)`.
+        final outerUnionVariant = (isFallible && errorTypeName != null && StringTools.endsWith(errorTypeName, "Fault"))
+            ? state.syntheticErrorVariant(errorTypeName, payload)
+            : null;
+        final calleeUnion = outerUnionVariant == null ? regionCalleeUnion(body, payload) : null;
+        if (calleeUnion != null)
+            requireEnum(calleeUnion.module, calleeUnion.name);
+        final unionVariant = outerUnionVariant != null ? outerUnionVariant : (calleeUnion != null ? calleeUnion.variant : null);
+        final closureErrName = outerUnionVariant != null ? errorTypeName : (calleeUnion != null ? calleeUnion.name : payload.name);
+        final closureErrModule = outerUnionVariant != null
+            ? (errorTypeModuleName != null ? errorTypeModuleName : payload.module)
+            : (calleeUnion != null ? calleeUnion.module : payload.module);
         final out = [indent(depth)
             + 'let $outcome: Result<'
             + (valueType == null ? "()" : types.of(valueType))
             + ', '
-            + payload.name
+            + closureErrName
             + "> = (|| {"];
-        for (l in regionClosureLines(body, valueType, payload.name, payload.module, depth + 1))
+        for (l in regionClosureLines(body, valueType, closureErrName, closureErrModule, depth + 1))
             out.push(l);
         out.push(indent(depth) + "})();");
         out.push(indent(depth) + 'match $outcome {');
@@ -7990,7 +8107,8 @@ class RustExpr {
             // enum, so bind the catch variable to the base fault enum's
             // Message variant (Haxe subclass assignment).
             final inner = freshRegionName("__caught");
-            out.push(indent(depth) + "    Err(" + inner + ") => {");
+            final errPat = unionVariant != null ? closureErrName + "::" + unionVariant + "(" + inner + ")" : inner;
+            out.push(indent(depth) + "    Err(" + errPat + ") => {");
             out.push(indent(depth) + "            let " + catchName + " = " + conversion.fault + "::Message { " + conversion.field + ": " + ustringFromStdText(inner + ".message.clone()") + " };");
             catchVars.set(c.v.id, true);
             final handler = blockLines(statementsOf(c.expr), depth + 3);
@@ -7999,13 +8117,21 @@ class RustExpr {
                 out.push(l);
             out.push(indent(depth) + "    }");
         } else {
-            out.push(indent(depth) + "    Err(" + catchBinding + ") => {");
+            final errPat = unionVariant != null ? closureErrName + "::" + unionVariant + "(" + catchBinding + ")" : catchBinding;
+            out.push(indent(depth) + "    Err(" + errPat + ") => {");
             catchVars.set(c.v.id, true);
             final handler = blockLines(statementsOf(c.expr), depth + 2);
             catchVars.remove(c.v.id);
             for (l in handler)
                 out.push(l);
             out.push(indent(depth) + "    }");
+        }
+        if (unionVariant != null) {
+            final other = freshRegionName("__other");
+            if (isFallible && closureErrName == errorTypeName)
+                out.push(indent(depth) + "    Err(" + other + ") => return Err(" + other + "),");
+            else
+                out.push(indent(depth) + "    Err(" + other + ") => panic!(\"{}\", " + other + "),");
         }
         out.push(indent(depth) + "}");
         return out;
@@ -8228,6 +8354,193 @@ class RustExpr {
     }
 
     /**
+        Recognizes canonical `std.Result` propagation switches expanded by
+        `ResultTools.try_` / `ResultTools.tryMap`:
+          - `case Ok(v): v; case Err(e): return Err(e);` -> `subj?`
+          - `case Ok(v): v; case Err(e): return Err(mapFn(e));` -> `subj.map_err(...)?`
+        Only applies inside a function returning `std.Result<_, _>`.
+    **/
+    function tryResultPropagation(
+        cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
+        def:Null<TypedExpr>,
+        se:TypedExpr,
+        en:EnumType,
+        subjStr:String
+    ):Null<String> {
+        if (def != null || cases.length != 2) {
+            return null;
+        }
+        if (!RustType.isStdResultType(currentReturnType)) {
+            return null;
+        }
+        final okEf = en.constructs.get("Ok");
+        final errEf = en.constructs.get("Err");
+        if (okEf == null || errEf == null) {
+            return null;
+        }
+        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        for (c in cases) {
+            if (c.values.length != 1) {
+                return null;
+            }
+            switch (c.values[0].expr) {
+                case TConst(TInt(i)) if (i == okEf.index): okCase = c;
+                case TConst(TInt(i)) if (i == errEf.index): errCase = c;
+                case _: return null;
+            }
+        }
+        if (okCase == null || errCase == null) {
+            return null;
+        }
+        final subjectLocal = switch (stripWrap(se).expr) {
+            case TLocal(l): l.id;
+            case _: -1;
+        };
+        if (subjectLocal < 0) {
+            return null;
+        }
+
+        // Helper: extract single bound payload local ID (following alias TVars)
+        // and the remaining trailing statement.
+        function unpackArm(armExpr:TypedExpr, expectedEfIndex:Int):Null<{vid:Int, tail:TypedExpr}> {
+            var boundIds:Map<Int, Bool> = [];
+            var lastBoundId:Int = -1;
+            var tail:Null<TypedExpr> = null;
+            var ok = true;
+            function walk(stmts:Array<TypedExpr>):Void {
+                for (s in stmts) {
+                    if (!ok) {
+                        return;
+                    }
+                    switch (stripWrap(s).expr) {
+                        case TBlock(bs):
+                            walk(bs);
+                        case TMeta(_, inner):
+                            walk([inner]);
+                        case TVar(v, init) if (init != null):
+                            switch (stripWrap(init).expr) {
+                                case TEnumParameter(se2, ef2, 0) if (ef2.index == expectedEfIndex):
+                                    switch (stripWrap(se2).expr) {
+                                        case TLocal(l2) if (l2.id == subjectLocal):
+                                            boundIds.set(v.id, true);
+                                            lastBoundId = v.id;
+                                        case _:
+                                            ok = false;
+                                    }
+                                case TLocal(src) if (boundIds.exists(src.id)):
+                                    boundIds.set(v.id, true);
+                                    lastBoundId = v.id;
+                                case _:
+                                    ok = false;
+                            }
+                        case _:
+                            if (tail != null) {
+                                ok = false;
+                                return;
+                            }
+                            tail = s;
+                    }
+                }
+            }
+            walk(statementsOf(armExpr));
+            if (!ok || lastBoundId < 0 || tail == null) {
+                return null;
+            }
+            return {vid: lastBoundId, tail: tail};
+        }
+
+        final okArm = unpackArm(okCase.expr, okEf.index);
+        if (okArm == null) {
+            return null;
+        }
+        switch (stripWrap(okArm.tail).expr) {
+            case TLocal(l) if (l.id == okArm.vid):
+            case _:
+                return null;
+        }
+
+        final errArm = unpackArm(errCase.expr, errEf.index);
+        if (errArm == null) {
+            return null;
+        }
+        final retInner = switch (stripWrap(errArm.tail).expr) {
+            case TReturn(r) if (r != null): stripWrap(r);
+            case _:
+                return null;
+        };
+        final errCallArgs = switch (retInner.expr) {
+            case TCall(retFn, retArgs) if (retArgs.length == 1):
+                switch (stripWrap(retFn).expr) {
+                    case TField(_, FEnum(retEn, retEf)) if (RustType.isStdResultEnum(retEn.get()) && retEf.name == "Err"):
+                        retArgs;
+                    case _: return null;
+                }
+            case _: return null;
+        };
+        final errArg = stripWrap(errCallArgs[0]);
+        final needsParens = subjStr.indexOf(" ") >= 0 && !(StringTools.startsWith(subjStr, "(") && StringTools.endsWith(subjStr, ")"));
+        final receiver = needsParens ? "(" + subjStr + ")" : subjStr;
+
+        // Same-domain: return Err(errVar)
+        switch (errArg.expr) {
+            case TLocal(l) if (l.id == errArm.vid):
+                return receiver + "?";
+            case TCall(mapFn, [mapArg]):
+                switch (stripWrap(mapArg).expr) {
+                    case TLocal(l) if (l.id == errArm.vid):
+                        final mapper = renderResultErrMapper(stripWrap(mapFn));
+                        if (mapper == null) {
+                            return null;
+                        }
+                        return receiver + ".map_err(" + mapper + ")?";
+                    case _:
+                        return null;
+                }
+            case _:
+                return null;
+        }
+    }
+
+    function renderResultErrMapper(mapFn:TypedExpr):Null<String> {
+        return switch (mapFn.expr) {
+            case TField(_, FEnum(mEn, mEf)):
+                final targetEn = mEn.get();
+                if (RustType.isStdResultEnum(targetEn) && (mEf.name == "Ok" || mEf.name == "Err")) {
+                    mEf.name;
+                } else {
+                    imports.requireType(targetEn.module, targetEn.name);
+                    final efArgs = switch (mEf.type) {
+                        case TFun(fa, _): fa;
+                        case _: [];
+                    };
+                    if (efArgs.length != 1) {
+                        null;
+                    } else {
+                        final fieldName = RustImports.toSnakeCase(efArgs[0].name);
+                        "|_e| " + targetEn.name + "::" + RustImports.toUpperCamelCase(mEf.name) + " { " + fieldName + ": _e }";
+                    }
+                }
+            case TField(_, FStatic(c, cf)):
+                staticRef(c.get(), cf.get().name);
+            case TFunction(f) if (f.args.length == 1):
+                final pName = RustImports.toSnakeCase(f.args[0].v.name);
+                final body = switch (stripWrap(f.expr).expr) {
+                    case TBlock([single]):
+                        switch (stripWrap(single).expr) {
+                            case TReturn(r) if (r != null): r;
+                            case _: single;
+                        }
+                    case TReturn(r) if (r != null): r;
+                    case _: f.expr;
+                };
+                "|" + pName + "| " + expr(body);
+            case _:
+                null;
+        };
+    }
+
+    /**
         Renders an enum switch as a `match` expression. The typer hands the
         switch over with the subject wrapped in TEnumIndex and case values as
         construct-index constants; payload captures arrive as TEnumParameter
@@ -8251,6 +8564,13 @@ class RustExpr {
         final en = switch (se.t) {
             case TEnum(enumRef, _): enumRef.get();
             case _: return fail(sw, "variant switch subject is not a variant value");
+        }
+        final isStdResult = RustType.isStdResultEnum(en);
+        if (isStdResult) {
+            final propagated = tryResultPropagation(parts.cases, parts.def, se, en, subjStr);
+            if (propagated != null) {
+                return propagated;
+            }
         }
         requireEnum(en.module, en.name);
         final table = new Map<Int, EnumField>();
@@ -8340,25 +8660,37 @@ class RustExpr {
                     lastUsed = idx;
                 }
             }
-            var pattern = [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name)].join(" | ");
+            var pattern = if (isStdResult) {
+                [for (idx in indices) table.get(idx).name].join(" | ");
+            } else {
+                [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name)].join(" | ");
+            };
             if (argCount > 0) {
-                final bindings:Array<String> = [];
-                for (idx in 0...argCount) {
-                    if (Lambda.has(usedIndices, idx) || idx < lastUsed) {
-                        // A used payload binds under a reserved name so an
-                        // arm body cannot shadow an outer local with the
-                        // pattern binding; an unused payload before a used
-                        // one binds the same way, and the leading underscore
-                        // keeps the binding warning-free.
-                        bindings.push(payloadName(ef, idx) + ": _p" + idx);
-                    } else {
-                        // Everything from the first unused tail payload on
-                        // represents the remaining fields with the rest pattern.
-                        bindings.push("..");
-                        break;
+                if (isStdResult) {
+                    final bindings:Array<String> = [];
+                    for (idx in 0...argCount) {
+                        bindings.push(Lambda.has(usedIndices, idx) ? "_p" + idx : "_");
                     }
+                    pattern = [for (idx in indices) table.get(idx).name + "(" + bindings.join(", ") + ")"].join(" | ");
+                } else {
+                    final bindings:Array<String> = [];
+                    for (idx in 0...argCount) {
+                        if (Lambda.has(usedIndices, idx) || idx < lastUsed) {
+                            // A used payload binds under a reserved name so an
+                            // arm body cannot shadow an outer local with the
+                            // pattern binding; an unused payload before a used
+                            // one binds the same way, and the leading underscore
+                            // keeps the binding warning-free.
+                            bindings.push(payloadName(ef, idx) + ": _p" + idx);
+                        } else {
+                            // Everything from the first unused tail payload on
+                            // represents the remaining fields with the rest pattern.
+                            bindings.push("..");
+                            break;
+                        }
+                    }
+                    pattern = [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name) + " { " + bindings.join(", ") + " }"].join(" | ");
                 }
-                pattern = [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name) + " { " + bindings.join(", ") + " }"].join(" | ");
             }
             final armTarget = matchNumericTarget(parts.cases, sw.t);
             final arm = armBlock(c.expr, armTarget, sw.t);
@@ -10669,6 +11001,9 @@ class RustExpr {
                 return StaticFieldHelper.isStringType(cf.get().type) ? rendered + ".to_ustring()" : rendered;
             case FEnum(e, ef):
                 final en = e.get();
+                if (RustType.isStdResultEnum(en) && (ef.name == "Ok" || ef.name == "Err")) {
+                    return ef.name;
+                }
                 imports.requireType(en.module, en.name);
                 return en.name + "::" + RustImports.toUpperCamelCase(ef.name);
             case FInstance(_, _, cf) | FAnon(cf):
@@ -14601,6 +14936,18 @@ class RustExpr {
                 return callStr;
             case TField(subj, FEnum(e, ef)):
                 final en = e.get();
+                if (RustType.isStdResultEnum(en) && (ef.name == "Ok" || ef.name == "Err")) {
+                    final argType = switch (Context.follow(fn.t)) {
+                        case TFun(fargs, _) if (fargs.length > 0): fargs[0].t;
+                        case _:
+                            switch (ef.type) {
+                                case TFun(fargs, _) if (fargs.length > 0): fargs[0].t;
+                                case _: null;
+                            };
+                    };
+                    final val = args.length > 0 ? ownedConstructorArg(argType, args[0], en) : "";
+                    return ef.name + "(" + val + ")";
+                }
                 imports.requireType(en.module, en.name);
                 final efArgs = switch (ef.type) {
                     case TFun(fargs, _): fargs;
@@ -16217,6 +16564,11 @@ class RustExpr {
         // above, so an unlisted one is infallible. (WBS P6.4)
         if (skippedCalleeType(c.get()))
             return false;
+        switch (cf.get().type) {
+            case TFun(_, ret) if (RustType.isStdResultType(ret)):
+                return false;
+            case _:
+        }
         return ErrorDomainRegistry.isFallible(RustEmissionState.funcKey(c.get().module, name, isStatic));
     }
 

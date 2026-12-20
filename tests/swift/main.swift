@@ -81,6 +81,78 @@ do {
 }
 check(badMagicRejected, "an unknown magic rejects the block")
 
+// std.Result<T, E> zero-allocation lowering verification (Task B6)
+func rbStr(_ units: [UInt16]) -> String {
+    return String(decoding: units, as: UTF16.self)
+}
+let rbVal: Int32 = try! ResultBasics.validatePositive(5)
+check(rbVal == 5, "ResultBasics.validatePositive(5) returns raw Int32 5")
+check(rbStr(ResultBasics.describeLeafResult(BoringResult.ok(5))) == "ok:5", "ResultBasics.describeLeafResult(ok:5)")
+check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.negativeInput(value: -3)))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
+check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.tooLarge(value: 200)))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
+
+// Same-domain propagation (try_)
+check((try! ResultBasics.doublePositive(7)) == 14, "ResultBasics.doublePositive(7) == 14")
+check((try! ResultBasics.chainSameDomain(7)) == 15, "ResultBasics.chainSameDomain(7) == 15")
+check((try! ResultBasics.sumNested(3, 4)) == 11, "ResultBasics.sumNested(3, 4) == 11")
+
+// Cross-domain propagation (tryMap): static fn, closure, enum ctor
+check((try! ResultBasics.outerPipeline(5)) == 110, "ResultBasics.outerPipeline(5) == 110")
+check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPipelineClosure(5) == 110")
+check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
+
+// Error origin, trail, and stack toggle
+setBoringCaptureStack(false)
+check(!getBoringCaptureStack(), "boringCaptureStack starts false")
+do {
+    _ = try ResultBasics.outerPipeline(-2)
+    check(false, "ResultBasics.outerPipeline(-2) should throw")
+} catch let ex as BoringThrownErr {
+    check(ex.origin.hasPrefix("ResultBasics.hx:"), "BoringThrownErr.origin recorded (\(ex.origin))")
+    check(ex.trail.count >= 1, "BoringThrownErr.trail recorded (\(ex.trail))")
+    check(ex.stack == nil, "BoringThrownErr.stack is nil when capture disabled")
+    if case let OuterError.leaf(LeafError.negativeInput(value)) = ex.payload {
+        check(value == -2, "BoringThrownErr.payload carries wrapped OuterError.leaf(negativeInput(-2))")
+    } else {
+        check(false, "BoringThrownErr.payload unexpected: \(ex.payload)")
+    }
+} catch {
+    check(false, "ResultBasics.outerPipeline(-2) threw non-BoringThrownErr: \(error)")
+}
+
+setBoringCaptureStack(true)
+check(getBoringCaptureStack(), "boringCaptureStack toggles true")
+do {
+    _ = try ResultBasics.validatePositive(-9)
+    check(false, "ResultBasics.validatePositive(-9) should throw")
+} catch let ex as BoringThrownErr {
+    check(ex.origin.hasPrefix("ResultBasics.hx:"), "stack-enabled throw keeps origin")
+} catch {
+    check(false, "ResultBasics.validatePositive(-9) threw unexpected: \(error)")
+}
+setBoringCaptureStack(false)
+check(!getBoringCaptureStack(), "boringCaptureStack reset to false")
+
+// Zero error
+check(rbStr(ResultBasics.describeOuterResult(boringCapture { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
+
+// Single-evaluation try_ side effect
+let evalOk = ResultBasics.countEvalTry_(4)
+check(evalOk.count == 1 && rbStr(ResultBasics.describeLeafResult(evalOk.result)) == "ok:5", "ResultBasics.countEvalTry_(4) evaluates once")
+let evalErr = ResultBasics.countEvalTry_(-1)
+check(evalErr.count == 1 && rbStr(ResultBasics.describeLeafResult(evalErr.result)) == "neg:-1", "ResultBasics.countEvalTry_(-1) evaluates once")
+
+// Escaping / stored Result
+let batch = ResultBasics.collectBatch(BoringArray<Int32>([3, -4, 150]))
+check(batch.count == 3, "ResultBasics.collectBatch count == 3")
+check(rbStr(ResultBasics.describeLeafResult(batch[0])) == "ok:3", "ResultBasics.collectBatch[0] == ok:3")
+check(rbStr(ResultBasics.describeLeafResult(batch[1])) == "neg:-4", "ResultBasics.collectBatch[1] == neg:-4")
+check(rbStr(ResultBasics.describeLeafResult(batch[2])) == "big:150", "ResultBasics.collectBatch[2] == big:150")
+
+check(ResultBasics.localStoredResult(12) == 12, "ResultBasics.localStoredResult(12) == 12")
+check(ResultBasics.localStoredResult(-5) == -1, "ResultBasics.localStoredResult(-5) == -1")
+check(ResultBasics.localStoredResult(200) == -2, "ResultBasics.localStoredResult(200) == -2")
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     fatalError("\(failures) vector check(s) failed")

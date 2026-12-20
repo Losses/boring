@@ -1001,9 +1001,10 @@ class SwiftDecl {
         // test-support classes get the same underscore naming as business
         // methods. (UnusedLocalNaming)
         expr.scanUnusedLocals(f.expr, cls.name + "." + f.field.name);
-        final ret = types.of(f.ret);
+        final resultRet = SwiftType.stdResultParams(f.ret);
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
         final stat = f.isStatic ? "static " : "";
-        final throws = SwiftFallibility.isThrowing(module, cls.name, f.field.name, f.isStatic) ? " throws" : "";
+        final throws = (resultRet != null || SwiftFallibility.isThrowing(module, cls.name, f.field.name, f.isStatic)) ? " throws" : "";
         // A method's own type parameters (the resident builders'
         // factory functions) render as method generics; the class's own
         // parameters stay in the class header only.
@@ -1041,8 +1042,9 @@ class SwiftDecl {
         }
         final isExtension = StaticFunctionMarkers.isExtension(f.field);
         final firstArg = isExtension ? 1 : 0;
-        final ret = types.of(f.ret);
-        final throws = SwiftFallibility.isThrowing(module, cls.name, f.field.name, true) ? " throws" : "";
+        final resultRet = SwiftType.stdResultParams(f.ret);
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
+        final throws = (resultRet != null || SwiftFallibility.isThrowing(module, cls.name, f.field.name, true)) ? " throws" : "";
         final methodParams = collectMethodTypeParams(cls, f);
         final genericStr = methodGenericSignature(cls, f, methodParams);
         // @:allow members use Swift public visibility so allowed cross-module calls compile.

@@ -778,6 +778,12 @@ class SwiftExpr {
         switch (e.expr) {
             case TVar(v, init) if (init != null && isTryRegion(init)):
                 return tryBindingLines(v, init, depth);
+            case TVar(v, init) if (init != null && resultPropagationInfo(init) != null):
+                return resultPropBindingLines(v, resultPropagationInfo(init), depth);
+            case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t) && isDirectResultCall(init)):
+                imports.runtime("BoringResult");
+                final kw = mutated.exists(v.id) ? "var" : "let";
+                return [indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }"];
             case TVar(v, init) if (init != null && isStringBufToStringCall(init)):
                 return stringBufToStringBindingLines(v, stripWrap(init), depth);
             case TVar(v, init) if (init != null && isSwitch(init)):
@@ -902,6 +908,8 @@ class SwiftExpr {
                 return out;
             case TWhile(_, _, false):
                 return fail(e, "do-while has no lowering in the subset");
+            case TReturn(ret) if (ret != null && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)):
+                return resultReturnLines(ret, depth);
             case TReturn(ret) if (ret != null && isTryRegion(ret)):
                 return tryReturnLines(ret, depth);
             case TReturn(ret) if (ret != null && isStringBufToStringCall(ret)):
@@ -2318,6 +2326,10 @@ class SwiftExpr {
                 restoreNarrowed(falseSnapshot);
                 return "(" + condition + " ? " + trueText + " : " + falseText + ")";
             case TBlock(stmts):
+                final prop = resultPropagationInfo(e);
+                if (prop != null) {
+                    return resultPropExpr(prop);
+                }
                 return blockExpression(stmts);
             case _:
                 return fail(e, "expression has no Swift lowering in the subset");
@@ -2683,14 +2695,15 @@ class SwiftExpr {
     function functionLiteralInner(f:TFunc):String {
         final params = [for (a in f.args) a.v.name + ": " + types.of(a.v.t)].join(", ");
         // TFunc.t is the declared return type of the literal.
-        final ret = types.of(f.t);
+        final resultRet = SwiftType.stdResultParams(f.t);
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.t);
         // A zero-argument Void literal is the thunk shape the harness
         // passes around; a throwing body must say so to match the
         // parameter's `() throws -> Void` type.
-        final throwsKw = f.args.length == 0 && isVoidReturnType(f.t) && containsThrowingCall(f.expr) ? "throws " : "";
+        final throwsKw = (resultRet != null || (f.args.length == 0 && isVoidReturnType(f.t) && containsThrowingCall(f.expr))) ? "throws " : "";
         final head = "{ (" + params + ") " + throwsKw + "-> " + ret + " in";
         final bodyStmts = statementsOf(f.expr);
-        if (bodyStmts.length == 1) {
+        if (resultRet == null && bodyStmts.length == 1) {
             switch (bodyStmts[0].expr) {
                 case TReturn(r) if (r != null):
                     // The fast path must apply the same destination handling
@@ -4994,7 +5007,12 @@ class SwiftExpr {
                 }
                 return receiverText(subj) + "." + SwiftNameEscape.escape(name) + "(" + rendered + ")";
             case TField(_, FEnum(en, ef)):
-                return enumConstruct(en.get().name, ef, args);
+                final enumDef = en.get();
+                if (SwiftType.isStdResultEnum(enumDef)) {
+                    imports.runtime("BoringResult");
+                    return "BoringResult." + (ef.name == "Ok" ? "ok" : "err") + "(" + rendered + ")";
+                }
+                return enumConstruct(enumDef.name, ef, args);
             case TConst(TSuper):
                 // The exception base initializes through its message; a
                 // deeper exception subclass calls its parent class's own
@@ -5863,7 +5881,13 @@ class SwiftExpr {
                 return fail(e, "record literal misses field " + name);
             }
             final fieldType = recordFieldType(def, name);
-            final text = fieldType != null && !isNullLeafType(fieldType) && swiftPresence(value) != Present ? expr(value) + "!" : expr(value);
+            var text:String;
+            if (fieldType != null && SwiftType.isStdResultType(fieldType) && isDirectResultCall(value)) {
+                imports.runtime("BoringResult");
+                text = "boringCapture { return try " + expr(stripResultCasts(value)) + " }";
+            } else {
+                text = fieldType != null && !isNullLeafType(fieldType) && swiftPresence(value) != Present ? expr(value) + "!" : expr(value);
+            }
             parts.push(name + ": " + text);
         }
         return def.name + "(" + parts.join(", ") + ")";
@@ -6924,6 +6948,16 @@ class SwiftExpr {
                     return;
                 case TFunction(_):
                     return;
+                case TObjectDecl(fields):
+                    final def = resolveRecordDef(x.t);
+                    for (f in fields) {
+                        final ft = def != null ? recordFieldType(def, f.name) : null;
+                        if (ft != null && SwiftType.isStdResultType(ft) && isDirectResultCall(f.expr)) {
+                            continue;
+                        }
+                        walk(f.expr);
+                    }
+                    return;
                 case TCall(fn, _):
                     if (callTargetThrows(fn)) {
                         found = true;
@@ -6974,7 +7008,11 @@ class SwiftExpr {
                 // fallibility comes from the per-body resolution. A
                 // parameter of the thunk type carries the harness callback
                 // fault instead; the emitted type is `() throws -> Void`.
-                return localFunctionThrows.exists(v.id) || (!localFunctions.exists(v.id) && SwiftType.isThrowingThunk(v.t));
+                final localReturnsResult = switch (Context.follow(v.t)) {
+                    case TFun(_, ret) if (SwiftType.isStdResultType(ret)): true;
+                    case _: false;
+                };
+                return localReturnsResult || localFunctionThrows.exists(v.id) || (!localFunctions.exists(v.id) && SwiftType.isThrowingThunk(v.t));
             case _:
                 return false;
         }
@@ -8041,6 +8079,379 @@ class SwiftExpr {
             }
         }
         return b.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // std.Result<T, E> zero-allocation lowering
+    // ------------------------------------------------------------------
+
+    function resultCallSite(e:TypedExpr):String {
+        final info = Context.getPosInfos(e.pos);
+        final file = info.file;
+        final slash = file.lastIndexOf("/");
+        final bslash = file.lastIndexOf("\\");
+        final idx = slash > bslash ? slash : bslash;
+        final base = idx >= 0 ? file.substr(idx + 1) : file;
+        final line = haxe.io.Path.withoutDirectory(base) + ":" + lineNumberOf(e.pos);
+        return line;
+    }
+
+    function lineNumberOf(pos:haxe.macro.Expr.Position):Int {
+        final info = Context.getPosInfos(pos);
+        if (info.file == "" || info.min < 0)
+            return 0;
+        try {
+            final content = sys.io.File.getContent(info.file);
+            var line = 1;
+            final limit = info.min < content.length ? info.min : content.length;
+            for (i in 0...limit) {
+                if (content.charCodeAt(i) == 10)
+                    line++;
+            }
+            return line;
+        } catch (_:Dynamic) {
+            return 0;
+        }
+    }
+
+    function stripResultCasts(e:TypedExpr):TypedExpr {
+        var cur = e;
+        while (cur != null) {
+            switch (cur.expr) {
+                case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
+                    cur = inner;
+                case _:
+                    break;
+            }
+        }
+        return cur;
+    }
+
+    function isStdResultCtorCall(e:TypedExpr):Null<{isOk:Bool, arg:TypedExpr}> {
+        final inner = stripResultCasts(e);
+        return switch (inner.expr) {
+            case TCall(fn, args) if (args.length == 1):
+                switch (stripResultCasts(fn).expr) {
+                    case TField(_, FEnum(en, ef)) if (SwiftType.isStdResultEnum(en.get())):
+                        {isOk: ef.name == "Ok", arg: args[0]};
+                    case _: null;
+                }
+            case _: null;
+        };
+    }
+
+    function isDirectResultCall(e:TypedExpr):Bool {
+        final inner = stripResultCasts(e);
+        return switch (inner.expr) {
+            case TCall(fn, _):
+                switch (stripResultCasts(fn).expr) {
+                    case TField(_, FStatic(c, cf)):
+                        SwiftFallibility.isResultReturning(c.get().module, c.get().name, cf.get().name, true);
+                    case TField(_, FInstance(c, _, cf)):
+                        SwiftFallibility.isResultReturning(c.get().module, c.get().name, cf.get().name, false);
+                    case TLocal(v):
+                        switch (Context.follow(v.t)) {
+                            case TFun(_, ret) if (SwiftType.isStdResultType(ret)): true;
+                            case _: false;
+                        }
+                    case _: false;
+                }
+            case _: false;
+        };
+    }
+
+    function resultReturnLines(ret:TypedExpr, depth:Int):Array<String> {
+        final ctor = isStdResultCtorCall(ret);
+        if (ctor != null) {
+            if (ctor.isOk) {
+                final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";
+                return [indent(depth) + "return " + tryKw + expr(ctor.arg)];
+            }
+            imports.runtime("BoringThrownErr");
+            final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";
+            return [indent(depth) + "throw BoringThrownErr(payload: " + tryKw + expr(ctor.arg) + ", origin: \"" + resultCallSite(ret) + "\")"];
+        }
+        final prop = resultPropagationInfo(ret);
+        if (prop != null) {
+            final tmpLines = resultPropCallLines("__res", prop, depth, true);
+            return tmpLines;
+        }
+        if (isDirectResultCall(ret)) {
+            return [indent(depth) + "return try " + expr(stripResultCasts(ret))];
+        }
+        imports.runtime("BoringThrownErr");
+        final rendered = expr(ret);
+        return [
+            indent(depth) + "switch " + rendered + " {",
+            indent(depth) + "case .ok(let __v):",
+            indent(depth + 1) + "return __v",
+            indent(depth) + "case .err(let __e):",
+            indent(depth + 1) + "throw BoringThrownErr(payload: __e, origin: \"" + resultCallSite(ret) + "\")",
+            indent(depth) + "}"
+        ];
+    }
+
+    function resultPropagationInfo(e:TypedExpr):Null<{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}> {
+        final inner = stripResultCasts(e);
+        if (currentReturnType == null || !SwiftType.isStdResultType(currentReturnType)) {
+            return null;
+        }
+        var tempId = -1;
+        var initExpr:Null<TypedExpr> = null;
+        var swExpr:Null<TypedExpr> = null;
+        switch (inner.expr) {
+            case TBlock(stmts) if (stmts.length == 2):
+                switch (stmts[0].expr) {
+                    case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t)):
+                        tempId = v.id;
+                        initExpr = init;
+                    case _: return null;
+                }
+                swExpr = stripResultCasts(stmts[1]);
+            case TSwitch(_, _, _):
+                swExpr = inner;
+            case _:
+                return null;
+        }
+        final swParts = switch (swExpr.expr) {
+            case TSwitch(subj, cases, def) if (def == null && cases.length == 2):
+                {subj: stripResultCasts(subj), cases: cases};
+            case _: return null;
+        };
+        final subjectInner = switch (swParts.subj.expr) {
+            case TEnumIndex(x): stripResultCasts(x);
+            case _: swParts.subj;
+        };
+        if (tempId >= 0) {
+            switch (subjectInner.expr) {
+                case TLocal(v) if (v.id == tempId):
+                case _: return null;
+            }
+        } else {
+            initExpr = subjectInner;
+        }
+        final resParams = SwiftType.stdResultParams(initExpr.t);
+        if (resParams == null) {
+            return null;
+        }
+        // Identify Ok (index 0) and Err (index 1) arms.
+        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        for (c in swParts.cases) {
+            if (c.values.length != 1)
+                return null;
+            switch (stripResultCasts(c.values[0]).expr) {
+                case TConst(TInt(0)): okCase = c;
+                case TConst(TInt(1)): errCase = c;
+                case _: return null;
+            }
+        }
+        if (okCase == null || errCase == null)
+            return null;
+        // Verify Ok arm returns the extracted payload directly.
+        if (!isOkPassThroughArm(okCase.expr))
+            return null;
+        // Verify Err arm is `return Err(e)` or `return Err(mapFn(e))`.
+        final errMatch = matchErrReturnArm(errCase.expr);
+        if (errMatch == null)
+            return null;
+        // Split initExpr into optional preamble statements + final callExpr.
+        final preamble:Array<TypedExpr> = [];
+        var callExpr = stripResultCasts(initExpr);
+        switch (callExpr.expr) {
+            case TBlock(initStmts) if (initStmts.length >= 1):
+                for (i in 0...initStmts.length - 1)
+                    preamble.push(initStmts[i]);
+                callExpr = stripResultCasts(initStmts[initStmts.length - 1]);
+            case _:
+        }
+        return {
+            preamble: preamble,
+            callExpr: callExpr,
+            mapFn: errMatch.mapFn,
+            errType: resParams.err,
+            okType: resParams.ok,
+            pos: e.pos
+        };
+    }
+
+    function flattenResultStmts(arm:TypedExpr):Array<TypedExpr> {
+        final out:Array<TypedExpr> = [];
+        function walk(x:TypedExpr):Void {
+            final cur = stripResultCasts(x);
+            switch (cur.expr) {
+                case TBlock(stmts):
+                    for (s in stmts)
+                        walk(s);
+                case _:
+                    out.push(cur);
+            }
+        }
+        walk(arm);
+        return out;
+    }
+
+    function isOkPassThroughArm(arm:TypedExpr):Bool {
+        final stmts = flattenResultStmts(arm);
+        if (stmts.length == 0)
+            return false;
+        final aliases = new Map<Int, Bool>();
+        for (i in 0...stmts.length - 1) {
+            switch (stmts[i].expr) {
+                case TVar(v, init) if (init != null):
+                    switch (stripResultCasts(init).expr) {
+                        case TEnumParameter(_, ef, 0) if (ef.name == "Ok"):
+                            aliases.set(v.id, true);
+                        case TLocal(src) if (aliases.exists(src.id)):
+                            aliases.set(v.id, true);
+                        case _: return false;
+                    }
+                case _: return false;
+            }
+        }
+        final last = stripResultCasts(stmts[stmts.length - 1]);
+        return switch (last.expr) {
+            case TLocal(v) if (aliases.exists(v.id)): true;
+            case TEnumParameter(_, ef, 0) if (ef.name == "Ok"): true;
+            case _: false;
+        };
+    }
+
+    function matchErrReturnArm(arm:TypedExpr):Null<{mapFn:Null<TypedExpr>}> {
+        final stmts = flattenResultStmts(arm);
+        if (stmts.length == 0)
+            return null;
+        final aliases = new Map<Int, Bool>();
+        for (i in 0...stmts.length - 1) {
+            switch (stmts[i].expr) {
+                case TVar(v, init) if (init != null):
+                    switch (stripResultCasts(init).expr) {
+                        case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
+                            aliases.set(v.id, true);
+                        case TLocal(src) if (aliases.exists(src.id)):
+                            aliases.set(v.id, true);
+                        case _: return null;
+                    }
+                case _: return null;
+            }
+        }
+        final last = stripResultCasts(stmts[stmts.length - 1]);
+        return switch (last.expr) {
+            case TReturn(ret) if (ret != null):
+                final ctor = isStdResultCtorCall(ret);
+                if (ctor == null || ctor.isOk)
+                    return null;
+                final errArg = stripResultCasts(ctor.arg);
+                switch (errArg.expr) {
+                    case TLocal(v) if (aliases.exists(v.id)):
+                        {mapFn: null};
+                    case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
+                        {mapFn: null};
+                    case TCall(mapFn, args) if (args.length == 1):
+                        final a0 = stripResultCasts(args[0]);
+                        switch (a0.expr) {
+                            case TLocal(v) if (aliases.exists(v.id)):
+                                {mapFn: stripResultCasts(mapFn)};
+                            case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
+                                {mapFn: stripResultCasts(mapFn)};
+                            case _: null;
+                        }
+                    case _: null;
+                }
+            case _: null;
+        };
+    }
+
+    function renderResultMapper(mapFn:TypedExpr, payloadExpr:String, errType:Type):String {
+        return switch (stripResultCasts(mapFn).expr) {
+            case TField(_, FEnum(en, ef)):
+                final enumDef = en.get();
+                imports.type(enumDef.module, enumDef.name);
+                final names = payloadNames(ef);
+                final pname = names.length > 0 ? names[0] : "v0";
+                enumDef.name + "." + SwiftDecl.lowerFirst(ef.name) + "(" + pname + ": " + payloadExpr + ")";
+            case TFunction(f) if (f.args.length == 1):
+                final paramName = f.args[0].v.name;
+                final retType = types.of(f.t);
+                "({ (" + paramName + ": " + types.of(errType) + ") -> " + retType + " in " + functionLiteralBodyText(f) + " })(" + payloadExpr + ")";
+            case _:
+                expr(mapFn) + "(" + payloadExpr + ")";
+        };
+    }
+
+    function functionLiteralBodyText(f:TFunc):String {
+        final stmts = statementsOf(f.expr);
+        if (stmts.length == 1) {
+            switch (stmts[0].expr) {
+                case TReturn(r) if (r != null):
+                    return "return " + expr(r);
+                case _:
+            }
+        }
+        return blockLines(stmts, 1).join("\n");
+    }
+
+    function resultPropBindingLines(v:TVar, prop:{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}, depth:Int):Array<String> {
+        final out:Array<String> = [];
+        for (p in prop.preamble) {
+            for (line in stmtLines(p, depth))
+                out.push(line);
+        }
+        final kw = mutated.exists(v.id) ? "var" : "let";
+        final callText = expr(prop.callExpr);
+        if (prop.mapFn == null) {
+            out.push(indent(depth) + kw + " " + localName(v) + " = try " + callText);
+            return out;
+        }
+        imports.runtime("BoringThrownErr");
+        final okSwift = types.of(prop.okType);
+        final errSwift = types.of(prop.errType);
+        final mapped = renderResultMapper(prop.mapFn, "__ex.payload as! " + errSwift, prop.errType);
+        final site = resultCallSite({expr: prop.callExpr.expr, pos: prop.pos, t: prop.callExpr.t});
+        out.push(indent(depth) + kw + " " + localName(v) + ": " + okSwift);
+        out.push(indent(depth) + "do {");
+        out.push(indent(depth + 1) + localName(v) + " = try " + callText);
+        out.push(indent(depth) + "} catch let __ex as BoringThrownErr {");
+        out.push(indent(depth + 1) + "_ = __ex.pushTrace(\"" + site + "\")");
+        out.push(indent(depth + 1) + "throw BoringThrownErr(payload: " + mapped + ", origin: __ex.origin, trail: __ex.trail)");
+        out.push(indent(depth) + "}");
+        return out;
+    }
+
+    function resultPropCallLines(name:String, prop:{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}, depth:Int, isReturn:Bool):Array<String> {
+        final out:Array<String> = [];
+        for (p in prop.preamble) {
+            for (line in stmtLines(p, depth))
+                out.push(line);
+        }
+        final callText = expr(prop.callExpr);
+        if (prop.mapFn == null) {
+            out.push(indent(depth) + (isReturn ? "return " : "let " + name + " = ") + "try " + callText);
+            return out;
+        }
+        imports.runtime("BoringThrownErr");
+        final errSwift = types.of(prop.errType);
+        final mapped = renderResultMapper(prop.mapFn, "__ex.payload as! " + errSwift, prop.errType);
+        final site = resultCallSite({expr: prop.callExpr.expr, pos: prop.pos, t: prop.callExpr.t});
+        out.push(indent(depth) + "do {");
+        out.push(indent(depth + 1) + (isReturn ? "return " : name + " = ") + "try " + callText);
+        out.push(indent(depth) + "} catch let __ex as BoringThrownErr {");
+        out.push(indent(depth + 1) + "_ = __ex.pushTrace(\"" + site + "\")");
+        out.push(indent(depth + 1) + "throw BoringThrownErr(payload: " + mapped + ", origin: __ex.origin, trail: __ex.trail)");
+        out.push(indent(depth) + "}");
+        return out;
+    }
+
+    function resultPropExpr(prop:{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}):String {
+        if (prop.preamble.length == 0 && prop.mapFn == null) {
+            return "(try " + expr(prop.callExpr) + ")";
+        }
+        final okSwift = types.of(prop.okType);
+        final out = ["try ({ () throws -> " + okSwift + " in"];
+        for (line in resultPropCallLines("__v", prop, 1, true))
+            out.push(line);
+        out.push("})()");
+        return out.join("\n");
     }
 
     function indent(depth:Int):String {

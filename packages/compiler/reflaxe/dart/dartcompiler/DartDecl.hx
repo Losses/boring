@@ -1037,12 +1037,19 @@ class DartDecl {
                 return ["void main(List<String> args) {", "  platform_host.storeArgs(args);"]
                     .concat(expr.functionBody(cls, f, 1)).concat(["}"]);
             }
-            final head = '${types.of(f.ret)} $name$genericStr${paramList(cls, f)} {';
+            final retText = resultReturnType(f.ret);
+            final head = '$retText $name$genericStr${paramList(cls, f)} {';
             return [head].concat(expr.functionBody(cls, f, 1)).concat(["}"]);
         }
         final stat = f.isStatic ? "static " : "";
-        final head = '  ${stat}${types.of(f.ret)} $name$genericStr${paramList(cls, f)} {';
+        final retText = resultReturnType(f.ret);
+        final head = '  ${stat}$retText $name$genericStr${paramList(cls, f)} {';
         return [head].concat(expr.functionBody(cls, f, 2)).concat(["  }"]);
+    }
+
+    function resultReturnType(t:Null<Type>):String {
+        final rp = DartType.stdResultParams(t);
+        return rp != null ? types.of(rp.ok) : types.of(t);
     }
 
     function topLevelFuncDecl(module:String, cls:ClassType, f:ClassFuncData):Array<String> {
@@ -1070,7 +1077,7 @@ class DartDecl {
             final methodParams = collectMethodTypeParams(cls, f);
             final genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
             final name = dartMemberName(f.field);
-            final head = '  ${types.of(f.ret)} $name$genericStr${paramList(cls, f, 1)} {';
+            final head = '  ${resultReturnType(f.ret)} $name$genericStr${paramList(cls, f, 1)} {';
             if (f.args[0].tvar != null) {
                 expr.bindLocalName(f.args[0].tvar, "this");
             }
@@ -1086,7 +1093,7 @@ class DartDecl {
 
     /** The signature of one method without body or leading indent. */
     function methodSignature(cls:ClassType, f:ClassFuncData):String {
-        final ret = types.of(f.ret);
+        final ret = resultReturnType(f.ret);
         return '$ret ${f.field.name}${paramList(cls, f)}';
     }
 

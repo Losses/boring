@@ -225,7 +225,7 @@ class DartImports {
 
     function prefixOf(module:String):String {
         checkPurity(module);
-        if (module == selfModule || module == "Math" || module == "String" || module == "Std") {
+        if (module == selfModule || module == "Math" || module == "String" || module == "Std" || module == "std.Result") {
             return "";
         }
         // Residents merge into one emitted library per tree side (the

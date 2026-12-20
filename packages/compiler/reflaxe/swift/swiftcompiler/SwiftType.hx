@@ -165,16 +165,27 @@ class SwiftType {
                 } else {
                     fail(t);
                 }
-            case TEnum(e, _):
+            case TEnum(e, params):
                 final en = e.get();
+                if (isStdResultEnum(en) && params.length == 2) {
+                    imports.runtime("BoringResult");
+                    return "BoringResult<" + of(params[0]) + ", " + of(params[1]) + ">";
+                }
                 imports.type(en.module, en.name);
                 en.isExtern ? en.name : libraryTypeName(en.module, en.name);
             case TFun(args, ret):
-                "(" + [for (arg in args) of(arg.t)].join(", ")
-                    + ")"
-                    + (isThrowingThunkType(args.length, ret) ? " throws" : "")
-                    + " -> "
-                    + of(ret);
+                final res = stdResultParams(ret);
+                if (res != null) {
+                    "(" + [for (arg in args) of(arg.t)].join(", ")
+                        + ") throws -> "
+                        + of(res.ok);
+                } else {
+                    "(" + [for (arg in args) of(arg.t)].join(", ")
+                        + ")"
+                        + (isThrowingThunkType(args.length, ret) ? " throws" : "")
+                        + " -> "
+                        + of(ret);
+                }
             case TAnonymous(_):
                 Context.error("anonymous structure types must be named typedefs before translation", Context.currentPos());
                 null;
@@ -426,6 +437,25 @@ class SwiftType {
 
     static function validateFieldType(t:Type, pos:haxe.macro.Expr.Position, visited:Array<String>):Void {
         StructuralKeyValidator.validateFieldType(t, pos, visited);
+    }
+
+    public static function isStdResultEnum(en:EnumType):Bool {
+        return en.module == "std.Result" && en.name == "Result";
+    }
+
+    public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
+        if (t == null) {
+            return null;
+        }
+        return switch (Context.follow(t)) {
+            case TEnum(e, params) if (isStdResultEnum(e.get()) && params.length == 2):
+                {ok: params[0], err: params[1]};
+            case _: null;
+        };
+    }
+
+    public static function isStdResultType(t:Null<Type>):Bool {
+        return stdResultParams(t) != null;
     }
 
     function fail(t:Type):String {

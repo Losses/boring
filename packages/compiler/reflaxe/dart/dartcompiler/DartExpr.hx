@@ -172,6 +172,11 @@ class DartExpr {
     /** Return type of the function currently being lowered; null outside function context. */
     var currentReturnType:Null<Type> = null;
 
+    var currentResultParams:Null<{ok:Type, err:Type}> = null;
+    final unboxedResultLocals:Map<Int, Bool> = [];
+    var resultTempCounter:Int = 0;
+    static final posFileCache:Map<String, String> = [];
+
     public function new(imports:DartImports, types:DartType) {
         this.imports = imports;
         this.types = types;
@@ -445,6 +450,8 @@ class DartExpr {
             case TFun(_, ret): ret;
             case _: null;
         };
+        currentResultParams = DartType.stdResultParams(currentReturnType);
+        unboxedResultLocals.clear();
         currentFunctionReturnsNullable = switch (Context.follow(f.field.type)) {
             case TFun(_, ret): isNullLeafType(ret);
             case _: false;
@@ -469,6 +476,7 @@ class DartExpr {
         scanClassValueAliasReads(f.expr);
         final result = blockLines(statementsOf(f.expr), depth, true);
         currentReturnType = null;
+        currentResultParams = null;
         return result;
     }
 
@@ -844,6 +852,10 @@ class DartExpr {
                 // it drops.
                 return [];
             case TVar(v, init) if (init != null && isSwitch(init)):
+                final propLines = tryResultPropBindingLines(v, init, depth);
+                if (propLines != null) {
+                    return propLines;
+                }
                 final target:TypedExpr = {expr: TLocal(v), t: v.t, pos: init.pos};
                 // Definite initialization assigns it on every path before use.
                 final out = [indent(depth) + types.of(v.t) + " " + localName(v)];
@@ -851,6 +863,10 @@ class DartExpr {
                     out.push(l);
                 return out;
             case TVar(v, init) if (init != null):
+                final blockPropLines = tryResultPropBlockBindingLines(v, init, depth);
+                if (blockPropLines != null) {
+                    return blockPropLines;
+                }
                 DartExpr.emissionTrace("TVAR", localName(v), e.pos);
                 if (isNonNullNormalization(init) && !isNullLeafType(v.t))
                     nonNullLocals.set(v.id, true);
@@ -936,16 +952,20 @@ class DartExpr {
                 var initText = switch (init.expr) {
                     case TFunction(fn): functionLiteralNamed(v.name, fn);
                     default:
-                        final rendered = representationText(init);
-                        if (!isNullLeafType(v.t) && (isNullLeafType(init.t) || nullableValue(init))) {
-                            switch (stripWrap(init).expr) {
-                                case TLocal(iv) if (mutated.exists(iv.id) && !StringTools.endsWith(rendered, "!")):
-                                    rendered + "!";
-                                case _:
-                                    rendered;
-                            }
+                        if (DartType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init)) {
+                            materializeResultCall(init);
                         } else {
-                            rendered;
+                            final rendered = representationText(init);
+                            if (!isNullLeafType(v.t) && (isNullLeafType(init.t) || nullableValue(init))) {
+                                switch (stripWrap(init).expr) {
+                                    case TLocal(iv) if (mutated.exists(iv.id) && !StringTools.endsWith(rendered, "!")):
+                                        rendered + "!";
+                                    case _:
+                                        rendered;
+                                }
+                            } else {
+                                rendered;
+                            }
                         }
                 };
                 if (isIntOrLongType(emittedType(init)) && isFloatType(v.t))
@@ -1062,6 +1082,12 @@ class DartExpr {
             case TReturn(ret) if (ret == null):
                 return [indent(depth) + "return"];
             case TReturn(ret):
+                if (currentResultParams != null) {
+                    final rLines = resultReturnLines(ret, depth);
+                    if (rLines != null) {
+                        return rLines;
+                    }
+                }
                 final inner = stripWrap(ret);
                 switch (inner.expr) {
                     case TSwitch(_, _, _):
@@ -1270,8 +1296,47 @@ class DartExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
+        if (stmts.length >= 2) {
+            final last = stripWrap(stmts[stmts.length - 1]);
+            if (isSwitch(last)) {
+                final prop = matchResultPropagation(last);
+                if (prop != null) {
+                    final prev = stmts[stmts.length - 2];
+                    final leading = stmts.slice(0, stmts.length - 2);
+                    switch (prev.expr) {
+                        case TVar(tmp, init) if (init != null && isResultPropagationSubject(prop.subject, tmp.id)):
+                            final collapsed = tryResultPropExpressionWithInit(prop, init);
+                            if (leading.length == 0) {
+                                return collapsed;
+                            }
+                            final out = ["(() {"];
+                            for (s in leading)
+                                for (line in stmtLines(s, 1))
+                                    out.push(line);
+                            out.push(indent(1) + "return " + collapsed + ";");
+                            out.push("})()");
+                            return out.join("\n");
+                        case _:
+                    }
+                }
+            }
+        }
+        if (currentResultParams != null && stmts.length >= 2) {
+            final tail = stmts[stmts.length - 1];
+            final hasPropTail = isSwitch(stripWrap(tail)) && matchResultPropagation(stripWrap(tail)) != null;
+            if (hasPropTail || DartType.isStdResultType(tail.t)) {
+                final out = ["(() {"];
+                for (s in stmts.slice(0, stmts.length - 1))
+                    for (line in stmtLines(s, 1))
+                        out.push(line);
+                out.push(indent(1) + "return " + expr(tail) + ";");
+                out.push("})()");
+                return out.join("\n");
+            }
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
+        markUnboxedResultLocals(stmts);
         final out = ["(() {"];
         // Do not erase single-case payload declarations: their initializer
         // must render the enum match. Erasing them makes `final text = text`.
@@ -1292,6 +1357,7 @@ class DartExpr {
     function blockLines(stmts:Array<TypedExpr>, depth:Int, scopeComplete:Bool = false):Array<String> {
         stmts = fuseUninitializedVars(stmts);
         stmts = regroupLoops(stmts);
+        markUnboxedResultLocals(stmts);
         // The Haxe analyzer inlines a read-only array literal into element
         // locals and substitutes only the accessed element; the rest are
         // assigned and never read, which dart analyze reports as
@@ -1936,6 +2002,8 @@ class DartExpr {
             paramGroups.push("[" + optional.join(", ") + "]");
         final params = paramGroups.join(", ");
         final bodyStmts = statementsOf(f.expr);
+        final savedResultParams = currentResultParams;
+        currentResultParams = DartType.stdResultParams(f.t);
         if (bodyStmts.length == 1) {
             switch (bodyStmts[0].expr) {
                 case TReturn(r) if (r != null):
@@ -1947,11 +2015,14 @@ class DartExpr {
                     final unwrapped = (!optionalValued(r) && nullableValue(r) && !provenNonNull(r) && !isNullLeafType(f.t))
                         ? requiredValueText(r)
                         : retText;
+                    currentResultParams = savedResultParams;
                     return "(" + params + ") => " + unwrapped;
                 case _:
             }
         }
-        return "(" + params + ") {\n" + blockLines(bodyStmts, 1, true).join("\n") + "\n}";
+        final renderedBody = blockLines(bodyStmts, 1, true).join("\n");
+        currentResultParams = savedResultParams;
+        return "(" + params + ") {\n" + renderedBody + "\n}";
     }
 
     function functionLiteralNamed(name:String, f:TFunc):String {
@@ -3839,6 +3910,16 @@ class DartExpr {
 
     /** A variant construct renders as its generated subclass constructor, arguments positional. */
     function enumConstruct(enumDef:EnumType, ef:EnumField, args:Array<TypedExpr>):String {
+        if (DartType.isStdResultEnum(enumDef)) {
+            final rp = DartType.stdResultParams(ef.type);
+            final prefix = imports.runtimePrefix();
+            final p = prefix.length > 0 ? prefix + "." : "";
+            final typeArgs = rp != null ? "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">" : "";
+            if (ef.name == "Ok") {
+                return p + "BoringOk" + typeArgs + "(" + expr(args[0]) + ")";
+            }
+            return p + "BoringErr" + typeArgs + "(" + expr(args[0]) + ")";
+        }
         final enumPrefix = imports.value(enumDef.module, enumDef.name);
         final enumHead = enumPrefix.length > 0 ? enumPrefix + "." + enumDef.name : enumDef.name;
         if (isValueEnum(enumDef))
@@ -3887,7 +3968,9 @@ class DartExpr {
                     expr(args[i]);
                 else
                     "(" + expr(args[i]) + " ?? " + defaultArgText(d, p) + ")";
-            } else
+            } else if (p != null && DartType.isStdResultType(p) && isResultReturningCall(args[i]))
+                materializeResultCall(args[i]);
+            else
                 base[i];
         }
         ];
@@ -4314,7 +4397,11 @@ class DartExpr {
             if (value == null) {
                 return fail(e, "record literal misses field " + name);
             }
-            parts.push(expr(value));
+            if (isResultReturningCall(value)) {
+                parts.push(materializeResultCall(value));
+            } else {
+                parts.push(expr(value));
+            }
         }
         final prefix = imports.type(def.module, def.name);
         return (prefix.length > 0 ? prefix + "." + def.name : def.name) + "(" + parts.join(", ") + ")";
@@ -4731,6 +4818,10 @@ class DartExpr {
         that Dart requires when the switch is nested in another expression.
     **/
     function switchExpression(sw:TypedExpr):String {
+        final propExpr = tryResultPropExpression(sw);
+        if (propExpr != null) {
+            return propExpr;
+        }
         final lines = switchReturn(sw, 1);
         final out = ["(() {"];
         for (line in lines) {
@@ -4754,6 +4845,10 @@ class DartExpr {
         final se = switch (subj.expr) {
             case TEnumIndex(inner): inner;
             case _: subj;
+        }
+        final rSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth, reservedPayloadNames);
+        if (rSwitch != null) {
+            return rSwitch;
         }
         final subjRendered = expr(se);
         final table = enumTable(se);
@@ -6010,6 +6105,496 @@ class DartExpr {
         #if dart_emit_origins
         EmitSink.record(tag, pos, text);
         #end
+    }
+
+    // ------------------------------------------------------------------
+    // Zero-allocation std.Result<T, E> lowering
+    // ------------------------------------------------------------------
+
+    function runtimeName(name:String):String {
+        final prefix = imports.runtimePrefix();
+        return prefix.length > 0 ? prefix + "." + name : name;
+    }
+
+    function originSite(pos:haxe.macro.Expr.Position):String {
+        final info = haxe.macro.Context.getPosInfos(pos);
+        var base = info.file;
+        final slash = Std.int(Math.max(base.lastIndexOf("/"), base.lastIndexOf("\\")));
+        if (slash >= 0) {
+            base = base.substr(slash + 1);
+        }
+        var content = posFileCache.get(info.file);
+        if (content == null) {
+            if (sys.FileSystem.exists(info.file)) {
+                content = sys.io.File.getContent(info.file);
+                posFileCache.set(info.file, content);
+            } else {
+                content = "";
+            }
+        }
+        var line = 1;
+        if (content.length > 0) {
+            final limit = info.min < content.length ? info.min : content.length;
+            for (i in 0...limit) {
+                if (content.charCodeAt(i) == 10) {
+                    line += 1;
+                }
+            }
+        }
+        return base + ":" + line;
+    }
+
+    function isResultReturningCall(e:TypedExpr):Bool {
+        if (!DartType.isStdResultType(e.t)) {
+            return false;
+        }
+        return switch (stripWrap(e).expr) {
+            case TCall(_, _): true;
+            case _: false;
+        };
+    }
+
+    function materializeResultCall(e:TypedExpr):String {
+        final rp = DartType.stdResultParams(e.t);
+        if (rp == null) {
+            return expr(e);
+        }
+        return runtimeName("boringCapture") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">(() => " + expr(e) + ")";
+    }
+
+    function resultReturnLines(ret:TypedExpr, depth:Int):Null<Array<String>> {
+        final rp = currentResultParams;
+        if (rp == null) {
+            return null;
+        }
+        final inner = stripWrap(ret);
+        switch (inner.expr) {
+            case TCall(fn, args) if (args.length == 1):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(eRef, ef)) if (DartType.isStdResultEnum(eRef.get())):
+                        if (ef.name == "Ok") {
+                            return [indent(depth) + "return " + expr(args[0])];
+                        }
+                        if (ef.name == "Err") {
+                            final site = originSite(inner.pos);
+                            return [indent(depth) + "throw " + runtimeName("BoringThrownErr") + "(" + expr(args[0]) + ", '" + site + "')"];
+                        }
+                    case _:
+                }
+            case TLocal(v) if (!unboxedResultLocals.exists(v.id) && DartType.isStdResultType(v.t)):
+                final name = localName(v);
+                final okType = types.of(rp.ok);
+                final errType = types.of(rp.err);
+                final okCls = runtimeName("BoringOk");
+                final errCls = runtimeName("BoringErr");
+                final thrownCls = runtimeName("BoringThrownErr");
+                final site = originSite(inner.pos);
+                return [
+                    indent(depth) + "if (" + name + " is " + okCls + "<" + okType + ", " + errType + ">) {",
+                    indent(depth + 1) + "return " + name + ".value;",
+                    indent(depth) + "}",
+                    indent(depth) + "throw " + thrownCls + "((" + name + " as " + errCls + "<" + okType + ", " + errType + ">).error, '" + site + "')"
+                ];
+            case _:
+        }
+        return null;
+    }
+
+    function markUnboxedResultLocals(stmts:Array<TypedExpr>):Void {
+        for (s in stmts) {
+            switch (s.expr) {
+                case TVar(v, init) if (init != null && isSwitch(init) && matchResultPropagation(init) != null):
+                    unboxedResultLocals.set(v.id, true);
+                case _:
+            }
+        }
+    }
+
+    function matchResultPropagation(sw:TypedExpr):Null<{subject:TypedExpr, errType:Type, mapFn:Null<TypedExpr>, errPos:haxe.macro.Expr.Position}> {
+        if (currentResultParams == null) {
+            return null;
+        }
+        final parts = switch (stripWrap(sw).expr) {
+            case TSwitch(subj, cases, def) if (def == null && cases.length == 2):
+                {subj: subj, cases: cases};
+            case _: return null;
+        };
+        final subj = stripWrap(parts.subj);
+        final se = switch (subj.expr) {
+            case TEnumIndex(inner): stripWrap(inner);
+            case _: subj;
+        };
+        final rp = DartType.stdResultParams(se.t);
+        if (rp == null) {
+            return null;
+        }
+        final en = switch (Context.follow(se.t)) {
+            case TEnum(er, _): er.get();
+            case _: return null;
+        };
+        final okEf = en.constructs.get("Ok");
+        final errEf = en.constructs.get("Err");
+        if (okEf == null || errEf == null) {
+            return null;
+        }
+        var okCase = null;
+        var errCase = null;
+        for (c in parts.cases) {
+            if (c.values.length != 1) {
+                return null;
+            }
+            switch (c.values[0].expr) {
+                case TConst(TInt(i)) if (i == okEf.index): okCase = c;
+                case TConst(TInt(i)) if (i == errEf.index): errCase = c;
+                case _: return null;
+            }
+        }
+        if (okCase == null || errCase == null) {
+            return null;
+        }
+        final subjectLocal = switch (se.expr) {
+            case TLocal(l): l.id;
+            case _: -1;
+        };
+        if (subjectLocal < 0) {
+            return null;
+        }
+        function unpackArm(armExpr:TypedExpr, expectedEfIndex:Int):Null<{vid:Int, tail:TypedExpr}> {
+            final boundIds:Map<Int, Bool> = [];
+            var lastBoundId = -1;
+            var tail:Null<TypedExpr> = null;
+            var ok = true;
+            function walk(bs:Array<TypedExpr>):Void {
+                for (s in bs) {
+                    if (!ok) {
+                        return;
+                    }
+                    switch (stripWrap(s).expr) {
+                        case TBlock(inner):
+                            walk(inner);
+                        case TMeta(_, inner):
+                            walk([inner]);
+                        case TVar(v, init) if (init != null):
+                            switch (stripWrap(init).expr) {
+                                case TEnumParameter(se2, ef2, 0) if (ef2.index == expectedEfIndex):
+                                    switch (stripWrap(se2).expr) {
+                                        case TLocal(l2) if (l2.id == subjectLocal):
+                                            boundIds.set(v.id, true);
+                                            lastBoundId = v.id;
+                                        case _: ok = false;
+                                    }
+                                case TLocal(src) if (boundIds.exists(src.id)):
+                                    boundIds.set(v.id, true);
+                                    lastBoundId = v.id;
+                                case _: ok = false;
+                            }
+                        case _:
+                            if (tail != null) {
+                                ok = false;
+                                return;
+                            }
+                            tail = s;
+                    }
+                }
+            }
+            walk(statementsOf(armExpr));
+            if (!ok || lastBoundId < 0 || tail == null) {
+                return null;
+            }
+            return {vid: lastBoundId, tail: tail};
+        }
+        final okArm = unpackArm(okCase.expr, okEf.index);
+        if (okArm == null) {
+            return null;
+        }
+        switch (stripWrap(okArm.tail).expr) {
+            case TLocal(l) if (l.id == okArm.vid):
+            case _: return null;
+        }
+        final errArm = unpackArm(errCase.expr, errEf.index);
+        if (errArm == null) {
+            return null;
+        }
+        final retInner = switch (stripWrap(errArm.tail).expr) {
+            case TReturn(r) if (r != null): stripWrap(r);
+            case _: return null;
+        };
+        switch (retInner.expr) {
+            case TCall(fn, args) if (args.length == 1):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(eRef, ef)) if (DartType.isStdResultEnum(eRef.get()) && ef.name == "Err"):
+                        final arg = stripWrap(args[0]);
+                        switch (arg.expr) {
+                            case TLocal(lv) if (lv.id == errArm.vid):
+                                return {subject: se, errType: rp.err, mapFn: null, errPos: retInner.pos};
+                            case TCall(mapFn, mapArgs) if (mapArgs.length == 1):
+                                switch (stripWrap(mapArgs[0]).expr) {
+                                    case TLocal(lv) if (lv.id == errArm.vid):
+                                        return {subject: se, errType: rp.err, mapFn: mapFn, errPos: retInner.pos};
+                                    case _:
+                                }
+                            case _:
+                        }
+                    case _:
+                }
+            case _:
+        }
+        return null;
+    }
+
+    function renderResultMapCall(mapFn:TypedExpr, payloadExpr:String):String {
+        final fn = stripWrap(mapFn);
+        switch (fn.expr) {
+            case TField(_, FEnum(eRef, ef)):
+                final enumDef = eRef.get();
+                final enumPrefix = imports.value(enumDef.module, enumDef.name);
+                final cls = DartDecl.constructClassName(enumDef.name, ef.name);
+                return (enumPrefix.length > 0 ? enumPrefix + "." : "") + cls + "(" + payloadExpr + ")";
+            case TFunction(f):
+                final pName = f.args.length == 1 ? f.args[0].v.name : null;
+                final bodyStmts = statementsOf(f.expr);
+                if (pName != null && bodyStmts.length == 1) {
+                    switch (bodyStmts[0].expr) {
+                        case TReturn(r) if (r != null):
+                            final saved = subst.get(f.args[0].v.id);
+                            subst.set(f.args[0].v.id, payloadExpr);
+                            final inlined = expr(r);
+                            if (saved == null) {
+                                subst.remove(f.args[0].v.id);
+                            } else {
+                                subst.set(f.args[0].v.id, saved);
+                            }
+                            return inlined;
+                        case _:
+                    }
+                }
+                return "(" + functionLiteral(f) + ")(" + payloadExpr + ")";
+            case _:
+                return expr(fn) + "(" + payloadExpr + ")";
+        }
+    }
+
+    function isResultPropagationSubject(subj:TypedExpr, varId:Int):Bool {
+        return switch (stripWrap(subj).expr) {
+            case TLocal(v): v.id == varId;
+            case _: false;
+        };
+    }
+
+    function tryResultPropBlockBindingLines(v:TVar, init:TypedExpr, depth:Int):Null<Array<String>> {
+        final stmts = switch (stripWrap(init).expr) {
+            case TBlock(bs) if (bs.length == 2): bs;
+            case _: return null;
+        };
+        final last = stripWrap(stmts[1]);
+        if (!isSwitch(last)) {
+            return null;
+        }
+        final prop = matchResultPropagation(last);
+        if (prop == null) {
+            return null;
+        }
+        return switch (stmts[0].expr) {
+            case TVar(tmp, callInit) if (callInit != null && isResultPropagationSubject(prop.subject, tmp.id)):
+                unboxedResultLocals.set(v.id, true);
+                final initText = expr(callInit);
+                if (prop.mapFn == null) {
+                    [indent(depth) + "final " + localName(v) + " = " + initText];
+                } else {
+                    resultTempCounter += 1;
+                    final exName = "__ex" + resultTempCounter;
+                    final site = originSite(prop.errPos);
+                    final errType = types.of(prop.errType);
+                    final mapped = renderResultMapCall(prop.mapFn, exName + ".payload as " + errType);
+                    final thrownCls = runtimeName("BoringThrownErr");
+                    [
+                        indent(depth) + "final " + types.of(v.t) + " " + localName(v) + ";",
+                        indent(depth) + "try {",
+                        indent(depth + 1) + localName(v) + " = " + initText + ";",
+                        indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {",
+                        indent(depth + 1) + exName + ".pushTrace('" + site + "');",
+                        indent(depth + 1) + "throw " + thrownCls + "(" + mapped + ", " + exName + ".origin, " + exName + ".trail);",
+                        indent(depth) + "}"
+                    ];
+                }
+            case _: null;
+        };
+    }
+
+    function tryResultPropBindingLines(v:TVar, sw:TypedExpr, depth:Int):Null<Array<String>> {
+        final prop = matchResultPropagation(sw);
+        if (prop == null) {
+            return null;
+        }
+        unboxedResultLocals.set(v.id, true);
+        final subjText = expr(prop.subject);
+        if (prop.mapFn == null) {
+            return [indent(depth) + "final " + localName(v) + " = " + subjText];
+        }
+        resultTempCounter += 1;
+        final exName = "__ex" + resultTempCounter;
+        final site = originSite(prop.errPos);
+        final errType = types.of(prop.errType);
+        final mapped = renderResultMapCall(prop.mapFn, exName + ".payload as " + errType);
+        final thrownCls = runtimeName("BoringThrownErr");
+        return [
+            indent(depth) + "final " + types.of(v.t) + " " + localName(v) + ";",
+            indent(depth) + "try {",
+            indent(depth + 1) + localName(v) + " = " + subjText + ";",
+            indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {",
+            indent(depth + 1) + exName + ".pushTrace('" + site + "');",
+            indent(depth + 1) + "throw " + thrownCls + "(" + mapped + ", " + exName + ".origin, " + exName + ".trail);",
+            indent(depth) + "}"
+        ];
+    }
+
+    function tryResultPropExpressionWithInit(prop:{subject:TypedExpr, errType:Type, mapFn:Null<TypedExpr>, errPos:haxe.macro.Expr.Position}, init:TypedExpr):String {
+        final initText = expr(init);
+        if (prop.mapFn == null) {
+            return initText;
+        }
+        resultTempCounter += 1;
+        final exName = "__ex" + resultTempCounter;
+        final site = originSite(prop.errPos);
+        final errType = types.of(prop.errType);
+        final mapped = renderResultMapCall(prop.mapFn, exName + ".payload as " + errType);
+        final thrownCls = runtimeName("BoringThrownErr");
+        return "(() { try { return " + initText + "; } on " + thrownCls + " catch (" + exName + ") { " + exName + ".pushTrace('" + site + "'); throw " + thrownCls + "(" + mapped + ", " + exName + ".origin, " + exName + ".trail); } })()";
+    }
+
+    function tryResultPropExpression(sw:TypedExpr):Null<String> {
+        final prop = matchResultPropagation(sw);
+        if (prop == null) {
+            return null;
+        }
+        return tryResultPropExpressionWithInit(prop, prop.subject);
+    }
+
+    function resultSwitchReturn(sw:TypedExpr, se:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>, depth:Int, reservedPayloadNames:Bool):Null<Array<String>> {
+        final rp = DartType.stdResultParams(se.t);
+        if (rp == null || def != null || cases.length != 2) {
+            return null;
+        }
+        var okCase = null;
+        var errCase = null;
+        for (c in cases) {
+            if (c.values.length != 1) {
+                return null;
+            }
+            switch (c.values[0].expr) {
+                case TConst(TInt(0)): okCase = c;
+                case TConst(TInt(1)): errCase = c;
+                case _: return null;
+            }
+        }
+        if (okCase == null || errCase == null) {
+            return null;
+        }
+        final prop = matchResultPropagation(sw);
+        if (prop != null && currentResultParams != null) {
+            final subjText = expr(prop.subject);
+            if (prop.mapFn == null) {
+                return [indent(depth) + "return " + subjText];
+            }
+            resultTempCounter += 1;
+            final exName = "__ex" + resultTempCounter;
+            final site = originSite(prop.errPos);
+            final errType = types.of(prop.errType);
+            final mapped = renderResultMapCall(prop.mapFn, exName + ".payload as " + errType);
+            final thrownCls = runtimeName("BoringThrownErr");
+            return [
+                indent(depth) + "try {",
+                indent(depth + 1) + "return " + subjText + ";",
+                indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {",
+                indent(depth + 1) + exName + ".pushTrace('" + site + "');",
+                indent(depth + 1) + "throw " + thrownCls + "(" + mapped + ", " + exName + ".origin, " + exName + ".trail);",
+                indent(depth) + "}"
+            ];
+        }
+        final okType = types.of(rp.ok);
+        final errType = types.of(rp.err);
+        if (isResultReturningCall(se)) {
+            resultTempCounter += 1;
+            final okName = "__ok" + resultTempCounter;
+            final exName = "__ex" + resultTempCounter;
+            final errName = "__e" + resultTempCounter;
+            final thrownCls = runtimeName("BoringThrownErr");
+            final out = [
+                indent(depth) + "final " + okType + " " + okName + ";",
+                indent(depth) + "try {",
+                indent(depth + 1) + okName + " = " + expr(se) + ";",
+                indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {",
+                indent(depth + 1) + "final " + errName + " = " + exName + ".payload as " + errType + ";"
+            ];
+            for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, errName, "Err")) {
+                out.push(l);
+            }
+            out.push(indent(depth) + "}");
+            for (l in armLinesWithResultOverride(okCase.expr, depth, reservedPayloadNames, sw.t, okName, "Ok")) {
+                out.push(l);
+            }
+            return out;
+        }
+        final subjText = expr(se);
+        final okCls = runtimeName("BoringOk");
+        final errCls = runtimeName("BoringErr");
+        final out = [
+            indent(depth) + "if (" + subjText + " is " + okCls + "<" + okType + ", " + errType + ">) {"
+        ];
+        for (l in armLinesWithResultOverride(okCase.expr, depth + 1, reservedPayloadNames, sw.t, subjText + ".value", "Ok")) {
+            out.push(l);
+        }
+        out.push(indent(depth) + "} else {");
+        for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, "(" + subjText + " as " + errCls + "<" + okType + ", " + errType + ">).error", "Err")) {
+            out.push(l);
+        }
+        out.push(indent(depth) + "}");
+        return out;
+    }
+
+    function armLinesWithResultOverride(e:TypedExpr, depth:Int, reservedPayloadNames:Bool, switchType:Type, overrideText:String, ctorName:String):Array<String> {
+        final stmts = statementsOf(e);
+        final savedIds:Array<Int> = [];
+        final savedVals:Array<Null<String>> = [];
+        var valueStmt:Null<TypedExpr> = null;
+        for (s in stmts) {
+            switch (s.expr) {
+                case TVar(v, init) if (init != null):
+                    switch (stripWrap(init).expr) {
+                        case TEnumParameter(_, ef, 0) if (ef.name == ctorName):
+                            savedIds.push(v.id);
+                            savedVals.push(subst.get(v.id));
+                            subst.set(v.id, overrideText);
+                        case _:
+                            valueStmt = s;
+                    }
+                case _:
+                    valueStmt = s;
+            }
+        }
+        final out:Array<String> = [];
+        if (valueStmt != null) {
+            switch (stripWrap(valueStmt).expr) {
+                case TReturn(ret) if (ret != null):
+                    for (l in stmtLines(valueStmt, depth)) {
+                        out.push(l);
+                    }
+                case TSwitch(_, _, _):
+                    for (l in switchReturn(valueStmt, depth, reservedPayloadNames)) {
+                        out.push(l);
+                    }
+                case _:
+                    out.push(indent(depth) + "return " + expr(valueStmt) + ";");
+            }
+        }
+        for (i in 0...savedIds.length) {
+            if (savedVals[i] == null) {
+                subst.remove(savedIds[i]);
+            } else {
+                subst.set(savedIds[i], savedVals[i]);
+            }
+        }
+        return out;
     }
 }
 #end

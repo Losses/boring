@@ -1427,7 +1427,10 @@ class KotlinExpr {
                         final wasFunctionTypeExpected = functionTypeExpected;
                         mutableArrayAccess = mutableArrayLocals.exists(v.id);
                         functionTypeExpected = PolicyQueries.isFunctionType(v.t);
-                        final rendered = expr(init);
+                        final rp = KotlinType.stdResultParams(v.t);
+                        final rendered = (rp != null && isDirectResultCall(init))
+                            ? renderCapturedResult(init, rp)
+                            : expr(init);
                         functionTypeExpected = wasFunctionTypeExpected;
                         mutableArrayAccess = previousMutableArrayAccess;
                         rendered;
@@ -1570,6 +1573,38 @@ class KotlinExpr {
                 return tryLines(parts.body, parts.c, depth, "return ");
             case TReturn(ret) if (ret == null):
                 return [indent(depth) + (inTestRunnerLambda ? "return@run" : "return")];
+            case TReturn(ret) if (ret != null && KotlinType.isStdResultType(currentReturnType)):
+                final ctor = isStdResultCtorCall(ret);
+                if (ctor != null) {
+                    if (ctor.name == "Ok") {
+                        return [indent(depth) + "return " + expr(ctor.arg)];
+                    }
+                    imports.requireBoringErr();
+                    final site = resultSiteLabel(ret.pos);
+                    return [indent(depth) + 'throw _BoringErr(${expr(ctor.arg)}, "$site")'];
+                }
+                if (isDirectResultCall(ret)) {
+                    return [indent(depth) + "return " + expr(ret)];
+                }
+                imports.requireBoringErr();
+                final site = resultSiteLabel(ret.pos);
+                final resExpr = expr(ret);
+                return switch (stripWrap(ret).expr) {
+                    case TLocal(_):
+                        [
+                            indent(depth) + 'when ($resExpr) {',
+                            indent(depth + 1) + 'is BoringResult.Ok -> return $resExpr.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr($resExpr.error, "$site")',
+                            indent(depth) + '}'
+                        ];
+                    case _:
+                        [
+                            indent(depth) + 'when (val __res = $resExpr) {',
+                            indent(depth + 1) + 'is BoringResult.Ok -> return __res.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr(__res.error, "$site")',
+                            indent(depth) + '}'
+                        ];
+                };
             case TReturn(ret) if (isStringBufToStringCall(ret)):
                 return stringBufToStringReturnLines(stripWrap(ret), depth);
             case TReturn(ret) if (isVariantSwitch(ret)):
@@ -1827,6 +1862,37 @@ class KotlinExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
+        // Fold compiler-generated `{ var _g = init; switch (_g) { ... } }`
+        // from ResultTools.try_ / ResultTools.tryMap before ExpressionBlockNorm
+        // rejects multi-statement initializers such as `{ count++; validatePositive(n); }`.
+        if (stmts.length == 2 && KotlinType.isStdResultType(currentReturnType)) {
+            final s0 = stripWrap(stmts[0]);
+            final s1 = stripWrap(stmts[1]);
+            switch ([s0.expr, s1.expr]) {
+                case [TVar(gv, init), TSwitch(subj, cases, def)] if (init != null && def == null):
+                    final se = switch (stripWrap(subj).expr) {
+                        case TEnumIndex(inner): stripWrap(inner);
+                        case _: null;
+                    };
+                    final matchesTemp = se != null && switch (se.expr) {
+                        case TLocal(lv): lv.id == gv.id;
+                        case _: false;
+                    };
+                    if (matchesTemp) {
+                        final en = switch (Context.follow(se.t)) {
+                            case TEnum(ref, _): ref.get();
+                            case _: null;
+                        };
+                        if (en != null && KotlinType.isStdResultEnum(en)) {
+                            final prop = tryResultPropagationForSubject(s1, init, en, cases, def);
+                            if (prop != null) {
+                                return prop;
+                            }
+                        }
+                    }
+                case _:
+            }
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
         final out = ["run {"];
@@ -2545,7 +2611,8 @@ class KotlinExpr {
     }
 
     function functionLiteral(literal:TypedExpr, f:TFunc):String {
-        final ret = types.of(f.t);
+        final rp = KotlinType.stdResultParams(f.t);
+        final ret = rp != null ? types.of(rp.ok) : types.of(f.t);
         final retStr = ret == "Unit" ? "" : ": " + ret;
         // A nested function or lambda declares its own return type in TFunc.t
         // and emits that declaration as the literal result annotation, so the
@@ -2575,6 +2642,319 @@ class KotlinExpr {
     }
 
     // ------------------------------------------------------------------
+    // Zero-allocation std.Result<T, E> lowering (features/06)
+    // ------------------------------------------------------------------
+
+    static final resultFileLinesCache:Map<String, String> = [];
+
+    function resultSiteLabel(pos:haxe.macro.Expr.Position):String {
+        final info = Context.getPosInfos(pos);
+        final slash = Math.max(info.file.lastIndexOf("/"), info.file.lastIndexOf("\\"));
+        final base = slash >= 0 ? info.file.substr(Std.int(slash) + 1) : info.file;
+        var line = 1;
+        if (info.min >= 0 && sys.FileSystem.exists(info.file)) {
+            var content = resultFileLinesCache.get(info.file);
+            if (content == null) {
+                content = sys.io.File.getContent(info.file);
+                resultFileLinesCache.set(info.file, content);
+            }
+            final limit = info.min < content.length ? info.min : content.length;
+            for (i in 0...limit) {
+                if (content.charCodeAt(i) == 10) {
+                    line += 1;
+                }
+            }
+        }
+        return base + ":" + line;
+    }
+
+    function isStdResultCtorCall(e:TypedExpr):Null<{name:String, arg:TypedExpr}> {
+        return switch (stripWrap(e).expr) {
+            case TCall({expr: TField(_, FEnum(er, ef))}, args) if (KotlinType.isStdResultEnum(er.get()) && args.length == 1):
+                {name: ef.name, arg: args[0]};
+            case _:
+                null;
+        };
+    }
+
+    function isDirectResultCall(e:TypedExpr):Bool {
+        return switch (stripWrap(e).expr) {
+            case TCall(fn, _) if (KotlinType.isStdResultType(e.t)):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(er, _)) if (KotlinType.isStdResultEnum(er.get())): false;
+                    case _: true;
+                }
+            case _:
+                false;
+        };
+    }
+
+    function isDirectResultBlock(e:TypedExpr):Bool {
+        return switch (stripWrap(e).expr) {
+            case TBlock(stmts) if (stmts.length > 0):
+                isDirectResultCall(stmts[stmts.length - 1]);
+            case _:
+                isDirectResultCall(e);
+        };
+    }
+
+    function renderCapturedResult(e:TypedExpr, rp:{ok:Type, err:Type}):String {
+        imports.requireBoringCapture();
+        return "boringCapture<" + types.of(rp.ok) + ", " + types.of(rp.err) + "> { " + expr(e) + " }";
+    }
+
+    function unpackResultArm(e:TypedExpr):{boundVar:Null<TVar>, body:TypedExpr} {
+        final cur = stripWrap(e);
+        return switch (cur.expr) {
+            case TMeta(_, inner):
+                unpackResultArm(inner);
+            case TBlock(stmts) if (stmts.length == 2):
+                switch (stripWrap(stmts[0]).expr) {
+                    case TVar(v, init) if (init != null):
+                        switch (stripWrap(init).expr) {
+                            case TEnumParameter(_, _, 0):
+                                followResultArmAlias(v, stmts[1]);
+                            case _:
+                                {boundVar: null, body: cur};
+                        }
+                    case _:
+                        {boundVar: null, body: cur};
+                }
+            case TBlock(stmts) if (stmts.length == 1):
+                unpackResultArm(stmts[0]);
+            case _:
+                {boundVar: null, body: cur};
+        };
+    }
+
+    function followResultArmAlias(bound:TVar, body:TypedExpr):{boundVar:Null<TVar>, body:TypedExpr} {
+        final cur = unwrapSingleBlock(body);
+        return switch (cur.expr) {
+            case TBlock(stmts) if (stmts.length == 2):
+                switch (stripWrap(stmts[0]).expr) {
+                    case TVar(alias, init) if (init != null):
+                        switch (stripWrap(init).expr) {
+                            case TLocal(lv) if (lv.id == bound.id):
+                                followResultArmAlias(alias, stmts[1]);
+                            case _:
+                                {boundVar: bound, body: cur};
+                        }
+                    case _:
+                        {boundVar: bound, body: cur};
+                }
+            case _:
+                {boundVar: bound, body: cur};
+        };
+    }
+
+    function unwrapSingleBlock(e:TypedExpr):TypedExpr {
+        final cur = stripWrap(e);
+        return switch (cur.expr) {
+            case TMeta(_, inner): unwrapSingleBlock(inner);
+            case TBlock(stmts) if (stmts.length == 1): unwrapSingleBlock(stmts[0]);
+            case _: cur;
+        };
+    }
+
+    function renderResultErrMapper(mapFn:TypedExpr, errType:Type, errExpr:String):String {
+        final errTypeStr = types.of(errType);
+        final typedErr = '($errExpr as $errTypeStr)';
+        return switch (stripWrap(mapFn).expr) {
+            case TField(_, FStatic(c, cf)):
+                staticRef(c.get(), cf.get().name) + '($typedErr)';
+            case TField(_, FEnum(er, ef)):
+                final en = er.get();
+                final owner = state.payloadEnumOwners.get(en.module);
+                if (owner != null) {
+                    imports.requireType(en.pack.concat([owner]).join("."), owner);
+                    owner + "." + ef.name + '($typedErr)';
+                } else {
+                    imports.requireType(en.module, en.name);
+                    en.name + "." + ef.name + '($typedErr)';
+                }
+            case TFunction(fn) if (fn.args.length == 1):
+                final p = fn.args[0].v;
+                final prev = subst.get(p.id);
+                subst.set(p.id, typedErr);
+                final bodyExpr = switch (stripWrap(fn.expr).expr) {
+                    case TBlock(stmts) if (stmts.length == 1):
+                        switch (stripWrap(stmts[0]).expr) {
+                            case TReturn(inner) if (inner != null): expr(inner);
+                            case _: expr(stmts[0]);
+                        }
+                    case TReturn(inner) if (inner != null): expr(inner);
+                    case _: expr(fn.expr);
+                };
+                if (prev != null) subst.set(p.id, prev) else subst.remove(p.id);
+                bodyExpr;
+            case _:
+                expr(mapFn) + '($typedErr)';
+        };
+    }
+
+    function renderDirectSubjectExpr(se:TypedExpr):String {
+        return switch (stripWrap(se).expr) {
+            case TBlock(stmts):
+                final out = ["run {"];
+                runBlockScopes.push(scanBlockOuterWrites(stmts));
+                for (l in blockLines(stmts, 1))
+                    out.push(l);
+                runBlockScopes.pop();
+                out.push("}");
+                out.join("\n");
+            case _:
+                expr(se);
+        };
+    }
+
+    function tryResultPropagationForSubject(
+        sw:TypedExpr,
+        se:TypedExpr,
+        en:EnumType,
+        cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
+        def:Null<TypedExpr>
+    ):Null<String> {
+        if (def != null || cases.length != 2) {
+            return null;
+        }
+        final table = new Map<Int, EnumField>();
+        for (_ => ef in en.constructs) {
+            table.set(ef.index, ef);
+        }
+        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        for (c in cases) {
+            if (c.values.length != 1) {
+                return null;
+            }
+            final idx = switch (c.values[0].expr) {
+                case TConst(TInt(v)): v;
+                case _: return null;
+            };
+            final ef = table.get(idx);
+            if (ef == null) {
+                return null;
+            }
+            if (ef.name == "Ok") okCase = c;
+            else if (ef.name == "Err") errCase = c;
+            else return null;
+        }
+        if (okCase == null || errCase == null) {
+            return null;
+        }
+        final okArm = unpackResultArm(okCase.expr);
+        final errArm = unpackResultArm(errCase.expr);
+        if (okArm.boundVar == null || errArm.boundVar == null) {
+            return null;
+        }
+        // Ok arm must yield its bound value.
+        final okMatches = switch (stripWrap(okArm.body).expr) {
+            case TLocal(lv): lv.id == okArm.boundVar.id;
+            case _: false;
+        };
+        if (!okMatches) {
+            return null;
+        }
+        // Err arm must be `return std.Result.Err(errVar)` or `return std.Result.Err(mapFn(errVar))`.
+        final retInner = switch (stripWrap(errArm.body).expr) {
+            case TReturn(r) if (r != null): r;
+            case _: return null;
+        };
+        final errCtor = isStdResultCtorCall(retInner);
+        if (errCtor == null || errCtor.name != "Err") {
+            return null;
+        }
+        final errArg = stripWrap(errCtor.arg);
+        var mapFn:Null<TypedExpr> = null;
+        switch (errArg.expr) {
+            case TLocal(lv) if (lv.id == errArm.boundVar.id):
+            case TCall(fn, args) if (args.length == 1):
+                switch (stripWrap(args[0]).expr) {
+                    case TLocal(lv) if (lv.id == errArm.boundVar.id):
+                        mapFn = fn;
+                    case _: return null;
+                }
+            case _:
+                return null;
+        }
+        final site = resultSiteLabel(sw.pos);
+        final direct = isDirectResultBlock(se);
+        final errType = errArm.boundVar.t;
+        if (mapFn == null) {
+            // Same-domain propagation (ResultTools.try_).
+            if (direct) {
+                return renderDirectSubjectExpr(se);
+            }
+            imports.requireBoringErr();
+            imports.requireBoringResult();
+            final subjStr = renderDirectSubjectExpr(se);
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr(__res.error, "$site")\n}';
+        } else {
+            // Cross-domain propagation (ResultTools.tryMap).
+            imports.requireBoringErr();
+            final mapped = renderResultErrMapper(mapFn, errType, "__ex.payload");
+            if (direct) {
+                final subjStr = renderDirectSubjectExpr(se);
+                return 'try {\n    $subjStr\n} catch (__ex: _BoringErr) {\n    __ex.pushTrace("$site")\n    throw _BoringErr($mapped, __ex.origin, __ex.trail)\n}';
+            }
+            imports.requireBoringResult();
+            final subjStr = renderDirectSubjectExpr(se);
+            final mappedRes = renderResultErrMapper(mapFn, errType, "__res.error");
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr($mappedRes, "$site")\n}';
+        }
+    }
+
+    function tryDirectResultSwitch(
+        sw:TypedExpr,
+        se:TypedExpr,
+        en:EnumType,
+        cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>
+    ):Null<String> {
+        if (cases.length != 2) {
+            return null;
+        }
+        final table = new Map<Int, EnumField>();
+        for (_ => ef in en.constructs) {
+            table.set(ef.index, ef);
+        }
+        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        for (c in cases) {
+            if (c.values.length != 1) return null;
+            final idx = switch (c.values[0].expr) {
+                case TConst(TInt(v)): v;
+                case _: return null;
+            };
+            final ef = table.get(idx);
+            if (ef == null) return null;
+            if (ef.name == "Ok") okCase = c;
+            else if (ef.name == "Err") errCase = c;
+            else return null;
+        }
+        if (okCase == null || errCase == null) return null;
+        final rp = KotlinType.stdResultParams(se.t);
+        if (rp == null) return null;
+        imports.requireBoringErr();
+        final okArm = unpackResultArm(okCase.expr);
+        final errArm = unpackResultArm(errCase.expr);
+        final okBody = {
+            if (okArm.boundVar != null) subst.set(okArm.boundVar.id, "__v");
+            final b = expr(okArm.body);
+            if (okArm.boundVar != null) subst.remove(okArm.boundVar.id);
+            b;
+        };
+        final errTypeStr = types.of(rp.err);
+        final errBody = {
+            if (errArm.boundVar != null) subst.set(errArm.boundVar.id, '(__ex.payload as $errTypeStr)');
+            final b = expr(errArm.body);
+            if (errArm.boundVar != null) subst.remove(errArm.boundVar.id);
+            b;
+        };
+        final callStr = expr(se);
+        return 'try {\n    val __v = $callStr\n    $okBody\n} catch (__ex: _BoringErr) {\n    $errBody\n}';
+    }
+
+    // ------------------------------------------------------------------
     // Variant switches and try regions (features/01, features/06)
     // ------------------------------------------------------------------
 
@@ -2598,17 +2978,35 @@ class KotlinExpr {
             case TEnumIndex(inner): inner;
             case _: return fail(sw, "switch subject is not a variant index");
         }
-        final subjStr = expr(se);
         final en = switch (se.t) {
             case TEnum(enumRef, _): enumRef.get();
             case _: return fail(sw, "variant switch subject is not a variant value");
         }
+        final isStdRes = KotlinType.isStdResultEnum(en);
+        if (isStdRes) {
+            if (KotlinType.isStdResultType(currentReturnType)) {
+                final prop = tryResultPropagationForSubject(sw, se, en, parts.cases, parts.def);
+                if (prop != null) {
+                    return prop;
+                }
+            }
+            if (isDirectResultCall(se)) {
+                final direct = tryDirectResultSwitch(sw, se, en, parts.cases);
+                if (direct != null) {
+                    return direct;
+                }
+            }
+            imports.requireBoringResult();
+        }
+        final subjStr = expr(se);
         final owner = state.payloadEnumOwners.get(en.module);
-        final receiver = owner != null ? owner : en.name;
-        if (owner != null) {
-            imports.requireType(en.pack.concat([owner]).join("."), owner);
-        } else {
-            imports.requireType(en.module, en.name);
+        final receiver = isStdRes ? "BoringResult" : (owner != null ? owner : en.name);
+        if (!isStdRes) {
+            if (owner != null) {
+                imports.requireType(en.pack.concat([owner]).join("."), owner);
+            } else {
+                imports.requireType(en.module, en.name);
+            }
         }
         final table = new Map<Int, EnumField>();
         for (name => ef in en.constructs) {
@@ -5159,6 +5557,10 @@ class KotlinExpr {
                 return rendered;
             case FEnum(e, ef):
                 final en = e.get();
+                if (KotlinType.isStdResultEnum(en)) {
+                    imports.requireBoringResult();
+                    return "BoringResult." + ef.name;
+                }
                 final owner = state.payloadEnumOwners.get(en.module);
                 if (owner != null) {
                     imports.requireType(en.pack.concat([owner]).join("."), owner);
@@ -7166,7 +7568,10 @@ class KotlinExpr {
         final parts = [
             for (f in fields) {
                 final fieldType = fieldTypes == null ? null : fieldTypes.get(f.name);
-                final valText = expr(f.expr);
+                final rp = fieldType != null ? KotlinType.stdResultParams(fieldType) : null;
+                final valText = (rp != null && isDirectResultCall(f.expr))
+                    ? renderCapturedResult(f.expr, rp)
+                    : expr(f.expr);
                 // Haxe unifies Int and Float; widen Int fields to Float when
                 // the record type declares the field Float.
                 final widen = fieldType != null && isFloatType(fieldType)

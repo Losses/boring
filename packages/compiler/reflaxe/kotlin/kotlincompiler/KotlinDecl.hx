@@ -1722,7 +1722,8 @@ class KotlinDecl {
             for (a in f.args)
                 parameterText(cls, f.field.name, a, !isInterfaceMethod(cls, f))
         ].join(", ");
-        var retType = types.of(f.ret);
+        final resultParams = KotlinType.stdResultParams(f.ret);
+        var retType = resultParams != null ? types.of(resultParams.ok) : types.of(f.ret);
         // A body whose returns call a method on an unproven nullable receiver
         // renders with the safe-call form, so the kotlin result is nullable
         // even though the Haxe signature is not; widen the rendered return.
@@ -1783,7 +1784,8 @@ class KotlinDecl {
                 '${a.tvar != null ? expr.localName(a.tvar) : KotlinNameEscape.escape(a.name)}: ${types.of(parameterType)}$defaultText';
             }
         ].join(", ");
-        final retType = types.of(f.ret);
+        final resultParams = KotlinType.stdResultParams(f.ret);
+        final retType = resultParams != null ? types.of(resultParams.ok) : types.of(f.ret);
         final ret = retType == "Unit" ? "" : ": " + retType;
         // @:allow members use Kotlin public visibility so allowed cross-module references compile.
         final vis = f.field.isPublic ? "" : (f.field.meta.has(":allow") ? "" : "private ");

@@ -95,6 +95,24 @@ class KotlinImports {
         imports.set(importPath, true);
     }
 
+    public function requireBoringErr():Void {
+        final runtimePackage = RuntimeConfig.requireImportName("module std.Result");
+        state.shimsUsed.set("std.Result", true);
+        require(runtimePackage + "._BoringErr");
+    }
+
+    public function requireBoringResult():Void {
+        final runtimePackage = RuntimeConfig.requireImportName("module std.Result");
+        state.shimsUsed.set("std.Result", true);
+        require(runtimePackage + ".BoringResult");
+    }
+
+    public function requireBoringCapture():Void {
+        final runtimePackage = RuntimeConfig.requireImportName("module std.Result");
+        state.shimsUsed.set("std.Result", true);
+        require(runtimePackage + ".boringCapture");
+    }
+
     /**
         Records a reference to a named type. Types in the same package are
         visible without an import. The standard-library modules are
@@ -104,6 +122,9 @@ class KotlinImports {
         reach the output.
     **/
     public function requireType(module:String, name:String):Void {
+        if (module == "std.Result" && (name == "Result" || name == "ResultTools")) {
+            return;
+        }
         // Sorted collections are represented by the single runtime resident;
         // never leak the source extern names into generated imports.
         if (module == "std.SortedMap" && (name == "SortedMap" || name == "SortedTable"))

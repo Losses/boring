@@ -111,14 +111,19 @@ class KotlinType {
                 } else {
                     fail(t);
                 }
-            case TEnum(e, _):
+            case TEnum(e, params):
                 final en = e.get();
-                final owner = state.payloadEnumOwners.get(en.module);
-                if (owner != null) {
-                    owner;
+                if (isStdResultEnum(en) && params.length == 2) {
+                    imports.requireBoringResult();
+                    "BoringResult<" + of(params[0]) + ", " + of(params[1]) + ">";
                 } else {
-                    imports.requireType(en.module, en.name);
-                    en.name;
+                    final owner = state.payloadEnumOwners.get(en.module);
+                    if (owner != null) {
+                        owner;
+                    } else {
+                        imports.requireType(en.module, en.name);
+                        en.name;
+                    }
                 }
             case TFun(args, ret):
                 "(" + [for (arg in args) of(arg.t)].join(", ") + ") -> " + of(ret);
@@ -129,6 +134,28 @@ class KotlinType {
                 fail(t);
             case TLazy(f): of(f());
         }
+    }
+
+    public static function isStdResultEnum(en:EnumType):Bool {
+        return en.pack.join(".") == "std" && en.name == "Result";
+    }
+
+    public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
+        if (t == null) {
+            return null;
+        }
+        return switch (Context.follow(t)) {
+            case TEnum(e, params) if (isStdResultEnum(e.get()) && params.length == 2):
+                {ok: params[0], err: params[1]};
+            case TLazy(f):
+                stdResultParams(f());
+            case _:
+                null;
+        };
+    }
+
+    public static function isStdResultType(t:Null<Type>):Bool {
+        return stdResultParams(t) != null;
     }
 
     static function isNullableAlias(t:Type):Bool {

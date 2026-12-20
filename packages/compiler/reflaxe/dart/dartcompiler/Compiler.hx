@@ -318,6 +318,9 @@ class Compiler extends PluginCompiler<Compiler> {
     // ------------------------------------------------------------------
 
     public function compileClassImpl(classType:ClassType, varFields:Array<ClassVarData>, funcFields:Array<ClassFuncData>):Null<String> {
+        if (classType.module == "std.Result" && classType.name == "ResultTools") {
+            return null;
+        }
         AssetModules.registerClass(classType);
         // Resident runtime modules sit under src/runtime, outside the
         // sample source roots, but compile through this same pipeline.
@@ -476,6 +479,9 @@ class Compiler extends PluginCompiler<Compiler> {
     }
 
     public function compileEnumImpl(enumType:EnumType, options:Array<EnumOptionData>):Null<String> {
+        if (enumType.module == "std.Result" && enumType.name == "Result") {
+            return null;
+        }
         final isResident = RuntimeResidents.isResident(enumType.module);
         if (!isResident && !forceCompileModules.exists(enumType.module) && !inSourceScope(enumType.pos)) {
             return null;

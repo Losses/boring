@@ -416,5 +416,49 @@ object Test {
 }
 ';
     }
+
+    /**
+        Zero-allocation typed Result carrier and materialized wrapper for
+        std.Result<T, E> (docs/specs/features/06-errors-and-results.md).
+        When boringCaptureStack is false, _BoringErr overrides
+        fillInStackTrace() to skip JVM stack trace capture completely.
+    **/
+    public static final RESULT_SOURCE = "@JvmField
+var boringCaptureStack: Boolean = false
+
+fun setBoringCaptureStack(enabled: Boolean) {
+    boringCaptureStack = enabled
+}
+
+fun getBoringCaptureStack(): Boolean = boringCaptureStack
+
+class _BoringErr(
+    val payload: Any?,
+    val origin: String,
+    val trail: MutableList<String> = mutableListOf(),
+) : RuntimeException() {
+    override fun fillInStackTrace(): Throwable =
+        if (boringCaptureStack) super.fillInStackTrace() else this
+
+    fun pushTrace(site: String): _BoringErr {
+        trail.add(site)
+        return this
+    }
+}
+
+sealed class BoringResult<out T, out E> {
+    data class Ok<out T>(val value: T) : BoringResult<T, Nothing>()
+    data class Err<out E>(val error: E) : BoringResult<Nothing, E>()
+}
+
+inline fun <T, E> boringCapture(block: () -> T): BoringResult<T, E> {
+    return try {
+        BoringResult.Ok(block())
+    } catch (ex: _BoringErr) {
+        @Suppress(\"UNCHECKED_CAST\")
+        BoringResult.Err(ex.payload as E)
+    }
+}
+";
 }
 #end

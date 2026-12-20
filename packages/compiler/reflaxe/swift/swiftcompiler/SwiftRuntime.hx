@@ -13,7 +13,11 @@ package swiftcompiler;
     normal pipeline and append after this prelude.
 **/
 class SwiftRuntime {
-    public static final SOURCE = '/// The two 32-bit halves of a binary64 value (stdlib/05). The halves
+    public static final SOURCE = '#if canImport(Foundation)
+import Foundation
+#endif
+
+/// The two 32-bit halves of a binary64 value (stdlib/05). The halves
 /// carry the bit patterns as Int32 so they flow into Int32 arithmetic
 /// at the codec boundaries without conversions.
 public struct Int64Halves {
@@ -100,6 +104,70 @@ open class BoringException: Error, @unchecked Sendable {
     public init(message: String, cause: BoringException? = nil) {
         self.message = message
         self.cause = cause
+    }
+}
+
+/// Controls whether BoringThrownErr captures call stack symbols on throw.
+nonisolated(unsafe) public var boringCaptureStack: Bool = false
+
+public func setBoringCaptureStack(_ enabled: Bool) {
+    boringCaptureStack = enabled
+}
+
+public func getBoringCaptureStack() -> Bool {
+    return boringCaptureStack
+}
+
+/// Lightweight error carrier for zero-allocation std.Result return-position
+/// lowering (features/06). Stack symbols are captured only when enabled.
+public final class BoringThrownErr: Error, @unchecked Sendable {
+    public let payload: Any
+    public let origin: String
+    public var trail: [String]
+    public let stack: [String]?
+
+    public init(payload: Any, origin: String, trail: [String] = []) {
+        self.payload = payload
+        self.origin = origin
+        self.trail = trail
+        #if canImport(Foundation)
+        self.stack = boringCaptureStack ? Thread.callStackSymbols : nil
+        #else
+        self.stack = nil
+        #endif
+    }
+
+    public func pushTrace(_ site: String) -> BoringThrownErr {
+        trail.append(site)
+        return self
+    }
+}
+
+/// Materialized representation of std.Result<T, E> used only when a Result
+/// escapes into a field, array, generic, or stored local variable.
+public enum BoringResult<T, E> {
+    case ok(T)
+    case err(E)
+}
+
+/// Captures a BoringThrownErr from a Result-returning closure into a
+/// materialized BoringResult<T, E>. Non-BoringThrownErr errors trigger fatalError.
+public func boringCapture<T, E>(_ body: () throws -> T) -> BoringResult<T, E> {
+    do {
+        return .ok(try body())
+    } catch let ex as BoringThrownErr {
+        return .err(ex.payload as! E)
+    } catch {
+        fatalError("unexpected non-BoringThrownErr: \\(error)")
+    }
+}
+
+/// Captures a BoringThrownErr into BoringResult<T, E>, rethrowing any other error.
+public func boringCaptureThrowing<T, E>(_ body: () throws -> T) throws -> BoringResult<T, E> {
+    do {
+        return .ok(try body())
+    } catch let ex as BoringThrownErr {
+        return .err(ex.payload as! E)
     }
 }
 

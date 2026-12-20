@@ -143,6 +143,18 @@ class TsExpr {
     /** Whether the function being lowered returns Array<T>. */
     var currentFuncReturnsArray:Bool = false;
 
+    /** Type parameters of the enclosing function's std.Result return, or null. */
+    var currentResultParams:Null<{ok:Type, err:Type}> = null;
+
+    /** Locals bound to unboxed Result calls (consumed only by try_/tryMap). */
+    final unboxedResultLocals:Map<Int, Bool> = [];
+
+    /** Counter for fresh temp variable names in Result lowering. */
+    var resultTempCounter:Int = 0;
+
+    /** File content cache for Haxe position line number lookup. */
+    static final posFileCache:Map<String, String> = [];
+
     /**
         Depth of Array<T> consumption slots being rendered. A data table
         emits as Int32Array (spec 20); only a consumption slot whose static
@@ -427,6 +439,11 @@ class TsExpr {
             case TFun(_, ret): isArraySlotType(ret);
             case _: false;
         };
+        currentResultParams = switch (f.field.type) {
+            case TFun(_, ret): TsType.stdResultParams(ret);
+            case _: null;
+        };
+        unboxedResultLocals.clear();
         activeLoopParseHoists = null;
         parseHelperOrdinal = 0;
         registerOptionalParams(cls, f);
@@ -614,12 +631,21 @@ class TsExpr {
             case TVar(v, init) if (init != null && isStringBufToStringCall(init)):
                 return stringBufToStringBindingLines(v, stripWrap(init), depth);
             case TVar(v, init) if (init != null && isSwitch(init)):
+                final propBinding = tryResultPropBindingLines(v, init, depth);
+                if (propBinding != null) {
+                    return propBinding;
+                }
                 return switchBindingLines(v, init, depth);
             case TVar(v, init) if (init != null):
                 final kw = mutated.exists(v.id) ? "let" : "const";
                 var initText = switch (init.expr) {
                     case TFunction(fn): functionLiteralNamed(v.name, fn);
-                    default: withArraySlot(isArraySlotType(v.t), () -> expr(init));
+                    default:
+                        if (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init)) {
+                            materializeResultCall(init);
+                        } else {
+                            withArraySlot(isArraySlotType(v.t), () -> expr(init));
+                        }
                 };
                 // Add non-null assertion when init is nullable but variable type is not.
                 // A lowering that already ends in an extraction keeps a single
@@ -628,8 +654,11 @@ class TsExpr {
                 if (nullableBindings.exists(v.id) && initText.charAt(initText.length - 1) != "!") {
                     initText = initText + "!";
                 }
+                final ann = (TsType.isStdResultType(v.t) && unboxedResultLocals.exists(v.id))
+                    ? ""
+                    : localTypeAnnotation(v, cast init);
                 return [
-                    indent(depth) + '$kw ${localName(v)}${localTypeAnnotation(v, cast init)} = $initText;'
+                    indent(depth) + '$kw ${localName(v)}$ann = $initText;'
                 ];
             case TVar(v, init) if (init == null):
                 return [indent(depth) + "let " + localName(v) + ": " + types.of(v.t) + ";"];
@@ -675,6 +704,20 @@ class TsExpr {
                 return stringBufToStringReturnLines(stripWrap(ret), depth);
             case TReturn(ret) if (ret == null):
                 return [indent(depth) + "return;"];
+            case TReturn(ret) if (ret != null && currentResultParams != null):
+                final resultRet = resultReturnLines(ret, depth);
+                if (resultRet != null) {
+                    return resultRet;
+                }
+                final inner = stripWrap(ret);
+                switch (inner.expr) {
+                    case TSwitch(_, _, _):
+                        return switchReturn(inner, depth);
+                    case TLocal(v) if (frozenFill.exists(v.id)):
+                        return [indent(depth) + "return Object.freeze(" + localName(v) + ");"];
+                    case _:
+                        return [indent(depth) + "return " + returnValue(ret) + ";"];
+                }
             case TReturn(ret):
                 final inner = stripWrap(ret);
                 switch (inner.expr) {
@@ -756,6 +799,43 @@ class TsExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
+        markUnboxedResultLocals(stmts);
+        if (stmts.length >= 1) {
+            final last = stripWrap(stmts[stmts.length - 1]);
+            switch (last.expr) {
+                case TSwitch(_, _, _):
+                    final prop = tryResultPropExpression(last);
+                    if (prop != null) {
+                        if (stmts.length == 2) {
+                            switch (stmts[0].expr) {
+                                case TVar(v, init) if (init != null && isResultPropagationSubject(last, v.id)):
+                                    final propWithInit = tryResultPropExpressionWithInit(last, init);
+                                    if (propWithInit != null) {
+                                        return propWithInit;
+                                    }
+                                case _:
+                            }
+                        }
+                        final out = ["(() => {"];
+                        for (s in stmts.slice(0, stmts.length - 1))
+                            for (line in stmtLines(s, 1))
+                                out.push(line);
+                        out.push(indent(1) + "return " + prop + ";");
+                        out.push("})()");
+                        return out.join("\n");
+                    }
+                case _:
+            }
+            if (currentResultParams != null && isResultReturningCall(last)) {
+                final out = ["(() => {"];
+                for (s in stmts.slice(0, stmts.length - 1))
+                    for (line in stmtLines(s, 1))
+                        out.push(line);
+                out.push(indent(1) + "return " + expr(last) + ";");
+                out.push("})()");
+                return out.join("\n");
+            }
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message),
             e ->
                 e == null ? "expression block must end in a value statement (features/43)" : "expression block must end in a value statement (features/43): " +
@@ -775,6 +855,7 @@ class TsExpr {
         stmts = regroupLoops(stmts);
         stmts = fuseOverwrittenLiteralInits(stmts);
         stmts = dropDeadLocals(stmts, value);
+        markUnboxedResultLocals(stmts);
         if (stmts.length > 1) {
             var i = 0;
             while (i + 1 < stmts.length) {
@@ -1747,8 +1828,13 @@ class TsExpr {
                 '${a.v.name}: ${types.of(parameterType)}$defaultText';
             }
         ].join(", ");
-        final ret = types.of(f.t);
-        return '($params): $ret => {\n' + blockLines(statementsOf(f.expr), 2).join("\n") + '\n}';
+        final savedResultParams = currentResultParams;
+        final resultRet = TsType.stdResultParams(f.t);
+        currentResultParams = resultRet;
+        final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.t);
+        final bodyText = blockLines(statementsOf(f.expr), 2).join("\n");
+        currentResultParams = savedResultParams;
+        return '($params): $ret => {\n' + bodyText + '\n}';
     }
 
     function functionLiteralNamed(name:String, f:TFunc):String {
@@ -3228,6 +3314,14 @@ class TsExpr {
     }
 
     function enumConstruct(en:EnumType, ef:EnumField, args:Array<TypedExpr>):String {
+        if (TsType.isStdResultEnum(en)) {
+            if (ef.name == "Ok" && args.length == 1) {
+                return "{ ok: true, value: " + expr(args[0]) + " }";
+            }
+            if (ef.name == "Err" && args.length == 1) {
+                return "{ ok: false, error: " + expr(args[0]) + " }";
+            }
+        }
         if (isValueEnum(en)) {
             return imports.valueName(en.module, en.name) + "." + ef.name;
         }
@@ -3273,7 +3367,9 @@ class TsExpr {
             for (i in 0...args.length) {
                 final expected = i < typesOf.length ? typesOf[i] : null;
                 final d = target != null ? DefaultArgExpander.defaultAt(target.owner, target.name, i) : null;
-                if (d != null && expected != null && isNullLiteral(args[i]) && !escapesToCalleeScope(d)) defaultArgText(d,
+                if (expected != null && TsType.isStdResultType(expected) && isResultReturningCall(args[i])) {
+                    materializeResultCall(args[i]);
+                } else if (d != null && expected != null && isNullLiteral(args[i]) && !escapesToCalleeScope(d)) defaultArgText(d,
                     expected) else if (d != null && expected != null && isNullType(args[i].t)
                     && !isNullDefault(d) && !escapesToCalleeScope(d) && !provablyNonNull(args[i])) "("
                     + expr(args[i])
@@ -3718,6 +3814,8 @@ class TsExpr {
                 parts.push(f.name);
             } else if (freeze) {
                 parts.push(f.name + ": " + frozenValue(f.expr));
+            } else if (isResultReturningCall(f.expr)) {
+                parts.push(f.name + ": " + materializeResultCall(f.expr));
             } else {
                 parts.push(f.name + ": " + expr(f.expr));
             }
@@ -4219,6 +4317,7 @@ class TsExpr {
 
     function switchStatement(sw:TypedExpr, depth:Int):Array<String> {
         final lines = switchReturn(sw, depth);
+        final hasSwitch = lines.length > 0 && StringTools.startsWith(StringTools.trim(lines[0]), "switch (");
         final out:Array<String> = [];
         for (line in lines) {
             final marker = "return ";
@@ -4227,7 +4326,10 @@ class TsExpr {
                 out.push(line.substr(0, p) + line.substr(p + marker.length));
                 // Statement-position switch arms must not fall through to the
                 // next variant. Return-position arms retain their returns.
-                out.push(indent(depth + 2) + "break;");
+                // Result switches lower to if/else or try/catch, where break is illegal.
+                if (hasSwitch) {
+                    out.push(indent(depth + 2) + "break;");
+                }
             } else {
                 out.push(line);
             }
@@ -4237,6 +4339,7 @@ class TsExpr {
 
     function switchAssign(target:TypedExpr, sw:TypedExpr, depth:Int):Array<String> {
         final lines = switchReturn(sw, depth);
+        final hasSwitch = lines.length > 0 && StringTools.startsWith(StringTools.trim(lines[0]), "switch (");
         final prefix = indent(depth + 2) + "return ";
         final out:Array<String> = [];
         for (line in lines) {
@@ -4244,7 +4347,10 @@ class TsExpr {
                 out.push(indent(depth + 2) + expr(target) + " = " + line.substr(prefix.length));
                 // Statement-position switch arms must not fall through to the
                 // next variant. Return-position arms retain their returns.
-                out.push(indent(depth + 2) + "break;");
+                // Result switches lower to if/else or try/catch, where break is illegal.
+                if (hasSwitch) {
+                    out.push(indent(depth + 2) + "break;");
+                }
             } else {
                 out.push(line);
             }
@@ -4254,6 +4360,10 @@ class TsExpr {
 
     function switchExpression(sw:TypedExpr):String {
         sw = stripWrap(sw);
+        final propExpr = tryResultPropExpression(sw);
+        if (propExpr != null) {
+            return propExpr;
+        }
         final out = ["(() => {"];
         for (line in switchReturn(sw, 1))
             out.push(line);
@@ -4299,6 +4409,10 @@ class TsExpr {
         final se = switch (subj.expr) {
             case TEnumIndex(inner): inner;
             case _: subj;
+        }
+        final resultSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth);
+        if (resultSwitch != null) {
+            return resultSwitch;
         }
         final subjRendered = expr(se);
         final table = enumTable(se);
@@ -4815,6 +4929,476 @@ class TsExpr {
             b.add("  ");
         }
         return b.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Zero-allocation std.Result<T, E> lowering (features/06)
+    // ------------------------------------------------------------------
+
+    function originSite(pos:haxe.macro.Expr.Position):String {
+        final info = Context.getPosInfos(pos);
+        final base = haxe.io.Path.withoutDirectory(info.file);
+        if (info.file == "?" || !sys.FileSystem.exists(info.file)) {
+            return base + ":" + info.min;
+        }
+        var content = posFileCache.get(info.file);
+        if (content == null) {
+            content = sys.io.File.getContent(info.file);
+            posFileCache.set(info.file, content);
+        }
+        var line = 1;
+        final limit = info.min < content.length ? info.min : content.length;
+        for (i in 0...limit) {
+            if (content.charCodeAt(i) == 10)
+                line++;
+        }
+        return base + ":" + line;
+    }
+
+    function isResultReturningCall(e:TypedExpr):Bool {
+        if (e == null)
+            return false;
+        final inner = stripWrap(e);
+        if (!TsType.isStdResultType(inner.t))
+            return false;
+        return switch (inner.expr) {
+            case TCall(fn, _):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(en, _)) if (TsType.isStdResultEnum(en.get())): false;
+                    case _: true;
+                }
+            case _: false;
+        };
+    }
+
+    function materializeResultCall(e:TypedExpr):String {
+        final rp = TsType.stdResultParams(e.t);
+        imports.runtime("boringCapture");
+        if (rp != null) {
+            return "boringCapture<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">(() => " + expr(e) + ")";
+        }
+        return "boringCapture(() => " + expr(e) + ")";
+    }
+
+    function resultReturnLines(ret:TypedExpr, depth:Int):Null<Array<String>> {
+        final inner = stripWrap(ret);
+        switch (inner.expr) {
+            case TCall(fn, [arg]):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(en, ef)) if (TsType.isStdResultEnum(en.get())):
+                        if (ef.name == "Ok") {
+                            return [indent(depth) + "return " + expr(arg) + ";"];
+                        }
+                        if (ef.name == "Err") {
+                            imports.runtime("_BoringErr");
+                            return [indent(depth) + 'throw new _BoringErr(${expr(arg)}, "${originSite(inner.pos)}");'];
+                        }
+                    case _:
+                }
+            case TLocal(v) if (TsType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id)):
+                imports.runtime("_BoringErr");
+                final name = localName(v);
+                return [
+                    indent(depth) + 'if (!$name.ok) throw new _BoringErr($name.error, "${originSite(inner.pos)}");',
+                    indent(depth) + 'return $name.value;'
+                ];
+            case _:
+        }
+        return null;
+    }
+
+    function markUnboxedResultLocals(stmts:Array<TypedExpr>):Void {
+        function scan(e:Null<TypedExpr>):Void {
+            if (e == null)
+                return;
+            final inner = stripWrap(e);
+            switch (inner.expr) {
+                case TSwitch(subj, cases, def):
+                    final se = switch (stripWrap(subj).expr) {
+                        case TEnumIndex(x): stripWrap(x);
+                        case _: stripWrap(subj);
+                    };
+                    if (matchResultPropagation(se, cases, def) != null) {
+                        switch (se.expr) {
+                            case TLocal(v):
+                                unboxedResultLocals.set(v.id, true);
+                            case _:
+                        }
+                    }
+                case _:
+            }
+            TypedExprTools.iter(e, scan);
+        }
+        for (s in stmts)
+            scan(s);
+    }
+
+    function matchResultPropagation(se:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>):Null<{
+        kind:String,
+        subject:TypedExpr,
+        errVarId:Int,
+        mapFn:Null<TypedExpr>,
+        pos:haxe.macro.Expr.Position
+    }> {
+        if (currentResultParams == null || def != null || cases.length != 2)
+            return null;
+        final rp = TsType.stdResultParams(se.t);
+        if (rp == null)
+            return null;
+        final en = switch (Context.follow(se.t)) {
+            case TEnum(er, _): er.get();
+            case _: return null;
+        };
+        final okEf = en.constructs.get("Ok");
+        final errEf = en.constructs.get("Err");
+        if (okEf == null || errEf == null)
+            return null;
+        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
+        for (c in cases) {
+            if (c.values.length != 1)
+                return null;
+            switch (c.values[0].expr) {
+                case TConst(TInt(i)) if (i == okEf.index): okCase = c;
+                case TConst(TInt(i)) if (i == errEf.index): errCase = c;
+                case _: return null;
+            }
+        }
+        if (okCase == null || errCase == null)
+            return null;
+        final subjectLocal = switch (se.expr) {
+            case TLocal(l): l.id;
+            case _: -1;
+        };
+        if (subjectLocal < 0)
+            return null;
+
+        function unpackArm(armExpr:TypedExpr, expectedEfIndex:Int):Null<{vid:Int, tail:TypedExpr}> {
+            final boundIds:Map<Int, Bool> = [];
+            var lastBoundId = -1;
+            var tail:Null<TypedExpr> = null;
+            var ok = true;
+            function walk(bs:Array<TypedExpr>):Void {
+                for (s in bs) {
+                    if (!ok)
+                        return;
+                    switch (stripWrap(s).expr) {
+                        case TBlock(inner):
+                            walk(inner);
+                        case TMeta(_, inner):
+                            walk([inner]);
+                        case TVar(v, init) if (init != null):
+                            switch (stripWrap(init).expr) {
+                                case TEnumParameter(se2, ef2, 0) if (ef2.index == expectedEfIndex):
+                                    switch (stripWrap(se2).expr) {
+                                        case TLocal(l2) if (l2.id == subjectLocal):
+                                            boundIds.set(v.id, true);
+                                            lastBoundId = v.id;
+                                        case _: ok = false;
+                                    }
+                                case TLocal(src) if (boundIds.exists(src.id)):
+                                    boundIds.set(v.id, true);
+                                    lastBoundId = v.id;
+                                case _: ok = false;
+                            }
+                        case _:
+                            if (tail != null) {
+                                ok = false;
+                                return;
+                            }
+                            tail = s;
+                    }
+                }
+            }
+            walk(statementsOf(armExpr));
+            if (!ok || lastBoundId < 0 || tail == null)
+                return null;
+            return {vid: lastBoundId, tail: tail};
+        }
+
+        final okArm = unpackArm(okCase.expr, okEf.index);
+        if (okArm == null)
+            return null;
+        switch (stripWrap(okArm.tail).expr) {
+            case TLocal(l) if (l.id == okArm.vid):
+            case _: return null;
+        }
+        final errArm = unpackArm(errCase.expr, errEf.index);
+        if (errArm == null)
+            return null;
+        final retInner = switch (stripWrap(errArm.tail).expr) {
+            case TReturn(r) if (r != null): stripWrap(r);
+            case _: return null;
+        };
+        final errArgs = switch (retInner.expr) {
+            case TCall(retFn, rArgs) if (rArgs.length == 1):
+                switch (stripWrap(retFn).expr) {
+                    case TField(_, FEnum(retEn, retEf)) if (TsType.isStdResultEnum(retEn.get()) && retEf.name == "Err"):
+                        rArgs;
+                    case _: return null;
+                }
+            case _: return null;
+        };
+        final errArg = stripWrap(errArgs[0]);
+        return switch (errArg.expr) {
+            case TLocal(l) if (l.id == errArm.vid):
+                {kind: "try", subject: se, errVarId: errArm.vid, mapFn: null, pos: errInnerPos(errArm.tail)};
+            case TCall(mapFn, [mapArg]):
+                switch (stripWrap(mapArg).expr) {
+                    case TLocal(l) if (l.id == errArm.vid):
+                        {kind: "tryMap", subject: se, errVarId: errArm.vid, mapFn: stripWrap(mapFn), pos: errInnerPos(errArm.tail)};
+                    case _: null;
+                }
+            case _: null;
+        };
+    }
+
+    static function errInnerPos(e:TypedExpr):haxe.macro.Expr.Position {
+        return e.pos;
+    }
+
+    function renderResultMapCall(mapFn:TypedExpr, errExpr:String):String {
+        return switch (mapFn.expr) {
+            case TField(_, FEnum(en, ef)):
+                final targetEn = en.get();
+                final enumLocal = imports.typeName(targetEn.module, targetEn.name);
+                final pname = payloadName(ef, 0);
+                '({ kind: "${ef.name}", $pname: $errExpr } as $enumLocal)';
+            case _:
+                expr(mapFn) + "(" + errExpr + ")";
+        };
+    }
+
+    function tryResultPropBindingLines(v:TVar, sw:TypedExpr, depth:Int):Null<Array<String>> {
+        final inner = stripWrap(sw);
+        final parts = switch (inner.expr) {
+            case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
+            case _: return null;
+        };
+        final se = switch (stripWrap(parts.subj).expr) {
+            case TEnumIndex(x): stripWrap(x);
+            case _: stripWrap(parts.subj);
+        };
+        final prop = matchResultPropagation(se, parts.cases, parts.def);
+        if (prop == null)
+            return null;
+        final kw = mutated.exists(v.id) ? "let" : "const";
+        if (prop.kind == "try") {
+            return [indent(depth) + '$kw ${localName(v)} = ${expr(prop.subject)};'];
+        }
+        final rp = TsType.stdResultParams(prop.subject.t);
+        final errType = rp != null ? types.of(rp.err) : "unknown";
+        final exName = "__ex" + (resultTempCounter++);
+        final site = originSite(prop.pos);
+        imports.runtime("_BoringErr");
+        final mapped = renderResultMapCall(prop.mapFn, '($exName.payload as $errType)');
+        return [
+            indent(depth) + 'let ${localName(v)}: ${types.of(v.t)};',
+            indent(depth) + 'try {',
+            indent(depth + 1) + '${localName(v)} = ${expr(prop.subject)};',
+            indent(depth) + '} catch ($exName) {',
+            indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;',
+            indent(depth + 1) + '$exName.pushTrace("$site");',
+            indent(depth + 1) + 'throw new _BoringErr($mapped, $exName.origin, $exName.trail);',
+            indent(depth) + '}'
+        ];
+    }
+
+    function isResultPropagationSubject(sw:TypedExpr, varId:Int):Bool {
+        final parts = switch (sw.expr) {
+            case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
+            case _: return false;
+        };
+        final se = switch (stripWrap(parts.subj).expr) {
+            case TEnumIndex(x): stripWrap(x);
+            case _: stripWrap(parts.subj);
+        };
+        if (matchResultPropagation(se, parts.cases, parts.def) == null)
+            return false;
+        return switch (se.expr) {
+            case TLocal(v): v.id == varId;
+            case _: false;
+        };
+    }
+
+    function tryResultPropExpressionWithInit(sw:TypedExpr, init:TypedExpr):Null<String> {
+        final parts = switch (sw.expr) {
+            case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
+            case _: return null;
+        };
+        final se = switch (stripWrap(parts.subj).expr) {
+            case TEnumIndex(x): stripWrap(x);
+            case _: stripWrap(parts.subj);
+        };
+        final prop = matchResultPropagation(se, parts.cases, parts.def);
+        if (prop == null)
+            return null;
+        if (prop.kind == "try") {
+            return expr(init);
+        }
+        final rp = TsType.stdResultParams(prop.subject.t);
+        final errType = rp != null ? types.of(rp.err) : "unknown";
+        final exName = "__ex" + (resultTempCounter++);
+        final site = originSite(prop.pos);
+        imports.runtime("_BoringErr");
+        final mapped = renderResultMapCall(prop.mapFn, '($exName.payload as $errType)');
+        return '(() => { try { return ${expr(init)}; } catch ($exName) { if (!($exName instanceof _BoringErr)) throw $exName; $exName.pushTrace("$site"); throw new _BoringErr($mapped, $exName.origin, $exName.trail); } })()';
+    }
+
+    function tryResultPropExpression(sw:TypedExpr):Null<String> {
+        final parts = switch (sw.expr) {
+            case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
+            case _: return null;
+        };
+        final se = switch (stripWrap(parts.subj).expr) {
+            case TEnumIndex(x): stripWrap(x);
+            case _: stripWrap(parts.subj);
+        };
+        final prop = matchResultPropagation(se, parts.cases, parts.def);
+        if (prop == null)
+            return null;
+        if (prop.kind == "try") {
+            return expr(prop.subject);
+        }
+        final rp = TsType.stdResultParams(prop.subject.t);
+        final errType = rp != null ? types.of(rp.err) : "unknown";
+        final exName = "__ex" + (resultTempCounter++);
+        final site = originSite(prop.pos);
+        imports.runtime("_BoringErr");
+        final mapped = renderResultMapCall(prop.mapFn, '($exName.payload as $errType)');
+        return '(() => { try { return ${expr(prop.subject)}; } catch ($exName) { if (!($exName instanceof _BoringErr)) throw $exName; $exName.pushTrace("$site"); throw new _BoringErr($mapped, $exName.origin, $exName.trail); } })()';
+    }
+
+    function resultSwitchReturn(
+        sw:TypedExpr,
+        se:TypedExpr,
+        cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
+        def:Null<TypedExpr>,
+        depth:Int
+    ):Null<Array<String>> {
+        final rp = TsType.stdResultParams(se.t);
+        if (rp == null)
+            return null;
+        final en = switch (Context.follow(se.t)) {
+            case TEnum(er, _): er.get();
+            case _: return null;
+        };
+        final okEf = en.constructs.get("Ok");
+        final errEf = en.constructs.get("Err");
+        if (okEf == null || errEf == null)
+            return null;
+        // Partition cases into Ok arm and Err arms (preserving sub-switches / nested patterns on Err).
+        final okCases:Array<{values:Array<TypedExpr>, expr:TypedExpr}> = [];
+        final errCases:Array<{values:Array<TypedExpr>, expr:TypedExpr}> = [];
+        for (c in cases) {
+            var isOk = false;
+            for (v in c.values) {
+                switch (v.expr) {
+                    case TConst(TInt(i)) if (i == okEf.index): isOk = true;
+                    case _:
+                }
+            }
+            if (isOk) okCases.push(c) else errCases.push(c);
+        }
+        // Unboxed propagation switch inside Result-returning function.
+        final prop = matchResultPropagation(se, cases, def);
+        if (prop != null) {
+            if (prop.kind == "try") {
+                return [indent(depth) + "return " + expr(prop.subject) + ";"];
+            }
+            final errType = types.of(rp.err);
+            final exName = "__ex" + (resultTempCounter++);
+            final site = originSite(prop.pos);
+            imports.runtime("_BoringErr");
+            final mapped = renderResultMapCall(prop.mapFn, '($exName.payload as $errType)');
+            return [
+                indent(depth) + 'try {',
+                indent(depth + 1) + 'return ${expr(prop.subject)};',
+                indent(depth) + '} catch ($exName) {',
+                indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;',
+                indent(depth + 1) + '$exName.pushTrace("$site");',
+                indent(depth + 1) + 'throw new _BoringErr($mapped, $exName.origin, $exName.trail);',
+                indent(depth) + '}'
+            ];
+        }
+        // Direct switch on a Result-returning call: try { const __v = call(); ... } catch (__ex) { ... }
+        if (isResultReturningCall(se)) {
+            final okTmp = "__res" + (resultTempCounter++);
+            final exName = "__ex" + (resultTempCounter++);
+            final errTmp = "__err" + (resultTempCounter++);
+            final errType = types.of(rp.err);
+            imports.runtime("_BoringErr");
+            final out:Array<String> = [];
+            out.push(indent(depth) + "try {");
+            out.push(indent(depth + 1) + 'const $okTmp = ${expr(se)};');
+            for (c in okCases) {
+                for (l in armLinesWithResultOverride(c.expr, se, okEf.index, okTmp, depth + 1))
+                    out.push(l);
+            }
+            out.push(indent(depth) + '} catch ($exName) {');
+            out.push(indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;');
+            out.push(indent(depth + 1) + 'const $errTmp = $exName.payload as $errType;');
+            if (errCases.length == 1) {
+                for (l in armLinesWithResultOverride(errCases[0].expr, se, errEf.index, errTmp, depth + 1))
+                    out.push(l);
+            } else if (def != null) {
+                for (l in armLines(def, depth + 1))
+                    out.push(l);
+            }
+            out.push(indent(depth) + "}");
+            return out;
+        }
+        // Materialized BoringResult<T, E> switch: if (r.ok) { ... } else { ... }
+        final subjRendered = expr(se);
+        final out:Array<String> = [];
+        out.push(indent(depth) + 'if ($subjRendered.ok) {');
+        for (c in okCases) {
+            for (l in armLines(c.expr, depth + 1))
+                out.push(l);
+        }
+        out.push(indent(depth) + '} else {');
+        if (errCases.length == 1) {
+            for (l in armLines(errCases[0].expr, depth + 1))
+                out.push(l);
+        } else if (def != null) {
+            for (l in armLines(def, depth + 1))
+                out.push(l);
+        }
+        out.push(indent(depth) + '}');
+        return out;
+    }
+
+    function armLinesWithResultOverride(armExpr:TypedExpr, se:TypedExpr, efIndex:Int, replacement:String, depth:Int):Array<String> {
+        final seId = switch (se.expr) {
+            case TLocal(v): v.id;
+            case _: -1;
+        };
+        final saved:Array<{id:Int, prev:Null<String>}> = [];
+        function overrideWalk(x:TypedExpr):Void {
+            switch (x.expr) {
+                case TVar(v, init) if (init != null):
+                    switch (stripWrap(init).expr) {
+                        case TEnumParameter(s2, ef2, 0) if (ef2.index == efIndex && (seId < 0 || switch (stripWrap(s2).expr) {
+                            case TLocal(l2): l2.id == seId;
+                            case _: false;
+                        })):
+                            saved.push({id: v.id, prev: subst.get(v.id)});
+                            subst.set(v.id, replacement);
+                        case TLocal(src) if (subst.exists(src.id)):
+                            saved.push({id: v.id, prev: subst.get(v.id)});
+                            subst.set(v.id, subst.get(src.id));
+                        case _:
+                    }
+                case _:
+            }
+            TypedExprTools.iter(x, overrideWalk);
+        }
+        overrideWalk(armExpr);
+        final lines = armLines(armExpr, depth);
+        for (entry in saved) {
+            if (entry.prev == null) subst.remove(entry.id) else subst.set(entry.id, entry.prev);
+        }
+        return lines;
     }
 
     function fail(e:Null<TypedExpr>, message:String):Dynamic {

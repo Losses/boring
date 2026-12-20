@@ -77,6 +77,59 @@ class BoringException implements Exception {
   BoringException(this.message, {this.previous});
 }
 
+/// Runtime toggle controlling whether BoringThrownErr captures StackTrace.current.
+bool boringCaptureStack = false;
+
+void setBoringCaptureStack(bool enabled) {
+  boringCaptureStack = enabled;
+}
+
+bool getBoringCaptureStack() {
+  return boringCaptureStack;
+}
+
+/// Lightweight carrier thrown by zero-allocation std.Result Err paths.
+class BoringThrownErr implements Exception {
+  final Object? payload;
+  final String origin;
+  final List<String> trail;
+  final StackTrace? stack;
+
+  BoringThrownErr(this.payload, this.origin, [List<String>? trail])
+      : trail = trail ?? <String>[],
+        stack = boringCaptureStack ? StackTrace.current : null;
+
+  BoringThrownErr pushTrace(String site) {
+    trail.add(site);
+    return this;
+  }
+}
+
+/// Materialized representation used only when std.Result escapes return position.
+sealed class BoringResult<T, E> {
+  const BoringResult();
+}
+
+final class BoringOk<T, E> extends BoringResult<T, E> {
+  final T value;
+  const BoringOk(this.value);
+}
+
+final class BoringErr<T, E> extends BoringResult<T, E> {
+  final E error;
+  const BoringErr(this.error);
+}
+
+/// Materializes a zero-allocation Result-returning call into BoringResult.
+/// Catches only BoringThrownErr so unrelated Dart Errors propagate untouched.
+BoringResult<T, E> boringCapture<T, E>(T Function() fn) {
+  try {
+    return BoringOk<T, E>(fn());
+  } on BoringThrownErr catch (ex) {
+    return BoringErr<T, E>(ex.payload as E);
+  }
+}
+
 /// UTF-16 code-unit ordering of two strings, the order stdlib/07 rules
 /// for sorted keys. Native order on this lane already compares by code
 /// units, so the helper only provides the tear-off shape the sorted

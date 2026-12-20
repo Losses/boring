@@ -333,6 +333,9 @@ class Compiler extends PluginCompiler<Compiler> {
             parts.get(classType.module).push(SourceOriginFragment.plain(result));
             return result;
         }
+        if (classType.module == "std.Result" && classType.name == "ResultTools") {
+            return null;
+        }
         if (classType.isExtern || (!isResident && !TsImports.isGuaranteedStdModule(classType.module) && !inSourceScope(classType.pos))) {
             return null;
         }
@@ -437,6 +440,9 @@ class Compiler extends PluginCompiler<Compiler> {
     }
 
     public function compileEnumImpl(enumType:EnumType, options:Array<EnumOptionData>):Null<String> {
+        if (enumType.module == "std.Result" && enumType.name == "Result") {
+            return null;
+        }
         if (!TsImports.isGuaranteedStdModule(enumType.module) && !inSourceScope(enumType.pos)) {
             return null;
         }

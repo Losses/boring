@@ -183,6 +183,9 @@ class Compiler extends PluginCompiler<Compiler> {
             RustSymbols.emitted({module: classType.module, name: valueType.name});
             return result;
         }
+        if (classType.module == "std.Result" && classType.name == "ResultTools") {
+            return null;
+        }
         if (classType.isExtern || (!isResident && !inSourceScope(classType.pos))) {
             return null;
         }
@@ -288,6 +291,9 @@ class Compiler extends PluginCompiler<Compiler> {
     }
 
     public function compileEnumImpl(enumType:EnumType, options:Array<EnumOptionData>):Null<String> {
+        if (RustType.isStdResultEnum(enumType)) {
+            return null;
+        }
         if (!inSourceScope(enumType.pos)) {
             return null;
         }
@@ -1431,20 +1437,6 @@ class Compiler extends PluginCompiler<Compiler> {
                 lines.push("        }");
                 lines.push("    }");
                 lines.push("}");
-                for (target in u.members) {
-                    final targetPath = RustSymbols.refer({module: target.module, name: target.name}, module);
-                    final targetVariant = variants != null && variants.exists(target.module + "::" + target.name)
-                        ? variants.get(target.module + "::" + target.name) : target.name + "Fault";
-                    lines.push("");
-                    lines.push("impl From<" + u.name + "> for " + targetPath + " {");
-                    lines.push("    fn from(value: " + u.name + ") -> Self {");
-                    lines.push("        match value {");
-                    lines.push("            " + u.name + "::" + targetVariant + "(value) => value,");
-                    lines.push("            _ => panic!(\"fault union converted to an unrelated fault\"),");
-                    lines.push("        }");
-                    lines.push("    }");
-                    lines.push("}");
-                }
                 var seenFsError = false;
                 for (item in u.members) {
                     final emitted = state.payloadEnumModules.exists(RustEmissionState.identityKey(item.module, item.name)) ? state.payloadEnumModules.get(RustEmissionState.identityKey(item.module, item.name)) : item.module;

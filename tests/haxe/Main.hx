@@ -12,6 +12,7 @@ import std.UStringFault;
 import boring.VectorCodec;
 import boring.VectorError;
 import boring.FloatWidth;
+import boring.ResultBasics;
 import boring.VectorException;
 import boring.VectorSort;
 import runtime.Graphemes;
@@ -238,6 +239,7 @@ class Main {
         expectTrue("negative code point throws the InvalidCodePoint variant", faultEquals(negativeFault, InvalidCodePoint(-1)));
 
         runSortChecks();
+        runResultChecks();
 
         if (failures > 0) {
             Console.log('$failures failure(s)');
@@ -309,5 +311,48 @@ class Main {
             }
         }
         expectTrue("equal keys keep input order", stable);
+    }
+
+    static function runResultChecks():Void {
+        // Ok / Err construction and local exhaustive switch handling.
+        expectTrue("result ok switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(7)) == "ok:7");
+        expectTrue("result err negative switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(-3)) == "neg:-3");
+        expectTrue("result err too large switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(101)) == "big:101");
+
+        // Same-domain propagation via ResultTools.try_ (chained calls).
+        expectTrue("result try_ happy chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(5)) == "ok:11");
+        expectTrue("result try_ error chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(-2)) == "neg:-2");
+
+        // Cross-domain propagation via ResultTools.tryMap.
+        expectTrue("result tryMap happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110");
+        expectTrue("result tryMap outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero");
+        expectTrue("result tryMap wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150");
+        expectTrue("result tryMap closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110");
+        expectTrue("result tryMap closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3");
+        expectTrue("result tryMap ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110");
+        expectTrue("result tryMap ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150");
+
+        // Single-evaluation guarantee for ResultTools.try_.
+        final evalOk = ResultBasics.countEvalTry_(4);
+        expectTrue("result try_ eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5");
+        expectTrue("result try_ eval once ok count", evalOk.count == 1);
+        final evalErr = ResultBasics.countEvalTry_(-2);
+        expectTrue("result try_ eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2");
+        expectTrue("result try_ eval once err count", evalErr.count == 1);
+
+        // Nested try_ calls in one function (no temp-var shadowing).
+        expectTrue("result nested try_ happy", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 4)) == "ok:11");
+        expectTrue("result nested try_ first err", ResultBasics.describeLeafResult(ResultBasics.sumNested(-1, 4)) == "neg:-1");
+        expectTrue("result nested try_ second err", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 200)) == "big:200");
+
+        // Stored / escaping Result values.
+        final batch = ResultBasics.collectBatch([2, -5, 105]);
+        expectTrue("result batch length", batch.length == 3);
+        expectTrue("result batch[0] ok", ResultBasics.describeLeafResult(batch[0]) == "ok:2");
+        expectTrue("result batch[1] neg", ResultBasics.describeLeafResult(batch[1]) == "neg:-5");
+        expectTrue("result batch[2] big", ResultBasics.describeLeafResult(batch[2]) == "big:105");
+        expectTrue("result local stored ok", ResultBasics.localStoredResult(9) == 9);
+        expectTrue("result local stored neg", ResultBasics.localStoredResult(-4) == -1);
+        expectTrue("result local stored big", ResultBasics.localStoredResult(101) == -2);
     }
 }

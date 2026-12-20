@@ -89,9 +89,14 @@ class TsType {
                 } else {
                     fail(t);
                 }
-            case TEnum(e, _):
+            case TEnum(e, params):
                 final en = e.get();
-                imports.typeName(en.module, en.name);
+                if (isStdResultEnum(en) && params.length == 2) {
+                    imports.runtime("BoringResult");
+                    "BoringResult<" + of(params[0]) + ", " + of(params[1]) + ">";
+                } else {
+                    imports.typeName(en.module, en.name);
+                }
             case TFun(args, ret):
                 // Function types written without argument names, like the
                 // comparator `(K, K) -> Int`, still need positional names
@@ -112,6 +117,25 @@ class TsType {
                 fail(t);
             case TLazy(f): of(f());
         }
+    }
+
+    public static function isStdResultEnum(en:EnumType):Bool {
+        return en.module == "std.Result" && en.name == "Result";
+    }
+
+    public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
+        if (t == null)
+            return null;
+        return switch (Context.follow(t)) {
+            case TEnum(e, params) if (isStdResultEnum(e.get()) && params.length == 2):
+                {ok: params[0], err: params[1]};
+            case _:
+                null;
+        };
+    }
+
+    public static function isStdResultType(t:Null<Type>):Bool {
+        return stdResultParams(t) != null;
     }
 
     public function moduleBase(module:String):String {

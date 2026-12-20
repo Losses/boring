@@ -163,6 +163,55 @@ function canonicalDictKey(k: any): string {
   return "o{" + fields.join(",") + "}";
 }
 
+let __boringCaptureStack = false;
+
+export function setBoringCaptureStack(enabled: boolean): void {
+  __boringCaptureStack = enabled;
+}
+
+export function getBoringCaptureStack(): boolean {
+  return __boringCaptureStack;
+}
+
+export class _BoringErr {
+  public readonly payload: unknown;
+  public readonly origin: string;
+  public readonly trail: string[];
+  public stack: string | undefined;
+
+  constructor(payload: unknown, origin: string, trail?: string[]) {
+    this.payload = payload;
+    this.origin = origin;
+    this.trail = trail === undefined ? [] : trail;
+    if (__boringCaptureStack) {
+      const holder = new Error();
+      this.stack = holder.stack;
+    } else {
+      this.stack = undefined;
+    }
+  }
+
+  public pushTrace(site: string): this {
+    this.trail.push(site);
+    return this;
+  }
+}
+
+export type BoringResult<T, E> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: E };
+
+export function boringCapture<T, E>(fn: () => T): BoringResult<T, E> {
+  try {
+    return { ok: true, value: fn() };
+  } catch (ex) {
+    if (ex instanceof _BoringErr) {
+      return { ok: false, error: ex.payload as E };
+    }
+    throw ex;
+  }
+}
+
 ';
 
     /**

@@ -70,6 +70,9 @@ class RustImports {
         if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.io.Bytes") {
             return;
         }
+        if (module == "std.Result" && (name == "Result" || name == "ResultTools")) {
+            return;
+        }
         // The sorted externs front the runtime.SortedTable resident: the
         // table classes live in one module under their resident names.
         final sortedClass = SORTED_TABLE_CLASSES.get(module);

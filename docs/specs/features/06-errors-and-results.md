@@ -2,9 +2,40 @@
 
 ## Scope
 
-This specification rules error representation and failure propagation across Haxe, Rust, TypeScript, and Kotlin. It defines the error taxonomy discipline: failure identity is a closed set of named variants that match one to one across all four languages, messages are display text derived from the variant, and no consumer discriminates a failure by reading a message string. In the current repository, error handling appears in Haxe via `throw new VectorException(...)` in `samples/boring/VectorCodec.hx`, in Rust via `Result<T, VectorError>` in `reference/rust/src/lib.rs`, in Kotlin via the sealed `VectorException` hierarchy in `reference/kotlin/src/boring/`, and in TypeScript via `throw new VectorException({ kind: ... })` in `reference/ts/src/vector-format.ts` and the reader guards of `reference/ts/src/codec.ts`. Every tree carries failure identity in a variant value; the TypeScript JSON boundary (`reference/ts/src/vector-json.ts`) validates a domain that exists only in that tree and carries its own `JsonError` variant set through the same exception shape.
+This specification rules error representation and failure propagation across Haxe and all five targets (Rust, Swift, TypeScript, Kotlin, and Dart). It defines the error taxonomy discipline: failure identity is a closed set of named variants that match one to one across all five targets, messages are display text derived from the variant, and no consumer discriminates a failure by reading a message string. In the current repository, error handling appears in Haxe via `throw new VectorException(...)` in `samples/boring/VectorCodec.hx`, in Rust via `Result<T, VectorError>` in `reference/rust/src/lib.rs`, in Kotlin via the sealed `VectorException` hierarchy in `reference/kotlin/src/boring/`, and in TypeScript via `throw new VectorException({ kind: ... })` in `reference/ts/src/vector-format.ts` and the reader guards of `reference/ts/src/codec.ts`. Every tree carries failure identity in a variant value; the TypeScript JSON boundary (`reference/ts/src/vector-json.ts`) validates a domain that exists only in that tree and carries its own `JsonError` variant set through the same exception shape.
 
-## Haxe construct
+## Canonical `std.Result<T, E>` Source Model
+
+`std.Result<T, E>` (`samples/std/Result.hx`) is the canonical typed error and result model for new code across all five targets (Rust, Swift, TypeScript, Kotlin, and Dart):
+
+```haxe
+package std;
+
+enum Result<T, E> {
+	Ok(value:T);
+	Err(error:E);
+}
+```
+
+- **No `.unwrap()` / `.expect()`**: panic-on-error helpers are permanently banned on `Result`. Callers must handle both variants explicitly via exhaustive `switch` or propagate with the hygienic macros in `ResultTools`:
+  - `ResultTools.try_(expr)`: same-domain propagation. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err(__boring_err_N); }`.
+  - `ResultTools.tryMap(expr, mapErr)`: cross-domain explicit wrapping. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err((mapErr)(__boring_err_N)); }`.
+  - Macro invocations allocate unique temp variable names (`__boring_ok_N`, `__boring_err_N`) so nested `try_` / `tryMap` calls inside the same function never shadow or collide.
+- **Reference fixture**: `samples/boring/ResultBasics.hx` (exercised by `tests/haxe/Main.hx`) covers `Ok`/`Err` construction and exhaustive `switch`, chained `try_` calls, cross-domain `tryMap` wrapping, nested `try_` calls, and stored/escaping `Result` values (`Array<Result<Int, LeafError>>` and local bindings).
+
+### Five-Target Lowering Rules
+
+| Target | Lowering | Error Carrier & Diagnostics |
+| --- | --- | --- |
+| Rust | Native `std::result::Result<T, E>` with `?` (same-domain) and `.map_err(...)?` (cross-domain). | Zero-cost value return; no unwinding. |
+| Swift | Typed `throws` / `Result` with `_BoringErr` carrier. | Preserves variant identity on the cold throw path. |
+| TypeScript | Zero-allocation return-position `T` + `_BoringErr` throw/catch lowering (hot path returns `T` directly with no wrapper object). | Runtime-switchable stack capture flag `BORING_CAPTURE_STACK`; compile-time Haxe origin and cross-domain `map_err` location trail; non-`_BoringErr` bugs pass through untouched; automatic `Result` materialization when a `Result` value escapes (e.g., stored in a variable or array). |
+| Kotlin | Zero-allocation return-position `T` + `_BoringErr` throw/catch lowering. | Same `BORING_CAPTURE_STACK`, compile-time Haxe origin / `map_err` trail, pass-through of non-`_BoringErr` bugs, and automatic materialization on escape. |
+| Dart | Zero-allocation return-position `T` + `_BoringErr` throw/catch lowering. | Same `BORING_CAPTURE_STACK`, compile-time Haxe origin / `map_err` trail, pass-through of non-`_BoringErr` bugs, and automatic materialization on escape. |
+
+## Haxe construct (transitional exception model)
+
+> **Transitional status**: The `haxe.Exception` + `throw`/`catch` model documented below remains supported while existing fixtures and `tiqian` migrate to `std.Result<T, E>`.
 
 Haxe uses structured exceptions derived from `haxe.Exception` for error propagation. The `throw` expression accepts any value in plain Haxe; the translatable subset restricts it as ruled below.
 

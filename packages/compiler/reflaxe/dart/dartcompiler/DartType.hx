@@ -97,6 +97,9 @@ class DartType {
                 }
             case TEnum(e, params):
                 final en = e.get();
+                if (isStdResultEnum(en) && params.length == 2) {
+                    return runtimeTypeRef("BoringResult", params);
+                }
                 final prefix = imports.type(en.module, en.name);
                 final head = prefix.length > 0 ? prefix + "." + en.name : en.name;
                 params.length > 0 ? head + "<" + [for (p in params) of(p)].join(", ") + ">" : head;
@@ -276,6 +279,25 @@ class DartType {
 
     static function validateFieldType(t:Type, pos:haxe.macro.Expr.Position, visited:Array<String>):Void {
         StructuralKeyValidator.validateFieldType(t, pos, visited);
+    }
+
+    public static function isStdResultEnum(en:EnumType):Bool {
+        return en.pack.length == 1 && en.pack[0] == "std" && en.name == "Result";
+    }
+
+    public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
+        if (t == null) {
+            return null;
+        }
+        return switch (Context.follow(t)) {
+            case TEnum(e, params) if (params.length == 2 && isStdResultEnum(e.get())):
+                {ok: params[0], err: params[1]};
+            case _: null;
+        };
+    }
+
+    public static function isStdResultType(t:Null<Type>):Bool {
+        return stdResultParams(t) != null;
     }
 
     function fail(t:Type):String {

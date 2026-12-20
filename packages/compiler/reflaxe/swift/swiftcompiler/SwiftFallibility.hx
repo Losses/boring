@@ -43,6 +43,9 @@ class SwiftFallibility {
     /** funcKey to the exception-class modules that escape it. */
     static final escaping:Map<String, Map<String, Bool>> = [];
 
+    /** Functions returning std.Result<T, E>, lowered to throws -> T. */
+    static final resultReturning:Map<String, Bool> = [];
+
     /** The std.Fs operations whose failure raises (stdlib/17). */
     static final THROWING_FS_OPS = ["readText", "writeText", "appendText", "makeDirs", "readDir", "deleteFile", "deleteTree", "rename"];
 
@@ -108,9 +111,15 @@ class SwiftFallibility {
     static function addBody(module:String, className:String, field:ClassField, isStatic:Bool):Void {
         switch (field.kind) {
             case FMethod(_):
+                final key = funcKey(module, className, field.name, isStatic);
+                switch (Context.follow(field.type)) {
+                    case TFun(_, ret) if (SwiftType.isStdResultType(ret)):
+                        resultReturning.set(key, true);
+                    case _:
+                }
                 final expr = field.expr();
                 if (expr != null) {
-                    bodies.push({key: funcKey(module, className, field.name, isStatic), body: expr});
+                    bodies.push({key: key, body: expr});
                 }
             case _:
         }
@@ -385,8 +394,17 @@ class SwiftFallibility {
 
     /** Whether a function can throw anything that escapes it. */
     public static function isThrowing(module:String, className:Null<String>, name:String, isStatic:Bool):Bool {
-        final set = escaping.get(funcKey(module, className, name, isStatic));
+        final key = funcKey(module, className, name, isStatic);
+        if (resultReturning.exists(key)) {
+            return true;
+        }
+        final set = escaping.get(key);
         return set != null && hasAnyKey(set);
+    }
+
+    /** Whether a function returns std.Result<T, E> and lowers to throws -> T. */
+    public static function isResultReturning(module:String, className:Null<String>, name:String, isStatic:Bool):Bool {
+        return resultReturning.exists(funcKey(module, className, name, isStatic));
     }
 
     /** Whether a call to the named function needs the `try` marker. */
