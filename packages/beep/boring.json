@@ -1,0 +1,225 @@
+{
+  "outRoot": "../../out/beep",
+  "resultsDir": "../../out/beep/test-results",
+  "baseline": "kotlin",
+  "sourceRoots": [
+    "../../samples",
+    "src"
+  ],
+  "sourceSets": {
+    "beep": {
+      "types": [
+        "beep.Main",
+        "beep.Vm",
+        "beep.TypeVm"
+      ]
+    },
+    "beep-ts": {
+      "types": [
+        "beep.Main",
+        "beep.Vm",
+        "beep.TypeVm",
+        "beep.ParserAssertTest",
+        "beep.BirAssertTest",
+        "beep.VmAssertTest",
+        "beep.TypeVmAssertTest"
+      ]
+    },
+    "beep-rust": {
+      "types": [
+        "beep.Main",
+        "beep.Vm",
+        "beep.TypeVm",
+        "std.FsException",
+        "std.UStringException",
+        "runtime.SortedTable"
+      ]
+    }
+  },
+  "bundles": [
+    {
+      "id": "ts",
+      "target": "ts",
+      "sourceSet": "beep-ts",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-lib",
+        "boring",
+        "-cp",
+        "../../packages/compiler/reflaxe/ts/std-shadow",
+        "-cp",
+        "../../packages/compiler/reflaxe/ts",
+        "-cp",
+        "../../samples/haxe",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "--macro",
+        "tscompiler.Compiler.use()",
+        "-D",
+        "runtime-import=./runtime",
+        "-D",
+        "runtime-emit=.",
+        "-D",
+        "package-shell=none"
+      ],
+      "package": {
+        "name": "boring-beep",
+        "version": "0.1.0",
+        "license": "MIT"
+      },
+      "test": false
+    },
+    {
+      "id": "kotlin",
+      "target": "kotlin",
+      "sourceSet": "beep",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-lib",
+        "boring",
+        "-cp",
+        "../../packages/compiler/reflaxe/kotlin/std-shadow",
+        "-cp",
+        "../../packages/compiler/reflaxe/kotlin",
+        "-cp",
+        "../../samples/haxe",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "--macro",
+        "kotlincompiler.Compiler.use()",
+        "-D",
+        "kotlin_emit_origins",
+        "-D",
+        "runtime-import=boring.runtime",
+        "-D",
+        "runtime-emit=runtime"
+      ],
+      "build": {
+        "args": [
+          "-Xallow-kotlin-package"
+        ]
+      },
+      "package": {
+        "name": "boring-beep",
+        "version": "0.1.0",
+        "license": "MIT"
+      }
+    },
+    {
+      "id": "rust",
+      "target": "rust",
+      "sourceSet": "beep-rust",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-lib",
+        "boring",
+        "-cp",
+        "../../packages/compiler/reflaxe/rust/std-shadow",
+        "-cp",
+        "../../packages/compiler/reflaxe/rust",
+        "-cp",
+        "../../samples/haxe",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "--macro",
+        "rustcompiler.Compiler.use()",
+        "-D",
+        "runtime-import=crate::runtime",
+        "-D",
+        "runtime-emit=runtime",
+        "-D",
+        "package-name=boring-beep",
+        "-D",
+        "package-license=MIT"
+      ],
+      "test": false
+    },
+    {
+      "id": "swift",
+      "target": "swift",
+      "sourceSet": "beep",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-lib",
+        "boring",
+        "-cp",
+        "../../packages/compiler/reflaxe/swift/std-shadow",
+        "-cp",
+        "../../packages/compiler/reflaxe/swift",
+        "-cp",
+        "../../samples/haxe",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "--macro",
+        "swiftcompiler.Compiler.use()",
+        "-D",
+        "swift_emit_origins",
+        "-D",
+        "runtime-import=@boring/runtime",
+        "-D",
+        "runtime-emit=.",
+        "-D",
+        "package-shell=none"
+      ],
+      "build": {
+        "args": [
+          "-swift-version",
+          "5"
+        ]
+      },
+      "test": false
+    },
+    {
+      "id": "dart",
+      "target": "dart",
+      "sourceSet": "beep",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-lib",
+        "boring",
+        "-cp",
+        "../../packages/compiler/reflaxe/dart/std-shadow",
+        "-cp",
+        "../../packages/compiler/reflaxe/dart",
+        "-cp",
+        "../../samples/haxe",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "--macro",
+        "dartcompiler.Compiler.use()",
+        "-D",
+        "runtime-import=@boring/runtime",
+        "-D",
+        "runtime-emit=."
+      ],
+      "test": false
+    },
+    {
+      "id": "haxe",
+      "target": "haxe",
+      "sourceSet": "beep",
+      "haxeArgs": [
+        "-lib",
+        "reflaxe",
+        "-cp",
+        "../../packages/compiler",
+        "--macro",
+        "Intercept.run(['../../samples', 'src'])",
+        "-main",
+        "beep.Main",
+        "-js",
+        "../../out/beep/haxe/gen/beep.js",
+        "-D",
+        "analyzer-optimize",
+        "-D",
+        "boring_oracle"
+      ],
+      "test": false
+    }
+  ]
+}
