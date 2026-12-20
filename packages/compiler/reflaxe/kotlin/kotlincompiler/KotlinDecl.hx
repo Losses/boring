@@ -101,7 +101,8 @@ class KotlinDecl {
                     for (a in f.args)
                         parameterText(cls, f.field.name, a, !isInterfaceMethod(cls, f))
                 ].join(", ");
-                final retType = types.of(f.ret);
+                final resultParams = KotlinType.stdResultParams(f.ret);
+                final retType = resultParams != null ? types.of(resultParams.ok) : types.of(f.ret);
                 final ret = retType == "Unit" ? "" : ": " + retType;
                 final overridesAny = (f.field.name == "toString" || f.field.name == "hashCode") && f.args.length == 0;
                 final overrideStr = overridesAny ? "override " : "";

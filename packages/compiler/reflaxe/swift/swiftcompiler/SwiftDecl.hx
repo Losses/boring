@@ -142,8 +142,10 @@ class SwiftDecl {
                 // A protocol method cannot declare a default argument, so
                 // the parameter list renders bare here; the implementing
                 // class carries the default.
-                final throws = SwiftFallibility.isThrowing(cls.module, cls.name, f.field.name, f.isStatic) ? " throws" : "";
-                lines.push("    func " + f.field.name + paramList(cls, f, 0, false) + throws + " -> " + types.of(f.ret));
+                final resultRet = SwiftType.stdResultParams(f.ret);
+                final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
+                final throws = (resultRet != null || SwiftFallibility.isThrowing(cls.module, cls.name, f.field.name, f.isStatic)) ? " throws" : "";
+                lines.push("    func " + f.field.name + paramList(cls, f, 0, false) + throws + " -> " + ret);
             }
             lines.push("}");
             return lines.join("\n");
