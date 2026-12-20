@@ -9880,8 +9880,8 @@ class RustExpr {
                 // `cur.borrow_mut().pos = wrapping_add(cur.borrow().pos, 1)`,
                 // where the right side is wrapped in an arithmetic helper.
                 // (HandleFieldAssignScope)
-                if (assignTargetText.indexOf(".borrow_mut()") >= 0 && (rhs.indexOf(".borrow()") >= 0 || rhs.indexOf(".borrow_mut()") >= 0)) {
-                    final temp = freshRegionName("__rhs_value");
+                if (assignTargetText.indexOf(".borrow_mut()") >= 0 && (rhs.indexOf("borrow") >= 0 || rhs.indexOf("this") >= 0)) {
+                    final temp = freshRegionName("__bm_rhs");
                     return "{ let " + temp + " = " + rhs + "; " + assignTargetText + " = " + temp + " }";
                 }
                 // A cursor-style reassignment `cursor = ...cursor.borrow()...`
@@ -13781,8 +13781,17 @@ class RustExpr {
                             : scopedReceiverClone(subj, args, expr(subj));
                         return mapRecvText + ".get(&" + rustMapKey(args[0]) + ").cloned()";
                     }
-                    if (name == "set" && args.length == 2)
-                        return mutableReceiver(subj) + ".insert(" + rustMapKey(args[0]) + ", " + rustMapValue(args[1], mapInsertValueType(subj.t)) + ")";
+                    if (name == "set" && args.length == 2) {
+                        final mRecv = mutableReceiver(subj);
+                        final kText = rustMapKey(args[0]);
+                        final vText = rustMapValue(args[1], mapInsertValueType(subj.t));
+                        if (mRecv.indexOf(".borrow_mut()") >= 0 && (kText.indexOf("borrow") >= 0 || kText.indexOf("this") >= 0 || vText.indexOf("borrow") >= 0 || vText.indexOf("this") >= 0)) {
+                            final tk = freshRegionName("__bm_arg0");
+                            final tv = freshRegionName("__bm_arg1");
+                            return "{ let " + tk + " = " + kText + "; let " + tv + " = " + vText + "; " + mRecv + ".insert(" + tk + ", " + tv + ") }";
+                        }
+                        return mRecv + ".insert(" + kText + ", " + vText + ")";
+                    }
                     if (name == "remove" && args.length == 1)
                         return mutableReceiver(subj) + ".remove(&" + rustMapKey(args[0]) + ").is_some()";
                     if (name == "clear" && args.length == 0)
@@ -14257,7 +14266,12 @@ class RustExpr {
                     final recv = nullableMethodReceiver(subj, true);
                     renderingInPlaceMutatorReceiver = previousMutatorReceiver;
                     final recvMut = StringTools.replace(recv, ".as_ref().unwrap()", ".as_mut().unwrap()");
-                    return recvMut + ".push(" + renderPushArg(args[0], arrayElementType(subj.t)) + ")";
+                    final argText = renderPushArg(args[0], arrayElementType(subj.t));
+                    if (recvMut.indexOf(".borrow_mut()") >= 0 && (argText.indexOf("borrow") >= 0 || argText.indexOf("this") >= 0)) {
+                        final tmp = freshRegionName("__bm_arg0");
+                        return "{ let " + tmp + " = " + argText + "; " + recvMut + ".push(" + tmp + ") }";
+                    }
+                    return recvMut + ".push(" + argText + ")";
                 }
                 if (name == "join") {
                     if (isVecType(subj)) {
@@ -14361,7 +14375,13 @@ class RustExpr {
                     return "{ if " + expr(subj) + ".is_empty() { None } else { Some(" + mutableReceiver(subj) + ".remove(0)) } }";
                 }
                 if (name == "unshift" && isVecType(subj) && args.length == 1) {
-                    return mutableReceiver(subj) + ".insert(0, " + renderPushArg(args[0], arrayElementType(subj.t)) + ")";
+                    final mRecv = mutableReceiver(subj);
+                    final argText = renderPushArg(args[0], arrayElementType(subj.t));
+                    if (mRecv.indexOf(".borrow_mut()") >= 0 && (argText.indexOf("borrow") >= 0 || argText.indexOf("this") >= 0)) {
+                        final tmp = freshRegionName("__bm_arg0");
+                        return "{ let " + tmp + " = " + argText + "; " + mRecv + ".insert(0, " + tmp + ") }";
+                    }
+                    return mRecv + ".insert(0, " + argText + ")";
                 }
                 // Haxe bounds an Array position before the call sees it: a
                 // negative position counts from the end of the array and
@@ -14372,9 +14392,17 @@ class RustExpr {
                 // clamped in the signed domain and then widened losslessly.
                 // (ArrayInsertClamping)
                 if (name == "insert" && isVecType(subj) && args.length == 2) {
-                    return "{ let _a = &mut (" + mutableReceiver(subj) + "); let _n = i32::try_from(_a.len()).unwrap_or(0); let _pos = " + castSignedI32(args[0])
+                    final mRecv = mutableReceiver(subj);
+                    final posText = castSignedI32(args[0]);
+                    final valText = renderPushArg(args[1], arrayElementType(subj.t));
+                    if (mRecv.indexOf(".borrow_mut()") >= 0 && (posText.indexOf("borrow") >= 0 || posText.indexOf("this") >= 0 || valText.indexOf("borrow") >= 0 || valText.indexOf("this") >= 0)) {
+                        final tp = freshRegionName("__bm_pos");
+                        final tv = freshRegionName("__bm_val");
+                        return "{ let " + tp + " = " + posText + "; let " + tv + " = " + valText + "; let _a = &mut (" + mRecv + "); let _n = i32::try_from(_a.len()).unwrap_or(0); let _at = " + clampedArrayBound("_n", tp) + "; _a.insert(usize::try_from(_at).unwrap_or(0), " + tv + "); }";
+                    }
+                    return "{ let _a = &mut (" + mRecv + "); let _n = i32::try_from(_a.len()).unwrap_or(0); let _pos = " + posText
                         + "; let _at = " + clampedArrayBound("_n", "_pos") + "; _a.insert(usize::try_from(_at).unwrap_or(0), "
-                        + renderPushArg(args[1], arrayElementType(subj.t)) + "); }";
+                        + valText + "); }";
                 }
                 // vecSpliceDrain: Haxe Array.splice(pos, len) removes len
                 // elements at pos and returns the removed sub-array. Rust's
@@ -14473,7 +14501,14 @@ class RustExpr {
                     else if (isIntType(arrayElementType(subj.t)) && isNullType(args[0].t)
                         && !isTNull(args[0]) && narrowedSubject(args[0]) == null)
                         needle = RustConversions.reinterpret(needle + ".unwrap_or(-1)", "u32");
-                    return "{ let __hay = &mut (" + expr(subj) + "); let __n = __hay.len(); "
+                    final mRecv = expr(subj);
+                    if (mRecv.indexOf(".borrow_mut()") >= 0 && (needle.indexOf("borrow") >= 0 || needle.indexOf("this") >= 0)) {
+                        final tn = freshRegionName("__bm_needle");
+                        return "{ let " + tn + " = " + needle + "; let __hay = &mut (" + mRecv + "); let __n = __hay.len(); "
+                            + "let mut __i = 0usize; let mut __removed = false; "
+                            + "while __i < __n { if __hay[__i] == " + tn + " { __hay.remove(__i); __removed = true; break; } __i += 1; } __removed }";
+                    }
+                    return "{ let __hay = &mut (" + mRecv + "); let __n = __hay.len(); "
                         + "let mut __i = 0usize; let mut __removed = false; "
                         + "while __i < __n { if __hay[__i] == " + needle + " { __hay.remove(__i); __removed = true; break; } __i += 1; } __removed }";
                 }
@@ -20893,7 +20928,9 @@ class RustExpr {
                 && !wasHoisted
                 && (StringTools.endsWith(argStr, ".clone()")
                     || StringTools.endsWith(argStr, ".to_ustring()")
-                    || StringTools.endsWith(argStr, ".to_vec()"))) {
+                    || StringTools.endsWith(argStr, ".to_vec()")
+                    || StringTools.endsWith(argStr, "}")
+                    || (pt != null && isTypeCopy(pt)))) {
                 final temp = freshRegionName("__handle_read");
                 argStr = "{ let " + temp + " = " + argStr + "; " + temp + " }";
             }
@@ -21581,22 +21618,16 @@ class RustExpr {
             case TLocal(v): mentionsLocalName(target.index, v.name);
             case _: false;
         };
-        final bindIndex = !isPureReadExpr(target.index) || indexMentionsArray;
+        final recvBorrowsMut = receiver.indexOf(".borrow_mut()") >= 0;
+        final bindIndex = !isPureReadExpr(target.index) || indexMentionsArray || (recvBorrowsMut && (indexText.indexOf("borrow") >= 0 || indexText.indexOf("this") >= 0));
+        final bindRhs = recvBorrowsMut && (rhs.indexOf("borrow") >= 0 || rhs.indexOf("this") >= 0);
         final idx = freshRegionName("__grow_idx");
-        // The receiver renders inline so the growth loop's mutable borrow
-        // ends before the assignment, letting the write's own RHS read the
-        // same array (E0502) and a mutable Vec parameter index without a
-        // mut binding (E0596). The receiver already carries the parentheses
-        // it needs from mutableArrayReceiver; the index binds to a fresh
-        // local when it is not a pure read or when it reads the array
-        // itself, so the guard's length check cannot observe the growth it
-        // performs. (ArrayGrowthOnIndexWrite)
-        if (bindIndex) {
-            return "{ let " + idx + " = " + indexText + "; while " + receiver + ".len() <= " + idx + " { "
-                + receiver + ".push(" + defaultValue + "); } " + receiver + "[" + idx + "] = " + rhs + "; }";
-        }
-        return "{ while " + receiver + ".len() <= " + indexText + " { " + receiver + ".push(" + defaultValue
-            + "); } " + receiver + "[" + indexText + "] = " + rhs + "; }";
+        final rhsTmp = freshRegionName("__grow_rhs");
+        final prefix = (bindIndex ? "let " + idx + " = " + indexText + "; " : "") + (bindRhs ? "let " + rhsTmp + " = " + rhs + "; " : "");
+        final useIdx = bindIndex ? idx : indexText;
+        final useRhs = bindRhs ? rhsTmp : rhs;
+        return "{ " + prefix + "while " + receiver + ".len() <= " + useIdx + " { "
+            + receiver + ".push(" + defaultValue + "); } " + receiver + "[" + useIdx + "] = " + useRhs + "; }";
     }
 
     /**
