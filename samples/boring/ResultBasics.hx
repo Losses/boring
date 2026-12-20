@@ -139,4 +139,33 @@ class ResultBasics {
                 return Err(err);
         }
     }
+
+    public static function transformViaSwitchReturn(n:Int):Result<Array<Int>, LeafError> {
+        return switch (validatePositive(n)) {
+            case Ok(v): Ok([v, v * 2]);
+            case Err(e): Err(e);
+        };
+    }
+
+    public static function transformViaSwitchReturnWithTry(a:Int, b:Int):Result<Array<Int>, LeafError> {
+        final first = ResultTools.try_(validatePositive(a));
+        return switch (validatePositive(b)) {
+            case Ok(second): Ok([first, second]);
+            case Err(e): Err(e);
+        };
+    }
+
+    public static function unwrapTransformOk(n:Int):Array<Int> {
+        return switch (transformViaSwitchReturn(n)) {
+            case Ok(arr): arr;
+            case Err(_): [];
+        };
+    }
+
+    public static function unwrapTransformWithTryOk(a:Int, b:Int):Array<Int> {
+        return switch (transformViaSwitchReturnWithTry(a, b)) {
+            case Ok(arr): arr;
+            case Err(_): [];
+        };
+    }
 }

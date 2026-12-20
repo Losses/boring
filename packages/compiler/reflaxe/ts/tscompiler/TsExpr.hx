@@ -712,7 +712,16 @@ class TsExpr {
                 final inner = stripWrap(ret);
                 switch (inner.expr) {
                     case TSwitch(_, _, _):
-                        return switchReturn(inner, depth);
+                        return switchReturn(inner, depth, null, true);
+                    case TBlock(ss) if (ss.length > 0 && switch (stripWrap(ss[ss.length - 1]).expr) { case TSwitch(_, _, _): true; case _: false; }):
+                        final out:Array<String> = [];
+                        for (i in 0...(ss.length - 1)) {
+                            for (l in stmtLines(ss[i], depth))
+                                out.push(l);
+                        }
+                        for (l in switchReturn(ss[ss.length - 1], depth, null, true))
+                            out.push(l);
+                        return out;
                     case TLocal(v) if (frozenFill.exists(v.id)):
                         return [indent(depth) + "return Object.freeze(" + localName(v) + ");"];
                     case _:
@@ -4350,7 +4359,7 @@ class TsExpr {
         return null;
     }
 
-    function switchReturn(sw:TypedExpr, depth:Int, armTailPrefix:Null<String> = null):Array<String> {
+    function switchReturn(sw:TypedExpr, depth:Int, armTailPrefix:Null<String> = null, unboxResultTail:Bool = false):Array<String> {
         sw = stripWrap(sw);
         final switchParts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
@@ -4361,7 +4370,7 @@ class TsExpr {
             case TEnumIndex(inner): inner;
             case _: subj;
         }
-        final resultSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth, armTailPrefix);
+        final resultSwitch = resultSwitchReturn(sw, se, switchParts.cases, switchParts.def, depth, armTailPrefix, unboxResultTail);
         if (resultSwitch != null) {
             return resultSwitch;
         }
@@ -4388,11 +4397,11 @@ class TsExpr {
             pushNarrowedVariant(se, names[0]);
             if (armHasDeclarations(c.expr)) {
                 out.push(indent(depth + 1) + "{");
-                for (l in armLines(c.expr, depth + 2, armTailPrefix, true))
+                for (l in armLines(c.expr, depth + 2, armTailPrefix, true, unboxResultTail))
                     out.push(l);
                 out.push(indent(depth + 1) + "}");
             } else {
-                for (l in armLines(c.expr, depth + 2, armTailPrefix, true))
+                for (l in armLines(c.expr, depth + 2, armTailPrefix, true, unboxResultTail))
                     out.push(l);
             }
             popNarrowedVariant();
@@ -4401,11 +4410,11 @@ class TsExpr {
             out.push(indent(depth) + "  default:");
             if (armHasDeclarations(switchParts.def)) {
                 out.push(indent(depth + 1) + "{");
-                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true))
+                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true, unboxResultTail))
                     out.push(l);
                 out.push(indent(depth + 1) + "}");
             } else {
-                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true))
+                for (l in armLines(switchParts.def, depth + 2, armTailPrefix, true, unboxResultTail))
                     out.push(l);
             }
         }
@@ -4454,7 +4463,7 @@ class TsExpr {
         walk(e);
     }
 
-    function armLines(e:TypedExpr, depth:Int, armTailPrefix:Null<String> = null, emitBreak:Bool = false):Array<String> {
+    function armLines(e:TypedExpr, depth:Int, armTailPrefix:Null<String> = null, emitBreak:Bool = false, unboxResultTail:Bool = false):Array<String> {
         final out:Array<String> = [];
         var value:Null<String> = null;
         var emittedReturn = false;
@@ -4507,6 +4516,15 @@ class TsExpr {
                             emittedReturn = true;
                         case _:
                             if (isLast) {
+                                if (armTailPrefix == null && unboxResultTail && currentResultParams != null) {
+                                    final resultRet = resultReturnLines(s, depth);
+                                    if (resultRet != null) {
+                                        for (rl in resultRet)
+                                            out.push(rl);
+                                        emittedReturn = true;
+                                        continue;
+                                    }
+                                }
                                 value = expr(s);
                             } else {
                                 for (l in stmtLines(s, depth))
@@ -5291,7 +5309,8 @@ class TsExpr {
         cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
         def:Null<TypedExpr>,
         depth:Int,
-        armTailPrefix:Null<String> = null
+        armTailPrefix:Null<String> = null,
+        unboxResultTail:Bool = false
     ):Null<Array<String>> {
         final rp = TsType.stdResultParams(se.t);
         if (rp == null)
@@ -5349,17 +5368,17 @@ class TsExpr {
             out.push(indent(depth) + "try {");
             out.push(indent(depth + 1) + 'const $okTmp = ${expr(se)};');
             for (c in okCases) {
-                for (l in armLinesWithResultOverride(c.expr, se, okEf.index, okTmp, depth + 1, armTailPrefix))
+                for (l in armLinesWithResultOverride(c.expr, se, okEf.index, okTmp, depth + 1, armTailPrefix, unboxResultTail))
                     out.push(l);
             }
             out.push(indent(depth) + '} catch ($exName) {');
             out.push(indent(depth + 1) + 'if (!($exName instanceof _BoringErr)) throw $exName;');
             out.push(indent(depth + 1) + 'const $errTmp = $exName.payload as $errType;');
             if (errCases.length == 1) {
-                for (l in armLinesWithResultOverride(errCases[0].expr, se, errEf.index, errTmp, depth + 1, armTailPrefix))
+                for (l in armLinesWithResultOverride(errCases[0].expr, se, errEf.index, errTmp, depth + 1, armTailPrefix, unboxResultTail))
                     out.push(l);
             } else if (def != null) {
-                for (l in armLines(def, depth + 1, armTailPrefix))
+                for (l in armLines(def, depth + 1, armTailPrefix, false, unboxResultTail))
                     out.push(l);
             }
             out.push(indent(depth) + "}");
@@ -5377,22 +5396,22 @@ class TsExpr {
         };
         out.push(indent(depth) + 'if ($subjName.ok === true) {');
         for (c in okCases) {
-            for (l in armLines(c.expr, depth + 1, armTailPrefix))
+            for (l in armLines(c.expr, depth + 1, armTailPrefix, false, unboxResultTail))
                 out.push(l);
         }
         out.push(indent(depth) + '} else if ($subjName.ok === false) {');
         if (errCases.length == 1) {
-            for (l in armLines(errCases[0].expr, depth + 1, armTailPrefix))
+            for (l in armLines(errCases[0].expr, depth + 1, armTailPrefix, false, unboxResultTail))
                 out.push(l);
         } else if (def != null) {
-            for (l in armLines(def, depth + 1, armTailPrefix))
+            for (l in armLines(def, depth + 1, armTailPrefix, false, unboxResultTail))
                 out.push(l);
         }
         out.push(indent(depth) + '}');
         return out;
     }
 
-    function armLinesWithResultOverride(armExpr:TypedExpr, se:TypedExpr, efIndex:Int, replacement:String, depth:Int, armTailPrefix:Null<String> = null):Array<String> {
+    function armLinesWithResultOverride(armExpr:TypedExpr, se:TypedExpr, efIndex:Int, replacement:String, depth:Int, armTailPrefix:Null<String> = null, unboxResultTail:Bool = false):Array<String> {
         final seId = switch (se.expr) {
             case TLocal(v): v.id;
             case _: -1;
@@ -5418,7 +5437,7 @@ class TsExpr {
             TypedExprTools.iter(x, overrideWalk);
         }
         overrideWalk(armExpr);
-        final lines = armLines(armExpr, depth, armTailPrefix);
+        final lines = armLines(armExpr, depth, armTailPrefix, false, unboxResultTail);
         for (entry in saved) {
             if (entry.prev == null) subst.remove(entry.id) else subst.set(entry.id, entry.prev);
         }

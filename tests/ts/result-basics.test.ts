@@ -152,4 +152,20 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
       value: -5,
     });
   });
+
+  test("return switch returning Ok/Err does not double-wrap under boringCapture", () => {
+    expect(ResultBasics.transformViaSwitchReturn(3)).toEqual([3, 6]);
+    expect(ResultBasics.unwrapTransformOk(3)).toEqual([3, 6]);
+    expect(ResultBasics.unwrapTransformOk(-2)).toEqual([]);
+    expect(
+      ResultBasics.describeLeafResult(
+        boringCapture(() => ResultBasics.transformViaSwitchReturn(-2).length),
+      ),
+    ).toBe("neg:-2");
+
+    expect(ResultBasics.transformViaSwitchReturnWithTry(3, 5)).toEqual([3, 5]);
+    expect(ResultBasics.unwrapTransformWithTryOk(3, 5)).toEqual([3, 5]);
+    expect(ResultBasics.unwrapTransformWithTryOk(-1, 5)).toEqual([]);
+    expect(ResultBasics.unwrapTransformWithTryOk(3, -4)).toEqual([]);
+  });
 });
