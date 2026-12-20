@@ -13849,7 +13849,7 @@ class RustExpr {
                     return expr(subj) + ".clone()";
                 }
                 if ((name == "concat" || name == "concat_array") && isVecType(subj) && args.length == 1) {
-                    return "{ let mut result = " + expr(subj) + ".clone(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
+                    return "{ let mut result = " + expr(subj) + ".to_vec(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
                 }
                 if (name == "shift" && isVecType(subj)) {
                     return "{ if " + expr(subj) + ".is_empty() { None } else { Some(" + mutableReceiver(subj) + ".remove(0)) } }";

@@ -79,11 +79,16 @@ class Chunk20Probe {
   public static function forwardArrToOpt(values:Array<Int>):Int {
     return sumOptArr(values);
   }
+
+  public static function concatReadOnlyStrings(a:Array<String>, b:Array<String>):Array<String> {
+    return a.concat(b);
+  }
 }
 `;
 
 const testRs = `use chunk20_probe::probe::chunk20_probe::{Chunk20Probe, Holder20};
 use chunk20_probe::runtime::shared_slice::SharedSlice;
+use chunk20_probe::runtime::u_string::UString;
 
 #[test]
 fn chunk20_shared_slice_and_borrow() {
@@ -111,6 +116,11 @@ fn chunk20_shared_slice_and_borrow() {
 
     let ret = Chunk20Probe::chunk20_probe_return_escaping(shared.clone());
     assert!(ret.ptr_eq(&shared));
+
+    let a = vec![UString::from("alpha"), UString::from("beta")];
+    let b = vec![UString::from("gamma")];
+    let merged = Chunk20Probe::chunk20_probe_concat_read_only_strings(&a, &b);
+    assert_eq!(merged, vec![UString::from("alpha"), UString::from("beta"), UString::from("gamma")]);
 }
 `;
 
@@ -161,7 +171,9 @@ test("chunk20: zero-copy SharedSlice<T> and unified &[T] borrow", () => {
   expect(rs).toContain("pub fn chunk20_probe_return_escaping(values: SharedSlice<u32>) -> SharedSlice<u32>");
   expect(rs).toContain("pub fn chunk20_probe_sum_opt_arr(values: Option<&[u32]>) -> u32");
   expect(rs).toContain("pub fn chunk20_probe_forward_arr_to_opt(values: &[u32]) -> u32");
-  expect(rs).not.toContain(".to_vec()");
+  expect(rs).toContain("pub fn chunk20_probe_concat_read_only_strings(a: &[UString], b: &Vec<UString>) -> Vec<UString>");
+  expect(rs).toContain("a.to_vec()");
+  expect(rs).not.toContain("values.to_vec()");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });
