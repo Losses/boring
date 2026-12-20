@@ -4777,6 +4777,20 @@ class DartExpr {
         keeps the statement exhaustive with no default arm.
     **/
     function switchStatement(sw:TypedExpr, depth:Int):Array<String> {
+        final stripped = stripWrap(sw);
+        switch (stripped.expr) {
+            case TSwitch(subj, cases, def):
+                final unwrappedSubj = stripWrap(subj);
+                final se = switch (unwrappedSubj.expr) {
+                    case TEnumIndex(inner): inner;
+                    case _: unwrappedSubj;
+                };
+                final rSwitch = resultSwitchReturn(stripped, se, cases, def, depth, true, true);
+                if (rSwitch != null) {
+                    return rSwitch;
+                }
+            case _:
+        }
         final lines = switchReturn(sw, depth, true);
         final out:Array<String> = [];
         for (line in lines) {
@@ -6470,7 +6484,7 @@ class DartExpr {
         return tryResultPropExpressionWithInit(prop, prop.subject);
     }
 
-    function resultSwitchReturn(sw:TypedExpr, se:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>, depth:Int, reservedPayloadNames:Bool):Null<Array<String>> {
+    function resultSwitchReturn(sw:TypedExpr, se:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>, depth:Int, reservedPayloadNames:Bool, asStatement:Bool = false):Null<Array<String>> {
         final rp = DartType.stdResultParams(se.t);
         if (rp == null || def != null || cases.length != 2) {
             return null;
@@ -6491,7 +6505,7 @@ class DartExpr {
             return null;
         }
         final prop = matchResultPropagation(sw);
-        if (prop != null && currentResultParams != null) {
+        if (!asStatement && prop != null && currentResultParams != null) {
             final subjText = expr(prop.subject);
             if (prop.mapFn == null) {
                 return [indent(depth) + "return " + subjText];
@@ -6518,20 +6532,35 @@ class DartExpr {
             final okName = "__ok" + resultTempCounter;
             final exName = "__ex" + resultTempCounter;
             final errName = "__e" + resultTempCounter;
+            final okFlag = asStatement ? "__okFlag" + resultTempCounter : "";
             final thrownCls = runtimeName("BoringThrownErr");
             final out = [
-                indent(depth) + "final " + okType + " " + okName + ";",
-                indent(depth) + "try {",
-                indent(depth + 1) + okName + " = " + expr(se) + ";",
-                indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {",
-                indent(depth + 1) + "final " + errName + " = " + exName + ".payload as " + errType + ";"
+                indent(depth) + (asStatement ? okType + "? " + okName + ";" : "final " + okType + " " + okName + ";"),
             ];
-            for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, errName, "Err")) {
+            if (asStatement) {
+                out.push(indent(depth) + "var " + okFlag + " = false;");
+            }
+            out.push(indent(depth) + "try {");
+            out.push(indent(depth + 1) + okName + " = " + expr(se) + ";");
+            if (asStatement) {
+                out.push(indent(depth + 1) + okFlag + " = true;");
+            }
+            out.push(indent(depth) + "} on " + thrownCls + " catch (" + exName + ") {");
+            out.push(indent(depth + 1) + "final " + errName + " = " + exName + ".payload as " + errType + ";");
+            for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, errName, "Err", asStatement)) {
                 out.push(l);
             }
             out.push(indent(depth) + "}");
-            for (l in armLinesWithResultOverride(okCase.expr, depth, reservedPayloadNames, sw.t, okName, "Ok")) {
-                out.push(l);
+            if (asStatement) {
+                out.push(indent(depth) + "if (" + okFlag + ") {");
+                for (l in armLinesWithResultOverride(okCase.expr, depth + 1, reservedPayloadNames, sw.t, "(" + okName + " as " + okType + ")", "Ok", true)) {
+                    out.push(l);
+                }
+                out.push(indent(depth) + "}");
+            } else {
+                for (l in armLinesWithResultOverride(okCase.expr, depth, reservedPayloadNames, sw.t, okName, "Ok", false)) {
+                    out.push(l);
+                }
             }
             return out;
         }
@@ -6541,22 +6570,22 @@ class DartExpr {
         final out = [
             indent(depth) + "if (" + subjText + " is " + okCls + "<" + okType + ", " + errType + ">) {"
         ];
-        for (l in armLinesWithResultOverride(okCase.expr, depth + 1, reservedPayloadNames, sw.t, subjText + ".value", "Ok")) {
+        for (l in armLinesWithResultOverride(okCase.expr, depth + 1, reservedPayloadNames, sw.t, subjText + ".value", "Ok", asStatement)) {
             out.push(l);
         }
         out.push(indent(depth) + "} else {");
-        for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, "(" + subjText + " as " + errCls + "<" + okType + ", " + errType + ">).error", "Err")) {
+        for (l in armLinesWithResultOverride(errCase.expr, depth + 1, reservedPayloadNames, sw.t, "(" + subjText + " as " + errCls + "<" + okType + ", " + errType + ">).error", "Err", asStatement)) {
             out.push(l);
         }
         out.push(indent(depth) + "}");
         return out;
     }
 
-    function armLinesWithResultOverride(e:TypedExpr, depth:Int, reservedPayloadNames:Bool, switchType:Type, overrideText:String, ctorName:String):Array<String> {
+    function armLinesWithResultOverride(e:TypedExpr, depth:Int, reservedPayloadNames:Bool, switchType:Type, overrideText:String, ctorName:String, asStatement:Bool = false):Array<String> {
         final stmts = statementsOf(e);
         final savedIds:Array<Int> = [];
         final savedVals:Array<Null<String>> = [];
-        var valueStmt:Null<TypedExpr> = null;
+        final bodyStmts:Array<TypedExpr> = [];
         for (s in stmts) {
             switch (s.expr) {
                 case TVar(v, init) if (init != null):
@@ -6566,14 +6595,26 @@ class DartExpr {
                             savedVals.push(subst.get(v.id));
                             subst.set(v.id, overrideText);
                         case _:
-                            valueStmt = s;
+                            bodyStmts.push(s);
                     }
                 case _:
-                    valueStmt = s;
+                    bodyStmts.push(s);
             }
         }
         final out:Array<String> = [];
-        if (valueStmt != null) {
+        if (asStatement) {
+            for (s in bodyStmts) {
+                for (l in stmtLines(s, depth)) {
+                    out.push(l);
+                }
+            }
+        } else if (bodyStmts.length > 0) {
+            final valueStmt = bodyStmts[bodyStmts.length - 1];
+            for (s in bodyStmts.slice(0, bodyStmts.length - 1)) {
+                for (l in stmtLines(s, depth)) {
+                    out.push(l);
+                }
+            }
             switch (stripWrap(valueStmt).expr) {
                 case TReturn(ret) if (ret != null):
                     for (l in stmtLines(valueStmt, depth)) {
