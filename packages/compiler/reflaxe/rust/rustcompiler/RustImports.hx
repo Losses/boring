@@ -145,6 +145,7 @@ class RustImports {
         }
         items.sort(Reflect.compare);
         final lines = [];
+        final seenSymbols = new Map<String, Bool>();
         for (imp in items) {
             // An import stays only when the body names its symbol: a
             // required type whose mentions all lowered away would emit an
@@ -179,8 +180,9 @@ class RustImports {
             }
             final aliasIndex = imp.lastIndexOf(" as ");
             final symbol = aliasIndex >= 0 ? imp.substr(aliasIndex + 4) : imp.substr(imp.lastIndexOf("::") + 2);
-            if (!bodyNamesSymbol(body, symbol))
+            if (seenSymbols.exists(symbol) || !bodyNamesSymbol(body, symbol))
                 continue;
+            seenSymbols.set(symbol, true);
             lines.push("use " + imp + ";");
         }
         if (lines.length == 0) {
