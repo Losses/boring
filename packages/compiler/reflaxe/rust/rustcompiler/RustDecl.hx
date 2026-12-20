@@ -4250,6 +4250,27 @@ lines.push("        }");
             }
             lines.push("}");
         }
+        if (en.module == "std.FsError" && en.name == "FsError") {
+            state.shimsUsed.set("std.Fs", true);
+            final runtimePackage = RuntimeConfig.requireImportName("std.Fs");
+            final hostError = runtimePackage + "::fs::FsError";
+            final hostKind = runtimePackage + "::fs::FsErrorKind";
+            final kinds = ["NotFound", "PermissionDenied", "NotDirectory", "IsDirectory", "AlreadyExists", "InvalidInput", "Unavailable", "Other"];
+            lines.push("");
+            lines.push("impl From<" + hostError + "> for " + en.name + " {");
+            lines.push("    fn from(error: " + hostError + ") -> Self {");
+            lines.push("        match error.kind {");
+            for (kind in kinds) {
+                final option = optionNamed(sorted, kind);
+                if (option == null)
+                    continue;
+                final fields = [for (arg in enumFieldParams(option)) RustImports.toSnakeCase(arg.name) + ": error." + RustImports.toSnakeCase(arg.name)];
+                lines.push("            " + hostKind + "::" + kind + " => " + en.name + "::" + RustImports.toUpperCamelCase(option.name) + " { " + fields.join(", ") + " },");
+            }
+            lines.push("        }");
+            lines.push("    }");
+            lines.push("}");
+        }
         return lines.join("\n");
     }
 

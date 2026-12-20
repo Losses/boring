@@ -6443,8 +6443,14 @@ class RustExpr {
         is not a binding read.
     **/
     function narrowedBindingText(text:String):Null<String> {
-        final candidate = StringTools.startsWith(text, "&(") && StringTools.endsWith(text, ")")
-            ? text.substr(2, text.length - 3) : text;
+        final candidate = if (StringTools.startsWith(text, "&(") && StringTools.endsWith(text, ")"))
+            text.substr(2, text.length - 3)
+        else if (StringTools.startsWith(text, "*(") && StringTools.endsWith(text, ")"))
+            text.substr(2, text.length - 3)
+        else if (StringTools.startsWith(text, "*"))
+            text.substr(1)
+        else
+            text;
         for (i in 0...optionNarrowings.length) {
             final narrowing = optionNarrowings[i];
             if (narrowing.name == candidate)
@@ -10453,7 +10459,7 @@ class RustExpr {
             case TLocal(v): v;
             case _: null;
         };
-        if (local == null || !provenNonNullVarIds.exists(local.id) || !receiverCarriesFallibleWrapper(subj))
+        if (local == null || !provenNonNullVarIds.exists(local.id) || !receiverCarriesFallibleWrapper(subj) || narrowedSubject(subj) != null)
             return null;
         return "(" + expr(subj) + ").as_ref().unwrap()";
     }
@@ -10467,7 +10473,7 @@ class RustExpr {
             case TLocal(v): v;
             case _: null;
         };
-        if (local == null || !provenNonNullVarIds.exists(local.id) || !receiverCarriesFallibleWrapper(subj))
+        if (local == null || !provenNonNullVarIds.exists(local.id) || !receiverCarriesFallibleWrapper(subj) || narrowedSubject(subj) != null)
             return null;
         final inner = getNullInnerType(subj.t);
         final ref = "(" + expr(subj) + ").as_ref().unwrap()";
@@ -20514,7 +20520,8 @@ class RustExpr {
                         // a local bound to a nullable-returning call keeps the
                         // Option even though the recorded text carries that
                         // call's own Result unwrap. (NonNullSlotUnwrap)
-                        if (nullableReadHoldsOption(arg) && nullableReadRendersOptionText(argStr)) {
+                        if (nullableReadHoldsOption(arg) && nullableReadRendersOptionText(argStr)
+                            && narrowedSubject(arg) == null && narrowedBindingText(argStr) == null) {
                             final inner = getNullInnerType(arg.t);
                             var bare = stripRenderedParens(expr(stripWrap(arg)));
                             if (StringTools.startsWith(bare, "&"))
