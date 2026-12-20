@@ -498,11 +498,6 @@ class Intercept {
                     }
                     Context.fatalError("collection pipeline methods accept inline function literals only", callee.pos);
                 }
-                for (index in 0...FUNCTIONAL_METHODS.length) {
-                    if (name == FUNCTIONAL_METHODS[index]) {
-                        violation("V02", "FunctionalIteration", '.$name rewrites to a plain loop before translation', callee.pos);
-                    }
-                }
                 switch (receiver.expr) {
                     case ExprDef.EConst(Constant.CIdent(root)):
                         for (index in 0...REFLECTION_ROOTS.length) {
@@ -678,6 +673,57 @@ class Intercept {
         return false;
     }
 
+    static function checkFunctionalMethodCall(callee:TypedExpr, args:Array<TypedExpr>):Void {
+        switch (callee.expr) {
+            case TypedExprDef.TField(receiver, fa):
+                final name = switch (fa) {
+                    case FieldAccess.FInstance(_, _, f) | FieldAccess.FStatic(_, f) | FieldAccess.FClosure(_, f):
+                        f.get().name;
+                    case FieldAccess.FAnon(f):
+                        f.get().name;
+                    case FieldAccess.FDynamic(n):
+                        n;
+                    case FieldAccess.FEnum(_, _):
+                        return;
+                };
+                if (isClosedListMethod(name)) {
+                    return;
+                }
+                var isFunctional = false;
+                for (index in 0...FUNCTIONAL_METHODS.length) {
+                    if (name == FUNCTIONAL_METHODS[index]) {
+                        isFunctional = true;
+                        break;
+                    }
+                }
+                if (!isFunctional) {
+                    return;
+                }
+                final isLambdaStatic = switch (fa) {
+                    case FieldAccess.FStatic(classRef, _): classRef.get().name == "Lambda";
+                    default: false;
+                };
+                final isCollectionReceiver = StaticFieldHelper.isArrayType(receiver.t)
+                    || StaticFieldHelper.isReadOnlyArrayType(receiver.t)
+                    || switch (Context.follow(receiver.t)) {
+                        case Type.TInst(classRef, _):
+                            final cn = classRef.get().name;
+                            cn == "List" || cn == "Array" || cn == "ReadOnlyArray" || cn == "Lambda";
+                        case Type.TAbstract(absRef, _):
+                            final an = absRef.get().name;
+                            an == "ReadOnlyArray" || an == "Iterable";
+                        case Type.TType(tdRef, _):
+                            final tn = tdRef.get().name;
+                            tn == "Iterable" || tn == "Iterator";
+                        default: false;
+                    };
+                if (isLambdaStatic || isCollectionReceiver) {
+                    violation("V02", "FunctionalIteration", '.$name rewrites to a plain loop before translation', callee.pos);
+                }
+            default:
+        }
+    }
+
     static function checkIterationSubject(subject:TypedExpr):Void {
         var sanctioned = false;
         function isIntegerRange(t:Type):Bool {
@@ -731,6 +777,7 @@ class Intercept {
                 }
                 walk(func.expr, false);
             case TypedExprDef.TCall(callee, args):
+                checkFunctionalMethodCall(callee, args);
                 walk(callee, inLoop);
                 walkAll(args, inLoop);
             case TypedExprDef.TArray(subject, index):
