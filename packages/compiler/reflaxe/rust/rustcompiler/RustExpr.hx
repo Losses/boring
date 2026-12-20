@@ -6677,7 +6677,13 @@ class RustExpr {
         var narrowedBindingArm = false;
         if (narrowedText == name) {
             final innerType = getNullInnerType(info.subject.t);
-            narrowedText = isTypeCopy(innerType) ? "*" + name : (moveScrutinee ? name : "(*" + name + ").clone()");
+            final isSliceOptParam = switch (stripWrap(info.subject).expr) {
+                case TLocal(v):
+                    final stored = argTypes.get(v.name);
+                    isBorrowedOptVecParamLocal(v) && stored != null && StringTools.startsWith(stored, "Option<&[");
+                case _: false;
+            };
+            narrowedText = isTypeCopy(innerType) ? "*" + name : (moveScrutinee ? name : (isSliceOptParam ? name + ".to_vec()" : "(*" + name + ").clone()"));
             if (nullableResult && isInterfaceType(innerType))
                 narrowedText = "Some(" + narrowedText + ")";
             narrowedBindingArm = !StringTools.startsWith(narrowedText, "Some(");
