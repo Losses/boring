@@ -6173,7 +6173,24 @@ class DartExpr {
         if (rp == null) {
             return expr(e);
         }
-        return runtimeName("boringCapture") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">(() => " + expr(e) + ")";
+        final capture = runtimeName("boringCapture") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">";
+        switch (stripWrap(e).expr) {
+            case TCall(fn, args) if (args.length > 0):
+                // Evaluate arguments outside the boringCapture closure so Dart's
+                // flow-analysis non-null promotion on outer locals is preserved.
+                final paramDecls = new Array<String>();
+                final paramRefs = new Array<String>();
+                final argExprs = new Array<String>();
+                for (i in 0...args.length) {
+                    final pname = "__resArg" + i;
+                    paramDecls.push(types.of(args[i].t) + " " + pname);
+                    paramRefs.push(pname);
+                    argExprs.push(expr(args[i]));
+                }
+                return "((" + paramDecls.join(", ") + ") => " + capture + "(() => " + expr(fn) + "(" + paramRefs.join(", ") + ")))(" + argExprs.join(", ") + ")";
+            case _:
+                return capture + "(() => " + expr(e) + ")";
+        }
     }
 
     function resultReturnLines(ret:TypedExpr, depth:Int):Null<Array<String>> {
