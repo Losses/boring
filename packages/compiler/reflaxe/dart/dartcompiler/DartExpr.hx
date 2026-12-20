@@ -938,16 +938,11 @@ class DartExpr {
                     default:
                         final rendered = representationText(init);
                         if (!isNullLeafType(v.t) && (isNullLeafType(init.t) || nullableValue(init))) {
-                            final coerced = coerceRequiredValue(rendered, init);
-                            if (coerced == rendered) {
-                                switch (stripWrap(init).expr) {
-                                    case TLocal(iv) if (mutated.exists(iv.id) && !StringTools.endsWith(rendered, "!")):
-                                        rendered + "!";
-                                    case _:
-                                        coerced;
-                                }
-                            } else {
-                                coerced;
+                            switch (stripWrap(init).expr) {
+                                case TLocal(iv) if (mutated.exists(iv.id) && !StringTools.endsWith(rendered, "!")):
+                                    rendered + "!";
+                                case _:
+                                    rendered;
                             }
                         } else {
                             rendered;

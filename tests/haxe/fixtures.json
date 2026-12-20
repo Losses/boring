@@ -223,6 +223,13 @@
       ]
     },
     {
+      "path": "tests/haxe/dart-readonly-nullable-index/gen/dart.hxml",
+      "mode": "compile",
+      "targets": [
+        "dart"
+      ]
+    },
+    {
       "path": "tests/haxe/dart-value-type-representation/gen/dart.hxml",
       "mode": "compile",
       "targets": [
@@ -619,6 +626,13 @@
     },
     {
       "path": "tests/haxe/kotlin-mutable-chain-probe/kotlin-gen.hxml",
+      "mode": "compile",
+      "targets": [
+        "kotlin"
+      ]
+    },
+    {
+      "path": "tests/haxe/kotlin-pushfill-readonly/kotlin.hxml",
       "mode": "compile",
       "targets": [
         "kotlin"
