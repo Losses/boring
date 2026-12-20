@@ -5348,15 +5348,22 @@ class TsExpr {
             out.push(indent(depth) + "}");
             return out;
         }
-        // Materialized BoringResult<T, E> switch: if (r.ok) { ... } else { ... }
-        final subjRendered = expr(se);
+        // Materialized BoringResult<T, E> switch: narrow with === true / === false
+        // so tsc accepts .value and .error even when strictNullChecks is off.
         final out:Array<String> = [];
-        out.push(indent(depth) + 'if ($subjRendered.ok) {');
+        final subjName = switch (stripWrap(se).expr) {
+            case TLocal(_): expr(se);
+            case _:
+                final tmp = "__res" + (resultTempCounter++);
+                out.push(indent(depth) + 'const $tmp = ${expr(se)};');
+                tmp;
+        };
+        out.push(indent(depth) + 'if ($subjName.ok === true) {');
         for (c in okCases) {
             for (l in armLines(c.expr, depth + 1))
                 out.push(l);
         }
-        out.push(indent(depth) + '} else {');
+        out.push(indent(depth) + '} else if ($subjName.ok === false) {');
         if (errCases.length == 1) {
             for (l in armLines(errCases[0].expr, depth + 1))
                 out.push(l);
