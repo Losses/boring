@@ -1349,6 +1349,26 @@ class RustExpr {
         RustStaticCompound.audit(f.expr, isSharedStaticField);
         final argNames = [for (a in f.args) a.name];
         final fieldInits = new Map<String, String>();
+        final fieldInitsBySnake = new Map<String, String>();
+        function resolveConstructorSelfReads(rendered:String):String {
+            if (rendered.indexOf("self.") < 0)
+                return rendered;
+            var out = rendered;
+            for (snake => initText in fieldInitsBySnake) {
+                final re = new EReg("\\bself\\." + snake + "\\b", "g");
+                if (re.match(out))
+                    out = re.replace(out, "(" + initText + ")");
+            }
+            for (a in f.args) {
+                final snake = RustImports.toSnakeCase(a.name);
+                if (!fieldInitsBySnake.exists(snake)) {
+                    final re = new EReg("\\bself\\." + snake + "\\b", "g");
+                    if (re.match(out))
+                        out = re.replace(out, snake);
+                }
+            }
+            return out;
+        }
         final fallbackBindings:Array<String> = [];
         final fallbackBoundFields:Map<String, Bool> = [];
         final fallbackVars:Map<String, TVar> = [];
@@ -1381,7 +1401,9 @@ class RustExpr {
                                 final fieldStorageType = registered != null
                                     ? DefaultArgExpander.coalescingParameterType(registered, cf.get().type)
                                     : cf.get().type;
-                                fieldInits.set(fieldName, renderValueForType(fieldStorageType, value, expr(value), DestinationContract.Field));
+                                final renderedField = resolveConstructorSelfReads(renderValueForType(fieldStorageType, value, expr(value), DestinationContract.Field));
+                                fieldInits.set(fieldName, renderedField);
+                                fieldInitsBySnake.set(RustImports.toSnakeCase(fieldName), renderedField);
                                 continue;
                             }
                             final paramLocal = switch (stripWrap(value).expr) {
@@ -1396,7 +1418,9 @@ class RustExpr {
                             // declaration-side initializer branches own its conversions
                             // (String borrow, recursive-class Box wrap, shorthand move).
                             if (paramLocal == null || RustImports.toSnakeCase(paramLocal.name) != RustImports.toSnakeCase(fieldName)) {
-                                fieldInits.set(fieldName, renderValueForType(cf.get().type, value, expr(value), DestinationContract.Field));
+                                final renderedField = resolveConstructorSelfReads(renderValueForType(cf.get().type, value, expr(value), DestinationContract.Field));
+                                fieldInits.set(fieldName, renderedField);
+                                fieldInitsBySnake.set(RustImports.toSnakeCase(fieldName), renderedField);
                             }
                         case _:
                             stmts.push(stmt);
@@ -7345,15 +7369,15 @@ class RustExpr {
                 requireEnum(en.module, en.name);
                 final pname = payloadName(ef, index);
                 final single = Lambda.count(en.constructs) == 1;
+                final isStdResult = RustType.isStdResultEnum(en);
                 return "match "
                     + expr(se)
                     + " { "
                     + en.name
                     + "::"
                     + RustImports.toUpperCamelCase(ef.name)
-                    + " { "
-                    + pname
-                    + ", .. } => "
+                    + (isStdResult ? "(" + pname + ")" : " { " + pname + ", .. }")
+                    + " => "
                     + pname
                     + (single ? " }" : ", _ => unreachable!() }");
             case TEnumIndex(se):
@@ -9927,7 +9951,8 @@ class RustExpr {
                         assignTarget >= 0 && !i32Locals.exists(assignTarget));
                     if (!isNullType(l.t) && !isImplicitNullableLocal(l) && !isNoneInitializedLocal(l)
                         && isNullType(r.t) && narrowedSubject(r) == null && !isNullableCollapsedLocal(r)
-                        && !StringTools.endsWith(baseRhs, ".unwrap()") && !StringTools.endsWith(baseRhs, ".unwrap().clone()")) {
+                        && !StringTools.endsWith(baseRhs, ".unwrap()") && !StringTools.endsWith(baseRhs, ".unwrap().clone()")
+                        && !StringTools.endsWith(baseRhs, ".unwrap_or(0)") && !StringTools.endsWith(baseRhs, ".unwrap_or(0))")) {
                         baseRhs = switch (stripWrap(r).expr) {
                             case TLocal(_): isTypeCopy(l.t) ? "(" + baseRhs + ").unwrap()" : "(" + baseRhs + ").as_ref().unwrap().clone()";
                             case _: "(" + baseRhs + ").unwrap()";
@@ -10691,7 +10716,8 @@ class RustExpr {
         if (isNullType(e.t) || isStringCharCodeAtCall(e)) {
             switch (stripWrap(e).expr) {
                 case TCall(fn, _) if (isStringCharCodeAt(fn)):
-                    rendered += ".unwrap_or(0)";
+                    if (!StringTools.endsWith(rendered, ".unwrap()") && !StringTools.endsWith(rendered, ".unwrap_or(0)"))
+                        rendered += ".unwrap_or(0)";
                 case TLocal(v) if (provenNonNullVarIds.exists(v.id)
                     && isIntType(getNullInnerType(e.t))
                     && narrowedSubject(e) == null && !isNullableCollapsedLocal(e)
@@ -10710,7 +10736,8 @@ class RustExpr {
                     // A nullable Int local that no guard proved present
                     // enters arithmetic/comparison through Haxe's null-to-zero
                     // bridge: the absent value is numeric zero.
-                    rendered += ".unwrap_or(0)";
+                    if (!StringTools.endsWith(rendered, ".unwrap()") && !StringTools.endsWith(rendered, ".unwrap_or(0)"))
+                        rendered += ".unwrap_or(0)";
                 case _:
             }
         }
@@ -10997,7 +11024,9 @@ class RustExpr {
             if (isNullType(e.t) && isIntType(getNullInnerType(e.t))
                 && narrowedSubject(e) == null && !isNullableCollapsedLocal(e)) {
                 final rendered = expr(e);
-                if (!StringTools.startsWith(rendered, "*"))
+                if (!StringTools.startsWith(rendered, "*")
+                    && !StringTools.endsWith(rendered, ".unwrap()")
+                    && !StringTools.endsWith(rendered, ".unwrap_or(0)"))
                     return usizeIndex(rendered + ".unwrap_or(0)");
                 return usizeIndex(rendered);
             }
@@ -14491,6 +14520,11 @@ class RustExpr {
                     return expr(subj) + ".clone()";
                 }
                 if ((name == "concat" || name == "concat_array") && isVecType(subj) && args.length == 1) {
+                    final lhsElem = arrayElementType(subj.t);
+                    final rhsElem = arrayElementType(args[0].t);
+                    if (lhsElem != null && rhsElem != null && isNullType(lhsElem) && !isNullType(rhsElem)) {
+                        return "{ let mut result = " + expr(subj) + ".iter().filter_map(|x| x.clone()).collect::<Vec<_>>(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
+                    }
                     return "{ let mut result = " + expr(subj) + ".to_vec(); result.extend(" + expr(args[0]) + ".iter().cloned()); result }";
                 }
                 if (name == "shift" && isVecType(subj)) {
@@ -14592,7 +14626,7 @@ class RustExpr {
                     // (NullableNeedleDomain)
                     else if (isIntType(arrayElementType(subj.t)) && isNullType(args[0].t)
                         && !isTNull(args[0]) && narrowedSubject(args[0]) == null)
-                        needle = RustConversions.reinterpret(needle + ".unwrap_or(-1)", "u32");
+                        needle = RustConversions.reinterpret(needle + ".map(|v| v as i32).unwrap_or(-1)", "u32");
                     // Compare by reference so the element is not moved out of
                     // the Vec (E0507/E0277 on a non-Copy element like String).
                     // A nullable receiver unwraps to its inner Vec first.
@@ -14622,7 +14656,7 @@ class RustExpr {
                         needle = RustConversions.reinterpret(needle, "u32");
                     else if (isIntType(arrayElementType(subj.t)) && isNullType(args[0].t)
                         && !isTNull(args[0]) && narrowedSubject(args[0]) == null)
-                        needle = RustConversions.reinterpret(needle + ".unwrap_or(-1)", "u32");
+                        needle = RustConversions.reinterpret(needle + ".map(|v| v as i32).unwrap_or(-1)", "u32");
                     final mRecv = expr(subj);
                     if (mRecv.indexOf(".borrow_mut()") >= 0 && (needle.indexOf("borrow") >= 0 || needle.indexOf("this") >= 0)) {
                         final tn = freshRegionName("__bm_needle");
@@ -17203,7 +17237,7 @@ class RustExpr {
             imports.requireType("std.ReadOnlyArray", "SharedSlice");
             rendered = "SharedSlice::from_vec(" + rendered + ")";
         }
-        if (isStringType(e.t)) {
+        if (isStringType(e.t) && !isNullType(e.t)) {
             if (alreadyOwnedRendered(rendered)
                 || StringTools.startsWith(rendered, "UString::from(")
                 || StringTools.startsWith(rendered, "UString::from_static("))
@@ -17277,10 +17311,14 @@ class RustExpr {
             && !StringTools.startsWith(text, "u32::") && rendersSignedIntArg(arg, text)) {
             return RustConversions.reinterpret(text, "u32");
         }
-        final argHoldsOption = isNullType(arg.t) || switch (stripWrap(arg).expr) {
-            case TLocal(v): isNullType(v.t) && !nullableCollapsedLocals.exists(v.id);
+        final argIsForcingRead = switch (stripWrap(arg).expr) {
+            case TLocal(v): forcingReadLocals.exists(v.id);
             case _: false;
         };
+        final argHoldsOption = !argIsForcingRead && (isNullType(arg.t) || switch (stripWrap(arg).expr) {
+            case TLocal(v): isNullType(v.t) && !nullableCollapsedLocals.exists(v.id);
+            case _: false;
+        });
         if (isStringType(expected) && isStringType(arg.t)) {
             if (argHoldsOption && !isNullType(expected) && narrowedSubject(arg) == null && !isNullableCollapsedLocal(arg))
                 return "(" + text + ").as_deref().unwrap_or(UStr::new(&[])).to_ustring()";
