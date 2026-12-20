@@ -4260,8 +4260,9 @@ lines.push("        }");
             lines.push("impl From<" + hostError + "> for " + en.name + " {");
             lines.push("    fn from(error: " + hostError + ") -> Self {");
             lines.push("        match error.kind {");
+            final rawFields = [for (o in sorted) o.field];
             for (kind in kinds) {
-                final option = optionNamed(sorted, kind);
+                final option = optionNamed(rawFields, kind);
                 if (option == null)
                     continue;
                 final fields = [for (arg in enumFieldParams(option)) RustImports.toSnakeCase(arg.name) + ": error." + RustImports.toSnakeCase(arg.name)];
