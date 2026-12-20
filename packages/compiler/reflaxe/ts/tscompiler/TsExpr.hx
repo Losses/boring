@@ -705,23 +705,12 @@ class TsExpr {
             case TReturn(ret) if (ret == null):
                 return [indent(depth) + "return;"];
             case TReturn(ret) if (ret != null && currentResultParams != null):
-                final resultRet = resultReturnLines(ret, depth);
+                final resultRet = resultTailLines(ret, depth);
                 if (resultRet != null) {
                     return resultRet;
                 }
                 final inner = stripWrap(ret);
                 switch (inner.expr) {
-                    case TSwitch(_, _, _):
-                        return switchReturn(inner, depth, null, true);
-                    case TBlock(ss) if (ss.length > 0 && switch (stripWrap(ss[ss.length - 1]).expr) { case TSwitch(_, _, _): true; case _: false; }):
-                        final out:Array<String> = [];
-                        for (i in 0...(ss.length - 1)) {
-                            for (l in stmtLines(ss[i], depth))
-                                out.push(l);
-                        }
-                        for (l in switchReturn(ss[ss.length - 1], depth, null, true))
-                            out.push(l);
-                        return out;
                     case TLocal(v) if (frozenFill.exists(v.id)):
                         return [indent(depth) + "return Object.freeze(" + localName(v) + ");"];
                     case _:
@@ -4517,7 +4506,7 @@ class TsExpr {
                         case _:
                             if (isLast) {
                                 if (armTailPrefix == null && unboxResultTail && currentResultParams != null) {
-                                    final resultRet = resultReturnLines(s, depth);
+                                    final resultRet = resultTailLines(s, depth);
                                     if (resultRet != null) {
                                         for (rl in resultRet)
                                             out.push(rl);
@@ -5039,6 +5028,59 @@ class TsExpr {
             case _:
         }
         return null;
+    }
+
+    function resultTailLines(ret:TypedExpr, depth:Int):Null<Array<String>> {
+        final direct = resultReturnLines(ret, depth);
+        if (direct != null) {
+            return direct;
+        }
+        final inner = stripWrap(ret);
+        return switch (inner.expr) {
+            case TSwitch(_, _, _):
+                switchReturn(inner, depth, null, true);
+            case TBlock(ss) if (ss.length > 0):
+                final tail = resultTailLines(ss[ss.length - 1], depth);
+                if (tail == null) {
+                    null;
+                } else {
+                    final out:Array<String> = [];
+                    for (i in 0...(ss.length - 1)) {
+                        for (l in stmtLines(ss[i], depth))
+                            out.push(l);
+                    }
+                    for (l in tail)
+                        out.push(l);
+                    out;
+                }
+            case TIf(cond, thenExpr, elseExpr):
+                final thenTail = resultTailLines(thenExpr, depth + 1);
+                final elseTail = elseExpr != null ? resultTailLines(elseExpr, depth + 1) : null;
+                if (thenTail == null && elseTail == null) {
+                    null;
+                } else {
+                    final out = [indent(depth) + "if (" + expr(cond) + ") {"];
+                    if (thenTail != null) {
+                        for (l in thenTail)
+                            out.push(l);
+                    } else {
+                        out.push(indent(depth + 1) + "return " + returnValue(thenExpr) + ";");
+                    }
+                    if (elseExpr != null) {
+                        out.push(indent(depth) + "} else {");
+                        if (elseTail != null) {
+                            for (l in elseTail)
+                                out.push(l);
+                        } else {
+                            out.push(indent(depth + 1) + "return " + returnValue(elseExpr) + ";");
+                        }
+                    }
+                    out.push(indent(depth) + "}");
+                    out;
+                }
+            case _:
+                null;
+        };
     }
 
     function markUnboxedResultLocals(stmts:Array<TypedExpr>):Void {

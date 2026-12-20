@@ -168,4 +168,23 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.unwrapTransformWithTryOk(-1, 5)).toEqual([]);
     expect(ResultBasics.unwrapTransformWithTryOk(3, -4)).toEqual([]);
   });
+
+  test("nested switch and if inside Result switch arm do not box Ok/Err", () => {
+    expect(ResultBasics.classifyPositiveViaNestedSwitch(1)).toBe("one");
+    expect(ResultBasics.classifyPositiveViaNestedSwitch(2)).toBe("two");
+    expect(ResultBasics.classifyPositiveViaNestedSwitch(9)).toBe("other");
+    expect(
+      ResultBasics.describeLeafResult(
+        boringCapture(() => ResultBasics.classifyPositiveViaNestedSwitch(-4).length),
+      ),
+    ).toBe("neg:-4");
+
+    expect(ResultBasics.classifyPositiveViaIfInSwitch(3)).toBe("small");
+    expect(ResultBasics.classifyPositiveViaIfInSwitch(42)).toBe("large");
+    expect(
+      ResultBasics.describeLeafResult(
+        boringCapture(() => ResultBasics.classifyPositiveViaIfInSwitch(-7).length),
+      ),
+    ).toBe("neg:-7");
+  });
 });

@@ -168,4 +168,26 @@ class ResultBasics {
             case Err(_): [];
         };
     }
+
+    public static function classifyPositiveViaNestedSwitch(n:Int):Result<String, LeafError> {
+        return switch (validatePositive(n)) {
+            case Ok(v):
+                switch (v) {
+                    case 1: Ok("one");
+                    case 2: Ok("two");
+                    case _: Ok("other");
+                };
+            case Err(e):
+                Err(e);
+        };
+    }
+
+    public static function classifyPositiveViaIfInSwitch(n:Int):Result<String, LeafError> {
+        return switch (validatePositive(n)) {
+            case Ok(v):
+                if (v < 10) Ok("small") else Ok("large");
+            case Err(e):
+                Err(e);
+        };
+    }
 }
