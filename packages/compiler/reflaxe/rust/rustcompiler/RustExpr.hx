@@ -2039,6 +2039,23 @@ class RustExpr {
                     nullableCollapsedLocals.set(v.id, true);
                     return [indent(depth) + kw + " " + name + explicitType + " = " + unwrapped + ";"];
                 }
+                if (isFloatType(v.t) && !isNullType(v.t)) {
+                    switch (stripWrap(init).expr) {
+                        case TCall(fn, args) if (args.length == 1):
+                            switch (stripWrap(fn).expr) {
+                                case TField(_, FStatic(cRef, cfRef)) if (cRef.get().module == "Math"):
+                                    final mname = cfRef.get().name;
+                                    if (mname == "floor" || mname == "ceil" || mname == "round" || mname == "ffloor" || mname == "fceil" || mname == "fround") {
+                                        final rname = mname == "ffloor" ? "floor" : mname == "fceil" ? "ceil" : mname == "fround" ? "round" : mname;
+                                        final ft = "crate::TiqianFloat::" + rname + "(" + mathFloatBindingArg(args[0]) + ")";
+                                        recordDeclInit(v, ft);
+                                        return [indent(depth) + kw + " " + name + explicitType + " = " + ft + ";"];
+                                    }
+                                case _:
+                            }
+                        case _:
+                    }
+                }
                 var initStr = switch (init.expr) {
                     case TFunction(fn) if (stackClosureIds.exists(v.id)):
                         final text = stackClosureLiteral(fn, init.t, stackClosureFnParamPos.get(v.id));
@@ -2092,7 +2109,7 @@ class RustExpr {
                 if (sunkInitVarIds.exists(v.id))
                     initStr = numericAssignmentValue(v.t, init, initStr, i32BindingLocals.exists(v.id) ? "i32" : null, !i32Locals.exists(v.id));
                 switch (stripWrap(init).expr) {
-                    case TIf(cond, _, _) if (nullGuardOf(cond) != null):
+                    case TIf(cond, _, _) if (nullGuardOf(cond) != null || nullGuardPrefix(cond) != null):
                         // A null-coalescing ternary initializer materializes
                         // the inner value into the local, so later reads of
                         // the local must not re-apply the as_ref forcing read.
@@ -2109,6 +2126,13 @@ class RustExpr {
                         final optionShapedMatch = initStr.indexOf("match &(") == 0 && initStr.indexOf("=> Some(") >= 0;
                         if (!optionShapedMatch && (StringTools.startsWith(initStr, "Some(")
                             || (initStr.indexOf("match") >= 0 && initStr.indexOf("None => None") < 0))) {
+                            nullableCollapsedLocals.set(v.id, true);
+                            nonNullRenderedLocals.set(v.id, true);
+                        }
+                        if (isNullType(v.t) && StringTools.startsWith(initStr, "match &(")
+                            && initStr.indexOf("=> Some(") < 0
+                            && initStr.indexOf("None => None") < 0
+                            && initStr.indexOf("None => false") < 0) {
                             nullableCollapsedLocals.set(v.id, true);
                             nonNullRenderedLocals.set(v.id, true);
                         }
@@ -2162,6 +2186,18 @@ class RustExpr {
                         && !isBytes({expr: TLocal(source), pos: init.pos, t: source.t})):
                         initStr = "(" + initStr + ").clone()";
                     case _:
+                }
+                if (isNullType(v.t) && !nullableCollapsedLocals.exists(v.id)) {
+                    final trimmedInit = StringTools.trim(initStr);
+                    final bareInit = (StringTools.startsWith(trimmedInit, "(") && StringTools.endsWith(trimmedInit, ")") && matchingParens(trimmedInit))
+                        ? trimmedInit.substr(1, trimmedInit.length - 2) : trimmedInit;
+                    if (StringTools.startsWith(bareInit, "match &(")
+                        && bareInit.indexOf("=> Some(") < 0
+                        && bareInit.indexOf("None => None") < 0
+                        && bareInit.indexOf("None => false") < 0) {
+                        nullableCollapsedLocals.set(v.id, true);
+                        nonNullRenderedLocals.set(v.id, true);
+                    }
                 }
                 switch (stripWrap(init).expr) {
                     case TCall(fn, _) if (isStringCharCodeAt(fn)):
@@ -2265,6 +2301,13 @@ class RustExpr {
                     initStr = initIsHandleCtor ? initStr : (copyOfShared ? "Rc::clone(&" + initStr + ")" : "Rc::new(RefCell::new(" + initStr + "))");
                 }
                 if (isNullType(v.t) && !isTNull(init) && !StaticFieldHelper.isNullableType(init.t) && !lookupInit) {
+                    if (isStringType(getNullInnerType(v.t))) {
+                        switch (stripWrap(init).expr) {
+                            case TLocal(iv) if (isBorrowedLocal(iv) && !StringTools.endsWith(initStr, ".to_ustring()")):
+                                initStr = initStr + ".to_ustring()";
+                            case _:
+                        }
+                    }
                     initStr = "Some(" + initStr + ")";
                 }
                 // A shared closure array lowers as Rc<RefCell<Vec>> so the
@@ -2495,6 +2538,9 @@ class RustExpr {
                 };
                 if (provenId != null)
                     provenNonNullVarIds.set(provenId, true);
+                final whileProvenChain = provenNonNullLocals(c);
+                for (v in whileProvenChain)
+                    provenNonNullVarIds.set(v.id, true);
                 final out = [];
                 if (perChar != null) {
                     // Hoist the UTF-16 units for every receiver read at the
@@ -2519,6 +2565,8 @@ class RustExpr {
                 if (perChar != null)
                     perCharLoopUnits.pop();
                 out.push(indent(depth) + "}");
+                for (v in whileProvenChain)
+                    provenNonNullVarIds.remove(v.id);
                 if (provenId != null)
                     provenNonNullVarIds.remove(provenId);
                 return out;
@@ -2651,11 +2699,14 @@ class RustExpr {
                             if (stdStringShapedText(retStr))
                                 retStr = ustringFromStdText(retStr);
                     }
-                } else if (StringTools.startsWith(returnTypeName, "Option<") && !isTNull(ret) && (!isNullType(ret.t) || isNullableCollapsedLocal(ret))) {
+                } else if (StringTools.startsWith(returnTypeName, "Option<") && !isTNull(ret) && (!isNullType(ret.t) || isNullableCollapsedLocal(ret) || narrowedSubject(ret) != null)) {
                     var payload = switch (stripWrap(ret).expr) {
                         case TLocal(v) if (borrowedLoopVarIds.exists(v.id)):
                             isTypeCopy(ret.t) ? "*" + retStr : ownedLoopItemCloneText(ret.t, retStr);
                         case TConst(TString(_)): retStr + ".to_ustring()";
+                        case _ if (narrowedSubject(ret) != null && !movedOptionBindings.exists(retStr) && !StringTools.startsWith(retStr, "(*") && !StringTools.startsWith(retStr, "*") && !StringTools.endsWith(retStr, ".clone()")):
+                            final innerT = isNullType(ret.t) ? getNullInnerType(ret.t) : ret.t;
+                            isTypeCopy(innerT) ? "*" + retStr : "(*" + retStr + ").clone()";
                         case _: retStr;
                     };
                     // Rust does not infer an integer literal inside Some from
@@ -2713,7 +2764,7 @@ class RustExpr {
                     };
                     if ((isNullType(ret.t) || nullElseTernary) && !isNullType(currentReturnType)
                         && !StringTools.endsWith(retStr, ").unwrap()")
-                        && !StringTools.endsWith(retStr, ").clone()")
+                        && !StringTools.endsWith(retStr, ".unwrap().clone()")
                         // A charCodeAt render already null-coalesces through
                         // unwrap_or; the returned value is the bare scalar
                         // and a second unwrap would not compile (E0599).
@@ -3053,7 +3104,8 @@ class RustExpr {
             out.push(indent(depth) + "}");
             out.push(indent(depth) + buf + ".extend(" + part + ".encode_utf16());");
         } else {
-            final u = expr(args[0]);
+            final rawU = expr(args[0]);
+            final u = isNullType(args[0].t) && !isNullableCollapsedLocal(args[0]) && narrowedSubject(args[0]) == null && !StringTools.endsWith(rawU, ".unwrap_or(0)") ? "(" + rawU + ").unwrap_or(0)" : rawU;
             out.push(indent(depth) + "if " + u + " >= 56320 && " + u + " <= 57343 {");
             out.push(indent(depth + 1) + "match " + buf + ".last() {");
             out.push(indent(depth + 2) + "Some(&last) if last >= 55296 && last <= 56319 => {}");
@@ -3604,6 +3656,8 @@ class RustExpr {
         imports.requireType("runtime.UString", "UStr");
         return switch (stripWrap(arg).expr) {
             case TConst(TString(s)): staticUstrLiteral(s);
+            case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(arg.t) || isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(arg) == null && !isNullableCollapsedLocal(arg)):
+                "(" + rendered + ").as_ref().unwrap().as_ustr()";
             case _ if (isNullType(arg.t)):
                 '(match &(' + rendered + ') { Some(v) => v.as_ustr(), None => UStr::new(&[]) })';
             case TLocal(v) if (isBorrowedLocal(v)): rendered;
@@ -4442,7 +4496,7 @@ class RustExpr {
                 // accumulated verdict stands (a throw-only else arm counts
                 // as assigned). (TerminatingArmVacuous)
                 if (TerminationAnalysis.alwaysTerminates(s))
-                    return true;
+                    return !mentionsLocalId(s, vid);
                 final target = plainAssignTarget(s);
                 if (target != null && target.id == vid) {
                     final rhs = switch (stripWrap(s).expr) {
@@ -6814,8 +6868,20 @@ class RustExpr {
         }
         var noneText = nullableResult ? wrapBranchForNullableResult(noneBranch, resultType, narrowedBranch)
             : conditionalBranchText(noneBranch, narrowedBranch, resultType);
-        if (tailText != null)
+        if (tailText != null) {
+            final tailGuard = prefix == null ? null : nullGuardOf(prefix.tail);
+            if (tailGuard != null && !tailGuard.noneWhenTrue && !nullableResult
+                && !StringTools.endsWith(narrowedText, ".unwrap()")
+                && !StringTools.endsWith(narrowedText, ".unwrap().clone()")) {
+                final tailIsNull = isNullType(narrowedBranch.t) || switch (stripWrap(narrowedBranch).expr) {
+                    case TField(_, FInstance(_, _, cf) | FAnon(cf)): isNullType(cf.get().type);
+                    case _: false;
+                };
+                if (tailIsNull)
+                    narrowedText = "(" + narrowedText + ").unwrap()";
+            }
             narrowedText = "if " + tailText + " { " + narrowedText + " } else { " + noneText + " }";
+        }
         final branchTarget = conditionalNumericTarget(narrowedBranch, noneBranch, resultType);
         if (branchTarget != null) {
             narrowedText = normalizeNumericBranch(narrowedBranch, branchTarget, narrowedText);
@@ -6844,7 +6910,14 @@ class RustExpr {
                 case TField(_, FInstance(_, _, _)) | TField(_, FAnon(_)): true;
                 case _: false;
             };
-            return isFieldRead && !StringTools.endsWith(text, ".clone()") ? "(" + text + ").clone()" : text;
+            if (isFieldRead && !StringTools.endsWith(text, ".clone()")) {
+                if (StringTools.startsWith(text, "Some(") && StringTools.endsWith(text, ")")) {
+                    final inner = text.substr(5, text.length - 6);
+                    return "Some((" + inner + ").clone())";
+                }
+                return "(" + text + ").clone()";
+            }
+            return text;
         }
         noneText = armOwnershipClone(noneBranch, noneText);
         narrowedText = armOwnershipClone(narrowedBranch, narrowedText);
@@ -6963,6 +7036,10 @@ class RustExpr {
         if (narrowedBranch == null)
             return null;
         final otherBranch = info.noneWhenTrue ? ifTrue : ifFalse;
+        // If the subject is already narrowed by an enclosing match, do not
+        // emit a second match on the already-unwrapped binding (E0308).
+        if (prefix == null && narrowedSubject(info.subject) != null)
+            return blockLines(statementsOf(narrowedBranch), depth);
         final moveScrutinee = canMoveOptionMatchSubject(info.subject, narrowedBranch, otherBranch, prefix == null ? null : prefix.tail);
         final name = freshRegionName("__option");
         final countBefore = optionNarrowingHitCount;
@@ -6980,25 +7057,26 @@ class RustExpr {
         final chainSiblings = [for (v in provenNonNullLocals(guard)) if (v.id != firstSubjectId) v];
         for (v in chainSiblings)
             provenNonNullVarIds.set(v.id, true);
-        var narrowed = blockLines(statementsOf(narrowedBranch), depth + 2);
-        if (prefix != null) {
-            narrowed = [indent(depth + 2) + "if " + expr(prefix.tail) + " {"]
-                .concat(narrowed)
-                .concat([indent(depth + 2) + "}"]);
-            // Inside this arm the guard's tail alone decides between the
-            // narrow branch and the original else branch: when the tail is
-            // false the else chain still runs (an else-if chain re-tests
-            // the subject, which this arm already knows). Omitting it made
-            // the chain's assignments unreachable on the tail-false path.
-            // (GuardTailElseChain)
+        var narrowed = if (prefix != null) {
             final tailElseBranch = info.noneWhenTrue ? ifTrue : ifFalse;
-            if (tailElseBranch != null) {
-                narrowed = narrowed
-                    .concat([indent(depth + 2) + "else {"])
-                    .concat(blockLines(statementsOf(tailElseBranch), depth + 3))
+            final nested = guardedMatchStatements(prefix.tail, narrowedBranch, tailElseBranch, depth + 2);
+            if (nested != null) {
+                nested;
+            } else {
+                var lines = [indent(depth + 2) + "if " + expr(prefix.tail) + " {"]
+                    .concat(blockLines(statementsOf(narrowedBranch), depth + 3))
                     .concat([indent(depth + 2) + "}"]);
+                if (tailElseBranch != null) {
+                    lines = lines
+                        .concat([indent(depth + 2) + "else {"])
+                        .concat(blockLines(statementsOf(tailElseBranch), depth + 3))
+                        .concat([indent(depth + 2) + "}"]);
+                }
+                lines;
             }
-        }
+        } else {
+            blockLines(statementsOf(narrowedBranch), depth + 2);
+        };
         final hit = optionNarrowingHitCount > countBefore;
         optionNarrowings.pop();
         if (moveScrutinee)
@@ -7009,7 +7087,8 @@ class RustExpr {
             return null;
         final other = otherBranch == null ? [] : blockLines(statementsOf(otherBranch), depth + 2);
         final subjectText = expr(info.subject);
-        final scrutinee = moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText);
+        final mutatesBinding = new EReg("\\b" + name + "\\.[a-zA-Z0-9_]+\\s*=", "").match(narrowed.join("\n"));
+        final scrutinee = moveScrutinee ? subjectText : (mutatesBinding ? "&mut (" + subjectText + ")" : matchOptionScrutinee(info.subject, subjectText));
         final out = [indent(depth) + "match " + scrutinee + " {"];
         function arm(tag:String, lines:Array<String>):Void {
             out.push(indent(depth + 1) + tag + " => {");
@@ -7312,6 +7391,17 @@ class RustExpr {
                 ];
                 return hoistGuardedLiteral(rendered, true);
             case TCall(fn, args):
+                if (isFloatType(e.t) && args.length == 1) {
+                    switch (stripWrap(fn).expr) {
+                        case TField(_, FStatic(cRef, cfRef)) if (cRef.get().module == "Math"):
+                            final mname = cfRef.get().name;
+                            if (mname == "floor" || mname == "ceil" || mname == "round" || mname == "ffloor" || mname == "fceil" || mname == "fround") {
+                                final rname = mname == "ffloor" ? "floor" : mname == "fceil" ? "ceil" : mname == "fround" ? "round" : mname;
+                                return "crate::TiqianFloat::" + rname + "(" + mathFloatBindingArg(args[0]) + ")";
+                            }
+                        case _:
+                    }
+                }
                 return call(fn, args);
             case TNew(c, params, args):
                 return newExpr(c, params, args);
@@ -7369,16 +7459,19 @@ class RustExpr {
                 requireEnum(en.module, en.name);
                 final pname = payloadName(ef, index);
                 final single = Lambda.count(en.constructs) == 1;
+                final seStr = expr(se);
+                final borrow = !isTypeCopy(e.t);
                 final isStdResult = RustType.isStdResultEnum(en);
                 return "match "
-                    + expr(se)
+                    + (borrow ? "&" : "")
+                    + seStr
                     + " { "
                     + en.name
                     + "::"
                     + RustImports.toUpperCamelCase(ef.name)
                     + (isStdResult ? "(" + pname + ")" : " { " + pname + ", .. }")
                     + " => "
-                    + pname
+                    + (borrow ? "(" + pname + ").clone()" : pname)
                     + (single ? " }" : ", _ => unreachable!() }");
             case TEnumIndex(se):
                 final en = switch (Context.follow(se.t)) {
@@ -7501,6 +7594,23 @@ class RustExpr {
                 final branchTarget = conditionalNumericTarget(t, f, e.t);
                 var trueText = interfaceConditionalBranch(e.t, t, conditionalNumericBranch(t, f, e.t, branchTarget, wrapBranchForNullableResult(t, e.t, f)));
                 var falseText = interfaceConditionalBranch(e.t, f, conditionalNumericBranch(f, t, e.t, branchTarget, wrapBranchForNullableResult(f, e.t, t)));
+                if (e.t != null && !isNullType(e.t)) {
+                    final trueDeclNull = isNullType(t.t) || switch (stripWrap(t).expr) {
+                        case TField(_, FInstance(_, _, cf) | FAnon(cf)): isNullType(cf.get().type);
+                        case _: false;
+                    };
+                    final falseDeclNull = isNullType(f.t) || switch (stripWrap(f).expr) {
+                        case TField(_, FInstance(_, _, cf) | FAnon(cf)): isNullType(cf.get().type);
+                        case _: false;
+                    };
+                    if (trueDeclNull && !falseDeclNull && narrowedSubject(t) == null && !isNullableCollapsedLocal(t)
+                        && !StringTools.endsWith(trueText, ".unwrap()") && !StringTools.endsWith(trueText, ".unwrap().clone()")) {
+                        trueText = isTypeCopy(e.t) ? "(" + trueText + ").unwrap()" : "(" + trueText + ").as_ref().unwrap().clone()";
+                    } else if (falseDeclNull && !trueDeclNull && narrowedSubject(f) == null && !isNullableCollapsedLocal(f)
+                        && !StringTools.endsWith(falseText, ".unwrap()") && !StringTools.endsWith(falseText, ".unwrap().clone()")) {
+                        falseText = isTypeCopy(e.t) ? "(" + falseText + ").unwrap()" : "(" + falseText + ").as_ref().unwrap().clone()";
+                    }
+                }
                 // The null test narrows one arm to the subject's payload.
                 // When that arm renders the subject read itself, the payload
                 // is extracted; a non-null result slot receives it.
@@ -8634,20 +8744,34 @@ class RustExpr {
         initializations in the arm block, so each arm pattern binds the
         captured payloads as named fields and represents the remaining fields with `..`.
     **/
-    function valueMatchExpression(subj:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>):String {
+    function valueMatchExpression(subj:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>, resultType:Null<Type> = null):String {
         final isStringSubj = switch (Context.follow(subj.t)) {
             case TInst(c, _): c.get().name == "String";
             case _: false;
         };
-        final subjStr = isStringSubj ? "(" + expr(subj) + ").as_str()" : expr(subj);
+        final wrapSome = !discardingStatementSwitch && resultType != null && isNullType(resultType);
+        function wrapArm(body:TypedExpr, rendered:String):String {
+            if (wrapSome && !isNullType(body.t) && !isTNull(body)
+                && rendered != "None" && !StringTools.startsWith(rendered, "Some(")) {
+                return "Some(" + rendered + ")";
+            }
+            return rendered;
+        }
+        final subjStr = isStringSubj ? "(" + expr(subj) + ").to_utf8_lossy().as_str()" : expr(subj);
         final arms:Array<String> = [];
         for (c in cases) {
-            final pats = [for (v in c.values) expr(v)];
-            final bodyStr = valueMatchArm(c.expr);
+            final pats = [
+                for (v in c.values)
+                    if (isStringSubj) switch (stripWrap(v).expr) {
+                        case TConst(TString(s)): quoteString(s);
+                        case _: expr(v);
+                    } else expr(v)
+            ];
+            final bodyStr = wrapArm(c.expr, valueMatchArm(c.expr));
             arms.push(pats.join(" | ") + " => " + bodyStr + ",");
         }
         if (def != null) {
-            arms.push("_ => " + valueMatchArm(def) + ",");
+            arms.push("_ => " + wrapArm(def, valueMatchArm(def)) + ",");
         } else if (discardingStatementSwitch) {
             arms.push("_ => {},");
         } else {
@@ -8694,7 +8818,7 @@ class RustExpr {
             case _: null;
         }
         if (se == null) {
-            return valueMatchExpression(subj, parts.cases, parts.def);
+            return valueMatchExpression(subj, parts.cases, parts.def, sw.t);
         }
         if (parts.def != null) {
             return fail(sw, "variant switch carries a default arm (V15)");
@@ -8829,11 +8953,19 @@ class RustExpr {
                 [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name)].join(" | ");
             };
             final bindPrefix = matchBindDepth == 0 ? "_p" : "_p" + matchBindDepth + "_";
+            final armTarget = matchNumericTarget(parts.cases, sw.t);
+            final prevBindDepth = matchBindDepth;
+            matchBindDepth = prevBindDepth + 1;
+            final arm = armBlock(c.expr, armTarget, sw.t, bindPrefix);
+            matchBindDepth = prevBindDepth;
+            final armJoined = arm.join("\n");
             if (argCount > 0) {
                 if (isStdResult) {
                     final bindings:Array<String> = [];
                     for (idx in 0...argCount) {
-                        bindings.push(Lambda.has(usedIndices, idx) ? bindPrefix + idx : "_");
+                        final bname = bindPrefix + idx;
+                        final mutKw = new EReg("&mut\\s+" + bname + "\\b", "").match(armJoined) ? "mut " : "";
+                        bindings.push(Lambda.has(usedIndices, idx) ? mutKw + bname : "_");
                     }
                     pattern = [for (idx in indices) table.get(idx).name + "(" + bindings.join(", ") + ")"].join(" | ");
                 } else {
@@ -8845,7 +8977,10 @@ class RustExpr {
                             // pattern binding; an unused payload before a used
                             // one binds the same way, and the leading underscore
                             // keeps the binding warning-free.
-                            bindings.push(payloadName(ef, idx) + ": " + bindPrefix + idx);
+                            final bname = bindPrefix + idx;
+                            final mutKw = (new EReg("&mut\\s+" + bname + "\\b", "").match(armJoined)
+                                || new EReg("\\b" + bname + "\\.(push|pop|insert|remove|clear|sort|reverse|splice|resize|extend|set)\\(", "").match(armJoined)) ? "mut " : "";
+                            bindings.push(payloadName(ef, idx) + ": " + mutKw + bname);
                         } else {
                             // Everything from the first unused tail payload on
                             // represents the remaining fields with the rest pattern.
@@ -8856,11 +8991,6 @@ class RustExpr {
                     pattern = [for (idx in indices) en.name + "::" + RustImports.toUpperCamelCase(table.get(idx).name) + " { " + bindings.join(", ") + " }"].join(" | ");
                 }
             }
-            final armTarget = matchNumericTarget(parts.cases, sw.t);
-            final prevBindDepth = matchBindDepth;
-            matchBindDepth = prevBindDepth + 1;
-            final arm = armBlock(c.expr, armTarget, sw.t, bindPrefix);
-            matchBindDepth = prevBindDepth;
             for (i in 0...arm.length) {
                 var armText = arm[i];
                 // Under the statement-discard flag a null-literal arm (a
@@ -8960,6 +9090,19 @@ class RustExpr {
                                         }
                                     case _:
                                 }
+                                if (isNullType(v.t) && !nullableCollapsedLocals.exists(v.id)) {
+                                    final trimmedInit = StringTools.trim(initStr);
+                                    final bareInit = (StringTools.startsWith(trimmedInit, "(") && StringTools.endsWith(trimmedInit, ")") && matchingParens(trimmedInit))
+                                        ? trimmedInit.substr(1, trimmedInit.length - 2) : trimmedInit;
+                                    if (StringTools.startsWith(bareInit, "match &(")
+                                        && bareInit.indexOf("=> Some(") < 0
+                                        && bareInit.indexOf("None => None") < 0
+                                        && bareInit.indexOf("None => false") < 0) {
+                                        nullableCollapsedLocals.set(v.id, true);
+                                        nonNullRenderedLocals.set(v.id, true);
+                                    }
+                                }
+                                recordDeclInit(v, initStr);
                                 var armVarMut = false;
                                 function checkArmAssign(node:TypedExpr) {
                                     switch (node.expr) {
@@ -9081,7 +9224,7 @@ class RustExpr {
                 valueText = "Some(" + valueText + ")";
         }
         if (sideStmts.length == 0 && decls.length == 0) {
-            return [valueText];
+            return [valueText != null ? valueText : "{}"];
         }
         final out = ["{"];
         for (d in decls) {
@@ -9090,7 +9233,9 @@ class RustExpr {
         for (st in sideStmts) {
             out.push("    " + st);
         }
-        out.push("    " + valueText);
+        if (valueText != null) {
+            out.push("    " + valueText);
+        }
         out.push("}");
         return [out.join("\n")];
     }
@@ -9335,7 +9480,7 @@ class RustExpr {
         };
         final nullableFieldReceiver:Null<String> = switch (stripWrap(subj).expr) {
             case TField(base, FInstance(_, _, cf)) | TField(base, FAnon(cf)):
-                (isNullType(base.t) || fieldReceiverCarriesFallibleWrapper(base))
+                (isNullType(base.t) || fieldReceiverCarriesFallibleWrapper(base)) && narrowedSubject(base) == null
                     ? (readOnly
                         ? readOnlyReceiverText(base)
                         : "(" + scopedReceiverClone(base, args, expr(base)) + ")") + ".as_ref().unwrap()." + RustImports.toSnakeCase(cf.get().name)
@@ -9623,10 +9768,34 @@ class RustExpr {
             case OpEq | OpNotEq if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r) && narrowedSubject(l) != null):
                 // Inside an option-narrowing match the nullable operand is
                 // substituted by its scalar binding; the comparison uses the
-                // bare value on both sides.
-                return expr(l) + " " + symbolOf(op) + " " + expr(r);
+                // bare value on both sides. A proven-non-null sibling local
+                // still has Option storage in Rust, so unwrap it to match the
+                // narrowed binding.
+                final leftRaw = expr(l);
+                final leftNarrow = if (leftRaw.indexOf("__option") < 0 && !isNullableCollapsedLocal(l)) {
+                    final inner = getNullInnerType(l.t);
+                    isTypeCopy(inner) ? "*((" + leftRaw + ").as_ref().unwrap())" : "(" + leftRaw + ").unwrap()";
+                } else leftRaw;
+                final rightProven = switch (stripWrap(r).expr) {
+                    case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(r) == null && !isNullableCollapsedLocal(r)):
+                        final inner = isNullType(v.t) ? getNullInnerType(v.t) : r.t;
+                        isTypeCopy(inner) ? "*((" + expr(r) + ").as_ref().unwrap())" : "(" + expr(r) + ").as_ref().unwrap()";
+                    case _: expr(r);
+                };
+                return leftNarrow + " " + symbolOf(op) + " " + rightProven;
             case OpEq | OpNotEq if (isNullType(r.t) && !isNullType(l.t) && !isTNull(l) && narrowedSubject(r) != null):
-                return expr(r) + " " + symbolOf(op) + " " + expr(l);
+                final rightRaw = expr(r);
+                final rightNarrow = if (rightRaw.indexOf("__option") < 0 && !isNullableCollapsedLocal(r)) {
+                    final inner = getNullInnerType(r.t);
+                    isTypeCopy(inner) ? "*((" + rightRaw + ").as_ref().unwrap())" : "(" + rightRaw + ").unwrap()";
+                } else rightRaw;
+                final leftProven = switch (stripWrap(l).expr) {
+                    case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(l) == null && !isNullableCollapsedLocal(l)):
+                        final inner = isNullType(v.t) ? getNullInnerType(v.t) : l.t;
+                        isTypeCopy(inner) ? "*((" + expr(l) + ").as_ref().unwrap())" : "(" + expr(l) + ").as_ref().unwrap()";
+                    case _: expr(l);
+                };
+                return rightNarrow + " " + symbolOf(op) + " " + leftProven;
             case OpEq | OpNotEq if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r)):
                 final test = "matches!(" + expr(l) + ".as_ref(), Some(__v) if __v == &(" + optionSomeInner(r) + "))";
                 return op == OpEq ? test : "!(" + test + ")";
@@ -9883,7 +10052,14 @@ class RustExpr {
                     }
                     return staticTarget + " = " + staticValue;
                 }
-                final rhs = if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r) && !isNullableCollapsedLocal(l)) {
+                final isUnwrappedGuardedMatchRhs = isNullType(l.t) && isNullType(r.t) && !isTNull(r) && !isNullableCollapsedLocal(l) && switch (stripWrap(r).expr) {
+                    case TIf(c, t, f) if (f != null && nullGuardOf(c) != null && !isTNull(t) && !isTNull(f)): true;
+                    case _: false;
+                };
+                final rhs = if (isUnwrappedGuardedMatchRhs) {
+                    final rText = expr(r);
+                    StringTools.startsWith(rText, "Some(") ? rText : "Some(" + rText + ")";
+                } else if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r) && !isNullableCollapsedLocal(l)) {
                     // Haxe unifies a concrete constructor's type to the
                     // interface even in a Null<Interface> assignment slot;
                     // recover the concrete class so the implementor still
@@ -9907,10 +10083,16 @@ class RustExpr {
                 } else if (isNullableCollapsedLocal(l)) {
                     // A charCodeAt-collapsed local binds a scalar (u32);
                     // its assignments stay in that domain and must not
-                    // re-wrap in Some(...).
+                    // re-wrap in Some(...). Non-Copy field reads still clone
+                    // to avoid partial moves (E0382).
                     final collapsedTarget = stripAssignTargetLocal(l);
-                    numericAssignmentValue(l.t, r, renderValueForType(l.t, r, expr(r), DestinationContract.Local), i32BindingLocals.exists(collapsedTarget) ? "i32" : null,
+                    var collapsedRhs = numericAssignmentValue(l.t, r, renderValueForType(l.t, r, expr(r), DestinationContract.Local), i32BindingLocals.exists(collapsedTarget) ? "i32" : null,
                         collapsedTarget >= 0 && !i32Locals.exists(collapsedTarget));
+                    if (!isTypeCopy(l.t) && !StringTools.endsWith(collapsedRhs, ".clone()")
+                        && switch (stripWrap(r).expr) { case TField(_, _): true; case _: false; }) {
+                        collapsedRhs = "(" + collapsedRhs + ").clone()";
+                    }
+                    collapsedRhs;
                 } else if (isStringType(l.t) && !isNullType(l.t)) {
                     final rhsText = switch (stripWrap(r).expr) {
                         case TConst(TString(_)): expr(r) + ".to_ustring()";
@@ -9957,6 +10139,14 @@ class RustExpr {
                             case TLocal(_): isTypeCopy(l.t) ? "(" + baseRhs + ").unwrap()" : "(" + baseRhs + ").as_ref().unwrap().clone()";
                             case _: "(" + baseRhs + ").unwrap()";
                         };
+                    }
+                    if (!isTypeCopy(l.t) && !StringTools.endsWith(baseRhs, ".clone()")) {
+                        final cloneField = switch (stripWrap(r).expr) {
+                            case TField(_, _): true;
+                            case TLocal(_) if (switch (stripWrap(l).expr) { case TField(_, _): true; case _: false; }): true;
+                            case _: false;
+                        };
+                        if (cloneField) baseRhs = "(" + baseRhs + ").clone()";
                     }
                     baseRhs;
                 };
@@ -10376,6 +10566,8 @@ class RustExpr {
             // Every operand stays in the borrowed &UStr domain: Rust
             // implements PartialOrd only between equal string types.
             case TConst(TString(_)): expr(e) + ".as_ustr()";
+            case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(e.t) || isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(e) == null && !isNullableCollapsedLocal(e)):
+                "(" + expr(e) + ").as_ref().unwrap().as_ustr()";
             case TLocal(v) if (isBorrowedLocal(v)): expr(e);
             case _: "(" + ustringViewShapedText(expr(e)) + ")";
         };
@@ -10746,7 +10938,7 @@ class RustExpr {
         // proved Some). Covers the proven-non-null arithmetic operand family.
         // An Int local was already unwrapped by the Int branch above, so it
         // must not re-apply (E0599 as_ref on the scalar u32).
-        if (isNullType(e.t) && switch (stripWrap(e).expr) {
+        if (isNullType(e.t) && narrowedSubject(e) == null && !isNullableCollapsedLocal(e) && switch (stripWrap(e).expr) {
             case TLocal(v): provenNonNullVarIds.exists(v.id) && !isIntType(getNullInnerType(e.t));
             case _: false;
         }) {
@@ -15094,6 +15286,12 @@ class RustExpr {
                 }
                 if (cls.module == "Math" && name == "sqrt")
                     return "(" + mathFloatBindingArg(args[0]) + ").sqrt()";
+                if (cls.module == "Math" && name == "log")
+                    return "crate::TiqianFloat::ln(" + mathFloatBindingArg(args[0]) + ")";
+                if (cls.module == "Math" && (name == "ffloor" || name == "fceil" || name == "fround")) {
+                    final rname = name == "ffloor" ? "floor" : name == "fceil" ? "ceil" : "round";
+                    return "crate::TiqianFloat::" + rname + "(" + mathFloatBindingArg(args[0]) + ")";
+                }
                 if (cls.module == "Math" && (name == "floor" || name == "ceil" || name == "round")) {
                     // Haxe types floor, ceil, and round as Int; the Rust
                     // methods return the real type, so the call site
@@ -17200,7 +17398,15 @@ class RustExpr {
 
     function rustMapKey(e:TypedExpr):String {
         final rendered = expr(e);
-        return isStringType(e.t) || isStringLiteral(e) ? ownedStringSlotText(rendered) : rendered;
+        if (isStringType(e.t) || isStringLiteral(e)) {
+            switch (stripWrap(e).expr) {
+                case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(e.t) || isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(e) == null && !isNullableCollapsedLocal(e)):
+                    return "(" + rendered + ").as_ref().unwrap().clone()";
+                case _:
+            }
+            return ownedStringSlotText(rendered);
+        }
+        return rendered;
     }
 
     function isStringLiteral(e:TypedExpr):Bool {
@@ -17284,6 +17490,7 @@ class RustExpr {
 
     function ownedConstructorArg(expected:Null<Type>, arg:TypedExpr, constructed:Null<EnumType> = null, rendered:Null<String> = null, forceClone:Bool = false):String {
         var text = rendered != null ? rendered : expr(arg);
+        final isLocalArg = switch (stripWrap(arg).expr) { case TLocal(_) | TField(_, _): true; case _: false; };
         if (constructed != null && expected != null && isNullType(expected) && isSelfEnumField(getNullInnerType(expected), constructed)) {
             if (text == "None" || switch (stripWrap(arg).expr) { case TConst(TNull): true; case _: false; })
                 return "None";
@@ -17293,12 +17500,12 @@ class RustExpr {
             };
             if (isNullType(arg.t) && !collapsedArg && narrowedSubject(arg) == null)
                 return "(" + text + ").map(Box::new)";
-            if ((forceClone || narrowedSubject(arg) != null) && !isTypeCopy(arg.t) && !StringTools.endsWith(text, ".clone()"))
+            if ((forceClone || isLocalArg || narrowedSubject(arg) != null) && !isTypeCopy(arg.t) && !StringTools.endsWith(text, ".clone()"))
                 return "Some(Box::new((" + text + ").clone()))";
             return "Some(Box::new(" + text + "))";
         }
         if (constructed != null && isSelfEnumField(expected, constructed)) {
-            if ((forceClone || narrowedSubject(arg) != null) && !isTypeCopy(arg.t) && !StringTools.endsWith(text, ".clone()"))
+            if ((forceClone || isLocalArg || narrowedSubject(arg) != null) && !isTypeCopy(arg.t) && !StringTools.endsWith(text, ".clone()"))
                 return "Box::new((" + text + ").clone())";
             return "Box::new(" + text + ")";
         }
@@ -18207,11 +18414,16 @@ class RustExpr {
                         "(" + rawVal + ").as_ref().unwrap().clone()";
                     } else switch (stripWrap(f.expr).expr) {
                         case TConst(TString(_)): rawVal + ".to_ustring()";
-                        case TLocal(v) if (isBorrowedParamLocal(v)): rawVal + ".to_ustring()";
+                        case TLocal(v) if (isBorrowedParamLocal(v) && !isNullType(v.t)): rawVal + ".to_ustring()";
                         case _: rawVal + ".clone()";
                     }
                 } else {
-                    expr(f.expr);
+                    final raw = expr(f.expr);
+                    switch (stripWrap(f.expr).expr) {
+                        case TField(_, _) if (f.expr.t != null && !isTypeCopy(f.expr.t) && !StringTools.endsWith(raw, ".clone()")):
+                            "(" + raw + ").clone()";
+                        case _: raw;
+                    }
                 };
                 // An interface-typed field is a Box slot; a concrete
                 // initializer boxes at the literal, matching the interface
@@ -19780,9 +19992,15 @@ class RustExpr {
             return false;
         return switch (stripWrap(e).expr) {
             case TLocal(v):
+                final declInit = declInitTexts.get(v.id);
+                final collapsedMatchInit = declInit != null
+                    && StringTools.startsWith(StringTools.trim(declInit), "match &(")
+                    && declInit.indexOf("=> Some(") < 0
+                    && declInit.indexOf("None => None") < 0
+                    && declInit.indexOf("None => false") < 0;
                 if (nullableCollapsedLocals.exists(v.id) || nonNullRenderedLocals.exists(v.id)
                     || forcingReadLocals.exists(v.id) || hasGuardedTernaryLocals.exists(v.id)
-                    || isNoneInitializedLocal(e))
+                    || isNoneInitializedLocal(e) || collapsedMatchInit)
                     false;
                 else if (optionRenderedLocals.exists(v.id))
                     true;
@@ -20528,7 +20746,7 @@ class RustExpr {
                     argStr = isTypeCopy(inner) ? "*((" + argStr + ").as_ref().unwrap())" : "(" + argStr + ").as_ref().unwrap()";
                 } else if (switch (stripWrap(arg).expr) {
                     case TLocal(v):
-                        nullElseTernaryLocals.exists(v.id) && !isNullType(pt);
+                        nullElseTernaryLocals.exists(v.id) && !isNullType(pt) && narrowedSubject(arg) == null;
                     case TField(_, _):
                         isNullType(arg.t) && StringTools.contains(argStr, ".as_ref().unwrap()");
                     case _: false;
@@ -22591,9 +22809,21 @@ class RustExpr {
             && !StringTools.endsWith(text, ".clone()")
             && switch (stripWrap(branch).expr) {
                 case TField(_, FAnon(_) | FInstance(_, _, _)): true;
+                case TLocal(v): !isTypeCopy(v.t) && !isBorrowedLocal(v);
                 case _: false;
             }) {
-            return "(" + text + ").clone()";
+            final cloned = "(" + text + ").clone()";
+            if (!isNullType(resultType) && isNullType(branch.t) && narrowedSubject(branch) == null && !isNullableCollapsedLocal(branch)
+                && !StringTools.endsWith(text, ".unwrap()") && !StringTools.endsWith(text, ".unwrap().clone()")) {
+                return "(" + text + ").as_ref().unwrap().clone()";
+            }
+            return cloned;
+        }
+        if (resultType != null && !isNullType(resultType) && isNullType(branch.t)
+            && narrowedSubject(branch) == null && !isNullableCollapsedLocal(branch)
+            && !StringTools.endsWith(text, ".unwrap()") && !StringTools.endsWith(text, ".unwrap().clone()")
+            && !StringTools.endsWith(text, ".unwrap_or(0)")) {
+            return isTypeCopy(resultType) ? "*((" + text + ").as_ref().unwrap())" : "(" + text + ").as_ref().unwrap().clone()";
         }
         if (isUStringCountText(text) && resolveExprType(sibling) == "i32") {
             return RustConversions.reinterpret(text, "i32");
@@ -22635,7 +22865,8 @@ class RustExpr {
             };
             if ((isNullType(branch.t) || StaticFieldHelper.isNullableType(branch.t))
                 && !isNullableCollapsedLocal(branch) && !forcingReadLocals.exists(branchLocalId))
-                return text;
+                return (branchLocalId >= 0 && !isTypeCopy(branch.t) && !StringTools.endsWith(text, ".clone()"))
+                    ? "(" + text + ").clone()" : text;
             final inner = getNullInnerType(resultType);
             final coerced = coerceBranchText(branch, text, inner, sibling);
             // A concrete implementor branch of a Null<Interface> result
@@ -22665,7 +22896,9 @@ class RustExpr {
                         + normalizeConstructorResult(branch, coerced) + ")); __shared_handle })";
                 }
             }
-            return "Some(" + coerced + ")";
+            final somePayload = (branchLocalId >= 0 && !isTypeCopy(branch.t) && !StringTools.endsWith(coerced, ".clone()"))
+                ? "(" + coerced + ").clone()" : coerced;
+            return "Some(" + somePayload + ")";
         }
         return coerceBranchText(branch, text, resultType, sibling);
     }
@@ -22674,6 +22907,14 @@ class RustExpr {
         u_string count reinterpret, applied unchanged for both result
         shapes. **/
     function coerceBranchText(branch:TypedExpr, text:String, resultType:Null<Type>, sibling:TypedExpr):String {
+        if (resultType != null && !isNullType(resultType) && !isTypeCopy(resultType) && !isStringType(resultType)
+            && !StringTools.endsWith(text, ".clone()")
+            && switch (stripWrap(branch).expr) {
+                case TLocal(v): !isTypeCopy(v.t) && !isBorrowedLocal(v);
+                case _: false;
+            }) {
+            return "(" + text + ").clone()";
+        }
         // A concrete arm of a nullable interface result boxes before the
         // Some wrapper. The cast pins the arm to the trait object, so a
         if (resultType != null && isNullType(resultType) && isInterfaceType(getNullInnerType(resultType))

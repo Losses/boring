@@ -168,6 +168,8 @@ class RustDecl {
             // payloads without one.
             case TInst(c, _) if (c.get().pack.join(".") == "haxe.io" && c.get().name == "Bytes"):
                 'format!("{:?}", ' + value + ')';
+            case TInst(c, _) if (!c.get().meta.has(":dataClass") && c.get().name != "String" && c.get().name != "StringBuf" && !Lambda.exists(c.get().fields.get(), f -> f.name == "toString")):
+                'format!("{:?}", ' + value + ')';
             case _:
                 "(" + value + ").to_string()";
         };
@@ -382,7 +384,12 @@ class RustDecl {
             && cls.module.indexOf("registry.") != 0
             && isAllClone(varFields, cls)
             && classParams.length == 0) {
-            lines.push(RustType.isPartialEqTypeFields(varFields) ? "#[derive(Clone, PartialEq)]" : "#[derive(Clone)]");
+            final dList = [];
+            if (isAllDebug(varFields, cls)) dList.push("Debug");
+            dList.push("Clone");
+            if (isAllDefault(varFields, cls)) dList.push("Default");
+            if (RustType.isPartialEqTypeFields(varFields)) dList.push("PartialEq");
+            lines.push("#[derive(" + dList.join(", ") + ")]");
         } else if (classParams.length == 0
             && !StaticFieldHelper.hasSelfConstructionStatic(cls)
             && !cls.meta.has(":dataClass")
@@ -3167,10 +3174,6 @@ class RustDecl {
         }
 
         if (isConstructor) {
-            final args = [
-                for (a in f.args)
-                    RustImports.toSnakeCase(a.name) + ": " + ctorArgType(a.type, hasLifetime, cls.params.length > 0)
-            ].join(", ");
             // A throwing constructor returns Result<Self, E> through the
             // fallibility machinery; its statements render before the
             // struct literal, so the source construction invariants
@@ -3208,8 +3211,16 @@ class RustDecl {
                 }
             }
             final constCtor = !ctorFallible && !hasInstanceFields && !isHandleCtor;
-            final head = '    pub ${constCtor ? "const " : ""}fn new($args)$ret {';
             final parts = expr.constructorBody(cls, f);
+            final joinedStmts = parts.statementLines.join("\n");
+            final args = [
+                for (a in f.args) {
+                    final sname = RustImports.toSnakeCase(a.name);
+                    final isMutParam = !isTypeCopy(a.type) && new EReg("\\b" + sname + "\\.(push|pop|insert|remove|clear|sort|reverse|truncate|extend)\\(", "").match(joinedStmts);
+                    (isMutParam ? "mut " : "") + sname + ": " + ctorArgType(a.type, hasLifetime, cls.params.length > 0);
+                }
+            ].join(", ");
+            final head = '    pub ${constCtor ? "const " : ""}fn new($args)$ret {';
             final lines = [head];
             // A constructor that uses `this` as a value (instance-method
             // receiver or bare assignment target) has no `self` in the
@@ -3329,7 +3340,17 @@ class RustDecl {
                         if (cls.params.length > 0 && RustType.isTypeParam(a.type)) {
                             lines.push('            $sname: $sname.clone(),');
                         } else {
-                            lines.push('            $sname,');
+                            var usedLater = false;
+                            if (!isTypeCopy(a.type)) {
+                                final re = new EReg("\\b" + sname + "\\b", "");
+                                for (_ => initText in parts.fieldInits) {
+                                    if (re.match(initText)) {
+                                        usedLater = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            lines.push(usedLater ? '            $sname: $sname.clone(),' : '            $sname,');
                         }
                     }
                 }
@@ -3390,7 +3411,13 @@ class RustDecl {
                     lines.push("        let " + parts.handleName + " = Rc::new(RefCell::new(" + selfName + "));");
                 }
                 for (l in parts.statementLines) {
-                    lines.push("    " + l);
+                    var lineText = l;
+                    if (parts.handleName != null) {
+                        lineText = StringTools.replace(lineText, "self.borrow()", parts.handleName + ".borrow()");
+                        lineText = StringTools.replace(lineText, "self.borrow_mut()", parts.handleName + ".borrow_mut()");
+                        lineText = StringTools.replace(lineText, "= " + parts.handleName + ";", "= " + parts.handleName + ".clone();");
+                    }
+                    lines.push("    " + lineText);
                 }
                 // Body-computed field initializers run after the body,
                 // against the self local (both param-named and non-param).
@@ -4407,6 +4434,47 @@ lines.push("        }");
             if (!f.isStatic && !isDebugTypeDepth(f.field.type, 0, root, state.sealedCloneInterfaces, null))
                 return false;
         return true;
+    }
+
+    function isAllDefault(fields:Array<ClassVarData>, root:Null<ClassType> = null):Bool {
+        for (f in fields) {
+            if (f.isStatic) continue;
+            final rt = types.of(f.field.type, false);
+            if (!isDefaultRustType(rt)) {
+                final innerOk = switch (Context.follow(f.field.type)) {
+                    case TInst(c, _) if (!c.get().isInterface && !c.get().isExtern && c.get().params.length == 0):
+                        final ic = c.get();
+                        if (root != null && ic.module == root.module && ic.name == root.name) false
+                        else {
+                            var ok = true;
+                            for (cf in ic.fields.get()) {
+                                switch (cf.kind) {
+                                    case FVar(_, _):
+                                        if (!isDefaultRustType(types.of(cf.type, false))) {
+                                            ok = false;
+                                            break;
+                                        }
+                                    case _:
+                                }
+                            }
+                            ok;
+                        }
+                    case _: false;
+                };
+                if (!innerOk) return false;
+            }
+        }
+        return true;
+    }
+
+    static function isDefaultRustType(rt:String):Bool {
+        return rt == "u32" || rt == "i32" || rt == "u64" || rt == "i64" || rt == "usize" || rt == "isize"
+            || rt == "bool" || rt == "f64" || rt == "f32" || rt == "String" || rt == "UString"
+            || StringTools.startsWith(rt, "Option<")
+            || StringTools.startsWith(rt, "Vec<")
+            || StringTools.startsWith(rt, "HashMap<")
+            || StringTools.startsWith(rt, "BTreeMap<")
+            || StringTools.startsWith(rt, "HashSet<");
     }
 
     static function isDebugTypeDepth(t:Type, depth:Int, root:Null<ClassType>, sealedCloneInterfaces:Map<String, Bool>, selfIfaceKey:Null<String>):Bool {

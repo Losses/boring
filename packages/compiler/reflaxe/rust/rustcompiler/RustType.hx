@@ -730,8 +730,30 @@ class RustType {
                 else if ((abs.name == "Null" || (abs.pack.join(".") == "std" && abs.name == "ReadOnlyArray")) && params.length == 1)
                     isHashTypeDepth(params[0], visiting)
                 else false;
-            case TEnum(_):
-                true;
+            case TEnum(enumRef, params):
+                final en = enumRef.get();
+                final key = en.module + "." + en.name;
+                if (visiting.indexOf(key) >= 0) true
+                else {
+                    visiting.push(key);
+                    var all = true;
+                    for (_ => ef in en.constructs) {
+                        switch (ef.type) {
+                            case TFun(args, _):
+                                for (arg in args) {
+                                    final at = params.length > 0 ? haxe.macro.TypeTools.applyTypeParameters(arg.t, en.params, params) : arg.t;
+                                    if (!isHashTypeDepth(at, visiting)) {
+                                        all = false;
+                                        break;
+                                    }
+                                }
+                            case _:
+                        }
+                        if (!all) break;
+                    }
+                    visiting.pop();
+                    all;
+                }
             case TInst(c, params):
                 final cls = c.get();
                 final n = cls.name;
@@ -982,8 +1004,30 @@ class RustType {
                 else if (abs.pack.join(".") == "std" && abs.name == "ReadOnlyArray" && params.length == 1)
                     isHashTypeDepthWithFloat(params[0], visiting, false)
                 else false;
-            case TEnum(_):
-                true;
+            case TEnum(enumRef, params):
+                final en = enumRef.get();
+                final key = en.module + "." + en.name;
+                if (visiting.indexOf(key) >= 0) true
+                else {
+                    visiting.push(key);
+                    var all = true;
+                    for (_ => ef in en.constructs) {
+                        switch (ef.type) {
+                            case TFun(args, _):
+                                for (arg in args) {
+                                    final at = params.length > 0 ? haxe.macro.TypeTools.applyTypeParameters(arg.t, en.params, params) : arg.t;
+                                    if (!isHashTypeDepthWithFloat(at, visiting, false)) {
+                                        all = false;
+                                        break;
+                                    }
+                                }
+                            case _:
+                        }
+                        if (!all) break;
+                    }
+                    visiting.pop();
+                    all;
+                }
             case TInst(c, params):
                 final cls = c.get();
                 final n = cls.name;
