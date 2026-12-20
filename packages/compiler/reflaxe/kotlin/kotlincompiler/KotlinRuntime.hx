@@ -424,7 +424,7 @@ object Test {
         fillInStackTrace overrides) so commonMain compiles across JVM,
         Android, and Kotlin/Native targets.
     **/
-    public static final RESULT_SOURCE = "var boringCaptureStack: Boolean = false
+    public static final RESULT_SOURCE = "private var boringCaptureStack: Boolean = false
 
 fun setBoringCaptureStack(enabled: Boolean) {
     boringCaptureStack = enabled
