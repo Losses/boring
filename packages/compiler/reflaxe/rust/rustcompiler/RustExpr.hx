@@ -4190,6 +4190,15 @@ class RustExpr {
                 case _:
             }
         }
+        if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
+            final out = ["{"];
+            for (s in stmts.slice(0, stmts.length - 1))
+                for (line in stmtLines(s, 1))
+                    out.push(line);
+            out.push(indent(1) + matchExpression(stmts[stmts.length - 1]));
+            out.push("}");
+            return out.join("\n");
+        }
         stmts = ExpressionBlockNorm.normalize(stmts, (e, message) -> fail(e, message), _ -> "expression block must end in a value statement (features/43)",
             "expression block allows only declarations before its value statement (features/43)");
         final out = ["{"];
@@ -7323,11 +7332,9 @@ class RustExpr {
                     case TEnum(r, _): r.get();
                     case _: return fail(e, "payload read subject is not a variant value");
                 };
-                if (Lambda.count(en.constructs) != 1) {
-                    return fail(e, "payload read of a multi-variant enum lowers inside a match arm only");
-                }
                 requireEnum(en.module, en.name);
                 final pname = payloadName(ef, index);
+                final single = Lambda.count(en.constructs) == 1;
                 return "match "
                     + expr(se)
                     + " { "
@@ -7338,9 +7345,29 @@ class RustExpr {
                     + pname
                     + ", .. } => "
                     + pname
-                    + " }";
-            case TEnumIndex(_):
-                return fail(e, "enum index only lowers inside a variant switch");
+                    + (single ? " }" : ", _ => unreachable!() }");
+            case TEnumIndex(se):
+                final en = switch (Context.follow(se.t)) {
+                    case TEnum(enumRef, _): enumRef.get();
+                    case _: return fail(e, "enum index subject is not an enum value");
+                };
+                final isStdResult = RustType.isStdResultEnum(en);
+                requireEnum(en.module, en.name);
+                final arms:Array<String> = [];
+                for (_ => ef in en.constructs) {
+                    final argCount = switch (Context.follow(ef.type)) {
+                        case TFun(args, _): args.length;
+                        case _: 0;
+                    };
+                    final pat = if (isStdResult) {
+                        argCount > 0 ? ef.name + "(..)" : ef.name;
+                    } else {
+                        final vname = en.name + "::" + RustImports.toUpperCamelCase(ef.name);
+                        argCount > 0 ? vname + " { .. }" : vname;
+                    };
+                    arms.push(pat + " => " + ef.index + "i32,");
+                }
+                return "match " + expr(se) + " { " + arms.join(" ") + " }";
             case TFunction(f):
                 return functionValueLiteral(f, e.t);
             case TIf(c, t, f) if (f != null):
@@ -8573,18 +8600,70 @@ class RustExpr {
         initializations in the arm block, so each arm pattern binds the
         captured payloads as named fields and represents the remaining fields with `..`.
     **/
+    function valueMatchExpression(subj:TypedExpr, cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>, def:Null<TypedExpr>):String {
+        final isStringSubj = switch (Context.follow(subj.t)) {
+            case TInst(c, _): c.get().name == "String";
+            case _: false;
+        };
+        final subjStr = isStringSubj ? "(" + expr(subj) + ").as_str()" : expr(subj);
+        final arms:Array<String> = [];
+        for (c in cases) {
+            final pats = [for (v in c.values) expr(v)];
+            final bodyStr = valueMatchArm(c.expr);
+            arms.push(pats.join(" | ") + " => " + bodyStr + ",");
+        }
+        if (def != null) {
+            arms.push("_ => " + valueMatchArm(def) + ",");
+        } else if (discardingStatementSwitch) {
+            arms.push("_ => {},");
+        } else {
+            arms.push("_ => unreachable!(),");
+        }
+        return "match " + subjStr + " { " + arms.join(" ") + " }";
+    }
+
+    function valueMatchArm(body:TypedExpr):String {
+        final stripped = stripWrap(body);
+        switch (stripped.expr) {
+            case TBlock(stmts) if (stmts.length == 0):
+                return "{}";
+            case TConst(TNull) if (discardingStatementSwitch):
+                return "{}";
+            case _:
+        }
+        if (discardingStatementSwitch) {
+            final lines = stmtLines(stripped, 0);
+            return "{ " + lines.join(" ") + " }";
+        }
+        switch (stripped.expr) {
+            case TBlock(stmts) if (stmts.length > 1):
+                final parts:Array<String> = [];
+                for (i in 0...stmts.length - 1) {
+                    for (line in stmtLines(stmts[i], 0))
+                        parts.push(line);
+                }
+                parts.push(expr(stmts[stmts.length - 1]));
+                return "{ " + parts.join(" ") + " }";
+            case _:
+        }
+        return expr(stripped);
+    }
+
     function matchExpression(sw:TypedExpr):String {
         final parts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
             case _: return fail(sw, "not a switch");
         }
-        if (parts.def != null) {
-            return fail(sw, "variant switch carries a default arm (V15)");
-        }
         final subj = stripWrap(parts.subj);
         final se = switch (subj.expr) {
             case TEnumIndex(inner): inner;
-            case _: return fail(sw, "switch subject is not a variant index");
+            case _: null;
+        }
+        if (se == null) {
+            return valueMatchExpression(subj, parts.cases, parts.def);
+        }
+        if (parts.def != null) {
+            return fail(sw, "variant switch carries a default arm (V15)");
         }
         final subjStr = expr(se);
         final en = switch (se.t) {
@@ -8856,7 +8935,15 @@ class RustExpr {
                                 }
                                 for (s2 in stmts)
                                     checkArmAssign(s2);
-                                decls.push("let " + (armVarMut ? "mut " : "") + RustImports.toSnakeCase(localName(v)) + " = " + initStr + ";");
+                                // Emit bindings in source order so side-effecting
+                                // statements before a `let` are not reordered after
+                                // its initializer.
+                                if (value != null) {
+                                    sideStmts.push(StringTools.endsWith(value, ";") ? value : value + ";");
+                                    value = null;
+                                    valueNode = null;
+                                }
+                                sideStmts.push("let " + (armVarMut ? "mut " : "") + RustImports.toSnakeCase(localName(v)) + " = " + initStr + ";");
                         }
                     case TBlock(bs):
                         walk(bs);
@@ -11375,7 +11462,8 @@ class RustExpr {
                     return access;
                 }
                 if (name != "length" && (isStringType(cf.get().type) || isRecordValueType(cf.get().type))) {
-                    return isStringType(cf.get().type) ? (renderingReadOnlyReceiver ? access : "(" + access + ").to_ustring()") : (renderingReadOnlyReceiver ? access : "(" + access + ").clone()");
+                    final skipClone = renderingReadOnlyReceiver || renderingAssignTargetReceiver || renderingInPlaceMutatorReceiver || renderingMethodReceiver;
+                    return isStringType(cf.get().type) ? (skipClone ? access : "(" + access + ").to_ustring()") : (skipClone ? access : "(" + access + ").clone()");
                 }
                 // A field read through a borrowed subject (parameter, loop
                 // variable, or chained reference) yields a reference to the

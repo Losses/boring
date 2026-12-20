@@ -299,6 +299,7 @@ class RustOwnershipSummary {
     static function isArrayOrMutRefType(t:Type):Bool {
         return switch (Context.follow(t)) {
             case TInst(c, _): c.get().name == "Array" || RustDecl.isMutableRefParamType(t);
+            case TAnonymous(_): RustDecl.isMutableRefParamType(t);
             case _: false;
         };
     }

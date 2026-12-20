@@ -1714,6 +1714,7 @@ class RustDecl {
                 !cls.isInterface
                     && cls.name != "Array" && cls.name != "String" && cls.name != "StringBuf"
                     && !(cls.pack.join(".") == "haxe.io" && cls.name == "Bytes");
+            case TAnonymous(_): true;
             case _: false;
         }
     }
