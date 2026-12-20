@@ -74,7 +74,7 @@ describe("first-class function value generated trees", () => {
     expect(rust).toContain("pub style_at: Rc<RefCell<dyn FnMut(u32) -> UString>>");
     expect(rust).toContain("pub resolver: Rc<RefCell<dyn NameResolver>>");
     expect(rust).toContain("pub fn new(style_at: Rc<RefCell<dyn FnMut(u32) -> UString>>, resolver: Rc<RefCell<dyn NameResolver>>) -> Rc<RefCell<Self>>");
-    expect(rust).toContain("pub fn fn_values_ops_apply_picker(values: &Vec<UString>, pick: Rc<RefCell<dyn FnMut(u32) -> UString>>)");
+    expect(rust).toContain("pub fn fn_values_ops_apply_picker(values: &[UString], pick: Rc<RefCell<dyn FnMut(u32) -> UString>>)");
     expect(rust).toContain("return pick.borrow_mut()(u32::wrapping_sub(u32::try_from((values.len()) & 0xFFFF_FFFF).unwrap_or(0), 1));");
     expect(rust).toContain("pub fn fn_values_ops_make_prefixer(prefix: &UStr) -> Rc<RefCell<dyn FnMut(&UStr) -> UString + '_>>");
     expect(rust).toContain("Rc::new(RefCell::new(move |suffix: &UStr|");

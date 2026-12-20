@@ -169,7 +169,7 @@ describe("default argument expansion generated tree", () => {
     // Rust normalizes parameter-reading defaults at entry in declaration order.
     expect(content).toContain("pub fn default_args_ops_greet_with_prefix(name: &UStr, prefix: Option<UString>) -> UString");
     expect(content).toContain("let prefix = prefix.unwrap_or_else(|| name.to_ustring());");
-    expect(content).toContain("pub fn default_args_ops_field_access_sample(items: &Vec<UString>, count: Option<u32>) -> u32");
+    expect(content).toContain("pub fn default_args_ops_field_access_sample(items: &[UString], count: Option<u32>) -> u32");
     expect(content).toContain("let count = count.unwrap_or_else(|| match u32::try_from((items).len())");
     expect(content).toContain("let fallback = fallback.unwrap_or_else(|| if lang == UString::from(\"en\") { UString::from(\"English\") } else { UString::from(\"Other\") });");
     expect(content).toContain("let normalized = normalized.unwrap_or_else(|| text.to_uppercase());");
