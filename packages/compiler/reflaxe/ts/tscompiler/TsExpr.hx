@@ -4842,6 +4842,12 @@ class TsExpr {
         rule the Swift target already carries (features/14).
     **/
     function localTypeAnnotation(v:TVar, init:TypedExpr):String {
+        // A mutable BoringResult<T, E> local initialized with an Ok/Err object
+        // literal would otherwise be inferred as { ok: boolean; value: T } or
+        // { ok: boolean; error: E }, rejecting reassignment to the other arm.
+        if (mutated.exists(v.id) && TsType.isStdResultType(v.t)) {
+            return ": " + types.of(v.t);
+        }
         return switch (stripWrap(init).expr) {
             case TConst(TNull) | TField(_, FEnum(_, _)): ": " + types.of(v.t);
             case TArrayDecl(elements) if (elements.length == 0): ": " + types.of(v.t);
@@ -5441,7 +5447,7 @@ class TsExpr {
             for (l in armLines(c.expr, depth + 1, armTailPrefix, false, unboxResultTail))
                 out.push(l);
         }
-        out.push(indent(depth) + '} else if ($subjName.ok === false) {');
+        out.push(indent(depth) + '} else {');
         if (errCases.length == 1) {
             for (l in armLines(errCases[0].expr, depth + 1, armTailPrefix, false, unboxResultTail))
                 out.push(l);
