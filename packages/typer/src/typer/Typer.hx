@@ -15,6 +15,7 @@ import typer.Ast.FuncParam;
 import typer.Ast.ImportMode;
 import typer.Ast.InterfaceDecl;
 import typer.Ast.MetaEntry;
+import typer.Ast.Pattern;
 import typer.Ast.TypeDecl;
 import typer.Ast.TypeParamDecl;
 import typer.Ast.TypeRef;
@@ -58,6 +59,13 @@ import typer.Unifier.TypeHierarchy;
 private typedef IntervalBounds = {
 	start:Expr,
 	end:Expr
+}
+
+private typedef CompiledSwitchArm = {
+	cond:Null<TypedExpr>,
+	bindings:Array<TypedExpr>,
+	body:TypedExpr,
+	span:Span
 }
 
 private typedef InlineTarget = {
@@ -2904,6 +2912,9 @@ class Typer implements TypeHierarchy {
 	}
 
 	function inferSwitch(subject:Expr, cases:Array<typer.Ast.SwitchCase>, defaultBody:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
+		if (switchNeedsDecisionChain(subject, cases)) {
+			return inferSwitchAsIfChain(subject, cases, defaultBody, expected, sp);
+		}
 		var ts = inferExpr(subject, null);
 		var subjEnum = lookupEnumByTy(ts.ty);
 		var enumSubst = subjEnum != null ? PatternChecker.buildEnumSubst(subjEnum, ts.ty) : new HashMap<String, Ty>();
@@ -2956,6 +2967,504 @@ class Typer implements TypeHierarchy {
 			switchSubj = mkExpr(TypedExprKind.TEnumIndex(ts), Ty.TyInt, ts.span);
 		}
 		return mkExpr(TypedExprKind.TSwitch(switchSubj, typedCases, typedDef), resTy != null ? resTy : Ty.TyVoid, sp);
+	}
+
+	static function unwrapArrayLiteral(e:Expr):Null<Array<Expr>> {
+		var res:Null<Array<Expr>> = null;
+		switch (e.kind) {
+			case EParent(inner):
+				res = unwrapArrayLiteral(inner);
+			case EArray(elems):
+				res = elems;
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EMap(_), EObject(_), ENew(_, _), ECall(_, _), EBinOp(_, _, _),
+				EUnOp(_, _, _), ETernary(_, _, _), EIf(_, _, _), ESwitch(_, _, _),
+				EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue, EReturn(_),
+				ETry(_, _), EThrow(_), ELocalVar(_, _, _, _), EBlock(_),
+				EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+				EUntyped(_), EMeta(_, _):
+				res = null;
+		}
+		return res;
+	}
+
+	static function patternHasArray(p:Pattern):Bool {
+		var res = false;
+		switch (p) {
+			case PArray(_, _):
+				res = true;
+			case POr(l, r, _):
+				res = patternHasArray(l) || patternHasArray(r);
+			case PCapture(_, inner, _):
+				res = patternHasArray(inner);
+			case PCtor(_, args, _):
+				var i = 0;
+				while (i < args.length && !res) {
+					if (patternHasArray(args[i])) {
+						res = true;
+					}
+					i = i + 1;
+				}
+			case PObject(fields, _):
+				var i = 0;
+				while (i < fields.length && !res) {
+					if (patternHasArray(fields[i].pattern)) {
+						res = true;
+					}
+					i = i + 1;
+				}
+			case PWildcard(_), PVar(_, _), PLiteral(_):
+				res = false;
+		}
+		return res;
+	}
+
+	static function switchNeedsDecisionChain(subject:Expr, cases:Array<typer.Ast.SwitchCase>):Bool {
+		if (unwrapArrayLiteral(subject) != null) {
+			return true;
+		}
+		var ci = 0;
+		while (ci < cases.length) {
+			var sc = cases[ci];
+			if (sc.guard != null) {
+				return true;
+			}
+			var pi = 0;
+			while (pi < sc.patterns.length) {
+				if (patternHasArray(sc.patterns[pi])) {
+					return true;
+				}
+				pi = pi + 1;
+			}
+			ci = ci + 1;
+		}
+		return false;
+	}
+
+	static function joinConds(conds:Array<TypedExpr>, op:BinOp, sp:Span):Null<TypedExpr> {
+		if (conds.length == 0) {
+			return null;
+		}
+		var acc = conds[0];
+		var i = 1;
+		while (i < conds.length) {
+			acc = {
+				kind: TypedExprKind.TBinOp(op, acc, conds[i]),
+				ty: Ty.TyBool,
+				span: sp,
+				floatRole: FloatRole.FRNone
+			};
+			i = i + 1;
+		}
+		return acc;
+	}
+
+	function compilePatternCondAndBindings(
+		pattern:Pattern,
+		subjectTy:Ty,
+		subjectExpr:TypedExpr,
+		tupleElems:Null<Array<TypedExpr>>,
+		enumDecl:Null<TypedEnumDecl>,
+		enumSubst:HashMap<String, Ty>,
+		coveredCtors:HashMap<String, Bool>,
+		hasWildcard:Array<Bool>,
+		markCovered:Bool,
+		outConds:Array<TypedExpr>,
+		outBindings:Array<TypedExpr>,
+		outBindingExprs:HashMap<Int, TypedExpr>
+	):Void {
+		var resolvedSubj = TyUtil.follow(subjectTy);
+		switch (pattern) {
+			case PWildcard(_):
+				if (markCovered) {
+					hasWildcard[0] = true;
+				}
+
+			case PVar(name, sp):
+				if (enumDecl != null) {
+					var ctor = PatternChecker.findEnumCtor(enumDecl, name);
+					if (ctor != null) {
+						if (markCovered) {
+							coveredCtors.set(ctor.name, true);
+						}
+						var idxExpr = mkExpr(TypedExprKind.TEnumIndex(subjectExpr), Ty.TyInt, sp);
+						var ctorConst = mkExpr(TypedExprKind.TConst(TypedConst.TCInt(ctor.index)), Ty.TyInt, sp);
+						outConds.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, idxExpr, ctorConst), Ty.TyBool, sp));
+						return;
+					}
+				}
+				if (markCovered) {
+					hasWildcard[0] = true;
+				}
+				var lv = this.scope.allocVar(name, resolvedSubj, false, FloatRole.FRNone, sp);
+				this.scope.defineLocal(lv);
+				outBindings.push(mkExpr(TypedExprKind.TVar(lv, subjectExpr), Ty.TyVoid, sp));
+				outBindingExprs.set(lv.id, subjectExpr);
+
+			case PLiteral(litExpr):
+				var tLit = mkExpr(PatternChecker.literalExprKind(litExpr), resolvedSubj, litExpr.span);
+				outConds.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, subjectExpr, tLit), Ty.TyBool, litExpr.span));
+
+			case POr(left, right, sp):
+				var lConds:Array<TypedExpr> = [];
+				compilePatternCondAndBindings(
+					left, subjectTy, subjectExpr, tupleElems, enumDecl, enumSubst,
+					coveredCtors, hasWildcard, markCovered, lConds, outBindings, outBindingExprs
+				);
+				var rConds:Array<TypedExpr> = [];
+				var rBindings:Array<TypedExpr> = [];
+				var rMap = new HashMap<Int, TypedExpr>();
+				compilePatternCondAndBindings(
+					right, subjectTy, subjectExpr, tupleElems, enumDecl, enumSubst,
+					coveredCtors, hasWildcard, markCovered, rConds, rBindings, rMap
+				);
+				var lJoined = joinConds(lConds, BinOp.BOAnd, sp);
+				var rJoined = joinConds(rConds, BinOp.BOAnd, sp);
+				if (lJoined != null && rJoined != null) {
+					outConds.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOOr, lJoined, rJoined), Ty.TyBool, sp));
+				}
+
+			case PCapture(name, inner, sp):
+				compilePatternCondAndBindings(
+					inner, subjectTy, subjectExpr, tupleElems, enumDecl, enumSubst,
+					coveredCtors, hasWildcard, markCovered, outConds, outBindings, outBindingExprs
+				);
+				var lv = this.scope.allocVar(name, resolvedSubj, false, FloatRole.FRNone, sp);
+				this.scope.defineLocal(lv);
+				outBindings.push(mkExpr(TypedExprKind.TVar(lv, subjectExpr), Ty.TyVoid, sp));
+				outBindingExprs.set(lv.id, subjectExpr);
+
+			case PCtor(path, args, sp):
+				var ctorName = path.length > 0 ? path[path.length - 1] : "";
+				if (enumDecl != null) {
+					var ctor = PatternChecker.findEnumCtor(enumDecl, ctorName);
+					if (ctor != null) {
+						if (markCovered) {
+							coveredCtors.set(ctor.name, true);
+						}
+						var idxExpr = mkExpr(TypedExprKind.TEnumIndex(subjectExpr), Ty.TyInt, sp);
+						var ctorConst = mkExpr(TypedExprKind.TConst(TypedConst.TCInt(ctor.index)), Ty.TyInt, sp);
+						outConds.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, idxExpr, ctorConst), Ty.TyBool, sp));
+						var ai = 0;
+						while (ai < args.length) {
+							var argTy = if (ai < ctor.args.length) {
+								Unifier.substituteByName(ctor.args[ai].ty, enumSubst);
+							} else {
+								this.scope.allocMono();
+							};
+							var paramExtract = mkExpr(
+								TypedExprKind.TEnumParameter(subjectExpr, enumDecl.fullName, ctor.name, ai),
+								argTy,
+								sp
+							);
+							var nestedEnum = PatternChecker.lookupEnumByTy(argTy, this.enumsByName);
+							var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, argTy) : new HashMap<String, Ty>();
+							compilePatternCondAndBindings(
+								args[ai], argTy, paramExtract, null, nestedEnum, nestedSubst,
+								new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
+							);
+							ai = ai + 1;
+						}
+						return;
+					}
+				}
+				var bi = 0;
+				while (bi < args.length) {
+					var freshTy = this.scope.allocMono();
+					compilePatternCondAndBindings(
+						args[bi], freshTy, subjectExpr, null, null, new HashMap<String, Ty>(),
+						new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
+					);
+					bi = bi + 1;
+				}
+
+			case PObject(fields, _):
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					var fieldTy = PatternChecker.lookupAnonFieldTy(resolvedSubj, f.name, this.scope.allocMono());
+					var fieldExtract = mkExpr(TypedExprKind.TField(subjectExpr, f.name, false), fieldTy, f.span);
+					var nestedEnum = PatternChecker.lookupEnumByTy(fieldTy, this.enumsByName);
+					var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, fieldTy) : new HashMap<String, Ty>();
+					compilePatternCondAndBindings(
+						f.pattern, fieldTy, fieldExtract, null, nestedEnum, nestedSubst,
+						new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
+					);
+					fi = fi + 1;
+				}
+
+			case PArray(elements, sp):
+				if (tupleElems != null) {
+					if (elements.length != tupleElems.length) {
+						outConds.push(mkExpr(TypedExprKind.TConst(TypedConst.TCBool(false)), Ty.TyBool, sp));
+						return;
+					}
+					var ei = 0;
+					while (ei < elements.length) {
+						var elemExpr = tupleElems[ei];
+						var nestedEnum = PatternChecker.lookupEnumByTy(elemExpr.ty, this.enumsByName);
+						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, elemExpr.ty) : new HashMap<String, Ty>();
+						compilePatternCondAndBindings(
+							elements[ei], elemExpr.ty, elemExpr, null, nestedEnum, nestedSubst,
+							new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
+						);
+						ei = ei + 1;
+					}
+				} else {
+					var lenField = mkExpr(TypedExprKind.TField(subjectExpr, "length", false), Ty.TyInt, sp);
+					var lenConst = mkExpr(TypedExprKind.TConst(TypedConst.TCInt(elements.length)), Ty.TyInt, sp);
+					outConds.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, lenField, lenConst), Ty.TyBool, sp));
+					var elemTy = PatternChecker.extractArrayElemTy(resolvedSubj, this.scope.allocMono());
+					var ei = 0;
+					while (ei < elements.length) {
+						var elemExtract = mkExpr(
+							TypedExprKind.TArray(subjectExpr, mkExpr(TypedExprKind.TConst(TypedConst.TCInt(ei)), Ty.TyInt, sp)),
+							elemTy,
+							sp
+						);
+						var nestedEnum = PatternChecker.lookupEnumByTy(elemTy, this.enumsByName);
+						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, elemTy) : new HashMap<String, Ty>();
+						compilePatternCondAndBindings(
+							elements[ei], elemTy, elemExtract, null, nestedEnum, nestedSubst,
+							new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
+						);
+						ei = ei + 1;
+					}
+				}
+		}
+	}
+
+	static function substLocalRefsList(list:Array<TypedExpr>, substMap:HashMap<Int, TypedExpr>):Array<TypedExpr> {
+		var out:Array<TypedExpr> = [];
+		var i = 0;
+		while (i < list.length) {
+			out.push(substLocalRefs(list[i], substMap));
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function substLocalRefs(e:TypedExpr, substMap:HashMap<Int, TypedExpr>):TypedExpr {
+		var nextKind = switch (e.kind) {
+			case TConst(_): e.kind;
+			case TLocal(v):
+				var repl = substMap.get(v.id);
+				if (repl != null) {
+					return repl;
+				}
+				e.kind;
+			case TArray(target, index):
+				TypedExprKind.TArray(substLocalRefs(target, substMap), substLocalRefs(index, substMap));
+			case TBinOp(op, lhs, rhs):
+				TypedExprKind.TBinOp(op, substLocalRefs(lhs, substMap), substLocalRefs(rhs, substMap));
+			case TUnOp(op, isPostfix, operand):
+				TypedExprKind.TUnOp(op, isPostfix, substLocalRefs(operand, substMap));
+			case TField(target, fieldName, isStatic):
+				TypedExprKind.TField(substLocalRefs(target, substMap), fieldName, isStatic);
+			case TTypeExpr(_): e.kind;
+			case TCall(callee, args):
+				TypedExprKind.TCall(substLocalRefs(callee, substMap), substLocalRefsList(args, substMap));
+			case TNew(cls, tps, args):
+				TypedExprKind.TNew(cls, tps, substLocalRefsList(args, substMap));
+			case TFunction(_): e.kind;
+			case TVar(v, init):
+				TypedExprKind.TVar(v, init != null ? substLocalRefs(init, substMap) : null);
+			case TBlock(stmts):
+				TypedExprKind.TBlock(substLocalRefsList(stmts, substMap));
+			case TIf(cond, thenB, elseB):
+				TypedExprKind.TIf(
+					substLocalRefs(cond, substMap),
+					substLocalRefs(thenB, substMap),
+					elseB != null ? substLocalRefs(elseB, substMap) : null
+				);
+			case TWhile(cond, body, isDo):
+				TypedExprKind.TWhile(substLocalRefs(cond, substMap), substLocalRefs(body, substMap), isDo);
+			case TSwitch(_, _, _): e.kind;
+			case TTry(_, _): e.kind;
+			case TReturn(v):
+				TypedExprKind.TReturn(v != null ? substLocalRefs(v, substMap) : null);
+			case TBreak: e.kind;
+			case TContinue: e.kind;
+			case TThrow(v):
+				TypedExprKind.TThrow(substLocalRefs(v, substMap));
+			case TCast(inner, t):
+				TypedExprKind.TCast(substLocalRefs(inner, substMap), t);
+			case TArrayDecl(elems):
+				TypedExprKind.TArrayDecl(substLocalRefsList(elems, substMap));
+			case TObjectDecl(fields):
+				var outFields:Array<TypedObjectField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					outFields.push({name: f.name, expr: substLocalRefs(f.expr, substMap), span: f.span});
+					i = i + 1;
+				}
+				TypedExprKind.TObjectDecl(outFields);
+			case TMeta(meta, inner):
+				TypedExprKind.TMeta(meta, substLocalRefs(inner, substMap));
+			case TEnumIndex(inner):
+				TypedExprKind.TEnumIndex(substLocalRefs(inner, substMap));
+			case TEnumParameter(inner, en, ctor, idx):
+				TypedExprKind.TEnumParameter(substLocalRefs(inner, substMap), en, ctor, idx);
+		};
+		return {kind: nextKind, ty: e.ty, span: e.span, floatRole: e.floatRole};
+	}
+
+	function inferSwitchAsIfChain(subject:Expr, cases:Array<typer.Ast.SwitchCase>, defaultBody:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
+		this.scope.pushBlock();
+		var setupStmts:Array<TypedExpr> = [];
+		var tupleLiteral = unwrapArrayLiteral(subject);
+		var tupleElems:Null<Array<TypedExpr>> = null;
+		var subjRef:TypedExpr;
+		var subjEnum:Null<TypedEnumDecl> = null;
+		var enumSubst = new HashMap<String, Ty>();
+
+		if (tupleLiteral != null) {
+			var elems:Array<TypedExpr> = [];
+			var ei = 0;
+			while (ei < tupleLiteral.length) {
+				var te = inferExpr(tupleLiteral[ei], null);
+				var boxTy = Ty.TyClass("Array", [te.ty]);
+				var boxVar = this.scope.allocVar("_sw" + ei, boxTy, true, FloatRole.FRNone, tupleLiteral[ei].span);
+				this.scope.defineLocal(boxVar);
+				var boxRef = mkExpr(TypedExprKind.TLocal(boxVar), boxTy, tupleLiteral[ei].span);
+				var boxEmpty = mkExpr(TypedExprKind.TArrayDecl([]), boxTy, tupleLiteral[ei].span);
+				setupStmts.push(mkExpr(TypedExprKind.TVar(boxVar, null), Ty.TyVoid, tupleLiteral[ei].span));
+				setupStmts.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOAssign, boxRef, boxEmpty), boxTy, tupleLiteral[ei].span));
+				var pushField = mkExpr(TypedExprKind.TField(boxRef, "push", false), Ty.TyFn([{name: "x", ty: te.ty, isOptional: false}], Ty.TyInt), tupleLiteral[ei].span);
+				setupStmts.push(mkExpr(TypedExprKind.TCall(pushField, [te]), Ty.TyInt, tupleLiteral[ei].span));
+				var elemRef = mkExpr(
+					TypedExprKind.TArray(boxRef, mkExpr(TypedExprKind.TConst(TypedConst.TCInt(0)), Ty.TyInt, tupleLiteral[ei].span)),
+					te.ty,
+					tupleLiteral[ei].span
+				);
+				elems.push(elemRef);
+				ei = ei + 1;
+			}
+			tupleElems = elems;
+			subjRef = elems.length > 0 ? elems[0] : mkExpr(TypedExprKind.TConst(TypedConst.TCNull), Ty.TyVoid, subject.span);
+		} else {
+			var ts = inferExpr(subject, null);
+			var boxTy = Ty.TyClass("Array", [ts.ty]);
+			var boxVar = this.scope.allocVar("_sw", boxTy, true, FloatRole.FRNone, subject.span);
+			this.scope.defineLocal(boxVar);
+			var boxRef = mkExpr(TypedExprKind.TLocal(boxVar), boxTy, subject.span);
+			var boxEmpty = mkExpr(TypedExprKind.TArrayDecl([]), boxTy, subject.span);
+			setupStmts.push(mkExpr(TypedExprKind.TVar(boxVar, null), Ty.TyVoid, subject.span));
+			setupStmts.push(mkExpr(TypedExprKind.TBinOp(BinOp.BOAssign, boxRef, boxEmpty), boxTy, subject.span));
+			var pushField = mkExpr(TypedExprKind.TField(boxRef, "push", false), Ty.TyFn([{name: "x", ty: ts.ty, isOptional: false}], Ty.TyInt), subject.span);
+			setupStmts.push(mkExpr(TypedExprKind.TCall(pushField, [ts]), Ty.TyInt, subject.span));
+			subjRef = mkExpr(
+				TypedExprKind.TArray(boxRef, mkExpr(TypedExprKind.TConst(TypedConst.TCInt(0)), Ty.TyInt, subject.span)),
+				ts.ty,
+				subject.span
+			);
+			subjEnum = lookupEnumByTy(ts.ty);
+			if (subjEnum != null) {
+				enumSubst = PatternChecker.buildEnumSubst(subjEnum, ts.ty);
+			}
+		}
+
+		var covered = new HashMap<String, Bool>();
+		var hasWildcard:Array<Bool> = [defaultBody != null];
+		var compiledArms:Array<CompiledSwitchArm> = [];
+		var resTy:Null<Ty> = expected;
+
+		var ci = 0;
+		while (ci < cases.length) {
+			var sc = cases[ci];
+			this.scope.pushBlock();
+			var bindings:Array<TypedExpr> = [];
+			var bindingExprs = new HashMap<Int, TypedExpr>();
+			var armConds:Array<TypedExpr> = [];
+			var isUnconditional = false;
+			var markCov = sc.guard == null;
+			var pi = 0;
+			while (pi < sc.patterns.length) {
+				var pConds:Array<TypedExpr> = [];
+				compilePatternCondAndBindings(
+					sc.patterns[pi],
+					subjRef.ty,
+					subjRef,
+					tupleElems,
+					subjEnum,
+					enumSubst,
+					covered,
+					hasWildcard,
+					markCov,
+					pConds,
+					bindings,
+					bindingExprs
+				);
+				var pJoined = joinConds(pConds, BinOp.BOAnd, sc.span);
+				if (pJoined == null) {
+					isUnconditional = true;
+				} else {
+					armConds.push(pJoined);
+				}
+				pi = pi + 1;
+			}
+			var finalCond:Null<TypedExpr> = isUnconditional ? null : joinConds(armConds, BinOp.BOOr, sc.span);
+			if (sc.guard != null) {
+				var tg = inferExpr(sc.guard, Ty.TyBool);
+				var guardCond = substLocalRefs(tg, bindingExprs);
+				if (finalCond == null) {
+					finalCond = guardCond;
+				} else {
+					finalCond = mkExpr(TypedExprKind.TBinOp(BinOp.BOAnd, finalCond, guardCond), Ty.TyBool, sc.guard.span);
+				}
+			}
+			var tb = inferExpr(sc.body, expected);
+			resTy = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
+			compiledArms.push({cond: finalCond, bindings: bindings, body: tb, span: sc.span});
+			this.scope.popScope();
+			ci = ci + 1;
+		}
+
+		var typedDef:Null<TypedExpr> = null;
+		if (defaultBody != null) {
+			this.scope.pushBlock();
+			typedDef = inferExpr(defaultBody, expected);
+			resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+			this.scope.popScope();
+		}
+
+		if (subjEnum != null) {
+			PatternChecker.checkExhaustiveness(subjEnum, covered, hasWildcard[0], sp, this.diags);
+		}
+
+		var finalTy = resTy != null ? resTy : Ty.TyVoid;
+		var acc:Null<TypedExpr> = typedDef;
+		var ai = compiledArms.length - 1;
+		while (ai >= 0) {
+			var arm = compiledArms[ai];
+			var thenBody = arm.body;
+			if (arm.bindings.length > 0) {
+				var stmts:Array<TypedExpr> = [];
+				var bi = 0;
+				while (bi < arm.bindings.length) {
+					stmts.push(arm.bindings[bi]);
+					bi = bi + 1;
+				}
+				stmts.push(arm.body);
+				thenBody = mkExpr(TypedExprKind.TBlock(stmts), arm.body.ty, arm.span);
+			}
+			if (arm.cond == null) {
+				acc = thenBody;
+			} else {
+				var armTy = acc != null ? finalTy : Ty.TyVoid;
+				acc = mkExpr(TypedExprKind.TIf(arm.cond, thenBody, acc), armTy, arm.span);
+			}
+			ai = ai - 1;
+		}
+		this.scope.popScope();
+		var bodyExpr = acc != null ? acc : mkExpr(TypedExprKind.TBlock([]), Ty.TyVoid, sp);
+		if (setupStmts.length > 0) {
+			setupStmts.push(bodyExpr);
+			return mkExpr(TypedExprKind.TBlock(setupStmts), bodyExpr.ty, sp);
+		}
+		return bodyExpr;
 	}
 
 	static function isReadOnlyArrayTy(ty:Ty):Bool {

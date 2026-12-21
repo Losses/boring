@@ -79,7 +79,11 @@ private typedef LowerState = {
 	externAbstracts:Array<String>,
 	activeTypedefs:Array<String>,
 	activeAnons:Array<Array<AnonField>>,
-	castCount:Int
+	castCount:Int,
+	enumCtorsByName:HashMap<String, Array<String>>,
+	enumOwnerModule:HashMap<String, String>,
+	curModName:String,
+	curModImports:Array<String>
 }
 
 /**
@@ -114,19 +118,47 @@ class LowerToBir {
 			externAbstracts: [],
 			activeTypedefs: [],
 			activeAnons: [],
-			castCount: 0
+			castCount: 0,
+			enumCtorsByName: new HashMap<String, Array<String>>(),
+			enumOwnerModule: new HashMap<String, String>(),
+			curModName: "",
+			curModImports: []
 		};
 
-		// Reserve deterministic positive typeIds for all declared types first.
+		// Reserve deterministic positive typeIds for all declared types first,
+		// and index enum constructors so unqualified constructor references lower
+		// to EField(ETypeExpr(enumFullName), ctorName, true) instead of leaking
+		// into synthetic __extern__ class declarations.
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var mod = program.modules[mi];
 			var di = 0;
 			while (di < mod.types.length) {
-				var fullName = typeDeclFullName(mod.types[di]);
+				var tDecl = mod.types[di];
+				var fullName = typeDeclFullName(tDecl);
 				if (fullName.length > 0 && !st.declaredNames.exists(fullName)) {
 					st.declaredNames.set(fullName, true);
 					st.declTypeIds.set(fullName, allocTypeId(st));
+				}
+				switch (tDecl) {
+					case TTDEnum(en):
+						if (en.fullName.length > 0) {
+							st.enumOwnerModule.set(en.fullName, mod.name);
+							var ci = 0;
+							while (ci < en.ctors.length) {
+								var ctorName = en.ctors[ci].name;
+								if (ctorName.length > 0) {
+									var owners = st.enumCtorsByName.get(ctorName);
+									if (owners == null) {
+										st.enumCtorsByName.set(ctorName, [en.fullName]);
+									} else if (!containsStr(owners, en.fullName)) {
+										owners.push(en.fullName);
+									}
+								}
+								ci = ci + 1;
+							}
+						}
+					case _:
 				}
 				di = di + 1;
 			}
@@ -197,6 +229,8 @@ class LowerToBir {
 		var decls:Array<IrTypeDecl> = [];
 		var usedDeclOrders:Array<Int> = [];
 		var nextOrder = 0;
+		st.curModName = mod.name;
+		st.curModImports = mod.imports;
 
 		var i = 0;
 		while (i < mod.types.length) {
@@ -515,8 +549,35 @@ class LowerToBir {
 				var targetMode = isStatic ? UMNone : UMBorrow;
 				EField(lowerExpr(st, target, targetMode), fieldName, isStatic);
 			case TTypeExpr(fullName):
-				noteExternTypeExpr(st, fullName, e.ty);
-				ETypeExpr(fullName);
+				if (fullName == "trace") {
+					mode = defaultMode == UMNone ? UMRead : defaultMode;
+					noteExternClass(st, "haxe.Log");
+					var logTarget:IrExpr = {
+						kind: ETypeExpr("haxe.Log"),
+						ty: TTypeRef(TClass("haxe.Log", [])),
+						span: span,
+						floatRole: FRNone,
+						useMode: UMNone
+					};
+					EField(logTarget, "trace", true);
+				} else {
+					var enumFull = resolveEnumCtorOwner(st, fullName, e.ty);
+					if (enumFull != null) {
+						mode = defaultMode == UMNone ? UMRead : defaultMode;
+						noteExternEnum(st, enumFull);
+						var enumTarget:IrExpr = {
+							kind: ETypeExpr(enumFull),
+							ty: TTypeRef(TEnum(enumFull, [])),
+							span: span,
+							floatRole: FRNone,
+							useMode: UMNone
+						};
+						EField(enumTarget, fullName, true);
+					} else {
+						noteExternTypeExpr(st, fullName, e.ty);
+						ETypeExpr(fullName);
+					}
+				}
 			case TCall(callee, args):
 				var loweredCallee = lowerExpr(st, callee, UMRead);
 				var loweredArgs = lowerExprList(st, args, UMRead);
@@ -1178,6 +1239,95 @@ class LowerToBir {
 		}
 		st.externSeen.set(fullName, true);
 		st.externAbstracts.push(fullName);
+	}
+
+	static function resolveEnumCtorOwner(st:LowerState, name:String, exprTy:Ty):Null<String> {
+		if (name.length == 0 || name.indexOf(".") >= 0 || st.declaredNames.exists(name)) {
+			return null;
+		}
+		var tyOwner = extractEnumFullNameFromTy(exprTy);
+		if (tyOwner != null) {
+			return tyOwner;
+		}
+		var candidates = st.enumCtorsByName.get(name);
+		if (candidates == null || candidates.length == 0) {
+			return null;
+		}
+		if (candidates.length == 1) {
+			return candidates[0];
+		}
+		// Prefer enum declared in the active module.
+		var i = 0;
+		while (i < candidates.length) {
+			var c = candidates[i];
+			if (st.enumOwnerModule.get(c) == st.curModName) {
+				return c;
+			}
+			i = i + 1;
+		}
+		// Prefer enum imported by the active module.
+		i = 0;
+		while (i < candidates.length) {
+			var c = candidates[i];
+			var ownerMod = st.enumOwnerModule.get(c);
+			if (isEnumImported(st.curModImports, c, ownerMod)) {
+				return c;
+			}
+			i = i + 1;
+		}
+		// Prefer enum in the same package as the active module.
+		var curPkg = packageOfName(st.curModName);
+		if (curPkg.length > 0) {
+			i = 0;
+			while (i < candidates.length) {
+				var c = candidates[i];
+				if (packageOfName(c) == curPkg) {
+					return c;
+				}
+				i = i + 1;
+			}
+		}
+		return candidates[0];
+	}
+
+	static function extractEnumFullNameFromTy(ty:Ty):Null<String> {
+		return switch (TyUtil.followMono(ty)) {
+			case TyEnum(fullName, _): fullName;
+			case TyFn(_, retTy):
+				switch (TyUtil.followMono(retTy)) {
+					case TyEnum(fullName, _): fullName;
+					case _: null;
+				}
+			case TyTypeRef(inner):
+				switch (TyUtil.followMono(inner)) {
+					case TyEnum(fullName, _): fullName;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function isEnumImported(imports:Array<String>, enumFullName:String, ownerMod:Null<String>):Bool {
+		var i = 0;
+		while (i < imports.length) {
+			var imp = imports[i];
+			if (imp == enumFullName) {
+				return true;
+			}
+			if (ownerMod != null && (imp == ownerMod || imp == ownerMod + ".*")) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function packageOfName(fullName:String):String {
+		var idx = fullName.lastIndexOf(".");
+		if (idx <= 0) {
+			return "";
+		}
+		return fullName.substr(0, idx);
 	}
 
 	static function noteExternTypeExpr(st:LowerState, fullName:String, exprTy:Ty):Void {

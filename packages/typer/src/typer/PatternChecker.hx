@@ -62,7 +62,7 @@ class PatternChecker {
 		return {kind: TypedExprKind.TLocal(lv), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
 	}
 
-	static function literalExprKind(litExpr:Expr):TypedExprKind {
+	public static function literalExprKind(litExpr:Expr):TypedExprKind {
 		var kind = TypedExprKind.TConst(TypedConst.TCNull);
 		switch (litExpr.kind) {
 			case EInt(v, isHex):
@@ -90,7 +90,7 @@ class PatternChecker {
 		return kind;
 	}
 
-	static function lookupEnumByTy(ty:Ty, enumsByName:HashMap<String, TypedEnumDecl>):Null<TypedEnumDecl> {
+	public static function lookupEnumByTy(ty:Ty, enumsByName:HashMap<String, TypedEnumDecl>):Null<TypedEnumDecl> {
 		var inner = Unifier.unwrapNull(TyUtil.follow(ty));
 		var res:Null<TypedEnumDecl> = null;
 		switch (inner) {
@@ -165,7 +165,7 @@ class PatternChecker {
 		return {kind: TypedExprKind.TConst(TypedConst.TCNull), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
 	}
 
-	static function lookupAnonFieldTy(resolvedSubj:Ty, name:String, fallback:Ty):Ty {
+	public static function lookupAnonFieldTy(resolvedSubj:Ty, name:String, fallback:Ty):Ty {
 		var res = fallback;
 		switch (resolvedSubj) {
 			case TyAnon(anonFields):
@@ -219,7 +219,7 @@ class PatternChecker {
 		return {kind: TypedExprKind.TConst(TypedConst.TCNull), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
 	}
 
-	static function extractArrayElemTy(resolvedSubj:Ty, fallback:Ty):Ty {
+	public static function extractArrayElemTy(resolvedSubj:Ty, fallback:Ty):Ty {
 		var res = fallback;
 		switch (resolvedSubj) {
 			case TyClass(n, ps):

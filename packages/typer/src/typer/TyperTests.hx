@@ -66,6 +66,8 @@ class TyperTests {
 		testAstValidatorPass1();
 		testBirRoundTripAndCorruption();
 		testLowerToBirRoundTrip();
+		testLowerToBirUnqualifiedEnumCtorsAndTrace();
+		testGuardedAndTupleSwitchLowering();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1894,6 +1896,221 @@ class TyperTests {
 						assertTrue(true, "lowerToBir decoded verify ok");
 				}
 		}
+	}
+
+	static function testLowerToBirUnqualifiedEnumCtorsAndTrace():Void {
+		var defsSrc = [
+			"package qc;",
+			"enum Color { Red; Green; Blue; }",
+			"enum Geo { Point; Circle(r:Int); }"
+		].join("\n");
+		var appSrc = [
+			"package qc;",
+			"class Demo {",
+			"    public static function run():Void {",
+			"        var c = Red;",
+			"        var g = Circle(5);",
+			"        var arr = [Red, Green];",
+			"        trace(\"hi\");",
+			"    }",
+			"}"
+		].join("\n");
+
+		var diags:Array<Diagnostic> = [];
+		var defsAst = parseSource(defsSrc, "qc/Defs.hx", new HashMap<String, String>(), diags);
+		var appAst = parseSource(appSrc, "qc/Demo.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([defsAst, appAst], diags);
+
+		var ir = LowerToBir.lower(prog);
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Err(errMsg):
+				assertTrue(false, "lowerToBir enum+trace verify ok, got Err: " + errMsg);
+			case Ok(_):
+				assertTrue(true, "lowerToBir enum+trace verify ok");
+		}
+
+		// Verify 0 synthetic __extern__ declarations for enum ctors or trace.
+		var mi = 0;
+		var leakedCtors = 0;
+		var leakedTrace = 0;
+		while (mi < ir.modules.length) {
+			var mod = ir.modules[mi];
+			if (mod.name == LowerToBir.EXTERN_MODULE_NAME) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					var name = switch (mod.decls[di]) {
+						case IDClass(d): d.fullName;
+						case IDInterface(d): d.fullName;
+						case IDEnum(d): d.fullName;
+						case IDAbstract(d): d.fullName;
+						case IDTypedef(d): d.fullName;
+					};
+					if (name == "Red" || name == "Green" || name == "Blue" || name == "Point" || name == "Circle") {
+						leakedCtors = leakedCtors + 1;
+					}
+					if (name == "trace") {
+						leakedTrace = leakedTrace + 1;
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		assertTrue(leakedCtors == 0, "lowerToBir no enum ctors in __extern__");
+		assertTrue(leakedTrace == 0, "lowerToBir no trace in __extern__");
+
+		var runBody = findIrStaticMethodBody(ir, "qc.Demo", "run");
+		assertTrue(runBody != null && irExprHasStaticField(runBody, "qc.Color", "Red"), "lowerToBir lowers Red to qc.Color.Red");
+		assertTrue(runBody != null && irExprHasStaticField(runBody, "qc.Geo", "Circle"), "lowerToBir lowers Circle(5) to qc.Geo.Circle");
+		assertTrue(runBody != null && irExprHasStaticField(runBody, "haxe.Log", "trace"), "lowerToBir lowers trace to haxe.Log.trace");
+
+		var encoded1 = BirCodec.encodeProgram(ir);
+		switch (BirCodec.decodeProgram(encoded1)) {
+			case Err(decErr):
+				assertTrue(false, "lowerToBir enum+trace decode ok, got Err: " + decErr);
+			case Ok(decoded):
+				var encoded2 = BirCodec.encodeProgram(decoded);
+				assertEqStr(encoded2, encoded1, "lowerToBir enum+trace BirCodec round-trip byte-identical");
+		}
+	}
+
+	static function testGuardedAndTupleSwitchLowering():Void {
+		var src = [
+			"package sw;",
+			"enum Pair {",
+			"    A;",
+			"    B;",
+			"    C(x:Int);",
+			"    D(y:Int);",
+			"}",
+			"class Demo {",
+			"    public static function guarded(p:Pair):Bool {",
+			"        return switch (p) {",
+			"            case C(x) if (x > 10): true;",
+			"            case _: false;",
+			"        };",
+			"    }",
+			"    public static function tupleMatch(a:Pair, b:Pair):Int {",
+			"        return switch ([a, b]) {",
+			"            case [A, B]: 1;",
+			"            case [C(x), D(y)]: x + y;",
+			"            case _: 0;",
+			"        };",
+			"    }",
+			"}"
+		].join("\n");
+
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "sw/Demo.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var di = 0;
+		while (di < diags.length) {
+			if (diags[di].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			di = di + 1;
+		}
+		assertTrue(errCount == 0, "guarded+tuple switch has 0 type errors");
+
+		var ir = LowerToBir.lower(prog);
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Err(errMsg):
+				assertTrue(false, "guarded+tuple switch verify ok, got Err: " + errMsg);
+			case Ok(_):
+				assertTrue(true, "guarded+tuple switch verify ok");
+		}
+
+		var guardedBody = findIrStaticMethodBody(ir, "sw.Demo", "guarded");
+		assertTrue(guardedBody != null && irExprHasIf(guardedBody), "guarded switch lowers to EIf chain");
+		assertTrue(guardedBody != null && !irExprHasSwitch(guardedBody), "guarded switch does not lower to bare ESwitch");
+		assertTrue(guardedBody != null && irExprHasEnumParamInCond(guardedBody), "guarded switch checks bound enum param in condition");
+
+		var tupleBody = findIrStaticMethodBody(ir, "sw.Demo", "tupleMatch");
+		assertTrue(tupleBody != null && irExprHasIf(tupleBody), "tuple switch lowers to EIf chain");
+		assertTrue(tupleBody != null && !irExprHasSwitch(tupleBody), "tuple switch does not lower to ESwitch with null cases");
+	}
+
+	static function irExprHasIf(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EIf(_, _, _): true;
+			case EReturn(v): v != null && irExprHasIf(v);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (irExprHasIf(stmts[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function irExprHasEnumParamInCond(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EIf(cond, thenB, elseB):
+				irExprContainsEnumParam(cond) || irExprHasEnumParamInCond(thenB) || (elseB != null && irExprHasEnumParamInCond(elseB));
+			case EReturn(v): v != null && irExprHasEnumParamInCond(v);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (irExprHasEnumParamInCond(stmts[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function irExprContainsEnumParam(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EEnumParameter(_, _, _, _): true;
+			case EBinOp(_, l, r): irExprContainsEnumParam(l) || irExprContainsEnumParam(r);
+			case EUnOp(_, _, inner): irExprContainsEnumParam(inner);
+			case EField(target, _, _): irExprContainsEnumParam(target);
+			case ECall(callee, args):
+				if (irExprContainsEnumParam(callee)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (irExprContainsEnumParam(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function irExprHasStaticField(e:IrExpr, ownerFullName:String, fieldName:String):Bool {
+		return switch (e.kind) {
+			case EField(target, name, true):
+				var hit = (name == fieldName) && switch (target.kind) {
+					case ETypeExpr(n): n == ownerFullName;
+					case _: false;
+				};
+				hit || irExprHasStaticField(target, ownerFullName, fieldName);
+			case EField(target, _, false):
+				irExprHasStaticField(target, ownerFullName, fieldName);
+			case ECall(callee, args):
+				irExprHasStaticField(callee, ownerFullName, fieldName) || irAnyHasStaticField(args, ownerFullName, fieldName);
+			case EArrayDecl(elems):
+				irAnyHasStaticField(elems, ownerFullName, fieldName);
+			case EVar(_, init):
+				init != null && irExprHasStaticField(init, ownerFullName, fieldName);
+			case EBlock(stmts):
+				irAnyHasStaticField(stmts, ownerFullName, fieldName);
+			case _: false;
+		};
+	}
+
+	static function irAnyHasStaticField(items:Array<IrExpr>, ownerFullName:String, fieldName:String):Bool {
+		var i = 0;
+		while (i < items.length) {
+			if (irExprHasStaticField(items[i], ownerFullName, fieldName)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function findIrTypedefId(ir:IrProgram, fullName:String):Int {
