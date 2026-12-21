@@ -102,6 +102,25 @@ private typedef PendingFieldBody = {
 	abstractUnderlying:Null<Ty>
 }
 
+private typedef PendingSynthToString = {
+	cls:TypedClassDecl,
+	func:TypedFunc,
+	span:Span
+}
+
+private typedef RecordShape = {
+	names:Array<String>,
+	fieldTypes:Array<Ty>,
+	isClass:Bool,
+	name:String
+}
+
+private typedef RecordFieldEntry = {
+	name:String,
+	ty:Ty,
+	order:Int
+}
+
 /**
  * 3-pass bidirectional Haxe/Boring typechecker:
  *   Pass 1: Symbol registration (including KAbstractImpl _Impl_ classes).
@@ -127,7 +146,7 @@ class Typer implements TypeHierarchy {
 	final pendingTypedefs:Array<PendingTypedef>;
 	final pendingAbstracts:Array<PendingAbstract>;
 	final pendingBodies:Array<PendingFieldBody>;
-	final pendingSynthToStrings:Array<{cls:TypedClassDecl, func:TypedFunc, span:Span}>;
+	final pendingSynthToStrings:Array<PendingSynthToString>;
 	var nextResultTempId:Int;
 
 	public function new(diags:Array<Diagnostic>) {
@@ -3220,11 +3239,11 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	function buildClassRecordShape(cls:TypedClassDecl):Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> {
+	function buildClassRecordShape(cls:TypedClassDecl):Null<RecordShape> {
 		if (cls.ctor == null) return null;
 		var ctorArgs = extractFnArgs(cls.ctor.ty);
 		if (ctorArgs.length == 0) return null;
-		var entries:Array<{name:String, ty:Ty, order:Int}> = [];
+		var entries:Array<RecordFieldEntry> = [];
 		var ai = 0;
 		while (ai < ctorArgs.length) {
 			var argName = ctorArgs[ai].name;
@@ -3264,8 +3283,8 @@ class Typer implements TypeHierarchy {
 		return {names: names, fieldTypes: fieldTypes, isClass: true, name: cls.name};
 	}
 
-	function extractRecordShape(ty:Ty):Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> {
-		var res:Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> = null;
+	function extractRecordShape(ty:Ty):Null<RecordShape> {
+		var res:Null<RecordShape> = null;
 		switch (TyUtil.follow(ty)) {
 			case TyAnon(fields):
 				var names:Array<String> = [];
@@ -3372,7 +3391,7 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	function buildRecordStrExpr(target:TypedExpr, shape:{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}, sp:Span):TypedExpr {
+	function buildRecordStrExpr(target:TypedExpr, shape:RecordShape, sp:Span):TypedExpr {
 		var openStr = shape.isClass ? shape.name + "(" : "{ ";
 		var closeStr = shape.isClass ? ")" : " }";
 		var out:TypedExpr = mkExpr(TypedExprKind.TConst(TypedConst.TCString(openStr)), Ty.TyString, sp);
