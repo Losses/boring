@@ -432,6 +432,7 @@ class BuiltinEnv {
 		addMethod(b, "setDouble", mkFn([mkArg("pos", Ty.TyInt, false), mkArg("v", Ty.TyFloat, false)], Ty.TyVoid));
 		addMethod(b, "sub", mkFn([mkArg("pos", Ty.TyInt, false), mkArg("len", Ty.TyInt, false)], tyBytes));
 		addMethod(b, "blit", mkFn([mkArg("pos", Ty.TyInt, false), mkArg("src", tyBytes, false), mkArg("srcpos", Ty.TyInt, false), mkArg("len", Ty.TyInt, false)], Ty.TyVoid));
+		addMethod(b, "fill", mkFn([mkArg("pos", Ty.TyInt, false), mkArg("len", Ty.TyInt, false), mkArg("value", Ty.TyInt, false)], Ty.TyVoid));
 		addMethod(b, "compare", mkFn([mkArg("other", tyBytes, false)], Ty.TyInt));
 		addMethod(b, "toString", mkFn([], Ty.TyString));
 		addMethod(b, "toHex", mkFn([], Ty.TyString));

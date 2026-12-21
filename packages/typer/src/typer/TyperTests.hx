@@ -47,6 +47,7 @@ class TyperTests {
 		testCoreResultSeedAndEnumCtorExpectedType();
 		testArrayForLoweringNullGuardBuiltinsAndGetters();
 		testAbstractOpInliningAndReadOnlyArrayLoop();
+		testNestedPatternsInterfaceGettersMapInlineCtorVoidAndBlockLambda();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -1168,6 +1169,231 @@ class TyperTests {
 				TField(_, _, _), TFunction(_),
 				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
 				TBreak, TContinue, TThrow(_), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function testNestedPatternsInterfaceGettersMapInlineCtorVoidAndBlockLambda():Void {
+		var src = [
+			"enum LeafErr { NegativeInput(value:Int); Empty; }",
+			"enum MyResult<T, E> { Ok(v:T); Err(e:E); }",
+			"interface Named { public var name(get, never):String; }",
+			"abstract Pt(Float) {",
+			"  public inline function new(count:Float) { this = count; }",
+			"  public inline function doubled():Float { return this * 2.0; }",
+			"}",
+			"class RegressionSuite {",
+			"  public static function describe(r:MyResult<Int, LeafErr>):Int {",
+			"    return switch (r) {",
+			"      case Ok(v): v;",
+			"      case Err(NegativeInput(value)): value;",
+			"      case Err(Empty): 0;",
+			"    };",
+			"  }",
+			"  public static function nameOf(n:Named):String {",
+			"    return n.name;",
+			"  }",
+			"  public static function makeMap():Map<String, Int> {",
+			"    var m = new Map();",
+			"    return m;",
+			"  }",
+			"  public static function makePt(x:Float):Pt {",
+			"    return new Pt(x);",
+			"  }",
+			"  public static function doublePt(p:Pt):Float {",
+			"    return p.doubled();",
+			"  }",
+			"  public static function noop():Void {}",
+			"  public static function callVoidInNull(flag:Bool):Null<Int> {",
+			"    if (flag) { noop(); return 1; }",
+			"    return null;",
+			"  }",
+			"  public static function blockArrow():() -> Int {",
+			"    return () -> { var a = 1; a + 2; };",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "RegressionSuite.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var cls = findClass(prog, "RegressionSuite");
+		assertTrue(cls != null, "regression: RegressionSuite class found");
+		if (cls == null) {
+			return;
+		}
+		var descBody = findStaticMethodBody(cls, "describe");
+		assertTrue(descBody != null, "nested-enum: describe body present");
+		if (descBody != null) {
+			assertTrue(exprHasLocalNamedWithType(descBody, "value", "Int"), "nested-enum: value binds as Int");
+		}
+		var nameBody = findStaticMethodBody(cls, "nameOf");
+		assertTrue(nameBody != null, "iface-getter: nameOf body present");
+		if (nameBody != null) {
+			assertTrue(exprHasCallNamed(nameBody, "get_name"), "iface-getter: lowers n.name to n.get_name()");
+		}
+		var mapBody = findStaticMethodBody(cls, "makeMap");
+		assertTrue(mapBody != null, "new-map: makeMap body present");
+		if (mapBody != null) {
+			assertTrue(exprHasLocalWithTypePrefix(mapBody, "m", "haxe.ds.Map<"), "new-map: new Map() types as haxe.ds.Map");
+		}
+		var ptBody = findStaticMethodBody(cls, "makePt");
+		assertTrue(ptBody != null, "inline-abs-ctor: makePt body present");
+		if (ptBody != null) {
+			assertTrue(exprHasLocalNamedWithType(ptBody, "this", "Float"), "inline-abs-ctor: this local is Float");
+			assertTrue(exprHasBinOpOfType(ptBody, "Float"), "inline-abs-ctor: this = count emits Float binop");
+		}
+		var dblBody = findStaticMethodBody(cls, "doublePt");
+		assertTrue(dblBody != null, "inline-abs-recv: doublePt body present");
+		if (dblBody != null) {
+			assertTrue(exprHasLocalNamedWithType(dblBody, "this", "Float"), "inline-abs-recv: abstract receiver named this");
+		}
+		var voidBody = findStaticMethodBody(cls, "callVoidInNull");
+		assertTrue(voidBody != null, "void-call: callVoidInNull body present");
+		if (voidBody != null) {
+			assertTrue(exprHasCallWithType(voidBody, "noop", "Void"), "void-call: noop() stays Void inside Null<Int>");
+		}
+		var arrowBody = findStaticMethodBody(cls, "blockArrow");
+		assertTrue(arrowBody != null, "block-arrow: blockArrow body present");
+		if (arrowBody != null) {
+			assertTrue(exprHasFunctionWithBlockReturn(arrowBody), "block-arrow: trailing expr wrapped in TReturn");
+		}
+	}
+
+	static function exprHasLocalNamedWithType(e:TypedExpr, name:String, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TVar(v, init):
+				(v.name == name && TyUtil.formatCanonical(v.ty) == expectedTy) || (init != null && exprHasLocalNamedWithType(init, name, expectedTy));
+			case TLocal(v):
+				v.name == name && TyUtil.formatCanonical(v.ty) == expectedTy;
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasLocalNamedWithType(stmts[i], name, expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasLocalNamedWithType(v, name, expectedTy);
+			case TSwitch(subj, cases, def):
+				if (exprHasLocalNamedWithType(subj, name, expectedTy)) {
+					true;
+				} else {
+					var i = 0;
+					while (i < cases.length) {
+						if (exprHasLocalNamedWithType(cases[i].body, name, expectedTy)) return true;
+						i = i + 1;
+					}
+					def != null && exprHasLocalNamedWithType(def, name, expectedTy);
+				}
+			case TConst(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+				TIf(_, _, _), TWhile(_, _, _), TTry(_, _), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprHasLocalWithTypePrefix(e:TypedExpr, name:String, prefix:String):Bool {
+		return switch (e.kind) {
+			case TVar(v, init):
+				(v.name == name && StringTools.startsWith(TyUtil.formatCanonical(v.ty), prefix))
+				|| (init != null && exprHasLocalWithTypePrefix(init, name, prefix));
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasLocalWithTypePrefix(stmts[i], name, prefix)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasLocalWithTypePrefix(v, name, prefix);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+				TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprHasCallWithType(e:TypedExpr, fnName:String, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TCall(callee, _):
+				var nameOk = switch (callee.kind) {
+					case TField(_, n, _): n == fnName;
+					case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+						TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _), TBlock(_),
+						TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+						TReturn(_), TBreak, TContinue, TThrow(_), TCast(_, _),
+						TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+						TEnumIndex(_), TEnumParameter(_, _, _, _):
+						false;
+				};
+				nameOk && TyUtil.formatCanonical(e.ty) == expectedTy;
+			case TReturn(v):
+				v != null && exprHasCallWithType(v, fnName, expectedTy);
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasCallWithType(stmts[i], fnName, expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TIf(_, t, el):
+				exprHasCallWithType(t, fnName, expectedTy) || (el != null && exprHasCallWithType(el, fnName, expectedTy));
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TNew(_, _, _), TFunction(_), TVar(_, _),
+				TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TBreak,
+				TContinue, TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprHasFunctionWithBlockReturn(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TFunction(fn):
+				switch (fn.body.kind) {
+					case TBlock(stmts):
+						if (stmts.length == 0) {
+							false;
+						} else {
+							switch (stmts[stmts.length - 1].kind) {
+								case TReturn(_): true;
+								case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+									TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _),
+									TBlock(_), TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+									TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+									TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+									TEnumParameter(_, _, _, _):
+									false;
+							}
+						}
+					case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+						TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _),
+						TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+						TReturn(_), TBreak, TContinue, TThrow(_), TCast(_, _),
+						TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+						TEnumIndex(_), TEnumParameter(_, _, _, _):
+						false;
+				}
+			case TReturn(v):
+				v != null && exprHasFunctionWithBlockReturn(v);
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasFunctionWithBlockReturn(stmts[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TVar(_, _),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+				TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
 				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
 				TEnumParameter(_, _, _, _):
 				false;

@@ -159,6 +159,7 @@ class Typer implements TypeHierarchy {
 	final pendingBodies:Array<PendingFieldBody>;
 	final pendingSynthToStrings:Array<PendingSynthToString>;
 	final inlineMethods:HashMap<String, PendingFieldBody>;
+	final inlineAbstractCtors:HashMap<String, PendingFieldBody>;
 	final abstractBinOps:HashMap<String, String>;
 	final abstractUnOps:HashMap<String, String>;
 	final activeInlines:HashMap<String, Bool>;
@@ -185,6 +186,7 @@ class Typer implements TypeHierarchy {
 		this.pendingBodies = [];
 		this.pendingSynthToStrings = [];
 		this.inlineMethods = new HashMap<String, PendingFieldBody>();
+		this.inlineAbstractCtors = new HashMap<String, PendingFieldBody>();
 		this.abstractBinOps = new HashMap<String, String>();
 		this.abstractUnOps = new HashMap<String, String>();
 		this.activeInlines = new HashMap<String, Bool>();
@@ -881,6 +883,8 @@ class Typer implements TypeHierarchy {
 					this.inlineMethods.set(p.impl.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "#" + f.name, absPb);
+				} else if (f.isInline && isCtor) {
+					this.inlineAbstractCtors.set(p.typed.fullName, absPb);
 				}
 				if (!isCtor) {
 					registerAbstractOpMeta(p.typed.fullName, f.meta, f.name);
@@ -2276,6 +2280,13 @@ class Typer implements TypeHierarchy {
 		var targetTy = resolveTypeRef(typeRef);
 		var clsName = newTargetClassName(targetTy);
 		var typeParams = newTargetTypeParams(targetTy);
+		if (clsName == "Map") {
+			if (typeParams.length == 0) {
+				typeParams = [this.scope.allocMono(), this.scope.allocMono()];
+			}
+			clsName = "haxe.ds.Map";
+			targetTy = Ty.TyClass("haxe.ds.Map", typeParams);
+		}
 		var ctorArgs = lookupCtorArgTypes(clsName, typeParams);
 		var typedArgs:Array<TypedExpr> = [];
 		var i = 0;
@@ -2288,7 +2299,121 @@ class Typer implements TypeHierarchy {
 			typedArgs.push(ta);
 			i = i + 1;
 		}
+		var inlinedCtor = tryInlineAbstractCtor(targetTy, typedArgs, sp);
+		if (inlinedCtor != null) {
+			return inlinedCtor;
+		}
 		return mkExpr(TypedExprKind.TNew(clsName, typeParams, typedArgs), targetTy, sp);
+	}
+
+	function tryInlineAbstractCtor(targetTy:Ty, typedArgs:Array<TypedExpr>, sp:Span):Null<TypedExpr> {
+		if (this.inlineDepth >= 12) {
+			return null;
+		}
+		var absName:Null<String> = null;
+		var underlyingTy:Null<Ty> = null;
+		switch (TyUtil.followMono(targetTy)) {
+			case TyAbstract(name, _, underlying):
+				absName = name;
+				underlyingTy = underlying;
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				return null;
+		}
+		if (absName == null || underlyingTy == null) {
+			return null;
+		}
+		var ctorKey = absName + "::new";
+		if (this.activeInlines.exists(ctorKey)) {
+			return null;
+		}
+		var pb = this.inlineAbstractCtors.get(absName);
+		if (pb == null || pb.fieldDecl.isExtern) {
+			return null;
+		}
+		var params:Null<Array<FuncParam>> = null;
+		var mTypeParams:Null<Array<TypeParamDecl>> = null;
+		var body:Null<Expr> = null;
+		switch (pb.fieldDecl.kind) {
+			case FKFunc(tps, prms, _, b):
+				mTypeParams = tps;
+				params = prms;
+				body = b;
+			case FKVar(_, _, _, _), FKFinal(_, _):
+				body = null;
+		}
+		if (body == null || params == null || mTypeParams == null) {
+			return null;
+		}
+		var savedImports = this.scope.currentImports;
+		var savedThisOverride = this.inlineThisExpr;
+		this.inlineDepth = this.inlineDepth + 1;
+		this.activeInlines.set(ctorKey, true);
+		this.scope.currentImports = pb.imports;
+		this.scope.pushClass(pb.ownerClass);
+		this.scope.pushStatic(true);
+		var mtpInfos = allocTypeParamInfos(mTypeParams);
+		this.scope.pushTypeParams(mtpInfos);
+		this.scope.pushBlock();
+
+		var stmts:Array<TypedExpr> = [];
+		var thisVar = this.scope.allocVar("this", underlyingTy, true, FloatRole.FRNone, sp);
+		this.scope.defineLocal(thisVar);
+		stmts.push(mkExpr(TypedExprKind.TVar(thisVar, null), Ty.TyVoid, sp));
+		this.inlineThisExpr = mkExpr(TypedExprKind.TLocal(thisVar), underlyingTy, sp);
+
+		var pi = 0;
+		while (pi < params.length) {
+			var prm = params[pi];
+			var argExpr:Null<TypedExpr> = null;
+			if (pi < typedArgs.length) {
+				argExpr = typedArgs[pi];
+			} else if (prm.defaultExpr != null) {
+				argExpr = inferExpr(prm.defaultExpr, null);
+			}
+			if (argExpr != null) {
+				var pVar = this.scope.allocVar(prm.name, argExpr.ty, false, FloatRole.FRNone, prm.span);
+				this.scope.defineLocal(pVar);
+				stmts.push(mkExpr(TypedExprKind.TVar(pVar, argExpr), Ty.TyVoid, argExpr.span));
+			} else {
+				var pTy = prm.ty != null ? resolveTypeRef(prm.ty) : this.scope.allocMono();
+				var pVar = this.scope.allocVar(prm.name, pTy, false, FloatRole.FRNone, prm.span);
+				this.scope.defineLocal(pVar);
+				stmts.push(mkExpr(TypedExprKind.TVar(pVar, null), Ty.TyVoid, prm.span));
+			}
+			pi = pi + 1;
+		}
+
+		var typedBody = inferExpr(body, Ty.TyVoid);
+		switch (typedBody.kind) {
+			case TBlock(innerStmts):
+				var si = 0;
+				while (si < innerStmts.length) {
+					stmts.push(innerStmts[si]);
+					si = si + 1;
+				}
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
+				TFunction(_), TVar(_, _), TIf(_, _, _), TWhile(_, _, _),
+				TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				stmts.push(typedBody);
+		}
+
+		this.scope.popScope();
+		this.scope.popTypeParams();
+		this.scope.popStatic();
+		this.scope.popClass();
+		this.scope.currentImports = savedImports;
+		this.inlineThisExpr = savedThisOverride;
+		this.activeInlines.remove(ctorKey);
+		this.inlineDepth = this.inlineDepth - 1;
+
+		stmts.push(mkExpr(TypedExprKind.TLocal(thisVar), targetTy, sp));
+		return mkExpr(TypedExprKind.TBlock(stmts), targetTy, sp);
 	}
 
 	function inferUnOp(op:UnOp, isPostfix:Bool, operand:Expr, sp:Span):TypedExpr {
@@ -2647,12 +2772,48 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	static function extractMapParams(ty:Ty):Null<Array<Ty>> {
+		var inner = Unifier.unwrapNull(TyUtil.follow(ty));
+		var res:Null<Array<Ty>> = null;
+		switch (inner) {
+			case TyClass(n, ps):
+				if ((n == "haxe.ds.Map" || n == "Map") && ps.length == 2) {
+					res = ps;
+				}
+			case TyAbstract(n, ps, _):
+				if ((n == "haxe.ds.Map" || n == "Map") && ps.length == 2) {
+					res = ps;
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyEnum(_, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function unifyMapTypeParams(a:Ty, b:Ty):Void {
+		var pa = extractMapParams(a);
+		var pb = extractMapParams(b);
+		if (pa != null && pb != null && pa.length == 2 && pb.length == 2) {
+			this.unifier.unify(pa[0], pb[0]);
+			this.unifier.unify(pa[1], pb[1]);
+		}
+	}
+
 	function inferTernary(cond:Expr, thenBranch:Expr, elseBranch:Expr, expected:Null<Ty>, sp:Span):TypedExpr {
 		var tc = inferExpr(cond, Ty.TyBool);
 		var tt = inferExpr(thenBranch, expected);
 		var te = inferExpr(elseBranch, expected != null ? expected : tt.ty);
 		if (expected == null && containsUnboundMono(tt.ty) && !containsUnboundMono(te.ty)) {
-			this.unifier.unify(tt.ty, Unifier.unwrapNull(te.ty));
+			var teInner = Unifier.unwrapNull(te.ty);
+			this.unifier.unify(tt.ty, teInner);
+			unifyMapTypeParams(tt.ty, teInner);
+		} else if (expected == null && containsUnboundMono(te.ty) && !containsUnboundMono(tt.ty)) {
+			var ttInner = Unifier.unwrapNull(tt.ty);
+			this.unifier.unify(te.ty, ttInner);
+			unifyMapTypeParams(te.ty, ttInner);
 		}
 		var resTy = coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty));
 		if (expected != null) {
@@ -2700,7 +2861,7 @@ class Typer implements TypeHierarchy {
 			var pi = 0;
 			while (pi < sc.patterns.length) {
 				var pv = PatternChecker.checkPattern(
-					sc.patterns[pi], ts.ty, ts, subjEnum, this.scope, this.unifier,
+					sc.patterns[pi], ts.ty, ts, subjEnum, this.enumsByName, this.scope, this.unifier,
 					covered, this.diags, hasWildcard, enumSubst, bindings
 				);
 				vals.push(pv);
@@ -3032,12 +3193,78 @@ class Typer implements TypeHierarchy {
 		if (shouldWrapFnBodyInReturn(body, tBody.ty, retTy)) {
 			this.unifier.unify(retTy, tBody.ty);
 			tBody = mkExpr(TypedExprKind.TReturn(tBody), Ty.TyVoid, tBody.span);
+		} else {
+			tBody = maybeWrapBlockReturn(body, tBody, retTy);
 		}
 		defaultMonoRetToVoid(retTy);
 		this.scope.popReturnTy();
 		this.scope.popScope();
 		this.scope.popTypeParams();
 		return mkExpr(TypedExprKind.TFunction({args: args, retTy: retTy, body: tBody, span: sp}), Ty.TyFn(fnArgs, retTy), sp);
+	}
+
+	function maybeWrapBlockReturn(body:Expr, tBody:TypedExpr, retTy:Ty):TypedExpr {
+		var isBlock = false;
+		switch (body.kind) {
+			case EBlock(_):
+				isBlock = true;
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _), EBool(_),
+				ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _), EArray(_),
+				EMap(_), EObject(_), ENew(_, _), ECall(_, _), EBinOp(_, _, _), EUnOp(_, _, _),
+				EParent(_), ETernary(_, _, _), EIf(_, _, _), ESwitch(_, _, _), EFor(_, _, _),
+				EWhile(_, _, _), EBreak, EContinue, EReturn(_), ETry(_, _), EThrow(_),
+				ELocalVar(_, _, _, _), EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+				EUntyped(_), EMeta(_, _):
+				isBlock = false;
+		}
+		if (!isBlock) {
+			return tBody;
+		}
+		var rTy = TyUtil.followMono(retTy);
+		if (isVoidTy(rTy)) {
+			return tBody;
+		}
+		switch (tBody.kind) {
+			case TBlock(stmts):
+				if (stmts.length == 0) {
+					return tBody;
+				}
+				var lastIdx = stmts.length - 1;
+				var last = stmts[lastIdx];
+				var lTy = TyUtil.followMono(last.ty);
+				if (isVoidTy(lTy) || isUnresolvedMono(lTy)) {
+					return tBody;
+				}
+				var alreadyTerminal = isTerminalExpr(last);
+				if (!alreadyTerminal) {
+					this.unifier.unify(retTy, last.ty);
+					stmts[lastIdx] = mkExpr(TypedExprKind.TReturn(last), Ty.TyVoid, last.span);
+					return mkExpr(TypedExprKind.TBlock(stmts), Ty.TyVoid, tBody.span);
+				}
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
+				TFunction(_), TVar(_, _), TIf(_, _, _), TWhile(_, _, _),
+				TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+		}
+		return tBody;
+	}
+
+	static function isTerminalExpr(e:TypedExpr):Bool {
+		var terminal = false;
+		switch (e.kind) {
+			case TReturn(_), TThrow(_):
+				terminal = true;
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
+				TFunction(_), TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+				TSwitch(_, _, _), TTry(_, _), TBreak, TContinue, TCast(_, _),
+				TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+				TEnumIndex(_), TEnumParameter(_, _, _, _):
+				terminal = false;
+		}
+		return terminal;
 	}
 
 	static function shouldWrapFnBodyInReturn(body:Expr, bodyTy:Ty, retTy:Ty):Bool {
@@ -3300,8 +3527,18 @@ class Typer implements TypeHierarchy {
 							case TFKVar(_, _):
 						}
 					}
+				case TyInterface(ifaceName, _):
+					var getterFld = lookupInterfaceField(ifaceName, "get_" + name, 0);
+					if (getterFld != null) {
+						switch (getterFld.kind) {
+							case TFKMethod(_):
+								var gField = mkExpr(TypedExprKind.TField(tt, "get_" + name, false), Ty.TyFn([], fieldTy), sp);
+								return mkExpr(TypedExprKind.TCall(gField, []), fieldTy, sp);
+							case TFKVar(_, _):
+						}
+					}
 				case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
-					TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
+					TyEnum(_, _), TyAbstract(_, _, _),
 					TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
 					TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
 			}
@@ -3914,13 +4151,18 @@ class Typer implements TypeHierarchy {
 		var res = false;
 		switch (TyUtil.follow(inner)) {
 			case TyClass(fullName, _):
-				res = fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "std.SortedSet"
-					|| fullName == "std.SortedMap" || fullName == "std.HashMap";
+				res = fullName != "String";
+			case TyBool:
+				res = true;
 			case TyEnum(_, _):
 				res = true;
-			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
-				TyInterface(_, _), TyAbstract(_, _, _), TyTypedef(_, _, _),
-				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+			case TyAbstract(fullName, _, _):
+				res = fullName == "std.ReadOnlyArray";
+			case TyAnon(_):
+				res = true;
+			case TyVoid, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyTypedef(_, _, _),
+				TyFn(_, _), TyParam(_), TyMono(_),
 				TyDynamic(_), TyTypeRef(_), TyError:
 				res = false;
 		}
@@ -4117,11 +4359,12 @@ class Typer implements TypeHierarchy {
 			typedArgs.push(ta);
 			i = i + 1;
 		}
-		if (expected != null) {
+		var isVoidCallee = isVoidTy(retTy);
+		if (expected != null && !isVoidCallee) {
 			this.unifier.unify(expected, retTy);
 		}
-		var finalRet = TyUtil.followMono(retTy);
-		if (isSafeFieldExpr(callee) && !Unifier.isNullType(finalRet)) {
+		var finalRet = isVoidCallee ? Ty.TyVoid : TyUtil.followMono(retTy);
+		if (isSafeFieldExpr(callee) && !Unifier.isNullType(finalRet) && !isVoidCallee) {
 			finalRet = Ty.TyNull(finalRet);
 		}
 		if (!isSafeFieldExpr(callee)) {
@@ -4253,10 +4496,12 @@ class Typer implements TypeHierarchy {
 
 		var stmts:Array<TypedExpr> = [];
 		if (target.recv != null) {
-			var thisVar = this.scope.allocVar("_this", target.recv.ty, true, FloatRole.FRNone, target.recv.span);
+			var recvVarName = pb.isAbstractImpl ? "this" : "_this";
+			var recvVarTy = pb.isAbstractImpl && pb.abstractUnderlying != null ? pb.abstractUnderlying : target.recv.ty;
+			var thisVar = this.scope.allocVar(recvVarName, recvVarTy, true, FloatRole.FRNone, target.recv.span);
 			this.scope.defineLocal(thisVar);
 			stmts.push(mkExpr(TypedExprKind.TVar(thisVar, target.recv), Ty.TyVoid, target.recv.span));
-			this.inlineThisExpr = mkExpr(TypedExprKind.TLocal(thisVar), target.recv.ty, target.recv.span);
+			this.inlineThisExpr = mkExpr(TypedExprKind.TLocal(thisVar), recvVarTy, target.recv.span);
 		} else {
 			this.inlineThisExpr = null;
 		}
@@ -4791,6 +5036,12 @@ class Typer implements TypeHierarchy {
 	}
 
 	function resolveAbstractMember(absName:String, params:Array<Ty>, underlying:Ty, name:String, isStatic:Bool):Ty {
+		if (isStatic && absName == "haxe.Int64" && (name == "getHigh" || name == "getLow" || name == "get_high" || name == "get_low")) {
+			var i64Bf = this.builtins.lookupField(absName, name, true);
+			if (i64Bf != null) {
+				return i64Bf.ty;
+			}
+		}
 		var abs = this.abstractsByName.get(absName);
 		if (abs != null) {
 			var implFld = lookupClassField(abs.implFullName, name, true);
@@ -4931,6 +5182,35 @@ class Typer implements TypeHierarchy {
 		return null;
 	}
 
+	function lookupInterfaceField(ifaceName:String, name:String, depth:Int):Null<TypedField> {
+		if (depth >= 32) {
+			return null;
+		}
+		var iface = this.classesByName.get(ifaceName);
+		if (iface == null) {
+			return null;
+		}
+		var i = 0;
+		while (i < iface.fields.length) {
+			if (iface.fields[i].name == name) {
+				return iface.fields[i];
+			}
+			i = i + 1;
+		}
+		var si = 0;
+		while (si < iface.interfaces.length) {
+			var supName = Unifier.extractClassName(iface.interfaces[si]);
+			if (supName != null) {
+				var found = lookupInterfaceField(supName, name, depth + 1);
+				if (found != null) {
+					return found;
+				}
+			}
+			si = si + 1;
+		}
+		return null;
+	}
+
 	function instantiateMemberTy(ownerName:String, typeArgs:Array<Ty>, memberTy:Ty):Ty {
 		if (typeArgs.length == 0) {
 			return memberTy;
@@ -4996,7 +5276,7 @@ class Typer implements TypeHierarchy {
 
 	function resolveIndexType(targetTy:Ty):Ty {
 		var res = this.scope.allocMono();
-		switch (TyUtil.follow(targetTy)) {
+		switch (Unifier.unwrapNull(TyUtil.follow(targetTy))) {
 			case TyClass(n, ps):
 				res = ((n == "Array" || n == "haxe.ds.ReadOnlyArray" || n == "std.ReadOnlyArray" || n == "ReadOnlyArray") && ps.length == 1) ? ps[0] : this.scope.allocMono();
 			case TyAbstract(n, ps, u):

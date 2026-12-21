@@ -32,13 +32,14 @@ class Main {
 	public static function main():Void {
 		var args = Process.args();
 		if (args.length == 0) {
-			Console.log("usage: boring-typer --cp <dir> [--include-dir <dir>] [--packages <p1,p2>] [--exclude <substr>] [-D k[=v]] [--dump-jsonl <out>] [--emit-bir <dir>] [--verify-bir] [--check-v-rules] [--stats]");
+			Console.log("usage: boring-typer --cp <dir> [--include-dir <dir>] [--packages <p1,p2>] [--dump-packages <p1,p2>] [--exclude <substr>] [-D k[=v]] [--dump-jsonl <out>] [--emit-bir <dir>] [--verify-bir] [--check-v-rules] [--stats]");
 			return;
 		}
 
 		var classPaths:Array<String> = [];
 		var includeDirs:Array<String> = [];
 		var packagePrefixes:Array<String> = [];
+		var dumpPackages:Array<String> = [];
 		var excludes:Array<String> = [];
 		var defines = new HashMap<String, String>();
 		defines.set("js", "1");
@@ -72,6 +73,17 @@ class Main {
 						packagePrefixes.push(trimmed);
 					}
 					p = p + 1;
+				}
+			} else if (a == "--dump-packages" && i + 1 < args.length) {
+				i = i + 1;
+				var dumpParts = args[i].split(",");
+				var dp = 0;
+				while (dp < dumpParts.length) {
+					var dumpTrimmed = StringTools.trim(dumpParts[dp]);
+					if (dumpTrimmed.length > 0) {
+						dumpPackages.push(dumpTrimmed);
+					}
+					dp = dp + 1;
 				}
 			} else if (a == "--exclude" && i + 1 < args.length) {
 				i = i + 1;
@@ -153,12 +165,14 @@ class Main {
 			vRuleCount = Validator.validate(program, asts, diags);
 		}
 
+		var effectiveDumpPackages = dumpPackages.length > 0 ? dumpPackages : packagePrefixes;
+
 		if (dumpJsonlPath != null) {
 			var dir = Path.dirname(dumpJsonlPath);
 			if (dir.length > 0 && !Fs.exists(dir)) {
 				Fs.makeDirs(dir);
 			}
-			var jsonl = CanonDump.dumpProgram(program, packagePrefixes);
+			var jsonl = CanonDump.dumpProgram(program, effectiveDumpPackages);
 			Fs.writeText(dumpJsonlPath, jsonl);
 			Console.log("DUMP_JSONL: wrote " + dumpJsonlPath);
 		}
@@ -173,6 +187,10 @@ class Main {
 			var mi = 0;
 			while (mi < program.modules.length) {
 				var mod = program.modules[mi];
+				if (!matchesPackagePrefix(mod.name, effectiveDumpPackages)) {
+					mi = mi + 1;
+					continue;
+				}
 				var res = BirEmitter.emitModule(mod, {includeSmap: true, untrustedPlugin: false});
 				var outPath = Path.join(emitBirDir, StringTools.replace(mod.name, ".", "_") + ".bir");
 				Fs.writeText(outPath, bytesToHex(res.bytes));
@@ -230,6 +248,21 @@ class Main {
 		while (i < excludes.length) {
 			var ex = excludes[i];
 			if (ex.length > 0 && (modPath.indexOf(ex) >= 0 || filePath.indexOf(ex) >= 0)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function matchesPackagePrefix(modName:String, prefixes:Array<String>):Bool {
+		if (prefixes.length == 0) {
+			return true;
+		}
+		var i = 0;
+		while (i < prefixes.length) {
+			var p = prefixes[i];
+			if (p.length > 0 && (modName == p || StringTools.startsWith(modName, p + "."))) {
 				return true;
 			}
 			i = i + 1;

@@ -90,6 +90,21 @@ class PatternChecker {
 		return kind;
 	}
 
+	static function lookupEnumByTy(ty:Ty, enumsByName:HashMap<String, TypedEnumDecl>):Null<TypedEnumDecl> {
+		var inner = Unifier.unwrapNull(TyUtil.follow(ty));
+		var res:Null<TypedEnumDecl> = null;
+		switch (inner) {
+			case TyEnum(enName, _):
+				res = enumsByName.get(enName);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
 	static function checkPatternCtor(
 		path:Array<String>,
 		args:Array<Pattern>,
@@ -97,6 +112,7 @@ class PatternChecker {
 		resolvedSubj:Ty,
 		subjectExpr:TypedExpr,
 		enumDecl:Null<TypedEnumDecl>,
+		enumsByName:HashMap<String, TypedEnumDecl>,
 		scope:Scope,
 		unifier:Unifier,
 		coveredCtors:HashMap<String, Bool>,
@@ -122,7 +138,9 @@ class PatternChecker {
 						span: span,
 						floatRole: FloatRole.FRNone
 					};
-					checkPattern(args[ai], argTy, paramExtract, null, scope, unifier, new HashMap<String, Bool>(), diags, [false], new HashMap<String, Ty>(), outBindings);
+					var nestedEnum = lookupEnumByTy(argTy, enumsByName);
+					var nestedSubst = nestedEnum != null ? buildEnumSubst(nestedEnum, argTy) : new HashMap<String, Ty>();
+					checkPattern(args[ai], argTy, paramExtract, nestedEnum, enumsByName, scope, unifier, new HashMap<String, Bool>(), diags, [false], nestedSubst, outBindings);
 					ai = ai + 1;
 				}
 				return {
@@ -141,7 +159,7 @@ class PatternChecker {
 		var bi = 0;
 		while (bi < args.length) {
 			var freshTy = scope.allocMono();
-			checkPattern(args[bi], freshTy, subjectExpr, null, scope, unifier, new HashMap<String, Bool>(), diags, [false], new HashMap<String, Ty>(), outBindings);
+			checkPattern(args[bi], freshTy, subjectExpr, null, enumsByName, scope, unifier, new HashMap<String, Bool>(), diags, [false], new HashMap<String, Ty>(), outBindings);
 			bi = bi + 1;
 		}
 		return {kind: TypedExprKind.TConst(TypedConst.TCNull), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
@@ -177,6 +195,7 @@ class PatternChecker {
 		span:Span,
 		resolvedSubj:Ty,
 		subjectExpr:TypedExpr,
+		enumsByName:HashMap<String, TypedEnumDecl>,
 		scope:Scope,
 		unifier:Unifier,
 		diags:Array<Diagnostic>,
@@ -192,7 +211,9 @@ class PatternChecker {
 				span: f.span,
 				floatRole: FloatRole.FRNone
 			};
-			checkPattern(f.pattern, fieldTy, fieldExtract, null, scope, unifier, new HashMap<String, Bool>(), diags, [false], new HashMap<String, Ty>(), outBindings);
+			var nestedEnum = lookupEnumByTy(fieldTy, enumsByName);
+			var nestedSubst = nestedEnum != null ? buildEnumSubst(nestedEnum, fieldTy) : new HashMap<String, Ty>();
+			checkPattern(f.pattern, fieldTy, fieldExtract, nestedEnum, enumsByName, scope, unifier, new HashMap<String, Bool>(), diags, [false], nestedSubst, outBindings);
 			fi = fi + 1;
 		}
 		return {kind: TypedExprKind.TConst(TypedConst.TCNull), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
@@ -221,6 +242,7 @@ class PatternChecker {
 		span:Span,
 		resolvedSubj:Ty,
 		subjectExpr:TypedExpr,
+		enumsByName:HashMap<String, TypedEnumDecl>,
 		scope:Scope,
 		unifier:Unifier,
 		diags:Array<Diagnostic>,
@@ -240,7 +262,9 @@ class PatternChecker {
 				span: span,
 				floatRole: FloatRole.FRNone
 			};
-			checkPattern(elements[ei], elemTy, elemExtract, null, scope, unifier, new HashMap<String, Bool>(), diags, [false], new HashMap<String, Ty>(), outBindings);
+			var nestedEnum = lookupEnumByTy(elemTy, enumsByName);
+			var nestedSubst = nestedEnum != null ? buildEnumSubst(nestedEnum, elemTy) : new HashMap<String, Ty>();
+			checkPattern(elements[ei], elemTy, elemExtract, nestedEnum, enumsByName, scope, unifier, new HashMap<String, Bool>(), diags, [false], nestedSubst, outBindings);
 			ei = ei + 1;
 		}
 		return {kind: TypedExprKind.TConst(TypedConst.TCNull), ty: resolvedSubj, span: span, floatRole: FloatRole.FRNone};
@@ -256,6 +280,7 @@ class PatternChecker {
 		subjectTy:Ty,
 		subjectExpr:TypedExpr,
 		enumDecl:Null<TypedEnumDecl>,
+		enumsByName:HashMap<String, TypedEnumDecl>,
 		scope:Scope,
 		unifier:Unifier,
 		coveredCtors:HashMap<String, Bool>,
@@ -283,12 +308,12 @@ class PatternChecker {
 				result = {kind: literalExprKind(litExpr), ty: resolvedSubj, span: litExpr.span, floatRole: FloatRole.FRNone};
 
 			case POr(left, right, span):
-				var lExpr = checkPattern(left, subjectTy, subjectExpr, enumDecl, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
-				checkPattern(right, subjectTy, subjectExpr, enumDecl, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
+				var lExpr = checkPattern(left, subjectTy, subjectExpr, enumDecl, enumsByName, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
+				checkPattern(right, subjectTy, subjectExpr, enumDecl, enumsByName, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
 				result = lExpr;
 
 			case PCapture(name, inner, span):
-				var innerExpr = checkPattern(inner, subjectTy, subjectExpr, enumDecl, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
+				var innerExpr = checkPattern(inner, subjectTy, subjectExpr, enumDecl, enumsByName, scope, unifier, coveredCtors, diags, hasWildcard, enumSubst, outBindings);
 				var lv = scope.allocVar(name, resolvedSubj, false, FloatRole.FRNone, span);
 				scope.defineLocal(lv);
 				outBindings.push({
@@ -300,13 +325,13 @@ class PatternChecker {
 				result = innerExpr;
 
 			case PCtor(path, args, span):
-				result = checkPatternCtor(path, args, span, resolvedSubj, subjectExpr, enumDecl, scope, unifier, coveredCtors, diags, enumSubst, outBindings);
+				result = checkPatternCtor(path, args, span, resolvedSubj, subjectExpr, enumDecl, enumsByName, scope, unifier, coveredCtors, diags, enumSubst, outBindings);
 
 			case PObject(fields, span):
-				result = checkPatternObject(fields, span, resolvedSubj, subjectExpr, scope, unifier, diags, outBindings);
+				result = checkPatternObject(fields, span, resolvedSubj, subjectExpr, enumsByName, scope, unifier, diags, outBindings);
 
 			case PArray(elements, span):
-				result = checkPatternArray(elements, span, resolvedSubj, subjectExpr, scope, unifier, diags, outBindings);
+				result = checkPatternArray(elements, span, resolvedSubj, subjectExpr, enumsByName, scope, unifier, diags, outBindings);
 		}
 		return result;
 	}
@@ -363,7 +388,7 @@ class PatternChecker {
 
 	public static function buildEnumSubst(enumDecl:TypedEnumDecl, subjectTy:Ty):HashMap<String, Ty> {
 		var map = new HashMap<String, Ty>();
-		switch (TyUtil.follow(subjectTy)) {
+		switch (Unifier.unwrapNull(TyUtil.follow(subjectTy))) {
 			case TyEnum(_, params):
 				fillEnumSubst(enumDecl, params, map);
 			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
