@@ -3250,15 +3250,27 @@ class KotlinExpr {
                     if (!mutated.exists(v.id) && !bodyWritesLocal(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
+                        if (valueExpr != null) {
+                            sideStmts.push(value);
+                            value = null;
+                            valueExpr = null;
+                        }
                         final ann = PolicyQueries.isNullableType(v.t) && !PolicyQueries.isNullableType(init.t) ? ": " + types.of(v.t) : "";
-                        decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + ann + " = " + expr(init));
+                        final line = (bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + ann + " = " + expr(init);
+                        if (sideStmts.length > 0) sideStmts.push(line) else decls.push(line);
                     }
                 case PlainDecl(v, init):
+                    if (valueExpr != null) {
+                        sideStmts.push(value);
+                        value = null;
+                        valueExpr = null;
+                    }
                     final rp = KotlinType.stdResultParams(v.t);
                     final rendered = (rp != null && isDirectResultCall(init))
                         ? renderCapturedResult(init, rp)
                         : expr(init);
-                    decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + rendered);
+                    final line = (bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + rendered;
+                    if (sideStmts.length > 0) sideStmts.push(line) else decls.push(line);
                 case OtherStatement(s, _, _):
                     // Every side-effect statement renders: an earlier
                     // assignment demotes to a plain statement so a multi-

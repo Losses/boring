@@ -2135,7 +2135,7 @@ class DartExpr {
         final bodyStmts = statementsOf(f.expr);
         final savedResultParams = currentResultParams;
         currentResultParams = DartType.stdResultParams(f.t);
-        if (bodyStmts.length == 1) {
+        if (bodyStmts.length == 1 && currentResultParams == null) {
             switch (bodyStmts[0].expr) {
                 case TReturn(r) if (r != null):
                     // A closure returning a nullable value into a non-null
