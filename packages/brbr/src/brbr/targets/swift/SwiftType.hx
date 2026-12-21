@@ -500,8 +500,8 @@ class SwiftType {
 		return PolicyQueries.classifyKey(t, symtab, ctx);
 	}
 
-	public static function canEmitOptionalDataClassEquality(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext, ?arguments:Array<IrType>):Bool {
-		var applied:Array<IrType> = arguments != null ? arguments : {
+	public static function canEmitOptionalDataClassEquality(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext, ?typeArgs:Array<IrType>):Bool {
+		var applied:Array<IrType> = typeArgs != null ? typeArgs : {
 			var arr:Array<IrType> = [];
 			var i = 0;
 			while (i < cls.typeParams.length) {

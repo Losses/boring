@@ -101,12 +101,12 @@ class SwiftRecordPlan {
 class SwiftComparisonPlan {
 	public static function select(
 		declaration:IrClassDecl,
-		arguments:Array<IrType>,
+		typeArgs:Array<IrType>,
 		request:SwiftComparisonRequest,
 		symtab:IrSymtab
 	):SwiftComparisonPlanResult {
 		var builder = new SwiftPlanBuilder(symtab, request);
-		return builder.realize(declaration, arguments, "");
+		return builder.realize(declaration, typeArgs, "");
 	}
 
 	public static function selectSchema(
@@ -152,7 +152,7 @@ private class SwiftPlanBuilder {
 		this.records = [];
 	}
 
-	public function realize(declaration:IrClassDecl, arguments:Array<IrType>, path:String):SwiftComparisonPlanResult {
+	public function realize(declaration:IrClassDecl, typeArgs:Array<IrType>, path:String):SwiftComparisonPlanResult {
 		var ri = 0;
 		while (ri < records.length) {
 			if (records[ri].declaration.fullName == declaration.fullName) {
@@ -161,7 +161,7 @@ private class SwiftPlanBuilder {
 			ri = ri + 1;
 		}
 
-		var realization = new SwiftRecordPlan(declaration, arguments.copy(), recordName(declaration));
+		var realization = new SwiftRecordPlan(declaration, typeArgs.copy(), recordName(declaration));
 		records.push(realization);
 
 		var fi = 0;

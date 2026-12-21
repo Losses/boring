@@ -168,6 +168,8 @@ class TsType {
 				arrayElement(params[0]) + "[]";
 			case "haxe.Exception":
 				"Error";
+			case "EReg":
+				"RegExp";
 			case "std.HashMap" if (params.length == 2):
 				"Map<" + of(params[0]) + ", " + of(params[1]) + ">";
 			case "haxe.io.Bytes":

@@ -689,6 +689,13 @@ class TsExpr {
 		if (ExprNorm.isNullExpr(init)) {
 			return true;
 		}
+		switch (varTy) {
+			case TNull(_):
+				return true;
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				return true;
+			case _:
+		}
 		return switch (init.kind) {
 			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems)): true;
 			case EObjectDecl(_): true;
@@ -1339,7 +1346,7 @@ class TsExpr {
 
 	function emitConst(c:IrConst):String {
 		return switch (c) {
-			case ICInt(v): Std.string(v);
+			case ICInt(v): Std.string(v | 0);
 			case ICFloat(s):
 				switch (s) {
 					case "least_nonzero": "Number.MIN_VALUE";
@@ -1748,6 +1755,13 @@ class TsExpr {
 		return null;
 	}
 
+	function isERegType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TClass(fullName, _): fullName == "EReg";
+			case _: false;
+		};
+	}
+
 	function emitInstanceCall(target:IrExpr, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
 		var tText = expr(target);
 
@@ -1755,6 +1769,18 @@ class TsExpr {
 		var folded = ExprNorm.asciiFoldWord(methodName, args);
 		if (folded != null) {
 			return ExprNorm.asciiFoldCallText(tText, folded);
+		}
+
+		// EReg instance methods (lowered to JS RegExp)
+		if (isERegType(target.ty)) {
+			return switch (methodName) {
+				case "match" if (args.length == 1):
+					tText + ".test(" + expr(args[0]) + ")";
+				case "replace" if (args.length == 2):
+					expr(args[0]) + ".replace(" + tText + ", " + expr(args[1]) + ")";
+				case _:
+					null;
+			};
 		}
 
 		// StringBuf instance methods
@@ -1832,6 +1858,8 @@ class TsExpr {
 					"((a, v) => { const i = a.indexOf(v); if (i < 0) return false; a.splice(i, 1); return true; })(" + tText + ", " + expr(args[0]) + ")";
 				case "contains" if (args.length == 1):
 					tText + ".includes(" + expr(args[0]) + ")";
+				case "pop" if (args.length == 0):
+					"(" + tText + ".pop() ?? null)";
 				case _:
 					null;
 			};
@@ -1880,6 +1908,9 @@ class TsExpr {
 		}
 		if (classFullName == "haxe.Exception") {
 			return "new Error(" + emitArgs(args) + ")";
+		}
+		if (classFullName == "EReg") {
+			return "new RegExp(" + emitArgs(args) + ")";
 		}
 		if (classFullName == "haxe.io.BytesBuffer") {
 			imports.runtime("BytesBuffer");
@@ -2602,6 +2633,8 @@ class TsExpr {
 				expr(args[0]) + ".startsWith(" + expr(args[1]) + ")";
 			case "endsWith" if (args.length == 2):
 				expr(args[0]) + ".endsWith(" + expr(args[1]) + ")";
+			case "contains" if (args.length == 2):
+				"(" + expr(args[0]) + ".includes(" + expr(args[1]) + "))";
 			case "trim" if (args.length == 1):
 				expr(args[0]) + ".trim()";
 			case "ltrim" if (args.length == 1):

@@ -333,6 +333,10 @@ class DartImports {
 		var i = 0;
 		while (i < s.length) {
 			var c = s.charCodeAt(i);
+			if (c == null) {
+				i = i + 1;
+				continue;
+			}
 			if (c >= "A".code && c <= "Z".code) {
 				if (i > 0) {
 					b.add("_");

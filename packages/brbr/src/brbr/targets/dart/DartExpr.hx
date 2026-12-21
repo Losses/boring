@@ -1668,7 +1668,10 @@ class DartExpr {
 				case 10: b.add("\\n");
 				case 13: b.add("\\r");
 				case 9: b.add("\\t");
-				case c: b.addChar(c);
+				case c:
+					if (c != null) {
+						b.addChar(c);
+					}
 			}
 			i = i + 1;
 		}
@@ -1686,7 +1689,10 @@ class DartExpr {
 				case 10: b.add("\\n");
 				case 13: b.add("\\r");
 				case 9: b.add("\\t");
-				case c: b.addChar(c);
+				case c:
+					if (c != null) {
+						b.addChar(c);
+					}
 			}
 			i = i + 1;
 		}

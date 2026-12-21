@@ -534,6 +534,10 @@ class DartTestHelper {
 		var i = 0;
 		while (i < s.length) {
 			var c = s.charCodeAt(i);
+			if (c == null) {
+				i = i + 1;
+				continue;
+			}
 			switch (c) {
 				case 39: b.add("\\'");
 				case 92: b.add("\\\\");

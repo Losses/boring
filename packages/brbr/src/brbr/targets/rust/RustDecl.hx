@@ -44,7 +44,7 @@ typedef RustExprHooks = {
 	valueTypeFunctionBody:(IrClassDecl, IrField, IrFunc, String)->Array<String>,
 	reserveName:String->Void,
 	setArgType:(String, String)->Void,
-	setFallible:(Bool, ?String, ?String, ?String)->Void,
+	setFallible:(Bool, Null<String>, Null<String>, Null<String>)->Void,
 	setReturnTypeName:String->Void,
 	setReturnType:Null<IrType>->Void,
 	setBorrowedByteFields:Array<String>->Void,
@@ -575,6 +575,10 @@ class RustDecl {
 		var i = 0;
 		while (i < s.length) {
 			var code = s.charCodeAt(i);
+			if (code == null) {
+				i = i + 1;
+				continue;
+			}
 			if (code >= 0x10000) {
 				var c = code - 0x10000;
 				out.push(0xD800 + (c >> 10));
@@ -1628,7 +1632,7 @@ class RustDecl {
 				imports.requireType("runtime.UString", "UString");
 				lines.push("    fn to_string(&self) -> UString {");
 				if (exprHooks != null) {
-					exprHooks.setFallible(false);
+					exprHooks.setFallible(false, null, null, null);
 				}
 				var receiverName = isStrRepr ? "self.0.clone()" : "self.0";
 				var bodyLines = requireValueTypeFunctionBody(cls, tsField, tsFn, receiverName);
@@ -1687,7 +1691,7 @@ class RustDecl {
 				var args = traitInfo.isUnary ? "self" : "self, rhs: " + name;
 				lines.push("    fn " + traitInfo.method + "(" + args + ") -> " + name + " {");
 				if (exprHooks != null) {
-					exprHooks.setFallible(false);
+					exprHooks.setFallible(false, null, null, null);
 				}
 				var bodyLines = requireValueTypeFunctionBody(cls, f, fn, "self.0");
 				var bi = 0;
@@ -2104,7 +2108,8 @@ class RustDecl {
 
 	static function unwrapReturn(e:IrExpr):IrExpr {
 		return switch (e.kind) {
-			case EReturn(inner) if (inner != null): inner;
+			case EReturn(inner):
+				inner != null ? inner : e;
 			default: e;
 		};
 	}
@@ -2726,7 +2731,7 @@ class RustDecl {
 			var j = 0;
 			while (j < v.length) {
 				var code = v.charCodeAt(j);
-				if (code < 0x20 || code == 0x7F) {
+				if (code == null || code < 0x20 || code == 0x7F) {
 					return false;
 				}
 				j = j + 1;
@@ -3577,7 +3582,7 @@ class RustDecl {
 			var okTy = types.of(resultRet.ok);
 			var errTy = types.of(resultRet.err);
 			if (exprHooks != null) {
-				exprHooks.setFallible(false);
+				exprHooks.setFallible(false, null, null, null);
 				exprHooks.setReturnTypeName("Result<" + okTy + ", " + errTy + ">");
 				exprHooks.setReturnType(fn.retTy);
 			}
@@ -3602,7 +3607,7 @@ class RustDecl {
 			return out;
 		}
 		if (exprHooks != null) {
-			exprHooks.setFallible(false);
+			exprHooks.setFallible(false, null, null, null);
 			exprHooks.setReturnTypeName("()");
 		}
 		var body = requireFunctionBody(cls, f, fn);

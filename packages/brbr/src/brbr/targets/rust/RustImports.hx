@@ -312,6 +312,9 @@ class RustImports {
 
 	static function isIdentChar(c:String):Bool {
 		var code = c.charCodeAt(0);
+		if (code == null) {
+			return false;
+		}
 		return c == "_"
 			|| (code >= "a".code && code <= "z".code)
 			|| (code >= "A".code && code <= "Z".code)
@@ -399,7 +402,7 @@ class RustImports {
 		var i = 0;
 		while (i < s.length) {
 			var c = s.charCodeAt(i);
-			if (c >= 97 && c <= 122) {
+			if (c != null && c >= 97 && c <= 122) {
 				isAllUpper = false;
 				break;
 			}
@@ -410,7 +413,7 @@ class RustImports {
 			var j = 0;
 			while (j < s.length) {
 				var c = s.charCodeAt(j);
-				if (c >= 65 && c <= 90) {
+				if (c != null && c >= 65 && c <= 90) {
 					hasLetter = true;
 				}
 				j = j + 1;
@@ -423,13 +426,14 @@ class RustImports {
 		while (k < s.length) {
 			var ch = s.charAt(k);
 			var code = s.charCodeAt(k);
-			var isUpper = code >= 65 && code <= 90;
-			if (isUpper) {
+			var isUpper = code != null && code >= 65 && code <= 90;
+			if (isUpper && code != null) {
 				if (k > 0) {
 					var prevCode = s.charCodeAt(k - 1);
-					var prevIsLowerOrDigit = (prevCode >= 97 && prevCode <= 122) || (prevCode >= 48 && prevCode <= 57);
-					var nextIsLower = (k + 1 < s.length) && (s.charCodeAt(k + 1) >= 97 && s.charCodeAt(k + 1) <= 122);
-					var prevIsUpper = prevCode >= 65 && prevCode <= 90;
+					var nextCode = k + 1 < s.length ? s.charCodeAt(k + 1) : null;
+					var prevIsLowerOrDigit = prevCode != null && ((prevCode >= 97 && prevCode <= 122) || (prevCode >= 48 && prevCode <= 57));
+					var nextIsLower = nextCode != null && nextCode >= 97 && nextCode <= 122;
+					var prevIsUpper = prevCode != null && prevCode >= 65 && prevCode <= 90;
 					if (prevIsLowerOrDigit || (prevIsUpper && nextIsLower)) {
 						buf.addChar("_".code);
 					}

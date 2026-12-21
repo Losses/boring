@@ -787,6 +787,41 @@ class Typer implements TypeHierarchy {
 			this.scope.popTypeParams();
 			i = i + 1;
 		}
+		// Second pass: re-resolve intersection typedefs now that all base typedefs are populated
+		// (handles forward-referenced `{ > Base, ... }` chains across modules).
+		var changed = true;
+		var pass = 0;
+		while (changed && pass < 8) {
+			changed = false;
+			var j = 0;
+			while (j < this.pendingTypedefs.length) {
+				var p = this.pendingTypedefs[j];
+				switch (p.decl.target) {
+					case TRIntersection(types, _):
+						this.scope.currentImports = p.imports;
+						this.scope.pushTypeParams(p.typed.typeParams);
+						var prevCount = 0;
+						switch (p.typed.target) {
+							case TyAnon(afs): prevCount = afs.length;
+							case _:
+						}
+						var resolved = resolveIntersectionTypes(types);
+						var newCount = 0;
+						switch (resolved) {
+							case TyAnon(afs): newCount = afs.length;
+							case _:
+						}
+						if (newCount > prevCount) {
+							p.typed.target = resolved;
+							changed = true;
+						}
+						this.scope.popTypeParams();
+					case _:
+				}
+				j = j + 1;
+			}
+			pass = pass + 1;
+		}
 	}
 
 	function resolveAllEnums():Void {
@@ -3589,7 +3624,9 @@ class Typer implements TypeHierarchy {
 		switch (TyUtil.follow(ty)) {
 			case TyClass(n, ps):
 				res = n == "Array" && ps.length == 1;
-			case TyAbstract(_, _, _), TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+			case TyNull(inner):
+				res = isArrayOrReadOnlyTy(inner);
+			case TyAbstract(_, _, _), TyVoid, TyBool, TyInt, TyFloat, TyString,
 				TyInterface(_, _), TyEnum(_, _), TyTypedef(_, _, _),
 				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
 				TyDynamic(_), TyTypeRef(_), TyError:
@@ -6123,7 +6160,9 @@ class Typer implements TypeHierarchy {
 				} else {
 					res = resolveForElemType(iterAst, u);
 				}
-			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+			case TyNull(inner):
+				res = resolveForElemType(iterAst, inner);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString,
 				TyInterface(_, _), TyEnum(_, _),
 				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
 				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:

@@ -144,8 +144,7 @@ class DeadInitializerMatchFusion {
 		final result:Array<IrSwitchCase> = [];
 		for (c in cases) {
 			final payload:Array<IrExpr> = [];
-			var value:Null<IrExpr> = null;
-			var valid = true;
+			final state:{value:Null<IrExpr>, valid:Bool} = {value: null, valid: true};
 			function visit(s:IrExpr):Void {
 				switch (s.kind) {
 					case EBlock(stmts):
@@ -159,19 +158,20 @@ class DeadInitializerMatchFusion {
 							case EEnumParameter(_, _, _, _) | ELocal(_):
 								payload.push(s);
 							case _:
-								valid = false;
+								state.valid = false;
 						}
 					case _:
 						final assigned = assignmentTo(s, id, unwrap);
-						if (assigned == null || value != null || readsLocal(assigned, id)) {
-							valid = false;
+						if (assigned == null || state.value != null || readsLocal(assigned, id)) {
+							state.valid = false;
 						} else {
-							value = assigned;
+							state.value = assigned;
 						}
 				}
 			}
 			visit(c.body);
-			if (!valid || value == null) {
+			final value = state.value;
+			if (!state.valid || value == null) {
 				return null;
 			}
 			final replacement:IrExpr = if (payload.length == 0) {

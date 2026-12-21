@@ -89,10 +89,10 @@ class SwiftCoerce {
 		admitsAbsence:Bool
 	):SwiftArrayPresenceForm {
 		return switch (optionality) {
-			case RequiredOperand if (presenceFact == GuardProvenPresent): ForceUnwrap;
-			case RequiredOperand: Bare;
-			case OptionalOperand if (admitsAbsence): Map;
-			case OptionalOperand: Unwrap;
+			case RequiredOperand:
+				presenceFact == GuardProvenPresent ? ForceUnwrap : Bare;
+			case OptionalOperand:
+				admitsAbsence ? Map : Unwrap;
 		};
 	}
 

@@ -235,21 +235,20 @@ class RustType {
 					return false;
 				}
 				visiting.push(key);
-				var target = view.getEnum(fullName);
-				if (target == null) {
-					return false;
-				}
-				var ci = 0;
-				while (ci < target.ctors.length) {
-					var ctor = target.ctors[ci];
-					var ai = 0;
-					while (ai < ctor.args.length) {
-						if (typeReachesEnumDirectly(root, ctor.args[ai].ty, visiting, depth + 1)) {
-							return true;
+				final target = view.getEnum(fullName);
+				if (target != null) {
+					var ci = 0;
+					while (ci < target.ctors.length) {
+						var ctor = target.ctors[ci];
+						var ai = 0;
+						while (ai < ctor.args.length) {
+							if (typeReachesEnumDirectly(root, ctor.args[ai].ty, visiting, depth + 1)) {
+								return true;
+							}
+							ai = ai + 1;
 						}
-						ai = ai + 1;
+						ci = ci + 1;
 					}
-					ci = ci + 1;
 				}
 				false;
 			case TClass(fullName, _):

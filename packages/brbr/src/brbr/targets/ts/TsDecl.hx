@@ -577,7 +577,7 @@ class TsDecl {
 
 	static function specialClassPath(fullName:String):Bool {
 		return switch (fullName) {
-			case "String", "std.StringBuf", "StringBuf", "Array", "haxe.Exception",
+			case "String", "std.StringBuf", "StringBuf", "Array", "haxe.Exception", "EReg",
 				"haxe.io.Bytes", "haxe.io.BytesBuffer",
 				"std.SortedMap", "std.SortedMapBuilder",
 				"std.SortedSet", "std.SortedSetBuilder":
@@ -1436,6 +1436,8 @@ class TsDecl {
 	public function typedefDecl(def:IrTypedefDecl):String {
 		imports.declareLocal(def.name);
 		return switch (def.target) {
+			case TFn(_, _):
+				functionTypeDecl(def);
 			case TAnon(_, fields):
 				var sorted = PolicyQueries.sortedAnonFields(fields);
 				var fieldLines:Array<String> = [];

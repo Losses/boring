@@ -179,7 +179,7 @@ class RustExpr {
 			setArgType: function(name:String, ty:String):Void {
 				self.setArgType(name, ty);
 			},
-			setFallible: function(fallible:Bool, ?errorName:String, ?errorMod:String, ?overflow:String):Void {
+			setFallible: function(fallible:Bool, errorName:Null<String>, errorMod:Null<String>, overflow:Null<String>):Void {
 				self.isFallible = fallible;
 				self.errorTypeName = errorName;
 				self.errorTypeModuleName = errorMod;

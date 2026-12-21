@@ -202,15 +202,6 @@ class DefaultArgPass {
 			}
 			i = i + 1;
 		}
-		if (countForName(fieldName) == 1) {
-			var j = 0;
-			while (j < entries.length) {
-				if (entries[j].fieldName == fieldName) {
-					return entries[j].defaults;
-				}
-				j = j + 1;
-			}
-		}
 		return null;
 	}
 

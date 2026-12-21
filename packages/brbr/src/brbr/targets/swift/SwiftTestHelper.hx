@@ -325,7 +325,10 @@ class SwiftTestHelper {
 				case 11: b.add('\\u{000B}');
 				case 12: b.add('\\u{000C}');
 				case 1: b.add('\\u{0001}');
-				case c: b.addChar(c);
+				case c:
+					if (c != null) {
+						b.addChar(c);
+					}
 			}
 			i = i + 1;
 		}

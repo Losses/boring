@@ -2125,10 +2125,15 @@ class KotlinDecl {
 				}
 				i = i + 1;
 			}
-			cur = cur.superClass != null ? switch (cur.superClass) {
-				case TClass(parentFullName, _): view.getClass(parentFullName);
-				case _: null;
-			} : null;
+			var next:Null<IrClassDecl> = null;
+			if (cur.superClass != null) {
+				switch (cur.superClass) {
+					case TClass(parentFullName, _):
+						next = view.getClass(parentFullName);
+					case _:
+				}
+			}
+			cur = next;
 		}
 		return false;
 	}
