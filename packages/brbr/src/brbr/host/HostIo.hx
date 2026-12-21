@@ -1,0 +1,129 @@
+package brbr.host;
+
+import bir.IrTypes.BirResult;
+
+/**
+ * Thin host I/O abstraction for the standalone brbr compiler.
+ *
+ * This is the ONLY file in packages/brbr permitted to use
+ * `#if (haxe && !boring_selfhost)` so Stage-0 OCaml Haxe builds route through
+ * `sys.io.File` / `sys.FileSystem` / `Sys`, while native self-hosted Boring
+ * builds route through `std.Fs`.
+ */
+class HostIo {
+	public static function readFile(path:String):BirResult<String, String> {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		if (!sys.FileSystem.exists(path)) {
+			return Err("file not found: " + path);
+		}
+		return try {
+			Ok(sys.io.File.getContent(path));
+		} catch (e:haxe.Exception) {
+			Err("failed to read " + path + ": " + e.message);
+		};
+		#else
+		return Err("HostIo.readFile unavailable without sys target: " + path);
+		#end
+		#else
+		return switch (std.Fs.readText(path)) {
+			case Ok(content): Ok(content);
+			case Err(err): Err(err);
+		};
+		#end
+	}
+
+	public static function writeFile(path:String, content:String):BirResult<Bool, String> {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		var dir = parentDir(path);
+		if (dir.length > 0 && !sys.FileSystem.exists(dir)) {
+			var mkRes = createDirRecursive(dir);
+			switch (mkRes) {
+				case Err(msg):
+					return Err(msg);
+				case Ok(_):
+			}
+		}
+		return try {
+			sys.io.File.saveContent(path, content);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to write " + path + ": " + e.message);
+		};
+		#else
+		return Err("HostIo.writeFile unavailable without sys target: " + path);
+		#end
+		#else
+		return switch (std.Fs.writeText(path, content)) {
+			case Ok(_): Ok(true);
+			case Err(err): Err(err);
+		};
+		#end
+	}
+
+	public static function exists(path:String):Bool {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		return sys.FileSystem.exists(path);
+		#else
+		return false;
+		#end
+		#else
+		return std.Fs.exists(path);
+		#end
+	}
+
+	public static function createDirRecursive(path:String):BirResult<Bool, String> {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		return try {
+			sys.FileSystem.createDirectory(path);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to create directory " + path + ": " + e.message);
+		};
+		#else
+		return Err("HostIo.createDirRecursive unavailable without sys target: " + path);
+		#end
+		#else
+		return switch (std.Fs.createDirAll(path)) {
+			case Ok(_): Ok(true);
+			case Err(err): Err(err);
+		};
+		#end
+	}
+
+	public static function args():Array<String> {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		return Sys.args();
+		#else
+		return [];
+		#end
+		#else
+		return [];
+		#end
+	}
+
+	public static function printLine(line:String):Void {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		Sys.println(line);
+		#else
+		trace(line);
+		#end
+		#else
+		Sys.println(line);
+		#end
+	}
+
+	public static function parentDir(path:String):String {
+		var normalized = StringTools.replace(path, "\\", "/");
+		var idx = normalized.lastIndexOf("/");
+		if (idx <= 0) {
+			return "";
+		}
+		return normalized.substr(0, idx);
+	}
+}

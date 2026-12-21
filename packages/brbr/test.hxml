@@ -1,0 +1,5 @@
+-cp src
+-cp ../bir/src
+-main brbr.BrbrTests
+-D analyzer-optimize
+--interp

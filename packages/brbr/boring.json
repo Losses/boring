@@ -1,0 +1,85 @@
+{
+  "outRoot": "../../out/brbr",
+  "resultsDir": "../../out/brbr/test-results",
+  "baseline": "haxe",
+  "sourceRoots": [
+    "src",
+    "../bir/src"
+  ],
+  "sourceSets": {
+    "brbr": {
+      "types": [
+        "brbr.host.HostIo",
+        "brbr.ir.IrView",
+        "brbr.pipeline.CompileContext",
+        "brbr.pipeline.EmitSink",
+        "brbr.pipeline.Pipeline",
+        "brbr.policy.SemanticPolicy",
+        "brbr.policy.FloatPrecisionPolicy",
+        "brbr.policy.PlaceWritePolicy",
+        "brbr.policy.FloatPrecision",
+        "brbr.policy.PlacePlan",
+        "brbr.policy.AssignTargetPlan",
+        "brbr.policy.ComparatorPlan",
+        "brbr.policy.FusionPlan",
+        "brbr.policy.VarFusionPlan",
+        "brbr.policy.ValueTypePlan",
+        "brbr.policy.LoweredValue",
+        "brbr.policy.Destination",
+        "brbr.policy.PolicyQueries"
+      ]
+    },
+    "brbr-tests": {
+      "types": [
+        "brbr.BrbrTests"
+      ]
+    }
+  },
+  "bundles": [
+    {
+      "id": "haxe-interp",
+      "target": "haxe",
+      "sourceSet": "brbr-tests",
+      "haxeArgs": [
+        "-cp",
+        "src",
+        "-cp",
+        "../bir/src",
+        "-main",
+        "brbr.BrbrTests",
+        "-D",
+        "analyzer-optimize",
+        "--interp"
+      ],
+      "package": {
+        "name": "boring-brbr",
+        "version": "0.1.0",
+        "license": "MIT"
+      },
+      "test": true
+    },
+    {
+      "id": "haxe-js",
+      "target": "haxe",
+      "sourceSet": "brbr-tests",
+      "haxeArgs": [
+        "-cp",
+        "src",
+        "-cp",
+        "../bir/src",
+        "-main",
+        "brbr.BrbrTests",
+        "-js",
+        "../../out/brbr/haxe/gen/brbr-tests.js",
+        "-D",
+        "analyzer-optimize"
+      ],
+      "package": {
+        "name": "boring-brbr",
+        "version": "0.1.0",
+        "license": "MIT"
+      },
+      "test": false
+    }
+  ]
+}
