@@ -14,6 +14,9 @@ import typer.Token.Token;
 import typer.Token.TokenKind;
 import typer.TypedAst.TypedClassDecl;
 import typer.TypedAst.TypedEnumDecl;
+import typer.TypedAst.TypedExpr;
+import typer.TypedAst.TypedExprKind;
+import typer.TypedAst.TypedFieldKind;
 import typer.TypedAst.TypedModule;
 import typer.TypedAst.TypedProgram;
 import typer.TypedAst.TypedTypeDecl;
@@ -39,6 +42,7 @@ class TyperTests {
 		testParser();
 		testUnifier();
 		testTyperAndPatternChecker();
+		testBuiltinMacrosAndDataClassToString();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -478,5 +482,198 @@ class TyperTests {
 			case Ok(_): false;
 			case Err(_): true;
 		};
+	}
+
+	static function testBuiltinMacrosAndDataClassToString():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools { public static function try_<T, E>(e:Result<T, E>):T { return switch (e) { case Ok(v): v; case Err(_): throw 0; }; } }"
+		].join("\n");
+		var appSrc = [
+			"package m;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"import std.RecordCopy;",
+			"import std.RecordEq;",
+			"import std.RecordStr;",
+			"@:dataClass",
+			"class Point {",
+			"    public final x:Int;",
+			"    public final y:Int;",
+			"    public function new(x:Int, y:Int) { this.x = x; this.y = y; }",
+			"}",
+			"class MacroSample {",
+			"    public static function wrapErr(e:Int):String { return Std.string(e); }",
+			"    public static function useTry(r:Result<Int, String>):Result<Int, String> {",
+			"        var v = ResultTools.try_(r);",
+			"        return Ok(v + 1);",
+			"    }",
+			"    public static function useTryMap(r:Result<Int, Int>):Result<Int, String> {",
+			"        var v = ResultTools.tryMap(r, wrapErr);",
+			"        return Ok(v);",
+			"    }",
+			"    public static function useAnonCopy(r:{var a:Int; var b:String;}):{var a:Int; var b:String;} {",
+			"        return RecordCopy.copy(r, a = 2);",
+			"    }",
+			"    public static function useClassCopy(p:Point):Point {",
+			"        return RecordCopy.copy(p, x = 9);",
+			"    }",
+			"    public static function useEq(a:Point, b:Point):Bool {",
+			"        return RecordEq.eq(a, b);",
+			"    }",
+			"    public static function useStr(p:Point):String {",
+			"        return RecordStr.str(p);",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var resAst = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), diags);
+		var appAst = parseSource(appSrc, "m/MacroSample.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([resAst, appAst], diags);
+
+		var pointCls = findClass(prog, "m.Point");
+		assertTrue(pointCls != null, "macro test finds m.Point");
+		if (pointCls != null) {
+			var toStrBody = findMethodBody(pointCls, "toString");
+			assertTrue(toStrBody != null, "dataClass synthesizes toString");
+			if (toStrBody != null) {
+				assertTrue(exprHasBinOp(toStrBody), "dataClass toString emits BOAdd concat, not bare class name");
+			}
+		}
+
+		var sampleCls = findClass(prog, "m.MacroSample");
+		assertTrue(sampleCls != null, "macro test finds m.MacroSample");
+		if (sampleCls != null) {
+			var tryBody = findStaticMethodBody(sampleCls, "useTry");
+			assertTrue(tryBody != null && exprHasSwitch(tryBody), "ResultTools.try_ lowers to TSwitch");
+			var tryMapBody = findStaticMethodBody(sampleCls, "useTryMap");
+			assertTrue(tryMapBody != null && exprHasSwitch(tryMapBody), "ResultTools.tryMap lowers to TSwitch");
+			var anonCopyBody = findStaticMethodBody(sampleCls, "useAnonCopy");
+			assertTrue(anonCopyBody != null && exprHasObjectDecl(anonCopyBody), "RecordCopy.copy(anon) lowers to TObjectDecl");
+			var clsCopyBody = findStaticMethodBody(sampleCls, "useClassCopy");
+			assertTrue(clsCopyBody != null && exprHasNew(clsCopyBody), "RecordCopy.copy(dataClass) lowers to TNew");
+			var eqBody = findStaticMethodBody(sampleCls, "useEq");
+			assertTrue(eqBody != null && exprHasBinOp(eqBody), "RecordEq.eq lowers to BOAnd/BOEq");
+			var strBody = findStaticMethodBody(sampleCls, "useStr");
+			assertTrue(strBody != null && exprHasBinOp(strBody), "RecordStr.str lowers to BOAdd concat");
+		}
+	}
+
+	static function findClass(prog:TypedProgram, fullName:String):Null<TypedClassDecl> {
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			var m = prog.modules[mi];
+			var di = 0;
+			while (di < m.types.length) {
+				switch (m.types[di]) {
+					case TTDClass(c):
+						if (c.fullName == fullName) return c;
+					case TTDInterface(_), TTDEnum(_), TTDTypedef(_), TTDAbstract(_):
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return null;
+	}
+
+	static function findMethodBody(cls:TypedClassDecl, name:String):Null<TypedExpr> {
+		var i = 0;
+		while (i < cls.fields.length) {
+			if (cls.fields[i].name == name) {
+				switch (cls.fields[i].kind) {
+					case TFKMethod(fn): return fn.body;
+					case TFKVar(_):
+				}
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function findStaticMethodBody(cls:TypedClassDecl, name:String):Null<TypedExpr> {
+		var i = 0;
+		while (i < cls.statics.length) {
+			if (cls.statics[i].name == name) {
+				switch (cls.statics[i].kind) {
+					case TFKMethod(fn): return fn.body;
+					case TFKVar(_):
+				}
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function exprHasSwitch(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TSwitch(_, _, _): true;
+			case TBlock(stmts): anyExprMatches(stmts, 1);
+			case TVar(_, init): init != null && exprHasSwitch(init);
+			case TReturn(v): v != null && exprHasSwitch(v);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_), TIf(_, _, _),
+				TWhile(_, _, _), TTry(_, _), TBreak, TContinue, TThrow(_), TCast(_, _),
+				TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _): false;
+		};
+	}
+
+	static function exprHasObjectDecl(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TObjectDecl(_): true;
+			case TBlock(stmts): anyExprMatches(stmts, 2);
+			case TReturn(v): v != null && exprHasObjectDecl(v);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TBreak,
+				TContinue, TThrow(_), TCast(_, _), TArrayDecl(_), TTypeExpr(_),
+				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _): false;
+		};
+	}
+
+	static function exprHasNew(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TNew(_, _, _): true;
+			case TBlock(stmts): anyExprMatches(stmts, 3);
+			case TReturn(v): v != null && exprHasNew(v);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TFunction(_), TVar(_, _), TIf(_, _, _),
+				TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_), TTypeExpr(_),
+				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _): false;
+		};
+	}
+
+	static function exprHasBinOp(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TBinOp(_, _, _): true;
+			case TBlock(stmts): anyExprMatches(stmts, 4);
+			case TReturn(v): v != null && exprHasBinOp(v);
+			case TConst(_), TLocal(_), TArray(_, _), TUnOp(_, _, _), TField(_, _, _),
+				TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _), TIf(_, _, _),
+				TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_), TTypeExpr(_),
+				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _): false;
+		};
+	}
+
+	static function anyExprMatches(stmts:Array<TypedExpr>, mode:Int):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			var hit = if (mode == 1) {
+				exprHasSwitch(stmts[i]);
+			} else if (mode == 2) {
+				exprHasObjectDecl(stmts[i]);
+			} else if (mode == 3) {
+				exprHasNew(stmts[i]);
+			} else {
+				exprHasBinOp(stmts[i]);
+			};
+			if (hit) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 }

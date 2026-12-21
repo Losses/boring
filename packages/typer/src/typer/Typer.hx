@@ -127,6 +127,8 @@ class Typer implements TypeHierarchy {
 	final pendingTypedefs:Array<PendingTypedef>;
 	final pendingAbstracts:Array<PendingAbstract>;
 	final pendingBodies:Array<PendingFieldBody>;
+	final pendingSynthToStrings:Array<{cls:TypedClassDecl, func:TypedFunc, span:Span}>;
+	var nextResultTempId:Int;
 
 	public function new(diags:Array<Diagnostic>) {
 		this.scope = new Scope();
@@ -145,6 +147,8 @@ class Typer implements TypeHierarchy {
 		this.pendingTypedefs = [];
 		this.pendingAbstracts = [];
 		this.pendingBodies = [];
+		this.pendingSynthToStrings = [];
+		this.nextResultTempId = 0;
 		this.unifier.hierarchy = this;
 	}
 
@@ -223,6 +227,7 @@ class Typer implements TypeHierarchy {
 		resolveAllAbstracts();
 		resolveAllInterfaces();
 		resolveAllClasses();
+		populateSynthToStrings();
 
 		// Pass 3: Type all field initializers and method bodies
 		typeAllBodies();
@@ -922,8 +927,9 @@ class Typer implements TypeHierarchy {
 			}
 
 			// Synthesize toString():String for @:dataClass or singleton records matching std.RecordMember.build()
+			var isDataCls = AstMeta.isDataClass(p.decl.meta);
 			var isSingleton = !hasInstanceField && hasSelfStatic;
-			if (!p.decl.isExtern && !hasToString && (AstMeta.isDataClass(p.decl.meta) || isSingleton)) {
+			if (!p.decl.isExtern && !hasToString && (isDataCls || isSingleton)) {
 				var synthMeta:Array<MetaEntry> = [{name: "recordMember", isColon: true, params: [], span: p.decl.span}];
 				var synthFunc:TypedFunc = {
 					args: [],
@@ -941,6 +947,9 @@ class Typer implements TypeHierarchy {
 					},
 					span: p.decl.span
 				};
+				if (isDataCls) {
+					this.pendingSynthToStrings.push({cls: cls, func: synthFunc, span: p.decl.span});
+				}
 				cls.fields.push({
 					name: "toString",
 					meta: synthMeta,
@@ -2063,7 +2072,7 @@ class Typer implements TypeHierarchy {
 					fieldTy = efFollow;
 				} else if (Unifier.isNullType(efFollow) && !Unifier.isNullType(fieldTy)) {
 					var fFollow = TyUtil.followMono(fieldTy);
-					var fCanon = TyUtil.formatCanonical(fFollow);
+					var fCanon = TyUtil.formatCanonical(TyUtil.follow(fFollow));
 					var eCanon = TyUtil.formatCanonical(efUnwrapped);
 					if ((isFloatTy(efUnwrapped) && (isFloatTy(fFollow) || isIntTy(fFollow)))
 						|| (fCanon != eCanon && this.unifier.isSubtype(fFollow, efUnwrapped))) {
@@ -2995,16 +3004,493 @@ class Typer implements TypeHierarchy {
 		return fRet;
 	}
 
+	function hasUsingImport(shortName:String, fullName:String):Bool {
+		var imps = this.scope.currentImports;
+		if (imps == null) return false;
+		var i = 0;
+		while (i < imps.usings.length) {
+			var u = imps.usings[i];
+			if (u == shortName || u == fullName) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	function unwrapResultErrType(ty:Ty):Null<Ty> {
+		var resolved = TyUtil.follow(ty);
+		var res:Null<Ty> = null;
+		switch (resolved) {
+			case TyEnum(path, params):
+				res = ((path == "std.Result" || path == "Result") && params.length >= 2) ? params[1] : null;
+			case TyAbstract(path, params, underlying):
+				res = ((path == "std.Result" || path == "Result") && params.length >= 2) ? params[1] : unwrapResultErrType(underlying);
+			case TyTypedef(path, params, target):
+				res = ((path == "std.Result" || path == "Result") && params.length >= 2) ? params[1] : unwrapResultErrType(target);
+			case TyClass(path, params):
+				res = ((path == "std.Result" || path == "Result") && params.length >= 2) ? params[1] : null;
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyAnon(_), TyFn(_, _),
+				TyParam(_), TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function buildResultTryExpr(exprAst:Expr, mapErrAst:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
+		var okTy = this.scope.allocMono();
+		var errTy = this.scope.allocMono();
+		var resultTy = Ty.TyEnum("std.Result", [okTy, errTy]);
+		var tExpr = inferExpr(exprAst, resultTy);
+		this.unifier.unify(tExpr.ty, resultTy);
+		var curRet = this.scope.currentReturnTy();
+		if (mapErrAst == null && curRet != null) {
+			var curErrTy = unwrapResultErrType(curRet);
+			if (curErrTy != null) {
+				this.unifier.unify(errTy, curErrTy);
+			}
+		}
+		var resolvedOk = TyUtil.followMono(okTy);
+		var resolvedErr = TyUtil.followMono(errTy);
+
+		var id = this.nextResultTempId;
+		this.nextResultTempId = id + 1;
+		var okVar = this.scope.allocVar("__boring_ok_" + id, resolvedOk, false, FloatRole.FRNone, sp);
+		var errVar = this.scope.allocVar("__boring_err_" + id, resolvedErr, false, FloatRole.FRNone, sp);
+
+		var okExtract = mkExpr(TypedExprKind.TEnumParameter(tExpr, "std.Result", "Ok", 0), resolvedOk, sp);
+		var okBind = mkExpr(TypedExprKind.TVar(okVar, okExtract), resolvedOk, sp);
+		var okLocal = mkExpr(TypedExprKind.TLocal(okVar), resolvedOk, sp);
+		var okCase:TypedSwitchCase = {
+			values: [mkExpr(TypedExprKind.TEnumIndex(mkExpr(TypedExprKind.TConst(TypedConst.TCInt(0)), Ty.TyInt, sp)), resultTy, sp)],
+			body: mkExpr(TypedExprKind.TBlock([okBind, okLocal]), resolvedOk, sp),
+			span: sp
+		};
+
+		var errExtract = mkExpr(TypedExprKind.TEnumParameter(tExpr, "std.Result", "Err", 0), resolvedErr, sp);
+		var errBind = mkExpr(TypedExprKind.TVar(errVar, errExtract), resolvedErr, sp);
+		var errLocal = mkExpr(TypedExprKind.TLocal(errVar), resolvedErr, sp);
+		var errOutTy:Ty = resolvedErr;
+		var errPayload:TypedExpr = errLocal;
+		if (mapErrAst != null) {
+			var mappedErrTy = this.scope.allocMono();
+			if (curRet != null) {
+				var curErrMapTy = unwrapResultErrType(curRet);
+				if (curErrMapTy != null) {
+					this.unifier.unify(mappedErrTy, curErrMapTy);
+				}
+			}
+			var mapFnTy = Ty.TyFn([{name: "e", ty: resolvedErr, isOptional: false}], mappedErrTy);
+			var tMapErr = inferExpr(mapErrAst, mapFnTy);
+			this.unifier.unify(tMapErr.ty, mapFnTy);
+			errOutTy = TyUtil.followMono(mappedErrTy);
+			errPayload = mkExpr(TypedExprKind.TCall(tMapErr, [errLocal]), errOutTy, sp);
+		}
+		var retOkTy = curRet != null ? unwrapResultOkType(curRet) : resolvedOk;
+		var retResultTy = Ty.TyEnum("std.Result", [retOkTy, errOutTy]);
+		var errCtorTy = Ty.TyFn([{name: "error", ty: errOutTy, isOptional: false}], retResultTy);
+		var errCtorRef = mkExpr(TypedExprKind.TField(mkExpr(TypedExprKind.TTypeExpr("std.Result"), retResultTy, sp), "Err", false), errCtorTy, sp);
+		var errCall = mkExpr(TypedExprKind.TCall(errCtorRef, [errPayload]), retResultTy, sp);
+		var errRet = mkExpr(TypedExprKind.TReturn(errCall), Ty.TyVoid, sp);
+		var errCase:TypedSwitchCase = {
+			values: [mkExpr(TypedExprKind.TEnumIndex(mkExpr(TypedExprKind.TConst(TypedConst.TCInt(1)), Ty.TyInt, sp)), resultTy, sp)],
+			body: mkExpr(TypedExprKind.TBlock([errBind, errRet]), Ty.TyVoid, sp),
+			span: sp
+		};
+
+		if (expected != null) {
+			this.unifier.unify(expected, okTy);
+		}
+		var switchSubj = mkExpr(TypedExprKind.TEnumIndex(tExpr), Ty.TyInt, tExpr.span);
+		return mkExpr(TypedExprKind.TSwitch(switchSubj, [okCase, errCase], null), TyUtil.followMono(okTy), sp);
+	}
+
+	function parseRecordCopyOverrides(overrideAsts:Array<Expr>):HashMap<String, Expr> {
+		var map = new HashMap<String, Expr>();
+		var i = 0;
+		while (i < overrideAsts.length) {
+			var arg = overrideAsts[i];
+			switch (arg.kind) {
+				case EBinOp(op, left, right):
+					switch (op) {
+						case BOAssign:
+							switch (left.kind) {
+								case EIdent(name):
+									map.set(name, right);
+								case EInt(_, _), EFloat(_), EString(_), EInterpString(_), EBool(_),
+									ENull, ERegex(_, _), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+									EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+									EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), EBlock(_),
+									EIf(_, _, _), ETernary(_, _, _), ESwitch(_, _, _), EFor(_, _, _),
+									EWhile(_, _, _), EBreak, EContinue, EReturn(_), ETry(_, _),
+									EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
+									ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+							}
+						case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr, BOEq, BONe,
+							BOLt, BOLe, BOGt, BOGe, BOBitAnd, BOBitOr, BOBitXor, BOShl,
+							BOShr, BOUShr, BONullCoalesce, BOInterval, BOIn, BOAssignOp(_):
+					}
+				case EInt(_, _), EFloat(_), EString(_), EInterpString(_), EBool(_),
+					ENull, ERegex(_, _), EIdent(_), EThis, ESuper, EField(_, _, _),
+					EIndex(_, _), EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+					EUnOp(_, _, _), EParent(_), EBlock(_), EIf(_, _, _), ETernary(_, _, _),
+					ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue,
+					EReturn(_), ETry(_, _), EThrow(_), ELocalVar(_, _, _, _),
+					EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+					EUntyped(_), EMeta(_, _):
+			}
+			i = i + 1;
+		}
+		return map;
+	}
+
+	function buildRecordCopyExpr(receiverAst:Expr, overrideAsts:Array<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
+		var tReceiver = inferExpr(receiverAst, null);
+		var overrides = parseRecordCopyOverrides(overrideAsts);
+		var followed = TyUtil.follow(tReceiver.ty);
+		var res:Null<TypedExpr> = null;
+		switch (followed) {
+			case TyAnon(fields):
+				var objFields:Array<TypedObjectField> = [];
+				var outTyFields:Array<AnonField> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					var ov = overrides.get(f.name);
+					var valExpr = if (ov != null) {
+						inferExpr(ov, f.ty);
+					} else {
+						mkExpr(TypedExprKind.TField(tReceiver, f.name, false), f.ty, receiverAst.span);
+					};
+					objFields.push({name: f.name, expr: valExpr, span: valExpr.span});
+					outTyFields.push({name: f.name, ty: f.ty, isOptional: f.isOptional, isFinal: f.isFinal});
+					fi = fi + 1;
+				}
+				var resTy = Ty.TyAnon(outTyFields);
+				if (expected != null) {
+					this.unifier.unify(expected, resTy);
+				}
+				res = mkExpr(TypedExprKind.TObjectDecl(objFields), resTy, sp);
+			case TyClass(fullName, typeParams):
+				var cls = this.classesByName.get(fullName);
+				if (cls != null && cls.reprRole == ReprRole.RRDataClass && cls.ctor != null) {
+					var ctorArgs = extractFnArgs(cls.ctor.ty);
+					var newArgs:Array<TypedExpr> = [];
+					var ai = 0;
+					while (ai < ctorArgs.length) {
+						var ca = ctorArgs[ai];
+						var ov = overrides.get(ca.name);
+						var argExpr = if (ov != null) {
+							inferExpr(ov, ca.ty);
+						} else {
+							mkExpr(TypedExprKind.TField(tReceiver, ca.name, false), ca.ty, receiverAst.span);
+						};
+						newArgs.push(argExpr);
+						ai = ai + 1;
+					}
+					if (expected != null) {
+						this.unifier.unify(expected, followed);
+					}
+					res = mkExpr(TypedExprKind.TNew(fullName, typeParams, newArgs), followed, sp);
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		if (res != null) {
+			return res;
+		}
+		return tReceiver;
+	}
+
+	function extractFnArgs(ty:Ty):Array<FnArg> {
+		var res:Array<FnArg> = [];
+		switch (TyUtil.follow(ty)) {
+			case TyFn(args, _):
+				res = args;
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+				TyParam(_), TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = [];
+		}
+		return res;
+	}
+
+	function buildClassRecordShape(cls:TypedClassDecl):Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> {
+		if (cls.ctor == null) return null;
+		var ctorArgs = extractFnArgs(cls.ctor.ty);
+		if (ctorArgs.length == 0) return null;
+		var entries:Array<{name:String, ty:Ty, order:Int}> = [];
+		var ai = 0;
+		while (ai < ctorArgs.length) {
+			var argName = ctorArgs[ai].name;
+			var fi = 0;
+			while (fi < cls.fields.length) {
+				var f = cls.fields[fi];
+				if (f.name == argName) {
+					entries.push({name: f.name, ty: f.ty, order: f.declOrder});
+					break;
+				}
+				fi = fi + 1;
+			}
+			ai = ai + 1;
+		}
+		if (entries.length == 0) return null;
+		var i = 0;
+		while (i < entries.length) {
+			var j = i + 1;
+			while (j < entries.length) {
+				if (entries[i].order > entries[j].order) {
+					var tmp = entries[i];
+					entries[i] = entries[j];
+					entries[j] = tmp;
+				}
+				j = j + 1;
+			}
+			i = i + 1;
+		}
+		var names:Array<String> = [];
+		var fieldTypes:Array<Ty> = [];
+		var k = 0;
+		while (k < entries.length) {
+			names.push(entries[k].name);
+			fieldTypes.push(entries[k].ty);
+			k = k + 1;
+		}
+		return {names: names, fieldTypes: fieldTypes, isClass: true, name: cls.name};
+	}
+
+	function extractRecordShape(ty:Ty):Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> {
+		var res:Null<{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}> = null;
+		switch (TyUtil.follow(ty)) {
+			case TyAnon(fields):
+				var names:Array<String> = [];
+				var fieldTypes:Array<Ty> = [];
+				var i = 0;
+				while (i < fields.length) {
+					names.push(fields[i].name);
+					fieldTypes.push(fields[i].ty);
+					i = i + 1;
+				}
+				res = {names: names, fieldTypes: fieldTypes, isClass: false, name: ""};
+			case TyClass(fullName, _):
+				var cls = this.classesByName.get(fullName);
+				if (cls != null && cls.reprRole == ReprRole.RRDataClass) {
+					res = buildClassRecordShape(cls);
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function buildRecordEqExpr(aAst:Expr, bAst:Expr, expected:Null<Ty>, sp:Span):TypedExpr {
+		var tA = inferExpr(aAst, null);
+		var tB = inferExpr(bAst, tA.ty);
+		var shape = extractRecordShape(tA.ty);
+		if (expected != null) {
+			this.unifier.unify(expected, Ty.TyBool);
+		}
+		if (shape == null || shape.names.length == 0) {
+			return mkExpr(TypedExprKind.TConst(TypedConst.TCBool(true)), Ty.TyBool, sp);
+		}
+		var out:Null<TypedExpr> = null;
+		var i = 0;
+		while (i < shape.names.length) {
+			var fName = shape.names[i];
+			var fTy = shape.fieldTypes[i];
+			var readA = mkExpr(TypedExprKind.TField(tA, fName, false), fTy, aAst.span);
+			var readB = mkExpr(TypedExprKind.TField(tB, fName, false), fTy, bAst.span);
+			var cmp = mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, readA, readB), Ty.TyBool, sp);
+			out = out == null ? cmp : mkExpr(TypedExprKind.TBinOp(BinOp.BOAnd, out, cmp), Ty.TyBool, sp);
+			i = i + 1;
+		}
+		return out != null ? out : mkExpr(TypedExprKind.TConst(TypedConst.TCBool(true)), Ty.TyBool, sp);
+	}
+
+	function shouldCallToStringOnField(ty:Ty):Bool {
+		var inner = Unifier.unwrapNull(TyUtil.follow(ty));
+		var res = false;
+		switch (TyUtil.follow(inner)) {
+			case TyClass(fullName, _):
+				var cls = this.classesByName.get(fullName);
+				if (cls != null && cls.reprRole == ReprRole.RRDataClass) {
+					res = true;
+				}
+			case TyInterface(fullName, _):
+				var iface = this.classesByName.get(fullName);
+				if (iface != null) {
+					var fi = 0;
+					while (fi < iface.fields.length) {
+						var f = iface.fields[fi];
+						if (f.name == "toString") {
+							switch (TyUtil.follow(f.ty)) {
+								case TyFn(fArgs, fRet):
+									if (fArgs.length == 0 && isStringTy(fRet)) {
+										res = true;
+									}
+								case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+									TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+									TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+									TyParam(_), TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+							}
+						}
+						fi = fi + 1;
+					}
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyEnum(_, _), TyAbstract(_, _, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
+	function shouldCallStdStringOnField(ty:Ty):Bool {
+		var inner = Unifier.unwrapNull(TyUtil.follow(ty));
+		var res = false;
+		switch (TyUtil.follow(inner)) {
+			case TyClass(fullName, _):
+				res = fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "std.SortedSet"
+					|| fullName == "std.SortedMap" || fullName == "std.HashMap";
+			case TyEnum(_, _):
+				res = true;
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyAbstract(_, _, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
+	function buildRecordStrExpr(target:TypedExpr, shape:{names:Array<String>, fieldTypes:Array<Ty>, isClass:Bool, name:String}, sp:Span):TypedExpr {
+		var openStr = shape.isClass ? shape.name + "(" : "{ ";
+		var closeStr = shape.isClass ? ")" : " }";
+		var out:TypedExpr = mkExpr(TypedExprKind.TConst(TypedConst.TCString(openStr)), Ty.TyString, sp);
+		var i = 0;
+		while (i < shape.names.length) {
+			if (i > 0) {
+				out = mkExpr(TypedExprKind.TBinOp(BinOp.BOAdd, out, mkExpr(TypedExprKind.TConst(TypedConst.TCString(", ")), Ty.TyString, sp)), Ty.TyString, sp);
+			}
+			var fName = shape.names[i];
+			var fTy = shape.fieldTypes[i];
+			out = mkExpr(TypedExprKind.TBinOp(BinOp.BOAdd, out, mkExpr(TypedExprKind.TConst(TypedConst.TCString(fName + "=")), Ty.TyString, sp)), Ty.TyString, sp);
+			var read = mkExpr(TypedExprKind.TField(target, fName, false), fTy, sp);
+			var formatted:TypedExpr = read;
+			var isNullable = Unifier.isNullType(fTy);
+			if (shouldCallToStringOnField(fTy)) {
+				var callExpr = mkExpr(TypedExprKind.TCall(mkExpr(TypedExprKind.TField(read, "toString", false), Ty.TyFn([], Ty.TyString), sp), []), Ty.TyString, sp);
+				formatted = if (isNullable) {
+					var isNull = mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, read, mkExpr(TypedExprKind.TConst(TypedConst.TCNull), fTy, sp)), Ty.TyBool, sp);
+					mkExpr(TypedExprKind.TIf(isNull, mkExpr(TypedExprKind.TConst(TypedConst.TCString("null")), Ty.TyString, sp), callExpr), Ty.TyString, sp);
+				} else {
+					callExpr;
+				};
+			} else if (shouldCallStdStringOnField(fTy)) {
+				var stdRef = mkExpr(TypedExprKind.TTypeExpr("Std"), Ty.TyClass("Std", []), sp);
+				var stdStrFn = mkExpr(TypedExprKind.TField(stdRef, "string", false), Ty.TyFn([{name: "s", ty: fTy, isOptional: false}], Ty.TyString), sp);
+				var stdCall = mkExpr(TypedExprKind.TCall(stdStrFn, [read]), Ty.TyString, sp);
+				formatted = if (isNullable) {
+					var isNull = mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, read, mkExpr(TypedExprKind.TConst(TypedConst.TCNull), fTy, sp)), Ty.TyBool, sp);
+					mkExpr(TypedExprKind.TIf(isNull, mkExpr(TypedExprKind.TConst(TypedConst.TCString("null")), Ty.TyString, sp), stdCall), Ty.TyString, sp);
+				} else {
+					stdCall;
+				};
+			}
+			out = mkExpr(TypedExprKind.TBinOp(BinOp.BOAdd, out, formatted), Ty.TyString, sp);
+			i = i + 1;
+		}
+		return mkExpr(TypedExprKind.TBinOp(BinOp.BOAdd, out, mkExpr(TypedExprKind.TConst(TypedConst.TCString(closeStr)), Ty.TyString, sp)), Ty.TyString, sp);
+	}
+
+	function populateSynthToStrings():Void {
+		var i = 0;
+		while (i < this.pendingSynthToStrings.length) {
+			var entry = this.pendingSynthToStrings[i];
+			var shape = buildClassRecordShape(entry.cls);
+			if (shape != null) {
+				var thisExpr = mkExpr(TypedExprKind.TConst(TypedConst.TCThis), Ty.TyClass(entry.cls.fullName, []), entry.span);
+				var printed = buildRecordStrExpr(thisExpr, shape, entry.span);
+				entry.func.body = mkExpr(TypedExprKind.TReturn(printed), Ty.TyString, entry.span);
+			}
+			i = i + 1;
+		}
+	}
+
 	function inferCall(callee:Expr, args:Array<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		var calleePath = extractBuildCallName(callee);
 		if (args.length == 1 && (calleePath == "std.Result.ResultTools.try_" || calleePath == "ResultTools.try_")) {
-			var tArg = inferExpr(args[0], null);
-			var okTy = unwrapResultOkType(tArg.ty);
-			if (expected != null) {
-				this.unifier.unify(expected, okTy);
+			return buildResultTryExpr(args[0], null, expected, sp);
+		}
+		if (args.length == 2 && (calleePath == "std.Result.ResultTools.tryMap" || calleePath == "ResultTools.tryMap")) {
+			return buildResultTryExpr(args[0], args[1], expected, sp);
+		}
+		if (args.length >= 1 && (calleePath == "std.RecordCopy.copy" || calleePath == "RecordCopy.copy")) {
+			var overrides:Array<Expr> = [];
+			var oi = 1;
+			while (oi < args.length) {
+				overrides.push(args[oi]);
+				oi = oi + 1;
 			}
-			var tCalleeTry = inferExpr(callee, null);
-			return mkExpr(TypedExprKind.TCall(tCalleeTry, [tArg]), TyUtil.followMono(okTy), sp);
+			return buildRecordCopyExpr(args[0], overrides, expected, sp);
+		}
+		if (args.length == 2 && (calleePath == "std.RecordEq.eq" || calleePath == "RecordEq.eq")) {
+			return buildRecordEqExpr(args[0], args[1], expected, sp);
+		}
+		if (args.length == 1 && (calleePath == "std.RecordStr.str" || calleePath == "RecordStr.str")) {
+			var tTarget = inferExpr(args[0], null);
+			var shape = extractRecordShape(tTarget.ty);
+			if (expected != null) {
+				this.unifier.unify(expected, Ty.TyString);
+			}
+			if (shape != null) {
+				return buildRecordStrExpr(tTarget, shape, sp);
+			}
+			return mkExpr(TypedExprKind.TConst(TypedConst.TCString("")), Ty.TyString, sp);
+		}
+		switch (callee.kind) {
+			case EField(target, memberName, isSafe):
+				if (!isSafe) {
+					if (memberName == "try_" && args.length == 0 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
+						return buildResultTryExpr(target, null, expected, sp);
+					}
+					if (memberName == "tryMap" && args.length == 1 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
+						return buildResultTryExpr(target, args[0], expected, sp);
+					}
+					if (memberName == "copy" && hasUsingImport("RecordCopy", "std.RecordCopy")) {
+						return buildRecordCopyExpr(target, args, expected, sp);
+					}
+					if (memberName == "eq" && args.length == 1 && hasUsingImport("RecordEq", "std.RecordEq")) {
+						return buildRecordEqExpr(target, args[0], expected, sp);
+					}
+					if (memberName == "str" && args.length == 0 && hasUsingImport("RecordStr", "std.RecordStr")) {
+						var tTarget = inferExpr(target, null);
+						var shape = extractRecordShape(tTarget.ty);
+						if (expected != null) {
+							this.unifier.unify(expected, Ty.TyString);
+						}
+						if (shape != null) {
+							return buildRecordStrExpr(tTarget, shape, sp);
+						}
+					}
+				}
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), EBool(_),
+				ENull, ERegex(_, _), EIdent(_), EThis, ESuper, EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+				EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), EBlock(_),
+				EIf(_, _, _), ETernary(_, _, _), ESwitch(_, _, _), EFor(_, _, _),
+				EWhile(_, _, _), EBreak, EContinue, EReturn(_), ETry(_, _),
+				EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
+				ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
 		}
 		var tCallee = inferExpr(callee, null);
 		var resolvedEnumCallee:Null<TypedExpr> = null;
@@ -3349,6 +3835,29 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	function bindUsingExtension(targetTy:Ty, fnTy:Ty):Null<Ty> {
+		var instMap = new HashMap<Int, Ty>();
+		var instCount = collectFreeTypeParams(fnTy, instMap);
+		var instTy = instCount > 0 ? Unifier.substitute(fnTy, instMap) : fnTy;
+		var res:Null<Ty> = null;
+		switch (TyUtil.followMono(instTy)) {
+			case TyFn(args, ret):
+				res = bindUsingFnArgs(targetTy, args, ret);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+				TyParam(_), TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function bindUsingFnArgs(targetTy:Ty, args:Array<FnArg>, ret:Ty):Null<Ty> {
+		if (args.length == 0) return null;
+		this.unifier.unify(args[0].ty, targetTy);
+		return buildRestFn(args, ret);
+	}
+
 	function lookupUsingExtension(targetTy:Ty, name:String):Null<Ty> {
 		var imps = this.scope.currentImports;
 		if (imps == null) return null;
@@ -3359,17 +3868,17 @@ class Typer implements TypeHierarchy {
 			if (cls != null) {
 				var fld = lookupClassField(cls.fullName, name, true);
 				if (fld != null) {
-					var stripped = stripLeadingArg(fld.ty);
-					if (stripped != null) {
-						return stripped;
+					var bound = bindUsingExtension(targetTy, fld.ty);
+					if (bound != null) {
+						return bound;
 					}
 				}
 			}
 			var bf = this.builtins.lookupField(uPath, name, true);
 			if (bf != null) {
-				var strippedB = stripLeadingArg(bf.ty);
-				if (strippedB != null) {
-					return strippedB;
+				var boundB = bindUsingExtension(targetTy, bf.ty);
+				if (boundB != null) {
+					return boundB;
 				}
 			}
 			i = i + 1;

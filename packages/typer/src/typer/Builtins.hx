@@ -362,6 +362,7 @@ class BuiltinEnv {
 		addStaticMethod(i64, "add", binOp);
 		addStaticMethod(i64, "sub", binOp);
 		addStaticMethod(i64, "mul", binOp);
+		addStaticMethod(i64, "mulInt", shiftOp);
 		addStaticMethod(i64, "div", binOp);
 		addStaticMethod(i64, "mod", binOp);
 		addStaticMethod(i64, "and", binOp);
@@ -374,12 +375,19 @@ class BuiltinEnv {
 		addStaticMethod(i64, "ucompare", cmpOp);
 		addStaticMethod(i64, "eq", eqOp);
 		addStaticMethod(i64, "neq", eqOp);
+		addStaticMethod(i64, "lt", eqOp);
+		addStaticMethod(i64, "gt", eqOp);
+		addStaticMethod(i64, "lte", eqOp);
+		addStaticMethod(i64, "gte", eqOp);
 		addStaticMethod(i64, "isZero", mkFn([mkArg("a", tyI64, false)], Ty.TyBool));
 		addStaticMethod(i64, "isNeg", mkFn([mkArg("a", tyI64, false)], Ty.TyBool));
 		addStaticMethod(i64, "neg", mkFn([mkArg("a", tyI64, false)], tyI64));
+		addStaticMethod(i64, "complement", mkFn([mkArg("a", tyI64, false)], tyI64));
 		var tyI32 = mkAbs("haxe.Int32", [], Ty.TyInt);
 		addStaticMethod(i64, "getHigh", mkFn([mkArg("x", tyI64, false)], tyI32));
 		addStaticMethod(i64, "getLow", mkFn([mkArg("x", tyI64, false)], tyI32));
+		addStaticMethod(i64, "get_high", mkFn([mkArg("x", tyI64, false)], tyI32));
+		addStaticMethod(i64, "get_low", mkFn([mkArg("x", tyI64, false)], tyI32));
 	}
 
 	function registerMapLike(fullName:String, typeParams:Array<String>, keyTy:Ty, valTy:Ty):Void {
@@ -550,5 +558,54 @@ class BuiltinEnv {
 		addMethod(stdSb, "add", mkFn([mkArg("part", Ty.TyString, false)], Ty.TyVoid));
 		addMethod(stdSb, "addChar", mkFn([mkArg("codeUnit", Ty.TyInt, false)], Ty.TyVoid));
 		addMethod(stdSb, "toString", mkFn([], Ty.TyString));
+
+		var hmk = mkParam("K", 511);
+		var hmv = mkParam("V", 512);
+		var hm = newType("std.HashMap", BTKClass, ["K", "V"], null);
+		setCtor(hm, mkFn([], Ty.TyVoid));
+		addMethod(hm, "get", mkFn([mkArg("key", hmk, false)], mkNull(hmv)));
+		addMethod(hm, "exists", mkFn([mkArg("key", hmk, false)], Ty.TyBool));
+		addMethod(hm, "set", mkFn([mkArg("key", hmk, false), mkArg("value", hmv, false)], Ty.TyVoid));
+		addMethod(hm, "remove", mkFn([mkArg("key", hmk, false)], Ty.TyBool));
+		addMethod(hm, "clear", mkFn([], Ty.TyVoid));
+
+		var fn = newType("std.Functional", BTKClass, [], null);
+		var fT1 = mkParam("T", 520);
+		addStaticMethod(fn, "forEach", mkFn([mkArg("arr", mkCls("Array", [fT1]), false), mkArg("fn", mkFn([mkArg("item", fT1, false)], Ty.TyVoid), false)], Ty.TyVoid));
+		var fT2 = mkParam("T", 521);
+		var fK2 = mkParam("K", 522);
+		var fV2 = mkParam("V", 523);
+		var kv2 = Ty.TyAnon([
+			{name: "key", ty: fK2, isOptional: false, isFinal: true},
+			{name: "value", ty: fV2, isOptional: false, isFinal: true}
+		]);
+		addStaticMethod(fn, "associate", mkFn([mkArg("arr", mkCls("Array", [fT2]), false), mkArg("fn", mkFn([mkArg("item", fT2, false)], kv2), false)], mkCls("std.SortedMap", [fK2, fV2])));
+		var fT3 = mkParam("T", 524);
+		var fK3 = mkParam("K", 525);
+		addStaticMethod(fn, "sortedBy", mkFn([mkArg("arr", mkCls("Array", [fT3]), false), mkArg("keyFn", mkFn([mkArg("item", fT3, false)], fK3), false)], mkCls("Array", [fT3])));
+		var fT4 = mkParam("T", 526);
+		addStaticMethod(fn, "any", mkFn([mkArg("arr", mkCls("Array", [fT4]), false), mkArg("fn", mkFn([mkArg("item", fT4, false)], Ty.TyBool), false)], Ty.TyBool));
+		var fT5 = mkParam("T", 527);
+		addStaticMethod(fn, "all", mkFn([mkArg("arr", mkCls("Array", [fT5]), false), mkArg("fn", mkFn([mkArg("item", fT5, false)], Ty.TyBool), false)], Ty.TyBool));
+		var fT6 = mkParam("T", 528);
+		addStaticMethod(fn, "firstOrNull", mkFn([mkArg("arr", mkCls("Array", [fT6]), false), mkArg("fn", mkFn([mkArg("item", fT6, false)], Ty.TyBool), false)], mkNull(fT6)));
+		var fT7 = mkParam("T", 529);
+		addStaticMethod(fn, "sumOfInt", mkFn([mkArg("arr", mkCls("Array", [fT7]), false), mkArg("fn", mkFn([mkArg("item", fT7, false)], Ty.TyInt), false)], Ty.TyInt));
+		var fT8 = mkParam("T", 530);
+		addStaticMethod(fn, "sumOfFloat", mkFn([mkArg("arr", mkCls("Array", [fT8]), false), mkArg("fn", mkFn([mkArg("item", fT8, false)], Ty.TyFloat), false)], Ty.TyFloat));
+		var fT9 = mkParam("T", 531);
+		var fR9 = mkParam("R", 532);
+		addStaticMethod(fn, "mapNotNull", mkFn([mkArg("arr", mkCls("Array", [fT9]), false), mkArg("fn", mkFn([mkArg("item", fT9, false)], mkNull(fR9)), false)], mkCls("Array", [fR9])));
+		var fT10 = mkParam("T", 533);
+		var fR10 = mkParam("R", 534);
+		addStaticMethod(fn, "flatMap", mkFn([mkArg("arr", mkCls("Array", [fT10]), false), mkArg("fn", mkFn([mkArg("item", fT10, false)], fR10), false)], mkDyn()));
+		var fT11 = mkParam("T", 535);
+		var fK11 = mkParam("K", 536);
+		var fV11 = mkParam("V", 537);
+		var kv11 = Ty.TyAnon([
+			{name: "key", ty: fK11, isOptional: false, isFinal: true},
+			{name: "value", ty: fV11, isOptional: false, isFinal: true}
+		]);
+		addStaticMethod(fn, "groupBy", mkFn([mkArg("arr", mkCls("Array", [fT11]), false), mkArg("fn", mkFn([mkArg("item", fT11, false)], kv11), false)], mkCls("std.SortedMap", [fK11, mkCls("Array", [fV11])])));
 	}
 }
