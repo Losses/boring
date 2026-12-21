@@ -6702,7 +6702,8 @@ class SwiftExpr {
                             nonOptionalInferred.set(v.id, true);
                         }
                         final tryKw = containsThrowingCall(init) ? "try " : "";
-                        out.push(indent(depth) + kw + " " + localName(v) + " = " + tryKw + expr(init));
+                        final ann = (FloatPrecision.isF32() && isFloatLeafType(v.t)) ? ": " + types.of(v.t) : "";
+                        out.push(indent(depth) + kw + " " + localName(v) + ann + " = " + tryKw + expr(init));
                     }
                 case OtherStatement(s, returnValue, isLast):
                     // Every side-effect statement renders: an earlier
@@ -8406,8 +8407,19 @@ class SwiftExpr {
         final ctor = isStdResultCtorCall(ret);
         if (ctor != null) {
             if (ctor.isOk) {
+                final rp = currentReturnType != null ? SwiftType.stdResultParams(currentReturnType) : null;
+                final okType = rp != null ? rp.ok : null;
                 final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";
-                return [indent(depth) + "return " + tryKw + expr(ctor.arg)];
+                final retText = if (okType != null && StaticFieldHelper.isReadOnlyArrayType(okType)) {
+                    arrayBoundaryText(ctor.arg, okType);
+                } else if (okType != null && !isNullLeafType(okType) && isNullLeafType(ctor.arg.t) && swiftPresence(ctor.arg) != Present) {
+                    expr(ctor.arg) + "!";
+                } else if (okType != null && isIntType(emittedType(ctor.arg)) && isFloatLeafType(okType)) {
+                    intToFloatText(expr(ctor.arg));
+                } else {
+                    expr(ctor.arg);
+                };
+                return [indent(depth) + "return " + tryKw + retText];
             }
             imports.runtime("BoringThrownErr");
             final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";

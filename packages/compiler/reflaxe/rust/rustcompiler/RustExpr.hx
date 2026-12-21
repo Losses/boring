@@ -17517,7 +17517,12 @@ class RustExpr {
             case _: false;
         }) {
             final inner = getNullInnerType(e.t);
-            rendered = isTypeCopy(inner) ? "*((" + rendered + ").as_ref().unwrap())" : "(" + rendered + ").as_ref().unwrap().clone()";
+            final nb = narrowedBindingText(rendered);
+            if (nb != null) {
+                rendered = isTypeCopy(inner) ? "*" + nb : "(" + nb + ").clone()";
+            } else if (narrowedSubject(e) == null) {
+                rendered = isTypeCopy(inner) ? "*((" + rendered + ").as_ref().unwrap())" : "(" + rendered + ").as_ref().unwrap().clone()";
+            }
         }
         if (expectedValueType != null && StaticFieldHelper.isReadOnlyArrayType(expectedValueType)
             && !StringTools.startsWith(rendered, "SharedSlice::")

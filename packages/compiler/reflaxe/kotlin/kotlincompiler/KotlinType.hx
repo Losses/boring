@@ -119,6 +119,7 @@ class KotlinType {
                 } else {
                     final owner = state.payloadEnumOwners.get(en.module);
                     if (owner != null) {
+                        imports.requireType(en.pack.concat([owner]).join("."), owner);
                         owner;
                     } else {
                         imports.requireType(en.module, en.name);

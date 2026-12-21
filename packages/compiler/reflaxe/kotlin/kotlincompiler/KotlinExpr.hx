@@ -2353,7 +2353,11 @@ class KotlinExpr {
                     case TLocal(v): enumVariants.get(v.id);
                     case _: null;
                 };
-                final narrowed = variant == ef.name || enumVariantKey(se) != null && enumVariantExpressions.exists(enumVariantKey(se));
+                final substituted = switch (stripWrap(se).expr) {
+                    case TLocal(v): subst.exists(v.id);
+                    case _: false;
+                };
+                final narrowed = !substituted && (variant == ef.name || enumVariantKey(se) != null && enumVariantExpressions.exists(enumVariantKey(se)));
                 if (owner != null) {
                     imports.requireType(en.pack.concat([owner]).join("."), owner);
                     return (narrowed ? expr(se) : "(" + expr(se) + " as " + owner + "." + ef.name + ")") + "." + payloadName(ef, index);
@@ -2648,7 +2652,8 @@ class KotlinExpr {
 
     function functionLiteral(literal:TypedExpr, f:TFunc):String {
         final rp = KotlinType.stdResultParams(f.t);
-        final ret = rp != null ? types.of(rp.ok) : types.of(f.t);
+        final captureResult = rp != null && functionTypeExpected;
+        final ret = rp != null && !captureResult ? types.of(rp.ok) : types.of(f.t);
         final retStr = ret == "Unit" ? "" : ": " + ret;
         // A nested function or lambda declares its own return type in TFunc.t
         // and emits that declaration as the literal result annotation, so the
@@ -2662,6 +2667,8 @@ class KotlinExpr {
         if (nestedFacts == null)
             Context.error("function literal has no nested source facts", literal.pos);
         final nested = new KotlinPreparedFunction(f.expr, nestedFacts, NestedBody, f.t, scanBodyWrites(f.expr), scanClosureWrites(f.expr));
+        final savedFunctionTypeExpected = functionTypeExpected;
+        functionTypeExpected = false;
         final rendered = withPrepared(nested, function():{params:String, body:String} {
             for (a in f.args) {
                 reserveName(a.v.name);
@@ -2674,6 +2681,13 @@ class KotlinExpr {
             currentReturnAllowsNullable = false;
             return {params: params, body: blockLines(statementsOf(f.expr), 1).join("\n")};
         });
+        functionTypeExpected = savedFunctionTypeExpected;
+        if (captureResult) {
+            imports.requireBoringCapture();
+            final okType = types.of(rp.ok);
+            final errType = types.of(rp.err);
+            return 'fun(${rendered.params})$retStr {\n    return boringCapture<$okType, $errType> {\n        fun __boring_result_fn(): $okType {\n${rendered.body}\n        }\n        __boring_result_fn()\n    }\n}';
+        }
         return 'fun(${rendered.params})$retStr {\n' + rendered.body + '\n}';
     }
 
@@ -2718,6 +2732,7 @@ class KotlinExpr {
             case TCall(fn, _) if (KotlinType.isStdResultType(e.t)):
                 switch (stripWrap(fn).expr) {
                     case TField(_, FEnum(er, _)) if (KotlinType.isStdResultEnum(er.get())): false;
+                    case TLocal(_): false;
                     case _: true;
                 }
             case _:
@@ -3184,7 +3199,29 @@ class KotlinExpr {
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, subject, ef, index):
-                    final raw = expr(subject) + "." + payloadName(ef, index);
+                    final sub = stripWrap(subject);
+                    final subSubstituted = switch (sub.expr) {
+                        case TLocal(sv): subst.exists(sv.id);
+                        case _: false;
+                    };
+                    final subjStr = if (!KotlinType.isStdResultType(subject.t) && subSubstituted) {
+                        switch (Context.follow(subject.t)) {
+                            case TEnum(er, _):
+                                final en = er.get();
+                                final owner = state.payloadEnumOwners.get(en.module);
+                                if (owner != null) {
+                                    imports.requireType(en.pack.concat([owner]).join("."), owner);
+                                    "(" + expr(subject) + " as " + owner + "." + ef.name + ")";
+                                } else {
+                                    imports.requireType(en.module, en.name);
+                                    "(" + expr(subject) + " as " + en.name + "." + ef.name + ")";
+                                }
+                            case _: expr(subject);
+                        }
+                    } else {
+                        expr(subject);
+                    };
+                    final raw = subjStr + "." + payloadName(ef, index);
                     if (KotlinType.isStdResultType(subject.t)) {
                         subst.set(v.id, "(" + raw + " as " + types.of(v.t) + ")");
                     } else {
@@ -7228,7 +7265,9 @@ class KotlinExpr {
 
     function renderCallArg(a:TypedExpr, i:Int, params:Array<Type>, owner:Null<ClassType>, fieldName:Null<String>, allowNullable:Bool = false):String {
         final expected = i < params.length ? params[i] : null;
-        final resultParams = expected != null ? KotlinType.stdResultParams(expected) : null;
+        final expectedResultParams = expected != null ? KotlinType.stdResultParams(expected) : null;
+        final actualResultParams = KotlinType.stdResultParams(a.t);
+        final resultParams = actualResultParams != null ? actualResultParams : expectedResultParams;
         if (resultParams != null && isDirectResultCall(a)) {
             return renderCapturedResult(a, resultParams);
         }
