@@ -6859,15 +6859,15 @@ class RustExpr {
         // nullable interface result keeps the Option shape, so the binding
         // read wraps in Some.
         var narrowedBindingArm = false;
-        if (narrowedText == name) {
+        final isSliceOptParam = switch (stripWrap(info.subject).expr) {
+            case TLocal(v):
+                final stored = argTypes.get(v.name);
+                isBorrowedOptVecParamLocal(v) && stored != null && StringTools.startsWith(stored, "Option<&[");
+            case _: false;
+        };
+        if (narrowedText == name || (isSliceOptParam && narrowedText == "(" + name + ").clone()")) {
             final innerType = getNullInnerType(info.subject.t);
-            final isSliceOptParam = switch (stripWrap(info.subject).expr) {
-                case TLocal(v):
-                    final stored = argTypes.get(v.name);
-                    isBorrowedOptVecParamLocal(v) && stored != null && StringTools.startsWith(stored, "Option<&[");
-                case _: false;
-            };
-            narrowedText = isTypeCopy(innerType) ? "*" + name : (moveScrutinee ? name : (isSliceOptParam ? name + ".to_vec()" : "(*" + name + ").clone()"));
+            narrowedText = isTypeCopy(innerType) ? "*" + name : (isSliceOptParam ? name + ".to_vec()" : (moveScrutinee ? name : "(*" + name + ").clone()"));
             if (nullableResult && isInterfaceType(innerType))
                 narrowedText = "Some(" + narrowedText + ")";
             narrowedBindingArm = !StringTools.startsWith(narrowedText, "Some(");
