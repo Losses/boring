@@ -3034,7 +3034,7 @@ class Typer implements TypeHierarchy {
 			var whileExpr = mkExpr(TypedExprKind.TWhile(loopCond, loopBlock, false), Ty.TyVoid, sp);
 			return mkExpr(TypedExprKind.TBlock([idxDecl, arrDecl, whileExpr]), Ty.TyVoid, sp);
 		}
-		var loopCond = tIter;
+		var loopCond = buildForLoopCond(iter, tIter, elemTy);
 		this.scope.pushBlock();
 		this.scope.enterLoop();
 		var loopVar = this.scope.allocVar(varName, elemTy, false, FloatRole.FRNone, sp);
@@ -3221,7 +3221,7 @@ class Typer implements TypeHierarchy {
 			return tBody;
 		}
 		var rTy = TyUtil.followMono(retTy);
-		if (isVoidTy(rTy)) {
+		if (isVoidTy(rTy) || isUnresolvedMono(rTy)) {
 			return tBody;
 		}
 		switch (tBody.kind) {
@@ -3235,7 +3235,18 @@ class Typer implements TypeHierarchy {
 				if (isVoidTy(lTy) || isUnresolvedMono(lTy)) {
 					return tBody;
 				}
-				var alreadyTerminal = isTerminalExpr(last);
+				var alreadyTerminal = false;
+				switch (last.kind) {
+					case TReturn(_), TThrow(_):
+						alreadyTerminal = true;
+					case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+						TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
+						TFunction(_), TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+						TSwitch(_, _, _), TTry(_, _), TBreak, TContinue, TCast(_, _),
+						TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+						TEnumIndex(_), TEnumParameter(_, _, _, _):
+						alreadyTerminal = false;
+				}
 				if (!alreadyTerminal) {
 					this.unifier.unify(retTy, last.ty);
 					stmts[lastIdx] = mkExpr(TypedExprKind.TReturn(last), Ty.TyVoid, last.span);
@@ -3249,22 +3260,6 @@ class Typer implements TypeHierarchy {
 				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
 		}
 		return tBody;
-	}
-
-	static function isTerminalExpr(e:TypedExpr):Bool {
-		var terminal = false;
-		switch (e.kind) {
-			case TReturn(_), TThrow(_):
-				terminal = true;
-			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
-				TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
-				TFunction(_), TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
-				TSwitch(_, _, _), TTry(_, _), TBreak, TContinue, TCast(_, _),
-				TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
-				TEnumIndex(_), TEnumParameter(_, _, _, _):
-				terminal = false;
-		}
-		return terminal;
 	}
 
 	static function shouldWrapFnBodyInReturn(body:Expr, bodyTy:Ty, retTy:Ty):Bool {
@@ -4363,9 +4358,26 @@ class Typer implements TypeHierarchy {
 		if (expected != null && !isVoidCallee) {
 			this.unifier.unify(expected, retTy);
 		}
-		var finalRet = isVoidCallee ? Ty.TyVoid : TyUtil.followMono(retTy);
+		var rawRet = isVoidTy(retTy) ? Ty.TyVoid : TyUtil.followMono(retTy);
+		var finalRet = rawRet;
 		if (isSafeFieldExpr(callee) && !Unifier.isNullType(finalRet) && !isVoidCallee) {
 			finalRet = Ty.TyNull(finalRet);
+		}
+		if (isSafeFieldExpr(callee) && !isVoidCallee) {
+			switch (tCallee.kind) {
+				case TField(recv, fieldName, isStatic):
+					var nullConst = mkExpr(TypedExprKind.TConst(TypedConst.TCNull), finalRet, sp);
+					var eqNull = mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, recv, nullConst), Ty.TyBool, sp);
+					var innerCallee = mkExpr(TypedExprKind.TField(recv, fieldName, isStatic), tCallee.ty, tCallee.span);
+					var innerCall = mkExpr(TypedExprKind.TCall(innerCallee, typedArgs), rawRet, sp);
+					return mkExpr(TypedExprKind.TIf(eqNull, nullConst, innerCall), finalRet, sp);
+				case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+					TUnOp(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+					TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+					TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+					TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+					TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+			}
 		}
 		if (!isSafeFieldExpr(callee)) {
 			var inlined = tryInlineCall(tCallee, typedArgs, finalRet, sp);

@@ -411,6 +411,7 @@ class BuiltinEnv {
 		registerMapLike("haxe.ds.IntMap", ["V"], Ty.TyInt, tyV);
 		registerMapLike("haxe.ds.ObjectMap", ["K", "V"], tyK, tyV);
 		registerMapLike("haxe.ds.Map", ["K", "V"], tyK, tyV);
+		registerMapLike("Map", ["K", "V"], tyK, tyV);
 	}
 
 	function registerBytes():Void {

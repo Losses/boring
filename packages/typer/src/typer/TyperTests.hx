@@ -48,6 +48,7 @@ class TyperTests {
 		testArrayForLoweringNullGuardBuiltinsAndGetters();
 		testAbstractOpInliningAndReadOnlyArrayLoop();
 		testNestedPatternsInterfaceGettersMapInlineCtorVoidAndBlockLambda();
+		testParityAuditFixes();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -1027,6 +1028,106 @@ class TyperTests {
 				TTry(_, _), TBreak, TContinue, TThrow(_), TCast(_, _),
 				TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
 				TEnumIndex(_), TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function testParityAuditFixes():Void {
+		var src =
+			"class AuditFixes {\n" +
+			"  public static function closureVoid(n:Int):Int {\n" +
+			"    var i = 0;\n" +
+			"    var advance = function() {\n" +
+			"      i++;\n" +
+			"    };\n" +
+			"    while (i < n) {\n" +
+			"      advance();\n" +
+			"    }\n" +
+			"    return i;\n" +
+			"  }\n" +
+			"  public static function mapSetVoid(m:Map<String, Int>):Bool {\n" +
+			"    m.set(\"k\", 1);\n" +
+			"    return m.exists(\"k\");\n" +
+			"  }\n" +
+			"  public static function safeSlice(values:Null<Array<Int>>):String {\n" +
+			"    final sliced = values?.slice(0, 1);\n" +
+			"    return sliced == null ? \"none\" : sliced.join(\",\");\n" +
+			"  }\n" +
+			"  public static function readOnlyFor(values:std.ReadOnlyArray<Int>):Int {\n" +
+			"    var total = 0;\n" +
+			"    for (item in values) {\n" +
+			"      total += item;\n" +
+			"    }\n" +
+			"    return total;\n" +
+			"  }\n" +
+			"}\n";
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "AuditFixes.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var cls = findClass(prog, "AuditFixes");
+		assertTrue(cls != null, "parity-audit: AuditFixes class found");
+		if (cls == null) {
+			return;
+		}
+		var closureBody = findStaticMethodBody(cls, "closureVoid");
+		assertTrue(closureBody != null, "parity-audit: closureVoid body present");
+		if (closureBody != null) {
+			assertTrue(exprHasLocalWithTypePrefix(closureBody, "advance", "() -> Void"), "parity-audit: unannotated block closure is () -> Void");
+			assertTrue(!exprHasFunctionWithBlockReturn(closureBody), "parity-audit: unannotated block closure has no implicit return");
+		}
+		var mapBody = findStaticMethodBody(cls, "mapSetVoid");
+		assertTrue(mapBody != null, "parity-audit: mapSetVoid body present");
+		if (mapBody != null) {
+			assertTrue(exprHasCallWithType(mapBody, "set", "Void"), "parity-audit: Map.set call types as Void");
+			assertTrue(exprHasCallWithType(mapBody, "exists", "Bool"), "parity-audit: Map.exists call types as Bool");
+		}
+		var sliceBody = findStaticMethodBody(cls, "safeSlice");
+		assertTrue(sliceBody != null, "parity-audit: safeSlice body present");
+		if (sliceBody != null) {
+			assertTrue(exprHasLocalWithTypePrefix(sliceBody, "sliced", "Null<Array<Int>>"), "parity-audit: sliced local stays Null<Array<Int>>");
+			assertTrue(exprHasAnyCallWithType(sliceBody, "slice", "Array<Int>"), "parity-audit: safe-nav slice TCall narrows to Array<Int>");
+		}
+		var roBody = findStaticMethodBody(cls, "readOnlyFor");
+		assertTrue(roBody != null, "parity-audit: readOnlyFor body present");
+		if (roBody != null) {
+			assertTrue(exprHasAnyCallWithType(roBody, "iterator", "Iterator<Int>"), "parity-audit: ReadOnlyArray for-loop emits Iterator<Int> call");
+		}
+	}
+
+	static function exprHasAnyCallWithType(e:TypedExpr, fnName:String, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TCall(callee, _):
+				var nameOk = switch (callee.kind) {
+					case TField(_, n, _): n == fnName;
+					case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+						TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _), TBlock(_),
+						TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+						TReturn(_), TBreak, TContinue, TThrow(_), TCast(_, _),
+						TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+						TEnumIndex(_), TEnumParameter(_, _, _, _):
+						false;
+				};
+				nameOk && TyUtil.formatCanonical(e.ty) == expectedTy;
+			case TVar(_, init):
+				init != null && exprHasAnyCallWithType(init, fnName, expectedTy);
+			case TWhile(cond, body, _):
+				exprHasAnyCallWithType(cond, fnName, expectedTy) || exprHasAnyCallWithType(body, fnName, expectedTy);
+			case TReturn(v):
+				v != null && exprHasAnyCallWithType(v, fnName, expectedTy);
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasAnyCallWithType(stmts[i], fnName, expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TIf(_, t, el):
+				exprHasAnyCallWithType(t, fnName, expectedTy) || (el != null && exprHasAnyCallWithType(el, fnName, expectedTy));
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TField(_, _, _), TNew(_, _, _), TFunction(_), TSwitch(_, _, _),
+				TTry(_, _), TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
 				false;
 		};
 	}
