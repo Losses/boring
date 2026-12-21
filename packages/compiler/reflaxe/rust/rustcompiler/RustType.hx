@@ -1019,7 +1019,7 @@ class RustType {
                     isHashTypeDepthWithFloat(params[0], visiting, false)
                 else false;
             case TEnum(e, params):
-                enumAllHash(e.get(), params, visiting, false, false);
+                enumAllHash(e.get(), params, visiting, true, true);
             case TInst(c, params):
                 final cls = c.get();
                 final n = cls.name;
