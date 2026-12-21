@@ -3074,6 +3074,7 @@ class KotlinExpr {
     }
 
     function switchExpression(sw:TypedExpr):String {
+        sw = stripWrap(sw);
         final parts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
             case _: return fail(sw, "not a switch");
@@ -3190,10 +3191,11 @@ class KotlinExpr {
                         subst.set(v.id, raw);
                     }
                 case ForwardOrDecl(v, init, source):
-                    if (subst.exists(source.id)) {
+                    if (!mutated.exists(v.id) && !bodyWritesLocal(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + expr(init));
+                        final ann = PolicyQueries.isNullableType(v.t) && !PolicyQueries.isNullableType(init.t) ? ": " + types.of(v.t) : "";
+                        decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + ann + " = " + expr(init));
                     }
                 case PlainDecl(v, init):
                     decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + expr(init));
@@ -3218,7 +3220,22 @@ class KotlinExpr {
                             } else {
                                 (inTestRunnerLambda ? "return@run " : "return ") + expr(ret);
                             }
-                        case _: expr(s);
+                        case _:
+                            final strippedS = stripWrap(s);
+                            final isVoidStmt = switch (strippedS.expr) {
+                                case TIf(_, _, _) | TWhile(_, _, _): switch (Context.follow(strippedS.t)) {
+                                    case TAbstract(a, _) if (a.get().name == "Void"): true;
+                                    case _: false;
+                                };
+                                case _: false;
+                            };
+                            if (isVoidStmt) {
+                                for (l in stmtLines(s, 0))
+                                    sideStmts.push(l);
+                                "Unit";
+                            } else {
+                                expr(s);
+                            }
                     };
                     valueExpr = s;
                 case MissingInit(s):
