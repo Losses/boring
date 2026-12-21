@@ -686,6 +686,9 @@ public final class BoringArray<Element>: Sequence, Collection {
         if c > 0 { items.removeSubrange(p..<(p + c)) }
         return BoringArray(removed)
     }
+    public func splice(_ start: Int32, _ len: Int32) -> BoringArray<Element> {
+        return splice(Int(start), Int(len))
+    }
     public func removeLast() -> Element { return items.removeLast() }
     public func removeFirst() -> Element { return items.removeFirst() }
     public func reverse() { items.reverse() }
@@ -696,8 +699,12 @@ public final class BoringArray<Element>: Sequence, Collection {
             items.removeSubrange(len..<items.count)
         }
     }
+    public func resize(_ len: Int32) {
+        resize(Int(len))
+    }
     public func reserveCapacity(_ n: Int) { items.reserveCapacity(n) }
     public func sort(by areInIncreasingOrder: (Element, Element) -> Bool) { items.sort(by: areInIncreasingOrder) }
+    public func sort(_ cmp: (Element, Element) -> Int32) { items.sort(by: { cmp($0, $1) < 0 }) }
 
     public func copy() -> BoringArray<Element> { return BoringArray(items) }
     public func concat(_ other: BoringArray<Element>) -> BoringArray<Element> { return BoringArray(items + other.items) }
@@ -737,6 +744,14 @@ extension BoringArray where Element: Equatable {
         return -1
     }
     public func contains(_ element: Element) -> Bool { return items.contains(element) }
+    @discardableResult
+    public func remove(_ element: Element) -> Bool {
+        if let i = items.firstIndex(of: element) {
+            items.remove(at: i)
+            return true
+        }
+        return false
+    }
 }
 
 extension BoringArray: Equatable where Element: Equatable {

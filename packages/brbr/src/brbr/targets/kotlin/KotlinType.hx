@@ -98,7 +98,7 @@ class KotlinType {
 						of(target);
 					} else if (params.length == 0) {
 						imports.requireType(modName, shortName);
-						shortName;
+						imports.qualify(modName, shortName);
 					} else {
 						fail(t);
 					}
@@ -114,9 +114,10 @@ class KotlinType {
 					if (owner != null) {
 						var ownerMod = replaceLastSegment(modName, owner);
 						imports.requireType(ownerMod, owner);
-						owner;
+						imports.qualify(ownerMod, owner);
 					} else {
 						imports.requireType(modName, shortName);
+						var qName = imports.qualify(modName, shortName);
 						if (params.length > 0) {
 							var renderedParams:Array<String> = [];
 							var i = 0;
@@ -124,9 +125,9 @@ class KotlinType {
 								renderedParams.push(of(params[i]));
 								i = i + 1;
 							}
-							shortName + "<" + renderedParams.join(", ") + ">";
+							qName + "<" + renderedParams.join(", ") + ">";
 						} else {
-							shortName;
+							qName;
 						}
 					}
 				}

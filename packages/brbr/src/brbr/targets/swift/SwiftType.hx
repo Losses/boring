@@ -64,6 +64,50 @@ class SwiftType {
 		};
 	}
 
+	/** Whether accessing `fieldName` on `targetTy` yields a function-typed field lowered as `() throws -> Void`. */
+	public static function isThrowingThunkField(targetTy:Null<IrType>, fieldName:String, symtab:IrSymtab):Bool {
+		if (targetTy == null) {
+			return false;
+		}
+		var followed = IrQueries.follow(IrQueries.unwrapNull(targetTy, symtab), symtab);
+		return switch (followed) {
+			case TClass(fullName, _):
+				var cls = symtab.findClass(fullName);
+				if (cls == null) {
+					false;
+				} else {
+					var found = false;
+					var i = 0;
+					while (i < cls.fields.length) {
+						var f = cls.fields[i];
+						if (!f.isStatic && f.name == fieldName) {
+							switch (f.kind) {
+								case IFKVar(_, _):
+									found = isThrowingThunk(f.ty, symtab);
+								case _:
+							}
+							break;
+						}
+						i = i + 1;
+					}
+					found;
+				}
+			case TAnon(_, fields):
+				var found = false;
+				var i = 0;
+				while (i < fields.length) {
+					if (fields[i].name == fieldName) {
+						found = isThrowingThunk(fields[i].ty, symtab);
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case _:
+				false;
+		};
+	}
+
 	static function isThrowingThunkType(argCount:Int, ret:IrType, symtab:IrSymtab):Bool {
 		return argCount == 0 && isVoidType(ret, symtab);
 	}

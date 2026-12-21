@@ -413,6 +413,9 @@ class SwiftFallibility {
 					infect(infections, absorbed, INFECTION_SOURCE);
 					return;
 				}
+				if (SwiftType.isThrowingThunkField(subj.ty, fieldName, symtab)) {
+					infect(infections, absorbed, RETHROWN);
+				}
 				var ownerFullName:Null<String> = switch (IrQueries.follow(subj.ty, symtab)) {
 					case TClass(fullName, _) | TInterface(fullName, _): fullName;
 					case _: null;

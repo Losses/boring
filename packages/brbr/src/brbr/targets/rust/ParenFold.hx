@@ -68,7 +68,10 @@ class ParenFold {
 							continue;
 						}
 						final inner = text.substr(i + 1, close - i - 1);
+						final nextCh = k < text.length ? text.charAt(k) : "";
+						final castBeforeCmp = inner.indexOf(" as ") >= 0 && (nextCh == "<" || nextCh == ">");
 						if (!hasTopLevelComma(text, i + 1, close)
+							&& !castBeforeCmp
 							&& !foldChangesGrouping(text, i, close)
 							&& !StringTools.startsWith(StringTools.ltrim(inner), "{")
 							&& (StringTools.startsWith(StringTools.ltrim(inner), "match ") || !hasTopLevelBrace(text, i + 1, close))) {

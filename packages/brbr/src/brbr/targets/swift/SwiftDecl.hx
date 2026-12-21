@@ -1483,20 +1483,22 @@ class SwiftDecl {
 	// ------------------------------------------------------------------
 
 	public function typedefDecl(def:IrTypedefDecl):String {
+		var emittedName = SwiftType.resolveTypeName(def.fullName);
 		switch (IrQueries.follow(def.target, view.symtab)) {
 			case TAnon(_, fields):
 				var sig = structureSignature(fields);
 				var existing = findStructTypedef(sig);
 				if (existing != null && existing.fullName != def.fullName) {
-					if (existing.name == def.name) {
+					var existingName = SwiftType.resolveTypeName(existing.fullName);
+					if (existingName == emittedName) {
 						return "";
 					}
-					return "public typealias " + def.name + " = " + existing.name;
+					return "public typealias " + emittedName + " = " + existingName;
 				}
 				var sorted = fields.copy();
 				sortAnonFields(sorted);
 				var equatable = recordFieldsSupportEquatable(sorted, [], view.symtab) ? ": Equatable" : "";
-				var lines:Array<String> = ["public struct " + def.name + equatable + " {"];
+				var lines:Array<String> = ["public struct " + emittedName + equatable + " {"];
 				var fi = 0;
 				while (fi < sorted.length) {
 					var f = sorted[fi];
@@ -1528,7 +1530,7 @@ class SwiftDecl {
 				}
 				return lines.join("\n");
 			case TFn(_, _):
-				return "public typealias " + def.name + " = " + types.of(def.target);
+				return "public typealias " + emittedName + " = " + types.of(def.target);
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);
 				return "";
@@ -1536,8 +1538,9 @@ class SwiftDecl {
 	}
 
 	function comparatorDecl(def:IrTypedefDecl, fields:Array<IrAnonField>):String {
+		var emittedName = SwiftType.resolveTypeName(def.fullName);
 		var lines:Array<String> = [
-			"public func compare" + def.name + "(_ a: " + def.name + ", _ b: " + def.name + ") -> Int32 {"
+			"public func compare" + emittedName + "(_ a: " + emittedName + ", _ b: " + emittedName + ") -> Int32 {"
 		];
 		var fi = 0;
 		while (fi < fields.length) {

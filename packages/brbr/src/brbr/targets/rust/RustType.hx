@@ -487,7 +487,7 @@ class RustType {
 			case TTypeRef(target):
 				of(target, isParam);
 			case TError:
-				fail(t);
+				"()";
 		};
 	}
 

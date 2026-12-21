@@ -1407,22 +1407,23 @@ class RustDecl {
 			var entry = entries[i];
 			var f = entry.field;
 			var fs = RustImports.toSnakeCase(f.name);
+			var cmpFs = StringTools.startsWith(fs, "r#") ? fs.substr(2) : fs;
 			switch (entry.kind) {
 				case NullableScalar(inner):
 					var cmpExpr = scalarCompareExpr(inner, "va", "vb");
 					if (cmpExpr != null) {
-						lines.push("    let cmp_" + fs + " = match (&a." + fs + ", &b." + fs + ") {");
+						lines.push("    let cmp_" + cmpFs + " = match (&a." + fs + ", &b." + fs + ") {");
 						lines.push("        (None, None) => 0,");
 						lines.push("        (None, Some(_)) => -1,");
 						lines.push("        (Some(_), None) => 1,");
 						lines.push("        (Some(va), Some(vb)) => " + cmpExpr + ",");
 						lines.push("    };");
-						lines.push("    if cmp_" + fs + " != 0 { return cmp_" + fs + "; }");
+						lines.push("    if cmp_" + cmpFs + " != 0 { return cmp_" + cmpFs + "; }");
 					}
 				case NullableArray(elem):
 					var cmpExpr = scalarCompareExpr(elem, "va", "vb");
 					if (cmpExpr != null) {
-						lines.push("    let cmp_" + fs + " = match (&a." + fs + ", &b." + fs + ") {");
+						lines.push("    let cmp_" + cmpFs + " = match (&a." + fs + ", &b." + fs + ") {");
 						lines.push("        (None, None) => 0,");
 						lines.push("        (None, Some(_)) => -1,");
 						lines.push("        (Some(_), None) => 1,");
@@ -1434,25 +1435,25 @@ class RustDecl {
 						lines.push("            if __r != 0 { __r } else { " + cmpToI32("aa.len().cmp(&bb.len())") + " }");
 						lines.push("        }");
 						lines.push("    };");
-						lines.push("    if cmp_" + fs + " != 0 { return cmp_" + fs + "; }");
+						lines.push("    if cmp_" + cmpFs + " != 0 { return cmp_" + cmpFs + "; }");
 					}
 				case ReadOnlyArrayField(elem):
 					var cmpExpr = scalarCompareExpr(elem, "va", "vb");
 					if (cmpExpr != null) {
-						lines.push("    let cmp_" + fs + " = {");
+						lines.push("    let cmp_" + cmpFs + " = {");
 						lines.push("        let mut __r = 0i32;");
 						lines.push("        let __n = a." + fs + ".len().min(b." + fs + ".len());");
 						lines.push("        let mut __i = 0usize;");
 						lines.push("        while __i < __n && __r == 0 { let va = &a." + fs + "[__i]; let vb = &b." + fs + "[__i]; __r = " + cmpExpr + "; __i += 1; }");
 						lines.push("        if __r != 0 { __r } else { " + cmpToI32("a." + fs + ".len().cmp(&b." + fs + ".len())") + " }");
 						lines.push("    };");
-						lines.push("    if cmp_" + fs + " != 0 { return cmp_" + fs + "; }");
+						lines.push("    if cmp_" + cmpFs + " != 0 { return cmp_" + cmpFs + "; }");
 					}
 				case PlainField:
 					var cmpExpr = scalarCompareExpr(f.ty, "a." + fs, "b." + fs);
 					if (cmpExpr != null) {
-						lines.push("    let cmp_" + fs + " = " + cmpExpr + ";");
-						lines.push("    if cmp_" + fs + " != 0 { return cmp_" + fs + "; }");
+						lines.push("    let cmp_" + cmpFs + " = " + cmpExpr + ";");
+						lines.push("    if cmp_" + cmpFs + " != 0 { return cmp_" + cmpFs + "; }");
 					}
 			}
 			i = i + 1;
@@ -2273,6 +2274,37 @@ class RustDecl {
 		return false;
 	}
 
+	public function staticFieldReadExpr(cls:IrClassDecl, v:IrField, staticName:String):String {
+		var init = v.init;
+		if (init == null) {
+			return staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+		}
+		var typeStr = types.of(v.ty);
+		var directIntArray = v.isFinal && isNonEmptyArrayLiteral(init) && isIntLiteralArray(init);
+		var handleBacked = isHandleBackedStaticField(v, typeStr);
+		var nonSend = !handleBacked && isNonSendStaticType(typeStr);
+		var stringTable = stringLiteralArray(init);
+		var compressedTable = stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
+		var lazyBacked = !handleBacked && !nonSend && !directIntArray && (compressedTable || usesLazyLockStatic(cls, v));
+		var mode = RustStaticRealization.modeOf(handleBacked, nonSend, lazyBacked, directIntArray);
+		return switch (mode) {
+			case ImmutableLazy:
+				if (directIntArray) {
+					staticName + ".to_vec()";
+				} else {
+					"(*" + staticName + ").clone()";
+				}
+			case ThreadAffine:
+				if (handleBacked && v.isFinal) {
+					staticName + ".with(|__v| __v.clone())";
+				} else {
+					staticName + ".with(|__v| __v.borrow().clone())";
+				}
+			case ThreadSafeShared:
+				staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+		};
+	}
+
 	public function valueHoldsHandle(t:Null<IrType>):Bool {
 		return valueHoldsHandleDepth(t, []);
 	}
@@ -2587,11 +2619,24 @@ class RustDecl {
 		};
 	}
 
+	function isRustConstSafeStaticVar(v:IrField):Bool {
+		if (!isConstVar(v) || v.init == null) {
+			return false;
+		}
+		if (isArrayDeclExpr(v.init) && !isReadOnlyArrayFieldType(v.ty)) {
+			return false;
+		}
+		return switch (view.follow(v.ty)) {
+			case TClass(fn, _) if (fn == "Array" || fn == "Map"): false;
+			default: true;
+		};
+	}
+
 	function staticVarDecl(cls:IrClassDecl, v:IrField):Array<String> {
 		if (isStaticFunctionField(v) || isTopLevelExtracted(v) || isDataTableField(v)) {
 			return [];
 		}
-		if (v.isStatic && isConstVar(v) && v.init != null) {
+		if (v.isStatic && isRustConstSafeStaticVar(v) && v.init != null) {
 			var vis = fieldVis(v);
 			var name = RustImports.toScreamingSnakeCase(cls.name + "_" + v.name);
 			if (isStringType(v.ty)) {
@@ -2623,7 +2668,7 @@ class RustDecl {
 	}
 
 	function moduleStaticVarDecl(cls:IrClassDecl, v:IrField):Array<String> {
-		if (isStaticFunctionField(v) || !v.isStatic || isDataTableField(v) || isConstVar(v) || isTopLevelExtracted(v)) {
+		if (isStaticFunctionField(v) || !v.isStatic || isDataTableField(v) || isRustConstSafeStaticVar(v) || isTopLevelExtracted(v)) {
 			return [];
 		}
 		if (funcOfField(v) != null) {
@@ -3909,10 +3954,11 @@ class RustDecl {
 					while (i < fields.length) {
 						var f = fields[i];
 						var fSnake = RustImports.toSnakeCase(f.name);
+						var cmpFs = StringTools.startsWith(fSnake, "r#") ? fSnake.substr(2) : fSnake;
 						var expr = scalarCompareExpr(f.ty, "a." + fSnake, "b." + fSnake);
 						if (expr != null) {
-							cmpLines.push("    let cmp_" + fSnake + " = " + expr + ";");
-							cmpLines.push("    if cmp_" + fSnake + " != 0 { return cmp_" + fSnake + "; }");
+							cmpLines.push("    let cmp_" + cmpFs + " = " + expr + ";");
+							cmpLines.push("    if cmp_" + cmpFs + " != 0 { return cmp_" + cmpFs + "; }");
 						}
 						i = i + 1;
 					}

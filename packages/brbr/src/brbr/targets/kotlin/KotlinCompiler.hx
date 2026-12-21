@@ -161,6 +161,65 @@ class KotlinCompiler {
 				di = di + 1;
 			}
 
+			var colliding = decl.imports.findCollidingNames();
+			if (colliding.length > 0) {
+				var exprRef2:Array<Null<KotlinExpr>> = [null];
+				var hooks2 = buildExprHooks(exprRef2);
+				var decl2 = new KotlinDecl(mod.name, state, view, ctx, hooks2, DefaultArgPass.lastPass);
+				decl2.imports.registerCollisions(colliding);
+				var ktExpr2 = new KotlinExpr(decl2.imports, decl2.types, state, view, ctx);
+				exprRef2[0] = ktExpr2;
+				var parts2:Array<String> = [];
+				var di2 = 0;
+				while (di2 < mod.decls.length) {
+					switch (mod.decls[di2]) {
+						case IDClass(cls):
+							if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
+								if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName))) {
+									var code2 = decl2.classDecl(cls);
+									if (code2.length > 0) {
+										parts2.push(code2);
+									}
+								}
+							}
+						case IDInterface(iface):
+							if (shouldEmitClass(mod.name, iface, view, ctx, isResident)) {
+								var ifaceCode2 = decl2.classDecl(iface);
+								if (ifaceCode2.length > 0) {
+									parts2.push(ifaceCode2);
+								}
+							}
+						case IDEnum(en):
+							if (shouldEmitEnum(mod.name, en, view, ctx)) {
+								var enCode2 = decl2.enumDecl(en);
+								if (enCode2.length > 0) {
+									parts2.push(enCode2);
+								}
+							}
+						case IDTypedef(def):
+							if (shouldEmitTypedef(mod.name, def, view, ctx)) {
+								var tdCode2 = decl2.typedefDecl(def);
+								if (tdCode2.length > 0) {
+									parts2.push(tdCode2);
+								}
+							}
+						case IDAbstract(abs):
+							if (KotlinType.isValueTypeAbstract(abs)) {
+								var implCls2 = findImplClass(mod, abs);
+								if (implCls2 != null) {
+									var vtCode2 = decl2.valueTypeDecl(abs, implCls2);
+									if (vtCode2.length > 0) {
+										parts2.push(vtCode2);
+									}
+								}
+							}
+					}
+					di2 = di2 + 1;
+				}
+				decl = decl2;
+				parts = parts2;
+			}
+
 			if (hasTestsInMod && testModules.indexOf(mod.name) < 0) {
 				testModules.push(mod.name);
 			}

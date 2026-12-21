@@ -95,6 +95,7 @@ class KotlinImports {
 	final state:KotlinEmissionState;
 	final ctx:CompileContext;
 	final imports:Array<String>;
+	public final collidingNames:Array<String>;
 
 	public function new(selfModule:String, state:KotlinEmissionState, ctx:CompileContext) {
 		this.selfResident = isResidentModule(selfModule);
@@ -102,6 +103,7 @@ class KotlinImports {
 		this.state = state;
 		this.ctx = ctx;
 		this.imports = [];
+		this.collidingNames = [];
 
 		var segments = selfModule.split(".");
 		if (this.selfResident) {
@@ -197,8 +199,57 @@ class KotlinImports {
 		}
 		var pack = packOf(module);
 		if (pack != selfPack) {
+			if (collidingNames.indexOf(resolvedName) >= 0) {
+				return;
+			}
 			require(pack.length == 0 ? resolvedName : pack + "." + resolvedName);
 		}
+	}
+
+	public function isColliding(name:String):Bool {
+		return collidingNames.indexOf(name) >= 0;
+	}
+
+	public function qualify(module:String, name:String):String {
+		if (!isColliding(name)) {
+			return name;
+		}
+		var pack = packOf(module);
+		return pack.length == 0 ? name : pack + "." + name;
+	}
+
+	public function registerCollisions(names:Array<String>):Void {
+		var i = 0;
+		while (i < names.length) {
+			if (collidingNames.indexOf(names[i]) < 0) {
+				collidingNames.push(names[i]);
+			}
+			i = i + 1;
+		}
+	}
+
+	public function findCollidingNames():Array<String> {
+		var seenNames:Array<String> = [];
+		var seenPacks:Array<String> = [];
+		var collisions:Array<String> = [];
+		var i = 0;
+		while (i < imports.length) {
+			var imp = imports[i];
+			var dot = imp.lastIndexOf(".");
+			if (dot > 0) {
+				var pack = imp.substr(0, dot);
+				var shortName = imp.substr(dot + 1);
+				var idx = seenNames.indexOf(shortName);
+				if (idx < 0) {
+					seenNames.push(shortName);
+					seenPacks.push(pack);
+				} else if (seenPacks[idx] != pack && collisions.indexOf(shortName) < 0) {
+					collisions.push(shortName);
+				}
+			}
+			i = i + 1;
+		}
+		return collisions;
 	}
 
 	/** Records a file-scope function import when the declaration is public. */

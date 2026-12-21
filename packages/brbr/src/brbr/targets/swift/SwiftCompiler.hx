@@ -141,6 +141,7 @@ class SwiftCompiler {
 						case IDClass(cls): incrementCount(typeNameCounts, cls.name);
 						case IDInterface(iface): incrementCount(typeNameCounts, iface.name);
 						case IDEnum(en): incrementCount(typeNameCounts, en.name);
+						case IDTypedef(def): incrementCount(typeNameCounts, def.name);
 						case _:
 					}
 					cdi = cdi + 1;
@@ -159,6 +160,7 @@ class SwiftCompiler {
 						case IDClass(cls) if (countOf(typeNameCounts, cls.name) > 1): colliding.push(cls.fullName);
 						case IDInterface(iface) if (countOf(typeNameCounts, iface.name) > 1): colliding.push(iface.fullName);
 						case IDEnum(en) if (countOf(typeNameCounts, en.name) > 1): colliding.push(en.fullName);
+						case IDTypedef(def) if (countOf(typeNameCounts, def.name) > 1): colliding.push(def.fullName);
 						case _:
 					}
 					cdi = cdi + 1;
@@ -249,10 +251,11 @@ class SwiftCompiler {
 							}
 						}
 					case IDTypedef(def):
-						if (!isResident && shouldEmitTypedef(mod.name, def, view, ctx) && emittedTypedefNames.indexOf(def.name) < 0) {
+						var emittedTdName = SwiftType.resolveTypeName(def.fullName);
+						if (!isResident && shouldEmitTypedef(mod.name, def, view, ctx) && emittedTypedefNames.indexOf(emittedTdName) < 0) {
 							var tdCode = decl.typedefDecl(def);
 							if (tdCode.length > 0) {
-								emittedTypedefNames.push(def.name);
+								emittedTypedefNames.push(emittedTdName);
 								parts.push(tdCode);
 							}
 						}
