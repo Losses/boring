@@ -6871,6 +6871,8 @@ class RustExpr {
         if (tailText != null) {
             final tailGuard = prefix == null ? null : nullGuardOf(prefix.tail);
             if (tailGuard != null && !tailGuard.noneWhenTrue && !nullableResult
+                && narrowedSubject(narrowedBranch) == null && narrowedBindingText(narrowedText) == null
+                && !StringTools.contains(narrowedText, "__option")
                 && !StringTools.endsWith(narrowedText, ".unwrap()")
                 && !StringTools.endsWith(narrowedText, ".unwrap().clone()")) {
                 final tailIsNull = isNullType(narrowedBranch.t) || switch (stripWrap(narrowedBranch).expr) {
@@ -22770,18 +22772,7 @@ class RustExpr {
                 case TLocal(v): !isTypeCopy(v.t) && !isBorrowedLocal(v);
                 case _: false;
             }) {
-            final cloned = "(" + text + ").clone()";
-            if (!isNullType(resultType) && isNullType(branch.t) && narrowedSubject(branch) == null && !isNullableCollapsedLocal(branch)
-                && !StringTools.endsWith(text, ".unwrap()") && !StringTools.endsWith(text, ".unwrap().clone()")) {
-                return "(" + text + ").as_ref().unwrap().clone()";
-            }
-            return cloned;
-        }
-        if (resultType != null && !isNullType(resultType) && isNullType(branch.t)
-            && narrowedSubject(branch) == null && !isNullableCollapsedLocal(branch)
-            && !StringTools.endsWith(text, ".unwrap()") && !StringTools.endsWith(text, ".unwrap().clone()")
-            && !StringTools.endsWith(text, ".unwrap_or(0)")) {
-            return isTypeCopy(resultType) ? "*((" + text + ").as_ref().unwrap())" : "(" + text + ").as_ref().unwrap().clone()";
+            return "(" + text + ").clone()";
         }
         if (isUStringCountText(text) && resolveExprType(sibling) == "i32") {
             return RustConversions.reinterpret(text, "i32");
@@ -22822,7 +22813,9 @@ class RustExpr {
                 case _: -1;
             };
             if ((isNullType(branch.t) || StaticFieldHelper.isNullableType(branch.t))
-                && !isNullableCollapsedLocal(branch) && !forcingReadLocals.exists(branchLocalId))
+                && !isNullableCollapsedLocal(branch) && !forcingReadLocals.exists(branchLocalId)
+                && narrowedSubject(branch) == null && narrowedBindingText(text) == null
+                && !StringTools.contains(text, "__option"))
                 return (branchLocalId >= 0 && !isTypeCopy(branch.t) && !StringTools.endsWith(text, ".clone()"))
                     ? "(" + text + ").clone()" : text;
             final inner = getNullInnerType(resultType);
