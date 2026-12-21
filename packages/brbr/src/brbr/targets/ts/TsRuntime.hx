@@ -211,6 +211,18 @@ export function boringCapture<T, E>(fn: () => T): BoringResult<T, E> {
   }
 }
 
+export function hex(n: number, digits?: number): string {
+  const s = (n >>> 0).toString(16).toUpperCase();
+  return digits !== undefined && s.length < digits ? s.padStart(digits, "0") : s;
+}
+
+export function lpad(s: string, c: string, l: number): string {
+  if (c.length <= 0) return s;
+  let out = s;
+  while (out.length < l) out = c + out;
+  return out;
+}
+
 ';
 
     /**

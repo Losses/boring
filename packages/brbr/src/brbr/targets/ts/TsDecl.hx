@@ -18,6 +18,7 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
+import brbr.passes.DefaultArgPass.DefaultArgValue;
 import brbr.passes.EnumQueryPass;
 import brbr.pipeline.CompileContext;
 import brbr.policy.PolicyQueries;
@@ -1026,7 +1027,48 @@ class TsDecl {
 		var vis = field.isPublic ? "public"
 			: (IrView.hasMeta(field.meta, ":allow") || exprHooks.hasCrossClassPrivateAccess(moduleName, cls.name, field.name)) ? "" : "private";
 		var ro = field.isFinal && !TsStringBufParams.isStringBufType(field.ty, view.symtab) ? "readonly " : "";
-		return ['  $vis ${ro}${field.name}: ${types.of(field.ty)};'];
+		var bang = (!field.isFinal && !ctorAssignsField(cls.ctor, field.name)) ? "!" : "";
+		return ['  $vis ${ro}${field.name}${bang}: ${types.of(field.ty)};'];
+	}
+
+	static function ctorAssignsField(ctor:Null<IrField>, fieldName:String):Bool {
+		if (ctor == null) {
+			return false;
+		}
+		return switch (ctor.kind) {
+			case IFKMethod(func): exprAssignsThisField(func.body, fieldName);
+			case IFKVar(_, _): false;
+		};
+	}
+
+	static function exprAssignsThisField(e:Null<IrExpr>, fieldName:String):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EBinOp(BOAssign, lhs, _):
+				switch (brbr.passes.ExprNorm.stripWrap(lhs).kind) {
+					case EField(t, fn, false) if (fn == fieldName):
+						switch (brbr.passes.ExprNorm.stripWrap(t).kind) {
+							case EConst(ICThis): true;
+							case _: false;
+						}
+					case _: false;
+				}
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprAssignsThisField(stmts[i], fieldName)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EMeta(_, inner):
+				exprAssignsThisField(inner, fieldName);
+			case _:
+				false;
+		};
 	}
 
 	function mutatedStringBufParam(moduleName:String, cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
@@ -1052,32 +1094,81 @@ class TsDecl {
 		return parts.join(", ");
 	}
 
-	function hasDefaultAt(cls:IrClassDecl, fieldName:String, index:Int):Bool {
-		if (defaultArgs == null) {
-			return false;
+	function hasDefaultAt(cls:IrClassDecl, f:IrField, index:Int):Bool {
+		if (defaultValueAt(cls, f, index) != null) {
+			return true;
 		}
-		var defs = defaultArgs.findDefaults(cls.fullName, fieldName);
-		return defs != null && index >= 0 && index < defs.length && defs[index] != null;
+		return switch (f.ty) {
+			case TFn(tyArgs, _) if (index >= 0 && index < tyArgs.length):
+				tyArgs[index].isOptional;
+			case _:
+				false;
+		};
+	}
+
+	static function defaultArgLiteral(dv:DefaultArgValue):Null<String> {
+		return switch (dv) {
+			case DAVInt(v): Std.string(v);
+			case DAVFloat(s): s;
+			case DAVString(s): '"' + escapeString(s) + '"';
+			case DAVBool(b): b ? "true" : "false";
+			case DAVNull: "null";
+			case _: null;
+		};
+	}
+
+	function defaultValueAt(cls:IrClassDecl, f:IrField, index:Int):Null<DefaultArgValue> {
+		var meta = IrView.findMeta(f.meta, ":defaultArgs");
+		if (meta != null) {
+			var prefix = Std.string(index) + "=";
+			var pi = 0;
+			while (pi < meta.params.length) {
+				var spec = meta.params[pi];
+				if (spec.indexOf(prefix) == 0) {
+					return DefaultArgPass.parseDefaultSpec(spec.substr(prefix.length));
+				}
+				pi = pi + 1;
+			}
+			return null;
+		}
+		if (defaultArgs == null || f.name == "new") {
+			return null;
+		}
+		var defs = defaultArgs.findDefaults(cls.fullName, f.name);
+		if (defs != null && index >= 0 && index < defs.length) {
+			return defs[index];
+		}
+		return null;
 	}
 
 	function paramText(cls:IrClassDecl, f:IrField, func:IrFunc, a:IrVar, index:Int):String {
-		var hasCoalescing = hasDefaultAt(cls, f.name, index);
-		if (hasCoalescing && PolicyQueries.isNullableType(a.ty, view.symtab)) {
-			return '${exprHooks.localName(a)}: ${types.of(a.ty)} = null';
+		var dv = defaultValueAt(cls, f, index);
+		if (dv != null) {
+			switch (dv) {
+				case DAVNull:
+					if (PolicyQueries.isNullableType(a.ty, view.symtab)) {
+						return '${exprHooks.localName(a)}: ${types.of(a.ty)} = null';
+					}
+				case _:
+					var lit = defaultArgLiteral(dv);
+					if (lit != null) {
+						return '${exprHooks.localName(a)}: ${types.of(a.ty)} = ${lit}';
+					}
+			}
 		}
 		if (isTrailingOptional(cls, f, func, index)) {
+			if (PolicyQueries.isNullableType(a.ty, view.symtab)) {
+				return '${exprHooks.localName(a)}: ${types.of(a.ty)} = null';
+			}
 			return '${exprHooks.localName(a)}?: ${types.of(a.ty)}';
 		}
 		return '${exprHooks.localName(a)}: ${types.of(a.ty)}';
 	}
 
 	function isTrailingOptional(cls:IrClassDecl, f:IrField, func:IrFunc, fromIndex:Int):Bool {
-		if (defaultArgs == null) {
-			return false;
-		}
 		var i = fromIndex;
 		while (i < func.args.length) {
-			if (!hasDefaultAt(cls, f.name, i)) {
+			if (!hasDefaultAt(cls, f, i)) {
 				return false;
 			}
 			i = i + 1;
@@ -1090,7 +1181,7 @@ class TsDecl {
 		var i = 0;
 		while (i < func.args.length) {
 			var a = func.args[i];
-			var hasDefault = hasDefaultAt(cls, f.name, i);
+			var hasDefault = hasDefaultAt(cls, f, i);
 			if (!hasDefault && isTrailingOptional(cls, f, func, i) && PolicyQueries.isNullableType(a.ty, view.symtab)) {
 				var name = exprHooks.localName(a);
 				out.push(indent + '${name} = ${name} ?? null;');
@@ -1252,6 +1343,9 @@ class TsDecl {
 		}
 		var generics = paramNames.length > 0 ? "<" + paramNames.join(", ") + ">" : "";
 		var sorted = PolicyQueries.sortedEnumCtors(en);
+		if (sorted.length == 0) {
+			return 'export type ${en.name}${generics} = never;';
+		}
 		var blocks:Array<String> = [];
 		var names:Array<String> = [];
 		var i = 0;

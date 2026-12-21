@@ -48,7 +48,11 @@ class TsType {
 			case TString:
 				"string";
 			case TNull(inner):
-				of(inner) + " | null";
+				var innerText = of(inner);
+				switch (IrQueries.follow(inner, view.symtab)) {
+					case TFn(_, _): "(" + innerText + ") | null";
+					case _: innerText + " | null";
+				};
 			case TAbstract(fullName, params, underlying):
 				var absDecl = view.getAbstract(fullName);
 				if (absDecl != null && isValueTypeAbstract(absDecl)) {
@@ -65,7 +69,11 @@ class TsType {
 						case "Void", "StdTypes.Void":
 							"void";
 						case "Null", "StdTypes.Null" if (params.length == 1):
-							of(params[0]) + " | null";
+							var innerText = of(params[0]);
+							switch (IrQueries.follow(params[0], view.symtab)) {
+								case TFn(_, _): "(" + innerText + ") | null";
+								case _: innerText + " | null";
+							};
 						case "haxe.ds.Map", "Map" if (params.length == 2):
 							"Map<" + of(params[0]) + ", " + of(params[1]) + ">";
 						case "std.ReadOnlyArray" if (params.length == 1):

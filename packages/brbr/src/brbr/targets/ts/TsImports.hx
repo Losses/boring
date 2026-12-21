@@ -370,6 +370,9 @@ class TsImports {
 		sortStrings(modules);
 
 		var lines:Array<String> = [];
+		if (fsHelpers.length > 0) {
+			lines.push('import * as fs from "node:fs";');
+		}
 		var mi = 0;
 		while (mi < modules.length) {
 			var module = modules[mi];

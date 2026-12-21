@@ -36,9 +36,13 @@ class HostIo {
 		return Err("HostIo.readFile unavailable without sys target: " + path);
 		#end
 		#else
-		return switch (std.Fs.readText(path)) {
-			case Ok(content): Ok(content);
-			case Err(err): Err(err);
+		if (!std.Fs.exists(path)) {
+			return Err("file not found: " + path);
+		}
+		return try {
+			Ok(std.Fs.readText(path));
+		} catch (e:haxe.Exception) {
+			Err("failed to read " + path + ": " + e.message);
 		};
 		#end
 	}
@@ -81,9 +85,20 @@ class HostIo {
 		return Err("HostIo.writeFile unavailable without sys target: " + path);
 		#end
 		#else
-		return switch (std.Fs.writeText(path, content)) {
-			case Ok(_): Ok(true);
-			case Err(err): Err(err);
+		var dir = parentDir(path);
+		if (dir.length > 0 && !std.Fs.exists(dir)) {
+			var mkRes = createDirRecursive(dir);
+			switch (mkRes) {
+				case Err(msg):
+					return Err(msg);
+				case Ok(_):
+			}
+		}
+		return try {
+			std.Fs.writeText(path, content);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to write " + path + ": " + e.message);
 		};
 		#end
 	}
@@ -122,9 +137,11 @@ class HostIo {
 		return Err("HostIo.createDirRecursive unavailable without sys target: " + path);
 		#end
 		#else
-		return switch (std.Fs.createDirAll(path)) {
-			case Ok(_): Ok(true);
-			case Err(err): Err(err);
+		return try {
+			std.Fs.createDirectory(path);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to create directory " + path + ": " + e.message);
 		};
 		#end
 	}
@@ -139,7 +156,7 @@ class HostIo {
 		return [];
 		#end
 		#else
-		return [];
+		return std.Process.args();
 		#end
 	}
 
@@ -153,7 +170,7 @@ class HostIo {
 		trace(line);
 		#end
 		#else
-		Sys.println(line);
+		std.Console.println(line);
 		#end
 	}
 
@@ -169,7 +186,7 @@ class HostIo {
 		}
 		#end
 		#else
-		Sys.exit(code);
+		std.Process.exit(code);
 		#end
 	}
 

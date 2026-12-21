@@ -1417,9 +1417,13 @@ class TyperTests {
 					}
 					def != null && exprHasLocalNamedWithType(def, name, expectedTy);
 				}
+			case TIf(cond, thenE, elseE):
+				exprHasLocalNamedWithType(cond, name, expectedTy)
+				|| exprHasLocalNamedWithType(thenE, name, expectedTy)
+				|| (elseE != null && exprHasLocalNamedWithType(elseE, name, expectedTy));
 			case TConst(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
 				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
-				TIf(_, _, _), TWhile(_, _, _), TTry(_, _), TBreak, TContinue,
+				TWhile(_, _, _), TTry(_, _), TBreak, TContinue,
 				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
 				TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
 				false;

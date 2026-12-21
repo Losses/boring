@@ -776,7 +776,14 @@ class Typer implements TypeHierarchy {
 			this.scope.currentImports = p.imports;
 			this.scope.pushTypeParams(p.typed.typeParams);
 			resolveTypeParamConstraints(p.decl.typeParams, p.typed.typeParams);
-			p.typed.target = resolveTypeRef(p.decl.target);
+			var placeholder = p.typed.target;
+			var resolved = resolveTypeRef(p.decl.target);
+			p.typed.target = resolved;
+			switch (placeholder) {
+				case TyMono(mv):
+					if (mv.binding == null) mv.binding = resolved;
+				case _:
+			}
 			this.scope.popTypeParams();
 			i = i + 1;
 		}
@@ -1878,6 +1885,7 @@ class Typer implements TypeHierarchy {
 				ctorThisVar = thisVar;
 			}
 		}
+		var defaultArgParams:Array<Expr> = [];
 		var ai = argOffset;
 		while (ai < func.args.length) {
 			this.scope.defineLocal(func.args[ai]);
@@ -1885,8 +1893,20 @@ class Typer implements TypeHierarchy {
 			if (pi < params.length && params[pi].defaultExpr != null) {
 				var defTyped = inferExpr(params[pi].defaultExpr, func.args[ai].ty);
 				this.unifier.unify(func.args[ai].ty, defTyped.ty);
+				var defSpec = defaultArgSpecOfExpr(defTyped);
+				if (defSpec != null) {
+					defaultArgParams.push({kind: ExprKind.EString(Std.string(ai) + "=" + defSpec), span: defTyped.span});
+				}
 			}
 			ai = ai + 1;
+		}
+		if (defaultArgParams.length > 0 && !hasFieldMetaName(pb.typedField.meta, ":defaultArgs")) {
+			pb.typedField.meta.push({
+				name: ":defaultArgs",
+				isColon: true,
+				params: defaultArgParams,
+				span: pb.fieldDecl.span
+			});
 		}
 		var typedBody = inferExpr(body, null);
 		if (pb.isAbstractImpl && pb.isCtor && pb.abstractTy != null) {
@@ -2911,13 +2931,35 @@ class Typer implements TypeHierarchy {
 		return mkExpr(TypedExprKind.TIf(tc, tt, te), resTy, sp);
 	}
 
+	static function flattenOrPattern(p:Pattern, out:Array<Pattern>):Void {
+		switch (p) {
+			case POr(left, right, _):
+				flattenOrPattern(left, out);
+				flattenOrPattern(right, out);
+			case _:
+				out.push(p);
+		}
+	}
+
+	static function exprAlwaysExits(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TReturn(_), TThrow(_), TBreak, TContinue:
+				true;
+			case TBlock(stmts):
+				stmts.length > 0 && exprAlwaysExits(stmts[stmts.length - 1]);
+			case _:
+				false;
+		};
+	}
+
 	function inferSwitch(subject:Expr, cases:Array<typer.Ast.SwitchCase>, defaultBody:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		if (switchNeedsDecisionChain(subject, cases)) {
 			return inferSwitchAsIfChain(subject, cases, defaultBody, expected, sp);
 		}
 		var ts = inferExpr(subject, null);
-		var subjEnum = lookupEnumByTy(ts.ty);
-		var enumSubst = subjEnum != null ? PatternChecker.buildEnumSubst(subjEnum, ts.ty) : new HashMap<String, Ty>();
+		var enumCheckTy = unwrapNullTy(ts.ty);
+		var subjEnum = lookupEnumByTy(enumCheckTy);
+		var enumSubst = subjEnum != null ? PatternChecker.buildEnumSubst(subjEnum, enumCheckTy) : new HashMap<String, Ty>();
 		var covered = new HashMap<String, Bool>();
 		var hasWildcard:Array<Bool> = [defaultBody != null];
 		var typedCases:Array<TypedSwitchCase> = [];
@@ -2928,10 +2970,16 @@ class Typer implements TypeHierarchy {
 			this.scope.pushBlock();
 			var vals:Array<TypedExpr> = [];
 			var bindings:Array<TypedExpr> = [];
+			var flatPatterns:Array<Pattern> = [];
+			var rawPi = 0;
+			while (rawPi < sc.patterns.length) {
+				flattenOrPattern(sc.patterns[rawPi], flatPatterns);
+				rawPi = rawPi + 1;
+			}
 			var pi = 0;
-			while (pi < sc.patterns.length) {
+			while (pi < flatPatterns.length) {
 				var pv = PatternChecker.checkPattern(
-					sc.patterns[pi], ts.ty, ts, subjEnum, this.enumsByName, this.scope, this.unifier,
+					flatPatterns[pi], ts.ty, ts, subjEnum, this.enumsByName, this.scope, this.unifier,
 					covered, this.diags, hasWildcard, enumSubst, bindings
 				);
 				vals.push(pv);
@@ -2947,7 +2995,9 @@ class Typer implements TypeHierarchy {
 				bindings.push(tb);
 				caseBody = mkExpr(TypedExprKind.TBlock(bindings), tb.ty, sc.span);
 			}
-			resTy = resTy == null ? caseBody.ty : this.unifier.commonType(resTy, caseBody.ty);
+			if (!exprAlwaysExits(caseBody)) {
+				resTy = resTy == null ? caseBody.ty : this.unifier.commonType(resTy, caseBody.ty);
+			}
 			typedCases.push({values: vals, body: caseBody, span: sc.span});
 			this.scope.popScope();
 			ci = ci + 1;
@@ -2956,7 +3006,9 @@ class Typer implements TypeHierarchy {
 		if (defaultBody != null) {
 			this.scope.pushBlock();
 			typedDef = inferExpr(defaultBody, expected);
-			resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+			if (!exprAlwaysExits(typedDef)) {
+				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+			}
 			this.scope.popScope();
 		}
 		if (subjEnum != null) {
@@ -3020,6 +3072,48 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	static function isRefutableInnerPattern(p:Pattern):Bool {
+		return switch (p) {
+			case PWildcard(_):
+				false;
+			case PVar(name, _):
+				name.length > 0 && name.charAt(0) >= "A" && name.charAt(0) <= "Z";
+			case _:
+				true;
+		};
+	}
+
+	static function patternHasNestedMatch(p:Pattern):Bool {
+		var res = false;
+		switch (p) {
+			case PArray(_, _):
+				res = true;
+			case POr(l, r, _):
+				res = patternHasNestedMatch(l) || patternHasNestedMatch(r);
+			case PCapture(_, inner, _):
+				res = patternHasNestedMatch(inner);
+			case PCtor(_, args, _):
+				var i = 0;
+				while (i < args.length && !res) {
+					if (isRefutableInnerPattern(args[i])) {
+						res = true;
+					}
+					i = i + 1;
+				}
+			case PObject(fields, _):
+				var i = 0;
+				while (i < fields.length && !res) {
+					if (patternHasNestedMatch(fields[i].pattern)) {
+						res = true;
+					}
+					i = i + 1;
+				}
+			case PWildcard(_), PVar(_, _), PLiteral(_):
+				res = false;
+		}
+		return res;
+	}
+
 	static function switchNeedsDecisionChain(subject:Expr, cases:Array<typer.Ast.SwitchCase>):Bool {
 		if (unwrapArrayLiteral(subject) != null) {
 			return true;
@@ -3032,7 +3126,7 @@ class Typer implements TypeHierarchy {
 			}
 			var pi = 0;
 			while (pi < sc.patterns.length) {
-				if (patternHasArray(sc.patterns[pi])) {
+				if (patternHasArray(sc.patterns[pi]) || patternHasNestedMatch(sc.patterns[pi])) {
 					return true;
 				}
 				pi = pi + 1;
@@ -3115,10 +3209,12 @@ class Typer implements TypeHierarchy {
 				var rConds:Array<TypedExpr> = [];
 				var rBindings:Array<TypedExpr> = [];
 				var rMap = new HashMap<Int, TypedExpr>();
+				this.scope.pushBlock();
 				compilePatternCondAndBindings(
 					right, subjectTy, subjectExpr, tupleElems, enumDecl, enumSubst,
 					coveredCtors, hasWildcard, markCovered, rConds, rBindings, rMap
 				);
+				this.scope.popScope();
 				var lJoined = joinConds(lConds, BinOp.BOAnd, sp);
 				var rJoined = joinConds(rConds, BinOp.BOAnd, sp);
 				if (lJoined != null && rJoined != null) {
@@ -3158,8 +3254,8 @@ class Typer implements TypeHierarchy {
 								argTy,
 								sp
 							);
-							var nestedEnum = PatternChecker.lookupEnumByTy(argTy, this.enumsByName);
-							var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, argTy) : new HashMap<String, Ty>();
+							var nestedEnum = this.lookupEnumByTy(unwrapNullTy(argTy));
+							var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, unwrapNullTy(argTy)) : new HashMap<String, Ty>();
 							compilePatternCondAndBindings(
 								args[ai], argTy, paramExtract, null, nestedEnum, nestedSubst,
 								new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
@@ -3185,8 +3281,8 @@ class Typer implements TypeHierarchy {
 					var f = fields[fi];
 					var fieldTy = PatternChecker.lookupAnonFieldTy(resolvedSubj, f.name, this.scope.allocMono());
 					var fieldExtract = mkExpr(TypedExprKind.TField(subjectExpr, f.name, false), fieldTy, f.span);
-					var nestedEnum = PatternChecker.lookupEnumByTy(fieldTy, this.enumsByName);
-					var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, fieldTy) : new HashMap<String, Ty>();
+					var nestedEnum = this.lookupEnumByTy(unwrapNullTy(fieldTy));
+					var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, unwrapNullTy(fieldTy)) : new HashMap<String, Ty>();
 					compilePatternCondAndBindings(
 						f.pattern, fieldTy, fieldExtract, null, nestedEnum, nestedSubst,
 						new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
@@ -3203,8 +3299,8 @@ class Typer implements TypeHierarchy {
 					var ei = 0;
 					while (ei < elements.length) {
 						var elemExpr = tupleElems[ei];
-						var nestedEnum = PatternChecker.lookupEnumByTy(elemExpr.ty, this.enumsByName);
-						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, elemExpr.ty) : new HashMap<String, Ty>();
+						var nestedEnum = this.lookupEnumByTy(unwrapNullTy(elemExpr.ty));
+						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, unwrapNullTy(elemExpr.ty)) : new HashMap<String, Ty>();
 						compilePatternCondAndBindings(
 							elements[ei], elemExpr.ty, elemExpr, null, nestedEnum, nestedSubst,
 							new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
@@ -3223,8 +3319,8 @@ class Typer implements TypeHierarchy {
 							elemTy,
 							sp
 						);
-						var nestedEnum = PatternChecker.lookupEnumByTy(elemTy, this.enumsByName);
-						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, elemTy) : new HashMap<String, Ty>();
+						var nestedEnum = this.lookupEnumByTy(unwrapNullTy(elemTy));
+						var nestedSubst = nestedEnum != null ? PatternChecker.buildEnumSubst(nestedEnum, unwrapNullTy(elemTy)) : new HashMap<String, Ty>();
 						compilePatternCondAndBindings(
 							elements[ei], elemTy, elemExtract, null, nestedEnum, nestedSubst,
 							new HashMap<String, Bool>(), [false], false, outConds, outBindings, outBindingExprs
@@ -3360,9 +3456,10 @@ class Typer implements TypeHierarchy {
 				ts.ty,
 				subject.span
 			);
-			subjEnum = lookupEnumByTy(ts.ty);
+			var enumCheckTy = unwrapNullTy(ts.ty);
+			subjEnum = lookupEnumByTy(enumCheckTy);
 			if (subjEnum != null) {
-				enumSubst = PatternChecker.buildEnumSubst(subjEnum, ts.ty);
+				enumSubst = PatternChecker.buildEnumSubst(subjEnum, enumCheckTy);
 			}
 		}
 
@@ -3416,7 +3513,9 @@ class Typer implements TypeHierarchy {
 				}
 			}
 			var tb = inferExpr(sc.body, expected);
-			resTy = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
+			if (!exprAlwaysExits(tb)) {
+				resTy = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
+			}
 			compiledArms.push({cond: finalCond, bindings: bindings, body: tb, span: sc.span});
 			this.scope.popScope();
 			ci = ci + 1;
@@ -3426,7 +3525,9 @@ class Typer implements TypeHierarchy {
 		if (defaultBody != null) {
 			this.scope.pushBlock();
 			typedDef = inferExpr(defaultBody, expected);
-			resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+			if (!exprAlwaysExits(typedDef)) {
+				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+			}
 			this.scope.popScope();
 		}
 
@@ -6121,6 +6222,49 @@ class Typer implements TypeHierarchy {
 				res = false;
 		}
 		return res;
+	}
+
+	static function defaultArgSpecOfExpr(e:TypedExpr):Null<String> {
+		return switch (e.kind) {
+			case TConst(c):
+				switch (c) {
+					case TCInt(v): "int:" + Std.string(v);
+					case TCFloat(v): "float:" + v;
+					case TCString(s): "str:" + s;
+					case TCBool(b): b ? "bool:true" : "bool:false";
+					case TCNull: "null:";
+					case TCThis, TCSuper: null;
+				};
+			case TUnOp(UONeg, false, inner):
+				switch (inner.kind) {
+					case TConst(c):
+						switch (c) {
+							case TCInt(v): "int:" + Std.string(-v);
+							case TCFloat(v): "float:-" + v;
+							case _: null;
+						};
+					case _: null;
+				};
+			case _: null;
+		};
+	}
+
+	static function hasFieldMetaName(meta:Array<MetaEntry>, name:String):Bool {
+		var i = 0;
+		while (i < meta.length) {
+			if (meta[i].name == name) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function unwrapNullTy(ty:Ty):Ty {
+		return switch (TyUtil.follow(ty)) {
+			case TyNull(inner): unwrapNullTy(inner);
+			case other: other;
+		};
 	}
 
 	function lookupEnumByTy(ty:Ty):Null<TypedEnumDecl> {
