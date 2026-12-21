@@ -14,7 +14,7 @@ Source (.hx)
   -> Boring V01-V20 Validator
   -> Dual Emitters:
        (a) CanonDump   -> deterministic JSONL canonical typed AST (1:1 Haxe Oracle parity)
-       (b) BirEmitter  -> sectioned binary .bir container (BBIR v1, aligned with packages/beep/docs/bir-binary.md)
+       (b) BirEmitter  -> sectioned binary .bir container (BBIR v1, aligned with packages/beep/docs/bbc-binary.md)
 ```
 
 See [`docs/architecture.md`](docs/architecture.md) for the complete specification.

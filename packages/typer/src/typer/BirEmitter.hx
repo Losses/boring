@@ -87,7 +87,7 @@ private typedef BirState = {
 
 /**
  * Emits spec-aligned BBIR v1 sectioned binary IR (.bir) from TypedModule.
- * Follows packages/beep/docs/bir-binary.md and packages/beep/src/beep/BirWriter.hx.
+ * Follows packages/beep/docs/bbc-binary.md and packages/beep/src/beep/BbcWriter.hx.
  */
 class BirEmitter {
 	public static inline var MAGIC_0:Int = 0x42;
@@ -109,7 +109,7 @@ class BirEmitter {
 
 	public static inline var SEC_FLAG_OPTIONAL:Int = 0x0001;
 
-	// Decl kind tags matching BirWriter
+	// Decl kind tags matching BbcWriter
 	public static inline var DK_FN:Int = 1;
 	public static inline var DK_RECORD:Int = 2;
 	public static inline var DK_ENUM:Int = 3;

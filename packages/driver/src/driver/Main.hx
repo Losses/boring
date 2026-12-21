@@ -739,6 +739,12 @@ class Main {
         return null;
     }
 
+    static function resolveBrbrTool(envVar:String, fallback:String):String {
+        final configured = Host.env(envVar);
+        if (configured != null && configured.length > 0) return configured;
+        return fallback;
+    }
+
     static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool):Void {
         for (bundle in bundles) {
             if (pack && bundle.packageName == "") {
@@ -752,8 +758,21 @@ class Main {
             deleteTree(genTests);
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
-            final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);
-            if (genFailure != null) exit(1);
+            final backend = Host.env("BORING_BACKEND");
+            if (backend == "brbr" && Plan.isBrbrTarget(bundle.target)) {
+                final birPath = joinPath(resolveAgainst(project.root, joinPath(project.outRoot, bundle.id)), bundle.id + ".bir.jsonl");
+                final typerBin = resolveBrbrTool("BORING_TYPER_BIN", "boring-typer");
+                final brbrBin = resolveBrbrTool("BORING_BRBR_BIN", "brbr");
+                final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerBin,
+                    Plan.brbrTyperArgs(project, bundle, birPath), [], null);
+                if (typerFailure != null) exit(1);
+                final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrBin,
+                    Plan.brbrEmitArgs(project, bundle, birPath, generated), [], null);
+                if (brbrFailure != null) exit(1);
+            } else {
+                final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);
+                if (genFailure != null) exit(1);
+            }
             // The TypeScript and Rust compilers write the authoritative module
             // names (they know declaration case); other targets keep the scan.
             if (bundle.target != "ts" && bundle.target != "rust" && bundle.target != "dart") writeModuleManifest(project, bundle, generated);

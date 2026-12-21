@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+
+if [ -z "${IN_NIX_SHELL:-}" ] && command -v nix >/dev/null 2>&1; then
+  exec nix develop --command bash "$0" "$@"
+fi
+
+TMPDIR="$(mktemp -d /tmp/brbr-verify-selfhost-XXXXXX)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+TSC="$REPO_ROOT/node_modules/.bin/tsc"
+if [ ! -x "$TSC" ]; then
+  TSC="tsc"
+fi
+
+echo "=== [1/3] Building Stage-0 BrbrCli ==="
+haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr.js"
+echo "Stage-0 BrbrCli built: $TMPDIR/brbr.js"
+
+echo "=== [2/3] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
+bun out/typer/run_cli.ts \
+  --cp packages/bir/src \
+  --cp packages/typer/src \
+  --packages bir,typer \
+  -D boring_selfhost \
+  --emit-bir-jsonl "$TMPDIR/typer.bir.jsonl" \
+  --stats
+
+node "$TMPDIR/brbr.js" \
+  --bir "$TMPDIR/typer.bir.jsonl" \
+  --target ts \
+  --out-dir "$TMPDIR/typer-ts" \
+  -D runtime-import=./runtime \
+  -D runtime-emit=.
+
+mapfile -t TYPER_TS_FILES < <(find "$TMPDIR/typer-ts" -name '*.ts' | sort)
+"$TSC" \
+  --noEmit \
+  --strict \
+  --target ES2022 \
+  --module NodeNext \
+  --moduleResolution NodeNext \
+  --allowImportingTsExtensions \
+  "${TYPER_TS_FILES[@]}"
+echo "typer tsc --strict: OK (0 errors across ${#TYPER_TS_FILES[@]} files)"
+
+cat > "$TMPDIR/run_typer_tests.ts" << 'EOF'
+import { TyperTests } from "./typer-ts/typer/TyperTests.ts";
+TyperTests.main();
+EOF
+TYPER_OUT="$(bun "$TMPDIR/run_typer_tests.ts")"
+echo "$TYPER_OUT"
+echo "$TYPER_OUT" | grep -q "199 passed, 0 failed"
+
+echo "=== [3/3] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
+bun out/typer/run_cli.ts \
+  --cp packages/beep/src \
+  --include-dir samples \
+  --packages beep \
+  --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
+  --stats
+
+node "$TMPDIR/brbr.js" \
+  --bir "$TMPDIR/beep.bir.jsonl" \
+  --target ts \
+  --out-dir "$TMPDIR/beep-ts" \
+  -D runtime-import=./runtime \
+  -D runtime-emit=.
+
+mapfile -t BEEP_TS_FILES < <(find "$TMPDIR/beep-ts" -name '*.ts' | sort)
+"$TSC" \
+  --noEmit \
+  --strict \
+  --target ES2022 \
+  --module NodeNext \
+  --moduleResolution NodeNext \
+  --allowImportingTsExtensions \
+  "${BEEP_TS_FILES[@]}"
+echo "beep tsc --strict: OK (0 errors across ${#BEEP_TS_FILES[@]} files)"
+
+run_beep_test() {
+  local name="$1"
+  local entry="$2"
+  local mod_path="$3"
+  shift 3
+  local runner="$TMPDIR/run_beep_${name}.ts"
+  cat > "$runner" << EOF
+import { ${entry} } from "${mod_path}";
+${entry}.main();
+EOF
+  echo "--- beep ${name} ---"
+  bun "$runner" "$@"
+}
+
+run_beep_test "ParserAssertTest" "ParserAssertTest" "./beep-ts/beep/ParserAssertTest.ts"
+run_beep_test "BbcAssertTest" "BbcAssertTest" "./beep-ts/beep/BbcAssertTest.ts"
+run_beep_test "VmAssertTest" "VmAssertTest" "./beep-ts/beep/VmAssertTest.ts"
+run_beep_test "TypeVmAssertTest" "TypeVmAssertTest" "./beep-ts/beep/TypeVmAssertTest.ts"
+run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
+
+echo "=== VERIFY SELFHOST OK ==="

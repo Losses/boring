@@ -272,6 +272,57 @@ class Plan {
         return args;
     }
 
+    public static function isBrbrTarget(target:String):Bool {
+        return target == "ts" || target == "kotlin" || target == "rust" || target == "swift" || target == "dart";
+    }
+
+    /** Arguments for the typer stage of the opt-in BORING_BACKEND=brbr pipeline. */
+    public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String):Array<String> {
+        final args:Array<String> = [];
+        for (root in project.sourceRoots) {
+            args.push("--cp");
+            args.push(root);
+        }
+        final selected = sourceSet(project, bundle.sourceSet);
+        if (selected != null && selected.packages.length > 0) {
+            args.push("--packages");
+            args.push(selected.packages.join(","));
+        }
+        for (define in targetDefaultDefines(bundle.target)) {
+            args.push("-D");
+            args.push(define);
+        }
+        if (bundle.precision == "f32") {
+            args.push("-D");
+            args.push("float-precision=f32");
+        }
+        args.push("--emit-bir-jsonl");
+        args.push(birJsonlPath);
+        return args;
+    }
+
+    /** Arguments for the brbr emission stage of the opt-in BORING_BACKEND=brbr pipeline. */
+    public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String):Array<String> {
+        final args:Array<String> = [
+            "--bir", birJsonlPath,
+            "--target", bundle.target,
+            "--out-dir", genDir
+        ];
+        for (root in project.sourceRoots) {
+            args.push("--source-root");
+            args.push(root);
+        }
+        for (define in targetDefaultDefines(bundle.target)) {
+            args.push("-D");
+            args.push(define);
+        }
+        if (bundle.precision == "f32") {
+            args.push("-D");
+            args.push("float-precision=f32");
+        }
+        return args;
+    }
+
     public static function testable(bundles:Array<BundleSpec>):Array<BundleSpec> {
         return [for (bundle in bundles) if (bundle.hasTests) bundle];
     }

@@ -95,7 +95,7 @@ Emits a canonical, deterministic JSONL stream of the typed program designed for 
 - Source spans normalized to module-relative coordinates so output diffs are unaffected by checkout paths.
 
 ### 3.2 `BirEmitter` (Sectioned Binary `.bir` Container)
-Emits one `.bir` file per module aligned with [`packages/beep/docs/bir-binary.md`](../../beep/docs/bir-binary.md):
+Emits one `.bir` file per module aligned with [`packages/beep/docs/bbc-binary.md`](../../beep/docs/bbc-binary.md):
 - **Header (12 bytes, Little-Endian)**: magic `"BBIR"`, `formatVersion = 1`, `flags` (`hasDebugSmap`, `untrustedPlugin`), `sectionCount`, `reserved = 0`.
 - **Section Directory (16 bytes/entry)**: strictly ascending, 4-byte aligned offsets with zero padding bytes:
   - `META (0x0001)`: module interface, imports with pinned `signatureHash`, exports with `declOrder` and `capFlags`, `compilerSemanticsHash`, `ReprRole`/`FloatRole` summaries, and digest slots.
