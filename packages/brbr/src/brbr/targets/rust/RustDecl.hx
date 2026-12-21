@@ -3115,12 +3115,15 @@ class RustDecl {
 			} else {
 				types.of(a.ty, true);
 			};
+			var aParamName = aSnake;
 			if (ownership.argIsMutated(fn.body, a.name)) {
 				if (StringTools.startsWith(pType, "&Vec<")) {
 					pType = "&mut " + pType.substr(1);
+				} else if (!StringTools.startsWith(pType, "&")) {
+					aParamName = "mut " + aSnake;
 				}
 			}
-			argParts.push(aSnake + ": " + pType);
+			argParts.push(aParamName + ": " + pType);
 			argNames.push(aSnake);
 			i = i + 1;
 		}

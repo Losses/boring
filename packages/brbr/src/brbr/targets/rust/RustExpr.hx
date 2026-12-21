@@ -649,7 +649,7 @@ class RustExpr {
 						var selfRefName = "__" + name + "_self";
 						var closureParams:Array<String> = [];
 						for (arg in func.args) {
-							closureParams.push(localName(arg) + ": " + types.of(arg.ty));
+							closureParams.push(localName(arg) + ": " + types.of(arg.ty, true));
 						}
 						var bodyLines = emitBlockLines(func.body, !isVoidType(func.retTy));
 						var shadowLine = "let " + name + ": " + tyStr + " = match " + selfRefName + ".borrow().as_ref() { Some(__f) => __f.clone(), None => unreachable!() };";
@@ -930,7 +930,7 @@ class RustExpr {
 			for (c in cases) {
 				for (v in c.values) {
 					switch (stripWrap(v).kind) {
-						case EConst(ICString(_)) | EConst(ICNull):
+						case EConst(ICString(_)) | EConst(ICNull) | ELocal(_):
 						case _:
 							isStringSwitch = false;
 					}
@@ -942,6 +942,7 @@ class RustExpr {
 			var hasWildcard = false;
 			for (c in cases) {
 				var sPats:Array<String> = [];
+				var bindLocalName:Null<String> = null;
 				for (v in c.values) {
 					switch (stripWrap(v).kind) {
 						case EConst(ICString(s)):
@@ -954,11 +955,20 @@ class RustExpr {
 								hasWildcard = true;
 								sPats.push("_");
 							}
+						case ELocal(lv):
+							hasWildcard = true;
+							var ln = RustImports.toSnakeCase(lv.name);
+							bindLocalName = ln;
+							sPats.push(subjIsNullString ? "Some(" + ln + ")" : ln);
 						case _:
 							sPats.push(emitPattern(v, subj.ty));
 					}
 				}
 				var sBody = emitSwitchArmBody(c.body, isStmt, wrapSome, expectedTy);
+				if (bindLocalName != null) {
+					imports.requireType("runtime.UString", "UString");
+					sBody = "{\n    let " + bindLocalName + " = UString::from(" + bindLocalName + ");\n    " + sBody + "\n}";
+				}
 				sLines.push(sPats.join(" | ") + " => " + sBody + ",");
 			}
 			if (!hasWildcard) {
@@ -975,6 +985,7 @@ class RustExpr {
 		}
 		var subjIsOpt = isOptionExpr(subj);
 		var lines:Array<String> = [];
+		var hasWildcard = false;
 		for (c in cases) {
 			var pats:Array<String> = [];
 			for (v in c.values) {
@@ -982,7 +993,9 @@ class RustExpr {
 					continue;
 				}
 				var p = emitPattern(v, subj.ty);
-				if (subjIsOpt && !isNullLiteral(v) && p != "_" && !StringTools.startsWith(p, "Some(")) {
+				if (p == "_") {
+					hasWildcard = true;
+				} else if (subjIsOpt && !isNullLiteral(v) && !StringTools.startsWith(p, "Some(")) {
 					var isLocalBind = switch (stripWrap(v).kind) {
 						case ELocal(_): true;
 						case _: false;
@@ -999,10 +1012,12 @@ class RustExpr {
 			var bodyText = emitSwitchArmBody(c.body, isStmt, wrapSome, expectedTy);
 			lines.push(pats.join(" | ") + " => " + bodyText + ",");
 		}
-		if (def != null) {
-			lines.push("_ => " + emitSwitchArmBody(def, isStmt, wrapSome, expectedTy) + ",");
-		} else if (!isExhaustiveType(subj.ty)) {
-			lines.push("_ => {},");
+		if (!hasWildcard) {
+			if (def != null) {
+				lines.push("_ => " + emitSwitchArmBody(def, isStmt, wrapSome, expectedTy) + ",");
+			} else if (!isExhaustiveType(subj.ty)) {
+				lines.push("_ => {},");
+			}
 		}
 		return "match " + subjText + " {\n" + indentLines(lines, "    ") + "\n}";
 	}
@@ -1252,10 +1267,10 @@ class RustExpr {
 			case EField(obj, _, false): isOptionExpr(obj);
 			case _: false;
 		};
-		var vecPath = targetIsOptField ? null : RustPlaceBorrow.ownedVecFieldIndexPath(placeBorrowHost(), target);
+		var vecPath = (targetIsOptField || renderingAssignTargetReceiver) ? null : RustPlaceBorrow.ownedVecFieldIndexPath(placeBorrowHost(), target);
 		var base = vecPath != null ? vecPath : targetText;
 		if (isBorrowedHandleExpr(target)) {
-			return base + ".borrow()[" + idxExpr + "]" + (renderingAssignTargetReceiver ? "" : ".clone()");
+			return base + (renderingAssignTargetReceiver ? ".borrow_mut()[" : ".borrow()[") + idxExpr + "]" + (renderingAssignTargetReceiver ? "" : ".clone()");
 		}
 		var elemClone = (!renderingAssignTargetReceiver && isHandleOrNonCopyArrayElem(isNullType(target.ty) ? innerNonNull(target.ty) : target.ty)) ? ".clone()" : "";
 		if (isOptionExpr(target) && !renderingAssignTargetReceiver) {
@@ -1330,11 +1345,43 @@ class RustExpr {
 	}
 
 	function emitAssign(lhs:IrExpr, rhs:IrExpr):String {
+		var rhsText = coerceExpr(rhs, lhs.ty);
+		switch (stripWrap(lhs).kind) {
+			case EField(target, fieldName, true):
+				switch (stripWrap(target).kind) {
+					case ETypeExpr(fullName):
+						var cls = symtab.findClass(fullName);
+						if (cls != null) {
+							var sf = findStaticField(cls, fieldName);
+							if (sf != null) {
+								switch (sf.kind) {
+									case IFKVar(_, isConst):
+										if (!isConst) {
+											var staticName = RustImports.toScreamingSnakeCase(cls.name + "_" + fieldName);
+											var modName = types.moduleOf(fullName);
+											if (modName.length > 0 && modName != imports.selfModule) {
+												imports.requireType(modName, staticName);
+											}
+											var readExpr = declRef[0] != null ? declRef[0].staticFieldReadExpr(cls, sf, staticName) : staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+											if (StringTools.startsWith(readExpr, staticName + ".lock()")) {
+												return "*" + staticName + ".lock().unwrap_or_else(|e| e.into_inner()) = " + rhsText;
+											}
+											if (StringTools.startsWith(readExpr, staticName + ".with(|__v| __v.borrow().clone())")) {
+												return staticName + ".with(|__v| *__v.borrow_mut() = " + rhsText + ")";
+											}
+										}
+									case IFKMethod(_):
+								}
+							}
+						}
+					case _:
+				}
+			case _:
+		}
 		var prev = renderingAssignTargetReceiver;
 		renderingAssignTargetReceiver = true;
 		var lhsText = emitExpr(lhs, false);
 		renderingAssignTargetReceiver = prev;
-		var rhsText = coerceExpr(rhs, lhs.ty);
 		return lhsText + " = " + rhsText;
 	}
 
@@ -1370,10 +1417,16 @@ class RustExpr {
 		var lNode = stripWrap(lhs);
 		var rNode = stripWrap(rhs);
 		if (isNullLiteral(rNode)) {
+			if (!isOptionExpr(lhs)) {
+				return negated ? "true" : "false";
+			}
 			var expr = emitExpr(lhs, false);
 			return negated ? expr + ".is_some()" : expr + ".is_none()";
 		}
 		if (isNullLiteral(lNode)) {
+			if (!isOptionExpr(rhs)) {
+				return negated ? "true" : "false";
+			}
 			var expr = emitExpr(rhs, false);
 			return negated ? expr + ".is_some()" : expr + ".is_none()";
 		}
@@ -1382,6 +1435,11 @@ class RustExpr {
 		var rOpt = isOptionExpr(rhs);
 		var lText = emitExpr(lhs, false);
 		var rText = emitExpr(rhs, false);
+		if (isFloatType(lhs.ty) && isIntType(rhs.ty) && !lOpt && !rOpt) {
+			rText = RustConversions.intToFloat(rText);
+		} else if (isIntType(lhs.ty) && isFloatType(rhs.ty) && !lOpt && !rOpt) {
+			lText = RustConversions.intToFloat(lText);
+		}
 		if (lOpt && !rOpt) {
 			return lText + op + "Some(" + rText + ")";
 		}
@@ -1417,13 +1475,21 @@ class RustExpr {
 				}
 				return isNullType(e.ty);
 			case EIf(_, thenB, elseB):
-				return isNullType(e.ty) || isOptionExpr(thenB) || (elseB != null && isOptionExpr(elseB));
+				if (isNullType(e.ty)) return true;
+				if (elseB == null) return isOptionExpr(thenB);
+				if (isNullLiteral(thenB) || isNullLiteral(elseB)) return true;
+				return isOptionExpr(thenB) && isOptionExpr(elseB);
 			case ESwitch(_, cases, def, _):
 				if (isNullType(e.ty)) return true;
+				if (def != null && isNullLiteral(def)) return true;
 				for (c in cases) {
-					if (isOptionExpr(c.body)) return true;
+					if (isNullLiteral(c.body)) return true;
 				}
-				return def != null && isOptionExpr(def);
+				if (cases.length == 0) return def != null && isOptionExpr(def);
+				for (c in cases) {
+					if (!isOptionExpr(c.body)) return false;
+				}
+				return def == null || isOptionExpr(def);
 			case _:
 				return isNullType(e.ty);
 		}
@@ -1535,6 +1601,28 @@ class RustExpr {
 			return "match " + targetText + " { Some(ref __v) => __v" + optAccessor + snake + ".clone(), None => unreachable!() }";
 		}
 		if (receiverNeedsRcBorrow(target)) {
+			if (!renderingAssignTargetReceiver) {
+				var mCls = classOfType(target.ty);
+				if (mCls != null) {
+					var mFn = findInstanceFunc(mCls, fieldName);
+					if (mFn != null) {
+						imports.require("std::rc::Rc");
+						imports.require("std::cell::RefCell");
+						var cParams:Array<String> = [];
+						var cArgs:Array<String> = [];
+						var ai = 0;
+						while (ai < mFn.args.length) {
+							var a = mFn.args[ai];
+							var aName = "__a" + Std.string(ai);
+							cParams.push(aName + ": " + types.of(a.ty, true));
+							cArgs.push(aName);
+							ai = ai + 1;
+						}
+						var clsEmitName = RustImports.emittedTypeName(mCls.name);
+						return "{ let __recv = " + targetText + ".clone(); Rc::new(RefCell::new(move |" + cParams.join(", ") + "| " + clsEmitName + "::" + snake + "(&__recv" + (cArgs.length > 0 ? ", " + cArgs.join(", ") : "") + "))) }";
+					}
+				}
+			}
 			var accessor = renderingAssignTargetReceiver ? ".borrow_mut()." : ".borrow().";
 			var access = targetText + accessor + snake;
 			if (!renderingAssignTargetReceiver && !isTypeCopy(ty) && !StringTools.endsWith(access, ".clone()")) {
@@ -1625,17 +1713,28 @@ class RustExpr {
 												if (!isNullType(fArg.ty) && argIsOpt && !isNullLiteral(argExpr)) {
 													rawText = "(match &" + rawText + " { Some(__v) => __v.clone(), None => unreachable!() })";
 												}
+												var argIsLocalNonCopy = switch (stripWrap(argExpr).kind) {
+													case ELocal(_): !isTypeCopy(fArg.ty) && !isNullType(fArg.ty);
+													case _: false;
+												};
 												if (isStringType(fFollow) && !isNullType(fArg.ty)) {
 													if (argIsLocalParam) {
 														imports.requireType("runtime.UString", "UString");
 														"UString::from(" + rawText + ")";
+													} else if (argIsLocalNonCopy && !StringTools.endsWith(rawText, ".clone()")) {
+														rawText + ".clone()";
 													} else {
 														rawText;
 													}
-												} else if (isArrayType(fFollow) && !isNullType(fArg.ty) && argIsLocalParam) {
-													rawText + ".clone()";
+												} else if (isArrayType(fFollow) && !isNullType(fArg.ty) && (argIsLocalParam || argIsLocalNonCopy)) {
+													StringTools.endsWith(rawText, ".clone()") ? rawText : rawText + ".clone()";
 												} else if (isNullType(fArg.ty) && !argIsOpt && !isNullLiteral(argExpr) && !types.isOptionBoxedEnumField(fArg.ty, en)) {
-													"Some(" + rawText + ")";
+													var argIsLocalExpr = switch (stripWrap(argExpr).kind) {
+														case ELocal(_): true;
+														case _: false;
+													};
+													var innerVal = (!isTypeCopy(innerNonNull(fArg.ty)) && argIsLocalExpr && !StringTools.endsWith(rawText, ".clone()")) ? rawText + ".clone()" : rawText;
+													"Some(" + innerVal + ")";
 												} else if (fi == 0 && methodName == "Ok" && currentReturnType != null) {
 													var retOkIsNull = switch (IrQueries.follow(currentReturnType, symtab)) {
 														case TEnum(_, rParams) if (rParams.length >= 1): isNullType(rParams[0]);
@@ -1646,6 +1745,8 @@ class RustExpr {
 													} else {
 														rawText;
 													}
+												} else if (argIsLocalNonCopy && !StringTools.endsWith(rawText, ".clone()") && !StringTools.startsWith(rawText, "Some(") && !StringTools.startsWith(rawText, "UString::from(") && !StringTools.startsWith(rawText, "(match ")) {
+													rawText + ".clone()";
 												} else {
 													rawText;
 												}
@@ -1711,8 +1812,12 @@ class RustExpr {
 								var optSnake = RustImports.toSnakeCase(methodName);
 								var optArgTexts = emitCallArgsForFunc(args, optFn, false);
 								if (usesHandleIdentity(optClsInfo)) {
+									var optMod = types.moduleOf(optClsInfo.fullName);
+									if (optMod.length > 0 && optMod != imports.selfModule) {
+										imports.requireType(optMod, optClsInfo.name);
+									}
 									var optAllArgs = ["&(match &" + optRecvText + " { Some(__v) => __v.clone(), None => unreachable!() })"].concat(optArgTexts);
-									return RustImports.emittedTypeName(optClsInfo.name) + "::" + optSnake + "(" + optAllArgs.join(", ") + ")";
+									return RustImports.declarationName(optMod, optClsInfo.name) + "::" + optSnake + "(" + optAllArgs.join(", ") + ")";
 								}
 								return "(match &" + optRecvText + " { Some(__v) => __v.clone(), None => unreachable!() })." + optSnake + "(" + optArgTexts.join(", ") + ")";
 							}
@@ -1721,12 +1826,16 @@ class RustExpr {
 					if (receiverNeedsRcBorrow(target)) {
 						var clsInfo = classOfType(target.ty);
 						if (clsInfo != null) {
+							var clsMod = types.moduleOf(clsInfo.fullName);
+							if (clsMod.length > 0 && clsMod != imports.selfModule) {
+								imports.requireType(clsMod, clsInfo.name);
+							}
 							var recvText = emitExpr(target, false);
 							var mSnake = RustImports.toSnakeCase(methodName);
 							var mFn = findInstanceFunc(clsInfo, methodName);
 							var argTexts = emitCallArgsForFunc(args, mFn, false);
 							var allArgs = ["&" + recvText].concat(argTexts);
-							return RustImports.emittedTypeName(clsInfo.name) + "::" + mSnake + "(" + allArgs.join(", ") + ")";
+							return RustImports.declarationName(clsMod, clsInfo.name) + "::" + mSnake + "(" + allArgs.join(", ") + ")";
 						}
 					}
 				}
@@ -1939,6 +2048,13 @@ class RustExpr {
 				imports.requireType("std.ReadOnlyArray", "SharedSlice");
 				return "Some(SharedSlice::from_slice(" + text + "))";
 			}
+			var isArgLocalNonCopy = switch (stripWrap(arg).kind) {
+				case ELocal(_): !isTypeCopy(innerNonNull(paramTy));
+				case _: false;
+			};
+			if (isArgLocalNonCopy && !StringTools.endsWith(text, ".clone()")) {
+				return "Some(" + text + ".clone())";
+			}
 			return "Some(" + text + ")";
 		}
 		if (isArrayType(pFollow) && !isNullType(paramTy) && isArrayType(aFollow)) {
@@ -2146,9 +2262,9 @@ class RustExpr {
 
 	function lowerStringToolsCall(methodName:String, args:Array<IrExpr>):Null<String> {
 		imports.requireType("runtime.UString", "UString");
-		var a = args.length >= 1 ? emitExpr(args[0], false) : "";
-		var b = args.length >= 2 ? emitExpr(args[1], false) : "";
-		var c = args.length >= 3 ? emitExpr(args[2], false) : "";
+		var a = args.length >= 1 ? emitNonOptionOperand(args[0]) : "";
+		var b = args.length >= 2 ? emitNonOptionOperand(args[1]) : "";
+		var c = args.length >= 3 ? emitNonOptionOperand(args[2]) : "";
 		return switch (methodName) {
 			case "startsWith" if (args.length == 2):
 				a + ".to_utf8_lossy().starts_with(" + b + ".to_utf8_lossy().as_str())";
@@ -2301,7 +2417,7 @@ class RustExpr {
 				case "push" if (args.length == 1):
 					var pushArg = elemTy != null ? coerceExpr(args[0], elemTy) : argTexts[0];
 					var pushIsLocalNonCopy = switch (stripWrap(args[0]).kind) {
-						case ELocal(_): !isTypeCopy(args[0].ty) && !isStringType(args[0].ty) && !isArrayType(args[0].ty);
+						case ELocal(_): !isTypeCopy(args[0].ty);
 						case _: false;
 					};
 					if (pushIsLocalNonCopy && !StringTools.endsWith(pushArg, ".clone()") && !StringTools.startsWith(pushArg, "UString::from(") && !StringTools.startsWith(pushArg, "Some(") && !StringTools.startsWith(pushArg, "(match ")) {
@@ -2333,6 +2449,24 @@ class RustExpr {
 				case "copy" if (args.length == 0): tText + ".clone()";
 				case "concat" if (args.length == 1):
 					"{ let mut __c = " + tText + ".clone(); __c.extend(" + argTexts[0] + ".clone()); __c }";
+				case "remove" if (args.length == 1):
+					var remArg = elemTy != null ? coerceExpr(args[0], elemTy) : argTexts[0];
+					"{ let __v = " + remArg + "; if let Some(__pos) = " + tText + ".iter().position(|__x| __x == &__v) { " + tText + ".remove(__pos); true } else { false } }";
+				case "splice" if (args.length == 2):
+					var spStart = RustConversions.indexUsize(argTexts[0]);
+					var spLen = RustConversions.indexUsize(argTexts[1]);
+					"{ let __s = (" + spStart + ").min(" + tText + ".len()); let __e = (__s + (" + spLen + ")).min(" + tText + ".len()); " + tText + ".drain(__s..__e).collect::<Vec<_>>() }";
+				case "resize" if (args.length == 1):
+					var newLen = RustConversions.indexUsize(argTexts[0]);
+					var fillVal = elemTy != null ? defaultValueForType(elemTy) : "Default::default()";
+					tText + ".resize(" + newLen + ", " + fillVal + ")";
+				case "sort" if (args.length == 1):
+					var cmpRetOpt = switch (IrQueries.follow(args[0].ty, symtab)) {
+						case TFn(_, r): isNullType(r);
+						case _: false;
+					};
+					var cmpVal = cmpRetOpt ? "(__cmp.borrow_mut())(__a.clone(), __b.clone()).unwrap_or(0)" : "(__cmp.borrow_mut())(__a.clone(), __b.clone())";
+					"{ let __cmp = " + argTexts[0] + "; " + tText + ".sort_by(|__a, __b| { let __r = " + cmpVal + "; if __r < 0 { std::cmp::Ordering::Less } else if __r > 0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal } }); }";
 				case _: null;
 			};
 		}
@@ -2365,6 +2499,9 @@ class RustExpr {
 
 		// String lowerings
 		if (isStringType(target.ty)) {
+			if (isOptionExpr(target)) {
+				tText = "(match &" + tText + " { Some(__s) => __s.clone(), None => unreachable!() })";
+			}
 			return switch (methodName) {
 				case "toUpperCase" if (args.length == 0): tText + ".to_uppercase()";
 				case "toLowerCase" if (args.length == 0): tText + ".to_lowercase()";
@@ -2432,25 +2569,124 @@ class RustExpr {
 
 	function emitClosure(func:IrFunc):String {
 		var params:Array<String> = [];
+		var addedParamIds:Array<Int> = [];
+		var boundIds:Array<Int> = [];
 		for (arg in func.args) {
 			var pName = localName(arg);
-			var pTy = types.of(arg.ty);
+			var pTy = types.of(arg.ty, true);
 			params.push(pName + ": " + pTy);
+			boundIds.push(arg.id);
+			if (paramVarIds.indexOf(arg.id) < 0) {
+				paramVarIds.push(arg.id);
+				addedParamIds.push(arg.id);
+			}
+		}
+		var freeVars:Array<IrVar> = [];
+		var freeIds:Array<Int> = [];
+		var hasMutatedFree = false;
+		if (func.body != null) {
+			walkExpr(func.body, function(e) {
+				switch (e.kind) {
+					case EVar(v, _):
+						if (boundIds.indexOf(v.id) < 0) boundIds.push(v.id);
+					case ERangeFor(iv, _, _, _):
+						if (boundIds.indexOf(iv.id) < 0) boundIds.push(iv.id);
+					case ETry(_, catches):
+						for (c in catches) {
+							if (boundIds.indexOf(c.local.id) < 0) boundIds.push(c.local.id);
+						}
+					case EFunction(innerFn):
+						for (ia in innerFn.args) {
+							if (boundIds.indexOf(ia.id) < 0) boundIds.push(ia.id);
+						}
+					case _:
+				}
+			});
+			walkExpr(func.body, function(e) {
+				switch (e.kind) {
+					case ELocal(lv):
+						if (boundIds.indexOf(lv.id) < 0 && freeIds.indexOf(lv.id) < 0) {
+							freeIds.push(lv.id);
+							freeVars.push(lv);
+						}
+					case EBinOp(BOAssign, lhs, _) | EBinOp(BOAssignOp(_), lhs, _):
+						var rid = rootLocalId(lhs);
+						if (rid >= 0 && boundIds.indexOf(rid) < 0) {
+							hasMutatedFree = true;
+						}
+					case EUnOp(UOIncrement, _, op) | EUnOp(UODecrement, _, op):
+						var rid = rootLocalId(op);
+						if (rid >= 0 && boundIds.indexOf(rid) < 0) {
+							hasMutatedFree = true;
+						}
+					case ECall(callee, _):
+						switch (stripWrap(callee).kind) {
+							case EField(subj, mn, false):
+								if (mn == "push" || mn == "pop" || mn == "shift" || mn == "unshift"
+									|| mn == "reverse" || mn == "insert" || mn == "remove" || mn == "sort"
+									|| mn == "resize" || mn == "splice" || mn == "add" || mn == "addChar"
+									|| mn == "addSub" || mn == "clear" || mn == "set") {
+									var rid = rootLocalId(subj);
+									if (rid >= 0 && boundIds.indexOf(rid) < 0) {
+										hasMutatedFree = true;
+									}
+								}
+							case _:
+						}
+					case _:
+				}
+			});
+		}
+		var useMove = !hasMutatedFree;
+		var preamble:Array<String> = [];
+		var innerBindings:Array<String> = [];
+		if (useMove) {
+			for (fv in freeVars) {
+				var nm = localName(fv);
+				var fvCls = classOfType(fv.ty);
+				var fvIsHandle = fvCls != null && usesHandleIdentity(fvCls) && !isNullType(fv.ty);
+				var isParamRef = paramVarIds.indexOf(fv.id) >= 0;
+				if (fvIsHandle || (fv.name == "this" && !isNullType(fv.ty))) {
+					imports.require("std::rc::Rc");
+					preamble.push("let " + nm + " = Rc::clone(&" + nm + ");");
+				} else if (isStringType(fv.ty) && !isNullType(fv.ty) && isParamRef) {
+					imports.requireType("runtime.UString", "UString");
+					preamble.push("let __cap_" + nm + " = " + nm + ".to_ustring();");
+					innerBindings.push("let " + nm + " = __cap_" + nm + ".as_ustr();");
+				} else if (isArrayType(fv.ty) && !isNullType(fv.ty) && isParamRef) {
+					preamble.push("let " + nm + " = " + nm + ".to_vec();");
+				} else if (!isTypeCopy(fv.ty)) {
+					preamble.push("let " + nm + " = " + nm + ".clone();");
+				}
+			}
 		}
 		var bodyLines = func.body != null ? emitBlockLines(func.body, !isVoidType(func.retTy)) : [];
-		if (bodyLines.length == 0) {
-			return "|" + params.join(", ") + "| {}";
+		for (pid in addedParamIds) {
+			paramVarIds.remove(pid);
 		}
-		if (bodyLines.length == 1) {
+		if (innerBindings.length > 0) {
+			bodyLines = innerBindings.concat(bodyLines);
+		}
+		var movePrefix = useMove ? "move " : "";
+		var closureExpr = if (bodyLines.length == 0) {
+			movePrefix + "|" + params.join(", ") + "| {}";
+		} else if (bodyLines.length == 1) {
 			var single = StringTools.trim(bodyLines[0]);
 			if (!StringTools.startsWith(single, "return ")
 				&& !StringTools.startsWith(single, "let ")
 				&& !StringTools.endsWith(single, ";")
 				&& single.indexOf("\n") < 0) {
-				return "|" + params.join(", ") + "| " + single;
+				movePrefix + "|" + params.join(", ") + "| " + single;
+			} else {
+				movePrefix + "|" + params.join(", ") + "| {\n" + indentLines(bodyLines, "    ") + "\n}";
 			}
+		} else {
+			movePrefix + "|" + params.join(", ") + "| {\n" + indentLines(bodyLines, "    ") + "\n}";
+		};
+		if (preamble.length > 0) {
+			return "{\n" + indentLines(preamble, "    ") + "\n    " + closureExpr + "\n}";
 		}
-		return "|" + params.join(", ") + "| {\n" + indentLines(bodyLines, "    ") + "\n}";
+		return closureExpr;
 	}
 
 	function emitBlockExpr(stmts:Array<IrExpr>):String {
@@ -2551,6 +2787,19 @@ class RustExpr {
 				};
 				if (!isNullType(fTy) && exprIsOpt && !isNullLiteral(f.expr)) {
 					valText = "(match &" + valText + " { Some(__v) => __v.clone(), None => unreachable!() })";
+				}
+				var fIsFn = switch (fFollow) {
+					case TFn(_, _): true;
+					case TNull(inner): switch (IrQueries.follow(inner, symtab)) { case TFn(_, _): true; case _: false; };
+					case _: false;
+				};
+				if (fIsFn && !StringTools.startsWith(valText, "Rc::new(") && !StringTools.startsWith(valText, "Some(Rc::new(")) {
+					switch (stripWrap(f.expr).kind) {
+						case EFunction(_) | EField(_, _, true):
+							var wrappedFn = "Rc::new(RefCell::new(" + valText + "))";
+							valText = isNullType(fTy) ? "Some(" + wrappedFn + ")" : wrappedFn;
+						case _:
+					}
 				}
 				if (isStringType(fFollow) && !isNullType(fTy)) {
 					if (exprIsLocalParam) {
@@ -2822,7 +3071,7 @@ class RustExpr {
 		};
 		if (isFnTarget) {
 			switch (node.kind) {
-				case EFunction(_):
+				case EFunction(_) | EField(_, _, true):
 					if (!StringTools.startsWith(text, "Rc::new(") && !StringTools.startsWith(text, "Some(Rc::new(")) {
 						var wrapped = "Rc::new(RefCell::new(" + text + "))";
 						return isNullType(targetTy) ? "Some(" + wrapped + ")" : wrapped;
@@ -2831,9 +3080,15 @@ class RustExpr {
 			}
 		}
 		if (isNullType(targetTy) && !isOptionExpr(e) && !isNullLiteral(e)) {
-			if (isStringType(innerNonNull(targetTy)) && isLocalParam) {
-				imports.requireType("runtime.UString", "UString");
-				return "Some(UString::from(" + text + "))";
+			if (isStringType(innerNonNull(targetTy))) {
+				if (isLocalParam) {
+					imports.requireType("runtime.UString", "UString");
+					return "Some(UString::from(" + text + "))";
+				}
+				if (isStaticConstStringExpr(e)) {
+					imports.requireType("runtime.UString", "UString");
+					return "Some(" + text + ".to_ustring())";
+				}
 			}
 			return "Some(" + text + ")";
 		}
@@ -2860,6 +3115,13 @@ class RustExpr {
 			}
 		}
 		if (isArrayType(targetTy) && isLocalParam && !isNullType(e.ty)) {
+			return text + ".clone()";
+		}
+		var isBareNonCopyLocal = switch (node.kind) {
+			case ELocal(lv): !isTypeCopy(targetTy) && !isNullType(e.ty) && paramVarIds.indexOf(lv.id) < 0;
+			case _: false;
+		};
+		if (isBareNonCopyLocal && !StringTools.endsWith(text, ".clone()") && !StringTools.startsWith(text, "UString::from(") && !StringTools.startsWith(text, "Some(") && !StringTools.startsWith(text, "(match ")) {
 			return text + ".clone()";
 		}
 		if (!isTypeCopy(targetTy) && text.indexOf(".borrow().") >= 0 && !StringTools.endsWith(text, ".clone()")) {
@@ -3247,6 +3509,40 @@ class RustExpr {
 					var root = rootLocalId(operand);
 					if (root >= 0 && mutatedIds.indexOf(root) < 0) {
 						mutatedIds.push(root);
+					}
+				case ECall(callee, args):
+					switch (stripWrap(callee).kind) {
+						case EField(subj, methodName, false):
+							if (methodName == "push" || methodName == "pop" || methodName == "shift"
+								|| methodName == "unshift" || methodName == "reverse" || methodName == "insert"
+								|| methodName == "remove" || methodName == "sort" || methodName == "resize"
+								|| methodName == "add" || methodName == "addChar" || methodName == "addSub"
+								|| methodName == "clear" || methodName == "set" || methodName == "splice") {
+								var root = rootLocalId(subj);
+								if (root >= 0 && mutatedIds.indexOf(root) < 0) {
+									mutatedIds.push(root);
+								}
+							}
+						case EField(subj, methodName, true):
+							var sCls = switch (stripWrap(subj).kind) {
+								case ETypeExpr(fn): symtab.findClass(fn);
+								case _: null;
+							};
+							var sFn = sCls != null ? findStaticFunc(sCls, methodName) : null;
+							var decl = declRef[0];
+							if (sFn != null && decl != null) {
+								var ai = 0;
+								while (ai < args.length && ai < sFn.args.length) {
+									if (decl.argIsMutated(sFn.body, sFn.args[ai].name)) {
+										var aRoot = rootLocalId(args[ai]);
+										if (aRoot >= 0 && mutatedIds.indexOf(aRoot) < 0) {
+											mutatedIds.push(aRoot);
+										}
+									}
+									ai = ai + 1;
+								}
+							}
+						case _:
 					}
 				case _:
 			}
