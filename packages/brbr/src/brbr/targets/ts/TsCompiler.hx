@@ -263,6 +263,32 @@ class TsCompiler {
 			ri = ri + 1;
 		}
 
+		// Emit std/FsError.ts when referenced by std.Fs Result lowering without a source module.
+		if (emittedModules.indexOf("std.FsError") < 0) {
+			var anyFsError = false;
+			var fi = 0;
+			while (fi < records.length) {
+				if (records[fi].decl.imports.referencesModule("std.FsError")) {
+					anyFsError = true;
+					break;
+				}
+				fi = fi + 1;
+			}
+			if (anyFsError) {
+				var fsErrorBody =
+					"export type FsError =\n"
+					+ '  | { readonly kind: "NotFound"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "PermissionDenied"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "NotDirectory"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "AlreadyExists"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "InvalidInput"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "IsDirectory"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+					+ '  | { readonly kind: "Unavailable"; readonly operation: string; readonly path: string }\n'
+					+ '  | { readonly kind: "Other"; readonly operation: string; readonly path: string; readonly nativeDetail: string };\n';
+				sink.write(modulePath("std.FsError"), assembleModule("", "", fsErrorBody));
+			}
+		}
+
 		// Emit standalone extern binding modules for value-referenced extern-only modules.
 		var extMods = externBindings.modules();
 		var ei = 0;
@@ -388,7 +414,7 @@ class TsCompiler {
 			}
 		}
 		return switch (def.target) {
-			case TAnon(_, _) | TFn(_, _): true;
+			case TAnon(_, _) | TFn(_, _) | TTypedef(_, _, _): true;
 			case _: false;
 		};
 	}

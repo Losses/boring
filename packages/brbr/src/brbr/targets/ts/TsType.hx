@@ -91,6 +91,8 @@ class TsType {
 			case TTypedef(_, fullName, params, _):
 				if (fullName == "haxe.io.Bytes") {
 					"Uint8Array";
+				} else if (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "__extern__.FsError" || fullName == "FsError") {
+					imports.typeName("std.FsError", "FsError");
 				} else if (fullName == "Map" && params.length == 2) {
 					"Map<" + of(params[0]) + ", " + of(params[1]) + ">";
 				} else {
@@ -115,6 +117,8 @@ class TsType {
 				if (isStdResultEnum(fullName) && params.length == 2) {
 					imports.runtime("BoringResult");
 					"BoringResult<" + of(params[0]) + ", " + of(params[1]) + ">";
+				} else if (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "FsError") {
+					imports.typeName("std.FsError", "FsError");
 				} else {
 					var modName = moduleOf(fullName);
 					var shortName = shortNameOf(fullName);

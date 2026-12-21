@@ -50,6 +50,8 @@ class TsImports {
 	final runtimeNames:Array<String>;
 	final runtimeTestNames:Array<String>;
 	final fsHelpers:Array<FsHelperEntry>;
+	final pathHelpers:Array<FsHelperEntry>;
+	final cryptoHelpers:Array<FsHelperEntry>;
 
 	static final RESIDENT_MODULES:Array<String> = [
 		"runtime.StringTools",
@@ -106,6 +108,8 @@ class TsImports {
 		this.runtimeNames = [];
 		this.runtimeTestNames = [];
 		this.fsHelpers = [];
+		this.pathHelpers = [];
+		this.cryptoHelpers = [];
 	}
 
 	public static function isResidentModule(module:String):Bool {
@@ -292,6 +296,11 @@ class TsImports {
 		return runtimeTestNames.length > 0;
 	}
 
+	/** Whether this module recorded a value or type import of `module`. */
+	public function referencesModule(module:String):Bool {
+		return findNameGroup(valueNames, module) != null || findNameGroup(typeNames, module) != null;
+	}
+
 	function add(into:Array<ImportModuleNames>, isValue:Bool, module:String, name:String):Void {
 		if (!selfResident && isResidentModule(module)) {
 			runtime(name);
@@ -370,8 +379,14 @@ class TsImports {
 		sortStrings(modules);
 
 		var lines:Array<String> = [];
+		if (cryptoHelpers.length > 0) {
+			lines.push('import * as crypto from "node:crypto";');
+		}
 		if (fsHelpers.length > 0) {
 			lines.push('import * as fs from "node:fs";');
+		}
+		if (pathHelpers.length > 0) {
+			lines.push('import * as path from "node:path";');
 		}
 		var mi = 0;
 		while (mi < modules.length) {
@@ -473,7 +488,41 @@ class TsImports {
 		return name;
 	}
 
-	/** Renders the top-level std.Fs helper declarations, names sorted. */
+	/**
+	 * Registers a top-level std.Path lowering for one member and returns its name.
+	 */
+	public function pathHelper(member:String, source:String):String {
+		var name = "path" + member.charAt(0).toUpperCase() + member.substring(1);
+		var i = 0;
+		while (i < pathHelpers.length) {
+			if (pathHelpers[i].name == name) {
+				pathHelpers[i].source = source;
+				return name;
+			}
+			i = i + 1;
+		}
+		pathHelpers.push({name: name, source: source});
+		return name;
+	}
+
+	/**
+	 * Registers a top-level haxe.crypto.Sha256 lowering for one member and returns its name.
+	 */
+	public function cryptoHelper(member:String, source:String):String {
+		var name = "crypto" + member.charAt(0).toUpperCase() + member.substring(1);
+		var i = 0;
+		while (i < cryptoHelpers.length) {
+			if (cryptoHelpers[i].name == name) {
+				cryptoHelpers[i].source = source;
+				return name;
+			}
+			i = i + 1;
+		}
+		cryptoHelpers.push({name: name, source: source});
+		return name;
+	}
+
+	/** Renders the top-level std.Fs, std.Path, and crypto helper declarations, names sorted. */
 	public function renderFsHelpers():String {
 		var names:Array<String> = [];
 		var i = 0;
@@ -481,11 +530,21 @@ class TsImports {
 			names.push(fsHelpers[i].name);
 			i = i + 1;
 		}
+		var pi = 0;
+		while (pi < pathHelpers.length) {
+			names.push(pathHelpers[pi].name);
+			pi = pi + 1;
+		}
+		var ci = 0;
+		while (ci < cryptoHelpers.length) {
+			names.push(cryptoHelpers[ci].name);
+			ci = ci + 1;
+		}
 		sortStrings(names);
 		var lines:Array<String> = [];
 		var ni = 0;
 		while (ni < names.length) {
-			var src = findFsHelper(names[ni]);
+			var src = findAnyHelper(names[ni]);
 			if (src != null) {
 				lines.push(src);
 			}
@@ -675,6 +734,28 @@ class TsImports {
 				return fsHelpers[i].source;
 			}
 			i = i + 1;
+		}
+		return null;
+	}
+
+	function findAnyHelper(name:String):Null<String> {
+		var fsMatch = findFsHelper(name);
+		if (fsMatch != null) {
+			return fsMatch;
+		}
+		var pi = 0;
+		while (pi < pathHelpers.length) {
+			if (pathHelpers[pi].name == name) {
+				return pathHelpers[pi].source;
+			}
+			pi = pi + 1;
+		}
+		var ci = 0;
+		while (ci < cryptoHelpers.length) {
+			if (cryptoHelpers[ci].name == name) {
+				return cryptoHelpers[ci].source;
+			}
+			ci = ci + 1;
 		}
 		return null;
 	}

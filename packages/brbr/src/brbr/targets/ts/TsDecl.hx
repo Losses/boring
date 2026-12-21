@@ -1480,6 +1480,18 @@ class TsDecl {
 				} else {
 					interfaceStr;
 				}
+			case TTypedef(_, _, _):
+				var typeParamsStr = "";
+				if (def.typeParams.length > 0) {
+					var ps:Array<String> = [];
+					var pi = 0;
+					while (pi < def.typeParams.length) {
+						ps.push(def.typeParams[pi].name);
+						pi = pi + 1;
+					}
+					typeParamsStr = "<" + ps.join(", ") + ">";
+				}
+				'export type ${def.name}$typeParamsStr = ${types.of(def.target)};';
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);
 				"";

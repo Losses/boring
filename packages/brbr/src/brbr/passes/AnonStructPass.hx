@@ -1,0 +1,591 @@
+package brbr.passes;
+
+import bir.IrAst.IrCatch;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrTypedefDecl;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrFnArg;
+import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeParamInfo;
+import bir.IrTypes.IrTypeUtil;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+
+/**
+ * Summary statistics from running `AnonStructPass`.
+ */
+typedef AnonStructStats = {
+	synthesizedTypedefs:Int,
+	replacedAnonRefs:Int
+}
+
+typedef AnonStructCacheEntry = {
+	shapeKey:String,
+	typeId:Int,
+	fullName:String,
+	decl:IrTypedefDecl
+}
+
+typedef ModuleOrderEntry = {
+	moduleIndex:Int,
+	nextDeclOrder:Int
+}
+
+/**
+ * Deterministic pass that lowers anonymous structure types (`TAnon`) which are
+ * not already the body of a top-level `IrTypedefDecl` (or an embedded
+ * `TTypedef.target`) into named synthetic `IrTypedefDecl` entries.
+ *
+ * Identical structural shapes (after recursive bottom-up lowering and sorting
+ * fields by name) are deduplicated to a single synthetic typedef.
+ *
+ * Intended for nominal target backends (`rust`, `kotlin`, `dart`, `swift`).
+ * TypeScript supports structural object types natively and skips this pass.
+ */
+class AnonStructPass {
+	public static var lastSynthesizedCount:Int = 0;
+	public static var lastReplacedCount:Int = 0;
+
+	public static function run(view:IrView, ctx:CompileContext):Void {
+		if (ctx.target.targetName == "ts") {
+			lastSynthesizedCount = 0;
+			lastReplacedCount = 0;
+			return;
+		}
+		var stats = runProgram(view.program);
+		lastSynthesizedCount = stats.synthesizedTypedefs;
+		lastReplacedCount = stats.replacedAnonRefs;
+	}
+
+	public static function runProgram(program:IrProgram):AnonStructStats {
+		var pass = new AnonStructPass(program);
+		pass.execute();
+		lastSynthesizedCount = pass.synthesizedCount;
+		lastReplacedCount = pass.replacedCount;
+		return {
+			synthesizedTypedefs: pass.synthesizedCount,
+			replacedAnonRefs: pass.replacedCount
+		};
+	}
+
+	final program:IrProgram;
+	final existingNames:Array<String>;
+	final cache:Array<AnonStructCacheEntry>;
+	final moduleOrders:Array<ModuleOrderEntry>;
+	var nextTypeId:Int;
+	var nextNameIndex:Int;
+	var synthesizedCount:Int;
+	var replacedCount:Int;
+	var currentModuleIndex:Int;
+	var currentSpan:IrSpan;
+
+	function new(program:IrProgram) {
+		this.program = program;
+		this.existingNames = [];
+		this.cache = [];
+		this.moduleOrders = [];
+		this.nextTypeId = 1;
+		this.nextNameIndex = 1;
+		this.synthesizedCount = 0;
+		this.replacedCount = 0;
+		this.currentModuleIndex = 0;
+		this.currentSpan = defaultSpan();
+		scanProgramMetadata();
+	}
+
+	function scanProgramMetadata():Void {
+		var maxTypeId = 0;
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var mod = program.modules[mi];
+			var maxOrder = -1;
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						if (d.typeId > maxTypeId) maxTypeId = d.typeId;
+						if (d.declOrder > maxOrder) maxOrder = d.declOrder;
+						existingNames.push(d.fullName);
+					case IDEnum(d):
+						if (d.typeId > maxTypeId) maxTypeId = d.typeId;
+						if (d.declOrder > maxOrder) maxOrder = d.declOrder;
+						existingNames.push(d.fullName);
+					case IDAbstract(d):
+						if (d.typeId > maxTypeId) maxTypeId = d.typeId;
+						if (d.declOrder > maxOrder) maxOrder = d.declOrder;
+						existingNames.push(d.fullName);
+					case IDTypedef(d):
+						if (d.typeId > maxTypeId) maxTypeId = d.typeId;
+						if (d.declOrder > maxOrder) maxOrder = d.declOrder;
+						existingNames.push(d.fullName);
+				}
+				di = di + 1;
+			}
+			moduleOrders.push({moduleIndex: mi, nextDeclOrder: maxOrder + 1});
+			mi = mi + 1;
+		}
+		nextTypeId = maxTypeId + 1;
+	}
+
+	function execute():Void {
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var mod = program.modules[mi];
+			currentModuleIndex = mi;
+			currentSpan = mod.span;
+			var origLen = mod.decls.length;
+			var di = 0;
+			while (di < origLen) {
+				switch (mod.decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						rewriteClass(d);
+					case IDEnum(d):
+						rewriteEnum(d);
+					case IDAbstract(d):
+						rewriteTypeParams(d.typeParams);
+						d.underlying = rewriteType(d.underlying, false);
+						rewriteTypeArray(d.fromTypes);
+						rewriteTypeArray(d.toTypes);
+						rewriteFields(d.fields);
+						rewriteFields(d.statics);
+					case IDTypedef(d):
+						rewriteTypeParams(d.typeParams);
+						d.target = rewriteType(d.target, true);
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+	}
+
+	function rewriteClass(d:IrClassDecl):Void {
+		currentSpan = d.span;
+		rewriteTypeParams(d.typeParams);
+		if (d.superClass != null) {
+			d.superClass = rewriteType(d.superClass, false);
+		}
+		rewriteTypeArray(d.interfaces);
+		if (d.ctor != null) {
+			rewriteField(d.ctor);
+		}
+		rewriteFields(d.fields);
+		rewriteFields(d.statics);
+	}
+
+	function rewriteEnum(d:IrEnumDecl):Void {
+		currentSpan = d.span;
+		rewriteTypeParams(d.typeParams);
+		var ci = 0;
+		while (ci < d.ctors.length) {
+			var c = d.ctors[ci];
+			c.ty = rewriteType(c.ty, false);
+			var ai = 0;
+			while (ai < c.args.length) {
+				rewriteVar(c.args[ai]);
+				ai = ai + 1;
+			}
+			ci = ci + 1;
+		}
+	}
+
+	function rewriteTypeParams(typeParams:Array<IrTypeParamInfo>):Void {
+		var i = 0;
+		while (i < typeParams.length) {
+			rewriteTypeArray(typeParams[i].constraints);
+			i = i + 1;
+		}
+	}
+
+	function rewriteTypeArray(items:Array<IrType>):Void {
+		var i = 0;
+		while (i < items.length) {
+			items[i] = rewriteType(items[i], false);
+			i = i + 1;
+		}
+	}
+
+	function rewriteFields(fields:Array<IrField>):Void {
+		var i = 0;
+		while (i < fields.length) {
+			rewriteField(fields[i]);
+			i = i + 1;
+		}
+	}
+
+	function rewriteField(field:IrField):Void {
+		currentSpan = field.span;
+		field.ty = rewriteType(field.ty, false);
+		if (field.init != null) {
+			field.init = rewriteExpr(field.init);
+		}
+		switch (field.kind) {
+			case IFKVar(_, _):
+			case IFKMethod(func):
+				rewriteFunc(func);
+		}
+	}
+
+	function rewriteFunc(func:IrFunc):Void {
+		var ai = 0;
+		while (ai < func.args.length) {
+			rewriteVar(func.args[ai]);
+			ai = ai + 1;
+		}
+		func.retTy = rewriteType(func.retTy, false);
+		if (func.body != null) {
+			func.body = rewriteExpr(func.body);
+		}
+	}
+
+	function rewriteVar(v:IrVar):Void {
+		v.ty = rewriteType(v.ty, false);
+	}
+
+	function rewriteExpr(e:IrExpr):IrExpr {
+		var nextTy = rewriteType(e.ty, false);
+		var nextKind:IrExprKind = switch (e.kind) {
+			case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
+				e.kind;
+			case ELocal(v):
+				rewriteVar(v);
+				ELocal(v);
+			case EArray(target, index):
+				EArray(rewriteExpr(target), rewriteExpr(index));
+			case EBinOp(op, lhs, rhs):
+				EBinOp(op, rewriteExpr(lhs), rewriteExpr(rhs));
+			case EUnOp(op, isPostfix, operand):
+				EUnOp(op, isPostfix, rewriteExpr(operand));
+			case EField(target, fieldName, isStatic):
+				EField(rewriteExpr(target), fieldName, isStatic);
+			case ECall(callee, args):
+				ECall(rewriteExpr(callee), rewriteExprArray(args));
+			case ENew(classFullName, typeParams, args):
+				var nextParams = mapTypeArray(typeParams);
+				ENew(classFullName, nextParams, rewriteExprArray(args));
+			case EFunction(func):
+				rewriteFunc(func);
+				EFunction(func);
+			case EVar(v, init):
+				rewriteVar(v);
+				EVar(v, init != null ? rewriteExpr(init) : null);
+			case EBlock(stmts):
+				EBlock(rewriteExprArray(stmts));
+			case EIf(cond, thenBranch, elseBranch):
+				EIf(rewriteExpr(cond), rewriteExpr(thenBranch), elseBranch != null ? rewriteExpr(elseBranch) : null);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				rewriteVar(iterVar);
+				ERangeFor(iterVar, rewriteExpr(startExpr), rewriteExpr(endExpr), rewriteExpr(body));
+			case EWhile(cond, body, isDoWhile):
+				EWhile(rewriteExpr(cond), rewriteExpr(body), isDoWhile);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				var nextCases:Array<IrSwitchCase> = [];
+				var i = 0;
+				while (i < cases.length) {
+					var c = cases[i];
+					nextCases.push({
+						values: rewriteExprArray(c.values),
+						body: rewriteExpr(c.body),
+						span: c.span
+					});
+					i = i + 1;
+				}
+				ESwitch(rewriteExpr(subject), nextCases, defaultBody != null ? rewriteExpr(defaultBody) : null, isExhaustive);
+			case ETry(body, catches):
+				var nextCatches:Array<IrCatch> = [];
+				var i = 0;
+				while (i < catches.length) {
+					var c = catches[i];
+					rewriteVar(c.local);
+					nextCatches.push({
+						local: c.local,
+						body: rewriteExpr(c.body),
+						span: c.span
+					});
+					i = i + 1;
+				}
+				ETry(rewriteExpr(body), nextCatches);
+			case EReturn(value):
+				EReturn(value != null ? rewriteExpr(value) : null);
+			case EThrow(value):
+				EThrow(rewriteExpr(value));
+			case ECast(inner, targetTy, castKind):
+				ECast(rewriteExpr(inner), rewriteType(targetTy, false), castKind);
+			case EArrayDecl(elements):
+				EArrayDecl(rewriteExprArray(elements));
+			case EObjectDecl(typeId, fields):
+				var nextFields:Array<IrObjectField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					nextFields.push({
+						name: f.name,
+						expr: rewriteExpr(f.expr),
+						span: f.span
+					});
+					i = i + 1;
+				}
+				var nextTypeId = switch (nextTy) {
+					case TTypedef(tid, _, _, _): tid;
+					case _: typeId;
+				};
+				EObjectDecl(nextTypeId, nextFields);
+			case EMeta(meta, inner):
+				EMeta(meta, rewriteExpr(inner));
+			case EEnumIndex(inner):
+				EEnumIndex(rewriteExpr(inner));
+			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
+				EEnumParameter(rewriteExpr(inner), enumFullName, ctorName, paramIndex);
+		};
+		return {
+			kind: nextKind,
+			ty: nextTy,
+			span: e.span,
+			floatRole: e.floatRole,
+			useMode: e.useMode
+		};
+	}
+
+	function rewriteExprArray(items:Array<IrExpr>):Array<IrExpr> {
+		var out:Array<IrExpr> = [];
+		var i = 0;
+		while (i < items.length) {
+			out.push(rewriteExpr(items[i]));
+			i = i + 1;
+		}
+		return out;
+	}
+
+	function mapTypeArray(items:Array<IrType>):Array<IrType> {
+		var out:Array<IrType> = [];
+		var i = 0;
+		while (i < items.length) {
+			out.push(rewriteType(items[i], false));
+			i = i + 1;
+		}
+		return out;
+	}
+
+	function rewriteType(ty:IrType, isTypedefBody:Bool):IrType {
+		return switch (ty) {
+			case TVoid | TBool | TInt(_) | TFloat(_) | TString | TError:
+				ty;
+			case TNull(inner):
+				TNull(rewriteType(inner, false));
+			case TClass(fullName, params):
+				TClass(fullName, mapTypeArray(params));
+			case TInterface(fullName, params):
+				TInterface(fullName, mapTypeArray(params));
+			case TEnum(fullName, params):
+				TEnum(fullName, mapTypeArray(params));
+			case TAbstract(fullName, params, underlying):
+				TAbstract(fullName, mapTypeArray(params), rewriteType(underlying, false));
+			case TTypedef(typeId, fullName, params, target):
+				TTypedef(typeId, fullName, mapTypeArray(params), rewriteType(target, true));
+			case TFn(args, ret):
+				var nextArgs:Array<IrFnArg> = [];
+				var i = 0;
+				while (i < args.length) {
+					var a = args[i];
+					nextArgs.push({
+						name: a.name,
+						ty: rewriteType(a.ty, false),
+						isOptional: a.isOptional
+					});
+					i = i + 1;
+				}
+				TFn(nextArgs, rewriteType(ret, false));
+			case TParam(info):
+				var nextConstraints = mapTypeArray(info.constraints);
+				TParam({
+					name: info.name,
+					ownerId: info.ownerId,
+					constraints: nextConstraints
+				});
+			case TTypeRef(target):
+				TTypeRef(rewriteType(target, false));
+			case TAnon(typeId, fields):
+				var loweredFields:Array<IrAnonField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					loweredFields.push({
+						name: f.name,
+						ty: rewriteType(f.ty, false),
+						isOptional: f.isOptional,
+						isFinal: f.isFinal
+					});
+					i = i + 1;
+				}
+				if (isTypedefBody) {
+					TAnon(typeId, loweredFields);
+				} else {
+					var entry = getOrCreateSyntheticTypedef(loweredFields);
+					replacedCount = replacedCount + 1;
+					TTypedef(entry.typeId, entry.fullName, [], entry.decl.target);
+				}
+		};
+	}
+
+	function getOrCreateSyntheticTypedef(fields:Array<IrAnonField>):AnonStructCacheEntry {
+		var sorted = sortAnonFields(fields);
+		var key = buildShapeKey(sorted);
+		var i = 0;
+		while (i < cache.length) {
+			if (cache[i].shapeKey == key) {
+				return cache[i];
+			}
+			i = i + 1;
+		}
+
+		var targetModIdx = pickTargetModuleIndex();
+		var mod = program.modules[targetModIdx];
+		var pack = modulePack(mod);
+		var shortName = allocateUniqueName(pack);
+		var fullName = pack.length > 0 ? pack.join(".") + "." + shortName : shortName;
+		var tid = nextTypeId;
+		nextTypeId = nextTypeId + 1;
+		var declOrder = takeNextDeclOrder(targetModIdx);
+
+		var decl:IrTypedefDecl = {
+			typeId: tid,
+			fullName: fullName,
+			pack: pack,
+			name: shortName,
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: TAnon(tid, sorted),
+			declOrder: declOrder,
+			span: currentSpan
+		};
+		mod.decls.push(IDTypedef(decl));
+		existingNames.push(fullName);
+		synthesizedCount = synthesizedCount + 1;
+
+		var entry:AnonStructCacheEntry = {
+			shapeKey: key,
+			typeId: tid,
+			fullName: fullName,
+			decl: decl
+		};
+		cache.push(entry);
+		return entry;
+	}
+
+	function pickTargetModuleIndex():Int {
+		if (program.modules[currentModuleIndex].name != "__extern__") {
+			return currentModuleIndex;
+		}
+		var i = 0;
+		while (i < program.modules.length) {
+			if (program.modules[i].name != "__extern__") {
+				return i;
+			}
+			i = i + 1;
+		}
+		return currentModuleIndex;
+	}
+
+	function modulePack(mod:IrModule):Array<String> {
+		var parts = mod.name.split(".");
+		if (parts.length > 1) {
+			parts.pop();
+			return parts;
+		}
+		if (mod.decls.length > 0) {
+			switch (mod.decls[0]) {
+				case IDClass(d) | IDInterface(d):
+					return d.pack.copy();
+				case IDEnum(d):
+					return d.pack.copy();
+				case IDAbstract(d):
+					return d.pack.copy();
+				case IDTypedef(d):
+					return d.pack.copy();
+			}
+		}
+		return [];
+	}
+
+	function allocateUniqueName(pack:Array<String>):String {
+		while (true) {
+			var shortName = "AnonStruct_" + Std.string(nextNameIndex);
+			nextNameIndex = nextNameIndex + 1;
+			var fullName = pack.length > 0 ? pack.join(".") + "." + shortName : shortName;
+			if (!containsStr(existingNames, fullName)) {
+				return shortName;
+			}
+		}
+	}
+
+	function takeNextDeclOrder(moduleIndex:Int):Int {
+		var i = 0;
+		while (i < moduleOrders.length) {
+			if (moduleOrders[i].moduleIndex == moduleIndex) {
+				var order = moduleOrders[i].nextDeclOrder;
+				moduleOrders[i].nextDeclOrder = order + 1;
+				return order;
+			}
+			i = i + 1;
+		}
+		moduleOrders.push({moduleIndex: moduleIndex, nextDeclOrder: 1});
+		return 0;
+	}
+
+	static function buildShapeKey(sortedFields:Array<IrAnonField>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < sortedFields.length) {
+			var f = sortedFields[i];
+			var fin = f.isFinal ? "final " : "";
+			var opt = f.isOptional ? "?" : "";
+			parts.push(fin + opt + f.name + ":" + IrTypeUtil.formatCanonical(f.ty));
+			i = i + 1;
+		}
+		return "{" + parts.join("|") + "}";
+	}
+
+	static function sortAnonFields(fields:Array<IrAnonField>):Array<IrAnonField> {
+		var out = fields.copy();
+		var a = 1;
+		while (a < out.length) {
+			var cur = out[a];
+			var b = a - 1;
+			while (b >= 0 && out[b].name > cur.name) {
+				out[b + 1] = out[b];
+				b = b - 1;
+			}
+			out[b + 1] = cur;
+			a = a + 1;
+		}
+		return out;
+	}
+
+	static function containsStr(items:Array<String>, value:String):Bool {
+		var i = 0;
+		while (i < items.length) {
+			if (items[i] == value) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function defaultSpan():IrSpan {
+		return {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+	}
+}

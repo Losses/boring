@@ -329,6 +329,14 @@ class RustType {
 		};
 	}
 
+	public function isBoxedEnumField(t:IrType, root:IrEnumDecl):Bool {
+		return StringTools.startsWith(recursiveEnumField(t, root), "Box<");
+	}
+
+	public function isOptionBoxedEnumField(t:IrType, root:IrEnumDecl):Bool {
+		return StringTools.startsWith(recursiveEnumField(t, root), "Option<Box<");
+	}
+
 	public function recursiveClassField(t:IrType, root:IrClassDecl):String {
 		return switch (t) {
 			case TNull(inner):
@@ -459,7 +467,15 @@ class RustType {
 					var modName = moduleOf(fullName);
 					var shortName = shortNameOf(fullName);
 					imports.requireType(modName, shortName);
-					shortName;
+					if (params.length > 0) {
+						var pStrs:Array<String> = [];
+						for (p in params) {
+							pStrs.push(of(p));
+						}
+						shortName + "<" + pStrs.join(", ") + ">";
+					} else {
+						shortName;
+					}
 				}
 			case TFn(args, ret):
 				functionValueOf(args, ret);

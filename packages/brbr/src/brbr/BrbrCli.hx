@@ -3,6 +3,7 @@ package brbr;
 import bir.BirCodec;
 import bir.BirVerify;
 import brbr.host.HostIo;
+import brbr.passes.AnonStructPass;
 import brbr.passes.CommonPasses;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.CompileContext.DefineEntry;
@@ -121,6 +122,10 @@ class BrbrCli {
 				HostIo.printLine("error: BIR verification failed: " + msg);
 				return 1;
 			case Ok(_):
+		}
+
+		if (targetName != "ts") {
+			AnonStructPass.runProgram(program);
 		}
 
 		var ctx = new CompileContext(

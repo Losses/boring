@@ -670,8 +670,10 @@ class RustDecl {
 				enumOperand(target, value, depth + 1, deref);
 			case TAbstract(_, _, underlying):
 				enumOperand(underlying, value, depth + 1, deref);
-			default:
+			case TParam(_):
 				value;
+			default:
+				"format!(\"{:?}\", " + value + ")";
 		};
 	}
 
@@ -2901,13 +2903,7 @@ class RustDecl {
 		var freeForm = fn.args.length > 0
 			? usesFreeFunctionForm(module, f, fn.args[0].ty)
 			: isTopLevelExtracted(f);
-		var snakeName = receiverMethod
-			? RustImports.toSnakeCase(f.name)
-			: (freeForm
-				? freeFormFunctionName(cls, f, fn.args.length > 0 ? fn.args[0].ty : null)
-				: (usesUnqualifiedCodecStaticName(cls)
-					? RustImports.toSnakeCase(f.name)
-					: RustImports.toSnakeCase(RustImports.emittedTypeName(cls.name) + "_" + f.name)));
+		var snakeName = RustImports.toSnakeCase(f.name);
 		var isFallible = funcIsFallible(cls, f, fn);
 		var errOwner = isFallible ? resolveErrorOwner(cls, f, fn) : null;
 		if (isFallible && errOwner != null) {
@@ -3661,7 +3657,12 @@ class RustDecl {
 			? "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]"
 			: "#[derive(Debug, Clone, PartialEq" + (allEnumEq ? ", Eq" : "") + (allEnumHash ? ", Hash" : "") + ")]";
 		var isCyclic = types.hasDirectEnumCycle(en);
-		var lines:Array<String> = [deriveAttr, "pub enum " + en.name + " {"];
+		var enumTypeParams:Array<String> = [];
+		for (tp in en.typeParams) {
+			enumTypeParams.push(tp.name);
+		}
+		var enumHeaderParams = enumTypeParams.length > 0 ? "<" + enumTypeParams.join(", ") + ">" : "";
+		var lines:Array<String> = [deriveAttr, "pub enum " + en.name + enumHeaderParams + " {"];
 		i = 0;
 		while (i < sorted.length) {
 			var o = sorted[i];
@@ -3762,7 +3763,14 @@ class RustDecl {
 		}
 
 		lines.push("");
-		lines.push("impl " + en.name + " {");
+		var displayBounds:Array<String> = [];
+		for (tp in enumTypeParams) {
+			displayBounds.push(tp + ": core::fmt::Display");
+		}
+		var implHeader = enumTypeParams.length > 0
+			? "impl<" + displayBounds.join(", ") + "> " + en.name + enumHeaderParams + " {"
+			: "impl " + en.name + " {";
+		lines.push(implHeader);
 		lines.push("    pub fn to_string(&self) -> String {");
 		lines.push("        match self {");
 		i = 0;

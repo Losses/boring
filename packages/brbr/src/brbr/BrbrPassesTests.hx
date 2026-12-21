@@ -21,6 +21,7 @@ import bir.IrTypes.ReprRole;
 import bir.IrTypes.UseMode;
 import brbr.host.HostIo;
 import brbr.ir.IrView;
+import brbr.passes.AnonStructPass;
 import brbr.passes.CommonPasses;
 import brbr.passes.ConstantFoldPass;
 import brbr.passes.DeadLocalPass;
@@ -48,6 +49,7 @@ class BrbrPassesTests {
 		testDefaultArgPass();
 		testPipelineExpandPassAllOps();
 		testTestCollectorPass();
+		testAnonStructPass();
 		testCommonPassesAndPipelineVerify();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
@@ -872,5 +874,122 @@ class BrbrPassesTests {
 		assert(DeadLocalPass.lastDroppedCount == 1, "CommonPasses dropped deadLocal");
 		assert(TestCollectorPass.lastCollected.length == 1, "CommonPasses collected 1 @:test");
 		verifyOk(prog, "CommonPasses output passes BirVerify");
+	}
+
+	static function testAnonStructPass():Void {
+		var anonA:IrType = TAnon(500, [
+			{name: "y", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "x", ty: TInt(32), isOptional: false, isFinal: false}
+		]);
+		var anonADup:IrType = TAnon(501, [
+			{name: "x", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "y", ty: TInt(32), isOptional: false, isFinal: false}
+		]);
+		var nested:IrType = TAnon(502, [
+			{name: "origin", ty: anonADup, isOptional: false, isFinal: true},
+			{name: "label", ty: TString, isOptional: false, isFinal: true}
+		]);
+		var topTypedef:bir.IrAst.IrTypedefDecl = {
+			typeId: 25,
+			fullName: "sample.ExistingPoint",
+			pack: ["sample"],
+			name: "ExistingPoint",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: TAnon(503, [
+				{name: "a", ty: TInt(32), isOptional: false, isFinal: true},
+				{name: "b", ty: anonA, isOptional: false, isFinal: true}
+			]),
+			declOrder: 7,
+			span: span(80)
+		};
+		var objExpr = mkExpr(EObjectDecl(500, [
+			{name: "y", expr: mkExpr(EConst(ICInt(2)), TInt(32)), span: span(82)},
+			{name: "x", expr: mkExpr(EConst(ICInt(1)), TInt(32)), span: span(82)}
+		]), anonA, 82);
+		var vNested = mkVar(81, "box", nested, false);
+		var m:IrField = {
+			name: "make",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], anonADup),
+			kind: IFKMethod({
+				args: [],
+				retTy: anonADup,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(vNested, null), TVoid, 81),
+					mkExpr(EReturn(objExpr), TVoid, 82)
+				]), TVoid, 81),
+				span: span(81)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(81)
+		};
+		var cls:IrClassDecl = {
+			typeId: 26,
+			fullName: "sample.AnonHolder",
+			pack: ["sample"],
+			name: "AnonHolder",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [m],
+			declOrder: 6,
+			span: span(81)
+		};
+		var prog = mkProgramWithClass(cls);
+		prog.modules[0].decls.push(IDTypedef(topTypedef));
+
+		// TS target must skip AnonStructPass
+		var tsCtx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		AnonStructPass.run(new IrView(prog), tsCtx);
+		assert(AnonStructPass.lastSynthesizedCount == 0 && AnonStructPass.lastReplacedCount == 0, "AnonStructPass skips ts target");
+
+		// Nominal target lowers nested + deduplicated anonymous structs deterministically
+		var ktCtx = new CompileContext({targetName: "kotlin", outDir: "out", sourceRoots: ["src"]});
+		AnonStructPass.run(new IrView(prog), ktCtx);
+		assert(AnonStructPass.lastSynthesizedCount == 2, "AnonStructPass deduplicates identical TAnon shapes (2 unique: point + box)");
+		assert(AnonStructPass.lastReplacedCount > 0, "AnonStructPass replaced TAnon references");
+
+		// Top-level typedef body remains TAnon, while its nested field type became TTypedef
+		var topBodyOk = switch (topTypedef.target) {
+			case TAnon(_, fields):
+				fields.length == 2 && switch (fields[1].ty) {
+					case TTypedef(_, fn, _, _): fn == "sample.AnonStruct_1";
+					case _: false;
+				};
+			case _: false;
+		};
+		assert(topBodyOk, "AnonStructPass keeps top-level typedef TAnon and lowers nested field TAnon");
+
+		// EObjectDecl typeId updated to synthetic typedef typeId
+		var retTyName = switch (m.kind) {
+			case IFKMethod(func):
+				switch (func.retTy) {
+					case TTypedef(_, fn, _, _): fn;
+					case _: "";
+				};
+			case _: "";
+		};
+		assert(retTyName == "sample.AnonStruct_1", "AnonStructPass reuses AnonStruct_1 for reordered duplicate shape");
+		verifyOk(prog, "AnonStructPass output passes BirVerify");
+
+		// Idempotency: re-running yields 0 new typedefs and 0 replacements
+		var again = AnonStructPass.runProgram(prog);
+		assert(again.synthesizedTypedefs == 0 && again.replacedAnonRefs == 0, "AnonStructPass is idempotent");
 	}
 }

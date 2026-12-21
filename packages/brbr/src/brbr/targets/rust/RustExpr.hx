@@ -695,12 +695,110 @@ class RustExpr {
 	}
 
 	function emitSwitch(subj:IrExpr, cases:Array<IrSwitchCase>, def:Null<IrExpr>, isStmt:Bool):String {
+		var enumInner:Null<IrExpr> = null;
+		var enumDecl:Null<IrEnumDecl> = null;
+		var enumTypeName:String = "";
+		switch (stripWrap(subj).kind) {
+			case EEnumIndex(inner):
+				switch (IrQueries.follow(inner.ty, symtab)) {
+					case TEnum(fullName, _):
+						var found = symtab.findEnum(fullName);
+						if (found != null) {
+							enumInner = inner;
+							enumDecl = found;
+							enumTypeName = emitTypeExpr(fullName);
+						}
+					case _:
+				}
+			case _:
+		}
+		if (enumInner != null && enumDecl != null) {
+			var innerText = emitExpr(enumInner, false);
+			var lines:Array<String> = [];
+			var coveredIndices:Array<Int> = [];
+			var hasWildcard = false;
+			for (c in cases) {
+				var pats:Array<String> = [];
+				for (v in c.values) {
+					var mapped = emitEnumIndexCasePattern(v, enumDecl, enumTypeName, coveredIndices);
+					if (mapped == "_") {
+						hasWildcard = true;
+					}
+					pats.push(mapped);
+				}
+				var bodyText = emitSwitchArmBody(c.body, isStmt);
+				lines.push(pats.join(" | ") + " => " + bodyText + ",");
+			}
+			var allCovered = hasWildcard || enumDecl.ctors.length > 0;
+			if (!hasWildcard) {
+				for (ctor in enumDecl.ctors) {
+					if (coveredIndices.indexOf(ctor.index) < 0) {
+						allCovered = false;
+						break;
+					}
+				}
+			}
+			if (def != null) {
+				if (!allCovered) {
+					lines.push("_ => " + emitSwitchArmBody(def, isStmt) + ",");
+				}
+			} else if (!allCovered) {
+				lines.push("_ => {},");
+			}
+			return "match " + innerText + " {\n" + indentLines(lines, "    ") + "\n}";
+		}
 		var subjText = emitExpr(subj, false);
+		var isStringSwitch = isStringType(subj.ty) && cases.length > 0;
+		if (isStringSwitch) {
+			for (c in cases) {
+				for (v in c.values) {
+					switch (stripWrap(v).kind) {
+						case EConst(ICString(_)) | EConst(ICNull):
+						case _:
+							isStringSwitch = false;
+					}
+				}
+			}
+		}
+		if (isStringSwitch) {
+			var sLines:Array<String> = [];
+			var hasWildcard = false;
+			for (c in cases) {
+				var sPats:Array<String> = [];
+				for (v in c.values) {
+					switch (stripWrap(v).kind) {
+						case EConst(ICString(s)):
+							sPats.push(emitRawStringLiteral(s));
+						case EConst(ICNull):
+							hasWildcard = true;
+							sPats.push("_");
+						case _:
+							sPats.push(emitPattern(v, subj.ty));
+					}
+				}
+				var sBody = emitSwitchArmBody(c.body, isStmt);
+				sLines.push(sPats.join(" | ") + " => " + sBody + ",");
+			}
+			if (!hasWildcard) {
+				if (def != null) {
+					sLines.push("_ => " + emitSwitchArmBody(def, isStmt) + ",");
+				} else {
+					sLines.push("_ => {},");
+				}
+			}
+			return "match " + subjText + ".to_utf8_lossy().as_str() {\n" + indentLines(sLines, "    ") + "\n}";
+		}
 		var lines:Array<String> = [];
 		for (c in cases) {
 			var pats:Array<String> = [];
 			for (v in c.values) {
+				if (isNullLiteral(v) && !isNullType(subj.ty)) {
+					continue;
+				}
 				pats.push(emitPattern(v, subj.ty));
+			}
+			if (pats.length == 0) {
+				continue;
 			}
 			var bodyText = emitSwitchArmBody(c.body, isStmt);
 			lines.push(pats.join(" | ") + " => " + bodyText + ",");
@@ -711,6 +809,31 @@ class RustExpr {
 			lines.push("_ => {},");
 		}
 		return "match " + subjText + " {\n" + indentLines(lines, "    ") + "\n}";
+	}
+
+	function emitEnumIndexCasePattern(v:IrExpr, en:IrEnumDecl, enumTypeName:String, coveredIndices:Array<Int>):String {
+		var node = stripWrap(v);
+		switch (node.kind) {
+			case EEnumIndex(inner):
+				node = stripWrap(inner);
+			case _:
+		}
+		switch (node.kind) {
+			case EConst(ICNull):
+				return "_";
+			case EConst(ICInt(idx)):
+				for (ctor in en.ctors) {
+					if (ctor.index == idx) {
+						if (coveredIndices.indexOf(idx) < 0) {
+							coveredIndices.push(idx);
+						}
+						var vName = enumTypeName + "::" + RustImports.toUpperCamelCase(ctor.name);
+						return ctor.args.length == 0 ? vName : vName + " { .. }";
+					}
+				}
+			case _:
+		}
+		return emitPattern(v, TEnum(en.fullName, []));
 	}
 
 	function emitSwitchArmBody(body:IrExpr, isStmt:Bool):String {
@@ -731,7 +854,8 @@ class RustExpr {
 					var stLines = emitStmt(body);
 					if (stLines.length == 0) "{}" else "{ " + stLines.join(" ") + " }";
 				} else {
-					emitExpr(body, false);
+					var exprText = emitExpr(body, false);
+					StringTools.endsWith(exprText, ";") ? "{ " + exprText + " }" : exprText;
 				}
 		};
 	}
@@ -864,14 +988,18 @@ class RustExpr {
 		};
 	}
 
-	function emitStringLiteral(s:String):String {
-		imports.requireType("runtime.UString", "UString");
+	function emitRawStringLiteral(s:String):String {
 		var escaped = StringTools.replace(s, "\\", "\\\\");
 		escaped = StringTools.replace(escaped, "\"", "\\\"");
 		escaped = StringTools.replace(escaped, "\n", "\\n");
 		escaped = StringTools.replace(escaped, "\r", "\\r");
 		escaped = StringTools.replace(escaped, "\t", "\\t");
-		return "UString::from(\"" + escaped + "\")";
+		return "\"" + escaped + "\"";
+	}
+
+	function emitStringLiteral(s:String):String {
+		imports.requireType("runtime.UString", "UString");
+		return "UString::from(" + emitRawStringLiteral(s) + ")";
 	}
 
 	function emitLocal(v:IrVar):String {
@@ -1035,12 +1163,20 @@ class RustExpr {
 		if (isStatic) {
 			var targetName = switch (stripWrap(target).kind) {
 				case ETypeExpr(fullName):
+					var en = symtab.findEnum(fullName);
+					if (en != null) {
+						return emitTypeExpr(fullName) + "::" + RustImports.toUpperCamelCase(fieldName);
+					}
 					var cls = symtab.findClass(fullName);
 					if (cls != null) {
 						var sf = findStaticField(cls, fieldName);
-						if (sf != null && isConstVarField(sf)) {
-							var constName = RustImports.toScreamingSnakeCase(cls.name + "_" + fieldName);
-							return emitTypeExpr(fullName) + "::" + constName;
+						if (sf != null) {
+							switch (sf.kind) {
+								case IFKVar(_, _):
+									var staticName = RustImports.toScreamingSnakeCase(cls.name + "_" + fieldName);
+									return staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+								case IFKMethod(_):
+							}
 						}
 					}
 					emitTypeExpr(fullName);
@@ -1058,6 +1194,13 @@ class RustExpr {
 		}
 		if (fieldName == "length" && isStringType(target.ty)) {
 			return targetText + ".len() as i32";
+		}
+		var receiverIsOption = isNullType(target.ty) || switch (stripWrap(target).kind) {
+			case ELocal(lv): isNullType(lv.ty);
+			case _: false;
+		};
+		if (receiverIsOption && !renderingAssignTargetReceiver) {
+			return "match " + targetText + " { Some(ref __v) => __v." + snake + ".clone(), None => unreachable!() }";
 		}
 		if (receiverNeedsRcBorrow(target)) {
 			var accessor = renderingAssignTargetReceiver ? ".borrow_mut()." : ".borrow().";
@@ -1112,6 +1255,57 @@ class RustExpr {
 							if (stdLowered != null) {
 								return stdLowered;
 							}
+							var en = symtab.findEnum(fullName);
+							if (en != null) {
+								var ctorName = RustImports.toUpperCamelCase(methodName);
+								var enTypeName = emitTypeExpr(fullName);
+								for (ctor in en.ctors) {
+									if (ctor.name == methodName) {
+										if (ctor.args.length == 0) {
+											return enTypeName + "::" + ctorName;
+										}
+										var fieldParts:Array<String> = [];
+										var fi = 0;
+										while (fi < ctor.args.length) {
+											var fArg = ctor.args[fi];
+											var valText = if (fi < args.length) {
+												var argExpr = args[fi];
+												var rawText = emitExpr(argExpr, false);
+												var fFollow = IrQueries.follow(fArg.ty, symtab);
+												if (isStringType(fFollow) && !isNullType(fArg.ty)) {
+													var isLocalStrParam = switch (stripWrap(argExpr).kind) {
+														case ELocal(lv): paramVarIds.indexOf(lv.id) >= 0;
+														case _: false;
+													};
+													if (isLocalStrParam) {
+														imports.requireType("runtime.UString", "UString");
+														"UString::from(" + rawText + ")";
+													} else {
+														rawText;
+													}
+												} else {
+													rawText;
+												}
+											} else {
+												defaultValueForType(fArg.ty);
+											};
+											if (types.isBoxedEnumField(fArg.ty, en)) {
+												valText = "Box::new(" + valText + ")";
+											} else if (types.isOptionBoxedEnumField(fArg.ty, en) && valText != "None") {
+												var argIsNull = fi < args.length && isNullType(args[fi].ty);
+												if (argIsNull) {
+													valText = "(" + valText + ").map(Box::new)";
+												} else {
+													valText = "Some(Box::new(" + valText + "))";
+												}
+											}
+											fieldParts.push(RustImports.toSnakeCase(fArg.name) + ": " + valText);
+											fi = fi + 1;
+										}
+										return enTypeName + "::" + ctorName + " { " + fieldParts.join(", ") + " }";
+									}
+								}
+							}
 						case _:
 					}
 				} else {
@@ -1132,7 +1326,23 @@ class RustExpr {
 					}
 				}
 				var recvText = emitField(target, methodName, isStatic, callee.ty);
-				var argTexts = emitCallArgs(args);
+				var resolvedFn:Null<IrFunc> = null;
+				if (isStatic) {
+					switch (tNode.kind) {
+						case ETypeExpr(fullName):
+							var sCls = symtab.findClass(fullName);
+							if (sCls != null) {
+								resolvedFn = findStaticFunc(sCls, methodName);
+							}
+						case _:
+					}
+				} else {
+					var iCls = classOfType(target.ty);
+					if (iCls != null) {
+						resolvedFn = findInstanceFunc(iCls, methodName);
+					}
+				}
+				var argTexts = emitCallArgsForFunc(args, resolvedFn);
 				return recvText + "(" + argTexts.join(", ") + ")";
 			case ETypeExpr(fullName):
 				var argTexts = emitCallArgs(args);
@@ -1149,6 +1359,18 @@ class RustExpr {
 			case TClass(fullName, _): symtab.findClass(fullName);
 			case _: null;
 		};
+	}
+
+	function findStaticFunc(cls:IrClassDecl, name:String):Null<IrFunc> {
+		for (f in cls.statics) {
+			if (f.name == name) {
+				return switch (f.kind) {
+					case IFKMethod(fn): fn;
+					case _: null;
+				};
+			}
+		}
+		return null;
 	}
 
 	function findInstanceFunc(cls:IrClassDecl, name:String):Null<IrFunc> {
@@ -1221,9 +1443,32 @@ class RustExpr {
 			}
 			return "Some(" + text + ")";
 		}
+		if (isArrayType(pFollow) && !isNullType(paramTy) && isArrayType(aFollow)) {
+			var isArgLocalArrParam = switch (stripWrap(arg).kind) {
+				case ELocal(v): paramVarIds.indexOf(v.id) >= 0;
+				case _: false;
+			};
+			if (!isArgLocalArrParam) {
+				return "&" + text;
+			}
+		}
 		if (isReadOnlyArrayType(pFollow) && isStaticConstSliceExpr(arg)) {
 			imports.requireType("std.ReadOnlyArray", "SharedSlice");
 			return "SharedSlice::from_slice(" + text + ")";
+		}
+		var isRcClassParam = switch (pFollow) {
+			case TClass(fullName, _):
+				fullName != "String" && fullName != "std.UString" && fullName != "Array" && fullName != "std.ReadOnlyArray" && fullName != "ReadOnlyArray" && symtab.findClass(fullName) != null;
+			case _: false;
+		};
+		if (isRcClassParam) {
+			var isLocalArg = switch (stripWrap(arg).kind) {
+				case ELocal(_): true;
+				case _: false;
+			};
+			if (isLocalArg) {
+				return text + ".clone()";
+			}
 		}
 		return text;
 	}
@@ -1360,10 +1605,10 @@ class RustExpr {
 			return RustConversions.floatToI32(emitExpr(args[0], false));
 		}
 		if (methodName == "parseInt" && args.length == 1) {
-			return emitExpr(args[0], false) + ".trim().parse::<i32>().ok()";
+			return emitExpr(args[0], false) + ".to_utf8_lossy().trim().parse::<i32>().ok()";
 		}
 		if (methodName == "parseFloat" && args.length == 1) {
-			return emitExpr(args[0], false) + ".trim().parse::<f64>().unwrap_or(f64::NAN)";
+			return emitExpr(args[0], false) + ".to_utf8_lossy().trim().parse::<f64>().unwrap_or(f64::NAN)";
 		}
 		return null;
 	}
@@ -1453,27 +1698,27 @@ class RustExpr {
 				case "toUpperCase" if (args.length == 0): tText + ".to_uppercase()";
 				case "toLowerCase" if (args.length == 0): tText + ".to_lowercase()";
 				case "indexOf" if (args.length >= 1):
-					tText + ".find(&" + argTexts[0] + ").map(|__i| __i as i32).unwrap_or(-1)";
+					tText + ".to_utf8_lossy().find(" + argTexts[0] + ".to_utf8_lossy().as_str()).map(|__i| __i as i32).unwrap_or(-1)";
 				case "charAt" if (args.length == 1):
-					tText + ".chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| c.to_string()).unwrap_or_default()";
+					tText + ".to_utf8_lossy().chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| UString::from(c.to_string().as_str())).unwrap_or_default()";
 				case "charCodeAt" if (args.length == 1):
-					tText + ".chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| c as i32)";
+					tText + ".to_utf8_lossy().chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| c as i32)";
 				case "split" if (args.length == 1):
-					tText + ".split(&" + argTexts[0] + ").map(|s| s.to_string()).collect::<Vec<String>>()";
+					tText + ".to_utf8_lossy().split(" + argTexts[0] + ".to_utf8_lossy().as_str()).map(|s| UString::from(s)).collect::<Vec<UString>>()";
 				case "substr" if (args.length >= 1):
 					var s = RustConversions.indexUsize(argTexts[0]);
 					if (args.length == 2) {
-						tText + ".chars().skip(" + s + ").take(" + RustConversions.indexUsize(argTexts[1]) + ").collect::<String>()";
+						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").take(" + RustConversions.indexUsize(argTexts[1]) + ").collect::<String>().as_str())";
 					} else {
-						tText + ".chars().skip(" + s + ").collect::<String>()";
+						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").collect::<String>().as_str())";
 					}
 				case "substring" if (args.length >= 1):
 					var s = RustConversions.indexUsize(argTexts[0]);
 					if (args.length == 2) {
 						var e = RustConversions.indexUsize(argTexts[1]);
-						tText + ".chars().skip(" + s + ").take(" + e + ".saturating_sub(" + s + ")).collect::<String>()";
+						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").take(" + e + ".saturating_sub(" + s + ")).collect::<String>().as_str())";
 					} else {
-						tText + ".chars().skip(" + s + ").collect::<String>()";
+						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").collect::<String>().as_str())";
 					}
 				case _: null;
 			};
@@ -1589,6 +1834,24 @@ class RustExpr {
 
 	function emitEnumIndex(expr:IrExpr):String {
 		var text = emitExpr(expr, false);
+		var followed = IrQueries.follow(expr.ty, symtab);
+		switch (followed) {
+			case TEnum(fullName, _):
+				var en = symtab.findEnum(fullName);
+				if (en != null && en.ctors.length > 0) {
+					var enumName = emitTypeExpr(fullName);
+					var arms:Array<String> = [];
+					var i = 0;
+					while (i < en.ctors.length) {
+						var c = en.ctors[i];
+						var pat = enumName + "::" + RustImports.toUpperCamelCase(c.name) + (c.args.length > 0 ? " { .. }" : "");
+						arms.push(pat + " => " + Std.string(i));
+						i = i + 1;
+					}
+					return "match &" + text + " { " + arms.join(", ") + " }";
+				}
+			case _:
+		}
 		return "std::mem::discriminant(&" + text + ")";
 	}
 
@@ -1599,23 +1862,30 @@ class RustExpr {
 		var binder = "__p" + matchBindDepth;
 		matchBindDepth = matchBindDepth + 1;
 		var en = symtab.findEnum(enumFullName);
-		var totalArgs = 1;
+		var matchedCtor:Null<bir.IrAst.IrEnumCtor> = null;
 		if (en != null) {
 			for (c in en.ctors) {
 				if (c.name == ctorName) {
-					totalArgs = c.args.length;
+					matchedCtor = c;
 					break;
 				}
 			}
 		}
-		var slots:Array<String> = [];
-		var i = 0;
-		while (i < totalArgs) {
-			slots.push(i == paramIndex ? binder : "_");
-			i = i + 1;
-		}
-		var defaultVal = defaultValueForType(ty);
-		var out = "match " + text + " { " + enumName + "::" + ctor + "(" + slots.join(", ") + ") => " + binder + ", _ => " + defaultVal + " }";
+		var out = if (matchedCtor != null && paramIndex >= 0 && paramIndex < matchedCtor.args.length) {
+			var fArg = matchedCtor.args[paramIndex];
+			var fieldName = RustImports.toSnakeCase(fArg.name);
+			var rest = matchedCtor.args.length > 1 ? ", .." : "";
+			var bodyExpr = if (en != null && types.isBoxedEnumField(fArg.ty, en)) {
+				"*" + binder;
+			} else if (en != null && types.isOptionBoxedEnumField(fArg.ty, en)) {
+				binder + ".map(|__b| *__b)";
+			} else {
+				binder;
+			};
+			"match " + text + " { " + enumName + "::" + ctor + " { " + fieldName + ": " + binder + rest + " } => " + bodyExpr + ", _ => unreachable!() }";
+		} else {
+			"match " + text + " { " + enumName + "::" + ctor + "(" + binder + ") => " + binder + ", _ => unreachable!() }";
+		};
 		matchBindDepth = matchBindDepth - 1;
 		return out;
 	}
@@ -1626,21 +1896,42 @@ class RustExpr {
 			case EConst(ICNull): "None";
 			case EConst(c): emitConst(c, node.ty);
 			case EField(target, ctorName, true):
+				var enumFullName:Null<String> = null;
 				var enumName = switch (stripWrap(target).kind) {
-					case ETypeExpr(fn): emitTypeExpr(fn);
-					case _: emitExpr(target, false);
+					case ETypeExpr(fn):
+						enumFullName = fn;
+						emitTypeExpr(fn);
+					case _:
+						emitExpr(target, false);
 				};
 				if (enumName == "Result" && (ctorName == "Ok" || ctorName == "Err")) {
 					ctorName + "(_)";
 				} else {
-					enumName + "::" + RustImports.toUpperCamelCase(ctorName);
+					var vName = enumName + "::" + RustImports.toUpperCamelCase(ctorName);
+					if (enumFullName != null) {
+						var en = symtab.findEnum(enumFullName);
+						if (en != null) {
+							for (c in en.ctors) {
+								if (c.name == ctorName && c.args.length > 0) {
+									return vName + " { .. }";
+								}
+							}
+						}
+					}
+					vName;
 				}
 			case ECall(callee, args):
+				var enumFullName:Null<String> = null;
+				var callCtorName:Null<String> = null;
 				var head = switch (stripWrap(callee).kind) {
 					case EField(target, ctorName, true):
+						callCtorName = ctorName;
 						var enumName = switch (stripWrap(target).kind) {
-							case ETypeExpr(fn): emitTypeExpr(fn);
-							case _: emitExpr(target, false);
+							case ETypeExpr(fn):
+								enumFullName = fn;
+								emitTypeExpr(fn);
+							case _:
+								emitExpr(target, false);
 						};
 						if (enumName == "Result" && (ctorName == "Ok" || ctorName == "Err")) {
 							ctorName;
@@ -1650,6 +1941,32 @@ class RustExpr {
 					case _:
 						emitExpr(callee, false);
 				};
+				if (enumFullName != null && callCtorName != null && head != "Ok" && head != "Err") {
+					var en = symtab.findEnum(enumFullName);
+					if (en != null) {
+						for (c in en.ctors) {
+							if (c.name == callCtorName) {
+								if (c.args.length == 0) {
+									return head;
+								}
+								var fp:Array<String> = [];
+								var ai = 0;
+								while (ai < args.length && ai < c.args.length) {
+									var pName = switch (stripWrap(args[ai]).kind) {
+										case ELocal(lv): localName(lv);
+										case _: "_";
+									};
+									fp.push(RustImports.toSnakeCase(c.args[ai].name) + ": " + pName);
+									ai = ai + 1;
+								}
+								if (ai < c.args.length) {
+									fp.push("..");
+								}
+								return head + " { " + fp.join(", ") + " }";
+							}
+						}
+					}
+				}
 				var argPats:Array<String> = [];
 				for (a in args) {
 					argPats.push(switch (stripWrap(a).kind) {
@@ -2075,7 +2392,9 @@ class RustExpr {
 			case TInt(_): "0";
 			case TFloat(_): "0.0";
 			case TBool: "false";
-			case TString: "String::new()";
+			case TString:
+				imports.requireType("runtime.UString", "UString");
+				"UString::from(\"\")";
 			case TNull(_): "None";
 			case TClass("Array", _): "Vec::new()";
 			case _: "Default::default()";
