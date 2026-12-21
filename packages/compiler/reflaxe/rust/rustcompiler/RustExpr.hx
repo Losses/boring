@@ -9111,8 +9111,25 @@ class RustExpr {
                             case _:
                                 final prevDiscard = discardingStatementSwitch;
                                 discardingStatementSwitch = false;
-                                final initStr = expr(init);
+                                var initStr = expr(init);
                                 discardingStatementSwitch = prevDiscard;
+                                switch (stripWrap(init).expr) {
+                                    case TField(subj, FInstance(_, _, cf)) | TField(subj, FAnon(cf)):
+                                        switch (stripWrap(subj).expr) {
+                                            case TLocal(item) if ((borrowedLoopVarIds.exists(item.id) || readsAfterDeclaration.exists(item.id))
+                                                && !isTypeCopy(cf.get().type)):
+                                                if (!alreadyOwnedRendered(initStr))
+                                                    initStr += ".clone()";
+                                            case _:
+                                        }
+                                        if (isOwnedVecType(v.t) && !isTypeCopy(v.t) && !alreadyOwnedRendered(initStr))
+                                            initStr = "(" + initStr + ").clone()";
+                                    case TLocal(source) if (!isTypeCopy(v.t) && readsAfterDeclaration.exists(source.id)
+                                        && !lastUseMoveIds.exists(source.id)
+                                        && !isBytes({expr: TLocal(source), pos: init.pos, t: source.t})):
+                                        initStr = "(" + initStr + ").clone()";
+                                    case _:
+                                }
                                 switch (stripWrap(init).expr) {
                                     case TIf(cond, _, _) if (nullGuardOf(cond) != null):
                                         final optionShapedMatch = initStr.indexOf("match &(") == 0 && initStr.indexOf("=> Some(") >= 0;
