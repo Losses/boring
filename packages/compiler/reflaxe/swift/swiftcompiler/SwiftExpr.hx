@@ -199,6 +199,9 @@ class SwiftExpr {
     /** Fresh names for the guarded put of a nullable SortedMap value. */
     var nullablePutCounter:Int = 0;
 
+    /** Nesting depth for reserved enum payload binding names (_p0, _p1_0, ...). */
+    var payloadScopeDepth:Int = 0;
+
     /**
         Declarations of inout call arguments materialized into temporary
         locals while the current call renders; the call wrapper folds them
@@ -1306,7 +1309,7 @@ class SwiftExpr {
             case TBinop(OpNotEq, l, r):
                 final target = nullGuardLocal(l, r);
                 switch (target == null ? null : stripWrap(target).expr) {
-                    case TLocal(v): {name: localName(v), id: v.id};
+                    case TLocal(v): {name: subst.exists(v.id) ? subst.get(v.id) : localName(v), id: v.id};
                     case _: null;
                 }
             case _: null;
@@ -6526,7 +6529,7 @@ class SwiftExpr {
                         switch (stripWrap(init).expr) {
                             case TEnumParameter(_, ef, index):
                                 subst.set(v.id, payloadBindingName(ef, index));
-                            case TLocal(source) if (subst.exists(source.id)):
+                            case TLocal(source) if (!mutated.exists(v.id) && subst.exists(source.id)):
                                 subst.set(v.id, subst.get(source.id));
                             case _:
                         }
@@ -6538,7 +6541,7 @@ class SwiftExpr {
                             switch (stripWrap(init).expr) {
                                 case TEnumParameter(_, ef, index):
                                     subst.set(v.id, payloadBindingName(ef, index));
-                                case TLocal(source) if (subst.exists(source.id)):
+                                case TLocal(source) if (!mutated.exists(v.id) && subst.exists(source.id)):
                                     subst.set(v.id, subst.get(source.id));
                                 case _:
                             }
@@ -6593,6 +6596,8 @@ class SwiftExpr {
         final subjRendered = expr(se);
         final table = enumTable(se);
         final out = [indent(depth) + "switch " + subjRendered + " {"];
+        final payloadPrefix = payloadScopeDepth == 0 ? "_p" : "_p" + payloadScopeDepth + "_";
+        payloadScopeDepth += 1;
         for (c in switchParts.cases) {
             // A Haxe arm may list several patterns with `|`; each pattern
             // needs its own Swift label, and the body repeats under each
@@ -6600,10 +6605,13 @@ class SwiftExpr {
             for (value in c.values) {
                 final index = switch (value.expr) {
                     case TConst(TInt(v)): v;
-                    case _: return fail(sw, "variant switch case is not a constant index");
+                    case _:
+                        payloadScopeDepth -= 1;
+                        return fail(sw, "variant switch case is not a constant index");
                 }
                 final info = table.get(index);
                 if (info == null) {
+                    payloadScopeDepth -= 1;
                     return fail(sw, "variant switch case index has no construct");
                 }
                 final names = payloadNames(info.field);
@@ -6617,24 +6625,23 @@ class SwiftExpr {
                             if (mutated.exists(v.id))
                                 mutatedPayload.set(idx, true);
                         case ForwardOrDecl(v, _, source):
-                            if (payloadIdxById.exists(source.id)) {
+                            if (!mutated.exists(v.id) && payloadIdxById.exists(source.id)) {
                                 final idx = payloadIdxById.get(source.id);
                                 payloadIdxById.set(v.id, idx);
-                                if (mutated.exists(v.id))
-                                    mutatedPayload.set(idx, true);
                             }
                         case _:
                     }
                 }
                 final bindings = [
                     for (i in 0...names.length)
-                        used.indexOf(i) >= 0 ? (mutatedPayload.exists(i) ? "var " : "let ") + (reservedPayloadNames ? payloadBindingName(info.field, i) : names[i]) : "_"
+                        used.indexOf(i) >= 0 ? (mutatedPayload.exists(i) ? "var " : "let ") + (reservedPayloadNames ? payloadBindingName(info.field, i, payloadPrefix) : names[i]) : "_"
                 ].join(", ");
                 out.push(indent(depth + 1) + "case ." + SwiftDecl.lowerFirst(info.name) + (names.length > 0 ? "(" + bindings + ")" : "") + ":");
-                for (l in armLines(c.expr, depth + 2, reservedPayloadNames, destination, statementArms))
+                for (l in armLines(c.expr, depth + 2, reservedPayloadNames, destination, statementArms, payloadPrefix))
                     out.push(l);
             }
         }
+        payloadScopeDepth -= 1;
         if (switchParts.def != null) {
             return fail(sw, "variant switch carries a default arm (V15)");
         }
@@ -6642,7 +6649,7 @@ class SwiftExpr {
         return out;
     }
 
-    function armLines(e:TypedExpr, depth:Int, reservedPayloadNames:Bool = false, destination:Null<Type> = null, statementArms:Bool = false):Array<String> {
+    function armLines(e:TypedExpr, depth:Int, reservedPayloadNames:Bool = false, destination:Null<Type> = null, statementArms:Bool = false, payloadPrefix:String = "_p"):Array<String> {
         final out:Array<String> = [];
         var value:Null<String> = null;
         // Whether the arm's trailing value came from an explicit `return`
@@ -6653,17 +6660,23 @@ class SwiftExpr {
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, _, ef, index):
-                    subst.set(v.id, reservedPayloadNames ? payloadBindingName(ef, index) : payloadName(ef, index));
+                    subst.set(v.id, reservedPayloadNames ? payloadBindingName(ef, index, payloadPrefix) : payloadName(ef, index));
                 case ForwardOrDecl(v, init, source):
                     // The typer binds the switch subject to a hidden local
                     // before extracting the payload; forward the substitution
                     // through that chain.
-                    if (subst.exists(source.id)) {
+                    if (!mutated.exists(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
                         final kw = mutated.exists(v.id) ? "var" : "let";
+                        final needsAnn = localDeclarationNeedsTypeAnnotation(v.t, init, false);
+                        if (needsAnn && isNullLeafType(v.t)) {
+                            optionalBindingLocals.set(v.id, true);
+                            optionalAnnotated.set(v.id, true);
+                        }
+                        final ann = needsAnn ? ": " + types.of(v.t) : "";
                         final tryKw = containsThrowingCall(init) ? "try " : "";
-                        out.push(indent(depth) + kw + " " + localName(v) + " = " + tryKw + expr(init));
+                        out.push(indent(depth) + kw + " " + localName(v) + ann + " = " + tryKw + expr(init));
                     }
                 case PlainDecl(v, init):
                     final kw = mutated.exists(v.id) ? "var" : "let";
@@ -6866,8 +6879,8 @@ class SwiftExpr {
         return used;
     }
 
-    function payloadBindingName(ef:EnumField, index:Int):String {
-        return "_p" + index;
+    function payloadBindingName(ef:EnumField, index:Int, prefix:String = "_p"):String {
+        return prefix + index;
     }
 
     function payloadName(ef:EnumField, index:Int):String {
