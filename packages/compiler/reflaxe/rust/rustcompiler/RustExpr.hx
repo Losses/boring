@@ -7087,8 +7087,7 @@ class RustExpr {
             return null;
         final other = otherBranch == null ? [] : blockLines(statementsOf(otherBranch), depth + 2);
         final subjectText = expr(info.subject);
-        final mutatesBinding = new EReg("\\b" + name + "\\.[a-zA-Z0-9_]+\\s*=", "").match(narrowed.join("\n"));
-        final scrutinee = moveScrutinee ? subjectText : (mutatesBinding ? "&mut (" + subjectText + ")" : matchOptionScrutinee(info.subject, subjectText));
+        final scrutinee = moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText);
         final out = [indent(depth) + "match " + scrutinee + " {"];
         function arm(tag:String, lines:Array<String>):Void {
             out.push(indent(depth + 1) + tag + " => {");
@@ -7594,23 +7593,6 @@ class RustExpr {
                 final branchTarget = conditionalNumericTarget(t, f, e.t);
                 var trueText = interfaceConditionalBranch(e.t, t, conditionalNumericBranch(t, f, e.t, branchTarget, wrapBranchForNullableResult(t, e.t, f)));
                 var falseText = interfaceConditionalBranch(e.t, f, conditionalNumericBranch(f, t, e.t, branchTarget, wrapBranchForNullableResult(f, e.t, t)));
-                if (e.t != null && !isNullType(e.t)) {
-                    final trueDeclNull = isNullType(t.t) || switch (stripWrap(t).expr) {
-                        case TField(_, FInstance(_, _, cf) | FAnon(cf)): isNullType(cf.get().type);
-                        case _: false;
-                    };
-                    final falseDeclNull = isNullType(f.t) || switch (stripWrap(f).expr) {
-                        case TField(_, FInstance(_, _, cf) | FAnon(cf)): isNullType(cf.get().type);
-                        case _: false;
-                    };
-                    if (trueDeclNull && !falseDeclNull && narrowedSubject(t) == null && !isNullableCollapsedLocal(t)
-                        && !StringTools.endsWith(trueText, ".unwrap()") && !StringTools.endsWith(trueText, ".unwrap().clone()")) {
-                        trueText = isTypeCopy(e.t) ? "(" + trueText + ").unwrap()" : "(" + trueText + ").as_ref().unwrap().clone()";
-                    } else if (falseDeclNull && !trueDeclNull && narrowedSubject(f) == null && !isNullableCollapsedLocal(f)
-                        && !StringTools.endsWith(falseText, ".unwrap()") && !StringTools.endsWith(falseText, ".unwrap().clone()")) {
-                        falseText = isTypeCopy(e.t) ? "(" + falseText + ").unwrap()" : "(" + falseText + ").as_ref().unwrap().clone()";
-                    }
-                }
                 // The null test narrows one arm to the subject's payload.
                 // When that arm renders the subject read itself, the payload
                 // is extracted; a non-null result slot receives it.
@@ -9768,34 +9750,10 @@ class RustExpr {
             case OpEq | OpNotEq if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r) && narrowedSubject(l) != null):
                 // Inside an option-narrowing match the nullable operand is
                 // substituted by its scalar binding; the comparison uses the
-                // bare value on both sides. A proven-non-null sibling local
-                // still has Option storage in Rust, so unwrap it to match the
-                // narrowed binding.
-                final leftRaw = expr(l);
-                final leftNarrow = if (leftRaw.indexOf("__option") < 0 && !isNullableCollapsedLocal(l)) {
-                    final inner = getNullInnerType(l.t);
-                    isTypeCopy(inner) ? "*((" + leftRaw + ").as_ref().unwrap())" : "(" + leftRaw + ").unwrap()";
-                } else leftRaw;
-                final rightProven = switch (stripWrap(r).expr) {
-                    case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(r) == null && !isNullableCollapsedLocal(r)):
-                        final inner = isNullType(v.t) ? getNullInnerType(v.t) : r.t;
-                        isTypeCopy(inner) ? "*((" + expr(r) + ").as_ref().unwrap())" : "(" + expr(r) + ").as_ref().unwrap()";
-                    case _: expr(r);
-                };
-                return leftNarrow + " " + symbolOf(op) + " " + rightProven;
+                // bare value on both sides.
+                return expr(l) + " " + symbolOf(op) + " " + expr(r);
             case OpEq | OpNotEq if (isNullType(r.t) && !isNullType(l.t) && !isTNull(l) && narrowedSubject(r) != null):
-                final rightRaw = expr(r);
-                final rightNarrow = if (rightRaw.indexOf("__option") < 0 && !isNullableCollapsedLocal(r)) {
-                    final inner = getNullInnerType(r.t);
-                    isTypeCopy(inner) ? "*((" + rightRaw + ").as_ref().unwrap())" : "(" + rightRaw + ").unwrap()";
-                } else rightRaw;
-                final leftProven = switch (stripWrap(l).expr) {
-                    case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(l) == null && !isNullableCollapsedLocal(l)):
-                        final inner = isNullType(v.t) ? getNullInnerType(v.t) : l.t;
-                        isTypeCopy(inner) ? "*((" + expr(l) + ").as_ref().unwrap())" : "(" + expr(l) + ").as_ref().unwrap()";
-                    case _: expr(l);
-                };
-                return rightNarrow + " " + symbolOf(op) + " " + leftProven;
+                return expr(r) + " " + symbolOf(op) + " " + expr(l);
             case OpEq | OpNotEq if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r)):
                 final test = "matches!(" + expr(l) + ".as_ref(), Some(__v) if __v == &(" + optionSomeInner(r) + "))";
                 return op == OpEq ? test : "!(" + test + ")";

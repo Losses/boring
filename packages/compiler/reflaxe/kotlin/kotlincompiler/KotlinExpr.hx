@@ -1593,18 +1593,20 @@ class KotlinExpr {
                 imports.requireBoringErr();
                 final site = resultSiteLabel(ret.pos);
                 final resExpr = expr(ret);
+                final rp = KotlinType.stdResultParams(ret.t);
+                final okCast = rp != null ? " as " + types.of(rp.ok) : "";
                 return switch (stripWrap(ret).expr) {
                     case TLocal(_):
                         [
                             indent(depth) + 'when ($resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return $resExpr.value',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return $resExpr.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
                             indent(depth) + '}'
                         ];
                     case _:
                         [
                             indent(depth) + 'when (val __res = $resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return __res.value',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return __res.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
                             indent(depth) + '}'
                         ];
@@ -2922,7 +2924,9 @@ class KotlinExpr {
             imports.requireBoringErr();
             imports.requireBoringResult();
             final subjStr = renderDirectSubjectExpr(se);
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
+            final rp = KotlinType.stdResultParams(se.t);
+            final okCast = rp != null ? " as " + types.of(rp.ok) : "";
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
         } else {
             // Cross-domain propagation (ResultTools.tryMap).
             imports.requireBoringErr();
@@ -2933,8 +2937,11 @@ class KotlinExpr {
             }
             imports.requireBoringResult();
             final subjStr = renderDirectSubjectExpr(se);
-            final mappedRes = renderResultErrMapper(mapFn, errType, "__res.error");
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value\n    is BoringResult.Err<*> -> throw _BoringErr($mappedRes, "$site")\n}';
+            final rp = KotlinType.stdResultParams(se.t);
+            final okCast = rp != null ? " as " + types.of(rp.ok) : "";
+            final errArg = '(__res.error as ${types.of(errType)})';
+            final mappedRes = renderResultErrMapper(mapFn, errType, errArg);
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr($mappedRes, "$site")\n}';
         }
     }
 
@@ -3176,7 +3183,12 @@ class KotlinExpr {
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, subject, ef, index):
-                    subst.set(v.id, expr(subject) + "." + payloadName(ef, index));
+                    final raw = expr(subject) + "." + payloadName(ef, index);
+                    if (KotlinType.isStdResultType(subject.t)) {
+                        subst.set(v.id, "(" + raw + " as " + types.of(v.t) + ")");
+                    } else {
+                        subst.set(v.id, raw);
+                    }
                 case ForwardOrDecl(v, init, source):
                     if (subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
