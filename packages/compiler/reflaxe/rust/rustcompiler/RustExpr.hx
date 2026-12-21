@@ -17831,7 +17831,8 @@ class RustExpr {
                 }
                 if (isNullType(pt) && isNullType(arg.t)
                     && (isNonNullRenderedLocal(arg) || isNonNullRenderedConditional(arg))
-                    && !StringTools.startsWith(argStr, "Some(") && argStr != "None") {
+                    && !StringTools.startsWith(argStr, "Some(") && argStr != "None"
+                    && !(argStr.indexOf("match &(") == 0 && argStr.indexOf("=> Some(") >= 0)) {
                     // A null-coalesced local or inline ternary usually renders
                     // its inner value (the declaration collapsed the Option);
                     // an Option parameter re-wraps it so the slot's declared
@@ -17884,7 +17885,8 @@ class RustExpr {
                     // non-null renders a plain String; wrap in Some at the
                     // Option parameter boundary. A nullable local or field
                     // keeps its Option shape and clones.
-                    if (isNonNullRenderedConditional(arg))
+                    if (isNonNullRenderedConditional(arg)
+                        && !(argStr.indexOf("match &(") == 0 && argStr.indexOf("=> Some(") >= 0))
                         out.push("Some(" + argStr + ")");
                     else
                         out.push(argStr + ".clone()");
