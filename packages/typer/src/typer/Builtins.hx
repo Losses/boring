@@ -352,8 +352,9 @@ class BuiltinEnv {
 		var cmpOp = mkFn([mkArg("a", tyI64, false), mkArg("b", tyI64, false)], Ty.TyInt);
 		var eqOp = mkFn([mkArg("a", tyI64, false), mkArg("b", tyI64, false)], Ty.TyBool);
 		var shiftOp = mkFn([mkArg("a", tyI64, false), mkArg("b", Ty.TyInt, false)], tyI64);
-		addField(i64, "high", Ty.TyInt, true);
-		addField(i64, "low", Ty.TyInt, true);
+		var tyI32 = mkAbs("haxe.Int32", [], Ty.TyInt);
+		addField(i64, "high", tyI32, true);
+		addField(i64, "low", tyI32, true);
 		addStaticMethod(i64, "make", mkFn([mkArg("high", Ty.TyInt, false), mkArg("low", Ty.TyInt, false)], tyI64));
 		addStaticMethod(i64, "ofInt", mkFn([mkArg("x", Ty.TyInt, false)], tyI64));
 		addStaticMethod(i64, "toInt", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
@@ -383,7 +384,6 @@ class BuiltinEnv {
 		addStaticMethod(i64, "isNeg", mkFn([mkArg("a", tyI64, false)], Ty.TyBool));
 		addStaticMethod(i64, "neg", mkFn([mkArg("a", tyI64, false)], tyI64));
 		addStaticMethod(i64, "complement", mkFn([mkArg("a", tyI64, false)], tyI64));
-		var tyI32 = mkAbs("haxe.Int32", [], Ty.TyInt);
 		addStaticMethod(i64, "getHigh", mkFn([mkArg("x", tyI64, false)], tyI32));
 		addStaticMethod(i64, "getLow", mkFn([mkArg("x", tyI64, false)], tyI32));
 		addStaticMethod(i64, "get_high", mkFn([mkArg("x", tyI64, false)], tyI32));

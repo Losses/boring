@@ -173,7 +173,7 @@ class Parser {
 					decls.push(TDTypedef(parseTypedefDecl(meta, isExtern, isPrivate, declOrder)));
 					declOrder = declOrder + 1;
 				case 22 | 23:
-					var mf = parseFieldRest(meta, false, isPrivate, false, false, false, isExtern, isFinal, false, declOrder);
+					var mf = parseFieldRest(meta, false, isPrivate, false, false, false, false, isExtern, isFinal, false, declOrder);
 					if (mf != null) {
 						moduleFields.push({
 							name: mf.name,
@@ -182,6 +182,7 @@ class Parser {
 							isPrivate: mf.isPrivate,
 							isStatic: true,
 							isInline: mf.isInline,
+							isMacro: mf.isMacro,
 							isOverride: mf.isOverride,
 							isExtern: mf.isExtern,
 							isFinal: mf.isFinal,
@@ -629,6 +630,7 @@ class Parser {
 			var isPrivate = false;
 			var isStatic = false;
 			var isInline = false;
+			var isMacro = false;
 			var isOverride = false;
 			var isExtern = false;
 			var isFinal = false;
@@ -666,14 +668,17 @@ class Parser {
 					case 29:
 						isOverload = true;
 						advance();
-					case 26 | 25 | 12:
+					case 26:
+						isMacro = true;
+						advance();
+					case 25 | 12:
 						advance();
 					case _:
 						sawMod = false;
 				}
 			}
 
-			var field = parseFieldRest(meta, isPublic, isPrivate, isStatic, isInline, isOverride, isExtern, isFinal, isOverload, order);
+			var field = parseFieldRest(meta, isPublic, isPrivate, isStatic, isInline, isMacro, isOverride, isExtern, isFinal, isOverload, order);
 			if (field != null) {
 				fields.push(field);
 				order = order + 1;
@@ -699,6 +704,7 @@ class Parser {
 		isPrivate:Bool,
 		isStatic:Bool,
 		isInline:Bool,
+		isMacro:Bool,
 		isOverride:Bool,
 		isExtern:Bool,
 		isFinal:Bool,
@@ -734,6 +740,7 @@ class Parser {
 					isPrivate: isPrivate,
 					isStatic: isStatic,
 					isInline: isInline,
+					isMacro: isMacro,
 					isOverride: isOverride,
 					isExtern: isExtern,
 					isFinal: isFinal,
@@ -761,6 +768,7 @@ class Parser {
 					isPrivate: isPrivate,
 					isStatic: isStatic,
 					isInline: isInline,
+					isMacro: isMacro,
 					isOverride: isOverride,
 					isExtern: isExtern,
 					isFinal: true,
@@ -801,6 +809,7 @@ class Parser {
 				isPrivate: isPrivate,
 				isStatic: isStatic,
 				isInline: isInline,
+				isMacro: isMacro,
 				isOverride: isOverride,
 				isExtern: isExtern,
 				isFinal: isFinal,

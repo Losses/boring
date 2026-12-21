@@ -43,6 +43,7 @@ class TyperTests {
 		testUnifier();
 		testTyperAndPatternChecker();
 		testBuiltinMacrosAndDataClassToString();
+		testForIntervalInlineAndMacroSignatures();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -560,6 +561,176 @@ class TyperTests {
 		}
 	}
 
+	static function exprHasCall(e:TypedExpr):Bool {
+		var res = false;
+		switch (e.kind) {
+			case TCall(_, _):
+				res = true;
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length && !res) {
+					if (exprHasCall(stmts[i])) res = true;
+					i = i + 1;
+				}
+			case TReturn(inner):
+				res = inner != null && exprHasCall(inner);
+			case TVar(_, init):
+				res = init != null && exprHasCall(init);
+			case TIf(c, t, el):
+				res = exprHasCall(c) || exprHasCall(t) || (el != null && exprHasCall(el));
+			case TWhile(c, b, _):
+				res = exprHasCall(c) || exprHasCall(b);
+			case TBinOp(_, l, r):
+				res = exprHasCall(l) || exprHasCall(r);
+			case TUnOp(_, _, o):
+				res = exprHasCall(o);
+			case TField(o, _, _):
+				res = exprHasCall(o);
+			case TSwitch(s, cases, def):
+				res = exprHasCall(s);
+				var ci = 0;
+				while (ci < cases.length && !res) {
+					if (exprHasCall(cases[ci].body)) res = true;
+					ci = ci + 1;
+				}
+				if (!res && def != null && exprHasCall(def)) res = true;
+			case TConst(_), TLocal(_), TArray(_, _), TNew(_, _, _),
+				TFunction(_), TTry(_, _), TBreak, TContinue, TThrow(_),
+				TCast(_, _), TArrayDecl(_), TObjectDecl(_), TTypeExpr(_),
+				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function exprHasIntervalBinOp(e:TypedExpr):Bool {
+		var res = false;
+		switch (e.kind) {
+			case TBinOp(op, l, r):
+				switch (op) {
+					case BOInterval:
+						res = true;
+					case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr, BOEq, BONe,
+						BOLt, BOLe, BOGt, BOGe, BOBitAnd, BOBitOr, BOBitXor, BOShl,
+						BOShr, BOUShr, BONullCoalesce, BOIn, BOAssign, BOAssignOp(_):
+						res = exprHasIntervalBinOp(l) || exprHasIntervalBinOp(r);
+				}
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length && !res) {
+					if (exprHasIntervalBinOp(stmts[i])) res = true;
+					i = i + 1;
+				}
+			case TWhile(c, b, _):
+				res = exprHasIntervalBinOp(c) || exprHasIntervalBinOp(b);
+			case TVar(_, init):
+				res = init != null && exprHasIntervalBinOp(init);
+			case TReturn(inner):
+				res = inner != null && exprHasIntervalBinOp(inner);
+			case TIf(c, t, el):
+				res = exprHasIntervalBinOp(c) || exprHasIntervalBinOp(t) || (el != null && exprHasIntervalBinOp(el));
+			case TConst(_), TLocal(_), TArray(_, _), TUnOp(_, _, _),
+				TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+				TSwitch(_, _, _), TTry(_, _), TBreak, TContinue, TThrow(_),
+				TCast(_, _), TArrayDecl(_), TObjectDecl(_), TTypeExpr(_),
+				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function testForIntervalInlineAndMacroSignatures():Void {
+		var arithSrc = [
+			"package std;",
+			"class Arithmetic {",
+			"    public static inline function within<T:Float>(v:T, low:T, high:T):Bool {",
+			"        return v >= low && v <= high;",
+			"    }",
+			"    public static inline function coerceAtLeast<T:Float>(v:T, floor:T):T {",
+			"        return v < floor ? floor : v;",
+			"    }",
+			"    public static inline function coerceAtMost<T:Float>(v:T, ceiling:T):T {",
+			"        return v > ceiling ? ceiling : v;",
+			"    }",
+			"    public static inline function coerceIn<T:Float>(value:T, low:T, high:T):T {",
+			"        return coerceAtMost(coerceAtLeast(value, low), high);",
+			"    }",
+			"}"
+		].join("\n");
+		var rangeSrc = [
+			"package std;",
+			"abstract IntRange({start:Int, end:Int}) from {start:Int, end:Int} to {start:Int, end:Int} {",
+			"    public inline function contains(value:Int):Bool {",
+			"        return Arithmetic.within(value, this.start, this.end);",
+			"    }",
+			"}"
+		].join("\n");
+		var macroSrc = [
+			"package m;",
+			"class MacroHost {",
+			"    public static macro function wrap(x:Int):String {",
+			"        return \"\";",
+			"    }",
+			"}"
+		].join("\n");
+		var appSrc = [
+			"package m;",
+			"import std.Arithmetic;",
+			"import std.IntRange;",
+			"class InlineLoopSample {",
+			"    public static function sum(n:Int):Int {",
+			"        var acc = 0;",
+			"        for (i in 0...n) {",
+			"            acc = acc + i;",
+			"        }",
+			"        return acc;",
+			"    }",
+			"    public static function clamp(v:Int, lo:Int, hi:Int):Int {",
+			"        return Arithmetic.coerceIn(v, lo, hi);",
+			"    }",
+			"    public static function inside(s:Int, e:Int, v:Int):Bool {",
+			"        var r:IntRange = {start: s, end: e};",
+			"        return r.contains(v);",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var prog = Typer.typeProgram([
+			parseSource(arithSrc, "std/Arithmetic.hx", new HashMap<String, String>(), diags),
+			parseSource(rangeSrc, "std/IntRange.hx", new HashMap<String, String>(), diags),
+			parseSource(macroSrc, "m/MacroHost.hx", new HashMap<String, String>(), diags),
+			parseSource(appSrc, "m/InlineLoopSample.hx", new HashMap<String, String>(), diags)
+		], diags);
+
+		var sampleCls = findClass(prog, "m.InlineLoopSample");
+		assertTrue(sampleCls != null, "inline/loop test finds m.InlineLoopSample");
+		if (sampleCls != null) {
+			var sumBody = findStaticMethodBody(sampleCls, "sum");
+			assertTrue(sumBody != null && !exprHasIntervalBinOp(sumBody), "for (i in 0...n) has no BOInterval");
+			assertTrue(sumBody != null && exprHasBinOp(sumBody), "for (i in 0...n) emits BOLt/BOAdd binops");
+			var clampBody = findStaticMethodBody(sampleCls, "clamp");
+			assertTrue(clampBody != null && exprHasBinOp(clampBody) && !exprHasCall(clampBody), "Arithmetic.coerceIn inlines to binops with no TCall");
+			var insideBody = findStaticMethodBody(sampleCls, "inside");
+			assertTrue(insideBody != null && exprHasBinOp(insideBody) && !exprHasCall(insideBody), "IntRange.contains inlines Arithmetic.within with no TCall");
+		}
+
+		var macroCls = findClass(prog, "m.MacroHost");
+		assertTrue(macroCls != null, "macro sig test finds m.MacroHost");
+		if (macroCls != null) {
+			var si = 0;
+			var foundWrap = false;
+			while (si < macroCls.statics.length) {
+				var sf = macroCls.statics[si];
+				if (sf.name == "wrap") {
+					foundWrap = true;
+					assertTrue(TyUtil.formatCanonical(sf.ty) == "(Dynamic) -> Dynamic", "macro function signature formats as Dynamic");
+				}
+				si = si + 1;
+			}
+			assertTrue(foundWrap, "macro sig test finds wrap static");
+		}
+	}
+
 	static function findClass(prog:TypedProgram, fullName:String):Null<TypedClassDecl> {
 		var mi = 0;
 		while (mi < prog.modules.length) {
@@ -651,9 +822,12 @@ class TyperTests {
 			case TBinOp(_, _, _): true;
 			case TBlock(stmts): anyExprMatches(stmts, 4);
 			case TReturn(v): v != null && exprHasBinOp(v);
+			case TWhile(c, b, _): exprHasBinOp(c) || exprHasBinOp(b);
+			case TIf(c, t, el): exprHasBinOp(c) || exprHasBinOp(t) || (el != null && exprHasBinOp(el));
+			case TVar(_, init): init != null && exprHasBinOp(init);
 			case TConst(_), TLocal(_), TArray(_, _), TUnOp(_, _, _), TField(_, _, _),
-				TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _), TIf(_, _, _),
-				TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TBreak, TContinue,
+				TCall(_, _), TNew(_, _, _), TFunction(_),
+				TSwitch(_, _, _), TTry(_, _), TBreak, TContinue,
 				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_), TTypeExpr(_),
 				TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _): false;
 		};

@@ -152,6 +152,7 @@ typedef FieldDecl = {
 	isPrivate:Bool,
 	isStatic:Bool,
 	isInline:Bool,
+	isMacro:Bool,
 	isOverride:Bool,
 	isExtern:Bool,
 	isFinal:Bool,

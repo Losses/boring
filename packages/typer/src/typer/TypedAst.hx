@@ -139,6 +139,7 @@ typedef TypedField = {
 	isStatic:Bool,
 	isFinal:Bool,
 	isInline:Bool,
+	isMacro:Bool,
 	isOverride:Bool,
 	isExtern:Bool,
 	ty:Ty,
