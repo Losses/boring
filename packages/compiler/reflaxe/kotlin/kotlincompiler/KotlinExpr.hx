@@ -1599,15 +1599,15 @@ class KotlinExpr {
                 return switch (stripWrap(ret).expr) {
                     case TLocal(_):
                         [
-                            indent(depth) + 'when ($resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return $resExpr.value$okCast',
+                            indent(depth) + 'return when ($resExpr) {',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> $resExpr.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
                             indent(depth) + '}'
                         ];
                     case _:
                         [
-                            indent(depth) + 'when (val __res = $resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return __res.value$okCast',
+                            indent(depth) + 'return when (val __res = $resExpr) {',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> __res.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
                             indent(depth) + '}'
                         ];
