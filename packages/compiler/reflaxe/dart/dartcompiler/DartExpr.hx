@@ -5096,19 +5096,29 @@ class DartExpr {
                         subst.set(v.id, subst.get(source.id));
                     } else {
                         final kw = mutated.exists(v.id) ? "var " : "final ";
-                        out.push(indent(depth) + kw + localName(v) + " = " + expr(init));
+                        out.push(indent(depth) + kw + localName(v) + " = " + expr(init) + ";");
                     }
                 case PlainDecl(v, init):
                     final kw = mutated.exists(v.id) ? "var " : "final ";
-                    out.push(indent(depth) + kw + localName(v) + " = " + expr(init));
+                    out.push(indent(depth) + kw + localName(v) + " = " + expr(init) + ";");
                 case OtherStatement(s, returnValue, isLast):
                     if (isLast) {
-                        // A Float-typed switch with an int literal arm types
-                        // as num in Dart; Haxe's Float unification promises
-                        // double, so widen the int arm.
-                        final armValue = returnValue != null ? returnValue : s;
-                        value = if (switchType != null && isFloatType(switchType) && isIntOrLongType(emittedType(armValue)))
-                            intToFloatText(expr(armValue)) else (returnValue != null ? expr(returnValue) : expr(s));
+                        final armStmt = returnValue == null ? stripWrap(s) : null;
+                        final isVoidArm = armStmt != null && switch (armStmt.expr) {
+                            case TIf(_, _, null) | TWhile(_, _, _): true;
+                            case _: false;
+                        };
+                        if (isVoidArm) {
+                            for (l in stmtLines(s, depth))
+                                out.push(l);
+                        } else {
+                            // A Float-typed switch with an int literal arm types
+                            // as num in Dart; Haxe's Float unification promises
+                            // double, so widen the int arm.
+                            final armValue = returnValue != null ? returnValue : s;
+                            value = if (switchType != null && isFloatType(switchType) && isIntOrLongType(emittedType(armValue)))
+                                intToFloatText(expr(armValue)) else (returnValue != null ? expr(returnValue) : expr(s));
+                        }
                     } else {
                         // A case body may carry statements before its value
                         // expression (a mutation, a guard check that throws);
