@@ -335,7 +335,11 @@ class PackageArtifacts {
 
     /** Whether one recorded module imports the module at `targetPath`. */
     static function importsPath(fromPath:String, content:String, targetPath:String):Bool {
-        return content.indexOf('from "' + relativeSpecifier(haxe.io.Path.directory(fromPath), targetPath) + '"') >= 0;
+        final spec = relativeSpecifier(haxe.io.Path.directory(fromPath), targetPath);
+        if (content.indexOf('from "' + spec + '"') >= 0) {
+            return true;
+        }
+        return StringTools.startsWith(spec, "../") && content.indexOf('from "./' + spec + '"') >= 0;
     }
 
     /**

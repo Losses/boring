@@ -1597,15 +1597,15 @@ class KotlinExpr {
                     case TLocal(_):
                         [
                             indent(depth) + 'when ($resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok -> return $resExpr.value',
-                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr($resExpr.error, "$site")',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return $resExpr.value',
+                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
                             indent(depth) + '}'
                         ];
                     case _:
                         [
                             indent(depth) + 'when (val __res = $resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok -> return __res.value',
-                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr(__res.error, "$site")',
+                            indent(depth + 1) + 'is BoringResult.Ok<*> -> return __res.value',
+                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
                             indent(depth) + '}'
                         ];
                 };
@@ -2922,7 +2922,7 @@ class KotlinExpr {
             imports.requireBoringErr();
             imports.requireBoringResult();
             final subjStr = renderDirectSubjectExpr(se);
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr(__res.error, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
         } else {
             // Cross-domain propagation (ResultTools.tryMap).
             imports.requireBoringErr();
@@ -2934,7 +2934,7 @@ class KotlinExpr {
             imports.requireBoringResult();
             final subjStr = renderDirectSubjectExpr(se);
             final mappedRes = renderResultErrMapper(mapFn, errType, "__res.error");
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr($mappedRes, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value\n    is BoringResult.Err<*> -> throw _BoringErr($mappedRes, "$site")\n}';
         }
     }
 
