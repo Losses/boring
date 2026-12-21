@@ -3198,7 +3198,11 @@ class KotlinExpr {
                         decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + ann + " = " + expr(init));
                     }
                 case PlainDecl(v, init):
-                    decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + expr(init));
+                    final rp = KotlinType.stdResultParams(v.t);
+                    final rendered = (rp != null && isDirectResultCall(init))
+                        ? renderCapturedResult(init, rp)
+                        : expr(init);
+                    decls.push((bodyWritesLocal(v.id) ? "var " : "val ") + localName(v) + " = " + rendered);
                 case OtherStatement(s, _, _):
                     // Every side-effect statement renders: an earlier
                     // assignment demotes to a plain statement so a multi-

@@ -830,8 +830,19 @@ class SwiftExpr {
                     case _: false;
                 };
                 final optionalNullAnnotation = nullLiteralInit && coalescing == null && !isNullLeafType(localType);
+                final provenNonOptionalInit = !mutated.exists(v.id) && coalescing == null && !nullLiteralInit
+                    && isNullLeafType(localType) && swiftPresence(init) == Present;
+                final annotatedType = provenNonOptionalInit ? switch (localType) {
+                    case TAbstract(a, [inner]) if (a.get().pack.length == 0 && a.get().name == "Null"): inner;
+                    case _: localType;
+                } : localType;
                 final hasTypeAnnotation = localDeclarationNeedsTypeAnnotation(v.t, init, coalescing != null) || optionalNullAnnotation;
-                if (hasTypeAnnotation && (isNullLeafType(localType) || optionalNullAnnotation)) {
+                if (provenNonOptionalInit) {
+                    optionalBindingLocals.remove(v.id);
+                    optionalAnnotated.remove(v.id);
+                    nonOptionalDeclared.set(v.id, true);
+                    nonOptionalInferred.set(v.id, true);
+                } else if (hasTypeAnnotation && (isNullLeafType(localType) || optionalNullAnnotation)) {
                     optionalBindingLocals.set(v.id, true);
                     optionalAnnotated.set(v.id, true);
                 } else if (isNullLeafType(v.t) && coalescingValue != null && !isNullLeafType(localType)) {
@@ -841,7 +852,7 @@ class SwiftExpr {
                     // (CoalescingLocalPlainBinding)
                     nonOptionalDeclared.set(v.id, true);
                 }
-                final annotation = hasTypeAnnotation ? ": " + (optionalNullAnnotation ? types.of(localType) + "?" : types.of(localType)) : "";
+                final annotation = hasTypeAnnotation ? ": " + (optionalNullAnnotation ? types.of(localType) + "?" : types.of(annotatedType)) : "";
                 final unwrapNullableInitializer = isNullLeafType(init.t) && coalescing == null && !isNullLeafType(v.t) && hasTypeAnnotation
                     && !optionalNullAnnotation && !isIfLetShadowed(init);
                 final arrayBoundary = SwiftArrayBoundary.isBoundary(init.t, v.t);

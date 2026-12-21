@@ -3723,14 +3723,13 @@ class DartExpr {
                             + expr(args[0])
                             + "; final _start = _from < 0 ? 0 : (_from > _s.length ? _s.length : _from); return _s.substring(_start); })()";
                     }
-                    return "(() { final _s = "
+                    return "((String _s, int _from, int _to) { final _start = _from < 0 ? 0 : (_from > _s.length ? _s.length : _from); final _end = _to < 0 ? 0 : (_to > _s.length ? _s.length : _to); return _start > _end ? _s.substring(_end, _start) : _s.substring(_start, _end); })("
                         + receiverText(subj)
-                        + "; final _from = "
+                        + ", "
                         + expr(args[0])
-                        + "; final _to = "
+                        + ", "
                         + expr(args[1])
-                        +
-                        "; final _start = _from < 0 ? 0 : (_from > _s.length ? _s.length : _from); final _end = _to < 0 ? 0 : (_to > _s.length ? _s.length : _to); return _start > _end ? _s.substring(_end, _start) : _s.substring(_start, _end); })()";
+                        + ")";
                 }
                 if (name == "substr" && isStringSubject(subj)) {
                     // The haxe typer passes a synthesized null for an
@@ -5843,16 +5842,31 @@ class DartExpr {
             return;
         final count = scopedNameCounts.exists(v.name) ? scopedNameCounts.get(v.name) + 1 : 1;
         scopedNameCounts.set(v.name, count);
-        scopedLocalNames.set(v.id, count == 1 ? v.name : v.name + count);
         final reserved = reservedTopLevelNames.exists(v.name) || imports.hasPrefix(v.name);
-        scopedLocalNames.set(v.id, count == 1 && !reserved ? v.name : v.name + (count + (reserved ? 1 : 0)));
+        var nextNum = count + (reserved ? 1 : 0);
+        var candidate = (count == 1 && !reserved) ? v.name : v.name + nextNum;
+        var taken = true;
+        while (taken) {
+            taken = false;
+            for (existing in scopedLocalNames) {
+                if (existing == candidate) {
+                    taken = true;
+                    break;
+                }
+            }
+            if (taken) {
+                nextNum += 1;
+                candidate = v.name + nextNum;
+            }
+        }
+        scopedLocalNames.set(v.id, candidate);
     }
 
     public function parameterName(v:Null<TVar>, fallback:String):String {
         return v == null ? fallback : localName(v);
     }
 
-    function localName(v:TVar):String {
+    public function localName(v:TVar):String {
         // A bare underscore is not a name Dart binds (the wildcard
         // marker); loop counters written `_` render as `_i`.
         if (v.name == "_") {
@@ -6418,7 +6432,21 @@ class DartExpr {
             return false;
         }
         return switch (stripWrap(e).expr) {
-            case TCall(_, _): true;
+            case TCall(fn, _):
+                switch (stripWrap(fn).expr) {
+                    // Ok(...) / Err(...) already construct a BoringResult.
+                    case TField(_, FEnum(_, _)): false;
+                    // Function-value calls (e.g. `block()` where `block: () -> Result<T, E>`)
+                    // already return BoringResult directly rather than throwing.
+                    case TLocal(_): false;
+                    case TField(_, FInstance(_, _, cf)) | TField(_, FStatic(_, cf)) | TField(_, FAnon(cf)):
+                        switch (cf.get().kind) {
+                            case FMethod(_): true;
+                            case FVar(_, _): false;
+                        }
+                    case TField(_, FClosure(_, _)): true;
+                    case _: false;
+                }
             case _: false;
         };
     }
@@ -6443,14 +6471,27 @@ class DartExpr {
                 }
                 // Evaluate arguments outside the boringCapture closure so Dart's
                 // flow-analysis non-null promotion on outer locals is preserved.
+                final fnParams = switch (Context.follow(fn.t)) {
+                    case TFun(params, _): params;
+                    case _: [];
+                };
                 final paramDecls = new Array<String>();
                 final paramRefs = new Array<String>();
                 final argExprs = new Array<String>();
                 for (i in 0...args.length) {
                     final pname = "__resArg" + i;
-                    paramDecls.push(types.of(args[i].t) + " " + pname);
+                    final fp = i < fnParams.length ? fnParams[i] : null;
+                    final paramType = fp != null ? fp.t : args[i].t;
+                    final baseType = types.of(paramType);
+                    final needsNull = (isNullLiteral(args[i]) || (fp == null && isNullLeafType(args[i].t))) && !StringTools.endsWith(baseType, "?");
+                    final declType = needsNull && baseType != "dynamic" ? baseType + "?" : baseType;
+                    paramDecls.push(declType + " " + pname);
                     paramRefs.push(pname);
-                    argExprs.push(expr(args[i]));
+                    final rawArg = expr(args[i]);
+                    final argText = isFloatType(paramType) && isIntOrLongType(emittedType(args[i])) && !isNullLiteral(args[i])
+                        ? intToFloatText(rawArg)
+                        : rawArg;
+                    argExprs.push(argText);
                 }
                 return "((" + paramDecls.join(", ") + ") => " + capture + "(() => " + expr(fn) + "(" + paramRefs.join(", ") + ")))(" + argExprs.join(", ") + ")";
             case _:
@@ -6475,6 +6516,22 @@ class DartExpr {
                             final site = originSite(inner.pos);
                             return [indent(depth) + "throw " + runtimeName("BoringThrownErr") + "(" + expr(args[0]) + ", '" + site + "')"];
                         }
+                    case _ if (DartType.isStdResultType(inner.t) && !isResultReturningCall(inner)):
+                        resultTempCounter += 1;
+                        final tmpName = "__ret" + resultTempCounter;
+                        final okType = types.of(rp.ok);
+                        final errType = types.of(rp.err);
+                        final okCls = runtimeName("BoringOk");
+                        final errCls = runtimeName("BoringErr");
+                        final thrownCls = runtimeName("BoringThrownErr");
+                        final site = originSite(inner.pos);
+                        return [
+                            indent(depth) + "final " + tmpName + " = " + expr(inner) + ";",
+                            indent(depth) + "if (" + tmpName + " is " + okCls + "<" + okType + ", " + errType + ">) {",
+                            indent(depth + 1) + "return " + tmpName + ".value;",
+                            indent(depth) + "}",
+                            indent(depth) + "throw " + thrownCls + "((" + tmpName + " as " + errCls + "<" + okType + ", " + errType + ">).error, '" + site + "')"
+                        ];
                     case _:
                 }
             case TLocal(v) if (!unboxedResultLocals.exists(v.id) && DartType.isStdResultType(v.t)):
@@ -6490,6 +6547,22 @@ class DartExpr {
                     indent(depth + 1) + "return " + name + ".value;",
                     indent(depth) + "}",
                     indent(depth) + "throw " + thrownCls + "((" + name + " as " + errCls + "<" + okType + ", " + errType + ">).error, '" + site + "')"
+                ];
+            case _ if (DartType.isStdResultType(inner.t) && !isResultReturningCall(inner)):
+                resultTempCounter += 1;
+                final tmpName = "__ret" + resultTempCounter;
+                final okType = types.of(rp.ok);
+                final errType = types.of(rp.err);
+                final okCls = runtimeName("BoringOk");
+                final errCls = runtimeName("BoringErr");
+                final thrownCls = runtimeName("BoringThrownErr");
+                final site = originSite(inner.pos);
+                return [
+                    indent(depth) + "final " + tmpName + " = " + expr(inner) + ";",
+                    indent(depth) + "if (" + tmpName + " is " + okCls + "<" + okType + ", " + errType + ">) {",
+                    indent(depth + 1) + "return " + tmpName + ".value;",
+                    indent(depth) + "}",
+                    indent(depth) + "throw " + thrownCls + "((" + tmpName + " as " + errCls + "<" + okType + ", " + errType + ">).error, '" + site + "')"
                 ];
             case _:
         }

@@ -590,10 +590,11 @@ class DartDecl {
                     case Unary(_): ret + " operator " + dartOperatorName(op) + "()";
                 }
             } else {
+                expr.assignScopedLocalNames(f);
                 final args = [
                     for (i in start...f.args.length) {
                         final a = f.args[i];
-                        types.of(a.type) + " " + a.name;
+                        types.of(a.type) + " " + (a.tvar != null ? expr.localName(a.tvar) : a.name);
                     }
                 ].join(", ");
                 final stat = receiver ? "" : "static ";

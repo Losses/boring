@@ -4281,7 +4281,35 @@ class RustExpr {
                                                 final finalPropagated = if (initOkType != null && isNullType(initOkType) && !isNullType(last.t)) {
                                                     "(" + propagated + ").unwrap()";
                                                 } else if (initOkType != null && !isNullType(initOkType) && isNullType(last.t)) {
-                                                    "Some(" + propagated + ")";
+                                                    final lastInner = getNullInnerType(last.t);
+                                                    if (isInterfaceType(lastInner) && !isInterfaceType(initOkType)) {
+                                                        if (isSharedIfaceType(last.t)) {
+                                                            "Some(" + sharedSlotPayload(init, propagated, types.of(lastInner, false)) + ")";
+                                                        } else {
+                                                            imports.require("std::rc::Rc");
+                                                            imports.require("std::cell::RefCell");
+                                                            if (requirePlan(initOkType, "propNullIfaceHandle", true, null, UseMode.Owned).role == RepresentationRole.ClassHandle) {
+                                                                "Some({ let __shared_handle: " + types.of(lastInner, false) + " = " + propagated + "; __shared_handle })";
+                                                            } else {
+                                                                "Some(Rc::new(RefCell::new(" + propagated + ")))";
+                                                            }
+                                                        }
+                                                    } else {
+                                                        "Some(" + propagated + ")";
+                                                    }
+                                                } else if (initOkType != null && !isNullType(initOkType) && !isNullType(last.t)
+                                                    && isInterfaceType(last.t) && !isInterfaceType(initOkType)) {
+                                                    if (isSharedIfaceType(last.t)) {
+                                                        sharedSlotPayload(init, propagated, types.of(last.t, false));
+                                                    } else {
+                                                        imports.require("std::rc::Rc");
+                                                        imports.require("std::cell::RefCell");
+                                                        if (requirePlan(initOkType, "propIfaceHandle", true, null, UseMode.Owned).role == RepresentationRole.ClassHandle) {
+                                                            "{ let __shared_handle: " + types.of(last.t, false) + " = " + propagated + "; __shared_handle }";
+                                                        } else {
+                                                            "Rc::new(RefCell::new(" + propagated + "))";
+                                                        }
+                                                    }
                                                 } else {
                                                     propagated;
                                                 };

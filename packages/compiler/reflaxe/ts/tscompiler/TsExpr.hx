@@ -5466,6 +5466,27 @@ class TsExpr {
         };
     }
 
+    function renderPropagatedResultSubject(subj:TypedExpr, pos:haxe.macro.Expr.Position, mapFn:Null<TypedExpr>):Null<String> {
+        return switch (stripWrap(subj).expr) {
+            case TCall(fn, [arg]):
+                switch (stripWrap(fn).expr) {
+                    case TField(_, FEnum(en, ef)) if (TsType.isStdResultEnum(en.get())):
+                        if (ef.name == "Ok") {
+                            expr(arg);
+                        } else if (ef.name == "Err") {
+                            imports.runtime("_BoringErr");
+                            final site = originSite(pos);
+                            final errText = mapFn != null ? renderResultMapCall(mapFn, expr(arg)) : expr(arg);
+                            '(() => { throw new _BoringErr($errText, "$site"); })()';
+                        } else {
+                            null;
+                        }
+                    case _: null;
+                }
+            case _: null;
+        };
+    }
+
     function tryResultPropExpressionWithInit(sw:TypedExpr, init:TypedExpr):Null<String> {
         final parts = switch (sw.expr) {
             case TSwitch(subj, cases, def): {subj: subj, cases: cases, def: def};
@@ -5478,6 +5499,10 @@ class TsExpr {
         final prop = matchResultPropagation(se, parts.cases, parts.def);
         if (prop == null)
             return null;
+        final ctorProp = renderPropagatedResultSubject(init, prop.pos, prop.kind == "try" ? null : prop.mapFn);
+        if (ctorProp != null) {
+            return ctorProp;
+        }
         if (prop.kind == "try") {
             return expr(init);
         }
@@ -5502,6 +5527,10 @@ class TsExpr {
         final prop = matchResultPropagation(se, parts.cases, parts.def);
         if (prop == null)
             return null;
+        final ctorProp = renderPropagatedResultSubject(prop.subject, prop.pos, prop.kind == "try" ? null : prop.mapFn);
+        if (ctorProp != null) {
+            return ctorProp;
+        }
         if (prop.kind == "try") {
             return expr(prop.subject);
         }
