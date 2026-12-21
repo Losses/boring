@@ -607,5 +607,33 @@ class BuiltinEnv {
 			{name: "value", ty: fV11, isOptional: false, isFinal: true}
 		]);
 		addStaticMethod(fn, "groupBy", mkFn([mkArg("arr", mkCls("Array", [fT11]), false), mkArg("fn", mkFn([mkArg("item", fT11, false)], kv11), false)], mkCls("std.SortedMap", [fK11, mkCls("Array", [fV11])])));
+
+		// Boring std.UString & std.Fs signatures (for projects compiled with restricted --packages)
+		var tyUStringFault = Ty.TyEnum("std.UStringFault", []);
+		var tyFsError = Ty.TyEnum("std.FsError", []);
+		var tyArrInt = mkCls("Array", [Ty.TyInt]);
+		var tyArrStr = mkCls("Array", [Ty.TyString]);
+		newType("std.UStringFault", BTKEnum, [], null);
+		newType("std.FsError", BTKEnum, [], null);
+
+		var ustring = newType("std.UString", BTKClass, [], null);
+		addStaticMethod(ustring, "count", mkFn([mkArg("s", Ty.TyString, false)], Ty.TyInt));
+		addStaticMethod(ustring, "at", mkFn([mkArg("s", Ty.TyString, false), mkArg("index", Ty.TyInt, false)], mkNull(Ty.TyInt)));
+		addStaticMethod(ustring, "slice", mkFn([mkArg("s", Ty.TyString, false), mkArg("from", Ty.TyInt, false), mkArg("to", Ty.TyInt, false)], Ty.TyString));
+		addStaticMethod(ustring, "toCodePoints", mkFn([mkArg("s", Ty.TyString, false)], tyArrInt));
+		addStaticMethod(ustring, "fromCodePoint", mkFn([mkArg("code", Ty.TyInt, false)], Ty.TyEnum("std.Result", [Ty.TyString, tyUStringFault])));
+		addStaticMethod(ustring, "fromCodePoints", mkFn([mkArg("codes", tyArrInt, false)], Ty.TyEnum("std.Result", [Ty.TyString, tyUStringFault])));
+
+		var fs = newType("std.Fs", BTKClass, [], null);
+		addStaticMethod(fs, "exists", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyBool));
+		addStaticMethod(fs, "readText", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyString, tyFsError])));
+		addStaticMethod(fs, "writeText", mkFn([mkArg("path", Ty.TyString, false), mkArg("data", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+		addStaticMethod(fs, "appendText", mkFn([mkArg("path", Ty.TyString, false), mkArg("data", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+		addStaticMethod(fs, "makeDirs", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+		addStaticMethod(fs, "readDir", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [tyArrStr, tyFsError])));
+		addStaticMethod(fs, "isDirectory", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyBool));
+		addStaticMethod(fs, "deleteFile", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+		addStaticMethod(fs, "deleteTree", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+		addStaticMethod(fs, "rename", mkFn([mkArg("from", Ty.TyString, false), mkArg("to", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
 	}
 }

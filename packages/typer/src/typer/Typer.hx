@@ -159,6 +159,8 @@ class Typer implements TypeHierarchy {
 	final pendingBodies:Array<PendingFieldBody>;
 	final pendingSynthToStrings:Array<PendingSynthToString>;
 	final inlineMethods:HashMap<String, PendingFieldBody>;
+	final abstractBinOps:HashMap<String, String>;
+	final abstractUnOps:HashMap<String, String>;
 	final activeInlines:HashMap<String, Bool>;
 	var inlineDepth:Int;
 	var inlineThisExpr:Null<TypedExpr>;
@@ -183,6 +185,8 @@ class Typer implements TypeHierarchy {
 		this.pendingBodies = [];
 		this.pendingSynthToStrings = [];
 		this.inlineMethods = new HashMap<String, PendingFieldBody>();
+		this.abstractBinOps = new HashMap<String, String>();
+		this.abstractUnOps = new HashMap<String, String>();
 		this.activeInlines = new HashMap<String, Bool>();
 		this.inlineDepth = 0;
 		this.inlineThisExpr = null;
@@ -877,6 +881,9 @@ class Typer implements TypeHierarchy {
 					this.inlineMethods.set(p.impl.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "#" + f.name, absPb);
+				}
+				if (!isCtor) {
+					registerAbstractOpMeta(p.typed.fullName, f.meta, f.name);
 				}
 				fldIdx = fldIdx + 1;
 			}
@@ -2036,6 +2043,45 @@ class Typer implements TypeHierarchy {
 		}
 		var tIter = inferExpr(iter, null);
 		var iterElemTy = resolveForElemType(iter, tIter.ty);
+		if (isArrayOrReadOnlyTy(tIter.ty)) {
+			this.scope.pushBlock();
+			var idxVar = this.scope.allocVar("_g", Ty.TyInt, false, FloatRole.FRNone, sp);
+			this.scope.defineLocal(idxVar);
+			var arrVar = this.scope.allocVar("_g1", tIter.ty, false, FloatRole.FRNone, tIter.span);
+			this.scope.defineLocal(arrVar);
+			var idxDecl = mkExpr(TypedExprKind.TVar(idxVar, mkExpr(TypedExprKind.TConst(TypedConst.TCInt(0)), Ty.TyInt, sp)), Ty.TyVoid, sp);
+			var arrDecl = mkExpr(TypedExprKind.TVar(arrVar, tIter), Ty.TyVoid, tIter.span);
+			var lenExpr = mkExpr(TypedExprKind.TField(mkExpr(TypedExprKind.TLocal(arrVar), tIter.ty, tIter.span), "length", false), Ty.TyInt, tIter.span);
+			var loopCond = mkExpr(
+				TypedExprKind.TBinOp(
+					BinOp.BOLt,
+					mkExpr(TypedExprKind.TLocal(idxVar), Ty.TyInt, sp),
+					lenExpr
+				),
+				Ty.TyBool,
+				iter.span
+			);
+			this.scope.enterLoop();
+			var loopVar = this.scope.allocVar(varName, iterElemTy, false, FloatRole.FRNone, sp);
+			this.scope.defineLocal(loopVar);
+			var incExpr = mkExpr(
+				TypedExprKind.TUnOp(UnOp.UOInc, true, mkExpr(TypedExprKind.TLocal(idxVar), Ty.TyInt, sp)),
+				Ty.TyInt,
+				sp
+			);
+			var elemAccess = mkExpr(
+				TypedExprKind.TArray(mkExpr(TypedExprKind.TLocal(arrVar), tIter.ty, tIter.span), incExpr),
+				iterElemTy,
+				sp
+			);
+			var varDecl = mkExpr(TypedExprKind.TVar(loopVar, elemAccess), Ty.TyVoid, sp);
+			var tBody = inferArrayCompExpr(body, expectedElem);
+			this.scope.exitLoop();
+			this.scope.popScope();
+			var loopBlock = mkExpr(TypedExprKind.TBlock([varDecl, tBody]), tBody.ty, sp);
+			var whileExpr = mkExpr(TypedExprKind.TWhile(loopCond, loopBlock, false), tBody.ty, sp);
+			return mkExpr(TypedExprKind.TBlock([idxDecl, arrDecl, whileExpr]), tBody.ty, sp);
+		}
 		var loopCond = buildForLoopCond(iter, tIter, iterElemTy);
 		this.scope.pushBlock();
 		this.scope.enterLoop();
@@ -2254,7 +2300,232 @@ class Typer implements TypeHierarchy {
 			case UONeg, UOInc, UODec: resTy = Unifier.unwrapNull(to.ty);
 			case UOSpread: resTy = to.ty;
 		}
+		var expanded = tryExpandAbstractUnOp(op, isPostfix, to, resTy, sp);
+		if (expanded != null) {
+			return expanded;
+		}
 		return mkExpr(TypedExprKind.TUnOp(op, isPostfix, to), resTy, sp);
+	}
+
+	static function extractNullGuardIdent(cond:Expr):Null<String> {
+		var res:Null<String> = null;
+		switch (cond.kind) {
+			case EParent(inner):
+				res = extractNullGuardIdent(inner);
+			case EBinOp(op, left, right):
+				switch (op) {
+					case BOEq:
+						switch (left.kind) {
+							case EIdent(n):
+								switch (right.kind) {
+									case ENull: res = n;
+									case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+										EBool(_), EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+										EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+										EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), ETernary(_, _, _),
+										EIf(_, _, _), ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _),
+										EBreak, EContinue, EReturn(_), ETry(_, _), EThrow(_),
+										ELocalVar(_, _, _, _), EBlock(_), EFunction(_, _, _, _, _),
+										ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+								}
+							case ENull:
+								switch (right.kind) {
+									case EIdent(n): res = n;
+									case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+										EBool(_), ENull, EThis, ESuper, EField(_, _, _), EIndex(_, _),
+										EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+										EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), ETernary(_, _, _),
+										EIf(_, _, _), ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _),
+										EBreak, EContinue, EReturn(_), ETry(_, _), EThrow(_),
+										ELocalVar(_, _, _, _), EBlock(_), EFunction(_, _, _, _, _),
+										ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+								}
+							case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+								EBool(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+								EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+								EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), ETernary(_, _, _),
+								EIf(_, _, _), ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _),
+								EBreak, EContinue, EReturn(_), ETry(_, _), EThrow(_),
+								ELocalVar(_, _, _, _), EBlock(_), EFunction(_, _, _, _, _),
+								ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+						}
+					case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr, BONe,
+						BOLt, BOLe, BOGt, BOGe, BOBitAnd, BOBitOr, BOBitXor, BOShl,
+						BOShr, BOUShr, BONullCoalesce, BOInterval, BOIn, BOAssign, BOAssignOp(_):
+				}
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+				EUnOp(_, _, _), ETernary(_, _, _), EIf(_, _, _), ESwitch(_, _, _),
+				EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue, EReturn(_),
+				ETry(_, _), EThrow(_), ELocalVar(_, _, _, _), EBlock(_),
+				EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+				EUntyped(_), EMeta(_, _):
+		}
+		return res;
+	}
+
+	static function isDivergingExpr(expr:Expr):Bool {
+		var res = false;
+		switch (expr.kind) {
+			case EReturn(_), EThrow(_):
+				res = true;
+			case EBlock(stmts):
+				if (stmts.length > 0) {
+					res = isDivergingExpr(stmts[stmts.length - 1]);
+				}
+			case EIf(_, thenB, elseB):
+				if (elseB != null) {
+					res = isDivergingExpr(thenB) && isDivergingExpr(elseB);
+				}
+			case EParent(inner):
+				res = isDivergingExpr(inner);
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+				EBinOp(_, _, _), EUnOp(_, _, _), ETernary(_, _, _), ESwitch(_, _, _),
+				EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue, ETry(_, _),
+				ELocalVar(_, _, _, _), EFunction(_, _, _, _, _), ECast(_, _),
+				ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function exprContainsIdentAsReturnValue(expr:Expr, name:String):Bool {
+		var res = false;
+		switch (expr.kind) {
+			case EIdent(n):
+				res = n == name;
+			case EParent(inner):
+				res = exprContainsIdentAsReturnValue(inner, name);
+			case ECall(_, args):
+				var ai = 0;
+				while (ai < args.length && !res) {
+					if (exprContainsIdentAsReturnValue(args[ai], name)) res = true;
+					ai = ai + 1;
+				}
+			case ETernary(_, t, e):
+				res = exprContainsIdentAsReturnValue(t, name) || exprContainsIdentAsReturnValue(e, name);
+			case EIf(_, t, e):
+				res = exprContainsIdentAsReturnValue(t, name) || (e != null && exprContainsIdentAsReturnValue(e, name));
+			case EBlock(stmts):
+				if (stmts.length > 0) {
+					res = exprContainsIdentAsReturnValue(stmts[stmts.length - 1], name);
+				}
+			case ECast(inner, _):
+				res = exprContainsIdentAsReturnValue(inner, name);
+			case ETypeCheck(inner, _):
+				res = exprContainsIdentAsReturnValue(inner, name);
+			case EUntyped(inner):
+				res = exprContainsIdentAsReturnValue(inner, name);
+			case EMeta(_, inner):
+				res = exprContainsIdentAsReturnValue(inner, name);
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), EBinOp(_, _, _),
+				EUnOp(_, _, _), ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _),
+				EBreak, EContinue, EReturn(_), ETry(_, _), EThrow(_),
+				ELocalVar(_, _, _, _), EFunction(_, _, _, _, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function exprReturnsIdentValue(expr:Expr, name:String):Bool {
+		var res = false;
+		switch (expr.kind) {
+			case EReturn(inner):
+				res = inner != null && exprContainsIdentAsReturnValue(inner, name);
+			case EBlock(stmts):
+				var si = 0;
+				while (si < stmts.length && !res) {
+					if (exprReturnsIdentValue(stmts[si], name)) res = true;
+					si = si + 1;
+				}
+			case EIf(_, t, e):
+				res = exprReturnsIdentValue(t, name) || (e != null && exprReturnsIdentValue(e, name));
+			case EFor(_, _, b):
+				res = exprReturnsIdentValue(b, name);
+			case EWhile(_, b, _):
+				res = exprReturnsIdentValue(b, name);
+			case ESwitch(_, cases, def):
+				var ci = 0;
+				while (ci < cases.length && !res) {
+					if (exprReturnsIdentValue(cases[ci].body, name)) res = true;
+					ci = ci + 1;
+				}
+				if (!res && def != null) res = exprReturnsIdentValue(def, name);
+			case ETry(b, catches):
+				res = exprReturnsIdentValue(b, name);
+				var ki = 0;
+				while (ki < catches.length && !res) {
+					if (exprReturnsIdentValue(catches[ki].body, name)) res = true;
+					ki = ki + 1;
+				}
+			case EParent(inner):
+				res = exprReturnsIdentValue(inner, name);
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+				EBinOp(_, _, _), EUnOp(_, _, _), ETernary(_, _, _), EBreak,
+				EContinue, EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
+				ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function stmtsReturnIdentValue(stmts:Array<Expr>, startIdx:Int, name:String):Bool {
+		var i = startIdx;
+		while (i < stmts.length) {
+			if (exprReturnsIdentValue(stmts[i], name)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	function tryNarrowAfterNullGuard(stmt:Expr, stmts:Array<Expr>, nextIdx:Int):Void {
+		switch (stmt.kind) {
+			case EIf(cond, thenBranch, elseBranch):
+				if (elseBranch == null && isDivergingExpr(thenBranch)) {
+					var name = extractNullGuardIdent(cond);
+					if (name != null && !stmtsReturnIdentValue(stmts, nextIdx, name)) {
+						var existing = this.scope.lookupLocal(name);
+						if (existing != null) {
+							switch (TyUtil.followMono(existing.ty)) {
+								case TyNull(inner):
+									var narrowed:TypedVar = {
+										id: existing.id,
+										name: existing.name,
+										ty: inner,
+										isMutable: existing.isMutable,
+										isInout: existing.isInout,
+										isCaptured: existing.isCaptured,
+										floatRole: existing.floatRole,
+										span: existing.span
+									};
+									this.scope.defineLocal(narrowed);
+								case TyVoid, TyBool, TyInt, TyFloat, TyString,
+									TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+									TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+									TyFn(_, _), TyParam(_), TyMono(_), TyDynamic(_),
+									TyTypeRef(_), TyError:
+							}
+						}
+					}
+				}
+			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+				EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+				EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+				EBinOp(_, _, _), EUnOp(_, _, _), EParent(_), ETernary(_, _, _),
+				ESwitch(_, _, _), EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue,
+				EReturn(_), ETry(_, _), EThrow(_), ELocalVar(_, _, _, _), EBlock(_),
+				EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+				EUntyped(_), EMeta(_, _):
+		}
 	}
 
 	function inferBlock(stmts:Array<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
@@ -2267,6 +2538,9 @@ class Typer implements TypeHierarchy {
 			var ts = inferExpr(stmts[i], isLast ? expected : null);
 			typedStmts.push(ts);
 			lastTy = ts.ty;
+			if (!isLast) {
+				tryNarrowAfterNullGuard(stmts[i], stmts, i + 1);
+			}
 			i = i + 1;
 		}
 		this.scope.popScope();
@@ -2480,6 +2754,20 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	static function isArrayOrReadOnlyTy(ty:Ty):Bool {
+		var res = false;
+		switch (TyUtil.follow(ty)) {
+			case TyClass(n, ps):
+				res = n == "Array" && ps.length == 1;
+			case TyAbstract(_, _, _), TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyInterface(_, _), TyEnum(_, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
 	function extractIntervalBounds(iter:Expr):Null<IntervalBounds> {
 		var res:Null<IntervalBounds> = null;
 		switch (iter.kind) {
@@ -2546,12 +2834,46 @@ class Typer implements TypeHierarchy {
 		}
 		var tIter = inferExpr(iter, null);
 		var elemTy = resolveForElemType(iter, tIter.ty);
-		var loopCond = tIter;
-		if (!isIntervalExpr(iter) && isReadOnlyArrayTy(tIter.ty)) {
-			var iterRetTy = Ty.TyClass("Iterator", [elemTy]);
-			var iterField = mkExpr(TypedExprKind.TField(tIter, "iterator", false), Ty.TyFn([], iterRetTy), tIter.span);
-			loopCond = mkExpr(TypedExprKind.TCall(iterField, []), iterRetTy, tIter.span);
+		if (isArrayOrReadOnlyTy(tIter.ty)) {
+			this.scope.pushBlock();
+			var idxVar = this.scope.allocVar("_g", Ty.TyInt, false, FloatRole.FRNone, sp);
+			this.scope.defineLocal(idxVar);
+			var arrVar = this.scope.allocVar("_g1", tIter.ty, false, FloatRole.FRNone, tIter.span);
+			this.scope.defineLocal(arrVar);
+			var idxDecl = mkExpr(TypedExprKind.TVar(idxVar, mkExpr(TypedExprKind.TConst(TypedConst.TCInt(0)), Ty.TyInt, sp)), Ty.TyVoid, sp);
+			var arrDecl = mkExpr(TypedExprKind.TVar(arrVar, tIter), Ty.TyVoid, tIter.span);
+			var lenExpr = mkExpr(TypedExprKind.TField(mkExpr(TypedExprKind.TLocal(arrVar), tIter.ty, tIter.span), "length", false), Ty.TyInt, tIter.span);
+			var loopCond = mkExpr(
+				TypedExprKind.TBinOp(
+					BinOp.BOLt,
+					mkExpr(TypedExprKind.TLocal(idxVar), Ty.TyInt, sp),
+					lenExpr
+				),
+				Ty.TyBool,
+				iter.span
+			);
+			this.scope.enterLoop();
+			var loopVar = this.scope.allocVar(varName, elemTy, false, FloatRole.FRNone, sp);
+			this.scope.defineLocal(loopVar);
+			var incExpr = mkExpr(
+				TypedExprKind.TUnOp(UnOp.UOInc, true, mkExpr(TypedExprKind.TLocal(idxVar), Ty.TyInt, sp)),
+				Ty.TyInt,
+				sp
+			);
+			var elemAccess = mkExpr(
+				TypedExprKind.TArray(mkExpr(TypedExprKind.TLocal(arrVar), tIter.ty, tIter.span), incExpr),
+				elemTy,
+				sp
+			);
+			var varDecl = mkExpr(TypedExprKind.TVar(loopVar, elemAccess), Ty.TyVoid, sp);
+			var tBody = inferExpr(body, Ty.TyVoid);
+			this.scope.exitLoop();
+			this.scope.popScope();
+			var loopBlock = mkExpr(TypedExprKind.TBlock([varDecl, tBody]), Ty.TyVoid, sp);
+			var whileExpr = mkExpr(TypedExprKind.TWhile(loopCond, loopBlock, false), Ty.TyVoid, sp);
+			return mkExpr(TypedExprKind.TBlock([idxDecl, arrDecl, whileExpr]), Ty.TyVoid, sp);
 		}
+		var loopCond = tIter;
 		this.scope.pushBlock();
 		this.scope.enterLoop();
 		var loopVar = this.scope.allocVar(varName, elemTy, false, FloatRole.FRNone, sp);
@@ -2954,11 +3276,74 @@ class Typer implements TypeHierarchy {
 			return mkExpr(TypedExprKind.TTypeExpr(joined), this.scope.allocMono(), sp);
 		}
 		var isStatic = isTypeExprKind(tt.kind);
+		if (unresolvedPrefix != null && isStatic && name.length > 0 && name.charCodeAt(0) >= 65 && name.charCodeAt(0) <= 90) {
+			var subCanon = resolveCanonicalTypePath(unresolvedPrefix + "." + name);
+			if (subCanon != null && !hasStaticOrEnumMember(tt.ty, name)) {
+				var subTy = constructNamedTy(subCanon, [], name);
+				return mkExpr(TypedExprKind.TTypeExpr(subCanon), Ty.TyTypeRef(subTy), sp);
+			}
+		}
 		var fieldTy = resolveMemberType(tt.ty, name, isStatic);
 		if (isSafe && !Unifier.isNullType(fieldTy)) {
 			fieldTy = Ty.TyNull(fieldTy);
 		}
+		if (!isSafe && !StringTools.startsWith(name, "get_") && !StringTools.startsWith(name, "set_")) {
+			var gTargetTy = Unifier.unwrapNull(TyUtil.follow(tt.ty));
+			switch (gTargetTy) {
+				case TyClass(clsName, _):
+					var getterFld = lookupClassField(clsName, "get_" + name, isStatic);
+					if (getterFld != null) {
+						switch (getterFld.kind) {
+							case TFKMethod(_):
+								var gField = mkExpr(TypedExprKind.TField(tt, "get_" + name, isStatic), Ty.TyFn([], fieldTy), sp);
+								return mkExpr(TypedExprKind.TCall(gField, []), fieldTy, sp);
+							case TFKVar(_, _):
+						}
+					}
+				case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+					TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
+					TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+					TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+			}
+		}
 		return mkExpr(TypedExprKind.TField(tt, name, isStatic), fieldTy, sp);
+	}
+
+	function hasStaticOrEnumMember(ty:Ty, name:String):Bool {
+		var target = TyUtil.followMono(ty);
+		switch (target) {
+			case TyTypeRef(inner):
+				target = TyUtil.followMono(inner);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+				TyFn(_, _), TyParam(_), TyMono(_), TyDynamic(_), TyError:
+		}
+		var res = false;
+		switch (target) {
+			case TyEnum(enName, _):
+				var en = this.enumsByName.get(enName);
+				if (en != null && PatternChecker.findEnumCtor(en, name) != null) {
+					res = true;
+				}
+			case TyClass(clsName, _):
+				if (lookupClassField(clsName, name, true) != null || this.builtins.lookupField(clsName, name, true) != null) {
+					res = true;
+				}
+			case TyAbstract(absName, _, _):
+				if (lookupClassField(absName + "_Impl_", name, true) != null || lookupClassField(absName, name, true) != null) {
+					res = true;
+				}
+			case TyInterface(ifName, _):
+				if (lookupClassField(ifName, name, true) != null) {
+					res = true;
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
 	}
 
 	static function isUnresolvedMono(ty:Ty):Bool {
@@ -3598,10 +3983,10 @@ class Typer implements TypeHierarchy {
 
 	function inferCall(callee:Expr, args:Array<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		var calleePath = extractBuildCallName(callee);
-		if (args.length == 1 && (calleePath == "std.Result.ResultTools.try_" || calleePath == "ResultTools.try_")) {
+		if (args.length == 1 && (calleePath == "std.Result.ResultTools.propagate" || calleePath == "ResultTools.propagate" || calleePath == "std.Result.ResultTools.try_" || calleePath == "ResultTools.try_")) {
 			return buildResultTryExpr(args[0], null, expected, sp);
 		}
-		if (args.length == 2 && (calleePath == "std.Result.ResultTools.tryMap" || calleePath == "ResultTools.tryMap")) {
+		if (args.length == 2 && (calleePath == "std.Result.ResultTools.propagateWith" || calleePath == "ResultTools.propagateWith" || calleePath == "std.Result.ResultTools.tryMap" || calleePath == "ResultTools.tryMap")) {
 			return buildResultTryExpr(args[0], args[1], expected, sp);
 		}
 		if (args.length >= 1 && (calleePath == "std.RecordCopy.copy" || calleePath == "RecordCopy.copy")) {
@@ -3630,10 +4015,10 @@ class Typer implements TypeHierarchy {
 		switch (callee.kind) {
 			case EField(target, memberName, isSafe):
 				if (!isSafe) {
-					if (memberName == "try_" && args.length == 0 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
+					if ((memberName == "propagate" || memberName == "try_") && args.length == 0 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
 						return buildResultTryExpr(target, null, expected, sp);
 					}
-					if (memberName == "tryMap" && args.length == 1 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
+					if ((memberName == "propagateWith" || memberName == "tryMap") && args.length == 1 && hasUsingImport("ResultTools", "std.Result.ResultTools")) {
 						return buildResultTryExpr(target, args[0], expected, sp);
 					}
 					if (memberName == "copy" && hasUsingImport("RecordCopy", "std.RecordCopy")) {
@@ -4120,6 +4505,160 @@ class Typer implements TypeHierarchy {
 		return Ty.TyInt;
 	}
 
+	static function binOpKey(op:BinOp):Null<String> {
+		var res:Null<String> = null;
+		switch (op) {
+			case BOAdd: res = "+";
+			case BOSub: res = "-";
+			case BOMul: res = "*";
+			case BODiv: res = "/";
+			case BOMod: res = "%";
+			case BOEq: res = "==";
+			case BONe: res = "!=";
+			case BOLt: res = "<";
+			case BOLe: res = "<=";
+			case BOGt: res = ">";
+			case BOGe: res = ">=";
+			case BOBitAnd: res = "&";
+			case BOBitOr: res = "|";
+			case BOBitXor: res = "^";
+			case BOShl: res = "<<";
+			case BOShr: res = ">>";
+			case BOUShr: res = ">>>";
+			case BOAnd: res = "&&";
+			case BOOr: res = "||";
+			case BONullCoalesce, BOInterval, BOIn, BOAssign, BOAssignOp(_):
+				res = null;
+		}
+		return res;
+	}
+
+	static function unOpKey(op:UnOp, isPostfix:Bool):Null<String> {
+		var res:Null<String> = null;
+		switch (op) {
+			case UONeg: res = "-";
+			case UONot: res = "!";
+			case UOBitNot: res = "~";
+			case UOInc: res = isPostfix ? "++post" : "++pre";
+			case UODec: res = isPostfix ? "--post" : "--pre";
+			case UOSpread: res = null;
+		}
+		return res;
+	}
+
+	function registerAbstractOpMeta(absFullName:String, meta:Array<MetaEntry>, fieldName:String):Void {
+		var mi = 0;
+		while (mi < meta.length) {
+			var entry = meta[mi];
+			if (entry.name == "op" && entry.params.length == 1) {
+				switch (entry.params[0].kind) {
+					case EBinOp(op, _, _):
+						var bk = binOpKey(op);
+						if (bk != null) {
+							this.abstractBinOps.set(absFullName + "::" + bk, fieldName);
+						}
+					case EUnOp(op, isPostfix, _):
+						var uk = unOpKey(op, isPostfix);
+						if (uk != null) {
+							this.abstractUnOps.set(absFullName + "::" + uk, fieldName);
+						}
+					case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+						EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _),
+						EArray(_), EMap(_), EObject(_), ENew(_, _), ECall(_, _),
+						EParent(_), ETernary(_, _, _), EIf(_, _, _), ESwitch(_, _, _),
+						EFor(_, _, _), EWhile(_, _, _), EBreak, EContinue, EReturn(_),
+						ETry(_, _), EThrow(_), ELocalVar(_, _, _, _), EBlock(_),
+						EFunction(_, _, _, _, _), ECast(_, _), ETypeCheck(_, _),
+						EUntyped(_), EMeta(_, _):
+				}
+			}
+			mi = mi + 1;
+		}
+	}
+
+	static function extractAbstractName(ty:Ty):Null<String> {
+		var res:Null<String> = null;
+		switch (TyUtil.followMono(ty)) {
+			case TyAbstract(n, _, _):
+				res = n;
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_), TyDynamic(_),
+				TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function tryExpandAbstractBinOp(op:BinOp, tl:TypedExpr, tr:TypedExpr, resTy:Ty, sp:Span):Null<TypedExpr> {
+		var opKey = binOpKey(op);
+		if (opKey == null) {
+			return null;
+		}
+		var absName = extractAbstractName(tl.ty);
+		if (absName == null) {
+			absName = extractAbstractName(tr.ty);
+		}
+		if (absName == null) {
+			return null;
+		}
+		var methodName = this.abstractBinOps.get(absName + "::" + opKey);
+		if (methodName == null) {
+			return null;
+		}
+		var pb = this.inlineMethods.get(absName + "::" + methodName);
+		if (pb == null) {
+			return null;
+		}
+		if (pb.fieldDecl.isStatic) {
+			var callee = mkExpr(
+				TypedExprKind.TField(mkExpr(TypedExprKind.TTypeExpr(absName), Ty.TyTypeRef(tl.ty), sp), methodName, true),
+				this.scope.allocMono(),
+				sp
+			);
+			return tryInlineCall(callee, [tl, tr], resTy, sp);
+		}
+		var instCallee = mkExpr(
+			TypedExprKind.TField(tl, methodName, false),
+			this.scope.allocMono(),
+			sp
+		);
+		return tryInlineCall(instCallee, [tr], resTy, sp);
+	}
+
+	function tryExpandAbstractUnOp(op:UnOp, isPostfix:Bool, to:TypedExpr, resTy:Ty, sp:Span):Null<TypedExpr> {
+		var opKey = unOpKey(op, isPostfix);
+		if (opKey == null) {
+			return null;
+		}
+		var absName = extractAbstractName(to.ty);
+		if (absName == null) {
+			return null;
+		}
+		var methodName = this.abstractUnOps.get(absName + "::" + opKey);
+		if (methodName == null) {
+			return null;
+		}
+		var pb = this.inlineMethods.get(absName + "::" + methodName);
+		if (pb == null) {
+			return null;
+		}
+		if (pb.fieldDecl.isStatic) {
+			var callee = mkExpr(
+				TypedExprKind.TField(mkExpr(TypedExprKind.TTypeExpr(absName), Ty.TyTypeRef(to.ty), sp), methodName, true),
+				this.scope.allocMono(),
+				sp
+			);
+			return tryInlineCall(callee, [to], resTy, sp);
+		}
+		var instCallee = mkExpr(
+			TypedExprKind.TField(to, methodName, false),
+			this.scope.allocMono(),
+			sp
+		);
+		return tryInlineCall(instCallee, [], resTy, sp);
+	}
+
 	function inferBinOp(op:BinOp, lhs:Expr, rhs:Expr, sp:Span):TypedExpr {
 		var tl = inferExpr(lhs, null);
 		var tr = inferExpr(rhs, null);
@@ -4154,6 +4693,10 @@ class Typer implements TypeHierarchy {
 				resTy = tl.ty;
 			case BOAssignOp(_):
 				resTy = tl.ty;
+		}
+		var expanded = tryExpandAbstractBinOp(op, tl, tr, resTy, sp);
+		if (expanded != null) {
+			return expanded;
 		}
 		return mkExpr(TypedExprKind.TBinOp(op, tl, tr), resTy, sp);
 	}

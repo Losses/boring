@@ -45,6 +45,8 @@ class TyperTests {
 		testBuiltinMacrosAndDataClassToString();
 		testForIntervalInlineAndMacroSignatures();
 		testCoreResultSeedAndEnumCtorExpectedType();
+		testArrayForLoweringNullGuardBuiltinsAndGetters();
+		testAbstractOpInliningAndReadOnlyArrayLoop();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -888,5 +890,287 @@ class TyperTests {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function testArrayForLoweringNullGuardBuiltinsAndGetters():Void {
+		var src =
+			"import std.UString;\n" +
+			"import std.Fs;\n" +
+			"class Box {\n" +
+			"  public var start:Int;\n" +
+			"  public var end:Int;\n" +
+			"  public function new(s:Int, e:Int) { this.start = s; this.end = e; }\n" +
+			"  public var width(get, never):Int;\n" +
+			"  public function get_width():Int { return end - start; }\n" +
+			"}\n" +
+			"class Demo {\n" +
+			"  public static function sumArr(xs:Array<Int>):Int {\n" +
+			"    var total = 0;\n" +
+			"    for (x in xs) { total = total + x; }\n" +
+			"    return total;\n" +
+			"  }\n" +
+			"  public static function narrowCheck(s:Null<String>):Int {\n" +
+			"    if (s == null) { return 0; }\n" +
+			"    return s.length;\n" +
+			"  }\n" +
+			"  public static function readProp(b:Box):Int {\n" +
+			"    return b.width;\n" +
+			"  }\n" +
+			"  public static function stdCalls():Bool {\n" +
+			"    final r1 = UString.fromCodePoint(65);\n" +
+			"    final r2 = Fs.makeDirs(\"out\");\n" +
+			"    return switch (r1) { case Ok(_): switch (r2) { case Ok(_): true; case Err(_): false; }; case Err(_): false; };\n" +
+			"  }\n" +
+			"}\n";
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "Demo.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var cls = findClass(prog, "Demo");
+		assertTrue(cls != null, "array-for/null-guard/prop-getter: Demo class found");
+		if (cls == null) {
+			return;
+		}
+
+		// 1. for (x in arr) lowers to TWhile with BOLt binop
+		var sumBody = findStaticMethodBody(cls, "sumArr");
+		assertTrue(sumBody != null, "array-for: sumArr body present");
+		if (sumBody != null) {
+			assertTrue(exprHasBinOp(sumBody), "array-for: lowered loop contains BOLt binop");
+		}
+
+		// 2. Post-guard null-narrowing narrows s from Null<String> to String
+		var narrowBody = findStaticMethodBody(cls, "narrowCheck");
+		assertTrue(narrowBody != null, "null-guard: narrowCheck body present");
+		if (narrowBody != null) {
+			assertTrue(exprHasNonNullLocalNamed(narrowBody, "s", "String"), "null-guard: s narrowed to String after guard");
+		}
+
+		// 3. Property getter read b.width lowers to TCall(get_width, [])
+		var propBody = findStaticMethodBody(cls, "readProp");
+		assertTrue(propBody != null, "prop-getter: readProp body present");
+		if (propBody != null) {
+			assertTrue(exprHasCallNamed(propBody, "get_width"), "prop-getter: b.width lowered to get_width() call");
+		}
+
+		// 4. std.UString & std.Fs resolve to std.Result<...>
+		var builtins = typer.Builtins.BuiltinEnv.create();
+		var fcp = builtins.lookupField("std.UString", "fromCodePoint", true);
+		assertTrue(fcp != null, "builtins: std.UString.fromCodePoint present");
+		if (fcp != null) {
+			assertEqStr(TyUtil.formatCanonical(fcp.ty), "(Int) -> std.Result<String, std.UStringFault>", "builtins: UString.fromCodePoint signature");
+		}
+		var mkd = builtins.lookupField("std.Fs", "makeDirs", true);
+		assertTrue(mkd != null, "builtins: std.Fs.makeDirs present");
+		if (mkd != null) {
+			assertEqStr(TyUtil.formatCanonical(mkd.ty), "(String) -> std.Result<Bool, std.FsError>", "builtins: Fs.makeDirs signature");
+		}
+	}
+
+	static function exprHasNonNullLocalNamed(e:TypedExpr, name:String, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TLocal(v):
+				v.name == name && TyUtil.formatCanonical(v.ty) == expectedTy;
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasNonNullLocalNamed(stmts[i], name, expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasNonNullLocalNamed(v, name, expectedTy);
+			case TField(target, _, _):
+				exprHasNonNullLocalNamed(target, name, expectedTy);
+			case TConst(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+				TCall(_, _), TNew(_, _, _), TFunction(_), TVar(_, _),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+				TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprHasCallNamed(e:TypedExpr, methodName:String):Bool {
+		return switch (e.kind) {
+			case TCall(callee, _):
+				switch (callee.kind) {
+					case TField(_, m, _): m == methodName;
+					case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+						TUnOp(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+						TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+						TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak,
+						TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+						TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+						TEnumParameter(_, _, _, _):
+						false;
+				}
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasCallNamed(stmts[i], methodName)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasCallNamed(v, methodName);
+			case TVar(_, init):
+				init != null && exprHasCallNamed(init, methodName);
+			case TWhile(cond, body, _):
+				exprHasCallNamed(cond, methodName) || exprHasCallNamed(body, methodName);
+			case TField(target, _, _):
+				exprHasCallNamed(target, methodName);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TUnOp(_, _, _), TNew(_, _, _), TFunction(_),
+				TIf(_, _, _), TSwitch(_, _, _),
+				TTry(_, _), TBreak, TContinue, TThrow(_), TCast(_, _),
+				TArrayDecl(_), TObjectDecl(_), TTypeExpr(_), TMeta(_, _),
+				TEnumIndex(_), TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function testAbstractOpInliningAndReadOnlyArrayLoop():Void {
+		var src =
+			"abstract Unit(Float) from Float {\n" +
+			"  public inline function new(v:Float) this = v;\n" +
+			"  public inline function raw():Float return this;\n" +
+			"  @:op(A + B) public static inline function plus(a:Unit, b:Unit):Unit return new Unit(a.raw() + b.raw());\n" +
+			"  @:op(-A) public static inline function neg(a:Unit):Unit return new Unit(-a.raw());\n" +
+			"}\n" +
+			"class DemoOps {\n" +
+			"  public static function addUnits(a:Unit, b:Unit):Unit {\n" +
+			"    return a + b;\n" +
+			"  }\n" +
+			"  public static function negUnit(a:Unit):Unit {\n" +
+			"    return -a;\n" +
+			"  }\n" +
+			"  public static function sumRo(xs:std.ReadOnlyArray<Int>):Int {\n" +
+			"    for (x in xs) {}\n" +
+			"    return 0;\n" +
+			"  }\n" +
+			"  public static function retGuarded(p:Null<Int>):Int {\n" +
+			"    if (p == null) return 0;\n" +
+			"    return p;\n" +
+			"  }\n" +
+			"}\n";
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "DemoOps.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var cls = findClass(prog, "DemoOps");
+		assertTrue(cls != null, "abstract-op/ro-loop: DemoOps class found");
+		if (cls == null) {
+			return;
+		}
+		var addBody = findStaticMethodBody(cls, "addUnits");
+		assertTrue(addBody != null, "abstract-op: addUnits body present");
+		if (addBody != null) {
+			assertTrue(exprHasBinOpOfType(addBody, "Float"), "abstract-op: a + b expands to Float binop");
+		}
+		var negBody = findStaticMethodBody(cls, "negUnit");
+		assertTrue(negBody != null, "abstract-op: negUnit body present");
+		if (negBody != null) {
+			assertTrue(exprHasUnOpOfType(negBody, "Float"), "abstract-op: -a expands to Float unop");
+		}
+		var roBody = findStaticMethodBody(cls, "sumRo");
+		assertTrue(roBody != null, "ro-loop: sumRo body present");
+		if (roBody != null) {
+			assertTrue(!exprHasBinOp(roBody), "ro-loop: ReadOnlyArray for-loop does not lower to index binop");
+		}
+		var rgBody = findStaticMethodBody(cls, "retGuarded");
+		assertTrue(rgBody != null, "null-guard: retGuarded body present");
+		if (rgBody != null) {
+			assertTrue(exprHasNonNullLocalNamed(rgBody, "p", "Null<Int>"), "null-guard: returned var stays Null<Int>");
+		}
+	}
+
+	static function exprHasBinOpOfType(e:TypedExpr, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TBinOp(_, l, r):
+				TyUtil.formatCanonical(e.ty) == expectedTy || exprHasBinOpOfType(l, expectedTy) || exprHasBinOpOfType(r, expectedTy);
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasBinOpOfType(stmts[i], expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasBinOpOfType(v, expectedTy);
+			case TVar(_, init):
+				init != null && exprHasBinOpOfType(init, expectedTy);
+			case TNew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (exprHasBinOpOfType(args[i], expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TCall(callee, args):
+				if (exprHasBinOpOfType(callee, expectedTy)) {
+					true;
+				} else {
+					var i = 0;
+					while (i < args.length) {
+						if (exprHasBinOpOfType(args[i], expectedTy)) return true;
+						i = i + 1;
+					}
+					false;
+				}
+			case TCast(inner, _):
+				exprHasBinOpOfType(inner, expectedTy);
+			case TConst(_), TLocal(_), TArray(_, _), TUnOp(_, _, _),
+				TField(_, _, _), TFunction(_),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+				TBreak, TContinue, TThrow(_), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprHasUnOpOfType(e:TypedExpr, expectedTy:String):Bool {
+		return switch (e.kind) {
+			case TUnOp(_, _, operand):
+				TyUtil.formatCanonical(e.ty) == expectedTy || exprHasUnOpOfType(operand, expectedTy);
+			case TBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprHasUnOpOfType(stmts[i], expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TReturn(v):
+				v != null && exprHasUnOpOfType(v, expectedTy);
+			case TVar(_, init):
+				init != null && exprHasUnOpOfType(init, expectedTy);
+			case TNew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (exprHasUnOpOfType(args[i], expectedTy)) return true;
+					i = i + 1;
+				}
+				false;
+			case TCall(callee, args):
+				if (exprHasUnOpOfType(callee, expectedTy)) {
+					true;
+				} else {
+					var i = 0;
+					while (i < args.length) {
+						if (exprHasUnOpOfType(args[i], expectedTy)) return true;
+						i = i + 1;
+					}
+					false;
+				}
+			case TCast(inner, _):
+				exprHasUnOpOfType(inner, expectedTy);
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TField(_, _, _), TFunction(_),
+				TIf(_, _, _), TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _),
+				TBreak, TContinue, TThrow(_), TArrayDecl(_),
+				TObjectDecl(_), TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				false;
+		};
 	}
 }
