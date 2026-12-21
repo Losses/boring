@@ -22,6 +22,16 @@ class HostIo {
 		} catch (e:haxe.Exception) {
 			Err("failed to read " + path + ": " + e.message);
 		};
+		#elseif js
+		if (!exists(path)) {
+			return Err("file not found: " + path);
+		}
+		return try {
+			var content:String = js.Syntax.code("require('fs').readFileSync({0}, 'utf8')", path);
+			Ok(content);
+		} catch (e:haxe.Exception) {
+			Err("failed to read " + path + ": " + e.message);
+		};
 		#else
 		return Err("HostIo.readFile unavailable without sys target: " + path);
 		#end
@@ -51,6 +61,22 @@ class HostIo {
 		} catch (e:haxe.Exception) {
 			Err("failed to write " + path + ": " + e.message);
 		};
+		#elseif js
+		var dir = parentDir(path);
+		if (dir.length > 0 && !exists(dir)) {
+			var mkRes = createDirRecursive(dir);
+			switch (mkRes) {
+				case Err(msg):
+					return Err(msg);
+				case Ok(_):
+			}
+		}
+		return try {
+			js.Syntax.code("require('fs').writeFileSync({0}, {1}, 'utf8')", path, content);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to write " + path + ": " + e.message);
+		};
 		#else
 		return Err("HostIo.writeFile unavailable without sys target: " + path);
 		#end
@@ -66,6 +92,8 @@ class HostIo {
 		#if (haxe && !boring_selfhost)
 		#if sys
 		return sys.FileSystem.exists(path);
+		#elseif js
+		return js.Syntax.code("require('fs').existsSync({0})", path);
 		#else
 		return false;
 		#end
@@ -79,6 +107,13 @@ class HostIo {
 		#if sys
 		return try {
 			sys.FileSystem.createDirectory(path);
+			Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to create directory " + path + ": " + e.message);
+		};
+		#elseif js
+		return try {
+			js.Syntax.code("require('fs').mkdirSync({0}, { recursive: true })", path);
 			Ok(true);
 		} catch (e:haxe.Exception) {
 			Err("failed to create directory " + path + ": " + e.message);
@@ -98,6 +133,8 @@ class HostIo {
 		#if (haxe && !boring_selfhost)
 		#if sys
 		return Sys.args();
+		#elseif js
+		return js.Syntax.code("process.argv.slice(2)");
 		#else
 		return [];
 		#end
@@ -110,11 +147,29 @@ class HostIo {
 		#if (haxe && !boring_selfhost)
 		#if sys
 		Sys.println(line);
+		#elseif js
+		js.Syntax.code("console.log({0})", line);
 		#else
 		trace(line);
 		#end
 		#else
 		Sys.println(line);
+		#end
+	}
+
+	public static function exit(code:Int):Void {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		Sys.exit(code);
+		#elseif js
+		js.Syntax.code("process.exit({0})", code);
+		#else
+		if (code != 0) {
+			throw "exit " + Std.string(code);
+		}
+		#end
+		#else
+		Sys.exit(code);
 		#end
 	}
 

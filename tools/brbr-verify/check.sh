@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-echo "=== [1/4] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
+echo "=== [1/5] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
 python3 - << 'EOF'
 import os
 import re
@@ -102,21 +102,26 @@ if hits:
 print(f"Scan OK: 0 forbidden construct hits across {file_count} .hx files.")
 EOF
 
-echo "=== [2/4] BirTests (--interp and -js + node) ==="
+echo "=== [2/5] BirTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/bir/haxe/gen"
 (cd "$REPO_ROOT/packages/bir" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/bir" && haxe -cp src -main bir.BirTests -js ../../out/bir/haxe/gen/bir-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/bir/haxe/gen/bir-tests.js"
 
-echo "=== [3/4] BrbrTests (--interp and -js + node) ==="
+echo "=== [3/5] BrbrTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/brbr/haxe/gen"
 (cd "$REPO_ROOT/packages/brbr" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTests -js ../../out/brbr/haxe/gen/brbr-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tests.js"
 
-echo "=== [4/4] BrbrPassesTests (--interp and -js + node) ==="
+echo "=== [4/5] BrbrPassesTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests -js ../../out/brbr/haxe/gen/brbr-passes-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-passes-tests.js"
+
+echo "=== [5/5] BrbrTsTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests -js ../../out/brbr/haxe/gen/brbr-ts-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/brbr-ts-tests.js"
 
 echo "=== ALL BRBR VERIFICATION GATES PASSED ==="

@@ -1,0 +1,927 @@
+package brbr;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrTypedefDecl;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrDataKind;
+import bir.IrModule.IrDataTable;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.CapFlags;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrType;
+import bir.IrTypes.ReprRole;
+import bir.IrTypes.UseMode;
+import brbr.host.HostIo;
+import brbr.passes.CommonPasses;
+import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitSink;
+import brbr.pipeline.Pipeline;
+import brbr.targets.ts.PackageDependencies;
+import brbr.targets.ts.TsCompiler;
+import brbr.targets.ts.TsTestBinding;
+
+/**
+ * End-to-end emission tests for `brbr.targets.ts.TsCompiler` covering:
+ * - ordinary classes, constructors, instance & static methods
+ * - @:dataClass with compare<Name> comparator
+ * - parameterless and payload enums + exhaustive switch
+ * - std.Result Ok/Err lowering via BoringResult / _BoringErr
+ * - ERangeFor, while, and do-while loops
+ * - nominal typedefs (preserving distinct names for identical shapes)
+ * - @:dataTable DATA tables
+ * - float-precision=f32 rejection
+ * - PackageDependencies and TsTestBinding
+ */
+class BrbrTsTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		testClassAndLoopsEmission();
+		testDataClassComparatorEmission();
+		testEnumAndExhaustiveSwitchEmission();
+		testParameterlessEnumComparatorEmission();
+		testTraceLoweringEmission();
+		testStdResultEmission();
+		testNominalTypedefsEmission();
+		testDataTableEmission();
+		testRejectsF32();
+		testPackageDependencies();
+		testTsTestBinding();
+		testHoistedVarSwitchEarlyReturn();
+
+		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			#if sys
+			Sys.exit(1);
+			#else
+			throw "BrbrTsTests failed: " + Std.string(failed);
+			#end
+		}
+	}
+
+	static function assert(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label);
+		}
+	}
+
+	static function contains(haystack:String, needle:String):Bool {
+		return haystack.indexOf(needle) >= 0;
+	}
+
+	static function span(fileIdx:Int, line:Int):IrSpan {
+		return {
+			fileIdx: fileIdx,
+			start: line * 10,
+			end: line * 10 + 5,
+			line: line,
+			col: 1
+		};
+	}
+
+	static function mkExpr(kind:IrExprKind, ty:IrType, line:Int = 1):IrExpr {
+		return {
+			kind: kind,
+			ty: ty,
+			span: span(0, line),
+			floatRole: FRNone,
+			useMode: UMRead
+		};
+	}
+
+	static function mkVar(id:Int, name:String, ty:IrType, isMutable:Bool = true):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: isMutable,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: span(0, 1)
+		};
+	}
+
+	static function emitProgram(prog:IrProgram, ?defines:Array<brbr.pipeline.CompileContext.DefineEntry>):{res:PipelineResult, sink:EmitSink, ctx:CompileContext} {
+		var ctx = new CompileContext(
+			{
+				targetName: "ts",
+				outDir: "out/ts",
+				sourceRoots: ["src"]
+			},
+			defines != null ? defines : [
+				{key: "runtime-import", value: "./runtime"},
+				{key: "runtime-emit", value: "."}
+			]
+		);
+		var sink = new EmitSink();
+		var res = Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), TsCompiler.backend(), sink);
+		return {res: res, sink: sink, ctx: ctx};
+	}
+
+	static function mkBaseProgram(modName:String, decls:Array<bir.IrAst.IrTypeDecl>, ?tables:Array<IrDataTable>):IrProgram {
+		var mod:IrModule = {
+			name: modName,
+			fileIdx: 0,
+			filePath: "src/" + modName.split(".").join("/") + ".hx",
+			imports: [],
+			decls: decls,
+			dataTables: tables != null ? tables : [],
+			span: span(0, 1)
+		};
+		return {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: modName,
+			mainType: null
+		};
+	}
+
+	static function testClassAndLoopsEmission():Void {
+		var vN = mkVar(1, "n", TInt(32), false);
+		var vSum = mkVar(2, "sum", TInt(32), true);
+		var vI = mkVar(3, "i", TInt(32), true);
+
+		// for (i in 0...n) sum += i;
+		var rangeFor = mkExpr(
+			ERangeFor(
+				vI,
+				mkExpr(EConst(ICInt(0)), TInt(32)),
+				mkExpr(ELocal(vN), TInt(32)),
+				mkExpr(EBinOp(BOAssignOp(BOAdd), mkExpr(ELocal(vSum), TInt(32)), mkExpr(ELocal(vI), TInt(32))), TInt(32))
+			),
+			TVoid
+		);
+		// while (sum < 10) sum = sum + 1;
+		var whileLoop = mkExpr(
+			EWhile(
+				mkExpr(EBinOp(BOLt, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EConst(ICInt(10)), TInt(32))), TBool),
+				mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))), TInt(32)),
+				false
+			),
+			TVoid
+		);
+		// do { sum = sum + 1; } while (sum < 20);
+		var doWhileLoop = mkExpr(
+			EWhile(
+				mkExpr(EBinOp(BOLt, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EConst(ICInt(20)), TInt(32))), TBool),
+				mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vSum), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))), TInt(32)),
+				true
+			),
+			TVoid
+		);
+
+		var body = mkExpr(
+			EBlock([
+				mkExpr(EVar(vSum, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+				rangeFor,
+				whileLoop,
+				doWhileLoop,
+				mkExpr(EReturn(mkExpr(ELocal(vSum), TInt(32))), TVoid)
+			]),
+			TVoid
+		);
+
+		var sumMethod:IrField = {
+			name: "compute",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "n", ty: TInt(32), isOptional: false}], TInt(32)),
+			kind: IFKMethod({args: [vN], retTy: TInt(32), body: body, span: span(0, 5)}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 5)
+		};
+
+		var cls:IrClassDecl = {
+			typeId: 10,
+			fullName: "sample.Loops",
+			pack: ["sample"],
+			name: "Loops",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [sumMethod],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Loops", [IDClass(cls)]));
+		assert(out.res.ok, "class+loops pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Loops.ts");
+		assert(ts != null, "emits sample/Loops.ts");
+		if (ts != null) {
+			assert(contains(ts, "export class Loops"), "emits class Loops");
+			assert(contains(ts, "public static compute(n: number): number"), "emits static compute method");
+			assert(contains(ts, "for (let i = 0; i < n; i += 1)"), "emits ERangeFor loop");
+			assert(contains(ts, "while ((sum < 10))"), "emits while loop");
+			assert(contains(ts, "do {"), "emits do-while loop");
+			assert(contains(ts, "} while ((sum < 20));"), "emits do-while condition");
+		}
+	}
+
+	static function testDataClassComparatorEmission():Void {
+		var xField:IrField = {
+			name: "x",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TInt(32),
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 0,
+			span: span(0, 2)
+		};
+		var labelField:IrField = {
+			name: "label",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TString,
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 1,
+			span: span(0, 3)
+		};
+		var pX = mkVar(10, "x", TInt(32), false);
+		var pLabel = mkVar(11, "label", TString, false);
+		var ctorField:IrField = {
+			name: "new",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "x", ty: TInt(32), isOptional: false}, {name: "label", ty: TString, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [pX, pLabel],
+				retTy: TVoid,
+				body: mkExpr(EBlock([]), TVoid),
+				span: span(0, 4)
+			}),
+			init: null,
+			declOrder: 2,
+			span: span(0, 4)
+		};
+		var cls:IrClassDecl = {
+			typeId: 20,
+			fullName: "sample.Key",
+			pack: ["sample"],
+			name: "Key",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: ctorField,
+			fields: [xField, labelField],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.Key", [IDClass(cls)]));
+		assert(out.res.ok, "dataClass pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Key.ts");
+		assert(ts != null, "emits sample/Key.ts");
+		if (ts != null) {
+			assert(contains(ts, "export class Key"), "emits class Key");
+			assert(contains(ts, "public readonly x: number;"), "emits readonly x field");
+			assert(contains(ts, "public readonly label: string;"), "emits readonly label field");
+			assert(contains(ts, "export function compareKey(a: Key, b: Key): number"), "emits compareKey comparator");
+		}
+	}
+
+	static function testEnumAndExhaustiveSwitchEmission():Void {
+		var rArg = mkVar(30, "r", TInt(32), false);
+		var shapeEnum:IrEnumDecl = {
+			typeId: 30,
+			fullName: "sample.Shape",
+			pack: ["sample"],
+			name: "Shape",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Dot", index: 0, args: [], ty: TEnum("sample.Shape", []), declOrder: 0, span: span(0, 2)},
+				{name: "Circle", index: 1, args: [rArg], ty: TEnum("sample.Shape", []), declOrder: 1, span: span(0, 3)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var vS = mkVar(31, "s", TEnum("sample.Shape", []), false);
+		var cases:Array<IrSwitchCase> = [
+			{
+				values: [mkExpr(EConst(ICInt(0)), TInt(32))],
+				body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+				span: span(0, 7)
+			},
+			{
+				values: [mkExpr(EConst(ICInt(1)), TInt(32))],
+				body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+				span: span(0, 8)
+			}
+		];
+		var fn:IrField = {
+			name: "tag",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "s", ty: TEnum("sample.Shape", []), isOptional: false}], TInt(32)),
+			kind: IFKMethod({
+				args: [vS],
+				retTy: TInt(32),
+				body: mkExpr(ESwitch(mkExpr(EEnumIndex(mkExpr(ELocal(vS), TEnum("sample.Shape", []))), TInt(32)), cases, null, true), TVoid),
+				span: span(0, 6)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 6)
+		};
+		var helperCls:IrClassDecl = {
+			typeId: 31,
+			fullName: "sample.ShapeOps",
+			pack: ["sample"],
+			name: "ShapeOps",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 1,
+			span: span(0, 5)
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Shape", [IDEnum(shapeEnum), IDClass(helperCls)]));
+		assert(out.res.ok, "enum+switch pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Shape.ts");
+		assert(ts != null, "emits sample/Shape.ts");
+		if (ts != null) {
+			assert(contains(ts, "export interface Dot"), "emits Dot variant interface");
+			assert(contains(ts, "export interface Circle"), "emits Circle variant interface");
+			assert(contains(ts, 'readonly kind: "Circle"'), "emits kind discriminator");
+			assert(contains(ts, "export type Shape ="), "emits Shape union type");
+			assert(contains(ts, "switch ("), "emits switch statement");
+			assert(contains(ts, 'case "Dot":') && contains(ts, 'case "Circle":'), "emits switch cases");
+		}
+	}
+
+	static function testParameterlessEnumComparatorEmission():Void {
+		var colorEnum:IrEnumDecl = {
+			typeId: 35,
+			fullName: "sample.Color",
+			pack: ["sample"],
+			name: "Color",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: TEnum("sample.Color", []), declOrder: 0, span: span(0, 2)},
+				{name: "Green", index: 1, args: [], ty: TEnum("sample.Color", []), declOrder: 1, span: span(0, 3)},
+				{name: "Blue", index: 2, args: [], ty: TEnum("sample.Color", []), declOrder: 2, span: span(0, 4)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Color", [IDEnum(colorEnum)]));
+		assert(out.res.ok, "parameterless enum pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Color.ts");
+		assert(ts != null, "emits sample/Color.ts");
+		if (ts != null) {
+			assert(contains(ts, "export function compareColor(a: Color, b: Color): number"), "emits compareColor comparator");
+			assert(contains(ts, "const tag = (v: Color): number => {"), "compareColor defines tag helper");
+			assert(contains(ts, 'case "Red": return 0;'), "compareColor maps Red to 0");
+			assert(contains(ts, 'case "Green": return 1;'), "compareColor maps Green to 1");
+			assert(contains(ts, 'case "Blue": return 2;'), "compareColor maps Blue to 2");
+			assert(contains(ts, "return tag(a) - tag(b);"), "compareColor subtracts tag(a) - tag(b)");
+			assert(!contains(ts, 'b.kind === "Red" ? 0 : 0'), "compareColor does not emit buggy 0 - (b.kind === ... ? 0 : 0)");
+		}
+	}
+
+	static function testTraceLoweringEmission():Void {
+		var body = mkExpr(
+			EBlock([
+				mkExpr(ECall(mkExpr(ETypeExpr("trace"), TVoid), [mkExpr(EConst(ICString("hello")), TString)]), TVoid),
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.Log"), TVoid), "trace", true), TVoid), [mkExpr(EConst(ICString("world")), TString)]), TVoid)
+			]),
+			TVoid
+		);
+		var fn:IrField = {
+			name: "logAll",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({args: [], retTy: TVoid, body: body, span: span(0, 2)}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 2)
+		};
+		var cls:IrClassDecl = {
+			typeId: 36,
+			fullName: "sample.TraceDemo",
+			pack: ["sample"],
+			name: "TraceDemo",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var traceExtern:IrClassDecl = {
+			typeId: 37,
+			fullName: "trace",
+			pack: [],
+			name: "trace",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var logExtern:IrClassDecl = {
+			typeId: 38,
+			fullName: "haxe.Log",
+			pack: ["haxe"],
+			name: "Log",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 2,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.TraceDemo", [IDClass(cls), IDClass(traceExtern), IDClass(logExtern)]));
+		assert(out.res.ok, "trace demo pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/TraceDemo.ts");
+		assert(ts != null, "emits sample/TraceDemo.ts");
+		if (ts != null) {
+			assert(contains(ts, 'console.log("hello");'), "lowers trace(...) to console.log");
+			assert(contains(ts, 'console.log("world");'), "lowers haxe.Log.trace(...) to console.log");
+			assert(!contains(ts, "import { trace }"), "does not import trace as extern");
+			assert(!contains(ts, "import { Log }"), "does not import haxe.Log as extern");
+		}
+	}
+
+	static function testStdResultEmission():Void {
+		var resultTy = TEnum("std.Result.Result", [TInt(32), TString]);
+		var vOk = mkVar(40, "ok", TBool, false);
+		var okCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Result.Result"), resultTy), "Ok", true), TFn([{name: "v", ty: TInt(32), isOptional: false}], resultTy)),
+				[mkExpr(EConst(ICInt(42)), TInt(32))]
+			),
+			resultTy
+		);
+		var errCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Result.Result"), resultTy), "Err", true), TFn([{name: "e", ty: TString, isOptional: false}], resultTy)),
+				[mkExpr(EConst(ICString("bad")), TString)]
+			),
+			resultTy
+		);
+		var body = mkExpr(
+			EIf(
+				mkExpr(ELocal(vOk), TBool),
+				mkExpr(EReturn(okCall), TVoid),
+				mkExpr(EReturn(errCall), TVoid)
+			),
+			TVoid
+		);
+		var fn:IrField = {
+			name: "check",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "ok", ty: TBool, isOptional: false}], resultTy),
+			kind: IFKMethod({args: [vOk], retTy: resultTy, body: body, span: span(0, 2)}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 2)
+		};
+		var cls:IrClassDecl = {
+			typeId: 40,
+			fullName: "sample.ResDemo",
+			pack: ["sample"],
+			name: "ResDemo",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var resEnum:IrEnumDecl = {
+			typeId: 41,
+			fullName: "std.Result.Result",
+			pack: ["std", "Result"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 41, constraints: []},
+				{name: "E", ownerId: 41, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(41, "value", TParam({name: "T", ownerId: 41, constraints: []}))], ty: resultTy, declOrder: 0, span: span(0, 1)},
+				{name: "Err", index: 1, args: [mkVar(42, "err", TParam({name: "E", ownerId: 41, constraints: []}))], ty: resultTy, declOrder: 1, span: span(0, 1)}
+			],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.ResDemo", [IDClass(cls), IDEnum(resEnum)]));
+		assert(out.res.ok, "std.Result pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/ResDemo.ts");
+		assert(ts != null, "emits sample/ResDemo.ts");
+		if (ts != null) {
+			assert(contains(ts, "return 42;"), "lowers Ok(42) to return 42");
+			assert(contains(ts, "throw new _BoringErr("), "lowers Err to throw new _BoringErr");
+			assert(out.sink.contains("runtime.ts"), "emits runtime.ts when _BoringErr is used");
+		}
+	}
+
+	static function testNominalTypedefsEmission():Void {
+		var fields:Array<IrAnonField> = [
+			{name: "x", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "y", ty: TInt(32), isOptional: false, isFinal: false}
+		];
+		var tdPoint:IrTypedefDecl = {
+			typeId: 50,
+			fullName: "sample.Coords.Point",
+			pack: ["sample"],
+			name: "Point",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: TAnon(50, fields),
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var tdSize:IrTypedefDecl = {
+			typeId: 51,
+			fullName: "sample.Coords.Size",
+			pack: ["sample"],
+			name: "Size",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: TAnon(51, fields),
+			declOrder: 1,
+			span: span(0, 5)
+		};
+		var out = emitProgram(mkBaseProgram("sample.Coords", [IDTypedef(tdPoint), IDTypedef(tdSize)]));
+		assert(out.res.ok, "nominal typedefs pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Coords.ts");
+		assert(ts != null, "emits sample/Coords.ts");
+		if (ts != null) {
+			assert(contains(ts, "export interface Point"), "emits distinct interface Point");
+			assert(contains(ts, "export interface Size"), "emits distinct interface Size");
+			assert(contains(ts, "export function comparePoint"), "emits comparePoint");
+			assert(contains(ts, "export function compareSize"), "emits compareSize");
+		}
+	}
+
+	static function testDataTableEmission():Void {
+		var tblField:IrField = {
+			name: "LUT",
+			meta: [{name: ":dataTable", params: []}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TClass("Array", [TInt(32)]),
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 0,
+			span: span(0, 2)
+		};
+		var getFn:IrField = {
+			name: "size",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(EConst(ICInt(4)), TInt(32))), TVoid),
+				span: span(0, 3)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(0, 3)
+		};
+		var cls:IrClassDecl = {
+			typeId: 60,
+			fullName: "sample.Tables",
+			pack: ["sample"],
+			name: "Tables",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [tblField, getFn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var table:IrDataTable = {
+			name: "LUT",
+			kind: DKInts,
+			intValues: [1, 2, 16, 255],
+			stringValues: [],
+			floatValues: [],
+			byteValues: [],
+			declOrder: 0
+		};
+		var arrayDecl:IrClassDecl = {
+			typeId: 2,
+			fullName: "Array",
+			pack: [],
+			name: "Array",
+			meta: [{name: ":native", params: ["Array"]}],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [{name: "T", ownerId: 2, constraints: []}],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.Tables", [IDClass(cls), IDClass(arrayDecl)], [table]));
+		assert(out.res.ok, "DATA table pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Tables.ts");
+		assert(ts != null, "emits sample/Tables.ts");
+		if (ts != null) {
+			assert(contains(ts, "const LUT = new Int32Array(["), "emits Int32Array DATA table");
+			assert(contains(ts, "0x10") && contains(ts, "0xff"), "formats hex entries in DATA table");
+		}
+	}
+
+	static function testRejectsF32():Void {
+		var out = emitProgram(
+			mkBaseProgram("sample.Empty", []),
+			[{key: "float-precision", value: "f32"}]
+		);
+		assert(!out.res.ok, "TsCompiler rejects float-precision=f32");
+		assert(out.ctx.hasErrors(), "TsCompiler records diagnostic error for f32");
+	}
+
+	static function testPackageDependencies():Void {
+		var deps = new PackageDependencies();
+		deps.loadFromText("core.Math\t@boring/core\n\n  #skip\nutil.Hash\t@boring/util\n");
+		assert(deps.count() == 2, "PackageDependencies parses valid TSV entries");
+		assert(deps.packageOf("core.Math") == "@boring/core", "PackageDependencies resolves package name");
+		assert(deps.specifier("util.Hash") == "@boring/util/util/Hash", "PackageDependencies builds specifier");
+		assert(deps.packageOf("missing.Mod") == null, "PackageDependencies returns null for local module");
+	}
+
+	static function testTsTestBinding():Void {
+		assert(TsTestBinding.isTestPlatformExtern("std.Test"), "TsTestBinding recognizes std.Test");
+		assert(!TsTestBinding.isTestPlatformExtern("sample.Foo"), "TsTestBinding rejects non-test module");
+		assert(TsTestBinding.isTestExternModule("std.Assert", "equalsInt"), "TsTestBinding recognizes equals*");
+		assert(!TsTestBinding.isTestExternModule("std.Assert", "custom"), "TsTestBinding rejects non-assert name");
+	}
+
+	static function testHoistedVarSwitchEarlyReturn():Void {
+		var resEnum:IrEnumDecl = {
+			typeId: 80,
+			fullName: "sample.MyResult",
+			pack: ["sample"],
+			name: "MyResult",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{
+					name: "Ok",
+					index: 0,
+					args: [mkVar(81, "v", TInt(32), false)],
+					ty: TEnum("sample.MyResult", []),
+					declOrder: 0,
+					span: span(0, 2)
+				},
+				{
+					name: "Err",
+					index: 1,
+					args: [mkVar(82, "m", TString, false)],
+					ty: TEnum("sample.MyResult", []),
+					declOrder: 1,
+					span: span(0, 3)
+				}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var resTy = TEnum("sample.MyResult", []);
+		var vRes = mkVar(83, "res", resTy, false);
+		var vX = mkVar(84, "x", TVoid, false);
+		var vM = mkVar(85, "m", TString, false);
+		var vV = mkVar(86, "v", TInt(32), false);
+		var swExpr = mkExpr(
+			ESwitch(
+				mkExpr(ELocal(vRes), resTy),
+				[
+					{
+						values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(1)), TInt(32))), resTy)],
+						body: mkExpr(
+							EBlock([
+								mkExpr(EVar(vM, mkExpr(EEnumParameter(mkExpr(ELocal(vRes), resTy), "sample.MyResult", "Err", 0), TString)), TVoid),
+								mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("sample.MyResult"), TTypeRef(resTy)), "Err", true), resTy), [mkExpr(ELocal(vM), TString)]), resTy)), TVoid)
+							]),
+							TVoid
+						),
+						span: span(0, 5)
+					},
+					{
+						values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(0)), TInt(32))), resTy)],
+						body: mkExpr(
+							EBlock([
+								mkExpr(EVar(vV, mkExpr(EEnumParameter(mkExpr(ELocal(vRes), resTy), "sample.MyResult", "Ok", 0), TInt(32))), TVoid),
+								mkExpr(ELocal(vV), TInt(32))
+							]),
+							TInt(32)
+						),
+						span: span(0, 6)
+					}
+				],
+				null,
+				true
+			),
+			TVoid
+		);
+		var fn:IrField = {
+			name: "unwrapOrPropagate",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "res", ty: resTy, isOptional: false}], resTy),
+			kind: IFKMethod({
+				args: [vRes],
+				retTy: resTy,
+				body: mkExpr(
+					EBlock([
+						mkExpr(EVar(vX, swExpr), TVoid),
+						mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("sample.MyResult"), TTypeRef(resTy)), "Ok", true), resTy), [mkExpr(ELocal(vX), TInt(32))]), resTy)), TVoid)
+					]),
+					TVoid
+				),
+				span: span(0, 4)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 4)
+		};
+		var cls:IrClassDecl = {
+			typeId: 87,
+			fullName: "sample.HoistTest",
+			pack: ["sample"],
+			name: "HoistTest",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 1,
+			span: span(0, 4)
+		};
+		var out = emitProgram(mkBaseProgram("sample.HoistTest", [IDEnum(resEnum), IDClass(cls)]));
+		assert(out.res.ok, "hoisted var switch pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/HoistTest.ts");
+		assert(ts != null, "emits sample/HoistTest.ts");
+		if (ts != null) {
+			assert(contains(ts, "let x!: number;"), "hoists var x with inferred tail type number");
+			assert(!contains(ts, "(() =>"), "does not wrap switch with early return in IIFE");
+			assert(contains(ts, "case \"Err\":"), "maps EEnumIndex(1) case to Err");
+			assert(contains(ts, "case \"Ok\":"), "maps EEnumIndex(0) case to Ok");
+			assert(contains(ts, "x = res.v;") || contains(ts, "x = v;"), "assigns Ok arm tail value to hoisted x");
+		}
+	}
+}
