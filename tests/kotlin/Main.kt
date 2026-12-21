@@ -11,9 +11,9 @@ import boring.VectorException
 import boring.VectorSort
 import boring.runtime.BoringResult
 import boring.runtime._BoringErr
-import boring.runtime.boringCapture
-import boring.runtime.getBoringCaptureStack
-import boring.runtime.setBoringCaptureStack
+import boring.runtime.captureResult
+import boring.runtime.getCaptureStack
+import boring.runtime.setCaptureStack
 import java.util.ArrayList
 import kotlin.system.exitProcess
 
@@ -290,55 +290,55 @@ object Main {
         // (a) Ok/Err construction & exhaustive switch.
         expectTrue(
             "result ok switch",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(7) }) == "ok:7"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(7) }) == "ok:7"
         )
         expectTrue(
             "result err negative switch",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(-3) }) == "neg:-3"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(-3) }) == "neg:-3"
         )
         expectTrue(
             "result err too large switch",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(101) }) == "big:101"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(101) }) == "big:101"
         )
 
         // Same-domain propagate propagation.
         expectTrue(
             "result propagate happy chain",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(5) }) == "ok:11"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.chainSameDomain(5) }) == "ok:11"
         )
         expectTrue(
             "result propagate error chain",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
         )
 
         // Cross-domain propagateWith propagation (static fn, closure, ctor).
         expectTrue(
             "result propagateWith happy",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
         )
         expectTrue(
             "result propagateWith outer err",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
         )
         expectTrue(
             "result propagateWith wrapped leaf err",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
         )
         expectTrue(
             "result propagateWith closure happy",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
         )
         expectTrue(
             "result propagateWith closure err",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
         )
         expectTrue(
             "result propagateWith ctor happy",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
         )
         expectTrue(
             "result propagateWith ctor err",
-            ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
+            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
         )
 
         // Single-eval propagate.
@@ -352,15 +352,15 @@ object Main {
         // Nested propagate calls in single function.
         expectTrue(
             "result nested propagate happy",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 4) }) == "ok:11"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(3, 4) }) == "ok:11"
         )
         expectTrue(
             "result nested propagate first err",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(-1, 4) }) == "neg:-1"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(-1, 4) }) == "neg:-1"
         )
         expectTrue(
             "result nested propagate second err",
-            ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 200) }) == "big:200"
+            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(3, 200) }) == "big:200"
         )
 
         // Stored & escaping Results.
@@ -374,7 +374,7 @@ object Main {
         expectTrue("result local stored big", ResultBasics.localStoredResult(101) == -2)
 
         // (c) _BoringErr origin, capture toggle, and cross-domain trail.
-        expectTrue("boringCaptureStack defaults to false", !getBoringCaptureStack())
+        expectTrue("captureStack defaults to false", !getCaptureStack())
         var caughtDefault: _BoringErr? = null
         try {
             ResultBasics.outerPipeline(150)
@@ -385,32 +385,32 @@ object Main {
         expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
         expectTrue("boringErr trail populated across propagateWith", caughtDefault?.trail?.isNotEmpty() == true)
 
-        setBoringCaptureStack(true)
+        setCaptureStack(true)
         var caughtWithStack: _BoringErr? = null
         try {
-            expectTrue("boringCaptureStack enabled", getBoringCaptureStack())
+            expectTrue("captureStack enabled", getCaptureStack())
             try {
                 ResultBasics.outerPipeline(150)
             } catch (ex: _BoringErr) {
                 caughtWithStack = ex
             }
         } finally {
-            setBoringCaptureStack(false)
+            setCaptureStack(false)
         }
         expectTrue("boringErr caught when capture enabled", caughtWithStack != null)
         expectTrue("boringErr origin preserved when capture enabled", caughtWithStack?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("boringCaptureStack reset to false", !getBoringCaptureStack())
+        expectTrue("captureStack reset to false", !getCaptureStack())
 
-        // (d) boringCapture must rethrow non-_BoringErr JVM exceptions untouched.
+        // (d) captureResult must rethrow non-_BoringErr JVM exceptions untouched.
         var rethrownIllegalState = false
         try {
-            boringCapture<Int, LeafError> {
+            captureResult<Int, LeafError> {
                 throw IllegalStateException("boom")
             }
         } catch (ex: IllegalStateException) {
             rethrownIllegalState = ex.message == "boom"
         }
-        expectTrue("boringCapture rethrows IllegalStateException untouched", rethrownIllegalState)
+        expectTrue("captureResult rethrows IllegalStateException untouched", rethrownIllegalState)
     }
 }
 

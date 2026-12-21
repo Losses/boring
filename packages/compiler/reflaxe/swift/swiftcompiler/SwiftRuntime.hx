@@ -108,14 +108,14 @@ open class BoringException: Error, @unchecked Sendable {
 }
 
 /// Controls whether BoringThrownErr captures call stack symbols on throw.
-nonisolated(unsafe) public var boringCaptureStack: Bool = false
+nonisolated(unsafe) public var captureStack: Bool = false
 
-public func setBoringCaptureStack(_ enabled: Bool) {
-    boringCaptureStack = enabled
+public func setCaptureStack(_ enabled: Bool) {
+    captureStack = enabled
 }
 
-public func getBoringCaptureStack() -> Bool {
-    return boringCaptureStack
+public func getCaptureStack() -> Bool {
+    return captureStack
 }
 
 /// Lightweight error carrier for zero-allocation std.Result return-position
@@ -131,7 +131,7 @@ public final class BoringThrownErr: Error, @unchecked Sendable {
         self.origin = origin
         self.trail = trail
         #if canImport(Foundation)
-        self.stack = boringCaptureStack ? Thread.callStackSymbols : nil
+        self.stack = captureStack ? Thread.callStackSymbols : nil
         #else
         self.stack = nil
         #endif
@@ -152,7 +152,7 @@ public enum BoringResult<T, E> {
 
 /// Captures a BoringThrownErr from a Result-returning closure into a
 /// materialized BoringResult<T, E>. Non-BoringThrownErr errors trigger fatalError.
-public func boringCapture<T, E>(_ body: () throws -> T) -> BoringResult<T, E> {
+public func captureResult<T, E>(_ body: () throws -> T) -> BoringResult<T, E> {
     do {
         return .ok(try body())
     } catch let ex as BoringThrownErr {
@@ -163,7 +163,7 @@ public func boringCapture<T, E>(_ body: () throws -> T) -> BoringResult<T, E> {
 }
 
 /// Captures a BoringThrownErr into BoringResult<T, E>, rethrowing any other error.
-public func boringCaptureThrowing<T, E>(_ body: () throws -> T) throws -> BoringResult<T, E> {
+public func captureResultThrowing<T, E>(_ body: () throws -> T) throws -> BoringResult<T, E> {
     do {
         return .ok(try body())
     } catch let ex as BoringThrownErr {

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { decodeVector } from "@boring/codec";
 import { VectorCodec } from "../../reference/ts/gen/boring/VectorCodec.ts";
-import { VectorException } from "../../reference/ts/gen/boring/VectorException.ts";
+import { type VectorError } from "../../reference/ts/gen/boring/VectorError.ts";
 import { VectorSort } from "../../reference/ts/gen/boring/VectorSort.ts";
+import { _BoringErr } from "../../reference/ts/gen/runtime.ts";
 
 /**
  * Behavior guard for the reflaxe-generated tree (packages/compiler/reflaxe/ts), per
@@ -65,8 +66,8 @@ function thrownKind(action: Action): string {
     action();
     return "no-throw";
   } catch(error) {
-    expect(error).toBeInstanceOf(VectorException);
-    return (error as VectorException).error.kind;
+    expect(error).toBeInstanceOf(_BoringErr);
+    return ((error as _BoringErr).payload as VectorError).kind;
   }
 }
 
@@ -123,15 +124,14 @@ describe("generated tree behavior", () => {
         VectorCodec.decode(input);
         expect.unreachable();
       } catch(error) {
-        expect(error).toBeInstanceOf(VectorException);
-        const exception = error as VectorException;
+        expect(error).toBeInstanceOf(_BoringErr);
+        const exception = error as _BoringErr;
         // The generated reader holds the count in a signed Int32, so the
         // guard compares against the negative half; the hand-written tree
         // reads the count unsigned and compares against 0x7fffffff. Both
         // reject the same domain, ruled in docs/specs/binary/01-binary-record-layout.md.
-        expect(exception.error.kind).toBe("CountOverflow");
-        expect(exception.name).toBe("VectorException");
-        expect(exception.message).toBe(VectorException.describe(exception.error));
+        expect((exception.payload as VectorError).kind).toBe("CountOverflow");
+        expect(exception.origin).toContain("VectorCodec.hx:");
       }
     }
   });

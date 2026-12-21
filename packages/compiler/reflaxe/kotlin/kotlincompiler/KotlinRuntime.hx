@@ -424,13 +424,13 @@ object Test {
         fillInStackTrace overrides) so commonMain compiles across JVM,
         Android, and Kotlin/Native targets.
     **/
-    public static final RESULT_SOURCE = "private var boringCaptureStack: Boolean = false
+    public static final RESULT_SOURCE = "private var captureStack: Boolean = false
 
-fun setBoringCaptureStack(enabled: Boolean) {
-    boringCaptureStack = enabled
+fun setCaptureStack(enabled: Boolean) {
+    captureStack = enabled
 }
 
-fun getBoringCaptureStack(): Boolean = boringCaptureStack
+fun getCaptureStack(): Boolean = captureStack
 
 class _BoringErr(
     val payload: Any?,
@@ -448,7 +448,7 @@ sealed class BoringResult<out T, out E> {
     data class Err<out E>(val error: E) : BoringResult<Nothing, E>()
 }
 
-inline fun <T, E> boringCapture(block: () -> T): BoringResult<T, E> {
+inline fun <T, E> captureResult(block: () -> T): BoringResult<T, E> {
     return try {
         BoringResult.Ok(block())
     } catch (ex: _BoringErr) {

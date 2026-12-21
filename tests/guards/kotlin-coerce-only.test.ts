@@ -57,7 +57,6 @@ type KnownOutside = { file: string; occurrence: number };
 
 const KNOWN_OUTSIDE: KnownOutside[] = [
   { file: "KotlinExpr.hx", occurrence: 0 }, // receiverText for ?.length access extraction
-  { file: "KotlinExpr.hx", occurrence: 1 }, // receiverText for property access extraction
 ];
 
 // Postfix non-null assertion: value + "!!".  Requires + BEFORE the literal;

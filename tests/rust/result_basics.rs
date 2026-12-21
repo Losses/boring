@@ -1,7 +1,10 @@
 //! Native Rust `std::result::Result<T, E>` lowering verification for
 //! `boring.ResultBasics` (Task B2a).
 
-use boring_codec_gen::{LeafError, OuterError, ResultBasics};
+#[path = "../../reference/rust/gen/tests/tests/result_test_return_tests_support/boring/result_basics.rs"]
+mod result_basics_gen;
+
+use result_basics_gen::{LeafError, OuterError, ResultBasics};
 
 fn i(v: i32) -> u32 {
     v.cast_unsigned()

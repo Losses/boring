@@ -163,14 +163,14 @@ function canonicalDictKey(k: any): string {
   return "o{" + fields.join(",") + "}";
 }
 
-let __boringCaptureStack = false;
+let __captureStack = false;
 
-export function setBoringCaptureStack(enabled: boolean): void {
-  __boringCaptureStack = enabled;
+export function setCaptureStack(enabled: boolean): void {
+  __captureStack = enabled;
 }
 
-export function getBoringCaptureStack(): boolean {
-  return __boringCaptureStack;
+export function getCaptureStack(): boolean {
+  return __captureStack;
 }
 
 export class _BoringErr {
@@ -183,7 +183,7 @@ export class _BoringErr {
     this.payload = payload;
     this.origin = origin;
     this.trail = trail === undefined ? [] : trail;
-    if (__boringCaptureStack) {
+    if (__captureStack) {
       const holder = new Error();
       this.stack = holder.stack;
     } else {
@@ -201,7 +201,7 @@ export type BoringResult<T, E> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: E };
 
-export function boringCapture<T, E>(fn: () => T): BoringResult<T, E> {
+export function captureResult<T, E>(fn: () => T): BoringResult<T, E> {
   try {
     return { ok: true, value: fn() };
   } catch (ex) {

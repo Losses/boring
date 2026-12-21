@@ -6,5 +6,7 @@
 -cp samples
 --macro Intercept.run(['tests/haxe/ts-source-origin'])
 --macro tscompiler.Compiler.use()
+-D runtime-import=./runtime
+-D runtime-emit=.
 -D package-shell=none
 -main OriginExtra

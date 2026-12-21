@@ -232,9 +232,6 @@ class Paint {
 
     public function new(?pattern:Null<Pattern>) {
         this.pattern = pattern == null ? SolidPattern.instance : pattern;
-        if (this.pattern == null) {
-            throw new ContainerException(Blank);
-        }
     }
 }
 `;

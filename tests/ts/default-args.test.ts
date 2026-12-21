@@ -247,8 +247,8 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain("let offset = offset ?? value &+ 1;");
     expect(content).toContain("public func instanceFieldNormalization(_ p: [UInt16]? = Optional<[UInt16]>.none) -> [UInt16]");
     expect(content).toContain("public func earlierLocalNormalization(_ seed: [UInt16], _ q: [UInt16]? = Optional<[UInt16]>.none) -> [UInt16]");
-    expect(content).toContain("let v: Int32? = (p ?? self.fallbackCount)");
-    expect(content).toContain("let w: Int32? = (q ?? self.fallbackCount)");
+    expect(content).toContain("let v: [UInt16] = (p ?? self.normalizationField)");
+    expect(content).toContain("let w: [UInt16] = (q ?? loc)");
 
     expect(content).toContain("static func chainedCoalescing(_ fallback: Double = 2.5, _ value: Double? = nil) -> Double");
     expect(content).toContain("let value = value ?? fallback;");

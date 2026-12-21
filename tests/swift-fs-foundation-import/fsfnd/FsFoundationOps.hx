@@ -14,7 +14,7 @@ import std.Fs;
  */
 class FsFoundationOps {
     /** A missing path must appear as std.FsError.notFound at run time. */
-    public static function readText(path:String):String {
+    public static function readText(path:String):std.Result<String, std.FsError> {
         return Fs.readText(path);
     }
 

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { ResultBasics } from "../../reference/ts/gen/boring/ResultBasics.ts";
 import {
   _BoringErr,
-  boringCapture,
-  getBoringCaptureStack,
-  setBoringCaptureStack,
+  captureResult,
+  getCaptureStack,
+  setCaptureStack,
 } from "../../reference/ts/gen/runtime.ts";
 
 describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
@@ -13,9 +13,9 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(typeof val).toBe("number");
     expect(val).toBe(5);
 
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.validatePositive(5)))).toBe("ok:5");
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.validatePositive(-3)))).toBe("neg:-3");
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.validatePositive(101)))).toBe("big:101");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.validatePositive(5)))).toBe("ok:5");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.validatePositive(-3)))).toBe("neg:-3");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.validatePositive(101)))).toBe("big:101");
   });
 
   test("same-domain propagate propagation (multi-level)", () => {
@@ -27,8 +27,8 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(typeof chained).toBe("number");
     expect(chained).toBe(9);
 
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.chainSameDomain(4)))).toBe("ok:9");
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.chainSameDomain(-2)))).toBe("neg:-2");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.chainSameDomain(4)))).toBe("ok:9");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.chainSameDomain(-2)))).toBe("neg:-2");
   });
 
   test("cross-domain propagateWith propagation (static, closure, ctor)", () => {
@@ -36,16 +36,16 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.outerPipelineClosure(4)).toBe(90);
     expect(ResultBasics.outerPipelineCtor(4)).toBe(90);
 
-    expect(ResultBasics.describeOuterResult(boringCapture(() => ResultBasics.outerPipeline(0)))).toBe("zero");
-    expect(ResultBasics.describeOuterResult(boringCapture(() => ResultBasics.outerPipeline(-3)))).toBe("leaf:neg:-3");
-    expect(ResultBasics.describeOuterResult(boringCapture(() => ResultBasics.outerPipelineClosure(-3)))).toBe("leaf:neg:-3");
-    expect(ResultBasics.describeOuterResult(boringCapture(() => ResultBasics.outerPipelineCtor(150)))).toBe("leaf:big:150");
+    expect(ResultBasics.describeOuterResult(captureResult(() => ResultBasics.outerPipeline(0)))).toBe("zero");
+    expect(ResultBasics.describeOuterResult(captureResult(() => ResultBasics.outerPipeline(-3)))).toBe("leaf:neg:-3");
+    expect(ResultBasics.describeOuterResult(captureResult(() => ResultBasics.outerPipelineClosure(-3)))).toBe("leaf:neg:-3");
+    expect(ResultBasics.describeOuterResult(captureResult(() => ResultBasics.outerPipelineCtor(150)))).toBe("leaf:big:150");
   });
 
   test("nested propagate calls in one function", () => {
     expect(ResultBasics.sumNested(3, 4)).toBe(11);
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.sumNested(-1, 4)))).toBe("neg:-1");
-    expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.sumNested(3, -5)))).toBe("neg:-5");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.sumNested(-1, 4)))).toBe("neg:-1");
+    expect(ResultBasics.describeLeafResult(captureResult(() => ResultBasics.sumNested(3, -5)))).toBe("neg:-5");
   });
 
   test("single-evaluation guarantee for propagate", () => {
@@ -72,7 +72,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
   });
 
   test("_BoringErr origin, cross-domain trail, and runtime stack capture toggle", () => {
-    expect(getBoringCaptureStack()).toBe(false);
+    expect(getCaptureStack()).toBe(false);
 
     let caughtLeaf: unknown;
     try {
@@ -87,15 +87,15 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(leafErr.trail).toEqual([]);
 
     let caughtWithStack: unknown;
-    setBoringCaptureStack(true);
+    setCaptureStack(true);
     try {
       ResultBasics.validatePositive(-3);
     } catch (ex) {
       caughtWithStack = ex;
     } finally {
-      setBoringCaptureStack(false);
+      setCaptureStack(false);
     }
-    expect(getBoringCaptureStack()).toBe(false);
+    expect(getCaptureStack()).toBe(false);
     expect(caughtWithStack).toBeInstanceOf(_BoringErr);
     expect(typeof (caughtWithStack as _BoringErr).stack).toBe("string");
 
@@ -116,19 +116,19 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     });
   });
 
-  test("boringCapture rethrows non-_BoringErr bugs untouched", () => {
+  test("captureResult rethrows non-_BoringErr bugs untouched", () => {
     expect(() =>
-      boringCapture(() => {
+      captureResult(() => {
         throw new TypeError("boom");
       }),
     ).toThrow(TypeError);
   });
 
   test("nested error enum switch on Result<T, E> compares kind strings", () => {
-    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(2)))).toBe("ok:50");
-    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(0)))).toBe("zero");
-    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(-3)))).toBe("neg:-3");
-    expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(150)))).toBe("big:150");
+    expect(ResultBasics.classifyErrorFromResult(captureResult(() => ResultBasics.outerPipeline(2)))).toBe("ok:50");
+    expect(ResultBasics.classifyErrorFromResult(captureResult(() => ResultBasics.outerPipeline(0)))).toBe("zero");
+    expect(ResultBasics.classifyErrorFromResult(captureResult(() => ResultBasics.outerPipeline(-3)))).toBe("neg:-3");
+    expect(ResultBasics.classifyErrorFromResult(captureResult(() => ResultBasics.outerPipeline(150)))).toBe("big:150");
   });
 
   test("return Err(err) inside a switch arm throws _BoringErr alongside propagate", () => {
@@ -136,7 +136,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
 
     expect(
       ResultBasics.describeLeafResult(
-        boringCapture(() => ResultBasics.rethrowErrFromSwitchWithTry(-1, 4)),
+        captureResult(() => ResultBasics.rethrowErrFromSwitchWithTry(-1, 4)),
       ),
     ).toBe("neg:-1");
 
@@ -153,13 +153,13 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     });
   });
 
-  test("return switch returning Ok/Err does not double-wrap under boringCapture", () => {
+  test("return switch returning Ok/Err does not double-wrap under captureResult", () => {
     expect(ResultBasics.transformViaSwitchReturn(3)).toEqual([3, 6]);
     expect(ResultBasics.unwrapTransformOk(3)).toEqual([3, 6]);
     expect(ResultBasics.unwrapTransformOk(-2)).toEqual([]);
     expect(
       ResultBasics.describeLeafResult(
-        boringCapture(() => ResultBasics.transformViaSwitchReturn(-2).length),
+        captureResult(() => ResultBasics.transformViaSwitchReturn(-2).length),
       ),
     ).toBe("neg:-2");
 
@@ -175,7 +175,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.classifyPositiveViaNestedSwitch(9)).toBe("other");
     expect(
       ResultBasics.describeLeafResult(
-        boringCapture(() => ResultBasics.classifyPositiveViaNestedSwitch(-4).length),
+        captureResult(() => ResultBasics.classifyPositiveViaNestedSwitch(-4).length),
       ),
     ).toBe("neg:-4");
 
@@ -183,7 +183,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.classifyPositiveViaIfInSwitch(42)).toBe("large");
     expect(
       ResultBasics.describeLeafResult(
-        boringCapture(() => ResultBasics.classifyPositiveViaIfInSwitch(-7).length),
+        captureResult(() => ResultBasics.classifyPositiveViaIfInSwitch(-7).length),
       ),
     ).toBe("neg:-7");
   });

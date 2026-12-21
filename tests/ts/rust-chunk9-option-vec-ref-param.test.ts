@@ -182,7 +182,7 @@ test("Chunk 9 lowers read-only Null<Array<T>> params to Option<&Vec<T>> with zer
 
   expect(rs).toContain("pub fn chunk9_option_vec_ref_param_inner_sum(items: Option<&[Item]>, idx: u32) -> u32");
   expect(rs).toContain("pub fn chunk9_option_vec_ref_param_outer_forward(items: Option<&[Item]>, idx: u32) -> u32");
-  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_return_owned(items: Option<Vec<Item>>) -> Option<Vec<Item>>");
+  expect(rs).toMatch(/pub fn chunk9_option_vec_ref_param_return_owned\((?:mut )?items: Option<Vec<Item>>\) -> Option<Vec<Item>>/);
   expect(rs).toContain("chunk9_option_vec_ref_param_inner_sum(items, idx)");
   expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(None, 0)");
   expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(Some(&(local)), 1)");

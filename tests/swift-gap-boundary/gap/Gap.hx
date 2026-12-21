@@ -48,14 +48,14 @@ class Gap {
 		return view.length;
 	}
 
-	// GAP CANDIDATE B: try initializer, destination ReadOnlyArray.
+	// GAP CANDIDATE B: Result switch initializer, destination ReadOnlyArray.
 	public static function tryLocal(flag:Bool):Int {
-		var view:ReadOnlyArray<Int> = try {
-			if (flag) throw new GapException(GapFault.Only("boom"));
-			sourceFirst();
-		} catch (e:GapException) {
-			sourceSecond();
-		}
+		final first:ReadOnlyArray<Int> = sourceFirst();
+		final outcome:std.Result<ReadOnlyArray<Int>, GapFault> = flag ? Err(GapFault.Only("boom")) : Ok(first);
+		var view:ReadOnlyArray<Int> = switch (outcome) {
+			case Ok(v): v;
+			case Err(_): sourceSecond();
+		};
 		return view.length;
 	}
 
@@ -115,13 +115,13 @@ class GapExplicitReturn {
 class GapPaths {
 	static var slot:ReadOnlyArray<Int> = [];
 
-	// GAP CANDIDATE D: try in return position.
+	// GAP CANDIDATE D: Result switch in return position.
 	public static function tryReturn(flag:Bool):ReadOnlyArray<Int> {
-		return try {
-			if (flag) throw new GapException(GapFault.Only("x"));
-			Gap.sourceFirst();
-		} catch (e:GapException) {
-			Gap.sourceSecond();
+		final first:ReadOnlyArray<Int> = Gap.sourceFirst();
+		final outcome:std.Result<ReadOnlyArray<Int>, GapFault> = flag ? std.Result.Err(GapFault.Only("x")) : std.Result.Ok(first);
+		return switch (outcome) {
+			case Ok(v): v;
+			case Err(_): Gap.sourceSecond();
 		};
 	}
 
@@ -146,15 +146,14 @@ class GapPaths2 {
 		return view.length;
 	}
 
-	// Statement-position try (tryStatementLines, call site 824). V19 bans
-	// `return` inside a try body, so the crossing arrives by assignment.
+	// Statement-position Result switch.
 	public static function tryStatementAssignPath(flag:Bool):Int {
 		var view:ReadOnlyArray<Int> = [];
-		try {
-			if (flag) throw new GapException(GapFault.Only("y"));
-			view = Gap.sourceFirst();
-		} catch (e:GapException) {
-			view = Gap.sourceSecond();
+		final first:ReadOnlyArray<Int> = Gap.sourceFirst();
+		final outcome:std.Result<ReadOnlyArray<Int>, GapFault> = flag ? std.Result.Err(GapFault.Only("y")) : std.Result.Ok(first);
+		switch (outcome) {
+			case Ok(v): view = v;
+			case Err(_): view = Gap.sourceSecond();
 		}
 		return view.length;
 	}

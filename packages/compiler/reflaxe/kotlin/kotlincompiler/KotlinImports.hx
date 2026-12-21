@@ -110,7 +110,7 @@ class KotlinImports {
     public function requireBoringCapture():Void {
         final runtimePackage = RuntimeConfig.requireImportName("module std.Result");
         state.shimsUsed.set("std.Result", true);
-        require(runtimePackage + ".boringCapture");
+        require(runtimePackage + ".captureResult");
     }
 
     /**

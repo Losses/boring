@@ -2639,6 +2639,15 @@ class RustExpr {
                         // slot owns its storage and the closure-shared
                         // binding stays intact. (SharedClosureReturn)
                         retStr = "(*" + retStr + ").clone()";
+                    case TLocal(v) if (argTypes.get(v.name) != null
+                        && StringTools.startsWith(argTypes.get(v.name), "&mut ")
+                        && !isOwnedVecType(ret.t)
+                        && (returnTypeName == null || !StringTools.startsWith(returnTypeName, "&"))
+                        && !alreadyOwnedRendered(retStr)):
+                        // A mutable-ref struct parameter returned by value
+                        // must dereference/clone at the return boundary so the
+                        // signature return type matches (e.g. xxh128_mix32).
+                        retStr = "(*" + retStr + ").clone()";
                     case _:
                 }
                 if (RustType.isTypeParam(ret.t)) {
@@ -22916,6 +22925,7 @@ class RustExpr {
         }
         if (resultType != null && !isTypeCopy(resultType) && !isStringType(resultType)
             && !StringTools.endsWith(text, ".clone()")
+            && !movedOptionBindings.exists(text)
             && switch (stripWrap(branch).expr) {
                 case TField(_, FAnon(_) | FInstance(_, _, _)): true;
                 case TLocal(v): !isTypeCopy(v.t) && !isBorrowedLocal(v);

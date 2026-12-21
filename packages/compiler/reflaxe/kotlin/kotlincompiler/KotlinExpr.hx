@@ -2450,8 +2450,8 @@ class KotlinExpr {
                 addLocalProofs(thenProofs);
                 final thenTextRaw = expr(t);
                 final thenText = switch (stripWrap(t).expr) {
-                    case TArray(_, _) if (isNullType(t.t) && !StringTools.endsWith(thenTextRaw, "!!") && conditionChecksNotNull(c, thenTextRaw)):
-                        thenTextRaw + "!!";
+                    case TArray(_, _) if (isNullType(t.t) && conditionChecksNotNull(c, thenTextRaw)):
+                        KotlinCoerce.coerce(lowerTextPresence(thenTextRaw, MaybeAbsent, t.pos), returnDest(false));
                     case _: thenTextRaw;
                 };
                 restoreExtractions(armExtractions);
@@ -2705,7 +2705,7 @@ class KotlinExpr {
             imports.requireBoringCapture();
             final okType = types.of(rp.ok);
             final errType = types.of(rp.err);
-            return 'fun(${rendered.params})$retStr {\n    return boringCapture<$okType, $errType> {\n        fun __boring_result_fn(): $okType {\n${rendered.body}\n        }\n        __boring_result_fn()\n    }\n}';
+            return 'fun(${rendered.params})$retStr {\n    return captureResult<$okType, $errType> {\n        fun __result_fn(): $okType {\n${rendered.body}\n        }\n        __result_fn()\n    }\n}';
         }
         return 'fun(${rendered.params})$retStr {\n' + rendered.body + '\n}';
     }
@@ -2770,7 +2770,7 @@ class KotlinExpr {
 
     function renderCapturedResult(e:TypedExpr, rp:{ok:Type, err:Type}):String {
         imports.requireBoringCapture();
-        return "boringCapture<" + types.of(rp.ok) + ", " + types.of(rp.err) + "> { " + expr(e) + " }";
+        return "captureResult<" + types.of(rp.ok) + ", " + types.of(rp.err) + "> { " + expr(e) + " }";
     }
 
     function unpackResultArm(e:TypedExpr):{boundVar:Null<TVar>, body:TypedExpr} {
@@ -5936,7 +5936,9 @@ class KotlinExpr {
         // also traverse. (PureAccessDecision)
         if (access == "!!.")
             addProofExpr(subj);
-        final receiverText = access == "!!." ? receiverValue(subj) + "!!" : receiverValue(subj);
+        final receiverText = access == "!!."
+            ? KotlinCoerce.coerce(lowerTextPresence(receiverValue(subj), MaybeAbsent, subj.pos), receiverDest("Method"))
+            : receiverValue(subj);
         if (access == "!!.")
             EmitSink.recordCoerce(subj.pos, "Receiver", "MaybeAbsent", false, "!!");
         final presence = access == "?." ? MaybeAbsent : Present;
@@ -7157,6 +7159,10 @@ class KotlinExpr {
                 return staticRef(cls, name) + "(" + renderedArgs + ")";
             case TField(subj, FEnum(e, ef)):
                 final en = e.get();
+                if (KotlinType.isStdResultEnum(en)) {
+                    imports.requireBoringResult();
+                    return "BoringResult." + ef.name + "(" + renderedArgs + ")";
+                }
                 final owner = state.payloadEnumOwners.get(en.module);
                 if (owner != null) {
                     imports.requireType(en.pack.concat([owner]).join("."), owner);

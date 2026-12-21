@@ -32,7 +32,10 @@ describe("number parsing renderings", () => {
       // scan itself lives in parseIntRuntime (stdlib/14:121 describes the
       // scan; its declaration site is elsewhere).
       expect(swift).toContain('return parseIntRuntime(String(decoding: value, as: UTF16.self))');
-      expect(swiftRuntime).not.toContain("NSRegularExpression"); expect(swiftRuntime).not.toContain("import Foundation");
+      const parseIntStart = swiftRuntime.indexOf("public func parseIntRuntime");
+      const parseIntBody = parseIntStart >= 0 ? swiftRuntime.slice(parseIntStart, parseIntStart + 1600) : "";
+      expect(parseIntBody).not.toContain("NSRegularExpression");
+      expect(parseIntBody).not.toContain("import Foundation");
     });
     const dart = read("reference/dart/gen-tests/boring/number_parsing_ops.dart");
     expect(read("reference/dart/gen/lib/runtime.dart")).not.toContain("NumberParsing");

@@ -55,8 +55,8 @@ describe("std.Fs failure model", () => {
     expect(shim).toContain("FsErrorKind::Unavailable => String::new()");
     expect(shim).toContain("pub enum FsErrorKind");
     expect(shim).toContain("pub fn read_text(path: &UStr) -> Result<UString, FsError>");
-    expect(shim).toContain("pub fn write_text(path: &UStr, data: &UStr) -> Result<(), FsError>");
-    expect(shim).toContain("pub fn make_dirs(path: &UStr) -> Result<(), FsError>");
+    expect(shim).toContain("pub fn write_text(path: &UStr, data: &UStr) -> Result<bool, FsError>");
+    expect(shim).toContain("pub fn make_dirs(path: &UStr) -> Result<bool, FsError>");
     expect(shim).toContain("pub fn read_dir(path: &UStr) -> Result<Vec<UString>, FsError>");
     // The total probes keep their bool shape: a missing path is false.
     expect(shim).toContain("pub fn exists(path: &UStr) -> bool");

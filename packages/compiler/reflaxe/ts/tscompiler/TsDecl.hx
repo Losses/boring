@@ -512,7 +512,8 @@ class TsDecl {
                     name + (a.opt ? "?" : "") + ": " + type;
                 }
             ].join(", ");
-            final ret = types.of(f.ret);
+            final resultRet = TsType.stdResultParams(f.ret);
+            final ret = resultRet != null ? types.of(resultRet.ok) : types.of(f.ret);
             final vis = f.field.isPublic || ValueTypeSupport.operatorOf(abs, f.field) != null ? "export " : "";
             lines.push("");
             lines.push(vis + "function " + f.field.name + "(" + args + "): " + ret + " {");
@@ -961,7 +962,8 @@ class TsDecl {
     }
 
     function decodeBoundaryBodyFragment(cls:ClassType, f:ClassFuncData):SourceOriginFragment {
-        final boundary = StaticFieldHelper.isReadOnlyArrayType(f.ret);
+        final rp = TsType.stdResultParams(f.ret);
+        final boundary = StaticFieldHelper.isReadOnlyArrayType(rp != null ? rp.ok : f.ret);
         expr.setDecodeBoundary(boundary);
         final body = expr.functionBodyFragment(cls, f);
         expr.setDecodeBoundary(false);

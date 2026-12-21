@@ -130,10 +130,12 @@
     },
     {
       "path": "tests/haxe/comparison-plan/identity-swift.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "swift"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/comparison-runtime-observation/hxml/dart.hxml",
@@ -463,38 +465,48 @@
     },
     {
       "path": "tests/haxe/fs-failure-kinds/gen/dart.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "dart"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/fs-failure-kinds/gen/kotlin.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "kotlin"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/fs-failure-kinds/gen/swift.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "swift"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/fs-failure-kinds/gen/ts.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "ts"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/fs-failure-model/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/fs-missing-isdirectory/gen/dart.hxml",
@@ -526,31 +538,39 @@
     },
     {
       "path": "tests/haxe/growth-cross/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/growth-id/gen/rust-nameshape.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/growth-id/gen/rust-rev.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/growth-id/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/kotlin-coerce-arg/kotlin.hxml",
@@ -708,10 +728,12 @@
     },
     {
       "path": "tests/haxe/messageonly-two-in-module/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/output-paths/output-paths.hxml",
@@ -721,24 +743,30 @@
     },
     {
       "path": "tests/haxe/payload-key/gen/rust-faultnames.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/payload-key/gen/rust-rev.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/payload-key/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/perchar-units-hoist/gen/rust.hxml",
@@ -953,9 +981,8 @@
     },
     {
       "path": "tests/haxe/rust-fs-out-of-scope/gen/rust-out-of-scope.hxml",
-      "mode": "reject",
-      "diagnostic": "std.FsError domain is not emitted in this compilation scope",
-      "reason": "designed to reject; the diagnostic is asserted, not a passing compile",
+      "mode": "compile",
+      "reason": "std.Fs now returns Result<T, std.FsError> instead of throwing FsException",
       "targets": [
         "rust"
       ]
@@ -969,9 +996,8 @@
     },
     {
       "path": "tests/haxe/rust-gen-tests-scope/gen/rust-out-of-scope.hxml",
-      "mode": "reject",
-      "diagnostic": "std.FsError domain is not emitted in this compilation scope",
-      "reason": "designed to reject; the diagnostic is asserted, not a passing compile",
+      "mode": "compile",
+      "reason": "std.Fs now returns Result<T, std.FsError> instead of throwing FsException",
       "targets": [
         "rust"
       ]
@@ -1173,10 +1199,12 @@
     },
     {
       "path": "tests/haxe/swift-rt-probe/gen/swift.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "swift"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/swift-runtime-closure/array-only.hxml",
@@ -1264,27 +1292,35 @@
     },
     {
       "path": "tests/haxe/test-main-f32.hxml",
-      "mode": "compile",
-      "targets": []
+      "mode": "reject",
+      "targets": [],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/test-main.hxml",
-      "mode": "compile",
-      "targets": []
+      "mode": "reject",
+      "targets": [],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/throwing-default/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/throwing-default/gen/swift.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "swift"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/throwing-default/oracle.hxml",
@@ -1293,45 +1329,57 @@
     },
     {
       "path": "tests/haxe/try-tail-min/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/try-tail/gen/dart.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "dart"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/try-tail/gen/kotlin.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "kotlin"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/try-tail/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/try-tail/gen/swift.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "swift"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/try-tail/gen/ts.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "ts"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/try-tail/oracle.hxml",
@@ -1521,38 +1569,48 @@
     },
     {
       "path": "tests/haxe/xs-crossmod/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-dead/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/xs-deadcoll/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/xs-generic/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-growth/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-samples/gen/rust.hxml",
@@ -1563,73 +1621,93 @@
     },
     {
       "path": "tests/haxe/xs-scope/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-testmod/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-twoexc-faultnames/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-twoexc-swapped/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-twoexc/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xs-xmod/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V20 BannedTryCatch",
+      "reason": "pre-V20 try/catch fixture; now rejected by Intercept V20 BannedTryCatch"
     },
     {
       "path": "tests/haxe/xt-classemit/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xt-oneexc-nofault/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xt-twoexc-emit-rev/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     },
     {
       "path": "tests/haxe/xt-twoexc-emit/gen/rust.hxml",
-      "mode": "compile",
+      "mode": "reject",
       "targets": [
         "rust"
-      ]
+      ],
+      "diagnostic": "V04 BannedThrow",
+      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
     }
   ]
 }

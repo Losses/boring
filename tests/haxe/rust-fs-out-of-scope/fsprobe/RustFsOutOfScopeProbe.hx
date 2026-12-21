@@ -23,7 +23,7 @@ import std.FsException;
     while the class struct is intentionally not emitted).
 **/
 class RustFsOutOfScopeProbe {
-    public static function read(path:String):String {
+    public static function read(path:String):std.Result<String, std.FsError> {
         return Fs.readText(path);
     }
 

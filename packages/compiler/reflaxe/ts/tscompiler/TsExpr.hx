@@ -646,6 +646,13 @@ class TsExpr {
                 }
                 return switchBindingLines(v, init, depth);
             case TVar(v, init) if (init != null):
+                if (decodeBoundary) {
+                    switch (stripWrap(init).expr) {
+                        case TLocal(src) if (frozenFill.exists(src.id)):
+                            frozenFill.set(v.id, true);
+                        case _:
+                    }
+                }
                 final kw = mutated.exists(v.id) ? "let" : "const";
                 var initText = switch (init.expr) {
                     case TFunction(fn): functionLiteralNamed(v.name, fn);
@@ -5165,11 +5172,11 @@ class TsExpr {
 
     function materializeResultCall(e:TypedExpr):String {
         final rp = TsType.stdResultParams(e.t);
-        imports.runtime("boringCapture");
+        imports.runtime("captureResult");
         if (rp != null) {
-            return "boringCapture<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">(() => " + expr(e) + ")";
+            return "captureResult<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">(() => " + expr(e) + ")";
         }
-        return "boringCapture(() => " + expr(e) + ")";
+        return "captureResult(() => " + expr(e) + ")";
     }
 
     function resultReturnLines(ret:TypedExpr, depth:Int):Null<Array<String>> {
@@ -5179,7 +5186,12 @@ class TsExpr {
                 switch (stripWrap(fn).expr) {
                     case TField(_, FEnum(en, ef)) if (TsType.isStdResultEnum(en.get())):
                         if (ef.name == "Ok") {
-                            return [indent(depth) + "return " + expr(arg) + ";"];
+                            switch (stripWrap(arg).expr) {
+                                case TLocal(v) if (frozenFill.exists(v.id)):
+                                    return [indent(depth) + "return Object.freeze(" + localName(v) + ");"];
+                                case _:
+                                    return [indent(depth) + "return " + expr(arg) + ";"];
+                            }
                         }
                         if (ef.name == "Err") {
                             imports.runtime("_BoringErr");

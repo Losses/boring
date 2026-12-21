@@ -78,14 +78,14 @@ class BoringException implements Exception {
 }
 
 /// Runtime toggle controlling whether BoringThrownErr captures StackTrace.current.
-bool boringCaptureStack = false;
+bool captureStack = false;
 
-void setBoringCaptureStack(bool enabled) {
-  boringCaptureStack = enabled;
+void setCaptureStack(bool enabled) {
+  captureStack = enabled;
 }
 
-bool getBoringCaptureStack() {
-  return boringCaptureStack;
+bool getCaptureStack() {
+  return captureStack;
 }
 
 /// Lightweight carrier thrown by zero-allocation std.Result Err paths.
@@ -97,7 +97,7 @@ class BoringThrownErr implements Exception {
 
   BoringThrownErr(this.payload, this.origin, [List<String>? trail])
       : trail = trail ?? <String>[],
-        stack = boringCaptureStack ? StackTrace.current : null;
+        stack = captureStack ? StackTrace.current : null;
 
   BoringThrownErr pushTrace(String site) {
     trail.add(site);
@@ -122,7 +122,7 @@ final class BoringErr<T, E> extends BoringResult<T, E> {
 
 /// Materializes a zero-allocation Result-returning call into BoringResult.
 /// Catches only BoringThrownErr so unrelated Dart Errors propagate untouched.
-BoringResult<T, E> boringCapture<T, E>(T Function() fn) {
+BoringResult<T, E> captureResult<T, E>(T Function() fn) {
   try {
     return BoringOk<T, E>(fn());
   } on BoringThrownErr catch (ex) {

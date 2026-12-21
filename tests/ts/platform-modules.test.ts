@@ -31,20 +31,20 @@ describe("std.Fs lowering", () => {
     expect(source).not.toMatch(/from "node:fs"/);
   });
 
-  test("a host without the module probe raises FsException(Unavailable)", () => {
+  test("a host without the module probe raises _BoringErr(Unavailable)", () => {
     const source = readGeneratedTest("boring/PlatformOps.test.ts");
     expect(source).toContain(
-      'throw new FsException({ kind: "Unavailable", operation: "readText", path: p })',
+      'throw new _BoringErr({ kind: "Unavailable", operation: "readText", path: p }, "std/Fs.hx:0")',
     );
   });
 
   test("a host failure maps to the normalized FsError kind", () => {
     const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain('if (code === "ENOENT") { throw new FsException({ kind: "NotFound"');
-    expect(source).toContain('if (code === "ENOTDIR") { throw new FsException({ kind: "NotDirectory"');
+    expect(source).toContain('if (code === "ENOENT") { throw new _BoringErr({ kind: "NotFound"');
+    expect(source).toContain('if (code === "ENOTDIR") { throw new _BoringErr({ kind: "NotDirectory"');
     expect(source).toContain('if (code === "EACCES" || code === "EPERM")');
     expect(source).toContain('kind: "PermissionDenied"');
-    expect(source).toContain('if (code === "EISDIR") { throw new FsException({ kind: "IsDirectory"');
+    expect(source).toContain('if (code === "EISDIR") { throw new _BoringErr({ kind: "IsDirectory"');
   });
 
   test("isDirectory answers false for every stat failure and never raises", () => {

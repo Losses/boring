@@ -4106,11 +4106,11 @@ class RustDecl {
                 "#[test]",
                 'fn $snake() {',
                 '    testlib::run("${escapeRustString(id)}", "${escapeRustString(runnerName)}", || {',
-                '        let __boring_test_result: Result<$okTy, $errTy> = (|| {',
+                '        let __test_result: Result<$okTy, $errTy> = (|| {',
             ].concat(indented).concat([
                 "        })();",
-                "        if let Err(__boring_test_err) = __boring_test_result {",
-                '            panic!("{:?}", __boring_test_err);',
+                "        if let Err(__test_err) = __test_result {",
+                '            panic!("{:?}", __test_err);',
                 "        }",
                 "    });",
                 "}"

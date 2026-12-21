@@ -1863,10 +1863,10 @@ class KotlinDecl {
                 KotlinTestMeta.annotationUsage,
                 '    fun ${KotlinNameEscape.escape(f.field.name)}() {',
                 '        Test.run("${escapeKotlinString(id)}", "${escapeKotlinString(runnerName)}") {',
-                '            fun __boring_test_body(): $okType {',
+                '            fun __test_body(): $okType {',
             ].concat(indented).concat([
                 "            }",
-                "            __boring_test_body()",
+                "            __test_body()",
                 "        }",
                 "    }"
             ]);

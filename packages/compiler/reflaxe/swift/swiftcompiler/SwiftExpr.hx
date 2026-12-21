@@ -165,6 +165,9 @@ class SwiftExpr {
     // wrapper or a null-literal initializer): their reads compare against
     // nil live. (NonOptionalNilComparison)
     final optionalBindingLocals:Map<Int, Bool> = [];
+    // Locals compared against null in the enclosing function body keep their
+    // optional Swift annotation even when initialized from a non-null expression.
+    final localsComparedToNull:Map<Int, Bool> = [];
 
     /** Stable Swift container representation selected by each local declaration. */
     final localArrayBindingStorages:Map<Int, SwiftArrayStorage> = [];
@@ -250,6 +253,7 @@ class SwiftExpr {
 
     /** Return type of the function currently being lowered; null outside function context. */
     var currentReturnType:Null<Type> = null;
+    var nonThrowingClosureDepth:Int = 0;
     var suppressHostEdgeCapture = false;
 
     public function new(imports:SwiftImports, types:SwiftType) {
@@ -787,7 +791,7 @@ class SwiftExpr {
             case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t) && isDirectResultCall(init)):
                 imports.runtime("BoringResult");
                 final kw = mutated.exists(v.id) ? "var" : "let";
-                final cap = (currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try boringCaptureThrowing" : "boringCapture";
+                final cap = (nonThrowingClosureDepth == 0 && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try captureResultThrowing" : "captureResult";
                 return [indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = " + cap + " { return try " + expr(stripResultCasts(init)) + " }"];
             case TVar(v, init) if (init != null && isStringBufToStringCall(init)):
                 return stringBufToStringBindingLines(v, stripWrap(init), depth);
@@ -832,7 +836,8 @@ class SwiftExpr {
                 };
                 final optionalNullAnnotation = nullLiteralInit && coalescing == null && !isNullLeafType(localType);
                 final provenNonOptionalInit = !mutated.exists(v.id) && coalescing == null && !nullLiteralInit
-                    && isNullLeafType(localType) && swiftPresence(init) == Present;
+                    && isNullLeafType(localType) && swiftPresence(init) == Present
+                    && !localsComparedToNull.exists(v.id);
                 final annotatedType = provenNonOptionalInit ? switch (localType) {
                     case TAbstract(a, [inner]) if (a.get().pack.length == 0 && a.get().name == "Null"): inner;
                     case _: localType;
@@ -1097,7 +1102,7 @@ class SwiftExpr {
         // 'if let x = x {' makes the Swift binding non-optional inside the
         // branch, so value uses render bare.
         final shadow = ifLetLocalGuard(c);
-        final bindKw = shadow != null && mutated.exists(shadow.id) ? "var " : "let ";
+        final bindKw = shadow != null && bodyMutatesLocal(statementsOf(t), shadow.id) ? "var " : "let ";
         final header = shadow == null ? folded : (bodyUsesLocal(statementsOf(t), shadow.id) ? bindKw + shadow.name + " = " + shadow.name : "let _ = " + shadow.name);
         final out = [indent(depth) + "if " + header + " {"];
         final trueSnapshot = saveNarrowed();
@@ -1347,6 +1352,68 @@ class SwiftExpr {
         return found;
     }
 
+    /** Whether a statement list mutates the given local binding itself (so an
+        'if let x = x' shadow only upgrades to 'var' when needed). */
+    function bodyMutatesLocal(stmts:Array<TypedExpr>, id:Int):Bool {
+        var found = false;
+        function scan(e:TypedExpr):Void {
+            if (found || e == null)
+                return;
+            switch (e.expr) {
+                case TBinop(OpAssign, t, _) | TBinop(OpAssignOp(_), t, _):
+                    switch (stripWrap(t).expr) {
+                        case TLocal(v) if (v.id == id): found = true;
+                        case TField(subj, FInstance(_, _, _)) | TField(subj, FAnon(_)):
+                            final v = SwiftInoutParams.rootLocal(subj);
+                            if (v != null && v.id == id && !isClassInstanceType(v.t))
+                                found = true;
+                        case TArray(arr, _):
+                            final receiver = mapBackingReceiver(arr);
+                            switch (stripWrap(receiver == null ? arr : receiver).expr) {
+                                case TLocal(v) if (v.id == id && (!isClassInstanceType(v.t) || isBytesLeafType(v.t))):
+                                    found = true;
+                                case _:
+                            }
+                        case _:
+                    }
+                case TUnop(OpIncrement, _, t) | TUnop(OpDecrement, _, t):
+                    switch (stripWrap(t).expr) {
+                        case TLocal(v) if (v.id == id): found = true;
+                        case _:
+                    }
+                case TCall(fn, args):
+                    for (i in 0...args.length) {
+                        if (SwiftInoutParams.isMutatingCallArg(fn, i)) {
+                            final v = SwiftInoutParams.rootLocal(args[i]);
+                            if (v != null && v.id == id)
+                                found = true;
+                        }
+                    }
+                    switch (fn.expr) {
+                        case TField(subj, FInstance(_, _, cf)):
+                            final n = cf.get().name;
+                            final mutates = (isStringBuf(subj) && (n == "add" || n == "addChar"))
+                                || n == "push" || n == "pop" || n == "shift" || n == "unshift"
+                                || n == "splice" || n == "set" || n == "insert" || n == "remove" || n == "clear";
+                            if (mutates) {
+                                switch (stripWrap(subj).expr) {
+                                    case TLocal(v) if (v.id == id && (isStringBuf(subj) || !isClassInstanceType(v.t) || isBytesLeafType(v.t))):
+                                        found = true;
+                                    case _:
+                                }
+                            }
+                        case _:
+                    }
+                case _:
+            }
+            if (!found)
+                haxe.macro.TypedExprTools.iter(e, scan);
+        }
+        for (st in stmts)
+            scan(st);
+        return found;
+    }
+
     /** The local operand of a two-sided comparison whose other side is null. */
     function nullGuardLocal(a:TypedExpr, b:TypedExpr):Null<TypedExpr> {
         if (isNullExpr(b))
@@ -1435,11 +1502,13 @@ class SwiftExpr {
         if (stmts.length > 0 && switch (stripWrap(stmts[stmts.length - 1]).expr) { case TSwitch(_): true; case _: false; }) {
             final last = stmts[stmts.length - 1];
             final out = ["({ () -> " + types.of(last.t) + " in"];
+            nonThrowingClosureDepth += 1;
             for (s in stmts.slice(0, stmts.length - 1))
                 for (line in stmtLines(s, 1))
                     out.push(line);
             for (line in switchReturn(last, 1))
                 out.push(line);
+            nonThrowingClosureDepth -= 1;
             out.push("})()");
             return out.join("\n");
         }
@@ -1449,6 +1518,7 @@ class SwiftExpr {
         // Keep the typer's extraction local. Substituting it with the
         // payload label leaves forwarding declarations as `let text = text`;
         // rendering TEnumParameter instead performs a scoped enum match.
+        nonThrowingClosureDepth += 1;
         for (s in stmts.slice(0, stmts.length - 1))
             for (line in stmtLines(s, 1))
                 out.push(line);
@@ -1461,6 +1531,7 @@ class SwiftExpr {
         // read-only array whenever one was present. Consumers that need a read-only
         // boundary already apply it around the whole IIFE.
         out.push(indent(1) + "return " + expr(value));
+        nonThrowingClosureDepth -= 1;
         out.push("})()");
         return out.join("\n");
     }
@@ -5220,7 +5291,7 @@ class SwiftExpr {
                 return key == "Fs.readDir" ? arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")") : text;
             imports.runtime("BoringResult");
             final inner = key == "Fs.readDir" ? arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")") : text;
-            return "(boringCapture { return try " + inner + " } as " + types.of(ret) + ")";
+            return "(captureResult { return try " + inner + " } as " + types.of(ret) + ")";
         }
         if (ret != null && arrayElementType(ret) != null) {
             return arrayRuntimeText(SwiftRuntime.ARRAY_CLASS + "(" + text + ")");
@@ -5636,7 +5707,7 @@ class SwiftExpr {
                 final d = target == null ? null : DefaultArgExpander.defaultAt(target.c, target.n, i);
                 if (p != null && SwiftType.isStdResultType(p) && isDirectResultCall(args[i])) {
                     imports.runtime("BoringResult");
-                    "boringCapture { return try " + expr(stripResultCasts(args[i])) + " }";
+                    "captureResult { return try " + expr(stripResultCasts(args[i])) + " }";
                 } else if (p != null && StaticFieldHelper.isReadOnlyArrayType(p)) {
                     if (d != null && isNullLiteral(args[i]))
                         defaultArgText(d, p);
@@ -5981,9 +6052,12 @@ class SwiftExpr {
             var text:String;
             if (fieldType != null && SwiftType.isStdResultType(fieldType) && isDirectResultCall(value)) {
                 imports.runtime("BoringResult");
-                text = "boringCapture { return try " + expr(stripResultCasts(value)) + " }";
+                text = "captureResult { return try " + expr(stripResultCasts(value)) + " }";
             } else {
-                text = fieldType != null && !isNullLeafType(fieldType) && swiftPresence(value) != Present ? expr(value) + "!" : expr(value);
+                text = fieldType != null
+                    ? SwiftCoerce.coerce({ text: expr(value), storage: null, presence: swiftPresence(value) != Present ? MaybeAbsent : Present, errorDomain: null, unit: null, origin: null, pos: value.pos },
+                        { type: fieldType, admitsAbsence: isNullLeafType(fieldType), role: Assignment(""), errorSlot: null })
+                    : expr(value);
             }
             parts.push(name + ": " + text);
         }
@@ -6704,7 +6778,7 @@ class SwiftExpr {
                     final kw = mutated.exists(v.id) ? "var" : "let";
                     if (SwiftType.isStdResultType(v.t) && isDirectResultCall(init)) {
                         imports.runtime("BoringResult");
-                        final cap = (currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try boringCaptureThrowing" : "boringCapture";
+                        final cap = (nonThrowingClosureDepth == 0 && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try captureResultThrowing" : "captureResult";
                         out.push(indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = " + cap + " { return try " + expr(stripResultCasts(init)) + " }");
                     } else {
                         if ((isNullLeafType(v.t) || isNullLeafType(init.t)) && coalescingSiteFor(init) == null && swiftPresence(init) == Present) {
@@ -7480,6 +7554,14 @@ class SwiftExpr {
                     optionalBindingLocals.set(v.id, true);
                 }
                 PolicyQueries.noteFpInt64Init(v, init, fpInt64Halves);
+            case TBinop(OpEq | OpNotEq, l, r):
+                final target = nullGuardLocal(l, r);
+                if (target != null) {
+                    switch (stripWrap(target).expr) {
+                        case TLocal(v): localsComparedToNull.set(v.id, true);
+                        case _:
+                    }
+                }
             case TBinop(OpAssign, t, _) | TBinop(OpAssignOp(_), t, _):
                 switch (t.expr) {
                     case TLocal(v): markMutated(v);
@@ -7672,6 +7754,7 @@ class SwiftExpr {
         swiftUnusedLocals.clear();
         swiftShadowedLocals.clear();
         optionalBindingLocals.clear();
+        localsComparedToNull.clear();
         assignedLocalNames.clear();
         localFunctions.clear();
         localFunctionThrows.clear();
@@ -8425,7 +8508,8 @@ class SwiftExpr {
                 final retText = if (okType != null && StaticFieldHelper.isReadOnlyArrayType(okType)) {
                     arrayBoundaryText(ctor.arg, okType);
                 } else if (okType != null && !isNullLeafType(okType) && isNullLeafType(ctor.arg.t) && swiftPresence(ctor.arg) != Present) {
-                    expr(ctor.arg) + "!";
+                    SwiftCoerce.coerce({ text: expr(ctor.arg), storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, pos: ctor.arg.pos },
+                        { type: okType, admitsAbsence: false, role: Return(""), errorSlot: null });
                 } else if (okType != null && isIntType(emittedType(ctor.arg)) && isFloatLeafType(okType)) {
                     intToFloatText(expr(ctor.arg));
                 } else {

@@ -6466,7 +6466,7 @@ class DartExpr {
         if (rp == null) {
             return expr(e);
         }
-        final capture = runtimeName("boringCapture") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">";
+        final capture = runtimeName("captureResult") + "<" + types.of(rp.ok) + ", " + types.of(rp.err) + ">";
         switch (stripWrap(e).expr) {
             case TCall(fn, args) if (args.length > 0):
                 final isInlineStatic = switch (stripWrap(fn).expr) {
@@ -6479,7 +6479,7 @@ class DartExpr {
                 if (isInlineStatic) {
                     return capture + "(() => " + expr(e) + ")";
                 }
-                // Evaluate arguments outside the boringCapture closure so Dart's
+                // Evaluate arguments outside the captureResult closure so Dart's
                 // flow-analysis non-null promotion on outer locals is preserved.
                 final fnParams = switch (Context.follow(fn.t)) {
                     case TFun(params, _): params;

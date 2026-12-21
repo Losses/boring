@@ -174,16 +174,14 @@ class Piece2AllocElision {
     public static function buildMapUseInCatch():Int {
         final b:SortedMapBuilder<Int, Int> = SortedMap.builder();
         b.put(1, 10);
-        var out = 0;
-        try {
-            final snap = b.build();
-            if (snap.size() == 1) throw new ProbeException(Boom);
-            out = snap.size();
-        } catch (e:ProbeException) {
-            b.put(2, 20);
-            out = b.build().size();
-        }
-        return out;
+        final snap = b.build();
+        final outcome:std.Result<Int, ProbeErrorKind> = snap.size() == 1 ? std.Result.Err(Boom) : std.Result.Ok(snap.size());
+        return switch (outcome) {
+            case Ok(v): v;
+            case Err(_):
+                b.put(2, 20);
+                b.build().size();
+        };
     }
 
     public static function run():Bool {

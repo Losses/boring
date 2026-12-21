@@ -15,11 +15,6 @@
 // under the guarded classpaths.
 // @only-in: precision:binary64 registry.Main
 // @only-in: target:rust tests.EscapingTraitIdentityTests
-// @only-in: target:rust boring.ResultBasics
-// @only-in: target:ts boring.ResultBasics
-// @only-in: target:kotlin boring.ResultBasics
-// @only-in: target:dart boring.ResultBasics
-// @only-in: target:swift boring.ResultBasics
 // @dormant: rust tests.E0308FiTests
 // @only-in: precision:f32 tests.f32.PrintedFloatTests
 {
@@ -590,6 +585,7 @@
     },
     "kotlin": {
       "types": [
+        "tests.ResultTestReturnTests",
         "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
@@ -1705,6 +1701,7 @@
     },
     "rust": {
       "types": [
+        "tests.ResultTestReturnTests",
         "boring.ResultBasics",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -2269,6 +2266,7 @@
     },
     "swift": {
       "types": [
+        "tests.ResultTestReturnTests",
         "boring.ResultBasics",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -2824,6 +2822,8 @@
     },
     "kotlin-f32": {
       "types": [
+        "boring.ResultBasics",
+        "tests.ResultTestReturnTests",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
         "boring.BinaryWriter",
@@ -3385,6 +3385,8 @@
     },
     "rust-f32": {
       "types": [
+        "boring.ResultBasics",
+        "tests.ResultTestReturnTests",
         "boring.BinaryReader",
         "boring.BinaryWriter",
         "boring.DataClassStringCompare",
@@ -3947,6 +3949,8 @@
     },
     "swift-f32": {
       "types": [
+        "boring.ResultBasics",
+        "tests.ResultTestReturnTests",
         "boring.BytesOps",
         "tests.BytesTests",
         "tests.StringCodecTests",

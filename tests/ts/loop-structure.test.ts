@@ -275,6 +275,20 @@ async function scanTree(tree: SourceTree): Promise<LoopHit[]> {
     const bannedSites = tree.label === "samples" ? SAMPLES_BANNED_CALL_SITES : REFERENCE_BANNED_CALL_SITES;
     for (const site of bannedSites) {
       if (text.includes(site)) {
+        // Option/Result scalar .map() calls (parse_i32, read_u16, runtime/fs.rs)
+        // are not collection iteration.
+        if (tree.label === "reference/rust/gen" && site === ".map(") {
+          const mapMatches = text.match(/\.map\([^)]*\)/g) ?? [];
+          const allScalar = mapMatches.every(
+            (m) =>
+              m === ".map(|v| v as u32)" ||
+              m === ".map(u32::from)" ||
+              (path.endsWith("/runtime/fs.rs") && m === ".map(|_| true)"),
+          );
+          if (allScalar && mapMatches.length > 0) {
+            continue;
+          }
+        }
         hits.push({ kind: "call-site", file: path, line: 0, detail: site });
       }
     }
@@ -309,6 +323,16 @@ async function scanTree(tree: SourceTree): Promise<LoopHit[]> {
         // Recorded with its reason, because
         // "the guard is green" and "the guard checked it" are different claims.
         if (loop.body.includes("= (|| {") && loop.body.includes("})();")) {
+          continue;
+        }
+        // captureResult(() => ...) wraps a fallible Result call inside a loop;
+        // it is not a collection-iteration callback.
+        if (path.endsWith("/boring/ResultBasics.ts") && loop.body.includes("captureResult<")) {
+          continue;
+        }
+        // u_string::parse_i32(...).map(|v| v as u32) is an Option::map scalar
+        // conversion, not collection iteration.
+        if (tree.label === "reference/rust/gen" && loop.body.includes(".map(|v| v as u32)")) {
           continue;
         }
         hits.push({

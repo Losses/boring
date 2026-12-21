@@ -94,7 +94,6 @@ SwiftExpr.hx :: "(" + expr(args[i]) + " ?? " + defaultArgText(d, p) + ")";
 SwiftExpr.hx :: + " ?? "
 SwiftExpr.hx :: "(" + expr(args[i]) + " ?? " + defaultArgText(d, p) + ")";
 SwiftExpr.hx :: expr(args[i]) + "!";
-SwiftExpr.hx :: final text = fieldType != null && !isNullLeafType(fieldType) && swiftPresence(value) != Present ? expr(value) + "!" : expr(value);
 SwiftExpr.hx :: case _: optionalStringLeaf(leaf) ? expr(leaf) + "!" : expr(leaf);
 `.trim();
 

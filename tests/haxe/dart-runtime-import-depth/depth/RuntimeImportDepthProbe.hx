@@ -22,12 +22,13 @@ import std.Process;
 **/
 class RuntimeImportDepthProbe {
 	public static function main():Void {
-		try {
-			throw new DepthFault("runtime");
-		} catch (e:DepthFault) {
-			if (e.tag == null || Process.args() == null) {
-				throw new DepthFault("platform");
-			}
+		final outcome:std.Result<Int, DepthFault> = Err(new DepthFault("runtime"));
+		switch (outcome) {
+			case Ok(_):
+			case Err(e):
+				if (e.tag == null || Process.args() == null) {
+					return;
+				}
 		}
 	}
 }

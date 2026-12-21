@@ -102,8 +102,8 @@ check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPip
 check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
 
 // Error origin, trail, and stack toggle
-setBoringCaptureStack(false)
-check(!getBoringCaptureStack(), "boringCaptureStack starts false")
+setCaptureStack(false)
+check(!getCaptureStack(), "captureStack starts false")
 do {
     _ = try ResultBasics.outerPipeline(-2)
     check(false, "ResultBasics.outerPipeline(-2) should throw")
@@ -120,8 +120,8 @@ do {
     check(false, "ResultBasics.outerPipeline(-2) threw non-BoringThrownErr: \(error)")
 }
 
-setBoringCaptureStack(true)
-check(getBoringCaptureStack(), "boringCaptureStack toggles true")
+setCaptureStack(true)
+check(getCaptureStack(), "captureStack toggles true")
 do {
     _ = try ResultBasics.validatePositive(-9)
     check(false, "ResultBasics.validatePositive(-9) should throw")
@@ -130,11 +130,11 @@ do {
 } catch {
     check(false, "ResultBasics.validatePositive(-9) threw unexpected: \(error)")
 }
-setBoringCaptureStack(false)
-check(!getBoringCaptureStack(), "boringCaptureStack reset to false")
+setCaptureStack(false)
+check(!getCaptureStack(), "captureStack reset to false")
 
 // Zero error
-check(rbStr(ResultBasics.describeOuterResult(boringCapture { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
+check(rbStr(ResultBasics.describeOuterResult(captureResult { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
 
 // Single-evaluation propagate side effect
 let evalOk = ResultBasics.countEvalTry_(4)

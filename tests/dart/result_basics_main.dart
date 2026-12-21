@@ -16,15 +16,15 @@ void main() {
   _expect(okVal is int, 'validatePositive returns raw int');
   _expect(okVal == 5, 'validatePositive(5) == 5');
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.validatePositive(5))) == 'ok:5',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.validatePositive(5))) == 'ok:5',
     'describeLeafResult ok:5',
   );
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.validatePositive(-3))) == 'neg:-3',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.validatePositive(-3))) == 'neg:-3',
     'describeLeafResult neg:-3',
   );
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.validatePositive(101))) == 'big:101',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.validatePositive(101))) == 'big:101',
     'describeLeafResult big:101',
   );
 
@@ -32,7 +32,7 @@ void main() {
   _expect(rb.doublePositive(4) == 8, 'doublePositive(4) == 8');
   _expect(rb.chainSameDomain(4) == 9, 'chainSameDomain(4) == 9');
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.chainSameDomain(-2))) == 'neg:-2',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.chainSameDomain(-2))) == 'neg:-2',
     'chainSameDomain(-2) neg:-2',
   );
 
@@ -41,30 +41,30 @@ void main() {
   _expect(rb.outerPipelineClosure(4) == 90, 'outerPipelineClosure(4) == 90');
   _expect(rb.outerPipelineCtor(4) == 90, 'outerPipelineCtor(4) == 90');
   _expect(
-    rb.describeOuterResult(runtime.boringCapture<int, rb.OuterError>(() => rb.outerPipeline(0))) == 'zero',
+    rb.describeOuterResult(runtime.captureResult<int, rb.OuterError>(() => rb.outerPipeline(0))) == 'zero',
     'outerPipeline(0) zero',
   );
   _expect(
-    rb.describeOuterResult(runtime.boringCapture<int, rb.OuterError>(() => rb.outerPipeline(-3))) == 'leaf:neg:-3',
+    rb.describeOuterResult(runtime.captureResult<int, rb.OuterError>(() => rb.outerPipeline(-3))) == 'leaf:neg:-3',
     'outerPipeline(-3) leaf:neg:-3',
   );
   _expect(
-    rb.describeOuterResult(runtime.boringCapture<int, rb.OuterError>(() => rb.outerPipelineClosure(-3))) == 'leaf:neg:-3',
+    rb.describeOuterResult(runtime.captureResult<int, rb.OuterError>(() => rb.outerPipelineClosure(-3))) == 'leaf:neg:-3',
     'outerPipelineClosure(-3) leaf:neg:-3',
   );
   _expect(
-    rb.describeOuterResult(runtime.boringCapture<int, rb.OuterError>(() => rb.outerPipelineCtor(150))) == 'leaf:big:150',
+    rb.describeOuterResult(runtime.captureResult<int, rb.OuterError>(() => rb.outerPipelineCtor(150))) == 'leaf:big:150',
     'outerPipelineCtor(150) leaf:big:150',
   );
 
   // 4. Nested propagate
   _expect(rb.sumNested(3, 4) == 11, 'sumNested(3, 4) == 11');
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.sumNested(-1, 4))) == 'neg:-1',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.sumNested(-1, 4))) == 'neg:-1',
     'sumNested(-1, 4) neg:-1',
   );
   _expect(
-    rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.sumNested(3, -5))) == 'neg:-5',
+    rb.describeLeafResult(runtime.captureResult<int, rb.LeafError>(() => rb.sumNested(3, -5))) == 'neg:-5',
     'sumNested(3, -5) neg:-5',
   );
 
@@ -95,7 +95,7 @@ void main() {
   _expect(rb.localStoredResult(150) == -2, 'localStoredResult(150) == -2');
 
   // 7. BoringThrownErr origin, trail, and runtime stack capture toggle
-  _expect(runtime.getBoringCaptureStack() == false, 'default boringCaptureStack is false');
+  _expect(runtime.getCaptureStack() == false, 'default captureStack is false');
   runtime.BoringThrownErr? leafErr;
   try {
     rb.validatePositive(-3);
@@ -108,15 +108,15 @@ void main() {
   _expect(leafErr.trail.isEmpty, 'leaf trail is empty');
 
   runtime.BoringThrownErr? stackErr;
-  runtime.setBoringCaptureStack(true);
+  runtime.setCaptureStack(true);
   try {
     rb.validatePositive(-3);
   } on runtime.BoringThrownErr catch (ex) {
     stackErr = ex;
   } finally {
-    runtime.setBoringCaptureStack(false);
+    runtime.setCaptureStack(false);
   }
-  _expect(runtime.getBoringCaptureStack() == false, 'boringCaptureStack reset to false');
+  _expect(runtime.getCaptureStack() == false, 'captureStack reset to false');
   _expect(stackErr != null && stackErr.stack != null, 'stack populated when toggle is true');
 
   runtime.BoringThrownErr? outerErr;
@@ -133,13 +133,13 @@ void main() {
   // 8. Non-BoringThrownErr Dart Error propagates untouched
   var sawStateError = false;
   try {
-    runtime.boringCapture<int, rb.LeafError>(() {
+    runtime.captureResult<int, rb.LeafError>(() {
       throw StateError('boom');
     });
   } on StateError catch (_) {
     sawStateError = true;
   }
-  _expect(sawStateError, 'boringCapture rethrows StateError untouched');
+  _expect(sawStateError, 'captureResult rethrows StateError untouched');
 
   print('all $_checks dart result_basics checks passed');
 }
