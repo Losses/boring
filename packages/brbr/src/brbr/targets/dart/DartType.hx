@@ -182,7 +182,7 @@ class DartType {
 			case TTypeRef(target):
 				of(target);
 			case TError:
-				fail(t);
+				"Object?";
 		};
 	}
 
@@ -192,8 +192,12 @@ class DartType {
 				"String";
 			case "haxe.Exception":
 				runtimeExceptionTypeRef();
+			case "EReg":
+				imports.runtime("EReg");
+				var p = imports.runtimePrefix();
+				p.length > 0 ? p + ".EReg" : "EReg";
 			case "std.StringBuf", "StringBuf":
-				"List<int>";
+				"StringBuffer";
 			case "Array" if (params.length == 1):
 				"List<" + of(params[0]) + ">";
 			case "haxe.io.Bytes":
@@ -306,8 +310,14 @@ class DartType {
 			return false;
 		}
 		return switch (IrQueries.follow(t, symtab)) {
+			case TNull(inner): isListType(inner, symtab);
 			case TClass(fullName, _): fullName == "Array";
-			case TAbstract(fullName, _, _): fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray";
+			case TAbstract(fullName, params, _):
+				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
+					isListType(params[0], symtab);
+				} else {
+					fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray";
+				}
 			case _: false;
 		};
 	}
@@ -356,7 +366,10 @@ class DartType {
 		if (elemType == null) {
 			return "<Object?>[]";
 		}
-		return "<" + of(elemType) + ">[]";
+		return switch (elemType) {
+			case TError: "<Object?>[]";
+			case _: "<" + of(elemType) + ">[]";
+		};
 	}
 
 	/** Resolves the declaring module path for a fully-qualified type name. */

@@ -85,6 +85,7 @@ class DartExpr {
 	var currentFieldName:Null<String>;
 	var currentFuncReturnsNullable:Bool;
 	var currentFuncReturnsVoid:Bool;
+	var currentFuncRetTy:Null<IrType>;
 	var currentResultOk:Null<IrType>;
 	var currentResultErr:Null<IrType>;
 	var valueTypeReceiverId:Int;
@@ -143,6 +144,7 @@ class DartExpr {
 		this.currentFieldName = null;
 		this.currentFuncReturnsNullable = false;
 		this.currentFuncReturnsVoid = false;
+		this.currentFuncRetTy = null;
 		this.currentResultOk = null;
 		this.currentResultErr = null;
 		this.valueTypeReceiverId = -1;
@@ -407,6 +409,46 @@ class DartExpr {
 
 	public function coalescedBodyFields(cls:IrClassDecl, funcFields:Array<brbr.targets.dart.DartDecl.DartMethodEntry>):Array<String> {
 		var out:Array<String> = [];
+		if (cls.ctor == null) {
+			return out;
+		}
+		var ctorFunc = switch (cls.ctor.kind) {
+			case IFKMethod(fn): fn;
+			case _: null;
+		};
+		if (ctorFunc == null || ctorFunc.body == null) {
+			return out;
+		}
+		var stmts = PolicyQueries.statementsOf(ctorFunc.body);
+		var inBody = false;
+		var i = 0;
+		while (i < stmts.length) {
+			var st = stmts[i];
+			switch (st.kind) {
+				case ECall(callee, _):
+					switch (callee.kind) {
+						case EConst(ICSuper): inBody = true;
+						case _: inBody = true;
+					}
+				case EBinOp(BOAssign, lhs, rhs):
+					switch (lhs.kind) {
+						case EField(target, fieldName, false):
+							switch (target.kind) {
+								case EConst(ICThis):
+									if (inBody || referencesThis(rhs)) {
+										if (out.indexOf(fieldName) < 0) {
+											out.push(fieldName);
+										}
+									}
+								case _: inBody = true;
+							}
+						case _: inBody = true;
+					}
+				case _:
+					inBody = true;
+			}
+			i = i + 1;
+		}
 		return out;
 	}
 
@@ -419,6 +461,7 @@ class DartExpr {
 		var savedField = currentFieldName;
 		var savedNullable = currentFuncReturnsNullable;
 		var savedVoid = currentFuncReturnsVoid;
+		var savedRetTy = currentFuncRetTy;
 		var savedOk = currentResultOk;
 		var savedErr = currentResultErr;
 		var savedMutated = mutatedIds.copy();
@@ -430,6 +473,7 @@ class DartExpr {
 		currentFieldName = f.name;
 		currentFuncReturnsNullable = DartType.isNullableType(func.retTy);
 		currentFuncReturnsVoid = isVoidType(func.retTy);
+		currentFuncRetTy = func.retTy;
 		var rp = DartType.stdResultParams(func.retTy, view.symtab);
 		currentResultOk = rp != null ? rp.ok : null;
 		currentResultErr = rp != null ? rp.err : null;
@@ -448,6 +492,7 @@ class DartExpr {
 		currentFieldName = savedField;
 		currentFuncReturnsNullable = savedNullable;
 		currentFuncReturnsVoid = savedVoid;
+		currentFuncRetTy = savedRetTy;
 		currentResultOk = savedOk;
 		currentResultErr = savedErr;
 		restoreIntArray(mutatedIds, savedMutated);
@@ -518,7 +563,7 @@ class DartExpr {
 							case EField(target, fieldName, false):
 								switch (target.kind) {
 									case EConst(ICThis):
-										var dartField = DartDecl.dartSafeName(fieldName);
+										var dartField = resolveInstanceMemberName(TClass(cls.fullName, []), fieldName);
 										var rhsText = expr(rhs);
 										var isSimpleParam = false;
 										switch (rhs.kind) {
@@ -621,6 +666,97 @@ class DartExpr {
 		};
 	}
 
+	function isSelfReferencingFuncInit(varId:Int, init:IrExpr):Bool {
+		return switch (init.kind) {
+			case EFunction(fn): fn.body != null && referencesLocal(fn.body, varId);
+			case EMeta(_, inner): isSelfReferencingFuncInit(varId, inner);
+			case _: false;
+		};
+	}
+
+	function referencesLocal(e:IrExpr, varId:Int):Bool {
+		return switch (e.kind) {
+			case ELocal(v): v.id == varId;
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (referencesLocal(stmts[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(c, t, el):
+				referencesLocal(c, varId) || referencesLocal(t, varId) || (el != null && referencesLocal(el, varId));
+			case ERangeFor(_, s, en, b):
+				referencesLocal(s, varId) || referencesLocal(en, varId) || referencesLocal(b, varId);
+			case EWhile(c, b, _):
+				referencesLocal(c, varId) || referencesLocal(b, varId);
+			case ESwitch(subj, cases, def, _):
+				if (referencesLocal(subj, varId)) return true;
+				var i = 0;
+				while (i < cases.length) {
+					if (referencesLocal(cases[i].body, varId)) return true;
+					i = i + 1;
+				}
+				def != null && referencesLocal(def, varId);
+			case ETry(b, catches):
+				if (referencesLocal(b, varId)) return true;
+				var i = 0;
+				while (i < catches.length) {
+					if (referencesLocal(catches[i].body, varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EVar(_, init):
+				init != null && referencesLocal(init, varId);
+			case EBinOp(_, l, r):
+				referencesLocal(l, varId) || referencesLocal(r, varId);
+			case EUnOp(_, _, op):
+				referencesLocal(op, varId);
+			case ECall(c, args):
+				if (referencesLocal(c, varId)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (referencesLocal(args[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (referencesLocal(args[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EArray(a, idx):
+				referencesLocal(a, varId) || referencesLocal(idx, varId);
+			case EField(t, _, _):
+				referencesLocal(t, varId);
+			case EArrayDecl(elems):
+				var i = 0;
+				while (i < elems.length) {
+					if (referencesLocal(elems[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (referencesLocal(fields[i].expr, varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EFunction(fn):
+				fn.body != null && referencesLocal(fn.body, varId);
+			case EReturn(v):
+				v != null && referencesLocal(v, varId);
+			case EThrow(v):
+				referencesLocal(v, varId);
+			case ECast(inner, _, _) | EMeta(_, inner) | EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				referencesLocal(inner, varId);
+			case _: false;
+		};
+	}
+
 	function emitStmt(e:IrExpr, lines:Array<String>, depth:Int, isReturn:Bool, ?assignTarget:String):Void {
 		var pad = indent(depth);
 		switch (e.kind) {
@@ -644,15 +780,31 @@ class DartExpr {
 				} else if (isEmptyArrayLiteral(init)) {
 					var elemTy = arrayElementType(v.ty);
 					lines.push(pad + kw + name + " = " + types.emptyArrayLiteral(elemTy) + ";");
+				} else if (switch (init.kind) {
+					case EArrayDecl(elems) if (elems.length > 0 && elems.length == 1 && switch (elems[0].kind) { case EConst(ICNull): true; case _: false; }): true;
+					case _: false;
+				}) {
+					var elemTy = arrayElementType(v.ty);
+					lines.push(pad + kw + name + " = <" + (elemTy != null ? types.of(elemTy) : "Object?") + ">[null];");
 				} else if (isSwitchExpr(init)) {
 					lines.push(pad + types.of(v.ty) + " " + name + ";");
 					emitStmt(init, lines, depth, false, name);
-				} else {
+				} else if (isSelfReferencingFuncInit(v.id, init)) {
 					var rhs = lowerForDest(init, Assignment(name), DartType.isNullableType(v.ty));
+					lines.push(pad + "late " + types.of(v.ty) + " " + name + ";");
+					lines.push(pad + name + " = " + rhs + ";");
+				} else {
+					var coercedInit = coerceStructToExpected(init, v.ty);
+					var rhs = coercedInit != null ? coercedInit : lowerForDest(init, Assignment(name), DartType.isNullableType(v.ty));
 					if (isFpHelperInt64HalvesExpr(init)) {
 						addInt(fpInt64HalvesIds, v.id);
 					}
-					if (DartType.isNullableType(v.ty) && !DartType.isNullableType(init.ty)) {
+					if (!DartType.isNullableType(v.ty) && currentFuncReturnsNullable && blockReturnsNull(init)) {
+						lines.push(pad + kw + name + " = " + rhs + ";");
+						lines.push(pad + "if (" + name + " == null) {");
+						lines.push(pad + "  return null;");
+						lines.push(pad + "}");
+					} else if (DartType.isNullableType(v.ty) && !DartType.isNullableType(init.ty)) {
 						lines.push(pad + types.of(v.ty) + " " + name + " = " + rhs + ";");
 					} else {
 						lines.push(pad + kw + name + " = " + rhs + ";");
@@ -662,7 +814,7 @@ class DartExpr {
 					lines.push(pad + "return " + name + ";");
 				}
 			case EIf(cond, thenB, elseB):
-				emitIfStmt(cond, thenB, elseB, lines, depth, isReturn);
+				emitIfStmt(cond, thenB, elseB, lines, depth, isReturn, assignTarget);
 			case ERangeFor(iterVar, startE, endE, body):
 				var iv = localName(iterVar);
 				var startText = expr(startE);
@@ -703,7 +855,7 @@ class DartExpr {
 			case EReturn(val):
 				if (val == null) {
 					lines.push(pad + "return;");
-				} else if (isSwitchExpr(val)) {
+				} else if (isSwitchExpr(val) || switch (val.kind) { case ETry(_, _): true; case _: false; }) {
 					emitStmt(val, lines, depth, true);
 				} else if (currentResultOk != null && isResultOkCall(val)) {
 					switch (val.kind) {
@@ -716,7 +868,8 @@ class DartExpr {
 					switch (val.kind) {
 						case ECall(_, args) if (args.length == 1):
 							var rp = runtimePrefix();
-							lines.push(pad + "throw " + rp + "BoringThrownErr(" + expr(args[0]) + ", '" + escapeDartString(currentModule + "." + (currentFieldName != null ? currentFieldName : "")) + "');");
+							var fn = currentFieldName;
+							lines.push(pad + "throw " + rp + "BoringThrownErr(" + expr(args[0]) + ", '" + escapeDartString(currentModule + "." + (fn != null ? fn : "")) + "');");
 						case _:
 							lines.push(pad + "return " + expr(val) + ";");
 					}
@@ -724,7 +877,9 @@ class DartExpr {
 					lines.push(pad + expr(val) + ";");
 					lines.push(pad + "return;");
 				} else {
-					var rText = lowerForDest(val, Return(currentFieldName != null ? currentFieldName : ""), currentFuncReturnsNullable);
+					var coerced = currentFuncRetTy != null ? coerceStructToExpected(val, currentFuncRetTy) : null;
+					var fn = currentFieldName;
+					var rText = coerced != null ? coerced : lowerForDest(val, Return(fn != null ? fn : ""), currentFuncReturnsNullable);
 					lines.push(pad + "return " + rText + ";");
 				}
 			case EBreak:
@@ -750,12 +905,15 @@ class DartExpr {
 						switch (e.kind) {
 							case ECall(_, args) if (args.length == 1):
 								var rp = runtimePrefix();
-								lines.push(pad + "throw " + rp + "BoringThrownErr(" + expr(args[0]) + ", '" + escapeDartString(currentModule + "." + (currentFieldName != null ? currentFieldName : "")) + "');");
+								var fn = currentFieldName;
+								lines.push(pad + "throw " + rp + "BoringThrownErr(" + expr(args[0]) + ", '" + escapeDartString(currentModule + "." + (fn != null ? fn : "")) + "');");
 								return;
 							case _:
 						}
 					}
-					var valText = lowerForDest(e, Return(currentFieldName != null ? currentFieldName : ""), currentFuncReturnsNullable);
+					var coerced = currentFuncRetTy != null ? coerceStructToExpected(e, currentFuncRetTy) : null;
+					var fn = currentFieldName;
+					var valText = coerced != null ? coerced : lowerForDest(e, Return(fn != null ? fn : ""), currentFuncReturnsNullable);
 					lines.push(pad + "return " + valText + ";");
 				} else if (assignTarget != null) {
 					lines.push(pad + assignTarget + " = " + expr(e) + ";");
@@ -768,7 +926,7 @@ class DartExpr {
 		}
 	}
 
-	function emitIfStmt(cond:IrExpr, thenB:IrExpr, elseB:Null<IrExpr>, lines:Array<String>, depth:Int, isReturn:Bool):Void {
+	function emitIfStmt(cond:IrExpr, thenB:IrExpr, elseB:Null<IrExpr>, lines:Array<String>, depth:Int, isReturn:Bool, ?assignTarget:String):Void {
 		var pad = indent(depth);
 		var condText = expr(cond);
 		var savedFlow = copyIntBool(flowPromotedNonNull);
@@ -778,7 +936,7 @@ class DartExpr {
 			setIntBool(flowPromotedNonNull, guard.id, true);
 		}
 		lines.push(pad + "if (" + condText + ") {");
-		emitStmt(thenB, lines, depth + 1, isReturn);
+		emitStmt(thenB, lines, depth + 1, isReturn, assignTarget);
 		restoreIntBool(flowPromotedNonNull, savedFlow);
 		if (elseB != null) {
 			if (guard != null && !isNotNull) {
@@ -787,15 +945,15 @@ class DartExpr {
 			switch (elseB.kind) {
 				case EIf(eCond, eThen, eElse):
 					lines.push(pad + "} else if (" + expr(eCond) + ") {");
-					emitStmt(eThen, lines, depth + 1, isReturn);
+					emitStmt(eThen, lines, depth + 1, isReturn, assignTarget);
 					if (eElse != null) {
 						lines.push(pad + "} else {");
-						emitStmt(eElse, lines, depth + 1, isReturn);
+						emitStmt(eElse, lines, depth + 1, isReturn, assignTarget);
 					}
 					lines.push(pad + "}");
 				case _:
 					lines.push(pad + "} else {");
-					emitStmt(elseB, lines, depth + 1, isReturn);
+					emitStmt(elseB, lines, depth + 1, isReturn, assignTarget);
 					lines.push(pad + "}");
 			}
 			restoreIntBool(flowPromotedNonNull, savedFlow);
@@ -832,7 +990,7 @@ class DartExpr {
 			while (ci < cases.length) {
 				var c = cases[ci];
 				var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
-					case EConst(ICNull): true;
+					case EConst(ICNull) | ELocal(_): true;
 					case _: false;
 				};
 				if (isWildcard) {
@@ -920,7 +1078,7 @@ class DartExpr {
 		while (ci < cases.length) {
 			var c = cases[ci];
 			var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
-				case EConst(ICNull): true;
+				case EConst(ICNull) | ELocal(_): true;
 				case _: false;
 			};
 			if (isWildcard) {
@@ -1045,7 +1203,9 @@ class DartExpr {
 				}
 			case EIf(cond, thenB, elseB):
 				if (elseB != null) {
-					"(" + expr(cond) + " ? " + expr(thenB) + " : " + expr(elseB) + ")";
+					var tc = coerceStructToExpected(thenB, e.ty);
+					var ec = coerceStructToExpected(elseB, e.ty);
+					"(" + expr(cond) + " ? " + (tc != null ? tc : expr(thenB)) + " : " + (ec != null ? ec : expr(elseB)) + ")";
 				} else {
 					"(() { if (" + expr(cond) + ") { " + expr(thenB) + "; } })()";
 				}
@@ -1053,10 +1213,12 @@ class DartExpr {
 				if (elements.length == 0) {
 					types.emptyArrayLiteral(arrayElementType(e.ty));
 				} else {
+					var elemExpTy = arrayElementType(e.ty);
 					var parts:Array<String> = [];
 					var i = 0;
 					while (i < elements.length) {
-						parts.push(expr(elements[i]));
+						var ec = elemExpTy != null ? coerceStructToExpected(elements[i], elemExpTy) : null;
+						parts.push(ec != null ? ec : expr(elements[i]));
 						i = i + 1;
 					}
 					"[" + parts.join(", ") + "]";
@@ -1085,11 +1247,11 @@ class DartExpr {
 				"break";
 			case EContinue:
 				"continue";
-			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ETry(_, _):
+			case ERangeFor(_, _, _, _) | EWhile(_, _, _):
 				var tmpLines:Array<String> = [];
 				emitStmt(e, tmpLines, 1, false);
 				"(() {\n" + tmpLines.join("\n") + "\n})()";
-			case ESwitch(_, _, _, _):
+			case ESwitch(_, _, _, _) | ETry(_, _):
 				var tmpLines:Array<String> = [];
 				emitStmt(e, tmpLines, 1, !isVoidType(e.ty));
 				"(() {\n" + tmpLines.join("\n") + "\n})()";
@@ -1311,13 +1473,16 @@ class DartExpr {
 		}
 
 		var recv = lowerForDest(target, Receiver(fieldName), false);
-		if (fieldName == "length" && (isStringExpr(target) || DartType.isListType(target.ty, view.symtab))) {
+		if (fieldName == "length" && (isStringExpr(target) || isStringBufExpr(target) || DartType.isListType(target.ty, view.symtab))) {
 			return recv + ".length";
+		}
+		if (fieldName == "code" && isStringExpr(target)) {
+			return recv + ".codeUnitAt(0)";
 		}
 		if (fieldName == "length" && isBytesExpr(target)) {
 			return recv + ".length";
 		}
-		return recv + "." + DartDecl.dartSafeName(fieldName);
+		return recv + "." + resolveInstanceMemberName(target.ty, fieldName);
 	}
 
 	function lowerCall(callee:IrExpr, args:Array<IrExpr>, resTy:IrType):String {
@@ -1327,6 +1492,14 @@ class DartExpr {
 		}
 
 		switch (callee.kind) {
+			case ETypeExpr(fullName):
+				var dotIdx = fullName.lastIndexOf(".");
+				if (dotIdx > 0) {
+					var special = lowerStaticCall(fullName.substr(0, dotIdx), fullName.substr(dotIdx + 1), args, resTy);
+					if (special != null) {
+						return special;
+					}
+				}
 			case EField(target, fieldName, true):
 				switch (target.kind) {
 					case ETypeExpr(fullName):
@@ -1345,13 +1518,71 @@ class DartExpr {
 		}
 
 		var calleeText = expr(callee);
+		var calleeArgTys:Null<Array<IrType>> = switch (IrQueries.follow(callee.ty, view.symtab)) {
+			case TFn(fnArgs, _):
+				var ts:Array<IrType> = [];
+				var fi = 0;
+				while (fi < fnArgs.length) {
+					ts.push(fnArgs[fi].ty);
+					fi = fi + 1;
+				}
+				ts;
+			case _: null;
+		};
+		if (calleeArgTys == null) {
+			calleeArgTys = switch (callee.kind) {
+				case EField(target, fieldName, true):
+					switch (target.kind) {
+						case ETypeExpr(enumFullName):
+							var ed = resolveEnumDeclByName(enumFullName);
+							if (ed != null) {
+								var ctors = PolicyQueries.sortedEnumCtors(ed);
+								var found:Null<Array<IrType>> = null;
+								var ci = 0;
+								while (ci < ctors.length) {
+									if (ctors[ci].name == fieldName) {
+										found = [];
+										var ai = 0;
+										while (ai < ctors[ci].args.length) {
+											found.push(ctors[ci].args[ai].ty);
+											ai = ai + 1;
+										}
+										break;
+									}
+									ci = ci + 1;
+								}
+								found;
+							} else {
+								resolveClassMethodArgTys(enumFullName, fieldName, true);
+							}
+						case _: null;
+					}
+				case EField(target, fieldName, false):
+					var clsName = switch (IrQueries.follow(unwrapNullType(target.ty), view.symtab)) {
+						case TClass(fn, _): fn;
+						case _: null;
+					};
+					clsName != null ? resolveClassMethodArgTys(clsName, fieldName, false) : null;
+				case _: null;
+			};
+		}
+		var callHead = calleeText;
+		if (DartType.isNullableType(callee.ty)) {
+			callHead = "(" + calleeText + ")!";
+		}
 		var renderedArgs:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			renderedArgs.push(lowerForDest(args[i], Argument(calleeText), false));
+			var expArgTy = (calleeArgTys != null && i < calleeArgTys.length) ? calleeArgTys[i] : null;
+			var coerced = expArgTy != null ? coerceStructToExpected(args[i], expArgTy) : null;
+			if (coerced != null) {
+				renderedArgs.push(coerced);
+			} else {
+				renderedArgs.push(lowerForDest(args[i], Argument(calleeText), expArgTy != null ? DartType.isNullableType(expArgTy) : false));
+			}
 			i = i + 1;
 		}
-		return calleeText + "(" + renderedArgs.join(", ") + ")";
+		return callHead + "(" + renderedArgs.join(", ") + ")";
 	}
 
 	function lowerStaticCall(fullName:String, fieldName:String, args:Array<IrExpr>, resTy:IrType):Null<String> {
@@ -1396,7 +1627,7 @@ class DartExpr {
 				case "parseInt":
 					"int.tryParse(" + a0 + ")";
 				case "parseFloat":
-					"double.tryParse(" + a0 + ")";
+					"(double.tryParse(" + a0 + ") ?? double.nan)";
 				case _: null;
 			};
 		}
@@ -1415,10 +1646,13 @@ class DartExpr {
 			return switch (fieldName) {
 				case "startsWith": a0 + ".startsWith(" + a1 + ")";
 				case "endsWith": a0 + ".endsWith(" + a1 + ")";
+				case "contains": a0 + ".contains(" + a1 + ")";
 				case "trim": a0 + ".trim()";
 				case "ltrim": a0 + ".trimLeft()";
 				case "rtrim": a0 + ".trimRight()";
-				case "replace": a0 + ".replaceAll(" + a1 + ", " + a2 + ")";
+				case "replace":
+					var rTarget = (args.length > 0 && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!")) ? ("(" + a0 + ")!") : a0;
+					rTarget + ".replaceAll(" + a1 + ", " + a2 + ")";
 				case "lpad": a0 + ".padLeft(" + a2 + ", " + a1 + ")";
 				case "rpad": a0 + ".padRight(" + a2 + ", " + a1 + ")";
 				case "hex":
@@ -1442,6 +1676,27 @@ class DartExpr {
 			imports.platformHost();
 			processArgsReferenced = true;
 			return "platform_host.processArgs()";
+		}
+
+		if (fullName == "std.Process" && fieldName == "exit" && args.length == 1) {
+			imports.platformHost();
+			return "platform_host.processExit(" + expr(args[0]) + ")";
+		}
+
+		if (fullName == "std.Console" && fieldName == "println" && args.length == 1) {
+			imports.platformHost();
+			return "platform_host.consolePrintln(" + expr(args[0]) + ")";
+		}
+
+		if (fullName == "std.Fs") {
+			imports.platformHost();
+			return switch (fieldName) {
+				case "exists" if (args.length == 1): "platform_host.fsExists(" + expr(args[0]) + ")";
+				case "readText" if (args.length == 1): "platform_host.fsReadText(" + expr(args[0]) + ")";
+				case "writeText" if (args.length == 2): "platform_host.fsWriteText(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case "createDirectory" if (args.length == 1): "platform_host.fsCreateDirectory(" + expr(args[0]) + ")";
+				case _: null;
+			};
 		}
 
 		if (fullName == "haxe.io.Bytes") {
@@ -1500,6 +1755,20 @@ class DartExpr {
 			};
 		}
 
+		if (isStringBufExpr(target)) {
+			var a0 = args.length > 0 ? expr(args[0]) : "";
+			return switch (fieldName) {
+				case "add": recv + ".write(" + a0 + ")";
+				case "addChar": recv + ".writeCharCode(" + a0 + ")";
+				case "toString": recv + ".toString()";
+				case _: null;
+			};
+		}
+
+		if (fieldName == "get_message" && args.length == 0 && isExceptionExpr(target)) {
+			return recv + ".message";
+		}
+
 		if (DartType.isListType(target.ty, view.symtab)) {
 			var a0 = args.length > 0 ? expr(args[0]) : "";
 			var a1 = args.length > 1 ? expr(args[1]) : "";
@@ -1516,12 +1785,27 @@ class DartExpr {
 						+ "; final _p = _p0 < 0 ? (_sz + _p0 < 0 ? 0 : _sz + _p0) : (_p0 > _sz ? _sz : _p0);"
 						+ " final _c = (_l < 0 || _p0 > _sz) ? 0 : (_l < _sz - _p ? _l : _sz - _p);"
 						+ " final _r = _a.sublist(_p, _p + _c); _a.removeRange(_p, _p + _c); return _r; })()";
-				case "push": recv + ".add(" + a0 + ")";
+				case "push":
+					var pushArg = if (args.length > 0) {
+						var unwrapped = switch (args[0].kind) {
+							case EReturn(rv) if (rv != null): rv;
+							case _: args[0];
+						};
+						var elemExp = arrayElementType(target.ty);
+						var coercedPush = elemExp != null ? coerceStructToExpected(unwrapped, elemExp) : null;
+						coercedPush != null ? coercedPush : expr(unwrapped);
+					} else {
+						a0;
+					};
+					recv + ".add(" + pushArg + ")";
 				case "pop" if (args.length == 0):
 					"(() { final _a = " + recv + "; return _a.isEmpty ? null : _a.removeLast(); })()";
 				case "shift" if (args.length == 0):
 					"(() { final _a = " + recv + "; return _a.isEmpty ? null : _a.removeAt(0); })()";
-				case "unshift": recv + ".insert(0, " + a0 + ")";
+				case "unshift":
+					var elemExp = arrayElementType(target.ty);
+					var uArg = (args.length > 0 && elemExp != null && !DartType.isNullableType(elemExp) && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!")) ? ("(" + a0 + ")!") : a0;
+					recv + ".insert(0, " + uArg + ")";
 				case "insert": recv + ".insert(" + a0 + ", " + a1 + ")";
 				case "remove": recv + ".remove(" + a0 + ")";
 				case "contains": recv + ".contains(" + a0 + ")";
@@ -1530,6 +1814,7 @@ class DartExpr {
 				case "reverse" if (args.length == 0):
 					recv + ".setAll(0, " + recv + ".reversed.toList())";
 				case "copy": recv + ".toList()";
+				case "resize": recv + ".length = " + a0;
 				case "slice":
 					args.length > 1 ? recv + ".sublist(" + a0 + ", " + a1 + ")" : recv + ".sublist(" + a0 + ")";
 				case _: null;
@@ -1588,7 +1873,10 @@ class DartExpr {
 			var elemTy = typeParams.length > 0 ? typeParams[0] : arrayElementType(resTy);
 			return types.emptyArrayLiteral(elemTy);
 		}
-		if (classFullName == "std.StringBuf" || classFullName == "StringBuf" || classFullName == "haxe.io.BytesBuffer") {
+		if (classFullName == "std.StringBuf" || classFullName == "StringBuf") {
+			return "StringBuffer()";
+		}
+		if (classFullName == "haxe.io.BytesBuffer") {
 			return "<int>[]";
 		}
 		if (classFullName == "haxe.Exception") {
@@ -1596,25 +1884,111 @@ class DartExpr {
 			var a0 = args.length > 0 ? expr(args[0]) : "''";
 			return rp + "BoringException(" + a0 + ")";
 		}
+		if (classFullName == "EReg") {
+			imports.runtime("EReg");
+			var rp = runtimePrefix();
+			var a0 = args.length > 0 ? expr(args[0]) : "''";
+			var a1 = args.length > 1 ? expr(args[1]) : "''";
+			return rp + "EReg(" + a0 + ", " + a1 + ")";
+		}
 		var modName = types.moduleOf(classFullName);
 		var shortName = DartType.shortNameOf(classFullName);
 		var prefix = imports.value(modName, shortName);
 		var head = prefix.length > 0 ? prefix + "." + shortName : shortName;
+		var ctorArgTys:Null<Array<IrType>> = null;
+		var clsDecl = view.getClass(classFullName);
+		if (clsDecl != null && clsDecl.ctor != null) {
+			switch (clsDecl.ctor.kind) {
+				case IFKMethod(fn):
+					ctorArgTys = [];
+					var ci = 0;
+					while (ci < fn.args.length) {
+						ctorArgTys.push(fn.args[ci].ty);
+						ci = ci + 1;
+					}
+				case _:
+			}
+		}
 		var renderedArgs:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			renderedArgs.push(lowerForDest(args[i], Argument(head), false));
+			var expArgTy = (ctorArgTys != null && i < ctorArgTys.length) ? ctorArgTys[i] : null;
+			var coerced = expArgTy != null ? coerceStructToExpected(args[i], expArgTy) : null;
+			if (coerced != null) {
+				renderedArgs.push(coerced);
+			} else {
+				renderedArgs.push(lowerForDest(args[i], Argument(head), expArgTy != null ? DartType.isNullableType(expArgTy) : false));
+			}
 			i = i + 1;
 		}
 		return head + "(" + renderedArgs.join(", ") + ")";
+	}
+
+	function blockReturnsNull(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EReturn(v): v != null && switch (v.kind) { case EConst(ICNull): true; case _: false; };
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (blockReturnsNull(stmts[i])) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EIf(_, t, el): blockReturnsNull(t) || (el != null && blockReturnsNull(el));
+			case ESwitch(_, cases, def, _):
+				var i = 0;
+				while (i < cases.length) {
+					if (blockReturnsNull(cases[i].body)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				def != null && blockReturnsNull(def);
+			case EMeta(_, inner): blockReturnsNull(inner);
+			case _: false;
+		};
+	}
+
+	function resolveEnumDeclByName(fullName:String):Null<IrEnumDecl> {
+		return view.getEnum(fullName);
+	}
+
+	function resolveClassMethodArgTys(classFullName:String, methodName:String, isStatic:Bool):Null<Array<IrType>> {
+		var cls = view.getClass(classFullName);
+		if (cls == null) {
+			return null;
+		}
+		var list = isStatic ? cls.statics : cls.fields;
+		var i = 0;
+		while (i < list.length) {
+			if (list[i].name == methodName) {
+				return switch (list[i].kind) {
+					case IFKMethod(fn):
+						var out:Array<IrType> = [];
+						var ai = 0;
+						while (ai < fn.args.length) {
+							out.push(fn.args[ai].ty);
+							ai = ai + 1;
+						}
+						out;
+					case _: null;
+				};
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	function lowerFunction(func:IrFunc):String {
 		var savedFlow = copyIntBool(flowPromotedNonNull);
 		var savedVoid = currentFuncReturnsVoid;
 		var savedNullable = currentFuncReturnsNullable;
+		var savedRetTy = currentFuncRetTy;
 		currentFuncReturnsVoid = isVoidType(func.retTy);
 		currentFuncReturnsNullable = DartType.isNullableType(func.retTy);
+		currentFuncRetTy = func.retTy;
 
 		var argParts:Array<String> = [];
 		var i = 0;
@@ -1631,19 +2005,168 @@ class DartExpr {
 		restoreIntBool(flowPromotedNonNull, savedFlow);
 		currentFuncReturnsVoid = savedVoid;
 		currentFuncReturnsNullable = savedNullable;
+		currentFuncRetTy = savedRetTy;
 		return "(" + argParts.join(", ") + ") {\n" + bodyLines.join("\n") + "\n}";
+	}
+
+	function isDartNullableExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICNull): true;
+			case EIf(_, t, el): isDartNullableExpr(t) || (el != null && isDartNullableExpr(el));
+			case EMeta(_, inner): isDartNullableExpr(inner);
+			case _: DartType.isNullableType(e.ty);
+		};
 	}
 
 	function lowerObjectDecl(fields:Array<IrObjectField>, resTy:IrType):String {
 		var typeText = types.of(resTy);
+		var expFields = resolveAnonFields(resTy);
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			parts.push(DartDecl.dartSafeName(f.name) + ": " + expr(f.expr));
+			var ef = expFields != null ? findAnonField(expFields, f.name) : null;
+			var fVal = expr(f.expr);
+			if (ef != null && types.of(unwrapNullType(ef.ty)) == "double" && isIntExpr(f.expr)) {
+				fVal = intToFloatText(fVal);
+			} else if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!")) {
+				fVal = "(" + fVal + ")!";
+			}
+			parts.push(DartDecl.dartSafeName(f.name) + ": " + fVal);
 			i = i + 1;
 		}
 		return typeText + "(" + parts.join(", ") + ")";
+	}
+
+	function unwrapNullType(t:IrType):IrType {
+		return switch (t) {
+			case TNull(inner): unwrapNullType(inner);
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				unwrapNullType(params[0]);
+			case TTypeRef(target): unwrapNullType(target);
+			case _: t;
+		};
+	}
+
+	function resolveAnonFields(t:IrType):Null<Array<bir.IrTypes.IrAnonField>> {
+		return switch (IrQueries.follow(unwrapNullType(t), view.symtab)) {
+			case TAnon(_, fields): fields;
+			case _: null;
+		};
+	}
+
+	function findAnonField(fields:Array<bir.IrTypes.IrAnonField>, name:String):Null<bir.IrTypes.IrAnonField> {
+		var i = 0;
+		while (i < fields.length) {
+			if (fields[i].name == name) {
+				return fields[i];
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	function sameAnonFieldNames(a:Array<bir.IrTypes.IrAnonField>, b:Array<bir.IrTypes.IrAnonField>):Bool {
+		if (a.length != b.length) {
+			return false;
+		}
+		var i = 0;
+		while (i < a.length) {
+			if (findAnonField(b, a[i].name) == null) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	function isAnonFieldSuperset(actual:Array<bir.IrTypes.IrAnonField>, expected:Array<bir.IrTypes.IrAnonField>):Bool {
+		var i = 0;
+		while (i < expected.length) {
+			if (findAnonField(actual, expected[i].name) == null) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	function coerceStructToExpected(e:IrExpr, expectedTy:IrType):Null<String> {
+		var expInner = unwrapNullType(expectedTy);
+		if (isEmptyArrayLiteral(e) && DartType.isListType(expInner, view.symtab)) {
+			return types.emptyArrayLiteral(arrayElementType(expInner));
+		}
+		var expFields = resolveAnonFields(expInner);
+		if (expFields == null) {
+			return null;
+		}
+		switch (e.kind) {
+			case EObjectDecl(_, objFields):
+				var actFields = resolveAnonFields(e.ty);
+				if (actFields != null && DartDecl.structureSignature(expFields) == DartDecl.structureSignature(actFields)) {
+					return null;
+				}
+				if (objFields.length != expFields.length) {
+					return null;
+				}
+				var oi = 0;
+				while (oi < objFields.length) {
+					if (findAnonField(expFields, objFields[oi].name) == null) {
+						return null;
+					}
+					oi = oi + 1;
+				}
+				var targetText = types.of(expInner);
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < objFields.length) {
+					var f = objFields[i];
+					var ef = findAnonField(expFields, f.name);
+					var fc = ef != null ? coerceStructToExpected(f.expr, ef.ty) : null;
+					var fVal = fc != null ? fc : expr(f.expr);
+					if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!")) {
+						fVal = "(" + fVal + ")!";
+					}
+					parts.push(DartDecl.dartSafeName(f.name) + ": " + fVal);
+					i = i + 1;
+				}
+				return targetText + "(" + parts.join(", ") + ")";
+			case _:
+				var actFields = resolveAnonFields(e.ty);
+				if (actFields == null || !isAnonFieldSuperset(actFields, expFields)) {
+					return null;
+				}
+				if (DartDecl.structureSignature(expFields) == DartDecl.structureSignature(actFields)) {
+					return null;
+				}
+				var targetText = types.of(expInner);
+				var srcText = expr(e);
+				var tmp = freshTemp("_st");
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < expFields.length) {
+					var ef = expFields[i];
+					var af = findAnonField(actFields, ef.name);
+					var safeName = DartDecl.dartSafeName(ef.name);
+					var fExpr = tmp + "." + safeName;
+					if (af != null && DartType.isNullableType(af.ty) && !DartType.isNullableType(ef.ty)) {
+						fExpr = fExpr + "!";
+					} else if (af != null && DartType.isListType(af.ty, view.symtab) && DartType.isListType(ef.ty, view.symtab)) {
+						var afElem = arrayElementType(af.ty);
+						var efElem = arrayElementType(ef.ty);
+						if (afElem != null && efElem != null && types.of(afElem) != types.of(efElem)) {
+							fExpr = fExpr + ".cast<" + types.of(efElem) + ">()";
+						}
+					}
+					parts.push(safeName + ": " + fExpr);
+					i = i + 1;
+				}
+				var constructed = targetText + "(" + parts.join(", ") + ")";
+				if (DartType.isNullableType(e.ty) && DartType.isNullableType(expectedTy)) {
+					return "(() { final " + tmp + " = " + srcText + "; return " + tmp + " == null ? null : " + constructed + "; })()";
+				}
+				return "(() { final " + tmp + " = " + srcText + "; return " + constructed + "; })()";
+		}
 	}
 
 	function lowerCast(inner:IrExpr, targetTy:IrType, castKind:CastKind):String {
@@ -1692,6 +2215,37 @@ class DartExpr {
 					return DartDecl.dartMemberName(clsDecl.statics[si]);
 				}
 				si = si + 1;
+			}
+		}
+		return DartDecl.dartSafeName(fieldName);
+	}
+
+	function resolveInstanceMemberName(targetTy:Null<IrType>, fieldName:String):String {
+		if (targetTy != null) {
+			var followed = IrQueries.follow(targetTy, view.symtab);
+			var clsName = switch (followed) {
+				case TClass(fullName, _): fullName;
+				case TInterface(fullName, _): fullName;
+				case _: null;
+			};
+			var guard = 0;
+			while (clsName != null && guard < 16) {
+				var clsDecl = view.getClass(clsName);
+				if (clsDecl == null) {
+					break;
+				}
+				var fi = 0;
+				while (fi < clsDecl.fields.length) {
+					if (clsDecl.fields[fi].name == fieldName) {
+						return DartDecl.dartMemberName(clsDecl.fields[fi]);
+					}
+					fi = fi + 1;
+				}
+				clsName = clsDecl.superClass != null ? switch (IrQueries.follow(clsDecl.superClass, view.symtab)) {
+					case TClass(fn, _): fn;
+					case _: null;
+				} : null;
+				guard = guard + 1;
 			}
 		}
 		return DartDecl.dartSafeName(fieldName);
@@ -2039,6 +2593,29 @@ class DartExpr {
 				}
 			case EThrow(v):
 				collectMutatedLocals(v);
+			case EArray(arr, idx):
+				collectMutatedLocals(arr);
+				collectMutatedLocals(idx);
+			case EField(target, _, _):
+				collectMutatedLocals(target);
+			case EArrayDecl(elems):
+				var i = 0;
+				while (i < elems.length) {
+					collectMutatedLocals(elems[i]);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectMutatedLocals(fields[i].expr);
+					i = i + 1;
+				}
+			case EFunction(fn):
+				if (fn.body != null) {
+					collectMutatedLocals(fn.body);
+				}
+			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				collectMutatedLocals(inner);
 			case ECast(inner, _, _) | EMeta(_, inner):
 				collectMutatedLocals(inner);
 			case _:
@@ -2082,6 +2659,20 @@ class DartExpr {
 	function isInt64Expr(e:IrExpr):Bool {
 		return switch (IrQueries.follow(e.ty, view.symtab)) {
 			case TAbstract(name, _, _): name == "haxe.Int64";
+			case _: false;
+		};
+	}
+
+	function isStringBufExpr(e:IrExpr):Bool {
+		return switch (IrQueries.follow(e.ty, view.symtab)) {
+			case TClass(fullName, _): fullName == "std.StringBuf" || fullName == "StringBuf";
+			case _: false;
+		};
+	}
+
+	function isExceptionExpr(e:IrExpr):Bool {
+		return switch (IrQueries.follow(e.ty, view.symtab)) {
+			case TClass(fullName, _): fullName == "haxe.Exception";
 			case _: false;
 		};
 	}

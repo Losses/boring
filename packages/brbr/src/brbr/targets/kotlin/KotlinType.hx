@@ -50,7 +50,7 @@ class KotlinType {
 			case TString:
 				"String";
 			case TNull(inner):
-				of(inner) + "?";
+				wrapNullable(inner);
 			case TAbstract(fullName, params, underlying):
 				var absDecl = view.getAbstract(fullName);
 				if (absDecl != null && isValueTypeAbstract(absDecl)) {
@@ -69,7 +69,7 @@ class KotlinType {
 						case "Void", "StdTypes.Void":
 							"Unit";
 						case "Null", "StdTypes.Null" if (params.length == 1):
-							of(params[0]) + "?";
+							wrapNullable(params[0]);
 						case "haxe.ds.Map", "Map" if (params.length == 2):
 							"MutableMap<" + of(params[0]) + ", " + of(params[1]) + ">";
 						case "std.ReadOnlyArray" if (params.length == 1):
@@ -146,7 +146,7 @@ class KotlinType {
 			case TTypeRef(target):
 				of(target);
 			case TError:
-				fail(t);
+				"Any?";
 		};
 	}
 
@@ -331,6 +331,21 @@ class KotlinType {
 	static function replaceLastSegment(modName:String, replacement:String):String {
 		var dot = modName.lastIndexOf(".");
 		return dot < 0 ? replacement : modName.substr(0, dot + 1) + replacement;
+	}
+
+	function wrapNullable(inner:IrType):String {
+		var rendered = of(inner);
+		var isFn = switch (IrQueries.follow(inner, view.symtab)) {
+			case TFn(_, _): true;
+			case _: false;
+		};
+		if (isFn) {
+			return "(" + rendered + ")?";
+		}
+		if (StringTools.endsWith(rendered, "?")) {
+			return rendered;
+		}
+		return rendered + "?";
 	}
 
 	function fail(t:IrType):String {

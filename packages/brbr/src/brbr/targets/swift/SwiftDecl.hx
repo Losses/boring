@@ -202,12 +202,17 @@ class SwiftDecl {
 			case TAnon(_, fields):
 				var sig = structureSignature(fields);
 				var existing = findStructTypedef(sig);
-				if (existing != null && existing.fullName != def.fullName) {
-					ctx.error("typedefs " + existing.name + " and " + def.name + " share one anonymous structure shape", def.span);
-					return;
-				}
 				if (existing == null) {
 					structTypedefs.push({sig: sig, decl: def});
+				} else if (StringTools.startsWith(existing.name, "AnonStruct_") && !StringTools.startsWith(def.name, "AnonStruct_")) {
+					var i = 0;
+					while (i < structTypedefs.length) {
+						if (structTypedefs[i].sig == sig) {
+							structTypedefs[i] = {sig: sig, decl: def};
+							break;
+						}
+						i = i + 1;
+					}
 				}
 			case _:
 		}
@@ -354,8 +359,9 @@ class SwiftDecl {
 		}
 		var classParams = classParamNames.length > 0 ? "<" + classParamNames.join(", ") + ">" : "";
 
+		var emittedClsName = SwiftType.resolveTypeName(cls.fullName);
 		if (staticsOnly) {
-			lines.push("public enum " + cls.name + classParams + " {");
+			lines.push("public enum " + emittedClsName + classParams + " {");
 		} else {
 			var conformances:Array<String> = [];
 			if (shouldEmitComparator) {
@@ -367,7 +373,7 @@ class SwiftDecl {
 				conformances.push("BoringException");
 			} else if (depth >= 2 && cls.superClass != null) {
 				var parentName = switch (cls.superClass) {
-					case TClass(fullName, _): SwiftType.shortNameOf(fullName);
+					case TClass(fullName, _): SwiftType.resolveTypeName(fullName);
 					case _: IrTypeUtil.formatCanonical(cls.superClass);
 				};
 				conformances.push(parentName);
@@ -375,7 +381,7 @@ class SwiftDecl {
 			var ii = 0;
 			while (ii < cls.interfaces.length) {
 				var ifaceName = switch (cls.interfaces[ii]) {
-					case TInterface(fullName, _) | TClass(fullName, _): SwiftType.shortNameOf(fullName);
+					case TInterface(fullName, _) | TClass(fullName, _): SwiftType.resolveTypeName(fullName);
 					case _: IrTypeUtil.formatCanonical(cls.interfaces[ii]);
 				};
 				conformances.push(ifaceName);
@@ -387,7 +393,7 @@ class SwiftDecl {
 			var isPrivate = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE);
 			var access = isPrivate ? "private " : (depth >= 1 ? "open " : "public ");
 			var keyword = depth >= 1 ? "class " : "final class ";
-			lines.push(access + keyword + cls.name + classParams + (conformances.length > 0 ? ": " + conformances.join(", ") : "") + " {");
+			lines.push(access + keyword + emittedClsName + classParams + (conformances.length > 0 ? ": " + conformances.join(", ") : "") + " {");
 		}
 
 		vi = 0;
@@ -650,7 +656,7 @@ class SwiftDecl {
 					}
 					payload = "(" + underscores.join(", ") + ")";
 				}
-				lines.push("        case ." + lowerFirst(ctor.name) + payload + ": return " + Std.string(ctor.index));
+				lines.push("        case ." + SwiftNameEscape.escape(lowerFirst(ctor.name)) + payload + ": return " + Std.string(ctor.index));
 				ci = ci + 1;
 			}
 			lines.push("        }");
@@ -1246,6 +1252,20 @@ class SwiftDecl {
 	// ------------------------------------------------------------------
 
 	public function enumDecl(en:IrEnumDecl):String {
+		if (en.fullName == "std.FsError" && en.ctors.length == 0) {
+			return [
+				"public enum FsError: Equatable {",
+				"    case notFound(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case notDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case permissionDenied(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case alreadyExists(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case invalidInput(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case isDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case unavailable(operation: [UInt16], path: [UInt16])",
+				"    case other(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"}"
+			].join("\n");
+		}
 		var sorted = en.ctors.copy();
 		sortCtorsByIndex(sorted);
 		var isValueEnum = true;
@@ -1258,21 +1278,22 @@ class SwiftDecl {
 			ci = ci + 1;
 		}
 		if (isValueEnum) {
-			var lines:Array<String> = ["public enum " + en.name + ": String, CaseIterable, Equatable {"];
+			var emittedEnumName = SwiftType.resolveTypeName(en.fullName);
+			var lines:Array<String> = ["public enum " + emittedEnumName + ": String, CaseIterable, Equatable {"];
 			ci = 0;
 			while (ci < sorted.length) {
-				lines.push('    case ' + lowerFirst(sorted[ci].name) + ' = "' + sorted[ci].name + '"');
+				lines.push('    case ' + SwiftNameEscape.escape(lowerFirst(sorted[ci].name)) + ' = "' + sorted[ci].name + '"');
 				ci = ci + 1;
 			}
 			lines.push("}");
 			lines.push("");
-			lines.push("public func compare" + en.name + "(_ a: " + en.name + ", _ b: " + en.name + ") -> Int32 {");
+			lines.push("public func compare" + emittedEnumName + "(_ a: " + emittedEnumName + ", _ b: " + emittedEnumName + ") -> Int32 {");
 			lines.push("    if a == b { return 0; }");
-			lines.push("    func rank(_ v: " + en.name + ") -> Int32 {");
+			lines.push("    func rank(_ v: " + emittedEnumName + ") -> Int32 {");
 			lines.push("        switch v {");
 			ci = 0;
 			while (ci < sorted.length) {
-				lines.push("        case ." + lowerFirst(sorted[ci].name) + ": return " + Std.string(sorted[ci].index));
+				lines.push("        case ." + SwiftNameEscape.escape(lowerFirst(sorted[ci].name)) + ": return " + Std.string(sorted[ci].index));
 				ci = ci + 1;
 			}
 			lines.push("        }");
@@ -1300,7 +1321,7 @@ class SwiftDecl {
 		ci = 0;
 		while (ci < sorted.length) {
 			var ctor = sorted[ci];
-			var caseName = lowerFirst(ctor.name);
+			var caseName = SwiftNameEscape.escape(lowerFirst(ctor.name));
 			if (ctor.args.length == 0) {
 				lines.push("    case " + caseName);
 			} else {
@@ -1464,6 +1485,14 @@ class SwiftDecl {
 	public function typedefDecl(def:IrTypedefDecl):String {
 		switch (IrQueries.follow(def.target, view.symtab)) {
 			case TAnon(_, fields):
+				var sig = structureSignature(fields);
+				var existing = findStructTypedef(sig);
+				if (existing != null && existing.fullName != def.fullName) {
+					if (existing.name == def.name) {
+						return "";
+					}
+					return "public typealias " + def.name + " = " + existing.name;
+				}
 				var sorted = fields.copy();
 				sortAnonFields(sorted);
 				var equatable = recordFieldsSupportEquatable(sorted, [], view.symtab) ? ": Equatable" : "";
@@ -1478,7 +1507,11 @@ class SwiftDecl {
 				fi = 0;
 				while (fi < sorted.length) {
 					var f = sorted[fi];
-					initArgs.push(SwiftNameEscape.escape(f.name) + ": " + types.of(f.ty));
+					var escaping = switch (IrQueries.follow(f.ty, view.symtab)) {
+						case TFn(_, _): "@escaping ";
+						case _: "";
+					};
+					initArgs.push(SwiftNameEscape.escape(f.name) + ": " + escaping + types.of(f.ty));
 					fi = fi + 1;
 				}
 				lines.push("    public init(" + initArgs.join(", ") + ") {");

@@ -121,7 +121,7 @@ class SwiftFallibility {
 				switch (decl) {
 					case IDClass(cls):
 						if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
-							collectClass(mod.name, cls, view.symtab);
+							collectClass(moduleOf(cls.fullName), cls, view.symtab);
 						}
 					case _:
 				}
@@ -252,7 +252,10 @@ class SwiftFallibility {
 				}
 			case EThrow(value):
 				var domain = classDomainOf(value.ty, symtab);
-				if (domain != null && absorbed.indexOf(domain) < 0 && absorbed.indexOf(CATCH_ALL) < 0) {
+				if (domain == null) {
+					domain = RETHROWN;
+				}
+				if (absorbed.indexOf(domain) < 0 && absorbed.indexOf(CATCH_ALL) < 0) {
 					addUnique(infections, domain);
 				}
 				scanExpr(value, absorbed, infections, symtab);

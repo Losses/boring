@@ -99,7 +99,7 @@ class SwiftParameterPlan {
 			case DAVString(s): 'Array("' + escapeString(s) + '".utf16)';
 			case DAVBool(b): b ? "true" : "false";
 			case DAVNull: "nil";
-			case DAVEnum(_, ctorName, _): "." + lowerFirst(ctorName);
+			case DAVEnum(_, ctorName, _): "." + SwiftNameEscape.escape(lowerFirst(ctorName));
 		};
 	}
 
@@ -120,9 +120,14 @@ class SwiftParameterPlan {
 				case 10: b.add('\\n');
 				case 13: b.add('\\r');
 				case 9: b.add('\\t');
+				case 0: b.add('\\0');
 				case c:
 					if (c != null) {
-						b.addChar(c);
+						if (c < 32 || c == 127) {
+							b.add("\\u{" + StringTools.hex(c, 2).toLowerCase() + "}");
+						} else {
+							b.addChar(c);
+						}
 					}
 			}
 			i = i + 1;

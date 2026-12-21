@@ -135,7 +135,8 @@ class DartDecl {
 		?defaultArgs:DefaultArgPass,
 		?enumQueries:EnumQueryPass,
 		?isExtensionFallbackFn:(IrClassDecl, String)->Bool,
-		?keepStaticsClassFn:IrClassDecl->Bool
+		?keepStaticsClassFn:IrClassDecl->Bool,
+		?sharedStructTypedefs:Array<DartStructTypedefEntry>
 	) {
 		this.view = view;
 		this.ctx = ctx;
@@ -147,7 +148,7 @@ class DartDecl {
 
 		this.topLevelNames = [];
 		this.extensionGroups = [];
-		this.structTypedefs = [];
+		this.structTypedefs = sharedStructTypedefs != null ? sharedStructTypedefs : [];
 		this.representationFields = [];
 		this.seqEqualsNeeded = false;
 
@@ -187,12 +188,13 @@ class DartDecl {
 			case TAnon(_, fields):
 				var sig = structureSignature(fields);
 				var modName = types.moduleOf(def.fullName);
+				var isAnon = StringTools.startsWith(def.name, "AnonStruct_");
 				var i = 0;
 				while (i < structTypedefs.length) {
 					var existing = structTypedefs[i];
 					if (existing.signature == sig) {
-						if (existing.name != def.name || existing.module != modName) {
-							ctx.error("typedefs " + existing.name + " and " + def.name + " share one anonymous structure shape", def.span);
+						if (!isAnon && StringTools.startsWith(existing.name, "AnonStruct_")) {
+							structTypedefs[i] = {signature: sig, module: modName, name: def.name, def: def};
 						}
 						return;
 					}
@@ -219,11 +221,44 @@ class DartDecl {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < fields.length) {
-			parts.push(fields[i].name + ":" + IrTypeUtil.formatCanonical(fields[i].ty));
+			parts.push(fields[i].name + ":" + sigType(fields[i].ty));
 			i = i + 1;
 		}
 		sortStrings(parts);
 		return parts.join(";");
+	}
+
+	static function sigType(t:IrType):String {
+		return switch (t) {
+			case TFn(args, ret):
+				var ap:Array<String> = [];
+				var i = 0;
+				while (i < args.length) {
+					ap.push((args[i].isOptional ? "?" : "") + sigType(args[i].ty));
+					i = i + 1;
+				}
+				"fn(" + ap.join(",") + ")->" + sigType(ret);
+			case TNull(inner):
+				sigType(inner) + "?";
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				sigType(params[0]) + "?";
+			case TTypeRef(target):
+				sigType(target);
+			case TClass(fullName, params):
+				if (params.length == 0) {
+					fullName;
+				} else {
+					var pp:Array<String> = [];
+					var i = 0;
+					while (i < params.length) {
+						pp.push(sigType(params[i]));
+						i = i + 1;
+					}
+					fullName + "<" + pp.join(",") + ">";
+				}
+			case _:
+				IrTypeUtil.formatCanonical(t);
+		};
 	}
 
 	// ------------------------------------------------------------------
@@ -457,9 +492,71 @@ class DartDecl {
 		];
 
 		var lateFields = exprHooks.coalescedBodyFields(cls, ordinaryFuncs);
+		var inlineInitFields:Array<String> = [];
+		if (cls.ctor != null) {
+			var ctorFunc = switch (cls.ctor.kind) {
+				case IFKMethod(fn): fn;
+				case _: null;
+			};
+			if (ctorFunc != null) {
+				var cParts = exprHooks.constructorParts(cls, cls.ctor, ctorFunc);
+				var ctorInited:Array<String> = [];
+				var ffi = 0;
+				while (ffi < cParts.formalFields.length) {
+					ctorInited.push(cParts.formalFields[ffi].fieldName);
+					ffi = ffi + 1;
+				}
+				var fii = 0;
+				while (fii < cParts.fieldInits.length) {
+					var fiStr = cParts.fieldInits[fii];
+					var eqIdx = fiStr.indexOf("=");
+					if (eqIdx > 0) {
+						var lhs = StringTools.trim(fiStr.substr(0, eqIdx));
+						if (StringTools.startsWith(lhs, "this.")) {
+							lhs = lhs.substr(5);
+						}
+						ctorInited.push(lhs);
+					}
+					fii = fii + 1;
+				}
+				var rvi = 0;
+				while (rvi < remainingVars.length) {
+					var rvEntry = remainingVars[rvi];
+					if (!rvEntry.isStatic) {
+						var fName = rvEntry.field.name;
+						var fDartName = dartMemberName(rvEntry.field);
+						var inited = ctorInited.indexOf(fName) >= 0 || ctorInited.indexOf(fDartName) >= 0;
+						if (rvEntry.field.init == null) {
+							var nonNull = !DartType.isNullableType(rvEntry.field.ty);
+							if (!inited && (nonNull || rvEntry.field.isFinal) && lateFields.indexOf(fName) < 0) {
+								lateFields.push(fName);
+							}
+						} else if (!inited && inlineInitFields.indexOf(fName) < 0) {
+							inlineInitFields.push(fName);
+						}
+					}
+					rvi = rvi + 1;
+				}
+			}
+		} else {
+			var rvi = 0;
+			while (rvi < remainingVars.length) {
+				var rvEntry = remainingVars[rvi];
+				if (!rvEntry.isStatic && !DartType.isNullableType(rvEntry.field.ty)) {
+					if (rvEntry.field.init == null) {
+						if (lateFields.indexOf(rvEntry.field.name) < 0) {
+							lateFields.push(rvEntry.field.name);
+						}
+					} else if (inlineInitFields.indexOf(rvEntry.field.name) < 0) {
+						inlineInitFields.push(rvEntry.field.name);
+					}
+				}
+				rvi = rvi + 1;
+			}
+		}
 		var rv = 0;
 		while (rv < remainingVars.length) {
-			var decl = varDecl(cls, remainingVars[rv], lateFields);
+			var decl = varDecl(cls, remainingVars[rv], lateFields, inlineInitFields);
 			if (decl.length > 0) {
 				if (lines.length > 1) {
 					lines.push("");
@@ -843,12 +940,20 @@ class DartDecl {
 	public function enumDecl(en:IrEnumDecl):String {
 		var sorted = PolicyQueries.sortedEnumCtors(en);
 		if (PolicyQueries.isParameterlessEnum(en)) {
+			if (sorted.length == 0) {
+				var clsName = claimTopLevel(en.name);
+				return "class " + clsName + " {\n  final String label;\n  final int index;\n  const " + clsName + "(this.label, [this.index = 0]);\n}\n\nint compare" + en.name + "(" + en.name + " a, " + en.name + " b) => a.index.compareTo(b.index);";
+			}
 			var lines:Array<String> = ["enum " + claimTopLevel(en.name) + " {"];
 			var i = 0;
 			while (i < sorted.length) {
 				var o = sorted[i];
 				var term = i == sorted.length - 1 ? ";" : ",";
-				lines.push("  " + dartSafeName(lowerFirst(o.name)) + '("' + o.name + '")' + term);
+				var valName = dartSafeName(lowerFirst(o.name));
+				if (valName == "index") {
+					valName = "index_";
+				}
+				lines.push("  " + valName + '("' + o.name + '")' + term);
 				i = i + 1;
 			}
 			lines.push("");
@@ -969,6 +1074,24 @@ class DartDecl {
 	public function typedefDecl(def:IrTypedefDecl):String {
 		return switch (def.target) {
 			case TAnon(_, rawFields):
+				var sig = structureSignature(rawFields);
+				var canonical:Null<DartStructTypedefEntry> = null;
+				var si = 0;
+				while (si < structTypedefs.length) {
+					if (structTypedefs[si].signature == sig) {
+						canonical = structTypedefs[si];
+						break;
+					}
+					si = si + 1;
+				}
+				var selfMod = types.moduleOf(def.fullName);
+				if (canonical != null
+					&& (canonical.module != selfMod || canonical.name != def.name)
+					&& canonical.def.typeParams.length == def.typeParams.length) {
+					var targetPrefix = imports.type(canonical.module, canonical.name);
+					var targetRef = targetPrefix.length > 0 ? targetPrefix + "." + canonical.name : canonical.name;
+					return "typedef " + claimTopLevel(def.name) + " = " + targetRef + ";";
+				}
 				var fields = PolicyQueries.sortedAnonFields(rawFields);
 				var lines:Array<String> = ["class " + claimTopLevel(def.name) + " {"];
 				var i = 0;
@@ -996,7 +1119,11 @@ class DartDecl {
 					var f = fields[ci];
 					if (DartType.isListType(f.ty, view.symtab)) {
 						seqEqualsNeeded = true;
-						comps.push("_seqEquals(" + f.name + ", other." + f.name + ")");
+						if (DartType.isNullableType(f.ty)) {
+							comps.push("((" + f.name + " == null && other." + f.name + " == null) || (" + f.name + " != null && other." + f.name + " != null && _seqEquals(" + f.name + "!, other." + f.name + "!)))");
+						} else {
+							comps.push("_seqEquals(" + f.name + ", other." + f.name + ")");
+						}
 					} else {
 						comps.push("other." + f.name + " == " + f.name);
 					}
@@ -1012,7 +1139,7 @@ class DartDecl {
 				while (hi < fields.length) {
 					var f = fields[hi];
 					var hExpr = DartType.isListType(f.ty, view.symtab)
-						? "Object.hashAll(" + f.name + ")"
+						? (DartType.isNullableType(f.ty) ? "(" + f.name + " == null ? 0 : Object.hashAll(" + f.name + "!))" : "Object.hashAll(" + f.name + ")")
 						: f.name + ".hashCode";
 					lines.push("    hash = 37 * hash + " + hExpr + ";");
 					hi = hi + 1;
@@ -1025,6 +1152,8 @@ class DartDecl {
 				} else {
 					lines.join("\n");
 				}
+			case TFn(_, _):
+				"typedef " + claimTopLevel(def.name) + " = " + types.of(def.target) + ";";
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);
 				"";
@@ -1124,7 +1253,7 @@ class DartDecl {
 		return "const " + name + " = " + constValFloatInit(field.init, field.ty) + ";";
 	}
 
-	function varDecl(cls:IrClassDecl, v:DartVarEntry, lateFields:Array<String>):Array<String> {
+	function varDecl(cls:IrClassDecl, v:DartVarEntry, lateFields:Array<String>, ?inlineInitFields:Array<String>):Array<String> {
 		var field = v.field;
 		if (v.isStatic && isDataTableField(field)) {
 			var table = view.getDataTable(field.name);
@@ -1154,7 +1283,10 @@ class DartDecl {
 		}
 		var late = lateFields.indexOf(field.name) >= 0 ? "late " : "";
 		var kw = field.isFinal ? "final " : "";
-		return ["  " + late + kw + types.of(field.ty) + " " + dartMemberName(field) + ";"];
+		var initSuffix = (inlineInitFields != null && inlineInitFields.indexOf(field.name) >= 0 && field.init != null)
+			? (" = " + constValFloatInit(field.init, field.ty))
+			: "";
+		return ["  " + late + kw + types.of(field.ty) + " " + dartMemberName(field) + initSuffix + ";"];
 	}
 
 	function varDeclTopLevel(cls:IrClassDecl, v:DartVarEntry):Array<String> {
@@ -1216,8 +1348,9 @@ class DartDecl {
 			var parts = exprHooks.constructorParts(cls, f, func);
 			var params = constructorParamList(cls, f, func, parts.formalFields);
 			var inits = parts.fieldInits.copy();
-			if (parts.superCall != null) {
-				inits.push(parts.superCall);
+			var sc = parts.superCall;
+			if (sc != null) {
+				inits.push(sc);
 			}
 			var head = "  " + cls.name + "(" + params + ")" + (inits.length > 0 ? " : " + inits.join(", ") : "") + " {";
 			var out:Array<String> = [head];
@@ -1291,23 +1424,33 @@ class DartDecl {
 	}
 
 	function methodSignature(cls:IrClassDecl, m:DartMethodEntry):String {
-		return resultReturnType(m.func.retTy) + " " + m.field.name + paramList(cls, m.field, m.func, 0);
+		return resultReturnType(m.func.retTy) + " " + dartMemberName(m.field) + paramList(cls, m.field, m.func, 0);
 	}
 
 	function paramList(cls:IrClassDecl, f:IrField, func:IrFunc, start:Int):String {
+		var defaults = defaultArgs != null ? defaultArgs.findDefaults(cls.fullName, f.name) : null;
 		var required:Array<String> = [];
 		var optional:Array<String> = [];
 		var optionalStarted = false;
 		var i = start;
 		while (i < func.args.length) {
 			var a = func.args[i];
-			var part = types.of(a.ty) + " " + exprHooks.parameterName(a, a.name);
 			if (!optionalStarted && isTrailingOptionalGroup(cls, f, func, i)) {
 				optionalStarted = true;
 			}
+			var defVal = (defaults != null && i < defaults.length) ? renderDefaultArg(defaults[i]) : null;
+			var tyText = types.of(a.ty);
+			var part = "";
 			if (optionalStarted) {
+				if (defVal != null) {
+					var baseTy = StringTools.endsWith(tyText, "?") ? tyText.substr(0, tyText.length - 1) : tyText;
+					part = baseTy + " " + exprHooks.parameterName(a, a.name) + " = " + defVal;
+				} else {
+					part = DartType.wrapOptional(tyText) + " " + exprHooks.parameterName(a, a.name);
+				}
 				optional.push(part);
 			} else {
+				part = tyText + " " + exprHooks.parameterName(a, a.name);
 				required.push(part);
 			}
 			i = i + 1;
@@ -1325,18 +1468,31 @@ class DartDecl {
 		func:IrFunc,
 		formalFields:Array<{paramName:String, fieldName:String}>
 	):String {
+		var defaults = defaultArgs != null ? defaultArgs.findDefaults(cls.fullName, f.name) : null;
 		var required:Array<String> = [];
 		var optional:Array<String> = [];
 		var optionalStarted = false;
 		var i = 0;
 		while (i < func.args.length) {
 			var a = func.args[i];
-			var formal = findFormalField(formalFields, a.name);
-			var part = formal != null
-				? "this." + formal
-				: types.of(a.ty) + " " + exprHooks.parameterName(a, a.name);
 			if (!optionalStarted && isTrailingOptionalGroup(cls, f, func, i)) {
 				optionalStarted = true;
+			}
+			var formal = findFormalField(formalFields, a.name);
+			var defVal = (defaults != null && i < defaults.length) ? renderDefaultArg(defaults[i]) : null;
+			var part = "";
+			if (formal != null) {
+				part = "this." + formal + (optionalStarted && defVal != null ? " = " + defVal : "");
+			} else if (optionalStarted) {
+				var tyText = types.of(a.ty);
+				if (defVal != null) {
+					var baseTy = StringTools.endsWith(tyText, "?") ? tyText.substr(0, tyText.length - 1) : tyText;
+					part = baseTy + " " + exprHooks.parameterName(a, a.name) + " = " + defVal;
+				} else {
+					part = DartType.wrapOptional(tyText) + " " + exprHooks.parameterName(a, a.name);
+				}
+			} else {
+				part = types.of(a.ty) + " " + exprHooks.parameterName(a, a.name);
 			}
 			if (optionalStarted) {
 				optional.push(part);
@@ -1352,17 +1508,31 @@ class DartDecl {
 		return groups.join(", ");
 	}
 
+	function renderDefaultArg(v:Null<brbr.passes.DefaultArgPass.DefaultArgValue>):Null<String> {
+		if (v == null) {
+			return null;
+		}
+		return switch (v) {
+			case DAVInt(n): Std.string(n);
+			case DAVFloat(s): s;
+			case DAVBool(b): b ? "true" : "false";
+			case DAVString(s):
+				var esc = StringTools.replace(s, "\\", "\\\\");
+				esc = StringTools.replace(esc, "'", "\\'");
+				esc = StringTools.replace(esc, "\n", "\\n");
+				esc = StringTools.replace(esc, "\r", "\\r");
+				esc = StringTools.replace(esc, "\t", "\\t");
+				"'" + esc + "'";
+			case DAVNull | DAVEnum(_, _, _): null;
+		};
+	}
+
 	function isTrailingOptionalGroup(cls:IrClassDecl, f:IrField, func:IrFunc, fromIndex:Int):Bool {
-		if (defaultArgs == null) {
-			return false;
-		}
-		var defaults = defaultArgs.findDefaults(cls.fullName, f.name);
-		if (defaults == null) {
-			return false;
-		}
+		var defaults = defaultArgs != null ? defaultArgs.findDefaults(cls.fullName, f.name) : null;
 		var i = fromIndex;
 		while (i < func.args.length) {
-			if (i >= defaults.length || defaults[i] == null) {
+			var hasDefault = defaults != null && i < defaults.length && defaults[i] != null;
+			if (!hasDefault && !DartType.isNullableType(func.args[i].ty)) {
 				return false;
 			}
 			i = i + 1;
@@ -1393,7 +1563,7 @@ class DartDecl {
 
 	public static function dartMemberName(field:IrField):String {
 		var base = field.name == "hashCode" ? "hashCodeValue" : builtinValueName(field.name);
-		return field.isPublic || IrView.hasMeta(field.meta, ":allow") ? base : "_" + base;
+		return field.isPublic || IrView.hasMeta(field.meta, ":allow") ? dartSafeName(base) : "_" + base;
 	}
 
 	public static function constructClassName(enumName:String, constructName:String):String {

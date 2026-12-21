@@ -127,6 +127,46 @@ class SwiftCompiler {
 		var anyRuntime = false;
 		var anyRuntimeTest = false;
 		var hasUStringResident = false;
+		var emittedTypedefNames:Array<String> = [];
+
+		// Collect colliding class/interface/enum short names across emitted modules so Swift has zero ambiguity.
+		var typeNameCounts:Array<{name:String, count:Int}> = [];
+		var ci = 0;
+		while (ci < modules.length) {
+			var cmod = modules[ci];
+			if (!packageDeps.provides(cmod.name, ctx) && !SwiftImports.isResidentModule(cmod.name)) {
+				var cdi = 0;
+				while (cdi < cmod.decls.length) {
+					switch (cmod.decls[cdi]) {
+						case IDClass(cls): incrementCount(typeNameCounts, cls.name);
+						case IDInterface(iface): incrementCount(typeNameCounts, iface.name);
+						case IDEnum(en): incrementCount(typeNameCounts, en.name);
+						case _:
+					}
+					cdi = cdi + 1;
+				}
+			}
+			ci = ci + 1;
+		}
+		var colliding:Array<String> = [];
+		ci = 0;
+		while (ci < modules.length) {
+			var cmod = modules[ci];
+			if (!packageDeps.provides(cmod.name, ctx) && !SwiftImports.isResidentModule(cmod.name)) {
+				var cdi = 0;
+				while (cdi < cmod.decls.length) {
+					switch (cmod.decls[cdi]) {
+						case IDClass(cls) if (countOf(typeNameCounts, cls.name) > 1): colliding.push(cls.fullName);
+						case IDInterface(iface) if (countOf(typeNameCounts, iface.name) > 1): colliding.push(iface.fullName);
+						case IDEnum(en) if (countOf(typeNameCounts, en.name) > 1): colliding.push(en.fullName);
+						case _:
+					}
+					cdi = cdi + 1;
+				}
+			}
+			ci = ci + 1;
+		}
+		SwiftType.collidingFullNames = colliding;
 
 		var mi = 0;
 		while (mi < modules.length) {
@@ -209,9 +249,10 @@ class SwiftCompiler {
 							}
 						}
 					case IDTypedef(def):
-						if (!isResident && shouldEmitTypedef(mod.name, def, view, ctx)) {
+						if (!isResident && shouldEmitTypedef(mod.name, def, view, ctx) && emittedTypedefNames.indexOf(def.name) < 0) {
 							var tdCode = decl.typedefDecl(def);
 							if (tdCode.length > 0) {
+								emittedTypedefNames.push(def.name);
 								parts.push(tdCode);
 							}
 						}
@@ -265,6 +306,17 @@ class SwiftCompiler {
 
 		sortRecords(records);
 
+		var baseCounts:Array<{name:String, count:Int}> = [];
+		var bci = 0;
+		while (bci < records.length) {
+			var r = records[bci];
+			if (!packageDeps.provides(r.moduleName, ctx) && !r.isResident && r.parts.length > 0) {
+				var base = moduleBaseName(r.moduleName);
+				incrementCount(baseCounts, base);
+			}
+			bci = bci + 1;
+		}
+
 		var ri = 0;
 		while (ri < records.length) {
 			var rec = records[ri];
@@ -275,12 +327,13 @@ class SwiftCompiler {
 
 			var body = rec.parts.join("\n\n");
 			var content = fileContent(rec, body, ctx);
+			var outRel = uniqueModulePath(rec.moduleName, baseCounts);
 			if (rec.isTest && testOutput != null && testOutput != "") {
 				var relRoot = OutputPaths.relativeFromTo(swiftOutput, testOutput);
-				var testPath = relRoot + "/" + modulePath(rec.moduleName);
+				var testPath = relRoot + "/" + outRel;
 				sink.write(testPath, content);
 			} else {
-				sink.write(modulePath(rec.moduleName), content);
+				sink.write(outRel, content);
 			}
 			ri = ri + 1;
 		}
@@ -667,6 +720,50 @@ class SwiftCompiler {
 
 	public static function modulePath(module:String):String {
 		return module.split(".").join("/") + ".swift";
+	}
+
+	static function moduleBaseName(module:String):String {
+		var parts = module.split(".");
+		return parts.length > 0 ? parts[parts.length - 1] : module;
+	}
+
+	static function incrementCount(counts:Array<{name:String, count:Int}>, name:String):Void {
+		var i = 0;
+		while (i < counts.length) {
+			if (counts[i].name == name) {
+				counts[i].count = counts[i].count + 1;
+				return;
+			}
+			i = i + 1;
+		}
+		counts.push({name: name, count: 1});
+	}
+
+	static function countOf(counts:Array<{name:String, count:Int}>, name:String):Int {
+		var i = 0;
+		while (i < counts.length) {
+			if (counts[i].name == name) {
+				return counts[i].count;
+			}
+			i = i + 1;
+		}
+		return 0;
+	}
+
+	static function uniqueModulePath(module:String, baseCounts:Array<{name:String, count:Int}>):String {
+		var base = moduleBaseName(module);
+		if (countOf(baseCounts, base) <= 1) {
+			return modulePath(module);
+		}
+		var parts = module.split(".");
+		var dirParts:Array<String> = [];
+		var i = 0;
+		while (i < parts.length - 1) {
+			dirParts.push(parts[i]);
+			i = i + 1;
+		}
+		var flatName = parts.join("_") + ".swift";
+		return dirParts.length > 0 ? dirParts.join("/") + "/" + flatName : flatName;
 	}
 
 	static function sortRecords(items:Array<SwiftModuleEmitRecord>):Void {

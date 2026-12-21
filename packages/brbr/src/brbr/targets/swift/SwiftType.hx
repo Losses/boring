@@ -146,7 +146,7 @@ class SwiftType {
 						}
 					} else if (params.length == 0) {
 						imports.type(modName, shortName);
-						libraryTypeName(modName, shortName);
+						libraryTypeName(modName, shortName, fullName);
 					} else {
 						fail(t);
 					}
@@ -161,7 +161,7 @@ class SwiftType {
 					imports.type(modName, shortName);
 					var enDecl = view.getEnum(fullName);
 					var isExtern = enDecl != null && IrTypeUtil.hasFlag(enDecl.metaFlags, DeclMetaFlags.EXTERN);
-					var base = isExtern ? shortName : libraryTypeName(modName, shortName);
+					var base = isExtern ? shortName : libraryTypeName(modName, shortName, fullName);
 					if (params.length > 0) {
 						var argParts:Array<String> = [];
 						var pi = 0;
@@ -196,7 +196,7 @@ class SwiftType {
 				ctx.error("anonymous structure types must be named typedefs before translation");
 				"";
 			case TError:
-				fail(t);
+				"Any";
 		};
 	}
 
@@ -243,7 +243,7 @@ class SwiftType {
 				var shortName = shortNameOf(fullName);
 				imports.value(modName, shortName);
 				var isExtern = clsDecl != null && IrTypeUtil.hasFlag(clsDecl.metaFlags, DeclMetaFlags.EXTERN);
-				var name = isExtern ? shortName : libraryTypeName(modName, shortName);
+				var name = isExtern ? shortName : libraryTypeName(modName, shortName, fullName);
 				if (params.length > 0) {
 					var renderedParams:Array<String> = [];
 					var i = 0;
@@ -312,7 +312,7 @@ class SwiftType {
 							var modName = moduleOf(fullName);
 							var shortName = shortNameOf(fullName);
 							var isExtern = clsDecl != null && IrTypeUtil.hasFlag(clsDecl.metaFlags, DeclMetaFlags.EXTERN);
-							isExtern ? shortName : libraryTypeName(modName, shortName);
+							isExtern ? shortName : libraryTypeName(modName, shortName, fullName);
 						}
 				}
 			case TTypedef(_, fullName, params2, _):
@@ -333,7 +333,7 @@ class SwiftType {
 					}
 				} else if (params2.length == 0) {
 					imports.type(modName, shortName);
-					libraryTypeName(modName, shortName);
+					libraryTypeName(modName, shortName, fullName);
 				} else {
 					fail(t);
 				}
@@ -343,7 +343,7 @@ class SwiftType {
 				imports.type(modName, shortName);
 				var enDecl = view.getEnum(fullName);
 				var isExtern = enDecl != null && IrTypeUtil.hasFlag(enDecl.metaFlags, DeclMetaFlags.EXTERN);
-				isExtern ? shortName : libraryTypeName(modName, shortName);
+				isExtern ? shortName : libraryTypeName(modName, shortName, fullName);
 			case TFn(args2, ret):
 				var parts:Array<String> = [];
 				var i = 0;
@@ -368,16 +368,17 @@ class SwiftType {
 		};
 	}
 
-	function libraryTypeName(module:String, name:String):String {
+	function libraryTypeName(module:String, name:String, ?fullName:String):String {
+		var resolved = resolveTypeName(fullName != null ? fullName : module + "." + name);
 		var testImport = ctx.definedValue("swift-test-import");
 		if (testImport == null || isTestModuleFn == null) {
-			return name;
+			return resolved;
 		}
 		if (!isTestModuleFn(imports.selfModule) || isTestModuleFn(module)) {
-			return name;
+			return resolved;
 		}
 		if (packageDeps != null && packageDeps.provides(module, ctx)) {
-			return name;
+			return resolved;
 		}
 		return testImport + "." + name;
 	}
@@ -467,6 +468,7 @@ class SwiftType {
 		return switch (inner) {
 			case TNull(_): render(inner);
 			case TAbstract(fullName, _, _) if (fullName == "Null" || fullName == "StdTypes.Null"): render(inner);
+			case TFn(_, _): "(" + render(inner) + ")?";
 			case _: render(inner) + "?";
 		};
 	}
@@ -492,6 +494,19 @@ class SwiftType {
 		}
 		var dot = fullName.lastIndexOf(".");
 		return dot < 0 ? fullName : fullName.substr(0, dot);
+	}
+
+	public static var collidingFullNames:Array<String> = [];
+
+	public static function resolveTypeName(fullName:String):String {
+		var i = 0;
+		while (i < collidingFullNames.length) {
+			if (collidingFullNames[i] == fullName) {
+				return fullName.split(".").join("_");
+			}
+			i = i + 1;
+		}
+		return shortNameOf(fullName);
 	}
 
 	public static function shortNameOf(fullName:String):String {

@@ -127,6 +127,46 @@ class DartCompiler {
 			return false;
 		};
 
+		var globalStructTypedefs:Array<DartDecl.DartStructTypedefEntry> = [];
+		var gmi = 0;
+		while (gmi < modules.length) {
+			var gmod = modules[gmi];
+			var gResident = DartImports.isResidentModule(gmod.name);
+			var gdi = 0;
+			while (gdi < gmod.decls.length) {
+				switch (gmod.decls[gdi]) {
+					case IDTypedef(gdef):
+						if (!gResident && shouldEmitTypedef(gmod.name, gdef, view, ctx)) {
+							switch (gdef.target) {
+								case TAnon(_, gfields):
+									var gsig = DartDecl.structureSignature(gfields);
+									var gisAnon = StringTools.startsWith(gdef.name, "AnonStruct_");
+									var gfound = false;
+									var gsi = 0;
+									while (gsi < globalStructTypedefs.length) {
+										var gex = globalStructTypedefs[gsi];
+										if (gex.signature == gsig) {
+											if (!gisAnon && StringTools.startsWith(gex.name, "AnonStruct_")) {
+												globalStructTypedefs[gsi] = {signature: gsig, module: gmod.name, name: gdef.name, def: gdef};
+											}
+											gfound = true;
+											break;
+										}
+										gsi = gsi + 1;
+									}
+									if (!gfound) {
+										globalStructTypedefs.push({signature: gsig, module: gmod.name, name: gdef.name, def: gdef});
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+				gdi = gdi + 1;
+			}
+			gmi = gmi + 1;
+		}
+
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
@@ -144,7 +184,8 @@ class DartCompiler {
 				DefaultArgPass.lastPass,
 				EnumQueryPass.lastPass,
 				null,
-				keepStaticsClassFn
+				keepStaticsClassFn,
+				globalStructTypedefs
 			);
 			var dartExpr = new DartExpr(
 				decl.imports,
@@ -528,7 +569,7 @@ class DartCompiler {
 			return false;
 		}
 		return switch (def.target) {
-			case TAnon(_, _): true;
+			case TAnon(_, _), TFn(_, _): true;
 			case _: false;
 		};
 	}
@@ -640,7 +681,8 @@ class DartCompiler {
 		var fromParts = fromFile.split("/");
 		fromParts.pop();
 		var toParts = toFile.split("/");
-		var fileName = toParts.pop();
+		var poppedFile = toParts.pop();
+		var fileName = poppedFile != null ? poppedFile : "";
 		var shared = 0;
 		while (shared < fromParts.length && shared < toParts.length && fromParts[shared] == toParts[shared]) {
 			shared = shared + 1;

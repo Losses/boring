@@ -166,6 +166,62 @@ int _codePointAt(String s, int i) {
   return lead;
 }
 
+/// Minimal Haxe EReg wrapper backed by dart:core RegExp.
+class EReg {
+  final RegExp _re;
+  final bool _global;
+  String _input = '';
+  RegExpMatch? _lastMatch;
+
+  EReg(String pattern, String options)
+      : _global = options.contains('g'),
+        _re = RegExp(
+          pattern,
+          caseSensitive: !options.contains('i'),
+          multiLine: options.contains('m'),
+          dotAll: options.contains('s'),
+          unicode: options.contains('u'),
+        );
+
+  bool match(String s) {
+    _input = s;
+    _lastMatch = _re.firstMatch(s);
+    return _lastMatch != null;
+  }
+
+  String matched(int n) {
+    final m = _lastMatch;
+    if (m == null) {
+      throw BoringException('Invalid match index');
+    }
+    return m.group(n) ?? '';
+  }
+
+  String matchedLeft() {
+    final m = _lastMatch;
+    if (m == null) {
+      throw BoringException('No string matched');
+    }
+    return _input.substring(0, m.start);
+  }
+
+  String matchedRight() {
+    final m = _lastMatch;
+    if (m == null) {
+      throw BoringException('No string matched');
+    }
+    return _input.substring(m.end);
+  }
+
+  String replace(String s, String by) {
+    return _global ? s.replaceAll(_re, by) : s.replaceFirst(_re, by);
+  }
+
+  List<String> split(String s) {
+    return _global ? s.split(_re) : <String>[s];
+  }
+}
+
 ";
 
 	/**
@@ -215,6 +271,30 @@ void storeArgs(List<String> args) {
 /// The program arguments after the program name (stdlib/17).
 List<String> processArgs() {
   return _programArgs;
+}
+
+bool fsExists(String path) {
+  return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+}
+
+String fsReadText(String path) {
+  return File(path).readAsStringSync();
+}
+
+void fsWriteText(String path, String content) {
+  File(path).writeAsStringSync(content);
+}
+
+void fsCreateDirectory(String path) {
+  Directory(path).createSync(recursive: true);
+}
+
+void consolePrintln(String line) {
+  stdout.writeln(line);
+}
+
+void processExit(int code) {
+  exit(code);
 }
 ";
 

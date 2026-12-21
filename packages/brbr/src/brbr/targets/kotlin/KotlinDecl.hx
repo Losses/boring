@@ -19,6 +19,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.DefaultArgPass.DefaultArgValue;
+import brbr.passes.ExprNorm;
 import brbr.pipeline.CompileContext;
 import brbr.policy.FloatPrecision;
 import brbr.policy.PolicyQueries;
@@ -1555,7 +1556,7 @@ class KotlinDecl {
 			var rawInit = isNonEmptyArrayLiteral(init) && isReadOnlyArrayType(field.ty)
 				? exprHooks.rawArrayExpression(init, "listOf")
 				: exprHooks.rawExpression(init);
-			var isConst = field.isFinal && isConstField(field);
+			var isConst = field.isFinal && isConstField(field) && isKotlinConstAllowed(field.ty) && isKotlinConstExpr(init);
 			var kw = isConst ? "const val" : (field.isFinal ? "val" : "var");
 			var initStr = isConst && exprHooks.isIntOrLongType(init.ty) && exprHooks.isFloatType(field.ty)
 				? exprHooks.constValFloatLiteral(rawInit)
@@ -1634,8 +1635,10 @@ class KotlinDecl {
 		var initStr = exprHooks.isIntOrLongType(field.init.ty) && exprHooks.isFloatType(field.ty)
 			? exprHooks.constValFloatLiteral(rawInit)
 			: rawInit;
+		var isConst = field.init != null && isKotlinConstAllowed(field.ty) && isKotlinConstExpr(field.init);
+		var kw = isConst ? "const val" : "val";
 		var vis = memberVisibility(field, false);
-		return ['${vis}const val ${KotlinNameEscape.escape(field.name)}: ${types.of(field.ty)} = $initStr'];
+		return ['${vis}$kw ${KotlinNameEscape.escape(field.name)}: ${types.of(field.ty)} = $initStr'];
 	}
 
 	function staticFunctionVarDecl(cls:IrClassDecl, v:KotlinVarEntry):Array<String> {
@@ -1774,10 +1777,17 @@ class KotlinDecl {
 
 	function parameterText(cls:IrClassDecl, fieldName:String, argIndex:Int, a:IrVar, emitDefault:Bool, ?typeOverride:Null<IrType>):String {
 		var reg = defaultAt(cls, fieldName, argIndex);
-		var defaultText = reg != null && emitDefault ? " = " + exprHooks.defaultArgText(reg, a.ty) : "";
+		var effTy = parameterKotlinType(cls, fieldName, argIndex, a.ty, typeOverride);
+		var defaultText = if (reg != null && emitDefault) {
+			" = " + exprHooks.defaultArgText(reg, a.ty);
+		} else if (emitDefault && KotlinType.isNullableType(effTy)) {
+			" = null";
+		} else {
+			"";
+		};
 		var rawName = exprHooks.localName(a);
 		var renderedName = sortedTableFieldName(cls, rawName);
-		return renderedName + ": " + types.of(parameterKotlinType(cls, fieldName, argIndex, a.ty, typeOverride)) + defaultText;
+		return renderedName + ": " + types.of(effTy) + defaultText;
 	}
 
 	// ------------------------------------------------------------------
@@ -2503,6 +2513,32 @@ class KotlinDecl {
 		return switch (field.kind) {
 			case IFKVar(_, isConst): isConst;
 			case IFKMethod(_): false;
+		};
+	}
+
+	function isKotlinConstAllowed(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TBool, TInt(_), TFloat(_), TString: true;
+			case TClass("String", _): true;
+			case _: false;
+		};
+	}
+
+	static function isKotlinConstExpr(e:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICBool(_)) | EConst(ICString(_)):
+				true;
+			case EUnOp(UONeg, _, inner):
+				isKotlinConstExpr(inner);
+			case EBinOp(op, lhs, rhs):
+				switch (op) {
+					case BOAdd | BOSub | BOMul | BODiv | BOMod | BOShl | BOShr | BOUShr | BOAnd | BOOr | BOXor:
+						isKotlinConstExpr(lhs) && isKotlinConstExpr(rhs);
+					case _:
+						false;
+				}
+			case _:
+				false;
 		};
 	}
 
