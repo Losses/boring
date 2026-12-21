@@ -13,7 +13,7 @@ Ground-truth typed-AST snapshots extracted directly from OCaml Haxe 4.3.7 via `C
 
 | Define | Required | Meaning |
 | --- | --- | --- |
-| `-D oracle_out=<path>` | no (default `out/typer-oracle/corpus.jsonl`) | Destination JSONL file path. |
+| `-D oracle_out=<path>` | no (default `out/typer-oracle/snapshot.jsonl`) | Destination JSONL file path. |
 | `-D oracle_packages=<csv>` | no (default: all non-extern, non-builtin) | Comma-separated module prefixes (exact match `module == p` or child `module.startsWith(p + ".")`). Use `*` for all non-extern modules. |
 
 ## Record Shapes
@@ -94,7 +94,7 @@ Additional fields:
 Both `HaxeTyperOracle.hx` and `packages/typer` must implement identical rules:
 
 1. **Monomorphs & Lazy**: Follow bound `TMono(r)` and `TLazy(f)` recursively. An unbound `TMono` renders as `"Unknown"`.
-2. **`Null<T>`**: Preserved explicitly whether represented as `TAbstract(Null, [T])` (Haxe 4.3 default) or `TType(StdTypes.Null, [T])`. Nested `Null<Null<T>>` collapses to `Null<T>`.
+2. **`Null<T>`**: Preserved explicitly whether represented as `TAbstract(Null, [T])` (Haxe 4.3 default) or `TType(StdTypes.Null, [T])`. Nested `Null<Null<T>>` simplifies to `Null<T>`.
 3. **Nominal Typedefs (`TType`)**: **Do NOT follow/expand** `TType` to its underlying definition. Render as `pack.Name` or `pack.Name<P1, P2>`.
 4. **Type Parameters (`KTypeParameter`)**: Render as the bare parameter name (e.g. `T`, `K`, `V`).
 5. **Classes / Interfaces / Enums / Abstracts**: Render as `fullPath` (omitting leading dot for empty `pack`, e.g. `Int`, `Float`, `Bool`, `Void`, `String`, `Array<T>`), plus `<P1, P2>` if type arguments are present.
@@ -109,7 +109,7 @@ Both `HaxeTyperOracle.hx` and `packages/typer` must implement identical rules:
 ## Reproduction Commands
 
 ```bash
-# Boring corpus (samples/std, samples/boring, samples/tests, haxe.crypto)
+# Boring snapshot (samples/std, samples/boring, samples/tests, haxe.crypto)
 cd /home/losses/Development/tq-workspace/boring
 /nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe \
   -cp /nix/store/ch901mw058pjvr3nyxgwxps31vc46wmm-source/src \
@@ -125,14 +125,14 @@ cd /home/losses/Development/tq-workspace/boring
   --macro "include('tests', true, ['tests.EscapingTraitIdentityTests', 'tests.f32.*', 'tests.E0308FiTests'], ['samples'])" \
   --macro "include('haxe.crypto', true, null, ['samples'])" \
   --macro "HaxeTyperOracle.install()" \
-  -D oracle_out=out/typer-oracle/boring-corpus.jsonl \
+  -D oracle_out=out/typer-oracle/boring-snapshot.jsonl \
   -D oracle_packages=std,boring,tests,runtime,registry,haxe.crypto \
   -D analyzer-optimize \
   -D boring_oracle \
   --js /dev/null \
   --no-output
 
-# Tiqian corpus (engine-haxe/src and platforms/web/shared/src)
+# Tiqian snapshot (engine-haxe/src and platforms/web/shared/src)
 cd /home/losses/Development/tq-workspace/tiqian
 /nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe \
   -cp /nix/store/ch901mw058pjvr3nyxgwxps31vc46wmm-source/src \
@@ -146,7 +146,7 @@ cd /home/losses/Development/tq-workspace/tiqian
   --macro "haxe.macro.Compiler.addGlobalMetadata('org.tiqian', '@:build(std.RecordMember.build())')" \
   --macro "include('org.tiqian', true, null, ['engine-haxe/src', 'platforms/web/shared/src'])" \
   --macro "HaxeTyperOracle.install()" \
-  -D oracle_out=/home/losses/Development/tq-workspace/boring/out/typer-oracle/tiqian-corpus.jsonl \
+  -D oracle_out=/home/losses/Development/tq-workspace/boring/out/typer-oracle/tiqian-snapshot.jsonl \
   -D oracle_packages=org.tiqian \
   -D analyzer-optimize \
   -D tiqian_ts \

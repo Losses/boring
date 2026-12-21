@@ -508,7 +508,7 @@ class BuiltinEnv {
 		addStaticMethod(utf8, "charCodeAt", mkFn([mkArg("s", Ty.TyString, false), mkArg("index", Ty.TyInt, false)], Ty.TyInt));
 		addStaticMethod(utf8, "sub", mkFn([mkArg("s", Ty.TyString, false), mkArg("pos", Ty.TyInt, false), mkArg("len", Ty.TyInt, false)], Ty.TyString));
 
-		// Boring std.* collections & buffers (for corpora compiled with restricted --packages)
+		// Boring std.* collections & buffers (for projects compiled with restricted --packages)
 		var sk = mkParam("K", 501);
 		var ss = newType("std.SortedSet", BTKClass, ["K"], null);
 		addMethod(ss, "has", mkFn([mkArg("key", sk, false)], Ty.TyBool));

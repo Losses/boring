@@ -28,7 +28,7 @@ import sys.io.File;
  * Usage:
  *   -cp packages/typer/oracle
  *   --macro HaxeTyperOracle.install()
- *   -D oracle_out=out/typer-oracle/corpus.jsonl
+ *   -D oracle_out=out/typer-oracle/snapshot.jsonl
  *   -D oracle_packages=boring,std,tests,runtime,registry,haxe.crypto
  *
  * If `-D oracle_packages` is omitted or empty, emits all non-extern,
@@ -680,7 +680,7 @@ class HaxeTyperOracle {
 	 * Rules (documented in SCHEMA.md):
 	 * - Follows `TMono` (bound) and `TLazy`; unbound `TMono` -> `"Unknown"`.
 	 * - Preserves `Null<T>` explicitly (both `TAbstract(StdTypes.Null, [T])`
-	 *   and `TType(StdTypes.Null, [T])`); collapses `Null<Null<T>>` to `Null<T>`.
+	 *   and `TType(StdTypes.Null, [T])`); simplifies `Null<Null<T>>` to `Null<T>`.
 	 * - Preserves nominal typedefs (`TType`) without expanding their underlying type.
 	 * - Type parameters (`KTypeParameter`) render as their bare name (`T`).
 	 * - Function types omit parameter names: `(?Int, String) -> Bool`.

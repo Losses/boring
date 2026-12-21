@@ -1,4 +1,4 @@
-# `boring-typer` — Standalone Boring Frontend & Type Checker
+# `boring-typer`: Standalone Boring Frontend & Type Checker
 
 `packages/typer` is the independent, pure-Boring frontend and type checker for the Boring language (`.hx` / Boring subset). It compiles cleanly across all six Boring targets (`ts`, `kotlin`, `rust`, `swift`, `dart`, `haxe`) with zero dependency on the OCaml Haxe compiler runtime.
 

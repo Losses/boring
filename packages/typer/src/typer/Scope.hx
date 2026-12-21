@@ -27,7 +27,7 @@ class ScopeFrame {
 }
 
 /**
- * Module-level import, alias, wildcard, using, and local-type resolution table.
+ * Per-module import, alias, wildcard, using, and local-type resolution table.
  */
 class ModuleImports {
 	public final modulePath:String;
