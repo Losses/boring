@@ -44,6 +44,7 @@ class TyperTests {
 		testTyperAndPatternChecker();
 		testBuiltinMacrosAndDataClassToString();
 		testForIntervalInlineAndMacroSignatures();
+		testCoreResultSeedAndEnumCtorExpectedType();
 		testValidator();
 		testBirRoundTripAndCorruption();
 
@@ -356,6 +357,44 @@ class TyperTests {
 			assertEqInt(partialDiags.length, 1, "PatternChecker missing Eof detected");
 		}
 		assertTrue(sawImpl || mod.types.length >= 4, "typer registered abstract and classes");
+	}
+
+	static function testCoreResultSeedAndEnumCtorExpectedType():Void {
+		var src = [
+			"package t;",
+			"import std.Result;",
+			"class ResultParitySample {",
+			"  public static function make(x:Int, maybeErr:Null<String>):Result<Int, String> {",
+			"    if (x < 0) {",
+			"      return Err(maybeErr == null ? \"neg\" : maybeErr);",
+			"    }",
+			"    return Ok(x);",
+			"  }",
+			"  public static function pick(r:Result<Int, String>):Int {",
+			"    var out = 0;",
+			"    switch (r) {",
+			"      case Ok(v): out = v;",
+			"      case Err(e): out = e.length;",
+			"    }",
+			"    return out;",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/ResultParitySample.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var cls = findClass(prog, "t.ResultParitySample");
+		assertTrue(cls != null, "result seed test finds t.ResultParitySample");
+		if (cls == null) {
+			return;
+		}
+		var makeBody = findStaticMethodBody(cls, "make");
+		assertTrue(makeBody != null, "result seed test finds make body");
+		if (makeBody != null) {
+			var json = CanonDump.dumpProgram(prog, ["t"]);
+			assertTrue(json.indexOf("\"std.Result<Int, Null<String>>\"") == -1, "Err ternary does not widen to Null<String>");
+			assertTrue(json.indexOf("\"switchSubjectTypes\":[\"Int\"]") >= 0, "switch on std.Result wraps subject in TEnumIndex (Int)");
+		}
 	}
 
 	static function testValidator():Void {

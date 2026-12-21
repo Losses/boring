@@ -197,6 +197,7 @@ class Typer implements TypeHierarchy {
 
 	public function run(asts:Array<FileAst>):TypedProgram {
 		var modules:Array<TypedModule> = [];
+		seedCoreEnums();
 
 		// Pass 1: Register all symbols and build module shells
 		var i = 0;
@@ -3717,6 +3718,9 @@ class Typer implements TypeHierarchy {
 				TyParam(_), TyMono(_), TyTypeRef(_), TyError:
 				retTy = defaultRetTy;
 		}
+		if (expected != null && isEnumCtorCallee(tCallee)) {
+			this.unifier.unify(expected, retTy);
+		}
 		var typedArgs:Array<TypedExpr> = [];
 		var i = 0;
 		while (i < args.length) {
@@ -4497,6 +4501,98 @@ class Typer implements TypeHierarchy {
 				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
 				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
 				res = this.scope.allocMono();
+		}
+		return res;
+	}
+
+	function seedCoreEnums():Void {
+		if (!this.enumsByName.exists("std.Result")) {
+			var sp:Span = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+			var tpT:TypeParamInfo = {name: "T", ownerId: 9001, constraints: []};
+			var tpE:TypeParamInfo = {name: "E", ownerId: 9002, constraints: []};
+			var tyT = Ty.TyParam(tpT);
+			var tyE = Ty.TyParam(tpE);
+			var resTy = Ty.TyEnum("std.Result", [tyT, tyE]);
+			var okArg:TypedVar = {
+				id: -1,
+				name: "value",
+				ty: tyT,
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FloatRole.FRNone,
+				span: sp
+			};
+			var errArg:TypedVar = {
+				id: -2,
+				name: "error",
+				ty: tyE,
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FloatRole.FRNone,
+				span: sp
+			};
+			var okCtor:TypedEnumCtor = {
+				name: "Ok",
+				index: 0,
+				args: [okArg],
+				ty: Ty.TyFn([{name: "value", ty: tyT, isOptional: false}], resTy),
+				declOrder: 0,
+				span: sp
+			};
+			var errCtor:TypedEnumCtor = {
+				name: "Err",
+				index: 1,
+				args: [errArg],
+				ty: Ty.TyFn([{name: "error", ty: tyE, isOptional: false}], resTy),
+				declOrder: 1,
+				span: sp
+			};
+			var decl:TypedEnumDecl = {
+				fullName: "std.Result",
+				pack: ["std"],
+				name: "Result",
+				meta: [],
+				reprRole: ReprRole.RREnum,
+				capFlags: 0,
+				isExtern: false,
+				isPrivate: false,
+				typeParams: [tpT, tpE],
+				ctors: [okCtor, errCtor],
+				declOrder: 0,
+				span: sp
+			};
+			this.enumsByName.set("std.Result", decl);
+		}
+	}
+
+	function isEnumCtorCallee(tCallee:TypedExpr):Bool {
+		var res = false;
+		switch (tCallee.kind) {
+			case TField(recv, _, isStatic):
+				if (isStatic) {
+					switch (recv.kind) {
+						case TTypeExpr(enumFull):
+							res = this.enumsByName.exists(enumFull);
+						case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+							TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
+							TFunction(_), TVar(_, _), TBlock(_), TIf(_, _, _),
+							TWhile(_, _, _), TSwitch(_, _, _), TTry(_, _), TReturn(_),
+							TBreak, TContinue, TThrow(_), TCast(_, _), TArrayDecl(_),
+							TObjectDecl(_), TMeta(_, _), TEnumIndex(_),
+							TEnumParameter(_, _, _, _):
+							res = false;
+					}
+				}
+			case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
+				TUnOp(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+				TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+				TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+				TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+				TTypeExpr(_), TMeta(_, _), TEnumIndex(_),
+				TEnumParameter(_, _, _, _):
+				res = false;
 		}
 		return res;
 	}
