@@ -1,0 +1,373 @@
+package brbr.passes;
+
+import bir.IrAst.IrConst;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrSpan;
+import bir.IrModule.IrProgram;
+import bir.IrModule.IrSymtab;
+import bir.IrQueries;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrType;
+import bir.IrTypes.UseMode;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+
+/**
+ * Compile-time constant default argument value (zero `Dynamic`, zero `haxe.macro.*`).
+ */
+enum DefaultArgValue {
+	DAVInt(v:Int);
+	DAVFloat(s:String);
+	DAVString(s:String);
+	DAVBool(b:Bool);
+	DAVNull;
+	DAVEnum(enumFullName:String, ctorName:String, ty:IrType);
+}
+
+/**
+ * One registered method/function default-argument signature.
+ */
+typedef DefaultArgEntry = {
+	classFullName:String,
+	fieldName:String,
+	defaults:Array<Null<DefaultArgValue>>
+}
+
+typedef NameCountEntry = {
+	name:String,
+	count:Int
+}
+
+/**
+ * Default argument expansion pass over `bir.IrExpr` and `bir.IrSymtab`.
+ *
+ * Migrated from `packages/compiler/DefaultArgExpander.hx` with zero
+ * `haxe.macro.*`, zero `Dynamic`, zero `Reflect.`, and zero `haxe.ds.Map`.
+ */
+class DefaultArgPass {
+	public final entries:Array<DefaultArgEntry>;
+	public final nameCounts:Array<NameCountEntry>;
+	public var expandedCount:Int;
+
+	public function new() {
+		this.entries = [];
+		this.nameCounts = [];
+		this.expandedCount = 0;
+	}
+
+	public static var lastPass:Null<DefaultArgPass> = null;
+
+	public static function run(view:IrView, ctx:CompileContext):Void {
+		var pass = new DefaultArgPass();
+		pass.registerFromProgram(view.program);
+		pass.expandProgram(view.program, view.symtab);
+		lastPass = pass;
+	}
+
+	/**
+	 * Registers trailing default values for `classFullName.fieldName`.
+	 * Replacing an existing key updates its defaults without inflating `nameCounts`.
+	 */
+	public function registerMethod(classFullName:String, fieldName:String, defaults:Array<Null<DefaultArgValue>>):Void {
+		var hasAny = false;
+		var i = 0;
+		while (i < defaults.length) {
+			if (defaults[i] != null) {
+				hasAny = true;
+				break;
+			}
+			i = i + 1;
+		}
+		if (!hasAny) {
+			return;
+		}
+		var idx = 0;
+		while (idx < entries.length) {
+			if (entries[idx].classFullName == classFullName && entries[idx].fieldName == fieldName) {
+				entries[idx].defaults = defaults.copy();
+				return;
+			}
+			idx = idx + 1;
+		}
+		entries.push({
+			classFullName: classFullName,
+			fieldName: fieldName,
+			defaults: defaults.copy()
+		});
+		incrementNameCount(fieldName);
+	}
+
+	/**
+	 * Scans a `bir.IrProgram` for `@:defaultArgs` metadata entries on methods
+	 * (each param formatted as `argIndex=kind:value`, e.g. `1=int:42`, `2=bool:true`,
+	 * `2=str:hi`, `2=float:1.5`, `2=null:`).
+	 */
+	public function registerFromProgram(program:IrProgram):Void {
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var decls = program.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						if (d.ctor != null) {
+							registerFieldMeta(d.fullName, d.ctor);
+						}
+						registerFieldListMeta(d.fullName, d.fields);
+						registerFieldListMeta(d.fullName, d.statics);
+					case IDAbstract(d):
+						registerFieldListMeta(d.fullName, d.fields);
+						registerFieldListMeta(d.fullName, d.statics);
+					case IDEnum(_) | IDTypedef(_):
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+	}
+
+	function registerFieldListMeta(ownerFullName:String, fields:Array<IrField>):Void {
+		var i = 0;
+		while (i < fields.length) {
+			registerFieldMeta(ownerFullName, fields[i]);
+			i = i + 1;
+		}
+	}
+
+	function registerFieldMeta(ownerFullName:String, field:IrField):Void {
+		var func = switch (field.kind) {
+			case IFKMethod(f): f;
+			case IFKVar(_, _): null;
+		};
+		if (func == null) {
+			return;
+		}
+		var meta = IrView.findMeta(field.meta, ":defaultArgs");
+		if (meta == null || meta.params.length == 0) {
+			return;
+		}
+		var defaults:Array<Null<DefaultArgValue>> = [];
+		var ai = 0;
+		while (ai < func.args.length) {
+			defaults.push(null);
+			ai = ai + 1;
+		}
+		var pi = 0;
+		while (pi < meta.params.length) {
+			var spec = meta.params[pi];
+			var eqIdx = spec.indexOf("=");
+			if (eqIdx > 0) {
+				var idxParsed = Std.parseInt(spec.substr(0, eqIdx));
+				var rhs = spec.substr(eqIdx + 1);
+				if (idxParsed != null && idxParsed >= 0 && idxParsed < defaults.length) {
+					defaults[idxParsed] = parseDefaultSpec(rhs);
+				}
+			}
+			pi = pi + 1;
+		}
+		registerMethod(ownerFullName, field.name, defaults);
+	}
+
+	public static function parseDefaultSpec(spec:String):Null<DefaultArgValue> {
+		var colonIdx = spec.indexOf(":");
+		if (colonIdx < 0) {
+			return null;
+		}
+		var kind = spec.substr(0, colonIdx);
+		var payload = spec.substr(colonIdx + 1);
+		return switch (kind) {
+			case "int":
+				var v = Std.parseInt(payload);
+				v != null ? DAVInt(v) : null;
+			case "float":
+				DAVFloat(payload);
+			case "str":
+				DAVString(payload);
+			case "bool":
+				DAVBool(payload == "true");
+			case "null":
+				DAVNull;
+			case _:
+				null;
+		};
+	}
+
+	public function findDefaults(classFullName:String, fieldName:String):Null<Array<Null<DefaultArgValue>>> {
+		var i = 0;
+		while (i < entries.length) {
+			if (entries[i].classFullName == classFullName && entries[i].fieldName == fieldName) {
+				return entries[i].defaults;
+			}
+			i = i + 1;
+		}
+		if (countForName(fieldName) == 1) {
+			var j = 0;
+			while (j < entries.length) {
+				if (entries[j].fieldName == fieldName) {
+					return entries[j].defaults;
+				}
+				j = j + 1;
+			}
+		}
+		return null;
+	}
+
+	public function expandProgram(program:IrProgram, symtab:IrSymtab):Int {
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var decls = program.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						if (d.ctor != null) {
+							expandField(d.ctor, symtab);
+						}
+						expandFields(d.fields, symtab);
+						expandFields(d.statics, symtab);
+					case IDAbstract(d):
+						expandFields(d.fields, symtab);
+						expandFields(d.statics, symtab);
+					case IDEnum(_) | IDTypedef(_):
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return expandedCount;
+	}
+
+	function expandFields(fields:Array<IrField>, symtab:IrSymtab):Void {
+		var i = 0;
+		while (i < fields.length) {
+			expandField(fields[i], symtab);
+			i = i + 1;
+		}
+	}
+
+	function expandField(field:IrField, symtab:IrSymtab):Void {
+		if (field.init != null) {
+			field.init = expandExpr(field.init, symtab);
+		}
+		switch (field.kind) {
+			case IFKVar(_, _):
+			case IFKMethod(func):
+				if (func.body != null) {
+					func.body = expandExpr(func.body, symtab);
+				}
+		}
+	}
+
+	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
+		function rewrite(node:IrExpr):IrExpr {
+			var mapped = ExprNorm.mapChildren(node, rewrite);
+			return switch (mapped.kind) {
+				case ECall(callee, args):
+					var defaults = resolveCalleeDefaults(callee, symtab);
+					if (defaults == null || args.length >= defaults.length) {
+						mapped;
+					} else {
+						var filled = args.copy();
+						var added = false;
+						var i = args.length;
+						while (i < defaults.length) {
+							var d = defaults[i];
+							if (d == null) {
+								break;
+							}
+							filled.push(materializeDefault(d, mapped.span));
+							added = true;
+							i = i + 1;
+						}
+						if (added) {
+							expandedCount = expandedCount + 1;
+							ExprNorm.cloneExpr(mapped, ECall(callee, filled));
+						} else {
+							mapped;
+						}
+					}
+				case _:
+					mapped;
+			};
+		}
+		return rewrite(e);
+	}
+
+	function resolveCalleeDefaults(callee:IrExpr, symtab:IrSymtab):Null<Array<Null<DefaultArgValue>>> {
+		return switch (ExprNorm.stripWrap(callee).kind) {
+			case EField(target, fieldName, true):
+				switch (ExprNorm.stripWrap(target).kind) {
+					case ETypeExpr(fullName):
+						findDefaults(fullName, fieldName);
+					case _:
+						null;
+				}
+			case EField(target, fieldName, false):
+				var ownerName = switch (IrQueries.follow(target.ty, symtab)) {
+					case TClass(fullName, _): fullName;
+					case TInterface(fullName, _): fullName;
+					case TAbstract(fullName, _, _): fullName;
+					case _: "";
+				};
+				if (ownerName.length > 0) {
+					findDefaults(ownerName, fieldName);
+				} else {
+					null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function materializeDefault(val:DefaultArgValue, span:IrSpan):IrExpr {
+		return switch (val) {
+			case DAVInt(v):
+				{kind: EConst(ICInt(v)), ty: TInt(32), span: span, floatRole: FRNone, useMode: UMRead};
+			case DAVFloat(s):
+				{kind: EConst(ICFloat(s)), ty: TFloat(FRValue), span: span, floatRole: FRValue, useMode: UMRead};
+			case DAVString(s):
+				{kind: EConst(ICString(s)), ty: TString, span: span, floatRole: FRNone, useMode: UMRead};
+			case DAVBool(b):
+				{kind: EConst(ICBool(b)), ty: TBool, span: span, floatRole: FRNone, useMode: UMRead};
+			case DAVNull:
+				{kind: EConst(ICNull), ty: TNull(TError), span: span, floatRole: FRNone, useMode: UMRead};
+			case DAVEnum(enumFullName, ctorName, ty):
+				{
+					kind: EField(
+						{kind: ETypeExpr(enumFullName), ty: TTypeRef(ty), span: span, floatRole: FRNone, useMode: UMRead},
+						ctorName,
+						true
+					),
+					ty: ty,
+					span: span,
+					floatRole: FRNone,
+					useMode: UMRead
+				};
+		};
+	}
+
+	function incrementNameCount(name:String):Void {
+		var i = 0;
+		while (i < nameCounts.length) {
+			if (nameCounts[i].name == name) {
+				nameCounts[i].count = nameCounts[i].count + 1;
+				return;
+			}
+			i = i + 1;
+		}
+		nameCounts.push({name: name, count: 1});
+	}
+
+	function countForName(name:String):Int {
+		var i = 0;
+		while (i < nameCounts.length) {
+			if (nameCounts[i].name == name) {
+				return nameCounts[i].count;
+			}
+			i = i + 1;
+		}
+		return 0;
+	}
+}

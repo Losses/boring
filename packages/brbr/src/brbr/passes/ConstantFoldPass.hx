@@ -1,0 +1,209 @@
+package brbr.passes;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrUnOp;
+import bir.IrModule.IrProgram;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+import brbr.policy.FloatPrecision;
+
+/**
+ * The result of a folded real-valued constant.
+ */
+enum FoldedReal {
+	FRNan;
+	FRPosInfinity;
+	FRNegInfinity;
+	FRZero(negative:Bool);
+	FRLeastNonzero;
+}
+
+/**
+ * Deliberately narrow compile-time evaluation of fully literal arithmetic
+ * over `bir.IrExpr`.
+ *
+ * Migrated from `packages/compiler/ConstantFold.hx`:
+ * - A float division whose operands are both numeric literals and whose
+ *   divisor is zero folds to the IEEE quotient (`NaN` for zero numerator,
+ *   signed infinity otherwise).
+ * - A float literal whose magnitude lies outside the target precision's
+ *   representable range folds to signed zero (underflow), signed infinity
+ *   (overflow), or `FRLeastNonzero` for the exact minimum subnormal.
+ */
+class ConstantFoldPass {
+	public static inline final FOLDED_META:String = ":foldedReal";
+
+	public static var lastFoldCount:Int = 0;
+
+	public static function run(view:IrView, ctx:CompileContext):Void {
+		lastFoldCount = foldProgram(view.program, FloatPrecision.isF32(ctx));
+	}
+
+	/** Fold a literal/literal float division with a literal zero divisor. */
+	public static function floatDivision(l:IrExpr, r:IrExpr):Null<FoldedReal> {
+		var left = numericLiteral(l);
+		var right = numericLiteral(r);
+		if (left == null || right == null) {
+			return null;
+		}
+		if (right.value != 0) {
+			return null;
+		}
+		return left.value == 0 ? FRNan : (left.negative ? FRNegInfinity : FRPosInfinity);
+	}
+
+	/**
+	 * Fold a float literal that the target precision cannot represent to
+	 * the value its runtime conversion yields. In-range literals return null.
+	 */
+	public static function outOfRangeLiteral(source:String, isF32:Bool):Null<FoldedReal> {
+		var value = Std.parseFloat(source);
+		if (Math.isNaN(value)) {
+			return null;
+		}
+		var magnitude = Math.abs(value);
+		if (magnitude == 0) {
+			return null;
+		}
+		var max = isF32 ? 3.4028234663852886e+38 : 1.7976931348623157e+308;
+		var minSubnormal = isF32 ? 1.401298464324817e-45 : 4.9e-324;
+		var negative = value < 0 || negativeSpelling(source);
+		if (magnitude > max) {
+			return negative ? FRNegInfinity : FRPosInfinity;
+		}
+		if (magnitude < minSubnormal) {
+			return FRZero(negative);
+		}
+		if (magnitude == minSubnormal) {
+			return FRLeastNonzero;
+		}
+		return null;
+	}
+
+	public static function foldedRealTag(folded:FoldedReal):String {
+		return switch (folded) {
+			case FRNan: "nan";
+			case FRPosInfinity: "pos_inf";
+			case FRNegInfinity: "neg_inf";
+			case FRZero(negative): negative ? "neg_zero" : "pos_zero";
+			case FRLeastNonzero: "least_nonzero";
+		};
+	}
+
+	public static function foldProgram(program:IrProgram, isF32:Bool):Int {
+		var count = 0;
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var decls = program.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						if (d.ctor != null) {
+							count = count + foldField(d.ctor, isF32);
+						}
+						count = count + foldFields(d.fields, isF32);
+						count = count + foldFields(d.statics, isF32);
+					case IDAbstract(d):
+						count = count + foldFields(d.fields, isF32);
+						count = count + foldFields(d.statics, isF32);
+					case IDEnum(_) | IDTypedef(_):
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return count;
+	}
+
+	static function foldFields(fields:Array<IrField>, isF32:Bool):Int {
+		var count = 0;
+		var i = 0;
+		while (i < fields.length) {
+			count = count + foldField(fields[i], isF32);
+			i = i + 1;
+		}
+		return count;
+	}
+
+	static function foldField(field:IrField, isF32:Bool):Int {
+		var count = 0;
+		if (field.init != null) {
+			var res = foldExprWithCount(field.init, isF32);
+			field.init = res.expr;
+			count = count + res.folded;
+		}
+		switch (field.kind) {
+			case IFKVar(_, _):
+			case IFKMethod(func):
+				if (func.body != null) {
+					var res = foldExprWithCount(func.body, isF32);
+					func.body = res.expr;
+					count = count + res.folded;
+				}
+		}
+		return count;
+	}
+
+	public static function foldExpr(e:IrExpr, isF32:Bool):IrExpr {
+		return foldExprWithCount(e, isF32).expr;
+	}
+
+	public static function foldExprWithCount(e:IrExpr, isF32:Bool):{expr:IrExpr, folded:Int} {
+		var count = 0;
+		function rewrite(node:IrExpr):IrExpr {
+			switch (node.kind) {
+				case EMeta(meta, _) if (meta.name == FOLDED_META):
+					return node;
+				case EBinOp(BODiv, lhs, rhs):
+					var folded = floatDivision(lhs, rhs);
+					if (folded != null) {
+						count = count + 1;
+						return ExprNorm.cloneExpr(node, EMeta({name: FOLDED_META, params: [foldedRealTag(folded)]}, node));
+					}
+				case EConst(ICFloat(src)):
+					var foldedLit = outOfRangeLiteral(src, isF32);
+					if (foldedLit != null) {
+						count = count + 1;
+						return ExprNorm.cloneExpr(node, EMeta({name: FOLDED_META, params: [foldedRealTag(foldedLit)]}, node));
+					}
+				case _:
+			}
+			return ExprNorm.mapChildren(node, rewrite);
+		}
+		var out = rewrite(e);
+		return {expr: out, folded: count};
+	}
+
+	static function numericLiteral(e:IrExpr):Null<{value:Float, negative:Bool}> {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case EConst(ICFloat(f)):
+				var v = Std.parseFloat(f);
+				if (Math.isNaN(v)) {
+					null;
+				} else {
+					{value: v, negative: v < 0 || (v == 0 && negativeSpelling(f))};
+				}
+			case EConst(ICInt(i)):
+				{value: (i : Float), negative: i < 0};
+			case EUnOp(UONeg, _, inner):
+				var n = numericLiteral(inner);
+				if (n == null) {
+					null;
+				} else {
+					{value: -n.value, negative: n.value == 0 ? !n.negative : -n.value < 0};
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function negativeSpelling(source:String):Bool {
+		var s = StringTools.trim(source);
+		return s.length > 0 && s.charAt(0) == "-";
+	}
+}

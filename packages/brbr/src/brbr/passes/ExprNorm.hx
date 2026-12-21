@@ -1,0 +1,764 @@
+package brbr.passes;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrTypedefDecl;
+import bir.IrAst.IrUnOp;
+import bir.IrModule.IrSymtab;
+import bir.IrQueries;
+import bir.IrTypes.IrType;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+
+/**
+ * Folded ASCII word descriptor for `writeAscii("ABCD")` -> `writeU32(0x...)`.
+ */
+typedef AsciiFoldWord = {
+	word:Int,
+	method:String,
+	digits:Int
+}
+
+/**
+ * Combined expression normalization, predicates, sealed-variant rules,
+ * static-field rules, and structured `bir.IrExpr` traversal helpers.
+ *
+ * Migrated from:
+ * - `packages/compiler/ExpressionBlockNorm.hx`
+ * - `packages/compiler/ExpressionPredicates.hx`
+ * - `packages/compiler/SealedVariantHelper.hx`
+ * - `packages/compiler/StaticFieldHelper.hx`
+ */
+class ExprNorm {
+	public static inline final SEALED_INVALID_TARGET:String = "@:sealed applies to interfaces only";
+	public static inline final STATIC_INVALID_INITIALIZER:String = "static field initializers accept null, literal, and empty array forms only";
+	public static inline final STATIC_INVALID_FINAL_INITIALIZER:String = "static field initializers accept null, literal, array, and construction forms only";
+	public static inline final STATIC_INVALID_ARGUMENT:String = "constructed static field arguments accept literal, enum, array, construction, static field, and static function forms only";
+
+	// --- ExpressionBlockNorm ---
+
+	/**
+	 * Validates and normalizes an expression-position statement list.
+	 * Flattens trailing nested blocks, ensures leading statements are `EVar`,
+	 * and rejects statement-only forms in the final value slot.
+	 */
+	public static function normalizeBlock(
+		stmts:Array<IrExpr>,
+		fail:(Null<IrExpr>, String)->Void,
+		valueMessage:(Null<IrExpr>)->String,
+		declarationMessage:String
+	):Array<IrExpr> {
+		var normalized = stmts.copy();
+		var wrapped = true;
+		while (wrapped && normalized.length > 0) {
+			wrapped = switch (normalized[normalized.length - 1].kind) {
+				case EBlock(inner):
+					var next:Array<IrExpr> = [];
+					var i = 0;
+					while (i < normalized.length - 1) {
+						next.push(normalized[i]);
+						i = i + 1;
+					}
+					var j = 0;
+					while (j < inner.length) {
+						next.push(inner[j]);
+						j = j + 1;
+					}
+					normalized = next;
+					true;
+				case _:
+					false;
+			};
+		}
+		if (normalized.length == 0) {
+			fail(null, valueMessage(null));
+			return normalized;
+		}
+		var k = 0;
+		while (k < normalized.length - 1) {
+			switch (normalized[k].kind) {
+				case EVar(_, _):
+				case _:
+					fail(normalized[k], declarationMessage);
+					return normalized;
+			}
+			k = k + 1;
+		}
+		var last = normalized[normalized.length - 1];
+		switch (last.kind) {
+			case EReturn(_) | EThrow(_) | EVar(_, _) | EIf(_, _, _) | EWhile(_, _, _)
+				| ERangeFor(_, _, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EBlock(_)
+				| EBreak | EContinue | EBinOp(BOAssign, _, _) | EBinOp(BOAssignOp(_), _, _):
+				fail(last, valueMessage(last));
+			case _:
+		}
+		return normalized;
+	}
+
+	// --- ExpressionPredicates ---
+
+	public static function stripWrap(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case ECast(inner, _, _):
+					cur = inner;
+				case EMeta(_, inner):
+					cur = inner;
+				case _:
+					return cur;
+			}
+		}
+	}
+
+	public static function stripCast(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case ECast(inner, _, _):
+					cur = inner;
+				case _:
+					return cur;
+			}
+		}
+	}
+
+	public static function stripMeta(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner):
+					cur = inner;
+				case _:
+					return cur;
+			}
+		}
+	}
+
+	public static function isNegativeIntLiteral(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICInt(value)): value < 0;
+			case EUnOp(UONeg, _, inner):
+				switch (stripWrap(inner).kind) {
+					case EConst(ICInt(value)): value > 0;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	public static function isNullExpr(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	public static function isVarAssigned(e:IrExpr, varId:Int):Bool {
+		var found = false;
+		function walk(x:IrExpr):Void {
+			if (found) {
+				return;
+			}
+			switch (x.kind) {
+				case EBinOp(BOAssign, t, _) | EBinOp(BOAssignOp(_), t, _):
+					switch (stripWrap(t).kind) {
+						case ELocal(v) if (v.id == varId):
+							found = true;
+							return;
+						case _:
+					}
+				case EUnOp(UOIncrement, _, t) | EUnOp(UODecrement, _, t):
+					switch (stripWrap(t).kind) {
+						case ELocal(v) if (v.id == varId):
+							found = true;
+							return;
+						case _:
+					}
+				case _:
+			}
+			iterChildren(x, walk);
+		}
+		walk(e);
+		return found;
+	}
+
+	public static function asciiFoldCallText(subjText:String, folded:AsciiFoldWord):String {
+		return subjText + "." + folded.method + "(0x" + StringTools.hex(folded.word, folded.digits) + ")";
+	}
+
+	public static function asciiFoldWord(name:String, args:Array<IrExpr>):Null<AsciiFoldWord> {
+		if (name != "writeAscii" || args.length != 1) {
+			return null;
+		}
+		var s = switch (stripWrap(args[0]).kind) {
+			case EConst(ICString(v)): v;
+			case _: return null;
+		};
+		if (s.length != 4 && s.length != 2) {
+			return null;
+		}
+		var word = 0;
+		var i = 0;
+		while (i < s.length) {
+			var code = s.charCodeAt(i);
+			if (code == null || code > 255) {
+				return null;
+			}
+			word = word * 256 + code;
+			i = i + 1;
+		}
+		return {
+			word: word,
+			method: s.length == 4 ? "writeU32" : "writeU16",
+			digits: s.length == 4 ? 8 : 4
+		};
+	}
+
+	// --- SealedVariantHelper ---
+
+	public static function validateSealedClass(cls:IrClassDecl, isInterface:Bool, ctx:CompileContext):Void {
+		if (IrView.hasMeta(cls.meta, ":sealed") && !isInterface) {
+			ctx.error(SEALED_INVALID_TARGET, cls.span);
+		}
+	}
+
+	public static function validateSealedEnum(en:IrEnumDecl, ctx:CompileContext):Void {
+		if (IrView.hasMeta(en.meta, ":sealed")) {
+			ctx.error(SEALED_INVALID_TARGET, en.span);
+		}
+	}
+
+	public static function validateSealedTypedef(def:IrTypedefDecl, ctx:CompileContext):Void {
+		if (IrView.hasMeta(def.meta, ":sealed")) {
+			ctx.error(SEALED_INVALID_TARGET, def.span);
+		}
+	}
+
+	public static function isSealedInterface(cls:IrClassDecl, isInterface:Bool):Bool {
+		return isInterface && IrView.hasMeta(cls.meta, ":sealed");
+	}
+
+	// --- StaticFieldHelper ---
+
+	public static function validatedStaticInitializer(
+		field:IrField,
+		declaringClass:Null<IrClassDecl>,
+		symtab:IrSymtab,
+		ctx:CompileContext
+	):Null<IrExpr> {
+		var init = field.init;
+		if (init == null || isSanctionedStaticInit(init) || isSelfConstruction(field, declaringClass, symtab, init)) {
+			return init;
+		}
+		if (field.isFinal && isNonEmptyArrayLiteral(init)) {
+			if (arrayElementsAdmitted(init)) {
+				return init;
+			}
+			ctx.error(STATIC_INVALID_ARGUMENT, field.span);
+			return null;
+		}
+		if (field.isFinal && isConstruction(init)) {
+			if (isPrivateSelfConstruction(declaringClass, symtab, init)) {
+				ctx.error(STATIC_INVALID_INITIALIZER, field.span);
+				return null;
+			}
+			if (!constructionArgumentsAdmitted(init)) {
+				ctx.error(STATIC_INVALID_ARGUMENT, field.span);
+				return null;
+			}
+			return init;
+		}
+		ctx.error(field.isFinal ? STATIC_INVALID_FINAL_INITIALIZER : STATIC_INVALID_INITIALIZER, field.span);
+		return null;
+	}
+
+	public static function isSelfConstruction(
+		field:IrField,
+		declaringClass:Null<IrClassDecl>,
+		symtab:IrSymtab,
+		?init:IrExpr
+	):Bool {
+		if (declaringClass == null || !field.isFinal || hasInstanceFields(declaringClass)) {
+			return false;
+		}
+		var actual = init != null ? init : field.init;
+		if (actual == null) {
+			return false;
+		}
+		return switch (stripWrap(actual).kind) {
+			case ENew(constructedName, _, args) if (args.length == 0):
+				var declaredName = switch (IrQueries.follow(field.ty, symtab)) {
+					case TClass(fullName, _): fullName;
+					case _: null;
+				};
+				declaredName != null && declaredName == declaringClass.fullName && constructedName == declaringClass.fullName;
+			case _:
+				false;
+		};
+	}
+
+	public static function hasInstanceFields(cls:Null<IrClassDecl>):Bool {
+		if (cls == null) {
+			return false;
+		}
+		var i = 0;
+		while (i < cls.fields.length) {
+			switch (cls.fields[i].kind) {
+				case IFKVar(_, _):
+					return true;
+				case IFKMethod(_):
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	public static function hasSelfConstructionStatic(cls:Null<IrClassDecl>, symtab:IrSymtab):Bool {
+		if (cls == null) {
+			return false;
+		}
+		var i = 0;
+		while (i < cls.statics.length) {
+			if (isSelfConstruction(cls.statics[i], cls, symtab)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	public static function isConstruction(e:Null<IrExpr>):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (stripWrap(e).kind) {
+			case ENew(_, _, _): true;
+			case _: false;
+		};
+	}
+
+	static function isPrivateSelfConstruction(declaringClass:Null<IrClassDecl>, symtab:IrSymtab, init:IrExpr):Bool {
+		if (declaringClass == null) {
+			return false;
+		}
+		return switch (stripWrap(init).kind) {
+			case ENew(clsName, _, _):
+				if (clsName != declaringClass.fullName) {
+					false;
+				} else {
+					var cls = symtab.findClass(clsName);
+					cls != null && cls.ctor != null && !cls.ctor.isPublic;
+				}
+			case _: false;
+		};
+	}
+
+	static function constructionArgumentsAdmitted(e:Null<IrExpr>):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (stripWrap(e).kind) {
+			case ENew(_, _, args): allArgsAdmitted(args);
+			case _: false;
+		};
+	}
+
+	static function allArgsAdmitted(args:Array<IrExpr>):Bool {
+		var i = 0;
+		while (i < args.length) {
+			if (!argumentAdmitted(args[i])) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function argumentAdmitted(e:Null<IrExpr>):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (stripWrap(e).kind) {
+			case EConst(ICNull) | EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)):
+				true;
+			case EArrayDecl(elements):
+				allArgsAdmitted(elements);
+			case ENew(_, _, _):
+				constructionArgumentsAdmitted(e);
+			case EField(_, _, true):
+				true;
+			case EField(subject, _, false):
+				argumentAdmitted(subject);
+			case ECall(_, args):
+				allArgsAdmitted(args);
+			case _:
+				false;
+		};
+	}
+
+	public static function isNonEmptyArrayLiteral(e:Null<IrExpr>):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (stripWrap(e).kind) {
+			case EArrayDecl(elements): elements.length > 0;
+			case _: false;
+		};
+	}
+
+	static function arrayElementsAdmitted(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EArrayDecl(elements): allArgsAdmitted(elements);
+			case _: false;
+		};
+	}
+
+	public static function isIntLiteralArray(e:Null<IrExpr>):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (stripWrap(e).kind) {
+			case EArrayDecl(elements) if (elements.length > 0):
+				var i = 0;
+				while (i < elements.length) {
+					switch (stripWrap(elements[i]).kind) {
+						case EConst(ICInt(_)):
+						case _: return false;
+					}
+					i = i + 1;
+				}
+				true;
+			case _: false;
+		};
+	}
+
+	public static function isSanctionedStaticInit(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICNull) | EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)):
+				true;
+			case EArrayDecl(elements):
+				elements.length == 0;
+			case _:
+				false;
+		};
+	}
+
+	public static function isNullInitializer(e:Null<IrExpr>):Bool {
+		return e != null && isNullExpr(e);
+	}
+
+	public static function isConstStaticValue(field:IrField):Bool {
+		if (!field.isFinal || !isScalarOrString(field.ty) || field.init == null) {
+			return false;
+		}
+		return switch (stripWrap(field.init).kind) {
+			case EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)): true;
+			case _: false;
+		};
+	}
+
+	public static function isArrayType(ty:Null<IrType>, symtab:IrSymtab):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TClass(fullName, params): fullName == "Array" && params.length == 1;
+			case _: false;
+		};
+	}
+
+	public static function isReadOnlyArrayType(ty:Null<IrType>, symtab:IrSymtab):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TNull(inner): isReadOnlyArrayType(inner, symtab);
+			case TAbstract(fullName, params, _):
+				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
+					isReadOnlyArrayType(params[0], symtab);
+				} else {
+					fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray";
+				}
+			case _: false;
+		};
+	}
+
+	public static function arrayElementType(ty:Null<IrType>, symtab:IrSymtab):Null<IrType> {
+		if (ty == null) {
+			return null;
+		}
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TClass(fullName, params) if (fullName == "Array" && params.length == 1):
+				params[0];
+			case TAbstract(fullName, params, underlying) if (fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray"):
+				if (params.length == 1) {
+					params[0];
+				} else {
+					arrayElementType(underlying, symtab);
+				}
+			case _:
+				null;
+		};
+	}
+
+	public static function isContainerSourceType(ty:Null<IrType>, symtab:IrSymtab):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TNull(inner): isContainerSourceType(inner, symtab);
+			case TClass(fullName, _):
+				fullName == "Array" || fullName == "std.SortedMap" || fullName == "std.SortedSet";
+			case TAbstract(fullName, params, _):
+				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
+					isContainerSourceType(params[0], symtab);
+				} else {
+					fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray";
+				}
+			case _: false;
+		};
+	}
+
+	public static function isNullableType(ty:Null<IrType>, symtab:IrSymtab):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return IrQueries.isNullable(ty, symtab);
+	}
+
+	public static function isStringType(ty:Null<IrType>, symtab:IrSymtab):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TString: true;
+			case TClass(fullName, _): fullName == "String";
+			case _: false;
+		};
+	}
+
+	public static function isScalarOrString(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TInt(_) | TFloat(_) | TBool | TString: true;
+			case TClass(fullName, _): fullName == "String";
+			case _: false;
+		};
+	}
+
+	// --- Shared structured IrExpr traversal & cloning helpers ---
+
+	public static function cloneExpr(e:IrExpr, kind:IrExprKind):IrExpr {
+		return {
+			kind: kind,
+			ty: e.ty,
+			span: e.span,
+			floatRole: e.floatRole,
+			useMode: e.useMode
+		};
+	}
+
+	public static function iterChildren(e:IrExpr, fn:IrExpr->Void):Void {
+		switch (e.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+			case EArray(target, index):
+				fn(target);
+				fn(index);
+			case EBinOp(_, lhs, rhs):
+				fn(lhs);
+				fn(rhs);
+			case EUnOp(_, _, operand):
+				fn(operand);
+			case EField(target, _, _):
+				fn(target);
+			case ECall(callee, args):
+				fn(callee);
+				iterArray(args, fn);
+			case ENew(_, _, args):
+				iterArray(args, fn);
+			case EFunction(func):
+				if (func.body != null) {
+					fn(func.body);
+				}
+			case EVar(_, init):
+				if (init != null) {
+					fn(init);
+				}
+			case EBlock(stmts):
+				iterArray(stmts, fn);
+			case EIf(cond, thenBranch, elseBranch):
+				fn(cond);
+				fn(thenBranch);
+				if (elseBranch != null) {
+					fn(elseBranch);
+				}
+			case ERangeFor(_, startExpr, endExpr, body):
+				fn(startExpr);
+				fn(endExpr);
+				fn(body);
+			case EWhile(cond, body, _):
+				fn(cond);
+				fn(body);
+			case ESwitch(subject, cases, defaultBody, _):
+				fn(subject);
+				var i = 0;
+				while (i < cases.length) {
+					iterArray(cases[i].values, fn);
+					fn(cases[i].body);
+					i = i + 1;
+				}
+				if (defaultBody != null) {
+					fn(defaultBody);
+				}
+			case ETry(body, catches):
+				fn(body);
+				var i = 0;
+				while (i < catches.length) {
+					fn(catches[i].body);
+					i = i + 1;
+				}
+			case EReturn(value):
+				if (value != null) {
+					fn(value);
+				}
+			case EThrow(value):
+				fn(value);
+			case ECast(inner, _, _):
+				fn(inner);
+			case EArrayDecl(elements):
+				iterArray(elements, fn);
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					fn(fields[i].expr);
+					i = i + 1;
+				}
+			case EMeta(_, inner):
+				fn(inner);
+			case EEnumIndex(inner):
+				fn(inner);
+			case EEnumParameter(inner, _, _, _):
+				fn(inner);
+		}
+	}
+
+	static function iterArray(items:Array<IrExpr>, fn:IrExpr->Void):Void {
+		var i = 0;
+		while (i < items.length) {
+			fn(items[i]);
+			i = i + 1;
+		}
+	}
+
+	public static function mapChildren(e:IrExpr, fn:IrExpr->IrExpr):IrExpr {
+		var nextKind:IrExprKind = switch (e.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+				e.kind;
+			case EArray(target, index):
+				EArray(fn(target), fn(index));
+			case EBinOp(op, lhs, rhs):
+				EBinOp(op, fn(lhs), fn(rhs));
+			case EUnOp(op, isPostfix, operand):
+				EUnOp(op, isPostfix, fn(operand));
+			case EField(target, name, isStatic):
+				EField(fn(target), name, isStatic);
+			case ECall(callee, args):
+				ECall(fn(callee), mapArray(args, fn));
+			case ENew(clsName, typeParams, args):
+				ENew(clsName, typeParams, mapArray(args, fn));
+			case EFunction(func):
+				EFunction({
+					args: func.args,
+					retTy: func.retTy,
+					body: func.body != null ? fn(func.body) : null,
+					span: func.span
+				});
+			case EVar(v, init):
+				EVar(v, init != null ? fn(init) : null);
+			case EBlock(stmts):
+				EBlock(mapArray(stmts, fn));
+			case EIf(cond, thenBranch, elseBranch):
+				EIf(fn(cond), fn(thenBranch), elseBranch != null ? fn(elseBranch) : null);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				ERangeFor(iterVar, fn(startExpr), fn(endExpr), fn(body));
+			case EWhile(cond, body, isDoWhile):
+				EWhile(fn(cond), fn(body), isDoWhile);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				var nextCases:Array<IrSwitchCase> = [];
+				var i = 0;
+				while (i < cases.length) {
+					var c = cases[i];
+					nextCases.push({
+						values: mapArray(c.values, fn),
+						body: fn(c.body),
+						span: c.span
+					});
+					i = i + 1;
+				}
+				ESwitch(fn(subject), nextCases, defaultBody != null ? fn(defaultBody) : null, isExhaustive);
+			case ETry(body, catches):
+				var nextCatches:Array<IrCatch> = [];
+				var i = 0;
+				while (i < catches.length) {
+					var c = catches[i];
+					nextCatches.push({
+						local: c.local,
+						body: fn(c.body),
+						span: c.span
+					});
+					i = i + 1;
+				}
+				ETry(fn(body), nextCatches);
+			case EReturn(value):
+				EReturn(value != null ? fn(value) : null);
+			case EThrow(value):
+				EThrow(fn(value));
+			case ECast(inner, targetTy, castKind):
+				ECast(fn(inner), targetTy, castKind);
+			case EArrayDecl(elements):
+				EArrayDecl(mapArray(elements, fn));
+			case EObjectDecl(typeId, fields):
+				var nextFields:Array<IrObjectField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					nextFields.push({
+						name: f.name,
+						expr: fn(f.expr),
+						span: f.span
+					});
+					i = i + 1;
+				}
+				EObjectDecl(typeId, nextFields);
+			case EMeta(meta, inner):
+				EMeta(meta, fn(inner));
+			case EEnumIndex(inner):
+				EEnumIndex(fn(inner));
+			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
+				EEnumParameter(fn(inner), enumFullName, ctorName, paramIndex);
+		};
+		return cloneExpr(e, nextKind);
+	}
+
+	static function mapArray(items:Array<IrExpr>, fn:IrExpr->IrExpr):Array<IrExpr> {
+		var out:Array<IrExpr> = [];
+		var i = 0;
+		while (i < items.length) {
+			out.push(fn(items[i]));
+			i = i + 1;
+		}
+		return out;
+	}
+}

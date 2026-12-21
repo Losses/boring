@@ -1,0 +1,876 @@
+package brbr;
+
+import bir.BirVerify;
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.CapFlags;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrType;
+import bir.IrTypes.ReprRole;
+import bir.IrTypes.UseMode;
+import brbr.host.HostIo;
+import brbr.ir.IrView;
+import brbr.passes.CommonPasses;
+import brbr.passes.ConstantFoldPass;
+import brbr.passes.DeadLocalPass;
+import brbr.passes.DefaultArgPass;
+import brbr.passes.EnumQueryPass;
+import brbr.passes.ExprNorm;
+import brbr.passes.PipelineExpandPass;
+import brbr.passes.TestCollectorPass;
+import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitSink;
+import brbr.pipeline.Pipeline;
+
+/**
+ * Self-contained test suite for `packages/brbr/src/brbr/passes/`.
+ */
+class BrbrPassesTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		testExprNorm();
+		testConstantFoldPass();
+		testDeadLocalPass();
+		testEnumQueryPass();
+		testDefaultArgPass();
+		testPipelineExpandPassAllOps();
+		testTestCollectorPass();
+		testCommonPassesAndPipelineVerify();
+
+		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			#if sys
+			Sys.exit(1);
+			#else
+			throw "BrbrPassesTests failed: " + Std.string(failed);
+			#end
+		}
+	}
+
+	static function assert(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label);
+		}
+	}
+
+	static function verifyOk(prog:IrProgram, label:String):Void {
+		switch (BirVerify.verifyProgram(prog)) {
+			case Ok(_):
+				assert(true, label);
+			case Err(msg):
+				assert(false, label + " (" + msg + ")");
+		}
+	}
+
+	static function span(line:Int = 1):IrSpan {
+		return {fileIdx: 0, start: line * 10, end: line * 10 + 5, line: line, col: 1};
+	}
+
+	static function mkExpr(kind:IrExprKind, ty:IrType, line:Int = 1):IrExpr {
+		return {kind: kind, ty: ty, span: span(line), floatRole: FRNone, useMode: UMRead};
+	}
+
+	static function mkVar(id:Int, name:String, ty:IrType, isMutable:Bool = true):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: isMutable,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: isMutable ? UMReadWrite : UMRead,
+			span: span(1)
+		};
+	}
+
+	static function mkBaseDecls():Array<bir.IrAst.IrTypeDecl> {
+		var arrayDecl:IrClassDecl = {
+			typeId: 1,
+			fullName: "Array",
+			pack: [],
+			name: "Array",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [{name: "T", ownerId: 1, constraints: []}],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: span(1)
+		};
+		var typeClassDecl:IrClassDecl = {
+			typeId: 2,
+			fullName: "Type",
+			pack: [],
+			name: "Type",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 1,
+			span: span(1)
+		};
+		var colorEnum:IrEnumDecl = {
+			typeId: 3,
+			fullName: "sample.Color",
+			pack: ["sample"],
+			name: "Color",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: TEnum("sample.Color", []), declOrder: 0, span: span(2)},
+				{name: "DarkBlue", index: 1, args: [], ty: TEnum("sample.Color", []), declOrder: 1, span: span(3)}
+			],
+			declOrder: 2,
+			span: span(2)
+		};
+		var payloadEnum:IrEnumDecl = {
+			typeId: 4,
+			fullName: "sample.Shape",
+			pack: ["sample"],
+			name: "Shape",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Circle", index: 0, args: [mkVar(99, "r", TFloat(FRValue))], ty: TEnum("sample.Shape", []), declOrder: 0, span: span(5)}
+			],
+			declOrder: 3,
+			span: span(5)
+		};
+		var resultEnum:IrEnumDecl = {
+			typeId: 5,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 5, constraints: []},
+				{name: "E", ownerId: 5, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(100, "v", TParam({name: "T", ownerId: 5, constraints: []}))], ty: TEnum("std.Result", []), declOrder: 0, span: span(6)},
+				{name: "Err", index: 1, args: [mkVar(101, "e", TParam({name: "E", ownerId: 5, constraints: []}))], ty: TEnum("std.Result", []), declOrder: 1, span: span(6)}
+			],
+			declOrder: 4,
+			span: span(6)
+		};
+		var mapDecl:IrClassDecl = {
+			typeId: 6,
+			fullName: "std.SortedMap",
+			pack: ["std"],
+			name: "SortedMap",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [
+				{name: "K", ownerId: 6, constraints: []},
+				{name: "V", ownerId: 6, constraints: []}
+			],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 5,
+			span: span(7)
+		};
+		return [
+			IDClass(arrayDecl),
+			IDClass(typeClassDecl),
+			IDEnum(colorEnum),
+			IDEnum(payloadEnum),
+			IDEnum(resultEnum),
+			IDClass(mapDecl)
+		];
+	}
+
+	static function mkProgramWithClass(cls:IrClassDecl):IrProgram {
+		var decls = mkBaseDecls();
+		decls.push(IDClass(cls));
+		var mod:IrModule = {
+			name: "sample.App",
+			fileIdx: 0,
+			filePath: "src/sample/App.hx",
+			imports: [],
+			decls: decls,
+			dataTables: [],
+			span: span(1)
+		};
+		return {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: "sample.App",
+			mainType: cls.fullName
+		};
+	}
+
+	static function testExprNorm():Void {
+		var v = mkVar(1, "a", TInt(32));
+		var errCount = 0;
+		var norm = ExprNorm.normalizeBlock(
+			[
+				mkExpr(EVar(v, mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+				mkExpr(EBlock([mkExpr(ELocal(v), TInt(32))]), TInt(32))
+			],
+			function(_, _) { errCount = errCount + 1; },
+			function(_) return "bad value",
+			"bad decl"
+		);
+		assert(errCount == 0 && norm.length == 2, "ExprNorm.normalizeBlock flattens trailing block");
+
+		var neg = mkExpr(EUnOp(UONeg, false, mkExpr(EConst(ICInt(5)), TInt(32))), TInt(32));
+		assert(ExprNorm.isNegativeIntLiteral(neg), "ExprNorm.isNegativeIntLiteral detects -5");
+		assert(ExprNorm.isNullExpr(mkExpr(EConst(ICNull), TNull(TString))), "ExprNorm.isNullExpr detects null");
+		assert(ExprNorm.isVarAssigned(mkExpr(EUnOp(UOIncrement, true, mkExpr(ELocal(v), TInt(32))), TInt(32)), 1), "ExprNorm.isVarAssigned detects ++");
+
+		var folded = ExprNorm.asciiFoldWord("writeAscii", [mkExpr(EConst(ICString("BBIR")), TString)]);
+		assert(folded != null && folded.method == "writeU32" && folded.digits == 8, "ExprNorm.asciiFoldWord folds 4-byte ASCII");
+		assert(ExprNorm.asciiFoldCallText("buf", folded) == "buf.writeU32(0x42424952)", "ExprNorm.asciiFoldCallText formats hex");
+
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var badSealed:IrClassDecl = {
+			typeId: 10,
+			fullName: "sample.Bad",
+			pack: ["sample"],
+			name: "Bad",
+			meta: [{name: ":sealed", params: []}],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 6,
+			span: span(10)
+		};
+		ExprNorm.validateSealedClass(badSealed, false, ctx);
+		assert(ctx.hasErrors(), "ExprNorm.validateSealedClass rejects @:sealed on non-interface");
+		assert(ExprNorm.isSealedInterface(badSealed, true), "ExprNorm.isSealedInterface accepts @:sealed interface");
+		assert(ExprNorm.isIntLiteralArray(mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32))]), TClass("Array", [TInt(32)]))), "ExprNorm.isIntLiteralArray detects [1]");
+	}
+
+	static function testConstantFoldPass():Void {
+		var zero = mkExpr(EConst(ICFloat("0.0")), TFloat(FRValue));
+		var one = mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue));
+		var negOne = mkExpr(EUnOp(UONeg, false, one), TFloat(FRValue));
+		assert(ConstantFoldPass.floatDivision(zero, zero) == FRNan, "ConstantFoldPass 0.0 / 0.0 -> FRNan");
+		assert(ConstantFoldPass.floatDivision(one, zero) == FRPosInfinity, "ConstantFoldPass 1.0 / 0.0 -> FRPosInfinity");
+		assert(ConstantFoldPass.floatDivision(negOne, zero) == FRNegInfinity, "ConstantFoldPass -1.0 / 0.0 -> FRNegInfinity");
+		assert(ConstantFoldPass.floatDivision(one, one) == null, "ConstantFoldPass non-zero divisor stays unfolded");
+		assert(ConstantFoldPass.outOfRangeLiteral("1e40", true) == FRPosInfinity, "ConstantFoldPass f32 overflow -> +inf");
+		assert(ConstantFoldPass.outOfRangeLiteral("-1e-50", true) != null, "ConstantFoldPass f32 underflow -> neg zero");
+		assert(ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true) == FRLeastNonzero, "ConstantFoldPass f32 min subnormal");
+
+		var divExpr = mkExpr(EBinOp(BODiv, one, zero), TFloat(FRValue));
+		var res = ConstantFoldPass.foldExprWithCount(divExpr, true);
+		assert(res.folded == 1, "ConstantFoldPass.foldExprWithCount folds 1 div");
+		switch (res.expr.kind) {
+			case EMeta(m, _):
+				assert(m.name == ConstantFoldPass.FOLDED_META && m.params[0] == "pos_inf", "ConstantFoldPass annotates :foldedReal(pos_inf)");
+			case _:
+				assert(false, "ConstantFoldPass expected EMeta wrapper");
+		}
+	}
+
+	static function testDeadLocalPass():Void {
+		var dead = mkVar(10, "unused", TInt(32));
+		var kept = mkVar(11, "used", TInt(32));
+		var deadWritten = mkVar(12, "writeOnly", TInt(32));
+		var stmts:Array<IrExpr> = [
+			mkExpr(EVar(dead, mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+			mkExpr(EVar(deadWritten, mkExpr(EConst(ICInt(2)), TInt(32))), TVoid),
+			mkExpr(EVar(kept, mkExpr(EConst(ICInt(3)), TInt(32))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(deadWritten), TInt(32)), mkExpr(EConst(ICInt(9)), TInt(32))), TInt(32)),
+			mkExpr(EReturn(mkExpr(ELocal(kept), TInt(32))), TVoid)
+		];
+		var filtered = DeadLocalPass.filterStmts(stmts, true);
+		assert(filtered.length == 2, "DeadLocalPass drops unused decl, write-only decl, and dead write");
+
+		var ablated = DeadLocalPass.filterStmts(stmts, false);
+		assert(ablated.length == 3, "DeadLocalPass writeGuard=false keeps dead write");
+
+		// Side-effecting initializer survives as bare expression.
+		var sideCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "ping", true), TFn([], TVoid)), []), TVoid);
+		var withSide = DeadLocalPass.filterStmts([
+			mkExpr(EVar(dead, sideCall), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(kept), TInt(32))), TVoid)
+		], true);
+		assert(withSide.length == 2, "DeadLocalPass preserves side-effecting init");
+		switch (withSide[0].kind) {
+			case ECall(_, _): assert(true, "DeadLocalPass keeps bare side-effect call");
+			case _: assert(false, "DeadLocalPass expected bare call");
+		}
+
+		// Regression: writeOnlyLocals must be scoped per field/method, not shared across IrProgram.
+		var aLocal = mkVar(1, "tmpA", TInt(32));
+		var bLocal = mkVar(1, "valB", TInt(32));
+		var methodA:IrField = {
+			name: "methodA",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({
+				args: [],
+				retTy: TVoid,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(aLocal, mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+					mkExpr(EBinOp(BOAssign, mkExpr(ELocal(aLocal), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32))), TInt(32))
+				]), TVoid),
+				span: span(15)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(15)
+		};
+		var methodB:IrField = {
+			name: "methodB",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([
+					mkExpr(EVar(bLocal, mkExpr(EConst(ICInt(10)), TInt(32))), TVoid),
+					mkExpr(EBinOp(BOAssign, mkExpr(ELocal(bLocal), TInt(32)), mkExpr(EConst(ICInt(20)), TInt(32))), TInt(32)),
+					mkExpr(EReturn(mkExpr(ELocal(bLocal), TInt(32))), TVoid)
+				]), TVoid),
+				span: span(16)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(16)
+		};
+		var clsAB:IrClassDecl = {
+			typeId: 25,
+			fullName: "sample.DeadLocalScope",
+			pack: ["sample"],
+			name: "DeadLocalScope",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [methodA, methodB],
+			declOrder: 6,
+			span: span(15)
+		};
+		var progAB = mkProgramWithClass(clsAB);
+		var droppedAB = DeadLocalPass.rewriteProgram(progAB, true);
+		assert(droppedAB == 2, "DeadLocalPass drops only methodA write-only decl+assign (got " + Std.string(droppedAB) + ")");
+		switch (methodB.kind) {
+			case IFKMethod(func):
+				switch (func.body.kind) {
+					case EBlock(bStmts):
+						assert(bStmts.length == 3, "DeadLocalPass preserves methodB assignment sharing local id=1");
+					case _: assert(false, "DeadLocalPass expected EBlock in methodB");
+				}
+			case _:
+		}
+		verifyOk(progAB, "DeadLocalPass cross-method scope output passes BirVerify");
+	}
+
+	static function testEnumQueryPass():Void {
+		var lenExpr = mkExpr(
+			EField(
+				mkExpr(
+					ECall(
+						mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "allEnums", true), TFn([], TClass("Array", [TEnum("sample.Color", [])]))),
+						[mkExpr(ETypeExpr("sample.Color"), TTypeRef(TEnum("sample.Color", [])))]
+					),
+					TClass("Array", [TEnum("sample.Color", [])])
+				),
+				"length",
+				false
+			),
+			TInt(32)
+		);
+		var nameExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "enumConstructor", true), TFn([], TString)),
+				[mkExpr(EField(mkExpr(ETypeExpr("sample.Color"), TTypeRef(TEnum("sample.Color", []))), "Red", true), TEnum("sample.Color", []))]
+			),
+			TString
+		);
+		var createExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "createEnum", true), TFn([], TEnum("sample.Color", []))),
+				[
+					mkExpr(ETypeExpr("sample.Color"), TTypeRef(TEnum("sample.Color", []))),
+					mkExpr(EConst(ICString("Red")), TString)
+				]
+			),
+			TEnum("sample.Color", [])
+		);
+		var method:IrField = {
+			name: "runEnumQueries",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({
+				args: [],
+				retTy: TVoid,
+				body: mkExpr(EBlock([lenExpr, nameExpr, createExpr]), TVoid),
+				span: span(20)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(20)
+		};
+		var cls:IrClassDecl = {
+			typeId: 20,
+			fullName: "sample.EnumApp",
+			pack: ["sample"],
+			name: "EnumApp",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [method],
+			declOrder: 6,
+			span: span(20)
+		};
+		var prog = mkProgramWithClass(cls);
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var pass = new EnumQueryPass();
+		var count = pass.expandProgram(prog, view.symtab, ctx);
+		assert(!ctx.hasErrors() && count == 3, "EnumQueryPass expands allEnums/enumConstructor/createEnum");
+		var use = pass.usage("sample.Color");
+		assert(use != null && use.collection && use.name && use.lookup, "EnumQueryPass registers all 3 query kinds");
+		assert(EnumQueryPass.upperSnake("DarkBlue") == "DARK_BLUE", "EnumQueryPass.upperSnake converts CamelCase");
+		assert(EnumQueryPass.lowerFirst("DarkBlue") == "darkBlue", "EnumQueryPass.lowerFirst lowercases head");
+		verifyOk(prog, "EnumQueryPass output passes BirVerify");
+
+		// Reject payload enum.
+		var badCtx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var badCreate = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "createEnum", true), TFn([], TEnum("sample.Shape", []))),
+				[
+					mkExpr(ETypeExpr("sample.Shape"), TTypeRef(TEnum("sample.Shape", []))),
+					mkExpr(EConst(ICString("Circle")), TString)
+				]
+			),
+			TEnum("sample.Shape", [])
+		);
+		new EnumQueryPass().expandRootExpr(badCreate, view.symtab, badCtx);
+		assert(badCtx.hasFatal, "EnumQueryPass rejects payload enum");
+	}
+
+	static function testDefaultArgPass():Void {
+		var p0 = mkVar(1, "x", TInt(32), false);
+		var p1 = mkVar(2, "y", TInt(32), false);
+		var p2 = mkVar(3, "label", TString, false);
+		var targetFn:IrField = {
+			name: "add",
+			meta: [{name: ":defaultArgs", params: ["1=int:10", "2=str:ok"]}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "x", ty: TInt(32), isOptional: false}, {name: "y", ty: TInt(32), isOptional: true}, {name: "label", ty: TString, isOptional: true}], TInt(32)),
+			kind: IFKMethod({
+				args: [p0, p1, p2],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(p0), TInt(32)), mkExpr(ELocal(p1), TInt(32))), TInt(32))), TVoid),
+				span: span(30)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(30)
+		};
+		var callSite = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("sample.MathOps"), TTypeRef(TClass("sample.MathOps", []))), "add", true), TFn([], TInt(32))),
+				[mkExpr(EConst(ICInt(5)), TInt(32))]
+			),
+			TInt(32)
+		);
+		var caller:IrField = {
+			name: "callAdd",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(callSite), TVoid),
+				span: span(32)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(32)
+		};
+		var cls:IrClassDecl = {
+			typeId: 21,
+			fullName: "sample.MathOps",
+			pack: ["sample"],
+			name: "MathOps",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [targetFn, caller],
+			declOrder: 6,
+			span: span(30)
+		};
+		var prog = mkProgramWithClass(cls);
+		var view = new IrView(prog);
+		var pass = new DefaultArgPass();
+		pass.registerFromProgram(prog);
+		var expanded = pass.expandProgram(prog, view.symtab);
+		assert(expanded == 1, "DefaultArgPass fills omitted trailing defaults");
+		switch (caller.kind) {
+			case IFKMethod(func):
+				switch (func.body.kind) {
+					case EReturn(v) if (v != null):
+						switch (v.kind) {
+							case ECall(_, args):
+								assert(args.length == 3, "DefaultArgPass expanded call now has 3 args");
+							case _: assert(false, "expected ECall");
+						}
+					case _: assert(false, "expected EReturn");
+				}
+			case _:
+		}
+		verifyOk(prog, "DefaultArgPass output passes BirVerify");
+	}
+
+	static function testPipelineExpandPassAllOps():Void {
+		var ops = ["map", "filter", "forEach", "any", "all", "firstOrNull", "sumOf", "mapNotNull", "flatMap", "associate", "sortedBy", "groupBy"];
+		var arrTy = TClass("Array", [TInt(32)]);
+		var arrVar = mkVar(50, "items", arrTy, false);
+		var stmts:Array<IrExpr> = [];
+		var i = 0;
+		while (i < ops.length) {
+			var op = ops[i];
+			var param = mkVar(60 + i, "x", TInt(32), false);
+			var body:IrExpr = switch (op) {
+				case "filter" | "any" | "all" | "firstOrNull":
+					mkExpr(EBinOp(BOGt, mkExpr(ELocal(param), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool);
+				case "flatMap":
+					mkExpr(EArrayDecl([mkExpr(ELocal(param), TInt(32))]), arrTy);
+				case _:
+					mkExpr(EBinOp(BOAdd, mkExpr(ELocal(param), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32));
+			};
+			var retTy:IrType = switch (op) {
+				case "forEach": TVoid;
+				case "any" | "all": TBool;
+				case "firstOrNull": TNull(TInt(32));
+				case "sumOf": TInt(32);
+				case "associate": TClass("std.SortedMap", [TInt(32), TInt(32)]);
+				case "groupBy": TClass("std.SortedMap", [TInt(32), arrTy]);
+				case _: arrTy;
+			};
+			var lambda = mkExpr(
+				EFunction({args: [param], retTy: body.ty, body: body, span: span(40 + i)}),
+				TFn([{name: "x", ty: TInt(32), isOptional: false}], body.ty)
+			);
+			var call = mkExpr(
+				ECall(mkExpr(EField(mkExpr(ELocal(arrVar), arrTy), op, false), TFn([], retTy)), [lambda]),
+				retTy
+			);
+			stmts.push(call);
+			i = i + 1;
+		}
+		var method:IrField = {
+			name: "runPipelines",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "items", ty: arrTy, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [arrVar],
+				retTy: TVoid,
+				body: mkExpr(EBlock(stmts), TVoid),
+				span: span(40)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(40)
+		};
+		var cls:IrClassDecl = {
+			typeId: 22,
+			fullName: "sample.Pipes",
+			pack: ["sample"],
+			name: "Pipes",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [method],
+			declOrder: 6,
+			span: span(40)
+		};
+		var prog = mkProgramWithClass(cls);
+		var view = new IrView(prog);
+		var pass = new PipelineExpandPass();
+		var count = pass.expandProgram(prog, view.symtab);
+		assert(count == 12, "PipelineExpandPass expands all 12 closed-list array ops (got " + Std.string(count) + ")");
+		switch (method.kind) {
+			case IFKMethod(func):
+				switch (func.body.kind) {
+					case EBlock(outStmts):
+						var allBlocks = true;
+						var k = 0;
+						while (k < outStmts.length) {
+							switch (outStmts[k].kind) {
+								case EBlock(_):
+								case _: allBlocks = false;
+							}
+							k = k + 1;
+						}
+						assert(allBlocks, "PipelineExpandPass lowered every op into a structured EBlock loop");
+						var checkMapInit = function(blockExpr:IrExpr, label:String) {
+							switch (blockExpr.kind) {
+								case EBlock(bStmts) if (bStmts.length >= 2):
+									switch (bStmts[1].kind) {
+										case EVar(_, init) if (init != null):
+											switch (init.kind) {
+												case EMeta(m, inner) if (m.name == ":mapInit"):
+													switch (inner.kind) {
+														case ENew("std.SortedMap", _, _):
+															assert(true, label);
+														case _:
+															assert(false, label + " (expected ENew std.SortedMap)");
+													}
+												case _:
+													assert(false, label + " (expected EMeta :mapInit)");
+											}
+										case _:
+											assert(false, label + " (expected EVar init)");
+									}
+								case _:
+									assert(false, label + " (expected EBlock)");
+							}
+						};
+						checkMapInit(outStmts[9], "PipelineExpandPass associate uses EMeta(:mapInit, ENew(std.SortedMap))");
+						checkMapInit(outStmts[11], "PipelineExpandPass groupBy uses EMeta(:mapInit, ENew(std.SortedMap))");
+					case _: assert(false, "expected EBlock");
+				}
+			case _:
+		}
+		verifyOk(prog, "PipelineExpandPass output passes BirVerify");
+	}
+
+	static function testTestCollectorPass():Void {
+		var t1:IrField = {
+			name: "testOk",
+			meta: [{name: ":test", params: ["smoke check"]}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({args: [], retTy: TVoid, body: mkExpr(EBlock([]), TVoid), span: span(60)}),
+			init: null,
+			declOrder: 0,
+			span: span(60)
+		};
+		var t2:IrField = {
+			name: "testExcluded",
+			meta: [{name: ":test", params: []}, {name: ":except", params: ["ts"]}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TEnum("std.Result", [TBool, TString])),
+			kind: IFKMethod({args: [], retTy: TEnum("std.Result", [TBool, TString]), body: mkExpr(EBlock([]), TVoid), span: span(62)}),
+			init: null,
+			declOrder: 1,
+			span: span(62)
+		};
+		var cls:IrClassDecl = {
+			typeId: 23,
+			fullName: "sample.MyTests",
+			pack: ["sample"],
+			name: "MyTests",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [t2, t1],
+			declOrder: 6,
+			span: span(60)
+		};
+		var prog = mkProgramWithClass(cls);
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var collected = TestCollectorPass.collect(view, ctx);
+		assert(!ctx.hasErrors() && collected.length == 2, "TestCollectorPass discovers 2 @:test methods");
+		assert(collected[0].fieldName == "testOk" && collected[0].name == "sample.App.testOk: smoke check", "TestCollectorPass sorts by declOrder and keeps desc");
+		assert(collected[1].fieldName == "testExcluded" && collected[1].excluded, "TestCollectorPass marks :except(ts) test excluded");
+	}
+
+	static function testCommonPassesAndPipelineVerify():Void {
+		var dead = mkVar(70, "deadLocal", TInt(32));
+		var one = mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue));
+		var zero = mkExpr(EConst(ICFloat("0.0")), TFloat(FRValue));
+		var testMethod:IrField = {
+			name: "testAll",
+			meta: [{name: ":test", params: []}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({
+				args: [],
+				retTy: TVoid,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(dead, mkExpr(EConst(ICInt(123)), TInt(32))), TVoid),
+					mkExpr(EBinOp(BODiv, one, zero), TFloat(FRValue))
+				]), TVoid),
+				span: span(70)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(70)
+		};
+		var cls:IrClassDecl = {
+			typeId: 24,
+			fullName: "sample.Combined",
+			pack: ["sample"],
+			name: "Combined",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [testMethod],
+			declOrder: 6,
+			span: span(70)
+		};
+		var prog = mkProgramWithClass(cls);
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var sink = new EmitSink();
+		var res = Pipeline.runToSink(
+			prog,
+			ctx,
+			CommonPasses.orderedPasses(),
+			{
+				name: "verify-backend",
+				emit: function(v:IrView, c:CompileContext, s:EmitSink) {
+					s.write("ok.txt", "tests=" + Std.string(TestCollectorPass.lastCollected.length));
+				}
+			},
+			sink
+		);
+		assert(res.ok && res.executedPasses.length == 6, "CommonPasses runs all 6 ordered passes in Pipeline");
+		assert(ConstantFoldPass.lastFoldCount == 1, "CommonPasses folded 1.0/0.0");
+		assert(DeadLocalPass.lastDroppedCount == 1, "CommonPasses dropped deadLocal");
+		assert(TestCollectorPass.lastCollected.length == 1, "CommonPasses collected 1 @:test");
+		verifyOk(prog, "CommonPasses output passes BirVerify");
+	}
+}

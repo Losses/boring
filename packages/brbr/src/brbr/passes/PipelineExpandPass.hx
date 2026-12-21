@@ -1,0 +1,562 @@
+package brbr.passes;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrProgram;
+import bir.IrModule.IrSymtab;
+import bir.IrQueries;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrType;
+import bir.IrTypes.UseMode;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+
+/**
+ * Closed-list inline array operation expansion pass over `bir.IrExpr`.
+ *
+ * Migrated from `packages/compiler/PipelineExpander.hx`:
+ * Lowers inline literal-callback array calls (`map`, `filter`, `forEach`,
+ * `any`, `all`, `firstOrNull`, `sumOf`, `mapNotNull`, `flatMap`,
+ * `associate`, `sortedBy`, `groupBy`) into explicit structured loops
+ * (`ERangeFor`, `EVar`, `EIf`, `EBlock`).
+ */
+class PipelineExpandPass {
+	public static var lastExpandedCount:Int = 0;
+
+	var nextVarId:Int;
+	public var expandedCount:Int;
+
+	public function new(startVarId:Int = 500000) {
+		this.nextVarId = startVarId;
+		this.expandedCount = 0;
+	}
+
+	public static function isSupportedOp(name:String):Bool {
+		return switch (name) {
+			case "map" | "filter" | "forEach" | "any" | "all" | "firstOrNull"
+				| "sumOf" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "groupBy":
+				true;
+			case _:
+				false;
+		};
+	}
+
+	public static function run(view:IrView, ctx:CompileContext):Void {
+		var pass = new PipelineExpandPass();
+		pass.expandProgram(view.program, view.symtab);
+		lastExpandedCount = pass.expandedCount;
+	}
+
+	public function expandProgram(program:IrProgram, symtab:IrSymtab):Int {
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var decls = program.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) | IDInterface(d):
+						if (d.ctor != null) {
+							expandField(d.ctor, symtab);
+						}
+						expandFields(d.fields, symtab);
+						expandFields(d.statics, symtab);
+					case IDAbstract(d):
+						expandFields(d.fields, symtab);
+						expandFields(d.statics, symtab);
+					case IDEnum(_) | IDTypedef(_):
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return expandedCount;
+	}
+
+	function expandFields(fields:Array<IrField>, symtab:IrSymtab):Void {
+		var i = 0;
+		while (i < fields.length) {
+			expandField(fields[i], symtab);
+			i = i + 1;
+		}
+	}
+
+	function expandField(field:IrField, symtab:IrSymtab):Void {
+		if (field.init != null) {
+			field.init = expandExpr(field.init, symtab);
+		}
+		switch (field.kind) {
+			case IFKVar(_, _):
+			case IFKMethod(func):
+				if (func.body != null) {
+					func.body = expandExpr(func.body, symtab);
+				}
+		}
+	}
+
+	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
+		function rewrite(node:IrExpr):IrExpr {
+			var mapped = ExprNorm.mapChildren(node, rewrite);
+			return switch (mapped.kind) {
+				case ECall(callee, args) if (args.length == 1):
+					switch (ExprNorm.stripWrap(callee).kind) {
+						case EField(target, opName, false) if (isSupportedOp(opName)):
+							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
+							var lambda = extractSingleArgLambda(args[0]);
+							if (elemTy == null || lambda == null || lambda.body == null) {
+								mapped;
+							} else {
+								var lowered = expandOp(opName, mapped, target, elemTy, lambda, symtab);
+								if (lowered != null) {
+									expandedCount = expandedCount + 1;
+									lowered;
+								} else {
+									mapped;
+								}
+							}
+						case _:
+							mapped;
+					}
+				case _:
+					mapped;
+			};
+		}
+		return rewrite(e);
+	}
+
+	function expandOp(
+		opName:String,
+		callExpr:IrExpr,
+		arrayExpr:IrExpr,
+		elemTy:IrType,
+		lambda:IrFunc,
+		symtab:IrSymtab
+	):Null<IrExpr> {
+		var span = callExpr.span;
+		var paramVar = lambda.args[0];
+		var body = lambda.body;
+		if (body == null) {
+			return null;
+		}
+		return switch (opName) {
+			case "map":
+				expandMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "filter":
+				expandFilter(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "forEach":
+				expandForEach(arrayExpr, elemTy, paramVar, body, span);
+			case "any":
+				expandAny(arrayExpr, elemTy, paramVar, body, span);
+			case "all":
+				expandAll(arrayExpr, elemTy, paramVar, body, span);
+			case "firstOrNull":
+				expandFirstOrNull(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "sumOf":
+				expandSumOf(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "mapNotNull":
+				expandMapNotNull(callExpr.ty, arrayExpr, elemTy, paramVar, body, symtab, span);
+			case "flatMap":
+				expandFlatMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, symtab, span);
+			case "associate":
+				expandAssociate(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "sortedBy":
+				expandSortedBy(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case "groupBy":
+				expandGroupBy(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+			case _:
+				null;
+		};
+	}
+
+	function expandMap(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_out", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var mappedBody = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mappedBody], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), pushStmt, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandFilter(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_out", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var cond = substituteLocal(body, p.id, mkLocal(item, span));
+		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkLocal(item, span)], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkExpr(EIf(cond, pushStmt, null), TVoid, span)
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandForEach(arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			substituteLocal(body, p.id, mkLocal(item, span))
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			loop
+		], TVoid, span);
+	}
+
+	function expandAny(arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var found = freshVar("_pipe_any", TBool, true, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var cond = substituteLocal(body, p.id, mkLocal(item, span));
+		var setAndBreak = mkBlock([
+			mkAssign(mkLocal(found, span), mkBool(true, span), span),
+			mkExpr(EBreak, TVoid, span)
+		], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkExpr(EIf(cond, setAndBreak, null), TVoid, span)
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(found, mkBool(false, span), span),
+			loop,
+			mkLocal(found, span)
+		], TBool, span);
+	}
+
+	function expandAll(arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var ok = freshVar("_pipe_all", TBool, true, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var cond = mkExpr(EUnOp(UONot, false, substituteLocal(body, p.id, mkLocal(item, span))), TBool, span);
+		var setAndBreak = mkBlock([
+			mkAssign(mkLocal(ok, span), mkBool(false, span), span),
+			mkExpr(EBreak, TVoid, span)
+		], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkExpr(EIf(cond, setAndBreak, null), TVoid, span)
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(ok, mkBool(true, span), span),
+			loop,
+			mkLocal(ok, span)
+		], TBool, span);
+	}
+
+	function expandFirstOrNull(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_first", resTy, true, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var cond = substituteLocal(body, p.id, mkLocal(item, span));
+		var setAndBreak = mkBlock([
+			mkAssign(mkLocal(out, span), mkLocal(item, span), span),
+			mkExpr(EBreak, TVoid, span)
+		], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkExpr(EIf(cond, setAndBreak, null), TVoid, span)
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EConst(ICNull), resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandSumOf(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var isFloat = switch (resTy) {
+			case TFloat(_): true;
+			case _: false;
+		};
+		var acc = freshVar("_pipe_sum", resTy, true, span);
+		if (isFloat) {
+			acc.floatRole = FRAccumulator;
+		}
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var val = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var addStmt = mkExpr(EBinOp(BOAssignOp(BOAdd), mkLocal(acc, span), val), resTy, span);
+		var initZero = isFloat ? mkExpr(EConst(ICFloat("0.0")), resTy, span) : mkInt(0, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), addStmt, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(acc, initZero, span),
+			loop,
+			mkLocal(acc, span)
+		], resTy, span);
+	}
+
+	function expandMapNotNull(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, symtab:IrSymtab, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_out", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var cand = freshVar("_pipe_cand", body.ty, false, span);
+		var mapped = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var notNull = mkExpr(EBinOp(BONotEq, mkLocal(cand, span), mkExpr(EConst(ICNull), TNull(IrQueries.unwrapNull(body.ty, symtab)), span)), TBool, span);
+		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkLocal(cand, span)], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(cand, mapped, span),
+			mkExpr(EIf(notNull, pushStmt, null), TVoid, span)
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandFlatMap(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, symtab:IrSymtab, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_out", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var innerIdx = freshVar("_pipe_j", TInt(32), false, span);
+		var sub = freshVar("_pipe_sub", body.ty, false, span);
+		var innerElemTy = ExprNorm.arrayElementType(body.ty, symtab);
+		var elemReadTy = innerElemTy != null ? innerElemTy : TError;
+		var subInit = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkArrayRead(mkLocal(sub, span), mkLocal(innerIdx, span), elemReadTy, span)], TVoid, span);
+		var innerLoop = mkRangeFor(innerIdx, mkInt(0, span), mkField(mkLocal(sub, span), "length", TInt(32), span), pushStmt, span);
+		var outerBody = mkBlock([
+			mkVarDecl(sub, subInit, span),
+			innerLoop
+		], TVoid, span);
+		var outerLoop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), outerBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			outerLoop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandAssociate(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_map", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var key = freshVar("_pipe_key", body.ty, false, span);
+		var keyInit = substituteLocal(body, p.id, mkLocal(item, span));
+		var setStmt = mkMethodCall(mkLocal(out, span), "set", [mkLocal(key, span), mkLocal(item, span)], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkVarDecl(key, keyInit, span),
+			setStmt
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkMapInit(resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandSortedBy(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_sorted", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var jdx = freshVar("_pipe_j", TInt(32), true, span);
+		var curItem = freshVar("_pipe_cur", elemTy, false, span);
+		var curKey = freshVar("_pipe_cur_k", body.ty, false, span);
+		// Insertion sort loop preserving stability over structured IR nodes.
+		var copyLoop = mkRangeFor(
+			idx,
+			mkInt(0, span),
+			mkField(mkLocal(src, span), "length", TInt(32), span),
+			mkMethodCall(mkLocal(out, span), "push", [mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span)], TVoid, span),
+			span
+		);
+		var shiftBody = mkBlock([
+			mkAssign(
+				mkArrayRead(mkLocal(out, span), mkExpr(EBinOp(BOAdd, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), elemTy, span),
+				mkArrayRead(mkLocal(out, span), mkLocal(jdx, span), elemTy, span),
+				span
+			),
+			mkAssign(mkLocal(jdx, span), mkExpr(EBinOp(BOSub, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), span)
+		], TVoid, span);
+		var whileCond = mkExpr(
+			EBinOp(
+				BOBoolAnd,
+				mkExpr(EBinOp(BOGtEq, mkLocal(jdx, span), mkInt(0, span)), TBool, span),
+				mkExpr(
+					EBinOp(
+						BOGt,
+						substituteLocal(body, p.id, mkArrayRead(mkLocal(out, span), mkLocal(jdx, span), elemTy, span)),
+						mkLocal(curKey, span)
+					),
+					TBool,
+					span
+				)
+			),
+			TBool,
+			span
+		);
+		var sortBody = mkBlock([
+			mkVarDecl(curItem, mkArrayRead(mkLocal(out, span), mkLocal(idx, span), elemTy, span), span),
+			mkVarDecl(curKey, substituteLocal(body, p.id, mkLocal(curItem, span)), span),
+			mkVarDecl(jdx, mkExpr(EBinOp(BOSub, mkLocal(idx, span), mkInt(1, span)), TInt(32), span), span),
+			mkExpr(EWhile(whileCond, shiftBody, false), TVoid, span),
+			mkAssign(
+				mkArrayRead(mkLocal(out, span), mkExpr(EBinOp(BOAdd, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), elemTy, span),
+				mkLocal(curItem, span),
+				span
+			)
+		], TVoid, span);
+		var sortLoop = mkRangeFor(idx, mkInt(1, span), mkField(mkLocal(out, span), "length", TInt(32), span), sortBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			copyLoop,
+			sortLoop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	function expandGroupBy(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_groups", resTy, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var item = freshVar("_pipe_item", elemTy, false, span);
+		var key = freshVar("_pipe_key", body.ty, false, span);
+		var bucketTy = TClass("Array", [elemTy]);
+		var bucket = freshVar("_pipe_bucket", TNull(bucketTy), true, span);
+		var keyInit = substituteLocal(body, p.id, mkLocal(item, span));
+		var isMissing = mkExpr(EBinOp(BOEq, mkLocal(bucket, span), mkExpr(EConst(ICNull), TNull(bucketTy), span)), TBool, span);
+		var initBucket = mkBlock([
+			mkAssign(mkLocal(bucket, span), mkExpr(EArrayDecl([]), bucketTy, span), span),
+			mkMethodCall(mkLocal(out, span), "set", [mkLocal(key, span), mkLocal(bucket, span)], TVoid, span)
+		], TVoid, span);
+		var pushStmt = mkMethodCall(mkLocal(bucket, span), "push", [mkLocal(item, span)], TVoid, span);
+		var loopBody = mkBlock([
+			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
+			mkVarDecl(key, keyInit, span),
+			mkVarDecl(bucket, mkMethodCall(mkLocal(out, span), "get", [mkLocal(key, span)], TNull(bucketTy), span), span),
+			mkExpr(EIf(isMissing, initBucket, null), TVoid, span),
+			pushStmt
+		], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkMapInit(resTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], resTy, span);
+	}
+
+	static function mkMapInit(resTy:IrType, span:IrSpan):IrExpr {
+		var mapTypeName = switch (resTy) {
+			case TClass(name, _): name;
+			case _: "std.SortedMap";
+		};
+		var newExpr = mkExpr(ENew(mapTypeName, [], []), resTy, span);
+		return mkExpr(EMeta({name: ":mapInit", params: []}, newExpr), resTy, span);
+	}
+
+	static function extractSingleArgLambda(arg:IrExpr):Null<IrFunc> {
+		return switch (ExprNorm.stripWrap(arg).kind) {
+			case EFunction(func) if (func.args.length == 1 && func.body != null): func;
+			case _: null;
+		};
+	}
+
+	static function substituteLocal(e:IrExpr, varId:Int, replacement:IrExpr):IrExpr {
+		function walk(node:IrExpr):IrExpr {
+			return switch (node.kind) {
+				case ELocal(v) if (v.id == varId): replacement;
+				case _: ExprNorm.mapChildren(node, walk);
+			};
+		}
+		return walk(e);
+	}
+
+	function freshVar(name:String, ty:IrType, isMutable:Bool, span:IrSpan):IrVar {
+		var id = nextVarId;
+		nextVarId = nextVarId + 1;
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: isMutable,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: isMutable ? UMReadWrite : UMRead,
+			span: span
+		};
+	}
+
+	static function mkExpr(kind:bir.IrAst.IrExprKind, ty:IrType, span:IrSpan):IrExpr {
+		return {kind: kind, ty: ty, span: span, floatRole: FRNone, useMode: UMRead};
+	}
+
+	static function mkLocal(v:IrVar, span:IrSpan):IrExpr {
+		return mkExpr(ELocal(v), v.ty, span);
+	}
+
+	static function mkInt(value:Int, span:IrSpan):IrExpr {
+		return mkExpr(EConst(ICInt(value)), TInt(32), span);
+	}
+
+	static function mkBool(value:Bool, span:IrSpan):IrExpr {
+		return mkExpr(EConst(ICBool(value)), TBool, span);
+	}
+
+	static function mkVarDecl(v:IrVar, init:IrExpr, span:IrSpan):IrExpr {
+		return mkExpr(EVar(v, init), TVoid, span);
+	}
+
+	static function mkAssign(lhs:IrExpr, rhs:IrExpr, span:IrSpan):IrExpr {
+		return mkExpr(EBinOp(BOAssign, lhs, rhs), lhs.ty, span);
+	}
+
+	static function mkField(target:IrExpr, fieldName:String, ty:IrType, span:IrSpan):IrExpr {
+		return mkExpr(EField(target, fieldName, false), ty, span);
+	}
+
+	static function mkArrayRead(arr:IrExpr, idx:IrExpr, elemTy:IrType, span:IrSpan):IrExpr {
+		return mkExpr(EArray(arr, idx), elemTy, span);
+	}
+
+	static function mkMethodCall(target:IrExpr, name:String, args:Array<IrExpr>, retTy:IrType, span:IrSpan):IrExpr {
+		return mkExpr(ECall(mkField(target, name, TFn([], retTy), span), args), retTy, span);
+	}
+
+	static function mkRangeFor(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, span:IrSpan):IrExpr {
+		return mkExpr(ERangeFor(iterVar, startExpr, endExpr, body), TVoid, span);
+	}
+
+	static function mkBlock(stmts:Array<IrExpr>, ty:IrType, span:IrSpan):IrExpr {
+		return mkExpr(EBlock(stmts), ty, span);
+	}
+}
