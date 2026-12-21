@@ -51,24 +51,18 @@ class TyperTests {
 		testStdShadowInt64ExceptionGettersAndAbstractThis();
 		testParityAuditFixes();
 		testValidator();
+		testRecordMemberSingletonAndResultPropagate();
+		testAstValidatorPass1();
 		testBirRoundTripAndCorruption();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
-			#if sys
-			Sys.exit(1);
-			#else
-			throw new haxe.Exception("TyperTests failed: " + Std.string(failed));
-			#end
+			std.Process.exit(1);
 		}
 	}
 
 	static function printLine(msg:String):Void {
-		#if sys
-		Sys.println(msg);
-		#else
-		trace(msg);
-		#end
+		std.Console.log(msg);
 	}
 
 	static function assertTrue(cond:Bool, label:String):Void {
@@ -447,7 +441,7 @@ class TyperTests {
 			+ "\tpublic var d:Dynamic;\n"
 			+ "\tpublic var m:haxe.ds.StringMap<Int>;\n"
 			+ "\tpublic static function f(e:E, xs:Array<Int>):Int {\n"
-			+ "\t\tvar ys = xs.map(function(x) return x + 1);\n"
+			+ "\t\tvar ys = xs.find(function(x) return x > 0);\n"
 			+ "\t\tvar i = 0;\n"
 			+ "\t\twhile (i < 1) { var fn = function() return i; i = i + 1; }\n"
 			+ "\t\ttry { return 1; } catch (err:Dynamic) { }\n"
@@ -1576,5 +1570,171 @@ class TyperTests {
 			var newBody = findStaticMethodBody(unitImpl, "_new");
 			assertTrue(newBody != null && exprHasLocalNamedWithType(newBody, "this", "Int"), "abs-ctor-this: _new emits this:Int local");
 		}
+	}
+
+	static function hasRecordMemberMeta(cls:TypedClassDecl):Bool {
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (f.name == "toString") {
+				var mi = 0;
+				while (mi < f.meta.length) {
+					if (f.meta[mi].name == "recordMember") {
+						return true;
+					}
+					mi = mi + 1;
+				}
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function testRecordMemberSingletonAndResultPropagate():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools {",
+			"    public static function propagate<T, E>(e:Result<T, E>):T { return switch (e) { case Ok(v): v; case Err(_): throw 0; }; }",
+			"    public static function propagateWith<T, E, F>(e:Result<T, E>, m:E->F):T { return switch (e) { case Ok(v): v; case Err(_): throw 0; }; }",
+			"}"
+		].join("\n");
+		var appSrc = [
+			"package w01;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class EmptyToken {",
+			"    public static final INSTANCE:EmptyToken = (new EmptyToken());",
+			"    public function new() {}",
+			"}",
+			"@:dataClass",
+			"class Pair {",
+			"    public final a:Int;",
+			"    public final b:String;",
+			"    public function new(a:Int, b:String) { this.a = a; this.b = b; }",
+			"    public function toString(fmt:String):String { return fmt; }",
+			"}",
+			"class PropSample {",
+			"    public static function mapErr(e:Int):String { return Std.string(e); }",
+			"    public static function usePropagate(r:Result<Int, String>):Result<Int, String> {",
+			"        var v = ResultTools.propagate(r);",
+			"        return Ok(v + 1);",
+			"    }",
+			"    public static function usePropagateWith(r:Result<Int, Int>):Result<Int, String> {",
+			"        var v = ResultTools.propagateWith(r, mapErr);",
+			"        return Ok(v);",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var resAst = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), diags);
+		var appAst = parseSource(appSrc, "w01/App.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([resAst, appAst], diags);
+
+		var singletonCls = findClass(prog, "w01.EmptyToken");
+		assertTrue(singletonCls != null, "recordMember: finds w01.EmptyToken");
+		if (singletonCls != null) {
+			assertTrue(hasRecordMemberMeta(singletonCls), "recordMember: singleton has @:recordMember meta on synthesized toString");
+			assertTrue(findMethodBody(singletonCls, "toString") != null, "recordMember: singleton synthesizes toString body");
+		}
+
+		var pairCls = findClass(prog, "w01.Pair");
+		assertTrue(pairCls != null, "recordMember: finds w01.Pair");
+		if (pairCls != null) {
+			assertTrue(hasRecordMemberMeta(pairCls), "recordMember: @:dataClass with 1-arg toString still synthesizes 0-arg @:recordMember toString");
+		}
+
+		var propCls = findClass(prog, "w01.PropSample");
+		assertTrue(propCls != null, "result-propagate: finds w01.PropSample");
+		if (propCls != null) {
+			var pBody = findStaticMethodBody(propCls, "usePropagate");
+			assertTrue(pBody != null && exprHasSwitch(pBody), "ResultTools.propagate lowers to TSwitch");
+			var pwBody = findStaticMethodBody(propCls, "usePropagateWith");
+			assertTrue(pwBody != null && exprHasSwitch(pwBody), "ResultTools.propagateWith lowers to TSwitch");
+		}
+	}
+
+	static function testAstValidatorPass1():Void {
+		// Clean untyped AST passes Pass 1 with 0 violations
+		var cleanSrc = [
+			"package vp;",
+			"class Clean {",
+			"    public static function ok(xs:Array<Int>, r:{a:Int}):Void {",
+			"        var ys = xs.map(function(x) return x + 1);",
+			"        var c = \"abc\".charCodeAt(0);",
+			"        var copyR = RecordCopy.copy(r, a = 2);",
+			"        var all = Type.allEnums(Color);",
+			"        var nm = Type.enumConstructor(c);",
+			"        var mk = Type.createEnum(Color, \"Red\");",
+			"        var ch = String.fromCharCode(65);",
+			"    }",
+			"}"
+		].join("\n");
+		var cDiags:Array<Diagnostic> = [];
+		var cAst = parseSource(cleanSrc, "vp/Clean.hx", new HashMap<String, String>(), cDiags);
+		var cCount = Validator.checkUntypedAst([cAst], cDiags);
+		assertEqInt(cCount, 0, "ast-validator: clean code has 0 Pass 1 violations");
+
+		// Bad untyped AST triggers V02, V03, V05, V13, V17, V18
+		var badSrc = [
+			"package vp;",
+			"import haxe.ds.Map;",
+			"class Bad {",
+			"    public static function f(xs:Array<Int>, fn:Int->Int, a:Int):Void {",
+			"        xs.sort(function(x, y) return x - y);",
+			"        xs.map(fn);",
+			"        Reflect.field(xs, \"length\");",
+			"        Type.getClass(xs);",
+			"        untyped xs;",
+			"        var z = cast xs;",
+			"        foo(a = 1);",
+			"        StringTools.fastCodeAt(\"abc\", 0);",
+			"        StringTools.fromCharCode(65);",
+			"        String.fromCharCode(300);",
+			"        \"héllo\".charCodeAt(0);",
+			"        final nonAscii = \"café\";",
+			"        nonAscii.substring(0, 1);",
+			"    }",
+			"}"
+		].join("\n");
+		var bDiags:Array<Diagnostic> = [];
+		var bAst = parseSource(badSrc, "vp/Bad.hx", new HashMap<String, String>(), bDiags);
+		Validator.checkUntypedAst([bAst], bDiags);
+		assertTrue(countRule(bDiags, "V02") >= 2, "ast-validator: catches V02 sort and non-literal pipeline call");
+		assertTrue(countRule(bDiags, "V03") >= 2, "ast-validator: catches V03 Reflect and Type calls");
+		assertTrue(countRule(bDiags, "V05") >= 2, "ast-validator: catches V05 untyped and untargeted cast");
+		assertTrue(countRule(bDiags, "V13") >= 1, "ast-validator: catches V13 haxe.ds.Map import");
+		assertTrue(countRule(bDiags, "V17") >= 1, "ast-validator: catches V17 assign arg in non-copy call");
+		assertTrue(countRule(bDiags, "V18") >= 5, "ast-validator: catches V18 StringTools/fromCharCode/non-ascii index");
+
+		// Pass 1 + Pass 2 alignment: inline function literal on closed-list method passes both passes;
+		// non-inline callback triggers V02 in both Pass 1 and Pass 2.
+		var p2GoodSrc = [
+			"package vp2;",
+			"class Good {",
+			"    public static function mapInline(arr:Array<Int>):Array<Int> {",
+			"        return arr.map(x -> x + 1);",
+			"    }",
+			"}"
+		].join("\n");
+		var p2GoodDiags:Array<Diagnostic> = [];
+		var p2GoodAst = parseSource(p2GoodSrc, "vp2/Good.hx", new HashMap<String, String>(), p2GoodDiags);
+		var p2GoodProg = Typer.typeProgram([p2GoodAst], p2GoodDiags);
+		Validator.validate(p2GoodProg, [p2GoodAst], p2GoodDiags);
+		assertEqInt(0, countRule(p2GoodDiags, "V02"), "validator-p2: arr.map(x -> x + 1) passes both Pass 1 and Pass 2");
+
+		var p2BadSrc = [
+			"package vp2;",
+			"class Bad {",
+			"    public static function mapRef(arr:Array<Int>, fnRef:Int->Int):Array<Int> {",
+			"        return arr.map(fnRef);",
+			"    }",
+			"}"
+		].join("\n");
+		var p2BadDiags:Array<Diagnostic> = [];
+		var p2BadAst = parseSource(p2BadSrc, "vp2/Bad.hx", new HashMap<String, String>(), p2BadDiags);
+		var p2BadProg = Typer.typeProgram([p2BadAst], p2BadDiags);
+		Validator.validateTyped(p2BadProg, p2BadDiags);
+		assertTrue(countRule(p2BadDiags, "V02") >= 1, "validator-p2: arr.map(fnRef) triggers V02 in Pass 2");
 	}
 }

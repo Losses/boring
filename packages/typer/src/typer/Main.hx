@@ -157,11 +157,15 @@ class Main {
 			ei = ei + 1;
 		}
 
-		var program = Typer.typeProgram(asts, diags);
-
 		var vRuleCount = 0;
 		if (checkVRules) {
-			vRuleCount = Validator.validate(program, asts, diags);
+			vRuleCount = vRuleCount + Validator.checkUntypedAst(asts, diags);
+		}
+
+		var program = Typer.typeProgram(asts, diags);
+
+		if (checkVRules) {
+			vRuleCount = vRuleCount + Validator.validateTyped(program, diags);
 		}
 
 		var effectiveDumpPackages = dumpPackages.length > 0 ? dumpPackages : packagePrefixes;

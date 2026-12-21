@@ -965,7 +965,7 @@ class Typer implements TypeHierarchy {
 					if (isInstanceVarField(f.kind)) {
 						hasInstanceField = true;
 						if (fieldHasInit(f.kind)) hasInstanceInit = true;
-					} else if (f.name == "toString") {
+					} else if (f.name == "toString" && isZeroArgMethod(f.kind)) {
 						hasToString = true;
 					}
 				}
@@ -1265,18 +1265,59 @@ class Typer implements TypeHierarchy {
 		}
 	}
 
+	static function isZeroArgMethod(kind:FieldKind):Bool {
+		var res = false;
+		switch (kind) {
+			case FKFunc(_, params, _, _):
+				res = params.length == 0;
+			case FKVar(_, _, _, _), FKFinal(_, _):
+				res = false;
+		}
+		return res;
+	}
+
+	static function stripExprDecorations(e:Expr):Expr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EParent(inner):
+					cur = inner;
+				case EMeta(_, inner):
+					cur = inner;
+				case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
+					EBool(_), ENull, EIdent(_), EThis, ESuper, EField(_, _, _),
+					EIndex(_, _), EArray(_), EMap(_), EObject(_), ENew(_, _),
+					ECall(_, _), EBinOp(_, _, _), EUnOp(_, _, _), EBlock(_),
+					EIf(_, _, _), ETernary(_, _, _), ESwitch(_, _, _), EFor(_, _, _),
+					EWhile(_, _, _), EBreak, EContinue, EReturn(_), ETry(_, _),
+					EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
+					ECast(_, _), ETypeCheck(_, _), EUntyped(_):
+					return cur;
+			}
+		}
+		return cur;
+	}
+
 	function isSelfStaticInit(f:FieldDecl, className:String):Bool {
+		var tyRef:Null<TypeRef> = null;
 		var init:Null<Expr> = null;
 		switch (f.kind) {
-			case FKVar(_, _, _, e): init = e;
-			case FKFinal(_, e): init = e;
-			case FKFunc(_, _, _, _): init = null;
+			case FKVar(_, _, t, e):
+				tyRef = t;
+				init = e;
+			case FKFinal(t, e):
+				tyRef = t;
+				init = e;
+			case FKFunc(_, _, _, _):
+				tyRef = null;
+				init = null;
 		}
-		if (init == null) {
+		if (tyRef == null || init == null || !isTypeRefNamed(tyRef, className)) {
 			return false;
 		}
+		var unwrapped = stripExprDecorations(init);
 		var res = false;
-		switch (init.kind) {
+		switch (unwrapped.kind) {
 			case ENew(ref, args):
 				res = args.length == 0 && isTypeRefNamed(ref, className);
 			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _),
