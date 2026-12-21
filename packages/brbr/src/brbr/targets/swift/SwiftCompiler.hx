@@ -162,19 +162,24 @@ class SwiftCompiler {
 			);
 			exprRef[0] = swiftExpr;
 
-			// Register in-scope anonymous typedefs so object literals resolve nominal structs.
-			var tdi = 0;
-			while (tdi < mod.decls.length) {
-				switch (mod.decls[tdi]) {
-					case IDTypedef(def):
-						switch (def.target) {
-							case TAnon(_, _):
-								decl.registerStructTypedef(def);
-							case _:
-						}
-					case _:
+			// Register in-scope anonymous typedefs across all modules so object literals resolve nominal structs.
+			var smi = 0;
+			while (smi < modules.length) {
+				var smod = modules[smi];
+				var tdi = 0;
+				while (tdi < smod.decls.length) {
+					switch (smod.decls[tdi]) {
+						case IDTypedef(def):
+							switch (def.target) {
+								case TAnon(_, _):
+									decl.registerStructTypedef(def);
+								case _:
+							}
+						case _:
+					}
+					tdi = tdi + 1;
 				}
-				tdi = tdi + 1;
+				smi = smi + 1;
 			}
 
 			var parts:Array<String> = [];

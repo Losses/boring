@@ -992,7 +992,9 @@ class SwiftDecl {
 		var shadows = exprHooks.shadowMutatedParams(args, depth);
 		var si = 0;
 		while (si < shadows.length) {
-			out.push(shadows[si]);
+			if (body.indexOf(shadows[si]) < 0) {
+				out.push(shadows[si]);
+			}
 			si = si + 1;
 		}
 		var bi = 0;
@@ -1282,8 +1284,18 @@ class SwiftDecl {
 
 		var equatable = enumSupportsEquatable(en, [], view.symtab);
 		var indirect = enumNeedsIndirect(en, view.symtab);
+		var genParams = "";
+		if (en.typeParams.length > 0) {
+			var gnames:Array<String> = [];
+			var gi = 0;
+			while (gi < en.typeParams.length) {
+				gnames.push(en.typeParams[gi].name);
+				gi = gi + 1;
+			}
+			genParams = "<" + gnames.join(", ") + ">";
+		}
 		var lines:Array<String> = [
-			"public " + (indirect ? "indirect " : "") + "enum " + en.name + (equatable ? ": Equatable {" : " {")
+			"public " + (indirect ? "indirect " : "") + "enum " + en.name + genParams + (equatable ? ": Equatable {" : " {")
 		];
 		ci = 0;
 		while (ci < sorted.length) {

@@ -161,7 +161,18 @@ class SwiftType {
 					imports.type(modName, shortName);
 					var enDecl = view.getEnum(fullName);
 					var isExtern = enDecl != null && IrTypeUtil.hasFlag(enDecl.metaFlags, DeclMetaFlags.EXTERN);
-					isExtern ? shortName : libraryTypeName(modName, shortName);
+					var base = isExtern ? shortName : libraryTypeName(modName, shortName);
+					if (params.length > 0) {
+						var argParts:Array<String> = [];
+						var pi = 0;
+						while (pi < params.length) {
+							argParts.push(of(params[pi]));
+							pi = pi + 1;
+						}
+						base + "<" + argParts.join(", ") + ">";
+					} else {
+						base;
+					}
 				}
 			case TFn(args, ret):
 				var res = stdResultParams(ret, view.symtab);

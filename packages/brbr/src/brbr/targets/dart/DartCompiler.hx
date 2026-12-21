@@ -115,6 +115,18 @@ class DartCompiler {
 		var anyResidentSeqEq = false;
 		var anyTestResidentSeqEq = false;
 
+		var collidingStaticsClasses = computeCollidingStaticsClasses(modules);
+		var keepStaticsClassFn = function(cls:IrClassDecl):Bool {
+			var ki = 0;
+			while (ki < collidingStaticsClasses.length) {
+				if (collidingStaticsClasses[ki] == cls.fullName) {
+					return true;
+				}
+				ki = ki + 1;
+			}
+			return false;
+		};
+
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
@@ -130,7 +142,9 @@ class DartCompiler {
 				ctx,
 				hooks,
 				DefaultArgPass.lastPass,
-				EnumQueryPass.lastPass
+				EnumQueryPass.lastPass,
+				null,
+				keepStaticsClassFn
 			);
 			var dartExpr = new DartExpr(
 				decl.imports,
@@ -139,7 +153,9 @@ class DartCompiler {
 				ctx,
 				testTypes,
 				decl.representationField,
-				decl.lookupStructByFields
+				decl.lookupStructByFields,
+				null,
+				keepStaticsClassFn
 			);
 			exprRef[0] = dartExpr;
 
@@ -677,5 +693,70 @@ class DartCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+
+	static function computeCollidingStaticsClasses(modules:Array<IrModule>):Array<String> {
+		var colliding:Array<String> = [];
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			var staticsClasses:Array<IrClassDecl> = [];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						if (cls.ctor == null) {
+							var hasInstance = false;
+							var fi = 0;
+							while (fi < cls.fields.length) {
+								if (!cls.fields[fi].isStatic) {
+									hasInstance = true;
+									break;
+								}
+								fi = fi + 1;
+							}
+							if (!hasInstance && cls.statics.length > 0) {
+								staticsClasses.push(cls);
+							}
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			var a = 0;
+			while (a < staticsClasses.length) {
+				var clsA = staticsClasses[a];
+				var b = a + 1;
+				while (b < staticsClasses.length) {
+					var clsB = staticsClasses[b];
+					var sharesName = false;
+					var sa = 0;
+					while (sa < clsA.statics.length && !sharesName) {
+						var nameA = DartDecl.dartMemberName(clsA.statics[sa]);
+						var sb = 0;
+						while (sb < clsB.statics.length) {
+							if (DartDecl.dartMemberName(clsB.statics[sb]) == nameA) {
+								sharesName = true;
+								break;
+							}
+							sb = sb + 1;
+						}
+						sa = sa + 1;
+					}
+					if (sharesName) {
+						if (colliding.indexOf(clsA.fullName) < 0) {
+							colliding.push(clsA.fullName);
+						}
+						if (colliding.indexOf(clsB.fullName) < 0) {
+							colliding.push(clsB.fullName);
+						}
+					}
+					b = b + 1;
+				}
+				a = a + 1;
+			}
+			mi = mi + 1;
+		}
+		return colliding;
 	}
 }

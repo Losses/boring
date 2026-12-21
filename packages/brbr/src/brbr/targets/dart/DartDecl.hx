@@ -875,22 +875,44 @@ class DartDecl {
 			}
 			return lines.join("\n");
 		}
-		var lines:Array<String> = ["sealed class " + claimTopLevel(en.name) + " {", "}"];
+		var typeParams = enumParamsOf(en);
+		var lines:Array<String> = [
+			"sealed class " + claimTopLevel(en.name) + typeParams + " {",
+			"  int get enumIndex;",
+			"}"
+		];
 		var ci = 0;
 		while (ci < sorted.length) {
 			lines.push("");
-			appendLines(lines, constructDecl(en, sorted[ci]));
+			appendLines(lines, constructDecl(en, sorted[ci], ci));
 			ci = ci + 1;
 		}
 		return lines.join("\n");
 	}
 
-	function constructDecl(en:IrEnumDecl, ctor:IrEnumCtor):Array<String> {
+	function enumParamsOf(en:IrEnumDecl):String {
+		if (en.typeParams.length == 0) {
+			return "";
+		}
+		var names:Array<String> = [];
+		var i = 0;
+		while (i < en.typeParams.length) {
+			names.push(en.typeParams[i].name);
+			i = i + 1;
+		}
+		return "<" + names.join(", ") + ">";
+	}
+
+	function constructDecl(en:IrEnumDecl, ctor:IrEnumCtor, ctorIndex:Int):Array<String> {
 		var clsName = constructClassName(en.name, ctor.name);
+		var typeParams = enumParamsOf(en);
 		var lines:Array<String> = [
-			"final class " + claimTopLevel(clsName) + " extends " + en.name + " {"
+			"final class " + claimTopLevel(clsName) + typeParams + " extends " + en.name + typeParams + " {",
+			"  @override",
+			"  int get enumIndex => " + Std.string(ctorIndex) + ";"
 		];
 		if (ctor.args.length > 0) {
+			lines.push("");
 			var pi = 0;
 			while (pi < ctor.args.length) {
 				var arg = ctor.args[pi];
@@ -958,10 +980,10 @@ class DartDecl {
 				var ctorArgs:Array<String> = [];
 				var ai = 0;
 				while (ai < fields.length) {
-					ctorArgs.push("this." + fields[ai].name);
+					ctorArgs.push("required this." + fields[ai].name);
 					ai = ai + 1;
 				}
-				lines.push("  " + def.name + "(" + ctorArgs.join(", ") + ");");
+				lines.push("  " + def.name + "(" + (ctorArgs.length > 0 ? "{" + ctorArgs.join(", ") + "}" : "") + ");");
 				lines.push("");
 				lines.push("  @override");
 				lines.push("  bool operator ==(Object other) {");

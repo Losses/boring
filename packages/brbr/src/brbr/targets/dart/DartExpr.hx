@@ -613,16 +613,24 @@ class DartExpr {
 	// Statement emission
 	// ------------------------------------------------------------------
 
-	function emitStmt(e:IrExpr, lines:Array<String>, depth:Int, isReturn:Bool):Void {
+	function isSwitchExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case ESwitch(_, _, _, _): true;
+			case EMeta(_, inner): isSwitchExpr(inner);
+			case _: false;
+		};
+	}
+
+	function emitStmt(e:IrExpr, lines:Array<String>, depth:Int, isReturn:Bool, ?assignTarget:String):Void {
 		var pad = indent(depth);
 		switch (e.kind) {
 			case EMeta(_, inner):
-				emitStmt(inner, lines, depth, isReturn);
+				emitStmt(inner, lines, depth, isReturn, assignTarget);
 			case EBlock(stmts):
 				var i = 0;
 				while (i < stmts.length) {
 					var last = i == stmts.length - 1;
-					emitStmt(stmts[i], lines, depth, isReturn && last);
+					emitStmt(stmts[i], lines, depth, isReturn && last, last ? assignTarget : null);
 					i = i + 1;
 				}
 			case EVar(v, init):
@@ -636,6 +644,9 @@ class DartExpr {
 				} else if (isEmptyArrayLiteral(init)) {
 					var elemTy = arrayElementType(v.ty);
 					lines.push(pad + kw + name + " = " + types.emptyArrayLiteral(elemTy) + ";");
+				} else if (isSwitchExpr(init)) {
+					lines.push(pad + types.of(v.ty) + " " + name + ";");
+					emitStmt(init, lines, depth, false, name);
 				} else {
 					var rhs = lowerForDest(init, Assignment(name), DartType.isNullableType(v.ty));
 					if (isFpHelperInt64HalvesExpr(init)) {
@@ -670,7 +681,7 @@ class DartExpr {
 					lines.push(pad + "}");
 				}
 			case ESwitch(subj, cases, def, isExhaustive):
-				emitSwitchStmt(subj, cases, def, isExhaustive, lines, depth, isReturn);
+				emitSwitchStmt(subj, cases, def, isExhaustive, lines, depth, isReturn, assignTarget);
 			case ETry(body, catches):
 				lines.push(pad + "try {");
 				emitStmt(body, lines, depth + 1, isReturn);
@@ -692,6 +703,8 @@ class DartExpr {
 			case EReturn(val):
 				if (val == null) {
 					lines.push(pad + "return;");
+				} else if (isSwitchExpr(val)) {
+					emitStmt(val, lines, depth, true);
 				} else if (currentResultOk != null && isResultOkCall(val)) {
 					switch (val.kind) {
 						case ECall(_, args) if (args.length == 1):
@@ -722,6 +735,8 @@ class DartExpr {
 				lines.push(pad + "throw " + expr(val) + ";");
 			case EConst(ICNull) if (isReturn && currentFuncReturnsVoid):
 				// Void return: omit
+			case EBinOp(BOAssign, lhs, rhs) if (!isReturn && assignTarget == null && isSwitchExpr(rhs)):
+				emitStmt(rhs, lines, depth, false, expr(lhs));
 			case _:
 				if (isReturn) {
 					if (currentResultOk != null && isResultOkCall(e)) {
@@ -742,6 +757,8 @@ class DartExpr {
 					}
 					var valText = lowerForDest(e, Return(currentFieldName != null ? currentFieldName : ""), currentFuncReturnsNullable);
 					lines.push(pad + "return " + valText + ";");
+				} else if (assignTarget != null) {
+					lines.push(pad + assignTarget + " = " + expr(e) + ";");
 				} else {
 					var stmtText = expr(e);
 					if (stmtText.length > 0) {
@@ -794,48 +811,128 @@ class DartExpr {
 		isExhaustive:Bool,
 		lines:Array<String>,
 		depth:Int,
-		isReturn:Bool
+		isReturn:Bool,
+		?assignTarget:String
 	):Void {
 		var pad = indent(depth);
-		var enumDecl = resolveEnumDecl(subj.ty);
-		var subjText = expr(subj);
+		var enumIndexSubj:Null<IrExpr> = switch (subj.kind) {
+			case EEnumIndex(inner): inner;
+			case _: null;
+		};
+		var enumDecl = resolveEnumDecl(enumIndexSubj != null ? enumIndexSubj.ty : subj.ty);
+		var isVariantEnum = enumDecl != null && !PolicyQueries.isParameterlessEnum(enumDecl);
 
-		if (enumDecl != null && !PolicyQueries.isParameterlessEnum(enumDecl)) {
+		if (isVariantEnum && enumDecl != null) {
+			var subjText = expr(enumIndexSubj != null ? enumIndexSubj : subj);
 			var scrutineeName = freshTemp("_sw");
 			lines.push(pad + "final " + scrutineeName + " = " + subjText + ";");
 			lines.push(pad + "switch (" + scrutineeName + ") {");
+			var sortedCtors = PolicyQueries.sortedEnumCtors(enumDecl);
 			var ci = 0;
 			while (ci < cases.length) {
 				var c = cases[ci];
-				var patterns:Array<String> = [];
-				var vi = 0;
-				while (vi < c.values.length) {
-					var pat = enumCasePattern(enumDecl, c.values[vi]);
-					patterns.push(pat);
-					vi = vi + 1;
+				var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
+					case EConst(ICNull): true;
+					case _: false;
+				};
+				if (isWildcard) {
+					lines.push(pad + "  default:");
+				} else {
+					var patterns:Array<String> = [];
+					var vi = 0;
+					while (vi < c.values.length) {
+						var pat = enumCasePattern(enumDecl, c.values[vi], sortedCtors);
+						patterns.push(pat);
+						vi = vi + 1;
+					}
+					lines.push(pad + "  case " + patterns.join(" || ") + ":");
 				}
-				lines.push(pad + "  case " + patterns.join(" || ") + ":");
-				emitStmt(c.body, lines, depth + 2, isReturn);
+				emitStmt(c.body, lines, depth + 2, isReturn, assignTarget);
 				ci = ci + 1;
 			}
 			if (def != null) {
 				lines.push(pad + "  default:");
-				emitStmt(def, lines, depth + 2, isReturn);
+				emitStmt(def, lines, depth + 2, isReturn, assignTarget);
 			}
 			lines.push(pad + "}");
 			return;
 		}
 
+		if (enumDecl != null && enumIndexSubj != null && PolicyQueries.isParameterlessEnum(enumDecl)) {
+			var subjText = expr(enumIndexSubj);
+			var sortedCtors = PolicyQueries.sortedEnumCtors(enumDecl);
+			var prefix = imports.type(types.moduleOf(enumDecl.fullName), enumDecl.name);
+			var enumHead = prefix.length > 0 ? prefix + "." + enumDecl.name : enumDecl.name;
+			lines.push(pad + "switch (" + subjText + ") {");
+			var ci = 0;
+			while (ci < cases.length) {
+				var c = cases[ci];
+				var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
+					case EConst(ICNull): true;
+					case _: false;
+				};
+				if (isWildcard) {
+					lines.push(pad + "  default:");
+				} else {
+					var vi = 0;
+					while (vi < c.values.length) {
+						var v = c.values[vi];
+						var ctorIdx:Null<Int> = switch (v.kind) {
+							case EEnumIndex(inner):
+								switch (inner.kind) {
+									case EConst(ICInt(n)): n;
+									case _: null;
+								}
+							case EConst(ICInt(n)): n;
+							case _: null;
+						};
+						var ctorName = extractEnumCtorName(v);
+						if (ctorName != null) {
+							lines.push(pad + "  case " + enumHead + "." + DartDecl.dartSafeName(DartDecl.lowerFirst(ctorName)) + ":");
+						} else if (ctorIdx != null && ctorIdx >= 0 && ctorIdx < sortedCtors.length) {
+							lines.push(pad + "  case " + enumHead + "." + DartDecl.dartSafeName(DartDecl.lowerFirst(sortedCtors[ctorIdx].name)) + ":");
+						} else {
+							lines.push(pad + "  case " + expr(v) + ":");
+						}
+						vi = vi + 1;
+					}
+				}
+				emitStmt(c.body, lines, depth + 2, isReturn, assignTarget);
+				if (!isReturn && !alwaysExits(c.body)) {
+					lines.push(pad + "    break;");
+				}
+				ci = ci + 1;
+			}
+			if (def != null) {
+				lines.push(pad + "  default:");
+				emitStmt(def, lines, depth + 2, isReturn, assignTarget);
+				if (!isReturn && !alwaysExits(def)) {
+					lines.push(pad + "    break;");
+				}
+			}
+			lines.push(pad + "}");
+			return;
+		}
+
+		var subjText = expr(subj);
 		lines.push(pad + "switch (" + subjText + ") {");
 		var ci = 0;
 		while (ci < cases.length) {
 			var c = cases[ci];
-			var vi = 0;
-			while (vi < c.values.length) {
-				lines.push(pad + "  case " + expr(c.values[vi]) + ":");
-				vi = vi + 1;
+			var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
+				case EConst(ICNull): true;
+				case _: false;
+			};
+			if (isWildcard) {
+				lines.push(pad + "  default:");
+			} else {
+				var vi = 0;
+				while (vi < c.values.length) {
+					lines.push(pad + "  case " + expr(c.values[vi]) + ":");
+					vi = vi + 1;
+				}
 			}
-			emitStmt(c.body, lines, depth + 2, isReturn);
+			emitStmt(c.body, lines, depth + 2, isReturn, assignTarget);
 			if (!isReturn && !alwaysExits(c.body)) {
 				lines.push(pad + "    break;");
 			}
@@ -843,7 +940,7 @@ class DartExpr {
 		}
 		if (def != null) {
 			lines.push(pad + "  default:");
-			emitStmt(def, lines, depth + 2, isReturn);
+			emitStmt(def, lines, depth + 2, isReturn, assignTarget);
 			if (!isReturn && !alwaysExits(def)) {
 				lines.push(pad + "    break;");
 			}
@@ -851,10 +948,26 @@ class DartExpr {
 		lines.push(pad + "}");
 	}
 
-	function enumCasePattern(en:IrEnumDecl, val:IrExpr):String {
+	function enumCasePattern(en:IrEnumDecl, val:IrExpr, sortedCtors:Array<IrEnumCtor>):String {
 		var ctorName = extractEnumCtorName(val);
 		if (ctorName != null) {
 			var clsName = DartDecl.constructClassName(en.name, ctorName);
+			var prefix = imports.type(types.moduleOf(en.fullName), en.name);
+			var head = prefix.length > 0 ? prefix + "." + clsName : clsName;
+			return head + "()";
+		}
+		var ctorIdx:Null<Int> = switch (val.kind) {
+			case EEnumIndex(inner):
+				switch (inner.kind) {
+					case EConst(ICInt(n)): n;
+					case _: null;
+				}
+			case EConst(ICInt(n)): n;
+			case _: null;
+		};
+		if (ctorIdx != null && ctorIdx >= 0 && ctorIdx < sortedCtors.length) {
+			var ctor = sortedCtors[ctorIdx];
+			var clsName = DartDecl.constructClassName(en.name, ctor.name);
 			var prefix = imports.type(types.moduleOf(en.fullName), en.name);
 			var head = prefix.length > 0 ? prefix + "." + clsName : clsName;
 			return head + "()";
@@ -955,7 +1068,13 @@ class DartExpr {
 			case EMeta(_, inner):
 				expr(inner);
 			case EEnumIndex(inner):
-				expr(inner) + ".index";
+				switch (inner.kind) {
+					case EConst(ICInt(n)): Std.string(n);
+					case _:
+						var ed = resolveEnumDecl(inner.ty);
+						var prop = (ed != null && !PolicyQueries.isParameterlessEnum(ed)) ? ".enumIndex" : ".index";
+						expr(inner) + prop;
+				}
 			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
 				lowerEnumParameter(inner, enumFullName, ctorName, paramIndex);
 			case EReturn(v):
@@ -966,9 +1085,13 @@ class DartExpr {
 				"break";
 			case EContinue:
 				"continue";
-			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _):
+			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ETry(_, _):
 				var tmpLines:Array<String> = [];
 				emitStmt(e, tmpLines, 1, false);
+				"(() {\n" + tmpLines.join("\n") + "\n})()";
+			case ESwitch(_, _, _, _):
+				var tmpLines:Array<String> = [];
+				emitStmt(e, tmpLines, 1, !isVoidType(e.ty));
 				"(() {\n" + tmpLines.join("\n") + "\n})()";
 		};
 	}
@@ -1148,22 +1271,34 @@ class DartExpr {
 						return "platform_host." + fieldName;
 					}
 					var enumDecl = view.getEnum(fullName);
-					if (enumDecl != null && PolicyQueries.isParameterlessEnum(enumDecl)) {
+					if (enumDecl != null) {
 						var eModName = types.moduleOf(enumDecl.fullName);
 						var ePrefix = imports.type(eModName, enumDecl.name);
-						var eHead = ePrefix.length > 0 ? ePrefix + "." + enumDecl.name : enumDecl.name;
-						return eHead + "." + DartDecl.lowerFirst(fieldName);
+						if (PolicyQueries.isParameterlessEnum(enumDecl)) {
+							var eHead = ePrefix.length > 0 ? ePrefix + "." + enumDecl.name : enumDecl.name;
+							return eHead + "." + DartDecl.lowerFirst(fieldName);
+						}
+						var clsName = DartDecl.constructClassName(enumDecl.name, fieldName);
+						var head = ePrefix.length > 0 ? ePrefix + "." + clsName : clsName;
+						var ec = 0;
+						while (ec < enumDecl.ctors.length) {
+							if (enumDecl.ctors[ec].name == fieldName) {
+								return enumDecl.ctors[ec].args.length == 0 ? head + "()" : head;
+							}
+							ec = ec + 1;
+						}
+						return head;
 					}
 					var modName = types.moduleOf(fullName);
 					var shortName = DartType.shortNameOf(fullName);
 					var prefix = imports.value(modName, shortName);
 					var clsDecl = view.getClass(fullName);
-					if (clsDecl != null && !shouldKeepStaticsClass(clsDecl)) {
-						var memberName = DartDecl.dartSafeName(fieldName);
+					if (clsDecl != null && isFlattenedStaticsClass(clsDecl)) {
+						var memberName = resolveStaticMemberName(clsDecl, fieldName);
 						return prefix.length > 0 ? prefix + "." + memberName : memberName;
 					}
 					var owner = prefix.length > 0 ? prefix + "." + shortName : shortName;
-					return owner + "." + DartDecl.dartSafeName(fieldName);
+					return owner + "." + resolveStaticMemberName(clsDecl, fieldName);
 				case _:
 			}
 		}
@@ -1532,6 +1667,36 @@ class DartExpr {
 		};
 	}
 
+	function isFlattenedStaticsClass(clsDecl:IrClassDecl):Bool {
+		if (shouldKeepStaticsClass(clsDecl)) {
+			return false;
+		}
+		if (clsDecl.ctor != null) {
+			return false;
+		}
+		var i = 0;
+		while (i < clsDecl.fields.length) {
+			if (!clsDecl.fields[i].isStatic) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	function resolveStaticMemberName(clsDecl:Null<IrClassDecl>, fieldName:String):String {
+		if (clsDecl != null) {
+			var si = 0;
+			while (si < clsDecl.statics.length) {
+				if (clsDecl.statics[si].name == fieldName) {
+					return DartDecl.dartMemberName(clsDecl.statics[si]);
+				}
+				si = si + 1;
+			}
+		}
+		return DartDecl.dartSafeName(fieldName);
+	}
+
 	function lowerEnumParameter(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int):String {
 		var en = view.getEnum(enumFullName);
 		var fieldName = "arg" + Std.string(paramIndex);
@@ -1544,6 +1709,22 @@ class DartExpr {
 				}
 				ci = ci + 1;
 			}
+			var clsName = DartDecl.constructClassName(en.name, ctorName);
+			var prefix = imports.type(types.moduleOf(en.fullName), en.name);
+			var head = prefix.length > 0 ? prefix + "." + clsName : clsName;
+			var typeArgs = switch (IrQueries.follow(inner.ty, view.symtab)) {
+				case TEnum(_, params) if (params.length > 0):
+					var rendered:Array<String> = [];
+					var pi = 0;
+					while (pi < params.length) {
+						rendered.push(types.of(params[pi]));
+						pi = pi + 1;
+					}
+					"<" + rendered.join(", ") + ">";
+				case _:
+					"";
+			};
+			return "(" + expr(inner) + " as " + head + typeArgs + ")." + fieldName;
 		}
 		return expr(inner) + "." + fieldName;
 	}

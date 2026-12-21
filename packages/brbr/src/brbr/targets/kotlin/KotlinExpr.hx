@@ -789,8 +789,23 @@ class KotlinExpr {
 			}
 		} else {
 			out.push(pad + "}");
+			if (alwaysTerminates(thenBranch)) {
+				applyNullNarrowing(cond, false);
+			}
 		}
 		return out;
+	}
+
+	function alwaysTerminates(e:IrExpr):Bool {
+		var stmts = PolicyQueries.statementsOf(e);
+		if (stmts.length == 0) {
+			return false;
+		}
+		return switch (ExprNorm.stripMeta(stmts[stmts.length - 1]).kind) {
+			case EReturn(_) | EThrow(_) | EBreak | EContinue: true;
+			case EIf(_, t, el) if (el != null): alwaysTerminates(t) && alwaysTerminates(el);
+			case _: false;
+		};
 	}
 
 	function emitRangeForLines(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, indent:Int):Array<String> {
@@ -1002,6 +1017,13 @@ class KotlinExpr {
 
 	function emitSwitchPattern(pattern:IrExpr, enumDecl:Null<IrEnumDecl>, subject:IrExpr):String {
 		var p = ExprNorm.stripWrap(pattern);
+		switch (p.kind) {
+			case EConst(ICNull):
+				if (!IrQueries.isNullable(subject.ty, view.symtab)) {
+					return "else";
+				}
+			case _:
+		}
 		if (enumDecl != null) {
 			var ctorName = extractEnumCtorName(p, enumDecl);
 			if (ctorName != null) {
@@ -1014,6 +1036,16 @@ class KotlinExpr {
 					case _:
 				}
 				if (ctor != null && ctor.args.length > 0) {
+					var usedIdx = KotlinDecl.enumCtorTypeParamIndices(enumDecl, ctor);
+					if (usedIdx.length > 0) {
+						var stars:Array<String> = [];
+						var si = 0;
+						while (si < usedIdx.length) {
+							stars.push("*");
+							si = si + 1;
+						}
+						return "is " + qualifier + "." + ctorName + "<" + stars.join(", ") + ">";
+					}
 					return "is " + qualifier + "." + ctorName;
 				}
 				return qualifier + "." + ctorName;
@@ -1222,9 +1254,23 @@ class KotlinExpr {
 			case BOGtEq:
 				coerceArith(lhs) + " >= " + coerceArith(rhs);
 			case BOBoolAnd:
-				coerceCondition(lhs) + " && " + coerceCondition(rhs);
+				var l = coerceCondition(lhs);
+				var savedNonNull = nonNullLocals.copy();
+				var savedNonNullFields = nonNullFields.copy();
+				applyNullNarrowing(lhs, true);
+				var r = coerceCondition(rhs);
+				replaceInts(nonNullLocals, savedNonNull);
+				replaceStrings(nonNullFields, savedNonNullFields);
+				l + " && " + r;
 			case BOBoolOr:
-				coerceCondition(lhs) + " || " + coerceCondition(rhs);
+				var l = coerceCondition(lhs);
+				var savedNonNull = nonNullLocals.copy();
+				var savedNonNullFields = nonNullFields.copy();
+				applyNullNarrowing(lhs, false);
+				var r = coerceCondition(rhs);
+				replaceInts(nonNullLocals, savedNonNull);
+				replaceStrings(nonNullFields, savedNonNullFields);
+				l + " || " + r;
 			case BOAnd:
 				coerceArith(lhs) + " and " + coerceArith(rhs);
 			case BOOr:
@@ -1381,10 +1427,20 @@ class KotlinExpr {
 		}
 
 		var calleeText = expr(callee);
+		var paramArgs = switch (c.ty) {
+			case TFn(pa, _): pa;
+			case _: null;
+		};
 		var renderedArgs:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			renderedArgs.push(expr(args[i]));
+			var a = args[i];
+			var txt = expr(a);
+			var paramNonNull = paramArgs != null && i < paramArgs.length && !KotlinType.isNullableType(paramArgs[i].ty);
+			if (isNarrowedMutableField(a) || (paramNonNull && KotlinType.isNullableType(a.ty))) {
+				txt = txt + "!!";
+			}
+			renderedArgs.push(txt);
 			i = i + 1;
 		}
 		return calleeText + "(" + renderedArgs.join(", ") + ")";
@@ -1787,7 +1843,29 @@ class KotlinExpr {
 		var pName = payloadName(enumFullName, ctorName, paramIndex);
 		var owner = state.getPayloadEnumOwner(types.moduleOf(enumFullName));
 		var qualifier = owner != null ? owner : KotlinType.shortNameOf(enumFullName);
-		return "(" + recv + " as " + qualifier + "." + ctorName + ")." + pName;
+		var typeArgsSuffix = "";
+		var en = view.getEnum(enumFullName);
+		if (en != null && en.typeParams.length > 0) {
+			var ctor = findEnumCtor(en, ctorName);
+			if (ctor != null) {
+				var usedIdx = KotlinDecl.enumCtorTypeParamIndices(en, ctor);
+				if (usedIdx.length > 0) {
+					var enumParams:Array<IrType> = switch (IrQueries.follow(inner.ty, view.symtab)) {
+						case TEnum(_, ps): ps;
+						case _: [];
+					};
+					var args:Array<String> = [];
+					var ui = 0;
+					while (ui < usedIdx.length) {
+						var idx = usedIdx[ui];
+						args.push(idx < enumParams.length ? types.of(enumParams[idx]) : "*");
+						ui = ui + 1;
+					}
+					typeArgsSuffix = "<" + args.join(", ") + ">";
+				}
+			}
+		}
+		return "(" + recv + " as " + qualifier + "." + ctorName + typeArgsSuffix + ")." + pName;
 	}
 
 	function emitInt64Op(op:Int64Op, args:Array<IrExpr>):String {
@@ -1880,6 +1958,12 @@ class KotlinExpr {
 	function applyNullNarrowing(cond:IrExpr, inThenBranch:Bool):Void {
 		var c = ExprNorm.stripWrap(cond);
 		switch (c.kind) {
+			case EBinOp(BOBoolAnd, lhs, rhs) if (inThenBranch):
+				applyNullNarrowing(lhs, true);
+				applyNullNarrowing(rhs, true);
+			case EBinOp(BOBoolOr, lhs, rhs) if (!inThenBranch):
+				applyNullNarrowing(lhs, false);
+				applyNullNarrowing(rhs, false);
 			case EBinOp(op, lhs, rhs) if (op == BONotEq || op == BOEq):
 				var isNotNullCheck = (op == BONotEq && inThenBranch) || (op == BOEq && !inThenBranch);
 				if (!isNotNullCheck) {
@@ -1949,11 +2033,26 @@ class KotlinExpr {
 		return buf.toString();
 	}
 
+	function isNarrowedMutableField(e:IrExpr):Bool {
+		var s = ExprNorm.stripWrap(e);
+		return switch (s.kind) {
+			case EField(target, fieldName, _):
+				var key = fieldNarrowKey(target, fieldName);
+				key != null && nonNullFields.indexOf(key) >= 0;
+			case _: false;
+		};
+	}
+
 	function renderArgs(args:Array<IrExpr>):String {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			parts.push(expr(args[i]));
+			var a = args[i];
+			var txt = expr(a);
+			if (isNarrowedMutableField(a)) {
+				txt = txt + "!!";
+			}
+			parts.push(txt);
 			i = i + 1;
 		}
 		return parts.join(", ");

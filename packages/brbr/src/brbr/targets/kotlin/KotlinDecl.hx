@@ -1114,6 +1114,73 @@ class KotlinDecl {
 	// Enums
 	// ------------------------------------------------------------------
 
+	public static function enumCtorTypeParamIndices(en:IrEnumDecl, ctor:IrEnumCtor):Array<Int> {
+		if (en.typeParams.length == 0 || ctor.args.length == 0) {
+			return [];
+		}
+		var used:Array<Int> = [];
+		var pi = 0;
+		while (pi < en.typeParams.length) {
+			var tp = en.typeParams[pi];
+			var found = false;
+			var ai = 0;
+			while (ai < ctor.args.length && !found) {
+				if (typeUsesParam(ctor.args[ai].ty, tp.name, tp.ownerId)) {
+					found = true;
+				}
+				ai = ai + 1;
+			}
+			if (found) {
+				used.push(pi);
+			}
+			pi = pi + 1;
+		}
+		return used;
+	}
+
+	static function typeUsesParam(ty:IrType, name:String, ownerId:Int):Bool {
+		return switch (ty) {
+			case TParam(info): info.name == name && (ownerId == 0 || info.ownerId == 0 || info.ownerId == ownerId);
+			case TNull(inner): typeUsesParam(inner, name, ownerId);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params):
+				var i = 0;
+				while (i < params.length) {
+					if (typeUsesParam(params[i], name, ownerId)) return true;
+					i = i + 1;
+				}
+				false;
+			case TTypedef(_, _, params, target):
+				var i = 0;
+				while (i < params.length) {
+					if (typeUsesParam(params[i], name, ownerId)) return true;
+					i = i + 1;
+				}
+				typeUsesParam(target, name, ownerId);
+			case TAbstract(_, params, repr):
+				var i = 0;
+				while (i < params.length) {
+					if (typeUsesParam(params[i], name, ownerId)) return true;
+					i = i + 1;
+				}
+				typeUsesParam(repr, name, ownerId);
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (typeUsesParam(fields[i].ty, name, ownerId)) return true;
+					i = i + 1;
+				}
+				false;
+			case TFn(args, ret):
+				var i = 0;
+				while (i < args.length) {
+					if (typeUsesParam(args[i].ty, name, ownerId)) return true;
+					i = i + 1;
+				}
+				typeUsesParam(ret, name, ownerId);
+			case _: false;
+		};
+	}
+
 	public function enumDecl(en:IrEnumDecl):String {
 		var sorted = PolicyQueries.sortedEnumCtors(en);
 		if (PolicyQueries.isParameterlessEnum(en)) {
@@ -1129,12 +1196,56 @@ class KotlinDecl {
 			lines.push('fun compare${en.name}(a: ${en.name}, b: ${en.name}): Int = a.ordinal - b.ordinal');
 			return lines.join("\n");
 		}
-		var lines:Array<String> = ["sealed interface " + en.name + " {"];
+		var hasTypeParams = en.typeParams.length > 0;
+		var headerTypeParams = "";
+		if (hasTypeParams) {
+			var tpDecls:Array<String> = [];
+			var pi = 0;
+			while (pi < en.typeParams.length) {
+				tpDecls.push("out " + en.typeParams[pi].name);
+				pi = pi + 1;
+			}
+			headerTypeParams = "<" + tpDecls.join(", ") + ">";
+		}
+		var lines:Array<String> = ["sealed interface " + en.name + headerTypeParams + " {"];
+		lines.push("    val ordinal: Int");
 		var i = 0;
 		while (i < sorted.length) {
 			var o = sorted[i];
+			var superType = en.name;
+			var ctorTypeParams = "";
+			if (hasTypeParams) {
+				var usedIdx = enumCtorTypeParamIndices(en, o);
+				if (usedIdx.length > 0) {
+					var ctp:Array<String> = [];
+					var ui = 0;
+					while (ui < usedIdx.length) {
+						ctp.push("out " + en.typeParams[usedIdx[ui]].name);
+						ui = ui + 1;
+					}
+					ctorTypeParams = "<" + ctp.join(", ") + ">";
+				}
+				var superArgs:Array<String> = [];
+				var pi = 0;
+				while (pi < en.typeParams.length) {
+					var isUsed = false;
+					var ui = 0;
+					while (ui < usedIdx.length) {
+						if (usedIdx[ui] == pi) {
+							isUsed = true;
+							break;
+						}
+						ui = ui + 1;
+					}
+					superArgs.push(isUsed ? en.typeParams[pi].name : "Nothing");
+					pi = pi + 1;
+				}
+				superType = en.name + "<" + superArgs.join(", ") + ">";
+			}
 			if (o.args.length == 0) {
-				lines.push('    data object ${o.name} : ${en.name}');
+				lines.push('    data object ${o.name} : ${superType} {');
+				lines.push('        override val ordinal: Int get() = ${o.index}');
+				lines.push('    }');
 			} else {
 				var params:Array<String> = [];
 				var ai = 0;
@@ -1143,7 +1254,9 @@ class KotlinDecl {
 					params.push('val ${KotlinNameEscape.escape(arg.name)}: ${types.of(arg.ty)}');
 					ai = ai + 1;
 				}
-				lines.push('    data class ${o.name}(${params.join(", ")}) : ${en.name}');
+				lines.push('    data class ${o.name}${ctorTypeParams}(${params.join(", ")}) : ${superType} {');
+				lines.push('        override val ordinal: Int get() = ${o.index}');
+				lines.push('    }');
 			}
 			i = i + 1;
 		}
