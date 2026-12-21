@@ -341,6 +341,7 @@ class BuiltinEnv {
 		], Ty.TyVoid));
 		addField(ex, "message", Ty.TyString, true);
 		addField(ex, "previous", mkNull(tyEx), true);
+		addMethod(ex, "get_message", mkFn([], Ty.TyString));
 		addMethod(ex, "toString", mkFn([], Ty.TyString));
 		addMethod(ex, "details", mkFn([], Ty.TyString));
 	}
@@ -352,9 +353,8 @@ class BuiltinEnv {
 		var cmpOp = mkFn([mkArg("a", tyI64, false), mkArg("b", tyI64, false)], Ty.TyInt);
 		var eqOp = mkFn([mkArg("a", tyI64, false), mkArg("b", tyI64, false)], Ty.TyBool);
 		var shiftOp = mkFn([mkArg("a", tyI64, false), mkArg("b", Ty.TyInt, false)], tyI64);
-		var tyI32 = mkAbs("haxe.Int32", [], Ty.TyInt);
-		addField(i64, "high", tyI32, true);
-		addField(i64, "low", tyI32, true);
+		addField(i64, "high", Ty.TyInt, true);
+		addField(i64, "low", Ty.TyInt, true);
 		addStaticMethod(i64, "make", mkFn([mkArg("high", Ty.TyInt, false), mkArg("low", Ty.TyInt, false)], tyI64));
 		addStaticMethod(i64, "ofInt", mkFn([mkArg("x", Ty.TyInt, false)], tyI64));
 		addStaticMethod(i64, "toInt", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
@@ -384,10 +384,10 @@ class BuiltinEnv {
 		addStaticMethod(i64, "isNeg", mkFn([mkArg("a", tyI64, false)], Ty.TyBool));
 		addStaticMethod(i64, "neg", mkFn([mkArg("a", tyI64, false)], tyI64));
 		addStaticMethod(i64, "complement", mkFn([mkArg("a", tyI64, false)], tyI64));
-		addStaticMethod(i64, "getHigh", mkFn([mkArg("x", tyI64, false)], tyI32));
-		addStaticMethod(i64, "getLow", mkFn([mkArg("x", tyI64, false)], tyI32));
-		addStaticMethod(i64, "get_high", mkFn([mkArg("x", tyI64, false)], tyI32));
-		addStaticMethod(i64, "get_low", mkFn([mkArg("x", tyI64, false)], tyI32));
+		addStaticMethod(i64, "getHigh", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
+		addStaticMethod(i64, "getLow", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
+		addStaticMethod(i64, "get_high", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
+		addStaticMethod(i64, "get_low", mkFn([mkArg("x", tyI64, false)], Ty.TyInt));
 	}
 
 	function registerMapLike(fullName:String, typeParams:Array<String>, keyTy:Ty, valTy:Ty):Void {
@@ -450,7 +450,7 @@ class BuiltinEnv {
 		addMethod(bb, "getBytes", mkFn([], tyBytes));
 
 		var fph = newType("haxe.io.FPHelper", BTKClass, [], null);
-		var tyI64 = mkCls("haxe.Int64", []);
+		var tyI64 = mkAbs("haxe.Int64", [], Ty.TyInt);
 		addStaticMethod(fph, "doubleToI64", mkFn([mkArg("v", Ty.TyFloat, false)], tyI64));
 		addStaticMethod(fph, "floatToI32", mkFn([mkArg("v", Ty.TyFloat, false)], Ty.TyInt));
 		addStaticMethod(fph, "i64ToDouble", mkFn([mkArg("low", Ty.TyInt, false), mkArg("high", Ty.TyInt, false)], Ty.TyFloat));

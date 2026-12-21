@@ -1818,12 +1818,16 @@ class Typer implements TypeHierarchy {
 		this.scope.pushFunction();
 		this.scope.pushReturnTy(func.retTy);
 		var argOffset = 0;
+		var ctorThisVar:Null<TypedVar> = null;
 		if (pb.isAbstractImpl && !pb.isCtor && !pb.fieldDecl.isStatic && func.args.length > 0 && func.args[0].name == "this") {
 			this.scope.defineLocal(func.args[0]);
 			argOffset = 1;
 		} else if (pb.isAbstractImpl && pb.abstractTy != null) {
 			var thisVar = this.scope.allocVar("this", pb.abstractUnderlying != null ? pb.abstractUnderlying : pb.abstractTy, true, FloatRole.FRNone, pb.fieldDecl.span);
 			this.scope.defineLocal(thisVar);
+			if (pb.isCtor) {
+				ctorThisVar = thisVar;
+			}
 		}
 		var ai = argOffset;
 		while (ai < func.args.length) {
@@ -1838,8 +1842,12 @@ class Typer implements TypeHierarchy {
 		var typedBody = inferExpr(body, null);
 		if (pb.isAbstractImpl && pb.isCtor && pb.abstractTy != null) {
 			var retThis = mkExpr(TypedExprKind.TReturn(mkExpr(TypedExprKind.TConst(TypedConst.TCThis), pb.abstractTy, pb.fieldDecl.span)), Ty.TyVoid, pb.fieldDecl.span);
+			var initThis:Null<TypedExpr> = ctorThisVar != null ? mkExpr(TypedExprKind.TVar(ctorThisVar, null), Ty.TyVoid, pb.fieldDecl.span) : null;
 			switch (typedBody.kind) {
 				case TBlock(stmts):
+					if (initThis != null) {
+						stmts.unshift(initThis);
+					}
 					stmts.push(retThis);
 				case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _),
 					TUnOp(_, _, _), TField(_, _, _), TCall(_, _), TNew(_, _, _),
@@ -1847,7 +1855,13 @@ class Typer implements TypeHierarchy {
 					TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
 					TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
 					TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
-					typedBody = mkExpr(TypedExprKind.TBlock([typedBody, retThis]), Ty.TyVoid, typedBody.span);
+					var wrapped:Array<TypedExpr> = [];
+					if (initThis != null) {
+						wrapped.push(initThis);
+					}
+					wrapped.push(typedBody);
+					wrapped.push(retThis);
+					typedBody = mkExpr(TypedExprKind.TBlock(wrapped), Ty.TyVoid, typedBody.span);
 			}
 		}
 		func.body = typedBody;
@@ -2428,6 +2442,10 @@ class Typer implements TypeHierarchy {
 		var expanded = tryExpandAbstractUnOp(op, isPostfix, to, resTy, sp);
 		if (expanded != null) {
 			return expanded;
+		}
+		var i64Un = tryLowerInt64UnOp(op, to, sp);
+		if (i64Un != null) {
+			return i64Un;
 		}
 		return mkExpr(TypedExprKind.TUnOp(op, isPostfix, to), resTy, sp);
 	}
@@ -3521,6 +3539,9 @@ class Typer implements TypeHierarchy {
 								return mkExpr(TypedExprKind.TCall(gField, []), fieldTy, sp);
 							case TFKVar(_, _):
 						}
+					} else if (hasBuiltinGetter(clsName, "get_" + name, isStatic)) {
+						var bgField = mkExpr(TypedExprKind.TField(tt, "get_" + name, isStatic), Ty.TyFn([], fieldTy), sp);
+						return mkExpr(TypedExprKind.TCall(bgField, []), fieldTy, sp);
 					}
 				case TyInterface(ifaceName, _):
 					var getterFld = lookupInterfaceField(ifaceName, "get_" + name, 0);
@@ -3532,8 +3553,14 @@ class Typer implements TypeHierarchy {
 							case TFKVar(_, _):
 						}
 					}
+				case TyAbstract(absName, _, _):
+					if (!isStatic && absName == "haxe.Int64" && (name == "high" || name == "low")) {
+						var i64TypeExpr = mkExpr(TypedExprKind.TTypeExpr("haxe.Int64"), Ty.TyTypeRef(gTargetTy), sp);
+						var i64Getter = mkExpr(TypedExprKind.TField(i64TypeExpr, "get_" + name, true), Ty.TyFn([{name: "x", ty: gTargetTy, isOptional: false}], Ty.TyInt), sp);
+						return mkExpr(TypedExprKind.TCall(i64Getter, [tt]), Ty.TyInt, sp);
+					}
 				case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
-					TyEnum(_, _), TyAbstract(_, _, _),
+					TyEnum(_, _),
 					TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
 					TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
 			}
@@ -4955,7 +4982,121 @@ class Typer implements TypeHierarchy {
 		if (expanded != null) {
 			return expanded;
 		}
+		var i64Bin = tryLowerInt64BinOp(op, tl, tr, resTy, sp);
+		if (i64Bin != null) {
+			return i64Bin;
+		}
+		switch (op) {
+			case BOAssignOp(_):
+				switch (tl.kind) {
+					case TArray(arrExpr, innerIdx):
+						switch (arrExpr.kind) {
+							case TArray(_, _):
+								var baseVar = this.scope.allocVar("base", arrExpr.ty, false, FloatRole.FRNone, sp);
+								var baseInit = mkExpr(TypedExprKind.TVar(baseVar, arrExpr), Ty.TyVoid, sp);
+								var baseLocal = mkExpr(TypedExprKind.TLocal(baseVar), arrExpr.ty, sp);
+								var newLhs = mkExpr(TypedExprKind.TArray(baseLocal, innerIdx), tl.ty, tl.span);
+								var assignExpr = mkExpr(TypedExprKind.TBinOp(op, newLhs, tr), resTy, sp);
+								return mkExpr(TypedExprKind.TBlock([baseInit, assignExpr]), resTy, sp);
+							case TConst(_), TLocal(_), TBinOp(_, _, _), TUnOp(_, _, _),
+								TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+								TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+								TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+								TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+								TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+						}
+					case TConst(_), TLocal(_), TBinOp(_, _, _), TUnOp(_, _, _),
+						TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+						TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+						TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+						TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+						TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+				}
+			case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr, BOEq, BONe,
+				BOLt, BOLe, BOGt, BOGe, BOBitAnd, BOBitOr, BOBitXor, BOShl,
+				BOShr, BOUShr, BONullCoalesce, BOInterval, BOIn, BOAssign:
+		}
 		return mkExpr(TypedExprKind.TBinOp(op, tl, tr), resTy, sp);
+	}
+
+	function tryLowerInt64BinOp(op:BinOp, tl:TypedExpr, tr:TypedExpr, resTy:Ty, sp:Span):Null<TypedExpr> {
+		var i64Ty = pickInt64Ty(tl.ty, tr.ty);
+		if (i64Ty == null) {
+			return null;
+		}
+		var methodName:Null<String> = switch (op) {
+			case BOAdd: "add";
+			case BOSub: "sub";
+			case BOMul: (isInt64Ty(tl.ty) && isInt64Ty(tr.ty)) ? "mul" : "mulInt";
+			case BODiv: "div";
+			case BOMod: "mod";
+			case BOBitAnd: "and";
+			case BOBitOr: "or";
+			case BOBitXor: "xor";
+			case BOShl: "shl";
+			case BOShr: "shr";
+			case BOUShr: "ushr";
+			case BOEq: "eq";
+			case BONe: "neq";
+			case BOLt: "lt";
+			case BOLe: "lte";
+			case BOGt: "gt";
+			case BOGe: "gte";
+			case BOAnd, BOOr, BOIn, BONullCoalesce, BOInterval, BOAssign, BOAssignOp(_): null;
+		};
+		if (methodName == null) {
+			return null;
+		}
+		var typeExpr = mkExpr(TypedExprKind.TTypeExpr("haxe.Int64"), Ty.TyTypeRef(i64Ty), sp);
+		var callee = mkExpr(
+			TypedExprKind.TField(typeExpr, methodName, true),
+			Ty.TyFn([{name: "a", ty: tl.ty, isOptional: false}, {name: "b", ty: tr.ty, isOptional: false}], resTy),
+			sp
+		);
+		return mkExpr(TypedExprKind.TCall(callee, [tl, tr]), resTy, sp);
+	}
+
+	function tryLowerInt64UnOp(op:UnOp, to:TypedExpr, sp:Span):Null<TypedExpr> {
+		if (!isInt64Ty(to.ty)) {
+			return null;
+		}
+		var methodName:Null<String> = switch (op) {
+			case UONeg: "neg";
+			case UOBitNot: "complement";
+			case UONot, UOInc, UODec, UOSpread: null;
+		};
+		if (methodName == null) {
+			return null;
+		}
+		var typeExpr = mkExpr(TypedExprKind.TTypeExpr("haxe.Int64"), Ty.TyTypeRef(to.ty), sp);
+		var callee = mkExpr(
+			TypedExprKind.TField(typeExpr, methodName, true),
+			Ty.TyFn([{name: "a", ty: to.ty, isOptional: false}], to.ty),
+			sp
+		);
+		return mkExpr(TypedExprKind.TCall(callee, [to]), to.ty, sp);
+	}
+
+	function hasBuiltinGetter(clsName:String, getterName:String, isStatic:Bool):Bool {
+		var cur:Null<String> = clsName;
+		var depth = 0;
+		while (cur != null && depth < 32) {
+			var bf = this.builtins.lookupField(cur, getterName, isStatic);
+			if (bf != null && bf.isMethod) {
+				return true;
+			}
+			var cls = this.classesByName.get(cur);
+			if (cls != null) {
+				if (isStatic) break;
+				cur = cls.superClass != null ? Unifier.extractClassName(cls.superClass) : null;
+			} else {
+				var bt = this.builtins.lookupType(cur);
+				if (bt == null || isStatic) break;
+				cur = bt.superClass;
+			}
+			depth = depth + 1;
+		}
+		return false;
 	}
 
 	function resolveClassMember(targetTy:Ty, clsName:String, params:Array<Ty>, name:String, isStatic:Bool):Ty {

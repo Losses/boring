@@ -113,6 +113,7 @@ Both `HaxeTyperOracle.hx` and `packages/typer` must implement identical rules:
 cd /home/losses/Development/tq-workspace/boring
 /nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe \
   -cp /nix/store/ch901mw058pjvr3nyxgwxps31vc46wmm-source/src \
+  -cp packages/compiler/reflaxe/ts/std-shadow \
   -cp packages/compiler \
   -cp samples \
   -cp packages/registry/src \
@@ -127,15 +128,13 @@ cd /home/losses/Development/tq-workspace/boring
   --macro "HaxeTyperOracle.install()" \
   -D oracle_out=out/typer-oracle/boring-snapshot.jsonl \
   -D oracle_packages=std,boring,tests,runtime,registry,haxe.crypto \
-  -D analyzer-optimize \
-  -D boring_oracle \
-  --js /dev/null \
   --no-output
 
 # Tiqian snapshot (engine-haxe/src and platforms/web/shared/src)
 cd /home/losses/Development/tq-workspace/tiqian
 /nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe \
   -cp /nix/store/ch901mw058pjvr3nyxgwxps31vc46wmm-source/src \
+  -cp /home/losses/Development/tq-workspace/boring/packages/compiler/reflaxe/ts/std-shadow \
   -cp /home/losses/Development/tq-workspace/boring/packages/compiler \
   -cp /home/losses/Development/tq-workspace/boring/samples \
   -cp engine-haxe/src \
@@ -148,8 +147,6 @@ cd /home/losses/Development/tq-workspace/tiqian
   --macro "HaxeTyperOracle.install()" \
   -D oracle_out=/home/losses/Development/tq-workspace/boring/out/typer-oracle/tiqian-snapshot.jsonl \
   -D oracle_packages=org.tiqian \
-  -D analyzer-optimize \
   -D tiqian_ts \
-  --js /dev/null \
   --no-output
 ```

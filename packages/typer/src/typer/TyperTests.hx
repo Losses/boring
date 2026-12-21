@@ -48,6 +48,7 @@ class TyperTests {
 		testArrayForLoweringNullGuardBuiltinsAndGetters();
 		testAbstractOpInliningAndReadOnlyArrayLoop();
 		testNestedPatternsInterfaceGettersMapInlineCtorVoidAndBlockLambda();
+		testStdShadowInt64ExceptionGettersAndAbstractThis();
 		testParityAuditFixes();
 		testValidator();
 		testBirRoundTripAndCorruption();
@@ -1499,5 +1500,61 @@ class TyperTests {
 				TEnumParameter(_, _, _, _):
 				false;
 		};
+	}
+
+	static function testStdShadowInt64ExceptionGettersAndAbstractThis():Void {
+		var src = [
+			"package demo;",
+			"import haxe.Int64;",
+			"import haxe.Exception;",
+			"import haxe.io.FPHelper;",
+			"abstract Unit(Int) from Int {",
+			"    public inline function new(value:Int) this = value;",
+			"}",
+			"class MyErr extends Exception {",
+			"    public function new(msg:String) super(msg);",
+			"}",
+			"class Ops {",
+			"    public static function hi(x:Int64):Int return Int64.getHigh(x);",
+			"    public static function lo(x:Int64):Int return Int64.getLow(x);",
+			"    public static function fpHigh(v:Float):Int { var b = FPHelper.doubleToI64(v); return b.high; }",
+			"    public static function addI64(a:Int64, b:Int64):Int64 return a + b;",
+			"    public static function ltI64(a:Int64, b:Int64):Bool return a < b;",
+			"    public static function errMsg(e:MyErr):String return e.message;",
+			"    public static function nestedAppend():Array<Array<String>> {",
+			"        var grid:Array<Array<String>> = [['a', 'b']];",
+			"        grid[0][1] += '!';",
+			"        return grid;",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/Ops.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		assertEqInt(0, diags.length, "oracle-fixes: zero typing errors");
+		var ops = findClass(prog, "demo.Ops");
+		assertTrue(ops != null, "oracle-fixes: demo.Ops found");
+		if (ops == null) return;
+
+		var hiBody = findStaticMethodBody(ops, "hi");
+		assertTrue(hiBody != null && exprHasCallWithType(hiBody, "getHigh", "Int"), "int64-getHigh: returns Int");
+		var loBody = findStaticMethodBody(ops, "lo");
+		assertTrue(loBody != null && exprHasCallWithType(loBody, "getLow", "Int"), "int64-getLow: returns Int");
+		var fpHighBody = findStaticMethodBody(ops, "fpHigh");
+		assertTrue(fpHighBody != null && exprHasCallWithType(fpHighBody, "get_high", "Int"), "fphelper-high: lowers bits.high to get_high():Int");
+		var addBody = findStaticMethodBody(ops, "addI64");
+		assertTrue(addBody != null && exprHasCallWithType(addBody, "add", "haxe.Int64"), "int64-add: lowers + to Int64.add");
+		var ltBody = findStaticMethodBody(ops, "ltI64");
+		assertTrue(ltBody != null && exprHasCallWithType(ltBody, "lt", "Bool"), "int64-lt: lowers < to Int64.lt");
+		var errBody = findStaticMethodBody(ops, "errMsg");
+		assertTrue(errBody != null && exprHasCallWithType(errBody, "get_message", "String"), "exception-getter: lowers e.message to e.get_message()");
+		var nestBody = findStaticMethodBody(ops, "nestedAppend");
+		assertTrue(nestBody != null && exprHasLocalNamedWithType(nestBody, "base", "Array<String>"), "nested-assignop: emits base:Array<String>");
+		var unitImpl = findClass(prog, "demo._Ops.Unit_Impl_");
+		assertTrue(unitImpl != null, "abs-ctor-this: Unit_Impl_ found");
+		if (unitImpl != null) {
+			var newBody = findStaticMethodBody(unitImpl, "_new");
+			assertTrue(newBody != null && exprHasLocalNamedWithType(newBody, "this", "Int"), "abs-ctor-this: _new emits this:Int local");
+		}
 	}
 }
