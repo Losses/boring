@@ -4510,7 +4510,7 @@ class TsExpr {
                     switch (stripWrap(init).expr) {
                         case TEnumParameter(subject, ef, index):
                             subst.set(v.id, expr(subject) + "." + payloadName(ef, index));
-                        case TLocal(source) if (subst.exists(source.id)):
+                        case TLocal(source) if (!mutated.exists(v.id) && subst.exists(source.id)):
                             subst.set(v.id, subst.get(source.id));
                         case _:
                     }
@@ -4534,7 +4534,7 @@ class TsExpr {
                     // The typer binds the switch subject to a hidden local
                     // before extracting the payload; forward the substitution
                     // through that chain.
-                    if (subst.exists(source.id)) {
+                    if (!mutated.exists(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
                         final kw = mutated.exists(v.id) ? "let" : "const";
