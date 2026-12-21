@@ -225,7 +225,18 @@ class KotlinDecl {
             }
         }
 
-        final ctorHeader = constructorFunc != null ? buildPrimaryConstructor(cls, constructorFunc, remainingVars) : "";
+        final isDataClass = cls.meta.has(":dataClass");
+        // Constructor body renders into one init block (feature spec 27).
+        // Parameter self-assignments are implicit in the primary
+        // constructor and drop out; assignments to fields the constructor
+        // does not receive as parameters (or transforms before storing)
+        // initialize those fields here, so their declarations carry no
+        // initializer. Kotlin requires the stored-property declarations to
+        // precede the init block's assignments, so the block follows the
+        // declarations.
+        final ctorInit = constructorFunc != null
+            && constructorFunc.expr != null ? expr.initBlockStatements(cls, constructorFunc) : {lines: [], assigned: [], superDelegation: null};
+        final ctorHeader = constructorFunc != null ? buildPrimaryConstructor(cls, constructorFunc, remainingVars, isDataClass ? [] : ctorInit.assigned) : "";
         // The implements clause names every interface; a cross-package
         // interface needs its import recorded here, exactly like a
         // field-type reference does. Same-package interfaces emit no import.
@@ -247,7 +258,6 @@ class KotlinDecl {
         // @:dataClass opts into the Kotlin data class prefix (feature spec 27);
         // every constructor parameter must be a field for the synthesized
         // copy/equals/printed form to cover the whole state.
-        final isDataClass = cls.meta.has(":dataClass");
         if (isDataClass) {
             if (constructorFunc == null || constructorFunc.args.length == 0) {
                 Context.error("@:dataClass requires at least one constructor parameter", cls.pos);
@@ -265,15 +275,6 @@ class KotlinDecl {
                 }
             }
         }
-        // Constructor body renders into one init block (feature spec 27).
-        // Parameter self-assignments are implicit in the primary
-        // constructor and drop out; assignments to fields the constructor
-        // does not receive as parameters initialize those fields here, so
-        // their declarations carry no initializer. Kotlin requires the
-        // stored-property declarations to precede the init block's
-        // assignments, so the block follows the declarations.
-        final ctorInit = constructorFunc != null
-            && constructorFunc.expr != null ? expr.initBlockStatements(cls, constructorFunc) : {lines: [], assigned: [], superDelegation: null};
 
         // When a constructor contains a super(...) call, Kotlin requires
         // it as a delegation in the class header and forbids it as a
@@ -310,7 +311,8 @@ class KotlinDecl {
                 && !isNullType(v.field.type)
                 && DefaultArgExpander.defaultAt(cls, constructorFunc.field.name,
                     Lambda.find(constructorFunc.args, a -> a.name == v.field.name).index) == null;
-            if ((constructorArgNames.exists(v.field.name) && !boundary) || isGetterOnlyProperty(v.field)) {
+            final separateInit = !isDataClass && ctorInit.assigned.indexOf(v.field.name) >= 0;
+            if ((constructorArgNames.exists(v.field.name) && !boundary && !separateInit) || isGetterOnlyProperty(v.field)) {
                 continue;
             }
             if (ctorInit.assigned.indexOf(v.field.name) >= 0) {
@@ -1067,7 +1069,7 @@ class KotlinDecl {
         return null;
     }
 
-    function buildPrimaryConstructor(cls:ClassType, ctor:ClassFuncData, varFields:Array<ClassVarData>):String {
+    function buildPrimaryConstructor(cls:ClassType, ctor:ClassFuncData, varFields:Array<ClassVarData>, ctorAssigned:Array<String>):String {
         if (ctor.args.length == 0)
             return "";
         final params:Array<String> = [];
@@ -1085,11 +1087,12 @@ class KotlinDecl {
                     break;
                 }
             }
-            final boundary = isField
+            final boundary = (isField
                 && fieldType != null
                 && !isNullType(fieldType)
                 && isNullType(a.type)
-                && DefaultArgExpander.defaultAt(cls, ctor.field.name, a.index) == null;
+                && DefaultArgExpander.defaultAt(cls, ctor.field.name, a.index) == null)
+                || (isField && ctorAssigned.indexOf(a.name) >= 0);
             // A required Null<T> constructor parameter cannot be a Kotlin
             // property parameter when the stored field is non-null. Keep the
             // nullable boundary parameter separate from the initialized field.
