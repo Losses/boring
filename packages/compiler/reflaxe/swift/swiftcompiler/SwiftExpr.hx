@@ -787,7 +787,8 @@ class SwiftExpr {
             case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t) && isDirectResultCall(init)):
                 imports.runtime("BoringResult");
                 final kw = mutated.exists(v.id) ? "var" : "let";
-                return [indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }"];
+                final cap = (currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try boringCaptureThrowing" : "boringCapture";
+                return [indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = " + cap + " { return try " + expr(stripResultCasts(init)) + " }"];
             case TVar(v, init) if (init != null && isStringBufToStringCall(init)):
                 return stringBufToStringBindingLines(v, stripWrap(init), depth);
             case TVar(v, init) if (init != null && isSwitch(init)):
@@ -6679,6 +6680,11 @@ class SwiftExpr {
                     if (!mutated.exists(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
+                        if (value != null) {
+                            out.push(indent(depth) + value);
+                            value = null;
+                            valueIsReturn = false;
+                        }
                         final kw = mutated.exists(v.id) ? "var" : "let";
                         final needsAnn = localDeclarationNeedsTypeAnnotation(v.t, init, false);
                         if (needsAnn && isNullLeafType(v.t)) {
@@ -6690,10 +6696,16 @@ class SwiftExpr {
                         out.push(indent(depth) + kw + " " + localName(v) + ann + " = " + tryKw + expr(init));
                     }
                 case PlainDecl(v, init):
+                    if (value != null) {
+                        out.push(indent(depth) + value);
+                        value = null;
+                        valueIsReturn = false;
+                    }
                     final kw = mutated.exists(v.id) ? "var" : "let";
                     if (SwiftType.isStdResultType(v.t) && isDirectResultCall(init)) {
                         imports.runtime("BoringResult");
-                        out.push(indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }");
+                        final cap = (currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) ? "try boringCaptureThrowing" : "boringCapture";
+                        out.push(indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = " + cap + " { return try " + expr(stripResultCasts(init)) + " }");
                     } else {
                         if ((isNullLeafType(v.t) || isNullLeafType(init.t)) && coalescingSiteFor(init) == null && swiftPresence(init) == Present) {
                             optionalAnnotated.remove(v.id);
