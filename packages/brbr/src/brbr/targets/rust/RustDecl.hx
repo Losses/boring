@@ -942,6 +942,9 @@ class RustDecl {
 				deriveTraits.push("Debug");
 			}
 			deriveTraits.push("Clone");
+			if (isAllDefault(instanceVars, cls)) {
+				deriveTraits.push("Default");
+			}
 			if (types.isPartialEqTypeFields(instanceVars)) {
 				deriveTraits.push("PartialEq");
 			}
@@ -3112,7 +3115,7 @@ class RustDecl {
 			} else {
 				types.of(a.ty, true);
 			};
-			if (isMutating && ownership.argIsMutated(fn.body, a.name)) {
+			if (ownership.argIsMutated(fn.body, a.name)) {
 				if (StringTools.startsWith(pType, "&Vec<")) {
 					pType = "&mut " + pType.substr(1);
 				}
@@ -3177,21 +3180,64 @@ class RustDecl {
 		}
 		var body = requireFunctionBody(cls, f, fn);
 		if (isCtor && usesHandleIdentity(cls) && !isInnerHelper && !isTraitImpl) {
-			var fieldInits:Array<String> = [];
+			var knownFields:Array<String> = [];
 			var fi = 0;
 			while (fi < cls.fields.length) {
 				var cf = cls.fields[fi];
 				if (funcOfField(cf) == null && !cf.isStatic) {
-					var cfName = RustImports.toSnakeCase(cf.name);
-					fieldInits.push(cfName + ": " + defaultFieldInitExpr(cf.ty));
+					knownFields.push(RustImports.toSnakeCase(cf.name));
 				}
 				fi = fi + 1;
+			}
+			var hoistedNames:Array<String> = [];
+			var hoistedExprs:Array<String> = [];
+			var remainingBody:Array<String> = [];
+			var prefixOpen = true;
+			var bi = 0;
+			while (bi < body.length) {
+				var stmt = StringTools.trim(body[bi]);
+				var hoisted = false;
+				if (prefixOpen && StringTools.startsWith(stmt, "__this.borrow_mut().") && StringTools.endsWith(stmt, ";")) {
+					var rest = stmt.substr("__this.borrow_mut().".length, stmt.length - "__this.borrow_mut().".length - 1);
+					var eqIdx = rest.indexOf(" = ");
+					if (eqIdx > 0) {
+						var fName = rest.substr(0, eqIdx);
+						var rhs = rest.substr(eqIdx + 3);
+						if (knownFields.indexOf(fName) >= 0 && hoistedNames.indexOf(fName) < 0 && rhs.indexOf("__this") < 0) {
+							hoistedNames.push(fName);
+							hoistedExprs.push(rhs);
+							hoisted = true;
+						}
+					}
+				}
+				if (!hoisted) {
+					prefixOpen = false;
+					remainingBody.push(body[bi]);
+				}
+				bi = bi + 1;
+			}
+			var fieldInits:Array<String> = [];
+			fi = 0;
+			while (fi < cls.fields.length) {
+				var cf = cls.fields[fi];
+				if (funcOfField(cf) == null && !cf.isStatic) {
+					var cfName = RustImports.toSnakeCase(cf.name);
+					if (hoistedNames.indexOf(cfName) < 0) {
+						fieldInits.push(cfName + ": " + defaultFieldInitExpr(cf.ty));
+					}
+				}
+				fi = fi + 1;
+			}
+			var hi = 0;
+			while (hi < hoistedNames.length) {
+				fieldInits.push(hoistedNames[hi] + ": " + hoistedExprs[hi]);
+				hi = hi + 1;
 			}
 			var initExpr = fieldInits.length > 0 ? "Self { " + fieldInits.join(", ") + " }" : "Self {}";
 			out.push("        let __this = Rc::new(RefCell::new(" + initExpr + "));");
 			i = 0;
-			while (i < body.length) {
-				out.push("    " + body[i]);
+			while (i < remainingBody.length) {
+				out.push("    " + remainingBody[i]);
 				i = i + 1;
 			}
 			out.push("        __this");
@@ -3914,6 +3960,7 @@ class RustDecl {
 				}
 				var deriveTraits:Array<String> = fieldsDebug ? ["Debug", "Clone"] : ["Clone"];
 				if (isAllCopy(fields)) deriveTraits.push("Copy");
+				if (isAllDefaultAnon(fields)) deriveTraits.push("Default");
 				if (fieldsPartialEq) deriveTraits.push("PartialEq");
 				if (fieldsPartialEq && fieldsEq) deriveTraits.push("Eq");
 				if (fieldsPartialEq && fieldsHash) deriveTraits.push("Hash");
@@ -3969,6 +4016,8 @@ class RustDecl {
 				structStr + recordHashImpl;
 			case TTypedef(_, _, _, _):
 				"pub type " + def.name + " = " + types.of(def.target) + ";";
+			case TFn(_, _):
+				"pub type " + def.name + " = " + types.of(def.target) + ";";
 			default:
 				null;
 		};
@@ -4005,6 +4054,17 @@ class RustDecl {
 	}
 
 	function isAllDefault(fields:Array<IrField>, root:Null<IrClassDecl> = null):Bool {
+		var i = 0;
+		while (i < fields.length) {
+			if (!isDefaultRustType(types.of(fields[i].ty))) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	function isAllDefaultAnon(fields:Array<bir.IrTypes.IrAnonField>):Bool {
 		var i = 0;
 		while (i < fields.length) {
 			if (!isDefaultRustType(types.of(fields[i].ty))) {

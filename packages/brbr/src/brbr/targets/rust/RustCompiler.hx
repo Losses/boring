@@ -466,6 +466,7 @@ class RustCompiler {
 		}
 		return switch (def.target) {
 			case TAnon(_, _): true;
+			case TFn(_, _): true;
 			case _: false;
 		};
 	}
