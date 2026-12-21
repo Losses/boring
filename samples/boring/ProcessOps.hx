@@ -23,18 +23,18 @@ class ProcessOps {
             return Ok(false);
         }
         final path = Process.cwd() + "/boring-process-probe.txt";
-        ResultTools.try_(Fs.writeText(path, "working"));
-        ResultTools.try_(Fs.deleteFile(path));
+        ResultTools.propagate(Fs.writeText(path, "working"));
+        ResultTools.propagate(Fs.deleteFile(path));
         if (Fs.exists(path)) {
             return Ok(false);
         }
         final source = Process.cwd() + "/boring-process-probe-source.txt";
-        ResultTools.try_(Fs.writeText(source, "new content"));
-        ResultTools.try_(Fs.writeText(path, "old content"));
-        ResultTools.try_(Fs.rename(source, path));
-        final content = ResultTools.try_(Fs.readText(path));
+        ResultTools.propagate(Fs.writeText(source, "new content"));
+        ResultTools.propagate(Fs.writeText(path, "old content"));
+        ResultTools.propagate(Fs.rename(source, path));
+        final content = ResultTools.propagate(Fs.readText(path));
         final replaced = !Fs.exists(source) && content == "new content";
-        ResultTools.try_(Fs.deleteFile(path));
+        ResultTools.propagate(Fs.deleteFile(path));
         return Ok(replaced && !Fs.exists(path));
     }
 

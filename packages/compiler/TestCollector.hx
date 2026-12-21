@@ -106,10 +106,11 @@ class TestCollector {
                                             case TFun(args, ret):
                                                 var isVoid = switch (ret) {
                                                     case TAbstract(a, _): a.get().name == "Void";
+                                                    case TEnum(e, params): e.get().module == "std.Result" && e.get().name == "Result" && params.length == 2;
                                                     case _: false;
                                                 };
                                                 if (args.length != 0 || !isVoid) {
-                                                    Context.error("Test function " + id + " must take no arguments and return Void", field.pos);
+                                                    Context.error("Test function " + id + " must take no arguments and return Void or std.Result<T, E>", field.pos);
                                                 }
                                             case TLazy(l):
                                                 // Do not force lazy resolution here. Calling l() re-enters

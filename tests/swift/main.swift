@@ -91,12 +91,12 @@ check(rbStr(ResultBasics.describeLeafResult(BoringResult.ok(5))) == "ok:5", "Res
 check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.negativeInput(value: -3)))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
 check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.tooLarge(value: 200)))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
 
-// Same-domain propagation (try_)
+// Same-domain propagation (propagate)
 check((try! ResultBasics.doublePositive(7)) == 14, "ResultBasics.doublePositive(7) == 14")
 check((try! ResultBasics.chainSameDomain(7)) == 15, "ResultBasics.chainSameDomain(7) == 15")
 check((try! ResultBasics.sumNested(3, 4)) == 11, "ResultBasics.sumNested(3, 4) == 11")
 
-// Cross-domain propagation (tryMap): static fn, closure, enum ctor
+// Cross-domain propagation (propagateMap): static fn, closure, enum ctor
 check((try! ResultBasics.outerPipeline(5)) == 110, "ResultBasics.outerPipeline(5) == 110")
 check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPipelineClosure(5) == 110")
 check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
@@ -136,7 +136,7 @@ check(!getBoringCaptureStack(), "boringCaptureStack reset to false")
 // Zero error
 check(rbStr(ResultBasics.describeOuterResult(boringCapture { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
 
-// Single-evaluation try_ side effect
+// Single-evaluation propagate side effect
 let evalOk = ResultBasics.countEvalTry_(4)
 check(evalOk.count == 1 && rbStr(ResultBasics.describeLeafResult(evalOk.result)) == "ok:5", "ResultBasics.countEvalTry_(4) evaluates once")
 let evalErr = ResultBasics.countEvalTry_(-1)

@@ -1000,7 +1000,9 @@ class DartDecl {
         for (a in f.args) {
             expr.reserveName(a.name);
         }
-        final head = "void " + claimTopLevel(f.field.name, f.field.pos) + "() {";
+        final resultRet = DartType.stdResultParams(f.ret);
+        final retTy = resultRet != null ? types.of(resultRet.ok) : "void";
+        final head = retTy + " " + claimTopLevel(f.field.name, f.field.pos) + "() {";
         return [head].concat(expr.functionBody(cls, f, 1)).concat(["}"]);
     }
 

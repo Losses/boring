@@ -1853,6 +1853,24 @@ class KotlinDecl {
                 "    }"
             ];
         }
+        final resultParams = KotlinType.stdResultParams(f.ret);
+        if (resultParams != null) {
+            final okType = types.of(resultParams.ok);
+            expr.setTestRunnerLambda(false);
+            final body = expr.bodyFrom(expr.prepareSource(cls, f, FunctionBody), cls, f, true);
+            final indented = body.map(l -> "                " + l);
+            return [
+                KotlinTestMeta.annotationUsage,
+                '    fun ${KotlinNameEscape.escape(f.field.name)}() {',
+                '        Test.run("${escapeKotlinString(id)}", "${escapeKotlinString(runnerName)}") {',
+                '            fun __boring_test_body(): $okType {',
+            ].concat(indented).concat([
+                "            }",
+                "            __boring_test_body()",
+                "        }",
+                "    }"
+            ]);
+        }
         expr.setTestRunnerLambda(true);
         final body = expr.bodyFrom(expr.prepareSource(cls, f, FunctionBody), cls, f, true);
         expr.setTestRunnerLambda(false);

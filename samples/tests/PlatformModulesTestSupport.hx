@@ -23,7 +23,7 @@ class PlatformModulesTestSupport {
 
     /** True when a name occurs in the directory listing. */
     public static function hasEntry(dir:String, name:String):Result<Bool, FsError> {
-        final names = ResultTools.try_(Fs.readDir(dir));
+        final names = ResultTools.propagate(Fs.readDir(dir));
         return Ok(containsName(names, name));
     }
 
@@ -61,7 +61,7 @@ class PlatformModulesTestSupport {
 
     /** True when the listing is free of the dot entries. */
     public static function noDotEntries(dir:String):Result<Bool, FsError> {
-        final names = ResultTools.try_(Fs.readDir(dir));
+        final names = ResultTools.propagate(Fs.readDir(dir));
         return Ok(hasNoDotEntries(names));
     }
 

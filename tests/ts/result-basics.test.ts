@@ -18,7 +18,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.validatePositive(101)))).toBe("big:101");
   });
 
-  test("same-domain try_ propagation (multi-level)", () => {
+  test("same-domain propagate propagation (multi-level)", () => {
     const doubled = ResultBasics.doublePositive(4);
     expect(typeof doubled).toBe("number");
     expect(doubled).toBe(8);
@@ -31,7 +31,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.chainSameDomain(-2)))).toBe("neg:-2");
   });
 
-  test("cross-domain tryMap propagation (static, closure, ctor)", () => {
+  test("cross-domain propagateMap propagation (static, closure, ctor)", () => {
     expect(ResultBasics.outerPipeline(4)).toBe(90);
     expect(ResultBasics.outerPipelineClosure(4)).toBe(90);
     expect(ResultBasics.outerPipelineCtor(4)).toBe(90);
@@ -42,13 +42,13 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.describeOuterResult(boringCapture(() => ResultBasics.outerPipelineCtor(150)))).toBe("leaf:big:150");
   });
 
-  test("nested try_ calls in one function", () => {
+  test("nested propagate calls in one function", () => {
     expect(ResultBasics.sumNested(3, 4)).toBe(11);
     expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.sumNested(-1, 4)))).toBe("neg:-1");
     expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.sumNested(3, -5)))).toBe("neg:-5");
   });
 
-  test("single-evaluation guarantee for try_", () => {
+  test("single-evaluation guarantee for propagate", () => {
     const okEval = ResultBasics.countEvalTry_(10);
     expect(okEval.count).toBe(1);
     expect(okEval.result).toEqual({ ok: true, value: 11 });
@@ -131,7 +131,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.classifyErrorFromResult(boringCapture(() => ResultBasics.outerPipeline(150)))).toBe("big:150");
   });
 
-  test("return Err(err) inside a switch arm throws _BoringErr alongside try_", () => {
+  test("return Err(err) inside a switch arm throws _BoringErr alongside propagate", () => {
     expect(ResultBasics.rethrowErrFromSwitchWithTry(3, 4)).toBe(7);
 
     expect(

@@ -422,10 +422,11 @@ class Compiler extends PluginCompiler<Compiler> {
                 }
                 final isVoid = switch (Context.follow(f.ret)) {
                     case TAbstract(a, _): a.get().name == "Void";
+                    case TEnum(e, params): e.get().module == "std.Result" && e.get().name == "Result" && params.length == 2;
                     case _: false;
                 };
                 if (!isVoid) {
-                    Context.error("Test function " + id + " must take no arguments and return Void", f.field.pos);
+                    Context.error("Test function " + id + " must take no arguments and return Void or std.Result<T, E>", f.field.pos);
                 }
 
                 TestApplicability.validate(f.field);

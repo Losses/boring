@@ -4239,7 +4239,7 @@ class RustExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
-        // Fold macro-expanded `ResultTools.try_` / `ResultTools.tryMap` temp-var
+        // Fold macro-expanded `ResultTools.propagate` / `ResultTools.propagateMap` temp-var
         // blocks `{ var _g = expr; switch (_g) { case Ok(v): v; case Err(e): return Err(...); } }`
         // directly into `expr?` / `expr.map_err(...)?`.
         if (stmts.length >= 2) {
@@ -8569,7 +8569,7 @@ class RustExpr {
 
     /**
         Recognizes canonical `std.Result` propagation switches expanded by
-        `ResultTools.try_` / `ResultTools.tryMap`:
+        `ResultTools.propagate` / `ResultTools.propagateMap`:
           - `case Ok(v): v; case Err(e): return Err(e);` -> `subj?`
           - `case Ok(v): v; case Err(e): return Err(mapFn(e));` -> `subj.map_err(...)?`
         Only applies inside a function returning `std.Result<_, _>`.
@@ -14890,7 +14890,7 @@ class RustExpr {
                     // u32; the widening is total, so from covers every
                     // value the field can hold. When readU16 returns a
                     // std.Result, widen inside .map(...) so an outer
-                    // ResultTools.try_ appends a single `?`.
+                    // ResultTools.propagate appends a single `?`.
                     final readU16ReturnsResult = switch (fn.t) {
                         case TFun(_, ret): RustType.isStdResultType(ret);
                         case _: false;

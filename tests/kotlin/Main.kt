@@ -301,65 +301,65 @@ object Main {
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.validatePositive(101) }) == "big:101"
         )
 
-        // Same-domain try_ propagation.
+        // Same-domain propagate propagation.
         expectTrue(
-            "result try_ happy chain",
+            "result propagate happy chain",
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(5) }) == "ok:11"
         )
         expectTrue(
-            "result try_ error chain",
+            "result propagate error chain",
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
         )
 
-        // Cross-domain tryMap propagation (static fn, closure, ctor).
+        // Cross-domain propagateMap propagation (static fn, closure, ctor).
         expectTrue(
-            "result tryMap happy",
+            "result propagateMap happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
         )
         expectTrue(
-            "result tryMap outer err",
+            "result propagateMap outer err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
         )
         expectTrue(
-            "result tryMap wrapped leaf err",
+            "result propagateMap wrapped leaf err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
         )
         expectTrue(
-            "result tryMap closure happy",
+            "result propagateMap closure happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
         )
         expectTrue(
-            "result tryMap closure err",
+            "result propagateMap closure err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
         )
         expectTrue(
-            "result tryMap ctor happy",
+            "result propagateMap ctor happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
         )
         expectTrue(
-            "result tryMap ctor err",
+            "result propagateMap ctor err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
         )
 
-        // Single-eval try_.
+        // Single-eval propagate.
         val evalOk = ResultBasics.countEvalTry_(4)
-        expectTrue("result try_ eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5")
-        expectTrue("result try_ eval once ok count", evalOk.count == 1)
+        expectTrue("result propagate eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5")
+        expectTrue("result propagate eval once ok count", evalOk.count == 1)
         val evalErr = ResultBasics.countEvalTry_(-2)
-        expectTrue("result try_ eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2")
-        expectTrue("result try_ eval once err count", evalErr.count == 1)
+        expectTrue("result propagate eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2")
+        expectTrue("result propagate eval once err count", evalErr.count == 1)
 
-        // Nested try_ calls in single function.
+        // Nested propagate calls in single function.
         expectTrue(
-            "result nested try_ happy",
+            "result nested propagate happy",
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 4) }) == "ok:11"
         )
         expectTrue(
-            "result nested try_ first err",
+            "result nested propagate first err",
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(-1, 4) }) == "neg:-1"
         )
         expectTrue(
-            "result nested try_ second err",
+            "result nested propagate second err",
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.sumNested(3, 200) }) == "big:200"
         )
 
@@ -383,7 +383,7 @@ object Main {
         }
         expectTrue("boringErr caught on cross-domain failure", caughtDefault != null)
         expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("boringErr trail populated across tryMap", caughtDefault?.trail?.isNotEmpty() == true)
+        expectTrue("boringErr trail populated across propagateMap", caughtDefault?.trail?.isNotEmpty() == true)
 
         setBoringCaptureStack(true)
         var caughtWithStack: _BoringErr? = null

@@ -126,23 +126,23 @@ class VectorCodec {
 
     public static function decode(bytes:Bytes):Result<ReadOnlyArray<GlyphMetrics>, VectorError> {
         final reader = new BinaryReader(bytes);
-        final magic = ResultTools.try_(reader.readAscii(4));
+        final magic = ResultTools.propagate(reader.readAscii(4));
         if (!isKnownMagic(magic)) {
             return Err(BadMagic);
         }
         final width = knownWidthOf(magic);
-        final count = ResultTools.try_(reader.readU32());
+        final count = ResultTools.propagate(reader.readU32());
         if (count < 0) {
             return Err(CountOverflow);
         }
         final records = new Array<GlyphMetrics>();
         for (index in 0...count) {
-            final codePoint = ResultTools.try_(reader.readU32());
-            final advanceEm = width == F64 ? ResultTools.try_(reader.readF64()) : (width == F32 ? ResultTools.try_(reader.readF32()) : ResultTools.try_(reader.readF16()));
-            final xMin = width == F64 ? ResultTools.try_(reader.readF64()) : (width == F32 ? ResultTools.try_(reader.readF32()) : ResultTools.try_(reader.readF16()));
-            final yMin = width == F64 ? ResultTools.try_(reader.readF64()) : (width == F32 ? ResultTools.try_(reader.readF32()) : ResultTools.try_(reader.readF16()));
-            final xMax = width == F64 ? ResultTools.try_(reader.readF64()) : (width == F32 ? ResultTools.try_(reader.readF32()) : ResultTools.try_(reader.readF16()));
-            final yMax = width == F64 ? ResultTools.try_(reader.readF64()) : (width == F32 ? ResultTools.try_(reader.readF32()) : ResultTools.try_(reader.readF16()));
+            final codePoint = ResultTools.propagate(reader.readU32());
+            final advanceEm = width == F64 ? ResultTools.propagate(reader.readF64()) : (width == F32 ? ResultTools.propagate(reader.readF32()) : ResultTools.propagate(reader.readF16()));
+            final xMin = width == F64 ? ResultTools.propagate(reader.readF64()) : (width == F32 ? ResultTools.propagate(reader.readF32()) : ResultTools.propagate(reader.readF16()));
+            final yMin = width == F64 ? ResultTools.propagate(reader.readF64()) : (width == F32 ? ResultTools.propagate(reader.readF32()) : ResultTools.propagate(reader.readF16()));
+            final xMax = width == F64 ? ResultTools.propagate(reader.readF64()) : (width == F32 ? ResultTools.propagate(reader.readF32()) : ResultTools.propagate(reader.readF16()));
+            final yMax = width == F64 ? ResultTools.propagate(reader.readF64()) : (width == F32 ? ResultTools.propagate(reader.readF32()) : ResultTools.propagate(reader.readF16()));
             records[index] = {
                 codePoint: codePoint,
                 advanceEm: advanceEm,

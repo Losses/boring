@@ -966,6 +966,18 @@ class SwiftDecl {
         for (a in f.args) {
             expr.reserveName(a.name);
         }
+        final resultRet = SwiftType.stdResultParams(f.ret);
+        if (resultRet != null) {
+            final okTy = types.of(resultRet.ok);
+            final body = expr.functionBody(cls, f);
+            return [
+                "    public static func " + SwiftNameEscape.escape(f.field.name) + "() throws -> Void {",
+                "        let _ = try { () throws -> " + okTy + " in",
+            ].concat(body.map(l -> "    " + l)).concat([
+                "        }()",
+                "    }"
+            ]);
+        }
         final throws = SwiftFallibility.isThrowing(cls.module, cls.name, f.field.name, true) ? " throws" : "";
         final body = expr.functionBody(cls, f);
         return [

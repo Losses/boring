@@ -28,14 +28,14 @@ class PlatformOps {
 
     /** Write, append, then read the file back. */
     public static function writeAppendRead(path:String, first:String, second:String):Result<String, FsError> {
-        ResultTools.try_(Fs.writeText(path, first));
-        ResultTools.try_(Fs.appendText(path, second));
+        ResultTools.propagate(Fs.writeText(path, first));
+        ResultTools.propagate(Fs.appendText(path, second));
         return Fs.readText(path);
     }
 
     /** Create a nested directory tree and report it as a directory. */
     public static function makeDirsCheck(path:String):Result<Bool, FsError> {
-        ResultTools.try_(Fs.makeDirs(path));
+        ResultTools.propagate(Fs.makeDirs(path));
         return Ok(Fs.isDirectory(path));
     }
 

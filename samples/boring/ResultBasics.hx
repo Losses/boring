@@ -19,8 +19,8 @@ typedef EvalCountResult = {
 
 /**
  * Fixture covering canonical `std.Result<T, E>` construction, exhaustive
- * `switch` handling, same-domain `try_` propagation, cross-domain `tryMap`
- * wrapping, nested `try_` calls (temp-var hygiene), and stored/escaping
+ * `switch` handling, same-domain `propagate` propagation, cross-domain `propagateMap`
+ * wrapping, nested `propagate` calls (temp-var hygiene), and stored/escaping
  * `Result` values (docs/specs/features/06-errors-and-results.md).
  */
 class ResultBasics {
@@ -35,17 +35,17 @@ class ResultBasics {
     }
 
     public static function doublePositive(n:Int):Result<Int, LeafError> {
-        final checked = ResultTools.try_(validatePositive(n));
+        final checked = ResultTools.propagate(validatePositive(n));
         return Ok(checked * 2);
     }
 
     public static function chainSameDomain(n:Int):Result<Int, LeafError> {
-        final doubled = ResultTools.try_(doublePositive(n));
+        final doubled = ResultTools.propagate(doublePositive(n));
         return Ok(doubled + 1);
     }
 
     public static function sumNested(a:Int, b:Int):Result<Int, LeafError> {
-        final sum = ResultTools.try_(validatePositive(a)) + ResultTools.try_(doublePositive(b));
+        final sum = ResultTools.propagate(validatePositive(a)) + ResultTools.propagate(doublePositive(b));
         return Ok(sum);
     }
 
@@ -57,24 +57,24 @@ class ResultBasics {
         if (n == 0) {
             return Err(ZeroForbidden);
         }
-        final value = ResultTools.tryMap(chainSameDomain(n), wrapLeaf);
+        final value = ResultTools.propagateMap(chainSameDomain(n), wrapLeaf);
         return Ok(value * 10);
     }
 
     public static function outerPipelineClosure(n:Int):Result<Int, OuterError> {
-        final value = ResultTools.tryMap(chainSameDomain(n), (e) -> OuterError.Leaf(e));
+        final value = ResultTools.propagateMap(chainSameDomain(n), (e) -> OuterError.Leaf(e));
         return Ok(value * 10);
     }
 
     public static function outerPipelineCtor(n:Int):Result<Int, OuterError> {
-        final value = ResultTools.tryMap(chainSameDomain(n), OuterError.Leaf);
+        final value = ResultTools.propagateMap(chainSameDomain(n), OuterError.Leaf);
         return Ok(value * 10);
     }
 
     public static function countEvalTry_(n:Int):EvalCountResult {
         var count = 0;
         final run = function():Result<Int, LeafError> {
-            final v = ResultTools.try_({
+            final v = ResultTools.propagate({
                 count++;
                 validatePositive(n);
             });
@@ -131,7 +131,7 @@ class ResultBasics {
     }
 
     public static function rethrowErrFromSwitchWithTry(a:Int, b:Int):Result<Int, LeafError> {
-        final first = ResultTools.try_(validatePositive(a));
+        final first = ResultTools.propagate(validatePositive(a));
         switch (validatePositive(b)) {
             case Ok(second):
                 return Ok(first + second);
@@ -148,7 +148,7 @@ class ResultBasics {
     }
 
     public static function transformViaSwitchReturnWithTry(a:Int, b:Int):Result<Array<Int>, LeafError> {
-        final first = ResultTools.try_(validatePositive(a));
+        final first = ResultTools.propagate(validatePositive(a));
         return switch (validatePositive(b)) {
             case Ok(second): Ok([first, second]);
             case Err(e): Err(e);

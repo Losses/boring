@@ -28,7 +28,7 @@ void main() {
     'describeLeafResult big:101',
   );
 
-  // 2. Same-domain try_ propagation
+  // 2. Same-domain propagate propagation
   _expect(rb.doublePositive(4) == 8, 'doublePositive(4) == 8');
   _expect(rb.chainSameDomain(4) == 9, 'chainSameDomain(4) == 9');
   _expect(
@@ -36,7 +36,7 @@ void main() {
     'chainSameDomain(-2) neg:-2',
   );
 
-  // 3. Cross-domain tryMap (static, closure, ctor)
+  // 3. Cross-domain propagateMap (static, closure, ctor)
   _expect(rb.outerPipeline(4) == 90, 'outerPipeline(4) == 90');
   _expect(rb.outerPipelineClosure(4) == 90, 'outerPipelineClosure(4) == 90');
   _expect(rb.outerPipelineCtor(4) == 90, 'outerPipelineCtor(4) == 90');
@@ -57,7 +57,7 @@ void main() {
     'outerPipelineCtor(150) leaf:big:150',
   );
 
-  // 4. Nested try_
+  // 4. Nested propagate
   _expect(rb.sumNested(3, 4) == 11, 'sumNested(3, 4) == 11');
   _expect(
     rb.describeLeafResult(runtime.boringCapture<int, rb.LeafError>(() => rb.sumNested(-1, 4))) == 'neg:-1',

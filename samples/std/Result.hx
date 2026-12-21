@@ -10,7 +10,7 @@ import haxe.macro.Expr;
  * `Ok` carries a success value of type `T`; `Err` carries a closed domain error
  * value of type `E`. No `.unwrap()` or `.expect()` APIs are provided: callers
  * must handle both variants explicitly via `switch` or propagate with
- * `ResultTools.try_` / `ResultTools.tryMap`.
+ * `ResultTools.propagate` / `ResultTools.propagateMap`.
  */
 enum Result<T, E> {
     Ok(value:T);
@@ -20,8 +20,8 @@ enum Result<T, E> {
 /**
  * Hygienic propagation macros for `std.Result<T, E>`.
  *
- * - `ResultTools.try_(expr)` propagates an `Err` value in the same error domain.
- * - `ResultTools.tryMap(expr, mapErr)` explicitly wraps an `Err` value into the
+ * - `ResultTools.propagate(expr)` propagates an `Err` value in the same error domain.
+ * - `ResultTools.propagateMap(expr, mapErr)` explicitly wraps an `Err` value into the
  *   enclosing function's error domain.
  *
  * Each macro invocation allocates fresh temporary binding names so nested calls
@@ -32,7 +32,7 @@ class ResultTools {
     static var nextTempId:Int = 0;
     #end
 
-    public static macro function try_(expr:Expr):Expr {
+    public static macro function propagate(expr:Expr):Expr {
         final id = nextTempId++;
         final okName = '__boring_ok_${id}';
         final errName = '__boring_err_${id}';
@@ -45,7 +45,7 @@ class ResultTools {
         };
     }
 
-    public static macro function tryMap(expr:Expr, mapErr:Expr):Expr {
+    public static macro function propagateMap(expr:Expr, mapErr:Expr):Expr {
         final id = nextTempId++;
         final okName = '__boring_ok_${id}';
         final errName = '__boring_err_${id}';

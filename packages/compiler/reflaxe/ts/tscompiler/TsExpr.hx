@@ -147,7 +147,7 @@ class TsExpr {
     var currentResultParams:Null<{ok:Type, err:Type}> = null;
     var currentStringBufReturn:Null<String> = null;
 
-    /** Locals bound to unboxed Result calls (consumed only by try_/tryMap). */
+    /** Locals bound to unboxed Result calls (consumed only by propagate/propagateMap). */
     final unboxedResultLocals:Map<Int, Bool> = [];
 
     /** Counter for fresh temp variable names in Result lowering. */

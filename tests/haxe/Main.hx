@@ -322,31 +322,31 @@ class Main {
         expectTrue("result err negative switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(-3)) == "neg:-3");
         expectTrue("result err too large switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(101)) == "big:101");
 
-        // Same-domain propagation via ResultTools.try_ (chained calls).
-        expectTrue("result try_ happy chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(5)) == "ok:11");
-        expectTrue("result try_ error chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(-2)) == "neg:-2");
+        // Same-domain propagation via ResultTools.propagate (chained calls).
+        expectTrue("result propagate happy chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(5)) == "ok:11");
+        expectTrue("result propagate error chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(-2)) == "neg:-2");
 
-        // Cross-domain propagation via ResultTools.tryMap.
-        expectTrue("result tryMap happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110");
-        expectTrue("result tryMap outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero");
-        expectTrue("result tryMap wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150");
-        expectTrue("result tryMap closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110");
-        expectTrue("result tryMap closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3");
-        expectTrue("result tryMap ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110");
-        expectTrue("result tryMap ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150");
+        // Cross-domain propagation via ResultTools.propagateMap.
+        expectTrue("result propagateMap happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110");
+        expectTrue("result propagateMap outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero");
+        expectTrue("result propagateMap wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150");
+        expectTrue("result propagateMap closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110");
+        expectTrue("result propagateMap closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3");
+        expectTrue("result propagateMap ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110");
+        expectTrue("result propagateMap ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150");
 
-        // Single-evaluation guarantee for ResultTools.try_.
+        // Single-evaluation guarantee for ResultTools.propagate.
         final evalOk = ResultBasics.countEvalTry_(4);
-        expectTrue("result try_ eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5");
-        expectTrue("result try_ eval once ok count", evalOk.count == 1);
+        expectTrue("result propagate eval once ok value", ResultBasics.describeLeafResult(evalOk.result) == "ok:5");
+        expectTrue("result propagate eval once ok count", evalOk.count == 1);
         final evalErr = ResultBasics.countEvalTry_(-2);
-        expectTrue("result try_ eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2");
-        expectTrue("result try_ eval once err count", evalErr.count == 1);
+        expectTrue("result propagate eval once err value", ResultBasics.describeLeafResult(evalErr.result) == "neg:-2");
+        expectTrue("result propagate eval once err count", evalErr.count == 1);
 
-        // Nested try_ calls in one function (no temp-var shadowing).
-        expectTrue("result nested try_ happy", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 4)) == "ok:11");
-        expectTrue("result nested try_ first err", ResultBasics.describeLeafResult(ResultBasics.sumNested(-1, 4)) == "neg:-1");
-        expectTrue("result nested try_ second err", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 200)) == "big:200");
+        // Nested propagate calls in one function (no temp-var shadowing).
+        expectTrue("result nested propagate happy", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 4)) == "ok:11");
+        expectTrue("result nested propagate first err", ResultBasics.describeLeafResult(ResultBasics.sumNested(-1, 4)) == "neg:-1");
+        expectTrue("result nested propagate second err", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 200)) == "big:200");
 
         // Stored / escaping Result values.
         final batch = ResultBasics.collectBatch([2, -5, 105]);

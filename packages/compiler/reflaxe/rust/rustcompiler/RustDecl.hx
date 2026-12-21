@@ -4084,7 +4084,38 @@ class RustDecl {
         }
         // Tests are the error boundary: a fault inside one is a recorded
         // failure, so the body lowers as infallible and fallible callees
-        // unwrap through the catch_unwind harness.
+        // unwrap through the catch_unwind harness. When the @:test function
+        // itself returns std.Result<T, E>, run the body inside a Result-returning
+        // closure so ResultTools.propagate emits `?` and panic on Err(e) so
+        // catch_unwind records the failure with the formatted error.
+        final resultRet = switch (Context.follow(f.ret)) {
+            case TEnum(e, params) if (params.length == 2 && RustType.isStdResultEnum(e.get())):
+                {ok: params[0], err: params[1]};
+            case _:
+                null;
+        };
+        if (resultRet != null) {
+            final okTy = types.of(resultRet.ok);
+            final errTy = types.of(resultRet.err);
+            expr.setFallible(false);
+            expr.setReturnTypeName('Result<$okTy, $errTy>');
+            expr.setReturnType(f.ret);
+            final body = expr.functionBody(cls, f);
+            final indented = body.map(l -> "            " + l);
+            return [
+                "#[test]",
+                'fn $snake() {',
+                '    testlib::run("${escapeRustString(id)}", "${escapeRustString(runnerName)}", || {',
+                '        let __boring_test_result: Result<$okTy, $errTy> = (|| {',
+            ].concat(indented).concat([
+                "        })();",
+                "        if let Err(__boring_test_err) = __boring_test_result {",
+                '            panic!("{:?}", __boring_test_err);',
+                "        }",
+                "    });",
+                "}"
+            ]);
+        }
         expr.setFallible(false);
         expr.setReturnTypeName("()");
         final body = expr.functionBody(cls, f);

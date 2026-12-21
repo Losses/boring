@@ -18,10 +18,10 @@ enum Result<T, E> {
 ```
 
 - **No `.unwrap()` / `.expect()`**: panic-on-error helpers are permanently banned on `Result`. Callers must handle both variants explicitly via exhaustive `switch` or propagate with the hygienic macros in `ResultTools`:
-  - `ResultTools.try_(expr)`: same-domain propagation. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err(__boring_err_N); }`.
-  - `ResultTools.tryMap(expr, mapErr)`: cross-domain explicit wrapping. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err((mapErr)(__boring_err_N)); }`.
-  - Macro invocations allocate unique temp variable names (`__boring_ok_N`, `__boring_err_N`) so nested `try_` / `tryMap` calls inside the same function never shadow or collide.
-- **Reference fixture**: `samples/boring/ResultBasics.hx` (exercised by `tests/haxe/Main.hx`) covers `Ok`/`Err` construction and exhaustive `switch`, chained `try_` calls, cross-domain `tryMap` wrapping, nested `try_` calls, and stored/escaping `Result` values (`Array<Result<Int, LeafError>>` and local bindings).
+  - `ResultTools.propagate(expr)`: same-domain propagation. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err(__boring_err_N); }`.
+  - `ResultTools.propagateMap(expr, mapErr)`: cross-domain explicit wrapping. Expands at macro time to `switch (expr) { case std.Result.Ok(__boring_ok_N): __boring_ok_N; case std.Result.Err(__boring_err_N): return std.Result.Err((mapErr)(__boring_err_N)); }`.
+  - Macro invocations allocate unique temp variable names (`__boring_ok_N`, `__boring_err_N`) so nested `propagate` / `propagateMap` calls inside the same function never shadow or collide.
+- **Reference fixture**: `samples/boring/ResultBasics.hx` (exercised by `tests/haxe/Main.hx`) covers `Ok`/`Err` construction and exhaustive `switch`, chained `propagate` calls, cross-domain `propagateMap` wrapping, nested `propagate` calls, and stored/escaping `Result` values (`Array<Result<Int, LeafError>>` and local bindings).
 
 ### Five-Target Lowering Rules
 
@@ -37,8 +37,8 @@ enum Result<T, E> {
 
 Both `throw` (`TThrow`) and `try / catch` (`TTry`) are permanently disallowed in Boring by `packages/compiler/Intercept.hx`:
 
-- **`V04 BannedThrow`**: `throw` is disallowed in Boring (`features/06`). Return `std.Result<T, E>` with `Ok(value)` or `Err(error)`, propagate with `ResultTools.try_(expr)` or `ResultTools.tryMap(expr, mapErr)`, and construct validating types via a static factory `create(...):std.Result<Self, E>`.
-- **`V20 BannedTryCatch`**: `try / catch` is disallowed in Boring (`features/06`). Match `std.Result<T, E>` exhaustively with `switch (result) { case Ok(v): ...; case Err(e): ...; }` or propagate with `ResultTools.try_(expr)` / `ResultTools.tryMap(expr, mapErr)`.
+- **`V04 BannedThrow`**: `throw` is disallowed in Boring (`features/06`). Return `std.Result<T, E>` with `Ok(value)` or `Err(error)`, propagate with `ResultTools.propagate(expr)` or `ResultTools.propagateMap(expr, mapErr)`, and construct validating types via a static factory `create(...):std.Result<Self, E>`.
+- **`V20 BannedTryCatch`**: `try / catch` is disallowed in Boring (`features/06`). Match `std.Result<T, E>` exhaustively with `switch (result) { case Ok(v): ...; case Err(e): ...; }` or propagate with `ResultTools.propagate(expr)` / `ResultTools.propagateMap(expr, mapErr)`.
 
 Every `V04` and `V20` check fires unconditionally on any `TThrow` or `TTry` node inside guarded roots, including typed `haxe.Exception` subclasses and single-domain `try / catch` regions. In the Haxe typed AST, these nodes are `haxe.macro.TypedExprDef.TThrow` and `haxe.macro.TypedExprDef.TTry`.
 
