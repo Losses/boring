@@ -13,7 +13,7 @@ import beep.Ast.TypeAliasDecl;
 import beep.Ast.TypeExpr;
 import beep.Ast.TypeMatchArm;
 import beep.Ast.Visibility;
-import beep.BirWriter;
+import beep.BbcWriter;
 import beep.Vm;
 
 typedef TypeVmConfig = {
@@ -1299,7 +1299,7 @@ class TypeVm {
 	}
 
 	/**
-	 * VM Bootstrap Bridge: compiles a pure Beep module via BirWriter and executes `fnName`
+	 * VM Bootstrap Bridge: compiles a pure Beep module via BbcWriter and executes `fnName`
 	 * on Stage-0 Vm.runFunction in a fuel-metered sandbox, lifting VmValue -> TypeVal.
 	 */
 	public static function evalComptimeFnToLiteral(
@@ -1309,7 +1309,7 @@ class TypeVm {
 		cfg:Null<TypeVmConfig>
 	):Result<TypeVal, TypeVmError> {
 		var eff = cfg == null ? defaultConfig() : cfg;
-		var emitted = BirWriter.emitDefault(mod, false);
+		var emitted = BbcWriter.emitDefault(mod, false);
 		var vmCfg:VmConfig = {
 			maxFuel: eff.maxFuel,
 			maxCallDepth: eff.maxRecursionDepth,
@@ -1374,7 +1374,7 @@ class TypeVm {
 
 	static function sha256Hex16(s:String):String {
 		var digest = Sha256.make(Bytes.ofString(s));
-		return BirWriter.bytesToHex(digest, 8);
+		return BbcWriter.bytesToHex(digest, 8);
 	}
 
 	static function preBakeRecord(val:TypeVal, fields:Array<TypeFieldInfo>, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {

@@ -8,7 +8,7 @@ Beep is a statically typed, value-semantic-first general-purpose language organi
 The Core layer is Beep's primary identity (directly serving `tiqian` and five-target cross-compiled libraries), while Islands & Flows serves as the optional structured concurrency and sandboxing layer. The runtime target boundary divides into two tiers:
 
 1. **Core Pure Value Computation & Codec Layer (6-target strict equivalence)**: BeepVM and the five native `boring` transpilation targets (TypeScript, Kotlin, Rust, Swift, Dart) are strictly equivalent across value types, ADTs, numeric semantics, `std.decimal`, `Result<T, E>`, `@codec` serialization, and the Core conformance test suite.
-2. **Read-Only `boring.ir.*` Shared IR & BeepVM-Specific Runtime Layer**: The standalone `Boring Typer` (Haxe frontend) and standalone `Beep Typer` (Beep frontend and lowering) emit compatible **read-only `boring.ir.*` Typed IR** serialized in the single-version Sectioned Binary `.bir` format (see [`bir-binary.md`](bir-binary.md)). A standalone `BirReader` process exposes only a read-only IR view (excluding live Haxe macro state-machine methods such as `makeExpr`, `onAfterTyping`, and `unify`) for the five rewritten Reflaxe backends with zero `.bir -> .hx` round-tripping. The BeepVM bytecode interpreter (implemented in Boring) additionally provides deterministic `vmFuel` instruction counting, per-island L3 Generational Arenas, and sandboxed isolation for untrusted `.bir` plugins.
+2. **Read-Only `boring.ir.*` Shared IR & BeepVM-Specific Runtime Layer**: The standalone `Boring Typer` (Haxe frontend) and standalone `Beep Typer` (Beep frontend and lowering) emit compatible **read-only `boring.ir.*` Typed IR** serialized in the single-version Sectioned Binary `.bbc` format (see [`bbc-binary.md`](bbc-binary.md)). A standalone `BbcReader` process exposes only a read-only IR view (excluding live Haxe macro state-machine methods such as `makeExpr`, `onAfterTyping`, and `unify`) for the five rewritten Reflaxe backends with zero `.bbc -> .hx` round-tripping. The BeepVM bytecode interpreter (implemented in Boring) additionally provides deterministic `vmFuel` instruction counting, per-island L3 Generational Arenas, and sandboxed isolation for untrusted `.bbc` plugins.
 
 ---
 
@@ -152,7 +152,7 @@ let snapped: Float32 = acc.toF32()
 - Strings are immutable valid UTF-8 / logical UTF-16 sequences with four strongly typed view offsets: `Utf16Offset`, `Utf8Offset`, `CodePointOffset`, and `Grapheme` iteration. Mixing offsets from different views is a compile-time error.
 - On Rust targets, `String` carries no hidden internal `OnceLock` landmark table. Random UTF-16 offset mapping constructs an explicit on-demand zero-copy `Utf16Index` or `Utf16Cursor` view.
 - External integer indices validate boundaries and surrogate pairs via `s.utf16.offset(i) -> Option<Utf16Offset>`. Conversions between views use `s.utf16.toCodePoint(o)` and `s.utf8.toUtf16(o)`. Reusing an offset from one string on another triggers a bounds error in debug/checked mode and prevents silent out-of-bounds access.
-- `std.text` `Grapheme` segmentation (UAX #29) and line-break classification use compiled static **Unicode 18.0.0** paged tables stored in the `.bir` `DATA (0x0005)` section (aligned with `tiqian`).
+- `std.text` `Grapheme` segmentation (UAX #29) and line-break classification use compiled static **Unicode 18.0.0** paged tables stored in the `.bbc` `DATA (0x0005)` section (aligned with `tiqian`).
 - String comparison (`<` and `==`) uses Unicode code-point order consistently across all six targets.
 - Text parsing uses the deterministic code-point `std.text.Scanner` and declarative combinators. Regular expression literal syntax is excluded from the core language.
 
@@ -177,7 +177,7 @@ let snapped: Float32 = acc.toF32()
 
 - Host capabilities are declared with `extern interface`. Each method declares its effect (`pure fn`, `reads fn`, or `writes fn`). BeepVM charges FFI calls at the default FFI fuel rate.
 - **Capability-by-value isolation of write effects**: Interfaces containing `writes fn` methods cannot be stored in island fields or sent in island messages, statically preventing islands from triggering direct external side effects. Ordinary business functions and `fn main` omit the `writes fn` modifier. Generic `impl` capability checking runs unconditionally regardless of field count, and `writerIn` tracks generic type-parameter instantiations so writer capabilities cannot pass through generic containers unchecked.
-- **`@pureHost`**: Permits an external interface with internal read-only caching (such as glyph metrics or layout caches) to enter an island, provided the interface and all of its methods explicitly declare `pure fn` or `reads fn` (zero `writes`, zero `mutSelf`, zero returned writer capabilities). Purity is bounded by an **immutable instance handle** (configuration changes require a new handle). **`@pureHost` and `memoized` are restricted to audited host core/SDK interfaces; untrusted `.bir` plugins declaring `@pureHost` or `memoized` are rejected during verification via typed `.bir` capability flags.**
+- **`@pureHost`**: Permits an external interface with internal read-only caching (such as glyph metrics or layout caches) to enter an island, provided the interface and all of its methods explicitly declare `pure fn` or `reads fn` (zero `writes`, zero `mutSelf`, zero returned writer capabilities). Purity is bounded by an **immutable instance handle** (configuration changes require a new handle). **`@pureHost` and `memoized` are restricted to audited host core/SDK interfaces; untrusted `.bbc` plugins declaring `@pureHost` or `memoized` are rejected during verification via typed `.bbc` capability flags.**
 - **Resource cleanup**: Local resources implement the standard **`Closeable`** interface (splitting fallible `writes fn flush() -> Result<Unit, IoError>` from infallible `writes fn close() -> Unit`) or use the scoped **`withFile`** helper (see Section 1.11).
 - **`@host class`**: Stateful reference handle exported to host languages so host callers invoke methods without Rust-style `mut` infection. Non-Rust targets enforce the `readDepth` + `writing` reentrancy lock at method entry.
 
@@ -199,7 +199,7 @@ let snapped: Float32 = acc.toF32()
 - **Separation of recoverable failures and unrecoverable termination**:
   - Recoverable errors use nominal `Result<T, E>` with `?` propagation (`?` also propagates `Option<T>` inside functions returning `Option<U>`). **`.unwrap()` and `.expect("...")` are permanently forbidden**, along with bare string exceptions. Callers branch with `match`, bind with `let PATTERN = expr else { diverging }`, or propagate with `?`. `fn main` and `@test fn` may use `?` directly to return `Result` (requiring `E: Display`).
   - Error conversion has exactly two canonical forms: declaring **`from Inner -> Variant`** on an enum (fixed type-directed widening) and calling **`.mapErr(...)`** locally.
-  - `panic(msg)` denotes an unrecoverable invariant violation and **never enters `$fault`**. Fault radii differ explicitly by execution tier: untrusted `.bir` plugins inside BeepVM convert `panic` into a **VM Trap**; trusted Rust and Swift native builds **abort** (compatible with `panic = "abort"`); trusted TypeScript, Kotlin, and Dart builds throw an **unrecoverable exception** (without promising `defer` execution).
+  - `panic(msg)` denotes an unrecoverable invariant violation and **never enters `$fault`**. Fault radii differ explicitly by execution tier: untrusted `.bbc` plugins inside BeepVM convert `panic` into a **VM Trap**; trusted Rust and Swift native builds **abort** (compatible with `panic = "abort"`); trusted TypeScript, Kotlin, and Dart builds throw an **unrecoverable exception** (without promising `defer` execution).
 - **Unified pure-value `Result<T, E>` across all six targets**:
   - All internal calls and `@host` public export boundaries lower strictly to pure value `Result<T, E>` with zero exception unwinding. On Swift, the compiler generates a `BeepResult<T, E>` extension providing `toSwiftResult() -> Swift.Result<T, E>` and `get() throws(E) -> T` for host ergonomics.
   - Static `.beep` causal traces and the `BORING_CAPTURE_STACK` debug flag remain available.
@@ -245,10 +245,10 @@ impl Ord for Ic { fn cmp(self, rhs: Ic) -> Ordering = self.count <=> rhs.count }
   - Default module-private (`private` may be written explicitly on module items and `record` fields for clarity).
 - **Sealed construction for records with `private` fields**: A `record` containing at least one `private` field cannot be constructed outside its defining module via record literals or spread construction (`T { ..src }`). External callers construct values through exported smart constructors returning `Result<T, E>`.
 - **No visibility escalation on re-export; canonical identity preserved**: `import pkg.mod { Symbol }` (with optional `Sym as Alias`) and `pub import pkg.mod { Symbol }` (with optional `Foo as Bar`) **never promote `private` or `package` symbols to `pub`** (compile-time error). Aliased re-exports preserve canonical nominal identity (`pkg:mod:Foo`), so diamond re-exports do not split types. `fields(R)` inside `TypeVmEvaluator` never exposes cross-module `private` fields.
-- **Single-file modules and dependency graph rules**: One file equals one module (`1 file = 1 module`). Intra-package mutual imports are permitted (supporting mutually recursive types and functions within a package). Cross-package dependencies and compile-time `const` initialization graphs form strict DAGs, keeping `.bir` incremental compilation and constant evaluation deterministic.
+- **Single-file modules and dependency graph rules**: One file equals one module (`1 file = 1 module`). Intra-package mutual imports are permitted (supporting mutually recursive types and functions within a package). Cross-package dependencies and compile-time `const` initialization graphs form strict DAGs, keeping `.bbc` incremental compilation and constant evaluation deterministic.
 - Target visibility mapping: Rust `pub(self)`/`pub(crate)`/`pub`, Kotlin `private`/`internal`/`public`, TypeScript ES modules, Swift access modifiers, Dart library scope + `_` prefix.
 - Standard-library modules: `std.core`, `std.collections`, `std.bytes`, `std.text`, `std.math`, `std.time`, `std.decimal`, `std.crypto`, `std.json`, `std.codec`, `std.typed`, `std.sys`, `std.sys.testing`, and `std.testing` (first-class `test "name" { ... }` / `@test` and deterministic tick harness).
-- **`std.crypto` incremental hashing signatures** (used by `.bir` header/directory validation and content addressing):
+- **`std.crypto` incremental hashing signatures** (used by `.bbc` header/directory validation and content addressing):
   - `sha256First16(view: BytesView) -> String` (returns the 16-hex-character SHA-256 prefix of a single byte view).
   - `sha256First16Pair(a: BytesView, b: BytesView) -> String` (returns the 16-hex-character SHA-256 prefix of the concatenated views `a || b`, used for `signatureHash = sha256(META || POOL)`).
 
@@ -453,23 +453,23 @@ Every static cycle edge inside `graph { ... }` must declare an explicit **`limit
 - Pushing to `in` ports is always non-blocking and exception-free across `@host`, returning `SendOutcome` (`Sent | EvictedOldest | DroppedNewest | Full`) or `Err(QueueErr)` when `bounded(n)` is full.
 - Unsubscription and release on `out` ports are idempotent and immediately drop callback references to prevent listener leaks.
 
-### 5.2 Single-Version Sectioned Binary `.bir` and Reflaxe Interface Boundary
+### 5.2 Single-Version Sectioned Binary `.bbc` and Reflaxe Interface Boundary
 
-- The standalone frontend Typer emits one **Sectioned Binary `.bir`** file per module (`formatVersion = 1`, Little-Endian; full wire specification in [`bir-binary.md`](bir-binary.md)) plus a `LinkManifest`. `.bir.json` is retained only for `--emit-debug-ir` inspection.
-- **Section layout**: 12-byte header (`Magic "BBIR"`, `formatVersion = 1`, `flags = 0` with unknown bits rejected) + 16-byte/entry Section Directory (`META = 0x0001`, `POOL = 0x0002`, `BODY = 0x0003`, `SMAP = 0x0004`, `DATA = 0x0005`, `EXT_* = 0x0100+` with UTF-8 name headers; duplicate `sectionId` and `u32` offset overflows are rejected).
+- The standalone frontend Typer emits one **Sectioned Binary `.bbc`** file per module (`formatVersion = 1`, Little-Endian; full wire specification in [`bbc-binary.md`](bbc-binary.md)) plus a `LinkManifest`. `.bbc.json` is retained only for `--emit-debug-ir` inspection.
+- **Section layout**: 12-byte header (`Magic "BBBC"`, `formatVersion = 1`, `flags = 0` with unknown bits rejected) + 16-byte/entry Section Directory (`META = 0x0001`, `POOL = 0x0002`, `BODY = 0x0003`, `SMAP = 0x0004`, `DATA = 0x0005`, `EXT_* = 0x0100+` with UTF-8 name headers; duplicate `sectionId` and `u32` offset overflows are rejected).
 - **Incremental cache and constant-pool isolation**: `POOL (0x0002)` stores only interface strings, canonical types, and public spans. Function-body strings and byte constants reside in `BODY.ConstPool`. Downstream type checking reads only `META + POOL` and skips `BODY` and `SMAP` with zero parsing. `signatureHash = sha256First16Pair(metaView, poolView)` excludes `SMAP` and `BODY.ConstPool`, so editing comments, blank lines, or body literals preserves cache hits.
 - **46 native opcodes (`0x01`-`0x2E`)**: Covers Beep IR operations with zero Haxe-specific `null`/`try`/`throw`/`enumIndex`/`enumParameter` nodes. `0x08 const_string` indexes `BODY.ConstPool`, `0x0E field_set` forbids mutating immutable `record` values, `0x15 call` carries `callKind`, and `BODY` local tables include `inout` slots plus `FlowFrame`/`DeferStack` metadata. BeepVM ignores and never executes `META.typeFns` on untrusted plugins.
 - **Large static tables and JVM `<clinit>` guard**: On Kotlin/JVM targets, large static constant tables use chunked initializer functions or runtime decoding from `const_bytes` to stay within the JVM 64 KB `<clinit>` bytecode limit.
-- **Shared read-only `boring.ir.*` facade**: The standalone `Boring Typer` and `Beep Typer` share the read-only `boring.ir.*` Typed IR. `BirReader` loads `.bir` plus Beep metadata extensions (`ownership`, `floatRole`, `nonEscapingMut`) to instantiate read-only `boring.ir.*` views (omitting live macro methods) consumed by the five Reflaxe backends with zero `.bir -> .hx` round-tripping.
+- **Shared read-only `boring.ir.*` facade**: The standalone `Boring Typer` and `Beep Typer` share the read-only `boring.ir.*` Typed IR. `BbcReader` loads `.bbc` plus Beep metadata extensions (`ownership`, `floatRole`, `nonEscapingMut`) to instantiate read-only `boring.ir.*` views (omitting live macro methods) consumed by the five Reflaxe backends with zero `.bbc -> .hx` round-tripping.
 
 ### 5.3 Dual Execution Targets and Security Boundaries
 
 | Dimension | BeepVM (Bytecode VM in Boring) | Five-Target Native Transpilation (`boring`) |
 | --- | --- | --- |
 | Strict equivalence | Core pure value computation & codec layer (value types, ADTs, numerics, `std.decimal`, `Result`, `@codec` across 6 targets) | Identical |
-| Primary role | Dynamic scripts, **untrusted `.bir` plugin sandboxes**, deterministic replay, `vmFuel`, per-island L3 arenas | **Trusted application code**, layout engines, high-performance native runtimes, and the compiler itself |
+| Primary role | Dynamic scripts, **untrusted `.bbc` plugin sandboxes**, deterministic replay, `vmFuel`, per-island L3 arenas | **Trusted application code**, layout engines, high-performance native runtimes, and the compiler itself |
 | Memory & CoW | Self-managed paged linear memory (size-class slab + `LargePage` + per-island L3 arena, zero `unsafe`, zero tracing GC; see [`vm-memory.md`](vm-memory.md)) | Five-target native memory models with compile-time `containsCowContainer` / `markShared()` CoW fast paths |
-| Exceptions & fault radius | Untrusted `.bir` plugins run exclusively in BeepVM; every `panic` turns into a VM Trap and reclaims L2/L3 pages | Trusted app code: Rust/Swift abort; TS/Kotlin/Dart throw unrecoverable exception |
+| Exceptions & fault radius | Untrusted `.bbc` plugins run exclusively in BeepVM; every `panic` turns into a VM Trap and reclaims L2/L3 pages | Trusted app code: Rust/Swift abort; TS/Kotlin/Dart throw unrecoverable exception |
 | Budget model | Deterministic `vmFuel` instruction counting | Cooperative `nativeEpoch` / `CancelToken` |
 
 ---
@@ -484,8 +484,8 @@ The verification suite covers **application and library writeups (`01-29`)**, **
 | `30-34` | Dual Tier-1 target parity, GC CoW hot loops & `MutArray.freeze()`, unified value `Result<T, E>` lowering, cross-Enclave diamond rejection & `flow all`, `@open enum` + `Int(i32)`/`Decimal128` decoding & monomorphization caps |
 | `35-38` | Multi-producer fan-in per-channel backpressure, orphan rule & `newtype` adapters, `TypeVmEvaluator` + `RecordType +/-` + 3-tier Pre-Bake, `std.decimal` decoupling + numeric suffixes + `v1 mixed` floating-point |
 | `39-42` | Trailing-closure middleware layers, generic enum dropdown + open-generic grid + `@structuralDerive` + `CanonicalKey`, slice-committing `checkpoint` + `@on($cancel)` + `defer` + island-boundary `emits`, `tiqian` zero-copy `ReadOnlySlice` + `@pureHost` + `Iso.new` |
-| `43-48` | Production-scale writeups (`tiqian` CJK paragraph layout, system calls, plugin `.bir` loader `47-plugin-host-bir-loader.beep`, type-computed router/ORM `48-type-level-router-and-orm.beep`) |
-| `90-100` | Dual-target standards, CoW semantics, Reflaxe bridge (RB01-RB04), error lowering, cross-Enclave diamond, `@open enum` & monomorphization, `TypeVmEvaluator`, two-tier undo log + slice `checkpoint` + `EdgeQueue` deadlock, interface coherence & capability isolation, single-version Sectioned Binary `.bir` (TLV + `SMAP` + 46 opcodes), grammar conformance G01-G14 |
+| `43-48` | Production-scale writeups (`tiqian` CJK paragraph layout, system calls, plugin `.bbc` loader `47-plugin-host-bbc-loader.beep`, type-computed router/ORM `48-type-level-router-and-orm.beep`) |
+| `90-100` | Dual-target standards, CoW semantics, Reflaxe bridge (RB01-RB04), error lowering, cross-Enclave diamond, `@open enum` & monomorphization, `TypeVmEvaluator`, two-tier undo log + slice `checkpoint` + `EdgeQueue` deadlock, interface coherence & capability isolation, single-version Sectioned Binary `.bbc` (TLV + `SMAP` + 46 opcodes), grammar conformance G01-G14 |
 
 ---
 
@@ -513,14 +513,14 @@ bun run-all.ts --current         # Bun runner for current scenarios and rule sel
 | File / Directory | Purpose |
 | --- | --- |
 | `docs/language-spec.md` | Beep 1.0 Language Specification (this document) |
-| `docs/bir-binary.md` | Sectioned Binary `.bir` (`formatVersion = 1`) wire format specification |
+| `docs/bbc-binary.md` | Sectioned Binary `.bbc` (`formatVersion = 1`) wire format specification |
 | `docs/vm-memory.md` | BeepVM self-managed paged linear memory specification (per-island generational arena, zero `unsafe`, deterministic release) |
 | `docs/index.md` / `docs/implementation-plan.md` | Specification index and engineering implementation roadmap |
 | `core/types.ts`, `core/details.ts` | Compile-time type operations, generic constraints, operator traits, orphan rule, `@structuralDerive`, `CanonicalKey`, and JSON codecs |
 | `core/numstr.ts`, `core/noexcept.ts` | `i32`/`i64`/fixed-width integers, `Decimal128`, `v1 mixed` floating-point, 4-view strings, binary readers/writers, and pure-value `Result<T, E>` |
 | `core/hostif.ts`, `core/sysif.ts` | `extern interface`, `@pureHost`, `ReadOnlySlice`/`Iso.new`, and `std.sys` (including `Fs.withFile`) |
 | `core/runtime.ts`, `core/emits.ts` | Island runtime, two-tier undo log, slice-committing `checkpoint`, `@on($cancel)`, `EdgeQueue` backpressure and deadlock detection, cross-Enclave diamonds, and island-boundary `emits` |
-| `core/astfmt.ts` | Single-version Sectioned Binary `.bir` (46 opcodes, TLV + ULEB128, `SMAP` isolation, directory validation) and `LinkManifest` |
+| `core/astfmt.ts` | Single-version Sectioned Binary `.bbc` (46 opcodes, TLV + ULEB128, `SMAP` isolation, directory validation) and `LinkManifest` |
 | `beep-prototype/scenarios/`, `beep-prototype/selftests/` | Architecture scenarios `30-42` and targeted self-tests `90-100`; full set of 48 `.beep` writeups `01-48` resides in `trywrites/` |
 
 ---

@@ -5,14 +5,14 @@ import std.Console;
 import std.Process;
 import std.Result;
 import beep.Ast.ModuleDecl;
-import beep.BirWriter;
+import beep.BbcWriter;
 import beep.Lexer;
 import beep.Parser;
 import beep.Vm;
 
 /**
  * End-to-end positive and negative assertion suite for Beep bytecode VM (pure Boring).
- * Source -> Lexer -> Parser -> BirWriter -> .bir Bytes -> BirReader.decode -> Vm.runFunction -> Result.
+ * Source -> Lexer -> Parser -> BbcWriter -> .bbc Bytes -> BbcReader.decode -> Vm.runFunction -> Result.
  */
 class VmAssertTest {
 	static var failures:Int = 0;
@@ -52,23 +52,23 @@ class VmAssertTest {
 				0;
 		};
 		if (mod == null) return null;
-		var emitted = BirWriter.emitDefault(mod, false);
+		var emitted = BbcWriter.emitDefault(mod, false);
 		return emitted.bytes;
 	}
 
 	static function expectI32(
-		bir:Null<Bytes>,
+		bbc:Null<Bytes>,
 		fnName:String,
 		args:Array<VmValue>,
 		expected:Int,
 		label:String
 	):Void {
-		if (bir == null) {
+		if (bbc == null) {
 			failures = failures + 1;
-			Console.log("FAIL [NULL BIR] " + label);
+			Console.log("FAIL [NULL BBC] " + label);
 			return;
 		}
-		var res = Vm.runFunction(bir, fnName, args, null);
+		var res = Vm.runFunction(bbc, fnName, args, null);
 		var _r:Int = switch (res) {
 			case Ok(val):
 				var got:Null<Int> = switch (val) {
@@ -88,18 +88,18 @@ class VmAssertTest {
 	}
 
 	static function expectBool(
-		bir:Null<Bytes>,
+		bbc:Null<Bytes>,
 		fnName:String,
 		args:Array<VmValue>,
 		expected:Bool,
 		label:String
 	):Void {
-		if (bir == null) {
+		if (bbc == null) {
 			failures = failures + 1;
-			Console.log("FAIL [NULL BIR] " + label);
+			Console.log("FAIL [NULL BBC] " + label);
 			return;
 		}
-		var res = Vm.runFunction(bir, fnName, args, null);
+		var res = Vm.runFunction(bbc, fnName, args, null);
 		var _r:Int = switch (res) {
 			case Ok(val):
 				var got:Null<Bool> = switch (val) {
@@ -119,19 +119,19 @@ class VmAssertTest {
 	}
 
 	static function expectErr(
-		bir:Null<Bytes>,
+		bbc:Null<Bytes>,
 		fnName:String,
 		args:Array<VmValue>,
 		cfg:Null<VmConfig>,
 		expectedCode:VmErrorCode,
 		label:String
 	):Void {
-		if (bir == null) {
+		if (bbc == null) {
 			failures = failures + 1;
-			Console.log("FAIL [NULL BIR] " + label);
+			Console.log("FAIL [NULL BBC] " + label);
 			return;
 		}
-		var res = Vm.runFunction(bir, fnName, args, cfg);
+		var res = Vm.runFunction(bbc, fnName, args, cfg);
 		var _r:Int = switch (res) {
 			case Ok(val):
 				failures = failures + 1;
@@ -149,32 +149,32 @@ class VmAssertTest {
 
 	public static function main():Void {
 		// 1. Positive: add(3, 4) == 7
-		var birAdd = compile("add.beep", "fn add(a: Int, b: Int) -> Int { a + b }");
-		expectI32(birAdd, "add", [VI32(3), VI32(4)], 7, "add(3, 4)");
+		var bbcAdd = compile("add.beep", "fn add(a: Int, b: Int) -> Int { a + b }");
+		expectI32(bbcAdd, "add", [VI32(3), VI32(4)], 7, "add(3, 4)");
 
 		// 2. Positive: recursive fib(10) == 55
-		var birFib = compile("fib.beep", "fn fib(n: Int) -> Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }");
-		expectI32(birFib, "fib", [VI32(10)], 55, "fib(10)");
+		var bbcFib = compile("fib.beep", "fn fib(n: Int) -> Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }");
+		expectI32(bbcFib, "fib", [VI32(10)], 55, "fib(10)");
 
 		// 3. Positive: while loop sum 1..10 == 55
-		var birSum = compile("sum10.beep", "fn sum10() -> Int { var s = 0; var i = 1; while i <= 10 { s += i; i += 1; } s }");
-		expectI32(birSum, "sum10", [], 55, "sum10()");
+		var bbcSum = compile("sum10.beep", "fn sum10() -> Int { var s = 0; var i = 1; while i <= 10 { s += i; i += 1; } s }");
+		expectI32(bbcSum, "sum10", [], 55, "sum10()");
 
 		// 4. Positive: short-circuit && and ||
-		var birAnd = compile("sc_and.beep", "fn scAnd() -> Bool { false && (1 / 0 == 0) }");
-		expectBool(birAnd, "scAnd", [], false, "false && (1 / 0 == 0)");
+		var bbcAnd = compile("sc_and.beep", "fn scAnd() -> Bool { false && (1 / 0 == 0) }");
+		expectBool(bbcAnd, "scAnd", [], false, "false && (1 / 0 == 0)");
 
-		var birOr = compile("sc_or.beep", "fn scOr() -> Bool { true || (1 / 0 == 0) }");
-		expectBool(birOr, "scOr", [], true, "true || (1 / 0 == 0)");
+		var bbcOr = compile("sc_or.beep", "fn scOr() -> Bool { true || (1 / 0 == 0) }");
+		expectBool(bbcOr, "scOr", [], true, "true || (1 / 0 == 0)");
 
 		// 5. Positive: records (sumPt() == 42 and p.x != p.y)
-		var birRec = compile("rec.beep", "record Pt { x: Int, y: Int } fn sumPt() -> Int { let p = Pt { x: 10, y: 32 }; p.x + p.y } fn diffPt() -> Bool { let p = Pt { x: 10, y: 32 }; p.x != p.y }");
-		expectI32(birRec, "sumPt", [], 42, "sumPt()");
-		expectBool(birRec, "diffPt", [], true, "diffPt() (p.x != p.y)");
+		var bbcRec = compile("rec.beep", "record Pt { x: Int, y: Int } fn sumPt() -> Int { let p = Pt { x: 10, y: 32 }; p.x + p.y } fn diffPt() -> Bool { let p = Pt { x: 10, y: 32 }; p.x != p.y }");
+		expectI32(bbcRec, "sumPt", [], 42, "sumPt()");
+		expectBool(bbcRec, "diffPt", [], true, "diffPt() (p.x != p.y)");
 
 		// 6. Positive: arrays
-		var birArr = compile("arr.beep", "fn second() -> Int { let a = [10, 20, 30]; a[1] }");
-		expectI32(birArr, "second", [], 20, "second()");
+		var bbcArr = compile("arr.beep", "fn second() -> Int { let a = [10, 20, 30]; a[1] }");
+		expectI32(bbcArr, "second", [], 20, "second()");
 
 		// 7. Positive + Negative: L3 Generational Arena
 		var vm = new Vm();
@@ -218,32 +218,32 @@ class VmAssertTest {
 		};
 
 		// 8. Negative: infinite loop with maxFuel = 200 -> VM_FUEL_EXHAUSTED
-		var birInf = compile("inf.beep", "fn inf() -> Int { while true { 1 } 0 }");
+		var bbcInf = compile("inf.beep", "fn inf() -> Int { while true { 1 } 0 }");
 		var fuelCfg:VmConfig = {
 			maxFuel: 200,
 			maxCallDepth: 1024,
 			maxMemoryBytes: 67108864,
 			untrustedPlugin: false
 		};
-		expectErr(birInf, "inf", [], fuelCfg, VM_FUEL_EXHAUSTED, "inf() maxFuel=200");
+		expectErr(bbcInf, "inf", [], fuelCfg, VM_FUEL_EXHAUSTED, "inf() maxFuel=200");
 
 		// 9. Negative: infinite recursion with maxCallDepth = 32 -> VM_STACK_OVERFLOW
-		var birRecInf = compile("recinf.beep", "fn rec(n: Int) -> Int { rec(n + 1) }");
+		var bbcRecInf = compile("recinf.beep", "fn rec(n: Int) -> Int { rec(n + 1) }");
 		var depthCfg:VmConfig = {
 			maxFuel: 100000,
 			maxCallDepth: 32,
 			maxMemoryBytes: 67108864,
 			untrustedPlugin: false
 		};
-		expectErr(birRecInf, "rec", [VI32(0)], depthCfg, VM_STACK_OVERFLOW, "rec(0) maxCallDepth=32");
+		expectErr(bbcRecInf, "rec", [VI32(0)], depthCfg, VM_STACK_OVERFLOW, "rec(0) maxCallDepth=32");
 
 		// 10. Negative: division by zero -> VM_DIV_BY_ZERO
-		var birDiv0 = compile("div0.beep", "fn div0() -> Int { 10 / 0 }");
-		expectErr(birDiv0, "div0", [], null, VM_DIV_BY_ZERO, "div0() 10/0");
+		var bbcDiv0 = compile("div0.beep", "fn div0() -> Int { 10 / 0 }");
+		expectErr(bbcDiv0, "div0", [], null, VM_DIV_BY_ZERO, "div0() 10/0");
 
 		// 11. Negative: explicit panic -> VM_PANIC
-		var birBoom = compile("boom.beep", "fn boom() -> Int { panic(\"boom\"); 0 }");
-		expectErr(birBoom, "boom", [], null, VM_PANIC, "boom() panic(\"boom\")");
+		var bbcBoom = compile("boom.beep", "fn boom() -> Int { panic(\"boom\"); 0 }");
+		expectErr(bbcBoom, "boom", [], null, VM_PANIC, "boom() panic(\"boom\")");
 
 		Console.log("SUMMARY: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

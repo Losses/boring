@@ -1,4 +1,4 @@
-// Trywrite 47: Hot-Reload Plugin Host & Binary `.bir` Incremental Loader
+// Trywrite 47: Hot-Reload Plugin Host & Binary `.bbc` Incremental Loader
 
 import std.sys { Fs, FsError, Clock, Path, Instant, Duration }
 import std.bytes { Bytes, BytesView, ByteReader }
@@ -71,12 +71,12 @@ fn decodePluginEvent(rawJson: String) -> Result<PluginEvent, PluginFault> {
     .mapErr(fn(e: JsonError) => PluginFault.BadJson(e.message))
 }
 
-// 3. Sectioned binary `.bir` header/directory parser (skips BODY)
+// 3. Sectioned binary `.bbc` header/directory parser (skips BODY)
 
-const BBIR_MAGIC: UInt32 = 0x52494242 // ASCII "BBIR" in Little-Endian u32
-const BBIR_FORMAT_VERSION: Int = 1
-const BBIR_HEADER_BYTES: Int64 = 12
-const BBIR_DIR_ENTRY_BYTES: Int64 = 16
+const BBBC_MAGIC: UInt32 = 0x43424242 // ASCII "BBBC" in Little-Endian u32
+const BBBC_FORMAT_VERSION: Int = 1
+const BBBC_HEADER_BYTES: Int64 = 12
+const BBBC_DIR_ENTRY_BYTES: Int64 = 16
 
 const SEC_META: Int = 0x0001
 const SEC_POOL: Int = 0x0002
@@ -95,7 +95,7 @@ record SectionEntry {
   length: UInt32
 }
 
-record BirHeaderIndex {
+record BbcHeaderIndex {
   formatVersion: Int
   flags: Int
   meta: SectionEntry
@@ -114,21 +114,21 @@ fn u32ToIndex(field: String, v: UInt32) -> Result<Int, PluginFault> {
 }
 
 // Parse the 12B Header and 16B Section Directory without reading BODY bytes.
-fn parseBirIndex(bytes: Bytes) -> Result<BirHeaderIndex, PluginFault> {
+fn parseBbcIndex(bytes: Bytes) -> Result<BbcHeaderIndex, PluginFault> {
   let fileLen: Int64 = Int64.from(bytes.length)
-  if fileLen < BBIR_HEADER_BYTES {
-    return Err(PluginFault.BadHeader("file shorter than 12-byte BBIR header"))
+  if fileLen < BBBC_HEADER_BYTES {
+    return Err(PluginFault.BadHeader("file shorter than 12-byte BBBC header"))
   }
 
   let r = ByteReader.fromBytes(bytes)
   let magic: UInt32 = r.u32le().mapErr(fn(_) => PluginFault.BadHeader("cannot read magic"))?
-  if magic != BBIR_MAGIC {
-    return Err(PluginFault.BadHeader("invalid BBIR magic"))
+  if magic != BBBC_MAGIC {
+    return Err(PluginFault.BadHeader("invalid BBBC magic"))
   }
 
   // Lossless widening from UInt16 to Int.
   let version = Int.from(r.u16le().mapErr(fn(_) => PluginFault.BadHeader("cannot read formatVersion"))?)
-  if version != BBIR_FORMAT_VERSION {
+  if version != BBBC_FORMAT_VERSION {
     return Err(PluginFault.UnsupportedFormatVersion(version))
   }
 
@@ -143,9 +143,9 @@ fn parseBirIndex(bytes: Bytes) -> Result<BirHeaderIndex, PluginFault> {
   }
 
   // Checked directory table offset calculation in Int64.
-  let dirBytes = Int64.from(sectionCount).checkedMul(BBIR_DIR_ENTRY_BYTES)
+  let dirBytes = Int64.from(sectionCount).checkedMul(BBBC_DIR_ENTRY_BYTES)
     .mapErr(fn(_) => PluginFault.BadHeader("sectionCount overflow"))?
-  let dirEnd = BBIR_HEADER_BYTES.checkedAdd(dirBytes)
+  let dirEnd = BBBC_HEADER_BYTES.checkedAdd(dirBytes)
     .mapErr(fn(_) => PluginFault.BadHeader("directory size overflow"))?
   if dirEnd > fileLen {
     return Err(PluginFault.BadHeader("section directory exceeds file length"))
@@ -252,7 +252,7 @@ fn parseBirIndex(bytes: Bytes) -> Result<BirHeaderIndex, PluginFault> {
   let pool = poolOpt.okOr(PluginFault.MissingSection(SEC_POOL))?
   let body = bodyOpt.okOr(PluginFault.MissingSection(SEC_BODY))?
 
-  Ok(BirHeaderIndex {
+  Ok(BbcHeaderIndex {
     formatVersion: version,
     flags: containerFlags,
     meta,
@@ -263,7 +263,7 @@ fn parseBirIndex(bytes: Bytes) -> Result<BirHeaderIndex, PluginFault> {
 }
 
 // Flat content hash: SHA-256(META || POOL || BODY)[0..16] over zero-copy BytesView.
-fn computeContentHash(bytes: Bytes, idx: BirHeaderIndex) -> Result<Bytes, PluginFault> {
+fn computeContentHash(bytes: Bytes, idx: BbcHeaderIndex) -> Result<Bytes, PluginFault> {
   let metaStart = u32ToIndex("meta.offset", idx.meta.offset)?
   let metaLen = u32ToIndex("meta.length", idx.meta.length)?
   let poolStart = u32ToIndex("pool.offset", idx.pool.offset)?
@@ -276,7 +276,7 @@ fn computeContentHash(bytes: Bytes, idx: BirHeaderIndex) -> Result<Bytes, Plugin
   Ok(sha256First16Triple(metaView, poolView, bodyView))
 }
 
-fn computeSignatureHash(bytes: Bytes, idx: BirHeaderIndex) -> Result<Bytes, PluginFault> {
+fn computeSignatureHash(bytes: Bytes, idx: BbcHeaderIndex) -> Result<Bytes, PluginFault> {
   let metaStart = u32ToIndex("meta.offset", idx.meta.offset)?
   let metaLen = u32ToIndex("meta.length", idx.meta.length)?
   let poolStart = u32ToIndex("pool.offset", idx.pool.offset)?
@@ -348,12 +348,12 @@ record LoadReport {
     }
   }
 
-  // Incremental `.bir` loader: check META+POOL signature before parsing BODY.
-  fn loadOrReload(mut self, fs: Fs, clock: Clock, birPath: Path) -> Result<LoadReport, PluginFault> {
+  // Incremental `.bbc` loader: check META+POOL signature before parsing BODY.
+  fn loadOrReload(mut self, fs: Fs, clock: Clock, bbcPath: Path) -> Result<LoadReport, PluginFault> {
     let t0 = clock.monotonic()
-    let pathKey = birPath.toString()
-    let raw = fs.read(birPath)?
-    let idx = parseBirIndex(raw)?
+    let pathKey = bbcPath.toString()
+    let raw = fs.read(bbcPath)?
+    let idx = parseBbcIndex(raw)?
     let sigHash = computeSignatureHash(raw, idx)?
     var contentHashOpt: Option<Bytes> = None
 
@@ -382,13 +382,13 @@ record LoadReport {
       Some(ch) => ch,
       None => computeContentHash(raw, idx)?,
     }
-    let module = self.vm.loadBir(raw, idx.meta, idx.pool, idx.body)?
+    let module = self.vm.loadBbc(raw, idx.meta, idx.pool, idx.body)?
     let session = self.vm.instantiateSession(module, self.defaultFuel)?
     let meta = session.meta()
     let pluginId = meta.id()
     let newNameKey = PluginNameKey { raw: pluginId }
 
-    // Reject duplicate plugin IDs owned by a different `.bir` path.
+    // Reject duplicate plugin IDs owned by a different `.bbc` path.
     match self.registryByName.get(newNameKey) {
       Some(other) => {
         if other.pathKey != pathKey {
@@ -473,9 +473,9 @@ fn reloadAndPing(
   host: PluginHost,
   fs: Fs,
   clock: Clock,
-  birPath: Path,
+  bbcPath: Path,
   pluginName: String
 ) -> Result<PluginReply, PluginFault> {
-  let _ = host.loadOrReload(fs, clock, birPath)?
+  let _ = host.loadOrReload(fs, clock, bbcPath)?
   host.dispatchJson(clock, pluginName, "{\"tag\":\"Ping\",\"seq\":1}")
 }

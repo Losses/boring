@@ -1,13 +1,13 @@
 # BeepVM Memory Management and Sandbox Specification
 
-> **Status**: Normative specification (paired with [`beep-bir-binary.md`](beep-bir-binary.md) and [`README.md`](README.md)).
-> **Scope**: BeepVM is written in **Boring** and compiles to five targets: TypeScript, Kotlin, Rust, Swift, and Dart. It manages a paged linear memory layout directly, without relying on a host garbage collector, without a tracing or mark-sweep collector, and with zero `unsafe`. **Untrusted `.bir` plugins must execute inside the BeepVM sandbox (all `panic` paths converge to a VM Trap); five-target native compilation targets trusted application code.**
+> **Status**: Normative specification (paired with [`bbc-binary.md`](bbc-binary.md) and [`README.md`](README.md)).
+> **Scope**: BeepVM is written in **Boring** and compiles to five targets: TypeScript, Kotlin, Rust, Swift, and Dart. It manages a paged linear memory layout directly, without relying on a host garbage collector, without a tracing or mark-sweep collector, and with zero `unsafe`. **Untrusted `.bbc` plugins must execute inside the BeepVM sandbox (all `panic` paths converge to a VM Trap); five-target native compilation targets trusted application code.**
 
 ---
 
 ## 1. Core Design Goals
 
-1. **Host-Independent Deterministic Memory Behavior**: The same `.bir` bytecode exhibits consistent allocation, deallocation, page growth, page reclamation, and quota trigger timing across all five target platforms, independent of host garbage collector scheduling frequency or pause behavior.
+1. **Host-Independent Deterministic Memory Behavior**: The same `.bbc` bytecode exhibits consistent allocation, deallocation, page growth, page reclamation, and quota trigger timing across all five target platforms, independent of host garbage collector scheduling frequency or pause behavior.
 2. **Zero Tracing GC and Zero `unsafe`**: BeepVM relies on three static language invariants to eliminate mark-sweep or tracing collectors and raw pointer operations: **acyclic value semantics (L2 strictly forbids holding raw L3 handles, and L2 closure cycles are statically banned)**, **immediate release on lexical scope exit**, and **single-island confinement of mutable `class` instances**.
 3. **Hard Memory Quotas and Sandbox Isolation**: The host can assign strict limits per VM instance or per island for page size, maximum page count, byte ceiling, call stack depth, and compiled bytecode size. Exceeding any limit returns a deterministic `VmMemoryLimitError` or `VmSandboxLimitError` and never crashes the host process. On `BeepPanic`, BeepVM discards uncommitted transactions and outbox entries and terminates only the offending VM instance.
 4. **Elastic Growth and Shrink**: Memory grows dynamically by page under load and returns whole free pages to the host allocator during idle periods using hysteresis watermarks (`0.0 <= low < high <= 1.0`), avoiding permanent peak retention and allocator thrashing.
@@ -42,7 +42,7 @@ BeepVM partitions runtime values into three tiers matched to distinct lifetime a
   - `flags: u8`: `shared` copy-on-write bit (`SHARED`), frozen state bit, and external-view / read-only markers.
   - `refCount: u32`: Perceus-style exact reference count, maintained on the BeepVM private paged linear heap only.
 - **Saturating `refCount` Semantics**: `refCount` saturates at `0xFFFFFFFF`. Once an object reaches `0xFFFFFFFF`, it becomes a sticky immortal object for which both `incRef` and `decRef` are no-ops, preventing wraparound and use-after-free under extreme fan-out sharing.
-- **Deterministic Release and VM Trap / `BeepPanic` Reclamation**: The compiler emits scope-exit `DROP` / frame-cleanup instructions (`0x25 drop_local`) in `.bir` bytecode. On the BeepVM private paged linear heap, `drop_local` executes an exact RC decrement (unless saturated at `0xFFFFFFFF`); when `refCount` reaches `0`, the slot is reclaimed immediately and the page's `liveObjects` counter is decremented. When a **VM Trap** occurs (such as `BeepPanic` or `VM_FUEL_EXHAUSTED`), BeepVM:
+- **Deterministic Release and VM Trap / `BeepPanic` Reclamation**: The compiler emits scope-exit `DROP` / frame-cleanup instructions (`0x25 drop_local`) in `.bbc` bytecode. On the BeepVM private paged linear heap, `drop_local` executes an exact RC decrement (unless saturated at `0xFFFFFFFF`); when `refCount` reaches `0`, the slot is reclaimed immediately and the page's `liveObjects` counter is decremented. When a **VM Trap** occurs (such as `BeepPanic` or `VM_FUEL_EXHAUSTED`), BeepVM:
   1. Walks each active stack frame's Scope Liveness Map in reverse order to release all live L2 references held by that call stack.
   2. Discards all uncommitted transactions and outbox entries for the trapped execution.
   3. Terminates only the offending VM instance (for untrusted plugin VM instances, directly reclaiming all L2/L3 pages in O(1)) without affecting sibling VM instances or the host process.
@@ -74,7 +74,7 @@ The host supplies `VmMemoryConfig` when instantiating a BeepVM instance:
 | `maxIslandPages` | `Int` | `>= 1` and `<= maxPages` | `256` | Maximum L3 Arena page quota per island, preventing single-island page exhaustion DoS |
 | `maxMemoryBytes` | `Int64` | `>= pageSize * initialPages` | `67108864` (`64 MiB`) | Hard memory byte cap; effective ceiling is `min(maxMemoryBytes, maxPages * pageSize)` |
 | `maxCallDepth` | `Int` | `>= 16` | `1024` | Maximum VM call stack frame depth; overflow traps with `VM_STACK_OVERFLOW` |
-| `maxCompiledBytes` | `Int64` | `>= 65536` | `16777216` (`16 MiB`) | Total byte limit for `.bir -> Flat VM Bytecode` lowering output, preventing bytecode-expansion DoS |
+| `maxCompiledBytes` | `Int64` | `>= 65536` | `16777216` (`16 MiB`) | Total byte limit for `.bbc -> Flat VM Bytecode` lowering output, preventing bytecode-expansion DoS |
 | `shrinkHighWatermark` | `Float` | `0.0 <= low < high <= 1.0` | `0.70` | Free-page ratio threshold above which hysteresis shrink begins |
 | `shrinkLowWatermark` | `Float` | `0.0 <= low < high <= 1.0` | `0.25` | Shrink target: return excess free pages to the host until the free-page ratio approaches this value |
 | `shrinkIdleTicks` | `Int` | `>= 1` | `8` | Consecutive ticks meeting the idle condition before returning pages, avoiding transient thrashing |
@@ -126,7 +126,7 @@ L2 strictly separates two non-overlapping allocation strategies:
 
 ---
 
-## 5. Pure Boring Five-Target Backing Page Carriers and `.bir` Integration
+## 5. Pure Boring Five-Target Backing Page Carriers and `.bbc` Integration
 
 ### 5.1 Unified Backing Page Carriers (Zero `unsafe`)
 
@@ -142,13 +142,13 @@ Each backing page is modeled in Boring as a unified byte/typed-buffer carrier th
 
 ### 5.2 Host-Interop Large Buffers (Zero-Copy Handle Table)
 
-- Large binary buffers provided by the host or shared zero-copy across `@host` boundaries (such as audio frames, glyph tables, or raw `.bir` file bytes) are not copied into the L2 paged heap. They are registered in the VM-side **External Handle Table**.
+- Large binary buffers provided by the host or shared zero-copy across `@host` boundaries (such as audio frames, glyph tables, or raw `.bbc` file bytes) are not copied into the L2 paged heap. They are registered in the VM-side **External Handle Table**.
 - The VM stack and objects hold only a lightweight `ExternalBufHandle` (index plus read-only/length metadata), paired with static non-escaping parameter constraints on `ReadOnlySlice<T>` / `BytesView` so host views cannot escape into island fields or survive across suspension points.
 - The backing storage lifetime of an external handle is owned by the host and excluded from the VM's private `maxPages` quota (the host may configure a separate external byte quota).
 
-### 5.3 `.bir` Bytecode Coordination Requirements
+### 5.3 `.bbc` Bytecode Coordination Requirements
 
-To support deterministic L2 RC/CoW and L3 generational handle safety, `.bir` output produced by the standalone Typer (the `BODY` segment, see [`beep-bir-binary.md`](beep-bir-binary.md)) cooperates through the following runtime instructions and scope metadata:
+To support deterministic L2 RC/CoW and L3 generational handle safety, `.bbc` output produced by the standalone Typer (the `BODY` segment, see [`bbc-binary.md`](bbc-binary.md)) cooperates through the following runtime instructions and scope metadata:
 
 1. **Deterministic Scope `DROP`**: Every local scope and branch exit (including early `return`, error propagation `?`, and `flow` cancellation cleanup paths) emits an exact `DROP <local_slot>` (`0x25 drop_local`) instruction. Slots whose ownership was already moved out on the tail path omit `DROP`.
 2. **`flow fn` Suspension Ownership Handoff and `Frame Liveness Map`**:
@@ -161,11 +161,11 @@ To support deterministic L2 RC/CoW and L3 generational handle safety, `.bir` out
 
 ### 5.4 Sandbox Hardening: Acyclic Closures, HashDoS Seed, Metering, and Host Isolation
 
-Every untrusted `.bir` plugin executes under a `VmSandboxMeter` enforcing the following rules:
+Every untrusted `.bbc` plugin executes under a `VmSandboxMeter` enforcing the following rules:
 
 - **Static Closure-Cycle Ban and Acyclic Recursive Closures**: Direct and mutually recursive closure captures are rejected at compile time. Self- and mutually-recursive closures reference static `fnIdx` entries in the immutable code segment; they do not capture their own heap environment pointer. Escaping closures cannot be stored inside L2 mutable containers (`MutArray`, `MutMap`, or island `state` collections), preserving the acyclic L2 Perceus RC invariant with zero cycle collector required.
 - **CPU Fuel (`vmFuel`) and Linear Builtin Metering**: Every backward branch, function call, and host call decrements `vmFuel`. Every linear-work builtin (`str.concat`, `decode`, `encode`, `Array.sort`, `Bytes.copy`, and similar operations) charges `ceil(workUnits / unitScale)` against `vmFuel` before executing work. Reaching `0` suspends or traps with `VM_FUEL_EXHAUSTED`.
 - **Native Epoch (`nativeEpoch`)**: Host-side cancellation checks a monotonic epoch counter so long-running host callbacks abort promptly.
 - **Exact Memory Metering (`chargeAlloc(bytes)`)**: Every L1, L2, and L3 allocation and every `EdgeQueue` enqueue charges exact payload bytes, accounting for `Bytes`/`Buf` backing lengths, a bounded nesting depth of `64`, and a bounded node count of `10_000`.
-- **HashDoS Protection**: `Map` and `Set` inside BeepVM use SipHash-2-4 keyed with a per-VM-instance CSPRNG 128-bit random seed (or a deterministic seed during replay tests) so untrusted `.bir` plugins cannot trigger offline O(N^2) hash-collision DoS.
-- **Host Isolation**: Untrusted `.bir` modules receive only capabilities explicitly wired into their host sandbox instantiation. `CAP_PURE_HOST` declarations are rejected at load time, and any `panic` (`BeepPanic`) discards uncommitted transactions and outbox entries and terminates only the offending VM instance.
+- **HashDoS Protection**: `Map` and `Set` inside BeepVM use SipHash-2-4 keyed with a per-VM-instance CSPRNG 128-bit random seed (or a deterministic seed during replay tests) so untrusted `.bbc` plugins cannot trigger offline O(N^2) hash-collision DoS.
+- **Host Isolation**: Untrusted `.bbc` modules receive only capabilities explicitly wired into their host sandbox instantiation. `CAP_PURE_HOST` declarations are rejected at load time, and any `panic` (`BeepPanic`) discards uncommitted transactions and outbox entries and terminates only the offending VM instance.

@@ -28,12 +28,12 @@ import beep.Ast.TypeExpr;
 import beep.Ast.UnOp;
 import beep.Ast.Visibility;
 
-typedef BirEmitOptions = {
+typedef BbcEmitOptions = {
 	includeSmap:Bool,
 	untrustedPlugin:Bool
 }
 
-typedef BirEmitResult = {
+typedef BbcEmitResult = {
 	bytes:Bytes,
 	signatureHash:String,
 	bodyHash:String,
@@ -46,13 +46,13 @@ typedef BirEmitResult = {
 	hasSmap:Bool
 }
 
-typedef BirSigDesc = {
+typedef BbcSigDesc = {
 	kind:Int,
 	nameIdx:Int,
 	detailIdx:Int
 }
 
-private typedef BirMetaDecl = {
+private typedef BbcMetaDecl = {
 	declOrder:Int,
 	declKind:Int,
 	namePoolIdx:Int,
@@ -60,26 +60,26 @@ private typedef BirMetaDecl = {
 	isPub:Int
 }
 
-typedef BirBodyConst = {
+typedef BbcBodyConst = {
 	kind:Int,
 	data:Bytes
 }
 
-private typedef BirFnBody = {
+private typedef BbcFnBody = {
 	fnIdx:Int,
 	localCount:Int,
 	inoutMask:Int,
 	code:Bytes
 }
 
-private typedef BirSmapEntry = {
+private typedef BbcSmapEntry = {
 	kind:Int,
 	itemIdx:Int,
 	line:Int,
 	col:Int
 }
 
-private typedef BirSection = {
+private typedef BbcSection = {
 	id:Int,
 	flags:Int,
 	payload:Bytes
@@ -90,15 +90,15 @@ private typedef CodeBuf = {
 }
 
 /**
- * Emits Beep 1.0 Sectioned Binary IR (.bir, formatVersion = 1) directly from Ast.ModuleDecl.
+ * Emits Beep 1.0 Sectioned Binary IR (.bbc, formatVersion = 1) directly from Ast.ModuleDecl.
  * Uses Boring's official haxe.io.Bytes / BytesBuffer / haxe.crypto.Sha256 and std.HashMap.
  */
-class BirWriter {
-	// Magic "BBIR" (0x42, 0x42, 0x49, 0x52 -> LE u32 0x52494242)
+class BbcWriter {
+	// Magic "BBBC" (0x42, 0x42, 0x42, 0x43 -> LE u32 0x43424242)
 	public static inline var MAGIC_0:Int = 0x42;
 	public static inline var MAGIC_1:Int = 0x42;
-	public static inline var MAGIC_2:Int = 0x49;
-	public static inline var MAGIC_3:Int = 0x52;
+	public static inline var MAGIC_2:Int = 0x42;
+	public static inline var MAGIC_3:Int = 0x43;
 
 	public static inline var FORMAT_VERSION:Int = 1;
 	public static inline var HEADER_SIZE:Int = 12;
@@ -162,7 +162,7 @@ class BirWriter {
 	public static inline var SMAP_DECL:Int = 1;
 	public static inline var SMAP_STMT:Int = 2;
 
-	// Native 1-byte opcodes (0x01 - 0x32) from docs/bir-binary.md
+	// Native 1-byte opcodes (0x01 - 0x32) from docs/bbc-binary.md
 	public static inline var OP_NOP:Int = 0x01;
 	public static inline var OP_CONST_UNIT:Int = 0x02;
 	public static inline var OP_CONST_BOOL:Int = 0x03;
@@ -393,22 +393,22 @@ class BirWriter {
 		return sb;
 	}
 
-	public static function emitDefault(mod:ModuleDecl, includeSmap:Bool):BirEmitResult {
+	public static function emitDefault(mod:ModuleDecl, includeSmap:Bool):BbcEmitResult {
 		return emit(mod, {
 			includeSmap: includeSmap,
 			untrustedPlugin: false
 		});
 	}
 
-	public static function emit(mod:ModuleDecl, options:BirEmitOptions):BirEmitResult {
+	public static function emit(mod:ModuleDecl, options:BbcEmitOptions):BbcEmitResult {
 		var poolStrings:Array<String> = [];
 		var poolStringMap = new HashMap<String, Int>();
-		var sigDescs:Array<BirSigDesc> = [];
-		var metaDecls:Array<BirMetaDecl> = [];
-		var bodyConsts:Array<BirBodyConst> = [];
+		var sigDescs:Array<BbcSigDesc> = [];
+		var metaDecls:Array<BbcMetaDecl> = [];
+		var bodyConsts:Array<BbcBodyConst> = [];
 		var bodyConstMap = new HashMap<String, Int>();
-		var fnBodies:Array<BirFnBody> = [];
-		var smapEntries:Array<BirSmapEntry> = [];
+		var fnBodies:Array<BbcFnBody> = [];
+		var smapEntries:Array<BbcSmapEntry> = [];
 		var stmtCounter:Int = 0;
 
 		// Pre-pass: map top-level function names -> fnIdx matching exact lowering order
@@ -781,7 +781,7 @@ class BirWriter {
 		var bodyBytes = bodyBuf.getBytes();
 
 		// Build section list in strict order
-		var sections:Array<BirSection> = [
+		var sections:Array<BbcSection> = [
 			{id: SEC_META, flags: 0, payload: metaBytes},
 			{id: SEC_POOL, flags: 0, payload: poolBytes},
 			{id: SEC_BODY, flags: 0, payload: bodyBytes}

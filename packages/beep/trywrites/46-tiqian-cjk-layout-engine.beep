@@ -335,7 +335,7 @@ fn debugRenderParagraph(
 // 5. Realistic tiqian extras: paged Unicode 18.0.0 DATA table, mmap ReadOnlyBytesBlob,
 //    Utf16Offset typed offsets, and multi-slice `from <param>` borrow return
 
-// Static paged lookup table lowered into `.bir` DATA section (avoids JVM 64KB <clinit> limit).
+// Static paged lookup table lowered into `.bbc` DATA section (avoids JVM 64KB <clinit> limit).
 const UNICODE_18_STAGE1_SHIFT: Int = 8
 const UNICODE_18_STAGE1_LEN: Int = 4352 // 0x110000 >> 8
 

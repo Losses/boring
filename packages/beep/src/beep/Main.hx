@@ -5,14 +5,14 @@ import std.Fs;
 import std.Process;
 import std.Result;
 import beep.Ast.ModuleDecl;
-import beep.BirReader;
-import beep.BirWriter;
+import beep.BbcReader;
+import beep.BbcWriter;
 import beep.Lexer;
 import beep.Parser;
 
 /**
  * CLI driver for Beep 1.0 verification (pure Boring):
- * Lexer.tokenize -> Parser.parse -> BirWriter.emit (with & without SMAP) -> BirReader.read round-trip.
+ * Lexer.tokenize -> Parser.parse -> BbcWriter.emit (with & without SMAP) -> BbcReader.read round-trip.
  */
 class Main {
 	public static function main():Void {
@@ -138,8 +138,8 @@ class Main {
 		if (mod == null) return false;
 
 		// Emit with SMAP and stripped without SMAP
-		var withSmap = BirWriter.emitDefault(mod, true);
-		var stripped = BirWriter.emitDefault(mod, false);
+		var withSmap = BbcWriter.emitDefault(mod, true);
+		var stripped = BbcWriter.emitDefault(mod, false);
 
 		// Verify SMAP stripping invariant
 		if (withSmap.signatureHash != stripped.signatureHash) {
@@ -151,29 +151,29 @@ class Main {
 			return false;
 		}
 
-		// Round-trip validation with BirReader
-		var readWithRes = BirReader.read(withSmap.bytes);
-		var modWith:Null<beep.BirReader.BirModule> = null;
-		var readWithErr:Null<beep.BirReader.BirError> = null;
+		// Round-trip validation with BbcReader
+		var readWithRes = BbcReader.read(withSmap.bytes);
+		var modWith:Null<beep.BbcReader.BbcModule> = null;
+		var readWithErr:Null<beep.BbcReader.BbcError> = null;
 		switch (readWithRes) {
 			case Ok(m): modWith = m;
 			case Err(e): readWithErr = e;
 		}
 		if (readWithErr != null) {
-			Console.log("FAIL " + path + ": BirReader(withSmap) error [" + readWithErr.code + "] at " + readWithErr.offset + ": " + readWithErr.message);
+			Console.log("FAIL " + path + ": BbcReader(withSmap) error [" + readWithErr.code + "] at " + readWithErr.offset + ": " + readWithErr.message);
 			return false;
 		}
 		if (modWith == null) return false;
 
-		var readStrippedRes = BirReader.read(stripped.bytes);
-		var modStripped:Null<beep.BirReader.BirModule> = null;
-		var readStrippedErr:Null<beep.BirReader.BirError> = null;
+		var readStrippedRes = BbcReader.read(stripped.bytes);
+		var modStripped:Null<beep.BbcReader.BbcModule> = null;
+		var readStrippedErr:Null<beep.BbcReader.BbcError> = null;
 		switch (readStrippedRes) {
 			case Ok(m): modStripped = m;
 			case Err(e): readStrippedErr = e;
 		}
 		if (readStrippedErr != null) {
-			Console.log("FAIL " + path + ": BirReader(stripped) error [" + readStrippedErr.code + "] at " + readStrippedErr.offset + ": " + readStrippedErr.message);
+			Console.log("FAIL " + path + ": BbcReader(stripped) error [" + readStrippedErr.code + "] at " + readStrippedErr.offset + ": " + readStrippedErr.message);
 			return false;
 		}
 		if (modStripped == null) return false;

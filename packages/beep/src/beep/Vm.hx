@@ -2,8 +2,8 @@ package beep;
 
 import haxe.io.Bytes;
 import std.Result;
-import beep.BirReader;
-import beep.BirWriter;
+import beep.BbcReader;
+import beep.BbcWriter;
 
 enum VmValue {
 	VUnit;
@@ -66,7 +66,7 @@ private typedef RecordPair = {
 }
 
 /**
- * Pure Boring stack-machine bytecode VM for Beep 1.0 (.bir).
+ * Pure Boring stack-machine bytecode VM for Beep 1.0 (.bbc).
  * Zero std.StringBuf, zero Int/String switch, zero default:, zero loop closures,
  * zero throw/try/catch/unwrap/expect, zero sys.* / Sys.*.
  */
@@ -269,9 +269,9 @@ class Vm {
 	}
 
 	static function evalCmp(kind:Int, a:VmValue, b:VmValue, fnIdx:Int, pc:Int):Result<VmValue, VmError> {
-		if (kind == BirWriter.CMP_EQ) {
+		if (kind == BbcWriter.CMP_EQ) {
 			return Ok(VBool(valuesEqual(a, b)));
-		} else if (kind == BirWriter.CMP_NE) {
+		} else if (kind == BbcWriter.CMP_NE) {
 			return Ok(VBool(!valuesEqual(a, b)));
 		}
 
@@ -296,13 +296,13 @@ class Vm {
 		}
 		var af:Float = aNum;
 		var bf:Float = bNum;
-		if (kind == BirWriter.CMP_LT) {
+		if (kind == BbcWriter.CMP_LT) {
 			return Ok(VBool(af < bf));
-		} else if (kind == BirWriter.CMP_LE) {
+		} else if (kind == BbcWriter.CMP_LE) {
 			return Ok(VBool(af <= bf));
-		} else if (kind == BirWriter.CMP_GT) {
+		} else if (kind == BbcWriter.CMP_GT) {
 			return Ok(VBool(af > bf));
-		} else if (kind == BirWriter.CMP_GE) {
+		} else if (kind == BbcWriter.CMP_GE) {
 			return Ok(VBool(af >= bf));
 		}
 		return mkErr(VM_INVALID_OPCODE, "unknown OP_CMP kind " + kind, fnIdx, pc);
@@ -380,15 +380,15 @@ class Vm {
 	}
 
 	public static function runFunction(
-		birBytes:Bytes,
+		bbcBytes:Bytes,
 		fnName:String,
 		args:Array<VmValue>,
 		cfg:Null<VmConfig>
 	):Result<VmValue, VmError> {
 		var effCfg = cfg == null ? defaultConfig() : cfg;
-		var decRes = BirReader.decode(birBytes);
-		var mod:Null<BirDecodedModule> = null;
-		var decErr:Null<BirError> = null;
+		var decRes = BbcReader.decode(bbcBytes);
+		var mod:Null<BbcDecodedModule> = null;
+		var decErr:Null<BbcError> = null;
 		switch (decRes) {
 			case Ok(m):
 				mod = m;
@@ -401,15 +401,15 @@ class Vm {
 			return mkErr(VM_LOAD_ERROR, decErr.code + ": " + decErr.message, -1, decErr.offset);
 		}
 		if (mod == null) {
-			return mkErr(VM_LOAD_ERROR, "failed to decode .bir module", -1, 0);
+			return mkErr(VM_LOAD_ERROR, "failed to decode .bbc module", -1, 0);
 		}
-		var dm:BirDecodedModule = mod;
+		var dm:BbcDecodedModule = mod;
 
 		// Enforce untrusted plugin capability policy
 		if (effCfg.untrustedPlugin) {
 			var di = 0;
 			while (di < dm.metaDecls.length) {
-				if ((dm.metaDecls[di].capFlags & BirWriter.CAP_PURE_HOST) != 0) {
+				if ((dm.metaDecls[di].capFlags & BbcWriter.CAP_PURE_HOST) != 0) {
 					return mkErr(VM_UNTRUSTED_CAP, "untrusted plugin carries CAP_PURE_HOST", -1, 0);
 				}
 				di = di + 1;
@@ -476,21 +476,21 @@ class Vm {
 			var op = code.get(pc);
 			pc = pc + 1;
 
-			if (op == BirWriter.OP_NOP) {
+			if (op == BbcWriter.OP_NOP) {
 				// no-op
-			} else if (op == BirWriter.OP_CONST_UNIT) {
+			} else if (op == BbcWriter.OP_CONST_UNIT) {
 				stack.push(VUnit);
-			} else if (op == BirWriter.OP_CONST_BOOL) {
+			} else if (op == BbcWriter.OP_CONST_BOOL) {
 				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_BOOL truncated", curFnIdx, opPc);
 				var bv = code.get(pc) != 0;
 				pc = pc + 1;
 				stack.push(VBool(bv));
-			} else if (op == BirWriter.OP_CONST_I32 || op == BirWriter.OP_CONST_I64 || op == BirWriter.OP_CONST_U64) {
+			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_U64) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_INT truncated", curFnIdx, opPc);
 				var iv = readU32LE(code, pc);
 				pc = pc + 4;
 				stack.push(VI32(iv));
-			} else if (op == BirWriter.OP_CONST_F64 || op == BirWriter.OP_CONST_F32) {
+			} else if (op == BbcWriter.OP_CONST_F64 || op == BbcWriter.OP_CONST_F32) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_FLOAT truncated", curFnIdx, opPc);
 				var cIdx = readU32LE(code, pc);
 				pc = pc + 4;
@@ -499,7 +499,7 @@ class Vm {
 				var rawF = rawFBytes.getString(0, rawFBytes.length);
 				var parsedF = Std.parseFloat(rawF);
 				stack.push(VF64(parsedF));
-			} else if (op == BirWriter.OP_CONST_STRING || op == BirWriter.OP_CONST_DECIMAL128 || op == BirWriter.OP_CONST_BYTES) {
+			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_DECIMAL128 || op == BbcWriter.OP_CONST_BYTES) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_STRING truncated", curFnIdx, opPc);
 				var sIdx = readU32LE(code, pc);
 				pc = pc + 4;
@@ -509,19 +509,19 @@ class Vm {
 				memUsed = memUsed + sv.length;
 				if (memUsed > effCfg.maxMemoryBytes) return mkErr(VM_MEMORY_LIMIT, "memory limit exceeded", curFnIdx, opPc);
 				stack.push(VString(sv));
-			} else if (op == BirWriter.OP_CONST_FN) {
+			} else if (op == BbcWriter.OP_CONST_FN) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_FN truncated", curFnIdx, opPc);
 				var targetFnIdx = readU32LE(code, pc);
 				pc = pc + 4;
 				if (targetFnIdx < 0 || targetFnIdx >= dm.functions.length) return mkErr(VM_INDEX_OOB, "fn index OOB", curFnIdx, opPc);
 				stack.push(VFn(targetFnIdx));
-			} else if (op == BirWriter.OP_LOCAL_GET) {
+			} else if (op == BbcWriter.OP_LOCAL_GET) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_LOCAL_GET truncated", curFnIdx, opPc);
 				var slot = readU32LE(code, pc);
 				pc = pc + 4;
 				ensureLocal(locals, slot);
 				stack.push(locals[slot]);
-			} else if (op == BirWriter.OP_LOCAL_SET || op == BirWriter.OP_LOCAL_LET) {
+			} else if (op == BbcWriter.OP_LOCAL_SET || op == BbcWriter.OP_LOCAL_LET) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_LOCAL_SET/LET truncated", curFnIdx, opPc);
 				var slot = readU32LE(code, pc);
 				pc = pc + 4;
@@ -529,11 +529,11 @@ class Vm {
 				var val = stack.pop();
 				ensureLocal(locals, slot);
 				locals[slot] = val;
-			} else if (op == BirWriter.OP_DROP_LOCAL) {
+			} else if (op == BbcWriter.OP_DROP_LOCAL) {
 				if (stack.length > 0) stack.pop();
-			} else if (op == BirWriter.OP_MOVE_LOCAL) {
+			} else if (op == BbcWriter.OP_MOVE_LOCAL) {
 				if (stack.length == 0) return mkErr(VM_TYPE_ERROR, "stack underflow on move", curFnIdx, opPc);
-			} else if (op == BirWriter.OP_ADD || op == BirWriter.OP_SUB || op == BirWriter.OP_MUL || op == BirWriter.OP_DIV || op == BirWriter.OP_REM) {
+			} else if (op == BbcWriter.OP_ADD || op == BbcWriter.OP_SUB || op == BbcWriter.OP_MUL || op == BbcWriter.OP_DIV || op == BbcWriter.OP_REM) {
 				if (stack.length < 2) return mkErr(VM_TYPE_ERROR, "stack underflow on arithmetic op", curFnIdx, opPc);
 				var rhs = stack.pop();
 				var lhs = stack.pop();
@@ -566,13 +566,13 @@ class Vm {
 				if (!lhsOk || !rhsOk) {
 					return mkErr(VM_TYPE_ERROR, "arithmetic requires numeric operands", curFnIdx, opPc);
 				}
-				if (op == BirWriter.OP_ADD) {
+				if (op == BbcWriter.OP_ADD) {
 					stack.push(isIntPair ? VI32(li32 + ri32) : VF64(lf64 + rf64));
-				} else if (op == BirWriter.OP_SUB) {
+				} else if (op == BbcWriter.OP_SUB) {
 					stack.push(isIntPair ? VI32(li32 - ri32) : VF64(lf64 - rf64));
-				} else if (op == BirWriter.OP_MUL) {
+				} else if (op == BbcWriter.OP_MUL) {
 					stack.push(isIntPair ? VI32(li32 * ri32) : VF64(lf64 * rf64));
-				} else if (op == BirWriter.OP_DIV) {
+				} else if (op == BbcWriter.OP_DIV) {
 					if (isIntPair) {
 						if (ri32 == 0) return mkErr(VM_DIV_BY_ZERO, "integer division by zero", curFnIdx, opPc);
 						stack.push(VI32(Std.int(li32 / ri32)));
@@ -589,7 +589,7 @@ class Vm {
 						stack.push(VF64(lf64 % rf64));
 					}
 				}
-			} else if (op == BirWriter.OP_NEG) {
+			} else if (op == BbcWriter.OP_NEG) {
 				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_NEG", curFnIdx, opPc);
 				var uv = stack.pop();
 				var negI = asI32Val(uv);
@@ -601,7 +601,7 @@ class Vm {
 				} else {
 					return mkErr(VM_TYPE_ERROR, "OP_NEG requires numeric operand", curFnIdx, opPc);
 				}
-			} else if (op == BirWriter.OP_LOGIC_NOT) {
+			} else if (op == BbcWriter.OP_LOGIC_NOT) {
 				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_LOGIC_NOT", curFnIdx, opPc);
 				var nv = stack.pop();
 				var nb = asBoolVal(nv);
@@ -609,7 +609,7 @@ class Vm {
 					return mkErr(VM_TYPE_ERROR, "OP_LOGIC_NOT requires Bool", curFnIdx, opPc);
 				}
 				stack.push(VBool(!nb));
-			} else if (op == BirWriter.OP_CMP) {
+			} else if (op == BbcWriter.OP_CMP) {
 				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CMP missing kind byte", curFnIdx, opPc);
 				var cmpKind = code.get(pc);
 				pc = pc + 1;
@@ -620,7 +620,7 @@ class Vm {
 				var cmpErr = errOf(cmpRes);
 				if (cmpErr != null) return Err(cmpErr);
 				stack.push(okOf(cmpRes, VUnit));
-			} else if (op == BirWriter.OP_JUMP) {
+			} else if (op == BbcWriter.OP_JUMP) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_JUMP truncated", curFnIdx, opPc);
 				var target = readU32LE(code, pc);
 				pc = pc + 4;
@@ -630,7 +630,7 @@ class Vm {
 					if (fuel <= 0) return mkErr(VM_FUEL_EXHAUSTED, "fuel exhausted on backward jump", curFnIdx, opPc);
 				}
 				pc = target;
-			} else if (op == BirWriter.OP_BRANCH_TRUE || op == BirWriter.OP_BRANCH_FALSE) {
+			} else if (op == BbcWriter.OP_BRANCH_TRUE || op == BbcWriter.OP_BRANCH_FALSE) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_BRANCH truncated", curFnIdx, opPc);
 				var target = readU32LE(code, pc);
 				pc = pc + 4;
@@ -641,7 +641,7 @@ class Vm {
 					return mkErr(VM_TYPE_ERROR, "branch condition must be Bool", curFnIdx, opPc);
 				}
 				var condBool:Bool = condB;
-				var shouldJump = (op == BirWriter.OP_BRANCH_TRUE) ? condBool : !condBool;
+				var shouldJump = (op == BbcWriter.OP_BRANCH_TRUE) ? condBool : !condBool;
 				if (shouldJump) {
 					if (target < 0 || target > code.length) return mkErr(VM_INDEX_OOB, "branch target OOB", curFnIdx, opPc);
 					if (target <= opPc) {
@@ -650,7 +650,7 @@ class Vm {
 					}
 					pc = target;
 				}
-			} else if (op == BirWriter.OP_CALL) {
+			} else if (op == BbcWriter.OP_CALL) {
 				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CALL truncated", curFnIdx, opPc);
 				var argCount = readU32LE(code, pc);
 				// typeArgCount skipped (erased at runtime)
@@ -703,7 +703,7 @@ class Vm {
 				code = curFn.code;
 				pc = 0;
 				locals = newLocals;
-			} else if (op == BirWriter.OP_RETURN) {
+			} else if (op == BbcWriter.OP_RETURN) {
 				var retVal = stack.length > 0 ? stack.pop() : VUnit;
 				if (frames.length == 0) {
 					return Ok(retVal);
@@ -715,7 +715,7 @@ class Vm {
 				pc = callerFrame.pc;
 				locals = callerFrame.locals;
 				stack.push(retVal);
-			} else if (op == BirWriter.OP_MAKE_RECORD) {
+			} else if (op == BbcWriter.OP_MAKE_RECORD) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MAKE_RECORD truncated", curFnIdx, opPc);
 				var fCount = readU32LE(code, pc);
 				pc = pc + 4;
@@ -744,7 +744,7 @@ class Vm {
 				memUsed = memUsed + fCount * 16;
 				if (memUsed > effCfg.maxMemoryBytes) return mkErr(VM_MEMORY_LIMIT, "memory limit exceeded", curFnIdx, opPc);
 				stack.push(VRecord(keys, vals));
-			} else if (op == BirWriter.OP_FIELD_GET) {
+			} else if (op == BbcWriter.OP_FIELD_GET) {
 				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FIELD_GET truncated", curFnIdx, opPc);
 				var fPoolIdx = readU32LE(code, pc);
 				// fConstIdx skipped
@@ -770,7 +770,7 @@ class Vm {
 				if (!found) {
 					return mkErr(VM_FIELD_NOT_FOUND, "field not found: " + fieldName, curFnIdx, opPc);
 				}
-			} else if (op == BirWriter.OP_FIELD_SET) {
+			} else if (op == BbcWriter.OP_FIELD_SET) {
 				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FIELD_SET truncated", curFnIdx, opPc);
 				var fPoolIdx = readU32LE(code, pc);
 				pc = pc + 8;
@@ -796,7 +796,7 @@ class Vm {
 				if (!updated) {
 					return mkErr(VM_FIELD_NOT_FOUND, "field not found for set: " + fieldName, curFnIdx, opPc);
 				}
-			} else if (op == BirWriter.OP_MAKE_ARRAY) {
+			} else if (op == BbcWriter.OP_MAKE_ARRAY) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MAKE_ARRAY truncated", curFnIdx, opPc);
 				var count = readU32LE(code, pc);
 				pc = pc + 4;
@@ -815,7 +815,7 @@ class Vm {
 				memUsed = memUsed + count * 16;
 				if (memUsed > effCfg.maxMemoryBytes) return mkErr(VM_MEMORY_LIMIT, "memory limit exceeded", curFnIdx, opPc);
 				stack.push(VArray(items));
-			} else if (op == BirWriter.OP_INDEX_GET) {
+			} else if (op == BbcWriter.OP_INDEX_GET) {
 				if (stack.length < 2) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_INDEX_GET", curFnIdx, opPc);
 				var idxVal = stack.pop();
 				var arrVal = stack.pop();
@@ -829,7 +829,7 @@ class Vm {
 				}
 				if (idx < 0 || idx >= items.length) return mkErr(VM_INDEX_OOB, "array index OOB: " + idx, curFnIdx, opPc);
 				stack.push(items[idx]);
-			} else if (op == BirWriter.OP_INDEX_SET) {
+			} else if (op == BbcWriter.OP_INDEX_SET) {
 				if (stack.length < 3) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_INDEX_SET", curFnIdx, opPc);
 				var idxVal = stack.pop();
 				var arrVal = stack.pop();
@@ -844,21 +844,21 @@ class Vm {
 				}
 				if (idx < 0 || idx >= items.length) return mkErr(VM_INDEX_OOB, "array index OOB: " + idx, curFnIdx, opPc);
 				items[idx] = newVal;
-			} else if (op == BirWriter.OP_PANIC) {
+			} else if (op == BbcWriter.OP_PANIC) {
 				var msg = stack.length > 0 ? valueToString(stack.pop()) : "panic";
 				return mkErr(VM_PANIC, msg, curFnIdx, opPc);
-			} else if (op == BirWriter.OP_FLOW_BEGIN) {
+			} else if (op == BbcWriter.OP_FLOW_BEGIN) {
 				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FLOW_BEGIN truncated", curFnIdx, opPc);
 				pc = pc + 8;
 				flowDepth = flowDepth + 1;
-			} else if (op == BirWriter.OP_FLOW_END) {
+			} else if (op == BbcWriter.OP_FLOW_END) {
 				if (flowDepth > 0) flowDepth = flowDepth - 1;
-			} else if (op == BirWriter.OP_FLOW_SPAWN) {
+			} else if (op == BbcWriter.OP_FLOW_SPAWN) {
 				// Cooperative stub: target remains on stack as handle
-			} else if (op == BirWriter.OP_FLOW_CANCEL) {
+			} else if (op == BbcWriter.OP_FLOW_CANCEL) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FLOW_CANCEL truncated", curFnIdx, opPc);
 				pc = pc + 4;
-			} else if (op == BirWriter.OP_FLOW_JOIN) {
+			} else if (op == BbcWriter.OP_FLOW_JOIN) {
 				// Cooperative stub: handle resolves to itself on stack
 			} else {
 				return mkErr(VM_INVALID_OPCODE, "invalid/unsupported opcode 0x" + StringTools.hex(op, 2), curFnIdx, opPc);

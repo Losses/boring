@@ -3,16 +3,16 @@ package beep;
 import haxe.io.Bytes;
 import std.HashMap;
 import std.Result;
-import beep.BirWriter.BirSigDesc;
-import beep.BirWriter.BirBodyConst;
+import beep.BbcWriter.BbcSigDesc;
+import beep.BbcWriter.BbcBodyConst;
 
-typedef BirError = {
+typedef BbcError = {
 	code:String,
 	message:String,
 	offset:Int
 }
 
-typedef BirSectionEntry = {
+typedef BbcSectionEntry = {
 	sectionId:Int,
 	sectionFlags:Int,
 	offset:Int,
@@ -20,7 +20,7 @@ typedef BirSectionEntry = {
 	reserved:Int
 }
 
-typedef BirMetaDeclInfo = {
+typedef BbcMetaDeclInfo = {
 	declOrder:Int,
 	declKind:Int,
 	namePoolIdx:Int,
@@ -28,18 +28,18 @@ typedef BirMetaDeclInfo = {
 	isPub:Bool
 }
 
-typedef BirSigInfo = BirSigDesc;
+typedef BbcSigInfo = BbcSigDesc;
 
-typedef BirFnSummary = {
+typedef BbcFnSummary = {
 	fnIdx:Int,
 	localCount:Int,
 	inoutMask:Int,
 	codeLength:Int
 }
 
-typedef BirDecodedConst = BirBodyConst;
+typedef BbcDecodedConst = BbcBodyConst;
 
-typedef BirDecodedFn = {
+typedef BbcDecodedFn = {
 	name:String,
 	fnIdx:Int,
 	paramCount:Int,
@@ -48,18 +48,18 @@ typedef BirDecodedFn = {
 	code:Bytes
 }
 
-typedef BirDecodedModule = {
+typedef BbcDecodedModule = {
 	formatVersion:Int,
 	flags:Int,
 	sectionCount:Int,
-	sections:Array<BirSectionEntry>,
+	sections:Array<BbcSectionEntry>,
 	moduleNameIdx:Int,
 	moduleName:String,
-	metaDecls:Array<BirMetaDeclInfo>,
+	metaDecls:Array<BbcMetaDeclInfo>,
 	poolStrings:Array<String>,
-	poolSigs:Array<BirSigInfo>,
-	bodyConsts:Array<BirDecodedConst>,
-	functions:Array<BirDecodedFn>,
+	poolSigs:Array<BbcSigInfo>,
+	bodyConsts:Array<BbcDecodedConst>,
+	functions:Array<BbcDecodedFn>,
 	hasSmap:Bool,
 	smapFile:Null<String>,
 	smapEntryCount:Int,
@@ -68,18 +68,18 @@ typedef BirDecodedModule = {
 	contentHash:String
 }
 
-typedef BirModule = {
+typedef BbcModule = {
 	formatVersion:Int,
 	flags:Int,
 	sectionCount:Int,
-	sections:Array<BirSectionEntry>,
+	sections:Array<BbcSectionEntry>,
 	moduleNameIdx:Int,
 	moduleName:String,
-	decls:Array<BirMetaDeclInfo>,
+	decls:Array<BbcMetaDeclInfo>,
 	poolStrings:Array<String>,
-	poolSigs:Array<BirSigInfo>,
+	poolSigs:Array<BbcSigInfo>,
 	bodyConstCount:Int,
-	functions:Array<BirFnSummary>,
+	functions:Array<BbcFnSummary>,
 	hasSmap:Bool,
 	smapFile:Null<String>,
 	smapEntryCount:Int,
@@ -89,11 +89,11 @@ typedef BirModule = {
 }
 
 /**
- * Strict validator and reader for Beep 1.0 Sectioned Binary IR (.bir, formatVersion = 1).
+ * Strict validator and reader for Beep 1.0 Sectioned Binary IR (.bbc, formatVersion = 1).
  * Uses Boring's official haxe.io.Bytes, std.HashMap, and std.Result.
  */
-class BirReader {
-	static function mkErr(code:String, message:String, offset:Int):Result<BirDecodedModule, BirError> {
+class BbcReader {
+	static function mkErr(code:String, message:String, offset:Int):Result<BbcDecodedModule, BbcError> {
 		return Err({
 			code: code,
 			message: message,
@@ -151,10 +151,10 @@ class BirReader {
 			| (bytes.get(pos + 3) << 24);
 	}
 
-	public static function read(bytes:Bytes):Result<BirModule, BirError> {
+	public static function read(bytes:Bytes):Result<BbcModule, BbcError> {
 		var res = decode(bytes);
-		var dm:Null<BirDecodedModule> = null;
-		var err:Null<BirError> = null;
+		var dm:Null<BbcDecodedModule> = null;
+		var err:Null<BbcError> = null;
 		switch (res) {
 			case Err(e):
 				err = e;
@@ -167,15 +167,15 @@ class BirReader {
 		if (dm == null) {
 			return Err({code: "INTERNAL_ERROR", message: "null decoded module", offset: 0});
 		}
-		return Ok(decodedToBirModule(dm));
+		return Ok(decodedToBbcModule(dm));
 	}
 
-	static function decodedToBirModule(dm:BirDecodedModule):BirModule {
-		var fns:Array<BirFnSummary> = [];
+	static function decodedToBbcModule(dm:BbcDecodedModule):BbcModule {
+		var fns:Array<BbcFnSummary> = [];
 		var fi = 0;
 		while (fi < dm.functions.length) {
 			var df = dm.functions[fi];
-			var s:BirFnSummary = {
+			var s:BbcFnSummary = {
 				fnIdx: df.fnIdx,
 				localCount: df.localCount,
 				inoutMask: df.inoutMask,
@@ -184,7 +184,7 @@ class BirReader {
 			fns.push(s);
 			fi = fi + 1;
 		}
-		var mod:BirModule = {
+		var mod:BbcModule = {
 			formatVersion: dm.formatVersion,
 			flags: dm.flags,
 			sectionCount: dm.sectionCount,
@@ -206,24 +206,24 @@ class BirReader {
 		return mod;
 	}
 
-	public static function decode(bytes:Bytes):Result<BirDecodedModule, BirError> {
-		if (bytes == null || bytes.length < BirWriter.HEADER_SIZE) {
-			return mkErr("TRUNCATED_HEADER", "file shorter than 12-byte BBIR header", 0);
+	public static function decode(bytes:Bytes):Result<BbcDecodedModule, BbcError> {
+		if (bytes == null || bytes.length < BbcWriter.HEADER_SIZE) {
+			return mkErr("TRUNCATED_HEADER", "file shorter than 12-byte BBBC header", 0);
 		}
 		if ((bytes.length & 3) != 0) {
 			return mkErr("FILE_UNALIGNED", "file length must be a multiple of 4 bytes", bytes.length);
 		}
 
 		// 1. Header validation
-		if (bytes.get(0) != BirWriter.MAGIC_0
-			|| bytes.get(1) != BirWriter.MAGIC_1
-			|| bytes.get(2) != BirWriter.MAGIC_2
-			|| bytes.get(3) != BirWriter.MAGIC_3) {
-			return mkErr("BAD_MAGIC", "expected ASCII BBIR magic at offset 0", 0);
+		if (bytes.get(0) != BbcWriter.MAGIC_0
+			|| bytes.get(1) != BbcWriter.MAGIC_1
+			|| bytes.get(2) != BbcWriter.MAGIC_2
+			|| bytes.get(3) != BbcWriter.MAGIC_3) {
+			return mkErr("BAD_MAGIC", "expected ASCII BBBC magic at offset 0", 0);
 		}
 
 		var formatVersion = readU16LE(bytes, 4);
-		if (formatVersion != BirWriter.FORMAT_VERSION) {
+		if (formatVersion != BbcWriter.FORMAT_VERSION) {
 			return mkErr("BAD_VERSION", "unsupported formatVersion " + formatVersion + ", expected 1", 4);
 		}
 
@@ -243,29 +243,29 @@ class BirReader {
 		}
 
 		// 2. Section Directory validation
-		var dirEnd = BirWriter.HEADER_SIZE + BirWriter.DIR_ENTRY_SIZE * sectionCount;
+		var dirEnd = BbcWriter.HEADER_SIZE + BbcWriter.DIR_ENTRY_SIZE * sectionCount;
 		if (bytes.length < dirEnd) {
-			return mkErr("TRUNCATED_DIR", "file shorter than section directory (" + dirEnd + " bytes)", BirWriter.HEADER_SIZE);
+			return mkErr("TRUNCATED_DIR", "file shorter than section directory (" + dirEnd + " bytes)", BbcWriter.HEADER_SIZE);
 		}
 
-		var sections:Array<BirSectionEntry> = [];
+		var sections:Array<BbcSectionEntry> = [];
 		var seenIds = new HashMap<Int, Bool>();
 		var prevEnd = dirEnd;
-		var metaEntry:Null<BirSectionEntry> = null;
-		var poolEntry:Null<BirSectionEntry> = null;
-		var bodyEntry:Null<BirSectionEntry> = null;
-		var smapEntry:Null<BirSectionEntry> = null;
+		var metaEntry:Null<BbcSectionEntry> = null;
+		var poolEntry:Null<BbcSectionEntry> = null;
+		var bodyEntry:Null<BbcSectionEntry> = null;
+		var smapEntry:Null<BbcSectionEntry> = null;
 
 		var i = 0;
 		while (i < sectionCount) {
-			var ePos = BirWriter.HEADER_SIZE + i * BirWriter.DIR_ENTRY_SIZE;
+			var ePos = BbcWriter.HEADER_SIZE + i * BbcWriter.DIR_ENTRY_SIZE;
 			var secId = readU16LE(bytes, ePos);
 			var secFlags = readU16LE(bytes, ePos + 2);
 			var secOffset = readU32LE(bytes, ePos + 4);
 			var secLength = readU32LE(bytes, ePos + 8);
 			var secReserved = readU32LE(bytes, ePos + 12);
 
-			if ((secFlags & ~BirWriter.SEC_FLAG_OPTIONAL) != 0) {
+			if ((secFlags & ~BbcWriter.SEC_FLAG_OPTIONAL) != 0) {
 				return mkErr("BAD_SECTION_FLAGS", "reserved sectionFlags bits 1..15 must be 0", ePos + 2);
 			}
 			if (secReserved != 0) {
@@ -303,7 +303,7 @@ class BirReader {
 				padPos = padPos + 1;
 			}
 
-			var entry:BirSectionEntry = {
+			var entry:BbcSectionEntry = {
 				sectionId: secId,
 				sectionFlags: secFlags,
 				offset: secOffset,
@@ -313,25 +313,25 @@ class BirReader {
 			sections.push(entry);
 			prevEnd = secOffset + secLength;
 
-			if (secId == BirWriter.SEC_META) {
+			if (secId == BbcWriter.SEC_META) {
 				metaEntry = entry;
-			} else if (secId == BirWriter.SEC_POOL) {
+			} else if (secId == BbcWriter.SEC_POOL) {
 				poolEntry = entry;
-			} else if (secId == BirWriter.SEC_BODY) {
+			} else if (secId == BbcWriter.SEC_BODY) {
 				bodyEntry = entry;
-			} else if (secId == BirWriter.SEC_SMAP) {
+			} else if (secId == BbcWriter.SEC_SMAP) {
 				smapEntry = entry;
-			} else if (secId == BirWriter.SEC_DATA) {
+			} else if (secId == BbcWriter.SEC_DATA) {
 				// Optional known section
 			} else {
-				if ((secFlags & BirWriter.SEC_FLAG_OPTIONAL) == 0) {
+				if ((secFlags & BbcWriter.SEC_FLAG_OPTIONAL) == 0) {
 					return mkErr("UNKNOWN_REQUIRED_SECTION", "unknown required sectionId " + secId, ePos);
 				}
 			}
 			i = i + 1;
 		}
 
-		var finalAlignedEnd = BirWriter.align4(prevEnd);
+		var finalAlignedEnd = BbcWriter.align4(prevEnd);
 		if (finalAlignedEnd != bytes.length) {
 			return mkErr("TRAILING_BYTES", "unexpected trailing bytes after final aligned section", prevEnd);
 		}
@@ -384,7 +384,7 @@ class BirReader {
 		if (sigCount < 0) {
 			return mkErr("POOL_BAD_COUNT", "POOL sigCount out of range", poolEntry.offset + pCur);
 		}
-		var poolSigs:Array<BirSigInfo> = [];
+		var poolSigs:Array<BbcSigInfo> = [];
 		i = 0;
 		while (i < sigCount) {
 			if (pCur + 9 > poolBytes.length) {
@@ -425,7 +425,7 @@ class BirReader {
 		if (declCount < 0) {
 			return mkErr("META_BAD_COUNT", "META declCount out of range", metaEntry.offset + 4);
 		}
-		var decls:Array<BirMetaDeclInfo> = [];
+		var decls:Array<BbcMetaDeclInfo> = [];
 		i = 0;
 		while (i < declCount) {
 			if (mCur + 12 > metaBytes.length) {
@@ -440,7 +440,7 @@ class BirReader {
 			if (namePoolIdx < 0 || namePoolIdx >= poolStrings.length) {
 				return mkErr("META_INDEX_OOB", "META namePoolIdx out of bounds", metaEntry.offset + mCur);
 			}
-			if ((flags & BirWriter.FLAG_UNTRUSTED_PLUGIN) != 0 && (capFlags & BirWriter.CAP_PURE_HOST) != 0) {
+			if ((flags & BbcWriter.FLAG_UNTRUSTED_PLUGIN) != 0 && (capFlags & BbcWriter.CAP_PURE_HOST) != 0) {
 				return mkErr("UNTRUSTED_PURE_HOST", "untrusted plugin declaration carries CAP_PURE_HOST", metaEntry.offset + mCur);
 			}
 			decls.push({
@@ -462,7 +462,7 @@ class BirReader {
 		i = 0;
 		while (i < poolSigs.length) {
 			var sd = poolSigs[i];
-			if (sd.kind == BirWriter.SIG_FN) {
+			if (sd.kind == BbcWriter.SIG_FN) {
 				fnSigNames.push(poolStrings[sd.nameIdx]);
 				fnSigParams.push(countFnParams(poolStrings[sd.detailIdx]));
 			}
@@ -479,7 +479,7 @@ class BirReader {
 		if (bodyConstCount < 0) {
 			return mkErr("BODY_BAD_COUNT", "BODY constCount out of range", bodyEntry.offset);
 		}
-		var bodyConsts:Array<BirDecodedConst> = [];
+		var bodyConsts:Array<BbcDecodedConst> = [];
 		i = 0;
 		while (i < bodyConstCount) {
 			if (bCur + 5 > bodyBytes.length) {
@@ -506,7 +506,7 @@ class BirReader {
 		if (fnCount < 0) {
 			return mkErr("BODY_BAD_COUNT", "BODY fnCount out of range", bodyEntry.offset + bCur);
 		}
-		var functions:Array<BirDecodedFn> = [];
+		var functions:Array<BbcDecodedFn> = [];
 		i = 0;
 		while (i < fnCount) {
 			if (bCur + 16 > bodyBytes.length) {
@@ -566,9 +566,9 @@ class BirReader {
 		}
 
 		// 7. Compute incremental SHA-256 hashes (first 16 bytes / 32 hex chars)
-		var signatureHash = BirWriter.sha256Prefix16Hex([metaBytes, poolBytes]);
-		var bodyHash = BirWriter.sha256Prefix16Hex([bodyBytes]);
-		var contentHash = BirWriter.sha256Prefix16Hex([metaBytes, poolBytes, bodyBytes]);
+		var signatureHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes]);
+		var bodyHash = BbcWriter.sha256Prefix16Hex([bodyBytes]);
+		var contentHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes, bodyBytes]);
 
 		return Ok({
 			formatVersion: formatVersion,

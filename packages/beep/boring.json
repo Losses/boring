@@ -20,7 +20,7 @@
         "beep.Vm",
         "beep.TypeVm",
         "beep.ParserAssertTest",
-        "beep.BirAssertTest",
+        "beep.BbcAssertTest",
         "beep.VmAssertTest",
         "beep.TypeVmAssertTest"
       ]
