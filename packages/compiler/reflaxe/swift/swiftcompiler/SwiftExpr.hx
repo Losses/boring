@@ -6707,7 +6707,7 @@ class SwiftExpr {
                     } else if (statementArms && switch (stripWrap(s).expr) { case TBinop(OpAssign, l, r) if (assignTarget(l) == assignmentValue(l, r)): true; case _: false; }) {
                         valueIsReturn = false;
                         value = "()";
-                    } else if (statementArms && switch (stripWrap(s).expr) { case TIf(_, _, _): true; case _: false; }) {
+                    } else if (statementArms && switch (stripWrap(s).expr) { case TIf(_, _, _) | TSwitch(_, _, _): true; case _: false; }) {
                         valueIsReturn = false;
                         value = null;
                         for (line in stmtLines(s, depth))
