@@ -175,6 +175,8 @@ class DartExpr {
 
     var currentResultParams:Null<{ok:Type, err:Type}> = null;
     final unboxedResultLocals:Map<Int, Bool> = [];
+    /** Local functions returning std.Result lowered to unboxed T + throw. */
+    final directResultLocals:Map<Int, Bool> = [];
     var resultTempCounter:Int = 0;
     static final posFileCache:Map<String, String> = [];
 
@@ -1016,7 +1018,11 @@ class DartExpr {
                         optionalInferred.set(v.id, true);
                     }
                     var initText = switch (init.expr) {
-                        case TFunction(fn): functionLiteralNamed(v.name, fn);
+                        case TFunction(fn):
+                            if (DartType.isStdResultType(fn.t)) {
+                                directResultLocals.set(v.id, true);
+                            }
+                            functionLiteralNamed(v.name, fn);
                         default: expr(init);
                     };
                     if (isIntOrLongType(emittedType(init)) && isFloatType(v.t))
@@ -1026,7 +1032,11 @@ class DartExpr {
                     ];
                 }
                 var initText = switch (init.expr) {
-                    case TFunction(fn): functionLiteralNamed(v.name, fn);
+                    case TFunction(fn):
+                        if (DartType.isStdResultType(fn.t)) {
+                            directResultLocals.set(v.id, true);
+                        }
+                        functionLiteralNamed(v.name, fn);
                     default:
                         if (DartType.isStdResultType(v.t) && !unboxedResultLocals.exists(v.id) && isResultReturningCall(init)) {
                             materializeResultCall(init);
@@ -6438,7 +6448,7 @@ class DartExpr {
                     case TField(_, FEnum(_, _)): false;
                     // Function-value calls (e.g. `block()` where `block: () -> Result<T, E>`)
                     // already return BoringResult directly rather than throwing.
-                    case TLocal(_): false;
+                    case TLocal(v): directResultLocals.exists(v.id);
                     case TField(_, FInstance(_, _, cf)) | TField(_, FStatic(_, cf)) | TField(_, FAnon(cf)):
                         switch (cf.get().kind) {
                             case FMethod(_): true;

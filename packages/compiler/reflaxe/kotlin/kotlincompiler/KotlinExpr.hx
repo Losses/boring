@@ -1588,7 +1588,16 @@ class KotlinExpr {
                 final ctor = isStdResultCtorCall(ret);
                 if (ctor != null) {
                     if (ctor.name == "Ok") {
-                        return [indent(depth) + "return " + expr(ctor.arg)];
+                        final rp = KotlinType.stdResultParams(currentReturnType);
+                        var okText = expr(ctor.arg);
+                        if (rp != null) {
+                            final argPresence = presenceFor(ctor.arg);
+                            okText = KotlinCoerce.coerce(
+                                lowerTextPresence(okText, argPresence, ctor.arg.pos),
+                                returnDest(isNullType(rp.ok))
+                            );
+                        }
+                        return [indent(depth) + "return " + okText];
                     }
                     imports.requireBoringErr();
                     final site = resultSiteLabel(ret.pos);
