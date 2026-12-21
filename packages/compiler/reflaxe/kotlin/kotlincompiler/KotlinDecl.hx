@@ -301,31 +301,15 @@ class KotlinDecl {
             for (f in funcFields)
                 if (!f.isStatic && !StaticFunctionMarkers.isMarked(f.field)) f.field.name
         ];
-        final bodyDirectAssigned:Map<String, Bool> = [];
-        if (constructorFunc != null && constructorFunc.expr != null) {
-            final stmts = switch (constructorFunc.expr.expr) {
-                case TBlock(ss): ss;
-                case _: [constructorFunc.expr];
-            };
-            for (s in stmts) {
-                switch (s.expr) {
-                    case TBinop(OpAssign, {expr: TField({expr: TConst(TThis)}, FInstance(_, _, cf))}, {expr: TLocal(v)})
-                        if (cf.get().name == v.name):
-                        bodyDirectAssigned.set(v.name, true);
-                    case _:
-                }
-            }
-        }
         for (v in remainingVars) {
             if (v.isStatic) {
                 continue;
             }
-            final ctorArg = constructorFunc != null ? Lambda.find(constructorFunc.args, a -> a.name == v.field.name) : null;
-            final boundary = ctorArg != null
-                && ((!bodyDirectAssigned.exists(v.field.name))
-                    || (isNullType(ctorArg.type)
-                        && !isNullType(v.field.type)
-                        && DefaultArgExpander.defaultAt(cls, constructorFunc.field.name, ctorArg.index) == null));
+            final boundary = constructorFunc != null && Lambda.exists(constructorFunc.args, a -> a.name == v.field.name)
+                && isNullType(Lambda.find(constructorFunc.args, a -> a.name == v.field.name).type)
+                && !isNullType(v.field.type)
+                && DefaultArgExpander.defaultAt(cls, constructorFunc.field.name,
+                    Lambda.find(constructorFunc.args, a -> a.name == v.field.name).index) == null;
             if ((constructorArgNames.exists(v.field.name) && !boundary) || isGetterOnlyProperty(v.field)) {
                 continue;
             }
@@ -1087,21 +1071,6 @@ class KotlinDecl {
         if (ctor.args.length == 0)
             return "";
         final params:Array<String> = [];
-        final bodyDirectAssigned:Map<String, Bool> = [];
-        if (ctor.expr != null) {
-            final stmts = switch (ctor.expr.expr) {
-                case TBlock(ss): ss;
-                case _: [ctor.expr];
-            };
-            for (s in stmts) {
-                switch (s.expr) {
-                    case TBinop(OpAssign, {expr: TField({expr: TConst(TThis)}, FInstance(_, _, cf))}, {expr: TLocal(v)})
-                        if (cf.get().name == v.name):
-                        bodyDirectAssigned.set(v.name, true);
-                    case _:
-                }
-            }
-        }
         for (a in ctor.args) {
             var isField = false;
             var isFinal = true;
@@ -1116,13 +1085,11 @@ class KotlinDecl {
                     break;
                 }
             }
-            final directAssign = bodyDirectAssigned.exists(a.name);
             final boundary = isField
-                && ((!directAssign)
-                    || (fieldType != null
-                        && !isNullType(fieldType)
-                        && isNullType(a.type)
-                        && DefaultArgExpander.defaultAt(cls, ctor.field.name, a.index) == null));
+                && fieldType != null
+                && !isNullType(fieldType)
+                && isNullType(a.type)
+                && DefaultArgExpander.defaultAt(cls, ctor.field.name, a.index) == null;
             // A required Null<T> constructor parameter cannot be a Kotlin
             // property parameter when the stored field is non-null. Keep the
             // nullable boundary parameter separate from the initialized field.

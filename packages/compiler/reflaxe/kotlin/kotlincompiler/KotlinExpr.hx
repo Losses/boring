@@ -3146,7 +3146,9 @@ class KotlinExpr {
             // The `is` pattern smart-casts the subject to the variant, so
             // payload captures read as properties on it. Arms separate by
             // newline; Kotlin `when` takes no comma between arms.
-            final patterns = [for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name];
+            final patterns = [
+                for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name + (isStdRes ? "<*>" : "")
+            ];
             out.push("    " + patterns.join(", ") + " -> " + arm[0]);
             for (i in 1...arm.length) {
                 out.push("    " + arm[i]);
