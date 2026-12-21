@@ -4278,9 +4278,13 @@ class RustExpr {
                                                     case TEnum(_, params) if (params.length >= 1): params[0];
                                                     case _: null;
                                                 };
-                                                final finalPropagated = (initOkType != null && isNullType(initOkType) && !isNullType(last.t))
-                                                    ? "(" + propagated + ").unwrap()"
-                                                    : propagated;
+                                                final finalPropagated = if (initOkType != null && isNullType(initOkType) && !isNullType(last.t)) {
+                                                    "(" + propagated + ").unwrap()";
+                                                } else if (initOkType != null && !isNullType(initOkType) && isNullType(last.t)) {
+                                                    "Some(" + propagated + ")";
+                                                } else {
+                                                    propagated;
+                                                };
                                                 if (stmts.length == 2) {
                                                     return finalPropagated;
                                                 }
