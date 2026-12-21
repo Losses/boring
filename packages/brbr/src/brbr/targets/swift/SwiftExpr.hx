@@ -1,0 +1,1988 @@
+package brbr.targets.swift;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrMetaEntry;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrSymtab;
+import bir.IrQueries;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeUtil;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+import brbr.policy.Destination;
+import brbr.policy.Destination.DestinationRole;
+import brbr.policy.FloatPrecision;
+import brbr.policy.PolicyQueries;
+import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayOptionality;
+import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPresenceFact;
+import brbr.targets.swift.SwiftDecl.SwiftExprHooks;
+
+typedef SwiftIntStringEntry = {
+	id:Int,
+	value:String
+}
+
+typedef SwiftStringBoolEntry = {
+	key:String,
+	value:Bool
+}
+
+typedef SwiftIntBoolEntry = {
+	id:Int,
+	value:Bool
+}
+
+typedef SwiftStructLookupFn = String->Null<bir.IrAst.IrTypedefDecl>;
+
+/**
+ * Pure Boring statement and expression emitter for the Swift target.
+ *
+ * Operates directly on structured `bir.IrExpr` / `bir.IrTypes` / `brbr.ir.IrView`
+ * with instance-based state and typed array registries. All type assignability,
+ * cast classification, bridge matching, and transparent-cast checks delegate to
+ * stateless `bir.IrQueries`.
+ */
+class SwiftExpr {
+	public final imports:SwiftImports;
+	public final types:SwiftType;
+	public final view:IrView;
+	public final ctx:CompileContext;
+	public final fallibility:SwiftFallibility;
+	public final inoutParams:SwiftInoutParams;
+	public final interop:SwiftInterop;
+	public final accessGrants:AccessGrants;
+
+	var structLookup:Null<SwiftStructLookupFn>;
+	var decodeBoundary:Bool;
+	var currentClass:Null<IrClassDecl>;
+	var currentModule:String;
+	var currentFieldName:Null<String>;
+	var currentFuncThrows:Bool;
+	var currentFuncReturnsOptional:Bool;
+	var currentFuncReturnType:Null<IrType>;
+	var valueTypeReceiverId:Int;
+	var valueTypeReceiverName:String;
+	var tempCounter:Int;
+	var scopedBridgeCounter:Int;
+
+	final localNames:Array<SwiftIntStringEntry>;
+	final reservedNames:Array<String>;
+	final mutatedParamNames:Array<String>;
+	final mutatedVarIds:Array<Int>;
+	final usedVarIds:Array<Int>;
+	final declaredLocalIds:Array<Int>;
+
+	public function new(
+		imports:SwiftImports,
+		types:SwiftType,
+		view:IrView,
+		ctx:CompileContext,
+		?fallibility:SwiftFallibility,
+		?inoutParams:SwiftInoutParams,
+		?interop:SwiftInterop,
+		?accessGrants:AccessGrants,
+		?structLookup:SwiftStructLookupFn
+	) {
+		this.imports = imports;
+		this.types = types;
+		this.view = view;
+		this.ctx = ctx;
+		this.fallibility = fallibility != null ? fallibility : new SwiftFallibility();
+		this.inoutParams = inoutParams != null ? inoutParams : new SwiftInoutParams();
+		this.interop = interop != null ? interop : new SwiftInterop();
+		this.accessGrants = accessGrants != null ? accessGrants : new AccessGrants();
+		this.structLookup = structLookup;
+
+		this.decodeBoundary = false;
+		this.currentClass = null;
+		this.currentModule = imports.selfModule;
+		this.currentFieldName = null;
+		this.currentFuncThrows = false;
+		this.currentFuncReturnsOptional = false;
+		this.currentFuncReturnType = null;
+		this.valueTypeReceiverId = -1;
+		this.valueTypeReceiverName = "";
+		this.tempCounter = 0;
+		this.scopedBridgeCounter = 0;
+
+		this.localNames = [];
+		this.reservedNames = [];
+		this.mutatedParamNames = [];
+		this.mutatedVarIds = [];
+		this.usedVarIds = [];
+		this.declaredLocalIds = [];
+	}
+
+	public function setStructLookup(fn:Null<SwiftStructLookupFn>):Void {
+		this.structLookup = fn;
+	}
+
+	/** Builds the SwiftExprHooks record consumed by SwiftDecl. */
+	public function hooks():SwiftExprHooks {
+		return {
+			rawExpression: rawExpression,
+			topLevelStatements: topLevelStatements,
+			functionBody: functionBody,
+			constructorBody: constructorBody,
+			valueTypeConstructorBody: valueTypeConstructorBody,
+			valueTypeFunctionBody: valueTypeFunctionBody,
+			setDecodeBoundary: setDecodeBoundary,
+			reserveName: reserveName,
+			bindLocalName: bindLocalName,
+			shadowMutatedParams: shadowMutatedParams,
+			scanUnusedLocals: scanUnusedLocals,
+			parameterIsMutated: parameterIsMutated,
+			containsThrowingCall: containsThrowingCall,
+			isIntType: isIntType,
+			isFloatLeafType: isFloatLeafType,
+			intToFloatText: intToFloatText
+		};
+	}
+
+	// ------------------------------------------------------------------
+	// SwiftExprHooks implementation
+	// ------------------------------------------------------------------
+
+	public function setDecodeBoundary(active:Bool):Void {
+		this.decodeBoundary = active;
+	}
+
+	public function reserveName(name:String):Void {
+		if (name != null && name.length > 0 && reservedNames.indexOf(name) < 0) {
+			reservedNames.push(name);
+		}
+	}
+
+	public function bindLocalName(v:IrVar, name:String):Void {
+		setIntString(localNames, v.id, name);
+		reserveName(name);
+	}
+
+	public function localNameOf(v:IrVar):String {
+		var mapped = findIntString(localNames, v.id);
+		if (mapped != null) {
+			return mapped;
+		}
+		if (v.id == valueTypeReceiverId && valueTypeReceiverName.length > 0) {
+			return valueTypeReceiverName;
+		}
+		var escaped = SwiftNameEscape.escape(v.name);
+		return escaped;
+	}
+
+	public function parameterIsMutated(name:String):Bool {
+		return mutatedParamNames.indexOf(name) >= 0;
+	}
+
+	public function shadowMutatedParams(args:Array<IrVar>, indentLevel:Int):Array<String> {
+		var out:Array<String> = [];
+		var pad = indent(indentLevel);
+		var i = 0;
+		while (i < args.length) {
+			var p = args[i];
+			var pName = localNameOf(p);
+			if (mutatedParamNames.indexOf(pName) >= 0 || mutatedVarIds.indexOf(p.id) >= 0) {
+				if (!p.isInout) {
+					out.push(pad + "var " + pName + " = " + pName);
+				}
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	public function scanUnusedLocals(body:Null<IrExpr>, prefix:String):Void {
+		clearIntArray(usedVarIds);
+		clearIntArray(declaredLocalIds);
+		clearIntArray(mutatedVarIds);
+		while (mutatedParamNames.length > 0) {
+			mutatedParamNames.pop();
+		}
+		if (body == null) {
+			return;
+		}
+		scanExprUsage(body, true);
+		if (prefix != null && prefix.length > 0) {
+			reserveName(prefix);
+		}
+	}
+
+	public function rawExpression(e:IrExpr):String {
+		return expr(e);
+	}
+
+	public function topLevelStatements(e:IrExpr):String {
+		var lines = stmtLines(e, 0);
+		return lines.join("\n");
+	}
+
+	public function functionBody(cls:IrClassDecl, f:IrField, func:IrFunc, indentLevel:Int):Array<String> {
+		resetBodyState(cls, f.name, func);
+		var i = 0;
+		while (i < func.args.length) {
+			var a = func.args[i];
+			bindLocalName(a, SwiftNameEscape.escape(a.name));
+			i = i + 1;
+		}
+		collectMutatedVars(func.body, func.args);
+		var lines:Array<String> = [];
+		var shadows = shadowMutatedParams(func.args, indentLevel);
+		var si = 0;
+		while (si < shadows.length) {
+			lines.push(shadows[si]);
+			si = si + 1;
+		}
+		if (func.body == null) {
+			return lines;
+		}
+		var bodyLines = blockBodyLines(func.body, indentLevel, !isVoidType(func.retTy));
+		var bi = 0;
+		while (bi < bodyLines.length) {
+			lines.push(bodyLines[bi]);
+			bi = bi + 1;
+		}
+		return lines;
+	}
+
+	public function constructorBody(
+		cls:IrClassDecl,
+		className:String,
+		f:IrField,
+		func:IrFunc,
+		isValueType:Bool
+	):Array<String> {
+		resetBodyState(cls, f.name, func);
+		var i = 0;
+		while (i < func.args.length) {
+			var a = func.args[i];
+			bindLocalName(a, SwiftNameEscape.escape(a.name));
+			i = i + 1;
+		}
+		collectMutatedVars(func.body, func.args);
+		var lines:Array<String> = [];
+		var shadows = shadowMutatedParams(func.args, 2);
+		var si = 0;
+		while (si < shadows.length) {
+			lines.push(shadows[si]);
+			si = si + 1;
+		}
+		if (func.body == null) {
+			return lines;
+		}
+		var bodyLines = blockBodyLines(func.body, 2, false);
+		var bi = 0;
+		while (bi < bodyLines.length) {
+			lines.push(bodyLines[bi]);
+			bi = bi + 1;
+		}
+		return lines;
+	}
+
+	public function valueTypeConstructorBody(cls:IrClassDecl, f:IrField, func:IrFunc):Array<String> {
+		return constructorBody(cls, cls.name, f, func, true);
+	}
+
+	public function valueTypeFunctionBody(cls:IrClassDecl, f:IrField, func:IrFunc, recvName:String):Array<String> {
+		resetBodyState(cls, f.name, func);
+		this.valueTypeReceiverName = recvName != null && recvName.length > 0 ? recvName : "self";
+		var i = 0;
+		while (i < func.args.length) {
+			var a = func.args[i];
+			var name = SwiftNameEscape.escape(a.name);
+			bindLocalName(a, name);
+			if (i == 0 && (a.name == "this" || a.name == "self")) {
+				this.valueTypeReceiverId = a.id;
+			}
+			i = i + 1;
+		}
+		collectMutatedVars(func.body, func.args);
+		var lines:Array<String> = [];
+		var shadows = shadowMutatedParams(func.args, 2);
+		var si = 0;
+		while (si < shadows.length) {
+			lines.push(shadows[si]);
+			si = si + 1;
+		}
+		if (func.body == null) {
+			return lines;
+		}
+		var bodyLines = blockBodyLines(func.body, 2, !isVoidType(func.retTy));
+		var bi = 0;
+		while (bi < bodyLines.length) {
+			lines.push(bodyLines[bi]);
+			bi = bi + 1;
+		}
+		return lines;
+	}
+
+	// ------------------------------------------------------------------
+	// Type predicates
+	// ------------------------------------------------------------------
+
+	public function isIntType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TInt(_): true;
+			case TAbstract(fullName, _, _) if (fullName == "Int" || fullName == "StdTypes.Int" || fullName == "UInt" || fullName == "StdTypes.UInt"): true;
+			case _: false;
+		};
+	}
+
+	public function isFloatLeafType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TFloat(_): true;
+			case TAbstract(fullName, _, _) if (fullName == "Float" || fullName == "StdTypes.Float"): true;
+			case _: false;
+		};
+	}
+
+	public function intToFloatText(text:String):String {
+		var target = FloatPrecision.isF32(ctx) ? "Float" : "Double";
+		return target + "(" + text + ")";
+	}
+
+	function isStringType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TString: true;
+			case TClass(fullName, _) if (fullName == "String"): true;
+			case _: false;
+		};
+	}
+
+	function isBoolType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TBool: true;
+			case TAbstract(fullName, _, _) if (fullName == "Bool" || fullName == "StdTypes.Bool"): true;
+			case _: false;
+		};
+	}
+
+	function isVoidType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TVoid: true;
+			case TAbstract(fullName, _, _) if (fullName == "Void" || fullName == "StdTypes.Void"): true;
+			case _: false;
+		};
+	}
+
+	function isOptionalType(t:IrType):Bool {
+		return IrQueries.isNullable(t, view.symtab);
+	}
+
+	function floatTypeName():String {
+		return FloatPrecision.isF32(ctx) ? "Float" : "Double";
+	}
+
+	// ------------------------------------------------------------------
+	// Fallibility inspection
+	// ------------------------------------------------------------------
+
+	public function containsThrowingCall(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(_), ELocal(_), ETypeExpr(_), EBreak, EContinue:
+				false;
+			case EThrow(_):
+				true;
+			case ECall(callee, args):
+				if (calleeCanThrow(callee)) {
+					return true;
+				}
+				if (containsThrowingCall(callee)) {
+					return true;
+				}
+				anyThrows(args);
+			case ENew(classFullName, _, args):
+				var mod = moduleOf(classFullName);
+				var clsName = shortNameOf(classFullName);
+				if (fallibility.callThrows(mod, clsName, "new", false)) {
+					return true;
+				}
+				anyThrows(args);
+			case EArray(target, index):
+				containsThrowingCall(target) || containsThrowingCall(index);
+			case EBinOp(_, lhs, rhs):
+				containsThrowingCall(lhs) || containsThrowingCall(rhs);
+			case EUnOp(_, _, operand):
+				containsThrowingCall(operand);
+			case EField(target, _, _):
+				containsThrowingCall(target);
+			case EVar(_, init):
+				init != null && containsThrowingCall(init);
+			case EBlock(stmts):
+				anyThrows(stmts);
+			case EIf(cond, thenBranch, elseBranch):
+				containsThrowingCall(cond)
+				|| containsThrowingCall(thenBranch)
+				|| (elseBranch != null && containsThrowingCall(elseBranch));
+			case ERangeFor(_, startExpr, endExpr, body):
+				containsThrowingCall(startExpr) || containsThrowingCall(endExpr) || containsThrowingCall(body);
+			case EWhile(cond, body, _):
+				containsThrowingCall(cond) || containsThrowingCall(body);
+			case ESwitch(subject, cases, defaultBody, _):
+				if (containsThrowingCall(subject)) {
+					return true;
+				}
+				var i = 0;
+				while (i < cases.length) {
+					if (containsThrowingCall(cases[i].body)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				defaultBody != null && containsThrowingCall(defaultBody);
+			case ETry(body, catches):
+				var i = 0;
+				while (i < catches.length) {
+					if (containsThrowingCall(catches[i].body)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EReturn(value):
+				value != null && containsThrowingCall(value);
+			case ECast(inner, _, _):
+				containsThrowingCall(inner);
+			case EArrayDecl(elements):
+				anyThrows(elements);
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (containsThrowingCall(fields[i].expr)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EMeta(_, inner), EEnumIndex(inner), EEnumParameter(inner, _, _, _):
+				containsThrowingCall(inner);
+			case EFunction(_):
+				false;
+		};
+	}
+
+	function anyThrows(items:Array<IrExpr>):Bool {
+		var i = 0;
+		while (i < items.length) {
+			if (containsThrowingCall(items[i])) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	function calleeCanThrow(callee:IrExpr):Bool {
+		return switch (callee.kind) {
+			case EField(target, fieldName, isStatic):
+				if (isStatic) {
+					switch (target.kind) {
+						case ETypeExpr(fullName):
+							var mod = moduleOf(fullName);
+							var cls = shortNameOf(fullName);
+							if (fullName == "std.Fs" || fullName == "std.Process") {
+								var hk = hostEdgeKeyFor(fullName, fieldName);
+								if (hk != null && SwiftHostEdges.doesThrow(hk)) {
+									return true;
+								}
+							}
+							fallibility.callThrows(mod, cls, fieldName, true);
+						case _:
+							false;
+					}
+				} else {
+					if (SwiftFallibility.isStringBufMethodCall(target, fieldName, view.symtab)) {
+						return true;
+					}
+					switch (IrQueries.follow(target.ty, view.symtab)) {
+						case TClass(fullName, _):
+							fallibility.callThrows(moduleOf(fullName), shortNameOf(fullName), fieldName, false);
+						case _:
+							false;
+					}
+				}
+			case ELocal(v):
+				SwiftType.isThrowingThunk(v.ty, view.symtab);
+			case _:
+				false;
+		};
+	}
+
+	// ------------------------------------------------------------------
+	// Cast classification & optional laundering (IrQueries)
+	// ------------------------------------------------------------------
+
+	function castExpr(inner:IrExpr, targetTy:IrType, precomputedKind:CastKind):String {
+		var rendered = expr(inner);
+		var isBoundary = SwiftArrayBoundary.isBoundary(inner.ty, targetTy, view.symtab);
+		var kind = precomputedKind != null
+			? precomputedKind
+			: IrQueries.classifyCast(inner.ty, targetTy, isBoundary, view.symtab);
+
+		if (isBoundary) {
+			return renderArrayBoundaryCast(inner, targetTy, rendered);
+		}
+		return switch (kind) {
+			case CKArrayBoundary:
+				renderArrayBoundaryCast(inner, targetTy, rendered);
+			case CKNumericConvert:
+				if (isFloatLeafType(targetTy) && isIntType(inner.ty)) {
+					intToFloatText(rendered);
+				} else if (isIntType(targetTy) && isFloatLeafType(inner.ty)) {
+					"Int(" + rendered + ")";
+				} else {
+					rendered;
+				}
+			case CKTransparent:
+				if (isFloatLeafType(targetTy) && isIntType(inner.ty) && inner.floatRole != FloatRole.FRValue) {
+					intToFloatText(rendered);
+				} else {
+					rendered;
+				}
+			case CKDowncast:
+				switch (IrQueries.follow(targetTy, view.symtab)) {
+					case TClass(_, _), TInterface(_, _):
+						switch (IrQueries.follow(inner.ty, view.symtab)) {
+							case TClass(_, _), TInterface(_, _), TAbstract(_, _, _), TParam(_):
+								"(" + rendered + " as! " + types.of(targetTy) + ")";
+							case _:
+								rendered;
+						}
+					case _:
+						rendered;
+				}
+		};
+	}
+
+	function renderArrayBoundaryCast(inner:IrExpr, targetTy:IrType, rendered:String):String {
+		var isEmptyLit = switch (inner.kind) {
+			case EArrayDecl(elems): elems.length == 0;
+			case _: false;
+		};
+		var isNullLit = switch (inner.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+		var srcOpt = isOptionalType(inner.ty) ? SwiftArrayOptionality.OptionalOperand : SwiftArrayOptionality.RequiredOperand;
+		var fact = isNullLit
+			? SwiftArrayPresenceFact.NoPresenceProof
+			: (isOptionalType(inner.ty) ? SwiftArrayPresenceFact.NoPresenceProof : SwiftArrayPresenceFact.SourceTypeRequired);
+		var storage = SwiftArrayBoundary.sourceStorage(inner.ty, view.symtab, isEmptyLit, isNullLit);
+		var operand:brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPreparedOperand = {
+			text: rendered,
+			sourceType: inner.ty,
+			storage: storage,
+			optionality: srcOpt,
+			presenceFact: fact
+		};
+		var plan = SwiftArrayBoundary.prepare(operand, targetTy, view.symtab);
+		if (plan == null) {
+			return rendered;
+		}
+		var dest:Destination = {
+			type: targetTy,
+			admitsAbsence: isOptionalType(targetTy),
+			role: DestinationRole.Assignment("arrayBoundary"),
+			errorSlot: null
+		};
+		var elemTy = SwiftArrayBoundary.elementType(targetTy, view.symtab);
+		var elemText = elemTy != null ? types.of(elemTy) : null;
+		var result = SwiftCoerce.coerceArrayBoundary(rendered, dest, srcOpt, plan, elemText, ctx);
+		imports.runtime(SwiftRuntime.ARRAY_CLASS);
+		return result.text;
+	}
+
+	/**
+	 * Replaces legacy `Context.unify` check in SwiftExpr.hx:4104-4107 with
+	 * `bir.IrQueries.isTransparentCast`.
+	 */
+	function castLaundersOptional(e:IrExpr):Bool {
+		var didCast = false;
+		var cur = e;
+		var done = false;
+		while (!done) {
+			switch (cur.kind) {
+				case EMeta(_, inner):
+					cur = inner;
+				case ECast(inner, targetTy, castKind):
+					var isBoundary = SwiftArrayBoundary.isBoundary(inner.ty, targetTy, view.symtab);
+					if (isBoundary || !IrQueries.isTransparentCast(castKind, inner.ty, targetTy, view.symtab)) {
+						return false;
+					}
+					didCast = true;
+					cur = inner;
+				case _:
+					done = true;
+			}
+		}
+		return didCast && isOptionalType(cur.ty);
+	}
+
+	// ------------------------------------------------------------------
+	// Statement emission
+	// ------------------------------------------------------------------
+
+	function blockBodyLines(body:IrExpr, indentLevel:Int, implicitReturn:Bool):Array<String> {
+		var out:Array<String> = [];
+		switch (body.kind) {
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					var s = stmts[i];
+					var isLast = (i == stmts.length - 1);
+					var lines = isLast && implicitReturn && isValueExpr(s)
+						? returnStmtLines(s, indentLevel)
+						: stmtLines(s, indentLevel);
+					appendAll(out, lines);
+					i = i + 1;
+				}
+			case _:
+				var lines = implicitReturn && isValueExpr(body)
+					? returnStmtLines(body, indentLevel)
+					: stmtLines(body, indentLevel);
+				appendAll(out, lines);
+		}
+		return out;
+	}
+
+	function returnStmtLines(e:IrExpr, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		return switch (e.kind) {
+			case EReturn(_), EThrow(_), EBreak, EContinue, EVar(_, _), EWhile(_, _, _), ERangeFor(_, _, _, _):
+				stmtLines(e, indentLevel);
+			case _:
+				[pad + "return " + expr(e)];
+		};
+	}
+
+	function stmtLines(e:IrExpr, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		return switch (e.kind) {
+			case EBlock(stmts):
+				var out:Array<String> = [];
+				var i = 0;
+				while (i < stmts.length) {
+					appendAll(out, stmtLines(stmts[i], indentLevel));
+					i = i + 1;
+				}
+				out;
+			case EVar(v, init):
+				varStmtLines(v, init, indentLevel);
+			case EIf(cond, thenBranch, elseBranch):
+				ifStmtLines(cond, thenBranch, elseBranch, indentLevel);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				rangeForStmtLines(iterVar, startExpr, endExpr, body, indentLevel);
+			case EWhile(cond, body, isDoWhile):
+				whileStmtLines(cond, body, isDoWhile, indentLevel);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				switchStmtLines(subject, cases, defaultBody, isExhaustive, indentLevel);
+			case ETry(body, catches):
+				tryStmtLines(body, catches, indentLevel);
+			case EReturn(value):
+				if (value == null) {
+					[pad + "return"];
+				} else {
+					var retText = coerceToDest(value, currentFuncReturnType, DestinationRole.Return("return"));
+					[pad + "return " + retText];
+				}
+			case EBreak:
+				[pad + "break"];
+			case EContinue:
+				[pad + "continue"];
+			case EThrow(value):
+				throwStmtLines(value, indentLevel);
+			case EMeta(_, inner):
+				stmtLines(inner, indentLevel);
+			case EUnOp(UOIncrement, _, operand):
+				[pad + expr(operand) + " += 1"];
+			case EUnOp(UODecrement, _, operand):
+				[pad + expr(operand) + " -= 1"];
+			case EConst(ICNull):
+				[];
+			case _:
+				[pad + expr(e)];
+		};
+	}
+
+	function varStmtLines(v:IrVar, init:Null<IrExpr>, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var name = SwiftNameEscape.escape(v.name);
+		bindLocalName(v, name);
+		var kw = (v.isMutable || mutatedVarIds.indexOf(v.id) >= 0) ? "var" : "let";
+		var tyText = types.of(v.ty);
+		if (init == null) {
+			return [pad + kw + " " + name + ": " + tyText];
+		}
+		var initText = coerceToDest(init, v.ty, DestinationRole.Assignment(name));
+		if (isArrayLiteral(init) || needsExplicitTypeAnnotation(v.ty, init)) {
+			return [pad + kw + " " + name + ": " + tyText + " = " + initText];
+		}
+		return [pad + kw + " " + name + " = " + initText];
+	}
+
+	function ifStmtLines(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var out:Array<String> = [];
+		out.push(pad + "if " + stripOuterParens(expr(cond)) + " {");
+		appendAll(out, blockBodyLines(thenBranch, indentLevel + 1, false));
+		if (elseBranch != null) {
+			switch (elseBranch.kind) {
+				case EIf(subCond, subThen, subElse):
+					var nested = ifStmtLines(subCond, subThen, subElse, indentLevel);
+					if (nested.length > 0) {
+						nested[0] = pad + "} else " + StringTools.ltrim(nested[0]);
+						appendAll(out, nested);
+					}
+				case _:
+					out.push(pad + "} else {");
+					appendAll(out, blockBodyLines(elseBranch, indentLevel + 1, false));
+					out.push(pad + "}");
+			}
+		} else {
+			out.push(pad + "}");
+		}
+		return out;
+	}
+
+	function rangeForStmtLines(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var name = SwiftNameEscape.escape(iterVar.name);
+		bindLocalName(iterVar, name);
+		var startText = expr(startExpr);
+		var endText = expr(endExpr);
+		var out:Array<String> = [];
+		out.push(pad + "for " + name + " in " + startText + "..<" + endText + " {");
+		appendAll(out, blockBodyLines(body, indentLevel + 1, false));
+		out.push(pad + "}");
+		return out;
+	}
+
+	function whileStmtLines(cond:IrExpr, body:IrExpr, isDoWhile:Bool, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var out:Array<String> = [];
+		if (isDoWhile) {
+			out.push(pad + "repeat {");
+			appendAll(out, blockBodyLines(body, indentLevel + 1, false));
+			out.push(pad + "} while " + stripOuterParens(expr(cond)));
+		} else {
+			out.push(pad + "while " + stripOuterParens(expr(cond)) + " {");
+			appendAll(out, blockBodyLines(body, indentLevel + 1, false));
+			out.push(pad + "}");
+		}
+		return out;
+	}
+
+	function switchStmtLines(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		isExhaustive:Bool,
+		indentLevel:Int
+	):Array<String> {
+		var pad = indent(indentLevel);
+		var out:Array<String> = [];
+		out.push(pad + "switch " + stripOuterParens(expr(subject)) + " {");
+		var i = 0;
+		while (i < cases.length) {
+			var c = cases[i];
+			var labels:Array<String> = [];
+			var vi = 0;
+			while (vi < c.values.length) {
+				labels.push(switchPattern(c.values[vi], subject.ty));
+				vi = vi + 1;
+			}
+			out.push(pad + "case " + labels.join(", ") + ":");
+			var bodyLines = blockBodyLines(c.body, indentLevel + 1, false);
+			if (bodyLines.length == 0) {
+				out.push(indent(indentLevel + 1) + "break");
+			} else {
+				appendAll(out, bodyLines);
+			}
+			i = i + 1;
+		}
+		if (defaultBody != null) {
+			out.push(pad + "default:");
+			var defLines = blockBodyLines(defaultBody, indentLevel + 1, false);
+			if (defLines.length == 0) {
+				out.push(indent(indentLevel + 1) + "break");
+			} else {
+				appendAll(out, defLines);
+			}
+		} else if (!isExhaustive) {
+			out.push(pad + "default:");
+			out.push(indent(indentLevel + 1) + "break");
+		}
+		out.push(pad + "}");
+		return out;
+	}
+
+	function switchPattern(pattern:IrExpr, subjectTy:IrType):String {
+		return switch (pattern.kind) {
+			case ELocal(v):
+				"let " + SwiftNameEscape.escape(v.name);
+			case EConst(ICInt(n)):
+				Std.string(n);
+			case EConst(ICString(s)):
+				quoteSwiftString(s);
+			case EConst(ICBool(b)):
+				b ? "true" : "false";
+			case EConst(ICNull):
+				"nil";
+			case EField(_, fieldName, _):
+				"." + SwiftDecl.lowerFirst(SwiftNameEscape.escape(fieldName));
+			case ECall(callee, args):
+				var ctorName = switch (callee.kind) {
+					case EField(_, name, _): "." + SwiftDecl.lowerFirst(SwiftNameEscape.escape(name));
+					case _: expr(callee);
+				};
+				if (args.length == 0) {
+					ctorName;
+				} else {
+					var argPats:Array<String> = [];
+					var ai = 0;
+					while (ai < args.length) {
+						argPats.push(switchPattern(args[ai], args[ai].ty));
+						ai = ai + 1;
+					}
+					ctorName + "(" + argPats.join(", ") + ")";
+				}
+			case EMeta(_, inner):
+				switchPattern(inner, subjectTy);
+			case _:
+				expr(pattern);
+		};
+	}
+
+	function tryStmtLines(body:IrExpr, catches:Array<IrCatch>, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var out:Array<String> = [];
+		out.push(pad + "do {");
+		appendAll(out, blockBodyLines(body, indentLevel + 1, false));
+		var i = 0;
+		while (i < catches.length) {
+			var c = catches[i];
+			var vName = SwiftNameEscape.escape(c.local.name);
+			bindLocalName(c.local, vName);
+			var isCatchAll = switch (IrQueries.follow(c.local.ty, view.symtab)) {
+				case TAbstract(fullName, _, _) if (fullName == "Dynamic" || fullName == "Any"): true;
+				case TClass(fullName, _) if (fullName == "haxe.Exception"): true;
+				case _: false;
+			};
+			if (isCatchAll) {
+				out.push(pad + "} catch let " + vName + " {");
+			} else {
+				out.push(pad + "} catch let " + vName + " as " + types.of(c.local.ty) + " {");
+			}
+			appendAll(out, blockBodyLines(c.body, indentLevel + 1, false));
+			i = i + 1;
+		}
+		out.push(pad + "}");
+		return out;
+	}
+
+	function throwStmtLines(value:IrExpr, indentLevel:Int):Array<String> {
+		var pad = indent(indentLevel);
+		var needsWrap = switch (IrQueries.follow(value.ty, view.symtab)) {
+			case TString, TInt(_), TFloat(_), TBool: true;
+			case _: false;
+		};
+		if (needsWrap) {
+			imports.runtime("BoringThrownErr");
+			var origin = currentModule + (currentClass != null ? "." + currentClass.name : "");
+			return [pad + "throw BoringThrownErr(payload: " + expr(value) + ", origin: " + quoteSwiftString(origin) + ")"];
+		}
+		return [pad + "throw " + expr(value)];
+	}
+
+	// ------------------------------------------------------------------
+	// Expression emission
+	// ------------------------------------------------------------------
+
+	function expr(e:IrExpr):String {
+		return switch (e.kind) {
+			case EConst(c):
+				constExpr(c, e);
+			case ELocal(v):
+				localNameOf(v);
+			case EArray(target, index):
+				expr(target) + "[" + expr(index) + "]";
+			case EBinOp(op, lhs, rhs):
+				binOpExpr(op, lhs, rhs, e);
+			case EUnOp(op, isPostfix, operand):
+				unOpExpr(op, isPostfix, operand);
+			case EField(target, fieldName, isStatic):
+				fieldExpr(target, fieldName, isStatic, e);
+			case ETypeExpr(fullName):
+				typeExpr(fullName);
+			case ECall(callee, args):
+				callExpr(callee, args, e);
+			case ENew(classFullName, typeParams, args):
+				newExpr(classFullName, typeParams, args, e);
+			case EFunction(func):
+				functionExpr(func, e);
+			case EVar(v, init):
+				varExprInline(v, init);
+			case EBlock(stmts):
+				blockExpr(stmts, e);
+			case EIf(cond, thenBranch, elseBranch):
+				ifExpr(cond, thenBranch, elseBranch);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				iife(rangeForStmtLines(iterVar, startExpr, endExpr, body, 1), isVoidType(e.ty));
+			case EWhile(cond, body, isDoWhile):
+				iife(whileStmtLines(cond, body, isDoWhile, 1), isVoidType(e.ty));
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				iife(switchStmtLines(subject, cases, defaultBody, isExhaustive, 1), isVoidType(e.ty));
+			case ETry(body, catches):
+				iife(tryStmtLines(body, catches, 1), isVoidType(e.ty));
+			case EReturn(value):
+				value == null ? "return" : "return " + expr(value);
+			case EBreak:
+				"break";
+			case EContinue:
+				"continue";
+			case EThrow(value):
+				"throw " + expr(value);
+			case ECast(inner, targetTy, castKind):
+				castExpr(inner, targetTy, castKind);
+			case EArrayDecl(elements):
+				arrayDeclExpr(elements, e.ty);
+			case EObjectDecl(typeId, fields):
+				objectDeclExpr(typeId, fields, e.ty);
+			case EMeta(_, inner):
+				expr(inner);
+			case EEnumIndex(inner):
+				enumIndexExpr(inner);
+			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
+				enumParamExpr(inner, enumFullName, ctorName, paramIndex);
+		};
+	}
+
+	function constExpr(c:IrConst, e:IrExpr):String {
+		return switch (c) {
+			case ICInt(n):
+				if (isFloatLeafType(e.ty) && e.floatRole == FloatRole.FRValue) {
+					n + ".0";
+				} else {
+					Std.string(n);
+				}
+			case ICFloat(s):
+				normalizeFloatLiteral(s);
+			case ICString(s):
+				stringLiteralExpr(s);
+			case ICBool(b):
+				b ? "true" : "false";
+			case ICNull:
+				"nil";
+			case ICThis:
+				valueTypeReceiverName.length > 0 ? valueTypeReceiverName : "self";
+			case ICSuper:
+				"super";
+		};
+	}
+
+	function binOpExpr(op:IrBinOp, lhs:IrExpr, rhs:IrExpr, whole:IrExpr):String {
+		return switch (op) {
+			case BOAdd:
+				if (isStringType(whole.ty) || isStringType(lhs.ty) || isStringType(rhs.ty)) {
+					stringConcatPart(lhs) + " + " + stringConcatPart(rhs);
+				} else {
+					renderBinNumeric("+", lhs, rhs, whole);
+				}
+			case BOSub:
+				renderBinNumeric("-", lhs, rhs, whole);
+			case BOMul:
+				renderBinNumeric("*", lhs, rhs, whole);
+			case BODiv:
+				var lText = isIntType(lhs.ty) ? intToFloatText(expr(lhs)) : expr(lhs);
+				var rText = isIntType(rhs.ty) ? intToFloatText(expr(rhs)) : expr(rhs);
+				"(" + lText + " / " + rText + ")";
+			case BOMod:
+				if (isFloatLeafType(lhs.ty) || isFloatLeafType(rhs.ty)) {
+					imports.foundation();
+					"fmod(" + expr(lhs) + ", " + expr(rhs) + ")";
+				} else {
+					"(" + expr(lhs) + " % " + expr(rhs) + ")";
+				}
+			case BOAssign:
+				expr(lhs) + " = " + coerceToDest(rhs, lhs.ty, DestinationRole.Assignment("assign"));
+			case BOAssignOp(innerOp):
+				var sym = assignOpSymbol(innerOp);
+				if (sym != null) {
+					expr(lhs) + " " + sym + "= " + expr(rhs);
+				} else {
+					expr(lhs) + " = " + binOpExpr(innerOp, lhs, rhs, whole);
+				}
+			case BOEq:
+				renderEquality(lhs, rhs, false);
+			case BONotEq:
+				renderEquality(lhs, rhs, true);
+			case BOLt:
+				"(" + expr(lhs) + " < " + expr(rhs) + ")";
+			case BOLtEq:
+				"(" + expr(lhs) + " <= " + expr(rhs) + ")";
+			case BOGt:
+				"(" + expr(lhs) + " > " + expr(rhs) + ")";
+			case BOGtEq:
+				"(" + expr(lhs) + " >= " + expr(rhs) + ")";
+			case BOAnd:
+				"(" + expr(lhs) + " & " + expr(rhs) + ")";
+			case BOOr:
+				"(" + expr(lhs) + " | " + expr(rhs) + ")";
+			case BOXor:
+				"(" + expr(lhs) + " ^ " + expr(rhs) + ")";
+			case BOBoolAnd:
+				"(" + expr(lhs) + " && " + expr(rhs) + ")";
+			case BOBoolOr:
+				"(" + expr(lhs) + " || " + expr(rhs) + ")";
+			case BOShl:
+				"(" + expr(lhs) + " << " + expr(rhs) + ")";
+			case BOShr:
+				"(" + expr(lhs) + " >> " + expr(rhs) + ")";
+			case BOUShr:
+				"Int(bitPattern: UInt(bitPattern: " + expr(lhs) + ") >> " + expr(rhs) + ")";
+			case BOInterval:
+				expr(lhs) + "..<" + expr(rhs);
+			case BOArrow:
+				"(" + expr(lhs) + ": " + expr(rhs) + ")";
+		};
+	}
+
+	function renderBinNumeric(sym:String, lhs:IrExpr, rhs:IrExpr, whole:IrExpr):String {
+		var lText = expr(lhs);
+		var rText = expr(rhs);
+		if (isFloatLeafType(whole.ty)) {
+			if (isIntType(lhs.ty)) {
+				lText = intToFloatText(lText);
+			}
+			if (isIntType(rhs.ty)) {
+				rText = intToFloatText(rText);
+			}
+		}
+		return "(" + lText + " " + sym + " " + rText + ")";
+	}
+
+	function renderEquality(lhs:IrExpr, rhs:IrExpr, negate:Bool):String {
+		var op = negate ? "!=" : "==";
+		if (types.usesIdentityEquality(lhs.ty) || types.usesIdentityEquality(rhs.ty)) {
+			var isNullCmp = isNullLiteral(lhs) || isNullLiteral(rhs);
+			if (!isNullCmp) {
+				op = negate ? "!==" : "===";
+			}
+		}
+		return "(" + expr(lhs) + " " + op + " " + expr(rhs) + ")";
+	}
+
+	function assignOpSymbol(op:IrBinOp):Null<String> {
+		return switch (op) {
+			case BOAdd: "+";
+			case BOSub: "-";
+			case BOMul: "*";
+			case BODiv: "/";
+			case BOMod: "%";
+			case BOAnd: "&";
+			case BOOr: "|";
+			case BOXor: "^";
+			case BOShl: "<<";
+			case BOShr: ">>";
+			case _: null;
+		};
+	}
+
+	function unOpExpr(op:IrUnOp, isPostfix:Bool, operand:IrExpr):String {
+		var target = expr(operand);
+		return switch (op) {
+			case UOIncrement:
+				if (isPostfix) {
+					"{ let _prev = " + target + "; " + target + " += 1; return _prev }()";
+				} else {
+					"{ " + target + " += 1; return " + target + " }()";
+				}
+			case UODecrement:
+				if (isPostfix) {
+					"{ let _prev = " + target + "; " + target + " -= 1; return _prev }()";
+				} else {
+					"{ " + target + " -= 1; return " + target + " }()";
+				}
+			case UONot:
+				"!" + wrapUnaryOperand(operand, target);
+			case UONeg:
+				"-" + wrapUnaryOperand(operand, target);
+			case UONegBits:
+				"~" + wrapUnaryOperand(operand, target);
+			case UOSpread:
+				target;
+		};
+	}
+
+	function fieldExpr(target:IrExpr, fieldName:String, isStatic:Bool, whole:IrExpr):String {
+		if (isStatic) {
+			var typeName = expr(target);
+			return typeName + "." + SwiftNameEscape.escape(fieldName);
+		}
+		var recv = expr(target);
+		if (fieldName == "length") {
+			if (isStringType(target.ty)) {
+				return recv + ".utf16.count";
+			}
+			if (SwiftArrayBoundary.isMutableArray(target.ty, view.symtab)
+				|| SwiftArrayBoundary.isReadOnlyArray(target.ty, view.symtab)) {
+				return recv + ".count";
+			}
+		}
+		return recv + "." + SwiftNameEscape.escape(fieldName);
+	}
+
+	function typeExpr(fullName:String):String {
+		if (fullName == "Math") {
+			imports.foundation();
+			return "Foundation";
+		}
+		if (fullName == "Std") {
+			return "Std";
+		}
+		return SwiftType.shortNameOf(fullName);
+	}
+
+	function callExpr(callee:IrExpr, args:Array<IrExpr>, whole:IrExpr):String {
+		// Handle special static stdlib / host-edge lowerings first.
+		switch (callee.kind) {
+			case EField(target, fieldName, true):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						var lowered = lowerStaticCall(fullName, fieldName, args, whole);
+						if (lowered != null) {
+							return lowered;
+						}
+					case _:
+				}
+			case EField(target, fieldName, false):
+				var loweredInst = lowerInstanceCall(target, fieldName, args, whole);
+				if (loweredInst != null) {
+					return loweredInst;
+				}
+			case ELocal(v) if (v.name == "trace"):
+				var rendered = args.length > 0 ? stdString(args[0]) : '""';
+				return "print(" + rendered + ")";
+			case _:
+		}
+
+		var renderedArgs = renderCallArgs(callee, args);
+		var calleeText = expr(callee);
+		var throwsPrefix = calleeCanThrow(callee) ? "try " : "";
+		return throwsPrefix + calleeText + "(" + renderedArgs.join(", ") + ")";
+	}
+
+	function renderCallArgs(callee:IrExpr, args:Array<IrExpr>):Array<String> {
+		var labels = resolveCalleeLabels(callee);
+		var paramTypes = resolveCalleeParamTypes(callee);
+		var scopedWraps:Array<{scope:String, value:String, bound:String}> = [];
+		var out:Array<String> = [];
+		var i = 0;
+		while (i < args.length) {
+			var a = args[i];
+			var t = expr(a);
+			var pt = i < paramTypes.length ? paramTypes[i] : null;
+			var isMut = inoutParams.isMutatingCallArg(callee, i, view.symtab);
+
+			if (pt != null) {
+				var bridge = interop.bridgeOf(pt, view, ctx);
+				if (bridge != null
+					&& types.of(IrQueries.unwrapNull(pt, view.symtab)) == bridge.native
+					&& types.of(IrQueries.unwrapNull(a.ty, view.symtab)) != bridge.native
+					&& IrQueries.matchesBridgeSource(a.ty, bridge.source, view.symtab)) {
+					var valueText = SwiftInterop.applyValue(bridge, t);
+					if (bridge.scope == null) {
+						t = valueText;
+					} else {
+						scopedBridgeCounter = scopedBridgeCounter + 1;
+						var bound = "_br" + scopedBridgeCounter;
+						t = SwiftInterop.applyArgument(bridge, bound);
+						scopedWraps.push({scope: bridge.scope, value: valueText, bound: bound});
+					}
+				} else if (SwiftArrayBoundary.isBoundary(a.ty, pt, view.symtab)) {
+					t = renderArrayBoundaryCast(a, pt, t);
+				} else if (isFloatLeafType(pt) && isIntType(a.ty)) {
+					t = intToFloatText(t);
+				}
+			}
+
+			if (isMut && !StringTools.startsWith(t, "&")) {
+				t = "&" + t;
+			}
+			var label = (labels != null && i < labels.length) ? labels[i] : null;
+			if (label != null && label.length > 0 && label != "_") {
+				out.push(label + ": " + t);
+			} else {
+				out.push(t);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	function lowerStaticCall(fullName:String, fieldName:String, args:Array<IrExpr>, whole:IrExpr):Null<String> {
+		if (fullName == "String" && fieldName == "fromCharCode" && args.length == 1) {
+			return "[UInt16(truncatingIfNeeded: " + expr(args[0]) + ")]";
+		}
+		if (fullName == "Std") {
+			return switch (fieldName) {
+				case "string" if (args.length == 1): stdString(args[0]);
+				case "parseInt" if (args.length == 1): "Int(" + expr(args[0]) + ")";
+				case "parseFloat" if (args.length == 1): floatTypeName() + "(" + expr(args[0]) + ")";
+				case "int" if (args.length == 1): "Int(" + expr(args[0]) + ")";
+				case "isOfType" if (args.length == 2): "(" + expr(args[0]) + " is " + expr(args[1]) + ")";
+				case _: null;
+			};
+		}
+		if (fullName == "Math") {
+			imports.foundation();
+			return switch (fieldName) {
+				case "abs" if (args.length == 1): "abs(" + expr(args[0]) + ")";
+				case "floor" if (args.length == 1): "floor(" + ensureFloatArg(args[0]) + ")";
+				case "ceil" if (args.length == 1): "ceil(" + ensureFloatArg(args[0]) + ")";
+				case "round" if (args.length == 1): "Int(round(" + ensureFloatArg(args[0]) + "))";
+				case "sqrt" if (args.length == 1): "sqrt(" + ensureFloatArg(args[0]) + ")";
+				case "pow" if (args.length == 2): "pow(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
+				case "min" if (args.length == 2): "min(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case "max" if (args.length == 2): "max(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case "sin" if (args.length == 1): "sin(" + ensureFloatArg(args[0]) + ")";
+				case "cos" if (args.length == 1): "cos(" + ensureFloatArg(args[0]) + ")";
+				case "tan" if (args.length == 1): "tan(" + ensureFloatArg(args[0]) + ")";
+				case "log" if (args.length == 1): "log(" + ensureFloatArg(args[0]) + ")";
+				case "exp" if (args.length == 1): "exp(" + ensureFloatArg(args[0]) + ")";
+				case _: null;
+			};
+		}
+		if (fullName == "std.Fs" || fullName == "std.Process" || fullName == "std.Env") {
+			var hk = hostEdgeKeyFor(fullName, fieldName);
+			if (hk != null) {
+				imports.hostEdge(hk);
+				var helper = SwiftHostEdges.helperName(hk);
+				var rendered:Array<String> = [];
+				var i = 0;
+				while (i < args.length) {
+					rendered.push(expr(args[i]));
+					i = i + 1;
+				}
+				var prefix = SwiftHostEdges.doesThrow(hk) ? "try " : "";
+				return prefix + helper + "(" + rendered.join(", ") + ")";
+			}
+		}
+		if (fullName == "std.Result") {
+			if (fieldName == "Ok" && args.length == 1) {
+				return ".success(" + expr(args[0]) + ")";
+			}
+			if (fieldName == "Err" && args.length == 1) {
+				return ".failure(" + expr(args[0]) + ")";
+			}
+		}
+		return null;
+	}
+
+	function lowerInstanceCall(target:IrExpr, fieldName:String, args:Array<IrExpr>, whole:IrExpr):Null<String> {
+		var isArr = SwiftArrayBoundary.isMutableArray(target.ty, view.symtab)
+			|| SwiftArrayBoundary.isReadOnlyArray(target.ty, view.symtab);
+		if (isArr) {
+			var recv = expr(target);
+			return switch (fieldName) {
+				case "push" if (args.length == 1):
+					recv + ".push(" + expr(args[0]) + ")";
+				case "pop" if (args.length == 0):
+					recv + ".pop()";
+				case "shift" if (args.length == 0):
+					recv + ".shift()";
+				case "unshift" if (args.length == 1):
+					recv + ".unshift(" + expr(args[0]) + ")";
+				case "join" if (args.length == 1):
+					recv + ".map { String(describing: $0) }.joined(separator: " + expr(args[0]) + ")";
+				case "slice":
+					var rendered:Array<String> = [];
+					var i = 0;
+					while (i < args.length) {
+						rendered.push(expr(args[i]));
+						i = i + 1;
+					}
+					recv + ".slice(" + rendered.join(", ") + ")";
+				case "copy" if (args.length == 0):
+					recv + ".copy()";
+				case _:
+					null;
+			};
+		}
+		if (isStringType(target.ty)) {
+			var recv = expr(target);
+			return switch (fieldName) {
+				case "toUpperCase" if (args.length == 0): recv + ".uppercased()";
+				case "toLowerCase" if (args.length == 0): recv + ".lowercased()";
+				case "charAt" if (args.length == 1): "String(" + recv + "[" + recv + ".index(" + recv + ".startIndex, offsetBy: " + expr(args[0]) + ")])";
+				case "split" if (args.length == 1):
+					imports.runtime(SwiftRuntime.ARRAY_CLASS);
+					"BoringArray(" + recv + ".components(separatedBy: " + expr(args[0]) + "))";
+				case _: null;
+			};
+		}
+		return null;
+	}
+
+	function newExpr(classFullName:String, typeParams:Array<IrType>, args:Array<IrExpr>, whole:IrExpr):String {
+		if (classFullName == "Array") {
+			imports.runtime(SwiftRuntime.ARRAY_CLASS);
+			return "BoringArray()";
+		}
+		var shortName = SwiftType.shortNameOf(classFullName);
+		var rendered:Array<String> = [];
+		var i = 0;
+		while (i < args.length) {
+			rendered.push(expr(args[i]));
+			i = i + 1;
+		}
+		var mod = moduleOf(classFullName);
+		var throwsPrefix = fallibility.callThrows(mod, shortName, "new", false) ? "try " : "";
+		return throwsPrefix + shortName + "(" + rendered.join(", ") + ")";
+	}
+
+	function functionExpr(func:IrFunc, whole:IrExpr):String {
+		var savedThrows = currentFuncThrows;
+		var savedRet = currentFuncReturnType;
+		currentFuncThrows = func.body != null && containsThrowingCall(func.body);
+		currentFuncReturnType = func.retTy;
+
+		var params:Array<String> = [];
+		var i = 0;
+		while (i < func.args.length) {
+			var a = func.args[i];
+			var name = SwiftNameEscape.escape(a.name);
+			bindLocalName(a, name);
+			params.push(name + ": " + types.of(a.ty));
+			i = i + 1;
+		}
+		var throwsKw = currentFuncThrows ? " throws" : "";
+		var retTyText = types.of(func.retTy);
+		var header = "{ (" + params.join(", ") + ")" + throwsKw + " -> " + retTyText + " in";
+		var bodyLines = func.body != null ? blockBodyLines(func.body, 1, !isVoidType(func.retTy)) : [];
+
+		currentFuncThrows = savedThrows;
+		currentFuncReturnType = savedRet;
+
+		if (bodyLines.length == 0) {
+			return header + " }";
+		}
+		if (bodyLines.length == 1) {
+			return header + " " + StringTools.trim(bodyLines[0]) + " }";
+		}
+		return header + "\n" + bodyLines.join("\n") + "\n}";
+	}
+
+	function varExprInline(v:IrVar, init:Null<IrExpr>):String {
+		var lines = varStmtLines(v, init, 0);
+		return lines.join("; ");
+	}
+
+	function blockExpr(stmts:Array<IrExpr>, whole:IrExpr):String {
+		if (stmts.length == 0) {
+			return "()";
+		}
+		if (stmts.length == 1) {
+			return expr(stmts[0]);
+		}
+		var out:Array<String> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			var isLast = (i == stmts.length - 1);
+			if (isLast && !isVoidType(whole.ty) && isValueExpr(s)) {
+				appendAll(out, returnStmtLines(s, 1));
+			} else {
+				appendAll(out, stmtLines(s, 1));
+			}
+			i = i + 1;
+		}
+		return iife(out, isVoidType(whole.ty));
+	}
+
+	function ifExpr(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>):String {
+		if (elseBranch == null) {
+			return iife(ifStmtLines(cond, thenBranch, null, 1), true);
+		}
+		if (isSimpleExpr(thenBranch) && isSimpleExpr(elseBranch)) {
+			var condText = stripOuterParens(expr(cond));
+			var thenText = expr(thenBranch);
+			var elseText = expr(elseBranch);
+			var narrowedEq = nullCheckLocalId(cond, true);
+			if (narrowedEq >= 0 && localIdOf(elseBranch) == narrowedEq && isOptionalType(elseBranch.ty) && !isOptionalType(thenBranch.ty)) {
+				elseText = elseText + "!";
+			} else {
+				var narrowedNeq = nullCheckLocalId(cond, false);
+				if (narrowedNeq >= 0 && localIdOf(thenBranch) == narrowedNeq && isOptionalType(thenBranch.ty) && !isOptionalType(elseBranch.ty)) {
+					thenText = thenText + "!";
+				}
+			}
+			return "(" + condText + " ? " + thenText + " : " + elseText + ")";
+		}
+		var out:Array<String> = [];
+		out.push("  if " + stripOuterParens(expr(cond)) + " {");
+		appendAll(out, blockBodyLines(thenBranch, 2, true));
+		out.push("  } else {");
+		appendAll(out, blockBodyLines(elseBranch, 2, true));
+		out.push("  }");
+		return iife(out, false);
+	}
+
+	function arrayDeclExpr(elements:Array<IrExpr>, arrayTy:IrType):String {
+		imports.runtime(SwiftRuntime.ARRAY_CLASS);
+		var isReadOnly = SwiftArrayBoundary.isReadOnlyArray(arrayTy, view.symtab);
+		var rendered:Array<String> = [];
+		var i = 0;
+		while (i < elements.length) {
+			rendered.push(expr(elements[i]));
+			i = i + 1;
+		}
+		if (isReadOnly) {
+			return "ReadOnlyArray(BoringArray([" + rendered.join(", ") + "]))";
+		}
+		return "BoringArray([" + rendered.join(", ") + "])";
+	}
+
+	function objectDeclExpr(typeId:Int, fields:Array<IrObjectField>, objTy:IrType):String {
+		var anonFields:Array<IrAnonField> = [];
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			anonFields.push({name: f.name, ty: f.expr.ty, isOptional: false, isFinal: false});
+			i = i + 1;
+		}
+		var sig = SwiftDecl.structureSignature(anonFields);
+		var nominal = structLookup != null ? structLookup(sig) : null;
+		var args:Array<String> = [];
+		var fi = 0;
+		while (fi < fields.length) {
+			var f = fields[fi];
+			args.push(SwiftNameEscape.escape(f.name) + ": " + expr(f.expr));
+			fi = fi + 1;
+		}
+		if (nominal != null) {
+			return SwiftType.shortNameOf(nominal.fullName) + "(" + args.join(", ") + ")";
+		}
+		return switch (IrQueries.follow(objTy, view.symtab)) {
+			case TTypedef(_, fullName, _, _):
+				SwiftType.shortNameOf(fullName) + "(" + args.join(", ") + ")";
+			case _:
+				"(" + args.join(", ") + ")";
+		};
+	}
+
+	function enumIndexExpr(inner:IrExpr):String {
+		var target = expr(inner);
+		var en = switch (IrQueries.follow(inner.ty, view.symtab)) {
+			case TEnum(fullName, _): view.symtab.findEnum(fullName);
+			case _: null;
+		};
+		if (en == null) {
+			return "0";
+		}
+		var arms:Array<String> = [];
+		var i = 0;
+		while (i < en.ctors.length) {
+			var c = en.ctors[i];
+			var pat = "." + SwiftDecl.lowerFirst(SwiftNameEscape.escape(c.name));
+			arms.push("case " + pat + ": return " + c.index);
+			i = i + 1;
+		}
+		return "{ switch " + target + " { " + arms.join("; ") + " } }()";
+	}
+
+	function enumParamExpr(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int):String {
+		var target = expr(inner);
+		var en = view.symtab.findEnum(enumFullName);
+		if (en == null) {
+			return target;
+		}
+		var ctor:Null<IrEnumCtor> = null;
+		var i = 0;
+		while (i < en.ctors.length) {
+			if (en.ctors[i].name == ctorName) {
+				ctor = en.ctors[i];
+				break;
+			}
+			i = i + 1;
+		}
+		if (ctor == null || paramIndex < 0 || paramIndex >= ctor.args.length) {
+			return target;
+		}
+		var pats:Array<String> = [];
+		var ai = 0;
+		while (ai < ctor.args.length) {
+			pats.push(ai == paramIndex ? "let _v" : "_");
+			ai = ai + 1;
+		}
+		var casePat = "." + SwiftDecl.lowerFirst(SwiftNameEscape.escape(ctorName)) + "(" + pats.join(", ") + ")";
+		return "{ guard case " + casePat + " = " + target + " else { fatalError(\"enum param mismatch\") }; return _v }()";
+	}
+
+	// ------------------------------------------------------------------
+	// Helpers
+	// ------------------------------------------------------------------
+
+	function stdString(arg:IrExpr):String {
+		var text = expr(arg);
+		if (isStringType(arg.ty) && !isOptionalType(arg.ty)) {
+			return text;
+		}
+		if (isOptionalType(arg.ty)) {
+			if (isStringType(IrQueries.unwrapNull(arg.ty, view.symtab))) {
+				return "(" + text + " ?? Array(\"null\".utf16))";
+			}
+			return "Array((" + text + ".map { String(describing: $0) } ?? \"null\").utf16)";
+		}
+		return "Array(String(describing: " + text + ").utf16)";
+	}
+
+	function nullCheckLocalId(cond:IrExpr, isEqNull:Bool):Int {
+		var targetOp = isEqNull ? BOEq : BONotEq;
+		return switch (cond.kind) {
+			case EMeta(_, inner):
+				nullCheckLocalId(inner, isEqNull);
+			case EBinOp(op, lhs, rhs) if (op == targetOp):
+				if (isNullLiteral(rhs)) {
+					localIdOf(lhs);
+				} else if (isNullLiteral(lhs)) {
+					localIdOf(rhs);
+				} else {
+					-1;
+				}
+			case _:
+				-1;
+		};
+	}
+
+	function localIdOf(e:IrExpr):Int {
+		return switch (e.kind) {
+			case ELocal(v): v.id;
+			case EMeta(_, inner): localIdOf(inner);
+			case _: -1;
+		};
+	}
+
+	function stringConcatPart(e:IrExpr):String {
+		if (isStringType(e.ty) && !isOptionalType(e.ty)) {
+			return expr(e);
+		}
+		return stdString(e);
+	}
+
+	function ensureFloatArg(e:IrExpr):String {
+		var text = expr(e);
+		return isIntType(e.ty) ? intToFloatText(text) : text;
+	}
+
+	function coerceToDest(value:IrExpr, destTy:Null<IrType>, role:DestinationRole):String {
+		if (destTy == null) {
+			return expr(value);
+		}
+		var rendered = expr(value);
+		if (SwiftArrayBoundary.isBoundary(value.ty, destTy, view.symtab)) {
+			return renderArrayBoundaryCast(value, destTy, rendered);
+		}
+		if (isFloatLeafType(destTy) && isIntType(value.ty)) {
+			return intToFloatText(rendered);
+		}
+		return rendered;
+	}
+
+	function needsExplicitTypeAnnotation(targetTy:IrType, init:IrExpr):Bool {
+		return switch (IrQueries.follow(targetTy, view.symtab)) {
+			case TNull(_): isNullLiteral(init);
+			case TFloat(_): isIntType(init.ty);
+			case _: false;
+		};
+	}
+
+	function isArrayLiteral(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EArrayDecl(_): true;
+			case EMeta(_, inner): isArrayLiteral(inner);
+			case _: false;
+		};
+	}
+
+	function isNullLiteral(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICNull): true;
+			case EMeta(_, inner): isNullLiteral(inner);
+			case _: false;
+		};
+	}
+
+	function isSimpleExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(_), ELocal(_), EField(_, _, _), ETypeExpr(_), ECall(_, _), EBinOp(_, _, _), EUnOp(_, _, _), EArray(_, _), ECast(_, _, _): true;
+			case EMeta(_, inner): isSimpleExpr(inner);
+			case _: false;
+		};
+	}
+
+	function isValueExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EVar(_, _), EWhile(_, _, _), ERangeFor(_, _, _, _), EBreak, EContinue, EReturn(_), EThrow(_): false;
+			case _: !isVoidType(e.ty);
+		};
+	}
+
+	function wrapUnaryOperand(operand:IrExpr, rendered:String):String {
+		return switch (operand.kind) {
+			case EBinOp(_, _, _): "(" + rendered + ")";
+			case _: rendered;
+		};
+	}
+
+	function stripOuterParens(s:String):String {
+		if (s.length >= 2 && s.charAt(0) == "(" && s.charAt(s.length - 1) == ")") {
+			var depth = 0;
+			var i = 0;
+			while (i < s.length) {
+				var ch = s.charAt(i);
+				if (ch == "(") depth = depth + 1;
+				else if (ch == ")") depth = depth - 1;
+				if (depth == 0 && i < s.length - 1) {
+					return s;
+				}
+				i = i + 1;
+			}
+			return s.substr(1, s.length - 2);
+		}
+		return s;
+	}
+
+	function iife(lines:Array<String>, isVoid:Bool):String {
+		if (lines.length == 0) {
+			return "()";
+		}
+		return "{\n" + lines.join("\n") + "\n}()";
+	}
+
+	public static function normalizeFloatLiteral(s:String):String {
+		if (StringTools.endsWith(s, ".")) {
+			return s + "0";
+		}
+		return s;
+	}
+
+	public static function stringLiteralExpr(s:String):String {
+		return "Array(" + quoteSwiftString(s) + ".utf16)";
+	}
+
+	public static function quoteSwiftString(s:String):String {
+		var buf = new StringBuf();
+		buf.add('"');
+		var i = 0;
+		while (i < s.length) {
+			var ch = s.charAt(i);
+			switch (ch) {
+				case "\\": buf.add("\\\\");
+				case '"': buf.add('\\"');
+				case "\n": buf.add("\\n");
+				case "\r": buf.add("\\r");
+				case "\t": buf.add("\\t");
+				case "\x00": buf.add("\\0");
+				case _: buf.add(ch);
+			}
+			i = i + 1;
+		}
+		buf.add('"');
+		return buf.toString();
+	}
+
+	function resolveCalleeLabels(callee:IrExpr):Null<Array<String>> {
+		return switch (callee.kind) {
+			case EField(target, fieldName, true):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						var cls = view.symtab.findClass(fullName);
+						if (cls != null) {
+							var f = findField(cls.statics, fieldName);
+							if (f != null) {
+								var labels = SwiftInterop.labelNames(f, ctx);
+								if (labels.length > 0) return labels;
+							}
+						}
+						null;
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	function resolveCalleeParamTypes(callee:IrExpr):Array<IrType> {
+		return switch (IrQueries.follow(callee.ty, view.symtab)) {
+			case TFn(args, _):
+				var out:Array<IrType> = [];
+				var i = 0;
+				while (i < args.length) {
+					out.push(args[i].ty);
+					i = i + 1;
+				}
+				out;
+			case _:
+				[];
+		};
+	}
+
+	function findField(fields:Array<IrField>, name:String):Null<IrField> {
+		var i = 0;
+		while (i < fields.length) {
+			if (fields[i].name == name) {
+				return fields[i];
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	function hostEdgeKeyFor(fullName:String, fieldName:String):Null<String> {
+		if (fullName == "std.Fs") {
+			return switch (fieldName) {
+				case "exists": "Fs.exists";
+				case "isDirectory": "Fs.isDirectory";
+				case "readText": "Fs.readText";
+				case "writeText": "Fs.writeText";
+				case "appendText": "Fs.appendText";
+				case "makeDirs": "Fs.makeDirs";
+				case "readDir": "Fs.readDir";
+				case "deleteFile": "Fs.deleteFile";
+				case "deleteTree": "Fs.deleteTree";
+				case "rename": "Fs.rename";
+				case _: null;
+			};
+		}
+		if (fullName == "std.Env") {
+			return switch (fieldName) {
+				case "get": "Env.get";
+				case "set": "Env.set";
+				case "remove": "Env.remove";
+				case _: null;
+			};
+		}
+		if (fullName == "std.Process") {
+			return switch (fieldName) {
+				case "exit": "Process.exit";
+				case "platform": "Process.platform";
+				case "run": "Process.run";
+				case _: null;
+			};
+		}
+		return null;
+	}
+
+	function resetBodyState(cls:IrClassDecl, fieldName:String, func:IrFunc):Void {
+		this.currentClass = cls;
+		this.currentModule = moduleOf(cls.fullName);
+		this.currentFieldName = fieldName;
+		this.currentFuncReturnType = func.retTy;
+		this.currentFuncReturnsOptional = isOptionalType(func.retTy);
+		this.currentFuncThrows = fallibility.isThrowing(currentModule, cls.name, fieldName, false)
+			|| (func.body != null && containsThrowingCall(func.body));
+		this.valueTypeReceiverId = -1;
+		this.valueTypeReceiverName = "";
+		clearIntString(localNames);
+		clearIntArray(mutatedVarIds);
+		clearIntArray(usedVarIds);
+		clearIntArray(declaredLocalIds);
+		while (mutatedParamNames.length > 0) {
+			mutatedParamNames.pop();
+		}
+	}
+
+	function collectMutatedVars(body:Null<IrExpr>, args:Array<IrVar>):Void {
+		if (body == null) {
+			return;
+		}
+		scanExprUsage(body, true);
+		var i = 0;
+		while (i < args.length) {
+			var p = args[i];
+			if (mutatedVarIds.indexOf(p.id) >= 0) {
+				var pName = localNameOf(p);
+				if (mutatedParamNames.indexOf(pName) < 0) {
+					mutatedParamNames.push(pName);
+				}
+			}
+			i = i + 1;
+		}
+	}
+
+	function scanExprUsage(e:IrExpr, trackMutations:Bool):Void {
+		switch (e.kind) {
+			case ELocal(v):
+				if (usedVarIds.indexOf(v.id) < 0) usedVarIds.push(v.id);
+			case EBinOp(BOAssign, lhs, rhs) | EBinOp(BOAssignOp(_), lhs, rhs):
+				if (trackMutations) {
+					var root = SwiftInoutParams.rootLocal(lhs);
+					if (root != null && mutatedVarIds.indexOf(root.id) < 0) {
+						mutatedVarIds.push(root.id);
+					}
+				}
+				scanExprUsage(lhs, trackMutations);
+				scanExprUsage(rhs, trackMutations);
+			case EUnOp(UOIncrement | UODecrement, _, operand):
+				if (trackMutations) {
+					var root = SwiftInoutParams.rootLocal(operand);
+					if (root != null && mutatedVarIds.indexOf(root.id) < 0) {
+						mutatedVarIds.push(root.id);
+					}
+				}
+				scanExprUsage(operand, trackMutations);
+			case EVar(v, init):
+				if (declaredLocalIds.indexOf(v.id) < 0) declaredLocalIds.push(v.id);
+				if (init != null) scanExprUsage(init, trackMutations);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					scanExprUsage(stmts[i], trackMutations);
+					i = i + 1;
+				}
+			case EIf(cond, thenBranch, elseBranch):
+				scanExprUsage(cond, trackMutations);
+				scanExprUsage(thenBranch, trackMutations);
+				if (elseBranch != null) scanExprUsage(elseBranch, trackMutations);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				if (declaredLocalIds.indexOf(iterVar.id) < 0) declaredLocalIds.push(iterVar.id);
+				scanExprUsage(startExpr, trackMutations);
+				scanExprUsage(endExpr, trackMutations);
+				scanExprUsage(body, trackMutations);
+			case EWhile(cond, body, _):
+				scanExprUsage(cond, trackMutations);
+				scanExprUsage(body, trackMutations);
+			case ESwitch(subject, cases, defaultBody, _):
+				scanExprUsage(subject, trackMutations);
+				var i = 0;
+				while (i < cases.length) {
+					scanExprUsage(cases[i].body, trackMutations);
+					i = i + 1;
+				}
+				if (defaultBody != null) scanExprUsage(defaultBody, trackMutations);
+			case ETry(body, catches):
+				scanExprUsage(body, trackMutations);
+				var i = 0;
+				while (i < catches.length) {
+					scanExprUsage(catches[i].body, trackMutations);
+					i = i + 1;
+				}
+			case ECall(callee, args):
+				scanExprUsage(callee, trackMutations);
+				var i = 0;
+				while (i < args.length) {
+					scanExprUsage(args[i], trackMutations);
+					i = i + 1;
+				}
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					scanExprUsage(args[i], trackMutations);
+					i = i + 1;
+				}
+			case EArray(target, index):
+				scanExprUsage(target, trackMutations);
+				scanExprUsage(index, trackMutations);
+			case EField(target, _, _):
+				scanExprUsage(target, trackMutations);
+			case EReturn(value):
+				if (value != null) scanExprUsage(value, trackMutations);
+			case EThrow(value):
+				scanExprUsage(value, trackMutations);
+			case ECast(inner, _, _), EMeta(_, inner), EEnumIndex(inner), EEnumParameter(inner, _, _, _):
+				scanExprUsage(inner, trackMutations);
+			case EArrayDecl(elements):
+				var i = 0;
+				while (i < elements.length) {
+					scanExprUsage(elements[i], trackMutations);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					scanExprUsage(fields[i].expr, trackMutations);
+					i = i + 1;
+				}
+			case EBinOp(_, lhs, rhs):
+				scanExprUsage(lhs, trackMutations);
+				scanExprUsage(rhs, trackMutations);
+			case EUnOp(_, _, operand):
+				scanExprUsage(operand, trackMutations);
+			case EFunction(_), EConst(_), ETypeExpr(_), EBreak, EContinue:
+		}
+	}
+
+	static function indent(level:Int):String {
+		var out = "";
+		var i = 0;
+		while (i < level) {
+			out = out + "    ";
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function appendAll(dst:Array<String>, src:Array<String>):Void {
+		var i = 0;
+		while (i < src.length) {
+			dst.push(src[i]);
+			i = i + 1;
+		}
+	}
+
+	static function findIntString(items:Array<SwiftIntStringEntry>, id:Int):Null<String> {
+		var i = 0;
+		while (i < items.length) {
+			if (items[i].id == id) return items[i].value;
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function setIntString(items:Array<SwiftIntStringEntry>, id:Int, value:String):Void {
+		var i = 0;
+		while (i < items.length) {
+			if (items[i].id == id) {
+				items[i].value = value;
+				return;
+			}
+			i = i + 1;
+		}
+		items.push({id: id, value: value});
+	}
+
+	static function clearIntString(items:Array<SwiftIntStringEntry>):Void {
+		while (items.length > 0) items.pop();
+	}
+
+	static function clearIntArray(items:Array<Int>):Void {
+		while (items.length > 0) items.pop();
+	}
+
+	static function moduleOf(fullName:String):String {
+		var idx = fullName.lastIndexOf(".");
+		return idx >= 0 ? fullName.substr(0, idx) : "";
+	}
+
+	static function shortNameOf(fullName:String):String {
+		var idx = fullName.lastIndexOf(".");
+		return idx >= 0 ? fullName.substr(idx + 1) : fullName;
+	}
+}

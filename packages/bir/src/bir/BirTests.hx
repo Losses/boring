@@ -49,6 +49,7 @@ class BirTests {
 		testQueriesAndUnifyReplacements();
 		testVerifyValidAndCorrupt();
 		testCodecErrors();
+		testUnsigned32BitIntRoundTrip();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -646,6 +647,64 @@ class BirTests {
 		assertTrue(isErr(BirCodec.decodeProgram("{\"rec\":\"header\",\"format\":\"bir-jsonl\",\"version\":1,\"mainModule\":null,\"mainType\":null}\n")), "decoder rejects missing end record");
 		assertTrue(isErr(BirCodec.decodeProgram("{not valid json}\n")), "decoder rejects invalid JSON");
 		assertTrue(isErr(BirCodec.decodeProgram("{\"rec\":\"header\",\"format\":\"bir-jsonl\",\"version\":1,\"mainModule\":null,\"mainType\":null}\n{\"rec\":\"end\",\"moduleCount\":1,\"declCount\":0,\"dataTableCount\":0}\n")), "decoder rejects mismatched end counts");
+	}
+
+	static function testUnsigned32BitIntRoundTrip():Void {
+		var prog = buildSampleProgram();
+		var baseJsonl = BirCodec.encodeProgram(prog);
+		var sentinel = "\"intValues\":[0,32,127,8205]";
+		var u32Values = "\"intValues\":[2147483648,2246822535,2654435761,3266489917,4294967295]";
+		assertTrue(baseJsonl.indexOf(sentinel) >= 0, "u32 fixture sentinel present");
+		var u32Jsonl = StringTools.replace(baseJsonl, sentinel, u32Values);
+
+		switch (BirCodec.decodeProgram(u32Jsonl)) {
+			case Err(msg):
+				assertTrue(false, "decode u32 values failed: " + msg);
+			case Ok(decoded):
+				var ints = decoded.modules[0].dataTables[0].intValues;
+				assertEqInt(ints.length, 5, "u32 intValues length");
+				assertEqInt(ints[0] | 0, 0x80000000, "u32 2147483648 bit pattern");
+				assertEqInt(ints[1] | 0, 0x85EBCA87, "u32 2246822535 bit pattern");
+				assertEqInt(ints[2] | 0, 0x9E3779B1, "u32 2654435761 bit pattern");
+				assertEqInt(ints[3] | 0, 0xC2B2AE3D, "u32 3266489917 bit pattern");
+				assertEqInt(ints[4] | 0, 0xFFFFFFFF, "u32 4294967295 bit pattern");
+
+				var reencoded1 = BirCodec.encodeProgram(decoded);
+				#if js
+				assertEqStr(reencoded1, u32Jsonl, "u32 round-trip byte-identical on js");
+				#end
+				switch (BirCodec.decodeProgram(reencoded1)) {
+					case Err(msg2):
+						assertTrue(false, "re-decode u32 failed: " + msg2);
+					case Ok(decoded2):
+						var reencoded2 = BirCodec.encodeProgram(decoded2);
+						assertEqStr(reencoded2, reencoded1, "u32 re-encode idempotent");
+				}
+		}
+
+		// Also verify ICInt constant encoding/decoding for 2654435761 (0x9E3779B1)
+		var constSentinel = "{\"k\":\"int\",\"v\":0}";
+		var constU32 = "{\"k\":\"int\",\"v\":2654435761}";
+		assertTrue(baseJsonl.indexOf(constSentinel) >= 0, "u32 ICInt sentinel present");
+		var constJsonl = StringTools.replace(baseJsonl, constSentinel, constU32);
+		switch (BirCodec.decodeProgram(constJsonl)) {
+			case Err(msg):
+				assertTrue(false, "decode ICInt(2654435761) failed: " + msg);
+			case Ok(decoded):
+				var reencoded = BirCodec.encodeProgram(decoded);
+				#if js
+				assertEqStr(reencoded, constJsonl, "u32 ICInt(2654435761) byte-identical on js");
+				#end
+				assertTrue(reencoded.length > 0, "u32 ICInt(2654435761) re-encoded non-empty");
+		}
+
+		#if !js
+		// On 32-bit signed Int targets, values strictly above Uint32.MAX and below Int32.MIN must still fail.
+		var overflowJsonl = StringTools.replace(baseJsonl, sentinel, "\"intValues\":[4294967296]");
+		assertTrue(isErr(BirCodec.decodeProgram(overflowJsonl)), "decoder rejects 4294967296 (> Uint32.MAX)");
+		var underflowJsonl = StringTools.replace(baseJsonl, sentinel, "\"intValues\":[-2147483649]");
+		assertTrue(isErr(BirCodec.decodeProgram(underflowJsonl)), "decoder rejects -2147483649 (< Int32.MIN)");
+		#end
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

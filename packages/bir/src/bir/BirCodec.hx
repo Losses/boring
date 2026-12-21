@@ -2051,8 +2051,51 @@ class BirCodec {
 		var text = s.substr(start, pos[0] - start);
 		var n = Std.parseInt(text);
 		if (n == null) {
-			return Err("integer overflow: " + text);
+			var u = parseUnsigned32AsInt32(text);
+			if (u == null) {
+				return Err("integer overflow: " + text);
+			}
+			return Ok(JInt(u));
 		}
 		return Ok(JInt(n));
+	}
+
+	/**
+	 * Parses unsigned 32-bit decimal integers in [2147483648, 4294967295]
+	 * into their signed 32-bit two's-complement bit pattern without
+	 * overflowing signed 32-bit Haxe Int arithmetic (used on targets such as
+	 * eval/--interp where Std.parseInt returns null above Int32.MAX).
+	 */
+	static function parseUnsigned32AsInt32(text:String):Null<Int> {
+		if (text.length == 0 || text.charCodeAt(0) == 45) {
+			return null;
+		}
+		var i = 0;
+		while (i < text.length - 1 && text.charCodeAt(i) == 48) {
+			i = i + 1;
+		}
+		var digits = text.substr(i);
+		if (digits.length > 10 || digits.length < 10) {
+			return null;
+		}
+		var hi = Std.parseInt(digits.substr(0, 9));
+		var loCode = digits.charCodeAt(9);
+		if (hi == null || loCode == null || loCode < 48 || loCode > 57) {
+			return null;
+		}
+		var lo = loCode - 48;
+		if (hi < 214748364 || (hi == 214748364 && lo < 8)) {
+			return null;
+		}
+		if (hi > 429496729 || (hi == 429496729 && lo > 5)) {
+			return null;
+		}
+		var d = hi - 214748364;
+		var q = lo - 8;
+		if (q < 0) {
+			d = d - 1;
+			q = q + 10;
+		}
+		return (-2147483647 - 1) + (d * 10 + q);
 	}
 }

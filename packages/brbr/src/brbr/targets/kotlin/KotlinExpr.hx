@@ -1,0 +1,2201 @@
+package brbr.targets.kotlin;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrQueries;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeUtil;
+import brbr.ir.IrView;
+import brbr.passes.DefaultArgPass.DefaultArgValue;
+import brbr.passes.ExprNorm;
+import brbr.pipeline.CompileContext;
+import brbr.policy.Destination;
+import brbr.policy.Destination.DestinationRole;
+import brbr.policy.FloatPrecision;
+import brbr.policy.LoweredValue.Lowered;
+import brbr.policy.LoweredValue.Presence;
+import brbr.policy.PolicyQueries;
+import brbr.policy.PolicyQueries.Int64Op;
+import brbr.policy.PolicyQueries.KeyDomain;
+import brbr.policy.PolicyQueries.StdStringCategory;
+import brbr.targets.kotlin.KotlinCoerce.CoerceRecord;
+import brbr.targets.kotlin.KotlinDecl.KotlinExprHooks;
+import brbr.targets.kotlin.KotlinDecl.KotlinInitBlock;
+import brbr.targets.kotlin.KotlinPreparedFunction.IntStringEntry;
+import brbr.targets.kotlin.KotlinPreparedFunction.KotlinBodyContext;
+import brbr.targets.kotlin.KotlinPreparedFunction.StringIntEntry;
+import brbr.targets.kotlin.KotlinPreparedFunction.StringPairMapEntry;
+
+/**
+ * Pure Boring expression and statement lowering from structured BIR to Kotlin.
+ * Implements `KotlinExprHooks` consumed by `KotlinDecl` and mirrors Kotlin
+ * target semantics: half-up `Math.round`, presence coercion via `KotlinCoerce`,
+ * smart-cast narrowing stability, `when` pattern matching, sealed exceptions,
+ * `data class`, `@JvmInline value class`, and standard-library lowerings.
+ */
+class KotlinExpr {
+	final imports:KotlinImports;
+	final types:KotlinType;
+	final state:KotlinEmissionState;
+	final view:IrView;
+	final ctx:CompileContext;
+	final coercer:KotlinCoerce;
+
+	final subst:Array<IntStringEntry>;
+	final boundNames:Array<IntStringEntry>;
+	final usedNames:Array<String>;
+	final localNames:Array<IntStringEntry>;
+	final emittedLocalNames:Array<StringIntEntry>;
+	final nonNullFields:Array<String>;
+	final nonNullLocals:Array<Int>;
+	final mutatedIds:Array<Int>;
+	final catchVarIds:Array<Int>;
+	final mutableArrayIds:Array<Int>;
+	final enumVariants:Array<IntStringEntry>;
+	final enumVariantExprs:Array<StringPairMapEntry>;
+	final directResultLocals:Array<Int>;
+
+	var decodeBoundary:Bool;
+	var inTestRunnerLambda:Bool;
+	var mutableArrayAccess:Bool;
+	var currentClass:Null<IrClassDecl>;
+	var currentField:Null<String>;
+	var currentReturnType:Null<IrType>;
+	var currentReturnAllowsNullable:Bool;
+	var valueTypeReceiverName:String;
+	var valueTypeFieldName:String;
+	var prepared:Null<KotlinPreparedFunction>;
+	var hiddenCounter:Int;
+	var tempCounter:Int;
+
+	public function new(
+		imports:KotlinImports,
+		types:KotlinType,
+		state:KotlinEmissionState,
+		view:IrView,
+		ctx:CompileContext
+	) {
+		this.imports = imports;
+		this.types = types;
+		this.state = state;
+		this.view = view;
+		this.ctx = ctx;
+		this.coercer = new KotlinCoerce(ctx);
+
+		this.subst = [];
+		this.boundNames = [];
+		this.usedNames = [];
+		this.localNames = [];
+		this.emittedLocalNames = [];
+		this.nonNullFields = [];
+		this.nonNullLocals = [];
+		this.mutatedIds = [];
+		this.catchVarIds = [];
+		this.mutableArrayIds = [];
+		this.enumVariants = [];
+		this.enumVariantExprs = [];
+		this.directResultLocals = [];
+
+		this.decodeBoundary = false;
+		this.inTestRunnerLambda = false;
+		this.mutableArrayAccess = false;
+		this.currentClass = null;
+		this.currentField = null;
+		this.currentReturnType = null;
+		this.currentReturnAllowsNullable = false;
+		this.valueTypeReceiverName = "";
+		this.valueTypeFieldName = "";
+		this.prepared = null;
+		this.hiddenCounter = 0;
+		this.tempCounter = 0;
+	}
+
+	/**
+	 * Callback table consumed by `KotlinDecl`.
+	 */
+	public function hooks():KotlinExprHooks {
+		return {
+			resetLocalNames: resetLocalNames,
+			reserveName: reserveName,
+			localName: localName,
+			bindLocalName: bindLocalName,
+			boundNameOf: boundNameOf,
+			adoptParamName: adoptParamName,
+			rawExpression: rawExpression,
+			rawArrayExpression: rawArrayExpression,
+			topLevelStatements: topLevelStatements,
+			preparedInitializer: preparedInitializer,
+			initBlockStatements: initBlockStatements,
+			functionBody: functionBody,
+			returnWidening: returnWidening,
+			valueTypeConstructorBody: valueTypeConstructorBody,
+			valueTypeFunctionBody: valueTypeFunctionBody,
+			defaultArgText: defaultArgText,
+			constValFloatLiteral: constValFloatLiteral,
+			payloadName: payloadName,
+			setDecodeBoundary: setDecodeBoundary,
+			setTestRunnerLambda: setTestRunnerLambda,
+			isFloatType: isFloatType,
+			isIntOrLongType: isIntOrLongType
+		};
+	}
+
+	public function coerceRecords():Array<CoerceRecord> {
+		return coercer.records;
+	}
+
+	// ------------------------------------------------------------------
+	// Hook state & naming helpers
+	// ------------------------------------------------------------------
+
+	public function resetLocalNames():Void {
+		clearIntString(localNames);
+		clearStringInt(emittedLocalNames);
+		clearIntString(subst);
+		clearIntString(boundNames);
+		clearStrings(usedNames);
+		clearStrings(nonNullFields);
+		clearInts(nonNullLocals);
+		clearInts(mutatedIds);
+		clearInts(catchVarIds);
+		clearInts(mutableArrayIds);
+		clearIntString(enumVariants);
+		clearStringPairs(enumVariantExprs);
+		clearInts(directResultLocals);
+		hiddenCounter = 0;
+		tempCounter = 0;
+	}
+
+	public function reserveName(name:String):Void {
+		if (usedNames.indexOf(name) < 0) {
+			usedNames.push(name);
+		}
+	}
+
+	public function bindLocalName(v:IrVar, name:String):Void {
+		setIntString(subst, v.id, name);
+		setIntString(boundNames, v.id, name);
+		reserveName(name);
+	}
+
+	public function boundNameOf(v:IrVar):Null<String> {
+		return getIntString(boundNames, v.id);
+	}
+
+	public function adoptParamName(v:IrVar, name:String):Void {
+		if (getIntString(localNames, v.id) != null) {
+			return;
+		}
+		var esc = KotlinNameEscape.escape(name);
+		setIntString(localNames, v.id, esc);
+		setStringInt(emittedLocalNames, esc, v.id);
+		reserveName(name);
+	}
+
+	public function localName(v:IrVar):String {
+		var sub = getIntString(subst, v.id);
+		if (sub != null) {
+			return sub;
+		}
+		var existing = getIntString(localNames, v.id);
+		if (existing != null) {
+			return existing;
+		}
+		var base = v.name == "" ? "_t" : v.name;
+		var candidate = base;
+		var suffix = 0;
+		while (true) {
+			var owner = getStringInt(emittedLocalNames, candidate);
+			if (owner == null || owner == v.id) {
+				break;
+			}
+			suffix = suffix + 1;
+			candidate = base + "_" + Std.string(suffix);
+		}
+		var esc = KotlinNameEscape.escape(candidate);
+		setIntString(localNames, v.id, esc);
+		setStringInt(emittedLocalNames, esc, v.id);
+		reserveName(candidate);
+		return esc;
+	}
+
+	public function setDecodeBoundary(value:Bool):Void {
+		decodeBoundary = value;
+	}
+
+	public function setTestRunnerLambda(enabled:Bool):Void {
+		inTestRunnerLambda = enabled;
+	}
+
+	public function isFloatType(t:Null<IrType>):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TFloat(_): true;
+			case TAbstract(fullName, _, _): fullName == "Float" || fullName == "StdTypes.Float";
+			case TNull(inner): isFloatType(inner);
+			case _: false;
+		};
+	}
+
+	public function isIntOrLongType(t:Null<IrType>):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TInt(_): true;
+			case TAbstract(fullName, _, _):
+				fullName == "Int" || fullName == "StdTypes.Int" || fullName == "haxe.Int64";
+			case TNull(inner): isIntOrLongType(inner);
+			case _: false;
+		};
+	}
+
+	public function constValFloatLiteral(s:String):String {
+		return floatLiteral(s);
+	}
+
+	public function payloadName(enumFullName:String, ctorName:String, index:Int):String {
+		var en = view.getEnum(enumFullName);
+		if (en != null) {
+			var i = 0;
+			while (i < en.ctors.length) {
+				if (en.ctors[i].name == ctorName && index >= 0 && index < en.ctors[i].args.length) {
+					return KotlinNameEscape.escape(en.ctors[i].args[index].name);
+				}
+				i = i + 1;
+			}
+		}
+		return "p" + Std.string(index);
+	}
+
+	public function defaultArgText(value:DefaultArgValue, targetType:IrType):String {
+		return switch (value) {
+			case DAVInt(v): isFloatType(targetType) ? intToFloatText(Std.string(v)) : Std.string(v);
+			case DAVFloat(s): floatLiteral(s);
+			case DAVString(s): quoteString(s);
+			case DAVBool(b): b ? "true" : "false";
+			case DAVNull: "null";
+			case DAVEnum(enumFullName, ctorName, _):
+				var mod = types.moduleOf(enumFullName);
+				var name = KotlinType.shortNameOf(enumFullName);
+				imports.requireType(mod, name);
+				name + "." + ctorName;
+		};
+	}
+
+	// ------------------------------------------------------------------
+	// Entry points invoked by KotlinDecl
+	// ------------------------------------------------------------------
+
+	public function rawExpression(e:IrExpr):String {
+		return expr(e);
+	}
+
+	public function rawArrayExpression(e:IrExpr, wrapper:String):String {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case EArrayDecl(elements):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < elements.length) {
+					parts.push(expr(elements[i]));
+					i = i + 1;
+				}
+				wrapper + "(" + parts.join(", ") + ")";
+			case _:
+				rawExpression(e);
+		};
+	}
+
+	public function topLevelStatements(e:IrExpr):String {
+		var lines = blockLines(PolicyQueries.statementsOf(e), 0);
+		return lines.join("\n");
+	}
+
+	public function preparedInitializer(cls:IrClassDecl, field:IrField, init:IrExpr):String {
+		var savedClass = currentClass;
+		var savedField = currentField;
+		currentClass = cls;
+		currentField = field.name;
+		var prevMutable = mutableArrayAccess;
+		mutableArrayAccess = ExprNorm.isArrayType(field.ty, view.symtab);
+		var result = expr(init);
+		mutableArrayAccess = prevMutable;
+		currentClass = savedClass;
+		currentField = savedField;
+		return result;
+	}
+
+	public function initBlockStatements(cls:IrClassDecl, field:IrField, func:IrFunc):KotlinInitBlock {
+		var lines:Array<String> = [];
+		var assigned:Array<String> = [];
+		var superDelegation:Null<String> = null;
+
+		if (func.body == null) {
+			return {lines: lines, assigned: assigned, superDelegation: superDelegation};
+		}
+
+		var savedClass = currentClass;
+		var savedField = currentField;
+		var savedRet = currentReturnType;
+		currentClass = cls;
+		currentField = field.name;
+		currentReturnType = null;
+
+		var bodyPrepared = prepareFunction(func.body, ConstructorBody, null, func.args);
+		var savedPrepared = prepared;
+		prepared = bodyPrepared;
+
+		var ai = 0;
+		while (ai < func.args.length) {
+			adoptParamName(func.args[ai], func.args[ai].name);
+			ai = ai + 1;
+		}
+
+		var stmts = PolicyQueries.statementsOf(func.body);
+		var si = 0;
+		while (si < stmts.length) {
+			var s = ExprNorm.stripWrap(stmts[si]);
+			switch (s.kind) {
+				case ECall(callee, args) if (isSuperCall(callee)):
+					var argParts:Array<String> = [];
+					var j = 0;
+					while (j < args.length) {
+						argParts.push(expr(args[j]));
+						j = j + 1;
+					}
+					superDelegation = "(" + argParts.join(", ") + ")";
+				case EBinOp(BOAssign, lhs, rhs):
+					var fieldName = thisFieldName(lhs);
+					if (fieldName != null && assigned.indexOf(fieldName) < 0) {
+						assigned.push(fieldName);
+					}
+					var stmtLines = statementLines(s, 0);
+					var li = 0;
+					while (li < stmtLines.length) {
+						lines.push(stmtLines[li]);
+						li = li + 1;
+					}
+				case _:
+					var stmtLines = statementLines(s, 0);
+					var li = 0;
+					while (li < stmtLines.length) {
+						lines.push(stmtLines[li]);
+						li = li + 1;
+					}
+			}
+			si = si + 1;
+		}
+
+		prepared = savedPrepared;
+		currentClass = savedClass;
+		currentField = savedField;
+		currentReturnType = savedRet;
+		return {lines: lines, assigned: assigned, superDelegation: superDelegation};
+	}
+
+	public function returnWidening(cls:IrClassDecl, field:IrField, func:IrFunc, allowNullableReturn:Bool):Bool {
+		if (!allowNullableReturn || func.body == null) {
+			return false;
+		}
+		if (KotlinType.isNullableType(func.retTy) || isVoidType(func.retTy)) {
+			return false;
+		}
+		return returnsSafeCallNullable(func.body);
+	}
+
+	public function functionBody(cls:IrClassDecl, field:IrField, func:IrFunc, allowNullableReturn:Bool):Array<String> {
+		if (func.body == null) {
+			return [];
+		}
+		var savedClass = currentClass;
+		var savedField = currentField;
+		var savedRet = currentReturnType;
+		var savedAllows = currentReturnAllowsNullable;
+		var savedPrepared = prepared;
+		var savedLocalNames = copyIntString(localNames);
+		var savedEmitted = copyStringInt(emittedLocalNames);
+		var savedUsed = usedNames.copy();
+		var savedNonNull = nonNullLocals.copy();
+		var savedNonNullFields = nonNullFields.copy();
+
+		currentClass = cls;
+		currentField = field.name;
+		currentReturnType = func.retTy;
+		currentReturnAllowsNullable = allowNullableReturn && returnsSafeCallNullable(func.body);
+		prepared = prepareFunction(func.body, FunctionBody, func.retTy, func.args);
+
+		var ai = 0;
+		while (ai < func.args.length) {
+			adoptParamName(func.args[ai], func.args[ai].name);
+			ai = ai + 1;
+		}
+
+		var stmts = PolicyQueries.statementsOf(func.body);
+		var out = blockLines(stmts, 1);
+
+		prepared = savedPrepared;
+		currentClass = savedClass;
+		currentField = savedField;
+		currentReturnType = savedRet;
+		currentReturnAllowsNullable = savedAllows;
+		replaceIntString(localNames, savedLocalNames);
+		replaceStringInt(emittedLocalNames, savedEmitted);
+		replaceStrings(usedNames, savedUsed);
+		replaceInts(nonNullLocals, savedNonNull);
+		replaceStrings(nonNullFields, savedNonNullFields);
+		return out;
+	}
+
+	public function valueTypeConstructorBody(cls:IrClassDecl, field:IrField, func:IrFunc):Array<String> {
+		if (func.body == null) {
+			return [];
+		}
+		var savedClass = currentClass;
+		var savedField = currentField;
+		var savedRet = currentReturnType;
+		currentClass = cls;
+		currentField = field.name;
+		currentReturnType = null;
+		var stmts = PolicyQueries.statementsOf(func.body);
+		var out = blockLines(stmts, 1);
+		currentClass = savedClass;
+		currentField = savedField;
+		currentReturnType = savedRet;
+		return out;
+	}
+
+	public function valueTypeFunctionBody(cls:IrClassDecl, field:IrField, func:IrFunc, recvFieldName:String):Array<String> {
+		if (func.body == null) {
+			return [];
+		}
+		var savedRecv = valueTypeReceiverName;
+		var savedFieldName = valueTypeFieldName;
+		var savedSubst = copyIntString(subst);
+		valueTypeFieldName = recvFieldName;
+		if (func.args.length > 0 && func.args[0].name == "this") {
+			valueTypeReceiverName = "this";
+			setIntString(subst, func.args[0].id, "this");
+		}
+		var out = functionBody(cls, field, func, false);
+		valueTypeReceiverName = savedRecv;
+		valueTypeFieldName = savedFieldName;
+		replaceIntString(subst, savedSubst);
+		return out;
+	}
+
+	// ------------------------------------------------------------------
+	// Prepared function analysis (smart-cast stability & writes)
+	// ------------------------------------------------------------------
+
+	function prepareFunction(
+		root:IrExpr,
+		kind:KotlinBodyContext,
+		declaredReturn:Null<IrType>,
+		args:Array<IrVar>
+	):KotlinPreparedFunction {
+		var writes:Array<Int> = [];
+		var closureWrites:Array<Int> = [];
+		var nullTested:Array<Int> = [];
+		scanWrites(root, false, writes, closureWrites, nullTested);
+
+		var wi = 0;
+		while (wi < writes.length) {
+			if (mutatedIds.indexOf(writes[wi]) < 0) {
+				mutatedIds.push(writes[wi]);
+			}
+			wi = wi + 1;
+		}
+
+		var pf = new KotlinPreparedFunction(root, kind, declaredReturn, writes, closureWrites, nullTested);
+		var ai = 0;
+		while (ai < args.length) {
+			if (!KotlinType.isNullableType(args[ai].ty)) {
+				pf.markTargetEntryNonNull(args[ai].id);
+			}
+			ai = ai + 1;
+		}
+		pf.completed = true;
+		return pf;
+	}
+
+	function scanWrites(
+		e:IrExpr,
+		insideClosure:Bool,
+		writes:Array<Int>,
+		closureWrites:Array<Int>,
+		nullTested:Array<Int>
+	):Void {
+		switch (e.kind) {
+			case EFunction(fn):
+				if (fn.body != null) {
+					scanWrites(fn.body, true, writes, closureWrites, nullTested);
+				}
+				return;
+			case EBinOp(BOAssign, lhs, _) | EBinOp(BOAssignOp(_), lhs, _):
+				var t = ExprNorm.stripWrap(lhs);
+				switch (t.kind) {
+					case ELocal(v):
+						addUniqueInt(writes, v.id);
+						if (insideClosure) {
+							addUniqueInt(closureWrites, v.id);
+						}
+					case EArray(arr, _):
+						switch (ExprNorm.stripWrap(arr).kind) {
+							case ELocal(v):
+								addUniqueInt(mutableArrayIds, v.id);
+							case _:
+						}
+					case _:
+				}
+			case EUnOp(UOIncrement, _, operand) | EUnOp(UODecrement, _, operand):
+				switch (ExprNorm.stripWrap(operand).kind) {
+					case ELocal(v):
+						addUniqueInt(writes, v.id);
+						if (insideClosure) {
+							addUniqueInt(closureWrites, v.id);
+						}
+					case _:
+				}
+			case EBinOp(BOEq, lhs, rhs) | EBinOp(BONotEq, lhs, rhs):
+				var ls = ExprNorm.stripWrap(lhs);
+				var rs = ExprNorm.stripWrap(rhs);
+				if (isNullConst(rs)) {
+					switch (ls.kind) {
+						case ELocal(v): addUniqueInt(nullTested, v.id);
+						case _:
+					}
+				} else if (isNullConst(ls)) {
+					switch (rs.kind) {
+						case ELocal(v): addUniqueInt(nullTested, v.id);
+						case _:
+					}
+				}
+			case _:
+		}
+		ExprNorm.iterChildren(e, function(child:IrExpr):Void {
+			scanWrites(child, insideClosure, writes, closureWrites, nullTested);
+		});
+	}
+
+	function returnsSafeCallNullable(e:IrExpr):Bool {
+		var found = false;
+		function walk(node:IrExpr):Void {
+			if (found) {
+				return;
+			}
+			switch (node.kind) {
+				case EFunction(_):
+					return;
+				case EReturn(val) if (val != null):
+					if (KotlinType.isNullableType(val.ty) || isNullConst(val)) {
+						found = true;
+					}
+					return;
+				case _:
+			}
+			ExprNorm.iterChildren(node, walk);
+		}
+		walk(e);
+		return found;
+	}
+
+	// ------------------------------------------------------------------
+	// Statements
+	// ------------------------------------------------------------------
+
+	function blockLines(stmts:Array<IrExpr>, indent:Int):Array<String> {
+		var lines:Array<String> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var sl = statementLines(stmts[i], indent);
+			var j = 0;
+			while (j < sl.length) {
+				lines.push(sl[j]);
+				j = j + 1;
+			}
+			i = i + 1;
+		}
+		return lines;
+	}
+
+	function indentPad(level:Int):String {
+		var s = "";
+		var i = 0;
+		while (i < level) {
+			s = s + "    ";
+			i = i + 1;
+		}
+		return s;
+	}
+
+	function statementLines(e:IrExpr, indent:Int):Array<String> {
+		var pad = indentPad(indent);
+		var s = ExprNorm.stripMeta(e);
+		return switch (s.kind) {
+			case EBlock(stmts):
+				blockLines(stmts, indent);
+			case EVar(v, init):
+				[emitVarStmt(v, init, pad)];
+			case EReturn(val):
+				[emitReturnStmt(val, pad)];
+			case EThrow(val):
+				[pad + "throw " + expr(val)];
+			case EBreak:
+				[pad + "break"];
+			case EContinue:
+				[pad + "continue"];
+			case EIf(cond, thenB, elseB):
+				emitIfLines(cond, thenB, elseB, indent);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				emitRangeForLines(iterVar, startExpr, endExpr, body, indent);
+			case EWhile(cond, body, isDoWhile):
+				emitWhileLines(cond, body, isDoWhile, indent);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				emitSwitchLines(subject, cases, defaultBody, isExhaustive, indent, false);
+			case ETry(body, catches):
+				emitTryLines(body, catches, indent);
+			case EConst(ICNull):
+				[];
+			case _:
+				[pad + expr(s)];
+		};
+	}
+
+	function emitVarStmt(v:IrVar, init:Null<IrExpr>, pad:String):String {
+		var name = localName(v);
+		var isMutable = v.isMutable || mutatedIds.indexOf(v.id) >= 0;
+		var kw = isMutable ? "var" : "val";
+		var declaredTy = v.ty;
+
+		if (init == null) {
+			var tyText = types.of(declaredTy);
+			return pad + kw + " " + name + ": " + tyText;
+		}
+
+		var initStripped = ExprNorm.stripWrap(init);
+		var prevMutable = mutableArrayAccess;
+		mutableArrayAccess = isMutable || mutableArrayIds.indexOf(v.id) >= 0 || ExprNorm.isArrayType(declaredTy, view.symtab);
+		var initText = expr(init);
+		mutableArrayAccess = prevMutable;
+
+		if (isNullConst(initStripped)) {
+			var tyText = KotlinType.isNullableType(declaredTy)
+				? types.of(declaredTy)
+				: types.of(types.makeNullable(declaredTy));
+			return pad + kw + " " + name + ": " + tyText + " = null";
+		}
+
+		var destAllowsNull = KotlinType.isNullableType(declaredTy);
+		var presence = presenceOf(init);
+		var coerced = coercer.coerce(
+			{text: initText, storage: null, presence: presence, errorDomain: null, unit: null, origin: null, span: init.span},
+			{type: null, admitsAbsence: destAllowsNull, role: Assignment(name), errorSlot: null}
+		);
+
+		var tyText = types.of(declaredTy);
+		if (isFloatType(declaredTy) && isIntLiteralExpr(initStripped)) {
+			coerced = intToFloatText(coerced);
+		}
+		if (isIntOrLongType(declaredTy) && isLongType(declaredTy) && isIntLiteralExpr(initStripped)) {
+			coerced = coerced + "L";
+		}
+		return pad + kw + " " + name + ": " + tyText + " = " + coerced;
+	}
+
+	function emitReturnStmt(val:Null<IrExpr>, pad:String):String {
+		if (val == null) {
+			return pad + (inTestRunnerLambda ? "return@test" : "return");
+		}
+		var retText = expr(val);
+		var admitsAbsence = currentReturnAllowsNullable
+			|| (currentReturnType != null && KotlinType.isNullableType(currentReturnType));
+		if (currentReturnType != null && !isVoidType(currentReturnType)) {
+			retText = coercer.coerce(
+				{text: retText, storage: null, presence: presenceOf(val), errorDomain: null, unit: null, origin: null, span: val.span},
+				{type: null, admitsAbsence: admitsAbsence, role: Return(""), errorSlot: null}
+			);
+			if (isFloatType(currentReturnType) && isIntLiteralExpr(ExprNorm.stripWrap(val))) {
+				retText = intToFloatText(retText);
+			}
+		}
+		return pad + (inTestRunnerLambda ? "return@test " : "return ") + retText;
+	}
+
+	function emitIfLines(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, indent:Int):Array<String> {
+		var pad = indentPad(indent);
+		var condText = coerceCondition(cond);
+		var savedNonNull = nonNullLocals.copy();
+		var savedNonNullFields = nonNullFields.copy();
+
+		applyNullNarrowing(cond, true);
+		var thenLines = blockLines(PolicyQueries.statementsOf(thenBranch), indent + 1);
+		replaceInts(nonNullLocals, savedNonNull);
+		replaceStrings(nonNullFields, savedNonNullFields);
+
+		var out:Array<String> = [pad + "if (" + condText + ") {"];
+		var ti = 0;
+		while (ti < thenLines.length) {
+			out.push(thenLines[ti]);
+			ti = ti + 1;
+		}
+
+		if (elseBranch != null) {
+			var es = ExprNorm.stripMeta(elseBranch);
+			switch (es.kind) {
+				case EIf(c2, t2, e2):
+					applyNullNarrowing(cond, false);
+					var sub = emitIfLines(c2, t2, e2, indent);
+					replaceInts(nonNullLocals, savedNonNull);
+					replaceStrings(nonNullFields, savedNonNullFields);
+					if (sub.length > 0) {
+						out.push(pad + "} else " + StringTools.ltrim(sub[0]));
+						var si = 1;
+						while (si < sub.length) {
+							out.push(sub[si]);
+							si = si + 1;
+						}
+					} else {
+						out.push(pad + "}");
+					}
+				case _:
+					applyNullNarrowing(cond, false);
+					var elseLines = blockLines(PolicyQueries.statementsOf(elseBranch), indent + 1);
+					replaceInts(nonNullLocals, savedNonNull);
+					replaceStrings(nonNullFields, savedNonNullFields);
+					out.push(pad + "} else {");
+					var ei = 0;
+					while (ei < elseLines.length) {
+						out.push(elseLines[ei]);
+						ei = ei + 1;
+					}
+					out.push(pad + "}");
+			}
+		} else {
+			out.push(pad + "}");
+		}
+		return out;
+	}
+
+	function emitRangeForLines(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, indent:Int):Array<String> {
+		var pad = indentPad(indent);
+		var name = localName(iterVar);
+		var startText = coercer.coerce(
+			{text: expr(startExpr), storage: null, presence: presenceOf(startExpr), errorDomain: null, unit: null, origin: null, span: startExpr.span},
+			{type: null, admitsAbsence: false, role: RangeBound, errorSlot: null}
+		);
+		var endText = coercer.coerce(
+			{text: expr(endExpr), storage: null, presence: presenceOf(endExpr), errorDomain: null, unit: null, origin: null, span: endExpr.span},
+			{type: null, admitsAbsence: false, role: RangeBound, errorSlot: null}
+		);
+		var out:Array<String> = [pad + "for (" + name + " in " + startText + " until " + endText + ") {"];
+		var bodyLines = blockLines(PolicyQueries.statementsOf(body), indent + 1);
+		var i = 0;
+		while (i < bodyLines.length) {
+			out.push(bodyLines[i]);
+			i = i + 1;
+		}
+		out.push(pad + "}");
+		return out;
+	}
+
+	function emitWhileLines(cond:IrExpr, body:IrExpr, isDoWhile:Bool, indent:Int):Array<String> {
+		var pad = indentPad(indent);
+		var condText = coerceCondition(cond);
+		var out:Array<String> = [];
+		var bodyLines = blockLines(PolicyQueries.statementsOf(body), indent + 1);
+		if (isDoWhile) {
+			out.push(pad + "do {");
+			var i = 0;
+			while (i < bodyLines.length) {
+				out.push(bodyLines[i]);
+				i = i + 1;
+			}
+			out.push(pad + "} while (" + condText + ")");
+		} else {
+			out.push(pad + "while (" + condText + ") {");
+			var i = 0;
+			while (i < bodyLines.length) {
+				out.push(bodyLines[i]);
+				i = i + 1;
+			}
+			out.push(pad + "}");
+		}
+		return out;
+	}
+
+	function emitTryLines(body:IrExpr, catches:Array<IrCatch>, indent:Int):Array<String> {
+		var pad = indentPad(indent);
+		var out:Array<String> = [pad + "try {"];
+		var bodyLines = blockLines(PolicyQueries.statementsOf(body), indent + 1);
+		var i = 0;
+		while (i < bodyLines.length) {
+			out.push(bodyLines[i]);
+			i = i + 1;
+		}
+		var ci = 0;
+		while (ci < catches.length) {
+			var c = catches[ci];
+			var name = localName(c.local);
+			var tyText = catchTypeText(c.local.ty);
+			addUniqueInt(catchVarIds, c.local.id);
+			out.push(pad + "} catch (" + name + ": " + tyText + ") {");
+			var cLines = blockLines(PolicyQueries.statementsOf(c.body), indent + 1);
+			var li = 0;
+			while (li < cLines.length) {
+				out.push(cLines[li]);
+				li = li + 1;
+			}
+			ci = ci + 1;
+		}
+		out.push(pad + "}");
+		return out;
+	}
+
+	function catchTypeText(ty:IrType):String {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TClass("haxe.Exception", _): "RuntimeException";
+			case TClass("String", _): "Throwable";
+			case _: types.of(ty);
+		};
+	}
+
+	function emitSwitchLines(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		isExhaustive:Bool,
+		indent:Int,
+		asExpression:Bool
+	):Array<String> {
+		var pad = indentPad(indent);
+		var armPad = indentPad(indent + 1);
+		var subjStripped = ExprNorm.stripWrap(subject);
+		var enumDecl:Null<IrEnumDecl> = null;
+		switch (subjStripped.kind) {
+			case EEnumIndex(inner):
+				var innerStripped = ExprNorm.stripWrap(inner);
+				var maybeEnum = switch (IrQueries.follow(innerStripped.ty, view.symtab)) {
+					case TEnum(fullName, _): view.getEnum(fullName);
+					case _: null;
+				};
+				if (maybeEnum != null) {
+					subjStripped = innerStripped;
+					enumDecl = maybeEnum;
+				}
+			case _:
+				enumDecl = switch (IrQueries.follow(subjStripped.ty, view.symtab)) {
+					case TEnum(fullName, _): view.getEnum(fullName);
+					case _: null;
+				};
+		}
+		var subjText = expr(subjStripped);
+
+		var liftReturn = !asExpression && isExhaustive && cases.length > 0 && allSwitchArmsSingleReturn(cases, defaultBody);
+		var out:Array<String> = [pad + (liftReturn ? "return when (" : "when (") + subjText + ") {"];
+		var ci = 0;
+		while (ci < cases.length) {
+			var c = cases[ci];
+			var savedVariants = copyIntString(enumVariants);
+			var patterns:Array<String> = [];
+			var vi = 0;
+			while (vi < c.values.length) {
+				patterns.push(emitSwitchPattern(c.values[vi], enumDecl, subjStripped));
+				vi = vi + 1;
+			}
+			var bodyStmts = PolicyQueries.statementsOf(c.body);
+			if (liftReturn && bodyStmts.length == 1) {
+				var retVal = extractSingleReturnValue(bodyStmts[0]);
+				out.push(armPad + patterns.join(", ") + " -> " + (retVal != null ? expr(retVal) : "Unit"));
+			} else if (bodyStmts.length == 0) {
+				out.push(armPad + patterns.join(", ") + " -> {}");
+			} else if (bodyStmts.length == 1 && !isBlockOnlyStmt(bodyStmts[0])) {
+				var single = asExpression ? expr(bodyStmts[0]) : StringTools.ltrim(statementLines(bodyStmts[0], 0)[0]);
+				out.push(armPad + patterns.join(", ") + " -> " + single);
+			} else {
+				out.push(armPad + patterns.join(", ") + " -> {");
+				var bLines = blockLines(bodyStmts, indent + 2);
+				var bi = 0;
+				while (bi < bLines.length) {
+					out.push(bLines[bi]);
+					bi = bi + 1;
+				}
+				out.push(armPad + "}");
+			}
+			replaceIntString(enumVariants, savedVariants);
+			ci = ci + 1;
+		}
+
+		if (defaultBody != null) {
+			var dStmts = PolicyQueries.statementsOf(defaultBody);
+			if (liftReturn && dStmts.length == 1) {
+				var retVal = extractSingleReturnValue(dStmts[0]);
+				out.push(armPad + "else -> " + (retVal != null ? expr(retVal) : "Unit"));
+			} else if (dStmts.length == 0) {
+				out.push(armPad + "else -> {}");
+			} else if (dStmts.length == 1 && !isBlockOnlyStmt(dStmts[0])) {
+				var single = asExpression ? expr(dStmts[0]) : StringTools.ltrim(statementLines(dStmts[0], 0)[0]);
+				out.push(armPad + "else -> " + single);
+			} else {
+				out.push(armPad + "else -> {");
+				var dLines = blockLines(dStmts, indent + 2);
+				var di = 0;
+				while (di < dLines.length) {
+					out.push(dLines[di]);
+					di = di + 1;
+				}
+				out.push(armPad + "}");
+			}
+		}
+		out.push(pad + "}");
+		return out;
+	}
+
+	function extractSingleReturnValue(e:IrExpr):Null<IrExpr> {
+		return switch (ExprNorm.stripMeta(e).kind) {
+			case EReturn(val): val;
+			case _: null;
+		};
+	}
+
+	function allSwitchArmsSingleReturn(cases:Array<IrSwitchCase>, defaultBody:Null<IrExpr>):Bool {
+		var i = 0;
+		while (i < cases.length) {
+			var stmts = PolicyQueries.statementsOf(cases[i].body);
+			if (stmts.length != 1) {
+				return false;
+			}
+			switch (ExprNorm.stripMeta(stmts[0]).kind) {
+				case EReturn(val) if (val != null):
+				case _: return false;
+			}
+			i = i + 1;
+		}
+		if (defaultBody != null) {
+			var dStmts = PolicyQueries.statementsOf(defaultBody);
+			if (dStmts.length != 1) {
+				return false;
+			}
+			switch (ExprNorm.stripMeta(dStmts[0]).kind) {
+				case EReturn(val) if (val != null):
+				case _: return false;
+			}
+		}
+		return true;
+	}
+
+	function emitSwitchPattern(pattern:IrExpr, enumDecl:Null<IrEnumDecl>, subject:IrExpr):String {
+		var p = ExprNorm.stripWrap(pattern);
+		if (enumDecl != null) {
+			var ctorName = extractEnumCtorName(p, enumDecl);
+			if (ctorName != null) {
+				var owner = state.getPayloadEnumOwner(types.moduleOf(enumDecl.fullName));
+				var qualifier = owner != null ? owner : enumDecl.name;
+				var ctor = findEnumCtor(enumDecl, ctorName);
+				switch (subject.kind) {
+					case ELocal(v):
+						setIntString(enumVariants, v.id, qualifier + "." + ctorName);
+					case _:
+				}
+				if (ctor != null && ctor.args.length > 0) {
+					return "is " + qualifier + "." + ctorName;
+				}
+				return qualifier + "." + ctorName;
+			}
+		}
+		return expr(p);
+	}
+
+	function extractEnumCtorName(p:IrExpr, en:IrEnumDecl):Null<String> {
+		return switch (p.kind) {
+			case EEnumIndex(inner):
+				extractEnumCtorName(ExprNorm.stripWrap(inner), en);
+			case EConst(ICInt(idx)):
+				var i = 0;
+				while (i < en.ctors.length) {
+					if (en.ctors[i].index == idx) {
+						return en.ctors[i].name;
+					}
+					i = i + 1;
+				}
+				null;
+			case EField(_, fieldName, _):
+				findEnumCtor(en, fieldName) != null ? fieldName : null;
+			case ECall(callee, _):
+				switch (ExprNorm.stripWrap(callee).kind) {
+					case EField(_, fieldName, _):
+						findEnumCtor(en, fieldName) != null ? fieldName : null;
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	function isBlockOnlyStmt(e:IrExpr):Bool {
+		return switch (ExprNorm.stripMeta(e).kind) {
+			case EBlock(_) | EIf(_, _, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | ESwitch(_, _, _, _) | ETry(_, _): true;
+			case _: false;
+		};
+	}
+
+	// ------------------------------------------------------------------
+	// Expressions
+	// ------------------------------------------------------------------
+
+	function expr(e:IrExpr):String {
+		var s = ExprNorm.stripMeta(e);
+		return switch (s.kind) {
+			case EConst(c):
+				constExpr(c, s.ty);
+			case ELocal(v):
+				localName(v);
+			case EArray(target, index):
+				arrayAccessExpr(target, index);
+			case EBinOp(op, lhs, rhs):
+				binOpExpr(op, lhs, rhs, s.ty, s.span);
+			case EUnOp(op, isPostfix, operand):
+				unOpExpr(op, isPostfix, operand);
+			case EField(target, fieldName, isStatic):
+				fieldExpr(target, fieldName, isStatic, s.ty, s.span);
+			case ETypeExpr(fullName):
+				typeRefExpr(fullName);
+			case ECall(callee, args):
+				callExpr(callee, args, s.ty, s.span);
+			case ENew(classFullName, typeParams, args):
+				newExpr(classFullName, typeParams, args, s.ty);
+			case EFunction(func):
+				functionExpr(func, s.ty);
+			case EVar(v, init):
+				emitVarStmt(v, init, "");
+			case EBlock(stmts):
+				blockExpr(stmts);
+			case EIf(cond, thenB, elseB):
+				ifExpr(cond, thenB, elseB);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				emitSwitchLines(subject, cases, defaultBody, isExhaustive, 0, true).join("\n");
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				emitRangeForLines(iterVar, startExpr, endExpr, body, 0).join("\n");
+			case EWhile(cond, body, isDoWhile):
+				emitWhileLines(cond, body, isDoWhile, 0).join("\n");
+			case ETry(body, catches):
+				emitTryLines(body, catches, 0).join("\n");
+			case EReturn(val):
+				emitReturnStmt(val, "");
+			case EBreak:
+				"break";
+			case EContinue:
+				"continue";
+			case EThrow(val):
+				"throw " + expr(val);
+			case ECast(inner, targetTy, castKind):
+				castExpr(inner, targetTy, castKind);
+			case EArrayDecl(elements):
+				arrayDeclExpr(elements, s.ty);
+			case EObjectDecl(typeId, fields):
+				objectDeclExpr(typeId, fields, s.ty);
+			case EMeta(_, inner):
+				expr(inner);
+			case EEnumIndex(inner):
+				enumIndexExpr(inner);
+			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
+				enumParameterExpr(inner, enumFullName, ctorName, paramIndex);
+		};
+	}
+
+	function constExpr(c:IrConst, ty:IrType):String {
+		return switch (c) {
+			case ICInt(v):
+				if (isLongType(ty)) {
+					Std.string(v) + "L";
+				} else if (isFloatType(ty)) {
+					intToFloatText(Std.string(v));
+				} else {
+					Std.string(v);
+				}
+			case ICFloat(s):
+				floatLiteral(s);
+			case ICString(s):
+				quoteString(s);
+			case ICBool(b):
+				b ? "true" : "false";
+			case ICNull:
+				"null";
+			case ICThis:
+				valueTypeReceiverName != "" ? valueTypeReceiverName : "this";
+			case ICSuper:
+				"super";
+		};
+	}
+
+	function arrayAccessExpr(target:IrExpr, index:IrExpr):String {
+		var recv = coercer.coerce(
+			{text: expr(target), storage: null, presence: presenceOf(target), errorDomain: null, unit: null, origin: null, span: target.span},
+			{type: null, admitsAbsence: false, role: Receiver("Method"), errorSlot: null}
+		);
+		var idx = coercer.coerce(
+			{text: expr(index), storage: null, presence: presenceOf(index), errorDomain: null, unit: null, origin: null, span: index.span},
+			{type: null, admitsAbsence: false, role: Argument("index"), errorSlot: null}
+		);
+		return recv + "[" + idx + "]";
+	}
+
+	function binOpExpr(op:IrBinOp, lhs:IrExpr, rhs:IrExpr, resultTy:IrType, span:IrSpan):String {
+		return switch (op) {
+			case BOAssign:
+				var lhsText = expr(lhs);
+				var rhsText = expr(rhs);
+				var destAllowsNull = KotlinType.isNullableType(lhs.ty);
+				var coercedRhs = coercer.coerce(
+					{text: rhsText, storage: null, presence: presenceOf(rhs), errorDomain: null, unit: null, origin: null, span: rhs.span},
+					{type: null, admitsAbsence: destAllowsNull, role: Assignment(lhsText), errorSlot: null}
+				);
+				if (isFloatType(lhs.ty) && isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
+					coercedRhs = intToFloatText(coercedRhs);
+				}
+				lhsText + " = " + coercedRhs;
+			case BOAssignOp(innerOp):
+				expr(lhs) + " " + assignOpSymbol(innerOp) + " " + expr(rhs);
+			case BOAdd:
+				var isStr = isStringType(resultTy) || isStringType(lhs.ty) || isStringType(rhs.ty);
+				if (isStr) {
+					var l = coercer.coerce(
+						{text: expr(lhs), storage: null, presence: presenceOf(lhs), errorDomain: null, unit: null, origin: null, span: lhs.span},
+						{type: null, admitsAbsence: true, role: StringConcatArgument, errorSlot: null}
+					);
+					var r = coercer.coerce(
+						{text: expr(rhs), storage: null, presence: presenceOf(rhs), errorDomain: null, unit: null, origin: null, span: rhs.span},
+						{type: null, admitsAbsence: true, role: StringConcatArgument, errorSlot: null}
+					);
+					l + " + " + r;
+				} else {
+					var l = coerceArith(lhs);
+					var r = coerceArith(rhs);
+					if (isFloatType(resultTy) && !isFloatType(lhs.ty) && isIntLiteralExpr(ExprNorm.stripWrap(lhs))) {
+						l = intToFloatText(l);
+					}
+					if (isFloatType(resultTy) && !isFloatType(rhs.ty) && isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
+						r = intToFloatText(r);
+					}
+					l + " + " + r;
+				}
+			case BOSub:
+				coerceArith(lhs) + " - " + coerceArith(rhs);
+			case BOMul:
+				coerceArith(lhs) + " * " + coerceArith(rhs);
+			case BODiv:
+				var l = coerceArith(lhs);
+				var r = coerceArith(rhs);
+				var toReal = FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()";
+				var lOut = isFloatType(lhs.ty) ? l : (isIntLiteralExpr(ExprNorm.stripWrap(lhs)) ? intToFloatText(l) : l + toReal);
+				var rOut = isFloatType(rhs.ty) ? r : (isIntLiteralExpr(ExprNorm.stripWrap(rhs)) ? intToFloatText(r) : r + toReal);
+				lOut + " / " + rOut;
+			case BOMod:
+				coerceArith(lhs) + " % " + coerceArith(rhs);
+			case BOEq:
+				expr(lhs) + " == " + expr(rhs);
+			case BONotEq:
+				expr(lhs) + " != " + expr(rhs);
+			case BOLt:
+				coerceArith(lhs) + " < " + coerceArith(rhs);
+			case BOLtEq:
+				coerceArith(lhs) + " <= " + coerceArith(rhs);
+			case BOGt:
+				coerceArith(lhs) + " > " + coerceArith(rhs);
+			case BOGtEq:
+				coerceArith(lhs) + " >= " + coerceArith(rhs);
+			case BOBoolAnd:
+				coerceCondition(lhs) + " && " + coerceCondition(rhs);
+			case BOBoolOr:
+				coerceCondition(lhs) + " || " + coerceCondition(rhs);
+			case BOAnd:
+				coerceArith(lhs) + " and " + coerceArith(rhs);
+			case BOOr:
+				coerceArith(lhs) + " or " + coerceArith(rhs);
+			case BOXor:
+				coerceArith(lhs) + " xor " + coerceArith(rhs);
+			case BOShl:
+				coerceArith(lhs) + " shl " + coerceArith(rhs);
+			case BOShr:
+				coerceArith(lhs) + " shr " + coerceArith(rhs);
+			case BOUShr:
+				coerceArith(lhs) + " ushr " + coerceArith(rhs);
+			case BOInterval:
+				expr(lhs) + " until " + expr(rhs);
+			case BOArrow:
+				expr(lhs) + " to " + expr(rhs);
+		};
+	}
+
+	function assignOpSymbol(op:IrBinOp):String {
+		return switch (op) {
+			case BOAdd: "+=";
+			case BOSub: "-=";
+			case BOMul: "*=";
+			case BODiv: "/=";
+			case BOMod: "%=";
+			case _: "=";
+		};
+	}
+
+	function unOpExpr(op:IrUnOp, isPostfix:Bool, operand:IrExpr):String {
+		var inner = expr(operand);
+		return switch (op) {
+			case UOIncrement: isPostfix ? inner + "++" : "++" + inner;
+			case UODecrement: isPostfix ? inner + "--" : "--" + inner;
+			case UONot:
+				var c = coercer.coerce(
+					{text: inner, storage: null, presence: presenceOf(operand), errorDomain: null, unit: null, origin: null, span: operand.span},
+					{type: null, admitsAbsence: false, role: Condition, errorSlot: null}
+				);
+				"!" + (needsParensForNot(c) ? "(" + c + ")" : c);
+			case UONeg: "-" + (needsParensForNeg(inner) ? "(" + inner + ")" : inner);
+			case UONegBits: inner + ".inv()";
+			case UOSpread: "*" + inner;
+		};
+	}
+
+	function fieldExpr(target:IrExpr, fieldName:String, isStatic:Bool, ty:IrType, span:IrSpan):String {
+		if (isStatic) {
+			var typeName = staticOwnerName(target);
+			if (typeName == "std.Process" && fieldName == "args") {
+				state.processArgsReferenced = true;
+				imports.requireType("std.Process", "Process");
+				return "Process.args()";
+			}
+			if (typeName != null) {
+				var modName = types.moduleOf(typeName);
+				var shortName = KotlinType.shortNameOf(typeName);
+				if (shortName == "Math" && fieldName == "PI") {
+					return FloatPrecision.isF32(ctx) ? "kotlin.math.PI.toFloat()" : "kotlin.math.PI";
+				}
+				if (shortName == "Math" && fieldName == "POSITIVE_INFINITY") {
+					return FloatPrecision.isF32(ctx) ? "Float.POSITIVE_INFINITY" : "Double.POSITIVE_INFINITY";
+				}
+				if (shortName == "Math" && fieldName == "NEGATIVE_INFINITY") {
+					return FloatPrecision.isF32(ctx) ? "Float.NEGATIVE_INFINITY" : "Double.NEGATIVE_INFINITY";
+				}
+				if (shortName == "Math" && fieldName == "NaN") {
+					return FloatPrecision.isF32(ctx) ? "Float.NaN" : "Double.NaN";
+				}
+				if (PolicyQueries.isSyntheticImpl(shortName)) {
+					state.markReferencedImpl(typeName);
+				}
+				imports.requireType(modName, shortName);
+				return shortName + "." + KotlinNameEscape.escape(fieldName);
+			}
+		}
+
+		var tStripped = ExprNorm.stripWrap(target);
+		var isRecvValueType = valueTypeReceiverName != "" && valueTypeFieldName != ""
+			&& switch (tStripped.kind) {
+				case EConst(ICThis): true;
+				case ELocal(v) if (v.name == "this"): true;
+				case _: false;
+			};
+
+		var targetText = expr(target);
+		var op = coercer.coerce(
+			{text: targetText, storage: null, presence: presenceOf(target), errorDomain: null, unit: null, origin: null, span: span},
+			{type: null, admitsAbsence: false, role: Receiver("Property"), errorSlot: null}
+		);
+		if (fieldName == "length") {
+			if (isStringType(target.ty)) {
+				return op + "length";
+			}
+			if (ExprNorm.isArrayType(target.ty, view.symtab) || ExprNorm.isReadOnlyArrayType(target.ty, view.symtab)) {
+				return op + "size";
+			}
+			if (isBytesType(target.ty)) {
+				return op + "size";
+			}
+		}
+		if (isRecvValueType && fieldName == valueTypeFieldName) {
+			return "this." + KotlinNameEscape.escape(fieldName);
+		}
+		return op + KotlinNameEscape.escape(fieldName);
+	}
+
+	function typeRefExpr(fullName:String):String {
+		var modName = types.moduleOf(fullName);
+		var shortName = KotlinType.shortNameOf(fullName);
+		if (shortName == "Math") {
+			return "kotlin.math";
+		}
+		if (PolicyQueries.isSyntheticImpl(shortName)) {
+			state.markReferencedImpl(fullName);
+		}
+		imports.requireType(modName, shortName);
+		return shortName;
+	}
+
+	function callExpr(callee:IrExpr, args:Array<IrExpr>, retTy:IrType, span:IrSpan):String {
+		var c = ExprNorm.stripWrap(callee);
+
+		// Int64 operator lowering
+		var int64Op = PolicyQueries.int64OpOf(c, args);
+		if (int64Op != null) {
+			return emitInt64Op(int64Op, args);
+		}
+
+		switch (c.kind) {
+			case EField(target, fieldName, isStatic):
+				if (isStatic) {
+					var owner = staticOwnerName(target);
+					var lowered = lowerStaticCall(owner, fieldName, args, retTy, span);
+					if (lowered != null) {
+						return lowered;
+					}
+				} else {
+					var lowered = lowerInstanceCall(target, fieldName, args, retTy, span);
+					if (lowered != null) {
+						return lowered;
+					}
+				}
+			case EConst(ICSuper):
+				var argParts:Array<String> = [];
+				var i = 0;
+				while (i < args.length) {
+					argParts.push(expr(args[i]));
+					i = i + 1;
+				}
+				return "super(" + argParts.join(", ") + ")";
+			case _:
+		}
+
+		var calleeText = expr(callee);
+		var renderedArgs:Array<String> = [];
+		var i = 0;
+		while (i < args.length) {
+			renderedArgs.push(expr(args[i]));
+			i = i + 1;
+		}
+		return calleeText + "(" + renderedArgs.join(", ") + ")";
+	}
+
+	function lowerStaticCall(
+		owner:Null<String>,
+		methodName:String,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:IrSpan
+	):Null<String> {
+		if (owner == null) {
+			return null;
+		}
+		var f32 = FloatPrecision.isF32(ctx);
+
+		// haxe.Log.trace -> println(...)
+		if ((owner == "haxe.Log" || owner == "Log") && methodName == "trace") {
+			return args.length == 0 ? "println()" : "println(" + expr(args[0]) + ")";
+		}
+
+		// Math.* lowerings (note: Math.round uses Haxe half-up floor(x + 0.5))
+		if (owner == "Math") {
+			if (methodName == "round" && args.length == 1) {
+				var a = coerceArith(args[0]);
+				if (!isFloatType(args[0].ty) && isIntLiteralExpr(ExprNorm.stripWrap(args[0]))) {
+					a = intToFloatText(a);
+				}
+				return KotlinRuntime.mathRoundExpr(a, f32);
+			}
+			if (methodName == "floor" && args.length == 1) {
+				return "kotlin.math.floor(" + coerceArith(args[0]) + ").toInt()";
+			}
+			if (methodName == "ceil" && args.length == 1) {
+				return "kotlin.math.ceil(" + coerceArith(args[0]) + ").toInt()";
+			}
+			if (methodName == "abs" && args.length == 1) {
+				return "kotlin.math.abs(" + coerceArith(args[0]) + ")";
+			}
+			if (methodName == "sqrt" && args.length == 1) {
+				return "kotlin.math.sqrt(" + coerceArith(args[0]) + ")";
+			}
+			if (methodName == "min" && args.length == 2) {
+				return "kotlin.math.min(" + coerceArith(args[0]) + ", " + coerceArith(args[1]) + ")";
+			}
+			if (methodName == "max" && args.length == 2) {
+				return "kotlin.math.max(" + coerceArith(args[0]) + ", " + coerceArith(args[1]) + ")";
+			}
+			if (methodName == "pow" && args.length == 2) {
+				return coerceArith(args[0]) + ".pow(" + coerceArith(args[1]) + ")";
+			}
+			if (methodName == "isNaN" && args.length == 1) {
+				return coerceArith(args[0]) + ".isNaN()";
+			}
+			if (methodName == "isFinite" && args.length == 1) {
+				return coerceArith(args[0]) + ".isFinite()";
+			}
+			if (methodName == "sin" || methodName == "cos" || methodName == "tan" || methodName == "log" || methodName == "exp") {
+				return "kotlin.math." + methodName + "(" + coerceArith(args[0]) + ")";
+			}
+		}
+
+		// Std.* lowerings
+		if (owner == "Std") {
+			if (methodName == "string" && args.length == 1) {
+				return emitStdString(args[0]);
+			}
+			if (methodName == "int" && args.length == 1) {
+				return coerceArith(args[0]) + ".toInt()";
+			}
+			if (methodName == "parseInt" && args.length == 1) {
+				return expr(args[0]) + ".toIntOrNull()";
+			}
+			if (methodName == "parseFloat" && args.length == 1) {
+				return expr(args[0]) + (f32 ? ".toFloatOrNull()" : ".toDoubleOrNull()");
+			}
+		}
+
+		// String.fromCharCode
+		if (owner == "String" && methodName == "fromCharCode" && args.length == 1) {
+			return coerceArith(args[0]) + ".toChar().toString()";
+		}
+
+		// std.Console
+		if (owner == "std.Console") {
+			imports.requireType("std.Console", "Console");
+			return "Console." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// std.Env
+		if (owner == "std.Env") {
+			imports.requireType("std.Env", "Env");
+			return "Env." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// std.Process
+		if (owner == "std.Process") {
+			if (methodName == "args") {
+				state.processArgsReferenced = true;
+			}
+			imports.requireType("std.Process", "Process");
+			return "Process." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// std.UString / std.UStringRT
+		if (owner == "std.UString" || owner == "std.UStringRT") {
+			imports.requireType("std.UStringRT", "UString");
+			return "UString." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// StringTools
+		if (owner == "StringTools") {
+			if (methodName == "trim" && args.length == 1) {
+				return expr(args[0]) + ".trim()";
+			}
+			if (methodName == "ltrim" && args.length == 1) {
+				return expr(args[0]) + ".trimStart()";
+			}
+			if (methodName == "rtrim" && args.length == 1) {
+				return expr(args[0]) + ".trimEnd()";
+			}
+			if (methodName == "startsWith" && args.length == 2) {
+				return expr(args[0]) + ".startsWith(" + expr(args[1]) + ")";
+			}
+			if (methodName == "endsWith" && args.length == 2) {
+				return expr(args[0]) + ".endsWith(" + expr(args[1]) + ")";
+			}
+			if (methodName == "replace" && args.length == 3) {
+				return expr(args[0]) + ".replace(" + expr(args[1]) + ", " + expr(args[2]) + ")";
+			}
+			imports.requireType("runtime.StringTools", "StringTools");
+			return "StringTools." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// haxe.io.Bytes.alloc
+		if (owner == "haxe.io.Bytes" && methodName == "alloc" && args.length == 1) {
+			return "ByteArray(" + coerceArith(args[0]) + ")";
+		}
+		if (owner == "haxe.io.Bytes" && methodName == "ofString" && args.length == 1) {
+			return expr(args[0]) + ".encodeToByteArray()";
+		}
+
+		// haxe.io.FPHelper
+		if (owner == "haxe.io.FPHelper") {
+			imports.requireType("haxe.io.FPHelper", "FPHelper");
+			return "FPHelper." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// std.Result constructors
+		if (KotlinType.isStdResultEnum(owner)) {
+			imports.requireBoringResult();
+			if (methodName == "Ok" && args.length == 1) {
+				return "BoringResult.Ok(" + expr(args[0]) + ")";
+			}
+			if (methodName == "Err" && args.length == 1) {
+				return "BoringResult.Err(" + expr(args[0]) + ")";
+			}
+		}
+
+		return null;
+	}
+
+	function lowerInstanceCall(
+		target:IrExpr,
+		methodName:String,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:IrSpan
+	):Null<String> {
+		var recv = coercer.coerce(
+			{text: expr(target), storage: null, presence: presenceOf(target), errorDomain: null, unit: null, origin: null, span: span},
+			{type: null, admitsAbsence: false, role: Receiver("Method"), errorSlot: null}
+		);
+
+		// String methods
+		if (isStringType(target.ty)) {
+			return switch (methodName) {
+				case "toUpperCase": recv + ".uppercase()";
+				case "toLowerCase": recv + ".lowercase()";
+				case "charAt": recv + "[" + renderArgs(args) + "].toString()";
+				case "charCodeAt": recv + ".getOrNull(" + renderArgs(args) + ")?.code";
+				case "indexOf": recv + ".indexOf(" + renderArgs(args) + ")";
+				case "lastIndexOf": recv + ".lastIndexOf(" + renderArgs(args) + ")";
+				case "substr" if (args.length == 1):
+					recv + ".substring(" + expr(args[0]) + ")";
+				case "substr" if (args.length == 2):
+					var start = expr(args[0]);
+					var len = expr(args[1]);
+					recv + ".substring(" + start + ", (" + start + " + " + len + ").coerceAtMost(" + recv + ".length))";
+				case "substring":
+					recv + ".substring(" + renderArgs(args) + ")";
+				case "split":
+					recv + ".split(" + renderArgs(args) + ").toMutableList()";
+				case "toString":
+					recv;
+				case _:
+					null;
+			};
+		}
+
+		// Array / ReadOnlyArray methods
+		if (ExprNorm.isArrayType(target.ty, view.symtab) || ExprNorm.isReadOnlyArrayType(target.ty, view.symtab)) {
+			return switch (methodName) {
+				case "push": recv + ".add(" + renderArgs(args) + ")";
+				case "pop": recv + ".removeLastOrNull()";
+				case "shift": recv + ".removeFirstOrNull()";
+				case "join": recv + ".joinToString(" + renderArgs(args) + ")";
+				case "concat": "(" + recv + " + " + renderArgs(args) + ").toMutableList()";
+				case "copy": recv + ".toMutableList()";
+				case "reverse": recv + ".reverse()";
+				case "indexOf": recv + ".indexOf(" + renderArgs(args) + ")";
+				case "contains": recv + ".contains(" + renderArgs(args) + ")";
+				case "slice" if (args.length == 1):
+					recv + ".subList(" + expr(args[0]) + ", " + recv + ".size).toMutableList()";
+				case "slice" if (args.length == 2):
+					recv + ".subList(" + expr(args[0]) + ", " + expr(args[1]) + ").toMutableList()";
+				case "toString":
+					recv + ".joinToString(\", \", \"[\", \"]\")";
+				case _:
+					null;
+			};
+		}
+
+		// StringBuf -> StringBuilder
+		if (isStringBufType(target.ty)) {
+			return switch (methodName) {
+				case "add": recv + ".append(" + renderArgs(args) + ")";
+				case "addChar": recv + ".append(" + coerceArith(args[0]) + ".toChar())";
+				case "toString": recv + ".toString()";
+				case _: null;
+			};
+		}
+
+		// Map / HashMap
+		if (PolicyQueries.isMapType(target.ty, view.symtab)) {
+			return switch (methodName) {
+				case "get": recv + "[" + renderArgs(args) + "]";
+				case "set" if (args.length == 2): recv + "[" + expr(args[0]) + "] = " + expr(args[1]);
+				case "exists": recv + ".containsKey(" + renderArgs(args) + ")";
+				case "remove": recv + ".remove(" + renderArgs(args) + ") != null";
+				case "keys": recv + ".keys.iterator()";
+				case "iterator": recv + ".values.iterator()";
+				case _: null;
+			};
+		}
+
+		// ByteArray
+		if (isBytesType(target.ty)) {
+			return switch (methodName) {
+				case "get": "(" + recv + "[" + renderArgs(args) + "].toInt() and 0xFF)";
+				case "set" if (args.length == 2): recv + "[" + expr(args[0]) + "] = (" + expr(args[1]) + " and 0xFF).toByte()";
+				case "toString": recv + ".decodeToString()";
+				case _: null;
+			};
+		}
+
+		return null;
+	}
+
+	function newExpr(classFullName:String, typeParams:Array<IrType>, args:Array<IrExpr>, retTy:IrType):String {
+		if (classFullName == "Array") {
+			if (args.length == 0) {
+				var elem = typeParams.length > 0 ? types.of(typeParams[0]) : "Any?";
+				return "mutableListOf<" + elem + ">()";
+			}
+		}
+		if (classFullName == "std.StringBuf" || classFullName == "StringBuf") {
+			return "StringBuilder(" + renderArgs(args) + ")";
+		}
+		if (classFullName == "haxe.io.BytesBuffer") {
+			imports.requireType("haxe.io.BytesBuffer", "BytesBuffer");
+			return "BytesBuffer()";
+		}
+		if (classFullName == "std.HashMap" || classFullName == "haxe.ds.StringMap" || classFullName == "haxe.ds.IntMap") {
+			var tp = renderTypeParams(typeParams);
+			return "HashMap" + tp + "()";
+		}
+		var modName = types.moduleOf(classFullName);
+		var shortName = KotlinType.shortNameOf(classFullName);
+		imports.requireType(modName, shortName);
+		return shortName + renderTypeParams(typeParams) + "(" + renderArgs(args) + ")";
+	}
+
+	function functionExpr(func:IrFunc, ty:IrType):String {
+		var savedSubst = copyIntString(subst);
+		var savedLocalNames = copyIntString(localNames);
+		var savedEmitted = copyStringInt(emittedLocalNames);
+		var savedRet = currentReturnType;
+		var savedAllows = currentReturnAllowsNullable;
+
+		currentReturnType = func.retTy;
+		currentReturnAllowsNullable = KotlinType.isNullableType(func.retTy);
+
+		var params:Array<String> = [];
+		var i = 0;
+		while (i < func.args.length) {
+			var a = func.args[i];
+			var name = localName(a);
+			params.push(name + ": " + types.of(a.ty));
+			i = i + 1;
+		}
+		var header = params.length > 0 ? params.join(", ") + " -> " : "";
+		var stmts = func.body != null ? PolicyQueries.statementsOf(func.body) : [];
+		var body = if (stmts.length == 0) {
+			"";
+		} else if (stmts.length == 1) {
+			StringTools.ltrim(statementLines(stmts[0], 0)[0]);
+		} else {
+			"\n" + blockLines(stmts, 1).join("\n") + "\n";
+		};
+
+		replaceIntString(subst, savedSubst);
+		replaceIntString(localNames, savedLocalNames);
+		replaceStringInt(emittedLocalNames, savedEmitted);
+		currentReturnType = savedRet;
+		currentReturnAllowsNullable = savedAllows;
+		return "{ " + header + body + " }";
+	}
+
+	function blockExpr(stmts:Array<IrExpr>):String {
+		if (stmts.length == 0) {
+			return "Unit";
+		}
+		if (stmts.length == 1) {
+			return expr(stmts[0]);
+		}
+		return "run {\n" + blockLines(stmts, 1).join("\n") + "\n}";
+	}
+
+	function ifExpr(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>):String {
+		var condText = coerceCondition(cond);
+		var thenText = expr(thenBranch);
+		if (elseBranch == null) {
+			return "if (" + condText + ") " + thenText;
+		}
+		return "if (" + condText + ") " + thenText + " else " + expr(elseBranch);
+	}
+
+	function castExpr(inner:IrExpr, targetTy:IrType, castKind:CastKind):String {
+		var innerText = expr(inner);
+		var targetText = types.of(targetTy);
+		if (isFloatType(targetTy) && isIntOrLongType(inner.ty)) {
+			if (isIntLiteralExpr(ExprNorm.stripWrap(inner))) {
+				return intToFloatText(innerText);
+			}
+			return innerText + (FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()");
+		}
+		if (isIntOrLongType(targetTy) && isFloatType(inner.ty)) {
+			return innerText + (isLongType(targetTy) ? ".toLong()" : ".toInt()");
+		}
+		if (isLongType(targetTy) && isIntOrLongType(inner.ty) && !isLongType(inner.ty)) {
+			return innerText + ".toLong()";
+		}
+		return switch (castKind) {
+			case CKDowncast: "(" + innerText + " as " + targetText + ")";
+			case CKArrayBoundary: innerText + ".toMutableList()";
+			case CKTransparent: innerText;
+			case CKNumericConvert: innerText;
+		};
+	}
+
+	function arrayDeclExpr(elements:Array<IrExpr>, ty:IrType):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < elements.length) {
+			parts.push(expr(elements[i]));
+			i = i + 1;
+		}
+		var elemTy = ExprNorm.arrayElementType(ty, view.symtab);
+		var isReadOnly = ExprNorm.isReadOnlyArrayType(ty, view.symtab) || (decodeBoundary && !mutableArrayAccess);
+		var fn = isReadOnly ? "listOf" : "mutableListOf";
+		if (elements.length == 0 && elemTy != null) {
+			return fn + "<" + types.of(elemTy) + ">()";
+		}
+		return fn + "(" + parts.join(", ") + ")";
+	}
+
+	function objectDeclExpr(typeId:Int, fields:Array<IrObjectField>, ty:IrType):String {
+		var args:Array<String> = [];
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			args.push(KotlinNameEscape.escape(f.name) + " = " + expr(f.expr));
+			i = i + 1;
+		}
+		var tyName = types.of(ty);
+		return tyName + "(" + args.join(", ") + ")";
+	}
+
+	function enumIndexExpr(inner:IrExpr):String {
+		return switch (ExprNorm.stripWrap(inner).kind) {
+			case EConst(ICInt(v)): Std.string(v);
+			case _: expr(inner) + ".ordinal";
+		};
+	}
+
+	function enumParameterExpr(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int):String {
+		var recv = expr(inner);
+		var pName = payloadName(enumFullName, ctorName, paramIndex);
+		var owner = state.getPayloadEnumOwner(types.moduleOf(enumFullName));
+		var qualifier = owner != null ? owner : KotlinType.shortNameOf(enumFullName);
+		return "(" + recv + " as " + qualifier + "." + ctorName + ")." + pName;
+	}
+
+	function emitInt64Op(op:Int64Op, args:Array<IrExpr>):String {
+		return switch (op) {
+			case Make(high, low): "((" + expr(high) + ".toLong() shl 32) or (" + expr(low) + ".toLong() and 0xFFFFFFFFL))";
+			case OfInt(value): expr(value) + ".toLong()";
+			case GetHigh(value): "(" + expr(value) + " ushr 32).toInt()";
+			case GetLow(value): "(" + expr(value) + ").toInt()";
+			case Complement(value): "(" + expr(value) + ").inv()";
+			case Add(l, r): "(" + expr(l) + " + " + expr(r) + ")";
+			case Sub(l, r): "(" + expr(l) + " - " + expr(r) + ")";
+			case Mul(l, r): "(" + expr(l) + " * " + expr(r) + ")";
+			case MulInt(l, r): "(" + expr(l) + " * " + expr(r) + ".toLong())";
+			case And(l, r): "(" + expr(l) + " and " + expr(r) + ")";
+			case Or(l, r): "(" + expr(l) + " or " + expr(r) + ")";
+			case Xor(l, r): "(" + expr(l) + " xor " + expr(r) + ")";
+			case Shl(l, r): "(" + expr(l) + " shl " + expr(r) + ")";
+			case Shr(l, r): "(" + expr(l) + " shr " + expr(r) + ")";
+			case Ushr(l, r): "(" + expr(l) + " ushr " + expr(r) + ")";
+			case Eq(l, r): "(" + expr(l) + " == " + expr(r) + ")";
+			case Neq(l, r): "(" + expr(l) + " != " + expr(r) + ")";
+			case Lt(l, r): "(" + expr(l) + " < " + expr(r) + ")";
+			case Gt(l, r): "(" + expr(l) + " > " + expr(r) + ")";
+			case Lte(l, r): "(" + expr(l) + " <= " + expr(r) + ")";
+			case Gte(l, r): "(" + expr(l) + " >= " + expr(r) + ")";
+		};
+	}
+
+	function emitStdString(e:IrExpr):String {
+		var cat = PolicyQueries.stdStringCategory(e.ty, view.symtab);
+		var txt = expr(e);
+		return switch (cat) {
+			case IsString: txt;
+			case IsBool: "(" + txt + ").toString()";
+			case IsInt: "(" + txt + ").toString()";
+			case IsFloat:
+				imports.requireType("haxe.io.FPHelper", "FPHelper");
+				"FPHelper.formatFloat(" + txt + ")";
+			case IsNull: "null";
+			case _: "(" + txt + ").toString()";
+		};
+	}
+
+	// ------------------------------------------------------------------
+	// Coercion, nullability & literal helpers
+	// ------------------------------------------------------------------
+
+	function presenceOf(e:IrExpr):Presence {
+		var s = ExprNorm.stripWrap(e);
+		if (isNullConst(s)) {
+			return NullLiteral;
+		}
+		switch (s.kind) {
+			case ELocal(v):
+				if (nonNullLocals.indexOf(v.id) >= 0) {
+					return Present;
+				}
+				if (prepared != null && prepared.isTargetEntryNonNull(v.id)) {
+					return Present;
+				}
+			case EField(target, fieldName, _):
+				var key = fieldNarrowKey(target, fieldName);
+				if (key != null && nonNullFields.indexOf(key) >= 0) {
+					return Present;
+				}
+			case _:
+		}
+		if (KotlinType.isNullableType(s.ty)) {
+			return MaybeAbsent;
+		}
+		return Present;
+	}
+
+	function coerceCondition(cond:IrExpr):String {
+		var txt = expr(cond);
+		return coercer.coerce(
+			{text: txt, storage: null, presence: presenceOf(cond), errorDomain: null, unit: null, origin: null, span: cond.span},
+			{type: null, admitsAbsence: false, role: Condition, errorSlot: null}
+		);
+	}
+
+	function coerceArith(operand:IrExpr):String {
+		var txt = expr(operand);
+		return coercer.coerce(
+			{text: txt, storage: null, presence: presenceOf(operand), errorDomain: null, unit: null, origin: null, span: operand.span},
+			{type: null, admitsAbsence: false, role: ArithmeticOperand, errorSlot: null}
+		);
+	}
+
+	function applyNullNarrowing(cond:IrExpr, inThenBranch:Bool):Void {
+		var c = ExprNorm.stripWrap(cond);
+		switch (c.kind) {
+			case EBinOp(op, lhs, rhs) if (op == BONotEq || op == BOEq):
+				var isNotNullCheck = (op == BONotEq && inThenBranch) || (op == BOEq && !inThenBranch);
+				if (!isNotNullCheck) {
+					return;
+				}
+				var ls = ExprNorm.stripWrap(lhs);
+				var rs = ExprNorm.stripWrap(rhs);
+				var target = isNullConst(rs) ? ls : (isNullConst(ls) ? rs : null);
+				if (target == null) {
+					return;
+				}
+				switch (target.kind) {
+					case ELocal(v):
+						if (prepared == null || prepared.nativePromotable(v.id)) {
+							addUniqueInt(nonNullLocals, v.id);
+						}
+					case EField(recv, fieldName, _):
+						var key = fieldNarrowKey(recv, fieldName);
+						if (key != null && nonNullFields.indexOf(key) < 0) {
+							nonNullFields.push(key);
+						}
+					case _:
+				}
+			case _:
+		}
+	}
+
+	function fieldNarrowKey(target:IrExpr, fieldName:String):Null<String> {
+		return switch (ExprNorm.stripWrap(target).kind) {
+			case EConst(ICThis): "this." + fieldName;
+			case ELocal(v): "local:" + Std.string(v.id) + "." + fieldName;
+			case _: null;
+		};
+	}
+
+	function floatLiteral(s:String):String {
+		var clean = s;
+		if (clean.indexOf(".") < 0 && clean.indexOf("e") < 0 && clean.indexOf("E") < 0) {
+			clean = clean + ".0";
+		}
+		return FloatPrecision.isF32(ctx) ? clean + "f" : clean;
+	}
+
+	function intToFloatText(s:String):String {
+		return FloatPrecision.isF32(ctx) ? s + ".0f" : s + ".0";
+	}
+
+	function quoteString(s:String):String {
+		var buf = new StringBuf();
+		buf.add('"');
+		var i = 0;
+		var n = s.length;
+		while (i < n) {
+			var ch = s.charAt(i);
+			switch (ch) {
+				case "\\": buf.add("\\\\");
+				case '"': buf.add('\\"');
+				case "\n": buf.add("\\n");
+				case "\r": buf.add("\\r");
+				case "\t": buf.add("\\t");
+				case "$": buf.add("\\$");
+				case _: buf.add(ch);
+			}
+			i = i + 1;
+		}
+		buf.add('"');
+		return buf.toString();
+	}
+
+	function renderArgs(args:Array<IrExpr>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < args.length) {
+			parts.push(expr(args[i]));
+			i = i + 1;
+		}
+		return parts.join(", ");
+	}
+
+	function renderTypeParams(params:Array<IrType>):String {
+		if (params.length == 0) {
+			return "";
+		}
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			parts.push(types.of(params[i]));
+			i = i + 1;
+		}
+		return "<" + parts.join(", ") + ">";
+	}
+
+	function staticOwnerName(target:IrExpr):Null<String> {
+		return switch (ExprNorm.stripWrap(target).kind) {
+			case ETypeExpr(fullName): fullName;
+			case _: null;
+		};
+	}
+
+	function isSuperCall(callee:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(callee).kind) {
+			case EConst(ICSuper): true;
+			case _: false;
+		};
+	}
+
+	function thisFieldName(lhs:IrExpr):Null<String> {
+		return switch (ExprNorm.stripWrap(lhs).kind) {
+			case EField(target, fieldName, false):
+				switch (ExprNorm.stripWrap(target).kind) {
+					case EConst(ICThis): fieldName;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	function isNullConst(e:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	function isIntLiteralExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICInt(_)): true;
+			case _: false;
+		};
+	}
+
+	function isVoidType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TVoid: true;
+			case _: false;
+		};
+	}
+
+	function isStringType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TString: true;
+			case TClass("String", _): true;
+			case _: false;
+		};
+	}
+
+	function isStringBufType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TClass(fullName, _): fullName == "std.StringBuf" || fullName == "StringBuf";
+			case _: false;
+		};
+	}
+
+	function isBytesType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TClass("haxe.io.Bytes", _): true;
+			case TTypedef(_, "haxe.io.Bytes", _, _): true;
+			case _: false;
+		};
+	}
+
+	function isLongType(ty:IrType):Bool {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TAbstract("haxe.Int64", _, _): true;
+			case _: false;
+		};
+	}
+
+	function findEnumCtor(en:IrEnumDecl, name:String):Null<IrEnumCtor> {
+		var i = 0;
+		while (i < en.ctors.length) {
+			if (en.ctors[i].name == name) {
+				return en.ctors[i];
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function needsParensForNot(s:String):Bool {
+		return s.indexOf(" ") >= 0 && !StringTools.startsWith(s, "(");
+	}
+
+	static function needsParensForNeg(s:String):Bool {
+		return s.indexOf(" ") >= 0 && !StringTools.startsWith(s, "(");
+	}
+
+	// ------------------------------------------------------------------
+	// Typed array map helpers
+	// ------------------------------------------------------------------
+
+	static function addUniqueInt(arr:Array<Int>, val:Int):Void {
+		if (arr.indexOf(val) < 0) {
+			arr.push(val);
+		}
+	}
+
+	static function setIntString(arr:Array<IntStringEntry>, key:Int, value:String):Void {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i].key == key) {
+				arr[i].value = value;
+				return;
+			}
+			i = i + 1;
+		}
+		arr.push({key: key, value: value});
+	}
+
+	static function getIntString(arr:Array<IntStringEntry>, key:Int):Null<String> {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i].key == key) {
+				return arr[i].value;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function setStringInt(arr:Array<StringIntEntry>, key:String, value:Int):Void {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i].key == key) {
+				arr[i].value = value;
+				return;
+			}
+			i = i + 1;
+		}
+		arr.push({key: key, value: value});
+	}
+
+	static function getStringInt(arr:Array<StringIntEntry>, key:String):Null<Int> {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i].key == key) {
+				return arr[i].value;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function copyIntString(src:Array<IntStringEntry>):Array<IntStringEntry> {
+		var out:Array<IntStringEntry> = [];
+		var i = 0;
+		while (i < src.length) {
+			out.push({key: src[i].key, value: src[i].value});
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function copyStringInt(src:Array<StringIntEntry>):Array<StringIntEntry> {
+		var out:Array<StringIntEntry> = [];
+		var i = 0;
+		while (i < src.length) {
+			out.push({key: src[i].key, value: src[i].value});
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function replaceIntString(dst:Array<IntStringEntry>, src:Array<IntStringEntry>):Void {
+		clearIntString(dst);
+		var i = 0;
+		while (i < src.length) {
+			dst.push({key: src[i].key, value: src[i].value});
+			i = i + 1;
+		}
+	}
+
+	static function replaceStringInt(dst:Array<StringIntEntry>, src:Array<StringIntEntry>):Void {
+		clearStringInt(dst);
+		var i = 0;
+		while (i < src.length) {
+			dst.push({key: src[i].key, value: src[i].value});
+			i = i + 1;
+		}
+	}
+
+	static function replaceStrings(dst:Array<String>, src:Array<String>):Void {
+		clearStrings(dst);
+		var i = 0;
+		while (i < src.length) {
+			dst.push(src[i]);
+			i = i + 1;
+		}
+	}
+
+	static function replaceInts(dst:Array<Int>, src:Array<Int>):Void {
+		clearInts(dst);
+		var i = 0;
+		while (i < src.length) {
+			dst.push(src[i]);
+			i = i + 1;
+		}
+	}
+
+	static function clearIntString(arr:Array<IntStringEntry>):Void {
+		while (arr.length > 0) arr.pop();
+	}
+
+	static function clearStringInt(arr:Array<StringIntEntry>):Void {
+		while (arr.length > 0) arr.pop();
+	}
+
+	static function clearStringPairs(arr:Array<StringPairMapEntry>):Void {
+		while (arr.length > 0) arr.pop();
+	}
+
+	static function clearStrings(arr:Array<String>):Void {
+		while (arr.length > 0) arr.pop();
+	}
+
+	static function clearInts(arr:Array<Int>):Void {
+		while (arr.length > 0) arr.pop();
+	}
+}

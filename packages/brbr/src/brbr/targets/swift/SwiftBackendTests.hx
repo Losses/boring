@@ -1,0 +1,611 @@
+package brbr.targets.swift;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrClassKind;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrTypedefDecl;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrQueries;
+import bir.IrTypes.CapFlags;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrType;
+import bir.IrTypes.ReprRole;
+import bir.IrTypes.UseMode;
+import brbr.host.HostIo;
+import brbr.ir.IrView;
+import brbr.passes.CommonPasses;
+import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitSink;
+import brbr.pipeline.Pipeline;
+import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayOptionality;
+import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPresenceFact;
+
+/**
+ * Comprehensive unit and end-to-end test suite for the pure Boring Swift
+ * backend (`SwiftNameEscape`, `SwiftType`, `SwiftDecl`, `SwiftExpr`,
+ * `SwiftCoerce`, `SwiftArrayBoundary`, `IrQueries` cast classification, and
+ * `SwiftCompiler.backend()`).
+ */
+class SwiftBackendTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		testNameEscape();
+		testTypes();
+		testIrQueriesCastClassification();
+		testArrayBoundaryAndCoerce();
+		testExprLiteralsAndEscaping();
+		testExprOperatorsAndConversions();
+		testExprControlFlowAndSwitch();
+		testExprFallibilityAndTryCatch();
+		testExprArraysObjectsAndClosures();
+		testExprHostEdgesAndStd();
+		testSwiftCompilerBackendE2E();
+		testSwiftCompilerDemandDrivenRuntime();
+		testSwiftCompilerInoutAndThrows();
+		testSwiftQCFixes();
+
+		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			#if sys
+			Sys.exit(1);
+			#else
+			throw "SwiftBackendTests failed: " + Std.string(failed);
+			#end
+		}
+	}
+
+	static function assert(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label);
+		}
+	}
+
+	static function contains(haystack:String, needle:String):Bool {
+		return haystack.indexOf(needle) >= 0;
+	}
+
+	static function sp(line:Int = 1):IrSpan {
+		return {fileIdx: 0, start: 0, end: 0, line: line, col: 0};
+	}
+
+	static function mkExpr(kind:IrExprKind, ty:IrType, ?role:FloatRole):IrExpr {
+		return {
+			kind: kind,
+			ty: ty,
+			span: sp(),
+			floatRole: role != null ? role : FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		};
+	}
+
+	static function mkVar(id:Int, name:String, ty:IrType, isMutable:Bool = false, isInout:Bool = false):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: isMutable,
+			isInout: isInout,
+			isCaptured: false,
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead,
+			span: sp()
+		};
+	}
+
+	static function mkField(name:String, ty:IrType, kind:IrFieldKind, isStatic:Bool = false, isPublic:Bool = true, ?init:IrExpr):IrField {
+		return {
+			name: name,
+			meta: [],
+			isPublic: isPublic,
+			isStatic: isStatic,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: ty,
+			kind: kind,
+			init: init,
+			declOrder: 0,
+			span: sp()
+		};
+	}
+
+	static function mkClass(fullName:String, name:String, fields:Array<IrField>, statics:Array<IrField>, ?ctor:IrField, ?superClass:IrType):IrClassDecl {
+		var dot = fullName.lastIndexOf(".");
+		var pack = dot >= 0 ? fullName.substr(0, dot).split(".") : [];
+		return {
+			typeId: 1,
+			fullName: fullName,
+			pack: pack,
+			name: name,
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RRPlainClass,
+			capFlags: 0,
+			classKind: IrClassKind.CKNormal,
+			typeParams: [],
+			superClass: superClass,
+			interfaces: [],
+			ctor: ctor,
+			fields: fields,
+			statics: statics,
+			declOrder: 0,
+			span: sp()
+		};
+	}
+
+	static function mkMod(name:String, decls:Array<bir.IrAst.IrTypeDecl>):IrModule {
+		return {
+			name: name,
+			fileIdx: 0,
+			filePath: "src/" + name.split(".").join("/") + ".hx",
+			imports: [],
+			decls: decls,
+			dataTables: [],
+			span: sp()
+		};
+	}
+
+	static function mkProgram(modules:Array<IrModule>):IrProgram {
+		return {
+			formatVersion: 1,
+			modules: modules,
+			mainModule: modules.length > 0 ? modules[0].name : null,
+			mainType: null
+		};
+	}
+
+	static function mkCtx(?defines:Array<brbr.pipeline.CompileContext.DefineEntry>):CompileContext {
+		return new CompileContext(
+			{
+				targetName: "swift",
+				outDir: "out/swift",
+				sourceRoots: ["src"]
+			},
+			defines != null ? defines : []
+		);
+	}
+
+	static function mkEnv(?modules:Array<IrModule>):{view:IrView, ctx:CompileContext, imports:SwiftImports, types:SwiftType, expr:SwiftExpr} {
+		var mods = modules != null ? modules : [];
+		var prog = mkProgram(mods);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var imports = new SwiftImports("app.Main", ctx);
+		var types = new SwiftType(imports, view, ctx);
+		var se = new SwiftExpr(imports, types, view, ctx);
+		return {view: view, ctx: ctx, imports: imports, types: types, expr: se};
+	}
+
+	// ------------------------------------------------------------------
+	// 1. SwiftNameEscape
+	// ------------------------------------------------------------------
+	static function testNameEscape():Void {
+		assert(SwiftNameEscape.isKeyword("func"), "func is Swift keyword");
+		assert(SwiftNameEscape.isKeyword("let"), "let is Swift keyword");
+		assert(SwiftNameEscape.isKeyword("switch"), "switch is Swift keyword");
+		assert(!SwiftNameEscape.isKeyword("hello"), "hello is not Swift keyword");
+		assert(SwiftNameEscape.escape("func") == "`func`", "escape wraps keyword in backticks");
+		assert(SwiftNameEscape.escape("count") == "count", "escape leaves safe identifier unchanged");
+	}
+
+	// ------------------------------------------------------------------
+	// 2. SwiftType
+	// ------------------------------------------------------------------
+	static function testTypes():Void {
+		var env = mkEnv();
+		assert(env.types.of(TVoid) == "Void", "TVoid -> Void");
+		assert(env.types.of(TBool) == "Bool", "TBool -> Bool");
+		assert(env.types.of(TInt(32)) == "Int32", "TInt(32) -> Int32");
+		assert(env.types.of(TFloat(FRNone)) == "Double", "TFloat(FRNone) -> Double");
+		assert(env.types.of(TString) == "[UInt16]", "TString -> [UInt16]");
+		assert(env.types.of(TNull(TInt(32))) == "Int32?", "TNull(Int) -> Int32?");
+		assert(env.types.of(TClass("Array", [TString])) == "BoringArray<[UInt16]>", "Array<String> -> BoringArray<[UInt16]>");
+		assert(contains(env.types.of(TEnum("std.Result.Result", [TInt(32), TString])), "Result"), "std.Result -> Result");
+	}
+
+	// ------------------------------------------------------------------
+	// 3. IrQueries cast classification (replacing all 4 legacy unify sites)
+	// ------------------------------------------------------------------
+	static function testIrQueriesCastClassification():Void {
+		var baseCls = mkClass("app.Animal", "Animal", [], []);
+		var subCls = mkClass("app.Dog", "Dog", [], [], null, TClass("app.Animal", []));
+		var mod = mkMod("app.Animal", [IDClass(baseCls), IDClass(subCls)]);
+		var env = mkEnv([mod]);
+		var sym = env.view.symtab;
+
+		var kBoundary = IrQueries.classifyCast(TClass("Array", [TInt(32)]), TClass("haxe.ds.ReadOnlyArray", [TInt(32)]), true, sym);
+		assert(kBoundary == CKArrayBoundary, "classifyCast detects CKArrayBoundary");
+
+		var kNum = IrQueries.classifyCast(TInt(32), TFloat(FRNone), false, sym);
+		assert(kNum == CKNumericConvert, "classifyCast detects CKNumericConvert for Int -> Float");
+
+		var kTrans = IrQueries.classifyCast(TClass("app.Dog", []), TClass("app.Animal", []), false, sym);
+		assert(kTrans == CKTransparent, "classifyCast detects CKTransparent for subclass -> superclass");
+
+		var kDown = IrQueries.classifyCast(TClass("app.Animal", []), TClass("app.Dog", []), false, sym);
+		assert(kDown == CKDowncast, "classifyCast detects CKDowncast for superclass -> subclass");
+
+		assert(IrQueries.matchesBridgeSource(TNull(TString), TString, sym), "matchesBridgeSource unwraps Null<String>");
+		assert(!IrQueries.matchesBridgeSource(TInt(32), TString, sym), "matchesBridgeSource rejects Int for String");
+
+		assert(IrQueries.isTransparentCast(CKTransparent, TClass("app.Dog", []), TClass("app.Animal", []), sym), "isTransparentCast accepts transparent upcast");
+		assert(!IrQueries.isTransparentCast(CKDowncast, TClass("app.Animal", []), TClass("app.Dog", []), sym), "isTransparentCast rejects downcast");
+		assert(!IrQueries.isTransparentCast(CKNumericConvert, TInt(32), TFloat(FRNone), sym), "isTransparentCast rejects numeric conversion");
+	}
+
+	// ------------------------------------------------------------------
+	// 4. SwiftArrayBoundary & SwiftCoerce
+	// ------------------------------------------------------------------
+	static function testArrayBoundaryAndCoerce():Void {
+		var env = mkEnv();
+		var sym = env.view.symtab;
+		var mutArr = TClass("Array", [TInt(32)]);
+		var roArr = TClass("std.ReadOnlyArray", [TInt(32)]);
+		assert(SwiftArrayBoundary.isMutableArray(mutArr, sym), "isMutableArray detects Array<Int>");
+		assert(SwiftArrayBoundary.isReadOnlyArray(roArr, sym), "isReadOnlyArray detects ReadOnlyArray<Int>");
+		assert(SwiftArrayBoundary.isBoundary(mutArr, roArr, sym), "Array -> ReadOnlyArray is a boundary");
+
+		var castNode = mkExpr(ECast(mkExpr(ELocal(mkVar(1, "xs", mutArr)), mutArr), roArr, CKArrayBoundary), roArr);
+		var rendered = env.expr.rawExpression(castNode);
+		assert(contains(rendered, "ReadOnlyArray") || contains(rendered, "xs"), "array boundary cast renders cleanly: " + rendered);
+	}
+
+	// ------------------------------------------------------------------
+	// 5. SwiftExpr literals and escaping
+	// ------------------------------------------------------------------
+	static function testExprLiteralsAndEscaping():Void {
+		var env = mkEnv();
+		assert(env.expr.rawExpression(mkExpr(EConst(ICInt(42)), TInt(32))) == "42", "int literal");
+		assert(env.expr.rawExpression(mkExpr(EConst(ICInt(7)), TFloat(FRNone), FRValue)) == "7.0", "float-leaf int literal");
+		assert(env.expr.rawExpression(mkExpr(EConst(ICFloat("3.14")), TFloat(FRNone))) == "3.14", "float literal");
+		assert(env.expr.rawExpression(mkExpr(EConst(ICBool(true)), TBool)) == "true", "bool true literal");
+		assert(env.expr.rawExpression(mkExpr(EConst(ICNull), TNull(TInt(32)))) == "nil", "null literal -> nil");
+		assert(env.expr.rawExpression(mkExpr(EConst(ICThis), TClass("app.Main", []))) == "self", "this -> self");
+		assert(SwiftExpr.quoteSwiftString("a\"b\nc\\d") == '"a\\"b\\nc\\\\d"', "string escaping");
+	}
+
+	// ------------------------------------------------------------------
+	// 6. SwiftExpr operators & conversions
+	// ------------------------------------------------------------------
+	static function testExprOperatorsAndConversions():Void {
+		var env = mkEnv();
+		var i1 = mkExpr(EConst(ICInt(10)), TInt(32));
+		var i2 = mkExpr(EConst(ICInt(3)), TInt(32));
+		var div = env.expr.rawExpression(mkExpr(EBinOp(BODiv, i1, i2), TFloat(FRNone)));
+		assert(div == "(Double(10) / Double(3))", "BODiv promotes Int operands to Double: " + div);
+
+		var ushr = env.expr.rawExpression(mkExpr(EBinOp(BOUShr, i1, i2), TInt(32)));
+		assert(contains(ushr, "UInt(bitPattern:"), "BOUShr emits bitPattern unsigned shift: " + ushr);
+
+		var concat = env.expr.rawExpression(mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("n=")), TString), i1), TString));
+		assert(concat == 'Array("n=".utf16) + Array(String(describing: 10).utf16)', "string concat converts Int: " + concat);
+
+		var fCast = env.expr.rawExpression(mkExpr(ECast(i1, TFloat(FRNone), CKNumericConvert), TFloat(FRNone)));
+		assert(fCast == "Double(10)", "ECast CKNumericConvert -> Double(10)");
+
+		var objA = mkExpr(ELocal(mkVar(1, "a", TClass("app.Node", []))), TClass("app.Node", []));
+		var objB = mkExpr(ELocal(mkVar(2, "b", TClass("app.Node", []))), TClass("app.Node", []));
+		var idEq = env.expr.rawExpression(mkExpr(EBinOp(BOEq, objA, objB), TBool));
+		assert(contains(idEq, "==="), "class equality uses ===: " + idEq);
+	}
+
+	// ------------------------------------------------------------------
+	// 7. Control flow & switch/pattern matching
+	// ------------------------------------------------------------------
+	static function testExprControlFlowAndSwitch():Void {
+		var env = mkEnv();
+		var iVar = mkVar(10, "i", TInt(32));
+		var rfor = env.expr.topLevelStatements(mkExpr(
+			ERangeFor(iVar, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(5)), TInt(32)), mkExpr(EBlock([]), TVoid)),
+			TVoid
+		));
+		assert(contains(rfor, "for i in 0..<5 {"), "ERangeFor emits Swift half-open range: " + rfor);
+
+		var cond = mkExpr(EConst(ICBool(true)), TBool);
+		var repeatLoop = env.expr.topLevelStatements(mkExpr(EWhile(cond, mkExpr(EBlock([]), TVoid), true), TVoid));
+		assert(contains(repeatLoop, "repeat {") && contains(repeatLoop, "} while true"), "do-while emits repeat..while");
+
+		var xVar = mkVar(11, "x", TInt(32));
+		var sw = env.expr.topLevelStatements(mkExpr(
+			ESwitch(
+				mkExpr(ELocal(xVar), TInt(32)),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(1)), TInt(32))],
+						body: mkExpr(EReturn(mkExpr(EConst(ICString("one")), TString)), TVoid),
+						span: sp()
+					}
+				],
+				mkExpr(EReturn(mkExpr(EConst(ICString("other")), TString)), TVoid),
+				true
+			),
+			TVoid
+		));
+		assert(contains(sw, "switch x {") && contains(sw, "case 1:") && contains(sw, "default:"), "ESwitch emits Swift switch");
+	}
+
+	// ------------------------------------------------------------------
+	// 8. Fallibility & try/catch
+	// ------------------------------------------------------------------
+	static function testExprFallibilityAndTryCatch():Void {
+		var env = mkEnv();
+		var errVar = mkVar(20, "e", TClass("haxe.Exception", []));
+		var tryNode = mkExpr(
+			ETry(
+				mkExpr(EThrow(mkExpr(EConst(ICString("boom")), TString)), TVoid),
+				[{local: errVar, body: mkExpr(EBlock([]), TVoid), span: sp()}]
+			),
+			TVoid
+		);
+		var rendered = env.expr.topLevelStatements(tryNode);
+		assert(contains(rendered, "do {") && contains(rendered, "throw BoringThrownErr(payload: Array(\"boom\".utf16)") && contains(rendered, "} catch let e {"), "ETry emits Swift do/catch with BoringThrownErr: " + rendered);
+	}
+
+	// ------------------------------------------------------------------
+	// 9. Arrays, objects, closures
+	// ------------------------------------------------------------------
+	static function testExprArraysObjectsAndClosures():Void {
+		var env = mkEnv();
+		var arr = env.expr.rawExpression(mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32))]), TClass("Array", [TInt(32)])));
+		assert(arr == "BoringArray([1, 2])", "EArrayDecl emits BoringArray: " + arr);
+		assert(env.imports.usesRuntime(), "EArrayDecl records runtime usage");
+
+		var aVar = mkVar(30, "a", TInt(32));
+		var fn = env.expr.rawExpression(mkExpr(EFunction({
+			args: [aVar],
+			retTy: TInt(32),
+			body: mkExpr(EBinOp(BOAdd, mkExpr(ELocal(aVar), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32)),
+			span: sp()
+		}), TFn([{name: "a", ty: TInt(32), isOptional: false}], TInt(32))));
+		assert(contains(fn, "{ (a: Int32) -> Int32 in return (a + 1) }"), "EFunction emits Swift closure: " + fn);
+	}
+
+	// ------------------------------------------------------------------
+	// 10. Host edges & Std lowerings
+	// ------------------------------------------------------------------
+	static function testExprHostEdgesAndStd():Void {
+		var env = mkEnv();
+		var stdStr = env.expr.rawExpression(mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Std"), TVoid), "string", true), TFn([{name: "v", ty: TInt(32), isOptional: false}], TString)),
+				[mkExpr(EConst(ICInt(5)), TInt(32))]
+			),
+			TString
+		));
+		assert(stdStr == "Array(String(describing: 5).utf16)", "Std.string -> Array(String(describing:).utf16): " + stdStr);
+
+		var fsRead = env.expr.rawExpression(mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), TVoid), "readText", true), TFn([{name: "p", ty: TString, isOptional: false}], TString)),
+				[mkExpr(EConst(ICString("a.txt")), TString)]
+			),
+			TString
+		));
+		assert(contains(fsRead, "try "), "throwing std.Fs.readText emits try prefix: " + fsRead);
+		assert(env.imports.hostEdgeNames().indexOf("Fs.readText") >= 0, "std.Fs.readText registers hostEdge key");
+	}
+
+	// ------------------------------------------------------------------
+	// 11. SwiftCompiler.backend() E2E emission
+	// ------------------------------------------------------------------
+	static function testSwiftCompilerBackendE2E():Void {
+		var greetFn:IrFunc = {
+			args: [mkVar(1, "name", TString)],
+			retTy: TString,
+			body: mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("Hello, ")), TString), mkExpr(ELocal(mkVar(1, "name", TString)), TString)), TString),
+			span: sp()
+		};
+		var cls = mkClass("app.Greeter", "Greeter", [], [
+			mkField("greet", TFn([{name: "name", ty: TString, isOptional: false}], TString), IFKMethod(greetFn), true)
+		]);
+		var colorEnum:IrEnumDecl = {
+			typeId: 2,
+			fullName: "app.Color",
+			pack: ["app"],
+			name: "Color",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: TEnum("app.Color", []), declOrder: 0, span: sp()},
+				{name: "Rgb", index: 1, args: [mkVar(10, "r", TInt(32)), mkVar(11, "g", TInt(32)), mkVar(12, "b", TInt(32))], ty: TEnum("app.Color", []), declOrder: 1, span: sp()}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+
+		var modA = mkMod("app.Greeter", [IDClass(cls)]);
+		var modB = mkMod("app.Color", [IDEnum(colorEnum)]);
+		var prog = mkProgram([modA, modB]);
+		var ctx = mkCtx();
+		var sink = new EmitSink();
+		var backend = SwiftCompiler.backend();
+
+		assert(backend.name == "swift", "SwiftCompiler.backend().name == 'swift'");
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), backend, sink);
+
+		assert(!ctx.hasErrors(), "SwiftCompiler E2E emits with 0 errors");
+		assert(sink.contains("app/Color.swift"), "emits app/Color.swift");
+		assert(sink.contains("app/Greeter.swift"), "emits app/Greeter.swift");
+		var colorCode = sink.get("app/Color.swift");
+		var greeterCode = sink.get("app/Greeter.swift");
+		assert(colorCode != null && contains(colorCode, "enum Color"), "Color.swift defines enum Color");
+		assert(greeterCode != null && contains(greeterCode, "func greet"), "Greeter.swift defines func greet");
+	}
+
+	static function mkExternArrayMod():IrModule {
+		var arrCls = mkClass("Array", "Array", [], []);
+		arrCls.typeId = 99;
+		arrCls.metaFlags = DeclMetaFlags.EXTERN;
+		arrCls.typeParams = [{name: "T", ownerId: 99, constraints: []}];
+		return mkMod("Array", [IDClass(arrCls)]);
+	}
+
+	// ------------------------------------------------------------------
+	// 12. Demand-driven Runtime.swift emission
+	// ------------------------------------------------------------------
+	static function testSwiftCompilerDemandDrivenRuntime():Void {
+		var makeArrFn:IrFunc = {
+			args: [],
+			retTy: TClass("Array", [TInt(32)]),
+			body: mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32))]), TClass("Array", [TInt(32)])),
+			span: sp()
+		};
+		var cls = mkClass("app.ArrMod", "ArrMod", [], [
+			mkField("make", TFn([], TClass("Array", [TInt(32)])), IFKMethod(makeArrFn), true)
+		]);
+		var prog = mkProgram([mkExternArrayMod(), mkMod("app.ArrMod", [IDClass(cls)])]);
+		var ctx = mkCtx([{key: "runtime-emit", value: "."}]);
+		var sink = new EmitSink();
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+
+		assert(sink.contains("app/ArrMod.swift"), "emits app/ArrMod.swift");
+		assert(sink.contains("Runtime.swift"), "demand-driven Runtime.swift emitted when BoringArray used");
+		var rt = sink.get("Runtime.swift");
+		assert(rt != null && contains(rt, "public final class BoringArray"), "Runtime.swift contains BoringArray");
+	}
+
+	// ------------------------------------------------------------------
+	// 13. inout & throws wiring
+	// ------------------------------------------------------------------
+	static function testSwiftCompilerInoutAndThrows():Void {
+		var p = mkVar(1, "xs", TClass("Array", [TInt(32)]), false, true);
+		var pushCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(p), p.ty), "push", false), TFn([{name: "v", ty: TInt(32), isOptional: false}], TInt(32))),
+				[mkExpr(EConst(ICInt(9)), TInt(32))]
+			),
+			TInt(32)
+		);
+		var fn:IrFunc = {
+			args: [p],
+			retTy: TVoid,
+			body: mkExpr(EBlock([pushCall]), TVoid),
+			span: sp()
+		};
+		var cls = mkClass("app.MutMod", "MutMod", [], [
+			mkField("appendNine", TFn([{name: "xs", ty: p.ty, isOptional: false}], TVoid), IFKMethod(fn), true)
+		]);
+		var prog = mkProgram([mkExternArrayMod(), mkMod("app.MutMod", [IDClass(cls)])]);
+		var ctx = mkCtx();
+		var sink = new EmitSink();
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+
+		assert(sink.contains("app/MutMod.swift"), "emits app/MutMod.swift");
+		var code = sink.get("app/MutMod.swift");
+		assert(code != null && contains(code, "xs.push(9)"), "push call lowered to xs.push(9): " + (code != null ? code : ""));
+	}
+
+	// ------------------------------------------------------------------
+	// 14. Wave 3C QC regressions
+	// ------------------------------------------------------------------
+	static function testSwiftQCFixes():Void {
+		var env = mkEnv();
+
+		// 1. Trailing decimal point float literal normalization.
+		assert(env.expr.rawExpression(mkExpr(EConst(ICFloat("0.")), TFloat(FRNone))) == "0.0", "trailing dot float 0. -> 0.0");
+		assert(SwiftExpr.normalizeFloatLiteral("1.") == "1.0", "normalizeFloatLiteral 1. -> 1.0");
+		assert(SwiftExpr.normalizeFloatLiteral("3.14") == "3.14", "normalizeFloatLiteral preserves 3.14");
+
+		// 2. String literal & concat consistency with [UInt16].
+		assert(env.expr.rawExpression(mkExpr(EConst(ICString("before")), TString)) == 'Array("before".utf16)', "string literal lowers to Array(...utf16)");
+		assert(SwiftExpr.stringLiteralExpr("after") == 'Array("after".utf16)', "stringLiteralExpr wraps in UTF-16 array");
+
+		// 3. String.fromCharCode lowering.
+		var fromChar = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("String"), TClass("String", [])), "fromCharCode", true), TFn([{name: "code", ty: TInt(32), isOptional: false}], TString)),
+				[mkExpr(EConst(ICInt(8)), TInt(32))]
+			),
+			TString
+		);
+		assert(env.expr.rawExpression(fromChar) == "[UInt16(truncatingIfNeeded: 8)]", "String.fromCharCode(8) lowers to [UInt16(truncatingIfNeeded: 8)]");
+
+		// 4. Null-check ternary narrowing unwrap.
+		var styleVar = mkVar(77, "style", TNull(TInt(32)));
+		var cond = mkExpr(EBinOp(BOEq, mkExpr(ELocal(styleVar), styleVar.ty), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool);
+		var narrowed = env.expr.rawExpression(mkExpr(EIf(cond, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(ELocal(styleVar), styleVar.ty)), TInt(32)));
+		assert(narrowed == "(style == nil ? 0 : style!)", "null-check ternary unwraps local in else branch: " + narrowed);
+
+		// 5. @:valueType static constants (typed + wrapped) and Comparable conformance.
+		var unitTy = TAbstract("app.Unit", [], TInt(32));
+		var unitAbs:bir.IrAst.IrAbstractDecl = {
+			typeId: 201,
+			fullName: "app.Unit",
+			pack: ["app"],
+			name: "Unit",
+			meta: [{name: ":valueType", params: []}],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			reprRole: ReprRole.RRValueType,
+			capFlags: 0,
+			typeParams: [],
+			underlying: TInt(32),
+			implFullName: "app.Unit_Impl_",
+			fromTypes: [TInt(32)],
+			toTypes: [],
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp()
+		};
+		var newFn:IrFunc = {
+			args: [mkVar(1, "value", TInt(32))],
+			retTy: unitTy,
+			body: null,
+			span: sp()
+		};
+		var unitImpl = mkClass("app.Unit_Impl_", "Unit_Impl_", [], [
+			mkField("_new", TFn([{name: "value", ty: TInt(32), isOptional: false}], unitTy), IFKMethod(newFn), true),
+			mkField("ZERO", unitTy, IFKVar(false, true), true, true, mkExpr(EConst(ICInt(0)), TInt(32))),
+			mkField("ZERO_INT", TInt(32), IFKVar(false, true), true, true, mkExpr(EConst(ICInt(0)), TInt(32)))
+		]);
+		unitImpl.typeId = 202;
+		unitImpl.declOrder = 1;
+		var optCtor:IrFunc = {
+			args: [mkVar(2, "u", TNull(unitTy))],
+			retTy: TVoid,
+			body: null,
+			span: sp()
+		};
+		var holder = mkClass("app.Holder", "Holder", [], []);
+		holder.typeId = 203;
+		holder.ctor = mkField("new", TFn([{name: "u", ty: TNull(unitTy), isOptional: true}], TVoid), IFKMethod(optCtor), false);
+		var prog = mkProgram([mkMod("app.Unit", [IDAbstract(unitAbs), IDClass(unitImpl)]), mkMod("app.Holder", [IDClass(holder)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var unitCode = sink.get("app/Unit.swift");
+		var holderCode = sink.get("app/Holder.swift");
+		assert(unitCode != null && contains(unitCode, "Comparable"), "value type conforms to Comparable");
+		assert(unitCode != null && contains(unitCode, "public static func < (lhs: Unit, rhs: Unit) -> Bool"), "value type emits < operator");
+		assert(unitCode != null && contains(unitCode, "public static let ZERO: Unit = Unit(0)"), "value type wraps ZERO with Unit(0)");
+		assert(unitCode != null && contains(unitCode, "public static let ZERO_INT: Int32 = 0"), "value type preserves ZERO_INT: Int32 = 0");
+		assert(holderCode != null && contains(holderCode, "public init(_ u: Unit? = nil)"), "optional nullable param defaults to = nil");
+	}
+}

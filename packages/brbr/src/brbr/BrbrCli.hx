@@ -7,13 +7,18 @@ import brbr.passes.CommonPasses;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.CompileContext.DefineEntry;
 import brbr.pipeline.Pipeline;
+import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.targets.dart.DartCompiler;
+import brbr.targets.kotlin.KotlinCompiler;
+import brbr.targets.rust.RustCompiler;
+import brbr.targets.swift.SwiftCompiler;
 import brbr.targets.ts.TsCompiler;
 
 /**
  * Standalone Stage-0 / self-hostable CLI for the brbr compiler.
  *
  * Usage:
- *   brbr --bir <input.bir.jsonl> --target ts --out-dir <dir> [-D key=val] [--source-root <dir>]
+ *   brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key=val] [--source-root <dir>]
  */
 class BrbrCli {
 	public static function main():Void {
@@ -29,7 +34,7 @@ class BrbrCli {
 
 	public static function run(args:Array<String>):Int {
 		if (args.length == 0) {
-			HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target ts --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
+			HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
 			return 1;
 		}
 
@@ -64,7 +69,7 @@ class BrbrCli {
 					defines.push({key: kv, value: "1"});
 				}
 			} else if (a == "--help" || a == "-h") {
-				HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target ts --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
+				HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
 				return 0;
 			} else {
 				HostIo.printLine("unknown argument: " + a);
@@ -81,8 +86,16 @@ class BrbrCli {
 			HostIo.printLine("error: missing required --out-dir <dir>");
 			return 1;
 		}
-		if (targetName != "ts") {
-			HostIo.printLine("error: unsupported target '" + targetName + "' (only 'ts' is currently enabled)");
+		var backend:Null<TargetBackend> = switch (targetName) {
+			case "ts": TsCompiler.backend();
+			case "dart": DartCompiler.backend();
+			case "kotlin": KotlinCompiler.backend();
+			case "swift": SwiftCompiler.backend();
+			case "rust": RustCompiler.backend();
+			case _: null;
+		};
+		if (backend == null) {
+			HostIo.printLine("error: unsupported target '" + targetName + "' (supported: ts, dart, kotlin, swift, rust)");
 			return 1;
 		}
 
@@ -123,7 +136,7 @@ class BrbrCli {
 			program,
 			ctx,
 			CommonPasses.orderedPasses(),
-			TsCompiler.backend(),
+			backend,
 			true
 		);
 

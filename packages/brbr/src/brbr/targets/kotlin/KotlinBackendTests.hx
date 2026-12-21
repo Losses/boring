@@ -1,0 +1,963 @@
+package brbr.targets.kotlin;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrType;
+import brbr.host.HostIo;
+import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitSink;
+import brbr.pipeline.Pipeline;
+import brbr.policy.Destination.DestinationRole;
+import brbr.policy.LoweredValue.Presence;
+import brbr.targets.kotlin.KotlinComparisonPlan.KotlinCmpOp;
+
+/**
+ * Comprehensive unit and end-to-end test suite for the pure Boring Kotlin
+ * backend (`KotlinType`, `KotlinCoerce`, `KotlinNameEscape`, `KotlinRuntime`,
+ * `KotlinComparisonPlan`, `KotlinAccessGrants`, `KotlinImports`, `KotlinDecl`,
+ * `KotlinExpr`, and `KotlinCompiler`).
+ */
+class KotlinBackendTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		#if sys
+		var args = Sys.args();
+		var i = 0;
+		while (i < args.length) {
+			if (args[i] == "--dump-kotlin" && i + 1 < args.length) {
+				dumpNativeKotlinProgram(args[i + 1]);
+				return;
+			}
+			i = i + 1;
+		}
+		#end
+
+		testTypeMappings();
+		testCoercionPresence();
+		testNameEscape();
+		testMathRoundHalfUp();
+		testClassAndLoopsEmission();
+		testDataClassEmission();
+		testEnumAndWhenPatternEmission();
+		testNullSafetyAndNarrowing();
+		testComparisonPlan();
+		testAccessGrants();
+		testDemandDrivenRuntimeShims();
+		testPackageDepsAndHelpers();
+		testEnumIndexSwitchEmission();
+		testLogTraceLowering();
+		testGenericComparableBound();
+
+		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			#if sys
+			Sys.exit(1);
+			#else
+			throw "KotlinBackendTests failed: " + Std.string(failed);
+			#end
+		}
+	}
+
+	static function assert(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label);
+		}
+	}
+
+	static function assertEq(actual:String, expected:String, label:String):Void {
+		if (actual == expected) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label + " | expected=" + expected + " | actual=" + actual);
+		}
+	}
+
+	static function contains(haystack:String, needle:String):Bool {
+		return haystack.indexOf(needle) >= 0;
+	}
+
+	static function span(fileIdx:Int, line:Int):IrSpan {
+		return {fileIdx: fileIdx, start: line * 10, end: line * 10 + 5, line: line, col: 1};
+	}
+
+	static function mkExpr(kind:IrExprKind, ty:IrType, line:Int = 1):IrExpr {
+		return {kind: kind, ty: ty, span: span(0, line), floatRole: FRNone, useMode: UMRead};
+	}
+
+	static function mkVar(id:Int, name:String, ty:IrType, isMutable:Bool = false):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: isMutable,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: span(0, 1)
+		};
+	}
+
+	static function mkCtx(outDir:String = "/tmp/kt-out", ?defines:Array<{key:String, value:String}>):CompileContext {
+		var ctx = new CompileContext({
+			targetName: "kotlin",
+			outDir: outDir,
+			sourceRoots: ["src"]
+		});
+		ctx.defines.push({key: "runtime-import", value: "brbr.rt"});
+		ctx.defines.push({key: "runtime-emit", value: "rt"});
+		if (defines != null) {
+			var i = 0;
+			while (i < defines.length) {
+				ctx.defines.push({key: defines[i].key, value: defines[i].value});
+				i = i + 1;
+			}
+		}
+		return ctx;
+	}
+
+	static function mkEmptyProgram(modules:Array<IrModule>):IrProgram {
+		return {
+			formatVersion: 1,
+			modules: modules,
+			mainModule: null,
+			mainType: null
+		};
+	}
+
+	static function buildView(modules:Array<IrModule>):IrView {
+		var classes:Array<IrClassDecl> = [];
+		var enums:Array<IrEnumDecl> = [];
+		var mi = 0;
+		while (mi < modules.length) {
+			var di = 0;
+			while (di < modules[mi].decls.length) {
+				switch (modules[mi].decls[di]) {
+					case IDClass(cls): classes.push(cls);
+					case IDInterface(iface): classes.push(iface);
+					case IDEnum(en): enums.push(en);
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return new IrView({
+			formatVersion: 1,
+			modules: modules,
+			mainModule: null,
+			mainType: null
+		});
+	}
+
+	static function emitToSink(modules:Array<IrModule>, ?defines:Array<{key:String, value:String}>):{sink:EmitSink, ctx:CompileContext} {
+		var view = buildView(modules);
+		var ctx = mkCtx("out/kt", defines);
+		var sink = new EmitSink();
+		var backend = KotlinCompiler.backend();
+		assertEq(backend.name, "kotlin", "backend name is kotlin");
+		backend.emit(view, ctx, sink);
+		return {sink: sink, ctx: ctx};
+	}
+
+	// ------------------------------------------------------------------
+	// 1. Type mappings
+	// ------------------------------------------------------------------
+
+	static function testTypeMappings():Void {
+		var view = new IrView(mkEmptyProgram([]));
+		var ctx = mkCtx();
+		var state = new KotlinEmissionState();
+		var imports = new KotlinImports("app.Sample", state, ctx);
+		var types = new KotlinType(imports, state, view, ctx);
+
+		assertEq(types.of(TVoid), "Unit", "TVoid -> Unit");
+		assertEq(types.of(TBool), "Boolean", "TBool -> Boolean");
+		assertEq(types.of(TInt(32)), "Int", "TInt -> Int");
+		assertEq(types.of(TFloat(FRValue)), "Double", "TFloat f64 -> Double");
+		assertEq(types.of(TString), "String", "TString -> String");
+		assertEq(types.of(TNull(TString)), "String?", "TNull(String) -> String?");
+		assertEq(types.of(TClass("Array", [TInt(32)])), "MutableList<Int>", "Array<Int> -> MutableList<Int>");
+		assertEq(
+			types.of(TAbstract("std.ReadOnlyArray", [TString], TClass("Array", [TString]))),
+			"List<String>",
+			"ReadOnlyArray<String> -> List<String>"
+		);
+		assertEq(
+			types.of(TAbstract("haxe.ds.Map", [TString, TInt(32)], TVoid)),
+			"MutableMap<String, Int>",
+			"Map<String,Int> -> MutableMap<String, Int>"
+		);
+		assertEq(types.of(TAbstract("haxe.Int64", [], TInt(64))), "Long", "Int64 -> Long");
+		assertEq(types.of(TClass("haxe.io.Bytes", [])), "ByteArray", "Bytes -> ByteArray");
+		assertEq(types.of(TClass("std.StringBuf", [])), "StringBuilder", "StringBuf -> StringBuilder");
+
+		var ctxF32 = mkCtx("out/kt", [{key: "float-precision", value: "f32"}]);
+		var typesF32 = new KotlinType(new KotlinImports("app.Sample", new KotlinEmissionState(), ctxF32), new KotlinEmissionState(), view, ctxF32);
+		assertEq(typesF32.of(TFloat(FRValue)), "Float", "TFloat f32 -> Float");
+	}
+
+	// ------------------------------------------------------------------
+	// 2. Presence coercion (KotlinCoerce)
+	// ------------------------------------------------------------------
+
+	static function testCoercionPresence():Void {
+		var coercer = new KotlinCoerce(mkCtx());
+		assertEq(
+			coercer.coerce({text: "flag", storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: false, role: Condition, errorSlot: null}),
+			"flag == true",
+			"Condition + MaybeAbsent appends == true"
+		);
+		assertEq(
+			coercer.coerce({text: "n", storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: false, role: ArithmeticOperand, errorSlot: null}),
+			"n!!",
+			"ArithmeticOperand + MaybeAbsent appends !!"
+		);
+		assertEq(
+			coercer.coerce({text: "a + b", storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: false, role: ArithmeticOperand, errorSlot: null}),
+			"(a + b)!!",
+			"non-atomic ArithmeticOperand wraps in parens before !!"
+		);
+		assertEq(
+			coercer.coerce({text: "obj", storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: false, role: Receiver("Property"), errorSlot: null}),
+			"obj?.",
+			"Property Receiver + MaybeAbsent emits ?."
+		);
+		assertEq(
+			coercer.coerce({text: "obj", storage: null, presence: Present, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: false, role: Receiver("Property"), errorSlot: null}),
+			"obj.",
+			"Property Receiver + Present emits ."
+		);
+		assertEq(
+			coercer.coerce({text: "s", storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, span: null}, {type: null, admitsAbsence: true, role: Return(""), errorSlot: null}),
+			"s",
+			"Return admitting absence preserves nullable"
+		);
+		assert(KotlinCoerce.isAtomicAppendTarget("foo.bar()"), "foo.bar() is atomic");
+		assert(!KotlinCoerce.isAtomicAppendTarget("a + b"), "a + b is not atomic");
+		assert(coercer.records.length >= 4, "coercer recorded events");
+	}
+
+	// ------------------------------------------------------------------
+	// 3. Keyword escaping
+	// ------------------------------------------------------------------
+
+	static function testNameEscape():Void {
+		assertEq(KotlinNameEscape.escape("val"), "`val`", "escape val");
+		assertEq(KotlinNameEscape.escape("when"), "`when`", "escape when");
+		assertEq(KotlinNameEscape.escape("in"), "`in`", "escape in");
+		assertEq(KotlinNameEscape.escape("object"), "`object`", "escape object");
+		assertEq(KotlinNameEscape.escape("count"), "count", "do not escape count");
+	}
+
+	// ------------------------------------------------------------------
+	// 4. Math.round half-up semantics
+	// ------------------------------------------------------------------
+
+	static function testMathRoundHalfUp():Void {
+		assertEq(
+			KotlinRuntime.mathRoundExpr("x", false),
+			"kotlin.math.floor(x + 0.5).toInt()",
+			"Math.round f64 uses floor(x + 0.5).toInt()"
+		);
+		assertEq(
+			KotlinRuntime.mathRoundExpr("x", true),
+			"kotlin.math.floor(x + 0.5f).toInt()",
+			"Math.round f32 uses floor(x + 0.5f).toInt()"
+		);
+
+		var xVar = mkVar(1, "x", TFloat(FRValue));
+		var roundCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Math"), TVoid), "round", true), TVoid),
+				[mkExpr(ELocal(xVar), TFloat(FRValue))]
+			),
+			TInt(32)
+		);
+		var cls = mkSimpleClass("app.MathUtil", "MathUtil", [], [
+			mkMethod("roundHalfUp", true, [xVar], TInt(32), mkExpr(EReturn(roundCall), TVoid))
+		]);
+		var res = emitToSink([{name: "app.MathUtil", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		var content = res.sink.get("app/MathUtil.kt");
+		assert(content != null, "MathUtil.kt emitted");
+		assert(contains(content, "kotlin.math.floor(x + 0.5).toInt()"), "emitted Math.round uses half-up floor");
+		assert(!contains(content, "kotlin.math.round("), "does not use kotlin.math.round");
+	}
+
+	// ------------------------------------------------------------------
+	// 5. Classes, loops, division, lists
+	// ------------------------------------------------------------------
+
+	static function testClassAndLoopsEmission():Void {
+		var nVar = mkVar(10, "n", TInt(32));
+		var accVar = mkVar(11, "acc", TInt(32), true);
+		var iVar = mkVar(12, "i", TInt(32), true);
+		var body = mkExpr(
+			EBlock([
+				mkExpr(EVar(accVar, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+				mkExpr(
+					ERangeFor(
+						iVar,
+						mkExpr(EConst(ICInt(0)), TInt(32)),
+						mkExpr(ELocal(nVar), TInt(32)),
+						mkExpr(
+							EBinOp(
+								BOAssignOp(BOAdd),
+								mkExpr(ELocal(accVar), TInt(32)),
+								mkExpr(ELocal(iVar), TInt(32))
+							),
+							TInt(32)
+						)
+					),
+					TVoid
+				),
+				mkExpr(EReturn(mkExpr(ELocal(accVar), TInt(32))), TVoid)
+			]),
+			TVoid
+		);
+		var cls = mkSimpleClass("app.Counter", "Counter", [], [
+			mkMethod("sumTo", true, [nVar], TInt(32), body)
+		]);
+		var res = emitToSink([{name: "app.Counter", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		var kt = res.sink.get("app/Counter.kt");
+		assert(kt != null, "Counter.kt emitted");
+		assert(contains(kt, "package app"), "Counter package directive");
+		assert(contains(kt, "object Counter {"), "all-static class emits object");
+		assert(contains(kt, "for (i in 0 until n)"), "ERangeFor emits until loop");
+		assert(contains(kt, "acc += i"), "BOAssignOp(BOAdd) emits +=");
+	}
+
+	// ------------------------------------------------------------------
+	// 6. Data class emission & comparator
+	// ------------------------------------------------------------------
+
+	static function testDataClassEmission():Void {
+		var xArg = mkVar(20, "x", TInt(32));
+		var yArg = mkVar(21, "y", TInt(32));
+		var cls:IrClassDecl = {
+			typeId: 2,
+			fullName: "app.Point",
+			pack: ["app"],
+			name: "Point",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: mkMethod("new", false, [xArg, yArg], TVoid, mkExpr(EBlock([]), TVoid)),
+			fields: [
+				mkVarField("x", TInt(32), false, true),
+				mkVarField("y", TInt(32), false, true)
+			],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var res = emitToSink([{name: "app.Point", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		var kt = res.sink.get("app/Point.kt");
+		assert(kt != null, "Point.kt emitted");
+		assert(contains(kt, "data class Point(val x: Int, val y: Int)"), "emits Kotlin data class");
+		assert(contains(kt, "fun comparePoint(a: Point, b: Point): Int"), "emits comparePoint comparator");
+	}
+
+	// ------------------------------------------------------------------
+	// 7. Sealed enum & when pattern matching
+	// ------------------------------------------------------------------
+
+	static function testEnumAndWhenPatternEmission():Void {
+		var shapeEnum:IrEnumDecl = {
+			typeId: 3,
+			fullName: "app.Shape",
+			pack: ["app"],
+			name: "Shape",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Point", index: 0, args: [], ty: TEnum("app.Shape", []), declOrder: 0, span: span(0, 1)},
+				{name: "Circle", index: 1, args: [mkVar(30, "radius", TFloat(FRValue))], ty: TEnum("app.Shape", []), declOrder: 1, span: span(0, 2)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var sVar = mkVar(31, "s", TEnum("app.Shape", []));
+		var areaSwitch = mkExpr(
+			ESwitch(
+				mkExpr(ELocal(sVar), TEnum("app.Shape", [])),
+				[
+					{
+						values: [mkExpr(EField(mkExpr(ETypeExpr("app.Shape"), TVoid), "Point", true), TEnum("app.Shape", []))],
+						body: mkExpr(EReturn(mkExpr(EConst(ICFloat("0.0")), TFloat(FRValue))), TVoid),
+						span: span(0, 5)
+					},
+					{
+						values: [mkExpr(EField(mkExpr(ETypeExpr("app.Shape"), TVoid), "Circle", true), TEnum("app.Shape", []))],
+						body: mkExpr(
+							EReturn(
+								mkExpr(
+									EEnumParameter(mkExpr(ELocal(sVar), TEnum("app.Shape", [])), "app.Shape", "Circle", 0),
+									TFloat(FRValue)
+								)
+							),
+							TVoid
+						),
+						span: span(0, 6)
+					}
+				],
+				null,
+				true
+			),
+			TVoid
+		);
+		var helper = mkSimpleClass("app.ShapeOps", "ShapeOps", [], [
+			mkMethod("measure", true, [sVar], TFloat(FRValue), areaSwitch)
+		]);
+
+		var res = emitToSink([
+			{name: "app.Shape", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDEnum(shapeEnum)], dataTables: [], span: span(0, 1)},
+			{name: "app.ShapeOps", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(helper)], dataTables: [], span: span(0, 1)}
+		]);
+		var enumKt = res.sink.get("app/Shape.kt");
+		var opsKt = res.sink.get("app/ShapeOps.kt");
+		assert(enumKt != null && contains(enumKt, "sealed interface Shape"), "emits sealed interface Shape");
+		assert(opsKt != null && contains(opsKt, "when (s)"), "emits when (s)");
+		assert(opsKt != null && contains(opsKt, "Shape.Point ->"), "matches data object Point");
+		assert(opsKt != null && contains(opsKt, "is Shape.Circle ->"), "matches data class Circle with is");
+	}
+
+	// ------------------------------------------------------------------
+	// 8. Null safety & smart-cast narrowing
+	// ------------------------------------------------------------------
+
+	static function testNullSafetyAndNarrowing():Void {
+		var maybeName = mkVar(40, "name", TNull(TString));
+		var body = mkExpr(
+			EBlock([
+				mkExpr(
+					EIf(
+						mkExpr(EBinOp(BONotEq, mkExpr(ELocal(maybeName), TNull(TString)), mkExpr(EConst(ICNull), TNull(TString))), TBool),
+						mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(maybeName), TNull(TString)), "length", false), TInt(32))), TVoid),
+						mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+					),
+					TVoid
+				)
+			]),
+			TVoid
+		);
+		var cls = mkSimpleClass("app.NullDemo", "NullDemo", [], [
+			mkMethod("safeLen", true, [maybeName], TInt(32), body)
+		]);
+		var res = emitToSink([{name: "app.NullDemo", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		var kt = res.sink.get("app/NullDemo.kt");
+		assert(kt != null, "NullDemo.kt emitted");
+		assert(contains(kt, "if (name != null)"), "null check emitted");
+		assert(contains(kt, "return name.length"), "smart-cast narrowed name.length without ?.");
+	}
+
+	// ------------------------------------------------------------------
+	// 9. Comparison plan
+	// ------------------------------------------------------------------
+
+	static function testComparisonPlan():Void {
+		var view = new IrView(mkEmptyProgram([]));
+		var ctx = mkCtx();
+		var state = new KotlinEmissionState();
+		var imports = new KotlinImports("app.Cmp", state, ctx);
+		var plan = new KotlinComparisonPlan(imports, view.symtab, ctx);
+
+		var intOp = plan.operationForType(TInt(32));
+		var strOp = plan.operationForType(TString);
+		assert(intOp != null, "Int comparison op available");
+		assert(strOp != null, "String comparison op available");
+		assert(contains(plan.render(intOp, "a", "b", 0), "compareTo"), "Int compare renders compareTo");
+		assert(contains(plan.render(strOp, "a", "b", 0), "compareTo"), "String compare renders compareTo");
+	}
+
+	// ------------------------------------------------------------------
+	// 10. JVM access grants widening
+	// ------------------------------------------------------------------
+
+	static function testAccessGrants():Void {
+		var privHelper = mkMethod("make", true, [], TInt(32), mkExpr(EReturn(mkExpr(EConst(ICInt(42)), TInt(32))), TVoid));
+		privHelper.isPublic = false;
+		var pubHelper = mkMethod("pubMake", true, [], TInt(32), mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid));
+		var cls = mkSimpleClass("app.Defaults", "Defaults", [], [privHelper, pubHelper]);
+		var view = buildView([{name: "app.Defaults", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		var grants = new KotlinAccessGrants();
+		grants.collect(view, [
+			{modulePath: "app", className: "Defaults", methodName: "make"},
+			{modulePath: "app", className: "Defaults", methodName: "pubMake"}
+		]);
+		assert(grants.isWidened(cls, "make"), "private static referenced by default is widened");
+		assert(!grants.isWidened(cls, "pubMake"), "public static does not need widening");
+	}
+
+	// ------------------------------------------------------------------
+	// 11. Demand-driven runtime shim emission
+	// ------------------------------------------------------------------
+
+	static function testDemandDrivenRuntimeShims():Void {
+		var logCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Console"), TVoid), "log", true), TVoid),
+				[mkExpr(EConst(ICString("hello")), TString)]
+			),
+			TVoid
+		);
+		var cls = mkSimpleClass("app.Greeter", "Greeter", [], [
+			mkMethod("greet", true, [], TVoid, logCall)
+		]);
+		var res = emitToSink([{name: "app.Greeter", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}]);
+		assert(res.sink.get("rt/Console.kt") != null, "Console.kt emitted on demand");
+		assert(res.sink.get("rt/BytesBuffer.kt") == null, "BytesBuffer.kt omitted when unused");
+		assert(res.sink.get("rt/Env.kt") == null, "Env.kt omitted when unused");
+		assert(res.sink.get("rt/Process.kt") == null, "Process.kt omitted when unused");
+	}
+
+	// ------------------------------------------------------------------
+	// 12. PackageDependencies, KotlinTestBinding, paths
+	// ------------------------------------------------------------------
+
+	static function testPackageDepsAndHelpers():Void {
+		var deps = new PackageDependencies();
+		deps.loadFromText("ext.MathLib\tcom.example.math\n");
+		assert(deps.provides("ext.MathLib"), "provides ext.MathLib");
+		assertEq(deps.packageOf("ext.MathLib"), "com.example.math", "packageOf matches");
+		assert(!deps.provides("app.Local"), "does not provide app.Local");
+
+		assert(KotlinTestBinding.isTestPlatformExtern("std.Test"), "std.Test is test platform extern");
+		assert(KotlinTestBinding.isTestExternModule("std.Test", "equalsInt"), "equalsInt recognized");
+		assertEq(KotlinCompiler.modulePath("app.sub.Main"), "app/sub/Main.kt", "modulePath format");
+		assertEq(
+			KotlinCompiler.computeRelativePath("out/main", "out/test/app/Foo.kt"),
+			"../test/app/Foo.kt",
+			"computeRelativePath navigates sibling dirs"
+		);
+	}
+
+	// ------------------------------------------------------------------
+	// 13. QC regressions: enum_index switch, Log.trace, Comparable<T>
+	// ------------------------------------------------------------------
+
+	static function testEnumIndexSwitchEmission():Void {
+		var fwEnum:IrEnumDecl = {
+			typeId: 200,
+			fullName: "boring.FloatWidth",
+			pack: ["boring"],
+			name: "FloatWidth",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "F64", index: 0, args: [], ty: TEnum("boring.FloatWidth", []), declOrder: 0, span: span(0, 1)},
+				{name: "F32", index: 1, args: [], ty: TEnum("boring.FloatWidth", []), declOrder: 1, span: span(0, 2)},
+				{name: "F16", index: 2, args: [], ty: TEnum("boring.FloatWidth", []), declOrder: 2, span: span(0, 3)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var wVar = mkVar(201, "w", TEnum("boring.FloatWidth", []));
+		var subj = mkExpr(EEnumIndex(mkExpr(ELocal(wVar), TEnum("boring.FloatWidth", []))), TInt(32));
+		var cases:Array<IrSwitchCase> = [
+			{values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(0)), TInt(32))), TEnum("boring.FloatWidth", []))], body: mkExpr(EConst(ICInt(64)), TInt(32)), span: span(0, 1)},
+			{values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(1)), TInt(32))), TEnum("boring.FloatWidth", []))], body: mkExpr(EConst(ICInt(32)), TInt(32)), span: span(0, 2)},
+			{values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(2)), TInt(32))), TEnum("boring.FloatWidth", []))], body: mkExpr(EConst(ICInt(16)), TInt(32)), span: span(0, 3)}
+		];
+		var widthFn = mkMethod("widthBits", true, [wVar], TInt(32), mkExpr(EReturn(mkExpr(ESwitch(subj, cases, null, true), TInt(32))), TVoid));
+		var cls = mkSimpleClass("boring.QcMain", "QcMain", [], [widthFn]);
+		var res = emitToSink([
+			{name: "boring.FloatWidth", fileIdx: 0, filePath: "src/boring/FloatWidth.hx", imports: [], decls: [IDEnum(fwEnum)], dataTables: [], span: span(0, 1)},
+			{name: "boring.QcMain", fileIdx: 0, filePath: "src/boring/QcMain.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var kt = res.sink.get("boring/QcMain.kt");
+		assert(kt != null, "QcMain.kt emitted");
+		var code = kt != null ? kt : "";
+		assert(contains(code, "when (w) {"), "enum_index switch matches enum value directly");
+		assert(contains(code, "FloatWidth.F64 -> 64"), "case 0 lowered to FloatWidth.F64");
+		assert(contains(code, "FloatWidth.F32 -> 32"), "case 1 lowered to FloatWidth.F32");
+		assert(contains(code, "FloatWidth.F16 -> 16"), "case 2 lowered to FloatWidth.F16");
+		assert(!contains(code, ".ordinal"), "no invalid .ordinal in enum switch");
+	}
+
+	static function testLogTraceLowering():Void {
+		var haxeLogCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("haxe.Log"), TVoid), "trace", true), TVoid),
+				[mkExpr(EConst(ICInt(112)), TInt(32))]
+			),
+			TVoid
+		);
+		var shortLogCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Log"), TVoid), "trace", true), TVoid),
+				[mkExpr(EConst(ICString("ok")), TString)]
+			),
+			TVoid
+		);
+		var cls = mkSimpleClass("app.TraceCheck", "TraceCheck", [], [
+			mkMethod("run", true, [], TVoid, mkExpr(EBlock([haxeLogCall, shortLogCall]), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.TraceCheck", fileIdx: 0, filePath: "src/app/TraceCheck.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var kt = res.sink.get("app/TraceCheck.kt");
+		assert(kt != null, "TraceCheck.kt emitted");
+		var code = kt != null ? kt : "";
+		assert(contains(code, "println(112)"), "haxe.Log.trace lowered to println");
+		assert(contains(code, "println(\"ok\")"), "Log.trace lowered to println");
+		assert(!contains(code, "import Log"), "no bogus import Log");
+		assert(!contains(code, "import haxe.Log"), "no bogus import haxe.Log");
+		assert(!contains(code, "Log.trace"), "no raw Log.trace call left");
+	}
+
+	static function testGenericComparableBound():Void {
+		var tParam = TParam({name: "T", ownerId: 1, constraints: []});
+		var xVar = mkVar(210, "x", tParam);
+		var loVar = mkVar(211, "lo", tParam);
+		var cmpExpr = mkExpr(
+			EBinOp(BOGtEq, mkExpr(ELocal(xVar), tParam), mkExpr(ELocal(loVar), tParam)),
+			TBool
+		);
+		var withinFn = mkMethod("within", true, [xVar, loVar], TBool, mkExpr(EReturn(cmpExpr), TVoid));
+		var cls = mkSimpleClass("std.ArithCheck", "ArithCheck", [], [withinFn]);
+		var res = emitToSink([
+			{name: "std.ArithCheck", fileIdx: 0, filePath: "src/std/ArithCheck.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var kt = res.sink.get("std/ArithCheck.kt");
+		assert(kt != null, "ArithCheck.kt emitted");
+		var code = kt != null ? kt : "";
+		assert(contains(code, "fun <T : Comparable<T>> within("), "ordered generic param gets Comparable<T> bound");
+	}
+
+	// ------------------------------------------------------------------
+	// E2E native kotlinc + java verification fixture dumper
+	// ------------------------------------------------------------------
+
+	#if sys
+	static function dumpNativeKotlinProgram(outDir:String):Void {
+		// 1. Sealed enum Shape
+		var shapeEnum:IrEnumDecl = {
+			typeId: 100,
+			fullName: "qc.Shape",
+			pack: ["qc"],
+			name: "Shape",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Empty", index: 0, args: [], ty: TEnum("qc.Shape", []), declOrder: 0, span: span(0, 1)},
+				{name: "Square", index: 1, args: [mkVar(101, "side", TInt(32))], ty: TEnum("qc.Shape", []), declOrder: 1, span: span(0, 2)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		// 2. Data class Point
+		var px = mkVar(110, "x", TInt(32));
+		var py = mkVar(111, "y", TInt(32));
+		var pointCls:IrClassDecl = {
+			typeId: 101,
+			fullName: "qc.Point",
+			pack: ["qc"],
+			name: "Point",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: mkMethod("new", false, [px, py], TVoid, mkExpr(EBlock([]), TVoid)),
+			fields: [
+				mkVarField("x", TInt(32), false, true),
+				mkVarField("y", TInt(32), false, true)
+			],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		// 3. QcLib class with Math.round half-up, null narrowing, list, and when
+		var rArg = mkVar(120, "v", TFloat(FRValue));
+		var roundFn = mkMethod(
+			"roundHalfUp",
+			true,
+			[rArg],
+			TInt(32),
+			mkExpr(
+				EReturn(
+					mkExpr(
+						ECall(
+							mkExpr(EField(mkExpr(ETypeExpr("Math"), TVoid), "round", true), TVoid),
+							[mkExpr(ELocal(rArg), TFloat(FRValue))]
+						),
+						TInt(32)
+					)
+				),
+				TVoid
+			)
+		);
+
+		var nArg = mkVar(121, "label", TNull(TString));
+		var nullLenFn = mkMethod(
+			"labelLen",
+			true,
+			[nArg],
+			TInt(32),
+			mkExpr(
+				EIf(
+					mkExpr(EBinOp(BONotEq, mkExpr(ELocal(nArg), TNull(TString)), mkExpr(EConst(ICNull), TNull(TString))), TBool),
+					mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(nArg), TNull(TString)), "length", false), TInt(32))), TVoid),
+					mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+				),
+				TVoid
+			)
+		);
+
+		var sArg = mkVar(122, "s", TEnum("qc.Shape", []));
+		var areaFn = mkMethod(
+			"area",
+			true,
+			[sArg],
+			TInt(32),
+			mkExpr(
+				ESwitch(
+					mkExpr(ELocal(sArg), TEnum("qc.Shape", [])),
+					[
+						{
+							values: [mkExpr(EField(mkExpr(ETypeExpr("qc.Shape"), TVoid), "Empty", true), TEnum("qc.Shape", []))],
+							body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+							span: span(0, 10)
+						},
+						{
+							values: [mkExpr(EField(mkExpr(ETypeExpr("qc.Shape"), TVoid), "Square", true), TEnum("qc.Shape", []))],
+							body: mkExpr(
+								EReturn(
+									mkExpr(
+										EBinOp(
+											BOMul,
+											mkExpr(EEnumParameter(mkExpr(ELocal(sArg), TEnum("qc.Shape", [])), "qc.Shape", "Square", 0), TInt(32)),
+											mkExpr(EEnumParameter(mkExpr(ELocal(sArg), TEnum("qc.Shape", [])), "qc.Shape", "Square", 0), TInt(32))
+										),
+										TInt(32)
+									)
+								),
+								TVoid
+							),
+							span: span(0, 11)
+						}
+					],
+					null,
+					true
+				),
+				TVoid
+			)
+		);
+
+		var listVar = mkVar(123, "items", TClass("Array", [TInt(32)]), true);
+		var sumVar = mkVar(124, "total", TInt(32), true);
+		var idxVar = mkVar(125, "i", TInt(32), true);
+		var listSumFn = mkMethod(
+			"sumList",
+			true,
+			[],
+			TInt(32),
+			mkExpr(
+				EBlock([
+					mkExpr(EVar(listVar, mkExpr(EArrayDecl([mkExpr(EConst(ICInt(10)), TInt(32)), mkExpr(EConst(ICInt(20)), TInt(32))]), TClass("Array", [TInt(32)]))), TVoid),
+					mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(listVar), TClass("Array", [TInt(32)])), "push", false), TVoid), [mkExpr(EConst(ICInt(12)), TInt(32))]), TVoid),
+					mkExpr(EVar(sumVar, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+					mkExpr(
+						ERangeFor(
+							idxVar,
+							mkExpr(EConst(ICInt(0)), TInt(32)),
+							mkExpr(EField(mkExpr(ELocal(listVar), TClass("Array", [TInt(32)])), "length", false), TInt(32)),
+							mkExpr(
+								EBinOp(
+									BOAssignOp(BOAdd),
+									mkExpr(ELocal(sumVar), TInt(32)),
+									mkExpr(EArray(mkExpr(ELocal(listVar), TClass("Array", [TInt(32)])), mkExpr(ELocal(idxVar), TInt(32))), TInt(32))
+								),
+								TInt(32)
+							)
+						),
+						TVoid
+					),
+					mkExpr(EReturn(mkExpr(ELocal(sumVar), TInt(32))), TVoid)
+				]),
+				TVoid
+			)
+		);
+
+		var logFn = mkMethod(
+			"logOk",
+			true,
+			[],
+			TVoid,
+			mkExpr(
+				ECall(
+					mkExpr(EField(mkExpr(ETypeExpr("std.Console"), TVoid), "log", true), TVoid),
+					[mkExpr(EConst(ICString("KOTLIN_QC_OK")), TString)]
+				),
+				TVoid
+			)
+		);
+
+		var libCls = mkSimpleClass("qc.QcLib", "QcLib", [], [roundFn, nullLenFn, areaFn, listSumFn, logFn]);
+
+		var modules:Array<IrModule> = [
+			{name: "qc.Shape", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDEnum(shapeEnum)], dataTables: [], span: span(0, 1)},
+			{name: "qc.Point", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(pointCls)], dataTables: [], span: span(0, 1)},
+			{name: "qc.QcLib", fileIdx: 0, filePath: "src/Main.hx", imports: [], decls: [IDClass(libCls)], dataTables: [], span: span(0, 1)}
+		];
+
+		var view = buildView(modules);
+		var ctx = mkCtx(outDir);
+		var sink = new EmitSink();
+		KotlinCompiler.emit(view, ctx, sink);
+
+		sys.FileSystem.createDirectory(outDir);
+		var files = sink.sortedPaths();
+		var fi = 0;
+		while (fi < files.length) {
+			var rel = files[fi];
+			var content = sink.get(rel);
+			if (content != null) {
+				var full = outDir + "/" + rel;
+				var slash = full.lastIndexOf("/");
+				if (slash > 0) {
+					ensureDir(full.substr(0, slash));
+				}
+				sys.io.File.saveContent(full, content);
+			}
+			fi = fi + 1;
+		}
+		// Write a Kotlin main() driver that asserts every emitted feature.
+		var mainKt = [
+			"package qc",
+			"",
+			"fun main() {",
+			"    check(QcLib.roundHalfUp(2.5) == 3) { \"roundHalfUp(2.5) failed\" }",
+			"    check(QcLib.roundHalfUp(3.5) == 4) { \"roundHalfUp(3.5) failed\" }",
+			"    check(QcLib.labelLen(\"hello\") == 5) { \"labelLen(hello) failed\" }",
+			"    check(QcLib.labelLen(null) == 0) { \"labelLen(null) failed\" }",
+			"    check(QcLib.area(Shape.Empty) == 0) { \"area(Empty) failed\" }",
+			"    check(QcLib.area(Shape.Square(6)) == 36) { \"area(Square(6)) failed\" }",
+			"    check(QcLib.sumList() == 42) { \"sumList() failed\" }",
+			"    val p1 = Point(3, 4)",
+			"    val p2 = p1.copy(y = 5)",
+			"    check(comparePoint(p1, p2) < 0) { \"comparePoint failed\" }",
+			"    QcLib.logOk()",
+			"}"
+		].join("\n") + "\n";
+		ensureDir(outDir + "/qc");
+		sys.io.File.saveContent(outDir + "/qc/Main.kt", mainKt);
+		HostIo.printLine("Dumped " + Std.string(files.length + 1) + " Kotlin files to " + outDir);
+	}
+
+	static function ensureDir(path:String):Void {
+		if (!sys.FileSystem.exists(path)) {
+			var slash = path.lastIndexOf("/");
+			if (slash > 0) {
+				ensureDir(path.substr(0, slash));
+			}
+			sys.FileSystem.createDirectory(path);
+		}
+	}
+	#end
+
+	// ------------------------------------------------------------------
+	// Test fixture builders
+	// ------------------------------------------------------------------
+
+	static function mkSimpleClass(fullName:String, name:String, fields:Array<IrField>, statics:Array<IrField>):IrClassDecl {
+		var dot = fullName.lastIndexOf(".");
+		var pack = dot < 0 ? [] : fullName.substr(0, dot).split(".");
+		return {
+			typeId: 1,
+			fullName: fullName,
+			pack: pack,
+			name: name,
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: fields,
+			statics: statics,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+	}
+
+	static function mkVarField(name:String, ty:IrType, isStatic:Bool, isFinal:Bool):IrField {
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: isStatic,
+			isFinal: isFinal,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: ty,
+			kind: IFKVar(isFinal, false),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+	}
+
+	static function mkMethod(name:String, isStatic:Bool, args:Array<IrVar>, retTy:IrType, body:Null<IrExpr>):IrField {
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: isStatic,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TVoid,
+			kind: IFKMethod({args: args, retTy: retTy, body: body, span: span(0, 1)}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+	}
+}
