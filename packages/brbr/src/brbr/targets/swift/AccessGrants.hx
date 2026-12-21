@@ -100,7 +100,7 @@ class AccessGrants {
 
 	/**
 	 * Pre-emission scan over all modules in `view.program`: records every
-	 * class-level `@:access(Target)` grant before the first declaration
+	 * class `@:access(Target)` grant before the first declaration
 	 * renders, so grant order never depends on class emission order.
 	 */
 	public function collect(view:IrView):Void {

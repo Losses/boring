@@ -2642,7 +2642,7 @@ class Parser {
 		var t = peek();
 		var start = t.span;
 
-		// Type-level match expression: `match X { pat => body, ... }`
+		// Type match expression: `match X { pat => body, ... }`
 		if (kindEq(t.kind, KMatch)) {
 			advance();
 			var savedPos = pos;
@@ -2720,7 +2720,7 @@ class Parser {
 			return Ok(TyLiteral("match", spanFrom(start, prev().span)));
 		}
 
-		// Type-level if expression: `if cond { T } else { U }`
+		// Type if expression: `if cond { T } else { U }`
 		if (kindEq(t.kind, KIf)) {
 			advance();
 			var saved = noStructLit;
@@ -2865,7 +2865,7 @@ class Parser {
 			if (_rk6 != null) return Ok(_rk6);
 		}
 
-		// Named type path `Foo.Bar<A, B>` or type-level call `record(...)`
+		// Named type path `Foo.Bar<A, B>` or type function call `record(...)`
 		var path:Array<String> = [];
 		var name = getNameLike(t);
 		if (name == null) {
@@ -2882,7 +2882,7 @@ class Parser {
 			if (_pe144 != null) return Err(_pe144);
 		}
 		if (kindEq(peek().kind, TLParen)) {
-			// Type-level function call such as renameKeys(R, CamelCase) or unionOf([literal("GET"), ...])
+			// Type function call such as renameKeys(R, CamelCase) or unionOf([literal("GET"), ...])
 			var savedPos = pos;
 			var savedGt = pendingGt;
 			advance(); // (
@@ -3176,7 +3176,7 @@ class Parser {
 			}
 			if (_pe155 != null) return Err(_pe155);
 		}
-		// Optional generic type parameters on type-level match arm: `Option<U> => ...`
+		// Optional generic type parameters on type match arm: `Option<U> => ...`
 		if (kindEq(peek().kind, TLt)) {
 			var gDepth = 0;
 			while (!isAtEnd()) {
@@ -3994,7 +3994,7 @@ class Parser {
 				if (!eatKind(TComma)) break;
 				continue;
 			}
-			// Generic type argument passed to type-level helper: `fieldNames(PivotRow<Across, By>)`
+			// Generic type argument passed to type helper: `fieldNames(PivotRow<Across, By>)`
 			if (getNameLike(peek()) != null && kindEq(peekAt(1).kind, TLt) && lookaheadTypeArgList(pos + 1)) {
 				var tName = getNameLike(advance());
 				var tStart = aStart;

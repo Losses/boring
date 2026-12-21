@@ -347,7 +347,7 @@ class BrbrPassesTests {
 			case _: assert(false, "DeadLocalPass expected bare call");
 		}
 
-		// Regression: writeOnlyLocals must be scoped per field/method, not shared across IrProgram.
+		// Regression: writeOnlyLocals must be scoped per field/method and separate across IrProgram.
 		var aLocal = mkVar(1, "tmpA", TInt(32));
 		var bLocal = mkVar(1, "valB", TInt(32));
 		var methodA:IrField = {

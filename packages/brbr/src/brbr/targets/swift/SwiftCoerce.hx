@@ -31,7 +31,7 @@ enum SwiftCoerceAblate {
 /**
  * Swift-side single conversion entry (I2/I3) with two-axis array boundary
  * composition. Pure Boring migration of
- * `legacy Swift compiler/SwiftCoerce.hx` — zero
+ * `legacy Swift compiler/SwiftCoerce.hx`: zero
  * runtime enum reflection, zero macro APIs.
  */
 class SwiftCoerce {

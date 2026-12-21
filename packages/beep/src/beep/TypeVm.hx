@@ -92,7 +92,7 @@ typedef TypeVmContext = {
 }
 
 /**
- * Pure Boring bootstrapped type-level VM for Beep 1.0.
+ * Pure Boring bootstrapped type VM for Beep 1.0.
  * Zero std.StringBuf, zero Int/String switch, zero default: on enum switches,
  * zero V08 loop closures, zero throw/try/catch/unwrap/expect, zero sys.* / Sys.*.
  */

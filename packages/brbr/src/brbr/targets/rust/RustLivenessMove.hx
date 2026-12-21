@@ -16,7 +16,7 @@ typedef IntIntEntry = {
 }
 
 /**
- * Host contract satisfied by the Rust expression emitter (`RustExpr` in Wave 3C/3D)
+ * Host interface satisfied by the Rust expression emitter (`RustExpr` in Wave 3C/3D)
  * so `RustLivenessMove` compiles cleanly without circular dependencies.
  */
 typedef LivenessMoveHost = {

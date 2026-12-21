@@ -31,7 +31,7 @@ typedef FsHelperEntry = {
  * is one sibling file, and references from inside that module to itself
  * are skipped.
  *
- * Uses plain sorted Arrays instead of haxe.ds.Map and Reflect.compare.
+ * Uses plain sorted Arrays in place of haxe.ds.Map and Reflect.compare.
  */
 class TsImports {
 	public final selfModule:String;

@@ -127,7 +127,7 @@ class LowerToBir {
 
 		// Reserve deterministic positive typeIds for all declared types first,
 		// and index enum constructors so unqualified constructor references lower
-		// to EField(ETypeExpr(enumFullName), ctorName, true) instead of leaking
+		// to EField(ETypeExpr(enumFullName), ctorName, true) and avoid leaking
 		// into synthetic __extern__ class declarations.
 		var mi = 0;
 		while (mi < program.modules.length) {

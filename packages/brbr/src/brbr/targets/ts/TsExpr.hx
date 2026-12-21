@@ -1819,7 +1819,7 @@ class TsExpr {
 		if (TsStringBufParams.isStringBufType(target.ty, view.symtab) && fieldName == "length") {
 			return tText + '.join("").length';
 		}
-		// FPHelper halves field access
+		// FPHelper high/low 32-bit field access
 		switch (stripped.kind) {
 			case ELocal(v) if (fpInt64HalvesIds.indexOf(v.id) >= 0 && (fieldName == "high" || fieldName == "low")):
 				return tText + "." + fieldName;

@@ -33,8 +33,8 @@ typedef MutatedStringBufEntry = {
  * buffer) and threads mutated StringBuf parameters back through the return
  * value so callers reassign the argument (`out = appendJsonString(out, v)`).
  *
- * Uses plain Arrays instead of haxe.ds.Map and direct IrExpr recursion
- * instead of TypedExprTools.iter.
+ * Uses plain Arrays in place of haxe.ds.Map and direct IrExpr recursion
+ * in place of TypedExprTools.iter.
  */
 class TsStringBufParams {
 	final entries:Array<MutatedStringBufEntry>;

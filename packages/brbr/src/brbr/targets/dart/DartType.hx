@@ -48,7 +48,7 @@ class DartType {
 	}
 
 	/**
-	 * Dart does not support an f32 value lane (double is always binary64).
+	 * Dart does not support an f32 value representation (double is always binary64).
 	 * Rejects `-D float-precision=f32` with a clear compile error.
 	 */
 	public static function checkFloatPrecision(ctx:CompileContext):Bool {

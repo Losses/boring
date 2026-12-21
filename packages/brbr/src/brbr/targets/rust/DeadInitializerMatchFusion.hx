@@ -8,7 +8,7 @@ import bir.IrAst.IrSwitchCase;
  * Rust-only fusion for locals whose first use is a total match assignment.
  *
  * Pure Boring migration of `rustcompiler/DeadInitializerMatchFusion.hx`
- * operating on `bir.IrAst.IrExpr` and typed `Array<Int>` instead of `Map`.
+ * operating on `bir.IrAst.IrExpr` and typed `Array<Int>` in place of `Map`.
  */
 class DeadInitializerMatchFusion {
 	public static function fuseDeadInitializerMatch(

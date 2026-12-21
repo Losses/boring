@@ -10,7 +10,7 @@ import brbr.pipeline.CompileContext;
  * them on demand.
  *
  * Pure Boring migration of the legacy Kotlin import tracker:
- * uses typed Arrays, insertion sort, and `CompileContext` instead of
+ * uses typed Arrays, insertion sort, and `CompileContext` in place of
  * global configuration state.
  */
 class KotlinImports {

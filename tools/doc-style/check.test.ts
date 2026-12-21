@@ -9,6 +9,7 @@ import {
   readTargets,
   scanPath,
   scanText,
+  stripMarkdownCode,
 } from "./check.ts";
 
 const temporaryPaths: string[] = [];
@@ -117,6 +118,73 @@ describe("scanText", () => {
       [1, "contract", "coinage"],
       [2, "contracts", "coinage"],
     ]);
+  });
+
+  test("skips fenced code blocks while preserving line numbers", () => {
+    const markdown = [
+      "Plain intro.",
+      "```ts",
+      "const note = 'The codec crams the contract — robust.';",
+      "```",
+      "The codec crams the fields.",
+    ].join("\n");
+    const hits = scanText(markdown, "fixture.md");
+    expect(hits.map((hit) => [hit.line, hit.token])).toEqual([[5, "cram"]]);
+  });
+
+  test("skips tilde fenced code blocks and fences inside comments", () => {
+    const markdown = [
+      "~~~md",
+      "The codec crams fields.",
+      "~~~",
+      "// ```ts",
+      "// const contract = 1;",
+      "// ```",
+      "The codec crams fields.",
+    ].join("\n");
+    const hits = scanText(markdown, "fixture.md");
+    expect(hits.map((hit) => [hit.line, hit.token])).toEqual([[7, "cram"]]);
+  });
+
+  test("skips inline backtick spans including multi-backtick spans", () => {
+    const markdown = [
+      "Call `contract_check` and ``foo `robust` bar`` for validation.",
+      "Use `a`, not `b`.",
+      "The `codec`—see below.",
+    ].join("\n");
+    const hits = scanText(markdown, "fixture.md");
+    expect(hits.map((hit) => [hit.line, hit.tag])).toEqual([
+      [2, "contrast"],
+      [3, "em-dash"],
+    ]);
+  });
+
+  test("does not let an unmatched backtick hide later paragraphs", () => {
+    const markdown = [
+      "Stray ` backtick in paragraph one.",
+      "",
+      "The codec crams fields in paragraph two.",
+    ].join("\n");
+    const hits = scanText(markdown, "fixture.md");
+    expect(hits.map((hit) => [hit.line, hit.token])).toEqual([[3, "cram"]]);
+  });
+
+  test("does not treat single-line triple-backtick code span as opening fence", () => {
+    const markdown = [
+      "See ```contract``` for details.",
+      "The codec crams fields.",
+    ].join("\n");
+    const hits = scanText(markdown, "fixture.md");
+    expect(hits.map((hit) => [hit.line, hit.token])).toEqual([[2, "cram"]]);
+  });
+});
+
+describe("stripMarkdownCode", () => {
+  test("preserves string length and newline positions", () => {
+    const input = "a `bc\nde` f\n```sh\necho robust\n```\ng\n";
+    const masked = stripMarkdownCode(input);
+    expect(masked.length).toBe(input.length);
+    expect(masked.split("\n").length).toBe(input.split("\n").length);
   });
 });
 

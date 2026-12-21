@@ -551,12 +551,141 @@ export function extractComments(text: string, extension: string): string {
   return output.join("");
 }
 
+/**
+ * Replaces Markdown fenced code blocks and inline backtick code spans with
+ * spaces while preserving every character position and newline.
+ */
+export function stripMarkdownCode(text: string): string {
+  const output = Array.from(text);
+  const length = text.length;
+
+  let index = 0;
+  let fenceChar: string | undefined;
+  let fenceLen = 0;
+
+  // Pass 1: mask fenced code blocks line by line.
+  // For backtick fences, the info string cannot contain backticks so
+  // single-line inline code spans like ```foo``` are not mistaken for fences.
+  while (index < length) {
+    const lineEnd = text.indexOf("\n", index);
+    const limit = lineEnd < 0 ? length : lineEnd;
+    const line = text.slice(index, limit);
+
+    if (fenceChar !== undefined) {
+      for (let i = index; i < limit; i += 1) {
+        output[i] = " ";
+      }
+      const closeMatch = /^[ \t]*(?:(?:\/\/+|#|\*+)[ \t]*)?([`~]+)[ \t]*$/.exec(line);
+      if (
+        closeMatch !== null &&
+        closeMatch[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = undefined;
+        fenceLen = 0;
+      }
+    } else {
+      const openMatch = /^[ \t]*(?:(?:\/\/+|#|\*+)[ \t]*)?(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch !== null && openMatch[1] !== undefined && openMatch[2] !== undefined) {
+        const marker = openMatch[1];
+        const info = openMatch[2];
+        const ch = marker[0];
+        if (ch === "~" || !info.includes("`")) {
+          fenceChar = ch;
+          fenceLen = marker.length;
+          for (let i = index; i < limit; i += 1) {
+            output[i] = " ";
+          }
+        }
+      }
+    }
+
+    index = lineEnd < 0 ? length : lineEnd + 1;
+  }
+
+  // Pass 2: mask inline backtick code spans paragraph by paragraph (resetting
+  // at blank lines so an unmatched backtick cannot consume later paragraphs).
+  let pos = 0;
+  while (pos < length) {
+    if (output[pos] === "\n") {
+      pos += 1;
+      continue;
+    }
+
+    let paraEnd = pos;
+    while (paraEnd < length) {
+      if (output[paraEnd] === "\n") {
+        let next = paraEnd + 1;
+        while (next < length && (output[next] === " " || output[next] === "\t")) {
+          next += 1;
+        }
+        if (next < length && output[next] === "\n") {
+          break;
+        }
+      }
+      paraEnd += 1;
+    }
+
+    let i = pos;
+    while (i < paraEnd) {
+      if (output[i] === "\\" && i + 1 < paraEnd && output[i + 1] === "`") {
+        i += 2;
+        continue;
+      }
+      if (output[i] !== "`") {
+        i += 1;
+        continue;
+      }
+
+      let openEnd = i;
+      while (openEnd < paraEnd && output[openEnd] === "`") {
+        openEnd += 1;
+      }
+      const tickCount = openEnd - i;
+
+      let search = openEnd;
+      let closeEnd = -1;
+      while (search < paraEnd) {
+        if (output[search] !== "`") {
+          search += 1;
+          continue;
+        }
+        let runEnd = search;
+        while (runEnd < paraEnd && output[runEnd] === "`") {
+          runEnd += 1;
+        }
+        if (runEnd - search === tickCount) {
+          closeEnd = runEnd;
+          break;
+        }
+        search = runEnd;
+      }
+
+      if (closeEnd >= 0) {
+        for (let k = i; k < closeEnd; k += 1) {
+          if (output[k] !== "\n") output[k] = " ";
+        }
+        i = closeEnd;
+      } else {
+        i = openEnd;
+      }
+    }
+
+    pos = paraEnd + 1;
+  }
+
+  return output.join("");
+}
+
 export function scanText(text: string, file: string): ReadonlyArray<StyleHit> {
   const hits: StyleHit[] = [];
-  const lines = text.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line === undefined) continue;
+  const rawLines = text.split("\n");
+  const maskedLines = stripMarkdownCode(text).split("\n");
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const rawLine = rawLines[index];
+    const line = maskedLines[index];
+    if (rawLine === undefined || line === undefined) continue;
     if (ALLOW.some((regex) => regex.test(line))) continue;
     const number = index + 1;
     for (const term of matchedTerms(line)) {
@@ -565,7 +694,7 @@ export function scanText(text: string, file: string): ReadonlyArray<StyleHit> {
         line: number,
         tag: term.tag,
         token: term.match,
-        text: line.trim(),
+        text: rawLine.trim(),
       });
     }
     for (const pattern of PATTERNS) {
@@ -575,7 +704,7 @@ export function scanText(text: string, file: string): ReadonlyArray<StyleHit> {
           line: number,
           tag: pattern.tag,
           token: pattern.regex.source,
-          text: line.trim(),
+          text: rawLine.trim(),
         });
       }
     }

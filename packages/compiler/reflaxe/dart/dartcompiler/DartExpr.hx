@@ -6447,7 +6447,7 @@ class DartExpr {
                     // Ok(...) / Err(...) already construct a BoringResult.
                     case TField(_, FEnum(_, _)): false;
                     // Function-value calls (e.g. `block()` where `block: () -> Result<T, E>`)
-                    // already return BoringResult directly rather than throwing.
+                    // already return BoringResult directly without throwing.
                     case TLocal(v): directResultLocals.exists(v.id);
                     case TField(_, FInstance(_, _, cf)) | TField(_, FStatic(_, cf)) | TField(_, FAnon(cf)):
                         switch (cf.get().kind) {

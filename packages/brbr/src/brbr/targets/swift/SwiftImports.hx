@@ -10,7 +10,7 @@ import brbr.pipeline.CompileContext;
  * framework imports, host-edge helper keys, and the resident-purity rule.
  *
  * Pure Boring migration of `legacy Swift compiler/SwiftImports.hx`:
- * uses typed Arrays instead of generic map APIs and dynamic compare.
+ * uses typed Arrays in place of generic map APIs and dynamic compare.
  */
 class SwiftImports {
 	public final selfModule:String;
