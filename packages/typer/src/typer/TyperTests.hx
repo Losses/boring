@@ -161,6 +161,26 @@ class TyperTests {
 		assertTrue(out2.indexOf("20") >= 0, "pp inline else kept");
 		assertTrue(out2.indexOf("10") < 0, "pp inline false stripped");
 		assertEqInt(countNewlines(out2), countNewlines(src2), "pp inline preserves line count");
+
+		// Cross default defines must not enable js unless -D js is explicitly passed
+		var crossDefs = new HashMap<String, String>();
+		crossDefs.set("haxe_ver", "4.307");
+		crossDefs.set("haxe4", "1");
+		crossDefs.set("haxe3", "1");
+		crossDefs.set("utf16", "1");
+		var jsSrc = "#if js\nvar host = \"js\";\n#else\nvar host = \"cross\";\n#end";
+		var diagsJsOff:Array<Diagnostic> = [];
+		var outJsOff = Preprocessor.process(jsSrc, crossDefs, new LineIndex(0, "t3.hx", jsSrc), diagsJsOff);
+		assertEqInt(diagsJsOff.length, 0, "pp js off no diags");
+		assertTrue(outJsOff.indexOf("\"cross\"") >= 0, "pp js inactive by default");
+		assertTrue(outJsOff.indexOf("\"js\"") < 0, "pp js branch stripped by default");
+
+		crossDefs.set("js", "1");
+		var diagsJsOn:Array<Diagnostic> = [];
+		var outJsOn = Preprocessor.process(jsSrc, crossDefs, new LineIndex(0, "t4.hx", jsSrc), diagsJsOn);
+		assertEqInt(diagsJsOn.length, 0, "pp js on no diags");
+		assertTrue(outJsOn.indexOf("\"js\"") >= 0, "pp js active when defined");
+		assertTrue(outJsOn.indexOf("\"cross\"") < 0, "pp cross branch stripped when js defined");
 	}
 
 	static function testLexer():Void {

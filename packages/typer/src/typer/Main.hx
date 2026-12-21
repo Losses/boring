@@ -42,7 +42,6 @@ class Main {
 		var dumpPackages:Array<String> = [];
 		var excludes:Array<String> = [];
 		var defines = new HashMap<String, String>();
-		defines.set("js", "1");
 		defines.set("haxe_ver", "4.307");
 		defines.set("haxe4", "1");
 		defines.set("haxe3", "1");
