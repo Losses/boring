@@ -311,33 +311,33 @@ object Main {
             ResultBasics.describeLeafResult(boringCapture<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
         )
 
-        // Cross-domain propagateMap propagation (static fn, closure, ctor).
+        // Cross-domain propagateWith propagation (static fn, closure, ctor).
         expectTrue(
-            "result propagateMap happy",
+            "result propagateWith happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
         )
         expectTrue(
-            "result propagateMap outer err",
+            "result propagateWith outer err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
         )
         expectTrue(
-            "result propagateMap wrapped leaf err",
+            "result propagateWith wrapped leaf err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
         )
         expectTrue(
-            "result propagateMap closure happy",
+            "result propagateWith closure happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
         )
         expectTrue(
-            "result propagateMap closure err",
+            "result propagateWith closure err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
         )
         expectTrue(
-            "result propagateMap ctor happy",
+            "result propagateWith ctor happy",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
         )
         expectTrue(
-            "result propagateMap ctor err",
+            "result propagateWith ctor err",
             ResultBasics.describeOuterResult(boringCapture<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
         )
 
@@ -383,7 +383,7 @@ object Main {
         }
         expectTrue("boringErr caught on cross-domain failure", caughtDefault != null)
         expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("boringErr trail populated across propagateMap", caughtDefault?.trail?.isNotEmpty() == true)
+        expectTrue("boringErr trail populated across propagateWith", caughtDefault?.trail?.isNotEmpty() == true)
 
         setBoringCaptureStack(true)
         var caughtWithStack: _BoringErr? = null

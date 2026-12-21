@@ -790,11 +790,11 @@ class Intercept {
                 walk(value, inLoop);
             case TypedExprDef.TThrow(_):
                 violation("V04", "BannedThrow",
-                    "throw is disallowed in Boring (features/06); return std.Result<T, E> with Ok(value) or Err(error), propagate with ResultTools.propagate(expr) or ResultTools.propagateMap(expr, mapErr), and use a static factory create(...):std.Result<Self, E> instead of throwing in constructors",
+                    "throw is disallowed in Boring (features/06); return std.Result<T, E> with Ok(value) or Err(error), propagate with ResultTools.propagate(expr) or ResultTools.propagateWith(expr, mapErr), and use a static factory create(...):std.Result<Self, E> instead of throwing in constructors",
                     e.pos);
             case TypedExprDef.TTry(_, _):
                 violation("V20", "BannedTryCatch",
-                    "try / catch is disallowed in Boring (features/06); match std.Result<T, E> exhaustively with switch (result) { case Ok(v): ...; case Err(e): ...; } or propagate with ResultTools.propagate(expr) / ResultTools.propagateMap(expr, mapErr)",
+                    "try / catch is disallowed in Boring (features/06); match std.Result<T, E> exhaustively with switch (result) { case Ok(v): ...; case Err(e): ...; } or propagate with ResultTools.propagate(expr) / ResultTools.propagateWith(expr, mapErr)",
                     e.pos);
             case TypedExprDef.TSwitch(subject, cases, maybeDefault):
                 checkEnumDefault(subject, maybeDefault);

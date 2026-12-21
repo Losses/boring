@@ -36,7 +36,7 @@ void main() {
     'chainSameDomain(-2) neg:-2',
   );
 
-  // 3. Cross-domain propagateMap (static, closure, ctor)
+  // 3. Cross-domain propagateWith (static, closure, ctor)
   _expect(rb.outerPipeline(4) == 90, 'outerPipeline(4) == 90');
   _expect(rb.outerPipelineClosure(4) == 90, 'outerPipelineClosure(4) == 90');
   _expect(rb.outerPipelineCtor(4) == 90, 'outerPipelineCtor(4) == 90');

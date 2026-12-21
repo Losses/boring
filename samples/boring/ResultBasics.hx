@@ -19,7 +19,7 @@ typedef EvalCountResult = {
 
 /**
  * Fixture covering canonical `std.Result<T, E>` construction, exhaustive
- * `switch` handling, same-domain `propagate` propagation, cross-domain `propagateMap`
+ * `switch` handling, same-domain `propagate` propagation, cross-domain `propagateWith`
  * wrapping, nested `propagate` calls (temp-var hygiene), and stored/escaping
  * `Result` values (docs/specs/features/06-errors-and-results.md).
  */
@@ -57,17 +57,17 @@ class ResultBasics {
         if (n == 0) {
             return Err(ZeroForbidden);
         }
-        final value = ResultTools.propagateMap(chainSameDomain(n), wrapLeaf);
+        final value = ResultTools.propagateWith(chainSameDomain(n), wrapLeaf);
         return Ok(value * 10);
     }
 
     public static function outerPipelineClosure(n:Int):Result<Int, OuterError> {
-        final value = ResultTools.propagateMap(chainSameDomain(n), (e) -> OuterError.Leaf(e));
+        final value = ResultTools.propagateWith(chainSameDomain(n), (e) -> OuterError.Leaf(e));
         return Ok(value * 10);
     }
 
     public static function outerPipelineCtor(n:Int):Result<Int, OuterError> {
-        final value = ResultTools.propagateMap(chainSameDomain(n), OuterError.Leaf);
+        final value = ResultTools.propagateWith(chainSameDomain(n), OuterError.Leaf);
         return Ok(value * 10);
     }
 

@@ -4239,7 +4239,7 @@ class RustExpr {
 
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
-        // Fold macro-expanded `ResultTools.propagate` / `ResultTools.propagateMap` temp-var
+        // Fold macro-expanded `ResultTools.propagate` / `ResultTools.propagateWith` temp-var
         // blocks `{ var _g = expr; switch (_g) { case Ok(v): v; case Err(e): return Err(...); } }`
         // directly into `expr?` / `expr.map_err(...)?`.
         if (stmts.length >= 2) {
@@ -8569,7 +8569,7 @@ class RustExpr {
 
     /**
         Recognizes canonical `std.Result` propagation switches expanded by
-        `ResultTools.propagate` / `ResultTools.propagateMap`:
+        `ResultTools.propagate` / `ResultTools.propagateWith`:
           - `case Ok(v): v; case Err(e): return Err(e);` -> `subj?`
           - `case Ok(v): v; case Err(e): return Err(mapFn(e));` -> `subj.map_err(...)?`
         Only applies inside a function returning `std.Result<_, _>`.

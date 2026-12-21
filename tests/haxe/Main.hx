@@ -326,14 +326,14 @@ class Main {
         expectTrue("result propagate happy chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(5)) == "ok:11");
         expectTrue("result propagate error chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(-2)) == "neg:-2");
 
-        // Cross-domain propagation via ResultTools.propagateMap.
-        expectTrue("result propagateMap happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110");
-        expectTrue("result propagateMap outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero");
-        expectTrue("result propagateMap wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150");
-        expectTrue("result propagateMap closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110");
-        expectTrue("result propagateMap closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3");
-        expectTrue("result propagateMap ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110");
-        expectTrue("result propagateMap ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150");
+        // Cross-domain propagation via ResultTools.propagateWith.
+        expectTrue("result propagateWith happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110");
+        expectTrue("result propagateWith outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero");
+        expectTrue("result propagateWith wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150");
+        expectTrue("result propagateWith closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110");
+        expectTrue("result propagateWith closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3");
+        expectTrue("result propagateWith ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110");
+        expectTrue("result propagateWith ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150");
 
         // Single-evaluation guarantee for ResultTools.propagate.
         final evalOk = ResultBasics.countEvalTry_(4);

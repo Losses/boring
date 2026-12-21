@@ -1870,7 +1870,7 @@ class KotlinExpr {
     /** Expression-position block lowering (features/43). */
     function blockExpression(stmts:Array<TypedExpr>):String {
         // Fold compiler-generated `{ var _g = init; switch (_g) { ... } }`
-        // from ResultTools.propagate / ResultTools.propagateMap before ExpressionBlockNorm
+        // from ResultTools.propagate / ResultTools.propagateWith before ExpressionBlockNorm
         // rejects multi-statement initializers such as `{ count++; validatePositive(n); }`.
         if (stmts.length == 2 && KotlinType.isStdResultType(currentReturnType)) {
             final s0 = stripWrap(stmts[0]);
@@ -2928,7 +2928,7 @@ class KotlinExpr {
             final okCast = rp != null ? " as " + types.of(rp.ok) : "";
             return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
         } else {
-            // Cross-domain propagation (ResultTools.propagateMap).
+            // Cross-domain propagation (ResultTools.propagateWith).
             imports.requireBoringErr();
             final mapped = renderResultErrMapper(mapFn, errType, "__ex.payload");
             if (direct) {

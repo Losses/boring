@@ -31,7 +31,7 @@ describe("std.Result zero-allocation TS lowering (ResultBasics)", () => {
     expect(ResultBasics.describeLeafResult(boringCapture(() => ResultBasics.chainSameDomain(-2)))).toBe("neg:-2");
   });
 
-  test("cross-domain propagateMap propagation (static, closure, ctor)", () => {
+  test("cross-domain propagateWith propagation (static, closure, ctor)", () => {
     expect(ResultBasics.outerPipeline(4)).toBe(90);
     expect(ResultBasics.outerPipelineClosure(4)).toBe(90);
     expect(ResultBasics.outerPipelineCtor(4)).toBe(90);

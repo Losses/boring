@@ -10,7 +10,7 @@ import haxe.macro.Expr;
  * `Ok` carries a success value of type `T`; `Err` carries a closed domain error
  * value of type `E`. No `.unwrap()` or `.expect()` APIs are provided: callers
  * must handle both variants explicitly via `switch` or propagate with
- * `ResultTools.propagate` / `ResultTools.propagateMap`.
+ * `ResultTools.propagate` / `ResultTools.propagateWith`.
  */
 enum Result<T, E> {
     Ok(value:T);
@@ -21,7 +21,7 @@ enum Result<T, E> {
  * Hygienic propagation macros for `std.Result<T, E>`.
  *
  * - `ResultTools.propagate(expr)` propagates an `Err` value in the same error domain.
- * - `ResultTools.propagateMap(expr, mapErr)` explicitly wraps an `Err` value into the
+ * - `ResultTools.propagateWith(expr, mapErr)` explicitly wraps an `Err` value into the
  *   enclosing function's error domain.
  *
  * Each macro invocation allocates fresh temporary binding names so nested calls
@@ -45,7 +45,7 @@ class ResultTools {
         };
     }
 
-    public static macro function propagateMap(expr:Expr, mapErr:Expr):Expr {
+    public static macro function propagateWith(expr:Expr, mapErr:Expr):Expr {
         final id = nextTempId++;
         final okName = '__boring_ok_${id}';
         final errName = '__boring_err_${id}';

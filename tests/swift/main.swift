@@ -96,7 +96,7 @@ check((try! ResultBasics.doublePositive(7)) == 14, "ResultBasics.doublePositive(
 check((try! ResultBasics.chainSameDomain(7)) == 15, "ResultBasics.chainSameDomain(7) == 15")
 check((try! ResultBasics.sumNested(3, 4)) == 11, "ResultBasics.sumNested(3, 4) == 11")
 
-// Cross-domain propagation (propagateMap): static fn, closure, enum ctor
+// Cross-domain propagation (propagateWith): static fn, closure, enum ctor
 check((try! ResultBasics.outerPipeline(5)) == 110, "ResultBasics.outerPipeline(5) == 110")
 check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPipelineClosure(5) == 110")
 check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
