@@ -4186,4 +4186,8 @@ class RustDecl {
 			default: false;
 		};
 	}
+
+	public function argIsMutated(body:Null<IrExpr>, name:String):Bool {
+		return ownership.argIsMutated(body, name);
+	}
 }

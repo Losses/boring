@@ -471,7 +471,7 @@ class KotlinDecl {
 			}
 			if (ctorInit.assigned.indexOf(v.field.name) >= 0) {
 				var decl = '    ${v.field.isFinal ? "val" : "var"} ${KotlinNameEscape.escape(v.field.name)}: ${types.of(v.field.ty)}';
-				var renames = accessorRenameAnnotations(explicitAccessorNames, v.field.name);
+				var renames = accessorRenameAnnotations(explicitAccessorNames, v.field.name, !v.field.isFinal);
 				renames.push(decl);
 				var li = 0;
 				while (li < renames.length) {
@@ -1313,7 +1313,7 @@ class KotlinDecl {
 				} else {
 					dataClassStr;
 				}
-			case TTypedef(_, _, _, _):
+			case TTypedef(_, _, _, _) | TFn(_, _) | TClass(_, _) | TEnum(_, _) | TAbstract(_, _, _) | TTypeRef(_):
 				'typealias ${def.name} = ${types.of(def.target)}';
 			case _:
 				"";
@@ -1669,9 +1669,14 @@ class KotlinDecl {
 					initStr = " = null";
 				} else if (!field.isFinal && acceptsLateinit(field.ty)) {
 					lateStr = "lateinit ";
+				} else if (!field.isFinal) {
+					var defLit = defaultLiteralForType(field.ty);
+					if (defLit != null) {
+						initStr = " = " + defLit;
+					}
 				}
 		}
-		var renames = accessorRenameAnnotations(methodNames, field.name);
+		var renames = accessorRenameAnnotations(methodNames, field.name, !field.isFinal);
 		renames.push('    ${vis}${lateStr}${kw} ${KotlinNameEscape.escape(field.name)}: ${types.of(field.ty)}$initStr');
 		return renames;
 	}
@@ -2261,16 +2266,26 @@ class KotlinDecl {
 		return false;
 	}
 
-	function accessorRenameAnnotations(methodNames:Array<String>, fieldName:String):Array<String> {
+	function accessorRenameAnnotations(methodNames:Array<String>, fieldName:String, isMutable:Bool = true):Array<String> {
 		var cap = fieldName.charAt(0).toUpperCase() + fieldName.substr(1);
 		var lines:Array<String> = [];
 		if (methodNames.indexOf("get" + cap) >= 0) {
 			lines.push('    @get:JvmName("get_' + fieldName + '")');
 		}
-		if (methodNames.indexOf("set" + cap) >= 0) {
+		if (isMutable && methodNames.indexOf("set" + cap) >= 0) {
 			lines.push('    @set:JvmName("set_' + fieldName + '")');
 		}
 		return lines;
+	}
+
+	function defaultLiteralForType(ty:IrType):Null<String> {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TBool: "false";
+			case TInt(_): "0";
+			case TFloat(_): FloatPrecision.isF32(ctx) ? "0.0f" : "0.0";
+			case TString: '""';
+			case _: null;
+		};
 	}
 
 	function isSynthesizedRecordToString(cls:IrClassDecl, entry:KotlinMethodEntry):Bool {

@@ -364,6 +364,64 @@ public func replaceUnitsArr(_ s: [UInt16], _ sub: [UInt16], _ by: [UInt16]) -> [
     out.append(contentsOf: Array(s[start..<s.count]))
     return out
 }
+
+/// Regular expression wrapper for Haxe EReg.
+public final class EReg {
+    private let pattern: String
+    private let opt: String
+    private var lastMatch: String = ""
+    #if canImport(Foundation)
+    private let regex: NSRegularExpression?
+    #endif
+
+    public init(_ r: [UInt16], _ opt: [UInt16]) {
+        let pat = String(decoding: r, as: UTF16.self)
+        let o = String(decoding: opt, as: UTF16.self)
+        self.pattern = pat
+        self.opt = o
+        #if canImport(Foundation)
+        var flags: NSRegularExpression.Options = []
+        if o.contains("i") { flags.insert(.caseInsensitive) }
+        if o.contains("m") { flags.insert(.anchorsMatchLines) }
+        if o.contains("s") { flags.insert(.dotMatchesLineSeparators) }
+        self.regex = try? NSRegularExpression(pattern: pat, options: flags)
+        #endif
+    }
+
+    public func match(_ s: [UInt16]) -> Bool {
+        #if canImport(Foundation)
+        guard let regex = self.regex else { return false }
+        let str = String(decoding: s, as: UTF16.self)
+        let nsRange = NSRange(location: 0, length: (str as NSString).length)
+        guard let m = regex.firstMatch(in: str, options: [], range: nsRange) else { return false }
+        self.lastMatch = (str as NSString).substring(with: m.range)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public func replace(_ s: [UInt16], _ by: [UInt16]) -> [UInt16] {
+        #if canImport(Foundation)
+        guard let regex = self.regex else { return s }
+        let str = String(decoding: s, as: UTF16.self)
+        let repl = String(decoding: by, as: UTF16.self)
+        let global = self.opt.contains("g")
+        if global {
+            let nsRange = NSRange(location: 0, length: (str as NSString).length)
+            return Array(regex.stringByReplacingMatches(in: str, options: [], range: nsRange, withTemplate: repl).utf16)
+        }
+        let nsRange = NSRange(location: 0, length: (str as NSString).length)
+        guard let m = regex.firstMatch(in: str, options: [], range: nsRange) else { return s }
+        let mutable = NSMutableString(string: str)
+        let replaced = regex.replacementString(for: m, in: str, offset: 0, template: repl)
+        mutable.replaceCharacters(in: m.range, with: replaced)
+        return Array((mutable as String).utf16)
+        #else
+        return s
+        #endif
+    }
+}
 ';
 
 	public static final USTRING_PRELUDE = '/// Code-point-addressed access behind std.UStringRT (stdlib/10).
@@ -631,12 +689,30 @@ public final class BoringArray<Element>: Sequence, Collection {
     public func removeLast() -> Element { return items.removeLast() }
     public func removeFirst() -> Element { return items.removeFirst() }
     public func reverse() { items.reverse() }
+    public func resize(_ len: Int) {
+        if len <= 0 {
+            items.removeAll()
+        } else if len < items.count {
+            items.removeSubrange(len..<items.count)
+        }
+    }
     public func reserveCapacity(_ n: Int) { items.reserveCapacity(n) }
     public func sort(by areInIncreasingOrder: (Element, Element) -> Bool) { items.sort(by: areInIncreasingOrder) }
 
     public func copy() -> BoringArray<Element> { return BoringArray(items) }
     public func concat(_ other: BoringArray<Element>) -> BoringArray<Element> { return BoringArray(items + other.items) }
     public func slice(_ range: Range<Int>) -> BoringArray<Element> { return BoringArray(Array(items[range])) }
+    public func slice(_ pos: Int32, _ end: Int32? = nil) -> BoringArray<Element> {
+        let n = items.count
+        var lo = Int(pos)
+        if lo < 0 { lo = Swift.max(0, n + lo) }
+        lo = Swift.min(lo, n)
+        var hi = end == nil ? n : Int(end!)
+        if hi < 0 { hi = Swift.max(0, n + hi) }
+        hi = Swift.min(hi, n)
+        if lo >= hi { return BoringArray<Element>([]) }
+        return BoringArray<Element>(Array(items[lo..<hi]))
+    }
     public func map<U>(_ transform: (Element) -> U) -> BoringArray<U> { return BoringArray<U>(items.map(transform)) }
     public func filter(_ isIncluded: (Element) -> Bool) -> BoringArray<Element> { return BoringArray<Element>(items.filter(isIncluded)) }
     public func join(separator: String = "") -> String { return items.map { String(describing: $0) }.joined(separator: separator) }

@@ -95,6 +95,8 @@ EOF
   bun "$runner" "$@"
 }
 
+run_beep_test "LexerTest" "LexerTest" "./beep-ts/beep/LexerTest.ts" "packages/beep/trywrites"
+run_beep_test "ParserTest" "ParserTest" "./beep-ts/beep/ParserTest.ts" "packages/beep/trywrites"
 run_beep_test "ParserAssertTest" "ParserAssertTest" "./beep-ts/beep/ParserAssertTest.ts"
 run_beep_test "BbcAssertTest" "BbcAssertTest" "./beep-ts/beep/BbcAssertTest.ts"
 run_beep_test "VmAssertTest" "VmAssertTest" "./beep-ts/beep/VmAssertTest.ts"

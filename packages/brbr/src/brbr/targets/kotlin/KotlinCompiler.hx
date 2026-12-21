@@ -217,6 +217,11 @@ class KotlinCompiler {
 		emitShim(ctx, sink, "std.Console", "Console.kt", KotlinRuntime.CONSOLE_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Env", "Env.kt", KotlinRuntime.ENV_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Process", "Process.kt", KotlinRuntime.PROCESS_SOURCE, "", false);
+		if (state.isShimUsed("Fs")) {
+			state.markShimUsed("std.Fs");
+		}
+		emitShim(ctx, sink, "std.Fs", "Fs.kt", KotlinRuntime.FS_SOURCE, "", false);
+		emitShim(ctx, sink, "EReg", "EReg.kt", KotlinRuntime.EREG_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Result", "BoringResult.kt", KotlinRuntime.RESULT_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx), "test", true);
 	}
@@ -387,7 +392,7 @@ class KotlinCompiler {
 			}
 		}
 		return switch (def.target) {
-			case TAnon(_, _): true;
+			case TAnon(_, _) | TTypedef(_, _, _, _) | TFn(_, _) | TClass(_, _) | TEnum(_, _) | TAbstract(_, _, _) | TTypeRef(_): true;
 			case _: false;
 		};
 	}

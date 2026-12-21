@@ -1527,6 +1527,8 @@ class SwiftDecl {
 					return lines.join("\n") + "\n\n" + comparatorDecl(def, sorted);
 				}
 				return lines.join("\n");
+			case TFn(_, _):
+				return "public typealias " + def.name + " = " + types.of(def.target);
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);
 				return "";

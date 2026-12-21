@@ -27,6 +27,9 @@ class KotlinImports {
 		"std.SortedSetBuilder",
 		"std.UStringRT",
 		"std.Graphemes",
+		"std.Fs",
+		"Fs",
+		"EReg",
 		"runtime.ListFill"
 	];
 
@@ -110,6 +113,18 @@ class KotlinImports {
 	}
 
 	public function require(importPath:String):Void {
+		if (importPath == "args" || importPath == "exit" || importPath == "println") {
+			return;
+		}
+		if (importPath == "EReg") {
+			var runtimePackage = requireRuntimeImportName("module EReg");
+			state.markShimUsed("EReg");
+			var full = runtimePackage + ".EReg";
+			if (imports.indexOf(full) < 0) {
+				imports.push(full);
+			}
+			return;
+		}
 		if (imports.indexOf(importPath) < 0) {
 			imports.push(importPath);
 		}
@@ -139,26 +154,33 @@ class KotlinImports {
 	 * map into the configured runtime package and mark their shims used.
 	 */
 	public function requireType(module:String, name:String):Void {
-		if (module == "std.Result" && (name == "Result" || name == "ResultTools")) {
+		var resolvedName = name;
+		if (module == "std.Result" && (resolvedName == "Result" || resolvedName == "ResultTools")) {
 			return;
 		}
-		if (module == "std.SortedMap" && (name == "SortedMap" || name == "SortedTable")) {
-			name = "SortedTable";
+		if (module == "std.SortedMap" && (resolvedName == "SortedMap" || resolvedName == "SortedTable")) {
+			resolvedName = "SortedTable";
 		}
-		if (module == "std.SortedSet" && (name == "SortedSet" || name == "SortedTable")) {
-			name = "SortedTable";
+		if (module == "std.SortedSet" && (resolvedName == "SortedSet" || resolvedName == "SortedTable")) {
+			resolvedName = "SortedTable";
 		}
-		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.Exception" || module == "haxe.Log" || module == "Log") {
+		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.Exception" || module == "haxe.Log" || module == "Log" || module == "args" || module == "exit" || module == "println") {
 			return;
 		}
-		if (module == "std.Process" && (name == "ProcessEnv" || name == "ProcessResult")) {
-			require("std." + name);
+		if (module == "Fs" || module == "std.Fs") {
+			var runtimePackage = requireRuntimeImportName("module std.Fs");
+			state.markShimUsed("std.Fs");
+			require(runtimePackage + ".Fs");
+			return;
+		}
+		if (module == "std.Process" && (resolvedName == "ProcessEnv" || resolvedName == "ProcessResult")) {
+			require("std." + resolvedName);
 			return;
 		}
 		if (isShimModule(module)) {
 			var runtimePackage = requireRuntimeImportName("module " + module);
 			state.markShimUsed(module);
-			require(runtimePackage + "." + name);
+			require(runtimePackage + "." + resolvedName);
 			return;
 		}
 		if (isResidentModule(module)) {
@@ -166,7 +188,7 @@ class KotlinImports {
 			var targetBase = requireRuntimeImportName("module " + module);
 			var targetPack = isTestResidentModule(module) ? targetBase + ".test" : targetBase;
 			if (targetPack != selfPack) {
-				require(targetPack + "." + name);
+				require(targetPack + "." + resolvedName);
 			}
 			return;
 		}
@@ -175,7 +197,7 @@ class KotlinImports {
 		}
 		var pack = packOf(module);
 		if (pack != selfPack) {
-			require(pack.length == 0 ? name : pack + "." + name);
+			require(pack.length == 0 ? resolvedName : pack + "." + resolvedName);
 		}
 	}
 

@@ -104,6 +104,50 @@ class AnonStructPass {
 		this.currentModuleIndex = 0;
 		this.currentSpan = defaultSpan();
 		scanProgramMetadata();
+		seedNamedTypedefs();
+	}
+
+	function seedNamedTypedefs():Void {
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var mod = program.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDTypedef(d):
+						if (d.typeParams.length == 0) {
+							switch (d.target) {
+								case TAnon(_, fields):
+									var sorted = sortAnonFields(fields);
+									var key = buildShapeKey(sorted);
+									if (!hasCacheKey(key)) {
+										cache.push({
+											shapeKey: key,
+											typeId: d.typeId,
+											fullName: d.fullName,
+											decl: d
+										});
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+	}
+
+	function hasCacheKey(key:String):Bool {
+		var i = 0;
+		while (i < cache.length) {
+			if (cache[i].shapeKey == key) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	function scanProgramMetadata():Void {

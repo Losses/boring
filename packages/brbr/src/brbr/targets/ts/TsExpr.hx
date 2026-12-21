@@ -1740,7 +1740,8 @@ class TsExpr {
 			case UONot:
 				"(!" + oText + ")";
 			case UONeg:
-				isIntType(operand.ty) ? "((-" + oText + ") | 0)" : "(-" + oText + ")";
+				var negArg = StringTools.startsWith(oText, "-") ? "(" + oText + ")" : oText;
+				isIntType(operand.ty) ? "((-" + negArg + ") | 0)" : "(-" + negArg + ")";
 			case UONegBits:
 				"(~" + oText + ")";
 			case UOSpread:

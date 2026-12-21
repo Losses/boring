@@ -580,7 +580,7 @@ class SwiftCompiler {
 			}
 		}
 		return switch (def.target) {
-			case TAnon(_, _): true;
+			case TAnon(_, _), TFn(_, _): true;
 			case _: false;
 		};
 	}

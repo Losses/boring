@@ -71,9 +71,38 @@ class ParserTest {
 						case DEnum(_): enums++;
 						case DIsland(_): islands++;
 						case DGraph(_): graphs++;
-						default:
+						case DInterface(_):
+						case DImpl(_):
+						case DTypeAlias(_):
+						case DConst(_):
+						case DExtern(_):
+						case DHostClass(_):
+						case DHost(_):
+						case DFrom(_):
+						case DBudget(_):
+						case DDomain(_):
+						case DSlot(_):
+						case DAdapter(_):
+						case DPlugin(_):
+						case DLoad(_):
+						case DProject(_):
+						case DLet(_):
 					}
-				default:
+				case DInterface(_):
+				case DImpl(_):
+				case DTypeAlias(_):
+				case DConst(_):
+				case DHostClass(_):
+				case DHost(_):
+				case DFrom(_):
+				case DBudget(_):
+				case DDomain(_):
+				case DSlot(_):
+				case DAdapter(_):
+				case DPlugin(_):
+				case DLoad(_):
+				case DProject(_):
+				case DLet(_):
 			}
 			i = i + 1;
 		}

@@ -189,8 +189,83 @@ object FPHelper {
     fun log(message: String) {
         println(message)
     }
+    fun println(message: String) {
+        kotlin.io.println(message)
+    }
     fun error(message: String) {
         System.err.println(message)
+    }
+}
+";
+
+	public static final FS_SOURCE = "import java.io.File
+
+object Fs {
+    fun exists(path: String): Boolean = File(path).exists()
+    fun readText(path: String): String = File(path).readText(Charsets.UTF_8)
+    fun writeText(path: String, content: String) {
+        val file = File(path)
+        file.parentFile?.mkdirs()
+        file.writeText(content, Charsets.UTF_8)
+    }
+    fun createDirectory(path: String) {
+        File(path).mkdirs()
+    }
+}
+";
+
+	public static final EREG_SOURCE = "class EReg(pattern: String, options: String) {
+    private val global: Boolean = options.contains('g')
+    private val regex: Regex = run {
+        val opts = mutableSetOf<RegexOption>()
+        if (options.contains('i')) opts.add(RegexOption.IGNORE_CASE)
+        if (options.contains('m')) opts.add(RegexOption.MULTILINE)
+        if (options.contains('s')) opts.add(RegexOption.DOT_MATCHES_ALL)
+        Regex(pattern, opts)
+    }
+    private var lastInput: String = \"\"
+    private var lastMatch: MatchResult? = null
+
+    fun match(s: String): Boolean {
+        lastInput = s
+        lastMatch = regex.find(s)
+        return lastMatch != null
+    }
+
+    fun matched(n: Int): String {
+        val m = lastMatch ?: throw RuntimeException(\"Invalid match index\")
+        return m.groupValues.getOrNull(n) ?: \"\"
+    }
+
+    fun matchedLeft(): String {
+        val m = lastMatch ?: throw RuntimeException(\"No match\")
+        return lastInput.substring(0, m.range.first)
+    }
+
+    fun matchedRight(): String {
+        val m = lastMatch ?: throw RuntimeException(\"No match\")
+        return lastInput.substring(m.range.last + 1)
+    }
+
+    fun matchedPos(): Int {
+        val m = lastMatch ?: throw RuntimeException(\"No match\")
+        return m.range.first
+    }
+
+    fun matchSub(s: String, pos: Int, len: Int = -1): Boolean {
+        lastInput = s
+        val end = if (len < 0) s.length else (pos + len).coerceAtMost(s.length)
+        val sub = s.substring(pos, end)
+        lastMatch = regex.find(sub)
+        return lastMatch != null
+    }
+
+    fun replace(s: String, by: String): String {
+        return if (global) regex.replace(s, by) else regex.replaceFirst(s, by)
+    }
+
+    fun split(s: String): MutableList<String> {
+        return if (global) regex.split(s).toMutableList() else regex.split(s, limit = 2).toMutableList()
     }
 }
 ";
