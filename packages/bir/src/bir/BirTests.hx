@@ -1,0 +1,657 @@
+package bir;
+
+import bir.BirCodec;
+import bir.BirVerify;
+import bir.IrAst.IrAbstractDecl;
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrClassKind;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrTypeDecl;
+import bir.IrAst.IrTypedefDecl;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrDataKind;
+import bir.IrModule.IrDataTable;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrModule.IrSymtab;
+import bir.IrQueries;
+import bir.IrTypes.BirResult;
+import bir.IrTypes.CapFlags;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeParamInfo;
+import bir.IrTypes.IrTypeUtil;
+import bir.IrTypes.ReprRole;
+import bir.IrTypes.UseMode;
+
+/**
+ * Comprehensive self-contained test suite for packages/bir.
+ * Exits with code 0 when all assertions pass and code 1 on failure.
+ */
+class BirTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		testRoundTripIdempotency();
+		testNominalIdentityPreserved();
+		testQueriesAndUnifyReplacements();
+		testVerifyValidAndCorrupt();
+		testCodecErrors();
+
+		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			exitWithError();
+		}
+	}
+
+	static function log(msg:String):Void {
+		#if sys
+		Sys.println(msg);
+		#else
+		trace(msg);
+		#end
+	}
+
+	static function exitWithError():Void {
+		#if sys
+		Sys.exit(1);
+		#else
+		throw "BirTests failed";
+		#end
+	}
+
+	static function assertTrue(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			log("FAIL: " + label);
+		}
+	}
+
+	static function assertEqStr(actual:String, expected:String, label:String):Void {
+		if (actual == expected) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			log("FAIL: " + label + " (expected len=" + Std.string(expected.length) + ", actual len=" + Std.string(actual.length) + ")");
+		}
+	}
+
+	static function assertEqInt(actual:Int, expected:Int, label:String):Void {
+		if (actual == expected) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			log("FAIL: " + label + " (expected=" + Std.string(expected) + ", actual=" + Std.string(actual) + ")");
+		}
+	}
+
+	static function sp(line:Int):IrSpan {
+		return {fileIdx: 0, start: line * 10, end: line * 10 + 8, line: line, col: 1};
+	}
+
+	static function ex(kind:IrExprKind, ty:IrType, line:Int, fr:FloatRole, um:UseMode):IrExpr {
+		return {kind: kind, ty: ty, span: sp(line), floatRole: fr, useMode: um};
+	}
+
+	static function mkVar(id:Int, name:String, ty:IrType, line:Int, fr:FloatRole, um:UseMode):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: true,
+			isInout: false,
+			isCaptured: false,
+			floatRole: fr,
+			useMode: um,
+			span: sp(line)
+		};
+	}
+
+	static function buildSampleProgram():IrProgram {
+		var tpT:IrTypeParamInfo = {name: "T", ownerId: 100, constraints: []};
+		var baseIface:IrClassDecl = {
+			typeId: 10,
+			fullName: "demo.Display",
+			pack: ["demo"],
+			name: "Display",
+			meta: [{name: ":keep", params: []}],
+			metaFlags: DeclMetaFlags.INTERFACE,
+			reprRole: RRInterface,
+			capFlags: CapFlags.CAP_PURE_HOST,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [{
+				name: "render",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], TString),
+				kind: IFKMethod({args: [], retTy: TString, body: null, span: sp(5)}),
+				init: null,
+				declOrder: 0,
+				span: sp(5)
+			}],
+			statics: [],
+			declOrder: 0,
+			span: sp(1)
+		};
+
+		var enumDecl:IrEnumDecl = {
+			typeId: 20,
+			fullName: "demo.Outcome",
+			pack: ["demo"],
+			name: "Outcome",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.CAP_SEALED,
+			typeParams: [tpT],
+			ctors: [
+				{
+					name: "Ok",
+					index: 0,
+					args: [mkVar(1, "value", TParam(tpT), 12, FRNone, UMMove)],
+					ty: TFn([{name: "value", ty: TParam(tpT), isOptional: false}], TEnum("demo.Outcome", [TParam(tpT)])),
+					declOrder: 0,
+					span: sp(12)
+				},
+				{
+					name: "Empty",
+					index: 1,
+					args: [],
+					ty: TEnum("demo.Outcome", [TParam(tpT)]),
+					declOrder: 1,
+					span: sp(13)
+				}
+			],
+			declOrder: 1,
+			span: sp(10)
+		};
+
+		var pointAFields:Array<IrAnonField> = [
+			{name: "x", ty: TFloat(FRValue), isOptional: false, isFinal: true},
+			{name: "y", ty: TFloat(FRValue), isOptional: false, isFinal: true}
+		];
+		var pointBFields:Array<IrAnonField> = [
+			{name: "x", ty: TFloat(FRValue), isOptional: false, isFinal: true},
+			{name: "y", ty: TFloat(FRValue), isOptional: false, isFinal: true}
+		];
+
+		var typedefA:IrTypedefDecl = {
+			typeId: 30,
+			fullName: "demo.PointA",
+			pack: ["demo"],
+			name: "PointA",
+			meta: [],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			typeParams: [],
+			target: TAnon(31, pointAFields),
+			declOrder: 2,
+			span: sp(20)
+		};
+
+		var typedefB:IrTypedefDecl = {
+			typeId: 32,
+			fullName: "demo.PointB",
+			pack: ["demo"],
+			name: "PointB",
+			meta: [],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			typeParams: [],
+			target: TAnon(33, pointBFields),
+			declOrder: 3,
+			span: sp(25)
+		};
+
+		var absDecl:IrAbstractDecl = {
+			typeId: 40,
+			fullName: "demo.Meters",
+			implFullName: "demo._Meters.Meters_Impl_",
+			pack: ["demo"],
+			name: "Meters",
+			meta: [],
+			metaFlags: DeclMetaFlags.ABSTRACT,
+			reprRole: RRAbstract,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			underlying: TFloat(FRWire),
+			fromTypes: [TFloat(FRValue)],
+			toTypes: [TFloat(FRValue)],
+			fields: [],
+			statics: [],
+			declOrder: 4,
+			span: sp(30)
+		};
+
+		var baseCls:IrClassDecl = {
+			typeId: 50,
+			fullName: "demo.Base",
+			pack: ["demo"],
+			name: "Base",
+			meta: [{name: ":sharedHandle", params: []}],
+			metaFlags: DeclMetaFlags.SHARED_HANDLE,
+			reprRole: RRSharedHandle,
+			capFlags: CapFlags.CAP_SENDABLE | CapFlags.CAP_ASYNC,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [TInterface("demo.Display", [])],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 5,
+			span: sp(35)
+		};
+
+		var loopVar = mkVar(2, "i", TInt(32), 45, FRNone, UMRead);
+		var accVar = mkVar(3, "acc", TFloat(FRAccumulator), 44, FRAccumulator, UMReadWrite);
+		var outVar = mkVar(4, "res", TEnum("demo.Outcome", [TInt(32)]), 52, FRNone, UMBorrow);
+
+		var bodyStmts:Array<IrExpr> = [
+			ex(EVar(accVar, ex(EConst(ICFloat("0.0")), TFloat(FRBits), 44, FRBits, UMNone)), TVoid, 44, FRNone, UMWrite),
+			ex(ERangeFor(
+				loopVar,
+				ex(EConst(ICInt(0)), TInt(32), 45, FRNone, UMNone),
+				ex(EConst(ICInt(4)), TInt(32), 45, FRNone, UMNone),
+				ex(EBinOp(
+					BOAssignOp(BOAdd),
+					ex(ELocal(accVar), TFloat(FRAccumulator), 46, FRAccumulator, UMReadWrite),
+					ex(ECast(ex(ELocal(loopVar), TInt(32), 46, FRNone, UMRead), TFloat(FRIntToFloat), CKNumericConvert), TFloat(FRIntToFloat), 46, FRIntToFloat, UMNone)
+				), TFloat(FRAccumulator), 46, FRAccumulator, UMNone)
+			), TVoid, 45, FRNone, UMNone),
+			ex(EWhile(
+				ex(EBinOp(BOLt, ex(ELocal(accVar), TFloat(FRAccumulator), 48, FRAccumulator, UMRead), ex(EConst(ICFloat("1.0")), TFloat(FRNumericHelper), 48, FRNumericHelper, UMNone)), TBool, 48, FRNone, UMNone),
+				ex(EContinue, TVoid, 49, FRNone, UMNone),
+				false
+			), TVoid, 48, FRNone, UMNone),
+			ex(EWhile(
+				ex(EConst(ICBool(false)), TBool, 50, FRNone, UMNone),
+				ex(EBreak, TVoid, 50, FRNone, UMNone),
+				true
+			), TVoid, 50, FRNone, UMNone),
+			ex(EIf(
+				ex(EConst(ICBool(true)), TBool, 51, FRNone, UMNone),
+				ex(ECast(ex(ELocal(accVar), TFloat(FRValue), 51, FRValue, UMClone), TFloat(FRValue), CKTransparent), TFloat(FRValue), 51, FRValue, UMNone),
+				ex(ECast(ex(ELocal(accVar), TFloat(FRValue), 51, FRValue, UMRead), TNull(TFloat(FRValue)), CKArrayBoundary), TNull(TFloat(FRValue)), 51, FRNone, UMNone)
+			), TFloat(FRValue), 51, FRValue, UMNone),
+			ex(ESwitch(
+				ex(ELocal(outVar), TEnum("demo.Outcome", [TInt(32)]), 52, FRNone, UMBorrow),
+				[
+					{
+						values: [ex(EConst(ICInt(0)), TInt(32), 53, FRNone, UMNone)],
+						body: ex(EEnumParameter(ex(ELocal(outVar), TEnum("demo.Outcome", [TInt(32)]), 53, FRNone, UMBorrow), "demo.Outcome", "Ok", 0), TInt(32), 53, FRNone, UMRead),
+						span: sp(53)
+					},
+					{
+						values: [ex(EConst(ICInt(1)), TInt(32), 54, FRNone, UMNone)],
+						body: ex(EEnumIndex(ex(ELocal(outVar), TEnum("demo.Outcome", [TInt(32)]), 54, FRNone, UMBorrow)), TInt(32), 54, FRNone, UMRead),
+						span: sp(54)
+					}
+				],
+				null,
+				true
+			), TInt(32), 52, FRNone, UMNone),
+			ex(EReturn(ex(EConst(ICString("line1\n\"quoted\"\\slash\tend")), TString, 55, FRNone, UMNone)), TVoid, 55, FRNone, UMNone)
+		];
+
+		var workerCls:IrClassDecl = {
+			typeId: 60,
+			fullName: "demo.Worker",
+			pack: ["demo"],
+			name: "Worker",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS | DeclMetaFlags.FINAL,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.CAP_WRITES,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: TClass("demo.Base", []),
+			interfaces: [TInterface("demo.Display", [])],
+			ctor: null,
+			fields: [{
+				name: "run",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: true,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], TString),
+				kind: IFKMethod({
+					args: [],
+					retTy: TString,
+					body: ex(EBlock(bodyStmts), TString, 43, FRNone, UMNone),
+					span: sp(43)
+				}),
+				init: ex(ECast(ex(EConst(ICNull), TNull(TClass("demo.Base", [])), 42, FRNone, UMNone), TClass("demo.Worker", []), CKDowncast), TClass("demo.Worker", []), 42, FRNone, UMNone),
+				declOrder: 0,
+				span: sp(43)
+			}],
+			statics: [],
+			declOrder: 6,
+			span: sp(40)
+		};
+
+		var dtInts:IrDataTable = {
+			name: "GraphemeBreaks",
+			kind: DKInts,
+			intValues: [0, 32, 127, 8205],
+			stringValues: [],
+			floatValues: [],
+			byteValues: [],
+			declOrder: 0
+		};
+		var dtStrings:IrDataTable = {
+			name: "LocaleTags",
+			kind: DKStrings,
+			intValues: [],
+			stringValues: ["en-CA", "zh-CN"],
+			floatValues: [],
+			byteValues: [],
+			declOrder: 1
+		};
+		var dtFloats:IrDataTable = {
+			name: "TrigSeeds",
+			kind: DKFloats,
+			intValues: [],
+			stringValues: [],
+			floatValues: ["0.0", "3.141592653589793"],
+			byteValues: [],
+			declOrder: 2
+		};
+		var dtBytes:IrDataTable = {
+			name: "MaskBytes",
+			kind: DKBytes,
+			intValues: [],
+			stringValues: [],
+			floatValues: [],
+			byteValues: [0, 128, 255],
+			declOrder: 3
+		};
+
+		var mod:IrModule = {
+			name: "demo.Main",
+			fileIdx: 0,
+			filePath: "src/demo/Main.hx",
+			imports: ["bir.IrTypes"],
+			decls: [
+				IDInterface(baseIface),
+				IDEnum(enumDecl),
+				IDTypedef(typedefA),
+				IDTypedef(typedefB),
+				IDAbstract(absDecl),
+				IDClass(baseCls),
+				IDClass(workerCls)
+			],
+			dataTables: [dtInts, dtStrings, dtFloats, dtBytes],
+			span: sp(1)
+		};
+
+		return {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: "demo.Main",
+			mainType: "demo.Worker"
+		};
+	}
+
+	static function testRoundTripIdempotency():Void {
+		var prog = buildSampleProgram();
+		var encoded1 = BirCodec.encodeProgram(prog);
+		var decodedRes = BirCodec.decodeProgram(encoded1);
+		switch (decodedRes) {
+			case Err(msg):
+				assertTrue(false, "decode failed: " + msg);
+			case Ok(decoded):
+				var encoded2 = BirCodec.encodeProgram(decoded);
+				assertEqStr(encoded2, encoded1, "round-trip encode->decode->re-encode byte-identical");
+				assertTrue(encoded1.indexOf("\"rec\":\"header\"") >= 0, "jsonl contains header");
+				assertTrue(encoded1.indexOf("\"rec\":\"data\"") >= 0, "jsonl contains data section");
+				assertTrue(encoded1.indexOf("\"rec\":\"end\"") >= 0, "jsonl contains end record");
+				assertTrue(encoded1.indexOf("range_for") >= 0, "jsonl preserves ERangeFor");
+				assertTrue(encoded1.indexOf("numeric_convert") >= 0, "jsonl preserves CastKind");
+				assertTrue(encoded1.indexOf("accumulator") >= 0, "jsonl preserves FloatRole");
+				assertTrue(encoded1.indexOf("mut_borrow") < 0 && encoded1.indexOf("clone") >= 0, "jsonl preserves UseMode");
+				assertEqInt(decoded.modules[0].dataTables.length, 4, "all 4 DATA tables round-tripped");
+		}
+	}
+
+	static function testNominalIdentityPreserved():Void {
+		var prog = buildSampleProgram();
+		var symtab = IrSymtab.fromProgram(prog);
+		var tdA = symtab.findTypedef("demo.PointA");
+		var tdB = symtab.findTypedef("demo.PointB");
+		assertTrue(tdA != null && tdB != null, "both PointA and PointB exist");
+		if (tdA != null && tdB != null) {
+			assertTrue(tdA.typeId != tdB.typeId, "nominal typedef typeIds never merged");
+			var tyA = TTypedef(tdA.typeId, tdA.fullName, [], tdA.target);
+			var tyB = TTypedef(tdB.typeId, tdB.fullName, [], tdB.target);
+			assertTrue(IrTypeUtil.formatCanonical(tyA) != IrTypeUtil.formatCanonical(tyB), "canonical names keep nominal typedef identity distinct");
+		}
+	}
+
+	static function testQueriesAndUnifyReplacements():Void {
+		var prog = buildSampleProgram();
+		var symtab = IrSymtab.fromProgram(prog);
+
+		// Basic assignability & Int -> Float promotion & Null<T>
+		assertTrue(IrQueries.isAssignableTo(TInt(32), TFloat(FRValue), symtab), "Int -> Float promoted");
+		assertTrue(!IrQueries.isAssignableTo(TFloat(FRValue), TInt(32), symtab), "Float -> Int rejected");
+		assertTrue(IrQueries.isAssignableTo(TInt(32), TNull(TInt(32)), symtab), "T -> Null<T> accepted");
+		assertTrue(!IrQueries.isAssignableTo(TNull(TInt(32)), TInt(32), symtab), "Null<T> -> T rejected");
+		assertTrue(IrQueries.isAssignableTo(TClass("demo.Worker", []), TClass("demo.Base", []), symtab), "subclass -> superclass accepted");
+		assertTrue(IrQueries.isAssignableTo(TClass("demo.Worker", []), TInterface("demo.Display", []), symtab), "class -> interface accepted");
+		assertTrue(!IrQueries.isAssignableTo(TClass("demo.Base", []), TClass("demo.Worker", []), symtab), "superclass -> subclass rejected");
+
+		// Follow & unwrapNull
+		assertTrue(IrQueries.isNullable(TNull(TString), symtab), "isNullable true on Null<String>");
+		assertTrue(!IrQueries.isNullable(TString, symtab), "isNullable false on String");
+		switch (IrQueries.unwrapNull(TNull(TNull(TInt(32))), symtab)) {
+			case TInt(_): assertTrue(true, "unwrapNull strips nested Null");
+			case _: assertTrue(false, "unwrapNull expected TInt");
+		}
+
+		// Replacement 1: PolicyQueries.hx:908 structUnifiesWith
+		var targetFields:Array<IrAnonField> = [
+			{name: "x", ty: TFloat(FRValue), isOptional: false, isFinal: false},
+			{name: "y", ty: TFloat(FRValue), isOptional: false, isFinal: false}
+		];
+		var matchingLit:Array<IrAnonField> = [
+			{name: "y", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "x", ty: TFloat(FRValue), isOptional: false, isFinal: false}
+		];
+		var missingLit:Array<IrAnonField> = [
+			{name: "x", ty: TFloat(FRValue), isOptional: false, isFinal: false}
+		];
+		var badTypeLit:Array<IrAnonField> = [
+			{name: "x", ty: TString, isOptional: false, isFinal: false},
+			{name: "y", ty: TFloat(FRValue), isOptional: false, isFinal: false}
+		];
+		assertTrue(IrQueries.structUnifiesWith(matchingLit, targetFields, symtab), "structUnifiesWith accepts matching field set with Int->Float");
+		assertTrue(!IrQueries.structUnifiesWith(missingLit, targetFields, symtab), "structUnifiesWith rejects missing field");
+		assertTrue(!IrQueries.structUnifiesWith(badTypeLit, targetFields, symtab), "structUnifiesWith rejects incompatible field type");
+
+		// Replacement 2: SwiftExpr.hx:3042 classifyCast
+		assertTrue(IrQueries.classifyCast(TInt(32), TFloat(FRValue), false, symtab) == CKNumericConvert, "classifyCast Int->Float");
+		assertTrue(IrQueries.classifyCast(TClass("demo.Worker", []), TClass("demo.Base", []), false, symtab) == CKTransparent, "classifyCast upcast");
+		assertTrue(IrQueries.classifyCast(TClass("demo.Base", []), TClass("demo.Worker", []), false, symtab) == CKDowncast, "classifyCast downcast");
+		assertTrue(IrQueries.classifyCast(TClass("demo.Base", []), TClass("demo.Base", []), true, symtab) == CKArrayBoundary, "classifyCast array boundary");
+
+		// Replacement 3: SwiftExpr.hx:3932 matchesBridgeSource
+		assertTrue(IrQueries.matchesBridgeSource(TNull(TClass("demo.Worker", [])), TInterface("demo.Display", []), symtab), "matchesBridgeSource strips Null and matches interface");
+		assertTrue(!IrQueries.matchesBridgeSource(TNull(TString), TInterface("demo.Display", []), symtab), "matchesBridgeSource rejects incompatible type");
+
+		// Replacement 4: SwiftExpr.hx:4107 isTransparentCast
+		assertTrue(IrQueries.isTransparentCast(CKTransparent, TClass("demo.Worker", []), TClass("demo.Base", []), symtab), "isTransparentCast true for CKTransparent");
+		assertTrue(!IrQueries.isTransparentCast(CKArrayBoundary, TClass("demo.Worker", []), TClass("demo.Base", []), symtab), "isTransparentCast false for CKArrayBoundary");
+		assertTrue(!IrQueries.isTransparentCast(CKDowncast, TClass("demo.Base", []), TClass("demo.Worker", []), symtab), "isTransparentCast false for CKDowncast");
+
+		// Symbol & source position lookup
+		var workerPos = IrQueries.sourcePosOf(symtab, "demo.Worker");
+		assertTrue(workerPos != null && workerPos.line == 40, "sourcePosOf returns exact line");
+		assertTrue(IrQueries.lookupSymbol(symtab, "demo.Missing") == null, "lookupSymbol returns null for missing symbol");
+	}
+
+	static function testVerifyValidAndCorrupt():Void {
+		var valid = buildSampleProgram();
+		switch (BirVerify.verifyProgram(valid)) {
+			case Err(msg):
+				assertTrue(false, "valid program should pass BirVerify: " + msg);
+			case Ok(summary):
+				assertEqInt(summary.declCount, 7, "verify declCount");
+				assertEqInt(summary.dataTableCount, 4, "verify dataTableCount");
+				assertEqInt(summary.uniqueTypeIdCount, 7, "verify uniqueTypeIdCount");
+		}
+
+		// Corrupt: invalid formatVersion
+		var badVer:IrProgram = {formatVersion: 99, modules: valid.modules, mainModule: null, mainType: null};
+		assertTrue(isErr(BirVerify.verifyProgram(badVer)), "BirVerify catches invalid formatVersion");
+
+		// Corrupt: missing mainType
+		var badMain:IrProgram = {formatVersion: 1, modules: valid.modules, mainModule: "demo.Main", mainType: "demo.NoSuch"};
+		assertTrue(isErr(BirVerify.verifyProgram(badMain)), "BirVerify catches missing mainType");
+
+		// Corrupt: duplicate typeId
+		var dupMod = buildSampleProgram().modules[0];
+		switch (dupMod.decls[6]) {
+			case IDClass(w):
+				w.typeId = 50; // collides with demo.Base
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(dupMod)), "BirVerify catches duplicate typeId");
+
+		// Corrupt: duplicate declOrder
+		var dupOrderMod = buildSampleProgram().modules[0];
+		switch (dupOrderMod.decls[6]) {
+			case IDClass(w):
+				w.declOrder = 5; // collides with demo.Base
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(dupOrderMod)), "BirVerify catches duplicate declOrder");
+
+		// Corrupt: unresolved superclass reference
+		var badRefMod = buildSampleProgram().modules[0];
+		switch (badRefMod.decls[6]) {
+			case IDClass(w):
+				w.superClass = TClass("demo.Ghost", []);
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(badRefMod)), "BirVerify catches unresolved superclass");
+
+		// Corrupt: DATA table payload mismatch & byte out of range
+		var badDataMod = buildSampleProgram().modules[0];
+		badDataMod.dataTables[0].stringValues.push("oops");
+		assertTrue(isErr(BirVerify.verifyModule(badDataMod)), "BirVerify catches DATA payload kind mismatch");
+
+		var badByteMod = buildSampleProgram().modules[0];
+		badByteMod.dataTables[3].byteValues.push(300);
+		assertTrue(isErr(BirVerify.verifyModule(badByteMod)), "BirVerify catches DATA byte out of range");
+
+		// Corrupt: negative declOrder
+		var negOrderMod = buildSampleProgram().modules[0];
+		switch (negOrderMod.decls[0]) {
+			case IDInterface(iface):
+				iface.declOrder = -1;
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(negOrderMod)), "BirVerify catches negative declOrder");
+
+		// Corrupt: EFunction arg negative id & unresolved arg type
+		var badFnArgIdMod = buildSampleProgram().modules[0];
+		switch (badFnArgIdMod.decls[6]) {
+			case IDClass(w):
+				var badFnExpr = ex(EFunction({
+					args: [mkVar(-1, "a", TInt(32), 1, FRNone, UMMove)],
+					retTy: TVoid,
+					body: ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+					span: sp(1)
+				}), TFn([{name: "a", ty: TInt(32), isOptional: false}], TVoid), 1, FRNone, UMNone);
+				w.fields[0].kind = IFKMethod({args: [], retTy: TVoid, body: badFnExpr, span: sp(1)});
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(badFnArgIdMod)), "BirVerify catches negative EFunction arg id");
+
+		var badFnArgTyMod = buildSampleProgram().modules[0];
+		switch (badFnArgTyMod.decls[6]) {
+			case IDClass(w):
+				var badFnExpr = ex(EFunction({
+					args: [mkVar(1, "a", TClass("demo.MissingArg", []), 1, FRNone, UMMove)],
+					retTy: TVoid,
+					body: ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+					span: sp(1)
+				}), TFn([{name: "a", ty: TClass("demo.MissingArg", []), isOptional: false}], TVoid), 1, FRNone, UMNone);
+				w.fields[0].kind = IFKMethod({args: [], retTy: TVoid, body: badFnExpr, span: sp(1)});
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(badFnArgTyMod)), "BirVerify catches unresolved EFunction arg type");
+
+		// Corrupt: ETry catch local negative id & unresolved catch local type
+		var badCatchIdMod = buildSampleProgram().modules[0];
+		switch (badCatchIdMod.decls[6]) {
+			case IDClass(w):
+				var badTryExpr = ex(ETry(
+					ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+					[{
+						local: mkVar(-2, "err", TString, 1, FRNone, UMMove),
+						body: ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+						span: sp(1)
+					}]
+				), TVoid, 1, FRNone, UMNone);
+				w.fields[0].kind = IFKMethod({args: [], retTy: TVoid, body: badTryExpr, span: sp(1)});
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(badCatchIdMod)), "BirVerify catches negative ETry catch local id");
+
+		var badCatchTyMod = buildSampleProgram().modules[0];
+		switch (badCatchTyMod.decls[6]) {
+			case IDClass(w):
+				var badTryExpr = ex(ETry(
+					ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+					[{
+						local: mkVar(2, "err", TClass("demo.MissingErr", []), 1, FRNone, UMMove),
+						body: ex(EBlock([]), TVoid, 1, FRNone, UMNone),
+						span: sp(1)
+					}]
+				), TVoid, 1, FRNone, UMNone);
+				w.fields[0].kind = IFKMethod({args: [], retTy: TVoid, body: badTryExpr, span: sp(1)});
+			case _:
+		}
+		assertTrue(isErr(BirVerify.verifyModule(badCatchTyMod)), "BirVerify catches unresolved ETry catch local type");
+	}
+
+	static function testCodecErrors():Void {
+		assertTrue(isErr(BirCodec.decodeProgram("")), "decoder rejects empty input");
+		assertTrue(isErr(BirCodec.decodeProgram("{\"rec\":\"header\",\"format\":\"bir-jsonl\",\"version\":1,\"mainModule\":null,\"mainType\":null}\n")), "decoder rejects missing end record");
+		assertTrue(isErr(BirCodec.decodeProgram("{not valid json}\n")), "decoder rejects invalid JSON");
+		assertTrue(isErr(BirCodec.decodeProgram("{\"rec\":\"header\",\"format\":\"bir-jsonl\",\"version\":1,\"mainModule\":null,\"mainType\":null}\n{\"rec\":\"end\",\"moduleCount\":1,\"declCount\":0,\"dataTableCount\":0}\n")), "decoder rejects mismatched end counts");
+	}
+
+	static function isErr<T, E>(res:BirResult<T, E>):Bool {
+		return switch (res) {
+			case Ok(_): false;
+			case Err(_): true;
+		};
+	}
+}

@@ -1,0 +1,4 @@
+-cp src
+-main bir.BirTests
+-D analyzer-optimize
+--interp

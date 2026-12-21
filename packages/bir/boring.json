@@ -1,0 +1,66 @@
+{
+  "outRoot": "../../out/bir",
+  "resultsDir": "../../out/bir/test-results",
+  "baseline": "haxe",
+  "sourceRoots": [
+    "src"
+  ],
+  "sourceSets": {
+    "bir": {
+      "types": [
+        "bir.IrTypes",
+        "bir.IrAst",
+        "bir.IrModule",
+        "bir.IrQueries",
+        "bir.BirCodec",
+        "bir.BirVerify"
+      ]
+    },
+    "bir-tests": {
+      "types": [
+        "bir.BirTests"
+      ]
+    }
+  },
+  "bundles": [
+    {
+      "id": "haxe-interp",
+      "target": "haxe",
+      "sourceSet": "bir-tests",
+      "haxeArgs": [
+        "-cp",
+        "src",
+        "-main",
+        "bir.BirTests",
+        "--interp"
+      ],
+      "package": {
+        "name": "boring-bir",
+        "version": "0.1.0",
+        "license": "MIT"
+      },
+      "test": true
+    },
+    {
+      "id": "haxe-js",
+      "target": "haxe",
+      "sourceSet": "bir-tests",
+      "haxeArgs": [
+        "-cp",
+        "src",
+        "-main",
+        "bir.BirTests",
+        "-js",
+        "../../out/bir/haxe/gen/bir-tests.js",
+        "-D",
+        "analyzer-optimize"
+      ],
+      "package": {
+        "name": "boring-bir",
+        "version": "0.1.0",
+        "license": "MIT"
+      },
+      "test": false
+    }
+  ]
+}
