@@ -327,6 +327,10 @@ class RustCompiler {
 					writeUStringShim(sink, emitted);
 					sink.write("src/runtime/fs.rs", wrapShim(RustRuntime.FS_SOURCE));
 					addUnique(emitted, "fs");
+				case "EReg":
+					writeUStringShim(sink, emitted);
+					sink.write("src/runtime/e_reg.rs", wrapShim(RustRuntime.EREG_SOURCE));
+					addUnique(emitted, "e_reg");
 				case "std.Process":
 					writeUStringShim(sink, emitted);
 					sink.write("src/runtime/process.rs", wrapShim(RustRuntime.PROCESS_SOURCE));

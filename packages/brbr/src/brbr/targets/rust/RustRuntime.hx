@@ -3056,4 +3056,276 @@ mod tests {
     }
 }
 ';
+
+    public static final EREG_SOURCE = '
+use crate::runtime::u_string::{UStr, UString};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EReg {
+    pattern: String,
+    global: bool,
+    ignore_case: bool,
+}
+
+impl EReg {
+    pub fn new(pattern: &UStr, opt: &UStr) -> Self {
+        let opt_s = opt.to_utf8_lossy();
+        Self {
+            pattern: pattern.to_utf8_lossy(),
+            global: opt_s.contains("g"),
+            ignore_case: opt_s.contains("i"),
+        }
+    }
+
+    pub fn is_match(&self, s: &UStr) -> bool {
+        let text = s.to_utf8_lossy();
+        let pat = self.pattern.as_str();
+        let anchored_start = pat.starts_with(\'^\');
+        let anchored_end = pat.ends_with(\'$\') && !pat.ends_with("\\\\$");
+        let core = &pat[usize::from(anchored_start)..pat.len() - usize::from(anchored_end)];
+        let chars: Vec<char> = text.chars().collect();
+        let pchars: Vec<char> = core.chars().collect();
+        if anchored_start {
+            self.match_here(&pchars, 0, &chars, 0, anchored_end).is_some()
+        } else {
+            (0..=chars.len()).any(|i| self.match_here(&pchars, 0, &chars, i, anchored_end).is_some())
+        }
+    }
+
+    pub fn replace(&self, s: &UStr, by: &UStr) -> UString {
+        let text = s.to_utf8_lossy();
+        let repl = by.to_utf8_lossy();
+        let pat = self.pattern.as_str();
+        let anchored_start = pat.starts_with(\'^\');
+        let anchored_end = pat.ends_with(\'$\') && !pat.ends_with("\\\\$");
+        let core = &pat[usize::from(anchored_start)..pat.len() - usize::from(anchored_end)];
+        let chars: Vec<char> = text.chars().collect();
+        let pchars: Vec<char> = core.chars().collect();
+        let mut out = String::new();
+        let mut i = 0;
+        let mut replaced = false;
+        while i <= chars.len() {
+            if (!replaced || self.global) && (!anchored_start || i == 0) {
+                if let Some(end) = self.match_here(&pchars, 0, &chars, i, anchored_end) {
+                    out.push_str(&repl);
+                    replaced = true;
+                    if end > i {
+                        i = end;
+                        continue;
+                    }
+                    if i < chars.len() {
+                        out.push(chars[i]);
+                    }
+                    i += 1;
+                    continue;
+                }
+            }
+            if i < chars.len() {
+                out.push(chars[i]);
+            }
+            i += 1;
+        }
+        UString::from(out.as_str())
+    }
+
+    fn match_here(&self, pat: &[char], pi: usize, text: &[char], ti: usize, anchored_end: bool) -> Option<usize> {
+        if pi >= pat.len() {
+            return if !anchored_end || ti == text.len() { Some(ti) } else { None };
+        }
+        if pat[pi] == \'(\' {
+            if let Some((close, alts)) = Self::parse_group(pat, pi) {
+                let (quant, next_pi) = Self::parse_quant(pat, close + 1);
+                return self.match_group(&alts, quant, pat, next_pi, text, ti, anchored_end);
+            }
+        }
+        let (atom_end, atom) = Self::parse_atom(pat, pi);
+        let (quant, next_pi) = Self::parse_quant(pat, atom_end);
+        match quant {
+            \'*\' => {
+                let mut cur = ti;
+                let mut stops = vec![ti];
+                while cur < text.len() && self.atom_matches(&atom, text[cur]) {
+                    cur += 1;
+                    stops.push(cur);
+                }
+                for s in stops.into_iter().rev() {
+                    if let Some(end) = self.match_here(pat, next_pi, text, s, anchored_end) {
+                        return Some(end);
+                    }
+                }
+                None
+            }
+            \'+\' => {
+                let mut cur = ti;
+                let mut stops = Vec::new();
+                while cur < text.len() && self.atom_matches(&atom, text[cur]) {
+                    cur += 1;
+                    stops.push(cur);
+                }
+                for s in stops.into_iter().rev() {
+                    if let Some(end) = self.match_here(pat, next_pi, text, s, anchored_end) {
+                        return Some(end);
+                    }
+                }
+                None
+            }
+            \'?\' => {
+                if ti < text.len() && self.atom_matches(&atom, text[ti]) {
+                    if let Some(end) = self.match_here(pat, next_pi, text, ti + 1, anchored_end) {
+                        return Some(end);
+                    }
+                }
+                self.match_here(pat, next_pi, text, ti, anchored_end)
+            }
+            _ => {
+                if ti < text.len() && self.atom_matches(&atom, text[ti]) {
+                    self.match_here(pat, next_pi, text, ti + 1, anchored_end)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn match_group(&self, alts: &[Vec<char>], quant: char, pat: &[char], next_pi: usize, text: &[char], ti: usize, anchored_end: bool) -> Option<usize> {
+        if quant == \'?\' {
+            for alt in alts {
+                if let Some(mid) = self.match_here(alt, 0, text, ti, false) {
+                    if let Some(end) = self.match_here(pat, next_pi, text, mid, anchored_end) {
+                        return Some(end);
+                    }
+                }
+            }
+            return self.match_here(pat, next_pi, text, ti, anchored_end);
+        }
+        for alt in alts {
+            if let Some(mid) = self.match_here(alt, 0, text, ti, false) {
+                if let Some(end) = self.match_here(pat, next_pi, text, mid, anchored_end) {
+                    return Some(end);
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_group(pat: &[char], start: usize) -> Option<(usize, Vec<Vec<char>>)> {
+        let mut depth = 0usize;
+        let mut alts = Vec::new();
+        let mut cur = Vec::new();
+        let mut i = start;
+        let mut in_class = false;
+        while i < pat.len() {
+            let c = pat[i];
+            if c == \'\\\\\' && i + 1 < pat.len() {
+                if depth > 0 {
+                    cur.push(c);
+                    cur.push(pat[i + 1]);
+                }
+                i += 2;
+                continue;
+            }
+            if c == \'[\' {
+                in_class = true;
+            } else if c == \']\' {
+                in_class = false;
+            }
+            if !in_class {
+                if c == \'(\' {
+                    if depth > 0 {
+                        cur.push(c);
+                    }
+                    depth += 1;
+                    i += 1;
+                    continue;
+                }
+                if c == \')\' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        alts.push(cur);
+                        return Some((i, alts));
+                    }
+                    cur.push(c);
+                    i += 1;
+                    continue;
+                }
+                if c == \'|\' && depth == 1 {
+                    alts.push(cur);
+                    cur = Vec::new();
+                    i += 1;
+                    continue;
+                }
+            }
+            if depth > 0 {
+                cur.push(c);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn parse_quant(pat: &[char], pi: usize) -> (char, usize) {
+        if pi < pat.len() && (pat[pi] == \'*\' || pat[pi] == \'+\' || pat[pi] == \'?\') {
+            (pat[pi], pi + 1)
+        } else {
+            (\' \', pi)
+        }
+    }
+
+    fn parse_atom(pat: &[char], pi: usize) -> (usize, (bool, bool, Vec<(char, char)>)) {
+        if pat[pi] == \'\\\\\' && pi + 1 < pat.len() {
+            return (pi + 2, (false, false, vec![(pat[pi + 1], pat[pi + 1])]));
+        }
+        if pat[pi] == \'.\' {
+            return (pi + 1, (true, false, Vec::new()));
+        }
+        if pat[pi] == \'[\' {
+            let mut i = pi + 1;
+            let mut negated = false;
+            if i < pat.len() && pat[i] == \'^\' {
+                negated = true;
+                i += 1;
+            }
+            let mut ranges = Vec::new();
+            while i < pat.len() && pat[i] != \']\' {
+                let start_c = if pat[i] == \'\\\\\' && i + 1 < pat.len() {
+                    i += 1;
+                    pat[i]
+                } else {
+                    pat[i]
+                };
+                if i + 2 < pat.len() && pat[i + 1] == \'-\' && pat[i + 2] != \']\' {
+                    let end_c = pat[i + 2];
+                    ranges.push((start_c, end_c));
+                    i += 3;
+                } else {
+                    ranges.push((start_c, start_c));
+                    i += 1;
+                }
+            }
+            if i < pat.len() {
+                i += 1;
+            }
+            return (i, (false, negated, ranges));
+        }
+        (pi + 1, (false, false, vec![(pat[pi], pat[pi])]))
+    }
+
+    fn atom_matches(&self, atom: &(bool, bool, Vec<(char, char)>), ch: char) -> bool {
+        if atom.0 {
+            return ch != \'\\n\';
+        }
+        let c = if self.ignore_case { ch.to_ascii_lowercase() } else { ch };
+        let mut hit = false;
+        for &(lo, hi) in &atom.2 {
+            let l = if self.ignore_case { lo.to_ascii_lowercase() } else { lo };
+            let h = if self.ignore_case { hi.to_ascii_lowercase() } else { hi };
+            if c >= l && c <= h {
+                hit = true;
+                break;
+            }
+        }
+        if atom.1 { !hit } else { hit }
+    }
+}
+';
 }

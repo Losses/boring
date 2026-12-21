@@ -256,6 +256,7 @@ class RustType {
 					|| fullName == "String"
 					|| fullName == "StringBuf"
 					|| fullName == "std.StringBuf"
+					|| fullName == "EReg"
 					|| fullName == "haxe.io.Bytes"
 					|| fullName == "haxe.io.BytesBuffer"
 					|| fullName == "std.ReadOnlyArray"
@@ -518,6 +519,10 @@ class RustType {
 				isParam ? "&UStr" : "UString";
 			case "std.StringBuf", "StringBuf":
 				isParam ? "&mut Vec<u16>" : "Vec<u16>";
+			case "EReg":
+				imports.markShimUsed("EReg");
+				imports.requireType("runtime.e_reg", "EReg");
+				isParam ? "&EReg" : "EReg";
 			case "Array" if (params.length == 1):
 				isParam ? "&Vec<" + of(params[0]) + ">" : "Vec<" + of(params[0]) + ">";
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):

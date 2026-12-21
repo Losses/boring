@@ -2630,7 +2630,7 @@ class RustDecl {
 			return false;
 		}
 		return switch (view.follow(v.ty)) {
-			case TClass(fn, _) if (fn == "Array" || fn == "Map"): false;
+			case TClass(fn, _) if (fn == "Array" || fn == "Map" || fn == "EReg"): false;
 			default: true;
 		};
 	}
@@ -2744,7 +2744,7 @@ class RustDecl {
 				imports.require("std::cell::RefCell");
 				if (handleBacked) {
 					var nullBacked = isNullBackedPlainClassStatic(v, typeStr);
-					var slotType = nullBacked ? "Option<" + typeStr + ">" : typeStr;
+					var slotType = (nullBacked && !StringTools.startsWith(typeStr, "Option<")) ? "Option<" + typeStr + ">" : typeStr;
 					var item = !v.isFinal
 						? "thread_local! {\n    " + vis + "static " + name + ": RefCell<" + slotType + "> = RefCell::new(" + rawExpression(init) + ");\n}"
 						: "thread_local! {\n    " + vis + "static " + name + ": " + slotType + " = " + rawExpression(init) + ";\n}";

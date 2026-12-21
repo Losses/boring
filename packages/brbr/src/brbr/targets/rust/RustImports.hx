@@ -28,6 +28,7 @@ class RustImports {
 		"std.Env",
 		"std.Fs",
 		"std.Process",
+		"EReg",
 		"std.Functional",
 		"Lambda",
 		"std.SortedMap",
@@ -252,7 +253,7 @@ class RustImports {
 			}
 			var aliasIndex = imp.lastIndexOf(" as ");
 			var symbol = aliasIndex >= 0 ? imp.substr(aliasIndex + 4) : imp.substr(imp.lastIndexOf("::") + 2);
-			if (seenSymbols.indexOf(symbol) >= 0 || !bodyNamesSymbol(body, symbol)) {
+			if (seenSymbols.indexOf(symbol) >= 0 || !bodyNamesSymbol(body, symbol) || (aliasIndex < 0 && bodyDeclaresType(body, symbol))) {
 				i = i + 1;
 				continue;
 			}
@@ -278,6 +279,34 @@ class RustImports {
 	}
 
 	/** Whether the body names the symbol outside string literals. */
+	static function bodyDeclaresType(body:String, symbol:String):Bool {
+		var prefixes = [
+			"pub struct " + symbol,
+			"struct " + symbol,
+			"pub enum " + symbol,
+			"enum " + symbol,
+			"pub type " + symbol,
+			"type " + symbol
+		];
+		var pi = 0;
+		while (pi < prefixes.length) {
+			var p = prefixes[pi];
+			var idx = body.indexOf(p);
+			while (idx >= 0) {
+				var atStart = idx == 0 || body.charAt(idx - 1) == "\n" || body.charAt(idx - 1) == " " || body.charAt(idx - 1) == "\t";
+				var end = idx + p.length;
+				var next = end < body.length ? body.charAt(end) : "";
+				var atEnd = end >= body.length || next == " " || next == "{" || next == "<" || next == ";" || next == "(" || next == "\n" || next == "\r";
+				if (atStart && atEnd) {
+					return true;
+				}
+				idx = body.indexOf(p, end);
+			}
+			pi = pi + 1;
+		}
+		return false;
+	}
+
 	static function bodyNamesSymbol(body:String, symbol:String):Bool {
 		var inString = false;
 		var i = 0;

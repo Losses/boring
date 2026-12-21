@@ -3411,7 +3411,23 @@ class Typer implements TypeHierarchy {
 				);
 			case TWhile(cond, body, isDo):
 				TypedExprKind.TWhile(substLocalRefs(cond, substMap), substLocalRefs(body, substMap), isDo);
-			case TSwitch(_, _, _): e.kind;
+			case TSwitch(subj, cases, def):
+				var outCases:Array<TypedSwitchCase> = [];
+				var sci = 0;
+				while (sci < cases.length) {
+					var sc = cases[sci];
+					outCases.push({
+						values: substLocalRefsList(sc.values, substMap),
+						body: substLocalRefs(sc.body, substMap),
+						span: sc.span
+					});
+					sci = sci + 1;
+				}
+				TypedExprKind.TSwitch(
+					substLocalRefs(subj, substMap),
+					outCases,
+					def != null ? substLocalRefs(def, substMap) : null
+				);
 			case TTry(_, _): e.kind;
 			case TReturn(v):
 				TypedExprKind.TReturn(v != null ? substLocalRefs(v, substMap) : null);
