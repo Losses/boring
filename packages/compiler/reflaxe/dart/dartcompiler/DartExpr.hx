@@ -120,6 +120,7 @@ class DartExpr {
     final futureAssigned:Map<Int, Bool> = [];
     var futureAssignedKnown:Bool = false;
     var probeTextEmitted:Bool = false;
+    var payloadScopeDepth:Int = 0;
 
     /** Optional parameters materialized by default expansion. */
     final nonNullOptionalParams:Map<Int, Bool> = [];
@@ -5043,6 +5044,8 @@ class DartExpr {
         final subjRendered = expr(se);
         final table = enumTable(se);
         final out = [indent(depth) + "switch (" + subjRendered + ") {"];
+        final payloadPrefix = payloadScopeDepth == 0 ? "_p" : "_p" + payloadScopeDepth + "_";
+        payloadScopeDepth += 1;
         for (c in switchParts.cases) {
             // A Haxe case may list several constructors sharing one arm
             // (`case CjkText | CjkPunctuation:`). Dart spells each as its
@@ -5053,27 +5056,31 @@ class DartExpr {
                         case TConst(TInt(idx)):
                             final info = table.get(idx);
                             if (info == null) {
+                                payloadScopeDepth -= 1;
                                 return fail(sw, "variant switch case index has no construct");
                             }
                             final names = payloadNames(info.field);
                             final used = usedPayloadIndices(c.expr, info.field);
                             final bindings = [
                                 for (i in 0...names.length)
-                                    if (used.indexOf(i) >= 0) names[i] + ": var " + (reservedPayloadNames ? payloadBindingName(info.field, i) : names[i])
+                                    if (used.indexOf(i) >= 0) names[i] + ": var " + (reservedPayloadNames ? payloadBindingName(info.field, i, payloadPrefix) : names[i])
                             ];
                             final cls = DartDecl.constructClassName(info.enumName, info.name);
                             bindings.length == 0
                                 && info.valueEnum ? qualifiedRef(info.module,
                                     info.enumName) + "." + DartDecl.lowerFirst(info.name) : qualifiedRef(info.module,
                                         cls) + (bindings.length > 0 ? "(" + bindings.join(", ") + ")" : "()");
-                        case _: return fail(sw, "variant switch case is not a constant index");
+                        case _:
+                            payloadScopeDepth -= 1;
+                            return fail(sw, "variant switch case is not a constant index");
                     }
             ];
             for (p in patterns)
                 out.push(indent(depth + 1) + "case " + p + ":");
-            for (l in armLines(c.expr, depth + 2, reservedPayloadNames, sw.t))
+            for (l in armLines(c.expr, depth + 2, reservedPayloadNames, sw.t, payloadPrefix))
                 out.push(l);
         }
+        payloadScopeDepth -= 1;
         if (switchParts.def != null) {
             return fail(sw, "variant switch carries a default arm (V15)");
         }
@@ -5081,22 +5088,24 @@ class DartExpr {
         return out;
     }
 
-    function armLines(e:TypedExpr, depth:Int, reservedPayloadNames:Bool = false, ?switchType:Type):Array<String> {
+    function armLines(e:TypedExpr, depth:Int, reservedPayloadNames:Bool = false, ?switchType:Type, payloadPrefix:String = "_p"):Array<String> {
         final out:Array<String> = [];
         var value:Null<String> = null;
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, _, ef, index):
-                    subst.set(v.id, reservedPayloadNames ? payloadBindingName(ef, index) : payloadName(ef, index));
+                    subst.set(v.id, reservedPayloadNames ? payloadBindingName(ef, index, payloadPrefix) : payloadName(ef, index));
                 case ForwardOrDecl(v, init, source):
                     // The typer binds the switch subject to a hidden local
                     // before extracting the payload; forward the substitution
                     // through that chain.
-                    if (subst.exists(source.id)) {
+                    if (!mutated.exists(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
                     } else {
-                        final kw = mutated.exists(v.id) ? "var " : "final ";
-                        out.push(indent(depth) + kw + localName(v) + " = " + expr(init) + ";");
+                        final declHead = PolicyQueries.isNullableType(v.t) && !PolicyQueries.isNullableType(init.t)
+                            ? types.of(v.t) + " "
+                            : (mutated.exists(v.id) ? "var " : "final ");
+                        out.push(indent(depth) + declHead + localName(v) + " = " + expr(init) + ";");
                     }
                 case PlainDecl(v, init):
                     final kw = mutated.exists(v.id) ? "var " : "final ";
@@ -5104,8 +5113,13 @@ class DartExpr {
                 case OtherStatement(s, returnValue, isLast):
                     if (isLast) {
                         final armStmt = returnValue == null ? stripWrap(s) : null;
+                        final isVoidType = armStmt != null && switch (Context.follow(armStmt.t)) {
+                            case TAbstract(a, _) if (a.get().name == "Void"): true;
+                            case _: false;
+                        };
                         final isVoidArm = armStmt != null && switch (armStmt.expr) {
                             case TIf(_, _, null) | TWhile(_, _, _): true;
+                            case TIf(_, _, _) if (isVoidType): true;
                             case _: false;
                         };
                         if (isVoidArm) {
@@ -5230,8 +5244,8 @@ class DartExpr {
         return table;
     }
 
-    function payloadBindingName(ef:EnumField, index:Int):String {
-        return "_p" + index;
+    function payloadBindingName(ef:EnumField, index:Int, prefix:String = "_p"):String {
+        return prefix + index;
     }
 
     function payloadNames(ef:EnumField):Array<String> {
