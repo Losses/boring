@@ -77,6 +77,9 @@ class KotlinExpr {
     /** Fill arrays returning as asList() when decodeBoundary holds. */
     final asListReturn:Map<Int, String> = [];
 
+    /** Local functions returning std.Result lowered to unboxed T + throw _BoringErr. */
+    final directResultLocals:Map<Int, Bool> = [];
+
     /** Locals backed by the FPHelper high/low boundary object. */
     final fpInt64Halves:Map<Int, Bool> = [];
 
@@ -1421,7 +1424,11 @@ class KotlinExpr {
                             "";
                 };
                 var initText = switch (init.expr) {
-                    case TFunction(fn): functionLiteralNamed(v.name, init, fn);
+                    case TFunction(fn):
+                        if (KotlinType.isStdResultType(fn.t) && !functionTypeExpected) {
+                            directResultLocals.set(v.id, true);
+                        }
+                        functionLiteralNamed(v.name, init, fn);
                     default:
                         final previousMutableArrayAccess = mutableArrayAccess;
                         final wasFunctionTypeExpected = functionTypeExpected;
@@ -1602,6 +1609,7 @@ class KotlinExpr {
                             indent(depth) + 'return when ($resExpr) {',
                             indent(depth + 1) + 'is BoringResult.Ok<*> -> $resExpr.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
+                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
                             indent(depth) + '}'
                         ];
                     case _:
@@ -1609,6 +1617,7 @@ class KotlinExpr {
                             indent(depth) + 'return when (val __res = $resExpr) {',
                             indent(depth + 1) + 'is BoringResult.Ok<*> -> __res.value$okCast',
                             indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
+                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
                             indent(depth) + '}'
                         ];
                 };
@@ -2733,7 +2742,7 @@ class KotlinExpr {
             case TCall(fn, _) if (KotlinType.isStdResultType(e.t)):
                 switch (stripWrap(fn).expr) {
                     case TField(_, FEnum(er, _)) if (KotlinType.isStdResultEnum(er.get())): false;
-                    case TLocal(_): false;
+                    case TLocal(v): directResultLocals.exists(v.id);
                     case _: true;
                 }
             case _:
