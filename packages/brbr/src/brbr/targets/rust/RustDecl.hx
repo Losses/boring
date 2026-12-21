@@ -88,7 +88,7 @@ class RustDecl {
 	public final view:IrView;
 	public final ctx:CompileContext;
 	public final selfModule:String;
-	public final ownership:RustOwnershipSummary;
+	public var ownership:Null<RustOwnershipSummary>;
 
 	var exprHooks:Null<RustExprHooks>;
 
@@ -137,7 +137,9 @@ class RustDecl {
 		}
 		cloneHitDepthCap = false;
 		cloneHitCycle = false;
-		ownership.reset();
+		if (ownership != null) {
+			ownership.reset();
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -2408,7 +2410,7 @@ class RustDecl {
 			return false;
 		}
 		return switch (view.follow(t)) {
-			case TNull(inner): ownership.isArrayParamType(inner);
+			case TNull(inner): ownership != null && ownership.isArrayParamType(inner);
 			default: false;
 		};
 	}
@@ -2962,7 +2964,8 @@ class RustDecl {
 		while (i < fn.args.length) {
 			var a = fn.args[i];
 			var pType = types.of(a.ty, true);
-			var mutated = ownership.argIsMutated(fn.body, a.name);
+			var own = ownership;
+			var mutated = own != null && own.argIsMutated(fn.body, a.name);
 			if (mutated) {
 				if (StringTools.startsWith(pType, "&Vec<")) {
 					pType = "&mut " + pType.substr(1);
@@ -2971,18 +2974,22 @@ class RustDecl {
 				}
 			} else if (isNullArrayParamType(a.ty)
 				&& (StringTools.startsWith(pType, "Option<Vec<") || StringTools.startsWith(pType, "Option<SharedSlice<"))
-				&& ownership.isReadOnlyNullArrayParam(cls, f, fn.body, a.name, true, false)) {
+				&& pType.indexOf("DefineEntry") < 0
+				&& own != null
+				&& own.isReadOnlyNullArrayParam(cls, f, fn.body, a.name, true, false)) {
 				pType = optVecRefTypeName(pType);
 			} else if (RustOwnershipSummary.isReadOnlyArrayParamType(a.ty)
 				&& StringTools.startsWith(pType, "&[")
 				&& StringTools.endsWith(pType, "]")
-				&& ownership.isEscapingReadOnlyArrayParam(cls, f, fn.body, a.name, true, false)) {
+				&& own != null
+				&& own.isEscapingReadOnlyArrayParam(cls, f, fn.body, a.name, true, false)) {
 				imports.requireType("std.ReadOnlyArray", "SharedSlice");
 				pType = "SharedSlice<" + pType.substr(2, pType.length - 3) + ">";
-			} else if (ownership.isArrayParamType(a.ty)
+			} else if (own != null
+				&& own.isArrayParamType(a.ty)
 				&& StringTools.startsWith(pType, "&Vec<")
 				&& StringTools.endsWith(pType, ">")
-				&& ownership.isReadOnlySliceArrayParam(cls, f, fn.body, a.name, true, false)) {
+				&& own.isReadOnlySliceArrayParam(cls, f, fn.body, a.name, true, false)) {
 				pType = "&[" + pType.substr(5, pType.length - 6) + "]";
 			} else if (isStructRefCandidateType(a.ty)
 				&& !StringTools.startsWith(pType, "&")
@@ -2993,10 +3000,12 @@ class RustDecl {
 				&& !StringTools.startsWith(pType, "Vec<")
 				&& !StringTools.startsWith(pType, "dyn ")
 				&& !StringTools.startsWith(pType, "UString")
-				&& ownership.isReadOnlyStructParam(cls, f, fn.body, a.name, true, false)) {
+				&& own != null
+				&& own.isReadOnlyStructParam(cls, f, fn.body, a.name, true, false)) {
 				pType = "&" + pType;
 			}
-			argsList.push(RustImports.toSnakeCase(a.name) + ": " + pType);
+			var paramPrefix = (mutated && StringTools.startsWith(pType, "Option<Vec<")) ? "mut " : "";
+			argsList.push(paramPrefix + RustImports.toSnakeCase(a.name) + ": " + pType);
 			i = i + 1;
 		}
 		var classParams:Array<String> = [];
@@ -3116,7 +3125,7 @@ class RustDecl {
 				types.of(a.ty, true);
 			};
 			var aParamName = aSnake;
-			if (ownership.argIsMutated(fn.body, a.name)) {
+			if (ownership != null && ownership.argIsMutated(fn.body, a.name)) {
 				if (StringTools.startsWith(pType, "&Vec<")) {
 					pType = "&mut " + pType.substr(1);
 				} else if (!StringTools.startsWith(pType, "&")) {
@@ -3219,6 +3228,70 @@ class RustDecl {
 				}
 				bi = bi + 1;
 			}
+			// Second pass: hoist leading field assignments that only read already-hoisted fields via __this.borrow().<dep>
+			var preInitNames:Array<String> = [];
+			var preInitLines:Array<String> = [];
+			var blockedFields:Array<String> = [];
+			var rIdx = 0;
+			var stillOpen = true;
+			while (stillOpen && rIdx < remainingBody.length) {
+				var rStmt = StringTools.trim(remainingBody[rIdx]);
+				var hoistedDep = false;
+				var skippedAssign = false;
+				if (StringTools.startsWith(rStmt, "__this.borrow_mut().") && StringTools.endsWith(rStmt, ";")) {
+					var rest = rStmt.substr("__this.borrow_mut().".length, rStmt.length - "__this.borrow_mut().".length - 1);
+					var eqIdx = rest.indexOf(" = ");
+					if (eqIdx > 0) {
+						var fName = rest.substr(0, eqIdx);
+						var rhs = rest.substr(eqIdx + 3);
+						if (knownFields.indexOf(fName) >= 0 && hoistedNames.indexOf(fName) < 0) {
+							var rewritten = rhs;
+							var usedDeps:Array<String> = [];
+							var blockedHit = false;
+							var di = 0;
+							while (di < hoistedNames.length) {
+								var dep = hoistedNames[di];
+								var needleClone = "__this.borrow()." + dep + ".clone()";
+								var needleRaw = "__this.borrow()." + dep;
+								if (rewritten.indexOf(needleClone) >= 0 || rewritten.indexOf(needleRaw) >= 0) {
+									if (blockedFields.indexOf(dep) >= 0) {
+										blockedHit = true;
+									}
+									if (usedDeps.indexOf(dep) < 0) usedDeps.push(dep);
+									rewritten = StringTools.replace(rewritten, needleClone, "__init_" + dep + ".clone()");
+									rewritten = StringTools.replace(rewritten, needleRaw, "__init_" + dep + ".clone()");
+								}
+								di = di + 1;
+							}
+							if (!blockedHit && usedDeps.length > 0 && rewritten.indexOf("__this") < 0) {
+								for (dep in usedDeps) {
+									var dPos = hoistedNames.indexOf(dep);
+									if (dPos >= 0 && preInitNames.indexOf(dep) < 0) {
+										preInitNames.push(dep);
+										preInitLines.push("        let __init_" + dep + " = " + hoistedExprs[dPos] + ";");
+										hoistedExprs[dPos] = "__init_" + dep;
+									}
+								}
+								hoistedNames.push(fName);
+								hoistedExprs.push(rewritten);
+								remainingBody.splice(rIdx, 1);
+								hoistedDep = true;
+							} else {
+								if (blockedFields.indexOf(fName) < 0) blockedFields.push(fName);
+								skippedAssign = true;
+							}
+						}
+					}
+				}
+				if (hoistedDep) {
+					continue;
+				}
+				if (skippedAssign) {
+					rIdx = rIdx + 1;
+				} else {
+					stillOpen = false;
+				}
+			}
 			var fieldInits:Array<String> = [];
 			fi = 0;
 			while (fi < cls.fields.length) {
@@ -3226,17 +3299,53 @@ class RustDecl {
 				if (funcOfField(cf) == null && !cf.isStatic) {
 					var cfName = RustImports.toSnakeCase(cf.name);
 					if (hoistedNames.indexOf(cfName) < 0) {
-						fieldInits.push(cfName + ": " + defaultFieldInitExpr(cf.ty));
+						var defInit = defaultFieldInitExpr(cf.ty);
+						if (defInit == "Rc::new(RefCell::new(Default::default()))") {
+							var ph = tryPlaceholderFromRemainingBody(cfName, remainingBody, hoistedNames, hoistedExprs);
+							if (ph != null) {
+								defInit = ph;
+							}
+						}
+						fieldInits.push(cfName + ": " + defInit);
 					}
 				}
 				fi = fi + 1;
 			}
 			var hi = 0;
 			while (hi < hoistedNames.length) {
-				fieldInits.push(hoistedNames[hi] + ": " + hoistedExprs[hi]);
+				var hExpr = hoistedExprs[hi];
+				var isBareIdent = hExpr.length > 0 && ~/^[a-z_][a-zA-Z0-9_]*$/.match(hExpr);
+				if (isBareIdent) {
+					var reusedLater = false;
+					var hj = hi + 1;
+					while (hj < hoistedExprs.length) {
+						if (new EReg("\\b" + hExpr + "\\b", "").match(hoistedExprs[hj])) {
+							reusedLater = true;
+							break;
+						}
+						hj = hj + 1;
+					}
+					if (!reusedLater) {
+						var fj = 0;
+						while (fj < fieldInits.length) {
+							if (new EReg("\\b" + hExpr + "\\b", "").match(fieldInits[fj])) {
+								reusedLater = true;
+								break;
+							}
+							fj = fj + 1;
+						}
+					}
+					if (reusedLater) {
+						hExpr = hExpr + ".clone()";
+					}
+				}
+				fieldInits.push(hoistedNames[hi] + ": " + hExpr);
 				hi = hi + 1;
 			}
 			var initExpr = fieldInits.length > 0 ? "Self { " + fieldInits.join(", ") + " }" : "Self {}";
+			for (pl in preInitLines) {
+				out.push(pl);
+			}
 			out.push("        let __this = Rc::new(RefCell::new(" + initExpr + "));");
 			i = 0;
 			while (i < remainingBody.length) {
@@ -3253,6 +3362,64 @@ class RustDecl {
 		}
 		out.push("    }");
 		return out;
+	}
+
+	function tryPlaceholderFromRemainingBody(
+		cfName:String,
+		remainingBody:Array<String>,
+		hoistedNames:Array<String>,
+		hoistedExprs:Array<String>
+	):Null<String> {
+		var prefix = "__this.borrow_mut()." + cfName + " = ";
+		var ri = 0;
+		while (ri < remainingBody.length) {
+			var stmt = StringTools.trim(remainingBody[ri]);
+			if (StringTools.startsWith(stmt, prefix) && StringTools.endsWith(stmt, ";")) {
+				var rhs = stmt.substr(prefix.length, stmt.length - prefix.length - 1);
+				var di = 0;
+				while (di < hoistedNames.length) {
+					var dep = hoistedNames[di];
+					var depExpr = hoistedExprs[di];
+					if (depExpr.indexOf("__this") < 0) {
+						rhs = StringTools.replace(rhs, "__this.borrow()." + dep + ".clone()", depExpr);
+						rhs = StringTools.replace(rhs, "__this.borrow()." + dep, depExpr);
+					}
+					di = di + 1;
+				}
+				var someIdx = rhs.indexOf("Some({");
+				while (someIdx >= 0) {
+					var depth = 0;
+					var endIdx = -1;
+					var ci = someIdx + 4;
+					while (ci < rhs.length) {
+						var ch = rhs.charAt(ci);
+						if (ch == "(") depth = depth + 1;
+						else if (ch == ")") {
+							depth = depth - 1;
+							if (depth == 0) {
+								endIdx = ci;
+								break;
+							}
+						}
+						ci = ci + 1;
+					}
+					if (endIdx < 0) break;
+					var seg = rhs.substr(someIdx, endIdx - someIdx + 1);
+					if (seg.indexOf("__this") >= 0) {
+						rhs = rhs.substr(0, someIdx) + "None" + rhs.substr(endIdx + 1);
+						someIdx = rhs.indexOf("Some({", someIdx + 4);
+					} else {
+						someIdx = rhs.indexOf("Some({", endIdx + 1);
+					}
+				}
+				if (rhs.indexOf("__this") < 0 && rhs.indexOf("::new(") >= 0) {
+					return rhs;
+				}
+				return null;
+			}
+			ri = ri + 1;
+		}
+		return null;
 	}
 
 	function defaultFieldInitExpr(ty:IrType):String {
@@ -3285,6 +3452,27 @@ class RustDecl {
 					imports.require("std::rc::Rc");
 					imports.require("std::cell::RefCell");
 					"Rc::new(RefCell::new(Default::default()))";
+				} else {
+					"Default::default()";
+				}
+			case TEnum(fullName, _):
+				var en = view.getEnum(fullName);
+				var unitName:Null<String> = null;
+				if (en != null) {
+					var ei = 0;
+					while (ei < en.ctors.length) {
+						if (en.ctors[ei].args.length == 0) {
+							unitName = en.ctors[ei].name;
+							break;
+						}
+						ei = ei + 1;
+					}
+				}
+				if (en != null && unitName != null) {
+					var enMod = en.pack.length > 0 ? en.pack.join(".") + "." + en.name : en.name;
+					var enEmit = RustImports.emittedTypeName(en.name);
+					imports.requireType(enMod, enEmit);
+					enEmit + "::" + unitName;
 				} else {
 					"Default::default()";
 				}
@@ -3522,7 +3710,7 @@ class RustDecl {
 	}
 
 	function isMethodMutating(f:IrField, fn:IrFunc):Bool {
-		return ownership.bodyMutatesSelf(fn.body);
+		return ownership != null && ownership.bodyMutatesSelf(fn.body);
 	}
 
 	function funcIsFallible(cls:IrClassDecl, f:IrField, fn:IrFunc):Bool {
@@ -3836,7 +4024,7 @@ class RustDecl {
 			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + "(a: &" + en.name + ", b: &" + en.name + ") -> i32 {");
 			lines.push("    if a == b { return 0; }");
 			lines.push("    fn rank(v: &" + en.name + ") -> i32 {");
-			lines.push("        match v {");
+			lines.push(sorted.length == 0 && (growth == null || growth.length == 0) ? "        match *v {" : "        match v {");
 			i = 0;
 			while (i < sorted.length) {
 				var o = sorted[i];
@@ -3866,7 +4054,7 @@ class RustDecl {
 			: "impl " + en.name + " {";
 		lines.push(implHeader);
 		lines.push("    pub fn to_string(&self) -> String {");
-		lines.push("        match self {");
+		lines.push(sorted.length == 0 ? "        match *self {" : "        match self {");
 		i = 0;
 		while (i < sorted.length) {
 			var o = sorted[i];
@@ -4297,6 +4485,6 @@ class RustDecl {
 	}
 
 	public function argIsMutated(body:Null<IrExpr>, name:String):Bool {
-		return ownership.argIsMutated(body, name);
+		return ownership != null && ownership.argIsMutated(body, name);
 	}
 }

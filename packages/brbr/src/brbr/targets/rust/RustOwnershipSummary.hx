@@ -537,7 +537,7 @@ class RustOwnershipSummary {
 
 	static function isKnownMutatingMethodName(name:String):Bool {
 		return switch (name) {
-			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "reverse" | "sort" | "set" | "add" | "addByte" | "addChar": true;
+			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "resize" | "clear" | "reverse" | "sort" | "set" | "add" | "addByte" | "addChar": true;
 			case _: false;
 		};
 	}
@@ -545,7 +545,7 @@ class RustOwnershipSummary {
 	static function isKnownReceiverMutatorName(name:String):Bool {
 		return switch (name) {
 			case "addByte" | "add" | "addChar" | "set" | "blit" | "fill" | "put" | "update" | "writeU16" | "writeU32" | "writeF64" | "writeF32" | "writeF16" | "writeAscii": true;
-			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "reverse" | "sort" | "finish" | "getBytes": true;
+			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "resize" | "clear" | "reverse" | "sort" | "finish" | "getBytes": true;
 			case _: false;
 		};
 	}
