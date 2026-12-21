@@ -852,6 +852,10 @@ class SwiftExpr {
                             final narrowedInit = isNarrowedLocalRead(init);
                             if (narrowedInit)
                                 nonOptionalInferred.set(v.id, true);
+                            if (!hasTypeAnnotation && (isNullLeafType(v.t) || isNullLeafType(init.t)) && coalescing == null && swiftPresence(init) == Present) {
+                                nonOptionalDeclared.set(v.id, true);
+                                nonOptionalInferred.set(v.id, true);
+                            }
                             var rendered = narrowedInit ? narrowedLocalText(init) : SwiftCoerce.coerce(
                                 { text: expr(init), storage: null, presence: (swiftPresence(init) != Present ? MaybeAbsent : Present), errorDomain: null, unit: null, origin: null, pos: init.pos },
                                 { type: init.t, admitsAbsence: (!hasTypeAnnotation || isNullLeafType(v.t) || optionalNullAnnotation), role: Assignment(""), errorSlot: null });
@@ -3463,7 +3467,7 @@ class SwiftExpr {
     /** Whether a value's Swift declaration is plain despite a Null Haxe type. */
     function isNonOptionalDeclared(e:TypedExpr):Bool {
         return switch (stripWrap(e).expr) {
-            case TLocal(v): nonOptionalDeclared.exists(v.id);
+            case TLocal(v): nonOptionalDeclared.exists(v.id) || coalescingLocals.exists(v.id);
             case _: false;
         };
     }
@@ -6667,6 +6671,12 @@ class SwiftExpr {
                         imports.runtime("BoringResult");
                         out.push(indent(depth) + kw + " " + localName(v) + ": " + types.of(v.t) + " = boringCapture { return try " + expr(stripResultCasts(init)) + " }");
                     } else {
+                        if ((isNullLeafType(v.t) || isNullLeafType(init.t)) && coalescingSiteFor(init) == null && swiftPresence(init) == Present) {
+                            optionalAnnotated.remove(v.id);
+                            optionalBindingLocals.remove(v.id);
+                            nonOptionalDeclared.set(v.id, true);
+                            nonOptionalInferred.set(v.id, true);
+                        }
                         final tryKw = containsThrowingCall(init) ? "try " : "";
                         out.push(indent(depth) + kw + " " + localName(v) + " = " + tryKw + expr(init));
                     }
@@ -7421,7 +7431,7 @@ class SwiftExpr {
                 if (hasTypeAnnotation && isNullLeafType(localType))
                     optionalAnnotated.set(v.id, true);
                 final unwrapNullableInitializer = init != null && isNullLeafType(init.t) && coalescing == null && !isNullLeafType(v.t) && hasTypeAnnotation;
-                if (init != null && isNonOptionalStringCharCodeAt(init)) {
+                if (init != null && (isNonOptionalStringCharCodeAt(init) || (isNullLeafType(init.t) && coalescing == null && swiftPresence(init) == Present))) {
                     nonOptionalInferred.set(v.id, true);
                 } else if (init != null && isNullLeafType(init.t) && coalescing == null && !unwrapNullableInitializer) {
                     optionalInferred.set(v.id, true);
