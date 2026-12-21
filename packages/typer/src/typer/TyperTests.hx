@@ -1,5 +1,15 @@
 package typer;
 
+import bir.BirCodec;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrTypeDecl;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeUtil;
 import haxe.io.Bytes;
 import std.HashMap;
 import std.Result;
@@ -7,6 +17,7 @@ import typer.Ast.FileAst;
 import typer.Ast.TypeDecl;
 import typer.BirEmitter.BirEmitOptions;
 import typer.BirVerify.BirSummary;
+import typer.LowerToBir;
 import typer.Source.DiagCode;
 import typer.Source.Diagnostic;
 import typer.Source.LineIndex;
@@ -54,6 +65,7 @@ class TyperTests {
 		testRecordMemberSingletonAndResultPropagate();
 		testAstValidatorPass1();
 		testBirRoundTripAndCorruption();
+		testLowerToBirRoundTrip();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1736,5 +1748,283 @@ class TyperTests {
 		var p2BadProg = Typer.typeProgram([p2BadAst], p2BadDiags);
 		Validator.validateTyped(p2BadProg, p2BadDiags);
 		assertTrue(countRule(p2BadDiags, "V02") >= 1, "validator-p2: arr.map(fnRef) triggers V02 in Pass 2");
+	}
+
+	static function testLowerToBirRoundTrip():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools {",
+			"    public static function propagate<T, E>(e:Result<T, E>):T { return switch (e) { case Ok(v): v; case Err(_): throw 0; }; }",
+			"}"
+		].join("\n");
+		var src = [
+			"package w03b;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"import std.RecordCopy;",
+			"import std.RecordEq;",
+			"import std.RecordStr;",
+			"interface ILabel { public function label():String; }",
+			"typedef Meter = { value:Int };",
+			"typedef Pixel = { value:Int };",
+			"enum Shape { Dot; Box(w:Int, h:Int); }",
+			"@:dataClass class Point implements ILabel {",
+			"    public final x:Int;",
+			"    public final y:Int;",
+			"    public function new(x:Int, y:Int) { this.x = x; this.y = y; }",
+			"    public function label():String { return \"pt\"; }",
+			"}",
+			"@:valueType class Scalar {",
+			"    public final v:Float;",
+			"    public function new(v:Float) { this.v = v; }",
+			"}",
+			"@:sharedHandle class Handle {",
+			"    public final id:Int;",
+			"    public function new(id:Int) { this.id = id; }",
+			"}",
+			"class Ops {",
+			"    public static function id<T>(x:T):T { return x; }",
+			"    public static function rangeSum(n:Int):Int {",
+			"        var acc = 0;",
+			"        for (i in 0...n) {",
+			"            acc = acc + i;",
+			"        }",
+			"        return acc;",
+			"    }",
+			"    public static function loops(n:Int):Int {",
+			"        var i = 0;",
+			"        while (i < n) { i = i + 1; }",
+			"        do { i = i - 1; } while (i > 0);",
+			"        return i;",
+			"    }",
+			"    public static function area(s:Shape):Int {",
+			"        return switch (s) {",
+			"            case Dot: 0;",
+			"            case Box(w, h): w * h;",
+			"        };",
+			"    }",
+			"    public static function casts(i:Int, p:Point, arr:Array<Int>):Float {",
+			"        var f:Float = cast(i, Float);",
+			"        var lbl:ILabel = cast(p, ILabel);",
+			"        var ro:std.ReadOnlyArray<Int> = cast(arr, std.ReadOnlyArray<Int>);",
+			"        var back:Point = cast(lbl, Point);",
+			"        return f + back.x + ro.length;",
+			"    }",
+			"    public static function records(p:Point):String {",
+			"        var p2 = RecordCopy.copy(p, x = 7);",
+			"        var same = RecordEq.eq(p, p2);",
+			"        return same ? RecordStr.str(p2) : RecordStr.str(p);",
+			"    }",
+			"    public static function prop(r:Result<Int, String>):Result<Int, String> {",
+			"        var v = ResultTools.propagate(r);",
+			"        return Ok(v + 1);",
+			"    }",
+			"    public static function nullCheck(m:Null<Meter>, px:Pixel):Int {",
+			"        if (m == null) return px.value;",
+			"        return m.value + px.value;",
+			"    }",
+			"}"
+		].join("\n");
+
+		var diags:Array<Diagnostic> = [];
+		var resAst = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), diags);
+		var appAst = parseSource(src, "w03b/App.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([resAst, appAst], diags);
+
+		var ir = LowerToBir.lower(prog);
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Err(errMsg):
+				assertTrue(false, "lowerToBir verify ok, got Err: " + errMsg);
+			case Ok(summary):
+				assertTrue(summary.declCount >= 9, "lowerToBir declCount >= 9");
+				assertTrue(summary.uniqueTypeIdCount == summary.declCount, "lowerToBir unique positive typeIds");
+		}
+
+		// Redline 1: distinct nominal typedefs Meter and Pixel have different typeIds
+		var meterId = findIrTypedefId(ir, "w03b.Meter");
+		var pixelId = findIrTypedefId(ir, "w03b.Pixel");
+		assertTrue(meterId > 0, "lowerToBir Meter typedef has positive typeId");
+		assertTrue(pixelId > 0, "lowerToBir Pixel typedef has positive typeId");
+		assertTrue(meterId != pixelId, "lowerToBir Meter and Pixel keep distinct typeIds (no structural merge)");
+
+		// Redline 3: metadata flags preserved (@:dataClass, @:valueType, @:sharedHandle, @:recordMember)
+		var ptFlags = findIrClassMetaFlags(ir, "w03b.Point");
+		assertTrue(IrTypeUtil.hasFlag(ptFlags, DeclMetaFlags.DATA_CLASS), "lowerToBir preserves @:dataClass flag");
+		assertTrue(IrTypeUtil.hasFlag(ptFlags, DeclMetaFlags.RECORD_MEMBER), "lowerToBir preserves @:recordMember flag");
+		var scalarFlags = findIrClassMetaFlags(ir, "w03b.Scalar");
+		assertTrue(IrTypeUtil.hasFlag(scalarFlags, DeclMetaFlags.VALUE_TYPE), "lowerToBir preserves @:valueType flag");
+		var handleFlags = findIrClassMetaFlags(ir, "w03b.Handle");
+		assertTrue(IrTypeUtil.hasFlag(handleFlags, DeclMetaFlags.SHARED_HANDLE), "lowerToBir preserves @:sharedHandle flag");
+
+		// Redline 2: structured control flow preserved (ERangeFor, EWhile/isDoWhile, exhaustive ESwitch)
+		var rangeSumBody = findIrStaticMethodBody(ir, "w03b.Ops", "rangeSum");
+		assertTrue(rangeSumBody != null && irExprHasRangeFor(rangeSumBody), "lowerToBir preserves ERangeFor");
+		var loopsBody = findIrStaticMethodBody(ir, "w03b.Ops", "loops");
+		assertTrue(loopsBody != null && irExprHasWhile(loopsBody, false), "lowerToBir preserves EWhile (do=false)");
+		assertTrue(loopsBody != null && irExprHasWhile(loopsBody, true), "lowerToBir preserves EWhile (do=true)");
+		var areaBody = findIrStaticMethodBody(ir, "w03b.Ops", "area");
+		assertTrue(areaBody != null && irExprHasExhaustiveSwitch(areaBody), "lowerToBir preserves exhaustive ESwitch");
+
+		// Redline 3: precomputed CastKind preserved on ECast
+		var castsBody = findIrStaticMethodBody(ir, "w03b.Ops", "casts");
+		assertTrue(castsBody != null && irExprHasCastKind(castsBody, CKNumericConvert), "lowerToBir computes CKNumericConvert");
+		assertTrue(castsBody != null && irExprHasCastKind(castsBody, CKTransparent), "lowerToBir computes CKTransparent");
+		assertTrue(castsBody != null && irExprHasCastKind(castsBody, CKArrayBoundary), "lowerToBir computes CKArrayBoundary");
+		assertTrue(castsBody != null && irExprHasCastKind(castsBody, CKDowncast), "lowerToBir computes CKDowncast");
+
+		// RecordCopy / RecordEq / RecordStr / ResultTools.propagate lowered cleanly
+		var recordsBody = findIrStaticMethodBody(ir, "w03b.Ops", "records");
+		assertTrue(recordsBody != null, "lowerToBir lowers RecordCopy/RecordEq/RecordStr");
+		var propBody = findIrStaticMethodBody(ir, "w03b.Ops", "prop");
+		assertTrue(propBody != null && irExprHasSwitch(propBody), "lowerToBir lowers ResultTools.propagate to ESwitch");
+
+		// Byte-identical JSONL round-trip: encode -> decode -> encode
+		var encoded1 = BirCodec.encodeProgram(ir);
+		switch (BirCodec.decodeProgram(encoded1)) {
+			case Err(decErr):
+				assertTrue(false, "lowerToBir BirCodec.decodeProgram ok, got Err: " + decErr);
+			case Ok(decoded):
+				var encoded2 = BirCodec.encodeProgram(decoded);
+				assertEqStr(encoded2, encoded1, "lowerToBir BirCodec encode -> decode -> encode byte-identical");
+				switch (bir.BirVerify.verifyProgram(decoded)) {
+					case Err(vErr):
+						assertTrue(false, "lowerToBir decoded verify ok, got Err: " + vErr);
+					case Ok(_):
+						assertTrue(true, "lowerToBir decoded verify ok");
+				}
+		}
+	}
+
+	static function findIrTypedefId(ir:IrProgram, fullName:String):Int {
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var decls = ir.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDTypedef(d) if (d.fullName == fullName): return d.typeId;
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return 0;
+	}
+
+	static function findIrClassMetaFlags(ir:IrProgram, fullName:String):Int {
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var decls = ir.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) if (d.fullName == fullName): return d.metaFlags;
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return 0;
+	}
+
+	static function findIrStaticMethodBody(ir:IrProgram, clsName:String, methodName:String):Null<IrExpr> {
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var decls = ir.modules[mi].decls;
+			var di = 0;
+			while (di < decls.length) {
+				switch (decls[di]) {
+					case IDClass(d) if (d.fullName == clsName):
+						var fi = 0;
+						while (fi < d.statics.length) {
+							if (d.statics[fi].name == methodName) {
+								switch (d.statics[fi].kind) {
+									case IFKMethod(fn): return fn.body;
+									case IFKVar(_, _):
+								}
+							}
+							fi = fi + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return null;
+	}
+
+	static function irExprHasRangeFor(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case ERangeFor(_, _, _, _): true;
+			case EBlock(stmts): irAnyStmt(stmts, 1);
+			case _: false;
+		};
+	}
+
+	static function irExprHasWhile(e:IrExpr, isDo:Bool):Bool {
+		return switch (e.kind) {
+			case EWhile(_, _, d): d == isDo;
+			case EBlock(stmts): irAnyStmt(stmts, isDo ? 3 : 2);
+			case _: false;
+		};
+	}
+
+	static function irExprHasExhaustiveSwitch(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case ESwitch(_, _, _, ex): ex;
+			case EReturn(v): v != null && irExprHasExhaustiveSwitch(v);
+			case EBlock(stmts): irAnyStmt(stmts, 4);
+			case _: false;
+		};
+	}
+
+	static function irExprHasSwitch(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case ESwitch(_, _, _, _): true;
+			case EVar(_, init): init != null && irExprHasSwitch(init);
+			case EReturn(v): v != null && irExprHasSwitch(v);
+			case EBlock(stmts): irAnyStmt(stmts, 5);
+			case _: false;
+		};
+	}
+
+	static function irExprHasCastKind(e:IrExpr, target:CastKind):Bool {
+		return switch (e.kind) {
+			case ECast(inner, _, ck): ck == target || irExprHasCastKind(inner, target);
+			case EVar(_, init): init != null && irExprHasCastKind(init, target);
+			case EReturn(v): v != null && irExprHasCastKind(v, target);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (irExprHasCastKind(stmts[i], target)) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			var hit = if (mode == 1) {
+				irExprHasRangeFor(stmts[i]);
+			} else if (mode == 2) {
+				irExprHasWhile(stmts[i], false);
+			} else if (mode == 3) {
+				irExprHasWhile(stmts[i], true);
+			} else if (mode == 4) {
+				irExprHasExhaustiveSwitch(stmts[i]);
+			} else {
+				irExprHasSwitch(stmts[i]);
+			};
+			if (hit) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 }

@@ -1,5 +1,6 @@
 package typer;
 
+import bir.BirCodec;
 import std.Console;
 import std.Fs;
 import std.HashMap;
@@ -11,6 +12,7 @@ import typer.BirEmitter;
 import typer.BirVerify;
 import typer.CanonDump;
 import typer.Lexer;
+import typer.LowerToBir;
 import typer.ModuleLoader;
 import typer.Parser;
 import typer.Preprocessor;
@@ -49,6 +51,7 @@ class Main {
 
 		var dumpJsonlPath:Null<String> = null;
 		var emitBirDir:Null<String> = null;
+		var emitBirJsonlPath:Null<String> = null;
 		var verifyBir = false;
 		var checkVRules = false;
 		var showStats = false;
@@ -102,6 +105,9 @@ class Main {
 			} else if (a == "--emit-bir" && i + 1 < args.length) {
 				i = i + 1;
 				emitBirDir = args[i];
+			} else if (a == "--emit-bir-jsonl" && i + 1 < args.length) {
+				i = i + 1;
+				emitBirJsonlPath = args[i];
 			} else if (a == "--verify-bir") {
 				verifyBir = true;
 			} else if (a == "--check-v-rules") {
@@ -180,6 +186,30 @@ class Main {
 			Console.log("DUMP_JSONL: wrote " + dumpJsonlPath);
 		}
 
+		var birJsonlFailed = false;
+		if (emitBirJsonlPath != null) {
+			var ir = LowerToBir.lower(program);
+			switch (bir.BirVerify.verifyProgram(ir)) {
+				case Err(errMsg):
+					birJsonlFailed = true;
+					Console.log("BIR_JSONL_VERIFY_FAIL: " + errMsg);
+				case Ok(summary):
+					var birDir = Path.dirname(emitBirJsonlPath);
+					if (birDir.length > 0 && !Fs.exists(birDir)) {
+						Fs.makeDirs(birDir);
+					}
+					var birJsonl = BirCodec.encodeProgram(ir);
+					Fs.writeText(emitBirJsonlPath, birJsonl);
+					Console.log(
+						"BIR_JSONL: wrote " + emitBirJsonlPath
+						+ " modules=" + summary.moduleCount
+						+ " decls=" + summary.declCount
+						+ " fields=" + summary.fieldCount
+						+ " typeIds=" + summary.uniqueTypeIdCount
+					);
+			}
+		}
+
 		var birEmitted = 0;
 		var birVerified = 0;
 		var birFailed = 0;
@@ -241,7 +271,7 @@ class Main {
 			);
 		}
 
-		if (birFailed > 0) {
+		if (birFailed > 0 || birJsonlFailed) {
 			Process.exit(1);
 		}
 	}
