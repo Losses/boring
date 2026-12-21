@@ -4271,11 +4271,21 @@ class RustExpr {
                                             };
                                             final propagated = tryResultPropagation(cases, def, se, en, initStr);
                                             if (propagated != null) {
+                                                // When the propagated Result carries Null<T> (e.g. Ok(a) where a is
+                                                // flow-narrowed Null<T>) but the switch itself expects non-null T,
+                                                // `init?` yields Option<T>; unwrap at the propagation boundary.
+                                                final initOkType = switch (Context.follow(init.t)) {
+                                                    case TEnum(_, params) if (params.length >= 1): params[0];
+                                                    case _: null;
+                                                };
+                                                final finalPropagated = (initOkType != null && isNullType(initOkType) && !isNullType(last.t))
+                                                    ? "(" + propagated + ").unwrap()"
+                                                    : propagated;
                                                 if (stmts.length == 2) {
-                                                    return propagated;
+                                                    return finalPropagated;
                                                 }
                                                 final prefix = [for (s in stmts.slice(0, stmts.length - 2)) for (line in stmtLines(s, 1)) line];
-                                                return "{\n" + prefix.join("\n") + "\n" + indent(1) + propagated + "\n}";
+                                                return "{\n" + prefix.join("\n") + "\n" + indent(1) + finalPropagated + "\n}";
                                             }
                                         case _:
                                     }
