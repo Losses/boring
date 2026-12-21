@@ -730,8 +730,8 @@ class RustType {
                 else if ((abs.name == "Null" || (abs.pack.join(".") == "std" && abs.name == "ReadOnlyArray")) && params.length == 1)
                     isHashTypeDepth(params[0], visiting)
                 else false;
-            case TEnum(_):
-                true;
+            case TEnum(e, params):
+                enumAllHash(e.get(), params, visiting, false, false);
             case TInst(c, params):
                 final cls = c.get();
                 final n = cls.name;
@@ -767,6 +767,42 @@ class RustType {
                     case _: false;
                 }
         };
+    }
+
+    static final enumHashCache:Map<String, Bool> = new Map<String, Bool>();
+
+    static function enumAllHash(e:haxe.macro.Type.EnumType, params:Array<Type>, visiting:Array<String>, withFloat:Bool, allowFloatDirect:Bool):Bool {
+        final key = "enum:" + e.module + "::" + e.name;
+        if (params.length == 0 && !withFloat && enumHashCache.exists(key))
+            return enumHashCache.get(key);
+        if (visiting.indexOf(key) >= 0)
+            return true;
+        final wasEmpty = visiting.length == 0;
+        visiting.push(key);
+        final all = (function() {
+            for (name in e.constructs.keys()) {
+                final c = e.constructs.get(name);
+                switch (c.type) {
+                    case TFun(args, _):
+                        for (arg in args) {
+                            final t = params.length > 0 && e.params.length == params.length
+                                ? haxe.macro.TypeTools.applyTypeParameters(arg.t, e.params, params)
+                                : arg.t;
+                            final ok = withFloat
+                                ? isHashTypeDepthWithFloat(t, visiting, allowFloatDirect)
+                                : isHashTypeDepth(t, visiting);
+                            if (!ok)
+                                return false;
+                        }
+                    case _:
+                }
+            }
+            return true;
+        })();
+        visiting.pop();
+        if (params.length == 0 && !withFloat && (!all || wasEmpty))
+            enumHashCache.set(key, all);
+        return all;
     }
 
     static function recordFieldsAllHash(cls:ClassType, visiting:Array<String>):Bool {
@@ -982,8 +1018,8 @@ class RustType {
                 else if (abs.pack.join(".") == "std" && abs.name == "ReadOnlyArray" && params.length == 1)
                     isHashTypeDepthWithFloat(params[0], visiting, false)
                 else false;
-            case TEnum(_):
-                true;
+            case TEnum(e, params):
+                enumAllHash(e.get(), params, visiting, false, false);
             case TInst(c, params):
                 final cls = c.get();
                 final n = cls.name;
@@ -1021,12 +1057,15 @@ class RustType {
         };
     }
 
+    static final recordHashWithFloatCache:Map<String, Bool> = new Map<String, Bool>();
+
     static function recordFieldsAllHashWithFloat(cls:ClassType, visiting:Array<String>):Bool {
         final key = cls.module + "::" + cls.name;
+        if (recordHashWithFloatCache.exists(key))
+            return recordHashWithFloatCache.get(key);
         if (visiting.indexOf(key) >= 0)
             return true;
-        if (visiting.length > 8)
-            return false;
+        final wasEmpty = visiting.length == 0;
         visiting.push(key);
         final all = (function() {
             for (f in cls.fields.get()) {
@@ -1041,6 +1080,8 @@ class RustType {
             return true;
         })();
         visiting.pop();
+        if (!all || wasEmpty)
+            recordHashWithFloatCache.set(key, all);
         return all;
     }
 

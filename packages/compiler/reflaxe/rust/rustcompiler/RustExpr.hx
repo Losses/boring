@@ -6872,7 +6872,6 @@ class RustExpr {
             final tailGuard = prefix == null ? null : nullGuardOf(prefix.tail);
             if (tailGuard != null && !tailGuard.noneWhenTrue && !nullableResult
                 && narrowedSubject(narrowedBranch) == null && narrowedBindingText(narrowedText) == null
-                && !StringTools.contains(narrowedText, "__option")
                 && !StringTools.endsWith(narrowedText, ".unwrap()")
                 && !StringTools.endsWith(narrowedText, ".unwrap().clone()")) {
                 final tailIsNull = isNullType(narrowedBranch.t) || switch (stripWrap(narrowedBranch).expr) {
@@ -6932,6 +6931,18 @@ class RustExpr {
         // the payload, a local reads through its declaration shape.
         // (ShapeParse)
         function armShapeOf(branch:TypedExpr, text:String):RustShape {
+            final t = StringTools.trim(text);
+            if (narrowedBindingText(t) != null
+                || (StringTools.startsWith(t, "(*__option") && StringTools.endsWith(t, ").clone()")))
+                return RustShape.ShapeBare;
+            if (switch (stripWrap(branch).expr) {
+                case TField(_, FInstance(_, _, cf)) | TField(_, FAnon(cf)):
+                    (isNullType(branch.t) || isNullType(cf.get().type)) && narrowedSubject(branch) == null
+                        && !StringTools.endsWith(t, ".unwrap()")
+                        && !StringTools.endsWith(t, ".unwrap().clone()");
+                case _: false;
+            })
+                return RustShape.ShapeOption;
             final fromText = RustShapeParse.shapeOf(text);
             if (fromText != RustShape.ShapeUnknown)
                 return fromText;
@@ -6939,6 +6950,8 @@ class RustExpr {
                 return RustShape.ShapeBare;
             return switch (stripWrap(branch).expr) {
                 case TLocal(v): declInitShape(v);
+                case TField(_, FInstance(_, _, cf)) | TField(_, FAnon(cf)):
+                    (isNullType(branch.t) || isNullType(cf.get().type)) ? RustShape.ShapeOption : RustShape.ShapeBare;
                 case _: RustShape.ShapeUnknown;
             };
         }
@@ -7042,7 +7055,15 @@ class RustExpr {
         // emit a second match on the already-unwrapped binding (E0308).
         if (prefix == null && narrowedSubject(info.subject) != null)
             return blockLines(statementsOf(narrowedBranch), depth);
-        final moveScrutinee = canMoveOptionMatchSubject(info.subject, narrowedBranch, otherBranch, prefix == null ? null : prefix.tail);
+        // Option narrowing binds an immutable reference (`match &(x)`); if the
+        // narrowed body mutates the subject (e.g. `found.isCaptured = true`),
+        // match `&mut x` so the mutable local can be updated (E0594/E0609).
+        final subjectWriteId = switch (stripWrap(info.subject).expr) {
+            case TLocal(v): v.id;
+            case _: -1;
+        };
+        final mutScrutinee = subjectWriteId >= 0 && writesLocal(narrowedBranch, subjectWriteId);
+        final moveScrutinee = !mutScrutinee && canMoveOptionMatchSubject(info.subject, narrowedBranch, otherBranch, prefix == null ? null : prefix.tail);
         final name = freshRegionName("__option");
         final countBefore = optionNarrowingHitCount;
         optionNarrowings.push({subjectText: subjectTextOf(info.subject), name: name});
@@ -7089,7 +7110,7 @@ class RustExpr {
             return null;
         final other = otherBranch == null ? [] : blockLines(statementsOf(otherBranch), depth + 2);
         final subjectText = expr(info.subject);
-        final scrutinee = moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText);
+        final scrutinee = mutScrutinee ? "&mut " + subjectText : (moveScrutinee ? subjectText : matchOptionScrutinee(info.subject, subjectText));
         final out = [indent(depth) + "match " + scrutinee + " {"];
         function arm(tag:String, lines:Array<String>):Void {
             out.push(indent(depth + 1) + tag + " => {");
@@ -7607,8 +7628,8 @@ class RustExpr {
                     // subjectTextOf renders an array-element receiver through
                     // clone() and parentheses, so compare the paths with the
                     // decoration removed.
-                    final armPath = (guardInfo.noneWhenTrue ? falseText : trueText).split(".clone()").join("").split("(").join("").split(")").join("");
-                    final subjectPath = subjectTextOf(guardInfo.subject).split(".clone()").join("").split("(").join("").split(")").join("");
+                    final armPath = (guardInfo.noneWhenTrue ? falseText : trueText).split(".clone()").join("").split(".borrow()").join("").split("*").join("").split("(").join("").split(")").join("");
+                    final subjectPath = subjectTextOf(guardInfo.subject).split(".clone()").join("").split(".borrow()").join("").split("*").join("").split("(").join("").split(")").join("");
                     if (armPath == subjectPath) {
                         if (guardInfo.noneWhenTrue) falseText = "(" + falseText + ").unwrap()";
                         else trueText = "(" + trueText + ").unwrap()";
@@ -9753,9 +9774,13 @@ class RustExpr {
                 // Inside an option-narrowing match the nullable operand is
                 // substituted by its scalar binding; the comparison uses the
                 // bare value on both sides.
-                return expr(l) + " " + symbolOf(op) + " " + expr(r);
+                final nl = narrowedSubject(l);
+                final lhs = movedOptionBindings.exists(nl) ? nl : "(*" + nl + ")";
+                return lhs + " " + symbolOf(op) + " " + expr(r);
             case OpEq | OpNotEq if (isNullType(r.t) && !isNullType(l.t) && !isTNull(l) && narrowedSubject(r) != null):
-                return expr(r) + " " + symbolOf(op) + " " + expr(l);
+                final nr = narrowedSubject(r);
+                final rhs = movedOptionBindings.exists(nr) ? nr : "(*" + nr + ")";
+                return rhs + " " + symbolOf(op) + " " + expr(l);
             case OpEq | OpNotEq if (isNullType(l.t) && !isNullType(r.t) && !isTNull(r)):
                 final test = "matches!(" + expr(l) + ".as_ref(), Some(__v) if __v == &(" + optionSomeInner(r) + "))";
                 return op == OpEq ? test : "!(" + test + ")";
@@ -17465,6 +17490,17 @@ class RustExpr {
             return "Some(Box::new(" + text + "))";
         }
         if (constructed != null && isSelfEnumField(expected, constructed)) {
+            final needsUnwrap = !isNullType(expected) && narrowedSubject(arg) == null && !isNullableCollapsedLocal(arg)
+                && (isNullType(arg.t) || switch (stripWrap(arg).expr) {
+                    case TLocal(v): isNullType(v.t) && !forcingReadLocals.exists(v.id);
+                    case _: false;
+                });
+            if (needsUnwrap) {
+                final inner = ((forceClone || isLocalArg) && !StringTools.endsWith(text, ".clone()"))
+                    ? "(" + text + ").clone().unwrap()"
+                    : "(" + text + ").unwrap()";
+                return "Box::new(" + inner + ")";
+            }
             if ((forceClone || isLocalArg || narrowedSubject(arg) != null) && !isTypeCopy(arg.t) && !StringTools.endsWith(text, ".clone()"))
                 return "Box::new((" + text + ").clone())";
             return "Box::new(" + text + ")";
@@ -22765,6 +22801,15 @@ class RustExpr {
                 return text;
             return ownedStringSlotText(text);
         }
+        if (resultType != null && !isNullType(resultType) && !isNullType(sibling.t)
+            && isNullType(branch.t) && narrowedSubject(branch) == null && !isNullableCollapsedLocal(branch)
+            && !StringTools.endsWith(text, ".unwrap()") && !StringTools.endsWith(text, ".unwrap().clone()")
+            && switch (stripWrap(branch).expr) {
+                case TField(_, FAnon(_) | FInstance(_, _, _)): true;
+                case _: false;
+            }) {
+            return isTypeCopy(getNullInnerType(branch.t)) ? "(" + text + ").unwrap()" : "(" + text + ").clone().unwrap()";
+        }
         if (resultType != null && !isTypeCopy(resultType) && !isStringType(resultType)
             && !StringTools.endsWith(text, ".clone()")
             && switch (stripWrap(branch).expr) {
@@ -22812,10 +22857,14 @@ class RustExpr {
                 case TLocal(v): v.id;
                 case _: -1;
             };
+            final branchHasOptionBinding = switch (stripWrap(branch).expr) {
+                case TCall(_, _): false;
+                case _: StringTools.contains(text, "__option");
+            };
             if ((isNullType(branch.t) || StaticFieldHelper.isNullableType(branch.t))
                 && !isNullableCollapsedLocal(branch) && !forcingReadLocals.exists(branchLocalId)
                 && narrowedSubject(branch) == null && narrowedBindingText(text) == null
-                && !StringTools.contains(text, "__option"))
+                && !branchHasOptionBinding)
                 return (branchLocalId >= 0 && !isTypeCopy(branch.t) && !StringTools.endsWith(text, ".clone()"))
                     ? "(" + text + ").clone()" : text;
             final inner = getNullInnerType(resultType);
