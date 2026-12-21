@@ -1590,6 +1590,7 @@ class KotlinExpr {
                 if (isDirectResultCall(ret)) {
                     return [indent(depth) + "return " + expr(ret)];
                 }
+                imports.requireBoringResult();
                 imports.requireBoringErr();
                 final site = resultSiteLabel(ret.pos);
                 final resExpr = expr(ret);
