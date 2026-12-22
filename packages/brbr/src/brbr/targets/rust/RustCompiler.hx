@@ -614,6 +614,9 @@ class RustCompiler {
 			raw += trimmedImports + "\n\n";
 		}
 		raw += trimmedBody + "\n";
+		raw = StringTools.replace(raw, RustSymbols.MAIN_PREFIX, "crate::");
+		raw = StringTools.replace(raw, RustSymbols.TEST_PREFIX, "crate::");
+		raw = StringTools.replace(raw, RustSymbols.SUPPORT_PREFIX, "crate::");
 		return ParenFold.strip(raw);
 	}
 

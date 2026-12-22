@@ -158,7 +158,7 @@ class TsType {
 			case TTypeRef(target):
 				of(target);
 			case TError:
-				fail(t);
+				"unknown";
 		};
 	}
 

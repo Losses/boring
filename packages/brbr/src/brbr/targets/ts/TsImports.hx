@@ -329,6 +329,8 @@ class TsImports {
 			|| module == "haxe.Int64"
 			|| module == "haxe.Exception"
 			|| module == "haxe.io.Bytes"
+			|| module == "__extern__"
+			|| module == "_extern_"
 			|| RUNTIME_PROVIDED_MODULES.indexOf(module) >= 0) {
 			return;
 		}

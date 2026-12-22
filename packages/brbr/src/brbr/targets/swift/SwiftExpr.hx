@@ -3215,11 +3215,25 @@ class SwiftExpr {
 			return "Int32(" + rendered + ")";
 		}
 		if (!isOptionalType(destTy) && isOptionalExpr(value) && rendered != "nil" && !StringTools.endsWith(rendered, "!")) {
-			if (types.of(IrQueries.unwrapNull(value.ty, view.symtab)) == types.of(destTy)) {
+			var srcUnwrapped = unwrapNullPreservingTypedef(value.ty);
+			if (srcUnwrapped != null && types.of(srcUnwrapped) == types.of(destTy)) {
 				return rendered + "!";
 			}
 		}
 		return rendered;
+	}
+
+	function unwrapNullPreservingTypedef(t:Null<IrType>):Null<IrType> {
+		if (t == null) {
+			return null;
+		}
+		return switch (t) {
+			case TNull(inner): unwrapNullPreservingTypedef(inner);
+			case TTypeRef(inner): unwrapNullPreservingTypedef(inner);
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				unwrapNullPreservingTypedef(params[0]);
+			case _: t;
+		};
 	}
 
 	function isMultiBranchExpr(e:IrExpr):Bool {

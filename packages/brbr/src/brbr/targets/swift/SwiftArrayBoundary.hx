@@ -110,7 +110,7 @@ class SwiftArrayBoundary {
 			return null;
 		}
 		return switch (IrQueries.follow(unwrapped, symtab)) {
-			case TClass(fullName, params) if (fullName == "Array" && params.length > 0): params[0];
+			case TClass(fullName, params) if ((fullName == "Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray") && params.length > 0): params[0];
 			case TAbstract(fullName, params, _) if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray") && params.length > 0): params[0];
 			case TTypedef(_, fullName, params, _) if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray") && params.length > 0): params[0];
 			case _: null;
