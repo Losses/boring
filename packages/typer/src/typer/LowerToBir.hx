@@ -21,6 +21,8 @@ import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrUnOp;
 import bir.IrAst.IrVar;
+import bir.IrModule.IrDataKind;
+import bir.IrModule.IrDataTable;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
@@ -257,14 +259,79 @@ class LowerToBir {
 			ii = ii + 1;
 		}
 
+		var dataTables:Array<IrDataTable> = collectModuleDataTables(decls);
+
 		return {
 			name: mod.name,
 			fileIdx: mod.fileIdx,
 			filePath: mod.filePath,
 			imports: imports,
 			decls: decls,
-			dataTables: [],
+			dataTables: dataTables,
 			span: lowerSpan(mod.span)
+		};
+	}
+
+	static function collectModuleDataTables(decls:Array<IrTypeDecl>):Array<IrDataTable> {
+		var tables:Array<IrDataTable> = [];
+		var di = 0;
+		while (di < decls.length) {
+			switch (decls[di]) {
+				case IDClass(cls):
+					var fi = 0;
+					while (fi < cls.statics.length) {
+						var sf = cls.statics[fi];
+						if (hasIrMeta(sf.meta, ":dataTable") && sf.init != null) {
+							var ints = extractIntArrayLiteral(sf.init);
+							if (ints != null) {
+								tables.push({
+									name: sf.name,
+									kind: IrDataKind.DKInts,
+									intValues: ints,
+									stringValues: [],
+									floatValues: [],
+									byteValues: [],
+									declOrder: tables.length
+								});
+							}
+						}
+						fi = fi + 1;
+					}
+				case IDInterface(_), IDEnum(_), IDAbstract(_), IDTypedef(_):
+			}
+			di = di + 1;
+		}
+		return tables;
+	}
+
+	static function hasIrMeta(meta:Array<IrMetaEntry>, name:String):Bool {
+		var i = 0;
+		while (i < meta.length) {
+			if (meta[i].name == name) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function extractIntArrayLiteral(e:IrExpr):Null<Array<Int>> {
+		return switch (e.kind) {
+			case EArrayDecl(elements):
+				var out:Array<Int> = [];
+				var i = 0;
+				while (i < elements.length) {
+					switch (elements[i].kind) {
+						case EConst(ICInt(v)):
+							out.push(v);
+						case _:
+							return null;
+					}
+					i = i + 1;
+				}
+				out;
+			case _:
+				null;
 		};
 	}
 

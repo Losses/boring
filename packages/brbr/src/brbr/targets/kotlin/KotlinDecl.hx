@@ -1092,6 +1092,8 @@ class KotlinDecl {
 
 	static function caseConstructorName(value:IrExpr, options:Array<IrEnumCtor>):Null<String> {
 		return switch (value.kind) {
+			case EEnumIndex(inner):
+				caseConstructorName(inner, options);
 			case EConst(ICInt(index)):
 				var i = 0;
 				while (i < options.length) {

@@ -1,6 +1,8 @@
 package typer;
 
+import std.Fs;
 import std.HashMap;
+import std.Path;
 import typer.Ast.AbstractDecl;
 import typer.Ast.AstMeta;
 import typer.Ast.BinOp;
@@ -933,7 +935,7 @@ class Typer implements TypeHierarchy {
 					this.inlineMethods.set(p.impl.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "::" + f.name, absPb);
 					this.inlineMethods.set(p.typed.fullName + "#" + f.name, absPb);
-				} else if (f.isInline && isCtor) {
+				} else if (isCtor) {
 					this.inlineAbstractCtors.set(p.typed.fullName, absPb);
 				}
 				if (!isCtor) {
@@ -1112,7 +1114,7 @@ class Typer implements TypeHierarchy {
 
 			// Synthesize property getters (get_*) and closed-list @:build static table fields
 			synthesizePropertyGetters(p.decl.fields, p.typed.fields, p.typed.statics, p.decl.span);
-			synthesizeBuildFields(p.decl.meta, p.typed.statics, p.decl.span);
+			synthesizeBuildFields(p.decl.meta, p.typed.statics, p.ast.filePath, p.decl.span);
 
 			this.scope.popTypeParams();
 			i = i + 1;
@@ -1220,6 +1222,231 @@ class Typer implements TypeHierarchy {
 		});
 	}
 
+	function pushSynthDataTableVar(statics:Array<TypedField>, name:String, values:Null<Array<Int>>, span:Span):Void {
+		if (hasTypedFieldNamed(statics, name)) return;
+		var arrTy = Ty.TyClass("Array", [Ty.TyInt]);
+		var initExpr:Null<TypedExpr> = null;
+		if (values != null) {
+			var elems:Array<TypedExpr> = [];
+			var i = 0;
+			while (i < values.length) {
+				elems.push(mkExpr(TypedExprKind.TConst(TypedConst.TCInt(values[i])), Ty.TyInt, span));
+				i = i + 1;
+			}
+			initExpr = mkExpr(TypedExprKind.TArrayDecl(elems), arrTy, span);
+		}
+		statics.push({
+			name: name,
+			meta: [{name: ":dataTable", isColon: true, params: [], span: span}],
+			isPublic: true,
+			isStatic: true,
+			isFinal: true,
+			isInline: false,
+			isMacro: false,
+			isOverride: false,
+			isExtern: false,
+			ty: arrTy,
+			kind: TypedFieldKind.TFKVar(true, false),
+			init: initExpr,
+			declOrder: statics.length + 1,
+			span: span
+		});
+	}
+
+	function reportDataTableError(msg:String, span:Span):Void {
+		this.diags.push(Diagnostics.error(DiagCode.DCModNotFound, msg, span));
+	}
+
+	function resolveDataTablePath(path:String, sourceFilePath:String):String {
+		if (Fs.exists(path) || StringTools.startsWith(path, "/")) {
+			return path;
+		}
+		if (sourceFilePath.length == 0) {
+			return path;
+		}
+		var dir = Path.dirname(sourceFilePath);
+		var depth = 0;
+		while (depth < 8 && dir.length > 0) {
+			var candidate = Path.join(dir, path);
+			if (Fs.exists(candidate)) {
+				return candidate;
+			}
+			var parent = Path.dirname(dir);
+			if (parent == dir) {
+				break;
+			}
+			dir = parent;
+			depth = depth + 1;
+		}
+		return path;
+	}
+
+	function readDataTableFile(path:String, sourceFilePath:String, span:Span):Null<String> {
+		var resolved = resolveDataTablePath(path, sourceFilePath);
+		if (!Fs.exists(resolved)) {
+			reportDataTableError('Data file not found: $path', span);
+			return null;
+		}
+		var content:Null<String> = null;
+		switch (Fs.readText(resolved)) {
+			case Ok(text):
+				content = text;
+			case Err(err):
+				reportDataTableError('Failed to read data file $path: $err', span);
+				content = null;
+		}
+		return content;
+	}
+
+	function readDataTableRanges(path:String, sourceFilePath:String, span:Span):Null<Array<Int>> {
+		var content = readDataTableFile(path, sourceFilePath, span);
+		if (content == null) return null;
+
+		var rawLines = content.split("\n");
+		var layout:Int = 0; // 0 = unset, 2 = pair, 3 = triple
+		var hasPrevEnd = false;
+		var prevEnd = 0;
+		var values:Array<Int> = [];
+		var dataLineCount = 0;
+
+		var i = 0;
+		while (i < rawLines.length) {
+			var lineNum = i + 1;
+			var line = rawLines[i];
+			var commentIdx = line.indexOf("#");
+			if (commentIdx >= 0) {
+				line = line.substr(0, commentIdx);
+			}
+			line = StringTools.trim(line);
+			if (line.length == 0) {
+				i = i + 1;
+				continue;
+			}
+			var parts:Array<String> = [];
+			var segs = line.split("\t");
+			var si = 0;
+			while (si < segs.length) {
+				var words = segs[si].split(" ");
+				var wi = 0;
+				while (wi < words.length) {
+					if (words[wi].length > 0) {
+						parts.push(words[wi]);
+					}
+					wi = wi + 1;
+				}
+				si = si + 1;
+			}
+			if (parts.length == 0) {
+				i = i + 1;
+				continue;
+			}
+			if (layout == 0) {
+				if (parts.length != 2 && parts.length != 3) {
+					reportDataTableError('$path:$lineNum: first data line must have 2 (pair) or 3 (triple) fields, got ${parts.length}', span);
+					return null;
+				}
+				layout = parts.length;
+			} else if (parts.length != layout) {
+				reportDataTableError('$path:$lineNum: line has ${parts.length} fields, expected $layout for this file layout', span);
+				return null;
+			}
+			dataLineCount = dataLineCount + 1;
+
+			var parsed:Array<Int> = [];
+			var pi = 0;
+			while (pi < parts.length) {
+				var pv = parseDataTableHexInt(parts[pi], path, lineNum, span);
+				if (pv == null) return null;
+				parsed.push(pv);
+				pi = pi + 1;
+			}
+			var start = parsed[0];
+			var end = parsed[1];
+			if (start > end) {
+				reportDataTableError('$path:$lineNum: record START ($start) exceeds END ($end)', span);
+				return null;
+			}
+			if (hasPrevEnd && start <= prevEnd) {
+				reportDataTableError('$path:$lineNum: record START ($start) must be strictly greater than previous END ($prevEnd)', span);
+				return null;
+			}
+			hasPrevEnd = true;
+			prevEnd = end;
+
+			var vi = 0;
+			while (vi < parsed.length) {
+				values.push(parsed[vi]);
+				vi = vi + 1;
+			}
+			i = i + 1;
+		}
+		if (dataLineCount == 0) {
+			reportDataTableError('$path: data file is empty', span);
+			return null;
+		}
+		return values;
+	}
+
+	function readDataTableCodeUnits(path:String, sourceFilePath:String, span:Span):Null<Array<Int>> {
+		var content = readDataTableFile(path, sourceFilePath, span);
+		if (content == null) return null;
+		if (content.length == 0) {
+			reportDataTableError('$path: data file is empty', span);
+			return null;
+		}
+		var values:Array<Int> = [];
+		var i = 0;
+		while (i < content.length) {
+			var code = content.charCodeAt(i);
+			if (code != null) {
+				values.push(code);
+			}
+			i = i + 1;
+		}
+		return values;
+	}
+
+	function parseDataTableHexInt(token:String, file:String, lineNum:Int, span:Span):Null<Int> {
+		var s = StringTools.trim(token);
+		var isNegative = false;
+		if (StringTools.startsWith(s, "-")) {
+			isNegative = true;
+			s = s.substr(1);
+		}
+		if (StringTools.startsWith(s, "0x") || StringTools.startsWith(s, "0X")) {
+			s = s.substr(2);
+		}
+		if (s.length == 0) {
+			reportDataTableError('$file:$lineNum: invalid integer value "$token"', span);
+			return null;
+		}
+		var val:Float = 0;
+		var i = 0;
+		while (i < s.length) {
+			var c = s.charCodeAt(i);
+			var digit = -1;
+			if (c != null) {
+				if (c >= 48 && c <= 57) digit = c - 48;
+				else if (c >= 97 && c <= 102) digit = c - 97 + 10;
+				else if (c >= 65 && c <= 70) digit = c - 65 + 10;
+			}
+			if (digit < 0) {
+				reportDataTableError('$file:$lineNum: invalid hexadecimal character in "$token"', span);
+				return null;
+			}
+			val = val * 16 + digit;
+			i = i + 1;
+		}
+		if (isNegative) {
+			val = -val;
+		}
+		if (val < -2147483648.0 || val > 2147483647.0) {
+			reportDataTableError('$file:$lineNum: value "$token" is outside signed 32-bit Int range', span);
+			return null;
+		}
+		return Std.int(val);
+	}
+
 	function extractBuildCallName(e:Expr):String {
 		var res = "";
 		switch (e.kind) {
@@ -1240,11 +1467,11 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	function synthesizeBuildCall(expr:Expr, statics:Array<TypedField>, span:Span):Bool {
+	function synthesizeBuildCall(expr:Expr, statics:Array<TypedField>, sourceFilePath:String, span:Span):Bool {
 		var didRun = false;
 		switch (expr.kind) {
 			case ECall(callee, args):
-				applyBuildCall(callee, args, statics, span);
+				applyBuildCall(callee, args, statics, sourceFilePath, span);
 				didRun = true;
 			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), ERegex(_, _), EBool(_),
 				ENull, EIdent(_), EThis, ESuper, EField(_, _, _), EIndex(_, _), EArray(_),
@@ -1276,13 +1503,20 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	function applyBuildCall(callee:Expr, args:Array<Expr>, statics:Array<TypedField>, span:Span):Void {
+	function applyBuildCall(callee:Expr, args:Array<Expr>, statics:Array<TypedField>, sourceFilePath:String, span:Span):Void {
 		var fnName = extractBuildCallName(callee);
 		if (fnName == "DataTables.rangesField" || fnName == "DataTables.codeUnitsField") {
 			if (args.length >= 2) {
+				var dataPath = extractStringLit(args[0]);
 				var fieldName = extractStringLit(args[1]);
 				if (fieldName != null) {
-					pushSynthStaticVar(statics, fieldName, Ty.TyClass("Array", [Ty.TyInt]), span);
+					var values:Null<Array<Int>> = null;
+					if (dataPath != null) {
+						values = fnName == "DataTables.rangesField"
+							? readDataTableRanges(dataPath, sourceFilePath, span)
+							: readDataTableCodeUnits(dataPath, sourceFilePath, span);
+					}
+					pushSynthDataTableVar(statics, fieldName, values, span);
 				}
 			}
 		} else if (fnName == "UnicodePropertyTables.build") {
@@ -1304,12 +1538,12 @@ class Typer implements TypeHierarchy {
 		}
 	}
 
-	function synthesizeBuildFields(meta:Array<MetaEntry>, statics:Array<TypedField>, span:Span):Void {
+	function synthesizeBuildFields(meta:Array<MetaEntry>, statics:Array<TypedField>, sourceFilePath:String, span:Span):Void {
 		var mi = 0;
 		while (mi < meta.length) {
 			var m = meta[mi];
 			if (m.name == "build" && m.params.length >= 1) {
-				synthesizeBuildCall(m.params[0], statics, span);
+				synthesizeBuildCall(m.params[0], statics, sourceFilePath, span);
 			}
 			mi = mi + 1;
 		}

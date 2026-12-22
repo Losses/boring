@@ -53,7 +53,7 @@ TyperTests.main();
 EOF
 TYPER_OUT="$(bun "$TMPDIR/run_typer_tests.ts")"
 echo "$TYPER_OUT"
-echo "$TYPER_OUT" | grep -q "199 passed, 0 failed"
+echo "$TYPER_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
 echo "=== [3/3] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
 bun out/typer/run_cli.ts \

@@ -68,6 +68,8 @@ class TyperTests {
 		testLowerToBirRoundTrip();
 		testLowerToBirUnqualifiedEnumCtorsAndTrace();
 		testGuardedAndTupleSwitchLowering();
+		testAbstractCtorInModuleLowering();
+		testDataTablesBuildLowering();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2227,6 +2229,69 @@ class TyperTests {
 				false;
 			case _: false;
 		};
+	}
+
+	static function testAbstractCtorInModuleLowering():Void {
+		var src = [
+			"package demo;",
+			"abstract FontFaceId(String) {",
+			"    private function new(value:String) {",
+			"        this = value;",
+			"    }",
+			"    public static function of(value:String):FontFaceId {",
+			"        return new FontFaceId(value);",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/ReplayableFontBackend.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var di = 0;
+		while (di < diags.length) {
+			if (diags[di].severity == typer.Source.DiagSeverity.DSError) errCount = errCount + 1;
+			di = di + 1;
+		}
+		assertTrue(errCount == 0, "abstract ctor in module has 0 type errors");
+		var ir = LowerToBir.lower(prog);
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Ok(_): assertTrue(true, "abstract ctor in module passes BirVerify");
+			case Err(msg): assertTrue(false, "abstract ctor BirVerify failed: " + msg);
+		}
+	}
+
+	static function testDataTablesBuildLowering():Void {
+		var src = [
+			"package boring;",
+			"@:build(DataTables.rangesField(\"samples/data/synthetic-word-ranges.txt\", \"RANGES\"))",
+			"class SampleRanges {",
+			"    public static function first():Int { return RANGES[0]; }",
+			"}",
+			"@:build(DataTables.codeUnitsField(\"samples/data/synthetic-payload-text.txt\", \"TEXT_UNITS\"))",
+			"class SampleText {",
+			"    public static function count():Int { return TEXT_UNITS.length; }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "boring/SampleTables.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var di = 0;
+		while (di < diags.length) {
+			if (diags[di].severity == typer.Source.DiagSeverity.DSError) errCount = errCount + 1;
+			di = di + 1;
+		}
+		assertTrue(errCount == 0, "DataTables @:build lowering has 0 type errors");
+		var ir = LowerToBir.lower(prog);
+		assertTrue(ir.modules.length >= 1, "DataTables lowered module present");
+		var mod = ir.modules[0];
+		assertTrue(mod.dataTables.length == 2, "DataTables populates mod.dataTables with 2 tables");
+		assertTrue(mod.dataTables[0].name == "RANGES" && mod.dataTables[0].intValues.length > 0, "RANGES table populated");
+		assertTrue(mod.dataTables[1].name == "TEXT_UNITS" && mod.dataTables[1].intValues.length > 0, "TEXT_UNITS table populated");
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Ok(_): assertTrue(true, "DataTables lowered IR passes BirVerify");
+			case Err(msg): assertTrue(false, "DataTables BirVerify failed: " + msg);
+		}
 	}
 
 	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {
