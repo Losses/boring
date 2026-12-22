@@ -23,6 +23,7 @@ typedef EvalCountResult = {
  * wrapping, nested `propagate` calls (temp-var hygiene), and stored/escaping
  * `Result` values (docs/specs/features/06-errors-and-results.md).
  */
+@:mainOnly
 class ResultBasics {
     public static function validatePositive(n:Int):Result<Int, LeafError> {
         if (n < 0) {
