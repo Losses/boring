@@ -75,13 +75,13 @@ const KNOWN_OUTSIDE_TEXT = `
 SwiftDecl.hx :: final typeText = nullInit && !StringTools.endsWith(declaredType, "?") ? declaredType + "!" : declaredType;
 SwiftDecl.hx :: out.push("        " + keyword + " " + SwiftNameEscape.escape(a.name) + " = " + SwiftNameEscape.escape(a.name) + " ?? "
 SwiftDecl.hx :: out.push("        " + keyword + " " + a.name + " = " + a.name + " ?? " + defaultText + ";");
-SwiftExpr.hx :: text: valueText + " ?? " + coalescingDefaultText(value, site.valueExpr.t),
+SwiftExpr.hx :: final body = valueText + " ?? " + defaultText;
 SwiftExpr.hx :: out.push(indent(depth + 1) + "let " + localName(gb.bucketVar) + " = " + expr(gb.getCall) + " ?? "
 SwiftExpr.hx :: + " ?? "
 SwiftExpr.hx :: case TLocal(_): t + "!";
-SwiftExpr.hx :: return "(" + targetText + " ?? " + coalescingFallbackText(site.fallback, e.t) + ")";
-SwiftExpr.hx :: return expr(getCall) + " ?? " + coalescingFallbackText(fallback, e.t);
-SwiftExpr.hx :: final text = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
+SwiftExpr.hx :: final body = targetText + " ?? " + fallbackText;
+SwiftExpr.hx :: final body = getText + " ?? " + fallbackText;
+SwiftExpr.hx :: final body = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
 SwiftExpr.hx :: case TLocal(_): text + "!";
 SwiftExpr.hx :: case TCall(_, _) if (isNullLeafType(ret.t)): currentFuncReturnsOptional ? expr(ret) : expr(ret) + "!";
 SwiftExpr.hx :: case TLocal(v) if (swiftPresence(ret) != Present): expr(ret) + "!";
