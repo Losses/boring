@@ -23,6 +23,7 @@ class RustImports {
 	static final SHIM_MODULES:Array<String> = [
 		"haxe.io.FPHelper",
 		"haxe.io.BytesBuffer",
+		"haxe.crypto.Sha256",
 		"haxe.Exception",
 		"std.Console",
 		"std.Env",

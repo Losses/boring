@@ -309,6 +309,9 @@ class RustCompiler {
 				case "haxe.io.BytesBuffer":
 					sink.write("src/runtime/bytes_buffer.rs", wrapShim(RustRuntime.BYTES_BUFFER_SOURCE));
 					addUnique(emitted, "bytes_buffer");
+				case "haxe.crypto.Sha256":
+					sink.write("src/runtime/sha256.rs", wrapShim(RustRuntime.SHA256_SOURCE));
+					addUnique(emitted, "sha256");
 				case "haxe.io.FPHelper":
 					writeUStringShim(sink, emitted);
 					sink.write("src/runtime/fp_helper.rs", wrapShim(RustRuntime.FP_HELPER_SOURCE));
@@ -471,6 +474,7 @@ class RustCompiler {
 		return switch (def.target) {
 			case TAnon(_, _): true;
 			case TFn(_, _): true;
+			case TTypedef(_, _, _, _): true;
 			case _: false;
 		};
 	}

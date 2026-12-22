@@ -384,7 +384,7 @@ class RustType {
 				case TParam(info): info.name;
 				case _: "";
 			};
-			return isParam ? "&" + name : name;
+			return name;
 		}
 		return switch (t) {
 			case TVoid:
@@ -484,7 +484,7 @@ class RustType {
 				ctx.error("anonymous structure types must be named typedefs before translation");
 				"()";
 			case TParam(info):
-				isParam ? "&" + info.name : info.name;
+				info.name;
 			case TTypeRef(target):
 				of(target, isParam);
 			case TError:
@@ -537,7 +537,8 @@ class RustType {
 			case "haxe.io.Bytes":
 				isParam ? "&[u8]" : "Vec<u8>";
 			case "haxe.io.BytesBuffer":
-				imports.requireType(modName, "BytesBuffer");
+				imports.markShimUsed("haxe.io.BytesBuffer");
+				imports.require("crate::runtime::bytes_buffer::BytesBuffer");
 				"BytesBuffer";
 			case "std.HashMap" if (params.length == 2):
 				imports.require("std::collections::HashMap");

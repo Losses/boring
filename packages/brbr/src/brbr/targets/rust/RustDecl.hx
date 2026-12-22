@@ -2282,7 +2282,7 @@ class RustDecl {
 	public function staticFieldReadExpr(cls:IrClassDecl, v:IrField, staticName:String):String {
 		var init = v.init;
 		if (init == null) {
-			return staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+			return "({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
 		}
 		var typeStr = types.of(v.ty);
 		var directIntArray = v.isFinal && isNonEmptyArrayLiteral(init) && isIntLiteralArray(init);
@@ -2306,7 +2306,7 @@ class RustDecl {
 					staticName + ".with(|__v| __v.borrow().clone())";
 				}
 			case ThreadSafeShared:
-				staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+				"({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
 		};
 	}
 
@@ -3015,7 +3015,11 @@ class RustDecl {
 			i = i + 1;
 		}
 		var methodParams = collectMethodTypeParams(fn, classParams);
-		var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
+		var methodBounds:Array<String> = [];
+		for (mp in methodParams) {
+			methodBounds.push(mp + ": Clone");
+		}
+		var genericStr = methodBounds.length > 0 ? "<" + methodBounds.join(", ") + ">" : "";
 		var rawRet = methodReturnType(fn.retTy, f.name);
 		var retType = (isFallible && errOwner != null) ? "Result<" + rawRet + ", " + errOwner.name + ">" : rawRet;
 		var ret = retType == "()" ? "" : " -> " + retType;
@@ -3151,7 +3155,11 @@ class RustDecl {
 			i = i + 1;
 		}
 		var methodParams = collectMethodTypeParams(fn, classParams);
-		var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
+		var methodBounds:Array<String> = [];
+		for (mp in methodParams) {
+			methodBounds.push(mp + ": Clone");
+		}
+		var genericStr = methodBounds.length > 0 ? "<" + methodBounds.join(", ") + ">" : "";
 
 		var rawRet = if (isCtor) {
 			usesHandleIdentity(cls) ? "Rc<RefCell<Self>>" : "Self";

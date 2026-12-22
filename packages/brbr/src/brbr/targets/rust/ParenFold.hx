@@ -97,6 +97,7 @@ class ParenFold {
 							// parens: bare, the method binds to a trailing
 							// cast type inside the block tail (ParenFold)
 							&& !(k < text.length && text.charAt(k) == ".")
+							&& !(k < text.length && (text.charAt(k) == "<" || text.charAt(k) == ">"))
 							&& !foldChangesGrouping(text, i, close)) {
 							out.add(ltrimInner);
 							i = close + 1;
@@ -110,6 +111,7 @@ class ParenFold {
 							// bare, the method would bind to the cast type
 							// and rustc reads `x as T.m()` (ParenFold)
 							&& !(k < text.length && text.charAt(k) == ".")
+							&& !(k < text.length && (text.charAt(k) == "<" || text.charAt(k) == ">"))
 							&& !foldChangesGrouping(text, i, close)) {
 							out.add(ltrimInner);
 							i = close + 1;
@@ -136,6 +138,7 @@ class ParenFold {
 							&& !hasTopLevelComma(text, i + 1, close);
 						if (!(k < text.length && text.charAt(k) == "(")
 							&& !(k < text.length && text.charAt(k) == ".")
+							&& !(k < text.length && (text.substr(k, 3) == "as " || text.charAt(k) == "<" || text.charAt(k) == ">"))
 							&& (!StringTools.startsWith(ltrimInner, "{") || braceBlockOk)
 							&& !hasTopLevelComma(text, i + 1, close)
 							&& !foldChangesGrouping(text, i, close)) {
@@ -157,6 +160,7 @@ class ParenFold {
 							// pair is the doubled case handled below.
 						} else if (castSuffixAt(ltrim) && !hasTopLevelComma(text, i + 1, close)
 							&& !(k < text.length && text.charAt(k) == ".")
+							&& !(k < text.length && (text.charAt(k) == "<" || text.charAt(k) == ">"))
 							&& !foldChangesGrouping(text, i, close)) {
 							out.add(inner);
 							i = close + 1;
