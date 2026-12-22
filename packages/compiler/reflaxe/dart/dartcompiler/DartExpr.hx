@@ -6473,7 +6473,7 @@ class DartExpr {
                     case TField(_, FStatic(cRef, _)):
                         final cls = cRef.get();
                         final m = cls.module != "" ? cls.module : (cls.pack.length == 0 ? cls.name : cls.pack.join(".") + "." + cls.name);
-                        m == "std.Fs" || m == "std.Env" || m == "std.Process" || m == "std.UStringPlatform" || m == "Std";
+                        m == "std.Fs" || m == "std.Env" || m == "std.Process" || m == "std.UStringPlatform" || m == "Std" || StringTools.endsWith(cls.name, "_Impl_");
                     case _: false;
                 };
                 if (isInlineStatic) {
