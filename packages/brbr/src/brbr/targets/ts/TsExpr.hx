@@ -432,20 +432,25 @@ class TsExpr {
 	 */
 	public function readVarIds(e:IrExpr):Array<Int> {
 		var ids:Array<Int> = [];
-		function walk(x:IrExpr):Void {
+		var stack:Array<IrExpr> = [e];
+		while (stack.length > 0) {
+			var x = stack.pop();
 			switch (x.kind) {
 				case ELocal(v):
 					addUniqueInt(ids, v.id);
 				case EVar(_, init):
 					if (init != null) {
-						walk(init);
+						stack.push(init);
 					}
-					return;
 				case _:
+					var children = ExprNorm.childrenOf(x);
+					var ci = children.length - 1;
+					while (ci >= 0) {
+						stack.push(children[ci]);
+						ci = ci - 1;
+					}
 			}
-			ExprNorm.iterChildren(x, walk);
 		}
-		walk(e);
 		return ids;
 	}
 
@@ -3537,24 +3542,35 @@ class TsExpr {
 	static function quoteString(s:String):String {
 		var out = new StringBuf();
 		out.add('"');
+		var start = 0;
 		var i = 0;
-		while (i < s.length) {
-			var c = s.charAt(i);
-			if (c == '"') {
+		var len = s.length;
+		while (i < len) {
+			var code = s.charCodeAt(i);
+			if (code == 34) {
+				if (i > start) out.add(s.substring(start, i));
 				out.add('\\"');
-			} else if (c == '\\') {
+				start = i + 1;
+			} else if (code == 92) {
+				if (i > start) out.add(s.substring(start, i));
 				out.add('\\\\');
-			} else if (c == '\n') {
+				start = i + 1;
+			} else if (code == 10) {
+				if (i > start) out.add(s.substring(start, i));
 				out.add('\\n');
-			} else if (c == '\r') {
+				start = i + 1;
+			} else if (code == 13) {
+				if (i > start) out.add(s.substring(start, i));
 				out.add('\\r');
-			} else if (c == '\t') {
+				start = i + 1;
+			} else if (code == 9) {
+				if (i > start) out.add(s.substring(start, i));
 				out.add('\\t');
-			} else {
-				out.add(c);
+				start = i + 1;
 			}
 			i = i + 1;
 		}
+		if (len > start) out.add(s.substring(start, len));
 		out.add('"');
 		return out.toString();
 	}

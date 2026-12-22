@@ -144,21 +144,29 @@ class TsImports {
 		if (moduleBase == selfModule) {
 			return;
 		}
-		var group = findAliasGroup(moduleBase);
-		if (group == null) {
-			group = {module: moduleBase, entries: []};
-			aliases.push(group);
+		var gi = -1;
+		var g = 0;
+		while (g < aliases.length) {
+			if (aliases[g].module == moduleBase) {
+				gi = g;
+				break;
+			}
+			g = g + 1;
+		}
+		if (gi < 0) {
+			aliases.push({module: moduleBase, entries: []});
+			gi = aliases.length - 1;
 		}
 		var alias = collisionAlias(moduleBase, name);
 		var i = 0;
-		while (i < group.entries.length) {
-			if (group.entries[i].name == name) {
-				group.entries[i].alias = alias;
+		while (i < aliases[gi].entries.length) {
+			if (aliases[gi].entries[i].name == name) {
+				aliases[gi].entries[i].alias = alias;
 				return;
 			}
 			i = i + 1;
 		}
-		group.entries.push({name: name, alias: alias});
+		aliases[gi].entries.push({name: name, alias: alias});
 	}
 
 	/**
@@ -178,14 +186,17 @@ class TsImports {
 		if (moduleBase == selfModule) {
 			return;
 		}
-		var group = findNameGroup(observedNames, moduleBase);
-		if (group == null) {
-			observedNames.push({module: moduleBase, names: [name]});
-			return;
+		var gi = 0;
+		while (gi < observedNames.length) {
+			if (observedNames[gi].module == moduleBase) {
+				if (observedNames[gi].names.indexOf(name) < 0) {
+					observedNames[gi].names.push(name);
+				}
+				return;
+			}
+			gi = gi + 1;
 		}
-		if (group.names.indexOf(name) < 0) {
-			group.names.push(name);
-		}
+		observedNames.push({module: moduleBase, names: [name]});
 	}
 
 	public function typeName(moduleBase:String, name:String):String {
@@ -333,11 +344,20 @@ class TsImports {
 				+ "; the runtime package must not depend on generated business modules"
 			);
 		}
-		var group = findNameGroup(into, module);
-		if (group == null) {
+		var gi = 0;
+		var found = false;
+		while (gi < into.length) {
+			if (into[gi].module == module) {
+				if (into[gi].names.indexOf(name) < 0) {
+					into[gi].names.push(name);
+				}
+				found = true;
+				break;
+			}
+			gi = gi + 1;
+		}
+		if (!found) {
 			into.push({module: module, names: [name]});
-		} else if (group.names.indexOf(name) < 0) {
-			group.names.push(name);
 		}
 		if (isValue && externBindings != null) {
 			externBindings.note(module, name);

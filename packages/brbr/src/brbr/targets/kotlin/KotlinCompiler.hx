@@ -92,7 +92,7 @@ class KotlinCompiler {
 			var isResident = KotlinImports.isResidentModule(mod.name);
 			var isTestResident = KotlinImports.isTestResidentModule(mod.name);
 
-			var exprRef:Array<Null<KotlinExpr>> = [null];
+			var exprRef = new KotlinExprRef();
 			var hooks = buildExprHooks(exprRef);
 
 			var decl = new KotlinDecl(
@@ -104,7 +104,7 @@ class KotlinCompiler {
 				DefaultArgPass.lastPass
 			);
 			var ktExpr = new KotlinExpr(decl.imports, decl.types, state, view, ctx);
-			exprRef[0] = ktExpr;
+			exprRef.value = ktExpr;
 
 			var parts:Array<String> = [];
 			var hasTestsInMod = false;
@@ -163,12 +163,12 @@ class KotlinCompiler {
 
 			var colliding = decl.imports.findCollidingNames();
 			if (colliding.length > 0) {
-				var exprRef2:Array<Null<KotlinExpr>> = [null];
+				var exprRef2 = new KotlinExprRef();
 				var hooks2 = buildExprHooks(exprRef2);
 				var decl2 = new KotlinDecl(mod.name, state, view, ctx, hooks2, DefaultArgPass.lastPass);
 				decl2.imports.registerCollisions(colliding);
 				var ktExpr2 = new KotlinExpr(decl2.imports, decl2.types, state, view, ctx);
-				exprRef2[0] = ktExpr2;
+				exprRef2.value = ktExpr2;
 				var parts2:Array<String> = [];
 				var di2 = 0;
 				while (di2 < mod.decls.length) {
@@ -671,94 +671,94 @@ class KotlinCompiler {
 		return dot < 0 ? fullName : fullName.substr(0, dot);
 	}
 
-	static function buildExprHooks(exprRef:Array<Null<KotlinExpr>>):brbr.targets.kotlin.KotlinDecl.KotlinExprHooks {
+	static function buildExprHooks(exprRef:KotlinExprRef):brbr.targets.kotlin.KotlinDecl.KotlinExprHooks {
 		return {
 			resetLocalNames: function() {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.resetLocalNames();
 			},
 			reserveName: function(n) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.reserveName(n);
 			},
 			localName: function(v) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.localName(v) : v.name;
 			},
 			bindLocalName: function(v, n) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.bindLocalName(v, n);
 			},
 			boundNameOf: function(v) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.boundNameOf(v) : null;
 			},
 			adoptParamName: function(v, n) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.adoptParamName(v, n);
 			},
 			rawExpression: function(e) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.rawExpression(e) : "";
 			},
 			rawArrayExpression: function(e, w) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.rawArrayExpression(e, w) : "";
 			},
 			topLevelStatements: function(e) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.topLevelStatements(e) : "";
 			},
 			preparedInitializer: function(c, f, e) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.preparedInitializer(c, f, e) : "";
 			},
 			initBlockStatements: function(c, f, fn) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.initBlockStatements(c, f, fn) : {lines: [], assigned: [], superDelegation: null};
 			},
 			functionBody: function(c, f, fn, a) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.functionBody(c, f, fn, a) : [];
 			},
 			returnWidening: function(c, f, fn, a) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.returnWidening(c, f, fn, a) : false;
 			},
 			valueTypeConstructorBody: function(c, f, fn) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.valueTypeConstructorBody(c, f, fn) : [];
 			},
 			valueTypeFunctionBody: function(c, f, fn, r) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.valueTypeFunctionBody(c, f, fn, r) : [];
 			},
 			defaultArgText: function(v, t) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.defaultArgText(v, t) : "";
 			},
 			constValFloatLiteral: function(s) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.constValFloatLiteral(s) : s;
 			},
 			payloadName: function(e, c, i) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.payloadName(e, c, i) : "p" + Std.string(i);
 			},
 			setDecodeBoundary: function(b) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.setDecodeBoundary(b);
 			},
 			setTestRunnerLambda: function(b) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				if (x != null) x.setTestRunnerLambda(b);
 			},
 			isFloatType: function(t) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.isFloatType(t) : false;
 			},
 			isIntOrLongType: function(t) {
-				var x = exprRef[0];
+				var x = exprRef.value;
 				return x != null ? x.isIntOrLongType(t) : false;
 			}
 		};
@@ -776,5 +776,13 @@ class KotlinCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+}
+
+private class KotlinExprRef {
+	public var value:Null<KotlinExpr>;
+
+	public function new() {
+		this.value = null;
 	}
 }

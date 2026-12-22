@@ -197,13 +197,17 @@ class ParenFold {
 	 * strictly tighter than that neighbor.
 	 */
 	static function foldChangesGrouping(text:String, open:Int, close:Int):Bool {
-		final innerLoosest = loosestTopLevelPrecedence(text.substr(open + 1, close - open - 1));
-		if (innerLoosest <= 0) {
-			return false;
-		}
+		final innerText = text.substr(open + 1, close - open - 1);
 		var j = close + 1;
 		while (j < text.length && isSpaceChar(text.charAt(j))) {
 			j++;
+		}
+		if (StringTools.startsWith(StringTools.ltrim(innerText), "{") && j < text.length && successorPrecedence(text, j) > 0) {
+			return true;
+		}
+		final innerLoosest = loosestTopLevelPrecedence(innerText);
+		if (innerLoosest <= 0) {
+			return false;
 		}
 		if (j < text.length) {
 			final succ = successorPrecedence(text, j);

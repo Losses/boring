@@ -315,15 +315,15 @@ class RustType {
 			case _:
 				switch (IrQueries.follow(t, view.symtab)) {
 					case TEnum(fullName, _) if (fullName == root.fullName):
-						"Box<" + shortNameOf(root.fullName) + ">";
+						"std::rc::Rc<" + shortNameOf(root.fullName) + ">";
 					case TEnum(_, _) if (typeReachesEnumDirectly(root, t, [])):
-						"Box<" + of(t) + ">";
+						"std::rc::Rc<" + of(t) + ">";
 					case TClass(fullName, params) if (fullName == "Array" && params.length == 1):
 						"Vec<" + of(params[0]) + ">";
 					case TClass(_, _) if (typeReachesEnumDirectly(root, t, [])):
-						"Box<" + of(t) + ">";
+						"std::rc::Rc<" + of(t) + ">";
 					case TAnon(_, _) if (typeReachesEnumDirectly(root, t, [])):
-						"Box<" + of(t) + ">";
+						"std::rc::Rc<" + of(t) + ">";
 					case _:
 						of(t);
 				}
@@ -331,11 +331,11 @@ class RustType {
 	}
 
 	public function isBoxedEnumField(t:IrType, root:IrEnumDecl):Bool {
-		return StringTools.startsWith(recursiveEnumField(t, root), "Box<");
+		return StringTools.startsWith(recursiveEnumField(t, root), "std::rc::Rc<");
 	}
 
 	public function isOptionBoxedEnumField(t:IrType, root:IrEnumDecl):Bool {
-		return StringTools.startsWith(recursiveEnumField(t, root), "Option<Box<");
+		return StringTools.startsWith(recursiveEnumField(t, root), "Option<std::rc::Rc<");
 	}
 
 	public function recursiveClassField(t:IrType, root:IrClassDecl):String {

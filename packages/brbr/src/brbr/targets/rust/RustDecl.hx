@@ -3314,7 +3314,7 @@ class RustDecl {
 			var hi = 0;
 			while (hi < hoistedNames.length) {
 				var hExpr = hoistedExprs[hi];
-				var isBareIdent = hExpr.length > 0 && ~/^[a-z_][a-zA-Z0-9_]*$/.match(hExpr);
+				var isBareIdent = hExpr.length > 0 && hExpr != "true" && hExpr != "false" && ~/^[a-z_][a-zA-Z0-9_]*$/.match(hExpr);
 				if (isBareIdent) {
 					var reusedLater = false;
 					var hj = hi + 1;
@@ -3371,20 +3371,46 @@ class RustDecl {
 		hoistedExprs:Array<String>
 	):Null<String> {
 		var prefix = "__this.borrow_mut()." + cfName + " = ";
+		var rhsWrapPrefix = "{ let __rhs = ";
+		var rhsWrapSuffix = "; __this.borrow_mut()." + cfName + " = __rhs; };";
 		var ri = 0;
 		while (ri < remainingBody.length) {
 			var stmt = StringTools.trim(remainingBody[ri]);
+			var rhs:Null<String> = null;
 			if (StringTools.startsWith(stmt, prefix) && StringTools.endsWith(stmt, ";")) {
-				var rhs = stmt.substr(prefix.length, stmt.length - prefix.length - 1);
+				rhs = stmt.substr(prefix.length, stmt.length - prefix.length - 1);
+			} else if (StringTools.startsWith(stmt, rhsWrapPrefix) && StringTools.endsWith(stmt, rhsWrapSuffix)) {
+				rhs = stmt.substr(rhsWrapPrefix.length, stmt.length - rhsWrapPrefix.length - rhsWrapSuffix.length);
+			}
+			if (rhs != null) {
 				var di = 0;
 				while (di < hoistedNames.length) {
 					var dep = hoistedNames[di];
 					var depExpr = hoistedExprs[di];
 					if (depExpr.indexOf("__this") < 0) {
+						rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + dep + ".clone(); __v }", depExpr);
 						rhs = StringTools.replace(rhs, "__this.borrow()." + dep + ".clone()", depExpr);
 						rhs = StringTools.replace(rhs, "__this.borrow()." + dep, depExpr);
 					}
 					di = di + 1;
+				}
+				var rj = 0;
+				while (rj < ri) {
+					var prevStmt = StringTools.trim(remainingBody[rj]);
+					var prevPrefix = "__this.borrow_mut().";
+					if (StringTools.startsWith(prevStmt, prevPrefix) && StringTools.endsWith(prevStmt, ";")) {
+						var eqIdx = prevStmt.indexOf(" = ");
+						if (eqIdx > prevPrefix.length) {
+							var pDep = prevStmt.substr(prevPrefix.length, eqIdx - prevPrefix.length);
+							var pExpr = prevStmt.substr(eqIdx + 3, prevStmt.length - eqIdx - 4);
+							if (pDep.indexOf(".") < 0 && pDep.indexOf("[") < 0 && pExpr.indexOf("__this") < 0) {
+								rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + pDep + ".clone(); __v }", pExpr);
+								rhs = StringTools.replace(rhs, "__this.borrow()." + pDep + ".clone()", pExpr);
+								rhs = StringTools.replace(rhs, "__this.borrow()." + pDep, pExpr);
+							}
+						}
+					}
+					rj = rj + 1;
 				}
 				var someIdx = rhs.indexOf("Some({");
 				while (someIdx >= 0) {

@@ -29,10 +29,15 @@ typedef FieldExprEntry = {
 	expr:Null<IrExpr>
 }
 
+typedef MethodRef = {
+	final key:String;
+	final cls:Null<IrClassDecl>;
+	final cf:IrField;
+	final isStatic:Bool;
+};
+
 typedef ForwardedArgEdge = {
-	final calleeCls:Null<IrClassDecl>;
-	final calleeField:IrField;
-	final calleeIsStatic:Bool;
+	final calleeRefId:Int;
 	final calleeParamName:String;
 	final isArrayOrMutRef:Bool;
 };
@@ -59,7 +64,7 @@ typedef MethodMutationFacts = {
 	final mutatedParams:Array<String>;
 	final forwardedEdges:Array<ForwardedArgListEntry>;
 	final selfMutated:Bool;
-	final selfCallEdges:Array<{cls:Null<IrClassDecl>, cf:IrField}>;
+	final selfCallEdges:Array<Int>;
 };
 
 typedef MutationFactsEntry = {
@@ -123,6 +128,8 @@ class RustOwnershipSummary {
 
 	var receiverMutationVisiting:Array<String>;
 	var argMutationVisiting:Array<String>;
+	var methodRefKeys:Array<String>;
+	var methodRefs:Array<MethodRef>;
 	var tornOffScanned:Bool;
 
 	public function new(symtab:IrSymtab, hooks:OwnershipSummaryHooks) {
@@ -145,6 +152,8 @@ class RustOwnershipSummary {
 		this.tornOffMethods = [];
 		this.receiverMutationVisiting = [];
 		this.argMutationVisiting = [];
+		this.methodRefKeys = [];
+		this.methodRefs = [];
 		this.tornOffScanned = false;
 	}
 
@@ -166,6 +175,8 @@ class RustOwnershipSummary {
 		tornOffMethods = [];
 		receiverMutationVisiting = [];
 		argMutationVisiting = [];
+		methodRefKeys = [];
+		methodRefs = [];
 		tornOffScanned = false;
 	}
 
@@ -212,11 +223,13 @@ class RustOwnershipSummary {
 	}
 
 	static function storeBool(table:Array<BoolEntry>, key:String, value:Bool):Void {
-		for (entry in table) {
-			if (entry.key == key) {
-				entry.value = value;
+		var i = 0;
+		while (i < table.length) {
+			if (table[i].key == key) {
+				table[i].value = value;
 				return;
 			}
+			i = i + 1;
 		}
 		table.push({key: key, value: value});
 	}
@@ -231,11 +244,13 @@ class RustOwnershipSummary {
 	}
 
 	static function storeIntArray(table:Array<IntArrayEntry>, key:String, value:Array<Int>):Void {
-		for (entry in table) {
-			if (entry.key == key) {
-				entry.value = value;
+		var i = 0;
+		while (i < table.length) {
+			if (table[i].key == key) {
+				table[i].value = value;
 				return;
 			}
+			i = i + 1;
 		}
 		table.push({key: key, value: value});
 	}
@@ -569,12 +584,39 @@ class RustOwnershipSummary {
 		return null;
 	}
 
+	function internMethodRef(cls:Null<IrClassDecl>, cf:IrField, isStatic:Bool):Int {
+		final key = cls != null ? methodKey(cls, cf, isStatic) : fieldPosKey(cf);
+		final idx = methodRefKeys.indexOf(key);
+		if (idx >= 0) {
+			return idx;
+		}
+		final id = methodRefs.length;
+		methodRefKeys.push(key);
+		methodRefs.push({key: key, cls: cls, cf: cf, isStatic: isStatic});
+		return id;
+	}
+
+	static function sameForwardedEdge(a:ForwardedArgEdge, b:ForwardedArgEdge):Bool {
+		return a.calleeRefId == b.calleeRefId
+			&& a.calleeParamName == b.calleeParamName
+			&& a.isArrayOrMutRef == b.isArrayOrMutRef;
+	}
+
 	static function addForwardedEdge(list:Array<ForwardedArgListEntry>, paramName:String, edge:ForwardedArgEdge):Void {
-		for (entry in list) {
-			if (entry.key == paramName) {
-				entry.edges.push(edge);
+		var i = 0;
+		while (i < list.length) {
+			if (list[i].key == paramName) {
+				var j = 0;
+				while (j < list[i].edges.length) {
+					if (sameForwardedEdge(list[i].edges[j], edge)) {
+						return;
+					}
+					j = j + 1;
+				}
+				list[i].edges.push(edge);
 				return;
 			}
+			i = i + 1;
 		}
 		list.push({key: paramName, edges: [edge]});
 	}
@@ -588,12 +630,20 @@ class RustOwnershipSummary {
 		final mutatedParams:Array<String> = [];
 		final forwardedEdges:Array<ForwardedArgListEntry> = [];
 		var selfMutated = false;
-		final selfCallEdges:Array<{cls:Null<IrClassDecl>, cf:IrField}> = [];
+		final selfCallEdges:Array<Int> = [];
 		final selfCallSeen:Array<String> = [];
 
 		function walk(e:IrExpr):Void {
 			switch (e.kind) {
-				case EBinOp(BOAssign | BOAssignOp(_), l, _) | EUnOp(UOIncrement | UODecrement, _, l):
+				case EBinOp(BOAssign | BOAssignOp(_), l, _):
+					final r = rootLocalName(l);
+					if (r != null) {
+						addUnique(mutatedParams, r);
+					}
+					if (!selfMutated && ownFieldRoot(l)) {
+						selfMutated = true;
+					}
+				case EUnOp(UOIncrement | UODecrement, _, l):
 					final r = rootLocalName(l);
 					if (r != null) {
 						addUnique(mutatedParams, r);
@@ -607,15 +657,17 @@ class RustOwnershipSummary {
 							final resolved = resolveFieldTarget(subj, fieldName, isStatic);
 							if (resolved != null) {
 								final calleeParams = funcParamsOf(resolved.cf, symtab);
+								var refId = -1;
 								if (calleeParams != null) {
 									for (i in 0...args.length) {
 										if (i < calleeParams.length) {
 											final r = rootLocalName(args[i]);
 											if (r != null && mutatedParams.indexOf(r) < 0 && isArrayOrMutRefType(calleeParams[i].ty)) {
+												if (refId < 0) {
+													refId = internMethodRef(resolved.cls, resolved.cf, isStatic);
+												}
 												addForwardedEdge(forwardedEdges, r, {
-													calleeCls: resolved.cls,
-													calleeField: resolved.cf,
-													calleeIsStatic: isStatic,
+													calleeRefId: refId,
 													calleeParamName: calleeParams[i].name,
 													isArrayOrMutRef: true
 												});
@@ -634,10 +686,11 @@ class RustOwnershipSummary {
 										if (isKnownMutatingMethodName(resolved.cf.name) || hooks.isMutatingTraitMethod(ifaceKey)) {
 											addUnique(mutatedParams, rSubj);
 										} else {
+											if (refId < 0) {
+												refId = internMethodRef(resolved.cls, resolved.cf, false);
+											}
 											addForwardedEdge(forwardedEdges, rSubj, {
-												calleeCls: resolved.cls,
-												calleeField: resolved.cf,
-												calleeIsStatic: false,
+												calleeRefId: refId,
 												calleeParamName: "",
 												isArrayOrMutRef: false
 											});
@@ -650,7 +703,10 @@ class RustOwnershipSummary {
 											final ek = methodKey(resolved.cls, resolved.cf, false);
 											if (selfCallSeen.indexOf(ek) < 0) {
 												selfCallSeen.push(ek);
-												selfCallEdges.push({cls: resolved.cls, cf: resolved.cf});
+												if (refId < 0) {
+													refId = internMethodRef(resolved.cls, resolved.cf, false);
+												}
+												selfCallEdges.push(refId);
 											}
 										}
 									}
@@ -681,13 +737,38 @@ class RustOwnershipSummary {
 		return facts;
 	}
 
-	public function fieldWritesReceiver(cf:IrField, ?cls:IrClassDecl, ?cycleFlag:Array<Bool>):Bool {
+	function fieldExprByRef(refId:Int):Null<IrExpr> {
+		final key = methodRefKeys[refId];
+		for (entry in fieldExprCache) {
+			if (entry.key == key) {
+				return entry.expr;
+			}
+		}
+		final mref = methodRefs[refId];
+		return fieldExpr(mref.cls, mref.cf, mref.isStatic);
+	}
+
+	function fieldWritesReceiverByRef(refId:Int, flag:Array<Bool>):Bool {
+		final key = methodRefKeys[refId];
+		final cached = lookupBool(fieldWritesReceiverCache, key);
+		if (cached != null) {
+			return cached;
+		}
+		final mref = methodRefs[refId];
+		return fieldWritesReceiverRec(mref.cf, mref.cls, flag);
+	}
+
+	public function fieldWritesReceiver(cf:IrField, ?cls:IrClassDecl):Bool {
+		final flag:Array<Bool> = [false];
+		return fieldWritesReceiverRec(cf, cls, flag);
+	}
+
+	function fieldWritesReceiverRec(cf:IrField, cls:Null<IrClassDecl>, flag:Array<Bool>):Bool {
 		final key = cls != null ? methodKey(cls, cf, false) : fieldPosKey(cf);
 		final cached = lookupBool(fieldWritesReceiverCache, key);
 		if (cached != null) {
 			return cached;
 		}
-		final flag = cycleFlag != null ? cycleFlag : [false];
 		if (receiverMutationVisiting.indexOf(key) >= 0) {
 			flag[0] = true;
 			return false;
@@ -703,8 +784,8 @@ class RustOwnershipSummary {
 		final facts = collectMutationFacts(body, key);
 		var mutates = facts.selfMutated;
 		if (!mutates) {
-			for (edge in facts.selfCallEdges) {
-				if (fieldWritesReceiver(edge.cf, edge.cls, flag)) {
+			for (refId in facts.selfCallEdges) {
+				if (fieldWritesReceiverByRef(refId, flag)) {
 					mutates = true;
 					break;
 				}
@@ -728,8 +809,9 @@ class RustOwnershipSummary {
 		if (facts.selfMutated) {
 			return true;
 		}
-		for (edge in facts.selfCallEdges) {
-			if (fieldWritesReceiver(edge.cf, edge.cls)) {
+		final flag:Array<Bool> = [false];
+		for (refId in facts.selfCallEdges) {
+			if (fieldWritesReceiverByRef(refId, flag)) {
 				return true;
 			}
 		}
@@ -740,13 +822,26 @@ class RustOwnershipSummary {
 		body:Null<IrExpr>,
 		name:String,
 		depth:Int = 0,
-		?cacheKey:String,
-		?cycleFlag:Array<Bool>
+		?cacheKey:String
 	):Bool {
 		if (body == null) {
 			return false;
 		}
-		final flag = cycleFlag != null ? cycleFlag : [false];
+		final flag:Array<Bool> = [false];
+		final fKeys:Array<String> = [];
+		final fDepths:Array<Int> = [];
+		return argIsMutatedRec(body, name, depth, cacheKey, flag, fKeys, fDepths);
+	}
+
+	function argIsMutatedRec(
+		body:IrExpr,
+		name:String,
+		depth:Int,
+		cacheKey:Null<String>,
+		flag:Array<Bool>,
+		fKeys:Array<String>,
+		fDepths:Array<Int>
+	):Bool {
 		if (depth > 8) {
 			flag[0] = true;
 			return false;
@@ -761,6 +856,11 @@ class RustOwnershipSummary {
 			flag[0] = true;
 			return false;
 		}
+		final fIdx = fKeys.indexOf(memoKey);
+		if (fIdx >= 0 && fDepths[fIdx] <= depth) {
+			flag[0] = true;
+			return false;
+		}
 		final savedCycle = flag[0];
 		flag[0] = false;
 		argMutationVisiting.push(memoKey);
@@ -771,12 +871,12 @@ class RustOwnershipSummary {
 			if (edges != null) {
 				for (edge in edges) {
 					if (edge.isArrayOrMutRef) {
-						final calleeRaw = fieldExpr(edge.calleeCls, edge.calleeField, edge.calleeIsStatic);
-						if (calleeRaw != null && argIsMutated(calleeRaw, edge.calleeParamName, depth + 1, null, flag)) {
+						final calleeRaw = fieldExprByRef(edge.calleeRefId);
+						if (calleeRaw != null && argIsMutatedRec(calleeRaw, edge.calleeParamName, depth + 1, null, flag, fKeys, fDepths)) {
 							found = true;
 							break;
 						}
-					} else if (fieldWritesReceiver(edge.calleeField, edge.calleeCls, flag)) {
+					} else if (fieldWritesReceiverByRef(edge.calleeRefId, flag)) {
 						found = true;
 						break;
 					}
@@ -786,8 +886,17 @@ class RustOwnershipSummary {
 		final hitCycle = flag[0];
 		flag[0] = savedCycle || hitCycle;
 		argMutationVisiting.remove(memoKey);
-		if (found || (depth == 0 && !hitCycle)) {
+		if (found || !hitCycle) {
 			storeBool(argIsMutatedCache, memoKey, found);
+		} else if (!found) {
+			if (fIdx >= 0) {
+				if (depth < fDepths[fIdx]) {
+					fDepths[fIdx] = depth;
+				}
+			} else {
+				fKeys.push(memoKey);
+				fDepths.push(depth);
+			}
 		}
 		return found;
 	}
@@ -929,12 +1038,30 @@ class RustOwnershipSummary {
 		return null;
 	}
 
+	static function sameStructForward(a:StructForwardEdge, b:StructForwardEdge):Bool {
+		return a.calleeCls.fullName == b.calleeCls.fullName
+			&& a.calleeIsStatic == b.calleeIsStatic
+			&& a.calleeParamName == b.calleeParamName
+			&& a.calleeField.name == b.calleeField.name
+			&& a.calleeField.span.fileIdx == b.calleeField.span.fileIdx
+			&& a.calleeField.span.start == b.calleeField.span.start;
+	}
+
 	static function addStructForward(list:Array<StructForwardListEntry>, paramName:String, edge:StructForwardEdge):Void {
-		for (entry in list) {
-			if (entry.key == paramName) {
-				entry.edges.push(edge);
+		var i = 0;
+		while (i < list.length) {
+			if (list[i].key == paramName) {
+				var j = 0;
+				while (j < list[i].edges.length) {
+					if (sameStructForward(list[i].edges[j], edge)) {
+						return;
+					}
+					j = j + 1;
+				}
+				list[i].edges.push(edge);
 				return;
 			}
+			i = i + 1;
 		}
 		list.push({key: paramName, edges: [edge]});
 	}

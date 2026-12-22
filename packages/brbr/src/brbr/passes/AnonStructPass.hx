@@ -11,6 +11,7 @@ import bir.IrAst.IrFunc;
 import bir.IrAst.IrObjectField;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrSwitchCase;
+import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrModule;
@@ -65,9 +66,11 @@ class AnonStructPass {
 			lastReplacedCount = 0;
 			return;
 		}
-		var stats = runProgram(view.program);
-		lastSynthesizedCount = stats.synthesizedTypedefs;
-		lastReplacedCount = stats.replacedAnonRefs;
+		var pass = new AnonStructPass(view.program);
+		pass.execute();
+		view.program = pass.program;
+		lastSynthesizedCount = pass.synthesizedCount;
+		lastReplacedCount = pass.replacedCount;
 	}
 
 	public static function runProgram(program:IrProgram):AnonStructStats {
@@ -81,7 +84,15 @@ class AnonStructPass {
 		};
 	}
 
-	final program:IrProgram;
+	public static function runAndReturn(program:IrProgram):IrProgram {
+		var pass = new AnonStructPass(program);
+		pass.execute();
+		lastSynthesizedCount = pass.synthesizedCount;
+		lastReplacedCount = pass.replacedCount;
+		return pass.program;
+	}
+
+	var program:IrProgram;
 	final existingNames:Array<String>;
 	final cache:Array<AnonStructCacheEntry>;
 	final moduleOrders:Array<ModuleOrderEntry>;
@@ -193,83 +204,96 @@ class AnonStructPass {
 			var origLen = mod.decls.length;
 			var di = 0;
 			while (di < origLen) {
-				switch (mod.decls[di]) {
-					case IDClass(d) | IDInterface(d):
-						rewriteClass(d);
+				var updatedDecl = switch (program.modules[mi].decls[di]) {
+					case IDClass(d):
+						IDClass(rewriteClass(d));
+					case IDInterface(d):
+						IDInterface(rewriteClass(d));
 					case IDEnum(d):
-						rewriteEnum(d);
+						IDEnum(rewriteEnum(d));
 					case IDAbstract(d):
-						rewriteTypeParams(d.typeParams);
+						d.typeParams = rewriteTypeParams(d.typeParams);
 						d.underlying = rewriteType(d.underlying, false);
-						rewriteTypeArray(d.fromTypes);
-						rewriteTypeArray(d.toTypes);
-						rewriteFields(d.fields);
-						rewriteFields(d.statics);
+						d.fromTypes = rewriteTypeArray(d.fromTypes);
+						d.toTypes = rewriteTypeArray(d.toTypes);
+						d.fields = rewriteFields(d.fields);
+						d.statics = rewriteFields(d.statics);
+						IDAbstract(d);
 					case IDTypedef(d):
-						rewriteTypeParams(d.typeParams);
+						d.typeParams = rewriteTypeParams(d.typeParams);
 						d.target = rewriteType(d.target, true);
-				}
+						IDTypedef(d);
+				};
+				program.modules[mi].decls[di] = updatedDecl;
 				di = di + 1;
 			}
 			mi = mi + 1;
 		}
 	}
 
-	function rewriteClass(d:IrClassDecl):Void {
+	function rewriteClass(d:IrClassDecl):IrClassDecl {
 		currentSpan = d.span;
-		rewriteTypeParams(d.typeParams);
+		d.typeParams = rewriteTypeParams(d.typeParams);
 		if (d.superClass != null) {
 			d.superClass = rewriteType(d.superClass, false);
 		}
-		rewriteTypeArray(d.interfaces);
+		d.interfaces = rewriteTypeArray(d.interfaces);
 		if (d.ctor != null) {
-			rewriteField(d.ctor);
+			d.ctor = rewriteField(d.ctor);
 		}
-		rewriteFields(d.fields);
-		rewriteFields(d.statics);
+		d.fields = rewriteFields(d.fields);
+		d.statics = rewriteFields(d.statics);
+		return d;
 	}
 
-	function rewriteEnum(d:IrEnumDecl):Void {
+	function rewriteEnum(d:IrEnumDecl):IrEnumDecl {
 		currentSpan = d.span;
-		rewriteTypeParams(d.typeParams);
+		d.typeParams = rewriteTypeParams(d.typeParams);
 		var ci = 0;
 		while (ci < d.ctors.length) {
 			var c = d.ctors[ci];
 			c.ty = rewriteType(c.ty, false);
 			var ai = 0;
 			while (ai < c.args.length) {
-				rewriteVar(c.args[ai]);
+				c.args[ai] = rewriteVar(c.args[ai]);
 				ai = ai + 1;
 			}
+			d.ctors[ci] = c;
 			ci = ci + 1;
 		}
+		return d;
 	}
 
-	function rewriteTypeParams(typeParams:Array<IrTypeParamInfo>):Void {
+	function rewriteTypeParams(typeParams:Array<IrTypeParamInfo>):Array<IrTypeParamInfo> {
 		var i = 0;
 		while (i < typeParams.length) {
-			rewriteTypeArray(typeParams[i].constraints);
+			var tp = typeParams[i];
+			tp.constraints = rewriteTypeArray(tp.constraints);
+			typeParams[i] = tp;
 			i = i + 1;
 		}
+		return typeParams;
 	}
 
-	function rewriteTypeArray(items:Array<IrType>):Void {
+	function rewriteTypeArray(items:Array<IrType>):Array<IrType> {
 		var i = 0;
 		while (i < items.length) {
 			items[i] = rewriteType(items[i], false);
 			i = i + 1;
 		}
+		return items;
 	}
 
-	function rewriteFields(fields:Array<IrField>):Void {
+	function rewriteFields(fields:Array<IrField>):Array<IrField> {
 		var i = 0;
 		while (i < fields.length) {
-			rewriteField(fields[i]);
+			fields[i] = rewriteField(fields[i]);
 			i = i + 1;
 		}
+		return fields;
 	}
 
-	function rewriteField(field:IrField):Void {
+	function rewriteField(field:IrField):IrField {
 		currentSpan = field.span;
 		field.ty = rewriteType(field.ty, false);
 		if (field.init != null) {
@@ -278,24 +302,27 @@ class AnonStructPass {
 		switch (field.kind) {
 			case IFKVar(_, _):
 			case IFKMethod(func):
-				rewriteFunc(func);
+				field.kind = IFKMethod(rewriteFunc(func));
 		}
+		return field;
 	}
 
-	function rewriteFunc(func:IrFunc):Void {
+	function rewriteFunc(func:IrFunc):IrFunc {
 		var ai = 0;
 		while (ai < func.args.length) {
-			rewriteVar(func.args[ai]);
+			func.args[ai] = rewriteVar(func.args[ai]);
 			ai = ai + 1;
 		}
 		func.retTy = rewriteType(func.retTy, false);
 		if (func.body != null) {
 			func.body = rewriteExpr(func.body);
 		}
+		return func;
 	}
 
-	function rewriteVar(v:IrVar):Void {
+	function rewriteVar(v:IrVar):IrVar {
 		v.ty = rewriteType(v.ty, false);
+		return v;
 	}
 
 	function rewriteExpr(e:IrExpr):IrExpr {
@@ -304,8 +331,7 @@ class AnonStructPass {
 			case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
 				e.kind;
 			case ELocal(v):
-				rewriteVar(v);
-				ELocal(v);
+				ELocal(rewriteVar(v));
 			case EArray(target, index):
 				EArray(rewriteExpr(target), rewriteExpr(index));
 			case EBinOp(op, lhs, rhs):
@@ -320,18 +346,15 @@ class AnonStructPass {
 				var nextParams = mapTypeArray(typeParams);
 				ENew(classFullName, nextParams, rewriteExprArray(args));
 			case EFunction(func):
-				rewriteFunc(func);
-				EFunction(func);
+				EFunction(rewriteFunc(func));
 			case EVar(v, init):
-				rewriteVar(v);
-				EVar(v, init != null ? rewriteExpr(init) : null);
+				EVar(rewriteVar(v), init != null ? rewriteExpr(init) : null);
 			case EBlock(stmts):
 				EBlock(rewriteExprArray(stmts));
 			case EIf(cond, thenBranch, elseBranch):
 				EIf(rewriteExpr(cond), rewriteExpr(thenBranch), elseBranch != null ? rewriteExpr(elseBranch) : null);
 			case ERangeFor(iterVar, startExpr, endExpr, body):
-				rewriteVar(iterVar);
-				ERangeFor(iterVar, rewriteExpr(startExpr), rewriteExpr(endExpr), rewriteExpr(body));
+				ERangeFor(rewriteVar(iterVar), rewriteExpr(startExpr), rewriteExpr(endExpr), rewriteExpr(body));
 			case EWhile(cond, body, isDoWhile):
 				EWhile(rewriteExpr(cond), rewriteExpr(body), isDoWhile);
 			case ESwitch(subject, cases, defaultBody, isExhaustive):
@@ -352,9 +375,8 @@ class AnonStructPass {
 				var i = 0;
 				while (i < catches.length) {
 					var c = catches[i];
-					rewriteVar(c.local);
 					nextCatches.push({
-						local: c.local,
+						local: rewriteVar(c.local),
 						body: rewriteExpr(c.body),
 						span: c.span
 					});
@@ -515,7 +537,7 @@ class AnonStructPass {
 			declOrder: declOrder,
 			span: currentSpan
 		};
-		mod.decls.push(IDTypedef(decl));
+		program.modules[targetModIdx].decls.push(IDTypedef(decl));
 		existingNames.push(fullName);
 		synthesizedCount = synthesizedCount + 1;
 

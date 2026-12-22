@@ -4,6 +4,7 @@ import bir.IrAst.IrBinOp;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrUnOp;
 import bir.IrModule.IrProgram;
 import brbr.ir.IrView;
@@ -21,46 +22,80 @@ class DeadLocalPass {
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
 		var writeGuard = ctx.definedValue("dart_dead_local_ablate") != "WriteGuard";
-		lastDroppedCount = rewriteProgram(view.program, writeGuard);
+		var res = rewriteProgramReturning(view.program, writeGuard);
+		view.program = res.program;
+		lastDroppedCount = res.dropped;
 	}
 
 	public static function rewriteProgram(program:IrProgram, writeGuard:Bool = true):Int {
+		return rewriteProgramReturning(program, writeGuard).dropped;
+	}
+
+	public static function rewriteProgramReturning(program:IrProgram, writeGuard:Bool = true):{program:IrProgram, dropped:Int} {
 		var dropped = 0;
 		var mi = 0;
 		while (mi < program.modules.length) {
-			var decls = program.modules[mi].decls;
 			var di = 0;
-			while (di < decls.length) {
-				switch (decls[di]) {
-					case IDClass(d) | IDInterface(d):
+			while (di < program.modules[mi].decls.length) {
+				var updated = switch (program.modules[mi].decls[di]) {
+					case IDClass(d):
 						if (d.ctor != null) {
-							dropped = dropped + rewriteField(d.ctor, writeGuard);
+							var cr = rewriteField(d.ctor, writeGuard);
+							d.ctor = cr.field;
+							dropped = dropped + cr.dropped;
 						}
-						dropped = dropped + rewriteFields(d.fields, writeGuard);
-						dropped = dropped + rewriteFields(d.statics, writeGuard);
+						var fr = rewriteFields(d.fields, writeGuard);
+						d.fields = fr.fields;
+						dropped = dropped + fr.dropped;
+						var sr = rewriteFields(d.statics, writeGuard);
+						d.statics = sr.fields;
+						dropped = dropped + sr.dropped;
+						IDClass(d);
+					case IDInterface(d):
+						if (d.ctor != null) {
+							var cr = rewriteField(d.ctor, writeGuard);
+							d.ctor = cr.field;
+							dropped = dropped + cr.dropped;
+						}
+						var fr = rewriteFields(d.fields, writeGuard);
+						d.fields = fr.fields;
+						dropped = dropped + fr.dropped;
+						var sr = rewriteFields(d.statics, writeGuard);
+						d.statics = sr.fields;
+						dropped = dropped + sr.dropped;
+						IDInterface(d);
 					case IDAbstract(d):
-						dropped = dropped + rewriteFields(d.fields, writeGuard);
-						dropped = dropped + rewriteFields(d.statics, writeGuard);
-					case IDEnum(_) | IDTypedef(_):
-				}
+						var fr = rewriteFields(d.fields, writeGuard);
+						d.fields = fr.fields;
+						dropped = dropped + fr.dropped;
+						var sr = rewriteFields(d.statics, writeGuard);
+						d.statics = sr.fields;
+						dropped = dropped + sr.dropped;
+						IDAbstract(d);
+					case other:
+						other;
+				};
+				program.modules[mi].decls[di] = updated;
 				di = di + 1;
 			}
 			mi = mi + 1;
 		}
-		return dropped;
+		return {program: program, dropped: dropped};
 	}
 
-	static function rewriteFields(fields:Array<IrField>, writeGuard:Bool):Int {
+	static function rewriteFields(fields:Array<IrField>, writeGuard:Bool):{fields:Array<IrField>, dropped:Int} {
 		var dropped = 0;
 		var i = 0;
 		while (i < fields.length) {
-			dropped = dropped + rewriteField(fields[i], writeGuard);
+			var r = rewriteField(fields[i], writeGuard);
+			fields[i] = r.field;
+			dropped = dropped + r.dropped;
 			i = i + 1;
 		}
-		return dropped;
+		return {fields: fields, dropped: dropped};
 	}
 
-	static function rewriteField(field:IrField, writeGuard:Bool):Int {
+	static function rewriteField(field:IrField, writeGuard:Bool):{field:IrField, dropped:Int} {
 		var dropped = 0;
 		switch (field.kind) {
 			case IFKVar(_, _):
@@ -69,10 +104,11 @@ class DeadLocalPass {
 					var writeOnlyLocals:Array<Int> = [];
 					var res = rewriteExprWithState(func.body, writeGuard, writeOnlyLocals, null);
 					func.body = res.expr;
+					field.kind = IFKMethod(func);
 					dropped = res.dropped;
 				}
 		}
-		return dropped;
+		return {field: field, dropped: dropped};
 	}
 
 	public static function filterStmts(

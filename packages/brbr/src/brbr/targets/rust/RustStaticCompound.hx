@@ -296,19 +296,21 @@ class RustStaticCompound {
 			return;
 		}
 		for (path in pathsReadBy(value, state, symtab, isShared)) {
-			var entry:Null<TaintedPathEntry> = null;
-			for (t in state.tainted) {
-				if (t.path == path) {
-					entry = t;
+			var idx = -1;
+			var i = 0;
+			while (i < state.tainted.length) {
+				if (state.tainted[i].path == path) {
+					idx = i;
 					break;
 				}
+				i = i + 1;
 			}
-			if (entry == null) {
-				entry = {path: path, localIds: []};
-				state.tainted.push(entry);
+			if (idx < 0) {
+				idx = state.tainted.length;
+				state.tainted.push({path: path, localIds: []});
 			}
-			if (entry.localIds.indexOf(id) < 0) {
-				entry.localIds.push(id);
+			if (state.tainted[idx].localIds.indexOf(id) < 0) {
+				state.tainted[idx].localIds.push(id);
 			}
 		}
 	}

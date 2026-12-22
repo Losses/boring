@@ -125,7 +125,7 @@ class BrbrCli {
 		}
 
 		if (targetName != "ts") {
-			AnonStructPass.runProgram(program);
+			program = AnonStructPass.runAndReturn(program);
 		}
 
 		var ctx = new CompileContext(

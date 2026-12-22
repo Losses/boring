@@ -365,7 +365,7 @@ class RustBackendTests {
 			ECall(mkExpr(EField(mkExpr(ELocal(arrVar), arrVar.ty), "push", false), ANY), [mkExpr(EConst(ICInt(42)), INT32)]),
 			TVoid
 		);
-		assert(expr.rawExpression(push) == "items.push(42)", "RustExpr lowers Array.push");
+		assert(expr.rawExpression(push) == "{ let __push_v = 42; items.push(__push_v); }", "RustExpr lowers Array.push");
 
 		// Cast lowering via RustConversions (zero `as`)
 		var castExpr = mkExpr(ECast(mkExpr(EConst(ICFloat("3.7")), F64), INT32, CKNumericConvert), INT32);
@@ -441,7 +441,7 @@ class RustBackendTests {
 			INT32
 		);
 		var swOut = expr.rawExpression(sw);
-		assert(contains(swOut, "match c"), "RustExpr emits match on enum");
+		assert(contains(swOut, "match &c"), "RustExpr emits match on enum");
 		assert(contains(swOut, "Color::Red"), "RustExpr emits Color::Red pattern");
 	}
 

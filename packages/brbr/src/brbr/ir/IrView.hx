@@ -37,12 +37,22 @@ typedef SourcePosInfo = {
  * backed by sorted Arrays (zero `haxe.ds.Map`, zero `haxe.macro.*`).
  */
 class IrView {
-	public final program:IrProgram;
+	public var program:IrProgram;
 	public final symtab:IrSymtab;
+	var fileIdxs:Array<Int>;
+	var filePaths:Array<String>;
 
 	public function new(program:IrProgram) {
 		this.program = program;
 		this.symtab = IrSymtab.fromProgram(program);
+		this.fileIdxs = [];
+		this.filePaths = [];
+		var i = 0;
+		while (i < program.modules.length) {
+			this.fileIdxs.push(program.modules[i].fileIdx);
+			this.filePaths.push(program.modules[i].filePath);
+			i = i + 1;
+		}
 	}
 
 	/** Follows named typedef aliases without erasing nominal identity from the original IrType. */
@@ -152,9 +162,9 @@ class IrView {
 	public function getPosInfos(span:IrSpan):SourcePosInfo {
 		var file = "";
 		var i = 0;
-		while (i < program.modules.length) {
-			if (program.modules[i].fileIdx == span.fileIdx) {
-				file = program.modules[i].filePath;
+		while (i < fileIdxs.length) {
+			if (fileIdxs[i] == span.fileIdx) {
+				file = filePaths[i];
 				break;
 			}
 			i = i + 1;

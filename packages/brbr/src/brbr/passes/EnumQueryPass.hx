@@ -4,6 +4,7 @@ import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrTypeDecl;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
 import bir.IrQueries;
@@ -55,44 +56,60 @@ class EnumQueryPass {
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
 		var pass = new EnumQueryPass();
-		pass.expandProgram(view.program, view.symtab, ctx);
+		view.program = pass.expandProgramReturning(view.program, view.symtab, ctx);
 		lastPass = pass;
 	}
 
 	public function expandProgram(program:IrProgram, symtab:IrSymtab, ctx:CompileContext):Int {
+		expandProgramReturning(program, symtab, ctx);
+		return expandedCount;
+	}
+
+	public function expandProgramReturning(program:IrProgram, symtab:IrSymtab, ctx:CompileContext):IrProgram {
 		var mi = 0;
 		while (mi < program.modules.length) {
-			var decls = program.modules[mi].decls;
 			var di = 0;
-			while (di < decls.length) {
-				switch (decls[di]) {
-					case IDClass(d) | IDInterface(d):
+			while (di < program.modules[mi].decls.length) {
+				var updated = switch (program.modules[mi].decls[di]) {
+					case IDClass(d):
 						if (d.ctor != null) {
-							expandField(d.ctor, symtab, ctx);
+							d.ctor = expandField(d.ctor, symtab, ctx);
 						}
-						expandFields(d.fields, symtab, ctx);
-						expandFields(d.statics, symtab, ctx);
+						d.fields = expandFields(d.fields, symtab, ctx);
+						d.statics = expandFields(d.statics, symtab, ctx);
+						IDClass(d);
+					case IDInterface(d):
+						if (d.ctor != null) {
+							d.ctor = expandField(d.ctor, symtab, ctx);
+						}
+						d.fields = expandFields(d.fields, symtab, ctx);
+						d.statics = expandFields(d.statics, symtab, ctx);
+						IDInterface(d);
 					case IDAbstract(d):
-						expandFields(d.fields, symtab, ctx);
-						expandFields(d.statics, symtab, ctx);
-					case IDEnum(_) | IDTypedef(_):
-				}
+						d.fields = expandFields(d.fields, symtab, ctx);
+						d.statics = expandFields(d.statics, symtab, ctx);
+						IDAbstract(d);
+					case other:
+						other;
+				};
+				program.modules[mi].decls[di] = updated;
 				di = di + 1;
 			}
 			mi = mi + 1;
 		}
-		return expandedCount;
+		return program;
 	}
 
-	function expandFields(fields:Array<IrField>, symtab:IrSymtab, ctx:CompileContext):Void {
+	function expandFields(fields:Array<IrField>, symtab:IrSymtab, ctx:CompileContext):Array<IrField> {
 		var i = 0;
 		while (i < fields.length) {
-			expandField(fields[i], symtab, ctx);
+			fields[i] = expandField(fields[i], symtab, ctx);
 			i = i + 1;
 		}
+		return fields;
 	}
 
-	function expandField(field:IrField, symtab:IrSymtab, ctx:CompileContext):Void {
+	function expandField(field:IrField, symtab:IrSymtab, ctx:CompileContext):IrField {
 		if (field.init != null) {
 			field.init = expandRootExpr(field.init, symtab, ctx);
 		}
@@ -101,8 +118,10 @@ class EnumQueryPass {
 			case IFKMethod(func):
 				if (func.body != null) {
 					func.body = expandRootExpr(func.body, symtab, ctx);
+					field.kind = IFKMethod(func);
 				}
 		}
+		return field;
 	}
 
 	public function expandRootExpr(root:IrExpr, symtab:IrSymtab, ctx:CompileContext):IrExpr {
@@ -200,9 +219,11 @@ class EnumQueryPass {
 			return e;
 		}
 		switch (e.kind) {
-			case ELocal(v) if (aliasById(v.id) != null && position == "other"):
-				ctx.fatalError("Type.allEnums expands in length and index positions only", e.span);
-				return e;
+			case ELocal(v):
+				if (aliasById(v.id) != null && position == "other") {
+					ctx.fatalError("Type.allEnums expands in length and index positions only", e.span);
+					return e;
+				}
 			case _:
 		}
 		var all = allEnumsType(e, symtab, ctx);

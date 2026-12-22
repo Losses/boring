@@ -164,12 +164,12 @@ class SwiftInoutParams {
 			while (fi < funcs.length) {
 				var info = funcs[fi];
 				var k = key(info.module, info.className, info.fieldName);
-				var entry = getOrCreateEntry(k);
-				var before = entry.indices.length;
+				var entryIdx = getOrCreateEntryIndex(k);
+				var before = entries[entryIdx].indices.length;
 				if (info.func.body != null) {
-					scanExprForMutations(info.func.body, info.params, entry, view.symtab);
+					scanExprForMutations(info.func.body, info.params, entryIdx, view.symtab);
 				}
-				if (entry.indices.length > before) {
+				if (entries[entryIdx].indices.length > before) {
 					changed = true;
 				}
 				fi = fi + 1;
@@ -292,144 +292,144 @@ class SwiftInoutParams {
 	function scanExprForMutations(
 		e:IrExpr,
 		params:Array<InoutParamInfo>,
-		entry:InoutFuncEntry,
+		entryIdx:Int,
 		symtab:IrSymtab
 	):Void {
 		switch (e.kind) {
 			case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
 				switch (stripWrap(lhs).kind) {
 					case EArray(arr, _):
-						markIfParam(rootLocal(arr), params, entry);
+						markIfParam(rootLocal(arr), params, entryIdx);
 					case EField(subj, _, _):
-						markIfParam(rootLocal(subj), params, entry);
+						markIfParam(rootLocal(subj), params, entryIdx);
 					case _:
 				}
-				scanExprForMutations(lhs, params, entry, symtab);
-				scanExprForMutations(rhs, params, entry, symtab);
+				scanExprForMutations(lhs, params, entryIdx, symtab);
+				scanExprForMutations(rhs, params, entryIdx, symtab);
 			case ECall(fn, args):
 				var ai = 0;
 				while (ai < args.length) {
 					if (isMutatingCallArg(fn, ai, symtab)) {
-						markIfParam(rootLocal(args[ai]), params, entry);
+						markIfParam(rootLocal(args[ai]), params, entryIdx);
 					}
 					ai = ai + 1;
 				}
 				switch (stripWrap(fn).kind) {
 					case EField(subj, methodName, false):
 						if (MUTATING_METHODS.indexOf(methodName) >= 0) {
-							markIfParam(rootLocal(subj), params, entry);
+							markIfParam(rootLocal(subj), params, entryIdx);
 						}
 					case _:
 				}
-				scanExprForMutations(fn, params, entry, symtab);
+				scanExprForMutations(fn, params, entryIdx, symtab);
 				ai = 0;
 				while (ai < args.length) {
-					scanExprForMutations(args[ai], params, entry, symtab);
+					scanExprForMutations(args[ai], params, entryIdx, symtab);
 					ai = ai + 1;
 				}
 			case EBlock(stmts):
 				var i = 0;
 				while (i < stmts.length) {
-					scanExprForMutations(stmts[i], params, entry, symtab);
+					scanExprForMutations(stmts[i], params, entryIdx, symtab);
 					i = i + 1;
 				}
 			case EVar(_, init):
 				if (init != null) {
-					scanExprForMutations(init, params, entry, symtab);
+					scanExprForMutations(init, params, entryIdx, symtab);
 				}
 			case EIf(cond, thenBranch, elseBranch):
-				scanExprForMutations(cond, params, entry, symtab);
-				scanExprForMutations(thenBranch, params, entry, symtab);
+				scanExprForMutations(cond, params, entryIdx, symtab);
+				scanExprForMutations(thenBranch, params, entryIdx, symtab);
 				if (elseBranch != null) {
-					scanExprForMutations(elseBranch, params, entry, symtab);
+					scanExprForMutations(elseBranch, params, entryIdx, symtab);
 				}
 			case ERangeFor(_, startExpr, endExpr, body):
-				scanExprForMutations(startExpr, params, entry, symtab);
-				scanExprForMutations(endExpr, params, entry, symtab);
-				scanExprForMutations(body, params, entry, symtab);
+				scanExprForMutations(startExpr, params, entryIdx, symtab);
+				scanExprForMutations(endExpr, params, entryIdx, symtab);
+				scanExprForMutations(body, params, entryIdx, symtab);
 			case EWhile(cond, body, _):
-				scanExprForMutations(cond, params, entry, symtab);
-				scanExprForMutations(body, params, entry, symtab);
+				scanExprForMutations(cond, params, entryIdx, symtab);
+				scanExprForMutations(body, params, entryIdx, symtab);
 			case ESwitch(subject, cases, defaultBody, _):
-				scanExprForMutations(subject, params, entry, symtab);
+				scanExprForMutations(subject, params, entryIdx, symtab);
 				var ci = 0;
 				while (ci < cases.length) {
 					var vi = 0;
 					while (vi < cases[ci].values.length) {
-						scanExprForMutations(cases[ci].values[vi], params, entry, symtab);
+						scanExprForMutations(cases[ci].values[vi], params, entryIdx, symtab);
 						vi = vi + 1;
 					}
-					scanExprForMutations(cases[ci].body, params, entry, symtab);
+					scanExprForMutations(cases[ci].body, params, entryIdx, symtab);
 					ci = ci + 1;
 				}
 				if (defaultBody != null) {
-					scanExprForMutations(defaultBody, params, entry, symtab);
+					scanExprForMutations(defaultBody, params, entryIdx, symtab);
 				}
 			case ETry(body, catches):
-				scanExprForMutations(body, params, entry, symtab);
+				scanExprForMutations(body, params, entryIdx, symtab);
 				var ci = 0;
 				while (ci < catches.length) {
-					scanExprForMutations(catches[ci].body, params, entry, symtab);
+					scanExprForMutations(catches[ci].body, params, entryIdx, symtab);
 					ci = ci + 1;
 				}
 			case EReturn(value):
 				if (value != null) {
-					scanExprForMutations(value, params, entry, symtab);
+					scanExprForMutations(value, params, entryIdx, symtab);
 				}
 			case EThrow(value):
-				scanExprForMutations(value, params, entry, symtab);
+				scanExprForMutations(value, params, entryIdx, symtab);
 			case EBinOp(_, lhs, rhs):
-				scanExprForMutations(lhs, params, entry, symtab);
-				scanExprForMutations(rhs, params, entry, symtab);
+				scanExprForMutations(lhs, params, entryIdx, symtab);
+				scanExprForMutations(rhs, params, entryIdx, symtab);
 			case EUnOp(_, _, operand):
-				scanExprForMutations(operand, params, entry, symtab);
+				scanExprForMutations(operand, params, entryIdx, symtab);
 			case EArray(target, index):
-				scanExprForMutations(target, params, entry, symtab);
-				scanExprForMutations(index, params, entry, symtab);
+				scanExprForMutations(target, params, entryIdx, symtab);
+				scanExprForMutations(index, params, entryIdx, symtab);
 			case EField(target, _, _):
-				scanExprForMutations(target, params, entry, symtab);
+				scanExprForMutations(target, params, entryIdx, symtab);
 			case ECast(inner, _, _) | EMeta(_, inner):
-				scanExprForMutations(inner, params, entry, symtab);
+				scanExprForMutations(inner, params, entryIdx, symtab);
 			case EArrayDecl(elements):
 				var i = 0;
 				while (i < elements.length) {
-					scanExprForMutations(elements[i], params, entry, symtab);
+					scanExprForMutations(elements[i], params, entryIdx, symtab);
 					i = i + 1;
 				}
 			case EObjectDecl(_, fields):
 				var i = 0;
 				while (i < fields.length) {
-					scanExprForMutations(fields[i].expr, params, entry, symtab);
+					scanExprForMutations(fields[i].expr, params, entryIdx, symtab);
 					i = i + 1;
 				}
 			case ENew(_, _, args):
 				var i = 0;
 				while (i < args.length) {
-					scanExprForMutations(args[i], params, entry, symtab);
+					scanExprForMutations(args[i], params, entryIdx, symtab);
 					i = i + 1;
 				}
 			case EFunction(func):
 				if (func.body != null) {
-					scanExprForMutations(func.body, params, entry, symtab);
+					scanExprForMutations(func.body, params, entryIdx, symtab);
 				}
 			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
-				scanExprForMutations(inner, params, entry, symtab);
+				scanExprForMutations(inner, params, entryIdx, symtab);
 			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
 		}
 	}
 
-	static function markIfParam(v:Null<IrVar>, params:Array<InoutParamInfo>, entry:InoutFuncEntry):Void {
+	function markIfParam(v:Null<IrVar>, params:Array<InoutParamInfo>, entryIdx:Int):Void {
 		if (v == null) {
 			return;
 		}
 		var i = 0;
 		while (i < params.length) {
 			if (params[i].varId == v.id) {
-				if (entry.names.indexOf(params[i].name) < 0) {
-					entry.names.push(params[i].name);
+				if (entries[entryIdx].names.indexOf(params[i].name) < 0) {
+					entries[entryIdx].names.push(params[i].name);
 				}
-				if (entry.indices.indexOf(params[i].index) < 0) {
-					entry.indices.push(params[i].index);
+				if (entries[entryIdx].indices.indexOf(params[i].index) < 0) {
+					entries[entryIdx].indices.push(params[i].index);
 				}
 				return;
 			}
@@ -448,14 +448,17 @@ class SwiftInoutParams {
 		return null;
 	}
 
-	function getOrCreateEntry(k:String):InoutFuncEntry {
-		var existing = findEntry(k);
-		if (existing != null) {
-			return existing;
+	function getOrCreateEntryIndex(k:String):Int {
+		var i = 0;
+		while (i < entries.length) {
+			if (entries[i].key == k) {
+				return i;
+			}
+			i = i + 1;
 		}
-		var fresh:InoutFuncEntry = {key: k, names: [], indices: []};
-		entries.push(fresh);
-		return fresh;
+		var idx = entries.length;
+		entries.push({key: k, names: [], indices: []});
+		return idx;
 	}
 
 	static function moduleOf(fullName:String):String {

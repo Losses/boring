@@ -132,7 +132,7 @@ class TsCompiler {
 			var isResident = TsImports.isResidentModule(mod.name);
 			var isTestResident = TsImports.isTestResidentModule(mod.name);
 
-			var exprRef:Array<Null<TsExpr>> = [null];
+			var exprRef = new TsExprRef();
 			var hooks = buildExprHooks(exprRef);
 
 			var decl = new TsDecl(
@@ -149,7 +149,7 @@ class TsCompiler {
 				isTestModuleFn
 			);
 			var tsExpr = new TsExpr(decl.imports, decl.types, view, ctx, markedNames, stringBufParams);
-			exprRef[0] = tsExpr;
+			exprRef.value = tsExpr;
 
 			var parts:Array<String> = [];
 			var hasTestsInMod = false;
@@ -471,32 +471,32 @@ class TsCompiler {
 		return false;
 	}
 
-	static function buildExprHooks(exprRef:Array<Null<TsExpr>>):TsExprHooks {
+	static function buildExprHooks(exprRef:TsExprRef):TsExprHooks {
 		return {
-			rawExpression: function(e) return exprRef[0] != null ? exprRef[0].rawExpression(e) : "",
-			topLevelStatements: function(e) return exprRef[0] != null ? exprRef[0].topLevelStatements(e) : "",
-			functionBody: function(cls, f, func) return exprRef[0] != null ? exprRef[0].functionBody(cls, f, func) : [],
-			constructorBody: function(cls, name, f, func, isEx) return exprRef[0] != null ? exprRef[0].constructorBody(cls, name, f, func, isEx) : [],
-			valueTypeConstructorBody: function(cls, f, func) return exprRef[0] != null ? exprRef[0].valueTypeConstructorBody(cls, f, func) : [],
-			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef[0] != null ? exprRef[0].valueTypeFunctionBody(cls, f, func, recv) : [],
+			rawExpression: function(e) return exprRef.value != null ? exprRef.value.rawExpression(e) : "",
+			topLevelStatements: function(e) return exprRef.value != null ? exprRef.value.topLevelStatements(e) : "",
+			functionBody: function(cls, f, func) return exprRef.value != null ? exprRef.value.functionBody(cls, f, func) : [],
+			constructorBody: function(cls, name, f, func, isEx) return exprRef.value != null ? exprRef.value.constructorBody(cls, name, f, func, isEx) : [],
+			valueTypeConstructorBody: function(cls, f, func) return exprRef.value != null ? exprRef.value.valueTypeConstructorBody(cls, f, func) : [],
+			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef.value != null ? exprRef.value.valueTypeFunctionBody(cls, f, func, recv) : [],
 			setDecodeBoundary: function(b) {
-				if (exprRef[0] != null) {
-					exprRef[0].setDecodeBoundary(b);
+				if (exprRef.value != null) {
+					exprRef.value.setDecodeBoundary(b);
 				}
 			},
 			reserveName: function(n) {
-				if (exprRef[0] != null) {
-					exprRef[0].reserveName(n);
+				if (exprRef.value != null) {
+					exprRef.value.reserveName(n);
 				}
 			},
-			localName: function(v) return exprRef[0] != null ? exprRef[0].localName(v) : v.name,
+			localName: function(v) return exprRef.value != null ? exprRef.value.localName(v) : v.name,
 			bindLocalName: function(v, n) {
-				if (exprRef[0] != null) {
-					exprRef[0].bindLocalName(v, n);
+				if (exprRef.value != null) {
+					exprRef.value.bindLocalName(v, n);
 				}
 			},
-			readVarIds: function(e) return exprRef[0] != null ? exprRef[0].readVarIds(e) : [],
-			hasCrossClassPrivateAccess: function(m, c, f) return exprRef[0] != null ? exprRef[0].hasCrossClassPrivateAccess(m, c, f) : false
+			readVarIds: function(e) return exprRef.value != null ? exprRef.value.readVarIds(e) : [],
+			hasCrossClassPrivateAccess: function(m, c, f) return exprRef.value != null ? exprRef.value.hasCrossClassPrivateAccess(m, c, f) : false
 		};
 	}
 
@@ -543,5 +543,13 @@ class TsCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+}
+
+private class TsExprRef {
+	public var value:Null<TsExpr>;
+
+	public function new() {
+		this.value = null;
 	}
 }

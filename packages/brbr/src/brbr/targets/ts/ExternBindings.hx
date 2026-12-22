@@ -40,12 +40,15 @@ class ExternBindings {
 	}
 
 	public function note(module:String, name:String):Void {
-		var entry = findEntry(module);
-		if (entry != null) {
-			if (entry.names.indexOf(name) < 0) {
-				entry.names.push(name);
+		var i = 0;
+		while (i < referenced.length) {
+			if (referenced[i].module == module) {
+				if (referenced[i].names.indexOf(name) < 0) {
+					referenced[i].names.push(name);
+				}
+				return;
 			}
-			return;
+			i = i + 1;
 		}
 		referenced.push({module: module, names: [name]});
 	}

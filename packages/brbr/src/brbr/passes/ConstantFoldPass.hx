@@ -5,6 +5,7 @@ import bir.IrAst.IrConst;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrUnOp;
 import bir.IrModule.IrProgram;
 import brbr.ir.IrView;
@@ -40,7 +41,9 @@ class ConstantFoldPass {
 	public static var lastFoldCount:Int = 0;
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
-		lastFoldCount = foldProgram(view.program, FloatPrecision.isF32(ctx));
+		var res = foldProgramReturning(view.program, FloatPrecision.isF32(ctx));
+		view.program = res.program;
+		lastFoldCount = res.count;
 	}
 
 	/** Fold a literal/literal float division with a literal zero divisor. */
@@ -95,42 +98,74 @@ class ConstantFoldPass {
 	}
 
 	public static function foldProgram(program:IrProgram, isF32:Bool):Int {
+		return foldProgramReturning(program, isF32).count;
+	}
+
+	public static function foldProgramReturning(program:IrProgram, isF32:Bool):{program:IrProgram, count:Int} {
 		var count = 0;
 		var mi = 0;
 		while (mi < program.modules.length) {
-			var decls = program.modules[mi].decls;
 			var di = 0;
-			while (di < decls.length) {
-				switch (decls[di]) {
-					case IDClass(d) | IDInterface(d):
+			while (di < program.modules[mi].decls.length) {
+				var updated = switch (program.modules[mi].decls[di]) {
+					case IDClass(d):
 						if (d.ctor != null) {
-							count = count + foldField(d.ctor, isF32);
+							var cr = foldField(d.ctor, isF32);
+							d.ctor = cr.field;
+							count = count + cr.count;
 						}
-						count = count + foldFields(d.fields, isF32);
-						count = count + foldFields(d.statics, isF32);
+						var fr = foldFields(d.fields, isF32);
+						d.fields = fr.fields;
+						count = count + fr.count;
+						var sr = foldFields(d.statics, isF32);
+						d.statics = sr.fields;
+						count = count + sr.count;
+						IDClass(d);
+					case IDInterface(d):
+						if (d.ctor != null) {
+							var cr = foldField(d.ctor, isF32);
+							d.ctor = cr.field;
+							count = count + cr.count;
+						}
+						var fr = foldFields(d.fields, isF32);
+						d.fields = fr.fields;
+						count = count + fr.count;
+						var sr = foldFields(d.statics, isF32);
+						d.statics = sr.fields;
+						count = count + sr.count;
+						IDInterface(d);
 					case IDAbstract(d):
-						count = count + foldFields(d.fields, isF32);
-						count = count + foldFields(d.statics, isF32);
-					case IDEnum(_) | IDTypedef(_):
-				}
+						var fr = foldFields(d.fields, isF32);
+						d.fields = fr.fields;
+						count = count + fr.count;
+						var sr = foldFields(d.statics, isF32);
+						d.statics = sr.fields;
+						count = count + sr.count;
+						IDAbstract(d);
+					case other:
+						other;
+				};
+				program.modules[mi].decls[di] = updated;
 				di = di + 1;
 			}
 			mi = mi + 1;
 		}
-		return count;
+		return {program: program, count: count};
 	}
 
-	static function foldFields(fields:Array<IrField>, isF32:Bool):Int {
+	static function foldFields(fields:Array<IrField>, isF32:Bool):{fields:Array<IrField>, count:Int} {
 		var count = 0;
 		var i = 0;
 		while (i < fields.length) {
-			count = count + foldField(fields[i], isF32);
+			var r = foldField(fields[i], isF32);
+			fields[i] = r.field;
+			count = count + r.count;
 			i = i + 1;
 		}
-		return count;
+		return {fields: fields, count: count};
 	}
 
-	static function foldField(field:IrField, isF32:Bool):Int {
+	static function foldField(field:IrField, isF32:Bool):{field:IrField, count:Int} {
 		var count = 0;
 		if (field.init != null) {
 			var res = foldExprWithCount(field.init, isF32);
@@ -143,10 +178,11 @@ class ConstantFoldPass {
 				if (func.body != null) {
 					var res = foldExprWithCount(func.body, isF32);
 					func.body = res.expr;
+					field.kind = IFKMethod(func);
 					count = count + res.folded;
 				}
 		}
-		return count;
+		return {field: field, count: count};
 	}
 
 	public static function foldExpr(e:IrExpr, isF32:Bool):IrExpr {

@@ -8,6 +8,7 @@ import bir.IrAst.IrVar;
 import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
+import brbr.passes.ExprNorm;
 import brbr.targets.rust.RustPlaceBorrow.PlaceBorrowHost;
 
 typedef IntIntEntry = {
@@ -169,11 +170,13 @@ class RustLivenessMove {
 	}
 
 	static function incrementInt(table:Array<IntIntEntry>, key:Int):Void {
-		for (entry in table) {
-			if (entry.key == key) {
-				entry.value += 1;
+		var i = 0;
+		while (i < table.length) {
+			if (table[i].key == key) {
+				table[i].value += 1;
 				return;
 			}
+			i = i + 1;
 		}
 		table.push({key: key, value: 1});
 	}
@@ -539,15 +542,20 @@ class RustLivenessMove {
 		}
 		final counts:Array<IntIntEntry> = [];
 		final unsafe:Array<Int> = [];
-		var inNestedControl = false;
-		function collect(node:IrExpr):Void {
+		final stack:Array<{expr:IrExpr, inNestedControl:Bool}> = [{expr: stmt, inNestedControl: false}];
+		while (stack.length > 0) {
+			final item = stack.pop();
+			final node = item.expr;
+			final inNestedControl = item.inNestedControl;
 			switch (node.kind) {
 				case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_):
-					final prev = inNestedControl;
-					inNestedControl = true;
-					iterChildren(node, collect);
-					inNestedControl = prev;
-					return;
+					final children = ExprNorm.childrenOf(node);
+					var ci = children.length - 1;
+					while (ci >= 0) {
+						stack.push({expr: children[ci], inNestedControl: true});
+						ci = ci - 1;
+					}
+					continue;
 				case ELocal(v):
 					if (inNestedControl) {
 						if (unsafe.indexOf(v.id) < 0) {
@@ -563,12 +571,16 @@ class RustLivenessMove {
 						&& host.sharedClosureScalars.indexOf(v.id) < 0) {
 						incrementInt(counts, v.id);
 					}
-					return;
+					continue;
 				case _:
 			}
-			iterChildren(node, collect);
+			final children = ExprNorm.childrenOf(node);
+			var ci = children.length - 1;
+			while (ci >= 0) {
+				stack.push({expr: children[ci], inNestedControl: inNestedControl});
+				ci = ci - 1;
+			}
 		}
-		collect(stmt);
 		for (entry in counts) {
 			if (entry.value != 1 || unsafe.indexOf(entry.key) >= 0) {
 				continue;

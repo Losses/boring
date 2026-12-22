@@ -173,7 +173,7 @@ class DartCompiler {
 			var isResident = DartImports.isResidentModule(mod.name);
 			var isTestResident = DartImports.isTestResidentModule(mod.name);
 
-			var exprRef:Array<Null<DartExpr>> = [null];
+			var exprRef = new DartExprRef();
 			var hooks = buildExprHooks(exprRef);
 
 			var decl = new DartDecl(
@@ -198,7 +198,7 @@ class DartCompiler {
 				null,
 				keepStaticsClassFn
 			);
-			exprRef[0] = dartExpr;
+			exprRef.value = dartExpr;
 
 			// Index record typedefs in this module first so object literals resolve.
 			var ti = 0;
@@ -626,38 +626,38 @@ class DartCompiler {
 		return false;
 	}
 
-	static function buildExprHooks(exprRef:Array<Null<DartExpr>>):DartExprHooks {
+	static function buildExprHooks(exprRef:DartExprRef):DartExprHooks {
 		return {
-			rawExpression: function(e) return exprRef[0] != null ? exprRef[0].rawExpression(e) : "",
-			topLevelStatements: function(e) return exprRef[0] != null ? exprRef[0].topLevelStatements(e) : "",
-			functionBody: function(cls, f, func, depth) return exprRef[0] != null ? exprRef[0].functionBody(cls, f, func, depth) : [],
-			constructorParts: function(cls, f, func) return exprRef[0] != null ? exprRef[0].constructorParts(cls, f, func) : {formalFields: [], fieldInits: [], superCall: null, body: []},
-			valueTypeConstructorBody: function(cls, f, func) return exprRef[0] != null ? exprRef[0].valueTypeConstructorBody(cls, f, func) : [],
-			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef[0] != null ? exprRef[0].valueTypeFunctionBody(cls, f, func, recv) : [],
-			coalescedBodyFields: function(cls, funcs) return exprRef[0] != null ? exprRef[0].coalescedBodyFields(cls, funcs) : [],
+			rawExpression: function(e) return exprRef.value != null ? exprRef.value.rawExpression(e) : "",
+			topLevelStatements: function(e) return exprRef.value != null ? exprRef.value.topLevelStatements(e) : "",
+			functionBody: function(cls, f, func, depth) return exprRef.value != null ? exprRef.value.functionBody(cls, f, func, depth) : [],
+			constructorParts: function(cls, f, func) return exprRef.value != null ? exprRef.value.constructorParts(cls, f, func) : {formalFields: [], fieldInits: [], superCall: null, body: []},
+			valueTypeConstructorBody: function(cls, f, func) return exprRef.value != null ? exprRef.value.valueTypeConstructorBody(cls, f, func) : [],
+			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef.value != null ? exprRef.value.valueTypeFunctionBody(cls, f, func, recv) : [],
+			coalescedBodyFields: function(cls, funcs) return exprRef.value != null ? exprRef.value.coalescedBodyFields(cls, funcs) : [],
 			assignScopedLocalNames: function(func) {
-				if (exprRef[0] != null) {
-					exprRef[0].assignScopedLocalNames(func);
+				if (exprRef.value != null) {
+					exprRef.value.assignScopedLocalNames(func);
 				}
 			},
-			parameterName: function(v, fb) return exprRef[0] != null ? exprRef[0].parameterName(v, fb) : fb,
-			localName: function(v) return exprRef[0] != null ? exprRef[0].localName(v) : v.name,
+			parameterName: function(v, fb) return exprRef.value != null ? exprRef.value.parameterName(v, fb) : fb,
+			localName: function(v) return exprRef.value != null ? exprRef.value.localName(v) : v.name,
 			bindLocalName: function(v, n) {
-				if (exprRef[0] != null) {
-					exprRef[0].bindLocalName(v, n);
+				if (exprRef.value != null) {
+					exprRef.value.bindLocalName(v, n);
 				}
 			},
 			reserveName: function(n) {
-				if (exprRef[0] != null) {
-					exprRef[0].reserveName(n);
+				if (exprRef.value != null) {
+					exprRef.value.reserveName(n);
 				}
 			},
 			reserveTopLevelName: function(n) {
-				if (exprRef[0] != null) {
-					exprRef[0].reserveTopLevelName(n);
+				if (exprRef.value != null) {
+					exprRef.value.reserveTopLevelName(n);
 				}
 			},
-			intToFloatText: function(t) return exprRef[0] != null ? exprRef[0].intToFloatText(t) : t
+			intToFloatText: function(t) return exprRef.value != null ? exprRef.value.intToFloatText(t) : t
 		};
 	}
 
@@ -800,5 +800,13 @@ class DartCompiler {
 			mi = mi + 1;
 		}
 		return colliding;
+	}
+}
+
+private class DartExprRef {
+	public var value:Null<DartExpr>;
+
+	public function new() {
+		this.value = null;
 	}
 }

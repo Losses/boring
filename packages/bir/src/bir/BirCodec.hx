@@ -37,21 +37,113 @@ import bir.IrTypes.ReprRole;
 import bir.IrTypes.UseMode;
 
 /**
- * Strongly-typed JSON AST used internally by BirCodec so decoding never
- * depends on untyped casts or haxe.Json.
+ * Flat Int-indexed JSON arena used internally by BirCodec so decoding and
+ * encoding never clone recursive JSON subtrees across value-semantic targets
+ * (e.g., Rust). Passed by reference; every node handle is a 4-byte Copy Int.
  */
-enum JsonVal {
-	JNull;
-	JBool(v:Bool);
-	JInt(v:Int);
-	JStr(v:String);
-	JArr(items:Array<JsonVal>);
-	JObj(fields:Array<JsonField>);
-}
+private class JsonArena {
+	// Node kind tags: 0=null, 1=bool, 2=int, 3=str, 4=arr, 5=obj.
 
-typedef JsonField = {
-	key:String,
-	val:JsonVal
+	public var kinds:Array<Int>;
+	public var bools:Array<Bool>;
+	public var ints:Array<Int>;
+	public var strs:Array<String>;
+	public var starts:Array<Int>;
+	public var lens:Array<Int>;
+	public var arrItems:Array<Int>;
+	public var objKeys:Array<String>;
+	public var objVals:Array<Int>;
+
+	public function new() {
+		kinds = [];
+		bools = [];
+		ints = [];
+		strs = [];
+		starts = [];
+		lens = [];
+		arrItems = [];
+		objKeys = [];
+		objVals = [];
+	}
+
+	public function addNull():Int {
+		var id = kinds.length;
+		kinds.push(0);
+		bools.push(false);
+		ints.push(0);
+		strs.push("");
+		starts.push(0);
+		lens.push(0);
+		return id;
+	}
+
+	public function addBool(v:Bool):Int {
+		var id = kinds.length;
+		kinds.push(1);
+		bools.push(v);
+		ints.push(0);
+		strs.push("");
+		starts.push(0);
+		lens.push(0);
+		return id;
+	}
+
+	public function addInt(v:Int):Int {
+		var id = kinds.length;
+		kinds.push(2);
+		bools.push(false);
+		ints.push(v);
+		strs.push("");
+		starts.push(0);
+		lens.push(0);
+		return id;
+	}
+
+	public function addStr(v:String):Int {
+		var id = kinds.length;
+		kinds.push(3);
+		bools.push(false);
+		ints.push(0);
+		strs.push(v);
+		starts.push(0);
+		lens.push(0);
+		return id;
+	}
+
+	public function addArr(items:Array<Int>):Int {
+		var start = arrItems.length;
+		var i = 0;
+		while (i < items.length) {
+			arrItems.push(items[i]);
+			i = i + 1;
+		}
+		var id = kinds.length;
+		kinds.push(4);
+		bools.push(false);
+		ints.push(0);
+		strs.push("");
+		starts.push(start);
+		lens.push(items.length);
+		return id;
+	}
+
+	public function addObj(keys:Array<String>, vals:Array<Int>):Int {
+		var start = objKeys.length;
+		var i = 0;
+		while (i < keys.length) {
+			objKeys.push(keys[i]);
+			objVals.push(vals[i]);
+			i = i + 1;
+		}
+		var id = kinds.length;
+		kinds.push(5);
+		bools.push(false);
+		ints.push(0);
+		strs.push("");
+		starts.push(start);
+		lens.push(keys.length);
+		return id;
+	}
 }
 
 /**
@@ -90,61 +182,71 @@ class BirCodec {
 		var declCount = 0;
 		var dataCount = 0;
 
-		var header:Array<JsonField> = [
-			jf("rec", JStr("header")),
-			jf("format", JStr(FORMAT_TAG)),
-			jf("version", JInt(prog.formatVersion)),
-			jf("mainModule", optStr(prog.mainModule)),
-			jf("mainType", optStr(prog.mainType))
+		var ha = new JsonArena();
+		var hKeys:Array<String> = ["rec", "format", "version", "mainModule", "mainType"];
+		var hVals:Array<Int> = [
+			ha.addStr("header"),
+			ha.addStr(FORMAT_TAG),
+			ha.addInt(prog.formatVersion),
+			optStr(ha, prog.mainModule),
+			optStr(ha, prog.mainType)
 		];
-		lines.push(stringify(JObj(header)));
+		lines.push(stringify(ha, ha.addObj(hKeys, hVals)));
 
 		var mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
-			var modObj:Array<JsonField> = [
-				jf("rec", JStr("module")),
-				jf("name", JStr(mod.name)),
-				jf("fileIdx", JInt(mod.fileIdx)),
-				jf("filePath", JStr(mod.filePath)),
-				jf("imports", strArray(mod.imports)),
-				jf("span", encSpan(mod.span))
+			var ma = new JsonArena();
+			var mKeys:Array<String> = ["rec", "name", "fileIdx", "filePath", "imports", "span"];
+			var mVals:Array<Int> = [
+				ma.addStr("module"),
+				ma.addStr(mod.name),
+				ma.addInt(mod.fileIdx),
+				ma.addStr(mod.filePath),
+				strArray(ma, mod.imports),
+				encSpan(ma, mod.span)
 			];
-			lines.push(stringify(JObj(modObj)));
+			lines.push(stringify(ma, ma.addObj(mKeys, mVals)));
 
 			var di = 0;
 			while (di < mod.decls.length) {
-				var declLine:Array<JsonField> = [
-					jf("rec", JStr("decl")),
-					jf("module", JStr(mod.name)),
-					jf("decl", encDecl(mod.decls[di]))
+				var da = new JsonArena();
+				var dKeys:Array<String> = ["rec", "module", "decl"];
+				var dVals:Array<Int> = [
+					da.addStr("decl"),
+					da.addStr(mod.name),
+					encDecl(da, mod.decls[di])
 				];
-				lines.push(stringify(JObj(declLine)));
+				lines.push(stringify(da, da.addObj(dKeys, dVals)));
 				declCount = declCount + 1;
 				di = di + 1;
 			}
 
 			var ti = 0;
 			while (ti < mod.dataTables.length) {
-				var dataLine:Array<JsonField> = [
-					jf("rec", JStr("data")),
-					jf("module", JStr(mod.name)),
-					jf("table", encDataTable(mod.dataTables[ti]))
+				var ta = new JsonArena();
+				var tKeys:Array<String> = ["rec", "module", "table"];
+				var tVals:Array<Int> = [
+					ta.addStr("data"),
+					ta.addStr(mod.name),
+					encDataTable(ta, mod.dataTables[ti])
 				];
-				lines.push(stringify(JObj(dataLine)));
+				lines.push(stringify(ta, ta.addObj(tKeys, tVals)));
 				dataCount = dataCount + 1;
 				ti = ti + 1;
 			}
 			mi = mi + 1;
 		}
 
-		var endObj:Array<JsonField> = [
-			jf("rec", JStr("end")),
-			jf("moduleCount", JInt(prog.modules.length)),
-			jf("declCount", JInt(declCount)),
-			jf("dataTableCount", JInt(dataCount))
+		var ea = new JsonArena();
+		var eKeys:Array<String> = ["rec", "moduleCount", "declCount", "dataTableCount"];
+		var eVals:Array<Int> = [
+			ea.addStr("end"),
+			ea.addInt(prog.modules.length),
+			ea.addInt(declCount),
+			ea.addInt(dataCount)
 		];
-		lines.push(stringify(JObj(endObj)));
+		lines.push(stringify(ea, ea.addObj(eKeys, eVals)));
 
 		return lines.join("\n") + "\n";
 	}
@@ -167,16 +269,16 @@ class BirCodec {
 			if (line.length == 0) {
 				continue;
 			}
-			var parsed = parseJson(line);
-			var obj = switch (parsed) {
+			var arena = new JsonArena();
+			var obj = switch (parseJson(arena, line)) {
 				case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-				case Ok(v):
-					switch (v) {
-						case JObj(fields): fields;
-						case _: return Err("line " + Std.string(li) + ": expected JSON object");
+				case Ok(id):
+					if (arena.kinds[id] != 5) {
+						return Err("line " + Std.string(li) + ": expected JSON object");
 					}
+					id;
 			};
-			var recTag = switch (reqStr(obj, "rec")) {
+			var recTag = switch (reqStr(arena, obj, "rec")) {
 				case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 				case Ok(s): s;
 			};
@@ -184,22 +286,22 @@ class BirCodec {
 				if (sawHeader) {
 					return Err("line " + Std.string(li) + ": duplicate header record");
 				}
-				var fmt = switch (reqStr(obj, "format")) {
+				var fmt = switch (reqStr(arena, obj, "format")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(s): s;
 				};
 				if (fmt != FORMAT_TAG) {
 					return Err("line " + Std.string(li) + ": unsupported format " + fmt);
 				}
-				formatVersion = switch (reqInt(obj, "version")) {
+				formatVersion = switch (reqInt(arena, obj, "version")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				mainModule = switch (getOptStr(obj, "mainModule")) {
+				mainModule = switch (getOptStr(arena, obj, "mainModule")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				mainType = switch (getOptStr(obj, "mainType")) {
+				mainType = switch (getOptStr(arena, obj, "mainType")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
@@ -208,26 +310,26 @@ class BirCodec {
 				if (!sawHeader) {
 					return Err("line " + Std.string(li) + ": module record before header");
 				}
-				var name = switch (reqStr(obj, "name")) {
+				var name = switch (reqStr(arena, obj, "name")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(s): s;
 				};
-				var fileIdx = switch (reqInt(obj, "fileIdx")) {
+				var fileIdx = switch (reqInt(arena, obj, "fileIdx")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				var filePath = switch (reqStr(obj, "filePath")) {
+				var filePath = switch (reqStr(arena, obj, "filePath")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(s): s;
 				};
-				var imports = switch (reqStrArray(obj, "imports")) {
+				var imports = switch (reqStrArray(arena, obj, "imports")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(a): a;
 				};
-				var span = switch (reqVal(obj, "span")) {
+				var span = switch (reqVal(arena, obj, "span")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(sv):
-						switch (decSpan(sv)) {
+						switch (decSpan(arena, sv)) {
 							case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 							case Ok(sp): sp;
 						}
@@ -242,53 +344,53 @@ class BirCodec {
 					span: span
 				});
 			} else if (recTag == "decl") {
-				var modName = switch (reqStr(obj, "module")) {
+				var modName = switch (reqStr(arena, obj, "module")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(s): s;
 				};
-				var targetMod = findModuleByName(modules, modName);
-				if (targetMod == null) {
+				var targetIdx = findModuleIndex(modules, modName);
+				if (targetIdx < 0) {
 					return Err("line " + Std.string(li) + ": decl references unknown module " + modName);
 				}
-				var declVal = switch (reqVal(obj, "decl")) {
+				var declVal = switch (reqVal(arena, obj, "decl")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				switch (decDecl(declVal)) {
+				switch (decDecl(arena, declVal)) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(d):
-						targetMod.decls.push(d);
+						modules[targetIdx].decls.push(d);
 						declCount = declCount + 1;
 				}
 			} else if (recTag == "data") {
-				var modName = switch (reqStr(obj, "module")) {
+				var modName = switch (reqStr(arena, obj, "module")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(s): s;
 				};
-				var targetMod = findModuleByName(modules, modName);
-				if (targetMod == null) {
+				var targetIdx = findModuleIndex(modules, modName);
+				if (targetIdx < 0) {
 					return Err("line " + Std.string(li) + ": data references unknown module " + modName);
 				}
-				var tblVal = switch (reqVal(obj, "table")) {
+				var tblVal = switch (reqVal(arena, obj, "table")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				switch (decDataTable(tblVal)) {
+				switch (decDataTable(arena, tblVal)) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(dt):
-						targetMod.dataTables.push(dt);
+						modules[targetIdx].dataTables.push(dt);
 						dataCount = dataCount + 1;
 				}
 			} else if (recTag == "end") {
-				var expectedMods = switch (reqInt(obj, "moduleCount")) {
+				var expectedMods = switch (reqInt(arena, obj, "moduleCount")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				var expectedDecls = switch (reqInt(obj, "declCount")) {
+				var expectedDecls = switch (reqInt(arena, obj, "declCount")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
-				var expectedData = switch (reqInt(obj, "dataTableCount")) {
+				var expectedData = switch (reqInt(arena, obj, "dataTableCount")) {
 					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
 					case Ok(v): v;
 				};
@@ -317,450 +419,454 @@ class BirCodec {
 
 	// ---- Encoders ----
 
-	static function jf(key:String, val:JsonVal):JsonField {
-		return {key: key, val: val};
+	static function optStr(a:JsonArena, s:Null<String>):Int {
+		return s == null ? a.addNull() : a.addStr(s);
 	}
 
-	static function optStr(s:Null<String>):JsonVal {
-		return s == null ? JNull : JStr(s);
-	}
-
-	static function strArray(items:Array<String>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function strArray(a:JsonArena, items:Array<String>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(JStr(items[i]));
+			out.push(a.addStr(items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function intArray(items:Array<Int>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function intArray(a:JsonArena, items:Array<Int>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(JInt(items[i]));
+			out.push(a.addInt(items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encSpan(sp:IrSpan):JsonVal {
-		return JObj([
-			jf("fileIdx", JInt(sp.fileIdx)),
-			jf("start", JInt(sp.start)),
-			jf("end", JInt(sp.end)),
-			jf("line", JInt(sp.line)),
-			jf("col", JInt(sp.col))
-		]);
+	static function encSpan(a:JsonArena, sp:IrSpan):Int {
+		return a.addObj(
+			["fileIdx", "start", "end", "line", "col"],
+			[a.addInt(sp.fileIdx), a.addInt(sp.start), a.addInt(sp.end), a.addInt(sp.line), a.addInt(sp.col)]
+		);
 	}
 
-	static function encMeta(m:IrMetaEntry):JsonVal {
-		return JObj([jf("name", JStr(m.name)), jf("params", strArray(m.params))]);
+	static function encMeta(a:JsonArena, m:IrMetaEntry):Int {
+		return a.addObj(["name", "params"], [a.addStr(m.name), strArray(a, m.params)]);
 	}
 
-	static function encMetaList(items:Array<IrMetaEntry>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encMetaList(a:JsonArena, items:Array<IrMetaEntry>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encMeta(items[i]));
+			out.push(encMeta(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encTypeParam(tp:IrTypeParamInfo):JsonVal {
-		var cs:Array<JsonVal> = [];
+	static function encTypeParam(a:JsonArena, tp:IrTypeParamInfo):Int {
+		var cs:Array<Int> = [];
 		var i = 0;
 		while (i < tp.constraints.length) {
-			cs.push(encType(tp.constraints[i]));
+			cs.push(encType(a, tp.constraints[i]));
 			i = i + 1;
 		}
-		return JObj([
-			jf("name", JStr(tp.name)),
-			jf("ownerId", JInt(tp.ownerId)),
-			jf("constraints", JArr(cs))
-		]);
+		return a.addObj(
+			["name", "ownerId", "constraints"],
+			[a.addStr(tp.name), a.addInt(tp.ownerId), a.addArr(cs)]
+		);
 	}
 
-	static function encTypeParamList(items:Array<IrTypeParamInfo>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encTypeParamList(a:JsonArena, items:Array<IrTypeParamInfo>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encTypeParam(items[i]));
+			out.push(encTypeParam(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encTypeList(items:Array<IrType>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encTypeList(a:JsonArena, items:Array<IrType>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encType(items[i]));
+			out.push(encType(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encType(ty:IrType):JsonVal {
+	static function encType(a:JsonArena, ty:IrType):Int {
 		return switch (ty) {
-			case TVoid: JObj([jf("k", JStr("void"))]);
-			case TBool: JObj([jf("k", JStr("bool"))]);
-			case TInt(width): JObj([jf("k", JStr("int")), jf("w", JInt(width))]);
-			case TFloat(role): JObj([jf("k", JStr("float")), jf("r", JStr(IrTypeUtil.floatRoleToString(role)))]);
-			case TString: JObj([jf("k", JStr("string"))]);
-			case TNull(inner): JObj([jf("k", JStr("null")), jf("t", encType(inner))]);
-			case TClass(name, params): JObj([jf("k", JStr("class")), jf("n", JStr(name)), jf("p", encTypeList(params))]);
-			case TInterface(name, params): JObj([jf("k", JStr("interface")), jf("n", JStr(name)), jf("p", encTypeList(params))]);
-			case TEnum(name, params): JObj([jf("k", JStr("enum")), jf("n", JStr(name)), jf("p", encTypeList(params))]);
+			case TVoid: a.addObj(["k"], [a.addStr("void")]);
+			case TBool: a.addObj(["k"], [a.addStr("bool")]);
+			case TInt(width): a.addObj(["k", "w"], [a.addStr("int"), a.addInt(width)]);
+			case TFloat(role): a.addObj(["k", "r"], [a.addStr("float"), a.addStr(IrTypeUtil.floatRoleToString(role))]);
+			case TString: a.addObj(["k"], [a.addStr("string")]);
+			case TNull(inner): a.addObj(["k", "t"], [a.addStr("null"), encType(a, inner)]);
+			case TClass(name, params): a.addObj(["k", "n", "p"], [a.addStr("class"), a.addStr(name), encTypeList(a, params)]);
+			case TInterface(name, params): a.addObj(["k", "n", "p"], [a.addStr("interface"), a.addStr(name), encTypeList(a, params)]);
+			case TEnum(name, params): a.addObj(["k", "n", "p"], [a.addStr("enum"), a.addStr(name), encTypeList(a, params)]);
 			case TAbstract(name, params, underlying):
-				JObj([jf("k", JStr("abstract")), jf("n", JStr(name)), jf("p", encTypeList(params)), jf("u", encType(underlying))]);
+				a.addObj(["k", "n", "p", "u"], [a.addStr("abstract"), a.addStr(name), encTypeList(a, params), encType(a, underlying)]);
 			case TTypedef(typeId, name, params, target):
-				JObj([
-					jf("k", JStr("typedef")),
-					jf("id", JInt(typeId)),
-					jf("n", JStr(name)),
-					jf("p", encTypeList(params)),
-					jf("t", encType(target))
-				]);
+				a.addObj(
+					["k", "id", "n", "p", "t"],
+					[a.addStr("typedef"), a.addInt(typeId), a.addStr(name), encTypeList(a, params), encType(a, target)]
+				);
 			case TAnon(typeId, fields):
-				var fs:Array<JsonVal> = [];
+				var fs:Array<Int> = [];
 				var i = 0;
 				while (i < fields.length) {
 					var f = fields[i];
-					fs.push(JObj([
-						jf("n", JStr(f.name)),
-						jf("t", encType(f.ty)),
-						jf("opt", JBool(f.isOptional)),
-						jf("fin", JBool(f.isFinal))
-					]));
+					fs.push(a.addObj(
+						["n", "t", "opt", "fin"],
+						[a.addStr(f.name), encType(a, f.ty), a.addBool(f.isOptional), a.addBool(f.isFinal)]
+					));
 					i = i + 1;
 				}
-				JObj([jf("k", JStr("anon")), jf("id", JInt(typeId)), jf("f", JArr(fs))]);
+				a.addObj(["k", "id", "f"], [a.addStr("anon"), a.addInt(typeId), a.addArr(fs)]);
 			case TFn(args, ret):
-				var as:Array<JsonVal> = [];
+				var as:Array<Int> = [];
 				var i = 0;
 				while (i < args.length) {
-					var a = args[i];
-					as.push(JObj([
-						jf("n", JStr(a.name)),
-						jf("t", encType(a.ty)),
-						jf("opt", JBool(a.isOptional))
-					]));
+					var arg = args[i];
+					as.push(a.addObj(
+						["n", "t", "opt"],
+						[a.addStr(arg.name), encType(a, arg.ty), a.addBool(arg.isOptional)]
+					));
 					i = i + 1;
 				}
-				JObj([jf("k", JStr("fn")), jf("a", JArr(as)), jf("r", encType(ret))]);
+				a.addObj(["k", "a", "r"], [a.addStr("fn"), a.addArr(as), encType(a, ret)]);
 			case TParam(info):
-				JObj([jf("k", JStr("param")), jf("i", encTypeParam(info))]);
+				a.addObj(["k", "i"], [a.addStr("param"), encTypeParam(a, info)]);
 			case TTypeRef(target):
-				JObj([jf("k", JStr("typeref")), jf("t", encType(target))]);
+				a.addObj(["k", "t"], [a.addStr("typeref"), encType(a, target)]);
 			case TError:
-				JObj([jf("k", JStr("error"))]);
+				a.addObj(["k"], [a.addStr("error")]);
 		};
 	}
 
-	static function encClassKind(ck:IrClassKind):JsonVal {
+	static function encClassKind(a:JsonArena, ck:IrClassKind):Int {
 		return switch (ck) {
-			case CKNormal: JObj([jf("k", JStr("normal"))]);
-			case CKAbstractImpl(name): JObj([jf("k", JStr("abstract_impl")), jf("n", JStr(name))]);
-			case CKExtension: JObj([jf("k", JStr("extension"))]);
-			case CKTopLevel: JObj([jf("k", JStr("top_level"))]);
+			case CKNormal: a.addObj(["k"], [a.addStr("normal")]);
+			case CKAbstractImpl(name): a.addObj(["k", "n"], [a.addStr("abstract_impl"), a.addStr(name)]);
+			case CKExtension: a.addObj(["k"], [a.addStr("extension")]);
+			case CKTopLevel: a.addObj(["k"], [a.addStr("top_level")]);
 		};
 	}
 
-	static function encDecl(decl:IrTypeDecl):JsonVal {
+	static function encDecl(a:JsonArena, decl:IrTypeDecl):Int {
 		return switch (decl) {
-			case IDClass(d): encClassDecl("class", d);
-			case IDInterface(d): encClassDecl("interface", d);
-			case IDEnum(d): encEnumDecl(d);
-			case IDAbstract(d): encAbstractDecl(d);
-			case IDTypedef(d): encTypedefDecl(d);
+			case IDClass(d): encClassDecl(a, "class", d);
+			case IDInterface(d): encClassDecl(a, "interface", d);
+			case IDEnum(d): encEnumDecl(a, d);
+			case IDAbstract(d): encAbstractDecl(a, d);
+			case IDTypedef(d): encTypedefDecl(a, d);
 		};
 	}
 
-	static function encClassDecl(kind:String, d:IrClassDecl):JsonVal {
-		return JObj([
-			jf("k", JStr(kind)),
-			jf("typeId", JInt(d.typeId)),
-			jf("fullName", JStr(d.fullName)),
-			jf("pack", strArray(d.pack)),
-			jf("name", JStr(d.name)),
-			jf("meta", encMetaList(d.meta)),
-			jf("metaFlags", JInt(d.metaFlags)),
-			jf("reprRole", JStr(IrTypeUtil.reprRoleToString(d.reprRole))),
-			jf("capFlags", JInt(d.capFlags)),
-			jf("classKind", encClassKind(d.classKind)),
-			jf("typeParams", encTypeParamList(d.typeParams)),
-			jf("superClass", d.superClass == null ? JNull : encType(d.superClass)),
-			jf("interfaces", encTypeList(d.interfaces)),
-			jf("ctor", d.ctor == null ? JNull : encField(d.ctor)),
-			jf("fields", encFieldList(d.fields)),
-			jf("statics", encFieldList(d.statics)),
-			jf("declOrder", JInt(d.declOrder)),
-			jf("span", encSpan(d.span))
-		]);
+	static function encClassDecl(a:JsonArena, kind:String, d:IrClassDecl):Int {
+		return a.addObj(
+			[
+				"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
+				"reprRole", "capFlags", "classKind", "typeParams", "superClass",
+				"interfaces", "ctor", "fields", "statics", "declOrder", "span"
+			],
+			[
+				a.addStr(kind),
+				a.addInt(d.typeId),
+				a.addStr(d.fullName),
+				strArray(a, d.pack),
+				a.addStr(d.name),
+				encMetaList(a, d.meta),
+				a.addInt(d.metaFlags),
+				a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
+				a.addInt(d.capFlags),
+				encClassKind(a, d.classKind),
+				encTypeParamList(a, d.typeParams),
+				d.superClass == null ? a.addNull() : encType(a, d.superClass),
+				encTypeList(a, d.interfaces),
+				d.ctor == null ? a.addNull() : encField(a, d.ctor),
+				encFieldList(a, d.fields),
+				encFieldList(a, d.statics),
+				a.addInt(d.declOrder),
+				encSpan(a, d.span)
+			]
+		);
 	}
 
-	static function encEnumDecl(d:IrEnumDecl):JsonVal {
-		var cs:Array<JsonVal> = [];
+	static function encEnumDecl(a:JsonArena, d:IrEnumDecl):Int {
+		var cs:Array<Int> = [];
 		var i = 0;
 		while (i < d.ctors.length) {
 			var c = d.ctors[i];
-			cs.push(JObj([
-				jf("name", JStr(c.name)),
-				jf("index", JInt(c.index)),
-				jf("args", encVarList(c.args)),
-				jf("ty", encType(c.ty)),
-				jf("declOrder", JInt(c.declOrder)),
-				jf("span", encSpan(c.span))
-			]));
+			cs.push(a.addObj(
+				["name", "index", "args", "ty", "declOrder", "span"],
+				[a.addStr(c.name), a.addInt(c.index), encVarList(a, c.args), encType(a, c.ty), a.addInt(c.declOrder), encSpan(a, c.span)]
+			));
 			i = i + 1;
 		}
-		return JObj([
-			jf("k", JStr("enum")),
-			jf("typeId", JInt(d.typeId)),
-			jf("fullName", JStr(d.fullName)),
-			jf("pack", strArray(d.pack)),
-			jf("name", JStr(d.name)),
-			jf("meta", encMetaList(d.meta)),
-			jf("metaFlags", JInt(d.metaFlags)),
-			jf("reprRole", JStr(IrTypeUtil.reprRoleToString(d.reprRole))),
-			jf("capFlags", JInt(d.capFlags)),
-			jf("typeParams", encTypeParamList(d.typeParams)),
-			jf("ctors", JArr(cs)),
-			jf("declOrder", JInt(d.declOrder)),
-			jf("span", encSpan(d.span))
-		]);
+		return a.addObj(
+			[
+				"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
+				"reprRole", "capFlags", "typeParams", "ctors", "declOrder", "span"
+			],
+			[
+				a.addStr("enum"),
+				a.addInt(d.typeId),
+				a.addStr(d.fullName),
+				strArray(a, d.pack),
+				a.addStr(d.name),
+				encMetaList(a, d.meta),
+				a.addInt(d.metaFlags),
+				a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
+				a.addInt(d.capFlags),
+				encTypeParamList(a, d.typeParams),
+				a.addArr(cs),
+				a.addInt(d.declOrder),
+				encSpan(a, d.span)
+			]
+		);
 	}
 
-	static function encAbstractDecl(d:IrAbstractDecl):JsonVal {
-		return JObj([
-			jf("k", JStr("abstract")),
-			jf("typeId", JInt(d.typeId)),
-			jf("fullName", JStr(d.fullName)),
-			jf("implFullName", JStr(d.implFullName)),
-			jf("pack", strArray(d.pack)),
-			jf("name", JStr(d.name)),
-			jf("meta", encMetaList(d.meta)),
-			jf("metaFlags", JInt(d.metaFlags)),
-			jf("reprRole", JStr(IrTypeUtil.reprRoleToString(d.reprRole))),
-			jf("capFlags", JInt(d.capFlags)),
-			jf("typeParams", encTypeParamList(d.typeParams)),
-			jf("underlying", encType(d.underlying)),
-			jf("fromTypes", encTypeList(d.fromTypes)),
-			jf("toTypes", encTypeList(d.toTypes)),
-			jf("fields", encFieldList(d.fields)),
-			jf("statics", encFieldList(d.statics)),
-			jf("declOrder", JInt(d.declOrder)),
-			jf("span", encSpan(d.span))
-		]);
+	static function encAbstractDecl(a:JsonArena, d:IrAbstractDecl):Int {
+		return a.addObj(
+			[
+				"k", "typeId", "fullName", "implFullName", "pack", "name", "meta", "metaFlags",
+				"reprRole", "capFlags", "typeParams", "underlying", "fromTypes", "toTypes",
+				"fields", "statics", "declOrder", "span"
+			],
+			[
+				a.addStr("abstract"),
+				a.addInt(d.typeId),
+				a.addStr(d.fullName),
+				a.addStr(d.implFullName),
+				strArray(a, d.pack),
+				a.addStr(d.name),
+				encMetaList(a, d.meta),
+				a.addInt(d.metaFlags),
+				a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
+				a.addInt(d.capFlags),
+				encTypeParamList(a, d.typeParams),
+				encType(a, d.underlying),
+				encTypeList(a, d.fromTypes),
+				encTypeList(a, d.toTypes),
+				encFieldList(a, d.fields),
+				encFieldList(a, d.statics),
+				a.addInt(d.declOrder),
+				encSpan(a, d.span)
+			]
+		);
 	}
 
-	static function encTypedefDecl(d:IrTypedefDecl):JsonVal {
-		return JObj([
-			jf("k", JStr("typedef")),
-			jf("typeId", JInt(d.typeId)),
-			jf("fullName", JStr(d.fullName)),
-			jf("pack", strArray(d.pack)),
-			jf("name", JStr(d.name)),
-			jf("meta", encMetaList(d.meta)),
-			jf("metaFlags", JInt(d.metaFlags)),
-			jf("typeParams", encTypeParamList(d.typeParams)),
-			jf("target", encType(d.target)),
-			jf("declOrder", JInt(d.declOrder)),
-			jf("span", encSpan(d.span))
-		]);
+	static function encTypedefDecl(a:JsonArena, d:IrTypedefDecl):Int {
+		return a.addObj(
+			["k", "typeId", "fullName", "pack", "name", "meta", "metaFlags", "typeParams", "target", "declOrder", "span"],
+			[
+				a.addStr("typedef"),
+				a.addInt(d.typeId),
+				a.addStr(d.fullName),
+				strArray(a, d.pack),
+				a.addStr(d.name),
+				encMetaList(a, d.meta),
+				a.addInt(d.metaFlags),
+				encTypeParamList(a, d.typeParams),
+				encType(a, d.target),
+				a.addInt(d.declOrder),
+				encSpan(a, d.span)
+			]
+		);
 	}
 
-	static function encFieldList(items:Array<IrField>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encFieldList(a:JsonArena, items:Array<IrField>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encField(items[i]));
+			out.push(encField(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encField(f:IrField):JsonVal {
+	static function encField(a:JsonArena, f:IrField):Int {
 		var kindVal = switch (f.kind) {
 			case IFKVar(isFinal, isConst):
-				JObj([jf("k", JStr("var")), jf("isFinal", JBool(isFinal)), jf("isConst", JBool(isConst))]);
+				a.addObj(["k", "isFinal", "isConst"], [a.addStr("var"), a.addBool(isFinal), a.addBool(isConst)]);
 			case IFKMethod(func):
-				JObj([jf("k", JStr("method")), jf("func", encFunc(func))]);
+				a.addObj(["k", "func"], [a.addStr("method"), encFunc(a, func)]);
 		};
-		return JObj([
-			jf("name", JStr(f.name)),
-			jf("meta", encMetaList(f.meta)),
-			jf("isPublic", JBool(f.isPublic)),
-			jf("isStatic", JBool(f.isStatic)),
-			jf("isFinal", JBool(f.isFinal)),
-			jf("isInline", JBool(f.isInline)),
-			jf("isOverride", JBool(f.isOverride)),
-			jf("isExtern", JBool(f.isExtern)),
-			jf("ty", encType(f.ty)),
-			jf("kind", kindVal),
-			jf("init", f.init == null ? JNull : encExpr(f.init)),
-			jf("declOrder", JInt(f.declOrder)),
-			jf("span", encSpan(f.span))
-		]);
+		return a.addObj(
+			[
+				"name", "meta", "isPublic", "isStatic", "isFinal", "isInline",
+				"isOverride", "isExtern", "ty", "kind", "init", "declOrder", "span"
+			],
+			[
+				a.addStr(f.name),
+				encMetaList(a, f.meta),
+				a.addBool(f.isPublic),
+				a.addBool(f.isStatic),
+				a.addBool(f.isFinal),
+				a.addBool(f.isInline),
+				a.addBool(f.isOverride),
+				a.addBool(f.isExtern),
+				encType(a, f.ty),
+				kindVal,
+				f.init == null ? a.addNull() : encExpr(a, f.init),
+				a.addInt(f.declOrder),
+				encSpan(a, f.span)
+			]
+		);
 	}
 
-	static function encVar(v:IrVar):JsonVal {
-		return JObj([
-			jf("id", JInt(v.id)),
-			jf("name", JStr(v.name)),
-			jf("ty", encType(v.ty)),
-			jf("isMutable", JBool(v.isMutable)),
-			jf("isInout", JBool(v.isInout)),
-			jf("isCaptured", JBool(v.isCaptured)),
-			jf("floatRole", JStr(IrTypeUtil.floatRoleToString(v.floatRole))),
-			jf("useMode", JStr(IrTypeUtil.useModeToString(v.useMode))),
-			jf("span", encSpan(v.span))
-		]);
+	static function encVar(a:JsonArena, v:IrVar):Int {
+		return a.addObj(
+			["id", "name", "ty", "isMutable", "isInout", "isCaptured", "floatRole", "useMode", "span"],
+			[
+				a.addInt(v.id),
+				a.addStr(v.name),
+				encType(a, v.ty),
+				a.addBool(v.isMutable),
+				a.addBool(v.isInout),
+				a.addBool(v.isCaptured),
+				a.addStr(IrTypeUtil.floatRoleToString(v.floatRole)),
+				a.addStr(IrTypeUtil.useModeToString(v.useMode)),
+				encSpan(a, v.span)
+			]
+		);
 	}
 
-	static function encVarList(items:Array<IrVar>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encVarList(a:JsonArena, items:Array<IrVar>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encVar(items[i]));
+			out.push(encVar(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encFunc(fn:IrFunc):JsonVal {
-		return JObj([
-			jf("args", encVarList(fn.args)),
-			jf("retTy", encType(fn.retTy)),
-			jf("body", fn.body == null ? JNull : encExpr(fn.body)),
-			jf("span", encSpan(fn.span))
-		]);
+	static function encFunc(a:JsonArena, fn:IrFunc):Int {
+		return a.addObj(
+			["args", "retTy", "body", "span"],
+			[encVarList(a, fn.args), encType(a, fn.retTy), fn.body == null ? a.addNull() : encExpr(a, fn.body), encSpan(a, fn.span)]
+		);
 	}
 
-	static function encExprList(items:Array<IrExpr>):JsonVal {
-		var out:Array<JsonVal> = [];
+	static function encExprList(a:JsonArena, items:Array<IrExpr>):Int {
+		var out:Array<Int> = [];
 		var i = 0;
 		while (i < items.length) {
-			out.push(encExpr(items[i]));
+			out.push(encExpr(a, items[i]));
 			i = i + 1;
 		}
-		return JArr(out);
+		return a.addArr(out);
 	}
 
-	static function encExpr(e:IrExpr):JsonVal {
-		return JObj([
-			jf("kind", encExprKind(e.kind)),
-			jf("ty", encType(e.ty)),
-			jf("span", encSpan(e.span)),
-			jf("floatRole", JStr(IrTypeUtil.floatRoleToString(e.floatRole))),
-			jf("useMode", JStr(IrTypeUtil.useModeToString(e.useMode)))
-		]);
+	static function encExpr(a:JsonArena, e:IrExpr):Int {
+		return a.addObj(
+			["kind", "ty", "span", "floatRole", "useMode"],
+			[
+				encExprKind(a, e.kind),
+				encType(a, e.ty),
+				encSpan(a, e.span),
+				a.addStr(IrTypeUtil.floatRoleToString(e.floatRole)),
+				a.addStr(IrTypeUtil.useModeToString(e.useMode))
+			]
+		);
 	}
 
-	static function encExprKind(ek:IrExprKind):JsonVal {
+	static function encExprKind(a:JsonArena, ek:IrExprKind):Int {
 		return switch (ek) {
-			case EConst(c): JObj([jf("k", JStr("const")), jf("c", encConst(c))]);
-			case ELocal(v): JObj([jf("k", JStr("local")), jf("v", encVar(v))]);
-			case EArray(target, idx): JObj([jf("k", JStr("array")), jf("t", encExpr(target)), jf("i", encExpr(idx))]);
-			case EBinOp(op, lhs, rhs): JObj([jf("k", JStr("binop")), jf("op", encBinOp(op)), jf("l", encExpr(lhs)), jf("r", encExpr(rhs))]);
-			case EUnOp(op, post, operand): JObj([jf("k", JStr("unop")), jf("op", JStr(unOpToString(op))), jf("post", JBool(post)), jf("o", encExpr(operand))]);
-			case EField(target, name, isStatic): JObj([jf("k", JStr("field")), jf("t", encExpr(target)), jf("n", JStr(name)), jf("s", JBool(isStatic))]);
-			case ETypeExpr(fullName): JObj([jf("k", JStr("type_expr")), jf("n", JStr(fullName))]);
-			case ECall(callee, args): JObj([jf("k", JStr("call")), jf("c", encExpr(callee)), jf("a", encExprList(args))]);
-			case ENew(cls, tps, args): JObj([jf("k", JStr("new")), jf("c", JStr(cls)), jf("tp", encTypeList(tps)), jf("a", encExprList(args))]);
-			case EFunction(fn): JObj([jf("k", JStr("fn")), jf("f", encFunc(fn))]);
-			case EVar(v, init): JObj([jf("k", JStr("var")), jf("v", encVar(v)), jf("i", init == null ? JNull : encExpr(init))]);
-			case EBlock(stmts): JObj([jf("k", JStr("block")), jf("s", encExprList(stmts))]);
-			case EIf(cond, th, el): JObj([jf("k", JStr("if")), jf("c", encExpr(cond)), jf("t", encExpr(th)), jf("e", el == null ? JNull : encExpr(el))]);
+			case EConst(c): a.addObj(["k", "c"], [a.addStr("const"), encConst(a, c)]);
+			case ELocal(v): a.addObj(["k", "v"], [a.addStr("local"), encVar(a, v)]);
+			case EArray(target, idx): a.addObj(["k", "t", "i"], [a.addStr("array"), encExpr(a, target), encExpr(a, idx)]);
+			case EBinOp(op, lhs, rhs): a.addObj(["k", "op", "l", "r"], [a.addStr("binop"), encBinOp(a, op), encExpr(a, lhs), encExpr(a, rhs)]);
+			case EUnOp(op, post, operand): a.addObj(["k", "op", "post", "o"], [a.addStr("unop"), a.addStr(unOpToString(op)), a.addBool(post), encExpr(a, operand)]);
+			case EField(target, name, isStatic): a.addObj(["k", "t", "n", "s"], [a.addStr("field"), encExpr(a, target), a.addStr(name), a.addBool(isStatic)]);
+			case ETypeExpr(fullName): a.addObj(["k", "n"], [a.addStr("type_expr"), a.addStr(fullName)]);
+			case ECall(callee, args): a.addObj(["k", "c", "a"], [a.addStr("call"), encExpr(a, callee), encExprList(a, args)]);
+			case ENew(cls, tps, args): a.addObj(["k", "c", "tp", "a"], [a.addStr("new"), a.addStr(cls), encTypeList(a, tps), encExprList(a, args)]);
+			case EFunction(fn): a.addObj(["k", "f"], [a.addStr("fn"), encFunc(a, fn)]);
+			case EVar(v, init): a.addObj(["k", "v", "i"], [a.addStr("var"), encVar(a, v), init == null ? a.addNull() : encExpr(a, init)]);
+			case EBlock(stmts): a.addObj(["k", "s"], [a.addStr("block"), encExprList(a, stmts)]);
+			case EIf(cond, th, el): a.addObj(["k", "c", "t", "e"], [a.addStr("if"), encExpr(a, cond), encExpr(a, th), el == null ? a.addNull() : encExpr(a, el)]);
 			case ERangeFor(iterVar, st, en, body):
-				JObj([jf("k", JStr("range_for")), jf("v", encVar(iterVar)), jf("s", encExpr(st)), jf("e", encExpr(en)), jf("b", encExpr(body))]);
+				a.addObj(["k", "v", "s", "e", "b"], [a.addStr("range_for"), encVar(a, iterVar), encExpr(a, st), encExpr(a, en), encExpr(a, body)]);
 			case EWhile(cond, body, isDo):
-				JObj([jf("k", JStr("while")), jf("c", encExpr(cond)), jf("b", encExpr(body)), jf("do", JBool(isDo))]);
+				a.addObj(["k", "c", "b", "do"], [a.addStr("while"), encExpr(a, cond), encExpr(a, body), a.addBool(isDo)]);
 			case ESwitch(subj, cases, defB, ex):
-				var cs:Array<JsonVal> = [];
+				var cs:Array<Int> = [];
 				var i = 0;
 				while (i < cases.length) {
 					var c = cases[i];
-					cs.push(JObj([jf("v", encExprList(c.values)), jf("b", encExpr(c.body)), jf("span", encSpan(c.span))]));
+					cs.push(a.addObj(["v", "b", "span"], [encExprList(a, c.values), encExpr(a, c.body), encSpan(a, c.span)]));
 					i = i + 1;
 				}
-				JObj([
-					jf("k", JStr("switch")),
-					jf("s", encExpr(subj)),
-					jf("c", JArr(cs)),
-					jf("d", defB == null ? JNull : encExpr(defB)),
-					jf("ex", JBool(ex))
-				]);
+				a.addObj(["k", "s", "c", "d", "ex"], [a.addStr("switch"), encExpr(a, subj), a.addArr(cs), defB == null ? a.addNull() : encExpr(a, defB), a.addBool(ex)]);
 			case ETry(body, catches):
-				var cs:Array<JsonVal> = [];
+				var cs:Array<Int> = [];
 				var i = 0;
 				while (i < catches.length) {
 					var c = catches[i];
-					cs.push(JObj([jf("v", encVar(c.local)), jf("b", encExpr(c.body)), jf("span", encSpan(c.span))]));
+					cs.push(a.addObj(["v", "b", "span"], [encVar(a, c.local), encExpr(a, c.body), encSpan(a, c.span)]));
 					i = i + 1;
 				}
-				JObj([jf("k", JStr("try")), jf("b", encExpr(body)), jf("c", JArr(cs))]);
-			case EReturn(v): JObj([jf("k", JStr("return")), jf("v", v == null ? JNull : encExpr(v))]);
-			case EBreak: JObj([jf("k", JStr("break"))]);
-			case EContinue: JObj([jf("k", JStr("continue"))]);
-			case EThrow(v): JObj([jf("k", JStr("throw")), jf("v", encExpr(v))]);
+				a.addObj(["k", "b", "c"], [a.addStr("try"), encExpr(a, body), a.addArr(cs)]);
+			case EReturn(v): a.addObj(["k", "v"], [a.addStr("return"), v == null ? a.addNull() : encExpr(a, v)]);
+			case EBreak: a.addObj(["k"], [a.addStr("break")]);
+			case EContinue: a.addObj(["k"], [a.addStr("continue")]);
+			case EThrow(v): a.addObj(["k", "v"], [a.addStr("throw"), encExpr(a, v)]);
 			case ECast(inner, targetTy, ck):
-				JObj([jf("k", JStr("cast")), jf("e", encExpr(inner)), jf("t", encType(targetTy)), jf("ck", JStr(IrTypeUtil.castKindToString(ck)))]);
-			case EArrayDecl(elems): JObj([jf("k", JStr("array_decl")), jf("e", encExprList(elems))]);
+				a.addObj(["k", "e", "t", "ck"], [a.addStr("cast"), encExpr(a, inner), encType(a, targetTy), a.addStr(IrTypeUtil.castKindToString(ck))]);
+			case EArrayDecl(elems): a.addObj(["k", "e"], [a.addStr("array_decl"), encExprList(a, elems)]);
 			case EObjectDecl(typeId, fields):
-				var fs:Array<JsonVal> = [];
+				var fs:Array<Int> = [];
 				var i = 0;
 				while (i < fields.length) {
 					var f = fields[i];
-					fs.push(JObj([jf("n", JStr(f.name)), jf("e", encExpr(f.expr)), jf("span", encSpan(f.span))]));
+					fs.push(a.addObj(["n", "e", "span"], [a.addStr(f.name), encExpr(a, f.expr), encSpan(a, f.span)]));
 					i = i + 1;
 				}
-				JObj([jf("k", JStr("object_decl")), jf("id", JInt(typeId)), jf("f", JArr(fs))]);
-			case EMeta(m, inner): JObj([jf("k", JStr("meta")), jf("m", encMeta(m)), jf("e", encExpr(inner))]);
-			case EEnumIndex(inner): JObj([jf("k", JStr("enum_index")), jf("e", encExpr(inner))]);
+				a.addObj(["k", "id", "f"], [a.addStr("object_decl"), a.addInt(typeId), a.addArr(fs)]);
+			case EMeta(m, inner): a.addObj(["k", "m", "e"], [a.addStr("meta"), encMeta(a, m), encExpr(a, inner)]);
+			case EEnumIndex(inner): a.addObj(["k", "e"], [a.addStr("enum_index"), encExpr(a, inner)]);
 			case EEnumParameter(inner, en, ct, pi):
-				JObj([jf("k", JStr("enum_param")), jf("e", encExpr(inner)), jf("en", JStr(en)), jf("ct", JStr(ct)), jf("pi", JInt(pi))]);
+				a.addObj(["k", "e", "en", "ct", "pi"], [a.addStr("enum_param"), encExpr(a, inner), a.addStr(en), a.addStr(ct), a.addInt(pi)]);
 		};
 	}
 
-	static function encConst(c:IrConst):JsonVal {
+	static function encConst(a:JsonArena, c:IrConst):Int {
 		return switch (c) {
-			case ICInt(v): JObj([jf("k", JStr("int")), jf("v", JInt(v))]);
-			case ICFloat(v): JObj([jf("k", JStr("float")), jf("v", JStr(v))]);
-			case ICString(v): JObj([jf("k", JStr("string")), jf("v", JStr(v))]);
-			case ICBool(v): JObj([jf("k", JStr("bool")), jf("v", JBool(v))]);
-			case ICNull: JObj([jf("k", JStr("null"))]);
-			case ICThis: JObj([jf("k", JStr("this"))]);
-			case ICSuper: JObj([jf("k", JStr("super"))]);
+			case ICInt(v): a.addObj(["k", "v"], [a.addStr("int"), a.addInt(v)]);
+			case ICFloat(v): a.addObj(["k", "v"], [a.addStr("float"), a.addStr(v)]);
+			case ICString(v): a.addObj(["k", "v"], [a.addStr("string"), a.addStr(v)]);
+			case ICBool(v): a.addObj(["k", "v"], [a.addStr("bool"), a.addBool(v)]);
+			case ICNull: a.addObj(["k"], [a.addStr("null")]);
+			case ICThis: a.addObj(["k"], [a.addStr("this")]);
+			case ICSuper: a.addObj(["k"], [a.addStr("super")]);
 		};
 	}
 
-	static function encBinOp(op:IrBinOp):JsonVal {
+	static function encBinOp(a:JsonArena, op:IrBinOp):Int {
 		return switch (op) {
-			case BOAssignOp(inner): JObj([jf("k", JStr("assign_op")), jf("op", encBinOp(inner))]);
-			case _: JObj([jf("k", JStr(binOpToString(op)))]);
+			case BOAssignOp(inner): a.addObj(["k", "op"], [a.addStr("assign_op"), encBinOp(a, inner)]);
+			case _: a.addObj(["k"], [a.addStr(binOpToString(op))]);
 		};
 	}
 
-	static function encDataTable(dt:IrDataTable):JsonVal {
+	static function encDataTable(a:JsonArena, dt:IrDataTable):Int {
 		var kindStr = switch (dt.kind) {
 			case DKInts: "ints";
 			case DKStrings: "strings";
 			case DKFloats: "floats";
 			case DKBytes: "bytes";
 		};
-		return JObj([
-			jf("name", JStr(dt.name)),
-			jf("kind", JStr(kindStr)),
-			jf("intValues", intArray(dt.intValues)),
-			jf("stringValues", strArray(dt.stringValues)),
-			jf("floatValues", strArray(dt.floatValues)),
-			jf("byteValues", intArray(dt.byteValues)),
-			jf("declOrder", JInt(dt.declOrder))
-		]);
+		return a.addObj(
+			["name", "kind", "intValues", "stringValues", "floatValues", "byteValues", "declOrder"],
+			[a.addStr(dt.name), a.addStr(kindStr), intArray(a, dt.intValues), strArray(a, dt.stringValues), strArray(a, dt.floatValues), intArray(a, dt.byteValues), a.addInt(dt.declOrder)]
+		);
 	}
 
 	static function binOpToString(op:IrBinOp):String {
@@ -842,178 +948,179 @@ class BirCodec {
 		};
 	}
 
-	// ---- Decoders ----
+	// ---- Decoders (zero-clone flat arena reads) ----
 
-	static function findModuleByName(modules:Array<IrModule>, name:String):Null<IrModule> {
+	static function findModuleIndex(modules:Array<IrModule>, name:String):Int {
 		var i = 0;
 		while (i < modules.length) {
 			if (modules[i].name == name) {
-				return modules[i];
+				return i;
 			}
 			i = i + 1;
 		}
-		return null;
+		return -1;
 	}
 
-	static function asObj(v:JsonVal):BirResult<Array<JsonField>, String> {
-		return switch (v) {
-			case JObj(fields): Ok(fields);
-			case _: Err("expected object");
-		};
+	static function asObj(a:JsonArena, id:Int):BirResult<Int, String> {
+		return a.kinds[id] == 5 ? Ok(id) : Err("expected object");
 	}
 
-	static function asArr(v:JsonVal):BirResult<Array<JsonVal>, String> {
-		return switch (v) {
-			case JArr(items): Ok(items);
-			case _: Err("expected array");
-		};
+	static function asArr(a:JsonArena, id:Int):BirResult<Int, String> {
+		return a.kinds[id] == 4 ? Ok(id) : Err("expected array");
 	}
 
-	static function findField(fields:Array<JsonField>, key:String):Null<JsonVal> {
-		var i = 0;
-		while (i < fields.length) {
-			if (fields[i].key == key) {
-				return fields[i].val;
+	static function findField(a:JsonArena, objId:Int, key:String):Int {
+		var start = a.starts[objId];
+		var end = start + a.lens[objId];
+		var i = start;
+		while (i < end) {
+			if (a.objKeys[i] == key) {
+				return a.objVals[i];
 			}
 			i = i + 1;
 		}
-		return null;
+		return -1;
 	}
 
-	static function reqVal(fields:Array<JsonField>, key:String):BirResult<JsonVal, String> {
-		var v = findField(fields, key);
-		return v == null ? Err("missing field: " + key) : Ok(v);
+	static function reqVal(a:JsonArena, objId:Int, key:String):BirResult<Int, String> {
+		var id = findField(a, objId, key);
+		return id < 0 ? Err("missing field: " + key) : Ok(id);
 	}
 
-	static function reqStr(fields:Array<JsonField>, key:String):BirResult<String, String> {
-		return switch (reqVal(fields, key)) {
+	static function reqStr(a:JsonArena, objId:Int, key:String):BirResult<String, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (v) {
-					case JStr(s): Ok(s);
-					case _: Err("expected string for field: " + key);
-				}
+			case Ok(id):
+				a.kinds[id] == 3 ? Ok(a.strs[id]) : Err("expected string for field: " + key);
 		};
 	}
 
-	static function getOptStr(fields:Array<JsonField>, key:String):BirResult<Null<String>, String> {
-		return switch (reqVal(fields, key)) {
+	static function getOptStr(a:JsonArena, objId:Int, key:String):BirResult<Null<String>, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (v) {
-					case JNull: Ok(null);
-					case JStr(s): Ok(s);
-					case _: Err("expected string or null for field: " + key);
-				}
+			case Ok(id):
+				var k = a.kinds[id];
+				if (k == 0) Ok(null);
+				else if (k == 3) Ok(a.strs[id]);
+				else Err("expected string or null for field: " + key);
 		};
 	}
 
-	static function reqInt(fields:Array<JsonField>, key:String):BirResult<Int, String> {
-		return switch (reqVal(fields, key)) {
+	static function reqInt(a:JsonArena, objId:Int, key:String):BirResult<Int, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (v) {
-					case JInt(n): Ok(n);
-					case _: Err("expected int for field: " + key);
-				}
+			case Ok(id):
+				a.kinds[id] == 2 ? Ok(a.ints[id]) : Err("expected int for field: " + key);
 		};
 	}
 
-	static function reqBool(fields:Array<JsonField>, key:String):BirResult<Bool, String> {
-		return switch (reqVal(fields, key)) {
+	static function reqBool(a:JsonArena, objId:Int, key:String):BirResult<Bool, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (v) {
-					case JBool(b): Ok(b);
-					case _: Err("expected bool for field: " + key);
-				}
+			case Ok(id):
+				a.kinds[id] == 1 ? Ok(a.bools[id]) : Err("expected bool for field: " + key);
 		};
 	}
 
-	static function reqStrArray(fields:Array<JsonField>, key:String):BirResult<Array<String>, String> {
-		return switch (reqVal(fields, key)) {
+	static function reqStrArray(a:JsonArena, objId:Int, key:String):BirResult<Array<String>, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (asArr(v)) {
-					case Err(m): Err(m);
-					case Ok(items):
-						var out:Array<String> = [];
-						var i = 0;
-						while (i < items.length) {
-							switch (items[i]) {
-								case JStr(s): out.push(s);
-								case _: return Err("expected string element in " + key);
-							}
-							i = i + 1;
-						}
-						Ok(out);
+			case Ok(id):
+				if (a.kinds[id] != 4) {
+					return Err("expected array");
 				}
+				var start = a.starts[id];
+				var end = start + a.lens[id];
+				var out:Array<String> = [];
+				var i = start;
+				while (i < end) {
+					var itemId = a.arrItems[i];
+					if (a.kinds[itemId] != 3) {
+						return Err("expected string element in " + key);
+					}
+					out.push(a.strs[itemId]);
+					i = i + 1;
+				}
+				Ok(out);
 		};
 	}
 
-	static function reqIntArray(fields:Array<JsonField>, key:String):BirResult<Array<Int>, String> {
-		return switch (reqVal(fields, key)) {
+	static function reqIntArray(a:JsonArena, objId:Int, key:String):BirResult<Array<Int>, String> {
+		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
-			case Ok(v):
-				switch (asArr(v)) {
-					case Err(m): Err(m);
-					case Ok(items):
-						var out:Array<Int> = [];
-						var i = 0;
-						while (i < items.length) {
-							switch (items[i]) {
-								case JInt(n): out.push(n);
-								case _: return Err("expected int element in " + key);
-							}
-							i = i + 1;
-						}
-						Ok(out);
+			case Ok(id):
+				if (a.kinds[id] != 4) {
+					return Err("expected array");
 				}
+				var start = a.starts[id];
+				var end = start + a.lens[id];
+				var out:Array<Int> = [];
+				var i = start;
+				while (i < end) {
+					var itemId = a.arrItems[i];
+					if (a.kinds[itemId] != 2) {
+						return Err("expected int element in " + key);
+					}
+					out.push(a.ints[itemId]);
+					i = i + 1;
+				}
+				Ok(out);
 		};
 	}
 
-	static function decSpan(v:JsonVal):BirResult<IrSpan, String> {
-		var o = switch (asObj(v)) {
+	static function decSpan(a:JsonArena, id:Int):BirResult<IrSpan, String> {
+		var o = switch (asObj(a, id)) {
 			case Err(m): return Err(m);
 			case Ok(f): f;
 		};
-		var fileIdx = switch (reqInt(o, "fileIdx")) { case Err(m): return Err(m); case Ok(x): x; };
-		var start = switch (reqInt(o, "start")) { case Err(m): return Err(m); case Ok(x): x; };
-		var end = switch (reqInt(o, "end")) { case Err(m): return Err(m); case Ok(x): x; };
-		var line = switch (reqInt(o, "line")) { case Err(m): return Err(m); case Ok(x): x; };
-		var col = switch (reqInt(o, "col")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fileIdx = switch (reqInt(a, o, "fileIdx")) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = switch (reqInt(a, o, "start")) { case Err(m): return Err(m); case Ok(x): x; };
+		var end = switch (reqInt(a, o, "end")) { case Err(m): return Err(m); case Ok(x): x; };
+		var line = switch (reqInt(a, o, "line")) { case Err(m): return Err(m); case Ok(x): x; };
+		var col = switch (reqInt(a, o, "col")) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({fileIdx: fileIdx, start: start, end: end, line: line, col: col});
 	}
 
-	static function decMetaList(v:JsonVal):BirResult<Array<IrMetaEntry>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(a): a; };
+	static function decMeta(a:JsonArena, id:Int):BirResult<IrMetaEntry, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(f): f; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var params = switch (reqStrArray(a, o, "params")) { case Err(m): return Err(m); case Ok(x): x; };
+		return Ok({name: name, params: params});
+	}
+
+	static function decMetaList(a:JsonArena, id:Int):BirResult<Array<IrMetaEntry>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrMetaEntry> = [];
-		var i = 0;
-		while (i < arr.length) {
-			var o = switch (asObj(arr[i])) { case Err(m): return Err(m); case Ok(f): f; };
-			var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-			var params = switch (reqStrArray(o, "params")) { case Err(m): return Err(m); case Ok(x): x; };
-			out.push({name: name, params: params});
+		var i = start;
+		while (i < end) {
+			switch (decMeta(a, a.arrItems[i])) {
+				case Err(m): return Err(m);
+				case Ok(mEntry): out.push(mEntry);
+			}
 			i = i + 1;
 		}
 		return Ok(out);
 	}
 
-	static function decTypeParam(v:JsonVal):BirResult<IrTypeParamInfo, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(f): f; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ownerId = switch (reqInt(o, "ownerId")) { case Err(m): return Err(m); case Ok(x): x; };
-		var cv = switch (reqVal(o, "constraints")) { case Err(m): return Err(m); case Ok(x): x; };
-		var cs = switch (decTypeList(cv)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decTypeParam(a:JsonArena, id:Int):BirResult<IrTypeParamInfo, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(f): f; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ownerId = switch (reqInt(a, o, "ownerId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var cv = switch (reqVal(a, o, "constraints")) { case Err(m): return Err(m); case Ok(x): x; };
+		var cs = switch (decTypeList(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({name: name, ownerId: ownerId, constraints: cs});
 	}
 
-	static function decTypeParamList(v:JsonVal):BirResult<Array<IrTypeParamInfo>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(a): a; };
+	static function decTypeParamList(a:JsonArena, id:Int):BirResult<Array<IrTypeParamInfo>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrTypeParamInfo> = [];
-		var i = 0;
-		while (i < arr.length) {
-			switch (decTypeParam(arr[i])) {
+		var i = start;
+		while (i < end) {
+			switch (decTypeParam(a, a.arrItems[i])) {
 				case Err(m): return Err(m);
 				case Ok(tp): out.push(tp);
 			}
@@ -1022,12 +1129,14 @@ class BirCodec {
 		return Ok(out);
 	}
 
-	static function decTypeList(v:JsonVal):BirResult<Array<IrType>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(a): a; };
+	static function decTypeList(a:JsonArena, id:Int):BirResult<Array<IrType>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrType> = [];
-		var i = 0;
-		while (i < arr.length) {
-			switch (decType(arr[i])) {
+		var i = start;
+		while (i < end) {
+			switch (decType(a, a.arrItems[i])) {
 				case Err(m): return Err(m);
 				case Ok(t): out.push(t);
 			}
@@ -1036,16 +1145,16 @@ class BirCodec {
 		return Ok(out);
 	}
 
-	static function decType(v:JsonVal):BirResult<IrType, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(f): f; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decType(a:JsonArena, id:Int):BirResult<IrType, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(f): f; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		return switch (k) {
 			case "void": Ok(TVoid);
 			case "bool": Ok(TBool);
 			case "int":
-				switch (reqInt(o, "w")) { case Err(m): Err(m); case Ok(w): Ok(TInt(w)); }
+				switch (reqInt(a, o, "w")) { case Err(m): Err(m); case Ok(w): Ok(TInt(w)); }
 			case "float":
-				switch (reqStr(o, "r")) {
+				switch (reqStr(a, o, "r")) {
 					case Err(m): Err(m);
 					case Ok(rs):
 						var r = IrTypeUtil.floatRoleFromString(rs);
@@ -1053,149 +1162,151 @@ class BirCodec {
 				}
 			case "string": Ok(TString);
 			case "null":
-				switch (reqVal(o, "t")) {
+				switch (reqVal(a, o, "t")) {
 					case Err(m): Err(m);
 					case Ok(tv):
-						switch (decType(tv)) { case Err(m): Err(m); case Ok(t): Ok(TNull(t)); }
+						switch (decType(a, tv)) { case Err(m): Err(m); case Ok(t): Ok(TNull(t)); }
 				}
 			case "class":
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pv = switch (reqVal(o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decTypeList(pv)) { case Err(m): Err(m); case Ok(ps): Ok(TClass(n, ps)); }
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pv = switch (reqVal(a, o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decTypeList(a, pv)) { case Err(m): Err(m); case Ok(ps): Ok(TClass(n, ps)); }
 			case "interface":
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pv = switch (reqVal(o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decTypeList(pv)) { case Err(m): Err(m); case Ok(ps): Ok(TInterface(n, ps)); }
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pv = switch (reqVal(a, o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decTypeList(a, pv)) { case Err(m): Err(m); case Ok(ps): Ok(TInterface(n, ps)); }
 			case "enum":
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pv = switch (reqVal(o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decTypeList(pv)) { case Err(m): Err(m); case Ok(ps): Ok(TEnum(n, ps)); }
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pv = switch (reqVal(a, o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decTypeList(a, pv)) { case Err(m): Err(m); case Ok(ps): Ok(TEnum(n, ps)); }
 			case "abstract":
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pv = switch (reqVal(o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
-				var uv = switch (reqVal(o, "u")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ps = switch (decTypeList(pv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var u = switch (decType(uv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pv = switch (reqVal(a, o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
+				var uv = switch (reqVal(a, o, "u")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ps = switch (decTypeList(a, pv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var u = switch (decType(a, uv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(TAbstract(n, ps, u));
 			case "typedef":
-				var id = switch (reqInt(o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pv = switch (reqVal(o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ps = switch (decTypeList(pv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var t = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-				Ok(TTypedef(id, n, ps, t));
+				var tid = switch (reqInt(a, o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pv = switch (reqVal(a, o, "p")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ps = switch (decTypeList(a, pv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var t = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+				Ok(TTypedef(tid, n, ps, t));
 			case "anon":
-				var id = switch (reqInt(o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
-				var fv = switch (reqVal(o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
-				var arr = switch (asArr(fv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var tid = switch (reqInt(a, o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
+				var fv = switch (reqVal(a, o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
+				var arrId = switch (asArr(a, fv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var fStart = a.starts[arrId];
+				var fEnd = fStart + a.lens[arrId];
 				var fs:Array<IrAnonField> = [];
-				var i = 0;
-				while (i < arr.length) {
-					var fo = switch (asObj(arr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-					var fn = switch (reqStr(fo, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-					var ftv = switch (reqVal(fo, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-					var ft = switch (decType(ftv)) { case Err(m): return Err(m); case Ok(x): x; };
-					var opt = switch (reqBool(fo, "opt")) { case Err(m): return Err(m); case Ok(x): x; };
-					var fin = switch (reqBool(fo, "fin")) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = fStart;
+				while (i < fEnd) {
+					var fo = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+					var fn = switch (reqStr(a, fo, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+					var ftv = switch (reqVal(a, fo, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+					var ft = switch (decType(a, ftv)) { case Err(m): return Err(m); case Ok(x): x; };
+					var opt = switch (reqBool(a, fo, "opt")) { case Err(m): return Err(m); case Ok(x): x; };
+					var fin = switch (reqBool(a, fo, "fin")) { case Err(m): return Err(m); case Ok(x): x; };
 					fs.push({name: fn, ty: ft, isOptional: opt, isFinal: fin});
 					i = i + 1;
 				}
-				Ok(TAnon(id, fs));
+				Ok(TAnon(tid, fs));
 			case "fn":
-				var av = switch (reqVal(o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
-				var arr = switch (asArr(av)) { case Err(m): return Err(m); case Ok(x): x; };
+				var av = switch (reqVal(a, o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
+				var arrId = switch (asArr(a, av)) { case Err(m): return Err(m); case Ok(x): x; };
+				var aStart = a.starts[arrId];
+				var aEnd = aStart + a.lens[arrId];
 				var args:Array<IrFnArg> = [];
-				var i = 0;
-				while (i < arr.length) {
-					var ao = switch (asObj(arr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-					var an = switch (reqStr(ao, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-					var atv = switch (reqVal(ao, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-					var at = switch (decType(atv)) { case Err(m): return Err(m); case Ok(x): x; };
-					var opt = switch (reqBool(ao, "opt")) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = aStart;
+				while (i < aEnd) {
+					var ao = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+					var an = switch (reqStr(a, ao, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+					var atv = switch (reqVal(a, ao, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+					var at = switch (decType(a, atv)) { case Err(m): return Err(m); case Ok(x): x; };
+					var opt = switch (reqBool(a, ao, "opt")) { case Err(m): return Err(m); case Ok(x): x; };
 					args.push({name: an, ty: at, isOptional: opt});
 					i = i + 1;
 				}
-				var rv = switch (reqVal(o, "r")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ret = switch (decType(rv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var rv = switch (reqVal(a, o, "r")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ret = switch (decType(a, rv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(TFn(args, ret));
 			case "param":
-				var iv = switch (reqVal(o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decTypeParam(iv)) { case Err(m): Err(m); case Ok(tp): Ok(TParam(tp)); }
+				var iv = switch (reqVal(a, o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decTypeParam(a, iv)) { case Err(m): Err(m); case Ok(tp): Ok(TParam(tp)); }
 			case "typeref":
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decType(tv)) { case Err(m): Err(m); case Ok(t): Ok(TTypeRef(t)); }
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decType(a, tv)) { case Err(m): Err(m); case Ok(t): Ok(TTypeRef(t)); }
 			case "error": Ok(TError);
 			case _: Err("unknown type tag: " + k);
 		};
 	}
 
-	static function decClassKind(v:JsonVal):BirResult<IrClassKind, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decClassKind(a:JsonArena, id:Int):BirResult<IrClassKind, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		return switch (k) {
 			case "normal": Ok(CKNormal);
 			case "abstract_impl":
-				switch (reqStr(o, "n")) { case Err(m): Err(m); case Ok(n): Ok(CKAbstractImpl(n)); }
+				switch (reqStr(a, o, "n")) { case Err(m): Err(m); case Ok(n): Ok(CKAbstractImpl(n)); }
 			case "extension": Ok(CKExtension);
 			case "top_level": Ok(CKTopLevel);
 			case _: Err("unknown classKind: " + k);
 		};
 	}
 
-	static function decDecl(v:JsonVal):BirResult<IrTypeDecl, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decDecl(a:JsonArena, id:Int):BirResult<IrTypeDecl, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		return switch (k) {
 			case "class":
-				switch (decClassDecl(o)) { case Err(m): Err(m); case Ok(d): Ok(IDClass(d)); }
+				switch (decClassDecl(a, o)) { case Err(m): Err(m); case Ok(d): Ok(IDClass(d)); }
 			case "interface":
-				switch (decClassDecl(o)) { case Err(m): Err(m); case Ok(d): Ok(IDInterface(d)); }
+				switch (decClassDecl(a, o)) { case Err(m): Err(m); case Ok(d): Ok(IDInterface(d)); }
 			case "enum":
-				switch (decEnumDecl(o)) { case Err(m): Err(m); case Ok(d): Ok(IDEnum(d)); }
+				switch (decEnumDecl(a, o)) { case Err(m): Err(m); case Ok(d): Ok(IDEnum(d)); }
 			case "abstract":
-				switch (decAbstractDecl(o)) { case Err(m): Err(m); case Ok(d): Ok(IDAbstract(d)); }
+				switch (decAbstractDecl(a, o)) { case Err(m): Err(m); case Ok(d): Ok(IDAbstract(d)); }
 			case "typedef":
-				switch (decTypedefDecl(o)) { case Err(m): Err(m); case Ok(d): Ok(IDTypedef(d)); }
+				switch (decTypedefDecl(a, o)) { case Err(m): Err(m); case Ok(d): Ok(IDTypedef(d)); }
 			case _: Err("unknown decl kind: " + k);
 		};
 	}
 
-	static function decClassDecl(o:Array<JsonField>):BirResult<IrClassDecl, String> {
-		var typeId = switch (reqInt(o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fullName = switch (reqStr(o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
-		var pack = switch (reqStrArray(o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var mv = switch (reqVal(o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
-		var meta = switch (decMetaList(mv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var metaFlags = switch (reqInt(o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var rrStr = switch (reqStr(o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decClassDecl(a:JsonArena, o:Int):BirResult<IrClassDecl, String> {
+		var typeId = switch (reqInt(a, o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fullName = switch (reqStr(a, o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
+		var pack = switch (reqStrArray(a, o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var mv = switch (reqVal(a, o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
+		var meta = switch (decMetaList(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var metaFlags = switch (reqInt(a, o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var rrStr = switch (reqStr(a, o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
 		var reprRole = IrTypeUtil.reprRoleFromString(rrStr);
 		if (reprRole == null) return Err("unknown reprRole: " + rrStr);
-		var capFlags = switch (reqInt(o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ckv = switch (reqVal(o, "classKind")) { case Err(m): return Err(m); case Ok(x): x; };
-		var classKind = switch (decClassKind(ckv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var tpv = switch (reqVal(o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
-		var typeParams = switch (decTypeParamList(tpv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var scv = switch (reqVal(o, "superClass")) { case Err(m): return Err(m); case Ok(x): x; };
-		var superClass:Null<IrType> = switch (scv) {
-			case JNull: null;
-			case _: switch (decType(scv)) { case Err(m): return Err(m); case Ok(x): x; }
-		};
-		var iv = switch (reqVal(o, "interfaces")) { case Err(m): return Err(m); case Ok(x): x; };
-		var interfaces = switch (decTypeList(iv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var ctorv = switch (reqVal(o, "ctor")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ctor:Null<IrField> = switch (ctorv) {
-			case JNull: null;
-			case _: switch (decField(ctorv)) { case Err(m): return Err(m); case Ok(x): x; }
-		};
-		var fv = switch (reqVal(o, "fields")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fields = switch (decFieldList(fv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var sv = switch (reqVal(o, "statics")) { case Err(m): return Err(m); case Ok(x): x; };
-		var statics = switch (decFieldList(sv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var capFlags = switch (reqInt(a, o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ckv = switch (reqVal(a, o, "classKind")) { case Err(m): return Err(m); case Ok(x): x; };
+		var classKind = switch (decClassKind(a, ckv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var tpv = switch (reqVal(a, o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
+		var typeParams = switch (decTypeParamList(a, tpv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var scv = switch (reqVal(a, o, "superClass")) { case Err(m): return Err(m); case Ok(x): x; };
+		var superClass:Null<IrType> = a.kinds[scv] == 0
+			? null
+			: switch (decType(a, scv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var iv = switch (reqVal(a, o, "interfaces")) { case Err(m): return Err(m); case Ok(x): x; };
+		var interfaces = switch (decTypeList(a, iv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var ctorv = switch (reqVal(a, o, "ctor")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ctor:Null<IrField> = a.kinds[ctorv] == 0
+			? null
+			: switch (decField(a, ctorv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var fv = switch (reqVal(a, o, "fields")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fields = switch (decFieldList(a, fv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var sv = switch (reqVal(a, o, "statics")) { case Err(m): return Err(m); case Ok(x): x; };
+		var statics = switch (decFieldList(a, sv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			typeId: typeId,
 			fullName: fullName,
@@ -1217,41 +1328,43 @@ class BirCodec {
 		});
 	}
 
-	static function decEnumDecl(o:Array<JsonField>):BirResult<IrEnumDecl, String> {
-		var typeId = switch (reqInt(o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fullName = switch (reqStr(o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
-		var pack = switch (reqStrArray(o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var mv = switch (reqVal(o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
-		var meta = switch (decMetaList(mv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var metaFlags = switch (reqInt(o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var rrStr = switch (reqStr(o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decEnumDecl(a:JsonArena, o:Int):BirResult<IrEnumDecl, String> {
+		var typeId = switch (reqInt(a, o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fullName = switch (reqStr(a, o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
+		var pack = switch (reqStrArray(a, o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var mv = switch (reqVal(a, o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
+		var meta = switch (decMetaList(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var metaFlags = switch (reqInt(a, o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var rrStr = switch (reqStr(a, o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
 		var reprRole = IrTypeUtil.reprRoleFromString(rrStr);
 		if (reprRole == null) return Err("unknown reprRole: " + rrStr);
-		var capFlags = switch (reqInt(o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var tpv = switch (reqVal(o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
-		var typeParams = switch (decTypeParamList(tpv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var cv = switch (reqVal(o, "ctors")) { case Err(m): return Err(m); case Ok(x): x; };
-		var carr = switch (asArr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var capFlags = switch (reqInt(a, o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var tpv = switch (reqVal(a, o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
+		var typeParams = switch (decTypeParamList(a, tpv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var cv = switch (reqVal(a, o, "ctors")) { case Err(m): return Err(m); case Ok(x): x; };
+		var carrId = switch (asArr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var cStart = a.starts[carrId];
+		var cEnd = cStart + a.lens[carrId];
 		var ctors:Array<IrEnumCtor> = [];
-		var i = 0;
-		while (i < carr.length) {
-			var co = switch (asObj(carr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-			var cn = switch (reqStr(co, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-			var ci = switch (reqInt(co, "index")) { case Err(m): return Err(m); case Ok(x): x; };
-			var cav = switch (reqVal(co, "args")) { case Err(m): return Err(m); case Ok(x): x; };
-			var cargs = switch (decVarList(cav)) { case Err(m): return Err(m); case Ok(x): x; };
-			var ctv = switch (reqVal(co, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
-			var cty = switch (decType(ctv)) { case Err(m): return Err(m); case Ok(x): x; };
-			var cdo = switch (reqInt(co, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-			var cspv = switch (reqVal(co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-			var cspan = switch (decSpan(cspv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var i = cStart;
+		while (i < cEnd) {
+			var co = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+			var cn = switch (reqStr(a, co, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+			var ci = switch (reqInt(a, co, "index")) { case Err(m): return Err(m); case Ok(x): x; };
+			var cav = switch (reqVal(a, co, "args")) { case Err(m): return Err(m); case Ok(x): x; };
+			var cargs = switch (decVarList(a, cav)) { case Err(m): return Err(m); case Ok(x): x; };
+			var ctv = switch (reqVal(a, co, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
+			var cty = switch (decType(a, ctv)) { case Err(m): return Err(m); case Ok(x): x; };
+			var cdo = switch (reqInt(a, co, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+			var cspv = switch (reqVal(a, co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+			var cspan = switch (decSpan(a, cspv)) { case Err(m): return Err(m); case Ok(x): x; };
 			ctors.push({name: cn, index: ci, args: cargs, ty: cty, declOrder: cdo, span: cspan});
 			i = i + 1;
 		}
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			typeId: typeId,
 			fullName: fullName,
@@ -1268,34 +1381,34 @@ class BirCodec {
 		});
 	}
 
-	static function decAbstractDecl(o:Array<JsonField>):BirResult<IrAbstractDecl, String> {
-		var typeId = switch (reqInt(o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fullName = switch (reqStr(o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
-		var implFullName = switch (reqStr(o, "implFullName")) { case Err(m): return Err(m); case Ok(x): x; };
-		var pack = switch (reqStrArray(o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var mv = switch (reqVal(o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
-		var meta = switch (decMetaList(mv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var metaFlags = switch (reqInt(o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var rrStr = switch (reqStr(o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decAbstractDecl(a:JsonArena, o:Int):BirResult<IrAbstractDecl, String> {
+		var typeId = switch (reqInt(a, o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fullName = switch (reqStr(a, o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
+		var implFullName = switch (reqStr(a, o, "implFullName")) { case Err(m): return Err(m); case Ok(x): x; };
+		var pack = switch (reqStrArray(a, o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var mv = switch (reqVal(a, o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
+		var meta = switch (decMetaList(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var metaFlags = switch (reqInt(a, o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var rrStr = switch (reqStr(a, o, "reprRole")) { case Err(m): return Err(m); case Ok(x): x; };
 		var reprRole = IrTypeUtil.reprRoleFromString(rrStr);
 		if (reprRole == null) return Err("unknown reprRole: " + rrStr);
-		var capFlags = switch (reqInt(o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var tpv = switch (reqVal(o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
-		var typeParams = switch (decTypeParamList(tpv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var uv = switch (reqVal(o, "underlying")) { case Err(m): return Err(m); case Ok(x): x; };
-		var underlying = switch (decType(uv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var frv = switch (reqVal(o, "fromTypes")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fromTypes = switch (decTypeList(frv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var tov = switch (reqVal(o, "toTypes")) { case Err(m): return Err(m); case Ok(x): x; };
-		var toTypes = switch (decTypeList(tov)) { case Err(m): return Err(m); case Ok(x): x; };
-		var fv = switch (reqVal(o, "fields")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fields = switch (decFieldList(fv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var sv = switch (reqVal(o, "statics")) { case Err(m): return Err(m); case Ok(x): x; };
-		var statics = switch (decFieldList(sv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var capFlags = switch (reqInt(a, o, "capFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var tpv = switch (reqVal(a, o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
+		var typeParams = switch (decTypeParamList(a, tpv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var uv = switch (reqVal(a, o, "underlying")) { case Err(m): return Err(m); case Ok(x): x; };
+		var underlying = switch (decType(a, uv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var frv = switch (reqVal(a, o, "fromTypes")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fromTypes = switch (decTypeList(a, frv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var tov = switch (reqVal(a, o, "toTypes")) { case Err(m): return Err(m); case Ok(x): x; };
+		var toTypes = switch (decTypeList(a, tov)) { case Err(m): return Err(m); case Ok(x): x; };
+		var fv = switch (reqVal(a, o, "fields")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fields = switch (decFieldList(a, fv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var sv = switch (reqVal(a, o, "statics")) { case Err(m): return Err(m); case Ok(x): x; };
+		var statics = switch (decFieldList(a, sv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			typeId: typeId,
 			fullName: fullName,
@@ -1317,21 +1430,21 @@ class BirCodec {
 		});
 	}
 
-	static function decTypedefDecl(o:Array<JsonField>):BirResult<IrTypedefDecl, String> {
-		var typeId = switch (reqInt(o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
-		var fullName = switch (reqStr(o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
-		var pack = switch (reqStrArray(o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var mv = switch (reqVal(o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
-		var meta = switch (decMetaList(mv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var metaFlags = switch (reqInt(o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
-		var tpv = switch (reqVal(o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
-		var typeParams = switch (decTypeParamList(tpv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var tv = switch (reqVal(o, "target")) { case Err(m): return Err(m); case Ok(x): x; };
-		var target = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decTypedefDecl(a:JsonArena, o:Int):BirResult<IrTypedefDecl, String> {
+		var typeId = switch (reqInt(a, o, "typeId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var fullName = switch (reqStr(a, o, "fullName")) { case Err(m): return Err(m); case Ok(x): x; };
+		var pack = switch (reqStrArray(a, o, "pack")) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var mv = switch (reqVal(a, o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
+		var meta = switch (decMetaList(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var metaFlags = switch (reqInt(a, o, "metaFlags")) { case Err(m): return Err(m); case Ok(x): x; };
+		var tpv = switch (reqVal(a, o, "typeParams")) { case Err(m): return Err(m); case Ok(x): x; };
+		var typeParams = switch (decTypeParamList(a, tpv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var tv = switch (reqVal(a, o, "target")) { case Err(m): return Err(m); case Ok(x): x; };
+		var target = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			typeId: typeId,
 			fullName: fullName,
@@ -1346,12 +1459,14 @@ class BirCodec {
 		});
 	}
 
-	static function decFieldList(v:JsonVal):BirResult<Array<IrField>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decFieldList(a:JsonArena, id:Int):BirResult<Array<IrField>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrField> = [];
-		var i = 0;
-		while (i < arr.length) {
-			switch (decField(arr[i])) {
+		var i = start;
+		while (i < end) {
+			switch (decField(a, a.arrItems[i])) {
 				case Err(m): return Err(m);
 				case Ok(f): out.push(f);
 			}
@@ -1360,41 +1475,40 @@ class BirCodec {
 		return Ok(out);
 	}
 
-	static function decField(v:JsonVal):BirResult<IrField, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var mv = switch (reqVal(o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
-		var meta = switch (decMetaList(mv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var isPublic = switch (reqBool(o, "isPublic")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isStatic = switch (reqBool(o, "isStatic")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isFinal = switch (reqBool(o, "isFinal")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isInline = switch (reqBool(o, "isInline")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isOverride = switch (reqBool(o, "isOverride")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isExtern = switch (reqBool(o, "isExtern")) { case Err(m): return Err(m); case Ok(x): x; };
-		var tv = switch (reqVal(o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ty = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var kv = switch (reqVal(o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ko = switch (asObj(kv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var kk = switch (reqStr(ko, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decField(a:JsonArena, id:Int):BirResult<IrField, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var mv = switch (reqVal(a, o, "meta")) { case Err(m): return Err(m); case Ok(x): x; };
+		var meta = switch (decMetaList(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var isPublic = switch (reqBool(a, o, "isPublic")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isStatic = switch (reqBool(a, o, "isStatic")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isFinal = switch (reqBool(a, o, "isFinal")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isInline = switch (reqBool(a, o, "isInline")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isOverride = switch (reqBool(a, o, "isOverride")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isExtern = switch (reqBool(a, o, "isExtern")) { case Err(m): return Err(m); case Ok(x): x; };
+		var tv = switch (reqVal(a, o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ty = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var kv = switch (reqVal(a, o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ko = switch (asObj(a, kv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var kk = switch (reqStr(a, ko, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		var kind:IrFieldKind = switch (kk) {
 			case "var":
-				var vf = switch (reqBool(ko, "isFinal")) { case Err(m): return Err(m); case Ok(x): x; };
-				var vc = switch (reqBool(ko, "isConst")) { case Err(m): return Err(m); case Ok(x): x; };
+				var vf = switch (reqBool(a, ko, "isFinal")) { case Err(m): return Err(m); case Ok(x): x; };
+				var vc = switch (reqBool(a, ko, "isConst")) { case Err(m): return Err(m); case Ok(x): x; };
 				IFKVar(vf, vc);
 			case "method":
-				var fnv = switch (reqVal(ko, "func")) { case Err(m): return Err(m); case Ok(x): x; };
-				var fn = switch (decFunc(fnv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var fnv = switch (reqVal(a, ko, "func")) { case Err(m): return Err(m); case Ok(x): x; };
+				var fn = switch (decFunc(a, fnv)) { case Err(m): return Err(m); case Ok(x): x; };
 				IFKMethod(fn);
 			case _: return Err("unknown field kind: " + kk);
 		};
-		var iv = switch (reqVal(o, "init")) { case Err(m): return Err(m); case Ok(x): x; };
-		var init:Null<IrExpr> = switch (iv) {
-			case JNull: null;
-			case _: switch (decExpr(iv)) { case Err(m): return Err(m); case Ok(x): x; }
-		};
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var iv = switch (reqVal(a, o, "init")) { case Err(m): return Err(m); case Ok(x): x; };
+		var init:Null<IrExpr> = a.kinds[iv] == 0
+			? null
+			: switch (decExpr(a, iv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			name: name,
 			meta: meta,
@@ -1412,25 +1526,25 @@ class BirCodec {
 		});
 	}
 
-	static function decVar(v:JsonVal):BirResult<IrVar, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var id = switch (reqInt(o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var tv = switch (reqVal(o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ty = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var isMutable = switch (reqBool(o, "isMutable")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isInout = switch (reqBool(o, "isInout")) { case Err(m): return Err(m); case Ok(x): x; };
-		var isCaptured = switch (reqBool(o, "isCaptured")) { case Err(m): return Err(m); case Ok(x): x; };
-		var frStr = switch (reqStr(o, "floatRole")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decVar(a:JsonArena, id:Int):BirResult<IrVar, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var vid = switch (reqInt(a, o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var tv = switch (reqVal(a, o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ty = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var isMutable = switch (reqBool(a, o, "isMutable")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isInout = switch (reqBool(a, o, "isInout")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isCaptured = switch (reqBool(a, o, "isCaptured")) { case Err(m): return Err(m); case Ok(x): x; };
+		var frStr = switch (reqStr(a, o, "floatRole")) { case Err(m): return Err(m); case Ok(x): x; };
 		var floatRole = IrTypeUtil.floatRoleFromString(frStr);
 		if (floatRole == null) return Err("unknown floatRole: " + frStr);
-		var umStr = switch (reqStr(o, "useMode")) { case Err(m): return Err(m); case Ok(x): x; };
+		var umStr = switch (reqStr(a, o, "useMode")) { case Err(m): return Err(m); case Ok(x): x; };
 		var useMode = IrTypeUtil.useModeFromString(umStr);
 		if (useMode == null) return Err("unknown useMode: " + umStr);
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
-			id: id,
+			id: vid,
 			name: name,
 			ty: ty,
 			isMutable: isMutable,
@@ -1442,12 +1556,14 @@ class BirCodec {
 		});
 	}
 
-	static function decVarList(v:JsonVal):BirResult<Array<IrVar>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decVarList(a:JsonArena, id:Int):BirResult<Array<IrVar>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrVar> = [];
-		var i = 0;
-		while (i < arr.length) {
-			switch (decVar(arr[i])) {
+		var i = start;
+		while (i < end) {
+			switch (decVar(a, a.arrItems[i])) {
 				case Err(m): return Err(m);
 				case Ok(vr): out.push(vr);
 			}
@@ -1456,28 +1572,29 @@ class BirCodec {
 		return Ok(out);
 	}
 
-	static function decFunc(v:JsonVal):BirResult<IrFunc, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var av = switch (reqVal(o, "args")) { case Err(m): return Err(m); case Ok(x): x; };
-		var args = switch (decVarList(av)) { case Err(m): return Err(m); case Ok(x): x; };
-		var rv = switch (reqVal(o, "retTy")) { case Err(m): return Err(m); case Ok(x): x; };
-		var retTy = switch (decType(rv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var bv = switch (reqVal(o, "body")) { case Err(m): return Err(m); case Ok(x): x; };
-		var body:Null<IrExpr> = switch (bv) {
-			case JNull: null;
-			case _: switch (decExpr(bv)) { case Err(m): return Err(m); case Ok(x): x; }
-		};
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decFunc(a:JsonArena, id:Int):BirResult<IrFunc, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var av = switch (reqVal(a, o, "args")) { case Err(m): return Err(m); case Ok(x): x; };
+		var args = switch (decVarList(a, av)) { case Err(m): return Err(m); case Ok(x): x; };
+		var rv = switch (reqVal(a, o, "retTy")) { case Err(m): return Err(m); case Ok(x): x; };
+		var retTy = switch (decType(a, rv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var bv = switch (reqVal(a, o, "body")) { case Err(m): return Err(m); case Ok(x): x; };
+		var body:Null<IrExpr> = a.kinds[bv] == 0
+			? null
+			: switch (decExpr(a, bv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({args: args, retTy: retTy, body: body, span: span});
 	}
 
-	static function decExprList(v:JsonVal):BirResult<Array<IrExpr>, String> {
-		var arr = switch (asArr(v)) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decExprList(a:JsonArena, id:Int):BirResult<Array<IrExpr>, String> {
+		var arrId = switch (asArr(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
 		var out:Array<IrExpr> = [];
-		var i = 0;
-		while (i < arr.length) {
-			switch (decExpr(arr[i])) {
+		var i = start;
+		while (i < end) {
+			switch (decExpr(a, a.arrItems[i])) {
 				case Err(m): return Err(m);
 				case Ok(e): out.push(e);
 			}
@@ -1486,232 +1603,234 @@ class BirCodec {
 		return Ok(out);
 	}
 
-	static function decExpr(v:JsonVal):BirResult<IrExpr, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var kv = switch (reqVal(o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
-		var kind = switch (decExprKind(kv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var tv = switch (reqVal(o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ty = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var spv = switch (reqVal(o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-		var span = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
-		var frStr = switch (reqStr(o, "floatRole")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decExpr(a:JsonArena, id:Int):BirResult<IrExpr, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var kv = switch (reqVal(a, o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
+		var kind = switch (decExprKind(a, kv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var tv = switch (reqVal(a, o, "ty")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ty = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var frStr = switch (reqStr(a, o, "floatRole")) { case Err(m): return Err(m); case Ok(x): x; };
 		var floatRole = IrTypeUtil.floatRoleFromString(frStr);
 		if (floatRole == null) return Err("unknown floatRole: " + frStr);
-		var umStr = switch (reqStr(o, "useMode")) { case Err(m): return Err(m); case Ok(x): x; };
+		var umStr = switch (reqStr(a, o, "useMode")) { case Err(m): return Err(m); case Ok(x): x; };
 		var useMode = IrTypeUtil.useModeFromString(umStr);
 		if (useMode == null) return Err("unknown useMode: " + umStr);
 		return Ok({kind: kind, ty: ty, span: span, floatRole: floatRole, useMode: useMode});
 	}
 
-	static function decExprKind(v:JsonVal):BirResult<IrExprKind, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decExprKind(a:JsonArena, id:Int):BirResult<IrExprKind, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		return switch (k) {
 			case "const":
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decConst(cv)) { case Err(m): Err(m); case Ok(c): Ok(EConst(c)); }
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decConst(a, cv)) { case Err(m): Err(m); case Ok(c): Ok(EConst(c)); }
 			case "local":
-				var vv = switch (reqVal(o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decVar(vv)) { case Err(m): Err(m); case Ok(vr): Ok(ELocal(vr)); }
+				var vv = switch (reqVal(a, o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decVar(a, vv)) { case Err(m): Err(m); case Ok(vr): Ok(ELocal(vr)); }
 			case "array":
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				var iv = switch (reqVal(o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
-				var t = switch (decExpr(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var i = switch (decExpr(iv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				var iv = switch (reqVal(a, o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
+				var t = switch (decExpr(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = switch (decExpr(a, iv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EArray(t, i));
 			case "binop":
-				var opv = switch (reqVal(o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
-				var op = switch (decBinOp(opv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var lv = switch (reqVal(o, "l")) { case Err(m): return Err(m); case Ok(x): x; };
-				var rv = switch (reqVal(o, "r")) { case Err(m): return Err(m); case Ok(x): x; };
-				var l = switch (decExpr(lv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var r = switch (decExpr(rv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var opv = switch (reqVal(a, o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
+				var op = switch (decBinOp(a, opv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var lv = switch (reqVal(a, o, "l")) { case Err(m): return Err(m); case Ok(x): x; };
+				var rv = switch (reqVal(a, o, "r")) { case Err(m): return Err(m); case Ok(x): x; };
+				var l = switch (decExpr(a, lv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var r = switch (decExpr(a, rv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EBinOp(op, l, r));
 			case "unop":
-				var ops = switch (reqStr(o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ops = switch (reqStr(a, o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
 				var op = unOpFromString(ops);
 				if (op == null) return Err("unknown unop: " + ops);
-				var post = switch (reqBool(o, "post")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ov = switch (reqVal(o, "o")) { case Err(m): return Err(m); case Ok(x): x; };
-				var operand = switch (decExpr(ov)) { case Err(m): return Err(m); case Ok(x): x; };
+				var post = switch (reqBool(a, o, "post")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ov = switch (reqVal(a, o, "o")) { case Err(m): return Err(m); case Ok(x): x; };
+				var operand = switch (decExpr(a, ov)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EUnOp(op, post, operand));
 			case "field":
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				var t = switch (decExpr(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var n = switch (reqStr(o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-				var s = switch (reqBool(o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				var t = switch (decExpr(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var n = switch (reqStr(a, o, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+				var s = switch (reqBool(a, o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EField(t, n, s));
 			case "type_expr":
-				switch (reqStr(o, "n")) { case Err(m): Err(m); case Ok(n): Ok(ETypeExpr(n)); }
+				switch (reqStr(a, o, "n")) { case Err(m): Err(m); case Ok(n): Ok(ETypeExpr(n)); }
 			case "call":
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var av = switch (reqVal(o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
-				var c = switch (decExpr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var a = switch (decExprList(av)) { case Err(m): return Err(m); case Ok(x): x; };
-				Ok(ECall(c, a));
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var av = switch (reqVal(a, o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
+				var c = switch (decExpr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var args = switch (decExprList(a, av)) { case Err(m): return Err(m); case Ok(x): x; };
+				Ok(ECall(c, args));
 			case "new":
-				var c = switch (reqStr(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var tpv = switch (reqVal(o, "tp")) { case Err(m): return Err(m); case Ok(x): x; };
-				var av = switch (reqVal(o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
-				var tp = switch (decTypeList(tpv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var a = switch (decExprList(av)) { case Err(m): return Err(m); case Ok(x): x; };
-				Ok(ENew(c, tp, a));
+				var c = switch (reqStr(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tpv = switch (reqVal(a, o, "tp")) { case Err(m): return Err(m); case Ok(x): x; };
+				var av = switch (reqVal(a, o, "a")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tp = switch (decTypeList(a, tpv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var args = switch (decExprList(a, av)) { case Err(m): return Err(m); case Ok(x): x; };
+				Ok(ENew(c, tp, args));
 			case "fn":
-				var fv = switch (reqVal(o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decFunc(fv)) { case Err(m): Err(m); case Ok(f): Ok(EFunction(f)); }
+				var fv = switch (reqVal(a, o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decFunc(a, fv)) { case Err(m): Err(m); case Ok(f): Ok(EFunction(f)); }
 			case "var":
-				var vv = switch (reqVal(o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-				var vr = switch (decVar(vv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var iv = switch (reqVal(o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
-				var init:Null<IrExpr> = switch (iv) {
-					case JNull: null;
-					case _: switch (decExpr(iv)) { case Err(m): return Err(m); case Ok(x): x; }
-				};
+				var vv = switch (reqVal(a, o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+				var vr = switch (decVar(a, vv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var iv = switch (reqVal(a, o, "i")) { case Err(m): return Err(m); case Ok(x): x; };
+				var init:Null<IrExpr> = a.kinds[iv] == 0
+					? null
+					: switch (decExpr(a, iv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EVar(vr, init));
 			case "block":
-				var sv = switch (reqVal(o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decExprList(sv)) { case Err(m): Err(m); case Ok(s): Ok(EBlock(s)); }
+				var sv = switch (reqVal(a, o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decExprList(a, sv)) { case Err(m): Err(m); case Ok(s): Ok(EBlock(s)); }
 			case "if":
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				var c = switch (decExpr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var t = switch (decExpr(tv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var e:Null<IrExpr> = switch (ev) {
-					case JNull: null;
-					case _: switch (decExpr(ev)) { case Err(m): return Err(m); case Ok(x): x; }
-				};
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				var c = switch (decExpr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var t = switch (decExpr(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var e:Null<IrExpr> = a.kinds[ev] == 0
+					? null
+					: switch (decExpr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EIf(c, t, e));
 			case "range_for":
-				var vv = switch (reqVal(o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-				var sv = switch (reqVal(o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				var bv = switch (reqVal(o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
-				var vr = switch (decVar(vv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var s = switch (decExpr(sv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var e = switch (decExpr(ev)) { case Err(m): return Err(m); case Ok(x): x; };
-				var b = switch (decExpr(bv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var vv = switch (reqVal(a, o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+				var sv = switch (reqVal(a, o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				var bv = switch (reqVal(a, o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
+				var vr = switch (decVar(a, vv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var s = switch (decExpr(a, sv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var e = switch (decExpr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
+				var b = switch (decExpr(a, bv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(ERangeFor(vr, s, e, b));
 			case "while":
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var bv = switch (reqVal(o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
-				var isDo = switch (reqBool(o, "do")) { case Err(m): return Err(m); case Ok(x): x; };
-				var c = switch (decExpr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var b = switch (decExpr(bv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var bv = switch (reqVal(a, o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
+				var isDo = switch (reqBool(a, o, "do")) { case Err(m): return Err(m); case Ok(x): x; };
+				var c = switch (decExpr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var b = switch (decExpr(a, bv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EWhile(c, b, isDo));
 			case "switch":
-				var sv = switch (reqVal(o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
-				var subj = switch (decExpr(sv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var carr = switch (asArr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var sv = switch (reqVal(a, o, "s")) { case Err(m): return Err(m); case Ok(x): x; };
+				var subj = switch (decExpr(a, sv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var carrId = switch (asArr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var cStart = a.starts[carrId];
+				var cEnd = cStart + a.lens[carrId];
 				var cases:Array<IrSwitchCase> = [];
-				var i = 0;
-				while (i < carr.length) {
-					var co = switch (asObj(carr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-					var valsV = switch (reqVal(co, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-					var vals = switch (decExprList(valsV)) { case Err(m): return Err(m); case Ok(x): x; };
-					var bodyV = switch (reqVal(co, "b")) { case Err(m): return Err(m); case Ok(x): x; };
-					var body = switch (decExpr(bodyV)) { case Err(m): return Err(m); case Ok(x): x; };
-					var spV = switch (reqVal(co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-					var sp = switch (decSpan(spV)) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = cStart;
+				while (i < cEnd) {
+					var co = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+					var valsV = switch (reqVal(a, co, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+					var vals = switch (decExprList(a, valsV)) { case Err(m): return Err(m); case Ok(x): x; };
+					var bodyV = switch (reqVal(a, co, "b")) { case Err(m): return Err(m); case Ok(x): x; };
+					var body = switch (decExpr(a, bodyV)) { case Err(m): return Err(m); case Ok(x): x; };
+					var spV = switch (reqVal(a, co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+					var sp = switch (decSpan(a, spV)) { case Err(m): return Err(m); case Ok(x): x; };
 					cases.push({values: vals, body: body, span: sp});
 					i = i + 1;
 				}
-				var dv = switch (reqVal(o, "d")) { case Err(m): return Err(m); case Ok(x): x; };
-				var defB:Null<IrExpr> = switch (dv) {
-					case JNull: null;
-					case _: switch (decExpr(dv)) { case Err(m): return Err(m); case Ok(x): x; }
-				};
-				var ex = switch (reqBool(o, "ex")) { case Err(m): return Err(m); case Ok(x): x; };
+				var dv = switch (reqVal(a, o, "d")) { case Err(m): return Err(m); case Ok(x): x; };
+				var defB:Null<IrExpr> = a.kinds[dv] == 0
+					? null
+					: switch (decExpr(a, dv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var ex = switch (reqBool(a, o, "ex")) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(ESwitch(subj, cases, defB, ex));
 			case "try":
-				var bv = switch (reqVal(o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
-				var body = switch (decExpr(bv)) { case Err(m): return Err(m); case Ok(x): x; };
-				var cv = switch (reqVal(o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
-				var carr = switch (asArr(cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var bv = switch (reqVal(a, o, "b")) { case Err(m): return Err(m); case Ok(x): x; };
+				var body = switch (decExpr(a, bv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var cv = switch (reqVal(a, o, "c")) { case Err(m): return Err(m); case Ok(x): x; };
+				var carrId = switch (asArr(a, cv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var cStart = a.starts[carrId];
+				var cEnd = cStart + a.lens[carrId];
 				var catches:Array<IrCatch> = [];
-				var i = 0;
-				while (i < carr.length) {
-					var co = switch (asObj(carr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-					var vv = switch (reqVal(co, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-					var vr = switch (decVar(vv)) { case Err(m): return Err(m); case Ok(x): x; };
-					var cbv = switch (reqVal(co, "b")) { case Err(m): return Err(m); case Ok(x): x; };
-					var cb = switch (decExpr(cbv)) { case Err(m): return Err(m); case Ok(x): x; };
-					var spv = switch (reqVal(co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-					var sp = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = cStart;
+				while (i < cEnd) {
+					var co = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+					var vv = switch (reqVal(a, co, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+					var vr = switch (decVar(a, vv)) { case Err(m): return Err(m); case Ok(x): x; };
+					var cbv = switch (reqVal(a, co, "b")) { case Err(m): return Err(m); case Ok(x): x; };
+					var cb = switch (decExpr(a, cbv)) { case Err(m): return Err(m); case Ok(x): x; };
+					var spv = switch (reqVal(a, co, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+					var sp = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 					catches.push({local: vr, body: cb, span: sp});
 					i = i + 1;
 				}
 				Ok(ETry(body, catches));
 			case "return":
-				var vv = switch (reqVal(o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-				var val:Null<IrExpr> = switch (vv) {
-					case JNull: null;
-					case _: switch (decExpr(vv)) { case Err(m): return Err(m); case Ok(x): x; }
-				};
+				var vv = switch (reqVal(a, o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+				var val:Null<IrExpr> = a.kinds[vv] == 0
+					? null
+					: switch (decExpr(a, vv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EReturn(val));
 			case "break": Ok(EBreak);
 			case "continue": Ok(EContinue);
 			case "throw":
-				var vv = switch (reqVal(o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decExpr(vv)) { case Err(m): Err(m); case Ok(e): Ok(EThrow(e)); }
+				var vv = switch (reqVal(a, o, "v")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decExpr(a, vv)) { case Err(m): Err(m); case Ok(e): Ok(EThrow(e)); }
 			case "cast":
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				var tv = switch (reqVal(o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
-				var cks = switch (reqStr(o, "ck")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				var tv = switch (reqVal(a, o, "t")) { case Err(m): return Err(m); case Ok(x): x; };
+				var cks = switch (reqStr(a, o, "ck")) { case Err(m): return Err(m); case Ok(x): x; };
 				var ck = IrTypeUtil.castKindFromString(cks);
 				if (ck == null) return Err("unknown castKind: " + cks);
-				var e = switch (decExpr(ev)) { case Err(m): return Err(m); case Ok(x): x; };
-				var t = switch (decType(tv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var e = switch (decExpr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
+				var t = switch (decType(a, tv)) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(ECast(e, t, ck));
 			case "array_decl":
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decExprList(ev)) { case Err(m): Err(m); case Ok(es): Ok(EArrayDecl(es)); }
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decExprList(a, ev)) { case Err(m): Err(m); case Ok(es): Ok(EArrayDecl(es)); }
 			case "object_decl":
-				var id = switch (reqInt(o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
-				var fv = switch (reqVal(o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
-				var farr = switch (asArr(fv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var oid = switch (reqInt(a, o, "id")) { case Err(m): return Err(m); case Ok(x): x; };
+				var fv = switch (reqVal(a, o, "f")) { case Err(m): return Err(m); case Ok(x): x; };
+				var farrId = switch (asArr(a, fv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var fStart = a.starts[farrId];
+				var fEnd = fStart + a.lens[farrId];
 				var fields:Array<IrObjectField> = [];
-				var i = 0;
-				while (i < farr.length) {
-					var fo = switch (asObj(farr[i])) { case Err(m): return Err(m); case Ok(x): x; };
-					var fn = switch (reqStr(fo, "n")) { case Err(m): return Err(m); case Ok(x): x; };
-					var fev = switch (reqVal(fo, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-					var fe = switch (decExpr(fev)) { case Err(m): return Err(m); case Ok(x): x; };
-					var spv = switch (reqVal(fo, "span")) { case Err(m): return Err(m); case Ok(x): x; };
-					var sp = switch (decSpan(spv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var i = fStart;
+				while (i < fEnd) {
+					var fo = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+					var fn = switch (reqStr(a, fo, "n")) { case Err(m): return Err(m); case Ok(x): x; };
+					var fev = switch (reqVal(a, fo, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+					var fe = switch (decExpr(a, fev)) { case Err(m): return Err(m); case Ok(x): x; };
+					var spv = switch (reqVal(a, fo, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+					var sp = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
 					fields.push({name: fn, expr: fe, span: sp});
 					i = i + 1;
 				}
-				Ok(EObjectDecl(id, fields));
+				Ok(EObjectDecl(oid, fields));
 			case "meta":
-				var mv = switch (reqVal(o, "m")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ms = switch (decMetaList(JArr([mv]))) { case Err(m): return Err(m); case Ok(x): x; };
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				var e = switch (decExpr(ev)) { case Err(m): return Err(m); case Ok(x): x; };
-				Ok(EMeta(ms[0], e));
+				var mv = switch (reqVal(a, o, "m")) { case Err(m): return Err(m); case Ok(x): x; };
+				var mEntry = switch (decMeta(a, mv)) { case Err(m): return Err(m); case Ok(x): x; };
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				var e = switch (decExpr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
+				Ok(EMeta(mEntry, e));
 			case "enum_index":
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				switch (decExpr(ev)) { case Err(m): Err(m); case Ok(e): Ok(EEnumIndex(e)); }
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				switch (decExpr(a, ev)) { case Err(m): Err(m); case Ok(e): Ok(EEnumIndex(e)); }
 			case "enum_param":
-				var ev = switch (reqVal(o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
-				var e = switch (decExpr(ev)) { case Err(m): return Err(m); case Ok(x): x; };
-				var en = switch (reqStr(o, "en")) { case Err(m): return Err(m); case Ok(x): x; };
-				var ct = switch (reqStr(o, "ct")) { case Err(m): return Err(m); case Ok(x): x; };
-				var pi = switch (reqInt(o, "pi")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ev = switch (reqVal(a, o, "e")) { case Err(m): return Err(m); case Ok(x): x; };
+				var e = switch (decExpr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
+				var en = switch (reqStr(a, o, "en")) { case Err(m): return Err(m); case Ok(x): x; };
+				var ct = switch (reqStr(a, o, "ct")) { case Err(m): return Err(m); case Ok(x): x; };
+				var pi = switch (reqInt(a, o, "pi")) { case Err(m): return Err(m); case Ok(x): x; };
 				Ok(EEnumParameter(e, en, ct, pi));
 			case _: Err("unknown expr kind: " + k);
 		};
 	}
 
-	static function decConst(v:JsonVal):BirResult<IrConst, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decConst(a:JsonArena, id:Int):BirResult<IrConst, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		return switch (k) {
-			case "int": switch (reqInt(o, "v")) { case Err(m): Err(m); case Ok(n): Ok(ICInt(n)); }
-			case "float": switch (reqStr(o, "v")) { case Err(m): Err(m); case Ok(s): Ok(ICFloat(s)); }
-			case "string": switch (reqStr(o, "v")) { case Err(m): Err(m); case Ok(s): Ok(ICString(s)); }
-			case "bool": switch (reqBool(o, "v")) { case Err(m): Err(m); case Ok(b): Ok(ICBool(b)); }
+			case "int": switch (reqInt(a, o, "v")) { case Err(m): Err(m); case Ok(n): Ok(ICInt(n)); }
+			case "float": switch (reqStr(a, o, "v")) { case Err(m): Err(m); case Ok(s): Ok(ICFloat(s)); }
+			case "string": switch (reqStr(a, o, "v")) { case Err(m): Err(m); case Ok(s): Ok(ICString(s)); }
+			case "bool": switch (reqBool(a, o, "v")) { case Err(m): Err(m); case Ok(b): Ok(ICBool(b)); }
 			case "null": Ok(ICNull);
 			case "this": Ok(ICThis);
 			case "super": Ok(ICSuper);
@@ -1719,21 +1838,21 @@ class BirCodec {
 		};
 	}
 
-	static function decBinOp(v:JsonVal):BirResult<IrBinOp, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var k = switch (reqStr(o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decBinOp(a:JsonArena, id:Int):BirResult<IrBinOp, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var k = switch (reqStr(a, o, "k")) { case Err(m): return Err(m); case Ok(x): x; };
 		if (k == "assign_op") {
-			var innerV = switch (reqVal(o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
-			return switch (decBinOp(innerV)) { case Err(m): Err(m); case Ok(op): Ok(BOAssignOp(op)); };
+			var innerV = switch (reqVal(a, o, "op")) { case Err(m): return Err(m); case Ok(x): x; };
+			return switch (decBinOp(a, innerV)) { case Err(m): Err(m); case Ok(op): Ok(BOAssignOp(op)); };
 		}
 		var op = binOpFromString(k);
 		return op == null ? Err("unknown binop: " + k) : Ok(op);
 	}
 
-	static function decDataTable(v:JsonVal):BirResult<IrDataTable, String> {
-		var o = switch (asObj(v)) { case Err(m): return Err(m); case Ok(x): x; };
-		var name = switch (reqStr(o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
-		var ks = switch (reqStr(o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
+	static function decDataTable(a:JsonArena, id:Int):BirResult<IrDataTable, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var name = switch (reqStr(a, o, "name")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ks = switch (reqStr(a, o, "kind")) { case Err(m): return Err(m); case Ok(x): x; };
 		var kind:IrDataKind = switch (ks) {
 			case "ints": DKInts;
 			case "strings": DKStrings;
@@ -1741,11 +1860,11 @@ class BirCodec {
 			case "bytes": DKBytes;
 			case _: return Err("unknown data kind: " + ks);
 		};
-		var intValues = switch (reqIntArray(o, "intValues")) { case Err(m): return Err(m); case Ok(x): x; };
-		var stringValues = switch (reqStrArray(o, "stringValues")) { case Err(m): return Err(m); case Ok(x): x; };
-		var floatValues = switch (reqStrArray(o, "floatValues")) { case Err(m): return Err(m); case Ok(x): x; };
-		var byteValues = switch (reqIntArray(o, "byteValues")) { case Err(m): return Err(m); case Ok(x): x; };
-		var declOrder = switch (reqInt(o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+		var intValues = switch (reqIntArray(a, o, "intValues")) { case Err(m): return Err(m); case Ok(x): x; };
+		var stringValues = switch (reqStrArray(a, o, "stringValues")) { case Err(m): return Err(m); case Ok(x): x; };
+		var floatValues = switch (reqStrArray(a, o, "floatValues")) { case Err(m): return Err(m); case Ok(x): x; };
+		var byteValues = switch (reqIntArray(a, o, "byteValues")) { case Err(m): return Err(m); case Ok(x): x; };
+		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
 		return Ok({
 			name: name,
 			kind: kind,
@@ -1759,42 +1878,46 @@ class BirCodec {
 
 	// ---- Deterministic JSON stringifier ----
 
-	static function stringify(v:JsonVal):String {
+	static function stringify(a:JsonArena, id:Int):String {
 		var parts:Array<String> = [];
-		writeJson(v, parts);
+		writeJson(a, id, parts);
 		return parts.join("");
 	}
 
-	static function writeJson(v:JsonVal, out:Array<String>):Void {
-		switch (v) {
-			case JNull:
-				out.push("null");
-			case JBool(b):
-				out.push(b ? "true" : "false");
-			case JInt(n):
-				out.push(Std.string(n));
-			case JStr(s):
-				writeEscapedString(s, out);
-			case JArr(items):
-				out.push("[");
-				var i = 0;
-				while (i < items.length) {
-					if (i > 0) out.push(",");
-					writeJson(items[i], out);
-					i = i + 1;
-				}
-				out.push("]");
-			case JObj(fields):
-				out.push("{");
-				var i = 0;
-				while (i < fields.length) {
-					if (i > 0) out.push(",");
-					writeEscapedString(fields[i].key, out);
-					out.push(":");
-					writeJson(fields[i].val, out);
-					i = i + 1;
-				}
-				out.push("}");
+	static function writeJson(a:JsonArena, id:Int, out:Array<String>):Void {
+		var k = a.kinds[id];
+		if (k == 0) {
+			out.push("null");
+		} else if (k == 1) {
+			out.push(a.bools[id] ? "true" : "false");
+		} else if (k == 2) {
+			out.push(Std.string(a.ints[id]));
+		} else if (k == 3) {
+			writeEscapedString(a.strs[id], out);
+		} else if (k == 4) {
+			out.push("[");
+			var start = a.starts[id];
+			var len = a.lens[id];
+			var i = 0;
+			while (i < len) {
+				if (i > 0) out.push(",");
+				writeJson(a, a.arrItems[start + i], out);
+				i = i + 1;
+			}
+			out.push("]");
+		} else if (k == 5) {
+			out.push("{");
+			var start = a.starts[id];
+			var len = a.lens[id];
+			var i = 0;
+			while (i < len) {
+				if (i > 0) out.push(",");
+				writeEscapedString(a.objKeys[start + i], out);
+				out.push(":");
+				writeJson(a, a.objVals[start + i], out);
+				i = i + 1;
+			}
+			out.push("}");
 		}
 	}
 
@@ -1841,18 +1964,18 @@ class BirCodec {
 
 	// ---- Pure Boring JSON parser ----
 
-	static function parseJson(input:String):BirResult<JsonVal, String> {
+	static function parseJson(a:JsonArena, input:String):BirResult<Int, String> {
 		var pos = [0];
 		skipWs(input, pos);
-		var res = parseValue(input, pos);
+		var res = parseValue(a, input, pos);
 		switch (res) {
 			case Err(m): return Err(m);
-			case Ok(v):
+			case Ok(id):
 				skipWs(input, pos);
 				if (pos[0] != input.length) {
 					return Err("trailing characters at offset " + Std.string(pos[0]));
 				}
-				return Ok(v);
+				return Ok(id);
 		}
 	}
 
@@ -1867,37 +1990,38 @@ class BirCodec {
 		}
 	}
 
-	static function parseValue(s:String, pos:Array<Int>):BirResult<JsonVal, String> {
+	static function parseValue(a:JsonArena, s:String, pos:Array<Int>):BirResult<Int, String> {
 		skipWs(s, pos);
 		if (pos[0] >= s.length) {
 			return Err("unexpected end of JSON");
 		}
 		var c = s.charCodeAt(pos[0]);
-		if (c == 123) return parseObject(s, pos);
-		if (c == 91) return parseArray(s, pos);
-		if (c == 34) return parseStringVal(s, pos);
-		if (c == 116) return parseLiteral(s, pos, "true", JBool(true));
-		if (c == 102) return parseLiteral(s, pos, "false", JBool(false));
-		if (c == 110) return parseLiteral(s, pos, "null", JNull);
-		if (c == 45 || (c != null && c >= 48 && c <= 57)) return parseIntVal(s, pos);
+		if (c == 123) return parseObject(a, s, pos);
+		if (c == 91) return parseArray(a, s, pos);
+		if (c == 34) return parseStringVal(a, s, pos);
+		if (c == 116) return parseLiteral(a, s, pos, "true", 1, true);
+		if (c == 102) return parseLiteral(a, s, pos, "false", 1, false);
+		if (c == 110) return parseLiteral(a, s, pos, "null", 0, false);
+		if (c == 45 || (c != null && c >= 48 && c <= 57)) return parseIntVal(a, s, pos);
 		return Err("unexpected character at offset " + Std.string(pos[0]));
 	}
 
-	static function parseLiteral(s:String, pos:Array<Int>, lit:String, val:JsonVal):BirResult<JsonVal, String> {
+	static function parseLiteral(a:JsonArena, s:String, pos:Array<Int>, lit:String, kind:Int, boolVal:Bool):BirResult<Int, String> {
 		if (s.substr(pos[0], lit.length) == lit) {
 			pos[0] = pos[0] + lit.length;
-			return Ok(val);
+			return Ok(kind == 1 ? a.addBool(boolVal) : a.addNull());
 		}
 		return Err("expected " + lit + " at offset " + Std.string(pos[0]));
 	}
 
-	static function parseObject(s:String, pos:Array<Int>):BirResult<JsonVal, String> {
+	static function parseObject(a:JsonArena, s:String, pos:Array<Int>):BirResult<Int, String> {
 		pos[0] = pos[0] + 1;
 		skipWs(s, pos);
-		var fields:Array<JsonField> = [];
+		var keys:Array<String> = [];
+		var vals:Array<Int> = [];
 		if (pos[0] < s.length && s.charCodeAt(pos[0]) == 125) {
 			pos[0] = pos[0] + 1;
-			return Ok(JObj(fields));
+			return Ok(a.addObj(keys, vals));
 		}
 		while (true) {
 			skipWs(s, pos);
@@ -1913,11 +2037,12 @@ class BirCodec {
 				return Err("expected ':' at offset " + Std.string(pos[0]));
 			}
 			pos[0] = pos[0] + 1;
-			var val = switch (parseValue(s, pos)) {
+			var val = switch (parseValue(a, s, pos)) {
 				case Err(m): return Err(m);
 				case Ok(v): v;
 			};
-			fields.push({key: key, val: val});
+			keys.push(key);
+			vals.push(val);
 			skipWs(s, pos);
 			if (pos[0] >= s.length) {
 				return Err("unterminated object");
@@ -1925,7 +2050,7 @@ class BirCodec {
 			var sep = s.charCodeAt(pos[0]);
 			if (sep == 125) {
 				pos[0] = pos[0] + 1;
-				return Ok(JObj(fields));
+				return Ok(a.addObj(keys, vals));
 			}
 			if (sep != 44) {
 				return Err("expected ',' or '}' at offset " + Std.string(pos[0]));
@@ -1934,16 +2059,16 @@ class BirCodec {
 		}
 	}
 
-	static function parseArray(s:String, pos:Array<Int>):BirResult<JsonVal, String> {
+	static function parseArray(a:JsonArena, s:String, pos:Array<Int>):BirResult<Int, String> {
 		pos[0] = pos[0] + 1;
 		skipWs(s, pos);
-		var items:Array<JsonVal> = [];
+		var items:Array<Int> = [];
 		if (pos[0] < s.length && s.charCodeAt(pos[0]) == 93) {
 			pos[0] = pos[0] + 1;
-			return Ok(JArr(items));
+			return Ok(a.addArr(items));
 		}
 		while (true) {
-			var val = switch (parseValue(s, pos)) {
+			var val = switch (parseValue(a, s, pos)) {
 				case Err(m): return Err(m);
 				case Ok(v): v;
 			};
@@ -1955,7 +2080,7 @@ class BirCodec {
 			var sep = s.charCodeAt(pos[0]);
 			if (sep == 93) {
 				pos[0] = pos[0] + 1;
-				return Ok(JArr(items));
+				return Ok(a.addArr(items));
 			}
 			if (sep != 44) {
 				return Err("expected ',' or ']' at offset " + Std.string(pos[0]));
@@ -1964,23 +2089,36 @@ class BirCodec {
 		}
 	}
 
-	static function parseStringVal(s:String, pos:Array<Int>):BirResult<JsonVal, String> {
+	static function parseStringVal(a:JsonArena, s:String, pos:Array<Int>):BirResult<Int, String> {
 		return switch (parseRawString(s, pos)) {
 			case Err(m): Err(m);
-			case Ok(str): Ok(JStr(str));
+			case Ok(str): Ok(a.addStr(str));
 		};
 	}
 
 	static function parseRawString(s:String, pos:Array<Int>):BirResult<String, String> {
 		pos[0] = pos[0] + 1;
+		var runStart = pos[0];
+		var hasEscape = false;
 		var out:Array<String> = [];
 		while (pos[0] < s.length) {
-			var c = s.charCodeAt(pos[0]);
-			pos[0] = pos[0] + 1;
+			var cur = pos[0];
+			var c = s.charCodeAt(cur);
+			pos[0] = cur + 1;
 			if (c == 34) {
+				if (!hasEscape) {
+					return Ok(s.substring(runStart, cur));
+				}
+				if (cur > runStart) {
+					out.push(s.substring(runStart, cur));
+				}
 				return Ok(out.join(""));
 			}
 			if (c == 92) {
+				hasEscape = true;
+				if (cur > runStart) {
+					out.push(s.substring(runStart, cur));
+				}
 				if (pos[0] >= s.length) {
 					return Err("unterminated escape sequence");
 				}
@@ -2008,8 +2146,7 @@ class BirCodec {
 				} else {
 					return Err("invalid escape sequence at offset " + Std.string(pos[0]));
 				}
-			} else {
-				out.push(s.charAt(pos[0] - 1));
+				runStart = pos[0];
 			}
 		}
 		return Err("unterminated string");
@@ -2031,7 +2168,7 @@ class BirCodec {
 		return val;
 	}
 
-	static function parseIntVal(s:String, pos:Array<Int>):BirResult<JsonVal, String> {
+	static function parseIntVal(a:JsonArena, s:String, pos:Array<Int>):BirResult<Int, String> {
 		var start = pos[0];
 		if (s.charCodeAt(pos[0]) == 45) {
 			pos[0] = pos[0] + 1;
@@ -2055,9 +2192,9 @@ class BirCodec {
 			if (u == null) {
 				return Err("integer overflow: " + text);
 			}
-			return Ok(JInt(u));
+			return Ok(a.addInt(u));
 		}
-		return Ok(JInt(n));
+		return Ok(a.addInt(n));
 	}
 
 	/**

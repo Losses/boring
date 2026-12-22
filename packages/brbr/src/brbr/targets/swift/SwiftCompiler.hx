@@ -176,7 +176,7 @@ class SwiftCompiler {
 			var isResident = SwiftImports.isResidentModule(mod.name);
 			var isTestResident = SwiftImports.isTestResidentModule(mod.name);
 
-			var exprRef:Array<Null<SwiftExpr>> = [null];
+			var exprRef = new SwiftExprRef();
 			var hooks = buildExprHooks(exprRef);
 
 			var decl = new SwiftDecl(
@@ -202,7 +202,7 @@ class SwiftCompiler {
 				accessGrants,
 				buildStructLookup(decl)
 			);
-			exprRef[0] = swiftExpr;
+			exprRef.value = swiftExpr;
 
 			// Register in-scope anonymous typedefs across all modules so object literals resolve nominal structs.
 			var smi = 0;
@@ -680,32 +680,32 @@ class SwiftCompiler {
 		};
 	}
 
-	static function buildExprHooks(exprRef:Array<Null<SwiftExpr>>):SwiftExprHooks {
+	static function buildExprHooks(exprRef:SwiftExprRef):SwiftExprHooks {
 		return {
-			rawExpression: function(e) return exprRef[0] != null ? exprRef[0].rawExpression(e) : "",
-			topLevelStatements: function(e) return exprRef[0] != null ? exprRef[0].topLevelStatements(e) : "",
-			functionBody: function(cls, f, func, ind) return exprRef[0] != null ? exprRef[0].functionBody(cls, f, func, ind) : [],
-			constructorBody: function(cls, name, f, func, isVt) return exprRef[0] != null ? exprRef[0].constructorBody(cls, name, f, func, isVt) : [],
-			valueTypeConstructorBody: function(cls, f, func) return exprRef[0] != null ? exprRef[0].valueTypeConstructorBody(cls, f, func) : [],
-			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef[0] != null ? exprRef[0].valueTypeFunctionBody(cls, f, func, recv) : [],
+			rawExpression: function(e) return exprRef.value != null ? exprRef.value.rawExpression(e) : "",
+			topLevelStatements: function(e) return exprRef.value != null ? exprRef.value.topLevelStatements(e) : "",
+			functionBody: function(cls, f, func, ind) return exprRef.value != null ? exprRef.value.functionBody(cls, f, func, ind) : [],
+			constructorBody: function(cls, name, f, func, isVt) return exprRef.value != null ? exprRef.value.constructorBody(cls, name, f, func, isVt) : [],
+			valueTypeConstructorBody: function(cls, f, func) return exprRef.value != null ? exprRef.value.valueTypeConstructorBody(cls, f, func) : [],
+			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef.value != null ? exprRef.value.valueTypeFunctionBody(cls, f, func, recv) : [],
 			setDecodeBoundary: function(b) {
-				if (exprRef[0] != null) exprRef[0].setDecodeBoundary(b);
+				if (exprRef.value != null) exprRef.value.setDecodeBoundary(b);
 			},
 			reserveName: function(n) {
-				if (exprRef[0] != null) exprRef[0].reserveName(n);
+				if (exprRef.value != null) exprRef.value.reserveName(n);
 			},
 			bindLocalName: function(v, n) {
-				if (exprRef[0] != null) exprRef[0].bindLocalName(v, n);
+				if (exprRef.value != null) exprRef.value.bindLocalName(v, n);
 			},
-			shadowMutatedParams: function(args, ind) return exprRef[0] != null ? exprRef[0].shadowMutatedParams(args, ind) : [],
+			shadowMutatedParams: function(args, ind) return exprRef.value != null ? exprRef.value.shadowMutatedParams(args, ind) : [],
 			scanUnusedLocals: function(body, prefix) {
-				if (exprRef[0] != null) exprRef[0].scanUnusedLocals(body, prefix);
+				if (exprRef.value != null) exprRef.value.scanUnusedLocals(body, prefix);
 			},
-			parameterIsMutated: function(name) return exprRef[0] != null ? exprRef[0].parameterIsMutated(name) : false,
-			containsThrowingCall: function(e) return exprRef[0] != null ? exprRef[0].containsThrowingCall(e) : false,
-			isIntType: function(t) return exprRef[0] != null ? exprRef[0].isIntType(t) : false,
-			isFloatLeafType: function(t) return exprRef[0] != null ? exprRef[0].isFloatLeafType(t) : false,
-			intToFloatText: function(text) return exprRef[0] != null ? exprRef[0].intToFloatText(text) : text
+			parameterIsMutated: function(name) return exprRef.value != null ? exprRef.value.parameterIsMutated(name) : false,
+			containsThrowingCall: function(e) return exprRef.value != null ? exprRef.value.containsThrowingCall(e) : false,
+			isIntType: function(t) return exprRef.value != null ? exprRef.value.isIntType(t) : false,
+			isFloatLeafType: function(t) return exprRef.value != null ? exprRef.value.isFloatLeafType(t) : false,
+			intToFloatText: function(text) return exprRef.value != null ? exprRef.value.intToFloatText(text) : text
 		};
 	}
 
@@ -781,5 +781,13 @@ class SwiftCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+}
+
+private class SwiftExprRef {
+	public var value:Null<SwiftExpr>;
+
+	public function new() {
+		this.value = null;
 	}
 }

@@ -662,6 +662,103 @@ class ExprNorm {
 		}
 	}
 
+	/**
+	 * Returns direct child expressions of `e` in source order without closures.
+	 */
+	public static function childrenOf(e:IrExpr):Array<IrExpr> {
+		var out:Array<IrExpr> = [];
+		switch (e.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+			case EArray(target, index):
+				out.push(target);
+				out.push(index);
+			case EBinOp(_, lhs, rhs):
+				out.push(lhs);
+				out.push(rhs);
+			case EUnOp(_, _, operand):
+				out.push(operand);
+			case EField(target, _, _):
+				out.push(target);
+			case ECall(callee, args):
+				out.push(callee);
+				pushArray(out, args);
+			case ENew(_, _, args):
+				pushArray(out, args);
+			case EFunction(func):
+				if (func.body != null) {
+					out.push(func.body);
+				}
+			case EVar(_, init):
+				if (init != null) {
+					out.push(init);
+				}
+			case EBlock(stmts):
+				pushArray(out, stmts);
+			case EIf(cond, thenBranch, elseBranch):
+				out.push(cond);
+				out.push(thenBranch);
+				if (elseBranch != null) {
+					out.push(elseBranch);
+				}
+			case ERangeFor(_, startExpr, endExpr, body):
+				out.push(startExpr);
+				out.push(endExpr);
+				out.push(body);
+			case EWhile(cond, body, _):
+				out.push(cond);
+				out.push(body);
+			case ESwitch(subject, cases, defaultBody, _):
+				out.push(subject);
+				var i = 0;
+				while (i < cases.length) {
+					pushArray(out, cases[i].values);
+					out.push(cases[i].body);
+					i = i + 1;
+				}
+				if (defaultBody != null) {
+					out.push(defaultBody);
+				}
+			case ETry(body, catches):
+				out.push(body);
+				var i = 0;
+				while (i < catches.length) {
+					out.push(catches[i].body);
+					i = i + 1;
+				}
+			case EReturn(value):
+				if (value != null) {
+					out.push(value);
+				}
+			case EThrow(value):
+				out.push(value);
+			case ECast(inner, _, _):
+				out.push(inner);
+			case EArrayDecl(elements):
+				pushArray(out, elements);
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					out.push(fields[i].expr);
+					i = i + 1;
+				}
+			case EMeta(_, inner):
+				out.push(inner);
+			case EEnumIndex(inner):
+				out.push(inner);
+			case EEnumParameter(inner, _, _, _):
+				out.push(inner);
+		}
+		return out;
+	}
+
+	static function pushArray(out:Array<IrExpr>, items:Array<IrExpr>):Void {
+		var i = 0;
+		while (i < items.length) {
+			out.push(items[i]);
+			i = i + 1;
+		}
+	}
+
 	public static function mapChildren(e:IrExpr, fn:IrExpr->IrExpr):IrExpr {
 		var nextKind:IrExprKind = switch (e.kind) {
 			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:

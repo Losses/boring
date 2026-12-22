@@ -157,6 +157,17 @@ class IrSymtab {
 		}
 	}
 
+	public function hasByName(fullName:String):Bool {
+		var i = 0;
+		while (i < entries.length) {
+			if (entries[i].fullName == fullName) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	public function findByName(fullName:String):Null<IrSymbolEntry> {
 		var i = 0;
 		while (i < entries.length) {

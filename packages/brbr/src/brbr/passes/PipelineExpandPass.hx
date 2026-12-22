@@ -5,6 +5,7 @@ import bir.IrAst.IrConst;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrVar;
@@ -49,44 +50,60 @@ class PipelineExpandPass {
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
 		var pass = new PipelineExpandPass();
-		pass.expandProgram(view.program, view.symtab);
+		view.program = pass.expandProgramReturning(view.program, view.symtab);
 		lastExpandedCount = pass.expandedCount;
 	}
 
 	public function expandProgram(program:IrProgram, symtab:IrSymtab):Int {
+		expandProgramReturning(program, symtab);
+		return expandedCount;
+	}
+
+	public function expandProgramReturning(program:IrProgram, symtab:IrSymtab):IrProgram {
 		var mi = 0;
 		while (mi < program.modules.length) {
-			var decls = program.modules[mi].decls;
 			var di = 0;
-			while (di < decls.length) {
-				switch (decls[di]) {
-					case IDClass(d) | IDInterface(d):
+			while (di < program.modules[mi].decls.length) {
+				var updated = switch (program.modules[mi].decls[di]) {
+					case IDClass(d):
 						if (d.ctor != null) {
-							expandField(d.ctor, symtab);
+							d.ctor = expandField(d.ctor, symtab);
 						}
-						expandFields(d.fields, symtab);
-						expandFields(d.statics, symtab);
+						d.fields = expandFields(d.fields, symtab);
+						d.statics = expandFields(d.statics, symtab);
+						IDClass(d);
+					case IDInterface(d):
+						if (d.ctor != null) {
+							d.ctor = expandField(d.ctor, symtab);
+						}
+						d.fields = expandFields(d.fields, symtab);
+						d.statics = expandFields(d.statics, symtab);
+						IDInterface(d);
 					case IDAbstract(d):
-						expandFields(d.fields, symtab);
-						expandFields(d.statics, symtab);
-					case IDEnum(_) | IDTypedef(_):
-				}
+						d.fields = expandFields(d.fields, symtab);
+						d.statics = expandFields(d.statics, symtab);
+						IDAbstract(d);
+					case other:
+						other;
+				};
+				program.modules[mi].decls[di] = updated;
 				di = di + 1;
 			}
 			mi = mi + 1;
 		}
-		return expandedCount;
+		return program;
 	}
 
-	function expandFields(fields:Array<IrField>, symtab:IrSymtab):Void {
+	function expandFields(fields:Array<IrField>, symtab:IrSymtab):Array<IrField> {
 		var i = 0;
 		while (i < fields.length) {
-			expandField(fields[i], symtab);
+			fields[i] = expandField(fields[i], symtab);
 			i = i + 1;
 		}
+		return fields;
 	}
 
-	function expandField(field:IrField, symtab:IrSymtab):Void {
+	function expandField(field:IrField, symtab:IrSymtab):IrField {
 		if (field.init != null) {
 			field.init = expandExpr(field.init, symtab);
 		}
@@ -95,8 +112,10 @@ class PipelineExpandPass {
 			case IFKMethod(func):
 				if (func.body != null) {
 					func.body = expandExpr(func.body, symtab);
+					field.kind = IFKMethod(func);
 				}
 		}
+		return field;
 	}
 
 	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {

@@ -95,7 +95,7 @@ class BirVerify {
 			mi = mi + 1;
 		}
 
-		if (prog.mainType != null && symtab.findByName(prog.mainType) == null) {
+		if (prog.mainType != null && !symtab.hasByName(prog.mainType)) {
 			return Err("BIR mainType not found in symbol table: " + prog.mainType);
 		}
 
@@ -396,25 +396,25 @@ class BirVerify {
 			case TNull(inner):
 				verifyTypeRefs(inner, symtab);
 			case TClass(fullName, params):
-				if (symtab.findByName(fullName) == null) {
+				if (!symtab.hasByName(fullName)) {
 					Err("unresolved class reference: " + fullName);
 				} else {
 					verifyTypeArray(params, symtab);
 				}
 			case TInterface(fullName, params):
-				if (symtab.findByName(fullName) == null) {
+				if (!symtab.hasByName(fullName)) {
 					Err("unresolved interface reference: " + fullName);
 				} else {
 					verifyTypeArray(params, symtab);
 				}
 			case TEnum(fullName, params):
-				if (symtab.findByName(fullName) == null) {
+				if (!symtab.hasByName(fullName)) {
 					Err("unresolved enum reference: " + fullName);
 				} else {
 					verifyTypeArray(params, symtab);
 				}
 			case TAbstract(fullName, params, underlying):
-				if (symtab.findByName(fullName) == null) {
+				if (!symtab.hasByName(fullName)) {
 					Err("unresolved abstract reference: " + fullName);
 				} else {
 					switch (verifyTypeArray(params, symtab)) {
@@ -493,7 +493,7 @@ class BirVerify {
 			case EField(target, fieldName, _):
 				if (fieldName.length == 0) Err("empty field access name") else verifyExpr(target, symtab);
 			case ETypeExpr(fullName):
-				if (symtab.findByName(fullName) == null) Err("unresolved type expression: " + fullName) else Ok(true);
+				if (!symtab.hasByName(fullName)) Err("unresolved type expression: " + fullName) else Ok(true);
 			case ECall(callee, args):
 				switch (verifyExpr(callee, symtab)) {
 					case Err(msg): Err(msg);

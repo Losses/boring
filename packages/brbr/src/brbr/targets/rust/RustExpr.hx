@@ -69,6 +69,10 @@ class RustExpr {
 	var discardingStatementSwitch:Bool;
 	var closureDepth:Int;
 	var matchBindDepth:Int;
+	var switchTempDepth:Int;
+	final scrutineeAliasRendered:Array<String>;
+	final scrutineeAliasName:Array<String>;
+	final scrutineeAliasIsOpt:Array<Bool>;
 	var inValueTypeMethod:Bool;
 	var valueTypeReceiverName:String;
 	var thisBindingName:String;
@@ -83,7 +87,7 @@ class RustExpr {
 	final borrowedLoopVarIds:Array<Int>;
 	final borrowedVecAliasIds:Array<Int>;
 	final borrowedArrayElemIds:Array<Int>;
-	final lastUseMoveIds:Array<Int>;
+	var lastUseMoveIds:Array<Int>;
 	final deadOptionLocalIds:Array<Int>;
 	final sharedClosureArrays:Array<Int>;
 	final sharedClosureScalars:Array<Int>;
@@ -129,6 +133,10 @@ class RustExpr {
 		this.discardingStatementSwitch = false;
 		this.closureDepth = 0;
 		this.matchBindDepth = 0;
+		this.switchTempDepth = 0;
+		this.scrutineeAliasRendered = [];
+		this.scrutineeAliasName = [];
+		this.scrutineeAliasIsOpt = [];
 		this.inValueTypeMethod = false;
 		this.valueTypeReceiverName = "self";
 		this.thisBindingName = "self";
@@ -392,6 +400,10 @@ class RustExpr {
 		renderingAssignTargetReceiver = false;
 		discardingStatementSwitch = false;
 		matchBindDepth = 0;
+		switchTempDepth = 0;
+		while (scrutineeAliasRendered.length > 0) scrutineeAliasRendered.pop();
+		while (scrutineeAliasName.length > 0) scrutineeAliasName.pop();
+		while (scrutineeAliasIsOpt.length > 0) scrutineeAliasIsOpt.pop();
 	}
 
 	public function reserveName(name:String):Void {
@@ -671,6 +683,8 @@ class RustExpr {
 						var slotName = "__" + name + "_slot";
 						var selfRefName = "__" + name + "_self";
 						var closureParams:Array<String> = [];
+						var closureArgTys:Array<String> = [];
+						var closureArgNames:Array<String> = [];
 						var recArgWraps:Array<String> = [];
 						var recExpArgTys = switch (view.follow(v.ty)) {
 							case TFn(ea, _): ea;
@@ -679,12 +693,15 @@ class RustExpr {
 						var boundIds:Array<Int> = [v.id];
 						var rai = 0;
 						for (arg in func.args) {
-							if (recExpArgTys != null && rai < recExpArgTys.length && isNullType(arg.ty) && !isNullType(recExpArgTys[rai].ty)) {
-								closureParams.push(localName(arg) + ": " + types.of(recExpArgTys[rai].ty, true));
+							var argTyStr = if (recExpArgTys != null && rai < recExpArgTys.length && isNullType(arg.ty) && !isNullType(recExpArgTys[rai].ty)) {
 								recArgWraps.push("let " + localName(arg) + " = Some(" + localName(arg) + ");");
+								types.of(recExpArgTys[rai].ty, true);
 							} else {
-								closureParams.push(localName(arg) + ": " + types.of(arg.ty, true));
-							}
+								types.of(arg.ty, true);
+							};
+							closureParams.push(localName(arg) + ": " + argTyStr);
+							closureArgTys.push(argTyStr);
+							closureArgNames.push(localName(arg));
 							boundIds.push(arg.id);
 							rai = rai + 1;
 						}
@@ -740,6 +757,7 @@ class RustExpr {
 						var recInnerBindings:Array<String> = [];
 						var recThisCloned = false;
 						var recRemovedParamIds:Array<Int> = [];
+						var recTempBoxedIds:Array<Int> = [];
 						for (fv in freeVars) {
 							var nm = localName(fv);
 							var fvCls = classOfType(fv.ty);
@@ -760,7 +778,13 @@ class RustExpr {
 								recPreamble.push("let __cap_" + nm + " = " + nm + ".to_ustring();");
 								recInnerBindings.push(recLet + nm + " = __cap_" + nm + ".as_ustr();");
 							} else if (isArrayType(fv.ty) && !isNullType(fv.ty) && isParamRef) {
-								recPreamble.push("let mut " + nm + " = " + nm + ".to_vec();");
+								imports.require("std::rc::Rc");
+								imports.require("std::cell::RefCell");
+								recPreamble.push("let " + nm + " = Rc::new(RefCell::new(" + nm + ".to_vec()));");
+								if (closureBoxedIds.indexOf(fv.id) < 0) {
+									closureBoxedIds.push(fv.id);
+									recTempBoxedIds.push(fv.id);
+								}
 								recRemovedParamIds.push(fv.id);
 								paramVarIds.remove(fv.id);
 							} else if (!isTypeCopy(fv.ty)) {
@@ -794,7 +818,12 @@ class RustExpr {
 								}
 							}
 						}
+						closureDepth = closureDepth + 1;
 						var bodyLines = emitBlockLines(func.body, !isVoidType(func.retTy), !isVoidType(func.retTy) ? func.retTy : null);
+						closureDepth = closureDepth - 1;
+						for (tbid in recTempBoxedIds) {
+							closureBoxedIds.remove(tbid);
+						}
 						paramVarIds.resize(savedRecParamIdsLen);
 						for (rpid in recRemovedParamIds) {
 							if (paramVarIds.indexOf(rpid) < 0) {
@@ -803,7 +832,7 @@ class RustExpr {
 						}
 						currentReturnType = prevRecRet;
 						substNames.resize(savedRecSubstLen);
-						var shadowLine = "let " + name + ": " + tyStr + " = match " + selfRefName + ".borrow().as_ref() { Some(__f) => __f.clone(), None => unreachable!() };";
+						var shadowLine = "let " + name + ": " + tyStr + " = { let __s = Rc::clone(&" + selfRefName + "); Rc::new(RefCell::new(move |" + closureParams.join(", ") + "| { if let Some(__f) = __s.get() { __f(" + closureArgNames.join(", ") + ") } else { unreachable!() } })) };";
 						var allBody:Array<String> = [shadowLine];
 						for (rw in recArgWraps) {
 							allBody.push(rw);
@@ -814,14 +843,23 @@ class RustExpr {
 						for (bl in bodyLines) {
 							allBody.push(bl);
 						}
+						var hasRefInTy = tyStr.indexOf("+ '_>>") >= 0 || tyStr.indexOf("+ '_>") >= 0;
+						var fnLifetime = hasRefInTy ? " + '_" : " + 'static";
+						var innerFnTy = "Box<dyn Fn(" + closureArgTys.join(", ") + ") -> " + types.of(func.retTy, false) + fnLifetime + ">";
+						var outerRefName = "__" + name + "_outer";
+						var fnBindName = "__" + name + "_fn";
 						var recWrapOpen = recPreamble.length > 0 ? "{\n        " + recPreamble.join("\n        ") + "\n        " : "";
 						var recWrapClose = recPreamble.length > 0 ? "\n    }" : "";
-						return "let " + slotName + ": Rc<RefCell<Option<" + tyStr + ">>> = Rc::new(RefCell::new(None));\n"
-							+ "    let " + selfRefName + " = " + slotName + ".clone();\n"
-							+ "    let " + mutKw + name + ": " + tyStr + " = Rc::new(RefCell::new(" + recWrapOpen + "move |" + closureParams.join(", ") + "| {\n"
+						return "let " + slotName + ": Rc<std::cell::OnceCell<" + innerFnTy + ">> = Rc::new(std::cell::OnceCell::new());\n"
+							+ "    let " + selfRefName + " = Rc::clone(&" + slotName + ");\n"
+							+ "    let " + outerRefName + " = Rc::clone(&" + slotName + ");\n"
+							+ "    let " + fnBindName + ": " + innerFnTy + " = Box::new(" + recWrapOpen + "move |" + closureParams.join(", ") + "| -> " + types.of(func.retTy, false) + " {\n"
 							+ indentLines(allBody, "        ") + "\n"
-							+ "    }" + recWrapClose + "));\n"
-							+ "    *" + slotName + ".borrow_mut() = Some(" + name + ".clone());";
+							+ "    }" + recWrapClose + ");\n"
+							+ "    let _ = " + slotName + ".set(" + fnBindName + ");\n"
+							+ "    let " + mutKw + name + ": " + tyStr + " = Rc::new(RefCell::new(move |" + closureParams.join(", ") + "| {\n"
+							+ "        if let Some(__f) = " + outerRefName + ".get() { __f(" + closureArgNames.join(", ") + ") } else { unreachable!() }\n"
+							+ "    }));";
 					}
 					if (!StringTools.startsWith(initText, "Rc::new(") && !StringTools.startsWith(initText, "Some(Rc::new(")) {
 						if (bareClosureLocalIds.indexOf(v.id) < 0) {
@@ -1140,6 +1178,63 @@ class RustExpr {
 				enumInnerIsOpt = true;
 			}
 			var innerText = emitExpr(enumInner, false);
+			var bindScrutineeTemp = !isPureSwitchScrutinee(enumInner);
+			var swName = "";
+			if (bindScrutineeTemp) {
+				swName = "__sw" + switchTempDepth;
+				switchTempDepth = switchTempDepth + 1;
+				scrutineeAliasRendered.push(innerText);
+				scrutineeAliasName.push("&" + swName);
+				scrutineeAliasIsOpt.push(enumInnerIsOpt);
+			}
+			var directMoveArms:Null<Array<String>> = null;
+			if (bindScrutineeTemp && !enumInnerIsOpt && enumDecl.ctors.length > 0) {
+				var candidateArms:Array<String> = [];
+				var directCovered:Array<Int> = [];
+				var directHasWildcard = false;
+				var allDirect = true;
+				for (c in cases) {
+					if (c.values.length != 1) {
+						allDirect = false;
+						break;
+					}
+					var armText = tryEmitDirectEnumSwitchArm(c.values[0], c.body, enumDecl, enumTypeName, innerText, directCovered, isStmt, wrapSome, expectedTy, wrapOptArrayElems);
+					if (armText == null) {
+						allDirect = false;
+						break;
+					}
+					if (StringTools.startsWith(armText, "_ => ")) {
+						directHasWildcard = true;
+					}
+					candidateArms.push(armText);
+				}
+				if (allDirect && (def == null || !exprMentionsEnumParamOf(def, enumDecl.fullName, innerText))) {
+					var directAllCovered = directHasWildcard;
+					if (!directHasWildcard) {
+						directAllCovered = true;
+						for (ctor in enumDecl.ctors) {
+							if (directCovered.indexOf(ctor.index) < 0) {
+								directAllCovered = false;
+								break;
+							}
+						}
+					}
+					if (def != null) {
+						if (!directAllCovered) {
+							candidateArms.push("_ => " + emitSwitchArmBody(def, isStmt, hasOptArm, expectedTy) + ",");
+						}
+					} else if (!directAllCovered) {
+						candidateArms.push("_ => " + switchWildcardFallback(isStmt, hasOptArm, expectedTy) + ",");
+					}
+					directMoveArms = candidateArms;
+				}
+			}
+			if (directMoveArms != null) {
+				scrutineeAliasRendered.pop();
+				scrutineeAliasName.pop();
+				scrutineeAliasIsOpt.pop();
+				return "{\n    let " + swName + " = " + innerText + ";\n    match " + swName + " {\n" + indentLines(directMoveArms, "        ") + "\n    }\n}";
+			}
 			var lines:Array<String> = [];
 			var coveredIndices:Array<Int> = [];
 			var hasWildcard = false;
@@ -1154,7 +1249,11 @@ class RustExpr {
 					}
 					pats.push(mapped);
 				}
-				var bodyText = emitSwitchArmBody(c.body, isStmt, wrapSome, expectedTy);
+				var bodyText = if (pats.length > 1) {
+					emitOrPatternEnumArmBody(c.body, isStmt, wrapSome, expectedTy, enumDecl.fullName);
+				} else {
+					emitSwitchArmBody(c.body, isStmt, wrapSome, expectedTy);
+				};
 				if (wrapOptArrayElems) {
 					var cElem = arrayElemTypeOf(c.body.ty);
 					if (cElem != null && !isNullType(cElem)) {
@@ -1179,10 +1278,24 @@ class RustExpr {
 			} else if (!allCovered) {
 				lines.push("_ => " + switchWildcardFallback(isStmt, hasOptArm, expectedTy) + ",");
 			}
+			if (bindScrutineeTemp) {
+				scrutineeAliasRendered.pop();
+				scrutineeAliasName.pop();
+				scrutineeAliasIsOpt.pop();
+				return "{\n    let " + swName + " = " + innerText + ";\n    match &" + swName + " {\n" + indentLines(lines, "        ") + "\n    }\n}";
+			}
 			var innerNeedsClone = !isTypeCopy(enumInner.ty) && !typeContainsTypeParam(enumInner.ty) && switch (stripWrap(enumInner).kind) {
-				case ELocal(_): true;
+				case ELocal(lv): lastUseMoveIds.indexOf(lv.id) < 0;
 				case _: false;
 			};
+			if (innerText.indexOf(".borrow(") < 0 && innerText.indexOf(".borrow_mut(") < 0) {
+				if (StringTools.endsWith(innerText, ".clone()")) {
+					return "match &" + innerText.substr(0, innerText.length - 8) + " {\n" + indentLines(lines, "    ") + "\n}";
+				}
+				if (innerNeedsClone) {
+					return "match &" + innerText + " {\n" + indentLines(lines, "    ") + "\n}";
+				}
+			}
 			if (innerNeedsClone && !StringTools.endsWith(innerText, ".clone()")) {
 				innerText = innerText + ".clone()";
 			}
@@ -1251,20 +1364,24 @@ class RustExpr {
 		var subjIsOpt = isOptionExpr(subj);
 		var lines:Array<String> = [];
 		var hasWildcard = false;
+		var hasLocalBind = false;
 		for (c in cases) {
 			var pats:Array<String> = [];
 			for (v in c.values) {
 				if (isNullLiteral(v) && !subjIsOpt) {
 					continue;
 				}
+				var isLocalBind = switch (stripWrap(v).kind) {
+					case ELocal(_): true;
+					case _: false;
+				};
+				if (isLocalBind) {
+					hasLocalBind = true;
+				}
 				var p = emitPattern(v, subj.ty);
 				if (p == "_") {
 					hasWildcard = true;
 				} else if (subjIsOpt && !isNullLiteral(v) && !StringTools.startsWith(p, "Some(")) {
-					var isLocalBind = switch (stripWrap(v).kind) {
-						case ELocal(_): true;
-						case _: false;
-					};
 					if (!isLocalBind) {
 						p = "Some(" + p + ")";
 					}
@@ -1284,10 +1401,20 @@ class RustExpr {
 				lines.push("_ => " + switchWildcardFallback(isStmt, hasOptArm, expectedTy) + ",");
 			}
 		}
+		var isBorrowEnumMatch = !hasLocalBind && !subjIsOpt && switch (subj.ty) {
+			case TEnum(_, _): true;
+			case _: false;
+		};
+		if (isBorrowEnumMatch && subjText.indexOf(".borrow(") < 0 && subjText.indexOf(".borrow_mut(") < 0 && StringTools.endsWith(subjText, ".clone()")) {
+			return "match &" + subjText.substr(0, subjText.length - 8) + " {\n" + indentLines(lines, "    ") + "\n}";
+		}
 		var subjNeedsClone = !isTypeCopy(subj.ty) && !typeContainsTypeParam(subj.ty) && switch (stripWrap(subj).kind) {
 			case ELocal(_): true;
 			case _: false;
 		};
+		if (isBorrowEnumMatch && subjNeedsClone && subjText.indexOf(".borrow(") < 0 && subjText.indexOf(".borrow_mut(") < 0) {
+			return "match &" + subjText + " {\n" + indentLines(lines, "    ") + "\n}";
+		}
 		return "match " + (subjNeedsClone && !StringTools.endsWith(subjText, ".clone()") ? subjText + ".clone()" : subjText) + " {\n" + indentLines(lines, "    ") + "\n}";
 	}
 
@@ -1312,6 +1439,213 @@ class RustExpr {
 		}
 		var dv = defaultValueForType(expectedTy);
 		return dv == "Default::default()" ? "unreachable!()" : dv;
+	}
+
+	function exprMentionsEnumParamOf(e:IrExpr, enumFullName:String, innerText:String):Bool {
+		var found = false;
+		walkExpr(e, function(node:IrExpr):Void {
+			if (found) return;
+			switch (node.kind) {
+				case EEnumParameter(pExpr, pEn, _, _) if (pEn == enumFullName):
+					var pRaw = emitExpr(pExpr, false);
+					if (pRaw == innerText || findScrutineeAliasIndex(pRaw) >= 0) {
+						found = true;
+					}
+				case _:
+			}
+		});
+		return found;
+	}
+
+	function tryEmitDirectEnumSwitchArm(
+		v:IrExpr,
+		body:IrExpr,
+		en:IrEnumDecl,
+		enumTypeName:String,
+		innerText:String,
+		coveredIndices:Array<Int>,
+		isStmt:Bool,
+		wrapSome:Bool,
+		expectedTy:Null<IrType>,
+		wrapOptArrayElems:Bool
+	):Null<String> {
+		var node = stripWrap(v);
+		switch (node.kind) {
+			case EEnumIndex(inner):
+				node = stripWrap(inner);
+			case _:
+		}
+		var matchedCtor:Null<bir.IrAst.IrEnumCtor> = null;
+		switch (node.kind) {
+			case EConst(ICNull):
+				if (exprMentionsEnumParamOf(body, en.fullName, innerText)) return null;
+				var wildBody = emitSwitchArmBody(body, isStmt, wrapSome, expectedTy);
+				if (wrapOptArrayElems) {
+					var cElem = arrayElemTypeOf(body.ty);
+					if (cElem != null && !isNullType(cElem)) {
+						wildBody = "{\n    let __arr = " + wildBody + ";\n    __arr.into_iter().map(Some).collect::<Vec<_>>()\n}";
+					}
+				}
+				return "_ => " + wildBody + ",";
+			case EConst(ICInt(idx)):
+				for (ctor in en.ctors) {
+					if (ctor.index == idx) {
+						matchedCtor = ctor;
+						break;
+					}
+				}
+			case _:
+				return null;
+		}
+		if (matchedCtor == null) return null;
+		var vName = enumTypeName + "::" + RustImports.toUpperCamelCase(matchedCtor.name);
+		var pat = vName;
+		var bodyToEmit = body;
+		var syntheticMovedIds:Array<Int> = [];
+		var boundFieldIndices:Array<Int> = [];
+		var fieldBindings:Array<String> = [];
+		if (matchedCtor.args.length > 0) {
+			var bodyNode = stripWrap(body);
+			switch (bodyNode.kind) {
+				case EBlock(stmts) if (stmts.length >= 2):
+					var bindCount = 0;
+					while (bindCount < stmts.length - 1) {
+						var st = stripWrap(stmts[bindCount]);
+						var okBind = false;
+						switch (st.kind) {
+							case EVar(lv, init) if (init != null && closureBoxedIds.indexOf(lv.id) < 0 && sharedClosureArrays.indexOf(lv.id) < 0 && sharedClosureScalars.indexOf(lv.id) < 0):
+								switch (stripWrap(init).kind) {
+									case EEnumParameter(pExpr, pEn, pCtor, pIdx)
+										if (pEn == en.fullName && pCtor == matchedCtor.name && pIdx >= 0 && pIdx < matchedCtor.args.length && boundFieldIndices.indexOf(pIdx) < 0):
+										var fArg = matchedCtor.args[pIdx];
+										if (!types.isBoxedEnumField(fArg.ty, en) && !types.isOptionBoxedEnumField(fArg.ty, en)) {
+											var pRaw = emitExpr(pExpr, false);
+											if (pRaw == innerText || findScrutineeAliasIndex(pRaw) >= 0) {
+												var fName = RustImports.toSnakeCase(fArg.name);
+												var lName = localName(lv);
+												var isMut = mutatedIds.indexOf(lv.id) >= 0 || reassignedLocals.indexOf(lv.id) >= 0;
+												var patBind = (isMut ? "mut " : "") + lName;
+												fieldBindings.push(fName + ": " + patBind);
+												boundFieldIndices.push(pIdx);
+												syntheticMovedIds.push(lv.id);
+												okBind = true;
+											}
+										}
+									case _:
+								}
+							case _:
+						}
+						if (!okBind) break;
+						bindCount = bindCount + 1;
+					}
+					if (bindCount > 0) {
+						var restStmts = stmts.slice(bindCount);
+						for (rs in restStmts) {
+							if (exprMentionsEnumParamOf(rs, en.fullName, innerText)) return null;
+						}
+						bodyToEmit = {
+							kind: EBlock(restStmts),
+							ty: body.ty,
+							span: body.span,
+							useMode: body.useMode,
+							floatRole: body.floatRole
+						};
+					} else {
+						if (exprMentionsEnumParamOf(body, en.fullName, innerText)) return null;
+					}
+				case _:
+					if (exprMentionsEnumParamOf(body, en.fullName, innerText)) return null;
+			}
+			if (fieldBindings.length == 0) {
+				pat = vName + " { .. }";
+			} else if (fieldBindings.length < matchedCtor.args.length) {
+				pat = vName + " { " + fieldBindings.join(", ") + ", .. }";
+			} else {
+				pat = vName + " { " + fieldBindings.join(", ") + " }";
+			}
+		} else {
+			if (exprMentionsEnumParamOf(body, en.fullName, innerText)) return null;
+		}
+		if (coveredIndices.indexOf(matchedCtor.index) < 0) {
+			coveredIndices.push(matchedCtor.index);
+		}
+		var savedMoved = lastUseMoveIds.copy();
+		var bodyText = if (syntheticMovedIds.length > 0) {
+			var blockNode = stripWrap(bodyToEmit);
+			var blockStmts = switch (blockNode.kind) {
+				case EBlock(list): list;
+				case _: [bodyToEmit];
+			};
+			// Mark single-use non-loop synthetic bindings in this arm as movable.
+			for (sid in syntheticMovedIds) {
+				if (lastUseMoveIds.indexOf(sid) < 0 && countDirectLocalMentions(blockStmts, sid) == 1) {
+					lastUseMoveIds.push(sid);
+				}
+			}
+			var res = emitSwitchArmBody(bodyToEmit, isStmt, wrapSome, expectedTy);
+			while (lastUseMoveIds.length > 0) lastUseMoveIds.pop();
+			for (m in savedMoved) lastUseMoveIds.push(m);
+			res;
+		} else {
+			emitSwitchArmBody(bodyToEmit, isStmt, wrapSome, expectedTy);
+		};
+		if (wrapOptArrayElems) {
+			var cElem = arrayElemTypeOf(body.ty);
+			if (cElem != null && !isNullType(cElem)) {
+				bodyText = "{\n    let __arr = " + bodyText + ";\n    __arr.into_iter().map(Some).collect::<Vec<_>>()\n}";
+			}
+		}
+		return pat + " => " + bodyText + ",";
+	}
+
+	function countDirectLocalMentions(stmts:Array<IrExpr>, targetId:Int):Int {
+		var count = 0;
+		var inNested = false;
+		function visit(node:IrExpr):Void {
+			switch (node.kind) {
+				case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_):
+					var prev = inNested;
+					inNested = true;
+					walkExprDirect(node, visit);
+					inNested = prev;
+					return;
+				case ELocal(v) if (v.id == targetId):
+					count = inNested ? count + 2 : count + 1;
+					return;
+				case _:
+			}
+			walkExprDirect(node, visit);
+		}
+		for (s in stmts) visit(s);
+		return count;
+	}
+
+	function walkExprDirect(e:IrExpr, fn:IrExpr->Void):Void {
+		switch (e.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+			case EArray(t, i): fn(t); fn(i);
+			case EBinOp(_, l, r): fn(l); fn(r);
+			case EUnOp(_, _, op): fn(op);
+			case EField(t, _, _): fn(t);
+			case ECall(c, args): fn(c); for (a in args) fn(a);
+			case ENew(_, _, args): for (a in args) fn(a);
+			case EFunction(func): if (func.body != null) fn(func.body);
+			case EVar(_, init): if (init != null) fn(init);
+			case EBlock(stmts): for (s in stmts) fn(s);
+			case EIf(c, t, el): fn(c); fn(t); if (el != null) fn(el);
+			case ERangeFor(_, s, en, b): fn(s); fn(en); fn(b);
+			case EWhile(c, b, _): fn(c); fn(b);
+			case ESwitch(subj, cases, def, _):
+				fn(subj);
+				for (c in cases) { for (v in c.values) fn(v); fn(c.body); }
+				if (def != null) fn(def);
+			case EReturn(v): if (v != null) fn(v);
+			case EThrow(v): fn(v);
+			case ETry(b, catches): fn(b); for (c in catches) fn(c.body);
+			case EObjectDecl(_, fields): for (f in fields) fn(f.expr);
+			case EArrayDecl(elems): for (el in elems) fn(el);
+			case ECast(ex, _, _) | EMeta(_, ex) | EEnumIndex(ex) | EEnumParameter(ex, _, _, _): fn(ex);
+		}
 	}
 
 	function emitEnumIndexCasePattern(v:IrExpr, en:IrEnumDecl, enumTypeName:String, coveredIndices:Array<Int>):String {
@@ -1399,7 +1733,54 @@ class RustExpr {
 		if (value == null) {
 			return isFallible ? "return Ok(());" : "return;";
 		}
+		var savedMoved = lastUseMoveIds.copy();
+		if (closureDepth == 0) {
+			var retLocals:Array<Int> = [];
+			var retUnsafe:Array<Int> = [];
+			var inNested = false;
+			function collectRet(node:IrExpr):Void {
+				switch (node.kind) {
+					case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_):
+						var prev = inNested;
+						inNested = true;
+						walkExprDirect(node, collectRet);
+						inNested = prev;
+						return;
+					case ELocal(v):
+						if (inNested) {
+							if (retUnsafe.indexOf(v.id) < 0) retUnsafe.push(v.id);
+						} else if (
+							(paramVarIds.indexOf(v.id) < 0 || ownedNonCopyParamIds.indexOf(v.id) >= 0)
+							&& !isBorrowedLocal(v)
+							&& borrowedLoopVarIds.indexOf(v.id) < 0
+							&& borrowedVecAliasIds.indexOf(v.id) < 0
+							&& borrowedArrayElemIds.indexOf(v.id) < 0
+							&& sharedClosureArrays.indexOf(v.id) < 0
+							&& sharedClosureScalars.indexOf(v.id) < 0
+							&& closureBoxedIds.indexOf(v.id) < 0
+						) {
+							retLocals.push(v.id);
+						}
+						return;
+					case _:
+				}
+				walkExprDirect(node, collectRet);
+			}
+			collectRet(value);
+			for (lid in retLocals) {
+				if (retUnsafe.indexOf(lid) >= 0) continue;
+				var cnt = 0;
+				for (other in retLocals) {
+					if (other == lid) cnt = cnt + 1;
+				}
+				if (cnt == 1 && lastUseMoveIds.indexOf(lid) < 0) {
+					lastUseMoveIds.push(lid);
+				}
+			}
+		}
 		var rendered = currentReturnType != null ? coerceExpr(value, currentReturnType) : emitExpr(value, false);
+		while (lastUseMoveIds.length > 0) lastUseMoveIds.pop();
+		for (m in savedMoved) lastUseMoveIds.push(m);
 		return isFallible ? "return Ok(" + rendered + ");" : "return " + rendered + ";";
 	}
 
@@ -1566,7 +1947,7 @@ class RustExpr {
 				if (isFloatType(ty)) {
 					intStr + ".0";
 				} else if (intStr.length == 10 && intStr.charAt(0) != "-" && intStr > "2147483647") {
-					intStr + "u32 as i32";
+					Std.string(v | 0);
 				} else {
 					intStr;
 				}
@@ -1630,13 +2011,26 @@ class RustExpr {
 		}
 	}
 
+	static function stripBorrowCloneWrap(s:String):String {
+		var prefix = "({ let __v = ";
+		var suffix = ".clone(); __v })";
+		if (StringTools.startsWith(s, prefix) && StringTools.endsWith(s, suffix)) {
+			return s.substr(prefix.length, s.length - prefix.length - suffix.length);
+		}
+		return s;
+	}
+
 	function emitArrayAccess(target:IrExpr, index:IrExpr):String {
 		var targetText = emitExpr(target, false);
 		var indexText = emitNonOptionOperand(index);
 		var idxExpr = isUsizeText(indexText) ? indexText : RustConversions.indexUsize(indexText);
 		var targetIsOptField = receiverChainHasOption(target);
 		var vecPath = (targetIsOptField || renderingAssignTargetReceiver) ? null : RustPlaceBorrow.ownedVecFieldIndexPath(placeBorrowHost(), target);
-		var base = vecPath != null ? vecPath : targetText;
+		var base = vecPath != null
+			? vecPath
+			: ((!renderingAssignTargetReceiver && !isOptionExpr(target) && !isBorrowedHandleExpr(target))
+				? stripBorrowCloneWrap(targetText)
+				: targetText);
 		if (isBorrowedHandleExpr(target)) {
 			return base + (renderingAssignTargetReceiver ? ".borrow_mut()[" : ".borrow()[") + idxExpr + "]" + (renderingAssignTargetReceiver ? "" : ".clone()");
 		}
@@ -1716,7 +2110,11 @@ class RustExpr {
 			case BOXor:
 				emitNonOptionOperand(lhs) + " ^ " + emitNonOptionOperand(rhs);
 			case BOBoolAnd:
-				emitCondition(lhs) + " && " + emitCondition(rhs);
+				var l = emitCondition(lhs);
+				var r = emitCondition(rhs);
+				var lIsOr = switch (stripWrap(lhs).kind) { case EBinOp(BOBoolOr, _, _): true; case _: false; };
+				var rIsOr = switch (stripWrap(rhs).kind) { case EBinOp(BOBoolOr, _, _): true; case _: false; };
+				(lIsOr ? "(" + l + ")" : l) + " && " + (rIsOr ? "(" + r + ")" : r);
 			case BOBoolOr:
 				emitCondition(lhs) + " || " + emitCondition(rhs);
 			case BOShl:
@@ -1844,6 +2242,9 @@ class RustExpr {
 					return "{ let __idx = " + idxExpr + "; " + arrText + "[__idx] = " + rhsText + "; }";
 				}
 			case _:
+		}
+		if (lhsText.indexOf(".borrow_mut()") >= 0 && (rhsText.indexOf(".borrow()") >= 0 || rhsText.indexOf(".borrow_mut()") >= 0)) {
+			return "{ let __rhs = " + rhsText + "; " + lhsText + " = __rhs; }";
 		}
 		return lhsText + " = " + rhsText;
 	}
@@ -2031,6 +2432,13 @@ class RustExpr {
 				case _:
 			}
 		}
+		if (op == UONeg) {
+			switch (stripWrap(operand).kind) {
+				case EConst(ICInt(v)) if (!isFloatType(operand.ty) && (Std.string(v) == "2147483648" || Std.string(v) == "-2147483648")):
+					return "i32::MIN";
+				case _:
+			}
+		}
 		var inner = emitExpr(operand, false);
 		return switch (op) {
 			case UOIncrement:
@@ -2097,19 +2505,36 @@ class RustExpr {
 			return targetName + "::" + snake;
 		}
 		var targetText = emitExpr(target, false);
+		var elemCloneStripped = false;
+		var wasBorrowCloneWrapped = false;
+		if (!renderingAssignTargetReceiver && !isBorrowedHandleExpr(target) && !isNullType(target.ty)) {
+			switch (stripWrap(target).kind) {
+				case EArray(_, _) if (StringTools.endsWith(targetText, ".clone()") && !StringTools.startsWith(targetText, "(match ")):
+					targetText = targetText.substr(0, targetText.length - 8);
+					elemCloneStripped = true;
+				case _:
+					var unwrapped = stripBorrowCloneWrap(targetText);
+					if (unwrapped != targetText) {
+						targetText = unwrapped;
+						wasBorrowCloneWrapped = true;
+					}
+			}
+		}
 		var receiverIsOption = isOptionExpr(target);
 		var innerTargetTy = isNullType(target.ty) ? innerNonNull(target.ty) : target.ty;
 		if (fieldName == "length" && isArrayType(innerTargetTy)) {
 			if (receiverIsOption && !renderingAssignTargetReceiver) {
 				return "(match " + targetText + " { Some(ref __v) => __v.len() as i32, None => unreachable!() })";
 			}
-			return "(" + targetText + ".len() as i32)";
+			var lenBase = stripBorrowCloneWrap(targetText);
+			return wasBorrowCloneWrapped ? "({ let __v = " + lenBase + ".len() as i32; __v })" : "(" + lenBase + ".len() as i32)";
 		}
 		if (fieldName == "length" && isStringType(innerTargetTy)) {
 			if (receiverIsOption && !renderingAssignTargetReceiver) {
 				return "(match " + targetText + " { Some(ref __v) => __v.len() as i32, None => unreachable!() })";
 			}
-			return "(" + targetText + ".len() as i32)";
+			var lenBase = stripBorrowCloneWrap(targetText);
+			return wasBorrowCloneWrapped ? "({ let __v = " + lenBase + ".len() as i32; __v })" : "(" + lenBase + ".len() as i32)";
 		}
 		if ((fieldName == "message" || fieldName == "get_message") && switch (view.follow(innerTargetTy)) {
 			case TClass(fn, _) if (fn == "haxe.Exception" || fn == "Exception"): true;
@@ -2125,13 +2550,17 @@ class RustExpr {
 			}
 			return "(" + targetText + ".to_utf8_lossy().chars().next().map(|c| c as i32).unwrap_or(-1))";
 		}
-		if (receiverIsOption && !renderingAssignTargetReceiver) {
+		if (receiverIsOption) {
 			var innerIsHandle = switch (IrQueries.follow(innerTargetTy, symtab)) {
 				case TClass(fullName, _):
 					var hCls = symtab.findClass(fullName);
 					hCls != null && usesHandleIdentity(hCls);
 				case _: false;
 			};
+			if (renderingAssignTargetReceiver) {
+				var optMutAccessor = innerIsHandle ? ".borrow_mut()." : ".";
+				return "(match &mut " + targetText + " { Some(ref mut __v) => &mut __v" + optMutAccessor + snake + ", None => unreachable!() })";
+			}
 			var optAccessor = innerIsHandle ? ".borrow()." : ".";
 			return "match " + targetText + " { Some(ref __v) => __v" + optAccessor + snake + ".clone(), None => unreachable!() }";
 		}
@@ -2173,13 +2602,16 @@ class RustExpr {
 				return "({ let __v = " + access + "; __v })";
 			}
 			if (!renderingAssignTargetReceiver && !isTypeCopy(ty) && !StringTools.endsWith(access, ".clone()")) {
-				return access + ".clone()";
+				return "({ let __v = " + access + ".clone(); __v })";
 			}
 			return access;
 		}
 		var fieldAccess = targetText + "." + snake;
-		if (!renderingAssignTargetReceiver && !isTypeCopy(ty) && !isArrayType(ty) && !StringTools.endsWith(fieldAccess, ".clone()")) {
-			return fieldAccess + ".clone()";
+		if (!renderingAssignTargetReceiver && !isTypeCopy(ty) && (!isArrayType(ty) || elemCloneStripped || wasBorrowCloneWrapped) && !StringTools.endsWith(fieldAccess, ".clone()")) {
+			return wasBorrowCloneWrapped ? "({ let __v = " + fieldAccess + ".clone(); __v })" : fieldAccess + ".clone()";
+		}
+		if (wasBorrowCloneWrapped && !renderingAssignTargetReceiver) {
+			return "({ let __v = " + fieldAccess + "; __v })";
 		}
 		return fieldAccess;
 	}
@@ -2317,18 +2749,18 @@ class RustExpr {
 												defaultValueForType(fArg.ty);
 											};
 											if (types.isBoxedEnumField(fArg.ty, en)) {
-												valText = "Box::new(" + valText + ")";
+												valText = "std::rc::Rc::new(" + valText + ")";
 											} else if (types.isOptionBoxedEnumField(fArg.ty, en) && valText != "None") {
 												var argIsNull = fi < args.length && isNullType(args[fi].ty);
 												if (argIsNull) {
-													valText = "(" + valText + ").map(Box::new)";
+													valText = "(" + valText + ").map(std::rc::Rc::new)";
 												} else {
 													var argIsLocal = fi < args.length && switch (stripWrap(args[fi]).kind) {
 														case ELocal(_) | EField(_, _, false): !isTypeCopy(innerNonNull(fArg.ty));
 														case _: false;
 													};
 													var innerBoxVal = (argIsLocal && !StringTools.endsWith(valText, ".clone()") && !StringTools.startsWith(valText, "(match ")) ? valText + ".clone()" : valText;
-													valText = "Some(Box::new(" + innerBoxVal + "))";
+													valText = "Some(std::rc::Rc::new(" + innerBoxVal + "))";
 												}
 											}
 											fieldParts.push(RustImports.toSnakeCase(fArg.name) + ": " + valText);
@@ -2403,8 +2835,26 @@ class RustExpr {
 							var mFn = findInstanceFunc(clsInfo, methodName);
 							if (mFn != null) {
 								var argTexts = emitCallArgsForFunc(args, mFn, false);
+								var mutPrefix = "&mut " + recvText + ".borrow_mut().";
+								var takeLines:Array<String> = [];
+								var restoreLines:Array<String> = [];
+								var ai = 0;
+								while (ai < argTexts.length) {
+									if (StringTools.startsWith(argTexts[ai], mutPrefix)) {
+										var fieldExpr = recvText + ".borrow_mut()." + argTexts[ai].substr(mutPrefix.length);
+										var tmpName = "__mut_arg_" + ai;
+										takeLines.push("let mut " + tmpName + " = std::mem::take(&mut " + fieldExpr + ");");
+										restoreLines.push(fieldExpr + " = " + tmpName + ";");
+										argTexts[ai] = "&mut " + tmpName;
+									}
+									ai = ai + 1;
+								}
 								var allArgs = ["&" + recvText].concat(argTexts);
-								return RustImports.declarationName(clsMod, clsInfo.name) + "::" + mSnake + "(" + allArgs.join(", ") + ")";
+								var callExpr = RustImports.declarationName(clsMod, clsInfo.name) + "::" + mSnake + "(" + allArgs.join(", ") + ")";
+								if (takeLines.length > 0) {
+									return "{ " + takeLines.join(" ") + " let __r = " + callExpr + "; " + restoreLines.join(" ") + " __r }";
+								}
+								return callExpr;
 							}
 						}
 					}
@@ -2596,11 +3046,24 @@ class RustExpr {
 	}
 
 	function coerceCallArg(arg:IrExpr, paramTy:IrType, isMutParam:Bool = false, isClosureArg:Bool = false, isStructMutParam:Bool = false):String {
+		var needsMutFieldArg = (isMutParam || isStructMutParam) && !isNullType(paramTy) && !isOptionExpr(arg) && switch (stripWrap(arg).kind) {
+			case EField(_, _, false): true;
+			case EArray(_, _): true;
+			case _: false;
+		};
 		var text = switch (stripWrap(arg).kind) {
 			case EIf(cond, thenB, elseB) if (elseB != null && isNullType(paramTy)):
 				emitIf(cond, thenB, elseB, false, paramTy);
 			case _:
-				emitExpr(arg, false);
+				if (needsMutFieldArg) {
+					var prevAssign = renderingAssignTargetReceiver;
+					renderingAssignTargetReceiver = true;
+					var mutText = emitExpr(arg, false);
+					renderingAssignTargetReceiver = prevAssign;
+					mutText;
+				} else {
+					emitExpr(arg, false);
+				}
 		};
 		var pFollow = IrQueries.follow(paramTy, symtab);
 		var aFollow = IrQueries.follow(arg.ty, symtab);
@@ -2697,6 +3160,13 @@ class RustExpr {
 			return "Some(" + text + ")";
 		}
 		if (isArrayType(pFollow) && !isNullType(paramTy) && isArrayType(aInnerFollow)) {
+			var boxedArrVar:Null<IrVar> = !unwrappedOption ? switch (stripWrap(arg).kind) {
+				case ELocal(v) if (closureBoxedIds.indexOf(v.id) >= 0): v;
+				case _: null;
+			} : null;
+			if (boxedArrVar != null) {
+				return (isMutParam ? "&mut *" : "&*") + localName(boxedArrVar) + (isMutParam ? ".borrow_mut()" : ".borrow()");
+			}
 			var isArgLocalArrParam = !unwrappedOption && switch (stripWrap(arg).kind) {
 				case ELocal(v): paramVarIds.indexOf(v.id) >= 0;
 				case _: false;
@@ -2729,7 +3199,7 @@ class RustExpr {
 			return text;
 		}
 		var isLocalArg = switch (stripWrap(arg).kind) {
-			case ELocal(_): true;
+			case ELocal(lv): lastUseMoveIds.indexOf(lv.id) < 0;
 			case _: false;
 		};
 		if (isLocalArg && !isTypeCopy(pFollow) && !isStringType(pFollow) && !isArrayType(pFollow)) {
@@ -3076,15 +3546,24 @@ class RustExpr {
 	}
 
 	function tryLowerInstanceCall(target:IrExpr, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
+		var isMutMethod = methodName == "push" || methodName == "pop" || methodName == "shift"
+			|| methodName == "unshift" || methodName == "reverse" || methodName == "insert"
+			|| methodName == "remove" || methodName == "sort" || methodName == "resize"
+			|| methodName == "splice" || methodName == "add" || methodName == "addChar"
+			|| methodName == "addSub" || methodName == "clear" || methodName == "set";
 		var tText = switch (stripWrap(target).kind) {
 			case ELocal(v) if (closureBoxedIds.indexOf(v.id) >= 0):
-				var isMutMethod = methodName == "push" || methodName == "pop" || methodName == "shift"
-					|| methodName == "unshift" || methodName == "reverse" || methodName == "insert"
-					|| methodName == "remove" || methodName == "sort" || methodName == "resize"
-					|| methodName == "splice" || methodName == "add" || methodName == "addChar"
-					|| methodName == "addSub" || methodName == "clear" || methodName == "set";
 				localName(v) + (isMutMethod ? ".borrow_mut()" : ".borrow()");
-			case _: emitExpr(target, false);
+			case _:
+				if (isMutMethod) {
+					var prevMutRecv = renderingAssignTargetReceiver;
+					renderingAssignTargetReceiver = true;
+					var mutText = emitExpr(target, false);
+					renderingAssignTargetReceiver = prevMutRecv;
+					mutText;
+				} else {
+					emitExpr(target, false);
+				}
 		};
 		var argTexts = emitCallArgs(args);
 
@@ -3103,13 +3582,13 @@ class RustExpr {
 					};
 					var pushArg = elemTy != null ? coerceExpr(pushNode, elemTy) : (pushNode == args[0] ? argTexts[0] : emitExpr(pushNode, false));
 					var pushIsLocalNonCopy = switch (stripWrap(pushNode).kind) {
-						case ELocal(_): !isTypeCopy(pushNode.ty);
+						case ELocal(lv): !isTypeCopy(pushNode.ty) && lastUseMoveIds.indexOf(lv.id) < 0;
 						case _: false;
 					};
 					if (pushIsLocalNonCopy && !StringTools.endsWith(pushArg, ".clone()") && !StringTools.startsWith(pushArg, "UString::from(") && !StringTools.startsWith(pushArg, "Some(") && !StringTools.startsWith(pushArg, "(match ")) {
 						pushArg = pushArg + ".clone()";
 					}
-					tText + ".push(" + pushArg + ")";
+					"{ let __push_v = " + pushArg + "; " + tText + ".push(__push_v); }";
 				case "pop" if (args.length == 0): tText + ".pop()";
 				case "shift" if (args.length == 0): "if " + tText + ".is_empty() { None } else { Some(" + tText + ".remove(0)) }";
 				case "unshift" if (args.length == 1):
@@ -3137,7 +3616,7 @@ class RustExpr {
 					"{ let mut __c = " + tText + ".to_vec(); __c.extend(" + argTexts[0] + ".clone()); __c }";
 				case "remove" if (args.length == 1):
 					var remArg = elemTy != null ? coerceExpr(args[0], elemTy) : argTexts[0];
-					"{ let __v = " + remArg + "; if let Some(__pos) = " + tText + ".iter().position(|__x| __x == &__v) { " + tText + ".remove(__pos); true } else { false } }";
+					"{ let __v = " + remArg + "; let __pos = " + tText + ".iter().position(|__x| __x == &__v); if let Some(__pos) = __pos { " + tText + ".remove(__pos); true } else { false } }";
 				case "splice" if (args.length == 2):
 					var spStart = RustConversions.indexUsize(argTexts[0]);
 					var spLen = RustConversions.indexUsize(argTexts[1]);
@@ -3217,29 +3696,35 @@ class RustExpr {
 				case "toUpperCase" if (args.length == 0): tText + ".to_uppercase()";
 				case "toLowerCase" if (args.length == 0): tText + ".to_lowercase()";
 				case "indexOf" if (args.length >= 1):
-					tText + ".to_utf8_lossy().find(" + argTexts[0] + ".to_utf8_lossy().as_str()).map(|__i| __i as i32).unwrap_or(-1)";
+					var startIdx = args.length >= 2 ? RustConversions.indexUsize(argTexts[1]) : "0usize";
+					"({ let __src = &" + tText + "; let __sl = __src.as_slice(); let __pat_s = &" + argTexts[0] + "; let __pat = __pat_s.as_slice(); let __st = (" + startIdx + ").min(__sl.len()); if __pat.is_empty() { __st as i32 } else if __pat.len() > __sl.len().saturating_sub(__st) { -1 } else { __sl[__st..].windows(__pat.len()).position(|__w| __w == __pat).map(|__p| (__st + __p) as i32).unwrap_or(-1) } })";
 				case "lastIndexOf" if (args.length >= 1):
-					tText + ".to_utf8_lossy().rfind(" + argTexts[0] + ".to_utf8_lossy().as_str()).map(|__i| __i as i32).unwrap_or(-1)";
+					if (args.length >= 2) {
+						var maxIdx = RustConversions.indexUsize(argTexts[1]);
+						"({ let __src = &" + tText + "; let __sl = __src.as_slice(); let __pat_s = &" + argTexts[0] + "; let __pat = __pat_s.as_slice(); let __lim = (" + maxIdx + ").saturating_add(__pat.len()).min(__sl.len()); if __pat.is_empty() { (" + maxIdx + ").min(__sl.len()) as i32 } else if __pat.len() > __lim { -1 } else { __sl[..__lim].windows(__pat.len()).rposition(|__w| __w == __pat).map(|__p| __p as i32).unwrap_or(-1) } })";
+					} else {
+						"({ let __src = &" + tText + "; let __sl = __src.as_slice(); let __pat_s = &" + argTexts[0] + "; let __pat = __pat_s.as_slice(); if __pat.is_empty() { __sl.len() as i32 } else if __pat.len() > __sl.len() { -1 } else { __sl.windows(__pat.len()).rposition(|__w| __w == __pat).map(|__p| __p as i32).unwrap_or(-1) } })";
+					}
 				case "charAt" if (args.length == 1):
-					tText + ".to_utf8_lossy().chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| UString::from(c.to_string().as_str())).unwrap_or_default()";
+					"({ let __src = &" + tText + "; let __sl = __src.as_slice(); let __i = " + RustConversions.indexUsize(argTexts[0]) + "; if __i < __sl.len() { UString::from_slice_units(&__sl[__i..__i + 1]) } else { UString::from(\"\") } })";
 				case "charCodeAt" if (args.length == 1):
-					tText + ".to_utf8_lossy().chars().nth(" + RustConversions.indexUsize(argTexts[0]) + ").map(|c| c as i32)";
+					tText + ".as_slice().get(" + RustConversions.indexUsize(argTexts[0]) + ").map(|__u| *__u as i32)";
 				case "split" if (args.length == 1):
-					tText + ".to_utf8_lossy().split(" + argTexts[0] + ".to_utf8_lossy().as_str()).map(|s| UString::from(s)).collect::<Vec<UString>>()";
+					"({ let __src = &" + tText + "; let __sl = __src.as_slice(); let __sep_s = &" + argTexts[0] + "; let __sep = __sep_s.as_slice(); if __sep.is_empty() { __sl.iter().map(|__u| UString::from_slice_units(std::slice::from_ref(__u))).collect::<Vec<UString>>() } else { let mut __out: Vec<UString> = Vec::new(); let mut __pos = 0usize; while let Some(__rel) = __sl[__pos..].windows(__sep.len()).position(|__w| __w == __sep) { __out.push(UString::from_slice_units(&__sl[__pos..__pos + __rel])); __pos += __rel + __sep.len(); } __out.push(UString::from_slice_units(&__sl[__pos..])); __out } })";
 				case "substr" if (args.length >= 1):
 					var s = RustConversions.indexUsize(argTexts[0]);
 					if (args.length == 2) {
-						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").take(" + RustConversions.indexUsize(argTexts[1]) + ").collect::<String>().as_str())";
+						"{ let __src = &" + tText + "; let __sl = __src.as_slice(); let __s = " + s + ".min(__sl.len()); let __e = (__s + " + RustConversions.indexUsize(argTexts[1]) + ").min(__sl.len()); UString::from_slice_units(&__sl[__s..__e]) }";
 					} else {
-						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").collect::<String>().as_str())";
+						"{ let __src = &" + tText + "; let __sl = __src.as_slice(); let __s = " + s + ".min(__sl.len()); UString::from_slice_units(&__sl[__s..]) }";
 					}
 				case "substring" if (args.length >= 1):
 					var s = RustConversions.indexUsize(argTexts[0]);
 					if (args.length == 2) {
 						var e = RustConversions.indexUsize(argTexts[1]);
-						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").take(" + e + ".saturating_sub(" + s + ")).collect::<String>().as_str())";
+						"{ let __src = &" + tText + "; let __sl = __src.as_slice(); let __s = " + s + ".min(__sl.len()); let __e = " + e + ".min(__sl.len()); UString::from_slice_units(&__sl[__s..__e.max(__s)]) }";
 					} else {
-						"UString::from(" + tText + ".to_utf8_lossy().chars().skip(" + s + ").collect::<String>().as_str())";
+						"{ let __src = &" + tText + "; let __sl = __src.as_slice(); let __s = " + s + ".min(__sl.len()); UString::from_slice_units(&__sl[__s..]) }";
 					}
 				case _: null;
 			};
@@ -3566,7 +4051,8 @@ class RustExpr {
 					}
 				}
 				var exprIsLocalOrField = switch (stripWrap(f.expr).kind) {
-					case ELocal(_) | EField(_, _, false): true;
+					case ELocal(lv): lastUseMoveIds.indexOf(lv.id) < 0;
+					case EField(_, _, false): true;
 					case _: false;
 				};
 				if (isStringType(fFollow) && !isNullType(fTy)) {
@@ -3651,39 +4137,198 @@ class RustExpr {
 		return "std::mem::discriminant(&" + text + ")";
 	}
 
-	function emitEnumParameter(expr:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int, ty:IrType):String {
-		var text = emitNonOptionOperand(expr);
+	function isPureSwitchScrutinee(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case ELocal(_) | EConst(_) | ETypeExpr(_): true;
+			case EField(target, _, isStatic): isStatic || isPureSwitchScrutinee(target);
+			case _: false;
+		};
+	}
+
+	function findScrutineeAliasIndex(rendered:String):Int {
+		var i = scrutineeAliasRendered.length - 1;
+		while (i >= 0) {
+			if (scrutineeAliasRendered[i] == rendered) {
+				return i;
+			}
+			i = i - 1;
+		}
+		return -1;
+	}
+
+	function emitOrPatternEnumArmBody(body:IrExpr, isStmt:Bool, wrapSome:Bool, expectedTy:Null<IrType>, enumFullName:String):String {
+		var node = stripWrap(body);
+		switch (node.kind) {
+			case EBlock(stmts) if (stmts.length >= 2):
+				var declLines:Array<String> = [];
+				var lastCtorNames:Array<String> = [];
+				var idx = 0;
+				while (idx < stmts.length) {
+					var extraCtors:Array<{ctor:String, idx:Int}> = [];
+					var scan = idx;
+					while (scan < stmts.length) {
+						switch (stripWrap(stmts[scan]).kind) {
+							case EEnumParameter(_, pEn, pCtor, pIdx) if (pEn == enumFullName):
+								var seen = false;
+								for (ec in extraCtors) {
+									if (ec.ctor == pCtor) {
+										seen = true;
+										break;
+									}
+								}
+								if (!seen) {
+									extraCtors.push({ctor: pCtor, idx: pIdx});
+								}
+								scan = scan + 1;
+							case _:
+								break;
+						}
+					}
+					if ((extraCtors.length == 0 && lastCtorNames.length == 0) || scan >= stmts.length) {
+						break;
+					}
+					var matched = false;
+					switch (stripWrap(stmts[scan]).kind) {
+						case EVar(v, init) if (init != null):
+							switch (stripWrap(init).kind) {
+								case EEnumParameter(pExpr, pEn, pCtor, pIdx) if (pEn == enumFullName):
+									var allCtors = if (extraCtors.length > 0) {
+										extraCtors.copy();
+									} else {
+										var reused:Array<{ctor:String, idx:Int}> = [];
+										for (cn in lastCtorNames) {
+											reused.push({ctor: cn, idx: pIdx});
+										}
+										reused;
+									};
+									var seen = false;
+									for (ec in allCtors) {
+										if (ec.ctor == pCtor) {
+											seen = true;
+											break;
+										}
+									}
+									if (!seen) {
+										allCtors.push({ctor: pCtor, idx: pIdx});
+									}
+									lastCtorNames = [];
+									for (ac in allCtors) {
+										lastCtorNames.push(ac.ctor);
+									}
+									var vName = localName(v);
+									reserveName(vName);
+									var isMut = v.isMutable || mutatedIds.indexOf(v.id) >= 0 || reassignedLocals.indexOf(v.id) >= 0;
+									var mutKw = isMut ? "mut " : "";
+									declLines.push("let " + mutKw + vName + " = " + emitEnumParameterMulti(pExpr, pEn, allCtors) + ";");
+									idx = scan + 1;
+									matched = true;
+								case _:
+							}
+						case _:
+					}
+					if (!matched) {
+						break;
+					}
+				}
+				if (declLines.length > 0) {
+					var restStmts:Array<IrExpr> = [];
+					var ri = idx;
+					while (ri < stmts.length) {
+						restStmts.push(stmts[ri]);
+						ri = ri + 1;
+					}
+					var restBlock:IrExpr = {
+						kind: EBlock(restStmts),
+						ty: body.ty,
+						span: body.span,
+						useMode: body.useMode,
+						floatRole: body.floatRole
+					};
+					var inner = emitBlockLines(restBlock, !isStmt, expectedTy);
+					var combined:Array<String> = [];
+					for (dl in declLines) {
+						combined.push(dl);
+					}
+					for (ln in inner) {
+						combined.push(ln);
+					}
+					var alreadyOpt = !isStmt && expectedTy != null && isNullType(expectedTy);
+					if (wrapSome && !alreadyOpt && combined.length > 0 && restStmts.length > 0) {
+						var lastIdx = combined.length - 1;
+						var lastLine = combined[lastIdx];
+						var lastNode = stripWrap(restStmts[restStmts.length - 1]);
+						var trimmedLast = StringTools.trim(lastLine);
+						if (!isNullLiteral(lastNode) && trimmedLast != "None" && !StringTools.startsWith(trimmedLast, "Some(") && !StringTools.endsWith(lastLine, ";") && !StringTools.startsWith(trimmedLast, "return ") && !isOptionExpr(lastNode)) {
+							combined[lastIdx] = "Some(" + lastLine + ")";
+						}
+					}
+					return "{\n" + indentLines(combined, "    ") + "\n}";
+				}
+			case _:
+		}
+		return emitSwitchArmBody(body, isStmt, wrapSome, expectedTy);
+	}
+
+	function emitEnumParameterMulti(expr:IrExpr, enumFullName:String, ctorEntries:Array<{ctor:String, idx:Int}>):String {
+		var text = "";
+		if (scrutineeAliasRendered.length > 0) {
+			var rawText = emitExpr(expr, false);
+			var aliasIdx = findScrutineeAliasIndex(rawText);
+			if (aliasIdx >= 0) {
+				var aliasName = scrutineeAliasName[aliasIdx];
+				text = scrutineeAliasIsOpt[aliasIdx]
+					? "(match " + aliasName + " { Some(__v) => __v.clone(), None => unreachable!() })"
+					: aliasName;
+			}
+		}
+		if (text.length == 0) {
+			text = emitNonOptionOperand(expr);
+		}
 		var enumName = emitTypeExpr(enumFullName);
-		var ctor = RustImports.toUpperCamelCase(ctorName);
 		var binder = "__p" + matchBindDepth;
 		matchBindDepth = matchBindDepth + 1;
 		var en = symtab.findEnum(enumFullName);
-		var matchedCtor:Null<bir.IrAst.IrEnumCtor> = null;
-		if (en != null) {
-			for (c in en.ctors) {
-				if (c.name == ctorName) {
-					matchedCtor = c;
-					break;
+		var arms:Array<String> = [];
+		for (entry in ctorEntries) {
+			var ctorName = entry.ctor;
+			var paramIndex = entry.idx;
+			var ctor = RustImports.toUpperCamelCase(ctorName);
+			var matchedCtor:Null<bir.IrAst.IrEnumCtor> = null;
+			if (en != null) {
+				for (c in en.ctors) {
+					if (c.name == ctorName) {
+						matchedCtor = c;
+						break;
+					}
 				}
 			}
-		}
-		var out = if (matchedCtor != null && paramIndex >= 0 && paramIndex < matchedCtor.args.length) {
-			var fArg = matchedCtor.args[paramIndex];
-			var fieldName = RustImports.toSnakeCase(fArg.name);
-			var rest = matchedCtor.args.length > 1 ? ", .." : "";
-			var bodyExpr = if (en != null && types.isBoxedEnumField(fArg.ty, en)) {
-				"(**" + binder + ").clone()";
-			} else if (en != null && types.isOptionBoxedEnumField(fArg.ty, en)) {
-				binder + ".as_ref().map(|__b| (**__b).clone())";
+			if (matchedCtor != null && paramIndex >= 0 && paramIndex < matchedCtor.args.length) {
+				var fArg = matchedCtor.args[paramIndex];
+				var fieldName = RustImports.toSnakeCase(fArg.name);
+				var rest = matchedCtor.args.length > 1 ? ", .." : "";
+				var bodyExpr = if (en != null && types.isBoxedEnumField(fArg.ty, en)) {
+					"(**" + binder + ").clone()";
+				} else if (en != null && types.isOptionBoxedEnumField(fArg.ty, en)) {
+					binder + ".as_ref().map(|__b| (**__b).clone())";
+				} else {
+					binder + ".clone()";
+				};
+				arms.push(enumName + "::" + ctor + " { " + fieldName + ": ref " + binder + rest + " } => " + bodyExpr);
 			} else {
-				binder + ".clone()";
-			};
-			"match " + text + " { " + enumName + "::" + ctor + " { " + fieldName + ": ref " + binder + rest + " } => " + bodyExpr + ", _ => unreachable!() }";
-		} else {
-			"match " + text + " { " + enumName + "::" + ctor + "(ref " + binder + ") => " + binder + ".clone(), _ => unreachable!() }";
-		};
+				arms.push(enumName + "::" + ctor + "(ref " + binder + ") => " + binder + ".clone()");
+			}
+		}
 		matchBindDepth = matchBindDepth - 1;
-		return out;
+		arms.push("_ => unreachable!()");
+		var matchText = text;
+		if (StringTools.endsWith(matchText, ".clone()") && matchText.indexOf(".borrow(") < 0 && matchText.indexOf(".borrow_mut(") < 0) {
+			matchText = "&" + matchText.substr(0, matchText.length - 8);
+		}
+		return "match " + matchText + " { " + arms.join(", ") + " }";
+	}
+
+	function emitEnumParameter(expr:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int, ty:IrType):String {
+		return emitEnumParameterMulti(expr, enumFullName, [{ctor: ctorName, idx: paramIndex}]);
 	}
 
 	function emitPattern(v:IrExpr, subjTy:IrType):String {
@@ -3905,7 +4550,7 @@ class RustExpr {
 			return text + ".clone()";
 		}
 		var isBareNonCopyLocal = switch (node.kind) {
-			case ELocal(lv): !isTypeCopy(targetTy) && !isNullType(e.ty) && paramVarIds.indexOf(lv.id) < 0;
+			case ELocal(lv): !isTypeCopy(targetTy) && !isNullType(e.ty) && paramVarIds.indexOf(lv.id) < 0 && lastUseMoveIds.indexOf(lv.id) < 0;
 			case _: false;
 		};
 		if (isBareNonCopyLocal && !StringTools.endsWith(text, ".clone()") && !StringTools.startsWith(text, "UString::from(") && !StringTools.startsWith(text, "Some(") && !StringTools.startsWith(text, "(match ")) {
@@ -4389,7 +5034,7 @@ class RustExpr {
 								rid = rootLocalId(lhs);
 							case EUnOp(UOIncrement, _, op) | EUnOp(UODecrement, _, op):
 								rid = rootLocalId(op);
-							case ECall(callee, _):
+							case ECall(callee, args):
 								switch (stripWrap(callee).kind) {
 									case EField(subj, mn, false):
 										if (mn == "push" || mn == "pop" || mn == "shift" || mn == "unshift"
@@ -4399,6 +5044,15 @@ class RustExpr {
 											rid = rootLocalId(subj);
 										}
 									case _:
+								}
+								for (a in args) {
+									switch (stripWrap(a).kind) {
+										case ELocal(av) if (isArrayType(av.ty) && !isNullType(av.ty)):
+											if (bound.indexOf(av.id) < 0 && declaredIds.indexOf(av.id) >= 0 && closureBoxedIds.indexOf(av.id) < 0) {
+												closureBoxedIds.push(av.id);
+											}
+										case _:
+									}
 								}
 							case _:
 						}
@@ -4457,9 +5111,67 @@ class RustExpr {
 			case EBlock(list): list;
 			case _: [body];
 		};
+		var savedMoved = lastUseMoveIds.copy();
+		var blockLocalIds:Array<Int> = [];
+		var lastMentionIdx:Array<brbr.targets.rust.RustLivenessMove.IntIntEntry> = [];
+		var si = 0;
+		while (si < stmts.length) {
+			var st = stripWrap(stmts[si]);
+			switch (st.kind) {
+				case EVar(v, _):
+					if (blockLocalIds.indexOf(v.id) < 0 && closureBoxedIds.indexOf(v.id) < 0) {
+						blockLocalIds.push(v.id);
+					}
+				case _:
+			}
+			si = si + 1;
+		}
+		if (blockLocalIds.length > 0) {
+			si = 0;
+			while (si < stmts.length) {
+				var wstack:Array<IrExpr> = [stmts[si]];
+				while (wstack.length > 0) {
+					var wn = wstack.pop();
+					switch (wn.kind) {
+						case ELocal(v) if (blockLocalIds.indexOf(v.id) >= 0):
+							var found = false;
+							var li = 0;
+							while (li < lastMentionIdx.length) {
+								if (lastMentionIdx[li].key == v.id) {
+									lastMentionIdx[li].value = si;
+									found = true;
+									break;
+								}
+								li = li + 1;
+							}
+							if (!found) {
+								lastMentionIdx.push({key: v.id, value: si});
+							}
+						case _:
+					}
+					var ch = brbr.passes.ExprNorm.childrenOf(wn);
+					var ci = ch.length - 1;
+					while (ci >= 0) {
+						wstack.push(ch[ci]);
+						ci = ci - 1;
+					}
+				}
+				si = si + 1;
+			}
+		}
 		var out:Array<String> = [];
 		var i = 0;
 		while (i < stmts.length) {
+			if (blockLocalIds.length > 0) {
+				final lmh = livenessMoveHost();
+				RustLivenessMove.populateLastUseMoveIds(lmh, stmts[i], i, lastMentionIdx, blockLocalIds);
+				lastUseMoveIds = lmh.lastUseMoveIds;
+				for (mid in savedMoved) {
+					if (lastUseMoveIds.indexOf(mid) < 0 && blockLocalIds.indexOf(mid) < 0) {
+						lastUseMoveIds.push(mid);
+					}
+				}
+			}
 			var isLast = i == stmts.length - 1;
 			if (isLast && allowTailExpr) {
 				var tail = stmts[i];
@@ -4481,6 +5193,8 @@ class RustExpr {
 			}
 			i = i + 1;
 		}
+		while (lastUseMoveIds.length > 0) lastUseMoveIds.pop();
+		for (m in savedMoved) lastUseMoveIds.push(m);
 		return out;
 	}
 
