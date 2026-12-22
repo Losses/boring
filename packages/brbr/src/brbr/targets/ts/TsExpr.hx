@@ -95,6 +95,7 @@ class TsExpr {
 	final fpInt64HalvesIds:Array<Int>;
 	final frozenFillIds:Array<Int>;
 	final unboxedResultIds:Array<Int>;
+	final sortedMapBuilderVarIds:Array<Int>;
 	final usedNames:Array<String>;
 	var crossClassPrivateAccessKeys:Null<Array<String>>;
 	final narrowedVariants:Array<NarrowedVariantEntry>;
@@ -147,6 +148,7 @@ class TsExpr {
 		this.fpInt64HalvesIds = [];
 		this.frozenFillIds = [];
 		this.unboxedResultIds = [];
+		this.sortedMapBuilderVarIds = [];
 		this.usedNames = [];
 		this.narrowedVariants = [];
 		this.hoistedVarTypes = [];
@@ -540,6 +542,7 @@ class TsExpr {
 		clearIntArray(fpInt64HalvesIds);
 		clearIntArray(frozenFillIds);
 		clearIntArray(unboxedResultIds);
+		clearIntArray(sortedMapBuilderVarIds);
 		clearStringArray(usedNames);
 		clearArray(narrowedVariants);
 		clearArray(hoistedVarTypes);
@@ -748,6 +751,14 @@ class TsExpr {
 		var name = localName(v);
 		var keyword = (mutatedIds.indexOf(v.id) >= 0 || v.isMutable) ? "let" : "const";
 		if (init == null) {
+			if (v.name == "this" && currentClass != null && currentFieldName == "_new") {
+				switch (currentClass.classKind) {
+					case CKAbstractImpl(_):
+						valueTypeReceiverId = v.id;
+						valueTypeReceiverName = name;
+					case _:
+				}
+			}
 			var tyText = types.of(v.ty);
 			if (keyword == "const") {
 				keyword = "let";
@@ -759,6 +770,22 @@ class TsExpr {
 		var hoisted = tryEmitHoistedVarStmt(v, unwrappedInit, indentLevel);
 		if (hoisted != null) {
 			return hoisted;
+		}
+		var initMeta = stripMetaForStmt(init);
+		if (initMeta.meta != null && initMeta.meta.name == ":mapInit") {
+			switch (initMeta.inner.kind) {
+				case ENew(clsFull, _, _) if (clsFull == "std.SortedMap" || clsFull == "SortedMap"):
+					switch (IrQueries.follow(v.ty, view.symtab)) {
+						case TClass(_, params) if (params.length == 2):
+							imports.runtime("SortedMapTableBuilder");
+							addUniqueInt(sortedMapBuilderVarIds, v.id);
+							var tp = "<" + types.of(params[0]) + ", " + types.of(params[1]) + ">";
+							var cmpExpr = sortedKeyComparatorExpr(params[0]);
+							return [ind + "const " + name + " = new SortedMapTableBuilder" + tp + "([], [], " + cmpExpr + ");"];
+						case _:
+					}
+				case _:
+			}
 		}
 		var tyAnnotation = "";
 		if (ExprNorm.isNullExpr(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && keyword == "let") {
@@ -1627,7 +1654,17 @@ class TsExpr {
 		}
 		var rhsText = maybeCaptureResult(rhs, expr(rhs), lhs.ty);
 		rhsText = maybeAssertNonNull(rhs, rhsText, lhs.ty);
+		rhsText = maybeBuildSortedMapVar(rhs, rhsText);
 		return emitAssignLhs(unwrappedLhs) + " = " + rhsText;
+	}
+
+	function maybeBuildSortedMapVar(e:IrExpr, eText:String):String {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case ELocal(v) if (sortedMapBuilderVarIds.indexOf(v.id) >= 0):
+				eText + ".build()";
+			case _:
+				eText;
+		};
 	}
 
 	function tryEmitCorrectedEnumCtor(expectedTy:IrType, rhs:IrExpr):Null<String> {
@@ -1874,6 +1911,17 @@ class TsExpr {
 		};
 	}
 
+	static function hasEnumCtor(en:IrEnumDecl, name:String):Bool {
+		var i = 0;
+		while (i < en.ctors.length) {
+			if (en.ctors[i].name == name) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	function emitEquality(lhs:IrExpr, rhs:IrExpr, lText:String, rText:String, eq:Bool):String {
 		var op = eq ? " === " : " !== ";
 		// Enum equality compares `.kind` for parameterless enums or reference/value.
@@ -1882,6 +1930,30 @@ class TsExpr {
 		}
 		var lEn = enumDeclOfType(lhs.ty);
 		var rEn = enumDeclOfType(rhs.ty);
+		if (lEn != null && rEn == null) {
+			switch (ExprNorm.stripWrap(rhs).kind) {
+				case ETypeExpr(ctorName) if (ctorName.indexOf(".") < 0 && hasEnumCtor(lEn, ctorName)):
+					var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
+					var rResolved = imports.valueName(types.moduleOf(lEn.fullName), lEn.name) + "." + ctorName;
+					if (PolicyQueries.isParameterlessEnum(lEn)) {
+						return "(" + lText + (lNull ? "?.kind" : ".kind") + op + rResolved + ".kind)";
+					}
+					return "(" + lText + op + rResolved + ")";
+				case _:
+			}
+		}
+		if (rEn != null && lEn == null) {
+			switch (ExprNorm.stripWrap(lhs).kind) {
+				case ETypeExpr(ctorName) if (ctorName.indexOf(".") < 0 && hasEnumCtor(rEn, ctorName)):
+					var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
+					var lResolved = imports.valueName(types.moduleOf(rEn.fullName), rEn.name) + "." + ctorName;
+					if (PolicyQueries.isParameterlessEnum(rEn)) {
+						return "(" + lResolved + ".kind" + op + rText + (rNull ? "?.kind" : ".kind") + ")";
+					}
+					return "(" + lResolved + op + rText + ")";
+				case _:
+			}
+		}
 		if (lEn != null && rEn != null && lEn.fullName == rEn.fullName && PolicyQueries.isParameterlessEnum(lEn)) {
 			var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
 			var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
@@ -1940,6 +2012,10 @@ class TsExpr {
 		}
 		if (fullName == "std.StringBuf" || fullName == "StringBuf") {
 			return "Array";
+		}
+		if (fullName == "SortedTable.compareStrings" || fullName == "runtime.SortedTable.compareStrings" || fullName == "std.SortedTable.compareStrings") {
+			imports.runtime("compareSortedStrings");
+			return "compareSortedStrings";
 		}
 		var modName = types.moduleOf(fullName);
 		var shortName = TsType.shortNameOf(fullName);
@@ -2039,6 +2115,34 @@ class TsExpr {
 				return "{ ok: true, value: " + expr(args[0]) + " }";
 			case ETypeExpr(fullName) if (fullName == "Err" && args.length == 1):
 				return "{ ok: false, error: " + expr(args[0]) + " }";
+			case ETypeExpr(fullName) if (fullName == "Test.fail" || fullName == "std.Test.fail"):
+				var msgExpr = if (args.length == 0) {
+					'"Test failed"';
+				} else if (PolicyQueries.isNullableType(args[0].ty, view.symtab)) {
+					"(" + expr(args[0]) + " === null ? \"Test failed\" : " + expr(args[0]) + ")";
+				} else {
+					expr(args[0]);
+				};
+				return "(() => { throw new Error(" + msgExpr + "); })()";
+			case ETypeExpr(fullName) if (fullName == "SortedTable.mapBuilder" || fullName == "runtime.SortedTable.mapBuilder" || fullName == "std.SortedTable.mapBuilder"):
+				imports.runtime("SortedMapTableBuilder");
+				var typeParams = "";
+				switch (IrQueries.follow(retTy, view.symtab)) {
+					case TClass(_, params) if (params.length == 2):
+						typeParams = "<" + types.of(params[0]) + ", " + types.of(params[1]) + ">";
+					case _:
+						if (args.length > 0) {
+							var argText = expr(args[0]);
+							if (argText == "compareSortedStrings") {
+								typeParams = "<string, number[]>";
+							}
+						}
+				}
+				var cmpText = args.length > 0 ? expr(args[0]) : "compareSortedKeys";
+				if (args.length == 0) {
+					imports.runtime("compareSortedKeys");
+				}
+				return "new SortedMapTableBuilder" + typeParams + "([], [], " + cmpText + ")";
 			case ETypeExpr(fullName) if (StringTools.startsWith(fullName, "std.Fs.") || StringTools.startsWith(fullName, "Fs.")):
 				var prefix = StringTools.startsWith(fullName, "std.Fs.") ? "std.Fs." : "Fs.";
 				var fsRes = emitFsCall(fullName.substr(prefix.length), args, retTy);
@@ -2118,6 +2222,9 @@ class TsExpr {
 		if (fullName == "Type") {
 			if (methodName == "enumConstructor" && args.length == 1) {
 				return expr(args[0]) + ".kind";
+			}
+			if (methodName == "createEnum" && args.length == 2) {
+				return "{ kind: " + expr(args[1]) + " }";
 			}
 			if (methodName == "allEnums" && args.length == 1) {
 				switch (ExprNorm.stripWrap(args[0]).kind) {
@@ -2289,21 +2396,50 @@ class TsExpr {
 
 	function emitInstanceCall(target:IrExpr, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
 		var tText = expr(target);
+		if (methodName == "set" && args.length == 2) {
+			switch (ExprNorm.stripWrap(target).kind) {
+				case ELocal(v) if (sortedMapBuilderVarIds.indexOf(v.id) >= 0):
+					return tText + ".put(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case _:
+			}
+		}
 
 		// Getter-only property accessor call `x.get_prop()` -> `x.prop`
 		if (args.length == 0 && StringTools.startsWith(methodName, "get_")) {
 			var propName = methodName.substring(4);
-			switch (IrQueries.follow(target.ty, view.symtab)) {
+			var wasNullable = false;
+			var recvTy = IrQueries.follow(target.ty, view.symtab);
+			switch (recvTy) {
+				case TNull(inner):
+					wasNullable = true;
+					recvTy = IrQueries.follow(inner, view.symtab);
+				case TAbstract(absFull, params, _) if ((absFull == "Null" || absFull == "StdTypes.Null") && params.length == 1):
+					wasNullable = true;
+					recvTy = IrQueries.follow(params[0], view.symtab);
+				case _:
+			}
+			switch (recvTy) {
 				case TClass(clsFull, _) | TInterface(clsFull, _):
 					var clsDecl = view.getClass(clsFull);
 					if (clsDecl != null) {
-						var fi = 0;
-						while (fi < clsDecl.fields.length) {
-							var fld = clsDecl.fields[fi];
-							if (fld.name == propName && TsType.isGetterOnlyProperty(clsDecl, fld)) {
-								return tText + "." + propName;
+						var getterField:Null<IrField> = null;
+						var gi = 0;
+						while (gi < clsDecl.fields.length) {
+							if (!clsDecl.fields[gi].isStatic && clsDecl.fields[gi].name == methodName) {
+								getterField = clsDecl.fields[gi];
+								break;
 							}
-							fi = fi + 1;
+							gi = gi + 1;
+						}
+						if (!wasNullable || (getterField != null && !getterField.isPublic)) {
+							var fi = 0;
+							while (fi < clsDecl.fields.length) {
+								var fld = clsDecl.fields[fi];
+								if (fld.name == propName && TsType.isGetterOnlyProperty(clsDecl, fld)) {
+									return tText + "." + propName;
+								}
+								fi = fi + 1;
+							}
 						}
 					}
 				case _:
@@ -2562,7 +2698,7 @@ class TsExpr {
 			case EReturn(_) | EThrow(_):
 				appendAll(out, stmtLines(last, 1));
 			case _:
-				out.push("  return " + expr(last) + ";");
+				out.push("  return " + maybeBuildSortedMapVar(last, expr(last)) + ";");
 		}
 		return "(() => {\n" + out.join("\n") + "\n})()";
 	}
@@ -2962,6 +3098,13 @@ class TsExpr {
 	}
 
 	function emitArrayDecl(elements:Array<IrExpr>, arrTy:IrType):String {
+		if (elements.length == 1) {
+			switch (ExprNorm.stripWrap(elements[0]).kind) {
+				case ERangeFor(iterVar, startExpr, endExpr, body):
+					return emitArrayComprehension(iterVar, startExpr, endExpr, body, arrTy);
+				case _:
+			}
+		}
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < elements.length) {
@@ -2973,6 +3116,81 @@ class TsExpr {
 			return "Object.freeze(" + lit + ")";
 		}
 		return lit;
+	}
+
+	function emitArrayComprehension(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, arrTy:IrType):String {
+		var arrName = freshTemp("_comp");
+		var elemTy:Null<IrType> = switch (IrQueries.follow(arrTy, view.symtab)) {
+			case TClass("Array", params) | TClass("std.ReadOnlyArray", params) | TClass("ReadOnlyArray", params) if (params.length == 1):
+				params[0];
+			case TAbstract("std.ReadOnlyArray", params, _) | TAbstract("ReadOnlyArray", params, _) if (params.length == 1):
+				params[0];
+			case _: null;
+		};
+		var declTy = elemTy != null ? types.of(elemTy) + "[]" : "unknown[]";
+		var lines:Array<String> = ["(() => {", "  const " + arrName + ": " + declTy + " = [];"];
+		var iName = localName(iterVar);
+		var startText = expr(startExpr);
+		var boundExpr = ExprNorm.stripWrap(endExpr);
+		var boundIsSimple = switch (boundExpr.kind) {
+			case EConst(ICInt(_)) | ELocal(_): true;
+			case _: false;
+		};
+		if (boundIsSimple) {
+			lines.push("  for (let " + iName + " = " + startText + "; " + iName + " < " + expr(boundExpr) + "; " + iName + " += 1) {");
+		} else {
+			var boundName = freshTemp("_end");
+			lines.push("  for (let " + iName + " = " + startText + ", " + boundName + " = " + expr(boundExpr) + "; " + iName + " < " + boundName + "; " + iName + " += 1) {");
+		}
+		appendAll(lines, emitArrayCompBody(arrName, body, 2));
+		lines.push("  }");
+		lines.push("  return " + (decodeBoundary && ExprNorm.isReadOnlyArrayType(arrTy, view.symtab) ? "Object.freeze(" + arrName + ")" : arrName) + ";");
+		lines.push("})()");
+		return lines.join("\n");
+	}
+
+	function emitArrayCompBody(arrName:String, body:IrExpr, indentLevel:Int):Array<String> {
+		var ind = indentStr(indentLevel);
+		var node = ExprNorm.stripWrap(body);
+		return switch (node.kind) {
+			case EIf(cond, thenBranch, elseBranch):
+				var out:Array<String> = [ind + "if (" + expr(cond) + ") {"];
+				appendAll(out, emitArrayCompBody(arrName, thenBranch, indentLevel + 1));
+				if (elseBranch != null) {
+					out.push(ind + "} else {");
+					appendAll(out, emitArrayCompBody(arrName, elseBranch, indentLevel + 1));
+				}
+				out.push(ind + "}");
+				out;
+			case EBlock(stmts) if (stmts.length > 0):
+				var out:Array<String> = [];
+				var i = 0;
+				while (i < stmts.length - 1) {
+					appendAll(out, stmtLines(stmts[i], indentLevel));
+					i = i + 1;
+				}
+				appendAll(out, emitArrayCompBody(arrName, stmts[stmts.length - 1], indentLevel));
+				out;
+			case ERangeFor(iv, se, ee, b):
+				var out:Array<String> = [];
+				var iName = localName(iv);
+				var boundExpr = ExprNorm.stripWrap(ee);
+				var boundIsSimple = switch (boundExpr.kind) {
+					case EConst(ICInt(_)) | ELocal(_): true;
+					case _: false;
+				};
+				if (boundIsSimple) {
+					out.push(ind + "for (let " + iName + " = " + expr(se) + "; " + iName + " < " + expr(boundExpr) + "; " + iName + " += 1) {");
+				} else {
+					var bn = freshTemp("_end");
+					out.push(ind + "for (let " + iName + " = " + expr(se) + ", " + bn + " = " + expr(boundExpr) + "; " + iName + " < " + bn + "; " + iName + " += 1) {");
+				}
+				appendAll(out, emitArrayCompBody(arrName, b, indentLevel + 1));
+				out.push(ind + "}");
+				out;
+			case _:
+				[ind + arrName + ".push(" + expr(node) + ");"];
+		};
 	}
 
 	function emitObjectDecl(_typeId:Int, fields:Array<IrObjectField>, resTy:IrType):String {

@@ -467,16 +467,21 @@ class PipelineExpandPass {
 		var out = freshVar("_pipe_groups", resTy, false, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
 		var item = freshVar("_pipe_item", elemTy, false, span);
-		var key = freshVar("_pipe_key", body.ty, false, span);
-		var bucketTy = TClass("Array", [elemTy]);
+		var pairBody = extractKeyValuePair(body);
+		var rawKeyExpr = pairBody != null ? pairBody.keyExpr : body;
+		var rawValExpr = pairBody != null ? pairBody.valExpr : null;
+		var valTy = rawValExpr != null ? rawValExpr.ty : elemTy;
+		var key = freshVar("_pipe_key", rawKeyExpr.ty, false, span);
+		var bucketTy = TClass("Array", [valTy]);
 		var bucket = freshVar("_pipe_bucket", TNull(bucketTy), true, span);
-		var keyInit = substituteLocal(body, p.id, mkLocal(item, span));
+		var keyInit = substituteLocal(rawKeyExpr, p.id, mkLocal(item, span));
+		var pushVal = rawValExpr != null ? substituteLocal(rawValExpr, p.id, mkLocal(item, span)) : mkLocal(item, span);
 		var isMissing = mkExpr(EBinOp(BOEq, mkLocal(bucket, span), mkExpr(EConst(ICNull), TNull(bucketTy), span)), TBool, span);
 		var initBucket = mkBlock([
 			mkAssign(mkLocal(bucket, span), mkExpr(EArrayDecl([]), bucketTy, span), span),
 			mkMethodCall(mkLocal(out, span), "set", [mkLocal(key, span), mkLocal(bucket, span)], TVoid, span)
 		], TVoid, span);
-		var pushStmt = mkMethodCall(mkLocal(bucket, span), "push", [mkLocal(item, span)], TVoid, span);
+		var pushStmt = mkMethodCall(mkLocal(bucket, span), "push", [pushVal], TVoid, span);
 		var loopBody = mkBlock([
 			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
 			mkVarDecl(key, keyInit, span),
@@ -491,6 +496,23 @@ class PipelineExpandPass {
 			loop,
 			mkLocal(out, span)
 		], resTy, span);
+	}
+
+	static function extractKeyValuePair(body:IrExpr):Null<{keyExpr:IrExpr, valExpr:IrExpr}> {
+		var stripped = ExprNorm.stripWrap(body);
+		return switch (stripped.kind) {
+			case EObjectDecl(_, fields) if (fields.length == 2):
+				var keyExpr:Null<IrExpr> = null;
+				var valExpr:Null<IrExpr> = null;
+				var fi = 0;
+				while (fi < fields.length) {
+					if (fields[fi].name == "key") keyExpr = fields[fi].expr;
+					else if (fields[fi].name == "value") valExpr = fields[fi].expr;
+					fi = fi + 1;
+				}
+				keyExpr != null && valExpr != null ? {keyExpr: keyExpr, valExpr: valExpr} : null;
+			case _: null;
+		};
 	}
 
 	static function mkMapInit(resTy:IrType, span:IrSpan):IrExpr {

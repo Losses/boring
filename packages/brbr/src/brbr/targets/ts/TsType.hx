@@ -269,7 +269,9 @@ class TsType {
 	function arrayElement(elem:IrType):String {
 		return switch (elem) {
 			case TNull(_): "(" + of(elem) + ")";
-			case TAbstract(fullName, _, _) if (fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray"):
+			case TAbstract(fullName, _, _) if (fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray"):
+				"(" + of(elem) + ")";
+			case TClass(fullName, _) if (fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray"):
 				"(" + of(elem) + ")";
 			case _:
 				of(elem);

@@ -69,6 +69,7 @@ class BrbrTsTests {
 		testWave4uc5gFixes();
 		testWave4uc5hFixes();
 		testWave4uc5iFieldsClassVisibility();
+		testWave4uc5jFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2119,6 +2120,175 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/Demo.ts");
 		if (ts != null) {
 			assert(contains(ts, "public static helperFn(): number"), "_Fields_ synthetic module helper emits public static");
+		}
+	}
+
+	static function testWave4uc5jFixes():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var roStrArrTy:IrType = TClass("std.ReadOnlyArray", [TString]);
+		var arrOfRoTy:IrType = TClass("Array", [roStrArrTy]);
+		var roListVar:IrVar = {
+			id: 500,
+			name: "lists",
+			ty: arrOfRoTy,
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var compVar:IrVar = {
+			id: 501,
+			name: "i",
+			ty: TInt(32),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMWrite,
+			span: sp
+		};
+		var compArrVar:IrVar = {
+			id: 502,
+			name: "levels",
+			ty: TClass("Array", [TInt(32)]),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var compExpr:IrExpr = mkExpr(
+			EArrayDecl([
+				mkExpr(
+					ERangeFor(
+						compVar,
+						mkExpr(EConst(ICInt(0)), TInt(32)),
+						mkExpr(EConst(ICInt(3)), TInt(32)),
+						mkExpr(EConst(ICInt(0)), TInt(32))
+					),
+					TVoid
+				)
+			]),
+			TClass("Array", [TInt(32)])
+		);
+		var failCall:IrExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Test"), TTypeRef(TClass("Test", []))), "fail", true), TFn([{name: "msg", ty: TString, isOptional: false}], TVoid)),
+				[mkExpr(EConst(ICString("boom")), TString)]
+			),
+			TVoid
+		);
+		var mapBuilderCall:IrExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), TTypeRef(TClass("std.SortedMap", []))), "builder", true), TFn([], TClass("std.SortedMapBuilder", [TString, TClass("Array", [TInt(32)])]))),
+				[]
+			),
+			TClass("std.SortedMapBuilder", [TString, TClass("Array", [TInt(32)])])
+		);
+		var mbVar:IrVar = {
+			id: 503,
+			name: "mb",
+			ty: TClass("std.SortedMapBuilder", [TString, TClass("Array", [TInt(32)])]),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var demoMethod:IrField = {
+			name: "run",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			kind: IFKMethod({
+				args: [],
+				retTy: TVoid,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(roListVar, mkExpr(EArrayDecl([]), arrOfRoTy)), TVoid),
+					mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(roListVar), arrOfRoTy), "push", false), TFn([{name: "x", ty: roStrArrTy, isOptional: false}], TInt(32))), [mkExpr(EArrayDecl([]), roStrArrTy)]), TInt(32)),
+					mkExpr(EVar(compArrVar, compExpr), TVoid),
+					mkExpr(EVar(mbVar, mapBuilderCall), TVoid),
+					failCall
+				]), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var demoCls:IrClassDecl = {
+			typeId: 10,
+			fullName: "sample.WaveJ",
+			pack: ["sample"],
+			name: "WaveJ",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [demoMethod],
+			declOrder: 0,
+			span: sp
+		};
+		var mkExt = function(id:Int, fullName:String, pack:Array<String>, name:String, tparams:Array<String>):IrClassDecl {
+			var tp = [];
+			var ti = 0;
+			while (ti < tparams.length) {
+				tp.push({name: tparams[ti], ownerId: id, constraints: []});
+				ti = ti + 1;
+			}
+			return {
+				typeId: id,
+				fullName: fullName,
+				pack: pack,
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.EXTERN,
+				reprRole: RRPlainClass,
+				capFlags: CapFlags.CAP_EXTERN,
+				classKind: CKNormal,
+				typeParams: tp,
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [],
+				declOrder: id,
+				span: sp
+			};
+		};
+		var testExt = mkExt(15, "Test", [], "Test", []);
+		testExt.meta = [{name: ":native", params: ["Test"]}];
+		var out = emitProgram(mkBaseProgram("sample.WaveJ", [
+			IDClass(mkExt(11, "Array", [], "Array", ["T"])),
+			IDClass(mkExt(12, "std.ReadOnlyArray", ["std"], "ReadOnlyArray", ["T"])),
+			IDClass(mkExt(13, "std.SortedMapBuilder", ["std"], "SortedMapBuilder", ["K", "V"])),
+			IDClass(mkExt(14, "std.SortedMap", ["std"], "SortedMap", ["K", "V"])),
+			IDClass(testExt),
+			IDClass(demoCls)
+		]));
+		assert(out.res.ok, "Wave4uc5j pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/WaveJ.ts");
+		assert(ts != null, "emits sample/WaveJ.ts");
+		if (ts != null) {
+			assert(contains(ts, "const lists: (readonly string[])[] = [];"), "Array<ReadOnlyArray<String>> wraps inner readonly type in parens");
+			assert(contains(ts, ".push(0);"), "range_for array comprehension emits push loop");
+			assert(contains(ts, "new SortedMapTableBuilder<string, number[]>([], [], compareSortedStrings)"), "std.SortedMap.builder() lowers with comparator and type params");
+			assert(contains(ts, "Test.fail(\"boom\")"), "Test.fail call emits cleanly");
 		}
 	}
 }
