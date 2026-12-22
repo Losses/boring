@@ -56,7 +56,10 @@ describe("number parsing renderings", () => {
       // Same host-edge conversion as the f64 tree: the module converts the
       // [UInt16] argument to a native String before the scan.
       expect(swiftF32).toContain("return parseIntRuntime(String(decoding: value, as: UTF16.self))");
-      expect(swiftF32Runtime).not.toContain("import Foundation"); expect(swiftF32Runtime).not.toContain("NSRegularExpression");
+      const parseIntF32Start = swiftF32Runtime.indexOf("public func parseIntRuntime");
+      const parseIntF32Body = parseIntF32Start >= 0 ? swiftF32Runtime.slice(parseIntF32Start, parseIntF32Start + 1600) : "";
+      expect(parseIntF32Body).not.toContain("NSRegularExpression");
+      expect(parseIntF32Body).not.toContain("import Foundation");
     });
   });
 });

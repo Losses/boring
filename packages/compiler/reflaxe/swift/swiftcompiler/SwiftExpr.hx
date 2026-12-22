@@ -4085,6 +4085,8 @@ class SwiftExpr {
         needs the raw static answer, ahead of any narrowing correction).
     **/
     function staticallyOptional(e:TypedExpr):Bool {
+        if (EnumQueryExpander.markerKind(e) == QLookup)
+            return true;
         if (isNullLeafType(e.t) && !plainBoundCoalescingLocal(e))
             return true;
         return switch (stripWrap(e).expr) {
