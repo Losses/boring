@@ -141,6 +141,22 @@ class IrView {
 		return mod.decls.copy();
 	}
 
+	/** Looks up a static DATA table by name within a specific module. */
+	public function getModuleDataTable(moduleName:String, name:String):Null<IrDataTable> {
+		var mod = getModule(moduleName);
+		if (mod == null) {
+			return null;
+		}
+		var ti = 0;
+		while (ti < mod.dataTables.length) {
+			if (mod.dataTables[ti].name == name) {
+				return mod.dataTables[ti];
+			}
+			ti = ti + 1;
+		}
+		return null;
+	}
+
 	/** Looks up a static DATA table by name across all modules. */
 	public function getDataTable(name:String):Null<IrDataTable> {
 		var mi = 0;

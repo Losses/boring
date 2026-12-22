@@ -262,7 +262,10 @@ class TsDecl {
 		while (tvi < remainingVars.length) {
 			var v = remainingVars[tvi];
 			if (v.isStatic && isDataTableField(v.field)) {
-				var table = view.getDataTable(v.field.name);
+				var table = view.getModuleDataTable(moduleName, v.field.name);
+				if (table == null) {
+					table = view.getDataTable(cls.fullName + "." + v.field.name);
+				}
 				if (table != null) {
 					tableLines.push(renderDataTable(v.field.name, table));
 				}

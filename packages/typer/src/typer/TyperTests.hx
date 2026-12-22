@@ -77,6 +77,7 @@ class TyperTests {
 		testUsingExtModuleFieldsAndAbstractInline();
 		testSortedMapBuilderQueries();
 		testWave4uc5mTyperFixes();
+		testOversizedIntLiteralAsFloat();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2801,5 +2802,74 @@ class TyperTests {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function testOversizedIntLiteralAsFloat():Void {
+		var src = [
+			"package demo;",
+			"class BigFloatLit {",
+			"    public static function bigValue():Float {",
+			"        return 9007199254740992;",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/BigFloatLit.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "OversizedIntLiteralAsFloat typechecks cleanly");
+		var ir = LowerToBir.lower(prog);
+		var sawFloatConst = false;
+		var sawIntConst = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var di = 0;
+			while (di < ir.modules[mi].decls.length) {
+				switch (ir.modules[mi].decls[di]) {
+					case IDClass(cls) if (cls.fullName == "demo.BigFloatLit"):
+						var si = 0;
+						while (si < cls.statics.length) {
+							if (cls.statics[si].name == "bigValue") {
+								switch (cls.statics[si].kind) {
+									case IFKMethod(fn) if (fn.body != null):
+										switch (fn.body.kind) {
+											case EBlock(stmts):
+												var bi = 0;
+												while (bi < stmts.length) {
+													switch (stmts[bi].kind) {
+														case EReturn(rv) if (rv != null):
+															switch (rv.kind) {
+																case EConst(ICFloat(v)):
+																	if (v == "9007199254740992") sawFloatConst = true;
+																case EConst(ICInt(_)):
+																	sawIntConst = true;
+																case _:
+															}
+														case _:
+													}
+													bi = bi + 1;
+												}
+											case _:
+										}
+									case _:
+								}
+							}
+							si = si + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawFloatConst, "oversized integer literal in Float context lowers to ICFloat");
+		assertTrue(!sawIntConst, "oversized integer literal in Float context does not truncate to ICInt");
 	}
 }

@@ -2387,11 +2387,16 @@ class Typer implements TypeHierarchy {
 
 	function inferIntLit(value:String, expected:Null<Ty>, sp:Span):TypedExpr {
 		var parsed = Std.parseInt(value);
-		var intVal:Int = parsed != null ? parsed : 0;
-		var fr = FloatRole.FRNone;
-		if (expected != null && isFloatType(TyUtil.follow(expected))) {
-			fr = FloatRole.FRIntToFloat;
+		var expectsFloat = expected != null && isFloatType(TyUtil.follow(expected));
+		if (expectsFloat) {
+			var fval = Std.parseFloat(value);
+			var int32Matches = parsed != null && !Math.isNaN(fval) && fval == ((parsed | 0) * 1.0);
+			if (!int32Matches) {
+				return {kind: TypedExprKind.TConst(TypedConst.TCFloat(value)), ty: Ty.TyFloat, span: sp, floatRole: FloatRole.FRNone};
+			}
 		}
+		var intVal:Int = parsed != null ? parsed : 0;
+		var fr = expectsFloat ? FloatRole.FRIntToFloat : FloatRole.FRNone;
 		return {kind: TypedExprKind.TConst(TypedConst.TCInt(intVal)), ty: Ty.TyInt, span: sp, floatRole: fr};
 	}
 

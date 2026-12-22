@@ -74,6 +74,11 @@ class BrbrTsTests {
 		testWave4uc5kFixes();
 		testWave4uc5lFixes();
 		testWave4uc5mFixes();
+		testModuleScopedDataTableLookup();
+		testNullableLocalNullInit();
+		testSupplementaryCodePointEmission();
+		testDataClassSortedMapComparator();
+		testStdStringEnumLiteral();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1660,7 +1665,7 @@ class BrbrTsTests {
 			assert(!contains(ts, "b.get_foo()"), "does not emit b.get_foo() for getter-only property");
 			assert(contains(ts, "k.kind"), "Type.enumConstructor(k) emits k.kind");
 			assert(contains(ts, "[Kind.Alpha, Kind.Beta]"), "Type.allEnums(Kind) emits [Kind.Alpha, Kind.Beta]");
-			assert(contains(ts, "let chosen!: string;"), "non-nullable let x = null emits definite assignment");
+			assert(contains(ts, "let chosen: string | null = null;"), "non-nullable let x = null emits null-initialized union");
 			assert(contains(ts, "export function compareFlag(a: Flag, b: Flag): number"), "emits compareFlag for @:dataClass with TBool");
 			assert(contains(ts, "if (a.active !== b.active) return a.active ? 1 : -1;"), "TBool comparator emits !== ternary");
 		}
@@ -2978,6 +2983,375 @@ class BrbrTsTests {
 			assert(contains(ts, 'kind: MyKind = { kind: "Alpha" as const }'), "DAVEnum default arg emits discriminated union object literal");
 			assert(contains(ts, "return ((cond ? s : null))!;"), "emitReturnStmt asserts non-null on EIf with null branch");
 			assert(contains(ts, "WaveM.take(null!)"), "emitArgsForCallee asserts non-null on literal null for non-null param");
+		}
+	}
+
+	static function testModuleScopedDataTableLookup():Void {
+		var sp = span(0, 1);
+		var mkTblField = function():IrField {
+			return {
+				name: "LUT",
+				meta: [{name: ":dataTable", params: []}],
+				isPublic: true,
+				isStatic: true,
+				isFinal: true,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TClass("Array", [TInt(32)]),
+				kind: IFKVar(true, false),
+				init: null,
+				declOrder: 0,
+				span: sp
+			};
+		};
+		var mkReadFn = function(clsFull:String):IrField {
+			return mkStaticMethod("size", [], TInt(32), mkExpr(EBlock([
+				mkExpr(EReturn(mkExpr(EField(
+					mkExpr(EField(mkExpr(ETypeExpr(clsFull), TTypeRef(TClass(clsFull, []))), "LUT", true), TClass("Array", [TInt(32)])),
+					"length", false
+				), TInt(32))), TVoid)
+			]), TVoid));
+		};
+		var clsA:IrClassDecl = {
+			typeId: 101,
+			fullName: "sample.ModA",
+			pack: ["sample"],
+			name: "ModA",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [mkTblField(), mkReadFn("sample.ModA")],
+			declOrder: 0,
+			span: sp
+		};
+		var clsB:IrClassDecl = {
+			typeId: 102,
+			fullName: "sample.ModB",
+			pack: ["sample"],
+			name: "ModB",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [mkTblField(), mkReadFn("sample.ModB")],
+			declOrder: 0,
+			span: sp
+		};
+		var base = mkBaseProgram("sample.ModA", [mkExternClass(1, "Array", ["T"]), IDClass(clsA)], [
+			{name: "LUT", kind: DKInts, intValues: [17, 34], stringValues: [], floatValues: [], byteValues: [], declOrder: 0}
+		]);
+		var modB:IrModule = {
+			name: "sample.ModB",
+			filePath: "sample/ModB.hx",
+			fileIdx: 1,
+			imports: [],
+			decls: [IDClass(clsB)],
+			dataTables: [{name: "LUT", kind: DKInts, intValues: [51, 68], stringValues: [], floatValues: [], byteValues: [], declOrder: 0}],
+			span: sp
+		};
+		base.modules.push(modB);
+		var out = emitProgram(base);
+		assert(out.res.ok, "moduleScopedDataTableLookup pipeline succeeds: " + out.res.failureReason);
+		var view = new brbr.ir.IrView(base);
+		var tblA = view.getModuleDataTable("sample.ModA", "LUT");
+		var tblB = view.getModuleDataTable("sample.ModB", "LUT");
+		assert(tblA != null && tblA.intValues.length == 2 && tblA.intValues[0] == 17, "getModuleDataTable resolves ModA LUT");
+		assert(tblB != null && tblB.intValues.length == 2 && tblB.intValues[0] == 51, "getModuleDataTable resolves ModB LUT");
+		var tsA = out.sink.get("sample/ModA.ts");
+		assert(tsA != null && contains(tsA, "0x11") && contains(tsA, "0x22") && !contains(tsA, "0x33"), "ModA emits its own LUT (0x11, 0x22)");
+	}
+
+	static function mkExternClass(typeId:Int, fullName:String, typeParams:Array<String>):bir.IrAst.IrTypeDecl {
+		var parts = fullName.split(".");
+		var shortName = parts.pop();
+		var tps:Array<bir.IrTypes.IrTypeParamInfo> = [];
+		var i = 0;
+		while (i < typeParams.length) {
+			tps.push({ownerId: typeId, name: typeParams[i], constraints: []});
+			i = i + 1;
+		}
+		return IDClass({
+			typeId: typeId,
+			fullName: fullName,
+			pack: parts,
+			name: shortName != null ? shortName : fullName,
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: tps,
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 100 + typeId,
+			span: span(0, 1)
+		});
+	}
+
+	static function mkStaticMethod(name:String, args:Array<IrVar>, retTy:IrType, body:IrExpr):IrField {
+		var fArgs = [];
+		var ai = 0;
+		while (ai < args.length) {
+			fArgs.push({name: args[ai].name, ty: args[ai].ty, isOptional: false});
+			ai = ai + 1;
+		}
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn(fArgs, retTy),
+			kind: IFKMethod({
+				args: args,
+				retTy: retTy,
+				body: body,
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+	}
+
+	static function testNullableLocalNullInit():Void {
+		var sp = span(0, 1);
+		var strTy = TString;
+		var vChosen = mkVar(10, "chosen", strTy);
+		var vCond = mkVar(11, "cond", TBool);
+		var fn = mkStaticMethod("pick", [vCond], strTy, mkExpr(EBlock([
+			mkExpr(EVar(vChosen, mkExpr(EConst(ICNull), IrType.TNull(strTy))), TVoid),
+			mkExpr(EIf(
+				mkExpr(ELocal(vCond), TBool),
+				mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vChosen), strTy), mkExpr(EConst(ICString("ok")), strTy)), strTy),
+				null
+			), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(vChosen), strTy)), TVoid)
+		]), TVoid));
+		var cls:IrClassDecl = {
+			typeId: 103,
+			fullName: "sample.NullInit",
+			pack: ["sample"],
+			name: "NullInit",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 0,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.NullInit", [IDClass(cls)]));
+		assert(out.res.ok, "nullableLocalNullInit pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/NullInit.ts");
+		assert(ts != null, "emits sample/NullInit.ts");
+		if (ts != null) {
+			assert(contains(ts, "let chosen: string | null = null;"), "non-nullable let initialized to null widens to T | null = null");
+			assert(contains(ts, "return (chosen)!;"), "returning widened nullable local asserts non-null");
+		}
+	}
+
+	static function testSupplementaryCodePointEmission():Void {
+		var sp = span(0, 1);
+		var vCode = mkVar(20, "code", TInt(32));
+		var vBuf = mkVar(21, "buf", TClass("StringBuf", []));
+		var fn = mkStaticMethod("encode", [vCode], TString, mkExpr(EBlock([
+			mkExpr(EVar(vBuf, mkExpr(ENew("StringBuf", [], []), TClass("StringBuf", []))), TVoid),
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ELocal(vBuf), TClass("StringBuf", [])), "addChar", false), TFn([{name: "c", ty: TInt(32), isOptional: false}], TVoid)),
+				[mkExpr(ELocal(vCode), TInt(32))]
+			), TVoid),
+			mkExpr(EReturn(mkExpr(EBinOp(
+				BOAdd,
+				mkExpr(ECall(
+					mkExpr(EField(mkExpr(ETypeExpr("String"), TTypeRef(TClass("String", []))), "fromCharCode", true), TFn([{name: "code", ty: TInt(32), isOptional: false}], TString)),
+					[mkExpr(ELocal(vCode), TInt(32))]
+				), TString),
+				mkExpr(ECall(
+					mkExpr(EField(mkExpr(ELocal(vBuf), TClass("StringBuf", [])), "toString", false), TFn([], TString)),
+					[]
+				), TString)
+			), TString)), TVoid)
+		]), TVoid));
+		var cls:IrClassDecl = {
+			typeId: 104,
+			fullName: "sample.CodePoints",
+			pack: ["sample"],
+			name: "CodePoints",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 0,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.CodePoints", [mkExternClass(2, "StringBuf", []), mkExternClass(3, "String", []), IDClass(cls)]));
+		assert(out.res.ok, "supplementaryCodePointEmission pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/CodePoints.ts");
+		assert(ts != null, "emits sample/CodePoints.ts");
+		if (ts != null) {
+			assert(contains(ts, "String.fromCodePoint(code)"), "String.fromCharCode emits String.fromCodePoint");
+			assert(contains(ts, "buf.push(String.fromCodePoint(code))"), "StringBuf.addChar emits String.fromCodePoint");
+			assert(!contains(ts, "String.fromCharCode("), "does not emit String.fromCharCode");
+		}
+	}
+
+	static function testDataClassSortedMapComparator():Void {
+		var sp = span(0, 1);
+		var keyCls:IrClassDecl = {
+			typeId: 105,
+			fullName: "sample.ItemKey",
+			pack: ["sample"],
+			name: "ItemKey",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [{
+				name: "id",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: true,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TInt(32),
+				kind: IFKVar(true, false),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var keyTy = TClass("sample.ItemKey", []);
+		var builderTy = TClass("std.SortedMapBuilder", [keyTy, TString]);
+		var fn = mkStaticMethod("makeMap", [], builderTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), TTypeRef(TClass("std.SortedMap", []))), "builder", true), TFn([], builderTy)),
+				[]
+			), builderTy)), TVoid)
+		]), TVoid));
+		var ownerCls:IrClassDecl = {
+			typeId: 106,
+			fullName: "sample.MapOwner",
+			pack: ["sample"],
+			name: "MapOwner",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 1,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.MapOwner", [mkExternClass(4, "std.SortedMap", ["K", "V"]), mkExternClass(6, "std.SortedMapBuilder", ["K", "V"]), IDClass(keyCls), IDClass(ownerCls)]));
+		assert(out.res.ok, "dataClassSortedMapComparator pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/MapOwner.ts");
+		assert(ts != null, "emits sample/MapOwner.ts");
+		if (ts != null) {
+			assert(contains(ts, "export function compareItemKey(a: ItemKey, b: ItemKey): number"), "emits compareItemKey for @:dataClass");
+			assert(contains(ts, "SortedMapTableBuilder<ItemKey, string>([], [], compareItemKey)"), "SortedMap.builder() uses compareItemKey comparator");
+		}
+	}
+
+	static function testStdStringEnumLiteral():Void {
+		var sp = span(0, 1);
+		var sideEnum:IrEnumDecl = {
+			typeId: 107,
+			fullName: "sample.Side",
+			pack: ["sample"],
+			name: "Side",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Leading", index: 0, args: [], ty: TEnum("sample.Side", []), declOrder: 0, span: sp},
+				{name: "Trailing", index: 1, args: [], ty: TEnum("sample.Side", []), declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var fn = mkStaticMethod("label", [], TString, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Std"), TTypeRef(TClass("Std", []))), "string", true), TFn([{name: "s", ty: TError, isOptional: false}], TString)),
+				[mkExpr(EField(mkExpr(ETypeExpr("sample.Side"), TTypeRef(TEnum("sample.Side", []))), "Leading", true), TError)]
+			), TString)), TVoid)
+		]), TVoid));
+		var cls:IrClassDecl = {
+			typeId: 108,
+			fullName: "sample.EnumLabel",
+			pack: ["sample"],
+			name: "EnumLabel",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 1,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.EnumLabel", [mkExternClass(5, "Std", []), IDEnum(sideEnum), IDClass(cls)]));
+		assert(out.res.ok, "stdStringEnumLiteral pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/EnumLabel.ts");
+		assert(ts != null, "emits sample/EnumLabel.ts");
+		if (ts != null) {
+			assert(contains(ts, "Side.Leading.kind"), "Std.string on parameterless enum literal emits .kind even when arg.ty is TError");
+			assert(!contains(ts, "String(Side.Leading)"), "does not fall back to String(Side.Leading)");
 		}
 	}
 }

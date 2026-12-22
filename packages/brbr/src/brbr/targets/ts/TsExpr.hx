@@ -824,7 +824,8 @@ class TsExpr {
 		if (ExprNorm.isNullExpr(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && keyword == "let") {
 			var tStr = types.of(v.ty);
 			if (tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
-				return [ind + "let " + name + "!: " + tStr + ";"];
+				addUniqueInt(nullableWidenedVarIds, v.id);
+				return [ind + "let " + name + ": " + tStr + " | null = null;"];
 			}
 		}
 		if (needsExplicitVarType(v.ty, unwrappedInit)) {
@@ -930,13 +931,13 @@ class TsExpr {
 		return usedUnwrapped && !usedAsResult;
 	}
 
-	function enumTypeOfFieldLiteral(e:IrExpr):Null<IrType> {
+	function enumTypeOfFieldLiteral(e:IrExpr, allowParameterless:Bool = false):Null<IrType> {
 		return switch (ExprNorm.stripWrap(e).kind) {
 			case EField(target, _, _):
 				switch (ExprNorm.stripWrap(target).kind) {
 					case ETypeExpr(fullName):
 						var en = view.getEnum(fullName);
-						if (en != null && !PolicyQueries.isParameterlessEnum(en) && !TsType.isStdResultEnum(fullName)) {
+						if (en != null && (allowParameterless || !PolicyQueries.isParameterlessEnum(en)) && !TsType.isStdResultEnum(fullName)) {
 							TEnum(fullName, []);
 						} else {
 							null;
@@ -1136,7 +1137,7 @@ class TsExpr {
 		var retText = expr(value);
 		var unwrappedRet = ExprNorm.stripWrap(value);
 		var retNullable = PolicyQueries.isNullableType(value.ty, view.symtab) || switch (unwrappedRet.kind) {
-			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab);
+			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab) || nullableWidenedVarIds.indexOf(v.id) >= 0;
 			case EIf(_, tb, eb) if (eb != null):
 				ExprNorm.isNullExpr(tb) || ExprNorm.isNullExpr(eb) || isNullableLocalOrType(tb) || isNullableLocalOrType(eb);
 			case _: false;
@@ -2159,7 +2160,7 @@ class TsExpr {
 		if (fieldName == "code" && PolicyQueries.isStringSubject(target, view.symtab)) {
 			return tText + ".charCodeAt(0)";
 		}
-		if (PolicyQueries.isNullableType(target.ty, view.symtab)) {
+		if (isNullableLocalOrType(target)) {
 			switch (stripped.kind) {
 				case EConst(ICNull):
 				case _: tText = "(" + tText + ")!";
@@ -2354,7 +2355,7 @@ class TsExpr {
 		// String.fromCharCode
 		if (fullName == "String" && methodName == "fromCharCode" && args.length == 1) {
 			var codeArg = expr(args[0]);
-			return "String.fromCharCode(" + maybeAssertNonNullNum(args[0], codeArg) + ")";
+			return "String.fromCodePoint(" + maybeAssertNonNullNum(args[0], codeArg) + ")";
 		}
 
 		// StringTools.*
@@ -2545,7 +2546,7 @@ class TsExpr {
 				case "add" if (args.length == 1):
 					tText + ".push(" + (PolicyQueries.isStringSubject(args[0], view.symtab) ? expr(args[0]) : emitStdStringExpr(args[0])) + ")";
 				case "addChar" if (args.length == 1):
-					tText + ".push(String.fromCharCode(" + maybeAssertNonNullNum(args[0], expr(args[0])) + "))";
+					tText + ".push(String.fromCodePoint(" + maybeAssertNonNullNum(args[0], expr(args[0])) + "))";
 				case "toString" if (args.length == 0):
 					tText + '.join("")';
 				case "clear" if (args.length == 0):
@@ -3521,7 +3522,16 @@ class TsExpr {
 
 	function emitStdStringExpr(arg:IrExpr):String {
 		var text = expr(arg);
-		var cat = PolicyQueries.stdStringCategory(arg.ty, view.symtab);
+		var effectiveTy = arg.ty;
+		var inferredEnumTy = enumTypeOfFieldLiteral(ExprNorm.stripWrap(arg), true);
+		if (inferredEnumTy != null) {
+			switch (PolicyQueries.stdStringCategory(effectiveTy, view.symtab)) {
+				case IsParameterlessEnum(_) | IsPayloadEnum(_):
+				case _:
+					effectiveTy = inferredEnumTy;
+			}
+		}
+		var cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
 		return switch (cat) {
 			case IsString:
 				text;
@@ -4309,6 +4319,16 @@ class TsExpr {
 				case TClass("String", _) | TAbstract("String", _, _):
 					imports.runtime("compareSortedStrings");
 					return "compareSortedStrings";
+				case TClass(fullName, _):
+					var cls = view.getClass(fullName);
+					if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS) && TsType.canEmitDataClassComparator(cls, view.symtab)) {
+						var cmpName = "compare" + cls.name;
+						var mod = types.moduleOf(fullName);
+						if (mod != currentModule) {
+							imports.value(mod, cmpName);
+						}
+						return imports.valueName(mod, cmpName);
+					}
 				case _:
 			}
 		}
