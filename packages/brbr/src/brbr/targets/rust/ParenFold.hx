@@ -136,9 +136,15 @@ class ParenFold {
 						// of the match syntax). (ParenFold)
 						final braceBlockOk = (prev == "=" || prev == ";" || prev == "{")
 							&& !hasTopLevelComma(text, i + 1, close);
+						final nextChar = k < text.length ? text.charAt(k) : "";
+						final matchBeforeBinOp = StringTools.startsWith(ltrimInner, "match ")
+							&& (nextChar == "+" || nextChar == "-" || nextChar == "*" || nextChar == "/"
+								|| nextChar == "%" || nextChar == "=" || nextChar == "!" || nextChar == "&"
+								|| nextChar == "|" || nextChar == "^");
 						if (!(k < text.length && text.charAt(k) == "(")
 							&& !(k < text.length && text.charAt(k) == ".")
 							&& !(k < text.length && (text.substr(k, 3) == "as " || text.charAt(k) == "<" || text.charAt(k) == ">"))
+							&& !matchBeforeBinOp
 							&& (!StringTools.startsWith(ltrimInner, "{") || braceBlockOk)
 							&& !hasTopLevelComma(text, i + 1, close)
 							&& !foldChangesGrouping(text, i, close)) {

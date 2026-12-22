@@ -52,6 +52,7 @@ class RustBackendTests {
 		testCompilerMultiModuleEmission();
 		testStaticCompoundAndSymbols();
 		testZeroForbiddenUnwraps();
+		testTiqianSyntaxRegressions();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -573,5 +574,58 @@ class RustBackendTests {
 			assert(!contains(out, ".unwrap("), "no .unwrap() in emitted expr: " + out);
 			assert(!contains(out, ".expect("), "no .expect( in emitted expr: " + out);
 		}
+	}
+
+	static function testTiqianSyntaxRegressions():Void {
+		var boxCls = mkClass(10, ["app"], "Box", [mkFieldVar("idx", INT32)], [], null, 0);
+		var prog = emptyProgram([
+			mkMod("app.Box", [IDClass(boxCls)])
+		]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var imports = new RustImports("app.Main", ctx);
+		var types = new RustType(imports, view, ctx);
+		var expr = new RustExpr(imports, types, state, view, ctx);
+
+		// 1. Float literals missing integer part
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat(".001")), F64)) == "0.001", "leading dot float normalized");
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat("-.5")), F64)) == "-0.5", "negative leading dot float normalized");
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat("+.25")), F64)) == "+0.25", "positive leading dot float normalized");
+
+		// 2. EReturn unwrapped in var init and binop (pipeline sortedBy)
+		var itemV = mkVar(50, "item", TClass("app.Box", []));
+		var retIdx = mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(itemV), itemV.ty), "idx", false), INT32)), INT32);
+		var varInit = expr.rawExpression(mkExpr(EBlock([mkExpr(EVar(mkVar(51, "curK", INT32), retIdx), TVoid)]), TVoid));
+		assert(!contains(varInit, "return "), "EReturn unwrapped in var init: " + varInit);
+		var cmpExpr = expr.rawExpression(mkExpr(EBinOp(BOGt, retIdx, mkExpr(EConst(ICInt(0)), INT32)), TBool));
+		assert(!contains(cmpExpr, "return "), "EReturn unwrapped in binop: " + cmpExpr);
+
+		// 3. Nullable field match wrapped in parens before binary ops
+		var optBoxTy = TNull(TClass("app.Box", []));
+		var optBoxV = mkVar(52, "parent", optBoxTy);
+		var optIdx = mkExpr(EField(mkExpr(ELocal(optBoxV), optBoxTy), "idx", false), INT32);
+		var optAdd = expr.rawExpression(mkExpr(EBinOp(BOAdd, optIdx, mkExpr(EConst(ICInt(1)), INT32)), INT32));
+		assert(contains(optAdd, "(match parent") && contains(optAdd, ") + 1"), "nullable field match parenthesized before +: " + optAdd);
+		var optEq = expr.rawExpression(mkExpr(EBinOp(BOEq, optIdx, mkExpr(EConst(ICInt(2)), INT32)), TBool));
+		assert(contains(optEq, "(match parent") && contains(optEq, ") == 2"), "nullable field match parenthesized before ==: " + optEq);
+
+		// 4. Chained string concat flattened into a single format! call
+		var sA = mkExpr(EConst(ICString("a")), TString);
+		var sB = mkExpr(EConst(ICString("b")), TString);
+		var sC = mkExpr(EConst(ICString("c")), TString);
+		var sD = mkExpr(EConst(ICString("d")), TString);
+		var chained = mkExpr(EBinOp(BOAdd, mkExpr(EBinOp(BOAdd, mkExpr(EBinOp(BOAdd, sA, sB), TString), sC), TString), sD), TString);
+		var concatOut = expr.rawExpression(chained);
+		assert(contains(concatOut, 'format!("{}{}{}{}"'), "chained string concat flattened: " + concatOut);
+
+		// 5. Mutating std.Fs returning Result not wrapped in let _ =
+		var resTy = TEnum("std.Result", [TVoid, TString]);
+		var mkDirs = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), ANY), "makeDirs", true), ANY), [mkExpr(EConst(ICString("out")), TString)]),
+			resTy
+		);
+		var fsOut = expr.rawExpression(mkDirs);
+		assert(!contains(fsOut, "let _ =") && contains(fsOut, "Fs::make_dirs("), "Result-returning Fs.makeDirs not discarded: " + fsOut);
 	}
 }

@@ -663,16 +663,24 @@ class RustExpr {
 		};
 	}
 
+	function unwrapReturnValue(e:IrExpr):IrExpr {
+		return switch (stripWrap(e).kind) {
+			case EReturn(rv) if (rv != null): unwrapReturnValue(rv);
+			case _: e;
+		};
+	}
+
 	function emitVarDecl(v:IrVar, init:Null<IrExpr>):String {
 		var name = localName(v);
 		reserveName(name);
 		var isMut = v.isMutable || mutatedIds.indexOf(v.id) >= 0 || reassignedLocals.indexOf(v.id) >= 0;
 		var mutKw = isMut ? "mut " : "";
 		var tyStr = types.of(v.ty);
-		var initText = if (init == null) {
+		var initExpr = init == null ? null : unwrapReturnValue(init);
+		var initText = if (initExpr == null) {
 			defaultValueForType(v.ty);
 		} else {
-			coerceExpr(init, v.ty);
+			coerceExpr(initExpr, v.ty);
 		};
 		if (init != null && !StringTools.endsWith(initText, ".clone()")) {
 			var initIsVecField = switch (stripWrap(init).kind) {
@@ -2001,7 +2009,7 @@ class RustExpr {
 					intStr;
 				}
 			case ICFloat(s):
-				if (s.indexOf(".") < 0 && s.indexOf("e") < 0 && s.indexOf("E") < 0) s + ".0" else s;
+				normalizeFloatLiteral(s);
 			case ICString(s):
 				emitStringLiteral(s);
 			case ICBool(b):
@@ -2107,7 +2115,24 @@ class RustExpr {
 		};
 	}
 
+	static function normalizeFloatLiteral(s:String):String {
+		var out = s;
+		if (StringTools.startsWith(out, ".")) {
+			out = "0" + out;
+		} else if (StringTools.startsWith(out, "-.")) {
+			out = "-0" + out.substr(1);
+		} else if (StringTools.startsWith(out, "+.")) {
+			out = "+0" + out.substr(1);
+		}
+		if (out.indexOf(".") < 0 && out.indexOf("e") < 0 && out.indexOf("E") < 0) {
+			out += ".0";
+		}
+		return out;
+	}
+
 	function emitBinOp(op:IrBinOp, lhs:IrExpr, rhs:IrExpr, resultTy:IrType, isStmt:Bool):String {
+		lhs = unwrapReturnValue(lhs);
+		rhs = unwrapReturnValue(rhs);
 		return switch (op) {
 			case BOAssign:
 				emitAssign(lhs, rhs);
@@ -2392,9 +2417,29 @@ class RustExpr {
 		return lhsText + " " + opStr + " " + rhsText;
 	}
 
+	function collectStringConcatParts(e:IrExpr, out:Array<IrExpr>):Void {
+		var inner = stripWrap(e);
+		switch (inner.kind) {
+			case EBinOp(BOAdd, l, r) if (isStringType(inner.ty) || isStringType(l.ty) || isStringType(r.ty)):
+				collectStringConcatParts(l, out);
+				collectStringConcatParts(r, out);
+			case _:
+				out.push(e);
+		}
+	}
+
 	function emitStringConcat(lhs:IrExpr, rhs:IrExpr):String {
 		imports.requireType("runtime.UString", "UString");
-		return "UString::from(format!(\"{}{}\", " + emitNonOptionOperand(lhs) + ", " + emitNonOptionOperand(rhs) + ").as_str())";
+		var parts:Array<IrExpr> = [];
+		collectStringConcatParts(lhs, parts);
+		collectStringConcatParts(rhs, parts);
+		var fmt = "";
+		var args:Array<String> = [];
+		for (p in parts) {
+			fmt += "{}";
+			args.push(emitNonOptionOperand(p));
+		}
+		return "UString::from(format!(\"" + fmt + "\", " + args.join(", ") + ").as_str())";
 	}
 
 	function emitEq(lhs:IrExpr, rhs:IrExpr, negated:Bool):String {
@@ -2686,7 +2731,7 @@ class RustExpr {
 				return "(match &mut " + targetText + " { Some(ref mut __v) => &mut __v" + optMutAccessor + snake + ", None => unreachable!() })";
 			}
 			var optAccessor = innerIsHandle ? ".borrow()." : ".";
-			return "match " + targetText + " { Some(ref __v) => __v" + optAccessor + snake + ".clone(), None => unreachable!() }";
+			return "(match " + targetText + " { Some(ref __v) => __v" + optAccessor + snake + ".clone(), None => unreachable!() })";
 		}
 		if (receiverNeedsRcBorrow(target)) {
 			if (!renderingAssignTargetReceiver) {
@@ -3531,13 +3576,13 @@ class RustExpr {
 				case "exists": "Fs::exists(" + p + ")";
 				case "isDirectory": "Fs::is_directory(" + p + ")";
 				case "readText": RustType.isStdResultType(retTy, symtab) ? "Fs::read_text(" + p + ")" : "Fs::read_text(" + p + ").unwrap_or_default()";
-				case "writeText": "let _ = Fs::write_text(" + p + ", " + p2 + ")";
-				case "appendText": "let _ = Fs::append_text(" + p + ", " + p2 + ")";
-				case "makeDirs" | "createDirectory": "let _ = Fs::make_dirs(" + p + ")";
+				case "writeText": RustType.isStdResultType(retTy, symtab) ? "Fs::write_text(" + p + ", " + p2 + ")" : "let _ = Fs::write_text(" + p + ", " + p2 + ")";
+				case "appendText": RustType.isStdResultType(retTy, symtab) ? "Fs::append_text(" + p + ", " + p2 + ")" : "let _ = Fs::append_text(" + p + ", " + p2 + ")";
+				case "makeDirs" | "createDirectory": RustType.isStdResultType(retTy, symtab) ? "Fs::make_dirs(" + p + ")" : "let _ = Fs::make_dirs(" + p + ")";
 				case "readDir": RustType.isStdResultType(retTy, symtab) ? "Fs::read_dir(" + p + ")" : "Fs::read_dir(" + p + ").unwrap_or_default()";
-				case "deleteFile": "let _ = Fs::delete_file(" + p + ")";
-				case "deleteTree": "let _ = Fs::delete_tree(" + p + ")";
-				case "rename": "let _ = Fs::rename(" + p + ", " + p2 + ")";
+				case "deleteFile": RustType.isStdResultType(retTy, symtab) ? "Fs::delete_file(" + p + ")" : "let _ = Fs::delete_file(" + p + ")";
+				case "deleteTree": RustType.isStdResultType(retTy, symtab) ? "Fs::delete_tree(" + p + ")" : "let _ = Fs::delete_tree(" + p + ")";
+				case "rename": RustType.isStdResultType(retTy, symtab) ? "Fs::rename(" + p + ", " + p2 + ")" : "let _ = Fs::rename(" + p + ", " + p2 + ")";
 				case _: null;
 			};
 		}

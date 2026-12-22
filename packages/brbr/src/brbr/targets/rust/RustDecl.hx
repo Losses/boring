@@ -629,7 +629,7 @@ class RustDecl {
 			case EConst(ICInt(v)):
 				isFloatField ? Std.string(v) + ".0" : Std.string(v);
 			case EConst(ICFloat(s)):
-				if (s.indexOf(".") < 0 && s.indexOf("e") < 0 && s.indexOf("E") < 0) s + ".0" else s;
+				normalizeFloatLiteral(s);
 			case EConst(ICBool(b)):
 				b ? "true" : "false";
 			case EConst(ICString(s)):
@@ -639,6 +639,21 @@ class RustDecl {
 			default:
 				rawExpression(init);
 		};
+	}
+
+	static function normalizeFloatLiteral(s:String):String {
+		var out = s;
+		if (StringTools.startsWith(out, ".")) {
+			out = "0" + out;
+		} else if (StringTools.startsWith(out, "-.")) {
+			out = "-0" + out.substr(1);
+		} else if (StringTools.startsWith(out, "+.")) {
+			out = "+0" + out.substr(1);
+		}
+		if (out.indexOf(".") < 0 && out.indexOf("e") < 0 && out.indexOf("E") < 0) {
+			out += ".0";
+		}
+		return out;
 	}
 
 	static function cmpToI32(cmpExpr:String):String {
@@ -3135,6 +3150,9 @@ class RustDecl {
 		while (i < fn.args.length) {
 			var a = fn.args[i];
 			var aSnake = RustImports.toSnakeCase(a.name);
+			if (delegateToInner != null && aSnake == "_") {
+				aSnake = "_arg" + i;
+			}
 			var pType = if (hasLifetime && isBytesType(a.ty)) {
 				"&'a [u8]";
 			} else {
