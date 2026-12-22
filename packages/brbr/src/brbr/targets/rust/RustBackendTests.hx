@@ -54,6 +54,7 @@ class RustBackendTests {
 		testZeroForbiddenUnwraps();
 		testTiqianSyntaxRegressions();
 		testWave4uc5eFixes();
+		testWave4uc5fFixes();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -683,5 +684,60 @@ class RustBackendTests {
 		assert(contains(ssBuilder, "SortedSetTable::builder()"), "SortedSet.builder() -> SortedSetTable::builder(): " + ssBuilder);
 		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedMapTableBuilder<K, V>"), "RustRuntime has SortedMapTable::builder()");
 		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedSetTableBuilder<K>"), "RustRuntime has SortedSetTable::builder()");
+	}
+
+	static function testWave4uc5fFixes():Void {
+		var payloadEnum:IrEnumDecl = {
+			typeId: 80,
+			fullName: "app.Mode",
+			pack: ["app"],
+			name: "Mode",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Empty", index: 0, args: [], ty: TEnum("app.Mode", []), declOrder: 0, span: span(0, 0)},
+				{name: "Val", index: 1, args: [mkVar(81, "n", INT32)], ty: TEnum("app.Mode", []), declOrder: 1, span: span(0, 0)}
+			],
+			declOrder: 80,
+			span: span(0, 0)
+		};
+		var mod = mkMod("app.Mode", [IDEnum(payloadEnum)]);
+		var view = new IrView(emptyProgram([mod]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("app.Mode", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Payload enum emits compare_<enum>
+		var emittedEnum = decl.enumDecl(payloadEnum);
+		assert(emittedEnum != null && contains(emittedEnum, "pub fn compare_mode(a: &Mode, b: &Mode) -> i32"), "payload enum emits compare_mode: " + emittedEnum);
+
+		// 2. StringTools.isSpace lowering
+		var isSp = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("StringTools"), ANY), "isSpace", true), ANY), [mkExpr(EConst(ICString(" ")), TString), mkExpr(EConst(ICInt(0)), INT32)]),
+			TBool
+		));
+		assert(contains(isSp, "Some(9..=13 | 32)"), "StringTools.isSpace lowered to matches!: " + isSp);
+
+		// 3. Map and StringBuf lowering
+		var mapTy = decl.types.of(TClass("Map", [INT32, TString]));
+		assert(mapTy == "HashMap<i32, UString>", "Map type lowers to HashMap: " + mapTy);
+		var newMap = expr.rawExpression(mkExpr(ENew("Map", [INT32, TString], []), TClass("Map", [INT32, TString])));
+		assert(newMap == "HashMap::new()", "new Map() lowers to HashMap::new(): " + newMap);
+		var newSb = expr.rawExpression(mkExpr(ENew("std.StringBuf", [], []), TClass("std.StringBuf", [])));
+		assert(newSb == "String::new()", "new std.StringBuf() lowers to String::new(): " + newSb);
+
+		// 4. runtime.SortedMapTable / SortedSetTable lowering
+		var smTy = decl.types.of(TClass("runtime.SortedMapTable", [TString, INT32]));
+		var ssTy = decl.types.of(TClass("runtime.SortedSetTable", [TString]));
+		assert(smTy == "SortedMapTable<UString, i32>", "runtime.SortedMapTable type lowered: " + smTy);
+		assert(ssTy == "SortedSetTable<UString>", "runtime.SortedSetTable type lowered: " + ssTy);
+
+		// 5. declarationName strips _Fields_ via emittedTypeName
+		assert(RustImports.declarationName("org.tiqian.layout.Justifier", "Justifier_Fields_") == "JustifierFields", "declarationName normalizes Justifier_Fields_");
 	}
 }

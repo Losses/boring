@@ -540,19 +540,19 @@ class RustType {
 				imports.markShimUsed("haxe.io.BytesBuffer");
 				imports.require("crate::runtime::bytes_buffer::BytesBuffer");
 				"BytesBuffer";
-			case "std.HashMap" if (params.length == 2):
+			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map" if (params.length == 2):
 				imports.require("std::collections::HashMap");
 				"HashMap<" + of(params[0]) + ", " + of(params[1]) + ">";
-			case "std.SortedMap" if (params.length == 2):
+			case "std.SortedMap", "runtime.SortedMapTable" if (params.length == 2):
 				imports.requireType("std.SortedMap", "SortedMapTable");
 				"SortedMapTable<" + of(params[0]) + ", " + of(sortedMapValueType(params[1], view.symtab)) + ">";
-			case "std.SortedMapBuilder" if (params.length == 2):
+			case "std.SortedMapBuilder", "runtime.SortedMapTableBuilder" if (params.length == 2):
 				imports.requireType("std.SortedMapBuilder", "SortedMapTableBuilder");
 				"SortedMapTableBuilder<" + of(params[0]) + ", " + of(sortedMapValueType(params[1], view.symtab)) + ">";
-			case "std.SortedSet" if (params.length == 1):
+			case "std.SortedSet", "runtime.SortedSetTable" if (params.length == 1):
 				imports.requireType("std.SortedSet", "SortedSetTable");
 				"SortedSetTable<" + of(params[0]) + ">";
-			case "std.SortedSetBuilder" if (params.length == 1):
+			case "std.SortedSetBuilder", "runtime.SortedSetTableBuilder" if (params.length == 1):
 				imports.requireType("std.SortedSetBuilder", "SortedSetTableBuilder");
 				"SortedSetTableBuilder<" + of(params[0]) + ">";
 			case _:
@@ -749,6 +749,18 @@ class RustType {
 			return entry.moduleName;
 		}
 		var dot = fullName.lastIndexOf(".");
+		var pkgPrefix = dot < 0 ? "" : fullName.substr(0, dot + 1);
+		var shortName = dot < 0 ? fullName : fullName.substr(dot + 1);
+		var i = 0;
+		while (i < view.symtab.entries.length) {
+			var se = view.symtab.entries[i];
+			if (se.moduleName != null && (pkgPrefix.length == 0 || StringTools.startsWith(se.moduleName, pkgPrefix))) {
+				if (shortNameOf(se.fullName) == shortName) {
+					return se.moduleName;
+				}
+			}
+			i = i + 1;
+		}
 		return dot < 0 ? fullName : fullName.substr(0, dot);
 	}
 

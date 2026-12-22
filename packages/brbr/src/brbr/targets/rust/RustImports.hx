@@ -44,7 +44,11 @@ class RustImports {
 		{module: "std.SortedMap", residentClass: "SortedMapTable"},
 		{module: "std.SortedMapBuilder", residentClass: "SortedMapTableBuilder"},
 		{module: "std.SortedSet", residentClass: "SortedSetTable"},
-		{module: "std.SortedSetBuilder", residentClass: "SortedSetTableBuilder"}
+		{module: "std.SortedSetBuilder", residentClass: "SortedSetTableBuilder"},
+		{module: "runtime.SortedMapTable", residentClass: "SortedMapTable"},
+		{module: "runtime.SortedMapTableBuilder", residentClass: "SortedMapTableBuilder"},
+		{module: "runtime.SortedSetTable", residentClass: "SortedSetTable"},
+		{module: "runtime.SortedSetTableBuilder", residentClass: "SortedSetTableBuilder"}
 	];
 
 	static final RESIDENT_MODULES:Array<String> = [
@@ -376,7 +380,7 @@ class RustImports {
 		}
 		var first = name.charAt(0);
 		if (first < "a" || first > "z") {
-			return name;
+			return emittedTypeName(name);
 		}
 		var dot = module.lastIndexOf(".");
 		return module.substr(dot + 1);

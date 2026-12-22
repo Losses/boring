@@ -168,7 +168,7 @@ class RustCompiler {
 							}
 						}
 					case IDEnum(en):
-						if (shouldEmitEnum(mod.name, en, view, ctx)) {
+						if (shouldEmitEnum(mod.name, en, view, ctx) && !decl.isExceptionPayloadEnum(mod, en)) {
 							var enCode = decl.enumDecl(en);
 							if (enCode.length > 0) {
 								parts.push(enCode);

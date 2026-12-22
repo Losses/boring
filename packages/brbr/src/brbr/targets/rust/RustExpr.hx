@@ -3673,6 +3673,8 @@ class RustExpr {
 				"{ let mut __s = " + a + ".to_utf8_lossy(); let __p = " + b + ".to_utf8_lossy(); let __n = usize::try_from(" + c + ").unwrap_or(0); while __s.len() < __n && !__p.is_empty() { __s = format!(\"{}{}\", __p, __s); } UString::from(__s.as_str()) }";
 			case "rpad" if (args.length == 3):
 				"{ let mut __s = " + a + ".to_utf8_lossy(); let __p = " + b + ".to_utf8_lossy(); let __n = usize::try_from(" + c + ").unwrap_or(0); while __s.len() < __n && !__p.is_empty() { __s.push_str(&__p); } UString::from(__s.as_str()) }";
+			case "isSpace" if (args.length == 2):
+				"matches!(" + a + ".as_slice().get(usize::try_from(" + b + ").unwrap_or(usize::MAX)).copied(), Some(9..=13 | 32))";
 			case _:
 				null;
 		};
@@ -4096,8 +4098,12 @@ class RustExpr {
 			imports.require("crate::runtime::bytes_buffer::BytesBuffer");
 			return "BytesBuffer::new()";
 		}
-		if (classFullName == "StringBuf") {
+		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
 			return "String::new()";
+		}
+		if (classFullName == "Map" || classFullName == "haxe.ds.Map" || classFullName == "std.Map") {
+			imports.require("std::collections::HashMap");
+			return "HashMap::new()";
 		}
 		if (classFullName == "EReg") {
 			imports.markShimUsed("EReg");

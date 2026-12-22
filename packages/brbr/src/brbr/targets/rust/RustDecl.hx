@@ -14,6 +14,7 @@ import bir.IrAst.IrMetaEntry;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrDataTable;
+import bir.IrModule.IrModule;
 import bir.IrAst.IrSpan;
 import bir.IrModule.IrSymtab;
 import bir.IrQueries;
@@ -848,7 +849,7 @@ class RustDecl {
 					table = view.getDataTable(sv.name);
 				}
 				if (table != null) {
-					tableLines.push(renderRustDataTable(sv, table.intValues));
+					tableLines.push(renderRustDataTable(cls, sv, table.intValues));
 				}
 			}
 			i = i + 1;
@@ -1216,7 +1217,7 @@ class RustDecl {
 				i = i + 1;
 				continue;
 			}
-			var ifaceModule = classModuleOf(ifaceCls);
+			var ifaceModule = moduleOfFullName(ifaceCls.fullName);
 			imports.requireType(ifaceModule, ifaceCls.name);
 			if (isTraitAdapterClass(cls)) {
 				var adapterLines = handleAdapterTraitImpl(cls, ifaceCls, instanceFuncs, implGenerics, genericStr);
@@ -1509,7 +1510,7 @@ class RustDecl {
 				var target = view.getClass(fullName);
 				if (target != null && isDataClass(target)) {
 					var cmpName = "compare_" + RustImports.toSnakeCase(target.name);
-					imports.requireType(classModuleOf(target), cmpName);
+					imports.requireType(moduleOfFullName(target.fullName), cmpName);
 					cmpName + "(&" + left + ", &" + right + ")";
 				} else {
 					null;
@@ -1819,6 +1820,24 @@ class RustDecl {
 			"}",
 			"impl std::error::Error for " + name + " {}"
 		].join("\n");
+	}
+
+	public function isExceptionPayloadEnum(mod:IrModule, en:IrEnumDecl):Bool {
+		var i = 0;
+		while (i < mod.decls.length) {
+			switch (mod.decls[i]) {
+				case IDClass(cls):
+					if (isExceptionSubclass(cls)) {
+						var payload = payloadEnumOf(cls);
+						if (payload != null && payload.fullName == en.fullName) {
+							return true;
+						}
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	function payloadEnumOf(cls:IrClassDecl):Null<IrEnumDecl> {
@@ -2586,8 +2605,10 @@ class RustDecl {
 	// Static declarations & static realization enforcement
 	// ------------------------------------------------------------------
 
-	function renderRustDataTable(field:IrField, elems:Array<Int>):String {
-		var name = RustImports.toScreamingSnakeCase(field.name);
+	function renderRustDataTable(cls:IrClassDecl, field:IrField, elems:Array<Int>):String {
+		var name = usesUnqualifiedCodecStaticName(cls)
+			? RustImports.toScreamingSnakeCase(field.name)
+			: RustImports.toScreamingSnakeCase(cls.name + "_" + field.name);
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < elems.length) {
@@ -3229,13 +3250,18 @@ class RustDecl {
 			exprHooks.setReturnType(fn.retTy);
 		}
 		var body = requireFunctionBody(cls, f, fn);
-		if (isInnerHelper && usesHandleIdentity(cls)) {
+		if ((isInnerHelper && usesHandleIdentity(cls)) || (!isCtor && !isTraitImpl && !usesHandleIdentity(cls))) {
 			var biInner = 0;
 			while (biInner < body.length) {
 				var ln = body[biInner];
-				if (ln.indexOf("this.borrow") >= 0) {
+				if (ln.indexOf("this.borrow") >= 0 || ln.indexOf("&this") >= 0 || ln.indexOf("(this") >= 0 || ln.indexOf("Rc::clone(this)") >= 0) {
+					ln = StringTools.replace(ln, "let this = Rc::clone(this);", "let this = self.clone();");
 					ln = StringTools.replace(ln, "this.borrow_mut().", "self.");
 					ln = StringTools.replace(ln, "this.borrow().", "self.");
+					ln = StringTools.replace(ln, "(&this,", "(self,");
+					ln = StringTools.replace(ln, "(&this)", "(self)");
+					ln = StringTools.replace(ln, "(this,", "(self,");
+					ln = StringTools.replace(ln, "(this)", "(self)");
 					body[biInner] = ln;
 				}
 				biInner = biInner + 1;
@@ -4184,6 +4210,67 @@ class RustDecl {
 			lines.push("        }");
 			lines.push("    }");
 			lines.push("    rank(a) - rank(b)");
+			lines.push("}");
+		} else {
+			lines.push("");
+			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + "(a: &" + en.name + ", b: &" + en.name + ") -> i32 {");
+			lines.push("    if a == b { return 0; }");
+			lines.push("    fn rank(v: &" + en.name + ") -> i32 {");
+			lines.push("        match v {");
+			i = 0;
+			while (i < sorted.length) {
+				var o = sorted[i];
+				var variant = RustImports.toUpperCamelCase(o.name);
+				if (o.args.length == 0) {
+					lines.push("            " + en.name + "::" + variant + " => " + o.index + ",");
+				} else {
+					lines.push("            " + en.name + "::" + variant + " { .. } => " + o.index + ",");
+				}
+				i = i + 1;
+			}
+			if (growth != null) {
+				i = 0;
+				while (i < growth.length) {
+					lines.push("            " + en.name + "::" + growth[i].variant + "(_) => " + maxIndex + ",");
+					i = i + 1;
+				}
+			}
+			lines.push("        }");
+			lines.push("    }");
+			lines.push("    let r = rank(a) - rank(b);");
+			lines.push("    if r != 0 { return r; }");
+			lines.push("    match (a, b) {");
+			i = 0;
+			while (i < sorted.length) {
+				var o = sorted[i];
+				if (o.args.length > 0) {
+					var variant = RustImports.toUpperCamelCase(o.name);
+					var aNames:Array<String> = [];
+					var bNames:Array<String> = [];
+					var j = 0;
+					while (j < o.args.length) {
+						var fn = RustImports.toSnakeCase(o.args[j].name);
+						aNames.push(fn + ": __a" + j);
+						bNames.push(fn + ": __b" + j);
+						j = j + 1;
+					}
+					lines.push("        (" + en.name + "::" + variant + " { " + aNames.join(", ") + " }, " + en.name + "::" + variant + " { " + bNames.join(", ") + " }) => {");
+					j = 0;
+					while (j < o.args.length) {
+						var cmpExpr = scalarCompareExpr(o.args[j].ty, "__a" + j, "__b" + j);
+						if (cmpExpr != null) {
+							lines.push("            let __c = " + cmpExpr + ";");
+							lines.push("            if __c != 0 { return __c; }");
+						}
+						j = j + 1;
+					}
+					lines.push("            0");
+					lines.push("        }");
+				}
+				i = i + 1;
+			}
+			lines.push("        _ => 0,");
+			lines.push("    }");
 			lines.push("}");
 		}
 
