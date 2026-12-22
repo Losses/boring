@@ -88,6 +88,7 @@ class DartExpr {
 	var currentFuncRetTy:Null<IrType>;
 	var currentResultOk:Null<IrType>;
 	var currentResultErr:Null<IrType>;
+	final switchScrutinees:Array<{exprText:String, varName:String}>;
 	var valueTypeReceiverId:Int;
 	var valueTypeReceiverName:String;
 	var tempCounter:Int;
@@ -147,6 +148,7 @@ class DartExpr {
 		this.currentFuncRetTy = null;
 		this.currentResultOk = null;
 		this.currentResultErr = null;
+		this.switchScrutinees = [];
 		this.valueTypeReceiverId = -1;
 		this.valueTypeReceiverName = "";
 		this.tempCounter = 0;
@@ -368,16 +370,17 @@ class DartExpr {
 	}
 
 	function claimScopedName(base:String):String {
+		var blocked = topLevelNames.indexOf(base) >= 0 || imports.hasPrefix(base);
 		var count = getStringInt(scopedNameCounts, base);
 		if (count == 0) {
 			setStringInt(scopedNameCounts, base, 1);
-			if (topLevelNames.indexOf(base) < 0) {
+			if (!blocked) {
 				return base;
 			}
 		}
 		var n = count == 0 ? 2 : count + 1;
 		var candidate = base + "_" + Std.string(n);
-		while (topLevelNames.indexOf(candidate) >= 0) {
+		while (topLevelNames.indexOf(candidate) >= 0 || imports.hasPrefix(candidate)) {
 			n = n + 1;
 			candidate = base + "_" + Std.string(n);
 		}
@@ -474,9 +477,8 @@ class DartExpr {
 		currentFuncReturnsNullable = DartType.isNullableType(func.retTy);
 		currentFuncReturnsVoid = isVoidType(func.retTy);
 		currentFuncRetTy = func.retTy;
-		var rp = DartType.stdResultParams(func.retTy, view.symtab);
-		currentResultOk = rp != null ? rp.ok : null;
-		currentResultErr = rp != null ? rp.err : null;
+		currentResultOk = null;
+		currentResultErr = null;
 		clearIntBool(flowPromotedNonNull);
 		clearIntArray(mutatedIds);
 		clearIntArray(fpInt64HalvesIds);
@@ -806,6 +808,8 @@ class DartExpr {
 						lines.push(pad + "}");
 					} else if (DartType.isNullableType(v.ty) && !DartType.isNullableType(init.ty)) {
 						lines.push(pad + types.of(v.ty) + " " + name + " = " + rhs + ";");
+					} else if (kw == "var " && (DartType.isStdResultType(v.ty, view.symtab) || resolveEnumDecl(v.ty) != null)) {
+						lines.push(pad + types.of(v.ty) + " " + name + " = " + rhs + ";");
 					} else {
 						lines.push(pad + kw + name + " = " + rhs + ";");
 					}
@@ -977,6 +981,60 @@ class DartExpr {
 			case EEnumIndex(inner): inner;
 			case _: null;
 		};
+		var effSubjExpr = enumIndexSubj != null ? enumIndexSubj : subj;
+		if (DartType.isStdResultType(effSubjExpr.ty, view.symtab)) {
+			var subjText = expr(effSubjExpr);
+			var scrutineeName = freshTemp("_sw");
+			var rp = runtimePrefix();
+			lines.push(pad + "final " + scrutineeName + " = " + subjText + ";");
+			lines.push(pad + "switch (" + scrutineeName + ") {");
+			switchScrutinees.push({exprText: subjText, varName: scrutineeName});
+			var ci = 0;
+			while (ci < cases.length) {
+				var c = cases[ci];
+				var isWildcard = c.values.length == 1 && switch (c.values[0].kind) {
+					case EConst(ICNull) | ELocal(_): true;
+					case _: false;
+				};
+				if (isWildcard) {
+					lines.push(pad + "  default:");
+				} else {
+					var patterns:Array<String> = [];
+					var vi = 0;
+					while (vi < c.values.length) {
+						var v = c.values[vi];
+						var ctorName = extractEnumCtorName(v);
+						var ctorIdx:Null<Int> = switch (v.kind) {
+							case EEnumIndex(inner):
+								switch (inner.kind) {
+									case EConst(ICInt(n)): n;
+									case _: null;
+								}
+							case EConst(ICInt(n)): n;
+							case _: null;
+						};
+						if (ctorName == "Ok" || ctorIdx == 0) {
+							patterns.push(rp + "BoringOk()");
+						} else if (ctorName == "Err" || ctorIdx == 1) {
+							patterns.push(rp + "BoringErr()");
+						} else {
+							patterns.push(expr(v));
+						}
+						vi = vi + 1;
+					}
+					lines.push(pad + "  case " + patterns.join(" || ") + ":");
+				}
+				emitStmt(c.body, lines, depth + 2, isReturn, assignTarget);
+				ci = ci + 1;
+			}
+			if (def != null) {
+				lines.push(pad + "  default:");
+				emitStmt(def, lines, depth + 2, isReturn, assignTarget);
+			}
+			switchScrutinees.pop();
+			lines.push(pad + "}");
+			return;
+		}
 		var enumDecl = resolveEnumDecl(enumIndexSubj != null ? enumIndexSubj.ty : subj.ty);
 		var isVariantEnum = enumDecl != null && !PolicyQueries.isParameterlessEnum(enumDecl);
 
@@ -985,6 +1043,7 @@ class DartExpr {
 			var scrutineeName = freshTemp("_sw");
 			lines.push(pad + "final " + scrutineeName + " = " + subjText + ";");
 			lines.push(pad + "switch (" + scrutineeName + ") {");
+			switchScrutinees.push({exprText: subjText, varName: scrutineeName});
 			var sortedCtors = PolicyQueries.sortedEnumCtors(enumDecl);
 			var ci = 0;
 			while (ci < cases.length) {
@@ -1012,6 +1071,7 @@ class DartExpr {
 				lines.push(pad + "  default:");
 				emitStmt(def, lines, depth + 2, isReturn, assignTarget);
 			}
+			switchScrutinees.pop();
 			lines.push(pad + "}");
 			return;
 		}
@@ -1319,6 +1379,9 @@ class DartExpr {
 			case BOAssign:
 				var lText = expr(lhs);
 				var rText = lowerForDest(rhs, Assignment(lText), DartType.isNullableType(lhs.ty));
+				if (isIntExpr(rhs) && isFloatExpr(lhs)) {
+					rText = intToFloatText(rText);
+				}
 				lText + " = " + rText;
 			case BOAdd:
 				if (isStringExpr(lhs) || isStringExpr(rhs) || isStringType(resTy)) {
@@ -1496,6 +1559,9 @@ class DartExpr {
 
 		switch (callee.kind) {
 			case ETypeExpr(fullName):
+				if ((fullName == "Ok" || fullName == "Err") && args.length == 1 && DartType.isStdResultType(resTy, view.symtab)) {
+					return runtimePrefix() + (fullName == "Ok" ? "BoringOk(" : "BoringErr(") + expr(args[0]) + ")";
+				}
 				var dotIdx = fullName.lastIndexOf(".");
 				if (dotIdx > 0) {
 					var special = lowerStaticCall(fullName.substr(0, dotIdx), fullName.substr(dotIdx + 1), args, resTy);
@@ -1581,7 +1647,23 @@ class DartExpr {
 			if (coerced != null) {
 				renderedArgs.push(coerced);
 			} else {
-				renderedArgs.push(lowerForDest(args[i], Argument(calleeText), expArgTy != null ? DartType.isNullableType(expArgTy) : false));
+				var arrElemExp = expArgTy != null ? arrayElementType(expArgTy) : null;
+				var arrRendered:Null<String> = null;
+				if (arrElemExp != null) {
+					switch (args[i].kind) {
+						case EArrayDecl(elems) if (elems.length > 0):
+							var parts:Array<String> = [];
+							var ei = 0;
+							while (ei < elems.length) {
+								var ec = coerceStructToExpected(elems[ei], arrElemExp);
+								parts.push(ec != null ? ec : expr(elems[ei]));
+								ei = ei + 1;
+							}
+							arrRendered = "[" + parts.join(", ") + "]";
+						case _:
+					}
+				}
+				renderedArgs.push(arrRendered != null ? arrRendered : lowerForDest(args[i], Argument(calleeText), expArgTy != null ? DartType.isNullableType(expArgTy) : false));
 			}
 			i = i + 1;
 		}
@@ -1675,31 +1757,38 @@ class DartExpr {
 			};
 		}
 
-		if (fullName == "std.Process" && fieldName == "args") {
+		if ((fullName == "std.Process" || fullName == "Process") && fieldName == "args") {
 			imports.platformHost();
 			processArgsReferenced = true;
 			return "platform_host.processArgs()";
 		}
 
-		if (fullName == "std.Process" && fieldName == "exit" && args.length == 1) {
+		if ((fullName == "std.Process" || fullName == "Process") && fieldName == "exit" && args.length == 1) {
 			imports.platformHost();
 			return "platform_host.processExit(" + expr(args[0]) + ")";
 		}
 
-		if (fullName == "std.Console" && fieldName == "println" && args.length == 1) {
+		if ((fullName == "std.Console" || fullName == "Console") && (fieldName == "println" || fieldName == "log") && args.length == 1) {
 			imports.platformHost();
-			return "platform_host.consolePrintln(" + expr(args[0]) + ")";
+			return "platform_host.consolePrintln(" + stringifyExpr(args[0]) + ")";
 		}
 
-		if (fullName == "std.Fs") {
+		if (fullName == "std.Fs" || fullName == "Fs") {
 			imports.platformHost();
 			return switch (fieldName) {
 				case "exists" if (args.length == 1): "platform_host.fsExists(" + expr(args[0]) + ")";
+				case "isDirectory" if (args.length == 1): "platform_host.fsIsDirectory(" + expr(args[0]) + ")";
+				case "readDir" if (args.length == 1): "platform_host.fsReadDir(" + expr(args[0]) + ")";
 				case "readText" if (args.length == 1): "platform_host.fsReadText(" + expr(args[0]) + ")";
 				case "writeText" if (args.length == 2): "platform_host.fsWriteText(" + expr(args[0]) + ", " + expr(args[1]) + ")";
 				case "createDirectory" if (args.length == 1): "platform_host.fsCreateDirectory(" + expr(args[0]) + ")";
 				case _: null;
 			};
+		}
+
+		if ((fullName == "haxe.crypto.Sha256" || fullName == "Sha256") && fieldName == "make" && args.length == 1) {
+			imports.runtime("boringSha256");
+			return runtimePrefix() + "boringSha256(" + expr(args[0]) + ")";
 		}
 
 		if (fullName == "haxe.io.FPHelper") {
@@ -1732,12 +1821,21 @@ class DartExpr {
 			return lowerTestCall(fieldName, args);
 		}
 
-		if (fullName == "std.Result") {
+		if (DartType.isStdResultEnum(fullName)) {
+			var rp = DartType.stdResultParams(resTy, view.symtab);
+			var retRp = (rp == null && currentFuncRetTy != null) ? DartType.stdResultParams(currentFuncRetTy, view.symtab) : null;
+			var activeRp = rp != null ? rp : retRp;
 			if (fieldName == "Ok" && args.length == 1) {
-				return runtimePrefix() + "BoringOk(" + expr(args[0]) + ")";
+				var okExp:Null<IrType> = activeRp != null ? activeRp.ok : null;
+				var coercedOk = okExp != null ? coerceStructToExpected(args[0], okExp) : null;
+				var okArg = coercedOk != null ? coercedOk : lowerForDest(args[0], Argument("BoringOk"), okExp != null ? DartType.isNullableType(okExp) : true);
+				return runtimePrefix() + "BoringOk(" + okArg + ")";
 			}
 			if (fieldName == "Err" && args.length == 1) {
-				return runtimePrefix() + "BoringErr(" + expr(args[0]) + ")";
+				var errExp:Null<IrType> = activeRp != null ? activeRp.err : null;
+				var coercedErr = errExp != null ? coerceStructToExpected(args[0], errExp) : null;
+				var errArg = coercedErr != null ? coercedErr : lowerForDest(args[0], Argument("BoringErr"), errExp != null ? DartType.isNullableType(errExp) : true);
+				return runtimePrefix() + "BoringErr(" + errArg + ")";
 			}
 		}
 
@@ -1807,7 +1905,7 @@ class DartExpr {
 						};
 						var elemExp = arrayElementType(target.ty);
 						var coercedPush = elemExp != null ? coerceStructToExpected(unwrapped, elemExp) : null;
-						coercedPush != null ? coercedPush : expr(unwrapped);
+						coercedPush != null ? coercedPush : lowerForDest(unwrapped, Argument("add"), elemExp != null ? DartType.isNullableType(elemExp) : true);
 					} else {
 						a0;
 					};
@@ -1838,13 +1936,48 @@ class DartExpr {
 		if (isBytesExpr(target)) {
 			var a0 = args.length > 0 ? expr(args[0]) : "";
 			var a1 = args.length > 1 ? expr(args[1]) : "";
+			var a2 = args.length > 2 ? expr(args[2]) : "";
+			var a3 = args.length > 3 ? expr(args[3]) : "";
 			return switch (fieldName) {
 				case "get": recv + "[" + a0 + "]";
 				case "set": recv + "[" + a0 + "] = " + a1;
 				case "sub": recv + ".sublist(" + a0 + ", " + a0 + " + " + a1 + ")";
+				case "blit" if (args.length == 4):
+					recv + ".setRange((" + a0 + ").toInt(), (" + a0 + " + " + a3 + ").toInt(), " + a1 + ", (" + a2 + ").toInt())";
+				case "getString" if (args.length == 2):
+					imports.useConvert();
+					"utf8.decode(" + recv + ".sublist(" + a0 + ", " + a0 + " + " + a1 + "))";
 				case "toString":
 					imports.useConvert();
 					"utf8.decode(" + recv + ")";
+				case _: null;
+			};
+		}
+
+		if (isBytesBufferExpr(target)) {
+			var a0 = args.length > 0 ? expr(args[0]) : "";
+			return switch (fieldName) {
+				case "addByte" if (args.length == 1): recv + ".add((" + a0 + ") & 0xff)";
+				case "addBytes" if (args.length == 3):
+					recv + ".addAll(" + a0 + ".sublist(" + expr(args[1]) + ", " + expr(args[1]) + " + " + expr(args[2]) + "))";
+				case "add" if (args.length == 1): recv + ".addAll(" + a0 + ")";
+				case "getBytes" if (args.length == 0):
+					imports.useTypedData();
+					"Uint8List.fromList(" + recv + ")";
+				case _: null;
+			};
+		}
+
+		if (isHashMapExpr(target)) {
+			var a0 = args.length > 0 ? expr(args[0]) : "";
+			var a1 = args.length > 1 ? expr(args[1]) : "";
+			return switch (fieldName) {
+				case "exists" if (args.length == 1): recv + ".containsKey(" + a0 + ")";
+				case "get" if (args.length == 1): recv + "[" + a0 + "]";
+				case "set" if (args.length == 2): recv + "[" + a0 + "] = " + a1;
+				case "remove" if (args.length == 1): "(" + recv + ".remove(" + a0 + ") != null)";
+				case "keys" if (args.length == 0): recv + ".keys";
+				case "clear" if (args.length == 0): recv + ".clear()";
 				case _: null;
 			};
 		}
@@ -1892,6 +2025,17 @@ class DartExpr {
 		}
 		if (classFullName == "haxe.io.BytesBuffer") {
 			return "<int>[]";
+		}
+		if (classFullName == "std.HashMap" || classFullName == "HashMap") {
+			if (typeParams.length == 2) {
+				return "<" + types.of(typeParams[0]) + ", " + types.of(typeParams[1]) + ">{}";
+			}
+			return switch (IrQueries.follow(resTy, view.symtab)) {
+				case TClass(_, params) if (params.length == 2):
+					"<" + types.of(params[0]) + ", " + types.of(params[1]) + ">{}";
+				case _:
+					"<Object?, Object?>{}";
+			};
 		}
 		if (classFullName == "haxe.Exception") {
 			var rp = runtimePrefix();
@@ -2266,13 +2410,34 @@ class DartExpr {
 	}
 
 	function lowerEnumParameter(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int):String {
+		var innerText = expr(inner);
+		var si = switchScrutinees.length - 1;
+		while (si >= 0) {
+			if (switchScrutinees[si].exprText == innerText) {
+				innerText = switchScrutinees[si].varName;
+				break;
+			}
+			si = si - 1;
+		}
+		if (DartType.isStdResultEnum(enumFullName)) {
+			var rp = runtimePrefix();
+			var clsName = ctorName == "Ok" ? (rp + "BoringOk") : (rp + "BoringErr");
+			var fieldName = ctorName == "Ok" ? "value" : "error";
+			var typeArgs = switch (IrQueries.follow(inner.ty, view.symtab)) {
+				case TEnum(_, params) if (params.length == 2):
+					"<" + types.of(params[0]) + ", " + types.of(params[1]) + ">";
+				case _:
+					"";
+			};
+			return "(" + innerText + " as " + clsName + typeArgs + ")." + fieldName;
+		}
 		var en = view.getEnum(enumFullName);
 		var fieldName = "arg" + Std.string(paramIndex);
 		if (en != null) {
 			var ci = 0;
 			while (ci < en.ctors.length) {
 				if (en.ctors[ci].name == ctorName && paramIndex < en.ctors[ci].args.length) {
-					fieldName = DartDecl.dartSafeName(en.ctors[ci].args[paramIndex].name);
+					fieldName = en.ctors[ci].args[paramIndex].name;
 					break;
 				}
 				ci = ci + 1;
@@ -2292,9 +2457,9 @@ class DartExpr {
 				case _:
 					"";
 			};
-			return "(" + expr(inner) + " as " + head + typeArgs + ")." + fieldName;
+			return "(" + innerText + " as " + head + typeArgs + ")." + fieldName;
 		}
-		return expr(inner) + "." + fieldName;
+		return innerText + "." + fieldName;
 	}
 
 	// ------------------------------------------------------------------
@@ -2695,6 +2860,21 @@ class DartExpr {
 		return switch (IrQueries.follow(e.ty, view.symtab)) {
 			case TClass(name, _): name == "haxe.io.Bytes";
 			case TTypedef(_, name, _, _): name == "haxe.io.Bytes";
+			case _: false;
+		};
+	}
+
+	function isBytesBufferExpr(e:IrExpr):Bool {
+		return switch (IrQueries.follow(e.ty, view.symtab)) {
+			case TClass(name, _): name == "haxe.io.BytesBuffer";
+			case TTypedef(_, name, _, _): name == "haxe.io.BytesBuffer";
+			case _: false;
+		};
+	}
+
+	function isHashMapExpr(e:IrExpr):Bool {
+		return switch (IrQueries.follow(e.ty, view.symtab)) {
+			case TClass(name, _): name == "std.HashMap" || name == "HashMap";
 			case _: false;
 		};
 	}

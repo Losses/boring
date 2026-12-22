@@ -134,6 +134,8 @@ class DartType {
 			case TEnum(fullName, params):
 				if (isStdResultEnum(fullName) && params.length == 2) {
 					runtimeTypeRef("BoringResult", params);
+				} else if (fullName == "std.FsError") {
+					"String";
 				} else {
 					var modName = moduleOf(fullName);
 					var shortName = shortNameOf(fullName);

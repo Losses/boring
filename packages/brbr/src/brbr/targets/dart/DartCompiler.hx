@@ -345,7 +345,7 @@ class DartCompiler {
 		}
 
 		// Emit runtime.dart (and test_host.dart if needed).
-		if (emitDir != null && (anyRuntime || residentParts.length > 0 || testEntries.length > 0)) {
+		if (emitDir != null && (anyRuntime || anyPlatformHost || residentParts.length > 0 || testEntries.length > 0)) {
 			var rtSeq = anyResidentSeqEq ? "\n\n" + DartDecl.seqEqualsSource() : "";
 			var rtBody = HEADER + "\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n"
 				+ residentParts.join("\n\n") + rtSeq + "\n";
@@ -568,8 +568,11 @@ class DartCompiler {
 		if (!isInScope(pos.file, ctx)) {
 			return false;
 		}
+		if (def.typeParams.length > 0) {
+			return false;
+		}
 		return switch (def.target) {
-			case TAnon(_, _), TFn(_, _): true;
+			case TAnon(_, _), TFn(_, _), TClass(_, _), TEnum(_, _), TTypedef(_, _, _, _), TInterface(_, _), TAbstract(_, _, _): true;
 			case _: false;
 		};
 	}

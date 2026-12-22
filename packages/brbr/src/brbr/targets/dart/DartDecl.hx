@@ -1154,6 +1154,9 @@ class DartDecl {
 				}
 			case TFn(_, _):
 				"typedef " + claimTopLevel(def.name) + " = " + types.of(def.target) + ";";
+			case TClass(_, _) | TEnum(_, _) | TTypedef(_, _, _, _) | TInterface(_, _) | TAbstract(_, _, _):
+				var aliasTarget = types.of(def.target);
+				aliasTarget.length > 0 ? ("typedef " + claimTopLevel(def.name) + " = " + aliasTarget + ";") : "";
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);
 				"";
@@ -1541,8 +1544,7 @@ class DartDecl {
 	}
 
 	function resultReturnType(t:Null<IrType>):String {
-		var rp = DartType.stdResultParams(t, view.symtab);
-		return rp != null ? types.of(rp.ok) : types.of(t);
+		return types.of(t);
 	}
 
 	function constValFloatInit(init:IrExpr, fieldType:IrType):String {
