@@ -48,6 +48,7 @@ class BrbrPassesTests {
 		testEnumQueryPass();
 		testDefaultArgPass();
 		testPipelineExpandPassAllOps();
+		testPipelineExpandUnwrapsReturnBody();
 		testTestCollectorPass();
 		testAnonStructPass();
 		testCommonPassesAndPipelineVerify();
@@ -1051,5 +1052,114 @@ class BrbrPassesTests {
 		// Idempotency: re-running yields 0 new typedefs and 0 replacements
 		var again = AnonStructPass.runProgram(prog);
 		assert(again.synthesizedTypedefs == 0 && again.replacedAnonRefs == 0, "AnonStructPass is idempotent");
+	}
+
+	static function exprContainsReturn(e:IrExpr):Bool {
+		var found = false;
+		function walk(node:IrExpr):IrExpr {
+			switch (node.kind) {
+				case EReturn(_):
+					found = true;
+				case _:
+			}
+			return ExprNorm.mapChildren(node, walk);
+		}
+		walk(e);
+		return found;
+	}
+
+	static function testPipelineExpandUnwrapsReturnBody():Void {
+		var floatArrTy = TClass("Array", [TFloat(FRValue)]);
+		var intArrTy = TClass("Array", [TInt(32)]);
+		var fArrVar = mkVar(190, "values", floatArrTy, false);
+		var iArrVar = mkVar(191, "items", intArrTy, false);
+
+		var fx = mkVar(192, "x", TFloat(FRValue), false);
+		var sumBody = mkExpr(EBlock([mkExpr(EReturn(mkExpr(ELocal(fx), TFloat(FRValue))), TVoid)]), TVoid);
+		var sumLambda = mkExpr(
+			EFunction({args: [fx], retTy: TFloat(FRValue), body: sumBody, span: span(90)}),
+			TFn([{name: "x", ty: TFloat(FRValue), isOptional: false}], TFloat(FRValue))
+		);
+		var sumCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(fArrVar), floatArrTy), "sumOfFloat", false), TFn([], TFloat(FRValue))), [sumLambda]),
+			TFloat(FRValue)
+		);
+
+		var mx = mkVar(193, "x", TInt(32), false);
+		var mapBody = mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(mx), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))), TVoid)
+		]), TVoid);
+		var mapLambda = mkExpr(
+			EFunction({args: [mx], retTy: TInt(32), body: mapBody, span: span(91)}),
+			TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32))
+		);
+		var mapCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(iArrVar), intArrTy), "map", false), TFn([], intArrTy)), [mapLambda]),
+			intArrTy
+		);
+
+		var flx = mkVar(194, "x", TInt(32), false);
+		var filterBody = mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EBinOp(BOGt, mkExpr(ELocal(flx), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool)), TVoid)
+		]), TVoid);
+		var filterLambda = mkExpr(
+			EFunction({args: [flx], retTy: TBool, body: filterBody, span: span(92)}),
+			TFn([{name: "x", ty: TInt(32), isOptional: false}], TBool)
+		);
+		var filterCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(iArrVar), intArrTy), "filter", false), TFn([], intArrTy)), [filterLambda]),
+			intArrTy
+		);
+
+		var method:IrField = {
+			name: "runReturnLambdas",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "values", ty: floatArrTy, isOptional: false}, {name: "items", ty: intArrTy, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [fArrVar, iArrVar],
+				retTy: TVoid,
+				body: mkExpr(EBlock([sumCall, mapCall, filterCall]), TVoid),
+				span: span(90)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(90)
+		};
+		var cls:IrClassDecl = {
+			typeId: 27,
+			fullName: "sample.ReturnPipes",
+			pack: ["sample"],
+			name: "ReturnPipes",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [method],
+			declOrder: 7,
+			span: span(90)
+		};
+		var prog = mkProgramWithClass(cls);
+		var view = new IrView(prog);
+		var pass = new PipelineExpandPass();
+		var count = pass.expandProgram(prog, view.symtab);
+		assert(count == 3, "PipelineExpandPass expands sumOfFloat, map, and filter with EReturn bodies (got " + Std.string(count) + ")");
+		var expandedBody = switch (method.kind) {
+			case IFKMethod(func): func.body;
+			case _: null;
+		};
+		assert(expandedBody != null && !exprContainsReturn(expandedBody), "PipelineExpandPass strips EReturn from sumOfFloat/map/filter lambda bodies");
+		verifyOk(prog, "PipelineExpandPass EReturn unwrapping output passes BirVerify");
 	}
 }

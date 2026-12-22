@@ -471,7 +471,19 @@ class SwiftExpr {
 				}
 				false;
 			case EReturn(value):
-				value != null && containsThrowingCall(value);
+				if (value == null) {
+					return false;
+				}
+				if (SwiftType.stdResultParams(currentFuncReturnType, view.symtab) != null) {
+					var ctor = resultCtorCall(value);
+					if (ctor != null && !ctor.isOk) {
+						return true;
+					}
+					if (ctor == null && SwiftType.isStdResultType(value.ty, view.symtab) && !isResultReturningCall(value)) {
+						return true;
+					}
+				}
+				containsThrowingCall(value);
 			case ECast(inner, _, _):
 				containsThrowingCall(inner);
 			case EArrayDecl(elements):
@@ -601,10 +613,11 @@ class SwiftExpr {
 			case EConst(ICNull): true;
 			case _: false;
 		};
-		var srcOpt = isOptionalType(inner.ty) ? SwiftArrayOptionality.OptionalOperand : SwiftArrayOptionality.RequiredOperand;
+		var alreadyUnwrapped = StringTools.endsWith(rendered, "!");
+		var srcOpt = (isOptionalType(inner.ty) && !alreadyUnwrapped) ? SwiftArrayOptionality.OptionalOperand : SwiftArrayOptionality.RequiredOperand;
 		var fact = isNullLit
 			? SwiftArrayPresenceFact.NoPresenceProof
-			: (isOptionalType(inner.ty) ? SwiftArrayPresenceFact.NoPresenceProof : SwiftArrayPresenceFact.SourceTypeRequired);
+			: ((isOptionalType(inner.ty) && !alreadyUnwrapped) ? SwiftArrayPresenceFact.NoPresenceProof : SwiftArrayPresenceFact.SourceTypeRequired);
 		var storage = SwiftArrayBoundary.sourceStorage(inner.ty, view.symtab, isEmptyLit, isNullLit);
 		var operand:brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPreparedOperand = {
 			text: rendered,
@@ -833,7 +846,11 @@ class SwiftExpr {
 			return [pad + kw + " " + name + ": " + tyText + " = boringCapture { " + expr(init) + " }"];
 		}
 		var initText = coerceToDest(init, v.ty, DestinationRole.Assignment(name));
-		var isOptInit = isPossiblyNullExpr(init);
+		var initForcedNonOpt = !isOptionalType(v.ty) && StringTools.endsWith(initText, "!");
+		if (initForcedNonOpt) {
+			optionalLocalIds.remove(v.id);
+		}
+		var isOptInit = !initForcedNonOpt && isPossiblyNullExpr(init);
 		var tyAnnot = (isOptInit && !isOptionalType(v.ty)) ? tyText + "?" : tyText;
 		if (isArrayLiteral(init) || needsExplicitTypeAnnotation(v.ty, init) || SwiftType.isStdResultType(v.ty, view.symtab) || (isOptInit && isMultiBranchExpr(init)) || (isOptionalType(v.ty) && StringTools.endsWith(initText, "!"))) {
 			return [pad + kw + " " + name + ": " + tyAnnot + " = " + initText];
@@ -1106,7 +1123,8 @@ class SwiftExpr {
 		cases:Array<IrSwitchCase>,
 		defaultBody:Null<IrExpr>,
 		isExhaustive:Bool,
-		indentLevel:Int
+		indentLevel:Int,
+		isValue:Bool = false
 	):Array<String> {
 		var pad = indent(indentLevel);
 		var out:Array<String> = [];
@@ -1132,7 +1150,7 @@ class SwiftExpr {
 				vi = vi + 1;
 			}
 			out.push(pad + "case " + labels.join(", ") + ":");
-			var bodyLines = blockBodyLines(c.body, indentLevel + 1, false);
+			var bodyLines = blockBodyLines(c.body, indentLevel + 1, isValue);
 			if (bodyLines.length == 0) {
 				out.push(indent(indentLevel + 1) + "break");
 			} else {
@@ -1146,7 +1164,7 @@ class SwiftExpr {
 		};
 		if (defaultBody != null) {
 			out.push(pad + "default:");
-			var defLines = blockBodyLines(defaultBody, indentLevel + 1, false);
+			var defLines = blockBodyLines(defaultBody, indentLevel + 1, isValue);
 			if (defLines.length == 0) {
 				out.push(indent(indentLevel + 1) + "break");
 			} else {
@@ -1301,7 +1319,9 @@ class SwiftExpr {
 			case EWhile(cond, body, isDoWhile):
 				iife(whileStmtLines(cond, body, isDoWhile, 1), isVoidType(e.ty), containsThrowingCall(e));
 			case ESwitch(subject, cases, defaultBody, isExhaustive):
-				iife(switchStmtLines(subject, cases, defaultBody, isExhaustive, 1), isVoidType(e.ty), containsThrowingCall(e));
+				var isVoidSw = isVoidType(e.ty);
+				var swRetTy = isVoidSw ? null : types.of(e.ty);
+				iife(switchStmtLines(subject, cases, defaultBody, isExhaustive, 1, !isVoidSw), isVoidSw, containsThrowingCall(e), swRetTy);
 			case ETry(body, catches):
 				iife(tryStmtLines(body, catches, 1), isVoidType(e.ty), false);
 			case EReturn(value):
@@ -1462,6 +1482,12 @@ class SwiftExpr {
 	function renderBinNumeric(sym:String, lhs:IrExpr, rhs:IrExpr, whole:IrExpr):String {
 		var lText = expr(lhs);
 		var rText = expr(rhs);
+		if (isOptionalExpr(lhs) && !StringTools.endsWith(lText, "!") && lText != "nil") {
+			lText = lText + "!";
+		}
+		if (isOptionalExpr(rhs) && !StringTools.endsWith(rText, "!") && rText != "nil") {
+			rText = rText + "!";
+		}
 		if (isFloatLeafType(whole.ty)) {
 			if (isIntType(lhs.ty)) {
 				lText = intToFloatText(lText);
@@ -1488,9 +1514,35 @@ class SwiftExpr {
 				case _: break;
 			}
 		}
+		switch (cur.kind) {
+			case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isSimpleExpr(thenBranch) && isSimpleExpr(elseBranch)):
+				var thenKeys:Array<String> = [];
+				var elseKeys:Array<String> = [];
+				collectNullCheckKeys(cond, true, thenKeys);
+				collectNullCheckKeys(cond, false, elseKeys);
+				var pt = pushNarrowed(thenKeys);
+				var thenOpt = isOptionalExpr(thenBranch);
+				popNarrowed(pt);
+				var pe = pushNarrowed(elseKeys);
+				var elseOpt = isOptionalExpr(elseBranch);
+				popNarrowed(pe);
+				return thenOpt || elseOpt;
+			case _:
+		}
+		if (!suppressNarrowing) {
+			var key = nonNullKeyOf(cur);
+			if (key != null && narrowedNonNullKeys.indexOf(key) >= 0) {
+				return false;
+			}
+		}
 		if (isOptionalType(cur.ty)) return true;
 		return switch (cur.kind) {
 			case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0;
+			case ECall(callee, _):
+				switch (unwrapMeta(callee).kind) {
+					case EField(target, "charCodeAt", _): isStringType(IrQueries.unwrapNull(target.ty, view.symtab));
+					case _: false;
+				}
 			case _: false;
 		};
 	}
@@ -1595,6 +1647,16 @@ class SwiftExpr {
 		if (isStatic) {
 			switch (target.kind) {
 				case ETypeExpr(fullName):
+					if (fullName == "Math") {
+						return switch (fieldName) {
+							case "POSITIVE_INFINITY": "Double.infinity";
+							case "NEGATIVE_INFINITY": "(-Double.infinity)";
+							case "NaN": "Double.nan";
+							case _:
+								imports.foundation();
+								"Foundation." + SwiftNameEscape.escape(fieldName);
+						};
+					}
 					if (view.symtab.findEnum(fullName) != null) {
 						return SwiftType.resolveTypeName(fullName) + "." + SwiftNameEscape.escape(SwiftDecl.lowerFirst(fieldName));
 					}
@@ -3168,7 +3230,7 @@ class SwiftExpr {
 						return arrayDeclExpr(elements, destTy);
 					case _:
 				}
-			case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isTypedefDest(destTy)):
+			case EIf(cond, thenBranch, elseBranch) if (elseBranch != null):
 				return ifExpr(cond, thenBranch, elseBranch, curVal, destTy);
 			case _:
 		}

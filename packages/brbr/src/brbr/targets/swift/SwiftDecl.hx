@@ -1297,6 +1297,17 @@ class SwiftDecl {
 		}
 		if (isValueEnum) {
 			var emittedEnumName = SwiftType.resolveTypeName(en.fullName);
+			if (sorted.length == 0) {
+				var emptyLines:Array<String> = [
+					"public enum " + emittedEnumName + ": Equatable {",
+					"}",
+					"",
+					"public func compare" + emittedEnumName + "(_ a: " + emittedEnumName + ", _ b: " + emittedEnumName + ") -> Int32 {",
+					"    return 0",
+					"}"
+				];
+				return emptyLines.join("\n");
+			}
 			var lines:Array<String> = ["public enum " + emittedEnumName + ": String, CaseIterable, Equatable {"];
 			ci = 0;
 			while (ci < sorted.length) {

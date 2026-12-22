@@ -162,6 +162,7 @@ class PipelineExpandPass {
 		if (body == null) {
 			return null;
 		}
+		body = unwrapSingleReturnBody(body);
 		return switch (opName) {
 			case "map":
 				expandMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
@@ -498,7 +499,7 @@ class PipelineExpandPass {
 		], resTy, span);
 	}
 
-	static function extractKeyValuePair(body:IrExpr):Null<{keyExpr:IrExpr, valExpr:IrExpr}> {
+	static function unwrapSingleReturnBody(body:IrExpr):IrExpr {
 		var cur = ExprNorm.stripWrap(body);
 		var guard = 0;
 		while (guard < 8) {
@@ -512,6 +513,11 @@ class PipelineExpandPass {
 					break;
 			}
 		}
+		return cur;
+	}
+
+	static function extractKeyValuePair(body:IrExpr):Null<{keyExpr:IrExpr, valExpr:IrExpr}> {
+		var cur = unwrapSingleReturnBody(body);
 		return switch (cur.kind) {
 			case EObjectDecl(_, fields) if (fields.length == 2):
 				var keyExpr:Null<IrExpr> = null;

@@ -63,6 +63,7 @@ class SwiftBackendTests {
 		testSwiftCompilerDemandDrivenRuntime();
 		testSwiftCompilerInoutAndThrows();
 		testSwiftQCFixes();
+		testSwiftCoercionAndEdgeCases();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -540,7 +541,7 @@ class SwiftBackendTests {
 		// 3. String.fromCharCode lowering.
 		var fromChar = mkExpr(
 			ECall(
-				mkExpr(EField(mkExpr(ETypeExpr("String"), TClass("String", [])), "fromCharCode", true), TFn([{name: "code", ty: TInt(32), isOptional: false}], TString)),
+				mkExpr(EField(mkExpr(ETypeExpr("String"), TString), "fromCharCode", true), TFn([{name: "code", ty: TInt(32), isOptional: false}], TString)),
 				[mkExpr(EConst(ICInt(8)), TInt(32))]
 			),
 			TString
@@ -706,5 +707,258 @@ class SwiftBackendTests {
 		var firstCallIdx = tokCode != null ? tokCode.indexOf("TokUser.nextTok()") : -1;
 		var secondCallIdx = (tokCode != null && firstCallIdx >= 0) ? tokCode.indexOf("TokUser.nextTok()", firstCallIdx + 1) : -1;
 		assert(firstCallIdx >= 0 && secondCallIdx < 0, "impure EEnumIndex calls nextTok() exactly once: " + (tokCode != null ? tokCode : ""));
+	}
+
+	static function testSwiftCoercionAndEdgeCases():Void {
+		// 1. Empty value enum omits String raw type and CaseIterable.
+		var emptyEnum:IrEnumDecl = {
+			typeId: 301,
+			fullName: "app.EmptyTag",
+			pack: ["app"],
+			name: "EmptyTag",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [],
+			declOrder: 0,
+			span: sp()
+		};
+		var emptyProg = mkProgram([mkMod("app.EmptyTag", [IDEnum(emptyEnum)])]);
+		var emptySink = new EmitSink();
+		var emptyCtx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(emptyProg, emptyCtx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), emptySink);
+		var emptyCode = emptySink.get("app/EmptyTag.swift");
+		assert(emptyCode != null && contains(emptyCode, "public enum EmptyTag: Equatable {"), "empty enum conforms only to Equatable");
+		assert(emptyCode != null && !contains(emptyCode, "CaseIterable"), "empty enum omits CaseIterable");
+		assert(emptyCode != null && contains(emptyCode, "public func compareEmptyTag("), "empty enum emits compare helper");
+
+		// 2. Non-optional EIf branch coercion avoids double force-unwrap )!)!
+		var condVar = mkVar(310, "cond", TBool);
+		var optIntVar = mkVar(311, "optVal", TNull(TInt(32)));
+		var ifExprNode = mkExpr(
+			EIf(
+				mkExpr(ELocal(condVar), TBool),
+				mkExpr(ELocal(optIntVar), TNull(TInt(32))),
+				mkExpr(EConst(ICInt(0)), TInt(32))
+			),
+			TInt(32)
+		);
+		var localDst = mkVar(312, "dst", TInt(32));
+		var ifFn:IrFunc = {
+			args: [condVar, optIntVar],
+			retTy: TInt(32),
+			body: mkExpr(EBlock([
+				mkExpr(EVar(localDst, ifExprNode), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(localDst), TInt(32))), TInt(32))
+			]), TInt(32)),
+			span: sp()
+		};
+
+		// 3. Optional numeric binop unwraps String.charCodeAt result.
+		var strVar = mkVar(313, "s", TString);
+		var charCodeCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(strVar), TString), "charCodeAt", false), TFn([{name: "index", ty: TInt(32), isOptional: false}], TNull(TInt(32)))),
+				[mkExpr(EConst(ICInt(0)), TInt(32))]
+			),
+			TInt(32)
+		);
+		var charCodeAddFn:IrFunc = {
+			args: [strVar],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(mkExpr(EBinOp(BOAdd, charCodeCall, mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))), TInt(32)),
+			span: sp()
+		};
+
+		// 4. Expression-position ESwitch emits return in value branches.
+		var swSubj = mkVar(314, "k", TInt(32));
+		var swVal = mkExpr(
+			ESwitch(
+				mkExpr(ELocal(swSubj), TInt(32)),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(1)), TInt(32))],
+						body: mkExpr(EConst(ICInt(10)), TInt(32)),
+						span: sp()
+					}
+				],
+				mkExpr(EConst(ICInt(20)), TInt(32)),
+				true
+			),
+			TInt(32)
+		);
+		var swRetFn:IrFunc = {
+			args: [swSubj],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(swVal), TInt(32)),
+			span: sp()
+		};
+
+		// 5. Throwing Result propagation inside value-position ESwitch/EReturn.
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var errCtorCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Result"), resTy), "err", true), TFn([{name: "e", ty: TString, isOptional: false}], resTy)),
+				[mkExpr(EConst(ICString("bad")), TString)]
+			),
+			resTy
+		);
+		var okCtorCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Result"), resTy), "ok", true), TFn([{name: "v", ty: TInt(32), isOptional: false}], resTy)),
+				[mkExpr(EConst(ICInt(1)), TInt(32))]
+			),
+			resTy
+		);
+		var resFlag = mkVar(315, "flag", TBool);
+		var resThrowFn:IrFunc = {
+			args: [resFlag],
+			retTy: resTy,
+			body: mkExpr(
+				EIf(
+					mkExpr(ELocal(resFlag), TBool),
+					mkExpr(EReturn(errCtorCall), TVoid),
+					mkExpr(EReturn(okCtorCall), TVoid)
+				),
+				TVoid
+			),
+			span: sp()
+		};
+
+		// 6. Array boundary cast does not emit !! on already-unwrapped operand.
+		var optArrTy = TNull(TClass("Array", [TInt(32)]));
+		var arrTy = TClass("Array", [TInt(32)]);
+		var optArrVar = mkVar(316, "xs", optArrTy);
+		var castArrVar = mkVar(317, "arr", arrTy);
+		var arrCastFn:IrFunc = {
+			args: [optArrVar],
+			retTy: TInt(32),
+			body: mkExpr(EBlock([
+				mkExpr(EVar(castArrVar, mkExpr(ECast(mkExpr(ELocal(optArrVar), optArrTy), arrTy, CastKind.CKArrayBoundary), arrTy)), TVoid),
+				mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(castArrVar), arrTy), "length", false), TInt(32))), TInt(32))
+			]), TInt(32)),
+			span: sp()
+		};
+
+		// 7. Non-optional local initialized with force-unwrapped expression stays non-optional.
+		var optSrc = mkVar(318, "src", TNull(TInt(32)));
+		var nonOptLocal = mkVar(319, "val", TInt(32));
+		var nonOptInitFn:IrFunc = {
+			args: [optSrc],
+			retTy: TInt(32),
+			body: mkExpr(EBlock([
+				mkExpr(EVar(nonOptLocal, mkExpr(ECast(mkExpr(ELocal(optSrc), TNull(TInt(32))), TInt(32), CastKind.CKDowncast), TInt(32))), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(nonOptLocal), TInt(32))), TInt(32))
+			]), TInt(32)),
+			span: sp()
+		};
+
+		// 8. Ternary EIf inside numeric binop does not emit extra ! after narrowed branch.
+		var optExisting = mkVar(322, "existing", TNull(TInt(32)));
+		var ternaryBinopIf = mkExpr(
+			EIf(
+				mkExpr(EBinOp(BOEq, mkExpr(ELocal(optExisting), TNull(TInt(32))), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool),
+				mkExpr(EConst(ICInt(0)), TInt(32)),
+				mkExpr(ELocal(optExisting), TNull(TInt(32)))
+			),
+			TNull(TInt(32))
+		);
+		var ternaryBinopFn:IrFunc = {
+			args: [optExisting],
+			retTy: TInt(32),
+			body: mkExpr(
+				EReturn(mkExpr(EBinOp(BOAdd, ternaryBinopIf, mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))),
+				TInt(32)
+			),
+			span: sp()
+		};
+
+		// 9. Math infinity and NaN constants emit Double.infinity / (-Double.infinity) / Double.nan.
+		var mathPosInf = mkExpr(EField(mkExpr(ETypeExpr("Math"), TFloat(FRNone)), "POSITIVE_INFINITY", true), TFloat(FRNone));
+		var mathNegInf = mkExpr(EField(mkExpr(ETypeExpr("Math"), TFloat(FRNone)), "NEGATIVE_INFINITY", true), TFloat(FRNone));
+		var mathNaN = mkExpr(EField(mkExpr(ETypeExpr("Math"), TFloat(FRNone)), "NaN", true), TFloat(FRNone));
+		var mathConstsFn:IrFunc = {
+			args: [],
+			retTy: TFloat(FRNone),
+			body: mkExpr(
+				EReturn(mkExpr(EBinOp(BOAdd, mkExpr(EBinOp(BOAdd, mathPosInf, mathNegInf), TFloat(FRNone)), mathNaN), TFloat(FRNone))),
+				TFloat(FRNone)
+			),
+			span: sp()
+		};
+
+		var helperCls = mkClass("app.EdgeHelper", "EdgeHelper", [], [
+			mkField("ifCoerce", TFn([{name: "cond", ty: TBool, isOptional: false}, {name: "optVal", ty: TNull(TInt(32)), isOptional: false}], TInt(32)), IFKMethod(ifFn), true),
+			mkField("charCodeAdd", TFn([{name: "s", ty: TString, isOptional: false}], TInt(32)), IFKMethod(charCodeAddFn), true),
+			mkField("switchValue", TFn([{name: "k", ty: TInt(32), isOptional: false}], TInt(32)), IFKMethod(swRetFn), true),
+			mkField("resultReturn", TFn([{name: "flag", ty: TBool, isOptional: false}], resTy), IFKMethod(resThrowFn), true),
+			mkField("arrayCast", TFn([{name: "xs", ty: optArrTy, isOptional: false}], TInt(32)), IFKMethod(arrCastFn), true),
+			mkField("nonOptInit", TFn([{name: "src", ty: TNull(TInt(32)), isOptional: false}], TInt(32)), IFKMethod(nonOptInitFn), true),
+			mkField("ternaryBinop", TFn([{name: "existing", ty: TNull(TInt(32)), isOptional: false}], TInt(32)), IFKMethod(ternaryBinopFn), true),
+			mkField("mathConsts", TFn([], TFloat(FRNone)), IFKMethod(mathConstsFn), true)
+		]);
+		var resEnum:IrEnumDecl = {
+			typeId: 303,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "ok",
+					index: 0,
+					args: [mkVar(320, "v", TInt(32))],
+					ty: TFn([{name: "v", ty: TInt(32), isOptional: false}], resTy),
+					declOrder: 0,
+					span: sp()
+				},
+				{
+					name: "err",
+					index: 1,
+					args: [mkVar(321, "e", TString)],
+					ty: TFn([{name: "e", ty: TString, isOptional: false}], resTy),
+					declOrder: 1,
+					span: sp()
+				}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var arrCls = mkClass("Array", "Array", [], []);
+		arrCls.typeId = 304;
+		arrCls.typeParams = [{name: "T", ownerId: 304, constraints: []}];
+		arrCls.declOrder = 0;
+		var mathCls = mkClass("Math", "Math", [], []);
+		mathCls.typeId = 305;
+		mathCls.declOrder = 1;
+		helperCls.typeId = 302;
+		helperCls.declOrder = 2;
+		var edgeProg = mkProgram([
+			mkMod("Array", [IDClass(arrCls)]),
+			mkMod("Math", [IDClass(mathCls)]),
+			mkMod("std.Result", [IDEnum(resEnum)]),
+			mkMod("app.EdgeHelper", [IDClass(helperCls)])
+		]);
+		var edgeSink = new EmitSink();
+		var edgeCtx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(edgeProg, edgeCtx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), edgeSink);
+		var edgeCode = edgeSink.get("app/EdgeHelper.swift");
+		assert(edgeCode != null && !contains(edgeCode, "!)!"), "non-optional EIf coercion omits double force-unwrap )!)!");
+		assert(edgeCode != null && contains(edgeCode, "Int32(_s[_i]) : nil") && contains(edgeCode, "! + 1"), "optional numeric binop unwraps charCodeAt result");
+		assert(edgeCode != null && contains(edgeCode, "case 1:") && contains(edgeCode, "return 10"), "value-position ESwitch emits return in case branch");
+		assert(edgeCode != null && contains(edgeCode, "return 20"), "value-position ESwitch emits return in default branch");
+		assert((edgeCode != null && contains(edgeCode, "Result.err")) || (edgeCode != null && contains(edgeCode, "throw ")), "Result error return emits Result.err or throw");
+		assert(edgeCode != null && !contains(edgeCode, "!!"), "array boundary cast and non-opt init never emit !!");
+		assert(edgeCode != null && !contains(edgeCode, "let val: Int32?"), "non-optional local with force-unwrapped init is not typed Int32?");
+		assert(edgeCode != null && contains(edgeCode, "existing == nil ? 0 : existing!) + 1"), "ternary EIf inside numeric binop does not emit extra !");
+		assert(edgeCode != null && contains(edgeCode, "Double.infinity"), "Math.POSITIVE_INFINITY emits Double.infinity");
+		assert(edgeCode != null && contains(edgeCode, "(-Double.infinity)"), "Math.NEGATIVE_INFINITY emits (-Double.infinity)");
+		assert(edgeCode != null && contains(edgeCode, "Double.nan"), "Math.NaN emits Double.nan");
 	}
 }
