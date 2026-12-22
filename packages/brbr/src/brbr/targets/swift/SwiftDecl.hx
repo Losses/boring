@@ -538,8 +538,9 @@ class SwiftDecl {
 				fi = fi + 1;
 				continue;
 			}
+			var isAbstractInst = !f.isStatic || (f.func.args.length > 0 && f.func.args[0].name == "this");
 			var argParts:Array<String> = [];
-			var ai = f.isStatic ? 0 : 1;
+			var ai = isAbstractInst ? 1 : 0;
 			while (ai < f.func.args.length) {
 				var a = f.func.args[ai];
 				argParts.push("_ " + SwiftNameEscape.escape(a.name) + ": " + types.of(a.ty));
@@ -549,7 +550,7 @@ class SwiftDecl {
 			var ret = resRet != null ? types.of(resRet.ok) : types.of(f.func.retTy);
 			var throwsStr = (resRet != null || fallibility.isThrowing(module, cls.name, f.field.name, f.isStatic)) ? " throws" : "";
 			var vis = f.field.isPublic ? "public " : "private ";
-			var stat = f.isStatic ? "static " : "";
+			var stat = isAbstractInst ? "" : "static ";
 			lines.push("");
 			lines.push("    " + vis + stat + "func " + SwiftNameEscape.escape(f.field.name) + "(" + argParts.join(", ") + ")" + throwsStr + " -> " + ret + " {");
 			var body = exprHooks.valueTypeFunctionBody(cls, f.field, f.func, fieldName);

@@ -1,8 +1,10 @@
 package brbr.targets.swift;
 
+import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrClassKind;
 import bir.IrAst.IrConst;
 import bir.IrAst.IrEnumCtor;
 import bir.IrAst.IrEnumDecl;
@@ -1280,6 +1282,13 @@ class SwiftExpr {
 						return name + "!";
 					}
 				}
+				var vtAbs = valueTypeAbstractOf(v.ty);
+				if (vtAbs != null && !isVoidType(e.ty) && !isOptionalType(e.ty) && valueTypeAbstractOf(e.ty) == null) {
+					var vtField = valueTypeFieldName(vtAbs);
+					if (vtField != null) {
+						return name + "." + vtField;
+					}
+				}
 				name;
 			case EArray(target, index):
 				var prevSupArr = suppressNarrowing;
@@ -1716,6 +1725,10 @@ class SwiftExpr {
 		if (fullName == "Std") {
 			return "Std";
 		}
+		var absFull = valueTypeAbstractForImpl(fullName);
+		if (absFull != null) {
+			return SwiftType.resolveTypeName(absFull);
+		}
 		return SwiftType.resolveTypeName(fullName);
 	}
 
@@ -1728,6 +1741,24 @@ class SwiftExpr {
 						var lowered = lowerStaticCall(fullName, fieldName, args, whole);
 						if (lowered != null) {
 							return lowered;
+						}
+						var absFull = valueTypeAbstractForImpl(fullName);
+						if (absFull != null && args.length >= 1) {
+							var absDecl = view.getAbstract(absFull);
+							var implCls = view.symtab.findClass(fullName);
+							if (absDecl != null && fieldName == "toString" && args.length == 1) {
+								var recvStr = expr(args[0]) + ".description";
+								return types.resident ? "Array(" + recvStr + ".utf16)" : recvStr;
+							}
+							if (absDecl != null && implCls != null && isAbstractInstanceMethod(implCls, fieldName)) {
+								var restArgs:Array<String> = [];
+								var ai = 1;
+								while (ai < args.length) {
+									restArgs.push(expr(args[ai]));
+									ai = ai + 1;
+								}
+								return expr(args[0]) + "." + SwiftNameEscape.escape(fieldName) + "(" + restArgs.join(", ") + ")";
+							}
 						}
 					case _:
 				}
@@ -1753,6 +1784,9 @@ class SwiftExpr {
 			case ETypeExpr(fullName) if ((fullName == "Err" || fullName == "std.Result.Err") && args.length == 1):
 				imports.runtime("BoringResult");
 				return ".err(" + expr(args[0]) + ")";
+			case EConst(ICSuper):
+				var superArgs = renderCallArgs(callee, args);
+				return "super.init(" + superArgs.join(", ") + ")";
 			case _:
 		}
 
@@ -2228,6 +2262,16 @@ class SwiftExpr {
 	function newExpr(classFullName:String, typeParams:Array<IrType>, args:Array<IrExpr>, whole:IrExpr):String {
 		if (classFullName == "Array") {
 			imports.runtime(SwiftRuntime.ARRAY_CLASS);
+			var elemTyNode:Null<IrType> = typeParams.length == 1 ? typeParams[0] : switch (IrQueries.follow(whole.ty, view.symtab)) {
+				case TClass("Array", ps) if (ps.length == 1): ps[0];
+				case _: null;
+			};
+			if (elemTyNode != null) {
+				var elemTy = types.of(elemTyNode);
+				if (elemTy != "Any") {
+					return "BoringArray<" + elemTy + ">()";
+				}
+			}
 			return "BoringArray()";
 		}
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
@@ -2264,9 +2308,10 @@ class SwiftExpr {
 	}
 
 	function functionExpr(func:IrFunc, whole:IrExpr):String {
+		var resultRet = SwiftType.stdResultParams(func.retTy, view.symtab);
 		var savedThrows = currentFuncThrows;
 		var savedRet = currentFuncReturnType;
-		currentFuncThrows = func.body != null && containsThrowingCall(func.body);
+		currentFuncThrows = resultRet != null || (func.body != null && containsThrowingCall(func.body));
 		currentFuncReturnType = func.retTy;
 
 		var params:Array<String> = [];
@@ -2282,7 +2327,7 @@ class SwiftExpr {
 			i = i + 1;
 		}
 		var throwsKw = currentFuncThrows ? " throws" : "";
-		var retTyText = types.of(func.retTy);
+		var retTyText = resultRet != null ? types.of(resultRet.ok) : types.of(func.retTy);
 		var header = "{ (" + params.join(", ") + ")" + throwsKw + " -> " + retTyText + " in";
 		var bodyLines = func.body != null ? blockBodyLines(func.body, 1, !isVoidType(func.retTy)) : [];
 
@@ -2356,6 +2401,13 @@ class SwiftExpr {
 		if (stmts.length == 1) {
 			return expr(stmts[0]);
 		}
+		var vtAbs = valueTypeAbstractOf(whole.ty);
+		if (vtAbs != null) {
+			var folded = inlineValueTypeCtorExpr(stmts, vtAbs);
+			if (folded != null) {
+				return folded;
+			}
+		}
 		var out:Array<String> = [];
 		var savedNarrowed = saveNarrowed();
 		var i = 0;
@@ -2375,6 +2427,129 @@ class SwiftExpr {
 		restoreNarrowed(savedNarrowed);
 		var retTy = isBoolType(whole.ty) ? "Bool" : null;
 		return iife(out, isVoidType(whole.ty), containsThrowingCall(whole), retTy);
+	}
+
+	function valueTypeAbstractOf(t:Null<IrType>):Null<IrAbstractDecl> {
+		if (t == null) {
+			return null;
+		}
+		return switch (t) {
+			case TAbstract(fullName, _, _):
+				var absDecl = view.getAbstract(fullName);
+				(absDecl != null && SwiftType.isValueTypeAbstract(absDecl)) ? absDecl : null;
+			case _:
+				null;
+		};
+	}
+
+	function valueTypeAbstractForImpl(fullName:String):Null<String> {
+		var cls = view.symtab.findClass(fullName);
+		if (cls == null) {
+			return null;
+		}
+		return switch (cls.classKind) {
+			case CKAbstractImpl(absFullName):
+				var absDecl = view.getAbstract(absFullName);
+				(absDecl != null && SwiftType.isValueTypeAbstract(absDecl)) ? absFullName : null;
+			case _:
+				null;
+		};
+	}
+
+	function valueTypeFieldName(abs:IrAbstractDecl):Null<String> {
+		var implCls = view.symtab.findClass(abs.implFullName);
+		if (implCls == null) {
+			return null;
+		}
+		var si = 0;
+		while (si < implCls.statics.length) {
+			var f = implCls.statics[si];
+			if (f.name == "_new") {
+				switch (f.kind) {
+					case IFKMethod(func) if (func.args.length > 0):
+						return SwiftNameEscape.escape(func.args[0].name);
+					case _:
+				}
+			}
+			si = si + 1;
+		}
+		return null;
+	}
+
+	function isAbstractInstanceMethod(cls:IrClassDecl, methodName:String):Bool {
+		var si = 0;
+		while (si < cls.statics.length) {
+			var f = cls.statics[si];
+			if (f.name == methodName) {
+				switch (f.kind) {
+					case IFKMethod(func):
+						return func.args.length > 0 && func.args[0].name == "this";
+					case _:
+				}
+			}
+			si = si + 1;
+		}
+		return false;
+	}
+
+	function inlineValueTypeCtorExpr(stmts:Array<IrExpr>, absDecl:IrAbstractDecl):Null<String> {
+		if (stmts.length < 3) {
+			return null;
+		}
+		var thisId = -1;
+		switch (stmts[0].kind) {
+			case EVar(v, null) if (v.name == "this"):
+				thisId = v.id;
+			case _:
+				return null;
+		}
+		var last = stmts[stmts.length - 1];
+		var returnsThis = switch (last.kind) {
+			case ELocal(lv) if (lv.id == thisId): true;
+			case EConst(ICThis): true;
+			case _: false;
+		};
+		if (!returnsThis) {
+			return null;
+		}
+		var typeName = SwiftType.resolveTypeName(absDecl.fullName);
+		if (stmts.length == 3) {
+			switch (stmts[1].kind) {
+				case EBinOp(BOAssign, lhs, rhs):
+					var isThisAssign = switch (lhs.kind) {
+						case ELocal(lv) if (lv.id == thisId): true;
+						case EConst(ICThis): true;
+						case _: false;
+					};
+					if (isThisAssign) {
+						return typeName + "(" + expr(rhs) + ")";
+					}
+				case _:
+			}
+		}
+		if (stmts.length == 4) {
+			switch (stmts[1].kind) {
+				case EVar(tmpVar, init) if (init != null):
+					switch (stmts[2].kind) {
+						case EBinOp(BOAssign, lhs, rhs):
+							var isThisAssign = switch (lhs.kind) {
+								case ELocal(lv) if (lv.id == thisId): true;
+								case EConst(ICThis): true;
+								case _: false;
+							};
+							var isTmpRead = switch (rhs.kind) {
+								case ELocal(rv) if (rv.id == tmpVar.id): true;
+								case _: false;
+							};
+							if (isThisAssign && isTmpRead) {
+								return typeName + "(" + expr(init) + ")";
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		return null;
 	}
 
 	function ifExpr(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, whole:IrExpr, ?destTy:Null<IrType>):String {

@@ -64,6 +64,10 @@ class SwiftBackendTests {
 		testSwiftCompilerInoutAndThrows();
 		testSwiftQCFixes();
 		testSwiftCoercionAndEdgeCases();
+		testValueTypeAbstractLowering();
+		testThrowingResultClosureHeaderUnwrapping();
+		testSuperConstructorInitCall();
+		testExplicitGenericArrayAllocation();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -960,5 +964,227 @@ class SwiftBackendTests {
 		assert(edgeCode != null && contains(edgeCode, "Double.infinity"), "Math.POSITIVE_INFINITY emits Double.infinity");
 		assert(edgeCode != null && contains(edgeCode, "(-Double.infinity)"), "Math.NEGATIVE_INFINITY emits (-Double.infinity)");
 		assert(edgeCode != null && contains(edgeCode, "Double.nan"), "Math.NaN emits Double.nan");
+	}
+
+	static function testValueTypeAbstractLowering():Void {
+		var measureTy = TAbstract("app.Measure", [], TFloat(FloatRole.FRNone));
+		var measureAbs:bir.IrAst.IrAbstractDecl = {
+			typeId: 401,
+			fullName: "app.Measure",
+			pack: ["app"],
+			name: "Measure",
+			meta: [{name: ":valueType", params: []}],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			reprRole: ReprRole.RRValueType,
+			capFlags: 0,
+			typeParams: [],
+			underlying: TFloat(FloatRole.FRNone),
+			implFullName: "app._Measure.Measure_Impl_",
+			fromTypes: [TFloat(FloatRole.FRNone)],
+			toTypes: [],
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp()
+		};
+		var newFn:IrFunc = {
+			args: [mkVar(410, "amount", TFloat(FloatRole.FRNone))],
+			retTy: measureTy,
+			body: null,
+			span: sp()
+		};
+		var scaleFn:IrFunc = {
+			args: [mkVar(411, "this", TFloat(FloatRole.FRNone)), mkVar(412, "factor", TFloat(FloatRole.FRNone))],
+			retTy: TFloat(FloatRole.FRNone),
+			body: mkExpr(EReturn(mkExpr(EBinOp(BOMul, mkExpr(EConst(ICThis), TFloat(FloatRole.FRNone)), mkExpr(ELocal(mkVar(412, "factor", TFloat(FloatRole.FRNone))), TFloat(FloatRole.FRNone))), TFloat(FloatRole.FRNone))), TVoid),
+			span: sp()
+		};
+		var toStrFn:IrFunc = {
+			args: [mkVar(413, "this", TFloat(FloatRole.FRNone))],
+			retTy: TString,
+			body: mkExpr(EReturn(mkExpr(EConst(ICString("m")), TString)), TVoid),
+			span: sp()
+		};
+		var aVar = mkVar(414, "a", measureTy);
+		var bVar = mkVar(415, "b", measureTy);
+		var thisLocal = mkVar(416, "this", TFloat(FloatRole.FRNone));
+		var tmpLocal = mkVar(417, "amount", TFloat(FloatRole.FRNone));
+		var inlineCtorBlock = mkExpr(EBlock([
+			mkExpr(EVar(thisLocal, null), TVoid),
+			mkExpr(EVar(tmpLocal, mkExpr(EBinOp(BOAdd, mkExpr(ELocal(aVar), TFloat(FloatRole.FRNone)), mkExpr(ELocal(bVar), TFloat(FloatRole.FRNone))), TFloat(FloatRole.FRNone))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(thisLocal), TFloat(FloatRole.FRNone)), mkExpr(ELocal(tmpLocal), TFloat(FloatRole.FRNone))), TFloat(FloatRole.FRNone)),
+			mkExpr(ELocal(thisLocal), measureTy)
+		]), measureTy);
+		var addFn:IrFunc = {
+			args: [aVar, bVar],
+			retTy: measureTy,
+			body: mkExpr(EReturn(inlineCtorBlock), TVoid),
+			span: sp()
+		};
+		var measureImpl = mkClass("app._Measure.Measure_Impl_", "Measure_Impl_", [], [
+			mkField("_new", TFn([{name: "amount", ty: TFloat(FloatRole.FRNone), isOptional: false}], measureTy), IFKMethod(newFn), true),
+			mkField("scale", TFn([{name: "this", ty: TFloat(FloatRole.FRNone), isOptional: false}, {name: "factor", ty: TFloat(FloatRole.FRNone), isOptional: false}], TFloat(FloatRole.FRNone)), IFKMethod(scaleFn), true),
+			mkField("toString", TFn([{name: "this", ty: TFloat(FloatRole.FRNone), isOptional: false}], TString), IFKMethod(toStrFn), true),
+			mkField("add", TFn([{name: "a", ty: measureTy, isOptional: false}, {name: "b", ty: measureTy, isOptional: false}], measureTy), IFKMethod(addFn), true)
+		]);
+		measureImpl.typeId = 402;
+		measureImpl.classKind = bir.IrAst.IrClassKind.CKAbstractImpl("app.Measure");
+		measureImpl.declOrder = 1;
+
+		var callerParam = mkVar(418, "m", measureTy);
+		var callScale = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("app._Measure.Measure_Impl_"), TClass("app._Measure.Measure_Impl_", [])), "scale", true), TFn([], TFloat(FloatRole.FRNone))),
+			[mkExpr(ELocal(callerParam), measureTy), mkExpr(EConst(ICFloat("2.0")), TFloat(FloatRole.FRNone))]
+		), TFloat(FloatRole.FRNone));
+		var callToStr = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("app._Measure.Measure_Impl_"), TClass("app._Measure.Measure_Impl_", [])), "toString", true), TFn([], TString)),
+			[mkExpr(ELocal(callerParam), measureTy)]
+		), TString);
+		var callerCls = mkClass("app.MeasureCaller", "MeasureCaller", [], [
+			mkField("scaled", TFn([{name: "m", ty: measureTy, isOptional: false}], TFloat(FloatRole.FRNone)), IFKMethod({
+				args: [callerParam],
+				retTy: TFloat(FloatRole.FRNone),
+				body: mkExpr(EReturn(callScale), TVoid),
+				span: sp()
+			}), true),
+			mkField("label", TFn([{name: "m", ty: measureTy, isOptional: false}], TString), IFKMethod({
+				args: [callerParam],
+				retTy: TString,
+				body: mkExpr(EReturn(callToStr), TVoid),
+				span: sp()
+			}), true)
+		]);
+		callerCls.typeId = 403;
+		callerCls.declOrder = 0;
+
+		var prog = mkProgram([
+			mkMod("app.Measure", [IDAbstract(measureAbs), IDClass(measureImpl)]),
+			mkMod("app.MeasureCaller", [IDClass(callerCls)])
+		]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var measureCode = sink.get("app/Measure.swift");
+		var callerCode = sink.get("app/MeasureCaller.swift");
+		assert(measureCode != null && contains(measureCode, "public func scale(_ factor: Double) -> Double"), "valueType abstract _Impl_ method with leading this emits as instance method");
+		assert(measureCode != null && contains(measureCode, "Measure((a.amount + b.amount))"), "inline valueType constructor block folds to Measure(...) and unboxes abstract locals");
+		assert(callerCode != null && !contains(callerCode, "Measure_Impl_"), "abstract _Impl_ type name is never leaked into emitted Swift");
+		assert(callerCode != null && contains(callerCode, "m.scale(2.0)"), "static call on abstract _Impl_ lowers to instance method call");
+		assert(callerCode != null && contains(callerCode, "m.description"), "static toString call on valueType abstract _Impl_ lowers to .description");
+	}
+
+	static function testThrowingResultClosureHeaderUnwrapping():Void {
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var resEnum:bir.IrAst.IrEnumDecl = {
+			typeId: 420,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [
+				{name: "T", ownerId: 420, constraints: []},
+				{name: "E", ownerId: 420, constraints: []}
+			],
+			ctors: [
+				{
+					name: "Ok",
+					index: 0,
+					args: [mkVar(421, "v", TInt(32))],
+					ty: TFn([{name: "v", ty: TInt(32), isOptional: false}], resTy),
+					declOrder: 0,
+					span: sp()
+				},
+				{
+					name: "Err",
+					index: 1,
+					args: [mkVar(422, "e", TString)],
+					ty: TFn([{name: "e", ty: TString, isOptional: false}], resTy),
+					declOrder: 1,
+					span: sp()
+				}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var fn = mkExpr(EFunction({
+			args: [],
+			retTy: resTy,
+			body: mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), resTy), "Ok", true), TFn([], resTy)), [mkExpr(EConst(ICInt(42)), TInt(32))]), resTy)), TVoid),
+			span: sp()
+		}), TFn([], resTy));
+		var holder = mkClass("app.ClosureHolder", "ClosureHolder", [], [
+			mkField("make", TFn([], TFn([], resTy)), IFKMethod({
+				args: [],
+				retTy: TFn([], resTy),
+				body: mkExpr(EReturn(fn), TVoid),
+				span: sp()
+			}), true)
+		]);
+		holder.typeId = 423;
+		var prog = mkProgram([mkMod("std.Result", [IDEnum(resEnum)]), mkMod("app.ClosureHolder", [IDClass(holder)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/ClosureHolder.swift");
+		assert(code != null && contains(code, "() throws -> Int32 in"), "closure returning Result<Int, String> emits throws -> Int32");
+		assert(code != null && !contains(code, "{ () throws -> BoringResult<") && !contains(code, "{ () -> BoringResult<"), "closure returning Result<Int, String> does not declare BoringResult return type");
+	}
+
+	static function testSuperConstructorInitCall():Void {
+		var baseCls = mkClass("app.BaseError", "BaseError", [], []);
+		baseCls.typeId = 430;
+		baseCls.ctor = mkField("new", TFn([{name: "msg", ty: TString, isOptional: false}], TVoid), IFKMethod({
+			args: [mkVar(431, "msg", TString)],
+			retTy: TVoid,
+			body: null,
+			span: sp()
+		}), false);
+		var subCls = mkClass("app.SubError", "SubError", [], []);
+		subCls.typeId = 432;
+		subCls.superClass = TClass("app.BaseError", []);
+		subCls.ctor = mkField("new", TFn([{name: "msg", ty: TString, isOptional: false}], TVoid), IFKMethod({
+			args: [mkVar(433, "msg", TString)],
+			retTy: TVoid,
+			body: mkExpr(ECall(mkExpr(EConst(ICSuper), TClass("app.BaseError", [])), [mkExpr(ELocal(mkVar(433, "msg", TString)), TString)]), TVoid),
+			span: sp()
+		}), false);
+		var prog = mkProgram([mkMod("app.BaseError", [IDClass(baseCls)]), mkMod("app.SubError", [IDClass(subCls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/SubError.swift");
+		assert(code != null && contains(code, "super.init(msg)"), "super constructor call lowers to super.init(...)");
+		assert(code != null && !contains(code, "super(msg)"), "super constructor call does not emit bare super(...)");
+	}
+
+	static function testExplicitGenericArrayAllocation():Void {
+		var arrCls = mkClass("Array", "Array", [], []);
+		arrCls.typeId = 440;
+		arrCls.typeParams = [{name: "T", ownerId: 440, constraints: []}];
+		var cls = mkClass("app.ArrayAlloc", "ArrayAlloc", [], [
+			mkField("makeInts", TFn([], TClass("Array", [TInt(32)])), IFKMethod({
+				args: [],
+				retTy: TClass("Array", [TInt(32)]),
+				body: mkExpr(EReturn(mkExpr(ENew("Array", [TInt(32)], []), TClass("Array", [TInt(32)]))), TVoid),
+				span: sp()
+			}), true),
+			mkField("makeStrings", TFn([], TClass("Array", [TString])), IFKMethod({
+				args: [],
+				retTy: TClass("Array", [TString]),
+				body: mkExpr(EReturn(mkExpr(ENew("Array", [], []), TClass("Array", [TString]))), TVoid),
+				span: sp()
+			}), true)
+		]);
+		cls.typeId = 441;
+		var prog = mkProgram([mkMod("Array", [IDClass(arrCls)]), mkMod("app.ArrayAlloc", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/ArrayAlloc.swift");
+		assert(code != null && contains(code, "BoringArray<Int32>()"), "new Array<Int>() emits BoringArray<Int32>()");
+		assert(code != null && contains(code, "BoringArray<[UInt16]>()"), "new Array() with typed whole.ty emits BoringArray<[UInt16]>()");
 	}
 }
