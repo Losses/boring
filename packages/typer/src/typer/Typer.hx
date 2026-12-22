@@ -63,6 +63,12 @@ private typedef IntervalBounds = {
 	end:Expr
 }
 
+private typedef ResolvedUsingExt = {
+	owner:String,
+	name:String,
+	ty:Ty
+}
+
 private typedef CompiledSwitchArm = {
 	cond:Null<TypedExpr>,
 	bindings:Array<TypedExpr>,
@@ -4531,6 +4537,14 @@ class Typer implements TypeHierarchy {
 					}
 				}
 			}
+			var modFieldsRes = lookupModuleFieldsIdent(imps, name, sp);
+			if (modFieldsRes != null) {
+				return modFieldsRes;
+			}
+			var staticImpRes = lookupStaticImportIdent(imps, name, sp);
+			if (staticImpRes != null) {
+				return staticImpRes;
+			}
 		}
 		var fullName = resolveTypePath([], name, null);
 		if (isKnownType(fullName)) {
@@ -4538,6 +4552,76 @@ class Typer implements TypeHierarchy {
 			return mkExpr(TypedExprKind.TTypeExpr(fullName), Ty.TyTypeRef(namedTy), sp);
 		}
 		return mkExpr(TypedExprKind.TTypeExpr(name), this.scope.allocMono(), sp);
+	}
+
+	function lookupModuleFieldsIdent(imps:ModuleImports, name:String, sp:Span):Null<TypedExpr> {
+		var modPath = imps.modulePath;
+		if (modPath == null || modPath.length == 0) {
+			return null;
+		}
+		var dotIdx = modPath.lastIndexOf(".");
+		var packPrefix = dotIdx >= 0 ? modPath.substr(0, dotIdx + 1) : "";
+		var modBase = dotIdx >= 0 ? modPath.substr(dotIdx + 1) : modPath;
+		var fieldsCls = packPrefix + "_" + modBase + "." + modBase + "_Fields_";
+		var stat = lookupClassField(fieldsCls, name, true);
+		if (stat != null) {
+			var typeExpr = mkExpr(TypedExprKind.TTypeExpr(fieldsCls), Ty.TyTypeRef(Ty.TyClass(fieldsCls, [])), sp);
+			return mkExpr(TypedExprKind.TField(typeExpr, name, true), stat.ty, sp);
+		}
+		var fieldsClsFlat = modPath + "_Fields_";
+		var statFlat = lookupClassField(fieldsClsFlat, name, true);
+		if (statFlat != null) {
+			var typeExprFlat = mkExpr(TypedExprKind.TTypeExpr(fieldsClsFlat), Ty.TyTypeRef(Ty.TyClass(fieldsClsFlat, [])), sp);
+			return mkExpr(TypedExprKind.TField(typeExprFlat, name, true), statFlat.ty, sp);
+		}
+		return null;
+	}
+
+	function lookupStaticImportIdent(imps:ModuleImports, name:String, sp:Span):Null<TypedExpr> {
+		var imported = imps.directTypes.get(name);
+		if (imported == null) {
+			return null;
+		}
+		var dotIdx = imported.lastIndexOf(".");
+		if (dotIdx <= 0) {
+			return null;
+		}
+		var ownerPath = imported.substr(0, dotIdx);
+		var fieldName = imported.substr(dotIdx + 1);
+		if (fieldName.length == 0) {
+			return null;
+		}
+		var resolvedOwner = this.classesByName.exists(ownerPath) || this.enumsByName.exists(ownerPath) ? ownerPath : resolveCanonicalTypePath(ownerPath);
+		if (resolvedOwner == null) {
+			resolvedOwner = ownerPath;
+		}
+		var en = this.enumsByName.get(resolvedOwner);
+		if (en != null) {
+			var ctor = PatternChecker.findEnumCtor(en, fieldName);
+			if (ctor != null) {
+				var enExpr = mkExpr(TypedExprKind.TTypeExpr(resolvedOwner), Ty.TyTypeRef(Ty.TyEnum(resolvedOwner, [])), sp);
+				return mkExpr(TypedExprKind.TField(enExpr, fieldName, true), this.unifier.instantiate(ctor.ty, en.typeParams), sp);
+			}
+		}
+		var abs = this.abstractsByName.get(resolvedOwner);
+		if (abs != null) {
+			var absFld = lookupClassField(abs.implFullName, fieldName, true);
+			if (absFld != null) {
+				var absExpr = mkExpr(TypedExprKind.TTypeExpr(abs.implFullName), Ty.TyTypeRef(Ty.TyClass(abs.implFullName, [])), sp);
+				return mkExpr(TypedExprKind.TField(absExpr, fieldName, true), absFld.ty, sp);
+			}
+		}
+		var stat = lookupClassField(resolvedOwner, fieldName, true);
+		if (stat != null) {
+			var typeExpr = mkExpr(TypedExprKind.TTypeExpr(resolvedOwner), Ty.TyTypeRef(Ty.TyClass(resolvedOwner, [])), sp);
+			return mkExpr(TypedExprKind.TField(typeExpr, fieldName, true), stat.ty, sp);
+		}
+		var bf = this.builtins.lookupField(resolvedOwner, fieldName, true);
+		if (bf != null) {
+			var bExpr = mkExpr(TypedExprKind.TTypeExpr(resolvedOwner), Ty.TyTypeRef(Ty.TyClass(resolvedOwner, [])), sp);
+			return mkExpr(TypedExprKind.TField(bExpr, fieldName, true), bf.ty, sp);
+		}
+		return null;
 	}
 
 	static function isSafeFieldExpr(e:Expr):Bool {
@@ -4559,6 +4643,10 @@ class Typer implements TypeHierarchy {
 
 	function inferField(target:Expr, name:String, isSafe:Bool, sp:Span):TypedExpr {
 		var tt = inferExpr(target, null);
+		return inferFieldFromTyped(tt, name, isSafe, sp);
+	}
+
+	function inferFieldFromTyped(tt:TypedExpr, name:String, isSafe:Bool, sp:Span):TypedExpr {
 		var unresolvedPrefix:Null<String> = null;
 		switch (tt.kind) {
 			case TTypeExpr(prefix):
@@ -5345,6 +5433,7 @@ class Typer implements TypeHierarchy {
 			}
 			return mkExpr(TypedExprKind.TConst(TypedConst.TCString("")), Ty.TyString, sp);
 		}
+		var preTypedCallee:Null<TypedExpr> = null;
 		switch (callee.kind) {
 			case EField(target, memberName, isSafe):
 				if (!isSafe) {
@@ -5370,6 +5459,70 @@ class Typer implements TypeHierarchy {
 							return buildRecordStrExpr(tTarget, shape, sp);
 						}
 					}
+					var tRecv = inferExpr(target, null);
+					if (!isTypeExprKind(tRecv.kind) && !hasDirectInstanceMember(tRecv.ty, memberName)) {
+						var extInfo = lookupAbstractImplMethodInfo(tRecv.ty, memberName);
+						if (extInfo == null) {
+							var usingInfo = lookupUsingExtensionInfo(tRecv.ty, memberName);
+							if (usingInfo != null && usingInfo.owner != "std.Functional") {
+								extInfo = usingInfo;
+							}
+						}
+						if (extInfo != null && this.inlineMethods.exists(extInfo.owner + "::" + extInfo.name)) {
+							if (args.length == 0 && isIdentityAbstractImplMethod(extInfo.owner, extInfo.name)) {
+								var idRet = isVoidTy(extInfo.ty) ? tRecv.ty : switch (TyUtil.followMono(extInfo.ty)) {
+									case TyFn(_, r): TyUtil.followMono(r);
+									case _: tRecv.ty;
+								};
+								if (expected != null) {
+									this.unifier.unify(expected, idRet);
+								}
+								return mkExpr(tRecv.kind, idRet, sp);
+							}
+							extInfo = null;
+						}
+						if (extInfo != null) {
+							var extArgExpected:Array<FnArg> = [];
+							var extRetTy:Ty = this.scope.allocMono();
+							var extCalleeTy = Unifier.unwrapNull(TyUtil.follow(extInfo.ty));
+							switch (extCalleeTy) {
+								case TyFn(efArgs, efRet):
+									extRetTy = instantiateCallSig(extCalleeTy, efArgs, efRet, extArgExpected);
+								case TyDynamic(_):
+									extRetTy = Ty.TyDynamic(null);
+								case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+									TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+									TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+									TyParam(_), TyMono(_), TyTypeRef(_), TyError:
+							}
+							var extTypedArgs:Array<TypedExpr> = [tRecv];
+							var ei = 0;
+							while (ei < args.length) {
+								var eExpA:Null<Ty> = (ei < extArgExpected.length) ? extArgExpected[ei].ty : null;
+								var eta = inferExpr(args[ei], eExpA);
+								if (eExpA != null) {
+									this.unifier.unify(eExpA, eta.ty);
+								}
+								extTypedArgs.push(eta);
+								ei = ei + 1;
+							}
+							var extIsVoid = isVoidTy(extRetTy);
+							if (expected != null && !extIsVoid) {
+								this.unifier.unify(expected, extRetTy);
+							}
+							var extFinalRet = extIsVoid ? Ty.TyVoid : TyUtil.followMono(extRetTy);
+							var extFullArgs:Array<FnArg> = [{name: "this", ty: tRecv.ty, isOptional: false}];
+							var ai2 = 0;
+							while (ai2 < extArgExpected.length) {
+								extFullArgs.push(extArgExpected[ai2]);
+								ai2 = ai2 + 1;
+							}
+							var extOwnerExpr = mkExpr(TypedExprKind.TTypeExpr(extInfo.owner), Ty.TyTypeRef(Ty.TyClass(extInfo.owner, [])), callee.span);
+							var extFieldExpr = mkExpr(TypedExprKind.TField(extOwnerExpr, extInfo.name, true), Ty.TyFn(extFullArgs, extFinalRet), callee.span);
+							return mkExpr(TypedExprKind.TCall(extFieldExpr, extTypedArgs), extFinalRet, sp);
+						}
+					}
+					preTypedCallee = inferFieldFromTyped(tRecv, memberName, false, callee.span);
 				}
 			case EInt(_, _), EFloat(_), EString(_), EInterpString(_), EBool(_),
 				ENull, ERegex(_, _), EIdent(_), EThis, ESuper, EIndex(_, _),
@@ -5380,7 +5533,7 @@ class Typer implements TypeHierarchy {
 				EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
 				ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
 		}
-		var tCallee = inferExpr(callee, null);
+		var tCallee = preTypedCallee != null ? preTypedCallee : inferExpr(callee, null);
 		var resolvedEnumCallee:Null<TypedExpr> = null;
 		switch (tCallee.kind) {
 			case TTypeExpr(name):
@@ -6182,15 +6335,19 @@ class Typer implements TypeHierarchy {
 		return this.scope.allocMono();
 	}
 
-	function resolveInterfaceMember(ifaceName:String, params:Array<Ty>, name:String, isStatic:Bool):Ty {
+	function resolveInterfaceMember(targetTy:Ty, ifaceName:String, params:Array<Ty>, name:String, isStatic:Bool):Ty {
 		var fld = lookupClassField(ifaceName, name, isStatic);
 		if (fld != null) {
 			return instantiateMemberTy(ifaceName, params, fld.ty);
 		}
+		if (!isStatic) {
+			var ext = lookupUsingExtension(targetTy, name);
+			if (ext != null) return ext;
+		}
 		return this.scope.allocMono();
 	}
 
-	function resolveEnumMember(enumName:String, name:String, isStatic:Bool):Ty {
+	function resolveEnumMember(targetTy:Ty, enumName:String, name:String, isStatic:Bool):Ty {
 		if (isStatic) {
 			var en = this.enumsByName.get(enumName);
 			if (en != null) {
@@ -6199,6 +6356,9 @@ class Typer implements TypeHierarchy {
 					return this.unifier.instantiate(ctor.ty, en.typeParams);
 				}
 			}
+		} else {
+			var ext = lookupUsingExtension(targetTy, name);
+			if (ext != null) return ext;
 		}
 		return this.scope.allocMono();
 	}
@@ -6309,9 +6469,9 @@ class Typer implements TypeHierarchy {
 			case TyClass(clsName, params):
 				res = resolveClassMember(targetTy, clsName, params, name, isStatic);
 			case TyInterface(ifaceName, params):
-				res = resolveInterfaceMember(ifaceName, params, name, isStatic);
+				res = resolveInterfaceMember(targetTy, ifaceName, params, name, isStatic);
 			case TyEnum(enumName, _):
-				res = resolveEnumMember(enumName, name, isStatic);
+				res = resolveEnumMember(targetTy, enumName, name, isStatic);
 			case TyAbstract(absName, params, underlying):
 				res = resolveAbstractMember(absName, params, underlying, name, isStatic);
 			case TyString:
@@ -6351,23 +6511,40 @@ class Typer implements TypeHierarchy {
 
 	function bindUsingFnArgs(targetTy:Ty, args:Array<FnArg>, ret:Ty):Null<Ty> {
 		if (args.length == 0) return null;
-		this.unifier.unify(args[0].ty, targetTy);
+		if (!this.unifier.unify(args[0].ty, targetTy)) {
+			return null;
+		}
 		return buildRestFn(args, ret);
 	}
 
-	function lookupUsingExtension(targetTy:Ty, name:String):Null<Ty> {
+	function lookupUsingExtensionInfo(targetTy:Ty, name:String):Null<ResolvedUsingExt> {
 		var imps = this.scope.currentImports;
 		if (imps == null) return null;
 		var i = 0;
 		while (i < imps.usings.length) {
 			var uPath = imps.usings[i];
-			var cls = this.classesByName.get(uPath);
+			var ownerPath = uPath;
+			var cls = this.classesByName.get(ownerPath);
+			if (cls == null) {
+				var canon = resolveCanonicalTypePath(uPath);
+				if (canon != null) {
+					ownerPath = canon;
+					cls = this.classesByName.get(ownerPath);
+				}
+			}
+			if (cls == null) {
+				var abs = this.abstractsByName.get(ownerPath);
+				if (abs != null) {
+					ownerPath = abs.implFullName;
+					cls = this.classesByName.get(ownerPath);
+				}
+			}
 			if (cls != null) {
 				var fld = lookupClassField(cls.fullName, name, true);
 				if (fld != null) {
 					var bound = bindUsingExtension(targetTy, fld.ty);
 					if (bound != null) {
-						return bound;
+						return {owner: cls.fullName, name: name, ty: bound};
 					}
 				}
 			}
@@ -6375,12 +6552,102 @@ class Typer implements TypeHierarchy {
 			if (bf != null) {
 				var boundB = bindUsingExtension(targetTy, bf.ty);
 				if (boundB != null) {
-					return boundB;
+					return {owner: uPath, name: name, ty: boundB};
 				}
 			}
 			i = i + 1;
 		}
 		return null;
+	}
+
+	function lookupUsingExtension(targetTy:Ty, name:String):Null<Ty> {
+		var info = lookupUsingExtensionInfo(targetTy, name);
+		return info != null ? info.ty : null;
+	}
+
+	function isIdentityAbstractImplMethod(owner:String, name:String):Bool {
+		var fld = lookupClassField(owner, name, true);
+		if (fld == null || !fld.isInline) return false;
+		var res = false;
+		switch (fld.kind) {
+			case TFKMethod(func):
+				if (func.args.length == 1 && func.args[0].name == "this" && func.body != null) {
+					switch (func.body.kind) {
+						case TReturn(v):
+							if (v != null) {
+								switch (v.kind) {
+									case TConst(c):
+										switch (c) {
+											case TCThis: res = true;
+											case _:
+										}
+									case TLocal(lv):
+										if (lv.id == func.args[0].id || lv.name == "this") res = true;
+									case _:
+								}
+							}
+						case _:
+					}
+				}
+			case TFKVar(_, _):
+		}
+		return res;
+	}
+
+	function lookupAbstractImplMethodInfo(targetTy:Ty, name:String):Null<ResolvedUsingExt> {
+		var resolved = Unifier.unwrapNull(TyUtil.follow(targetTy));
+		var res:Null<ResolvedUsingExt> = null;
+		switch (resolved) {
+			case TyAbstract(absName, params, _):
+				var abs = this.abstractsByName.get(absName);
+				if (abs != null) {
+					var implFld = lookupClassField(abs.implFullName, name, true);
+					if (implFld != null) {
+						var instTy = instantiateMemberTy(absName, params, implFld.ty);
+						var stripped = stripLeadingThisArg(instTy);
+						if (stripped != instTy) {
+							res = {owner: abs.implFullName, name: name, ty: stripped};
+						}
+					}
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = null;
+		}
+		return res;
+	}
+
+	function hasDirectInstanceMember(targetTy:Ty, name:String):Bool {
+		var resolved = Unifier.unwrapNull(TyUtil.follow(targetTy));
+		var res = false;
+		switch (resolved) {
+			case TyClass(clsName, _):
+				res = lookupClassField(clsName, name, false) != null
+					|| this.builtins.lookupField(clsName, name, false) != null;
+			case TyInterface(ifaceName, _):
+				res = lookupClassField(ifaceName, name, false) != null
+					|| lookupInterfaceField(ifaceName, name, 0) != null;
+			case TyString:
+				res = this.builtins.lookupField("String", name, false) != null;
+			case TyAnon(fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					if (fields[fi].name == name) {
+						res = true;
+						break;
+					}
+					fi = fi + 1;
+				}
+			case TyDynamic(_):
+				res = true;
+			case TyVoid, TyBool, TyInt, TyFloat, TyNull(_), TyEnum(_, _),
+				TyAbstract(_, _, _), TyTypedef(_, _, _), TyFn(_, _),
+				TyParam(_), TyMono(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
 	}
 
 	function lookupClassField(clsName:String, name:String, isStatic:Bool):Null<TypedField> {

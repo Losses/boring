@@ -1032,7 +1032,7 @@ class TsDecl {
 			];
 		}
 		if (v.isStatic) {
-			var vis = field.isPublic ? "public"
+			var vis = field.isPublic || StringTools.endsWith(cls.name, "_Fields_") ? "public"
 				: (IrView.hasMeta(field.meta, ":allow") || exprHooks.hasCrossClassPrivateAccess(moduleName, cls.name, field.name)) ? "" : "private";
 			var ro = field.isFinal ? "readonly " : "";
 			if (field.init == null) {
@@ -1257,7 +1257,7 @@ class TsDecl {
 		if (mutatedBufParam != null) {
 			allBody.push("    return " + mutatedBufParam + ";");
 		}
-		var vis = f.isPublic ? "public"
+		var vis = f.isPublic || (f.isStatic && StringTools.endsWith(cls.name, "_Fields_")) ? "public"
 			: (IrView.hasMeta(f.meta, ":allow") || exprHooks.hasCrossClassPrivateAccess(moduleName, cls.name, f.name)) ? "" : "private";
 		var stat = f.isStatic ? "static " : "";
 		var methodParams = collectMethodTypeParams(cls, func);

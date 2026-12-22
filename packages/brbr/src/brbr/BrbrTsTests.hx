@@ -68,6 +68,7 @@ class BrbrTsTests {
 		testSortedTablesAndResultTagAndUString();
 		testWave4uc5gFixes();
 		testWave4uc5hFixes();
+		testWave4uc5iFieldsClassVisibility();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2068,6 +2069,56 @@ class BrbrTsTests {
 			assert(!contains(ts, "compareBadParent"), "does not emit compareBadParent when nested @:dataClass is non-comparable");
 			assert(contains(ts, "((code)! >> 4)"), "bitwise shift unwraps nullable operand");
 			assert(contains(ts, "(maybe)!") && !contains(ts, "as string"), "CKDowncast from T | null to T emits non-null assertion");
+		}
+	}
+
+	static function testWave4uc5iFieldsClassVisibility():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var helperMethod:IrField = {
+			name: "helperFn",
+			meta: [],
+			isPublic: false,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(EConst(ICInt(42)), TInt(32))), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var fieldsCls:IrClassDecl = {
+			typeId: 1,
+			fullName: "sample.Demo_Fields_",
+			pack: ["sample"],
+			name: "Demo_Fields_",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [helperMethod],
+			declOrder: 0,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.Demo", [IDClass(fieldsCls)]));
+		assert(out.res.ok, "Wave4uc5i _Fields_ visibility pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Demo.ts");
+		assert(ts != null, "emits sample/Demo.ts");
+		if (ts != null) {
+			assert(contains(ts, "public static helperFn(): number"), "_Fields_ synthetic module helper emits public static");
 		}
 	}
 }

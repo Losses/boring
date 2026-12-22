@@ -41,7 +41,7 @@ class PipelineExpandPass {
 	public static function isSupportedOp(name:String):Bool {
 		return switch (name) {
 			case "map" | "filter" | "forEach" | "any" | "all" | "firstOrNull"
-				| "sumOf" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "groupBy":
+				| "sumOf" | "sumOfFloat" | "sumOfInt" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "groupBy":
 				true;
 			case _:
 				false;
@@ -175,7 +175,7 @@ class PipelineExpandPass {
 				expandAll(arrayExpr, elemTy, paramVar, body, span);
 			case "firstOrNull":
 				expandFirstOrNull(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
-			case "sumOf":
+			case "sumOf" | "sumOfFloat" | "sumOfInt":
 				expandSumOf(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
 			case "mapNotNull":
 				expandMapNotNull(callExpr.ty, arrayExpr, elemTy, paramVar, body, symtab, span);

@@ -74,6 +74,7 @@ class TyperTests {
 		testHyphenationTablesBuildLowering();
 		testParagraphRequestFieldsMacroBuildLowering();
 		testStaticFlagAndMathNotShadowedByEnumCtor();
+		testUsingExtModuleFieldsAndAbstractInline();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2556,6 +2557,95 @@ class TyperTests {
 		}
 		assertTrue(sawResultErrStatic && !sawResultErrNonStatic, "propagate() lowers std.Result.Err with isStatic=true");
 		assertTrue(sawMathMaxStatic && !sawBaselineMath, "Math.max is not shadowed by unrelated enum constructor BaselineClass.Math");
+	}
+
+	static function testUsingExtModuleFieldsAndAbstractInline():Void {
+		var tierSrc = [
+			"package demo.layout;",
+			"enum Tier {",
+			"    Whitespace;",
+			"    Emergency;",
+			"}",
+			"class TierPriority {",
+			"    public static function priority(t:Tier):Int {",
+			"        return switch (t) { case Whitespace: 0; case Emergency: 1; };",
+			"    }",
+			"}"
+		].join("\n");
+		var unitSrc = [
+			"package demo.units;",
+			"abstract Em(Float) {",
+			"    public function new(v:Float) { this = v; }",
+			"    public inline function count():Float { return this; }",
+			"    public function toPx(emPx:Float):Float { return this * emPx; }",
+			"}"
+		].join("\n");
+		var callerSrc = [
+			"package demo.app;",
+			"using demo.layout.Tier.TierPriority;",
+			"import demo.layout.Tier;",
+			"import demo.units.Em;",
+			"function helper(x:Int):Int { return x + 1; }",
+			"class Runner {",
+			"    public static function run(t:Tier, e:Em):Float {",
+			"        var p = t.priority();",
+			"        var h = helper(p);",
+			"        return e.toPx(h) + e.count();",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast0 = parseSource(tierSrc, "demo/layout/Tier.hx", new HashMap<String, String>(), diags);
+		var ast1 = parseSource(unitSrc, "demo/units/Em.hx", new HashMap<String, String>(), diags);
+		var ast2 = parseSource(callerSrc, "demo/app/Runner.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast0, ast1, ast2], diags);
+		var ir = LowerToBir.lower(prog);
+		var sawPriorityStatic = false;
+		var sawToPxStatic = false;
+		var sawHelperFieldsStatic = false;
+		var sawCountCall = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var mod = ir.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						if (cls.fullName == "demo.app.Runner") {
+							var fi = 0;
+							while (fi < cls.statics.length) {
+								switch (cls.statics[fi].kind) {
+									case IFKMethod(fn):
+										if (fn.body != null) {
+											if (irExprHasTypeExprField(fn.body, "demo.layout._Tier.TierPriority", "priority", true)
+												|| irExprHasTypeExprField(fn.body, "demo.layout.TierPriority", "priority", true)) {
+												sawPriorityStatic = true;
+											}
+											if (irExprHasTypeExprField(fn.body, "demo.units._Em.Em_Impl_", "toPx", true)) {
+												sawToPxStatic = true;
+											}
+											if (irExprHasTypeExprField(fn.body, "demo.app._Runner.Runner_Fields_", "helper", true)) {
+												sawHelperFieldsStatic = true;
+											}
+											if (irExprHasTypeExprField(fn.body, "demo.units._Em.Em_Impl_", "count", true)) {
+												sawCountCall = true;
+											}
+										}
+									case _:
+								}
+								fi = fi + 1;
+							}
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawPriorityStatic, "using static extension on enum lowers to static call");
+		assertTrue(sawToPxStatic, "abstract instance method lowers to _Impl_ static call");
+		assertTrue(sawHelperFieldsStatic, "module-level helper resolves to _Fields_ static call");
+		assertTrue(!sawCountCall, "inline identity abstract method is elided without calling _Impl_.count");
 	}
 
 	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {
