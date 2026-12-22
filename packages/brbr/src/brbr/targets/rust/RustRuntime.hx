@@ -2362,6 +2362,20 @@ impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTab
     }
 }
 
+impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
+    pub fn builder() -> SortedMapTableBuilder<K, V> {
+        SortedMapTableBuilder::new(
+            Vec::new(),
+            Vec::new(),
+            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            })),
+        )
+    }
+}
+
 impl<K: Clone, V: Clone> SortedMapTable<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
@@ -2568,6 +2582,19 @@ impl<K: Eq> Eq for SortedSetTable<K> {}
 impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.keys.hash(state);
+    }
+}
+
+impl<K: Clone + Ord + \'static> SortedSetTable<K> {
+    pub fn builder() -> SortedSetTableBuilder<K> {
+        SortedSetTableBuilder::new(
+            Vec::new(),
+            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            })),
+        )
     }
 }
 

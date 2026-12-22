@@ -2626,6 +2626,12 @@ class RustExpr {
 		if (isStatic) {
 			var targetName = switch (stripWrap(target).kind) {
 				case ETypeExpr(fullName):
+					if (fullName == "Math") {
+						if (fieldName == "POSITIVE_INFINITY") return "f64::INFINITY";
+						if (fieldName == "NEGATIVE_INFINITY") return "f64::NEG_INFINITY";
+						if (fieldName == "NaN") return "f64::NAN";
+						if (fieldName == "PI") return "std::f64::consts::PI";
+					}
 					var en = symtab.findEnum(fullName);
 					if (en != null) {
 						return emitTypeExpr(fullName) + "::" + RustImports.toUpperCamelCase(fieldName);
@@ -2761,6 +2767,8 @@ class RustExpr {
 							ai = ai + 1;
 						}
 						var clsEmitName = RustImports.emittedTypeName(mCls.name);
+						imports.require("std::rc::Rc");
+						imports.require("std::cell::RefCell");
 						return "{ let __recv = " + targetText + ".clone(); Rc::new(RefCell::new(move |" + cParams.join(", ") + "| " + clsEmitName + "::" + snake + "(&__recv" + (cArgs.length > 0 ? ", " + cArgs.join(", ") : "") + "))) }";
 					}
 				}
@@ -2810,6 +2818,14 @@ class RustExpr {
 		}
 		if (fullName == "std.Result" || fullName == "Result") {
 			return "Result";
+		}
+		if (fullName == "std.SortedMap" || fullName == "SortedMap") {
+			imports.requireType("std.SortedMap", "SortedMapTable");
+			return "SortedMapTable";
+		}
+		if (fullName == "std.SortedSet" || fullName == "SortedSet") {
+			imports.requireType("std.SortedSet", "SortedSetTable");
+			return "SortedSetTable";
 		}
 		var shortName = RustType.shortNameOf(fullName);
 		var modName = types.moduleOf(fullName);
@@ -3255,6 +3271,8 @@ class RustExpr {
 					return isNullType(paramTy) ? "Some(" + tearOff + ")" : tearOff;
 				case EFunction(_) | EField(_, _, true):
 					if (!StringTools.startsWith(text, "Rc::new(") && !StringTools.startsWith(text, "Some(Rc::new(")) {
+						imports.require("std::rc::Rc");
+						imports.require("std::cell::RefCell");
 						var wrapped = "Rc::new(RefCell::new(" + text + "))";
 						return isNullType(paramTy) ? "Some(" + wrapped + ")" : wrapped;
 					}
@@ -4370,6 +4388,8 @@ class RustExpr {
 				if (fIsFn && !StringTools.startsWith(valText, "Rc::new(") && !StringTools.startsWith(valText, "Some(Rc::new(")) {
 					switch (stripWrap(f.expr).kind) {
 						case EFunction(_) | EField(_, _, true):
+							imports.require("std::rc::Rc");
+							imports.require("std::cell::RefCell");
 							var wrappedFn = "Rc::new(RefCell::new(" + valText + "))";
 							valText = isNullType(fTy) ? "Some(" + wrappedFn + ")" : wrappedFn;
 						case _:
@@ -4414,6 +4434,8 @@ class RustExpr {
 						case EFunction(_):
 							if (!StringTools.startsWith(valText, "Rc::new(") && !StringTools.startsWith(valText, "Some(Rc::new(")) {
 								var bare = StringTools.startsWith(valText, "Some(") && StringTools.endsWith(valText, ")") ? valText.substr(5, valText.length - 6) : valText;
+								imports.require("std::rc::Rc");
+								imports.require("std::cell::RefCell");
 								var wrapped = "Rc::new(RefCell::new(" + bare + "))";
 								valText = isNullType(fTy) ? "Some(" + wrapped + ")" : wrapped;
 							}
@@ -4863,6 +4885,8 @@ class RustExpr {
 			switch (node.kind) {
 				case EFunction(_) | EField(_, _, true):
 					if (!StringTools.startsWith(text, "Rc::new(") && !StringTools.startsWith(text, "Some(Rc::new(")) {
+						imports.require("std::rc::Rc");
+						imports.require("std::cell::RefCell");
 						var wrapped = "Rc::new(RefCell::new(" + text + "))";
 						return isNullType(targetTy) ? "Some(" + wrapped + ")" : wrapped;
 					}

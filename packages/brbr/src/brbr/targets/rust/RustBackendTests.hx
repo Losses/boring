@@ -53,6 +53,7 @@ class RustBackendTests {
 		testStaticCompoundAndSymbols();
 		testZeroForbiddenUnwraps();
 		testTiqianSyntaxRegressions();
+		testWave4uc5eFixes();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -627,5 +628,60 @@ class RustBackendTests {
 		);
 		var fsOut = expr.rawExpression(mkDirs);
 		assert(!contains(fsOut, "let _ =") && contains(fsOut, "Fs::make_dirs("), "Result-returning Fs.makeDirs not discarded: " + fsOut);
+	}
+
+	static function testWave4uc5eFixes():Void {
+		var xVar = mkVar(70, "x", INT32);
+		var thisValVar = mkVar(71, "this", TClass("app.Point", []));
+		var ctorBody = mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(ELocal(thisValVar), thisValVar.ty), "x", false), INT32), mkExpr(ELocal(xVar), INT32)), INT32)
+		]), TVoid);
+		var ctorField:IrField = {
+			name: "new",
+			isStatic: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isFinal: false,
+			isExtern: false,
+			meta: [],
+			declOrder: 1,
+			ty: TFn([{name: "x", ty: INT32, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [xVar],
+				retTy: TVoid,
+				body: ctorBody,
+				span: span(0, 0)
+			}),
+			init: null,
+			span: span(0, 0)
+		};
+		var pointCls = mkClass(72, ["app"], "Point", [mkFieldVar("x", INT32), ctorField], []);
+		var mod = mkMod("app.Point", [IDClass(pointCls)]);
+		var view = new IrView(emptyProgram([mod]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("app.Point", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var emittedPoint = decl.classDecl(pointCls);
+		assert(emittedPoint != null && contains(emittedPoint, "Self { x: x }") && !contains(emittedPoint, "self.x ="), "value-type ctor hoists self.x = x into Self literal: " + emittedPoint);
+
+		// Math static constants lowered to f64 constants
+		var posInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "POSITIVE_INFINITY", true), F64));
+		var negInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "NEGATIVE_INFINITY", true), F64));
+		var nanVal = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "NaN", true), F64));
+		assert(posInf == "f64::INFINITY", "Math.POSITIVE_INFINITY -> f64::INFINITY: " + posInf);
+		assert(negInf == "f64::NEG_INFINITY", "Math.NEGATIVE_INFINITY -> f64::NEG_INFINITY: " + negInf);
+		assert(nanVal == "f64::NAN", "Math.NaN -> f64::NAN: " + nanVal);
+
+		// SortedMap / SortedSet builder lowering + runtime builder()
+		var smBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), ANY), "builder", true), ANY), []), ANY));
+		var ssBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedSet"), ANY), "builder", true), ANY), []), ANY));
+		assert(contains(smBuilder, "SortedMapTable::builder()"), "SortedMap.builder() -> SortedMapTable::builder(): " + smBuilder);
+		assert(contains(ssBuilder, "SortedSetTable::builder()"), "SortedSet.builder() -> SortedSetTable::builder(): " + ssBuilder);
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedMapTableBuilder<K, V>"), "RustRuntime has SortedMapTable::builder()");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedSetTableBuilder<K>"), "RustRuntime has SortedSetTable::builder()");
 	}
 }

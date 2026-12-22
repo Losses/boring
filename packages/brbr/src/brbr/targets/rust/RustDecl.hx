@@ -3229,6 +3229,18 @@ class RustDecl {
 			exprHooks.setReturnType(fn.retTy);
 		}
 		var body = requireFunctionBody(cls, f, fn);
+		if (isInnerHelper && usesHandleIdentity(cls)) {
+			var biInner = 0;
+			while (biInner < body.length) {
+				var ln = body[biInner];
+				if (ln.indexOf("this.borrow") >= 0) {
+					ln = StringTools.replace(ln, "this.borrow_mut().", "self.");
+					ln = StringTools.replace(ln, "this.borrow().", "self.");
+					body[biInner] = ln;
+				}
+				biInner = biInner + 1;
+			}
+		}
 		if (isCtor && usesHandleIdentity(cls) && !isInnerHelper && !isTraitImpl) {
 			var knownFields:Array<String> = [];
 			var fi = 0;
@@ -3391,6 +3403,73 @@ class RustDecl {
 				i = i + 1;
 			}
 			out.push("        __this");
+		} else if (isCtor && !usesHandleIdentity(cls) && !isInnerHelper && !isTraitImpl) {
+			var knownFields:Array<String> = [];
+			var fi = 0;
+			while (fi < cls.fields.length) {
+				var cf = cls.fields[fi];
+				if (funcOfField(cf) == null && !cf.isStatic) {
+					knownFields.push(RustImports.toSnakeCase(cf.name));
+				}
+				fi = fi + 1;
+			}
+			var hoistedNames:Array<String> = [];
+			var hoistedExprs:Array<String> = [];
+			var remainingBody:Array<String> = [];
+			var prefixOpen = true;
+			var bi = 0;
+			while (bi < body.length) {
+				var stmt = StringTools.trim(body[bi]);
+				var hoisted = false;
+				if (prefixOpen && StringTools.startsWith(stmt, "self.") && StringTools.endsWith(stmt, ";")) {
+					var rest = stmt.substr("self.".length, stmt.length - "self.".length - 1);
+					var eqIdx = rest.indexOf(" = ");
+					if (eqIdx > 0) {
+						var fName = rest.substr(0, eqIdx);
+						var rhs = rest.substr(eqIdx + 3);
+						if (knownFields.indexOf(fName) >= 0 && hoistedNames.indexOf(fName) < 0 && !~/\bself\b/.match(rhs)) {
+							hoistedNames.push(fName);
+							hoistedExprs.push(rhs);
+							hoisted = true;
+						}
+					}
+				}
+				if (!hoisted) {
+					prefixOpen = false;
+					remainingBody.push(body[bi]);
+				}
+				bi = bi + 1;
+			}
+			var fieldInits:Array<String> = [];
+			fi = 0;
+			while (fi < cls.fields.length) {
+				var cf = cls.fields[fi];
+				if (funcOfField(cf) == null && !cf.isStatic) {
+					var cfName = RustImports.toSnakeCase(cf.name);
+					if (hoistedNames.indexOf(cfName) < 0) {
+						fieldInits.push(cfName + ": " + defaultFieldInitExpr(cf.ty));
+					}
+				}
+				fi = fi + 1;
+			}
+			var hi = 0;
+			while (hi < hoistedNames.length) {
+				fieldInits.push(hoistedNames[hi] + ": " + hoistedExprs[hi]);
+				hi = hi + 1;
+			}
+			var initExpr = fieldInits.length > 0 ? "Self { " + fieldInits.join(", ") + " }" : "Self {}";
+			if (remainingBody.length == 0) {
+				out.push("        " + initExpr);
+			} else {
+				out.push("        let mut __this = " + initExpr + ";");
+				var selfDotRe = new EReg("\\bself\\.", "g");
+				i = 0;
+				while (i < remainingBody.length) {
+					out.push("    " + selfDotRe.replace(remainingBody[i], "__this."));
+					i = i + 1;
+				}
+				out.push("        __this");
+			}
 		} else {
 			i = 0;
 			while (i < body.length) {
