@@ -309,15 +309,8 @@ class TsCompiler {
 			if (residentParts.length > 0) {
 				rtBody = rtBody + residentParts.join("\n\n") + "\n";
 			}
-			var rtDecls:Array<String> = [];
-			if (rtBody.indexOf("class SortedMapTable") < 0 && rtBody.indexOf("SortedMapTable") >= 0) {
-				rtDecls.push("declare const SortedMapTable: (new (...args: unknown[]) => { size(): number; keyAt(i: number): unknown; valueAt(i: number): unknown }) | undefined;");
-			}
-			if (rtBody.indexOf("class SortedSetTable") < 0 && rtBody.indexOf("SortedSetTable") >= 0) {
-				rtDecls.push("declare const SortedSetTable: (new (...args: unknown[]) => { size(): number; at(i: number): unknown }) | undefined;");
-			}
-			if (rtDecls.length > 0) {
-				rtBody = rtDecls.join("\n") + "\n\n" + rtBody;
+			if (rtBody.indexOf("class SortedMapTable") < 0 && rtBody.indexOf("class SortedSetTable") < 0) {
+				rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SORTED_TABLE_SOURCE) + "\n";
 			}
 			sink.write(emitPath(emitDir, "runtime.ts"), rtBody);
 

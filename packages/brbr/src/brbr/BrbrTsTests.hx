@@ -65,6 +65,7 @@ class BrbrTsTests {
 		testHoistedVarSwitchEarlyReturn();
 		testThisLocalEscapingAndStaticReceiver();
 		testNonStaticFlagResultAndStdCall();
+		testSortedTablesAndResultTagAndUString();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1109,6 +1110,227 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(!contains(ts, "Result.Err"), "lowers Result.Err even when isStatic=false");
 			assert(contains(ts, "_BoringErr"), "emits _BoringErr throw for returned Result.Err");
+		}
+	}
+
+	static function testSortedTablesAndResultTagAndUString():Void {
+		var mapBuilderTy = TClass("std.SortedMapBuilder", [TInt(32), TString]);
+		var setBuilderTy = TClass("std.SortedSetBuilder", [TString]);
+		var rtMapTy = TClass("runtime.SortedMapTable", [TInt(32), TString]);
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+
+		var resEnum:IrEnumDecl = {
+			typeId: 95,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 95, constraints: []},
+				{name: "E", ownerId: 95, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(96, "value", TParam({name: "T", ownerId: 95, constraints: []}))], ty: resTy, declOrder: 0, span: span(0, 1)},
+				{name: "Err", index: 1, args: [mkVar(97, "err", TParam({name: "E", ownerId: 95, constraints: []}))], ty: resTy, declOrder: 1, span: span(0, 1)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var makeMapFn:IrField = {
+			name: "makeMap",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], mapBuilderTy),
+			kind: IFKMethod({
+				args: [],
+				retTy: mapBuilderTy,
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(ECall(
+						mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), TTypeRef(TClass("std.SortedMap", []))), "builder", true), TFn([], mapBuilderTy)),
+						[]
+					), mapBuilderTy)), TVoid)
+				]), TVoid),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var makeSetFn:IrField = {
+			name: "makeSet",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], setBuilderTy),
+			kind: IFKMethod({
+				args: [],
+				retTy: setBuilderTy,
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(ECall(
+						mkExpr(EField(mkExpr(ETypeExpr("std.SortedSet"), TTypeRef(TClass("std.SortedSet", []))), "builder", true), TFn([], setBuilderTy)),
+						[]
+					), setBuilderTy)), TVoid)
+				]), TVoid),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(0, 1)
+		};
+
+		var resultTagFn:IrField = {
+			name: "resultTag",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "r", isOptional: false, ty: resTy}], TInt(32)),
+			kind: IFKMethod({
+				args: [mkVar(98, "r", resTy)],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(EEnumIndex(mkExpr(ELocal(mkVar(98, "r", resTy)), resTy)), TInt(32))), TVoid)
+				]), TVoid),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 2,
+			span: span(0, 1)
+		};
+
+		var ustringLenFn:IrField = {
+			name: "ustringLen",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "s", isOptional: false, ty: TString}], TInt(32)),
+			kind: IFKMethod({
+				args: [mkVar(99, "s", TString)],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(ECall(
+						mkExpr(EField(mkExpr(ETypeExpr("std.UString"), TTypeRef(TClass("std.UString", []))), "count", true), TFn([{name: "s", isOptional: false, ty: TString}], TInt(32))),
+						[mkExpr(ELocal(mkVar(99, "s", TString)), TString)]
+					), TInt(32))), TVoid)
+				]), TVoid),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 3,
+			span: span(0, 1)
+		};
+
+		var fieldTable:IrField = {
+			name: "table",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: rtMapTy,
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 4,
+			span: span(0, 1)
+		};
+
+		var cls:IrClassDecl = {
+			typeId: 94,
+			fullName: "sample.SortedTableTest",
+			pack: ["sample"],
+			name: "SortedTableTest",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [fieldTable],
+			statics: [makeMapFn, makeSetFn, resultTagFn, ustringLenFn],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var mkExternCls = function(id:Int, fullName:String, pack:Array<String>, name:String, tparams:Array<String>):IrClassDecl {
+			var tp = [];
+			var ti = 0;
+			while (ti < tparams.length) {
+				tp.push({name: tparams[ti], ownerId: id, constraints: []});
+				ti = ti + 1;
+			}
+			return {
+				typeId: id,
+				fullName: fullName,
+				pack: pack,
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.EXTERN,
+				reprRole: RRPlainClass,
+				capFlags: CapFlags.NONE,
+				classKind: CKNormal,
+				typeParams: tp,
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [],
+				declOrder: id,
+				span: span(0, 1)
+			};
+		};
+		var out = emitProgram(mkBaseProgram("sample.SortedTableTest", [
+			IDEnum(resEnum),
+			IDClass(mkExternCls(90, "std.SortedMap", ["std"], "SortedMap", ["K", "V"])),
+			IDClass(mkExternCls(91, "std.SortedMapBuilder", ["std"], "SortedMapBuilder", ["K", "V"])),
+			IDClass(mkExternCls(92, "std.SortedSet", ["std"], "SortedSet", ["K"])),
+			IDClass(mkExternCls(93, "std.SortedSetBuilder", ["std"], "SortedSetBuilder", ["K"])),
+			IDClass(mkExternCls(89, "runtime.SortedMapTable", ["runtime"], "SortedMapTable", ["K", "V"])),
+			IDClass(mkExternCls(88, "std.UString", ["std"], "UString", [])),
+			IDClass(cls)
+		]));
+		assert(out.res.ok, "sorted table pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/SortedTableTest.ts");
+		var rt = out.sink.get("runtime.ts");
+		assert(ts != null, "emits sample/SortedTableTest.ts");
+		assert(rt != null, "emits runtime.ts");
+		if (ts != null) {
+			assert(contains(ts, "SortedMapTableBuilder<number, string>([], [], compareSortedInts)"), "lowers SortedMap.builder() with int comparator");
+			assert(contains(ts, "SortedSetTableBuilder<string>([], compareSortedStrings)"), "lowers SortedSet.builder() with string comparator");
+			assert(contains(ts, "SortedMapTable"), "imports SortedMapTable for runtime.SortedMapTable field");
+			assert(contains(ts, "(r.ok ? 0 : 1)"), "emits ok-check for std.Result EEnumIndex");
+			assert(contains(ts, "Array.from(s).length"), "lowers UString.count");
+		}
+		if (rt != null) {
+			assert(contains(rt, "export class SortedMapTable<K, V>"), "exports SortedMapTable in runtime.ts");
+			assert(contains(rt, "export class SortedMapTableBuilder<K, V>"), "exports SortedMapTableBuilder in runtime.ts");
+			assert(contains(rt, "export class SortedSetTable<K>"), "exports SortedSetTable in runtime.ts");
+			assert(contains(rt, "export class SortedSetTableBuilder<K>"), "exports SortedSetTableBuilder in runtime.ts");
+			assert(!contains(rt, "declare const SortedMapTable"), "no ambient declare const SortedMapTable");
 		}
 	}
 }

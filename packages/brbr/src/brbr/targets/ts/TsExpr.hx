@@ -1942,6 +1942,34 @@ class TsExpr {
 			}
 		}
 
+		// std.SortedMap.builder() / std.SortedSet.builder()
+		if ((fullName == "std.SortedMap" || fullName == "SortedMap") && methodName == "builder" && args.length == 0) {
+			imports.runtime("SortedMapTableBuilder");
+			var typeParams = "";
+			var keyTy:Null<IrType> = null;
+			switch (retTy) {
+				case TClass("std.SortedMapBuilder", params) if (params.length == 2):
+					keyTy = params[0];
+					typeParams = "<" + types.of(params[0]) + ", " + types.of(params[1]) + ">";
+				case _:
+			}
+			var cmpExpr = sortedKeyComparatorExpr(keyTy);
+			return "new SortedMapTableBuilder" + typeParams + "([], [], " + cmpExpr + ")";
+		}
+		if ((fullName == "std.SortedSet" || fullName == "SortedSet") && methodName == "builder" && args.length == 0) {
+			imports.runtime("SortedSetTableBuilder");
+			var typeParams = "";
+			var keyTy:Null<IrType> = null;
+			switch (retTy) {
+				case TClass("std.SortedSetBuilder", params) if (params.length == 1):
+					keyTy = params[0];
+					typeParams = "<" + types.of(params[0]) + ">";
+				case _:
+			}
+			var cmpExpr = sortedKeyComparatorExpr(keyTy);
+			return "new SortedSetTableBuilder" + typeParams + "([], " + cmpExpr + ")";
+		}
+
 		// Math.*
 		if (fullName == "Math") {
 			return emitMathCall(methodName, args);
@@ -1961,6 +1989,24 @@ class TsExpr {
 		// StringTools.*
 		if (fullName == "StringTools") {
 			return emitStringToolsCall(methodName, args);
+		}
+
+		// std.UString.*
+		if (fullName == "std.UString" || fullName == "UString") {
+			return switch (methodName) {
+				case "count" if (args.length == 1):
+					"Array.from(" + expr(args[0]) + ").length";
+				case "slice" if (args.length == 2):
+					"Array.from(" + expr(args[0]) + ").slice(" + expr(args[1]) + ").join(\"\")";
+				case "slice" if (args.length == 3):
+					"Array.from(" + expr(args[0]) + ").slice(" + expr(args[1]) + ", " + expr(args[2]) + ").join(\"\")";
+				case "at" if (args.length == 2):
+					"(Array.from(" + expr(args[0]) + ")[" + expr(args[1]) + "]?.codePointAt(0) ?? -1)";
+				case "fromCodePoint" if (args.length == 1):
+					"String.fromCodePoint(" + expr(args[0]) + ")";
+				case _:
+					null;
+			};
 		}
 
 		// haxe.io.Bytes statics
@@ -2747,6 +2793,9 @@ class TsExpr {
 		}
 		var en = enumDeclOfType(inner.ty);
 		var subjText = expr(inner);
+		if (TsType.stdResultParams(effectiveTypeOf(inner), view.symtab) != null) {
+			return "(" + subjText + ".ok ? 0 : 1)";
+		}
 		if (en == null) {
 			return "0";
 		}
@@ -2764,7 +2813,10 @@ class TsExpr {
 		var subjText = expr(inner);
 		if (TsType.isStdResultEnum(enumFullName)) {
 			var prop = ctorName == "Ok" ? "value" : "error";
-			return subjText + "." + prop;
+			var okFlag = ctorName == "Ok" ? "true" : "false";
+			var rp = TsType.stdResultParams(effectiveTypeOf(inner), view.symtab);
+			var payloadTy = rp != null ? types.of(ctorName == "Ok" ? rp.ok : rp.err) : "unknown";
+			return "(" + subjText + " as { readonly ok: " + okFlag + "; readonly " + prop + ": " + payloadTy + " })." + prop;
 		}
 		var en = view.getEnum(enumFullName);
 		var fieldName = enumPayloadFieldName(en, ctorName, paramIndex);
@@ -3351,6 +3403,31 @@ class TsExpr {
 			case TClass("std.SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder", _): true;
 			case _: false;
 		};
+	}
+
+	function sortedKeyComparatorExpr(keyTy:Null<IrType>):String {
+		if (keyTy != null) {
+			switch (IrQueries.follow(keyTy, view.symtab)) {
+				case TInt(_) | TFloat(_):
+					imports.runtime("compareSortedInts");
+					return "compareSortedInts";
+				case TString:
+					imports.runtime("compareSortedStrings");
+					return "compareSortedStrings";
+				case TClass("Int" | "StdTypes.Int" | "Float" | "StdTypes.Float", _):
+					imports.runtime("compareSortedInts");
+					return "compareSortedInts";
+				case TAbstract("Int" | "StdTypes.Int" | "Float" | "StdTypes.Float", _, _):
+					imports.runtime("compareSortedInts");
+					return "compareSortedInts";
+				case TClass("String", _) | TAbstract("String", _, _):
+					imports.runtime("compareSortedStrings");
+					return "compareSortedStrings";
+				case _:
+			}
+		}
+		imports.runtime("compareSortedKeys");
+		return "compareSortedKeys";
 	}
 
 	function isFpInt64HalvesInit(init:IrExpr):Bool {

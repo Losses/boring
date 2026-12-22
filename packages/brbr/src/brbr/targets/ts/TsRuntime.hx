@@ -223,6 +223,346 @@ export function lpad(s: string, c: string, l: number): string {
   return out;
 }
 
+export type SortedTableCompare<K> = (left: K, right: K) => number;
+
+export function compareSortedInts(a: number, b: number): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+export function compareSortedStrings(a: string, b: string): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  const limit = lenA < lenB ? lenA : lenB;
+  for (let i = 0; i < limit; i += 1) {
+    const unitA = a.charCodeAt(i);
+    const unitB = b.charCodeAt(i);
+    if (unitA < unitB) return -1;
+    if (unitA > unitB) return 1;
+  }
+  if (lenA < lenB) return -1;
+  if (lenA > lenB) return 1;
+  return 0;
+}
+
+export function compareSortedKeys(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") {
+    return compareSortedInts(a, b);
+  }
+  if (typeof a === "string" && typeof b === "string") {
+    return compareSortedStrings(a, b);
+  }
+  return compareSortedStrings(canonicalDictKey(a), canonicalDictKey(b));
+}
+
+';
+
+    /**
+        Fallback implementations of the sorted keyed table classes emitted
+        into runtime.ts only when runtime.SortedTable is not already bundled
+        as a resident module in the program.
+    **/
+    public static final SORTED_TABLE_SOURCE = '
+export class SortedMapTable<K, V> {
+  private readonly keys: K[];
+  private readonly values: V[];
+  private readonly compare: SortedTableCompare<K>;
+
+  constructor(keys: K[], values: V[], compare: SortedTableCompare<K> = compareSortedKeys) {
+    this.keys = keys;
+    this.values = values;
+    this.compare = compare;
+  }
+
+  public get(key: K): V | null {
+    const index = this.locate(key);
+    if (index < 0) return null;
+    const val = this.values[index];
+    return val === undefined ? null : val;
+  }
+
+  public has(key: K): boolean {
+    return this.locate(key) >= 0;
+  }
+
+  public size(): number {
+    return this.keys.length;
+  }
+
+  public keyAt(index: number): K {
+    return this.keys[index] as K;
+  }
+
+  public valueAt(index: number): V {
+    return this.values[index] as V;
+  }
+
+  public contentEquals(other: SortedMapTable<K, V>): boolean {
+    const len = this.keys.length;
+    if (len !== other.size()) return false;
+    for (let i = 0; i < len; i += 1) {
+      if (this.keyAt(i) !== other.keyAt(i) || this.valueAt(i) !== other.valueAt(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public toString(): string {
+    const len = this.keys.length;
+    let out = "{";
+    for (let i = 0; i < len; i += 1) {
+      if (i > 0) out += ", ";
+      out += String(this.keys[i]) + "=" + String(this.values[i]);
+    }
+    return out + "}";
+  }
+
+  private locate(key: K): number {
+    let low = 0;
+    let high = this.keys.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const order = this.compare(this.keys[mid] as K, key);
+      if (order < 0) {
+        low = mid + 1;
+      } else if (order > 0) {
+        high = mid;
+      } else {
+        return mid;
+      }
+    }
+    return -1;
+  }
+}
+
+export class SortedMapTableBuilder<K, V> {
+  private readonly keys: K[];
+  private readonly values: V[];
+  private readonly compare: SortedTableCompare<K>;
+
+  constructor(keys: K[] = [], values: V[] = [], compare: SortedTableCompare<K> = compareSortedKeys) {
+    this.keys = keys;
+    this.values = values;
+    this.compare = compare;
+  }
+
+  public put(key: K, value: V): void {
+    this.keys.push(key);
+    this.values.push(value);
+  }
+
+  public get(key: K): V | null {
+    let index = this.keys.length;
+    while (index > 0) {
+      index -= 1;
+      if (this.compare(this.keys[index] as K, key) === 0) {
+        const val = this.values[index];
+        return val === undefined ? null : val;
+      }
+    }
+    return null;
+  }
+
+  public build(): SortedMapTable<K, V> {
+    const total = this.keys.length;
+    const order: number[] = [];
+    const tmp: number[] = [];
+    for (let i = 0; i < total; i += 1) {
+      order.push(i);
+      tmp.push(0);
+    }
+    let width = 1;
+    while (width < total) {
+      const step = width * 2;
+      let start = 0;
+      while (start < total) {
+        const mid = start + width < total ? start + width : total;
+        const end = start + step < total ? start + step : total;
+        let left = start;
+        let right = mid;
+        let k = start;
+        while (left < mid && right < end) {
+          const leftIdx = order[left] as number;
+          const rightIdx = order[right] as number;
+          if (this.compare(this.keys[leftIdx] as K, this.keys[rightIdx] as K) > 0) {
+            tmp[k] = rightIdx;
+            right += 1;
+          } else {
+            tmp[k] = leftIdx;
+            left += 1;
+          }
+          k += 1;
+        }
+        while (left < mid) {
+          tmp[k] = order[left] as number;
+          left += 1;
+          k += 1;
+        }
+        while (right < end) {
+          tmp[k] = order[right] as number;
+          right += 1;
+          k += 1;
+        }
+        for (let m = start; m < end; m += 1) {
+          order[m] = tmp[m] as number;
+        }
+        start += step;
+      }
+      width = step;
+    }
+    const outKeys: K[] = [];
+    const outValues: V[] = [];
+    let i = 0;
+    while (i < total) {
+      let run = i;
+      while (run + 1 < total && this.compare(this.keys[order[run + 1] as number] as K, this.keys[order[i] as number] as K) === 0) {
+        run += 1;
+      }
+      const chosen = order[run] as number;
+      outKeys.push(this.keys[chosen] as K);
+      outValues.push(this.values[chosen] as V);
+      i = run + 1;
+    }
+    return new SortedMapTable<K, V>(outKeys, outValues, this.compare);
+  }
+}
+
+export class SortedSetTable<K> {
+  private readonly keys: K[];
+  private readonly compare: SortedTableCompare<K>;
+
+  constructor(keys: K[], compare: SortedTableCompare<K> = compareSortedKeys) {
+    this.keys = keys;
+    this.compare = compare;
+  }
+
+  public has(key: K): boolean {
+    return this.locate(key) >= 0;
+  }
+
+  public size(): number {
+    return this.keys.length;
+  }
+
+  public at(index: number): K {
+    return this.keys[index] as K;
+  }
+
+  public contentEquals(other: SortedSetTable<K>): boolean {
+    const len = this.keys.length;
+    if (len !== other.size()) return false;
+    for (let i = 0; i < len; i += 1) {
+      if (this.at(i) !== other.at(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public toString(): string {
+    const len = this.keys.length;
+    let out = "[";
+    for (let i = 0; i < len; i += 1) {
+      if (i > 0) out += ", ";
+      out += String(this.keys[i]);
+    }
+    return out + "]";
+  }
+
+  private locate(key: K): number {
+    let low = 0;
+    let high = this.keys.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const order = this.compare(this.keys[mid] as K, key);
+      if (order < 0) {
+        low = mid + 1;
+      } else if (order > 0) {
+        high = mid;
+      } else {
+        return mid;
+      }
+    }
+    return -1;
+  }
+}
+
+export class SortedSetTableBuilder<K> {
+  private readonly keys: K[];
+  private readonly compare: SortedTableCompare<K>;
+
+  constructor(keys: K[] = [], compare: SortedTableCompare<K> = compareSortedKeys) {
+    this.keys = keys;
+    this.compare = compare;
+  }
+
+  public put(key: K): void {
+    this.keys.push(key);
+  }
+
+  public build(): SortedSetTable<K> {
+    const total = this.keys.length;
+    const order: number[] = [];
+    const tmp: number[] = [];
+    for (let i = 0; i < total; i += 1) {
+      order.push(i);
+      tmp.push(0);
+    }
+    let width = 1;
+    while (width < total) {
+      const step = width * 2;
+      let start = 0;
+      while (start < total) {
+        const mid = start + width < total ? start + width : total;
+        const end = start + step < total ? start + step : total;
+        let left = start;
+        let right = mid;
+        let k = start;
+        while (left < mid && right < end) {
+          const leftIdx = order[left] as number;
+          const rightIdx = order[right] as number;
+          if (this.compare(this.keys[leftIdx] as K, this.keys[rightIdx] as K) > 0) {
+            tmp[k] = rightIdx;
+            right += 1;
+          } else {
+            tmp[k] = leftIdx;
+            left += 1;
+          }
+          k += 1;
+        }
+        while (left < mid) {
+          tmp[k] = order[left] as number;
+          left += 1;
+          k += 1;
+        }
+        while (right < end) {
+          tmp[k] = order[right] as number;
+          right += 1;
+          k += 1;
+        }
+        for (let m = start; m < end; m += 1) {
+          order[m] = tmp[m] as number;
+        }
+        start += step;
+      }
+      width = step;
+    }
+    const outKeys: K[] = [];
+    let i = 0;
+    while (i < total) {
+      let run = i;
+      while (run + 1 < total && this.compare(this.keys[order[run + 1] as number] as K, this.keys[order[i] as number] as K) === 0) {
+        run += 1;
+      }
+      const chosen = order[run] as number;
+      outKeys.push(this.keys[chosen] as K);
+      i = run + 1;
+    }
+    return new SortedSetTable<K>(outKeys, this.compare);
+  }
+}
 ';
 
     /**

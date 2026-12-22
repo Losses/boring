@@ -183,16 +183,16 @@ class TsType {
 			case "haxe.io.BytesBuffer":
 				imports.runtime("BytesBuffer");
 				"BytesBuffer";
-			case "std.SortedMap" if (params.length == 2):
+			case "std.SortedMap" | "runtime.SortedMapTable" if (params.length == 2):
 				imports.runtime("SortedMapTable");
 				"SortedMapTable<" + of(params[0]) + ", " + of(params[1]) + ">";
-			case "std.SortedMapBuilder" if (params.length == 2):
+			case "std.SortedMapBuilder" | "runtime.SortedMapTableBuilder" if (params.length == 2):
 				imports.runtime("SortedMapTableBuilder");
 				"SortedMapTableBuilder<" + of(params[0]) + ", " + of(params[1]) + ">";
-			case "std.SortedSet" if (params.length == 1):
+			case "std.SortedSet" | "runtime.SortedSetTable" if (params.length == 1):
 				imports.runtime("SortedSetTable");
 				"SortedSetTable<" + of(params[0]) + ">";
-			case "std.SortedSetBuilder" if (params.length == 1):
+			case "std.SortedSetBuilder" | "runtime.SortedSetTableBuilder" if (params.length == 1):
 				imports.runtime("SortedSetTableBuilder");
 				"SortedSetTableBuilder<" + of(params[0]) + ">";
 			case _:
