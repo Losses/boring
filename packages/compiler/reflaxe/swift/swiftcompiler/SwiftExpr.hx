@@ -255,6 +255,8 @@ class SwiftExpr {
     var currentReturnType:Null<Type> = null;
     var nonThrowingClosureDepth:Int = 0;
     var suppressHostEdgeCapture = false;
+    /** Depth of enclosing Swift rethrows operators (??, ||, &&) that already emit an outer `try`. */
+    var suppressResultPropTryDepth:Int = 0;
 
     public function new(imports:SwiftImports, types:SwiftType) {
         this.imports = imports;
@@ -373,8 +375,15 @@ class SwiftExpr {
                 presenceFact: SwiftArrayPresenceFact.BranchValuesRequired
             };
         }
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(site.valueExpr) || containsResultProp(site.defaultExpr));
+        if (liftTry)
+            suppressResultPropTryDepth++;
+        final defaultText = coalescingDefaultText(value, site.valueExpr.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = valueText + " ?? " + defaultText;
         return {
-            text: valueText + " ?? " + coalescingDefaultText(value, site.valueExpr.t),
+            text: liftTry ? "try (" + body + ")" : body,
             materialized: true,
             sourceType: sourceType,
             storage: sourceStorage,
@@ -2534,6 +2543,9 @@ class SwiftExpr {
         final site = optionalIfSite(c, ifTrue, ifFalse);
         if (site == null)
             return null;
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(site.target) || containsResultProp(site.fallback));
+        if (liftTry)
+            suppressResultPropTryDepth++;
         final targetText = expr(site.target);
         // A parameter carrying a native Swift default is bound non-optionally
         // (SwiftParameterPlan.NativeValueDefault), so a Haxe null guard over it
@@ -2543,10 +2555,19 @@ class SwiftExpr {
             case TLocal(v): parameterPlansByLocal.get(v.id);
             case _: null;
         };
-        if (declaredParam != null && !isNullLeafType(declaredParam.parameterType))
+        if (declaredParam != null && !isNullLeafType(declaredParam.parameterType)) {
+            if (liftTry) {
+                suppressResultPropTryDepth--;
+                return "try " + targetText;
+            }
             return targetText;
+        }
         emissionTrace("OPTIONAL_IF", targetText, e.pos);
-        return "(" + targetText + " ?? " + coalescingFallbackText(site.fallback, e.t) + ")";
+        final fallbackText = coalescingFallbackText(site.fallback, e.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = targetText + " ?? " + fallbackText;
+        return liftTry ? "try (" + body + ")" : "(" + body + ")";
     }
 
     /** Shared structural decision for nil-merge lowering and array boundaries. */
@@ -2670,8 +2691,16 @@ class SwiftExpr {
         if (isNullExpr(fallback)) {
             return expr(getCall);
         }
-        emissionTrace("GUARD_LOOKUP", expr(getCall), e.pos);
-        return expr(getCall) + " ?? " + coalescingFallbackText(fallback, e.t);
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(getCall) || containsResultProp(fallback));
+        if (liftTry)
+            suppressResultPropTryDepth++;
+        final getText = expr(getCall);
+        emissionTrace("GUARD_LOOKUP", getText, e.pos);
+        final fallbackText = coalescingFallbackText(fallback, e.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = getText + " ?? " + fallbackText;
+        return liftTry ? "try (" + body + ")" : body;
     }
 
     function mapHasKey(e:TypedExpr):Null<{subject:TypedExpr, key:TypedExpr}> {
@@ -2902,19 +2931,31 @@ class SwiftExpr {
     function binop(e:TypedExpr, op:Binop, l:TypedExpr, r:TypedExpr):String {
         switch (op) {
             case OpBoolAnd:
+                final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(l) || containsResultProp(r));
+                if (liftTry)
+                    suppressResultPropTryDepth++;
                 final left = operand(l, op, false);
                 final snapshot = saveNarrowed();
                 applyNarrowed(l, true);
                 final right = operand(r, op, true);
                 restoreNarrowed(snapshot);
-                return left + " && " + right;
+                if (liftTry)
+                    suppressResultPropTryDepth--;
+                final body = left + " && " + right;
+                return liftTry ? "try (" + body + ")" : body;
             case OpBoolOr:
+                final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(l) || containsResultProp(r));
+                if (liftTry)
+                    suppressResultPropTryDepth++;
                 final left = operand(l, op, false);
                 final snapshot = saveNarrowed();
                 applyNarrowed(l, false);
                 final right = operand(r, op, true);
                 restoreNarrowed(snapshot);
-                return left + " || " + right;
+                if (liftTry)
+                    suppressResultPropTryDepth--;
+                final body = left + " || " + right;
+                return liftTry ? "try (" + body + ")" : body;
             case OpAssign:
                 final map = mapAssignment(l);
                 final rhs = assignmentValue(l, r);
@@ -3217,9 +3258,15 @@ class SwiftExpr {
             destinationOptionalOverride:Null<Bool>, role:DestinationRole):SwiftArrayPreparedOperand {
         final nilMerge = optionalIfSite(condition, whenTrue, whenFalse);
         if (nilMerge != null) {
+            final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(nilMerge.target) || containsResultProp(nilMerge.fallback));
+            if (liftTry)
+                suppressResultPropTryDepth++;
             final targetValue = lowerArrayBoundary(nilMerge.target, target, null, true, role);
             final fallbackValue = lowerArrayBoundary(nilMerge.fallback, target, null, destinationOptionalOverride, role);
-            final text = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
+            if (liftTry)
+                suppressResultPropTryDepth--;
+            final body = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
+            final text = liftTry ? "try (" + body + ")" : body;
             final optionality = targetValue.optionality == SwiftArrayOptionality.OptionalOperand
                 && fallbackValue.optionality == SwiftArrayOptionality.OptionalOperand ? SwiftArrayOptionality.OptionalOperand : SwiftArrayOptionality.RequiredOperand;
             final storage = targetValue.storage == SwiftArrayStorage.NullArrayValue ? fallbackValue.storage : targetValue.storage;
@@ -8537,6 +8584,8 @@ class SwiftExpr {
                 final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";
                 final retText = if (okType != null && StaticFieldHelper.isReadOnlyArrayType(okType)) {
                     arrayBoundaryText(ctor.arg, okType);
+                } else if (okType != null && !isNullLeafType(okType) && isNarrowedLocalRead(ctor.arg)) {
+                    narrowedLocalText(ctor.arg);
                 } else if (okType != null && !isNullLeafType(okType) && isNullLeafType(ctor.arg.t) && swiftPresence(ctor.arg) != Present) {
                     SwiftCoerce.coerce({ text: expr(ctor.arg), storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, pos: ctor.arg.pos },
                         { type: okType, admitsAbsence: false, role: Return(""), errorSlot: null });
@@ -8828,13 +8877,38 @@ class SwiftExpr {
         return out;
     }
 
+    function containsResultProp(e:TypedExpr):Bool {
+        var found = false;
+        function walk(x:TypedExpr) {
+            if (found)
+                return;
+            if (resultPropagationInfo(x) != null) {
+                found = true;
+                return;
+            }
+            switch (x.expr) {
+                case TTry(_, _) | TFunction(_):
+                    return;
+                case _:
+                    TypedExprTools.iter(x, walk);
+            }
+        }
+        walk(e);
+        return found;
+    }
+
     function resultPropExpr(prop:{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}):String {
         if (prop.preamble.length == 0 && prop.mapFn == null) {
-            return "(try " + expr(prop.callExpr) + ")";
+            return suppressResultPropTryDepth > 0 ? expr(prop.callExpr) : "(try " + expr(prop.callExpr) + ")";
         }
         final okSwift = types.of(prop.okType);
-        final out = ["try ({ () throws -> " + okSwift + " in"];
-        for (line in resultPropCallLines("__v", prop, 1, true))
+        final prevSuppressTry = suppressResultPropTryDepth;
+        suppressResultPropTryDepth = 0;
+        final lines = resultPropCallLines("__v", prop, 1, true);
+        suppressResultPropTryDepth = prevSuppressTry;
+        final open = suppressResultPropTryDepth > 0 ? "({ () throws -> " + okSwift + " in" : "try ({ () throws -> " + okSwift + " in";
+        final out = [open];
+        for (line in lines)
             out.push(line);
         out.push("})()");
         return out.join("\n");
