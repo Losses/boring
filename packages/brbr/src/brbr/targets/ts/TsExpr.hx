@@ -281,14 +281,38 @@ class TsExpr {
 		prepareLocals(func.body);
 		var stmts = PolicyQueries.statementsOf(func.body);
 		var lines = blockLines(stmts, 2);
-		if (isException && !hasSuperCall(stmts)) {
-			var prefix:Array<String> = ["    super();"];
-			var i = 0;
-			while (i < lines.length) {
-				prefix.push(lines[i]);
-				i = i + 1;
+		if (isException) {
+			if (!hasSuperCall(stmts)) {
+				var prefix:Array<String> = ["    super();"];
+				var i = 0;
+				while (i < lines.length) {
+					prefix.push(lines[i]);
+					i = i + 1;
+				}
+				lines = prefix;
+			} else {
+				var superIdx = -1;
+				var i = 0;
+				while (i < lines.length) {
+					if (StringTools.startsWith(StringTools.ltrim(lines[i]), "super(")) {
+						superIdx = i;
+						break;
+					}
+					i = i + 1;
+				}
+				if (superIdx > 0) {
+					var superLine = lines[superIdx];
+					var reordered:Array<String> = [superLine];
+					var j = 0;
+					while (j < lines.length) {
+						if (j != superIdx) {
+							reordered.push(lines[j]);
+						}
+						j = j + 1;
+					}
+					lines = reordered;
+				}
 			}
-			lines = prefix;
 		}
 		clearFunctionContext();
 		return lines;
@@ -424,7 +448,15 @@ class TsExpr {
 							case _:
 						}
 					} else {
-						switch (IrQueries.follow(subj.ty, view.symtab)) {
+						var recvTy = IrQueries.follow(subj.ty, view.symtab);
+						switch (recvTy) {
+							case TNull(inner):
+								recvTy = IrQueries.follow(inner, view.symtab);
+							case TAbstract(an, params, _) if ((an == "Null" || an == "StdTypes.Null") && params.length == 1):
+								recvTy = IrQueries.follow(params[0], view.symtab);
+							case _:
+						}
+						switch (recvTy) {
 							case TClass(fn, _) if (fn != cls.fullName):
 								out.push(fn + "." + name);
 							case _:
@@ -1818,21 +1850,21 @@ class TsExpr {
 			case BOGtEq:
 				"(" + maybeAssertNonNullNum(lhs, lText) + " >= " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOAnd:
-				"(" + lText + " & " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " & " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOOr:
-				"(" + lText + " | " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " | " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOXor:
-				"(" + lText + " ^ " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " ^ " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOBoolAnd:
 				"(" + lText + " && " + rText + ")";
 			case BOBoolOr:
 				"(" + lText + " || " + rText + ")";
 			case BOShl:
-				"(" + lText + " << " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " << " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOShr:
-				"(" + lText + " >> " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " >> " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOUShr:
-				"(" + lText + " >>> " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " >>> " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOInterval:
 				lText + ".." + rText;
 			case BOArrow:
@@ -2092,7 +2124,7 @@ class TsExpr {
 					case ETypeExpr(enumFull):
 						var en = view.getEnum(enumFull);
 						if (en != null && PolicyQueries.isParameterlessEnum(en)) {
-							var enumLocal = imports.typeName(types.moduleOf(enumFull), en.name);
+							var enumLocal = imports.valueName(types.moduleOf(enumFull), en.name);
 							var items:Array<String> = [];
 							var ci = 0;
 							while (ci < en.ctors.length) {
@@ -2490,6 +2522,7 @@ class TsExpr {
 			restoreSubstArray(scopedLocalNames, savedScoped);
 			return "(" + argParts.join(", ") + "): " + retText + " => {}";
 		}
+		var savedFuncBody = currentFuncBody;
 		prepareLocals(func.body);
 		var savedResultOk = currentResultOk;
 		var savedLambdaResultTy = currentLambdaResultTy;
@@ -2502,6 +2535,7 @@ class TsExpr {
 		var bodyLines = blockLines(PolicyQueries.statementsOf(func.body), 1);
 		currentResultOk = savedResultOk;
 		currentLambdaResultTy = savedLambdaResultTy;
+		currentFuncBody = savedFuncBody;
 		restoreIntArray(mutatedIds, savedMutated);
 		restoreSubstArray(scopedLocalNames, savedScoped);
 		if (bodyLines.length == 0) {
@@ -2916,7 +2950,14 @@ class TsExpr {
 					innerText;
 				}
 			case CKDowncast:
-				"(" + innerText + " as " + types.of(targetTy) + ")";
+				var targetStr = types.of(targetTy);
+				if (PolicyQueries.isNullableType(inner.ty, view.symtab)
+					&& !PolicyQueries.isNullableType(targetTy, view.symtab)
+					&& types.of(inner.ty) == targetStr + " | null") {
+					"(" + innerText + ")!";
+				} else {
+					"(" + innerText + " as " + targetStr + ")";
+				}
 		};
 	}
 
@@ -3162,6 +3203,12 @@ class TsExpr {
 
 	function emitPayloadEnumToString(text:String, en:IrEnumDecl, narrowed:Null<String>):String {
 		var ctors = PolicyQueries.sortedEnumCtors(en);
+		if (narrowed == null && StringTools.startsWith(text, '{ kind: "')) {
+			var qEnd = text.indexOf('"', 9);
+			if (qEnd > 9) {
+				narrowed = text.substr(9, qEnd - 9);
+			}
+		}
 		if (narrowed != null) {
 			var ctor = findEnumCtor(en, narrowed);
 			if (ctor != null) {

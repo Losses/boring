@@ -681,6 +681,8 @@ class TsDecl {
 		switch (IrQueries.follow(ty, view.symtab)) {
 			case TInt(_):
 				lines.push('${indent}if (${left} !== ${right}) return ${left} - ${right};');
+			case TFloat(_):
+				lines.push('${indent}if (${left} !== ${right}) { if (Number.isNaN(${left})) return Number.isNaN(${right}) ? 0 : 1; if (Number.isNaN(${right})) return -1; return ${left} < ${right} ? -1 : 1; }');
 			case TBool:
 				lines.push('${indent}if (${left} !== ${right}) return ${left} ? 1 : -1;');
 			case TString:
@@ -710,7 +712,7 @@ class TsDecl {
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					lines.push('${indent}if (${left} !== ${right}) return ${left} < ${right} ? -1 : 1;');
-				} else if (fullName == "Array" && params.length == 1) {
+				} else if ((fullName == "Array" || fullName == "std.ReadOnlyArray") && params.length == 1) {
 					emitLexicographicComparison(lines, helpers, params[0], left, right, name, depth, indent);
 				} else if (fullName == "std.HashMap") {
 					lines.push('${indent}{ let _neq = ${left}.size !== ${right}.size; if (!_neq) { for (const [mk, mv] of ${left}) { if (!${right}.has(mk) || ${right}.get(mk) !== mv) { _neq = true; break; } } } if (_neq) return 1; }');
@@ -1043,6 +1045,9 @@ class TsDecl {
 		var vis = field.isPublic ? "public"
 			: (IrView.hasMeta(field.meta, ":allow") || exprHooks.hasCrossClassPrivateAccess(moduleName, cls.name, field.name)) ? "" : "private";
 		var ro = field.isFinal && !TsStringBufParams.isStringBufType(field.ty, view.symtab) ? "readonly " : "";
+		if (field.init != null && !ctorAssignsField(cls.ctor, field.name)) {
+			return ['  $vis ${ro}${field.name}: ${types.of(field.ty)} = ${exprHooks.rawExpression(field.init)};'];
+		}
 		var bang = (!field.isFinal && !ctorAssignsField(cls.ctor, field.name)) ? "!" : "";
 		return ['  $vis ${ro}${field.name}${bang}: ${types.of(field.ty)};'];
 	}

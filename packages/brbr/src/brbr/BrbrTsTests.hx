@@ -67,6 +67,7 @@ class BrbrTsTests {
 		testNonStaticFlagResultAndStdCall();
 		testSortedTablesAndResultTagAndUString();
 		testWave4uc5gFixes();
+		testWave4uc5hFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1656,6 +1657,417 @@ class BrbrTsTests {
 			assert(contains(ts, "let chosen!: string;"), "non-nullable let x = null emits definite assignment");
 			assert(contains(ts, "export function compareFlag(a: Flag, b: Flag): number"), "emits compareFlag for @:dataClass with TBool");
 			assert(contains(ts, "if (a.active !== b.active) return a.active ? 1 : -1;"), "TBool comparator emits !== ternary");
+		}
+	}
+
+	static function testWave4uc5hFixes():Void {
+		var sp = span(0, 1);
+		var baseErrCls:IrClassDecl = {
+			typeId: 201,
+			fullName: "haxe.Exception",
+			pack: ["haxe"],
+			name: "Exception",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var argVar:IrVar = {
+			id: 1,
+			name: "msg",
+			ty: TString,
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var thisEx:IrExpr = {
+			kind: EConst(ICThis),
+			ty: TClass("sample.MyErr", []),
+			span: sp,
+			floatRole: FRNone,
+			useMode: UMRead
+		};
+		var exCtorBody:IrExpr = {
+			kind: EBlock([
+				{
+					kind: EBinOp(BOAssign, {kind: EField(thisEx, "detail", false), ty: TString, span: sp, floatRole: FRNone, useMode: UMWrite}, {kind: ELocal(argVar), ty: TString, span: sp, floatRole: FRNone, useMode: UMRead}),
+					ty: TString,
+					span: sp,
+					floatRole: FRNone,
+					useMode: UMNone
+				},
+				{
+					kind: ECall({kind: EConst(ICSuper), ty: TFn([], TVoid), span: sp, floatRole: FRNone, useMode: UMRead}, [{kind: ELocal(argVar), ty: TString, span: sp, floatRole: FRNone, useMode: UMRead}]),
+					ty: TVoid,
+					span: sp,
+					floatRole: FRNone,
+					useMode: UMNone
+				}
+			]),
+			ty: TVoid,
+			span: sp,
+			floatRole: FRNone,
+			useMode: UMNone
+		};
+		var exCls:IrClassDecl = {
+			typeId: 202,
+			fullName: "sample.MyErr",
+			pack: ["sample"],
+			name: "MyErr",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: TClass("haxe.Exception", []),
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "msg", ty: TString, isOptional: false}], TVoid),
+				kind: IFKMethod({args: [argVar], retTy: TVoid, body: exCtorBody, span: sp}),
+				init: null,
+				declOrder: 1,
+				span: sp
+			},
+			fields: [
+				{
+					name: "detail",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TString,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "items",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TClass("Array", [TString]),
+					kind: IFKVar(true, false),
+					init: {kind: EArrayDecl([]), ty: TClass("Array", [TString]), span: sp, floatRole: FRNone, useMode: UMRead},
+					declOrder: 2,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 1,
+			span: sp
+		};
+
+		var floatDataCls:IrClassDecl = {
+			typeId: 203,
+			fullName: "sample.Metric",
+			pack: ["sample"],
+			name: "Metric",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "score",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFloat(FRNone),
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 2,
+			span: sp
+		};
+
+		var nonKeyInner:IrClassDecl = {
+			typeId: 204,
+			fullName: "sample.Opaque",
+			pack: ["sample"],
+			name: "Opaque",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 3,
+			span: sp
+		};
+
+		var badDataChild:IrClassDecl = {
+			typeId: 205,
+			fullName: "sample.BadChild",
+			pack: ["sample"],
+			name: "BadChild",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "inner",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TClass("sample.Opaque", []),
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 4,
+			span: sp
+		};
+
+		var badDataParent:IrClassDecl = {
+			typeId: 206,
+			fullName: "sample.BadParent",
+			pack: ["sample"],
+			name: "BadParent",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "child",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TClass("sample.BadChild", []),
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 5,
+			span: sp
+		};
+
+		var codeArg:IrVar = {
+			id: 10,
+			name: "code",
+			ty: TNull(TInt(32)),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var castArg:IrVar = {
+			id: 11,
+			name: "maybe",
+			ty: TNull(TString),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp
+		};
+		var helperCls:IrClassDecl = {
+			typeId: 207,
+			fullName: "sample.Helpers",
+			pack: ["sample"],
+			name: "Helpers",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "shift",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "code", ty: TNull(TInt(32)), isOptional: false}], TInt(32)),
+					kind: IFKMethod({
+						args: [codeArg],
+						retTy: TInt(32),
+						body: {
+							kind: EReturn({
+								kind: EBinOp(
+									BOShr,
+									{kind: ELocal(codeArg), ty: TNull(TInt(32)), span: sp, floatRole: FRNone, useMode: UMRead},
+									{kind: EConst(ICInt(4)), ty: TInt(32), span: sp, floatRole: FRNone, useMode: UMRead}
+								),
+								ty: TInt(32),
+								span: sp,
+								floatRole: FRNone,
+								useMode: UMRead
+							}),
+							ty: TInt(32),
+							span: sp,
+							floatRole: FRNone,
+							useMode: UMNone
+						},
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "unwrapStr",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "maybe", ty: TNull(TString), isOptional: false}], TString),
+					kind: IFKMethod({
+						args: [castArg],
+						retTy: TString,
+						body: {
+							kind: EReturn({
+								kind: ECast({kind: ELocal(castArg), ty: TNull(TString), span: sp, floatRole: FRNone, useMode: UMRead}, TString, CKDowncast),
+								ty: TString,
+								span: sp,
+								floatRole: FRNone,
+								useMode: UMRead
+							}),
+							ty: TString,
+							span: sp,
+							floatRole: FRNone,
+							useMode: UMNone
+						},
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 6,
+			span: sp
+		};
+
+		var arrayExtern:IrClassDecl = {
+			typeId: 2,
+			fullName: "Array",
+			pack: [],
+			name: "Array",
+			meta: [{name: ":native", params: ["Array"]}],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [{name: "T", ownerId: 2, constraints: []}],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 7,
+			span: sp
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Wave4uc5h", [
+			IDClass(baseErrCls),
+			IDClass(exCls),
+			IDClass(floatDataCls),
+			IDClass(nonKeyInner),
+			IDClass(badDataChild),
+			IDClass(badDataParent),
+			IDClass(helperCls),
+			IDClass(arrayExtern)
+		]));
+		assert(out.res.ok, "Wave4uc5h pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Wave4uc5h.ts");
+		assert(ts != null, "emits sample/Wave4uc5h.ts");
+		if (ts != null) {
+			var superPos = ts.indexOf("super(msg);");
+			var detailPos = ts.indexOf("this.detail = msg;");
+			assert(superPos >= 0 && detailPos > superPos, "exception ctor hoists super(...) before this assignment");
+			assert(contains(ts, "public readonly items: string[] = [];"), "instance field emits initializer when not assigned in ctor");
+			assert(contains(ts, "export function compareMetric(a: Metric, b: Metric): number"), "emits compareMetric for @:dataClass with TFloat");
+			assert(contains(ts, "Number.isNaN(a.score)"), "TFloat comparator handles NaN deterministically");
+			assert(!contains(ts, "compareBadParent"), "does not emit compareBadParent when nested @:dataClass is non-comparable");
+			assert(contains(ts, "((code)! >> 4)"), "bitwise shift unwraps nullable operand");
+			assert(contains(ts, "(maybe)!") && !contains(ts, "as string"), "CKDowncast from T | null to T emits non-null assertion");
 		}
 	}
 }

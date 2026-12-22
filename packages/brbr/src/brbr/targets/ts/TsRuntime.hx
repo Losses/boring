@@ -223,6 +223,12 @@ export function lpad(s: string, c: string, l: number): string {
   return out;
 }
 
+export function isSpace(s: string, pos: number): boolean {
+  if (pos < 0 || pos >= s.length) return false;
+  const c = s.charCodeAt(pos);
+  return (c > 8 && c < 14) || c === 32;
+}
+
 export type SortedTableCompare<K> = (left: K, right: K) => number;
 
 export function compareSortedInts(a: number, b: number): number {

@@ -311,15 +311,24 @@ class TsType {
 	}
 
 	public static function canEmitDataClassComparator(cls:IrClassDecl, symtab:IrSymtab):Bool {
+		var visited:Array<String> = [];
+		return canEmitDataClassComparatorInner(cls, symtab, visited);
+	}
+
+	static function canEmitDataClassComparatorInner(cls:IrClassDecl, symtab:IrSymtab, visited:Array<String>):Bool {
 		if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
 			return false;
 		}
+		if (visited.indexOf(cls.fullName) >= 0) {
+			return true;
+		}
+		visited.push(cls.fullName);
 		var i = 0;
 		while (i < cls.fields.length) {
 			var f:IrField = cls.fields[i];
 			switch (f.kind) {
 				case IFKVar(_, _) if (!isGetterOnlyProperty(cls, f)):
-					if (!isDataClassFieldKey(f.ty, symtab)) {
+					if (!isDataClassFieldKeyInner(f.ty, symtab, visited)) {
 						return false;
 					}
 				case _:
@@ -330,33 +339,38 @@ class TsType {
 	}
 
 	public static function isDataClassFieldKey(t:IrType, symtab:IrSymtab):Bool {
+		var visited:Array<String> = [];
+		return isDataClassFieldKeyInner(t, symtab, visited);
+	}
+
+	static function isDataClassFieldKeyInner(t:IrType, symtab:IrSymtab, visited:Array<String>):Bool {
 		return switch (IrQueries.follow(t, symtab)) {
-			case TInt(_), TString, TBool:
+			case TInt(_), TFloat(_), TString, TBool:
 				true;
 			case TNull(inner):
-				isDataClassFieldKey(inner, symtab);
+				isDataClassFieldKeyInner(inner, symtab, visited);
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeyInner(params[0], symtab, visited);
 				} else if (fullName == "std.ReadOnlyArray" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeyInner(params[0], symtab, visited);
 				} else {
 					false;
 				}
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
-				} else if (fullName == "Array" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+				} else if ((fullName == "Array" || fullName == "std.ReadOnlyArray") && params.length == 1) {
+					isDataClassFieldKeyInner(params[0], symtab, visited);
 				} else if (fullName == "std.SortedSet" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeyInner(params[0], symtab, visited);
 				} else if (fullName == "std.SortedMap" && params.length == 2) {
-					isDataClassFieldKey(params[0], symtab) && isDataClassFieldKey(params[1], symtab);
+					isDataClassFieldKeyInner(params[0], symtab, visited) && isDataClassFieldKeyInner(params[1], symtab, visited);
 				} else if (fullName == "std.HashMap" && params.length == 2) {
-					isDataClassFieldKey(params[0], symtab) && isDataClassFieldKey(params[1], symtab);
+					isDataClassFieldKeyInner(params[0], symtab, visited) && isDataClassFieldKeyInner(params[1], symtab, visited);
 				} else {
 					var cls = symtab.findClass(fullName);
-					cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
+					cls != null && canEmitDataClassComparatorInner(cls, symtab, visited);
 				}
 			case TEnum(fullName, _):
 				var en = symtab.findEnum(fullName);
