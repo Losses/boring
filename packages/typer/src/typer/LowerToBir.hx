@@ -1312,6 +1312,12 @@ class LowerToBir {
 		if (name.length == 0 || name.indexOf(".") >= 0 || st.declaredNames.exists(name)) {
 			return null;
 		}
+		// Never rewrite an identifier whose resolved type is already a non-enum
+		// type (for example builtin stdlib `Math` when an unrelated enum declares
+		// a constructor also named `Math`).
+		if (isNonEnumTypeRef(exprTy)) {
+			return null;
+		}
 		var tyOwner = extractEnumFullNameFromTy(exprTy);
 		if (tyOwner != null) {
 			return tyOwner;
@@ -1354,7 +1360,18 @@ class LowerToBir {
 				i = i + 1;
 			}
 		}
-		return candidates[0];
+		return null;
+	}
+
+	static function isNonEnumTypeRef(ty:Ty):Bool {
+		return switch (TyUtil.followMono(ty)) {
+			case TyTypeRef(inner):
+				switch (TyUtil.followMono(inner)) {
+					case TyEnum(_, _), TyMono(_), TyDynamic(_): false;
+					case _: true;
+				}
+			case _: false;
+		};
 	}
 
 	static function extractEnumFullNameFromTy(ty:Ty):Null<String> {

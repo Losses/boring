@@ -4973,7 +4973,7 @@ class Typer implements TypeHierarchy {
 		var retOkTy = curRet != null ? unwrapResultOkType(curRet) : resolvedOk;
 		var retResultTy = Ty.TyEnum("std.Result", [retOkTy, errOutTy]);
 		var errCtorTy = Ty.TyFn([{name: "error", ty: errOutTy, isOptional: false}], retResultTy);
-		var errCtorRef = mkExpr(TypedExprKind.TField(mkExpr(TypedExprKind.TTypeExpr("std.Result"), retResultTy, sp), "Err", false), errCtorTy, sp);
+		var errCtorRef = mkExpr(TypedExprKind.TField(mkExpr(TypedExprKind.TTypeExpr("std.Result"), Ty.TyTypeRef(retResultTy), sp), "Err", true), errCtorTy, sp);
 		var errCall = mkExpr(TypedExprKind.TCall(errCtorRef, [errPayload]), retResultTy, sp);
 		var errRet = mkExpr(TypedExprKind.TReturn(errCall), Ty.TyVoid, sp);
 		var errCase:TypedSwitchCase = {
@@ -5284,8 +5284,8 @@ class Typer implements TypeHierarchy {
 					callExpr;
 				};
 			} else if (shouldCallStdStringOnField(fTy)) {
-				var stdRef = mkExpr(TypedExprKind.TTypeExpr("Std"), Ty.TyClass("Std", []), sp);
-				var stdStrFn = mkExpr(TypedExprKind.TField(stdRef, "string", false), Ty.TyFn([{name: "s", ty: fTy, isOptional: false}], Ty.TyString), sp);
+				var stdRef = mkExpr(TypedExprKind.TTypeExpr("Std"), Ty.TyTypeRef(Ty.TyClass("Std", [])), sp);
+				var stdStrFn = mkExpr(TypedExprKind.TField(stdRef, "string", true), Ty.TyFn([{name: "s", ty: fTy, isOptional: false}], Ty.TyString), sp);
 				var stdCall = mkExpr(TypedExprKind.TCall(stdStrFn, [read]), Ty.TyString, sp);
 				formatted = if (isNullable) {
 					var isNull = mkExpr(TypedExprKind.TBinOp(BinOp.BOEq, read, mkExpr(TypedExprKind.TConst(TypedConst.TCNull), fTy, sp)), Ty.TyBool, sp);

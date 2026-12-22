@@ -73,6 +73,7 @@ class TyperTests {
 		testUnicodePropertyTablesBuildLowering();
 		testHyphenationTablesBuildLowering();
 		testParagraphRequestFieldsMacroBuildLowering();
+		testStaticFlagAndMathNotShadowedByEnumCtor();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2437,6 +2438,124 @@ class TyperTests {
 			case Ok(_): assertTrue(true, "ParagraphRequestFieldsMacro IR passes BirVerify");
 			case Err(msg): assertTrue(false, "ParagraphRequestFieldsMacro BirVerify failed: " + msg);
 		}
+	}
+
+	static function irExprHasTypeExprField(e:IrExpr, targetName:String, fieldName:String, wantStatic:Bool):Bool {
+		return switch (e.kind) {
+			case EField(target, fn, isStatic):
+				var matchSelf = switch (target.kind) {
+					case ETypeExpr(tn): tn == targetName && fn == fieldName && isStatic == wantStatic;
+					case _: false;
+				};
+				matchSelf || irExprHasTypeExprField(target, targetName, fieldName, wantStatic);
+			case ECall(callee, args):
+				var found = irExprHasTypeExprField(callee, targetName, fieldName, wantStatic);
+				var ai = 0;
+				while (!found && ai < args.length) {
+					found = irExprHasTypeExprField(args[ai], targetName, fieldName, wantStatic);
+					ai = ai + 1;
+				}
+				found;
+			case EBlock(stmts):
+				var found = false;
+				var si = 0;
+				while (!found && si < stmts.length) {
+					found = irExprHasTypeExprField(stmts[si], targetName, fieldName, wantStatic);
+					si = si + 1;
+				}
+				found;
+			case EVar(_, init):
+				init != null ? irExprHasTypeExprField(init, targetName, fieldName, wantStatic) : false;
+			case EReturn(v):
+				v != null ? irExprHasTypeExprField(v, targetName, fieldName, wantStatic) : false;
+			case EIf(c, t, el):
+				irExprHasTypeExprField(c, targetName, fieldName, wantStatic)
+				|| irExprHasTypeExprField(t, targetName, fieldName, wantStatic)
+				|| (el != null && irExprHasTypeExprField(el, targetName, fieldName, wantStatic));
+			case EBinOp(_, l, r):
+				irExprHasTypeExprField(l, targetName, fieldName, wantStatic)
+				|| irExprHasTypeExprField(r, targetName, fieldName, wantStatic);
+			case ESwitch(subj, cases, def, _):
+				var found = irExprHasTypeExprField(subj, targetName, fieldName, wantStatic);
+				var ci = 0;
+				while (!found && ci < cases.length) {
+					found = irExprHasTypeExprField(cases[ci].body, targetName, fieldName, wantStatic);
+					ci = ci + 1;
+				}
+				found || (def != null && irExprHasTypeExprField(def, targetName, fieldName, wantStatic));
+			case _:
+				false;
+		};
+	}
+
+	static function testStaticFlagAndMathNotShadowedByEnumCtor():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools {",
+			"    public static function propagate<T, E>(e:Result<T, E>):T { return switch (e) { case Ok(v): v; case Err(_): throw 0; }; }",
+			"}"
+		].join("\n");
+		var enumSrc = [
+			"package demo.font;",
+			"enum BaselineClass {",
+			"    Alphabetic;",
+			"    Math;",
+			"}"
+		].join("\n");
+		var useSrc = [
+			"package demo.calc;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class Calc {",
+			"    public static function bump(r:Result<Float, String>):Result<Float, String> {",
+			"        var v = ResultTools.propagate(r);",
+			"        return Ok(Math.max(v, Math.floor(v)));",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast0 = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), diags);
+		var ast1 = parseSource(enumSrc, "demo/font/BaselineClass.hx", new HashMap<String, String>(), diags);
+		var ast2 = parseSource(useSrc, "demo/calc/Calc.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast0, ast1, ast2], diags);
+		var ir = LowerToBir.lower(prog);
+		var sawResultErrStatic = false;
+		var sawResultErrNonStatic = false;
+		var sawMathMaxStatic = false;
+		var sawBaselineMath = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var mod = ir.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						if (cls.fullName == "demo.calc.Calc") {
+							var allFields = cls.fields.concat(cls.statics);
+							var fi = 0;
+							while (fi < allFields.length) {
+								switch (allFields[fi].kind) {
+									case IFKMethod(fn):
+										if (fn.body != null) {
+											if (irExprHasTypeExprField(fn.body, "std.Result", "Err", true)) sawResultErrStatic = true;
+											if (irExprHasTypeExprField(fn.body, "std.Result", "Err", false)) sawResultErrNonStatic = true;
+											if (irExprHasTypeExprField(fn.body, "Math", "max", true)) sawMathMaxStatic = true;
+											if (irExprHasTypeExprField(fn.body, "demo.font.BaselineClass", "Math", true)) sawBaselineMath = true;
+										}
+									case _:
+								}
+								fi = fi + 1;
+							}
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawResultErrStatic && !sawResultErrNonStatic, "propagate() lowers std.Result.Err with isStatic=true");
+		assertTrue(sawMathMaxStatic && !sawBaselineMath, "Math.max is not shadowed by unrelated enum constructor BaselineClass.Math");
 	}
 
 	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {
