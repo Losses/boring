@@ -1222,7 +1222,31 @@ class Typer implements TypeHierarchy {
 		});
 	}
 
+	function pushSynthStaticIntConst(statics:Array<TypedField>, name:String, value:Int, isPublic:Bool, span:Span):Void {
+		if (hasTypedFieldNamed(statics, name)) return;
+		statics.push({
+			name: name,
+			meta: [],
+			isPublic: isPublic,
+			isStatic: true,
+			isFinal: true,
+			isInline: true,
+			isMacro: false,
+			isOverride: false,
+			isExtern: false,
+			ty: Ty.TyInt,
+			kind: TypedFieldKind.TFKVar(true, false),
+			init: mkExpr(TypedExprKind.TConst(TypedConst.TCInt(value)), Ty.TyInt, span),
+			declOrder: statics.length + 1,
+			span: span
+		});
+	}
+
 	function pushSynthDataTableVar(statics:Array<TypedField>, name:String, values:Null<Array<Int>>, span:Span):Void {
+		pushSynthDataTableVarWithVis(statics, name, values, true, span);
+	}
+
+	function pushSynthDataTableVarWithVis(statics:Array<TypedField>, name:String, values:Null<Array<Int>>, isPublic:Bool, span:Span):Void {
 		if (hasTypedFieldNamed(statics, name)) return;
 		var arrTy = Ty.TyClass("Array", [Ty.TyInt]);
 		var initExpr:Null<TypedExpr> = null;
@@ -1238,6 +1262,37 @@ class Typer implements TypeHierarchy {
 		statics.push({
 			name: name,
 			meta: [{name: ":dataTable", isColon: true, params: [], span: span}],
+			isPublic: isPublic,
+			isStatic: true,
+			isFinal: true,
+			isInline: false,
+			isMacro: false,
+			isOverride: false,
+			isExtern: false,
+			ty: arrTy,
+			kind: TypedFieldKind.TFKVar(true, false),
+			init: initExpr,
+			declOrder: statics.length + 1,
+			span: span
+		});
+	}
+
+	function pushSynthStaticStringArrayVar(statics:Array<TypedField>, name:String, values:Null<Array<String>>, span:Span):Void {
+		if (hasTypedFieldNamed(statics, name)) return;
+		var arrTy = Ty.TyClass("Array", [Ty.TyString]);
+		var initExpr:Null<TypedExpr> = null;
+		if (values != null) {
+			var elems:Array<TypedExpr> = [];
+			var i = 0;
+			while (i < values.length) {
+				elems.push(mkExpr(TypedExprKind.TConst(TypedConst.TCString(values[i])), Ty.TyString, span));
+				i = i + 1;
+			}
+			initExpr = mkExpr(TypedExprKind.TArrayDecl(elems), arrTy, span);
+		}
+		statics.push({
+			name: name,
+			meta: [],
 			isPublic: true,
 			isStatic: true,
 			isFinal: true,
@@ -1251,6 +1306,36 @@ class Typer implements TypeHierarchy {
 			declOrder: statics.length + 1,
 			span: span
 		});
+	}
+
+	function extractTypedefAnonFieldNames(fullName:String, span:Span):Null<Array<String>> {
+		var i = 0;
+		while (i < this.pendingTypedefs.length) {
+			var pt = this.pendingTypedefs[i];
+			if (pt.typed.fullName == fullName) {
+				var cur = pt.decl.target;
+				while (true) {
+					switch (cur) {
+						case TRParent(inner, _):
+							cur = inner;
+						case TRAnon(fields, _):
+							var names:Array<String> = [];
+							var fi = 0;
+							while (fi < fields.length) {
+								names.push(fields[fi].name);
+								fi = fi + 1;
+							}
+							return names;
+						case TRPath(_, _, _, _, _), TRFunction(_, _, _, _), TRIntersection(_, _), TROptional(_, _):
+							reportDataTableError(fullName + " must resolve to an anonymous type", span);
+							return null;
+					}
+				}
+			}
+			i = i + 1;
+		}
+		reportDataTableError("Typedef not found: " + fullName, span);
+		return null;
 	}
 
 	function reportDataTableError(msg:String, span:Span):Void {
@@ -1520,21 +1605,67 @@ class Typer implements TypeHierarchy {
 				}
 			}
 		} else if (fnName == "UnicodePropertyTables.build") {
-			pushSynthStaticVar(statics, "ASCII", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "DATA", Ty.TyClass("Array", [Ty.TyInt]), span);
-			pushSynthStaticVar(statics, "ENDS", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "GROUPS", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "IDS", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "OFFSETS", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "PAGES", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "PROPERTIES", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "SCRIPTS", Ty.TyInt, span);
-			pushSynthStaticVar(statics, "SCRIPT_IDS", Ty.TyInt, span);
+			var readFailed = false;
+			var result = BuildTableLowering.buildUnicodePropertyTables(function(dataPath:String):Null<String> {
+				var content = readDataTableFile(dataPath, sourceFilePath, span);
+				if (content == null) readFailed = true;
+				return content;
+			});
+			if (readFailed) {
+				pushSynthStaticIntConst(statics, "GROUPS", 0, false, span);
+				pushSynthStaticIntConst(statics, "PAGES", 0, false, span);
+				pushSynthStaticIntConst(statics, "OFFSETS", 0, false, span);
+				pushSynthStaticIntConst(statics, "ASCII", 0, false, span);
+				pushSynthStaticIntConst(statics, "ENDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "IDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "PROPERTIES", 0, false, span);
+				pushSynthStaticIntConst(statics, "SCRIPT_IDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "SCRIPTS", 0, false, span);
+				pushSynthDataTableVarWithVis(statics, "DATA", null, false, span);
+			} else if (result.error != null) {
+				reportDataTableError(result.error, span);
+				pushSynthStaticIntConst(statics, "GROUPS", 0, false, span);
+				pushSynthStaticIntConst(statics, "PAGES", 0, false, span);
+				pushSynthStaticIntConst(statics, "OFFSETS", 0, false, span);
+				pushSynthStaticIntConst(statics, "ASCII", 0, false, span);
+				pushSynthStaticIntConst(statics, "ENDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "IDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "PROPERTIES", 0, false, span);
+				pushSynthStaticIntConst(statics, "SCRIPT_IDS", 0, false, span);
+				pushSynthStaticIntConst(statics, "SCRIPTS", 0, false, span);
+				pushSynthDataTableVarWithVis(statics, "DATA", null, false, span);
+			} else {
+				var oi = 0;
+				while (oi < result.offsets.length) {
+					var off = result.offsets[oi];
+					pushSynthStaticIntConst(statics, off.name, off.value, false, span);
+					oi = oi + 1;
+				}
+				pushSynthDataTableVarWithVis(statics, "DATA", result.data, false, span);
+			}
 		} else if (fnName == "HyphenationTables.texPatternFields") {
-			pushSynthStaticVar(statics, "EXCEPTION_UNITS", Ty.TyClass("Array", [Ty.TyInt]), span);
-			pushSynthStaticVar(statics, "PATTERN_UNITS", Ty.TyClass("Array", [Ty.TyInt]), span);
+			var texPath = args.length >= 1 ? extractStringLit(args[0]) : null;
+			var patternUnits:Null<Array<Int>> = null;
+			var exceptionUnits:Null<Array<Int>> = null;
+			if (texPath != null) {
+				var content = readDataTableFile(texPath, sourceFilePath, span);
+				if (content != null) {
+					var result = BuildTableLowering.buildHyphenationTables(content, texPath);
+					if (result.error != null) {
+						reportDataTableError(result.error, span);
+					} else {
+						patternUnits = result.patternUnits;
+						exceptionUnits = result.exceptionUnits;
+					}
+				}
+			} else {
+				reportDataTableError("HyphenationTables.texPatternFields requires a string literal path", span);
+			}
+			pushSynthDataTableVar(statics, "PATTERN_UNITS", patternUnits, span);
+			pushSynthDataTableVar(statics, "EXCEPTION_UNITS", exceptionUnits, span);
 		} else if (fnName == "org.tiqian.protocol.ParagraphRequestFieldsMacro.build" || fnName == "ParagraphRequestFieldsMacro.build") {
-			pushSynthStaticVar(statics, "NAMES", Ty.TyClass("Array", [Ty.TyString]), span);
+			var names = extractTypedefAnonFieldNames("org.tiqian.protocol.ParagraphRequest", span);
+			pushSynthStaticStringArrayVar(statics, "NAMES", names, span);
 		}
 	}
 

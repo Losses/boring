@@ -70,6 +70,9 @@ class TyperTests {
 		testGuardedAndTupleSwitchLowering();
 		testAbstractCtorInModuleLowering();
 		testDataTablesBuildLowering();
+		testUnicodePropertyTablesBuildLowering();
+		testHyphenationTablesBuildLowering();
+		testParagraphRequestFieldsMacroBuildLowering();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2291,6 +2294,148 @@ class TyperTests {
 		switch (bir.BirVerify.verifyProgram(ir)) {
 			case Ok(_): assertTrue(true, "DataTables lowered IR passes BirVerify");
 			case Err(msg): assertTrue(false, "DataTables BirVerify failed: " + msg);
+		}
+	}
+
+	static function testUnicodePropertyTablesBuildLowering():Void {
+		var files = new HashMap<String, String>();
+		files.set("engine-haxe/data/line-break-class-ranges.txt", "# synth\n0041 005A 0002\n0061 007A 0002\n");
+		files.set("engine-haxe/data/grapheme-break-ranges.txt", "0041 005A 0001\n");
+		files.set("engine-haxe/data/font-script-class-ranges.txt", "0041 007A 0001\n");
+		files.set("engine-haxe/data/latin-uppercase-ranges.txt", "0041 005A 0001\n");
+		files.set("engine-haxe/data/script-ranges.txt", "0041 007A 4C61746E\n");
+		var res = BuildTableLowering.buildUnicodePropertyTables(function(p:String):Null<String> {
+			return files.get(p);
+		});
+		assertTrue(res.error == null, "UnicodePropertyTables synth build succeeds");
+		assertTrue(res.offsets.length == 9, "UnicodePropertyTables emits 9 column offsets");
+		assertTrue(res.offsets[0].name == "GROUPS" && res.offsets[0].value == 0, "UnicodePropertyTables GROUPS starts at 0");
+		assertTrue(res.data.length > 0, "UnicodePropertyTables DATA is non-empty");
+		var scriptsOff = res.offsets[8].value;
+		assertTrue(res.data[scriptsOff] == 0 && res.data[scriptsOff + 1] == 0x4C61746E, "UnicodePropertyTables SCRIPTS records Latn tag");
+
+		var badFiles = new HashMap<String, String>();
+		badFiles.set("engine-haxe/data/line-break-class-ranges.txt", "0041 005A 0002\n0050 0060 0003\n");
+		var badRes = BuildTableLowering.buildUnicodePropertyTables(function(p:String):Null<String> {
+			return badFiles.get(p);
+		});
+		assertTrue(badRes.error != null, "UnicodePropertyTables rejects overlapping range");
+	}
+
+	static function testHyphenationTablesBuildLowering():Void {
+		var tex = [
+			"% comment line",
+			"\\patterns{",
+			"  .ach4 % inline comment",
+			"  ab1c",
+			"  ab2c",
+			"}",
+			"\\hyphenation{",
+			"  As-so-ciate",
+			"  ta-ble",
+			"}"
+		].join("\n");
+		var res = BuildTableLowering.buildHyphenationTables(tex, "synth.tex");
+		assertTrue(res.error == null, "HyphenationTables synth build succeeds");
+		assertTrue(res.patternUnits.length > 0, "HyphenationTables PATTERN_UNITS non-empty");
+		assertTrue(res.exceptionUnits.length > 0, "HyphenationTables EXCEPTION_UNITS non-empty");
+		var patStr = decodeUnits(res.patternUnits);
+		var excStr = decodeUnits(res.exceptionUnits);
+		assertTrue(patStr == ".ach4\nab2c", "HyphenationTables sorts patterns and later token wins");
+		assertTrue(excStr == "as-so-ciate\nta-ble", "HyphenationTables lowercases and sorts exceptions");
+
+		var badDigits = BuildTableLowering.buildHyphenationTables("\\patterns{ a12b }", "bad.tex");
+		assertTrue(badDigits.error != null, "HyphenationTables rejects adjacent level digits");
+		var badAscii = BuildTableLowering.buildHyphenationTables("\\patterns{ caf\u00e9 }", "bad2.tex");
+		assertTrue(badAscii.error != null, "HyphenationTables rejects non-ASCII");
+	}
+
+	static function decodeUnits(units:Array<Int>):String {
+		var buf = new std.StringBuf();
+		var i = 0;
+		while (i < units.length) {
+			buf.addChar(units[i]);
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
+	static function testParagraphRequestFieldsMacroBuildLowering():Void {
+		var reqSrc = [
+			"package org.tiqian.protocol;",
+			"typedef ParagraphRequest = {",
+			"    var zebra:String;",
+			"    var alpha:Int;",
+			"    var middle:Bool;",
+			"}"
+		].join("\n");
+		var fieldsSrc = [
+			"package org.tiqian.protocol;",
+			"@:build(org.tiqian.protocol.ParagraphRequestFieldsMacro.build())",
+			"class ParagraphRequestFields {",
+			"    public static function first():String { return NAMES[0]; }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast1 = parseSource(reqSrc, "org/tiqian/protocol/ParagraphRequest.hx", new HashMap<String, String>(), diags);
+		var ast2 = parseSource(fieldsSrc, "org/tiqian/protocol/ParagraphRequestFields.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast1, ast2], diags);
+		var errCount = 0;
+		var di = 0;
+		while (di < diags.length) {
+			if (diags[di].severity == typer.Source.DiagSeverity.DSError) errCount = errCount + 1;
+			di = di + 1;
+		}
+		assertTrue(errCount == 0, "ParagraphRequestFieldsMacro lowering has 0 type errors");
+		var foundNames = false;
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			var ti = 0;
+			while (ti < mod.types.length) {
+				switch (mod.types[ti]) {
+					case TTDClass(cls):
+						if (cls.name == "ParagraphRequestFields") {
+							var si = 0;
+							while (si < cls.statics.length) {
+								var sf = cls.statics[si];
+								if (sf.name == "NAMES" && sf.isFinal && sf.init != null) {
+									switch (sf.init.kind) {
+										case TArrayDecl(elems):
+											if (elems.length == 3) {
+												switch (elems[0].kind) {
+													case TConst(TCString(s0)):
+														if (s0 == "zebra") {
+															switch (elems[1].kind) {
+																case TConst(TCString(s1)):
+																	switch (elems[2].kind) {
+																		case TConst(TCString(s2)):
+																			foundNames = s1 == "alpha" && s2 == "middle";
+																		case _:
+																	}
+																case _:
+															}
+														}
+													case _:
+												}
+											}
+										case _:
+									}
+								}
+								si = si + 1;
+							}
+						}
+					case _:
+				}
+				ti = ti + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(foundNames, "ParagraphRequestFieldsMacro emits NAMES in declaration order");
+		var ir = LowerToBir.lower(prog);
+		switch (bir.BirVerify.verifyProgram(ir)) {
+			case Ok(_): assertTrue(true, "ParagraphRequestFieldsMacro IR passes BirVerify");
+			case Err(msg): assertTrue(false, "ParagraphRequestFieldsMacro BirVerify failed: " + msg);
 		}
 	}
 
