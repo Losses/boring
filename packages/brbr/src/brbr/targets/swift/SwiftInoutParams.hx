@@ -147,7 +147,7 @@ class SwiftInoutParams {
 					case IDClass(cls):
 						if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)
 							&& !StringTools.endsWith(cls.name, "_Impl_")) {
-							collectClassFuncs(mod.name, cls, view.symtab, funcs);
+							collectClassFuncs(moduleOf(cls.fullName), cls, view.symtab, funcs);
 						}
 					case _:
 				}
@@ -249,21 +249,15 @@ class SwiftInoutParams {
 				|| fullName == "haxe.ds.ObjectMap"
 				|| fullName == "haxe.ds.EnumValueMap"
 				|| fullName == "haxe.ds.BalancedTree"
+				|| fullName == "std.HashMap"
+				|| fullName == "HashMap"
 				|| fullName == "Map";
 			case _: false;
 		};
 	}
 
 	static function isStructTypedefType(t:IrType, symtab:IrSymtab):Bool {
-		return switch (t) {
-			case TTypedef(_, _, _, _):
-				switch (IrQueries.follow(t, symtab)) {
-					case TAnon(_, _): true;
-					case _: false;
-				}
-			case TAnon(_, _): true;
-			case _: false;
-		};
+		return false;
 	}
 
 	static function isMutatableValueType(t:IrType, symtab:IrSymtab):Bool {

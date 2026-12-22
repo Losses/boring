@@ -993,9 +993,27 @@ class SwiftDecl {
 		return out;
 	}
 
-	function withParamShadows(head:Array<String>, body:Array<String>, args:Array<IrVar>, depth:Int):Array<String> {
+	function withParamShadows(
+		head:Array<String>,
+		body:Array<String>,
+		args:Array<IrVar>,
+		depth:Int,
+		?cls:IrClassDecl,
+		?f:SwiftMethodEntry
+	):Array<String> {
 		var out = head.copy();
-		var shadows = exprHooks.shadowMutatedParams(args, depth);
+		var shadowArgs:Array<IrVar> = [];
+		var mod = cls != null ? moduleOf(cls.fullName) : "";
+		var ai = 0;
+		while (ai < args.length) {
+			var a = args[ai];
+			var isInout = cls != null && f != null && inoutParams.isMutatingParam(mod, cls.name, f.field.name, a.name, ai);
+			if (!isInout) {
+				shadowArgs.push(a);
+			}
+			ai = ai + 1;
+		}
+		var shadows = exprHooks.shadowMutatedParams(shadowArgs, depth);
 		var si = 0;
 		while (si < shadows.length) {
 			if (body.indexOf(shadows[si]) < 0) {
@@ -1017,7 +1035,7 @@ class SwiftDecl {
 			var isEx = PolicyQueries.exceptionDepth(cls, view.symtab) >= 1;
 			var body = exprHooks.constructorBody(cls, cls.name, f.field, f.func, isEx);
 			var ctorThrows = fallibility.isThrowing(module, cls.name, "new", false) ? " throws" : "";
-			var out = withParamShadows(["    public init" + paramList(cls, f) + ctorThrows + " {"], body, f.func.args, 2);
+			var out = withParamShadows(["    public init" + paramList(cls, f) + ctorThrows + " {"], body, f.func.args, 2, cls, f);
 			out.push("    }");
 			return out;
 		}
@@ -1034,7 +1052,7 @@ class SwiftDecl {
 		var body = decodeBoundaryBody(cls, f, 2);
 		var vis = isInterfaceMethod(cls, f) ? "public " : grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty);
 		var head = "    " + vis + stat + "func " + SwiftNameEscape.escape(f.field.name) + genericStr + paramList(cls, f) + throwsStr + " -> " + ret + " {";
-		var out = withParamShadows([head], body, f.func.args, 2);
+		var out = withParamShadows([head], body, f.func.args, 2, cls, f);
 		out.push("    }");
 		return out;
 	}
@@ -1497,8 +1515,9 @@ class SwiftDecl {
 				}
 				var sorted = fields.copy();
 				sortAnonFields(sorted);
-				var equatable = recordFieldsSupportEquatable(sorted, [], view.symtab) ? ": Equatable" : "";
-				var lines:Array<String> = ["public struct " + emittedName + equatable + " {"];
+				var isEq = recordFieldsSupportEquatable(sorted, [], view.symtab);
+				var equatable = isEq ? ": Equatable" : "";
+				var lines:Array<String> = ["public final class " + emittedName + equatable + " {"];
 				var fi = 0;
 				while (fi < sorted.length) {
 					var f = sorted[fi];
@@ -1524,6 +1543,19 @@ class SwiftDecl {
 					fi = fi + 1;
 				}
 				lines.push("    }");
+				if (isEq) {
+					var eqParts:Array<String> = [];
+					fi = 0;
+					while (fi < sorted.length) {
+						var esc = SwiftNameEscape.escape(sorted[fi].name);
+						eqParts.push("lhs." + esc + " == rhs." + esc);
+						fi = fi + 1;
+					}
+					var eqBody = eqParts.length > 0 ? eqParts.join(" && ") : "true";
+					lines.push("    public static func == (lhs: " + emittedName + ", rhs: " + emittedName + ") -> Bool {");
+					lines.push("        return " + eqBody);
+					lines.push("    }");
+				}
 				lines.push("}");
 				if (isStructKeyCandidate(sorted)) {
 					return lines.join("\n") + "\n\n" + comparatorDecl(def, sorted);

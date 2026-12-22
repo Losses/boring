@@ -729,6 +729,7 @@ public final class BoringArray<Element>: Sequence, Collection {
     }
 
     public var count: Int { return items.count }
+    public var length: Int32 { return Int32(items.count) }
     public var isEmpty: Bool { return items.isEmpty }
     public var first: Element? { return items.first }
     public var last: Element? { return items.last }

@@ -49,6 +49,11 @@ typedef SwiftIntBoolEntry = {
 	value:Bool
 }
 
+typedef SwiftEnumSubjectBinding = {
+	raw:String,
+	tmp:String
+}
+
 typedef SwiftStructLookupFn = String->Null<bir.IrAst.IrTypedefDecl>;
 
 /**
@@ -91,6 +96,7 @@ class SwiftExpr {
 	final declaredLocalIds:Array<Int>;
 	final optionalLocalIds:Array<Int>;
 	final narrowedNonNullKeys:Array<String>;
+	final activeEnumSubjectBindings:Array<SwiftEnumSubjectBinding>;
 
 	public function new(
 		imports:SwiftImports,
@@ -134,6 +140,7 @@ class SwiftExpr {
 		this.declaredLocalIds = [];
 		this.optionalLocalIds = [];
 		this.narrowedNonNullKeys = [];
+		this.activeEnumSubjectBindings = [];
 	}
 
 	public function setStructLookup(fn:Null<SwiftStructLookupFn>):Void {
@@ -205,7 +212,9 @@ class SwiftExpr {
 			var p = args[i];
 			var pName = localNameOf(p);
 			if (mutatedParamNames.indexOf(pName) >= 0 || mutatedVarIds.indexOf(p.id) >= 0) {
-				if (!p.isInout) {
+				var promotedInout = currentClass != null
+					&& inoutParams.isMutatingParam(currentModule, currentClass.name, currentFieldName, p.name, i);
+				if (!p.isInout && !promotedInout) {
 					out.push(pad + "var " + pName + " = " + pName);
 				}
 			}
@@ -428,8 +437,8 @@ class SwiftExpr {
 				containsThrowingCall(operand);
 			case EField(target, _, _):
 				containsThrowingCall(target);
-			case EVar(_, init):
-				init != null && containsThrowingCall(init);
+			case EVar(v, init):
+				init != null && !(SwiftType.isStdResultType(v.ty, view.symtab) && isResultReturningCall(init)) && containsThrowingCall(init);
 			case EBlock(stmts):
 				anyThrows(stmts);
 			case EIf(cond, thenBranch, elseBranch):
@@ -476,8 +485,12 @@ class SwiftExpr {
 					i = i + 1;
 				}
 				false;
-			case EMeta(_, inner), EEnumIndex(inner), EEnumParameter(inner, _, _, _):
+			case EMeta(_, inner):
 				containsThrowingCall(inner);
+			case EEnumIndex(inner):
+				!(SwiftType.isStdResultType(inner.ty, view.symtab) && isResultReturningCall(inner)) && containsThrowingCall(inner);
+			case EEnumParameter(inner, enumFullName, _, _):
+				!(SwiftType.isStdResultEnum(enumFullName) && isResultReturningCall(inner)) && containsThrowingCall(inner);
 			case EFunction(_):
 				false;
 		};
@@ -689,6 +702,17 @@ class SwiftExpr {
 					return [pad + "throw BoringThrownErr(payload: " + expr(ctor.arg) + ", origin: " + quoteSwiftString(origin) + ")"];
 				}
 			}
+			if (SwiftType.isStdResultType(value.ty, view.symtab) && !isResultReturningCall(value)) {
+				imports.runtime("BoringResult");
+				imports.runtime("BoringThrownErr");
+				var origin = currentModule + (currentClass != null ? "." + currentClass.name : "");
+				return [
+					pad + "switch " + expr(value) + " {",
+					pad + "case .ok(let _v): return _v",
+					pad + "case .err(let _e): throw BoringThrownErr(payload: _e, origin: " + quoteSwiftString(origin) + ")",
+					pad + "}"
+				];
+			}
 			var retText = coerceToDest(value, resultRet.ok, DestinationRole.Return("return"));
 			return [pad + "return " + retText];
 		}
@@ -811,7 +835,7 @@ class SwiftExpr {
 		var initText = coerceToDest(init, v.ty, DestinationRole.Assignment(name));
 		var isOptInit = isPossiblyNullExpr(init);
 		var tyAnnot = (isOptInit && !isOptionalType(v.ty)) ? tyText + "?" : tyText;
-		if (isArrayLiteral(init) || needsExplicitTypeAnnotation(v.ty, init) || (isOptInit && isMultiBranchExpr(init)) || (isOptionalType(v.ty) && StringTools.endsWith(initText, "!"))) {
+		if (isArrayLiteral(init) || needsExplicitTypeAnnotation(v.ty, init) || SwiftType.isStdResultType(v.ty, view.symtab) || (isOptInit && isMultiBranchExpr(init)) || (isOptionalType(v.ty) && StringTools.endsWith(initText, "!"))) {
 			return [pad + kw + " " + name + ": " + tyAnnot + " = " + initText];
 		}
 		return [pad + kw + " " + name + " = " + initText];
@@ -885,13 +909,67 @@ class SwiftExpr {
 				out;
 			case _:
 				if (isReturn) {
-					[pad + "return " + coerceToDest(e, targetTy, DestinationRole.Return("return"))];
+					if (targetTy != null && SwiftType.isStdResultType(targetTy, view.symtab) && currentFuncReturnType != null && SwiftType.isStdResultType(currentFuncReturnType, view.symtab)) {
+						emitReturnValue(e, indentLevel);
+					} else {
+						[pad + "return " + coerceToDest(e, targetTy, DestinationRole.Return("return"))];
+					}
 				} else if (targetName != null) {
 					[pad + targetName + " = " + coerceToDest(e, targetTy, DestinationRole.Assignment(targetName))];
 				} else {
 					[pad + expr(e)];
 				}
 		};
+	}
+
+	function unwrapMeta(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner):
+					cur = inner;
+				case _:
+					return cur;
+			}
+		}
+	}
+
+	function bindEnumIndexSubjectIfNeeded(subject:IrExpr, pad:String, out:Array<String>):Bool {
+		switch (unwrapMeta(subject).kind) {
+			case EEnumIndex(inner):
+				var unwrappedInner = unwrapMeta(inner);
+				var shouldBind = isResultReturningCall(unwrappedInner) || switch (unwrappedInner.kind) {
+					case ECall(_, _), ENew(_, _): true;
+					case _: false;
+				};
+				if (shouldBind) {
+					var rawInner = expr(inner);
+					if (lookupEnumSubjectBinding(rawInner) == null) {
+						var tmp = "_esw" + Std.string(tempCounter);
+						tempCounter = tempCounter + 1;
+						var captured = rawInner;
+						var innerTyText = types.of(inner.ty);
+						if ((SwiftType.isStdResultType(inner.ty, view.symtab)) && isResultReturningCall(unwrappedInner)) {
+							imports.runtime("BoringResult");
+							imports.runtime("boringCapture");
+							captured = "boringCapture { " + rawInner + " } as " + innerTyText;
+						} else {
+							switch (IrQueries.follow(inner.ty, view.symtab)) {
+								case TEnum(fn, _) if (SwiftType.isStdResultEnum(fn) && isResultReturningCall(unwrappedInner)):
+									imports.runtime("BoringResult");
+									imports.runtime("boringCapture");
+									captured = "boringCapture { " + rawInner + " } as " + innerTyText;
+								case _:
+							}
+						}
+						out.push(pad + "let " + tmp + ": " + innerTyText + " = " + captured);
+						activeEnumSubjectBindings.push({ raw: rawInner, tmp: tmp });
+						return true;
+					}
+				}
+			case _:
+		}
+		return false;
 	}
 
 	function switchStmtLinesWithTarget(
@@ -906,6 +984,7 @@ class SwiftExpr {
 	):Array<String> {
 		var pad = indent(indentLevel);
 		var out:Array<String> = [];
+		var pushedEnumBinding = bindEnumIndexSubjectIfNeeded(subject, pad, out);
 		var subjText = stripOuterParens(expr(subject));
 		if (isStringType(IrQueries.unwrapNull(subject.ty, view.symtab))) {
 			if (isOptionalType(subject.ty)) {
@@ -952,6 +1031,9 @@ class SwiftExpr {
 			out.push(indent(indentLevel + 1) + (isEnumIndexSubj ? "Swift.fatalError(\"unreachable enum index\")" : "break"));
 		}
 		out.push(pad + "}");
+		if (pushedEnumBinding) {
+			activeEnumSubjectBindings.pop();
+		}
 		return out;
 	}
 
@@ -1028,6 +1110,7 @@ class SwiftExpr {
 	):Array<String> {
 		var pad = indent(indentLevel);
 		var out:Array<String> = [];
+		var pushedEnumBinding = bindEnumIndexSubjectIfNeeded(subject, pad, out);
 		var subjText = stripOuterParens(expr(subject));
 		if (isStringType(IrQueries.unwrapNull(subject.ty, view.symtab))) {
 			if (isOptionalType(subject.ty)) {
@@ -1057,7 +1140,7 @@ class SwiftExpr {
 			}
 			i = i + 1;
 		}
-		var isEnumIndexSubj = switch (subject.kind) {
+		var isEnumIndexSubj = switch (unwrapMeta(subject).kind) {
 			case EEnumIndex(_): true;
 			case _: false;
 		};
@@ -1074,6 +1157,9 @@ class SwiftExpr {
 			out.push(indent(indentLevel + 1) + (isEnumIndexSubj ? "Swift.fatalError(\"unreachable enum index\")" : "break"));
 		}
 		out.push(pad + "}");
+		if (pushedEnumBinding) {
+			activeEnumSubjectBindings.pop();
+		}
 		return out;
 	}
 
@@ -1421,8 +1507,8 @@ class SwiftExpr {
 				case _: "(" + lText + " " + sym + " " + rText + ")";
 			};
 		}
-		var lOpt = isOptionalExpr(lhs);
-		var rOpt = isOptionalExpr(rhs);
+		var lOpt = isOptionalExpr(lhs) && !StringTools.endsWith(lText, "!");
+		var rOpt = isOptionalExpr(rhs) && !StringTools.endsWith(rText, "!");
 		if (lOpt && !rOpt) {
 			return "((" + lText + ").map { $0 " + sym + " " + rText + " } ?? false)";
 		}
@@ -1449,7 +1535,14 @@ class SwiftExpr {
 			suppressNarrowing = prevSup;
 			return "(" + wrapTryExpr(lText) + " " + op + " " + wrapTryExpr(rText) + ")";
 		}
-		return "(" + wrapTryExpr(expr(lhs)) + " " + op + " " + wrapTryExpr(expr(rhs)) + ")";
+		var lText = wrapTryExpr(expr(lhs));
+		var rText = wrapTryExpr(expr(rhs));
+		if (isIntType(lhs.ty) && isFloatLeafType(rhs.ty)) {
+			lText = intToFloatText(lText);
+		} else if (isFloatLeafType(lhs.ty) && isIntType(rhs.ty)) {
+			rText = intToFloatText(rText);
+		}
+		return "(" + lText + " " + op + " " + rText + ")";
 	}
 
 	function wrapTryExpr(s:String):String {
@@ -1520,11 +1613,11 @@ class SwiftExpr {
 		if (fieldName == "length") {
 			var recvUnwrapped = IrQueries.unwrapNull(target.ty, view.symtab);
 			if (isStringType(recvUnwrapped)) {
-				return recv + ".count";
+				return "Int32(" + recv + ".count)";
 			}
 			if (SwiftArrayBoundary.isMutableArray(recvUnwrapped, view.symtab)
 				|| SwiftArrayBoundary.isReadOnlyArray(recvUnwrapped, view.symtab)) {
-				return recv + ".count";
+				return "Int32(" + recv + ".count)";
 			}
 			switch (IrQueries.follow(recvUnwrapped, view.symtab)) {
 				case TClass("haxe.io.Bytes", _):
@@ -1584,8 +1677,20 @@ class SwiftExpr {
 			case ELocal(v) if (v.name == "trace" || v.name == "println"):
 				var rendered = args.length > 0 ? stdString(args[0]) : '""';
 				return "print(" + rendered + ")";
-			case ETypeExpr(fullName) if ((fullName == "std.Console.println" || fullName == "Sys.println") && args.length == 1):
-				return "print(" + stdString(args[0]) + ")";
+			case ETypeExpr(fullName) if ((fullName == "std.Console.println" || fullName == "Console.println" || fullName == "std.Console.log" || fullName == "Console.log" || fullName == "Sys.println") && args.length == 1):
+				return "print(String(decoding: " + stdString(args[0]) + ", as: UTF16.self))";
+			case ETypeExpr(fullName) if ((fullName == "std.Process.args" || fullName == "Process.args") && args.length == 0):
+				imports.runtime("BoringArray");
+				return "BoringArray(Array(CommandLine.arguments.dropFirst()).map { Array($0.utf16) })";
+			case ETypeExpr(fullName) if ((fullName == "std.Process.exit" || fullName == "Process.exit") && args.length == 1):
+				imports.hostEdge("Process.exit");
+				return SwiftHostEdges.helperName("Process.exit") + "(" + expr(args[0]) + ")";
+			case ETypeExpr(fullName) if ((fullName == "Ok" || fullName == "std.Result.Ok") && args.length == 1):
+				imports.runtime("BoringResult");
+				return ".ok(" + expr(args[0]) + ")";
+			case ETypeExpr(fullName) if ((fullName == "Err" || fullName == "std.Result.Err") && args.length == 1):
+				imports.runtime("BoringResult");
+				return ".err(" + expr(args[0]) + ")";
 			case _:
 		}
 
@@ -1640,8 +1745,29 @@ class SwiftExpr {
 
 			if (pt != null) {
 				var objDest = tryObjectDeclForDest(a, pt);
+				var arrDest:Null<String> = null;
+				if (objDest == null) {
+					var curA = a;
+					while (true) {
+						switch (curA.kind) {
+							case EMeta(_, inner): curA = inner;
+							case _: break;
+						}
+					}
+					switch (curA.kind) {
+						case EArrayDecl(elements):
+							switch (IrQueries.follow(pt, view.symtab)) {
+								case TClass("Array", params) if (params.length == 1):
+									arrDest = arrayDeclExpr(elements, pt);
+								case _:
+							}
+						case _:
+					}
+				}
 				if (objDest != null) {
 					t = objDest;
+				} else if (arrDest != null) {
+					t = arrDest;
 				} else if (SwiftType.isStdResultType(pt, view.symtab) && isResultReturningCall(a)) {
 					imports.runtime("BoringResult");
 					imports.runtime("boringCapture");
@@ -1772,8 +1898,12 @@ class SwiftExpr {
 				case _: null;
 			};
 		}
-		if ((fullName == "Sys" || fullName == "std.Console") && fieldName == "println" && args.length == 1) {
-			return "print(" + stdString(args[0]) + ")";
+		if ((fullName == "Sys" || fullName == "std.Console" || fullName == "Console") && (fieldName == "println" || fieldName == "log") && args.length == 1) {
+			return "print(String(decoding: " + stdString(args[0]) + ", as: UTF16.self))";
+		}
+		if ((fullName == "std.Process" || fullName == "Process") && fieldName == "args" && args.length == 0) {
+			imports.runtime("BoringArray");
+			return "BoringArray(Array(CommandLine.arguments.dropFirst()).map { Array($0.utf16) })";
 		}
 		if (fullName == "haxe.io.Bytes") {
 			if (fieldName == "ofString" && args.length == 1) {
@@ -1819,7 +1949,12 @@ class SwiftExpr {
 					i = i + 1;
 				}
 				var prefix = SwiftHostEdges.doesThrow(hk) ? "try " : "";
-				return prefix + helper + "(" + rendered.join(", ") + ")";
+				var callText = prefix + helper + "(" + rendered.join(", ") + ")";
+				if (hk == "Fs.readDir") {
+					imports.runtime("BoringArray");
+					return "BoringArray(" + callText + ")";
+				}
+				return callText;
 			}
 		}
 		if (fullName == "std.Result") {
@@ -1858,6 +1993,10 @@ class SwiftExpr {
 			return switch (fieldName) {
 				case "get" if (args.length == 1):
 					"Int32(" + recv + "[Int(" + expr(args[0]) + ")])";
+				case "set" if (args.length == 2):
+					recv + "[Int(" + expr(args[0]) + ")] = UInt8(truncatingIfNeeded: " + expr(args[1]) + ")";
+				case "blit" if (args.length == 4):
+					"({ let _d = Int(" + expr(args[0]) + "); let _s = " + expr(args[1]) + "; let _sp = Int(" + expr(args[2]) + "); let _n = Int(" + expr(args[3]) + "); " + recv + ".replaceSubrange(_d..<(_d + _n), with: Array(_s[_sp..<(_sp + _n)])) }())";
 				case "sub" if (args.length == 2):
 					"({ let _b = " + recv + "; let _p = Int(" + expr(args[0]) + "); let _l = Int(" + expr(args[1]) + "); return Array(_b[_p..<(_p + _l)]) }())";
 				case "getString" if (args.length == 2):
@@ -2345,6 +2484,12 @@ class SwiftExpr {
 			case ECall({kind: EField(target, fieldName, true)}, _):
 				switch (target.kind) {
 					case ETypeExpr(fullName) if (!SwiftType.isStdResultEnum(fullName)):
+						if ((fullName == "std.Fs" || fullName == "std.Process" || fullName == "std.Env") && SwiftType.isStdResultType(cur.ty, view.symtab)) {
+							var hk = hostEdgeKeyFor(fullName, fieldName);
+							if (hk != null && SwiftHostEdges.doesThrow(hk)) {
+								return true;
+							}
+						}
 						fallibility.isResultReturning(moduleOf(fullName), shortNameOf(fullName), fieldName, true);
 					case _:
 						false;
@@ -2361,6 +2506,17 @@ class SwiftExpr {
 		};
 	}
 
+	function lookupEnumSubjectBinding(raw:String):Null<String> {
+		var i = activeEnumSubjectBindings.length - 1;
+		while (i >= 0) {
+			if (activeEnumSubjectBindings[i].raw == raw) {
+				return activeEnumSubjectBindings[i].tmp;
+			}
+			i = i - 1;
+		}
+		return null;
+	}
+
 	function enumIndexExpr(inner:IrExpr):String {
 		switch (inner.kind) {
 			case EConst(ICInt(n)):
@@ -2368,7 +2524,15 @@ class SwiftExpr {
 			case _:
 		}
 		var target = expr(inner);
+		var bound = lookupEnumSubjectBinding(target);
 		if (SwiftType.isStdResultType(inner.ty, view.symtab)) {
+			if (bound != null) {
+				target = bound;
+			} else if (isResultReturningCall(inner)) {
+				imports.runtime("BoringResult");
+				imports.runtime("boringCapture");
+				target = "(boringCapture { " + target + " } as " + types.of(inner.ty) + ")";
+			}
 			return "({ () -> Int32 in switch " + target + " { case .ok: return 0; case .err: return 1 } }())";
 		}
 		var en = switch (IrQueries.follow(inner.ty, view.symtab)) {
@@ -2379,7 +2543,17 @@ class SwiftExpr {
 			return "0";
 		}
 		if (SwiftType.isStdResultEnum(en.fullName)) {
+			if (bound != null) {
+				target = bound;
+			} else if (isResultReturningCall(inner)) {
+				imports.runtime("BoringResult");
+				imports.runtime("boringCapture");
+				target = "(boringCapture { " + target + " } as " + types.of(inner.ty) + ")";
+			}
 			return "({ () -> Int32 in switch " + target + " { case .ok: return 0; case .err: return 1 } }())";
+		}
+		if (bound != null) {
+			target = bound;
 		}
 		var arms:Array<String> = [];
 		var i = 0;
@@ -2394,10 +2568,21 @@ class SwiftExpr {
 
 	function enumParamExpr(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int, resultTy:IrType):String {
 		var target = expr(inner);
+		var bound = lookupEnumSubjectBinding(target);
 		if (SwiftType.isStdResultEnum(enumFullName)) {
+			if (bound != null) {
+				target = bound;
+			} else if (isResultReturningCall(inner)) {
+				imports.runtime("BoringResult");
+				imports.runtime("boringCapture");
+				target = "(boringCapture { " + target + " } as " + types.of(inner.ty) + ")";
+			}
 			var caseName = ctorName == "Ok" ? ".ok" : ".err";
 			var retTyText = types.of(resultTy);
 			return "({ () -> " + retTyText + " in switch " + target + " { case " + caseName + "(let _v): return _v; default: Swift.fatalError(\"enum param mismatch\") } }())";
+		}
+		if (bound != null) {
+			target = bound;
 		}
 		var en = view.symtab.findEnum(enumFullName);
 		if (en == null) {
@@ -3023,11 +3208,16 @@ class SwiftExpr {
 				return wrapped + ".map { Optional($0) }";
 			}
 		}
-		if (isFloatLeafType(destTy) && isIntType(value.ty)) {
+		if (isFloatLeafType(IrQueries.unwrapNull(destTy, view.symtab)) && isIntType(value.ty)) {
 			return intToFloatText(rendered);
 		}
 		if (isIntType(destTy) && isLengthFieldExpr(value)) {
 			return "Int32(" + rendered + ")";
+		}
+		if (!isOptionalType(destTy) && isOptionalExpr(value) && rendered != "nil" && !StringTools.endsWith(rendered, "!")) {
+			if (types.of(IrQueries.unwrapNull(value.ty, view.symtab)) == types.of(destTy)) {
+				return rendered + "!";
+			}
 		}
 		return rendered;
 	}

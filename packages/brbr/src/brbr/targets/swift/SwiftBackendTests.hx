@@ -607,5 +607,104 @@ class SwiftBackendTests {
 		assert(unitCode != null && contains(unitCode, "public static let ZERO: Unit = Unit(0)"), "value type wraps ZERO with Unit(0)");
 		assert(unitCode != null && contains(unitCode, "public static let ZERO_INT: Int32 = 0"), "value type preserves ZERO_INT: Int32 = 0");
 		assert(holderCode != null && contains(holderCode, "public init(_ u: Unit? = nil)"), "optional nullable param defaults to = nil");
+
+		// 6. Impure EEnumIndex switch subject is evaluated once into _eswN and reused.
+		var tokEnumTy = TEnum("app.Tok", []);
+		var tokEnum:bir.IrAst.IrEnumDecl = {
+			typeId: 204,
+			fullName: "app.Tok",
+			pack: ["app"],
+			name: "Tok",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "Lit",
+					index: 0,
+					args: [mkVar(89, "v", TInt(32))],
+					ty: TFn([{name: "v", ty: TInt(32), isOptional: false}], tokEnumTy),
+					declOrder: 0,
+					span: sp()
+				},
+				{
+					name: "Eof",
+					index: 1,
+					args: [],
+					ty: tokEnumTy,
+					declOrder: 1,
+					span: sp()
+				}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var nextTokFn:IrFunc = {
+			args: [],
+			retTy: tokEnumTy,
+			body: mkExpr(EReturn(mkExpr(EField(mkExpr(ETypeExpr("app.Tok"), tokEnumTy), "Eof", true), tokEnumTy)), tokEnumTy),
+			span: sp()
+		};
+		var nextTokCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("app.TokUser"), TClass("app.TokUser", [])), "nextTok", true), TFn([], tokEnumTy)),
+				[]
+			),
+			tokEnumTy
+		);
+		var outVar = mkVar(88, "out", TInt(32), true);
+		var swExpr = mkExpr(
+			ESwitch(
+				mkExpr(EEnumIndex(nextTokCall), TInt(32)),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(0)), TInt(32))],
+						body: mkExpr(
+							EBinOp(
+								BOAssign,
+								mkExpr(ELocal(outVar), TInt(32)),
+								mkExpr(EEnumParameter(nextTokCall, "app.Tok", "Lit", 0), TInt(32))
+							),
+							TInt(32)
+						),
+						span: sp()
+					}
+				],
+				null,
+				true
+			),
+			TVoid
+		);
+		var readTokFn:IrFunc = {
+			args: [],
+			retTy: TInt(32),
+			body: mkExpr(
+				EBlock([
+					mkExpr(EVar(outVar, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+					swExpr,
+					mkExpr(EReturn(mkExpr(ELocal(outVar), TInt(32))), TInt(32))
+				]),
+				TInt(32)
+			),
+			span: sp()
+		};
+		var tokUser = mkClass("app.TokUser", "TokUser", [], [
+			mkField("nextTok", TFn([], tokEnumTy), IFKMethod(nextTokFn), true),
+			mkField("readTok", TFn([], TInt(32)), IFKMethod(readTokFn), true)
+		]);
+		tokUser.typeId = 205;
+		tokUser.declOrder = 1;
+		var tokProg = mkProgram([mkMod("app.Tok", [IDEnum(tokEnum)]), mkMod("app.TokUser", [IDClass(tokUser)])]);
+		var tokSink = new EmitSink();
+		var tokCtx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(tokProg, tokCtx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), tokSink);
+		var tokCode = tokSink.get("app/TokUser.swift");
+		assert(tokCode != null && contains(tokCode, "let _esw"), "impure EEnumIndex binds _esw temp: " + (tokCode != null ? tokCode : ""));
+		assert(tokCode != null && contains(tokCode, "switch _esw"), "impure EEnumIndex switches on _esw temp: " + (tokCode != null ? tokCode : ""));
+		var firstCallIdx = tokCode != null ? tokCode.indexOf("TokUser.nextTok()") : -1;
+		var secondCallIdx = (tokCode != null && firstCallIdx >= 0) ? tokCode.indexOf("TokUser.nextTok()", firstCallIdx + 1) : -1;
+		assert(firstCallIdx >= 0 && secondCallIdx < 0, "impure EEnumIndex calls nextTok() exactly once: " + (tokCode != null ? tokCode : ""));
 	}
 }
