@@ -979,7 +979,7 @@ class TsExpr {
 			case _:
 		}
 		return switch (init.kind) {
-			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems)): true;
+			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems) || hasObjectDeclElement(elems)): true;
 			case EObjectDecl(_): true;
 			case ENew(cls, _, _) if (cls == "Array" || cls == "std.HashMap" || cls == "std.SortedMap" || cls == "std.SortedSet"): true;
 			case _:
@@ -1001,6 +1001,19 @@ class TsExpr {
 		while (i < elems.length) {
 			if (ExprNorm.isNullExpr(elems[i])) {
 				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function hasObjectDeclElement(elems:Array<IrExpr>):Bool {
+		var i = 0;
+		while (i < elems.length) {
+			switch (ExprNorm.stripWrap(elems[i]).kind) {
+				case EObjectDecl(_, _):
+					return true;
+				case _:
 			}
 			i = i + 1;
 		}
@@ -1085,12 +1098,15 @@ class TsExpr {
 			return [ind + "return " + arrText + ";"];
 		}
 		var retText = expr(value);
-		var retNullable = PolicyQueries.isNullableType(value.ty, view.symtab) || switch (ExprNorm.stripWrap(value).kind) {
+		var unwrappedRet = ExprNorm.stripWrap(value);
+		var retNullable = PolicyQueries.isNullableType(value.ty, view.symtab) || switch (unwrappedRet.kind) {
 			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab);
+			case EIf(_, tb, eb) if (eb != null && !ExprNorm.isNullExpr(tb) && !ExprNorm.isNullExpr(eb)):
+				isNullableLocalOrType(tb) || isNullableLocalOrType(eb);
 			case _: false;
 		};
 		if (!currentFuncReturnsNullable && retNullable) {
-			switch (ExprNorm.stripWrap(value).kind) {
+			switch (unwrappedRet.kind) {
 				case EConst(ICNull):
 				case _: retText = "(" + retText + ")!";
 			}
@@ -1897,9 +1913,9 @@ class TsExpr {
 			case BOXor:
 				"(" + maybeAssertNonNullNum(lhs, lText) + " ^ " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOBoolAnd:
-				"(" + lText + " && " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " && " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOBoolOr:
-				"(" + lText + " || " + rText + ")";
+				"(" + maybeAssertNonNullNum(lhs, lText) + " || " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOShl:
 				"(" + maybeAssertNonNullNum(lhs, lText) + " << " + maybeAssertNonNullNum(rhs, rText) + ")";
 			case BOShr:
@@ -2654,10 +2670,14 @@ class TsExpr {
 			}
 			paramText = "<" + parts.join(", ") + ">";
 		}
+		var clsDeclForNew = view.getClass(classFullName);
+		var argsText = (clsDeclForNew != null && clsDeclForNew.ctor != null)
+			? emitArgsForCallee(args, clsDeclForNew.ctor.ty)
+			: emitArgs(args);
 		if (shouldRedirectNewToCreate(classFullName, args.length)) {
-			return localCtor + ".create" + paramText + "(" + emitArgs(args) + ")";
+			return localCtor + ".create" + paramText + "(" + argsText + ")";
 		}
-		return "new " + localCtor + paramText + "(" + emitArgs(args) + ")";
+		return "new " + localCtor + paramText + "(" + argsText + ")";
 	}
 
 	function requiredArgCountOfField(f:IrField):Int {
@@ -3540,7 +3560,10 @@ class TsExpr {
 				expr(args[0]) + ".replaceAll(" + expr(args[1]) + ", " + expr(args[2]) + ")";
 			case "hex" if (args.length == 1 || args.length == 2):
 				imports.value("runtime.StringTools", "hex");
-				"hex(" + emitArgs(args) + ")";
+				var hexArg0 = maybeAssertNonNullNum(args[0], expr(args[0]));
+				args.length == 2
+					? "hex(" + hexArg0 + ", " + expr(args[1]) + ")"
+					: "hex(" + hexArg0 + ")";
 			case "lpad" if (args.length == 3):
 				imports.value("runtime.StringTools", "lpad");
 				"lpad(" + emitArgs(args) + ")";
@@ -3837,10 +3860,20 @@ class TsExpr {
 	// Small helpers
 	// ------------------------------------------------------------------
 
+	function isNullableLocalOrType(e:IrExpr):Bool {
+		if (PolicyQueries.isNullableType(e.ty, view.symtab)) {
+			return true;
+		}
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab) || nullableWidenedVarIds.indexOf(v.id) >= 0;
+			case _: false;
+		};
+	}
+
 	function maybeAssertNonNull(e:IrExpr, text:String, expectedTy:IrType):String {
 		var u = ExprNorm.stripWrap(e);
 		var isNullable = PolicyQueries.isNullableType(e.ty, view.symtab) || switch (u.kind) {
-			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab);
+			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab) || nullableWidenedVarIds.indexOf(v.id) >= 0;
 			case _: false;
 		};
 		if (!PolicyQueries.isNullableType(expectedTy, view.symtab) && isNullable) {
@@ -3865,6 +3898,15 @@ class TsExpr {
 		return text;
 	}
 
+	function arrayElemTypeOf(ty:IrType):Null<IrType> {
+		return switch (IrQueries.follow(ty, view.symtab)) {
+			case TClass("Array", params) if (params.length == 1): params[0];
+			case TAbstract("haxe.ds.ReadOnlyArray" | "ReadOnlyArray", params, _) if (params.length == 1): params[0];
+			case TNull(inner): arrayElemTypeOf(inner);
+			case _: null;
+		};
+	}
+
 	function emitArgsForCallee(args:Array<IrExpr>, calleeTy:IrType):String {
 		var fnArgs = switch (IrQueries.follow(calleeTy, view.symtab)) {
 			case TFn(a, _): a;
@@ -3876,10 +3918,26 @@ class TsExpr {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			var t = expr(args[i]);
+			var argExpr = args[i];
+			var t = expr(argExpr);
 			if (i < fnArgs.length) {
-				t = maybeCaptureResult(args[i], t, fnArgs[i].ty);
-				t = maybeAssertNonNull(args[i], t, fnArgs[i].ty);
+				var elemTy = arrayElemTypeOf(fnArgs[i].ty);
+				if (elemTy != null && !PolicyQueries.isNullableType(elemTy, view.symtab)) {
+					switch (ExprNorm.stripWrap(argExpr).kind) {
+						case EArrayDecl(elems) if (elems.length > 0):
+							var eParts:Array<String> = [];
+							var ei = 0;
+							while (ei < elems.length) {
+								var et = expr(elems[ei]);
+								eParts.push(maybeAssertNonNull(elems[ei], et, elemTy));
+								ei = ei + 1;
+							}
+							t = "[" + eParts.join(", ") + "]";
+						case _:
+					}
+				}
+				t = maybeCaptureResult(argExpr, t, fnArgs[i].ty);
+				t = maybeAssertNonNull(argExpr, t, fnArgs[i].ty);
 			}
 			parts.push(t);
 			i = i + 1;

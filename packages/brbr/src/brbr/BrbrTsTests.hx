@@ -72,6 +72,7 @@ class BrbrTsTests {
 		testWave4uc5iFieldsClassVisibility();
 		testWave4uc5jFixes();
 		testWave4uc5kFixes();
+		testWave4uc5lFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2657,6 +2658,178 @@ class BrbrTsTests {
 		assert(boxDefTs != null, "emits sample/BoxDefault.ts");
 		if (boxDefTs != null) {
 			assert(contains(boxDefTs, "_b: number = 7"), "constructor emits DefaultArgPass default parameter");
+		}
+	}
+
+	static function testWave4uc5lFixes():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var strTy = TString;
+		var intTy = TInt(32);
+		var boolTy = TBool;
+		var nullBoolTy = TNull(boolTy);
+		var nullIntTy = TNull(intTy);
+		var nullStrTy = TNull(strTy);
+		var pairTy = TAnon(10, [{name: "k", ty: strTy, isOptional: false, isFinal: false}]);
+		var pairArrTy = TClass("Array", [pairTy]);
+		var strArrTy = TClass("Array", [strTy]);
+		var mkFn = function(name:String, args:Array<IrVar>, retTy:IrType, body:IrExpr):IrField {
+			var fArgs = [];
+			var ai = 0;
+			while (ai < args.length) {
+				fArgs.push({name: args[ai].name, ty: args[ai].ty, isOptional: false});
+				ai = ai + 1;
+			}
+			return {
+				name: name,
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn(fArgs, retTy),
+				kind: IFKMethod({
+					args: args,
+					retTy: retTy,
+					body: body,
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			};
+		};
+
+		var pairCls:IrClassDecl = {
+			typeId: 11,
+			fullName: "sample.StrBox",
+			pack: ["sample"],
+			name: "StrBox",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "s", ty: strTy, isOptional: false}], TVoid),
+				kind: IFKMethod({
+					args: [mkVar(1, "s", strTy)],
+					retTy: TVoid,
+					body: mkExpr(EBlock([]), TVoid),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			},
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+
+		var mFields:Array<IrField> = [];
+		// 1. Array literal with EObjectDecl keeps explicit type annotation.
+		var vPairs = mkVar(10, "pairs", pairArrTy);
+		mFields.push(mkFn("arrObj", [], pairArrTy, mkExpr(EBlock([
+			mkExpr(EVar(vPairs, mkExpr(EArrayDecl([
+				mkExpr(EObjectDecl(10, [{name: "k", expr: mkExpr(EConst(ICString("a")), strTy), span: sp}]), pairTy)
+			]), pairArrTy)), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(vPairs), pairArrTy)), TVoid)
+		]), TVoid)));
+
+		// 2. BOBoolAnd / BOBoolOr assert non-null on nullable Bool operand.
+		var vFlag = mkVar(11, "flag", nullBoolTy);
+		mFields.push(mkFn("boolAnd", [vFlag], boolTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EBinOp(BOBoolAnd, mkExpr(ELocal(vFlag), nullBoolTy), mkExpr(EConst(ICBool(true)), boolTy)), boolTy)), TVoid)
+		]), TVoid)));
+
+		// 3. ENew uses emitArgsForCallee and asserts non-null on nullable ctor arg.
+		var vOptStr = mkVar(12, "s", nullStrTy);
+		mFields.push(mkFn("newBox", [vOptStr], TClass("sample.StrBox", []), mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ENew("sample.StrBox", [], [mkExpr(ELocal(vOptStr), nullStrTy)]), TClass("sample.StrBox", []))), TVoid)
+		]), TVoid)));
+
+		// 4. emitArgsForCallee asserts non-null on array literal elements passed to Array<String>.
+		var vTake = mkVar(13, "take", TFn([{name: "xs", ty: strArrTy, isOptional: false}], intTy));
+		var vNullElem = mkVar(14, "e", nullStrTy);
+		mFields.push(mkFn("arrArg", [vTake, vNullElem], intTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ECall(mkExpr(ELocal(vTake), vTake.ty), [
+				mkExpr(EArrayDecl([mkExpr(ELocal(vNullElem), nullStrTy)]), strArrTy)
+			]), intTy)), TVoid)
+		]), TVoid)));
+
+		// 5. EIf return with nullable local branch asserts non-null.
+		var vCond = mkVar(15, "cond", boolTy);
+		var vNullInt = mkVar(16, "n", nullIntTy);
+		mFields.push(mkFn("retIf", [vCond, vNullInt], intTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EIf(
+				mkExpr(ELocal(vCond), boolTy),
+				mkExpr(ELocal(vNullInt), nullIntTy),
+				mkExpr(EConst(ICInt(1)), intTy)
+			), intTy)), TVoid)
+		]), TVoid)));
+
+		var waveLCls:IrClassDecl = {
+			typeId: 12,
+			fullName: "sample.WaveL",
+			pack: ["sample"],
+			name: "WaveL",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: mFields,
+			declOrder: 1,
+			span: sp
+		};
+		var arrExt:IrClassDecl = {
+			typeId: 13,
+			fullName: "Array",
+			pack: [],
+			name: "Array",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [{name: "T", ownerId: 13, constraints: []}],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 13,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.WaveL", [IDClass(arrExt), IDClass(pairCls), IDClass(waveLCls)]));
+		assert(out.res.ok, "Wave4uc5l pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/WaveL.ts");
+		assert(ts != null, "emits sample/WaveL.ts");
+		if (ts != null) {
+			assert(contains(ts, "let pairs: {k: string}[] = ["), "array of object literals emits explicit type annotation");
+			assert(contains(ts, "((flag)! && true)"), "BOBoolAnd asserts non-null on nullable Bool operand");
+			assert(contains(ts, "new StrBox((s)!)"), "emitNew asserts non-null on nullable ctor argument");
+			assert(contains(ts, "take([(e)!])"), "emitArgsForCallee asserts non-null on nullable array literal element");
+			assert(contains(ts, "return ((cond ? n : 1))!;"), "emitReturnStmt asserts non-null on EIf with nullable branch");
 		}
 	}
 }
