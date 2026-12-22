@@ -63,6 +63,8 @@ class BrbrTsTests {
 		testPackageDependencies();
 		testTsTestBinding();
 		testHoistedVarSwitchEarlyReturn();
+		testThisLocalEscapingAndStaticReceiver();
+		testNonStaticFlagResultAndStdCall();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -922,6 +924,191 @@ class BrbrTsTests {
 			assert(contains(ts, "case \"Err\":"), "maps EEnumIndex(1) case to Err");
 			assert(contains(ts, "case \"Ok\":"), "maps EEnumIndex(0) case to Ok");
 			assert(contains(ts, "x = res.v;") || contains(ts, "x = v;"), "assigns Ok arm tail value to hoisted x");
+		}
+	}
+
+	static function testThisLocalEscapingAndStaticReceiver():Void {
+		var vThisLocal = mkVar(1, "this", TFloat(FRNone), true);
+		var mkFn:IrField = {
+			name: "make",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TFloat(FRNone)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TFloat(FRNone),
+				body: mkExpr(
+					EBlock([
+						mkExpr(EVar(vThisLocal, mkExpr(EConst(ICFloat("2.5")), TFloat(FRNone))), TVoid),
+						mkExpr(EReturn(mkExpr(ELocal(vThisLocal), TFloat(FRNone))), TVoid)
+					]),
+					TVoid
+				),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var vRecv = mkVar(2, "this", TFloat(FRNone), false);
+		var scaleArg = mkVar(3, "factor", TFloat(FRNone), false);
+		var scaleFn:IrField = {
+			name: "scale",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "this", ty: TFloat(FRNone), isOptional: false}, {name: "factor", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone)),
+			kind: IFKMethod({
+				args: [vRecv, scaleArg],
+				retTy: TFloat(FRNone),
+				body: mkExpr(
+					EBlock([
+						mkExpr(
+							EReturn(
+								mkExpr(
+									EBinOp(
+										BOMul,
+										mkExpr(EConst(ICThis), TFloat(FRNone)),
+										mkExpr(ELocal(scaleArg), TFloat(FRNone))
+									),
+									TFloat(FRNone)
+								)
+							),
+							TVoid
+						)
+					]),
+					TVoid
+				),
+				span: span(0, 2)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(0, 2)
+		};
+		var cls:IrClassDecl = {
+			typeId: 88,
+			fullName: "sample.ThisEscapeTest",
+			pack: ["sample"],
+			name: "ThisEscapeTest",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [mkFn, scaleFn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.ThisEscapeTest", [IDClass(cls)]));
+		assert(out.res.ok, "this escape pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/ThisEscapeTest.ts");
+		assert(ts != null, "emits sample/ThisEscapeTest.ts");
+		if (ts != null) {
+			assert(!contains(ts, "let this"), "never emits illegal let this");
+			assert(!contains(ts, "const this"), "never emits illegal const this");
+			assert(contains(ts, "const _this = 2.5;") || contains(ts, "let _this = 2.5;"), "escapes local this to _this");
+			assert(contains(ts, "return (_this * factor);"), "binds static method ICThis to _this");
+		}
+	}
+
+	static function testNonStaticFlagResultAndStdCall():Void {
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var resEnum:IrEnumDecl = {
+			typeId: 90,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 90, constraints: []},
+				{name: "E", ownerId: 90, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(91, "value", TParam({name: "T", ownerId: 90, constraints: []}))], ty: resTy, declOrder: 0, span: span(0, 1)},
+				{name: "Err", index: 1, args: [mkVar(92, "err", TParam({name: "E", ownerId: 90, constraints: []}))], ty: resTy, declOrder: 1, span: span(0, 1)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var errFn:IrField = {
+			name: "fail",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], resTy),
+			kind: IFKMethod({
+				args: [],
+				retTy: resTy,
+				body: mkExpr(
+					EBlock([
+						mkExpr(
+							EReturn(
+								mkExpr(
+									ECall(
+										mkExpr(EField(mkExpr(ETypeExpr("std.Result"), TTypeRef(resTy)), "Err", false), resTy),
+										[mkExpr(EConst(ICString("boom")), TString)]
+									),
+									resTy
+								)
+							),
+							TVoid
+						)
+					]),
+					TVoid
+				),
+				span: span(0, 1)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var cls:IrClassDecl = {
+			typeId: 89,
+			fullName: "sample.NonStaticFlagTest",
+			pack: ["sample"],
+			name: "NonStaticFlagTest",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [errFn],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var out = emitProgram(mkBaseProgram("sample.NonStaticFlagTest", [IDEnum(resEnum), IDClass(cls)]));
+		assert(out.res.ok, "non-static flag pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/NonStaticFlagTest.ts");
+		assert(ts != null, "emits sample/NonStaticFlagTest.ts");
+		if (ts != null) {
+			assert(!contains(ts, "Result.Err"), "lowers Result.Err even when isStatic=false");
+			assert(contains(ts, "_BoringErr"), "emits _BoringErr throw for returned Result.Err");
 		}
 	}
 }

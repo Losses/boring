@@ -226,6 +226,11 @@ class TsExpr {
 			currentResultOk = resParams.ok;
 			currentResultErr = resParams.err;
 		}
+		if (field.isStatic && func.args.length > 0 && func.args[0].name == "this") {
+			valueTypeReceiverId = func.args[0].id;
+			valueTypeReceiverName = escapeKeyword("this");
+			reserveName(valueTypeReceiverName);
+		}
 		var ai = 0;
 		while (ai < func.args.length) {
 			var a = func.args[ai];
@@ -1899,7 +1904,11 @@ class TsExpr {
 					return shaRes;
 				}
 			case EField(target, methodName, isStatic):
-				if (isStatic) {
+				var targetIsType = switch (ExprNorm.stripWrap(target).kind) {
+					case ETypeExpr(_): true;
+					case _: false;
+				};
+				if (isStatic || targetIsType) {
 					var staticResult = emitStaticCall(target, methodName, args, retTy);
 					if (staticResult != null) {
 						return staticResult;
@@ -3437,12 +3446,12 @@ class TsExpr {
 		return switch (v.kind) {
 			case EConst(ICInt(0)): "Ok";
 			case EConst(ICInt(1)): "Err";
-			case EField(_, "Ok", true): "Ok";
-			case EField(_, "Err", true): "Err";
+			case EField(_, "Ok", _): "Ok";
+			case EField(_, "Err", _): "Err";
 			case ECall(callee, _):
 				switch (ExprNorm.stripWrap(callee).kind) {
-					case EField(_, "Ok", true): "Ok";
-					case EField(_, "Err", true): "Err";
+					case EField(_, "Ok", _): "Ok";
+					case EField(_, "Err", _): "Err";
 					case _: null;
 				}
 			case _: null;
@@ -3453,7 +3462,7 @@ class TsExpr {
 		return switch (ExprNorm.stripWrap(e).kind) {
 			case ECall(callee, args) if (args.length == 1):
 				switch (ExprNorm.stripWrap(callee).kind) {
-					case EField(subj, "Ok", true):
+					case EField(subj, "Ok", _):
 						switch (ExprNorm.stripWrap(subj).kind) {
 							case ETypeExpr(fn) if (TsType.isStdResultEnum(fn)): args[0];
 							case _: null;
@@ -3468,7 +3477,7 @@ class TsExpr {
 		return switch (ExprNorm.stripWrap(e).kind) {
 			case ECall(callee, args) if (args.length == 1):
 				switch (ExprNorm.stripWrap(callee).kind) {
-					case EField(subj, "Err", true):
+					case EField(subj, "Err", _):
 						switch (ExprNorm.stripWrap(subj).kind) {
 							case ETypeExpr(fn) if (TsType.isStdResultEnum(fn)): args[0];
 							case _: null;
@@ -3591,7 +3600,7 @@ class TsExpr {
 				"type", "enum", "export", "import", "from", "default", "switch",
 				"case", "break", "continue", "throw", "try", "catch", "finally",
 				"new", "delete", "typeof", "instanceof", "void", "in", "of",
-				"with", "debugger", "extends", "implements", "super":
+				"with", "debugger", "extends", "implements", "super", "this":
 				"_" + name;
 			case _:
 				name;
