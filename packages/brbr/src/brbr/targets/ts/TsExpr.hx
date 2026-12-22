@@ -73,12 +73,15 @@ class TsExpr {
 	var currentFuncReturnsArray:Bool;
 	var currentResultOk:Null<IrType>;
 	var currentResultErr:Null<IrType>;
+	var currentLambdaResultTy:Null<IrType>;
+	var currentFuncBody:Null<IrExpr>;
 	var valueTypeReceiverId:Int;
 	var valueTypeReceiverName:String;
 	var arraySlotDepth:Int;
 	var hiddenCounter:Int;
 	var tempCounter:Int;
 	var inSwitchDepth:Int;
+	var inSwitchExprDepth:Int;
 	var loopLabelCounter:Int;
 	var currentLoopBreakLabel:Null<String>;
 
@@ -93,6 +96,7 @@ class TsExpr {
 	final frozenFillIds:Array<Int>;
 	final unboxedResultIds:Array<Int>;
 	final usedNames:Array<String>;
+	var crossClassPrivateAccessKeys:Null<Array<String>>;
 	final narrowedVariants:Array<NarrowedVariantEntry>;
 	final hoistedVarTypes:Array<IntTypeEntry>;
 
@@ -120,12 +124,16 @@ class TsExpr {
 		this.currentFuncReturnsArray = false;
 		this.currentResultOk = null;
 		this.currentResultErr = null;
+		this.currentLambdaResultTy = null;
+		this.currentFuncBody = null;
+		this.crossClassPrivateAccessKeys = null;
 		this.valueTypeReceiverId = -1;
 		this.valueTypeReceiverName = "";
 		this.arraySlotDepth = 0;
 		this.hiddenCounter = 0;
 		this.tempCounter = 0;
 		this.inSwitchDepth = 0;
+		this.inSwitchExprDepth = 0;
 		this.loopLabelCounter = 0;
 		this.currentLoopBreakLabel = null;
 
@@ -347,51 +355,78 @@ class TsExpr {
 	}
 
 	/**
-	 * Returns true if any other class inside the same module reads or writes
+	 * Returns true if any other class in the program reads or writes
 	 * `memberName` on `className`, so TsDecl omits TypeScript `private`.
 	 */
 	public function hasCrossClassPrivateAccess(moduleName:String, className:String, memberName:String):Bool {
-		var mod = view.getModule(moduleName);
-		if (mod == null) {
-			return false;
+		if (crossClassPrivateAccessKeys == null) {
+			crossClassPrivateAccessKeys = buildCrossClassPrivateAccessKeys();
 		}
-		var targetFull = moduleName + "." + className;
-		var di = 0;
-		while (di < mod.decls.length) {
-			switch (mod.decls[di]) {
-				case IDClass(otherCls):
-					if (otherCls.name != className) {
-						if (classAccessesMember(otherCls, targetFull, className, memberName)) {
-							return true;
-						}
-					}
-				case IDInterface(_), IDEnum(_), IDAbstract(_), IDTypedef(_):
+		var keys = crossClassPrivateAccessKeys;
+		var target = (moduleName == className || StringTools.endsWith(moduleName, "." + className))
+			? moduleName + "." + memberName
+			: moduleName + "." + className + "." + memberName;
+		var lo = 0;
+		var hi = keys.length - 1;
+		while (lo <= hi) {
+			var mid = (lo + hi) >> 1;
+			var k = keys[mid];
+			if (k == target) {
+				return true;
 			}
-			di = di + 1;
+			if (k < target) {
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
 		}
 		return false;
 	}
 
-	function classAccessesMember(cls:IrClassDecl, targetFull:String, targetName:String, memberName:String):Bool {
-		var found = false;
-		function walk(e:IrExpr):Void {
-			if (found) {
-				return;
+	function buildCrossClassPrivateAccessKeys():Array<String> {
+		var keys:Array<String> = [];
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(otherCls):
+						collectCrossClassAccesses(otherCls, keys);
+					case IDInterface(_), IDEnum(_), IDAbstract(_), IDTypedef(_):
+				}
+				di = di + 1;
 			}
+			mi = mi + 1;
+		}
+		keys.sort(function(a:String, b:String):Int {
+			return a < b ? -1 : (a > b ? 1 : 0);
+		});
+		var dedup:Array<String> = [];
+		var i = 0;
+		while (i < keys.length) {
+			if (i == 0 || keys[i] != keys[i - 1]) {
+				dedup.push(keys[i]);
+			}
+			i = i + 1;
+		}
+		return dedup;
+	}
+
+	function collectCrossClassAccesses(cls:IrClassDecl, out:Array<String>):Void {
+		function walk(e:IrExpr):Void {
 			switch (e.kind) {
-				case EField(subj, name, isStatic) if (name == memberName):
+				case EField(subj, name, isStatic):
 					if (isStatic) {
 						switch (ExprNorm.stripWrap(subj).kind) {
-							case ETypeExpr(fn) if (fn == targetFull || TsType.shortNameOf(fn) == targetName):
-								found = true;
-								return;
+							case ETypeExpr(fn) if (fn != cls.fullName):
+								out.push(fn + "." + name);
 							case _:
 						}
 					} else {
 						switch (IrQueries.follow(subj.ty, view.symtab)) {
-							case TClass(fn, _) if (fn == targetFull || TsType.shortNameOf(fn) == targetName):
-								found = true;
-								return;
+							case TClass(fn, _) if (fn != cls.fullName):
+								out.push(fn + "." + name);
 							case _:
 						}
 					}
@@ -400,7 +435,7 @@ class TsExpr {
 			ExprNorm.iterChildren(e, walk);
 		}
 		var si = 0;
-		while (si < cls.statics.length && !found) {
+		while (si < cls.statics.length) {
 			var sf = cls.statics[si];
 			if (sf.init != null) {
 				walk(sf.init);
@@ -412,7 +447,7 @@ class TsExpr {
 			si = si + 1;
 		}
 		var fi = 0;
-		while (fi < cls.fields.length && !found) {
+		while (fi < cls.fields.length) {
 			var f = cls.fields[fi];
 			if (f.init != null) {
 				walk(f.init);
@@ -423,13 +458,12 @@ class TsExpr {
 			}
 			fi = fi + 1;
 		}
-		if (!found && cls.ctor != null) {
+		if (cls.ctor != null) {
 			switch (cls.ctor.kind) {
 				case IFKMethod(func) if (func.body != null): walk(func.body);
 				case _:
 			}
 		}
-		return found;
 	}
 
 	/**
@@ -480,6 +514,7 @@ class TsExpr {
 		hiddenCounter = 0;
 		tempCounter = 0;
 		inSwitchDepth = 0;
+		inSwitchExprDepth = 0;
 		loopLabelCounter = 0;
 		currentLoopBreakLabel = null;
 		arraySlotDepth = 0;
@@ -488,6 +523,8 @@ class TsExpr {
 		currentFuncReturnsArray = false;
 		currentResultOk = null;
 		currentResultErr = null;
+		currentLambdaResultTy = null;
+		currentFuncBody = null;
 		valueTypeReceiverId = -1;
 		valueTypeReceiverName = "";
 	}
@@ -500,11 +537,14 @@ class TsExpr {
 		currentFuncReturnsArray = false;
 		currentResultOk = null;
 		currentResultErr = null;
+		currentLambdaResultTy = null;
+		currentFuncBody = null;
 		valueTypeReceiverId = -1;
 		valueTypeReceiverName = "";
 	}
 
 	function prepareLocals(e:IrExpr):Void {
+		currentFuncBody = e;
 		function walk(x:IrExpr):Void {
 			switch (x.kind) {
 				case EVar(v, init):
@@ -689,6 +729,12 @@ class TsExpr {
 			return hoisted;
 		}
 		var tyAnnotation = "";
+		if (ExprNorm.isNullExpr(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && keyword == "let") {
+			var tStr = types.of(v.ty);
+			if (tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
+				return [ind + "let " + name + "!: " + tStr + ";"];
+			}
+		}
 		if (needsExplicitVarType(v.ty, unwrappedInit)) {
 			var tStr = types.of(v.ty);
 			if (isNullTernaryBranch(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
@@ -715,8 +761,74 @@ class TsExpr {
 					expr(init);
 			};
 		}
+		if (!PolicyQueries.isNullableType(v.ty, view.symtab) && StringTools.startsWith(initText, "readUnit(") && !StringTools.endsWith(initText, "!")) {
+			initText = initText + "!";
+		}
+		var varResParams = TsType.stdResultParams(v.ty, view.symtab);
+		if (varResParams != null && isCapturingResultCall(unwrappedInit) && currentFuncBody != null && isResultVarConsumedUnwrapped(v.id, currentFuncBody)) {
+			tyAnnotation = ": " + types.of(varResParams.ok);
+			return [ind + keyword + " " + name + tyAnnotation + " = " + initText + ";"];
+		}
 		initText = maybeCaptureResult(unwrappedInit, initText, v.ty);
 		return [ind + keyword + " " + name + tyAnnotation + " = " + initText + ";"];
+	}
+
+	function isResultVarConsumedUnwrapped(varId:Int, body:IrExpr):Bool {
+		var usedAsResult = false;
+		var usedUnwrapped = false;
+		function isThisVar(e:IrExpr):Bool {
+			return switch (ExprNorm.stripWrap(e).kind) {
+				case ELocal(lv): lv.id == varId;
+				case _: false;
+			};
+		}
+		function walk(e:IrExpr):Void {
+			if (usedAsResult) {
+				return;
+			}
+			switch (e.kind) {
+				case ESwitch(subj, _, _, _) if (isThisVar(subj)):
+					usedAsResult = true;
+					return;
+				case EEnumIndex(inner) if (isThisVar(inner)):
+					usedAsResult = true;
+					return;
+				case EEnumParameter(inner, _, _, _) if (isThisVar(inner)):
+					usedAsResult = true;
+					return;
+				case EReturn(val) if (val != null && isThisVar(val)):
+					usedAsResult = true;
+					return;
+				case EField(subj, fieldName, false) if (isThisVar(subj)):
+					if (fieldName == "ok" || fieldName == "value" || fieldName == "error") {
+						usedAsResult = true;
+						return;
+					}
+					usedUnwrapped = true;
+				case EArray(subj, _) if (isThisVar(subj)):
+					usedUnwrapped = true;
+				case ECall(callee, args):
+					switch (IrQueries.follow(callee.ty, view.symtab)) {
+						case TFn(tyArgs, _):
+							var ai = 0;
+							while (ai < args.length && ai < tyArgs.length) {
+								if (isThisVar(args[ai])) {
+									if (TsType.stdResultParams(tyArgs[ai].ty, view.symtab) != null) {
+										usedAsResult = true;
+										return;
+									}
+									usedUnwrapped = true;
+								}
+								ai = ai + 1;
+							}
+						case _:
+					}
+				case _:
+			}
+			ExprNorm.iterChildren(e, walk);
+		}
+		walk(body);
+		return usedUnwrapped && !usedAsResult;
 	}
 
 	function enumTypeOfFieldLiteral(e:IrExpr):Null<IrType> {
@@ -772,6 +884,8 @@ class TsExpr {
 							case _:
 								true;
 						}
+					case ELocal(_):
+						false;
 					case _:
 						true;
 				}
@@ -804,7 +918,7 @@ class TsExpr {
 		return switch (init.kind) {
 			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems)): true;
 			case EObjectDecl(_): true;
-			case ENew(cls, _, _) if (cls == "std.HashMap" || cls == "std.SortedMap" || cls == "std.SortedSet"): true;
+			case ENew(cls, _, _) if (cls == "Array" || cls == "std.HashMap" || cls == "std.SortedMap" || cls == "std.SortedSet"): true;
 			case _:
 				var res = TsType.stdResultParams(varTy, view.symtab);
 				res != null;
@@ -855,6 +969,20 @@ class TsExpr {
 				var retDef = defaultBody != null ? wrapTailReturn(defaultBody) : null;
 				return emitSwitchStmt(subj, retCases, retDef, indentLevel);
 			case _:
+		}
+		if (inSwitchExprDepth > 0) {
+			var errVal = tryUnwrapResultErr(value);
+			if (errVal != null) {
+				imports.runtime("_BoringErr");
+				var origin = currentClass != null && currentFieldName != null
+					? currentClass.name + "." + currentFieldName
+					: currentModule;
+				return [ind + "throw new _BoringErr(" + expr(errVal) + ", " + quoteString(origin) + ");"];
+			}
+		}
+		if (currentLambdaResultTy != null) {
+			var lamRetText = expr(value);
+			return [ind + "return " + maybeCaptureResult(unwrappedVal, lamRetText, currentLambdaResultTy) + ";"];
 		}
 		if (currentResultOk != null) {
 			var okVal = tryUnwrapResultOk(value);
@@ -1656,17 +1784,27 @@ class TsExpr {
 		}
 		return switch (op) {
 			case BOAdd:
-				intMath ? "((" + lText + " + " + rText + ") | 0)" : "(" + lText + " + " + rText + ")";
+				var la = maybeAssertNonNullNum(lhs, lText);
+				var ra = maybeAssertNonNullNum(rhs, rText);
+				intMath ? "((" + la + " + " + ra + ") | 0)" : "(" + la + " + " + ra + ")";
 			case BOSub:
-				intMath ? "((" + lText + " - " + rText + ") | 0)" : "(" + lText + " - " + rText + ")";
+				var la = maybeAssertNonNullNum(lhs, lText);
+				var ra = maybeAssertNonNullNum(rhs, rText);
+				intMath ? "((" + la + " - " + ra + ") | 0)" : "(" + la + " - " + ra + ")";
 			case BOMul:
-				intMath ? "Math.imul(" + lText + ", " + rText + ")" : "(" + lText + " * " + rText + ")";
+				var la = maybeAssertNonNullNum(lhs, lText);
+				var ra = maybeAssertNonNullNum(rhs, rText);
+				intMath ? "Math.imul(" + la + ", " + ra + ")" : "(" + la + " * " + ra + ")";
 			case BODiv:
+				var la = maybeAssertNonNullNum(lhs, lText);
+				var ra = maybeAssertNonNullNum(rhs, rText);
 				isIntType(resTy) && intMath
-					? "((" + lText + " / " + rText + ") | 0)"
-					: "(" + lText + " / " + rText + ")";
+					? "((" + la + " / " + ra + ") | 0)"
+					: "(" + la + " / " + ra + ")";
 			case BOMod:
-				intMath ? "((" + lText + " % " + rText + ") | 0)" : "(" + lText + " % " + rText + ")";
+				var la = maybeAssertNonNullNum(lhs, lText);
+				var ra = maybeAssertNonNullNum(rhs, rText);
+				intMath ? "((" + la + " % " + ra + ") | 0)" : "(" + la + " % " + ra + ")";
 			case BOEq:
 				emitEquality(lhs, rhs, lText, rText, true);
 			case BONotEq:
@@ -1713,7 +1851,9 @@ class TsExpr {
 		var lEn = enumDeclOfType(lhs.ty);
 		var rEn = enumDeclOfType(rhs.ty);
 		if (lEn != null && rEn != null && lEn.fullName == rEn.fullName && PolicyQueries.isParameterlessEnum(lEn)) {
-			return "(" + lText + ".kind" + op + rText + ".kind)";
+			var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
+			var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
+			return "(" + lText + (lNull ? "?.kind" : ".kind") + op + rText + (rNull ? "?.kind" : ".kind") + ")";
 		}
 		var rKind = zeroArgEnumLiteralKind(rText);
 		if (rKind != null) {
@@ -1942,6 +2082,30 @@ class TsExpr {
 			}
 		}
 
+		// Type.enumConstructor / Type.allEnums
+		if (fullName == "Type") {
+			if (methodName == "enumConstructor" && args.length == 1) {
+				return expr(args[0]) + ".kind";
+			}
+			if (methodName == "allEnums" && args.length == 1) {
+				switch (ExprNorm.stripWrap(args[0]).kind) {
+					case ETypeExpr(enumFull):
+						var en = view.getEnum(enumFull);
+						if (en != null && PolicyQueries.isParameterlessEnum(en)) {
+							var enumLocal = imports.typeName(types.moduleOf(enumFull), en.name);
+							var items:Array<String> = [];
+							var ci = 0;
+							while (ci < en.ctors.length) {
+								items.push(enumLocal + "." + en.ctors[ci].name);
+								ci = ci + 1;
+							}
+							return "[" + items.join(", ") + "]";
+						}
+					case _:
+				}
+			}
+		}
+
 		// std.SortedMap.builder() / std.SortedSet.builder()
 		if ((fullName == "std.SortedMap" || fullName == "SortedMap") && methodName == "builder" && args.length == 0) {
 			imports.runtime("SortedMapTableBuilder");
@@ -2093,6 +2257,26 @@ class TsExpr {
 
 	function emitInstanceCall(target:IrExpr, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
 		var tText = expr(target);
+
+		// Getter-only property accessor call `x.get_prop()` -> `x.prop`
+		if (args.length == 0 && StringTools.startsWith(methodName, "get_")) {
+			var propName = methodName.substring(4);
+			switch (IrQueries.follow(target.ty, view.symtab)) {
+				case TClass(clsFull, _) | TInterface(clsFull, _):
+					var clsDecl = view.getClass(clsFull);
+					if (clsDecl != null) {
+						var fi = 0;
+						while (fi < clsDecl.fields.length) {
+							var fld = clsDecl.fields[fi];
+							if (fld.name == propName && TsType.isGetterOnlyProperty(clsDecl, fld)) {
+								return tText + "." + propName;
+							}
+							fi = fi + 1;
+						}
+					}
+				case _:
+			}
+		}
 
 		// ASCII fold optimization: writeAscii("ABCD") -> writeU32(0x41424344)
 		var folded = ExprNorm.asciiFoldWord(methodName, args);
@@ -2307,7 +2491,17 @@ class TsExpr {
 			return "(" + argParts.join(", ") + "): " + retText + " => {}";
 		}
 		prepareLocals(func.body);
+		var savedResultOk = currentResultOk;
+		var savedLambdaResultTy = currentLambdaResultTy;
+		if (TsType.stdResultParams(func.retTy, view.symtab) != null) {
+			currentResultOk = null;
+			currentLambdaResultTy = func.retTy;
+		} else {
+			currentLambdaResultTy = null;
+		}
 		var bodyLines = blockLines(PolicyQueries.statementsOf(func.body), 1);
+		currentResultOk = savedResultOk;
+		currentLambdaResultTy = savedLambdaResultTy;
 		restoreIntArray(mutatedIds, savedMutated);
 		restoreSubstArray(scopedLocalNames, savedScoped);
 		if (bodyLines.length == 0) {
@@ -2364,7 +2558,12 @@ class TsExpr {
 			ci = ci + 1;
 		}
 		var mappedDefault = defaultBody != null ? wrapTailReturn(defaultBody) : null;
+		var savedLambdaResultTy = currentLambdaResultTy;
+		currentLambdaResultTy = null;
+		inSwitchExprDepth = inSwitchExprDepth + 1;
 		var lines = emitSwitchStmt(subject, mappedCases, mappedDefault, 1);
+		inSwitchExprDepth = inSwitchExprDepth - 1;
+		currentLambdaResultTy = savedLambdaResultTy;
 		return "(() => {\n" + lines.join("\n") + "\n})()";
 	}
 
@@ -3328,6 +3527,9 @@ class TsExpr {
 				case EConst(ICNull): text;
 				case _: "(" + text + ")!";
 			};
+		}
+		if (StringTools.startsWith(text, "readUnit(") && !StringTools.endsWith(text, "!")) {
+			return "(" + text + ")!";
 		}
 		return text;
 	}

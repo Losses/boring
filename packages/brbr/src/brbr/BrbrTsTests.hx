@@ -66,6 +66,7 @@ class BrbrTsTests {
 		testThisLocalEscapingAndStaticReceiver();
 		testNonStaticFlagResultAndStdCall();
 		testSortedTablesAndResultTagAndUString();
+		testWave4uc5gFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1331,6 +1332,330 @@ class BrbrTsTests {
 			assert(contains(rt, "export class SortedSetTable<K>"), "exports SortedSetTable in runtime.ts");
 			assert(contains(rt, "export class SortedSetTableBuilder<K>"), "exports SortedSetTableBuilder in runtime.ts");
 			assert(!contains(rt, "declare const SortedMapTable"), "no ambient declare const SortedMapTable");
+		}
+	}
+
+	static function testWave4uc5gFixes():Void {
+		// 1. Parameterless enum for Type.enumConstructor / Type.allEnums
+		var kindEnum:IrEnumDecl = {
+			typeId: 100,
+			fullName: "sample.Kind",
+			pack: ["sample"],
+			name: "Kind",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Alpha", index: 0, args: [], ty: TEnum("sample.Kind", []), declOrder: 0, span: span(0, 1)},
+				{name: "Beta", index: 1, args: [], ty: TEnum("sample.Kind", []), declOrder: 1, span: span(0, 2)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		// 2. Interface with optional parameter method type alias
+		var pName = mkVar(101, "name", TString, false);
+		var pLimit = mkVar(102, "limit", TInt(32), false);
+		var ifaceMethod:IrField = {
+			name: "find",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "name", ty: TString, isOptional: false},
+				{name: "limit", ty: TInt(32), isOptional: true}
+			], TInt(32)),
+			kind: IFKMethod({
+				args: [pName, pLimit],
+				retTy: TInt(32),
+				body: null,
+				span: span(0, 4)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 4)
+		};
+		var ifaceDecl:IrClassDecl = {
+			typeId: 101,
+			fullName: "sample.Finder",
+			pack: ["sample"],
+			name: "Finder",
+			meta: [],
+			metaFlags: DeclMetaFlags.INTERFACE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [ifaceMethod],
+			statics: [],
+			declOrder: 1,
+			span: span(0, 3)
+		};
+
+		// 3. Class with getter-only property (get_foo, no set_foo)
+		var fooField:IrField = {
+			name: "foo",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TInt(32),
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 0,
+			span: span(0, 6)
+		};
+		var getFooMethod:IrField = {
+			name: "get_foo",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(EConst(ICInt(7)), TInt(32))), TVoid),
+				span: span(0, 7)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(0, 7)
+		};
+		var getterCls:IrClassDecl = {
+			typeId: 102,
+			fullName: "sample.Box",
+			pack: ["sample"],
+			name: "Box",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [fooField, getFooMethod],
+			statics: [],
+			declOrder: 2,
+			span: span(0, 5)
+		};
+
+		// 4. @:dataClass with TBool field
+		var flagField:IrField = {
+			name: "active",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TBool,
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: 0,
+			span: span(0, 9)
+		};
+		var flagArg = mkVar(103, "active", TBool, false);
+		var flagCtor:IrField = {
+			name: "new",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "active", ty: TBool, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [flagArg],
+				retTy: TVoid,
+				body: mkExpr(EBlock([]), TVoid),
+				span: span(0, 10)
+			}),
+			init: null,
+			declOrder: 1,
+			span: span(0, 10)
+		};
+		var boolDataCls:IrClassDecl = {
+			typeId: 103,
+			fullName: "sample.Flag",
+			pack: ["sample"],
+			name: "Flag",
+			meta: [{name: ":dataClass", params: []}],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: flagCtor,
+			fields: [flagField],
+			statics: [],
+			declOrder: 3,
+			span: span(0, 8)
+		};
+
+		// 5. Runner exercising new Array<T>(), let x = null, x.get_foo(), Type.enumConstructor, Type.allEnums
+		var vArr = mkVar(104, "items", TClass("Array", [TString]), false);
+		var vLater = mkVar(105, "chosen", TString, true);
+		var vBox = mkVar(106, "b", TClass("sample.Box", []), false);
+		var vKind = mkVar(107, "k", TEnum("sample.Kind", []), false);
+		var vCtorName = mkVar(108, "ctorName", TString, false);
+		var vAll = mkVar(109, "allKinds", TClass("Array", [TEnum("sample.Kind", [])]), false);
+		var demoBody = mkExpr(EBlock([
+			mkExpr(EVar(vArr, mkExpr(ENew("Array", [TString], []), TClass("Array", [TString]))), TVoid),
+			mkExpr(EVar(vLater, mkExpr(EConst(ICNull), TString)), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vLater), TString), mkExpr(EConst(ICString("ok")), TString)), TString),
+			mkExpr(EVar(vCtorName, mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TClass("Type", []))), "enumConstructor", true), TFn([{name: "e", ty: TEnum("sample.Kind", []), isOptional: false}], TString)),
+				[mkExpr(ELocal(vKind), TEnum("sample.Kind", []))]
+			), TString)), TVoid),
+			mkExpr(EVar(vAll, mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TClass("Type", []))), "allEnums", true), TFn([{name: "e", ty: TTypeRef(TEnum("sample.Kind", [])), isOptional: false}], TClass("Array", [TEnum("sample.Kind", [])]))),
+				[mkExpr(ETypeExpr("sample.Kind"), TTypeRef(TEnum("sample.Kind", [])))]
+			), TClass("Array", [TEnum("sample.Kind", [])]))), TVoid),
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ELocal(vArr), TClass("Array", [TString])), "push", false), TFn([{name: "x", ty: TString, isOptional: false}], TInt(32))),
+				[mkExpr(ELocal(vLater), TString)]
+			), TInt(32)),
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ELocal(vArr), TClass("Array", [TString])), "push", false), TFn([{name: "x", ty: TString, isOptional: false}], TInt(32))),
+				[mkExpr(ELocal(vCtorName), TString)]
+			), TInt(32)),
+			mkExpr(EIf(
+				mkExpr(EBinOp(BOGt, mkExpr(EField(mkExpr(ELocal(vAll), TClass("Array", [TEnum("sample.Kind", [])])), "length", false), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool),
+				mkExpr(EReturn(mkExpr(ECall(
+					mkExpr(EField(mkExpr(ELocal(vBox), TClass("sample.Box", [])), "get_foo", false), TFn([], TInt(32))),
+					[]
+				), TInt(32))), TVoid),
+				null
+			), TVoid),
+			mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+		]), TVoid);
+		var demoFn:IrField = {
+			name: "run",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "b", ty: TClass("sample.Box", []), isOptional: false},
+				{name: "k", ty: TEnum("sample.Kind", []), isOptional: false}
+			], TInt(32)),
+			kind: IFKMethod({
+				args: [vBox, vKind],
+				retTy: TInt(32),
+				body: demoBody,
+				span: span(0, 12)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 12)
+		};
+		var runnerCls:IrClassDecl = {
+			typeId: 104,
+			fullName: "sample.Wave4uc5gDemo",
+			pack: ["sample"],
+			name: "Wave4uc5gDemo",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [demoFn],
+			declOrder: 4,
+			span: span(0, 11)
+		};
+
+		var typeExtern:IrClassDecl = {
+			typeId: 105,
+			fullName: "Type",
+			pack: [],
+			name: "Type",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 5,
+			span: span(0, 1)
+		};
+		var arrayExtern:IrClassDecl = {
+			typeId: 2,
+			fullName: "Array",
+			pack: [],
+			name: "Array",
+			meta: [{name: ":native", params: ["Array"]}],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [{name: "T", ownerId: 2, constraints: []}],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 6,
+			span: span(0, 1)
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Wave4uc5g", [
+			IDEnum(kindEnum),
+			IDClass(ifaceDecl),
+			IDClass(getterCls),
+			IDClass(boolDataCls),
+			IDClass(runnerCls),
+			IDClass(typeExtern),
+			IDClass(arrayExtern)
+		]));
+		assert(out.res.ok, "Wave4uc5g pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Wave4uc5g.ts");
+		assert(ts != null, "emits sample/Wave4uc5g.ts");
+		if (ts != null) {
+			assert(contains(ts, "const items: string[] = [];") || contains(ts, "let items: string[] = [];"), "new Array<T>() local emits explicit type annotation");
+			assert(contains(ts, "export type FinderFindFn = (name: string, limit?: number) => number;"), "interface method type alias emits optional param without default");
+			assert(!contains(ts, "limit?: number = "), "interface method type alias omits = default");
+			assert(contains(ts, "return b.foo;"), "getter-only property rewrites b.get_foo() to b.foo");
+			assert(!contains(ts, "b.get_foo()"), "does not emit b.get_foo() for getter-only property");
+			assert(contains(ts, "k.kind"), "Type.enumConstructor(k) emits k.kind");
+			assert(contains(ts, "[Kind.Alpha, Kind.Beta]"), "Type.allEnums(Kind) emits [Kind.Alpha, Kind.Beta]");
+			assert(contains(ts, "let chosen!: string;"), "non-nullable let x = null emits definite assignment");
+			assert(contains(ts, "export function compareFlag(a: Flag, b: Flag): number"), "emits compareFlag for @:dataClass with TBool");
+			assert(contains(ts, "if (a.active !== b.active) return a.active ? 1 : -1;"), "TBool comparator emits !== ternary");
 		}
 	}
 }

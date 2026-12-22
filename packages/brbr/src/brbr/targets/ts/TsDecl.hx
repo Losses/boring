@@ -156,7 +156,7 @@ class TsDecl {
 				}
 				var capName = entry.field.name.charAt(0).toUpperCase() + entry.field.name.substr(1);
 				var aliasName = '${cls.name}${capName}Fn';
-				var args = renderParamList(cls, entry.field, entry.func);
+				var args = renderParamList(cls, entry.field, entry.func, true);
 				var resultRet = TsType.stdResultParams(entry.func.retTy, view.symtab);
 				var ret = resultRet != null ? types.of(resultRet.ok) : types.of(entry.func.retTy);
 				typeAliases.push('export type $aliasName = ($args) => $ret;');
@@ -311,7 +311,7 @@ class TsDecl {
 		var svi = 0;
 		while (svi < remainingVars.length) {
 			var v = remainingVars[svi];
-			if (!isGetterOnlyProperty(v.field)) {
+			if (!isGetterOnlyProperty(cls, v.field)) {
 				storageCount = storageCount + 1;
 				var declLines = varDecl(moduleName, cls, v);
 				var dli = 0;
@@ -656,9 +656,9 @@ class TsDecl {
 		while (i < cls.fields.length) {
 			var f = cls.fields[i];
 			switch (f.kind) {
-				case IFKVar(_, _):
+				case IFKVar(_, _) if (!isGetterOnlyProperty(cls, f)):
 					emitComparison(lines, helpers, f.ty, 'a.${f.name}', 'b.${f.name}', cls.name + f.name, 0);
-				case IFKMethod(_):
+				case _:
 			}
 			i = i + 1;
 		}
@@ -681,6 +681,8 @@ class TsDecl {
 		switch (IrQueries.follow(ty, view.symtab)) {
 			case TInt(_):
 				lines.push('${indent}if (${left} !== ${right}) return ${left} - ${right};');
+			case TBool:
+				lines.push('${indent}if (${left} !== ${right}) return ${left} ? 1 : -1;');
 			case TString:
 				lines.push('${indent}if (${left} !== ${right}) return ${left} < ${right} ? -1 : 1;');
 			case TNull(inner):
@@ -961,8 +963,8 @@ class TsDecl {
 	// Properties, fields, parameters, methods
 	// ------------------------------------------------------------------
 
-	static function isGetterOnlyProperty(field:IrField):Bool {
-		return IrView.hasMeta(field.meta, ":getterOnly");
+	static function isGetterOnlyProperty(cls:IrClassDecl, field:IrField):Bool {
+		return TsType.isGetterOnlyProperty(cls, field);
 	}
 
 	function interfaceGetterOnlyProperty(cls:IrClassDecl, f:IrField):Null<IrField> {
@@ -973,7 +975,7 @@ class TsDecl {
 		var i = 0;
 		while (i < cls.fields.length) {
 			var field = cls.fields[i];
-			if (field.name == propName && isGetterOnlyProperty(field)) {
+			if (field.name == propName && isGetterOnlyProperty(cls, field)) {
 				return field;
 			}
 			i = i + 1;
@@ -989,7 +991,7 @@ class TsDecl {
 		var i = 0;
 		while (i < cls.fields.length) {
 			var field = cls.fields[i];
-			if (field.name == propName && isGetterOnlyProperty(field)) {
+			if (field.name == propName && isGetterOnlyProperty(cls, field)) {
 				var vis = field.isPublic ? "public" : (IrView.hasMeta(field.meta, ":allow") ? "" : "private");
 				return [
 					'  $vis get ${propName}(): ${types.of(field.ty)} {',
@@ -1098,11 +1100,11 @@ class TsDecl {
 		return null;
 	}
 
-	function renderParamList(cls:IrClassDecl, f:IrField, func:IrFunc):String {
+	function renderParamList(cls:IrClassDecl, f:IrField, func:IrFunc, forTypeAlias:Bool = false):String {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < func.args.length) {
-			parts.push(paramText(cls, f, func, func.args[i], i));
+			parts.push(paramText(cls, f, func, func.args[i], i, forTypeAlias));
 			i = i + 1;
 		}
 		return parts.join(", ");
@@ -1155,8 +1157,14 @@ class TsDecl {
 		return null;
 	}
 
-	function paramText(cls:IrClassDecl, f:IrField, func:IrFunc, a:IrVar, index:Int):String {
+	function paramText(cls:IrClassDecl, f:IrField, func:IrFunc, a:IrVar, index:Int, forTypeAlias:Bool = false):String {
 		var dv = defaultValueAt(cls, f, index);
+		if (forTypeAlias) {
+			if (dv != null || isTrailingOptional(cls, f, func, index)) {
+				return '${exprHooks.localName(a)}?: ${types.of(a.ty)}';
+			}
+			return '${exprHooks.localName(a)}: ${types.of(a.ty)}';
+		}
 		if (dv != null) {
 			switch (dv) {
 				case DAVNull:

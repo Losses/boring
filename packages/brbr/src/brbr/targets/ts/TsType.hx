@@ -280,6 +280,36 @@ class TsType {
 		return PolicyQueries.classifyKey(t, symtab, ctx);
 	}
 
+	public static function isGetterOnlyProperty(cls:IrClassDecl, field:IrField):Bool {
+		if (IrView.hasMeta(field.meta, ":getterOnly")) {
+			return true;
+		}
+		if (field.isStatic || field.isFinal) {
+			return false;
+		}
+		var getterName = "get_" + field.name;
+		var setterName = "set_" + field.name;
+		var hasGetter = false;
+		var hasSetter = false;
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (!f.isStatic) {
+				switch (f.kind) {
+					case IFKMethod(_):
+						if (f.name == getterName) {
+							hasGetter = true;
+						} else if (f.name == setterName) {
+							hasSetter = true;
+						}
+					case IFKVar(_, _):
+				}
+			}
+			i = i + 1;
+		}
+		return hasGetter && !hasSetter;
+	}
+
 	public static function canEmitDataClassComparator(cls:IrClassDecl, symtab:IrSymtab):Bool {
 		if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
 			return false;
@@ -288,11 +318,11 @@ class TsType {
 		while (i < cls.fields.length) {
 			var f:IrField = cls.fields[i];
 			switch (f.kind) {
-				case IFKVar(_, _):
+				case IFKVar(_, _) if (!isGetterOnlyProperty(cls, f)):
 					if (!isDataClassFieldKey(f.ty, symtab)) {
 						return false;
 					}
-				case IFKMethod(_):
+				case _:
 			}
 			i = i + 1;
 		}
@@ -301,7 +331,7 @@ class TsType {
 
 	public static function isDataClassFieldKey(t:IrType, symtab:IrSymtab):Bool {
 		return switch (IrQueries.follow(t, symtab)) {
-			case TInt(_), TString:
+			case TInt(_), TString, TBool:
 				true;
 			case TNull(inner):
 				isDataClassFieldKey(inner, symtab);
