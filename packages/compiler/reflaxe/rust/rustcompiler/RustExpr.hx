@@ -3193,6 +3193,17 @@ class RustExpr {
                 }
             case _:
         }
+        if (state.exceptionPayloads.exists(RustEmissionState.identityKey(cls.module, cls.name))) {
+            final argType = switch (haxe.macro.Context.follow(arg.t)) {
+                case TAbstract(a, [inner]) if (a.get().name == "Null"): haxe.macro.Context.follow(inner);
+                case other: other;
+            };
+            switch (argType) {
+                case TEnum(_, _):
+                    return expr(arg) + ".clone()";
+                case _:
+            }
+        }
         return payloadEnum == null
             && state.errorName == null ? errType + "::new(" + exceptionMessageArg(payloadArg) + ")" : errType + "::" + expr(payloadArg);
     }

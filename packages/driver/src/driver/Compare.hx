@@ -24,7 +24,14 @@ class Compare {
 
     static function readFile(path:String):String {
         #if (ts_output || kotlin_output || rust_output || swift_output || dart_output)
-        return Fs.readText(path);
+        var text = "";
+        var failure:Null<std.FsError> = null;
+        switch (Fs.readText(path)) {
+            case Ok(value): text = value;
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
+        return text;
         #else
         return Syntax.code("require('fs').readFileSync({0}, 'utf8')", path);
         #end

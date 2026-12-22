@@ -4108,7 +4108,15 @@ class Compiler extends PluginCompiler<Compiler> {
                         case TField(_, FEnum(en, _)): {module: en.get().module, name: en.get().name};
                         case _: null;
                     }
-                    case _: null;
+                    case _:
+                        final argType = switch (haxe.macro.Context.follow(args[0].t)) {
+                            case TAbstract(a, [inner]) if (a.get().name == "Null"): haxe.macro.Context.follow(inner);
+                            case other: other;
+                        };
+                        switch (argType) {
+                            case TEnum(en, _): {module: en.get().module, name: en.get().name};
+                            case _: null;
+                        }
                 } else null;
             case _: null;
         }
