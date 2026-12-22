@@ -848,7 +848,21 @@ class TsDecl {
 				switch (sf.kind) {
 					case IFKVar(_, _):
 						if (sf.init == null) {
-							ctx.error("value type static field must have an initializer", sf.span);
+							var hasAcc = false;
+							var ai = 0;
+							while (ai < implCls.statics.length) {
+								var cand = implCls.statics[ai];
+								if (cand.name == "get_" + sf.name || cand.name == "set_" + sf.name) {
+									switch (cand.kind) {
+										case IFKMethod(_): hasAcc = true;
+										case _:
+									}
+								}
+								ai = ai + 1;
+							}
+							if (!hasAcc) {
+								ctx.error("value type static field must have an initializer", sf.span);
+							}
 						} else {
 							lines.push("");
 							lines.push((sf.isPublic ? "export " : "")

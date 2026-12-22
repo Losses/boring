@@ -29,7 +29,8 @@ typedef EnumQueryUse = {
 
 typedef EnumAliasEntry = {
 	localId:Int,
-	enumDecl:IrEnumDecl
+	enumDecl:IrEnumDecl,
+	usedGeneral:Bool
 }
 
 /**
@@ -125,8 +126,10 @@ class EnumQueryPass {
 	}
 
 	public function expandRootExpr(root:IrExpr, symtab:IrSymtab, ctx:CompileContext):IrExpr {
+		aliases.resize(0);
 		collectAliases(root, symtab);
-		return walk(root, "other", symtab, ctx);
+		markGeneralAliasUses(root, "other", symtab);
+		return walk(root, "other", symtab, ctx, false);
 	}
 
 	public function usage(enumFullName:String):Null<EnumQueryUse> {
@@ -145,10 +148,15 @@ class EnumQueryPass {
 	}
 
 	public function aliasById(id:Int):Null<IrEnumDecl> {
+		var entry = aliasEntryById(id);
+		return entry != null ? entry.enumDecl : null;
+	}
+
+	function aliasEntryById(id:Int):Null<EnumAliasEntry> {
 		var i = 0;
 		while (i < aliases.length) {
 			if (aliases[i].localId == id) {
-				return aliases[i].enumDecl;
+				return aliases[i];
 			}
 			i = i + 1;
 		}
@@ -205,7 +213,7 @@ class EnumQueryPass {
 			case EVar(v, init) if (init != null):
 				var en = allEnumsType(init, symtab);
 				if (en != null && aliasById(v.id) == null) {
-					aliases.push({localId: v.id, enumDecl: en});
+					aliases.push({localId: v.id, enumDecl: en, usedGeneral: false});
 				}
 			case _:
 		}
@@ -214,53 +222,75 @@ class EnumQueryPass {
 		});
 	}
 
-	function walk(e:IrExpr, position:String, symtab:IrSymtab, ctx:CompileContext):IrExpr {
-		if (markerKind(e) != null) {
-			return e;
-		}
+	function markGeneralAliasUses(e:IrExpr, position:String, symtab:IrSymtab):Void {
 		switch (e.kind) {
 			case ELocal(v):
-				if (aliasById(v.id) != null && position == "other") {
-					ctx.fatalError("Type.allEnums expands in length and index positions only", e.span);
-					return e;
+				if (position == "other") {
+					var entry = aliasEntryById(v.id);
+					if (entry != null) {
+						entry.usedGeneral = true;
+					}
 				}
+			case EVar(_, init):
+				if (init != null) {
+					var pos = allEnumsType(init, symtab) != null ? "alias" : "other";
+					markGeneralAliasUses(init, pos, symtab);
+				}
+			case EField(subj, fieldName, isStatic):
+				var nextPos = (!isStatic && fieldName == "length" && (allEnumsType(subj, symtab) != null || aliasEnum(subj) != null)) ? "length" : "other";
+				markGeneralAliasUses(subj, nextPos, symtab);
+			case EArray(subj, index):
+				var nextPos = (allEnumsType(subj, symtab) != null || aliasEnum(subj) != null) ? "index" : "other";
+				markGeneralAliasUses(subj, nextPos, symtab);
+				markGeneralAliasUses(index, "other", symtab);
 			case _:
+				ExprNorm.iterChildren(e, function(child:IrExpr) {
+					markGeneralAliasUses(child, "other", symtab);
+				});
+		}
+	}
+
+	function walk(e:IrExpr, position:String, symtab:IrSymtab, ctx:CompileContext, aliasGeneral:Bool):IrExpr {
+		if (markerKind(e) != null) {
+			return e;
 		}
 		var all = allEnumsType(e, symtab, ctx);
 		if (all != null) {
 			if (!ensureValueEnum(all, e.span, ctx)) {
 				return e;
 			}
-			if (position != "length" && position != "index" && position != "alias") {
-				ctx.fatalError("Type.allEnums expands in length and index positions only", e.span);
-				return e;
-			}
 			register(all, QCollection);
 			expandedCount = expandedCount + 1;
-			return mark(e, "collection");
+			if (position == "length" || position == "index" || (position == "alias" && !aliasGeneral)) {
+				return mark(e, "collection");
+			}
+			return buildAllEnumsArray(all, e);
 		}
 		return switch (e.kind) {
 			case EVar(v, init):
 				if (init == null) {
 					e;
 				} else {
-					var pos = allEnumsType(init, symtab) != null ? "alias" : "other";
-					ExprNorm.cloneExpr(e, EVar(v, walk(init, pos, symtab, ctx)));
+					var isAlias = allEnumsType(init, symtab) != null;
+					var pos = isAlias ? "alias" : "other";
+					var entry = isAlias ? aliasEntryById(v.id) : null;
+					var isGeneral = entry != null && entry.usedGeneral;
+					ExprNorm.cloneExpr(e, EVar(v, walk(init, pos, symtab, ctx, isGeneral)));
 				}
 			case EField(subj, fieldName, isStatic):
 				var nextSubj = if (!isStatic && fieldName == "length" && (allEnumsType(subj, symtab) != null || aliasEnum(subj) != null)) {
-					walk(subj, "length", symtab, ctx);
+					walk(subj, "length", symtab, ctx, false);
 				} else {
-					walk(subj, "other", symtab, ctx);
+					walk(subj, "other", symtab, ctx, false);
 				};
 				ExprNorm.cloneExpr(e, EField(nextSubj, fieldName, isStatic));
 			case EArray(subj, index):
 				var nextSubj = if (allEnumsType(subj, symtab) != null || aliasEnum(subj) != null) {
-					walk(subj, "index", symtab, ctx);
+					walk(subj, "index", symtab, ctx, false);
 				} else {
-					walk(subj, "other", symtab, ctx);
+					walk(subj, "other", symtab, ctx, false);
 				};
-				ExprNorm.cloneExpr(e, EArray(nextSubj, walk(index, "other", symtab, ctx)));
+				ExprNorm.cloneExpr(e, EArray(nextSubj, walk(index, "other", symtab, ctx, false)));
 			case ECall(callee, args):
 				var member = typeMember(callee);
 				switch (member) {
@@ -277,7 +307,7 @@ class EnumQueryPass {
 						if (!ensureValueEnum(en, args[0].span, ctx)) {
 							return e;
 						}
-						var nextArg = walk(args[0], "other", symtab, ctx);
+						var nextArg = walk(args[0], "other", symtab, ctx, false);
 						register(en, QName);
 						expandedCount = expandedCount + 1;
 						mark(ExprNorm.cloneExpr(e, ECall(callee, [nextArg])), "name");
@@ -296,7 +326,7 @@ class EnumQueryPass {
 							return e;
 						}
 						var nextArgs = args.copy();
-						nextArgs[1] = walk(args[1], "other", symtab, ctx);
+						nextArgs[1] = walk(args[1], "other", symtab, ctx, false);
 						register(en, QLookup);
 						expandedCount = expandedCount + 1;
 						mark(ExprNorm.cloneExpr(e, ECall(callee, nextArgs)), "lookup");
@@ -305,13 +335,39 @@ class EnumQueryPass {
 						e;
 					case _:
 						ExprNorm.mapChildren(e, function(child:IrExpr) {
-							return walk(child, "other", symtab, ctx);
+							return walk(child, "other", symtab, ctx, false);
 						});
 				}
 			case _:
 				ExprNorm.mapChildren(e, function(child:IrExpr) {
-					return walk(child, "other", symtab, ctx);
+					return walk(child, "other", symtab, ctx, false);
 				});
+		};
+	}
+
+	static function buildAllEnumsArray(en:IrEnumDecl, src:IrExpr):IrExpr {
+		var enumTy = TEnum(en.fullName, []);
+		var sorted = PolicyQueries.sortedEnumCtors(en);
+		var items:Array<IrExpr> = [];
+		var i = 0;
+		while (i < sorted.length) {
+			var ctor = sorted[i];
+			if (ctor.args.length == 0) {
+				var target = mkExpr(ETypeExpr(en.fullName), TTypeRef(enumTy), src.span);
+				items.push(mkExpr(EField(target, ctor.name, true), enumTy, src.span));
+			}
+			i = i + 1;
+		}
+		return ExprNorm.cloneExpr(src, EArrayDecl(items));
+	}
+
+	static function mkExpr(kind:bir.IrAst.IrExprKind, ty:IrType, span:bir.IrAst.IrSpan):IrExpr {
+		return {
+			kind: kind,
+			ty: ty,
+			span: span,
+			floatRole: bir.IrTypes.FloatRole.FRNone,
+			useMode: bir.IrTypes.UseMode.UMNone
 		};
 	}
 

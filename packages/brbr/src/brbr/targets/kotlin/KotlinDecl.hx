@@ -848,7 +848,23 @@ class KotlinDecl {
 			while (svi < staticVars.length) {
 				var v = staticVars[svi];
 				if (v.field.init == null) {
-					ctx.error("value type static field must have an initializer", v.field.span);
+					var hasAcc = false;
+					if (implCls != null) {
+						var ai = 0;
+						while (ai < implCls.statics.length) {
+							var cand = implCls.statics[ai];
+							if (cand.name == "get_" + v.field.name || cand.name == "set_" + v.field.name) {
+								switch (cand.kind) {
+									case IFKMethod(_): hasAcc = true;
+									case _:
+								}
+							}
+							ai = ai + 1;
+						}
+					}
+					if (!hasAcc) {
+						ctx.error("value type static field must have an initializer", v.field.span);
+					}
 				} else {
 					var vis = v.field.isPublic ? "" : "private ";
 					var initText = exprHooks.rawExpression(v.field.init);

@@ -1662,7 +1662,19 @@ class RustDecl {
 			}
 			var init = sv.init;
 			if (init == null) {
-				ctx.error("value type static field must have an initializer: " + abs.fullName + "." + sv.name, sv.span);
+				var hasAcc = false;
+				var ai = 0;
+				while (ai < abs.statics.length) {
+					var cand = abs.statics[ai];
+					if ((cand.name == "get_" + sv.name || cand.name == "set_" + sv.name) && funcOfField(cand) != null) {
+						hasAcc = true;
+						break;
+					}
+					ai = ai + 1;
+				}
+				if (!hasAcc) {
+					ctx.error("value type static field must have an initializer: " + abs.fullName + "." + sv.name, sv.span);
+				}
 				i = i + 1;
 				continue;
 			}

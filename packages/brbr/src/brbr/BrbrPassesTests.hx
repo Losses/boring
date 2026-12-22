@@ -528,6 +528,66 @@ class BrbrPassesTests {
 		);
 		new EnumQueryPass().expandRootExpr(badCreate, view.symtab, badCtx);
 		assert(badCtx.hasFatal, "EnumQueryPass rejects payload enum");
+
+		// General (non-length/non-index) direct Type.allEnums(Color) expands to EArrayDecl.
+		var colorTy = TEnum("sample.Color", []);
+		var colorArrTy = TClass("Array", [colorTy]);
+		var directAll = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "allEnums", true), TFn([], colorArrTy)),
+				[mkExpr(ETypeExpr("sample.Color"), TTypeRef(colorTy))]
+			),
+			colorArrTy
+		);
+		var genCtx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var genPass = new EnumQueryPass();
+		var directOut = genPass.expandRootExpr(directAll, view.symtab, genCtx);
+		assert(!genCtx.hasErrors() && genPass.expandedCount == 1, "EnumQueryPass expands general direct allEnums without error");
+		switch (directOut.kind) {
+			case EArrayDecl(items):
+				var colorDecl = view.symtab.findEnum("sample.Color");
+				assert(colorDecl != null && items.length == colorDecl.ctors.length, "EnumQueryPass direct allEnums produces EArrayDecl with all ctors");
+			case _:
+				assert(false, "EnumQueryPass direct allEnums should produce EArrayDecl");
+		}
+
+		// Aliased Type.allEnums(Color) used in general position (e.g. xs.any(...)) expands init to EArrayDecl.
+		var xsVar = mkVar(77, "xs", colorArrTy, true);
+		var aliasAll = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TTypeRef(TVoid)), "allEnums", true), TFn([], colorArrTy)),
+				[mkExpr(ETypeExpr("sample.Color"), TTypeRef(colorTy))]
+			),
+			colorArrTy
+		);
+		var aliasBlock = mkExpr(
+			EBlock([
+				mkExpr(EVar(xsVar, aliasAll), colorArrTy),
+				mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(xsVar), colorArrTy), "any", false), TFn([], TBool)), []), TBool)
+			]),
+			TBool
+		);
+		var aliasCtx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		var aliasPass = new EnumQueryPass();
+		var aliasOut = aliasPass.expandRootExpr(aliasBlock, view.symtab, aliasCtx);
+		assert(!aliasCtx.hasErrors() && aliasPass.expandedCount == 1, "EnumQueryPass expands aliased general allEnums without error");
+		switch (aliasOut.kind) {
+			case EBlock(stmts):
+				switch (stmts[0].kind) {
+					case EVar(_, init) if (init != null):
+						switch (init.kind) {
+							case EArrayDecl(items):
+								var colorDecl = view.symtab.findEnum("sample.Color");
+								assert(colorDecl != null && items.length == colorDecl.ctors.length, "EnumQueryPass aliased general allEnums expands init to EArrayDecl");
+							case _:
+								assert(false, "EnumQueryPass aliased general allEnums init should be EArrayDecl");
+						}
+					case _:
+						assert(false, "EnumQueryPass expected EVar as first statement");
+				}
+			case _:
+				assert(false, "EnumQueryPass expected EBlock");
+		}
 	}
 
 	static function testDefaultArgPass():Void {

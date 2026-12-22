@@ -874,7 +874,23 @@ class DartDecl {
 		while (svi < statics.length) {
 			var sf = statics[svi];
 			if (sf.init == null) {
-				ctx.error("value type static field must have an initializer", sf.span);
+				var hasAcc = false;
+				if (implCls != null) {
+					var ai = 0;
+					while (ai < implCls.statics.length) {
+						var cand = implCls.statics[ai];
+						if (cand.name == "get_" + sf.name || cand.name == "set_" + sf.name) {
+							switch (cand.kind) {
+								case IFKMethod(_): hasAcc = true;
+								case _:
+							}
+						}
+						ai = ai + 1;
+					}
+				}
+				if (!hasAcc) {
+					ctx.error("value type static field must have an initializer", sf.span);
+				}
 			} else {
 				var initText = constValFloatInit(sf.init, sf.ty);
 				lines.push("");
@@ -1275,6 +1291,9 @@ class DartDecl {
 		}
 		if (v.isStatic) {
 			if (field.init == null) {
+				if (hasStaticAccessor(cls, field.name)) {
+					return [];
+				}
 				ctx.error("static field requires an initializer: " + field.name, field.span);
 				return [];
 			}
@@ -1311,6 +1330,9 @@ class DartDecl {
 		}
 		if (v.isStatic) {
 			if (field.init == null) {
+				if (hasStaticAccessor(cls, field.name)) {
+					return [];
+				}
 				ctx.error("static field requires an initializer: " + field.name, field.span);
 				return [];
 			}
@@ -1322,6 +1344,21 @@ class DartDecl {
 		}
 		ctx.error("a statics-only class carries data tables and inline constants only", field.span);
 		return [];
+	}
+
+	static function hasStaticAccessor(cls:IrClassDecl, name:String):Bool {
+		var i = 0;
+		while (i < cls.statics.length) {
+			var cand = cls.statics[i];
+			if (cand.name == "get_" + name || cand.name == "set_" + name) {
+				switch (cand.kind) {
+					case IFKMethod(_): return true;
+					case _:
+				}
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	function propertyDecl(cls:IrClassDecl, field:IrField):Array<String> {
