@@ -544,6 +544,9 @@ class BuiltinEnv {
 		var bmk = mkParam("K", 508);
 		var bmv = mkParam("V", 509);
 		var smb = newType("std.SortedMapBuilder", BTKClass, ["K", "V"], null);
+		addMethod(smb, "get", mkFn([mkArg("key", bmk, false)], mkNull(bmv)));
+		addMethod(smb, "has", mkFn([mkArg("key", bmk, false)], Ty.TyBool));
+		addMethod(smb, "size", mkFn([], Ty.TyInt));
 		addMethod(smb, "put", mkFn([mkArg("key", bmk, false), mkArg("value", bmv, false)], Ty.TyVoid));
 		addMethod(smb, "build", mkFn([], mkCls("std.SortedMap", [bmk, bmv])));
 

@@ -27,6 +27,7 @@ import bir.IrTypes.ReprRole;
 import bir.IrTypes.UseMode;
 import brbr.host.HostIo;
 import brbr.passes.CommonPasses;
+import brbr.passes.DefaultArgPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline;
@@ -70,6 +71,7 @@ class BrbrTsTests {
 		testWave4uc5hFixes();
 		testWave4uc5iFieldsClassVisibility();
 		testWave4uc5jFixes();
+		testWave4uc5kFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2289,6 +2291,372 @@ class BrbrTsTests {
 			assert(contains(ts, ".push(0);"), "range_for array comprehension emits push loop");
 			assert(contains(ts, "new SortedMapTableBuilder<string, number[]>([], [], compareSortedStrings)"), "std.SortedMap.builder() lowers with comparator and type params");
 			assert(contains(ts, "Test.fail(\"boom\")"), "Test.fail call emits cleanly");
+		}
+	}
+
+	static function testWave4uc5kFixes():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var uFaultTy = TClass("std.UStringFault", []);
+		var intTy = TInt(32);
+		var fltTy = TFloat(FRNone);
+		var strTy = TString;
+		var colorTy = TEnum("sample.Color", []);
+		var arrIntTy = TClass("Array", [intTy]);
+		var mapStrIntTy = TClass("Map", [strTy, intTy]);
+		var kvAnonTy = TAnon(99, [
+			{name: "key", ty: strTy, isOptional: false, isFinal: false},
+			{name: "value", ty: intTy, isOptional: false, isFinal: false}
+		]);
+		var boxTy = TClass("sample.Box", []);
+		var resBoxTy = TEnum("std.Result", [boxTy, TEnum("sample.Err", [])]);
+
+		var colorEnum:IrEnumDecl = {
+			typeId: 21,
+			fullName: "sample.Color",
+			pack: ["sample"],
+			name: "Color",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: colorTy, declOrder: 0, span: sp},
+				{name: "Blue", index: 1, args: [], ty: colorTy, declOrder: 1, span: sp}
+			],
+			declOrder: 21,
+			span: sp
+		};
+		var errEnum:IrEnumDecl = {
+			typeId: 22,
+			fullName: "sample.Err",
+			pack: ["sample"],
+			name: "Err",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [{name: "Bad", index: 0, args: [], ty: TEnum("sample.Err", []), declOrder: 0, span: sp}],
+			declOrder: 22,
+			span: sp
+		};
+		var resEnum:IrEnumDecl = {
+			typeId: 23,
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 23, constraints: []},
+				{name: "E", ownerId: 23, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(400, "value", TParam({name: "T", ownerId: 23, constraints: []}), false)], ty: resBoxTy, declOrder: 0, span: sp},
+				{name: "Err", index: 1, args: [mkVar(401, "error", TParam({name: "E", ownerId: 23, constraints: []}), false)], ty: resBoxTy, declOrder: 1, span: sp}
+			],
+			declOrder: 23,
+			span: sp
+		};
+
+		var boxXVar = mkVar(402, "x", fltTy);
+		var boxYVar = mkVar(403, "y", fltTy);
+		var boxZVar = mkVar(404, "z", intTy);
+		var boxCtor:IrField = {
+			name: "new",
+			meta: [],
+			isPublic: false,
+			isStatic: false,
+			isFinal: false,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "x", ty: fltTy, isOptional: false},
+				{name: "y", ty: fltTy, isOptional: false},
+				{name: "z", ty: intTy, isOptional: false}
+			], TVoid),
+			kind: IFKMethod({
+				args: [boxXVar, boxYVar, boxZVar],
+				retTy: TVoid,
+				body: mkExpr(EBlock([]), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cXVar = mkVar(405, "x", fltTy);
+		var cYVar = mkVar(406, "y", TNull(fltTy));
+		var cZVar = mkVar(407, "z", TNull(intTy));
+		var boxCreate:IrField = {
+			name: "create",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "x", ty: fltTy, isOptional: false},
+				{name: "y", ty: TNull(fltTy), isOptional: true},
+				{name: "z", ty: TNull(intTy), isOptional: true}
+			], resBoxTy),
+			kind: IFKMethod({
+				args: [cXVar, cYVar, cZVar],
+				retTy: resBoxTy,
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(ECall(
+						mkExpr(EField(mkExpr(ETypeExpr("std.Result"), resBoxTy), "Ok", true), TFn([{name: "v", ty: boxTy, isOptional: false}], resBoxTy)),
+						[mkExpr(ENew("sample.Box", [], [
+							mkExpr(ELocal(cXVar), fltTy),
+							mkExpr(EConst(ICFloat("1.0")), fltTy),
+							mkExpr(EConst(ICInt(1)), intTy)
+						]), boxTy)]
+					), resBoxTy)), TVoid)
+				]), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 1,
+			span: sp
+		};
+		var boxCls:IrClassDecl = {
+			typeId: 24,
+			fullName: "sample.Box",
+			pack: ["sample"],
+			name: "Box",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: boxCtor,
+			fields: [],
+			statics: [boxCreate],
+			declOrder: 24,
+			span: sp
+		};
+
+		var bdA = mkVar(410, "a", intTy);
+		var bdB = mkVar(411, "b", intTy);
+		var boxDefCls:IrClassDecl = {
+			typeId: 25,
+			fullName: "sample.BoxDefault",
+			pack: ["sample"],
+			name: "BoxDefault",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isOverride: false,
+				isInline: false,
+				isExtern: false,
+				ty: TFn([
+					{name: "a", ty: intTy, isOptional: false},
+					{name: "b", ty: intTy, isOptional: false}
+				], TVoid),
+				kind: IFKMethod({
+					args: [bdA, bdB],
+					retTy: TVoid,
+					body: mkExpr(EBlock([]), TVoid),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			},
+			fields: [],
+			statics: [],
+			declOrder: 25,
+			span: sp
+		};
+
+		var flagVar = mkVar(420, "flag", TBool);
+		var faultVar = mkVar(421, "fault", TNull(uFaultTy));
+		var arrVar = mkVar(422, "arr", arrIntTy);
+		var mapVar = mkVar(423, "m", mapStrIntTy);
+		var gotVar = mkVar(424, "got", TNull(intTy));
+		var itemVar = mkVar(425, "x", intTy);
+		var colorVar = mkVar(426, "c", colorTy);
+		var isRedVar = mkVar(427, "isRed", TBool);
+		var bxVar = mkVar(428, "bx", boxTy);
+
+		var groupLambda = mkExpr(EFunction({
+			args: [itemVar],
+			retTy: kvAnonTy,
+			body: mkExpr(EBlock([
+				mkExpr(EReturn(mkExpr(EObjectDecl(99, [
+					{name: "key", expr: mkExpr(EConst(ICString("k")), strTy), span: sp},
+					{name: "value", expr: mkExpr(ELocal(itemVar), intTy), span: sp}
+				]), kvAnonTy)), TVoid)
+			]), TVoid),
+			span: sp
+		}), TFn([{name: "x", ty: intTy, isOptional: false}], kvAnonTy));
+
+		var demoMethod:IrField = {
+			name: "run",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "flag", ty: TBool, isOptional: false},
+				{name: "fault", ty: TNull(uFaultTy), isOptional: false},
+				{name: "arr", ty: arrIntTy, isOptional: false},
+				{name: "m", ty: mapStrIntTy, isOptional: false}
+			], TBool),
+			kind: IFKMethod({
+				args: [flagVar, faultVar, arrVar, mapVar],
+				retTy: TBool,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(gotVar, mkExpr(ECall(
+						mkExpr(EField(mkExpr(ELocal(mapVar), mapStrIntTy), "get", false), TFn([{name: "k", ty: strTy, isOptional: false}], TNull(intTy))),
+						[mkExpr(EConst(ICString("a")), strTy)]
+					), TNull(intTy))), TVoid),
+					mkExpr(EVar(mkVar(429, "grouped", mapStrIntTy), mkExpr(ECall(
+						mkExpr(EField(mkExpr(ELocal(arrVar), arrIntTy), "groupBy", false), TFn([{name: "f", ty: TFn([{name: "x", ty: intTy, isOptional: false}], kvAnonTy), isOptional: false}], mapStrIntTy)),
+						[groupLambda]
+					), mapStrIntTy)), TVoid),
+					mkExpr(EVar(colorVar, mkExpr(EIf(
+						mkExpr(ELocal(flagVar), TBool),
+						mkExpr(EField(mkExpr(ETypeExpr("sample.Color"), colorTy), "Red", true), colorTy),
+						mkExpr(EConst(ICNull), TNull(colorTy))
+					), colorTy)), TVoid),
+					mkExpr(EVar(isRedVar, mkExpr(EBinOp(
+						BOEq,
+						mkExpr(ELocal(colorVar), colorTy),
+						mkExpr(EField(mkExpr(ETypeExpr("sample.Color"), colorTy), "Red", true), colorTy)
+					), TBool)), TVoid),
+					mkExpr(EVar(bxVar, mkExpr(ENew("sample.Box", [], [mkExpr(EConst(ICFloat("10.0")), fltTy)]), boxTy)), TVoid),
+					mkExpr(EReturn(mkExpr(ELocal(isRedVar), TBool)), TVoid)
+				]), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var demoCls:IrClassDecl = {
+			typeId: 20,
+			fullName: "sample.WaveK",
+			pack: ["sample"],
+			name: "WaveK",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [demoMethod],
+			declOrder: 20,
+			span: sp
+		};
+		var mkExt = function(id:Int, fullName:String, pack:Array<String>, name:String, tparams:Array<String>):IrClassDecl {
+			var tp = [];
+			var ti = 0;
+			while (ti < tparams.length) {
+				tp.push({name: tparams[ti], ownerId: id, constraints: []});
+				ti = ti + 1;
+			}
+			return {
+				typeId: id,
+				fullName: fullName,
+				pack: pack,
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.EXTERN,
+				reprRole: RRPlainClass,
+				capFlags: CapFlags.CAP_EXTERN,
+				classKind: CKNormal,
+				typeParams: tp,
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [],
+				declOrder: id,
+				span: sp
+			};
+		};
+		var mapExt = mkExt(12, "Map", [], "Map", ["K", "V"]);
+		mapExt.meta = [{name: ":native", params: ["Map"]}];
+		var progK = mkBaseProgram("sample.WaveK", [
+			IDClass(mkExt(11, "Array", [], "Array", ["T"])),
+			IDClass(mapExt),
+			IDEnum(colorEnum),
+			IDEnum(errEnum),
+			IDEnum(resEnum),
+			IDClass(boxCls),
+			IDClass(demoCls)
+		]);
+		progK.modules.push({
+			name: "std.UStringFault",
+			fileIdx: 1,
+			filePath: "src/std/UStringFault.hx",
+			imports: [],
+			decls: [IDClass(mkExt(13, "std.UStringFault", ["std"], "UStringFault", []))],
+			dataTables: [],
+			span: sp
+		});
+		var out = emitProgram(progK);
+
+		assert(out.res.ok, "Wave4uc5k pipeline succeeds: " + out.res.failureReason);
+		var faultTs = out.sink.get("std/UStringFault.ts");
+		assert(faultTs != null, "emits std/UStringFault.ts when referenced");
+		if (faultTs != null) {
+			assert(contains(faultTs, "export type UStringFault ="), "UStringFault.ts exports union type");
+		}
+		var ts = out.sink.get("sample/WaveK.ts");
+		assert(ts != null, "emits sample/WaveK.ts");
+		if (ts != null) {
+			assert(!contains(ts, ".groupBy("), "groupBy with EBlock/EReturn body is expanded");
+			assert(contains(ts, "m.get(\"a\") ?? null"), "Map.get emits nullish coalescing");
+			assert(contains(ts, "c?.kind === Color.Red.kind"), "nullable-widened enum equality uses optional chaining");
+			assert(contains(ts, "Box.create(10.0)"), "short ENew redirects to static create factory");
+		}
+
+		// Verify DefaultArgPass defaults also emit for constructors (no @:defaultArgs meta).
+		var dap = new DefaultArgPass();
+		dap.registerMethod("sample.BoxDefault", "new", [null, DAVInt(7)]);
+		var prevDap = DefaultArgPass.lastPass;
+		DefaultArgPass.lastPass = dap;
+		var ctx2 = new CompileContext(
+			{targetName: "ts", outDir: "out/ts", sourceRoots: ["src"]},
+			[{key: "runtime-import", value: "./runtime"}, {key: "runtime-emit", value: "."}]
+		);
+		var sink2 = new EmitSink();
+		var res2 = Pipeline.runToSink(mkBaseProgram("sample.BoxDefault", [IDClass(boxDefCls)]), ctx2, [], TsCompiler.backend(), sink2);
+		DefaultArgPass.lastPass = prevDap;
+		assert(res2.ok, "BoxDefault emission with DefaultArgPass succeeds");
+		var boxDefTs = sink2.get("sample/BoxDefault.ts");
+		assert(boxDefTs != null, "emits sample/BoxDefault.ts");
+		if (boxDefTs != null) {
+			assert(contains(boxDefTs, "_b: number = 7"), "constructor emits DefaultArgPass default parameter");
 		}
 	}
 }

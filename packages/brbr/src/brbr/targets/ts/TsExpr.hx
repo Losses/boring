@@ -93,6 +93,7 @@ class TsExpr {
 	final mutatedIds:Array<Int>;
 	final catchVarIds:Array<Int>;
 	final fpInt64HalvesIds:Array<Int>;
+	final nullableWidenedVarIds:Array<Int>;
 	final frozenFillIds:Array<Int>;
 	final unboxedResultIds:Array<Int>;
 	final sortedMapBuilderVarIds:Array<Int>;
@@ -146,6 +147,7 @@ class TsExpr {
 		this.mutatedIds = [];
 		this.catchVarIds = [];
 		this.fpInt64HalvesIds = [];
+		this.nullableWidenedVarIds = [];
 		this.frozenFillIds = [];
 		this.unboxedResultIds = [];
 		this.sortedMapBuilderVarIds = [];
@@ -540,6 +542,7 @@ class TsExpr {
 		clearIntArray(mutatedIds);
 		clearIntArray(catchVarIds);
 		clearIntArray(fpInt64HalvesIds);
+		clearIntArray(nullableWidenedVarIds);
 		clearIntArray(frozenFillIds);
 		clearIntArray(unboxedResultIds);
 		clearIntArray(sortedMapBuilderVarIds);
@@ -798,6 +801,7 @@ class TsExpr {
 			var tStr = types.of(v.ty);
 			if (isNullTernaryBranch(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
 				tStr = tStr + " | null";
+				addUniqueInt(nullableWidenedVarIds, v.id);
 			}
 			tyAnnotation = ": " + tStr;
 		} else if (isVoidType(v.ty)) {
@@ -1922,6 +1926,18 @@ class TsExpr {
 		return false;
 	}
 
+	function isNullableEqualityExpr(e:IrExpr):Bool {
+		if (PolicyQueries.isNullableType(e.ty, view.symtab)) {
+			return true;
+		}
+		var stripped = ExprNorm.stripWrap(e);
+		return switch (stripped.kind) {
+			case ELocal(v): nullableWidenedVarIds.indexOf(v.id) >= 0;
+			case EIf(_, t, el) if (el != null && (ExprNorm.isNullExpr(t) || ExprNorm.isNullExpr(el))): true;
+			case _: false;
+		};
+	}
+
 	function emitEquality(lhs:IrExpr, rhs:IrExpr, lText:String, rText:String, eq:Bool):String {
 		var op = eq ? " === " : " !== ";
 		// Enum equality compares `.kind` for parameterless enums or reference/value.
@@ -1933,7 +1949,7 @@ class TsExpr {
 		if (lEn != null && rEn == null) {
 			switch (ExprNorm.stripWrap(rhs).kind) {
 				case ETypeExpr(ctorName) if (ctorName.indexOf(".") < 0 && hasEnumCtor(lEn, ctorName)):
-					var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
+					var lNull = isNullableEqualityExpr(lhs);
 					var rResolved = imports.valueName(types.moduleOf(lEn.fullName), lEn.name) + "." + ctorName;
 					if (PolicyQueries.isParameterlessEnum(lEn)) {
 						return "(" + lText + (lNull ? "?.kind" : ".kind") + op + rResolved + ".kind)";
@@ -1945,7 +1961,7 @@ class TsExpr {
 		if (rEn != null && lEn == null) {
 			switch (ExprNorm.stripWrap(lhs).kind) {
 				case ETypeExpr(ctorName) if (ctorName.indexOf(".") < 0 && hasEnumCtor(rEn, ctorName)):
-					var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
+					var rNull = isNullableEqualityExpr(rhs);
 					var lResolved = imports.valueName(types.moduleOf(rEn.fullName), rEn.name) + "." + ctorName;
 					if (PolicyQueries.isParameterlessEnum(rEn)) {
 						return "(" + lResolved + ".kind" + op + rText + (rNull ? "?.kind" : ".kind") + ")";
@@ -1955,18 +1971,18 @@ class TsExpr {
 			}
 		}
 		if (lEn != null && rEn != null && lEn.fullName == rEn.fullName && PolicyQueries.isParameterlessEnum(lEn)) {
-			var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
-			var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
+			var lNull = isNullableEqualityExpr(lhs);
+			var rNull = isNullableEqualityExpr(rhs);
 			return "(" + lText + (lNull ? "?.kind" : ".kind") + op + rText + (rNull ? "?.kind" : ".kind") + ")";
 		}
 		var rKind = zeroArgEnumLiteralKind(rText);
 		if (rKind != null) {
-			var lNull = PolicyQueries.isNullableType(lhs.ty, view.symtab);
+			var lNull = isNullableEqualityExpr(lhs);
 			return "(" + lText + (lNull ? "?.kind" : ".kind") + op + '"' + rKind + '")';
 		}
 		var lKind = zeroArgEnumLiteralKind(lText);
 		if (lKind != null) {
-			var rNull = PolicyQueries.isNullableType(rhs.ty, view.symtab);
+			var rNull = isNullableEqualityExpr(rhs);
 			return '("' + lKind + '"' + op + rText + (rNull ? "?.kind" : ".kind") + ")";
 		}
 		return "(" + lText + op + rText + ")";
@@ -2638,7 +2654,57 @@ class TsExpr {
 			}
 			paramText = "<" + parts.join(", ") + ">";
 		}
+		if (shouldRedirectNewToCreate(classFullName, args.length)) {
+			return localCtor + ".create" + paramText + "(" + emitArgs(args) + ")";
+		}
 		return "new " + localCtor + paramText + "(" + emitArgs(args) + ")";
+	}
+
+	function requiredArgCountOfField(f:IrField):Int {
+		return switch (f.ty) {
+			case TFn(fnArgs, _):
+				var i = fnArgs.length;
+				while (i > 0 && fnArgs[i - 1].isOptional) {
+					i = i - 1;
+				}
+				i;
+			case _: -1;
+		};
+	}
+
+	function shouldRedirectNewToCreate(classFullName:String, argCount:Int):Bool {
+		var cls = view.getClass(classFullName);
+		if (cls == null || cls.ctor == null) {
+			return false;
+		}
+		var ctorReq = requiredArgCountOfField(cls.ctor);
+		if (ctorReq < 0 || argCount >= ctorReq) {
+			return false;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.name == "create") {
+				switch (sf.ty) {
+					case TFn(cArgs, retTy):
+						var createReq = cArgs.length;
+						while (createReq > 0 && cArgs[createReq - 1].isOptional) {
+							createReq = createReq - 1;
+						}
+						if (argCount >= createReq && argCount <= cArgs.length) {
+							var res = TsType.stdResultParams(retTy, view.symtab);
+							var okTy = res != null ? res.ok : retTy;
+							return switch (IrQueries.follow(okTy, view.symtab)) {
+								case TClass(retCls, _): retCls == classFullName;
+								case _: false;
+							};
+						}
+					case _:
+				}
+			}
+			si = si + 1;
+		}
+		return false;
 	}
 
 	function emitFunction(func:IrFunc):String {
@@ -3859,7 +3925,7 @@ class TsExpr {
 
 	function isHashMapType(ty:IrType):Bool {
 		return switch (IrQueries.follow(ty, view.symtab)) {
-			case TClass("std.HashMap", _): true;
+			case TClass("std.HashMap" | "Map" | "haxe.ds.Map", _): true;
 			case TAbstract("haxe.ds.Map" | "Map", _, _): true;
 			case _: false;
 		};

@@ -1152,7 +1152,7 @@ class TsDecl {
 			}
 			return null;
 		}
-		if (defaultArgs == null || f.name == "new") {
+		if (defaultArgs == null) {
 			return null;
 		}
 		var defs = defaultArgs.findDefaults(cls.fullName, f.name);

@@ -119,6 +119,8 @@ class TsType {
 					"BoringResult<" + of(params[0]) + ", " + of(params[1]) + ">";
 				} else if (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "FsError") {
 					imports.typeName("std.FsError", "FsError");
+				} else if (fullName == "std.UStringFault" || fullName == "UStringFault") {
+					imports.typeName("std.UStringFault", "UStringFault");
 				} else {
 					var modName = moduleOf(fullName);
 					var shortName = shortNameOf(fullName);

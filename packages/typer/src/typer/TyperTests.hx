@@ -75,6 +75,7 @@ class TyperTests {
 		testParagraphRequestFieldsMacroBuildLowering();
 		testStaticFlagAndMathNotShadowedByEnumCtor();
 		testUsingExtModuleFieldsAndAbstractInline();
+		testSortedMapBuilderQueries();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2646,6 +2647,37 @@ class TyperTests {
 		assertTrue(sawToPxStatic, "abstract instance method lowers to _Impl_ static call");
 		assertTrue(sawHelperFieldsStatic, "module-level helper resolves to _Fields_ static call");
 		assertTrue(!sawCountCall, "inline identity abstract method is elided without calling _Impl_.count");
+	}
+
+	static function testSortedMapBuilderQueries():Void {
+		var src = [
+			"package demo;",
+			"class BuilderCheck {",
+			"    public static function run(b:std.SortedMapBuilder<String, Int>):Int {",
+			"        var n = b.size();",
+			"        var ok = b.has(\"a\");",
+			"        var v = b.get(\"a\");",
+			"        if (ok && v != null) {",
+			"            return n + v;",
+			"        }",
+			"        return n;",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/BuilderCheck.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "SortedMapBuilder.get/has/size typecheck cleanly");
+		var ir = LowerToBir.lower(prog);
+		assertTrue(ir.modules.length >= 1, "SortedMapBuilder query module lowers to BIR");
 	}
 
 	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {

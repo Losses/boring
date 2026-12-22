@@ -499,8 +499,20 @@ class PipelineExpandPass {
 	}
 
 	static function extractKeyValuePair(body:IrExpr):Null<{keyExpr:IrExpr, valExpr:IrExpr}> {
-		var stripped = ExprNorm.stripWrap(body);
-		return switch (stripped.kind) {
+		var cur = ExprNorm.stripWrap(body);
+		var guard = 0;
+		while (guard < 8) {
+			guard = guard + 1;
+			switch (cur.kind) {
+				case EReturn(v) if (v != null):
+					cur = ExprNorm.stripWrap(v);
+				case EBlock(stmts) if (stmts.length == 1):
+					cur = ExprNorm.stripWrap(stmts[0]);
+				case _:
+					break;
+			}
+		}
+		return switch (cur.kind) {
 			case EObjectDecl(_, fields) if (fields.length == 2):
 				var keyExpr:Null<IrExpr> = null;
 				var valExpr:Null<IrExpr> = null;

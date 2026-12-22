@@ -289,6 +289,34 @@ class TsCompiler {
 			}
 		}
 
+		// Emit std/UStringFault.ts when referenced by std.UString Result lowering without a source module.
+		if (emittedModules.indexOf("std.UStringFault") < 0) {
+			var anyUStringFault = false;
+			var ui = 0;
+			while (ui < records.length) {
+				if (records[ui].decl.imports.referencesModule("std.UStringFault")) {
+					anyUStringFault = true;
+					break;
+				}
+				ui = ui + 1;
+			}
+			if (anyUStringFault) {
+				var uStringFaultBody =
+					"export interface InvalidCodePoint {\n"
+					+ '  readonly kind: "InvalidCodePoint";\n'
+					+ "  readonly code: number;\n"
+					+ "}\n\n"
+					+ "export interface UnpairedSurrogate {\n"
+					+ '  readonly kind: "UnpairedSurrogate";\n'
+					+ "  readonly unit: number;\n"
+					+ "}\n\n"
+					+ "export type UStringFault =\n"
+					+ "  | InvalidCodePoint\n"
+					+ "  | UnpairedSurrogate;\n";
+				sink.write(modulePath("std.UStringFault"), assembleModule("", "", uStringFaultBody));
+			}
+		}
+
 		// Emit standalone extern binding modules for value-referenced extern-only modules.
 		var extMods = externBindings.modules();
 		var ei = 0;
