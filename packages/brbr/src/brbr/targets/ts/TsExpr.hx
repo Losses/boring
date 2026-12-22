@@ -3005,9 +3005,19 @@ class TsExpr {
 			case OfInt(value):
 				"BigInt(" + expr(value) + " | 0)";
 			case GetHigh(value):
-				"Number(BigInt.asIntN(32, (" + expr(value) + ") >> 32n))";
+				var vStrip = ExprNorm.stripWrap(value);
+				var isHalves = switch (vStrip.kind) {
+					case ELocal(v): fpInt64HalvesIds.indexOf(v.id) >= 0;
+					case _: false;
+				};
+				isHalves ? expr(value) + ".high" : "Number(BigInt.asIntN(32, (" + expr(value) + ") >> 32n))";
 			case GetLow(value):
-				"Number(BigInt.asIntN(32, " + expr(value) + "))";
+				var vStrip = ExprNorm.stripWrap(value);
+				var isHalves = switch (vStrip.kind) {
+					case ELocal(v): fpInt64HalvesIds.indexOf(v.id) >= 0;
+					case _: false;
+				};
+				isHalves ? expr(value) + ".low" : "Number(BigInt.asIntN(32, " + expr(value) + "))";
 			case Complement(value):
 				"BigInt.asIntN(64, ~(" + expr(value) + "))";
 			case Add(l, r):

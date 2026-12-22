@@ -35,6 +35,7 @@ class CommonPasses {
 			{name: "enum-query", run: EnumQueryPass.run},
 			{name: "default-arg", run: DefaultArgPass.run},
 			{name: "pipeline-expand", run: PipelineExpandPass.run},
+			{name: "readonly-array-iter", run: ReadOnlyArrayIterPass.run},
 			{name: "constant-fold", run: ConstantFoldPass.run},
 			{name: "dead-local", run: DeadLocalPass.run},
 			{name: "test-collector", run: TestCollectorPass.run}

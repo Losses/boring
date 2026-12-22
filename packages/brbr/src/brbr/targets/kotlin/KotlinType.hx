@@ -161,6 +161,8 @@ class KotlinType {
 				"StringBuilder";
 			case "Array" if (params.length == 1):
 				"MutableList<" + of(params[0]) + ">";
+			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
+				"List<" + of(params[0]) + ">";
 			case "haxe.io.Bytes":
 				"ByteArray";
 			case "haxe.io.BytesBuffer":

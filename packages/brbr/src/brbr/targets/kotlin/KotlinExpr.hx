@@ -71,6 +71,7 @@ class KotlinExpr {
 	final enumVariantExprs:Array<StringPairMapEntry>;
 	final directResultLocals:Array<Int>;
 	final localFuncIds:Array<Int>;
+	final fpInt64HalvesIds:Array<Int>;
 
 	var decodeBoundary:Bool;
 	var inTestRunnerLambda:Bool;
@@ -116,6 +117,7 @@ class KotlinExpr {
 		this.enumVariantExprs = [];
 		this.directResultLocals = [];
 		this.localFuncIds = [];
+		this.fpInt64HalvesIds = [];
 
 		this.decodeBoundary = false;
 		this.inTestRunnerLambda = false;
@@ -187,6 +189,7 @@ class KotlinExpr {
 		clearStringPairs(enumVariantExprs);
 		clearInts(directResultLocals);
 		clearInts(localFuncIds);
+		clearInts(fpInt64HalvesIds);
 		hiddenCounter = 0;
 		tempCounter = 0;
 	}
@@ -754,6 +757,10 @@ class KotlinExpr {
 			case ESwitch(_, _, _, _): true;
 			case _: false;
 		};
+		if (isFpInt64HalvesInit(initStripped)) {
+			addUniqueInt(fpInt64HalvesIds, v.id);
+			return pad + kw + " " + name + " = " + coerced;
+		}
 		if (tyText == "Any?" || tyText == "Any" || isEnumParamInit || isSwitchMutableListInit) {
 			return pad + kw + " " + name + " = " + coerced;
 		}
@@ -1446,7 +1453,12 @@ class KotlinExpr {
 				}
 				lhsText + " = " + coercedRhs;
 			case BOAssignOp(innerOp):
-				expr(lhs) + " " + assignOpSymbol(innerOp) + " " + expr(rhs);
+				switch (innerOp) {
+					case BOShl: expr(lhs) + " = " + expr(lhs) + " shl (" + expr(rhs) + ")";
+					case BOShr: expr(lhs) + " = " + expr(lhs) + " shr (" + expr(rhs) + ")";
+					case BOUShr: expr(lhs) + " = " + expr(lhs) + " ushr (" + expr(rhs) + ")";
+					case _: expr(lhs) + " " + assignOpSymbol(innerOp) + " " + expr(rhs);
+				}
 			case BOAdd:
 				var isStr = isStringType(resultTy) || isStringType(lhs.ty) || isStringType(rhs.ty);
 				if (isStr) {
@@ -1523,17 +1535,17 @@ class KotlinExpr {
 				replaceStrings(nonNullFields, savedNonNullFields);
 				l + " || " + r;
 			case BOAnd:
-				coerceArith(lhs) + " and " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") and (" + coerceArith(rhs) + ")";
 			case BOOr:
-				coerceArith(lhs) + " or " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") or (" + coerceArith(rhs) + ")";
 			case BOXor:
-				coerceArith(lhs) + " xor " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") xor (" + coerceArith(rhs) + ")";
 			case BOShl:
-				coerceArith(lhs) + " shl " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") shl (" + coerceArith(rhs) + ")";
 			case BOShr:
-				coerceArith(lhs) + " shr " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") shr (" + coerceArith(rhs) + ")";
 			case BOUShr:
-				coerceArith(lhs) + " ushr " + coerceArith(rhs);
+				"(" + coerceArith(lhs) + ") ushr (" + coerceArith(rhs) + ")";
 			case BOInterval:
 				expr(lhs) + " until " + expr(rhs);
 			case BOArrow:
@@ -2657,8 +2669,18 @@ class KotlinExpr {
 		return switch (op) {
 			case Make(high, low): "((" + expr(high) + ".toLong() shl 32) or (" + expr(low) + ".toLong() and 0xFFFFFFFFL))";
 			case OfInt(value): expr(value) + ".toLong()";
-			case GetHigh(value): "(" + expr(value) + " ushr 32).toInt()";
-			case GetLow(value): "(" + expr(value) + ").toInt()";
+			case GetHigh(value):
+				var isHalves = switch (ExprNorm.stripWrap(value).kind) {
+					case ELocal(v): fpInt64HalvesIds.indexOf(v.id) >= 0;
+					case _: false;
+				};
+				isHalves ? expr(value) + ".high" : "(" + expr(value) + " ushr 32).toInt()";
+			case GetLow(value):
+				var isHalves = switch (ExprNorm.stripWrap(value).kind) {
+					case ELocal(v): fpInt64HalvesIds.indexOf(v.id) >= 0;
+					case _: false;
+				};
+				isHalves ? expr(value) + ".low" : "(" + expr(value) + ").toInt()";
 			case Complement(value): "(" + expr(value) + ").inv()";
 			case Add(l, r): "(" + expr(l) + " + " + expr(r) + ")";
 			case Sub(l, r): "(" + expr(l) + " - " + expr(r) + ")";
@@ -2971,6 +2993,21 @@ class KotlinExpr {
 		return switch (IrQueries.follow(ty, view.symtab)) {
 			case TClass("haxe.io.Bytes", _): true;
 			case TTypedef(_, "haxe.io.Bytes", _, _): true;
+			case _: false;
+		};
+	}
+
+	function isFpInt64HalvesInit(init:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(init).kind) {
+			case ECall(callee, _):
+				switch (ExprNorm.stripWrap(callee).kind) {
+					case EField(subj, "doubleToI64", true):
+						switch (ExprNorm.stripWrap(subj).kind) {
+							case ETypeExpr("haxe.io.FPHelper"): true;
+							case _: false;
+						}
+					case _: false;
+				}
 			case _: false;
 		};
 	}

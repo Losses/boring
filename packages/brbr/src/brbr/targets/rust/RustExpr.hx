@@ -2104,11 +2104,11 @@ class RustExpr {
 				else if (isIntType(lhs.ty) && isFloatType(rhs.ty)) geL = "(" + geL + ") as f64";
 				geL + " >= " + geR;
 			case BOAnd:
-				emitNonOptionOperand(lhs) + " & " + emitNonOptionOperand(rhs);
+				emitBitwiseOperand(lhs) + " & " + emitBitwiseOperand(rhs);
 			case BOOr:
-				emitNonOptionOperand(lhs) + " | " + emitNonOptionOperand(rhs);
+				emitBitwiseOperand(lhs) + " | " + emitBitwiseOperand(rhs);
 			case BOXor:
-				emitNonOptionOperand(lhs) + " ^ " + emitNonOptionOperand(rhs);
+				emitBitwiseOperand(lhs) + " ^ " + emitBitwiseOperand(rhs);
 			case BOBoolAnd:
 				var l = emitCondition(lhs);
 				var r = emitCondition(rhs);
@@ -2118,11 +2118,11 @@ class RustExpr {
 			case BOBoolOr:
 				emitCondition(lhs) + " || " + emitCondition(rhs);
 			case BOShl:
-				emitNonOptionOperand(lhs) + " << " + emitNonOptionOperand(rhs);
+				emitBitwiseOperand(lhs) + " << " + emitBitwiseOperand(rhs);
 			case BOShr:
-				emitNonOptionOperand(lhs) + " >> " + emitNonOptionOperand(rhs);
+				emitBitwiseOperand(lhs) + " >> " + emitBitwiseOperand(rhs);
 			case BOUShr:
-				"((" + emitNonOptionOperand(lhs) + " as u32) >> " + emitNonOptionOperand(rhs) + ") as i32";
+				"((((" + emitNonOptionOperand(lhs) + ") as u32).wrapping_shr((" + emitNonOptionOperand(rhs) + ") as u32)) as i32)";
 			case BOInterval:
 				emitExpr(lhs, false) + ".." + emitExpr(rhs, false);
 			case BOArrow:
@@ -2896,7 +2896,7 @@ class RustExpr {
 					}
 				}
 				var argTexts = emitCallArgsForFunc(args, resolvedFn, isStatic);
-				if (resolvedFn == null) {
+				if (resolvedFn == null && !isStatic) {
 					var cfTy = isNullType(callee.ty) ? innerNonNull(callee.ty) : callee.ty;
 					var cfFollow = IrQueries.follow(cfTy, symtab);
 					var isClosureField = switch (cfFollow) {
@@ -3389,6 +3389,13 @@ class RustExpr {
 		// haxe.io.FPHelper
 		if (fullName == "haxe.io.FPHelper") {
 			imports.markShimUsed("haxe.io.FPHelper");
+			imports.requireType("runtime.FPHelper", "FPHelper");
+			if (methodName == "doubleToI64" && args.length == 1) {
+				return "FPHelper::double_to_i64(" + emitExpr(args[0], false) + ")";
+			}
+			if (methodName == "i64ToDouble" && args.length == 2) {
+				return "FPHelper::i64_to_double((" + emitNonOptionOperand(args[0]) + ") as u32, (" + emitNonOptionOperand(args[1]) + ") as u32)";
+			}
 		}
 		// String.fromCharCode
 		if (fullName == "String" && methodName == "fromCharCode" && args.length == 1) {
@@ -3503,6 +3510,8 @@ class RustExpr {
 				case "toInt": "(" + a + " as i32)";
 				case "getHigh": "((" + a + " >> 32) as i32)";
 				case "getLow": "(" + a + " as i32)";
+				case "get_high": "(" + a + ".high as i32)";
+				case "get_low": "(" + a + ".low as i32)";
 				case "neg": "(" + a + ").wrapping_neg()";
 				case "isZero": "(" + a + " == 0i64)";
 				case "isNeg": "(" + a + " < 0i64)";
@@ -4775,10 +4784,40 @@ class RustExpr {
 		};
 	}
 
+	function emitBitwiseOperand(e:IrExpr):String {
+		var text = emitNonOptionOperand(e);
+		return switch (stripWrap(e).kind) {
+			case EBinOp(_, _, _): "(" + text + ")";
+			case _: text;
+		};
+	}
+
 	public function isTypeCopy(ty:IrType):Bool {
 		return switch (IrQueries.follow(ty, symtab)) {
 			case TInt(_) | TFloat(_) | TBool | TVoid: true;
 			case TNull(inner): isTypeCopy(inner);
+			case TTypedef(_, _, _, target):
+				switch (IrQueries.follow(target, symtab)) {
+					case TAnon(_, fields):
+						var allCopy = true;
+						for (f in fields) {
+							if (!isTypeCopy(f.ty)) {
+								allCopy = false;
+								break;
+							}
+						}
+						allCopy;
+					case _: false;
+				}
+			case TAnon(_, fields):
+				var allCopy = true;
+				for (f in fields) {
+					if (!isTypeCopy(f.ty)) {
+						allCopy = false;
+						break;
+					}
+				}
+				allCopy;
 			case _: false;
 		};
 	}

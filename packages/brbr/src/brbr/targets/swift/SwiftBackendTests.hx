@@ -299,7 +299,7 @@ class SwiftBackendTests {
 		assert(div == "(Double(10) / Double(3))", "BODiv promotes Int operands to Double: " + div);
 
 		var ushr = env.expr.rawExpression(mkExpr(EBinOp(BOUShr, i1, i2), TInt(32)));
-		assert(contains(ushr, "UInt(bitPattern:"), "BOUShr emits bitPattern unsigned shift: " + ushr);
+		assert(contains(ushr, "UInt32(bitPattern:"), "BOUShr emits bitPattern unsigned shift: " + ushr);
 
 		var concat = env.expr.rawExpression(mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("n=")), TString), i1), TString));
 		assert(concat == 'Array("n=".utf16) + Array(String(describing: 10).utf16)', "string concat converts Int: " + concat);

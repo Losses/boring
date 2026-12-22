@@ -1264,11 +1264,11 @@ class Parser {
 			case 67: 2;
 			case 66: 3;
 			case 79: 4;
-			case 62: 5;
-			case 63: 6;
-			case 61: 7;
-			case 68 | 69: 8;
-			case 70 | 71 | 72 | 73 | 36: 9;
+			case 68 | 69: 5;
+			case 70 | 71 | 72 | 73 | 36: 6;
+			case 62: 7;
+			case 63: 8;
+			case 61: 9;
 			case 74 | 75 | 76: 10;
 			case 56 | 57: 11;
 			case 58 | 59 | 60: 12;

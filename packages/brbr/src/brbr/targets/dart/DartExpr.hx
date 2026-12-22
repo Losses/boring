@@ -1296,6 +1296,9 @@ class DartExpr {
 			case "std.Fs":
 				imports.useDartIo();
 				return "File";
+			case "haxe.io.FPHelper":
+				imports.runtime("FPHelper");
+				return "runtime";
 			case "haxe.io.Bytes":
 				imports.useTypedData();
 				return "Uint8List";
@@ -1695,6 +1698,17 @@ class DartExpr {
 				case "readText" if (args.length == 1): "platform_host.fsReadText(" + expr(args[0]) + ")";
 				case "writeText" if (args.length == 2): "platform_host.fsWriteText(" + expr(args[0]) + ", " + expr(args[1]) + ")";
 				case "createDirectory" if (args.length == 1): "platform_host.fsCreateDirectory(" + expr(args[0]) + ")";
+				case _: null;
+			};
+		}
+
+		if (fullName == "haxe.io.FPHelper") {
+			imports.runtime("FPHelper");
+			return switch (fieldName) {
+				case "doubleToI64" if (args.length == 1): "runtime.doubleToI64(" + expr(args[0]) + ")";
+				case "i64ToDouble" if (args.length == 2): "runtime.i64ToDouble(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case "floatToI32" if (args.length == 1): "runtime.floatToI32(" + expr(args[0]) + ")";
+				case "i32ToFloat" if (args.length == 1): "runtime.i32ToFloat(" + expr(args[0]) + ")";
 				case _: null;
 			};
 		}

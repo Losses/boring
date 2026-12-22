@@ -4480,6 +4480,12 @@ class RustDecl {
 		return switch (view.follow(t)) {
 			case TBool | TInt(_) | TFloat(_): true;
 			case TNull(inner): isTypeCopy(inner);
+			case TTypedef(_, _, _, target):
+				switch (view.follow(target)) {
+					case TAnon(_, fields): isAllCopy(fields);
+					default: false;
+				}
+			case TAnon(_, fields): isAllCopy(fields);
 			default: false;
 		};
 	}

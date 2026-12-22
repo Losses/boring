@@ -8,6 +8,7 @@ import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
+import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
@@ -582,7 +583,7 @@ class SwiftCompiler {
 				return false;
 			}
 		}
-		return switch (def.target) {
+		return switch (IrQueries.follow(def.target, view.symtab)) {
 			case TAnon(_, _), TFn(_, _): true;
 			case _: false;
 		};

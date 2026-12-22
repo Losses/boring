@@ -170,6 +170,8 @@ class TsType {
 				"string[]";
 			case "Array" if (params.length == 1):
 				arrayElement(params[0]) + "[]";
+			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
+				"readonly " + arrayElement(params[0]) + "[]";
 			case "haxe.Exception":
 				"Error";
 			case "EReg":

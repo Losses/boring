@@ -483,6 +483,8 @@ class ExprNorm {
 		}
 		return switch (IrQueries.follow(ty, symtab)) {
 			case TNull(inner): isReadOnlyArrayType(inner, symtab);
+			case TClass(fullName, params):
+				(fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") && params.length == 1;
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
 					isReadOnlyArrayType(params[0], symtab);

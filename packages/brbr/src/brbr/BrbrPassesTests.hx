@@ -869,7 +869,7 @@ class BrbrPassesTests {
 			},
 			sink
 		);
-		assert(res.ok && res.executedPasses.length == 6, "CommonPasses runs all 6 ordered passes in Pipeline");
+		assert(res.ok && res.executedPasses.length == 7, "CommonPasses runs all 7 ordered passes in Pipeline");
 		assert(ConstantFoldPass.lastFoldCount == 1, "CommonPasses folded 1.0/0.0");
 		assert(DeadLocalPass.lastDroppedCount == 1, "CommonPasses dropped deadLocal");
 		assert(TestCollectorPass.lastCollected.length == 1, "CommonPasses collected 1 @:test");
