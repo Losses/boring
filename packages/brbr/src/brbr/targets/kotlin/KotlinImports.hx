@@ -18,6 +18,7 @@ class KotlinImports {
 	static final SHIM_MODULES:Array<String> = [
 		"haxe.io.FPHelper",
 		"haxe.io.BytesBuffer",
+		"haxe.crypto.Sha256",
 		"std.Console",
 		"std.Env",
 		"std.Process",
@@ -115,7 +116,7 @@ class KotlinImports {
 	}
 
 	public function require(importPath:String):Void {
-		if (importPath == "args" || importPath == "exit" || importPath == "println") {
+		if (importPath == "args" || importPath == "exit" || importPath == "println" || importPath == "log" || importPath == "Result" || importPath == "BytesBuffer" || importPath == "Sha256") {
 			return;
 		}
 		if (importPath == "EReg") {

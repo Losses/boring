@@ -282,8 +282,7 @@ class KotlinDecl {
 				argParts.push(parameterText(cls, entry.field.name, ai, entry.func.args[ai], !isInterfaceMethod(cls, entry.field.name)));
 				ai = ai + 1;
 			}
-			var resultParams = KotlinType.stdResultParams(entry.func.retTy, view.symtab);
-			var retType = resultParams != null ? types.of(resultParams.ok) : types.of(entry.func.retTy);
+			var retType = types.of(entry.func.retTy);
 			var ret = retType == "Unit" ? "" : ": " + retType;
 			var overridesAny = (entry.field.name == "toString" || entry.field.name == "hashCode") && entry.func.args.length == 0;
 			var overrideStr = overridesAny ? "override " : "";
@@ -1363,8 +1362,7 @@ class KotlinDecl {
 			argParts.push(parameterText(cls, f.name, pi, func.args[pi], !isIface));
 			pi = pi + 1;
 		}
-		var resultParams = KotlinType.stdResultParams(func.retTy, view.symtab);
-		var retType = resultParams != null ? types.of(resultParams.ok) : types.of(func.retTy);
+		var retType = types.of(func.retTy);
 		var mayWidenSafeCallReturn = !isIface;
 		if (mayWidenSafeCallReturn && exprHooks.returnWidening(cls, f, func, mayWidenSafeCallReturn) && !KotlinType.isNullableType(func.retTy)) {
 			retType = retType + "?";
@@ -1417,8 +1415,7 @@ class KotlinDecl {
 			argParts.push('${exprHooks.localName(a)}: ${types.of(paramTy)}$defaultText');
 			pi = pi + 1;
 		}
-		var resultParams = KotlinType.stdResultParams(func.retTy, view.symtab);
-		var retType = resultParams != null ? types.of(resultParams.ok) : types.of(func.retTy);
+		var retType = types.of(func.retTy);
 		var ret = retType == "Unit" ? "" : ": " + retType;
 		var vis = memberVisibility(f, false);
 		var methodParams = collectMethodTypeParams(cls, func);

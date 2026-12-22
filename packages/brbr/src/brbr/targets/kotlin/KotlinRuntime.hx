@@ -202,7 +202,23 @@ object FPHelper {
 
 object Fs {
     fun exists(path: String): Boolean = File(path).exists()
-    fun readText(path: String): String = File(path).readText(Charsets.UTF_8)
+    fun isDirectory(path: String): Boolean = File(path).isDirectory
+    fun readDir(path: String): BoringResult<MutableList<String>, String> {
+        return try {
+            val file = File(path)
+            val names = file.list() ?: return BoringResult.Err(\"Cannot read directory: \" + path)
+            BoringResult.Ok(names.sorted().toMutableList())
+        } catch (e: Exception) {
+            BoringResult.Err(e.message ?: \"IO error\")
+        }
+    }
+    fun readText(path: String): BoringResult<String, String> {
+        return try {
+            BoringResult.Ok(File(path).readText(Charsets.UTF_8))
+        } catch (e: Exception) {
+            BoringResult.Err(e.message ?: \"IO error\")
+        }
+    }
     fun writeText(path: String, content: String) {
         val file = File(path)
         file.parentFile?.mkdirs()
@@ -210,6 +226,17 @@ object Fs {
     }
     fun createDirectory(path: String) {
         File(path).mkdirs()
+    }
+}
+";
+
+	public static final SHA256_SOURCE = "object Sha256 {
+    fun make(bytes: ByteArray): ByteArray {
+        return java.security.MessageDigest.getInstance(\"SHA-256\").digest(bytes)
+    }
+    fun encode(s: String): String {
+        val digest = make(s.encodeToByteArray())
+        return digest.joinToString(\"\") { \"%02x\".format(it) }
     }
 }
 ";
@@ -272,6 +299,9 @@ object Fs {
 
 	public static final PROCESS_SOURCE = "import kotlin.system.exitProcess
 
+data class ProcessEnv(val name: String, val value: String)
+data class ProcessResult(val code: Int, val stdout: String, val stderr: String)
+
 object Process {
     private var programArgs: MutableList<String> = mutableListOf()
 
@@ -292,7 +322,7 @@ object Process {
         return if (name.contains(\"mac\")) \"darwin\" else if (name.contains(\"win\")) \"windows\" else \"linux\"
     }
 
-    fun run(command: String, args: MutableList<String>, cwd: String, env: MutableList<std.ProcessEnv>): std.ProcessResult {
+    fun run(command: String, args: MutableList<String>, cwd: String, env: MutableList<ProcessEnv>): ProcessResult {
         val builder = ProcessBuilder(listOf(command) + args)
         builder.directory(java.io.File(cwd))
         for (entry in env) builder.environment()[entry.name] = entry.value
@@ -306,7 +336,7 @@ object Process {
         val code = child.waitFor()
         outThread.join()
         errThread.join()
-        return std.ProcessResult(code = code, stdout = stdout, stderr = stderr)
+        return ProcessResult(code = code, stdout = stdout, stderr = stderr)
     }
 }
 ";

@@ -88,6 +88,9 @@ class KotlinExpr {
 	var prepared:Null<KotlinPreparedFunction>;
 	var hiddenCounter:Int;
 	var tempCounter:Int;
+	final switchSubjectRaw:Array<String>;
+	final switchSubjectVar:Array<String>;
+	var switchSubjectCounter:Int;
 
 	public function new(
 		imports:KotlinImports,
@@ -134,6 +137,9 @@ class KotlinExpr {
 		this.prepared = null;
 		this.hiddenCounter = 0;
 		this.tempCounter = 0;
+		this.switchSubjectRaw = [];
+		this.switchSubjectVar = [];
+		this.switchSubjectCounter = 0;
 	}
 
 	/**
@@ -1044,24 +1050,45 @@ class KotlinExpr {
 		var armPad = indentPad(indent + 1);
 		var subjStripped = ExprNorm.stripWrap(subject);
 		var enumDecl:Null<IrEnumDecl> = null;
+		var isStdResultSwitch = false;
 		switch (subjStripped.kind) {
 			case EEnumIndex(inner):
 				var innerStripped = ExprNorm.stripWrap(inner);
-				var maybeEnum = switch (IrQueries.follow(innerStripped.ty, view.symtab)) {
-					case TEnum(fullName, _): view.getEnum(fullName);
-					case _: null;
-				};
-				if (maybeEnum != null) {
-					subjStripped = innerStripped;
-					enumDecl = maybeEnum;
+				var innerTy = IrQueries.follow(innerStripped.ty, view.symtab);
+				switch (innerTy) {
+					case TEnum(fullName, _) if (KotlinType.isStdResultEnum(fullName)):
+						subjStripped = innerStripped;
+						isStdResultSwitch = true;
+						imports.requireBoringResult();
+					case TEnum(fullName, _):
+						var maybeEnum = view.getEnum(fullName);
+						if (maybeEnum != null) {
+							subjStripped = innerStripped;
+							enumDecl = maybeEnum;
+						}
+					case _:
 				}
 			case _:
-				enumDecl = switch (IrQueries.follow(subjStripped.ty, view.symtab)) {
-					case TEnum(fullName, _): view.getEnum(fullName);
-					case _: null;
-				};
+				switch (IrQueries.follow(subjStripped.ty, view.symtab)) {
+					case TEnum(fullName, _) if (KotlinType.isStdResultEnum(fullName)):
+						isStdResultSwitch = true;
+						imports.requireBoringResult();
+					case TEnum(fullName, _):
+						enumDecl = view.getEnum(fullName);
+					case _:
+				}
 		}
 		var subjText = expr(subjStripped);
+		var cachedSwitch = false;
+		var cachedSubjName = "";
+		if ((isStdResultSwitch || enumDecl != null) && isStatefulSwitchSubject(subjStripped)) {
+			switchSubjectCounter = switchSubjectCounter + 1;
+			cachedSubjName = "_sw" + switchSubjectCounter;
+			switchSubjectRaw.push(subjText);
+			switchSubjectVar.push(cachedSubjName);
+			cachedSwitch = true;
+		}
+		var whenSubjText = cachedSwitch ? cachedSubjName : subjText;
 
 		var liftReturn = !asExpression && isExhaustive && cases.length > 0 && allSwitchArmsSingleReturn(cases, defaultBody);
 		var retExp:Null<IrType> = currentReturnType;
@@ -1071,7 +1098,19 @@ class KotlinExpr {
 			|| (retExp != null && KotlinType.isNullableType(retExp))
 			|| (expTy != null && KotlinType.isNullableType(expTy))
 		);
-		var out:Array<String> = [pad + (liftReturn ? "return when (" : "when (") + subjText + ") {"];
+		var out:Array<String> = [];
+		if (cachedSwitch) {
+			if (asExpression) {
+				out.push(pad + "run {");
+				out.push(armPad + "val " + cachedSubjName + " = " + subjText);
+				out.push(armPad + "when (" + whenSubjText + ") {");
+			} else {
+				out.push(pad + "val " + cachedSubjName + " = " + subjText);
+				out.push(pad + (liftReturn ? "return when (" : "when (") + whenSubjText + ") {");
+			}
+		} else {
+			out.push(pad + (liftReturn ? "return when (" : "when (") + whenSubjText + ") {");
+		}
 		var hasElse = false;
 		var ci = 0;
 		while (ci < cases.length) {
@@ -1090,8 +1129,10 @@ class KotlinExpr {
 					patterns.push("else");
 					hasElse = true;
 				} else {
-					var patText = emitSwitchPattern(patExpr, enumDecl, subjStripped);
-					if (patText == "null" && c.values.length == 1 && ci == cases.length - 1 && defaultBody == null && enumDecl == null) {
+					var patText = isStdResultSwitch
+						? emitStdResultSwitchPattern(patExpr)
+						: emitSwitchPattern(patExpr, enumDecl, subjStripped);
+					if (patText == "null" && c.values.length == 1 && ci == cases.length - 1 && defaultBody == null && enumDecl == null && !isStdResultSwitch) {
 						patText = "else";
 					}
 					if (patText == "else") {
@@ -1192,11 +1233,44 @@ class KotlinExpr {
 				}
 				out.push(armPad + "}");
 			}
-		} else if (asExpression && !hasElse && enumDecl == null) {
+		} else if (asExpression && !hasElse && enumDecl == null && !isStdResultSwitch) {
 			out.push(armPad + "else -> null");
 		}
-		out.push(pad + "}");
+		if (cachedSwitch) {
+			switchSubjectRaw.pop();
+			switchSubjectVar.pop();
+			if (asExpression) {
+				out.push(armPad + "}");
+				out.push(pad + "}");
+			} else {
+				out.push(pad + "}");
+			}
+		} else {
+			out.push(pad + "}");
+		}
 		return out;
+	}
+
+	function isStatefulSwitchSubject(e:IrExpr):Bool {
+		var s = ExprNorm.stripWrap(e);
+		return switch (s.kind) {
+			case ELocal(_) | EConst(_) | ETypeExpr(_): false;
+			case EField(target, _, _): isStatefulSwitchSubject(target);
+			case _: true;
+		};
+	}
+
+	function emitStdResultSwitchPattern(pattern:IrExpr):String {
+		var p = ExprNorm.stripWrap(pattern);
+		return switch (p.kind) {
+			case EConst(ICInt(0)): "is BoringResult.Ok<*>";
+			case EConst(ICInt(1)): "is BoringResult.Err<*>";
+			case EEnumIndex(inner): emitStdResultSwitchPattern(inner);
+			case EField(_, "Ok", _): "is BoringResult.Ok<*>";
+			case EField(_, "Err", _): "is BoringResult.Err<*>";
+			case ECall(callee, _): emitStdResultSwitchPattern(callee);
+			case _: expr(p);
+		};
 	}
 
 	function extractSingleReturnValue(e:IrExpr):Null<IrExpr> {
@@ -1448,8 +1522,12 @@ class KotlinExpr {
 					{text: rhsText, storage: null, presence: presenceOf(rhs), errorDomain: null, unit: null, origin: null, span: rhs.span},
 					{type: null, admitsAbsence: destAllowsNull, role: Assignment(lhsText), errorSlot: null}
 				);
-				if (isFloatType(lhs.ty) && isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
-					coercedRhs = intToFloatText(coercedRhs);
+				if (isFloatType(unwrapNullType(lhs.ty)) && !isFloatType(unwrapNullType(rhs.ty))) {
+					if (isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
+						coercedRhs = intToFloatText(coercedRhs);
+					} else if (isIntOrLongType(unwrapNullType(rhs.ty))) {
+						coercedRhs = coercedRhs + (FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()");
+					}
 				}
 				lhsText + " = " + coercedRhs;
 			case BOAssignOp(innerOp):
@@ -1666,6 +1744,9 @@ class KotlinExpr {
 			if (isBytesType(nnTy)) {
 				return op + "size";
 			}
+			if (targetText == "args") {
+				return op + "size";
+			}
 		}
 		if (isRecvValueType && fieldName == valueTypeFieldName) {
 			return "this." + KotlinNameEscape.escape(fieldName);
@@ -1773,16 +1854,25 @@ class KotlinExpr {
 		}
 
 		switch (c.kind) {
-			case ETypeExpr("args") if (args.length == 0):
+			case ETypeExpr("args") | ETypeExpr("Process.args") if (args.length == 0):
 				state.processArgsReferenced = true;
 				imports.requireType("std.Process", "Process");
 				return "Process.args()";
-			case ETypeExpr("exit") if (args.length == 1):
+			case ETypeExpr("exit") | ETypeExpr("Process.exit") if (args.length == 1):
 				imports.requireType("std.Process", "Process");
 				return "Process.exit(" + renderArgs(args) + ")";
 			case ETypeExpr("println") if (args.length == 1):
 				imports.requireType("std.Console", "Console");
 				return "Console.println(" + renderArgs(args) + ")";
+			case ETypeExpr("Console.log") | ETypeExpr("log") if (args.length == 1):
+				imports.requireType("std.Console", "Console");
+				return "Console.log(" + renderArgs(args) + ")";
+			case ETypeExpr("Ok") if (args.length == 1):
+				imports.requireBoringResult();
+				return "BoringResult.Ok(" + expr(args[0]) + ")";
+			case ETypeExpr("Err") if (args.length == 1):
+				imports.requireBoringResult();
+				return "BoringResult.Err(" + expr(args[0]) + ")";
 			case EField(target, fieldName, isStatic):
 				if (isStatic) {
 					var owner = staticOwnerName(target);
@@ -1926,7 +2016,7 @@ class KotlinExpr {
 				return emitStdString(args[0]);
 			}
 			if (methodName == "int" && args.length == 1) {
-				return coerceArith(args[0]) + ".toInt()";
+				return "(" + coerceArith(args[0]) + ").toInt()";
 			}
 			if (methodName == "parseInt" && args.length == 1) {
 				return expr(args[0]) + ".toIntOrNull()";
@@ -2027,6 +2117,12 @@ class KotlinExpr {
 			return expr(args[0]) + ".encodeToByteArray()";
 		}
 
+		// haxe.crypto.Sha256
+		if (owner == "haxe.crypto.Sha256") {
+			imports.requireType("haxe.crypto.Sha256", "Sha256");
+			return "Sha256." + methodName + "(" + renderArgs(args) + ")";
+		}
+
 		// haxe.io.FPHelper
 		if (owner == "haxe.io.FPHelper") {
 			imports.requireType("haxe.io.FPHelper", "FPHelper");
@@ -2036,11 +2132,22 @@ class KotlinExpr {
 		// std.Result constructors
 		if (KotlinType.isStdResultEnum(owner)) {
 			imports.requireBoringResult();
+			var resParams = expectedExprType != null ? KotlinType.stdResultParams(expectedExprType, view.symtab) : null;
 			if (methodName == "Ok" && args.length == 1) {
-				return "BoringResult.Ok(" + expr(args[0]) + ")";
+				var okTy = resParams != null ? resParams.ok : null;
+				var argTxt = okTy != null ? exprWithExpected(args[0], okTy) : expr(args[0]);
+				if (okTy != null && !KotlinType.isNullableType(okTy) && (isNarrowedMutableField(args[0]) || KotlinType.isNullableType(args[0].ty))) {
+					argTxt = argTxt + "!!";
+				}
+				return "BoringResult.Ok(" + argTxt + ")";
 			}
 			if (methodName == "Err" && args.length == 1) {
-				return "BoringResult.Err(" + expr(args[0]) + ")";
+				var errTy = resParams != null ? resParams.err : null;
+				var argTxt = errTy != null ? exprWithExpected(args[0], errTy) : expr(args[0]);
+				if (errTy != null && !KotlinType.isNullableType(errTy) && (isNarrowedMutableField(args[0]) || KotlinType.isNullableType(args[0].ty))) {
+					argTxt = argTxt + "!!";
+				}
+				return "BoringResult.Err(" + argTxt + ")";
 			}
 		}
 
@@ -2160,6 +2267,9 @@ class KotlinExpr {
 			return switch (methodName) {
 				case "get": "(" + recv + "[" + renderArgs(args) + "].toInt() and 0xFF)";
 				case "set" if (args.length == 2): recv + "[" + expr(args[0]) + "] = (" + expr(args[1]) + " and 0xFF).toByte()";
+				case "sub" if (args.length == 2): recv + ".copyOfRange(" + expr(args[0]) + ", (" + expr(args[0]) + ") + (" + expr(args[1]) + "))";
+				case "blit" if (args.length == 4): "(" + expr(args[1]) + ").copyInto(" + recv + ", " + expr(args[0]) + ", " + expr(args[2]) + ", (" + expr(args[2]) + ") + (" + expr(args[3]) + "))";
+				case "getString" if (args.length == 2): recv + ".decodeToString(" + expr(args[0]) + ", (" + expr(args[0]) + ") + (" + expr(args[1]) + "))";
 				case "toString": recv + ".decodeToString()";
 				case _: null;
 			};
@@ -2377,7 +2487,11 @@ class KotlinExpr {
 			return innerText + (FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()");
 		}
 		if (isIntOrLongType(targetTy) && isFloatType(inner.ty)) {
-			return innerText + (isLongType(targetTy) ? ".toLong()" : ".toInt()");
+			var needsParens = switch (ExprNorm.stripWrap(inner).kind) {
+				case EBinOp(_, _, _) | EUnOp(_, _, _) | EIf(_, _, _): true;
+				case _: false;
+			};
+			return (needsParens ? "(" + innerText + ")" : innerText) + (isLongType(targetTy) ? ".toLong()" : ".toInt()");
 		}
 		if (isLongType(targetTy) && isIntOrLongType(inner.ty) && !isLongType(inner.ty)) {
 			return innerText + ".toLong()";
@@ -2627,8 +2741,35 @@ class KotlinExpr {
 		};
 	}
 
+	function resolveCachedSwitchSubject(rendered:String):String {
+		var i = switchSubjectRaw.length - 1;
+		while (i >= 0) {
+			if (switchSubjectRaw[i] == rendered) {
+				return switchSubjectVar[i];
+			}
+			i = i - 1;
+		}
+		return rendered;
+	}
+
 	function enumParameterExpr(inner:IrExpr, enumFullName:String, ctorName:String, paramIndex:Int):String {
-		var recv = expr(inner);
+		var recv = resolveCachedSwitchSubject(expr(inner));
+		if (KotlinType.isStdResultEnum(enumFullName)) {
+			imports.requireBoringResult();
+			var enumParams:Array<IrType> = switch (IrQueries.follow(inner.ty, view.symtab)) {
+				case TEnum(_, ps): ps;
+				case _: [];
+			};
+			var fieldName = ctorName == "Ok" ? "value" : "error";
+			var typeArg = if (ctorName == "Ok" && enumParams.length >= 1) {
+				types.of(enumParams[0]);
+			} else if (ctorName == "Err" && enumParams.length >= 2) {
+				types.of(enumParams[1]);
+			} else {
+				"*";
+			};
+			return "(" + recv + " as BoringResult." + ctorName + "<" + typeArg + ">)." + fieldName;
+		}
 		var pName = payloadName(enumFullName, ctorName, paramIndex);
 		var enumMod = types.moduleOf(enumFullName);
 		var owner = state.getPayloadEnumOwner(enumMod);
