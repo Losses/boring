@@ -2059,7 +2059,16 @@ class RustExpr {
                 var initStr = switch (init.expr) {
                     case TFunction(fn) if (stackClosureIds.exists(v.id)):
                         final text = stackClosureLiteral(fn, init.t, stackClosureFnParamPos.get(v.id));
-                        return [indent(depth) + "let mut " + name + " = " + text + ";"];
+                        final caps = closureOwnedCaptures(fn);
+                        final mutCaps = captureMutatedCopies(fn, caps);
+                        var needsMut = mutated.exists(v.id) || reassignedLocals.exists(v.id);
+                        for (c in caps) {
+                            if (needsMut) break;
+                            if (sharedClosureArrays.exists(c.id) || sharedClosureScalars.exists(c.id)) continue;
+                            if (mutCaps.exists(c.id)) needsMut = true;
+                        }
+                        final closureKw = needsMut ? "let mut " : "let ";
+                        return [indent(depth) + closureKw + name + " = " + text + ";"];
                     case TFunction(fn):
                         localFunctionErrorName = fallibleLocalFunctionErrors.get(v.id);
                         final text = functionValueLiteralNamed(v.name, fn, init.t);

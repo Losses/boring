@@ -6745,6 +6745,7 @@ class SwiftExpr {
         // classified step decides: every earlier step is demoted to a
         // statement above before the next one is read.
         var valueIsReturn:Bool = false;
+        var valueIsBareLocal:Bool = false;
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, _, ef, index):
@@ -6827,6 +6828,7 @@ class SwiftExpr {
                             out.push(line);
                     } else {
                         valueIsReturn = false;
+                        valueIsBareLocal = switch (stripWrap(s).expr) { case TLocal(_): true; case _: false; };
                         value = isLast && destination != null
                             && StaticFieldHelper.isReadOnlyArrayType(destination)
                             && SwiftArrayBoundary.isBoundary(s.t, destination) ? arrayBoundaryText(s, destination) : expr(s);
@@ -6851,7 +6853,8 @@ class SwiftExpr {
             // and none is stripped. The bare nil constant has no type
             // context; the unit value keeps the required non-empty case
             // body. (StatementArmReturnPreserved)
-            out.push(indent(depth) + (value == "nil" ? "()" : value));
+            final stmt = value == "nil" ? "()" : (valueIsBareLocal ? "_ = " + value : value);
+            out.push(indent(depth) + stmt);
         } else {
             // Value-mode arms (return position, expression, assignment) and
             // statement-position arms whose last step is an explicit
@@ -7272,10 +7275,18 @@ class SwiftExpr {
             if (found) {
                 return;
             }
+            if (resultPropagationInfo(x) != null) {
+                return;
+            }
             switch (x.expr) {
                 case TTry(_, _):
                     return;
                 case TFunction(_):
+                    return;
+                case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t) && isDirectResultCall(init)):
+                    if (nonThrowingClosureDepth == 0 && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) {
+                        found = true;
+                    }
                     return;
                 case TObjectDecl(fields):
                     final def = resolveRecordDef(x.t);
@@ -7287,7 +7298,24 @@ class SwiftExpr {
                         walk(f.expr);
                     }
                     return;
-                case TCall(fn, _):
+                case TCall(fn, args):
+                    final isCapturedHostEdge = !suppressHostEdgeCapture && switch (fn.expr) {
+                        case TField(_, FStatic(c, cf)):
+                            final cls = c.get();
+                            final isStdPlatform = (cls.module == "std.Fs" || cls.module == "std.Env" || cls.module == "std.Process");
+                            final short = cls.module.indexOf(".") >= 0 ? cls.module.substr(cls.module.lastIndexOf(".") + 1) : cls.module;
+                            final key = short + "." + cf.get().name;
+                            final ret = switch (Context.follow(fn.t)) {
+                                case TFun(_, r): r;
+                                case _: null;
+                            };
+                            isStdPlatform && ret != null && SwiftType.isStdResultType(ret) && SwiftHostEdges.throws(key);
+                        case _: false;
+                    };
+                    if (isCapturedHostEdge) {
+                        for (a in args) walk(a);
+                        return;
+                    }
                     if (callTargetThrows(fn)) {
                         found = true;
                         return;

@@ -67,6 +67,7 @@ class KotlinExpr {
 
     /** Enum-capture locals mapped to the payload expression they stand for. */
     final subst:Map<Int, String> = [];
+    final stdResultPayloadIds:Map<Int, Bool> = new Map();
 
     /** Catch variables of the region being lowered; features/06 catch-site lowering. */
     final catchVars:Map<Int, Bool> = [];
@@ -1616,17 +1617,15 @@ class KotlinExpr {
                     case TLocal(_):
                         [
                             indent(depth) + 'return when ($resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> $resExpr.value$okCast',
-                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
-                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
+                            indent(depth + 1) + 'is BoringResult.Ok -> $resExpr.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr($resExpr.error, "$site")',
                             indent(depth) + '}'
                         ];
                     case _:
                         [
                             indent(depth) + 'return when (val __res = $resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> __res.value$okCast',
-                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
-                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
+                            indent(depth + 1) + 'is BoringResult.Ok -> __res.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr(__res.error, "$site")',
                             indent(depth) + '}'
                         ];
                 };
@@ -2960,7 +2959,7 @@ class KotlinExpr {
             final subjStr = renderDirectSubjectExpr(se);
             final rp = KotlinType.stdResultParams(se.t);
             final okCast = rp != null ? " as " + types.of(rp.ok) : "";
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr(__res.error, "$site")\n}';
         } else {
             // Cross-domain propagation (ResultTools.propagateWith).
             imports.requireBoringErr();
@@ -2973,9 +2972,9 @@ class KotlinExpr {
             final subjStr = renderDirectSubjectExpr(se);
             final rp = KotlinType.stdResultParams(se.t);
             final okCast = rp != null ? " as " + types.of(rp.ok) : "";
-            final errArg = '(__res.error as ${types.of(errType)})';
+            final errArg = '__res.error';
             final mappedRes = renderResultErrMapper(mapFn, errType, errArg);
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr($mappedRes, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr($mappedRes, "$site")\n}';
         }
     }
 
@@ -3189,7 +3188,7 @@ class KotlinExpr {
             // payload captures read as properties on it. Arms separate by
             // newline; Kotlin `when` takes no comma between arms.
             final patterns = [
-                for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name + (isStdRes ? "<*>" : "")
+                for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name
             ];
             out.push("    " + patterns.join(", ") + " -> " + arm[0]);
             for (i in 1...arm.length) {
@@ -3220,7 +3219,7 @@ class KotlinExpr {
                 case PayloadCapture(v, subject, ef, index):
                     final sub = stripWrap(subject);
                     final subSubstituted = switch (sub.expr) {
-                        case TLocal(sv): subst.exists(sv.id);
+                        case TLocal(sv): subst.exists(sv.id) && !stdResultPayloadIds.exists(sv.id);
                         case _: false;
                     };
                     final subjStr = if (!KotlinType.isStdResultType(subject.t) && subSubstituted) {
@@ -3241,14 +3240,14 @@ class KotlinExpr {
                         expr(subject);
                     };
                     final raw = subjStr + "." + payloadName(ef, index);
-                    if (KotlinType.isStdResultType(subject.t)) {
-                        subst.set(v.id, "(" + raw + " as " + types.of(v.t) + ")");
-                    } else {
-                        subst.set(v.id, raw);
-                    }
+                    subst.set(v.id, raw);
+                    if (KotlinType.isStdResultType(subject.t) || switch (sub.expr) { case TLocal(sv): stdResultPayloadIds.exists(sv.id); case _: false; })
+                        stdResultPayloadIds.set(v.id, true);
                 case ForwardOrDecl(v, init, source):
                     if (!mutated.exists(v.id) && !bodyWritesLocal(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
+                        if (stdResultPayloadIds.exists(source.id))
+                            stdResultPayloadIds.set(v.id, true);
                     } else {
                         if (valueExpr != null) {
                             sideStmts.push(value);

@@ -21,6 +21,9 @@ class KotlinEntryProbeTests {
         if (directory == null) {
             return;
         }
-        Fs.writeText(directory + "/KotlinEntryProbeTests.txt", "entered");
+        switch (Fs.writeText(directory + "/KotlinEntryProbeTests.txt", "entered")) {
+            case Ok(_):
+            case Err(_):
+        }
     }
 }
