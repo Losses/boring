@@ -73,6 +73,7 @@ class BrbrTsTests {
 		testWave4uc5jFixes();
 		testWave4uc5kFixes();
 		testWave4uc5lFixes();
+		testWave4uc5mFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2830,6 +2831,153 @@ class BrbrTsTests {
 			assert(contains(ts, "new StrBox((s)!)"), "emitNew asserts non-null on nullable ctor argument");
 			assert(contains(ts, "take([(e)!])"), "emitArgsForCallee asserts non-null on nullable array literal element");
 			assert(contains(ts, "return ((cond ? n : 1))!;"), "emitReturnStmt asserts non-null on EIf with nullable branch");
+		}
+	}
+
+	static function testWave4uc5mFixes():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var strTy = TString;
+		var boolTy = TBool;
+		var enumTy = TEnum("sample.MyKind", []);
+		var mkFn = function(name:String, args:Array<IrVar>, retTy:IrType, body:IrExpr):IrField {
+			var fArgs = [];
+			var ai = 0;
+			while (ai < args.length) {
+				fArgs.push({name: args[ai].name, ty: args[ai].ty, isOptional: false});
+				ai = ai + 1;
+			}
+			return {
+				name: name,
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn(fArgs, retTy),
+				kind: IFKMethod({
+					args: args,
+					retTy: retTy,
+					body: body,
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			};
+		};
+
+		var kindEnum:IrEnumDecl = {
+			typeId: 20,
+			fullName: "sample.MyKind",
+			pack: ["sample"],
+			name: "MyKind",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Alpha", index: 0, args: [], ty: enumTy, declOrder: 0, span: sp},
+				{name: "Beta", index: 1, args: [], ty: enumTy, declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+
+		var waveMTy = TClass("sample.WaveM", []);
+		var vCtorKind = mkVar(1, "kind", enumTy);
+		var ctorField:IrField = {
+			name: "new",
+			meta: [{name: ":defaultArgs", params: ["0=enum:sample.MyKind.Alpha"]}],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "kind", ty: enumTy, isOptional: true}], TVoid),
+			kind: IFKMethod({
+				args: [vCtorKind],
+				retTy: TVoid,
+				body: mkExpr(EBlock([
+					mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), waveMTy), "kind", false), enumTy), mkExpr(ELocal(vCtorKind), enumTy)), enumTy)
+				]), TVoid),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+
+		var kindField:IrField = {
+			name: "kind",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: enumTy,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 1,
+			span: sp
+		};
+
+		var mFields:Array<IrField> = [];
+
+		// 2. Method returning (cond ? s : null) with non-null String return type
+		var vCond = mkVar(2, "cond", boolTy);
+		var vS = mkVar(3, "s", strTy);
+		mFields.push(mkFn("pickOrNull", [vCond, vS], strTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EIf(
+				mkExpr(ELocal(vCond), boolTy),
+				mkExpr(ELocal(vS), strTy),
+				mkExpr(EConst(ICNull), IrType.TNull(strTy))
+			), strTy)), TVoid)
+		]), TVoid)));
+
+		// 3. Static callee expecting non-null String called with null
+		var vTakeX = mkVar(4, "x", strTy);
+		mFields.push(mkFn("take", [vTakeX], TVoid, mkExpr(EBlock([]), TVoid)));
+		mFields.push(mkFn("callWithNull", [], TVoid, mkExpr(EBlock([
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("sample.WaveM"), waveMTy), "take", true), TFn([{name: "x", ty: strTy, isOptional: false}], TVoid)),
+				[mkExpr(EConst(ICNull), IrType.TNull(strTy))]
+			), TVoid)
+		]), TVoid)));
+
+		var waveMCls:IrClassDecl = {
+			typeId: 21,
+			fullName: "sample.WaveM",
+			pack: ["sample"],
+			name: "WaveM",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: ctorField,
+			fields: [kindField],
+			statics: mFields,
+			declOrder: 1,
+			span: sp
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.WaveM", [IDEnum(kindEnum), IDClass(waveMCls)]));
+		assert(out.res.ok, "Wave4uc5m pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/WaveM.ts");
+		assert(ts != null, "emits sample/WaveM.ts");
+		if (ts != null) {
+			assert(contains(ts, 'kind: MyKind = { kind: "Alpha" as const }'), "DAVEnum default arg emits discriminated union object literal");
+			assert(contains(ts, "return ((cond ? s : null))!;"), "emitReturnStmt asserts non-null on EIf with null branch");
+			assert(contains(ts, "WaveM.take(null!)"), "emitArgsForCallee asserts non-null on literal null for non-null param");
 		}
 	}
 }

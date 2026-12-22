@@ -4716,6 +4716,26 @@ class Typer implements TypeHierarchy {
 						var i64Getter = mkExpr(TypedExprKind.TField(i64TypeExpr, "get_" + name, true), Ty.TyFn([{name: "x", ty: gTargetTy, isOptional: false}], Ty.TyInt), sp);
 						return mkExpr(TypedExprKind.TCall(i64Getter, [tt]), Ty.TyInt, sp);
 					}
+					if (!isStatic) {
+						var abs = this.abstractsByName.get(absName);
+						if (abs != null) {
+							var absGetter = lookupClassField(abs.implFullName, "get_" + name, true);
+							if (absGetter != null) {
+								switch (absGetter.kind) {
+									case TFKMethod(_):
+										var instGetter = mkExpr(TypedExprKind.TField(tt, "get_" + name, false), Ty.TyFn([], fieldTy), sp);
+										var inlinedGetter = tryInlineCall(instGetter, [], fieldTy, sp);
+										if (inlinedGetter != null) {
+											return inlinedGetter;
+										}
+										var absTypeExpr = mkExpr(TypedExprKind.TTypeExpr(abs.implFullName), Ty.TyTypeRef(Ty.TyClass(abs.implFullName, [])), sp);
+										var gField = mkExpr(TypedExprKind.TField(absTypeExpr, "get_" + name, true), absGetter.ty, sp);
+										return mkExpr(TypedExprKind.TCall(gField, [tt]), fieldTy, sp);
+									case TFKVar(_, _):
+								}
+							}
+						}
+					}
 				case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
 					TyEnum(_, _),
 					TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
@@ -6931,6 +6951,13 @@ class Typer implements TypeHierarchy {
 							case _: null;
 						};
 					case _: null;
+				};
+			case TField(_, fieldName, true):
+				switch (TyUtil.follow(e.ty)) {
+					case TyEnum(enumFullName, _):
+						"enum:" + enumFullName + "." + fieldName;
+					case _:
+						null;
 				};
 			case _: null;
 		};

@@ -1134,6 +1134,7 @@ class TsDecl {
 			case DAVString(s): '"' + escapeString(s) + '"';
 			case DAVBool(b): b ? "true" : "false";
 			case DAVNull: "null";
+			case DAVEnum(_, ctorName, _): '{ kind: "' + escapeString(ctorName) + '" as const }';
 			case _: null;
 		};
 	}

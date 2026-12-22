@@ -19,6 +19,7 @@ import bir.IrQueries;
 import bir.IrTypes.CastKind;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrFnArg;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
@@ -97,6 +98,7 @@ class TsExpr {
 	final frozenFillIds:Array<Int>;
 	final unboxedResultIds:Array<Int>;
 	final sortedMapBuilderVarIds:Array<Int>;
+	final resultUnwrappedBuilderVarIds:Array<Int>;
 	final usedNames:Array<String>;
 	var crossClassPrivateAccessKeys:Null<Array<String>>;
 	final narrowedVariants:Array<NarrowedVariantEntry>;
@@ -151,6 +153,7 @@ class TsExpr {
 		this.frozenFillIds = [];
 		this.unboxedResultIds = [];
 		this.sortedMapBuilderVarIds = [];
+		this.resultUnwrappedBuilderVarIds = [];
 		this.usedNames = [];
 		this.narrowedVariants = [];
 		this.hoistedVarTypes = [];
@@ -546,6 +549,7 @@ class TsExpr {
 		clearIntArray(frozenFillIds);
 		clearIntArray(unboxedResultIds);
 		clearIntArray(sortedMapBuilderVarIds);
+		clearIntArray(resultUnwrappedBuilderVarIds);
 		clearStringArray(usedNames);
 		clearArray(narrowedVariants);
 		clearArray(hoistedVarTypes);
@@ -790,6 +794,32 @@ class TsExpr {
 				case _:
 			}
 		}
+		if (currentResultOk == null) {
+			switch (unwrappedInit.kind) {
+				case ECall(callee, args) if (args.length == 0):
+					switch (ExprNorm.stripWrap(callee).kind) {
+						case EField(target, "builder", true):
+							switch (ExprNorm.stripWrap(target).kind) {
+								case ETypeExpr(fn) if (fn == "std.SortedMap" || fn == "SortedMap"):
+									switch (IrQueries.follow(v.ty, view.symtab)) {
+										case TClass("std.SortedMapBuilder", params) if (params.length == 2):
+											var resP = TsType.stdResultParams(params[1], view.symtab);
+											if (resP != null) {
+												imports.runtime("SortedMapTableBuilder");
+												addUniqueInt(resultUnwrappedBuilderVarIds, v.id);
+												var tp = "<" + types.of(params[0]) + ", " + types.of(resP.ok) + ">";
+												var cmpExpr = sortedKeyComparatorExpr(params[0]);
+												return [ind + keyword + " " + name + " = new SortedMapTableBuilder" + tp + "([], [], " + cmpExpr + ");"];
+											}
+										case _:
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+		}
 		var tyAnnotation = "";
 		if (ExprNorm.isNullExpr(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && keyword == "let") {
 			var tStr = types.of(v.ty);
@@ -810,12 +840,18 @@ class TsExpr {
 				tyAnnotation = ": " + types.of(inferredEnumTy);
 			}
 		}
+		if (tyAnnotation == "" && (PolicyQueries.isNullableType(unwrappedInit.ty, view.symtab) || calleeReturnIsNullable(unwrappedInit))) {
+			addUniqueInt(nullableWidenedVarIds, v.id);
+		}
 		var initText = "";
 		var initIsArraySlot = ExprNorm.isArrayType(v.ty, view.symtab) || ExprNorm.isReadOnlyArrayType(v.ty, view.symtab);
 		if (initIsArraySlot) {
 			arraySlotDepth = arraySlotDepth + 1;
 			initText = expr(init);
 			arraySlotDepth = arraySlotDepth - 1;
+			if (isDataTableRef(unwrappedInit)) {
+				initText = "Array.from(" + initText + ")";
+			}
 		} else {
 			initText = switch (unwrappedInit.kind) {
 				case EObjectDecl(tid, fields) if (!isVoidType(v.ty)):
@@ -1101,8 +1137,8 @@ class TsExpr {
 		var unwrappedRet = ExprNorm.stripWrap(value);
 		var retNullable = PolicyQueries.isNullableType(value.ty, view.symtab) || switch (unwrappedRet.kind) {
 			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab);
-			case EIf(_, tb, eb) if (eb != null && !ExprNorm.isNullExpr(tb) && !ExprNorm.isNullExpr(eb)):
-				isNullableLocalOrType(tb) || isNullableLocalOrType(eb);
+			case EIf(_, tb, eb) if (eb != null):
+				ExprNorm.isNullExpr(tb) || ExprNorm.isNullExpr(eb) || isNullableLocalOrType(tb) || isNullableLocalOrType(eb);
 			case _: false;
 		};
 		if (!currentFuncReturnsNullable && retNullable) {
@@ -2435,6 +2471,13 @@ class TsExpr {
 				case _:
 			}
 		}
+		if (methodName == "put" && args.length == 2) {
+			switch (ExprNorm.stripWrap(target).kind) {
+				case ELocal(v) if (resultUnwrappedBuilderVarIds.indexOf(v.id) >= 0):
+					return tText + ".put(" + expr(args[0]) + ", " + expr(args[1]) + ")";
+				case _:
+			}
+		}
 
 		// Getter-only property accessor call `x.get_prop()` -> `x.prop`
 		if (args.length == 0 && StringTools.startsWith(methodName, "get_")) {
@@ -2571,7 +2614,11 @@ class TsExpr {
 							emitObjectDecl(tid, fields, elemTy);
 						case _:
 							var raw = expr(args[0]);
-							elemTy != null ? maybeAssertNonNull(args[0], raw, elemTy) : raw;
+							if (elemTy != null) {
+								raw = maybeCaptureResult(args[0], raw, elemTy);
+								raw = maybeAssertNonNull(args[0], raw, elemTy);
+							}
+							raw;
 					};
 					tText + ".push(" + argText + ")";
 				case "copy" if (args.length == 0):
@@ -2672,7 +2719,7 @@ class TsExpr {
 		}
 		var clsDeclForNew = view.getClass(classFullName);
 		var argsText = (clsDeclForNew != null && clsDeclForNew.ctor != null)
-			? emitArgsForCallee(args, clsDeclForNew.ctor.ty)
+			? emitArgsForNew(args, clsDeclForNew.ctor.ty)
 			: emitArgs(args);
 		if (shouldRedirectNewToCreate(classFullName, args.length)) {
 			return localCtor + ".create" + paramText + "(" + argsText + ")";
@@ -3545,19 +3592,19 @@ class TsExpr {
 	function emitStringToolsCall(methodName:String, args:Array<IrExpr>):Null<String> {
 		return switch (methodName) {
 			case "startsWith" if (args.length == 2):
-				expr(args[0]) + ".startsWith(" + expr(args[1]) + ")";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".startsWith(" + expr(args[1]) + ")";
 			case "endsWith" if (args.length == 2):
-				expr(args[0]) + ".endsWith(" + expr(args[1]) + ")";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".endsWith(" + expr(args[1]) + ")";
 			case "contains" if (args.length == 2):
-				"(" + expr(args[0]) + ".includes(" + expr(args[1]) + "))";
+				"(" + maybeAssertNonNull(args[0], expr(args[0]), TString) + ".includes(" + expr(args[1]) + "))";
 			case "trim" if (args.length == 1):
-				expr(args[0]) + ".trim()";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".trim()";
 			case "ltrim" if (args.length == 1):
-				expr(args[0]) + ".trimStart()";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".trimStart()";
 			case "rtrim" if (args.length == 1):
-				expr(args[0]) + ".trimEnd()";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".trimEnd()";
 			case "replace" if (args.length == 3):
-				expr(args[0]) + ".replaceAll(" + expr(args[1]) + ", " + expr(args[2]) + ")";
+				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".replaceAll(" + expr(args[1]) + ", " + expr(args[2]) + ")";
 			case "hex" if (args.length == 1 || args.length == 2):
 				imports.value("runtime.StringTools", "hex");
 				var hexArg0 = maybeAssertNonNullNum(args[0], expr(args[0]));
@@ -3870,12 +3917,76 @@ class TsExpr {
 		};
 	}
 
-	function maybeAssertNonNull(e:IrExpr, text:String, expectedTy:IrType):String {
-		var u = ExprNorm.stripWrap(e);
-		var isNullable = PolicyQueries.isNullableType(e.ty, view.symtab) || switch (u.kind) {
-			case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab) || nullableWidenedVarIds.indexOf(v.id) >= 0;
+	function isDataTableRef(e:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case EField(target, fieldName, true):
+				switch (ExprNorm.stripWrap(target).kind) {
+					case ETypeExpr(fullName):
+						var cls = view.getClass(fullName);
+						if (cls == null) {
+							return false;
+						}
+						var sf = findStaticFieldByName(cls, fieldName);
+						sf != null && IrView.hasMeta(sf.meta, ":dataTable");
+					case _: false;
+				}
 			case _: false;
 		};
+	}
+
+	function calleeReturnIsNullable(e:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case ECall(callee, _):
+				switch (IrQueries.follow(callee.ty, view.symtab)) {
+					case TFn(_, ret) if (PolicyQueries.isNullableType(ret, view.symtab)):
+						return true;
+					case _:
+				}
+				switch (ExprNorm.stripWrap(callee).kind) {
+					case EField(target, fieldName, isStatic):
+						var clsName = switch (ExprNorm.stripWrap(target).kind) {
+							case ETypeExpr(n) if (isStatic): n;
+							case _:
+								switch (IrQueries.follow(target.ty, view.symtab)) {
+									case TClass(n, _): n;
+									case TNull(TClass(n, _)): n;
+									case _: null;
+								}
+						};
+						if (clsName != null) {
+							if ((clsName == "runtime.SortedMapTable" || clsName == "SortedMapTable") && fieldName == "get") {
+								return true;
+							}
+							var cls = view.getClass(clsName);
+							if (cls != null) {
+								var list = isStatic ? cls.statics : cls.fields;
+								var i = 0;
+								while (i < list.length) {
+									if (list[i].name == fieldName) {
+										return switch (IrQueries.follow(list[i].ty, view.symtab)) {
+											case TFn(_, ret): PolicyQueries.isNullableType(ret, view.symtab);
+											case _: false;
+										};
+									}
+									i = i + 1;
+								}
+							}
+						}
+						false;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	function maybeAssertNonNull(e:IrExpr, text:String, expectedTy:IrType):String {
+		var u = ExprNorm.stripWrap(e);
+		var isNullable = PolicyQueries.isNullableType(e.ty, view.symtab)
+			|| calleeReturnIsNullable(u)
+			|| switch (u.kind) {
+				case ELocal(v): PolicyQueries.isNullableType(v.ty, view.symtab) || nullableWidenedVarIds.indexOf(v.id) >= 0;
+				case _: false;
+			};
 		if (!PolicyQueries.isNullableType(expectedTy, view.symtab) && isNullable) {
 			return switch (u.kind) {
 				case EConst(ICNull): text;
@@ -3905,6 +4016,187 @@ class TsExpr {
 			case TNull(inner): arrayElemTypeOf(inner);
 			case _: null;
 		};
+	}
+
+	function emitArgsForNew(args:Array<IrExpr>, calleeTy:IrType):String {
+		var fnArgs = switch (IrQueries.follow(calleeTy, view.symtab)) {
+			case TFn(a, _): a;
+			case _: null;
+		};
+		if (fnArgs == null) {
+			return emitArgs(args);
+		}
+		var aligned = alignOptionalArgs(args, fnArgs);
+		if (aligned == null) {
+			return emitArgsForCallee(args, calleeTy);
+		}
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < aligned.length) {
+			var argExpr = aligned[i];
+			if (argExpr == null) {
+				parts.push("null");
+			} else {
+				var t = expr(argExpr);
+				if (i < fnArgs.length) {
+					var elemTy = arrayElemTypeOf(fnArgs[i].ty);
+					if (elemTy != null && !PolicyQueries.isNullableType(elemTy, view.symtab)) {
+						switch (ExprNorm.stripWrap(argExpr).kind) {
+							case EArrayDecl(elems) if (elems.length > 0):
+								var eParts:Array<String> = [];
+								var ei = 0;
+								while (ei < elems.length) {
+									var et = expr(elems[ei]);
+									eParts.push(maybeAssertNonNull(elems[ei], et, elemTy));
+									ei = ei + 1;
+								}
+								t = "[" + eParts.join(", ") + "]";
+							case _:
+						}
+					}
+					t = maybeCaptureResult(argExpr, t, fnArgs[i].ty);
+					t = maybeAssertNonNull(argExpr, t, fnArgs[i].ty);
+					if (ExprNorm.isNullExpr(argExpr) && !PolicyQueries.isNullableType(fnArgs[i].ty, view.symtab)) {
+						t = "null!";
+					}
+				}
+				parts.push(t);
+			}
+			i = i + 1;
+		}
+		return parts.join(", ");
+	}
+
+	function alignOptionalArgs(args:Array<IrExpr>, fnArgs:Array<IrFnArg>):Null<Array<Null<IrExpr>>> {
+		if (args.length == 0 || args.length >= fnArgs.length) {
+			return null;
+		}
+		var allMatch = true;
+		var k = 0;
+		while (k < args.length) {
+			if (!argCompatibleWithParam(args[k], fnArgs[k].ty, fnArgs[k].isOptional)) {
+				allMatch = false;
+				break;
+			}
+			k = k + 1;
+		}
+		if (allMatch) {
+			return null;
+		}
+		var out:Array<Null<IrExpr>> = [];
+		var pi = 0;
+		while (pi < fnArgs.length) {
+			out.push(null);
+			pi = pi + 1;
+		}
+		var stride = fnArgs.length + 1;
+		var failed:Array<Bool> = [];
+		var fi = 0;
+		while (fi < (args.length + 1) * stride) {
+			failed.push(false);
+			fi = fi + 1;
+		}
+		var maxUsed = matchOptionalArgs(args, 0, fnArgs, 0, out, failed, stride);
+		if (maxUsed < 0) {
+			return null;
+		}
+		while (out.length > maxUsed + 1) {
+			out.pop();
+		}
+		return out;
+	}
+
+	function matchOptionalArgs(
+		args:Array<IrExpr>,
+		ai:Int,
+		fnArgs:Array<IrFnArg>,
+		pj:Int,
+		out:Array<Null<IrExpr>>,
+		failed:Array<Bool>,
+		stride:Int
+	):Int {
+		if (ai == args.length) {
+			return pj - 1;
+		}
+		if (pj >= fnArgs.length) {
+			return -1;
+		}
+		var key = ai * stride + pj;
+		if (failed[key]) {
+			return -1;
+		}
+		if (argCompatibleWithParam(args[ai], fnArgs[pj].ty, fnArgs[pj].isOptional)) {
+			out[pj] = args[ai];
+			var rest = matchOptionalArgs(args, ai + 1, fnArgs, pj + 1, out, failed, stride);
+			if (rest >= 0) {
+				return rest;
+			}
+			out[pj] = null;
+		}
+		var canSkip = fnArgs[pj].isOptional || PolicyQueries.isNullableType(fnArgs[pj].ty, view.symtab);
+		if (canSkip) {
+			out[pj] = null;
+			var skipRest = matchOptionalArgs(args, ai, fnArgs, pj + 1, out, failed, stride);
+			if (skipRest >= 0) {
+				return skipRest;
+			}
+		}
+		failed[key] = true;
+		return -1;
+	}
+
+	function argCompatibleWithParam(arg:IrExpr, paramTy:IrType, paramIsOpt:Bool):Bool {
+		if (ExprNorm.isNullExpr(arg)) {
+			return paramIsOpt || PolicyQueries.isNullableType(paramTy, view.symtab);
+		}
+		var pTy = switch (IrQueries.follow(paramTy, view.symtab)) {
+			case TNull(inner): inner;
+			case other: other;
+		};
+		switch (ExprNorm.stripWrap(arg).kind) {
+			case EArrayDecl(elems):
+				var pElem = arrayElemTypeOf(pTy);
+				if (pElem == null) {
+					return false;
+				}
+				if (elems.length == 0) {
+					return true;
+				}
+				return argCompatibleWithParam(elems[0], pElem, false);
+			case EField(target, _, true):
+				switch (ExprNorm.stripWrap(target).kind) {
+					case ETypeExpr(fullName) if (view.getEnum(fullName) != null):
+						return typesCompatibleForArg(TEnum(fullName, []), pTy);
+					case _:
+				}
+			case _:
+		}
+		return typesCompatibleForArg(arg.ty, pTy);
+	}
+
+	function typesCompatibleForArg(argTy:IrType, paramTy:IrType):Bool {
+		var a = switch (IrQueries.follow(argTy, view.symtab)) {
+			case TNull(inner): inner;
+			case other: other;
+		};
+		var p = switch (IrQueries.follow(paramTy, view.symtab)) {
+			case TNull(inner): inner;
+			case other: other;
+		};
+		switch (a) {
+			case TError | TParam(_): return true;
+			case _:
+		}
+		switch (p) {
+			case TError | TParam(_): return true;
+			case _:
+		}
+		var aElem = arrayElemTypeOf(a);
+		var pElem = arrayElemTypeOf(p);
+		if (aElem != null && pElem != null) {
+			return typesCompatibleForArg(aElem, pElem);
+		}
+		return IrQueries.isAssignableTo(a, p, view.symtab);
 	}
 
 	function emitArgsForCallee(args:Array<IrExpr>, calleeTy:IrType):String {
@@ -3938,6 +4230,9 @@ class TsExpr {
 				}
 				t = maybeCaptureResult(argExpr, t, fnArgs[i].ty);
 				t = maybeAssertNonNull(argExpr, t, fnArgs[i].ty);
+				if (ExprNorm.isNullExpr(argExpr) && !PolicyQueries.isNullableType(fnArgs[i].ty, view.symtab)) {
+					t = "null!";
+				}
 			}
 			parts.push(t);
 			i = i + 1;

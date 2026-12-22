@@ -76,6 +76,7 @@ class TyperTests {
 		testStaticFlagAndMathNotShadowedByEnumCtor();
 		testUsingExtModuleFieldsAndAbstractInline();
 		testSortedMapBuilderQueries();
+		testWave4uc5mTyperFixes();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2678,6 +2679,108 @@ class TyperTests {
 		assertTrue(errCount == 0, "SortedMapBuilder.get/has/size typecheck cleanly");
 		var ir = LowerToBir.lower(prog);
 		assertTrue(ir.modules.length >= 1, "SortedMapBuilder query module lowers to BIR");
+	}
+
+	static function testWave4uc5mTyperFixes():Void {
+		var src = [
+			"package demo;",
+			"enum TagKind { Alpha; Beta; }",
+			"@:valueType abstract TagId(String) {",
+			"    public var value(get, never):String;",
+			"    inline function get_value():String return this;",
+			"    public inline function new(s:String) { this = s; }",
+			"}",
+			"class WaveMCheck {",
+			"    public var kind:TagKind;",
+			"    public function new(kind:TagKind = TagKind.Alpha) {",
+			"        this.kind = kind;",
+			"    }",
+			"    public static function readTag(id:TagId):String {",
+			"        return id.value;",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/WaveMCheck.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "Wave4uc5mTyperFixes typechecks cleanly");
+		var ir = LowerToBir.lower(prog);
+		var sawEnumDefault = false;
+		var sawStaticThisLeak = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var di = 0;
+			while (di < ir.modules[mi].decls.length) {
+				switch (ir.modules[mi].decls[di]) {
+					case IDClass(cls) if (cls.fullName == "demo.WaveMCheck"):
+						if (cls.ctor != null) {
+							var mti = 0;
+							while (mti < cls.ctor.meta.length) {
+								if (cls.ctor.meta[mti].name == ":defaultArgs") {
+									var pi = 0;
+									while (pi < cls.ctor.meta[mti].params.length) {
+										if (cls.ctor.meta[mti].params[pi].indexOf("enum:demo.TagKind.Alpha") >= 0) {
+											sawEnumDefault = true;
+										}
+										pi = pi + 1;
+									}
+								}
+								mti = mti + 1;
+							}
+						}
+						var si = 0;
+						while (si < cls.statics.length) {
+							if (cls.statics[si].name == "readTag") {
+								switch (cls.statics[si].kind) {
+									case IFKMethod(fn):
+										if (fn.body != null) sawStaticThisLeak = irExprHasThis(fn.body);
+									case IFKVar(_, _):
+								}
+							}
+							si = si + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawEnumDefault, "ctor enum default arg emits :defaultArgs enum:demo.TagKind.Alpha");
+		assertTrue(!sawStaticThisLeak, "inline abstract instance getter binds this to receiver, not static ICThis");
+	}
+
+	static function irExprHasThis(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICThis): true;
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (irExprHasThis(stmts[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EReturn(v): v != null && irExprHasThis(v);
+			case EVar(_, init): init != null && irExprHasThis(init);
+			case ECall(c, args):
+				if (irExprHasThis(c)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (irExprHasThis(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EField(obj, _, _): irExprHasThis(obj);
+			case ECast(inner, _): irExprHasThis(inner);
+			case _: false;
+		};
 	}
 
 	static function irAnyStmt(stmts:Array<IrExpr>, mode:Int):Bool {

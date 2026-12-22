@@ -190,6 +190,15 @@ class DefaultArgPass {
 				DAVBool(payload == "true");
 			case "null":
 				DAVNull;
+			case "enum":
+				var dot = payload.lastIndexOf(".");
+				if (dot > 0 && dot + 1 < payload.length) {
+					var enumFullName = payload.substr(0, dot);
+					var ctorName = payload.substr(dot + 1);
+					DAVEnum(enumFullName, ctorName, IrType.TEnum(enumFullName, []));
+				} else {
+					null;
+				}
 			case _:
 				null;
 		};
