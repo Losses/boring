@@ -53,8 +53,8 @@ class RustBackendTests {
 		testStaticCompoundAndSymbols();
 		testZeroForbiddenUnwraps();
 		testTiqianSyntaxRegressions();
-		testWave4uc5eFixes();
-		testWave4uc5fFixes();
+		testRustValueTypeCtorAndFloatSpecials();
+		testRustPayloadEnumCompareIsSpaceMapAndStringBuf();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -631,7 +631,7 @@ class RustBackendTests {
 		assert(!contains(fsOut, "let _ =") && contains(fsOut, "Fs::make_dirs("), "Result-returning Fs.makeDirs not discarded: " + fsOut);
 	}
 
-	static function testWave4uc5eFixes():Void {
+	static function testRustValueTypeCtorAndFloatSpecials():Void {
 		var xVar = mkVar(70, "x", INT32);
 		var thisValVar = mkVar(71, "this", TClass("app.Point", []));
 		var ctorBody = mkExpr(EBlock([
@@ -686,7 +686,7 @@ class RustBackendTests {
 		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedSetTableBuilder<K>"), "RustRuntime has SortedSetTable::builder()");
 	}
 
-	static function testWave4uc5fFixes():Void {
+	static function testRustPayloadEnumCompareIsSpaceMapAndStringBuf():Void {
 		var payloadEnum:IrEnumDecl = {
 			typeId: 80,
 			fullName: "app.Mode",

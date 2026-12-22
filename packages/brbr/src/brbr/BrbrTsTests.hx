@@ -67,13 +67,13 @@ class BrbrTsTests {
 		testThisLocalEscapingAndStaticReceiver();
 		testNonStaticFlagResultAndStdCall();
 		testSortedTablesAndResultTagAndUString();
-		testWave4uc5gFixes();
-		testWave4uc5hFixes();
-		testWave4uc5iFieldsClassVisibility();
-		testWave4uc5jFixes();
-		testWave4uc5kFixes();
-		testWave4uc5lFixes();
-		testWave4uc5mFixes();
+		testTsLocalTypesGettersEnumsAndBoolCompare();
+		testTsSuperHoistFieldInitFloatCompareAndNullUnwrap();
+		testTsFieldsModuleHelperVisibility();
+		testTsReadonlyArraysRangeComprehensionAndSortedMap();
+		testTsUStringFaultGroupByMapGetEnumEqAndCreate();
+		testTsTypedObjectArraysAndNonNullAssertions();
+		testTsEnumDefaultArgsNullBranchReturnAndNullArg();
 		testModuleScopedDataTableLookup();
 		testNullableLocalNullInit();
 		testSupplementaryCodePointEmission();
@@ -1347,7 +1347,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5gFixes():Void {
+	static function testTsLocalTypesGettersEnumsAndBoolCompare():Void {
 		// 1. Parameterless enum for Type.enumConstructor / Type.allEnums
 		var kindEnum:IrEnumDecl = {
 			typeId: 100,
@@ -1671,7 +1671,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5hFixes():Void {
+	static function testTsSuperHoistFieldInitFloatCompareAndNullUnwrap():Void {
 		var sp = span(0, 1);
 		var baseErrCls:IrClassDecl = {
 			typeId: 201,
@@ -2082,7 +2082,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5iFieldsClassVisibility():Void {
+	static function testTsFieldsModuleHelperVisibility():Void {
 		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
 		var helperMethod:IrField = {
 			name: "helperFn",
@@ -2132,7 +2132,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5jFixes():Void {
+	static function testTsReadonlyArraysRangeComprehensionAndSortedMap():Void {
 		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
 		var roStrArrTy:IrType = TClass("std.ReadOnlyArray", [TString]);
 		var arrOfRoTy:IrType = TClass("Array", [roStrArrTy]);
@@ -2301,7 +2301,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5kFixes():Void {
+	static function testTsUStringFaultGroupByMapGetEnumEqAndCreate():Void {
 		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
 		var uFaultTy = TClass("std.UStringFault", []);
 		var intTy = TInt(32);
@@ -2667,7 +2667,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5lFixes():Void {
+	static function testTsTypedObjectArraysAndNonNullAssertions():Void {
 		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
 		var strTy = TString;
 		var intTy = TInt(32);
@@ -2839,7 +2839,7 @@ class BrbrTsTests {
 		}
 	}
 
-	static function testWave4uc5mFixes():Void {
+	static function testTsEnumDefaultArgsNullBranchReturnAndNullArg():Void {
 		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
 		var strTy = TString;
 		var boolTy = TBool;

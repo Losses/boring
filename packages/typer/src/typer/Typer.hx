@@ -5145,8 +5145,30 @@ class Typer implements TypeHierarchy {
 		var tReceiver = inferExpr(receiverAst, null);
 		var overrides = parseRecordCopyOverrides(overrideAsts);
 		var followed = TyUtil.follow(tReceiver.ty);
-		var res:Null<TypedExpr> = null;
+		var isNullable = false;
+		var targetTy = followed;
 		switch (followed) {
+			case TyNull(inner):
+				isNullable = true;
+				targetTy = TyUtil.follow(inner);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString,
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+		}
+		var recvForFields = tReceiver;
+		var recvVar:Null<TypedVar> = null;
+		var recvBind:Null<TypedExpr> = null;
+		if (isNullable) {
+			var id = this.nextResultTempId;
+			this.nextResultTempId = id + 1;
+			var allocated = this.scope.allocVar("__boring_copy_" + id, followed, false, FloatRole.FRNone, tReceiver.span);
+			recvVar = allocated;
+			recvBind = mkExpr(TypedExprKind.TVar(allocated, tReceiver), followed, tReceiver.span);
+			recvForFields = mkExpr(TypedExprKind.TLocal(allocated), targetTy, tReceiver.span);
+		}
+		var res:Null<TypedExpr> = null;
+		switch (targetTy) {
 			case TyAnon(fields):
 				var objFields:Array<TypedObjectField> = [];
 				var outTyFields:Array<AnonField> = [];
@@ -5157,14 +5179,14 @@ class Typer implements TypeHierarchy {
 					var valExpr = if (ov != null) {
 						inferExpr(ov, f.ty);
 					} else {
-						mkExpr(TypedExprKind.TField(tReceiver, f.name, false), f.ty, receiverAst.span);
+						mkExpr(TypedExprKind.TField(recvForFields, f.name, false), f.ty, receiverAst.span);
 					};
 					objFields.push({name: f.name, expr: valExpr, span: valExpr.span});
 					outTyFields.push({name: f.name, ty: f.ty, isOptional: f.isOptional, isFinal: f.isFinal});
 					fi = fi + 1;
 				}
 				var resTy = Ty.TyAnon(outTyFields);
-				if (expected != null) {
+				if (expected != null && !isNullable) {
 					this.unifier.unify(expected, resTy);
 				}
 				res = mkExpr(TypedExprKind.TObjectDecl(objFields), resTy, sp);
@@ -5180,15 +5202,15 @@ class Typer implements TypeHierarchy {
 						var argExpr = if (ov != null) {
 							inferExpr(ov, ca.ty);
 						} else {
-							mkExpr(TypedExprKind.TField(tReceiver, ca.name, false), ca.ty, receiverAst.span);
+							mkExpr(TypedExprKind.TField(recvForFields, ca.name, false), ca.ty, receiverAst.span);
 						};
 						newArgs.push(argExpr);
 						ai = ai + 1;
 					}
-					if (expected != null) {
-						this.unifier.unify(expected, followed);
+					if (expected != null && !isNullable) {
+						this.unifier.unify(expected, targetTy);
 					}
-					res = mkExpr(TypedExprKind.TNew(fullName, typeParams, newArgs), followed, sp);
+					res = mkExpr(TypedExprKind.TNew(fullName, typeParams, newArgs), targetTy, sp);
 				}
 			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
 				TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
@@ -5197,6 +5219,16 @@ class Typer implements TypeHierarchy {
 				res = null;
 		}
 		if (res != null) {
+			if (isNullable && recvVar != null && recvBind != null) {
+				var checkLocal = mkExpr(TypedExprKind.TLocal(recvVar), followed, sp);
+				var nullConst = mkExpr(TypedExprKind.TConst(TypedConst.TCNull), followed, sp);
+				var notNullCond = mkExpr(TypedExprKind.TBinOp(BinOp.BONe, checkLocal, nullConst), Ty.TyBool, sp);
+				var copyIf = mkExpr(TypedExprKind.TIf(notNullCond, res, nullConst), followed, sp);
+				if (expected != null) {
+					this.unifier.unify(expected, followed);
+				}
+				return mkExpr(TypedExprKind.TBlock([recvBind, copyIf]), followed, sp);
+			}
 			return res;
 		}
 		return tReceiver;

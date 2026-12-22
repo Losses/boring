@@ -76,8 +76,9 @@ class TyperTests {
 		testStaticFlagAndMathNotShadowedByEnumCtor();
 		testUsingExtModuleFieldsAndAbstractInline();
 		testSortedMapBuilderQueries();
-		testWave4uc5mTyperFixes();
+		testEnumDefaultArgsAndValueTypeStaticAccess();
 		testOversizedIntLiteralAsFloat();
+		testNullableDataClassCopyPreservesOverrides();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2682,7 +2683,7 @@ class TyperTests {
 		assertTrue(ir.modules.length >= 1, "SortedMapBuilder query module lowers to BIR");
 	}
 
-	static function testWave4uc5mTyperFixes():Void {
+	static function testEnumDefaultArgsAndValueTypeStaticAccess():Void {
 		var src = [
 			"package demo;",
 			"enum TagKind { Alpha; Beta; }",
@@ -2871,5 +2872,99 @@ class TyperTests {
 		}
 		assertTrue(sawFloatConst, "oversized integer literal in Float context lowers to ICFloat");
 		assertTrue(!sawIntConst, "oversized integer literal in Float context does not truncate to ICInt");
+	}
+
+	static function testNullableDataClassCopyPreservesOverrides():Void {
+		var src = [
+			"package demo;",
+			"using std.RecordCopy;",
+			"@:dataClass class Pair {",
+			"    public final a:Int;",
+			"    public final b:Int;",
+			"    public function new(a:Int, b:Int) {",
+			"        this.a = a;",
+			"        this.b = b;",
+			"    }",
+			"}",
+			"class NullableCopyCheck {",
+			"    public static function bump(p:Null<Pair>):Null<Pair> {",
+			"        return p.copy(b = 8);",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/NullableCopyCheck.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "nullable dataClass copy typechecks cleanly");
+		var ir = LowerToBir.lower(prog);
+		var sawNullGuard = false;
+		var sawNewPairWithOverride = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var di = 0;
+			while (di < ir.modules[mi].decls.length) {
+				switch (ir.modules[mi].decls[di]) {
+					case IDClass(cls) if (cls.fullName == "demo.NullableCopyCheck"):
+						var si = 0;
+						while (si < cls.statics.length) {
+							var m = cls.statics[si];
+							if (m.name == "bump") {
+								switch (m.kind) {
+									case IFKMethod(fn) if (fn.body != null):
+										switch (fn.body.kind) {
+											case EBlock(stmts):
+												var bi = 0;
+												while (bi < stmts.length) {
+													switch (stmts[bi].kind) {
+														case EReturn(rv) if (rv != null):
+															switch (rv.kind) {
+																case EBlock(innerStmts):
+																	var ii = 0;
+																	while (ii < innerStmts.length) {
+																		switch (innerStmts[ii].kind) {
+																			case EIf(_, thenBranch, _):
+																				sawNullGuard = true;
+																				switch (thenBranch.kind) {
+																					case ENew(_, _, args) if (args.length == 2):
+																						switch (args[1].kind) {
+																							case EConst(ICInt(v)) if (v == 8):
+																								sawNewPairWithOverride = true;
+																							case _:
+																						}
+																					case _:
+																				}
+																			case _:
+																		}
+																		ii = ii + 1;
+																	}
+																case _:
+															}
+														case _:
+													}
+													bi = bi + 1;
+												}
+											case _:
+										}
+									case _:
+								}
+							}
+							si = si + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawNullGuard, "nullable dataClass copy lowers with a null guard");
+		assertTrue(sawNewPairWithOverride, "nullable dataClass copy preserves field override in ENew");
 	}
 }
