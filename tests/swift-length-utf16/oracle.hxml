@@ -4,9 +4,6 @@
 # Expected output:
 #   eval-length 3   (Haxe eval counts code points)
 #   utf16-units 4   (the UTF-16 count the Swift output must match)
--lib boring
--lib reflaxe
--cp packages/compiler
 -cp tests/swift-length-utf16
 -main oracle.OracleMain
 --interp

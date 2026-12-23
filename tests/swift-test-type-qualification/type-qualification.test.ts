@@ -16,7 +16,7 @@ import { compileWithBrbr } from "../support/brbr-compile";
  * parameters, test-tree types and the whole library tree keep bare names.
  *
  * Negative validation: with packages/compiler/reflaxe/swift/swiftcompiler/SwiftType.hx
- * taken from bb39d055 (before the qualification), the test tree writes bare
+ * taken from bb39d055 (before the qualification; now packages/brbr/src/brbr/targets/swift/SwiftType.hx), the test tree writes bare
  * `TextRange`, `Side` and `Bounds`, this test fails at the `Qual.TextRange` assertion,
  * and on macOS `swiftc -typecheck` of that tree reports "'TextRange' is
  * ambiguous for type lookup in this context".

@@ -6,7 +6,7 @@ import { VectorSort } from "../../reference/ts/gen/boring/VectorSort.ts";
 import { _BoringErr } from "../../reference/ts/gen/runtime.ts";
 
 /**
- * Behavior guard for the reflaxe-generated tree (packages/compiler/reflaxe/ts), per
+ * Behavior guard for the brbr-generated tree (packages/brbr/src/brbr/targets/ts), per
  * docs/specs/features/14-type-system-mapping.md M2/M3. The generated
  * modules run against the same vectors as the hand-written tree:
  *

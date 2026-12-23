@@ -7,7 +7,7 @@ import * as path from "node:path";
  *
  * The tests read the generated tree of
  * `samples/boring/EnumQNameNullPreservingFixture.hx`. That tree is
- * produced by the reflaxe TypeScript target when `bun run verify`
+ * produced by the brbr TypeScript target when `boring gen ts`
  * regenerates `reference/ts/gen`. Until that run happens the read
  * throws ENOENT and the case fails, so a missing tree never reads as
  * a pass; the failure names the exact file to regenerate.

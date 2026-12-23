@@ -108,6 +108,8 @@ Both `HaxeTyperOracle.hx` and `packages/typer` must implement identical rules:
 
 ## Reproduction Commands
 
+The commands below record the historical pre-brbr OCaml Haxe snapshot invocations (`packages/compiler/` has since been replaced by `packages/brbr/`).
+
 ```bash
 # Boring snapshot (samples/std, samples/boring, samples/tests, haxe.crypto)
 cd /home/losses/Development/tq-workspace/boring

@@ -1,8 +1,8 @@
 # boring
 
 boring provides a Haxe transpilation package and a project driver package to
-tiqian. The compiler translates tiqian's Haxe sources through the reflaxe
-targets under `packages/compiler/reflaxe/`. The driver runs project generation,
+tiqian. The compiler translates tiqian's Haxe sources through the brbr
+targets under `packages/brbr/src/brbr/targets/`. The driver runs project generation,
 tests, comparison, and packaging through the `boring` command.
 
 Every file under `samples/` demonstrates language capabilities of the
@@ -37,13 +37,13 @@ explicit `[[test]]` path into `tests/`.
 
 | Path | Content |
 | --- | --- |
-| `packages/compiler/` | the transpilation toolchain: the interception pass, the runtime-package configuration, and the reflaxe targets (`packages/compiler/reflaxe/ts/`, `packages/compiler/reflaxe/kotlin/`, `packages/compiler/reflaxe/rust/`); exposed as the `boring` haxelib package through `haxelib.json`, `extraParams.hxml`, and `defines.json` |
+| `packages/brbr/` | the brbr transpilation compiler (`packages/brbr/src/brbr/`) and its five targets (`packages/brbr/src/brbr/targets/{ts,kotlin,rust,swift,dart}/`) |
 | `packages/driver/` | the delivered project driver package; its `boring` command reads a consumer's `boring.json` and runs generation, tests, comparison, and packaging |
 | `samples/` | Haxe capability samples for the translatable subset, including the subset standard library `samples/std/` |
-| `examples/` | the reflaxe smoke file; the generation entries live in `boring.json` and demonstrate package consumption |
-| `reference/ts/` | hand-written TypeScript reference translation (package `@boring/codec`); `reference/ts/gen/` is the gitignored reflaxe-generated tree |
-| `reference/rust/` | hand-written Rust reference translation; `reference/rust/gen/` holds the reflaxe-generated Rust crate (gitignored sources) |
-| `reference/kotlin/` | hand-written Kotlin reference translation; `reference/kotlin/gen/` is the gitignored reflaxe-generated tree |
+| `examples/` | the standalone smoke fixture (`Smoke.hx`); the generation entries live in `boring.json` and demonstrate package consumption |
+| `reference/ts/` | hand-written TypeScript reference translation (package `@boring/codec`); `reference/ts/gen/` is the gitignored brbr-generated tree |
+| `reference/rust/` | hand-written Rust reference translation; `reference/rust/gen/` holds the brbr-generated Rust crate (gitignored sources) |
+| `reference/kotlin/` | hand-written Kotlin reference translation; `reference/kotlin/gen/` is the gitignored brbr-generated tree |
 | `tests/` | Test suites per language plus the shared vectors |
 | `tools/` | ESLint plugin, doc-style checker, commit tool, git hooks, vector generator |
 
@@ -51,10 +51,7 @@ explicit `[[test]]` path into `tests/`.
 
 The flake fixes the toolchain versions: haxe, bun, nodejs, the Kotlin/JVM
 compiler with JDK 21, and a stable rust toolchain from the rust overlay.
-The reflaxe compilation-target framework is a pinned flake input
-(`SomeRanDev/reflaxe` v3.0.0) registered as a dev haxelib on shell
-entry; the repository itself is registered the same way, so `-lib
-boring` resolves inside the shell. Enter the environment with:
+Enter the environment with:
 
     nix develop
 
@@ -133,7 +130,7 @@ baseline. The four f32 configurations run tests but have `compare: false`.
 Generated code goes under the gitignored `reference/<id>/gen` and
 `reference/<id>/gen-tests` directories. The script then runs repository
 tests, cross-target driver checks, linting, type checking, documentation
-checks, vector regeneration, and a reflaxe smoke compile. See `AGENT.md`
+checks, and float-precision policy checks. See `AGENT.md`
 for the individual commands and repository rules.
 
 The `boring` command also supports `gen <id>`, `test <id>`, `compare`,

@@ -3,8 +3,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /**
- * Import-form guard for the reflaxe TypeScript target
- * (packages/compiler/reflaxe/ts/tscompiler/TsImports.hx, importedNames).
+ * Import-form guard for the brbr TypeScript target
+ * (packages/brbr/src/brbr/targets/ts/TsImports.hx, importedNames).
  *
  * A generated module imports exactly the names its body reads. A name read
  * at runtime must stay a plain binding; a name read only in a type position
