@@ -742,15 +742,95 @@ class Main {
         return null;
     }
 
-    static function resolveBrbrTool(envVar:String, fallback:String):String {
+    static function findOnPath(name:String):Null<String> {
+        final pathValue = Host.env("PATH");
+        for (dir in (pathValue == null ? "" : pathValue).split(":")) {
+            if (dir.length == 0) {
+                continue;
+            }
+            final candidate = joinPath(dir, name);
+            if (exists(candidate) && !Host.isDirectory(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    static function isBoringRepoRoot(dir:String):Bool {
+        return dir.length > 0
+            && exists(joinPath(dir, "packages/typer/src"))
+            && exists(joinPath(dir, "packages/brbr/src"));
+    }
+
+    static function findRepoRoot():Null<String> {
+        final source = Host.env("BORING_SOURCE");
+        if (source != null && isBoringRepoRoot(source)) {
+            return source;
+        }
+        final cwd = Host.cwd();
+        if (isBoringRepoRoot(cwd)) {
+            return cwd;
+        }
+        #if js
+        final scriptArg:Null<String> = Syntax.code("process.argv[1] || null");
+        if (scriptArg != null && scriptArg.length > 0) {
+            final fromScript = resolveAgainst(Host.dirname(scriptArg), "../..");
+            if (isBoringRepoRoot(fromScript)) {
+                return fromScript;
+            }
+        }
+        #end
+        return null;
+    }
+
+    static function resolveBrbrInvocation(envVar:String, fallback:String, isTyper:Bool):{command:String, prefixArgs:Array<String>} {
         final configured = Host.env(envVar);
         if (configured != null && configured.length > 0) {
             if (configured.indexOf("/") >= 0 && !exists(configured)) {
                 fail('$envVar points to a missing path: $configured');
             }
-            return configured;
+            return {command: configured, prefixArgs: []};
         }
-        return fallback;
+        final onPath = findOnPath(fallback);
+        if (onPath != null) {
+            return {command: onPath, prefixArgs: []};
+        }
+        final repoRoot = findRepoRoot();
+        if (repoRoot != null) {
+            if (isTyper) {
+                final runCli = joinPath(repoRoot, "out/typer/run_cli.ts");
+                final typerJs = joinPath(repoRoot, "out/typer/typer-cli.js");
+                if (exists(runCli) && exists(typerJs)) {
+                    final bunBin = findOnPath("bun");
+                    if (bunBin != null) {
+                        return {command: bunBin, prefixArgs: [runCli]};
+                    }
+                    final nodeBin = findOnPath("node");
+                    if (nodeBin != null) {
+                        return {command: nodeBin, prefixArgs: [runCli]};
+                    }
+                }
+            } else {
+                final brbrJs = joinPath(repoRoot, "out/brbr/brbr.js");
+                if (exists(brbrJs)) {
+                    final bunBin = findOnPath("bun");
+                    if (bunBin != null) {
+                        return {command: bunBin, prefixArgs: [brbrJs]};
+                    }
+                    final nodeBin = findOnPath("node");
+                    if (nodeBin != null) {
+                        return {command: nodeBin, prefixArgs: [brbrJs]};
+                    }
+                }
+                final haxeBin = findOnPath("haxe");
+                final brbrSrc = joinPath(repoRoot, "packages/brbr/src");
+                final birSrc = joinPath(repoRoot, "packages/bir/src");
+                if (haxeBin != null && exists(brbrSrc) && exists(birSrc)) {
+                    return {command: haxeBin, prefixArgs: ["-cp", brbrSrc, "-cp", birSrc, "--run", "brbr.BrbrCli"]};
+                }
+            }
+        }
+        return {command: fallback, prefixArgs: []};
     }
 
     static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool):Void {
@@ -778,15 +858,15 @@ class Main {
                 final depFilePath:Null<String> = bundle.dependsOn.length > 0 ? writeDependencyFile(project, bundle) : null;
                 final birPath = joinPath(resolveAgainst(project.root, joinPath(project.outRoot, bundle.id)), bundle.id + ".bir.jsonl");
                 deleteFile(birPath);
-                final typerBin = resolveBrbrTool("BORING_TYPER_BIN", "boring-typer");
-                final brbrBin = resolveBrbrTool("BORING_BRBR_BIN", "brbr");
-                final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerBin,
-                    Plan.brbrTyperArgs(project, bundle, birPath), [], null);
+                final typerTool = resolveBrbrInvocation("BORING_TYPER_BIN", "boring-typer", true);
+                final brbrTool = resolveBrbrInvocation("BORING_BRBR_BIN", "brbr", false);
+                final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerTool.command,
+                    typerTool.prefixArgs.concat(Plan.brbrTyperArgs(project, bundle, birPath)), [], null);
                 if (typerFailure != null) exit(1);
                 final extraDefs = dependencyDefines(project, bundle, pack);
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
-                final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrBin,
-                    Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs), [], null);
+                final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrTool.command,
+                    brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs)), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

@@ -734,11 +734,70 @@ class TsCompiler {
 			ei = ei + 1;
 		}
 		lines.push("  },");
+		var depKeys:Array<String> = [];
+		var depVals:Array<String> = [];
+		collectManifestDependencies(ctx, depKeys, depVals);
+		if (depKeys.length > 0) {
+			lines.push('  "dependencies": {');
+			var di = 0;
+			while (di < depKeys.length) {
+				var depComma = di + 1 < depKeys.length ? "," : "";
+				lines.push("    " + jsonString(depKeys[di]) + ": " + jsonString(depVals[di]) + depComma);
+				di = di + 1;
+			}
+			lines.push("  },");
+		}
 		lines.push('  "devDependencies": {');
 		lines.push('    "typescript": "^5.9.0"');
 		lines.push("  }");
 		lines.push("}");
 		return lines.join("\n") + "\n";
+	}
+
+	static function collectManifestDependencies(ctx:CompileContext, outKeys:Array<String>, outVals:Array<String>):Void {
+		var prefix = "package-dependency-";
+		var i = 0;
+		while (i < ctx.defines.length) {
+			var entry = ctx.defines[i];
+			var k = entry.key;
+			if (StringTools.startsWith(k, prefix)
+				&& k != "package-dependency-file"
+				&& k != "package-dependency-mode"
+				&& !StringTools.startsWith(k, "package-dependency-dir-")
+				&& !StringTools.startsWith(k, "package-dependency-path-")
+				&& !StringTools.startsWith(k, "package-dependency-group-")
+				&& !StringTools.startsWith(k, "package-dependency-swift-url-")
+				&& !StringTools.startsWith(k, "package-dependency-swift-path-")) {
+				var raw = entry.value;
+				var at = raw.lastIndexOf("@");
+				if (at > 0 && at + 1 < raw.length) {
+					var depName = raw.substr(0, at);
+					var depVer = raw.substr(at + 1);
+					var existing = outKeys.indexOf(depName);
+					if (existing >= 0) {
+						outVals[existing] = depVer;
+					} else {
+						outKeys.push(depName);
+						outVals.push(depVer);
+					}
+				}
+			}
+			i = i + 1;
+		}
+		var a = 1;
+		while (a < outKeys.length) {
+			var curKey = outKeys[a];
+			var curVal = outVals[a];
+			var b = a - 1;
+			while (b >= 0 && outKeys[b] > curKey) {
+				outKeys[b + 1] = outKeys[b];
+				outVals[b + 1] = outVals[b];
+				b = b - 1;
+			}
+			outKeys[b + 1] = curKey;
+			outVals[b + 1] = curVal;
+			a = a + 1;
+		}
 	}
 
 	static function jsonString(value:String):String {

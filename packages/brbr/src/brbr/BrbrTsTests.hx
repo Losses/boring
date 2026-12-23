@@ -3507,10 +3507,42 @@ class BrbrTsTests {
 			assert(contains(defPkg, '"name": "generated"'), "default package name is generated");
 			assert(contains(defPkg, '"version": "0.1.0"'), "default package version is 0.1.0");
 			assert(!contains(defPkg, '"license":'), "default manifest omits license");
+			assert(!contains(defPkg, '"dependencies":'), "default manifest omits dependencies");
 			assert(contains(defPkg, '"private": true'), "manifest sets private true");
 			assert(contains(defPkg, '"type": "module"'), "manifest sets type module");
 			assert(contains(defPkg, '"./boring/*": "./boring/*.ts"'), "manifest exports boring wildcard");
 			assert(contains(defPkg, '"typescript": "^5.9.0"'), "manifest sets typescript devDependency");
+		}
+
+		// package-dependency-<id> defines flow into package.json dependencies (auxiliary keys ignored).
+		var depOut = emitProgram(prog, [
+			{key: "runtime-import", value: "./runtime"},
+			{key: "runtime-emit", value: "."},
+			{key: "package-name", value: "consumer-pkg"},
+			{key: "package-version", value: "2.0.0"},
+			{key: "package-dependency-file", value: "/tmp/deps.tsv"},
+			{key: "package-dependency-mode", value: "registry"},
+			{key: "package-dependency-base", value: "base-pkg@1.2.3"},
+			{key: "package-dependency-dir-base", value: "/tmp/out/base"},
+			{key: "package-dependency-path-base", value: "../base/gen"},
+			{key: "package-dependency-group-base", value: "org.tiqian"},
+			{key: "package-dependency-swift-url-base", value: "https://example.com/base.git"},
+			{key: "package-dependency-swift-path-base", value: "../base/swift"},
+			{key: "package-dependency-scoped", value: "@tiqian/core@3.4.5"}
+		]);
+		assert(depOut.res.ok, "package-dependency manifest emits cleanly: " + depOut.res.failureReason);
+		var depPkg = depOut.sink.get("package.json");
+		assert(depPkg != null, "package-dependency manifest writes package.json");
+		if (depPkg != null) {
+			assert(contains(depPkg, '"dependencies": {'), "manifest includes dependencies block");
+			assert(contains(depPkg, '"@tiqian/core": "3.4.5",'), "scoped package dependency sorted first with trailing comma");
+			assert(contains(depPkg, '"base-pkg": "1.2.3"'), "unscoped package dependency emitted");
+			assert(!contains(depPkg, "deps.tsv"), "package-dependency-file does not leak into dependencies");
+			assert(!contains(depPkg, "org.tiqian"), "package-dependency-group does not leak into dependencies");
+			assert(!contains(depPkg, "../base/gen"), "package-dependency-path does not leak into dependencies");
+			assert(!contains(depPkg, "/tmp/out/base"), "package-dependency-dir does not leak into dependencies");
+			assert(!contains(depPkg, "https://example.com/base.git"), "package-dependency-swift-url does not leak into dependencies");
+			assert(!contains(depPkg, "../base/swift"), "package-dependency-swift-path does not leak into dependencies");
 		}
 
 		// Identity defines flow into package.json.

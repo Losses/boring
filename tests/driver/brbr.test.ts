@@ -106,6 +106,7 @@ for (const { target, defaultDefine } of brbrTargets) {
 
     const birPath = join(dir, "out", target, `${target}.bir.jsonl`);
     const genDir = join(dir, "out", target, "gen");
+    const modulesFile = join(dir, "out", target, "modules.txt");
 
     const expectedTyperArgs = ["--cp", "src", "--packages", "demo"];
     if (defaultDefine !== null) expectedTyperArgs.push("-D", defaultDefine);
@@ -113,6 +114,7 @@ for (const { target, defaultDefine } of brbrTargets) {
 
     const expectedBrbrArgs = ["--bir", birPath, "--target", target, "--out-dir", genDir, "--source-root", "src"];
     if (defaultDefine !== null) expectedBrbrArgs.push("-D", defaultDefine);
+    expectedBrbrArgs.push("-D", `package-modules-file=${modulesFile}`);
 
     expect(readArgLines(typerLog)).toEqual([expectedTyperArgs]);
     expect(readArgLines(brbrLog)).toEqual([expectedBrbrArgs]);
@@ -137,12 +139,13 @@ test("BORING_BACKEND=brbr forwards precision f32 to typer and brbr", () => {
 
   const birPath = join(dir, "out", "ts-f32", "ts-f32.bir.jsonl");
   const genDir = join(dir, "out", "ts-f32", "gen");
+  const modulesFile = join(dir, "out", "ts-f32", "modules.txt");
 
   expect(readArgLines(typerLog)).toEqual([
     ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "-D", "float-precision=f32", "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", "float-precision=f32"],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", "float-precision=f32", "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 
@@ -164,11 +167,12 @@ test("unset BORING_BACKEND defaults to brbr two-stage pipeline", () => {
 
   const birPath = join(dir, "out", "ts", "ts.bir.jsonl");
   const genDir = join(dir, "out", "ts", "gen");
+  const modulesFile = join(dir, "out", "ts", "modules.txt");
   expect(readArgLines(typerLog)).toEqual([
     ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun"],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 
