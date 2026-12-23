@@ -801,6 +801,11 @@ class SwiftCompiler {
 		if (SwiftType.isStdResultEnum(en.fullName)) {
 			return false;
 		}
+		// UStringFault is already provided by Runtime.swift (USTRING_PRELUDE);
+		// emitting it again in __extern__.swift causes an invalid redeclaration.
+		if (moduleName == "__extern__" && en.fullName == "std.UStringFault") {
+			return false;
+		}
 		if (isResident || SwiftImports.isGuaranteedStdModule(moduleName)) {
 			return true;
 		}

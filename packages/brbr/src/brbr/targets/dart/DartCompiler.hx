@@ -375,8 +375,11 @@ class DartCompiler {
 		// Sort module records deterministically by moduleName.
 		sortRecords(records);
 
-		// Reclassify main modules reachable only from tests as test support units.
-		applyTestUnitClosure(modules, records);
+		// Reclassify main modules reachable only from tests as test support units
+		// only when an explicit dart-test-output partition is requested.
+		if (testOutput != null && testOutput != "") {
+			applyTestUnitClosure(modules, records);
+		}
 
 		var testRel = (testOutput != null && testOutput != "") ? relativeFromTo(dartOutput, testOutput) : "test";
 		var rtPath = runtimeEmitPath(emitDir, "runtime.dart");
