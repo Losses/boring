@@ -2677,6 +2677,21 @@ class RustDecl {
 		return false;
 	}
 
+	public function isThreadSafeSharedStatic(cls:IrClassDecl, v:IrField):Bool {
+		var init = v.init;
+		if (init == null) {
+			return !v.isFinal;
+		}
+		var typeStr = types.of(v.ty);
+		var directIntArray = v.isFinal && isNonEmptyArrayLiteral(init) && isIntLiteralArray(init);
+		var handleBacked = isHandleBackedStaticField(v, typeStr);
+		var nonSend = !handleBacked && isNonSendStaticType(typeStr);
+		var stringTable = stringLiteralArray(init);
+		var compressedTable = stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
+		var lazyBacked = !handleBacked && !nonSend && !directIntArray && (compressedTable || usesLazyLockStatic(cls, v));
+		return RustStaticRealization.modeOf(handleBacked, nonSend, lazyBacked, directIntArray) == ThreadSafeShared;
+	}
+
 	public function staticFieldReadExpr(cls:IrClassDecl, v:IrField, staticName:String, forMutReceiver:Bool = false):String {
 		var init = v.init;
 		if (init == null) {
@@ -2995,6 +3010,10 @@ class RustDecl {
 		if (!isStaticFunctionField(v) || v.init == null) {
 			return [];
 		}
+		if (staticFnInitCaptures(v.init)) {
+			ctx.error("static function fields accept capture-free initializers only: " + cls.fullName + "." + v.name, v.span);
+			return [];
+		}
 		var vis = fieldVis(v);
 		var name = RustImports.toScreamingSnakeCase(cls.name + "_" + v.name);
 		var fnType = types.staticFunctionOf(v.ty);
@@ -3002,6 +3021,134 @@ class RustDecl {
 		return [
 			vis + "static " + name + ": LazyLock<" + fnType + "> = LazyLock::new(|| " + rawExpression(v.init) + ");"
 		];
+	}
+
+	function staticFnInitCaptures(init:IrExpr):Bool {
+		var node = stripParensAndMeta(init);
+		return switch (node.kind) {
+			case EFunction(fn):
+				if (fn.body == null) {
+					return false;
+				}
+				var boundIds:Array<Int> = [];
+				for (a in fn.args) {
+					boundIds.push(a.id);
+				}
+				exprCapturesState(fn.body, boundIds);
+			case _:
+				false;
+		};
+	}
+
+	function exprCapturesState(e:Null<IrExpr>, boundIds:Array<Int>):Bool {
+		if (e == null) {
+			return false;
+		}
+		var node = stripParensAndMeta(e);
+		return switch (node.kind) {
+			case ELocal(v):
+				boundIds.indexOf(v.id) < 0;
+			case EField(target, fieldName, true):
+				var tNode = stripParensAndMeta(target);
+				var clsName = switch (tNode.kind) {
+					case ETypeExpr(n): n;
+					case _: null;
+				};
+				if (clsName != null) {
+					var sCls = view.symtab.findClass(clsName);
+					if (sCls != null) {
+						var sf = PolicyQueries.findStaticField(sCls, fieldName);
+						if (sf != null && funcOfField(sf) == null && !sf.isFinal) {
+							return true;
+						}
+					}
+				}
+				false;
+			case EVar(v, init):
+				var bad = init != null && exprCapturesState(init, boundIds);
+				boundIds.push(v.id);
+				bad;
+			case EFunction(inner):
+				var innerBound = boundIds.copy();
+				for (a in inner.args) {
+					innerBound.push(a.id);
+				}
+				inner.body != null && exprCapturesState(inner.body, innerBound);
+			case EBinOp(_, l, r):
+				exprCapturesState(l, boundIds) || exprCapturesState(r, boundIds);
+			case EUnOp(_, _, op):
+				exprCapturesState(op, boundIds);
+			case EField(t, _, false):
+				exprCapturesState(t, boundIds);
+			case EArray(t, idx):
+				exprCapturesState(t, boundIds) || exprCapturesState(idx, boundIds);
+			case ECall(callee, args):
+				if (exprCapturesState(callee, boundIds)) return true;
+				for (a in args) {
+					if (exprCapturesState(a, boundIds)) return true;
+				}
+				false;
+			case ENew(_, _, args):
+				for (a in args) {
+					if (exprCapturesState(a, boundIds)) return true;
+				}
+				false;
+			case EBlock(stmts):
+				for (s in stmts) {
+					if (exprCapturesState(s, boundIds)) return true;
+				}
+				false;
+			case EIf(c, t, el):
+				exprCapturesState(c, boundIds) || exprCapturesState(t, boundIds) || (el != null && exprCapturesState(el, boundIds));
+			case EWhile(c, b, _):
+				exprCapturesState(c, boundIds) || exprCapturesState(b, boundIds);
+			case ERangeFor(iv, s, en, b):
+				var bad = exprCapturesState(s, boundIds) || exprCapturesState(en, boundIds);
+				var loopBound = boundIds.copy();
+				loopBound.push(iv.id);
+				bad || exprCapturesState(b, loopBound);
+			case ESwitch(subj, cases, def, _):
+				if (exprCapturesState(subj, boundIds)) return true;
+				for (c in cases) {
+					for (cv in c.values) {
+						if (exprCapturesState(cv, boundIds)) return true;
+					}
+					if (exprCapturesState(c.body, boundIds)) return true;
+				}
+				def != null && exprCapturesState(def, boundIds);
+			case ETry(b, catches):
+				if (exprCapturesState(b, boundIds)) return true;
+				for (ct in catches) {
+					var cBound = boundIds.copy();
+					cBound.push(ct.local.id);
+					if (exprCapturesState(ct.body, cBound)) return true;
+				}
+				false;
+			case EReturn(v):
+				v != null && exprCapturesState(v, boundIds);
+			case EThrow(v):
+				exprCapturesState(v, boundIds);
+			case ECast(x, _, _):
+				exprCapturesState(x, boundIds);
+			case EArrayDecl(els):
+				for (el in els) {
+					if (exprCapturesState(el, boundIds)) return true;
+				}
+				false;
+			case EObjectDecl(_, fields):
+				for (f in fields) {
+					if (exprCapturesState(f.expr, boundIds)) return true;
+				}
+				false;
+			case EEnumIndex(x):
+				exprCapturesState(x, boundIds);
+			case EEnumParameter(x, _, _, _):
+				exprCapturesState(x, boundIds);
+			case EMeta(_, x):
+				exprCapturesState(x, boundIds);
+			case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
+				false;
+		};
 	}
 
 	function topLevelConstDecl(cls:IrClassDecl, v:IrField):String {
@@ -4500,6 +4647,10 @@ class RustDecl {
 
 	function methodReturnType(ret:IrType, funcName:String):String {
 		return types.of(ret, false);
+	}
+
+	public function methodMutatesSelf(fn:IrFunc):Bool {
+		return ownership != null && ownership.bodyMutatesSelf(fn.body);
 	}
 
 	function isMethodMutating(f:IrField, fn:IrFunc):Bool {

@@ -992,7 +992,9 @@ class RustExpr {
 						}
 						if (recCapturesThis && !recThisCloned) {
 							imports.require("std::rc::Rc");
-							recPreamble.push("let this = Rc::clone(" + (closureDepth > 0 ? "&" : "") + "this);");
+							var recThisName = thisBindingName;
+							var recThisBorrow = (closureDepth > 0 || recThisName == "__this") ? "&" : "";
+							recPreamble.push("let " + recThisName + " = Rc::clone(" + recThisBorrow + recThisName + ");");
 						}
 						var prevRecRet = currentReturnType;
 						var savedRecSubstLen = substNames.length;
@@ -1239,15 +1241,15 @@ class RustExpr {
 				}
 				if (expectedTy != null && isNullType(expectedTy)) {
 					var optThenText = coerceExpr(thenB, expectedTy);
-					return "match &" + varName + " {\n"
+					return "(match &" + varName + " {\n"
 						+ "        Some(__v) => Some(" + someArm + "),\n"
 						+ "        None => " + optThenText + ",\n"
-						+ "    }";
+						+ "    })";
 				}
-				var m = "match &" + varName + " {\n"
+				var m = "(match &" + varName + " {\n"
 					+ "        Some(__v) => " + someArm + ",\n"
 					+ "        None => " + thenText + ",\n"
-					+ "    }";
+					+ "    })";
 				return m;
 			}
 			var notNullVar = extractNullCheckLocalNeq(cond);
@@ -1277,15 +1279,15 @@ class RustExpr {
 				}
 				if (expectedTy != null && isNullType(expectedTy)) {
 					var optElseText = coerceExpr(elseB, expectedTy);
-					return "match &" + varName + " {\n"
+					return "(match &" + varName + " {\n"
 						+ "        Some(__v) => Some(" + someArm + "),\n"
 						+ "        None => " + optElseText + ",\n"
-						+ "    }";
+						+ "    })";
 				}
-				var m = "match &" + varName + " {\n"
+				var m = "(match &" + varName + " {\n"
 					+ "        Some(__v) => " + someArm + ",\n"
 					+ "        None => " + elseText + ",\n"
-					+ "    }";
+					+ "    })";
 				return m;
 			}
 		}
@@ -3276,7 +3278,9 @@ class RustExpr {
 			var isMap = switch (pFollow) {
 				case TAbstract(fn, _) | TClass(fn, _) | TInterface(fn, _):
 					fn == "std.HashMap" || fn == "HashMap" || fn == "haxe.ds.Map" || fn == "Map" || fn == "std.Map"
-					|| fn == "haxe.ds.StringMap" || fn == "haxe.ds.IntMap" || fn == "haxe.ds.ObjectMap" || fn == "haxe.ds.EnumValueMap";
+					|| fn == "haxe.ds.StringMap" || fn == "haxe.ds.IntMap" || fn == "haxe.ds.ObjectMap" || fn == "haxe.ds.EnumValueMap"
+					|| fn == "std.SortedMap" || fn == "SortedMap" || fn == "std.SortedSet" || fn == "SortedSet"
+					|| fn == "SortedMapTable" || fn == "SortedSetTable";
 				case _: false;
 			};
 			var pIsOpt = switch (stripWrap(p).kind) {
@@ -4032,6 +4036,23 @@ class RustExpr {
 	function emitCall(callee:IrExpr, args:Array<IrExpr>, retTy:IrType):String {
 		var cNode = stripWrap(callee);
 		switch (cNode.kind) {
+			case EConst(ICSuper):
+				if (currentClass != null && currentClass.superClass != null) {
+					var supName = switch (IrQueries.follow(currentClass.superClass, symtab)) {
+						case TClass(fn, _):
+							var sc = symtab.findClass(fn);
+							sc != null ? RustImports.toUpperCamelCase(sc.name) : RustImports.toUpperCamelCase(fn);
+						case _: null;
+					};
+					if (supName != null) {
+						var supArgs:Array<String> = [];
+						for (a in args) {
+							supArgs.push(emitExpr(a, false));
+						}
+						return "let _ = " + supName + "::new(" + supArgs.join(", ") + ")";
+					}
+				}
+				return "()";
 			case EField(target, methodName, isStatic):
 				var tNode = stripWrap(target);
 				if (isStatic) {
@@ -5912,14 +5933,57 @@ class RustExpr {
 			return "format!(\"[{}]\", (" + exprText + ").iter().map(|__x| " + elemFmt + ").collect::<Vec<_>>().join(\", \"))";
 		}
 		switch (follow) {
-			case TAbstract(fn, _) | TClass(fn, _) | TInterface(fn, _):
+			case TAbstract(fn, params, _):
+				if ((fn == "std.SortedMap" || fn == "SortedMap" || fn == "SortedMapTable") && params.length == 2) {
+					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
+					var idxVar = depth == 0 ? "__i" : "__i_" + depth;
+					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
+					var kFmt = formatValueForString(tblVar + ".key_at(" + idxVar + ")", params[0], depth + 1);
+					var vFmt = formatValueForString(tblVar + ".value_at(" + idxVar + ")", params[1], depth + 1);
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{} => {}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
+				}
+				if ((fn == "std.SortedSet" || fn == "SortedSet" || fn == "SortedSetTable") && params.length == 1) {
+					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
+					var idxVar = depth == 0 ? "__i" : "__i_" + depth;
+					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
+					var kFmt = formatValueForString(tblVar + ".at(" + idxVar + ")", params[0], depth + 1);
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(" + kFmt + "); } format!(\"[{}]\", " + partsVar + ".join(\", \")) }";
+				}
+				if (fn == "std.HashMap" || fn == "HashMap" || fn == "haxe.ds.Map" || fn == "Map" || fn == "std.Map"
+					|| fn == "haxe.ds.StringMap" || fn == "haxe.ds.IntMap" || fn == "haxe.ds.ObjectMap" || fn == "haxe.ds.EnumValueMap") {
+					return "format!(\"{:?}\", " + exprText + ")";
+				}
+			case TClass(fn, params):
+				if ((fn == "std.SortedMap" || fn == "SortedMap" || fn == "SortedMapTable") && params.length == 2) {
+					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
+					var idxVar = depth == 0 ? "__i" : "__i_" + depth;
+					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
+					var kFmt = formatValueForString(tblVar + ".key_at(" + idxVar + ")", params[0], depth + 1);
+					var vFmt = formatValueForString(tblVar + ".value_at(" + idxVar + ")", params[1], depth + 1);
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{} => {}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
+				}
+				if ((fn == "std.SortedSet" || fn == "SortedSet" || fn == "SortedSetTable") && params.length == 1) {
+					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
+					var idxVar = depth == 0 ? "__i" : "__i_" + depth;
+					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
+					var kFmt = formatValueForString(tblVar + ".at(" + idxVar + ")", params[0], depth + 1);
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(" + kFmt + "); } format!(\"[{}]\", " + partsVar + ".join(\", \")) }";
+				}
 				if (fn == "std.HashMap" || fn == "HashMap" || fn == "haxe.ds.Map" || fn == "Map" || fn == "std.Map"
 					|| fn == "haxe.ds.StringMap" || fn == "haxe.ds.IntMap" || fn == "haxe.ds.ObjectMap" || fn == "haxe.ds.EnumValueMap") {
 					return "format!(\"{:?}\", " + exprText + ")";
 				}
 				var cls = symtab.findClass(fn);
 				if (cls != null && usesHandleIdentity(cls)) {
+					if (findInstanceFunc(cls, "toString") != null) {
+						return "format!(\"{}\", " + RustImports.toUpperCamelCase(cls.name) + "::to_string(&(" + exprText + ")))";
+					}
 					return "format!(\"{:?}\", (" + exprText + ").borrow())";
+				}
+			case TInterface(fn, _):
+				if (fn == "std.HashMap" || fn == "HashMap" || fn == "haxe.ds.Map" || fn == "Map" || fn == "std.Map"
+					|| fn == "haxe.ds.StringMap" || fn == "haxe.ds.IntMap" || fn == "haxe.ds.ObjectMap" || fn == "haxe.ds.EnumValueMap") {
+					return "format!(\"{:?}\", " + exprText + ")";
 				}
 			case _:
 		}
@@ -6656,7 +6720,9 @@ class RustExpr {
 					thisCloned = true;
 				} else {
 					imports.require("std::rc::Rc");
-					preamble.push("let this = Rc::clone(" + (closureDepth > 0 ? "&" : "") + "this);");
+					var capThisName = thisBindingName;
+					var capThisBorrow = (closureDepth > 0 || capThisName == "__this") ? "&" : "";
+					preamble.push("let " + capThisName + " = Rc::clone(" + capThisBorrow + capThisName + ");");
 				}
 			}
 		}
@@ -8364,6 +8430,12 @@ class RustExpr {
 							var iCls = classOfType(subj.ty);
 							var iFn = iCls != null ? findInstanceFunc(iCls, methodName) : null;
 							var declInst = declRef[0];
+							if (iCls != null && !usesHandleIdentity(iCls) && iFn != null && (isMutatingMethod(iFn) || (declInst != null && declInst.methodMutatesSelf(iFn)))) {
+								var recvRoot = rootLocalId(subj);
+								if (recvRoot >= 0 && mutatedIds.indexOf(recvRoot) < 0) {
+									mutatedIds.push(recvRoot);
+								}
+							}
 							if (iFn != null && declInst != null) {
 								var iai = 0;
 								while (iai < args.length && iai < iFn.args.length) {

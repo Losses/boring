@@ -434,7 +434,7 @@ class RustCompiler {
 
 	function auditStaticCompound(cls:IrClassDecl, view:IrView, ctx:CompileContext, decl:RustDecl):Void {
 		var isShared = function(c:IrClassDecl, f:IrField):Bool {
-			return decl.usesLazyLockStatic(c, f);
+			return decl.isThreadSafeSharedStatic(c, f);
 		};
 		for (f in cls.statics) {
 			switch (f.kind) {

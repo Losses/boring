@@ -2362,6 +2362,11 @@ impl<K: PartialEq, V: PartialEq> PartialEq for SortedMapTable<K, V> {
     }
 }
 impl<K: Eq, V: Eq> Eq for SortedMapTable<K, V> {}
+impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for SortedMapTable<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.keys.iter().zip(self.values.iter())).finish()
+    }
+}
 impl<K: std::fmt::Display, V: std::fmt::Display> std::fmt::Display for SortedMapTable<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
         f.write_str("{")?;
@@ -2614,6 +2619,11 @@ impl<K: PartialEq> PartialEq for SortedSetTable<K> {
     }
 }
 impl<K: Eq> Eq for SortedSetTable<K> {}
+impl<K: std::fmt::Debug> std::fmt::Debug for SortedSetTable<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.keys.iter()).finish()
+    }
+}
 impl<K: std::fmt::Display> std::fmt::Display for SortedSetTable<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
         f.write_str("[")?;
