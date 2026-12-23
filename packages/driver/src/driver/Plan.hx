@@ -303,7 +303,7 @@ class Plan {
 
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
-        pack:Bool = false, depFilePath:Null<String> = null):Array<String> {
+        pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -346,6 +346,12 @@ class Plan {
         if (depFilePath != null && depFilePath != "") {
             args.push("-D");
             args.push("package-dependency-file=" + depFilePath);
+        }
+        if (extraDefines != null) {
+            for (define in extraDefines) {
+                args.push("-D");
+                args.push(define);
+            }
         }
         return args;
     }

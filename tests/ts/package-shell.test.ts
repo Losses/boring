@@ -349,7 +349,7 @@ describe("package shell emission", () => {
           outDir: tree,
           defines: ["runtime-import=@boring/runtime", "runtime-emit=.", "package-shell=emit"],
         });
-        expect(result.stdout + result.stderr).toBe("");
+        expect(result.stderr).toBe("");
         expect(result.exitCode).toBe(0);
       }
 

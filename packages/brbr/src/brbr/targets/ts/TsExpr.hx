@@ -3576,7 +3576,9 @@ class TsExpr {
 			}
 		}
 		var cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
-		ExprNorm.validateStdStringType(effectiveTy, view.symtab, ctx, arg.span, false);
+		if (cat != IsNull) {
+			ExprNorm.validateStdStringType(effectiveTy, view.symtab, ctx, arg.span, false);
+		}
 		return switch (cat) {
 			case IsString:
 				text;

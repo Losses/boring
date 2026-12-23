@@ -3,6 +3,7 @@ package brbr.targets.kotlin;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
@@ -10,6 +11,7 @@ import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
 import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
@@ -234,6 +236,9 @@ class KotlinCompiler {
 			mi = mi + 1;
 		}
 
+		// Compute test-unit reference closure before emitting into dual trees.
+		applyTestUnitClosure(modules, records);
+
 		// Deterministic sorted module emission.
 		sortRecords(records);
 
@@ -257,11 +262,16 @@ class KotlinCompiler {
 			var body = assembleModuleBody(rec.moduleName, rec.parts);
 			var content = assembleFile(imports, body);
 
+			var modRelPath = modulePath(rec.moduleName);
 			if (rec.isTest && testOutput != null && testOutput != "") {
-				var rel = computeRelativePath(mainOutput, testOutput + "/" + modulePath(rec.moduleName));
+				var rel = computeRelativePath(mainOutput, testOutput + "/" + modRelPath);
 				sink.write(rel, content);
+				deleteIfExists(mainOutput + "/" + modRelPath);
 			} else {
-				sink.write(modulePath(rec.moduleName), content);
+				sink.write(modRelPath, content);
+				if (testOutput != null && testOutput != "") {
+					deleteIfExists(testOutput + "/" + modRelPath);
+				}
 			}
 			var ai = 0;
 			while (ai < rec.decl.emittedAssets.length) {
@@ -823,6 +833,429 @@ class KotlinCompiler {
 				return x != null ? x.isIntOrLongType(t) : false;
 			}
 		};
+	}
+
+	static function applyTestUnitClosure(modules:Array<IrModule>, records:Array<KotlinModuleEmitRecord>):Void {
+		var typeNames:Array<String> = [];
+		var typeMods:Array<String> = [];
+		var ti = 0;
+		while (ti < modules.length) {
+			var mod = modules[ti];
+			var di = 0;
+			while (di < mod.decls.length) {
+				var fullName = switch (mod.decls[di]) {
+					case IDClass(cls): cls.fullName;
+					case IDInterface(iface): iface.fullName;
+					case IDEnum(en): en.fullName;
+					case IDTypedef(def): def.fullName;
+					case IDAbstract(abs): abs.fullName;
+				};
+				if (fullName.length > 0 && typeNames.indexOf(fullName) < 0) {
+					typeNames.push(fullName);
+					typeMods.push(mod.name);
+				}
+				di = di + 1;
+			}
+			ti = ti + 1;
+		}
+
+		var depNames:Array<String> = [];
+		var depLists:Array<Array<String>> = [];
+		var mainOnly:Array<String> = [];
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			var deps:Array<String> = [];
+			collectModuleDeps(mod, typeNames, typeMods, deps);
+			depNames.push(mod.name);
+			depLists.push(deps);
+			if (moduleHasMainOnly(mod)) {
+				mainOnly.push(mod.name);
+			}
+			mi = mi + 1;
+		}
+
+		var testRoots:Array<String> = [];
+		var ri = 0;
+		while (ri < records.length) {
+			if (records[ri].isTest) {
+				testRoots.push(records[ri].moduleName);
+			}
+			ri = ri + 1;
+		}
+		if (testRoots.length == 0) {
+			return;
+		}
+
+		var testReachable = computeReachable(testRoots, depNames, depLists);
+
+		var mainRoots:Array<String> = [];
+		var mj = 0;
+		while (mj < records.length) {
+			var rec = records[mj];
+			if (!rec.isTest && !rec.isResident) {
+				if (mainOnly.indexOf(rec.moduleName) >= 0 || testReachable.indexOf(rec.moduleName) < 0) {
+					mainRoots.push(rec.moduleName);
+				}
+			}
+			mj = mj + 1;
+		}
+		var mainClosure = computeReachable(mainRoots, depNames, depLists);
+
+		var rk = 0;
+		while (rk < records.length) {
+			var rec = records[rk];
+			if (!rec.isTest && !rec.isResident
+				&& testReachable.indexOf(rec.moduleName) >= 0
+				&& mainClosure.indexOf(rec.moduleName) < 0) {
+				rec.isTest = true;
+			}
+			rk = rk + 1;
+		}
+	}
+
+	static function computeReachable(roots:Array<String>, names:Array<String>, lists:Array<Array<String>>):Array<String> {
+		var visited:Array<String> = [];
+		var queue:Array<String> = [];
+		var i = 0;
+		while (i < roots.length) {
+			var r = roots[i];
+			if (visited.indexOf(r) < 0) {
+				visited.push(r);
+				queue.push(r);
+			}
+			i = i + 1;
+		}
+		var head = 0;
+		while (head < queue.length) {
+			var cur = queue[head];
+			head = head + 1;
+			var idx = names.indexOf(cur);
+			if (idx < 0) {
+				continue;
+			}
+			var deps = lists[idx];
+			var j = 0;
+			while (j < deps.length) {
+				var d = deps[j];
+				if (visited.indexOf(d) < 0) {
+					visited.push(d);
+					queue.push(d);
+				}
+				j = j + 1;
+			}
+		}
+		return visited;
+	}
+
+	static function moduleHasMainOnly(mod:IrModule):Bool {
+		var i = 0;
+		while (i < mod.decls.length) {
+			var has = switch (mod.decls[i]) {
+				case IDClass(cls): IrView.hasMeta(cls.meta, ":mainOnly");
+				case IDInterface(iface): IrView.hasMeta(iface.meta, ":mainOnly");
+				case IDEnum(en): IrView.hasMeta(en.meta, ":mainOnly");
+				case IDTypedef(def): IrView.hasMeta(def.meta, ":mainOnly");
+				case IDAbstract(abs): IrView.hasMeta(abs.meta, ":mainOnly");
+			};
+			if (has) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function addDep(selfMod:String, targetMod:String, out:Array<String>):Void {
+		if (targetMod.length == 0 || targetMod == selfMod || out.indexOf(targetMod) >= 0) {
+			return;
+		}
+		out.push(targetMod);
+	}
+
+	static function resolveTypeModule(fullName:String, typeNames:Array<String>, typeMods:Array<String>):String {
+		var idx = typeNames.indexOf(fullName);
+		if (idx >= 0) {
+			return typeMods[idx];
+		}
+		return fullName;
+	}
+
+	static function addTypeDep(selfMod:String, fullName:String, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		addDep(selfMod, resolveTypeModule(fullName, typeNames, typeMods), out);
+	}
+
+	static function collectModuleDeps(mod:IrModule, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		var ii = 0;
+		while (ii < mod.imports.length) {
+			addDep(mod.name, mod.imports[ii], out);
+			ii = ii + 1;
+		}
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls) | IDInterface(cls):
+					if (cls.superClass != null) {
+						collectTypeDeps(mod.name, cls.superClass, typeNames, typeMods, out);
+					}
+					var ifi = 0;
+					while (ifi < cls.interfaces.length) {
+						collectTypeDeps(mod.name, cls.interfaces[ifi], typeNames, typeMods, out);
+						ifi = ifi + 1;
+					}
+					if (cls.ctor != null) {
+						collectFieldDeps(mod.name, cls.ctor, typeNames, typeMods, out);
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						collectFieldDeps(mod.name, cls.fields[fi], typeNames, typeMods, out);
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						collectFieldDeps(mod.name, cls.statics[si], typeNames, typeMods, out);
+						si = si + 1;
+					}
+				case IDEnum(en):
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						var ctor = en.ctors[ci];
+						collectTypeDeps(mod.name, ctor.ty, typeNames, typeMods, out);
+						var ai = 0;
+						while (ai < ctor.args.length) {
+							collectTypeDeps(mod.name, ctor.args[ai].ty, typeNames, typeMods, out);
+							ai = ai + 1;
+						}
+						ci = ci + 1;
+					}
+				case IDTypedef(def):
+					collectTypeDeps(mod.name, def.target, typeNames, typeMods, out);
+				case IDAbstract(abs):
+					collectTypeDeps(mod.name, abs.underlying, typeNames, typeMods, out);
+					var afi = 0;
+					while (afi < abs.fields.length) {
+						collectFieldDeps(mod.name, abs.fields[afi], typeNames, typeMods, out);
+						afi = afi + 1;
+					}
+					var asi = 0;
+					while (asi < abs.statics.length) {
+						collectFieldDeps(mod.name, abs.statics[asi], typeNames, typeMods, out);
+						asi = asi + 1;
+					}
+			}
+			di = di + 1;
+		}
+	}
+
+	static function collectFieldDeps(selfMod:String, field:IrField, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, field.ty, typeNames, typeMods, out);
+		if (field.init != null) {
+			collectExprDeps(selfMod, field.init, typeNames, typeMods, out);
+		}
+		switch (field.kind) {
+			case IFKMethod(func):
+				collectFuncDeps(selfMod, func, typeNames, typeMods, out);
+			case IFKVar(_, _):
+		}
+	}
+
+	static function collectFuncDeps(selfMod:String, func:IrFunc, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, func.retTy, typeNames, typeMods, out);
+		var i = 0;
+		while (i < func.args.length) {
+			collectTypeDeps(selfMod, func.args[i].ty, typeNames, typeMods, out);
+			i = i + 1;
+		}
+		if (func.body != null) {
+			collectExprDeps(selfMod, func.body, typeNames, typeMods, out);
+		}
+	}
+
+	static function collectTypeDeps(selfMod:String, ty:IrType, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		switch (ty) {
+			case TClass(fullName, params) | TInterface(fullName, params) | TEnum(fullName, params):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeDeps(selfMod, params[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case TAbstract(fullName, params, underlying):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeDeps(selfMod, params[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+				if (underlying != null) {
+					collectTypeDeps(selfMod, underlying, typeNames, typeMods, out);
+				}
+			case TTypedef(_, fullName, params, target):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeDeps(selfMod, params[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+				if (target != null) {
+					collectTypeDeps(selfMod, target, typeNames, typeMods, out);
+				}
+			case TFn(args, ret):
+				var i = 0;
+				while (i < args.length) {
+					collectTypeDeps(selfMod, args[i].ty, typeNames, typeMods, out);
+					i = i + 1;
+				}
+				collectTypeDeps(selfMod, ret, typeNames, typeMods, out);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeDeps(selfMod, inner, typeNames, typeMods, out);
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectTypeDeps(selfMod, fields[i].ty, typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case _:
+		}
+	}
+
+	static function collectExprDeps(selfMod:String, expr:IrExpr, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, expr.ty, typeNames, typeMods, out);
+		switch (expr.kind) {
+			case EConst(_) | ELocal(_) | EBreak | EContinue:
+			case ETypeExpr(fullName):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+			case ENew(classFullName, typeParams, args):
+				addTypeDep(selfMod, classFullName, typeNames, typeMods, out);
+				var ti = 0;
+				while (ti < typeParams.length) {
+					collectTypeDeps(selfMod, typeParams[ti], typeNames, typeMods, out);
+					ti = ti + 1;
+				}
+				var ai = 0;
+				while (ai < args.length) {
+					collectExprDeps(selfMod, args[ai], typeNames, typeMods, out);
+					ai = ai + 1;
+				}
+			case EArray(target, index):
+				collectExprDeps(selfMod, target, typeNames, typeMods, out);
+				collectExprDeps(selfMod, index, typeNames, typeMods, out);
+			case EBinOp(_, lhs, rhs):
+				collectExprDeps(selfMod, lhs, typeNames, typeMods, out);
+				collectExprDeps(selfMod, rhs, typeNames, typeMods, out);
+			case EUnOp(_, _, operand):
+				collectExprDeps(selfMod, operand, typeNames, typeMods, out);
+			case EField(target, _, _):
+				collectExprDeps(selfMod, target, typeNames, typeMods, out);
+			case ECall(callee, args):
+				collectExprDeps(selfMod, callee, typeNames, typeMods, out);
+				var i = 0;
+				while (i < args.length) {
+					collectExprDeps(selfMod, args[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case EFunction(func):
+				collectFuncDeps(selfMod, func, typeNames, typeMods, out);
+			case EVar(v, init):
+				collectTypeDeps(selfMod, v.ty, typeNames, typeMods, out);
+				if (init != null) {
+					collectExprDeps(selfMod, init, typeNames, typeMods, out);
+				}
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					collectExprDeps(selfMod, stmts[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case EIf(cond, thenBranch, elseBranch):
+				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
+				collectExprDeps(selfMod, thenBranch, typeNames, typeMods, out);
+				if (elseBranch != null) {
+					collectExprDeps(selfMod, elseBranch, typeNames, typeMods, out);
+				}
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				collectTypeDeps(selfMod, iterVar.ty, typeNames, typeMods, out);
+				collectExprDeps(selfMod, startExpr, typeNames, typeMods, out);
+				collectExprDeps(selfMod, endExpr, typeNames, typeMods, out);
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+			case EWhile(cond, body, _):
+				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+			case ESwitch(subject, cases, defaultBody, _):
+				collectExprDeps(selfMod, subject, typeNames, typeMods, out);
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					var vi = 0;
+					while (vi < c.values.length) {
+						collectExprDeps(selfMod, c.values[vi], typeNames, typeMods, out);
+						vi = vi + 1;
+					}
+					collectExprDeps(selfMod, c.body, typeNames, typeMods, out);
+					ci = ci + 1;
+				}
+				if (defaultBody != null) {
+					collectExprDeps(selfMod, defaultBody, typeNames, typeMods, out);
+				}
+			case ETry(body, catches):
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+				var i = 0;
+				while (i < catches.length) {
+					collectTypeDeps(selfMod, catches[i].local.ty, typeNames, typeMods, out);
+					collectExprDeps(selfMod, catches[i].body, typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case EReturn(value):
+				if (value != null) {
+					collectExprDeps(selfMod, value, typeNames, typeMods, out);
+				}
+			case EThrow(value):
+				collectExprDeps(selfMod, value, typeNames, typeMods, out);
+			case ECast(inner, targetTy, _):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+				collectTypeDeps(selfMod, targetTy, typeNames, typeMods, out);
+			case EArrayDecl(elements):
+				var i = 0;
+				while (i < elements.length) {
+					collectExprDeps(selfMod, elements[i], typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectExprDeps(selfMod, fields[i].expr, typeNames, typeMods, out);
+					i = i + 1;
+				}
+			case EMeta(_, inner):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+			case EEnumIndex(inner):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+			case EEnumParameter(inner, enumFullName, _, _):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+				addTypeDep(selfMod, enumFullName, typeNames, typeMods, out);
+		}
+	}
+
+	static function deleteIfExists(path:String):Void {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		if (sys.FileSystem.exists(path) && !sys.FileSystem.isDirectory(path)) {
+			sys.FileSystem.deleteFile(path);
+		}
+		#elseif js
+		var fsExists:Bool = js.Syntax.code("require('fs').existsSync({0})", path);
+		if (fsExists) {
+			var isDir:Bool = js.Syntax.code("require('fs').statSync({0}).isDirectory()", path);
+			if (!isDir) {
+				js.Syntax.code("require('fs').unlinkSync({0})", path);
+			}
+		}
+		#end
+		#else
+		if (std.Fs.exists(path) && !std.Fs.isDirectory(path)) {
+			std.Fs.deleteFile(path);
+		}
+		#end
 	}
 
 	static function sortRecords(items:Array<KotlinModuleEmitRecord>):Void {

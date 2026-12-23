@@ -81,6 +81,7 @@ class BrbrTsTests {
 		testDataClassSortedMapComparator();
 		testStdStringEnumLiteral();
 		testTestExpectErrEqualsFloatAndNullEnumSwitch();
+		testPackageShellAndArtifacts();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3462,5 +3463,102 @@ class BrbrTsTests {
 			assert(contains(ts, "switch (err?.kind)"), "unwraps Null<TEnum> in enum switch with optional chaining");
 			assert(!contains(ts, "switch (err.kind)"), "does not emit unsafe switch (err.kind) on Null<TEnum>");
 		}
+	}
+
+	static function testPackageShellAndArtifacts():Void {
+		var sp = span(0, 1);
+		var hasDiag = function(ctx:CompileContext, needle:String):Bool {
+			var i = 0;
+			while (i < ctx.diagnostics.length) {
+				if (contains(ctx.diagnostics[i].message, needle)) {
+					return true;
+				}
+				i = i + 1;
+			}
+			return false;
+		};
+		var cls:IrClassDecl = {
+			typeId: 210,
+			fullName: "boring.Fp32",
+			pack: ["boring"],
+			name: "Fp32",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [mkStaticMethod("zero", [], TInt(32), mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid))],
+			declOrder: 1,
+			span: sp
+		};
+		var prog = mkBaseProgram("boring.Fp32", [IDClass(cls)]);
+
+		// Default package-shell writes package.json.
+		var defOut = emitProgram(prog, [{key: "runtime-import", value: "./runtime"}, {key: "runtime-emit", value: "."}]);
+		assert(defOut.res.ok, "default package-shell emits cleanly: " + defOut.res.failureReason);
+		var defPkg = defOut.sink.get("package.json");
+		assert(defPkg != null, "default package-shell writes package.json");
+		if (defPkg != null) {
+			assert(contains(defPkg, '"name": "generated"'), "default package name is generated");
+			assert(contains(defPkg, '"version": "0.1.0"'), "default package version is 0.1.0");
+			assert(!contains(defPkg, '"license":'), "default manifest omits license");
+			assert(contains(defPkg, '"private": true'), "manifest sets private true");
+			assert(contains(defPkg, '"type": "module"'), "manifest sets type module");
+			assert(contains(defPkg, '"./boring/*": "./boring/*.ts"'), "manifest exports boring wildcard");
+			assert(contains(defPkg, '"typescript": "^5.9.0"'), "manifest sets typescript devDependency");
+		}
+
+		// Identity defines flow into package.json.
+		var idOut = emitProgram(prog, [
+			{key: "runtime-import", value: "./runtime"},
+			{key: "runtime-emit", value: "."},
+			{key: "package-name", value: "boring-demo"},
+			{key: "package-version", value: "9.9.9"},
+			{key: "package-license", value: "Apache-2.0"}
+		]);
+		assert(idOut.res.ok, "identity package-shell emits cleanly: " + idOut.res.failureReason);
+		var idPkg = idOut.sink.get("package.json");
+		assert(idPkg != null, "identity package-shell writes package.json");
+		if (idPkg != null) {
+			assert(contains(idPkg, '"name": "boring-demo"'), "identity name flows into manifest");
+			assert(contains(idPkg, '"version": "9.9.9"'), "identity version flows into manifest");
+			assert(contains(idPkg, '"license": "Apache-2.0"'), "identity license flows into manifest");
+		}
+
+		// package-shell=none writes source only.
+		var offOut = emitProgram(prog, [{key: "runtime-import", value: "./runtime"}, {key: "package-shell", value: "none"}]);
+		assert(offOut.res.ok, "package-shell=none succeeds: " + offOut.res.failureReason);
+		assert(offOut.sink.get("package.json") == null, "package-shell=none omits package.json");
+		assert(offOut.sink.get("boring/Fp32.ts") != null, "package-shell=none still emits source");
+
+		// Invalid package-shell value aborts.
+		var badShell = emitProgram(prog, [{key: "package-shell", value: "bogus"}]);
+		assert(!badShell.res.ok, "invalid package-shell fails");
+		assert(hasDiag(badShell.ctx, "package-shell accepts emit or none"), "invalid package-shell error text");
+
+		// By-name runtime-import with emitted shell aborts.
+		var byName = emitProgram(prog, [{key: "runtime-import", value: "@boring/runtime"}]);
+		assert(!byName.res.ok, "by-name runtime-import with package-shell fails");
+		assert(hasDiag(byName.ctx, "package shell requires a relative runtime import"), "by-name runtime-import error text");
+
+		// Invalid package-artifacts value aborts.
+		var badArt = emitProgram(prog, [{key: "package-artifacts", value: "bogus"}]);
+		assert(!badArt.res.ok, "invalid package-artifacts fails");
+		assert(hasDiag(badArt.ctx, "package-artifacts accepts emit or none"), "invalid package-artifacts error text");
+
+		// package-artifacts=emit without package-shell aborts.
+		var artNoShell = emitProgram(prog, [{key: "package-shell", value: "none"}, {key: "package-artifacts", value: "emit"}]);
+		assert(!artNoShell.res.ok, "package-artifacts=emit without shell fails");
+		assert(hasDiag(artNoShell.ctx, "package artifacts require the package shell"), "artifacts without shell error text");
+
+		// package-artifacts=emit without package-tsc aborts.
+		var artNoTsc = emitProgram(prog, [{key: "runtime-import", value: "./runtime"}, {key: "package-artifacts", value: "emit"}]);
+		assert(!artNoTsc.res.ok, "package-artifacts=emit without package-tsc fails");
+		assert(hasDiag(artNoTsc.ctx, "package artifacts on the TypeScript target require the TypeScript compiler"), "missing package-tsc error text");
 	}
 }

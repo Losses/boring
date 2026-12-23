@@ -189,6 +189,52 @@ class Main {
         return StringTools.replace(withMaven, "{version}", version);
     }
 
+    static function dependencyDefines(project:Project, bundle:BundleSpec, pack:Bool):Array<String> {
+        final defs:Array<String> = [];
+        if (bundle.dependsOn.length == 0) return defs;
+        // A packed artifact is installed from the registry, so a path
+        // dependency becomes a versioned one at pack time. Local
+        // generation keeps the bundle's mode.
+        final dependencyMode = pack && bundle.dependencyMode == "path" ? "registry" : bundle.dependencyMode;
+        if (dependencyMode != "registry") {
+            defs.push("package-dependency-mode=" + dependencyMode);
+        }
+        // Each dependency's registry-side name and version, so the
+        // compiler writes them into the manifest it generates.
+        for (depId in bundle.dependsOn) {
+            final depIndex = dependencyIndex(project, depId);
+            if (depIndex < 0) continue;
+            final dep = project.bundles[depIndex];
+            if (dep.packageName == "" || dep.packageVersion == "") {
+                continue;
+            }
+            // A packed artifact is installed from the registry, where the
+            // crate is published under its package name; local generation
+            // links the generated crate name.
+            final declared = pack ? dep.packageName : packageNameOf(dep);
+            final ecosystem = declared != "" ? declared : Config.ecosystemName(bundle.target, dep.packageName,
+                dep.packageNpmName, dep.packageCargoName, dep.packagePubName, dep.packageMavenName);
+            defs.push('package-dependency-' + depId + '=' + ecosystem + '@' + dep.packageVersion);
+            defs.push('package-dependency-dir-' + depId + '='
+                + resolveAgainst(project.root, joinPath(project.outRoot, dep.id)));
+            for (entry in bundle.dependencyPaths) {
+                if (entry.id == depId) {
+                    defs.push('package-dependency-path-' + depId + '=' + entry.path);
+                }
+            }
+            if (dep.packageMavenGroup != "") {
+                defs.push('package-dependency-group-' + depId + '=' + dep.packageMavenGroup);
+            }
+            if (dep.packageSwiftUrl != "") {
+                defs.push('package-dependency-swift-url-' + depId + '=' + dep.packageSwiftUrl);
+            }
+            if (dep.packageSwiftPath != "") {
+                defs.push('package-dependency-swift-path-' + depId + '=' + dep.packageSwiftPath);
+            }
+        }
+        return defs;
+    }
+
     static function genArgs(project:Project, bundle:BundleSpec, pack:Bool):Array<String> {
         final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
         final packageKotlinc = pack && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
@@ -200,52 +246,9 @@ class Main {
         if (bundle.dependsOn.length > 0) {
             args.push("-D");
             args.push("package-dependency-file=" + writeDependencyFile(project, bundle));
-            // A packed artifact is installed from the registry, so a path
-            // dependency becomes a versioned one at pack time. Local
-            // generation keeps the bundle's mode.
-            final dependencyMode = pack && bundle.dependencyMode == "path" ? "registry" : bundle.dependencyMode;
-            if (dependencyMode != "registry") {
+            for (def in dependencyDefines(project, bundle, pack)) {
                 args.push("-D");
-                args.push("package-dependency-mode=" + dependencyMode);
-            }
-            // Each dependency's registry-side name and version, so the
-            // compiler writes them into the manifest it generates.
-            for (depId in bundle.dependsOn) {
-                final depIndex = dependencyIndex(project, depId);
-                if (depIndex < 0) continue;
-                final dep = project.bundles[depIndex];
-                if (dep.packageName == "" || dep.packageVersion == "") {
-                    continue;
-                }
-                // A packed artifact is installed from the registry, where the
-                // crate is published under its package name; local generation
-                // links the generated crate name.
-                final declared = pack ? dep.packageName : packageNameOf(dep);
-                final ecosystem = declared != "" ? declared : Config.ecosystemName(bundle.target, dep.packageName,
-                    dep.packageNpmName, dep.packageCargoName, dep.packagePubName, dep.packageMavenName);
-                args.push("-D");
-                args.push('package-dependency-' + depId + '=' + ecosystem + '@' + dep.packageVersion);
-                args.push("-D");
-                args.push('package-dependency-dir-' + depId + '='
-                    + resolveAgainst(project.root, joinPath(project.outRoot, dep.id)));
-                for (entry in bundle.dependencyPaths) {
-                    if (entry.id == depId) {
-                        args.push("-D");
-                        args.push('package-dependency-path-' + depId + '=' + entry.path);
-                    }
-                }
-                if (dep.packageMavenGroup != "") {
-                    args.push("-D");
-                    args.push('package-dependency-group-' + depId + '=' + dep.packageMavenGroup);
-                }
-                if (dep.packageSwiftUrl != "") {
-                    args.push("-D");
-                    args.push('package-dependency-swift-url-' + depId + '=' + dep.packageSwiftUrl);
-                }
-                if (dep.packageSwiftPath != "") {
-                    args.push("-D");
-                    args.push('package-dependency-swift-path-' + depId + '=' + dep.packageSwiftPath);
-                }
+                args.push(def);
             }
         }
         return args;
@@ -780,8 +783,10 @@ class Main {
                 final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerBin,
                     Plan.brbrTyperArgs(project, bundle, birPath), [], null);
                 if (typerFailure != null) exit(1);
+                final extraDefs = dependencyDefines(project, bundle, pack);
+                extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrBin,
-                    Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath), [], null);
+                    Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

@@ -19,14 +19,30 @@ import { compileWithBrbr } from "../support/brbr-compile";
 
 const root = path.resolve(import.meta.dir, "../..");
 const out = path.join(root, "out", "kotlin-tree-exclusivity");
+const probeTrees = path.join(root, "tests/haxe/kotlin-tree-exclusivity/probe/trees");
 
 type Run = { code: number | null; output: string };
 
+/** Stages a source root containing only the requested probe files. */
+function stageProbe(stageDir: string, includeEntry: boolean): string {
+  const treesDir = path.join(stageDir, "trees");
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(treesDir, { recursive: true });
+  fs.copyFileSync(path.join(probeTrees, "Shared.hx"), path.join(treesDir, "Shared.hx"));
+  fs.copyFileSync(path.join(probeTrees, "SharedTest.hx"), path.join(treesDir, "SharedTest.hx"));
+  if (includeEntry) {
+    fs.copyFileSync(path.join(probeTrees, "Entry.hx"), path.join(treesDir, "Entry.hx"));
+  }
+  return stageDir;
+}
+
 /** Generates both trees from the given roots, reusing the trees across runs. */
 function generate(roots: string[]): Run {
+  const includeEntry = roots.includes("trees.Entry");
+  const stagedRoot = stageProbe(path.join(out, "stage-src"), includeEntry);
   const result = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-tree-exclusivity/probe"),
+      stagedRoot,
       path.join(root, "samples"),
     ],
     packages: ["trees"],

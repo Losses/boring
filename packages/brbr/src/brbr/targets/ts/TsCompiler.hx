@@ -83,6 +83,36 @@ class TsCompiler {
 			return;
 		}
 
+		// Validate package-shell and package-artifacts defines (feature specs 24, 25).
+		var emitPackageShell = resolvePackageShell(ctx);
+		if (ctx.hasErrors() || ctx.hasFatal) {
+			return;
+		}
+		var emitPackageArtifacts = resolvePackageArtifacts(ctx, emitPackageShell);
+		if (ctx.hasErrors() || ctx.hasFatal) {
+			return;
+		}
+		if (emitPackageShell) {
+			var rtImport = ctx.definedValue("runtime-import");
+			if (rtImport != null && rtImport != "" && !TsImports.isRelativeSpecifier(rtImport)) {
+				ctx.fatalError(
+					"package shell requires a relative runtime import: a by-name runtime import names a package the manifest cannot declare; pass runtime-import a relative specifier or package-shell none",
+					CompileContext.emptySpan()
+				);
+				return;
+			}
+		}
+		if (emitPackageArtifacts) {
+			var pkgTsc = ctx.definedValue("package-tsc");
+			if (pkgTsc == null || pkgTsc == "") {
+				ctx.fatalError(
+					"package artifacts on the TypeScript target require the TypeScript compiler: the npm artifact ships compiled JavaScript and declarations; pass package-tsc <executable> or package-artifacts none",
+					CompileContext.emptySpan()
+				);
+				return;
+			}
+		}
+
 		// Reset per-run state.
 		markedNames.reset();
 		stringBufParams.reset();
@@ -343,6 +373,7 @@ class TsCompiler {
 		}
 
 		// Emit runtime.ts (and runtime/test.ts if test runtime symbols are used).
+		var emittedRuntimePath:Null<String> = null;
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			var rtBody = StringTools.trim(TsRuntime.SOURCE) + "\n";
 			if (residentParts.length > 0) {
@@ -351,7 +382,8 @@ class TsCompiler {
 			if (rtBody.indexOf("class SortedMapTable") < 0 && rtBody.indexOf("class SortedSetTable") < 0) {
 				rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SORTED_TABLE_SOURCE) + "\n";
 			}
-			sink.write(emitPath(emitDir, "runtime.ts"), rtBody);
+			emittedRuntimePath = emitPath(emitDir, "runtime.ts");
+			sink.write(emittedRuntimePath, rtBody);
 
 			if (anyRuntimeTest || testResidentParts.length > 0) {
 				var rtTestBody = StringTools.trim(TsRuntime.TEST_SOURCE) + "\n";
@@ -360,6 +392,11 @@ class TsCompiler {
 				}
 				sink.write(emitPath(emitDir, "runtime/test.ts"), rtTestBody);
 			}
+		}
+
+		if (emitPackageShell) {
+			var pkgJson = renderPackageJson(ctx, emittedFiles, emittedRuntimePath);
+			sink.write("package.json", pkgJson);
 		}
 
 		if (emittedFiles.length > 0) {
@@ -579,6 +616,154 @@ class TsCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+
+	static function resolvePackageShell(ctx:CompileContext):Bool {
+		var val = ctx.definedValue("package-shell");
+		if (val == null || val == "" || val == "emit") {
+			return true;
+		}
+		if (val == "none") {
+			return false;
+		}
+		ctx.fatalError("package-shell accepts emit or none", CompileContext.emptySpan());
+		return false;
+	}
+
+	static function resolvePackageArtifacts(ctx:CompileContext, shellEnabled:Bool):Bool {
+		var val = ctx.definedValue("package-artifacts");
+		if (val == null || val == "" || val == "none") {
+			return false;
+		}
+		if (val != "emit") {
+			ctx.fatalError("package-artifacts accepts emit or none", CompileContext.emptySpan());
+			return false;
+		}
+		if (!shellEnabled) {
+			ctx.fatalError(
+				"package artifacts require the package shell: an artifact wraps the manifest the shell emits; pass package-shell emit or package-artifacts none",
+				CompileContext.emptySpan()
+			);
+			return false;
+		}
+		return true;
+	}
+
+	static function renderPackageJson(
+		ctx:CompileContext,
+		emittedFiles:Array<String>,
+		runtimePath:Null<String>
+	):String {
+		var nameVal = ctx.definedValue("package-name");
+		var pkgName = nameVal != null && nameVal != "" ? nameVal : "generated";
+		var verVal = ctx.definedValue("package-version");
+		var pkgVersion = verVal != null && verVal != "" ? verVal : "0.1.0";
+		var licVal = ctx.definedValue("package-license");
+
+		var exportKeys:Array<String> = [];
+		var exportVals:Array<String> = [];
+
+		var i = 0;
+		while (i < emittedFiles.length) {
+			var rel = emittedFiles[i];
+			if (StringTools.startsWith(rel, "../") || StringTools.startsWith(rel, "/") || !StringTools.endsWith(rel, ".ts")) {
+				i = i + 1;
+				continue;
+			}
+			var slashIdx = rel.indexOf("/");
+			var key = "";
+			var target = "";
+			if (slashIdx > 0) {
+				var topDir = rel.substr(0, slashIdx);
+				key = "./" + topDir + "/*";
+				target = "./" + topDir + "/*.ts";
+			} else {
+				var base = rel.substr(0, rel.length - 3);
+				key = "./" + base;
+				target = "./" + rel;
+			}
+			if (exportKeys.indexOf(key) < 0) {
+				exportKeys.push(key);
+				exportVals.push(target);
+			}
+			i = i + 1;
+		}
+
+		if (runtimePath != null && runtimePath != "") {
+			var rtKey = "./runtime";
+			var rtTarget = StringTools.startsWith(runtimePath, "./") ? runtimePath : "./" + runtimePath;
+			var existingIdx = exportKeys.indexOf(rtKey);
+			if (existingIdx >= 0) {
+				exportVals[existingIdx] = rtTarget;
+			} else {
+				exportKeys.push(rtKey);
+				exportVals.push(rtTarget);
+			}
+		}
+
+		// Sort export entries deterministically by key.
+		var a = 1;
+		while (a < exportKeys.length) {
+			var curKey = exportKeys[a];
+			var curVal = exportVals[a];
+			var b = a - 1;
+			while (b >= 0 && exportKeys[b] > curKey) {
+				exportKeys[b + 1] = exportKeys[b];
+				exportVals[b + 1] = exportVals[b];
+				b = b - 1;
+			}
+			exportKeys[b + 1] = curKey;
+			exportVals[b + 1] = curVal;
+			a = a + 1;
+		}
+
+		var lines:Array<String> = [];
+		lines.push("{");
+		lines.push('  "name": ' + jsonString(pkgName) + ",");
+		lines.push('  "version": ' + jsonString(pkgVersion) + ",");
+		if (licVal != null && licVal != "") {
+			lines.push('  "license": ' + jsonString(licVal) + ",");
+		}
+		lines.push('  "private": true,');
+		lines.push('  "type": "module",');
+		lines.push('  "exports": {');
+		var ei = 0;
+		while (ei < exportKeys.length) {
+			var comma = ei + 1 < exportKeys.length ? "," : "";
+			lines.push("    " + jsonString(exportKeys[ei]) + ": " + jsonString(exportVals[ei]) + comma);
+			ei = ei + 1;
+		}
+		lines.push("  },");
+		lines.push('  "devDependencies": {');
+		lines.push('    "typescript": "^5.9.0"');
+		lines.push("  }");
+		lines.push("}");
+		return lines.join("\n") + "\n";
+	}
+
+	static function jsonString(value:String):String {
+		var out = new StringBuf();
+		out.addChar(34); // "
+		var i = 0;
+		while (i < value.length) {
+			var c = value.charCodeAt(i);
+			if (c == 34) {
+				out.add('\\"');
+			} else if (c == 92) {
+				out.add("\\\\");
+			} else if (c == 10) {
+				out.add("\\n");
+			} else if (c == 13) {
+				out.add("\\r");
+			} else if (c == 9) {
+				out.add("\\t");
+			} else if (c != null) {
+				out.addChar(c);
+			}
+			i = i + 1;
+		}
+		out.addChar(34); // "
+		return out.toString();
 	}
 }
 
