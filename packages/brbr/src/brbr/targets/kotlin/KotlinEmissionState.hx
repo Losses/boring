@@ -82,6 +82,12 @@ class KotlinEmissionState {
 	/** Static fields initialized to null despite non-null Haxe type (`module:field`). */
 	public final nullInitializedFields:Array<String>;
 
+	/** Class full name to declaring module name (for cross-unit smart-cast checks). */
+	public final classModules:Array<StringPairEntry>;
+
+	/** Modules placed in the test compilation unit when `kotlin-test-output` is set. */
+	public final testUnitModules:Array<String>;
+
 	/** Private static members widened to `internal` for inlined defaults. */
 	public final accessGrants:KotlinAccessGrants;
 
@@ -98,6 +104,8 @@ class KotlinEmissionState {
 		this.outOfScopeGuaranteedStd = [];
 		this.topLevelConstOwners = [];
 		this.nullInitializedFields = [];
+		this.classModules = [];
+		this.testUnitModules = [];
 		this.accessGrants = new KotlinAccessGrants();
 	}
 
@@ -198,6 +206,25 @@ class KotlinEmissionState {
 
 	public function isNullInitializedField(key:String):Bool {
 		return nullInitializedFields.indexOf(key) >= 0;
+	}
+
+	public function setClassModule(fullName:String, moduleName:String):Void {
+		setPair(classModules, fullName, moduleName);
+	}
+
+	public function moduleOfClass(fullName:String):String {
+		var mapped = getPair(classModules, fullName);
+		return mapped != null ? mapped : fullName;
+	}
+
+	public function markTestUnitModule(moduleName:String):Void {
+		if (testUnitModules.indexOf(moduleName) < 0) {
+			testUnitModules.push(moduleName);
+		}
+	}
+
+	public function isTestUnitModule(moduleName:String):Bool {
+		return testUnitModules.indexOf(moduleName) >= 0;
 	}
 
 	static function setPair(table:Array<StringPairEntry>, key:String, value:String):Void {

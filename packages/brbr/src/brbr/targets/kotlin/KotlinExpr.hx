@@ -4197,6 +4197,22 @@ class KotlinExpr {
 		return false;
 	}
 
+	function isSameCompilationUnit(ty:IrType):Bool {
+		var testOut = ctx.definedValue("kotlin-test-output");
+		if (testOut == null || testOut == "") {
+			return true;
+		}
+		var fullName = switch (unwrapNullType(IrQueries.follow(ty, view.symtab))) {
+			case TClass(fn, _): fn;
+			case _: null;
+		};
+		if (fullName == null) {
+			return true;
+		}
+		var declMod = state.moduleOfClass(fullName);
+		return state.isTestUnitModule(imports.selfModule) == state.isTestUnitModule(declMod);
+	}
+
 	function smartCastableSubject(target:IrExpr, fieldName:String, key:String):Bool {
 		// Clause `val`: a mutable Kotlin `var` property is never smart-castable.
 		if (!smartCastDropClause("val") && !isInstanceFieldFinal(target.ty, fieldName)) {
@@ -4209,6 +4225,10 @@ class KotlinExpr {
 		}
 		// Clause `rebind`: receiver root reassigned inside the guarded branch.
 		if (!smartCastDropClause("rebind") && smartCastUnstableFields.indexOf(key) >= 0) {
+			return false;
+		}
+		// Clause `sameunit`: public API property declared in another module is never smart-castable.
+		if (!smartCastDropClause("sameunit") && !isSameCompilationUnit(target.ty)) {
 			return false;
 		}
 		return true;

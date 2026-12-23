@@ -87,6 +87,47 @@ class KotlinCompiler {
 			cti = cti + 1;
 		}
 
+		// Pre-compute test-unit module membership so cross-unit smart-cast checks
+		// know each module's compilation unit during expression lowering.
+		var preTestOutput = ctx.definedValue("kotlin-test-output");
+		if (preTestOutput != null && preTestOutput != "") {
+			var preTestRoots:Array<String> = [];
+			var preResident:Array<String> = [];
+			var pmi = 0;
+			while (pmi < modules.length) {
+				var pmod = modules[pmi];
+				if (KotlinImports.isResidentModule(pmod.name) || KotlinImports.isTestResidentModule(pmod.name)) {
+					if (preResident.indexOf(pmod.name) < 0) {
+						preResident.push(pmod.name);
+					}
+				}
+				var pHasTests = testModules.indexOf(pmod.name) >= 0 || isTestSupportModule(pmod.name);
+				if (!pHasTests) {
+					var pdi = 0;
+					while (pdi < pmod.decls.length) {
+						switch (pmod.decls[pdi]) {
+							case IDClass(pcls):
+								if (hasTestMethods(pcls)) {
+									pHasTests = true;
+								}
+							case _:
+						}
+						pdi = pdi + 1;
+					}
+				}
+				if (pHasTests && preTestRoots.indexOf(pmod.name) < 0) {
+					preTestRoots.push(pmod.name);
+				}
+				pmi = pmi + 1;
+			}
+			var preTestUnits = computeTestUnitModules(modules, preTestRoots, preResident);
+			var tui = 0;
+			while (tui < preTestUnits.length) {
+				state.markTestUnitModule(preTestUnits[tui]);
+				tui = tui + 1;
+			}
+		}
+
 		var records:Array<KotlinModuleEmitRecord> = [];
 		var mi = 0;
 		while (mi < modules.length) {
@@ -410,6 +451,7 @@ class KotlinCompiler {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
+						state.setClassModule(cls.fullName, mod.name);
 						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
 							di = di + 1;
 							continue;
@@ -850,7 +892,11 @@ class KotlinCompiler {
 		};
 	}
 
-	static function applyTestUnitClosure(modules:Array<IrModule>, records:Array<KotlinModuleEmitRecord>):Void {
+	static function computeTestUnitModules(modules:Array<IrModule>, testRoots:Array<String>, residentModules:Array<String>):Array<String> {
+		var result:Array<String> = [];
+		if (testRoots.length == 0) {
+			return result;
+		}
 		var typeNames:Array<String> = [];
 		var typeMods:Array<String> = [];
 		var ti = 0;
@@ -890,27 +936,23 @@ class KotlinCompiler {
 			mi = mi + 1;
 		}
 
-		var testRoots:Array<String> = [];
-		var ri = 0;
-		while (ri < records.length) {
-			if (records[ri].isTest) {
-				testRoots.push(records[ri].moduleName);
+		var i = 0;
+		while (i < testRoots.length) {
+			if (result.indexOf(testRoots[i]) < 0) {
+				result.push(testRoots[i]);
 			}
-			ri = ri + 1;
-		}
-		if (testRoots.length == 0) {
-			return;
+			i = i + 1;
 		}
 
 		var testReachable = computeReachable(testRoots, depNames, depLists);
 
 		var mainRoots:Array<String> = [];
 		var mj = 0;
-		while (mj < records.length) {
-			var rec = records[mj];
-			if (!rec.isTest && !rec.isResident) {
-				if (mainOnly.indexOf(rec.moduleName) >= 0 || testReachable.indexOf(rec.moduleName) < 0) {
-					mainRoots.push(rec.moduleName);
+		while (mj < modules.length) {
+			var modName = modules[mj].name;
+			if (result.indexOf(modName) < 0 && residentModules.indexOf(modName) < 0) {
+				if (mainOnly.indexOf(modName) >= 0 || testReachable.indexOf(modName) < 0) {
+					mainRoots.push(modName);
 				}
 			}
 			mj = mj + 1;
@@ -918,12 +960,36 @@ class KotlinCompiler {
 		var mainClosure = computeReachable(mainRoots, depNames, depLists);
 
 		var rk = 0;
+		while (rk < modules.length) {
+			var modName = modules[rk].name;
+			if (result.indexOf(modName) < 0 && residentModules.indexOf(modName) < 0
+				&& testReachable.indexOf(modName) >= 0
+				&& mainClosure.indexOf(modName) < 0) {
+				result.push(modName);
+			}
+			rk = rk + 1;
+		}
+		return result;
+	}
+
+	static function applyTestUnitClosure(modules:Array<IrModule>, records:Array<KotlinModuleEmitRecord>):Void {
+		var testRoots:Array<String> = [];
+		var residentModules:Array<String> = [];
+		var ri = 0;
+		while (ri < records.length) {
+			if (records[ri].isTest) {
+				testRoots.push(records[ri].moduleName);
+			}
+			if (records[ri].isResident) {
+				residentModules.push(records[ri].moduleName);
+			}
+			ri = ri + 1;
+		}
+		var testUnits = computeTestUnitModules(modules, testRoots, residentModules);
+		var rk = 0;
 		while (rk < records.length) {
-			var rec = records[rk];
-			if (!rec.isTest && !rec.isResident
-				&& testReachable.indexOf(rec.moduleName) >= 0
-				&& mainClosure.indexOf(rec.moduleName) < 0) {
-				rec.isTest = true;
+			if (!records[rk].isTest && testUnits.indexOf(records[rk].moduleName) >= 0) {
+				records[rk].isTest = true;
 			}
 			rk = rk + 1;
 		}
