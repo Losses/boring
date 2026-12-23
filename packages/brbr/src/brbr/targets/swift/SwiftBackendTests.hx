@@ -90,6 +90,8 @@ class SwiftBackendTests {
 		testMathMinMaxUseNaNPropagatingHelpers();
 		testStdStringFormatsSpecialFloatsWithHaxeNames();
 		testCollectionTypesConformToCustomStringConvertibleAndUtf16Join();
+		testExpectErrAndEqualsFloat();
+		testNarrowedResultOkReturn();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1878,5 +1880,91 @@ class SwiftBackendTests {
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Joiner.swift");
 		assert(code != null && contains(code, "boringJoinUtf16(parts, sep)"), "string array join emits boringJoinUtf16: " + Std.string(code));
+	}
+
+	static function testExpectErrAndEqualsFloat():Void {
+		assert(SwiftTestBinding.isTestExternModule("std.Test", "expectErr"), "std.Test.expectErr recognized");
+		assert(contains(SwiftRuntime.TEST_SOURCE, "public static func expectErr<T, E>(_ res: BoringResult<T, E>, _ message: [UInt16]) throws -> E?"), "SwiftRuntime defines Test.expectErr");
+		assert(contains(SwiftRuntime.TEST_SOURCE, "try TestCore.fail(Array(\"expected Err, got Ok\".utf16))"), "SwiftRuntime Test.expectErr uses TestCore.fail on Ok");
+
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var resVar = mkVar(750, "res", resTy);
+		var msgVar = mkVar(751, "msg", TString);
+		var expectCall = mkExpr(ECall(
+			mkExpr(ETypeExpr("Test.expectErr"), TFn([
+				{name: "res", ty: resTy, isOptional: false},
+				{name: "message", ty: TString, isOptional: true}
+			], TNull(TString))),
+			[mkExpr(ELocal(resVar), resTy), mkExpr(ELocal(msgVar), TString)]
+		), TNull(TString));
+		var eqFloatCall = mkExpr(ECall(
+			mkExpr(ETypeExpr("Test.equalsFloat"), TFn([
+				{name: "expected", ty: TFloat(FRNone), isOptional: false},
+				{name: "actual", ty: TFloat(FRNone), isOptional: false},
+				{name: "tolerance", ty: TFloat(FRNone), isOptional: false}
+			], TVoid)),
+			[
+				mkExpr(EConst(ICFloat("1.0")), TFloat(FRNone)),
+				mkExpr(EConst(ICFloat("1.01")), TFloat(FRNone)),
+				mkExpr(EConst(ICFloat("0.1")), TFloat(FRNone))
+			]
+		), TVoid);
+		var fn = mkField("checkWave4R3", TFn([
+			{name: "res", ty: resTy, isOptional: false},
+			{name: "msg", ty: TString, isOptional: false}
+		], TNull(TString)), IFKMethod({
+			args: [resVar, msgVar],
+			retTy: TNull(TString),
+			body: mkExpr(EBlock([eqFloatCall, mkExpr(EReturn(expectCall), TVoid)]), TVoid),
+			span: sp()
+		}), true);
+		var cls = mkClass("app.Wave4R3Test", "Wave4R3Test", [], [fn]);
+		cls.typeId = 904;
+		var prog = mkProgram([mkMod("app.Wave4R3Test", [IDClass(cls)])]);
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		var imports = new SwiftImports("app.Wave4R3Test", ctx);
+		var types = new SwiftType(imports, view, ctx);
+		var expr = new SwiftExpr(imports, types, view, ctx);
+		var code = expr.rawExpression(expectCall);
+		var eqCode = expr.rawExpression(eqFloatCall);
+		assert(contains(eqCode, "try TestCore.equalsFloatTolerance(1.0, 1.01, 0.1, [])"), "Test.equalsFloat lowers to try TestCore.equalsFloatTolerance: " + eqCode);
+		assert(contains(code, "try Test.expectErr(res, msg)"), "Test.expectErr lowers to try Test.expectErr: " + code);
+	}
+
+	static function testNarrowedResultOkReturn():Void {
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var optVar = mkVar(760, "maybe", TNull(TInt(32)));
+		var cond = mkExpr(EBinOp(BONotEq, mkExpr(ELocal(optVar), TNull(TInt(32))), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool);
+		var okCall = mkExpr(ECall(
+			mkExpr(ETypeExpr("Ok"), TFn([{name: "value", ty: TInt(32), isOptional: false}], resTy)),
+			[mkExpr(ELocal(optVar), TNull(TInt(32)))]
+		), resTy);
+		var errCall = mkExpr(ECall(
+			mkExpr(ETypeExpr("Err"), TFn([{name: "err", ty: TString, isOptional: false}], resTy)),
+			[mkExpr(EConst(ICString("missing")), TString)]
+		), resTy);
+		var body = mkExpr(EBlock([
+			mkExpr(EIf(cond, mkExpr(EReturn(okCall), TVoid), null), TVoid),
+			mkExpr(EReturn(errCall), TVoid)
+		]), TVoid);
+		var fn = mkField("unwrapOrErr", TFn([{name: "maybe", ty: TNull(TInt(32)), isOptional: false}], resTy), IFKMethod({
+			args: [optVar],
+			retTy: resTy,
+			body: body,
+			span: sp()
+		}), true);
+		var cls = mkClass("app.Wave4R3Ok", "Wave4R3Ok", [], [fn]);
+		cls.typeId = 905;
+		var prog = mkProgram([mkMod("app.Wave4R3Ok", [IDClass(cls)])]);
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		var imports = new SwiftImports("app.Wave4R3Ok", ctx);
+		var types = new SwiftType(imports, view, ctx);
+		var expr = new SwiftExpr(imports, types, view, ctx);
+		var lines = expr.functionBody(cls, fn, {args: [optVar], retTy: resTy, body: body, span: sp()}, 1);
+		var code = lines.join("\n");
+		assert(contains(code, "return maybe!"), "narrowed Ok(maybe) unwraps to return maybe!: " + code);
+		assert(contains(code, "throw BoringThrownErr("), "Err returns throw BoringThrownErr: " + code);
 	}
 }

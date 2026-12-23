@@ -69,6 +69,8 @@ class RustBackendTests {
 		testWrappingIntMathOptionIfBranchesAndUtf16Surrogates();
 		testStringBufUtf16SharedBuildersAndPass6Fixes();
 		testAnonVecProjectionSkipsArrayDeclAndUnwrapsOption();
+		testNullEqualityExpectErrAndEqualsFloat();
+		testCopyEnumPayloadDeref();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1703,5 +1705,80 @@ class RustBackendTests {
 		var optCoerced = expr.tryCoerceAnonStruct(optParamExpr, targetArrAnonTy, "param_args", true);
 		assert(optCoerced != null && contains(optCoerced, "match &param_args") && contains(optCoerced, ".as_slice()") && contains(optCoerced, ".iter().map("), "Option<Vec<T>> unwraps before anon projection: " + Std.string(optCoerced));
 		assert(optCoerced != null && optCoerced.indexOf(".unwrap(") < 0 && optCoerced.indexOf(".expect(") < 0, "anon projection avoids unwrap/expect");
+	}
+
+	static function testNullEqualityExpectErrAndEqualsFloat():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Wave4R3", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var optFloatTy = TNull(F64);
+		var a = mkVar(1010, "a", optFloatTy);
+		var b = mkVar(1011, "b", optFloatTy);
+		var eqOptFloatOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(ETypeExpr("Test.equals"), ANY),
+			[mkExpr(ELocal(a), optFloatTy), mkExpr(ELocal(b), optFloatTy)]
+		), TVoid));
+		assert(contains(eqOptFloatOut, "is_nan()") && contains(eqOptFloatOut, "(None, None) => true"), "Test.equals on Null<Float> handles NaN and None: " + eqOptFloatOut);
+		assert(eqOptFloatOut.indexOf(".unwrap(") < 0 && eqOptFloatOut.indexOf(".expect(") < 0, "Null<Float> Test.equals avoids unwrap/expect");
+
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var r = mkVar(1012, "res", resTy);
+		var expectErrOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(ETypeExpr("Test.expectErr"), ANY),
+			[mkExpr(ELocal(r), resTy)]
+		), TNull(TString)));
+		assert(contains(expectErrOut, "Result::Err(__e) => Some(__e)") && contains(expectErrOut, "Result::Ok(_) => { panic!(\"{}\","), "Test.expectErr returns Option<E> matching dfbf8425a: " + expectErrOut);
+		assert(expectErrOut.indexOf(".unwrap(") < 0 && expectErrOut.indexOf(".expect(") < 0, "Test.expectErr avoids unwrap/expect");
+
+		var eqFloatOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(ETypeExpr("Test.equalsFloat"), ANY),
+			[mkExpr(ELocal(a), optFloatTy), mkExpr(ELocal(b), optFloatTy), mkExpr(EConst(ICFloat("0.01")), F64)]
+		), TVoid));
+		assert(contains(eqFloatOut, "is_nan()") && contains(eqFloatOut, ".abs() <= __tol"), "Test.equalsFloat checks NaN and tolerance: " + eqFloatOut);
+		assert(eqFloatOut.indexOf(".unwrap(") < 0 && eqFloatOut.indexOf(".expect(") < 0, "Test.equalsFloat avoids unwrap/expect");
+	}
+
+	static function testCopyEnumPayloadDeref():Void {
+		var leafErr:IrEnumDecl = {
+			typeId: 991,
+			fullName: "demo.CodeErr",
+			pack: ["demo"],
+			name: "CodeErr",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "Code",
+					index: 0,
+					args: [mkVar(1021, "n", TInt(32))],
+					ty: TEnum("demo.CodeErr", []),
+					declOrder: 0,
+					span: span(0, 1)
+				}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var prog = emptyProgram([mkMod("demo.CodeErr", [IDEnum(leafErr)])]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.CodeErrTest", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var errTy = TEnum("demo.CodeErr", []);
+		var ev = mkVar(1020, "e", errTy);
+		var paramOut = expr.rawExpression(mkExpr(EEnumParameter(mkExpr(ELocal(ev), errTy), "demo.CodeErr", "Code", 0), TInt(32)));
+		assert(contains(paramOut, "*__p0") && !contains(paramOut, "__p0.clone()"), "Copy enum payload dereferences *__p0 instead of clone(): " + paramOut);
+		assert(paramOut.indexOf(".unwrap(") < 0 && paramOut.indexOf(".expect(") < 0, "EEnumParameter avoids unwrap/expect");
 	}
 }

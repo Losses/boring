@@ -4551,6 +4551,8 @@ class RustExpr {
 						} else {
 							expText = "Some((" + expText + ").clone())";
 						}
+					} else if (expOpt && actOpt && expIsFloat && actIsFloat) {
+						return "{ let __exp = (" + expText + ").clone(); let __act = (" + actText + ").clone(); let __eq = match (&__exp, &__act) { (Some(__a), Some(__b)) => { let __af = (*__a) as f64; let __bf = (*__b) as f64; (__af.is_nan() && __bf.is_nan()) || __af == __bf }, (None, None) => true, _ => false }; if !__eq { panic!(\"{}\", " + msgExpr + "); } }";
 					} else {
 						expText = "(" + expText + ").clone()";
 						actText = "(" + actText + ").clone()";
@@ -4579,11 +4581,11 @@ class RustExpr {
 					var resText = emitExpr(args[0], false);
 					var msgExpr = if (args.length >= 2) {
 						var m = emitExpr(args[1], false);
-						isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"expected Err\") }" : m + ".to_utf8_lossy()";
+						isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => if __m.len() > 0 { __m.to_utf8_lossy() } else { String::from(\"expected Err, got Ok\") }, None => String::from(\"expected Err, got Ok\") }" : "{ let __m = (" + m + ").to_utf8_lossy(); if __m.is_empty() { String::from(\"expected Err, got Ok\") } else { __m } }";
 					} else {
 						"String::from(\"expected Err, got Ok\")";
 					};
-					return "{ match " + resText + " { Result::Err(__e) => __e, Result::Ok(_) => panic!(\"{}\", " + msgExpr + ") } }";
+					return "{ match " + resText + " { Result::Err(__e) => Some(__e), Result::Ok(_) => { panic!(\"{}\", " + msgExpr + "); None } } }";
 				}
 				if (fullName == "runtime.SortedTable.mapBuilder" || fullName == "runtime.SortedTable.setBuilder"
 					|| fullName == "std.SortedTable.mapBuilder" || fullName == "std.SortedTable.setBuilder"
@@ -7362,6 +7364,8 @@ class RustExpr {
 					} else {
 						binder + ".as_ref().map(|__b| (**__b).clone())";
 					}
+				} else if (isTypeCopy(fArg.ty)) {
+					"*" + binder;
 				} else {
 					binder + ".clone()";
 				};

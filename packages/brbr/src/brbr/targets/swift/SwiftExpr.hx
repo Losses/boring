@@ -103,7 +103,10 @@ class SwiftExpr {
 	final optionalLocalIds:Array<Int>;
 	final throwingLocalIds:Array<Int>;
 	final narrowedNonNullKeys:Array<String>;
+	final ifLetShadowedIds:Array<Int>;
 	final activeEnumSubjectBindings:Array<SwiftEnumSubjectBinding>;
+	/** Depth of enclosing Swift rethrows operators (??, ||, &&) that already emit an outer `try`. */
+	var suppressResultPropTryDepth:Int;
 
 	public function new(
 		imports:SwiftImports,
@@ -150,7 +153,9 @@ class SwiftExpr {
 		this.optionalLocalIds = [];
 		this.throwingLocalIds = [];
 		this.narrowedNonNullKeys = [];
+		this.ifLetShadowedIds = [];
 		this.activeEnumSubjectBindings = [];
+		this.suppressResultPropTryDepth = 0;
 	}
 
 	public function setStructLookup(fn:Null<SwiftStructLookupFn>):Void {
@@ -425,6 +430,11 @@ class SwiftExpr {
 			case EThrow(_):
 				true;
 			case ECall(callee, args):
+				switch (unwrapMeta(callee).kind) {
+					case ETypeExpr(fn) if (fn == "Test.equalsFloat" || fn == "std.Test.equalsFloat" || fn == "Test.expectErr" || fn == "std.Test.expectErr"):
+						return true;
+					case _:
+				}
 				if (calleeCanThrow(callee)) {
 					return true;
 				}
@@ -752,6 +762,9 @@ class SwiftExpr {
 			var ctor = resultCtorCall(value);
 			if (ctor != null) {
 				if (ctor.isOk) {
+					if (!isOptionalType(resultRet.ok) && isNarrowedLocalRead(ctor.arg)) {
+						return [pad + "return " + narrowedLocalText(ctor.arg)];
+					}
 					return [pad + "return " + coerceToDest(ctor.arg, resultRet.ok, DestinationRole.Return("return"))];
 				} else {
 					imports.runtime("BoringThrownErr");
@@ -1633,6 +1646,10 @@ class SwiftExpr {
 			case BOXor:
 				"(" + unwrapOptExpr(lhs) + " ^ " + unwrapOptExpr(rhs) + ")";
 			case BOBoolAnd:
+				var liftAnd = suppressResultPropTryDepth == 0 && (containsResultProp(lhs) || containsResultProp(rhs) || containsThrowingCall(lhs) || containsThrowingCall(rhs));
+				if (liftAnd) {
+					suppressResultPropTryDepth = suppressResultPropTryDepth + 1;
+				}
 				var lhsText = boolCondText(lhs);
 				switch (unwrapMeta(lhs).kind) {
 					case EBinOp(BOBoolOr, _, _): lhsText = "(" + lhsText + ")";
@@ -1647,25 +1664,35 @@ class SwiftExpr {
 					case _:
 				}
 				popNarrowed(pushed);
-				var andTry = (containsThrowingCall(lhs) || containsThrowingCall(rhs)) ? "try " : "";
-				if (andTry.length > 0) {
+				if (liftAnd) {
+					suppressResultPropTryDepth = suppressResultPropTryDepth - 1;
+				}
+				if (liftAnd) {
 					if (StringTools.startsWith(lhsText, "try ")) lhsText = lhsText.substr(4);
 					if (StringTools.startsWith(rhsText, "try ")) rhsText = rhsText.substr(4);
 				}
-				andTry + "(" + lhsText + " && " + rhsText + ")";
+				var andPrefix = liftAnd ? "try " : "";
+				andPrefix + "(" + lhsText + " && " + rhsText + ")";
 			case BOBoolOr:
+				var liftOr = suppressResultPropTryDepth == 0 && (containsResultProp(lhs) || containsResultProp(rhs) || containsThrowingCall(lhs) || containsThrowingCall(rhs));
+				if (liftOr) {
+					suppressResultPropTryDepth = suppressResultPropTryDepth + 1;
+				}
 				var lhsText = boolCondText(lhs);
 				var keys:Array<String> = [];
 				collectNullCheckKeys(lhs, false, keys);
 				var pushed = pushNarrowed(keys);
 				var rhsText = boolCondText(rhs);
 				popNarrowed(pushed);
-				var orTry = (containsThrowingCall(lhs) || containsThrowingCall(rhs)) ? "try " : "";
-				if (orTry.length > 0) {
+				if (liftOr) {
+					suppressResultPropTryDepth = suppressResultPropTryDepth - 1;
+				}
+				if (liftOr) {
 					if (StringTools.startsWith(lhsText, "try ")) lhsText = lhsText.substr(4);
 					if (StringTools.startsWith(rhsText, "try ")) rhsText = rhsText.substr(4);
 				}
-				orTry + "(" + lhsText + " || " + rhsText + ")";
+				var orPrefix = liftOr ? "try " : "";
+				orPrefix + "(" + lhsText + " || " + rhsText + ")";
 			case BOShl:
 				"(" + unwrapOptExpr(lhs) + " << " + unwrapOptExpr(rhs) + ")";
 			case BOShr:
@@ -1909,6 +1936,13 @@ class SwiftExpr {
 			op = negate ? "!==" : "===";
 		}
 		if (isNullCmp) {
+			var subject = isNullLiteral(lhs) ? rhs : lhs;
+			// An 'if let x = x' guard has already shadowed this local to a
+			// non-optional binding in Swift; comparing it to nil is a
+			// compile-time error ("comparing non-optional value to nil").
+			if (isIfLetShadowed(subject)) {
+				return negate ? "true" : "false";
+			}
 			var prevSup = suppressNarrowing;
 			suppressNarrowing = true;
 			var lText = expr(lhs);
@@ -1930,6 +1964,105 @@ class SwiftExpr {
 
 	function wrapTryExpr(s:String):String {
 		return StringTools.startsWith(s, "try ") ? "(" + s + ")" : s;
+	}
+
+	function isNarrowedLocalRead(e:IrExpr):Bool {
+		var cur = unwrapMetaAndCast(e);
+		return switch (cur.kind) {
+			case ELocal(v):
+				var key = nonNullKeyOf(cur);
+				key != null && narrowedNonNullKeys.indexOf(key) >= 0 && (isOptionalType(v.ty) || optionalLocalIds.indexOf(v.id) >= 0);
+			case _: false;
+		};
+	}
+
+	function narrowedLocalText(e:IrExpr):String {
+		var cur = unwrapMetaAndCast(e);
+		return switch (cur.kind) {
+			case ELocal(v):
+				var name = localNameOf(v);
+				StringTools.endsWith(name, "!") ? name : name + "!";
+			case _:
+				expr(e);
+		};
+	}
+
+	function isIfLetShadowed(e:IrExpr):Bool {
+		var cur = unwrapMeta(e);
+		return switch (cur.kind) {
+			case ELocal(v): ifLetShadowedIds.indexOf(v.id) >= 0;
+			case _: false;
+		};
+	}
+
+	function containsResultProp(e:IrExpr):Bool {
+		var cur = unwrapMeta(e);
+		return switch (cur.kind) {
+			case EConst(_), ELocal(_), ETypeExpr(_), EBreak, EContinue, ETry(_, _), EFunction(_):
+				false;
+			case ECall(callee, args):
+				if (isResultReturningCall(cur)) {
+					return true;
+				}
+				if (containsResultProp(callee)) {
+					return true;
+				}
+				var i = 0;
+				while (i < args.length) {
+					if (containsResultProp(args[i])) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EBinOp(_, lhs, rhs):
+				containsResultProp(lhs) || containsResultProp(rhs);
+			case EUnOp(_, _, operand):
+				containsResultProp(operand);
+			case EField(target, _, _):
+				containsResultProp(target);
+			case EArray(target, index):
+				containsResultProp(target) || containsResultProp(index);
+			case EIf(cond, thenBranch, elseBranch):
+				containsResultProp(cond) || containsResultProp(thenBranch) || (elseBranch != null && containsResultProp(elseBranch));
+			case ECast(inner, _, _):
+				containsResultProp(inner);
+			case EBlock(exprs):
+				var i = 0;
+				while (i < exprs.length) {
+					if (containsResultProp(exprs[i])) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case _:
+				false;
+		};
+	}
+
+	function coalescingExpr(lhs:IrExpr, rhs:IrExpr):String {
+		var liftTry = suppressResultPropTryDepth == 0
+			&& (containsResultProp(lhs) || containsResultProp(rhs) || containsThrowingCall(lhs) || containsThrowingCall(rhs));
+		if (liftTry) {
+			suppressResultPropTryDepth = suppressResultPropTryDepth + 1;
+		}
+		var lhsText = expr(lhs);
+		var rhsText = expr(rhs);
+		if (liftTry) {
+			suppressResultPropTryDepth = suppressResultPropTryDepth - 1;
+			if (StringTools.startsWith(lhsText, "try ")) lhsText = lhsText.substr(4);
+			if (StringTools.startsWith(rhsText, "try ")) rhsText = rhsText.substr(4);
+		}
+		var body = lhsText + " ?? " + rhsText;
+		return liftTry ? "try (" + body + ")" : "(" + body + ")";
+	}
+
+	function testMessageUnits(args:Array<IrExpr>, idx:Int):String {
+		if (idx >= args.length || isNullLiteral(args[idx])) {
+			return "[]";
+		}
+		return stdString(args[idx]);
 	}
 
 	function assignOpSymbol(op:IrBinOp):Null<String> {
@@ -2136,6 +2269,29 @@ class SwiftExpr {
 			case ETypeExpr(fullName) if (fullName == "Test.fail" || fullName == "std.Test.fail"):
 				var msgExpr = args.length > 0 ? ("String(decoding: " + stdString(args[0]) + ", as: UTF16.self)") : '"Test failed"';
 				return "Swift.fatalError(" + msgExpr + ")";
+			case ETypeExpr(fullName) if ((fullName == "Test.equalsFloat" || fullName == "std.Test.equalsFloat") && args.length >= 3):
+				var tryPrefix = suppressResultPropTryDepth > 0 ? "" : "try ";
+				return tryPrefix
+					+ "TestCore.equalsFloatTolerance("
+					+ expr(args[0])
+					+ ", "
+					+ expr(args[1])
+					+ ", "
+					+ expr(args[2])
+					+ ", "
+					+ testMessageUnits(args, 3)
+					+ ")";
+			case ETypeExpr(fullName) if ((fullName == "Test.expectErr" || fullName == "std.Test.expectErr") && args.length >= 1):
+				var tryPrefix = suppressResultPropTryDepth > 0 ? "" : "try ";
+				var resText = if (isResultReturningCall(args[0])) {
+					imports.runtime("BoringResult");
+					imports.runtime("boringCapture");
+					var rawRes = expr(args[0]);
+					"boringCapture { return " + (StringTools.startsWith(rawRes, "try ") ? rawRes : "try " + rawRes) + " }";
+				} else {
+					expr(args[0]);
+				};
+				return tryPrefix + "Test.expectErr(" + resText + ", " + testMessageUnits(args, 1) + ")";
 			case ETypeExpr(fullName) if ((fullName == "Ok" || fullName == "std.Result.Ok") && args.length == 1):
 				imports.runtime("BoringResult");
 				return ".ok(" + expr(args[0]) + ")";
@@ -2179,7 +2335,7 @@ class SwiftExpr {
 				}
 			case _:
 		}
-		var throwsPrefix = calleeCanThrow(callee) ? "try " : "";
+		var throwsPrefix = (calleeCanThrow(callee) && suppressResultPropTryDepth == 0) ? "try " : "";
 		return throwsPrefix + calleeText + "(" + renderedArgs.join(", ") + ")";
 	}
 
@@ -3592,6 +3748,9 @@ class SwiftExpr {
 			case ECall({kind: EField({kind: ETypeExpr(fullName)}, fieldName, true)}, args)
 				if (SwiftType.isStdResultEnum(fullName) && args.length == 1 && (fieldName == "Ok" || fieldName == "Err")):
 				{isOk: fieldName == "Ok", arg: args[0]};
+			case ECall({kind: ETypeExpr(fullName)}, args)
+				if (args.length == 1 && (fullName == "Ok" || fullName == "std.Result.Ok" || fullName == "Err" || fullName == "std.Result.Err")):
+				{isOk: fullName == "Ok" || fullName == "std.Result.Ok", arg: args[0]};
 			case _:
 				null;
 		};
@@ -5031,6 +5190,8 @@ class SwiftExpr {
 		while (narrowedNonNullKeys.length > 0) {
 			narrowedNonNullKeys.pop();
 		}
+		clearIntArray(ifLetShadowedIds);
+		suppressResultPropTryDepth = 0;
 	}
 
 	function collectMutatedVars(body:Null<IrExpr>, args:Array<IrVar>):Void {
