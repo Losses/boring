@@ -184,7 +184,7 @@ test("Chunk 6 eliminates loop subject/element clones, moves dead locals, preserv
     defines: [
       "runtime-import=crate::runtime",
       "runtime-emit=runtime",
-      "package-name=chunk6-probe",
+      "rust-package-name=chunk6-probe",
       "package-license=MIT",
     ],
   });

@@ -40,7 +40,7 @@ function generate(out: string): void {
     packages: ["probe"],
     target: "rust",
     outDir: out,
-    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", "rust-package-name=generated"],
   });
   expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
@@ -82,7 +82,7 @@ test("while condition hoists duplicated static reads inside the condition block,
   const scratch = makeScratch("shape");
   generate(scratch);
 
-  const src = fs.readFileSync(path.join(scratch, "probe", "loop_cond.rs"), "utf8");
+  const src = fs.readFileSync(path.join(scratch, "src", "probe", "loop_cond.rs"), "utf8");
   const whileLine = src.split("\n").find((line) => line.includes("while "));
   expect(whileLine).toBeDefined();
   expect(whileLine!).toContain("while { let __static_read");
@@ -95,7 +95,7 @@ test("a re-assigned nullable static is re-read every iteration, and the cached-h
   // Null-initialized class static: declared T, Option-backed in Rust.
   const correctDir = makeScratch("reassign");
   generate(correctDir);
-  const correctSrc = fs.readFileSync(path.join(correctDir, "probe", "reassign_loop.rs"), "utf8");
+  const correctSrc = fs.readFileSync(path.join(correctDir, "src", "probe", "reassign_loop.rs"), "utf8");
   // The null-initialized class static is re-assignable, so the
   // ThreadAffine realization keeps its slot in an owner-thread RefCell
   // (docs/specs/target-semantic-policy.md P-1a).
@@ -113,9 +113,9 @@ test("a re-assigned nullable static is re-read every iteration, and the cached-h
 
 #[test]
 fn reassigned_static_terminates() {
-    assert_eq!(ReassignLoop::reassign_loop_current_value(), 999, "the static starts null");
-    assert_eq!(ReassignLoop::reassign_loop_run(), 300, "three reassignments end at value 0");
-    assert_eq!(ReassignLoop::reassign_loop_current_value(), 0);
+    assert_eq!(ReassignLoop::current_value(), 999, "the static starts null");
+    assert_eq!(ReassignLoop::run(), 300, "three reassignments end at value 0");
+    assert_eq!(ReassignLoop::current_value(), 0);
 }
 `,
   );
@@ -127,7 +127,7 @@ fn reassigned_static_terminates() {
   // the condition never observes the body's reassignments.
   const counterfactualDir = makeScratch("reassign-counterfactual");
   generate(counterfactualDir);
-  const counterfactualSrc = path.join(counterfactualDir, "probe", "reassign_loop.rs");
+  const counterfactualSrc = path.join(counterfactualDir, "src", "probe", "reassign_loop.rs");
   const rewritten = hoistConditionBeforeLoop(fs.readFileSync(counterfactualSrc, "utf8"));
   fs.writeFileSync(counterfactualSrc, rewritten.source);
   const hoistAt = rewritten.source.indexOf("let " + rewritten.hoistName);
@@ -143,8 +143,8 @@ fn reassigned_static_terminates() {
 
 #[test]
 fn cached_handle_never_sees_reassignment() {
-    assert_eq!(ReassignLoop::reassign_loop_current_value(), 999);
-    assert_eq!(ReassignLoop::reassign_loop_run(), 101, "the cached handle keeps the initial object at value 3, so only the step guard ends the loop");
+    assert_eq!(ReassignLoop::current_value(), 999);
+    assert_eq!(ReassignLoop::run(), 101, "the cached handle keeps the initial object at value 3, so only the step guard ends the loop");
 }
 `,
   );

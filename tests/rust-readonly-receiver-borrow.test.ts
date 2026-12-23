@@ -28,7 +28,7 @@ function generate(out: string): void {
     packages: ["probe"],
     target: "rust",
     outDir: out,
-    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", "rust-package-name=generated"],
   });
   expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
@@ -58,7 +58,7 @@ function sliceFn(src: string, startMarker: string, endMarker?: string): string {
 test("owned field .length, read-only sorted table methods, and Display do not clone receiver", () => {
   const out = makeScratch("shape");
   generate(out);
-  const src = fs.readFileSync(path.join(out, "probe", "read_only_receiver_borrow.rs"), "utf8");
+  const src = fs.readFileSync(path.join(out, "src", "probe", "read_only_receiver_borrow.rs"), "utf8");
   const totalBody = sliceFn(src, "fn total_length", "fn table_summary");
   expect(totalBody).not.toMatch(/\.clone\(\)\.len\(/);
   expect(src).not.toMatch(/\.clone\(\)\.(has|size|key_at|value_at)\(/);
@@ -138,7 +138,7 @@ test("the generated crate with all 6 borrow-safety cases compiles and runs", () 
 
 #[test]
 fn readonly_receivers_and_mutating_arg_work() {
-    assert!(ReadOnlyReceiverBorrow::read_only_receiver_borrow_run());
+    assert!(ReadOnlyReceiverBorrow::run());
 }
 `,
   );

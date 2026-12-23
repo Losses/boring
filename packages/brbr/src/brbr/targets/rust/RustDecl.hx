@@ -2652,8 +2652,8 @@ class RustDecl {
 		if (isPlainClassHandleStaticType(typeStr)) {
 			return true;
 		}
-		if (field != null && isPlainClassHandleContainerStaticType(typeStr)) {
-			return valueHoldsHandle(field.ty);
+		if (field != null && valueHoldsHandle(field.ty)) {
+			return true;
 		}
 		return false;
 	}
@@ -2687,7 +2687,8 @@ class RustDecl {
 		var handleBacked = isHandleBackedStaticField(v, typeStr);
 		var nonSend = !handleBacked && isNonSendStaticType(typeStr);
 		var stringTable = stringLiteralArray(init);
-		var compressedTable = stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
+		var compressEnabled = ctx.definedValue("rust_static_table_compress") != "none";
+		var compressedTable = compressEnabled && stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
 		var lazyBacked = !handleBacked && !nonSend && !directIntArray && (compressedTable || usesLazyLockStatic(cls, v));
 		return RustStaticRealization.modeOf(handleBacked, nonSend, lazyBacked, directIntArray) == ThreadSafeShared;
 	}
@@ -2705,7 +2706,8 @@ class RustDecl {
 		var handleBacked = isHandleBackedStaticField(v, typeStr);
 		var nonSend = !handleBacked && isNonSendStaticType(typeStr);
 		var stringTable = stringLiteralArray(init);
-		var compressedTable = stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
+		var compressEnabled = ctx.definedValue("rust_static_table_compress") != "none";
+		var compressedTable = compressEnabled && stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
 		var lazyBacked = !handleBacked && !nonSend && !directIntArray && (compressedTable || usesLazyLockStatic(cls, v));
 		var mode = RustStaticRealization.modeOf(handleBacked, nonSend, lazyBacked, directIntArray);
 		return switch (mode) {
@@ -2739,9 +2741,16 @@ class RustDecl {
 			return false;
 		}
 		return switch (view.follow(t)) {
+			case TInterface(fullName, params):
+				var iface = view.getClass(fullName);
+				if (iface != null && isSharedInterface(iface)) {
+					false;
+				} else {
+					true;
+				}
 			case TClass(fullName, params):
 				var cls = view.getClass(fullName);
-				if (cls != null && usesHandleIdentity(cls)) {
+				if (cls != null && (usesHandleIdentity(cls) || (isInterfaceClass(cls) && !isSharedInterface(cls)))) {
 					return true;
 				}
 				if (hasString(seen, fullName)) {
@@ -3282,7 +3291,8 @@ class RustDecl {
 		var nonSend = !handleBacked && isNonSendStaticType(typeStr);
 
 		var stringTable = stringLiteralArray(init);
-		var compressedTable = stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
+		var compressEnabled = ctx.definedValue("rust_static_table_compress") != "none";
+		var compressedTable = compressEnabled && stringTable != null && stringTable.length > 256 && typeStr == "Vec<UString>";
 		var lazyBacked = !handleBacked && !nonSend && !directIntArray && (compressedTable || usesLazyLockStatic(cls, v));
 
 		var mode = RustStaticRealization.modeOf(handleBacked, nonSend, lazyBacked, directIntArray);
@@ -3328,10 +3338,11 @@ class RustDecl {
 				if (handleBacked) {
 					var nullBacked = isNullBackedPlainClassStatic(v, typeStr);
 					var slotType = (nullBacked && !StringTools.startsWith(typeStr, "Option<")) ? "Option<" + typeStr + ">" : typeStr;
+					var transitiveHandle = !isPlainClassHandleStaticType(typeStr) && valueHoldsHandle(v.ty);
 					var item = !v.isFinal
 						? "thread_local! {\n    " + vis + "static " + name + ": RefCell<" + slotType + "> = RefCell::new(" + rawExpression(init) + ");\n}"
 						: "thread_local! {\n    " + vis + "static " + name + ": " + slotType + " = " + rawExpression(init) + ";\n}";
-					RustStaticRealization.verifyItem(mode, item, label, ctx, v.span);
+					RustStaticRealization.verifyItem(mode, item, label, ctx, v.span, transitiveHandle);
 					[item];
 				} else {
 					var item = "thread_local! {\n    " + vis + "static " + name + ": RefCell<" + typeStr + "> = RefCell::new(" + rawExpression(init) + ");\n}";

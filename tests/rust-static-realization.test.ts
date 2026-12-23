@@ -149,7 +149,7 @@ test("the serial harness is accepted and the parallel harness is rejected for Th
   try {
     const serial = runProbe(dir, join(dir, "gen"), ["rust-test-threads=serial"]);
     expect(serial.status, serial.output).toBe(0);
-    const generated = readFileSync(join(dir, "gen", "probe", "static_probe.rs"), "utf8");
+    const generated = readFileSync(join(dir, "gen", "src", "probe", "static_probe.rs"), "utf8");
     expect(generated).toContain("thread_local! {");
     expect(generated).toContain("pub static STATIC_PROBE_INSTANCE: Rc<RefCell<Holder>> =");
 
@@ -229,7 +229,7 @@ test("a static whose value contains a handle lowers as ThreadAffine", () => {
   try {
     const run = runProbe(dir, join(dir, "gen"), ["rust-test-threads=serial"]);
     expect(run.status, run.output).toBe(0);
-    const generated = readFileSync(join(dir, "gen", "probe", "container_probe.rs"), "utf8");
+    const generated = readFileSync(join(dir, "gen", "src", "probe", "container_probe.rs"), "utf8");
     // The static is the owner-thread slot, never a process-global LazyLock:
     // the value holds Rc<RefCell<dyn Pattern>> through its field.
     expect(generated).toContain("thread_local! {");

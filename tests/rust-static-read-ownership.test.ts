@@ -30,7 +30,7 @@ function generate(out: string): void {
     packages: ["probe"],
     target: "rust",
     outDir: out,
-    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", "rust-package-name=generated"],
   });
   expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
@@ -50,7 +50,7 @@ function cargoTest(out: string): { status: number; output: string } {
 test("two reads of one handle static clone the hoisted statement read", () => {
   const out = makeScratch("shape");
   generate(out);
-  const src = fs.readFileSync(path.join(out, "probe", "static_read_ownership.rs"), "utf8");
+  const src = fs.readFileSync(path.join(out, "src", "probe", "static_read_ownership.rs"), "utf8");
   expect(src).toContain("let __static_read = { STATIC_READ_OWNERSHIP_INSTANCE.with(|__ta| __ta.clone()) };");
   expect(src).toContain("= __static_read.clone();");
   // A bare move of the hoisted binding is what rustc rejected with E0382.
@@ -67,7 +67,7 @@ test("the generated crate reads the shared static twice, compiles and runs", () 
 
 #[test]
 fn the_same_handle_is_read_twice_in_one_statement() {
-    assert!(StaticReadOwnership::static_read_ownership_run());
+    assert!(StaticReadOwnership::run());
 }
 `,
   );

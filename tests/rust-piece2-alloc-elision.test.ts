@@ -32,7 +32,7 @@ function generate(out: string): void {
     packages: ["probe"],
     target: "rust",
     outDir: out,
-    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", "rust-package-name=generated"],
   });
   expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
@@ -62,10 +62,10 @@ function sliceFn(src: string, startMarker: string, endMarker?: string): string {
 test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last-use clone().build()", () => {
   const out = makeScratch("shape");
   generate(out);
-  const src = fs.readFileSync(path.join(out, "probe", "piece2_alloc_elision.rs"), "utf8");
+  const src = fs.readFileSync(path.join(out, "src", "probe", "piece2_alloc_elision.rs"), "utf8");
 
   // Direct UString field read passed to &UStr must not allocate .to_ustring().as_ustr().
-  const readBoxBody = sliceFn(src, "fn piece2_alloc_elision_read_box_text_len", "fn piece2_alloc_elision_build_map_single_use");
+  const readBoxBody = sliceFn(src, "fn read_box_text_len", "fn build_map_single_use");
   expect(readBoxBody).not.toContain(".to_ustring().as_ustr()");
   expect(readBoxBody).toContain(".as_ustr()");
 
@@ -77,24 +77,24 @@ test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last
   expect(snapBody).not.toContain(".clone().to_vec()");
 
   // Single-use local builders consume with .build() without .clone().build().
-  const singleMapBody = sliceFn(src, "fn piece2_alloc_elision_build_map_single_use", "fn piece2_alloc_elision_build_set_single_use");
+  const singleMapBody = sliceFn(src, "fn build_map_single_use", "fn build_set_single_use");
   expect(singleMapBody).not.toContain(".clone().build()");
   expect(singleMapBody).toContain(".build()");
 
-  const singleSetBody = sliceFn(src, "fn piece2_alloc_elision_build_set_single_use", "fn piece2_alloc_elision_build_map_reused");
+  const singleSetBody = sliceFn(src, "fn build_set_single_use", "fn build_map_reused");
   expect(singleSetBody).not.toContain(".clone().build()");
   expect(singleSetBody).toContain(".build()");
 
   // Reused builder must keep .clone().build().
-  const reusedMapBody = sliceFn(src, "fn piece2_alloc_elision_build_map_reused", "fn piece2_alloc_elision_build_set_in_loop");
+  const reusedMapBody = sliceFn(src, "fn build_map_reused", "fn build_set_in_loop");
   expect(reusedMapBody).toContain(".clone().build()");
 
   // Builder declared outside loop and built inside loop must keep .clone().build().
-  const loopSetBody = sliceFn(src, "fn piece2_alloc_elision_build_set_in_loop", "fn piece2_alloc_elision_build_set_declared_inside_loop");
+  const loopSetBody = sliceFn(src, "fn build_set_in_loop", "fn build_set_declared_inside_loop");
   expect(loopSetBody).toContain(".clone().build()");
 
   // Enclosing TCall receiver referencing builder before build arg must keep .clone().build().
-  const putOwnBuildBody = sliceFn(src, "fn piece2_alloc_elision_build_map_put_with_own_build", "fn piece2_alloc_elision_build_map_use_in_catch");
+  const putOwnBuildBody = sliceFn(src, "fn build_map_put_with_own_build", "fn build_map_use_in_catch");
   expect(putOwnBuildBody).toContain(".clone().build()");
 
   // Non-handle @:dataClass struct lowers without Rc<RefCell> and keeps
@@ -105,7 +105,7 @@ test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last
   expect(valueHolderBody).toContain("(self.text).to_ustring().as_ustr()");
 
   // Builder used in catch after build inside try must keep .clone().build().
-  const tryCatchBody = sliceFn(src, "fn piece2_alloc_elision_build_map_use_in_catch", "fn piece2_alloc_elision_run");
+  const tryCatchBody = sliceFn(src, "fn build_map_use_in_catch", "fn run");
   expect(tryCatchBody).toContain(".clone().build()");
 }, 180000);
 
@@ -119,7 +119,7 @@ test("piece 2 generated crate compiles and passes runtime checks including RefCe
 
 #[test]
 fn piece2_alloc_elision_runs() {
-    assert!(Piece2AllocElision::piece2_alloc_elision_run());
+    assert!(Piece2AllocElision::run());
 }
 `,
   );

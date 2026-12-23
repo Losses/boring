@@ -3013,6 +3013,11 @@ class RustExpr {
 												return "*" + staticName + ".lock().unwrap_or_else(|e| e.into_inner()) = " + rhsText;
 											}
 											if (StringTools.startsWith(readExpr, staticName + ".with(|__v| __v.borrow().clone())")) {
+												var sfTypeStr = types.of(sf.ty);
+												var isNullBacked = RustDecl.isNullBackedPlainClassStatic(sf, sfTypeStr);
+												if (isNullBacked && !StringTools.startsWith(rhsText, "Some(") && rhsText != "None") {
+													rhsText = "Some(" + rhsText + ")";
+												}
 												return staticName + ".with(|__v| *__v.borrow_mut() = " + rhsText + ")";
 											}
 										}
@@ -4472,6 +4477,24 @@ class RustExpr {
 				var flatSuffix = flattenSortedGet ? ".flatten()" : "";
 				if (!isStatic && StringTools.startsWith(recvText, "({ let __v = ") && StringTools.endsWith(recvText, "; __v })")) {
 					var innerRecv = recvText.substr(13, recvText.length - 13 - 8);
+					var hasPotentialReentrancy = false;
+					var ai = 0;
+					while (ai < argTexts.length) {
+						var at = argTexts[ai];
+						if (at.indexOf("::") >= 0 || at.indexOf(".borrow") >= 0 || at.indexOf("move |") >= 0 || at.indexOf("=>") >= 0 || at.indexOf("&this") >= 0 || at.indexOf("this.clone()") >= 0) {
+							hasPotentialReentrancy = true;
+							break;
+						}
+						ai = ai + 1;
+					}
+					if (hasPotentialReentrancy) {
+						var lastDot = innerRecv.lastIndexOf(".");
+						if (lastDot > 0) {
+							var baseObj = innerRecv.substr(0, lastDot);
+							var methodSuffix = innerRecv.substr(lastDot + 1);
+							return "{ let __recv = " + baseObj + ".clone(); __recv }." + methodSuffix + "(" + argTexts.join(", ") + ")" + flatSuffix;
+						}
+					}
 					return "({ let __v = " + innerRecv + "(" + argTexts.join(", ") + ")" + flatSuffix + "; __v })";
 				}
 				return recvText + "(" + argTexts.join(", ") + ")" + flatSuffix;

@@ -40,7 +40,7 @@ function read(p: string): string {
 }
 
 function staticFile(out: string, name: string): string {
-  return path.join(out, "tests", "probe", name + "_support", "probe", name.replace(/_test$/, "") + ".rs");
+  return path.join(out, "src", "probe", name.replace(/_test$/, "") + ".rs");
 }
 
 function compressedValues(source: string): string[] {
@@ -51,7 +51,7 @@ function compressedValues(source: string): string[] {
 
 function elementWiseValues(source: string): string[] {
   const values: string[] = [];
-  const re = /UString::from\("([^"]*)"\)\.to_ustring\(\)/g;
+  const re = /UString::from\("([^"]*)"\)(?:\.to_ustring\(\))?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(source)) != null) values.push(m[1]);
   return values;
@@ -76,7 +76,7 @@ test("static table compression equals element-wise output and falls back on the 
   const compressedSrc = read(staticFile(compressedOut, "static_table_test"));
   const elementWiseSrc = read(staticFile(elementWiseOut, "static_table_test"));
   const fallbackSrc = read(
-    path.join(fallbackOut, "tests", "probe", "static_table_fallback_test_support", "probe", "static_table_fallback.rs"),
+    path.join(fallbackOut, "src", "probe", "static_table_fallback.rs"),
   );
 
   expect(compressedSrc).toContain("const __DATA: &str =");

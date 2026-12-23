@@ -117,7 +117,7 @@ function compileProbe(dir: string, mainClass: string, haxeSource: string, pkgNam
     defines: [
       "runtime-import=crate::runtime",
       "runtime-emit=runtime",
-      "package-name=" + pkgName,
+      "rust-package-name=" + pkgName,
       "package-license=MIT",
     ],
   });

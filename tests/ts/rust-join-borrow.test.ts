@@ -74,7 +74,7 @@ test("Rust join hoists single top-level borrow, evaluates non-literal sep first,
       defines: [
         "runtime-import=crate::runtime",
         "runtime-emit=runtime",
-        "package-name=rust-join-borrow-probe",
+        "rust-package-name=rust-join-borrow-probe",
       ],
     });
     expect({ genCode: gen.exitCode, genStderr: gen.stderr }).toEqual({ genCode: 0, genStderr: "" });

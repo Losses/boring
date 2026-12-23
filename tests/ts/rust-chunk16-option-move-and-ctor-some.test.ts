@@ -99,7 +99,7 @@ function compileProbe(dir: string, mainClass: string, source: string, pkgName: s
     defines: [
       "runtime-import=crate::runtime",
       "runtime-emit=runtime",
-      "package-name=" + pkgName,
+      "rust-package-name=" + pkgName,
       "package-license=MIT",
     ],
   });

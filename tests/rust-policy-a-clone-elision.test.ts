@@ -27,7 +27,7 @@ function generate(out: string): void {
     packages: ["probe"],
     target: "rust",
     outDir: out,
-    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", "rust-package-name=generated"],
   });
   expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
@@ -57,7 +57,7 @@ function sliceFn(src: string, startMarker: string, endMarker?: string): string {
 test("Policy Block A eliminates intermediate projection clones, array to_string clones, and double clones", () => {
   const out = makeScratch("shape");
   generate(out);
-  const src = fs.readFileSync(path.join(out, "probe", "policy_a_clone_elision.rs"), "utf8");
+  const src = fs.readFileSync(path.join(out, "src", "probe", "policy_a_clone_elision.rs"), "utf8");
 
   // 1. No intermediate `.clone().field` anywhere in generated probe.
   expect(src).not.toMatch(/\.clone\(\)\.\w+/);
@@ -132,7 +132,7 @@ test("Policy Block A generated crate compiles and passes runtime checks", () => 
 
 #[test]
 fn policy_a_runtime_ok() {
-    assert!(PolicyACloneElision::policy_a_clone_elision_run());
+    assert!(PolicyACloneElision::run());
 }
 `,
   );

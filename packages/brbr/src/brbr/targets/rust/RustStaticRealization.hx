@@ -82,7 +82,7 @@ Target configuration and test harness must select the same mode; parallel tests 
 	 * - ThreadAffine is a thread_local slot over Rc/RefCell and never LazyLock or Mutex.
 	 * - ThreadSafeShared carries a Mutex and never Rc or RefCell.
 	 */
-	public static function verifyItem(mode:StaticRealizationMode, item:String, label:String, ctx:CompileContext, ?span:IrSpan):Bool {
+	public static function verifyItem(mode:StaticRealizationMode, item:String, label:String, ctx:CompileContext, ?span:IrSpan, transitiveHandle:Bool = false):Bool {
 		var hasRc = item.indexOf("Rc<") >= 0;
 		var hasRefCell = item.indexOf("RefCell<") >= 0;
 		var hasMutex = item.indexOf("Mutex<") >= 0;
@@ -95,7 +95,7 @@ Target configuration and test harness must select the same mode; parallel tests 
 					return false;
 				}
 			case ThreadAffine:
-				if (!hasThreadLocal || !(hasRc || hasRefCell)) {
+				if (!hasThreadLocal || (!transitiveHandle && !(hasRc || hasRefCell))) {
 					ctx.error("static " + label + " declares ThreadAffine but its Rust item is not a thread_local slot over Rc/RefCell: " + item, span);
 					return false;
 				}

@@ -176,7 +176,7 @@ test("Chunk 7 borrows RefCell Vec fields without cloning on index/len/safe-ref a
     defines: [
       "runtime-import=crate::runtime",
       "runtime-emit=runtime",
-      "package-name=chunk7-probe",
+      "rust-package-name=chunk7-probe",
       "package-license=MIT",
     ],
   });

@@ -2495,11 +2495,20 @@ impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
     }
 }
 
-#[derive(Clone)]
 pub struct SortedMapTableBuilder<K, V> {
     pub keys: Rc<RefCell<Vec<K>>>,
     pub values: Rc<RefCell<Vec<V>>>,
     pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
+    fn clone(&self) -> Self {
+        Self {
+            keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
+            values: Rc::new(RefCell::new(self.values.borrow().clone())),
+            compare: Rc::clone(&self.compare),
+        }
+    }
 }
 
 impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
@@ -2731,10 +2740,18 @@ impl<K: Clone + PartialEq> SortedSetTable<K> {
     }
 }
 
-#[derive(Clone)]
 pub struct SortedSetTableBuilder<K> {
     pub keys: Rc<RefCell<Vec<K>>>,
     pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+}
+
+impl<K: Clone> Clone for SortedSetTableBuilder<K> {
+    fn clone(&self) -> Self {
+        Self {
+            keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
+            compare: Rc::clone(&self.compare),
+        }
+    }
 }
 
 impl<K: Clone> SortedSetTableBuilder<K> {
