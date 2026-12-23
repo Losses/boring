@@ -93,6 +93,7 @@ class RustCompiler {
 		}
 
 		var crateName = resolveCrateName(ctx);
+		var packageName = resolvePackageName(ctx);
 		var isF32 = FloatPrecision.isF32(ctx);
 		var records:Array<RustModuleRecord> = [];
 		var allShimsUsed:Array<String> = [];
@@ -305,7 +306,7 @@ class RustCompiler {
 		}
 
 		// Emit Cargo.toml.
-		sink.write("Cargo.toml", renderCargoToml(crateName, hasAnyMain, isF32));
+		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32));
 
 		// Run reference-definition resolution audit.
 		symbols.checkAll(ctx);
@@ -602,10 +603,18 @@ class RustCompiler {
 		return "brbr_out";
 	}
 
-	static function renderCargoToml(crateName:String, hasBin:Bool, isF32:Bool):String {
+	static function resolvePackageName(ctx:CompileContext):String {
+		var defined = ctx.definedValue("rust-package-name");
+		if (defined != null && defined.length > 0) {
+			return defined;
+		}
+		return resolveCrateName(ctx);
+	}
+
+	static function renderCargoToml(packageName:String, crateName:String, hasBin:Bool, isF32:Bool):String {
 		var lines:Array<String> = [
 			"[package]",
-			'name = "' + crateName + '"',
+			'name = "' + packageName + '"',
 			'version = "0.1.0"',
 			'edition = "2021"',
 			"",
@@ -614,12 +623,13 @@ class RustCompiler {
 			"f32 = []",
 			"",
 			"[lib]",
+			'name = "' + crateName + '"',
 			'path = "src/lib.rs"',
 			""
 		];
 		if (hasBin) {
 			lines.push("[[bin]]");
-			lines.push('name = "' + crateName + '"');
+			lines.push('name = "' + packageName + '"');
 			lines.push('path = "src/main.rs"');
 			lines.push("");
 		}

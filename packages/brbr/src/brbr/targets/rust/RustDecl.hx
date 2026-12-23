@@ -813,7 +813,7 @@ class RustDecl {
 			i = i + 1;
 		}
 
-		var instanceVars:Array<IrField> = [];
+		var instanceVars:Array<IrField> = inheritedInstanceVars(cls);
 		var instanceFuncs:Array<IrField> = [];
 		i = 0;
 		while (i < cls.fields.length) {
@@ -3517,6 +3517,49 @@ class RustDecl {
 		};
 	}
 
+	function inheritedInstanceVars(cls:IrClassDecl):Array<IrField> {
+		var result:Array<IrField> = [];
+		var seenNames:Array<String> = [];
+		var ownIdx = 0;
+		while (ownIdx < cls.fields.length) {
+			var f = cls.fields[ownIdx];
+			if (funcOfField(f) == null && !f.isStatic) {
+				seenNames.push(f.name);
+			}
+			ownIdx = ownIdx + 1;
+		}
+		var chain:Array<IrClassDecl> = [];
+		var curSuper = cls.superClass;
+		var depth = 0;
+		while (curSuper != null && depth < 16) {
+			var supCls:Null<IrClassDecl> = switch (view.follow(curSuper)) {
+				case TClass(fullName, _): view.getClass(fullName);
+				case _: null;
+			};
+			if (supCls == null) {
+				break;
+			}
+			chain.push(supCls);
+			curSuper = supCls.superClass;
+			depth = depth + 1;
+		}
+		var ci = chain.length - 1;
+		while (ci >= 0) {
+			var sup = chain[ci];
+			var fi = 0;
+			while (fi < sup.fields.length) {
+				var sf = sup.fields[fi];
+				if (funcOfField(sf) == null && !sf.isStatic && !hasString(seenNames, sf.name)) {
+					seenNames.push(sf.name);
+					result.push(sf);
+				}
+				fi = fi + 1;
+			}
+			ci = ci - 1;
+		}
+		return result;
+	}
+
 	function instanceVarDecl(cls:IrClassDecl, field:IrField, hasLifetime:Bool, borrowedBytes:Array<String>):Array<String> {
 		if (isGetterOnlyProperty(field)) {
 			return [];
@@ -3829,10 +3872,11 @@ class RustDecl {
 			}
 		}
 		if (isCtor && usesHandleIdentity(cls) && !isInnerHelper && !isTraitImpl) {
+			var allCtorFields = inheritedInstanceVars(cls).concat(cls.fields);
 			var knownFields:Array<String> = [];
 			var fi = 0;
-			while (fi < cls.fields.length) {
-				var cf = cls.fields[fi];
+			while (fi < allCtorFields.length) {
+				var cf = allCtorFields[fi];
 				if (funcOfField(cf) == null && !cf.isStatic) {
 					knownFields.push(RustImports.toSnakeCase(cf.name));
 				}
@@ -3931,8 +3975,8 @@ class RustDecl {
 			}
 			var fieldInits:Array<String> = [];
 			fi = 0;
-			while (fi < cls.fields.length) {
-				var cf = cls.fields[fi];
+			while (fi < allCtorFields.length) {
+				var cf = allCtorFields[fi];
 				if (funcOfField(cf) == null && !cf.isStatic) {
 					var cfName = RustImports.toSnakeCase(cf.name);
 					if (hoistedNames.indexOf(cfName) < 0) {
@@ -4008,10 +4052,11 @@ class RustDecl {
 			}
 			out.push("        __this");
 		} else if (isCtor && !usesHandleIdentity(cls) && !isInnerHelper && !isTraitImpl) {
+			var allValCtorFields = inheritedInstanceVars(cls).concat(cls.fields);
 			var knownFields:Array<String> = [];
 			var fi = 0;
-			while (fi < cls.fields.length) {
-				var cf = cls.fields[fi];
+			while (fi < allValCtorFields.length) {
+				var cf = allValCtorFields[fi];
 				if (funcOfField(cf) == null && !cf.isStatic) {
 					knownFields.push(RustImports.toSnakeCase(cf.name));
 				}
@@ -4046,8 +4091,8 @@ class RustDecl {
 			}
 			var fieldInits:Array<String> = [];
 			fi = 0;
-			while (fi < cls.fields.length) {
-				var cf = cls.fields[fi];
+			while (fi < allValCtorFields.length) {
+				var cf = allValCtorFields[fi];
 				if (funcOfField(cf) == null && !cf.isStatic) {
 					var cfName = RustImports.toSnakeCase(cf.name);
 					if (hoistedNames.indexOf(cfName) < 0) {
