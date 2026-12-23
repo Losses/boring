@@ -1311,10 +1311,30 @@ class DartDecl {
 			i = i + 1;
 		}
 		var resultRet = DartType.stdResultParams(func.retTy, view.symtab);
-		var retTy = resultRet != null ? types.of(resultRet.ok) : "void";
-		var head = retTy + " " + claimTopLevel(f.name) + "() {";
-		var out:Array<String> = [head];
-		appendLines(out, exprHooks.functionBody(cls, f, func, 1));
+		var name = claimTopLevel(f.name);
+		if (resultRet == null) {
+			var out:Array<String> = ["void " + name + "() {"];
+			appendLines(out, exprHooks.functionBody(cls, f, func, 1));
+			out.push("}");
+			return out;
+		}
+		imports.runtime("BoringResult");
+		imports.runtime("BoringErr");
+		imports.runtime("BoringOk");
+		imports.runtimeTest("TestFailure");
+		var rp = imports.runtimePrefix() + ".";
+		var out:Array<String> = [
+			"void " + name + "() {",
+			"  " + types.of(func.retTy) + " _boringTestBody() {"
+		];
+		appendLines(out, exprHooks.functionBody(cls, f, func, 2));
+		out.push("  }");
+		out.push("  switch (_boringTestBody()) {");
+		out.push("    case " + rp + "BoringErr(:final error):");
+		out.push("      throw test_host.TestFailure(error.toString());");
+		out.push("    case " + rp + "BoringOk():");
+		out.push("      break;");
+		out.push("  }");
 		out.push("}");
 		return out;
 	}
