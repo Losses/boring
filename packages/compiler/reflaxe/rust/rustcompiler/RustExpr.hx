@@ -3690,7 +3690,7 @@ class RustExpr {
             case TConst(TString(s)): staticUstrLiteral(s);
             case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(arg.t) || isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(arg) == null && !isNullableCollapsedLocal(arg)):
                 "(" + rendered + ").as_ref().unwrap().as_ustr()";
-            case _ if (isNullType(arg.t)):
+            case _ if (nullableStringViewArg(arg)):
                 '(match &(' + rendered + ') { Some(v) => v.as_ustr(), None => UStr::new(&[]) })';
             case TLocal(v) if (isBorrowedLocal(v)): rendered;
             case _: stdStringShapedText(rendered) ? "(" + ustringFromStdText(rendered) + ").as_ustr()"
