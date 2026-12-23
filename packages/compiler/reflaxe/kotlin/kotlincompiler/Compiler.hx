@@ -795,7 +795,7 @@ class Compiler extends PluginCompiler<Compiler> {
         // file, so it is test-only. It writes into the test root when one is
         // configured; a shipping source set compiled for every Kotlin
         // platform cannot carry java.io.
-        emitShim(externModule, "test/Test.kt", KotlinRuntime.testSource(), "test", true);
+        emitShim(externModule, "test/Test.kt", KotlinRuntime.testSource(state.shimsUsed.exists("std.Result")), "test", true);
     }
 
     /**

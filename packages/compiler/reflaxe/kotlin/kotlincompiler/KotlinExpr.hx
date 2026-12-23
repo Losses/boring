@@ -7020,6 +7020,7 @@ class KotlinExpr {
                     if (name == "expectErr") {
                         final runtimePackage = RuntimeConfig.requireImportName("module test extern");
                         state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
+                        state.shimsUsed.set("std.Result", true);
                         imports.require(runtimePackage + ".test.Test");
                         final resArg = args[0];
                         final rp = KotlinType.stdResultParams(resArg.t);

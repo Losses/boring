@@ -7565,6 +7565,7 @@ class RustExpr {
                 final single = Lambda.count(en.constructs) == 1;
                 final seStr = expr(se);
                 final borrow = !isTypeCopy(e.t);
+                final isBorrowedOption = !movedOptionBindings.exists(seStr) && (~/^__option\d*$/).match(seStr);
                 final isStdResult = RustType.isStdResultEnum(en);
                 return "match "
                     + (borrow ? "&" : "")
@@ -7575,7 +7576,7 @@ class RustExpr {
                     + RustImports.toUpperCamelCase(ef.name)
                     + (isStdResult ? "(" + pname + ")" : " { " + pname + ", .. }")
                     + " => "
-                    + (borrow ? "(" + pname + ").clone()" : pname)
+                    + (borrow ? "(" + pname + ").clone()" : (isBorrowedOption ? "*" + pname : pname))
                     + (single ? " }" : ", _ => unreachable!() }");
             case TEnumIndex(se):
                 final en = switch (Context.follow(se.t)) {

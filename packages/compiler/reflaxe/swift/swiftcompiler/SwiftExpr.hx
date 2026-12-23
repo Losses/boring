@@ -3048,6 +3048,12 @@ class SwiftExpr {
                         case TLocal(v): optionalBindingLocals.exists(v.id);
                         case _: false;
                     };
+                    // An 'if let x = x' guard has already shadowed this local
+                    // to a non-optional binding in Swift; comparing it to nil is
+                    // a compile-time error ("comparing non-optional value to nil").
+                    if (isIfLetShadowed(subject)) {
+                        return op == OpNotEq ? "true" : "false";
+                    }
                     if (!isNullLeafType(declared) && !optionalBinding) {
                         // Observable signal at the fold site; the fold itself is
                         // required (Swift rejects the comparison), and the warning

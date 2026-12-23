@@ -4415,11 +4415,7 @@ class TsExpr {
         }
         final isEnumSubject = switch (subj.expr) {
             case TEnumIndex(_): true;
-            case _:
-                switch (Context.follow(se.t)) {
-                    case TEnum(_, _): true;
-                    case _: false;
-                }
+            case _: unwrapEnumType(se.t) != null;
         };
         if (!isEnumSubject) {
             final subjRendered = expr(se);
@@ -4709,33 +4705,38 @@ class TsExpr {
             case TConst(TInt(i)): i;
             case _: return null;
         };
-        switch (inner.t) {
-            case TEnum(e, _):
-                final en = e.get();
-                for (_ => ef in en.constructs) {
-                    if (ef.index == index) {
-                        if (TsType.isStdResultEnum(en)) {
-                            final flag = ef.name == "Ok" ? "true" : "false";
-                            return expr(inner) + ".ok " + sym + " " + flag;
-                        }
-                        return expr(inner) + ".kind " + sym + ' "${ef.name}"';
+        final en = unwrapEnumType(inner.t);
+        if (en != null) {
+            for (_ => ef in en.constructs) {
+                if (ef.index == index) {
+                    if (TsType.isStdResultEnum(en)) {
+                        final flag = ef.name == "Ok" ? "true" : "false";
+                        return expr(inner) + ".ok " + sym + " " + flag;
                     }
+                    return expr(inner) + ".kind " + sym + ' "${ef.name}"';
                 }
-            case _:
+            }
         }
         return null;
     }
 
+    function unwrapEnumType(t:Type):Null<EnumType> {
+        return switch (Context.follow(t)) {
+            case TEnum(e, _): e.get();
+            case TAbstract(a, params) if (a.get().module == "StdTypes" && a.get().name == "Null" && params.length == 1):
+                unwrapEnumType(params[0]);
+            case _: null;
+        };
+    }
+
     function enumTable(se:TypedExpr):Map<Int, {name:String}> {
         final table = new Map<Int, {name:String}>();
-        switch (se.t) {
-            case TEnum(e, _):
-                final en = e.get();
-                for (name => ef in en.constructs) {
-                    table.set(ef.index, {name: ef.name});
-                }
-            case _:
-                return fail(se, "variant switch subject is not a variant value");
+        final en = unwrapEnumType(se.t);
+        if (en == null) {
+            return fail(se, "variant switch subject is not a variant value");
+        }
+        for (name => ef in en.constructs) {
+            table.set(ef.index, {name: ef.name});
         }
         return table;
     }

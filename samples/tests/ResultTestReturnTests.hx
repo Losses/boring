@@ -44,11 +44,23 @@ class ResultTestReturnTests {
         Test.ok(e1 != null, "expectErr returns non-null error from local");
         if (e1 != null) {
             Test.equals(LeafError.NegativeInput(-1), e1, "local error variant");
+            switch (e1) {
+                case NegativeInput(v):
+                    Test.equals(-1, v, "narrowed switch on expectErr local");
+                case _:
+                    Test.fail("unexpected LeafError variant from expectErr local");
+            }
         }
         final e2 = Test.expectErr(ResultBasics.validatePositive(-1), "direct Result-returning call");
         Test.ok(e2 != null, "expectErr returns non-null error from direct call");
         if (e2 != null) {
             Test.equals(LeafError.NegativeInput(-1), e2, "direct call error variant");
+        }
+        switch (e2) {
+            case NegativeInput(v):
+                Test.equals(-1, v, "direct switch on Null<LeafError>");
+            case _:
+                Test.fail("unexpected LeafError variant from direct switch");
         }
     }
 

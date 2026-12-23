@@ -275,17 +275,30 @@ object Process {
 }
 ";
 
-    public static function testSource():String {
+    public static function testSource(includeResult:Bool = false):String {
         // The floating-point members follow the module real of the
         // compilation (feature spec 23): TestCore is Haxe source compiled
         // through the same pipeline, so its formatFloat signature switches
         // with the compilation's real type and the delegate overloads must switch with it.
         final real = FloatPrecision.isF32() ? "Float" : "Double";
+        final resultImport = includeResult
+            ? 'import ${RuntimeConfig.requireImportName("module runtime.BoringResult")}.BoringResult\n'
+            : "";
+        final expectErrMethod = includeResult
+            ? '    fun <T, E> expectErr(res: BoringResult<T, E>, message: String? = null): E? {\n'
+                + '        return when (res) {\n'
+                + '            is BoringResult.Err -> res.error\n'
+                + '            is BoringResult.Ok -> {\n'
+                + '                TestCore.fail(if (!message.isNullOrEmpty()) message else "expected Err, got Ok")\n'
+                + '                null\n'
+                + '            }\n'
+                + '        }\n'
+                + '    }\n\n'
+            : "";
         return 'import java.io.File
 import java.io.FileWriter
 import ${RuntimeConfig.requireImportName("module haxe.io.FPHelper")}.FPHelper
-import ${RuntimeConfig.requireImportName("module runtime.BoringResult")}.BoringResult
-
+${resultImport}
 object Test {
     private var currentTestId: String? = null
 
@@ -345,17 +358,7 @@ object Test {
         TestCore.equalsFloatTolerance(expected, actual, tolerance, message ?: "")
     }
 
-    fun <T, E> expectErr(res: BoringResult<T, E>, message: String? = null): E? {
-        return when (res) {
-            is BoringResult.Err -> res.error
-            is BoringResult.Ok -> {
-                TestCore.fail(if (!message.isNullOrEmpty()) message else "expected Err, got Ok")
-                null
-            }
-        }
-    }
-
-    fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {
+${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {
         if (expected == null || actual == null) {
             if (expected != actual) {
                 TestCore.reportFailure(message ?: "", formatValue(expected), formatValue(actual))
