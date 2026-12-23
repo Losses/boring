@@ -640,5 +640,16 @@ class BuiltinEnv {
 		addStaticMethod(fs, "deleteFile", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
 		addStaticMethod(fs, "deleteTree", mkFn([mkArg("path", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
 		addStaticMethod(fs, "rename", mkFn([mkArg("from", Ty.TyString, false), mkArg("to", Ty.TyString, false)], Ty.TyEnum("std.Result", [Ty.TyBool, tyFsError])));
+
+		var testCls = newType("std.Test", BTKClass, [], null);
+		var tEq = mkParam("T", 540);
+		var tOk = mkParam("T", 541);
+		var tErr = mkParam("E", 542);
+		addStaticMethod(testCls, "run", mkFn([mkArg("id", Ty.TyString, false), mkArg("name", Ty.TyString, false), mkArg("body", mkFn([], Ty.TyVoid), false)], Ty.TyVoid));
+		addStaticMethod(testCls, "ok", mkFn([mkArg("condition", Ty.TyBool, false), mkArg("message", mkNull(Ty.TyString), true)], Ty.TyVoid));
+		addStaticMethod(testCls, "equals", mkFn([mkArg("expected", tEq, false), mkArg("actual", tEq, false), mkArg("message", mkNull(Ty.TyString), true)], Ty.TyVoid));
+		addStaticMethod(testCls, "equalsFloat", mkFn([mkArg("expected", Ty.TyFloat, false), mkArg("actual", Ty.TyFloat, false), mkArg("tolerance", Ty.TyFloat, false), mkArg("message", mkNull(Ty.TyString), true)], Ty.TyVoid));
+		addStaticMethod(testCls, "expectErr", mkFn([mkArg("res", Ty.TyEnum("std.Result", [tOk, tErr]), false), mkArg("message", mkNull(Ty.TyString), true)], mkNull(tErr)));
+		addStaticMethod(testCls, "fail", mkFn([mkArg("message", Ty.TyString, false)], Ty.TyVoid));
 	}
 }

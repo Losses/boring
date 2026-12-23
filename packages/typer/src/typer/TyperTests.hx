@@ -81,6 +81,7 @@ class TyperTests {
 		testNullableDataClassCopyPreservesOverrides();
 		testStringLiteralCodePropertyFoldsToInt();
 		testRefConditionNormalizesToNotNull();
+		testStdTestExpectErrAndEqualsFloat();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3099,5 +3100,108 @@ class TyperTests {
 			mi = mi + 1;
 		}
 		assertTrue(sawBoolCondNeNull, "reference ternary condition normalizes to != null with Bool type");
+	}
+
+	static function testStdTestExpectErrAndEqualsFloat():Void {
+		var testApiSrc = [
+			"package std;",
+			"@:native(\"__test_shim\")",
+			"extern class Test {",
+			"  static function run(id:String, name:String, body:() -> Void):Void;",
+			"  static function ok(condition:Bool, message:String = null):Void;",
+			"  static function equals<T>(expected:T, actual:T, message:String = null):Void;",
+			"  static function equalsFloat(expected:Float, actual:Float, tolerance:Float, message:String = null):Void;",
+			"  static function expectErr<T, E>(res:std.Result<T, E>, message:String = null):Null<E>;",
+			"  static function fail(message:String):Void;",
+			"}"
+		].join("\n");
+		var sampleSrc = [
+			"package t;",
+			"import std.Result;",
+			"import std.Test;",
+			"class TestApiSample {",
+			"  public static function check(res:Result<Int, String>):Null<String> {",
+			"    Test.equalsFloat(1.0, 1.0001, 0.001, \"approx\");",
+			"    return Test.expectErr(res, \"expected err\");",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var testAst = parseSource(testApiSrc, "std/Test.hx", new HashMap<String, String>(), diags);
+		var sampleAst = parseSource(sampleSrc, "t/TestApiSample.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([testAst, sampleAst], diags);
+		var bir = LowerToBir.lower(prog);
+		var sawEqualsFloat = false;
+		var sawExpectErr = false;
+		var sawErrType = false;
+		function scan(e:bir.IrExpr):Void {
+			switch (e.ty) {
+				case TError:
+					sawErrType = true;
+				case _:
+			}
+			switch (e.kind) {
+				case EBlock(stmts):
+					var si = 0;
+					while (si < stmts.length) {
+						scan(stmts[si]);
+						si = si + 1;
+					}
+				case EReturn(v) if (v != null):
+					scan(v);
+				case ECall(callee, args):
+					switch (callee.kind) {
+						case EField(_, "equalsFloat", _):
+							if (args.length == 4) {
+								sawEqualsFloat = true;
+							}
+						case EField(_, "expectErr", _):
+							if (args.length == 2) {
+								sawExpectErr = true;
+							}
+						case _:
+					}
+					scan(callee);
+					var ai = 0;
+					while (ai < args.length) {
+						scan(args[ai]);
+						ai = ai + 1;
+					}
+				case EField(t, _, _):
+					scan(t);
+				case _:
+			}
+		}
+		var mi = 0;
+		while (mi < bir.modules.length) {
+			var di = 0;
+			while (di < bir.modules[mi].decls.length) {
+				switch (bir.modules[mi].decls[di]) {
+					case IDClass(c) if (c.fullName == "t.TestApiSample"):
+						var fi = 0;
+						while (fi < c.statics.length) {
+							switch (c.statics[fi].kind) {
+								case IFKMethod(fn) if (fn.body != null):
+									scan(fn.body);
+								case _:
+							}
+							fi = fi + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(!sawErrType, "std.Test.equalsFloat and expectErr produce no TError");
+		assertTrue(sawEqualsFloat, "std.Test.equalsFloat lowers to 4-arg ECall");
+		assertTrue(sawExpectErr, "std.Test.expectErr lowers to 2-arg ECall");
+
+		// Also verify BuiltinEnv fallback without loading std/Test.hx.
+		var builtins = typer.Builtins.BuiltinEnv.create();
+		var eqf = builtins.lookupField("std.Test", "equalsFloat", true);
+		var exe = builtins.lookupField("std.Test", "expectErr", true);
+		assertTrue(eqf != null, "builtins: std.Test.equalsFloat present");
+		assertTrue(exe != null, "builtins: std.Test.expectErr present");
 	}
 }

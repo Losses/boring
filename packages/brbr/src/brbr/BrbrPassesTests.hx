@@ -29,6 +29,11 @@ import brbr.passes.DefaultArgPass;
 import brbr.passes.EnumQueryPass;
 import brbr.passes.ExprNorm;
 import brbr.passes.PipelineExpandPass;
+import brbr.passes.ResultBoundary;
+import brbr.passes.ResultBoundary.ResultBoundaryContext;
+import brbr.passes.ResultBoundary.ResultCallLowering;
+import brbr.passes.ResultBoundary.ResultExpectedKind;
+import brbr.passes.ResultBoundary.ResultReturnKind;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
@@ -51,6 +56,7 @@ class BrbrPassesTests {
 		testPipelineExpandUnwrapsReturnBody();
 		testTestCollectorPass();
 		testAnonStructPass();
+		testResultBoundary();
 		testCommonPassesAndPipelineVerify();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
@@ -1161,5 +1167,173 @@ class BrbrPassesTests {
 		};
 		assert(expandedBody != null && !exprContainsReturn(expandedBody), "PipelineExpandPass strips EReturn from sumOfFloat/map/filter lambda bodies");
 		verifyOk(prog, "PipelineExpandPass EReturn unwrapping output passes BirVerify");
+	}
+
+	static function testResultBoundary():Void {
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var errTy = TString;
+		var okParams:Null<brbr.passes.ResultBoundary.ResultTypeArgs> = ResultBoundary.stdResultParams(resTy);
+		assert(okParams != null && ResultBoundary.isStdResultType(resTy), "ResultBoundary recognizes std.Result<Int, String>");
+		assert(!ResultBoundary.isStdResultType(TEnum("sample.Color", [])), "ResultBoundary rejects non-Result enum");
+		assert(!ResultBoundary.isStdResultType(TEnum("std.Result", [TInt(32)])), "ResultBoundary rejects single-param Result");
+		assert(ResultBoundary.isStdResultName("std.Result") && !ResultBoundary.isStdResultName("other.Result"), "ResultBoundary.isStdResultName checks std.Result");
+
+		var resAlias:bir.IrAst.IrTypedefDecl = {
+			typeId: 90,
+			fullName: "sample.MyRes",
+			pack: ["sample"],
+			name: "MyRes",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: resTy,
+			declOrder: 9,
+			span: span(100)
+		};
+		var emptyCls:IrClassDecl = {
+			typeId: 91,
+			fullName: "sample.RbHolder",
+			pack: ["sample"],
+			name: "RbHolder",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 10,
+			span: span(101)
+		};
+		var prog = mkProgramWithClass(emptyCls);
+		prog.modules[0].decls.push(IDTypedef(resAlias));
+		var view = new IrView(prog);
+		var aliasTy = TTypedef(90, "sample.MyRes", [], resTy);
+		assert(ResultBoundary.isStdResultType(aliasTy, view.symtab), "ResultBoundary resolves typedef alias to std.Result via symtab");
+
+		// Ok / Err constructor detection (with EMeta/ECast wraps).
+		var resTypeRef = mkExpr(ETypeExpr("std.Result"), TTypeRef(resTy));
+		var okCall = mkExpr(
+			ECall(mkExpr(EField(resTypeRef, "Ok", true), TFn([{name: "v", ty: TInt(32), isOptional: false}], resTy)), [mkExpr(EConst(ICInt(42)), TInt(32))]),
+			resTy
+		);
+		var errCall = mkExpr(
+			ECall(mkExpr(EField(resTypeRef, "Err", true), TFn([{name: "e", ty: errTy, isOptional: false}], resTy)), [mkExpr(EConst(ICString("boom")), errTy)]),
+			resTy
+		);
+		var wrappedOk = mkExpr(EMeta({name: ":keep", params: []}, mkExpr(ECast(okCall, resTy, CKTransparent), resTy)), resTy);
+		assert(ResultBoundary.isResultConstructor(wrappedOk), "ResultBoundary.isResultConstructor detects wrapped Ok");
+		var matchedErr:Null<brbr.passes.ResultBoundary.ResultCtorCall> = ResultBoundary.matchResultCtorCall(errCall);
+		assert(matchedErr != null && !matchedErr.isOk && matchedErr.name == "Err", "ResultBoundary.matchResultCtorCall extracts Err");
+		assert(ResultBoundary.isInlineHostStaticClass("std.Fs"), "ResultBoundary detects std.Fs host static class");
+		assert(ResultBoundary.isInlineHostStaticClass("sample.MyAbstract_Impl_"), "ResultBoundary detects _Impl_ host static class");
+		assert(!ResultBoundary.isInlineHostStaticClass("sample.UserHelper"), "ResultBoundary rejects regular class");
+
+		// decideCallLowering matrix.
+		assert(ResultBoundary.decideCallLowering(Value, false) == EmitDirect, "decideCallLowering(Value, false) -> EmitDirect");
+		assert(ResultBoundary.decideCallLowering(ThrowingResult, false) == EmitDirect, "decideCallLowering(ThrowingResult, false) -> EmitDirect");
+		assert(ResultBoundary.decideCallLowering(NonThrowingClosure, false) == EmitDirect, "decideCallLowering(NonThrowingClosure, false) -> EmitDirect");
+		assert(ResultBoundary.decideCallLowering(Value, true) == Capture, "decideCallLowering(Value, true) -> Capture");
+		assert(ResultBoundary.decideCallLowering(NonThrowingClosure, true) == Capture, "decideCallLowering(NonThrowingClosure, true) -> Capture");
+		assert(ResultBoundary.decideCallLowering(ThrowingResult, true) == CaptureThrowing, "decideCallLowering(ThrowingResult, true) -> CaptureThrowing");
+
+		// ResultBoundaryContext save / restore and local sets.
+		var rctx = new ResultBoundaryContext();
+		assert(!rctx.inThrowingResult(), "context starts outside throwing result");
+		assert(rctx.expectedKindForCall() == Value, "context default expectedKindForCall is Value");
+		rctx.currentResultParams = okParams;
+		assert(rctx.inThrowingResult(), "context inThrowingResult when currentResultParams set");
+		assert(rctx.expectedKindForCall() == ThrowingResult, "context expectedKindForCall is ThrowingResult");
+		var snap = rctx.save();
+		rctx.nonThrowingClosureDepth = 1;
+		assert(!rctx.inThrowingResult(), "nonThrowingClosureDepth disables inThrowingResult");
+		assert(rctx.expectedKindForCall() == NonThrowingClosure, "expectedKindForCall is NonThrowingClosure inside closure");
+		rctx.functionTypeExpected = true;
+		assert(rctx.expectedKindForCall() == Value, "functionTypeExpected forces Value");
+		rctx.restore(snap);
+		assert(rctx.inThrowingResult() && !rctx.functionTypeExpected && rctx.nonThrowingClosureDepth == 0, "restore reverts snapshot fields");
+		assert(rctx.nextTempId() == 1 && rctx.nextTempId() == 2, "nextTempId increments monotonically");
+		rctx.markDirectResultLocal(7);
+		rctx.markDirectResultLocal(7);
+		assert(rctx.isDirectResultLocal(7) && rctx.directResultLocals.length == 1, "markDirectResultLocal deduplicates");
+		rctx.markUnboxedResultLocal(9);
+		assert(rctx.isUnboxedResultLocal(9) && !rctx.isUnboxedResultLocal(10), "unboxedResultLocals tracks ids");
+		rctx.markPayloadId(11);
+		assert(rctx.isPayloadId(11) && !rctx.isPayloadId(12), "stdResultPayloadIds tracks ids");
+
+		// isDirectResultCall & isDirectResultBlock.
+		var fsCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), TTypeRef(TClass("std.Fs", []))), "readText", true), TFn([{name: "p", ty: TString, isOptional: false}], TEnum("std.Result", [TString, TString]))), [mkExpr(EConst(ICString("a.txt")), TString)]),
+			TEnum("std.Result", [TString, TString])
+		);
+		assert(ResultBoundary.isDirectResultCall(fsCall, rctx, view.symtab, true), "isDirectResultCall detects std.Fs.readText call");
+		assert(!ResultBoundary.isDirectResultCall(okCall, rctx, view.symtab, false), "isDirectResultCall excludes std.Result.Ok ctor");
+		var localFn = mkVar(7, "fn", TFn([], resTy), false);
+		var localCall = mkExpr(ECall(mkExpr(ELocal(localFn), TFn([], resTy)), []), resTy);
+		assert(ResultBoundary.isDirectResultCall(localCall, rctx, view.symtab, true), "isDirectResultCall recognizes marked directResultLocal");
+		assert(ResultBoundary.isDirectResultBlock(mkExpr(EBlock([mkExpr(EConst(ICInt(0)), TInt(32)), fsCall]), fsCall.ty), rctx, view.symtab, true), "isDirectResultBlock checks trailing statement");
+
+		// classifyResultReturn.
+		var rkOk = ResultBoundary.classifyResultReturn(okCall, rctx, view.symtab);
+		var isROk = switch (rkOk) { case ROk(_): true; case _: false; };
+		assert(isROk, "classifyResultReturn -> ROk");
+
+		var rkErr = ResultBoundary.classifyResultReturn(errCall, rctx, view.symtab);
+		var isRErr = switch (rkErr) { case RErr(_): true; case _: false; };
+		assert(isRErr, "classifyResultReturn -> RErr");
+
+		var rkDirect = ResultBoundary.classifyResultReturn(fsCall, rctx, view.symtab);
+		var isRDirect = switch (rkDirect) { case RDirectCall(_): true; case _: false; };
+		assert(isRDirect, "classifyResultReturn -> RDirectCall");
+
+		var plainVal = mkExpr(ELocal(mkVar(42, "existing", resTy, false)), resTy);
+		var rkVal = ResultBoundary.classifyResultReturn(plainVal, rctx, view.symtab);
+		var isRVal = switch (rkVal) { case RValue(_): true; case _: false; };
+		assert(isRVal, "classifyResultReturn -> RValue");
+
+		// Result propagation pattern (with and without mapFn).
+		var tmpVar = mkVar(300, "_r", resTy, false);
+		var okVar = mkVar(301, "_v", TInt(32), false);
+		var errVar = mkVar(302, "_e", TString, false);
+		var propSwitch = mkExpr(
+			ESwitch(
+				mkExpr(EEnumIndex(mkExpr(ELocal(tmpVar), resTy)), TInt(32)),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(0)), TInt(32))],
+						body: mkExpr(EBlock([
+							mkExpr(EVar(okVar, mkExpr(EEnumParameter(mkExpr(ELocal(tmpVar), resTy), "std.Result", "Ok", 0), TInt(32))), TVoid),
+							mkExpr(ELocal(okVar), TInt(32))
+						]), TInt(32)),
+						span: span(102)
+					},
+					{
+						values: [mkExpr(EConst(ICInt(1)), TInt(32))],
+						body: mkExpr(EBlock([
+							mkExpr(EVar(errVar, mkExpr(EEnumParameter(mkExpr(ELocal(tmpVar), resTy), "std.Result", "Err", 0), TString)), TVoid),
+							mkExpr(EReturn(mkExpr(
+								ECall(mkExpr(EField(resTypeRef, "Err", true), TFn([{name: "e", ty: TString, isOptional: false}], resTy)), [mkExpr(ELocal(errVar), TString)]),
+								resTy
+							)), TVoid)
+						]), TVoid),
+						span: span(103)
+					}
+				],
+				null,
+				true
+			),
+			TInt(32)
+		);
+		var propBlock = mkExpr(EBlock([mkExpr(EVar(tmpVar, okCall), TVoid), propSwitch]), TInt(32));
+		var rkProp = ResultBoundary.classifyResultReturn(propBlock, rctx, view.symtab);
+		var propOk = switch (rkProp) {
+			case RPropagate(info): info.mapFn == null && info.errVarId == 302;
+			case _: false;
+		};
+		assert(propOk, "classifyResultReturn -> RPropagate without mapFn");
 	}
 }
