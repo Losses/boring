@@ -200,6 +200,31 @@ class DartCompiler {
 			);
 			exprRef.value = dartExpr;
 
+			// Reserve all local/parameter names in this module so cross-module
+			// import prefixes never collide with local declarations.
+			reserveModuleLocalNames(mod, decl.imports);
+
+			// Pre-reserve top-level static function/var names in this module so
+			// locals in earlier functions never shadow functions emitted later.
+			var pti = 0;
+			while (pti < mod.decls.length) {
+				switch (mod.decls[pti]) {
+					case IDClass(cls):
+						if (cls.statics != null) {
+							var psi = 0;
+							while (psi < cls.statics.length) {
+								var sf = cls.statics[psi];
+								if (sf.name != "new" && sf.name != "main") {
+									dartExpr.reserveTopLevelName(sf.name);
+								}
+								psi = psi + 1;
+							}
+						}
+					case _:
+				}
+				pti = pti + 1;
+			}
+
 			// Index record typedefs in this module first so object literals resolve.
 			var ti = 0;
 			while (ti < mod.decls.length) {
@@ -420,7 +445,7 @@ class DartCompiler {
 		if (!shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
 			return false;
 		}
-		if (PolicyQueries.isSyntheticImpl(cls.name) && !isValueTypeImpl(mod, cls)) {
+		if (PolicyQueries.isSyntheticImpl(cls.name) || isValueTypeImpl(mod, cls)) {
 			return false;
 		}
 
@@ -803,6 +828,153 @@ class DartCompiler {
 			mi = mi + 1;
 		}
 		return colliding;
+	}
+
+	static function reserveModuleLocalNames(mod:IrModule, imports:DartImports):Void {
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls):
+					imports.reserveName(cls.name);
+					if (cls.ctor != null) {
+						switch (cls.ctor.kind) {
+							case IFKMethod(fn):
+								reserveFuncLocalNames(fn, imports);
+							case _:
+						}
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						imports.reserveName(DartDecl.dartMemberName(cls.fields[fi]));
+						switch (cls.fields[fi].kind) {
+							case IFKMethod(fn):
+								reserveFuncLocalNames(fn, imports);
+							case _:
+						}
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						imports.reserveName(DartDecl.dartMemberName(cls.statics[si]));
+						switch (cls.statics[si].kind) {
+							case IFKMethod(fn):
+								reserveFuncLocalNames(fn, imports);
+							case _:
+						}
+						si = si + 1;
+					}
+				case _:
+			}
+			di = di + 1;
+		}
+	}
+
+	static function reserveFuncLocalNames(fn:IrFunc, imports:DartImports):Void {
+		var ai = 0;
+		while (ai < fn.args.length) {
+			imports.reserveName(fn.args[ai].name);
+			ai = ai + 1;
+		}
+		if (fn.body != null) {
+			reserveExprLocalNames(fn.body, imports);
+		}
+	}
+
+	static function reserveExprLocalNames(e:bir.IrAst.IrExpr, imports:DartImports):Void {
+		if (e == null) {
+			return;
+		}
+		switch (e.kind) {
+			case EVar(v, init):
+				imports.reserveName(v.name);
+				if (init != null) {
+					reserveExprLocalNames(init, imports);
+				}
+			case ERangeFor(v, startE, endE, body):
+				imports.reserveName(v.name);
+				reserveExprLocalNames(startE, imports);
+				reserveExprLocalNames(endE, imports);
+				reserveExprLocalNames(body, imports);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					reserveExprLocalNames(stmts[i], imports);
+					i = i + 1;
+				}
+			case EIf(c, t, el):
+				reserveExprLocalNames(c, imports);
+				reserveExprLocalNames(t, imports);
+				if (el != null) {
+					reserveExprLocalNames(el, imports);
+				}
+			case EWhile(c, b, _):
+				reserveExprLocalNames(c, imports);
+				reserveExprLocalNames(b, imports);
+			case ESwitch(subj, cases, def, _):
+				reserveExprLocalNames(subj, imports);
+				var ci = 0;
+				while (ci < cases.length) {
+					reserveExprLocalNames(cases[ci].body, imports);
+					ci = ci + 1;
+				}
+				if (def != null) {
+					reserveExprLocalNames(def, imports);
+				}
+			case ETry(body, catches):
+				reserveExprLocalNames(body, imports);
+				var ci = 0;
+				while (ci < catches.length) {
+					imports.reserveName(catches[ci].local.name);
+					reserveExprLocalNames(catches[ci].body, imports);
+					ci = ci + 1;
+				}
+			case ECall(callee, args):
+				reserveExprLocalNames(callee, imports);
+				var i = 0;
+				while (i < args.length) {
+					reserveExprLocalNames(args[i], imports);
+					i = i + 1;
+				}
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					reserveExprLocalNames(args[i], imports);
+					i = i + 1;
+				}
+			case EFunction(fn):
+				reserveFuncLocalNames(fn, imports);
+			case EBinOp(_, l, r):
+				reserveExprLocalNames(l, imports);
+				reserveExprLocalNames(r, imports);
+			case EUnOp(_, _, o):
+				reserveExprLocalNames(o, imports);
+			case EField(t, _, _):
+				reserveExprLocalNames(t, imports);
+			case EArray(t, idx):
+				reserveExprLocalNames(t, imports);
+				reserveExprLocalNames(idx, imports);
+			case EArrayDecl(elems):
+				var i = 0;
+				while (i < elems.length) {
+					reserveExprLocalNames(elems[i], imports);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					reserveExprLocalNames(fields[i].expr, imports);
+					i = i + 1;
+				}
+			case ECast(inner, _, _) | EMeta(_, inner) | EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				reserveExprLocalNames(inner, imports);
+			case EReturn(v):
+				if (v != null) {
+					reserveExprLocalNames(v, imports);
+				}
+			case EThrow(v):
+				reserveExprLocalNames(v, imports);
+			case _:
+		}
 	}
 }
 

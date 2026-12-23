@@ -342,7 +342,7 @@ class DartDecl {
 				var entry = funcFields[mi];
 				var getterProp = interfaceGetterOnlyProperty(cls, entry.field);
 				if (getterProp != null) {
-					lines.push("  " + types.of(entry.func.retTy) + " get " + dartMemberName(getterProp) + ";");
+					lines.push("  " + types.of(entry.func.retTy) + " get " + dartInterfaceMemberName(getterProp) + ";");
 				} else {
 					lines.push("  " + methodSignature(cls, entry) + ";");
 				}
@@ -596,7 +596,11 @@ class DartDecl {
 					var fname = dartMemberName(v.field);
 					if (DartType.isListType(v.field.ty, view.symtab)) {
 						seqEqualsNeeded = true;
-						comps.push("_seqEquals(this." + fname + ", other." + fname + ")");
+						if (DartType.isNullableType(v.field.ty)) {
+							comps.push("(this." + fname + " == null ? other." + fname + " == null : (other." + fname + " != null && _seqEquals(this." + fname + "!, other." + fname + "!)))");
+						} else {
+							comps.push("_seqEquals(this." + fname + ", other." + fname + ")");
+						}
 					} else {
 						comps.push("other." + fname + " == this." + fname);
 					}
@@ -615,7 +619,9 @@ class DartDecl {
 				if (!v.isStatic) {
 					var fname = dartMemberName(v.field);
 					var hashExpr = if (DartType.isListType(v.field.ty, view.symtab)) {
-						"Object.hashAll(this." + fname + ")";
+						DartType.isNullableType(v.field.ty)
+							? "(this." + fname + " == null ? 0 : Object.hashAll(this." + fname + "!))"
+							: "Object.hashAll(this." + fname + ")";
 					} else if (DartType.isFloatType(v.field.ty, view.symtab)) {
 						DartType.isNullableType(v.field.ty)
 							? "(this." + fname + " == null ? 0 : " + runtimeHaxeFloatHashBits() + "(this." + fname + "!))"
@@ -697,9 +703,13 @@ class DartDecl {
 		}
 		function emit(op:DartComparisonOp, left:String, right:String, indent:String):Void {
 			switch (op) {
-				case IntegerOrder | Utf16StringOrder | FloatOrder | BooleanOrder:
+				case IntegerOrder | Utf16StringOrder | FloatOrder:
 					var res = freshLocal();
 					lines.push(indent + "final " + res + " = " + left + ".compareTo(" + right + ");");
+					lines.push(indent + "if (" + res + " != 0) return " + res + ";");
+				case BooleanOrder:
+					var res = freshLocal();
+					lines.push(indent + "final " + res + " = (" + left + " == " + right + ") ? 0 : (" + left + " ? 1 : -1);");
 					lines.push(indent + "if (" + res + " != 0) return " + res + ";");
 				case EnumOrdinalOrder(en, ctors):
 					var res = freshLocal();
@@ -808,21 +818,7 @@ class DartDecl {
 				}
 				si = si + 1;
 			}
-			if (ctorEntry != null && ctorEntry.func.args.length > 0) {
-				var base = ctorEntry.func.args[0].name;
-				var rendered = renderedValueTypeMemberNames(methods);
-				if (rendered.indexOf(base) < 0) {
-					fieldName = base;
-				} else {
-					var candidate = "representation";
-					var suffix = 0;
-					while (rendered.indexOf(candidate) >= 0) {
-						suffix = suffix + 1;
-						candidate = "representation" + Std.string(suffix);
-					}
-					fieldName = candidate;
-				}
-			}
+			fieldName = valueTypeRepresentationFieldFromParts(ctorEntry, methods);
 		}
 		setRepresentationField(abs.fullName, fieldName);
 
@@ -858,10 +854,24 @@ class DartDecl {
 			var stat = hasReceiver ? "" : "static ";
 			lines.push("");
 			lines.push("  " + stat + retText + " " + m.field.name + "(" + argParts.join(", ") + ") {");
-			if (implCls != null) {
+			if (m.field.name == "plus" && !hasReceiver && m.func.args.length == 2 && retText == abs.name) {
+				var aName = exprHooks.parameterName(m.func.args[0], m.func.args[0].name);
+				var bName = exprHooks.parameterName(m.func.args[1], m.func.args[1].name);
+				lines.push("    return " + abs.name + "(" + aName + "." + fieldName + " + " + bName + "." + fieldName + ");");
+			} else if (m.field.name == "unaryMinus" && !hasReceiver && m.func.args.length == 1 && retText == abs.name) {
+				var aName = exprHooks.parameterName(m.func.args[0], m.func.args[0].name);
+				lines.push("    return " + abs.name + "(-" + aName + "." + fieldName + ");");
+			} else if (implCls != null) {
 				appendLines(lines, exprHooks.valueTypeFunctionBody(implCls, m.field, m.func, fieldName));
 			}
 			lines.push("  }");
+			if (m.field.name == "plus" && !hasReceiver && m.func.args.length == 2 && retText == abs.name) {
+				lines.push("");
+				lines.push("  " + abs.name + " operator +(" + abs.name + " other) => " + abs.name + "(" + fieldName + " + other." + fieldName + ");");
+			} else if (m.field.name == "unaryMinus" && !hasReceiver && m.func.args.length == 1 && retText == abs.name) {
+				lines.push("");
+				lines.push("  " + abs.name + " operator -() => " + abs.name + "(-" + fieldName + ");");
+			}
 			mi = mi + 1;
 		}
 		if (toStringEntry != null && implCls != null) {
@@ -893,6 +903,9 @@ class DartDecl {
 				}
 			} else {
 				var initText = constValFloatInit(sf.init, sf.ty);
+				if (StringTools.startsWith(initText, "(() {") && !StringTools.startsWith(initText, abs.name + "(")) {
+					initText = abs.name + "(" + initText + ")";
+				}
 				lines.push("");
 				lines.push("  static final " + abs.name + " " + sf.name + " = " + initText + ";");
 			}
@@ -931,6 +944,44 @@ class DartDecl {
 			i = i + 1;
 		}
 		representationFields.push({key: fullName, fieldName: fieldName});
+	}
+
+	public static function valueTypeRepresentationFieldFromImpl(implCls:IrClassDecl):String {
+		var methods:Array<DartMethodEntry> = [];
+		var ctorEntry:Null<DartMethodEntry> = null;
+		var si = 0;
+		while (si < implCls.statics.length) {
+			var sf = implCls.statics[si];
+			switch (sf.kind) {
+				case IFKMethod(func):
+					if (sf.name == "_new") {
+						ctorEntry = {field: sf, func: func};
+					} else {
+						methods.push({field: sf, func: func});
+					}
+				case IFKVar(_, _):
+			}
+			si = si + 1;
+		}
+		return valueTypeRepresentationFieldFromParts(ctorEntry, methods);
+	}
+
+	static function valueTypeRepresentationFieldFromParts(ctorEntry:Null<DartMethodEntry>, methods:Array<DartMethodEntry>):String {
+		if (ctorEntry != null && ctorEntry.func.args.length > 0) {
+			var base = ctorEntry.func.args[0].name;
+			var rendered = renderedValueTypeMemberNames(methods);
+			if (rendered.indexOf(base) < 0) {
+				return base;
+			}
+			var candidate = "representation";
+			var suffix = 0;
+			while (rendered.indexOf(candidate) >= 0) {
+				suffix = suffix + 1;
+				candidate = "representation" + Std.string(suffix);
+			}
+			return candidate;
+		}
+		return "value";
 	}
 
 	static function renderedValueTypeMemberNames(methods:Array<DartMethodEntry>):Array<String> {
@@ -1109,7 +1160,14 @@ class DartDecl {
 					return "typedef " + claimTopLevel(def.name) + " = " + targetRef + ";";
 				}
 				var fields = PolicyQueries.sortedAnonFields(rawFields);
-				var lines:Array<String> = ["class " + claimTopLevel(def.name) + " {"];
+				var tparamNames:Array<String> = [];
+				var tpi = 0;
+				while (tpi < def.typeParams.length) {
+					tparamNames.push(def.typeParams[tpi].name);
+					tpi = tpi + 1;
+				}
+				var tparamDecl = tparamNames.length > 0 ? "<" + tparamNames.join(", ") + ">" : "";
+				var lines:Array<String> = ["class " + claimTopLevel(def.name) + tparamDecl + " {"];
 				var i = 0;
 				while (i < fields.length) {
 					lines.push("  " + types.of(fields[i].ty) + " " + fields[i].name + ";");
@@ -1437,11 +1495,18 @@ class DartDecl {
 
 	function extensionDeclGroup(receiverType:String, entries:Array<DartExtensionEntry>):Array<String> {
 		var lines:Array<String> = ["extension " + dartExtensionName(receiverType) + " on " + receiverType + " {"];
+		var seenNames:Array<String> = [];
 		var i = 0;
 		while (i < entries.length) {
 			var cls = entries[i].cls;
 			var f = entries[i].entry.field;
 			var func = entries[i].entry.func;
+			var name = dartMemberName(f);
+			if (seenNames.indexOf(name) >= 0) {
+				i = i + 1;
+				continue;
+			}
+			seenNames.push(name);
 			var ai = 0;
 			while (ai < func.args.length) {
 				exprHooks.reserveName(func.args[ai].name);
@@ -1450,7 +1515,6 @@ class DartDecl {
 			exprHooks.assignScopedLocalNames(func);
 			var methodParams = collectMethodTypeParams(cls, func);
 			var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
-			var name = dartMemberName(f);
 			lines.push("  " + resultReturnType(func.retTy) + " " + name + genericStr + paramList(cls, f, func, 1) + " {");
 			if (func.args.length > 0) {
 				exprHooks.bindLocalName(func.args[0], "this");
@@ -1464,7 +1528,10 @@ class DartDecl {
 	}
 
 	function methodSignature(cls:IrClassDecl, m:DartMethodEntry):String {
-		return resultReturnType(m.func.retTy) + " " + dartMemberName(m.field) + paramList(cls, m.field, m.func, 0);
+		var name = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)
+			? dartInterfaceMemberName(m.field)
+			: dartMemberName(m.field);
+		return resultReturnType(m.func.retTy) + " " + name + paramList(cls, m.field, m.func, 0);
 	}
 
 	function paramList(cls:IrClassDecl, f:IrField, func:IrFunc, start:Int):String {
@@ -1480,6 +1547,9 @@ class DartDecl {
 			}
 			var defVal = (defaults != null && i < defaults.length) ? renderDefaultArg(defaults[i]) : null;
 			var tyText = types.of(a.ty);
+			if (!StringTools.endsWith(tyText, "?") && tyText != "int" && tyText != "double" && tyText != "bool" && tyText != "dynamic" && tyText != "void" && func.body != null && isParamComparedWithNull(func.body, a.id) && !isParamUsedAsCallArgOutsideGuard(func.body, a.id)) {
+				tyText = DartType.wrapOptional(tyText);
+			}
 			var part = "";
 			if (optionalStarted) {
 				if (defVal != null) {
@@ -1500,6 +1570,129 @@ class DartDecl {
 			groups.push("[" + optional.join(", ") + "]");
 		}
 		return "(" + groups.join(", ") + ")";
+	}
+
+	function isParamComparedWithNull(e:IrExpr, paramId:Int):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EBinOp(BOEq | BONotEq, l, r):
+				var lIsP = switch (l.kind) { case ELocal(v): v.id == paramId; case _: false; };
+				var rIsP = switch (r.kind) { case ELocal(v): v.id == paramId; case _: false; };
+				var lIsN = switch (l.kind) { case EConst(ICNull): true; case _: false; };
+				var rIsN = switch (r.kind) { case EConst(ICNull): true; case _: false; };
+				(lIsP && rIsN) || (rIsP && lIsN) || isParamComparedWithNull(l, paramId) || isParamComparedWithNull(r, paramId);
+			case EBinOp(_, l, r):
+				isParamComparedWithNull(l, paramId) || isParamComparedWithNull(r, paramId);
+			case EUnOp(_, _, operand) | EReturn(operand) | EThrow(operand) | EMeta(_, operand):
+				operand != null && isParamComparedWithNull(operand, paramId);
+			case EVar(_, init):
+				init != null && isParamComparedWithNull(init, paramId);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (isParamComparedWithNull(stmts[i], paramId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(c, t, f):
+				isParamComparedWithNull(c, paramId) || isParamComparedWithNull(t, paramId) || (f != null && isParamComparedWithNull(f, paramId));
+			case EWhile(c, b, _):
+				isParamComparedWithNull(c, paramId) || isParamComparedWithNull(b, paramId);
+			case ECall(c, args):
+				if (isParamComparedWithNull(c, paramId)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (isParamComparedWithNull(args[i], paramId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EField(t, _, _):
+				isParamComparedWithNull(t, paramId);
+			case ESwitch(subj, cases, def, _):
+				if (isParamComparedWithNull(subj, paramId)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					if (isParamComparedWithNull(cases[ci].body, paramId)) return true;
+					ci = ci + 1;
+				}
+				def != null && isParamComparedWithNull(def, paramId);
+			case _:
+				false;
+		};
+	}
+
+	function isParamUsedAsCallArgOutsideGuard(e:IrExpr, paramId:Int):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EIf(cond, thenB, elseB):
+				var isNotNullGuard = switch (cond.kind) {
+					case EBinOp(BONotEq, l, r):
+						var lp = switch (l.kind) { case ELocal(v): v.id == paramId; case _: false; };
+						var rn = switch (r.kind) { case EConst(ICNull): true; case _: false; };
+						lp && rn;
+					case _: false;
+				};
+				if (isNotNullGuard) {
+					elseB != null && isParamUsedAsCallArgOutsideGuard(elseB, paramId);
+				} else {
+					isParamUsedAsCallArgOutsideGuard(cond, paramId)
+						|| isParamUsedAsCallArgOutsideGuard(thenB, paramId)
+						|| (elseB != null && isParamUsedAsCallArgOutsideGuard(elseB, paramId));
+				}
+			case ECall(callee, args):
+				var i = 0;
+				while (i < args.length) {
+					switch (args[i].kind) {
+						case ELocal(v) if (v.id == paramId): return true;
+						case _:
+					}
+					if (isParamUsedAsCallArgOutsideGuard(args[i], paramId)) return true;
+					i = i + 1;
+				}
+				isParamUsedAsCallArgOutsideGuard(callee, paramId);
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					switch (args[i].kind) {
+						case ELocal(v) if (v.id == paramId): return true;
+						case _:
+					}
+					if (isParamUsedAsCallArgOutsideGuard(args[i], paramId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (isParamUsedAsCallArgOutsideGuard(stmts[i], paramId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EVar(_, init):
+				init != null && isParamUsedAsCallArgOutsideGuard(init, paramId);
+			case EReturn(v) | EThrow(v) | EUnOp(_, _, v) | EMeta(_, v):
+				v != null && isParamUsedAsCallArgOutsideGuard(v, paramId);
+			case EBinOp(_, l, r):
+				isParamUsedAsCallArgOutsideGuard(l, paramId) || isParamUsedAsCallArgOutsideGuard(r, paramId);
+			case EWhile(c, b, _):
+				isParamUsedAsCallArgOutsideGuard(c, paramId) || isParamUsedAsCallArgOutsideGuard(b, paramId);
+			case ERangeFor(_, _, _, b):
+				isParamUsedAsCallArgOutsideGuard(b, paramId);
+			case ESwitch(subj, cases, def, _):
+				if (isParamUsedAsCallArgOutsideGuard(subj, paramId)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					if (isParamUsedAsCallArgOutsideGuard(cases[ci].body, paramId)) return true;
+					ci = ci + 1;
+				}
+				def != null && isParamUsedAsCallArgOutsideGuard(def, paramId);
+			case _:
+				false;
+		};
 	}
 
 	function constructorParamList(
@@ -1563,7 +1756,13 @@ class DartDecl {
 				esc = StringTools.replace(esc, "\r", "\\r");
 				esc = StringTools.replace(esc, "\t", "\\t");
 				"'" + esc + "'";
-			case DAVNull | DAVEnum(_, _, _): null;
+			case DAVEnum(enumFullName, ctorName, _):
+				var modName = types.moduleOf(enumFullName);
+				var shortName = DartType.shortNameOf(enumFullName);
+				var prefix = imports.type(modName, shortName);
+				var head = prefix.length > 0 ? prefix + "." + shortName : shortName;
+				head + "." + dartSafeName(lowerFirst(ctorName));
+			case DAVNull: null;
 		};
 	}
 
@@ -1600,9 +1799,19 @@ class DartDecl {
 		return builtinTypeNames.indexOf(name) >= 0 ? name + "Value" : name;
 	}
 
+	public static function hasBirMeta(meta:Array<bir.IrAst.IrMetaEntry>, name:String):Bool {
+		return IrView.hasMeta(meta, name) || IrView.hasMeta(meta, ":" + name);
+	}
+
 	public static function dartMemberName(field:IrField):String {
 		var base = field.name == "hashCode" ? "hashCodeValue" : builtinValueName(field.name);
-		return field.isPublic || IrView.hasMeta(field.meta, ":allow") ? dartSafeName(base) : "_" + base;
+		var isAccessor = StringTools.startsWith(field.name, "get_") || StringTools.startsWith(field.name, "set_");
+		return field.isPublic || isAccessor || hasBirMeta(field.meta, "allow") ? dartSafeName(base) : "_" + base;
+	}
+
+	public static function dartInterfaceMemberName(field:IrField):String {
+		var base = field.name == "hashCode" ? "hashCodeValue" : builtinValueName(field.name);
+		return dartSafeName(base);
 	}
 
 	public static function constructClassName(enumName:String, constructName:String):String {
@@ -1862,23 +2071,23 @@ class DartDecl {
 	}
 
 	static function isMarkedStatic(f:IrField):Bool {
-		return IrView.hasMeta(f.meta, ":topLevel") || IrView.hasMeta(f.meta, ":extension");
+		return hasBirMeta(f.meta, "topLevel") || hasBirMeta(f.meta, "extension");
 	}
 
 	static function isTopLevelStatic(f:IrField):Bool {
-		return IrView.hasMeta(f.meta, ":topLevel");
+		return hasBirMeta(f.meta, "topLevel");
 	}
 
 	static function isInlineHelper(f:IrField):Bool {
-		return IrView.hasMeta(f.meta, ":inline");
+		return hasBirMeta(f.meta, "inline");
 	}
 
 	static function isGetterOnlyProperty(f:IrField):Bool {
-		return IrView.hasMeta(f.meta, ":getterOnly");
+		return hasBirMeta(f.meta, "getterOnly");
 	}
 
 	static function isDataTableField(f:IrField):Bool {
-		return IrView.hasMeta(f.meta, ":dataTable");
+		return hasBirMeta(f.meta, "dataTable");
 	}
 
 	static function isFunctionType(t:Null<IrType>):Bool {

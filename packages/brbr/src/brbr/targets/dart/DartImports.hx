@@ -278,7 +278,7 @@ class DartImports {
 
 	function prefixOf(module:String):String {
 		checkPurity(module);
-		if (module == selfModule || module == "Math" || module == "String" || module == "Std" || module == "std.Result") {
+		if (module == selfModule || module == "Math" || module == "String" || module == "Std" || module == "std.Result" || module == "__extern__") {
 			return "";
 		}
 		if (isResidentModule(module) && isResidentModule(selfModule)) {

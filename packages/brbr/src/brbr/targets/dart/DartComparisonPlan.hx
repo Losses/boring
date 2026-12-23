@@ -86,7 +86,7 @@ class DartComparisonPlan {
 			var f = cls.fields[i];
 			switch (f.kind) {
 				case IFKVar(_, _):
-					var op = classifyOp(f.ty, cls, view.symtab);
+					var op = classifyOp(f.ty, cls, view.symtab, [cls.fullName]);
 					if (op == null) {
 						return null;
 					}
@@ -98,7 +98,32 @@ class DartComparisonPlan {
 		return {cls: cls, fields: fields};
 	}
 
-	static function classifyOp(ty:IrType, owner:IrClassDecl, symtab:IrSymtab):Null<DartComparisonOp> {
+	static function canCompareClass(cls:IrClassDecl, symtab:IrSymtab, visited:Array<String>):Bool {
+		if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+			return false;
+		}
+		if (visited.indexOf(cls.fullName) >= 0) {
+			return false;
+		}
+		var nextVisited = visited.copy();
+		nextVisited.push(cls.fullName);
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			switch (f.kind) {
+				case IFKVar(_, _):
+					if (classifyOp(f.ty, cls, symtab, nextVisited) == null) {
+						return false;
+					}
+				case IFKMethod(_):
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function classifyOp(ty:IrType, owner:IrClassDecl, symtab:IrSymtab, ?visited:Array<String>):Null<DartComparisonOp> {
+		var seen = visited != null ? visited : [];
 		return switch (IrQueries.follow(ty, symtab)) {
 			case TInt(_):
 				IntegerOrder;
@@ -112,14 +137,14 @@ class DartComparisonPlan {
 				var idx = paramIndex(owner, info.name);
 				idx >= 0 ? ParameterOrder(idx) : null;
 			case TNull(inner):
-				var child = classifyOp(inner, owner, symtab);
+				var child = classifyOp(inner, owner, symtab, seen);
 				child != null ? NullBeforePresent(child) : null;
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
-					var child = classifyOp(params[0], owner, symtab);
+					var child = classifyOp(params[0], owner, symtab, seen);
 					child != null ? NullBeforePresent(child) : null;
 				} else if ((fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") && params.length == 1) {
-					var child = classifyOp(params[0], owner, symtab);
+					var child = classifyOp(params[0], owner, symtab, seen);
 					child != null ? Lexicographic(child) : null;
 				} else {
 					null;
@@ -131,20 +156,20 @@ class DartComparisonPlan {
 				if (fullName == "String") {
 					Utf16StringOrder;
 				} else if (fullName == "Array" && params.length == 1) {
-					var child = classifyOp(params[0], owner, symtab);
+					var child = classifyOp(params[0], owner, symtab, seen);
 					child != null ? Lexicographic(child) : null;
 				} else if (fullName == "std.HashMap") {
 					HashMapOrder;
 				} else if (fullName == "std.SortedMap" && params.length == 2) {
-					var kOp = classifyOp(params[0], owner, symtab);
-					var vOp = classifyOp(params[1], owner, symtab);
+					var kOp = classifyOp(params[0], owner, symtab, seen);
+					var vOp = classifyOp(params[1], owner, symtab, seen);
 					(kOp != null && vOp != null) ? MapOrder(kOp, vOp) : null;
 				} else if (fullName == "std.SortedSet" && params.length == 1) {
-					var eOp = classifyOp(params[0], owner, symtab);
+					var eOp = classifyOp(params[0], owner, symtab, seen);
 					eOp != null ? SetOrder(eOp) : null;
 				} else {
 					var nested = symtab.findClass(fullName);
-					if (nested != null && IrTypeUtil.hasFlag(nested.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+					if (nested != null && canCompareClass(nested, symtab, seen)) {
 						RecordOrder(nested, params);
 					} else {
 						null;
@@ -348,6 +373,8 @@ class DartComparisonPlan {
 				}
 			case TInt(_), TFloat(_):
 				"(left, right) => left.compareTo(right)";
+			case TBool:
+				"(left, right) => (left == right) ? 0 : (left ? 1 : -1)";
 			case TString:
 				"(left, right) => left.compareTo(right)";
 			case TEnum(fullName, _):

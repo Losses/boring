@@ -136,7 +136,8 @@ int compareUnitOrder(String a, String b) {
 }
 
 /// Canonical float spelling shared by generated business modules.
-String formatFloat(double v) {
+String formatFloat(double? v) {
+  if (v == null) return 'null';
   if (v.isNaN) return 'NaN';
   if (v == double.infinity) return 'Infinity';
   if (v == double.negativeInfinity) return '-Infinity';
@@ -165,6 +166,40 @@ int _codePointAt(String s, int i) {
   }
   return lead;
 }
+
+/// Pure-Dart Unicode code-point helpers behind std.UStringRT.
+int uStringCount(String s) => s.runes.length;
+
+int uStringAt(String s, int index) {
+  var i = 0;
+  for (final rune in s.runes) {
+    if (i == index) return rune;
+    i++;
+  }
+  return -1;
+}
+
+String uStringSlice(String s, int from, int? to) {
+  final runes = s.runes.toList(growable: false);
+  final start = from < 0 ? 0 : (from > runes.length ? runes.length : from);
+  final end = to == null ? runes.length : (to < start ? start : (to > runes.length ? runes.length : to));
+  return String.fromCharCodes(runes.sublist(start, end));
+}
+
+List<int> uStringToCodePoints(String s) => s.runes.toList(growable: true);
+
+class UStringFault {
+  const UStringFault();
+}
+
+BoringResult<String, UStringFault> uStringFromCodePoint(int code) {
+  if (code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+    return BoringErr<String, UStringFault>(const UStringFault());
+  }
+  return BoringOk<String, UStringFault>(String.fromCharCode(code));
+}
+
+String uStringFromCodePoints(List<int> codes) => String.fromCharCodes(codes);
 
 /// Pure-Dart SHA-256 (FIPS 180-4) behind haxe.crypto.Sha256.make.
 Uint8List boringSha256(Uint8List input) {
@@ -304,6 +339,253 @@ class EReg {
 
   List<String> split(String s) {
     return _global ? s.split(_re) : <String>[s];
+  }
+}
+
+typedef SortedTableCompare<K> = int Function(K left, K right);
+
+class SortedTable {
+  static int compareInts(int a, int b) => a.compareTo(b);
+
+  static int compareStrings(String a, String b) => a.compareTo(b);
+
+  static SortedMapTableBuilder<K, V> mapBuilder<K, V>(SortedTableCompare<K> compare) {
+    return SortedMapTableBuilder<K, V>(<K>[], <V>[], compare);
+  }
+
+  static SortedSetTableBuilder<K> setBuilder<K>(SortedTableCompare<K> compare) {
+    return SortedSetTableBuilder<K>(<K>[], compare);
+  }
+}
+
+bool _sortedTableSeqEquals(List<Object?> a, List<Object?> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+class SortedMapTable<K, V> {
+  final List<K> _keys;
+  final List<V> _values;
+  final SortedTableCompare<K> _compare;
+
+  SortedMapTable(this._keys, this._values, this._compare);
+
+  V? get(K key) {
+    final index = _locate(key);
+    return index < 0 ? null : _values[index];
+  }
+
+  V? get_(K key) => get(key);
+
+  bool has(K key) => _locate(key) >= 0;
+
+  int size() => _keys.length;
+
+  K keyAt(int index) => _keys[index];
+
+  V valueAt(int index) => _values[index];
+
+  bool contentEquals(SortedMapTable<K, V> other) {
+    if (size() != other.size()) return false;
+    for (var i = 0; i < _keys.length; i++) {
+      if (_keys[i] != other._keys[i] || _values[i] != other._values[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SortedMapTable<K, V> &&
+        _sortedTableSeqEquals(_keys, other._keys) &&
+        _sortedTableSeqEquals(_values, other._values);
+  }
+
+  @override
+  int get hashCode => Object.hash(Object.hashAll(_keys), Object.hashAll(_values));
+
+  @override
+  String toString() {
+    final b = StringBuffer('{');
+    for (var i = 0; i < _keys.length; i++) {
+      if (i > 0) b.write(', ');
+      b.write('${_keys[i]}=${_values[i]}');
+    }
+    b.write('}');
+    return b.toString();
+  }
+
+  List<K> keys() => List<K>.from(_keys);
+
+  List<V> values() => List<V>.from(_values);
+
+  void set_(K key, V value) {
+    final idx = _locate(key);
+    if (idx < _keys.length && _compare(_keys[idx], key) == 0) {
+      _values[idx] = value;
+    } else {
+      _keys.insert(idx, key);
+      _values.insert(idx, value);
+    }
+  }
+
+  int _locate(K key) {
+    var lo = 0;
+    var hi = _keys.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      final ord = _compare(_keys[mid], key);
+      if (ord == 0) return mid;
+      if (ord < 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return -1;
+  }
+}
+
+class SortedMapTableBuilder<K, V> {
+  final List<K> _keys;
+  final List<V> _values;
+  final SortedTableCompare<K> _compare;
+
+  SortedMapTableBuilder(this._keys, this._values, this._compare);
+
+  void put(K key, V value) {
+    _keys.add(key);
+    _values.add(value);
+  }
+
+  void set(K key, V value) => put(key, value);
+
+  V? get_(K key) {
+    for (var i = _keys.length - 1; i >= 0; i--) {
+      if (_compare(_keys[i], key) == 0) return _values[i];
+    }
+    return null;
+  }
+
+  int size() => _keys.length;
+
+  SortedMapTable<K, V> build() {
+    final order = List<int>.generate(_keys.length, (i) => i);
+    order.sort((a, b) {
+      final cmp = _compare(_keys[a], _keys[b]);
+      return cmp != 0 ? cmp : a.compareTo(b);
+    });
+    final outKeys = <K>[];
+    final outValues = <V>[];
+    for (final idx in order) {
+      final k = _keys[idx];
+      final v = _values[idx];
+      if (outKeys.isNotEmpty && _compare(outKeys.last, k) == 0) {
+        outValues[outValues.length - 1] = v;
+      } else {
+        outKeys.add(k);
+        outValues.add(v);
+      }
+    }
+    return SortedMapTable<K, V>(outKeys, outValues, _compare);
+  }
+}
+
+class SortedSetTable<K> {
+  final List<K> _keys;
+  final SortedTableCompare<K> _compare;
+
+  SortedSetTable(this._keys, this._compare);
+
+  bool has(K key) => _locate(key) >= 0;
+
+  bool contains(K key) => has(key);
+
+  int size() => _keys.length;
+
+  K at(int index) => _keys[index];
+
+  List<K> toArray() => List<K>.from(_keys);
+
+  bool contentEquals(SortedSetTable<K> other) {
+    if (size() != other.size()) return false;
+    for (var i = 0; i < _keys.length; i++) {
+      if (_keys[i] != other._keys[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SortedSetTable<K> &&
+        _sortedTableSeqEquals(_keys, other._keys);
+  }
+
+  @override
+  int get hashCode => Object.hashAll(_keys);
+
+  @override
+  String toString() {
+    final b = StringBuffer('{');
+    for (var i = 0; i < _keys.length; i++) {
+      if (i > 0) b.write(', ');
+      b.write('${_keys[i]}');
+    }
+    b.write('}');
+    return b.toString();
+  }
+
+  int _locate(K key) {
+    var lo = 0;
+    var hi = _keys.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      final ord = _compare(_keys[mid], key);
+      if (ord == 0) return mid;
+      if (ord < 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return -1;
+  }
+}
+
+class SortedSetTableBuilder<K> {
+  final List<K> _keys;
+  final SortedTableCompare<K> _compare;
+
+  SortedSetTableBuilder(this._keys, this._compare);
+
+  void add(K key) {
+    _keys.add(key);
+  }
+
+  void put(K key) => add(key);
+
+  int size() => _keys.length;
+
+  SortedSetTable<K> build() {
+    final order = List<int>.generate(_keys.length, (i) => i);
+    order.sort((a, b) {
+      final cmp = _compare(_keys[a], _keys[b]);
+      return cmp != 0 ? cmp : a.compareTo(b);
+    });
+    final outKeys = <K>[];
+    for (final idx in order) {
+      final k = _keys[idx];
+      if (outKeys.isEmpty || _compare(outKeys.last, k) != 0) {
+        outKeys.add(k);
+      }
+    }
+    return SortedSetTable<K>(outKeys, _compare);
   }
 }
 

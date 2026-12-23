@@ -134,6 +134,10 @@ class DartType {
 			case TEnum(fullName, params):
 				if (isStdResultEnum(fullName) && params.length == 2) {
 					runtimeTypeRef("BoringResult", params);
+				} else if (fullName == "std.UStringFault" || fullName == "UStringFault") {
+					imports.runtime("UStringFault");
+					var prefix = imports.runtimePrefix();
+					prefix.length > 0 ? prefix + ".UStringFault" : "UStringFault";
 				} else if (fullName == "std.FsError") {
 					"String";
 				} else {
@@ -211,13 +215,13 @@ class DartType {
 				"List<int>";
 			case "std.HashMap" if (params.length == 2):
 				"Map<" + of(params[0]) + ", " + of(params[1]) + ">";
-			case "std.SortedMap" if (params.length == 2):
+			case "std.SortedMap", "runtime.SortedMapTable", "SortedMapTable" if (params.length == 2):
 				runtimeTypeRef("SortedMapTable", params);
-			case "std.SortedMapBuilder" if (params.length == 2):
+			case "std.SortedMapBuilder", "runtime.SortedMapTableBuilder", "SortedMapTableBuilder" if (params.length == 2):
 				runtimeTypeRef("SortedMapTableBuilder", params);
-			case "std.SortedSet" if (params.length == 1):
+			case "std.SortedSet", "runtime.SortedSetTable", "SortedSetTable" if (params.length == 1):
 				runtimeTypeRef("SortedSetTable", params);
-			case "std.SortedSetBuilder" if (params.length == 1):
+			case "std.SortedSetBuilder", "runtime.SortedSetTableBuilder", "SortedSetTableBuilder" if (params.length == 1):
 				runtimeTypeRef("SortedSetTableBuilder", params);
 			case _:
 				var modName = moduleOf(fullName);
@@ -242,6 +246,10 @@ class DartType {
 	 * A type of the runtime library with its arguments applied.
 	 */
 	function runtimeTypeRef(name:String, params:Array<IrType>):String {
+		var rtKey = (name == "SortedMapTable" || name == "SortedMapTableBuilder" || name == "SortedSetTable" || name == "SortedSetTableBuilder")
+			? "SortedTable"
+			: name;
+		imports.runtime(rtKey);
 		var prefix = imports.runtimePrefix();
 		var head = prefix.length > 0 ? prefix + "." + name : name;
 		var renderedParams:Array<String> = [];
@@ -315,7 +323,7 @@ class DartType {
 		}
 		return switch (IrQueries.follow(t, symtab)) {
 			case TNull(inner): isListType(inner, symtab);
-			case TClass(fullName, _): fullName == "Array";
+			case TClass(fullName, _): fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray";
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
 					isListType(params[0], symtab);
@@ -347,11 +355,11 @@ class DartType {
 	}
 
 	public static function isValueTypeAbstract(abs:IrAbstractDecl):Bool {
-		return IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(abs.meta, ":valueType");
+		return IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(abs.meta, "valueType") || IrView.hasMeta(abs.meta, ":valueType");
 	}
 
 	public static function isValueTypeClass(cls:IrClassDecl):Bool {
-		return IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(cls.meta, ":valueType");
+		return IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(cls.meta, "valueType") || IrView.hasMeta(cls.meta, ":valueType");
 	}
 
 	public static function classifyKey(t:Null<IrType>, symtab:IrSymtab, ctx:CompileContext):KeyDomain {

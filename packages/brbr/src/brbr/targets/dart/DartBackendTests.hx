@@ -1,5 +1,6 @@
 package brbr.targets.dart;
 
+import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrConst;
@@ -49,9 +50,20 @@ class DartBackendTests {
 		testStdlibLowerings();
 		testCrossModuleImports();
 		testPackageDependencies();
+		testSortedTableRuntimeAndBuilders();
+		testBooleanComparisonUsesTernary();
+		testMathMinMaxFloatToDouble();
+		testStdIsOfTypeAndTypeEnumBuiltins();
+		testResultEnumIndexAndInterfaceMemberNames();
 		testDartTestBinding();
 		testNominalTypedefsEmission();
 		testArrayMethodsLowering();
+		testForInIteratorAndFloatDotAndEnumKeywords();
+		testBirMetaColonlessAllowAndExternImportSkip();
+		testPropertyAccessorsAndVirtualStdlibLowering();
+		testSortedTableQualifiedStaticCompare();
+		testTestFailAndNullableGuardsAndComprehensions();
+		testValueTypeCollidingRepFieldAndNestedCtorBlock();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -456,7 +468,7 @@ class DartBackendTests {
 			TEnum("std.Result.Result", [intTy, TString])
 		);
 		var okText = expr.rawExpression(okCall);
-		assert(okText == "runtime.BoringOk(42)", "Result.Ok lowers to runtime.BoringOk(42), got: " + okText);
+		assert(okText == "runtime.BoringOk<int, String>(42)", "Result.Ok lowers to runtime.BoringOk<int, String>(42), got: " + okText);
 		assert(imports.usesRuntime(), "Result.Ok marks runtime import used");
 	}
 
@@ -607,5 +619,424 @@ class DartBackendTests {
 		);
 		var shiftOut = expr.rawExpression(shiftCall);
 		assert(shiftOut == "(() { final _a = a; return _a.isEmpty ? null : _a.removeAt(0); })()", "Array.shift guards empty list, got: " + shiftOut);
+	}
+
+	static function testSortedTableRuntimeAndBuilders():Void {
+		var rt = DartRuntime.SOURCE;
+		assert(contains(rt, "class SortedTable {"), "runtime emits SortedTable");
+		assert(contains(rt, "class SortedMapTable<K, V> {"), "runtime emits SortedMapTable");
+		assert(contains(rt, "class SortedMapTableBuilder<K, V> {"), "runtime emits SortedMapTableBuilder");
+		assert(contains(rt, "class SortedSetTable<K> {"), "runtime emits SortedSetTable");
+		assert(contains(rt, "class SortedSetTableBuilder<K> {"), "runtime emits SortedSetTableBuilder");
+		assert(contains(rt, "V? get_(K key) => get(key);"), "SortedMapTable provides get_ alias");
+		assert(contains(rt, "void put(K key) => add(key);"), "SortedSetTableBuilder provides put alias");
+		assert(!contains(rt, "_sortedTableCompareInts"), "runtime omits unused comparator helper");
+
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Tbl", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var mapBuilderTy = TClass("std.SortedMapBuilder", [TString, TInt(32)]);
+		var mapBuilderCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), mapBuilderTy), "builder", true), mapBuilderTy), []),
+			mapBuilderTy
+		);
+		var mapOut = expr.rawExpression(mapBuilderCall);
+		assert(contains(mapOut, "runtime.SortedTable.mapBuilder<String, int>"), "SortedMap.builder emits typed runtime call, got: " + mapOut);
+
+		var setBuilderTy = TClass("std.SortedSetBuilder", [TInt(32)]);
+		var setBuilderCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedSet"), setBuilderTy), "builder", true), setBuilderTy), []),
+			setBuilderTy
+		);
+		var setOut = expr.rawExpression(setBuilderCall);
+		assert(contains(setOut, "runtime.SortedTable.setBuilder<int>"), "SortedSet.builder emits typed runtime call, got: " + setOut);
+	}
+
+	static function testBooleanComparisonUsesTernary():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Cmp", ctx);
+		var view = mkEmptyView([]);
+		var cmp = DartComparisonPlan.comparatorForType(TBool, imports, view, ctx);
+		assert(cmp == "(left, right) => (left == right) ? 0 : (left ? 1 : -1)", "TBool comparator avoids compareTo, got: " + cmp);
+	}
+
+	static function testMathMinMaxFloatToDouble():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.MathCase", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var fltTy = TFloat(FRNone);
+		var a = mkExpr(ELocal(mkVar(1, "a", fltTy)), fltTy);
+		var b = mkExpr(ELocal(mkVar(2, "b", TInt(32))), TInt(32));
+		var minCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), fltTy), "min", true), fltTy), [a, b]),
+			fltTy
+		);
+		var maxCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), fltTy), "max", true), fltTy), [a, b]),
+			fltTy
+		);
+		assert(expr.rawExpression(minCall) == "math.min(a, b).toDouble()", "Math.min float returns double");
+		assert(expr.rawExpression(maxCall) == "math.max(a, b).toDouble()", "Math.max float returns double");
+	}
+
+	static function testStdIsOfTypeAndTypeEnumBuiltins():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.TypeCase", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var x = mkExpr(ELocal(mkVar(1, "x", TClass("Object", []))), TClass("Object", []));
+		var t = mkExpr(ETypeExpr("String"), TClass("String", []));
+		var isCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), TBool), "isOfType", true), TBool), [x, t]),
+			TBool
+		);
+		assert(expr.rawExpression(isCall) == "(x is String)", "Std.isOfType emits Dart is-check");
+
+		var enumVal = mkExpr(ELocal(mkVar(2, "e", TEnum("demo.Color", []))), TEnum("demo.Color", []));
+		var ctorCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TString), "enumConstructor", true), TString), [enumVal]),
+			TString
+		);
+		assert(contains(expr.rawExpression(ctorCall), "runtimeType.toString()") || contains(expr.rawExpression(ctorCall), ".name"), "Type.enumConstructor emits Dart enum name");
+
+		var allCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TClass("Array", [TEnum("demo.Color", [])])), "allEnums", true), TClass("Array", [TEnum("demo.Color", [])])), [mkExpr(ETypeExpr("demo.Color"), TEnum("demo.Color", []))]),
+			TClass("Array", [TEnum("demo.Color", [])])
+		);
+		assert(endsWith(expr.rawExpression(allCall), ".values"), "Type.allEnums emits .values");
+	}
+
+	static function testResultEnumIndexAndInterfaceMemberNames():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Res", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var resVar = mkExpr(ELocal(mkVar(1, "r", resTy)), resTy);
+		var idxOut = expr.rawExpression(mkExpr(EEnumIndex(resVar), TInt(32)));
+		assert(idxOut == "(r is runtime.BoringOk ? 0 : 1)", "EEnumIndex on std.Result lowers to is BoringOk, got: " + idxOut);
+
+		var privIfaceField:IrField = {
+			name: "resolve",
+			ty: TString,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 0,
+			isPublic: false,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			meta: [],
+			span: span(0, 1)
+		};
+		assert(DartDecl.dartInterfaceMemberName(privIfaceField) == "resolve", "interface member names stay public in Dart");
+	}
+
+	static function testForInIteratorAndFloatDotAndEnumKeywords():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.PassTwo", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		// Trailing dot float literal -> 0.0
+		var dotFloat = expr.rawExpression(mkExpr(EConst(ICFloat("0.")), TFloat(FRNone)));
+		assert(dotFloat == "0.0", "trailing dot float literal emits 0.0, got: " + dotFloat);
+
+		// ReadOnlyArray<String> with underlying Array<T> prefers instantiated String
+		var roStr = TAbstract("std.ReadOnlyArray", [TString], TClass("Array", [TParam({name: "T", ownerId: 99, constraints: []})]));
+		var newArr = mkExpr(ENew("Array", [TParam({name: "T", ownerId: 99, constraints: []})], []), roStr);
+		var arrOut = expr.rawExpression(newArr);
+		assert(arrOut == "<String>[]", "ReadOnlyArray<String> new Array emits <String>[], got: " + arrOut);
+
+		// EWhile(x.iterator(), { var z; use(z); }) emits Dart for-in loop
+		var listTy = TClass("Array", [TString]);
+		var itemsVar = mkVar(10, "items", listTy);
+		var zVar = mkVar(11, "z", TString);
+		var sinkVar = mkVar(12, "sink", TFn([{name: "v", ty: TString, isOptional: false}], TVoid));
+		var iterCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(itemsVar), listTy), "iterator", false), TFn([], listTy)), []),
+			TBool
+		);
+		var bodyBlock = mkExpr(EBlock([
+			mkExpr(EVar(zVar, null), TVoid),
+			mkExpr(ECall(mkExpr(ELocal(sinkVar), TFn([{name: "v", ty: TString, isOptional: false}], TVoid)), [mkExpr(ELocal(zVar), TString)]), TVoid)
+		]), TVoid);
+		var loopText = expr.topLevelStatements(mkExpr(EWhile(iterCall, bodyBlock, false), TVoid));
+		assert(contains(loopText, "for (final z in items)"), "EWhile iterator pattern emits Dart for-in loop, got: " + loopText);
+		assert(!contains(loopText, "String z;"), "for-in loop removes uninitialized loop var decl");
+	}
+
+	static function testBirMetaColonlessAllowAndExternImportSkip():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.MetaCheck", ctx);
+		assert(imports.value("__extern__", "helper") == "", "__extern__ module is never imported");
+
+		var allowField:IrField = {
+			name: "maxFloat",
+			ty: TFloat(FRNone),
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 0,
+			isPublic: false,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			meta: [{name: "allow", params: []}],
+			span: span(0, 1)
+		};
+		assert(DartDecl.dartMemberName(allowField) == "maxFloat", "colonless BIR allow metadata keeps member accessible across Dart libraries");
+	}
+
+	static function testPropertyAccessorsAndVirtualStdlibLowering():Void {
+		var getterField:IrField = {
+			name: "get_strategyName",
+			ty: TString,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 0,
+			isPublic: false,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			meta: [],
+			span: span(0, 1)
+		};
+		assert(DartDecl.dartMemberName(getterField) == "get_strategyName", "private get_ accessor keeps public Dart name to match interfaces");
+
+		var setterField:IrField = {
+			name: "set_value",
+			ty: TVoid,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 1,
+			isPublic: false,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			meta: [],
+			span: span(0, 1)
+		};
+		assert(DartDecl.dartMemberName(setterField) == "set_value", "private set_ accessor keeps public Dart name to match interfaces");
+
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.VirtStd", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var countCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UStringRT"), TString), "count", true), TInt(32)), [mkExpr(EConst(ICString("hi")), TString)]),
+			TInt(32)
+		);
+		assert(expr.rawExpression(countCall) == "runtime.uStringCount('hi')", "UStringRT.count lowers to runtime.uStringCount");
+		assert(contains(DartRuntime.SOURCE, "int uStringCount(String s)"), "DartRuntime provides uStringCount");
+		assert(contains(DartRuntime.SOURCE, "void set_(K key, V value)"), "SortedMapTable provides set_");
+
+		var makeDirsCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), TString), "makeDirs", true), TVoid), [mkExpr(EConst(ICString("out")), TString)]),
+			TVoid
+		);
+		assert(expr.rawExpression(makeDirsCall) == "platform_host.fsCreateDirectory('out')", "Fs.makeDirs lowers to platform_host.fsCreateDirectory");
+
+		var mapTy = TClass("std.SortedMap", [TString, TInt(32)]);
+		var newMap = mkExpr(ENew("std.SortedMap", [TString, TInt(32)], []), mapTy);
+		assert(contains(expr.rawExpression(newMap), "runtime.SortedTable.mapBuilder<String, int>"), "new SortedMap lowers to runtime.SortedTable.mapBuilder");
+	}
+
+	static function testSortedTableQualifiedStaticCompare():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.SortCmp", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var fq = mkExpr(ETypeExpr("runtime.SortedTable.compareStrings"), TError);
+		assert(expr.rawExpression(fq) == "runtime.SortedTable.compareStrings", "runtime.SortedTable.compareStrings stays qualified");
+
+		var bare = mkExpr(ETypeExpr("SortedTable.compareStrings"), TError);
+		assert(expr.rawExpression(bare) == "runtime.SortedTable.compareStrings", "SortedTable.compareStrings qualifies with runtime prefix");
+	}
+
+	static function testTestFailAndNullableGuardsAndComprehensions():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Pass6Guards", ctx);
+		var view = mkEmptyView([]);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var failCall = mkExpr(
+			ECall(mkExpr(ETypeExpr("Test.fail"), TError), [mkExpr(EConst(ICString("boom")), TString)]),
+			TVoid
+		);
+		assert(expr.rawExpression(failCall) == "throw StateError('boom')", "Test.fail lowers to throw StateError");
+
+		var nullBool = mkVar(1, "flag", TNull(TBool));
+		var boolAnd = mkExpr(EBinOp(BOBoolAnd, mkExpr(ELocal(nullBool), TNull(TBool)), mkExpr(EConst(ICBool(true)), TBool)), TBool);
+		assert(contains(expr.rawExpression(boolAnd), "== true"), "nullable bool in && gets == true guard");
+
+		var nullIdx = mkVar(2, "idx", TNull(TInt(32)));
+		var arr = mkVar(3, "items", TClass("Array", [TInt(32)]));
+		var idxExpr = mkExpr(EArray(mkExpr(ELocal(arr), arr.ty), mkExpr(ELocal(nullIdx), nullIdx.ty)), TInt(32));
+		assert(expr.rawExpression(idxExpr) == "items[(idx)!]", "nullable array index gets ! assertion");
+
+		var iterV = mkVar(4, "i", TInt(32));
+		var comp = mkExpr(
+			EArrayDecl([
+				mkExpr(
+					ERangeFor(iterV, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(3)), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))),
+					TVoid
+				)
+			]),
+			TClass("Array", [TInt(32)])
+		);
+		var compOut = expr.rawExpression(comp);
+		assert(contains(compOut, "<int>[]") && contains(compOut, ".add(0)"), "array comprehension emits typed list builder IIFE, got: " + compOut);
+
+		var tern = mkExpr(
+			EIf(mkExpr(EConst(ICBool(true)), TBool), mkExpr(EConst(ICFloat("1.5")), TFloat(FRNone)), mkExpr(EConst(ICInt(0)), TInt(32))),
+			TFloat(FRNone)
+		);
+		assert(contains(expr.rawExpression(tern), "0.0"), "int branch in float ternary widens to double");
+	}
+
+	static function testValueTypeCollidingRepFieldAndNestedCtorBlock():Void {
+		var absTy = TAbstract("demo.Metric", [], TFloat(FRNone));
+		var implCls:IrClassDecl = {
+			typeId: 10,
+			fullName: "demo._Metric.Metric_Impl_",
+			pack: ["demo", "_Metric"],
+			name: "Metric_Impl_",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRValueType,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "_new",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: true,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "count", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone)),
+					kind: IFKMethod({
+						args: [mkVar(1, "count", TFloat(FRNone))],
+						retTy: TFloat(FRNone),
+						body: null,
+						span: span(0, 1)
+					}),
+					init: null,
+					declOrder: 0,
+					span: span(0, 1)
+				},
+				{
+					name: "count",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "this", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone)),
+					kind: IFKMethod({
+						args: [mkVar(2, "this", TFloat(FRNone))],
+						retTy: TFloat(FRNone),
+						body: null,
+						span: span(0, 2)
+					}),
+					init: null,
+					declOrder: 1,
+					span: span(0, 2)
+				}
+			],
+			declOrder: 1,
+			span: span(0, 1)
+		};
+		var absDecl:IrAbstractDecl = {
+			typeId: 11,
+			fullName: "demo.Metric",
+			pack: ["demo"],
+			name: "Metric",
+			meta: [],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			reprRole: RRValueType,
+			capFlags: 0,
+			typeParams: [],
+			underlying: TFloat(FRNone),
+			fromTypes: [],
+			toTypes: [],
+			implFullName: "demo._Metric.Metric_Impl_",
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var ctx = mkCtx();
+		var view = mkEmptyView([
+			{name: "demo.Metric", fileIdx: 0, filePath: "demo/Metric.hx", imports: [], decls: [IDAbstract(absDecl), IDClass(implCls)], dataTables: [], span: span(0, 1)},
+			{name: "demo.Caller", fileIdx: 0, filePath: "demo/Caller.hx", imports: [], decls: [], dataTables: [], span: span(0, 1)}
+		]);
+		var imports = new DartImports("demo.Caller", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+
+		var aVar = mkVar(10, "a", absTy);
+		var bVar = mkVar(11, "b", absTy);
+		var thisVar = mkVar(12, "this", TFloat(FRNone), true);
+		var countVar = mkVar(13, "count", TFloat(FRNone));
+		var addInit = mkExpr(EBinOp(BOAdd, mkExpr(ELocal(aVar), TFloat(FRNone)), mkExpr(ELocal(bVar), TFloat(FRNone))), TFloat(FRNone));
+		var innerCtor = mkExpr(
+			EBlock([
+				mkExpr(EVar(thisVar, null), TVoid),
+				mkExpr(EVar(countVar, addInit), TVoid),
+				mkExpr(EBinOp(BOAssign, mkExpr(ELocal(thisVar), TFloat(FRNone)), mkExpr(ELocal(countVar), TFloat(FRNone))), TFloat(FRNone)),
+				mkExpr(ELocal(thisVar), absTy)
+			]),
+			absTy
+		);
+		var outerBlock = mkExpr(
+			EBlock([
+				mkExpr(EVar(aVar, mkExpr(EConst(ICFloat("2.0")), absTy)), TVoid),
+				mkExpr(EVar(bVar, mkExpr(EConst(ICFloat("3.0")), absTy)), TVoid),
+				innerCtor
+			]),
+			absTy
+		);
+		var emitted = expr.rawExpression(outerBlock);
+		assert(contains(emitted, ".representation"), "cross-module colliding rep field resolves to .representation, got: " + emitted);
+		assert(!contains(emitted, ".value"), "cross-module colliding rep field does not fall back to .value, got: " + emitted);
+		assert(contains(emitted, "return metric.Metric(") || contains(emitted, "return Metric("), "nested value-type ctor block is wrapped on return, got: " + emitted);
+	}
+
+	static function endsWith(s:String, suffix:String):Bool {
+		return s.length >= suffix.length && s.substr(s.length - suffix.length) == suffix;
 	}
 }
