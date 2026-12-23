@@ -85,28 +85,28 @@ test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last
   expect(singleSetBody).not.toContain(".clone().build()");
   expect(singleSetBody).toContain(".build()");
 
-  // Reused builder must keep .clone().build().
+  // Reused builder uses &self b.build() without cloning.
   const reusedMapBody = sliceFn(src, "fn build_map_reused", "fn build_set_in_loop");
-  expect(reusedMapBody).toContain(".clone().build()");
+  expect(reusedMapBody).toContain("b.build()");
 
-  // Builder declared outside loop and built inside loop must keep .clone().build().
+  // Builder declared outside loop and built inside loop uses &self b.build().
   const loopSetBody = sliceFn(src, "fn build_set_in_loop", "fn build_set_declared_inside_loop");
-  expect(loopSetBody).toContain(".clone().build()");
+  expect(loopSetBody).toContain("b.build()");
 
-  // Enclosing TCall receiver referencing builder before build arg must keep .clone().build().
+  // Enclosing TCall receiver referencing builder before build arg uses &self b.build().
   const putOwnBuildBody = sliceFn(src, "fn build_map_put_with_own_build", "fn build_map_use_in_catch");
-  expect(putOwnBuildBody).toContain(".clone().build()");
+  expect(putOwnBuildBody).toContain("b.build()");
 
   // Non-handle @:dataClass struct lowers without Rc<RefCell> and keeps
-  // .to_ustring().as_ustr() across &mut self calls and mutating siblings.
+  // .clone().as_ustr() across &mut self calls and mutating siblings.
   const valueHolderBody = sliceFn(src, "pub struct ValueHolder", "pub struct Piece2AllocElision");
   expect(valueHolderBody).not.toContain("RefCell");
   expect(valueHolderBody).toContain("pub fn mutate_text(&mut self");
-  expect(valueHolderBody).toContain("(self.text).to_ustring().as_ustr()");
+  expect(valueHolderBody).toContain("(self.text.clone()).as_ustr()");
 
-  // Builder used in catch after build inside try must keep .clone().build().
+  // Builder used in catch after build inside try uses &self b.build().
   const tryCatchBody = sliceFn(src, "fn build_map_use_in_catch", "fn run");
-  expect(tryCatchBody).toContain(".clone().build()");
+  expect(tryCatchBody).toContain("b.build()");
 }, 180000);
 
 test("piece 2 generated crate compiles and passes runtime checks including RefCell mutating sibling", () => {

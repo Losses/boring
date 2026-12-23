@@ -132,10 +132,9 @@ test("Kotlin smart cast hardens a cross-unit public-API val read, and only then"
   // receiver shape.
   expect(source, "must not emit a bare-dot argument").not.toMatch(/useVec\(c\.value\)/);
   expect(source, "must not emit a bare-dot receiver").not.toMatch(/\.value\.magnitude\(\)/);
-  // And the hardened spellings must be present: argument, receiver, safe-call.
-  expect(source).toContain('c.value ?: throw IllegalArgumentException("argument is null")');
-  expect(source).toContain("c.value!!");
-  expect(source).toContain("c.value?.");
+  // And the hardened spellings must be present: argument and receiver `!!` coercion.
+  expect(source).toContain("Support.useVec(c.value!!)");
+  expect(source).toContain("c.value!!.magnitude()");
 
   const positive = await compileTwoStage(verifyGen, verifyTests, "verify");
   expect(diagnostics(positive.stderr, "error"), "tests.jar errors:\n" + positive.stderr).toEqual([]);

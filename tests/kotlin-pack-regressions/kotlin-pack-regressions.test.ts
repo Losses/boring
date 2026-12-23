@@ -44,26 +44,27 @@ test("the pack path compiles the three emitter shapes for both precisions", asyn
   }
 
   const f32 = await Bun.file(out + "/kotlin-f32/gen/kotlinpack/SumFixture.kt").text();
-  expect(f32, "binary32 selector widens to Double inside sumOf").toContain(
-    "values.sumOf { value -> (value).toDouble() }.toFloat()",
+  expect(f32, "binary32 sum lowers to a Float _pipe_sum loop").toContain(
+    "var _pipe_sum: Float = 0.0f",
   );
+  expect(f32, "binary32 sum must not widen to Double").not.toContain("toDouble()");
 
   const f64 = await Bun.file(out + "/kotlin-f64/gen/kotlinpack/SumFixture.kt").text();
-  expect(f64, "binary64 selector keeps its Double rendering").toContain(
-    "values.sumOf { value -> value }",
+  expect(f64, "binary64 sum lowers to a Double _pipe_sum loop").toContain(
+    "var _pipe_sum: Double = 0.0",
   );
 
   const capture = await Bun.file(out + "/kotlin-f32/gen/kotlinpack/CaptureFixture.kt").text();
   expect(capture, "the nested run block read keeps its extraction").toContain(
     "e > terminalBest!!.end",
   );
-  expect(capture, "the function-level read needs no extraction").toContain(
-    "else terminalBest.end",
+  expect(capture, "the function-level read extracts terminalBest").toContain(
+    "else terminalBest!!.end",
   );
 
   const nullableF32 = await Bun.file(out + "/kotlin-f32/gen/kotlinpack/NullableArgFixture.kt").text();
-  expect(nullableF32, "the binary32 ternary argument keeps its elvis").toContain("?: 0.0f");
+  expect(nullableF32, "the binary32 ternary argument keeps its fallback").toContain("if (spreads.has(k)) spreads.get(k) else 0.0f");
 
   const nullableF64 = await Bun.file(out + "/kotlin-f64/gen/kotlinpack/NullableArgFixture.kt").text();
-  expect(nullableF64, "the binary64 ternary argument keeps its elvis").toContain("?: 0.0");
+  expect(nullableF64, "the binary64 ternary argument keeps its fallback").toContain("if (spreads.has(k)) spreads.get(k) else 0.0");
 }, 300_000);

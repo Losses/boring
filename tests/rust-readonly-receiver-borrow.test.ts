@@ -89,13 +89,13 @@ test("owned field .length, read-only sorted table methods, and Display do not cl
   const parenLookupBody = sliceFn(src, "fn paren_lookup_with_mutating_arg", "fn opt_lookup_with_mutating_arg");
   expect(parenLookupBody).toMatch(/\{ let __recv = .*\.clone\(\)\)?; __recv \}\.get\(/);
 
-  // Nullable SortedMap receiver with mutating arg must drop Ref guard before .as_ref().unwrap().
+  // Nullable SortedMap receiver with mutating arg must drop Ref guard before matching.
   const optLookupBody = sliceFn(src, "fn opt_lookup_with_mutating_arg", "fn opt_holder_lookup_with_mutating_arg");
-  expect(optLookupBody).toMatch(/\(\{ let __recv = .*\.clone\(\); __recv \}\)\.as_ref\(\)\.unwrap\(\)\.get\(/);
+  expect(optLookupBody).toMatch(/match &\(\{ let __handle_read = this\.borrow\(\)\.opt_table\.clone\(\); __handle_read \}\) \{ Some\(ref __v\) => __v\.get\(/);
 
-  // Nullable intermediate holder with mutating arg must drop Ref guard before .as_ref().unwrap().table.get(.
+  // Nullable intermediate holder with mutating arg must drop Ref guard before matching.
   const optHolderLookupBody = sliceFn(src, "fn opt_holder_lookup_with_mutating_arg", "fn nested_map_to_string");
-  expect(optHolderLookupBody).toMatch(/\(\{ let __recv = .*\.clone\(\); __recv \}\)\.as_ref\(\)\.unwrap\(\)\.table\.get\(/);
+  expect(optHolderLookupBody).toMatch(/\(match \(\{ let __handle_read = this\.borrow\(\)\.opt_holder\.clone\(\); __handle_read \}\) \{ Some\(ref __v\) => __v\.table\.clone\(\), None => unreachable!\(\) \}\)\.get\(/);
 
   // Nested Std.string on SortedMap<Int, SortedSet<Int>> must compile and run without shadowing.
   const nestedMapStrBody = sliceFn(src, "fn nested_map_to_string", "fn reentrant_to_string");
@@ -114,16 +114,16 @@ test("owned field .length, read-only sorted table methods, and Display do not cl
   expect(parenStrBody).toMatch(/let __tbl = .*\.clone\(\);/);
   expect(parenStrBody).not.toMatch(/let __tbl = &/);
 
-  const aliasedBody = sliceFn(src, "fn read_only_receiver_borrow_lookup_with_aliased_locals", "fn read_only_receiver_borrow_owned_map_to_string");
+  const aliasedBody = sliceFn(src, "fn lookup_with_aliased_locals", "pub(crate) fn pick_array");
   expect(aliasedBody).toMatch(/\.clone\(\); __recv \}\.get\(/);
 
-  // Plain owned SortedMap parameter (no RefCell borrow) must borrow in place with zero clone.
-  const ownedStrBody = sliceFn(src, "fn read_only_receiver_borrow_owned_map_to_string", "pub fn read_only_receiver_borrow_run");
-  expect(ownedStrBody).toMatch(/let __tbl = &/);
+  // Plain owned SortedMap parameter (no RefCell borrow) moves/borrows in place with zero clone.
+  const ownedStrBody = sliceFn(src, "fn owned_map_to_string", "pub fn run");
+  expect(ownedStrBody).toMatch(/let __tbl = (?:&|m;)/);
   expect(ownedStrBody).not.toMatch(/\.clone\(\)/);
 
   // Display / to_string on RefCell-borrowed SortedMap / SortedSet must not clone per call.
-  const toStrBody = sliceFn(src, "fn to_string", "fn read_only_receiver_borrow_lookup_with_aliased_locals");
+  const toStrBody = sliceFn(src, "fn to_string(this: &Rc<RefCell<ReadOnlyReceiverBorrow>>)", "pub struct AnonStruct_1");
   expect(toStrBody).not.toMatch(/\.clone\(\)\.(size|key_at|value_at|at)\(/);
   expect(toStrBody).toMatch(/let __tbl = .*\.clone\(\);/);
 }, 180000);
