@@ -462,8 +462,11 @@ class DartCompiler {
 					+ importSpecifier(resolvedTestOut + "/test_host.dart", dartOutput + "/" + rtPath)
 					+ "' as runtime;";
 				var hostSeq = anyTestResidentSeqEq ? "\n\n" + DartDecl.seqEqualsSource() : "";
-				var hostBody = HEADER + "\n" + hostImports + "\n" + StringTools.trim(DartRuntime.TEST_SOURCE) + "\n"
-					+ testResidentParts.join("\n\n") + hostSeq + "\n";
+				var hostRes = testResidentParts.length > 0
+					? testResidentParts.join("\n\n")
+					: StringTools.trim(DartRuntime.DEFAULT_TEST_CORE_SOURCE);
+				var hostBody = HEADER + "\n" + hostImports + "\n" + StringTools.trim(DartRuntime.TEST_SOURCE) + "\n\n"
+					+ hostRes + hostSeq + "\n";
 				sink.write(testRel + "/test_host.dart", hostBody);
 			}
 		}

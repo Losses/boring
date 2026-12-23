@@ -863,4 +863,98 @@ bool run(String id, String name, void Function() body) {
   return failed;
 }
 ";
+
+	/**
+	 * Fallback TestCore implementation emitted into test_host.dart when
+	 * runtime.TestCore is not present in BIR (e.g. standalone packages).
+	 * Matches the canonical signatures used by test_host.dart and generated
+	 * Test.equalsFloat calls without colliding when runtime.TestCore IS present.
+	 */
+	public static final DEFAULT_TEST_CORE_SOURCE = "
+class TestCore {
+  static Never fail(String message) {
+    throw TestFailure(message);
+  }
+
+  static void equalsFloatTolerance(double expected, double actual, double tolerance, String message) {
+    if (expected != actual) {
+      final diff = (expected - actual).abs();
+      if (diff.isNaN || diff > tolerance) {
+        throw TestFailure(
+          _formatCanonicalMessage(
+            _currentTestId,
+            message,
+            runtime.formatFloat(expected),
+            runtime.formatFloat(actual),
+            true,
+          ),
+        );
+      }
+    }
+  }
+
+  static String _hexDigit(int nibble) {
+    return String.fromCharCode(nibble < 10 ? 48 + nibble : 87 + nibble);
+  }
+
+  static String _escapeJson(String s) {
+    final out = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      final code = s.codeUnitAt(i);
+      if (code == 34) {
+        out.write('\\\\\"');
+      } else if (code == 92) {
+        out.write('\\\\\\\\');
+      } else if (code == 10) {
+        out.write('\\\\n');
+      } else if (code == 13) {
+        out.write('\\\\r');
+      } else if (code == 9) {
+        out.write('\\\\t');
+      } else if (code < 32) {
+        out.write('\\\\u');
+        out.write(_hexDigit((code >> 12) & 15));
+        out.write(_hexDigit((code >> 8) & 15));
+        out.write(_hexDigit((code >> 4) & 15));
+        out.write(_hexDigit(code & 15));
+      } else {
+        out.writeCharCode(code);
+      }
+    }
+    return out.toString();
+  }
+
+  static String _formatCanonicalMessage(
+    String id,
+    String message,
+    String expectedStr,
+    String actualStr,
+    bool isEquals,
+  ) {
+    final out = StringBuffer('test failed: ')..write(id);
+    if (message.isNotEmpty) {
+      out.write('\\n  message: ');
+      out.write(message);
+    }
+    if (isEquals) {
+      out.write('\\n  expected: ');
+      out.write(expectedStr);
+      out.write('\\n  actual:   ');
+      out.write(actualStr);
+    }
+    return out.toString();
+  }
+
+  static String resultLine(String id, String name, bool failed, String message) {
+    if (failed) {
+      return '{\"id\":\"' + _escapeJson(id) + '\",\"name\":\"' + _escapeJson(name) + '\",\"verdict\":\"fail\",\"message\":\"' + _escapeJson(message) + '\"}\\n';
+    }
+    return '{\"id\":\"' + _escapeJson(id) + '\",\"name\":\"' + _escapeJson(name) + '\",\"verdict\":\"pass\"}\\n';
+  }
+
+  static String notApplicableLine(String id, String name) {
+    return '{\"id\":\"' + _escapeJson(id) + '\",\"name\":\"' + _escapeJson(name) + '\",\"verdict\":\"not_applicable\"}\\n';
+  }
+}
+";
 }

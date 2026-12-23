@@ -1305,6 +1305,7 @@ class DartDecl {
 	// ------------------------------------------------------------------
 
 	public function testFuncDecl(cls:IrClassDecl, f:IrField, func:IrFunc):Array<String> {
+		exprHooks.assignScopedLocalNames(func);
 		var i = 0;
 		while (i < func.args.length) {
 			exprHooks.reserveName(func.args[i].name);
