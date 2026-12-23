@@ -157,6 +157,7 @@ class TsCompiler {
 		var testResidentParts:Array<String> = [];
 		var anyRuntime = false;
 		var anyRuntimeTest = false;
+		var anySha256 = false;
 
 		var mi = 0;
 		while (mi < modules.length) {
@@ -237,6 +238,9 @@ class TsCompiler {
 
 			if (decl.usesRuntime()) {
 				anyRuntime = true;
+			}
+			if (decl.imports.usesRuntimeSymbol("boringSha256")) {
+				anySha256 = true;
 			}
 			if (decl.usesRuntimeTest()) {
 				anyRuntimeTest = true;
@@ -381,6 +385,9 @@ class TsCompiler {
 		var emittedRuntimePath:Null<String> = null;
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			var rtBody = StringTools.trim(TsRuntime.SOURCE) + "\n";
+			if (anySha256) {
+				rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SHA256_SOURCE) + "\n";
+			}
 			if (residentParts.length > 0) {
 				rtBody = rtBody + residentParts.join("\n\n") + "\n";
 			}

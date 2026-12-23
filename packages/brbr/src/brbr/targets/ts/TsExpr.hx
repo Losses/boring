@@ -4192,8 +4192,8 @@ class TsExpr {
 	function emitSha256Call(methodName:String, args:Array<IrExpr>):Null<String> {
 		return switch (methodName) {
 			case "make" if (args.length == 1):
-				var helper = imports.cryptoHelper("sha256Make", 'function cryptoSha256Make(b: Uint8Array): Uint8Array { return new Uint8Array(crypto.createHash("sha256").update(b).digest()); }');
-				helper + "(" + expr(args[0]) + ")";
+				imports.runtime("boringSha256");
+				"boringSha256(" + expr(args[0]) + ")";
 			case _:
 				null;
 		};

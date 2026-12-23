@@ -51,7 +51,6 @@ class TsImports {
 	final runtimeTestNames:Array<String>;
 	final fsHelpers:Array<FsHelperEntry>;
 	final pathHelpers:Array<FsHelperEntry>;
-	final cryptoHelpers:Array<FsHelperEntry>;
 
 	static final RESIDENT_MODULES:Array<String> = [
 		"runtime.StringTools",
@@ -109,7 +108,6 @@ class TsImports {
 		this.runtimeTestNames = [];
 		this.fsHelpers = [];
 		this.pathHelpers = [];
-		this.cryptoHelpers = [];
 	}
 
 	public static function isResidentModule(module:String):Bool {
@@ -302,6 +300,11 @@ class TsImports {
 		return runtimeNames.length > 0 || runtimeTestNames.length > 0;
 	}
 
+	/** Whether a specific runtime symbol was referenced from this module. */
+	public function usesRuntimeSymbol(name:String):Bool {
+		return runtimeNames.indexOf(name) >= 0;
+	}
+
 	/** Whether any test-entry runtime symbol was referenced. */
 	public function usesRuntimeTest():Bool {
 		return runtimeTestNames.length > 0;
@@ -401,9 +404,6 @@ class TsImports {
 		sortStrings(modules);
 
 		var lines:Array<String> = [];
-		if (cryptoHelpers.length > 0) {
-			lines.push('import * as crypto from "node:crypto";');
-		}
 		if (fsHelpers.length > 0) {
 			lines.push('import * as fs from "node:fs";');
 		}
@@ -527,24 +527,7 @@ class TsImports {
 		return name;
 	}
 
-	/**
-	 * Registers a top-level haxe.crypto.Sha256 lowering for one member and returns its name.
-	 */
-	public function cryptoHelper(member:String, source:String):String {
-		var name = "crypto" + member.charAt(0).toUpperCase() + member.substring(1);
-		var i = 0;
-		while (i < cryptoHelpers.length) {
-			if (cryptoHelpers[i].name == name) {
-				cryptoHelpers[i].source = source;
-				return name;
-			}
-			i = i + 1;
-		}
-		cryptoHelpers.push({name: name, source: source});
-		return name;
-	}
-
-	/** Renders the top-level std.Fs, std.Path, and crypto helper declarations, names sorted. */
+	/** Renders the top-level std.Fs and std.Path helper declarations, names sorted. */
 	public function renderFsHelpers():String {
 		var names:Array<String> = [];
 		var i = 0;
@@ -556,11 +539,6 @@ class TsImports {
 		while (pi < pathHelpers.length) {
 			names.push(pathHelpers[pi].name);
 			pi = pi + 1;
-		}
-		var ci = 0;
-		while (ci < cryptoHelpers.length) {
-			names.push(cryptoHelpers[ci].name);
-			ci = ci + 1;
 		}
 		sortStrings(names);
 		var lines:Array<String> = [];
@@ -771,13 +749,6 @@ class TsImports {
 				return pathHelpers[pi].source;
 			}
 			pi = pi + 1;
-		}
-		var ci = 0;
-		while (ci < cryptoHelpers.length) {
-			if (cryptoHelpers[ci].name == name) {
-				return cryptoHelpers[ci].source;
-			}
-			ci = ci + 1;
 		}
 		return null;
 	}
