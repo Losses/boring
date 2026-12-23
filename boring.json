@@ -4521,8 +4521,6 @@
       "sourceSet": "haxe",
       "haxeArgs": [
         "-cp",
-        "tests/haxe",
-        "-cp",
         "packages/test/build-stubs",
         "--macro",
         "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
@@ -4537,6 +4535,8 @@
       ],
       "build": {
         "args": [
+          "-cp",
+          "packages/test/build-stubs",
           "--macro",
           "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
           "-D",
@@ -4682,8 +4682,6 @@
       "compare": false,
       "haxeArgs": [
         "-cp",
-        "tests/haxe",
-        "-cp",
         "packages/test/build-stubs",
         "--macro",
         "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
@@ -4700,6 +4698,8 @@
       ],
       "build": {
         "args": [
+          "-cp",
+          "packages/test/build-stubs",
           "--macro",
           "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
           "-D",
