@@ -368,7 +368,7 @@ class KotlinCompiler {
 				var urec = records[ui];
 				if (!packageDeps.provides(urec.moduleName, ctx) && urec.parts.length > 0) {
 					if (!(state.isOutOfScopeGuaranteedStd(urec.moduleName) && !state.isShimUsed(urec.moduleName))) {
-						var lane = (urec.isTest && testOutput != null && testOutput != "") ? "test" : "main";
+						var lane = (urec.isTest && testOutput != null && testOutput != "") ? "tests" : "main";
 						unitLines.push(urec.moduleName + "\t" + lane);
 					}
 				}

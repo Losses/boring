@@ -3919,6 +3919,10 @@ class TsExpr {
 		return switch (methodName) {
 			case "get" if (args.length == 1):
 				"(process.env[" + expr(args[0]) + "] ?? null)";
+			case "set" if (args.length == 2):
+				"(process.env[" + expr(args[0]) + "] = " + expr(args[1]) + ")";
+			case "remove" if (args.length == 1):
+				"delete process.env[" + expr(args[0]) + "]";
 			case _:
 				null;
 		};
