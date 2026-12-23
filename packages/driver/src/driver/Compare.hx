@@ -7,7 +7,7 @@ import registry.JsonException;
 import std.Console;
 import std.Path;
 import std.Process;
-#if (ts_output || kotlin_output || rust_output || swift_output || dart_output)
+#if !js
 import std.Fs;
 #else
 import js.Syntax;
@@ -15,7 +15,7 @@ import js.Syntax;
 
 class Compare {
     static function exists(path:String):Bool {
-        #if (ts_output || kotlin_output || rust_output || swift_output || dart_output)
+        #if !js
         return Fs.exists(path);
         #else
         return Syntax.code("require('fs').existsSync({0})", path);
@@ -23,7 +23,7 @@ class Compare {
     }
 
     static function readFile(path:String):String {
-        #if (ts_output || kotlin_output || rust_output || swift_output || dart_output)
+        #if !js
         var text = "";
         var failure:Null<std.FsError> = null;
         switch (Fs.readText(path)) {
