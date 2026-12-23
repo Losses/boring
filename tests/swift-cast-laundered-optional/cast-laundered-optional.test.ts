@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression for the cast-laundered optional ternary arm
@@ -24,15 +25,23 @@ const moduleFile = `${generated}/litcast/LitCastOptionalOps.swift`;
 test("a null-guarded ternary arm laundered by a transparent cast unwraps", async () => {
   await Bun.$`mkdir -p ${out}`;
 
-  const generate = Bun.spawnSync(
-    ["haxe", "tests/swift-cast-laundered-optional/swift.hxml", "-D", `swift-output=${generated}`],
-    { cwd: root, stdout: "pipe", stderr: "pipe" },
-  );
-  await Bun.write(`${out}/generate.stdout.log`, generate.stdout.toString());
-  await Bun.write(`${out}/generate.stderr.log`, generate.stderr.toString());
+  const generate = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-cast-laundered-optional`],
+    packages: ["litcast"],
+    target: "swift",
+    outDir: generated,
+    defines: [
+      `swift-output=${generated}`,
+      "swift-test-runner=native",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+    ],
+  });
+  await Bun.write(`${out}/generate.stdout.log`, generate.stdout);
+  await Bun.write(`${out}/generate.stderr.log`, generate.stderr);
   expect(
     generate.exitCode,
-    `generate: ${generate.stderr.toString() || generate.stdout.toString()}`,
+    `generate: ${generate.stderr || generate.stdout}`,
   ).toBe(0);
 
   const source = await Bun.file(moduleFile).text();

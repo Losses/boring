@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 # Reproduction driver for the coalescing String.length unit fixture.
-# Run from the repository root: tests/swift-length-utf16/run.sh /tmp/len-utf16
-# Toolchain (not on PATH):
-#   haxe  = /nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin
-#   swiftc = $SWIFT_SHIM_BIN/swiftc
+# Run from the repository root under `nix develop --offline`:
+#   tests/swift-length-utf16/run.sh /tmp/len-utf16
 set -euo pipefail
-OUT=${1:-/tmp/len-utf16}
-export PATH=/nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin:$PATH
-SWIFTC="${SWIFT_SHIM_BIN:-$(dirname "$(git rev-parse --show-toplevel)")/p09-chainA-work/swift-shim-bin}/swiftc"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+OUT="${1:-/tmp/len-utf16}"
+SWIFTC="${SWIFT_SHIM_BIN:+${SWIFT_SHIM_BIN}/}swiftc"
 
 echo "== Haxe oracle =="
 haxe tests/swift-length-utf16/oracle.hxml
 
-echo "== Swift codegen =="
+echo "== Swift codegen (brbr) =="
 rm -rf "$OUT" && mkdir -p "$OUT"
-haxe tests/swift-length-utf16/swift.hxml -D swift-output="$OUT/gen"
+bun -e '
+import { compileWithBrbr } from "./tests/support/brbr-compile";
+const [repoRoot, outDir] = process.argv.slice(1);
+const res = compileWithBrbr({
+  sourceRoots: [`${repoRoot}/samples`, `${repoRoot}/tests/swift-length-utf16`],
+  packages: ["lenfix"],
+  target: "swift",
+  outDir: `${outDir}/gen`,
+  defines: [
+    `swift-output=${outDir}/gen`,
+    "swift-test-runner=native",
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+  ],
+});
+if (res.stdout) process.stdout.write(res.stdout);
+if (res.stderr) process.stderr.write(res.stderr);
+if (!res.ok) process.exit(res.exitCode || 1);
+' "$REPO_ROOT" "$OUT"
 
 echo "== Swift run =="
 mkdir -p "$OUT/bin"

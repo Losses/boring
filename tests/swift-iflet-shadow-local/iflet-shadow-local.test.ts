@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression for the if-let shadowed-local force-unwrap leak
@@ -19,15 +20,23 @@ const moduleFile = `${generated}/shadow/IfLetShadowLocal.swift`;
 test("a shadowed optional local renders bare / Float-converted, never force-unwrapped", async () => {
   await Bun.$`mkdir -p ${out}`;
 
-  const generate = Bun.spawnSync(
-    ["haxe", "tests/swift-iflet-shadow-local/swift.hxml", "-D", `swift-output=${generated}`],
-    { cwd: root, stdout: "pipe", stderr: "pipe" },
-  );
-  await Bun.write(`${out}/generate.stdout.log`, generate.stdout.toString());
-  await Bun.write(`${out}/generate.stderr.log`, generate.stderr.toString());
+  const generate = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-iflet-shadow-local`],
+    packages: ["shadow"],
+    target: "swift",
+    outDir: generated,
+    defines: [
+      `swift-output=${generated}`,
+      "swift-test-runner=native",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+    ],
+  });
+  await Bun.write(`${out}/generate.stdout.log`, generate.stdout);
+  await Bun.write(`${out}/generate.stderr.log`, generate.stderr);
   expect(
     generate.exitCode,
-    `generate: ${generate.stderr.toString() || generate.stdout.toString()}`,
+    `generate: ${generate.stderr || generate.stdout}`,
   ).toBe(0);
 
   const source = await Bun.file(moduleFile).text();

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression for the module-qualified library type names of the Swift test
@@ -46,15 +47,26 @@ async function run(command: string[], label: string): Promise<void> {
 test("a Swift test-tree file module-qualifies the library types it names", async () => {
   await Bun.$`mkdir -p ${moduleDir}`;
 
-  await run(
-    [
-      "haxe", "tests/swift-test-type-qualification/swift.hxml",
-      "-D", `swift-output=${generated}`,
-      "-D", `swift-test-output=${generatedTests}`,
-      "-D", `compilation_units_dump=${out}/units.tsv`,
+  const generate = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-test-type-qualification`],
+    packages: ["qual"],
+    target: "swift",
+    outDir: generated,
+    defines: [
+      `swift-output=${generated}`,
+      `swift-test-output=${generatedTests}`,
+      `compilation_units_dump=${out}/units.tsv`,
+      "swift-test-runner=native",
+      "swift-test-import=Qual",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+      "package-shell=none",
     ],
-    "generate",
-  );
+  });
+  await Bun.write(`${out}/generate.stdout.log`, generate.stdout);
+  await Bun.write(`${out}/generate.stderr.log`, generate.stderr);
+  await Bun.write(`${out}/generate.status`, `${generate.exitCode}\n`);
+  expect(generate.exitCode, `generate: ${generate.stderr || generate.stdout}`).toBe(0);
 
   // The fixture's own reach: the named types must sit in the units the test
   // relies on, or the assertions below would pass for the wrong reason.

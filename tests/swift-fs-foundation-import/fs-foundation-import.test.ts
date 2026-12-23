@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression for the std.Fs host-edge Foundation import
@@ -28,15 +29,23 @@ const typecheckInputs = [
 test("a fallible std.Fs host edge imports Foundation and typechecks", async () => {
   await Bun.$`mkdir -p ${out}`;
 
-  const generate = Bun.spawnSync(
-    ["haxe", "tests/swift-fs-foundation-import/swift.hxml", "-D", `swift-output=${generated}`],
-    { cwd: root, stdout: "pipe", stderr: "pipe" },
-  );
-  await Bun.write(`${out}/generate.stdout.log`, generate.stdout.toString());
-  await Bun.write(`${out}/generate.stderr.log`, generate.stderr.toString());
+  const generate = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-fs-foundation-import`],
+    packages: ["fsfnd"],
+    target: "swift",
+    outDir: generated,
+    defines: [
+      `swift-output=${generated}`,
+      "swift-test-runner=native",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+    ],
+  });
+  await Bun.write(`${out}/generate.stdout.log`, generate.stdout);
+  await Bun.write(`${out}/generate.stderr.log`, generate.stderr);
   expect(
     generate.exitCode,
-    `generate: ${generate.stderr.toString() || generate.stdout.toString()}`,
+    `generate: ${generate.stderr || generate.stdout}`,
   ).toBe(0);
 
   const source = await Bun.file(moduleFile).text();
