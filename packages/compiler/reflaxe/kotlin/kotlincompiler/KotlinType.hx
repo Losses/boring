@@ -138,25 +138,15 @@ class KotlinType {
     }
 
     public static function isStdResultEnum(en:EnumType):Bool {
-        return en.pack.join(".") == "std" && en.name == "Result";
+        return ResultBoundary.isStdResultEnum(en);
     }
 
     public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
-        if (t == null) {
-            return null;
-        }
-        return switch (Context.follow(t)) {
-            case TEnum(e, params) if (isStdResultEnum(e.get()) && params.length == 2):
-                {ok: params[0], err: params[1]};
-            case TLazy(f):
-                stdResultParams(f());
-            case _:
-                null;
-        };
+        return ResultBoundary.stdResultParams(t);
     }
 
     public static function isStdResultType(t:Null<Type>):Bool {
-        return stdResultParams(t) != null;
+        return ResultBoundary.isStdResultType(t);
     }
 
     static function isNullableAlias(t:Type):Bool {

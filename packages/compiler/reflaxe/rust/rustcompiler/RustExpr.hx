@@ -2059,7 +2059,16 @@ class RustExpr {
                 var initStr = switch (init.expr) {
                     case TFunction(fn) if (stackClosureIds.exists(v.id)):
                         final text = stackClosureLiteral(fn, init.t, stackClosureFnParamPos.get(v.id));
-                        return [indent(depth) + "let mut " + name + " = " + text + ";"];
+                        final caps = closureOwnedCaptures(fn);
+                        final mutCaps = captureMutatedCopies(fn, caps);
+                        var needsMut = mutated.exists(v.id) || reassignedLocals.exists(v.id);
+                        for (c in caps) {
+                            if (needsMut) break;
+                            if (sharedClosureArrays.exists(c.id) || sharedClosureScalars.exists(c.id)) continue;
+                            if (mutCaps.exists(c.id)) needsMut = true;
+                        }
+                        final closureKw = needsMut ? "let mut " : "let ";
+                        return [indent(depth) + closureKw + name + " = " + text + ";"];
                     case TFunction(fn):
                         localFunctionErrorName = fallibleLocalFunctionErrors.get(v.id);
                         final text = functionValueLiteralNamed(v.name, fn, init.t);
@@ -3184,6 +3193,17 @@ class RustExpr {
                 }
             case _:
         }
+        if (state.exceptionPayloads.exists(RustEmissionState.identityKey(cls.module, cls.name))) {
+            final argType = switch (haxe.macro.Context.follow(arg.t)) {
+                case TAbstract(a, [inner]) if (a.get().name == "Null"): haxe.macro.Context.follow(inner);
+                case other: other;
+            };
+            switch (argType) {
+                case TEnum(_, _):
+                    return expr(arg) + ".clone()";
+                case _:
+            }
+        }
         return payloadEnum == null
             && state.errorName == null ? errType + "::new(" + exceptionMessageArg(payloadArg) + ")" : errType + "::" + expr(payloadArg);
     }
@@ -3670,7 +3690,7 @@ class RustExpr {
             case TConst(TString(s)): staticUstrLiteral(s);
             case TLocal(v) if (provenNonNullVarIds.exists(v.id) && (isNullType(arg.t) || isNullType(v.t) || declaredNullableLocals.exists(v.id)) && narrowedSubject(arg) == null && !isNullableCollapsedLocal(arg)):
                 "(" + rendered + ").as_ref().unwrap().as_ustr()";
-            case _ if (isNullType(arg.t)):
+            case _ if (nullableStringViewArg(arg)):
                 '(match &(' + rendered + ') { Some(v) => v.as_ustr(), None => UStr::new(&[]) })';
             case TLocal(v) if (isBorrowedLocal(v)): rendered;
             case _: stdStringShapedText(rendered) ? "(" + ustringFromStdText(rendered) + ").as_ustr()"
@@ -7531,6 +7551,14 @@ class RustExpr {
                     // stored UString clones out of it.
                     return expr(inner) + ".0.clone()";
                 }
+                if (castAbstract != null
+                    && ValueTypeSupport.isFloatRepresentation(castAbstract)
+                    && ValueTypeSupport.markedAbstractOfType(e.t) == null
+                    && isFloatType(e.t)) {
+                    imports.requireType(castAbstract.module, castAbstract.name);
+                    final innerText = expr(inner);
+                    return StringTools.endsWith(innerText, ".0") ? innerText : "(" + innerText + ").0";
+                }
                 return expr(inner);
             case TEnumParameter(se, ef, index):
                 // A collapsed single-case switch reads the payload outside
@@ -7545,6 +7573,7 @@ class RustExpr {
                 final single = Lambda.count(en.constructs) == 1;
                 final seStr = expr(se);
                 final borrow = !isTypeCopy(e.t);
+                final isBorrowedOption = !movedOptionBindings.exists(seStr) && (~/^__option\d*$/).match(seStr);
                 final isStdResult = RustType.isStdResultEnum(en);
                 return "match "
                     + (borrow ? "&" : "")
@@ -7555,7 +7584,7 @@ class RustExpr {
                     + RustImports.toUpperCamelCase(ef.name)
                     + (isStdResult ? "(" + pname + ")" : " { " + pname + ", .. }")
                     + " => "
-                    + (borrow ? "(" + pname + ").clone()" : pname)
+                    + (borrow ? "(" + pname + ").clone()" : (isBorrowedOption ? "*" + pname : pname))
                     + (single ? " }" : ", _ => unreachable!() }");
             case TEnumIndex(se):
                 final en = switch (Context.follow(se.t)) {
@@ -7806,9 +7835,11 @@ class RustExpr {
         return switch (plan.kind) {
             case ValueTypeBinary(op, left, right):
                 final field = plan.field;
-                if (field == null) expr(value) else {final asRepresentation = nativeOperator && field.name == currentMethodName;
-                    final rendered = valueTypeOperand(left, locals, abs, asRepresentation) + " " + opStr(op) + " "
-                        + valueTypeOperand(right, locals, abs, asRepresentation);
+                if (field == null) expr(value) else {
+                    final asRepresentation = nativeOperator && field.name == currentMethodName;
+                    final keepWrapper = !asRepresentation && !plan.wrapperRequired;
+                    final rendered = valueTypeOperand(left, locals, abs, asRepresentation, keepWrapper) + " " + opStr(op) + " "
+                        + valueTypeOperand(right, locals, abs, asRepresentation, keepWrapper);
                     plan.wrapperRequired ? wrapperName
                         + "("
                         + rendered
@@ -7816,8 +7847,10 @@ class RustExpr {
                 }
             case ValueTypeUnary(op, subject):
                 final field = plan.field;
-                if (field == null) expr(value) else {final asRepresentation = nativeOperator && field.name == currentMethodName;
-                    final rendered = "-" + valueTypeOperand(subject, locals, abs, asRepresentation);
+                if (field == null) expr(value) else {
+                    final asRepresentation = nativeOperator && field.name == currentMethodName;
+                    final keepWrapper = !asRepresentation && !plan.wrapperRequired;
+                    final rendered = "-" + valueTypeOperand(subject, locals, abs, asRepresentation, keepWrapper);
                     plan.wrapperRequired ? wrapperName
                         + "("
                         + rendered
@@ -7867,7 +7900,7 @@ class RustExpr {
         return PolicyQueries.valueTypeLocalValues(wrapper);
     }
 
-    function valueTypeOperand(value:TypedExpr, locals:Map<Int, TypedExpr>, ?abs:AbstractType, asRepresentation:Bool = false):String {
+    function valueTypeOperand(value:TypedExpr, locals:Map<Int, TypedExpr>, ?abs:AbstractType, asRepresentation:Bool = false, keepWrapper:Bool = false):String {
         var source = value;
         var wrapperOperand = false;
         var decorated = true;
@@ -7891,8 +7924,8 @@ class RustExpr {
                 return expr(locals.get(v.id));
             case _:
         }
-        final rendered = expr(value);
-        final alreadyRepresentation = switch (stripWrap(value).expr) {
+        final rendered = expr(keepWrapper && wrapperOperand ? source : value);
+        final alreadyRepresentation = StringTools.endsWith(rendered, ".0") || switch (stripWrap(value).expr) {
             case TLocal(v) if (subst.exists(v.id) && StringTools.endsWith(subst.get(v.id), ".0")): true;
             case _: false;
         };
@@ -15467,7 +15500,7 @@ class RustExpr {
                         return "test_core::TestCore::test_core_ok(" + cond + ", " + messageArg(1) + ")";
                     }
                     if (name == "fail") {
-                        return "test_core::TestCore::test_core_fail(&(" + expr(args[0]) + "))";
+                        return "test_core::TestCore::test_core_fail(" + messageArg(0) + ")";
                     }
                     if (name == "run") {
                         // Only run lowers to testlib text in this branch;
@@ -15475,6 +15508,30 @@ class RustExpr {
                         // a run call must not import testlib.
                         imports.require("crate::runtime::test as testlib");
                         return "testlib::run(" + renderedArgs + ")";
+                    }
+                    if (name == "equalsFloat") {
+                        final expF = isIntType(args[0].t) ? RustConversions.intToFloat(castSignedI32(args[0])) : expr(args[0]);
+                        final actF = isIntType(args[1].t) ? RustConversions.intToFloat(castSignedI32(args[1])) : expr(args[1]);
+                        final tolF = isIntType(args[2].t) ? RustConversions.intToFloat(castSignedI32(args[2])) : expr(args[2]);
+                        return "test_core::TestCore::test_core_equals_float_tolerance("
+                            + expF
+                            + ", "
+                            + actF
+                            + ", "
+                            + tolF
+                            + ", "
+                            + messageArg(3)
+                            + ")";
+                    }
+                    if (name == "expectErr") {
+                        imports.requireType("runtime.UString", "UString");
+                        final failStmt = if (args.length > 1 && !isTNull(args[1])) {
+                            final m = stdStrViewArg(args[1]);
+                            'let __msg = ' + m + '; if __msg.len() > 0 { test_core::TestCore::test_core_fail(__msg); } else { test_core::TestCore::test_core_fail(UString::from("expected Err, got Ok").as_ustr()); }';
+                        } else {
+                            'test_core::TestCore::test_core_fail(UString::from("expected Err, got Ok").as_ustr());';
+                        };
+                        return "match " + expr(args[0]) + " { Err(e) => Some(e), Ok(_) => { " + failStmt + " None } }";
                     }
                     if (name == "equals") {
                         final expectedArg = args[0];
@@ -15484,18 +15541,38 @@ class RustExpr {
                             final nullInner = getNullInnerType(expectedArg.t != null
                                 && isNullType(expectedArg.t) ? expectedArg.t : actualArg.t);
                             final innerKind = scalarTypeKind(nullInner);
-                            imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt");
-                            imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_string");
                             switch (innerKind) {
                                 case "String":
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_string");
                                     final expStr = renderOptArg(expectedArg, "String");
                                     final actStr = renderOptArg(actualArg, "String");
                                     return "assert_equals_opt_string(&" + expStr + ", &" + actStr + ", " + msg + ")";
                                 case "Int":
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt");
                                     final expStr = renderOptArg(expectedArg, "Int");
                                     final actStr = renderOptArg(actualArg, "Int");
                                     return "assert_equals_opt(&" + expStr + ", &" + actStr + ", " + msg + ")";
+                                case "Float":
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_float");
+                                    final expStr = renderOptArg(expectedArg, "Float");
+                                    final actStr = renderOptArg(actualArg, "Float");
+                                    return "assert_equals_opt_float(&" + expStr + ", &" + actStr + ", " + msg + ")";
+                                case "Bool":
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_bool");
+                                    final expStr = renderOptArg(expectedArg, "Bool");
+                                    final actStr = renderOptArg(actualArg, "Bool");
+                                    return "assert_equals_opt_bool(&" + expStr + ", &" + actStr + ", " + msg + ")";
                                 case _:
+                                    recordAggregateType(nullInner);
+                                    final innerFn = aggregateAssertFuncName(nullInner);
+                                    if (innerFn != "assert_equals_unknown") {
+                                        final suffix = innerFn.substr("assert_equals_".length);
+                                        final optFn = "assert_equals_opt_" + suffix;
+                                        state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", optFn);
+                                        final expStr = renderOptGenericArg(expectedArg, nullInner);
+                                        final actStr = renderOptGenericArg(actualArg, nullInner);
+                                        return optFn + "(&" + expStr + ", &" + actStr + ", " + msg + ")";
+                                    }
                             }
                         }
                         if (isScalarType(expectedArg.t)) {
@@ -15511,7 +15588,9 @@ class RustExpr {
                                     return "test_core::TestCore::test_core_equals_int(" + castSignedI32(expectedArg) + ", " + castSignedI32(actualArg)
                                         + ", " + msg + ")";
                                 case "Float":
-                                    return "test_core::TestCore::test_core_equals_float(" + expr(expectedArg) + ", " + expr(actualArg) + ", " + msg + ")";
+                                    final expF = isIntType(expectedArg.t) ? RustConversions.intToFloat(castSignedI32(expectedArg)) : expr(expectedArg);
+                                    final actF = isIntType(actualArg.t) ? RustConversions.intToFloat(castSignedI32(actualArg)) : expr(actualArg);
+                                    return "test_core::TestCore::test_core_equals_float(" + expF + ", " + actF + ", " + msg + ")";
                                 case "String":
                                     return "test_core::TestCore::test_core_equals_string(" + stdStrViewArg(expectedArg) + ", " + stdStrViewArg(actualArg) + ", " + msg
                                         + ")";
@@ -15521,7 +15600,7 @@ class RustExpr {
                         // Aggregate equality
                         recordAggregateType(expectedArg.t);
                         final fnName = aggregateAssertFuncName(expectedArg.t);
-                        imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", fnName);
+                        state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", fnName);
                         return fnName + "(&" + expr(expectedArg) + ", &" + expr(actualArg) + ", " + msg + ")";
                     }
                 }
@@ -21772,17 +21851,36 @@ class RustExpr {
         // renders the inner value and is wrapped into Some. The String
         // kind clones because the same local may be borrowed by the
         // actual argument of the same call.
+        final narrowed = narrowedSubject(e);
+        if (narrowed != null) {
+            return kind == "String" ? "Some((*" + narrowed + ").clone())" : "Some(*" + narrowed + ")";
+        }
         return switch (e.expr) {
             case TConst(TNull):
                 if (kind == "String") {
                     imports.requireType("runtime.UString", "UString");
                     return "None::<UString>";
                 }
+                if (kind == "Float") return "None::<crate::TiqianFloat>";
+                if (kind == "Bool") return "None::<bool>";
                 return "None::<u32>";
             case _ if (isNullType(e.t)): expr(e);
             case TConst(TString(s)) if (kind == "String"): "Some(UString::from(" + quoteString(s) + "))";
             case TConst(TInt(i)) if (kind == "Int"): "Some(" + Std.string(i) + ")";
+            case TConst(TBool(b)) if (kind == "Bool"): "Some(" + (b ? "true" : "false") + ")";
             case _: kind == "String" ? "Some(" + expr(e) + ".clone())" : "Some(" + expr(e) + ")";
+        };
+    }
+
+    function renderOptGenericArg(e:TypedExpr, innerType:Type):String {
+        final narrowed = narrowedSubject(e);
+        if (narrowed != null) {
+            return "Some(" + (isTypeCopy(innerType) ? "*" + narrowed : "(*" + narrowed + ").clone()") + ")";
+        }
+        return switch (e.expr) {
+            case TConst(TNull): "None::<" + types.of(innerType) + ">";
+            case _ if (isNullType(e.t)): expr(e);
+            case _: "Some(" + expr(e) + ")";
         };
     }
 

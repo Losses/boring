@@ -15,6 +15,6 @@ class DartTestBinding {
 
     public static function isTestExternModule(module:String, name:String):Bool
         return RuntimeResidents.externsOf("runtime.TestCore").indexOf(module) >= 0
-            && (name == "ok" || name == "fail" || StringTools.startsWith(name, "equals"));
+            && (name == "ok" || name == "fail" || name == "expectErr" || StringTools.startsWith(name, "equals"));
 }
 #end

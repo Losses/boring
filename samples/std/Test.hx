@@ -10,5 +10,7 @@ extern class Test {
     static function run(id:String, name:String, body:() -> Void):Void;
     static function ok(condition:Bool, message:String = null):Void;
     static function equals<T>(expected:T, actual:T, message:String = null):Void;
+    static function equalsFloat(expected:Float, actual:Float, tolerance:Float, message:String = null):Void;
+    static function expectErr<T, E>(res:std.Result<T, E>, message:String = null):Null<E>;
     static function fail(message:String):Void;
 }

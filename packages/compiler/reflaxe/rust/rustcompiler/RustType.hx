@@ -509,17 +509,11 @@ class RustType {
     }
 
     public static function isStdResultEnum(en:EnumType):Bool {
-        return en.pack.join(".") == "std" && en.name == "Result";
+        return ResultBoundary.isStdResultEnum(en);
     }
 
     public static function isStdResultType(t:Null<Type>):Bool {
-        if (t == null) {
-            return false;
-        }
-        return switch (Context.follow(t)) {
-            case TEnum(e, params): isStdResultEnum(e.get()) && params.length == 2;
-            case _: false;
-        };
+        return ResultBoundary.isStdResultType(t);
     }
 
     public static function isTypeParam(t:Null<Type>):Bool {

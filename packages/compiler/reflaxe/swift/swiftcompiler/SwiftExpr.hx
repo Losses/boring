@@ -255,6 +255,8 @@ class SwiftExpr {
     var currentReturnType:Null<Type> = null;
     var nonThrowingClosureDepth:Int = 0;
     var suppressHostEdgeCapture = false;
+    /** Depth of enclosing Swift rethrows operators (??, ||, &&) that already emit an outer `try`. */
+    var suppressResultPropTryDepth:Int = 0;
 
     public function new(imports:SwiftImports, types:SwiftType) {
         this.imports = imports;
@@ -373,8 +375,15 @@ class SwiftExpr {
                 presenceFact: SwiftArrayPresenceFact.BranchValuesRequired
             };
         }
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(site.valueExpr) || containsResultProp(site.defaultExpr));
+        if (liftTry)
+            suppressResultPropTryDepth++;
+        final defaultText = coalescingDefaultText(value, site.valueExpr.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = valueText + " ?? " + defaultText;
         return {
-            text: valueText + " ?? " + coalescingDefaultText(value, site.valueExpr.t),
+            text: liftTry ? "try (" + body + ")" : body,
             materialized: true,
             sourceType: sourceType,
             storage: sourceStorage,
@@ -884,6 +893,10 @@ class SwiftExpr {
                 };
                 if (isIntType(emittedType(init)) && isFloatLeafType(v.t))
                     initText = intToFloatText(initText);
+                final initWrapperAbs = ValueTypeSupport.markedAbstractOfType(init.t);
+                if (initWrapperAbs != null && ValueTypeSupport.isRepresentationOf(v.t, initWrapperAbs)) {
+                    initText = initText + "." + ValueTypeSupport.representationFieldName(initWrapperAbs);
+                }
                 if (unwrapNullableInitializer && !arrayBoundary)
                     initText = SwiftCoerce.coerce(
                         { text: initText, storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, pos: init.pos },
@@ -892,7 +905,7 @@ class SwiftExpr {
                 // marker (the call's inout-temps closure puts one before the
                 // closure invocation); a second one before the same text
                 // would emit "try try".
-                final tryKw = containsThrowingCall(init) && !(initText.substr(0, 4) == "try ") ? "try " : "";
+                final tryKw = containsThrowingCall(init) && !(initText.substr(0, 4) == "try ") && !(initText.substr(0, 5) == "(try ") ? "try " : "";
                 if (swiftShadowedLocals.exists(v.id))
                     return [];
                 if (swiftUnusedLocals.exists(v.id)) {
@@ -2534,6 +2547,9 @@ class SwiftExpr {
         final site = optionalIfSite(c, ifTrue, ifFalse);
         if (site == null)
             return null;
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(site.target) || containsResultProp(site.fallback));
+        if (liftTry)
+            suppressResultPropTryDepth++;
         final targetText = expr(site.target);
         // A parameter carrying a native Swift default is bound non-optionally
         // (SwiftParameterPlan.NativeValueDefault), so a Haxe null guard over it
@@ -2543,10 +2559,19 @@ class SwiftExpr {
             case TLocal(v): parameterPlansByLocal.get(v.id);
             case _: null;
         };
-        if (declaredParam != null && !isNullLeafType(declaredParam.parameterType))
+        if (declaredParam != null && !isNullLeafType(declaredParam.parameterType)) {
+            if (liftTry) {
+                suppressResultPropTryDepth--;
+                return "try " + targetText;
+            }
             return targetText;
+        }
         emissionTrace("OPTIONAL_IF", targetText, e.pos);
-        return "(" + targetText + " ?? " + coalescingFallbackText(site.fallback, e.t) + ")";
+        final fallbackText = coalescingFallbackText(site.fallback, e.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = targetText + " ?? " + fallbackText;
+        return liftTry ? "try (" + body + ")" : "(" + body + ")";
     }
 
     /** Shared structural decision for nil-merge lowering and array boundaries. */
@@ -2670,8 +2695,16 @@ class SwiftExpr {
         if (isNullExpr(fallback)) {
             return expr(getCall);
         }
-        emissionTrace("GUARD_LOOKUP", expr(getCall), e.pos);
-        return expr(getCall) + " ?? " + coalescingFallbackText(fallback, e.t);
+        final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(getCall) || containsResultProp(fallback));
+        if (liftTry)
+            suppressResultPropTryDepth++;
+        final getText = expr(getCall);
+        emissionTrace("GUARD_LOOKUP", getText, e.pos);
+        final fallbackText = coalescingFallbackText(fallback, e.t);
+        if (liftTry)
+            suppressResultPropTryDepth--;
+        final body = getText + " ?? " + fallbackText;
+        return liftTry ? "try (" + body + ")" : body;
     }
 
     function mapHasKey(e:TypedExpr):Null<{subject:TypedExpr, key:TypedExpr}> {
@@ -2902,19 +2935,31 @@ class SwiftExpr {
     function binop(e:TypedExpr, op:Binop, l:TypedExpr, r:TypedExpr):String {
         switch (op) {
             case OpBoolAnd:
+                final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(l) || containsResultProp(r));
+                if (liftTry)
+                    suppressResultPropTryDepth++;
                 final left = operand(l, op, false);
                 final snapshot = saveNarrowed();
                 applyNarrowed(l, true);
                 final right = operand(r, op, true);
                 restoreNarrowed(snapshot);
-                return left + " && " + right;
+                if (liftTry)
+                    suppressResultPropTryDepth--;
+                final body = left + " && " + right;
+                return liftTry ? "try (" + body + ")" : body;
             case OpBoolOr:
+                final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(l) || containsResultProp(r));
+                if (liftTry)
+                    suppressResultPropTryDepth++;
                 final left = operand(l, op, false);
                 final snapshot = saveNarrowed();
                 applyNarrowed(l, false);
                 final right = operand(r, op, true);
                 restoreNarrowed(snapshot);
-                return left + " || " + right;
+                if (liftTry)
+                    suppressResultPropTryDepth--;
+                final body = left + " || " + right;
+                return liftTry ? "try (" + body + ")" : body;
             case OpAssign:
                 final map = mapAssignment(l);
                 final rhs = assignmentValue(l, r);
@@ -3007,6 +3052,12 @@ class SwiftExpr {
                         case TLocal(v): optionalBindingLocals.exists(v.id);
                         case _: false;
                     };
+                    // An 'if let x = x' guard has already shadowed this local
+                    // to a non-optional binding in Swift; comparing it to nil is
+                    // a compile-time error ("comparing non-optional value to nil").
+                    if (isIfLetShadowed(subject)) {
+                        return op == OpNotEq ? "true" : "false";
+                    }
                     if (!isNullLeafType(declared) && !optionalBinding) {
                         // Observable signal at the fold site; the fold itself is
                         // required (Swift rejects the comparison), and the warning
@@ -3217,9 +3268,15 @@ class SwiftExpr {
             destinationOptionalOverride:Null<Bool>, role:DestinationRole):SwiftArrayPreparedOperand {
         final nilMerge = optionalIfSite(condition, whenTrue, whenFalse);
         if (nilMerge != null) {
+            final liftTry = suppressResultPropTryDepth == 0 && (containsResultProp(nilMerge.target) || containsResultProp(nilMerge.fallback));
+            if (liftTry)
+                suppressResultPropTryDepth++;
             final targetValue = lowerArrayBoundary(nilMerge.target, target, null, true, role);
             final fallbackValue = lowerArrayBoundary(nilMerge.fallback, target, null, destinationOptionalOverride, role);
-            final text = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
+            if (liftTry)
+                suppressResultPropTryDepth--;
+            final body = targetValue.optionality == SwiftArrayOptionality.RequiredOperand ? targetValue.text : targetValue.text + " ?? " + fallbackValue.text;
+            final text = liftTry ? "try (" + body + ")" : body;
             final optionality = targetValue.optionality == SwiftArrayOptionality.OptionalOperand
                 && fallbackValue.optionality == SwiftArrayOptionality.OptionalOperand ? SwiftArrayOptionality.OptionalOperand : SwiftArrayOptionality.RequiredOperand;
             final storage = targetValue.storage == SwiftArrayStorage.NullArrayValue ? fallbackValue.storage : targetValue.storage;
@@ -4085,6 +4142,8 @@ class SwiftExpr {
         needs the raw static answer, ahead of any narrowing correction).
     **/
     function staticallyOptional(e:TypedExpr):Bool {
+        if (EnumQueryExpander.markerKind(e) == QLookup)
+            return true;
         if (isNullLeafType(e.t) && !plainBoundCoalescingLocal(e))
             return true;
         return switch (stripWrap(e).expr) {
@@ -5374,6 +5433,25 @@ class SwiftExpr {
                 return "TestCore.ok(" + expr(args[0]) + ", " + testMessageUnits(args, 1) + ")";
             case "fail":
                 return "TestCore.fail(" + testMessageUnits(args, 0) + ")";
+            case "equalsFloat":
+                return "TestCore.equalsFloatTolerance("
+                    + expr(args[0])
+                    + ", "
+                    + expr(args[1])
+                    + ", "
+                    + expr(args[2])
+                    + ", "
+                    + testMessageUnits(args, 3)
+                    + ")";
+            case "expectErr":
+                final resText = if (isDirectResultCall(args[0])) {
+                    imports.runtime("BoringResult");
+                    final rawCap = "captureResult { return try " + expr(stripResultCasts(args[0])) + " }";
+                    SwiftType.isStdResultType(args[0].t) ? "(" + rawCap + " as " + types.of(args[0].t) + ")" : rawCap;
+                } else {
+                    expr(args[0]);
+                };
+                return "Test.expectErr(" + resText + ", " + testMessageUnits(args, 1) + ")";
             case "equals":
                 // The assertion type comes from the actual value: the
                 // expected side may be the bare null literal, and
@@ -5381,6 +5459,14 @@ class SwiftExpr {
                 // needs to see.
                 final t = equalsAssertType(args);
                 final message = testMessageUnits(args, 2);
+                final mixedFloatInt = args.length >= 2
+                    && ((isFloatLeafType(args[0].t) && isIntType(args[1].t))
+                        || (isIntType(args[0].t) && isFloatLeafType(args[1].t)));
+                if (mixedFloatInt) {
+                    final lhs = isIntType(args[0].t) ? intToFloatText(expr(args[0])) : expr(args[0]);
+                    final rhs = isIntType(args[1].t) ? intToFloatText(expr(args[1])) : expr(args[1]);
+                    return "TestCore.equalsFloat(" + lhs + ", " + rhs + ", " + message + ")";
+                }
                 if (SwiftTestTypes.isScalarRoute(t)) {
                     return switch (t) {
                         case TAbstract(a, _) if (a.get().name == "Int"): "TestCore.equalsInt("
@@ -5416,7 +5502,9 @@ class SwiftExpr {
                     };
                 }
                 final tag = SwiftTestTypes.register(t);
-                return "assertEquals" + tag + "(" + expr(args[0]) + ", " + expr(args[1]) + ", " + message + ")";
+                final lhsText = destinationValueText(args[0], t, expr(args[0]));
+                final rhsText = destinationValueText(args[1], t, expr(args[1]));
+                return "assertEquals" + tag + "(" + lhsText + ", " + rhsText + ", " + message + ")";
             case _:
                 return fail(fn, "test extern." + fName + " has no Swift lowering");
         }
@@ -6743,6 +6831,7 @@ class SwiftExpr {
         // classified step decides: every earlier step is demoted to a
         // statement above before the next one is read.
         var valueIsReturn:Bool = false;
+        var valueIsBareLocal:Bool = false;
         for (step in PolicyQueries.variantArmPlan(e)) {
             switch (step) {
                 case PayloadCapture(v, _, ef, index):
@@ -6825,6 +6914,7 @@ class SwiftExpr {
                             out.push(line);
                     } else {
                         valueIsReturn = false;
+                        valueIsBareLocal = switch (stripWrap(s).expr) { case TLocal(_): true; case _: false; };
                         value = isLast && destination != null
                             && StaticFieldHelper.isReadOnlyArrayType(destination)
                             && SwiftArrayBoundary.isBoundary(s.t, destination) ? arrayBoundaryText(s, destination) : expr(s);
@@ -6849,7 +6939,8 @@ class SwiftExpr {
             // and none is stripped. The bare nil constant has no type
             // context; the unit value keeps the required non-empty case
             // body. (StatementArmReturnPreserved)
-            out.push(indent(depth) + (value == "nil" ? "()" : value));
+            final stmt = value == "nil" ? "()" : (valueIsBareLocal ? "_ = " + value : value);
+            out.push(indent(depth) + stmt);
         } else {
             // Value-mode arms (return position, expression, assignment) and
             // statement-position arms whose last step is an explicit
@@ -7044,14 +7135,27 @@ class SwiftExpr {
         };
     }
 
+    function hasUnwrappedTry(text:String):Bool {
+        return text.indexOf("(try ") >= 0 || text.indexOf(" try ") >= 0 || StringTools.startsWith(text, "try ");
+    }
+
     function splitConcat(e:TypedExpr):String {
         final leaves:Array<TypedExpr> = [];
         flattenAdd(e, leaves);
+        final rendered = [for (leaf in leaves) optionalExpr(leaf)];
+        var anyThrows = false;
+        for (i in 0...leaves.length) {
+            if (containsThrowingCall(leaves[i]) || hasUnwrappedTry(rendered[i])) {
+                anyThrows = true;
+                break;
+            }
+        }
         final declarations = [
             for (i in 0...leaves.length)
-                "let p" + i + " = " + (containsThrowingCall(leaves[i]) ? "try " : "") + optionalExpr(leaves[i])
+                "let p" + i + " = " + ((containsThrowingCall(leaves[i]) && !hasUnwrappedTry(rendered[i])) ? "try " : "") + rendered[i]
         ].join("; ");
-        return "{ " + declarations + "; return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+        final body = "{ " + declarations + "; return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+        return anyThrows ? "(try " + body + ")" : body;
     }
 
     function templateLiteral(l:TypedExpr, r:TypedExpr):String {
@@ -7060,18 +7164,28 @@ class SwiftExpr {
         leaves.push(r);
         if (types.resident) {
             imports.runtimeTest("TestCore");
-            return "{ () -> [UInt16] in let p0 = "
-                + (containsThrowingCall(leaves[0]) ? "try " : "")
-                + residentConcatLeaf(leaves[0])
+            final rendered = [for (leaf in leaves) residentConcatLeaf(leaf)];
+            var anyThrows = false;
+            for (i in 0...leaves.length) {
+                if (containsThrowingCall(leaves[i]) || hasUnwrappedTry(rendered[i])) {
+                    anyThrows = true;
+                    break;
+                }
+            }
+            final sig = anyThrows ? "() throws -> [UInt16]" : "() -> [UInt16]";
+            final body = "{ " + sig + " in let p0 = "
+                + ((containsThrowingCall(leaves[0]) && !hasUnwrappedTry(rendered[0])) ? "try " : "")
+                + rendered[0]
                 + "; "
                 + [
                     for (i in 1...leaves.length)
                         "let p"
                         + i
                         + " = "
-                        + (containsThrowingCall(leaves[i]) ? "try " : "")
-                        + residentConcatLeaf(leaves[i])
+                        + ((containsThrowingCall(leaves[i]) && !hasUnwrappedTry(rendered[i])) ? "try " : "")
+                        + rendered[i]
                         + "; "].join("") + "return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+            return anyThrows ? "(try " + body + ")" : body;
         }
         var allStrings = true;
         for (leaf in leaves) {
@@ -7270,10 +7384,18 @@ class SwiftExpr {
             if (found) {
                 return;
             }
+            if (resultPropagationInfo(x) != null) {
+                return;
+            }
             switch (x.expr) {
                 case TTry(_, _):
                     return;
                 case TFunction(_):
+                    return;
+                case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t) && isDirectResultCall(init)):
+                    if (nonThrowingClosureDepth == 0 && currentReturnType != null && SwiftType.isStdResultType(currentReturnType)) {
+                        found = true;
+                    }
                     return;
                 case TObjectDecl(fields):
                     final def = resolveRecordDef(x.t);
@@ -7285,7 +7407,24 @@ class SwiftExpr {
                         walk(f.expr);
                     }
                     return;
-                case TCall(fn, _):
+                case TCall(fn, args):
+                    final isCapturedHostEdge = !suppressHostEdgeCapture && switch (fn.expr) {
+                        case TField(_, FStatic(c, cf)):
+                            final cls = c.get();
+                            final isStdPlatform = (cls.module == "std.Fs" || cls.module == "std.Env" || cls.module == "std.Process");
+                            final short = cls.module.indexOf(".") >= 0 ? cls.module.substr(cls.module.lastIndexOf(".") + 1) : cls.module;
+                            final key = short + "." + cf.get().name;
+                            final ret = switch (Context.follow(fn.t)) {
+                                case TFun(_, r): r;
+                                case _: null;
+                            };
+                            isStdPlatform && ret != null && SwiftType.isStdResultType(ret) && SwiftHostEdges.throws(key);
+                        case _: false;
+                    };
+                    if (isCapturedHostEdge) {
+                        for (a in args) walk(a);
+                        return;
+                    }
                     if (callTargetThrows(fn)) {
                         found = true;
                         return;
@@ -8449,29 +8588,12 @@ class SwiftExpr {
     }
 
     function stripResultCasts(e:TypedExpr):TypedExpr {
-        var cur = e;
-        while (cur != null) {
-            switch (cur.expr) {
-                case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
-                    cur = inner;
-                case _:
-                    break;
-            }
-        }
-        return cur;
+        return ResultBoundary.stripWraps(e, false);
     }
 
     function isStdResultCtorCall(e:TypedExpr):Null<{isOk:Bool, arg:TypedExpr}> {
-        final inner = stripResultCasts(e);
-        return switch (inner.expr) {
-            case TCall(fn, args) if (args.length == 1):
-                switch (stripResultCasts(fn).expr) {
-                    case TField(_, FEnum(en, ef)) if (SwiftType.isStdResultEnum(en.get())):
-                        {isOk: ef.name == "Ok", arg: args[0]};
-                    case _: null;
-                }
-            case _: null;
-        };
+        final ctor = ResultBoundary.matchResultCtorCall(e, false);
+        return ctor != null ? {isOk: ctor.isOk, arg: ctor.arg} : null;
     }
 
     function isDirectResultCall(e:TypedExpr):Bool {
@@ -8507,6 +8629,8 @@ class SwiftExpr {
                 final tryKw = containsThrowingCall(ctor.arg) ? "try " : "";
                 final retText = if (okType != null && StaticFieldHelper.isReadOnlyArrayType(okType)) {
                     arrayBoundaryText(ctor.arg, okType);
+                } else if (okType != null && !isNullLeafType(okType) && isNarrowedLocalRead(ctor.arg)) {
+                    narrowedLocalText(ctor.arg);
                 } else if (okType != null && !isNullLeafType(okType) && isNullLeafType(ctor.arg.t) && swiftPresence(ctor.arg) != Present) {
                     SwiftCoerce.coerce({ text: expr(ctor.arg), storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, pos: ctor.arg.pos },
                         { type: okType, admitsAbsence: false, role: Return(""), errorSlot: null });
@@ -8542,173 +8666,20 @@ class SwiftExpr {
     }
 
     function resultPropagationInfo(e:TypedExpr):Null<{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}> {
-        final inner = stripResultCasts(e);
         if (currentReturnType == null || !SwiftType.isStdResultType(currentReturnType)) {
             return null;
         }
-        var tempId = -1;
-        var initExpr:Null<TypedExpr> = null;
-        var swExpr:Null<TypedExpr> = null;
-        switch (inner.expr) {
-            case TBlock(stmts) if (stmts.length == 2):
-                switch (stmts[0].expr) {
-                    case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t)):
-                        tempId = v.id;
-                        initExpr = init;
-                    case _: return null;
-                }
-                swExpr = stripResultCasts(stmts[1]);
-            case TSwitch(_, _, _):
-                swExpr = inner;
-            case _:
-                return null;
-        }
-        final swParts = switch (swExpr.expr) {
-            case TSwitch(subj, cases, def) if (def == null && cases.length == 2):
-                {subj: stripResultCasts(subj), cases: cases};
-            case _: return null;
-        };
-        final subjectInner = switch (swParts.subj.expr) {
-            case TEnumIndex(x): stripResultCasts(x);
-            case _: swParts.subj;
-        };
-        if (tempId >= 0) {
-            switch (subjectInner.expr) {
-                case TLocal(v) if (v.id == tempId):
-                case _: return null;
-            }
-        } else {
-            initExpr = subjectInner;
-        }
-        final resParams = SwiftType.stdResultParams(initExpr.t);
-        if (resParams == null) {
+        final prop = ResultBoundary.matchResultPropagation(e, false, true, false);
+        if (prop == null) {
             return null;
-        }
-        // Identify Ok (index 0) and Err (index 1) arms.
-        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        for (c in swParts.cases) {
-            if (c.values.length != 1)
-                return null;
-            switch (stripResultCasts(c.values[0]).expr) {
-                case TConst(TInt(0)): okCase = c;
-                case TConst(TInt(1)): errCase = c;
-                case _: return null;
-            }
-        }
-        if (okCase == null || errCase == null)
-            return null;
-        // Verify Ok arm returns the extracted payload directly.
-        if (!isOkPassThroughArm(okCase.expr))
-            return null;
-        // Verify Err arm is `return Err(e)` or `return Err(mapFn(e))`.
-        final errMatch = matchErrReturnArm(errCase.expr);
-        if (errMatch == null)
-            return null;
-        // Split initExpr into optional preamble statements + final callExpr.
-        final preamble:Array<TypedExpr> = [];
-        var callExpr = stripResultCasts(initExpr);
-        switch (callExpr.expr) {
-            case TBlock(initStmts) if (initStmts.length >= 1):
-                for (i in 0...initStmts.length - 1)
-                    preamble.push(initStmts[i]);
-                callExpr = stripResultCasts(initStmts[initStmts.length - 1]);
-            case _:
         }
         return {
-            preamble: preamble,
-            callExpr: callExpr,
-            mapFn: errMatch.mapFn,
-            errType: resParams.err,
-            okType: resParams.ok,
-            pos: e.pos
-        };
-    }
-
-    function flattenResultStmts(arm:TypedExpr):Array<TypedExpr> {
-        final out:Array<TypedExpr> = [];
-        function walk(x:TypedExpr):Void {
-            final cur = stripResultCasts(x);
-            switch (cur.expr) {
-                case TBlock(stmts):
-                    for (s in stmts)
-                        walk(s);
-                case _:
-                    out.push(cur);
-            }
-        }
-        walk(arm);
-        return out;
-    }
-
-    function isOkPassThroughArm(arm:TypedExpr):Bool {
-        final stmts = flattenResultStmts(arm);
-        if (stmts.length == 0)
-            return false;
-        final aliases = new Map<Int, Bool>();
-        for (i in 0...stmts.length - 1) {
-            switch (stmts[i].expr) {
-                case TVar(v, init) if (init != null):
-                    switch (stripResultCasts(init).expr) {
-                        case TEnumParameter(_, ef, 0) if (ef.name == "Ok"):
-                            aliases.set(v.id, true);
-                        case TLocal(src) if (aliases.exists(src.id)):
-                            aliases.set(v.id, true);
-                        case _: return false;
-                    }
-                case _: return false;
-            }
-        }
-        final last = stripResultCasts(stmts[stmts.length - 1]);
-        return switch (last.expr) {
-            case TLocal(v) if (aliases.exists(v.id)): true;
-            case TEnumParameter(_, ef, 0) if (ef.name == "Ok"): true;
-            case _: false;
-        };
-    }
-
-    function matchErrReturnArm(arm:TypedExpr):Null<{mapFn:Null<TypedExpr>}> {
-        final stmts = flattenResultStmts(arm);
-        if (stmts.length == 0)
-            return null;
-        final aliases = new Map<Int, Bool>();
-        for (i in 0...stmts.length - 1) {
-            switch (stmts[i].expr) {
-                case TVar(v, init) if (init != null):
-                    switch (stripResultCasts(init).expr) {
-                        case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                            aliases.set(v.id, true);
-                        case TLocal(src) if (aliases.exists(src.id)):
-                            aliases.set(v.id, true);
-                        case _: return null;
-                    }
-                case _: return null;
-            }
-        }
-        final last = stripResultCasts(stmts[stmts.length - 1]);
-        return switch (last.expr) {
-            case TReturn(ret) if (ret != null):
-                final ctor = isStdResultCtorCall(ret);
-                if (ctor == null || ctor.isOk)
-                    return null;
-                final errArg = stripResultCasts(ctor.arg);
-                switch (errArg.expr) {
-                    case TLocal(v) if (aliases.exists(v.id)):
-                        {mapFn: null};
-                    case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                        {mapFn: null};
-                    case TCall(mapFn, args) if (args.length == 1):
-                        final a0 = stripResultCasts(args[0]);
-                        switch (a0.expr) {
-                            case TLocal(v) if (aliases.exists(v.id)):
-                                {mapFn: stripResultCasts(mapFn)};
-                            case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                                {mapFn: stripResultCasts(mapFn)};
-                            case _: null;
-                        }
-                    case _: null;
-                }
-            case _: null;
+            preamble: prop.preamble,
+            callExpr: prop.callExpr,
+            mapFn: prop.mapFn,
+            errType: prop.errType,
+            okType: prop.okType,
+            pos: prop.errPos
         };
     }
 
@@ -8798,13 +8769,38 @@ class SwiftExpr {
         return out;
     }
 
+    function containsResultProp(e:TypedExpr):Bool {
+        var found = false;
+        function walk(x:TypedExpr) {
+            if (found)
+                return;
+            if (resultPropagationInfo(x) != null) {
+                found = true;
+                return;
+            }
+            switch (x.expr) {
+                case TTry(_, _) | TFunction(_):
+                    return;
+                case _:
+                    TypedExprTools.iter(x, walk);
+            }
+        }
+        walk(e);
+        return found;
+    }
+
     function resultPropExpr(prop:{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}):String {
         if (prop.preamble.length == 0 && prop.mapFn == null) {
-            return "(try " + expr(prop.callExpr) + ")";
+            return suppressResultPropTryDepth > 0 ? expr(prop.callExpr) : "(try " + expr(prop.callExpr) + ")";
         }
         final okSwift = types.of(prop.okType);
-        final out = ["try ({ () throws -> " + okSwift + " in"];
-        for (line in resultPropCallLines("__v", prop, 1, true))
+        final prevSuppressTry = suppressResultPropTryDepth;
+        suppressResultPropTryDepth = 0;
+        final lines = resultPropCallLines("__v", prop, 1, true);
+        suppressResultPropTryDepth = prevSuppressTry;
+        final open = suppressResultPropTryDepth > 0 ? "({ () throws -> " + okSwift + " in" : "try ({ () throws -> " + okSwift + " in";
+        final out = [open];
+        for (line in lines)
             out.push(line);
         out.push("})()");
         return out.join("\n");

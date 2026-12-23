@@ -433,7 +433,8 @@ class Compiler extends PluginCompiler<Compiler> {
                 break;
             }
         }
-        final testHelperContent = hasHaxeTestsPackage ? generateTestHelperContent() : null;
+        final emitTestHelper = hasHaxeTestsPackage || state.usesTestHelper;
+        final testHelperContent = emitTestHelper ? generateTestHelperContent() : null;
 
         // Test-unit reference graph for the per-test support closure.
         final testUnitRefs:Map<String, Array<String>> = [];
@@ -480,7 +481,7 @@ class Compiler extends PluginCompiler<Compiler> {
             // support closure. It is a workspace member but not a default
             // member, so cargo build never compiles it; the test crate pulls
             // it in as a dev-dependency for the test build only.
-            final closure = testModuleClosure(testClass, testUnitRefs, hasHaxeTestsPackage);
+            final closure = testModuleClosure(testClass, testUnitRefs, emitTestHelper);
             final sp:Map<String, Array<String>> = [];
             final sc:Map<String, Array<String>> = [];
             final emittedSupport:Map<String, Bool> = [];
@@ -500,7 +501,7 @@ class Compiler extends PluginCompiler<Compiler> {
                     PackageArtifacts.saveTreeFile(output, supportPath + dir + "/" + asset.file, asset.content);
                 }
             }
-            if (hasHaxeTestsPackage) {
+            if (emitTestHelper) {
                 final helper = resolveSentinels(markTestSourceCratePaths(testHelperContent), mainCrate, "crate");
                 saveTreeFile(supportPath + "tests/test_helper.rs", helper);
                 if (!sp.exists("tests"))
@@ -1118,6 +1119,23 @@ class Compiler extends PluginCompiler<Compiler> {
             "    }",
             "}",
             "",
+            "pub fn assert_equals_opt_float(expected: &Option<crate::TiqianFloat>, actual: &Option<crate::TiqianFloat>, message: &UStr) {",
+            "    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_float(a, b), (None, None) => true, _ => false };",
+            "    if !eq {",
+            "        let expected_text = match expected { Some(x) => format_float(x), None => \"null\".to_string() };",
+            "        let actual_text = match actual { Some(x) => format_float(x), None => \"null\".to_string() };",
+            "        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());",
+            "    }",
+            "}",
+            "",
+            "pub fn assert_equals_opt_bool(expected: &Option<bool>, actual: &Option<bool>, message: &UStr) {",
+            "    if expected != actual {",
+            "        let expected_text = match expected { Some(x) => format_bool(x), None => \"null\".to_string() };",
+            "        let actual_text = match actual { Some(x) => format_bool(x), None => \"null\".to_string() };",
+            "        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());",
+            "    }",
+            "}",
+            "",
             "pub fn equals_opt_u32(a: &Option<u32>, b: &Option<u32>) -> bool { a == b }",
             "pub fn format_opt_u32(v: &Option<u32>) -> String { match v { Some(x) => x.to_string(), None => \"null\".to_string() } }",
             "pub fn assert_equals_opt_u32(expected: &Option<u32>, actual: &Option<u32>, message: &UStr) {",
@@ -1132,6 +1150,7 @@ class Compiler extends PluginCompiler<Compiler> {
 
         final sortedKeys = [for (k in state.testReachableTypes.keys()) k];
         sortedKeys.sort(Reflect.compare);
+        final emittedVecHelpers:Map<String, Bool> = [];
 
         for (k in sortedKeys) {
             final t = state.testReachableTypes.get(k);
@@ -1140,6 +1159,8 @@ class Compiler extends PluginCompiler<Compiler> {
                     final elemType = params[0];
                     final elemTypeStr = rustType(elemType);
                     final safeSnake = typeSafeSnake(elemType, types);
+                    if (emittedVecHelpers.exists(safeSnake)) continue;
+                    emittedVecHelpers.set(safeSnake, true);
                     lines.push("");
                     lines.push('pub fn equals_vec_$safeSnake(a: &[$elemTypeStr], b: &[$elemTypeStr]) -> bool {');
                     lines.push('    if a.len() != b.len() { return false; }');
@@ -1156,11 +1177,21 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_vec_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_vec_$safeSnake(actual).as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
+                    lines.push('pub fn assert_equals_opt_vec_$safeSnake(expected: &Option<Vec<$elemTypeStr>>, actual: &Option<Vec<$elemTypeStr>>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_vec_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
                 case TAbstract(a, params) if (a.get().name == "ReadOnlyArray"
                     || (a.get().pack.join(".") == "std" && a.get().name == "ReadOnlyArray")):
                     final elemType = params[0];
                     final elemTypeStr = rustType(elemType);
                     final safeSnake = typeSafeSnake(elemType, types);
+                    if (emittedVecHelpers.exists(safeSnake)) continue;
+                    emittedVecHelpers.set(safeSnake, true);
                     lines.push("");
                     lines.push('pub fn equals_vec_$safeSnake(a: &[$elemTypeStr], b: &[$elemTypeStr]) -> bool {');
                     lines.push('    if a.len() != b.len() { return false; }');
@@ -1175,6 +1206,14 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('pub fn assert_equals_vec_$safeSnake(expected: &[$elemTypeStr], actual: &[$elemTypeStr], message: &UStr) {');
                     lines.push('    if !equals_vec_$safeSnake(expected, actual) {');
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_vec_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_vec_$safeSnake(actual).as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
+                    lines.push('pub fn assert_equals_opt_vec_$safeSnake(expected: &Option<Vec<$elemTypeStr>>, actual: &Option<Vec<$elemTypeStr>>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_vec_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
                 case TType(def, _):
@@ -1215,6 +1254,14 @@ class Compiler extends PluginCompiler<Compiler> {
                             lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_$safeSnake(actual).as_str()).as_ustr());');
                             lines.push('    }');
                             lines.push('}');
+                            lines.push('pub fn assert_equals_opt_$safeSnake(expected: &Option<$structPath>, actual: &Option<$structPath>, message: &UStr) {');
+                            lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_$safeSnake(a, b), (None, None) => true, _ => false };');
+                            lines.push('    if !eq {');
+                            lines.push('        let expected_text = match expected { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                            lines.push('        let actual_text = match actual { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                            lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
+                            lines.push('    }');
+                            lines.push('}');
                         case _:
                     }
                 case TEnum(e, _):
@@ -1252,6 +1299,14 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('pub fn assert_equals_$safeSnake(expected: &$enumPath, actual: &$enumPath, message: &UStr) {');
                     lines.push('    if !equals_$safeSnake(expected, actual) {');
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_$safeSnake(actual).as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
+                    lines.push('pub fn assert_equals_opt_$safeSnake(expected: &Option<$enumPath>, actual: &Option<$enumPath>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
                 case _:
@@ -4108,7 +4163,15 @@ class Compiler extends PluginCompiler<Compiler> {
                         case TField(_, FEnum(en, _)): {module: en.get().module, name: en.get().name};
                         case _: null;
                     }
-                    case _: null;
+                    case _:
+                        final argType = switch (haxe.macro.Context.follow(args[0].t)) {
+                            case TAbstract(a, [inner]) if (a.get().name == "Null"): haxe.macro.Context.follow(inner);
+                            case other: other;
+                        };
+                        switch (argType) {
+                            case TEnum(en, _): {module: en.get().module, name: en.get().name};
+                            case _: null;
+                        }
                 } else null;
             case _: null;
         }

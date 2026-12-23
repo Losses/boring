@@ -128,6 +128,7 @@ class SwiftCoerce {
                 case Null | Reject: operand;
             }
             case ContextualReadOnlyEmpty: "ReadOnlyArray<" + elementText + ">()";
+            case ContextualMutableEmpty: "BoringArray<" + elementText + ">()";
         };
     }
 

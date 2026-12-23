@@ -103,11 +103,11 @@ class KotlinRuntime {
     }
     fun fromCodePoints(codePoints: Array<Int>): String = codePoints.joinToString(\"\") { fromCodePoint(it) }
     fun fromCodePoints(codePoints: List<Int>): String = codePoints.joinToString(\"\") { fromCodePoint(it) }
-    fun toCodePoints(s: String): Array<Int> {
+    fun toCodePoints(s: String): MutableList<Int> {
         val out = mutableListOf<Int>()
         var cursor = 0
         while (cursor < s.length) { out.add(codeAt(s, cursor)); cursor = advance(s, cursor) }
-        return out.toTypedArray()
+        return out
     }
     fun compareTo(a: String, b: String): Int = a.compareTo(b)
 }

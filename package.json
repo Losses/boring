@@ -13,7 +13,7 @@
     "test:haxe-smoke": "bun test tests/haxe-compile-smoke.test.ts",
     "test:requirements": "haxe tests/haxe/semantic-policy/requirements.hxml && haxe -cp packages/compiler/reflaxe/rust -cp tests -x tests.haxe.rustGatedValueCopy.GatedValueCopyAssertions",
     "test:handle-fixtures": "bun tests/rust-handle-fixtures/harness.ts run",
-    "test:kotlin": "mkdir -p out/kotlin && kotlinc $(find reference/kotlin/gen -name '*.kt') reference/kotlin/gen-tests/boring/ResultBasics.kt tests/kotlin/Main.kt -include-runtime -d out/kotlin/tests.jar && java -cp out/kotlin/tests.jar MainKt",
+    "test:kotlin": "mkdir -p out/kotlin && kotlinc $(find reference/kotlin/gen -name '*.kt') tests/kotlin/Main.kt -include-runtime -d out/kotlin/tests.jar && java -cp out/kotlin/tests.jar MainKt",
     "test:rust": "cargo test && cargo test --manifest-path reference/rust/gen/Cargo.toml",
     "test:intercept": "bun tests/interception/run.ts",
     "test:stage1:haxe": "rm -f out/test-results/haxe.jsonl && boring gen haxe --project boring.json && haxe tests/haxe/test-main.hxml && BORING_TEST_RESULTS=$(pwd)/out/test-results/haxe.jsonl bun reference/haxe/gen/test-main.js",

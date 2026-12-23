@@ -23,7 +23,14 @@ class Host {
         #if js
         return Syntax.code("require('fs').readFileSync({0}, 'utf8')", path);
         #else
-        return std.Fs.readText(path);
+        var text = "";
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.readText(path)) {
+            case Ok(value): text = value;
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
+        return text;
         #end
     }
 
@@ -31,7 +38,12 @@ class Host {
         #if js
         Syntax.code("require('fs').writeFileSync({0}, {1})", path, contents);
         #else
-        std.Fs.writeText(path, contents);
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.writeText(path, contents)) {
+            case Ok(_):
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
         #end
     }
 
@@ -39,7 +51,12 @@ class Host {
         #if js
         Syntax.code("require('fs').renameSync({0}, {1})", from, to);
         #else
-        std.Fs.rename(from, to);
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.rename(from, to)) {
+            case Ok(_):
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
         #end
     }
 
@@ -47,7 +64,12 @@ class Host {
         #if js
         Syntax.code("require('fs').mkdirSync({0}, {recursive: true})", path);
         #else
-        std.Fs.makeDirs(path);
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.makeDirs(path)) {
+            case Ok(_):
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
         #end
     }
 
@@ -58,7 +80,12 @@ class Host {
         #if js
         nodeRemove("deleteFile", path, false);
         #else
-        std.Fs.deleteFile(path);
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.deleteFile(path)) {
+            case Ok(_):
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
         #end
     }
 
@@ -70,7 +97,12 @@ class Host {
         #if js
         nodeRemove("deleteTree", path, true);
         #else
-        std.Fs.deleteTree(path);
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.deleteTree(path)) {
+            case Ok(_):
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
         #end
     }
 
@@ -134,7 +166,14 @@ class Host {
         #if js
         return Syntax.code("require('fs').readdirSync({0})", path);
         #else
-        return std.Fs.readDir(path);
+        var entries:Array<String> = [];
+        var failure:Null<std.FsError> = null;
+        switch (std.Fs.readDir(path)) {
+            case Ok(value): entries = value;
+            case Err(error): failure = error;
+        }
+        if (failure != null) throw new std.FsException(failure);
+        return entries;
         #end
     }
 

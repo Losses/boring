@@ -89,32 +89,35 @@ function runMutation(sourceRoot: string, output: string, target: MutationTarget)
 // extension type needs static on the two factories only.
 const staticMemberShape = `package mutation;
 
-class BlankFaceException extends haxe.Exception {
-  public function new(message:String) super(message);
+import std.Result;
+
+enum BlankFaceError {
+  Blank;
+  Empty;
 }
 
 @:valueType
 abstract StaticFace(String) from String {
   public inline function new(value:String) this = value;
 
-  public static function of(value:String):StaticFace {
-    if(StringTools.trim(value) == "") throw new BlankFaceException("blank");
-    return new StaticFace(value);
+  public static function of(value:String):Result<StaticFace, BlankFaceError> {
+    if(StringTools.trim(value) == "") return Err(Blank);
+    return Ok(new StaticFace(value));
   }
 
-  @:from public static function fromString(value:String):StaticFace
+  public static function fromString(value:String):Result<StaticFace, BlankFaceError>
     return of(value);
 
-  public function validate():StaticFace {
-    if(this.length == 0) throw new BlankFaceException("empty");
-    return this;
+  public function validate():Result<StaticFace, BlankFaceError> {
+    if(this.length == 0) return Err(Empty);
+    return Ok(this);
   }
 
   public function toString():String return this;
 }
 
 class StaticFaceConsumer {
-  public static function run(value:StaticFace):StaticFace return value.validate();
+  public static function run(value:StaticFace):Result<StaticFace, BlankFaceError> return value.validate();
 }
 `;
 
@@ -148,7 +151,7 @@ describe("value wrapper generated trees", () => {
     expect(ts).toContain("export function negate(a: Ic): Ic");
     expect(ts).toContain("export const ZERO: Ic = 0.0;");
     expect(ts).toContain("export type FontFaceId = string;");
-    expect(ts).toContain("export function makeFontFaceId(value: string): FontFaceId");
+    expect(ts).toContain("export function create(value: string): FontFaceId");
     expect(ts).not.toContain("class Ic");
 
     const tsConsumer = read("reference/ts/gen-tests/boring/ValueTypeConsumer.test.ts");
@@ -180,7 +183,7 @@ describe("value wrapper generated trees", () => {
     expect(dart).toContain("Ic operator +(Ic other)");
     expect(dart).toContain("Ic operator -()");
     expect(dart).toContain("static final Ic ZERO = Ic(0.0)");
-    expect(dart).toContain("FontFaceId makeFontFaceId(String value)");
+    expect(dart).toContain("static FontFaceId create(String value)");
 
     const rust = read("reference/rust/gen/boring/value_type_ops.rs");
     // The wrapper stores the crate's float alias, so the width cannot be

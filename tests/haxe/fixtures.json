@@ -1292,17 +1292,13 @@
     },
     {
       "path": "tests/haxe/test-main-f32.hxml",
-      "mode": "reject",
-      "targets": [],
-      "diagnostic": "V04 BannedThrow",
-      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
+      "mode": "compile",
+      "targets": []
     },
     {
       "path": "tests/haxe/test-main.hxml",
-      "mode": "reject",
-      "targets": [],
-      "diagnostic": "V04 BannedThrow",
-      "reason": "pre-V04 throw fixture; now rejected by Intercept V04 BannedThrow"
+      "mode": "compile",
+      "targets": []
     },
     {
       "path": "tests/haxe/throwing-default/gen/rust.hxml",

@@ -291,22 +291,15 @@ class DartType {
     }
 
     public static function isStdResultEnum(en:EnumType):Bool {
-        return en.pack.length == 1 && en.pack[0] == "std" && en.name == "Result";
+        return ResultBoundary.isStdResultEnum(en);
     }
 
     public static function stdResultParams(t:Null<Type>):Null<{ok:Type, err:Type}> {
-        if (t == null) {
-            return null;
-        }
-        return switch (Context.follow(t)) {
-            case TEnum(e, params) if (params.length == 2 && isStdResultEnum(e.get())):
-                {ok: params[0], err: params[1]};
-            case _: null;
-        };
+        return ResultBoundary.stdResultParams(t);
     }
 
     public static function isStdResultType(t:Null<Type>):Bool {
-        return stdResultParams(t) != null;
+        return ResultBoundary.isStdResultType(t);
     }
 
     static function resolveAnonymousStructTypedef(anon:Ref<AnonType>):Null<DefType> {

@@ -326,6 +326,17 @@ class $mainName {
                     TestCore.reportFailure(message != null ? message : "", formatValue(expected), formatValue(actual));
                 }
             },
+            equalsFloat: function(expected:Float, actual:Float, tolerance:Float, message:Null<String> = null):Void {
+                TestCore.equalsFloatTolerance(expected, actual, tolerance, message != null ? message : "");
+            },
+            expectErr: function(res:Dynamic, message:Null<String> = null):Dynamic {
+                return switch (cast(res, std.Result<Dynamic, Dynamic>)) {
+                    case Err(e): e;
+                    case Ok(_):
+                        TestCore.fail(message != null && message != "" ? message : "expected Err, got Ok");
+                        null;
+                };
+            },
             fail: function(message:String):Void {
                 TestCore.fail(message);
             }

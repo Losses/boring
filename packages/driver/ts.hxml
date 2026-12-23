@@ -6,7 +6,7 @@
 -cp samples/haxe
 -cp packages/registry/src
 -cp packages/driver/src
---macro Intercept.run(['samples', 'packages/registry/src', 'packages/driver/src'])
+--macro Intercept.run(['samples', 'packages/registry/src', 'packages/driver/src'], ['packages/driver/src/driver/ChildEvidence.hx', 'packages/driver/src/driver/Compare.hx', 'packages/driver/src/driver/CompareCore.hx', 'packages/driver/src/driver/Config.hx', 'packages/driver/src/driver/Host.hx', 'packages/driver/src/driver/Main.hx', 'packages/driver/src/driver/Plan.hx', 'packages/driver/src/driver/RegistryMetadata.hx', 'packages/registry/src/registry/Core.hx', 'packages/registry/src/registry/Json.hx', 'packages/registry/src/registry/Main.hx', 'packages/registry/src/registry/Semver.hx'])
 --macro tscompiler.Compiler.use()
 -D ts-output=out/driver/ts/gen
 -D runtime-import=./runtime

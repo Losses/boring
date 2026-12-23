@@ -39,7 +39,7 @@ class SwiftTestTypes {
                     case "Null": "Opt" + tagOf(params[0]);
                     // The read-only view formats exactly as the array it
                     // wraps (features/18).
-                    case "ReadOnlyArray": tagOf(params[0]) + "Array";
+                    case "ReadOnlyArray": tagOf(params[0]) + "ReadOnlyArray";
                     case _: fail(t);
                 }
             case TInst(c, params):

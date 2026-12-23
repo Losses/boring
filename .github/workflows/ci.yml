@@ -1029,7 +1029,28 @@ jobs:
           fi
 
           compile_rc=0
-          python3 tools/compile-bundles.py --project boring.json || compile_rc=$?
+          python3 - <<'PY' || compile_rc=$?
+          import os, runpy, sys
+
+          def _restore_blocking():
+              for fd in (1, 2):
+                  try:
+                      os.set_blocking(fd, True)
+                  except (AttributeError, OSError):
+                      pass
+
+          _restore_blocking()
+          sys.argv = ["tools/compile-bundles.py", "--project", "boring.json"]
+          try:
+              runpy.run_path("tools/compile-bundles.py", run_name="__main__")
+          finally:
+              _restore_blocking()
+              for stream in (sys.stdout, sys.stderr):
+                  try:
+                      stream.flush()
+                  except OSError:
+                      pass
+          PY
           echo "consumer-compile: ${#bundles[@]} bundle(s); pack-compiled ${#packed[@]}; compile-bundles rc=$compile_rc"
           exit "$compile_rc"
           CONSUMER_COMPILE

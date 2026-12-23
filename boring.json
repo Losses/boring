@@ -34,6 +34,7 @@
     },
     "ts": {
       "types": [
+        "tests.ResultTestReturnTests",
         "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",
@@ -1149,6 +1150,7 @@
     },
     "dart": {
       "types": [
+        "tests.ResultTestReturnTests",
         "boring.ResultBasics",
         "boring.ArraySliceOps",
         "boring.BinaryReader",

@@ -3,6 +3,7 @@ package kotlincompiler;
 #if (macro || reflaxe_runtime)
 import AssetModules;
 import haxe.macro.Context;
+import ResultBoundary.ResultBoundaryContext;
 import haxe.macro.Expr.Binop;
 import haxe.macro.Expr.Unop;
 import haxe.macro.Type;
@@ -67,6 +68,7 @@ class KotlinExpr {
 
     /** Enum-capture locals mapped to the payload expression they stand for. */
     final subst:Map<Int, String> = [];
+    final stdResultPayloadIds:Map<Int, Bool> = new Map();
 
     /** Catch variables of the region being lowered; features/06 catch-site lowering. */
     final catchVars:Map<Int, Bool> = [];
@@ -78,7 +80,7 @@ class KotlinExpr {
     final asListReturn:Map<Int, String> = [];
 
     /** Local functions returning std.Result lowered to unboxed T + throw _BoringErr. */
-    final directResultLocals:Map<Int, Bool> = [];
+    final resultCtx:ResultBoundaryContext = new ResultBoundaryContext();
 
     /** Locals backed by the FPHelper high/low boundary object. */
     final fpInt64Halves:Map<Int, Bool> = [];
@@ -1426,7 +1428,7 @@ class KotlinExpr {
                 var initText = switch (init.expr) {
                     case TFunction(fn):
                         if (KotlinType.isStdResultType(fn.t) && !functionTypeExpected) {
-                            directResultLocals.set(v.id, true);
+                            resultCtx.markDirectResultLocal(v.id);
                         }
                         functionLiteralNamed(v.name, init, fn);
                     default:
@@ -1490,8 +1492,13 @@ class KotlinExpr {
                 if (extractAtDecl)
                     emissionTrace("DECL", initText, e.pos);
 #end
+                var rhsText = KotlinCoerce.coerce(initLowered, initDest);
+                final initWrapperAbs = ValueTypeSupport.markedAbstractOfType(init.t);
+                if (initWrapperAbs != null && ValueTypeSupport.isRepresentationOf(v.t, initWrapperAbs)) {
+                    rhsText = "(" + rhsText + ")." + ValueTypeSupport.representationFieldName(initWrapperAbs);
+                }
                 return [
-                    indent(depth) + '$kw ${localName(v)}$typeAnn = ' + KotlinCoerce.coerce(initLowered, initDest)
+                    indent(depth) + '$kw ${localName(v)}$typeAnn = ' + rhsText
                 ];
             case TVar(v, init) if (init == null):
                 // Deferred local declarations are initialized by later assignments;
@@ -1616,17 +1623,15 @@ class KotlinExpr {
                     case TLocal(_):
                         [
                             indent(depth) + 'return when ($resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> $resExpr.value$okCast',
-                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr($resExpr.error, "$site")',
-                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
+                            indent(depth + 1) + 'is BoringResult.Ok -> $resExpr.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr($resExpr.error, "$site")',
                             indent(depth) + '}'
                         ];
                     case _:
                         [
                             indent(depth) + 'return when (val __res = $resExpr) {',
-                            indent(depth + 1) + 'is BoringResult.Ok<*> -> __res.value$okCast',
-                            indent(depth + 1) + 'is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")',
-                            indent(depth + 1) + 'else -> throw IllegalStateException("Unexpected BoringResult")',
+                            indent(depth + 1) + 'is BoringResult.Ok -> __res.value',
+                            indent(depth + 1) + 'is BoringResult.Err -> throw _BoringErr(__res.error, "$site")',
                             indent(depth) + '}'
                         ];
                 };
@@ -2738,34 +2743,16 @@ class KotlinExpr {
     }
 
     function isStdResultCtorCall(e:TypedExpr):Null<{name:String, arg:TypedExpr}> {
-        return switch (stripWrap(e).expr) {
-            case TCall({expr: TField(_, FEnum(er, ef))}, args) if (KotlinType.isStdResultEnum(er.get()) && args.length == 1):
-                {name: ef.name, arg: args[0]};
-            case _:
-                null;
-        };
+        final ctor = ResultBoundary.matchResultCtorCall(e, true);
+        return ctor != null ? {name: ctor.name, arg: ctor.arg} : null;
     }
 
     function isDirectResultCall(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TCall(fn, _) if (KotlinType.isStdResultType(e.t)):
-                switch (stripWrap(fn).expr) {
-                    case TField(_, FEnum(er, _)) if (KotlinType.isStdResultEnum(er.get())): false;
-                    case TLocal(v): directResultLocals.exists(v.id);
-                    case _: true;
-                }
-            case _:
-                false;
-        };
+        return ResultBoundary.isDirectResultCall(e, resultCtx, false, true);
     }
 
     function isDirectResultBlock(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TBlock(stmts) if (stmts.length > 0):
-                isDirectResultCall(stmts[stmts.length - 1]);
-            case _:
-                isDirectResultCall(e);
-        };
+        return ResultBoundary.isDirectResultBlock(e, resultCtx, false, true);
     }
 
     function renderCapturedResult(e:TypedExpr, rp:{ok:Type, err:Type}):String {
@@ -2884,72 +2871,14 @@ class KotlinExpr {
         cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
         def:Null<TypedExpr>
     ):Null<String> {
-        if (def != null || cases.length != 2) {
+        final prop = ResultBoundary.matchResultPropagationSwitch(se, en, cases, def, false, false, true);
+        if (prop == null) {
             return null;
         }
-        final table = new Map<Int, EnumField>();
-        for (_ => ef in en.constructs) {
-            table.set(ef.index, ef);
-        }
-        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        for (c in cases) {
-            if (c.values.length != 1) {
-                return null;
-            }
-            final idx = switch (c.values[0].expr) {
-                case TConst(TInt(v)): v;
-                case _: return null;
-            };
-            final ef = table.get(idx);
-            if (ef == null) {
-                return null;
-            }
-            if (ef.name == "Ok") okCase = c;
-            else if (ef.name == "Err") errCase = c;
-            else return null;
-        }
-        if (okCase == null || errCase == null) {
-            return null;
-        }
-        final okArm = unpackResultArm(okCase.expr);
-        final errArm = unpackResultArm(errCase.expr);
-        if (okArm.boundVar == null || errArm.boundVar == null) {
-            return null;
-        }
-        // Ok arm must yield its bound value.
-        final okMatches = switch (stripWrap(okArm.body).expr) {
-            case TLocal(lv): lv.id == okArm.boundVar.id;
-            case _: false;
-        };
-        if (!okMatches) {
-            return null;
-        }
-        // Err arm must be `return std.Result.Err(errVar)` or `return std.Result.Err(mapFn(errVar))`.
-        final retInner = switch (stripWrap(errArm.body).expr) {
-            case TReturn(r) if (r != null): r;
-            case _: return null;
-        };
-        final errCtor = isStdResultCtorCall(retInner);
-        if (errCtor == null || errCtor.name != "Err") {
-            return null;
-        }
-        final errArg = stripWrap(errCtor.arg);
-        var mapFn:Null<TypedExpr> = null;
-        switch (errArg.expr) {
-            case TLocal(lv) if (lv.id == errArm.boundVar.id):
-            case TCall(fn, args) if (args.length == 1):
-                switch (stripWrap(args[0]).expr) {
-                    case TLocal(lv) if (lv.id == errArm.boundVar.id):
-                        mapFn = fn;
-                    case _: return null;
-                }
-            case _:
-                return null;
-        }
+        final mapFn = prop.mapFn;
+        final errType = prop.errType;
         final site = resultSiteLabel(sw.pos);
         final direct = isDirectResultBlock(se);
-        final errType = errArm.boundVar.t;
         if (mapFn == null) {
             // Same-domain propagation (ResultTools.propagate).
             if (direct) {
@@ -2960,7 +2889,7 @@ class KotlinExpr {
             final subjStr = renderDirectSubjectExpr(se);
             final rp = KotlinType.stdResultParams(se.t);
             final okCast = rp != null ? " as " + types.of(rp.ok) : "";
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr(__res.error, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr(__res.error, "$site")\n}';
         } else {
             // Cross-domain propagation (ResultTools.propagateWith).
             imports.requireBoringErr();
@@ -2973,9 +2902,9 @@ class KotlinExpr {
             final subjStr = renderDirectSubjectExpr(se);
             final rp = KotlinType.stdResultParams(se.t);
             final okCast = rp != null ? " as " + types.of(rp.ok) : "";
-            final errArg = '(__res.error as ${types.of(errType)})';
+            final errArg = '__res.error';
             final mappedRes = renderResultErrMapper(mapFn, errType, errArg);
-            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok<*> -> __res.value$okCast\n    is BoringResult.Err<*> -> throw _BoringErr($mappedRes, "$site")\n}';
+            return 'when (val __res = $subjStr) {\n    is BoringResult.Ok -> __res.value\n    is BoringResult.Err -> throw _BoringErr($mappedRes, "$site")\n}';
         }
     }
 
@@ -3189,7 +3118,7 @@ class KotlinExpr {
             // payload captures read as properties on it. Arms separate by
             // newline; Kotlin `when` takes no comma between arms.
             final patterns = [
-                for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name + (isStdRes ? "<*>" : "")
+                for (ef in fields) (isValueEnum(en) ? "" : "is ") + receiver + "." + ef.name
             ];
             out.push("    " + patterns.join(", ") + " -> " + arm[0]);
             for (i in 1...arm.length) {
@@ -3220,7 +3149,7 @@ class KotlinExpr {
                 case PayloadCapture(v, subject, ef, index):
                     final sub = stripWrap(subject);
                     final subSubstituted = switch (sub.expr) {
-                        case TLocal(sv): subst.exists(sv.id);
+                        case TLocal(sv): subst.exists(sv.id) && !stdResultPayloadIds.exists(sv.id);
                         case _: false;
                     };
                     final subjStr = if (!KotlinType.isStdResultType(subject.t) && subSubstituted) {
@@ -3241,14 +3170,14 @@ class KotlinExpr {
                         expr(subject);
                     };
                     final raw = subjStr + "." + payloadName(ef, index);
-                    if (KotlinType.isStdResultType(subject.t)) {
-                        subst.set(v.id, "(" + raw + " as " + types.of(v.t) + ")");
-                    } else {
-                        subst.set(v.id, raw);
-                    }
+                    subst.set(v.id, raw);
+                    if (KotlinType.isStdResultType(subject.t) || switch (sub.expr) { case TLocal(sv): stdResultPayloadIds.exists(sv.id); case _: false; })
+                        stdResultPayloadIds.set(v.id, true);
                 case ForwardOrDecl(v, init, source):
                     if (!mutated.exists(v.id) && !bodyWritesLocal(v.id) && subst.exists(source.id)) {
                         subst.set(v.id, subst.get(source.id));
+                        if (stdResultPayloadIds.exists(source.id))
+                            stdResultPayloadIds.set(v.id, true);
                     } else {
                         if (valueExpr != null) {
                             sideStmts.push(value);
@@ -7087,12 +7016,38 @@ class KotlinExpr {
                     imports.require("kotlin.system.exitProcess");
                 }
                 if (KotlinTestBinding.isTestExtern(cls)) {
+                    if (name == "equalsFloat") {
+                        final runtimePackage = RuntimeConfig.requireImportName("module test extern");
+                        state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
+                        imports.require(runtimePackage + ".test.Test");
+                        final renderedFloatArgs = [for (i in 0...args.length) (i < 3 && isIntOrLongType(emittedType(args[i]))) ? intToFloatText(expr(args[i])) : expr(args[i])];
+                        return "Test.equalsFloat(" + renderedFloatArgs.join(", ") + ")";
+                    }
+                    if (name == "expectErr") {
+                        final runtimePackage = RuntimeConfig.requireImportName("module test extern");
+                        state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
+                        state.shimsUsed.set("std.Result", true);
+                        imports.require(runtimePackage + ".test.Test");
+                        final resArg = args[0];
+                        final rp = KotlinType.stdResultParams(resArg.t);
+                        final resText = (rp != null && isDirectResultCall(resArg)) ? renderCapturedResult(resArg, rp) : expr(resArg);
+                        final rest = [for (i in 1...args.length) expr(args[i])];
+                        final allArgs = [resText].concat(rest);
+                        return "Test.expectErr(" + allArgs.join(", ") + ")";
+                    }
                     if (name == "equals") {
                         final expectedArg = args[0];
                         final actualArg = args[1];
                         final msgArg = args.length > 2 ? expr(args[2]) : null;
                         final renderedTestArgs = [for (a in args) expr(a)];
                         if (isScalarType(expectedArg.t)) {
+                            if (args.length >= 2) {
+                                if (isFloatType(expectedArg.t) && isIntOrLongType(emittedType(actualArg))) {
+                                    renderedTestArgs[1] = intToFloatText(renderedTestArgs[1]);
+                                } else if (isIntOrLongType(emittedType(expectedArg)) && isFloatType(actualArg.t)) {
+                                    renderedTestArgs[0] = intToFloatText(renderedTestArgs[0]);
+                                }
+                            }
                             final runtimePackage = RuntimeConfig.requireImportName("module test extern");
                             state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
                             imports.require(runtimePackage + ".test.Test");

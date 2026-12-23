@@ -36,6 +36,7 @@ enum SwiftArrayStorageOp {
     ToReadOnlyView;
     ToMutableArray;
     ContextualReadOnlyEmpty;
+    ContextualMutableEmpty;
 }
 
 /** One expression lowering's text and the representation facts it established. */
@@ -197,6 +198,10 @@ class SwiftArrayBoundary {
         } else if (destMutable && preparedStorage == ReadOnlyArrayView && element != null) {
             operation = ToMutableArray;
             resultStorage = MutableArrayWrapper;
+        } else if (destMutable && preparedStorage == ContextualEmptyLiteral && element != null) {
+            operation = ContextualMutableEmpty;
+            resultStorage = MutableArrayWrapper;
+            resultOptionality = RequiredOperand;
         }
 
         if (operation == null)

@@ -4415,11 +4415,7 @@ class TsExpr {
         }
         final isEnumSubject = switch (subj.expr) {
             case TEnumIndex(_): true;
-            case _:
-                switch (Context.follow(se.t)) {
-                    case TEnum(_, _): true;
-                    case _: false;
-                }
+            case _: unwrapEnumType(se.t) != null;
         };
         if (!isEnumSubject) {
             final subjRendered = expr(se);
@@ -4709,33 +4705,38 @@ class TsExpr {
             case TConst(TInt(i)): i;
             case _: return null;
         };
-        switch (inner.t) {
-            case TEnum(e, _):
-                final en = e.get();
-                for (_ => ef in en.constructs) {
-                    if (ef.index == index) {
-                        if (TsType.isStdResultEnum(en)) {
-                            final flag = ef.name == "Ok" ? "true" : "false";
-                            return expr(inner) + ".ok " + sym + " " + flag;
-                        }
-                        return expr(inner) + ".kind " + sym + ' "${ef.name}"';
+        final en = unwrapEnumType(inner.t);
+        if (en != null) {
+            for (_ => ef in en.constructs) {
+                if (ef.index == index) {
+                    if (TsType.isStdResultEnum(en)) {
+                        final flag = ef.name == "Ok" ? "true" : "false";
+                        return expr(inner) + ".ok " + sym + " " + flag;
                     }
+                    return expr(inner) + ".kind " + sym + ' "${ef.name}"';
                 }
-            case _:
+            }
         }
         return null;
     }
 
+    function unwrapEnumType(t:Type):Null<EnumType> {
+        return switch (Context.follow(t)) {
+            case TEnum(e, _): e.get();
+            case TAbstract(a, params) if (a.get().module == "StdTypes" && a.get().name == "Null" && params.length == 1):
+                unwrapEnumType(params[0]);
+            case _: null;
+        };
+    }
+
     function enumTable(se:TypedExpr):Map<Int, {name:String}> {
         final table = new Map<Int, {name:String}>();
-        switch (se.t) {
-            case TEnum(e, _):
-                final en = e.get();
-                for (name => ef in en.constructs) {
-                    table.set(ef.index, {name: ef.name});
-                }
-            case _:
-                return fail(se, "variant switch subject is not a variant value");
+        final en = unwrapEnumType(se.t);
+        if (en == null) {
+            return fail(se, "variant switch subject is not a variant value");
+        }
+        for (name => ef in en.constructs) {
+            table.set(ef.index, {name: ef.name});
         }
         return table;
     }
@@ -5155,19 +5156,7 @@ class TsExpr {
     }
 
     function isResultReturningCall(e:TypedExpr):Bool {
-        if (e == null)
-            return false;
-        final inner = stripWrap(e);
-        if (!TsType.isStdResultType(inner.t))
-            return false;
-        return switch (inner.expr) {
-            case TCall(fn, _):
-                switch (stripWrap(fn).expr) {
-                    case TField(_, FEnum(en, _)) if (TsType.isStdResultEnum(en.get())): false;
-                    case _: true;
-                }
-            case _: false;
-        };
+        return ResultBoundary.isDirectResultCall(e, null, false, true);
     }
 
     function materializeResultCall(e:TypedExpr):String {
@@ -5297,122 +5286,25 @@ class TsExpr {
         mapFn:Null<TypedExpr>,
         pos:haxe.macro.Expr.Position
     }> {
-        if (currentResultParams == null || def != null || cases.length != 2)
-            return null;
-        final rp = TsType.stdResultParams(se.t);
-        if (rp == null)
+        if (currentResultParams == null)
             return null;
         final en = switch (Context.follow(se.t)) {
             case TEnum(er, _): er.get();
             case _: return null;
         };
-        final okEf = en.constructs.get("Ok");
-        final errEf = en.constructs.get("Err");
-        if (okEf == null || errEf == null)
+        final prop = ResultBoundary.matchResultPropagationSwitch(se, en, cases, def, true, false, true);
+        if (prop == null)
             return null;
-        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        for (c in cases) {
-            if (c.values.length != 1)
-                return null;
-            switch (c.values[0].expr) {
-                case TConst(TInt(i)) if (i == okEf.index): okCase = c;
-                case TConst(TInt(i)) if (i == errEf.index): errCase = c;
-                case _: return null;
-            }
-        }
-        if (okCase == null || errCase == null)
-            return null;
-        final subjectLocal = switch (se.expr) {
-            case TLocal(l): l.id;
-            case _: -1;
-        };
-        if (subjectLocal < 0)
-            return null;
-
-        function unpackArm(armExpr:TypedExpr, expectedEfIndex:Int):Null<{vid:Int, tail:TypedExpr}> {
-            final boundIds:Map<Int, Bool> = [];
-            var lastBoundId = -1;
-            var tail:Null<TypedExpr> = null;
-            var ok = true;
-            function walk(bs:Array<TypedExpr>):Void {
-                for (s in bs) {
-                    if (!ok)
-                        return;
-                    switch (stripWrap(s).expr) {
-                        case TBlock(inner):
-                            walk(inner);
-                        case TMeta(_, inner):
-                            walk([inner]);
-                        case TVar(v, init) if (init != null):
-                            switch (stripWrap(init).expr) {
-                                case TEnumParameter(se2, ef2, 0) if (ef2.index == expectedEfIndex):
-                                    switch (stripWrap(se2).expr) {
-                                        case TLocal(l2) if (l2.id == subjectLocal):
-                                            boundIds.set(v.id, true);
-                                            lastBoundId = v.id;
-                                        case _: ok = false;
-                                    }
-                                case TLocal(src) if (boundIds.exists(src.id)):
-                                    boundIds.set(v.id, true);
-                                    lastBoundId = v.id;
-                                case _: ok = false;
-                            }
-                        case _:
-                            if (tail != null) {
-                                ok = false;
-                                return;
-                            }
-                            tail = s;
-                    }
-                }
-            }
-            walk(statementsOf(armExpr));
-            if (!ok || lastBoundId < 0 || tail == null)
-                return null;
-            return {vid: lastBoundId, tail: tail};
-        }
-
-        final okArm = unpackArm(okCase.expr, okEf.index);
-        if (okArm == null)
-            return null;
-        switch (stripWrap(okArm.tail).expr) {
-            case TLocal(l) if (l.id == okArm.vid):
-            case _: return null;
-        }
-        final errArm = unpackArm(errCase.expr, errEf.index);
-        if (errArm == null)
-            return null;
-        final retInner = switch (stripWrap(errArm.tail).expr) {
-            case TReturn(r) if (r != null): stripWrap(r);
-            case _: return null;
-        };
-        final errArgs = switch (retInner.expr) {
-            case TCall(retFn, rArgs) if (rArgs.length == 1):
-                switch (stripWrap(retFn).expr) {
-                    case TField(_, FEnum(retEn, retEf)) if (TsType.isStdResultEnum(retEn.get()) && retEf.name == "Err"):
-                        rArgs;
-                    case _: return null;
-                }
-            case _: return null;
-        };
-        final errArg = stripWrap(errArgs[0]);
-        return switch (errArg.expr) {
-            case TLocal(l) if (l.id == errArm.vid):
-                {kind: "try", subject: se, errVarId: errArm.vid, mapFn: null, pos: errInnerPos(errArm.tail)};
-            case TCall(mapFn, [mapArg]):
-                switch (stripWrap(mapArg).expr) {
-                    case TLocal(l) if (l.id == errArm.vid):
-                        {kind: "tryMap", subject: se, errVarId: errArm.vid, mapFn: stripWrap(mapFn), pos: errInnerPos(errArm.tail)};
-                    case _: null;
-                }
-            case _: null;
+        return {
+            kind: prop.mapFn == null ? "try" : "tryMap",
+            subject: prop.subject,
+            errVarId: prop.errVarId,
+            mapFn: prop.mapFn,
+            pos: prop.errPos
         };
     }
 
-    static function errInnerPos(e:TypedExpr):haxe.macro.Expr.Position {
-        return e.pos;
-    }
+
 
     function renderResultMapCall(mapFn:TypedExpr, errExpr:String):String {
         return switch (mapFn.expr) {
