@@ -97,8 +97,6 @@ interface MutationTarget {
   define: string;
   file: string;
   id: string;
-  shadow: string;
-  shadowParent: string;
 }
 
 const kotlinTarget: MutationTarget = {
@@ -106,8 +104,6 @@ const kotlinTarget: MutationTarget = {
   define: "kotlin-output",
   file: "boring/RecordOrderOps.kt",
   id: "kotlin",
-  shadow: "packages/compiler/reflaxe/kotlin/std-shadow",
-  shadowParent: "packages/compiler/reflaxe/kotlin",
 };
 
 const tsTarget: MutationTarget = {
@@ -115,8 +111,6 @@ const tsTarget: MutationTarget = {
   define: "ts-output",
   file: "boring/RecordOrderOps.ts",
   id: "ts",
-  shadow: "packages/compiler/reflaxe/ts/std-shadow",
-  shadowParent: "packages/compiler/reflaxe/ts",
 };
 
 interface CompileResult {

@@ -13,7 +13,6 @@ interface SelfTarget {
   define: string;
   file: string;
   id: string;
-  shadow: string;
 }
 
 const selfTargets: SelfTarget[] = [
@@ -22,35 +21,30 @@ const selfTargets: SelfTarget[] = [
     define: "ts-output",
     file: "boring/NoneDrawKind.ts",
     id: "ts",
-    shadow: "packages/compiler/reflaxe/ts/std-shadow",
   },
   {
     compiler: "kotlincompiler.Compiler.use()",
     define: "kotlin-output",
     file: "boring/NoneDrawKind.kt",
     id: "kotlin",
-    shadow: "packages/compiler/reflaxe/kotlin/std-shadow",
   },
   {
     compiler: "swiftcompiler.Compiler.use()",
     define: "swift-output",
     file: "boring/NoneDrawKind.swift",
     id: "swift",
-    shadow: "packages/compiler/reflaxe/swift/std-shadow",
   },
   {
     compiler: "dartcompiler.Compiler.use()",
     define: "dart-output",
     file: "lib/boring/none_draw_kind.dart",
     id: "dart",
-    shadow: "packages/compiler/reflaxe/dart/std-shadow",
   },
   {
     compiler: "rustcompiler.Compiler.use()",
     define: "rust-output",
     file: "boring/none_draw_kind.rs",
     id: "rust",
-    shadow: "packages/compiler/reflaxe/rust/std-shadow",
   },
 ];
 

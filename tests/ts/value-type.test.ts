@@ -17,7 +17,6 @@ interface MutationTarget {
   compiler: string;
   define: string;
   id: string;
-  shadow: string;
 }
 
 interface MutationResult {
@@ -26,11 +25,11 @@ interface MutationResult {
 }
 
 const mutationTargets: MutationTarget[] = [
-  { compiler: "tscompiler.Compiler.use()", define: "ts-output", id: "ts", shadow: "packages/compiler/reflaxe/ts/std-shadow" },
-  { compiler: "kotlincompiler.Compiler.use()", define: "kotlin-output", id: "kotlin", shadow: "packages/compiler/reflaxe/kotlin/std-shadow" },
-  { compiler: "swiftcompiler.Compiler.use()", define: "swift-output", id: "swift", shadow: "packages/compiler/reflaxe/swift/std-shadow" },
-  { compiler: "dartcompiler.Compiler.use()", define: "dart-output", id: "dart", shadow: "packages/compiler/reflaxe/dart/std-shadow" },
-  { compiler: "rustcompiler.Compiler.use()", define: "rust-output", id: "rust", shadow: "packages/compiler/reflaxe/rust/std-shadow" },
+  { compiler: "tscompiler.Compiler.use()", define: "ts-output", id: "ts" },
+  { compiler: "kotlincompiler.Compiler.use()", define: "kotlin-output", id: "kotlin" },
+  { compiler: "swiftcompiler.Compiler.use()", define: "swift-output", id: "swift" },
+  { compiler: "dartcompiler.Compiler.use()", define: "dart-output", id: "dart" },
+  { compiler: "rustcompiler.Compiler.use()", define: "rust-output", id: "rust" },
 ];
 
 const invalidShapes = {

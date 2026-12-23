@@ -21,7 +21,6 @@ interface TargetConfig {
   file: string;
   id: string;
   runtimeImport: string;
-  shadow: string;
   signature: string;
   testDefine?: string;
 }
@@ -72,7 +71,6 @@ const mutationTargets: TargetConfig[] = [
     file: "boring/PrintedRecord.ts",
     id: "ts",
     runtimeImport: "./runtime",
-    shadow: "packages/compiler/reflaxe/ts/std-shadow",
     signature: "public toString(): string",
   },
   {
@@ -81,7 +79,6 @@ const mutationTargets: TargetConfig[] = [
     file: "boring/PrintedRecord.swift",
     id: "swift",
     runtimeImport: "@boring/runtime",
-    shadow: "packages/compiler/reflaxe/swift/std-shadow",
     signature: "func toString() -> [UInt16]",
   },
   {
@@ -90,7 +87,6 @@ const mutationTargets: TargetConfig[] = [
     file: "lib/boring/printed_record.dart",
     id: "dart",
     runtimeImport: "@boring/runtime",
-    shadow: "packages/compiler/reflaxe/dart/std-shadow",
     signature: "String toString()",
     testDefine: "dart-test-output",
   },
@@ -100,7 +96,6 @@ const mutationTargets: TargetConfig[] = [
     file: "boring/printed_record.rs",
     id: "rust",
     runtimeImport: "crate::runtime",
-    shadow: "packages/compiler/reflaxe/rust/std-shadow",
     signature: "pub fn to_string(&self) -> UString",
   },
 ];
