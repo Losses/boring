@@ -692,6 +692,22 @@ public enum Test {
         return Test.currentTestId
     }
 
+    public static func ok(_ condition: Bool, _ message: [UInt16] = []) -> Void {
+        if !condition {
+            let text = message.isEmpty ? "assertion failed" : String(decoding: message, as: UTF16.self)
+            boringTestAppendResult(Array(text.utf16))
+        }
+    }
+
+    public static func fail(_ message: [UInt16] = []) -> Void {
+        let text = message.isEmpty ? "Test failed" : String(decoding: message, as: UTF16.self)
+        boringTestAppendResult(Array(text.utf16))
+    }
+
+    public static func expectErr<T, E>(_ res: BoringResult<T, E>) throws -> E? {
+        return try expectErr(res, [])
+    }
+
     public static func expectErr<T, E>(_ res: BoringResult<T, E>, _ message: [UInt16]) throws -> E? {
         switch res {
         case .err(let e):

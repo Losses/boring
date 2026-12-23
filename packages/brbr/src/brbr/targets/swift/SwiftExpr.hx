@@ -556,6 +556,9 @@ class SwiftExpr {
 				if (isStatic) {
 					switch (target.kind) {
 						case ETypeExpr(fullName):
+							if ((fullName == "Test" || fullName == "std.Test") && fieldName == "expectErr") {
+								return true;
+							}
 							var mod = moduleOf(fullName);
 							var cls = shortNameOf(fullName);
 							if (fullName == "std.Fs" || fullName == "std.Process") {
@@ -2578,7 +2581,8 @@ class SwiftExpr {
 				} else if (SwiftType.isStdResultType(pt, view.symtab) && isResultReturningCall(a) && !isSortedMapBuilderPutCallee(callee)) {
 					imports.runtime("BoringResult");
 					imports.runtime("boringCapture");
-					t = "boringCapture { " + expr(a) + " }";
+					var capTy = SwiftType.isStdResultType(a.ty, view.symtab) ? " as " + types.of(IrQueries.unwrapNull(a.ty, view.symtab)) : "";
+					t = "boringCapture { " + expr(a) + " }" + capTy;
 				} else {
 					var takeUnretArg:Null<IrExpr> = switch (unwrapMetaAndCast(a).kind) {
 						case ECall({kind: ETypeExpr(fn)}, callArgs) if (StringTools.endsWith(fn, ".takeUnretained") && callArgs.length == 1):
@@ -2643,9 +2647,14 @@ class SwiftExpr {
 							case _: a.ty;
 						};
 						var valAbs = valueTypeAbstractInfo(valEffectiveTy);
+						var valAlreadyUnwrapped = switch (unwrapInlinedThisBlock(a).kind) {
+							case ELocal(v):
+								valueTypeAbstractOf(v.ty) != null && !isVoidType(a.ty) && !isOptionalType(a.ty) && valueTypeAbstractOf(a.ty) == null;
+							case _: false;
+						};
 						if (destAbs != null && valAbs == null && types.of(IrQueries.unwrapNull(valEffectiveTy, view.symtab)) == types.of(destAbs.underlying)) {
 							t = destAbs.name + "(" + t + ")";
-						} else if (valAbs != null && destAbs == null && types.of(IrQueries.unwrapNull(pt, view.symtab)) == types.of(valAbs.underlying)) {
+						} else if (valAbs != null && destAbs == null && !valAlreadyUnwrapped && types.of(IrQueries.unwrapNull(pt, view.symtab)) == types.of(valAbs.underlying)) {
 							t = t + "." + valAbs.field;
 						} else {
 							var proj = tryProjectStructTypedef(a, pt, t);
@@ -5063,10 +5072,15 @@ class SwiftExpr {
 			case _: value.ty;
 		};
 		var valAbs = valueTypeAbstractInfo(valEffectiveTy);
+		var valAlreadyUnwrapped = switch (curVal.kind) {
+			case ELocal(v):
+				valueTypeAbstractOf(v.ty) != null && !isVoidType(value.ty) && !isOptionalType(value.ty) && valueTypeAbstractOf(value.ty) == null;
+			case _: false;
+		};
 		if (destAbs != null && valAbs == null && types.of(IrQueries.unwrapNull(valEffectiveTy, view.symtab)) == types.of(destAbs.underlying)) {
 			return destAbs.name + "(" + rendered + ")";
 		}
-		if (valAbs != null && destAbs == null && types.of(IrQueries.unwrapNull(destTy, view.symtab)) == types.of(valAbs.underlying)) {
+		if (valAbs != null && destAbs == null && !valAlreadyUnwrapped && types.of(IrQueries.unwrapNull(destTy, view.symtab)) == types.of(valAbs.underlying)) {
 			return rendered + "." + valAbs.field;
 		}
 		var projected = tryProjectStructTypedef(value, destTy, rendered);
