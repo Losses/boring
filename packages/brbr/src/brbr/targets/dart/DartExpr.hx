@@ -1105,7 +1105,11 @@ class DartExpr {
 							rText = intToFloatText(rText);
 						}
 						if (currentFuncRetTy != null) {
-							rText = wrapAbstractIfNeeded(rText, val.ty, currentFuncRetTy);
+							var actualRetTy = switch (ExprNorm.stripWrap(val).kind) {
+								case ELocal(lv): lv.ty;
+								case _: val.ty;
+							};
+							rText = wrapAbstractIfNeeded(rText, actualRetTy, currentFuncRetTy);
 							if (!currentFuncReturnsNullable && DartType.isNullableType(val.ty) && rText != "null" && !StringTools.endsWith(rText, "!") && !isLocalFlowNonNull(val)) {
 								rText = "(" + rText + ")!";
 							}
@@ -3132,7 +3136,7 @@ class DartExpr {
 		}
 		if (fieldName == "equals" && args.length >= 2) {
 			imports.runtimeTest("TestFailure");
-			return "if (" + expr(args[0]) + " != " + expr(args[1]) + ") { throw test_host.TestFailure('expected ' + (" + expr(args[0]) + ").toString() + ', got ' + (" + expr(args[1]) + ").toString()); }";
+			return "if (" + operand(args[0], BONotEq, false) + " != " + operand(args[1], BONotEq, true) + ") { throw test_host.TestFailure('expected ' + (" + expr(args[0]) + ").toString() + ', got ' + (" + expr(args[1]) + ").toString()); }";
 		}
 		return null;
 	}
@@ -4361,13 +4365,20 @@ class DartExpr {
 	// Operator precedence
 	// ------------------------------------------------------------------
 
+	static function isComparisonOp(op:IrBinOp):Bool {
+		return switch (op) {
+			case BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq: true;
+			case _: false;
+		};
+	}
+
 	function operand(e:IrExpr, parent:IrBinOp, isRight:Bool):String {
 		var text = expr(e);
 		return switch (e.kind) {
 			case EBinOp(childOp, _, _):
 				var pTier = binOpPrecedence(parent);
 				var cTier = binOpPrecedence(childOp);
-				if (cTier < pTier || (cTier == pTier && isRight && !isAssociative(parent))) {
+				if (cTier < pTier || (isComparisonOp(parent) && isComparisonOp(childOp)) || (cTier == pTier && isRight && !isAssociative(parent))) {
 					"(" + text + ")";
 				} else {
 					text;
