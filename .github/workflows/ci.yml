@@ -82,17 +82,6 @@ jobs:
       # so it fails fast and no later step can skip it.
       - name: Documentation style check (independent of the generation chain)
         run: nix develop -c bash -c 'bun run check:docs'
-      # Compile smoke for the observational hxml entries under tests/haxe/. No
-      # gen:*/test:* script drives them, so a fixture that stops compiling (or
-      # stops rejecting) is invisible until a human runs it; the 2026-11 survey
-      # found three such drifts, one of them 1.5 months old. The smoke reads
-      # tests/haxe/fixtures.json, compiles every entry in parallel, and fails on
-      # a missing manifest entry. It needs only the Haxe compiler and a devShell
-      # (no generated trees, no target toolchains), so it runs before "Generate
-      # all targets" and fails fast. The same test file is also collected by
-      # "bun run test" in the collected-suite job.
-      - name: Haxe observation compile smoke (tests/haxe/**/*.hxml)
-        run: nix develop -c bash -c 'bun run test:haxe-smoke'
       - name: Brbr driver and self-host verification gates
         run: nix develop -c bash -c 'haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
       - name: Generate all targets
