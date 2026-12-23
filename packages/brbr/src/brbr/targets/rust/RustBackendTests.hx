@@ -1015,7 +1015,7 @@ class RustBackendTests {
 		var ifExpr = expr.rawExpression(mkExpr(EIf(optBoolCond, mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(0)), INT32)), INT32));
 		assert(contains(ifExpr, "matches!(flag, Some(true))"), "Option<bool> condition lowers to matches!(flag, Some(true)): " + ifExpr);
 
-		// 3. Std.string on Array formats elements as [..] instead of bare {}
+		// 3. Std.string on Array formats elements as [..]
 		var arrVar = mkExpr(ELocal(mkVar(201, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
 		var stdStr = expr.rawExpression(mkExpr(
 			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), ANY), "string", true), ANY), [arrVar]),
@@ -1282,7 +1282,7 @@ class RustBackendTests {
 		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
 		decl.setExprHooks(expr.hooks());
 
-		// 2. Math.isFinite on Option<Float> uses map_or instead of calling .is_finite() on Option
+		// 2. Math.isFinite on Option<Float> uses map_or on Option
 		var optX = mkExpr(ELocal(mkVar(610, "x", TNull(F64))), TNull(F64));
 		var isFinCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "isFinite", true), ANY), [optX]), TBool);
 		var isFinOut = expr.rawExpression(isFinCall);
@@ -1511,7 +1511,7 @@ class RustBackendTests {
 		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
 		decl.setExprHooks(expr.hooks());
 
-		// 1. Default value for TInterface emits unreachable!() instead of Default::default()
+		// 1. Default value for TInterface emits unreachable!()
 		var ifaceTy = TInterface("demo.Matcher", []);
 		var ifaceVar = mkVar(950, "matcher", ifaceTy);
 		var ifaceUninit = expr.topLevelStatements(mkExpr(EVar(ifaceVar, null), TVoid));
@@ -1589,7 +1589,7 @@ class RustBackendTests {
 		var fccOut = expr.rawExpression(fccCall);
 		assert(contains(fccOut, "UString::from_slice_units(") && !contains(fccOut, "char::from_u32"), "fromCharCode uses UTF-16 code units: " + fccOut);
 
-		// 4. Dynamic UString concat uses UTF-16 slice append instead of lossy format!
+		// 4. Dynamic UString concat uses UTF-16 slice append
 		var s1 = mkVar(966, "s1", TString);
 		var s2 = mkVar(967, "s2", TString);
 		var concatOut = expr.rawExpression(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(s1), TString), mkExpr(ELocal(s2), TString)), TString));

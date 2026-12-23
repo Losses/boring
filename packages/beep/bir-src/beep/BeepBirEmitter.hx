@@ -105,7 +105,7 @@ private typedef LocalBinding = {
  * Lowers non-async Beep AST (`beep.Ast.ModuleDecl`) into verified `bir.IrProgram`.
  *
  * Out-of-scope async/flow/island/graph constructs produce explicit structured
- * diagnostics and return `program: null` instead of emitting silent placeholders.
+ * diagnostics and return `program: null` without emitting silent placeholders.
  */
 class BeepBirEmitter {
 	var moduleName:String;
@@ -490,7 +490,7 @@ class BeepBirEmitter {
 			si = si + 1;
 		}
 
-		// Attach module-level CKTopLevel class when top-level fns/consts/lets exist.
+		// Attach the module's CKTopLevel class when top-level fns/consts/lets exist.
 		var mainType:Null<String> = null;
 		if (topStatics.length > 0) {
 			var topFull = ensureUniqueTopClassName();
@@ -1168,7 +1168,7 @@ class BeepBirEmitter {
 		while (i < fn.params.length) {
 			var p = fn.params[i];
 			if (!isStatic && (p.isSelf || p.name == "self")) {
-				// Bind `self` to ICThis in instance methods instead of emitting a parameter.
+				// Bind `self` to ICThis in instance methods (no emitted parameter).
 				var selfTy:IrType = ownerFullName != null ? TClass(ownerFullName, []) : TVoid;
 				var selfVar = mkVar("self", selfTy, p.isMut, p.isInout, convSpan(p.span));
 				bindLocal("self", selfVar);
