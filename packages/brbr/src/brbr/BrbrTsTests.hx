@@ -52,6 +52,15 @@ class BrbrTsTests {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
+	static function readPassed():Int {
+		return passed;
+	}
+
+	static function readFailed():Int {
+		return failed;
+	}
+
+
 	public static function main():Void {
 		testClassAndLoopsEmission();
 		testDataClassComparatorEmission();
@@ -95,9 +104,9 @@ class BrbrTsTests {
 
 	static function assert(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			HostIo.printLine("FAIL: " + label);
 		}
 	}

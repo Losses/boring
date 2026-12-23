@@ -7661,6 +7661,19 @@ class RustExpr {
 		return -1;
 	}
 
+	static function irConstSame(a:IrConst, b:IrConst):Bool {
+		return switch [a, b] {
+			case [ICInt(x), ICInt(y)]: x == y;
+			case [ICFloat(x), ICFloat(y)]: x == y;
+			case [ICString(x), ICString(y)]: x == y;
+			case [ICBool(x), ICBool(y)]: x == y;
+			case [ICNull, ICNull]: true;
+			case [ICThis, ICThis]: true;
+			case [ICSuper, ICSuper]: true;
+			case _: false;
+		};
+	}
+
 	function irExprStructSame(a:IrExpr, b:IrExpr):Bool {
 		if (a == b) return true;
 		var sa = stripWrap(a);
@@ -7669,7 +7682,7 @@ class RustExpr {
 		return switch [sa.kind, sb.kind] {
 			case [ELocal(va), ELocal(vb)]: va.id == vb.id;
 			case [ETypeExpr(na), ETypeExpr(nb)]: na == nb;
-			case [EConst(ca), EConst(cb)]: Std.string(ca) == Std.string(cb);
+			case [EConst(ca), EConst(cb)]: irConstSame(ca, cb);
 			case [EField(ta, na, saStatic), EField(tb, nb, sbStatic)]:
 				saStatic == sbStatic && na == nb && irExprStructSame(ta, tb);
 			case [ECall(ca, aa), ECall(cb, ab)]:
@@ -7699,9 +7712,9 @@ class RustExpr {
 					ok;
 				};
 			case [EBinOp(opa, la, ra), EBinOp(opb, lb, rb)]:
-				Std.string(opa) == Std.string(opb) && irExprStructSame(la, lb) && irExprStructSame(ra, rb);
+				opa == opb && irExprStructSame(la, lb) && irExprStructSame(ra, rb);
 			case [EUnOp(opa, _, ea), EUnOp(opb, _, eb)]:
-				Std.string(opa) == Std.string(opb) && irExprStructSame(ea, eb);
+				opa == opb && irExprStructSame(ea, eb);
 			case [ECast(ea, _, _), ECast(eb, _, _)]:
 				irExprStructSame(ea, eb);
 			case [EBlock(sa), EBlock(sb)]:

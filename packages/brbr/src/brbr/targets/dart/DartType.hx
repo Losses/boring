@@ -14,7 +14,12 @@ import brbr.policy.FloatPrecision;
 import brbr.policy.PolicyQueries;
 import brbr.policy.PolicyQueries.KeyDomain;
 
-typedef StructLookupFn = Array<IrAnonField>->Null<{module:String, name:String}>;
+typedef ResolvedStructRef = {
+	module:String,
+	name:String
+}
+
+typedef StructLookupFn = Array<IrAnonField>->Null<ResolvedStructRef>;
 
 /**
  * Type mapping from the translatable Boring IR subset to Dart:
@@ -167,11 +172,14 @@ class DartType {
 				}
 				of(ret) + " Function(" + argParts.join(", ") + ")";
 			case TAnon(_, fields):
-				if (structLookup != null) {
-					var resolved = structLookup(fields);
+				var lookup = structLookup;
+				if (lookup != null) {
+					var resolved:Null<ResolvedStructRef> = lookup(fields);
 					if (resolved != null) {
-						var prefix = imports.type(resolved.module, resolved.name);
-						return prefix.length > 0 ? prefix + "." + resolved.name : resolved.name;
+						var modName:String = resolved.module;
+						var resName:String = resolved.name;
+						var prefix = imports.type(modName, resName);
+						return prefix.length > 0 ? prefix + "." + resName : resName;
 					}
 				}
 				var fieldNames:Array<String> = [];

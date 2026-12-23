@@ -48,6 +48,15 @@ class SwiftBackendTests {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
+	static function readPassed():Int {
+		return passed;
+	}
+
+	static function readFailed():Int {
+		return failed;
+	}
+
+
 	public static function main():Void {
 		testNameEscape();
 		testTypes();
@@ -105,9 +114,9 @@ class SwiftBackendTests {
 
 	static function assert(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			HostIo.printLine("FAIL: " + label);
 		}
 	}
@@ -1232,7 +1241,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Secret.swift");
-		assert(code != null && (contains(code, "fileprivate static func getSecret()") || contains(code, "fileprivate func getSecret()")), "nullable private return type emits fileprivate: " + Std.string(code));
+		assert(code != null && (contains(code, "fileprivate static func getSecret()") || contains(code, "fileprivate func getSecret()")), "nullable private return type emits fileprivate: " + (code != null ? code : "null"));
 		assert(code != null && !contains(code, "internal static func getSecret()") && !contains(code, "internal func getSecret()"), "nullable private return type does not emit internal");
 	}
 
@@ -1293,7 +1302,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/LocalThrow.swift");
-		assert(code != null && contains(code, "return try finish()"), "call to local throwing closure is marked with try: " + Std.string(code));
+		assert(code != null && contains(code, "return try finish()"), "call to local throwing closure is marked with try: " + (code != null ? code : "null"));
 	}
 
 	static function testDataClassReadOnlyArrayEquatableHashable():Void {
@@ -1317,12 +1326,12 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/StyleKey.swift");
-		assert(code != null && contains(code, "public final class StyleKey: Equatable, Hashable"), "data class with ReadOnlyArray field conforms to Equatable, Hashable: " + Std.string(code));
+		assert(code != null && contains(code, "public final class StyleKey: Equatable, Hashable"), "data class with ReadOnlyArray field conforms to Equatable, Hashable: " + (code != null ? code : "null"));
 		assert(code != null && contains(code, "public func hash(into hasher: inout Hasher)"), "data class with ReadOnlyArray field emits hash(into:)");
 	}
 
 	static function testSortedMapAndSetRuntimeBuilders():Void {
-		var rt = SwiftRuntime.ARRAY_SOURCE;
+		var rt = SwiftRuntime.arraySource();
 		assert(contains(rt, "public final class SortedMapTableBuilder<K, V>"), "runtime emits SortedMapTableBuilder<K, V>");
 		assert(contains(rt, "public final class SortedSetTableBuilder<K: Equatable>"), "runtime emits SortedSetTableBuilder<K: Equatable>");
 		assert(contains(rt, "public final class SortedMapTable<K, V>"), "runtime emits SortedMapTable<K, V>");
@@ -1338,7 +1347,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Renderer.swift");
-		assert(code != null && contains(code, "public protocol Renderer: AnyObject"), "Swift interface emits : AnyObject: " + Std.string(code));
+		assert(code != null && contains(code, "public protocol Renderer: AnyObject"), "Swift interface emits : AnyObject: " + (code != null ? code : "null"));
 		assert(code != null && !contains(code, "protocol Renderer {"), "Swift interface does not omit AnyObject constraint");
 	}
 
@@ -1362,7 +1371,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("std/UStringFault.swift");
-		assert(code != null && contains(code, "case invalidCodePoint(Int32)"), "std.UStringFault synthesizes invalidCodePoint(Int32): " + Std.string(code));
+		assert(code != null && contains(code, "case invalidCodePoint(Int32)"), "std.UStringFault synthesizes invalidCodePoint(Int32): " + (code != null ? code : "null"));
 	}
 
 	static function testLayoutConstraintsInitEmitsDefaults():Void {
@@ -1425,7 +1434,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/BoxConstraints.swift");
-		assert(code != null && contains(code, "public init(_ maxWidth: Double, _ maxHeight: Double = Double.infinity, _ maxLines: Int32 = 2147483647)"), "BoxConstraints.init emits factory-inferred default args: " + Std.string(code));
+		assert(code != null && contains(code, "public init(_ maxWidth: Double, _ maxHeight: Double = Double.infinity, _ maxLines: Int32 = 2147483647)"), "BoxConstraints.init emits factory-inferred default args: " + (code != null ? code : "null"));
 	}
 
 	static function testBytesSetTracksLocalMutationAsVar():Void {
@@ -1456,7 +1465,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/BytesMut.swift");
-		assert(code != null && contains(code, "var corrupted ="), "Bytes.set marks local as var: " + Std.string(code));
+		assert(code != null && contains(code, "var corrupted ="), "Bytes.set marks local as var: " + (code != null ? code : "null"));
 	}
 
 	static function testNonOptionalReturnTernaryFatalErrorTyped():Void {
@@ -1484,7 +1493,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Picker.swift");
-		assert(code != null && contains(code, "() -> Item in Swift.fatalError(\"unreachable nil\")"), "non-optional return ternary types fatalError closure: " + Std.string(code));
+		assert(code != null && contains(code, "() -> Item in Swift.fatalError(\"unreachable nil\")"), "non-optional return ternary types fatalError closure: " + (code != null ? code : "null"));
 	}
 
 	static function testStringBackedEnumConformsToCustomStringConvertible():Void {
@@ -1511,8 +1520,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Color.swift");
-		assert(code != null && contains(code, "CustomStringConvertible"), "string-backed enum conforms to CustomStringConvertible: " + Std.string(code));
-		assert(code != null && contains(code, "public var description: String { return self.rawValue }"), "string-backed enum returns rawValue description: " + Std.string(code));
+		assert(code != null && contains(code, "CustomStringConvertible"), "string-backed enum conforms to CustomStringConvertible: " + (code != null ? code : "null"));
+		assert(code != null && contains(code, "public var description: String { return self.rawValue }"), "string-backed enum returns rawValue description: " + (code != null ? code : "null"));
 	}
 
 	static function testNullCheckedSortedMapGetLocalStaysOptional():Void {
@@ -1547,7 +1556,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/LookupMod.swift");
-		assert(code != null && contains(code, "let hit = tbl.get(") && (contains(code, "if let hit = hit {") && !contains(code, "hit!")), "null-checked SortedMap.get local stays optional and shadows cleanly: " + Std.string(code));
+		assert(code != null && contains(code, "let hit = tbl.get(") && (contains(code, "if let hit = hit {") && !contains(code, "hit!")), "null-checked SortedMap.get local stays optional and shadows cleanly: " + (code != null ? code : "null"));
 	}
 
 	static function testNullableArgToDefaultParamCoalesces():Void {
@@ -1581,8 +1590,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/DefCallee.swift");
-		assert(code != null && contains(code, "DefCallee.take("), "emits call to DefCallee.take: " + Std.string(code));
-		assert(code != null && (contains(code, "maybeLimit ?? 7") || contains(code, "maybeLimit!")), "nullable arg passed to default param handles optionality: " + Std.string(code));
+		assert(code != null && contains(code, "DefCallee.take("), "emits call to DefCallee.take: " + (code != null ? code : "null"));
+		assert(code != null && (contains(code, "maybeLimit ?? 7") || contains(code, "maybeLimit!")), "nullable arg passed to default param handles optionality: " + (code != null ? code : "null"));
 	}
 
 	static function testOptionalBlockIifeReturnPreservesOptionality():Void {
@@ -1614,7 +1623,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Finder.swift");
-		assert(code != null && contains(code, "return _pipe_first") && !contains(code, "return _pipe_first!"), "optional block IIFE does not force-unwrap return: " + Std.string(code));
+		assert(code != null && contains(code, "return _pipe_first") && !contains(code, "return _pipe_first!"), "optional block IIFE does not force-unwrap return: " + (code != null ? code : "null"));
 	}
 
 	static function testOptionalSortedMapTableFieldAssignmentCoalesces():Void {
@@ -1645,8 +1654,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/DictOwner.swift");
-		assert(code != null && contains(code, "self.exceptions = (exceptions ?? SortedMapTable())"), "optional SortedMapTable field assignment coalesces to empty table: " + Std.string(code));
-		assert(code != null && !contains(code, "self.exceptions = exceptions!"), "optional SortedMapTable field assignment avoids force unwrap: " + Std.string(code));
+		assert(code != null && contains(code, "self.exceptions = (exceptions ?? SortedMapTable())"), "optional SortedMapTable field assignment coalesces to empty table: " + (code != null ? code : "null"));
+		assert(code != null && !contains(code, "self.exceptions = exceptions!"), "optional SortedMapTable field assignment avoids force unwrap: " + (code != null ? code : "null"));
 	}
 
 	static function testClassWithToStringConformsToCustomStringConvertible():Void {
@@ -1663,9 +1672,9 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/SpanBox.swift");
-		assert(code != null && contains(code, "CustomStringConvertible"), "class with toString conforms to CustomStringConvertible: " + Std.string(code));
-		assert(code != null && contains(code, "public var description: String"), "class with toString emits description property: " + Std.string(code));
-		assert(code != null && contains(code, "String(decoding: toString(), as: UTF16.self)"), "resident description decodes UTF-16 toString: " + Std.string(code));
+		assert(code != null && contains(code, "CustomStringConvertible"), "class with toString conforms to CustomStringConvertible: " + (code != null ? code : "null"));
+		assert(code != null && contains(code, "public var description: String"), "class with toString emits description property: " + (code != null ? code : "null"));
+		assert(code != null && contains(code, "String(decoding: toString(), as: UTF16.self)"), "resident description decodes UTF-16 toString: " + (code != null ? code : "null"));
 	}
 
 	static function testStringSplitEmptySeparatorSplitsUtf16Units():Void {
@@ -1692,8 +1701,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Splitter.swift");
-		assert(code != null && contains(code, "if _sep.isEmpty { return BoringArray(_s.map { [$0] }) }"), "empty-delimiter split emits UTF-16 unit split: " + Std.string(code));
-		assert(code != null && !contains(code, "components(separatedBy:"), "string split avoids Foundation components(separatedBy:): " + Std.string(code));
+		assert(code != null && contains(code, "if _sep.isEmpty { return BoringArray(_s.map { [$0] }) }"), "empty-delimiter split emits UTF-16 unit split: " + (code != null ? code : "null"));
+		assert(code != null && !contains(code, "components(separatedBy:"), "string split avoids Foundation components(separatedBy:): " + (code != null ? code : "null"));
 	}
 
 	static function testSortedMapBuilderWithDataClassKeyPassesRecordComparator():Void {
@@ -1733,7 +1742,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/RangeIndex.swift");
-		assert(code != null && contains(code, "SortedMapTableBuilder<KeyRange, Int32>(compareRecord_3_app_8_KeyRange)"), "data class key passes generated compareRecord comparator: " + Std.string(code));
+		assert(code != null && contains(code, "SortedMapTableBuilder<KeyRange, Int32>(compareRecord_3_app_8_KeyRange)"), "data class key passes generated compareRecord comparator: " + (code != null ? code : "null"));
 	}
 
 	static function testOptionalSwitchIifeReturnPreservesOptionality():Void {
@@ -1773,7 +1782,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/OptSwitch.swift");
-		assert(code != null && contains(code, "return maybeVal\n") && !contains(code, "return maybeVal!"), "optional switch IIFE preserves optional return without force-unwrap: " + Std.string(code));
+		assert(code != null && contains(code, "return maybeVal\n") && !contains(code, "return maybeVal!"), "optional switch IIFE preserves optional return without force-unwrap: " + (code != null ? code : "null"));
 	}
 
 	static function testInt32ArithmeticUsesWrappingOperators():Void {
@@ -1800,8 +1809,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/WrapMath.swift");
-		assert(code != null && contains(code, "boringAdd(") && contains(code, "boringMul(") && contains(code, "boringSub("), "Int32 add/sub/mul emit wrapping helpers: " + Std.string(code));
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "return a &+ b") && contains(SwiftRuntime.ARRAY_SOURCE, "return a &- b") && contains(SwiftRuntime.ARRAY_SOURCE, "return a &* b"), "SwiftRuntime defines wrapping Int32 operators");
+		assert(code != null && contains(code, "boringAdd(") && contains(code, "boringMul(") && contains(code, "boringSub("), "Int32 add/sub/mul emit wrapping helpers: " + (code != null ? code : "null"));
+		assert(contains(SwiftRuntime.arraySource(), "return a &+ b") && contains(SwiftRuntime.arraySource(), "return a &- b") && contains(SwiftRuntime.arraySource(), "return a &* b"), "SwiftRuntime defines wrapping Int32 operators");
 	}
 
 	static function testMathMinMaxUseNaNPropagatingHelpers():Void {
@@ -1830,8 +1839,8 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Bounds.swift");
-		assert(code != null && contains(code, "boringMathMin(") && contains(code, "boringMathMax("), "Math.min/max emit NaN-propagating helpers: " + Std.string(code));
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "public func boringMathMin(") && contains(SwiftRuntime.ARRAY_SOURCE, "public func boringMathMax("), "SwiftRuntime defines boringMathMin/boringMathMax");
+		assert(code != null && contains(code, "boringMathMin(") && contains(code, "boringMathMax("), "Math.min/max emit NaN-propagating helpers: " + (code != null ? code : "null"));
+		assert(contains(SwiftRuntime.arraySource(), "public func boringMathMin(") && contains(SwiftRuntime.arraySource(), "public func boringMathMax("), "SwiftRuntime defines boringMathMin/boringMathMax");
 	}
 
 	static function testStdStringFormatsSpecialFloatsWithHaxeNames():Void {
@@ -1852,14 +1861,14 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/FloatFmt.swift");
-		assert(code != null && contains(code, "boringFormatFloat(Double(v))"), "Std.string on Float uses boringFormatFloat: " + Std.string(code));
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "return \"NaN\"") && contains(SwiftRuntime.ARRAY_SOURCE, "\"Infinity\"") && contains(SwiftRuntime.ARRAY_SOURCE, "\"-Infinity\""), "SwiftRuntime boringFormatFloat returns Haxe NaN/Infinity strings");
+		assert(code != null && contains(code, "boringFormatFloat(Double(v))"), "Std.string on Float uses boringFormatFloat: " + (code != null ? code : "null"));
+		assert(contains(SwiftRuntime.arraySource(), "return \"NaN\"") && contains(SwiftRuntime.arraySource(), "\"Infinity\"") && contains(SwiftRuntime.arraySource(), "\"-Infinity\""), "SwiftRuntime boringFormatFloat returns Haxe NaN/Infinity strings");
 	}
 
 	static function testCollectionTypesConformToCustomStringConvertibleAndUtf16Join():Void {
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "extension BoringArray: CustomStringConvertible"), "BoringArray conforms to CustomStringConvertible");
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "extension SortedSetTable: CustomStringConvertible"), "SortedSetTable conforms to CustomStringConvertible");
-		assert(contains(SwiftRuntime.ARRAY_SOURCE, "public func boringJoinUtf16("), "SwiftRuntime defines boringJoinUtf16");
+		assert(contains(SwiftRuntime.arraySource(), "extension BoringArray: CustomStringConvertible"), "BoringArray conforms to CustomStringConvertible");
+		assert(contains(SwiftRuntime.arraySource(), "extension SortedSetTable: CustomStringConvertible"), "SortedSetTable conforms to CustomStringConvertible");
+		assert(contains(SwiftRuntime.arraySource(), "public func boringJoinUtf16("), "SwiftRuntime defines boringJoinUtf16");
 		var arrTy = TClass("Array", [TString]);
 		var parts = mkVar(740, "parts", arrTy);
 		var sep = mkVar(741, "sep", TString);
@@ -1879,7 +1888,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Joiner.swift");
-		assert(code != null && contains(code, "boringJoinUtf16(parts, sep)"), "string array join emits boringJoinUtf16: " + Std.string(code));
+		assert(code != null && contains(code, "boringJoinUtf16(parts, sep)"), "string array join emits boringJoinUtf16: " + (code != null ? code : "null"));
 	}
 
 	static function testExpectErrAndEqualsFloat():Void {

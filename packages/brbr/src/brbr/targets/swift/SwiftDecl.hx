@@ -1116,26 +1116,35 @@ class SwiftDecl {
 		return out;
 	}
 
+	static function unwrapMetaOne(e:IrExpr):Null<IrExpr> {
+		return switch (e.kind) {
+			case EMeta(_, inner): inner;
+			case _: null;
+		};
+	}
+
 	static function extractAssetStringPayload(cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
 		if (!IrView.hasMeta(cls.meta, ":asset") || !f.isStatic || func.body == null) {
 			return null;
 		}
 		var body = func.body;
 		while (true) {
-			switch (body.kind) {
-				case EMeta(_, inner): body = inner;
-				case _: break;
+			var next = unwrapMetaOne(body);
+			if (next == null) {
+				break;
 			}
+			body = next;
 		}
 		var retExpr:Null<IrExpr> = switch (body.kind) {
 			case EReturn(v): v;
 			case EBlock(stmts) if (stmts.length == 1):
 				var s = stmts[0];
 				while (true) {
-					switch (s.kind) {
-						case EMeta(_, inner): s = inner;
-						case _: break;
+					var nextS = unwrapMetaOne(s);
+					if (nextS == null) {
+						break;
 					}
+					s = nextS;
 				}
 				switch (s.kind) {
 					case EReturn(v): v;

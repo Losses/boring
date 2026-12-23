@@ -35,6 +35,15 @@ class RustBackendTests {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
+	static function readPassed():Int {
+		return passed;
+	}
+
+	static function readFailed():Int {
+		return failed;
+	}
+
+
 	public static function main():Void {
 		testTypes();
 		testShapes();
@@ -84,9 +93,9 @@ class RustBackendTests {
 
 	static function assert(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			HostIo.printLine("FAIL: " + label);
 		}
 	}
@@ -129,9 +138,6 @@ class RustBackendTests {
 		};
 	}
 
-	static final INT32:IrType = TInt(32);
-	static final F64:IrType = TFloat(FRValue);
-	static final ANY:IrType = TError;
 
 	static function emptyProgram(?modules:Array<IrModule>):IrProgram {
 		return {
@@ -250,16 +256,16 @@ class RustBackendTests {
 		var imports = new RustImports("app.Main", ctx);
 		var types = new RustType(imports, view, ctx);
 
-		assert(types.of(INT32) == "u32" || types.of(INT32) == "i32", "RustType TInt maps to integer");
+		assert(types.of(TInt(32)) == "u32" || types.of(TInt(32)) == "i32", "RustType TInt maps to integer");
 		assert(types.of(TBool) == "bool", "RustType TBool maps to bool");
 		assert(types.of(TString) == "String" || types.of(TString) == "UString", "RustType TString maps to string");
-		assert(contains(types.of(TNull(INT32)), "Option<"), "RustType TNull wraps Option");
-		assert(contains(types.of(TClass("Array", [INT32])), "Vec<"), "RustType Array maps to Vec");
+		assert(contains(types.of(TNull(TInt(32))), "Option<"), "RustType TNull wraps Option");
+		assert(contains(types.of(TClass("Array", [TInt(32)])), "Vec<"), "RustType Array maps to Vec");
 		assert(RustType.isStdResultEnum("std.Result"), "RustType.isStdResultEnum");
 		assert(RustType.shortNameOf("foo.bar.Baz") == "Baz", "RustType.shortNameOf");
-		assert(types.isPartialEqType(INT32), "TInt is PartialEq");
-		assert(types.isEqType(INT32), "TInt is Eq");
-		assert(types.isHashType(INT32), "TInt is Hash");
+		assert(types.isPartialEqType(TInt(32)), "TInt is PartialEq");
+		assert(types.isEqType(TInt(32)), "TInt is Eq");
+		assert(types.isHashType(TInt(32)), "TInt is Hash");
 	}
 
 	static function testShapes():Void {
@@ -294,8 +300,8 @@ class RustBackendTests {
 
 	static function testDeadInitializerMatchFusion():Void {
 		var view = new IrView(emptyProgram());
-		var v = mkVar(1, "x", INT32, true);
-		var init = mkExpr(EVar(v, mkExpr(EConst(ICInt(0)), INT32)), TVoid);
+		var v = mkVar(1, "x", TInt(32), true);
+		var init = mkExpr(EVar(v, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid);
 		var res = DeadInitializerMatchFusion.fuseDeadInitializerMatch([init], function(e) return e);
 		assert(res.length == 1, "DeadInitializerMatchFusion keeps single var decl");
 		assert(view != null, "IrView constructed cleanly");
@@ -328,7 +334,7 @@ class RustBackendTests {
 		var lmh = expr.livenessMoveHost();
 		assert(pbh.thisBindingName == "self", "PlaceBorrowHost thisBindingName");
 		assert(lmh.isArrayClass("Array"), "LivenessMoveHost isArrayClass");
-		assert(lmh.isIntType(INT32), "LivenessMoveHost isIntType");
+		assert(lmh.isIntType(TInt(32)), "LivenessMoveHost isIntType");
 	}
 
 	static function testDeclEmission():Void {
@@ -336,7 +342,7 @@ class RustBackendTests {
 			1,
 			["app"],
 			"Point",
-			[mkFieldVar("x", INT32), mkFieldVar("y", INT32)],
+			[mkFieldVar("x", TInt(32)), mkFieldVar("y", TInt(32))],
 			[],
 			null,
 			DeclMetaFlags.DATA_CLASS
@@ -364,7 +370,7 @@ class RustBackendTests {
 		var expr = new RustExpr(imports, types, state, view, ctx);
 
 		// Arithmetic & constants
-		var add = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICInt(2)), INT32), mkExpr(EConst(ICInt(3)), INT32)), INT32);
+		var add = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICInt(2)), TInt(32)), mkExpr(EConst(ICInt(3)), TInt(32))), TInt(32));
 		assert(expr.rawExpression(add) == "i32::wrapping_add(2, 3)", "RustExpr emits addition");
 
 		// String concat
@@ -373,41 +379,41 @@ class RustBackendTests {
 
 		// Math lowering
 		var mathAbs = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "abs", true), ANY), [mkExpr(EConst(ICFloat("-1.5")), F64)]),
-			F64
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "abs", true), TError), [mkExpr(EConst(ICFloat("-1.5")), TFloat(FRValue))]),
+			TFloat(FRValue)
 		);
 		assert(contains(expr.rawExpression(mathAbs), ".abs()"), "RustExpr lowers Math.abs");
 
 		// Array push lowering
-		var arrVar = mkVar(10, "items", TClass("Array", [INT32]), true);
+		var arrVar = mkVar(10, "items", TClass("Array", [TInt(32)]), true);
 		var push = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ELocal(arrVar), arrVar.ty), "push", false), ANY), [mkExpr(EConst(ICInt(42)), INT32)]),
+			ECall(mkExpr(EField(mkExpr(ELocal(arrVar), arrVar.ty), "push", false), TError), [mkExpr(EConst(ICInt(42)), TInt(32))]),
 			TVoid
 		);
 		assert(expr.rawExpression(push) == "{ let __push_v = 42; items.push(__push_v); }", "RustExpr lowers Array.push");
 
 		// Cast lowering via RustConversions (zero `as`)
-		var castExpr = mkExpr(ECast(mkExpr(EConst(ICFloat("3.7")), F64), INT32, CKNumericConvert), INT32);
+		var castExpr = mkExpr(ECast(mkExpr(EConst(ICFloat("3.7")), TFloat(FRValue)), TInt(32), CKNumericConvert), TInt(32));
 		var castOut = expr.rawExpression(castExpr);
 		assert(!contains(castOut, " as "), "RustExpr numeric cast avoids `as`");
 
 		// Int64 lowering
 		var i64 = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.Int64"), ANY), "ofInt", true), ANY), [mkExpr(EConst(ICInt(7)), INT32)]),
-			ANY
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.Int64"), TError), "ofInt", true), TError), [mkExpr(EConst(ICInt(7)), TInt(32))]),
+			TError
 		);
 		assert(contains(expr.rawExpression(i64), "i64::from("), "RustExpr lowers Int64.ofInt");
 
 		// Bytes.alloc lowering
 		var bytesAlloc = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.io.Bytes"), ANY), "alloc", true), ANY), [mkExpr(EConst(ICInt(16)), INT32)]),
-			ANY
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.io.Bytes"), TError), "alloc", true), TError), [mkExpr(EConst(ICInt(16)), TInt(32))]),
+			TError
 		);
 		assert(contains(expr.rawExpression(bytesAlloc), "vec![0u8;"), "RustExpr lowers Bytes.alloc");
 
 		// Control flow: range for
-		var loopVar = mkVar(11, "i", INT32);
-		var rangeFor = mkExpr(ERangeFor(loopVar, mkExpr(EConst(ICInt(0)), INT32), mkExpr(EConst(ICInt(5)), INT32), mkExpr(EBlock([]), TVoid)), TVoid);
+		var loopVar = mkVar(11, "i", TInt(32));
+		var rangeFor = mkExpr(ERangeFor(loopVar, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(5)), TInt(32)), mkExpr(EBlock([]), TVoid)), TVoid);
 		var loopOut = expr.topLevelStatements(rangeFor);
 		assert(contains(loopOut, "for i in 0..5"), "RustExpr emits range for loop");
 	}
@@ -425,7 +431,7 @@ class RustBackendTests {
 			typeParams: [],
 			ctors: [
 				{name: "Red", index: 0, args: [], ty: TEnum("app.Color", []), declOrder: 0, span: span(0, 1)},
-				{name: "Rgb", index: 1, args: [mkVar(20, "r", INT32)], ty: TEnum("app.Color", []), declOrder: 1, span: span(0, 2)}
+				{name: "Rgb", index: 1, args: [mkVar(20, "r", TInt(32))], ty: TEnum("app.Color", []), declOrder: 1, span: span(0, 2)}
 			],
 			declOrder: 2,
 			span: span(0, 1)
@@ -449,15 +455,15 @@ class RustBackendTests {
 				mkExpr(ELocal(cVar), cVar.ty),
 				[
 					{
-						values: [mkExpr(EField(mkExpr(ETypeExpr("app.Color"), ANY), "Red", true), TEnum("app.Color", []))],
-						body: mkExpr(EConst(ICInt(1)), INT32),
+						values: [mkExpr(EField(mkExpr(ETypeExpr("app.Color"), TError), "Red", true), TEnum("app.Color", []))],
+						body: mkExpr(EConst(ICInt(1)), TInt(32)),
 						span: span(0, 3)
 					}
 				],
-				mkExpr(EConst(ICInt(0)), INT32),
+				mkExpr(EConst(ICInt(0)), TInt(32)),
 				true
 			),
-			INT32
+			TInt(32)
 		);
 		var swOut = expr.rawExpression(sw);
 		assert(contains(swOut, "match &c"), "RustExpr emits match on enum");
@@ -473,34 +479,34 @@ class RustBackendTests {
 		var expr = new RustExpr(imports, types, state, view, ctx);
 
 		var okCall = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), ANY), "Ok", true), ANY), [mkExpr(EConst(ICInt(10)), INT32)]),
-			TEnum("std.Result", [INT32, TString])
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), TError), "Ok", true), TError), [mkExpr(EConst(ICInt(10)), TInt(32))]),
+			TEnum("std.Result", [TInt(32), TString])
 		);
 		assert(expr.rawExpression(okCall) == "Ok(10)", "RustExpr lowers Result.Ok");
 
 		var errCall = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), ANY), "Err", true), ANY), [mkExpr(EConst(ICString("bad")), TString)]),
-			TEnum("std.Result", [INT32, TString])
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), TError), "Err", true), TError), [mkExpr(EConst(ICString("bad")), TString)]),
+			TEnum("std.Result", [TInt(32), TString])
 		);
 		assert(contains(expr.rawExpression(errCall), "Err(UString::from(\"bad\"))"), "RustExpr lowers Result.Err");
 
-		var resVar = mkVar(30, "r", TEnum("std.Result", [INT32, TString]));
+		var resVar = mkVar(30, "r", TEnum("std.Result", [TInt(32), TString]));
 		var unwrapOrCall = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ELocal(resVar), resVar.ty), "unwrapOr", false), ANY), [mkExpr(EConst(ICInt(0)), INT32)]),
-			INT32
+			ECall(mkExpr(EField(mkExpr(ELocal(resVar), resVar.ty), "unwrapOr", false), TError), [mkExpr(EConst(ICInt(0)), TInt(32))]),
+			TInt(32)
 		);
 		assert(expr.rawExpression(unwrapOrCall) == "r.unwrap_or(0)", "RustExpr lowers Result.unwrapOr safely");
 
-		var optVar = mkVar(31, "opt", TNull(INT32));
-		var isNone = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optVar), optVar.ty), mkExpr(EConst(ICNull), TNull(INT32))), TBool);
+		var optVar = mkVar(31, "opt", TNull(TInt(32)));
+		var isNone = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optVar), optVar.ty), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool);
 		assert(expr.rawExpression(isNone) == "opt.is_none()", "RustExpr lowers == null to .is_none()");
 
-		var isSome = mkExpr(EBinOp(BONotEq, mkExpr(ELocal(optVar), optVar.ty), mkExpr(EConst(ICNull), TNull(INT32))), TBool);
+		var isSome = mkExpr(EBinOp(BONotEq, mkExpr(ELocal(optVar), optVar.ty), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool);
 		assert(expr.rawExpression(isSome) == "opt.is_some()", "RustExpr lowers != null to .is_some()");
 	}
 
 	static function testHandles():Void {
-		var hCls = mkClass(3, ["app"], "SharedNode", [mkFieldVar("value", INT32)], [], null, DeclMetaFlags.SHARED_HANDLE);
+		var hCls = mkClass(3, ["app"], "SharedNode", [mkFieldVar("value", TInt(32))], [], null, DeclMetaFlags.SHARED_HANDLE);
 		var mod = mkMod("app.SharedNode", [IDClass(hCls)]);
 		var view = new IrView(emptyProgram([mod]));
 		var ctx = mkCtx();
@@ -514,7 +520,7 @@ class RustBackendTests {
 			1,
 			["app"],
 			"Point",
-			[mkFieldVar("x", INT32), mkFieldVar("y", INT32)],
+			[mkFieldVar("x", TInt(32)), mkFieldVar("y", TInt(32))],
 			[],
 			null,
 			DeclMetaFlags.DATA_CLASS
@@ -523,7 +529,7 @@ class RustBackendTests {
 			EBlock([
 				mkExpr(
 					ECall(
-						mkExpr(EField(mkExpr(ETypeExpr("std.Console"), ANY), "log", true), ANY),
+						mkExpr(EField(mkExpr(ETypeExpr("std.Console"), TError), "log", true), TError),
 						[mkExpr(EConst(ICString("hello from brbr rust")), TString)]
 					),
 					TVoid
@@ -583,9 +589,9 @@ class RustBackendTests {
 		var expr = new RustExpr(imports, types, state, view, ctx);
 
 		var samples:Array<IrExpr> = [
-			mkExpr(ECast(mkExpr(EConst(ICFloat("1.2")), F64), INT32, CKNumericConvert), INT32),
-			mkExpr(EArray(mkExpr(ELocal(mkVar(40, "a", TClass("Array", [INT32]))), TClass("Array", [INT32])), mkExpr(EConst(ICInt(0)), INT32)), INT32),
-			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(mkVar(41, "s", TString)), TString), "charAt", false), ANY), [mkExpr(EConst(ICInt(0)), INT32)]), TString)
+			mkExpr(ECast(mkExpr(EConst(ICFloat("1.2")), TFloat(FRValue)), TInt(32), CKNumericConvert), TInt(32)),
+			mkExpr(EArray(mkExpr(ELocal(mkVar(40, "a", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)])), mkExpr(EConst(ICInt(0)), TInt(32))), TInt(32)),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(mkVar(41, "s", TString)), TString), "charAt", false), TError), [mkExpr(EConst(ICInt(0)), TInt(32))]), TString)
 		];
 		for (s in samples) {
 			var out = expr.rawExpression(s);
@@ -595,7 +601,7 @@ class RustBackendTests {
 	}
 
 	static function testTiqianSyntaxRegressions():Void {
-		var boxCls = mkClass(10, ["app"], "Box", [mkFieldVar("idx", INT32)], [], null, 0);
+		var boxCls = mkClass(10, ["app"], "Box", [mkFieldVar("idx", TInt(32))], [], null, 0);
 		var prog = emptyProgram([
 			mkMod("app.Box", [IDClass(boxCls)])
 		]);
@@ -607,25 +613,25 @@ class RustBackendTests {
 		var expr = new RustExpr(imports, types, state, view, ctx);
 
 		// 1. Float literals missing integer part
-		assert(expr.rawExpression(mkExpr(EConst(ICFloat(".001")), F64)) == "0.001", "leading dot float normalized");
-		assert(expr.rawExpression(mkExpr(EConst(ICFloat("-.5")), F64)) == "-0.5", "negative leading dot float normalized");
-		assert(expr.rawExpression(mkExpr(EConst(ICFloat("+.25")), F64)) == "+0.25", "positive leading dot float normalized");
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat(".001")), TFloat(FRValue))) == "0.001", "leading dot float normalized");
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat("-.5")), TFloat(FRValue))) == "-0.5", "negative leading dot float normalized");
+		assert(expr.rawExpression(mkExpr(EConst(ICFloat("+.25")), TFloat(FRValue))) == "+0.25", "positive leading dot float normalized");
 
 		// 2. EReturn unwrapped in var init and binop (pipeline sortedBy)
 		var itemV = mkVar(50, "item", TClass("app.Box", []));
-		var retIdx = mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(itemV), itemV.ty), "idx", false), INT32)), INT32);
-		var varInit = expr.rawExpression(mkExpr(EBlock([mkExpr(EVar(mkVar(51, "curK", INT32), retIdx), TVoid)]), TVoid));
+		var retIdx = mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(itemV), itemV.ty), "idx", false), TInt(32))), TInt(32));
+		var varInit = expr.rawExpression(mkExpr(EBlock([mkExpr(EVar(mkVar(51, "curK", TInt(32)), retIdx), TVoid)]), TVoid));
 		assert(!contains(varInit, "return "), "EReturn unwrapped in var init: " + varInit);
-		var cmpExpr = expr.rawExpression(mkExpr(EBinOp(BOGt, retIdx, mkExpr(EConst(ICInt(0)), INT32)), TBool));
+		var cmpExpr = expr.rawExpression(mkExpr(EBinOp(BOGt, retIdx, mkExpr(EConst(ICInt(0)), TInt(32))), TBool));
 		assert(!contains(cmpExpr, "return "), "EReturn unwrapped in binop: " + cmpExpr);
 
 		// 3. Nullable field match wrapped in parens before binary ops
 		var optBoxTy = TNull(TClass("app.Box", []));
 		var optBoxV = mkVar(52, "parent", optBoxTy);
-		var optIdx = mkExpr(EField(mkExpr(ELocal(optBoxV), optBoxTy), "idx", false), INT32);
-		var optAdd = expr.rawExpression(mkExpr(EBinOp(BOAdd, optIdx, mkExpr(EConst(ICInt(1)), INT32)), INT32));
+		var optIdx = mkExpr(EField(mkExpr(ELocal(optBoxV), optBoxTy), "idx", false), TInt(32));
+		var optAdd = expr.rawExpression(mkExpr(EBinOp(BOAdd, optIdx, mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32)));
 		assert(contains(optAdd, "i32::wrapping_add((match parent") && contains(optAdd, ", 1)"), "nullable field match parenthesized before +: " + optAdd);
-		var optEq = expr.rawExpression(mkExpr(EBinOp(BOEq, optIdx, mkExpr(EConst(ICInt(2)), INT32)), TBool));
+		var optEq = expr.rawExpression(mkExpr(EBinOp(BOEq, optIdx, mkExpr(EConst(ICInt(2)), TInt(32))), TBool));
 		assert(contains(optEq, "(match parent") && contains(optEq, ") == 2"), "nullable field match parenthesized before ==: " + optEq);
 
 		// 4. Chained string concat flattened into a single format! call
@@ -640,7 +646,7 @@ class RustBackendTests {
 		// 5. Mutating std.Fs returning Result not wrapped in let _ =
 		var resTy = TEnum("std.Result", [TVoid, TString]);
 		var mkDirs = mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), ANY), "makeDirs", true), ANY), [mkExpr(EConst(ICString("out")), TString)]),
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Fs"), TError), "makeDirs", true), TError), [mkExpr(EConst(ICString("out")), TString)]),
 			resTy
 		);
 		var fsOut = expr.rawExpression(mkDirs);
@@ -648,10 +654,10 @@ class RustBackendTests {
 	}
 
 	static function testRustValueTypeCtorAndFloatSpecials():Void {
-		var xVar = mkVar(70, "x", INT32);
+		var xVar = mkVar(70, "x", TInt(32));
 		var thisValVar = mkVar(71, "this", TClass("app.Point", []));
 		var ctorBody = mkExpr(EBlock([
-			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(ELocal(thisValVar), thisValVar.ty), "x", false), INT32), mkExpr(ELocal(xVar), INT32)), INT32)
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(ELocal(thisValVar), thisValVar.ty), "x", false), TInt(32)), mkExpr(ELocal(xVar), TInt(32))), TInt(32))
 		]), TVoid);
 		var ctorField:IrField = {
 			name: "new",
@@ -663,7 +669,7 @@ class RustBackendTests {
 			isExtern: false,
 			meta: [],
 			declOrder: 1,
-			ty: TFn([{name: "x", ty: INT32, isOptional: false}], TVoid),
+			ty: TFn([{name: "x", ty: TInt(32), isOptional: false}], TVoid),
 			kind: IFKMethod({
 				args: [xVar],
 				retTy: TVoid,
@@ -673,7 +679,7 @@ class RustBackendTests {
 			init: null,
 			span: span(0, 0)
 		};
-		var pointCls = mkClass(72, ["app"], "Point", [mkFieldVar("x", INT32), ctorField], []);
+		var pointCls = mkClass(72, ["app"], "Point", [mkFieldVar("x", TInt(32)), ctorField], []);
 		var mod = mkMod("app.Point", [IDClass(pointCls)]);
 		var view = new IrView(emptyProgram([mod]));
 		var ctx = mkCtx();
@@ -686,16 +692,16 @@ class RustBackendTests {
 		assert(emittedPoint != null && contains(emittedPoint, "Self { x: x }") && !contains(emittedPoint, "self.x ="), "value-type ctor hoists self.x = x into Self literal: " + emittedPoint);
 
 		// Math static constants lowered to f64 constants
-		var posInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "POSITIVE_INFINITY", true), F64));
-		var negInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "NEGATIVE_INFINITY", true), F64));
-		var nanVal = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "NaN", true), F64));
+		var posInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "POSITIVE_INFINITY", true), TFloat(FRValue)));
+		var negInf = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "NEGATIVE_INFINITY", true), TFloat(FRValue)));
+		var nanVal = expr.rawExpression(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "NaN", true), TFloat(FRValue)));
 		assert(posInf == "f64::INFINITY", "Math.POSITIVE_INFINITY -> f64::INFINITY: " + posInf);
 		assert(negInf == "f64::NEG_INFINITY", "Math.NEGATIVE_INFINITY -> f64::NEG_INFINITY: " + negInf);
 		assert(nanVal == "f64::NAN", "Math.NaN -> f64::NAN: " + nanVal);
 
 		// SortedMap / SortedSet builder lowering + runtime builder()
-		var smBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), ANY), "builder", true), ANY), []), ANY));
-		var ssBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedSet"), ANY), "builder", true), ANY), []), ANY));
+		var smBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedMap"), TError), "builder", true), TError), []), TError));
+		var ssBuilder = expr.rawExpression(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.SortedSet"), TError), "builder", true), TError), []), TError));
 		assert(contains(smBuilder, "SortedMapTable::builder()"), "SortedMap.builder() -> SortedMapTable::builder(): " + smBuilder);
 		assert(contains(ssBuilder, "SortedSetTable::builder()"), "SortedSet.builder() -> SortedSetTable::builder(): " + ssBuilder);
 		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn builder() -> SortedMapTableBuilder<K, V>"), "RustRuntime has SortedMapTable::builder()");
@@ -715,7 +721,7 @@ class RustBackendTests {
 			typeParams: [],
 			ctors: [
 				{name: "Empty", index: 0, args: [], ty: TEnum("app.Mode", []), declOrder: 0, span: span(0, 0)},
-				{name: "Val", index: 1, args: [mkVar(81, "n", INT32)], ty: TEnum("app.Mode", []), declOrder: 1, span: span(0, 0)}
+				{name: "Val", index: 1, args: [mkVar(81, "n", TInt(32))], ty: TEnum("app.Mode", []), declOrder: 1, span: span(0, 0)}
 			],
 			declOrder: 80,
 			span: span(0, 0)
@@ -734,21 +740,21 @@ class RustBackendTests {
 
 		// 2. StringTools.isSpace lowering
 		var isSp = expr.rawExpression(mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("StringTools"), ANY), "isSpace", true), ANY), [mkExpr(EConst(ICString(" ")), TString), mkExpr(EConst(ICInt(0)), INT32)]),
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("StringTools"), TError), "isSpace", true), TError), [mkExpr(EConst(ICString(" ")), TString), mkExpr(EConst(ICInt(0)), TInt(32))]),
 			TBool
 		));
 		assert(contains(isSp, "Some(9..=13 | 32)"), "StringTools.isSpace lowered to matches!: " + isSp);
 
 		// 3. Map and StringBuf lowering
-		var mapTy = decl.types.of(TClass("Map", [INT32, TString]));
+		var mapTy = decl.types.of(TClass("Map", [TInt(32), TString]));
 		assert(mapTy == "HashMap<i32, UString>", "Map type lowers to HashMap: " + mapTy);
-		var newMap = expr.rawExpression(mkExpr(ENew("Map", [INT32, TString], []), TClass("Map", [INT32, TString])));
+		var newMap = expr.rawExpression(mkExpr(ENew("Map", [TInt(32), TString], []), TClass("Map", [TInt(32), TString])));
 		assert(newMap == "HashMap::new()", "new Map() lowers to HashMap::new(): " + newMap);
 		var newSb = expr.rawExpression(mkExpr(ENew("std.StringBuf", [], []), TClass("std.StringBuf", [])));
 		assert(newSb == "Vec::<u16>::new()", "new std.StringBuf() lowers to Vec::<u16>::new(): " + newSb);
 
 		// 4. runtime.SortedMapTable / SortedSetTable lowering
-		var smTy = decl.types.of(TClass("runtime.SortedMapTable", [TString, INT32]));
+		var smTy = decl.types.of(TClass("runtime.SortedMapTable", [TString, TInt(32)]));
 		var ssTy = decl.types.of(TClass("runtime.SortedSetTable", [TString]));
 		assert(smTy == "SortedMapTable<UString, i32>", "runtime.SortedMapTable type lowered: " + smTy);
 		assert(ssTy == "SortedSetTable<UString>", "runtime.SortedSetTable type lowered: " + ssTy);
@@ -800,7 +806,7 @@ class RustBackendTests {
 					isInline: false,
 					isOverride: false,
 					isExtern: false,
-					ty: F64,
+					ty: TFloat(FRValue),
 					kind: IFKVar(false, false),
 					init: null,
 					declOrder: 0,
@@ -837,11 +843,11 @@ class RustBackendTests {
 					isInline: false,
 					isOverride: false,
 					isExtern: false,
-					ty: TFn([{name: "x", ty: F64, isOptional: false}], F64),
+					ty: TFn([{name: "x", ty: TFloat(FRValue), isOptional: false}], TFloat(FRValue)),
 					kind: IFKMethod({
-						args: [mkVar(92, "x", F64)],
-						retTy: F64,
-						body: mkExpr(EReturn(mkExpr(ELocal(mkVar(92, "x", F64)), F64)), F64),
+						args: [mkVar(92, "x", TFloat(FRValue))],
+						retTy: TFloat(FRValue),
+						body: mkExpr(EReturn(mkExpr(ELocal(mkVar(92, "x", TFloat(FRValue))), TFloat(FRValue))), TFloat(FRValue)),
 						span: span(0, 0)
 					}),
 					init: null,
@@ -869,8 +875,8 @@ class RustBackendTests {
 
 		// 3. Math.round lowers to saturating i32 conversion
 		var rounded = expr.rawExpression(mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "round", true), ANY), [mkExpr(EConst(ICFloat("1.5")), F64)]),
-			INT32
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "round", true), TError), [mkExpr(EConst(ICFloat("1.5")), TFloat(FRValue))]),
+			TInt(32)
 		));
 		assert(contains(rounded, ".round()") && contains(rounded, "i32"), "Math.round emits saturating i32 conversion: " + rounded);
 
@@ -881,8 +887,8 @@ class RustBackendTests {
 
 		// 5. Int literal passed to Float / Null<Float> param emits float literal
 		var callFloat = expr.rawExpression(mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("app.Status.BoxInfo"), ANY), "helper", true), TFn([{name: "x", ty: F64, isOptional: false}], F64)), [mkExpr(EConst(ICInt(3)), INT32)]),
-			F64
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("app.Status.BoxInfo"), TError), "helper", true), TFn([{name: "x", ty: TFloat(FRValue), isOptional: false}], TFloat(FRValue))), [mkExpr(EConst(ICInt(3)), TInt(32))]),
+			TFloat(FRValue)
 		));
 		assert(contains(callFloat, "3.0") || contains(callFloat, "3"), "static call to float param lowers cleanly: " + callFloat);
 	}
@@ -931,7 +937,7 @@ class RustBackendTests {
 					isInline: false,
 					isOverride: false,
 					isExtern: false,
-					ty: INT32,
+					ty: TInt(32),
 					kind: IFKVar(true, true),
 					init: null,
 					declOrder: 0,
@@ -946,7 +952,7 @@ class RustBackendTests {
 					isInline: false,
 					isOverride: false,
 					isExtern: false,
-					ty: INT32,
+					ty: TInt(32),
 					kind: IFKVar(true, true),
 					init: null,
 					declOrder: 1,
@@ -969,7 +975,7 @@ class RustBackendTests {
 			capFlags: 0,
 			typeParams: [],
 			ctors: [
-				{name: "At", index: 0, args: [mkVar(95, "offset", INT32)], ty: TEnum("app.SpanEvt", []), declOrder: 0, span: span(0, 0)}
+				{name: "At", index: 0, args: [mkVar(95, "offset", TInt(32))], ty: TEnum("app.SpanEvt", []), declOrder: 0, span: span(0, 0)}
 			],
 			declOrder: 94,
 			span: span(0, 0)
@@ -1014,41 +1020,41 @@ class RustBackendTests {
 
 		// 2. Option<bool> condition uses matches!(..., Some(true)) without unwrap
 		var optBoolCond = mkExpr(ELocal(mkVar(200, "flag", TNull(TBool))), TNull(TBool));
-		var ifExpr = expr.rawExpression(mkExpr(EIf(optBoolCond, mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(0)), INT32)), INT32));
+		var ifExpr = expr.rawExpression(mkExpr(EIf(optBoolCond, mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TInt(32)));
 		assert(contains(ifExpr, "matches!(flag, Some(true))"), "Option<bool> condition lowers to matches!(flag, Some(true)): " + ifExpr);
 
 		// 3. Std.string on Array formats elements as [..]
-		var arrVar = mkExpr(ELocal(mkVar(201, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var arrVar = mkExpr(ELocal(mkVar(201, "items", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)]));
 		var stdStr = expr.rawExpression(mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), ANY), "string", true), ANY), [arrVar]),
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), TError), "string", true), TError), [arrVar]),
 			TString
 		));
 		assert(contains(stdStr, ".iter().map(") && contains(stdStr, ".join(\", \")"), "Std.string on Array formats elements: " + stdStr);
 
 		// 4. Float/int if-branch coercion emits float literal on int branch
 		var condVar = mkExpr(ELocal(mkVar(202, "ok", TBool)), TBool);
-		var mixedIf = expr.rawExpression(mkExpr(EIf(condVar, mkExpr(EConst(ICFloat("1.5")), F64), mkExpr(EConst(ICInt(0)), INT32)), F64));
+		var mixedIf = expr.rawExpression(mkExpr(EIf(condVar, mkExpr(EConst(ICFloat("1.5")), TFloat(FRValue)), mkExpr(EConst(ICInt(0)), TInt(32))), TFloat(FRValue)));
 		assert(contains(mixedIf, "0.0") || contains(mixedIf, "as f64"), "mixed float/int if-expression coerces int branch to float: " + mixedIf);
 
 		// 5. UString.slice / at / count lower to crate::runtime::u_string free functions
 		var strVar = mkExpr(ELocal(mkVar(203, "s", TString)), TString);
 		var uCount = expr.rawExpression(mkExpr(
-			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), ANY), "count", true), ANY), [strVar]),
-			INT32
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), TError), "count", true), TError), [strVar]),
+			TInt(32)
 		));
 		assert(contains(uCount, "crate::runtime::u_string::count("), "UString.count lowers to free function: " + uCount);
 
 		// 6. Vec<Option<Int>> literal wraps non-Option elements in Some(...)
 		var arrDecl = expr.rawExpression(mkExpr(
-			EArrayDecl([mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICNull), TNull(INT32))]),
-			TClass("Array", [TNull(INT32)])
+			EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICNull), TNull(TInt(32)))]),
+			TClass("Array", [TNull(TInt(32))])
 		));
 		assert(contains(arrDecl, "Some(1)") && contains(arrDecl, "None"), "Vec<Option<T>> wraps non-Option elements in Some(): " + arrDecl);
 	}
 
 	static function testSharedSliceOptionCoercionAndRecursivePartialEq():Void {
-		var roArrInt = TAbstract("std.ReadOnlyArray", [INT32], TClass("Array", [INT32]));
-		var vecInt = TClass("Array", [INT32]);
+		var roArrInt = TAbstract("std.ReadOnlyArray", [TInt(32)], TClass("Array", [TInt(32)]));
+		var vecInt = TClass("Array", [TInt(32)]);
 		var optVecInt = TNull(vecInt);
 		var optRoArrInt = TNull(roArrInt);
 		var optVecVar = mkVar(300, "xs", optVecInt);
@@ -1056,7 +1062,7 @@ class RustBackendTests {
 		var emptyArr = mkExpr(EArrayDecl([]), vecInt);
 
 		var innerCls = mkClass(120, ["demo"], "Inner", [
-			mkFieldVar("x", INT32)
+			mkFieldVar("x", TInt(32))
 		]);
 		var outerCls = mkClass(121, ["demo"], "Outer", [
 			mkFieldVar("inner", TClass("demo.Inner", []))
@@ -1074,11 +1080,11 @@ class RustBackendTests {
 		assert(emittedOuter != null && contains(emittedOuter, "PartialEq"), "emitted record struct derives PartialEq: " + emittedOuter);
 
 		// 2. Option<Vec<i32>> / Option<ReadOnlyArray<i32>> null-check match uses expected target coercion
-		var nullCheckVec = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optVecVar), optVecInt), mkExpr(EConst(ICNull), TNull(ANY))), TBool);
+		var nullCheckVec = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optVecVar), optVecInt), mkExpr(EConst(ICNull), TNull(TError))), TBool);
 		var ifVec = expr.rawExpression(mkExpr(EIf(nullCheckVec, emptyArr, mkExpr(ELocal(optVecVar), optVecInt)), roArrInt));
 		assert(contains(ifVec, "match &xs") && contains(ifVec, "Some(__v)"), "Option<Vec> null-check lowers to match &xs: " + ifVec);
 
-		var nullCheckRo = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optRoVar), optRoArrInt), mkExpr(EConst(ICNull), TNull(ANY))), TBool);
+		var nullCheckRo = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optRoVar), optRoArrInt), mkExpr(EConst(ICNull), TNull(TError))), TBool);
 		var ifRo = expr.rawExpression(mkExpr(EIf(nullCheckRo, emptyArr, mkExpr(ELocal(optRoVar), optRoArrInt)), vecInt));
 		assert(contains(ifRo, "match &ys") && contains(ifRo, "Some(__v)"), "Option<ReadOnlyArray> null-check lowers to match &ys: " + ifRo);
 	}
@@ -1106,7 +1112,7 @@ class RustBackendTests {
 		// 2. Struct with plain enum + Option<Int> derives PartialOrd, Ord
 		var keyCls = mkClass(401, ["demo"], "AxisKey", [
 			mkFieldVar("axis", TEnum("demo.Axis", [])),
-			mkFieldVar("slot", TNull(INT32))
+			mkFieldVar("slot", TNull(TInt(32)))
 		]);
 
 		// 3. Interface + mutating implementing class
@@ -1119,14 +1125,14 @@ class RustBackendTests {
 			null,
 			DeclMetaFlags.INTERFACE
 		);
-		var selfField = mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.Counter", [])), "count", false), INT32);
-		var assignCount = mkExpr(EBinOp(BOAssign, selfField, mkExpr(EConst(ICInt(1)), INT32)), INT32);
+		var selfField = mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.Counter", [])), "count", false), TInt(32));
+		var assignCount = mkExpr(EBinOp(BOAssign, selfField, mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32));
 		var implCls = mkClass(
 			403,
 			["demo"],
 			"Counter",
 			[
-				mkFieldVar("count", INT32),
+				mkFieldVar("count", TInt(32)),
 				mkMethod("tick", [], TVoid, mkExpr(EBlock([assignCount]), TVoid), false)
 			]
 		);
@@ -1162,16 +1168,16 @@ class RustBackendTests {
 		// Type.allEnums(Axis) -> Axis::all_variants().to_vec()
 		var allEnumsCall = expr.rawExpression(mkExpr(
 			ECall(
-				mkExpr(EField(mkExpr(ETypeExpr("Type"), ANY), "allEnums", true), ANY),
-				[mkExpr(ETypeExpr("demo.Axis"), ANY)]
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), TError), "allEnums", true), TError),
+				[mkExpr(ETypeExpr("demo.Axis"), TError)]
 			),
 			TClass("Array", [TEnum("demo.Axis", [])])
 		));
 		assert(contains(allEnumsCall, "Axis::all_variants().to_vec()"), "Type.allEnums lowers to Axis::all_variants().to_vec(): " + allEnumsCall);
 
 		// SharedSlice return coercion wraps vec![...] via EReturn
-		var roArrInt = TAbstract("std.ReadOnlyArray", [INT32], TClass("Array", [INT32]));
-		var arrLit = mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), INT32)]), TClass("Array", [INT32]));
+		var roArrInt = TAbstract("std.ReadOnlyArray", [TInt(32)], TClass("Array", [TInt(32)]));
+		var arrLit = mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32))]), TClass("Array", [TInt(32)]));
 		var helperRetShared = mkMethod("getSlice", [], roArrInt, mkExpr(EReturn(arrLit), roArrInt), true);
 		var retSharedLines = decl.classDecl(mkClass(404, ["demo"], "Helper", [], [helperRetShared]));
 		assert(retSharedLines != null && contains(retSharedLines, "SharedSlice::from_vec("), "SharedSlice return wraps vec! literal: " + retSharedLines);
@@ -1179,7 +1185,7 @@ class RustBackendTests {
 		// ReadOnlyArray -> Vec<T> emits .to_vec() via EReturn
 		var roVarDef = mkVar(410, "ro", roArrInt);
 		var roVar = mkExpr(ELocal(roVarDef), roArrInt);
-		var helperRetVec = mkMethod("toOwned", [roVarDef], TClass("Array", [INT32]), mkExpr(EReturn(roVar), TClass("Array", [INT32])), true);
+		var helperRetVec = mkMethod("toOwned", [roVarDef], TClass("Array", [TInt(32)]), mkExpr(EReturn(roVar), TClass("Array", [TInt(32)])), true);
 		var vecCoercedLines = decl.classDecl(mkClass(405, ["demo"], "Helper2", [], [helperRetVec]));
 		assert(vecCoercedLines != null && contains(vecCoercedLines, ".to_vec()"), "ReadOnlyArray coerced to Vec emits .to_vec(): " + vecCoercedLines);
 
@@ -1197,7 +1203,7 @@ class RustBackendTests {
 		assert(contains(ifaceEq, "Rc::as_ptr(&t1) as *const () == Rc::as_ptr(&t2) as *const ()"), "interface == lowers to Rc::as_ptr comparison: " + ifaceEq);
 
 		// Slice == compares Vec via .as_slice() and leaves &[T] param bare
-		var vecVar = mkExpr(ELocal(mkVar(414, "v", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var vecVar = mkExpr(ELocal(mkVar(414, "v", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)]));
 		var seqEq = expr.rawExpression(mkExpr(EBinOp(BOEq, roVar, vecVar), TBool));
 		assert(seqEq == "ro == v.as_slice()", "slice == compares &[T] param with v.as_slice(): " + seqEq);
 	}
@@ -1218,12 +1224,12 @@ class RustBackendTests {
 		decl.setExprHooks(expr.hooks());
 
 		// 1. Iterator while loop lowers to Rust for-in with .iter().cloned()
-		var itemsVar = mkExpr(ELocal(mkVar(510, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
-		var iterCall = mkExpr(ECall(mkExpr(EField(itemsVar, "iterator", false), ANY), []), ANY);
-		var elemVar = mkVar(511, "x", INT32);
+		var itemsVar = mkExpr(ELocal(mkVar(510, "items", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)]));
+		var iterCall = mkExpr(ECall(mkExpr(EField(itemsVar, "iterator", false), TError), []), TError);
+		var elemVar = mkVar(511, "x", TInt(32));
 		var body = mkExpr(EBlock([
 			mkExpr(EVar(elemVar, null), TVoid),
-			mkExpr(ELocal(elemVar), INT32)
+			mkExpr(ELocal(elemVar), TInt(32))
 		]), TVoid);
 		var loopOut = expr.rawExpression(mkExpr(EWhile(iterCall, body, false), TVoid));
 		assert(contains(loopOut, "for x in (items).iter().cloned()"), "while .iterator() lowers to for-in: " + loopOut);
@@ -1285,25 +1291,25 @@ class RustBackendTests {
 		decl.setExprHooks(expr.hooks());
 
 		// 2. Math.isFinite on Option<Float> uses map_or on Option
-		var optX = mkExpr(ELocal(mkVar(610, "x", TNull(F64))), TNull(F64));
-		var isFinCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "isFinite", true), ANY), [optX]), TBool);
+		var optX = mkExpr(ELocal(mkVar(610, "x", TNull(TFloat(FRValue)))), TNull(TFloat(FRValue)));
+		var isFinCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "isFinite", true), TError), [optX]), TBool);
 		var isFinOut = expr.rawExpression(isFinCall);
 		assert(contains(isFinOut, ".map_or(false, |v| v.is_finite())"), "Math.isFinite on Option<Float> uses map_or: " + isFinOut);
 
 		// 3. Array.firstOrNull and Array.filter double-deref &&T in iter().find/filter closures
-		var arrVar = mkExpr(ELocal(mkVar(611, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
-		var pred = mkExpr(EFunction({args: [mkVar(612, "n", INT32)], retTy: TBool, body: mkExpr(EConst(ICBool(true)), TBool), span: span(0, 1)}), TFn([{name: "n", isOptional: false, ty: INT32}], TBool));
-		var firstCall = mkExpr(ECall(mkExpr(EField(arrVar, "firstOrNull", false), ANY), [pred]), TNull(INT32));
+		var arrVar = mkExpr(ELocal(mkVar(611, "items", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)]));
+		var pred = mkExpr(EFunction({args: [mkVar(612, "n", TInt(32))], retTy: TBool, body: mkExpr(EConst(ICBool(true)), TBool), span: span(0, 1)}), TFn([{name: "n", isOptional: false, ty: TInt(32)}], TBool));
+		var firstCall = mkExpr(ECall(mkExpr(EField(arrVar, "firstOrNull", false), TError), [pred]), TNull(TInt(32)));
 		var firstOut = expr.rawExpression(firstCall);
 		assert(contains(firstOut, ".iter().find(|__x| __cb((**__x).clone())).cloned()"), "Array.firstOrNull double-derefs item: " + firstOut);
 
-		var filterCall = mkExpr(ECall(mkExpr(EField(arrVar, "filter", false), ANY), [pred]), TClass("Array", [INT32]));
+		var filterCall = mkExpr(ECall(mkExpr(EField(arrVar, "filter", false), TError), [pred]), TClass("Array", [TInt(32)]));
 		var filterOut = expr.rawExpression(filterCall);
 		assert(contains(filterOut, ".iter().filter(|__x| __cb((**__x).clone())).cloned().collect::<Vec<_>>()"), "Array.filter double-derefs item: " + filterOut);
 
 		// 4. Bare enum variant qualifies against peer enum in ==
 		var lhsEnum = mkExpr(ELocal(mkVar(613, "reason", TEnum("demo.LineEnd", []))), TEnum("demo.LineEnd", []));
-		var rhsBare = mkExpr(ELocal(mkVar(614, "AutoWrap", ANY)), ANY);
+		var rhsBare = mkExpr(ELocal(mkVar(614, "AutoWrap", TError)), TError);
 		var eqOut = expr.rawExpression(mkExpr(EBinOp(BOEq, lhsEnum, rhsBare), TBool));
 		assert(contains(eqOut, "LineEnd::AutoWrap"), "bare enum variant qualifies against peer enum: " + eqOut);
 	}
@@ -1318,20 +1324,20 @@ class RustBackendTests {
 		decl.setExprHooks(expr.hooks());
 
 		// 1. Float division parenthesizes operands before `as f64`
-		var a = mkExpr(ELocal(mkVar(701, "a", INT32)), INT32);
-		var b = mkExpr(ELocal(mkVar(702, "b", INT32)), INT32);
-		var divOut = expr.rawExpression(mkExpr(EBinOp(BODiv, a, b), F64));
+		var a = mkExpr(ELocal(mkVar(701, "a", TInt(32))), TInt(32));
+		var b = mkExpr(ELocal(mkVar(702, "b", TInt(32))), TInt(32));
+		var divOut = expr.rawExpression(mkExpr(EBinOp(BODiv, a, b), TFloat(FRValue)));
 		assert(contains(divOut, "((a) as f64) / ((b) as f64)"), "BODiv parenthesizes operands before cast: " + divOut);
 
 		// 2. Array.insert lowers to Vec::insert with indexUsize conversion
-		var arr = mkExpr(ELocal(mkVar(703, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
-		var insCall = mkExpr(ECall(mkExpr(EField(arr, "insert", false), ANY), [mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(9)), INT32)]), TVoid);
+		var arr = mkExpr(ELocal(mkVar(703, "items", TClass("Array", [TInt(32)]))), TClass("Array", [TInt(32)]));
+		var insCall = mkExpr(ECall(mkExpr(EField(arr, "insert", false), TError), [mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(9)), TInt(32))]), TVoid);
 		var insOut = expr.rawExpression(insCall);
 		assert(contains(insOut, "items.insert(") && contains(insOut, "try_from(1)"), "Array.insert uses checked indexUsize: " + insOut);
 
 		// 3. Option<Vec<f64>> coerces to Option<SharedSlice<f64>> via as_ref().map
-		var optVecTy = TNull(TClass("Array", [F64]));
-		var optRoTy = TNull(TClass("std.ReadOnlyArray", [F64]));
+		var optVecTy = TNull(TClass("Array", [TFloat(FRValue)]));
+		var optRoTy = TNull(TClass("std.ReadOnlyArray", [TFloat(FRValue)]));
 		var optVec = mkExpr(ELocal(mkVar(704, "stops", optVecTy)), optVecTy);
 		var coercedOpt = expr.rawExpression(mkExpr(EVar(mkVar(705, "roStops", optRoTy), optVec), TVoid));
 		assert(contains(coercedOpt, "as_ref().map(|__v| SharedSlice::from_vec(__v.clone()))"), "Option<Vec<T>> coerces to Option<SharedSlice<T>>: " + coercedOpt);
@@ -1366,7 +1372,7 @@ class RustBackendTests {
 					isInline: false,
 					isOverride: false,
 					isExtern: false,
-					ty: INT32,
+					ty: TInt(32),
 					kind: IFKVar(true, true),
 					init: null,
 					declOrder: 0,
@@ -1386,7 +1392,7 @@ class RustBackendTests {
 		decl.setExprHooks(expr.hooks());
 
 		// 2. std.UString.fromCodePoint lowers to Ok(UString::u_string_from_code_point(...))
-		var cpCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), ANY), "fromCodePoint", true), ANY), [mkExpr(EConst(ICInt(65)), INT32)]), TString);
+		var cpCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), TError), "fromCodePoint", true), TError), [mkExpr(EConst(ICInt(65)), TInt(32))]), TString);
 		var cpOut = expr.rawExpression(cpCall);
 		assert(contains(cpOut, "Ok(UString::u_string_from_code_point(65))"), "UString.fromCodePoint lowers to Ok(u_string_from_code_point): " + cpOut);
 
@@ -1394,14 +1400,14 @@ class RustBackendTests {
 		assert(decl.types.isPartialEqType(TClass("demo.RangeBox", [])), "handle class with PartialEq fields satisfies isPartialEqType");
 
 		// 4. HashMap and haxe.ds.Map never trigger Rc::borrow()
-		var mapExpr = mkExpr(ELocal(mkVar(810, "m", TClass("haxe.ds.Map", [INT32, INT32]))), TClass("haxe.ds.Map", [INT32, INT32]));
+		var mapExpr = mkExpr(ELocal(mkVar(810, "m", TClass("haxe.ds.Map", [TInt(32), TInt(32)]))), TClass("haxe.ds.Map", [TInt(32), TInt(32)]));
 		assert(!expr.receiverNeedsRcBorrow(mapExpr), "haxe.ds.Map does not need Rc borrow");
 		assert(expr.isHashMapType(mapExpr.ty), "isHashMapType recognizes haxe.ds.Map");
 
 		// 5. Option<HashMap>.set uses if let Some(ref mut __m)
-		var optMapTy = TNull(TClass("std.HashMap", [INT32, INT32]));
+		var optMapTy = TNull(TClass("std.HashMap", [TInt(32), TInt(32)]));
 		var optMapExpr = mkExpr(ELocal(mkVar(811, "om", optMapTy)), optMapTy);
-		var setCall = mkExpr(ECall(mkExpr(EField(optMapExpr, "set", false), ANY), [mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(2)), INT32)]), TVoid);
+		var setCall = mkExpr(ECall(mkExpr(EField(optMapExpr, "set", false), TError), [mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32))]), TVoid);
 		var setOut = expr.rawExpression(setCall);
 		assert(contains(setOut, "if let Some(ref mut __m) = om { __m.insert(__mk, __mv); }"), "Option<HashMap>.set lowers to if let Some(ref mut __m): " + setOut);
 	}
@@ -1419,12 +1425,12 @@ class RustBackendTests {
 		var floatTy = TFloat(FloatRole.FRNone);
 		var optF64 = mkExpr(ELocal(mkVar(901, "raw", TNull(floatTy))), TNull(floatTy));
 		var f64Val = mkExpr(ELocal(mkVar(902, "adv", floatTy)), floatTy);
-		var maxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "max", true), ANY), [optF64, f64Val]), floatTy);
+		var maxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "max", true), TError), [optF64, f64Val]), floatTy);
 		var maxOut = expr.rawExpression(maxCall);
 		assert(contains(maxOut, "f64::max(") && contains(maxOut, "Some(__v)"), "Math.max unwraps Option<f64>: " + maxOut);
 
 		// 2. Float comparison against int literal emits float literal (0.0)
-		var cmpGt = mkExpr(EBinOp(BOGt, f64Val, mkExpr(EConst(ICInt(0)), INT32)), TBool);
+		var cmpGt = mkExpr(EBinOp(BOGt, f64Val, mkExpr(EConst(ICInt(0)), TInt(32))), TBool);
 		var cmpOut = expr.rawExpression(cmpGt);
 		assert(contains(cmpOut, "0.0") || contains(cmpOut, "as f64"), "f64 > int literal coerces to float: " + cmpOut);
 
@@ -1435,7 +1441,7 @@ class RustBackendTests {
 			mkExpr(EVar(errBuilderVar, initCall), TVoid),
 			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(errBuilderVar), TError), "put", false), TVoid), [
 				mkExpr(ELocal(mkVar(904, "k", TString)), TString),
-				mkExpr(ELocal(mkVar(905, "v", INT32)), INT32)
+				mkExpr(ELocal(mkVar(905, "v", TInt(32))), TInt(32))
 			]), TVoid)
 		]), TVoid);
 		var blkOut = expr.topLevelStatements(blk);
@@ -1522,15 +1528,15 @@ class RustBackendTests {
 		// 2. Type.createEnum(SampleKind, name) emits match on constructor names
 		var nameVar = mkVar(951, "ctorName", TString);
 		var createEnumCall = mkExpr(ECall(
-			mkExpr(EField(mkExpr(ETypeExpr("Type"), ANY), "createEnum", true), ANY),
-			[mkExpr(ETypeExpr("demo.SampleKind"), ANY), mkExpr(ELocal(nameVar), TString)]
+			mkExpr(EField(mkExpr(ETypeExpr("Type"), TError), "createEnum", true), TError),
+			[mkExpr(ETypeExpr("demo.SampleKind"), TError), mkExpr(ELocal(nameVar), TString)]
 		), enumTy);
 		var createEnumOut = expr.rawExpression(createEnumCall);
 		assert(contains(createEnumOut, "match ") && contains(createEnumOut, "KNull") && contains(createEnumOut, "KText"), "Type.createEnum lowers to match: " + createEnumOut);
 		assert(createEnumOut.indexOf(".unwrap(") < 0 && createEnumOut.indexOf(".expect(") < 0, "Type.createEnum emits zero unwrap/expect");
 
 		// 3. Passing null literal to non-null enum with *Null variant uses Enum::KNull
-		var helperFn = mkExpr(EField(mkExpr(ETypeExpr("demo.Helper"), ANY), "take", true), ANY);
+		var helperFn = mkExpr(EField(mkExpr(ETypeExpr("demo.Helper"), TError), "take", true), TError);
 		var nullToEnumCall = mkExpr(ECall(helperFn, [mkExpr(EConst(ICNull), TNull(enumTy))]), TVoid);
 		var nullToEnumOut = expr.rawExpression(nullToEnumCall);
 		assert(contains(nullToEnumOut, "SampleKind::KNull") || contains(nullToEnumOut, "KNull"), "null to enum with *Null variant emits KNull: " + nullToEnumOut);
@@ -1542,7 +1548,7 @@ class RustBackendTests {
 		var ifStmt = mkExpr(EIf(
 			mkExpr(ELocal(flagVar), TBool),
 			mkExpr(EBlock([
-				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Some"), ANY), "new", true), ANY), [mkExpr(EConst(ICString("a")), TString)]), TNull(TString))
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Some"), TError), "new", true), TError), [mkExpr(EConst(ICString("a")), TString)]), TNull(TString))
 			]), TNull(TString)),
 			mkExpr(EThrow(mkExpr(EConst(ICString("boom")), TString)), TNull(TString))
 		), TNull(TString));
@@ -1585,7 +1591,7 @@ class RustBackendTests {
 		// 3. String.fromCharCode preserves lone surrogates via UString::from_slice_units
 		var code = mkVar(965, "code", TInt(32));
 		var fccCall = mkExpr(ECall(
-			mkExpr(EField(mkExpr(ETypeExpr("String"), ANY), "fromCharCode", true), ANY),
+			mkExpr(EField(mkExpr(ETypeExpr("String"), TError), "fromCharCode", true), TError),
 			[mkExpr(ELocal(code), TInt(32))]
 		), TString);
 		var fccOut = expr.rawExpression(fccCall);
@@ -1611,7 +1617,7 @@ class RustBackendTests {
 		var sbVar = mkVar(980, "sb", TClass("std.StringBuf", []));
 		var cpVar = mkVar(981, "cp", TInt(32));
 		var addCharOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "addChar", false), ANY),
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "addChar", false), TError),
 			[mkExpr(ELocal(cpVar), TInt(32))]
 		), TVoid));
 		assert(contains(addCharOut, "0xFFFF") && contains(addCharOut, "0xD800") && contains(addCharOut, "0xDC00") && !contains(addCharOut, "char::from_u32"), "StringBuf.addChar preserves UTF-16 units and surrogates: " + addCharOut);
@@ -1619,14 +1625,14 @@ class RustBackendTests {
 		// 2. StringBuf.add on String uses extend_from_slice to preserve lone surrogates
 		var strArg = mkVar(982, "s", TString);
 		var addStrOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "add", false), ANY),
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "add", false), TError),
 			[mkExpr(ELocal(strArg), TString)]
 		), TVoid));
 		assert(contains(addStrOut, ".extend_from_slice(") && contains(addStrOut, ".as_slice()"), "StringBuf.add(String) preserves UTF-16 units: " + addStrOut);
 
 		// 3. StringBuf.toString uses UString::from_slice_units
 		var toStrOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "toString", false), ANY),
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "toString", false), TError),
 			[]
 		), TString));
 		assert(toStrOut == "UString::from_slice_units(&sb)", "StringBuf.toString uses UString::from_slice_units: " + toStrOut);
@@ -1637,23 +1643,23 @@ class RustBackendTests {
 		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "self.keys.borrow_mut().push("), "SortedTable builders mutate shared keys buffer");
 
 		// 5. Math.min / Math.max propagate NaN on floats
-		var fx = mkVar(983, "x", F64);
-		var fy = mkVar(984, "y", F64);
+		var fx = mkVar(983, "x", TFloat(FRValue));
+		var fy = mkVar(984, "y", TFloat(FRValue));
 		var minOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "min", true), ANY),
-			[mkExpr(ELocal(fx), F64), mkExpr(ELocal(fy), F64)]
-		), F64));
+			mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "min", true), TError),
+			[mkExpr(ELocal(fx), TFloat(FRValue)), mkExpr(ELocal(fy), TFloat(FRValue))]
+		), TFloat(FRValue)));
 		var maxOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "max", true), ANY),
-			[mkExpr(ELocal(fx), F64), mkExpr(ELocal(fy), F64)]
-		), F64));
+			mkExpr(EField(mkExpr(ETypeExpr("Math"), TError), "max", true), TError),
+			[mkExpr(ELocal(fx), TFloat(FRValue)), mkExpr(ELocal(fy), TFloat(FRValue))]
+		), TFloat(FRValue)));
 		assert(contains(minOut, ".is_nan()") && contains(minOut, "f64::NAN"), "Math.min propagates NaN: " + minOut);
 		assert(contains(maxOut, ".is_nan()") && contains(maxOut, "f64::NAN"), "Math.max propagates NaN: " + maxOut);
 
 		// 6. Float Infinity / NaN formatting via Std.string
 		var fmtFloat = expr.rawExpression(mkExpr(ECall(
-			mkExpr(EField(mkExpr(ETypeExpr("Std"), ANY), "string", true), ANY),
-			[mkExpr(ELocal(fx), F64)]
+			mkExpr(EField(mkExpr(ETypeExpr("Std"), TError), "string", true), TError),
+			[mkExpr(ELocal(fx), TFloat(FRValue))]
 		), TString));
 		assert(contains(fmtFloat, "Infinity") && contains(fmtFloat, "NaN"), "Std.string(Float) formats Infinity and NaN: " + fmtFloat);
 
@@ -1703,7 +1709,7 @@ class RustBackendTests {
 		var optParamExpr = mkExpr(ELocal(optParam), TNull(fnArgArrTy));
 		var targetArrAnonTy = TClass("Array", [anonTarget]);
 		var optCoerced = expr.tryCoerceAnonStruct(optParamExpr, targetArrAnonTy, "param_args", true);
-		assert(optCoerced != null && contains(optCoerced, "match &param_args") && contains(optCoerced, ".as_slice()") && contains(optCoerced, ".iter().map("), "Option<Vec<T>> unwraps before anon projection: " + Std.string(optCoerced));
+		assert(optCoerced != null && contains(optCoerced, "match &param_args") && contains(optCoerced, ".as_slice()") && contains(optCoerced, ".iter().map("), "Option<Vec<T>> unwraps before anon projection: " + (optCoerced != null ? optCoerced : "null"));
 		assert(optCoerced != null && optCoerced.indexOf(".unwrap(") < 0 && optCoerced.indexOf(".expect(") < 0, "anon projection avoids unwrap/expect");
 	}
 
@@ -1716,11 +1722,11 @@ class RustBackendTests {
 		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
 		decl.setExprHooks(expr.hooks());
 
-		var optFloatTy = TNull(F64);
+		var optFloatTy = TNull(TFloat(FRValue));
 		var a = mkVar(1010, "a", optFloatTy);
 		var b = mkVar(1011, "b", optFloatTy);
 		var eqOptFloatOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(ETypeExpr("Test.equals"), ANY),
+			mkExpr(ETypeExpr("Test.equals"), TError),
 			[mkExpr(ELocal(a), optFloatTy), mkExpr(ELocal(b), optFloatTy)]
 		), TVoid));
 		assert(contains(eqOptFloatOut, "is_nan()") && contains(eqOptFloatOut, "(None, None) => true"), "Test.equals on Null<Float> handles NaN and None: " + eqOptFloatOut);
@@ -1729,15 +1735,15 @@ class RustBackendTests {
 		var resTy = TEnum("std.Result", [TInt(32), TString]);
 		var r = mkVar(1012, "res", resTy);
 		var expectErrOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(ETypeExpr("Test.expectErr"), ANY),
+			mkExpr(ETypeExpr("Test.expectErr"), TError),
 			[mkExpr(ELocal(r), resTy)]
 		), TNull(TString)));
 		assert(contains(expectErrOut, "Result::Err(__e) => Some(__e)") && contains(expectErrOut, "Result::Ok(_) => { panic!(\"{}\","), "Test.expectErr returns Option<E> matching dfbf8425a: " + expectErrOut);
 		assert(expectErrOut.indexOf(".unwrap(") < 0 && expectErrOut.indexOf(".expect(") < 0, "Test.expectErr avoids unwrap/expect");
 
 		var eqFloatOut = expr.rawExpression(mkExpr(ECall(
-			mkExpr(ETypeExpr("Test.equalsFloat"), ANY),
-			[mkExpr(ELocal(a), optFloatTy), mkExpr(ELocal(b), optFloatTy), mkExpr(EConst(ICFloat("0.01")), F64)]
+			mkExpr(ETypeExpr("Test.equalsFloat"), TError),
+			[mkExpr(ELocal(a), optFloatTy), mkExpr(ELocal(b), optFloatTy), mkExpr(EConst(ICFloat("0.01")), TFloat(FRValue))]
 		), TVoid));
 		assert(contains(eqFloatOut, "is_nan()") && contains(eqFloatOut, ".abs() <= __tol"), "Test.equalsFloat checks NaN and tolerance: " + eqFloatOut);
 		assert(eqFloatOut.indexOf(".unwrap(") < 0 && eqFloatOut.indexOf(".expect(") < 0, "Test.equalsFloat avoids unwrap/expect");

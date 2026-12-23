@@ -43,6 +43,15 @@ class BirTests {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
+	static function readPassed():Int {
+		return passed;
+	}
+
+	static function readFailed():Int {
+		return failed;
+	}
+
+
 	public static function main():Void {
 		testRoundTripIdempotency();
 		testNominalIdentityPreserved();
@@ -75,27 +84,27 @@ class BirTests {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			log("FAIL: " + label);
 		}
 	}
 
 	static function assertEqStr(actual:String, expected:String, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			log("FAIL: " + label + " (expected len=" + Std.string(expected.length) + ", actual len=" + Std.string(actual.length) + ")");
 		}
 	}
 
 	static function assertEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed = readPassed() + 1;
 		} else {
-			failed = failed + 1;
+			failed = readFailed() + 1;
 			log("FAIL: " + label + " (expected=" + Std.string(expected) + ", actual=" + Std.string(actual) + ")");
 		}
 	}

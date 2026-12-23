@@ -39,18 +39,6 @@ class RustImports {
 		"std.UStringRT"
 	];
 
-	/** Resident table class behind each sorted extern (runtime.SortedTable). */
-	static final SORTED_TABLE_CLASSES:Array<SortedTableEntry> = [
-		{module: "std.SortedMap", residentClass: "SortedMapTable"},
-		{module: "std.SortedMapBuilder", residentClass: "SortedMapTableBuilder"},
-		{module: "std.SortedSet", residentClass: "SortedSetTable"},
-		{module: "std.SortedSetBuilder", residentClass: "SortedSetTableBuilder"},
-		{module: "runtime.SortedMapTable", residentClass: "SortedMapTable"},
-		{module: "runtime.SortedMapTableBuilder", residentClass: "SortedMapTableBuilder"},
-		{module: "runtime.SortedSetTable", residentClass: "SortedSetTable"},
-		{module: "runtime.SortedSetTableBuilder", residentClass: "SortedSetTableBuilder"}
-	];
-
 	static final RESIDENT_MODULES:Array<String> = [
 		"runtime.StringTools",
 		"runtime.UString",
@@ -96,14 +84,13 @@ class RustImports {
 	}
 
 	static function sortedTableClassOf(module:String):Null<String> {
-		var i = 0;
-		while (i < SORTED_TABLE_CLASSES.length) {
-			if (SORTED_TABLE_CLASSES[i].module == module) {
-				return SORTED_TABLE_CLASSES[i].residentClass;
-			}
-			i = i + 1;
-		}
-		return null;
+		return switch (module) {
+			case "std.SortedMap" | "runtime.SortedMapTable": "SortedMapTable";
+			case "std.SortedMapBuilder" | "runtime.SortedMapTableBuilder": "SortedMapTableBuilder";
+			case "std.SortedSet" | "runtime.SortedSetTable": "SortedSetTable";
+			case "std.SortedSetBuilder" | "runtime.SortedSetTableBuilder": "SortedSetTableBuilder";
+			case _: null;
+		};
 	}
 
 	public function markShimUsed(module:String):Void {

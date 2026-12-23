@@ -1161,6 +1161,10 @@ public enum SortedSet {
 
 	static final ARRAY_MARKER = "/// Reference-semantics array:";
 	public static final ARRAY_CLASS = "BoringArray";
-	public static final ARRAY_SOURCE = TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
-	public static final TEST_HOST_SOURCE = TEST_SOURCE.substr(0, TEST_SOURCE.indexOf(ARRAY_MARKER));
+	public static function arraySource():String {
+		return TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
+	}
+	public static function testHostSource():String {
+		return TEST_SOURCE.substr(0, TEST_SOURCE.indexOf(ARRAY_MARKER));
+	}
 }

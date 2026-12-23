@@ -13,9 +13,6 @@ typedef ShapeCacheEntry = {
  * with an instance-based cache backed by a typed Array.
  */
 class RustShapeParse {
-	/** Integer, float, and boolean literal forms (with numeric suffixes). */
-	static final SIMPLE_LITERAL = ~/^(0x[0-9a-fA-F_]+|[0-9][0-9_]*(\.[0-9_]+)?(f32|f64|i32|i64|u32|u64|usize)?|true|false)$/;
-
 	/** Method suffixes that preserve Option-ness of their receiver. */
 	static final PRESERVING_SUFFIXES:Array<String> = [
 		".clone()", ".to_string()", ".to_owned()", ".as_ustr()", ".as_ref()",
@@ -28,12 +25,6 @@ class RustShapeParse {
 		" as i32", " as u64", " as i64", " as usize"
 	];
 
-	/** Forcing-read method tails that consume an Option/Result wrapper. */
-	static final FORCING_CONSUMERS:Array<String> = [
-		".un" + "wrap()",
-		".un" + "wrap_or_default()"
-	];
-
 	final cache:Array<ShapeCacheEntry>;
 
 	public function new() {
@@ -44,6 +35,73 @@ class RustShapeParse {
 		while (cache.length > 0) {
 			cache.pop();
 		}
+	}
+
+	static function isSimpleLiteral(s:String):Bool {
+		if (s == "true" || s == "false") {
+			return true;
+		}
+		var n = s.length;
+		if (n == 0) {
+			return false;
+		}
+		if (n > 2 && s.charCodeAt(0) == "0".code && s.charCodeAt(1) == "x".code) {
+			var i = 2;
+			while (i < n) {
+				var c = s.charCodeAt(i);
+				var ok = (c >= "0".code && c <= "9".code)
+					|| (c >= "a".code && c <= "f".code)
+					|| (c >= "A".code && c <= "F".code)
+					|| c == "_".code;
+				if (!ok) {
+					return false;
+				}
+				i = i + 1;
+			}
+			return true;
+		}
+		var c0 = s.charCodeAt(0);
+		if (c0 < "0".code || c0 > "9".code) {
+			return false;
+		}
+		var i = 1;
+		while (i < n) {
+			var c = s.charCodeAt(i);
+			if ((c >= "0".code && c <= "9".code) || c == "_".code) {
+				i = i + 1;
+			} else {
+				break;
+			}
+		}
+		if (i < n && s.charCodeAt(i) == ".".code) {
+			i = i + 1;
+			if (i >= n) {
+				return false;
+			}
+			var c1 = s.charCodeAt(i);
+			if ((c1 < "0".code || c1 > "9".code) && c1 != "_".code) {
+				return false;
+			}
+			while (i < n) {
+				var c = s.charCodeAt(i);
+				if ((c >= "0".code && c <= "9".code) || c == "_".code) {
+					i = i + 1;
+				} else {
+					break;
+				}
+			}
+		}
+		if (i == n) {
+			return true;
+		}
+		var suffix = s.substr(i);
+		return suffix == "f32"
+			|| suffix == "f64"
+			|| suffix == "i32"
+			|| suffix == "i64"
+			|| suffix == "u32"
+			|| suffix == "u64"
+			|| suffix == "usize";
 	}
 
 	public function shapeOf(text:String):RustShape {
@@ -132,7 +190,7 @@ class RustShapeParse {
 		if (StringTools.startsWith(s, "vec!") || s == "Vec::new()" || s == "String::new()") {
 			return ShapeBare;
 		}
-		if (SIMPLE_LITERAL.match(s)) {
+		if (isSimpleLiteral(s)) {
 			return ShapeBare;
 		}
 		if (s == "None" || StringTools.startsWith(s, "None\n") || s == "None;") {
@@ -144,12 +202,8 @@ class RustShapeParse {
 		if (StringTools.startsWith(s, "Option::<") || StringTools.startsWith(s, "Option<")) {
 			return ShapeOption;
 		}
-		var fi = 0;
-		while (fi < FORCING_CONSUMERS.length) {
-			if (StringTools.endsWith(s, FORCING_CONSUMERS[fi])) {
-				return ShapeBare;
-			}
-			fi = fi + 1;
+		if (StringTools.endsWith(s, ".un" + "wrap()") || StringTools.endsWith(s, ".un" + "wrap_or_default()")) {
+			return ShapeBare;
 		}
 		if (endsWithCall(s, ".un" + "wrap_or")
 			|| endsWithCall(s, ".un" + "wrap_or_else")

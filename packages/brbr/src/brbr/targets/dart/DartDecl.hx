@@ -1926,8 +1926,19 @@ class DartDecl {
 	}
 
 	function dartExtensionName(receiverType:String):String {
-		var safe = new EReg("[^A-Za-z0-9_]", "g").replace(receiverType, "");
-		return safe + "Extension";
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < receiverType.length) {
+			var c = receiverType.charCodeAt(i);
+			if ((c >= "A".code && c <= "Z".code)
+				|| (c >= "a".code && c <= "z".code)
+				|| (c >= "0".code && c <= "9".code)
+				|| c == "_".code) {
+				buf.addChar(c);
+			}
+			i = i + 1;
+		}
+		return buf.toString() + "Extension";
 	}
 
 	function qualifiedRef(moduleName:String, name:String):String {

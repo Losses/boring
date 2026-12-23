@@ -556,7 +556,7 @@ class SwiftCompiler {
 			var residentBody = residentParts.length > 0 ? "\n" + residentParts.join("\n\n") + "\n" : "";
 			var rtContent = StringTools.trim(SwiftRuntime.SOURCE)
 				+ "\n\n"
-				+ StringTools.trim(SwiftRuntime.ARRAY_SOURCE)
+				+ StringTools.trim(SwiftRuntime.arraySource())
 				+ ustringPrelude
 				+ residentBody
 				+ "\n";
@@ -566,7 +566,7 @@ class SwiftCompiler {
 			var separateTestRuntime = testImportForRuntime != null && testImportForRuntime != "" && testOutput != null && testOutput != "" && testEntries.length > 0;
 			if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0)) {
 				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : "";
-				var testRtContent = StringTools.trim(SwiftRuntime.TEST_HOST_SOURCE) + testResBody;
+				var testRtContent = StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 				sink.write(emitPath(emitDir, "Test.swift"), testRtContent);
 			}
 		}
@@ -602,7 +602,7 @@ class SwiftCompiler {
 					"}",
 					""
 				].join("\n");
-				var testRtContent = prefix + StringTools.trim(SwiftRuntime.TEST_HOST_SOURCE) + testResBody;
+				var testRtContent = prefix + StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 				sink.write(testRoot + "/Test.swift", testRtContent);
 			}
 			sink.write(testRoot + "/TestMain.swift", prefix + SwiftTestHelper.testMainSource(testEntries));

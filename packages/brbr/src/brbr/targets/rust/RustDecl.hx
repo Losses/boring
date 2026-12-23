@@ -3054,9 +3054,9 @@ class RustDecl {
 			return false;
 		}
 		var node = stripParensAndMeta(e);
-		return switch (node.kind) {
+		switch (node.kind) {
 			case ELocal(v):
-				boundIds.indexOf(v.id) < 0;
+				return boundIds.indexOf(v.id) < 0;
 			case EField(target, fieldName, true):
 				var tNode = stripParensAndMeta(target);
 				var clsName = switch (tNode.kind) {
@@ -3072,50 +3072,50 @@ class RustDecl {
 						}
 					}
 				}
-				false;
+				return false;
 			case EVar(v, init):
 				var bad = init != null && exprCapturesState(init, boundIds);
 				boundIds.push(v.id);
-				bad;
+				return bad;
 			case EFunction(inner):
 				var innerBound = boundIds.copy();
 				for (a in inner.args) {
 					innerBound.push(a.id);
 				}
-				inner.body != null && exprCapturesState(inner.body, innerBound);
+				return inner.body != null && exprCapturesState(inner.body, innerBound);
 			case EBinOp(_, l, r):
-				exprCapturesState(l, boundIds) || exprCapturesState(r, boundIds);
+				return exprCapturesState(l, boundIds) || exprCapturesState(r, boundIds);
 			case EUnOp(_, _, op):
-				exprCapturesState(op, boundIds);
+				return exprCapturesState(op, boundIds);
 			case EField(t, _, false):
-				exprCapturesState(t, boundIds);
+				return exprCapturesState(t, boundIds);
 			case EArray(t, idx):
-				exprCapturesState(t, boundIds) || exprCapturesState(idx, boundIds);
+				return exprCapturesState(t, boundIds) || exprCapturesState(idx, boundIds);
 			case ECall(callee, args):
 				if (exprCapturesState(callee, boundIds)) return true;
 				for (a in args) {
 					if (exprCapturesState(a, boundIds)) return true;
 				}
-				false;
+				return false;
 			case ENew(_, _, args):
 				for (a in args) {
 					if (exprCapturesState(a, boundIds)) return true;
 				}
-				false;
+				return false;
 			case EBlock(stmts):
 				for (s in stmts) {
 					if (exprCapturesState(s, boundIds)) return true;
 				}
-				false;
+				return false;
 			case EIf(c, t, el):
-				exprCapturesState(c, boundIds) || exprCapturesState(t, boundIds) || (el != null && exprCapturesState(el, boundIds));
+				return exprCapturesState(c, boundIds) || exprCapturesState(t, boundIds) || (el != null && exprCapturesState(el, boundIds));
 			case EWhile(c, b, _):
-				exprCapturesState(c, boundIds) || exprCapturesState(b, boundIds);
+				return exprCapturesState(c, boundIds) || exprCapturesState(b, boundIds);
 			case ERangeFor(iv, s, en, b):
 				var bad = exprCapturesState(s, boundIds) || exprCapturesState(en, boundIds);
 				var loopBound = boundIds.copy();
 				loopBound.push(iv.id);
-				bad || exprCapturesState(b, loopBound);
+				return bad || exprCapturesState(b, loopBound);
 			case ESwitch(subj, cases, def, _):
 				if (exprCapturesState(subj, boundIds)) return true;
 				for (c in cases) {
@@ -3124,7 +3124,7 @@ class RustDecl {
 					}
 					if (exprCapturesState(c.body, boundIds)) return true;
 				}
-				def != null && exprCapturesState(def, boundIds);
+				return def != null && exprCapturesState(def, boundIds);
 			case ETry(b, catches):
 				if (exprCapturesState(b, boundIds)) return true;
 				for (ct in catches) {
@@ -3132,32 +3132,33 @@ class RustDecl {
 					cBound.push(ct.local.id);
 					if (exprCapturesState(ct.body, cBound)) return true;
 				}
-				false;
+				return false;
 			case EReturn(v):
-				v != null && exprCapturesState(v, boundIds);
+				return v != null && exprCapturesState(v, boundIds);
 			case EThrow(v):
-				exprCapturesState(v, boundIds);
+				return exprCapturesState(v, boundIds);
 			case ECast(x, _, _):
-				exprCapturesState(x, boundIds);
+				return exprCapturesState(x, boundIds);
 			case EArrayDecl(els):
 				for (el in els) {
 					if (exprCapturesState(el, boundIds)) return true;
 				}
-				false;
+				return false;
 			case EObjectDecl(_, fields):
 				for (f in fields) {
 					if (exprCapturesState(f.expr, boundIds)) return true;
 				}
-				false;
+				return false;
 			case EEnumIndex(x):
-				exprCapturesState(x, boundIds);
+				return exprCapturesState(x, boundIds);
 			case EEnumParameter(x, _, _, _):
-				exprCapturesState(x, boundIds);
+				return exprCapturesState(x, boundIds);
 			case EMeta(_, x):
-				exprCapturesState(x, boundIds);
+				return exprCapturesState(x, boundIds);
 			case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
-				false;
-		};
+				return false;
+		}
+		return false;
 	}
 
 	function topLevelConstDecl(cls:IrClassDecl, v:IrField):String {

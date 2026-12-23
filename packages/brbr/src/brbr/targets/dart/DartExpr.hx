@@ -3149,7 +3149,7 @@ class DartExpr {
 		}
 		if (classFullName == "Array") {
 			var resElem = arrayElementType(resTy);
-			var elemTy = resElem != null ? resElem : (typeParams.length > 0 ? typeParams[0] : null);
+			var elemTy:Null<IrType> = resElem != null ? resElem : (typeParams.length > 0 ? typeParams[0] : null);
 			return types.emptyArrayLiteral(elemTy);
 		}
 		if (classFullName == "std.StringBuf" || classFullName == "StringBuf") {
