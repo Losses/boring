@@ -838,6 +838,23 @@ class SwiftExpr {
 		}
 	}
 
+	function unwrapInlinedThisBlock(e:IrExpr):IrExpr {
+		var cur = unwrapMetaAndCast(e);
+		return switch (cur.kind) {
+			case EBlock(stmts) if (stmts.length == 2):
+				switch (stmts[0].kind) {
+					case EVar(v, init) if (v.name == "this" && init != null):
+						switch (stmts[1].kind) {
+							case ELocal(rv) if (rv.id == v.id):
+								unwrapMetaAndCast(init);
+							case _: cur;
+						}
+					case _: cur;
+				}
+			case _: cur;
+		};
+	}
+
 	function returnStmtLines(e:IrExpr, indentLevel:Int):Array<String> {
 		return switch (e.kind) {
 			case EReturn(_), EThrow(_), EBreak, EContinue, EVar(_, _), EWhile(_, _, _), ERangeFor(_, _, _, _):
@@ -2456,6 +2473,8 @@ class SwiftExpr {
 			case ETypeExpr(fullName) if (StringTools.endsWith(fullName, ".takeRetained") || StringTools.endsWith(fullName, ".takeRetainedValue")):
 				ctx.error("takeRetainedValue is refused by default", whole.span);
 				return "";
+			case ETypeExpr(fullName) if ((fullName == "swift.Buffer.alloc" || fullName == "Buffer.alloc" || StringTools.endsWith(fullName, ".alloc")) && args.length == 2 && isBufferType(whole.ty)):
+				return lowerBufferAlloc(args[0], args[1], whole.ty);
 			case ETypeExpr(fullName) if ((fullName == "Ok" || fullName == "std.Result.Ok") && args.length == 1):
 				imports.runtime("BoringResult");
 				return ".ok(" + expr(args[0]) + ")";
@@ -2613,7 +2632,7 @@ class SwiftExpr {
 						}
 					} else {
 						var destAbs = valueTypeAbstractInfo(pt);
-						var valEffectiveTy:IrType = switch (unwrapMetaAndCast(a).kind) {
+						var valEffectiveTy:IrType = switch (unwrapInlinedThisBlock(a).kind) {
 							case ELocal(v): v.ty;
 							case _: a.ty;
 						};
@@ -2930,6 +2949,19 @@ class SwiftExpr {
 	}
 
 	function lowerInstanceCall(target:IrExpr, fieldName:String, args:Array<IrExpr>, whole:IrExpr):Null<String> {
+		if (isBufferType(target.ty)) {
+			var recv = expr(target);
+			if (fieldName == "get" && args.length == 1) {
+				return recv + "[Int(" + expr(args[0]) + ")]";
+			}
+			if (fieldName == "set" && args.length == 2) {
+				return recv + "[Int(" + expr(args[0]) + ")] = " + expr(args[1]);
+			}
+			if (fieldName == "free" && args.length == 1) {
+				var countText = "Int(" + expr(args[0]) + ")";
+				return recv + ".deinitialize(count: " + countText + "); " + recv + ".deallocate()";
+			}
+		}
 		if (fieldName == "get_message" && args.length == 0) {
 			var isException = switch (IrQueries.follow(target.ty, view.symtab)) {
 				case TClass(fn, _) if (fn == "haxe.Exception"): true;
@@ -5476,9 +5508,78 @@ class SwiftExpr {
 						}
 					}
 				}
+			case ETypeExpr(fullName):
+				var dot = fullName.lastIndexOf(".");
+				var resolvedField:Null<IrField> = null;
+				if (dot > 0) {
+					var ownerName = fullName.substr(0, dot);
+					var methodName = fullName.substr(dot + 1);
+					var cls = view.symtab.findClass(ownerName);
+					if (cls != null) {
+						resolvedField = findField(cls.statics, methodName);
+					} else {
+						var ei = 0;
+						while (ei < view.symtab.entries.length && resolvedField == null) {
+							switch (view.symtab.entries[ei].decl) {
+								case IDClass(c) if (c.name == ownerName || c.fullName == ownerName):
+									resolvedField = findField(c.statics, methodName);
+								case _:
+							}
+							ei = ei + 1;
+						}
+					}
+				} else {
+					var ei = 0;
+					while (ei < view.symtab.entries.length && resolvedField == null) {
+						switch (view.symtab.entries[ei].decl) {
+							case IDClass(c):
+								var f = findField(c.statics, fullName);
+								if (f != null && IrView.hasMeta(f.meta, ":topLevel")) {
+									resolvedField = f;
+								}
+							case _:
+						}
+						ei = ei + 1;
+					}
+				}
+				if (resolvedField != null) {
+					switch (resolvedField.kind) {
+						case IFKMethod(func):
+							var out:Array<IrType> = [];
+							var ai = 0;
+							while (ai < func.args.length) {
+								var declTy = func.args[ai].ty;
+								var useFnTy = ai < fnParamTypes.length && switch (IrQueries.follow(declTy, view.symtab)) {
+									case TParam(_): true;
+									case _: false;
+								};
+								out.push(useFnTy ? fnParamTypes[ai] : declTy);
+								ai = ai + 1;
+							}
+							return out;
+						case _:
+					}
+				}
 			case _:
 		}
 		return fnParamTypes;
+	}
+
+	function isBufferType(ty:IrType):Bool {
+		return SwiftInterop.isMutableBuffer(ty, view.symtab) || SwiftInterop.isConstBuffer(ty, view.symtab);
+	}
+
+	function lowerBufferAlloc(countExpr:IrExpr, initExpr:IrExpr, resultTy:IrType):String {
+		var elemTy:IrType = switch (IrQueries.follow(IrQueries.unwrapNull(resultTy, view.symtab), view.symtab)) {
+			case TClass(_, params) | TAbstract(_, params, _) if (params.length == 1):
+				params[0];
+			case _:
+				IrQueries.unwrapNull(initExpr.ty, view.symtab);
+		};
+		var elemText = types.of(elemTy);
+		var countText = "Int(" + expr(countExpr) + ")";
+		var initText = expr(initExpr);
+		return "{ let _p = UnsafeMutablePointer<" + elemText + ">.allocate(capacity: " + countText + "); _p.initialize(repeating: " + initText + ", count: " + countText + "); return _p }()";
 	}
 
 	function findField(fields:Array<IrField>, name:String):Null<IrField> {
