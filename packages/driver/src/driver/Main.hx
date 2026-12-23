@@ -368,12 +368,43 @@ class Main {
             if (dot < 0) continue;
             final extension = relative.substr(dot + 1);
             if (["ts", "rs", "kt", "swift", "dart", "hx"].indexOf(extension) < 0) continue;
-            final module = relative.substr(0, dot).split("/").join(".");
+            var module = relative.substr(0, dot).split("/").join(".");
+            if (extension == "rs") {
+                if (StringTools.startsWith(module, "src.")) module = module.substr(4);
+                if (module == "lib" || module == "main" || module == "mod" || StringTools.endsWith(module, ".mod")) continue;
+                if (module == "runtime" || StringTools.startsWith(module, "runtime.")) continue;
+                final lastDot = module.lastIndexOf(".");
+                if (lastDot >= 0) {
+                    module = module.substr(0, lastDot + 1) + snakeToPascal(module.substr(lastDot + 1));
+                } else {
+                    module = snakeToPascal(module);
+                }
+            } else if (extension == "dart") {
+                if (StringTools.startsWith(module, "lib.")) module = module.substr(4);
+                if (module == "runtime" || StringTools.startsWith(module, "runtime.")) continue;
+                final lastDot = module.lastIndexOf(".");
+                if (lastDot >= 0) {
+                    module = module.substr(0, lastDot + 1) + snakeToPascal(module.substr(lastDot + 1));
+                } else {
+                    module = snakeToPascal(module);
+                }
+            }
             // The runtime module is emitted by every bundle; a dependant
             // imports its own runtime; the dependency's runtime is not imported.
             if (module == "runtime" || module == "runtime.test") continue;
             out.push(module);
         }
+    }
+
+    static function snakeToPascal(name:String):String {
+        final parts = name.split("_");
+        final out = new StringBuf();
+        for (part in parts) {
+            if (part.length == 0) continue;
+            out.add(part.charAt(0).toUpperCase());
+            if (part.length > 1) out.add(part.substr(1));
+        }
+        return out.toString();
     }
 
     static function discoverSourceTypes(project:Project, setName:String):Array<String> {
@@ -865,8 +896,9 @@ class Main {
                 if (typerFailure != null) exit(1);
                 final extraDefs = dependencyDefines(project, bundle, pack);
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
+                final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrTool.command,
-                    brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs)), [], null);
+                    brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs, packageTsc)), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

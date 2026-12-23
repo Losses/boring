@@ -249,7 +249,7 @@ class RustCompiler {
 		var ri = 0;
 		while (ri < records.length) {
 			var rec = records[ri];
-			if (rec.isResident || rec.parts.length == 0) {
+			if (rec.isResident || rec.parts.length == 0 || packageDeps.crateOf(rec.moduleName, ctx) != null) {
 				ri = ri + 1;
 				continue;
 			}
@@ -306,7 +306,7 @@ class RustCompiler {
 		}
 
 		// Emit Cargo.toml.
-		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32));
+		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx));
 
 		// Run reference-definition resolution audit.
 		symbols.checkAll(ctx);
@@ -611,7 +611,7 @@ class RustCompiler {
 		return resolveCrateName(ctx);
 	}
 
-	static function renderCargoToml(packageName:String, crateName:String, hasBin:Bool, isF32:Bool):String {
+	static function renderCargoToml(packageName:String, crateName:String, hasBin:Bool, isF32:Bool, ctx:CompileContext):String {
 		var lines:Array<String> = [
 			"[package]",
 			'name = "' + packageName + '"',
@@ -633,7 +633,53 @@ class RustCompiler {
 			lines.push('path = "src/main.rs"');
 			lines.push("");
 		}
+		var deps = collectCargoDependencies(ctx);
+		if (deps.length > 0) {
+			lines.push("[dependencies]");
+			for (dep in deps) {
+				lines.push(dep);
+			}
+			lines.push("");
+		}
 		return lines.join("\n");
+	}
+
+	static function collectCargoDependencies(ctx:CompileContext):Array<String> {
+		var out:Array<String> = [];
+		var mode = ctx.definedValue("package-dependency-mode");
+		var prefix = "package-dependency-";
+		var i = 0;
+		while (i < ctx.defines.length) {
+			var entry = ctx.defines[i];
+			var k = entry.key;
+			if (StringTools.startsWith(k, prefix)
+				&& k != "package-dependency-file"
+				&& k != "package-dependency-mode"
+				&& !StringTools.startsWith(k, "package-dependency-dir-")
+				&& !StringTools.startsWith(k, "package-dependency-path-")
+				&& !StringTools.startsWith(k, "package-dependency-group-")
+				&& !StringTools.startsWith(k, "package-dependency-swift-url-")
+				&& !StringTools.startsWith(k, "package-dependency-swift-path-")) {
+				var depId = k.substr(prefix.length);
+				var raw = entry.value;
+				var at = raw.lastIndexOf("@");
+				if (at > 0 && at + 1 < raw.length) {
+					var depName = raw.substr(0, at);
+					var depVer = raw.substr(at + 1);
+					var crateKey = StringTools.replace(depName, "-", "_");
+					var depPath = ctx.definedValue("package-dependency-path-" + depId);
+					var line = (mode == "path" && depPath != null && depPath != "")
+						? (crateKey + ' = { package = "' + depName + '", path = "' + depPath + '" }')
+						: (crateKey + ' = { package = "' + depName + '", version = "' + depVer + '" }');
+					if (out.indexOf(line) < 0) {
+						out.push(line);
+					}
+				}
+			}
+			i = i + 1;
+		}
+		sortStrings(out);
+		return out;
 	}
 
 	static function assembleRustFile(imports:String, body:String):String {

@@ -288,6 +288,10 @@ class Plan {
             args.push("--packages");
             args.push(selected.packages.join(","));
         }
+        if (selected != null && selected.types.length > 0) {
+            args.push("--types");
+            args.push(selected.types.join(","));
+        }
         for (define in targetDefaultDefines(bundle.target)) {
             args.push("-D");
             args.push(define);
@@ -303,7 +307,7 @@ class Plan {
 
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
-        pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>):Array<String> {
+        pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>, packageTsc:Null<String> = null):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -356,6 +360,10 @@ class Plan {
             } else {
                 args.push("-D");
                 args.push("package-artifacts=emit");
+                if (bundle.target == "ts" && packageTsc != null && packageTsc != "") {
+                    args.push("-D");
+                    args.push("package-tsc=" + packageTsc);
+                }
             }
         }
         if (depFilePath != null && depFilePath != "") {

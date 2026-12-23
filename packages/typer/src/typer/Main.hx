@@ -42,6 +42,7 @@ class Main {
 		var includeDirs:Array<String> = [];
 		var packagePrefixes:Array<String> = [];
 		var dumpPackages:Array<String> = [];
+		var typeFilters:Array<String> = [];
 		var excludes:Array<String> = [];
 		var defines = new HashMap<String, String>();
 		defines.set("haxe_ver", "4.307");
@@ -86,6 +87,17 @@ class Main {
 						dumpPackages.push(dumpTrimmed);
 					}
 					dp = dp + 1;
+				}
+			} else if (a == "--types" && i + 1 < args.length) {
+				i = i + 1;
+				var typeParts = args[i].split(",");
+				var tp = 0;
+				while (tp < typeParts.length) {
+					var typeTrimmed = StringTools.trim(typeParts[tp]);
+					if (typeTrimmed.length > 0) {
+						typeFilters.push(typeTrimmed);
+					}
+					tp = tp + 1;
 				}
 			} else if (a == "--exclude" && i + 1 < args.length) {
 				i = i + 1;
@@ -189,6 +201,9 @@ class Main {
 		var birJsonlFailed = false;
 		if (emitBirJsonlPath != null) {
 			var ir = LowerToBir.lower(program);
+			if (typeFilters.length > 0) {
+				ir = filterIrByTypeRoots(ir, typeFilters);
+			}
 			switch (bir.BirVerify.verifyProgram(ir)) {
 				case Err(errMsg):
 					birJsonlFailed = true;
@@ -273,6 +288,237 @@ class Main {
 
 		if (birFailed > 0 || birJsonlFailed) {
 			Process.exit(1);
+		}
+	}
+
+	static function filterIrByTypeRoots(ir:bir.IrModule.IrProgram, typeRoots:Array<String>):bir.IrModule.IrProgram {
+		var keepNames:Array<String> = [];
+		var queue:Array<bir.IrModule.IrModule> = [];
+		var i = 0;
+		while (i < ir.modules.length) {
+			var mod = ir.modules[i];
+			if (matchesTypeRoot(mod.name, typeRoots)) {
+				if (keepNames.indexOf(mod.name) < 0) {
+					keepNames.push(mod.name);
+					queue.push(mod);
+				}
+			}
+			i = i + 1;
+		}
+		var q = 0;
+		while (q < queue.length) {
+			var cur = queue[q];
+			var di = 0;
+			while (di < cur.decls.length) {
+				var refs:Array<String> = [];
+				collectDeclModuleRefs(cur.decls[di], refs);
+				var ri = 0;
+				while (ri < refs.length) {
+					var refName = refs[ri];
+					if (keepNames.indexOf(refName) < 0) {
+						var targetMod = findIrModule(ir, refName);
+						if (targetMod != null) {
+							keepNames.push(targetMod.name);
+							queue.push(targetMod);
+						}
+					}
+					ri = ri + 1;
+				}
+				di = di + 1;
+			}
+			q = q + 1;
+		}
+		var kept:Array<bir.IrModule.IrModule> = [];
+		var k = 0;
+		while (k < ir.modules.length) {
+			if (keepNames.indexOf(ir.modules[k].name) >= 0) {
+				kept.push(ir.modules[k]);
+			}
+			k = k + 1;
+		}
+		return {
+			formatVersion: ir.formatVersion,
+			modules: kept,
+			mainModule: ir.mainModule,
+			mainType: ir.mainType
+		};
+	}
+
+	static function matchesTypeRoot(modName:String, typeRoots:Array<String>):Bool {
+		var i = 0;
+		while (i < typeRoots.length) {
+			var root = typeRoots[i];
+			if (root.length > 0 && (modName == root || StringTools.startsWith(root, modName + ".") || StringTools.startsWith(modName, root + "."))) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function findIrModule(ir:bir.IrModule.IrProgram, nameOrType:String):Null<bir.IrModule.IrModule> {
+		var i = 0;
+		while (i < ir.modules.length) {
+			var m = ir.modules[i];
+			if (m.name == nameOrType) {
+				return m;
+			}
+			var j = 0;
+			while (j < m.decls.length) {
+				switch (m.decls[j]) {
+					case IDClass(c) | IDInterface(c):
+						if (c.fullName == nameOrType) return m;
+					case IDEnum(e):
+						if (e.fullName == nameOrType) return m;
+					case IDTypedef(t):
+						if (t.fullName == nameOrType) return m;
+					case IDAbstract(a):
+						if (a.fullName == nameOrType) return m;
+				}
+				j = j + 1;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function collectDeclModuleRefs(decl:bir.IrAst.IrTypeDecl, out:Array<String>):Void {
+		switch (decl) {
+			case IDClass(c) | IDInterface(c):
+				if (c.superClass != null) collectTypeModuleRefs(c.superClass, out);
+				for (iface in c.interfaces) collectTypeModuleRefs(iface, out);
+				if (c.ctor != null) collectFieldModuleRefs(c.ctor, out);
+				for (f in c.fields) collectFieldModuleRefs(f, out);
+				for (s in c.statics) collectFieldModuleRefs(s, out);
+			case IDEnum(e):
+				for (ct in e.ctors) {
+					for (a in ct.args) collectTypeModuleRefs(a.ty, out);
+				}
+			case IDTypedef(t):
+				collectTypeModuleRefs(t.target, out);
+			case IDAbstract(a):
+				collectTypeModuleRefs(a.underlying, out);
+				for (ft in a.fromTypes) collectTypeModuleRefs(ft, out);
+				for (tt in a.toTypes) collectTypeModuleRefs(tt, out);
+				for (f in a.fields) collectFieldModuleRefs(f, out);
+				for (s in a.statics) collectFieldModuleRefs(s, out);
+		}
+	}
+
+	static function collectFieldModuleRefs(f:bir.IrAst.IrField, out:Array<String>):Void {
+		collectTypeModuleRefs(f.ty, out);
+		if (f.init != null) collectExprModuleRefs(f.init, out);
+		switch (f.kind) {
+			case IFKMethod(fn):
+				for (a in fn.args) collectTypeModuleRefs(a.ty, out);
+				collectTypeModuleRefs(fn.retTy, out);
+				if (fn.body != null) collectExprModuleRefs(fn.body, out);
+			case IFKVar(_, _):
+		}
+	}
+
+	static function collectTypeModuleRefs(ty:Null<bir.IrTypes.IrType>, out:Array<String>):Void {
+		if (ty == null) return;
+		switch (ty) {
+			case TClass(fullName, params) | TInterface(fullName, params):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				for (p in params) collectTypeModuleRefs(p, out);
+			case TEnum(fullName, params):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				for (p in params) collectTypeModuleRefs(p, out);
+			case TAbstract(fullName, params, underlying):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				for (p in params) collectTypeModuleRefs(p, out);
+				collectTypeModuleRefs(underlying, out);
+			case TTypedef(_, fullName, params, target):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				for (p in params) collectTypeModuleRefs(p, out);
+				collectTypeModuleRefs(target, out);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeModuleRefs(inner, out);
+			case TFn(args, ret):
+				for (a in args) collectTypeModuleRefs(a.ty, out);
+				collectTypeModuleRefs(ret, out);
+			case TAnon(_, fields):
+				for (fd in fields) collectTypeModuleRefs(fd.ty, out);
+			case _:
+		}
+	}
+
+	static function collectExprModuleRefs(e:bir.IrAst.IrExpr, out:Array<String>):Void {
+		collectTypeModuleRefs(e.ty, out);
+		switch (e.kind) {
+			case ELocal(v): collectTypeModuleRefs(v.ty, out);
+			case EArray(t, idx):
+				collectExprModuleRefs(t, out);
+				collectExprModuleRefs(idx, out);
+			case EBinOp(_, l, r):
+				collectExprModuleRefs(l, out);
+				collectExprModuleRefs(r, out);
+			case EUnOp(_, _, op): collectExprModuleRefs(op, out);
+			case EField(t, _, _): collectExprModuleRefs(t, out);
+			case ETypeExpr(fullName):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+			case ECall(callee, args):
+				collectExprModuleRefs(callee, out);
+				for (a in args) collectExprModuleRefs(a, out);
+			case ENew(classFullName, tps, args):
+				if (out.indexOf(classFullName) < 0) out.push(classFullName);
+				for (tp in tps) collectTypeModuleRefs(tp, out);
+				for (a in args) collectExprModuleRefs(a, out);
+			case EFunction(fn):
+				for (a in fn.args) collectTypeModuleRefs(a.ty, out);
+				collectTypeModuleRefs(fn.retTy, out);
+				if (fn.body != null) collectExprModuleRefs(fn.body, out);
+			case EVar(v, init):
+				collectTypeModuleRefs(v.ty, out);
+				if (init != null) collectExprModuleRefs(init, out);
+			case EBlock(stmts):
+				for (s in stmts) collectExprModuleRefs(s, out);
+			case EIf(cond, th, el):
+				collectExprModuleRefs(cond, out);
+				collectExprModuleRefs(th, out);
+				if (el != null) collectExprModuleRefs(el, out);
+			case ERangeFor(v, st, en, bd):
+				collectTypeModuleRefs(v.ty, out);
+				collectExprModuleRefs(st, out);
+				collectExprModuleRefs(en, out);
+				collectExprModuleRefs(bd, out);
+			case EWhile(cond, bd, _):
+				collectExprModuleRefs(cond, out);
+				collectExprModuleRefs(bd, out);
+			case ESwitch(subj, cases, def, _):
+				collectExprModuleRefs(subj, out);
+				for (c in cases) {
+					for (cv in c.values) collectExprModuleRefs(cv, out);
+					collectExprModuleRefs(c.body, out);
+				}
+				if (def != null) collectExprModuleRefs(def, out);
+			case ETry(bd, catches):
+				collectExprModuleRefs(bd, out);
+				for (ct in catches) {
+					collectTypeModuleRefs(ct.local.ty, out);
+					collectExprModuleRefs(ct.body, out);
+				}
+			case EReturn(val):
+				if (val != null) collectExprModuleRefs(val, out);
+			case EThrow(val):
+				collectExprModuleRefs(val, out);
+			case ECast(inner, targetTy, _):
+				collectExprModuleRefs(inner, out);
+				collectTypeModuleRefs(targetTy, out);
+			case EArrayDecl(els):
+				for (el in els) collectExprModuleRefs(el, out);
+			case EObjectDecl(_, fds):
+				for (fd in fds) collectExprModuleRefs(fd.expr, out);
+			case EMeta(_, inner):
+				collectExprModuleRefs(inner, out);
+			case EEnumIndex(inner):
+				collectExprModuleRefs(inner, out);
+			case EEnumParameter(inner, enumFullName, _, _):
+				if (out.indexOf(enumFullName) < 0) out.push(enumFullName);
+				collectExprModuleRefs(inner, out);
+			case _:
 		}
 	}
 
