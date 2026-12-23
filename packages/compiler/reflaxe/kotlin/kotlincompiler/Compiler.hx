@@ -610,7 +610,7 @@ class Compiler extends PluginCompiler<Compiler> {
                     final owner = state.payloadEnumOwners.get(en.module);
                     final typeName = owner != null ? en.pack.concat([owner]).join(".") : en.pack.concat([en.name]).join(".");
                     lines.push("");
-                    lines.push('    fun equalsValue(a: $typeName, b: $typeName): Boolean = a == b');
+                    lines.push('    fun equalsValue(a: $typeName?, b: $typeName?): Boolean = a == b');
                     final isValueEnum = PolicyQueries.isValueEnum(en);
                     final arms = [];
                     for (opt in en.constructs) {
@@ -623,8 +623,8 @@ class Compiler extends PluginCompiler<Compiler> {
                                 arms.push('            $prefix$typeName.${opt.name} -> "${opt.name}"');
                         }
                     }
-                    lines.push('    fun formatValue(v: $typeName): String = when(v) {\n' + arms.join("\n") + '\n    }');
-                    lines.push('    fun assertEquals(expected: $typeName, actual: $typeName, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
+                    lines.push('    fun formatValue(v: $typeName?): String = if (v == null) "null" else when(v) {\n' + arms.join("\n") + '\n    }');
+                    lines.push('    fun assertEquals(expected: $typeName?, actual: $typeName?, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
                 case _:
             }
         }

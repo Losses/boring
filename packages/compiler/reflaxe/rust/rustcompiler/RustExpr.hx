@@ -7551,6 +7551,14 @@ class RustExpr {
                     // stored UString clones out of it.
                     return expr(inner) + ".0.clone()";
                 }
+                if (castAbstract != null
+                    && ValueTypeSupport.isFloatRepresentation(castAbstract)
+                    && ValueTypeSupport.markedAbstractOfType(e.t) == null
+                    && isFloatType(e.t)) {
+                    imports.requireType(castAbstract.module, castAbstract.name);
+                    final innerText = expr(inner);
+                    return StringTools.endsWith(innerText, ".0") ? innerText : "(" + innerText + ").0";
+                }
                 return expr(inner);
             case TEnumParameter(se, ef, index):
                 // A collapsed single-case switch reads the payload outside
@@ -7827,9 +7835,11 @@ class RustExpr {
         return switch (plan.kind) {
             case ValueTypeBinary(op, left, right):
                 final field = plan.field;
-                if (field == null) expr(value) else {final asRepresentation = nativeOperator && field.name == currentMethodName;
-                    final rendered = valueTypeOperand(left, locals, abs, asRepresentation) + " " + opStr(op) + " "
-                        + valueTypeOperand(right, locals, abs, asRepresentation);
+                if (field == null) expr(value) else {
+                    final asRepresentation = nativeOperator && field.name == currentMethodName;
+                    final keepWrapper = !asRepresentation && !plan.wrapperRequired;
+                    final rendered = valueTypeOperand(left, locals, abs, asRepresentation, keepWrapper) + " " + opStr(op) + " "
+                        + valueTypeOperand(right, locals, abs, asRepresentation, keepWrapper);
                     plan.wrapperRequired ? wrapperName
                         + "("
                         + rendered
@@ -7837,8 +7847,10 @@ class RustExpr {
                 }
             case ValueTypeUnary(op, subject):
                 final field = plan.field;
-                if (field == null) expr(value) else {final asRepresentation = nativeOperator && field.name == currentMethodName;
-                    final rendered = "-" + valueTypeOperand(subject, locals, abs, asRepresentation);
+                if (field == null) expr(value) else {
+                    final asRepresentation = nativeOperator && field.name == currentMethodName;
+                    final keepWrapper = !asRepresentation && !plan.wrapperRequired;
+                    final rendered = "-" + valueTypeOperand(subject, locals, abs, asRepresentation, keepWrapper);
                     plan.wrapperRequired ? wrapperName
                         + "("
                         + rendered
@@ -7888,7 +7900,7 @@ class RustExpr {
         return PolicyQueries.valueTypeLocalValues(wrapper);
     }
 
-    function valueTypeOperand(value:TypedExpr, locals:Map<Int, TypedExpr>, ?abs:AbstractType, asRepresentation:Bool = false):String {
+    function valueTypeOperand(value:TypedExpr, locals:Map<Int, TypedExpr>, ?abs:AbstractType, asRepresentation:Bool = false, keepWrapper:Bool = false):String {
         var source = value;
         var wrapperOperand = false;
         var decorated = true;
@@ -7912,8 +7924,8 @@ class RustExpr {
                 return expr(locals.get(v.id));
             case _:
         }
-        final rendered = expr(value);
-        final alreadyRepresentation = switch (stripWrap(value).expr) {
+        final rendered = expr(keepWrapper && wrapperOperand ? source : value);
+        final alreadyRepresentation = StringTools.endsWith(rendered, ".0") || switch (stripWrap(value).expr) {
             case TLocal(v) if (subst.exists(v.id) && StringTools.endsWith(subst.get(v.id), ".0")): true;
             case _: false;
         };
@@ -15488,7 +15500,7 @@ class RustExpr {
                         return "test_core::TestCore::test_core_ok(" + cond + ", " + messageArg(1) + ")";
                     }
                     if (name == "fail") {
-                        return "test_core::TestCore::test_core_fail(&(" + expr(args[0]) + "))";
+                        return "test_core::TestCore::test_core_fail(" + messageArg(0) + ")";
                     }
                     if (name == "run") {
                         // Only run lowers to testlib text in this branch;

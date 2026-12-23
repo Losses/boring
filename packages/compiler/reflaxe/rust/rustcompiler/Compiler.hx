@@ -1177,6 +1177,14 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_vec_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_vec_$safeSnake(actual).as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
+                    lines.push('pub fn assert_equals_opt_vec_$safeSnake(expected: &Option<Vec<$elemTypeStr>>, actual: &Option<Vec<$elemTypeStr>>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_vec_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
                 case TAbstract(a, params) if (a.get().name == "ReadOnlyArray"
                     || (a.get().pack.join(".") == "std" && a.get().name == "ReadOnlyArray")):
                     final elemType = params[0];
@@ -1198,6 +1206,14 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('pub fn assert_equals_vec_$safeSnake(expected: &[$elemTypeStr], actual: &[$elemTypeStr], message: &UStr) {');
                     lines.push('    if !equals_vec_$safeSnake(expected, actual) {');
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_vec_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_vec_$safeSnake(actual).as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
+                    lines.push('pub fn assert_equals_opt_vec_$safeSnake(expected: &Option<Vec<$elemTypeStr>>, actual: &Option<Vec<$elemTypeStr>>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_vec_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_vec_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
                 case TType(def, _):
