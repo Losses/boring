@@ -1623,14 +1623,15 @@ class KotlinDecl {
 
 		var resultParams = KotlinType.stdResultParams(func.retTy, view.symtab);
 		if (resultParams != null) {
-			var okType = types.of(resultParams.ok);
+			imports.requireBoringResult();
+			var resType = types.of(func.retTy);
 			exprHooks.setTestRunnerLambda(false);
 			var body = exprHooks.functionBody(cls, f, func, true);
 			var out:Array<String> = [
 				KotlinTestMeta.annotationUsage,
 				'    fun ${KotlinNameEscape.escape(f.name)}() {',
 				'        Test.run("${escapeKotlinString(id)}", "${escapeKotlinString(runnerName)}") {',
-				'            fun __boring_test_body(): $okType {'
+				'            fun __boring_test_body(): $resType {'
 			];
 			var li = 0;
 			while (li < body.length) {
@@ -1638,7 +1639,10 @@ class KotlinDecl {
 				li = li + 1;
 			}
 			out.push("            }");
-			out.push("            __boring_test_body()");
+			out.push("            when (val __boring_test_res = __boring_test_body()) {");
+			out.push("                is BoringResult.Err<*> -> Test.fail(__boring_test_res.error.toString())");
+			out.push("                is BoringResult.Ok<*> -> Unit");
+			out.push("            }");
 			out.push("        }");
 			out.push("    }");
 			return out;

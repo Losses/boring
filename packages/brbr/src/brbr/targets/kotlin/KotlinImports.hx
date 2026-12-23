@@ -116,7 +116,7 @@ class KotlinImports {
 	}
 
 	public function require(importPath:String):Void {
-		if (importPath == "args" || importPath == "exit" || importPath == "println" || importPath == "log" || importPath == "Result" || importPath == "BytesBuffer" || importPath == "Sha256") {
+		if (importPath == "args" || importPath == "exit" || importPath == "println" || importPath == "log" || importPath == "Result" || importPath == "Test" || importPath == "BytesBuffer" || importPath == "Sha256") {
 			return;
 		}
 		if (importPath == "EReg") {
@@ -158,6 +158,12 @@ class KotlinImports {
 	 */
 	public function requireType(module:String, name:String):Void {
 		var resolvedName = name;
+		if ((module == "Test" || module == "std.Test") && resolvedName == "Test") {
+			var runtimePackage = requireRuntimeImportName("module std.Test");
+			state.markShimUsed("std.Test");
+			require(runtimePackage + ".test.Test");
+			return;
+		}
 		if (module == "std.Result" && (resolvedName == "Result" || resolvedName == "ResultTools")) {
 			return;
 		}
