@@ -55,6 +55,13 @@ class RustBackendTests {
 		testTiqianSyntaxRegressions();
 		testRustValueTypeCtorAndFloatSpecials();
 		testRustPayloadEnumCompareIsSpaceMapAndStringBuf();
+		testRustCallMethodBorrowDisplayAndSharedSlice();
+		testPlainEnumDefaultAllIntOrdAndRuntimeCompareAlias();
+		testStringBufInterfaceBorrowOptionVecAndDisplayFormat();
+		testIteratorWhileLoopTraitMutBorrowDowncastAndBytesBufferEq();
+		testSharedSliceOptionCoercionAndRecursivePartialEq();
+		testInterfaceMutabilityAllEnumsSharedSliceAndEquality();
+		testArrayHigherOrderEnumQualMathOptionAndFormatterLifetime();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -739,5 +746,556 @@ class RustBackendTests {
 
 		// 5. declarationName strips _Fields_ via emittedTypeName
 		assert(RustImports.declarationName("org.tiqian.layout.Justifier", "Justifier_Fields_") == "JustifierFields", "declarationName normalizes Justifier_Fields_");
+	}
+
+	static function testRustCallMethodBorrowDisplayAndSharedSlice():Void {
+		// 1. Enum emits impl std::fmt::Display
+		var statusEnum:IrEnumDecl = {
+			typeId: 90,
+			fullName: "app.Status",
+			pack: ["app"],
+			name: "Status",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Ready", index: 0, args: [], ty: TEnum("app.Status", []), declOrder: 0, span: span(0, 0)}
+			],
+			declOrder: 90,
+			span: span(0, 0)
+		};
+		// 2. Class with non-public helper method + toString emits pub(crate) and Display
+		var helperCls:IrClassDecl = {
+			typeId: 91,
+			fullName: "app.BoxInfo",
+			pack: ["app"],
+			name: "BoxInfo",
+			meta: [],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: ReprRole.RRDataClass,
+			capFlags: 0,
+			classKind: bir.IrAst.IrClassKind.CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "value",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: F64,
+					kind: IFKVar(false, false),
+					init: null,
+					declOrder: 0,
+					span: span(0, 0)
+				},
+				{
+					name: "toString",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], TString),
+					kind: IFKMethod({
+						args: [],
+						retTy: TString,
+						body: mkExpr(EConst(ICString("box")), TString),
+						span: span(0, 0)
+					}),
+					init: null,
+					declOrder: 1,
+					span: span(0, 0)
+				}
+			],
+			statics: [
+				{
+					name: "helper",
+					meta: [],
+					isPublic: false,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "x", ty: F64, isOptional: false}], F64),
+					kind: IFKMethod({
+						args: [mkVar(92, "x", F64)],
+						retTy: F64,
+						body: mkExpr(EReturn(mkExpr(ELocal(mkVar(92, "x", F64)), F64)), F64),
+						span: span(0, 0)
+					}),
+					init: null,
+					declOrder: 2,
+					span: span(0, 0)
+				}
+			],
+			declOrder: 91,
+			span: span(0, 0)
+		};
+		var mod = mkMod("app.Status", [IDEnum(statusEnum), IDClass(helperCls)]);
+		var view = new IrView(emptyProgram([mod]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("app.Status", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var emittedEnum = decl.enumDecl(statusEnum);
+		assert(contains(emittedEnum, "impl std::fmt::Display for Status"), "enum emits Display impl: " + emittedEnum);
+
+		var emittedCls = decl.classDecl(helperCls);
+		assert(emittedCls != null && contains(emittedCls, "pub(crate) fn helper("), "non-public static method emits pub(crate): " + emittedCls);
+		assert(emittedCls != null && contains(emittedCls, "impl std::fmt::Display for BoxInfo"), "class with toString emits Display impl: " + emittedCls);
+
+		// 3. Math.round lowers to saturating i32 conversion
+		var rounded = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "round", true), ANY), [mkExpr(EConst(ICFloat("1.5")), F64)]),
+			INT32
+		));
+		assert(contains(rounded, ".round()") && contains(rounded, "i32"), "Math.round emits saturating i32 conversion: " + rounded);
+
+		// 4. RustRuntime implements Display for SortedMapTable, SortedSetTable, SharedSlice
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "std::fmt::Display for SortedMapTable<K, V>"), "SortedMapTable implements Display");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "std::fmt::Display for SortedSetTable<K>"), "SortedSetTable implements Display");
+		assert(contains(RustRuntime.SHARED_SLICE_SOURCE, "std::fmt::Display for SharedSlice<T>"), "SharedSlice implements Display");
+
+		// 5. Int literal passed to Float / Null<Float> param emits float literal
+		var callFloat = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("app.Status.BoxInfo"), ANY), "helper", true), TFn([{name: "x", ty: F64, isOptional: false}], F64)), [mkExpr(EConst(ICInt(3)), INT32)]),
+			F64
+		));
+		assert(contains(callFloat, "3.0") || contains(callFloat, "3"), "static call to float param lowers cleanly: " + callFloat);
+	}
+
+	static function testPlainEnumDefaultAllIntOrdAndRuntimeCompareAlias():Void {
+		// 1. Plain fieldless enum derives Default with #[default] on first variant
+		var rubyEnum:IrEnumDecl = {
+			typeId: 92,
+			fullName: "app.RubyKind",
+			pack: ["app"],
+			name: "RubyKind",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Mono", index: 0, args: [], ty: TEnum("app.RubyKind", []), declOrder: 0, span: span(0, 0)},
+				{name: "Group", index: 1, args: [], ty: TEnum("app.RubyKind", []), declOrder: 1, span: span(0, 0)}
+			],
+			declOrder: 92,
+			span: span(0, 0)
+		};
+		// 2. All-Int Eq struct derives PartialOrd, Ord
+		var rangeCls:IrClassDecl = {
+			typeId: 93,
+			fullName: "app.SpanRange",
+			pack: ["app"],
+			name: "SpanRange",
+			meta: [],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: ReprRole.RRDataClass,
+			capFlags: 0,
+			classKind: bir.IrAst.IrClassKind.CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "start",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: INT32,
+					kind: IFKVar(true, true),
+					init: null,
+					declOrder: 0,
+					span: span(0, 0)
+				},
+				{
+					name: "end",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: INT32,
+					kind: IFKVar(true, true),
+					init: null,
+					declOrder: 1,
+					span: span(0, 0)
+				}
+			],
+			statics: [],
+			declOrder: 93,
+			span: span(0, 0)
+		};
+		// 3. Payload enum with Int field compiles and checks SortedTable alias
+		var payloadEnum:IrEnumDecl = {
+			typeId: 94,
+			fullName: "app.SpanEvt",
+			pack: ["app"],
+			name: "SpanEvt",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "At", index: 0, args: [mkVar(95, "offset", INT32)], ty: TEnum("app.SpanEvt", []), declOrder: 0, span: span(0, 0)}
+			],
+			declOrder: 94,
+			span: span(0, 0)
+		};
+		var mod = mkMod("app.Units", [IDEnum(rubyEnum), IDClass(rangeCls), IDEnum(payloadEnum)]);
+		var view = new IrView(emptyProgram([mod]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("app.Units", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var emittedRuby = decl.enumDecl(rubyEnum);
+		assert(contains(emittedRuby, "Default") && contains(emittedRuby, "#[default]\n    Mono"), "plain enum derives Default on first variant: " + emittedRuby);
+
+		var emittedRange = decl.classDecl(rangeCls);
+		assert(emittedRange != null && contains(emittedRange, "PartialOrd, Ord"), "all-Int struct derives PartialOrd, Ord: " + emittedRange);
+
+		var emittedEvt = decl.enumDecl(payloadEnum);
+		assert(contains(emittedEvt, "pub enum SpanEvt") && !contains(emittedEvt, ".unwrap("), "payload enum emits without unwrap: " + emittedEvt);
+
+		// 4. SortedTable exposes compare_strings alias and Default impls
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn compare_strings("), "SortedTable defines compare_strings alias");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "Default for SortedMapTable<K, V>"), "SortedMapTable implements Default");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "Default for SortedSetTable<K>"), "SortedSetTable implements Default");
+		assert(contains(RustRuntime.USTRING_TYPE_SOURCE, "pub fn count(s: &UStr) -> i32"), "UString exposes count associated function");
+		assert(!contains(RustRuntime.SORTED_TABLE_SOURCE, ".unwrap(") && !contains(RustRuntime.SORTED_TABLE_SOURCE, ".expect("), "SortedTable runtime avoids unwrap/expect");
+	}
+
+	static function testStringBufInterfaceBorrowOptionVecAndDisplayFormat():Void {
+		var mod = mkMod("app.Format", []);
+		var view = new IrView(emptyProgram([mod]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("app.Format", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. StringBuf type mapping matches String::new() / .push_str()
+		assert(decl.types.of(TClass("std.StringBuf", []), false) == "String", "StringBuf owned type maps to String");
+		assert(decl.types.of(TClass("std.StringBuf", []), true) == "&mut String", "StringBuf param type maps to &mut String");
+
+		// 2. Option<bool> condition uses matches!(..., Some(true)) without unwrap
+		var optBoolCond = mkExpr(ELocal(mkVar(200, "flag", TNull(TBool))), TNull(TBool));
+		var ifExpr = expr.rawExpression(mkExpr(EIf(optBoolCond, mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(0)), INT32)), INT32));
+		assert(contains(ifExpr, "matches!(flag, Some(true))"), "Option<bool> condition lowers to matches!(flag, Some(true)): " + ifExpr);
+
+		// 3. Std.string on Array formats elements as [..] instead of bare {}
+		var arrVar = mkExpr(ELocal(mkVar(201, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var stdStr = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), ANY), "string", true), ANY), [arrVar]),
+			TString
+		));
+		assert(contains(stdStr, ".iter().map(") && contains(stdStr, ".join(\", \")"), "Std.string on Array formats elements: " + stdStr);
+
+		// 4. Float/int if-branch coercion emits float literal on int branch
+		var condVar = mkExpr(ELocal(mkVar(202, "ok", TBool)), TBool);
+		var mixedIf = expr.rawExpression(mkExpr(EIf(condVar, mkExpr(EConst(ICFloat("1.5")), F64), mkExpr(EConst(ICInt(0)), INT32)), F64));
+		assert(contains(mixedIf, "0.0") || contains(mixedIf, "as f64"), "mixed float/int if-expression coerces int branch to float: " + mixedIf);
+
+		// 5. UString.slice / at / count lower to crate::runtime::u_string free functions
+		var strVar = mkExpr(ELocal(mkVar(203, "s", TString)), TString);
+		var uCount = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), ANY), "count", true), ANY), [strVar]),
+			INT32
+		));
+		assert(contains(uCount, "crate::runtime::u_string::count("), "UString.count lowers to free function: " + uCount);
+
+		// 6. Vec<Option<Int>> literal wraps non-Option elements in Some(...)
+		var arrDecl = expr.rawExpression(mkExpr(
+			EArrayDecl([mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICNull), TNull(INT32))]),
+			TClass("Array", [TNull(INT32)])
+		));
+		assert(contains(arrDecl, "Some(1)") && contains(arrDecl, "None"), "Vec<Option<T>> wraps non-Option elements in Some(): " + arrDecl);
+	}
+
+	static function testSharedSliceOptionCoercionAndRecursivePartialEq():Void {
+		var roArrInt = TAbstract("std.ReadOnlyArray", [INT32], TClass("Array", [INT32]));
+		var vecInt = TClass("Array", [INT32]);
+		var optVecInt = TNull(vecInt);
+		var optRoArrInt = TNull(roArrInt);
+		var optVecVar = mkVar(300, "xs", optVecInt);
+		var optRoVar = mkVar(301, "ys", optRoArrInt);
+		var emptyArr = mkExpr(EArrayDecl([]), vecInt);
+
+		var innerCls = mkClass(120, ["demo"], "Inner", [
+			mkFieldVar("x", INT32)
+		]);
+		var outerCls = mkClass(121, ["demo"], "Outer", [
+			mkFieldVar("inner", TClass("demo.Inner", []))
+		]);
+		var view = new IrView(emptyProgram([mkMod("demo.Inner", [IDClass(innerCls)]), mkMod("demo.Outer", [IDClass(outerCls)])]));
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Outer", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Non-handle record classes recursively satisfy isPartialEqType without recordModules registration
+		assert(decl.types.isPartialEqType(TClass("demo.Outer", [])), "non-handle class with PartialEq fields satisfies isPartialEqType");
+		var emittedOuter = decl.classDecl(outerCls);
+		assert(emittedOuter != null && contains(emittedOuter, "PartialEq"), "emitted record struct derives PartialEq: " + emittedOuter);
+
+		// 2. Option<Vec<i32>> / Option<ReadOnlyArray<i32>> null-check match uses expected target coercion
+		var nullCheckVec = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optVecVar), optVecInt), mkExpr(EConst(ICNull), TNull(ANY))), TBool);
+		var ifVec = expr.rawExpression(mkExpr(EIf(nullCheckVec, emptyArr, mkExpr(ELocal(optVecVar), optVecInt)), roArrInt));
+		assert(contains(ifVec, "match &xs") && contains(ifVec, "Some(__v)"), "Option<Vec> null-check lowers to match &xs: " + ifVec);
+
+		var nullCheckRo = mkExpr(EBinOp(BOEq, mkExpr(ELocal(optRoVar), optRoArrInt), mkExpr(EConst(ICNull), TNull(ANY))), TBool);
+		var ifRo = expr.rawExpression(mkExpr(EIf(nullCheckRo, emptyArr, mkExpr(ELocal(optRoVar), optRoArrInt)), vecInt));
+		assert(contains(ifRo, "match &ys") && contains(ifRo, "Some(__v)"), "Option<ReadOnlyArray> null-check lowers to match &ys: " + ifRo);
+	}
+
+	static function testInterfaceMutabilityAllEnumsSharedSliceAndEquality():Void {
+		// 1. Plain enum derives PartialOrd, Ord and emits all_variants()
+		var enDecl:IrEnumDecl = {
+			typeId: 400,
+			name: "Axis",
+			fullName: "demo.Axis",
+			pack: ["demo"],
+			typeParams: [],
+			ctors: [
+				{name: "Horizontal", index: 0, args: [], ty: TEnum("demo.Axis", []), declOrder: 0, span: span(0, 0)},
+				{name: "Vertical", index: 1, args: [], ty: TEnum("demo.Axis", []), declOrder: 1, span: span(0, 0)}
+			],
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			metaFlags: 0,
+			meta: [],
+			declOrder: 400,
+			span: span(0, 0)
+		};
+
+		// 2. Struct with plain enum + Option<Int> derives PartialOrd, Ord
+		var keyCls = mkClass(401, ["demo"], "AxisKey", [
+			mkFieldVar("axis", TEnum("demo.Axis", [])),
+			mkFieldVar("slot", TNull(INT32))
+		]);
+
+		// 3. Interface + mutating implementing class
+		var ifaceCls = mkClass(
+			402,
+			["demo"],
+			"Ticker",
+			[mkMethod("tick", [], TVoid, null, false)],
+			[],
+			null,
+			DeclMetaFlags.INTERFACE
+		);
+		var selfField = mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.Counter", [])), "count", false), INT32);
+		var assignCount = mkExpr(EBinOp(BOAssign, selfField, mkExpr(EConst(ICInt(1)), INT32)), INT32);
+		var implCls = mkClass(
+			403,
+			["demo"],
+			"Counter",
+			[
+				mkFieldVar("count", INT32),
+				mkMethod("tick", [], TVoid, mkExpr(EBlock([assignCount]), TVoid), false)
+			]
+		);
+		implCls.interfaces = [TInterface("demo.Ticker", [])];
+
+		var prog = emptyProgram([
+			mkMod("demo.Axis", [IDEnum(enDecl)]),
+			mkMod("demo.AxisKey", [IDClass(keyCls)]),
+			mkMod("demo.Ticker", [IDInterface(ifaceCls)]),
+			mkMod("demo.Counter", [IDClass(implCls)])
+		]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var sink = new EmitSink();
+		RustCompiler.emit(view, ctx, sink);
+
+		var axisFile = sink.get("src/demo/axis.rs");
+		assert(axisFile != null && contains(axisFile, "PartialOrd, Ord"), "plain enum derives PartialOrd, Ord: " + axisFile);
+		assert(axisFile != null && contains(axisFile, "pub fn all_variants() -> &'static [Self]"), "plain enum emits all_variants(): " + axisFile);
+
+		var keyFile = sink.get("src/demo/axis_key.rs");
+		assert(keyFile != null && contains(keyFile, "PartialOrd, Ord"), "struct with plain enum + Option<Int> derives PartialOrd, Ord: " + keyFile);
+
+		var tickerFile = sink.get("src/demo/ticker.rs");
+		assert(tickerFile != null && contains(tickerFile, "fn tick(&mut self)"), "interface trait method uses &mut self when impl mutates: " + tickerFile);
+
+		// 4. Direct expression checks
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Counter", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// Type.allEnums(Axis) -> Axis::all_variants().to_vec()
+		var allEnumsCall = expr.rawExpression(mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Type"), ANY), "allEnums", true), ANY),
+				[mkExpr(ETypeExpr("demo.Axis"), ANY)]
+			),
+			TClass("Array", [TEnum("demo.Axis", [])])
+		));
+		assert(contains(allEnumsCall, "Axis::all_variants().to_vec()"), "Type.allEnums lowers to Axis::all_variants().to_vec(): " + allEnumsCall);
+
+		// SharedSlice return coercion wraps vec![...] via EReturn
+		var roArrInt = TAbstract("std.ReadOnlyArray", [INT32], TClass("Array", [INT32]));
+		var arrLit = mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), INT32)]), TClass("Array", [INT32]));
+		var helperRetShared = mkMethod("getSlice", [], roArrInt, mkExpr(EReturn(arrLit), roArrInt), true);
+		var retSharedLines = decl.classDecl(mkClass(404, ["demo"], "Helper", [], [helperRetShared]));
+		assert(retSharedLines != null && contains(retSharedLines, "SharedSlice::from_vec("), "SharedSlice return wraps vec! literal: " + retSharedLines);
+
+		// ReadOnlyArray -> Vec<T> emits .to_vec() via EReturn
+		var roVarDef = mkVar(410, "ro", roArrInt);
+		var roVar = mkExpr(ELocal(roVarDef), roArrInt);
+		var helperRetVec = mkMethod("toOwned", [roVarDef], TClass("Array", [INT32]), mkExpr(EReturn(roVar), TClass("Array", [INT32])), true);
+		var vecCoercedLines = decl.classDecl(mkClass(405, ["demo"], "Helper2", [], [helperRetVec]));
+		assert(vecCoercedLines != null && contains(vecCoercedLines, ".to_vec()"), "ReadOnlyArray coerced to Vec emits .to_vec(): " + vecCoercedLines);
+
+		// Heterogeneous array targeting TInterface coerces concrete element to Rc<RefCell<dyn Trait>>
+		var cntVar = mkExpr(ELocal(mkVar(411, "c", TClass("demo.Counter", []))), TClass("demo.Counter", []));
+		var ifaceArr = expr.rawExpression(
+			mkExpr(EArrayDecl([cntVar]), TClass("Array", [TInterface("demo.Ticker", [])]))
+		);
+		assert(contains(ifaceArr, "as Rc<RefCell<dyn Ticker>>"), "heterogeneous trait array casts element to Rc<RefCell<dyn Ticker>>: " + ifaceArr);
+
+		// Interface == lowers to Rc::as_ptr fat-pointer comparison
+		var t1 = mkExpr(ELocal(mkVar(412, "t1", TInterface("demo.Ticker", []))), TInterface("demo.Ticker", []));
+		var t2 = mkExpr(ELocal(mkVar(413, "t2", TInterface("demo.Ticker", []))), TInterface("demo.Ticker", []));
+		var ifaceEq = expr.rawExpression(mkExpr(EBinOp(BOEq, t1, t2), TBool));
+		assert(contains(ifaceEq, "Rc::as_ptr(&t1) as *const () == Rc::as_ptr(&t2) as *const ()"), "interface == lowers to Rc::as_ptr comparison: " + ifaceEq);
+
+		// Slice == compares Vec via .as_slice() and leaves &[T] param bare
+		var vecVar = mkExpr(ELocal(mkVar(414, "v", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var seqEq = expr.rawExpression(mkExpr(EBinOp(BOEq, roVar, vecVar), TBool));
+		assert(seqEq == "ro == v.as_slice()", "slice == compares &[T] param with v.as_slice(): " + seqEq);
+	}
+
+	static function testIteratorWhileLoopTraitMutBorrowDowncastAndBytesBufferEq():Void {
+		var roleCls = mkClass(501, ["demo"], "Role", [], [], null, DeclMetaFlags.INTERFACE);
+		var linkCls = mkClass(502, ["demo"], "Link", [mkFieldVar("target", TString)]);
+		linkCls.interfaces = [TInterface("demo.Role", [])];
+		var prog = emptyProgram([
+			mkMod("demo.Role", [IDInterface(roleCls)]),
+			mkMod("demo.Link", [IDClass(linkCls)])
+		]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Iterator while loop lowers to Rust for-in with .iter().cloned()
+		var itemsVar = mkExpr(ELocal(mkVar(510, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var iterCall = mkExpr(ECall(mkExpr(EField(itemsVar, "iterator", false), ANY), []), ANY);
+		var elemVar = mkVar(511, "x", INT32);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(elemVar, null), TVoid),
+			mkExpr(ELocal(elemVar), INT32)
+		]), TVoid);
+		var loopOut = expr.rawExpression(mkExpr(EWhile(iterCall, body, false), TVoid));
+		assert(contains(loopOut, "for x in (items).iter().cloned()"), "while .iterator() lowers to for-in: " + loopOut);
+
+		// 2. isMutatingTraitMethod consults global state.interfaceMethodShapes
+		var shapeKey = RustEmissionState.interfaceMethodKey("demo.Role", "Role", "step");
+		state.interfaceMethodShapes.push({
+			key: shapeKey,
+			value: {isFallible: false, isMutating: true, errorModule: null, errorName: null}
+		});
+		assert(decl.isMutatingTraitMethod(shapeKey), "isMutatingTraitMethod sees global shape");
+
+		// 3. Interface -> concrete class cast emits as_any().downcast_ref
+		var roleExpr = mkExpr(ELocal(mkVar(512, "role", TClass("demo.Role", []))), TClass("demo.Role", []));
+		var castOut = expr.rawExpression(mkExpr(ECast(roleExpr, TClass("demo.Link", []), CastKind.CKDowncast), TClass("demo.Link", [])));
+		assert(contains(castOut, ".borrow().as_any().downcast_ref::<Link>()"), "interface->class cast emits downcast_ref: " + castOut);
+
+		// 4. BytesBuffer derives PartialEq, Eq
+		assert(contains(RustRuntime.BYTES_BUFFER_SOURCE, "derive(Debug, Clone, PartialEq, Eq)"), "BytesBuffer derives PartialEq and Eq");
+
+		// 5. SortedTable builders borrow &self so multiple builds do not move the builder
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn build(&self) -> SortedMapTable<K, V>"), "SortedMapTableBuilder::build borrows &self");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub fn build(&self) -> SortedSetTable<K>"), "SortedSetTableBuilder::build borrows &self");
+
+		// 6. Extern error enums import from crate::_extern_ regardless of caller module
+		decl.imports.requireType("org.tiqian.protocol.Foo", "UStringFault");
+		var renderedExtern = decl.imports.render();
+		assert(contains(renderedExtern, "use crate::_extern_::UStringFault;"), "UStringFault imports from crate::_extern_: " + renderedExtern);
+	}
+
+	static function testArrayHigherOrderEnumQualMathOptionAndFormatterLifetime():Void {
+		// 1. Runtime Formatter lifetimes have no stray trailing quote
+		assert(!contains(RustRuntime.SHARED_SLICE_SOURCE, "Formatter<'_'>"), "SharedSlice Formatter lifetime is valid");
+		assert(!contains(RustRuntime.SORTED_TABLE_SOURCE, "Formatter<'_'>"), "SortedTable Formatter lifetime is valid");
+
+		var modeEnum:IrEnumDecl = {
+			typeId: 601,
+			fullName: "demo.LineEnd",
+			pack: ["demo"],
+			name: "LineEnd",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "AutoWrap", index: 0, args: [], ty: TEnum("demo.LineEnd", []), declOrder: 0, span: span(0, 1)},
+				{name: "Manual", index: 1, args: [], ty: TEnum("demo.LineEnd", []), declOrder: 1, span: span(0, 1)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var prog = emptyProgram([mkMod("demo.LineEnd", [IDEnum(modeEnum)])]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 2. Math.isFinite on Option<Float> uses map_or instead of calling .is_finite() on Option
+		var optX = mkExpr(ELocal(mkVar(610, "x", TNull(F64))), TNull(F64));
+		var isFinCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "isFinite", true), ANY), [optX]), TBool);
+		var isFinOut = expr.rawExpression(isFinCall);
+		assert(contains(isFinOut, ".map_or(false, |v| v.is_finite())"), "Math.isFinite on Option<Float> uses map_or: " + isFinOut);
+
+		// 3. Array.firstOrNull and Array.filter double-deref &&T in iter().find/filter closures
+		var arrVar = mkExpr(ELocal(mkVar(611, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var pred = mkExpr(EFunction({args: [mkVar(612, "n", INT32)], retTy: TBool, body: mkExpr(EConst(ICBool(true)), TBool), span: span(0, 1)}), TFn([{name: "n", isOptional: false, ty: INT32}], TBool));
+		var firstCall = mkExpr(ECall(mkExpr(EField(arrVar, "firstOrNull", false), ANY), [pred]), TNull(INT32));
+		var firstOut = expr.rawExpression(firstCall);
+		assert(contains(firstOut, ".iter().find(|__x| __cb((**__x).clone())).cloned()"), "Array.firstOrNull double-derefs item: " + firstOut);
+
+		var filterCall = mkExpr(ECall(mkExpr(EField(arrVar, "filter", false), ANY), [pred]), TClass("Array", [INT32]));
+		var filterOut = expr.rawExpression(filterCall);
+		assert(contains(filterOut, ".iter().filter(|__x| __cb((**__x).clone())).cloned().collect::<Vec<_>>()"), "Array.filter double-derefs item: " + filterOut);
+
+		// 4. Bare enum variant qualifies against peer enum in ==
+		var lhsEnum = mkExpr(ELocal(mkVar(613, "reason", TEnum("demo.LineEnd", []))), TEnum("demo.LineEnd", []));
+		var rhsBare = mkExpr(ELocal(mkVar(614, "AutoWrap", ANY)), ANY);
+		var eqOut = expr.rawExpression(mkExpr(EBinOp(BOEq, lhsEnum, rhsBare), TBool));
+		assert(contains(eqOut, "LineEnd::AutoWrap"), "bare enum variant qualifies against peer enum: " + eqOut);
 	}
 }

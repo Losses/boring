@@ -98,6 +98,26 @@ class RustCompiler {
 		var allShimsUsed:Array<String> = [];
 		var hasAnyMain = false;
 
+		// Pre-pass: aggregate trait method mutability/fallibility across all
+		// implementing classes so traits and impls agree on &self / &mut self.
+		var pmi = 0;
+		while (pmi < modules.length) {
+			var pmod = modules[pmi];
+			var pDecl = new RustDecl(pmod.name, view, ctx, state, symbols);
+			var pdi = 0;
+			while (pdi < pmod.decls.length) {
+				switch (pmod.decls[pdi]) {
+					case IDClass(pcls):
+						if (shouldEmitClass(pmod.name, pcls, view, ctx, RustImports.isResidentModule(pmod.name))) {
+							pDecl.registerInterfaceMethodShapes(pcls);
+						}
+					case _:
+				}
+				pdi = pdi + 1;
+			}
+			pmi = pmi + 1;
+		}
+
 		// Emit every module declaration through RustDecl + RustExpr.
 		var mi = 0;
 		while (mi < modules.length) {

@@ -552,7 +552,7 @@ class RustOwnershipSummary {
 
 	static function isKnownMutatingMethodName(name:String):Bool {
 		return switch (name) {
-			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "resize" | "clear" | "reverse" | "sort" | "set" | "add" | "addByte" | "addChar": true;
+			case "push" | "insert" | "pop" | "shift" | "unshift" | "remove" | "removeAt" | "splice" | "resize" | "clear" | "reverse" | "sort" | "set" | "put" | "update" | "add" | "addByte" | "addChar" | "blit" | "fill": true;
 			case _: false;
 		};
 	}
@@ -682,7 +682,8 @@ class RustOwnershipSummary {
 								} else {
 									final rSubj = rootLocalName(subj);
 									if (rSubj != null && mutatedParams.indexOf(rSubj) < 0) {
-										final ifaceKey = RustEmissionState.interfaceMethodKey(resolved.cls.pack.join("."), resolved.cls.name, resolved.cf.name);
+										final ifaceMod = resolved.cls.pack.length > 0 ? resolved.cls.pack.join(".") + "." + resolved.cls.name : resolved.cls.name;
+										final ifaceKey = RustEmissionState.interfaceMethodKey(ifaceMod, resolved.cls.name, resolved.cf.name);
 										if (isKnownMutatingMethodName(resolved.cf.name) || hooks.isMutatingTraitMethod(ifaceKey)) {
 											addUnique(mutatedParams, rSubj);
 										} else {

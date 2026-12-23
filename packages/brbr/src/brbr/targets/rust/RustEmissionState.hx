@@ -470,4 +470,36 @@ class RustEmissionState {
 		}
 		return mutatedHandleClasses.indexOf(handleClassKey(cls)) >= 0;
 	}
+
+	public function mergeInterfaceMethodShape(key:String, isMutating:Bool, isFallible:Bool, errorModule:Null<String>, errorName:Null<String>):Void {
+		var i = 0;
+		while (i < interfaceMethodShapes.length) {
+			if (interfaceMethodShapes[i].key == key) {
+				var cur = interfaceMethodShapes[i].value;
+				if (isMutating) {
+					cur.isMutating = true;
+				}
+				if (isFallible) {
+					cur.isFallible = true;
+				}
+				if (cur.errorModule == null && errorModule != null) {
+					cur.errorModule = errorModule;
+				}
+				if (cur.errorName == null && errorName != null) {
+					cur.errorName = errorName;
+				}
+				return;
+			}
+			i = i + 1;
+		}
+		interfaceMethodShapes.push({
+			key: key,
+			value: {
+				isFallible: isFallible,
+				isMutating: isMutating,
+				errorModule: errorModule,
+				errorName: errorName
+			}
+		});
+	}
 }

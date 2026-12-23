@@ -518,7 +518,7 @@ class RustType {
 				imports.requireType("runtime.UString", "UStr");
 				isParam ? "&UStr" : "UString";
 			case "std.StringBuf", "StringBuf":
-				isParam ? "&mut Vec<u16>" : "Vec<u16>";
+				isParam ? "&mut String" : "String";
 			case "EReg":
 				imports.markShimUsed("EReg");
 				imports.requireType("runtime.e_reg", "EReg");
@@ -772,8 +772,12 @@ class RustType {
 	public static function isContentEqSortedTable(fullName:String):Bool {
 		return fullName == "runtime.SortedTable.SortedMapTable"
 			|| fullName == "runtime.SortedTable.SortedSetTable"
+			|| fullName == "runtime.SortedMapTable"
+			|| fullName == "runtime.SortedSetTable"
 			|| fullName == "std.SortedSet"
-			|| fullName == "std.SortedMap";
+			|| fullName == "std.SortedMap"
+			|| fullName == "SortedSet"
+			|| fullName == "SortedMap";
 	}
 
 	static function isSortedTableBuilder(fullName:String):Bool {
@@ -828,7 +832,7 @@ class RustType {
 						true;
 					} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
 						false;
-					} else if (!isRecordModule(moduleOf(fullName))) {
+					} else if (isPlainClassHandle(fullName)) {
 						false;
 					} else {
 						recordFieldsAllPartialEq(cls, visiting);
@@ -914,7 +918,7 @@ class RustType {
 					true;
 				} else if (abs != null && isValueTypeAbstract(abs) && !isFloatRepresentation(abs)) {
 					true;
-				} else if ((fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray")
+				} else if ((fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray")
 					&& params.length == 1) {
 					isHashTypeDepth(params[0], visiting);
 				} else {
@@ -926,7 +930,7 @@ class RustType {
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
-				} else if (fullName == "Array") {
+				} else if (fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") {
 					params.length == 1 && isHashTypeDepth(params[0], visiting);
 				} else if (isContentEqSortedTable(fullName)) {
 					allSatisfy(params, function(p) return isHashTypeDepth(p, visiting));
@@ -1028,9 +1032,11 @@ class RustType {
 					true;
 				} else if (abs != null && isValueTypeAbstract(abs) && !isFloatRepresentation(abs)) {
 					true;
-				} else if ((fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray")
+				} else if ((fullName == "Null" || fullName == "StdTypes.Null" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray")
 					&& params.length == 1) {
 					isEqTypeDepth(params[0], visiting);
+				} else if (isContentEqSortedTable(fullName)) {
+					allSatisfy(params, function(p) return isEqTypeDepth(p, visiting));
 				} else {
 					false;
 				}
@@ -1040,7 +1046,7 @@ class RustType {
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
-				} else if (fullName == "Array") {
+				} else if (fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") {
 					params.length == 1 && isEqTypeDepth(params[0], visiting);
 				} else if (isContentEqSortedTable(fullName)) {
 					allSatisfy(params, function(p) return isEqTypeDepth(p, visiting));
@@ -1216,6 +1222,8 @@ class RustType {
 					isHashTypeDepthWithFloat(params[0], visiting, allowFloatDirect);
 				} else if (fullName == "std.ReadOnlyArray" && params.length == 1) {
 					isHashTypeDepthWithFloat(params[0], visiting, false);
+				} else if (isContentEqSortedTable(fullName)) {
+					allSatisfy(params, function(p) return isHashTypeDepthWithFloat(p, visiting, false));
 				} else {
 					false;
 				}
@@ -1225,7 +1233,7 @@ class RustType {
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
-				} else if (fullName == "Array") {
+				} else if (fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") {
 					params.length == 1 && isHashTypeDepthWithFloat(params[0], visiting, false);
 				} else if (isContentEqSortedTable(fullName)) {
 					allSatisfy(params, function(p) return isHashTypeDepthWithFloat(p, visiting, false));

@@ -142,7 +142,14 @@ class RustImports {
 	}
 
 	public function requireType(module:String, name:String):Void {
-		if (module == "__extern__" || module == "_extern_") {
+		if (name == "UStringFault" || name == "FsError") {
+			require("crate::_extern_::" + name);
+			return;
+		}
+		if (module == "__extern__") {
+			return;
+		}
+		if (module == "_extern_" || StringTools.startsWith(module, "_extern_.")) {
 			return;
 		}
 		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.io.Bytes") {
@@ -381,6 +388,9 @@ class RustImports {
 		var first = name.charAt(0);
 		if (first < "a" || first > "z") {
 			return emittedTypeName(name);
+		}
+		if (module == "__extern__" || module == "_extern_") {
+			return name;
 		}
 		var dot = module.lastIndexOf(".");
 		return module.substr(dot + 1);

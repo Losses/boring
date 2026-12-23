@@ -176,7 +176,11 @@ class RustDecl {
 	}
 
 	public function isMutatingTraitMethod(key:String):Bool {
-		return getBoolFlag(mutatingTraitMethods, key) == true;
+		if (getBoolFlag(mutatingTraitMethods, key) == true) {
+			return true;
+		}
+		var shape = findInterfaceMethodShape(key);
+		return shape != null && shape.isMutating;
 	}
 
 	public function isBorrowedByteField(module:String, fieldName:String):Bool {
@@ -339,7 +343,7 @@ class RustDecl {
 		if (f.isPublic || hasMeta(f.meta, ":allow")) {
 			return "pub ";
 		}
-		return "";
+		return "pub(crate) ";
 	}
 
 	static function isConstVar(f:IrField):Bool {
@@ -946,9 +950,9 @@ class RustDecl {
 		var implGenerics = implBoundList.length > 0 ? "<" + implBoundList.join(", ") + ">" : "";
 
 		var isSortedTableResident = RustType.isContentEqSortedTable(cls.fullName);
-		var isHashManual = RustType.hasDirectFloatField(instanceVars) && types.isHashTypeFieldsWithFloat(instanceVars);
 		var hasSelfCtor = hasSelfConstructionStatic(cls);
 		var isRegistry = module.indexOf("registry.") == 0;
+		var isHashManual = !isRegistry && !isSortedTableResident && !types.isHashTypeFields(instanceVars) && types.isHashTypeFieldsWithFloat(instanceVars) && types.isPartialEqTypeFields(instanceVars);
 		var dataCls = isDataClass(cls);
 
 		if (isRegistry) {
@@ -972,6 +976,18 @@ class RustDecl {
 			if (types.isHashTypeFields(instanceVars)) {
 				deriveTraits.push("Hash");
 			}
+			if (types.isEqTypeFields(instanceVars)) {
+				var allOrd = true;
+				for (fv in instanceVars) {
+					if (!isOrdFieldType(fv.ty)) {
+						allOrd = false;
+					}
+				}
+				if (allOrd) {
+					deriveTraits.push("PartialOrd");
+					deriveTraits.push("Ord");
+				}
+			}
 			lines.push("#[derive(" + deriveTraits.join(", ") + ")]");
 		} else if (!hasSelfCtor && !dataCls && classParams.length == 0 && isAllClone(instanceVars, cls)) {
 			var dList:Array<String> = [];
@@ -984,6 +1000,22 @@ class RustDecl {
 			}
 			if (types.isPartialEqTypeFields(instanceVars)) {
 				dList.push("PartialEq");
+			}
+			if (types.isEqTypeFields(instanceVars)) {
+				dList.push("Eq");
+				var allOrdPlain = true;
+				for (fv in instanceVars) {
+					if (!isOrdFieldType(fv.ty)) {
+						allOrdPlain = false;
+					}
+				}
+				if (allOrdPlain) {
+					dList.push("PartialOrd");
+					dList.push("Ord");
+				}
+			}
+			if (types.isHashTypeFields(instanceVars)) {
+				dList.push("Hash");
 			}
 			lines.push("#[derive(" + dList.join(", ") + ")]");
 		} else if (!hasSelfCtor && !dataCls && classParams.length == 0 && types.isPartialEqTypeFields(instanceVars)) {
@@ -1131,7 +1163,7 @@ class RustDecl {
 			var snakeN = RustImports.toSnakeCase(inf.name);
 			var innerName = snakeN + "_inner";
 			var fk = RustEmissionState.funcKey(module, inf.name, false);
-			var escaping = hasString(state.escapingHandleMethods, fk);
+			var escaping = hasString(state.escapingHandleMethods, fk) || (isPlainHandleMethod && cls.interfaces.length > 0 && funcPassesThisAsArg(inf));
 			var memberLines = if (isPlainHandleMethod) {
 				if (escaping) {
 					instanceFuncDecl(cls, inf, hasLifetime, false, null, null, null, false, null);
@@ -1259,7 +1291,13 @@ class RustDecl {
 					ifaceSep = true;
 					var implLines = if (usesHandleIdentity(cls)) {
 						var snakeI = RustImports.toSnakeCase(f.name);
-						instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, snakeI + "_inner");
+						var fkI = RustEmissionState.funcKey(module, f.name, false);
+						var escapingI = hasString(state.escapingHandleMethods, fkI) || (cls.interfaces.length > 0 && funcPassesThisAsArg(f));
+						if (escapingI) {
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, "__handle_self::" + snakeI);
+						} else {
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, snakeI + "_inner");
+						}
 					} else {
 						instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, null);
 					};
@@ -1285,6 +1323,24 @@ class RustDecl {
 
 		var classPart = prefixLines.length > 0 ? prefixLines.join("\n\n") + "\n\n" + lines.join("\n") : lines.join("\n");
 		var result = extractedParts.length > 0 ? extractedParts.join("\n\n") + "\n\n" + classPart : classPart;
+		var hasInstanceToString = false;
+		var tsi = 0;
+		while (tsi < instanceFuncs.length) {
+			if (instanceFuncs[tsi].name == "toString") {
+				hasInstanceToString = true;
+				break;
+			}
+			tsi = tsi + 1;
+		}
+		if (hasInstanceToString && !usesHandleIdentity(cls) && !isInterfaceClass(cls)) {
+			var dispImplLines:Array<String> = [];
+			dispImplLines.push("impl" + implGenerics + " std::fmt::Display for " + emittedName + genericStr + " {");
+			dispImplLines.push("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+			dispImplLines.push('        write!(f, "{}", self.to_string())');
+			dispImplLines.push("    }");
+			dispImplLines.push("}");
+			result = result + "\n\n" + dispImplLines.join("\n");
+		}
 		if (dataCls) {
 			var cmp = dataClassComparator(cls);
 			if (cmp != null && cmp.length > 0) {
@@ -1325,7 +1381,7 @@ class RustDecl {
 				ai = ai + 1;
 			}
 			var paramList = argParts.join(", ");
-			var shapeKey = RustEmissionState.interfaceMethodKey(module, cls.name, f.name);
+			var shapeKey = RustEmissionState.interfaceMethodKey(classModuleOf(cls), cls.name, f.name);
 			var shape = findInterfaceMethodShape(shapeKey);
 			var isMutating = shape != null ? shape.isMutating : (!f.isStatic && isMethodMutating(f, fn));
 			var selfPrefix = f.isStatic ? "" : (isMutating ? "&mut self" : "&self") + (fn.args.length > 0 ? ", " : "");
@@ -1398,6 +1454,120 @@ class RustDecl {
 		return null;
 	}
 
+	/**
+	 * Aggregates mutability and fallibility across implementing classes into
+	 * `state.interfaceMethodShapes` so traits and impls emit matching `&self`/`&mut self`.
+	 */
+	public function registerInterfaceMethodShapes(cls:IrClassDecl):Void {
+		if (cls.interfaces.length == 0) {
+			return;
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			if (f.isStatic || f.name == "new") {
+				fi = fi + 1;
+				continue;
+			}
+			var fn = funcOfField(f);
+			if (fn == null) {
+				fi = fi + 1;
+				continue;
+			}
+			var mut = isMethodMutating(f, fn);
+			var fallible = funcIsFallible(cls, f, fn);
+			var errOwner = fallible ? resolveErrorOwner(cls, f, fn) : null;
+			var visited:Array<String> = [];
+			registerShapeOnInterfaces(cls.interfaces, f.name, mut, fallible, errOwner != null ? errOwner.module : null, errOwner != null ? errOwner.name : null, visited);
+			fi = fi + 1;
+		}
+	}
+
+	function registerShapeOnInterfaces(
+		ifaces:Array<IrType>,
+		methodName:String,
+		isMutating:Bool,
+		isFallible:Bool,
+		errorModule:Null<String>,
+		errorName:Null<String>,
+		visited:Array<String>
+	):Void {
+		var ii = 0;
+		while (ii < ifaces.length) {
+			var ifaceCls = classOfType(ifaces[ii]);
+			if (ifaceCls != null) {
+				var ifaceKey = RustEmissionState.interfaceMethodKey(classModuleOf(ifaceCls), ifaceCls.name, methodName);
+				if (visited.indexOf(ifaceKey) < 0) {
+					visited.push(ifaceKey);
+					if (interfaceHasMember(ifaceCls, methodName)) {
+						state.mergeInterfaceMethodShape(ifaceKey, isMutating, isFallible, errorModule, errorName);
+					}
+					if (ifaceCls.interfaces.length > 0) {
+						registerShapeOnInterfaces(ifaceCls.interfaces, methodName, isMutating, isFallible, errorModule, errorName, visited);
+					}
+				}
+			}
+			ii = ii + 1;
+		}
+	}
+
+	function isOrdFieldType(ty:IrType, ?visiting:Array<String>):Bool {
+		var seen = visiting != null ? visiting : [];
+		return switch (view.follow(ty)) {
+			case TInt(_) | TBool | TString:
+				true;
+			case TNull(inner):
+				isOrdFieldType(inner, seen);
+			case TEnum(fullName, _):
+				var en = view.getEnum(fullName);
+				if (en == null) {
+					false;
+				} else {
+					var plain = true;
+					var i = 0;
+					while (i < en.ctors.length) {
+						if (en.ctors[i].args.length > 0) {
+							plain = false;
+							break;
+						}
+						i = i + 1;
+					}
+					plain;
+				}
+			case TClass(fullName, params):
+				if ((fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray") && params.length == 1) {
+					isOrdFieldType(params[0], seen);
+				} else if (seen.indexOf(fullName) >= 0) {
+					true;
+				} else {
+					var cls = view.getClass(fullName);
+					if (cls == null || (cls.metaFlags & DeclMetaFlags.INTERFACE) != 0 || cls.superClass != null || !isDataClass(cls)) {
+						false;
+					} else {
+						var nextSeen = seen.copy();
+						nextSeen.push(fullName);
+						var ok = true;
+						for (fv in cls.fields) {
+							if (funcOfField(fv) == null && !isOrdFieldType(fv.ty, nextSeen)) {
+								ok = false;
+								break;
+							}
+						}
+						ok;
+					}
+				}
+			case TAbstract(fullName, params, underlying):
+				if ((fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray" || fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
+					isOrdFieldType(params[0], seen);
+				} else {
+					var abs = view.getAbstract(fullName);
+					abs != null && RustType.isValueTypeAbstract(abs) && isOrdFieldType(underlying, seen);
+				}
+			case _:
+				false;
+		};
+	}
+
 	function classOfType(t:Null<IrType>):Null<IrClassDecl> {
 		if (t == null) {
 			return null;
@@ -1431,7 +1601,11 @@ class RustDecl {
 			var cmpFs = StringTools.startsWith(fs, "r#") ? fs.substr(2) : fs;
 			switch (entry.kind) {
 				case NullableScalar(inner):
-					var cmpExpr = scalarCompareExpr(inner, "va", "vb");
+					var isCopyScalar = switch (view.follow(inner)) {
+						case TInt(_) | TBool | TFloat(_): true;
+						default: false;
+					};
+					var cmpExpr = scalarCompareExpr(inner, isCopyScalar ? "*va" : "va", isCopyScalar ? "*vb" : "vb");
 					if (cmpExpr != null) {
 						lines.push("    let cmp_" + cmpFs + " = match (&a." + fs + ", &b." + fs + ") {");
 						lines.push("        (None, None) => 0,");
@@ -1487,7 +1661,9 @@ class RustDecl {
 	function scalarCompareExpr(t:IrType, left:String, right:String):Null<String> {
 		return switch (view.follow(t)) {
 			case TInt(_):
-				cmpToI32(signedI32(left) + ".cmp(&" + signedI32(right) + ")");
+				var lExpr = StringTools.startsWith(left, "__a") ? "*" + left : left;
+				var rExpr = StringTools.startsWith(right, "__b") ? "*" + right : right;
+				cmpToI32(signedI32(lExpr) + ".cmp(&" + signedI32(rExpr) + ")");
 			case TBool:
 				"if " + left + " < " + right + " { -1 } else if " + left + " > " + right + " { 1 } else { 0 }";
 			case TFloat(_):
@@ -1518,6 +1694,32 @@ class RustDecl {
 			default:
 				null;
 		};
+	}
+
+	function extractInlinedValueTypeLiteral(init:IrExpr, ty:IrType):Null<String> {
+		var expr = init;
+		while (true) {
+			switch (expr.kind) {
+				case EMeta(_, inner): expr = inner;
+				case ECast(inner, _): expr = inner;
+				case _: break;
+			}
+		}
+		switch (expr.kind) {
+			case EBlock(stmts):
+				// Match inlined @:valueType constructor block: var this; var x = <lit>; this = x; this
+				var litText:Null<String> = null;
+				for (st in stmts) {
+					switch (st.kind) {
+						case EVar(_, vInit) if (vInit != null && isBareLiteral(vInit)):
+							litText = constValFloatInit(vInit, vInit.ty);
+						case _:
+					}
+				}
+				return litText;
+			case _:
+				return null;
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -1568,6 +1770,12 @@ class RustDecl {
 		var ctorValue = isStrRepr ? "value.to_ustring()" : "value";
 		lines.push("        " + (hasCtorThrow ? "return Ok(Self(" + ctorValue + "));" : "return Self(" + ctorValue + ");"));
 		lines.push("    }");
+		if (isStrRepr) {
+			lines.push("");
+			lines.push("    pub fn as_ustr(&self) -> &UStr {");
+			lines.push("        self.0.as_ustr()");
+			lines.push("    }");
+		}
 
 		var allFuncs:Array<IrField> = [];
 		var i = 0;
@@ -1581,6 +1789,22 @@ class RustDecl {
 		while (i < abs.statics.length) {
 			if (funcOfField(abs.statics[i]) != null) {
 				allFuncs.push(abs.statics[i]);
+			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < cls.fields.length) {
+			var cf = cls.fields[i];
+			if (funcOfField(cf) != null && findField(allFuncs, cf.name) == null) {
+				allFuncs.push(cf);
+			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < cls.statics.length) {
+			var cs = cls.statics[i];
+			if (funcOfField(cs) != null && findField(allFuncs, cs.name) == null) {
+				allFuncs.push(cs);
 			}
 			i = i + 1;
 		}
@@ -1598,7 +1822,7 @@ class RustDecl {
 				i = i + 1;
 				continue;
 			}
-			if (f.name == "toString") {
+			if (f.name == "toString" && !f.isStatic) {
 				hasToString = true;
 				i = i + 1;
 				continue;
@@ -1638,11 +1862,18 @@ class RustDecl {
 			var vis = fieldVis(f);
 			lines.push("");
 			lines.push("    " + vis + "fn " + RustImports.toSnakeCase(f.name) + "(" + allArgs + ")" + ret + " {");
-			var bodyLines = requireValueTypeFunctionBody(cls, f, fn, "self.0");
+			var bodyLines = requireValueTypeFunctionBody(cls, f, fn, receiver ? (isStrRepr ? "self.0.clone()" : "self.0") : "this");
+			var wrapSelf = !receiver && !isFallible && rawRet == name;
+			if (wrapSelf) {
+				lines.push("        Self(");
+			}
 			var bi = 0;
 			while (bi < bodyLines.length) {
 				lines.push("    " + bodyLines[bi]);
 				bi = bi + 1;
+			}
+			if (wrapSelf) {
+				lines.push("        )");
 			}
 			lines.push("    }");
 			i = i + 1;
@@ -1669,13 +1900,25 @@ class RustDecl {
 			}
 		}
 
+		var allStaticVars:Array<IrField> = [];
 		i = 0;
 		while (i < abs.statics.length) {
-			var sv = abs.statics[i];
-			if (funcOfField(sv) != null) {
-				i = i + 1;
-				continue;
+			if (funcOfField(abs.statics[i]) == null) {
+				allStaticVars.push(abs.statics[i]);
 			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < cls.statics.length) {
+			var csv = cls.statics[i];
+			if (funcOfField(csv) == null && findField(allStaticVars, csv.name) == null) {
+				allStaticVars.push(csv);
+			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < allStaticVars.length) {
+			var sv = allStaticVars[i];
 			var init = sv.init;
 			if (init == null) {
 				var hasAcc = false;
@@ -1689,8 +1932,28 @@ class RustDecl {
 					ai = ai + 1;
 				}
 				if (!hasAcc) {
+					ai = 0;
+					while (ai < cls.statics.length) {
+						var cand = cls.statics[ai];
+						if ((cand.name == "get_" + sv.name || cand.name == "set_" + sv.name) && funcOfField(cand) != null) {
+							hasAcc = true;
+							break;
+						}
+						ai = ai + 1;
+					}
+				}
+				if (!hasAcc) {
 					ctx.error("value type static field must have an initializer: " + abs.fullName + "." + sv.name, sv.span);
 				}
+				i = i + 1;
+				continue;
+			}
+			var inlinedLit = extractInlinedValueTypeLiteral(init, sv.ty);
+			if (inlinedLit != null) {
+				var snakeName = RustImports.toSnakeCase(sv.name);
+				lines.push("");
+				lines.push("    #[allow(non_upper_case_globals)]");
+				lines.push("    pub const " + snakeName + ": " + name + " = " + name + "(" + inlinedLit + ");");
 				i = i + 1;
 				continue;
 			}
@@ -2315,11 +2578,7 @@ class RustDecl {
 		if (field.isFinal && isNonEmptyArrayLiteral(init) && !isIntLiteralArray(init)) {
 			return true;
 		}
-		if (isConstructionExpr(init) && !isSelfConstruction(cls, init)) {
-			return true;
-		}
-		if (isSelfConstruction(cls, init)
-			&& RustEmissionState.getSymbolRef(state.funcErrorEnums, RustEmissionState.funcKey(classModuleOf(cls), "new", false)) != null) {
+		if (isConstructionExpr(init)) {
 			return true;
 		}
 		return false;
@@ -2672,8 +2931,11 @@ class RustDecl {
 		};
 	}
 
-	function isRustConstSafeStaticVar(v:IrField):Bool {
+	public function isRustConstSafeStaticVar(v:IrField):Bool {
 		if (!isConstVar(v) || v.init == null) {
+			return false;
+		}
+		if (isConstructionExpr(v.init)) {
 			return false;
 		}
 		if (isArrayDeclExpr(v.init) && !isReadOnlyArrayFieldType(v.ty)) {
@@ -2783,6 +3045,10 @@ class RustDecl {
 				} else {
 					imports.require("std::sync::LazyLock");
 					var rawInit = rawExpression(init);
+					var isFloatStatic = typeStr == "f64" || typeStr == "f32" || StringTools.endsWith(typeStr, "Float");
+					if (isFloatStatic && ~/^-?[0-9]+$/.match(rawInit)) {
+						rawInit = rawInit + ".0";
+					}
 					var wrappedInit = (StringTools.startsWith(typeStr, "SharedSlice<") && !StringTools.startsWith(rawInit, "SharedSlice::"))
 						? "SharedSlice::from_vec(" + rawInit + ")"
 						: rawInit;
@@ -2808,6 +3074,10 @@ class RustDecl {
 			case ThreadSafeShared:
 				imports.require("std::sync::Mutex");
 				var initText = rawExpression(init);
+				var isFloatMutex = typeStr == "f64" || typeStr == "f32" || StringTools.endsWith(typeStr, "Float");
+				if (isFloatMutex && ~/^-?[0-9]+$/.match(initText)) {
+					initText = initText + ".0";
+				}
 				if (StringTools.startsWith(initText, "UString::from(")) {
 					imports.require("std::sync::LazyLock");
 					var item = vis + "static " + name + ": LazyLock<Mutex<" + typeStr + ">> = LazyLock::new(|| Mutex::new(" + initText + "));";
@@ -3065,10 +3335,13 @@ class RustDecl {
 		var methodParams = collectMethodTypeParams(fn, classParams);
 		var methodBounds:Array<String> = [];
 		for (mp in methodParams) {
-			methodBounds.push(mp + ": Clone");
+			methodBounds.push(inferMethodTypeParamBounds(fn, mp));
 		}
 		var genericStr = methodBounds.length > 0 ? "<" + methodBounds.join(", ") + ">" : "";
 		var rawRet = methodReturnType(fn.retTy, f.name);
+		if (isFallible && errOwner != null) {
+			imports.requireType(errOwner.module, errOwner.name);
+		}
 		var retType = (isFallible && errOwner != null) ? "Result<" + rawRet + ", " + errOwner.name + ">" : rawRet;
 		var ret = retType == "()" ? "" : " -> " + retType;
 		if (exprHooks != null) {
@@ -3208,7 +3481,7 @@ class RustDecl {
 		var methodParams = collectMethodTypeParams(fn, classParams);
 		var methodBounds:Array<String> = [];
 		for (mp in methodParams) {
-			methodBounds.push(mp + ": Clone");
+			methodBounds.push(inferMethodTypeParamBounds(fn, mp));
 		}
 		var genericStr = methodBounds.length > 0 ? "<" + methodBounds.join(", ") + ">" : "";
 
@@ -3217,6 +3490,9 @@ class RustDecl {
 		} else {
 			methodReturnType(fn.retTy, f.name);
 		};
+		if (isFallible && errOwner != null) {
+			imports.requireType(errOwner.module, errOwner.name);
+		}
 		var retType = (isFallible && errOwner != null) ? "Result<" + rawRet + ", " + errOwner.name + ">" : rawRet;
 		var ret = retType == "()" ? "" : " -> " + retType;
 		var vis = (isTraitImpl || isInnerHelper) ? "" : fieldVis(f);
@@ -3225,6 +3501,13 @@ class RustDecl {
 		];
 
 		if (delegateToInner != null) {
+			if (StringTools.startsWith(delegateToInner, "__handle_self::")) {
+				var handleMethodName = delegateToInner.substr("__handle_self::".length);
+				var callArgs = ["&Rc::new(RefCell::new(self.clone()))"].concat(argNames);
+				out.push("        Self::" + handleMethodName + "(" + callArgs.join(", ") + ")");
+				out.push("    }");
+				return out;
+			}
 			var borrow = useHandle ? (isMutating ? "this.borrow_mut()" : "this.borrow()") : (isMutating ? "self" : "self");
 			var call = borrow + "." + delegateToInner + "(" + argNames.join(", ") + ")";
 			out.push("        " + call);
@@ -3497,10 +3780,58 @@ class RustDecl {
 				out.push("        __this");
 			}
 		} else {
+			var wrapRetAbs:Null<String> = null;
+			if (fn != null) {
+				var retCand = fn.retTy;
+				while (true) {
+					switch (retCand) {
+						case TTypedef(_, _, _, inner): retCand = inner;
+						case _: break;
+					}
+				}
+				var retFollow = view.follow(fn.retTy);
+				var rawRetCand = switch (retCand) {
+					case TAbstract(_, _, _): retCand;
+					case _: retFollow;
+				};
+				switch (rawRetCand) {
+					case TAbstract(absFullName, _, _):
+						var absDecl = view.getAbstract(absFullName);
+						if (absDecl != null && RustType.isValueTypeAbstract(absDecl)) {
+							var absMod = types.moduleOf(absFullName);
+							if (absMod.length > 0 && absMod != imports.selfModule) {
+								imports.requireType(absMod, absDecl.name);
+							}
+							wrapRetAbs = RustImports.declarationName(absMod, absDecl.name);
+						}
+					case _:
+				}
+				if (wrapRetAbs == null) {
+					var retRust = types.of(fn.retTy);
+					if (retRust.length > 0 && ~/^[A-Z][a-zA-Z0-9_]*$/.match(retRust) && retRust != "UString" && retRust != "String") {
+						wrapRetAbs = retRust;
+					}
+				}
+			}
+			var hasLetMutThis = false;
+			var joinedBody = "";
 			i = 0;
 			while (i < body.length) {
-				out.push("    " + body[i]);
+				if (body[i].indexOf("let mut this:") >= 0) {
+					hasLetMutThis = true;
+				}
+				joinedBody = i == 0 ? body[i] : joinedBody + "\n" + body[i];
 				i = i + 1;
+			}
+			var trimmedJoined = StringTools.trim(joinedBody);
+			if (wrapRetAbs != null && hasLetMutThis && StringTools.startsWith(trimmedJoined, "{") && StringTools.endsWith(trimmedJoined, "}") && !StringTools.startsWith(trimmedJoined, wrapRetAbs + "(")) {
+				out.push("    " + wrapRetAbs + "(" + trimmedJoined + ")");
+			} else {
+				i = 0;
+				while (i < body.length) {
+					out.push("    " + body[i]);
+					i = i + 1;
+				}
 			}
 		}
 		out.push("    }");
@@ -3582,7 +3913,44 @@ class RustDecl {
 					}
 				}
 				if (rhs.indexOf("__this") < 0 && rhs.indexOf("::new(") >= 0) {
-					return rhs;
+					var refsLocal = false;
+					var identChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+					var lk = 0;
+					while (lk < ri) {
+						var lStmt = StringTools.trim(remainingBody[lk]);
+						if (StringTools.startsWith(lStmt, "let ")) {
+							var rest = StringTools.trim(lStmt.substr(4));
+							if (StringTools.startsWith(rest, "mut ")) {
+								rest = StringTools.trim(rest.substr(4));
+							}
+							var lName = "";
+							var ni = 0;
+							while (ni < rest.length) {
+								var ch = rest.charAt(ni);
+								if (identChars.indexOf(ch) < 0) break;
+								lName = lName + ch;
+								ni = ni + 1;
+							}
+							if (lName.length > 0 && lName != "__this") {
+								var pos = rhs.indexOf(lName);
+								while (pos >= 0) {
+									var beforeOk = pos == 0 || identChars.indexOf(rhs.charAt(pos - 1)) < 0;
+									var afterPos = pos + lName.length;
+									var afterOk = afterPos >= rhs.length || identChars.indexOf(rhs.charAt(afterPos)) < 0;
+									if (beforeOk && afterOk) {
+										refsLocal = true;
+										break;
+									}
+									pos = rhs.indexOf(lName, pos + 1);
+								}
+								if (refsLocal) break;
+							}
+						}
+						lk = lk + 1;
+					}
+					if (!refsLocal) {
+						return rhs;
+					}
 				}
 				return null;
 			}
@@ -3791,7 +4159,8 @@ class RustDecl {
 				argNames.push(aSnake);
 				ai = ai + 1;
 			}
-			var allArgs = otherParts.length > 0 ? "&self, " + otherParts.join(", ") : "&self";
+			var rcSelfParam = isMutating ? "&mut self" : "&self";
+			var allArgs = otherParts.length > 0 ? rcSelfParam + ", " + otherParts.join(", ") : rcSelfParam;
 			var isFallible = shape != null ? shape.isFallible : funcIsFallible(cls, f, fn);
 			var errOwner:Null<ErrorOwnerInfo> = if (isFallible && shape != null && shape.errorName != null) {
 				{name: shape.errorName, module: shape.errorModule != null ? shape.errorModule : module, hasOverflow: false};
@@ -3832,6 +4201,104 @@ class RustDecl {
 		}
 		collectTypeParamsFromType(fn.retTy, classParamNames, out);
 		return out;
+	}
+
+	function typeMentionsParam(t:Null<IrType>, mp:String):Bool {
+		if (t == null) return false;
+		return switch (t) {
+			case TParam(info): info.name == mp;
+			case TNull(inner): typeMentionsParam(inner, mp);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params) | TAbstract(_, params, _):
+				var found = false;
+				for (p in params) {
+					if (typeMentionsParam(p, mp)) { found = true; break; }
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	function inferMethodTypeParamBounds(fn:IrFunc, mp:String):String {
+		var needsEq = false;
+		var needsDisplay = false;
+		function isStrTy(t:Null<IrType>):Bool {
+			if (t == null) return false;
+			return switch (IrQueries.follow(t, view.symtab)) {
+				case TString: true;
+				case TNull(inner): isStrTy(inner);
+				case _: false;
+			};
+		}
+		function scan(e:Null<IrExpr>):Void {
+			if (e == null || (needsEq && needsDisplay)) return;
+			switch (e.kind) {
+				case EBinOp(op, l, r):
+					if ((op == BOEq || op == BONotEq) && (typeMentionsParam(l.ty, mp) || typeMentionsParam(r.ty, mp))) {
+						needsEq = true;
+					}
+					if (op == BOAdd && ((isStrTy(l.ty) && typeMentionsParam(r.ty, mp)) || (isStrTy(r.ty) && typeMentionsParam(l.ty, mp)))) {
+						needsDisplay = true;
+					}
+					scan(l);
+					scan(r);
+				case ECall(callee, args):
+					switch (callee.kind) {
+						case EField(target, "string", true) if (args.length == 1):
+							switch (target.kind) {
+								case ETypeExpr("Std") if (typeMentionsParam(args[0].ty, mp)):
+									needsDisplay = true;
+								case _:
+							}
+						case ETypeExpr("Std.string") if (args.length == 1 && typeMentionsParam(args[0].ty, mp)):
+							needsDisplay = true;
+						case _:
+					}
+					scan(callee);
+					for (a in args) scan(a);
+				case EBlock(stmts):
+					for (s in stmts) scan(s);
+				case EVar(_, init):
+					scan(init);
+				case EIf(c, t, el):
+					scan(c); scan(t); scan(el);
+				case EWhile(c, b, _):
+					scan(c); scan(b);
+				case ERangeFor(_, s, en, b):
+					scan(s); scan(en); scan(b);
+				case EReturn(v):
+					scan(v);
+				case EThrow(v):
+					scan(v);
+				case EField(t, _, _):
+					scan(t);
+				case EArray(t, idx):
+					scan(t); scan(idx);
+				case EArrayDecl(els):
+					for (el in els) scan(el);
+				case EObjectDecl(_, fields):
+					for (f in fields) scan(f.expr);
+				case ENew(_, _, args):
+					for (a in args) scan(a);
+				case ECast(inner, _, _) | EMeta(_, inner) | EUnOp(_, _, inner):
+					scan(inner);
+				case ESwitch(subj, cases, def, _):
+					scan(subj);
+					for (c in cases) {
+						for (v in c.values) scan(v);
+						scan(c.body);
+					}
+					scan(def);
+				case ETry(body, catches):
+					scan(body);
+					for (c in catches) scan(c.body);
+				case _:
+			}
+		}
+		scan(fn.body);
+		var bounds = ["Clone"];
+		if (needsEq) bounds.push("PartialEq");
+		if (needsDisplay) bounds.push("std::fmt::Display");
+		return mp + ": " + bounds.join(" + ");
 	}
 
 	function collectTypeParamsFromType(t:Null<IrType>, classParamNames:Array<String>, out:Array<String>):Void {
@@ -3992,6 +4459,85 @@ class RustDecl {
 		}
 	}
 
+	static function isBareThisExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICThis): true;
+			case ECast(inner, _, _) | EMeta(_, inner): isBareThisExpr(inner);
+			default: false;
+		};
+	}
+
+	static function exprPassesThisAsArg(e:IrExpr):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case ECall(callee, args):
+				switch (callee.kind) {
+					case EField(base, _, false) if (isBareThisExpr(base)):
+						return true;
+					default:
+				}
+				var i = 0;
+				while (i < args.length) {
+					if (isBareThisExpr(args[i]) || exprPassesThisAsArg(args[i])) {
+						return true;
+					}
+					i = i + 1;
+				}
+				exprPassesThisAsArg(callee);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprPassesThisAsArg(stmts[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(cond, thenB, elseB):
+				exprPassesThisAsArg(cond) || exprPassesThisAsArg(thenB) || (elseB != null && exprPassesThisAsArg(elseB));
+			case EWhile(cond, body, _):
+				exprPassesThisAsArg(cond) || exprPassesThisAsArg(body);
+			case ERangeFor(_, start, end, body):
+				exprPassesThisAsArg(start) || exprPassesThisAsArg(end) || exprPassesThisAsArg(body);
+			case ESwitch(subj, cases, def, _):
+				if (exprPassesThisAsArg(subj)) return true;
+				var i = 0;
+				while (i < cases.length) {
+					if (exprPassesThisAsArg(cases[i].body)) return true;
+					i = i + 1;
+				}
+				def != null && exprPassesThisAsArg(def);
+			case EVar(_, init):
+				init != null && exprPassesThisAsArg(init);
+			case EReturn(v):
+				v != null && exprPassesThisAsArg(v);
+			case EBinOp(_, l, r):
+				exprPassesThisAsArg(l) || exprPassesThisAsArg(r);
+			case EUnOp(_, _, inner):
+				exprPassesThisAsArg(inner);
+			case ECast(inner, _, _) | EMeta(_, inner):
+				exprPassesThisAsArg(inner);
+			case EField(base, _, _):
+				exprPassesThisAsArg(base);
+			case EArray(base, idx):
+				exprPassesThisAsArg(base) || exprPassesThisAsArg(idx);
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (isBareThisExpr(args[i]) || exprPassesThisAsArg(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			default:
+				false;
+		};
+	}
+
+	static function funcPassesThisAsArg(f:IrField):Bool {
+		var fn = funcOfField(f);
+		return fn != null && fn.body != null && exprPassesThisAsArg(fn.body);
+	}
+
 	// ------------------------------------------------------------------
 	// Test function emission
 	// ------------------------------------------------------------------
@@ -4104,8 +4650,9 @@ class RustDecl {
 			}
 			i = i + 1;
 		}
+		var deriveDefault = allPlain && sorted.length > 0;
 		var deriveAttr = allPlain
-			? "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]"
+			? "#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash" + (deriveDefault ? ", Default" : "") + ")]"
 			: "#[derive(Debug, Clone, PartialEq" + (allEnumEq ? ", Eq" : "") + (allEnumHash ? ", Hash" : "") + ")]";
 		var isCyclic = types.hasDirectEnumCycle(en);
 		var enumTypeParams:Array<String> = [];
@@ -4118,6 +4665,9 @@ class RustDecl {
 		while (i < sorted.length) {
 			var o = sorted[i];
 			if (o.args.length == 0) {
+				if (deriveDefault && i == 0) {
+					lines.push("    #[default]");
+				}
 				lines.push("    " + RustImports.toUpperCamelCase(o.name) + ",");
 			} else {
 				var params:Array<String> = [];
@@ -4143,6 +4693,20 @@ class RustDecl {
 			}
 		}
 		lines.push("}");
+
+		if (allPlain) {
+			var allVariants:Array<String> = [];
+			var vi = 0;
+			while (vi < sorted.length) {
+				allVariants.push("Self::" + RustImports.toUpperCamelCase(sorted[vi].name));
+				vi = vi + 1;
+			}
+			lines.push("impl" + enumHeaderParams + " " + en.name + enumHeaderParams + " {");
+			lines.push("    pub fn all_variants() -> &'static [Self] {");
+			lines.push("        &[" + allVariants.join(", ") + "]");
+			lines.push("    }");
+			lines.push("}");
+		}
 
 		if (hasEnumFloat) {
 			lines.push("impl core::hash::Hash for " + en.name + " {");
@@ -4316,6 +4880,15 @@ class RustDecl {
 			}
 		}
 		lines.push("        }");
+		lines.push("    }");
+		lines.push("}");
+
+		var dispHeader = enumTypeParams.length > 0
+			? "impl<" + displayBounds.join(", ") + "> std::fmt::Display for " + en.name + enumHeaderParams + " {"
+			: "impl std::fmt::Display for " + en.name + " {";
+		lines.push(dispHeader);
+		lines.push("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+		lines.push('        write!(f, "{}", self.to_string())');
 		lines.push("    }");
 		lines.push("}");
 
@@ -4609,6 +5182,7 @@ class RustDecl {
 		}
 		return switch (view.follow(t)) {
 			case TBool | TInt(_) | TFloat(_) | TString | TVoid | TParam(_): true;
+			case TInterface(_, _): true;
 			case TNull(inner): isCloneTypeDepth(inner, depth + 1, root);
 			case TClass(fullName, params):
 				if (fullName == "Array" || fullName == "haxe.ds.Map" || fullName == "Map" || fullName == "StringBuf" || fullName == "haxe.io.Bytes") {
@@ -4630,7 +5204,7 @@ class RustDecl {
 					return true;
 				}
 				if (isInterfaceClass(cls)) {
-					return hasString(state.sealedCloneInterfaces, classModuleOf(cls) + "::" + cls.name) || isSharedInterface(cls);
+					return true;
 				}
 				var i = 0;
 				while (i < cls.fields.length) {

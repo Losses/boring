@@ -146,7 +146,7 @@ impl Sha256 {
 ';
 
     public static final BYTES_BUFFER_SOURCE = '
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BytesBuffer {
     bytes: Vec<u8>,
 }
@@ -1581,6 +1581,12 @@ impl UString {
     pub fn encode_utf16(&self) -> std::iter::Copied<std::slice::Iter<\'_, u16>> {
         self.as_slice().iter().copied()
     }
+
+    /// Number of Unicode scalar values in `s` as `i32`.
+    #[inline]
+    pub fn count(s: &UStr) -> i32 {
+        count(s) as i32
+    }
 }
 
 // String append (Haxe String += operand) accepts a borrowed Haxe string,
@@ -2323,6 +2329,11 @@ impl SortedTable {
         }
     }
 
+    #[inline]
+    pub fn compare_strings(a: &UStr, b: &UStr) -> i32 {
+        Self::sorted_table_compare_strings(a, b)
+    }
+
     pub fn sorted_table_map_builder<K: Clone, V: Clone>(compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> SortedMapTableBuilder<K, V> {
         SortedMapTableBuilder::<K, V>::new(Vec::new(), Vec::new(), compare)
     }
@@ -2355,6 +2366,16 @@ impl<K: PartialEq, V: PartialEq> PartialEq for SortedMapTable<K, V> {
     }
 }
 impl<K: Eq, V: Eq> Eq for SortedMapTable<K, V> {}
+impl<K: std::fmt::Display, V: std::fmt::Display> std::fmt::Display for SortedMapTable<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        f.write_str("{")?;
+        for i in 0..self.keys.len() {
+            if i > 0 { f.write_str(", ")?; }
+            write!(f, "{} => {}", self.keys[i], self.values[i])?;
+        }
+        f.write_str("}")
+    }
+}
 impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTable<K, V> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.keys.hash(state);
@@ -2365,6 +2386,20 @@ impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTab
 impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
     pub fn builder() -> SortedMapTableBuilder<K, V> {
         SortedMapTableBuilder::new(
+            Vec::new(),
+            Vec::new(),
+            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            })),
+        )
+    }
+}
+
+impl<K: Clone + Ord + \'static, V: Clone> Default for SortedMapTable<K, V> {
+    fn default() -> Self {
+        Self::new(
             Vec::new(),
             Vec::new(),
             Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
@@ -2492,7 +2527,7 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         None
     }
 
-    pub fn build(self) -> SortedMapTable<K, V> {
+    pub fn build(&self) -> SortedMapTable<K, V> {
         let total = self.keys.len();
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
@@ -2553,7 +2588,7 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         SortedMapTable {
             keys: Rc::from(out_keys),
             values: Rc::from(out_values),
-            compare: self.compare,
+            compare: Rc::clone(&self.compare),
         }
     }
 }
@@ -2579,6 +2614,16 @@ impl<K: PartialEq> PartialEq for SortedSetTable<K> {
     }
 }
 impl<K: Eq> Eq for SortedSetTable<K> {}
+impl<K: std::fmt::Display> std::fmt::Display for SortedSetTable<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        f.write_str("{")?;
+        for i in 0..self.keys.len() {
+            if i > 0 { f.write_str(", ")?; }
+            write!(f, "{}", self.keys[i])?;
+        }
+        f.write_str("}")
+    }
+}
 impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.keys.hash(state);
@@ -2588,6 +2633,19 @@ impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
 impl<K: Clone + Ord + \'static> SortedSetTable<K> {
     pub fn builder() -> SortedSetTableBuilder<K> {
         SortedSetTableBuilder::new(
+            Vec::new(),
+            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            })),
+        )
+    }
+}
+
+impl<K: Clone + Ord + \'static> Default for SortedSetTable<K> {
+    fn default() -> Self {
+        Self::new(
             Vec::new(),
             Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
                 std::cmp::Ordering::Less => -1,
@@ -2681,7 +2739,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         self.keys.push((*key).clone());
     }
 
-    pub fn build(self) -> SortedSetTable<K> {
+    pub fn build(&self) -> SortedSetTable<K> {
         let total = self.keys.len();
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
@@ -2738,7 +2796,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         }
         SortedSetTable {
             keys: Rc::from(out_keys),
-            compare: self.compare,
+            compare: Rc::clone(&self.compare),
         }
     }
 }
@@ -2933,6 +2991,19 @@ impl<T> Default for SharedSlice<T> {
     #[inline]
     fn default() -> Self {
         Self(None)
+    }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for SharedSlice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        f.write_str("[")?;
+        if let Some(arc) = &self.0 {
+            for (i, item) in arc.iter().enumerate() {
+                if i > 0 { f.write_str(", ")?; }
+                write!(f, "{}", item)?;
+            }
+        }
+        f.write_str("]")
     }
 }
 
