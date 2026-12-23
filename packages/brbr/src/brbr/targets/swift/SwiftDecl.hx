@@ -179,14 +179,16 @@ class SwiftDecl {
 	// Visibility
 	// ------------------------------------------------------------------
 
-	function grantedVis(isPublic:Bool, meta:Array<IrMetaEntry>, cls:IrClassDecl, memberType:IrType):String {
+	function grantedVis(isPublic:Bool, meta:Array<IrMetaEntry>, cls:IrClassDecl, memberType:IrType, ?retType:Null<IrType>):String {
 		if (isPublic) {
 			return "public ";
 		}
+		var hasPrivate = AccessGrants.mentionsPrivateType(memberType, view.symtab)
+			|| (retType != null && AccessGrants.mentionsPrivateType(retType, view.symtab));
 		if (IrView.hasMeta(meta, ":allow") || accessGrants.has(cls.fullName)) {
-			return AccessGrants.mentionsPrivateType(memberType, view.symtab) ? "fileprivate " : "public ";
+			return hasPrivate ? "fileprivate " : "public ";
 		}
-		return "private ";
+		return hasPrivate ? "fileprivate " : "internal ";
 	}
 
 	// ------------------------------------------------------------------
@@ -239,7 +241,7 @@ class SwiftDecl {
 		var module = moduleOf(cls.fullName);
 
 		if (isInterface) {
-			var lines:Array<String> = ["public protocol " + cls.name + " {"];
+			var lines:Array<String> = ["public protocol " + cls.name + ": AnyObject {"];
 			var fi = 0;
 			while (fi < funcFields.length) {
 				var f = funcFields[fi];
@@ -549,7 +551,7 @@ class SwiftDecl {
 			var resRet = SwiftType.stdResultParams(f.func.retTy, view.symtab);
 			var ret = resRet != null ? types.of(resRet.ok) : types.of(f.func.retTy);
 			var throwsStr = (resRet != null || fallibility.isThrowing(module, cls.name, f.field.name, f.isStatic)) ? " throws" : "";
-			var vis = f.field.isPublic ? "public " : "private ";
+			var vis = f.field.isPublic ? "public " : (AccessGrants.mentionsPrivateType(f.func.retTy, view.symtab) ? "fileprivate " : "internal ");
 			var stat = isAbstractInst ? "" : "static ";
 			lines.push("");
 			lines.push("    " + vis + stat + "func " + SwiftNameEscape.escape(f.field.name) + "(" + argParts.join(", ") + ")" + throwsStr + " -> " + ret + " {");
@@ -1036,7 +1038,8 @@ class SwiftDecl {
 			var isEx = PolicyQueries.exceptionDepth(cls, view.symtab) >= 1;
 			var body = exprHooks.constructorBody(cls, cls.name, f.field, f.func, isEx);
 			var ctorThrows = fallibility.isThrowing(module, cls.name, "new", false) ? " throws" : "";
-			var out = withParamShadows(["    public init" + paramList(cls, f) + ctorThrows + " {"], body, f.func.args, 2, cls, f);
+			var initParams = paramList(cls, f, 0, true, true);
+			var out = withParamShadows(["    public init" + initParams + ctorThrows + " {"], body, f.func.args, 2, cls, f);
 			out.push("    }");
 			return out;
 		}
@@ -1051,7 +1054,7 @@ class SwiftDecl {
 		var methodParams = collectMethodTypeParams(cls, f.func);
 		var genericStr = methodGenericSignature(f.func, methodParams);
 		var body = decodeBoundaryBody(cls, f, 2);
-		var vis = isInterfaceMethod(cls, f) ? "public " : grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty);
+		var vis = isInterfaceMethod(cls, f) ? "public " : grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty, f.func.retTy);
 		var head = "    " + vis + stat + "func " + SwiftNameEscape.escape(f.field.name) + genericStr + paramList(cls, f) + throwsStr + " -> " + ret + " {";
 		var out = withParamShadows([head], body, f.func.args, 2, cls, f);
 		out.push("    }");
@@ -1069,7 +1072,7 @@ class SwiftDecl {
 			|| (f.func.body != null && exprHooks.containsThrowingCall(f.func.body))) ? " throws" : "";
 		var methodParams = collectMethodTypeParams(cls, f.func);
 		var genericStr = methodGenericSignature(f.func, methodParams);
-		var vis = grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty);
+		var vis = grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty, f.func.retTy);
 		var receiverType = (isExtension && f.func.args.length > 0) ? types.of(f.func.args[0].ty) : "";
 		var methodIndent = isExtension ? "    " : "";
 		var external = SwiftInterop.externalName(f.field, ctx);
@@ -1094,7 +1097,7 @@ class SwiftDecl {
 		return method;
 	}
 
-	function paramList(cls:IrClassDecl, f:SwiftMethodEntry, start:Int = 0, allowDefaults:Bool = true):String {
+	function paramList(cls:IrClassDecl, f:SwiftMethodEntry, start:Int = 0, allowDefaults:Bool = true, inferFactoryDefaults:Bool = false):String {
 		var module = moduleOf(cls.fullName);
 		var parts:Array<String> = [];
 		var i = start;
@@ -1106,13 +1109,23 @@ class SwiftDecl {
 				case _: "";
 			};
 			var paramTypeText = types.of(decision.parameterType);
+			if (!StringTools.endsWith(paramTypeText, "?") && paramTypeText != "Any" && f.func.body != null && paramComparedWithNull(f.func.body, a.id)) {
+				paramTypeText = paramTypeText + "?";
+			}
 			var isArgOptional = switch (IrQueries.follow(f.field.ty, view.symtab)) {
 				case TFn(fnArgs, _): i < fnArgs.length && fnArgs[i].isOptional;
 				case _: false;
 			};
 			var defaultText = switch (decision.defaultMode) {
 				case NoParameterDefault:
-					(allowDefaults && isArgOptional && StringTools.endsWith(paramTypeText, "?")) ? " = nil" : "";
+					if (allowDefaults && isArgOptional && StringTools.endsWith(paramTypeText, "?")) {
+						" = nil";
+					} else if (allowDefaults && inferFactoryDefaults && !StringTools.endsWith(paramTypeText, "?")) {
+						var inferred = inferFactoryCtorDefault(cls, a.name, i, f.func.args.length);
+						inferred != null ? " = " + inferred : "";
+					} else {
+						"";
+					}
 				case OptionalNilBodyDefault: " = nil";
 				case NativeValueDefault:
 					decision.defaultValue != null ? " = " + SwiftParameterPlan.defaultValueText(decision.defaultValue, types.of) : "";
@@ -1129,6 +1142,201 @@ class SwiftDecl {
 			i = i + 1;
 		}
 		return "(" + parts.join(", ") + ")";
+	}
+
+	function inferFactoryCtorDefault(cls:IrClassDecl, argName:String, argIndex:Int, argCount:Int):Null<String> {
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.name == "create") {
+				switch (sf.kind) {
+					case IFKMethod(fn) if (fn.args.length == argCount && fn.args[argIndex].name == argName && fn.body != null):
+						var isNullableParam = switch (IrQueries.follow(fn.args[argIndex].ty, view.symtab)) {
+							case TNull(_): true;
+							case _: false;
+						};
+						if (isNullableParam) {
+							var found = findNullFallbackInBody(fn.body, argName);
+							if (found != null) {
+								return found;
+							}
+						}
+					case _:
+				}
+			}
+			si = si + 1;
+		}
+		return null;
+	}
+
+	public static function paramComparedWithNull(body:Null<IrExpr>, varId:Int):Bool {
+		if (body == null) return false;
+		var found = false;
+		function isTargetLocal(e:IrExpr):Bool {
+			var cur = e;
+			while (true) {
+				switch (cur.kind) {
+					case EMeta(_, inner): cur = inner;
+					case _: break;
+				}
+			}
+			return switch (cur.kind) {
+				case ELocal(v): v.id == varId;
+				case _: false;
+			};
+		}
+		function isNullLit(e:IrExpr):Bool {
+			var cur = e;
+			while (true) {
+				switch (cur.kind) {
+					case EMeta(_, inner): cur = inner;
+					case _: break;
+				}
+			}
+			return switch (cur.kind) {
+				case EConst(ICNull): true;
+				case _: false;
+			};
+		}
+		function walk(e:IrExpr):Void {
+			if (found || e == null) return;
+			switch (e.kind) {
+				case EBinOp(op, lhs, rhs) if (op == BOEq || op == BONotEq):
+					if ((isTargetLocal(lhs) && isNullLit(rhs)) || (isNullLit(lhs) && isTargetLocal(rhs))) {
+						found = true;
+						return;
+					}
+					walk(lhs); walk(rhs);
+				case EBlock(stmts): for (s in stmts) walk(s);
+				case EVar(_, init) if (init != null): walk(init);
+				case EIf(c, t, el): walk(c); walk(t); if (el != null) walk(el);
+				case EWhile(c, b, _): walk(c); walk(b);
+				case ERangeFor(_, s, en, b): walk(s); walk(en); walk(b);
+				case ESwitch(subj, cases, def, _):
+					walk(subj);
+					for (cs in cases) walk(cs.body);
+					if (def != null) walk(def);
+				case ETry(b, catches):
+					walk(b);
+					for (ct in catches) walk(ct.body);
+				case ECall(callee, args):
+					walk(callee);
+					for (a in args) walk(a);
+				case EBinOp(_, lhs, rhs): walk(lhs); walk(rhs);
+				case EUnOp(_, _, op): walk(op);
+				case EReturn(v) if (v != null): walk(v);
+				case EMeta(_, inner): walk(inner);
+				case _:
+			}
+		}
+		walk(body);
+		return found;
+	}
+
+	function findNullFallbackInBody(body:IrExpr, argName:String):Null<String> {
+		var cur = unwrapDeclMeta(body);
+		switch (cur.kind) {
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					var st = unwrapDeclMeta(stmts[i]);
+					switch (st.kind) {
+						case EVar(_, init) if (init != null):
+							var fallback = matchNullFallbackExpr(unwrapDeclMeta(init), argName);
+							if (fallback != null) {
+								return fallback;
+							}
+						case EReturn(retVal) if (retVal != null):
+							var rCur = unwrapDeclMeta(retVal);
+							switch (rCur.kind) {
+								case ECall(_, callArgs) if (callArgs.length == 1):
+									rCur = unwrapDeclMeta(callArgs[0]);
+								case _:
+							}
+							switch (rCur.kind) {
+								case ENew(_, _, newArgs):
+									for (na in newArgs) {
+										var fallback = matchNullFallbackExpr(unwrapDeclMeta(na), argName);
+										if (fallback != null) {
+											return fallback;
+										}
+									}
+								case _:
+							}
+						case _:
+					}
+					i = i + 1;
+				}
+			case _:
+		}
+		return null;
+	}
+
+	function matchNullFallbackExpr(e:IrExpr, argName:String):Null<String> {
+		return switch (e.kind) {
+			case EIf(cond, thenE, elseE) if (elseE != null):
+				var c = unwrapDeclMeta(cond);
+				switch (c.kind) {
+					case EBinOp(BOEq, l, r):
+						if (isLocalNamed(l, argName) && isNullConst(r) && isLocalNamed(elseE, argName) && isSafeCtorDefaultExpr(thenE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(thenE));
+						} else if (isNullConst(l) && isLocalNamed(r, argName) && isLocalNamed(elseE, argName) && isSafeCtorDefaultExpr(thenE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(thenE));
+						} else {
+							null;
+						}
+					case EBinOp(BONotEq, l, r):
+						if (isLocalNamed(l, argName) && isNullConst(r) && isLocalNamed(thenE, argName) && isSafeCtorDefaultExpr(elseE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(elseE));
+						} else if (isNullConst(l) && isLocalNamed(r, argName) && isLocalNamed(thenE, argName) && isSafeCtorDefaultExpr(elseE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(elseE));
+						} else {
+							null;
+						}
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function unwrapDeclMeta(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: return cur;
+			}
+		}
+	}
+
+	static function isLocalNamed(e:IrExpr, name:String):Bool {
+		return switch (unwrapDeclMeta(e).kind) {
+			case ELocal(v): v.name == name;
+			case _: false;
+		};
+	}
+
+	static function isNullConst(e:IrExpr):Bool {
+		return switch (unwrapDeclMeta(e).kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	static function isSafeCtorDefaultExpr(e:IrExpr):Bool {
+		var cur = unwrapDeclMeta(e);
+		return switch (cur.kind) {
+			case EConst(_): true;
+			case EField(target, _, _):
+				switch (unwrapDeclMeta(target).kind) {
+					case ETypeExpr(_): true;
+					case _: false;
+				}
+			case ETypeExpr(_): true;
+			case ENew(_, _, newArgs) if (newArgs.length == 0): true;
+			case EUnOp(_, _, inner): isSafeCtorDefaultExpr(inner);
+			case _: false;
+		};
 	}
 
 	function decodeBoundaryBody(cls:IrClassDecl, f:SwiftMethodEntry, depth:Int):Array<String> {
@@ -1271,6 +1479,13 @@ class SwiftDecl {
 	// ------------------------------------------------------------------
 
 	public function enumDecl(en:IrEnumDecl):String {
+		if (en.fullName == "std.UStringFault" && en.ctors.length == 0) {
+			return [
+				"public enum UStringFault: Equatable {",
+				"    case invalidCodePoint(Int32)",
+				"}"
+			].join("\n");
+		}
 		if (en.fullName == "std.FsError" && en.ctors.length == 0) {
 			return [
 				"public enum FsError: Equatable {",

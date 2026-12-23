@@ -59,7 +59,7 @@ class SwiftType {
 			return false;
 		}
 		return switch (IrQueries.follow(t, symtab)) {
-			case TFn(args, ret): isThrowingThunkType(args.length, ret, symtab);
+			case TFn(args, ret): stdResultParams(ret, symtab) != null || isThrowingThunkType(args.length, ret, symtab);
 			case _: false;
 		};
 	}
@@ -268,14 +268,17 @@ class SwiftType {
 			case "haxe.io.BytesBuffer":
 				imports.runtime("BytesBuffer");
 				"BytesBuffer";
+			case "haxe.ds.Map", "Map" if (params.length == 2):
+				"[" + of(params[0]) + ": " + of(params[1]) + "]";
 			case "std.HashMap" if (params.length == 2):
 				"[" + of(params[0]) + ": " + of(params[1]) + "]";
 			case "std.SortedMap" if (params.length == 2):
 				imports.runtime("SortedMapTable");
-				"SortedMapTable<" + of(params[0]) + ", " + of(IrQueries.unwrapNull(params[1], view.symtab)) + ">";
+				"SortedMapTable<" + of(params[0]) + ", " + of(params[1]) + ">";
 			case "std.SortedMapBuilder" if (params.length == 2):
 				imports.runtime("SortedMapTableBuilder");
-				"SortedMapTableBuilder<" + of(params[0]) + ", " + of(IrQueries.unwrapNull(params[1], view.symtab)) + ">";
+				var vRes = stdResultParams(params[1], view.symtab);
+				"SortedMapTableBuilder<" + of(params[0]) + ", " + of(vRes != null ? vRes.ok : params[1]) + ">";
 			case "std.SortedSet" if (params.length == 1):
 				imports.runtime("SortedSetTable");
 				"SortedSetTable<" + of(params[0]) + ">";
@@ -596,7 +599,7 @@ class SwiftType {
 		if (t == null) {
 			return false;
 		}
-		return switch (IrQueries.follow(t, view.symtab)) {
+		return switch (IrQueries.follow(IrQueries.unwrapNull(t, view.symtab), view.symtab)) {
 			case TClass(fullName, _):
 				switch (fullName) {
 					case "String" | "std.StringBuf" | "StringBuf" | "Array" | "haxe.io.Bytes":

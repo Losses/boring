@@ -154,6 +154,11 @@ open class BoringException: Error, @unchecked Sendable {
         self.message = message
         self.cause = cause
     }
+
+    public init(_ message: [UInt16], cause: BoringException? = nil) {
+        self.message = String(decoding: message, as: UTF16.self)
+        self.cause = cause
+    }
 }
 
 nonisolated(unsafe) public var boringCaptureStack: Bool = false
@@ -557,6 +562,16 @@ public enum UString {
         }
         return out
     }
+
+    public static func fromCodePoint(_ code: Int32) -> BoringResult<[UInt16], UStringFault> {
+        if code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) {
+            return .err(.invalidCodePoint(code))
+        }
+        if let scalar = Unicode.Scalar(UInt32(code)) {
+            return .ok(Array(String(scalar).utf16))
+        }
+        return .err(.invalidCodePoint(code))
+    }
 }
 ';
 
@@ -853,6 +868,211 @@ extension ReadOnlyArray: Equatable where Element: Equatable {
 
 extension Array {
     public func toMutableArray() -> BoringArray<Element> { return BoringArray(self) }
+}
+
+public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
+    if let x = a as? Int32, let y = b as? Int32 {
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? [UInt16], let y = b as? [UInt16] {
+        return boringSortedCompareStrings(x, y)
+    }
+    if let x = a as? Double, let y = b as? Double {
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? Bool, let y = b as? Bool {
+        return x == y ? 0 : (x ? 1 : -1)
+    }
+    return 0
+}
+
+public func boringSortedCompareStrings(_ x: [UInt16], _ y: [UInt16]) -> Int32 {
+    let limit = Swift.min(x.count, y.count)
+    var i = 0
+    while i < limit {
+        if x[i] < y[i] { return -1 }
+        if x[i] > y[i] { return 1 }
+        i += 1
+    }
+    return x.count < y.count ? -1 : (x.count > y.count ? 1 : 0)
+}
+
+extension Int64 {
+    public var low: Int32 { return Int32(truncatingIfNeeded: self) }
+    public static func ofInt(_ v: Int32) -> Int64 { return Int64(v) }
+    public static func add(_ a: Int64, _ b: Int64) -> Int64 { return a &+ b }
+    public static func sub(_ a: Int64, _ b: Int64) -> Int64 { return a &- b }
+    public static func shl(_ a: Int64, _ b: Int32) -> Int64 { return a &<< Int64(b) }
+    public static func ushr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) &>> UInt64(b)) }
+    public static func gte(_ a: Int64, _ b: Int64) -> Bool { return a >= b }
+}
+
+public final class SortedMapTable<K, V> {
+    public let keys: [K]
+    public let values: [V]
+    private let compare: ((K, K) -> Int32)?
+
+    public init(_ keys: [K] = [], _ values: [V] = [], _ compare: ((K, K) -> Int32)? = nil) {
+        self.keys = keys
+        self.values = values
+        self.compare = compare
+    }
+
+    private func indexOfKey(_ key: K) -> Int? {
+        let cmp = compare ?? boringSortedCompare
+        var i = 0
+        while i < keys.count {
+            if cmp(keys[i], key) == 0 { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    public func size() -> Int32 { return Int32(keys.count) }
+    public func has(_ key: K) -> Bool { return indexOfKey(key) != nil }
+    public func get(_ key: K) -> V? {
+        if let idx = indexOfKey(key) { return values[idx] }
+        return nil
+    }
+    public func keyAt(_ index: Int32) -> K { return keys[Int(index)] }
+    public func valueAt(_ index: Int32) -> V { return values[Int(index)] }
+}
+
+extension SortedMapTable: Equatable where K: Equatable, V: Equatable {
+    public static func == (lhs: SortedMapTable<K, V>, rhs: SortedMapTable<K, V>) -> Bool {
+        return lhs.keys == rhs.keys && lhs.values == rhs.values
+    }
+}
+
+extension SortedMapTable: Hashable where K: Hashable, V: Hashable {
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(keys)
+        hasher.combine(values)
+    }
+}
+
+public final class SortedMapTableBuilder<K, V> {
+    private var keys: [K] = []
+    private var values: [V] = []
+    private let compare: ((K, K) -> Int32)?
+
+    public init(_ compare: ((K, K) -> Int32)? = nil) {
+        self.compare = compare
+    }
+
+    private func indexOfKey(_ key: K) -> Int? {
+        let cmp = compare ?? boringSortedCompare
+        var i = 0
+        while i < keys.count {
+            if cmp(keys[i], key) == 0 { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    public func put(_ key: K, _ value: V) {
+        let cmp = compare ?? boringSortedCompare
+        if let idx = indexOfKey(key) {
+            values[idx] = value
+            return
+        }
+        var lo = 0
+        var hi = keys.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let c = cmp(keys[mid], key)
+            if c < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        keys.insert(key, at: lo)
+        values.insert(value, at: lo)
+    }
+
+    public func set(_ key: K, _ value: V) {
+        put(key, value)
+    }
+
+    public func get(_ key: K) -> V? {
+        if let idx = indexOfKey(key) { return values[idx] }
+        return nil
+    }
+
+    public func build() -> SortedMapTable<K, V> {
+        return SortedMapTable(keys, values, compare)
+    }
+}
+
+public enum SortedMap {
+    public static func builder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V> {
+        return SortedMapTableBuilder<K, V>(compare)
+    }
+}
+
+public final class SortedSetTable<K: Equatable> {
+    public let keys: [K]
+    private let compare: ((K, K) -> Int32)?
+
+    public init(_ keys: [K] = [], _ compare: ((K, K) -> Int32)? = nil) {
+        self.keys = keys
+        self.compare = compare
+    }
+
+    public func size() -> Int32 { return Int32(keys.count) }
+    public func has(_ key: K) -> Bool { return keys.contains(key) }
+    public func at(_ index: Int32) -> K { return keys[Int(index)] }
+}
+
+extension SortedSetTable: Equatable {
+    public static func == (lhs: SortedSetTable<K>, rhs: SortedSetTable<K>) -> Bool {
+        return lhs.keys == rhs.keys
+    }
+}
+
+extension SortedSetTable: Hashable where K: Hashable {
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(keys)
+    }
+}
+
+public final class SortedSetTableBuilder<K: Equatable> {
+    private var keys: [K] = []
+    private let compare: ((K, K) -> Int32)?
+
+    public init(_ compare: ((K, K) -> Int32)? = nil) {
+        self.compare = compare
+    }
+
+    public func put(_ key: K) {
+        let cmp = compare ?? boringSortedCompare
+        if keys.contains(key) { return }
+        var lo = 0
+        var hi = keys.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let c = cmp(keys[mid], key)
+            if c < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        keys.insert(key, at: lo)
+    }
+
+    public func has(_ key: K) -> Bool { return keys.contains(key) }
+
+    public func build() -> SortedSetTable<K> {
+        return SortedSetTable(keys, compare)
+    }
+}
+
+public enum SortedSet {
+    public static func builder<K: Equatable>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K> {
+        return SortedSetTableBuilder<K>(compare)
+    }
 }
 ';
 

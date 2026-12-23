@@ -176,6 +176,7 @@ class SwiftFallibility {
 				var key = funcKey(module, className, field.name, isStatic);
 				if (SwiftType.isStdResultType(func.retTy, symtab) && resultReturning.indexOf(key) < 0) {
 					resultReturning.push(key);
+					addUnique(getOrCreateDomains(key), RETHROWN);
 				}
 				if (func.body != null) {
 					bodies.push({key: key, body: func.body});
@@ -416,7 +417,7 @@ class SwiftFallibility {
 				if (SwiftType.isThrowingThunkField(subj.ty, fieldName, symtab)) {
 					infect(infections, absorbed, RETHROWN);
 				}
-				var ownerFullName:Null<String> = switch (IrQueries.follow(subj.ty, symtab)) {
+				var ownerFullName:Null<String> = switch (IrQueries.follow(IrQueries.unwrapNull(subj.ty, symtab), symtab)) {
 					case TClass(fullName, _) | TInterface(fullName, _): fullName;
 					case _: null;
 				};

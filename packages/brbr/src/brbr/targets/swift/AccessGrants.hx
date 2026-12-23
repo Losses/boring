@@ -55,6 +55,8 @@ class AccessGrants {
 				return;
 			}
 			switch (IrQueries.follow(u, symtab)) {
+				case TNull(inner):
+					note(inner);
 				case TClass(fullName, params) | TInterface(fullName, params):
 					var cls = symtab.findClass(fullName);
 					if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE)) {

@@ -68,6 +68,15 @@ class SwiftBackendTests {
 		testThrowingResultClosureHeaderUnwrapping();
 		testSuperConstructorInitCall();
 		testExplicitGenericArrayAllocation();
+		testPrivateReturnTypeVisibility();
+		testLocalThrowingClosureCallMarkedTry();
+		testDataClassReadOnlyArrayEquatableHashable();
+		testSortedMapAndSetRuntimeBuilders();
+		testProtocolAnyObjectAndTypeEnumHelpers();
+		testUStringFaultEnumSynthesizesInvalidCodePoint();
+		testLayoutConstraintsInitEmitsDefaults();
+		testBytesSetTracksLocalMutationAsVar();
+		testNonOptionalReturnTernaryFatalErrorTyped();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -328,7 +337,7 @@ class SwiftBackendTests {
 			ERangeFor(iVar, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(5)), TInt(32)), mkExpr(EBlock([]), TVoid)),
 			TVoid
 		));
-		assert(contains(rfor, "for i in 0..<5 {"), "ERangeFor emits Swift half-open range: " + rfor);
+		assert(contains(rfor, "for i in Int32(0)..<5 {"), "ERangeFor emits Swift Int32 half-open range: " + rfor);
 
 		var cond = mkExpr(EConst(ICBool(true)), TBool);
 		var repeatLoop = env.expr.topLevelStatements(mkExpr(EWhile(cond, mkExpr(EBlock([]), TVoid), true), TVoid));
@@ -1186,5 +1195,280 @@ class SwiftBackendTests {
 		var code = sink.get("app/ArrayAlloc.swift");
 		assert(code != null && contains(code, "BoringArray<Int32>()"), "new Array<Int>() emits BoringArray<Int32>()");
 		assert(code != null && contains(code, "BoringArray<[UInt16]>()"), "new Array() with typed whole.ty emits BoringArray<[UInt16]>()");
+	}
+
+	static function testPrivateReturnTypeVisibility():Void {
+		var privCls = mkClass("app.Secret", "Secret", [], []);
+		privCls.typeId = 450;
+		privCls.metaFlags = DeclMetaFlags.PRIVATE;
+		var owner = mkClass("app.Holder", "Holder", [], [
+			mkField("getSecret", TFn([], TNull(TClass("app.Secret", []))), IFKMethod({
+				args: [],
+				retTy: TNull(TClass("app.Secret", [])),
+				body: mkExpr(EReturn(mkExpr(EConst(ICNull), TNull(TClass("app.Secret", [])))), TVoid),
+				span: sp()
+			}), true)
+		]);
+		owner.typeId = 451;
+		owner.declOrder = 1;
+		owner.statics[0].isPublic = false;
+		var prog = mkProgram([mkMod("app.Secret", [IDClass(privCls), IDClass(owner)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Secret.swift");
+		assert(code != null && (contains(code, "fileprivate static func getSecret()") || contains(code, "fileprivate func getSecret()")), "nullable private return type emits fileprivate: " + Std.string(code));
+		assert(code != null && !contains(code, "internal static func getSecret()") && !contains(code, "internal func getSecret()"), "nullable private return type does not emit internal");
+	}
+
+	static function testLocalThrowingClosureCallMarkedTry():Void {
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var resEnum:IrEnumDecl = {
+			fullName: "std.Result",
+			pack: ["std"],
+			name: "Result",
+			typeId: 470,
+			typeParams: [],
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			ctors: [
+				{
+					name: "Ok",
+					index: 0,
+					args: [mkVar(471, "v", TInt(32))],
+					ty: TFn([{name: "v", ty: TInt(32), isOptional: false}], resTy),
+					declOrder: 0,
+					span: sp()
+				},
+				{
+					name: "Err",
+					index: 1,
+					args: [mkVar(472, "e", TString)],
+					ty: TFn([{name: "e", ty: TString, isOptional: false}], resTy),
+					declOrder: 1,
+					span: sp()
+				}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var fnVar = mkVar(473, "finish", TFn([], TInt(32)));
+		var fnBody = mkExpr(EFunction({
+			args: [],
+			retTy: resTy,
+			body: mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.Result"), resTy), "Ok", true), TFn([], resTy)), [mkExpr(EConst(ICInt(1)), TInt(32))]), resTy)), TVoid),
+			span: sp()
+		}), TFn([], resTy));
+		var holder = mkClass("app.LocalThrow", "LocalThrow", [], [
+			mkField("work", TFn([], TInt(32)), IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([
+					mkExpr(EVar(fnVar, fnBody), TVoid),
+					mkExpr(EReturn(mkExpr(ECall(mkExpr(ELocal(fnVar), TFn([], TInt(32))), []), TInt(32))), TVoid)
+				]), TVoid),
+				span: sp()
+			}), true)
+		]);
+		holder.typeId = 474;
+		var prog = mkProgram([mkMod("std.Result", [IDEnum(resEnum)]), mkMod("app.LocalThrow", [IDClass(holder)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/LocalThrow.swift");
+		assert(code != null && contains(code, "return try finish()"), "call to local throwing closure is marked with try: " + Std.string(code));
+	}
+
+	static function testDataClassReadOnlyArrayEquatableHashable():Void {
+		var roCls = mkClass("std.ReadOnlyArray", "ReadOnlyArray", [], []);
+		roCls.typeId = 479;
+		roCls.typeParams = [{name: "T", ownerId: 479, constraints: []}];
+		var roStr = TClass("std.ReadOnlyArray", [TString]);
+		var dc = mkClass("app.StyleKey", "StyleKey", [
+			mkField("families", roStr, IFKVar(false, true), false, true)
+		], []);
+		dc.typeId = 480;
+		dc.metaFlags = DeclMetaFlags.DATA_CLASS;
+		dc.ctor = mkField("new", TFn([{name: "families", ty: roStr, isOptional: false}], TVoid), IFKMethod({
+			args: [mkVar(481, "families", roStr)],
+			retTy: TVoid,
+			body: null,
+			span: sp()
+		}), false);
+		var prog = mkProgram([mkMod("std.ReadOnlyArray", [IDClass(roCls)]), mkMod("app.StyleKey", [IDClass(dc)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/StyleKey.swift");
+		assert(code != null && contains(code, "public final class StyleKey: Equatable, Hashable"), "data class with ReadOnlyArray field conforms to Equatable, Hashable: " + Std.string(code));
+		assert(code != null && contains(code, "public func hash(into hasher: inout Hasher)"), "data class with ReadOnlyArray field emits hash(into:)");
+	}
+
+	static function testSortedMapAndSetRuntimeBuilders():Void {
+		var rt = SwiftRuntime.ARRAY_SOURCE;
+		assert(contains(rt, "public final class SortedMapTableBuilder<K, V>"), "runtime emits SortedMapTableBuilder<K, V>");
+		assert(contains(rt, "public final class SortedSetTableBuilder<K: Equatable>"), "runtime emits SortedSetTableBuilder<K: Equatable>");
+		assert(contains(rt, "public final class SortedMapTable<K, V>"), "runtime emits SortedMapTable<K, V>");
+		assert(contains(rt, "public final class SortedSetTable<K: Equatable>"), "runtime emits SortedSetTable<K: Equatable>");
+	}
+
+	static function testProtocolAnyObjectAndTypeEnumHelpers():Void {
+		var iface = mkClass("app.Renderer", "Renderer", [], []);
+		iface.typeId = 490;
+		iface.metaFlags = DeclMetaFlags.INTERFACE;
+		var prog = mkProgram([mkMod("app.Renderer", [IDInterface(iface)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Renderer.swift");
+		assert(code != null && contains(code, "public protocol Renderer: AnyObject"), "Swift interface emits : AnyObject: " + Std.string(code));
+		assert(code != null && !contains(code, "protocol Renderer {"), "Swift interface does not omit AnyObject constraint");
+	}
+
+	static function testUStringFaultEnumSynthesizesInvalidCodePoint():Void {
+		var en:bir.IrEnumDecl = {
+			typeId: 800,
+			fullName: "std.UStringFault",
+			pack: ["std"],
+			name: "UStringFault",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [],
+			declOrder: 0,
+			span: sp()
+		};
+		var prog = mkProgram([mkMod("std.UStringFault", [IDEnum(en)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("std/UStringFault.swift");
+		assert(code != null && contains(code, "case invalidCodePoint(Int32)"), "std.UStringFault synthesizes invalidCodePoint(Int32): " + Std.string(code));
+	}
+
+	static function testLayoutConstraintsInitEmitsDefaults():Void {
+		var mwArg = mkVar(801, "maxWidth", TFloat(FRValue));
+		var mhArg = mkVar(802, "maxHeight", TFloat(FRValue));
+		var mlArg = mkVar(803, "maxLines", TInt(32));
+		var ctorBody = mkExpr(EBlock([]), TVoid);
+		var ctor = mkField("new", TFn([
+			{name: "maxWidth", ty: TFloat(FRValue), isOptional: false},
+			{name: "maxHeight", ty: TFloat(FRValue), isOptional: false},
+			{name: "maxLines", ty: TInt(32), isOptional: false}
+		], TVoid), IFKMethod({
+			args: [mwArg, mhArg, mlArg],
+			retTy: TVoid,
+			body: ctorBody,
+			span: sp()
+		}), false);
+		var fMw = mkVar(805, "maxWidth", TFloat(FRValue));
+		var fMh = mkVar(806, "maxHeight", TNull(TFloat(FRValue)));
+		var fMl = mkVar(807, "maxLines", TNull(TInt(32)));
+		var hLocal = mkVar(808, "h", TFloat(FRValue));
+		var lLocal = mkVar(809, "l", TInt(32));
+		var hInit = mkExpr(EIf(
+			mkExpr(EBinOp(BOEq, mkExpr(ELocal(fMh), fMh.ty), mkExpr(EConst(ICNull), fMh.ty)), TBool),
+			mkExpr(EField(mkExpr(ETypeExpr("Math"), TClass("Math", [])), "POSITIVE_INFINITY", true), TFloat(FRValue)),
+			mkExpr(ELocal(fMh), fMh.ty)
+		), TFloat(FRValue));
+		var lInit = mkExpr(EIf(
+			mkExpr(EBinOp(BOEq, mkExpr(ELocal(fMl), fMl.ty), mkExpr(EConst(ICNull), fMl.ty)), TBool),
+			mkExpr(EConst(ICInt(2147483647)), TInt(32)),
+			mkExpr(ELocal(fMl), fMl.ty)
+		), TInt(32));
+		var boxTy = TClass("app.BoxConstraints", []);
+		var factoryBody = mkExpr(EBlock([
+			mkExpr(EVar(hLocal, hInit), TVoid),
+			mkExpr(EVar(lLocal, lInit), TVoid),
+			mkExpr(EReturn(mkExpr(ENew("app.BoxConstraints", [], [
+				mkExpr(ELocal(fMw), fMw.ty),
+				mkExpr(ELocal(hLocal), hLocal.ty),
+				mkExpr(ELocal(lLocal), lLocal.ty)
+			]), boxTy)), TVoid)
+		]), TVoid);
+		var createFactory = mkField("create", TFn([
+			{name: "maxWidth", ty: TFloat(FRValue), isOptional: false},
+			{name: "maxHeight", ty: TNull(TFloat(FRValue)), isOptional: true},
+			{name: "maxLines", ty: TNull(TInt(32)), isOptional: true}
+		], boxTy), IFKMethod({
+			args: [fMw, fMh, fMl],
+			retTy: boxTy,
+			body: factoryBody,
+			span: sp()
+		}), true);
+		var mathCls = mkClass("Math", "Math", [], []);
+		mathCls.typeId = 800;
+		var cls = mkClass("app.BoxConstraints", "BoxConstraints", [], [createFactory]);
+		cls.typeId = 804;
+		cls.ctor = ctor;
+		var prog = mkProgram([mkMod("Math", [IDClass(mathCls)]), mkMod("app.BoxConstraints", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/BoxConstraints.swift");
+		assert(code != null && contains(code, "public init(_ maxWidth: Double, _ maxHeight: Double = Double.infinity, _ maxLines: Int32 = 2147483647)"), "BoxConstraints.init emits factory-inferred default args: " + Std.string(code));
+	}
+
+	static function testBytesSetTracksLocalMutationAsVar():Void {
+		var bytesTy = TClass("haxe.io.Bytes", []);
+		var bufVar = mkVar(810, "corrupted", bytesTy);
+		var initCall = mkExpr(ENew("haxe.io.Bytes", [], []), bytesTy);
+		var setField = mkExpr(EField(mkExpr(ELocal(bufVar), bytesTy), "set", false), TFn([
+			{name: "pos", ty: TInt(32), isOptional: false},
+			{name: "v", ty: TInt(32), isOptional: false}
+		], TVoid));
+		var setCall = mkExpr(ECall(setField, [mkExpr(EConst(ICInt(3)), TInt(32)), mkExpr(EConst(ICInt(88)), TInt(32))]), TVoid);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(bufVar, initCall), TVoid),
+			setCall
+		]), TVoid);
+		var fn = mkField("mutateBytes", TFn([], TVoid), IFKMethod({
+			args: [],
+			retTy: TVoid,
+			body: body,
+			span: sp()
+		}), true);
+		var bytesCls = mkClass("haxe.io.Bytes", "Bytes", [], []);
+		bytesCls.typeId = 812;
+		var cls = mkClass("app.BytesMut", "BytesMut", [], [fn]);
+		cls.typeId = 811;
+		var prog = mkProgram([mkMod("haxe.io.Bytes", [IDClass(bytesCls)]), mkMod("app.BytesMut", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/BytesMut.swift");
+		assert(code != null && contains(code, "var corrupted ="), "Bytes.set marks local as var: " + Std.string(code));
+	}
+
+	static function testNonOptionalReturnTernaryFatalErrorTyped():Void {
+		var itemTy = TClass("app.Item", []);
+		var itemVar = mkVar(820, "f", TNull(itemTy));
+		var nVar = mkVar(821, "n", TInt(32));
+		var cond = mkExpr(EBinOp(BOEq, mkExpr(ELocal(nVar), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TBool);
+		var tern = mkExpr(EIf(cond, mkExpr(ELocal(itemVar), TNull(itemTy)), mkExpr(EConst(ICNull), TNull(itemTy))), itemTy);
+		var body = mkExpr(EReturn(tern), TVoid);
+		var fn = mkField("pickOne", TFn([
+			{name: "n", ty: TInt(32), isOptional: false},
+			{name: "f", ty: TNull(itemTy), isOptional: false}
+		], itemTy), IFKMethod({
+			args: [nVar, itemVar],
+			retTy: itemTy,
+			body: body,
+			span: sp()
+		}), true);
+		var itemCls = mkClass("app.Item", "Item", [], []);
+		itemCls.typeId = 822;
+		var cls = mkClass("app.Picker", "Picker", [], [fn]);
+		cls.typeId = 823;
+		var prog = mkProgram([mkMod("app.Item", [IDClass(itemCls)]), mkMod("app.Picker", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Picker.swift");
+		assert(code != null && contains(code, "() -> Item in Swift.fatalError(\"unreachable nil\")"), "non-optional return ternary types fatalError closure: " + Std.string(code));
 	}
 }

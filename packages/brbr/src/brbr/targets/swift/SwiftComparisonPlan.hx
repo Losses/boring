@@ -275,13 +275,18 @@ private class SwiftPlanBuilder {
 				} else if (fullName == "Bool" || fullName == "StdTypes.Bool") {
 					SwiftOperationReady(SwiftBooleanOrder);
 				} else {
-					planType(underlying, path, owner);
+					var absDecl = symtab.findAbstract(fullName);
+					if (absDecl != null && SwiftType.isValueTypeAbstract(absDecl)) {
+						SwiftOperationReady(SwiftIntegerOrder);
+					} else {
+						planType(underlying, path, owner);
+					}
 				}
 			case TClass(fullName, params):
-				if (fullName == "String") {
+				if (fullName == "String" || fullName == "std.String") {
 					addDependency(owner, "compareUnitOrder");
 					SwiftOperationReady(SwiftUtf16StringOrder);
-				} else if (fullName == "Array" && params.length == 1) {
+				} else if ((fullName == "Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray") && params.length == 1) {
 					switch (planType(params[0], path + "_element", owner)) {
 						case SwiftOperationReady(selected): SwiftOperationReady(SwiftLexicographic(selected));
 						case SwiftOperationFailed(reason, sourceType): SwiftOperationFailed(reason, sourceType);
