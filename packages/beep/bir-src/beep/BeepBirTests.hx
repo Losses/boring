@@ -1,0 +1,362 @@
+package beep;
+
+import beep.Ast.ModuleDecl;
+import beep.BeepBirEmitter;
+import beep.Lexer;
+import beep.Parser;
+import bir.BirCodec;
+import bir.BirVerify;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.BirResult;
+import brbr.host.HostIo;
+import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitSink;
+import brbr.pipeline.Pipeline;
+import brbr.targets.dart.DartCompiler;
+import brbr.targets.kotlin.KotlinCompiler;
+import brbr.targets.rust.RustCompiler;
+import brbr.targets.swift.SwiftCompiler;
+import brbr.targets.ts.TsCompiler;
+
+/**
+ * Behavior-named verification suite for non-async Beep -> BIR -> brbr multi-target lowering.
+ * Covers:
+ * - BirVerify.verifyProgram with 0 errors
+ * - BirCodec.encodeProgram -> decodeProgram round-trip
+ * - Structured diagnostics for out-of-scope async/flow/island/graph constructs
+ * - 5-target brbr emission (ts, dart, kotlin, swift, rust) with 0 errors and 0 warnings
+ */
+class BeepBirTests {
+	static var passed:Int = 0;
+	static var failed:Int = 0;
+
+	public static function main():Void {
+		checkFunctionsAndArithmetic();
+		checkRecordsAndMethods();
+		checkEnumsAndPatternMatching();
+		checkInterfacesImplsAndAliases();
+		checkLoopsArraysAndStrings();
+		checkCastsClosuresAndExterns();
+		checkAsyncFlowDiagnosticsRejected();
+		checkIslandAndGraphDiagnosticsRejected();
+		checkFiveTargetEmissionAndTsDiskOutput();
+
+		HostIo.printLine("BeepBirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		if (failed > 0) {
+			#if sys
+			Sys.exit(1);
+			#else
+			throw "BeepBirTests failed: " + Std.string(failed);
+			#end
+		}
+	}
+
+	static function assert(cond:Bool, label:String):Void {
+		if (cond) {
+			passed = passed + 1;
+		} else {
+			failed = failed + 1;
+			HostIo.printLine("FAIL: " + label);
+		}
+	}
+
+	static function parseBeep(name:String, src:String):Null<ModuleDecl> {
+		var lexRes = Lexer.tokenize(name, src);
+		var toks:Null<Array<beep.Lexer.Token>> = null;
+		switch (lexRes) {
+			case Ok(t): toks = t;
+			case Err(e):
+				assert(false, name + " lex error: " + e.message);
+				return null;
+		}
+		if (toks == null) return null;
+		var parseRes = Parser.parse(toks, name);
+		switch (parseRes) {
+			case Ok(m): return m;
+			case Err(e):
+				assert(false, name + " parse error: " + e.message);
+				return null;
+		}
+	}
+
+	static function compileAndVerify(name:String, modName:String, src:String):Null<IrProgram> {
+		var mod = parseBeep(name, src);
+		if (mod == null) return null;
+		var emitted = BeepBirEmitter.emitModuleNamed(mod, modName, name);
+		if (emitted.program == null || emitted.errors.length > 0) {
+			assert(false, name + " emit errors: " + emitted.errors.join("; "));
+			return null;
+		}
+		var prog = emitted.program;
+		switch (BirVerify.verifyProgram(prog)) {
+			case Ok(summary):
+				assert(summary.declCount > 0, name + " BirVerify has decls (" + Std.string(summary.declCount) + ")");
+			case Err(msg):
+				assert(false, name + " BirVerify error: " + msg);
+				return null;
+		}
+		var encoded = BirCodec.encodeProgram(prog);
+		assert(encoded.length > 0, name + " BirCodec.encodeProgram non-empty");
+		switch (BirCodec.decodeProgram(encoded)) {
+			case Ok(decoded):
+				switch (BirVerify.verifyProgram(decoded)) {
+					case Ok(ds):
+						assert(ds.moduleCount == prog.modules.length, name + " round-trip moduleCount matches");
+					case Err(vmsg):
+						assert(false, name + " decoded BirVerify error: " + vmsg);
+						return null;
+				}
+			case Err(dmsg):
+				assert(false, name + " BirCodec.decodeProgram error: " + dmsg);
+				return null;
+		}
+		return prog;
+	}
+
+	static function checkFunctionsAndArithmetic():Void {
+		var src = [
+			"const BASE: Int = 10",
+			"fn add(a: Int, b: Int) -> Int {",
+			"  return a + b",
+			"}",
+			"fn compute(x: Int) -> Int {",
+			"  let y = add(x, BASE)",
+			"  if y > 20 {",
+			"    return y * 2",
+			"  } else {",
+			"    return y - 1",
+			"  }",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("arith.beep", "demo.Arith", src);
+		assert(prog != null, "arith.beep lowered and round-tripped");
+	}
+
+	static function checkRecordsAndMethods():Void {
+		var src = [
+			"record Point {",
+			"  x: Int,",
+			"  y: Int,",
+			"  fn manhattan(self) -> Int {",
+			"    return self.x + self.y",
+			"  }",
+			"}",
+			"fn makeSum(a: Int, b: Int) -> Int {",
+			"  let p = Point { x: a, y: b }",
+			"  return p.manhattan()",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("record.beep", "demo.Geom", src);
+		assert(prog != null, "record.beep lowered and round-tripped");
+	}
+
+	static function checkEnumsAndPatternMatching():Void {
+		var src = [
+			"enum Color {",
+			"  Red,",
+			"  Green,",
+			"  Blue",
+			"}",
+			"enum Shape {",
+			"  Dot,",
+			"  Circle(Int),",
+			"  Box { w: Int, h: Int }",
+			"}",
+			"fn area(s: Shape) -> Int {",
+			"  match s {",
+			"    Shape.Dot => 0,",
+			"    Shape.Circle(r) => r * r,",
+			"    Shape.Box { w, h } => w * h",
+			"  }",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("enum.beep", "demo.Shapes", src);
+		assert(prog != null, "enum.beep lowered and round-tripped");
+	}
+
+	static function checkInterfacesImplsAndAliases():Void {
+		var src = [
+			"type Score = Int",
+			"interface Measurable {",
+			"  fn size(self) -> Int",
+			"}",
+			"record Item {",
+			"  len: Int",
+			"}",
+			"impl Measurable for Item {",
+			"  fn size(self) -> Int {",
+			"    return self.len",
+			"  }",
+			"}",
+			"fn checkSize(n: Int) -> Score {",
+			"  let it = Item { len: n }",
+			"  return it.size()",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("iface.beep", "demo.Iface", src);
+		assert(prog != null, "iface.beep lowered and round-tripped");
+	}
+
+	static function checkLoopsArraysAndStrings():Void {
+		var src = [
+			"fn sumRange(n: Int) -> Int {",
+			"  var total = 0",
+			"  for i in 0..n {",
+			"    total += i",
+			"  }",
+			"  var k = 0",
+			"  while k < 3 {",
+			"    total += k",
+			"    k += 1",
+			"  }",
+			"  let arr = [1, 2, 3]",
+			"  return total + arr[0]",
+			"}",
+			"fn greet(name: String) -> String {",
+			"  return \"hello \" + name",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("loops.beep", "demo.Loops", src);
+		assert(prog != null, "loops.beep lowered and round-tripped");
+	}
+
+	static function checkCastsClosuresAndExterns():Void {
+		var src = [
+			"extern fn hostLog(msg: String) -> Unit",
+			"fn castNum(x: Int) -> Float {",
+			"  return x as Float",
+			"}",
+			"fn applyTwice(x: Int) -> Int {",
+			"  let inc = fn(n: Int) -> Int { return n + 1 }",
+			"  return inc(inc(x))",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("src/misc.beep", "demo.Misc", src);
+		assert(prog != null, "misc.beep lowered and round-tripped");
+	}
+
+	static function expectRejected(name:String, src:String, expectedCode:String):Void {
+		var mod = parseBeep(name, src);
+		if (mod == null) return;
+		var emitted = BeepBirEmitter.emitModuleNamed(mod, "demo.Reject", name);
+		assert(emitted.program == null, name + " returns null program");
+		assert(emitted.errors.length > 0, name + " emits non-empty errors");
+		var foundCode = false;
+		var i = 0;
+		while (i < emitted.diagnostics.length) {
+			if (emitted.diagnostics[i].code == expectedCode) {
+				foundCode = true;
+			}
+			i = i + 1;
+		}
+		assert(foundCode, name + " emits diagnostic code " + expectedCode + " (got: " + emitted.errors.join("; ") + ")");
+	}
+
+	static function checkAsyncFlowDiagnosticsRejected():Void {
+		expectRejected(
+			"flow_fn.beep",
+			"flow fn work() -> Int { return 1 }",
+			"UNSUPPORTED_ASYNC_FLOW"
+		);
+		expectRejected(
+			"await_expr.beep",
+			"fn bad(x: Int) -> Int { return await x }",
+			"UNSUPPORTED_ASYNC_AWAIT"
+		);
+		expectRejected(
+			"checkpoint_stmt.beep",
+			"fn bad() -> Unit { checkpoint \"p1\" }",
+			"UNSUPPORTED_ASYNC_CHECKPOINT"
+		);
+		expectRejected(
+			"emit_stmt.beep",
+			"fn bad(x: Int) -> Unit { out <- x }",
+			"UNSUPPORTED_ASYNC_EMIT"
+		);
+	}
+
+	static function checkIslandAndGraphDiagnosticsRejected():Void {
+		expectRejected(
+			"island_decl.beep",
+			"island Worker { state { count: Int } }",
+			"UNSUPPORTED_ASYNC_ISLAND"
+		);
+		expectRejected(
+			"graph_decl.beep",
+			"graph Pipe { a -> b }",
+			"UNSUPPORTED_ASYNC_GRAPH"
+		);
+	}
+
+	static function checkFiveTargetEmissionAndTsDiskOutput():Void {
+		var src = [
+			"record Pair {",
+			"  pub a: Int,",
+			"  pub b: Int",
+			"}",
+			"fn addPair(p: Pair) -> Int {",
+			"  return p.a + p.b",
+			"}",
+			"fn sumTo(n: Int) -> Int {",
+			"  var acc = 0",
+			"  for i in 0..n {",
+			"    acc += i",
+			"  }",
+			"  return acc",
+			"}",
+			"pub fn runProgram() -> Int {",
+			"  let p = Pair { a: 19, b: 23 }",
+			"  return addPair(p) + sumTo(5)",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("src/app.beep", "BeepDemo", src);
+		if (prog == null) return;
+
+		var targets = [
+			TsCompiler.backend(),
+			DartCompiler.backend(),
+			KotlinCompiler.backend(),
+			SwiftCompiler.backend(),
+			RustCompiler.backend()
+		];
+		var ti = 0;
+		while (ti < targets.length) {
+			var backend = targets[ti];
+			var outDir = backend.name == "ts" ? "/tmp/brbr-beep-bir" : "/tmp/brbr-beep-" + backend.name;
+			var ctx = new CompileContext({targetName: backend.name, outDir: outDir, sourceRoots: ["src"]});
+			if (backend.name == "kotlin") {
+				ctx.setDefine("runtime-import", "boring.runtime");
+			}
+			var sink = new EmitSink();
+			var res = Pipeline.runToSink(prog, ctx, [], backend, sink);
+			var diagMsgs:Array<String> = [];
+			var di = 0;
+			while (di < ctx.diagnostics.length) {
+				diagMsgs.push(ctx.diagnostics[di].message);
+				di = di + 1;
+			}
+			assert(res.ok, "target " + backend.name + " Pipeline.runToSink ok: " + res.failureReason + (diagMsgs.length > 0 ? " [" + diagMsgs.join("; ") + "]" : ""));
+			assert(res.errorCount == 0, "target " + backend.name + " errorCount == 0 (got " + Std.string(res.errorCount) + ")");
+			assert(res.warningCount == 0, "target " + backend.name + " warningCount == 0 (got " + Std.string(res.warningCount) + ")");
+			assert(res.emittedCount > 0, "target " + backend.name + " emittedCount > 0");
+			var paths = sink.sortedPaths();
+			var nonEmpty = false;
+			var pi = 0;
+			while (pi < paths.length) {
+				var content = sink.get(paths[pi]);
+				if (content != null && content.length > 0) {
+					nonEmpty = true;
+				}
+				pi = pi + 1;
+			}
+			assert(nonEmpty, "target " + backend.name + " emitted non-empty code");
+
+			if (backend.name == "ts") {
+				var diskCtx = new CompileContext({targetName: "ts", outDir: "/tmp/brbr-beep-bir", sourceRoots: ["src"]});
+				var diskRes = Pipeline.run(prog, diskCtx, [], backend, true);
+				assert(diskRes.ok && diskRes.flushedCount > 0, "ts flushed to /tmp/brbr-beep-bir (" + Std.string(diskRes.flushedCount) + " files)");
+			}
+			ti = ti + 1;
+		}
+	}
+}
