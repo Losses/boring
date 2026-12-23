@@ -693,16 +693,40 @@ class RustOwnershipSummary {
 		}
 		final mutatedParams:Array<String> = [];
 		final forwardedEdges:Array<ForwardedArgListEntry> = [];
+		final vecElemAliasParams:Array<{localId:Int, rootName:String}> = [];
 		var selfMutated = false;
 		final selfCallEdges:Array<Int> = [];
 		final selfCallSeen:Array<String> = [];
 
 		function walk(e:IrExpr):Void {
 			switch (e.kind) {
+				case EVar(v, init) if (init != null):
+					switch (stripDecorations(init).kind) {
+						case EArray(arrExpr, _):
+							final arrRoot = rootLocalName(arrExpr);
+							if (arrRoot != null) {
+								vecElemAliasParams.push({localId: v.id, rootName: arrRoot});
+							}
+						case _:
+					}
 				case EBinOp(BOAssign | BOAssignOp(_), l, _):
 					final r = rootLocalName(l);
 					if (r != null) {
 						addUnique(mutatedParams, r);
+					}
+					switch (stripDecorations(l).kind) {
+						case EField(fTarget, _, false):
+							switch (stripDecorations(fTarget).kind) {
+								case ELocal(lv):
+									for (a in vecElemAliasParams) {
+										if (a.localId == lv.id) {
+											addUnique(mutatedParams, a.rootName);
+											break;
+										}
+									}
+								case _:
+							}
+						case _:
 					}
 					if (!selfMutated && ownFieldRoot(l)) {
 						selfMutated = true;

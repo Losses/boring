@@ -1379,6 +1379,11 @@ class RustExpr {
 				var innerTy = innerNonNull(notNullVar.ty);
 				var targetTy = expectedTy != null && !isNullType(expectedTy) ? expectedTy : innerTy;
 				var elseText = coerceExpr(elseB, targetTy);
+				switch (stripWrap(elseB).kind) {
+					case ELocal(elv) if (!isTypeCopy(elv.ty) && !StringTools.endsWith(elseText, ".clone()") && !StringTools.startsWith(elseText, "Some(")):
+						elseText = elseText + ".clone()";
+					case _:
+				}
 				var someArm = "__v.clone()";
 				if (isReadOnlyArrayType(targetTy)) {
 					imports.requireType("std.ReadOnlyArray", "SharedSlice");
@@ -3079,7 +3084,7 @@ class RustExpr {
 		renderingAssignTargetReceiver = false;
 		var indexText = emitNonOptionOperand(index);
 		renderingAssignTargetReceiver = prevRecv;
-		var idxExpr = isUsizeText(indexText) ? indexText : RustConversions.indexUsize(indexText);
+		var idxExpr = emitArrayIndexExpr(index, indexText);
 		var targetIsOptField = receiverChainHasOption(target);
 		var vecPath = (targetIsOptField || renderingAssignTargetReceiver) ? null : RustPlaceBorrow.ownedVecFieldIndexPath(placeBorrowHost(), target);
 		var base = vecPath != null
@@ -3344,7 +3349,7 @@ class RustExpr {
 											if (StringTools.startsWith(readExpr, staticName + ".with(|__ta| __ta.borrow().clone())")) {
 												var sfTypeStr = types.of(sf.ty);
 												var isNullBacked = RustDecl.isNullBackedPlainClassStatic(sf, sfTypeStr);
-												if (isNullBacked && !StringTools.startsWith(rhsText, "Some(") && rhsText != "None") {
+												if (isNullBacked && !isOptionExpr(rhs) && !StringTools.startsWith(rhsText, "Some(") && rhsText != "None") {
 													rhsText = "Some(" + rhsText + ")";
 												}
 												return "{ let __rhs_value = " + rhsText + "; " + staticName + ".with(|c| *c.borrow_mut() = __rhs_value); }";
@@ -3437,12 +3442,17 @@ class RustExpr {
 				var arrText = emitExpr(arr, false);
 				renderingAssignTargetReceiver = arrPrev;
 				var idxText = emitNonOptionOperand(idx);
-				var idxExpr = isUsizeText(idxText) ? idxText : RustConversions.indexUsize(idxText);
-				var arrIsLocalParam = switch (stripWrap(arr).kind) {
+				var idxExpr = emitArrayIndexExpr(idx, idxText);
+				var arrNode = stripWrap(arr);
+				var arrIsLocalParam = switch (arrNode.kind) {
 					case ELocal(alv): paramVarIds.indexOf(alv.id) >= 0;
 					case _: false;
 				};
-				if (isOwnedVecType(arr.ty) && !isReadOnlyArrayType(arr.ty) && !isOptionExpr(arr) && !arrIsLocalParam && !StringTools.endsWith(arrText, ".clone()")) {
+				var arrIsField = switch (arrNode.kind) {
+					case EField(_, _, false): true;
+					case _: false;
+				};
+				if (isOwnedVecType(arr.ty) && !isReadOnlyArrayType(arr.ty) && !isOptionExpr(arr) && !arrIsLocalParam && !arrIsField && !StringTools.endsWith(arrText, ".clone()")) {
 					var growDefault:Null<String> = if (isNullType(lhs.ty)) {
 						"None";
 					} else if (isIntType(lhs.ty)) {
@@ -5023,7 +5033,7 @@ class RustExpr {
 					default: false;
 				};
 				if (isClosureValue && !isBareClosure) {
-					if (isNullType(callee.ty)) {
+					if (isNullType(callee.ty) || isOptionExpr(callee)) {
 						return "{ let __r = (match " + fnText + " { Some(ref __cb) => __cb.clone(), None => unreachable!() }.borrow_mut())(" + argTexts.join(", ") + "); __r }";
 					}
 					return "{ let __r = (" + fnText + ".borrow_mut())(" + argTexts.join(", ") + "); __r }";
@@ -6677,7 +6687,10 @@ class RustExpr {
 					} else {
 						tText + "[" + start + "..].to_vec()";
 					}
-				case "copy" if (args.length == 0): tText + ".clone()";
+				case "copy" if (args.length == 0):
+					isOptionExpr(target)
+						? "(match &" + tText + " { Some(__v) => __v.clone(), None => unreachable!() })"
+						: tText + ".clone()";
 				case "concat" if (args.length == 1):
 					"{ let mut __c = " + tText + ".to_vec(); __c.extend(" + argTexts[0] + ".clone()); __c }";
 				case "remove" if (args.length == 1):
@@ -7467,6 +7480,11 @@ class RustExpr {
 						} else {
 							emitExpr(f.expr, false);
 						}
+					case EObjectDecl(subTypeId, subFields):
+						usedTargetTy = true;
+						var subTy = isNullType(fTy) ? innerNonNull(fTy) : fTy;
+						var builtObj = emitObjectDecl(subTypeId, subFields, subTy);
+						isNullType(fTy) ? "Some(" + builtObj + ")" : builtObj;
 					case _:
 						emitExpr(f.expr, false);
 				}
@@ -8703,15 +8721,19 @@ class RustExpr {
 				} else {
 					text;
 				}
+			case EIf(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EBlock(_):
+				"(" + text + ")";
+			case _ if (StringTools.startsWith(text, "if ") || StringTools.startsWith(text, "match ")):
+				"(" + text + ")";
 			case _: text;
 		};
 	}
 
 	function emitBitwiseOperand(e:IrExpr):String {
 		var text = emitNonOptionOperand(e);
-		var needsWrap = text.indexOf(" as ") >= 0 || StringTools.startsWith(text, "{");
+		var needsWrap = text.indexOf(" as ") >= 0 || StringTools.startsWith(text, "{") || StringTools.startsWith(text, "if ") || StringTools.startsWith(text, "match ");
 		return switch (stripWrap(e).kind) {
-			case EBinOp(_, _, _): "(" + text + ")";
+			case EBinOp(_, _, _) | EIf(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EBlock(_): "(" + text + ")";
 			case _ if (needsWrap): "(" + text + ")";
 			case _: text;
 		};
@@ -9449,7 +9471,14 @@ class RustExpr {
 	}
 
 	function isUsizeText(text:String):Bool {
-		return StringTools.startsWith(text, "usize::try_from(");
+		return StringTools.startsWith(text, "usize::try_from(") || StringTools.endsWith(text, "usize");
+	}
+
+	function emitArrayIndexExpr(index:IrExpr, indexText:String):String {
+		return switch (stripWrap(index).kind) {
+			case EConst(ICInt(n)) if (n >= 0): Std.string(n) + "usize";
+			case _: isUsizeText(indexText) ? indexText : RustConversions.indexUsize(indexText);
+		};
 	}
 
 	static function indentLines(lines:Array<String>, pad:String):String {

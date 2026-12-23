@@ -2659,7 +2659,10 @@ class RustDecl {
 	}
 
 	public static function isNullBackedPlainClassStatic(field:IrField, typeStr:String):Bool {
-		return isNullInit(field.init) && isPlainClassHandleStaticType(typeStr);
+		return switch (field.kind) {
+			case IFKMethod(_): false;
+			case IFKVar(_, _): isNullInit(field.init) && isPlainClassHandleStaticType(typeStr);
+		};
 	}
 
 	public static function isNonSendStaticType(typeStr:String):Bool {
