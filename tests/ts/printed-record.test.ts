@@ -93,7 +93,7 @@ const mutationTargets: TargetConfig[] = [
   {
     compilerClass: "rustcompiler.Compiler.use()",
     define: "rust-output",
-    file: "boring/printed_record.rs",
+    file: "src/boring/printed_record.rs",
     id: "rust",
     runtimeImport: "crate::runtime",
     signature: "pub fn to_string(&self) -> UString",

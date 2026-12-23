@@ -32,6 +32,7 @@ interface GenerationOptions {
 
 interface CompilerOutcome {
   exitCode: number;
+  stdout: string;
   stderr: string;
 }
 
@@ -63,7 +64,7 @@ function runTsBrbr(options: GenerationOptions): CompilerOutcome {
     outDir: options.tsOutput,
     defines,
   });
-  return { exitCode: result.exitCode, stderr: result.stderr };
+  return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
 function tempTree(label: string): string {
@@ -267,7 +268,7 @@ describe("package shell emission", () => {
         packageShell: "bogus",
       });
       expect(result.exitCode).not.toBe(0);
-      expect(result.stderr).toContain("package-shell accepts emit or none");
+      expect(result.stdout + result.stderr).toContain("package-shell accepts emit or none");
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
       fs.rmSync(path.join(tree, "../boring-shell-invalid-tests"), { recursive: true, force: true });
@@ -288,7 +289,7 @@ describe("package shell emission", () => {
         runtimeImport: "@boring/runtime",
       });
       expect(result.exitCode).not.toBe(0);
-      expect(result.stderr).toContain("package shell requires a relative runtime import");
+      expect(result.stdout + result.stderr).toContain("package shell requires a relative runtime import");
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
       fs.rmSync(path.join(tree, "../boring-shell-byname-tests"), { recursive: true, force: true });

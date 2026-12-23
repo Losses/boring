@@ -43,7 +43,7 @@ const selfTargets: SelfTarget[] = [
   {
     compiler: "rustcompiler.Compiler.use()",
     define: "rust-output",
-    file: "boring/none_draw_kind.rs",
+    file: "src/boring/none_draw_kind.rs",
     id: "rust",
   },
 ];
@@ -150,7 +150,7 @@ test("the sanctioned self-construction static uses each target lane", async () =
     expect(trees.ts).toContain("public static readonly instance: NoneDrawKind = new NoneDrawKind();");
     expect(trees.kotlin).toContain("val instance: NoneDrawKind = NoneDrawKind()");
     expect(trees.swift).toContain("static let instance: NoneDrawKind = NoneDrawKind()");
-    expect(trees.dart).toContain("static final instance = NoneDrawKind();");
+    expect(trees.dart).toMatch(/static final (?:NoneDrawKind )?instance = NoneDrawKind\(\);/);
     expect(trees.rust).not.toContain("#[allow(non_upper_case_globals)]");
     // A class-handle static is ThreadAffine (target-semantic-policy.md
   // P-1a): the owner-thread slot holds the Rc handle itself.
