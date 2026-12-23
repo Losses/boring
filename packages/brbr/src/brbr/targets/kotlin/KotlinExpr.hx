@@ -1970,7 +1970,10 @@ class KotlinExpr {
 		if (fieldName == "code") {
 			switch (tStripped.kind) {
 				case EConst(ICString(sv)) if (sv.length == 1):
-					return Std.string(sv.charCodeAt(0));
+					var cc = sv.charCodeAt(0);
+					if (cc != null) {
+						return Std.string(cc);
+					}
 				case _:
 			}
 		}
@@ -2267,7 +2270,7 @@ class KotlinExpr {
 				} else {
 					var txt = exprWithExpected(slot, expectedArgTy);
 					var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
-					if (isNarrowedMutableField(slot) || (paramNonNull && KotlinType.isNullableType(slot.ty))) {
+					if (isNarrowedMutableField(slot) || (paramNonNull && !isSmartCastedField(slot) && KotlinType.isNullableType(slot.ty))) {
 						var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
 							case TBool: true;
 							case _: false;
@@ -2292,7 +2295,7 @@ class KotlinExpr {
 					: ((enumArgTypes != null && i < enumArgTypes.length) ? enumArgTypes[i].ty : null);
 				var txt = exprWithExpected(a, expectedArgTy);
 				var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
-				if (isNarrowedMutableField(a) || (paramNonNull && (KotlinType.isNullableType(a.ty) || isNullableMapGetExpr(a)))) {
+				if (isNarrowedMutableField(a) || (paramNonNull && !isSmartCastedField(a) && (KotlinType.isNullableType(a.ty) || isNullableMapGetExpr(a)))) {
 					var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
 						case TBool: true;
 						case _: false;
@@ -4155,6 +4158,16 @@ class KotlinExpr {
 			case EField(target, fieldName, _):
 				var key = fieldNarrowKey(target, fieldName);
 				key != null && nonNullFields.indexOf(key) >= 0 && !smartCastableSubject(target, fieldName, key);
+			case _: false;
+		};
+	}
+
+	function isSmartCastedField(e:IrExpr):Bool {
+		var s = ExprNorm.stripWrap(e);
+		return switch (s.kind) {
+			case EField(target, fieldName, _):
+				var key = fieldNarrowKey(target, fieldName);
+				key != null && nonNullFields.indexOf(key) >= 0 && smartCastableSubject(target, fieldName, key);
 			case _: false;
 		};
 	}

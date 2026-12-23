@@ -404,6 +404,19 @@ class KotlinCompiler {
 		}
 		emitShim(ctx, sink, "std.SortedMap", "SortedTable.kt", KotlinRuntime.SORTED_TABLE_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx, state.isShimUsed("std.Result")), "test", true);
+		emitShim(ctx, sink, "std.Test", "test/TestCore.kt", KotlinRuntime.testCoreSource(ctx), "test", true);
+		if (state.isShimUsed("std.Test")) {
+			var annoDir = runtimeEmitDir(ctx);
+			if (annoDir != null) {
+				var annoPath = emitPath(annoDir, "test/TestAnnotations.kt");
+				var annoContent = HEADER + KotlinTestMeta.annotationContent;
+				if (testOutput != null && testOutput != "") {
+					sink.write(computeRelativePath(mainOutput, testOutput + "/" + annoPath), annoContent);
+				} else {
+					sink.write(annoPath, annoContent);
+				}
+			}
+		}
 	}
 
 	function emitShim(

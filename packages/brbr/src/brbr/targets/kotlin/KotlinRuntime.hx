@@ -525,10 +525,143 @@ ${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: 
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        FileWriter(file, true).use { writer ->
+        FileWriter(file, true).use<FileWriter, Unit> { writer ->
             writer.write(jsonLine)
         }
     }
+}
+';
+	}
+
+	public static function testCoreSource(ctx:CompileContext):String {
+		var real = FloatPrecision.isF32(ctx) ? "Float" : "Double";
+		var zero = FloatPrecision.isF32(ctx) ? "0.0f" : "0.0";
+		var runtimeImport = ctx.definedValue("runtime-import");
+		var fpImport = (runtimeImport != null && runtimeImport != "")
+			? 'import ${runtimeImport}.FPHelper\n\n'
+			: "";
+		return fpImport + 'object TestCore {
+    fun ok(condition: Boolean, message: String) {
+        if (!condition) {
+            throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, "", "", false))
+        }
+    }
+
+    fun fail(message: String) {
+        throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, "", "", false))
+    }
+
+    fun equalsBool(expected: Boolean, actual: Boolean, message: String) {
+        if (expected != actual) {
+            throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, formatBool(expected), formatBool(actual), true))
+        }
+    }
+
+    fun equalsInt(expected: Int, actual: Int, message: String) {
+        if (expected != actual) {
+            throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, formatInt(expected), formatInt(actual), true))
+        }
+    }
+
+    fun equalsFloat(expected: ${real}, actual: ${real}, message: String) {
+        if (expected != actual) {
+            throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, formatFloat(expected), formatFloat(actual), true))
+        }
+    }
+
+    fun equalsFloatTolerance(expected: ${real}, actual: ${real}, tolerance: ${real}, message: String) {
+        if (expected != actual) {
+            val diff = kotlin.math.abs(expected - actual)
+            if (diff.isNaN() || diff > tolerance) {
+                throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, formatFloat(expected), formatFloat(actual), true))
+            }
+        }
+    }
+
+    fun equalsString(expected: String, actual: String, message: String) {
+        if (expected != actual) {
+            throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, formatString(expected), formatString(actual), true))
+        }
+    }
+
+    fun reportFailure(message: String, expectedStr: String, actualStr: String) {
+        throw AssertionError(formatCanonicalMessage(Test.currentTestIdState(), message, expectedStr, actualStr, true))
+    }
+
+    fun formatBool(v: Boolean): String = if (v) "true" else "false"
+
+    fun formatInt(v: Int): String = v.toString()
+
+    fun formatFloat(v: ${real}): String {
+        if (v.isNaN()) return "NaN"
+        if (v == ${real}.POSITIVE_INFINITY) return "Infinity"
+        if (v == ${real}.NEGATIVE_INFINITY) return "-Infinity"
+        if (v == ${zero}) return "0"
+        return FPHelper.formatFloat(v)
+    }
+
+    fun formatString(v: String): String = "\\"" + escapeJson(v) + "\\""
+
+    fun formatBytes(b: ByteArray): String {
+        val out = StringBuilder(b.size * 2)
+        for (byte in b) {
+            val value = byte.toInt() and 0xFF
+            out.append(hexDigit((value ushr 4) and 15))
+            out.append(hexDigit(value and 15))
+        }
+        return out.toString()
+    }
+
+    fun escapeJson(s: String): String {
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            val code = ch.code
+            when {
+                code == 34 -> out.append("\\\\\\"")
+                code == 92 -> out.append("\\\\\\\\")
+                code == 10 -> out.append("\\\\n")
+                code == 13 -> out.append("\\\\r")
+                code == 9 -> out.append("\\\\t")
+                code < 32 -> {
+                    out.append("\\\\u")
+                    out.append(hexDigit((code ushr 12) and 15))
+                    out.append(hexDigit((code ushr 8) and 15))
+                    out.append(hexDigit((code ushr 4) and 15))
+                    out.append(hexDigit(code and 15))
+                }
+                else -> out.append(ch)
+            }
+            i += 1
+        }
+        return out.toString()
+    }
+
+    fun formatCanonicalMessage(id: String, message: String, expectedStr: String, actualStr: String, isEquals: Boolean): String {
+        val out = StringBuilder("test failed: ").append(id)
+        if (message.isNotEmpty()) {
+            out.append("\\n  message: ").append(message)
+        }
+        if (isEquals) {
+            out.append("\\n  expected: ").append(expectedStr)
+            out.append("\\n  actual:   ").append(actualStr)
+        }
+        return out.toString()
+    }
+
+    fun resultLine(id: String, name: String, failed: Boolean, message: String): String {
+        if (failed) {
+            return "{\\"id\\":\\"" + escapeJson(id) + "\\",\\"name\\":\\"" + escapeJson(name) + "\\",\\"verdict\\":\\"fail\\",\\"message\\":\\"" + escapeJson(message) + "\\"}\\n"
+        }
+        return "{\\"id\\":\\"" + escapeJson(id) + "\\",\\"name\\":\\"" + escapeJson(name) + "\\",\\"verdict\\":\\"pass\\"}\\n"
+    }
+
+    fun notApplicableLine(id: String, name: String): String {
+        return "{\\"id\\":\\"" + escapeJson(id) + "\\",\\"name\\":\\"" + escapeJson(name) + "\\",\\"verdict\\":\\"not_applicable\\"}\\n"
+    }
+
+    private fun hexDigit(nibble: Int): Char = if (nibble < 10) (48 + nibble).toChar() else (87 + nibble).toChar()
 }
 ';
 	}
