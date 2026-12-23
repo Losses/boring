@@ -1469,7 +1469,8 @@ class RustOwnershipSummary {
 			}
 			if (isArrayParamType(pt)) {
 				final calleeBody = fieldExpr(calleeCls, calleeField, calleeIsStatic);
-				if (calleeBody == null
+				if (!calleeIsStatic
+					|| calleeBody == null
 					|| !isReadOnlySliceArrayParam(calleeCls, calleeField, calleeBody, pname, calleeIsStatic, false, seen, flag, depth + 1)) {
 					safe = false;
 				}

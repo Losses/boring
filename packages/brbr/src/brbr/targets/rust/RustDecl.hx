@@ -848,7 +848,13 @@ class RustDecl {
 		while (i < cls.statics.length) {
 			var sv = cls.statics[i];
 			if (isDataTableField(sv)) {
-				var table = view.getDataTable(cls.fullName + "." + sv.name);
+				var table = view.getModuleDataTable(selfModule, cls.fullName + "." + sv.name);
+				if (table == null) {
+					table = view.getModuleDataTable(selfModule, sv.name);
+				}
+				if (table == null) {
+					table = view.getDataTable(cls.fullName + "." + sv.name);
+				}
 				if (table == null) {
 					table = view.getDataTable(sv.name);
 				}
@@ -1074,6 +1080,62 @@ class RustDecl {
 			lines.push("}");
 		}
 
+		if (!isSortedTableResident && dataCls && classParams.length == 0 && !types.isPartialEqTypeFields(instanceVars) && instanceVars.length > 0) {
+			var canManualEq = true;
+			var manualEqConds:Array<String> = [];
+			i = 0;
+			while (i < instanceVars.length) {
+				var mfv = instanceVars[i];
+				var mfsnake = RustImports.toSnakeCase(mfv.name);
+				var mfFollow = IrQueries.follow(mfv.ty, view.symtab);
+				if (types.isPartialEqType(mfv.ty)) {
+					manualEqConds.push("self." + mfsnake + " == other." + mfsnake);
+				} else {
+					var isIfaceField = switch (mfFollow) {
+						case TInterface(ifFull, _):
+							var ifD = view.getClass(ifFull);
+							var hasToString = false;
+							if (ifD != null) {
+								var fi = 0;
+								while (fi < ifD.fields.length) {
+									if (ifD.fields[fi].name == "toString") {
+										hasToString = true;
+										break;
+									}
+									fi = fi + 1;
+								}
+							}
+							hasToString;
+						case _: false;
+					};
+					if (isIfaceField) {
+						manualEqConds.push("(Rc::ptr_eq(&self." + mfsnake + ", &other." + mfsnake + ") || (self." + mfsnake + ".borrow().__haxe_type_name() == other." + mfsnake + ".borrow().__haxe_type_name() && self." + mfsnake + ".borrow().to_string() == other." + mfsnake + ".borrow().to_string()))");
+					} else {
+						var isKnownValueWithIface = switch (mfFollow) {
+							case TClass(cfFull, _):
+								var cD = view.getClass(cfFull);
+								cD != null && isDataClass(cD);
+							case _: false;
+						};
+						if (isKnownValueWithIface) {
+							manualEqConds.push("self." + mfsnake + " == other." + mfsnake);
+						} else {
+							canManualEq = false;
+							break;
+						}
+					}
+				}
+				i = i + 1;
+			}
+			if (canManualEq && manualEqConds.length > 0) {
+				lines.push("impl PartialEq for " + emittedName + " {");
+				lines.push("    fn eq(&self, other: &Self) -> bool {");
+				lines.push("        " + manualEqConds.join(" && "));
+				lines.push("    }");
+				lines.push("}");
+			}
+		}
+
 		if (isSortedTableResident) {
 			var eqBoundList:Array<String> = [];
 			var eqEqBoundList:Array<String> = [];
@@ -1289,17 +1351,18 @@ class RustDecl {
 						lines.push("");
 					}
 					ifaceSep = true;
+					var ifaceShapeMod = classModuleOf(ifaceCls);
 					var implLines = if (usesHandleIdentity(cls)) {
 						var snakeI = RustImports.toSnakeCase(f.name);
 						var fkI = RustEmissionState.funcKey(module, f.name, false);
 						var escapingI = hasString(state.escapingHandleMethods, fkI) || (cls.interfaces.length > 0 && funcPassesThisAsArg(f));
 						if (escapingI) {
-							instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, "__handle_self::" + snakeI);
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, "__handle_self::" + snakeI);
 						} else {
-							instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, snakeI + "_inner");
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, snakeI + "_inner");
 						}
 					} else {
-						instanceFuncDecl(cls, f, hasLifetime, true, ifaceModule, ifaceCls.name, null, false, null);
+						instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, null);
 					};
 					var j = 0;
 					while (j < implLines.length) {
@@ -1864,6 +1927,17 @@ class RustDecl {
 			lines.push("    " + vis + "fn " + RustImports.toSnakeCase(f.name) + "(" + allArgs + ")" + ret + " {");
 			var bodyLines = requireValueTypeFunctionBody(cls, f, fn, receiver ? (isStrRepr ? "self.0.clone()" : "self.0") : "this");
 			var wrapSelf = !receiver && !isFallible && rawRet == name;
+			if (!receiver && wrapSelf) {
+				var pi = start;
+				while (pi < fn.args.length) {
+					var pa = fn.args[pi];
+					if (types.of(pa.ty, true) == name) {
+						var pSnake = RustImports.toSnakeCase(pa.name);
+						lines.push("        let " + pSnake + " = " + pSnake + ".0;");
+					}
+					pi = pi + 1;
+				}
+			}
 			if (wrapSelf) {
 				lines.push("        Self(");
 			}
@@ -2584,9 +2658,12 @@ class RustDecl {
 		return false;
 	}
 
-	public function staticFieldReadExpr(cls:IrClassDecl, v:IrField, staticName:String):String {
+	public function staticFieldReadExpr(cls:IrClassDecl, v:IrField, staticName:String, forMutReceiver:Bool = false):String {
 		var init = v.init;
 		if (init == null) {
+			if (forMutReceiver) {
+				return staticName + ".lock().unwrap_or_else(|e| e.into_inner())";
+			}
 			return "({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
 		}
 		var typeStr = types.of(v.ty);
@@ -2611,7 +2688,11 @@ class RustDecl {
 					staticName + ".with(|__v| __v.borrow().clone())";
 				}
 			case ThreadSafeShared:
-				"({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
+				if (forMutReceiver) {
+					staticName + ".lock().unwrap_or_else(|e| e.into_inner())";
+				} else {
+					"({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
+				}
 		};
 	}
 
@@ -2938,8 +3019,28 @@ class RustDecl {
 		if (isConstructionExpr(v.init)) {
 			return false;
 		}
-		if (isArrayDeclExpr(v.init) && !isReadOnlyArrayFieldType(v.ty)) {
-			return false;
+		if (isArrayDeclExpr(v.init)) {
+			if (!isReadOnlyArrayFieldType(v.ty)) {
+				return false;
+			}
+			switch (stripParensAndMeta(v.init).kind) {
+				case EArrayDecl(vals):
+					for (el in vals) {
+						switch (stripParensAndMeta(el).kind) {
+							case EConst(ICString(_)):
+								return false;
+							case _:
+						}
+						if (isStringType(el.ty)) {
+							return false;
+						}
+					}
+				case _:
+			}
+			var roElem = arrayElementTypeOf(v.ty);
+			if (roElem != null && isStringType(roElem)) {
+				return false;
+			}
 		}
 		return switch (view.follow(v.ty)) {
 			case TClass(fn, _) if (fn == "Array" || fn == "Map" || fn == "EReg"): false;
@@ -3659,10 +3760,27 @@ class RustDecl {
 					var cfName = RustImports.toSnakeCase(cf.name);
 					if (hoistedNames.indexOf(cfName) < 0) {
 						var defInit = defaultFieldInitExpr(cf.ty);
-						if (defInit == "Rc::new(RefCell::new(Default::default()))") {
+						var isBareIfaceDefault = defInit == "Default::default()" && switch (view.follow(cf.ty)) {
+							case TInterface(_, _): true;
+							case TNull(inner): switch (view.follow(inner)) { case TInterface(_, _): true; case _: false; };
+							case _: false;
+						};
+						if (defInit == "Rc::new(RefCell::new(Default::default()))" || isBareIfaceDefault) {
 							var ph = tryPlaceholderFromRemainingBody(cfName, remainingBody, hoistedNames, hoistedExprs);
 							if (ph != null) {
 								defInit = ph;
+							} else if (fn != null) {
+								for (arg in fn.args) {
+									var argIsNull = switch (view.follow(arg.ty)) {
+										case TNull(_): true;
+										case TAbstract(fn, _, _) if (fn == "Null" || fn == "StdTypes.Null"): true;
+										case _: false;
+									};
+									if (RustImports.toSnakeCase(arg.name) == cfName && !argIsNull) {
+										defInit = cfName + ".clone()";
+										break;
+									}
+								}
 							}
 						}
 						fieldInits.push(cfName + ": " + defInit);
@@ -3673,12 +3791,12 @@ class RustDecl {
 			var hi = 0;
 			while (hi < hoistedNames.length) {
 				var hExpr = hoistedExprs[hi];
-				var isBareIdent = hExpr.length > 0 && hExpr != "true" && hExpr != "false" && ~/^[a-z_][a-zA-Z0-9_]*$/.match(hExpr);
+				var isBareIdent = hExpr.length > 0 && hExpr != "true" && hExpr != "false" && isLowerBareIdent(hExpr);
 				if (isBareIdent) {
 					var reusedLater = false;
 					var hj = hi + 1;
 					while (hj < hoistedExprs.length) {
-						if (new EReg("\\b" + hExpr + "\\b", "").match(hoistedExprs[hj])) {
+						if (containsWord(hoistedExprs[hj], hExpr)) {
 							reusedLater = true;
 							break;
 						}
@@ -3687,7 +3805,7 @@ class RustDecl {
 					if (!reusedLater) {
 						var fj = 0;
 						while (fj < fieldInits.length) {
-							if (new EReg("\\b" + hExpr + "\\b", "").match(fieldInits[fj])) {
+							if (containsWord(fieldInits[fj], hExpr)) {
 								reusedLater = true;
 								break;
 							}
@@ -3708,7 +3826,7 @@ class RustDecl {
 			out.push("        let __this = Rc::new(RefCell::new(" + initExpr + "));");
 			i = 0;
 			while (i < remainingBody.length) {
-				out.push("    " + remainingBody[i]);
+				out.push("    " + StringTools.replace(remainingBody[i], "Some(__this)", "Some(__this.clone())"));
 				i = i + 1;
 			}
 			out.push("        __this");
@@ -3736,7 +3854,7 @@ class RustDecl {
 					if (eqIdx > 0) {
 						var fName = rest.substr(0, eqIdx);
 						var rhs = rest.substr(eqIdx + 3);
-						if (knownFields.indexOf(fName) >= 0 && hoistedNames.indexOf(fName) < 0 && !~/\bself\b/.match(rhs)) {
+						if (knownFields.indexOf(fName) >= 0 && hoistedNames.indexOf(fName) < 0 && !containsWord(rhs, "self")) {
 							hoistedNames.push(fName);
 							hoistedExprs.push(rhs);
 							hoisted = true;
@@ -3771,10 +3889,11 @@ class RustDecl {
 				out.push("        " + initExpr);
 			} else {
 				out.push("        let mut __this = " + initExpr + ";");
-				var selfDotRe = new EReg("\\bself\\.", "g");
 				i = 0;
 				while (i < remainingBody.length) {
-					out.push("    " + selfDotRe.replace(remainingBody[i], "__this."));
+					var rbLine = replaceWordDot(remainingBody[i], "self", "__this");
+					rbLine = StringTools.replace(rbLine, "Some(__this)", "Some(__this.clone())");
+					out.push("    " + rbLine);
 					i = i + 1;
 				}
 				out.push("        __this");
@@ -3808,7 +3927,7 @@ class RustDecl {
 				}
 				if (wrapRetAbs == null) {
 					var retRust = types.of(fn.retTy);
-					if (retRust.length > 0 && ~/^[A-Z][a-zA-Z0-9_]*$/.match(retRust) && retRust != "UString" && retRust != "String") {
+					if (retRust.length > 0 && isUpperCamelIdent(retRust) && retRust != "UString" && retRust != "String") {
 						wrapRetAbs = retRust;
 					}
 				}
@@ -3838,6 +3957,20 @@ class RustDecl {
 		return out;
 	}
 
+	static function isUpperCamelIdent(s:String):Bool {
+		if (s.length == 0) return false;
+		var c0 = s.charCodeAt(0);
+		if (c0 < 65 || c0 > 90) return false;
+		var i = 1;
+		while (i < s.length) {
+			var c = s.charCodeAt(i);
+			var ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+			if (!ok) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
 	function tryPlaceholderFromRemainingBody(
 		cfName:String,
 		remainingBody:Array<String>,
@@ -3849,110 +3982,115 @@ class RustDecl {
 		var rhsWrapSuffix = "; __this.borrow_mut()." + cfName + " = __rhs; };";
 		var ri = 0;
 		while (ri < remainingBody.length) {
-			var stmt = StringTools.trim(remainingBody[ri]);
-			var rhs:Null<String> = null;
-			if (StringTools.startsWith(stmt, prefix) && StringTools.endsWith(stmt, ";")) {
-				rhs = stmt.substr(prefix.length, stmt.length - prefix.length - 1);
-			} else if (StringTools.startsWith(stmt, rhsWrapPrefix) && StringTools.endsWith(stmt, rhsWrapSuffix)) {
-				rhs = stmt.substr(rhsWrapPrefix.length, stmt.length - rhsWrapPrefix.length - rhsWrapSuffix.length);
-			}
-			if (rhs != null) {
-				var di = 0;
-				while (di < hoistedNames.length) {
-					var dep = hoistedNames[di];
-					var depExpr = hoistedExprs[di];
-					if (depExpr.indexOf("__this") < 0) {
-						rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + dep + ".clone(); __v }", depExpr);
-						rhs = StringTools.replace(rhs, "__this.borrow()." + dep + ".clone()", depExpr);
-						rhs = StringTools.replace(rhs, "__this.borrow()." + dep, depExpr);
-					}
-					di = di + 1;
+			var linesToCheck = remainingBody[ri].indexOf("\n") >= 0 ? remainingBody[ri].split("\n") : [remainingBody[ri]];
+			for (rawLine in linesToCheck) {
+				var stmt = StringTools.trim(rawLine);
+				var rhs:Null<String> = null;
+				if (StringTools.startsWith(stmt, prefix) && StringTools.endsWith(stmt, ";")) {
+					rhs = stmt.substr(prefix.length, stmt.length - prefix.length - 1);
+				} else if (StringTools.startsWith(stmt, rhsWrapPrefix) && StringTools.endsWith(stmt, rhsWrapSuffix)) {
+					rhs = stmt.substr(rhsWrapPrefix.length, stmt.length - rhsWrapPrefix.length - rhsWrapSuffix.length);
 				}
-				var rj = 0;
-				while (rj < ri) {
-					var prevStmt = StringTools.trim(remainingBody[rj]);
-					var prevPrefix = "__this.borrow_mut().";
-					if (StringTools.startsWith(prevStmt, prevPrefix) && StringTools.endsWith(prevStmt, ";")) {
-						var eqIdx = prevStmt.indexOf(" = ");
-						if (eqIdx > prevPrefix.length) {
-							var pDep = prevStmt.substr(prevPrefix.length, eqIdx - prevPrefix.length);
-							var pExpr = prevStmt.substr(eqIdx + 3, prevStmt.length - eqIdx - 4);
-							if (pDep.indexOf(".") < 0 && pDep.indexOf("[") < 0 && pExpr.indexOf("__this") < 0) {
-								rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + pDep + ".clone(); __v }", pExpr);
-								rhs = StringTools.replace(rhs, "__this.borrow()." + pDep + ".clone()", pExpr);
-								rhs = StringTools.replace(rhs, "__this.borrow()." + pDep, pExpr);
-							}
+				if (rhs != null) {
+					var di = 0;
+					while (di < hoistedNames.length) {
+						var dep = hoistedNames[di];
+						var depExpr = hoistedExprs[di];
+						if (depExpr.indexOf("__this") < 0) {
+							rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + dep + ".clone(); __v }", depExpr);
+							rhs = StringTools.replace(rhs, "__this.borrow()." + dep + ".clone()", depExpr);
+							rhs = StringTools.replace(rhs, "__this.borrow()." + dep, depExpr);
 						}
+						di = di + 1;
 					}
-					rj = rj + 1;
-				}
-				var someIdx = rhs.indexOf("Some({");
-				while (someIdx >= 0) {
-					var depth = 0;
-					var endIdx = -1;
-					var ci = someIdx + 4;
-					while (ci < rhs.length) {
-						var ch = rhs.charAt(ci);
-						if (ch == "(") depth = depth + 1;
-						else if (ch == ")") {
-							depth = depth - 1;
-							if (depth == 0) {
-								endIdx = ci;
-								break;
-							}
-						}
-						ci = ci + 1;
-					}
-					if (endIdx < 0) break;
-					var seg = rhs.substr(someIdx, endIdx - someIdx + 1);
-					if (seg.indexOf("__this") >= 0) {
-						rhs = rhs.substr(0, someIdx) + "None" + rhs.substr(endIdx + 1);
-						someIdx = rhs.indexOf("Some({", someIdx + 4);
-					} else {
-						someIdx = rhs.indexOf("Some({", endIdx + 1);
-					}
-				}
-				if (rhs.indexOf("__this") < 0 && rhs.indexOf("::new(") >= 0) {
-					var refsLocal = false;
-					var identChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
-					var lk = 0;
-					while (lk < ri) {
-						var lStmt = StringTools.trim(remainingBody[lk]);
-						if (StringTools.startsWith(lStmt, "let ")) {
-							var rest = StringTools.trim(lStmt.substr(4));
-							if (StringTools.startsWith(rest, "mut ")) {
-								rest = StringTools.trim(rest.substr(4));
-							}
-							var lName = "";
-							var ni = 0;
-							while (ni < rest.length) {
-								var ch = rest.charAt(ni);
-								if (identChars.indexOf(ch) < 0) break;
-								lName = lName + ch;
-								ni = ni + 1;
-							}
-							if (lName.length > 0 && lName != "__this") {
-								var pos = rhs.indexOf(lName);
-								while (pos >= 0) {
-									var beforeOk = pos == 0 || identChars.indexOf(rhs.charAt(pos - 1)) < 0;
-									var afterPos = pos + lName.length;
-									var afterOk = afterPos >= rhs.length || identChars.indexOf(rhs.charAt(afterPos)) < 0;
-									if (beforeOk && afterOk) {
-										refsLocal = true;
-										break;
-									}
-									pos = rhs.indexOf(lName, pos + 1);
+					var rj = 0;
+					while (rj < ri) {
+						var prevStmt = StringTools.trim(remainingBody[rj]);
+						var prevPrefix = "__this.borrow_mut().";
+						if (StringTools.startsWith(prevStmt, prevPrefix) && StringTools.endsWith(prevStmt, ";")) {
+							var eqIdx = prevStmt.indexOf(" = ");
+							if (eqIdx > prevPrefix.length) {
+								var pDep = prevStmt.substr(prevPrefix.length, eqIdx - prevPrefix.length);
+								var pExpr = prevStmt.substr(eqIdx + 3, prevStmt.length - eqIdx - 4);
+								if (pDep.indexOf(".") < 0 && pDep.indexOf("[") < 0 && pExpr.indexOf("__this") < 0) {
+									rhs = StringTools.replace(rhs, "{ let __v = __this.borrow()." + pDep + ".clone(); __v }", pExpr);
+									rhs = StringTools.replace(rhs, "__this.borrow()." + pDep + ".clone()", pExpr);
+									rhs = StringTools.replace(rhs, "__this.borrow()." + pDep, pExpr);
 								}
-								if (refsLocal) break;
 							}
 						}
-						lk = lk + 1;
+						rj = rj + 1;
 					}
-					if (!refsLocal) {
-						return rhs;
+					var someIdx = rhs.indexOf("Some({");
+					while (someIdx >= 0) {
+						var depth = 0;
+						var endIdx = -1;
+						var ci = someIdx + 4;
+						while (ci < rhs.length) {
+							var ch = rhs.charAt(ci);
+							if (ch == "(") depth = depth + 1;
+							else if (ch == ")") {
+								depth = depth - 1;
+								if (depth == 0) {
+									endIdx = ci;
+									break;
+								}
+							}
+							ci = ci + 1;
+						}
+						if (endIdx < 0) break;
+						var seg = rhs.substr(someIdx, endIdx - someIdx + 1);
+						if (seg.indexOf("__this") >= 0) {
+							rhs = rhs.substr(0, someIdx) + "None" + rhs.substr(endIdx + 1);
+							someIdx = rhs.indexOf("Some({", someIdx + 4);
+						} else {
+							someIdx = rhs.indexOf("Some({", endIdx + 1);
+						}
+					}
+					if (rhs.indexOf("__this") < 0 && rhs.indexOf("::new(") >= 0) {
+						var refsLocal = false;
+						var identChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+						var lk = 0;
+						while (lk < ri) {
+							var lStmt = StringTools.trim(remainingBody[lk]);
+							if (StringTools.startsWith(lStmt, "let ")) {
+								var rest = StringTools.trim(lStmt.substr(4));
+								if (StringTools.startsWith(rest, "mut ")) {
+									rest = StringTools.trim(rest.substr(4));
+								}
+								var lName = "";
+								var ni = 0;
+								while (ni < rest.length) {
+									var ch = rest.charAt(ni);
+									if (identChars.indexOf(ch) < 0) break;
+									lName = lName + ch;
+									ni = ni + 1;
+								}
+								if (lName.length > 0 && lName != "__this") {
+									var pos = rhs.indexOf(lName);
+									while (pos >= 0) {
+										var beforeOk = pos == 0 || identChars.indexOf(rhs.charAt(pos - 1)) < 0;
+										var afterPos = pos + lName.length;
+										var afterOk = afterPos >= rhs.length || identChars.indexOf(rhs.charAt(afterPos)) < 0;
+										if (beforeOk && afterOk) {
+											refsLocal = true;
+											break;
+										}
+										pos = rhs.indexOf(lName, pos + 1);
+									}
+									if (refsLocal) break;
+								}
+							}
+							lk = lk + 1;
+						}
+						if (!refsLocal) {
+							return rhs;
+						}
+					}
+					if (remainingBody[ri].indexOf("\n") < 0) {
+						return null;
 					}
 				}
-				return null;
 			}
 			ri = ri + 1;
 		}
@@ -4474,7 +4612,7 @@ class RustDecl {
 		return switch (e.kind) {
 			case ECall(callee, args):
 				switch (callee.kind) {
-					case EField(base, _, false) if (isBareThisExpr(base)):
+					case EField(base, _, _) if (isBareThisExpr(base)):
 						return true;
 					default:
 				}
@@ -4525,6 +4663,34 @@ class RustDecl {
 				var i = 0;
 				while (i < args.length) {
 					if (isBareThisExpr(args[i]) || exprPassesThisAsArg(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EThrow(inner):
+				exprPassesThisAsArg(inner);
+			case EEnumIndex(inner):
+				exprPassesThisAsArg(inner);
+			case EEnumParameter(inner, _):
+				exprPassesThisAsArg(inner);
+			case EArrayDecl(els):
+				var i = 0;
+				while (i < els.length) {
+					if (exprPassesThisAsArg(els[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprPassesThisAsArg(fields[i].expr)) return true;
+					i = i + 1;
+				}
+				false;
+			case ETry(body, catches):
+				if (exprPassesThisAsArg(body)) return true;
+				var i = 0;
+				while (i < catches.length) {
+					if (exprPassesThisAsArg(catches[i].body)) return true;
 					i = i + 1;
 				}
 				false;
@@ -5069,10 +5235,66 @@ class RustDecl {
 		return true;
 	}
 
+	static function isIdentChar(ch:Int):Bool {
+		return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+	}
+
+	static function isLowerBareIdent(s:String):Bool {
+		if (s.length == 0) return false;
+		var first = s.charCodeAt(0);
+		if (first == null || !((first >= 97 && first <= 122) || first == 95)) return false;
+		var i = 1;
+		while (i < s.length) {
+			var ch = s.charCodeAt(i);
+			if (ch == null || !isIdentChar(ch)) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function containsWord(haystack:String, word:String):Bool {
+		var start = 0;
+		while (start <= haystack.length - word.length) {
+			var idx = haystack.indexOf(word, start);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + word.length;
+			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) return true;
+			start = idx + 1;
+		}
+		return false;
+	}
+
+	static function replaceWordDot(haystack:String, word:String, replacement:String):String {
+		var needle = word + ".";
+		var buf = new StringBuf();
+		var pos = 0;
+		while (pos < haystack.length) {
+			var idx = haystack.indexOf(needle, pos);
+			if (idx < 0) {
+				buf.add(haystack.substr(pos));
+				break;
+			}
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			if (beforeOk) {
+				buf.add(haystack.substr(pos, idx - pos));
+				buf.add(replacement + ".");
+				pos = idx + needle.length;
+			} else {
+				buf.add(haystack.substr(pos, idx - pos + 1));
+				pos = idx + 1;
+			}
+		}
+		return buf.toString();
+	}
+
 	static function isDefaultRustType(rt:String):Bool {
 		return rt == "i32" || rt == "u32" || rt == "i64" || rt == "u64" || rt == "f32" || rt == "f64"
 			|| rt == "bool" || rt == "String" || rt == "UString" || rt == "crate::TiqianFloat"
-			|| StringTools.startsWith(rt, "Vec<") || StringTools.startsWith(rt, "Option<");
+			|| StringTools.startsWith(rt, "Vec<") || StringTools.startsWith(rt, "Option<")
+			|| StringTools.startsWith(rt, "HashMap<") || StringTools.startsWith(rt, "SharedSlice<")
+			|| StringTools.startsWith(rt, "SortedMapTable<") || StringTools.startsWith(rt, "SortedSetTable<");
 	}
 
 	function isDebugTypeDepth(t:Null<IrType>, depth:Int, root:Null<IrClassDecl>):Bool {

@@ -75,7 +75,7 @@ class RustConversions {
 	 * `Int64.ofInt` sign extension from the u32 domain.
 	 */
 	public static function ofInt(x:String):String {
-		return "i64::from((" + x + ") ^ 0x8000_0000u32).wrapping_sub(0x8000_0000i64)";
+		return "i64::from(((" + x + ") as u32) ^ 0x8000_0000u32).wrapping_sub(0x8000_0000i64)";
 	}
 
 	/**

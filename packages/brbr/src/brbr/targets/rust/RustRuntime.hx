@@ -263,12 +263,8 @@ impl FPHelper {
         f64::from_bits(bits) as crate::TiqianFloat
     }
 
-    pub fn double_to_i64(v: crate::TiqianFloat) -> Int64Halves {
-        let v = v as f64;
-        let bytes = v.to_bits().to_be_bytes();
-        let high = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let low = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        Int64Halves { high, low }
+    pub fn double_to_i64(v: crate::TiqianFloat) -> i64 {
+        (v as f64).to_bits() as i64
     }
 
     // Binary32 variants of the two value edges: the same 8 wire bytes
@@ -329,7 +325,7 @@ impl FPHelper {
         h
     }
 
-    pub fn f32_to_i64(v: f32) -> Int64Halves {
+    pub fn f32_to_i64(v: f32) -> i64 {
         Self::double_to_i64(v as crate::TiqianFloat)
     }
 }
@@ -2496,39 +2492,43 @@ impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
 
 #[derive(Clone)]
 pub struct SortedMapTableBuilder<K, V> {
-    pub keys: Vec<K>,
-    pub values: Vec<V>,
+    pub keys: Rc<RefCell<Vec<K>>>,
+    pub values: Rc<RefCell<Vec<V>>>,
     pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
 }
 
 impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys,
-            values,
+            keys: Rc::new(RefCell::new(keys)),
+            values: Rc::new(RefCell::new(values)),
             compare,
         }
     }
 
     pub fn put(&mut self, key: &K, value: &V) {
-        self.keys.push((*key).clone());
-        self.values.push((*value).clone());
+        self.keys.borrow_mut().push((*key).clone());
+        self.values.borrow_mut().push((*value).clone());
     }
 
     pub fn get(&self, key: &K) -> Option<V> {
-        let mut index = self.keys.len();
+        let keys = self.keys.borrow();
+        let values = self.values.borrow();
+        let mut index = keys.len();
         let mut cmp = self.compare.borrow_mut();
         while index > 0 {
             index -= 1;
-            if cmp(&self.keys[index], key) == 0 {
-                return Some(self.values[index].clone());
+            if cmp(&keys[index], key) == 0 {
+                return Some(values[index].clone());
             }
         }
         None
     }
 
     pub fn build(&self) -> SortedMapTable<K, V> {
-        let total = self.keys.len();
+        let keys = self.keys.borrow();
+        let values = self.values.borrow();
+        let total = keys.len();
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
         {
@@ -2544,7 +2544,7 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
                     let mut right = mid;
                     let mut k = start;
                     while left < mid && right < end {
-                        if cmp(&self.keys[order[left]], &self.keys[order[right]]) > 0 {
+                        if cmp(&keys[order[left]], &keys[order[right]]) > 0 {
                             tmp[k] = order[right];
                             right += 1;
                         } else {
@@ -2576,12 +2576,12 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
             let mut i = 0usize;
             while i < total {
                 let mut run = i;
-                while run + 1 < total && cmp(&self.keys[order[run + 1]], &self.keys[order[i]]) == 0 {
+                while run + 1 < total && cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
                     run += 1;
                 }
                 let idx = order[run];
-                out_keys.push(self.keys[idx].clone());
-                out_values.push(self.values[idx].clone());
+                out_keys.push(keys[idx].clone());
+                out_values.push(values[idx].clone());
                 i = run + 1;
             }
         }
@@ -2616,12 +2616,12 @@ impl<K: PartialEq> PartialEq for SortedSetTable<K> {
 impl<K: Eq> Eq for SortedSetTable<K> {}
 impl<K: std::fmt::Display> std::fmt::Display for SortedSetTable<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
-        f.write_str("{")?;
+        f.write_str("[")?;
         for i in 0..self.keys.len() {
             if i > 0 { f.write_str(", ")?; }
             write!(f, "{}", self.keys[i])?;
         }
-        f.write_str("}")
+        f.write_str("]")
     }
 }
 impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
@@ -2723,24 +2723,25 @@ impl<K: Clone + PartialEq> SortedSetTable<K> {
 
 #[derive(Clone)]
 pub struct SortedSetTableBuilder<K> {
-    pub keys: Vec<K>,
+    pub keys: Rc<RefCell<Vec<K>>>,
     pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
 }
 
 impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys,
+            keys: Rc::new(RefCell::new(keys)),
             compare,
         }
     }
 
     pub fn put(&mut self, key: &K) {
-        self.keys.push((*key).clone());
+        self.keys.borrow_mut().push((*key).clone());
     }
 
     pub fn build(&self) -> SortedSetTable<K> {
-        let total = self.keys.len();
+        let keys = self.keys.borrow();
+        let total = keys.len();
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
         {
@@ -2756,7 +2757,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
                     let mut right = mid;
                     let mut k = start;
                     while left < mid && right < end {
-                        if cmp(&self.keys[order[left]], &self.keys[order[right]]) > 0 {
+                        if cmp(&keys[order[left]], &keys[order[right]]) > 0 {
                             tmp[k] = order[right];
                             right += 1;
                         } else {
@@ -2787,10 +2788,10 @@ impl<K: Clone> SortedSetTableBuilder<K> {
             let mut i = 0usize;
             while i < total {
                 let mut run = i;
-                while run + 1 < total && cmp(&self.keys[order[run + 1]], &self.keys[order[i]]) == 0 {
+                while run + 1 < total && cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
                     run += 1;
                 }
-                out_keys.push(self.keys[order[run]].clone());
+                out_keys.push(keys[order[run]].clone());
                 i = run + 1;
             }
         }

@@ -62,6 +62,12 @@ class RustBackendTests {
 		testSharedSliceOptionCoercionAndRecursivePartialEq();
 		testInterfaceMutabilityAllEnumsSharedSliceAndEquality();
 		testArrayHigherOrderEnumQualMathOptionAndFormatterLifetime();
+		testSharedSliceCoercionArrayInsertAndFloatDiv();
+		testFpHelperI64UStringFromCodePointHandlePartialEqAndMapBorrow();
+		testSortedMapBuilderUnitStructMathAndOptionNullCheck();
+		testInterfaceDefaultEnumCreateNullVariantAndOptionIfWrapping();
+		testWrappingIntMathOptionIfBranchesAndUtf16Surrogates();
+		testStringBufUtf16SharedBuildersAndPass6Fixes();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -272,7 +278,7 @@ class RustBackendTests {
 		assert(contains(tr, "u8::try_from") && contains(tr, "0xFF"), "truncate masks to u8");
 
 		var oi = RustConversions.ofInt("n");
-		assert(contains(oi, "i64::from") && !contains(oi, " as "), "ofInt zero as");
+		assert(contains(oi, "i64::from") && contains(oi, "wrapping_sub(0x8000_0000i64)"), "ofInt uses i64::from with wrapping_sub: " + oi);
 
 		var f2u = RustConversions.floatToU32("f");
 		assert(contains(f2u, "match f64::from(f)") && !contains(f2u, " as "), "floatToU32 saturating match");
@@ -356,7 +362,7 @@ class RustBackendTests {
 
 		// Arithmetic & constants
 		var add = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICInt(2)), INT32), mkExpr(EConst(ICInt(3)), INT32)), INT32);
-		assert(expr.rawExpression(add) == "2 + 3", "RustExpr emits addition");
+		assert(expr.rawExpression(add) == "i32::wrapping_add(2, 3)", "RustExpr emits addition");
 
 		// String concat
 		var concat = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("hi ")), TString), mkExpr(EConst(ICString("rust")), TString)), TString);
@@ -615,7 +621,7 @@ class RustBackendTests {
 		var optBoxV = mkVar(52, "parent", optBoxTy);
 		var optIdx = mkExpr(EField(mkExpr(ELocal(optBoxV), optBoxTy), "idx", false), INT32);
 		var optAdd = expr.rawExpression(mkExpr(EBinOp(BOAdd, optIdx, mkExpr(EConst(ICInt(1)), INT32)), INT32));
-		assert(contains(optAdd, "(match parent") && contains(optAdd, ") + 1"), "nullable field match parenthesized before +: " + optAdd);
+		assert(contains(optAdd, "i32::wrapping_add((match parent") && contains(optAdd, ", 1)"), "nullable field match parenthesized before +: " + optAdd);
 		var optEq = expr.rawExpression(mkExpr(EBinOp(BOEq, optIdx, mkExpr(EConst(ICInt(2)), INT32)), TBool));
 		assert(contains(optEq, "(match parent") && contains(optEq, ") == 2"), "nullable field match parenthesized before ==: " + optEq);
 
@@ -736,7 +742,7 @@ class RustBackendTests {
 		var newMap = expr.rawExpression(mkExpr(ENew("Map", [INT32, TString], []), TClass("Map", [INT32, TString])));
 		assert(newMap == "HashMap::new()", "new Map() lowers to HashMap::new(): " + newMap);
 		var newSb = expr.rawExpression(mkExpr(ENew("std.StringBuf", [], []), TClass("std.StringBuf", [])));
-		assert(newSb == "String::new()", "new std.StringBuf() lowers to String::new(): " + newSb);
+		assert(newSb == "Vec::<u16>::new()", "new std.StringBuf() lowers to Vec::<u16>::new(): " + newSb);
 
 		// 4. runtime.SortedMapTable / SortedSetTable lowering
 		var smTy = decl.types.of(TClass("runtime.SortedMapTable", [TString, INT32]));
@@ -999,9 +1005,9 @@ class RustBackendTests {
 		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
 		decl.setExprHooks(expr.hooks());
 
-		// 1. StringBuf type mapping matches String::new() / .push_str()
-		assert(decl.types.of(TClass("std.StringBuf", []), false) == "String", "StringBuf owned type maps to String");
-		assert(decl.types.of(TClass("std.StringBuf", []), true) == "&mut String", "StringBuf param type maps to &mut String");
+		// 1. StringBuf type mapping matches Vec::<u16>::new() for UTF-16 surrogate preservation
+		assert(decl.types.of(TClass("std.StringBuf", []), false) == "Vec<u16>", "StringBuf owned type maps to Vec<u16>");
+		assert(decl.types.of(TClass("std.StringBuf", []), true) == "&mut Vec<u16>", "StringBuf param type maps to &mut Vec<u16>");
 
 		// 2. Option<bool> condition uses matches!(..., Some(true)) without unwrap
 		var optBoolCond = mkExpr(ELocal(mkVar(200, "flag", TNull(TBool))), TNull(TBool));
@@ -1297,5 +1303,359 @@ class RustBackendTests {
 		var rhsBare = mkExpr(ELocal(mkVar(614, "AutoWrap", ANY)), ANY);
 		var eqOut = expr.rawExpression(mkExpr(EBinOp(BOEq, lhsEnum, rhsBare), TBool));
 		assert(contains(eqOut, "LineEnd::AutoWrap"), "bare enum variant qualifies against peer enum: " + eqOut);
+	}
+
+	static function testSharedSliceCoercionArrayInsertAndFloatDiv():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Float division parenthesizes operands before `as f64`
+		var a = mkExpr(ELocal(mkVar(701, "a", INT32)), INT32);
+		var b = mkExpr(ELocal(mkVar(702, "b", INT32)), INT32);
+		var divOut = expr.rawExpression(mkExpr(EBinOp(BODiv, a, b), F64));
+		assert(contains(divOut, "((a) as f64) / ((b) as f64)"), "BODiv parenthesizes operands before cast: " + divOut);
+
+		// 2. Array.insert lowers to Vec::insert with indexUsize conversion
+		var arr = mkExpr(ELocal(mkVar(703, "items", TClass("Array", [INT32]))), TClass("Array", [INT32]));
+		var insCall = mkExpr(ECall(mkExpr(EField(arr, "insert", false), ANY), [mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(9)), INT32)]), TVoid);
+		var insOut = expr.rawExpression(insCall);
+		assert(contains(insOut, "items.insert(") && contains(insOut, "try_from(1)"), "Array.insert uses checked indexUsize: " + insOut);
+
+		// 3. Option<Vec<f64>> coerces to Option<SharedSlice<f64>> via as_ref().map
+		var optVecTy = TNull(TClass("Array", [F64]));
+		var optRoTy = TNull(TClass("std.ReadOnlyArray", [F64]));
+		var optVec = mkExpr(ELocal(mkVar(704, "stops", optVecTy)), optVecTy);
+		var coercedOpt = expr.rawExpression(mkExpr(EVar(mkVar(705, "roStops", optRoTy), optVec), TVoid));
+		assert(contains(coercedOpt, "as_ref().map(|__v| SharedSlice::from_vec(__v.clone()))"), "Option<Vec<T>> coerces to Option<SharedSlice<T>>: " + coercedOpt);
+	}
+
+	static function testFpHelperI64UStringFromCodePointHandlePartialEqAndMapBorrow():Void {
+		// 1. FPHelper::double_to_i64 and f32_to_i64 return i64 for bitwise halving
+		assert(contains(RustRuntime.FP_HELPER_SOURCE, "pub fn double_to_i64(v: crate::TiqianFloat) -> i64"), "FPHelper::double_to_i64 returns i64");
+		assert(contains(RustRuntime.FP_HELPER_SOURCE, "pub fn f32_to_i64(v: f32) -> i64"), "FPHelper::f32_to_i64 returns i64");
+
+		var handleCls:IrClassDecl = {
+			typeId: 801,
+			fullName: "demo.RangeBox",
+			pack: ["demo"],
+			name: "RangeBox",
+			meta: [],
+			metaFlags: DeclMetaFlags.SHARED_HANDLE,
+			reprRole: ReprRole.RRDataClass,
+			capFlags: 0,
+			classKind: bir.IrAst.IrClassKind.CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "start",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: INT32,
+					kind: IFKVar(true, true),
+					init: null,
+					declOrder: 0,
+					span: span(0, 1)
+				}
+			],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var prog = emptyProgram([mkMod("demo.RangeBox", [IDClass(handleCls)])]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 2. std.UString.fromCodePoint lowers to Ok(UString::u_string_from_code_point(...))
+		var cpCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("std.UString"), ANY), "fromCodePoint", true), ANY), [mkExpr(EConst(ICInt(65)), INT32)]), TString);
+		var cpOut = expr.rawExpression(cpCall);
+		assert(contains(cpOut, "Ok(UString::u_string_from_code_point(65))"), "UString.fromCodePoint lowers to Ok(u_string_from_code_point): " + cpOut);
+
+		// 3. Handle class with PartialEq fields satisfies isPartialEqType
+		assert(decl.types.isPartialEqType(TClass("demo.RangeBox", [])), "handle class with PartialEq fields satisfies isPartialEqType");
+
+		// 4. HashMap and haxe.ds.Map never trigger Rc::borrow()
+		var mapExpr = mkExpr(ELocal(mkVar(810, "m", TClass("haxe.ds.Map", [INT32, INT32]))), TClass("haxe.ds.Map", [INT32, INT32]));
+		assert(!expr.receiverNeedsRcBorrow(mapExpr), "haxe.ds.Map does not need Rc borrow");
+		assert(expr.isHashMapType(mapExpr.ty), "isHashMapType recognizes haxe.ds.Map");
+
+		// 5. Option<HashMap>.set uses if let Some(ref mut __m)
+		var optMapTy = TNull(TClass("std.HashMap", [INT32, INT32]));
+		var optMapExpr = mkExpr(ELocal(mkVar(811, "om", optMapTy)), optMapTy);
+		var setCall = mkExpr(ECall(mkExpr(EField(optMapExpr, "set", false), ANY), [mkExpr(EConst(ICInt(1)), INT32), mkExpr(EConst(ICInt(2)), INT32)]), TVoid);
+		var setOut = expr.rawExpression(setCall);
+		assert(contains(setOut, "if let Some(ref mut __m) = om { __m.insert(__mk, __mv); }"), "Option<HashMap>.set lowers to if let Some(ref mut __m): " + setOut);
+	}
+
+	static function testSortedMapBuilderUnitStructMathAndOptionNullCheck():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Math.max unwraps Option<f64> argument when compared with f64
+		var floatTy = TFloat(FloatRole.FRNone);
+		var optF64 = mkExpr(ELocal(mkVar(901, "raw", TNull(floatTy))), TNull(floatTy));
+		var f64Val = mkExpr(ELocal(mkVar(902, "adv", floatTy)), floatTy);
+		var maxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "max", true), ANY), [optF64, f64Val]), floatTy);
+		var maxOut = expr.rawExpression(maxCall);
+		assert(contains(maxOut, "f64::max(") && contains(maxOut, "Some(__v)"), "Math.max unwraps Option<f64>: " + maxOut);
+
+		// 2. Float comparison against int literal emits float literal (0.0)
+		var cmpGt = mkExpr(EBinOp(BOGt, f64Val, mkExpr(EConst(ICInt(0)), INT32)), TBool);
+		var cmpOut = expr.rawExpression(cmpGt);
+		assert(contains(cmpOut, "0.0") || contains(cmpOut, "as f64"), "f64 > int literal coerces to float: " + cmpOut);
+
+		// 3. SortedTable.mapBuilder local typed as TError still borrows args in .put(&k, &v)
+		var errBuilderVar = mkVar(903, "mb", TError);
+		var initCall = mkExpr(ECall(mkExpr(ETypeExpr("runtime.SortedTable.mapBuilder"), TError), []), TError);
+		var blk = mkExpr(EBlock([
+			mkExpr(EVar(errBuilderVar, initCall), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(errBuilderVar), TError), "put", false), TVoid), [
+				mkExpr(ELocal(mkVar(904, "k", TString)), TString),
+				mkExpr(ELocal(mkVar(905, "v", INT32)), INT32)
+			]), TVoid)
+		]), TVoid);
+		var blkOut = expr.topLevelStatements(blk);
+		assert(contains(blkOut, "mb.put(&("), "mapBuilder TError local borrows .put() arguments: " + blkOut);
+
+		// 4. Generated test snippet never uses .unwrap( or .expect(
+		assert(maxOut.indexOf(".unwrap(") < 0 && maxOut.indexOf(".expect(") < 0, "Math.max emits zero unwrap/expect");
+		assert(blkOut.indexOf(".unwrap(") < 0 && blkOut.indexOf(".expect(") < 0, "mapBuilder put emits zero unwrap/expect");
+	}
+
+	static function testInterfaceDefaultEnumCreateNullVariantAndOptionIfWrapping():Void {
+		var enumTy = TEnum("demo.SampleKind", []);
+		var sampleEnum:bir.IrAst.IrEnumDecl = {
+			typeId: 1001,
+			fullName: "demo.SampleKind",
+			pack: ["demo"],
+			name: "SampleKind",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "KNull",
+					index: 0,
+					args: [],
+					ty: enumTy,
+					declOrder: 0,
+					span: span(0, 1)
+				},
+				{
+					name: "KText",
+					index: 1,
+					args: [],
+					ty: enumTy,
+					declOrder: 1,
+					span: span(0, 1)
+				}
+			],
+			declOrder: 1001,
+			span: span(0, 1)
+		};
+		var ifaceDecl = mkClass(1002, ["demo"], "Matcher");
+		var helperCls = mkClass(1003, ["demo"], "Helper", [], [
+			{
+				name: "take",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "k", ty: enumTy, isOptional: false}], TVoid),
+				kind: IFKMethod({
+					args: [mkVar(955, "k", enumTy)],
+					retTy: TVoid,
+					body: null,
+					span: span(0, 1)
+				}),
+				init: null,
+				declOrder: 0,
+				span: span(0, 1)
+			}
+		]);
+		var prog = emptyProgram([
+			mkMod("demo.Kinds", [bir.IrAst.IrTypeDecl.IDEnum(sampleEnum), bir.IrAst.IrTypeDecl.IDInterface(ifaceDecl)]),
+			mkMod("demo.Helper", [bir.IrAst.IrTypeDecl.IDClass(helperCls)])
+		]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Use", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Default value for TInterface emits unreachable!() instead of Default::default()
+		var ifaceTy = TInterface("demo.Matcher", []);
+		var ifaceVar = mkVar(950, "matcher", ifaceTy);
+		var ifaceUninit = expr.topLevelStatements(mkExpr(EVar(ifaceVar, null), TVoid));
+		assert(contains(ifaceUninit, "unreachable!()") || !contains(ifaceUninit, "Default::default()"), "TInterface default does not emit Default::default(): " + ifaceUninit);
+
+		// 2. Type.createEnum(SampleKind, name) emits match on constructor names
+		var nameVar = mkVar(951, "ctorName", TString);
+		var createEnumCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("Type"), ANY), "createEnum", true), ANY),
+			[mkExpr(ETypeExpr("demo.SampleKind"), ANY), mkExpr(ELocal(nameVar), TString)]
+		), enumTy);
+		var createEnumOut = expr.rawExpression(createEnumCall);
+		assert(contains(createEnumOut, "match ") && contains(createEnumOut, "KNull") && contains(createEnumOut, "KText"), "Type.createEnum lowers to match: " + createEnumOut);
+		assert(createEnumOut.indexOf(".unwrap(") < 0 && createEnumOut.indexOf(".expect(") < 0, "Type.createEnum emits zero unwrap/expect");
+
+		// 3. Passing null literal to non-null enum with *Null variant uses Enum::KNull
+		var helperFn = mkExpr(EField(mkExpr(ETypeExpr("demo.Helper"), ANY), "take", true), ANY);
+		var nullToEnumCall = mkExpr(ECall(helperFn, [mkExpr(EConst(ICNull), TNull(enumTy))]), TVoid);
+		var nullToEnumOut = expr.rawExpression(nullToEnumCall);
+		assert(contains(nullToEnumOut, "SampleKind::KNull") || contains(nullToEnumOut, "KNull"), "null to enum with *Null variant emits KNull: " + nullToEnumOut);
+		assert(nullToEnumOut.indexOf(".unwrap(") < 0 && nullToEnumOut.indexOf(".expect(") < 0, "null-to-enum emits zero unwrap/expect");
+
+		// 4. Multiline Option branch inside if/else { unreachable!() } is not double-wrapped in Some(if ...)
+		var optStrVar = mkVar(952, "maybe", TNull(TString));
+		var flagVar = mkVar(953, "flag", TBool);
+		var ifStmt = mkExpr(EIf(
+			mkExpr(ELocal(flagVar), TBool),
+			mkExpr(EBlock([
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Some"), ANY), "new", true), ANY), [mkExpr(EConst(ICString("a")), TString)]), TNull(TString))
+			]), TNull(TString)),
+			mkExpr(EThrow(mkExpr(EConst(ICString("boom")), TString)), TNull(TString))
+		), TNull(TString));
+		var optIfOut = expr.topLevelStatements(mkExpr(EVar(optStrVar, ifStmt), TVoid));
+		assert(!contains(optIfOut, "Some(if "), "Option if/else with unreachable is not double-wrapped: " + optIfOut);
+		assert(optIfOut.indexOf(".unwrap(") < 0 && optIfOut.indexOf(".expect(") < 0, "Option if/else emits zero unwrap/expect");
+	}
+
+	static function testWrappingIntMathOptionIfBranchesAndUtf16Surrogates():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Pass3", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. i32 arithmetic uses i32::wrapping_* functions
+		var a = mkVar(960, "a", TInt(32));
+		var b = mkVar(961, "b", TInt(32));
+		var addOut = expr.rawExpression(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32)));
+		var subOut = expr.rawExpression(mkExpr(EBinOp(BOSub, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32)));
+		var mulOut = expr.rawExpression(mkExpr(EBinOp(BOMul, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32)));
+		assert(contains(addOut, "i32::wrapping_add("), "i32 add uses i32::wrapping_add: " + addOut);
+		assert(contains(subOut, "i32::wrapping_sub("), "i32 sub uses i32::wrapping_sub: " + subOut);
+		assert(contains(mulOut, "i32::wrapping_mul("), "i32 mul uses i32::wrapping_mul: " + mulOut);
+
+		// 2. Null-check Option ternary (if (fromRepair != null) fromRepair else last) preserves Option branches
+		var fromRepair = mkVar(962, "fromRepair", TNull(TInt(32)));
+		var last = mkVar(963, "last", TNull(TInt(32)));
+		var optTernary = mkExpr(EIf(
+			mkExpr(EBinOp(BONotEq, mkExpr(ELocal(fromRepair), TNull(TInt(32))), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool),
+			mkExpr(ELocal(fromRepair), TNull(TInt(32))),
+			mkExpr(ELocal(last), TNull(TInt(32)))
+		), TNull(TInt(32)));
+		var optRetVar = mkVar(964, "picked", TNull(TInt(32)));
+		var optRetOut = expr.topLevelStatements(mkExpr(EVar(optRetVar, optTernary), TVoid));
+		assert(!contains(optRetOut, "Some(match &") && !contains(optRetOut, "unreachable!()"), "Option ternary avoids Some(match ... unreachable!()): " + optRetOut);
+
+		// 3. String.fromCharCode preserves lone surrogates via UString::from_slice_units
+		var code = mkVar(965, "code", TInt(32));
+		var fccCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("String"), ANY), "fromCharCode", true), ANY),
+			[mkExpr(ELocal(code), TInt(32))]
+		), TString);
+		var fccOut = expr.rawExpression(fccCall);
+		assert(contains(fccOut, "UString::from_slice_units(") && !contains(fccOut, "char::from_u32"), "fromCharCode uses UTF-16 code units: " + fccOut);
+
+		// 4. Dynamic UString concat uses UTF-16 slice append instead of lossy format!
+		var s1 = mkVar(966, "s1", TString);
+		var s2 = mkVar(967, "s2", TString);
+		var concatOut = expr.rawExpression(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(s1), TString), mkExpr(ELocal(s2), TString)), TString));
+		assert(contains(concatOut, "UString::from_utf16_vec(") && contains(concatOut, ".as_slice()"), "dynamic string concat preserves UTF-16 units: " + concatOut);
+	}
+
+	static function testStringBufUtf16SharedBuildersAndPass6Fixes():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.Pass6", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. StringBuf.addChar preserves unpaired UTF-16 surrogates and encodes astral code points
+		var sbVar = mkVar(980, "sb", TClass("std.StringBuf", []));
+		var cpVar = mkVar(981, "cp", TInt(32));
+		var addCharOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "addChar", false), ANY),
+			[mkExpr(ELocal(cpVar), TInt(32))]
+		), TVoid));
+		assert(contains(addCharOut, "0xFFFF") && contains(addCharOut, "0xD800") && contains(addCharOut, "0xDC00") && !contains(addCharOut, "char::from_u32"), "StringBuf.addChar preserves UTF-16 units and surrogates: " + addCharOut);
+
+		// 2. StringBuf.add on String uses extend_from_slice to preserve lone surrogates
+		var strArg = mkVar(982, "s", TString);
+		var addStrOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "add", false), ANY),
+			[mkExpr(ELocal(strArg), TString)]
+		), TVoid));
+		assert(contains(addStrOut, ".extend_from_slice(") && contains(addStrOut, ".as_slice()"), "StringBuf.add(String) preserves UTF-16 units: " + addStrOut);
+
+		// 3. StringBuf.toString uses UString::from_slice_units
+		var toStrOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(sbVar), TClass("std.StringBuf", [])), "toString", false), ANY),
+			[]
+		), TString));
+		assert(toStrOut == "UString::from_slice_units(&sb)", "StringBuf.toString uses UString::from_slice_units: " + toStrOut);
+
+		// 4. SortedMapTableBuilder / SortedSetTableBuilder share Rc<RefCell<Vec<...>>> across clones
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub keys: Rc<RefCell<Vec<K>>>"), "SortedTable builders share keys via Rc<RefCell<Vec<K>>>");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "pub values: Rc<RefCell<Vec<V>>>"), "SortedMapTableBuilder shares values via Rc<RefCell<Vec<V>>>");
+		assert(contains(RustRuntime.SORTED_TABLE_SOURCE, "self.keys.borrow_mut().push("), "SortedTable builders mutate shared keys buffer");
+
+		// 5. Math.min / Math.max propagate NaN on floats
+		var fx = mkVar(983, "x", F64);
+		var fy = mkVar(984, "y", F64);
+		var minOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "min", true), ANY),
+			[mkExpr(ELocal(fx), F64), mkExpr(ELocal(fy), F64)]
+		), F64));
+		var maxOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("Math"), ANY), "max", true), ANY),
+			[mkExpr(ELocal(fx), F64), mkExpr(ELocal(fy), F64)]
+		), F64));
+		assert(contains(minOut, ".is_nan()") && contains(minOut, "f64::NAN"), "Math.min propagates NaN: " + minOut);
+		assert(contains(maxOut, ".is_nan()") && contains(maxOut, "f64::NAN"), "Math.max propagates NaN: " + maxOut);
+
+		// 6. Float Infinity / NaN formatting via Std.string
+		var fmtFloat = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("Std"), ANY), "string", true), ANY),
+			[mkExpr(ELocal(fx), F64)]
+		), TString));
+		assert(contains(fmtFloat, "Infinity") && contains(fmtFloat, "NaN"), "Std.string(Float) formats Infinity and NaN: " + fmtFloat);
+
+		// 7. Zero unwrap/expect in emitted Pass 6 expressions
+		var combined = addCharOut + addStrOut + toStrOut + minOut + maxOut + fmtFloat;
+		assert(combined.indexOf(".unwrap(") < 0 && combined.indexOf(".expect(") < 0, "Pass 6 emitted snippets contain zero unwrap/expect");
 	}
 }

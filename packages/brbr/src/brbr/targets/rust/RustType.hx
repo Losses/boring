@@ -517,8 +517,12 @@ class RustType {
 				imports.requireType("runtime.UString", "UString");
 				imports.requireType("runtime.UString", "UStr");
 				isParam ? "&UStr" : "UString";
+			case "haxe.Exception", "Exception":
+				imports.requireType("runtime.UString", "UString");
+				imports.requireType("runtime.UString", "UStr");
+				isParam ? "&UStr" : "UString";
 			case "std.StringBuf", "StringBuf":
-				isParam ? "&mut String" : "String";
+				isParam ? "&mut Vec<u16>" : "Vec<u16>";
 			case "EReg":
 				imports.markShimUsed("EReg");
 				imports.requireType("runtime.e_reg", "EReg");
@@ -577,7 +581,7 @@ class RustType {
 		};
 	}
 
-	function implementsSharedInterface(cls:IrClassDecl):Bool {
+	public function implementsSharedInterface(cls:IrClassDecl):Bool {
 		if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
 			return false;
 		}
@@ -833,7 +837,7 @@ class RustType {
 					} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
 						false;
 					} else if (isPlainClassHandle(fullName)) {
-						false;
+						recordFieldsAllPartialEq(cls, visiting);
 					} else {
 						recordFieldsAllPartialEq(cls, visiting);
 					}
