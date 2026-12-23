@@ -2988,6 +2988,34 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	static function extractNonNullGuardIdent(cond:Expr):Null<String> {
+		var res:Null<String> = null;
+		switch (cond.kind) {
+			case EParent(inner):
+				res = extractNonNullGuardIdent(inner);
+			case EBinOp(op, left, right):
+				switch (op) {
+					case BONe:
+						switch (left.kind) {
+							case EIdent(n):
+								switch (right.kind) {
+									case ENull: res = n;
+									case _:
+								}
+							case ENull:
+								switch (right.kind) {
+									case EIdent(n): res = n;
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		return res;
+	}
+
 	static function isDivergingExpr(expr:Expr):Bool {
 		var res = false;
 		switch (expr.kind) {
@@ -3315,10 +3343,40 @@ class Typer implements TypeHierarchy {
 		}
 	}
 
+	function inferNarrowedBranch(identName:Null<String>, branch:Expr, expected:Null<Ty>):TypedExpr {
+		if (identName != null) {
+			var existing = this.scope.lookupLocal(identName);
+			if (existing != null) {
+				switch (TyUtil.followMono(existing.ty)) {
+					case TyNull(inner):
+						this.scope.pushBlock();
+						var narrowed:TypedVar = {
+							id: existing.id,
+							name: existing.name,
+							ty: inner,
+							isMutable: existing.isMutable,
+							isInout: existing.isInout,
+							isCaptured: existing.isCaptured,
+							floatRole: existing.floatRole,
+							span: existing.span
+						};
+						this.scope.defineLocal(narrowed);
+						var res = inferExpr(branch, expected);
+						this.scope.popScope();
+						return res;
+					case _:
+				}
+			}
+		}
+		return inferExpr(branch, expected);
+	}
+
 	function inferTernary(cond:Expr, thenBranch:Expr, elseBranch:Expr, expected:Null<Ty>, sp:Span):TypedExpr {
 		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
-		var tt = inferExpr(thenBranch, expected);
-		var te = inferExpr(elseBranch, expected != null ? expected : tt.ty);
+		var nonNullName = extractNonNullGuardIdent(cond);
+		var nullName = extractNullGuardIdent(cond);
+		var tt = inferNarrowedBranch(nonNullName, thenBranch, expected);
+		var te = inferNarrowedBranch(nullName, elseBranch, expected != null ? expected : tt.ty);
 		if (expected == null && containsUnboundMono(tt.ty) && !containsUnboundMono(te.ty)) {
 			var teInner = Unifier.unwrapNull(te.ty);
 			this.unifier.unify(tt.ty, teInner);

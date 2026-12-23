@@ -19,6 +19,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.EnumQueryPass;
+import brbr.passes.ExprNorm;
 import brbr.pipeline.CompileContext;
 import brbr.policy.PolicyQueries;
 import brbr.targets.dart.DartComparisonPlan.DartComparisonOp;
@@ -111,6 +112,7 @@ class DartDecl {
 	final extensionGroups:Array<DartExtensionGroup>;
 	final structTypedefs:Array<DartStructTypedefEntry>;
 	final representationFields:Array<DartRepresentationEntry>;
+	public final emittedAssets:Array<{path:String, content:String}>;
 	var seqEqualsNeeded:Bool;
 
 	/** Builtin Dart type names a member cannot carry without shadowing the type. */
@@ -150,6 +152,7 @@ class DartDecl {
 		this.extensionGroups = [];
 		this.structTypedefs = sharedStructTypedefs != null ? sharedStructTypedefs : [];
 		this.representationFields = [];
+		this.emittedAssets = [];
 		this.seqEqualsNeeded = false;
 
 		this.imports = new DartImports(selfModule, ctx);
@@ -1503,6 +1506,29 @@ class DartDecl {
 		var methodParams = collectMethodTypeParams(cls, func);
 		var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + ">" : "";
 		var name = dartMemberName(f);
+		var assetPayload = extractAssetStringPayload(cls, f, func);
+		if (assetPayload != null) {
+			var assetIndex = emittedAssets.length;
+			var fileName = cls.name + "__asset_" + Std.string(assetIndex) + ".txt";
+			var assetPath = "assets/" + fileName;
+			emittedAssets.push({path: assetPath, content: assetPayload});
+			imports.useDartIo();
+			var loaderLine = "return File('" + assetPath + "').readAsStringSync();";
+			if (topLevel) {
+				claimTopLevel(name);
+				return [
+					retText + " " + name + genericStr + paramList(cls, f, func, 0) + " {",
+					"  " + loaderLine,
+					"}"
+				];
+			}
+			var stat = f.isStatic ? "static " : "";
+			return [
+				"  " + stat + retText + " " + name + genericStr + paramList(cls, f, func, 0) + " {",
+				"    " + loaderLine,
+				"  }"
+			];
+		}
 		if (topLevel) {
 			claimTopLevel(name);
 			if (name == "main" && func.args.length == 0) {
@@ -1527,6 +1553,29 @@ class DartDecl {
 		appendLines(out, exprHooks.functionBody(cls, f, func, 2));
 		out.push("  }");
 		return out;
+	}
+
+	static function extractAssetStringPayload(cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
+		if (!IrView.hasMeta(cls.meta, ":asset") || !f.isStatic || func.body == null) {
+			return null;
+		}
+		var body = ExprNorm.stripWrap(func.body);
+		var retExpr:Null<IrExpr> = switch (body.kind) {
+			case EReturn(v): v;
+			case EBlock(stmts) if (stmts.length == 1):
+				switch (ExprNorm.stripWrap(stmts[0]).kind) {
+					case EReturn(v): v;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (retExpr == null) {
+			return null;
+		}
+		return switch (ExprNorm.stripWrap(retExpr).kind) {
+			case EConst(ICString(s)): s;
+			case _: null;
+		};
 	}
 
 	function extensionDeclGroup(receiverType:String, entries:Array<DartExtensionEntry>):Array<String> {

@@ -378,6 +378,7 @@ class DartCompiler {
 		var phPath = runtimeEmitPath(emitDir, "platform_host.dart");
 
 		var emittedModules:Array<String> = [];
+		var allEmittedAssets:Array<String> = [];
 		var ri = 0;
 		while (ri < records.length) {
 			var rec = records[ri];
@@ -410,7 +411,24 @@ class DartCompiler {
 
 			var content = HEADER + "\n" + (importsBlock.length > 0 ? importsBlock + "\n\n" : "") + body + seqEq + "\n";
 			sink.write(savedPath, content);
+			var ai = 0;
+			while (ai < rec.decl.emittedAssets.length) {
+				var asset = rec.decl.emittedAssets[ai];
+				sink.write(asset.path, asset.content);
+				allEmittedAssets.push(asset.path);
+				ai = ai + 1;
+			}
 			ri = ri + 1;
+		}
+
+		if (allEmittedAssets.length > 0) {
+			var manifestLines:Array<String> = [];
+			var ami = 0;
+			while (ami < allEmittedAssets.length) {
+				manifestLines.push('  "' + allEmittedAssets[ami] + '"');
+				ami = ami + 1;
+			}
+			sink.write("assets-manifest.json", "[\n" + manifestLines.join(",\n") + "\n]\n");
 		}
 
 		// Emit runtime.dart (and test_host.dart if needed).

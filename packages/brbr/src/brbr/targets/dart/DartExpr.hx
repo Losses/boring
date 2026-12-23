@@ -988,6 +988,13 @@ class DartExpr {
 								stmtOut.push(pad + kw + name + " = " + rhs + ";");
 							}
 						}
+					} else if (kw == "final " && !DartType.isNullableType(v.ty) && switch (ExprNorm.stripWrap(init).kind) { case ELocal(_): true; case _: false; }) {
+						var vTyText = types.of(v.ty);
+						if (vTyText.length > 0 && vTyText != "Object?" && vTyText != "dynamic" && vTyText != "void") {
+							stmtOut.push(pad + "final " + vTyText + " " + name + " = " + rhs + ";");
+						} else {
+							stmtOut.push(pad + kw + name + " = " + rhs + ";");
+						}
 					} else {
 						stmtOut.push(pad + kw + name + " = " + rhs + ";");
 					}
