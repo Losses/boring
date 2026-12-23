@@ -3564,9 +3564,28 @@ class TsExpr {
 		};
 	}
 
+	function isExceptionMessageExpr(arg:IrExpr):Bool {
+		return switch (ExprNorm.stripWrap(arg).kind) {
+			case EField(target, "message", false):
+				isExceptionType(target.ty);
+			case ECall(callee, args) if (args.length == 0):
+				switch (ExprNorm.stripWrap(callee).kind) {
+					case EField(target, "get_message", false):
+						isExceptionType(target.ty);
+					case _:
+						false;
+				}
+			case _:
+				false;
+		};
+	}
+
 	function emitStdStringExpr(arg:IrExpr):String {
 		var text = expr(arg);
 		var effectiveTy = arg.ty;
+		if (isExceptionMessageExpr(arg)) {
+			effectiveTy = TString;
+		}
 		var inferredEnumTy = enumTypeOfFieldLiteral(ExprNorm.stripWrap(arg), true);
 		if (inferredEnumTy != null) {
 			switch (PolicyQueries.stdStringCategory(effectiveTy, view.symtab)) {
@@ -3576,6 +3595,14 @@ class TsExpr {
 			}
 		}
 		var cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
+		if (cat == IsUnsupported) {
+			switch (IrQueries.follow(effectiveTy, view.symtab)) {
+				case TAbstract(_, _, underlying) if (ExprNorm.isPrimitiveValueType(underlying, view.symtab)):
+					effectiveTy = underlying;
+					cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
+				case _:
+			}
+		}
 		if (cat != IsNull) {
 			ExprNorm.validateStdStringType(effectiveTy, view.symtab, ctx, arg.span, false);
 		}
@@ -3600,8 +3627,31 @@ class TsExpr {
 				}
 			case IsPayloadEnum(en):
 				emitPayloadEnumToString(text, en, narrowedVariantFor(arg));
-			case IsArray(_) | IsReadOnlyArray(_):
-				'("[" + ' + text + '.map(x => String(x)).join(", ") + "]")';
+			case IsArray(elem):
+				switch (PolicyQueries.stdStringCategory(elem, view.symtab)) {
+					case IsPayloadEnum(en):
+						'("[" + ' + text + ".map(x => " + emitPayloadEnumToString("x", en, null) + ').join(", ") + "]")';
+					case _:
+						'("[" + ' + text + '.map(x => String(x)).join(", ") + "]")';
+				}
+			case IsReadOnlyArray(underlying):
+				var elemTy:Null<IrType> = switch (IrQueries.follow(effectiveTy, view.symtab)) {
+					case TAbstract(_, params, _) if (params.length == 1): params[0];
+					case _:
+						switch (IrQueries.follow(underlying, view.symtab)) {
+							case TClass(_, params) if (params.length == 1): params[0];
+							case _: null;
+						}
+				};
+				var payloadEn = elemTy != null ? switch (PolicyQueries.stdStringCategory(elemTy, view.symtab)) {
+					case IsPayloadEnum(en): en;
+					case _: null;
+				} : null;
+				if (payloadEn != null) {
+					'("[" + ' + text + ".map(x => " + emitPayloadEnumToString("x", payloadEn, null) + ').join(", ") + "]")';
+				} else {
+					'("[" + ' + text + '.map(x => String(x)).join(", ") + "]")';
+				}
 			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _):
 				"String(" + text + ")";
 			case IsRecordLike | IsTypeParameter | IsUnsupported:

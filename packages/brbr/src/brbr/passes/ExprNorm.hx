@@ -336,11 +336,7 @@ class ExprNorm {
 		switch (cat) {
 			case IsNull:
 				ctx.error(inCollection ? STD_STRING_UNSUPPORTED : STD_STRING_NULLABLE, span);
-			case IsString | IsInt | IsFloat | IsBool | IsParameterlessEnum(_) | IsRecordLike | IsInstanceToString:
-			case IsPayloadEnum(_):
-				if (inCollection) {
-					ctx.error(STD_STRING_UNSUPPORTED, span);
-				}
+			case IsString | IsInt | IsFloat | IsBool | IsParameterlessEnum(_) | IsPayloadEnum(_) | IsRecordLike | IsInstanceToString:
 			case IsArray(elem):
 				validateStdStringType(elem, symtab, ctx, span, true);
 			case IsReadOnlyArray(underlying):
@@ -438,9 +434,45 @@ class ExprNorm {
 		}
 	}
 
+	static function exprAlwaysExits(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EReturn(_) | EThrow(_) | EBreak | EContinue:
+				true;
+			case EBlock(stmts):
+				stmts.length > 0 && exprAlwaysExits(stmts[stmts.length - 1]);
+			case EIf(_, thenBranch, elseBranch):
+				elseBranch != null && exprAlwaysExits(thenBranch) && exprAlwaysExits(elseBranch);
+			case _:
+				false;
+		};
+	}
+
 	static function validateStdStringInClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
 		function walkWith(e:IrExpr, guarded:Array<String>):Void {
 			switch (e.kind) {
+				case EBlock(stmts):
+					var curGuarded = guarded.copy();
+					var bi = 0;
+					while (bi < stmts.length) {
+						var st = stmts[bi];
+						walkWith(st, curGuarded);
+						switch (st.kind) {
+							case EIf(cond, thenBranch, null) if (exprAlwaysExits(thenBranch)):
+								collectNullGuardKeys(cond, false, curGuarded);
+							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && exprAlwaysExits(thenBranch)):
+								collectNullGuardKeys(cond, false, curGuarded);
+							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && exprAlwaysExits(elseBranch)):
+								collectNullGuardKeys(cond, true, curGuarded);
+							case EBinOp(BOAssign, lhs, _):
+								var lk = exprGuardKey(lhs);
+								if (lk != null) {
+									curGuarded.remove(lk);
+								}
+							case _:
+						}
+						bi = bi + 1;
+					}
+					return;
 				case EIf(cond, thenBranch, elseBranch):
 					walkWith(cond, guarded);
 					var thenGuarded = guarded.copy();
@@ -519,6 +551,10 @@ class ExprNorm {
 		var init = field.init;
 		if (init == null || isSanctionedStaticInit(init) || isSelfConstruction(field, declaringClass, symtab, init)) {
 			return init;
+		}
+		var inlinedLiteral = extractInlinedLiteralInit(init);
+		if (inlinedLiteral != null) {
+			return inlinedLiteral;
 		}
 		if (field.isFinal && isNonEmptyArrayLiteral(init)) {
 			if (arrayElementsAdmitted(init)) {
@@ -714,6 +750,51 @@ class ExprNorm {
 				elements.length == 0;
 			case _:
 				false;
+		};
+	}
+
+	/**
+	 * Recognizes a pure inlined value-type abstract constructor block that
+	 * assigns a sanctioned literal to `this` and yields `this`, returning the
+	 * underlying literal expression.
+	 */
+	public static function extractInlinedLiteralInit(e:IrExpr):Null<IrExpr> {
+		return switch (stripWrap(e).kind) {
+			case EBlock(stmts) if (stmts.length == 4):
+				switch ([stmts[0].kind, stmts[1].kind, stmts[2].kind, stmts[3].kind]) {
+					case [
+						EVar(thisVar, null),
+						EVar(argVar, argInit),
+						EBinOp(BOAssign, assignLhs, assignRhs),
+						ELocal(retVar)
+					] if (argInit != null && isSanctionedStaticInit(argInit) && retVar.id == thisVar.id):
+						switch ([stripWrap(assignLhs).kind, stripWrap(assignRhs).kind]) {
+							case [ELocal(lhsVar), ELocal(rhsVar)] if (lhsVar.id == thisVar.id && rhsVar.id == argVar.id):
+								argInit;
+							case _:
+								null;
+						}
+					case _:
+						null;
+				}
+			case EBlock(stmts) if (stmts.length == 3):
+				switch ([stmts[0].kind, stmts[1].kind, stmts[2].kind]) {
+					case [
+						EVar(thisVar, null),
+						EBinOp(BOAssign, assignLhs, assignRhs),
+						ELocal(retVar)
+					] if (isSanctionedStaticInit(assignRhs) && retVar.id == thisVar.id):
+						switch (stripWrap(assignLhs).kind) {
+							case ELocal(lhsVar) if (lhsVar.id == thisVar.id):
+								assignRhs;
+							case _:
+								null;
+						}
+					case _:
+						null;
+				}
+			case _:
+				null;
 		};
 	}
 

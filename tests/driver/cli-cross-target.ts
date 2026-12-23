@@ -14,6 +14,12 @@ import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile.ts";
 function genDriver(target: BrbrTarget, outDir: string, defines: string[]): void {
   const result = compileWithBrbr({
     sourceRoots: ["samples", "packages/registry/src", "packages/driver/src"],
+    excludes: [
+      "StaticStateInvalidProbe",
+      "StdNullStringProbes",
+      "StdStringProbes",
+      "StringConvProbes",
+    ],
     target,
     outDir,
     defines,
