@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
     The Kotlin public-API fidelity rules: a generated record carries the
@@ -71,26 +72,15 @@ class Consumer {
         return id.toString();
 }
 `);
-      const hxml = path.join(sourceRoot, "kotlin.hxml");
-      fs.writeFileSync(hxml, [
-        "-lib reflaxe",
-        "-lib boring",
-        "-cp packages/compiler",
-        "-cp packages/compiler/reflaxe/kotlin/std-shadow",
-        "-cp packages/compiler/reflaxe/kotlin",
-        `-cp ${sourceRoot}`,
-        "-cp samples",
-        `--macro Intercept.run(['samples', '${sourceRoot}'])`,
-        "--macro kotlincompiler.Compiler.use()",
-        `-D kotlin-output=${output}`,
-        "-D runtime-import=boring.runtime",
-        "-D runtime-emit=runtime",
-        "mutation.Consumer",
-        "",
-      ].join("\n"));
-      const result = Bun.spawnSync(["haxe", hxml], { cwd: root });
-      const diagnostics = result.stderr.toString() + result.stdout.toString();
-      expect(diagnostics).toBe("");
+      const result = compileWithBrbr({
+        sourceRoots: [sourceRoot],
+        packages: ["mutation"],
+        target: "kotlin",
+        outDir: output,
+        defines: ["runtime-import=boring.runtime", "runtime-emit=runtime"],
+      });
+      const diagnostics = result.stderr + result.stdout;
+      expect(result.ok, diagnostics).toBe(true);
       const markedModule = fs.readFileSync(path.join(output, "mutation/MarkedId.kt"), "utf8");
       expect(markedModule).toContain("@JvmInline\nvalue class MarkedId(val value: String)");
       expect(markedModule).toContain("companion object");

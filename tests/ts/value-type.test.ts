@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -56,29 +57,16 @@ class Invalid {
 `,
 } as const;
 
-function mutationHxml(sourceRoot: string, output: string, target: MutationTarget): string {
-  return [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, target.shadow)}`,
-    `-cp ${path.join(root, target.shadow.replace("/std-shadow", ""))}`,
-    `-cp ${path.join(root, "samples")}`,
-    `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    `--macro ${target.compiler}`,
-    `-D ${target.define}=${output}`,
-    "mutation.Invalid",
-    "",
-  ].join("\n");
-}
-
 function runMutation(sourceRoot: string, output: string, target: MutationTarget): MutationResult {
-  const hxml = path.join(path.dirname(sourceRoot), `${target.id}.hxml`);
-  fs.writeFileSync(hxml, mutationHxml(sourceRoot, output, target));
-  const process = Bun.spawnSync(["haxe", hxml], { cwd: root });
+  const result = compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    packages: ["mutation"],
+    target: target.id as BrbrTarget,
+    outDir: output,
+  });
   return {
-    exitCode: process.exitCode,
-    output: process.stdout.toString() + process.stderr.toString(),
+    exitCode: result.exitCode,
+    output: result.stdout + result.stderr,
   };
 }
 
@@ -121,25 +109,19 @@ class StaticFaceConsumer {
 }
 `;
 
-function staticMemberHxml(sourceRoot: string, output: string, target: MutationTarget, rootType = "mutation.StaticFace"): string {
-  const runtimeDefines = target.id === "dart"
-    ? ["-D runtime-import=@boring/runtime", "-D runtime-emit=."]
-    : [];
-  return [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, target.shadow)}`,
-    `-cp ${path.join(root, target.shadow.replace("/std-shadow", ""))}`,
-    `-cp ${path.join(root, "samples")}`,
-    `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    `--macro ${target.compiler}`,
-    ...runtimeDefines,
-    `-D ${target.define}=${output}`,
-    `-D ${target.define.replace("-output", "-test-output")}=${output}-tests`,
-    rootType,
-    "",
-  ].join("\n");
+function runWithBrbr(sourceRoot: string, output: string, target: MutationTarget) {
+  const defines = target.id === "dart"
+    ? ["runtime-import=@boring/runtime", "runtime-emit=."]
+    : target.id === "kotlin"
+      ? ["runtime-import=boring.runtime"]
+      : undefined;
+  return compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    packages: ["mutation"],
+    target: target.id as BrbrTarget,
+    outDir: output,
+    defines,
+  });
 }
 
 describe("value wrapper generated trees", () => {
@@ -240,10 +222,8 @@ describe("value wrapper generated trees", () => {
       fs.writeFileSync(path.join(sourceRoot, "mutation/StaticFace.hx"), staticMemberShape);
       for(const target of mutationTargets) {
         if(target.id !== "swift" && target.id !== "dart") continue;
-        const hxml = path.join(sourceRoot, `${target.id}.hxml`);
-        fs.writeFileSync(hxml, staticMemberHxml(sourceRoot, path.join(sourceRoot, target.id), target));
-        const compile = Bun.spawnSync(["haxe", hxml], { cwd: root });
-        expect(compile.exitCode, compile.stdout.toString() + compile.stderr.toString()).toBe(0);
+        const compile = runWithBrbr(sourceRoot, path.join(sourceRoot, target.id), target);
+        expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
       }
       const swift = fs.readFileSync(path.join(sourceRoot, "swift/mutation/StaticFace.swift"), "utf8");
       expect(swift).toContain("public static func of(_ value: [UInt16]) throws -> StaticFace {");
@@ -299,10 +279,8 @@ test("reads an inline representation accessor as the stored field", () => {
     // can name it directly.
     fs.writeFileSync(path.join(sourceRoot, "mutation/FaceIdConsumer.hx"), fieldAccessShape);
     const kotlin = mutationTargets.find(target => target.id === "kotlin")!;
-    const hxml = path.join(sourceRoot, "kotlin.hxml");
-    fs.writeFileSync(hxml, staticMemberHxml(sourceRoot, path.join(sourceRoot, "kotlin"), kotlin, "mutation.FaceIdConsumer"));
-    const compile = Bun.spawnSync(["haxe", hxml], { cwd: root });
-    expect(compile.exitCode, compile.stdout.toString() + compile.stderr.toString()).toBe(0);
+    const compile = runWithBrbr(sourceRoot, path.join(sourceRoot, "kotlin"), kotlin);
+    expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
     const generated = fs.readFileSync(path.join(sourceRoot, "kotlin/mutation/FaceIdConsumer.kt"), "utf8");
     expect(generated).toContain("value class FaceId(val value: String)");
     expect(generated).toMatch(/consume\(id\.value\)/);
@@ -310,10 +288,8 @@ test("reads an inline representation accessor as the stored field", () => {
     // Swift stores the representation in the wrapper struct, so the same
     // accessor casts out of the wrapper and must name the stored field.
     const swift = mutationTargets.find(target => target.id === "swift")!;
-    const swiftHxml = path.join(sourceRoot, "swift.hxml");
-    fs.writeFileSync(swiftHxml, staticMemberHxml(sourceRoot, path.join(sourceRoot, "swift"), swift, "mutation.FaceIdConsumer"));
-    const swiftCompile = Bun.spawnSync(["haxe", swiftHxml], { cwd: root });
-    expect(swiftCompile.exitCode, swiftCompile.stdout.toString() + swiftCompile.stderr.toString()).toBe(0);
+    const swiftCompile = runWithBrbr(sourceRoot, path.join(sourceRoot, "swift"), swift);
+    expect(swiftCompile.exitCode, swiftCompile.stdout + swiftCompile.stderr).toBe(0);
     const swiftGenerated = fs.readFileSync(path.join(sourceRoot, "swift/mutation/FaceIdConsumer.swift"), "utf8");
     expect(swiftGenerated).toMatch(/consume\(id\.value\)/);
     expect(swiftGenerated).not.toMatch(/consume\(id,(?!\.value)/);
@@ -340,10 +316,8 @@ class SliceSupport {
 }
 `);
       const swift = mutationTargets.find(target => target.id === "swift")!;
-      const hxml = path.join(sourceRoot, "swift.hxml");
-      fs.writeFileSync(hxml, staticMemberHxml(sourceRoot, path.join(sourceRoot, "swift"), swift, "mutation.SliceSupport"));
-      const compile = Bun.spawnSync(["haxe", hxml], { cwd: root });
-      expect(compile.exitCode, compile.stdout.toString() + compile.stderr.toString()).toBe(0);
+      const compile = runWithBrbr(sourceRoot, path.join(sourceRoot, "swift"), swift);
+      expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
       const generated = fs.readFileSync(path.join(sourceRoot, "swift/mutation/SliceSupport.swift"), "utf8");
       expect(generated).toContain("extension ReadOnlyArray<Int32>");
       expect(generated).toContain("Swift.min(");

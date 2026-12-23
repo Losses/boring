@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -54,13 +55,12 @@ const selfTargets: SelfTarget[] = [
 ];
 
 async function generateSelfConstruction(
-  mutationRoot: string,
+  _mutationRoot: string,
   sourceRoot: string,
   target: SelfTarget,
 ): Promise<string> {
   const sourceFile = path.join(sourceRoot, "boring/NoneDrawKind.hx");
-  const hxml = path.join(mutationRoot, `${target.id}.hxml`);
-  const output = path.join(mutationRoot, target.id);
+  const output = path.join(_mutationRoot, target.id);
   fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
   fs.writeFileSync(sourceFile, [
     "package boring;",
@@ -71,36 +71,21 @@ async function generateSelfConstruction(
     "}",
     "",
   ].join("\n"));
-  fs.writeFileSync(hxml, [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, target.shadow)}`,
-    `-cp ${path.join(root, target.shadow.replace("/std-shadow", ""))}`,
-    `-cp ${sourceRoot}`,
-    `-cp ${path.join(root, "samples")}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    `--macro ${target.compiler}`,
-    `-D ${target.define}=${output}`,
-    // A consumer build that references the resident module needs the runtime
-    // package identity, exactly like the rust bundle in boring.json supplies it.
-    ...(target.id === "rust" ? ["-D runtime-import=crate::runtime"] : []),
-    ...(target.id === "dart" ? [`-D dart-test-output=${output}-tests`] : []),
-    "boring.NoneDrawKind",
-    "",
-  ].join("\n"));
 
-  const proc = Bun.spawn(["haxe", hxml], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+  const result = compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    packages: ["boring"],
+    target: target.id as BrbrTarget,
+    outDir: output,
+    defines: target.id === "rust"
+      ? ["runtime-import=crate::runtime"]
+      : target.id === "kotlin"
+        ? ["runtime-import=boring.runtime"]
+        : undefined,
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+  expect(
+    { ok: result.ok, exitCode: result.exitCode, output: result.stdout + result.stderr },
+  ).toMatchObject({ ok: true, exitCode: 0 });
   return fs.readFileSync(path.join(output, target.file), "utf8");
 }
 
@@ -109,7 +94,6 @@ test("@:sealed on a class reports the interface-only error", async () => {
   try {
     const sourceRoot = path.join(mutationRoot, "samples");
     const sourceFile = path.join(sourceRoot, "boring/InvalidSealed.hx");
-    const hxml = path.join(mutationRoot, "invalid-sealed.hxml");
     fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
     fs.writeFileSync(sourceFile, [
       "package boring;",
@@ -118,39 +102,18 @@ test("@:sealed on a class reports the interface-only error", async () => {
       "class InvalidSealed {}",
       "",
     ].join("\n"));
-    fs.writeFileSync(hxml, [
-      "-lib reflaxe",
-      "-lib boring",
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts/std-shadow")}`,
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts")}`,
-      `-cp ${path.join(root, "samples")}`,
-      `-cp ${sourceRoot}`,
-      `--macro Intercept.run(["${sourceRoot}"])`,
-      "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-      "--macro tscompiler.Compiler.use()",
-      `-D ts-output=${path.join(mutationRoot, "ts")}`,
-      "boring.InvalidSealed",
-      "",
-    ].join("\n"));
 
-    const proc = Bun.spawn(["haxe", hxml], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
+    const result = compileWithBrbr({
+      sourceRoots: [sourceRoot],
+      packages: ["boring"],
+      target: "ts",
+      outDir: path.join(mutationRoot, "ts"),
     });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    expect(exitCode).not.toBe(0);
-    expect(stdout + stderr).toContain("@:sealed applies to interfaces only");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("@:sealed applies to interfaces only");
   } finally {
     fs.rmSync(mutationRoot, { recursive: true, force: true });
   }
-  // One full haxe macro-compiler run measured at 23.4 s (baseline machine,
-  // quiet window); 60_000 keeps ≥2× margin. The explicit timeout raises only
-  // the harness patience for that subprocess, never the asserted behavior.
 }, 60_000);
 
 test("self-construction with arguments keeps the static initializer error", async () => {
@@ -158,7 +121,6 @@ test("self-construction with arguments keeps the static initializer error", asyn
   try {
     const sourceRoot = path.join(mutationRoot, "samples");
     const sourceFile = path.join(sourceRoot, "boring/InvalidSelfConstruction.hx");
-    const hxml = path.join(mutationRoot, "invalid-self-construction.hxml");
     fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
     fs.writeFileSync(sourceFile, [
       "package boring;",
@@ -169,39 +131,18 @@ test("self-construction with arguments keeps the static initializer error", asyn
       "}",
       "",
     ].join("\n"));
-    fs.writeFileSync(hxml, [
-      "-lib reflaxe",
-      "-lib boring",
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts/std-shadow")}`,
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts")}`,
-      `-cp ${path.join(root, "samples")}`,
-      `-cp ${sourceRoot}`,
-      `--macro Intercept.run(["${sourceRoot}"])`,
-      "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-      "--macro tscompiler.Compiler.use()",
-      `-D ts-output=${path.join(mutationRoot, "ts")}`,
-      "boring.InvalidSelfConstruction",
-      "",
-    ].join("\n"));
 
-    const proc = Bun.spawn(["haxe", hxml], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
+    const result = compileWithBrbr({
+      sourceRoots: [sourceRoot],
+      packages: ["boring"],
+      target: "ts",
+      outDir: path.join(mutationRoot, "ts"),
     });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    expect(exitCode).not.toBe(0);
-    expect(stdout + stderr).toContain("static field initializers accept null, literal, and empty array forms only");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("static field initializers accept null, literal, and empty array forms only");
   } finally {
     fs.rmSync(mutationRoot, { recursive: true, force: true });
   }
-  // One full haxe macro-compiler run measured at 23.2 s (baseline machine,
-  // quiet window); 60_000 keeps ≥2× margin. The explicit timeout raises only
-  // the harness patience for that subprocess, never the asserted behavior.
 }, 60_000);
 
 test("the sanctioned self-construction static uses each target lane", async () => {

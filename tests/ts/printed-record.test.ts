@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree, type TargetId } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -155,43 +156,19 @@ async function generateMutation(
   const sourceRoot = path.join(rootDir, variant, "samples");
   const sourceFile = path.join(sourceRoot, "boring/PrintedRecord.hx");
   const output = path.join(rootDir, variant, target.id);
-  const hxml = path.join(rootDir, `${variant}-${target.id}.hxml`);
   fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
   fs.writeFileSync(sourceFile, sourceVariant(variant));
-  fs.writeFileSync(hxml, [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, target.shadow)}`,
-    `-cp ${path.join(root, target.shadow.replace("/std-shadow", ""))}`,
-    // Haxe resolves a module from the last matching class path, so the
-    // mutated source must come after samples/ to shadow it. With the order
-    // reversed the sample wins, the compiled module sits outside the
-    // Intercept.run roots, and the target emits nothing at all.
-    `-cp ${path.join(root, "samples")}`,
-    `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    `--macro ${target.compilerClass}`,
-    `-D ${target.define}=${output}`,
-    // A compilation that references a runtime symbol must name the runtime
-    // package; the identity has no source inside the compilation.
-    `-D runtime-import=${target.runtimeImport}`,
-    ...(target.testDefine == null ? [] : [`-D ${target.testDefine}=${path.join(rootDir, variant, `${target.id}-tests`)}`]),
-    "boring.PrintedRecord",
-    "",
-  ].join("\n"));
 
-  const proc = Bun.spawn(["haxe", hxml], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+  const result = compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    packages: ["boring"],
+    target: target.id as BrbrTarget,
+    outDir: output,
+    defines: [`runtime-import=${target.runtimeImport}`],
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+  expect(
+    { ok: result.ok, exitCode: result.exitCode, output: result.stdout + result.stderr },
+  ).toMatchObject({ ok: true, exitCode: 0 });
   return read(path.relative(root, path.join(output, target.file)));
 }
 

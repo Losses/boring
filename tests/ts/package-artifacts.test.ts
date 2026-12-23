@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { filesUnder, installCrate } from "../support/crate-install";
-import { projectRootsLines } from "../../tools/roots-guard/project-roots";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
+import { readProject, projectBundle } from "../support/project-args";
 
 /**
  * Feature spec 25: behind `package-artifacts=emit` the compiler packs
@@ -33,57 +34,37 @@ type PackageIdentity = {
 };
 
 /**
- * Builds one artifact generation's hxml from boring.json, the project's only
- * copy of the generation arguments: the repo-relative reference paths move
- * under `root`, the rust runtime import becomes relative, and the artifact
- * define is appended. `extra` lines run after the rewrite for scenario
- * defines; `keepShellOptOut` keeps the repository's package-shell=none.
+ * Runs one bundle compilation via brbr with `package-artifacts=emit` and
+ * redirected output under `root/<bundle>`. `extra` defines are appended
+ * after the bundle defaults; `keepShellOptOut` preserves `package-shell=none`.
  */
-function generationHxml(bundle: string, root: string, extra: string[] = [], keepShellOptOut = false): string {
-  const lines = projectRootsLines(bundle).map((line) => line.split(REPO_ROOT + "/").join(""));
-  let out = lines.join("\n") + "\n";
-  out = out.replace(/reference\/[a-z0-9-]+(\/[a-z0-9-]+)*/g, (match) =>
-    match.replace("reference", root),
-  );
-  out = out.replace("-D runtime-import=@boring/runtime", "-D runtime-import=./runtime");
-  if(!keepShellOptOut) out = out.replace("-D package-shell=none\n", "");
-  // The MathNaNTestSupport module imports the test runtime (runtime/test,
-  // which pulls node:fs) and belongs to the test tree; the npm promotion
-  // stage ships only business code, and the emitter's import-closure
-  // exclusion (PackageArtifacts.npmCompileSet) already keeps it and the
-  // runtime/test entry out of the staged compile. The module stays in the
-  // module list: the artifact must be generated from the repository's
-  // real, unmodified inputs so every generation sees the same source set.
-  out += "-D package-artifacts=emit\n";
-  for(const line of extra) {
-    out += line + "\n";
-  }
-  return out;
-}
+function runBrbrBundle(
+  bundleId: string,
+  root: string,
+  extra: string[] = [],
+  keepShellOptOut = false,
+): CompilerOutcome {
+  const doc = readProject();
+  const bundle = projectBundle(doc, bundleId);
+  const target = bundle.target as BrbrTarget;
+  const outDir = path.join(root, bundleId);
+  const sourceRoots = doc.sourceRoots.map((r) => path.resolve(REPO_ROOT, r));
 
-/** Runs one rewritten generation and reports the compiler outcome. */
-async function runHaxe(hxmlName: string, content: string): Promise<CompilerOutcome> {
-  const hxmlPath = path.join(REPO_ROOT, "out", hxmlName);
-  fs.mkdirSync(path.dirname(hxmlPath), { recursive: true });
-  fs.writeFileSync(hxmlPath, content);
-  // Generations must run against the repository's tracked inputs exactly
-  // as committed. An earlier workaround rewrote the tracked fixture
-  // samples/boring/MathNaNTestSupport.hx to a stub for the duration of
-  // each run; that shared-file mutation is what made the artifact's
-  // entry set non-deterministic (407 vs 405 entries): a generation that
-  // read the stub saw a business-shaped module and shipped
-  // MathNaNTestSupport.{js,d.ts} in the tarball, while a generation that
-  // read the real fixture saw the runtime/test import and the emitter's
-  // exclusion closure dropped it. No input mutation, no flip: the
-  // emitter already excludes the test support module from the npm
-  // package on its own.
-  const proc = Bun.spawn(["haxe", path.relative(REPO_ROOT, hxmlPath)], {
-    cwd: REPO_ROOT,
-    stdout: "pipe",
-    stderr: "pipe",
+  const defines: string[] = ["runtime-import=./runtime"];
+  if (bundle.precision === "f32") defines.push("float-precision=f32");
+  if (keepShellOptOut) defines.push("package-shell=none");
+  defines.push("package-artifacts=emit");
+  for (const line of extra) {
+    defines.push(line.startsWith("-D ") ? line.slice(3) : line);
+  }
+
+  const result = compileWithBrbr({
+    sourceRoots,
+    target,
+    outDir,
+    defines,
   });
-  const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-  return { exitCode, stderr };
+  return { exitCode: result.exitCode, stderr: result.stdout + result.stderr };
 }
 
 function tempRoot(label: string): string {
@@ -132,8 +113,7 @@ describe("package artifact emission", () => {
   test("the npm tarball carries compiled JavaScript plus declarations and runs under plain node", async () => {
     const root = tempRoot("npm");
     try {
-      const hxml = generationHxml("ts", root, [`-D package-tsc=${TSC}`]);
-      const result = await runHaxe("package-artifacts-npm.hxml", hxml);
+      const result = runBrbrBundle("ts", root, [`-D package-tsc=${TSC}`]);
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
 
@@ -217,7 +197,7 @@ describe("package artifact emission", () => {
     const rustRoot = tempRoot("rust");
     const dartRoot = tempRoot("dart");
     try {
-      const rustResult = await runHaxe("package-artifacts-rust.hxml", generationHxml("rust", rustRoot));
+      const rustResult = runBrbrBundle("rust", rustRoot);
       expect(rustResult.stderr).toBe("");
       expect(rustResult.exitCode).toBe(0);
       const crate = path.join(rustRoot, "rust", "boring-codec-gen-0.1.0.crate");
@@ -238,7 +218,7 @@ describe("package artifact emission", () => {
         expect(entry.startsWith("package/")).toBe(false);
       }
 
-      const dartResult = await runHaxe("package-artifacts-dart.hxml", generationHxml("dart", dartRoot));
+      const dartResult = runBrbrBundle("dart", dartRoot);
       expect(dartResult.stderr).toBe("");
       expect(dartResult.exitCode).toBe(0);
       const pubArchive = path.join(dartRoot, "dart", "generated-0.1.0.tar.gz");
@@ -266,7 +246,7 @@ describe("package artifact emission", () => {
       for(const bundle of bundles) {
         const bundleRoot = path.join(root, bundle);
         fs.mkdirSync(bundleRoot, { recursive: true });
-        const result = await runHaxe("package-artifacts-crate-" + bundle + ".hxml", generationHxml(bundle, bundleRoot));
+        const result = runBrbrBundle(bundle, bundleRoot);
         expect(result.stderr).toBe("");
         expect(result.exitCode).toBe(0);
       }
@@ -288,7 +268,7 @@ describe("package artifact emission", () => {
   test("the Swift zip carries the tree under one top-level directory", async () => {
     const root = tempRoot("swift");
     try {
-      const result = await runHaxe("package-artifacts-swift.hxml", generationHxml("swift", root));
+      const result = runBrbrBundle("swift", root);
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
       const archive = path.join(root, "swift", "generated-0.1.0.zip");
@@ -316,8 +296,7 @@ describe("package artifact emission", () => {
   test("the Kotlin target packs a Maven repository directory with a compiled jar", async () => {
     const root = tempRoot("kotlin");
     try {
-      const hxml = generationHxml("kotlin", root, ["-D package-kotlinc=kotlinc", "-D package-group=dev.boring"]);
-      const result = await runHaxe("package-artifacts-kotlin.hxml", hxml);
+      const result = runBrbrBundle("kotlin", root, ["-D package-kotlinc=kotlinc", "-D package-group=dev.boring"]);
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
 
@@ -374,10 +353,10 @@ describe("package artifact emission", () => {
         {bundle: "kotlin", file: "kotlin/maven/generated/generated/0.1.0/generated-0.1.0.jar", extra: ["-D package-kotlinc=kotlinc"]},
       ];
       for(const pkg of packages) {
-        const a = await runHaxe(`package-artifacts-id-a.hxml`, generationHxml(pkg.bundle, first, pkg.extra));
+        const a = runBrbrBundle(pkg.bundle, first, pkg.extra);
         expect(a.stderr).toBe("");
         expect(a.exitCode).toBe(0);
-        const b = await runHaxe(`package-artifacts-id-b.hxml`, generationHxml(pkg.bundle, second, pkg.extra));
+        const b = runBrbrBundle(pkg.bundle, second, pkg.extra);
         expect(b.stderr).toBe("");
         expect(b.exitCode).toBe(0);
         expect(fs.readFileSync(path.join(second, pkg.file))).toEqual(fs.readFileSync(path.join(first, pkg.file)));
@@ -391,8 +370,7 @@ describe("package artifact emission", () => {
   test("an invalid package-artifacts value aborts the compile", async () => {
     const root = tempRoot("invalid");
     try {
-      const hxml = generationHxml("ts", root).replace("-D package-artifacts=emit\n", "-D package-artifacts=bogus\n");
-      const result = await runHaxe("package-artifacts-invalid.hxml", hxml);
+      const result = runBrbrBundle("ts", root, ["-D package-artifacts=bogus"]);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package-artifacts accepts emit or none");
     } finally {
@@ -405,8 +383,7 @@ describe("package artifact emission", () => {
     try {
       // The ts bundle carries the shell opt-out, so shell none meets
       // artifacts emit.
-      const hxml = generationHxml("ts", root, [], true);
-      const result = await runHaxe("package-artifacts-conflict.hxml", hxml);
+      const result = runBrbrBundle("ts", root, [], true);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package artifacts require the package shell");
     } finally {
@@ -417,7 +394,7 @@ describe("package artifact emission", () => {
   test("npm artifacts without package-tsc abort the compile", async () => {
     const root = tempRoot("no-tsc");
     try {
-      const result = await runHaxe("package-artifacts-no-tsc.hxml", generationHxml("ts", root));
+      const result = runBrbrBundle("ts", root);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package artifacts on the TypeScript target require the TypeScript compiler");
     } finally {
@@ -428,7 +405,7 @@ describe("package artifact emission", () => {
   test("kotlin artifacts without package-kotlinc abort the compile", async () => {
     const root = tempRoot("no-kotlinc");
     try {
-      const result = await runHaxe("package-artifacts-no-kotlinc.hxml", generationHxml("kotlin", root));
+      const result = runBrbrBundle("kotlin", root);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package artifacts on the Kotlin target require the Kotlin compiler");
     } finally {
@@ -439,8 +416,7 @@ describe("package artifact emission", () => {
   test("a failing package-tsc forwards the exit code and the tool output", async () => {
     const root = tempRoot("tsc-fail");
     try {
-      const hxml = generationHxml("ts", root, ["-D package-tsc=/bin/false"]);
-      const result = await runHaxe("package-artifacts-tsc-fail.hxml", hxml);
+      const result = runBrbrBundle("ts", root, ["-D package-tsc=/bin/false"]);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package-tsc failed with exit code 1");
       expect(result.stderr).toContain("/bin/false");
@@ -452,8 +428,7 @@ describe("package artifact emission", () => {
   test("a failing package-kotlinc forwards the exit code and the tool output", async () => {
     const root = tempRoot("kotlinc-fail");
     try {
-      const hxml = generationHxml("kotlin", root, ["-D package-kotlinc=/bin/false"]);
-      const result = await runHaxe("package-artifacts-kotlinc-fail.hxml", hxml);
+      const result = runBrbrBundle("kotlin", root, ["-D package-kotlinc=/bin/false"]);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("package-kotlinc failed with exit code 1");
       expect(result.stderr).toContain("/bin/false");

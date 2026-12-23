@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { genArgs } from "../support/project-args";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, targetTreeUnavailable } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -65,16 +66,21 @@ describe("static fields generated trees", () => {
 });
 
 test("static initializer mutation is rejected with the sanctioned error", async () => {
-	const proc = Bun.spawn(["haxe", ...genArgs("ts"), "tests.StaticStateInvalidProbe"], {
-		cwd: repoRoot,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-	expect(exitCode).not.toBe(0);
-	expect(stderr).toContain("static field initializers accept null, literal, and empty array forms only");
-	// One full haxe macro-compiler run measured at 29.5 s (baseline machine,
-	// quiet window); 60_000 keeps ≥2× margin. The explicit timeout raises
-	// only the harness patience for that subprocess, never the asserted
-	// behavior.
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boring-static-state-probe-"));
+	try {
+		const sourceRoot = path.join(dir, "samples");
+		const probeDest = path.join(sourceRoot, "tests/StaticStateInvalidProbe.hx");
+		fs.mkdirSync(path.dirname(probeDest), { recursive: true });
+		fs.copyFileSync(path.join(repoRoot, "samples/tests/StaticStateInvalidProbe.hx"), probeDest);
+		const result = compileWithBrbr({
+			sourceRoots: [sourceRoot],
+			packages: ["tests"],
+			target: "ts",
+			outDir: path.join(dir, "ts"),
+		});
+		expect(result.exitCode).not.toBe(0);
+		expect(result.stdout + result.stderr).toContain("static field initializers accept null, literal, and empty array forms only");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 }, 60_000);

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -41,23 +42,18 @@ test("a missing deferred assignment is rejected by the Kotlin tree build", async
       "}",
       "",
     ].join("\n"));
-    const hxml = path.join(dir, "invalid.hxml");
-    fs.writeFileSync(hxml, [
-      "-lib reflaxe", "-lib boring",
-      `-cp ${path.join(root, "packages/compiler/reflaxe/kotlin/std-shadow")}`,
-      `-cp ${path.join(root, "packages/compiler/reflaxe/kotlin")}`,
-      `-cp ${path.join(root, "samples")}`, `-cp ${sourceRoot}`,
-      `--macro Intercept.run(["${sourceRoot}"])`,
-      "--macro kotlincompiler.Compiler.use()",
-      `-D kotlin-output=${output}`,
-      "boring.InvalidDeferredLocals", "",
-    ].join("\n"));
-
-    const generated = Bun.spawn(["haxe", hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [haxeCode, haxeOut, haxeErr] = await Promise.all([
-      generated.exited, new Response(generated.stdout).text(), new Response(generated.stderr).text(),
-    ]);
-    expect({ haxeCode, haxeOut, haxeErr }).toEqual({ haxeCode: 0, haxeOut: "", haxeErr: "" });
+    const generated = compileWithBrbr({
+      sourceRoots: [sourceRoot],
+      packages: ["boring"],
+      target: "kotlin",
+      outDir: output,
+      defines: ["runtime-import=boring.runtime"],
+    });
+    expect({
+      ok: generated.ok,
+      exitCode: generated.exitCode,
+      output: generated.stdout + generated.stderr,
+    }).toMatchObject({ ok: true, exitCode: 0 });
 
     const kotlinFile = path.join(output, "boring/InvalidDeferredLocals.kt");
     fs.writeFileSync(kotlinFile, fs.readFileSync(kotlinFile, "utf8").replace("tier = value", "/* deleted assignment */"));

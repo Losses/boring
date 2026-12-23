@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { genArgs } from "../support/project-args";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree, type TargetId } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -77,17 +78,23 @@ describe("StringTools conversions lowering", () => {
   });
 
   test("negative hex arguments report the named domain error", async () => {
-    const proc = Bun.spawn(["haxe", ...genArgs("ts"), "tests.StringConvProbes"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const stderr = await new Response(proc.stderr).text();
-    expect(await proc.exited).not.toBe(0);
-    expect(stderr).toContain("StringTools.hex accepts non-negative arguments only");
-    // One full haxe macro-compiler run measured at 25.3 s (baseline machine,
-    // quiet window); 60_000 keeps ≥2× margin. The explicit timeout raises
-    // only the harness patience for that subprocess, never the asserted
-    // behavior.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boring-string-conv-probe-"));
+    try {
+      const sourceRoot = path.join(dir, "samples");
+      const probeDest = path.join(sourceRoot, "tests/StringConvProbes.hx");
+      fs.mkdirSync(path.dirname(probeDest), { recursive: true });
+      fs.copyFileSync(path.join(root, "samples/tests/StringConvProbes.hx"), probeDest);
+      const result = compileWithBrbr({
+        sourceRoots: [sourceRoot],
+        packages: ["tests"],
+        target: "ts",
+        outDir: path.join(dir, "ts"),
+        defines: ["runtime-import=./runtime", "runtime-emit=."],
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("StringTools.hex accepts non-negative arguments only");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });

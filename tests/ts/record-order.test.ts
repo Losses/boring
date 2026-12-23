@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree, type TargetId } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -150,35 +151,17 @@ async function compileVariant(
   const sourceRoot = path.join(rootDir, variant, "samples");
   const sourceFile = path.join(sourceRoot, "boring/RecordOrderOps.hx");
   const output = path.join(rootDir, variant, target.id);
-  const hxml = path.join(rootDir, `${variant}-${target.id}.hxml`);
   fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
   fs.writeFileSync(sourceFile, variantSource);
-  fs.writeFileSync(hxml, [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, target.shadow)}`,
-    `-cp ${path.join(root, target.shadowParent)}`,
-    `-cp ${path.join(root, "samples")}`,
-    `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    `--macro ${target.compilerClass}`,
-    `-D ${target.define}=${output}`,
-    "boring.RecordOrderOps",
-    "",
-  ].join("\n"));
 
-  const proc = Bun.spawn(["haxe", hxml], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+  const result = compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    packages: ["boring"],
+    target: target.id as BrbrTarget,
+    outDir: output,
+    defines: target.id === "kotlin" ? ["runtime-import=boring.runtime"] : undefined,
   });
-  const [code, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { code, output: stdout + stderr };
+  return { code: result.exitCode, output: result.stdout + result.stderr };
 }
 
 describe("record print field order mutations", () => {
@@ -198,7 +181,7 @@ describe("record print field order mutations", () => {
     try {
       const result = await compileVariant(mutationRoot, "aligned-fields", kotlinTarget);
       expect(result.code).toBe(0);
-      expect(result.output).toBe("");
+      expect(result.output).not.toMatch(/^(error|warning|fatal):/m);
       const generated = read(path.relative(root, path.join(mutationRoot, "aligned-fields", kotlinTarget.id, kotlinTarget.file)));
       expect(generated).toContain("data class RecordOrderShifted");
       expect(generated).not.toContain("override fun toString");

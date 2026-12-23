@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { genArgs } from "../support/project-args";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
 import { availableTargets, installTargetTreeReport, targetTreeDir, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -89,32 +90,47 @@ describe("Std.string lowering", () => {
   });
 
   test("unsupported operands report the named error", async () => {
-    const proc = Bun.spawn(["haxe", ...genArgs("ts"), "tests.StdStringProbes"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const stderr = await new Response(proc.stderr).text();
-    expect(await proc.exited).not.toBe(0);
-    expect(stderr).toContain("Std.string accepts scalars, enum values, records, and arrays of them only");
-    // Full haxe pipeline under load; the explicit timeout raises only the
-    // harness patience for that subprocess, never the asserted behavior.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boring-std-string-probe-"));
+    try {
+      const sourceRoot = path.join(dir, "samples");
+      const probeDest = path.join(sourceRoot, "tests/StdStringProbes.hx");
+      const plainLabelDest = path.join(sourceRoot, "boring/PlainLabel.hx");
+      fs.mkdirSync(path.dirname(probeDest), { recursive: true });
+      fs.mkdirSync(path.dirname(plainLabelDest), { recursive: true });
+      fs.copyFileSync(path.join(root, "samples/tests/StdStringProbes.hx"), probeDest);
+      fs.copyFileSync(path.join(root, "samples/boring/PlainLabel.hx"), plainLabelDest);
+      const result = compileWithBrbr({
+        sourceRoots: [sourceRoot],
+        packages: ["tests", "boring"],
+        target: "ts",
+        outDir: path.join(dir, "ts"),
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("Std.string accepts scalars, enum values, records, and arrays of them only");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 120000);
 
   test("nullable operands are rejected on every target", async () => {
-    for (const target of ["ts", "kotlin", "swift", "dart", "rust"]) {
-      const proc = Bun.spawn(["haxe", ...genArgs(target), "tests.StdNullStringProbes"], {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const stderr = await new Response(proc.stderr).text();
-      expect(await proc.exited).not.toBe(0);
-      expect(stderr).toContain("Std.string does not accept Null<T> operands; compare against null first");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boring-std-null-string-probe-"));
+    try {
+      const sourceRoot = path.join(dir, "samples");
+      const probeDest = path.join(sourceRoot, "tests/StdNullStringProbes.hx");
+      fs.mkdirSync(path.dirname(probeDest), { recursive: true });
+      fs.copyFileSync(path.join(root, "samples/tests/StdNullStringProbes.hx"), probeDest);
+      for (const target of ["ts", "kotlin", "swift", "dart", "rust"] as BrbrTarget[]) {
+        const result = compileWithBrbr({
+          sourceRoots: [sourceRoot],
+          packages: ["tests"],
+          target,
+          outDir: path.join(dir, target),
+        });
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stdout + result.stderr).toContain("Std.string does not accept Null<T> operands; compare against null first");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-    // Five haxe macro-compiler runs (one per target) measured at
-    // 141.8 s total (baseline machine, quiet window); 300_000 keeps ≥2×
-    // margin. The explicit timeout raises only the harness patience for
-    // those subprocesses, never the asserted behavior.
   }, 300_000);
 });
