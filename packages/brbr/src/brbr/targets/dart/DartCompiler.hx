@@ -400,16 +400,17 @@ class DartCompiler {
 			var seqEq = rec.decl.needsSeqEquals() ? "\n\n" + DartDecl.seqEqualsSource() : "";
 
 			var libRel = DartImports.libraryPathOf(rec.moduleName);
+			var effectiveTestOutput = (testOutput != null && testOutput != "") ? testOutput : (dartOutput + "/test");
 			var savedPath = rec.isTest ? (testRel + "/" + libRel) : ("lib/" + libRel);
-			var filePath = rec.isTest && testOutput != null && testOutput != ""
-				? (testOutput + "/" + libRel)
+			var filePath = rec.isTest
+				? (effectiveTestOutput + "/" + libRel)
 				: (dartOutput + "/lib/" + libRel);
 
 			var importsBlock = buildImportBlock(
 				rec.decl,
 				filePath,
 				dartOutput,
-				testOutput != null && testOutput != "" ? testOutput : dartOutput + "/test",
+				effectiveTestOutput,
 				emitDir,
 				rtPath,
 				phPath,
