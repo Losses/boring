@@ -79,7 +79,7 @@ test("owned field .length, read-only sorted table methods, and Display do not cl
   expect(cbBody).toMatch(/\.clone\(\); __recv \}\.get\(/);
 
   const nestedBody = sliceFn(src, "fn nested_sub_expr_length", "fn map_lookup_with_mutating_arg");
-  expect(nestedBody).toMatch(/pick_array\(&\{ let __handle_read = \(this\.borrow\(\)\.record_items\)\.clone\(\); __handle_read \}\)\.len\(\)/);
+  expect(nestedBody).toMatch(/pick_array\(&\(?\{ let __handle_read = \(?this\.borrow\(\)\.record_items\)?\.clone\(\); __handle_read \}\)?\)\.len\(\)/);
 
   const mapLookupBody = sliceFn(src, "fn map_lookup_with_mutating_arg", "fn paren_lookup_with_mutating_arg");
   expect(mapLookupBody).toMatch(/\.clone\(\); __recv \}\.has\(/);

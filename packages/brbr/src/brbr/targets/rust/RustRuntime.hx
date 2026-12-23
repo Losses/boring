@@ -2372,7 +2372,7 @@ impl<K: std::fmt::Display, V: std::fmt::Display> std::fmt::Display for SortedMap
         f.write_str("{")?;
         for i in 0..self.keys.len() {
             if i > 0 { f.write_str(", ")?; }
-            write!(f, "{} => {}", self.keys[i], self.values[i])?;
+            write!(f, "{}={}", self.keys[i], self.values[i])?;
         }
         f.write_str("}")
     }

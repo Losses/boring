@@ -3,12 +3,14 @@ package brbr.targets.rust;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
 import bir.IrTypes.DeclMetaFlags;
+import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
@@ -23,6 +25,7 @@ private typedef RustModuleRecord = {
 	decl:RustDecl,
 	parts:Array<String>,
 	isTest:Bool,
+	isSupport:Bool,
 	isResident:Bool,
 	hasMain:Bool
 }
@@ -235,6 +238,7 @@ class RustCompiler {
 				decl: decl,
 				parts: parts,
 				isTest: hasTestsInMod || isTestModuleFn(mod.name),
+				isSupport: false,
 				isResident: isResident,
 				hasMain: hasMainInMod
 			});
@@ -243,6 +247,19 @@ class RustCompiler {
 
 		// Sort deterministically by moduleName.
 		sortRecords(records);
+
+		// Reclassify main modules reachable only from tests as test support units.
+		var depGraph = applyTestUnitClosure(modules, records);
+
+		var testOutput = ctx.definedValue("rust-test-output");
+		var splitTests = testOutput != null && testOutput != "" && hasTestRoot(records);
+		var wsCrateName = stripRawPrefix(crateName);
+		if (wsCrateName == "gen") {
+			wsCrateName = "generated";
+		}
+
+		var workspaceMembers:Array<String> = [];
+		var defaultMembers:Array<String> = ["."];
 
 		// Emit module files and collect top-level `pub mod` declarations.
 		var emittedModPaths:Array<String> = [];
@@ -256,8 +273,68 @@ class RustCompiler {
 			var body = rec.parts.join("\n\n");
 			var imports = rec.decl.renderImportsFiltered(body);
 			var content = assembleRustFile(imports, body);
-			var relPath = moduleFilePath(rec.moduleName);
-			sink.write(relPath, content);
+
+			if (splitTests && rec.isTest && !rec.isSupport) {
+				var testRel = moduleCrateRelPath(rec.moduleName);
+				var testCrateDir = "tests/" + testRel;
+				var testCrateIdent = wsCrateName + "_tests_" + StringTools.replace(testRel, "/", "_");
+				var testPkgName = StringTools.replace(testCrateIdent, "_", "-");
+				var reachable = computeReachable([rec.moduleName], depGraph.names, depGraph.lists);
+				var supportMods:Array<String> = [];
+				var si = 0;
+				while (si < records.length) {
+					var srec = records[si];
+					if (srec.isSupport && !srec.isResident && srec.parts.length > 0 && reachable.indexOf(srec.moduleName) >= 0) {
+						supportMods.push(srec.moduleName);
+					}
+					si = si + 1;
+				}
+				var supportCrateDir = testCrateDir + "_support";
+				var supportCrateIdent = testCrateIdent + "_support";
+				var supportPkgName = testPkgName + "-support";
+				var rewritten = content;
+				if (supportMods.length > 0) {
+					for (sm in supportMods) {
+						var smRust = RustImports.moduleToRustPath(sm);
+						rewritten = StringTools.replace(rewritten, "crate::" + smRust + "::", supportCrateIdent + "::" + smRust + "::");
+					}
+					var supDeps:Array<String> = [];
+					sink.write(supportCrateDir + "/Cargo.toml", renderMemberCargoToml(supportPkgName, supportCrateIdent, supportCrateDir + "/lib.rs", supDeps));
+					addUnique(workspaceMembers, supportCrateDir + "/");
+				}
+				rewritten = StringTools.replace(rewritten, "crate::runtime::test", wsCrateName + "::runtime::test");
+				rewritten = StringTools.replace(rewritten, "crate::runtime::", wsCrateName + "::runtime::");
+				sink.write(testCrateDir + "/" + testRel + ".rs", rewritten);
+				var testDeps:Array<String> = [wsCrateName + ' = { path = "../../.." }'];
+				if (supportMods.length > 0) {
+					testDeps.push(supportCrateIdent + ' = { path = "../' + lastSegment(supportCrateDir) + '" }');
+				}
+				sink.write(testCrateDir + "/Cargo.toml", renderMemberCargoToml(testPkgName, testCrateIdent, testRel + ".rs", testDeps));
+				addUnique(workspaceMembers, testCrateDir + "/");
+				addUnique(defaultMembers, testCrateDir + "/");
+				ri = ri + 1;
+				continue;
+			}
+
+			if (splitTests && rec.isSupport) {
+				var owner = findSupportOwner(rec.moduleName, records, depGraph.names, depGraph.lists);
+				if (owner != null) {
+					var ownerRel = moduleCrateRelPath(owner);
+					var supDir = "tests/" + ownerRel + "_support";
+					var supRel = moduleCrateRelPath(rec.moduleName);
+					sink.write(supDir + "/" + supRel + ".rs", content);
+					ri = ri + 1;
+					continue;
+				}
+			}
+
+			if (splitTests) {
+				var mainRel = moduleCrateRelPath(rec.moduleName) + ".rs";
+				sink.write(mainRel, content);
+			} else {
+				var relPath = moduleFilePath(rec.moduleName);
+				sink.write(relPath, content);
+			}
 			emittedModPaths.push(rec.moduleName);
 			ri = ri + 1;
 		}
@@ -266,7 +343,9 @@ class RustCompiler {
 		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink);
 
 		// Emit intermediate mod.rs files for nested packages.
-		emitPackageModFiles(emittedModPaths, sink);
+		if (!splitTests) {
+			emitPackageModFiles(emittedModPaths, sink);
+		}
 
 		// Emit src/lib.rs.
 		var libLines:Array<String> = [];
@@ -306,7 +385,24 @@ class RustCompiler {
 		}
 
 		// Emit Cargo.toml.
-		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx));
+		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx, workspaceMembers, defaultMembers));
+
+		// Emit compilation_units_dump (units.tsv) if requested.
+		var unitsDump = ctx.definedValue("compilation_units_dump");
+		if (unitsDump != null && unitsDump != "") {
+			var unitLines:Array<String> = [];
+			var ui = 0;
+			while (ui < records.length) {
+				var urec = records[ui];
+				if (!urec.isResident && urec.parts.length > 0 && packageDeps.crateOf(urec.moduleName, ctx) == null) {
+					var lane = (urec.isTest && testOutput != null && testOutput != "") ? "tests" : "main";
+					unitLines.push(urec.moduleName + "\t" + lane);
+				}
+				ui = ui + 1;
+			}
+			var relDump = computeRelativePath(ctx.target.outDir, unitsDump);
+			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
+		}
 
 		// Run reference-definition resolution audit.
 		symbols.checkAll(ctx);
@@ -611,7 +707,15 @@ class RustCompiler {
 		return resolveCrateName(ctx);
 	}
 
-	static function renderCargoToml(packageName:String, crateName:String, hasBin:Bool, isF32:Bool, ctx:CompileContext):String {
+	static function renderCargoToml(
+		packageName:String,
+		crateName:String,
+		hasBin:Bool,
+		isF32:Bool,
+		ctx:CompileContext,
+		workspaceMembers:Array<String>,
+		defaultMembers:Array<String>
+	):String {
 		var lines:Array<String> = [
 			"[package]",
 			'name = "' + packageName + '"',
@@ -638,6 +742,42 @@ class RustCompiler {
 			lines.push("[dependencies]");
 			for (dep in deps) {
 				lines.push(dep);
+			}
+			lines.push("");
+		}
+		if (workspaceMembers.length > 0) {
+			lines.push("[workspace]");
+			lines.push("members = [");
+			for (wm in workspaceMembers) {
+				lines.push('    "' + wm + '",');
+			}
+			lines.push("]");
+			lines.push("default-members = [");
+			for (dm in defaultMembers) {
+				lines.push('    "' + dm + '",');
+			}
+			lines.push("]");
+			lines.push("");
+		}
+		return lines.join("\n");
+	}
+
+	static function renderMemberCargoToml(packageName:String, crateName:String, libPath:String, deps:Array<String>):String {
+		var lines:Array<String> = [
+			"[package]",
+			'name = "' + packageName + '"',
+			'version = "0.1.0"',
+			'edition = "2021"',
+			"",
+			"[lib]",
+			'name = "' + crateName + '"',
+			'path = "' + libPath + '"',
+			""
+		];
+		if (deps.length > 0) {
+			lines.push("[dependencies]");
+			for (d in deps) {
+				lines.push(d);
 			}
 			lines.push("");
 		}
@@ -742,6 +882,441 @@ class RustCompiler {
 	static function addUnique(arr:Array<String>, item:String):Void {
 		if (arr.indexOf(item) < 0) {
 			arr.push(item);
+		}
+	}
+
+	static function hasTestRoot(records:Array<RustModuleRecord>):Bool {
+		for (r in records) {
+			if (r.isTest && !r.isSupport && !r.isResident && r.parts.length > 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function stripRawPrefix(ident:String):String {
+		return StringTools.startsWith(ident, "r#") ? ident.substr(2) : ident;
+	}
+
+	static function moduleCrateRelPath(moduleName:String):String {
+		var segs = moduleName.split(".");
+		var parts:Array<String> = [];
+		for (s in segs) {
+			parts.push(stripRawPrefix(RustImports.toSnakeCase(s)));
+		}
+		return parts.join("/");
+	}
+
+	static function lastSegment(p:String):String {
+		var trimmed = StringTools.endsWith(p, "/") ? p.substr(0, p.length - 1) : p;
+		var idx = trimmed.lastIndexOf("/");
+		return idx >= 0 ? trimmed.substr(idx + 1) : trimmed;
+	}
+
+	static function computeRelativePath(fromDir:String, toPath:String):String {
+		var fromSegs = normalizePathSegs(fromDir);
+		var toSegs = normalizePathSegs(toPath);
+		var common = 0;
+		while (common < fromSegs.length && common < toSegs.length && fromSegs[common] == toSegs[common]) {
+			common = common + 1;
+		}
+		var out:Array<String> = [];
+		var i = common;
+		while (i < fromSegs.length) {
+			out.push("..");
+			i = i + 1;
+		}
+		var j = common;
+		while (j < toSegs.length) {
+			out.push(toSegs[j]);
+			j = j + 1;
+		}
+		return out.length > 0 ? out.join("/") : ".";
+	}
+
+	static function normalizePathSegs(p:String):Array<String> {
+		var raw = StringTools.replace(p, "\\", "/").split("/");
+		var out:Array<String> = [];
+		for (seg in raw) {
+			if (seg == "" || seg == ".") {
+				continue;
+			}
+			if (seg == "..") {
+				if (out.length > 0) {
+					out.pop();
+				}
+			} else {
+				out.push(seg);
+			}
+		}
+		return out;
+	}
+
+	static function findSupportOwner(
+		supportMod:String,
+		records:Array<RustModuleRecord>,
+		names:Array<String>,
+		lists:Array<Array<String>>
+	):Null<String> {
+		for (r in records) {
+			if (r.isTest && !r.isSupport && !r.isResident && r.parts.length > 0) {
+				var reach = computeReachable([r.moduleName], names, lists);
+				if (reach.indexOf(supportMod) >= 0) {
+					return r.moduleName;
+				}
+			}
+		}
+		return null;
+	}
+
+	static function applyTestUnitClosure(
+		modules:Array<IrModule>,
+		records:Array<RustModuleRecord>
+	):{names:Array<String>, lists:Array<Array<String>>} {
+		var typeNames:Array<String> = [];
+		var typeMods:Array<String> = [];
+		var ti = 0;
+		while (ti < modules.length) {
+			var mod = modules[ti];
+			var di = 0;
+			while (di < mod.decls.length) {
+				var fullName = switch (mod.decls[di]) {
+					case IDClass(cls): cls.fullName;
+					case IDInterface(iface): iface.fullName;
+					case IDEnum(en): en.fullName;
+					case IDTypedef(def): def.fullName;
+					case IDAbstract(abs): abs.fullName;
+				};
+				if (fullName.length > 0 && typeNames.indexOf(fullName) < 0) {
+					typeNames.push(fullName);
+					typeMods.push(mod.name);
+				}
+				di = di + 1;
+			}
+			ti = ti + 1;
+		}
+
+		var depNames:Array<String> = [];
+		var depLists:Array<Array<String>> = [];
+		var mainOnly:Array<String> = [];
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			var deps:Array<String> = [];
+			collectModuleDeps(mod, typeNames, typeMods, deps);
+			depNames.push(mod.name);
+			depLists.push(deps);
+			if (moduleHasMainOnly(mod)) {
+				mainOnly.push(mod.name);
+			}
+			mi = mi + 1;
+		}
+
+		var testRoots:Array<String> = [];
+		var ri = 0;
+		while (ri < records.length) {
+			if (records[ri].isTest) {
+				testRoots.push(records[ri].moduleName);
+			}
+			ri = ri + 1;
+		}
+		if (testRoots.length == 0) {
+			return {names: depNames, lists: depLists};
+		}
+
+		var testReachable = computeReachable(testRoots, depNames, depLists);
+		var mainRoots:Array<String> = [];
+		var mj = 0;
+		while (mj < records.length) {
+			var rec = records[mj];
+			if (!rec.isTest && !rec.isResident) {
+				if (mainOnly.indexOf(rec.moduleName) >= 0 || testReachable.indexOf(rec.moduleName) < 0) {
+					mainRoots.push(rec.moduleName);
+				}
+			}
+			mj = mj + 1;
+		}
+		var mainClosure = computeReachable(mainRoots, depNames, depLists);
+
+		var rk = 0;
+		while (rk < records.length) {
+			var rec = records[rk];
+			if (!rec.isTest && !rec.isResident
+				&& testReachable.indexOf(rec.moduleName) >= 0
+				&& mainClosure.indexOf(rec.moduleName) < 0) {
+				rec.isTest = true;
+				rec.isSupport = true;
+			}
+			rk = rk + 1;
+		}
+		return {names: depNames, lists: depLists};
+	}
+
+	static function computeReachable(roots:Array<String>, names:Array<String>, lists:Array<Array<String>>):Array<String> {
+		var visited:Array<String> = [];
+		var queue:Array<String> = [];
+		var i = 0;
+		while (i < roots.length) {
+			var r = roots[i];
+			if (visited.indexOf(r) < 0) {
+				visited.push(r);
+				queue.push(r);
+			}
+			i = i + 1;
+		}
+		var head = 0;
+		while (head < queue.length) {
+			var cur = queue[head];
+			head = head + 1;
+			var idx = names.indexOf(cur);
+			if (idx < 0) {
+				continue;
+			}
+			var deps = lists[idx];
+			var j = 0;
+			while (j < deps.length) {
+				var d = deps[j];
+				if (visited.indexOf(d) < 0) {
+					visited.push(d);
+					queue.push(d);
+				}
+				j = j + 1;
+			}
+		}
+		return visited;
+	}
+
+	static function moduleHasMainOnly(mod:IrModule):Bool {
+		var i = 0;
+		while (i < mod.decls.length) {
+			var has = switch (mod.decls[i]) {
+				case IDClass(cls): IrView.hasMeta(cls.meta, ":mainOnly");
+				case IDInterface(iface): IrView.hasMeta(iface.meta, ":mainOnly");
+				case IDEnum(en): IrView.hasMeta(en.meta, ":mainOnly");
+				case IDTypedef(def): IrView.hasMeta(def.meta, ":mainOnly");
+				case IDAbstract(abs): IrView.hasMeta(abs.meta, ":mainOnly");
+			};
+			if (has) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function addDep(selfMod:String, targetMod:String, out:Array<String>):Void {
+		if (targetMod.length == 0 || targetMod == selfMod || out.indexOf(targetMod) >= 0) {
+			return;
+		}
+		out.push(targetMod);
+	}
+
+	static function resolveTypeModule(fullName:String, typeNames:Array<String>, typeMods:Array<String>):String {
+		var idx = typeNames.indexOf(fullName);
+		return idx >= 0 ? typeMods[idx] : fullName;
+	}
+
+	static function addTypeDep(selfMod:String, fullName:String, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		addDep(selfMod, resolveTypeModule(fullName, typeNames, typeMods), out);
+	}
+
+	static function collectModuleDeps(mod:IrModule, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		for (imp in mod.imports) {
+			addDep(mod.name, imp, out);
+		}
+		for (decl in mod.decls) {
+			switch (decl) {
+				case IDClass(cls) | IDInterface(cls):
+					if (cls.superClass != null) {
+						collectTypeDeps(mod.name, cls.superClass, typeNames, typeMods, out);
+					}
+					for (iface in cls.interfaces) {
+						collectTypeDeps(mod.name, iface, typeNames, typeMods, out);
+					}
+					if (cls.ctor != null) {
+						collectFieldDeps(mod.name, cls.ctor, typeNames, typeMods, out);
+					}
+					for (f in cls.fields) {
+						collectFieldDeps(mod.name, f, typeNames, typeMods, out);
+					}
+					for (sf in cls.statics) {
+						collectFieldDeps(mod.name, sf, typeNames, typeMods, out);
+					}
+				case IDEnum(en):
+					for (ctor in en.ctors) {
+						collectTypeDeps(mod.name, ctor.ty, typeNames, typeMods, out);
+						for (arg in ctor.args) {
+							collectTypeDeps(mod.name, arg.ty, typeNames, typeMods, out);
+						}
+					}
+				case IDTypedef(def):
+					collectTypeDeps(mod.name, def.target, typeNames, typeMods, out);
+				case IDAbstract(abs):
+					collectTypeDeps(mod.name, abs.underlying, typeNames, typeMods, out);
+					for (f in abs.fields) {
+						collectFieldDeps(mod.name, f, typeNames, typeMods, out);
+					}
+					for (sf in abs.statics) {
+						collectFieldDeps(mod.name, sf, typeNames, typeMods, out);
+					}
+			}
+		}
+	}
+
+	static function collectFieldDeps(selfMod:String, field:IrField, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, field.ty, typeNames, typeMods, out);
+		if (field.init != null) {
+			collectExprDeps(selfMod, field.init, typeNames, typeMods, out);
+		}
+		switch (field.kind) {
+			case IFKMethod(func): collectFuncDeps(selfMod, func, typeNames, typeMods, out);
+			case IFKVar(_, _):
+		}
+	}
+
+	static function collectFuncDeps(selfMod:String, func:IrFunc, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, func.retTy, typeNames, typeMods, out);
+		for (arg in func.args) {
+			collectTypeDeps(selfMod, arg.ty, typeNames, typeMods, out);
+		}
+		if (func.body != null) {
+			collectExprDeps(selfMod, func.body, typeNames, typeMods, out);
+		}
+	}
+
+	static function collectTypeDeps(selfMod:String, ty:IrType, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		switch (ty) {
+			case TClass(fullName, params) | TInterface(fullName, params) | TEnum(fullName, params):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				for (p in params) {
+					collectTypeDeps(selfMod, p, typeNames, typeMods, out);
+				}
+			case TAbstract(fullName, params, underlying):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				for (p in params) {
+					collectTypeDeps(selfMod, p, typeNames, typeMods, out);
+				}
+				if (underlying != null) {
+					collectTypeDeps(selfMod, underlying, typeNames, typeMods, out);
+				}
+			case TTypedef(_, fullName, params, target):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+				for (p in params) {
+					collectTypeDeps(selfMod, p, typeNames, typeMods, out);
+				}
+				if (target != null) {
+					collectTypeDeps(selfMod, target, typeNames, typeMods, out);
+				}
+			case TFn(args, ret):
+				for (a in args) {
+					collectTypeDeps(selfMod, a.ty, typeNames, typeMods, out);
+				}
+				collectTypeDeps(selfMod, ret, typeNames, typeMods, out);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeDeps(selfMod, inner, typeNames, typeMods, out);
+			case TAnon(_, fields):
+				for (f in fields) {
+					collectTypeDeps(selfMod, f.ty, typeNames, typeMods, out);
+				}
+			case _:
+		}
+	}
+
+	static function collectExprDeps(selfMod:String, expr:IrExpr, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, expr.ty, typeNames, typeMods, out);
+		switch (expr.kind) {
+			case EConst(_) | ELocal(_) | EBreak | EContinue:
+			case ETypeExpr(fullName):
+				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
+			case ENew(classFullName, typeParams, args):
+				addTypeDep(selfMod, classFullName, typeNames, typeMods, out);
+				for (tp in typeParams) {
+					collectTypeDeps(selfMod, tp, typeNames, typeMods, out);
+				}
+				for (a in args) {
+					collectExprDeps(selfMod, a, typeNames, typeMods, out);
+				}
+			case EArray(target, index):
+				collectExprDeps(selfMod, target, typeNames, typeMods, out);
+				collectExprDeps(selfMod, index, typeNames, typeMods, out);
+			case EBinOp(_, lhs, rhs):
+				collectExprDeps(selfMod, lhs, typeNames, typeMods, out);
+				collectExprDeps(selfMod, rhs, typeNames, typeMods, out);
+			case EUnOp(_, _, operand):
+				collectExprDeps(selfMod, operand, typeNames, typeMods, out);
+			case EField(target, _, _):
+				collectExprDeps(selfMod, target, typeNames, typeMods, out);
+			case ECall(callee, args):
+				collectExprDeps(selfMod, callee, typeNames, typeMods, out);
+				for (a in args) {
+					collectExprDeps(selfMod, a, typeNames, typeMods, out);
+				}
+			case EFunction(func):
+				collectFuncDeps(selfMod, func, typeNames, typeMods, out);
+			case EVar(v, init):
+				collectTypeDeps(selfMod, v.ty, typeNames, typeMods, out);
+				if (init != null) {
+					collectExprDeps(selfMod, init, typeNames, typeMods, out);
+				}
+			case EBlock(stmts):
+				for (s in stmts) {
+					collectExprDeps(selfMod, s, typeNames, typeMods, out);
+				}
+			case EObjectDecl(_, fields):
+				for (f in fields) {
+					collectExprDeps(selfMod, f.expr, typeNames, typeMods, out);
+				}
+			case EArrayDecl(elems):
+				for (el in elems) {
+					collectExprDeps(selfMod, el, typeNames, typeMods, out);
+				}
+			case EReturn(val):
+				if (val != null) {
+					collectExprDeps(selfMod, val, typeNames, typeMods, out);
+				}
+			case EIf(cond, eThen, eElse):
+				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
+				collectExprDeps(selfMod, eThen, typeNames, typeMods, out);
+				if (eElse != null) {
+					collectExprDeps(selfMod, eElse, typeNames, typeMods, out);
+				}
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				collectTypeDeps(selfMod, iterVar.ty, typeNames, typeMods, out);
+				collectExprDeps(selfMod, startExpr, typeNames, typeMods, out);
+				collectExprDeps(selfMod, endExpr, typeNames, typeMods, out);
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+			case EWhile(cond, body, _):
+				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+			case ESwitch(subj, cases, def, _):
+				collectExprDeps(selfMod, subj, typeNames, typeMods, out);
+				for (c in cases) {
+					for (p in c.values) {
+						collectExprDeps(selfMod, p, typeNames, typeMods, out);
+					}
+					collectExprDeps(selfMod, c.body, typeNames, typeMods, out);
+				}
+				if (def != null) {
+					collectExprDeps(selfMod, def, typeNames, typeMods, out);
+				}
+			case ETry(body, catches):
+				collectExprDeps(selfMod, body, typeNames, typeMods, out);
+				for (c in catches) {
+					collectTypeDeps(selfMod, c.local.ty, typeNames, typeMods, out);
+					collectExprDeps(selfMod, c.body, typeNames, typeMods, out);
+				}
+			case EThrow(val):
+				collectExprDeps(selfMod, val, typeNames, typeMods, out);
+			case ECast(inner, targetTy, _):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+				collectTypeDeps(selfMod, targetTy, typeNames, typeMods, out);
+			case EMeta(_, inner):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+			case EEnumIndex(inner):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+			case EEnumParameter(inner, enumFullName, _, _):
+				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
+				addTypeDep(selfMod, enumFullName, typeNames, typeMods, out);
 		}
 	}
 }

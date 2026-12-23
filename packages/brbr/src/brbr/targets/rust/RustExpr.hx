@@ -6410,7 +6410,7 @@ class RustExpr {
 					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
 					var kFmt = formatValueForString(tblVar + ".key_at(" + idxVar + ")", params[0], depth + 1);
 					var vFmt = formatValueForString(tblVar + ".value_at(" + idxVar + ")", params[1], depth + 1);
-					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{} => {}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{}={}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
 				}
 				if ((fn == "std.SortedSet" || fn == "SortedSet" || fn == "SortedSetTable") && params.length == 1) {
 					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
@@ -6430,7 +6430,7 @@ class RustExpr {
 					var partsVar = depth == 0 ? "__parts" : "__parts_" + depth;
 					var kFmt = formatValueForString(tblVar + ".key_at(" + idxVar + ")", params[0], depth + 1);
 					var vFmt = formatValueForString(tblVar + ".value_at(" + idxVar + ")", params[1], depth + 1);
-					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{} => {}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
+					return "{ let " + tblVar + " = " + exprText + "; let mut " + partsVar + ": Vec<String> = Vec::new(); for " + idxVar + " in 0.." + tblVar + ".size() { " + partsVar + ".push(format!(\"{}={}\", " + kFmt + ", " + vFmt + ")); } format!(\"{{{}}}\", " + partsVar + ".join(\", \")) }";
 				}
 				if ((fn == "std.SortedSet" || fn == "SortedSet" || fn == "SortedSetTable") && params.length == 1) {
 					var tblVar = depth == 0 ? "__tbl" : "__tbl_" + depth;
