@@ -698,16 +698,43 @@ pub fn run<F: FnOnce()>(id: &str, name: &str, body: F) {
     }
 }
 
+fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            \'"\' => out.push_str(r#"\\""#),
+            \'\\\\\' => out.push_str(r#"\\\\"#),
+            \'\\n\' => out.push_str(r#"\\n"#),
+            \'\\r\' => out.push_str(r#"\\r"#),
+            \'\\t\' => out.push_str(r#"\\t"#),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn record_result(id: &str, name: &str, verdict: &str, message: Option<&str>) {
-    // The resident builds the record line; this module only writes it.
     let json_line = if verdict == "not_applicable" {
-        crate::runtime::test_core::TestCore::test_core_not_applicable_line(crate::runtime::u_string::UString::from(id).as_ustr(), crate::runtime::u_string::UString::from(name).as_ustr())
+        format!(
+            "{{\\"id\\":\\"{}\\",\\"name\\":\\"{}\\",\\"verdict\\":\\"not_applicable\\"}}\\n",
+            escape_json(id),
+            escape_json(name),
+        )
+    } else if verdict == "fail" {
+        format!(
+            "{{\\"id\\":\\"{}\\",\\"name\\":\\"{}\\",\\"verdict\\":\\"fail\\",\\"message\\":\\"{}\\"}}\\n",
+            escape_json(id),
+            escape_json(name),
+            escape_json(message.unwrap_or("")),
+        )
     } else {
-        crate::runtime::test_core::TestCore::test_core_result_line(
-            crate::runtime::u_string::UString::from(id).as_ustr(),
-            crate::runtime::u_string::UString::from(name).as_ustr(),
-            verdict == "fail",
-            crate::runtime::u_string::UString::from(message.unwrap_or("")).as_ustr(),
+        format!(
+            "{{\\"id\\":\\"{}\\",\\"name\\":\\"{}\\",\\"verdict\\":\\"pass\\"}}\\n",
+            escape_json(id),
+            escape_json(name),
         )
     };
     let file_path = std::env::var("BORING_TEST_RESULTS").unwrap_or_else(|_| "out/test-results/rust.jsonl".to_string());
@@ -715,7 +742,7 @@ fn record_result(id: &str, name: &str, verdict: &str, message: Option<&str>) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&file_path) {
-        let _ = file.write_all(&json_line.as_bytes());
+        let _ = file.write_all(json_line.as_bytes());
     }
 }';
 

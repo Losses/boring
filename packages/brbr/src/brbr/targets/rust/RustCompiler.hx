@@ -339,7 +339,12 @@ class RustCompiler {
 			ri = ri + 1;
 		}
 
-		// Emit demand-driven runtime shims.
+		// Emit demand-driven runtime shims (include module-emission shims from state).
+		for (shim in state.shimsUsed) {
+			if (allShimsUsed.indexOf(shim) < 0) {
+				allShimsUsed.push(shim);
+			}
+		}
 		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink);
 
 		// Emit intermediate mod.rs files for nested packages.
@@ -461,6 +466,10 @@ class RustCompiler {
 				case "std.ReadOnlyArray":
 					sink.write("src/runtime/shared_slice.rs", wrapShim(RustRuntime.SHARED_SLICE_SOURCE));
 					addUnique(emitted, "shared_slice");
+				case "std.Test" | "std.Assert" | "Test":
+					writeUStringShim(sink, emitted);
+					sink.write("src/runtime/test.rs", wrapShim(RustRuntime.TEST_SOURCE));
+					addUnique(emitted, "test");
 				case _:
 			}
 		}
