@@ -8526,29 +8526,12 @@ class SwiftExpr {
     }
 
     function stripResultCasts(e:TypedExpr):TypedExpr {
-        var cur = e;
-        while (cur != null) {
-            switch (cur.expr) {
-                case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
-                    cur = inner;
-                case _:
-                    break;
-            }
-        }
-        return cur;
+        return ResultBoundary.stripWraps(e, false);
     }
 
     function isStdResultCtorCall(e:TypedExpr):Null<{isOk:Bool, arg:TypedExpr}> {
-        final inner = stripResultCasts(e);
-        return switch (inner.expr) {
-            case TCall(fn, args) if (args.length == 1):
-                switch (stripResultCasts(fn).expr) {
-                    case TField(_, FEnum(en, ef)) if (SwiftType.isStdResultEnum(en.get())):
-                        {isOk: ef.name == "Ok", arg: args[0]};
-                    case _: null;
-                }
-            case _: null;
-        };
+        final ctor = ResultBoundary.matchResultCtorCall(e, false);
+        return ctor != null ? {isOk: ctor.isOk, arg: ctor.arg} : null;
     }
 
     function isDirectResultCall(e:TypedExpr):Bool {
@@ -8621,173 +8604,20 @@ class SwiftExpr {
     }
 
     function resultPropagationInfo(e:TypedExpr):Null<{preamble:Array<TypedExpr>, callExpr:TypedExpr, mapFn:Null<TypedExpr>, errType:Type, okType:Type, pos:haxe.macro.Expr.Position}> {
-        final inner = stripResultCasts(e);
         if (currentReturnType == null || !SwiftType.isStdResultType(currentReturnType)) {
             return null;
         }
-        var tempId = -1;
-        var initExpr:Null<TypedExpr> = null;
-        var swExpr:Null<TypedExpr> = null;
-        switch (inner.expr) {
-            case TBlock(stmts) if (stmts.length == 2):
-                switch (stmts[0].expr) {
-                    case TVar(v, init) if (init != null && SwiftType.isStdResultType(v.t)):
-                        tempId = v.id;
-                        initExpr = init;
-                    case _: return null;
-                }
-                swExpr = stripResultCasts(stmts[1]);
-            case TSwitch(_, _, _):
-                swExpr = inner;
-            case _:
-                return null;
-        }
-        final swParts = switch (swExpr.expr) {
-            case TSwitch(subj, cases, def) if (def == null && cases.length == 2):
-                {subj: stripResultCasts(subj), cases: cases};
-            case _: return null;
-        };
-        final subjectInner = switch (swParts.subj.expr) {
-            case TEnumIndex(x): stripResultCasts(x);
-            case _: swParts.subj;
-        };
-        if (tempId >= 0) {
-            switch (subjectInner.expr) {
-                case TLocal(v) if (v.id == tempId):
-                case _: return null;
-            }
-        } else {
-            initExpr = subjectInner;
-        }
-        final resParams = SwiftType.stdResultParams(initExpr.t);
-        if (resParams == null) {
+        final prop = ResultBoundary.matchResultPropagation(e, false, true, false);
+        if (prop == null) {
             return null;
-        }
-        // Identify Ok (index 0) and Err (index 1) arms.
-        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        for (c in swParts.cases) {
-            if (c.values.length != 1)
-                return null;
-            switch (stripResultCasts(c.values[0]).expr) {
-                case TConst(TInt(0)): okCase = c;
-                case TConst(TInt(1)): errCase = c;
-                case _: return null;
-            }
-        }
-        if (okCase == null || errCase == null)
-            return null;
-        // Verify Ok arm returns the extracted payload directly.
-        if (!isOkPassThroughArm(okCase.expr))
-            return null;
-        // Verify Err arm is `return Err(e)` or `return Err(mapFn(e))`.
-        final errMatch = matchErrReturnArm(errCase.expr);
-        if (errMatch == null)
-            return null;
-        // Split initExpr into optional preamble statements + final callExpr.
-        final preamble:Array<TypedExpr> = [];
-        var callExpr = stripResultCasts(initExpr);
-        switch (callExpr.expr) {
-            case TBlock(initStmts) if (initStmts.length >= 1):
-                for (i in 0...initStmts.length - 1)
-                    preamble.push(initStmts[i]);
-                callExpr = stripResultCasts(initStmts[initStmts.length - 1]);
-            case _:
         }
         return {
-            preamble: preamble,
-            callExpr: callExpr,
-            mapFn: errMatch.mapFn,
-            errType: resParams.err,
-            okType: resParams.ok,
-            pos: e.pos
-        };
-    }
-
-    function flattenResultStmts(arm:TypedExpr):Array<TypedExpr> {
-        final out:Array<TypedExpr> = [];
-        function walk(x:TypedExpr):Void {
-            final cur = stripResultCasts(x);
-            switch (cur.expr) {
-                case TBlock(stmts):
-                    for (s in stmts)
-                        walk(s);
-                case _:
-                    out.push(cur);
-            }
-        }
-        walk(arm);
-        return out;
-    }
-
-    function isOkPassThroughArm(arm:TypedExpr):Bool {
-        final stmts = flattenResultStmts(arm);
-        if (stmts.length == 0)
-            return false;
-        final aliases = new Map<Int, Bool>();
-        for (i in 0...stmts.length - 1) {
-            switch (stmts[i].expr) {
-                case TVar(v, init) if (init != null):
-                    switch (stripResultCasts(init).expr) {
-                        case TEnumParameter(_, ef, 0) if (ef.name == "Ok"):
-                            aliases.set(v.id, true);
-                        case TLocal(src) if (aliases.exists(src.id)):
-                            aliases.set(v.id, true);
-                        case _: return false;
-                    }
-                case _: return false;
-            }
-        }
-        final last = stripResultCasts(stmts[stmts.length - 1]);
-        return switch (last.expr) {
-            case TLocal(v) if (aliases.exists(v.id)): true;
-            case TEnumParameter(_, ef, 0) if (ef.name == "Ok"): true;
-            case _: false;
-        };
-    }
-
-    function matchErrReturnArm(arm:TypedExpr):Null<{mapFn:Null<TypedExpr>}> {
-        final stmts = flattenResultStmts(arm);
-        if (stmts.length == 0)
-            return null;
-        final aliases = new Map<Int, Bool>();
-        for (i in 0...stmts.length - 1) {
-            switch (stmts[i].expr) {
-                case TVar(v, init) if (init != null):
-                    switch (stripResultCasts(init).expr) {
-                        case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                            aliases.set(v.id, true);
-                        case TLocal(src) if (aliases.exists(src.id)):
-                            aliases.set(v.id, true);
-                        case _: return null;
-                    }
-                case _: return null;
-            }
-        }
-        final last = stripResultCasts(stmts[stmts.length - 1]);
-        return switch (last.expr) {
-            case TReturn(ret) if (ret != null):
-                final ctor = isStdResultCtorCall(ret);
-                if (ctor == null || ctor.isOk)
-                    return null;
-                final errArg = stripResultCasts(ctor.arg);
-                switch (errArg.expr) {
-                    case TLocal(v) if (aliases.exists(v.id)):
-                        {mapFn: null};
-                    case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                        {mapFn: null};
-                    case TCall(mapFn, args) if (args.length == 1):
-                        final a0 = stripResultCasts(args[0]);
-                        switch (a0.expr) {
-                            case TLocal(v) if (aliases.exists(v.id)):
-                                {mapFn: stripResultCasts(mapFn)};
-                            case TEnumParameter(_, ef, 0) if (ef.name == "Err"):
-                                {mapFn: stripResultCasts(mapFn)};
-                            case _: null;
-                        }
-                    case _: null;
-                }
-            case _: null;
+            preamble: prop.preamble,
+            callExpr: prop.callExpr,
+            mapFn: prop.mapFn,
+            errType: prop.errType,
+            okType: prop.okType,
+            pos: prop.errPos
         };
     }
 

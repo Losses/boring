@@ -3,6 +3,7 @@ package dartcompiler;
 #if (macro || reflaxe_runtime)
 import AssetModules;
 import haxe.macro.Context;
+import ResultBoundary.ResultBoundaryContext;
 import haxe.macro.Expr.Binop;
 import haxe.macro.Expr.Unop;
 import haxe.macro.Type;
@@ -176,7 +177,7 @@ class DartExpr {
     var currentResultParams:Null<{ok:Type, err:Type}> = null;
     final unboxedResultLocals:Map<Int, Bool> = [];
     /** Local functions returning std.Result lowered to unboxed T + throw. */
-    final directResultLocals:Map<Int, Bool> = [];
+    final resultCtx:ResultBoundaryContext = new ResultBoundaryContext();
     var resultTempCounter:Int = 0;
     static final posFileCache:Map<String, String> = [];
 
@@ -1020,7 +1021,7 @@ class DartExpr {
                     var initText = switch (init.expr) {
                         case TFunction(fn):
                             if (DartType.isStdResultType(fn.t)) {
-                                directResultLocals.set(v.id, true);
+                                resultCtx.markDirectResultLocal(v.id);
                             }
                             functionLiteralNamed(v.name, fn);
                         default: expr(init);
@@ -1034,7 +1035,7 @@ class DartExpr {
                 var initText = switch (init.expr) {
                     case TFunction(fn):
                         if (DartType.isStdResultType(fn.t)) {
-                            directResultLocals.set(v.id, true);
+                            resultCtx.markDirectResultLocal(v.id);
                         }
                         functionLiteralNamed(v.name, fn);
                     default:
@@ -6438,27 +6439,7 @@ class DartExpr {
     }
 
     function isResultReturningCall(e:TypedExpr):Bool {
-        if (!DartType.isStdResultType(e.t)) {
-            return false;
-        }
-        return switch (stripWrap(e).expr) {
-            case TCall(fn, _):
-                switch (stripWrap(fn).expr) {
-                    // Ok(...) / Err(...) already construct a BoringResult.
-                    case TField(_, FEnum(_, _)): false;
-                    // Function-value calls (e.g. `block()` where `block: () -> Result<T, E>`)
-                    // already return BoringResult directly without throwing.
-                    case TLocal(v): directResultLocals.exists(v.id);
-                    case TField(_, FInstance(_, _, cf)) | TField(_, FStatic(_, cf)) | TField(_, FAnon(cf)):
-                        switch (cf.get().kind) {
-                            case FMethod(_): true;
-                            case FVar(_, _): false;
-                        }
-                    case TField(_, FClosure(_, _)): true;
-                    case _: false;
-                }
-            case _: false;
-        };
+        return ResultBoundary.isDirectResultCall(e, resultCtx, true, true);
     }
 
     function materializeResultCall(e:TypedExpr):String {
@@ -6470,10 +6451,7 @@ class DartExpr {
         switch (stripWrap(e).expr) {
             case TCall(fn, args) if (args.length > 0):
                 final isInlineStatic = switch (stripWrap(fn).expr) {
-                    case TField(_, FStatic(cRef, _)):
-                        final cls = cRef.get();
-                        final m = cls.module != "" ? cls.module : (cls.pack.length == 0 ? cls.name : cls.pack.join(".") + "." + cls.name);
-                        m == "std.Fs" || m == "std.Env" || m == "std.Process" || m == "std.UStringPlatform" || m == "Std" || StringTools.endsWith(cls.name, "_Impl_");
+                    case TField(_, FStatic(cRef, _)): ResultBoundary.isInlineHostStaticClass(cRef.get());
                     case _: false;
                 };
                 if (isInlineStatic) {
@@ -6593,132 +6571,11 @@ class DartExpr {
         if (currentResultParams == null) {
             return null;
         }
-        final parts = switch (stripWrap(sw).expr) {
-            case TSwitch(subj, cases, def) if (def == null && cases.length == 2):
-                {subj: subj, cases: cases};
-            case _: return null;
-        };
-        final subj = stripWrap(parts.subj);
-        final se = switch (subj.expr) {
-            case TEnumIndex(inner): stripWrap(inner);
-            case _: subj;
-        };
-        final rp = DartType.stdResultParams(se.t);
-        if (rp == null) {
+        final prop = ResultBoundary.matchResultPropagation(sw, true, false, true);
+        if (prop == null) {
             return null;
         }
-        final en = switch (Context.follow(se.t)) {
-            case TEnum(er, _): er.get();
-            case _: return null;
-        };
-        final okEf = en.constructs.get("Ok");
-        final errEf = en.constructs.get("Err");
-        if (okEf == null || errEf == null) {
-            return null;
-        }
-        var okCase = null;
-        var errCase = null;
-        for (c in parts.cases) {
-            if (c.values.length != 1) {
-                return null;
-            }
-            switch (c.values[0].expr) {
-                case TConst(TInt(i)) if (i == okEf.index): okCase = c;
-                case TConst(TInt(i)) if (i == errEf.index): errCase = c;
-                case _: return null;
-            }
-        }
-        if (okCase == null || errCase == null) {
-            return null;
-        }
-        final subjectLocal = switch (se.expr) {
-            case TLocal(l): l.id;
-            case _: -1;
-        };
-        if (subjectLocal < 0) {
-            return null;
-        }
-        function unpackArm(armExpr:TypedExpr, expectedEfIndex:Int):Null<{vid:Int, tail:TypedExpr}> {
-            final boundIds:Map<Int, Bool> = [];
-            var lastBoundId = -1;
-            var tail:Null<TypedExpr> = null;
-            var ok = true;
-            function walk(bs:Array<TypedExpr>):Void {
-                for (s in bs) {
-                    if (!ok) {
-                        return;
-                    }
-                    switch (stripWrap(s).expr) {
-                        case TBlock(inner):
-                            walk(inner);
-                        case TMeta(_, inner):
-                            walk([inner]);
-                        case TVar(v, init) if (init != null):
-                            switch (stripWrap(init).expr) {
-                                case TEnumParameter(se2, ef2, 0) if (ef2.index == expectedEfIndex):
-                                    switch (stripWrap(se2).expr) {
-                                        case TLocal(l2) if (l2.id == subjectLocal):
-                                            boundIds.set(v.id, true);
-                                            lastBoundId = v.id;
-                                        case _: ok = false;
-                                    }
-                                case TLocal(src) if (boundIds.exists(src.id)):
-                                    boundIds.set(v.id, true);
-                                    lastBoundId = v.id;
-                                case _: ok = false;
-                            }
-                        case _:
-                            if (tail != null) {
-                                ok = false;
-                                return;
-                            }
-                            tail = s;
-                    }
-                }
-            }
-            walk(statementsOf(armExpr));
-            if (!ok || lastBoundId < 0 || tail == null) {
-                return null;
-            }
-            return {vid: lastBoundId, tail: tail};
-        }
-        final okArm = unpackArm(okCase.expr, okEf.index);
-        if (okArm == null) {
-            return null;
-        }
-        switch (stripWrap(okArm.tail).expr) {
-            case TLocal(l) if (l.id == okArm.vid):
-            case _: return null;
-        }
-        final errArm = unpackArm(errCase.expr, errEf.index);
-        if (errArm == null) {
-            return null;
-        }
-        final retInner = switch (stripWrap(errArm.tail).expr) {
-            case TReturn(r) if (r != null): stripWrap(r);
-            case _: return null;
-        };
-        switch (retInner.expr) {
-            case TCall(fn, args) if (args.length == 1):
-                switch (stripWrap(fn).expr) {
-                    case TField(_, FEnum(eRef, ef)) if (DartType.isStdResultEnum(eRef.get()) && ef.name == "Err"):
-                        final arg = stripWrap(args[0]);
-                        switch (arg.expr) {
-                            case TLocal(lv) if (lv.id == errArm.vid):
-                                return {subject: se, errType: rp.err, mapFn: null, errPos: retInner.pos};
-                            case TCall(mapFn, mapArgs) if (mapArgs.length == 1):
-                                switch (stripWrap(mapArgs[0]).expr) {
-                                    case TLocal(lv) if (lv.id == errArm.vid):
-                                        return {subject: se, errType: rp.err, mapFn: mapFn, errPos: retInner.pos};
-                                    case _:
-                                }
-                            case _:
-                        }
-                    case _:
-                }
-            case _:
-        }
-        return null;
+        return {subject: prop.subject, errType: prop.errType, mapFn: prop.mapFn, errPos: prop.errPos};
     }
 
     function renderResultMapCall(mapFn:TypedExpr, payloadExpr:String):String {

@@ -3,6 +3,7 @@ package kotlincompiler;
 #if (macro || reflaxe_runtime)
 import AssetModules;
 import haxe.macro.Context;
+import ResultBoundary.ResultBoundaryContext;
 import haxe.macro.Expr.Binop;
 import haxe.macro.Expr.Unop;
 import haxe.macro.Type;
@@ -79,7 +80,7 @@ class KotlinExpr {
     final asListReturn:Map<Int, String> = [];
 
     /** Local functions returning std.Result lowered to unboxed T + throw _BoringErr. */
-    final directResultLocals:Map<Int, Bool> = [];
+    final resultCtx:ResultBoundaryContext = new ResultBoundaryContext();
 
     /** Locals backed by the FPHelper high/low boundary object. */
     final fpInt64Halves:Map<Int, Bool> = [];
@@ -1427,7 +1428,7 @@ class KotlinExpr {
                 var initText = switch (init.expr) {
                     case TFunction(fn):
                         if (KotlinType.isStdResultType(fn.t) && !functionTypeExpected) {
-                            directResultLocals.set(v.id, true);
+                            resultCtx.markDirectResultLocal(v.id);
                         }
                         functionLiteralNamed(v.name, init, fn);
                     default:
@@ -2737,34 +2738,16 @@ class KotlinExpr {
     }
 
     function isStdResultCtorCall(e:TypedExpr):Null<{name:String, arg:TypedExpr}> {
-        return switch (stripWrap(e).expr) {
-            case TCall({expr: TField(_, FEnum(er, ef))}, args) if (KotlinType.isStdResultEnum(er.get()) && args.length == 1):
-                {name: ef.name, arg: args[0]};
-            case _:
-                null;
-        };
+        final ctor = ResultBoundary.matchResultCtorCall(e, true);
+        return ctor != null ? {name: ctor.name, arg: ctor.arg} : null;
     }
 
     function isDirectResultCall(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TCall(fn, _) if (KotlinType.isStdResultType(e.t)):
-                switch (stripWrap(fn).expr) {
-                    case TField(_, FEnum(er, _)) if (KotlinType.isStdResultEnum(er.get())): false;
-                    case TLocal(v): directResultLocals.exists(v.id);
-                    case _: true;
-                }
-            case _:
-                false;
-        };
+        return ResultBoundary.isDirectResultCall(e, resultCtx, false, true);
     }
 
     function isDirectResultBlock(e:TypedExpr):Bool {
-        return switch (stripWrap(e).expr) {
-            case TBlock(stmts) if (stmts.length > 0):
-                isDirectResultCall(stmts[stmts.length - 1]);
-            case _:
-                isDirectResultCall(e);
-        };
+        return ResultBoundary.isDirectResultBlock(e, resultCtx, false, true);
     }
 
     function renderCapturedResult(e:TypedExpr, rp:{ok:Type, err:Type}):String {
@@ -2883,72 +2866,14 @@ class KotlinExpr {
         cases:Array<{values:Array<TypedExpr>, expr:TypedExpr}>,
         def:Null<TypedExpr>
     ):Null<String> {
-        if (def != null || cases.length != 2) {
+        final prop = ResultBoundary.matchResultPropagationSwitch(se, en, cases, def, false, false, true);
+        if (prop == null) {
             return null;
         }
-        final table = new Map<Int, EnumField>();
-        for (_ => ef in en.constructs) {
-            table.set(ef.index, ef);
-        }
-        var okCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        var errCase:Null<{values:Array<TypedExpr>, expr:TypedExpr}> = null;
-        for (c in cases) {
-            if (c.values.length != 1) {
-                return null;
-            }
-            final idx = switch (c.values[0].expr) {
-                case TConst(TInt(v)): v;
-                case _: return null;
-            };
-            final ef = table.get(idx);
-            if (ef == null) {
-                return null;
-            }
-            if (ef.name == "Ok") okCase = c;
-            else if (ef.name == "Err") errCase = c;
-            else return null;
-        }
-        if (okCase == null || errCase == null) {
-            return null;
-        }
-        final okArm = unpackResultArm(okCase.expr);
-        final errArm = unpackResultArm(errCase.expr);
-        if (okArm.boundVar == null || errArm.boundVar == null) {
-            return null;
-        }
-        // Ok arm must yield its bound value.
-        final okMatches = switch (stripWrap(okArm.body).expr) {
-            case TLocal(lv): lv.id == okArm.boundVar.id;
-            case _: false;
-        };
-        if (!okMatches) {
-            return null;
-        }
-        // Err arm must be `return std.Result.Err(errVar)` or `return std.Result.Err(mapFn(errVar))`.
-        final retInner = switch (stripWrap(errArm.body).expr) {
-            case TReturn(r) if (r != null): r;
-            case _: return null;
-        };
-        final errCtor = isStdResultCtorCall(retInner);
-        if (errCtor == null || errCtor.name != "Err") {
-            return null;
-        }
-        final errArg = stripWrap(errCtor.arg);
-        var mapFn:Null<TypedExpr> = null;
-        switch (errArg.expr) {
-            case TLocal(lv) if (lv.id == errArm.boundVar.id):
-            case TCall(fn, args) if (args.length == 1):
-                switch (stripWrap(args[0]).expr) {
-                    case TLocal(lv) if (lv.id == errArm.boundVar.id):
-                        mapFn = fn;
-                    case _: return null;
-                }
-            case _:
-                return null;
-        }
+        final mapFn = prop.mapFn;
+        final errType = prop.errType;
         final site = resultSiteLabel(sw.pos);
         final direct = isDirectResultBlock(se);
-        final errType = errArm.boundVar.t;
         if (mapFn == null) {
             // Same-domain propagation (ResultTools.propagate).
             if (direct) {
