@@ -982,6 +982,8 @@ class TsExpr {
 	function isCapturingResultCall(e:IrExpr):Bool {
 		var u = ExprNorm.stripWrap(e);
 		return switch (u.kind) {
+			case EBlock(stmts) if (stmts.length == 1):
+				isCapturingResultCall(stmts[0]);
 			case ECall(callee, _):
 				var retRes = TsType.stdResultParams(u.ty, view.symtab);
 				if (retRes == null) {
@@ -2286,6 +2288,10 @@ class TsExpr {
 		if (fullName == "std.StringBuf" || fullName == "StringBuf") {
 			return "Array";
 		}
+		if (fullName == "Test" || fullName == "std.Test") {
+			imports.runtimeTest("Test");
+			return "Test";
+		}
 		if (fullName == "SortedTable.compareStrings" || fullName == "runtime.SortedTable.compareStrings" || fullName == "std.SortedTable.compareStrings") {
 			imports.runtime("compareSortedStrings");
 			return "compareSortedStrings";
@@ -2403,11 +2409,19 @@ class TsExpr {
 				};
 				return "(() => { throw new Error(" + msgExpr + "); })()";
 			case ETypeExpr(fullName) if (fullName == "Test.equalsFloat" || fullName == "std.Test.equalsFloat"):
+				imports.runtimeTest("Test");
 				return "Test.equalsFloat(" + emitArgs(args) + ")";
 			case ETypeExpr(fullName) if (fullName == "Test.expectErr" || fullName == "std.Test.expectErr"):
+				imports.runtimeTest("Test");
 				if (args.length >= 1) {
 					var resArg = args[0];
-					var resText = maybeCaptureResult(resArg, expr(resArg), effectiveTypeOf(resArg));
+					var resTy = effectiveTypeOf(resArg);
+					var resText = if (TsType.stdResultParams(resTy, view.symtab) != null) {
+						maybeCaptureResult(resArg, expr(resArg), resTy);
+					} else {
+						imports.runtime("boringCapture");
+						"boringCapture<unknown, unknown>(() => " + expr(resArg) + ")";
+					};
 					var parts:Array<String> = [resText];
 					var ai = 1;
 					while (ai < args.length) {
@@ -2513,13 +2527,20 @@ class TsExpr {
 
 		// std.Test / Test lowerings
 		if (fullName == "std.Test" || fullName == "Test") {
+			imports.runtimeTest("Test");
 			if (methodName == "equalsFloat") {
 				return "Test.equalsFloat(" + emitArgs(args) + ")";
 			}
 			if (methodName == "expectErr") {
 				if (args.length >= 1) {
 					var resArg = args[0];
-					var resText = maybeCaptureResult(resArg, expr(resArg), effectiveTypeOf(resArg));
+					var resTy = effectiveTypeOf(resArg);
+					var resText = if (TsType.stdResultParams(resTy, view.symtab) != null) {
+						maybeCaptureResult(resArg, expr(resArg), resTy);
+					} else {
+						imports.runtime("boringCapture");
+						"boringCapture<unknown, unknown>(() => " + expr(resArg) + ")";
+					};
 					var parts:Array<String> = [resText];
 					var ai = 1;
 					while (ai < args.length) {
@@ -3522,7 +3543,7 @@ class TsExpr {
 				params[0];
 			case _: null;
 		};
-		var declTy = elemTy != null ? types.of(elemTy) + "[]" : "unknown[]";
+		var declTy = elemTy != null ? types.of(TClass("Array", [elemTy])) : "unknown[]";
 		var lines:Array<String> = ["(() => {", "  const " + arrName + ": " + declTy + " = [];"];
 		var iName = localName(iterVar);
 		var startText = expr(startExpr);
@@ -3553,7 +3574,7 @@ class TsExpr {
 				params[0];
 			case _: null;
 		};
-		var declTy = elemTy != null ? types.of(elemTy) + "[]" : "unknown[]";
+		var declTy = elemTy != null ? types.of(TClass("Array", [elemTy])) : "unknown[]";
 		var lines:Array<String> = ["(() => {", "  const " + arrName + ": " + declTy + " = [];"];
 		var pi = 0;
 		while (pi < prefixStmts.length) {
@@ -3942,6 +3963,18 @@ class TsExpr {
 			if (ctor != null) {
 				return formatCtorToString(text, ctor);
 			}
+		}
+		if (en.typeParams.length == 0) {
+			var enumRef = imports.typeName(types.moduleOf(en.fullName), TsType.shortNameOf(en.fullName));
+			var holder = freshTemp("_e");
+			var cases:Array<String> = [];
+			var i = 0;
+			while (i < ctors.length) {
+				var c = ctors[i];
+				cases.push('case "' + c.name + '": return ' + formatCtorToString(holder, c) + ";");
+				i = i + 1;
+			}
+			return "((" + holder + ": " + enumRef + "): string => { switch (" + holder + ".kind) { " + cases.join(" ") + " } })(" + text + ")";
 		}
 		var out = '""';
 		var i = ctors.length - 1;

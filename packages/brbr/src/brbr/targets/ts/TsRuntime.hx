@@ -743,7 +743,8 @@ export class Test {
   // overruns raises inside the entry and reaches the results file with
   // the verdict the runner shows.
   private static timeoutBudgetMs(): number {
-    const raw = typeof process !== "undefined" && process.env ? process.env["BORING_TEST_TIMEOUT_MS"] : null;
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    const raw = g.process?.env ? g.process.env["BORING_TEST_TIMEOUT_MS"] : null;
     const parsed = raw ? Number(raw) : Number.NaN;
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 5000;
   }
@@ -910,7 +911,8 @@ export class Test {
   }
 
   private static recordResult(id: string, name: string, verdict: "pass" | "fail" | "not_applicable", message: string | null): void {
-    const envPath = typeof process !== "undefined" && process.env ? process.env["BORING_TEST_RESULTS"] : null;
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    const envPath = g.process?.env ? g.process.env["BORING_TEST_RESULTS"] : null;
     const filePath = envPath && envPath.length > 0 ? envPath : "out/test-results/ts.jsonl";
     const jsonLine = verdict === "not_applicable"
       ? TestCore.notApplicableLine(id, name)
@@ -924,6 +926,133 @@ export class Test {
     } catch {
       // Ignore if filesystem is unavailable in sandbox
     }
+  }
+}
+';
+
+    public static final TEST_CORE_SOURCE = 'class TestCore {
+  static ok(condition: boolean, message: string): void {
+    if (!condition) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, "", "", false));
+    }
+  }
+
+  static fail(message: string): void {
+    throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, "", "", false));
+  }
+
+  static equalsBool(expected: boolean, actual: boolean, message: string): void {
+    if (expected !== actual) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatBool(expected), TestCore.formatBool(actual), true));
+    }
+  }
+
+  static equalsInt(expected: number, actual: number, message: string): void {
+    if (expected !== actual) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatInt(expected), TestCore.formatInt(actual), true));
+    }
+  }
+
+  static equalsFloat(expected: number, actual: number, message: string): void {
+    if (expected !== actual) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatFloat(expected), TestCore.formatFloat(actual), true));
+    }
+  }
+
+  static equalsFloatTolerance(expected: number, actual: number, tolerance: number, message: string): void {
+    if (expected !== expected || actual !== actual || tolerance !== tolerance || tolerance < 0.0) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatFloat(expected), TestCore.formatFloat(actual), true));
+    } else if (expected !== actual) {
+      const diff = expected >= actual ? expected - actual : actual - expected;
+      if (!(diff <= tolerance)) {
+        throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatFloat(expected), TestCore.formatFloat(actual), true));
+      }
+    }
+  }
+
+  static equalsString(expected: string, actual: string, message: string): void {
+    if (expected !== actual) {
+      throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, TestCore.formatString(expected), TestCore.formatString(actual), true));
+    }
+  }
+
+  static reportFailure(message: string, expectedStr: string, actualStr: string): void {
+    throw new Error(TestCore.formatCanonicalMessage(Test.currentTestIdState(), message, expectedStr, actualStr, true));
+  }
+
+  static formatBool(v: boolean): string {
+    return v ? "true" : "false";
+  }
+
+  static formatInt(v: number): string {
+    return String(v | 0);
+  }
+
+  static formatFloat(v: number): string {
+    if (v !== v) return "NaN";
+    if (v === Number.POSITIVE_INFINITY) return "Infinity";
+    if (v === Number.NEGATIVE_INFINITY) return "-Infinity";
+    if (v === 0) return "0";
+    return String(v);
+  }
+
+  static formatString(v: string): string {
+    return "\\"" + TestCore.escapeJson(v) + "\\"";
+  }
+
+  static formatBytes(b: Uint8Array): string {
+    let out = "";
+    for (let i = 0; i < b.length; i += 1) {
+      const value = b[i] ?? 0;
+      out += TestCore.hexDigit((value >> 4) & 0xF);
+      out += TestCore.hexDigit(value & 0xF);
+    }
+    return out;
+  }
+
+  static escapeJson(s: string): string {
+    let out = "";
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if (code === 0x22) out += "\\\\\\"";
+      else if (code === 0x5C) out += "\\\\\\\\";
+      else if (code === 0x0A) out += "\\\\n";
+      else if (code === 0x0D) out += "\\\\r";
+      else if (code === 0x09) out += "\\\\t";
+      else if (code < 0x20) {
+        out += "\\\\u" + TestCore.hexDigit((code >> 12) & 0xF) + TestCore.hexDigit((code >> 8) & 0xF) + TestCore.hexDigit((code >> 4) & 0xF) + TestCore.hexDigit(code & 0xF);
+      } else {
+        out += s.charAt(i);
+      }
+    }
+    return out;
+  }
+
+  static formatCanonicalMessage(id: string, message: string, expectedStr: string, actualStr: string, isEquals: boolean): string {
+    let out = "test failed: " + id;
+    if (message !== "") {
+      out += "\\n  message: " + message;
+    }
+    if (isEquals) {
+      out += "\\n  expected: " + expectedStr;
+      out += "\\n  actual:   " + actualStr;
+    }
+    return out;
+  }
+
+  static resultLine(id: string, name: string, failed: boolean, message: string): string {
+    if (failed) {
+      return "{\\"id\\":\\"" + TestCore.escapeJson(id) + "\\",\\"name\\":\\"" + TestCore.escapeJson(name) + "\\",\\"verdict\\":\\"fail\\",\\"message\\":\\"" + TestCore.escapeJson(message) + "\\"}\\n";
+    }
+    return "{\\"id\\":\\"" + TestCore.escapeJson(id) + "\\",\\"name\\":\\"" + TestCore.escapeJson(name) + "\\",\\"verdict\\":\\"pass\\"}\\n";
+  }
+
+  static notApplicableLine(id: string, name: string): string {
+    return "{\\"id\\":\\"" + TestCore.escapeJson(id) + "\\",\\"name\\":\\"" + TestCore.escapeJson(name) + "\\",\\"verdict\\":\\"not_applicable\\"}\\n";
+  }
+
+  private static hexDigit(nibble: number): string {
+    return String.fromCharCode(nibble < 10 ? 48 + nibble : 87 + nibble);
   }
 }
 ';

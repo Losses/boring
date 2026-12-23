@@ -154,6 +154,7 @@ class TsMarkedNames {
 		var pos = view.getPosInfos(cls.span);
 		return TsImports.isResidentModule(moduleName)
 			|| TsImports.isGuaranteedStdModule(moduleName)
+			|| ctx.target.sourceRoots.length == 0
 			|| PolicyQueries.inSourceScope(pos.file, ctx.target.sourceRoots);
 	}
 

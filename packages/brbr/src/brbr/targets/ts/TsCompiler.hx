@@ -402,6 +402,9 @@ class TsCompiler {
 				if (testResidentParts.length > 0) {
 					rtTestBody = rtTestBody + testResidentParts.join("\n\n") + "\n";
 				}
+				if (rtTestBody.indexOf("class TestCore") < 0) {
+					rtTestBody = rtTestBody + "\n" + StringTools.trim(TsRuntime.TEST_CORE_SOURCE) + "\n";
+				}
 				sink.write(emitPath(emitDir, "runtime/test.ts"), rtTestBody);
 			}
 		}
