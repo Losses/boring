@@ -253,6 +253,8 @@ class SwiftType {
 			}
 		}
 		return switch (fullName) {
+			case "swift.RawPointer":
+				"UnsafeRawPointer";
 			case "haxe.Exception":
 				imports.runtime("BoringException");
 				"BoringException";
@@ -415,7 +417,7 @@ class SwiftType {
 		};
 	}
 
-	function libraryTypeName(module:String, name:String, ?fullName:String):String {
+	public function libraryTypeName(module:String, name:String, ?fullName:String):String {
 		var resolved = resolveTypeName(fullName != null ? fullName : module + "." + name);
 		var testImport = ctx.definedValue("swift-test-import");
 		if (testImport == null || isTestModuleFn == null) {
