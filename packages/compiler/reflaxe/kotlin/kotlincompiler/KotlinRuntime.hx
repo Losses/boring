@@ -284,6 +284,7 @@ object Process {
         return 'import java.io.File
 import java.io.FileWriter
 import ${RuntimeConfig.requireImportName("module haxe.io.FPHelper")}.FPHelper
+import ${RuntimeConfig.requireImportName("module runtime.BoringResult")}.BoringResult
 
 object Test {
     private var currentTestId: String? = null
@@ -338,6 +339,20 @@ object Test {
 
     fun fail(message: String) {
         TestCore.fail(message)
+    }
+
+    fun equalsFloat(expected: ${real}, actual: ${real}, tolerance: ${real}, message: String? = null) {
+        TestCore.equalsFloatTolerance(expected, actual, tolerance, message ?: "")
+    }
+
+    fun <T, E> expectErr(res: BoringResult<T, E>, message: String? = null): E? {
+        return when (res) {
+            is BoringResult.Err -> res.error
+            is BoringResult.Ok -> {
+                TestCore.fail(if (!message.isNullOrEmpty()) message else "expected Err, got Ok")
+                null
+            }
+        }
     }
 
     fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {

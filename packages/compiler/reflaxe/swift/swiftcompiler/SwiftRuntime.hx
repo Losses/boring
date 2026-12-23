@@ -662,6 +662,20 @@ public enum Test {
         return Test.currentTestId
     }
 
+    public static func expectErr<T, E>(_ res: BoringResult<T, E>, _ message: [UInt16]) throws -> E? {
+        switch res {
+        case .err(let e):
+            return e
+        case .ok:
+            if message.isEmpty {
+                try TestCore.fail(Array("expected Err, got Ok".utf16))
+            } else {
+                try TestCore.fail(message)
+            }
+            return nil
+        }
+    }
+
     // A test this target excludes (features/19): the entry does not run
     // the body and writes the not-applicable record instead, so the id
     // stays in the cross-target set.

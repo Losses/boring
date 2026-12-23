@@ -5423,6 +5423,24 @@ class SwiftExpr {
                 return "TestCore.ok(" + expr(args[0]) + ", " + testMessageUnits(args, 1) + ")";
             case "fail":
                 return "TestCore.fail(" + testMessageUnits(args, 0) + ")";
+            case "equalsFloat":
+                return "TestCore.equalsFloatTolerance("
+                    + expr(args[0])
+                    + ", "
+                    + expr(args[1])
+                    + ", "
+                    + expr(args[2])
+                    + ", "
+                    + testMessageUnits(args, 3)
+                    + ")";
+            case "expectErr":
+                final resText = if (isDirectResultCall(args[0])) {
+                    imports.runtime("BoringResult");
+                    "captureResult { return try " + expr(stripResultCasts(args[0])) + " }";
+                } else {
+                    expr(args[0]);
+                };
+                return "Test.expectErr(" + resText + ", " + testMessageUnits(args, 1) + ")";
             case "equals":
                 // The assertion type comes from the actual value: the
                 // expected side may be the bare null literal, and

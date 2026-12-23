@@ -55,6 +55,23 @@ class TestCore {
         }
     }
 
+    /**
+        Fail unless `expected` and `actual` are equal or within non-negative
+        `tolerance`. NaN on any operand or negative tolerance always fails.
+        Exact equality passes first so matching infinities succeed when
+        `tolerance >= 0`.
+    **/
+    public static function equalsFloatTolerance(expected:Float, actual:Float, tolerance:Float, message:String):Void {
+        if (expected != expected || actual != actual || tolerance != tolerance || tolerance < 0.0) {
+            TestPlatform.raise(formatCanonicalMessage(TestPlatform.currentTestId(), message, formatFloat(expected), formatFloat(actual), true));
+        } else if (expected != actual) {
+            final diff = expected >= actual ? expected - actual : actual - expected;
+            if (!(diff <= tolerance)) {
+                TestPlatform.raise(formatCanonicalMessage(TestPlatform.currentTestId(), message, formatFloat(expected), formatFloat(actual), true));
+            }
+        }
+    }
+
     /** Fail unless both strings are equal. */
     public static function equalsString(expected:String, actual:String, message:String):Void {
         if (expected != actual) {

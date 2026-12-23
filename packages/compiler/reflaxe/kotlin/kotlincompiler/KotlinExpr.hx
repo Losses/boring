@@ -7011,6 +7011,23 @@ class KotlinExpr {
                     imports.require("kotlin.system.exitProcess");
                 }
                 if (KotlinTestBinding.isTestExtern(cls)) {
+                    if (name == "equalsFloat") {
+                        final runtimePackage = RuntimeConfig.requireImportName("module test extern");
+                        state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
+                        imports.require(runtimePackage + ".test.Test");
+                        return "Test.equalsFloat(" + [for (a in args) expr(a)].join(", ") + ")";
+                    }
+                    if (name == "expectErr") {
+                        final runtimePackage = RuntimeConfig.requireImportName("module test extern");
+                        state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
+                        imports.require(runtimePackage + ".test.Test");
+                        final resArg = args[0];
+                        final rp = KotlinType.stdResultParams(resArg.t);
+                        final resText = (rp != null && isDirectResultCall(resArg)) ? renderCapturedResult(resArg, rp) : expr(resArg);
+                        final rest = [for (i in 1...args.length) expr(args[i])];
+                        final allArgs = [resText].concat(rest);
+                        return "Test.expectErr(" + allArgs.join(", ") + ")";
+                    }
                     if (name == "equals") {
                         final expectedArg = args[0];
                         final actualArg = args[1];

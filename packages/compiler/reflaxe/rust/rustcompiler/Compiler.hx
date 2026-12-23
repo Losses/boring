@@ -1118,6 +1118,23 @@ class Compiler extends PluginCompiler<Compiler> {
             "    }",
             "}",
             "",
+            "pub fn assert_equals_opt_float(expected: &Option<crate::TiqianFloat>, actual: &Option<crate::TiqianFloat>, message: &UStr) {",
+            "    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_float(a, b), (None, None) => true, _ => false };",
+            "    if !eq {",
+            "        let expected_text = match expected { Some(x) => format_float(x), None => \"null\".to_string() };",
+            "        let actual_text = match actual { Some(x) => format_float(x), None => \"null\".to_string() };",
+            "        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());",
+            "    }",
+            "}",
+            "",
+            "pub fn assert_equals_opt_bool(expected: &Option<bool>, actual: &Option<bool>, message: &UStr) {",
+            "    if expected != actual {",
+            "        let expected_text = match expected { Some(x) => format_bool(x), None => \"null\".to_string() };",
+            "        let actual_text = match actual { Some(x) => format_bool(x), None => \"null\".to_string() };",
+            "        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());",
+            "    }",
+            "}",
+            "",
             "pub fn equals_opt_u32(a: &Option<u32>, b: &Option<u32>) -> bool { a == b }",
             "pub fn format_opt_u32(v: &Option<u32>) -> String { match v { Some(x) => x.to_string(), None => \"null\".to_string() } }",
             "pub fn assert_equals_opt_u32(expected: &Option<u32>, actual: &Option<u32>, message: &UStr) {",
@@ -1215,6 +1232,14 @@ class Compiler extends PluginCompiler<Compiler> {
                             lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_$safeSnake(actual).as_str()).as_ustr());');
                             lines.push('    }');
                             lines.push('}');
+                            lines.push('pub fn assert_equals_opt_$safeSnake(expected: &Option<$structPath>, actual: &Option<$structPath>, message: &UStr) {');
+                            lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_$safeSnake(a, b), (None, None) => true, _ => false };');
+                            lines.push('    if !eq {');
+                            lines.push('        let expected_text = match expected { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                            lines.push('        let actual_text = match actual { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                            lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
+                            lines.push('    }');
+                            lines.push('}');
                         case _:
                     }
                 case TEnum(e, _):
@@ -1252,6 +1277,14 @@ class Compiler extends PluginCompiler<Compiler> {
                     lines.push('pub fn assert_equals_$safeSnake(expected: &$enumPath, actual: &$enumPath, message: &UStr) {');
                     lines.push('    if !equals_$safeSnake(expected, actual) {');
                     lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(format_$safeSnake(expected).as_str()).as_ustr(), &UString::from(format_$safeSnake(actual).as_str()).as_ustr());');
+                    lines.push('    }');
+                    lines.push('}');
+                    lines.push('pub fn assert_equals_opt_$safeSnake(expected: &Option<$enumPath>, actual: &Option<$enumPath>, message: &UStr) {');
+                    lines.push('    let eq = match (expected, actual) { (Some(a), Some(b)) => equals_$safeSnake(a, b), (None, None) => true, _ => false };');
+                    lines.push('    if !eq {');
+                    lines.push('        let expected_text = match expected { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        let actual_text = match actual { Some(x) => format_$safeSnake(x), None => "null".to_string() };');
+                    lines.push('        test_core::TestCore::test_core_report_failure(message, &UString::from(expected_text.as_str()).as_ustr(), &UString::from(actual_text.as_str()).as_ustr());');
                     lines.push('    }');
                     lines.push('}');
                 case _:

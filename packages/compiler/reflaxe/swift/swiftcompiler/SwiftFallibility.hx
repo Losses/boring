@@ -317,7 +317,7 @@ class SwiftFallibility {
     }
 
     static function isTestAssertion(name:String):Bool {
-        return name == "ok" || name == "fail" || StringTools.startsWith(name, "equals");
+        return name == "ok" || name == "fail" || name == "expectErr" || StringTools.startsWith(name, "equals");
     }
 
     /**

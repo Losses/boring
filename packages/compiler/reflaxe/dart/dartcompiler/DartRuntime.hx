@@ -264,6 +264,16 @@ String currentTestId() {
   return _currentTestId;
 }
 
+E? expectErr<T, E>(runtime.BoringResult<T, E> res, String message) {
+  switch (res) {
+    case runtime.BoringErr<T, E>(:final error):
+      return error;
+    case runtime.BoringOk<T, E>():
+      TestCore.fail(message.isNotEmpty ? message : 'expected Err, got Ok');
+      return null;
+  }
+}
+
 /// The wall-clock budget of one test in milliseconds, read from the
 /// environment on every run and never at generation time, so one
 /// generated tree serves every budget. A value that is absent,

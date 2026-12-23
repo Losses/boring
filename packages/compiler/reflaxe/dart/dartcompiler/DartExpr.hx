@@ -3887,6 +3887,21 @@ class DartExpr {
                 return core + ".ok(" + expr(args[0]) + ", " + testMessageText(args, 1) + ")";
             case "fail":
                 return core + ".fail(" + testMessageText(args, 0) + ")";
+            case "equalsFloat":
+                return core
+                    + ".equalsFloatTolerance("
+                    + expr(args[0])
+                    + ", "
+                    + expr(args[1])
+                    + ", "
+                    + expr(args[2])
+                    + ", "
+                    + testMessageText(args, 3)
+                    + ")";
+            case "expectErr":
+                final resText = isResultReturningCall(args[0]) ? materializeResultCall(args[0]) : expr(args[0]);
+                final target = host.length > 0 ? host + ".expectErr" : "expectErr";
+                return target + "(" + resText + ", " + testMessageText(args, 1) + ")";
             case "equals":
                 // The assertion type comes from the actual value: the
                 // expected side may be the bare null literal, and
