@@ -2,8 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
-const root = path.resolve(import.meta.dir, "../..");
+import { compileWithBrbr } from "../support/brbr-compile";
 
 type CompileFixtureResult = { code: number; output: string; dir: string };
 
@@ -20,19 +19,12 @@ async function compileFixture(source: string): Promise<CompileFixtureResult> {
     "",
   ].join("\n"));
   fs.writeFileSync(path.join(sourceRoot, "fixtures/Probe.hx"), source);
-  const hxml = path.join(dir, "probe.hxml");
-  fs.writeFileSync(hxml, [
-    "-lib reflaxe", "-lib boring",
-    `-cp ${path.join(root, "packages/compiler/reflaxe/ts")}`,
-    `-cp ${path.join(root, "packages/compiler/reflaxe/ts/std-shadow")}`,
-    `-cp ${path.join(root, "samples")}`, `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    "--macro tscompiler.Compiler.use()", `-D ts-output=${path.join(dir, "out")}`,
-    "fixtures.Probe", "",
-  ].join("\n"));
-  const proc = Bun.spawn(["haxe", hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  return { code, output: out + err, dir };
+  const result = compileWithBrbr({
+    sourceRoots: [sourceRoot],
+    target: "ts",
+    outDir: path.join(dir, "out"),
+  });
+  return { code: result.exitCode, output: result.stdout + result.stderr, dir };
 }
 
 describe("TypeScript extern binding modules", () => {

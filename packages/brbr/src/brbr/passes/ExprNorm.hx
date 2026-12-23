@@ -399,8 +399,12 @@ class ExprNorm {
 				true;
 			case EField(subject, _, false):
 				argumentAdmitted(subject);
-			case ECall(_, args):
-				allArgsAdmitted(args);
+			case ECall(callee, args):
+				switch (stripWrap(callee).kind) {
+					case EField(_, _, true): allArgsAdmitted(args);
+					case EField(subject, _, false): argumentAdmitted(subject) && allArgsAdmitted(args);
+					case _: false;
+				}
 			case _:
 				false;
 		};

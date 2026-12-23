@@ -2089,6 +2089,10 @@ class TsExpr {
 		}
 		var modName = types.moduleOf(fullName);
 		var shortName = TsType.shortNameOf(fullName);
+		var cls = view.getClass(fullName);
+		if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+			shortName = ExternBindings.referenceName(cls);
+		}
 		return imports.valueName(modName, shortName);
 	}
 
@@ -2128,7 +2132,8 @@ class TsExpr {
 						if (sf != null && IrView.hasMeta(sf.meta, ":dataTable")) {
 							return fieldName;
 						}
-						var ownerLocal = imports.valueName(modName, cls.name);
+						var ownerName = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) ? ExternBindings.referenceName(cls) : cls.name;
+						var ownerLocal = imports.valueName(modName, ownerName);
 						return ownerLocal + "." + fieldName;
 					}
 					// Value type static fields
@@ -2479,7 +2484,8 @@ class TsExpr {
 				var ref = imports.functionRef(modName, emitted, sf.isPublic);
 				return ref + "(" + emitArgsForCallee(args, sf.ty) + ")";
 			}
-			var owner = imports.valueName(modName, cls.name);
+			var ownerName = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) ? ExternBindings.referenceName(cls) : cls.name;
+			var owner = imports.valueName(modName, ownerName);
 			return owner + "." + methodName + "(" + (sf != null ? emitArgsForCallee(args, sf.ty) : emitArgs(args)) + ")";
 		}
 
@@ -4357,6 +4363,18 @@ class TsExpr {
 				case TClass("String", _) | TAbstract("String", _, _):
 					imports.runtime("compareSortedStrings");
 					return "compareSortedStrings";
+				case TEnum(fullName, _):
+					var en = view.getEnum(fullName);
+					if (en != null) {
+						var ci = 0;
+						while (ci < en.ctors.length) {
+							if (en.ctors[ci].args.length > 0) {
+								ctx.error("enums with payloads are not keys", en.span);
+								break;
+							}
+							ci = ci + 1;
+						}
+					}
 				case TClass(fullName, _):
 					var cls = view.getClass(fullName);
 					if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS) && TsType.canEmitDataClassComparator(cls, view.symtab)) {

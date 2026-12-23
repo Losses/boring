@@ -20,6 +20,7 @@ import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.DefaultArgPass.DefaultArgValue;
 import brbr.passes.EnumQueryPass;
+import brbr.passes.ExprNorm;
 import brbr.pipeline.CompileContext;
 import brbr.policy.PolicyQueries;
 
@@ -707,6 +708,14 @@ class TsDecl {
 			case TEnum(fullName, _):
 				var en = view.getEnum(fullName);
 				if (en != null) {
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						if (en.ctors[ci].args.length > 0) {
+							ctx.error("enums with payloads are not keys", en.span);
+							return;
+						}
+						ci = ci + 1;
+					}
 					var helper = name + "Order";
 					var enumLocal = imports.typeName(types.moduleOf(fullName), en.name);
 					helpers.push(enumOrderHelper(helper, enumLocal, PolicyQueries.sortedEnumCtors(en)));
@@ -1041,8 +1050,12 @@ class TsDecl {
 			if (field.init == null) {
 				return ['  $vis static ${ro}${field.name}: ${types.of(field.ty)};'];
 			}
+			var validated = ExprNorm.validatedStaticInitializer(field, cls, view.symtab, ctx);
+			if (validated == null) {
+				return [];
+			}
 			return [
-				'  $vis static ${ro}${field.name}: ${types.of(field.ty)} = ${exprHooks.rawExpression(field.init)};'
+				'  $vis static ${ro}${field.name}: ${types.of(field.ty)} = ${exprHooks.rawExpression(validated)};'
 			];
 		}
 		var vis = field.isPublic ? "public"

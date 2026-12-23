@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -45,25 +46,13 @@ async function compileMutation(source: string): Promise<string> {
     const sourceRoot = path.join(dir, "samples");
     fs.mkdirSync(path.join(sourceRoot, "boring"), { recursive: true });
     fs.writeFileSync(path.join(sourceRoot, "boring/Probe.hx"), source);
-    const hxml = path.join(dir, "probe.hxml");
-    fs.writeFileSync(hxml, [
-      "-lib reflaxe", "-lib boring",
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts/std-shadow")}`,
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts")}`,
-      `-cp ${path.join(root, "samples")}`, `-cp ${sourceRoot}`,
-      `--macro Intercept.run(["${sourceRoot}"])`,
-      "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-      "--macro tscompiler.Compiler.use()", `-D ts-output=${path.join(dir, "out")}`,
-      "boring.Probe", "",
-    ].join("\n"));
-    const proc = Bun.spawn(["haxe", hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    expect(code).not.toBe(0);
-    return stdout + stderr;
+    const result = compileWithBrbr({
+      sourceRoots: [sourceRoot],
+      target: "ts",
+      outDir: path.join(dir, "out"),
+    });
+    expect(result.exitCode).not.toBe(0);
+    return result.stdout + result.stderr;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

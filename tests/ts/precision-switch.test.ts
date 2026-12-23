@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { genArgs } from "../support/project-args";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Feature spec 23: the TypeScript target rejects float-precision=f32 at
@@ -12,16 +14,22 @@ import * as path from "node:path";
 describe("float precision switch on the TypeScript target", () => {
   test("float-precision=f32 aborts the TS compile with the startup error", async () => {
     const repoRoot = path.resolve(__dirname, "../..");
-    const proc = Bun.spawn(["haxe", ...genArgs("ts"), "-D", "float-precision=f32"], {
-      cwd: repoRoot,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-precision-switch-"));
+    try {
+      const result = compileWithBrbr({
+        sourceRoots: [path.join(repoRoot, "samples")],
+        target: "ts",
+        outDir: path.join(dir, "out"),
+        defines: ["float-precision=f32"],
+      });
 
-    expect(exitCode).not.toBe(0);
-    expect(stderr).toContain("float-precision=f32 is not available on the TypeScript target");
-    expect(stderr).toContain("number is binary64");
+      const output = result.stdout + result.stderr;
+      expect(result.exitCode).not.toBe(0);
+      expect(output).toContain("float-precision=f32 is not available on the TypeScript target");
+      expect(output).toContain("number is binary64");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
     // One full haxe macro-compiler run measured at 27.0 s (baseline machine,
     // quiet window); 60_000 keeps ≥2× margin. The explicit timeout raises
     // only the harness patience for that subprocess, never the asserted

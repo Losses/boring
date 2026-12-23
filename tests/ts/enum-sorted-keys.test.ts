@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -77,23 +78,14 @@ test("payload enums are rejected as sorted keys", async () => {
       "    }",
       "}",
     ].join("\n"));
-    const hxml = path.join(dir, "probe.hxml");
-    fs.writeFileSync(hxml, [
-      "-lib reflaxe", "-lib boring",
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts/std-shadow")}`,
-      `-cp ${path.join(root, "packages/compiler/reflaxe/ts")}`,
-      `-cp ${path.join(root, "samples")}`, `-cp ${sourceRoot}`,
-      `--macro Intercept.run(["${sourceRoot}"])`,
-      "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-      "--macro tscompiler.Compiler.use()", `-D ts-output=${path.join(dir, "out")}`,
-      "-D", "runtime-import=@boring/runtime", `-D runtime-emit=${path.join(dir, "out")}`,
-      "-D", "package-shell=none",
-      "boring.NegativePayloadKeys", "",
-    ].join("\n"));
-    const proc = Bun.spawn(["haxe", hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode).not.toBe(0);
-    expect(stderr).toContain("enums with payloads are not keys");
+    const result = compileWithBrbr({
+      sourceRoots: [sourceRoot],
+      target: "ts",
+      outDir: path.join(dir, "out"),
+      defines: ["runtime-import=@boring/runtime", `runtime-emit=${path.join(dir, "out")}`, "package-shell=none"],
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("enums with payloads are not keys");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

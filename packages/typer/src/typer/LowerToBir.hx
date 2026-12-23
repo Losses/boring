@@ -1204,7 +1204,8 @@ class LowerToBir {
 			params.push(metaParamSummary(m.params[i]));
 			i = i + 1;
 		}
-		return {name: m.name, params: params};
+		var metaName = m.isColon && (m.name.length == 0 || m.name.charAt(0) != ":") ? ":" + m.name : m.name;
+		return {name: metaName, params: params};
 	}
 
 	static function metaParamSummary(e:typer.Ast.Expr):String {
