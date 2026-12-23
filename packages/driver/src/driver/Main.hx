@@ -772,6 +772,7 @@ class Main {
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
             if (Plan.isBrbrTarget(bundle.target)) {
+                final depFilePath:Null<String> = bundle.dependsOn.length > 0 ? writeDependencyFile(project, bundle) : null;
                 final birPath = joinPath(resolveAgainst(project.root, joinPath(project.outRoot, bundle.id)), bundle.id + ".bir.jsonl");
                 deleteFile(birPath);
                 final typerBin = resolveBrbrTool("BORING_TYPER_BIN", "boring-typer");
@@ -780,7 +781,7 @@ class Main {
                     Plan.brbrTyperArgs(project, bundle, birPath), [], null);
                 if (typerFailure != null) exit(1);
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrBin,
-                    Plan.brbrEmitArgs(project, bundle, birPath, generated), [], null);
+                    Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

@@ -302,7 +302,8 @@ class Plan {
     }
 
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
-    public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String):Array<String> {
+    public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
+        pack:Bool = false, depFilePath:Null<String> = null):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -319,6 +320,32 @@ class Plan {
         if (bundle.precision == "f32") {
             args.push("-D");
             args.push("float-precision=f32");
+        }
+        if (pack) {
+            args.push("-D");
+            args.push("package-name=" + bundle.packageName);
+            args.push("-D");
+            args.push("package-version=" + bundle.packageVersion);
+            if (bundle.packageLicense != "") {
+                args.push("-D");
+                args.push("package-license=" + bundle.packageLicense);
+            }
+            args.push("-D");
+            args.push("package-shell=emit");
+            if (bundle.mavenPublication != null || bundle.kmpPublication) {
+                // The bundle's publication command writes the Maven repository
+                // directory during the pack action, so the compiler writes no
+                // artifact of its own (bundle driver spec 59).
+                args.push("-D");
+                args.push("package-artifacts=none");
+            } else {
+                args.push("-D");
+                args.push("package-artifacts=emit");
+            }
+        }
+        if (depFilePath != null && depFilePath != "") {
+            args.push("-D");
+            args.push("package-dependency-file=" + depFilePath);
         }
         return args;
     }

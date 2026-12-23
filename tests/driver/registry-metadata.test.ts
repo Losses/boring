@@ -59,11 +59,11 @@ function fixture(bundle: Record<string, unknown>): Fixture {
   return { dir, file };
 }
 
-/** A stub toolchain: pack only needs haxe and kotlinc to exist and exit 0. */
+/** A stub toolchain: pack only needs boring-typer, brbr, and kotlinc to exist and exit 0. */
 function fakeToolchain(dir: string): void {
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  for (const tool of ["haxe", "kotlinc"]) {
+  for (const tool of ["boring-typer", "brbr", "kotlinc"]) {
     const path = join(bin, tool);
     writeFileSync(path, "#!/bin/sh\nexit 0\n");
     chmodSync(path, 0o755);
@@ -85,10 +85,12 @@ function pack(current: Fixture, owner: string, repo: string): RunResult {
 
 let registryBuild: RunResult | null = null;
 function generateRegistry(tree: string, output: string): RunResult {
-  if (registryBuild === null) {
-    registryBuild = run(["haxe", "packages/registry/compile.hxml"]);
+  if (!existsSync(join(ROOT, "packages/registry/gen/registry/Main.ts"))) {
+    if (registryBuild === null) {
+      registryBuild = run(["haxe", "packages/registry/compile.hxml"]);
+    }
+    if (registryBuild.code !== 0) throw new Error("registry compile failed: " + registryBuild.output);
   }
-  if (registryBuild.code !== 0) throw new Error("registry compile failed: " + registryBuild.output);
   return run([
     "bun", "packages/registry/run.ts", "--tree", tree, "--output", output,
     "--base-url", "https://registry.example.test", "--swift-scope", "tiqian",
@@ -291,15 +293,16 @@ test("a scoped npm name keeps the scope in metadata and encodes the tree directo
   });
   const bin = join(current.dir, "bin");
   const archiveName = "@tiqian-protocol-" + VERSION + ".tgz";
-  // The compiler writes the npm tarball beside the output tree; this stub
-  // writes the file the compiler would, from the output directory the
-  // driver passes.
-  writeFile(join(bin, "haxe"), [
+  // The brbr backend writes the npm tarball beside the output tree; this stub
+  // writes the file the backend would, from the --out-dir the driver passes.
+  writeFile(join(bin, "boring-typer"), "#!/bin/sh\nexit 0\n");
+  writeFile(join(bin, "brbr"), [
     "#!/usr/bin/env bun",
     'import { mkdirSync, writeFileSync } from "node:fs";',
     'import { dirname, join } from "node:path";',
     "const args = process.argv.slice(2);",
-    'const output = args.find((arg) => arg.startsWith("ts-output="))?.slice("ts-output=".length);',
+    'const outIdx = args.indexOf("--out-dir");',
+    "const output = outIdx >= 0 ? args[outIdx + 1] : undefined;",
     "if (output) {",
     "  const parent = dirname(output);",
     "  mkdirSync(parent, { recursive: true });",
@@ -308,7 +311,8 @@ test("a scoped npm name keeps the scope in metadata and encodes the tree directo
     "",
   ].join("\n"));
   writeFile(join(bin, "tsc"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, "haxe"), 0o755);
+  chmodSync(join(bin, "boring-typer"), 0o755);
+  chmodSync(join(bin, "brbr"), 0o755);
   chmodSync(join(bin, "tsc"), 0o755);
 
   const packed = pack(current, "tiqian-cjk", "tiqian");

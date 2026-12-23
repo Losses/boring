@@ -30,6 +30,25 @@ function run(file: string, args: string[], env: Record<string, string> = {}): Ru
   return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
 }
 
+function writeFakeBrbrToolchain(dir: string, brbrBody = ""): { bin: string; env: Record<string, string> } {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  const typer = join(bin, "boring-typer");
+  const brbr = join(bin, "brbr");
+  writeFileSync(typer, "#!/bin/sh\nexit 0\n");
+  chmodSync(typer, 0o755);
+  writeFileSync(brbr, brbrBody === "" ? "#!/bin/sh\nexit 0\n" : brbrBody);
+  chmodSync(brbr, 0o755);
+  return {
+    bin,
+    env: {
+      PATH: bin + ":" + (process.env.PATH ?? ""),
+      BORING_TYPER_BIN: typer,
+      BORING_BRBR_BIN: brbr,
+    },
+  };
+}
+
 test("compare ignores configurations without tests and runs outside the boring checkout", () => {
   const { dir, file } = fixture({});
   mkdirSync(join(dir, "results"));
@@ -98,24 +117,16 @@ test("gen runs afterGen with the project as working directory", () => {
   const { dir, file } = fixture({ bundles: [
     { id: "reference", target: "ts", afterGen: { command: process.execPath, args: ["write-marker.ts"] } },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   writeFileSync(join(dir, "write-marker.ts"), 'await Bun.write("marker.txt", "generated");\n');
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["gen", "reference"], env);
   expect(result.code).toBe(0);
   expect(readFileSync(join(dir, "marker.txt"), "utf8")).toBe("generated");
 });
 
 test("gen empties the generated test tree and keeps the library tree", () => {
   const { dir, file } = fixture({});
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   const generated = join(dir, "out", "reference", "gen");
   const generatedTests = join(dir, "out", "reference", "gen-tests");
   mkdirSync(generated, { recursive: true });
@@ -126,7 +137,7 @@ test("gen empties the generated test tree and keeps the library tree", () => {
   mkdirSync(outside);
   writeFileSync(join(outside, "Kept.txt"), "kept\n");
   symlinkSync(outside, join(generatedTests, "linked"));
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["gen", "reference"], env);
   expect(result.code, result.output).toBe(0);
   expect(readdirSync(generatedTests)).toEqual([]);
   expect(readFileSync(join(generated, "Kept.ts"), "utf8")).toBe("kept\n");
@@ -135,18 +146,14 @@ test("gen empties the generated test tree and keeps the library tree", () => {
 
 test("gen replaces a symbolic link at the generated test tree and keeps the link target", () => {
   const { dir, file } = fixture({});
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   const outside = join(dir, "outside");
   mkdirSync(outside);
   writeFileSync(join(outside, "Kept.txt"), "kept\n");
   const generatedTests = join(dir, "out", "reference", "gen-tests");
   mkdirSync(join(dir, "out", "reference"), { recursive: true });
   symlinkSync(outside, generatedTests);
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["gen", "reference"], env);
   expect(result.code, result.output).toBe(0);
   expect(lstatSync(generatedTests).isSymbolicLink()).toBe(false);
   expect(readdirSync(generatedTests)).toEqual([]);
@@ -155,15 +162,11 @@ test("gen replaces a symbolic link at the generated test tree and keeps the link
 
 test("gen replaces a symbolic link to a missing directory at the generated test tree", () => {
   const { dir, file } = fixture({});
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   const generatedTests = join(dir, "out", "reference", "gen-tests");
   mkdirSync(join(dir, "out", "reference"), { recursive: true });
   symlinkSync(join(dir, "missing"), generatedTests);
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["gen", "reference"], env);
   expect(result.code, result.output).toBe(0);
   expect(lstatSync(generatedTests).isSymbolicLink()).toBe(false);
   expect(readdirSync(generatedTests)).toEqual([]);
@@ -172,18 +175,14 @@ test("gen replaces a symbolic link to a missing directory at the generated test 
 
 test.skipIf(process.getuid?.() === 0)("gen reports a failed deletion of the generated test tree", () => {
   const { dir, file } = fixture({});
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   const generatedTests = join(dir, "out", "reference", "gen-tests");
   const locked = join(generatedTests, "locked");
   mkdirSync(locked, { recursive: true });
   writeFileSync(join(locked, "Stale.test.ts"), "stale\n");
   chmodSync(locked, 0o500);
   try {
-    const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+    const result = run(file, ["gen", "reference"], env);
     expect(result.code, result.output).toBe(1);
     expect(result.output).toContain(
       `Error: cannot delete ${generatedTests}: std.Fs.deleteTree: ${generatedTests}: permission denied: `,
@@ -201,14 +200,10 @@ test("pack runs the maven publication command with the substituted output direct
   const project = JSON.parse(readFileSync(file, "utf8"));
   project.bundles[0].mavenPublication = { command: process.execPath, args: [join(dir, "publish.ts"), "{maven}", "{version}"], env: { PROBE_VERSION: "{version}" } };
   writeFileSync(file, JSON.stringify(project));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   writeFileSync(join(dir, "publish.ts"),
     'import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2] + "/probe.txt", [process.argv[2], process.argv[3], process.env.PROBE_VERSION].join("|"));\n');
-  const result = run(file, ["pack", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["pack", "reference"], env);
   expect(result.code, result.output).toBe(0);
   const mavenDir = join(dir, "out", "reference", "maven");
   expect(readFileSync(join(mavenDir, "probe.txt"), "utf8")).toBe(mavenDir + "|1.0.0|1.0.0");
@@ -218,11 +213,7 @@ test("pack retries a kmp publication whose Gradle repository lookup fails, then 
   const { dir, file } = fixture({ bundles: [
     { id: "reference", target: "kotlin", package: { name: "engine", version: "1.0.0" }, kmpPublication: true },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env: toolEnv } = writeFakeBrbrToolchain(dir);
   const publication = join(dir, "publication");
   mkdirSync(join(publication, "gradle", "wrapper"), { recursive: true });
   writeFileSync(join(publication, "settings.gradle.kts"), "");
@@ -246,7 +237,7 @@ mkdir -p "$maven/org/example/engine/1.0.0"
 printf '<project/>' > "$maven/org/example/engine/1.0.0/engine-1.0.0.pom"
 `);
   chmodSync(join(publication, "gradlew"), 0o755);
-  const env = { PATH: bin + ":" + process.env.PATH, BORING_PUBLICATION_PROJECT: publication, ATTEMPTS_FILE: attempts, FAIL_FIRST: "1" };
+  const env = { ...toolEnv, BORING_PUBLICATION_PROJECT: publication, ATTEMPTS_FILE: attempts, FAIL_FIRST: "1" };
   const retried = run(file, ["pack", "reference"], env);
   expect(retried.code, retried.output).toBe(0);
   expect(retried.output).toContain("could not resolve the build plugins or dependencies");
@@ -271,14 +262,10 @@ test("gen does not run the maven publication command", () => {
   const project = JSON.parse(readFileSync(file, "utf8"));
   project.bundles[0].mavenPublication = { command: process.execPath, args: [join(dir, "publish.ts"), "{maven}"] };
   writeFileSync(file, JSON.stringify(project));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
-  writeFileSync(fakeHaxe, "#!/bin/sh\nexit 0\n");
-  chmodSync(fakeHaxe, 0o755);
+  const { env } = writeFakeBrbrToolchain(dir);
   writeFileSync(join(dir, "publish.ts"),
     'import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2] + "/probe.txt", process.argv[2]);\n');
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["gen", "reference"], env);
   expect(result.code, result.output).toBe(0);
   expect(readdirSync(join(dir, "out", "reference")).includes("maven")).toBe(false);
 });
@@ -288,26 +275,24 @@ test("verify with pack ignores configurations without package metadata", () => {
     { id: "reference", target: "ts" },
     { id: "header", target: "ts", test: false },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
   const generated = `import { test } from "bun:test";
 import { appendFileSync } from "node:fs";
 test("same", () => appendFileSync(process.env.BORING_TEST_RESULTS!,
   JSON.stringify({ id: "same", name: "same", verdict: "pass" }) + "\\n"));
 `;
-  writeFileSync(fakeHaxe, `#!/usr/bin/env bun
+  const { env } = writeFakeBrbrToolchain(dir, `#!/usr/bin/env bun
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 const args = process.argv.slice(2);
-const output = args.find((arg) => arg.startsWith("ts-test-output="))?.slice("ts-test-output=".length);
-if (output) {
-  mkdirSync(output, { recursive: true });
-  writeFileSync(join(output, "driver.test.ts"), ${JSON.stringify(generated)});
+const outIdx = args.indexOf("--out-dir");
+const outDir = outIdx >= 0 ? args[outIdx + 1] : undefined;
+if (outDir) {
+  const testDir = join(dirname(outDir), "gen-tests");
+  mkdirSync(testDir, { recursive: true });
+  writeFileSync(join(testDir, "driver.test.ts"), ${JSON.stringify(generated)});
 }
 `);
-  chmodSync(fakeHaxe, 0o755);
-  const result = run(file, ["verify", "--with-pack"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["verify", "--with-pack"], env);
   expect(result.code).toBe(0);
   expect(result.output).toContain("All 1 targets (reference)");
   expect(result.output).not.toContain("[pack]");
@@ -326,14 +311,11 @@ test("pack passes the declared license to the compiler", () => {
   const { dir, file } = fixture({ bundles: [
     { id: "reference", target: "ts", package: { name: "demo", version: "1.0.0", license: "MPL-2.0" } },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "haxe"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$BORING_ARG_LOG"\n');
+  const { bin, env } = writeFakeBrbrToolchain(dir, '#!/bin/sh\nprintf "%s\\n" "$@" > "$BORING_ARG_LOG"\n');
   writeFileSync(join(bin, "tsc"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, "haxe"), 0o755);
   chmodSync(join(bin, "tsc"), 0o755);
-  const argLog = join(dir, "haxe-args.txt");
-  const result = run(file, ["pack", "reference"], { PATH: bin + ":" + process.env.PATH, BORING_ARG_LOG: argLog });
+  const argLog = join(dir, "brbr-args.txt");
+  const result = run(file, ["pack", "reference"], { ...env, BORING_ARG_LOG: argLog });
   expect(result.code).toBe(0);
   expect(readFileSync(argLog, "utf8").split("\n")).toContain("package-license=MPL-2.0");
 });
@@ -402,9 +384,6 @@ test("verify continues after a bundle test failure, aggregates and runs remainin
     { id: "reference", target: "ts" },
     { id: "other", target: "ts" },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const fakeHaxe = join(bin, "haxe");
 
   // Test that passes normally (writes a pass verdict)
   const passTest = 'import { test } from "bun:test";\n' +
@@ -416,22 +395,23 @@ test("verify continues after a bundle test failure, aggregates and runs remainin
   const failTest = 'import { test } from "bun:test";\n' +
     'test("fail", () => { throw new Error("deliberate failure"); });\n';
 
-  writeFileSync(fakeHaxe, '#!/usr/bin/env bun\n' +
+  const { env } = writeFakeBrbrToolchain(dir, '#!/usr/bin/env bun\n' +
     'import { mkdirSync, writeFileSync } from "node:fs";\n' +
-    'import { join } from "node:path";\n' +
+    'import { dirname, join } from "node:path";\n' +
     'const args = process.argv.slice(2);\n' +
-    'const output = args.find((arg) => arg.startsWith("ts-test-output="))?.slice("ts-test-output=".length);\n' +
-    'if (output) {\n' +
-    '  mkdirSync(output, { recursive: true });\n' +
-    '  if (output.includes("reference")) {\n' +
-    '    writeFileSync(join(output, "driver.test.ts"), ' + JSON.stringify(failTest) + ');\n' +
+    'const outIdx = args.indexOf("--out-dir");\n' +
+    'const outDir = outIdx >= 0 ? args[outIdx + 1] : undefined;\n' +
+    'if (outDir) {\n' +
+    '  const testDir = join(dirname(outDir), "gen-tests");\n' +
+    '  mkdirSync(testDir, { recursive: true });\n' +
+    '  if (outDir.includes("reference")) {\n' +
+    '    writeFileSync(join(testDir, "driver.test.ts"), ' + JSON.stringify(failTest) + ');\n' +
     '  } else {\n' +
-    '    writeFileSync(join(output, "driver.test.ts"), ' + JSON.stringify(passTest) + ');\n' +
+    '    writeFileSync(join(testDir, "driver.test.ts"), ' + JSON.stringify(passTest) + ');\n' +
     '  }\n' +
     '}\n');
-  chmodSync(fakeHaxe, 0o755);
 
-  const result = run(file, ["verify"], { PATH: bin + ":" + process.env.PATH });
+  const result = run(file, ["verify"], env);
 
   // Exit code is non-zero because reference failed
   expect(result.code).toBe(1);
@@ -458,15 +438,12 @@ test("pack passes the package name of the bundle's own ecosystem", () => {
     { id: "protocol-kotlin", target: "kotlin", mavenPublication: { command: process.execPath, args: ["-e", ""] },
       package: { name: "tiqian-protocol", version: "1.0.0", mavenName: "tiqian-protocol-maven" } },
   ] });
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "haxe"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$BORING_ARG_LOG"\n');
+  const { bin, env } = writeFakeBrbrToolchain(dir, '#!/bin/sh\nprintf "%s\\n" "$@" >> "$BORING_ARG_LOG"\n');
   writeFileSync(join(bin, "tsc"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, "haxe"), 0o755);
   chmodSync(join(bin, "tsc"), 0o755);
-  const argLog = join(dir, "haxe-args.txt");
+  const argLog = join(dir, "brbr-args.txt");
   const result = run(file, ["pack", "reference", "shared", "protocol-rust", "protocol-dart", "protocol-kotlin"],
-    { PATH: bin + ":" + process.env.PATH, BORING_ARG_LOG: argLog });
+    { ...env, BORING_ARG_LOG: argLog });
   expect(result.code, result.output).toBe(0);
   const args = readFileSync(argLog, "utf8").split("\n");
   expect(args).toContain("package-name=@tiqian/engine");
@@ -558,12 +535,9 @@ test("dependsOn passes a dependency module file to the compiler", () => {
   ] });
   mkdirSync(join(dir, "out", "base"), { recursive: true });
   writeFileSync(join(dir, "out", "base", "modules.txt"), "org.demo.Base\n");
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "haxe"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$BORING_ARG_LOG"\n');
-  chmodSync(join(bin, "haxe"), 0o755);
-  const argLog = join(dir, "haxe-args.txt");
-  const result = run(file, ["gen", "reference"], { PATH: bin + ":" + process.env.PATH, BORING_ARG_LOG: argLog });
+  const { env } = writeFakeBrbrToolchain(dir, '#!/bin/sh\nprintf "%s\\n" "$@" > "$BORING_ARG_LOG"\n');
+  const argLog = join(dir, "brbr-args.txt");
+  const result = run(file, ["gen", "reference"], { ...env, BORING_ARG_LOG: argLog });
   expect(result.code).toBe(0);
   expect(readFileSync(argLog, "utf8")).toContain("package-dependency-file=");
   expect(readFileSync(join(dir, "out", "reference", "dependencies.tsv"), "utf8")).toBe("org.demo.Base\tbase-pkg\n");
