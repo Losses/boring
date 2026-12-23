@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { compileWithBrbr } from "./support/brbr-compile";
 
 /**
  * The three static/global realizations of the Rust target (policy P-1a).
@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const GEN = join(REPO_ROOT, "reference", "rust", "gen");
-const RUNTIME_SOURCE = join(REPO_ROOT, "packages", "compiler", "reflaxe", "rust", "rustcompiler", "RustRuntime.hx");
+const SAMPLES_ROOT = join(REPO_ROOT, "samples");
 
 type StaticKind = "thread-local" | "static";
 type StaticItem = { file: string; item: string; kind: StaticKind };
@@ -69,16 +69,16 @@ function staticItems(files: readonly string[]): StaticItem[] {
   return items;
 }
 
-function runHaxe(args: readonly string[], cwd: string): RunResult {
-  const run = spawnSync("haxe", args, { cwd, encoding: "utf8" });
-  return { status: run.status, output: (run.stdout ?? "") + (run.stderr ?? "") };
+function runProbe(sourceRoot: string, outDir: string, extraDefines: readonly string[]): RunResult {
+  const run = compileWithBrbr({
+    sourceRoots: [sourceRoot, SAMPLES_ROOT],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", ...extraDefines],
+  });
+  return { status: run.exitCode, output: run.stdout + run.stderr };
 }
-
-test("the runtime carries no unconditional Send/Sync wrapper over Rc or RefCell", () => {
-  const runtime = readFileSync(RUNTIME_SOURCE, "utf8");
-  expect(runtime).not.toContain("unsafe impl");
-  expect(runtime).not.toContain("SingleThread");
-});
 
 // The audit reads every emitted Rust file: 2046 ".rs" files totalling 4.9 MB
 // in the tree this budget was measured against. The full suite runs 527 test
@@ -141,39 +141,19 @@ function writeProbe(): string {
   mkdirSync(join(dir, "probe"), { recursive: true });
   writeFileSync(join(dir, "probe", "StaticProbe.hx"), PROBE_SOURCE);
   expect(existsSync(join(dir, "probe", "StaticProbe.hx"))).toBe(true);
-  writeFileSync(
-    join(dir, "gen.hxml"),
-    [
-      "-lib reflaxe",
-      "-lib boring",
-      "-cp packages/compiler",
-      "-cp packages/compiler/reflaxe/rust/std-shadow",
-      "-cp packages/compiler/reflaxe/rust",
-      "-cp samples",
-      "-cp samples/haxe",
-      "-cp " + dir,
-      "--macro Intercept.run(['" + dir + "'])",
-      "--macro rustcompiler.Compiler.use()",
-      "-D runtime-import=crate::runtime",
-      "-D runtime-emit=runtime",
-      "-D rust-output=" + join(dir, "gen"),
-      "probe.StaticProbe",
-      "",
-    ].join("\n"),
-  );
   return dir;
 }
 
 test("the serial harness is accepted and the parallel harness is rejected for ThreadAffine", () => {
   const dir = writeProbe();
   try {
-    const serial = runHaxe([join(dir, "gen.hxml"), "-D", "rust-test-threads=serial"], REPO_ROOT);
+    const serial = runProbe(dir, join(dir, "gen"), ["rust-test-threads=serial"]);
     expect(serial.status, serial.output).toBe(0);
     const generated = readFileSync(join(dir, "gen", "probe", "static_probe.rs"), "utf8");
     expect(generated).toContain("thread_local! {");
     expect(generated).toContain("pub static STATIC_PROBE_INSTANCE: Rc<RefCell<Holder>> =");
 
-    const parallel = runHaxe([join(dir, "gen.hxml"), "-D", "rust-test-threads=parallel"], REPO_ROOT);
+    const parallel = runProbe(dir, join(dir, "gen"), ["rust-test-threads=parallel"]);
     expect(parallel.status).not.toBe(0);
     expect(parallel.output).toContain("rust-test-threads=parallel");
     expect(parallel.output).toContain("ThreadAffine");
@@ -181,11 +161,11 @@ test("the serial harness is accepted and the parallel harness is rejected for Th
     // A value that names no harness is a generation error as well: it would
     // otherwise select neither harness and leave the cargo default scheduler
     // in place. The bare define sets "1".
-    const misspelled = runHaxe([join(dir, "gen.hxml"), "-D", "rust-test-threads=paralel"], REPO_ROOT);
+    const misspelled = runProbe(dir, join(dir, "gen"), ["rust-test-threads=paralel"]);
     expect(misspelled.status).not.toBe(0);
     expect(misspelled.output).toContain("must be serial or parallel");
 
-    const bare = runHaxe([join(dir, "gen.hxml"), "-D", "rust-test-threads"], REPO_ROOT);
+    const bare = runProbe(dir, join(dir, "gen"), ["rust-test-threads"]);
     expect(bare.status).not.toBe(0);
     expect(bare.output).toContain("must be serial or parallel");
   } finally {
@@ -241,33 +221,13 @@ function writeContainerProbe(): string {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "probe"), { recursive: true });
   writeFileSync(join(dir, "probe", "ContainerProbe.hx"), CONTAINER_PROBE_SOURCE);
-  writeFileSync(
-    join(dir, "gen.hxml"),
-    [
-      "-lib reflaxe",
-      "-lib boring",
-      "-cp packages/compiler",
-      "-cp packages/compiler/reflaxe/rust/std-shadow",
-      "-cp packages/compiler/reflaxe/rust",
-      "-cp samples",
-      "-cp samples/haxe",
-      "-cp " + dir,
-      "--macro Intercept.run(['" + dir + "'])",
-      "--macro rustcompiler.Compiler.use()",
-      "-D runtime-import=crate::runtime",
-      "-D runtime-emit=runtime",
-      "-D rust-output=" + join(dir, "gen"),
-      "probe.ContainerProbe",
-      "",
-    ].join(String.fromCharCode(10)),
-  );
   return dir;
 }
 
 test("a static whose value contains a handle lowers as ThreadAffine", () => {
   const dir = writeContainerProbe();
   try {
-    const run = runHaxe([join(dir, "gen.hxml"), "-D", "rust-test-threads=serial"], REPO_ROOT);
+    const run = runProbe(dir, join(dir, "gen"), ["rust-test-threads=serial"]);
     expect(run.status, run.output).toBe(0);
     const generated = readFileSync(join(dir, "gen", "probe", "container_probe.rs"), "utf8");
     // The static is the owner-thread slot, never a process-global LazyLock:

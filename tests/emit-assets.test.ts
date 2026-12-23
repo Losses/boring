@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
 
 /**
  * Emit-Assets requirement (t-mvlogmat-pam8): a @:asset data module's large
@@ -11,17 +12,21 @@ import { randomUUID } from "node:crypto";
  */
 
 const root = path.resolve(import.meta.dir, "..");
+const fixtureRoot = path.join(root, "tests/haxe/emit-assets");
+const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_EMIT_ASSETS_OUT ??
   path.join(root, "out", "emit-assets", "test-" + randomUUID());
 
-function observe(command: string[], cwd: string) {
-  const result = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-}
-
-function generate(hxml: string, defs: string[]) {
-  return observe(["haxe", hxml, ...defs], root);
+function generate(target: BrbrTarget, outDir: string, defines: string[]) {
+  const result = compileWithBrbr({
+    sourceRoots: [fixtureRoot, samplesRoot],
+    packages: ["probe"],
+    target,
+    outDir,
+    defines,
+  });
+  return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
 function read(p: string): string { return fs.readFileSync(p, "utf8"); }
@@ -34,10 +39,12 @@ test("emit-assets: @:asset module externalizes its payload on all four targets",
 
   // --- TypeScript: fsAsset readFileSync helper + emitted .txt --------------
   const ts = path.join(scratch, "ts");
-  const tsRun = generate("tests/haxe/emit-assets/gen/ts.hxml", [
-    "-D", "ts-output=" + ts + "/gen",
-    "-D", "ts-test-output=" + ts + "/gen-tests",
-    "-D", "ts-test-runner=bun",
+  const tsRun = generate("ts", ts + "/gen", [
+    "runtime-import=./runtime",
+    "runtime-emit=.",
+    "package-shell=none",
+    "ts-test-output=" + ts + "/gen-tests",
+    "ts-test-runner=bun",
   ]);
   expect(tsRun.code, "ts generation failed: " + tsRun.stderr).toBe(0);
   expect(exists(ts + "/gen/probe/AssetData__asset_0.txt")).toBe(true);
@@ -48,9 +55,10 @@ test("emit-assets: @:asset module externalizes its payload on all four targets",
 
   // --- Kotlin: getResourceAsStream + emitted .txt --------------------------
   const kt = path.join(scratch, "kt");
-  const ktRun = generate("tests/haxe/emit-assets/gen/kotlin.hxml", [
-    "-D", "kotlin-output=" + kt + "/gen",
-    "-D", "kotlin-test-output=" + kt + "/gen-tests",
+  const ktRun = generate("kotlin", kt + "/gen", [
+    "runtime-import=boring.runtime",
+    "runtime-emit=runtime",
+    "kotlin-test-output=" + kt + "/gen-tests",
   ]);
   expect(ktRun.code, "kotlin generation failed: " + ktRun.stderr).toBe(0);
   expect(exists(kt + "/gen/resources/AssetData__asset_0.txt")).toBe(true);
@@ -62,11 +70,12 @@ test("emit-assets: @:asset module externalizes its payload on all four targets",
 
   // --- Swift: Bundle.main read + emitted .txt ------------------------------
   const sw = path.join(scratch, "sw");
-  const swRun = generate("tests/haxe/emit-assets/gen/swift.hxml", [
-    "-D", "swift-output=" + sw + "/gen",
-    "-D", "swift-test-output=" + sw + "/gen-tests",
-    "-D", "swift-test-runner=native",
-    "-D", "swift-test-import=Codec",
+  const swRun = generate("swift", sw + "/gen", [
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "swift-test-output=" + sw + "/gen-tests",
+    "swift-test-runner=native",
+    "swift-test-import=Codec",
   ]);
   expect(swRun.code, "swift generation failed: " + swRun.stderr).toBe(0);
   expect(exists(sw + "/gen/Resources/AssetData__asset_0.txt")).toBe(true);
@@ -78,10 +87,11 @@ test("emit-assets: @:asset module externalizes its payload on all four targets",
 
   // --- Dart: File.readAsStringSync + emitted .txt --------------------------
   const dart = path.join(scratch, "dart");
-  const dartRun = generate("tests/haxe/emit-assets/gen/dart.hxml", [
-    "-D", "dart-output=" + dart + "/gen",
-    "-D", "dart-test-output=" + dart + "/gen-tests",
-    "-D", "dart-test-runner=native",
+  const dartRun = generate("dart", dart + "/gen", [
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "dart-test-output=" + dart + "/gen-tests",
+    "dart-test-runner=native",
   ]);
   expect(dartRun.code, "dart generation failed: " + dartRun.stderr).toBe(0);
   expect(exists(dart + "/gen/assets/AssetData__asset_0.txt")).toBe(true);

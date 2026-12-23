@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
 
 /**
  * Emit-UnitClosure requirement: a main data class with no @:test that only test
@@ -12,21 +13,25 @@ import { randomUUID } from "node:crypto";
  */
 
 const root = path.resolve(import.meta.dir, "..");
+const fixtureRoot = path.join(root, "tests/haxe/unit-closure");
+const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_UNIT_CLOSURE_OUT ??
   path.join(root, "out", "unit-closure", "test-" + randomUUID());
 
-function observe(command: string[], cwd: string) {
-  const result = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
+function generate(target: BrbrTarget, outDir: string, defines: string[]) {
+  const result = compileWithBrbr({
+    sourceRoots: [fixtureRoot, samplesRoot],
+    packages: ["probe"],
+    target,
+    outDir,
+    defines,
+  });
   return {
     code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
+    stdout: result.stdout,
+    stderr: result.stderr,
   };
-}
-
-function generate(hxml: string, defs: string[], out: string) {
-  return observe(["haxe", hxml, ...defs], root);
 }
 
 function exists(p: string): boolean {
@@ -49,11 +54,12 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const rust = path.join(scratch, "rust");
   fs.mkdirSync(rust, { recursive: true });
   const rustDefs = [
-    "-D", "rust-output=" + rust + "/gen",
-    "-D", "rust-test-output=" + rust + "/gen-tests",
-    "-D", "compilation_units_dump=" + rust + "/units.tsv",
+    "runtime-import=crate::runtime",
+    "runtime-emit=runtime",
+    "rust-test-output=" + rust + "/gen-tests",
+    "compilation_units_dump=" + rust + "/units.tsv",
   ];
-  const rustRun = generate("tests/haxe/unit-closure/gen/rust.hxml", rustDefs, rust);
+  const rustRun = generate("rust", rust + "/gen", rustDefs);
   expect(rustRun.code, "rust generation failed: " + rustRun.stderr).toBe(0);
   const rustUnits = read(rust + "/units.tsv");
   expect(rustUnits).toContain("probe.GoldenData\ttests");
@@ -77,11 +83,13 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const ts = path.join(scratch, "ts");
   fs.mkdirSync(ts, { recursive: true });
   const tsDefs = [
-    "-D", "ts-output=" + ts + "/gen",
-    "-D", "ts-test-output=" + ts + "/gen-tests",
-    "-D", "ts-test-runner=bun",
+    "runtime-import=./runtime",
+    "runtime-emit=.",
+    "package-shell=none",
+    "ts-test-output=" + ts + "/gen-tests",
+    "ts-test-runner=bun",
   ];
-  const tsRun = generate("tests/haxe/unit-closure/gen/ts.hxml", tsDefs, ts);
+  const tsRun = generate("ts", ts + "/gen", tsDefs);
   expect(tsRun.code, "ts generation failed: " + tsRun.stderr).toBe(0);
   expect(exists(ts + "/gen/probe/GoldenData.ts")).toBe(false);
   expect(exists(ts + "/gen/probe/MainEntry.ts")).toBe(true);
@@ -91,11 +99,12 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const kt = path.join(scratch, "kt");
   fs.mkdirSync(kt, { recursive: true });
   const ktDefs = [
-    "-D", "kotlin-output=" + kt + "/gen",
-    "-D", "kotlin-test-output=" + kt + "/gen-tests",
-    "-D", "compilation_units_dump=" + kt + "/units.tsv",
+    "runtime-import=boring.runtime",
+    "runtime-emit=runtime",
+    "kotlin-test-output=" + kt + "/gen-tests",
+    "compilation_units_dump=" + kt + "/units.tsv",
   ];
-  const ktRun = generate("tests/haxe/unit-closure/gen/kotlin.hxml", ktDefs, kt);
+  const ktRun = generate("kotlin", kt + "/gen", ktDefs);
   expect(ktRun.code, "kotlin generation failed: " + ktRun.stderr).toBe(0);
   const ktUnits = read(kt + "/units.tsv");
   expect(ktUnits).toContain("probe.GoldenData\ttests");
@@ -108,13 +117,15 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const sw = path.join(scratch, "sw");
   fs.mkdirSync(sw, { recursive: true });
   const swDefs = [
-    "-D", "swift-output=" + sw + "/gen",
-    "-D", "swift-test-output=" + sw + "/gen-tests",
-    "-D", "swift-test-runner=native",
-    "-D", "swift-test-import=Codec",
-    "-D", "compilation_units_dump=" + sw + "/units.tsv",
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "package-shell=none",
+    "swift-test-output=" + sw + "/gen-tests",
+    "swift-test-runner=native",
+    "swift-test-import=Codec",
+    "compilation_units_dump=" + sw + "/units.tsv",
   ];
-  const swRun = generate("tests/haxe/unit-closure/gen/swift.hxml", swDefs, sw);
+  const swRun = generate("swift", sw + "/gen", swDefs);
   expect(swRun.code, "swift generation failed: " + swRun.stderr).toBe(0);
   const swUnits = read(sw + "/units.tsv");
   expect(swUnits).toContain("probe.GoldenData\ttests");
@@ -127,11 +138,12 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const dart = path.join(scratch, "dart");
   fs.mkdirSync(dart, { recursive: true });
   const dartDefs = [
-    "-D", "dart-output=" + dart + "/gen",
-    "-D", "dart-test-output=" + dart + "/gen-tests",
-    "-D", "dart-test-runner=native",
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "dart-test-output=" + dart + "/gen-tests",
+    "dart-test-runner=native",
   ];
-  const dartRun = generate("tests/haxe/unit-closure/gen/dart.hxml", dartDefs, dart);
+  const dartRun = generate("dart", dart + "/gen", dartDefs);
   expect(dartRun.code, "dart generation failed: " + dartRun.stderr).toBe(0);
   expect(exists(dart + "/gen/lib/probe/golden_data.dart")).toBe(false);
   expect(exists(dart + "/gen/lib/probe/main_entry.dart")).toBe(true);

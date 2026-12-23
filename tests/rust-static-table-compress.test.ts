@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "./support/brbr-compile";
 
 /**
  * Rust static-table compression requirement (Emit-StaticTableCompress).
@@ -13,20 +14,24 @@ import { randomUUID } from "node:crypto";
  */
 
 const root = path.resolve(import.meta.dir, "..");
+const fixtureRoot = path.join(root, "tests/haxe/rust-static-table-compress");
+const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_STATIC_TABLE_OUT ??
   path.join(root, "out", "static-table-compress", "test-" + randomUUID());
 
-function observe(command: string[]) {
-  const result = Bun.spawnSync(command, {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+function generate(outDir: string, extraDefines: string[] = []) {
+  const result = compileWithBrbr({
+    sourceRoots: [fixtureRoot, samplesRoot],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime", ...extraDefines],
   });
   return {
     code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
+    stdout: result.stdout,
+    stderr: result.stderr,
   };
 }
 
@@ -59,30 +64,13 @@ test("static table compression equals element-wise output and falls back on the 
   const elementWiseOut = path.join(scratch, "elementwise");
   const fallbackOut = path.join(scratch, "fallback");
 
-  const compressed = observe([
-    "haxe",
-    "tests/haxe/rust-static-table-compress/gen/rust.hxml",
-    "-D",
-    "rust-output=" + compressedOut,
-  ]);
+  const compressed = generate(compressedOut);
   expect(compressed.code, "compressed generation failed: " + compressed.stderr).toBe(0);
 
-  const elementWise = observe([
-    "haxe",
-    "tests/haxe/rust-static-table-compress/gen/rust.hxml",
-    "-D",
-    "rust_static_table_compress=none",
-    "-D",
-    "rust-output=" + elementWiseOut,
-  ]);
+  const elementWise = generate(elementWiseOut, ["rust_static_table_compress=none"]);
   expect(elementWise.code, "element-wise generation failed: " + elementWise.stderr).toBe(0);
 
-  const fallback = observe([
-    "haxe",
-    "tests/haxe/rust-static-table-compress/gen/rust-fallback.hxml",
-    "-D",
-    "rust-output=" + fallbackOut,
-  ]);
+  const fallback = generate(fallbackOut);
   expect(fallback.code, "fallback generation failed: " + fallback.stderr).toBe(0);
 
   const compressedSrc = read(staticFile(compressedOut, "static_table_test"));

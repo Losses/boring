@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
 
 /**
  * collectTypeModules regression: a recursive anonymous typedef must not send
@@ -24,20 +25,24 @@ import { randomUUID } from "node:crypto";
  */
 
 const root = path.resolve(import.meta.dir, "..");
+const fixtureRoot = path.join(root, "tests/haxe/recursive-typedef");
+const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_RECURSIVE_TYPEDEF_OUT ??
   path.join(root, "out", "recursive-typedef", "test-" + randomUUID());
 
-function generate(hxml: string, defs: string[]) {
-  const result = Bun.spawnSync(["haxe", hxml, ...defs], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+function generate(target: BrbrTarget, outDir: string, defines: string[]) {
+  const result = compileWithBrbr({
+    sourceRoots: [fixtureRoot, samplesRoot],
+    packages: ["probe"],
+    target,
+    outDir,
+    defines,
   });
   return {
     code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
+    stdout: result.stdout,
+    stderr: result.stderr,
   };
 }
 
@@ -51,8 +56,10 @@ test("recursive typedefs generate on ts and kotlin without a runaway walk", asyn
   // --- TypeScript: self-recursive plus mutually recursive typedefs ---------
   const ts = path.join(scratch, "ts");
   fs.mkdirSync(ts, { recursive: true });
-  const tsRun = generate("tests/haxe/recursive-typedef/gen/ts.hxml", [
-    "-D", "ts-output=" + ts + "/gen",
+  const tsRun = generate("ts", ts + "/gen", [
+    "runtime-import=./runtime",
+    "runtime-emit=.",
+    "package-shell=none",
   ]);
   expect(tsRun.code, "ts generation failed:\n" + (tsRun.stderr || tsRun.stdout)).toBe(0);
   const tsModules = read(ts + "/gen/_GeneratedFiles.txt");
@@ -68,10 +75,11 @@ test("recursive typedefs generate on ts and kotlin without a runaway walk", asyn
   // --- Kotlin: same fixture, unit table plus emitted tree ------------------
   const kt = path.join(scratch, "kt");
   fs.mkdirSync(kt, { recursive: true });
-  const ktRun = generate("tests/haxe/recursive-typedef/gen/kotlin.hxml", [
-    "-D", "kotlin-output=" + kt + "/gen",
-    "-D", "kotlin-test-output=" + kt + "/gen-tests",
-    "-D", "compilation_units_dump=" + kt + "/units.tsv",
+  const ktRun = generate("kotlin", kt + "/gen", [
+    "runtime-import=boring.runtime",
+    "runtime-emit=runtime",
+    "kotlin-test-output=" + kt + "/gen-tests",
+    "compilation_units_dump=" + kt + "/units.tsv",
   ]);
   expect(ktRun.code, "kotlin generation failed:\n" + (ktRun.stderr || ktRun.stdout)).toBe(0);
   const ktUnits = read(kt + "/units.tsv");

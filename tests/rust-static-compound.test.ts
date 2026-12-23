@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "./support/brbr-compile";
 
 /**
  * A ThreadSafeShared static is emitted as Mutex<T>, and every access takes the
@@ -16,12 +17,12 @@ import { randomUUID } from "node:crypto";
  * runtime result of that rewrite under 8 threads.
  */
 
-type HaxeRun = { status: number | null; output: string };
+type BrbrRun = { status: number | null; output: string };
 type CargoRun = { status: number; output: string };
 
 const root = path.resolve(import.meta.dir, "..");
-const acceptedHxml = "tests/haxe/rust-static-compound/gen/rust.hxml";
-const rejectedHxml = "tests/haxe/rust-static-compound/gen/race.hxml";
+const fixtureRoot = path.join(root, "tests/haxe/rust-static-compound");
+const samplesRoot = path.join(root, "samples");
 
 function makeScratch(tag: string): string {
   const dir = path.join(root, "out", "rust-static-compound", tag + "-" + randomUUID());
@@ -29,13 +30,18 @@ function makeScratch(tag: string): string {
   return dir;
 }
 
-function runHaxe(hxml: string, out: string): HaxeRun {
-  const run = Bun.spawnSync(["haxe", hxml, "-D", "rust-output=" + out], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
+function runBrbr(hxFile: string, out: string): BrbrRun {
+  const stagedRoot = path.join(path.dirname(out), "src-" + path.basename(hxFile, ".hx"));
+  fs.mkdirSync(path.join(stagedRoot, "probe"), { recursive: true });
+  fs.copyFileSync(path.join(fixtureRoot, "probe", hxFile), path.join(stagedRoot, "probe", hxFile));
+  const run = compileWithBrbr({
+    sourceRoots: [stagedRoot, samplesRoot],
+    packages: ["probe"],
+    target: "rust",
+    outDir: out,
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
   });
-  return { status: run.exitCode, output: run.stdout.toString() + run.stderr.toString() };
+  return { status: run.exitCode, output: run.stdout + run.stderr };
 }
 
 function addIntegrationTest(out: string, name: string, source: string): void {
@@ -56,7 +62,7 @@ function cargoTest(out: string): CargoRun {
 
 test("the read-then-append shape is rejected at generation time", () => {
   const out = makeScratch("reject");
-  const run = runHaxe(rejectedHxml, out);
+  const run = runBrbr("StaticCompoundRace.hx", out);
   expect(run.status, run.output).not.toBe(0);
   expect(run.output).toContain("static probe.StaticCompoundRace.table is shared through a Mutex");
   expect(run.output).toContain("Build the new value once and assign the static in a single write");
@@ -68,7 +74,7 @@ test("the read-then-append shape is rejected at generation time", () => {
 
 test("the accepted form builds a local table and publishes it with one assignment", () => {
   const out = makeScratch("shape");
-  const run = runHaxe(acceptedHxml, out);
+  const run = runBrbr("StaticCompoundOnce.hx", out);
   expect(run.status, run.output).toBe(0);
   const src = fs.readFileSync(path.join(out, "probe", "static_compound_once.rs"), "utf8");
   // The growth loop appends to the local builder, never to the shared static.
@@ -84,7 +90,7 @@ test("the accepted form builds a local table and publishes it with one assignmen
 
 test("8 threads publish and read the table for 500 rounds with the baseline result", () => {
   const out = makeScratch("runtime");
-  const run = runHaxe(acceptedHxml, out);
+  const run = runBrbr("StaticCompoundOnce.hx", out);
   expect(run.status, run.output).toBe(0);
   addIntegrationTest(
     out,

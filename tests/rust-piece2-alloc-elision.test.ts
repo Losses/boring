@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "./support/brbr-compile";
 
 /**
  * Piece 2 allocation elision checks:
@@ -16,7 +17,8 @@ import { randomUUID } from "node:crypto";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const hxml = "tests/haxe/rust-piece2-alloc-elision/gen/rust.hxml";
+const fixtureRoot = path.join(root, "tests/haxe/rust-piece2-alloc-elision");
+const samplesRoot = path.join(root, "samples");
 
 function makeScratch(tag: string): string {
   const dir = path.join(root, "out", "piece2-alloc-elision", tag + "-" + randomUUID());
@@ -25,8 +27,14 @@ function makeScratch(tag: string): string {
 }
 
 function generate(out: string): void {
-  const run = Bun.spawnSync(["haxe", hxml, "-D", "rust-output=" + out], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  const run = compileWithBrbr({
+    sourceRoots: [fixtureRoot, samplesRoot],
+    packages: ["probe"],
+    target: "rust",
+    outDir: out,
+    defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+  });
+  expect(run.exitCode, run.stderr + run.stdout).toBe(0);
 }
 
 function appendTestTarget(out: string, name: string, source: string): void {
