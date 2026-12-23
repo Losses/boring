@@ -276,7 +276,7 @@ class DartImports {
 		return out;
 	}
 
-	function prefixOf(module:String):String {
+	public function prefixOf(module:String):String {
 		checkPurity(module);
 		if (module == selfModule || module == "Math" || module == "String" || module == "Std" || module == "std.Result" || module == "__extern__") {
 			return "";
@@ -296,18 +296,12 @@ class DartImports {
 			}
 			i = i + 1;
 		}
-		var prefix = importPrefixOf(module);
+		var basePrefix = importPrefixOf(module);
+		var prefix = basePrefix;
 		var suffix = 2;
-		while (reservedNames.indexOf(prefix) >= 0) {
-			prefix = importPrefixOf(module) + Std.string(suffix);
+		while (reservedNames.indexOf(prefix) >= 0 || hasPrefix(prefix)) {
+			prefix = basePrefix + Std.string(suffix);
 			suffix = suffix + 1;
-		}
-		var j = 0;
-		while (j < modules.length) {
-			if (modules[j].prefix == prefix) {
-				ctx.error("modules " + modules[j].module + " and " + module + " share one import prefix in " + selfModule);
-			}
-			j = j + 1;
 		}
 		modules.push({module: module, prefix: prefix});
 		return prefix;

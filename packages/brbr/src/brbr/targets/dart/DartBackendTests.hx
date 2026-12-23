@@ -77,6 +77,7 @@ class DartBackendTests {
 		testInt64ArithmeticOpsLowerToDartSignedInt();
 		testCoerceStructIfLeavesNullBranchUntouched();
 		testCallCoalescesNullableArgToCalleeDefaultValue();
+		testCrossPackageImportPrefixCollisionDisambiguates();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1490,6 +1491,22 @@ class DartBackendTests {
 		var out = expr.rawExpression(callExpr);
 		brbr.passes.DefaultArgPass.lastPass = saved;
 		assert(contains(out, "(push ?? false)"), "nullable arg coalesces to callee default false, got: " + out);
+	}
+
+	static function testCrossPackageImportPrefixCollisionDisambiguates():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var pA = imports.type("a.Verify", "Result");
+		var pB = imports.type("b.Verify", "Result");
+		var pA2 = imports.value("a.Verify", "check");
+		var pB2 = imports.value("b.Verify", "check");
+		assert(pA == "verify", "first module keeps base snake_case prefix, got: " + pA);
+		assert(pB == "verify2", "second colliding module gets numeric suffix, got: " + pB);
+		assert(pA != pB, "cross-package colliding modules receive distinct prefixes");
+		assert(pA2 == pA && pB2 == pB, "subsequent lookups return the registered prefix");
+		assert(!ctx.hasErrors(), "prefix disambiguation emits 0 errors");
+		var list = imports.moduleList();
+		assert(list.length == 2 && list[0].module == "a.Verify" && list[0].prefix == "verify" && list[1].module == "b.Verify" && list[1].prefix == "verify2", "moduleList preserves disambiguated prefixes");
 	}
 
 	static function endsWith(s:String, suffix:String):Bool {

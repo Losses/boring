@@ -67,10 +67,21 @@ class DartTestHelper {
 		if (withArgs) {
 			lines.push("import '" + importSpecifierFn(testOutput + "/main.dart", dartOutput + "/" + platformHostPath) + "' as platform_host;");
 		}
+		var modulePrefixes:Array<DartImports.DartModulePrefixEntry> = [];
+		var usedPrefixes:Array<String> = ["test_host", "platform_host"];
 		var mi = 0;
 		while (mi < modules.length) {
 			var m = modules[mi];
-			lines.push("import '" + DartImports.libraryPathOf(m) + "' as " + DartImports.importPrefixOf(m) + ";");
+			var basePrefix = DartImports.importPrefixOf(m);
+			var prefix = basePrefix;
+			var suffix = 2;
+			while (usedPrefixes.indexOf(prefix) >= 0) {
+				prefix = basePrefix + Std.string(suffix);
+				suffix = suffix + 1;
+			}
+			usedPrefixes.push(prefix);
+			modulePrefixes.push({module: m, prefix: prefix});
+			lines.push("import '" + DartImports.libraryPathOf(m) + "' as " + prefix + ";");
 			mi = mi + 1;
 		}
 		lines.push("");
@@ -87,8 +98,17 @@ class DartTestHelper {
 			if (e.notApplicable) {
 				lines.push("  test_host.recordNotApplicable('" + escapeDartString(e.id) + "', '" + escapeDartString(e.runnerName) + "');");
 			} else {
+				var modPrefix = DartImports.importPrefixOf(e.module);
+				var pi = 0;
+				while (pi < modulePrefixes.length) {
+					if (modulePrefixes[pi].module == e.module) {
+						modPrefix = modulePrefixes[pi].prefix;
+						break;
+					}
+					pi = pi + 1;
+				}
 				lines.push("  if (test_host.run('" + escapeDartString(e.id) + "', '" + escapeDartString(e.runnerName) + "', () => "
-					+ DartImports.importPrefixOf(e.module) + "." + e.fn + "())) {");
+					+ modPrefix + "." + e.fn + "())) {");
 				lines.push("    failures++;");
 				lines.push("  }");
 			}
@@ -140,7 +160,7 @@ class DartTestHelper {
 			chunks.push("");
 			chunks.push(equalsDecl(types, testTypes, entry, ctx, structLookup));
 			chunks.push("");
-			chunks.push(formatDecl(types, testTypes, entry, view, ctx, structLookup));
+			chunks.push(formatDecl(imports, types, testTypes, entry, view, ctx, structLookup));
 			chunks.push("");
 			chunks.push(assertDecl(types, entry, ctx, structLookup));
 			ci = ci + 1;
@@ -332,6 +352,7 @@ class DartTestHelper {
 	}
 
 	static function formatDecl(
+		imports:DartImports,
 		types:DartType,
 		testTypes:DartTestTypes,
 		entry:DartTestTypeEntry,
@@ -385,10 +406,10 @@ class DartTestHelper {
 				if (en == null) {
 					fail(ctx, entry.ty);
 				} else {
-					enumWrapper(testTypes, name, t, en, view);
+					enumWrapper(imports, testTypes, name, t, en, view);
 				}
 			case TTypeRef(target):
-				formatDecl(types, testTypes, {tag: entry.tag, ty: target}, view, ctx, structLookup);
+				formatDecl(imports, types, testTypes, {tag: entry.tag, ty: target}, view, ctx, structLookup);
 			case _:
 				fail(ctx, entry.ty);
 		};
@@ -437,6 +458,7 @@ class DartTestHelper {
 	}
 
 	static function enumWrapper(
+		imports:DartImports,
 		testTypes:DartTestTypes,
 		name:String,
 		t:String,
@@ -444,7 +466,7 @@ class DartTestHelper {
 		view:IrView
 	):String {
 		var ctors = PolicyQueries.sortedEnumCtors(en);
-		var prefix = DartImports.importPrefixOf(moduleOf(en.fullName, view));
+		var prefix = imports.prefixOf(moduleOf(en.fullName, view));
 		var prefixDot = prefix.length > 0 ? prefix + "." : "";
 		var lines:Array<String> = ["String " + name + "(" + t + " v) {", "  switch (v) {"];
 		var ci = 0;
