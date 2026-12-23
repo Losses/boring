@@ -3202,8 +3202,23 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
+	function normalizeBoolCond(tc:TypedExpr):TypedExpr {
+		var followed = TyUtil.followMono(tc.ty);
+		var inner = Unifier.unwrapNull(followed);
+		switch (TyUtil.followMono(inner)) {
+			case TyClass(_, _), TyInterface(_, _):
+				var nullConst = mkExpr(TypedExprKind.TConst(TypedConst.TCNull), Ty.TyNull(inner), tc.span);
+				return mkExpr(TypedExprKind.TBinOp(BinOp.BONe, tc, nullConst), Ty.TyBool, tc.span);
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyEnum(_, _), TyAbstract(_, _, _), TyTypedef(_, _, _),
+				TyAnon(_), TyFn(_, _), TyParam(_), TyMono(_),
+				TyDynamic(_), TyTypeRef(_), TyError:
+				return tc;
+		}
+	}
+
 	function inferIf(cond:Expr, thenBranch:Expr, elseBranch:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
-		var tc = inferExpr(cond, Ty.TyBool);
+		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
 		var tt = inferExpr(thenBranch, expected);
 		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, expected != null ? expected : tt.ty) : null;
 		var resTy = te != null ? coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty)) : Ty.TyVoid;
@@ -3301,7 +3316,7 @@ class Typer implements TypeHierarchy {
 	}
 
 	function inferTernary(cond:Expr, thenBranch:Expr, elseBranch:Expr, expected:Null<Ty>, sp:Span):TypedExpr {
-		var tc = inferExpr(cond, Ty.TyBool);
+		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
 		var tt = inferExpr(thenBranch, expected);
 		var te = inferExpr(elseBranch, expected != null ? expected : tt.ty);
 		if (expected == null && containsUnboundMono(tt.ty) && !containsUnboundMono(te.ty)) {
@@ -4683,6 +4698,27 @@ class Typer implements TypeHierarchy {
 			if (subCanon != null && !hasStaticOrEnumMember(tt.ty, name)) {
 				var subTy = constructNamedTy(subCanon, [], name);
 				return mkExpr(TypedExprKind.TTypeExpr(subCanon), Ty.TyTypeRef(subTy), sp);
+			}
+		}
+		if (!isSafe && !isStatic && name == "code") {
+			switch (tt.kind) {
+				case TConst(constKind):
+					switch (constKind) {
+						case TCString(lit):
+							if (lit.length == 1) {
+								var codeVal = lit.charCodeAt(0);
+								if (codeVal != null) {
+									return mkExpr(TypedExprKind.TConst(TypedConst.TCInt(codeVal)), Ty.TyInt, sp);
+								}
+							}
+						case TCInt(_), TCFloat(_), TCBool(_), TCNull, TCThis, TCSuper:
+					}
+				case TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+					TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+					TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+					TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+					TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+					TTypeExpr(_), TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
 			}
 		}
 		var fieldTy = resolveMemberType(tt.ty, name, isStatic);

@@ -79,6 +79,8 @@ class TyperTests {
 		testEnumDefaultArgsAndValueTypeStaticAccess();
 		testOversizedIntLiteralAsFloat();
 		testNullableDataClassCopyPreservesOverrides();
+		testStringLiteralCodePropertyFoldsToInt();
+		testRefConditionNormalizesToNotNull();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2966,5 +2968,136 @@ class TyperTests {
 		}
 		assertTrue(sawNullGuard, "nullable dataClass copy lowers with a null guard");
 		assertTrue(sawNewPairWithOverride, "nullable dataClass copy preserves field override in ENew");
+	}
+
+	static function testStringLiteralCodePropertyFoldsToInt():Void {
+		var src = [
+			"package t;",
+			"class CharCodeSample {",
+			"  public static function isDigit(c:Int):Bool {",
+			"    return c >= \"0\".code && c <= \"9\".code;",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/CharCodeSample.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var bir = LowerToBir.lower(prog);
+		var saw48 = false;
+		var saw57 = false;
+		var sawErr = false;
+		function scanExpr(e:bir.IrExpr):Void {
+			switch (e.ty) {
+				case TError:
+					sawErr = true;
+				case _:
+			}
+			switch (e.kind) {
+				case EConst(ICInt(v)):
+					if (v == 48) saw48 = true;
+					if (v == 57) saw57 = true;
+				case EBinOp(_, l, r):
+					scanExpr(l);
+					scanExpr(r);
+				case EBlock(stmts):
+					var si = 0;
+					while (si < stmts.length) {
+						scanExpr(stmts[si]);
+						si = si + 1;
+					}
+				case EReturn(v) if (v != null):
+					scanExpr(v);
+				case _:
+			}
+		}
+		var mi = 0;
+		while (mi < bir.modules.length) {
+			var di = 0;
+			while (di < bir.modules[mi].decls.length) {
+				switch (bir.modules[mi].decls[di]) {
+					case IDClass(c) if (c.fullName == "t.CharCodeSample"):
+						var fi = 0;
+						while (fi < c.statics.length) {
+							switch (c.statics[fi].kind) {
+								case IFKMethod(fn) if (fn.body != null):
+									scanExpr(fn.body);
+								case _:
+							}
+							fi = fi + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(!sawErr, "string literal .code produces no TError");
+		assertTrue(saw48 && saw57, "string literal .code folds \"0\"->48 and \"9\"->57");
+	}
+
+	static function testRefConditionNormalizesToNotNull():Void {
+		var src = [
+			"package t;",
+			"interface Helper { public function label():String; }",
+			"class RefCondSample {",
+			"  public static function pick(h:Helper):String {",
+			"    return h ? h.label() : \"none\";",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/RefCondSample.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var bir = LowerToBir.lower(prog);
+		var sawBoolCondNeNull = false;
+		function checkExpr(e:bir.IrExpr):Void {
+			switch (e.kind) {
+				case EBlock(stmts):
+					var si = 0;
+					while (si < stmts.length) {
+						checkExpr(stmts[si]);
+						si = si + 1;
+					}
+				case EReturn(v) if (v != null):
+					checkExpr(v);
+				case EIf(cond, _, _):
+					switch (cond.ty) {
+						case TBool:
+							switch (cond.kind) {
+								case EBinOp(BONotEq, _, rhs):
+									switch (rhs.kind) {
+										case EConst(ICNull):
+											sawBoolCondNeNull = true;
+										case _:
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		var mi = 0;
+		while (mi < bir.modules.length) {
+			var di = 0;
+			while (di < bir.modules[mi].decls.length) {
+				switch (bir.modules[mi].decls[di]) {
+					case IDClass(c) if (c.fullName == "t.RefCondSample"):
+						var fi = 0;
+						while (fi < c.statics.length) {
+							switch (c.statics[fi].kind) {
+								case IFKMethod(fn) if (fn.body != null):
+									checkExpr(fn.body);
+								case _:
+							}
+							fi = fi + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(sawBoolCondNeNull, "reference ternary condition normalizes to != null with Bool type");
 	}
 }
