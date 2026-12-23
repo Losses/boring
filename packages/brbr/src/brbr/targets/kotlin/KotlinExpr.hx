@@ -64,8 +64,10 @@ class KotlinExpr {
 	final localNames:Array<IntStringEntry>;
 	final emittedLocalNames:Array<StringIntEntry>;
 	final nonNullFields:Array<String>;
+	final smartCastUnstableFields:Array<String>;
 	final nonNullLocals:Array<Int>;
 	final mutatedIds:Array<Int>;
+	final closureWrittenIds:Array<Int>;
 	final catchVarIds:Array<Int>;
 	final mutableArrayIds:Array<Int>;
 	final enumVariants:Array<IntStringEntry>;
@@ -117,8 +119,10 @@ class KotlinExpr {
 		this.localNames = [];
 		this.emittedLocalNames = [];
 		this.nonNullFields = [];
+		this.smartCastUnstableFields = [];
 		this.nonNullLocals = [];
 		this.mutatedIds = [];
+		this.closureWrittenIds = [];
 		this.catchVarIds = [];
 		this.mutableArrayIds = [];
 		this.enumVariants = [];
@@ -196,8 +200,10 @@ class KotlinExpr {
 		clearIntString(boundNames);
 		clearStrings(usedNames);
 		clearStrings(nonNullFields);
+		clearStrings(smartCastUnstableFields);
 		clearInts(nonNullLocals);
 		clearInts(mutatedIds);
+		clearInts(closureWrittenIds);
 		clearInts(catchVarIds);
 		clearInts(mutableArrayIds);
 		clearIntString(enumVariants);
@@ -577,6 +583,13 @@ class KotlinExpr {
 				mutatedIds.push(writes[wi]);
 			}
 			wi = wi + 1;
+		}
+		var ci = 0;
+		while (ci < closureWrites.length) {
+			if (closureWrittenIds.indexOf(closureWrites[ci]) < 0) {
+				closureWrittenIds.push(closureWrites[ci]);
+			}
+			ci = ci + 1;
 		}
 
 		var pf = new KotlinPreparedFunction(root, kind, declaredReturn, writes, closureWrites, nullTested);
@@ -1018,11 +1031,14 @@ class KotlinExpr {
 		var condText = coerceCondition(cond);
 		var savedNonNull = nonNullLocals.copy();
 		var savedNonNullFields = nonNullFields.copy();
+		var savedUnstableFields = smartCastUnstableFields.copy();
 
 		applyNullNarrowing(cond, true);
+		markReboundFieldsInBranch(thenBranch, savedNonNullFields.length);
 		var thenLines = blockLines(PolicyQueries.statementsOf(thenBranch), indent + 1, preserveTrailingNull);
 		replaceInts(nonNullLocals, savedNonNull);
 		replaceStrings(nonNullFields, savedNonNullFields);
+		replaceStrings(smartCastUnstableFields, savedUnstableFields);
 
 		var out:Array<String> = [pad + "if (" + condText + ") {"];
 		var ti = 0;
@@ -1039,6 +1055,7 @@ class KotlinExpr {
 					var sub = emitIfLines(c2, t2, e2, indent, preserveTrailingNull);
 					replaceInts(nonNullLocals, savedNonNull);
 					replaceStrings(nonNullFields, savedNonNullFields);
+					replaceStrings(smartCastUnstableFields, savedUnstableFields);
 					if (sub.length > 0) {
 						out.push(pad + "} else " + StringTools.ltrim(sub[0]));
 						var si = 1;
@@ -1051,9 +1068,11 @@ class KotlinExpr {
 					}
 				case _:
 					applyNullNarrowing(cond, false);
+					markReboundFieldsInBranch(elseBranch, savedNonNullFields.length);
 					var elseLines = blockLines(PolicyQueries.statementsOf(elseBranch), indent + 1, preserveTrailingNull);
 					replaceInts(nonNullLocals, savedNonNull);
 					replaceStrings(nonNullFields, savedNonNullFields);
+					replaceStrings(smartCastUnstableFields, savedUnstableFields);
 					out.push(pad + "} else {");
 					var ei = 0;
 					while (ei < elseLines.length) {
@@ -1911,9 +1930,18 @@ class KotlinExpr {
 				if (PolicyQueries.isSyntheticImpl(shortName)) {
 					state.markReferencedImpl(typeName);
 				}
+				var ownerCls = view.getClass(typeName);
+				if (ownerCls != null) {
+					var sf = findStaticField(ownerCls, fieldName);
+					if (sf != null && (IrView.hasMeta(sf.meta, "topLevel") || IrView.hasMeta(sf.meta, ":topLevel"))) {
+						var escapedField = KotlinNameEscape.escape(fieldName);
+						imports.requireType(modName, escapedField);
+						return escapedField;
+					}
+				}
 				imports.requireType(modName, shortName);
 				var qName = imports.qualify(modName, shortName);
-				var cls = allowMethodRef ? view.getClass(typeName) : null;
+				var cls = allowMethodRef ? ownerCls : null;
 				if (cls != null && isStaticMethodField(cls, fieldName)) {
 					return qName + "::" + KotlinNameEscape.escape(fieldName);
 				}
@@ -2013,6 +2041,17 @@ class KotlinExpr {
 			return "RuntimeException(" + txt + ")";
 		}
 		return txt;
+	}
+
+	function findStaticField(cls:IrClassDecl, name:String):Null<IrField> {
+		var i = 0;
+		while (i < cls.statics.length) {
+			if (cls.statics[i].name == name) {
+				return cls.statics[i];
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	function isStaticMethodField(cls:IrClassDecl, name:String):Bool {
@@ -4095,9 +4134,91 @@ class KotlinExpr {
 		return switch (s.kind) {
 			case EField(target, fieldName, _):
 				var key = fieldNarrowKey(target, fieldName);
-				key != null && nonNullFields.indexOf(key) >= 0;
+				key != null && nonNullFields.indexOf(key) >= 0 && !smartCastableSubject(target, fieldName, key);
 			case _: false;
 		};
+	}
+
+	function smartCastDropClause(clause:String):Bool {
+		return ctx.definedValue("kotlin_smartcast_drop") == clause;
+	}
+
+	function rootLocalIdOf(e:IrExpr):Int {
+		return switch (ExprNorm.stripWrap(e).kind) {
+			case ELocal(v): v.id;
+			case EField(inner, _, false): rootLocalIdOf(inner);
+			case _: -1;
+		};
+	}
+
+	function isInstanceFieldFinal(ty:IrType, fieldName:String):Bool {
+		var fullName = switch (unwrapNullType(IrQueries.follow(ty, view.symtab))) {
+			case TClass(fn, _): fn;
+			case _: null;
+		};
+		if (fullName == null) {
+			return false;
+		}
+		var cls = view.getClass(fullName);
+		if (cls == null) {
+			return false;
+		}
+		var i = 0;
+		while (i < cls.fields.length) {
+			if (cls.fields[i].name == fieldName) {
+				var f = cls.fields[i];
+				return f.isFinal && switch (f.kind) {
+					case IFKVar(isFinal, _): isFinal;
+					case IFKMethod(_): false;
+				};
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	function smartCastableSubject(target:IrExpr, fieldName:String, key:String):Bool {
+		// Clause `val`: a mutable Kotlin `var` property is never smart-castable.
+		if (!smartCastDropClause("val") && !isInstanceFieldFinal(target.ty, fieldName)) {
+			return false;
+		}
+		// Clause `closurewrite`: receiver root written in a capturing closure.
+		var rootId = rootLocalIdOf(target);
+		if (!smartCastDropClause("closurewrite") && rootId >= 0 && closureWrittenIds.indexOf(rootId) >= 0) {
+			return false;
+		}
+		// Clause `rebind`: receiver root reassigned inside the guarded branch.
+		if (!smartCastDropClause("rebind") && smartCastUnstableFields.indexOf(key) >= 0) {
+			return false;
+		}
+		return true;
+	}
+
+	function markReboundFieldsInBranch(branch:IrExpr, startIdx:Int):Void {
+		if (startIdx >= nonNullFields.length) {
+			return;
+		}
+		var branchWrites:Array<Int> = [];
+		var branchClosureWrites:Array<Int> = [];
+		var branchNullTested:Array<Int> = [];
+		scanWrites(branch, false, branchWrites, branchClosureWrites, branchNullTested);
+		if (branchWrites.length == 0) {
+			return;
+		}
+		var i = startIdx;
+		while (i < nonNullFields.length) {
+			var key = nonNullFields[i];
+			if (StringTools.startsWith(key, "local:")) {
+				var dot = key.indexOf(".");
+				if (dot > 6) {
+					var id = Std.parseInt(key.substr(6, dot - 6));
+					if (id != null && branchWrites.indexOf(id) >= 0 && smartCastUnstableFields.indexOf(key) < 0) {
+						smartCastUnstableFields.push(key);
+					}
+				}
+			}
+			i = i + 1;
+		}
 	}
 
 	function coerceIntToFloatArg(a:IrExpr, expectedTy:Null<IrType>, txt:String):String {

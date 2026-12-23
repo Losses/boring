@@ -116,7 +116,51 @@ class DartCompiler {
 		var anyTestResidentSeqEq = false;
 
 		var collidingStaticsClasses = computeCollidingStaticsClasses(modules);
+		var extensionFallbackKeys:Array<String> = [];
+		var extensionFallbackClasses:Array<String> = [];
+		var emi = 0;
+		while (emi < modules.length) {
+			var emod = modules[emi];
+			var seenExtByReceiver:Array<String> = [];
+			var edi = 0;
+			while (edi < emod.decls.length) {
+				switch (emod.decls[edi]) {
+					case IDClass(ecls):
+						if (ecls.statics != null) {
+							var esi = 0;
+							while (esi < ecls.statics.length) {
+								var esf = ecls.statics[esi];
+								if (esf.isStatic && (IrView.hasMeta(esf.meta, "extension") || IrView.hasMeta(esf.meta, ":extension"))) {
+									switch (esf.kind) {
+										case IFKMethod(efunc) if (efunc.args.length > 0):
+											var rkey = IrTypeUtil.formatCanonical(bir.IrQueries.follow(efunc.args[0].ty, view.symtab)) + "|" + esf.name;
+											if (seenExtByReceiver.indexOf(rkey) >= 0) {
+												extensionFallbackKeys.push(ecls.fullName + "|" + esf.name);
+												if (extensionFallbackClasses.indexOf(ecls.fullName) < 0) {
+													extensionFallbackClasses.push(ecls.fullName);
+												}
+											} else {
+												seenExtByReceiver.push(rkey);
+											}
+										case _:
+									}
+								}
+								esi = esi + 1;
+							}
+						}
+					case _:
+				}
+				edi = edi + 1;
+			}
+			emi = emi + 1;
+		}
+		var isExtensionFallbackFn = function(cls:IrClassDecl, fieldName:String):Bool {
+			return extensionFallbackKeys.indexOf(cls.fullName + "|" + fieldName) >= 0;
+		};
 		var keepStaticsClassFn = function(cls:IrClassDecl):Bool {
+			if (extensionFallbackClasses.indexOf(cls.fullName) >= 0) {
+				return true;
+			}
 			var ki = 0;
 			while (ki < collidingStaticsClasses.length) {
 				if (collidingStaticsClasses[ki] == cls.fullName) {
@@ -183,7 +227,7 @@ class DartCompiler {
 				hooks,
 				DefaultArgPass.lastPass,
 				EnumQueryPass.lastPass,
-				null,
+				isExtensionFallbackFn,
 				keepStaticsClassFn,
 				globalStructTypedefs
 			);
@@ -195,7 +239,7 @@ class DartCompiler {
 				testTypes,
 				decl.representationField,
 				decl.lookupStructByFields,
-				null,
+				isExtensionFallbackFn,
 				keepStaticsClassFn
 			);
 			exprRef.value = dartExpr;

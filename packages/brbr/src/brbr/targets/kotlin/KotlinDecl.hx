@@ -1730,7 +1730,7 @@ class KotlinDecl {
 			: rawInit;
 		var isConst = field.init != null && isKotlinConstAllowed(field.ty) && isKotlinConstExpr(field.init);
 		var kw = isConst ? "const val" : "val";
-		var vis = memberVisibility(field, false);
+		var vis = (field.isPublic || IrView.hasMeta(field.meta, ":allow") || IrView.hasMeta(field.meta, "allow")) ? "" : "private ";
 		return ['${vis}$kw ${KotlinNameEscape.escape(field.name)}: ${types.of(field.ty)} = $initStr'];
 	}
 
@@ -2953,11 +2953,12 @@ class KotlinDecl {
 	}
 
 	static function isTopLevelMarked(field:IrField):Bool {
-		return IrView.hasMeta(field.meta, ":topLevel") || IrView.hasMeta(field.meta, ":extension");
+		return IrView.hasMeta(field.meta, "topLevel") || IrView.hasMeta(field.meta, "extension")
+			|| IrView.hasMeta(field.meta, ":topLevel") || IrView.hasMeta(field.meta, ":extension");
 	}
 
 	static function isTopLevelFieldMarked(field:IrField):Bool {
-		return IrView.hasMeta(field.meta, ":topLevel");
+		return IrView.hasMeta(field.meta, "topLevel") || IrView.hasMeta(field.meta, ":topLevel");
 	}
 
 	static function isGetterOnlyProperty(field:IrField):Bool {

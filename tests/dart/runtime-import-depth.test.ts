@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression fixture for the Dart generated tree's runtime import depth
@@ -36,21 +37,25 @@ function walk(dir: string): string[] {
 }
 
 describe("Dart runtime import depth", () => {
-  test("generated libraries import the runtime from inside lib/, never above it", async () => {
+  test("generated libraries import the runtime from inside lib/, never above it", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
-    const proc = Bun.spawn(
-      [
-        "haxe",
-        "tests/haxe/dart-runtime-import-depth/gen/dart.hxml",
-        "-D",
-        `dart-output=${outRoot}/gen/dart`,
-        "-D",
-        `dart-test-output=${outRoot}/gen/dart-tests`,
+    const result = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/dart-runtime-import-depth"),
+        path.join(root, "samples"),
       ],
-      { cwd: root, stdout: "pipe", stderr: "pipe" },
-    );
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode, stderr).toBe(0);
+      packages: ["depth"],
+      target: "dart",
+      outDir: tree,
+      defines: [
+        `dart-output=${outRoot}/gen/dart`,
+        `dart-test-output=${outRoot}/gen/dart-tests`,
+        "dart-test-runner=native",
+        "runtime-import=@boring/runtime",
+        "runtime-emit=.",
+      ],
+    });
+    expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     // The runtime files sit beside the modules under lib/. A copy at the
     // output-tree root is unreachable from lib/.

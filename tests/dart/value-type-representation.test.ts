@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 import { installTargetTreeReport, withTargetTree } from "../support/target-trees";
 
 installTargetTreeReport(import.meta.path);
@@ -21,21 +22,25 @@ const valueType = path.join(tree, "lib/pub/face_ref.dart");
 const consumer = path.join(tree, "lib/pub/face_ref_consumer.dart");
 
 describe("Dart value-type representation reads", () => {
-  test("an inlined accessor read in an argument position names the field", async () => {
+  test("an inlined accessor read in an argument position names the field", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
-    const proc = Bun.spawn(
-      [
-        "haxe",
-        "tests/haxe/dart-value-type-representation/gen/dart.hxml",
-        "-D",
-        `dart-output=${outRoot}/gen/dart`,
-        "-D",
-        `dart-test-output=${outRoot}/gen/dart-tests`,
+    const result = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/dart-value-type-representation"),
+        path.join(root, "samples"),
       ],
-      { cwd: root, stdout: "pipe", stderr: "pipe" },
-    );
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode, stderr).toBe(0);
+      packages: ["pub"],
+      target: "dart",
+      outDir: tree,
+      defines: [
+        `dart-output=${outRoot}/gen/dart`,
+        `dart-test-output=${outRoot}/gen/dart-tests`,
+        "dart-test-runner=native",
+        "runtime-import=@boring/runtime",
+        "runtime-emit=.",
+      ],
+    });
+    expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     expect(fs.readFileSync(valueType, "utf8")).toContain("extension type FaceRef(String value) {");
     expect(fs.readFileSync(consumer, "utf8")).toContain("_label(ref.value)");

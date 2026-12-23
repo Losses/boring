@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Kotlin TField smart cast: the receiver-root and field-mutability conditions
@@ -70,13 +71,17 @@ test("Kotlin TField smart cast respects the field half and the receiver-root hal
   fs.mkdirSync(scratch, { recursive: true });
   const generated = path.join(scratch, "gen");
 
-  const haxe = observe(
-    ["haxe", "tests/haxe/kotlin-smartcast-tfield/kotlin.hxml", "-D", `kotlin-output=${generated}`],
-    root,
-    "generate",
-    scratch,
-  );
-  expect(haxe.code, `haxe generation failed: ${haxe.stderr || haxe.stdout}`).toBe(0);
+  const haxe = compileWithBrbr({
+    sourceRoots: [
+      path.join(root, "tests/haxe/kotlin-smartcast-tfield"),
+      path.join(root, "samples"),
+    ],
+    packages: ["casee"],
+    target: "kotlin",
+    outDir: generated,
+    defines: [`kotlin-output=${generated}`, "runtime-import=boring.runtime", "runtime-emit=runtime"],
+  });
+  expect(haxe.exitCode, `brbr generation failed: ${haxe.stderr || haxe.stdout}`).toBe(0);
 
   const files = (await Array.fromAsync(new Bun.Glob("**/*.kt").scan({ cwd: generated }))).sort();
   expect(files.length).toBeGreaterThan(0);

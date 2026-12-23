@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression fixture for colliding extension member names (task
@@ -22,21 +23,25 @@ const reversedLibrary = path.join(tree, "lib/pub/reversed_overloads.dart");
 const reversedConsumer = path.join(tree, "lib/pub/reversed_overloads_consumer.dart");
 
 describe("Dart extension member collision", () => {
-  test("the later declaration keeps its class and the call site qualifies it", async () => {
+  test("the later declaration keeps its class and the call site qualifies it", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
-    const proc = Bun.spawn(
-      [
-        "haxe",
-        "tests/haxe/dart-extension-member-collision/gen/dart.hxml",
-        "-D",
-        `dart-output=${outRoot}/gen/dart`,
-        "-D",
-        `dart-test-output=${outRoot}/gen/dart-tests`,
+    const result = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/dart-extension-member-collision"),
+        path.join(root, "samples"),
       ],
-      { cwd: root, stdout: "pipe", stderr: "pipe" },
-    );
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode, stderr).toBe(0);
+      packages: ["pub"],
+      target: "dart",
+      outDir: tree,
+      defines: [
+        `dart-output=${outRoot}/gen/dart`,
+        `dart-test-output=${outRoot}/gen/dart-tests`,
+        "dart-test-runner=native",
+        "runtime-import=@boring/runtime",
+        "runtime-emit=.",
+      ],
+    });
+    expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     const libraryText = fs.readFileSync(library, "utf8");
     const consumerText = fs.readFileSync(consumer, "utf8");
@@ -46,7 +51,7 @@ describe("Dart extension member collision", () => {
     expect(libraryText).toContain("static String mark(");
     // The call sites follow the two shapes.
     expect(consumerText).toContain("mode.mark()");
-    expect(consumerText).toContain("ExtensionOverloadsExtra.mark(mode, \"!\")");
+    expect(consumerText).toMatch(/ExtensionOverloadsExtra\.mark\(mode, ["']!["']\)/u);
 
     // Falsifiable direction: the same two declarations in the opposite
     // source order move the fallback to the declaration that comes second,
@@ -57,7 +62,7 @@ describe("Dart extension member collision", () => {
     expect(reversedLibraryText).toContain("String mark(String suffix) {");
     expect(reversedLibraryText).toContain("final class ReversedOverloads {");
     expect(reversedLibraryText).toContain("static String mark(");
-    expect(reversedConsumerText).toContain("mode.mark(\"!\")");
+    expect(reversedConsumerText).toMatch(/mode\.mark\(["']!["']\)/u);
     expect(reversedConsumerText).toContain("ReversedOverloads.mark(mode)");
     expect(reversedLibraryText).not.toContain("final class ReversedOverloadsExtra {");
   }, 120000);

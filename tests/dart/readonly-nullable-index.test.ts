@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression fixture for non-null Dart TVar initialized from a nullable local
@@ -16,21 +17,25 @@ const tree = path.join(root, outRoot, "gen/dart");
 const ops = path.join(tree, "lib/roindex/read_only_nullable_index.dart");
 
 describe("Dart ReadOnlyArray nullable index local initialization", () => {
-  test("unwraps nullable initializer for non-null Int local and passes dart analyze", async () => {
+  test("unwraps nullable initializer for non-null Int local and passes dart analyze", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
-    const proc = Bun.spawn(
-      [
-        "haxe",
-        "tests/haxe/dart-readonly-nullable-index/gen/dart.hxml",
-        "-D",
-        `dart-output=${outRoot}/gen/dart`,
-        "-D",
-        `dart-test-output=${outRoot}/gen/dart-tests`,
+    const result = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/dart-readonly-nullable-index"),
+        path.join(root, "samples"),
       ],
-      { cwd: root, stdout: "pipe", stderr: "pipe" },
-    );
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode, stderr).toBe(0);
+      packages: ["roindex"],
+      target: "dart",
+      outDir: tree,
+      defines: [
+        `dart-output=${outRoot}/gen/dart`,
+        `dart-test-output=${outRoot}/gen/dart-tests`,
+        "dart-test-runner=native",
+        "runtime-import=@boring/runtime",
+        "runtime-emit=.",
+      ],
+    });
+    expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     const text = fs.readFileSync(ops, "utf8");
     expect(text).toContain("final index = next!;");

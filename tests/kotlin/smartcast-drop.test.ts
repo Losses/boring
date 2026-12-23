@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Kotlin smart-cast clause ablation (GP-ABLATE, WBS §0.3).
@@ -90,13 +91,17 @@ test("each smart-cast clause ablates to the error it prevents", async () => {
 
   // --- default (all clauses present) -------------------------------------
   const generated = path.join(scratch, "gen-default");
-  const haxe = observe(
-    ["haxe", "tests/haxe/kotlin-smartcast-drop/kotlin.hxml", "-D", `kotlin-output=${generated}`],
-    root,
-    "generate-default",
-    scratch,
-  );
-  expect(haxe.code, `haxe generation failed: ${haxe.stderr || haxe.stdout}`).toBe(0);
+  const haxe = compileWithBrbr({
+    sourceRoots: [
+      path.join(root, "tests/haxe/kotlin-smartcast-drop"),
+      path.join(root, "samples"),
+    ],
+    packages: ["casee"],
+    target: "kotlin",
+    outDir: generated,
+    defines: [`kotlin-output=${generated}`, "runtime-import=boring.runtime", "runtime-emit=runtime"],
+  });
+  expect(haxe.exitCode, `brbr generation failed: ${haxe.stderr || haxe.stdout}`).toBe(0);
 
   const files = (await Array.fromAsync(new Bun.Glob("**/*.kt").scan({ cwd: generated }))).sort();
   expect(files.length).toBeGreaterThan(0);
@@ -135,13 +140,17 @@ test("each smart-cast clause ablates to the error it prevents", async () => {
   // --- each clause, dropped ---------------------------------------------
   for (const c of CLAUSES) {
     const dropped = path.join(scratch, `gen-drop-${c.name}`);
-    const haxeDrop = observe(
-      ["haxe", "tests/haxe/kotlin-smartcast-drop/kotlin.hxml", "-D", `kotlin-output=${dropped}`, "-D", `kotlin_smartcast_drop=${c.name}`],
-      root,
-      `generate-drop-${c.name}`,
-      scratch,
-    );
-    expect(haxeDrop.code, `haxe drop=${c.name} generation failed: ${haxeDrop.stderr || haxeDrop.stdout}`).toBe(0);
+    const haxeDrop = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/kotlin-smartcast-drop"),
+        path.join(root, "samples"),
+      ],
+      packages: ["casee"],
+      target: "kotlin",
+      outDir: dropped,
+      defines: [`kotlin-output=${dropped}`, `kotlin_smartcast_drop=${c.name}`, "runtime-import=boring.runtime", "runtime-emit=runtime"],
+    });
+    expect(haxeDrop.exitCode, `brbr drop=${c.name} generation failed: ${haxeDrop.stderr || haxeDrop.stdout}`).toBe(0);
 
     const dropFiles = (await Array.fromAsync(new Bun.Glob("**/*.kt").scan({ cwd: dropped }))).sort();
     const dropSource = fs.readFileSync(path.join(dropped, "casee", "SmartcastDrop.kt"), "utf8");

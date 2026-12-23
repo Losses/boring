@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Regression fixture for the Dart extension-grouping scope (task
@@ -23,21 +24,25 @@ const holders = path.join(tree, "lib/pub/extension_holders.dart");
 const consumer = path.join(tree, "lib/pub/extension_holders_consumer.dart");
 
 describe("Dart extension declaration grouping", () => {
-  test("two holder classes in one module share one extension declaration", async () => {
+  test("two holder classes in one module share one extension declaration", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
-    const proc = Bun.spawn(
-      [
-        "haxe",
-        "tests/haxe/dart-extension-decl-grouping/gen/dart.hxml",
-        "-D",
-        `dart-output=${outRoot}/gen/dart`,
-        "-D",
-        `dart-test-output=${outRoot}/gen/dart-tests`,
+    const result = compileWithBrbr({
+      sourceRoots: [
+        path.join(root, "tests/haxe/dart-extension-decl-grouping"),
+        path.join(root, "samples"),
       ],
-      { cwd: root, stdout: "pipe", stderr: "pipe" },
-    );
-    const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    expect(exitCode, stderr).toBe(0);
+      packages: ["pub"],
+      target: "dart",
+      outDir: tree,
+      defines: [
+        `dart-output=${outRoot}/gen/dart`,
+        `dart-test-output=${outRoot}/gen/dart-tests`,
+        "dart-test-runner=native",
+        "runtime-import=@boring/runtime",
+        "runtime-emit=.",
+      ],
+    });
+    expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     const holdersText = fs.readFileSync(holders, "utf8");
     const consumerText = fs.readFileSync(consumer, "utf8");
@@ -45,7 +50,9 @@ describe("Dart extension declaration grouping", () => {
     expect(declarations.length).toBe(1);
     expect(holdersText).toContain("String modeSuffix(String suffix)");
     expect(holdersText).toContain("String modePrefix(String prefix)");
-    expect(consumerText).toContain('mode.modePrefix("p:") + "/" + mode.modeSuffix("!")');
+    expect(consumerText).toMatch(
+      /mode\.modePrefix\(["']p:["']\)\s*\+\s*["']\/["']\s*\+\s*mode\.modeSuffix\(["']!["']\)|\$\{mode\.modePrefix\(["']p:["']\)\}\/\$\{mode\.modeSuffix\(["']!["']\)\}/u,
+    );
     expect(consumerText).not.toMatch(/\bExtensionHolders(?:Extra)?\./u);
   }, 120000);
 });

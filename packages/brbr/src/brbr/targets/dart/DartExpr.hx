@@ -972,6 +972,22 @@ class DartExpr {
 							vTyText = vTyText + "?";
 						}
 						stmtOut.push(pad + vTyText + " " + name + " = " + rhs + ";");
+					} else if (!DartType.isNullableType(v.ty) && DartType.isNullableType(init.ty)) {
+						var initLocalMutated = switch (ExprNorm.stripWrap(init).kind) {
+							case ELocal(lv): hasInt(mutatedIds, lv.id);
+							case _: false;
+						};
+						if (initLocalMutated && !StringTools.endsWith(rhs, "!")) {
+							stmtOut.push(pad + kw + name + " = " + rhs + "!;");
+						} else {
+							var vTyText = types.of(v.ty);
+							var prefix = kw == "final " ? "final " : "";
+							if (kw == "final " && vTyText != "Object?" && vTyText != "dynamic" && vTyText != "void") {
+								stmtOut.push(pad + prefix + vTyText + " " + name + " = " + rhs + ";");
+							} else {
+								stmtOut.push(pad + kw + name + " = " + rhs + ";");
+							}
+						}
 					} else {
 						stmtOut.push(pad + kw + name + " = " + rhs + ";");
 					}
@@ -1690,6 +1706,31 @@ class DartExpr {
 					"null";
 				} else if (stmts.length == 1) {
 					expr(stmts[0]);
+				} else if (stmts.length == 2 && switch (stmts[0].kind) {
+					case EVar(v, init) if (init != null && (v.name == "this" || v.name == "this_")):
+						switch (ExprNorm.stripWrap(stmts[1]).kind) {
+							case ELocal(lv): lv.id == v.id;
+							case EReturn(rv) if (rv != null):
+								switch (ExprNorm.stripWrap(rv).kind) {
+									case ELocal(lv): lv.id == v.id;
+									case _: false;
+								}
+							case _: false;
+						}
+					case _: false;
+				}) {
+					switch (stmts[0].kind) {
+						case EVar(_, init) if (init != null):
+							var initStr = unwrapAbstractIfNeeded(expr(init), init.ty, e.ty);
+							if (StringTools.startsWith(initStr, "(")) {
+								var close = initStr.indexOf(").");
+								if (close > 1 && initStr.indexOf("(", 1) < 0) {
+									initStr = initStr.substr(1, close - 1) + initStr.substr(close + 1);
+								}
+							}
+							initStr;
+						case _: "null";
+					}
 				} else if (hoistLines != null && !isVoidType(e.ty) && containsErrReturn(e)) {
 					var tmpName = freshTemp("_blk");
 					var blkTy = types.of(e.ty);
@@ -2257,7 +2298,7 @@ class DartExpr {
 								var esi = 0;
 								while (esi < clsForExt.statics.length) {
 									var esf = clsForExt.statics[esi];
-									if (esf.name == fieldName && (IrView.hasMeta(esf.meta, "extension") || IrView.hasMeta(esf.meta, ":extension"))) {
+									if (esf.name == fieldName && (IrView.hasMeta(esf.meta, "extension") || IrView.hasMeta(esf.meta, ":extension")) && (isExtensionFallbackFn == null || !isExtensionFallbackFn(clsForExt, esf.name))) {
 										var rest:Array<String> = [];
 										var ri = 1;
 										while (ri < args.length) {

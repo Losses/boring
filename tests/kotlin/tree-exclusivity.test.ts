@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Kotlin output trees hold one copy per module.
@@ -18,27 +19,30 @@ import * as path from "node:path";
 
 const root = path.resolve(import.meta.dir, "../..");
 const out = path.join(root, "out", "kotlin-tree-exclusivity");
-const hxml = "tests/haxe/kotlin-tree-exclusivity/kotlin.hxml";
 
 type Run = { code: number | null; output: string };
 
 /** Generates both trees from the given roots, reusing the trees across runs. */
 function generate(roots: string[]): Run {
-  const args = [
-    "haxe",
-    hxml,
-    "-D",
-    "kotlin-output=" + path.join(out, "gen"),
-    "-D",
-    "kotlin-test-output=" + path.join(out, "gen-tests"),
-  ];
-  for (const name of roots) {
-    args.push(name);
-  }
-  const result = Bun.spawnSync(args, { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const result = compileWithBrbr({
+    sourceRoots: [
+      path.join(root, "tests/haxe/kotlin-tree-exclusivity/probe"),
+      path.join(root, "samples"),
+    ],
+    packages: ["trees"],
+    target: "kotlin",
+    outDir: path.join(out, "gen"),
+    defines: [
+      "runtime-import=boring.runtime",
+      "runtime-emit=runtime",
+      "kotlin-output=" + path.join(out, "gen"),
+      "kotlin-test-output=" + path.join(out, "gen-tests"),
+      ...(roots.length > 0 ? ["extra-roots=" + roots.join(",")] : []),
+    ],
+  });
   return {
     code: result.exitCode,
-    output: result.stdout.toString() + result.stderr.toString(),
+    output: result.stdout + result.stderr,
   };
 }
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Kotlin smart cast: the declaring-class / use-site compilation-unit clause
@@ -60,20 +61,27 @@ async function kt(dir: string): Promise<string[]> {
   return (await Array.fromAsync(new Bun.Glob("**/*.kt").scan({ cwd: dir }))).sort();
 }
 
-/** Generates the tree; the hxml contributes the fixtures, these defines the
- *  two-stage layout. */
+/** Generates the tree; these defines set the two-stage layout. */
 function generate(genDir: string, testsDir: string, unitsPath: string, drop?: string): Observed {
-  const args = [
-    "haxe",
-    "tests/haxe/kotlin-smartcast-crossunit/kotlin.hxml",
-    "-D", "kotlin-output=" + genDir,
-    "-D", "kotlin-test-output=" + testsDir,
-    "-D", "runtime-import=boring.runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "compilation_units_dump=" + unitsPath,
+  const defines = [
+    "kotlin-output=" + genDir,
+    "kotlin-test-output=" + testsDir,
+    "runtime-import=boring.runtime",
+    "runtime-emit=runtime",
+    "compilation_units_dump=" + unitsPath,
   ];
-  if (drop) args.push("-D", "kotlin_smartcast_drop=" + drop);
-  return observe(args, root, "generate" + (drop ? "-drop" : ""), scratch);
+  if (drop) defines.push("kotlin_smartcast_drop=" + drop);
+  const result = compileWithBrbr({
+    sourceRoots: [
+      path.join(root, "tests/haxe/kotlin-smartcast-crossunit"),
+      path.join(root, "samples"),
+    ],
+    packages: ["xcasee", "casee"],
+    target: "kotlin",
+    outDir: genDir,
+    defines,
+  });
+  return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
 /** Compiles main.jar (business + runtime) then tests.jar against it; returns
