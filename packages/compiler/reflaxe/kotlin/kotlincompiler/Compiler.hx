@@ -557,6 +557,7 @@ class Compiler extends PluginCompiler<Compiler> {
         final sortedKeys = [for (k in state.testReachableTypes.keys()) k];
         sortedKeys.sort(Reflect.compare);
 
+        final emittedListHelpers:Map<String, Bool> = [];
         for (k in sortedKeys) {
             final t = state.testReachableTypes.get(k);
             switch (t) {
@@ -564,25 +565,31 @@ class Compiler extends PluginCompiler<Compiler> {
                     final elemType = params[0];
                     final elemTypeStr = qualifiedType(elemType);
                     final safeName = elemTypeStr.split(".").join("_").split("<").join("_").split(">").join("_");
-                    lines.push("");
-                    lines.push('    @JvmName("equalsValue_list_$safeName")');
-                    lines.push('    fun equalsValue(a: List<$elemTypeStr>, b: List<$elemTypeStr>): Boolean = a.size == b.size && a.indices.all { equalsValue(a[it], b[it]) }');
-                    lines.push('    @JvmName("formatValue_list_$safeName")');
-                    lines.push('    fun formatValue(v: List<$elemTypeStr>): String = "[" + v.map { formatValue(it) }.joinToString(", ") + "]"');
-                    lines.push('    @JvmName("assertEquals_list_$safeName")');
-                    lines.push('    fun assertEquals(expected: List<$elemTypeStr>, actual: List<$elemTypeStr>, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
+                    if (!emittedListHelpers.exists(safeName)) {
+                        emittedListHelpers.set(safeName, true);
+                        lines.push("");
+                        lines.push('    @JvmName("equalsValue_list_$safeName")');
+                        lines.push('    fun equalsValue(a: List<$elemTypeStr>?, b: List<$elemTypeStr>?): Boolean = if (a == null || b == null) a == b else a.size == b.size && a.indices.all { equalsValue(a[it], b[it]) }');
+                        lines.push('    @JvmName("formatValue_list_$safeName")');
+                        lines.push('    fun formatValue(v: List<$elemTypeStr>?): String = if (v == null) "null" else "[" + v.map { formatValue(it) }.joinToString(", ") + "]"');
+                        lines.push('    @JvmName("assertEquals_list_$safeName")');
+                        lines.push('    fun assertEquals(expected: List<$elemTypeStr>?, actual: List<$elemTypeStr>?, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
+                    }
                 case TAbstract(a, params) if (a.get().name == "ReadOnlyArray"
                     || (a.get().pack.join(".") == "std" && a.get().name == "ReadOnlyArray")):
                     final elemType = params[0];
                     final elemTypeStr = qualifiedType(elemType);
                     final safeName = elemTypeStr.split(".").join("_").split("<").join("_").split(">").join("_");
-                    lines.push("");
-                    lines.push('    @JvmName("equalsValue_list_$safeName")');
-                    lines.push('    fun equalsValue(a: List<$elemTypeStr>, b: List<$elemTypeStr>): Boolean = a.size == b.size && a.indices.all { equalsValue(a[it], b[it]) }');
-                    lines.push('    @JvmName("formatValue_list_$safeName")');
-                    lines.push('    fun formatValue(v: List<$elemTypeStr>): String = "[" + v.map { formatValue(it) }.joinToString(", ") + "]"');
-                    lines.push('    @JvmName("assertEquals_list_$safeName")');
-                    lines.push('    fun assertEquals(expected: List<$elemTypeStr>, actual: List<$elemTypeStr>, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
+                    if (!emittedListHelpers.exists(safeName)) {
+                        emittedListHelpers.set(safeName, true);
+                        lines.push("");
+                        lines.push('    @JvmName("equalsValue_list_$safeName")');
+                        lines.push('    fun equalsValue(a: List<$elemTypeStr>?, b: List<$elemTypeStr>?): Boolean = if (a == null || b == null) a == b else a.size == b.size && a.indices.all { equalsValue(a[it], b[it]) }');
+                        lines.push('    @JvmName("formatValue_list_$safeName")');
+                        lines.push('    fun formatValue(v: List<$elemTypeStr>?): String = if (v == null) "null" else "[" + v.map { formatValue(it) }.joinToString(", ") + "]"');
+                        lines.push('    @JvmName("assertEquals_list_$safeName")');
+                        lines.push('    fun assertEquals(expected: List<$elemTypeStr>?, actual: List<$elemTypeStr>?, message: String? = null) { if (!equalsValue(expected, actual)) Test.reportFailure(message, formatValue(expected), formatValue(actual)) }');
+                    }
                 case TType(def, _):
                     final d = def.get();
                     switch (d.type) {
@@ -604,6 +611,7 @@ class Compiler extends PluginCompiler<Compiler> {
                     final typeName = owner != null ? en.pack.concat([owner]).join(".") : en.pack.concat([en.name]).join(".");
                     lines.push("");
                     lines.push('    fun equalsValue(a: $typeName, b: $typeName): Boolean = a == b');
+                    final isValueEnum = PolicyQueries.isValueEnum(en);
                     final arms = [];
                     for (opt in en.constructs) {
                         switch (Context.follow(opt.type)) {
@@ -611,7 +619,8 @@ class Compiler extends PluginCompiler<Compiler> {
                                 final argFmts = [for (arg in args) 'formatValue(v.' + arg.name + ')'].join(' + ", " + ');
                                 arms.push('            is $typeName.${opt.name} -> "${opt.name}(" + $argFmts + ")"');
                             case _:
-                                arms.push('            is $typeName.${opt.name} -> "${opt.name}"');
+                                final prefix = isValueEnum ? "" : "is ";
+                                arms.push('            $prefix$typeName.${opt.name} -> "${opt.name}"');
                         }
                     }
                     lines.push('    fun formatValue(v: $typeName): String = when(v) {\n' + arms.join("\n") + '\n    }');

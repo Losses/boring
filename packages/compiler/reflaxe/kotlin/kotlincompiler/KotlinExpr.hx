@@ -1492,8 +1492,13 @@ class KotlinExpr {
                 if (extractAtDecl)
                     emissionTrace("DECL", initText, e.pos);
 #end
+                var rhsText = KotlinCoerce.coerce(initLowered, initDest);
+                final initWrapperAbs = ValueTypeSupport.markedAbstractOfType(init.t);
+                if (initWrapperAbs != null && ValueTypeSupport.isRepresentationOf(v.t, initWrapperAbs)) {
+                    rhsText = "(" + rhsText + ")." + ValueTypeSupport.representationFieldName(initWrapperAbs);
+                }
                 return [
-                    indent(depth) + '$kw ${localName(v)}$typeAnn = ' + KotlinCoerce.coerce(initLowered, initDest)
+                    indent(depth) + '$kw ${localName(v)}$typeAnn = ' + rhsText
                 ];
             case TVar(v, init) if (init == null):
                 // Deferred local declarations are initialized by later assignments;
@@ -7015,7 +7020,8 @@ class KotlinExpr {
                         final runtimePackage = RuntimeConfig.requireImportName("module test extern");
                         state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
                         imports.require(runtimePackage + ".test.Test");
-                        return "Test.equalsFloat(" + [for (a in args) expr(a)].join(", ") + ")";
+                        final renderedFloatArgs = [for (i in 0...args.length) (i < 3 && isIntOrLongType(emittedType(args[i]))) ? intToFloatText(expr(args[i])) : expr(args[i])];
+                        return "Test.equalsFloat(" + renderedFloatArgs.join(", ") + ")";
                     }
                     if (name == "expectErr") {
                         final runtimePackage = RuntimeConfig.requireImportName("module test extern");
@@ -7035,6 +7041,13 @@ class KotlinExpr {
                         final msgArg = args.length > 2 ? expr(args[2]) : null;
                         final renderedTestArgs = [for (a in args) expr(a)];
                         if (isScalarType(expectedArg.t)) {
+                            if (args.length >= 2) {
+                                if (isFloatType(expectedArg.t) && isIntOrLongType(emittedType(actualArg))) {
+                                    renderedTestArgs[1] = intToFloatText(renderedTestArgs[1]);
+                                } else if (isIntOrLongType(emittedType(expectedArg)) && isFloatType(actualArg.t)) {
+                                    renderedTestArgs[0] = intToFloatText(renderedTestArgs[0]);
+                                }
+                            }
                             final runtimePackage = RuntimeConfig.requireImportName("module test extern");
                             state.shimsUsed.set(RuntimeResidents.externsOf("runtime.TestCore")[0], true);
                             imports.require(runtimePackage + ".test.Test");

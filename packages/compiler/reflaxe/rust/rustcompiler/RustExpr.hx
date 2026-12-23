@@ -15498,12 +15498,15 @@ class RustExpr {
                         return "testlib::run(" + renderedArgs + ")";
                     }
                     if (name == "equalsFloat") {
+                        final expF = isIntType(args[0].t) ? RustConversions.intToFloat(castSignedI32(args[0])) : expr(args[0]);
+                        final actF = isIntType(args[1].t) ? RustConversions.intToFloat(castSignedI32(args[1])) : expr(args[1]);
+                        final tolF = isIntType(args[2].t) ? RustConversions.intToFloat(castSignedI32(args[2])) : expr(args[2]);
                         return "test_core::TestCore::test_core_equals_float_tolerance("
-                            + expr(args[0])
+                            + expF
                             + ", "
-                            + expr(args[1])
+                            + actF
                             + ", "
-                            + expr(args[2])
+                            + tolF
                             + ", "
                             + messageArg(3)
                             + ")";
@@ -15528,22 +15531,22 @@ class RustExpr {
                             final innerKind = scalarTypeKind(nullInner);
                             switch (innerKind) {
                                 case "String":
-                                    imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_string");
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_string");
                                     final expStr = renderOptArg(expectedArg, "String");
                                     final actStr = renderOptArg(actualArg, "String");
                                     return "assert_equals_opt_string(&" + expStr + ", &" + actStr + ", " + msg + ")";
                                 case "Int":
-                                    imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt");
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt");
                                     final expStr = renderOptArg(expectedArg, "Int");
                                     final actStr = renderOptArg(actualArg, "Int");
                                     return "assert_equals_opt(&" + expStr + ", &" + actStr + ", " + msg + ")";
                                 case "Float":
-                                    imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_float");
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_float");
                                     final expStr = renderOptArg(expectedArg, "Float");
                                     final actStr = renderOptArg(actualArg, "Float");
                                     return "assert_equals_opt_float(&" + expStr + ", &" + actStr + ", " + msg + ")";
                                 case "Bool":
-                                    imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_bool");
+                                    state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", "assert_equals_opt_bool");
                                     final expStr = renderOptArg(expectedArg, "Bool");
                                     final actStr = renderOptArg(actualArg, "Bool");
                                     return "assert_equals_opt_bool(&" + expStr + ", &" + actStr + ", " + msg + ")";
@@ -15553,7 +15556,7 @@ class RustExpr {
                                     if (innerFn != "assert_equals_unknown") {
                                         final suffix = innerFn.substr("assert_equals_".length);
                                         final optFn = "assert_equals_opt_" + suffix;
-                                        imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", optFn);
+                                        state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", optFn);
                                         final expStr = renderOptGenericArg(expectedArg, nullInner);
                                         final actStr = renderOptGenericArg(actualArg, nullInner);
                                         return optFn + "(&" + expStr + ", &" + actStr + ", " + msg + ")";
@@ -15573,7 +15576,9 @@ class RustExpr {
                                     return "test_core::TestCore::test_core_equals_int(" + castSignedI32(expectedArg) + ", " + castSignedI32(actualArg)
                                         + ", " + msg + ")";
                                 case "Float":
-                                    return "test_core::TestCore::test_core_equals_float(" + expr(expectedArg) + ", " + expr(actualArg) + ", " + msg + ")";
+                                    final expF = isIntType(expectedArg.t) ? RustConversions.intToFloat(castSignedI32(expectedArg)) : expr(expectedArg);
+                                    final actF = isIntType(actualArg.t) ? RustConversions.intToFloat(castSignedI32(actualArg)) : expr(actualArg);
+                                    return "test_core::TestCore::test_core_equals_float(" + expF + ", " + actF + ", " + msg + ")";
                                 case "String":
                                     return "test_core::TestCore::test_core_equals_string(" + stdStrViewArg(expectedArg) + ", " + stdStrViewArg(actualArg) + ", " + msg
                                         + ")";
@@ -15583,7 +15588,7 @@ class RustExpr {
                         // Aggregate equality
                         recordAggregateType(expectedArg.t);
                         final fnName = aggregateAssertFuncName(expectedArg.t);
-                        imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", fnName);
+                        state.usesTestHelper = true; imports.requireGlob(RustSymbols.TEST_PREFIX + "tests::test_helper::*", fnName);
                         return fnName + "(&" + expr(expectedArg) + ", &" + expr(actualArg) + ", " + msg + ")";
                     }
                 }

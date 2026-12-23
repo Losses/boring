@@ -397,6 +397,9 @@ class RustEmissionState {
     /** Types reachable at test assertion call sites for type-guided helpers. */
     public final testReachableTypes:Map<String, Type> = [];
 
+    /** True when any emitted module imports tests::test_helper::*. */
+    public var usesTestHelper:Bool = false;
+
     /** Modules containing @:test methods. */
     public final testModules:Map<String, Bool> = [];
 

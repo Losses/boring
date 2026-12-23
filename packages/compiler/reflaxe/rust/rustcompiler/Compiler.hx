@@ -433,7 +433,8 @@ class Compiler extends PluginCompiler<Compiler> {
                 break;
             }
         }
-        final testHelperContent = hasHaxeTestsPackage ? generateTestHelperContent() : null;
+        final emitTestHelper = hasHaxeTestsPackage || state.usesTestHelper;
+        final testHelperContent = emitTestHelper ? generateTestHelperContent() : null;
 
         // Test-unit reference graph for the per-test support closure.
         final testUnitRefs:Map<String, Array<String>> = [];
@@ -480,7 +481,7 @@ class Compiler extends PluginCompiler<Compiler> {
             // support closure. It is a workspace member but not a default
             // member, so cargo build never compiles it; the test crate pulls
             // it in as a dev-dependency for the test build only.
-            final closure = testModuleClosure(testClass, testUnitRefs, hasHaxeTestsPackage);
+            final closure = testModuleClosure(testClass, testUnitRefs, emitTestHelper);
             final sp:Map<String, Array<String>> = [];
             final sc:Map<String, Array<String>> = [];
             final emittedSupport:Map<String, Bool> = [];
@@ -500,7 +501,7 @@ class Compiler extends PluginCompiler<Compiler> {
                     PackageArtifacts.saveTreeFile(output, supportPath + dir + "/" + asset.file, asset.content);
                 }
             }
-            if (hasHaxeTestsPackage) {
+            if (emitTestHelper) {
                 final helper = resolveSentinels(markTestSourceCratePaths(testHelperContent), mainCrate, "crate");
                 saveTreeFile(supportPath + "tests/test_helper.rs", helper);
                 if (!sp.exists("tests"))
@@ -1149,6 +1150,7 @@ class Compiler extends PluginCompiler<Compiler> {
 
         final sortedKeys = [for (k in state.testReachableTypes.keys()) k];
         sortedKeys.sort(Reflect.compare);
+        final emittedVecHelpers:Map<String, Bool> = [];
 
         for (k in sortedKeys) {
             final t = state.testReachableTypes.get(k);
@@ -1157,6 +1159,8 @@ class Compiler extends PluginCompiler<Compiler> {
                     final elemType = params[0];
                     final elemTypeStr = rustType(elemType);
                     final safeSnake = typeSafeSnake(elemType, types);
+                    if (emittedVecHelpers.exists(safeSnake)) continue;
+                    emittedVecHelpers.set(safeSnake, true);
                     lines.push("");
                     lines.push('pub fn equals_vec_$safeSnake(a: &[$elemTypeStr], b: &[$elemTypeStr]) -> bool {');
                     lines.push('    if a.len() != b.len() { return false; }');
@@ -1178,6 +1182,8 @@ class Compiler extends PluginCompiler<Compiler> {
                     final elemType = params[0];
                     final elemTypeStr = rustType(elemType);
                     final safeSnake = typeSafeSnake(elemType, types);
+                    if (emittedVecHelpers.exists(safeSnake)) continue;
+                    emittedVecHelpers.set(safeSnake, true);
                     lines.push("");
                     lines.push('pub fn equals_vec_$safeSnake(a: &[$elemTypeStr], b: &[$elemTypeStr]) -> bool {');
                     lines.push('    if a.len() != b.len() { return false; }');

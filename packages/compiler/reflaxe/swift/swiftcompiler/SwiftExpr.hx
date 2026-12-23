@@ -893,6 +893,10 @@ class SwiftExpr {
                 };
                 if (isIntType(emittedType(init)) && isFloatLeafType(v.t))
                     initText = intToFloatText(initText);
+                final initWrapperAbs = ValueTypeSupport.markedAbstractOfType(init.t);
+                if (initWrapperAbs != null && ValueTypeSupport.isRepresentationOf(v.t, initWrapperAbs)) {
+                    initText = initText + "." + ValueTypeSupport.representationFieldName(initWrapperAbs);
+                }
                 if (unwrapNullableInitializer && !arrayBoundary)
                     initText = SwiftCoerce.coerce(
                         { text: initText, storage: null, presence: MaybeAbsent, errorDomain: null, unit: null, origin: null, pos: init.pos },
@@ -901,7 +905,7 @@ class SwiftExpr {
                 // marker (the call's inout-temps closure puts one before the
                 // closure invocation); a second one before the same text
                 // would emit "try try".
-                final tryKw = containsThrowingCall(init) && !(initText.substr(0, 4) == "try ") ? "try " : "";
+                final tryKw = containsThrowingCall(init) && !(initText.substr(0, 4) == "try ") && !(initText.substr(0, 5) == "(try ") ? "try " : "";
                 if (swiftShadowedLocals.exists(v.id))
                     return [];
                 if (swiftUnusedLocals.exists(v.id)) {
@@ -5442,7 +5446,8 @@ class SwiftExpr {
             case "expectErr":
                 final resText = if (isDirectResultCall(args[0])) {
                     imports.runtime("BoringResult");
-                    "captureResult { return try " + expr(stripResultCasts(args[0])) + " }";
+                    final rawCap = "captureResult { return try " + expr(stripResultCasts(args[0])) + " }";
+                    SwiftType.isStdResultType(args[0].t) ? "(" + rawCap + " as " + types.of(args[0].t) + ")" : rawCap;
                 } else {
                     expr(args[0]);
                 };
@@ -5454,6 +5459,14 @@ class SwiftExpr {
                 // needs to see.
                 final t = equalsAssertType(args);
                 final message = testMessageUnits(args, 2);
+                final mixedFloatInt = args.length >= 2
+                    && ((isFloatLeafType(args[0].t) && isIntType(args[1].t))
+                        || (isIntType(args[0].t) && isFloatLeafType(args[1].t)));
+                if (mixedFloatInt) {
+                    final lhs = isIntType(args[0].t) ? intToFloatText(expr(args[0])) : expr(args[0]);
+                    final rhs = isIntType(args[1].t) ? intToFloatText(expr(args[1])) : expr(args[1]);
+                    return "TestCore.equalsFloat(" + lhs + ", " + rhs + ", " + message + ")";
+                }
                 if (SwiftTestTypes.isScalarRoute(t)) {
                     return switch (t) {
                         case TAbstract(a, _) if (a.get().name == "Int"): "TestCore.equalsInt("
@@ -5489,7 +5502,9 @@ class SwiftExpr {
                     };
                 }
                 final tag = SwiftTestTypes.register(t);
-                return "assertEquals" + tag + "(" + expr(args[0]) + ", " + expr(args[1]) + ", " + message + ")";
+                final lhsText = destinationValueText(args[0], t, expr(args[0]));
+                final rhsText = destinationValueText(args[1], t, expr(args[1]));
+                return "assertEquals" + tag + "(" + lhsText + ", " + rhsText + ", " + message + ")";
             case _:
                 return fail(fn, "test extern." + fName + " has no Swift lowering");
         }
@@ -7120,14 +7135,27 @@ class SwiftExpr {
         };
     }
 
+    function hasUnwrappedTry(text:String):Bool {
+        return text.indexOf("(try ") >= 0 || text.indexOf(" try ") >= 0 || StringTools.startsWith(text, "try ");
+    }
+
     function splitConcat(e:TypedExpr):String {
         final leaves:Array<TypedExpr> = [];
         flattenAdd(e, leaves);
+        final rendered = [for (leaf in leaves) optionalExpr(leaf)];
+        var anyThrows = false;
+        for (i in 0...leaves.length) {
+            if (containsThrowingCall(leaves[i]) || hasUnwrappedTry(rendered[i])) {
+                anyThrows = true;
+                break;
+            }
+        }
         final declarations = [
             for (i in 0...leaves.length)
-                "let p" + i + " = " + (containsThrowingCall(leaves[i]) ? "try " : "") + optionalExpr(leaves[i])
+                "let p" + i + " = " + ((containsThrowingCall(leaves[i]) && !hasUnwrappedTry(rendered[i])) ? "try " : "") + rendered[i]
         ].join("; ");
-        return "{ " + declarations + "; return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+        final body = "{ " + declarations + "; return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+        return anyThrows ? "(try " + body + ")" : body;
     }
 
     function templateLiteral(l:TypedExpr, r:TypedExpr):String {
@@ -7136,18 +7164,28 @@ class SwiftExpr {
         leaves.push(r);
         if (types.resident) {
             imports.runtimeTest("TestCore");
-            return "{ () -> [UInt16] in let p0 = "
-                + (containsThrowingCall(leaves[0]) ? "try " : "")
-                + residentConcatLeaf(leaves[0])
+            final rendered = [for (leaf in leaves) residentConcatLeaf(leaf)];
+            var anyThrows = false;
+            for (i in 0...leaves.length) {
+                if (containsThrowingCall(leaves[i]) || hasUnwrappedTry(rendered[i])) {
+                    anyThrows = true;
+                    break;
+                }
+            }
+            final sig = anyThrows ? "() throws -> [UInt16]" : "() -> [UInt16]";
+            final body = "{ " + sig + " in let p0 = "
+                + ((containsThrowingCall(leaves[0]) && !hasUnwrappedTry(rendered[0])) ? "try " : "")
+                + rendered[0]
                 + "; "
                 + [
                     for (i in 1...leaves.length)
                         "let p"
                         + i
                         + " = "
-                        + (containsThrowingCall(leaves[i]) ? "try " : "")
-                        + residentConcatLeaf(leaves[i])
+                        + ((containsThrowingCall(leaves[i]) && !hasUnwrappedTry(rendered[i])) ? "try " : "")
+                        + rendered[i]
                         + "; "].join("") + "return " + [for (i in 0...leaves.length) "p" + i].join(" + ") + " }()";
+            return anyThrows ? "(try " + body + ")" : body;
         }
         var allStrings = true;
         for (leaf in leaves) {
