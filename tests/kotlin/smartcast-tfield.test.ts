@@ -73,7 +73,7 @@ test("Kotlin TField smart cast respects the field half and the receiver-root hal
 
   const haxe = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-smartcast-tfield"),
+      path.join(root, "tests/fixtures/kotlin-smartcast-tfield"),
       path.join(root, "samples"),
     ],
     packages: ["casee"],

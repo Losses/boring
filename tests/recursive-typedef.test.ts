@@ -25,7 +25,7 @@ import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/recursive-typedef");
+const fixtureRoot = path.join(root, "tests/fixtures/recursive-typedef");
 const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_RECURSIVE_TYPEDEF_OUT ??

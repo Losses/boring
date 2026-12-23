@@ -60,7 +60,7 @@ test("Kotlin top-level constants: the marker extracts and the default keeps the 
 
   const haxe = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-toplevel-const"),
+      path.join(root, "tests/fixtures/kotlin-toplevel-const"),
       path.join(root, "samples"),
     ],
     packages: ["toplevelconst"],

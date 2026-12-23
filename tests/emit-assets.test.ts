@@ -12,7 +12,7 @@ import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/emit-assets");
+const fixtureRoot = path.join(root, "tests/fixtures/emit-assets");
 const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_EMIT_ASSETS_OUT ??

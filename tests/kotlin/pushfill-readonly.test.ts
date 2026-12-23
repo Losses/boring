@@ -39,7 +39,7 @@ test("Kotlin pushFill returning ReadOnlyArray omits .asList() and compiles clean
 
   const haxe = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-pushfill-readonly"),
+      path.join(root, "tests/fixtures/kotlin-pushfill-readonly"),
       path.join(root, "samples"),
     ],
     packages: ["pushfill"],

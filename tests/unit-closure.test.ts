@@ -13,7 +13,7 @@ import { compileWithBrbr, type BrbrTarget } from "./support/brbr-compile";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/unit-closure");
+const fixtureRoot = path.join(root, "tests/fixtures/unit-closure");
 const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_UNIT_CLOSURE_OUT ??

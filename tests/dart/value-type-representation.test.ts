@@ -26,7 +26,7 @@ describe("Dart value-type representation reads", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-value-type-representation"),
+        path.join(root, "tests/fixtures/dart-value-type-representation"),
         path.join(root, "samples"),
       ],
       packages: ["pub"],

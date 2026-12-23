@@ -27,7 +27,7 @@ describe("Dart extension member collision", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-extension-member-collision"),
+        path.join(root, "tests/fixtures/dart-extension-member-collision"),
         path.join(root, "samples"),
       ],
       packages: ["pub"],

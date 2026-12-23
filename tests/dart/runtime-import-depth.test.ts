@@ -41,7 +41,7 @@ describe("Dart runtime import depth", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-runtime-import-depth"),
+        path.join(root, "tests/fixtures/dart-runtime-import-depth"),
         path.join(root, "samples"),
       ],
       packages: ["depth"],

@@ -14,7 +14,7 @@ import { compileWithBrbr } from "./support/brbr-compile";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/rust-static-table-compress");
+const fixtureRoot = path.join(root, "tests/fixtures/rust-static-table-compress");
 const samplesRoot = path.join(root, "samples");
 const scratch =
   Bun.env.BORING_STATIC_TABLE_OUT ??

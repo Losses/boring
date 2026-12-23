@@ -19,7 +19,7 @@ import { compileWithBrbr } from "../support/brbr-compile";
 
 const root = path.resolve(import.meta.dir, "../..");
 const out = path.join(root, "out", "kotlin-tree-exclusivity");
-const probeTrees = path.join(root, "tests/haxe/kotlin-tree-exclusivity/probe/trees");
+const probeTrees = path.join(root, "tests/fixtures/kotlin-tree-exclusivity/probe/trees");
 
 type Run = { code: number | null; output: string };
 

@@ -15,7 +15,7 @@ import { compileWithBrbr } from "./support/brbr-compile";
  */
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/rust-static-read-ownership");
+const fixtureRoot = path.join(root, "tests/fixtures/rust-static-read-ownership");
 const samplesRoot = path.join(root, "samples");
 
 function makeScratch(tag: string): string {

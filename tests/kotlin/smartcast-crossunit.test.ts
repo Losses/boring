@@ -73,7 +73,7 @@ function generate(genDir: string, testsDir: string, unitsPath: string, drop?: st
   if (drop) defines.push("kotlin_smartcast_drop=" + drop);
   const result = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-smartcast-crossunit"),
+      path.join(root, "tests/fixtures/kotlin-smartcast-crossunit"),
       path.join(root, "samples"),
     ],
     packages: ["xcasee", "casee"],

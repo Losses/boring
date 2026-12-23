@@ -1,9 +1,0 @@
--lib reflaxe
--cp packages/compiler
--cp packages/compiler/reflaxe/kotlin/std-shadow
--cp packages/compiler/reflaxe/kotlin
--cp tests/haxe/kotlin-pushfill-readonly
--cp samples
---macro Intercept.run(['samples', 'tests/haxe/kotlin-pushfill-readonly'])
---macro kotlincompiler.Compiler.use()
-pushfill.PushFillReadOnly

@@ -28,7 +28,7 @@ describe("Dart narrowed local declarations", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-narrowed-local-declaration"),
+        path.join(root, "tests/fixtures/dart-narrowed-local-declaration"),
         path.join(root, "samples"),
       ],
       packages: ["narrow"],

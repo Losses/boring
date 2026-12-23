@@ -117,8 +117,6 @@ const SWIFT_EMIT_MANIFEST = [
 
 const SWIFT_EMIT_MANIFEST_SHA256 = "9bfbd7a4298df647fb914e792409be3aff3a960a51c9146f05ed6582c4fb63e9";
 
-const SWIFT_EMIT_HXML = "tests/haxe/swift-package-shell-emit/emit.hxml";
-
 const IDENTITY_PACKAGE_JSON = [
   "{",
   '  "name": "boring-demo",',
@@ -344,7 +342,7 @@ describe("package shell emission", () => {
     try {
       if(override === undefined) {
         const result = compileWithBrbr({
-          sourceRoots: [path.join(REPO_ROOT, "tests/haxe/swift-package-shell-emit")],
+          sourceRoots: [path.join(REPO_ROOT, "tests/fixtures/swift-package-shell-emit")],
           target: "swift",
           outDir: tree,
           defines: ["runtime-import=@boring/runtime", "runtime-emit=.", "package-shell=emit"],

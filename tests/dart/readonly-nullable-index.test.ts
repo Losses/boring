@@ -21,7 +21,7 @@ describe("Dart ReadOnlyArray nullable index local initialization", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-readonly-nullable-index"),
+        path.join(root, "tests/fixtures/dart-readonly-nullable-index"),
         path.join(root, "samples"),
       ],
       packages: ["roindex"],

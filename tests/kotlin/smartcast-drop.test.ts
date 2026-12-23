@@ -93,7 +93,7 @@ test("each smart-cast clause ablates to the error it prevents", async () => {
   const generated = path.join(scratch, "gen-default");
   const haxe = compileWithBrbr({
     sourceRoots: [
-      path.join(root, "tests/haxe/kotlin-smartcast-drop"),
+      path.join(root, "tests/fixtures/kotlin-smartcast-drop"),
       path.join(root, "samples"),
     ],
     packages: ["casee"],
@@ -142,7 +142,7 @@ test("each smart-cast clause ablates to the error it prevents", async () => {
     const dropped = path.join(scratch, `gen-drop-${c.name}`);
     const haxeDrop = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/kotlin-smartcast-drop"),
+        path.join(root, "tests/fixtures/kotlin-smartcast-drop"),
         path.join(root, "samples"),
       ],
       packages: ["casee"],

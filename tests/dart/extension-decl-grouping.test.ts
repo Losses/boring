@@ -28,7 +28,7 @@ describe("Dart extension declaration grouping", () => {
     fs.rmSync(path.join(root, outRoot), { recursive: true, force: true });
     const result = compileWithBrbr({
       sourceRoots: [
-        path.join(root, "tests/haxe/dart-extension-decl-grouping"),
+        path.join(root, "tests/fixtures/dart-extension-decl-grouping"),
         path.join(root, "samples"),
       ],
       packages: ["pub"],

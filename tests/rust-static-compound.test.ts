@@ -21,7 +21,7 @@ type BrbrRun = { status: number | null; output: string };
 type CargoRun = { status: number; output: string };
 
 const root = path.resolve(import.meta.dir, "..");
-const fixtureRoot = path.join(root, "tests/haxe/rust-static-compound");
+const fixtureRoot = path.join(root, "tests/fixtures/rust-static-compound");
 const samplesRoot = path.join(root, "samples");
 
 function makeScratch(tag: string): string {
