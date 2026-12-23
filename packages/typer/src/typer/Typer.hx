@@ -2251,10 +2251,54 @@ class Typer implements TypeHierarchy {
 		}
 	}
 
+	static function isResultEnumTy(ty:Ty):Bool {
+		var res = false;
+		switch (TyUtil.follow(ty)) {
+			case TyEnum(path, _):
+				res = (path == "std.Result" || path == "Result");
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
+	static function isConcreteNonResultTy(ty:Ty):Bool {
+		var res = false;
+		switch (TyUtil.follow(Unifier.unwrapNull(TyUtil.follow(ty)))) {
+			case TyEnum(path, _):
+				res = (path != "std.Result" && path != "Result");
+			case TyBool, TyInt, TyFloat, TyString,
+				TyClass(_, _), TyInterface(_, _), TyAbstract(_, _, _),
+				TyAnon(_), TyFn(_, _):
+				res = true;
+			case TyVoid, TyNull(_), TyTypedef(_, _, _),
+				TyParam(_), TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
+	function unifyOrReportResultMismatch(expected:Ty, actual:Ty, span:Span, context:String):Bool {
+		var ok = this.unifier.unify(expected, actual);
+		if (!ok && isResultEnumTy(actual) && isConcreteNonResultTy(expected)) {
+			this.diags.push(Diagnostics.error(
+				DiagCode.DCTyMismatch,
+				context + ": expected " + TyUtil.formatCanonical(TyUtil.followMono(expected))
+					+ ", got " + TyUtil.formatCanonical(TyUtil.followMono(actual))
+					+ " (did you forget ResultTools.propagate(...)?)",
+				span
+			));
+		}
+		return ok;
+	}
+
 	function typeFieldInit(pb:PendingFieldBody, init:Null<Expr>):Void {
 		if (init != null) {
 			var typedInit = inferExpr(init, pb.typedField.ty);
-			this.unifier.unify(pb.typedField.ty, typedInit.ty);
+			this.unifyOrReportResultMismatch(pb.typedField.ty, typedInit.ty, typedInit.span, "field initializer");
 			pb.typedField.init = typedInit;
 		}
 	}
@@ -2298,7 +2342,7 @@ class Typer implements TypeHierarchy {
 			var pi = ai - argOffset;
 			if (pi < params.length && params[pi].defaultExpr != null) {
 				var defTyped = inferExpr(params[pi].defaultExpr, func.args[ai].ty);
-				this.unifier.unify(func.args[ai].ty, defTyped.ty);
+				this.unifyOrReportResultMismatch(func.args[ai].ty, defTyped.ty, defTyped.span, "default argument");
 				var defSpec = defaultArgSpecOfExpr(defTyped);
 				if (defSpec != null) {
 					defaultArgParams.push({kind: ExprKind.EString(Std.string(ai) + "=" + defSpec), span: defTyped.span});
@@ -2716,7 +2760,7 @@ class Typer implements TypeHierarchy {
 			var fieldIsOpt = false;
 			var fieldIsFinal = false;
 			if (expF != null) {
-				this.unifier.unify(expF.ty, te.ty);
+				this.unifyOrReportResultMismatch(expF.ty, te.ty, te.span, "object field");
 				var efFollow = TyUtil.followMono(expF.ty);
 				var efUnwrapped = TyUtil.follow(Unifier.unwrapNull(efFollow));
 				if (containsUnboundMono(fieldTy)) {
@@ -2788,7 +2832,7 @@ class Typer implements TypeHierarchy {
 			var expA:Null<Ty> = (i < ctorArgs.length) ? ctorArgs[i] : null;
 			var ta = inferExpr(args[i], expA);
 			if (expA != null) {
-				this.unifier.unify(expA, ta.ty);
+				this.unifyOrReportResultMismatch(expA, ta.ty, ta.span, "constructor argument");
 			}
 			typedArgs.push(ta);
 			i = i + 1;
@@ -4231,7 +4275,7 @@ class Typer implements TypeHierarchy {
 		if (value != null) {
 			var tv = inferExpr(value, curRet);
 			if (curRet != null) {
-				this.unifier.unify(curRet, tv.ty);
+				this.unifyOrReportResultMismatch(curRet, tv.ty, tv.span, "return value");
 				var expElem = extractExpectedArrayElem(TyUtil.follow(curRet));
 				if (expElem != null) {
 					switch (TyUtil.followMono(tv.ty)) {
@@ -4284,7 +4328,7 @@ class Typer implements TypeHierarchy {
 		if (init != null) {
 			initExpr = inferExpr(init, declaredTy);
 			if (declaredTy != null) {
-				this.unifier.unify(declaredTy, initExpr.ty);
+				this.unifyOrReportResultMismatch(declaredTy, initExpr.ty, initExpr.span, "variable initializer");
 			} else {
 				finalTy = initExpr.ty;
 			}
@@ -4362,7 +4406,7 @@ class Typer implements TypeHierarchy {
 		this.scope.pushReturnTy(retTy);
 		var tBody = inferExpr(body, retTy);
 		if (shouldWrapFnBodyInReturn(body, tBody.ty, retTy)) {
-			this.unifier.unify(retTy, tBody.ty);
+			this.unifyOrReportResultMismatch(retTy, tBody.ty, tBody.span, "return value");
 			tBody = mkExpr(TypedExprKind.TReturn(tBody), Ty.TyVoid, tBody.span);
 		} else {
 			tBody = maybeWrapBlockReturn(body, tBody, retTy);
@@ -4419,7 +4463,7 @@ class Typer implements TypeHierarchy {
 						alreadyTerminal = false;
 				}
 				if (!alreadyTerminal) {
-					this.unifier.unify(retTy, last.ty);
+					this.unifyOrReportResultMismatch(retTy, last.ty, last.span, "return value");
 					stmts[lastIdx] = mkExpr(TypedExprKind.TReturn(last), Ty.TyVoid, last.span);
 					return mkExpr(TypedExprKind.TBlock(stmts), Ty.TyVoid, tBody.span);
 				}
@@ -4562,7 +4606,7 @@ class Typer implements TypeHierarchy {
 			case ETypeCheck(inner, tyRef):
 				var targetTy = resolveTypeRef(tyRef);
 				var ti = inferExpr(inner, targetTy);
-				this.unifier.unify(targetTy, ti.ty);
+				this.unifyOrReportResultMismatch(targetTy, ti.ty, ti.span, "type check");
 				res = ti;
 			case EUntyped(inner):
 				var ti = inferExpr(inner, null);
@@ -4576,7 +4620,7 @@ class Typer implements TypeHierarchy {
 			var fv = this.scope.allocVar(fnName, this.scope.allocMono(), false, FloatRole.FRNone, sp);
 			this.scope.defineLocal(fv);
 			var fnExpr = inferFunction(mTypeParams, params, retRef, body, expected, sp);
-			this.unifier.unify(fv.ty, fnExpr.ty);
+			this.unifyOrReportResultMismatch(fv.ty, fnExpr.ty, fnExpr.span, "function assignment");
 			return mkExpr(TypedExprKind.TVar(fv, fnExpr), Ty.TyVoid, sp);
 		}
 		return inferFunction(mTypeParams, params, retRef, body, expected, sp);
@@ -5652,7 +5696,7 @@ class Typer implements TypeHierarchy {
 								var eExpA:Null<Ty> = (ei < extArgExpected.length) ? extArgExpected[ei].ty : null;
 								var eta = inferExpr(args[ei], eExpA);
 								if (eExpA != null) {
-									this.unifier.unify(eExpA, eta.ty);
+									this.unifyOrReportResultMismatch(eExpA, eta.ty, eta.span, "call argument");
 								}
 								extTypedArgs.push(eta);
 								ei = ei + 1;
@@ -5749,7 +5793,7 @@ class Typer implements TypeHierarchy {
 			var expA:Null<Ty> = (i < argExpected.length) ? argExpected[i].ty : null;
 			var ta = inferExpr(args[i], expA);
 			if (expA != null) {
-				this.unifier.unify(expA, ta.ty);
+				this.unifyOrReportResultMismatch(expA, ta.ty, ta.span, "call argument");
 			}
 			typedArgs.push(ta);
 			i = i + 1;
