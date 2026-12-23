@@ -116,7 +116,16 @@ class KotlinImports {
 	}
 
 	public function require(importPath:String):Void {
-		if (importPath == "args" || importPath == "exit" || importPath == "println" || importPath == "log" || importPath == "Result" || importPath == "Test" || importPath == "BytesBuffer" || importPath == "Sha256") {
+		if (importPath == "args" || importPath == "exit" || importPath == "println" || importPath == "log" || importPath == "Result" || importPath == "BytesBuffer" || importPath == "Sha256") {
+			return;
+		}
+		if (importPath == "Test") {
+			var runtimePackage = requireRuntimeImportName("module std.Test");
+			state.markShimUsed("std.Test");
+			var full = runtimePackage + ".test.Test";
+			if (imports.indexOf(full) < 0) {
+				imports.push(full);
+			}
 			return;
 		}
 		if (importPath == "EReg") {

@@ -646,6 +646,12 @@ class SwiftCompiler {
 			"            boringTestAppendResult(Array(text.utf16))",
 			"        }",
 			"    }",
+			"    public static func equals<E: Equatable>(_ expected: BoringArray<E>, _ actual: ReadOnlyArray<E>, _ message: [UInt16] = []) -> Void {",
+			"        equals(ReadOnlyArray(expected), actual, message)",
+			"    }",
+			"    public static func equals<E: Equatable>(_ expected: ReadOnlyArray<E>, _ actual: BoringArray<E>, _ message: [UInt16] = []) -> Void {",
+			"        equals(expected, ReadOnlyArray(actual), message)",
+			"    }",
 			"}",
 			""
 		].join("\n");
