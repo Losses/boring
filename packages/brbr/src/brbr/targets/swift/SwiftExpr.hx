@@ -2358,6 +2358,9 @@ class SwiftExpr {
 		if (fullName == "Std") {
 			return "Std";
 		}
+		if (SwiftTestBinding.isTestPlatformExtern(fullName) || fullName == "TestCore" || fullName == "runtime.TestCore") {
+			imports.runtimeTest("Test");
+		}
 		var absFull = valueTypeAbstractForImpl(fullName);
 		if (absFull != null) {
 			return SwiftType.resolveTypeName(absFull);
@@ -2437,9 +2440,11 @@ class SwiftExpr {
 				}
 				return "SortedMapTableBuilder(" + argTexts.join(", ") + ")";
 			case ETypeExpr(fullName) if (fullName == "Test.fail" || fullName == "std.Test.fail"):
+				imports.runtimeTest("Test");
 				var msgExpr = args.length > 0 ? ("String(decoding: " + stdString(args[0]) + ", as: UTF16.self)") : '"Test failed"';
 				return "Swift.fatalError(" + msgExpr + ")";
 			case ETypeExpr(fullName) if ((fullName == "Test.equalsFloat" || fullName == "std.Test.equalsFloat") && args.length >= 3):
+				imports.runtimeTest("Test");
 				var tryPrefix = suppressResultPropTryDepth > 0 ? "" : "try ";
 				return tryPrefix
 					+ "TestCore.equalsFloatTolerance("
@@ -2452,6 +2457,7 @@ class SwiftExpr {
 					+ testMessageUnits(args, 3)
 					+ ")";
 			case ETypeExpr(fullName) if ((fullName == "Test.expectErr" || fullName == "std.Test.expectErr") && args.length >= 1):
+				imports.runtimeTest("Test");
 				var tryPrefix = suppressResultPropTryDepth > 0 ? "" : "try ";
 				var resText = if (isResultReturningCall(args[0])) {
 					imports.runtime("BoringResult");

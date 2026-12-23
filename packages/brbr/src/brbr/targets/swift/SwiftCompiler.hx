@@ -597,7 +597,7 @@ class SwiftCompiler {
 			var testImportForRuntime = ctx.definedValue("swift-test-import");
 			var separateTestRuntime = testImportForRuntime != null && testImportForRuntime != "" && testOutput != null && testOutput != "" && testEntries.length > 0;
 			if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0)) {
-				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : "";
+				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : defaultTestRuntimeBody();
 				var testRtContent = StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 				sink.write(emitPath(emitDir, "Test.swift"), testRtContent);
 			}
@@ -609,31 +609,7 @@ class SwiftCompiler {
 			var testImport = ctx.definedValue("swift-test-import");
 			var prefix = (testImport != null && testImport != "") ? "import " + testImport + "\n\n" : "";
 			if (testImport != null && testImport != "") {
-				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : [
-					"",
-					"private enum TestCore {",
-					"    static func fail(_ message: [UInt16]) throws -> Void {",
-					"        throw TestFailure(message: message)",
-					"    }",
-					"    static func notApplicableLine(_ id: [UInt16], _ name: [UInt16]) -> [UInt16] {",
-					"        return id + Array(\"\\t\".utf16) + name + Array(\"\\tN/A\".utf16)",
-					"    }",
-					"    static func resultLine(_ id: [UInt16], _ name: [UInt16], _ failed: Bool, _ message: [UInt16]) -> [UInt16] {",
-					"        let status = failed ? \"FAIL\" : \"PASS\"",
-					"        let base = id + Array(\"\\t\".utf16) + name + Array((\"\\t\" + status).utf16)",
-					"        return message.isEmpty ? base : base + Array(\"\\t\".utf16) + message",
-					"    }",
-					"}",
-					"extension Test {",
-					"    public static func equals<T: Equatable>(_ expected: T, _ actual: T, _ message: [UInt16] = []) -> Void {",
-					"        if expected != actual {",
-					"            let text = message.isEmpty ? \"expected \\(expected), got \\(actual)\" : String(decoding: message, as: UTF16.self)",
-					"            boringTestAppendResult(Array(text.utf16))",
-					"        }",
-					"    }",
-					"}",
-					""
-				].join("\n");
+				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : defaultTestRuntimeBody();
 				var testRtContent = prefix + StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 				sink.write(testRoot + "/Test.swift", testRtContent);
 			}
@@ -645,6 +621,34 @@ class SwiftCompiler {
 				);
 			}
 		}
+	}
+
+	static function defaultTestRuntimeBody():String {
+		return [
+			"",
+			"private enum TestCore {",
+			"    static func fail(_ message: [UInt16]) throws -> Void {",
+			"        throw TestFailure(message: message)",
+			"    }",
+			"    static func notApplicableLine(_ id: [UInt16], _ name: [UInt16]) -> [UInt16] {",
+			"        return id + Array(\"\\t\".utf16) + name + Array(\"\\tN/A\".utf16)",
+			"    }",
+			"    static func resultLine(_ id: [UInt16], _ name: [UInt16], _ failed: Bool, _ message: [UInt16]) -> [UInt16] {",
+			"        let status = failed ? \"FAIL\" : \"PASS\"",
+			"        let base = id + Array(\"\\t\".utf16) + name + Array((\"\\t\" + status).utf16)",
+			"        return message.isEmpty ? base : base + Array(\"\\t\".utf16) + message",
+			"    }",
+			"}",
+			"extension Test {",
+			"    public static func equals<T: Equatable>(_ expected: T, _ actual: T, _ message: [UInt16] = []) -> Void {",
+			"        if expected != actual {",
+			"            let text = message.isEmpty ? \"expected \\(expected), got \\(actual)\" : String(decoding: message, as: UTF16.self)",
+			"            boringTestAppendResult(Array(text.utf16))",
+			"        }",
+			"    }",
+			"}",
+			""
+		].join("\n");
 	}
 
 	function emitClassDecl(

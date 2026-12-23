@@ -1000,6 +1000,7 @@ class SwiftDecl {
 	}
 
 	public function testFuncDecl(cls:IrClassDecl, f:SwiftMethodEntry):Array<String> {
+		imports.runtimeTest("Test");
 		var module = moduleOf(cls.fullName);
 		reserveArgNames(f.func.args);
 		var resultRet = SwiftType.stdResultParams(f.func.retTy, view.symtab);
