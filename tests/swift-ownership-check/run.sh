@@ -11,17 +11,35 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
-echo "--- haxe: $(haxe --version 2>&1 | head -1)"
+echo "--- bun: $(bun --version 2>&1 | head -1)"
 echo "--- swiftc: $(swiftc --version 2>&1 | head -1)"
 
 compile_and_run() {
-  local hxml=$1
-  local gen=$2
-  local tests=$3
-  local main=$4
-  local binary=$5
-  local log=$6
-  haxe "$hxml" -D swift-output="$gen" -D swift-test-output="$tests"
+  local gen=$1
+  local tests=$2
+  local main=$3
+  local binary=$4
+  local log=$5
+  bun -e '
+import { compileWithBrbr } from "./tests/support/brbr-compile";
+const [repoRoot, genDir, testsDir] = process.argv.slice(1);
+const res = compileWithBrbr({
+  sourceRoots: [`${repoRoot}/samples`, `${repoRoot}/tests/swift-pointer-check`, `${repoRoot}/tests/swift-ownership-check`],
+  packages: ["own"],
+  target: "swift",
+  outDir: genDir,
+  defines: [
+    `swift-output=${genDir}`,
+    `swift-test-output=${testsDir}`,
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "package-shell=none",
+  ],
+});
+if (res.stdout) process.stdout.write(res.stdout);
+if (res.stderr) process.stderr.write(res.stderr);
+if (!res.ok) process.exit(res.exitCode || 1);
+' "$ROOT" "$gen" "$tests"
   local sources=()
   while IFS= read -r file; do
     sources+=("$file")
@@ -42,13 +60,13 @@ compile_and_run() {
   cat "$log"
 }
 
-compile_and_run tests/swift-ownership-check/check.hxml "$OUT/gen" "$OUT/tests" \
+compile_and_run "$OUT/gen" "$OUT/tests" \
   tests/swift-ownership-check/OwnershipMain.swift ownership-check "$OUT/run.log"
 grep -q '^b1 mapped=true data=4 number=42 numberOk=true array=1 arrayText=true dictText=true font=yes line=yes' "$OUT/run.log"
 grep -Eq '^b2 runGlyphs=[1-9] changed=[1-9]' "$OUT/run.log"
 grep -q '^b3 cached=true after=null' "$OUT/run.log"
 
-compile_and_run tests/swift-ownership-check/check-c.hxml "$OUT/c-gen" "$OUT/c-tests" \
+compile_and_run "$OUT/c-gen" "$OUT/c-tests" \
   tests/swift-ownership-check/CContainerMain.swift container-check "$OUT/c-run.log"
 grep -q '^c1 family=true' "$OUT/c-run.log"
 grep -q '^c2 font=true' "$OUT/c-run.log"

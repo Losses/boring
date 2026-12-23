@@ -18,12 +18,30 @@ mkdir -p "$OUT"
 # that cd has to be absolute.
 OUT=$(cd "$OUT" && pwd)
 
-echo "--- haxe: $(haxe --version 2>&1 | head -1)"
+echo "--- bun: $(bun --version 2>&1 | head -1)"
 echo "--- swiftc: $(swiftc --version 2>&1 | head -1)"
-echo "--- generating the Core Text sample"
-haxe tests/swift-coretext-check/check.hxml \
-  -D swift-output="$OUT/gen" \
-  -D swift-test-output="$OUT/gen-tests"
+echo "--- generating the Core Text sample (brbr)"
+bun -e '
+import { compileWithBrbr } from "./tests/support/brbr-compile";
+const [repoRoot, outDir] = process.argv.slice(1);
+const res = compileWithBrbr({
+  sourceRoots: [`${repoRoot}/samples`, `${repoRoot}/tests/swift-coretext-check`],
+  packages: ["focus"],
+  target: "swift",
+  outDir: `${outDir}/gen`,
+  defines: [
+    `swift-output=${outDir}/gen`,
+    `swift-test-output=${outDir}/gen-tests`,
+    "swift-test-runner=native",
+    "runtime-import=@boring/runtime",
+    "runtime-emit=.",
+    "package-shell=none",
+  ],
+});
+if (res.stdout) process.stdout.write(res.stdout);
+if (res.stderr) process.stderr.write(res.stderr);
+if (!res.ok) process.exit(res.exitCode || 1);
+' "$ROOT" "$OUT"
 
 support=$(find "$OUT/gen" "$OUT/gen-tests" -name 'CoreTextMetricsSupport.swift' | sed -n '1p')
 if [ -z "$support" ]; then

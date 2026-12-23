@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 // The generation half of block A. The macOS run.sh proves the emitted text
 // compiles and runs; this test pins the shapes on every platform and drives
@@ -7,9 +8,20 @@ import { expect, test } from "bun:test";
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_SWIFT_POINTER_OUT ?? `${root}/out/swift-pointer-check/test-${crypto.randomUUID()}`;
 
-function run(command: string[]): { stdout: string; stderr: string; code: number | null } {
-  const result = Bun.spawnSync(command, { cwd: root, stdout: "pipe", stderr: "pipe" });
-  return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), code: result.exitCode };
+function compilePtr(outDir: string, testOutDir: string) {
+  return compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-pointer-check`],
+    packages: ["ptr"],
+    target: "swift",
+    outDir,
+    defines: [
+      `swift-output=${outDir}`,
+      `swift-test-output=${testOutDir}`,
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+      "package-shell=none",
+    ],
+  });
 }
 
 test("A1/A2 emit C pointer, out-parameter and buffer shapes", async () => {
@@ -17,12 +29,8 @@ test("A1/A2 emit C pointer, out-parameter and buffer shapes", async () => {
   expect(existing.exitCode, `focused output directory already exists: ${out}`).toBe(1);
   Bun.spawnSync(["mkdir", "-p", out]);
 
-  const generate = run([
-    "haxe", "tests/swift-pointer-check/check.hxml",
-    "-D", `swift-output=${out}/gen`,
-    "-D", `swift-test-output=${out}/tests`,
-  ]);
-  expect(generate.code, generate.stderr || generate.stdout).toBe(0);
+  const generate = compilePtr(`${out}/gen`, `${out}/tests`);
+  expect(generate.exitCode, generate.stderr || generate.stdout).toBe(0);
 
   const source = await Bun.file(`${out}/gen/ptr/OutFixture.swift`).text();
   // T* out parameter: the wrapper field is the addressable storage.
@@ -53,12 +61,8 @@ test("A1/A2 emit C pointer, out-parameter and buffer shapes", async () => {
 });
 
 test("A6 rejects an out parameter that is not an addressable local", () => {
-  const result = run([
-    "haxe", "tests/swift-pointer-check/check-negative.hxml",
-    "-D", `swift-output=${out}/negative`,
-    "-D", `swift-test-output=${out}/negative-tests`,
-  ]);
+  const result = compilePtr(`${out}/negative`, `${out}/negative-tests`);
   const text = result.stderr + result.stdout;
-  expect(result.code, "the negative fixture must fail generation").not.toBe(0);
+  expect(result.exitCode, "the negative fixture must fail generation").not.toBe(0);
   expect(text).toContain("an out parameter needs a plain local or field");
 });

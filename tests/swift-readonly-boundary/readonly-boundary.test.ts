@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_READONLY_BOUNDARY_OUT ?? `${root}/out/readonly-boundary/test-${crypto.randomUUID()}`;
@@ -13,6 +14,32 @@ async function run(command: string[], label: string): Promise<string> {
   await Bun.write(`${out}/${label}.status`, `${result.exitCode ?? 1}\n`);
   expect(result.exitCode, `${label}: ${stderr || stdout}`).toBe(0);
   return stdout;
+}
+
+async function generate(outDir: string, testOutDir: string, label: string): Promise<void> {
+  const result = compileWithBrbr({
+    sourceRoots: [
+      `${root}/samples`,
+      `${root}/samples/haxe`,
+      `${root}/packages/registry/src`,
+      `${root}/tests/swift-readonly-boundary`,
+    ],
+    packages: ["boring"],
+    target: "swift",
+    outDir,
+    defines: [
+      `swift-output=${outDir}`,
+      `swift-test-output=${testOutDir}`,
+      "package-shell=none",
+      "runtime-emit=.",
+      "runtime-import=@boring/runtime",
+      "swift-test-runner=native",
+    ],
+  });
+  await Bun.write(`${out}/${label}.stdout.log`, result.stdout);
+  await Bun.write(`${out}/${label}.stderr.log`, result.stderr);
+  await Bun.write(`${out}/${label}.status`, `${result.exitCode ?? 1}\n`);
+  expect(result.exitCode, `${label}: ${result.stderr || result.stdout}`).toBe(0);
 }
 
 test("Swift read-only array boundary shares storage and preserves flow", async () => {
@@ -55,15 +82,9 @@ test("Swift read-only array boundary shares storage and preserves flow", async (
   ];
   expect(oracle.split("\n").map((line) => line.replace(/^.*?:\d+: /, "")).filter(Boolean)).toEqual(expected);
 
-  await run(
-    ["haxe", "tests/swift-readonly-boundary/swift.hxml", "-D", `swift-output=${generated}`, "-D", `swift-test-output=${out}/tests`],
-    "generate",
-  );
+  await generate(generated, `${out}/tests`, "generate");
   const repeated = `${out}/gen-repeat`;
-  await run(
-    ["haxe", "tests/swift-readonly-boundary/swift.hxml", "-D", `swift-output=${repeated}`, "-D", `swift-test-output=${out}/tests-repeat`],
-    "generate-repeat",
-  );
+  await generate(repeated, `${out}/tests-repeat`, "generate-repeat");
   const firstFiles = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: generated }))).sort();
   const repeatedFiles = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: repeated }))).sort();
   expect(repeatedFiles).toEqual(firstFiles);

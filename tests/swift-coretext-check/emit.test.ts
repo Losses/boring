@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 // The generation half of the permanent Swift C interop check. It pins the
 // emitted text for the three mechanisms the Apple cutover needs: a
@@ -10,21 +11,24 @@ import { expect, test } from "bun:test";
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_SWIFT_C_INTEROP_OUT ?? `${root}/out/swift-c-interop/test-${crypto.randomUUID()}`;
 
-async function run(command: string[], label: string): Promise<string> {
-  const result = Bun.spawnSync(command, { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const stdout = result.stdout.toString();
-  const stderr = result.stderr.toString();
-  await Bun.write(`${out}/${label}.stdout.log`, stdout);
-  await Bun.write(`${out}/${label}.stderr.log`, stderr);
-  expect(result.exitCode, `${label}: ${stderr || stdout}`).toBe(0);
-  return stdout;
-}
-
 async function generate(gen: string, tests: string, label: string): Promise<void> {
-  await run(
-    ["haxe", "tests/swift-coretext-check/check.hxml", "-D", `swift-output=${gen}`, "-D", `swift-test-output=${tests}`],
-    label,
-  );
+  const result = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-coretext-check`],
+    packages: ["focus"],
+    target: "swift",
+    outDir: gen,
+    defines: [
+      `swift-output=${gen}`,
+      `swift-test-output=${tests}`,
+      "swift-test-runner=native",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+      "package-shell=none",
+    ],
+  });
+  await Bun.write(`${out}/${label}.stdout.log`, result.stdout);
+  await Bun.write(`${out}/${label}.stderr.log`, result.stderr);
+  expect(result.exitCode, `${label}: ${result.stderr || result.stdout}`).toBe(0);
 }
 
 async function sourceList(base: string): Promise<Array<string>> {

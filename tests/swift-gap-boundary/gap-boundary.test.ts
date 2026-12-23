@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_GAP_BOUNDARY_OUT ?? `${root}/out/swift-gap-boundary/test-${crypto.randomUUID()}`;
@@ -6,15 +7,24 @@ const generated = `${out}/gen`;
 
 // Captured from the fixture's own history: with the current backend the archived
 
-async function run(command: string[], label: string): Promise<string> {
-  const result = Bun.spawnSync(command, { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const stdout = result.stdout.toString();
-  const stderr = result.stderr.toString();
-  await Bun.write(`${out}/${label}.stdout.log`, stdout);
-  await Bun.write(`${out}/${label}.stderr.log`, stderr);
+async function generate(outDir: string, testOutDir: string, label: string): Promise<void> {
+  const result = compileWithBrbr({
+    sourceRoots: [`${root}/samples`, `${root}/tests/swift-gap-boundary`],
+    packages: ["gap"],
+    target: "swift",
+    outDir,
+    defines: [
+      `swift-output=${outDir}`,
+      `swift-test-output=${testOutDir}`,
+      "swift-test-runner=native",
+      "runtime-import=@boring/runtime",
+      "runtime-emit=.",
+    ],
+  });
+  await Bun.write(`${out}/${label}.stdout.log`, result.stdout);
+  await Bun.write(`${out}/${label}.stderr.log`, result.stderr);
   await Bun.write(`${out}/${label}.status`, `${result.exitCode ?? 1}\n`);
-  expect(result.exitCode, `${label}: ${stderr || stdout}`).toBe(0);
-  return stdout;
+  expect(result.exitCode, `${label}: ${result.stderr || result.stdout}`).toBe(0);
 }
 
 test("archived gap.Gap counterexample generates and its Swift typechecks", async () => {
@@ -22,15 +32,9 @@ test("archived gap.Gap counterexample generates and its Swift typechecks", async
   expect(existingOutput.exitCode, `focused output directory already exists: ${out}`).toBe(1);
   await Bun.$`mkdir -p ${out}`;
 
-  await run(
-    ["haxe", "tests/swift-gap-boundary/swift.hxml", "-D", `swift-output=${generated}`, "-D", `swift-test-output=${out}/tests`],
-    "generate",
-  );
+  await generate(generated, `${out}/tests`, "generate");
   const repeated = `${out}/gen-repeat`;
-  await run(
-    ["haxe", "tests/swift-gap-boundary/swift.hxml", "-D", `swift-output=${repeated}`, "-D", `swift-test-output=${out}/tests-repeat`],
-    "generate-repeat",
-  );
+  await generate(repeated, `${out}/tests-repeat`, "generate-repeat");
   const firstFiles = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: generated }))).sort();
   const repeatedFiles = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: repeated }))).sort();
   expect(repeatedFiles).toEqual(firstFiles);
