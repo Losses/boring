@@ -461,4 +461,40 @@ class RustPlaceBorrow {
 		}
 		return !siblingMayMutateChainRoot(host, allArgs, argIndex, root.id, paramOffset, mutablePositions);
 	}
+
+	/**
+	 * True when `arg` is a non-null field read of a non-null Handle local
+	 * (e.g. `h.flat`, `h.tags`, `ctx.items`) and no sibling argument in the
+	 * same call may mutably borrow or mutate that Handle. Safe to emit a
+	 * direct borrow (`&h.borrow().flat`) without cloning via `__handle_read`.
+	 */
+	public static function canBorrowImmutableHandleFieldArg(
+		host:PlaceBorrowHost,
+		arg:Null<IrExpr>,
+		allArgs:Array<IrExpr>,
+		argIndex:Int,
+		paramOffset:Int,
+		mutablePositions:Null<Array<Int>>
+	):Bool {
+		if (arg == null || host.isNullType(arg.ty)) {
+			return false;
+		}
+		return switch (host.stripWrap(arg).kind) {
+			case EField(base, name, false) if (name != "length"):
+				switch (host.stripWrap(base).kind) {
+					case ELocal(v):
+						if (host.substIds.indexOf(v.id) >= 0
+							|| (host.optionNarrowingCount > 0 && host.narrowedSubject(base) != null)
+							|| host.isNullType(v.ty)
+							|| !isHandleType(host, v.ty)) {
+							return false;
+						}
+						!siblingMayMutateChainRoot(host, allArgs, argIndex, v.id, paramOffset, mutablePositions);
+					case _:
+						false;
+				}
+			case _:
+				false;
+		};
+	}
 }

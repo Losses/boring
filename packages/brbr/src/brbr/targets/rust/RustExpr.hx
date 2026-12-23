@@ -119,6 +119,13 @@ class RustExpr {
 	final sortedMapBuilderLocalIds:Array<Int>;
 	final closureBoxedIds:Array<Int>;
 	final bareClosureLocalIds:Array<Int>;
+	final nonEscapingClosureIds:Array<Int>;
+	var emittingNonEscapingClosure:Bool;
+	final hoistedStaticReadKeys:Array<String>;
+	final hoistedStaticReadNames:Array<String>;
+	final hoistedStaticReadCopy:Array<Bool>;
+	var staticReadCounter:Int;
+	var renderingBorrowOnlyStatic:Bool;
 	var vecCapHintVarId:Int;
 	var vecCapHintExpr:Null<String>;
 	final declRef:Array<Null<RustDecl>>;
@@ -194,6 +201,13 @@ class RustExpr {
 		this.widenedDynLocalIfaces = [];
 		this.closureBoxedIds = [];
 		this.bareClosureLocalIds = [];
+		this.nonEscapingClosureIds = [];
+		this.emittingNonEscapingClosure = false;
+		this.hoistedStaticReadKeys = [];
+		this.hoistedStaticReadNames = [];
+		this.hoistedStaticReadCopy = [];
+		this.staticReadCounter = 0;
+		this.renderingBorrowOnlyStatic = false;
 		this.vecCapHintVarId = -1;
 		this.vecCapHintExpr = null;
 	}
@@ -436,6 +450,13 @@ class RustExpr {
 		clearStringArray(widenedDynLocalIfaces);
 		clearIntArray(closureBoxedIds);
 		clearIntArray(bareClosureLocalIds);
+		clearIntArray(nonEscapingClosureIds);
+		emittingNonEscapingClosure = false;
+		clearStringArray(hoistedStaticReadKeys);
+		clearStringArray(hoistedStaticReadNames);
+		while (hoistedStaticReadCopy.length > 0) hoistedStaticReadCopy.pop();
+		staticReadCounter = 0;
+		renderingBorrowOnlyStatic = false;
 		vecCapHintVarId = -1;
 		vecCapHintExpr = null;
 		thisBindingName = "self";
@@ -709,7 +730,15 @@ class RustExpr {
 				if (currentReturnType != null && !isNullType(currentReturnType) && isNullLiteral(val)) {
 					return "unreachable!()";
 				}
+				var retHoists = collectHoistedStaticReads(val);
+				var retDecls:Array<String> = [];
+				if (retHoists.length > 0) {
+					retDecls = pushStaticReadHoists(retHoists);
+				}
 				var rendered = currentReturnType != null ? coerceExpr(val, currentReturnType) : emitExpr(val, false);
+				if (retHoists.length > 0) {
+					popStaticReadHoists(retHoists.length);
+				}
 				if (currentReturnType != null && !isNullType(currentReturnType) && (isFloatType(currentReturnType) || isIntType(currentReturnType))) {
 					var valInner = stripWrap(val);
 					var valTy = switch (valInner.kind) {
@@ -742,7 +771,12 @@ class RustExpr {
 						case _:
 					}
 				}
-				if (isFallible) "Ok(" + rendered + ")" else rendered;
+				var retFinal = if (retDecls.length > 0) {
+					retDecls.join("\n") + "\n" + rendered;
+				} else {
+					rendered;
+				};
+				if (isFallible) "Ok(" + (retDecls.length > 0 ? "{\n" + retFinal + "\n}" : retFinal) + ")" else retFinal;
 			case EVar(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _):
 				var lines = emitStmt(e);
 				lines.join("\n");
@@ -774,7 +808,15 @@ class RustExpr {
 				if (currentReturnType != null && !isNullType(currentReturnType) && isNullLiteral(e)) {
 					return "unreachable!()";
 				}
+				var tailHoists = collectHoistedStaticReads(e);
+				var tailDecls:Array<String> = [];
+				if (tailHoists.length > 0) {
+					tailDecls = pushStaticReadHoists(tailHoists);
+				}
 				var rendered = currentReturnType != null ? coerceExpr(e, currentReturnType) : emitExpr(e, false);
+				if (tailHoists.length > 0) {
+					popStaticReadHoists(tailHoists.length);
+				}
 				if (currentReturnType != null && !isNullType(currentReturnType) && (isFloatType(currentReturnType) || isIntType(currentReturnType))) {
 					var eInner = stripWrap(e);
 					var eTy = switch (eInner.kind) {
@@ -790,12 +832,32 @@ class RustExpr {
 						case _:
 					}
 				}
-				if (isFallible) "Ok(" + rendered + ")" else rendered;
+				var tailFinal = if (tailDecls.length > 0) {
+					tailDecls.join("\n") + "\n" + rendered;
+				} else {
+					rendered;
+				};
+				if (isFallible) "Ok(" + (tailDecls.length > 0 ? "{\n" + tailFinal + "\n}" : tailFinal) + ")" else tailFinal;
 		};
 	}
 
 	function emitStmt(e:IrExpr):Array<String> {
 		var node = stripWrap(e);
+		var stmtHoists:Array<{ key:String, cls:IrClassDecl, sf:IrField, staticName:String, isCopy:Bool }> = switch (node.kind) {
+			case EBlock(_) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | EIf(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _): [];
+			case _: collectHoistedStaticReads(node);
+		};
+		if (stmtHoists.length > 0) {
+			var hDecls = pushStaticReadHoists(stmtHoists);
+			var body = emitStmtInner(node);
+			popStaticReadHoists(stmtHoists.length);
+			return hDecls.concat(body);
+		}
+		return emitStmtInner(node);
+	}
+
+	function emitStmtInner(node:IrExpr):Array<String> {
+		var e = node;
 		return switch (node.kind) {
 			case EBlock(stmts):
 				var lines:Array<String> = [];
@@ -912,6 +974,17 @@ class RustExpr {
 							vecElemAliases.push({localId: v.id, arrExpr: arrExpr, idxExpr: idxExpr});
 						}
 					}
+				case _:
+			}
+		}
+		if (init != null && nonEscapingClosureIds.indexOf(v.id) >= 0) {
+			switch (stripWrap(init).kind) {
+				case EFunction(stackFunc):
+					var prevStack = emittingNonEscapingClosure;
+					emittingNonEscapingClosure = true;
+					var stackClosureText = emitClosure(stackFunc);
+					emittingNonEscapingClosure = prevStack;
+					return "let mut " + name + " = " + stackClosureText + ";";
 				case _:
 			}
 		}
@@ -1615,6 +1688,189 @@ class RustExpr {
 		};
 	}
 
+	function lookupHoistedStaticRead(key:String):Null<String> {
+		var i = hoistedStaticReadKeys.length - 1;
+		while (i >= 0) {
+			if (hoistedStaticReadKeys[i] == key) {
+				var name = hoistedStaticReadNames[i];
+				var needsClone = hoistedStaticReadCopy[i] && !renderingBorrowOnlyStatic && !renderingReadOnlyReceiver && !renderingMethodReceiver;
+				return needsClone ? name + ".clone()" : name;
+			}
+			i = i - 1;
+		}
+		return null;
+	}
+
+	function collectHoistedStaticReads(root:IrExpr):Array<{ key:String, cls:IrClassDecl, sf:IrField, staticName:String, isCopy:Bool }> {
+		var keys:Array<String> = [];
+		var counts:Array<Int> = [];
+		var clsList:Array<IrClassDecl> = [];
+		var sfList:Array<IrField> = [];
+		var staticNames:Array<String> = [];
+		var copyFlags:Array<Bool> = [];
+		var writtenKeys:Array<String> = [];
+		function recordWrite(lhs:IrExpr):Void {
+			switch (stripWrap(lhs).kind) {
+				case EField(t, fn, true):
+					switch (stripWrap(t).kind) {
+						case ETypeExpr(fullName):
+							var wk = fullName + "::" + fn;
+							if (writtenKeys.indexOf(wk) < 0) writtenKeys.push(wk);
+						case _:
+					}
+				case _:
+			}
+		}
+		function walkRead(node:IrExpr):Void {
+			var n = stripWrap(node);
+			switch (n.kind) {
+				case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_) | EIf(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _):
+					return;
+				case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
+					recordWrite(lhs);
+					walkRead(rhs);
+					return;
+				case EField(target, fieldName, true):
+					var fullName:Null<String> = switch (stripWrap(target).kind) {
+						case ETypeExpr(fn): fn;
+						case _: null;
+					};
+					if (fullName == null) {
+						switch (IrQueries.follow(target.ty, symtab)) {
+							case TTypeRef(_):
+								var trc = classOfType(target.ty);
+								if (trc != null) fullName = trc.fullName;
+							case _:
+						}
+					}
+					if (fullName != null) {
+						var cls = symtab.findClass(fullName);
+						if (cls != null) {
+							var sf = findStaticField(cls, fieldName);
+							if (sf != null) {
+								switch (sf.kind) {
+									case IFKVar(_, isConst):
+										var staticName = RustImports.toScreamingSnakeCase(cls.name + "_" + fieldName);
+										var isFn = switch (view.follow(sf.ty)) {
+											case TFn(_, _): true;
+											default: false;
+										};
+										var isConstArr = switch (view.follow(sf.ty)) {
+											case TClass(fn, _) if (fn == "Array" || fn == "Map" || fn == "EReg"): true;
+											default: false;
+										};
+										if (!(isConst && sf.init != null && !isFn && !isConstArr && (declRef[0] == null || declRef[0].isRustConstSafeStaticVar(sf)))) {
+											var readExpr = declRef[0] != null ? declRef[0].staticFieldReadExpr(cls, sf, staticName, false) : "";
+											if (StringTools.startsWith(readExpr, staticName + ".with(") || readExpr.indexOf(staticName + ".lock()") >= 0) {
+												var key = cls.fullName + "::" + fieldName;
+												var idx = keys.indexOf(key);
+												if (idx >= 0) {
+													counts[idx] = counts[idx] + 1;
+												} else {
+													keys.push(key);
+													counts.push(1);
+													clsList.push(cls);
+													sfList.push(sf);
+													staticNames.push(staticName);
+													copyFlags.push(isTypeCopy(sf.ty) && !RustDecl.isNullBackedPlainClassStatic(sf, types.of(sf.ty)));
+												}
+											}
+										}
+									case IFKMethod(_):
+								}
+							}
+						}
+						return;
+					}
+					walkRead(target);
+					return;
+				case ECall(callee, args):
+					walkRead(callee);
+					for (a in args) walkRead(a);
+					return;
+				case ENew(_, _, args):
+					for (a in args) walkRead(a);
+					return;
+				case EBinOp(_, lhs, rhs):
+					walkRead(lhs);
+					walkRead(rhs);
+					return;
+				case EUnOp(_, _, op):
+					walkRead(op);
+					return;
+				case EField(target, _, false):
+					walkRead(target);
+					return;
+				case EArray(arr, idx):
+					walkRead(arr);
+					walkRead(idx);
+					return;
+				case ECast(inner, _, _):
+					walkRead(inner);
+					return;
+				case EReturn(val):
+					if (val != null) walkRead(val);
+					return;
+				case EVar(_, init):
+					if (init != null) walkRead(init);
+					return;
+				case EArrayDecl(elems):
+					for (el in elems) walkRead(el);
+					return;
+				case EObjectDecl(_, fields):
+					for (f in fields) walkRead(f.expr);
+					return;
+				case _:
+			}
+		}
+		walkRead(root);
+		var result:Array<{ key:String, cls:IrClassDecl, sf:IrField, staticName:String, isCopy:Bool }> = [];
+		var i = 0;
+		while (i < keys.length) {
+			if (counts[i] >= 2 && writtenKeys.indexOf(keys[i]) < 0 && hoistedStaticReadKeys.indexOf(keys[i]) < 0) {
+				result.push({
+					key: keys[i],
+					cls: clsList[i],
+					sf: sfList[i],
+					staticName: staticNames[i],
+					isCopy: copyFlags[i]
+				});
+			}
+			i = i + 1;
+		}
+		return result;
+	}
+
+	function pushStaticReadHoists(hoists:Array<{ key:String, cls:IrClassDecl, sf:IrField, staticName:String, isCopy:Bool }>):Array<String> {
+		var decls:Array<String> = [];
+		for (h in hoists) {
+			var name = staticReadCounter == 0 ? "__static_read" : "__static_read" + Std.string(staticReadCounter + 1);
+			staticReadCounter = staticReadCounter + 1;
+			var modName = types.moduleOf(h.cls.fullName);
+			if (modName.length > 0 && modName != imports.selfModule) {
+				imports.requireType(modName, h.staticName);
+			}
+			var readExpr = declRef[0] != null
+				? declRef[0].staticFieldReadExpr(h.cls, h.sf, h.staticName, false)
+				: "({ let __g = " + h.staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
+			decls.push("let " + name + " = { " + readExpr + " };");
+			hoistedStaticReadKeys.push(h.key);
+			hoistedStaticReadNames.push(name);
+			hoistedStaticReadCopy.push(!h.isCopy);
+		}
+		return decls;
+	}
+
+	function popStaticReadHoists(count:Int):Void {
+		var i = 0;
+		while (i < count) {
+			hoistedStaticReadKeys.pop();
+			hoistedStaticReadNames.pop();
+			hoistedStaticReadCopy.pop();
+			i = i + 1;
+		}
+	}
+
 	function emitWhile(cond:IrExpr, body:IrExpr, isDoWhile:Bool):String {
 		if (!isDoWhile) {
 			switch (stripWrap(cond).kind) {
@@ -1650,6 +1906,13 @@ class RustExpr {
 			case EConst(ICBool(true)):
 				return "loop {\n" + indentLines(bodyLines, "    ") + "\n}";
 			case _:
+		}
+		var condHoists = collectHoistedStaticReads(cond);
+		if (condHoists.length > 0) {
+			var condDecls = pushStaticReadHoists(condHoists);
+			var condText = emitCondition(cond);
+			popStaticReadHoists(condHoists.length);
+			return "while { " + condDecls.join(" ") + " " + condText + " } {\n" + indentLines(bodyLines, "    ") + "\n}";
 		}
 		var condText = emitCondition(cond);
 		return "while " + condText + " {\n" + indentLines(bodyLines, "    ") + "\n}";
@@ -3078,13 +3341,13 @@ class RustExpr {
 												}
 												return "*" + staticName + ".lock().unwrap_or_else(|e| e.into_inner()) = " + rhsText;
 											}
-											if (StringTools.startsWith(readExpr, staticName + ".with(|__v| __v.borrow().clone())")) {
+											if (StringTools.startsWith(readExpr, staticName + ".with(|__ta| __ta.borrow().clone())")) {
 												var sfTypeStr = types.of(sf.ty);
 												var isNullBacked = RustDecl.isNullBackedPlainClassStatic(sf, sfTypeStr);
 												if (isNullBacked && !StringTools.startsWith(rhsText, "Some(") && rhsText != "None") {
 													rhsText = "Some(" + rhsText + ")";
 												}
-												return staticName + ".with(|__v| *__v.borrow_mut() = " + rhsText + ")";
+												return "{ let __rhs_value = " + rhsText + "; " + staticName + ".with(|c| *c.borrow_mut() = __rhs_value); }";
 											}
 										}
 									case IFKMethod(_):
@@ -3529,9 +3792,18 @@ class RustExpr {
 				return false;
 			case ELocal(lv):
 				return isNullType(lv.ty) || optionLocalIds.indexOf(lv.id) >= 0;
-			case EField(target, _, true):
+			case EField(target, fieldName, true):
 				return switch (stripWrap(target).kind) {
 					case ETypeExpr(fn) if (symtab.findEnum(fn) != null): false;
+					case ETypeExpr(fn):
+						var sCls = symtab.findClass(fn);
+						if (sCls != null) {
+							var sf = findStaticField(sCls, fieldName);
+							if (sf != null && RustDecl.isNullBackedPlainClassStatic(sf, types.of(sf.ty))) {
+								return true;
+							}
+						}
+						isNullType(e.ty);
 					case _: isNullType(e.ty);
 				};
 			case ECall(callee, _):
@@ -3701,6 +3973,10 @@ class RustExpr {
 									if (modName.length > 0 && modName != imports.selfModule) {
 										imports.requireType(modName, staticName);
 									}
+									var hoistedRead = lookupHoistedStaticRead(cls.fullName + "::" + fieldName);
+									if (hoistedRead != null && !renderingAssignTargetReceiver) {
+										return hoistedRead;
+									}
 									if (declRef[0] != null) {
 										return declRef[0].staticFieldReadExpr(cls, sf, staticName, renderingAssignTargetReceiver);
 									}
@@ -3746,6 +4022,10 @@ class RustExpr {
 								if (modName.length > 0 && modName != imports.selfModule) {
 									imports.requireType(modName, staticName);
 								}
+								var hoistedTrRead = lookupHoistedStaticRead(trCls.fullName + "::" + fieldName);
+								if (hoistedTrRead != null && !renderingAssignTargetReceiver) {
+									return hoistedTrRead;
+								}
 								if (declRef[0] != null) {
 									return declRef[0].staticFieldReadExpr(trCls, trSf, staticName, renderingAssignTargetReceiver);
 								}
@@ -3759,7 +4039,12 @@ class RustExpr {
 				}
 			case _:
 		}
+		var prevBorrowOnlyStatic = renderingBorrowOnlyStatic;
+		if (!renderingAssignTargetReceiver) {
+			renderingBorrowOnlyStatic = true;
+		}
 		var targetText = emitExpr(target, false);
+		renderingBorrowOnlyStatic = prevBorrowOnlyStatic;
 		var elemCloneStripped = false;
 		var wasBorrowCloneWrapped = false;
 		if (!renderingAssignTargetReceiver && !isBorrowedHandleExpr(target) && !isNullType(target.ty)) {
@@ -4985,7 +5270,12 @@ class RustExpr {
 					}
 				}
 				if (argText == null) {
-					argText = coerceCallArg(argExpr, p.ty, isMutParam, false, isStructMutParam, argDefault, isOptVecRefParam, isStructRefParam, isEscapingRoArrayParam);
+					var handleBorrowMutPos = (decl != null && decl.ownership != null && cls != null && cf != null)
+						? decl.ownership.mutableParamPositions(cf, cls, isStaticCall)
+						: null;
+					var allowHandleFieldBorrow = !isMutParam && !isStructMutParam
+						&& RustPlaceBorrow.canBorrowImmutableHandleFieldArg(placeBorrowHost(), argExpr, args, i, isStaticCall ? 0 : 1, handleBorrowMutPos);
+					argText = coerceCallArg(argExpr, p.ty, isMutParam, false, isStructMutParam, argDefault, isOptVecRefParam, isStructRefParam, isEscapingRoArrayParam, allowHandleFieldBorrow);
 					if (isOptVecRefParam) {
 						if (StringTools.startsWith(argText, "Some(") && !StringTools.startsWith(argText, "Some(&")) {
 							argText = "Some(&" + argText.substr(5);
@@ -4993,7 +5283,7 @@ class RustExpr {
 							argText = argText + ".as_deref()";
 						}
 					} else if (isStructRefParam && !StringTools.startsWith(argText, "&")) {
-						argText = "&" + argText;
+						argText = "&" + (allowHandleFieldBorrow ? stripBorrowCloneWrap(argText) : argText);
 					} else if (!mutated && argText == "self" && inValueTypeMethod && !isNullType(p.ty) && !isTypeCopy(p.ty)) {
 						argText = "self.clone()";
 					}
@@ -5291,7 +5581,7 @@ class RustExpr {
 		return n == "Array" || n == "std.ReadOnlyArray" || n == "ReadOnlyArray" || n == "std.ReadOnlyArrayImpl";
 	}
 
-	function coerceCallArg(arg:IrExpr, paramTy:IrType, isMutParam:Bool = false, isClosureArg:Bool = false, isStructMutParam:Bool = false, defaultOverride:Null<String> = null, isOptVecRefParam:Bool = false, isStructRefParam:Bool = false, isEscapingRoArrayParam:Bool = false):String {
+	function coerceCallArg(arg:IrExpr, paramTy:IrType, isMutParam:Bool = false, isClosureArg:Bool = false, isStructMutParam:Bool = false, defaultOverride:Null<String> = null, isOptVecRefParam:Bool = false, isStructRefParam:Bool = false, isEscapingRoArrayParam:Bool = false, allowHandleFieldBorrow:Bool = false):String {
 		var needsMutFieldArg = (isMutParam || isStructMutParam) && !isNullType(paramTy) && !isOptionExpr(arg) && switch (stripWrap(arg).kind) {
 			case EField(_, _, false): true;
 			case EArray(_, _): true;
@@ -5458,7 +5748,10 @@ class RustExpr {
 				};
 				var isStaticConstStr = !unwrappedOption && isStaticConstStrExpr(arg);
 				if (!isArgLocalParam && !isStaticConstStr) {
-					return "(" + text + ").as_ustr()";
+					var strBorrowed = allowHandleFieldBorrow ? stripBorrowCloneWrap(text) : text;
+					return allowHandleFieldBorrow && strBorrowed != text
+						? strBorrowed + ".as_ustr()"
+						: "(" + text + ").as_ustr()";
 				}
 			}
 		}
@@ -5602,7 +5895,8 @@ class RustExpr {
 				if (unwrappedOption && !isMutParam && text.indexOf("Some(__v) => __v.clone()") >= 0) {
 					return "&" + StringTools.replace(text, "Some(__v) => __v.clone()", "Some(__v) => __v.to_vec()");
 				}
-				return (isMutParam ? "&mut " : "&") + text;
+				var arrBorrowed = (allowHandleFieldBorrow && !isMutParam) ? stripBorrowCloneWrap(text) : text;
+				return (isMutParam ? "&mut " : "&") + arrBorrowed;
 			}
 		}
 		if (isReadOnlyArrayType(pFollow) && !isNullType(paramTy) && isArrayType(aInnerFollow)) {
@@ -5611,7 +5905,8 @@ class RustExpr {
 				case _: false;
 			};
 			if (!isArgLocalArrParam && !StringTools.startsWith(text, "&")) {
-				return "&" + text;
+				var roBorrowed = allowHandleFieldBorrow ? stripBorrowCloneWrap(text) : text;
+				return "&" + roBorrowed;
 			}
 		}
 		if (isReadOnlyArrayType(pFollow) && isStaticConstSliceExpr(arg)) {
@@ -6855,7 +7150,7 @@ class RustExpr {
 				}
 			});
 		}
-		var useMove = !hasMutatedFree;
+		var useMove = !emittingNonEscapingClosure && !hasMutatedFree;
 		var preamble:Array<String> = [];
 		var innerBindings:Array<String> = [];
 		var removedParamIds:Array<Int> = [];
@@ -8855,6 +9150,165 @@ class RustExpr {
 		};
 	}
 
+	function detectNonEscapingClosures(stmts:Array<IrExpr>):Array<Int> {
+		var added:Array<Int> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var st = stripWrap(stmts[i]);
+			switch (st.kind) {
+				case EVar(v, init) if (init != null && !isNullType(v.ty) && closureBoxedIds.indexOf(v.id) < 0 && nonEscapingClosureIds.indexOf(v.id) < 0):
+					switch (stripWrap(init).kind) {
+						case EFunction(func):
+							if (func.body != null && exprMentionsLocal(func.body, v.id)) {
+								i = i + 1;
+								continue;
+							}
+							var escapes = false;
+							var callCount = 0;
+							function checkUse(node:IrExpr, inCalleePos:Bool, inNestedFn:Bool):Void {
+								if (escapes) return;
+								var n = stripWrap(node);
+								switch (n.kind) {
+									case ELocal(lv) if (lv.id == v.id):
+										if (inNestedFn || !inCalleePos) {
+											escapes = true;
+										} else {
+											callCount = callCount + 1;
+										}
+									case ECall(callee, cArgs):
+										checkUse(callee, true, inNestedFn);
+										for (ca in cArgs) checkUse(ca, false, inNestedFn);
+									case EFunction(innerFn):
+										if (innerFn.body != null) checkUse(innerFn.body, false, true);
+									case EBinOp(_, l, r):
+										checkUse(l, false, inNestedFn);
+										checkUse(r, false, inNestedFn);
+									case EUnOp(_, _, op):
+										checkUse(op, false, inNestedFn);
+									case EField(t, _, _):
+										checkUse(t, false, inNestedFn);
+									case EArray(a, idx):
+										checkUse(a, false, inNestedFn);
+										checkUse(idx, false, inNestedFn);
+									case EBlock(bs):
+										for (b in bs) checkUse(b, false, inNestedFn);
+									case EIf(c, t, e):
+										checkUse(c, false, inNestedFn);
+										checkUse(t, false, inNestedFn);
+										if (e != null) checkUse(e, false, inNestedFn);
+									case EWhile(c, b, _):
+										checkUse(c, false, inNestedFn);
+										checkUse(b, false, inNestedFn);
+									case ERangeFor(_, s, e, b):
+										checkUse(s, false, inNestedFn);
+										checkUse(e, false, inNestedFn);
+										checkUse(b, false, inNestedFn);
+									case ESwitch(subj, cases, def, _):
+										checkUse(subj, false, inNestedFn);
+										for (cs in cases) {
+											for (cv in cs.values) checkUse(cv, false, inNestedFn);
+											checkUse(cs.body, false, inNestedFn);
+										}
+										if (def != null) checkUse(def, false, inNestedFn);
+									case ETry(body, catches):
+										checkUse(body, false, inNestedFn);
+										for (c in catches) checkUse(c.body, false, inNestedFn);
+									case EReturn(rv):
+										if (rv != null) checkUse(rv, false, inNestedFn);
+									case EThrow(tv):
+										checkUse(tv, false, inNestedFn);
+									case ECast(inner, _, _):
+										checkUse(inner, false, inNestedFn);
+									case EVar(_, vi):
+										if (vi != null) checkUse(vi, false, inNestedFn);
+									case EArrayDecl(els):
+										for (el in els) checkUse(el, false, inNestedFn);
+									case EObjectDecl(_, flds):
+										for (fl in flds) checkUse(fl.expr, false, inNestedFn);
+									case ENew(_, _, nArgs):
+										for (na in nArgs) checkUse(na, false, inNestedFn);
+									case EEnumIndex(ei) | EEnumParameter(ei, _, _, _):
+										checkUse(ei, false, inNestedFn);
+									case _:
+								}
+							}
+							var j = 0;
+							while (j < stmts.length && !escapes) {
+								if (j != i) {
+									checkUse(stmts[j], false, false);
+								}
+								j = j + 1;
+							}
+							if (!escapes && callCount > 0) {
+								var boundIds:Array<Int> = [v.id];
+								for (a in func.args) boundIds.push(a.id);
+								var freeIds:Array<Int> = [];
+								if (func.body != null) {
+									walkExpr(func.body, function(e) {
+										switch (e.kind) {
+											case EVar(bv, _): if (boundIds.indexOf(bv.id) < 0) boundIds.push(bv.id);
+											case ERangeFor(iv, _, _, _): if (boundIds.indexOf(iv.id) < 0) boundIds.push(iv.id);
+											case ETry(_, cs): for (c in cs) if (boundIds.indexOf(c.local.id) < 0) boundIds.push(c.local.id);
+											case EFunction(inf): for (ia in inf.args) if (boundIds.indexOf(ia.id) < 0) boundIds.push(ia.id);
+											case _:
+										}
+									});
+									walkExpr(func.body, function(e) {
+										switch (e.kind) {
+											case ELocal(lv):
+												if (boundIds.indexOf(lv.id) < 0 && freeIds.indexOf(lv.id) < 0) {
+													freeIds.push(lv.id);
+												}
+											case _:
+										}
+									});
+								}
+								var freeMutatedAfter = false;
+								var k = i + 1;
+								while (k < stmts.length && !freeMutatedAfter) {
+									walkExpr(stmts[k], function(e) {
+										if (freeMutatedAfter) return;
+										switch (e.kind) {
+											case EBinOp(BOAssign | BOAssignOp(_), lhs, _):
+												var rid = rootLocalId(lhs);
+												if (rid >= 0 && freeIds.indexOf(rid) >= 0) freeMutatedAfter = true;
+											case EUnOp(UOIncrement | UODecrement, _, op):
+												var rid = rootLocalId(op);
+												if (rid >= 0 && freeIds.indexOf(rid) >= 0) freeMutatedAfter = true;
+											case ECall(callee, _):
+												switch (stripWrap(callee).kind) {
+													case EField(subj, mn, false):
+														if (mn == "push" || mn == "pop" || mn == "shift" || mn == "unshift"
+															|| mn == "reverse" || mn == "insert" || mn == "remove" || mn == "sort"
+															|| mn == "resize" || mn == "splice" || mn == "add" || mn == "addChar"
+															|| mn == "addSub" || mn == "clear" || mn == "set") {
+															var rid = rootLocalId(subj);
+															if (rid >= 0 && freeIds.indexOf(rid) >= 0) freeMutatedAfter = true;
+														}
+													case _:
+												}
+											case _:
+										}
+									});
+									k = k + 1;
+								}
+								if (!freeMutatedAfter) {
+									nonEscapingClosureIds.push(v.id);
+									if (bareClosureLocalIds.indexOf(v.id) < 0) {
+										bareClosureLocalIds.push(v.id);
+									}
+									added.push(v.id);
+								}
+							}
+						case _:
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		return added;
+	}
+
 	function emitBlockLines(body:IrExpr, allowTailExpr:Bool, expectedTy:Null<IrType> = null):Array<String> {
 		var stmts = switch (body.kind) {
 			case EBlock(list): list;
@@ -8865,6 +9319,7 @@ class RustExpr {
 			return [groupBy];
 		}
 		var savedMoved = lastUseMoveIds.copy();
+		var addedStackClosures = detectNonEscapingClosures(stmts);
 		var blockLocalIds:Array<Int> = [];
 		var lastMentionIdx:Array<brbr.targets.rust.RustLivenessMove.IntIntEntry> = [];
 		var si = 0;
@@ -8940,6 +9395,15 @@ class RustExpr {
 			if (isLast && allowTailExpr) {
 				var tail = stmts[i];
 				var tailNode = stripWrap(tail);
+				var blkTailHoists:Array<{ key:String, cls:IrClassDecl, sf:IrField, staticName:String, isCopy:Bool }> = switch (tailNode.kind) {
+					case EBlock(_) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | EIf(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _): [];
+					case _: collectHoistedStaticReads(tailNode);
+				};
+				var blkTailDecls:Array<String> = [];
+				if (blkTailHoists.length > 0) {
+					blkTailDecls = pushStaticReadHoists(blkTailHoists);
+					for (hd in blkTailDecls) out.push(hd);
+				}
 				var tailText = if (expectedTy != null) {
 					switch (tailNode.kind) {
 						case EIf(c, t, e): emitIf(c, t, e, false, expectedTy);
@@ -8949,6 +9413,9 @@ class RustExpr {
 				} else {
 					emitExpr(tail, false);
 				};
+				if (blkTailHoists.length > 0) {
+					popStaticReadHoists(blkTailHoists.length);
+				}
 				out.push(tailText);
 			} else {
 				for (l in emitStmt(stmts[i])) {
@@ -8958,6 +9425,10 @@ class RustExpr {
 			vecCapHintVarId = savedCapId;
 			vecCapHintExpr = savedCapExpr;
 			i = i + 1;
+		}
+		for (scId in addedStackClosures) {
+			nonEscapingClosureIds.remove(scId);
+			bareClosureLocalIds.remove(scId);
 		}
 		while (lastUseMoveIds.length > 0) lastUseMoveIds.pop();
 		for (m in savedMoved) lastUseMoveIds.push(m);

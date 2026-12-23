@@ -2719,9 +2719,9 @@ class RustDecl {
 				}
 			case ThreadAffine:
 				if (handleBacked && v.isFinal) {
-					staticName + ".with(|__v| __v.clone())";
+					staticName + ".with(|__ta| __ta.clone())";
 				} else {
-					staticName + ".with(|__v| __v.borrow().clone())";
+					staticName + ".with(|__ta| __ta.borrow().clone())";
 				}
 			case ThreadSafeShared:
 				if (forMutReceiver) {
