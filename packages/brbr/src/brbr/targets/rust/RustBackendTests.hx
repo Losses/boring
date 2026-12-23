@@ -68,6 +68,7 @@ class RustBackendTests {
 		testInterfaceDefaultEnumCreateNullVariantAndOptionIfWrapping();
 		testWrappingIntMathOptionIfBranchesAndUtf16Surrogates();
 		testStringBufUtf16SharedBuildersAndPass6Fixes();
+		testAnonVecProjectionSkipsArrayDeclAndUnwrapsOption();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -197,7 +198,7 @@ class RustBackendTests {
 		name:String,
 		args:Array<IrVar>,
 		retTy:IrType,
-		body:IrExpr,
+		body:Null<IrExpr>,
 		isStatic:Bool = false,
 		isPublic:Bool = true
 	):IrField {
@@ -1657,5 +1658,50 @@ class RustBackendTests {
 		// 7. Zero unwrap/expect in emitted Pass 6 expressions
 		var combined = addCharOut + addStrOut + toStrOut + minOut + maxOut + fmtFloat;
 		assert(combined.indexOf(".unwrap(") < 0 && combined.indexOf(".expect(") < 0, "Pass 6 emitted snippets contain zero unwrap/expect");
+	}
+
+	static function testAnonVecProjectionSkipsArrayDeclAndUnwrapsOption():Void {
+		var prog = emptyProgram([]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.AnonVecProj", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		var fnArgTypedef = TTypedef(1, "brbr.ir.IrFnArg", [], TAnon(1, [
+			{name: "name", ty: TString, isOptional: false, isFinal: false},
+			{name: "ty", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "isOptional", ty: TBool, isOptional: false, isFinal: false}
+		]));
+		var anonTarget = TAnon(2, [
+			{name: "ty", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "isOptional", ty: TBool, isOptional: false, isFinal: false}
+		]);
+		var rawArrAnon = TAnon(3, [
+			{name: "name", ty: TString, isOptional: false, isFinal: false},
+			{name: "ty", ty: TInt(32), isOptional: false, isFinal: false},
+			{name: "isOptional", ty: TBool, isOptional: false, isFinal: false}
+		]);
+
+		// 1. EArrayDecl passed to Vec<IrFnArg> must NOT emit double .iter().map() or leading &
+		var arrDeclExpr = mkExpr(EArrayDecl([
+			mkExpr(EObjectDecl(3, [
+				{name: "name", expr: mkExpr(EConst(ICString("a")), TString), span: span(0, 1)},
+				{name: "ty", expr: mkExpr(EConst(ICInt(1)), TInt(32)), span: span(0, 1)},
+				{name: "isOptional", expr: mkExpr(EConst(ICBool(false)), TBool), span: span(0, 1)}
+			]), rawArrAnon)
+		]), TClass("Array", [rawArrAnon]));
+		var fnArgArrTy = TClass("Array", [fnArgTypedef]);
+		var arrDeclCoerced = expr.tryCoerceAnonStruct(arrDeclExpr, fnArgArrTy, "vec![]", false);
+		assert(arrDeclCoerced == null, "EArrayDecl skips Vec<AnonStruct> re-projection");
+
+		// 2. Option<Vec<IrFnArg>> passed to &Vec<AnonStruct> unwraps Option before .iter().map()
+		var optParam = mkVar(990, "paramArgs", TNull(fnArgArrTy));
+		var optParamExpr = mkExpr(ELocal(optParam), TNull(fnArgArrTy));
+		var targetArrAnonTy = TClass("Array", [anonTarget]);
+		var optCoerced = expr.tryCoerceAnonStruct(optParamExpr, targetArrAnonTy, "param_args", true);
+		assert(optCoerced != null && contains(optCoerced, "match &param_args") && contains(optCoerced, ".as_slice()") && contains(optCoerced, ".iter().map("), "Option<Vec<T>> unwraps before anon projection: " + Std.string(optCoerced));
+		assert(optCoerced != null && optCoerced.indexOf(".unwrap(") < 0 && optCoerced.indexOf(".expect(") < 0, "anon projection avoids unwrap/expect");
 	}
 }

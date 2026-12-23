@@ -6,6 +6,7 @@ import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
 import bir.IrModule.IrSymtab;
+import bir.IrAst.IrTypeDecl;
 import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrFnArg;
@@ -42,7 +43,13 @@ class RustType {
 	final directEnumCycleCache:Array<BoolCacheEntry>;
 	final directEnumReachCache:Array<BoolCacheEntry>;
 	final enumHashCache:Array<BoolCacheEntry>;
+	final enumHashWithFloatCache:Array<BoolCacheEntry>;
 	final recordHashWithFloatCache:Array<BoolCacheEntry>;
+	final enumEqCache:Array<BoolCacheEntry>;
+	final recordEqCache:Array<BoolCacheEntry>;
+	final recordPartialEqCache:Array<BoolCacheEntry>;
+	var collidingEnumShortNamesBuilt:Bool;
+	final collidingEnumShortNames:Array<String>;
 
 	final exceptionPayloads:Array<ExceptionPayloadEntry>;
 	final messageOnlyExceptions:Array<String>;
@@ -58,7 +65,13 @@ class RustType {
 		this.directEnumCycleCache = [];
 		this.directEnumReachCache = [];
 		this.enumHashCache = [];
+		this.enumHashWithFloatCache = [];
 		this.recordHashWithFloatCache = [];
+		this.enumEqCache = [];
+		this.recordEqCache = [];
+		this.recordPartialEqCache = [];
+		this.collidingEnumShortNamesBuilt = false;
+		this.collidingEnumShortNames = [];
 
 		this.exceptionPayloads = [];
 		this.messageOnlyExceptions = [];
@@ -862,12 +875,17 @@ class RustType {
 
 	function recordFieldsAllPartialEq(cls:IrClassDecl, visiting:Array<String>):Bool {
 		var key = cls.fullName;
+		var cached:Null<Bool> = getBoolCache(recordPartialEqCache, key);
+		if (cached != null) {
+			return cached;
+		}
 		if (visiting.indexOf(key) >= 0) {
 			return true;
 		}
 		if (visiting.length > 8) {
 			return false;
 		}
+		var wasEmpty = visiting.length == 0;
 		visiting.push(key);
 		var all = true;
 		var i = 0;
@@ -884,6 +902,9 @@ class RustType {
 			i = i + 1;
 		}
 		visiting.pop();
+		if (!all || wasEmpty) {
+			setBoolCache(recordPartialEqCache, key, all);
+		}
 		return all;
 	}
 
@@ -929,8 +950,13 @@ class RustType {
 					false;
 				}
 			case TEnum(fullName, _):
-				var en = view.getEnum(fullName);
-				en != null && enumAllHash(en, visiting, false, false);
+				var cachedEnum:Null<Bool> = getBoolCache(enumHashCache, "enum:" + fullName);
+				if (cachedEnum != null) {
+					cachedEnum;
+				} else {
+					var en = view.getEnum(fullName);
+					en != null && enumAllHash(en, visiting, false, false);
+				}
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
@@ -961,13 +987,40 @@ class RustType {
 		};
 	}
 
-	function enumAllHash(en:IrEnumDecl, visiting:Array<String>, withFloat:Bool, allowFloatDirect:Bool):Bool {
-		var key = "enum:" + en.fullName;
-		if (!withFloat) {
-			var cached = getBoolCache(enumHashCache, key);
-			if (cached != null) {
-				return cached;
+	public function hasCollidingEnumShortName(shortName:String):Bool {
+		if (!collidingEnumShortNamesBuilt) {
+			collidingEnumShortNamesBuilt = true;
+			var seen:Array<String> = [];
+			var i = 0;
+			while (i < view.symtab.entries.length) {
+				var entry = view.symtab.entries[i];
+				switch (entry.decl) {
+					case IDEnum(_):
+						var sn = shortNameOf(entry.fullName);
+						if (seen.indexOf(sn) >= 0) {
+							if (collidingEnumShortNames.indexOf(sn) < 0) {
+								collidingEnumShortNames.push(sn);
+							}
+						} else {
+							seen.push(sn);
+						}
+					default:
+				}
+				i = i + 1;
 			}
+		}
+		return collidingEnumShortNames.indexOf(shortName) >= 0;
+	}
+
+	function enumAllHash(en:IrEnumDecl, visiting:Array<String>, withFloat:Bool, allowFloatDirect:Bool):Bool {
+		var key = withFloat
+			? ("enum:" + en.fullName + (allowFloatDirect ? ":1" : ":0"))
+			: ("enum:" + en.fullName);
+		var cached:Null<Bool> = withFloat
+			? getBoolCache(enumHashWithFloatCache, key)
+			: getBoolCache(enumHashCache, key);
+		if (cached != null) {
+			return cached;
 		}
 		if (visiting.indexOf(key) >= 0) {
 			return true;
@@ -995,8 +1048,12 @@ class RustType {
 			ci = ci + 1;
 		}
 		visiting.pop();
-		if (!withFloat && (!all || wasEmpty)) {
-			setBoolCache(enumHashCache, key, all);
+		if (!all || wasEmpty) {
+			if (withFloat) {
+				setBoolCache(enumHashWithFloatCache, key, all);
+			} else {
+				setBoolCache(enumHashCache, key, all);
+			}
 		}
 		return all;
 	}
@@ -1045,8 +1102,13 @@ class RustType {
 					false;
 				}
 			case TEnum(fullName, _):
-				var en = view.getEnum(fullName);
-				en != null && enumAllEq(en, visiting);
+				var cachedEq:Null<Bool> = getBoolCache(enumEqCache, fullName);
+				if (cachedEq != null) {
+					cachedEq;
+				} else {
+					var en = view.getEnum(fullName);
+					en != null && enumAllEq(en, visiting);
+				}
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;
@@ -1079,12 +1141,17 @@ class RustType {
 
 	function enumAllEq(en:IrEnumDecl, visiting:Array<String>):Bool {
 		var key = en.fullName;
+		var cached:Null<Bool> = getBoolCache(enumEqCache, key);
+		if (cached != null) {
+			return cached;
+		}
 		if (visiting.indexOf(key) >= 0) {
 			return true;
 		}
 		if (visiting.length > 8) {
 			return false;
 		}
+		var wasEmpty = visiting.length == 0;
 		visiting.push(key);
 		var all = true;
 		var ci = 0;
@@ -1104,17 +1171,25 @@ class RustType {
 			ci = ci + 1;
 		}
 		visiting.pop();
+		if (!all || wasEmpty) {
+			setBoolCache(enumEqCache, key, all);
+		}
 		return all;
 	}
 
 	function recordFieldsAllEq(cls:IrClassDecl, visiting:Array<String>):Bool {
 		var key = cls.fullName;
+		var cached:Null<Bool> = getBoolCache(recordEqCache, key);
+		if (cached != null) {
+			return cached;
+		}
 		if (visiting.indexOf(key) >= 0) {
 			return true;
 		}
 		if (visiting.length > 8) {
 			return false;
 		}
+		var wasEmpty = visiting.length == 0;
 		visiting.push(key);
 		var all = true;
 		var i = 0;
@@ -1131,6 +1206,9 @@ class RustType {
 			i = i + 1;
 		}
 		visiting.pop();
+		if (!all || wasEmpty) {
+			setBoolCache(recordEqCache, key, all);
+		}
 		return all;
 	}
 
@@ -1232,8 +1310,13 @@ class RustType {
 					false;
 				}
 			case TEnum(fullName, _):
-				var en = view.getEnum(fullName);
-				en != null && enumAllHash(en, visiting, true, true);
+				var cachedHwF:Null<Bool> = getBoolCache(enumHashWithFloatCache, "enum:" + fullName + ":1");
+				if (cachedHwF != null) {
+					cachedHwF;
+				} else {
+					var en = view.getEnum(fullName);
+					en != null && enumAllHash(en, visiting, true, true);
+				}
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					true;

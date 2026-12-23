@@ -98,6 +98,7 @@ class RustDecl {
 	final borrowedByteFieldNames:Array<{module:String, names:Array<String>}>;
 	final cloneClassCache:Array<BoolFlagEntry>;
 	final cloneClassVisiting:Array<BoolFlagEntry>;
+	final handleIdentityByNameCache:Array<BoolFlagEntry>;
 	var cloneHitDepthCap:Bool;
 	var cloneHitCycle:Bool;
 
@@ -120,6 +121,7 @@ class RustDecl {
 		this.borrowedByteFieldNames = [];
 		this.cloneClassCache = [];
 		this.cloneClassVisiting = [];
+		this.handleIdentityByNameCache = [];
 		this.cloneHitDepthCap = false;
 		this.cloneHitCycle = false;
 		this.ownership = new RustOwnershipSummary(view.symtab, ownershipSummaryHooks());
@@ -135,6 +137,9 @@ class RustDecl {
 		}
 		while (cloneClassVisiting.length > 0) {
 			cloneClassVisiting.pop();
+		}
+		while (handleIdentityByNameCache.length > 0) {
+			handleIdentityByNameCache.pop();
 		}
 		cloneHitDepthCap = false;
 		cloneHitCycle = false;
@@ -2586,6 +2591,20 @@ class RustDecl {
 		};
 	}
 
+	public function usesHandleIdentityByName(fullName:String):Bool {
+		var i = 0;
+		while (i < handleIdentityByNameCache.length) {
+			if (handleIdentityByNameCache[i].key == fullName) {
+				return handleIdentityByNameCache[i].value;
+			}
+			i = i + 1;
+		}
+		var cls = view.getClass(fullName);
+		var result = cls != null && usesHandleIdentity(cls);
+		handleIdentityByNameCache.push({key: fullName, value: result});
+		return result;
+	}
+
 	public function usesHandleIdentity(cls:IrClassDecl):Bool {
 		if (isInterfaceClass(cls)) {
 			return false;
@@ -4918,11 +4937,17 @@ class RustDecl {
 			lines.push("}");
 		}
 
+		var cmpBounds:Array<String> = [];
+		for (tp in enumTypeParams) {
+			cmpBounds.push(tp + ": PartialEq");
+		}
+		var cmpFnParams = cmpBounds.length > 0 ? "<" + cmpBounds.join(", ") + ">" : "";
+		var cmpArgType = "&" + en.name + enumHeaderParams;
 		if (allPlain) {
 			lines.push("");
-			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + "(a: &" + en.name + ", b: &" + en.name + ") -> i32 {");
+			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + cmpFnParams + "(a: " + cmpArgType + ", b: " + cmpArgType + ") -> i32 {");
 			lines.push("    if a == b { return 0; }");
-			lines.push("    fn rank(v: &" + en.name + ") -> i32 {");
+			lines.push("    fn rank" + enumHeaderParams + "(v: " + cmpArgType + ") -> i32 {");
 			lines.push(sorted.length == 0 && (growth == null || growth.length == 0) ? "        match *v {" : "        match v {");
 			i = 0;
 			while (i < sorted.length) {
@@ -4943,9 +4968,9 @@ class RustDecl {
 			lines.push("}");
 		} else {
 			lines.push("");
-			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + "(a: &" + en.name + ", b: &" + en.name + ") -> i32 {");
+			lines.push("pub fn compare_" + RustImports.toSnakeCase(en.name) + cmpFnParams + "(a: " + cmpArgType + ", b: " + cmpArgType + ") -> i32 {");
 			lines.push("    if a == b { return 0; }");
-			lines.push("    fn rank(v: &" + en.name + ") -> i32 {");
+			lines.push("    fn rank" + enumHeaderParams + "(v: " + cmpArgType + ") -> i32 {");
 			lines.push("        match v {");
 			i = 0;
 			while (i < sorted.length) {

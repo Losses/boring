@@ -82,6 +82,20 @@ typedef StructParamScanEntry = {
 	scan:StructParamScan
 }
 
+typedef ResolvedFieldTargetMeta = {
+	final cfName:String;
+	final isFnKind:Bool;
+	final methodKey:String;
+	final ifaceKey:String;
+	final refId:Int;
+	final calleeParams:Null<Array<IrFnArg>>;
+};
+
+typedef ResolvedFieldTargetMetaEntry = {
+	key:String,
+	meta:Null<ResolvedFieldTargetMeta>
+}
+
 /**
  * Hooks supplied by the declaration/emission layer (`RustDecl` in Wave 3C)
  * so `RustOwnershipSummary` stays decoupled with zero circular dependencies.
@@ -113,6 +127,7 @@ class RustOwnershipSummary {
 	var fieldExprCache:Array<FieldExprEntry>;
 	var fieldExprByFieldCache:Array<FieldExprEntry>;
 	var mutationFactsCache:Array<MutationFactsEntry>;
+	var fieldTargetMetaCache:Array<ResolvedFieldTargetMetaEntry>;
 	var fieldWritesReceiverCache:Array<BoolEntry>;
 	var argIsMutatedCache:Array<BoolEntry>;
 	var readOnlyNullArrayCache:Array<BoolEntry>;
@@ -138,6 +153,7 @@ class RustOwnershipSummary {
 		this.fieldExprCache = [];
 		this.fieldExprByFieldCache = [];
 		this.mutationFactsCache = [];
+		this.fieldTargetMetaCache = [];
 		this.fieldWritesReceiverCache = [];
 		this.argIsMutatedCache = [];
 		this.readOnlyNullArrayCache = [];
@@ -161,6 +177,7 @@ class RustOwnershipSummary {
 		fieldExprCache = [];
 		fieldExprByFieldCache = [];
 		mutationFactsCache = [];
+		fieldTargetMetaCache = [];
 		fieldWritesReceiverCache = [];
 		argIsMutatedCache = [];
 		readOnlyNullArrayCache = [];
@@ -447,6 +464,53 @@ class RustOwnershipSummary {
 		return cf == null ? null : {cls: cls, cf: cf};
 	}
 
+	function resolveFieldTargetMeta(target:IrExpr, fieldName:String, isStatic:Bool):Null<ResolvedFieldTargetMeta> {
+		final clsName:Null<String> = if (isStatic) {
+			switch (stripDecorations(target).kind) {
+				case ETypeExpr(name): name;
+				case _: null;
+			}
+		} else {
+			switch (IrQueries.follow(target.ty, symtab)) {
+				case TClass(fullName, _): fullName;
+				case TInterface(fullName, _): fullName;
+				case _: null;
+			}
+		};
+		if (clsName == null) {
+			return null;
+		}
+		final cacheKey = clsName + "|" + fieldName + "|" + (isStatic ? "S" : "I");
+		var ci = 0;
+		while (ci < fieldTargetMetaCache.length) {
+			if (fieldTargetMetaCache[ci].key == cacheKey) {
+				return fieldTargetMetaCache[ci].meta;
+			}
+			ci = ci + 1;
+		}
+		final cls = symtab.findClass(clsName);
+		if (cls == null) {
+			fieldTargetMetaCache.push({key: cacheKey, meta: null});
+			return null;
+		}
+		final cf = isStatic ? findStaticField(cls, fieldName) : findInstanceField(cls, fieldName);
+		if (cf == null) {
+			fieldTargetMetaCache.push({key: cacheKey, meta: null});
+			return null;
+		}
+		final ifaceMod = cls.pack.length > 0 ? cls.pack.join(".") + "." + cls.name : cls.name;
+		final meta:ResolvedFieldTargetMeta = {
+			cfName: cf.name,
+			isFnKind: isFunctionKind(cf.kind),
+			methodKey: methodKey(cls, cf, isStatic),
+			ifaceKey: RustEmissionState.interfaceMethodKey(ifaceMod, cls.name, cf.name),
+			refId: internMethodRef(cls, cf, isStatic),
+			calleeParams: funcParamsOf(cf, symtab)
+		};
+		fieldTargetMetaCache.push({key: cacheKey, meta: meta});
+		return meta;
+	}
+
 	static function funcParamsOf(cf:IrField, symtab:IrSymtab):Null<Array<IrFnArg>> {
 		return switch (IrQueries.follow(cf.ty, symtab)) {
 			case TFn(args, _): args;
@@ -515,9 +579,9 @@ class RustOwnershipSummary {
 					}
 					return;
 				case EField(subj, fieldName, isStatic):
-					final resolved = resolveFieldTarget(subj, fieldName, isStatic);
-					if (resolved != null && isFunctionKind(resolved.cf.kind)) {
-						addUnique(tornOffMethods, methodKey(resolved.cls, resolved.cf, isStatic));
+					final resolved = resolveFieldTargetMeta(subj, fieldName, isStatic);
+					if (resolved != null && resolved.isFnKind) {
+						addUnique(tornOffMethods, resolved.methodKey);
 					}
 					walk(subj);
 					return;
@@ -654,18 +718,15 @@ class RustOwnershipSummary {
 				case ECall(fn, args):
 					switch (stripDecorations(fn).kind) {
 						case EField(subj, fieldName, isStatic):
-							final resolved = resolveFieldTarget(subj, fieldName, isStatic);
+							final resolved = resolveFieldTargetMeta(subj, fieldName, isStatic);
 							if (resolved != null) {
-								final calleeParams = funcParamsOf(resolved.cf, symtab);
-								var refId = -1;
+								final calleeParams = resolved.calleeParams;
+								final refId = resolved.refId;
 								if (calleeParams != null) {
 									for (i in 0...args.length) {
 										if (i < calleeParams.length) {
 											final r = rootLocalName(args[i]);
 											if (r != null && mutatedParams.indexOf(r) < 0 && isArrayOrMutRefType(calleeParams[i].ty)) {
-												if (refId < 0) {
-													refId = internMethodRef(resolved.cls, resolved.cf, isStatic);
-												}
 												addForwardedEdge(forwardedEdges, r, {
 													calleeRefId: refId,
 													calleeParamName: calleeParams[i].name,
@@ -676,20 +737,15 @@ class RustOwnershipSummary {
 									}
 								}
 								if (isStatic) {
-									if (!selfMutated && ownFieldRoot(subj) && isKnownReceiverMutatorName(resolved.cf.name)) {
+									if (!selfMutated && ownFieldRoot(subj) && isKnownReceiverMutatorName(resolved.cfName)) {
 										selfMutated = true;
 									}
 								} else {
 									final rSubj = rootLocalName(subj);
 									if (rSubj != null && mutatedParams.indexOf(rSubj) < 0) {
-										final ifaceMod = resolved.cls.pack.length > 0 ? resolved.cls.pack.join(".") + "." + resolved.cls.name : resolved.cls.name;
-										final ifaceKey = RustEmissionState.interfaceMethodKey(ifaceMod, resolved.cls.name, resolved.cf.name);
-										if (isKnownMutatingMethodName(resolved.cf.name) || hooks.isMutatingTraitMethod(ifaceKey)) {
+										if (isKnownMutatingMethodName(resolved.cfName) || hooks.isMutatingTraitMethod(resolved.ifaceKey)) {
 											addUnique(mutatedParams, rSubj);
 										} else {
-											if (refId < 0) {
-												refId = internMethodRef(resolved.cls, resolved.cf, false);
-											}
 											addForwardedEdge(forwardedEdges, rSubj, {
 												calleeRefId: refId,
 												calleeParamName: "",
@@ -698,15 +754,12 @@ class RustOwnershipSummary {
 										}
 									}
 									if (!selfMutated && ownFieldRoot(subj)) {
-										if (isKnownReceiverMutatorName(resolved.cf.name)) {
+										if (isKnownReceiverMutatorName(resolved.cfName)) {
 											selfMutated = true;
 										} else {
-											final ek = methodKey(resolved.cls, resolved.cf, false);
+											final ek = resolved.methodKey;
 											if (selfCallSeen.indexOf(ek) < 0) {
 												selfCallSeen.push(ek);
-												if (refId < 0) {
-													refId = internMethodRef(resolved.cls, resolved.cf, false);
-												}
 												selfCallEdges.push(refId);
 											}
 										}
