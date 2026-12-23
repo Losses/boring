@@ -98,6 +98,9 @@ class RustExpr {
 	final paramDefaults:Array<IntStringPair>;
 	final processArgsLocalIds:Array<Int>;
 	final ownedNonCopyParamIds:Array<Int>;
+	final optVecRefParamIds:Array<Int>;
+	final structRefParamIds:Array<Int>;
+	final escapingReadOnlyArrayParamIds:Array<Int>;
 	final borrowedLoopVarIds:Array<Int>;
 	final borrowedVecAliasIds:Array<Int>;
 	final borrowedArrayElemIds:Array<Int>;
@@ -168,6 +171,9 @@ class RustExpr {
 		this.paramDefaults = [];
 		this.processArgsLocalIds = [];
 		this.ownedNonCopyParamIds = [];
+		this.optVecRefParamIds = [];
+		this.structRefParamIds = [];
+		this.escapingReadOnlyArrayParamIds = [];
 		this.borrowedLoopVarIds = [];
 		this.borrowedVecAliasIds = [];
 		this.borrowedArrayElemIds = [];
@@ -405,6 +411,9 @@ class RustExpr {
 		clearIntStringPairs(paramDefaults);
 		clearIntArray(processArgsLocalIds);
 		clearIntArray(ownedNonCopyParamIds);
+		clearIntArray(optVecRefParamIds);
+		clearIntArray(structRefParamIds);
+		clearIntArray(escapingReadOnlyArrayParamIds);
 		clearIntArray(borrowedLoopVarIds);
 		clearIntArray(borrowedVecAliasIds);
 		clearIntArray(borrowedArrayElemIds);
@@ -499,6 +508,7 @@ class RustExpr {
 		currentFunctionIsStatic = f.isStatic;
 		recordParamDefaults(f, fn);
 
+		var decl = declRef[0];
 		for (arg in fn.args) {
 			paramVarIds.push(arg.id);
 			reserveName(RustImports.toSnakeCase(arg.name));
@@ -509,6 +519,27 @@ class RustExpr {
 			}
 			if (!isTypeCopy(arg.ty)) {
 				ownedNonCopyParamIds.push(arg.id);
+			}
+			if (f.isStatic && decl != null && decl.ownership != null && fn.body != null) {
+				var own = decl.ownership;
+				var mutated = own.argIsMutated(fn.body, arg.name);
+				if (!mutated) {
+					if (decl.isNullArrayParamType(arg.ty)
+						&& types.of(arg.ty).indexOf("DefineEntry") < 0
+						&& own.isReadOnlyNullArrayParam(cls, f, fn.body, arg.name, true, false)) {
+						optVecRefParamIds.push(arg.id);
+					} else if (RustOwnershipSummary.isReadOnlyArrayParamType(arg.ty)
+						&& own.isEscapingReadOnlyArrayParam(cls, f, fn.body, arg.name, true, false)) {
+						escapingReadOnlyArrayParamIds.push(arg.id);
+					} else if (decl.isStructRefCandidateType(arg.ty)
+						&& !isNullType(arg.ty)
+						&& !decl.isPlainClassHandleOrNull(arg.ty)
+						&& !isArrayType(arg.ty)
+						&& !isStringType(arg.ty)
+						&& own.isReadOnlyStructParam(cls, f, fn.body, arg.name, true, false)) {
+						structRefParamIds.push(arg.id);
+					}
+				}
 			}
 		}
 
@@ -3570,6 +3601,12 @@ class RustExpr {
 			case ELocal(v): paramVarIds.indexOf(v.id) >= 0 && !isNullType(v.ty) && optionLocalIds.indexOf(v.id) < 0;
 			case _: false;
 		};
+		if (!isParam) {
+			var chainPath = RustPlaceBorrow.nonRefCellFieldChainPath(placeBorrowHost(), e);
+			if (chainPath != null && chainPath.indexOf(".") >= 0) {
+				return chainPath + ".as_ustr()";
+			}
+		}
 		var txt = emitNonOptionOperand(e);
 		if (isParam) {
 			return txt;
@@ -3730,6 +3767,8 @@ class RustExpr {
 				case EArray(_, _) if (StringTools.endsWith(targetText, ".clone()") && !StringTools.startsWith(targetText, "(match ")):
 					targetText = targetText.substr(0, targetText.length - 8);
 					elemCloneStripped = true;
+				case EField(_, _, false) if (StringTools.endsWith(targetText, ".clone()") && RustPlaceBorrow.nonRefCellFieldChainPath(placeBorrowHost(), target) != null):
+					targetText = targetText.substr(0, targetText.length - 8);
 				case _:
 					var unwrapped = stripBorrowCloneWrap(targetText);
 					if (unwrapped != targetText) {
@@ -4892,29 +4931,70 @@ class RustExpr {
 				var mutated = decl != null && fn.body != null && decl.argIsMutated(fn.body, p.name);
 				var isMutParam = mutated && isArrayType(p.ty) && !isReadOnlyArrayType(p.ty);
 				var isStructMutParam = isStaticCall && mutated && !isArrayType(p.ty) && !isNullType(p.ty) && decl.isMutableRefParamType(p.ty) && !decl.isPlainClassHandleOrNull(p.ty);
+				var isOptVecRefParam = !mutated && decl != null && decl.ownership != null && cls != null && cf != null
+					&& isStaticCall
+					&& decl.isNullArrayParamType(p.ty)
+					&& types.of(p.ty).indexOf("DefineEntry") < 0
+					&& decl.ownership.isReadOnlyNullArrayParam(cls, cf, fn.body, p.name, true, false);
+				var isStructRefParam = !mutated && !isOptVecRefParam && decl != null && decl.ownership != null && cls != null && cf != null
+					&& isStaticCall
+					&& decl.isStructRefCandidateType(p.ty)
+					&& !isNullType(p.ty)
+					&& !decl.isPlainClassHandleOrNull(p.ty)
+					&& !isArrayType(p.ty)
+					&& !isStringType(p.ty)
+					&& decl.ownership.isReadOnlyStructParam(cls, cf, fn.body, p.name, true, false);
+				var isEscapingRoArrayParam = !mutated && decl != null && decl.ownership != null && cls != null && cf != null
+					&& isStaticCall
+					&& RustOwnershipSummary.isReadOnlyArrayParamType(p.ty)
+					&& decl.ownership.isEscapingReadOnlyArrayParam(cls, cf, fn.body, p.name, true, false);
+				var isNonEscapingRoArrayParam = !mutated && !isEscapingRoArrayParam && isStaticCall
+					&& RustOwnershipSummary.isReadOnlyArrayParamType(p.ty);
 				var argDefault = defaultArgExprForField(cf, i, p.ty);
-				var argText = coerceCallArg(argExpr, p.ty, isMutParam, false, isStructMutParam, argDefault);
-				if (!mutated && decl != null && decl.ownership != null && cls != null && cf != null) {
-					var own = decl.ownership;
-					if (isStaticCall
-						&& decl.isNullArrayParamType(p.ty)
-						&& types.of(p.ty).indexOf("DefineEntry") < 0
-						&& own.isReadOnlyNullArrayParam(cls, cf, fn.body, p.name, true, false)) {
+				var argText:Null<String> = null;
+				if (isOptVecRefParam) {
+					switch (stripWrap(argExpr).kind) {
+						case ELocal(lv) if (optVecRefParamIds.indexOf(lv.id) >= 0):
+							argText = localName(lv);
+						case _:
+					}
+				} else if (isStructRefParam) {
+					switch (stripWrap(argExpr).kind) {
+						case ELocal(lv) if (structRefParamIds.indexOf(lv.id) >= 0):
+							argText = localName(lv);
+						case _:
+							var mutPos = decl.ownership.mutableParamPositions(cf, cls, isStaticCall);
+							if (RustPlaceBorrow.canBorrowStructRefPlaceArg(placeBorrowHost(), argExpr, args, i, isStaticCall ? 0 : 1, mutPos)) {
+								var placePath = RustPlaceBorrow.borrowStructRefPlacePath(placeBorrowHost(), argExpr);
+								if (placePath != null) {
+									argText = "&" + placePath;
+								}
+							}
+					}
+				} else if (isEscapingRoArrayParam) {
+					switch (stripWrap(argExpr).kind) {
+						case ELocal(lv) if (escapingReadOnlyArrayParamIds.indexOf(lv.id) >= 0):
+							argText = localName(lv) + ".clone()";
+						case _:
+					}
+				} else if (isNonEscapingRoArrayParam) {
+					switch (stripWrap(argExpr).kind) {
+						case ELocal(lv) if (escapingReadOnlyArrayParamIds.indexOf(lv.id) >= 0):
+							argText = "&" + localName(lv);
+						case _:
+					}
+				}
+				if (argText == null) {
+					argText = coerceCallArg(argExpr, p.ty, isMutParam, false, isStructMutParam, argDefault, isOptVecRefParam, isStructRefParam, isEscapingRoArrayParam);
+					if (isOptVecRefParam) {
 						if (StringTools.startsWith(argText, "Some(") && !StringTools.startsWith(argText, "Some(&")) {
 							argText = "Some(&" + argText.substr(5);
 						} else if (isOptionExpr(argExpr) && !StringTools.endsWith(argText, ".as_deref()") && argText != "None") {
 							argText = argText + ".as_deref()";
 						}
-					} else if (isStaticCall
-						&& decl.isStructRefCandidateType(p.ty)
-						&& !isNullType(p.ty)
-						&& !decl.isPlainClassHandleOrNull(p.ty)
-						&& !isArrayType(p.ty)
-						&& !isStringType(p.ty)
-						&& !StringTools.startsWith(argText, "&")
-						&& own.isReadOnlyStructParam(cls, cf, fn.body, p.name, true, false)) {
+					} else if (isStructRefParam && !StringTools.startsWith(argText, "&")) {
 						argText = "&" + argText;
-					} else if (argText == "self" && inValueTypeMethod && !isNullType(p.ty) && !isTypeCopy(p.ty)) {
+					} else if (!mutated && argText == "self" && inValueTypeMethod && !isNullType(p.ty) && !isTypeCopy(p.ty)) {
 						argText = "self.clone()";
 					}
 				}
@@ -5211,7 +5291,7 @@ class RustExpr {
 		return n == "Array" || n == "std.ReadOnlyArray" || n == "ReadOnlyArray" || n == "std.ReadOnlyArrayImpl";
 	}
 
-	function coerceCallArg(arg:IrExpr, paramTy:IrType, isMutParam:Bool = false, isClosureArg:Bool = false, isStructMutParam:Bool = false, defaultOverride:Null<String> = null):String {
+	function coerceCallArg(arg:IrExpr, paramTy:IrType, isMutParam:Bool = false, isClosureArg:Bool = false, isStructMutParam:Bool = false, defaultOverride:Null<String> = null, isOptVecRefParam:Bool = false, isStructRefParam:Bool = false, isEscapingRoArrayParam:Bool = false):String {
 		var needsMutFieldArg = (isMutParam || isStructMutParam) && !isNullType(paramTy) && !isOptionExpr(arg) && switch (stripWrap(arg).kind) {
 			case EField(_, _, false): true;
 			case EArray(_, _): true;
@@ -5347,7 +5427,20 @@ class RustExpr {
 				imports.requireType("std.ReadOnlyArray", "SharedSlice");
 				return text + ".as_ref().map(|__s| SharedSlice::from_vec(__s.to_vec()))";
 			}
+			if (isOptVecRefParam && isArgLocalOptParam && isArrayType(pInnerFollow) && isArrayType(aInnerFollow)) {
+				var isAlreadyOptVecRef = switch (stripWrap(arg).kind) {
+					case ELocal(v): optVecRefParamIds.indexOf(v.id) >= 0;
+					case _: false;
+				};
+				if (isAlreadyOptVecRef) {
+					return text;
+				}
+				return text + ".as_deref()";
+			}
 			if (isArrayType(pInnerFollow) && !isReadOnlyArrayType(pInnerFollow) && (isReadOnlyArrayType(aInnerFollow) || isArgLocalOptParam) && isArrayType(aInnerFollow)) {
+				if (isOptVecRefParam) {
+					return text + ".as_deref()";
+				}
 				return text + ".as_ref().map(|__s| __s.to_vec())";
 			}
 		}
@@ -5386,9 +5479,16 @@ class RustExpr {
 				}
 			}
 			var isArgSliceParam = switch (stripWrap(arg).kind) {
-				case ELocal(v): paramVarIds.indexOf(v.id) >= 0 && isReadOnlyArrayType(v.ty) && !isNullType(v.ty);
+				case ELocal(v): paramVarIds.indexOf(v.id) >= 0 && isReadOnlyArrayType(v.ty) && !isNullType(v.ty) && escapingReadOnlyArrayParamIds.indexOf(v.id) < 0;
 				case _: false;
 			};
+			var isArgEscapingRoParam = switch (stripWrap(arg).kind) {
+				case ELocal(v): escapingReadOnlyArrayParamIds.indexOf(v.id) >= 0;
+				case _: false;
+			};
+			if (isReadOnlyArrayType(innerNonNull(paramTy)) && isArgEscapingRoParam) {
+				return "Some(" + (StringTools.endsWith(text, ".clone()") ? text : text + ".clone()") + ")";
+			}
 			if (isReadOnlyArrayType(innerNonNull(paramTy)) && (isArgSliceParam || isStaticConstSliceExpr(arg) || StringTools.startsWith(text, "vec![") || (isArrayType(aInnerFollow) && !isReadOnlyArrayType(aInnerFollow)))) {
 				imports.requireType("std.ReadOnlyArray", "SharedSlice");
 				if (isStaticConstSliceExpr(arg)) {
@@ -5403,6 +5503,11 @@ class RustExpr {
 					case _: false;
 				};
 				return "Some(SharedSlice::from_vec(" + (isArgArrLocal && !StringTools.endsWith(text, ".clone()") && !StringTools.startsWith(text, "vec![") ? text + ".clone()" : text) + "))";
+			}
+			if (isOptVecRefParam && isArrayType(aInnerFollow)) {
+				var placePath = RustPlaceBorrow.nonRefCellFieldChainPath(placeBorrowHost(), arg);
+				var borrowExpr = placePath != null ? placePath : (StringTools.endsWith(text, ".clone()") ? text.substr(0, text.length - 8) : text);
+				return "Some(&(" + borrowExpr + "))";
 			}
 			var isArgLocalNonCopy = switch (stripWrap(arg).kind) {
 				case ELocal(lv): !isTypeCopy(innerNonNull(paramTy)) && (paramVarIds.indexOf(lv.id) >= 0 || lastUseMoveIds.indexOf(lv.id) < 0);
@@ -5531,6 +5636,9 @@ class RustExpr {
 			case _: false;
 		};
 		if (isLocalArg && !isTypeCopy(pFollow) && !isStringType(pFollow) && !isArrayType(pFollow)) {
+			if (isStructRefParam || isEscapingRoArrayParam) {
+				return isEscapingRoArrayParam ? (StringTools.endsWith(text, ".clone()") ? text : text + ".clone()") : text;
+			}
 			return text + ".clone()";
 		}
 		var isRcClassParam = switch (pFollow) {
@@ -7736,6 +7844,13 @@ class RustExpr {
 				}
 				if (isReadOnlyArrayType(e.ty) && !isNullType(e.ty) && !StringTools.startsWith(text, "SharedSlice::")
 					&& (isLocalParam || StringTools.endsWith(text, ".as_slice()"))) {
+					var isEscapingRoParam = switch (stripWrap(e).kind) {
+						case ELocal(lv): escapingReadOnlyArrayParamIds.indexOf(lv.id) >= 0;
+						case _: false;
+					};
+					if (isEscapingRoParam) {
+						return "Some(" + (StringTools.endsWith(text, ".clone()") ? text : text + ".clone()") + ")";
+					}
 					imports.requireType("std.ReadOnlyArray", "SharedSlice");
 					var sliceBase = StringTools.endsWith(text, ".clone()") ? text.substr(0, text.length - 8) : text;
 					return "Some(SharedSlice::from_vec(" + sliceBase + ".to_vec()))";
@@ -7977,6 +8092,13 @@ class RustExpr {
 			}
 			if (isReadOnlyArrayType(e.ty) && !isNullType(e.ty) && !StringTools.startsWith(text, "SharedSlice::")
 				&& (isLocalParam || StringTools.endsWith(text, ".as_slice()"))) {
+				var isEscapingRoParam = switch (stripWrap(e).kind) {
+					case ELocal(lv): escapingReadOnlyArrayParamIds.indexOf(lv.id) >= 0;
+					case _: false;
+				};
+				if (isEscapingRoParam) {
+					return StringTools.endsWith(text, ".clone()") ? text : text + ".clone()";
+				}
 				imports.requireType("std.ReadOnlyArray", "SharedSlice");
 				return "SharedSlice::from_vec(" + text + ".to_vec())";
 			}
