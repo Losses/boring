@@ -720,6 +720,8 @@ class SortedSetTable<K>(
         }
         return true
     }
+
+    override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")
 }
 
 class SortedSetTableBuilder<K>(

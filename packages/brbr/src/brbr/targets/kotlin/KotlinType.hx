@@ -278,15 +278,63 @@ class KotlinType {
 	}
 
 	public static function canEmitDataClassComparator(cls:IrClassDecl, symtab:IrSymtab):Bool {
+		return canEmitDataClassComparatorSeen(cls, symtab, []);
+	}
+
+	public static function isComputedGetterField(cls:IrClassDecl, field:IrField):Bool {
+		if (field.isStatic || field.init != null) {
+			return false;
+		}
+		var getterName = "get_" + field.name;
+		var setterName = "set_" + field.name;
+		var hasGetter = false;
+		var hasSetter = false;
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (!f.isStatic) {
+				switch (f.kind) {
+					case IFKMethod(_):
+						if (f.name == getterName) hasGetter = true;
+						if (f.name == setterName) hasSetter = true;
+					case IFKVar(_, _):
+				}
+			}
+			i = i + 1;
+		}
+		if (!hasGetter || hasSetter) {
+			return false;
+		}
+		if (cls.ctor != null) {
+			switch (cls.ctor.kind) {
+				case IFKMethod(fn):
+					var ai = 0;
+					while (ai < fn.args.length) {
+						if (fn.args[ai].name == field.name) {
+							return false;
+						}
+						ai = ai + 1;
+					}
+				case IFKVar(_, _):
+			}
+		}
+		return true;
+	}
+
+	static function canEmitDataClassComparatorSeen(cls:IrClassDecl, symtab:IrSymtab, seen:Array<String>):Bool {
 		if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
 			return false;
 		}
+		if (seen.indexOf(cls.fullName) >= 0) {
+			return true;
+		}
+		seen.push(cls.fullName);
 		var i = 0;
 		while (i < cls.fields.length) {
 			var f:IrField = cls.fields[i];
 			switch (f.kind) {
 				case IFKVar(_, _):
-					if (!isDataClassFieldKey(f.ty, symtab)) {
+					if (!isComputedGetterField(cls, f) && !isDataClassFieldKeySeen(f.ty, symtab, seen)) {
 						return false;
 					}
 				case IFKMethod(_):
@@ -297,16 +345,20 @@ class KotlinType {
 	}
 
 	public static function isDataClassFieldKey(t:IrType, symtab:IrSymtab):Bool {
+		return isDataClassFieldKeySeen(t, symtab, []);
+	}
+
+	static function isDataClassFieldKeySeen(t:IrType, symtab:IrSymtab, seen:Array<String>):Bool {
 		return switch (IrQueries.follow(t, symtab)) {
 			case TInt(_), TString:
 				true;
 			case TNull(inner):
-				isDataClassFieldKey(inner, symtab);
+				isDataClassFieldKeySeen(inner, symtab, seen);
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen);
 				} else if (fullName == "std.ReadOnlyArray" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen);
 				} else {
 					false;
 				}
@@ -314,16 +366,16 @@ class KotlinType {
 				if (fullName == "String") {
 					true;
 				} else if (fullName == "Array" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen);
 				} else if (fullName == "std.SortedSet" && params.length == 1) {
-					isDataClassFieldKey(params[0], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen);
 				} else if (fullName == "std.SortedMap" && params.length == 2) {
-					isDataClassFieldKey(params[0], symtab) && isDataClassFieldKey(params[1], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen) && isDataClassFieldKeySeen(params[1], symtab, seen);
 				} else if (fullName == "std.HashMap" && params.length == 2) {
-					isDataClassFieldKey(params[0], symtab) && isDataClassFieldKey(params[1], symtab);
+					isDataClassFieldKeySeen(params[0], symtab, seen) && isDataClassFieldKeySeen(params[1], symtab, seen);
 				} else {
 					var cls = symtab.findClass(fullName);
-					cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
+					cls != null && canEmitDataClassComparatorSeen(cls, symtab, seen);
 				}
 			case TEnum(fullName, _):
 				var en = symtab.findEnum(fullName);

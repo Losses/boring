@@ -1679,9 +1679,31 @@ class KotlinExpr {
 	function binOpExpr(op:IrBinOp, lhs:IrExpr, rhs:IrExpr, resultTy:IrType, span:IrSpan):String {
 		return switch (op) {
 			case BOAssign:
-				var lhsText = expr(lhs);
 				var rhsText = exprWithExpected(rhs, lhs.ty);
 				var destAllowsNull = KotlinType.isNullableType(lhs.ty);
+				var lhsStrip = ExprNorm.stripWrap(lhs);
+				switch (lhsStrip.kind) {
+					case EArray(arrExpr, idxExpr) if (ExprNorm.isArrayType(arrExpr.ty, view.symtab)):
+						var elemTy = arrayElementType(arrExpr.ty);
+						if (elemTy != null && KotlinType.isNullableType(elemTy)) {
+							var arrTxt = expr(arrExpr);
+							var idxTxt = expr(idxExpr);
+							var coercedElemRhs = coercer.coerce(
+								{text: rhsText, storage: null, presence: presenceOf(rhs), errorDomain: null, unit: null, origin: null, span: rhs.span},
+								{type: null, admitsAbsence: destAllowsNull, role: Assignment(arrTxt + "[" + idxTxt + "]"), errorSlot: null}
+							);
+							if (isFloatType(unwrapNullType(lhs.ty)) && !isFloatType(unwrapNullType(rhs.ty))) {
+								if (isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
+									coercedElemRhs = intToFloatText(coercedElemRhs);
+								} else if (isIntOrLongType(unwrapNullType(rhs.ty))) {
+									coercedElemRhs = coercedElemRhs + (FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()");
+								}
+							}
+							return "run { val _arr = " + arrTxt + "; val _idx = " + idxTxt + "; while (_arr.size <= _idx) _arr.add(null); _arr[_idx] = " + coercedElemRhs + " }";
+						}
+					case _:
+				}
+				var lhsText = expr(lhs);
 				var coercedRhs = coercer.coerce(
 					{text: rhsText, storage: null, presence: presenceOf(rhs), errorDomain: null, unit: null, origin: null, span: rhs.span},
 					{type: null, admitsAbsence: destAllowsNull, role: Assignment(lhsText), errorSlot: null}
@@ -1699,6 +1721,9 @@ class KotlinExpr {
 					case BOShl: expr(lhs) + " = " + expr(lhs) + " shl (" + expr(rhs) + ")";
 					case BOShr: expr(lhs) + " = " + expr(lhs) + " shr (" + expr(rhs) + ")";
 					case BOUShr: expr(lhs) + " = " + expr(lhs) + " ushr (" + expr(rhs) + ")";
+					case BOAnd: expr(lhs) + " = " + expr(lhs) + " and (" + expr(rhs) + ")";
+					case BOOr: expr(lhs) + " = " + expr(lhs) + " or (" + expr(rhs) + ")";
+					case BOXor: expr(lhs) + " = " + expr(lhs) + " xor (" + expr(rhs) + ")";
 					case _: expr(lhs) + " " + assignOpSymbol(innerOp) + " " + expr(rhs);
 				}
 			case BOAdd:
@@ -1715,6 +1740,12 @@ class KotlinExpr {
 					if (!isStringType(lhs.ty) && isStringType(rhs.ty)) {
 						l = "(" + l + ").toString()";
 					}
+					if (isStringType(lhs.ty) && !isStringType(rhs.ty)) {
+						switch (ExprNorm.stripWrap(rhs).kind) {
+							case EBinOp(_, _, _): r = "(" + r + ")";
+							case _:
+						}
+					}
 					l + " + " + r;
 				} else {
 					var l = coerceArith(lhs);
@@ -1725,21 +1756,21 @@ class KotlinExpr {
 					if (isFloatType(resultTy) && !isFloatType(rhs.ty) && isIntLiteralExpr(ExprNorm.stripWrap(rhs))) {
 						r = intToFloatText(r);
 					}
-					l + " + " + r;
+					wrapForArith(lhs, l, 1, false) + " + " + wrapForArith(rhs, r, 1, true);
 				}
 			case BOSub:
-				coerceArith(lhs) + " - " + coerceArith(rhs);
+				wrapForArith(lhs, coerceArith(lhs), 1, false) + " - " + wrapForArith(rhs, coerceArith(rhs), 1, true);
 			case BOMul:
-				coerceArith(lhs) + " * " + coerceArith(rhs);
+				wrapForArith(lhs, coerceArith(lhs), 2, false) + " * " + wrapForArith(rhs, coerceArith(rhs), 2, true);
 			case BODiv:
-				var l = coerceArith(lhs);
-				var r = coerceArith(rhs);
+				var l = wrapForArith(lhs, coerceArith(lhs), 2, false);
+				var r = wrapForArith(rhs, coerceArith(rhs), 2, true);
 				var toReal = FloatPrecision.isF32(ctx) ? ".toFloat()" : ".toDouble()";
 				var lOut = isFloatType(lhs.ty) ? l : (isIntLiteralExpr(ExprNorm.stripWrap(lhs)) ? intToFloatText(l) : l + toReal);
 				var rOut = isFloatType(rhs.ty) ? r : (isIntLiteralExpr(ExprNorm.stripWrap(rhs)) ? intToFloatText(r) : r + toReal);
 				lOut + " / " + rOut;
 			case BOMod:
-				coerceArith(lhs) + " % " + coerceArith(rhs);
+				wrapForArith(lhs, coerceArith(lhs), 2, false) + " % " + wrapForArith(rhs, coerceArith(rhs), 2, true);
 			case BOEq:
 				emitEqBinOp(" == ", lhs, rhs);
 			case BONotEq:
@@ -1792,6 +1823,28 @@ class KotlinExpr {
 				expr(lhs) + " until " + expr(rhs);
 			case BOArrow:
 				expr(lhs) + " to " + expr(rhs);
+		};
+	}
+
+	static function arithPrec(op:IrBinOp):Int {
+		return switch (op) {
+			case BOMul | BODiv | BOMod: 2;
+			case BOAdd | BOSub: 1;
+			case _: 0;
+		};
+	}
+
+	static function wrapForArith(operand:IrExpr, text:String, parentPrec:Int, isRight:Bool):String {
+		return switch (ExprNorm.stripWrap(operand).kind) {
+			case EBinOp(innerOp, _, _):
+				var innerPrec = arithPrec(innerOp);
+				if (innerPrec == 0 || innerPrec < parentPrec || (isRight && innerPrec == parentPrec)) {
+					"(" + text + ")";
+				} else {
+					text;
+				}
+			case _:
+				text;
 		};
 	}
 
@@ -2168,7 +2221,11 @@ class KotlinExpr {
 					var txt = exprWithExpected(slot, expectedArgTy);
 					var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
 					if (isNarrowedMutableField(slot) || (paramNonNull && KotlinType.isNullableType(slot.ty))) {
-						txt = txt + "!!";
+						var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
+							case TBool: true;
+							case _: false;
+						};
+						txt = isBoolParam ? ("(" + txt + " == true)") : (txt + "!!");
 					}
 					txt = coerceIntToFloatArg(slot, expectedArgTy, txt);
 					var projected = maybeProjectStructTypedef(slot.ty, expectedArgTy, txt);
@@ -2189,7 +2246,11 @@ class KotlinExpr {
 				var txt = exprWithExpected(a, expectedArgTy);
 				var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
 				if (isNarrowedMutableField(a) || (paramNonNull && (KotlinType.isNullableType(a.ty) || isNullableMapGetExpr(a)))) {
-					txt = txt + "!!";
+					var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
+						case TBool: true;
+						case _: false;
+					};
+					txt = isBoolParam ? ("(" + txt + " == true)") : (txt + "!!");
 				}
 				txt = coerceIntToFloatArg(a, expectedArgTy, txt);
 				var projected = maybeProjectStructTypedef(a.ty, expectedArgTy, txt);
@@ -2331,7 +2392,7 @@ class KotlinExpr {
 				return "(" + coerceArith(args[0]) + ").toInt()";
 			}
 			if (methodName == "parseInt" && args.length == 1) {
-				return "(" + expr(args[0]) + ").toIntOrNull()";
+				return "run { val _s = (" + expr(args[0]) + ").trimStart(); var _i = 0; var _neg = false; if (_i < _s.length && (_s[_i] == '-' || _s[_i] == '+')) { _neg = _s[_i] == '-'; _i++ }; if (_i + 1 < _s.length && _s[_i] == '0' && (_s[_i + 1] == 'x' || _s[_i + 1] == 'X')) { _i += 2; var _e = _i; while (_e < _s.length && (_s[_e] in '0'..'9' || _s[_e] in 'a'..'f' || _s[_e] in 'A'..'F')) _e++; if (_e == _i) null else { val _v = _s.substring(_i, _e).toLongOrNull(16)?.toInt(); if (_v != null && _neg) -_v else _v } } else { var _e = _i; while (_e < _s.length && _s[_e] in '0'..'9') _e++; if (_e == _i) null else { val _v = _s.substring(_i, _e).toLongOrNull()?.toInt(); if (_v != null && _neg) -_v else _v } } }";
 			}
 			if (methodName == "parseFloat" && args.length == 1) {
 				return "((" + expr(args[0]) + ")" + (f32 ? ".toFloatOrNull() ?: Float.NaN)" : ".toDoubleOrNull() ?: Double.NaN)");
@@ -2340,7 +2401,7 @@ class KotlinExpr {
 
 		// String.fromCharCode
 		if (owner == "String" && methodName == "fromCharCode" && args.length == 1) {
-			return "(" + coerceArith(args[0]) + ").toChar().toString()";
+			return "run { val _cp = " + coerceArith(args[0]) + "; if (_cp in 0..0xFFFF) _cp.toChar().toString() else String(Character.toChars(_cp)) }";
 		}
 
 		// Synthetic value-type *_Impl_.toString(x) -> (x).toString()
@@ -2496,11 +2557,12 @@ class KotlinExpr {
 		retTy:IrType,
 		span:IrSpan
 	):Null<String> {
+		var admitsNullRecv = methodName == "toString" && args.length == 0;
 		var recv = coercer.coerce(
 			{text: expr(target), storage: null, presence: presenceOf(target), errorDomain: null, unit: null, origin: null, span: span},
-			{type: null, admitsAbsence: false, role: Receiver("Method"), errorSlot: null}
+			{type: null, admitsAbsence: admitsNullRecv, role: Receiver("Method"), errorSlot: null}
 		);
-		if (isNarrowedMutableField(target) && !StringTools.endsWith(recv, "!!")) {
+		if (!admitsNullRecv && isNarrowedMutableField(target) && !StringTools.endsWith(recv, "!!")) {
 			recv = recv + "!!";
 		}
 
@@ -2511,20 +2573,33 @@ class KotlinExpr {
 			return switch (methodName) {
 				case "toUpperCase": recv + ".uppercase()";
 				case "toLowerCase": recv + ".lowercase()";
-				case "charAt": recv + "[" + renderArgs(args) + "].toString()";
+				case "charAt":
+					"run { val _s = " + recv + "; val _i = " + expr(args[0]) + "; if (_i < 0 || _i >= _s.length) \"\" else _s[_i].toString() }";
 				case "charCodeAt": recv + ".getOrNull(" + renderArgs(args) + ")?.code";
 				case "indexOf": recv + ".indexOf(" + renderArgs(args) + ")";
 				case "lastIndexOf": recv + ".lastIndexOf(" + renderArgs(args) + ")";
 				case "substr" if (args.length == 1):
-					recv + ".substring(" + expr(args[0]) + ")";
+					"run { val _s = " + recv + "; val _n = _s.length; var _p = " + expr(args[0]) + "; if (_p < 0) _p = (_n + _p).coerceAtLeast(0); if (_p >= _n) \"\" else _s.substring(_p) }";
 				case "substr" if (args.length == 2):
 					var start = expr(args[0]);
 					var len = expr(args[1]);
-					recv + ".substring(" + start + ", (" + start + " + " + len + ").coerceAtMost(" + recv + ".length))";
+					"run { val _s = " + recv + "; val _n = _s.length; var _p = " + start + "; val _l = " + len + "; if (_p < 0) _p = (_n + _p).coerceAtLeast(0); if (_l <= 0 || _p >= _n) \"\" else _s.substring(_p, (_p + _l).coerceAtMost(_n)) }";
+				case "substring" if (args.length == 1):
+					"run { val _s = " + recv + "; _s.substring((" + expr(args[0]) + ").coerceIn(0, _s.length)) }";
+				case "substring" if (args.length == 2):
+					"run { val _s = " + recv + "; val _n = _s.length; var _a = (" + expr(args[0]) + ").coerceIn(0, _n); var _b = (" + expr(args[1]) + ").coerceIn(0, _n); if (_a > _b) { val _t = _a; _a = _b; _b = _t }; _s.substring(_a, _b) }";
 				case "substring":
 					recv + ".substring(" + renderArgs(args) + ")";
 				case "split":
-					recv + ".split(" + renderArgs(args) + ").toMutableList()";
+					var isEmptySep = args.length == 1 && switch (ExprNorm.stripWrap(args[0]).kind) {
+						case EConst(ICString("")): true;
+						case _: false;
+					};
+					if (isEmptySep) {
+						recv + ".map { it.toString() }.toMutableList()";
+					} else {
+						recv + ".split(" + renderArgs(args) + ").toMutableList()";
+					}
 				case "toString":
 					recv;
 				case _:
@@ -2566,9 +2641,9 @@ class KotlinExpr {
 				case "indexOf": recv + ".indexOf(" + renderArgs(args) + ")";
 				case "contains": recv + ".contains(" + renderArgs(args) + ")";
 				case "slice" if (args.length == 1):
-					recv + ".subList(" + expr(args[0]) + ", " + recv + ".size).toMutableList()";
+					"run { val _l = " + recv + "; val _n = _l.size; var _s = " + expr(args[0]) + "; if (_s < 0) _s = (_n + _s).coerceAtLeast(0); if (_s >= _n) mutableListOf() else _l.subList(_s, _n).toMutableList() }";
 				case "slice" if (args.length == 2):
-					recv + ".subList(" + expr(args[0]) + ", " + expr(args[1]) + ").toMutableList()";
+					"run { val _l = " + recv + "; val _n = _l.size; var _s = " + expr(args[0]) + "; var _e = " + expr(args[1]) + "; if (_s < 0) _s = (_n + _s).coerceAtLeast(0); if (_e < 0) _e = (_n + _e).coerceAtLeast(0); _s = _s.coerceIn(0, _n); _e = _e.coerceIn(0, _n); if (_s >= _e) mutableListOf() else _l.subList(_s, _e).toMutableList() }";
 				case "toString":
 					recv + ".joinToString(\", \", \"[\", \"]\")";
 				case _:
@@ -2610,6 +2685,10 @@ class KotlinExpr {
 				case "toString": recv + ".decodeToString()";
 				case _: null;
 			};
+		}
+
+		if (methodName == "toString" && args.length == 0) {
+			return recv + ".toString()";
 		}
 
 		return null;

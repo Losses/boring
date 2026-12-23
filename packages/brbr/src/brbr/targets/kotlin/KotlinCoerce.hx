@@ -104,11 +104,10 @@ class KotlinCoerce {
 					case _:
 				}
 			case StringConcatArgument:
-				switch (value.presence) {
-					case MaybeAbsent:
-						out = isAtomicAppendTarget(out) ? out + "!!" : "(" + out + ")!!";
-						record(value.span, role, presence, dest.admitsAbsence, "!!");
-					case _:
+				// Kotlin string concatenation accepts nullable operands and renders "null", matching Haxe.
+				// Emitting `!!` here crashes at runtime whenever a nullable field or value is interpolated.
+				if (dest.admitsAbsence) {
+					// Keep operand nullable without forcing a non-null assertion.
 				}
 			case Return(_):
 				switch (value.presence) {

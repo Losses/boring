@@ -75,6 +75,15 @@ class KotlinBackendTests {
 		testHeterogeneousListAndIfWidenedToCommonInterface();
 		testNullableListElementAssertedNonNull();
 		testNullCheckedParamWidenedToNullable();
+		testArithmeticPrecedenceParenthesization();
+		testStringSplitEmptySeparatorUsesCharMap();
+		testDataClassComparatorRejectsNestedUnorderedField();
+		testStringConcatKeepsNullableOperandWithoutBangBang();
+		testNullableListIndexedAssignAutoGrows();
+		testBitwiseCompoundAssignUsesKotlinInfix();
+		testSortedSetTableOverridesToString();
+		testComputedGetterOnlyFieldEmitsPropertyFacade();
+		testComparableDataClassSkipsComputedGetterAndImplementsComparable();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -985,6 +994,188 @@ class KotlinBackendTests {
 		]);
 		var code = res.sink.get("app/WireFactory.kt");
 		assert(code != null && contains(code, "fun make(width: Wire? = null): Int"), "null-checked non-interface parameter widened to nullable");
+	}
+
+	static function testArithmeticPrecedenceParenthesization():Void {
+		var a = mkVar(340, "a", TInt(32));
+		var b = mkVar(341, "b", TInt(32));
+		var c = mkVar(342, "c", TInt(32));
+		var subMul = mkExpr(EBinOp(BOMul, mkExpr(EBinOp(BOSub, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32)), mkExpr(ELocal(c), TInt(32))), TInt(32));
+		var addDiv = mkExpr(EBinOp(BODiv, mkExpr(EBinOp(BOAdd, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32)), mkExpr(ELocal(c), TInt(32))), TFloat(FRValue));
+		var subAddRhs = mkExpr(EBinOp(BOSub, mkExpr(ELocal(a), TInt(32)), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(b), TInt(32)), mkExpr(ELocal(c), TInt(32))), TInt(32))), TInt(32));
+		var divMulRhs = mkExpr(EBinOp(BODiv, mkExpr(ELocal(a), TInt(32)), mkExpr(EBinOp(BOMul, mkExpr(ELocal(b), TInt(32)), mkExpr(ELocal(c), TInt(32))), TInt(32))), TFloat(FRValue));
+		var strAddNum = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("x")), TString), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32))), TString);
+		var owner = mkSimpleClass("app.ArithPrec", "ArithPrec", [], [
+			mkMethod("subMul", true, [a, b, c], TInt(32), mkExpr(EReturn(subMul), TVoid)),
+			mkMethod("addDiv", true, [a, b, c], TFloat(FRValue), mkExpr(EReturn(addDiv), TVoid)),
+			mkMethod("subAddRhs", true, [a, b, c], TInt(32), mkExpr(EReturn(subAddRhs), TVoid)),
+			mkMethod("divMulRhs", true, [a, b, c], TFloat(FRValue), mkExpr(EReturn(divMulRhs), TVoid)),
+			mkMethod("strAddNum", true, [a, b], TString, mkExpr(EReturn(strAddNum), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.ArithPrec", fileIdx: 0, filePath: "src/app/ArithPrec.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/ArithPrec.kt");
+		var t = code != null ? code : "";
+		assert(contains(t, "(a - b) * c"), "subtraction inside multiplication keeps parens");
+		assert(contains(t, "(a + b).toDouble() / c.toDouble()"), "addition inside division keeps parens before toDouble");
+		assert(contains(t, "a - (b + c)"), "right-hand addition inside subtraction keeps parens");
+		assert(contains(t, "a.toDouble() / (b * c).toDouble()"), "right-hand multiplication inside division keeps parens");
+		assert(contains(t, "\"x\" + (a + b)"), "numeric binop appended to string keeps parens");
+	}
+
+	static function testStringSplitEmptySeparatorUsesCharMap():Void {
+		var s = mkVar(350, "s", TString);
+		var owner = mkSimpleClass("app.SplitOps", "SplitOps", [], [
+			mkMethod("chars", true, [s], TClass("Array", [TString]), mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(s), TString), "split", false), TVoid), [mkExpr(EConst(ICString("")), TString)]), TClass("Array", [TString]))), TVoid)),
+			mkMethod("comma", true, [s], TClass("Array", [TString]), mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(s), TString), "split", false), TVoid), [mkExpr(EConst(ICString(",")), TString)]), TClass("Array", [TString]))), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.SplitOps", fileIdx: 0, filePath: "src/app/SplitOps.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/SplitOps.kt");
+		var t = code != null ? code : "";
+		assert(contains(t, "s.map { it.toString() }.toMutableList()"), "split empty separator maps characters without edge empties");
+		assert(contains(t, "s.split(\",\").toMutableList()"), "split non-empty separator keeps split call");
+	}
+
+	static function testDataClassComparatorRejectsNestedUnorderedField():Void {
+		var inner = mkSimpleClass("app.MetricEntry", "MetricEntry", [mkVarField("score", TFloat(FRValue), false, true)], []);
+		inner.metaFlags = DeclMetaFlags.DATA_CLASS;
+		var outer = mkSimpleClass("app.MetricBundle", "MetricBundle", [mkVarField("entries", TClass("Array", [TClass("app.MetricEntry", [])]), false, true)], []);
+		outer.metaFlags = DeclMetaFlags.DATA_CLASS;
+		var res = emitToSink([
+			{name: "app.MetricEntry", fileIdx: 0, filePath: "src/app/MetricEntry.hx", imports: [], decls: [IDClass(inner)], dataTables: [], span: span(0, 1)},
+			{name: "app.MetricBundle", fileIdx: 1, filePath: "src/app/MetricBundle.hx", imports: [], decls: [IDClass(outer)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/MetricBundle.kt");
+		assert(code != null && !contains(code, "compareMetricEntry("), "outer data class omits comparator referencing unordered nested data class");
+	}
+
+	static function testStringConcatKeepsNullableOperandWithoutBangBang():Void {
+		var argb = mkVar(360, "argb", TNull(TInt(32)));
+		var body = mkExpr(EReturn(mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("argb=")), TString), mkExpr(ELocal(argb), TNull(TInt(32)))), TString)), TVoid);
+		var owner = mkSimpleClass("app.PaintFmt", "PaintFmt", [], [
+			mkMethod("format", true, [argb], TString, body)
+		]);
+		var res = emitToSink([
+			{name: "app.PaintFmt", fileIdx: 0, filePath: "src/app/PaintFmt.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/PaintFmt.kt");
+		assert(code != null && !contains(code, "argb!!"), "string concat does not force non-null assertion on nullable operand");
+	}
+
+	static function testNullableListIndexedAssignAutoGrows():Void {
+		var slots = mkVar(370, "slots", TClass("Array", [TNull(TString)]));
+		var idx = mkVar(371, "i", TInt(32));
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(slots, mkExpr(EArrayDecl([]), TClass("Array", [TNull(TString)]))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(EArray(mkExpr(ELocal(slots), TClass("Array", [TNull(TString)])), mkExpr(ELocal(idx), TInt(32))), TNull(TString)), mkExpr(EConst(ICNull), TNull(TString))), TNull(TString))
+		]), TVoid);
+		var owner = mkSimpleClass("app.SlotTable", "SlotTable", [], [
+			mkMethod("fill", true, [idx], TVoid, body)
+		]);
+		var res = emitToSink([
+			{name: "app.SlotTable", fileIdx: 0, filePath: "src/app/SlotTable.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/SlotTable.kt");
+		assert(code != null && contains(code, "while (_arr.size <= _idx) _arr.add(null)"), "indexed assign into nullable MutableList auto-grows with null");
+	}
+
+	static function testBitwiseCompoundAssignUsesKotlinInfix():Void {
+		var mask = mkVar(380, "mask", TInt(32));
+		var bits = mkVar(381, "bits", TInt(32));
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(mask, mkExpr(EConst(ICInt(15)), TInt(32))), TVoid),
+			mkExpr(EBinOp(BOAssignOp(BOAnd), mkExpr(ELocal(mask), TInt(32)), mkExpr(ELocal(bits), TInt(32))), TInt(32)),
+			mkExpr(EBinOp(BOAssignOp(BOOr), mkExpr(ELocal(mask), TInt(32)), mkExpr(ELocal(bits), TInt(32))), TInt(32)),
+			mkExpr(EBinOp(BOAssignOp(BOXor), mkExpr(ELocal(mask), TInt(32)), mkExpr(ELocal(bits), TInt(32))), TInt(32)),
+			mkExpr(EReturn(mkExpr(ELocal(mask), TInt(32))), TVoid)
+		]), TVoid);
+		var owner = mkSimpleClass("app.BitOps", "BitOps", [], [
+			mkMethod("apply", true, [bits], TInt(32), body)
+		]);
+		var res = emitToSink([
+			{name: "app.BitOps", fileIdx: 0, filePath: "src/app/BitOps.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/BitOps.kt");
+		assert(
+			code != null
+			&& contains(code, "mask = mask and (bits)")
+			&& contains(code, "mask = mask or (bits)")
+			&& contains(code, "mask = mask xor (bits)"),
+			"bitwise compound assign lowers to Kotlin infix and/or/xor"
+		);
+	}
+
+	static function testSortedSetTableOverridesToString():Void {
+		assert(
+			contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")"),
+			"SortedSetTable overrides toString with bracketed join format"
+		);
+	}
+
+	static function testComputedGetterOnlyFieldEmitsPropertyFacade():Void {
+		var startVar = mkVar(390, "start", TInt(32));
+		var endVar = mkVar(391, "end", TInt(32));
+		var spanCls = mkSimpleClass("app.SpanBox", "SpanBox", [
+			mkVarField("start", TInt(32), false, true),
+			mkVarField("end", TInt(32), false, true),
+			mkVarField("length", TInt(32), false, false)
+		], [
+			mkMethod("get_length", false, [], TInt(32),
+				mkExpr(EReturn(mkExpr(EBinOp(BOSub,
+					mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.SpanBox", [])), "end", false), TInt(32)),
+					mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.SpanBox", [])), "start", false), TInt(32))
+				), TInt(32))), TVoid))
+		]);
+		spanCls.ctor = mkMethod("new", false, [startVar, endVar], TVoid, mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.SpanBox", [])), "start", false), TInt(32)), mkExpr(ELocal(startVar), TInt(32))), TInt(32)),
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.SpanBox", [])), "end", false), TInt(32)), mkExpr(ELocal(endVar), TInt(32))), TInt(32))
+		]), TVoid));
+		var res = emitToSink([
+			{name: "app.SpanBox", fileIdx: 0, filePath: "src/app/SpanBox.hx", imports: [], decls: [IDClass(spanCls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/SpanBox.kt");
+		assert(
+			code != null
+			&& contains(code, "val length: Int get() = get_length()")
+			&& !contains(code, "var length: Int = 0"),
+			"computed getter-only field emits val get() facade without dummy backing field"
+		);
+	}
+
+	static function testComparableDataClassSkipsComputedGetterAndImplementsComparable():Void {
+		var startVar = mkVar(400, "start", TInt(32));
+		var endVar = mkVar(401, "end", TInt(32));
+		var rangeCls = mkSimpleClass("app.OrderedSpan", "OrderedSpan", [
+			mkVarField("start", TInt(32), false, true),
+			mkVarField("end", TInt(32), false, true),
+			mkVarField("isEmpty", TBool, false, false),
+			mkMethod("get_isEmpty", false, [], TBool,
+				mkExpr(EReturn(mkExpr(EBinOp(BOEq,
+					mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.OrderedSpan", [])), "start", false), TInt(32)),
+					mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.OrderedSpan", [])), "end", false), TInt(32))
+				), TBool)), TVoid))
+		], []);
+		rangeCls.meta = [{name: "dataClass", params: []}];
+		rangeCls.metaFlags = DeclMetaFlags.DATA_CLASS;
+		rangeCls.ctor = mkMethod("new", false, [startVar, endVar], TVoid, mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.OrderedSpan", [])), "start", false), TInt(32)), mkExpr(ELocal(startVar), TInt(32))), TInt(32)),
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.OrderedSpan", [])), "end", false), TInt(32)), mkExpr(ELocal(endVar), TInt(32))), TInt(32))
+		]), TVoid));
+		var res = emitToSink([
+			{name: "app.OrderedSpan", fileIdx: 0, filePath: "src/app/OrderedSpan.hx", imports: [], decls: [IDClass(rangeCls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/OrderedSpan.kt");
+		assert(
+			code != null
+			&& contains(code, "data class OrderedSpan(val start: Int, val end: Int) : Comparable<OrderedSpan>")
+			&& contains(code, "override fun compareTo(other: OrderedSpan): Int = compareOrderedSpan(this, other)")
+			&& contains(code, "fun compareOrderedSpan(a: OrderedSpan, b: OrderedSpan): Int")
+			&& !contains(code, "a.isEmpty.compareTo"),
+			"comparable data class skips computed getter-only fields and implements Comparable"
+		);
 	}
 
 	// ------------------------------------------------------------------

@@ -420,6 +420,14 @@ class KotlinDecl {
 		} else if (tableKind == "set") {
 			ifaces.push("Set<K>");
 		}
+		var dataCmp = isDataClass ? dataClassComparator(cls) : "";
+		var emitComparable = isDataClass
+			&& cls.typeParams.length == 0
+			&& dataCmp != ""
+			&& findMethodByName(funcFields, "compareTo") == null;
+		if (emitComparable) {
+			ifaces.push("Comparable<" + cls.name + ">");
+		}
 		var ifaceStr = ifaces.length > 0 ? " : " + ifaces.join(", ") : "";
 
 		var paramNames:Array<String> = [];
@@ -492,7 +500,9 @@ class KotlinDecl {
 				&& !KotlinType.isNullableType(v.field.ty)
 				&& defaultAt(cls, constructorFunc.field.name, ctorArgIdx) == null;
 			var separateInit = !isDataClass && ctorInit.assigned.indexOf(v.field.name) >= 0;
-			if ((constructorArgNames.indexOf(v.field.name) >= 0 && !boundary && !separateInit) || isGetterOnlyProperty(v.field)) {
+			var isGetterFacade = isGetterOnlyProperty(v.field)
+				|| isComputedGetterOnlyField(v.field, funcFields, constructorArgNames, ctorInit.assigned);
+			if ((constructorArgNames.indexOf(v.field.name) >= 0 && !boundary && !separateInit) || isGetterFacade) {
 				vi = vi + 1;
 				continue;
 			}
@@ -527,7 +537,9 @@ class KotlinDecl {
 		var gfi = 0;
 		while (gfi < cls.fields.length) {
 			var field = cls.fields[gfi];
-			if (isGetterOnlyProperty(field) && hasInstanceGetter(funcFields, field.name)) {
+			var isGetterFacade = isGetterOnlyProperty(field)
+				|| isComputedGetterOnlyField(field, funcFields, constructorArgNames, ctorInit.assigned);
+			if (isGetterFacade && hasInstanceGetter(funcFields, field.name)) {
 				var vis = memberVisibility(field, false);
 				var overrideStr = hasGetterPropertyInInterface(cls, field.name) ? "override " : "";
 				var esc = KotlinNameEscape.escape(field.name);
@@ -666,13 +678,17 @@ class KotlinDecl {
 			}
 		}
 
+		if (emitComparable) {
+			lines.push("");
+			lines.push('    override fun compareTo(other: ${cls.name}): Int = compare${cls.name}(this, other)');
+		}
+
 		lines.push("}");
 		var result = withExtracted(extractedParts, lines.join("\n"));
 		if (!isDataClass) {
 			return result;
 		}
-		var cmp = dataClassComparator(cls);
-		return cmp == "" ? result : result + "\n\n" + cmp;
+		return dataCmp == "" ? result : result + "\n\n" + dataCmp;
 	}
 
 	function appendDataClassManualHash(cls:IrClassDecl, constructorFunc:KotlinMethodEntry, lines:Array<String>):Void {
@@ -753,11 +769,13 @@ class KotlinDecl {
 			var f = cls.fields[i];
 			switch (f.kind) {
 				case IFKVar(_, _):
-					var op = planner.operationForType(f.ty);
-					if (op == null) {
-						return "";
+					if (!KotlinType.isComputedGetterField(cls, f)) {
+						var op = planner.operationForType(f.ty);
+						if (op == null) {
+							return "";
+						}
+						fieldOps.push({name: f.name, op: op});
 					}
-					fieldOps.push({name: f.name, op: op});
 				case IFKMethod(_):
 			}
 			i = i + 1;
@@ -1573,7 +1591,7 @@ class KotlinDecl {
 			return staticFunctionVarDecl(cls, v);
 		}
 		if (v.isStatic && IrView.hasMeta(field.meta, ":dataTable")) {
-			var table = view.getDataTable(field.name);
+			var table = view.getModuleDataTable(moduleOf(cls), field.name);
 			if (table != null) {
 				return chunkedDataTableDecl(field.name, table);
 			}
@@ -1600,6 +1618,10 @@ class KotlinDecl {
 				var nullableType0 = StringTools.endsWith(type0, "?") ? type0 : type0 + "?";
 				return ['    ${vis}val ${KotlinNameEscape.escape(field.name)}: $nullableType0 = null'];
 			}
+			var intLitValues = extractLargeIntArrayLiteral(init, 2000);
+			if (intLitValues != null) {
+				return chunkedIntArrayDecl(field.name, intLitValues);
+			}
 			var rawInit = isNonEmptyArrayLiteral(init) && isReadOnlyArrayType(field.ty)
 				? exprHooks.rawArrayExpression(init, "listOf")
 				: exprHooks.rawExpression(init);
@@ -1618,14 +1640,38 @@ class KotlinDecl {
 	}
 
 	function chunkedDataTableDecl(fieldName:String, table:IrDataTable):Array<String> {
+		return chunkedIntArrayDecl(fieldName, table.intValues);
+	}
+
+	function extractLargeIntArrayLiteral(init:IrExpr, minSize:Int):Null<Array<Int>> {
+		return switch (ExprNorm.stripWrap(init).kind) {
+			case EArrayDecl(elems) if (elems.length > minSize):
+				var out:Array<Int> = [];
+				var i = 0;
+				while (i < elems.length) {
+					switch (ExprNorm.stripWrap(elems[i]).kind) {
+						case EConst(ICInt(v)):
+							out.push(v);
+						case _:
+							return null;
+					}
+					i = i + 1;
+				}
+				out;
+			case _:
+				null;
+		};
+	}
+
+	function chunkedIntArrayDecl(fieldName:String, intValues:Array<Int>):Array<String> {
 		var formatted:Array<String> = [];
 		var i = 0;
-		while (i < table.intValues.length) {
-			var x = table.intValues[i];
+		while (i < intValues.length) {
+			var x = intValues[i];
 			formatted.push((x >= 0 && x <= 9) ? Std.string(x) : "0x" + StringTools.hex(x).toLowerCase());
 			i = i + 1;
 		}
-		var chunk = 8000;
+		var chunk = 2000;
 		var name = KotlinNameEscape.escape(fieldName);
 		if (formatted.length > chunk) {
 			var lines:Array<String> = ['    val $name: MutableList<Int> = build$name()'];
@@ -3027,6 +3073,39 @@ class KotlinDecl {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function hasInstanceSetter(funcFields:Array<KotlinMethodEntry>, fieldName:String):Bool {
+		var wanted = "set_" + fieldName;
+		var i = 0;
+		while (i < funcFields.length) {
+			if (!funcFields[i].field.isStatic && funcFields[i].field.name == wanted) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function isComputedGetterOnlyField(
+		field:IrField,
+		funcFields:Array<KotlinMethodEntry>,
+		constructorArgNames:Array<String>,
+		ctorAssigned:Array<String>
+	):Bool {
+		if (field.isStatic) {
+			return false;
+		}
+		return switch (field.kind) {
+			case IFKVar(_, _):
+				field.init == null
+					&& hasInstanceGetter(funcFields, field.name)
+					&& !hasInstanceSetter(funcFields, field.name)
+					&& constructorArgNames.indexOf(field.name) < 0
+					&& ctorAssigned.indexOf(field.name) < 0;
+			case IFKMethod(_):
+				false;
+		};
 	}
 
 	static function recordShapeCtor(ctor:KotlinMethodEntry, varFields:Array<KotlinVarEntry>):Bool {
