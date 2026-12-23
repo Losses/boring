@@ -91,6 +91,7 @@ class KotlinDecl {
 	public final state:KotlinEmissionState;
 	public final view:IrView;
 	public final ctx:CompileContext;
+	public final emittedAssets:Array<{path:String, content:String}> = [];
 
 	final exprHooks:KotlinExprHooks;
 	final defaultArgs:Null<DefaultArgPass>;
@@ -388,7 +389,8 @@ class KotlinDecl {
 					if (pv.field.name == pa.name) {
 						var pBoundary = (!KotlinType.isNullableType(pv.field.ty)
 							&& KotlinType.isNullableType(pa.ty)
-							&& defaultAt(cls, constructorFunc.field.name, pai) == null)
+							&& defaultAt(cls, constructorFunc.field.name, pai) == null
+							&& ctorBodyNullFallback(constructorFunc, pa.name) == null)
 							|| (!isDataClass && ctorInit.assigned.indexOf(pa.name) >= 0);
 						if (!pBoundary) {
 							promotedCtorFields.push(pa.name);
@@ -1448,6 +1450,18 @@ class KotlinDecl {
 		var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + "> " : "";
 		var head = '    ${vis}${overrideStr}fun ${genericStr}${KotlinNameEscape.escape(f.name)}(${argParts.join(", ")})$ret {';
 
+		var assetPayload = extractAssetStringPayload(cls, f, func);
+		if (assetPayload != null) {
+			var assetIndex = emittedAssets.length;
+			var fileName = cls.name + "__asset_" + Std.string(assetIndex) + ".txt";
+			emittedAssets.push({path: "resources/" + fileName, content: assetPayload});
+			var loaderExpr = 'checkNotNull(' + KotlinNameEscape.escape(cls.name)
+				+ '::class.java.getResourceAsStream("/' + fileName
+				+ '")) { "missing asset: ' + fileName
+				+ '" }.bufferedReader(Charsets.UTF_8).use { it.readText() }';
+			return [head, "        return " + loaderExpr, "    }"];
+		}
+
 		exprHooks.setDecodeBoundary(isReadOnlyArrayType(func.retTy));
 		var body = exprHooks.functionBody(cls, f, func, mayWidenSafeCallReturn);
 		exprHooks.setDecodeBoundary(false);
@@ -1460,6 +1474,29 @@ class KotlinDecl {
 		}
 		out.push("    }");
 		return out;
+	}
+
+	static function extractAssetStringPayload(cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
+		if (!IrView.hasMeta(cls.meta, ":asset") || !f.isStatic || func.body == null) {
+			return null;
+		}
+		var body = ExprNorm.stripWrap(func.body);
+		var retExpr:Null<IrExpr> = switch (body.kind) {
+			case EReturn(v): v;
+			case EBlock(stmts) if (stmts.length == 1):
+				switch (ExprNorm.stripWrap(stmts[0]).kind) {
+					case EReturn(v): v;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (retExpr == null) {
+			return null;
+		}
+		return switch (ExprNorm.stripWrap(retExpr).kind) {
+			case EConst(ICString(s)): s;
+			case _: null;
+		};
 	}
 
 	function extractedFuncDecl(cls:IrClassDecl, entry:KotlinMethodEntry):Array<String> {
@@ -1626,6 +1663,9 @@ class KotlinDecl {
 				? exprHooks.rawArrayExpression(init, "listOf")
 				: exprHooks.rawExpression(init);
 			var isConst = field.isFinal && isConstField(field) && isKotlinConstAllowed(field.ty) && isKotlinConstExpr(init);
+			if (isConst) {
+				vis = (field.isPublic || IrView.hasMeta(field.meta, ":allow") || IrView.hasMeta(field.meta, "allow")) ? "" : "private ";
+			}
 			var kw = isConst ? "const val" : (field.isFinal ? "val" : "var");
 			var initStr = exprHooks.isIntOrLongType(init.ty) && exprHooks.isFloatType(field.ty)
 				? (isPlainIntText(rawInit) ? exprHooks.constValFloatLiteral(rawInit) : "(" + rawInit + ").toDouble()")
@@ -1806,11 +1846,19 @@ class KotlinDecl {
 				}
 				vi = vi + 1;
 			}
-			var boundary = (isField
+			var bodyFallback = (isField
 				&& fieldType != null
 				&& !KotlinType.isNullableType(fieldType)
 				&& KotlinType.isNullableType(a.ty)
 				&& defaultAt(cls, ctor.field.name, i) == null)
+				? ctorBodyNullFallback(ctor, a.name)
+				: null;
+			var boundary = (isField
+				&& fieldType != null
+				&& !KotlinType.isNullableType(fieldType)
+				&& KotlinType.isNullableType(a.ty)
+				&& defaultAt(cls, ctor.field.name, i) == null
+				&& bodyFallback == null)
 				|| (isField && ctorAssigned.indexOf(a.name) >= 0);
 			var accessorClash = isField && !boundary && declaresAccessorNamed(cls, a.name);
 			var privateField = isField && !boundary && !isPublic;
@@ -1823,7 +1871,11 @@ class KotlinDecl {
 				&& KotlinType.isNullableType(a.ty) && !KotlinType.isNullableType(fieldType)
 				? fieldType
 				: null;
-			params.push(prefix + parameterText(cls, ctor.field.name, i, a, true, typeOverride));
+			var pText = parameterText(cls, ctor.field.name, i, a, true, typeOverride);
+			if (bodyFallback != null && typeOverride != null && pText.indexOf(" = ") < 0) {
+				pText = pText + " = " + bodyFallback;
+			}
+			params.push(prefix + pText);
 			i = i + 1;
 		}
 		return "(" + params.join(", ") + ")";
@@ -2043,6 +2095,41 @@ class KotlinDecl {
 					i = i + 1;
 				}
 			case _:
+		}
+		return null;
+	}
+
+	function ctorBodyNullFallback(ctor:KotlinMethodEntry, argName:String):Null<String> {
+		if (ctor.func.body == null) {
+			return null;
+		}
+		var body = unwrapDeclMeta(ctor.func.body);
+		var stmts = switch (body.kind) {
+			case EBlock(list): list;
+			case _: [body];
+		};
+		var i = 0;
+		while (i < stmts.length) {
+			var s = unwrapDeclMeta(stmts[i]);
+			switch (s.kind) {
+				case EBinOp(BOAssign, lhs, rhs):
+					var isThisField = switch (unwrapDeclMeta(lhs).kind) {
+						case EField(target, fName, _) if (fName == argName):
+							switch (unwrapDeclMeta(target).kind) {
+								case EConst(ICThis): true;
+								case _: false;
+							}
+						case _: false;
+					};
+					if (isThisField) {
+						var fb = matchNullFallbackExpr(unwrapDeclMeta(rhs), argName);
+						if (fb != null) {
+							return fb;
+						}
+					}
+				case _:
+			}
+			i = i + 1;
 		}
 		return null;
 	}
@@ -2887,7 +2974,8 @@ class KotlinDecl {
 					found = true;
 					var boundary = !KotlinType.isNullableType(v.field.ty)
 						&& KotlinType.isNullableType(a.ty)
-						&& defaultAt(cls, ctor.field.name, i) == null;
+						&& defaultAt(cls, ctor.field.name, i) == null
+						&& ctorBodyNullFallback(ctor, a.name) == null;
 					if (boundary) {
 						return false;
 					}

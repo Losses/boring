@@ -2451,9 +2451,10 @@ class KotlinExpr {
 			return "run { val _cp = " + coerceArith(args[0]) + "; if (_cp in 0..0xFFFF) _cp.toChar().toString() else String(Character.toChars(_cp)) }";
 		}
 
-		// Synthetic value-type *_Impl_.toString(x) -> (x).toString()
+		// Synthetic value-type *_Impl_.toString(x) -> x.toString() (parens only if non-atomic)
 		if (StringTools.endsWith(owner, "_Impl_") && methodName == "toString" && args.length == 1) {
-			return "(" + expr(args[0]) + ").toString()";
+			var recvText = expr(args[0]);
+			return (KotlinCoerce.isAtomicAppendTarget(recvText) ? recvText : "(" + recvText + ")") + ".toString()";
 		}
 		if (StringTools.endsWith(owner, "_Impl_") && methodName != "_new" && args.length >= 1) {
 			var vt0 = valueTypeFieldOf(args[0].ty);
@@ -3028,6 +3029,25 @@ class KotlinExpr {
 		}
 		if (stmts.length == 1) {
 			return expr(stmts[0]);
+		}
+		if (stmts.length == 2) {
+			var s0 = ExprNorm.stripWrap(stmts[0]);
+			var s1 = ExprNorm.stripWrap(stmts[1]);
+			switch ([s0.kind, s1.kind]) {
+				case [EVar(v, initExpr), ELocal(retVar)] if (v.id == retVar.id && initExpr != null):
+					if (types.of(initExpr.ty) == types.of(blockTy) || (v.name == "this" && valueTypeFieldOf(initExpr.ty) != null)) {
+						var prevExp = expectedExprType;
+						expectedExprType = blockTy;
+						var simplified = expr(initExpr);
+						expectedExprType = prevExp;
+						var vt = valueTypeFieldOf(initExpr.ty);
+						if (vt != null && types.of(initExpr.ty) != types.of(blockTy) && !StringTools.endsWith(simplified, "." + vt.field)) {
+							return simplified + "." + vt.field;
+						}
+						return simplified;
+					}
+				case _:
+			}
 		}
 		var retTy = currentReturnType;
 		var expTy = expectedExprType;

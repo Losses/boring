@@ -1547,7 +1547,7 @@ class SwiftBackendTests {
 		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/LookupMod.swift");
-		assert(code != null && contains(code, "let hit = tbl.get(") && contains(code, "if hit != nil {"), "null-checked SortedMap.get local stays optional: " + Std.string(code));
+		assert(code != null && contains(code, "let hit = tbl.get(") && (contains(code, "if let hit = hit {") && !contains(code, "hit!")), "null-checked SortedMap.get local stays optional and shadows cleanly: " + Std.string(code));
 	}
 
 	static function testNullableArgToDefaultParamCoalesces():Void {
@@ -1964,7 +1964,9 @@ class SwiftBackendTests {
 		var expr = new SwiftExpr(imports, types, view, ctx);
 		var lines = expr.functionBody(cls, fn, {args: [optVar], retTy: resTy, body: body, span: sp()}, 1);
 		var code = lines.join("\n");
-		assert(contains(code, "return maybe!"), "narrowed Ok(maybe) unwraps to return maybe!: " + code);
+		assert(contains(code, "if let maybe = maybe {"), "narrowed Ok(maybe) binds via if let shadowing: " + code);
+		assert(contains(code, "return maybe"), "narrowed Ok(maybe) returns shadowed maybe: " + code);
+		assert(!contains(code, "return maybe!"), "narrowed Ok(maybe) does not force-unwrap shadowed maybe: " + code);
 		assert(contains(code, "throw BoringThrownErr("), "Err returns throw BoringThrownErr: " + code);
 	}
 }

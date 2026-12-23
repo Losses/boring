@@ -497,6 +497,10 @@ public final class EReg {
 ';
 
 	public static final USTRING_PRELUDE = '/// Code-point-addressed access behind std.UStringRT (stdlib/10).
+public enum UStringFault: Equatable {
+    case invalidCodePoint(Int32)
+}
+
 public enum UString {
     public static func count(_ units: [UInt16]) -> Int32 {
         var total: Int32 = 0

@@ -786,7 +786,7 @@ class SwiftExpr {
 			var retText = coerceToDest(value, resultRet.ok, DestinationRole.Return("return"));
 			if (!isOptionalType(resultRet.ok) && !StringTools.endsWith(retText, "!") && retText != "nil") {
 				var retOptLocal = switch (unwrapMetaAndCast(value).kind) {
-					case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0 || isOptionalType(v.ty);
+					case ELocal(v): (optionalLocalIds.indexOf(v.id) >= 0 || isOptionalType(v.ty)) && ifLetShadowedIds.indexOf(v.id) < 0;
 					case _: false;
 				};
 				if (retOptLocal) {
@@ -806,7 +806,7 @@ class SwiftExpr {
 		var retText = coerceToDest(value, currentFuncReturnType, DestinationRole.Return("return"));
 		if (currentFuncReturnType != null && !isOptionalType(currentFuncReturnType) && !StringTools.endsWith(retText, "!") && retText != "nil") {
 			var retOptLocal = switch (unwrapMetaAndCast(value).kind) {
-				case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0 || isOptionalType(v.ty);
+				case ELocal(v): (optionalLocalIds.indexOf(v.id) >= 0 || isOptionalType(v.ty)) && ifLetShadowedIds.indexOf(v.id) < 0;
 				case _: false;
 			};
 			if (retOptLocal) {
@@ -1229,6 +1229,66 @@ class SwiftExpr {
 		return out;
 	}
 
+	function matchOptionalLocalNotNull(cond:IrExpr):Null<IrVar> {
+		var c = unwrapMeta(cond);
+		return switch (c.kind) {
+			case EBinOp(BONotEq, lhs, rhs):
+				var subj = if (isNullLiteral(rhs)) unwrapMetaAndCast(lhs) else if (isNullLiteral(lhs)) unwrapMetaAndCast(rhs) else null;
+				if (subj == null) return null;
+				switch (subj.kind) {
+					case ELocal(v) if (isOptionalType(v.ty) || optionalLocalIds.indexOf(v.id) >= 0): v;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	function exprAssignsLocal(e:IrExpr, varId:Int):Bool {
+		var cur = unwrapMeta(e);
+		return switch (cur.kind) {
+			case EBinOp(BOAssign, lhs, rhs):
+				var hit = switch (unwrapMetaAndCast(lhs).kind) {
+					case ELocal(v): v.id == varId;
+					case _: false;
+				};
+				hit || exprAssignsLocal(rhs, varId);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprAssignsLocal(stmts[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(c, t, el):
+				exprAssignsLocal(c, varId) || exprAssignsLocal(t, varId) || (el != null && exprAssignsLocal(el, varId));
+			case EWhile(c, b, _):
+				exprAssignsLocal(c, varId) || exprAssignsLocal(b, varId);
+			case ERangeFor(_, a, b, body):
+				exprAssignsLocal(a, varId) || exprAssignsLocal(b, varId) || exprAssignsLocal(body, varId);
+			case ESwitch(s, cases, def, _):
+				if (exprAssignsLocal(s, varId)) return true;
+				var i = 0;
+				while (i < cases.length) {
+					if (exprAssignsLocal(cases[i].body, varId)) return true;
+					i = i + 1;
+				}
+				def != null && exprAssignsLocal(def, varId);
+			case ECall(callee, args):
+				if (exprAssignsLocal(callee, varId)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (exprAssignsLocal(args[i], varId)) return true;
+					i = i + 1;
+				}
+				false;
+			case EReturn(v):
+				v != null && exprAssignsLocal(v, varId);
+			case EVar(_, init):
+				init != null && exprAssignsLocal(init, varId);
+			case _: false;
+		};
+	}
+
 	function ifStmtLines(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, indentLevel:Int):Array<String> {
 		var pad = indent(indentLevel);
 		var out:Array<String> = [];
@@ -1236,14 +1296,27 @@ class SwiftExpr {
 		var elseKeys:Array<String> = [];
 		collectNullCheckKeys(cond, true, thenKeys);
 		collectNullCheckKeys(cond, false, elseKeys);
-		var condText = boolCondText(cond);
-		if (StringTools.startsWith(condText, "{") || StringTools.startsWith(condText, "try {")) {
-			condText = "(" + condText + ")";
+		var shadowVar = matchOptionalLocalNotNull(cond);
+		var pushedShadow = false;
+		if (shadowVar != null && ifLetShadowedIds.indexOf(shadowVar.id) < 0 && !exprAssignsLocal(thenBranch, shadowVar.id)) {
+			var sName = localNameOf(shadowVar);
+			out.push(pad + "if let " + sName + " = " + sName + " {");
+			ifLetShadowedIds.push(shadowVar.id);
+			pushedShadow = true;
+		} else {
+			var condText = boolCondText(cond);
+			if (StringTools.startsWith(condText, "{") || StringTools.startsWith(condText, "try {")) {
+				condText = "(" + condText + ")";
+			}
+			out.push(pad + "if " + condText + " {");
 		}
-		out.push(pad + "if " + condText + " {");
 		var pt = pushNarrowed(thenKeys);
 		appendAll(out, blockBodyLines(thenBranch, indentLevel + 1, false));
 		popNarrowed(pt);
+		if (pushedShadow && shadowVar != null) {
+			var sIdx = ifLetShadowedIds.indexOf(shadowVar.id);
+			if (sIdx >= 0) ifLetShadowedIds.splice(sIdx, 1);
+		}
 		if (elseBranch != null) {
 			var pe = pushNarrowed(elseKeys);
 			switch (elseBranch.kind) {
@@ -1453,6 +1526,9 @@ class SwiftExpr {
 			case ELocal(v):
 				var name = localNameOf(v);
 				if (!suppressNarrowing && (isOptionalType(v.ty) || optionalLocalIds.indexOf(v.id) >= 0)) {
+					if (ifLetShadowedIds.indexOf(v.id) >= 0) {
+						return name;
+					}
 					var key = nonNullKeyOf(e);
 					if (key != null && narrowedNonNullKeys.indexOf(key) >= 0) {
 						return name + "!";
@@ -1799,7 +1875,7 @@ class SwiftExpr {
 
 	function unwrapOptExpr(e:IrExpr):String {
 		var text = expr(e);
-		if (isOptionalExpr(e) && !StringTools.endsWith(text, "!") && text != "nil") {
+		if (isOptionalExpr(e) && !isIfLetShadowed(e) && !StringTools.endsWith(text, "!") && text != "nil") {
 			return text + "!";
 		}
 		return text;
@@ -1981,7 +2057,11 @@ class SwiftExpr {
 		return switch (cur.kind) {
 			case ELocal(v):
 				var name = localNameOf(v);
-				StringTools.endsWith(name, "!") ? name : name + "!";
+				if (ifLetShadowedIds.indexOf(v.id) >= 0) {
+					name;
+				} else {
+					StringTools.endsWith(name, "!") ? name : name + "!";
+				}
 			case _:
 				expr(e);
 		};
@@ -2933,21 +3013,21 @@ class SwiftExpr {
 				case "charCodeAt" if (args.length == 1):
 					"({ () -> Int32? in let _s = " + recv + "; let _i = Int(" + expr(args[0]) + "); return (_i >= 0 && _i < _s.count) ? Int32(_s[_i]) : nil }())";
 				case "substr" if (args.length == 1):
-					"({ let _s = " + recv + "; let _p = Int(" + expr(args[0]) + "); let _start = _p < 0 ? max(0, _s.count + _p) : min(_s.count, _p); return Array(_s[_start...]) }())";
+					"({ let _s = " + recv + "; let _p = Int(" + expr(args[0]) + "); let _start = _p < 0 ? Swift.max(0, _s.count + _p) : Swift.min(_s.count, _p); return Array(_s[_start...]) }())";
 				case "substr" if (args.length == 2):
-					"({ let _s = " + recv + "; let _p = Int(" + expr(args[0]) + "); let _l = Int(" + expr(args[1]) + "); let _start = _p < 0 ? max(0, _s.count + _p) : min(_s.count, _p); let _end = _l <= 0 ? _start : min(_s.count, _start + _l); return Array(_s[_start..<_end]) }())";
+					"({ let _s = " + recv + "; let _p = Int(" + expr(args[0]) + "); let _l = Int(" + expr(args[1]) + "); let _start = _p < 0 ? Swift.max(0, _s.count + _p) : Swift.min(_s.count, _p); let _end = _l <= 0 ? _start : Swift.min(_s.count, _start + _l); return Array(_s[_start..<_end]) }())";
 				case "indexOf" if (args.length == 1):
 					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; if _sub.isEmpty { return 0 }; if _sub.count > _s.count { return -1 }; for _i in 0...(_s.count - _sub.count) { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) } }; return -1 }())";
 				case "indexOf" if (args.length == 2):
-					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; let _from = max(0, Int(" + expr(args[1]) + ")); if _sub.isEmpty { return Int32(min(_from, _s.count)) }; if _from + _sub.count > _s.count { return -1 }; for _i in _from...(_s.count - _sub.count) { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) } }; return -1 }())";
+					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; let _from = Swift.max(0, Int(" + expr(args[1]) + ")); if _sub.isEmpty { return Int32(Swift.min(_from, _s.count)) }; if _from + _sub.count > _s.count { return -1 }; for _i in _from...(_s.count - _sub.count) { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) } }; return -1 }())";
 				case "lastIndexOf" if (args.length == 1):
 					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; if _sub.isEmpty { return Int32(_s.count) }; if _sub.count > _s.count { return -1 }; var _i = _s.count - _sub.count; while _i >= 0 { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) }; _i -= 1 }; return -1 }())";
 				case "lastIndexOf" if (args.length == 2):
-					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; let _start = min(Int(" + expr(args[1]) + "), _s.count - _sub.count); if _sub.isEmpty { return Int32(max(0, min(Int(" + expr(args[1]) + "), _s.count))) }; if _sub.count > _s.count || _start < 0 { return -1 }; var _i = _start; while _i >= 0 { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) }; _i -= 1 }; return -1 }())";
+					"({ () -> Int32 in let _s = " + recv + "; let _sub = " + expr(args[0]) + "; let _start = Swift.min(Int(" + expr(args[1]) + "), _s.count - _sub.count); if _sub.isEmpty { return Int32(Swift.max(0, Swift.min(Int(" + expr(args[1]) + "), _s.count))) }; if _sub.count > _s.count || _start < 0 { return -1 }; var _i = _start; while _i >= 0 { var _ok = true; for _j in 0..<_sub.count { if _s[_i + _j] != _sub[_j] { _ok = false; break } }; if _ok { return Int32(_i) }; _i -= 1 }; return -1 }())";
 				case "substring" if (args.length == 1):
-					"({ let _s = " + recv + "; let _p = max(0, min(_s.count, Int(" + expr(args[0]) + "))); return Array(_s[_p...]) }())";
+					"({ let _s = " + recv + "; let _p = Swift.max(0, Swift.min(_s.count, Int(" + expr(args[0]) + "))); return Array(_s[_p...]) }())";
 				case "substring" if (args.length == 2):
-					"({ let _s = " + recv + "; var _a = max(0, min(_s.count, Int(" + expr(args[0]) + "))); var _b = max(0, min(_s.count, Int(" + expr(args[1]) + "))); if _a > _b { swap(&_a, &_b) }; return Array(_s[_a..<_b]) }())";
+					"({ let _s = " + recv + "; var _a = Swift.max(0, Swift.min(_s.count, Int(" + expr(args[0]) + "))); var _b = Swift.max(0, Swift.min(_s.count, Int(" + expr(args[1]) + "))); if _a > _b { swap(&_a, &_b) }; return Array(_s[_a..<_b]) }())";
 				case "split" if (args.length == 1):
 					imports.runtime(SwiftRuntime.ARRAY_CLASS);
 					"({ () -> BoringArray<[UInt16]> in let _s = " + recv + "; let _sep = " + expr(args[0]) + "; if _sep.isEmpty { return BoringArray(_s.map { [$0] }) }; var _out: [[UInt16]] = []; var _start = 0; var _i = 0; while _i + _sep.count <= _s.count { var _ok = true; for _j in 0..<_sep.count { if _s[_i + _j] != _sep[_j] { _ok = false; break } }; if _ok { _out.append(Array(_s[_start..<_i])); _i += _sep.count; _start = _i } else { _i += 1 } }; _out.append(Array(_s[_start...])); return BoringArray(_out) }())";
@@ -3450,6 +3530,54 @@ class SwiftExpr {
 		return null;
 	}
 
+	function isSimpleLocalOrFieldRead(e:IrExpr):Bool {
+		var cur = unwrapMetaAndCast(e);
+		return switch (cur.kind) {
+			case EField(target, _, _):
+				switch (unwrapMetaAndCast(target).kind) {
+					case ELocal(_): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	function tryNilCoalescingTernary(cond:IrExpr, thenBranch:IrExpr, elseBranch:IrExpr, destTy:Null<IrType>):Null<String> {
+		if (destTy != null && isOptionalType(destTy)) {
+			return null;
+		}
+		var c = unwrapMeta(cond);
+		var isEq = switch (c.kind) {
+			case EBinOp(BOEq, _, _): true;
+			case EBinOp(BONotEq, _, _): false;
+			case _: return null;
+		};
+		var subj:Null<IrExpr> = switch (c.kind) {
+			case EBinOp(_, lhs, rhs):
+				if (isNullLiteral(rhs)) lhs else if (isNullLiteral(lhs)) rhs else null;
+			case _: null;
+		};
+		if (subj == null || !isSimpleLocalOrFieldRead(subj) || !isOptionalExpr(subj)) {
+			return null;
+		}
+		var nonNullArm = isEq ? elseBranch : thenBranch;
+		var nullArm = isEq ? thenBranch : elseBranch;
+		if (isNullLiteral(nullArm)) {
+			return null;
+		}
+		var subjKey = nonNullKeyOf(subj);
+		var armKey = nonNullKeyOf(nonNullArm);
+		if (subjKey == null || armKey == null || subjKey != armKey) {
+			return null;
+		}
+		var prevSup = suppressNarrowing;
+		suppressNarrowing = true;
+		var subjText = expr(subj);
+		suppressNarrowing = prevSup;
+		var fallbackText = destTy != null ? coerceToDest(nullArm, destTy, DestinationRole.Return("return")) : expr(nullArm);
+		return "(" + subjText + " ?? " + fallbackText + ")";
+	}
+
 	function ifExpr(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, whole:IrExpr, ?destTy:Null<IrType>, isReturn:Bool = false):String {
 		if (elseBranch == null) {
 			return iife(ifStmtLines(cond, thenBranch, null, 1), true, containsThrowingCall(cond) || containsThrowingCall(thenBranch));
@@ -3484,6 +3612,10 @@ class SwiftExpr {
 		collectNullCheckKeys(cond, true, thenKeys);
 		collectNullCheckKeys(cond, false, elseKeys);
 		if (isSimpleExpr(thenBranch) && isSimpleExpr(elseBranch)) {
+			var coal = tryNilCoalescingTernary(cond, thenBranch, elseBranch, destTy);
+			if (coal != null) {
+				return coal;
+			}
 			var condText = boolCondText(cond);
 			var pt = pushNarrowed(thenKeys);
 			var thenText = destTy != null ? coerceToDest(thenBranch, destTy, DestinationRole.Return("return")) : expr(thenBranch);
@@ -4724,7 +4856,7 @@ class SwiftExpr {
 		}
 		if (SwiftArrayBoundary.isBoundary(boundarySrcTy, destTy, view.symtab)) {
 			var srcRendered = rendered;
-			if (!isOptionalType(destTy) && isOptionalExpr(value) && srcRendered != "nil" && !StringTools.endsWith(srcRendered, "!")) {
+			if (!isOptionalType(destTy) && isOptionalExpr(value) && !isIfLetShadowed(value) && srcRendered != "nil" && !StringTools.endsWith(srcRendered, "!")) {
 				srcRendered = srcRendered + "!";
 			}
 			return renderArrayBoundaryCast(value, destTy, srcRendered);
@@ -4747,10 +4879,10 @@ class SwiftExpr {
 			return "Int32(" + rendered + ")";
 		}
 		var valIsOptLocal = switch (unwrapMeta(value).kind) {
-			case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0;
+			case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0 && ifLetShadowedIds.indexOf(v.id) < 0;
 			case _: false;
 		};
-		if (!isOptionalType(destTy) && (isOptionalExpr(value) || valIsOptLocal) && rendered != "nil" && !StringTools.endsWith(rendered, "!")) {
+		if (!isOptionalType(destTy) && !isIfLetShadowed(value) && (isOptionalExpr(value) || valIsOptLocal) && rendered != "nil" && !StringTools.endsWith(rendered, "!")) {
 			var srcUnwrapped = unwrapNullPreservingTypedef(value.ty);
 			if ((srcUnwrapped != null && types.of(srcUnwrapped) == types.of(destTy)) || (valIsOptLocal && types.of(value.ty) == types.of(destTy))) {
 				if (isSortedMapTableType(destTy)) {
