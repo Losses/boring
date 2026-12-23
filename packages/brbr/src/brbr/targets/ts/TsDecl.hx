@@ -58,6 +58,11 @@ typedef NameModulesEntry = {
 	modules:Array<String>
 }
 
+typedef AssetEntry = {
+	path:String,
+	content:String
+}
+
 /**
  * Declaration lowering: classes, interfaces, value types, variant enums,
  * and record typedefs (features/14). One TsDecl instance owns the per-module
@@ -72,6 +77,8 @@ class TsDecl {
 	public final ctx:CompileContext;
 	public final markedNames:TsMarkedNames;
 	public final stringBufParams:TsStringBufParams;
+	public final emittedAssets:Array<AssetEntry>;
+	var usesFsAsset:Bool;
 
 	final exprHooks:TsExprHooks;
 	final defaultArgs:Null<DefaultArgPass>;
@@ -95,6 +102,8 @@ class TsDecl {
 		this.exprHooks = exprHooks;
 		this.markedNames = markedNames != null ? markedNames : new TsMarkedNames();
 		this.stringBufParams = stringBufParams != null ? stringBufParams : new TsStringBufParams();
+		this.emittedAssets = [];
+		this.usesFsAsset = false;
 		this.defaultArgs = defaultArgs != null ? defaultArgs : DefaultArgPass.lastPass;
 		this.enumQueries = enumQueries != null ? enumQueries : EnumQueryPass.lastPass;
 		this.imports = new TsImports(selfModule, ctx, externBindings, packageSpecifierFn, isTestModuleFn);
@@ -105,9 +114,18 @@ class TsDecl {
 		return imports.render();
 	}
 
-	/** The top-level std.Fs helper declarations this module's calls registered. */
+	/** The top-level std.Fs and @:asset helper declarations this module's calls registered. */
 	public function renderFsHelpers():String {
-		return imports.renderFsHelpers();
+		var existing = imports.renderFsHelpers();
+		if (!usesFsAsset) {
+			return existing;
+		}
+		var assetHelper =
+			'import { readFileSync } from "node:fs";\n\n'
+			+ "function fsAsset(name: string): string {\n"
+			+ '  return readFileSync(new URL(name, import.meta.url), "utf8");\n'
+			+ "}";
+		return existing.length > 0 ? assetHelper + "\n\n" + existing : assetHelper;
 	}
 
 	public function renderTestImports(testOutputDir:String, mainOutputDir:String, testRunner:String):String {
@@ -138,12 +156,15 @@ class TsDecl {
 
 	public function classDecl(moduleName:String, cls:IrClassDecl):String {
 		imports.declareLocal(cls.name);
+		var isInterface = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE);
+		ExprNorm.validateSealedClass(cls, isInterface, ctx);
+		ExprNorm.validateDataClassCtor(cls, ctx);
 
 		var varFields:Array<VarEntry> = [];
 		var funcFields:Array<MethodEntry> = [];
 		collectClassMembers(cls, varFields, funcFields);
 
-		if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
+		if (isInterface) {
 			var typeAliases:Array<String> = [];
 			var members:Array<String> = [];
 			var fi = 0;
@@ -1267,7 +1288,20 @@ class TsDecl {
 		var resultRet = TsType.stdResultParams(func.retTy, view.symtab);
 		var ret = resultRet != null ? types.of(resultRet.ok) : types.of(func.retTy);
 		var bodyPrefix = optionalNullNormalizations(cls, f, func, "    ");
-		var bodyLines = decodeBoundaryBody(cls, f, func);
+		var assetPayload = extractAssetStringPayload(cls, f, func);
+		var bodyLines:Array<String>;
+		if (assetPayload != null) {
+			var assetIndex = emittedAssets.length;
+			var fileName = cls.name + "__asset_" + Std.string(assetIndex) + ".txt";
+			var modPath = TsCompiler.modulePath(moduleName);
+			var slash = modPath.lastIndexOf("/");
+			var assetPath = (slash >= 0 ? modPath.substr(0, slash + 1) : "") + fileName;
+			emittedAssets.push({path: assetPath, content: assetPayload});
+			usesFsAsset = true;
+			bodyLines = ['    return fsAsset("./' + fileName + '");'];
+		} else {
+			bodyLines = decodeBoundaryBody(cls, f, func);
+		}
 		var mutatedBufParam = mutatedStringBufParam(moduleName, cls, f, func);
 		var retText = mutatedBufParam != null ? "string[]" : ret;
 		var allBody = bodyPrefix.concat(bodyLines);
@@ -1571,6 +1605,29 @@ class TsDecl {
 
 	static function isDataTableField(field:IrField):Bool {
 		return IrView.hasMeta(field.meta, ":dataTable");
+	}
+
+	static function extractAssetStringPayload(cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
+		if (!IrView.hasMeta(cls.meta, ":asset") || !f.isStatic || func.body == null) {
+			return null;
+		}
+		var body = ExprNorm.stripWrap(func.body);
+		var retExpr:Null<IrExpr> = switch (body.kind) {
+			case EReturn(v): v;
+			case EBlock(stmts) if (stmts.length == 1):
+				switch (ExprNorm.stripWrap(stmts[0]).kind) {
+					case EReturn(v): v;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (retExpr == null) {
+			return null;
+		}
+		return switch (ExprNorm.stripWrap(retExpr).kind) {
+			case EConst(ICString(s)): s;
+			case _: null;
+		};
 	}
 
 	static function findMethod(fields:Array<IrField>, name:String):Null<MethodEntry> {

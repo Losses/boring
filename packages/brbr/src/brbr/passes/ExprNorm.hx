@@ -1,5 +1,6 @@
 package brbr.passes;
 
+import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
@@ -15,9 +16,13 @@ import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrUnOp;
 import bir.IrModule.IrSymtab;
 import bir.IrQueries;
+import bir.IrAst.IrSpan;
+import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.pipeline.CompileContext;
+import brbr.policy.PolicyQueries;
 
 /**
  * Folded ASCII word descriptor for `writeAscii("ABCD")` -> `writeU32(0x...)`.
@@ -40,6 +45,11 @@ typedef AsciiFoldWord = {
  */
 class ExprNorm {
 	public static inline final SEALED_INVALID_TARGET:String = "@:sealed applies to interfaces only";
+	public static inline final DATA_CLASS_NON_FIELD_PARAM:String = "@:dataClass requires every constructor parameter to be a class field";
+	public static inline final VALUE_TYPE_INVALID_MARKER:String = "value type markers accept single-field abstracts over a primitive representation only";
+	public static inline final STD_STRING_UNSUPPORTED:String = "Std.string accepts scalars, enum values, records, and arrays of them only";
+	public static inline final STD_STRING_NULLABLE:String = "Std.string does not accept Null<T> operands; compare against null first";
+	public static inline final STRINGTOOLS_HEX_NEGATIVE:String = "StringTools.hex accepts non-negative arguments only";
 	public static inline final STATIC_INVALID_INITIALIZER:String = "static field initializers accept null, literal, and empty array forms only";
 	public static inline final STATIC_INVALID_FINAL_INITIALIZER:String = "static field initializers accept null, literal, array, and construction forms only";
 	public static inline final STATIC_INVALID_ARGUMENT:String = "constructed static field arguments accept literal, enum, array, construction, static field, and static function forms only";
@@ -246,6 +256,256 @@ class ExprNorm {
 
 	public static function isSealedInterface(cls:IrClassDecl, isInterface:Bool):Bool {
 		return isInterface && IrView.hasMeta(cls.meta, ":sealed");
+	}
+
+	// --- Shared declaration & call validations ---
+
+	public static function validateDataClassCtor(cls:IrClassDecl, ctx:CompileContext):Void {
+		var isDataClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS) || IrView.hasMeta(cls.meta, ":dataClass");
+		if (!isDataClass || cls.ctor == null) {
+			return;
+		}
+		switch (cls.ctor.kind) {
+			case IFKMethod(ctorFunc):
+				var ai = 0;
+				while (ai < ctorFunc.args.length) {
+					var argName = ctorFunc.args[ai].name;
+					var foundField = false;
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						var f = cls.fields[fi];
+						if (f.name == argName) {
+							switch (f.kind) {
+								case IFKVar(_, _):
+									foundField = true;
+								case IFKMethod(_):
+							}
+							if (foundField) {
+								break;
+							}
+						}
+						fi = fi + 1;
+					}
+					if (!foundField) {
+						ctx.error(DATA_CLASS_NON_FIELD_PARAM, cls.span);
+					}
+					ai = ai + 1;
+				}
+			case IFKVar(_, _):
+		}
+	}
+
+	public static function validateValueTypeClass(cls:IrClassDecl, ctx:CompileContext):Void {
+		switch (cls.classKind) {
+			case CKAbstractImpl(_):
+				return;
+			case _:
+		}
+		if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(cls.meta, ":valueType")) {
+			ctx.error(VALUE_TYPE_INVALID_MARKER, cls.span);
+		}
+	}
+
+	public static function validateValueTypeAbstract(abs:IrAbstractDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		var marked = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.VALUE_TYPE) || IrView.hasMeta(abs.meta, ":valueType");
+		if (!marked) {
+			return;
+		}
+		if (abs.typeParams.length > 0 || !isPrimitiveValueType(abs.underlying, symtab)) {
+			ctx.error(VALUE_TYPE_INVALID_MARKER, abs.span);
+		}
+	}
+
+	public static function isPrimitiveValueType(ty:IrType, symtab:IrSymtab):Bool {
+		return switch (IrQueries.follow(ty, symtab)) {
+			case TInt(_) | TFloat(_) | TBool | TString:
+				true;
+			case TClass(fullName, _):
+				fullName == "String";
+			case TAbstract(fullName, _, _):
+				fullName == "Int" || fullName == "Float" || fullName == "Bool"
+					|| fullName == "StdTypes.Int" || fullName == "StdTypes.Float" || fullName == "StdTypes.Bool";
+			case _:
+				false;
+		};
+	}
+
+	public static function validateStdStringType(ty:IrType, symtab:IrSymtab, ctx:CompileContext, span:IrSpan, inCollection:Bool):Void {
+		var followed = IrQueries.follow(ty, symtab);
+		var cat = PolicyQueries.stdStringCategory(followed, symtab);
+		switch (cat) {
+			case IsNull:
+				ctx.error(inCollection ? STD_STRING_UNSUPPORTED : STD_STRING_NULLABLE, span);
+			case IsString | IsInt | IsFloat | IsBool | IsParameterlessEnum(_) | IsRecordLike | IsInstanceToString:
+			case IsPayloadEnum(_):
+				if (inCollection) {
+					ctx.error(STD_STRING_UNSUPPORTED, span);
+				}
+			case IsArray(elem):
+				validateStdStringType(elem, symtab, ctx, span, true);
+			case IsReadOnlyArray(underlying):
+				switch (followed) {
+					case TAbstract(_, params, _) if (params.length == 1):
+						validateStdStringType(params[0], symtab, ctx, span, true);
+					case _:
+						switch (IrQueries.follow(underlying, symtab)) {
+							case TClass(_, params) if (params.length == 1):
+								validateStdStringType(params[0], symtab, ctx, span, true);
+							case _:
+						}
+				}
+			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _):
+			case IsTypeParameter | IsUnsupported:
+				ctx.error(STD_STRING_UNSUPPORTED, span);
+		}
+	}
+
+	public static function validateDeclRules(view:IrView, ctx:CompileContext):Void {
+		var modules = view.program.modules;
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						var isIface = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE);
+						validateSealedClass(cls, isIface, ctx);
+						validateValueTypeClass(cls, ctx);
+						validateStdStringInClass(cls, view.symtab, ctx);
+					case IDInterface(iface):
+						validateSealedClass(iface, true, ctx);
+					case IDEnum(en):
+						validateSealedEnum(en, ctx);
+					case IDTypedef(def):
+						validateSealedTypedef(def, ctx);
+					case IDAbstract(abs):
+						validateValueTypeAbstract(abs, view.symtab, ctx);
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+	}
+
+	static function exprGuardKey(e:IrExpr):Null<String> {
+		return switch (stripWrap(e).kind) {
+			case ELocal(v):
+				"local:" + v.id;
+			case EConst(ICThis):
+				"this";
+			case EField(target, name, isStatic):
+				if (isStatic) {
+					switch (stripWrap(target).kind) {
+						case ETypeExpr(tn): "static:" + tn + "." + name;
+						case _: null;
+					}
+				} else {
+					var base = exprGuardKey(target);
+					base != null ? base + "." + name : null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function collectNullGuardKeys(cond:IrExpr, expectNonNull:Bool, out:Array<String>):Void {
+		switch (stripWrap(cond).kind) {
+			case EBinOp(op, lhs, rhs):
+				var targetOp = expectNonNull ? BONotEq : BOEq;
+				if (op == targetOp) {
+					if (isNullExpr(rhs)) {
+						var k = exprGuardKey(lhs);
+						if (k != null && out.indexOf(k) == -1) {
+							out.push(k);
+						}
+					} else if (isNullExpr(lhs)) {
+						var k = exprGuardKey(rhs);
+						if (k != null && out.indexOf(k) == -1) {
+							out.push(k);
+						}
+					}
+				} else if (expectNonNull && op == BOBoolAnd) {
+					collectNullGuardKeys(lhs, true, out);
+					collectNullGuardKeys(rhs, true, out);
+				} else if (!expectNonNull && op == BOBoolOr) {
+					collectNullGuardKeys(lhs, false, out);
+					collectNullGuardKeys(rhs, false, out);
+				}
+			case EUnOp(UONot, _, inner):
+				collectNullGuardKeys(inner, !expectNonNull, out);
+			case _:
+		}
+	}
+
+	static function validateStdStringInClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		function walkWith(e:IrExpr, guarded:Array<String>):Void {
+			switch (e.kind) {
+				case EIf(cond, thenBranch, elseBranch):
+					walkWith(cond, guarded);
+					var thenGuarded = guarded.copy();
+					collectNullGuardKeys(cond, true, thenGuarded);
+					walkWith(thenBranch, thenGuarded);
+					if (elseBranch != null) {
+						var elseGuarded = guarded.copy();
+						collectNullGuardKeys(cond, false, elseGuarded);
+						walkWith(elseBranch, elseGuarded);
+					}
+					return;
+				case ECall(callee, args) if (args.length == 1):
+					switch (stripWrap(callee).kind) {
+						case EField(target, "string", true):
+							switch (stripWrap(target).kind) {
+								case ETypeExpr("Std"):
+									if (PolicyQueries.stdStringCategory(args[0].ty, symtab) == IsNull) {
+										var key = exprGuardKey(args[0]);
+										if (key == null || guarded.indexOf(key) == -1) {
+											ctx.error(STD_STRING_NULLABLE, args[0].span);
+										}
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+			iterChildren(e, function(child) {
+				walkWith(child, guarded);
+			});
+		}
+		function walk(e:IrExpr):Void {
+			walkWith(e, []);
+		}
+		if (cls.ctor != null) {
+			switch (cls.ctor.kind) {
+				case IFKMethod(func) if (func.body != null): walk(func.body);
+				case _:
+			}
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			if (f.init != null) {
+				walk(f.init);
+			}
+			switch (f.kind) {
+				case IFKMethod(func) if (func.body != null): walk(func.body);
+				case _:
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.init != null) {
+				walk(sf.init);
+			}
+			switch (sf.kind) {
+				case IFKMethod(func) if (func.body != null): walk(func.body);
+				case _:
+			}
+			si = si + 1;
+		}
 	}
 
 	// --- StaticFieldHelper ---

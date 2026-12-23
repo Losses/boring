@@ -234,6 +234,7 @@ class TsCompiler {
 		sortRecords(records);
 
 		var emittedModules:Array<String> = [];
+		var emittedFiles:Array<String> = [];
 		var ri = 0;
 		while (ri < records.length) {
 			var rec = records[ri];
@@ -254,11 +255,21 @@ class TsCompiler {
 				var testFileRel = testOutput + "/" + rec.moduleName.split(".").join("/") + suffix;
 				var savePath = TsImports.computeRelativePath(ctx.target.outDir, testFileRel);
 				sink.write(savePath, content);
+				emittedFiles.push(savePath);
 			} else {
 				var imports = rec.decl.renderImports();
 				var helpers = rec.decl.renderFsHelpers();
 				var content = assembleModule(imports, helpers, body);
-				sink.write(modulePath(rec.moduleName), content);
+				var modFile = modulePath(rec.moduleName);
+				sink.write(modFile, content);
+				emittedFiles.push(modFile);
+			}
+			var ai = 0;
+			while (ai < rec.decl.emittedAssets.length) {
+				var asset = rec.decl.emittedAssets[ai];
+				sink.write(asset.path, asset.content);
+				emittedFiles.push(asset.path);
+				ai = ai + 1;
 			}
 			ri = ri + 1;
 		}
@@ -349,6 +360,10 @@ class TsCompiler {
 				}
 				sink.write(emitPath(emitDir, "runtime/test.ts"), rtTestBody);
 			}
+		}
+
+		if (emittedFiles.length > 0) {
+			sink.write("_GeneratedFiles.txt", emittedFiles.join("\n") + "\n");
 		}
 	}
 

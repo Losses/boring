@@ -3576,6 +3576,7 @@ class TsExpr {
 			}
 		}
 		var cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
+		ExprNorm.validateStdStringType(effectiveTy, view.symtab, ctx, arg.span, false);
 		return switch (cat) {
 			case IsString:
 				text;
@@ -3660,6 +3661,9 @@ class TsExpr {
 			case "replace" if (args.length == 3):
 				maybeAssertNonNull(args[0], expr(args[0]), TString) + ".replaceAll(" + expr(args[1]) + ", " + expr(args[2]) + ")";
 			case "hex" if (args.length == 1 || args.length == 2):
+				if (ExprNorm.isNegativeIntLiteral(args[0]) || (args.length == 2 && ExprNorm.isNegativeIntLiteral(args[1]))) {
+					ctx.error(ExprNorm.STRINGTOOLS_HEX_NEGATIVE, args[0].span);
+				}
 				imports.value("runtime.StringTools", "hex");
 				var hexArg0 = maybeAssertNonNullNum(args[0], expr(args[0]));
 				args.length == 2

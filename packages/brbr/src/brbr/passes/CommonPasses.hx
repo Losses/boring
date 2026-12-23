@@ -32,7 +32,13 @@ typedef CommonPassStats = {
 class CommonPasses {
 	public static function orderedPasses():Array<PipelinePass> {
 		return [
-			{name: "enum-query", run: EnumQueryPass.run},
+			{
+				name: "enum-query",
+				run: function(view:IrView, ctx:CompileContext):Void {
+					ExprNorm.validateDeclRules(view, ctx);
+					EnumQueryPass.run(view, ctx);
+				}
+			},
 			{name: "default-arg", run: DefaultArgPass.run},
 			{name: "pipeline-expand", run: PipelineExpandPass.run},
 			{name: "readonly-array-iter", run: ReadOnlyArrayIterPass.run},
