@@ -659,6 +659,18 @@ export class Test {
     }
   }
 
+  static equalsFloat(expected: number, actual: number, tolerance: number, message?: string | null): void {
+    TestCore.equalsFloatTolerance(expected, actual, tolerance, message ?? "");
+  }
+
+  static expectErr<T, E>(res: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E }, message?: string | null): E | null {
+    if (!res.ok) {
+      return res.error;
+    }
+    TestCore.fail(message !== undefined && message !== null && message !== "" ? message : "expected Err, got Ok");
+    return null;
+  }
+
   static fail(message: string): void {
     TestCore.fail(message);
   }

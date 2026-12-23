@@ -78,6 +78,7 @@ class DartBackendTests {
 		testCoerceStructIfLeavesNullBranchUntouched();
 		testCallCoalescesNullableArgToCalleeDefaultValue();
 		testCrossPackageImportPrefixCollisionDisambiguates();
+		testExpectErrAndEqualsFloatLowering();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1507,6 +1508,48 @@ class DartBackendTests {
 		assert(!ctx.hasErrors(), "prefix disambiguation emits 0 errors");
 		var list = imports.moduleList();
 		assert(list.length == 2 && list[0].module == "a.Verify" && list[0].prefix == "verify" && list[1].module == "b.Verify" && list[1].prefix == "verify2", "moduleList preserves disambiguated prefixes");
+	}
+
+	static function testExpectErrAndEqualsFloatLowering():Void {
+		assert(DartTestBinding.isTestExternModule("std.Test", "expectErr"), "std.Test.expectErr recognized");
+		assert(contains(DartRuntime.TEST_SOURCE, "E? expectErr<T, E>(runtime.BoringResult<T, E> res, String message)"), "DartRuntime.TEST_SOURCE defines expectErr");
+		var ctx = mkCtx();
+		var prog = mkProgram([mkMod("demo.Main", [])]);
+		var view = new IrView(prog);
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var floatTy = TFloat(FRNone);
+		var eqFloatCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "equalsFloat", true), TError),
+				[
+					mkExpr(EConst(ICFloat("1.0")), floatTy),
+					mkExpr(EConst(ICFloat("1.0")), floatTy),
+					mkExpr(EConst(ICFloat("0.01")), floatTy)
+				]
+			),
+			TVoid
+		);
+		assert(
+			expr.rawExpression(eqFloatCall) == "test_host.TestCore.equalsFloatTolerance(1.0, 1.0, 0.01, '')",
+			"Test.equalsFloat lowers to equalsFloatTolerance, got: " + expr.rawExpression(eqFloatCall)
+		);
+		var resTy = TEnum("std.Result", [TInt(32), TString]);
+		var expectErrCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "expectErr", true), TError),
+				[
+					mkExpr(ELocal(mkVar(1, "r", resTy)), resTy),
+					mkExpr(EConst(ICString("boom")), TString)
+				]
+			),
+			TNull(TString)
+		);
+		assert(
+			expr.rawExpression(expectErrCall) == "test_host.expectErr(r, 'boom')",
+			"Test.expectErr lowers to test_host.expectErr, got: " + expr.rawExpression(expectErrCall)
+		);
 	}
 
 	static function endsWith(s:String, suffix:String):Bool {

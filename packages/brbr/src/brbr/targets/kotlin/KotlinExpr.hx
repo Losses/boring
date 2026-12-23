@@ -2090,6 +2090,14 @@ class KotlinExpr {
 				return "Console.println(" + renderArgs(args) + ")";
 			case ETypeExpr("fail") | ETypeExpr("Test.fail"):
 				return args.length == 0 ? "error(\"Assertion failed.\")" : (KotlinType.isNullableType(args[0].ty) ? "error(" + expr(args[0]) + " ?: \"Assertion failed.\")" : "error(" + expr(args[0]) + ")");
+			case ETypeExpr("equalsFloat") | ETypeExpr("Test.equalsFloat") | ETypeExpr("std.Test.equalsFloat"):
+				state.markShimUsed("std.Test");
+				return "Test.equalsFloat(" + renderArgs(args) + ")";
+			case ETypeExpr("expectErr") | ETypeExpr("Test.expectErr") | ETypeExpr("std.Test.expectErr"):
+				state.markShimUsed("std.Test");
+				state.markShimUsed("std.Result");
+				imports.requireBoringResult();
+				return "Test.expectErr(" + renderArgs(args) + ")";
 			case ETypeExpr(tName) if (args.length == 1 && (tName == "mapBuilder" || tName == "setBuilder" || StringTools.endsWith(tName, ".mapBuilder") || StringTools.endsWith(tName, ".setBuilder"))):
 				var fnName = (tName == "mapBuilder" || StringTools.endsWith(tName, ".mapBuilder")) ? "mapBuilder" : "setBuilder";
 				imports.requireType(fnName, fnName);
@@ -2523,6 +2531,20 @@ class KotlinExpr {
 		if (owner == "haxe.io.FPHelper") {
 			imports.requireType("haxe.io.FPHelper", "FPHelper");
 			return "FPHelper." + methodName + "(" + renderArgs(args) + ")";
+		}
+
+		// std.Test lowerings
+		if (owner == "std.Test" || owner == "Test") {
+			if (methodName == "equalsFloat") {
+				state.markShimUsed("std.Test");
+				return "Test.equalsFloat(" + renderArgs(args) + ")";
+			}
+			if (methodName == "expectErr") {
+				state.markShimUsed("std.Test");
+				state.markShimUsed("std.Result");
+				imports.requireBoringResult();
+				return "Test.expectErr(" + renderArgs(args) + ")";
+			}
 		}
 
 		// std.Result constructors

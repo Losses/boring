@@ -33,6 +33,7 @@ import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline;
 import brbr.targets.ts.PackageDependencies;
 import brbr.targets.ts.TsCompiler;
+import brbr.targets.ts.TsRuntime;
 import brbr.targets.ts.TsTestBinding;
 
 /**
@@ -79,6 +80,7 @@ class BrbrTsTests {
 		testSupplementaryCodePointEmission();
 		testDataClassSortedMapComparator();
 		testStdStringEnumLiteral();
+		testTestExpectErrEqualsFloatAndNullEnumSwitch();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3352,6 +3354,113 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(contains(ts, "Side.Leading.kind"), "Std.string on parameterless enum literal emits .kind even when arg.ty is TError");
 			assert(!contains(ts, "String(Side.Leading)"), "does not fall back to String(Side.Leading)");
+		}
+	}
+
+	static function testTestExpectErrEqualsFloatAndNullEnumSwitch():Void {
+		assert(TsTestBinding.isTestExternModule("std.Test", "expectErr"), "TsTestBinding recognizes expectErr");
+		assert(contains(TsRuntime.TEST_SOURCE, "static equalsFloat("), "TsRuntime.TEST_SOURCE defines equalsFloat");
+		assert(contains(TsRuntime.TEST_SOURCE, "static expectErr<T, E>("), "TsRuntime.TEST_SOURCE defines expectErr");
+
+		var sp = span(0, 1);
+		var errEnum:IrEnumDecl = {
+			typeId: 201,
+			fullName: "sample.LeafError",
+			pack: ["sample"],
+			name: "LeafError",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Bad", index: 0, args: [], ty: TEnum("sample.LeafError", []), declOrder: 0, span: sp},
+				{name: "Gone", index: 1, args: [], ty: TEnum("sample.LeafError", []), declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var resTy = TEnum("std.Result.Result", [TInt(32), TEnum("sample.LeafError", [])]);
+		var nullErrTy = TNull(TEnum("sample.LeafError", []));
+		var resVar = mkVar(1, "r", resTy, false);
+		var errVar = mkVar(2, "err", nullErrTy, false);
+		var expectErrExpr = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "expectErr", true), TError),
+			[mkExpr(ELocal(resVar), resTy), mkExpr(EConst(ICString("boom")), TString)]
+		), nullErrTy);
+		var eqFloatExpr = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "equalsFloat", true), TError),
+			[
+				mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)),
+				mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)),
+				mkExpr(EConst(ICFloat("0.01")), TFloat(FRValue))
+			]
+		), TVoid);
+		var sw = mkExpr(ESwitch(
+			mkExpr(ELocal(errVar), nullErrTy),
+			[
+				{
+					values: [mkExpr(EField(mkExpr(ETypeExpr("sample.LeafError"), TTypeRef(TEnum("sample.LeafError", []))), "Bad", true), TEnum("sample.LeafError", []))],
+					body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+					span: sp
+				}
+			],
+			mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+			true
+		), TVoid);
+		var fn = mkStaticMethod("check", [resVar], TInt(32), mkExpr(EBlock([
+			eqFloatExpr,
+			mkExpr(EVar(errVar, expectErrExpr), TVoid),
+			sw
+		]), TVoid));
+		var cls:IrClassDecl = {
+			typeId: 202,
+			fullName: "sample.TestSwitch",
+			pack: ["sample"],
+			name: "TestSwitch",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 1,
+			span: sp
+		};
+		var resEnum:IrEnumDecl = {
+			typeId: 203,
+			fullName: "std.Result.Result",
+			pack: ["std", "Result"],
+			name: "Result",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [
+				{name: "T", ownerId: 203, constraints: []},
+				{name: "E", ownerId: 203, constraints: []}
+			],
+			ctors: [
+				{name: "Ok", index: 0, args: [mkVar(203, "value", TParam({name: "T", ownerId: 203, constraints: []}))], ty: resTy, declOrder: 0, span: sp},
+				{name: "Err", index: 1, args: [mkVar(204, "err", TParam({name: "E", ownerId: 203, constraints: []}))], ty: resTy, declOrder: 1, span: sp}
+			],
+			declOrder: 2,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.TestSwitch", [mkExternClass(6, "std.Test", []), IDEnum(errEnum), IDEnum(resEnum), IDClass(cls)]));
+		assert(out.res.ok, "expectErr + Null<TEnum> switch pipeline succeeds: " + out.res.failureReason);
+		var ts = out.sink.get("sample/TestSwitch.ts");
+		assert(ts != null, "emits sample/TestSwitch.ts");
+		if (ts != null) {
+			assert(contains(ts, "Test.equalsFloat(1.0, 1.0, 0.01)"), "emits Test.equalsFloat call");
+			assert(contains(ts, "Test.expectErr(r, \"boom\")"), "emits Test.expectErr call");
+			assert(contains(ts, "switch (err?.kind)"), "unwraps Null<TEnum> in enum switch with optional chaining");
+			assert(!contains(ts, "switch (err.kind)"), "does not emit unsafe switch (err.kind) on Null<TEnum>");
 		}
 	}
 }

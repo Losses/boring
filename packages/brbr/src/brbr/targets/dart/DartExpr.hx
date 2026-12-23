@@ -3067,6 +3067,16 @@ class DartExpr {
 			var msg = args.length > 1 ? expr(args[1]) : "'expected true'";
 			return "if (!(" + expr(args[0]) + ")) { throw test_host.TestFailure(" + msg + "); }";
 		}
+		if (fieldName == "equalsFloat" && args.length >= 3) {
+			imports.runtimeTest("TestCore");
+			var msg = args.length > 3 ? expr(args[3]) : "''";
+			return "test_host.TestCore.equalsFloatTolerance(" + expr(args[0]) + ", " + expr(args[1]) + ", " + expr(args[2]) + ", " + msg + ")";
+		}
+		if (fieldName == "expectErr" && args.length >= 1) {
+			imports.runtimeTest("expectErr");
+			var msg = args.length > 1 ? expr(args[1]) : "''";
+			return "test_host.expectErr(" + expr(args[0]) + ", " + msg + ")";
+		}
 		if (fieldName == "equals" && args.length >= 2) {
 			imports.runtimeTest("TestFailure");
 			return "if (" + expr(args[0]) + " != " + expr(args[1]) + ") { throw test_host.TestFailure('expected ' + (" + expr(args[0]) + ").toString() + ', got ' + (" + expr(args[1]) + ").toString()); }";

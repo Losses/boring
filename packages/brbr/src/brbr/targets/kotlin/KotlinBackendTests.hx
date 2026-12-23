@@ -84,6 +84,7 @@ class KotlinBackendTests {
 		testSortedSetTableOverridesToString();
 		testComputedGetterOnlyFieldEmitsPropertyFacade();
 		testComparableDataClassSkipsComputedGetterAndImplementsComparable();
+		testExpectErrEqualsFloatAndResultGating();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1444,6 +1445,53 @@ class KotlinBackendTests {
 			declOrder: 0,
 			span: span(0, 1)
 		};
+	}
+
+	static function testExpectErrEqualsFloatAndResultGating():Void {
+		assert(KotlinTestBinding.isTestExternModule("std.Test", "expectErr"), "std.Test.expectErr recognized");
+		var ctx = mkCtx();
+		var noResSrc = KotlinRuntime.testSource(ctx, false);
+		assert(!contains(noResSrc, "import brbr.rt.BoringResult"), "Test.kt omits BoringResult import when std.Result unused");
+		assert(!contains(noResSrc, "fun <T, E> expectErr("), "Test.kt omits expectErr when std.Result unused");
+		assert(contains(noResSrc, "fun equalsFloat("), "Test.kt defines equalsFloat");
+		var withResSrc = KotlinRuntime.testSource(ctx, true);
+		assert(contains(withResSrc, "import brbr.rt.BoringResult"), "Test.kt imports BoringResult when std.Result used");
+		assert(contains(withResSrc, "fun <T, E> expectErr("), "Test.kt defines expectErr when std.Result used");
+
+		var eqFloatCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "equalsFloat", true), TError),
+				[
+					mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)),
+					mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)),
+					mkExpr(EConst(ICFloat("0.01")), TFloat(FRValue))
+				]
+			),
+			TVoid
+		);
+		var resTy = TEnum("std.Result.Result", [TInt(32), TString]);
+		var rVar = mkVar(1, "r", resTy);
+		var expectErrCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("std.Test"), TError), "expectErr", true), TError),
+				[
+					mkExpr(ELocal(rVar), resTy),
+					mkExpr(EConst(ICString("boom")), TString)
+				]
+			),
+			TNull(TString)
+		);
+		var eqCls = mkSimpleClass("app.EqOnly", "EqOnly", [], [mkMethod("check", true, [], TVoid, eqFloatCall)]);
+		var eqOut = emitToSink([{name: "app.EqOnly", filePath: "src/Main.hx", fileIdx: 0, imports: [], decls: [IDClass(eqCls)], dataTables: [], span: span(0, 1)}]);
+		assert(!eqOut.ctx.hasErrors(), "EqOnly emits with 0 errors");
+		var eqKt = eqOut.sink.get("app/EqOnly.kt");
+		assert(eqKt != null && contains(eqKt, "Test.equalsFloat(1.0, 1.0, 0.01)"), "Kotlin Test.equalsFloat lowers cleanly, got: " + (eqKt == null ? "<null>" : eqKt));
+
+		var errCls = mkSimpleClass("app.ErrCheck", "ErrCheck", [], [mkMethod("check", true, [rVar], TNull(TString), mkExpr(EReturn(expectErrCall), TVoid))]);
+		var errOut = emitToSink([{name: "app.ErrCheck", filePath: "src/Main.hx", fileIdx: 0, imports: [], decls: [IDClass(errCls)], dataTables: [], span: span(0, 1)}]);
+		assert(!errOut.ctx.hasErrors(), "ErrCheck emits with 0 errors");
+		var errKt = errOut.sink.get("app/ErrCheck.kt");
+		assert(errKt != null && contains(errKt, "Test.expectErr(r, \"boom\")"), "Kotlin Test.expectErr lowers cleanly, got: " + (errKt == null ? "<null>" : errKt));
 	}
 
 	static function mkVarField(name:String, ty:IrType, isStatic:Bool, isFinal:Bool):IrField {

@@ -290,7 +290,7 @@ class KotlinCompiler {
 			state.markShimUsed("std.SortedMap");
 		}
 		emitShim(ctx, sink, "std.SortedMap", "SortedTable.kt", KotlinRuntime.SORTED_TABLE_SOURCE, "", false);
-		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx), "test", true);
+		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx, state.isShimUsed("std.Result")), "test", true);
 	}
 
 	function emitShim(

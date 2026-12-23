@@ -384,17 +384,31 @@ object Process {
 }
 ";
 
-	public static function testSource(ctx:CompileContext):String {
+	public static function testSource(ctx:CompileContext, includeResult:Bool = false):String {
 		var real = FloatPrecision.isF32(ctx) ? "Float" : "Double";
 		var runtimeImport = ctx.definedValue("runtime-import");
 		if (runtimeImport == null || runtimeImport == "") {
 			ctx.error("runtime-import define is required to emit Kotlin test runtime source");
 			runtimeImport = "";
 		}
+		var resultImport = includeResult
+			? 'import ${runtimeImport}.BoringResult\n'
+			: "";
+		var expectErrMethod = includeResult
+			? '    fun <T, E> expectErr(res: BoringResult<T, E>, message: String? = null): E? {\n'
+				+ '        return when (res) {\n'
+				+ '            is BoringResult.Err -> res.error\n'
+				+ '            is BoringResult.Ok -> {\n'
+				+ '                TestCore.fail(if (!message.isNullOrEmpty()) message else "expected Err, got Ok")\n'
+				+ '                null\n'
+				+ '            }\n'
+				+ '        }\n'
+				+ '    }\n\n'
+			: "";
 		return 'import java.io.File
 import java.io.FileWriter
 import ${runtimeImport}.FPHelper
-
+${resultImport}
 object Test {
     private var currentTestId: String? = null
 
@@ -438,7 +452,11 @@ object Test {
         TestCore.fail(message)
     }
 
-    fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {
+    fun equalsFloat(expected: ${real}, actual: ${real}, tolerance: ${real}, message: String? = null) {
+        TestCore.equalsFloatTolerance(expected, actual, tolerance, message ?: "")
+    }
+
+${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {
         if (expected == null || actual == null) {
             if (expected != actual) {
                 TestCore.reportFailure(message ?: "", formatValue(expected), formatValue(actual))

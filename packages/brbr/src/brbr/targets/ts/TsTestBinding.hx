@@ -34,6 +34,6 @@ class TsTestBinding {
 
 	public static function isTestExternModule(module:String, name:String):Bool {
 		return isTestPlatformExtern(module)
-			&& (name == "ok" || name == "fail" || StringTools.startsWith(name, "equals"));
+			&& (name == "ok" || name == "fail" || name == "expectErr" || StringTools.startsWith(name, "equals"));
 	}
 }

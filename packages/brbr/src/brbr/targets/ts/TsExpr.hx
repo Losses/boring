@@ -1469,7 +1469,8 @@ class TsExpr {
 		if (needTemp) {
 			out.push(ind + "const " + holder + " = " + subjText + ";");
 		}
-		out.push(ind + "switch (" + holder + ".kind) {");
+		var subjNullable = isNullableLocalOrType(subject);
+		out.push(ind + "switch (" + holder + (subjNullable ? "?.kind" : ".kind") + ") {");
 		inSwitchDepth = inSwitchDepth + 1;
 		var emittedDefault = false;
 		var ci = 0;
@@ -2193,6 +2194,21 @@ class TsExpr {
 					expr(args[0]);
 				};
 				return "(() => { throw new Error(" + msgExpr + "); })()";
+			case ETypeExpr(fullName) if (fullName == "Test.equalsFloat" || fullName == "std.Test.equalsFloat"):
+				return "Test.equalsFloat(" + emitArgs(args) + ")";
+			case ETypeExpr(fullName) if (fullName == "Test.expectErr" || fullName == "std.Test.expectErr"):
+				if (args.length >= 1) {
+					var resArg = args[0];
+					var resText = maybeCaptureResult(resArg, expr(resArg), effectiveTypeOf(resArg));
+					var parts:Array<String> = [resText];
+					var ai = 1;
+					while (ai < args.length) {
+						parts.push(expr(args[ai]));
+						ai = ai + 1;
+					}
+					return "Test.expectErr(" + parts.join(", ") + ")";
+				}
+				return "Test.expectErr(" + emitArgs(args) + ")";
 			case ETypeExpr(fullName) if (fullName == "SortedTable.mapBuilder" || fullName == "runtime.SortedTable.mapBuilder" || fullName == "std.SortedTable.mapBuilder"):
 				imports.runtime("SortedMapTableBuilder");
 				var typeParams = "";
@@ -2284,6 +2300,27 @@ class TsExpr {
 			}
 			if (methodName == "Err" && args.length == 1) {
 				return "{ ok: false, error: " + expr(args[0]) + " }";
+			}
+		}
+
+		// std.Test / Test lowerings
+		if (fullName == "std.Test" || fullName == "Test") {
+			if (methodName == "equalsFloat") {
+				return "Test.equalsFloat(" + emitArgs(args) + ")";
+			}
+			if (methodName == "expectErr") {
+				if (args.length >= 1) {
+					var resArg = args[0];
+					var resText = maybeCaptureResult(resArg, expr(resArg), effectiveTypeOf(resArg));
+					var parts:Array<String> = [resText];
+					var ai = 1;
+					while (ai < args.length) {
+						parts.push(expr(args[ai]));
+						ai = ai + 1;
+					}
+					return "Test.expectErr(" + parts.join(", ") + ")";
+				}
+				return "Test.expectErr(" + emitArgs(args) + ")";
 			}
 		}
 
@@ -3392,10 +3429,11 @@ class TsExpr {
 			return "0";
 		}
 		var ctors = PolicyQueries.sortedEnumCtors(en);
+		var kindAccess = isNullableLocalOrType(inner) ? "?.kind" : ".kind";
 		var out = "0";
 		var i = ctors.length - 1;
 		while (i >= 0) {
-			out = "(" + subjText + '.kind === "' + ctors[i].name + '" ? ' + Std.string(ctors[i].index) + " : " + out + ")";
+			out = "(" + subjText + kindAccess + ' === "' + ctors[i].name + '" ? ' + Std.string(ctors[i].index) + " : " + out + ")";
 			i = i - 1;
 		}
 		return out;
