@@ -1071,6 +1071,11 @@ class TsDecl {
 			if (field.init == null) {
 				return ['  $vis static ${ro}${field.name}: ${types.of(field.ty)};'];
 			}
+			if (isConstConcatInit(field.init)) {
+				return [
+					'  $vis static ${ro}${field.name}: ${types.of(field.ty)} = ${exprHooks.rawExpression(field.init)};'
+				];
+			}
 			var validated = ExprNorm.validatedStaticInitializer(field, cls, view.symtab, ctx);
 			if (validated == null) {
 				return [];
@@ -1087,6 +1092,17 @@ class TsDecl {
 		}
 		var bang = (!field.isFinal && !ctorAssignsField(cls.ctor, field.name)) ? "!" : "";
 		return ['  $vis ${ro}${field.name}${bang}: ${types.of(field.ty)};'];
+	}
+
+	static function isConstConcatInit(e:IrExpr):Bool {
+		return switch (brbr.passes.ExprNorm.stripWrap(e).kind) {
+			case EConst(ICString(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICBool(_)):
+				true;
+			case EBinOp(BOAdd, lhs, rhs):
+				isConstConcatInit(lhs) && isConstConcatInit(rhs);
+			case _:
+				false;
+		};
 	}
 
 	static function ctorAssignsField(ctor:Null<IrField>, fieldName:String):Bool {

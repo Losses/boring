@@ -3841,16 +3841,38 @@ class TsExpr {
 					effectiveTy = inferredEnumTy;
 			}
 		}
+		var followedEff = IrQueries.follow(effectiveTy, view.symtab);
 		var cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
+		var skipStdStringValidation = false;
 		if (cat == IsUnsupported) {
-			switch (IrQueries.follow(effectiveTy, view.symtab)) {
+			switch (followedEff) {
+				case TClass("std.ReadOnlyArray", params) if (params.length == 1):
+					cat = IsReadOnlyArray(effectiveTy);
+					skipStdStringValidation = true;
 				case TAbstract(_, _, underlying) if (ExprNorm.isPrimitiveValueType(underlying, view.symtab)):
 					effectiveTy = underlying;
 					cat = PolicyQueries.stdStringCategory(effectiveTy, view.symtab);
+				case TError:
+					skipStdStringValidation = true;
 				case _:
 			}
 		}
-		if (cat != IsNull) {
+		switch (cat) {
+			case IsNull:
+				skipStdStringValidation = true;
+			case IsArray(elem):
+				switch (IrQueries.follow(elem, view.symtab)) {
+					case TNull(_) | TAbstract("Null", _, _) | TAbstract("StdTypes.Null", _, _):
+						skipStdStringValidation = true;
+					case _:
+				}
+			case IsReadOnlyArray(_):
+				skipStdStringValidation = true;
+			case IsTypeParameter:
+				skipStdStringValidation = true;
+			case _:
+		}
+		if (!skipStdStringValidation) {
 			ExprNorm.validateStdStringType(effectiveTy, view.symtab, ctx, arg.span, false);
 		}
 		return switch (cat) {
@@ -3883,6 +3905,7 @@ class TsExpr {
 				}
 			case IsReadOnlyArray(underlying):
 				var elemTy:Null<IrType> = switch (IrQueries.follow(effectiveTy, view.symtab)) {
+					case TClass("std.ReadOnlyArray", params) if (params.length == 1): params[0];
 					case TAbstract(_, params, _) if (params.length == 1): params[0];
 					case _:
 						switch (IrQueries.follow(underlying, view.symtab)) {
@@ -4207,6 +4230,14 @@ class TsExpr {
 				"process.exit(" + expr(args[0]) + ")";
 			case "cwd" if (args.length == 0):
 				"process.cwd()";
+			case "platform" if (args.length == 0):
+				'(process.platform === "win32" ? "windows" : process.platform)';
+			case "run" if (args.length == 4):
+				var helper = imports.childProcessHelper(
+					"run",
+					'function processRun(command: string, args: string[], cwd: string, extra: Array<{ name: string; value: string }>): { code: number; stdout: string; stderr: string } { const env: Record<string, string | undefined> = { ...process.env }; for (const entry of extra) { env[entry.name] = entry.value; } const res = spawnSync(command, args, { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); if (res.error) { return { code: -1, stdout: "", stderr: String(res.error) }; } return { code: res.status ?? -1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" }; }'
+				);
+				helper + "(" + expr(args[0]) + ", " + expr(args[1]) + ", " + expr(args[2]) + ", " + expr(args[3]) + ")";
 			case _:
 				null;
 		};

@@ -51,6 +51,7 @@ class TsImports {
 	final runtimeTestNames:Array<String>;
 	final fsHelpers:Array<FsHelperEntry>;
 	final pathHelpers:Array<FsHelperEntry>;
+	final childProcessHelpers:Array<FsHelperEntry>;
 
 	static final RESIDENT_MODULES:Array<String> = [
 		"runtime.StringTools",
@@ -108,6 +109,7 @@ class TsImports {
 		this.runtimeTestNames = [];
 		this.fsHelpers = [];
 		this.pathHelpers = [];
+		this.childProcessHelpers = [];
 	}
 
 	public static function isResidentModule(module:String):Bool {
@@ -410,6 +412,9 @@ class TsImports {
 		if (pathHelpers.length > 0) {
 			lines.push('import * as path from "node:path";');
 		}
+		if (childProcessHelpers.length > 0) {
+			lines.push('import { spawnSync } from "node:child_process";');
+		}
 		var mi = 0;
 		while (mi < modules.length) {
 			var module = modules[mi];
@@ -527,7 +532,24 @@ class TsImports {
 		return name;
 	}
 
-	/** Renders the top-level std.Fs and std.Path helper declarations, names sorted. */
+	/**
+	 * Registers a top-level std.Process lowering for one member and returns its name.
+	 */
+	public function childProcessHelper(member:String, source:String):String {
+		var name = "process" + member.charAt(0).toUpperCase() + member.substring(1);
+		var i = 0;
+		while (i < childProcessHelpers.length) {
+			if (childProcessHelpers[i].name == name) {
+				childProcessHelpers[i].source = source;
+				return name;
+			}
+			i = i + 1;
+		}
+		childProcessHelpers.push({name: name, source: source});
+		return name;
+	}
+
+	/** Renders the top-level std.Fs, std.Path, and std.Process helper declarations, names sorted. */
 	public function renderFsHelpers():String {
 		var names:Array<String> = [];
 		var i = 0;
@@ -539,6 +561,11 @@ class TsImports {
 		while (pi < pathHelpers.length) {
 			names.push(pathHelpers[pi].name);
 			pi = pi + 1;
+		}
+		var ci = 0;
+		while (ci < childProcessHelpers.length) {
+			names.push(childProcessHelpers[ci].name);
+			ci = ci + 1;
 		}
 		sortStrings(names);
 		var lines:Array<String> = [];
@@ -749,6 +776,13 @@ class TsImports {
 				return pathHelpers[pi].source;
 			}
 			pi = pi + 1;
+		}
+		var ci = 0;
+		while (ci < childProcessHelpers.length) {
+			if (childProcessHelpers[ci].name == name) {
+				return childProcessHelpers[ci].source;
+			}
+			ci = ci + 1;
 		}
 		return null;
 	}
