@@ -1379,17 +1379,18 @@ class RustDecl {
 					}
 					ifaceSep = true;
 					var ifaceShapeMod = classModuleOf(ifaceCls);
+					var ifaceMethodRetTy:Null<IrType> = findInterfaceMethodRetType(ifaceCls, f.name);
 					var implLines = if (usesHandleIdentity(cls)) {
 						var snakeI = RustImports.toSnakeCase(f.name);
 						var fkI = RustEmissionState.funcKey(module, f.name, false);
 						var escapingI = hasString(state.escapingHandleMethods, fkI) || (cls.interfaces.length > 0 && funcPassesThisAsArg(f));
 						if (escapingI) {
-							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, "__handle_self::" + snakeI);
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, "__handle_self::" + snakeI, ifaceMethodRetTy);
 						} else {
-							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, snakeI + "_inner");
+							instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, snakeI + "_inner", ifaceMethodRetTy);
 						}
 					} else {
-						instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, null);
+						instanceFuncDecl(cls, f, hasLifetime, true, ifaceShapeMod, ifaceCls.name, null, false, null, ifaceMethodRetTy);
 					};
 					var j = 0;
 					while (j < implLines.length) {
@@ -1531,6 +1532,18 @@ class RustDecl {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	function findInterfaceMethodRetType(ifaceCls:IrClassDecl, name:String):Null<IrType> {
+		var i = 0;
+		while (i < ifaceCls.fields.length) {
+			if (ifaceCls.fields[i].name == name) {
+				var mfn = funcOfField(ifaceCls.fields[i]);
+				return mfn != null ? mfn.retTy : null;
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	function findInterfaceMethodShape(key:String):Null<RustEmissionState.InterfaceMethodShape> {
@@ -3758,7 +3771,8 @@ class RustDecl {
 		interfaceName:Null<String> = null,
 		nameOverride:Null<String> = null,
 		isInnerHelper:Bool = false,
-		delegateToInner:Null<String> = null
+		delegateToInner:Null<String> = null,
+		ifaceMethodRetTy:Null<IrType> = null
 	):Array<String> {
 		var fn = funcOfField(f);
 		if (fn == null) {
@@ -3852,6 +3866,29 @@ class RustDecl {
 		} else {
 			methodReturnType(fn.retTy, f.name);
 		};
+		var unwrapResultForTrait = false;
+		if (isTraitImpl && !isFallible && ifaceMethodRetTy != null) {
+			var implRetFollow = IrQueries.follow(fn.retTy, view.symtab);
+			var ifaceRetFollow = IrQueries.follow(ifaceMethodRetTy, view.symtab);
+			var implOkRet:Null<IrType> = switch (implRetFollow) {
+				case TEnum(enumName, ps) if (ps.length == 2 && (enumName == "Result" || StringTools.endsWith(enumName, ".Result"))):
+					ps[0];
+				case TAbstract(absName, ps, _) if (ps.length == 2 && (absName == "Result" || StringTools.endsWith(absName, ".Result"))):
+					ps[0];
+				case _: null;
+			};
+			var ifaceIsResult = switch (ifaceRetFollow) {
+				case TEnum(enumName, ps) if (ps.length == 2 && (enumName == "Result" || StringTools.endsWith(enumName, ".Result"))):
+					true;
+				case TAbstract(absName, ps, _) if (ps.length == 2 && (absName == "Result" || StringTools.endsWith(absName, ".Result"))):
+					true;
+				case _: false;
+			};
+			if (implOkRet != null && !ifaceIsResult) {
+				rawRet = methodReturnType(implOkRet, f.name);
+				unwrapResultForTrait = true;
+			}
+		}
 		if (isFallible && errOwner != null) {
 			imports.requireType(errOwner.module, errOwner.name);
 		}
@@ -3866,13 +3903,22 @@ class RustDecl {
 			if (StringTools.startsWith(delegateToInner, "__handle_self::")) {
 				var handleMethodName = delegateToInner.substr("__handle_self::".length);
 				var callArgs = ["&Rc::new(RefCell::new(self.clone()))"].concat(argNames);
-				out.push("        Self::" + handleMethodName + "(" + callArgs.join(", ") + ")");
+				var handleCall = "Self::" + handleMethodName + "(" + callArgs.join(", ") + ")";
+				if (unwrapResultForTrait) {
+					out.push("        match " + handleCall + " { Ok(__v) => __v, Err(__e) => panic!(\"{:?}\", __e) }");
+				} else {
+					out.push("        " + handleCall);
+				}
 				out.push("    }");
 				return out;
 			}
 			var borrow = useHandle ? (isMutating ? "this.borrow_mut()" : "this.borrow()") : (isMutating ? "self" : "self");
 			var call = borrow + "." + delegateToInner + "(" + argNames.join(", ") + ")";
-			out.push("        " + call);
+			if (unwrapResultForTrait) {
+				out.push("        match " + call + " { Ok(__v) => __v, Err(__e) => panic!(\"{:?}\", __e) }");
+			} else {
+				out.push("        " + call);
+			}
 			out.push("    }");
 			return out;
 		}
@@ -3903,6 +3949,7 @@ class RustDecl {
 					ln = StringTools.replace(ln, "let this = Rc::clone(this);", "let this = self.clone();");
 					ln = StringTools.replace(ln, "this.borrow_mut().", "self.");
 					ln = StringTools.replace(ln, "this.borrow().", "self.");
+					ln = StringTools.replace(ln, "&this.", "&self.");
 					ln = StringTools.replace(ln, "(&this,", "(self,");
 					ln = StringTools.replace(ln, "(&this)", "(self)");
 					ln = StringTools.replace(ln, "(this,", "(self,");

@@ -279,6 +279,7 @@ class RustExpr {
 			optionNarrowingCount: self.narrowedOptionLocals.length,
 			sharedClosureArrays: self.sharedClosureArrays,
 			sharedClosureScalars: self.sharedClosureScalars,
+			closureBoxedIds: self.closureBoxedIds,
 			captureOwnedStringCopies: self.captureOwnedStringCopies,
 			f64AccumLocals: self.f64AccumLocals,
 			stripWrap: function(e:IrExpr):IrExpr {
@@ -330,6 +331,7 @@ class RustExpr {
 			optionNarrowingCount: self.narrowedOptionLocals.length,
 			sharedClosureArrays: self.sharedClosureArrays,
 			sharedClosureScalars: self.sharedClosureScalars,
+			closureBoxedIds: self.closureBoxedIds,
 			captureOwnedStringCopies: self.captureOwnedStringCopies,
 			f64AccumLocals: self.f64AccumLocals,
 			mutatedIds: self.mutatedIds,
@@ -805,7 +807,16 @@ class RustExpr {
 				} else {
 					rendered;
 				};
-				if (isFallible) "Ok(" + (retDecls.length > 0 ? "{\n" + retFinal + "\n}" : retFinal) + ")" else retFinal;
+				if (isFallible) {
+					var retInner = retDecls.length > 0 ? "{\n" + retFinal + "\n}" : retFinal;
+					if (retInner.indexOf(".borrow()") >= 0) {
+						"{\nlet __ok = " + retInner + ";\nOk(__ok)\n}";
+					} else {
+						"Ok(" + retInner + ")";
+					}
+				} else {
+					retFinal;
+				};
 			case EVar(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _):
 				var lines = emitStmt(e);
 				lines.join("\n");
@@ -866,7 +877,16 @@ class RustExpr {
 				} else {
 					rendered;
 				};
-				if (isFallible) "Ok(" + (tailDecls.length > 0 ? "{\n" + tailFinal + "\n}" : tailFinal) + ")" else tailFinal;
+				if (isFallible) {
+					var tailInner = tailDecls.length > 0 ? "{\n" + tailFinal + "\n}" : tailFinal;
+					if (tailInner.indexOf(".borrow()") >= 0) {
+						"{\nlet __ok = " + tailInner + ";\nOk(__ok)\n}";
+					} else {
+						"Ok(" + tailInner + ")";
+					}
+				} else {
+					tailFinal;
+				};
 		};
 	}
 
@@ -6421,6 +6441,9 @@ class RustExpr {
 				if (okTy == null && isOptionExpr(args[0])) {
 					okVal = "match " + okVal + " { Some(__v) => __v, None => unreachable!() }";
 				}
+				if (okVal.indexOf(".borrow()") >= 0) {
+					return "{ let __ok = " + okVal + "; Ok(__ok) }";
+				}
 				return "Ok(" + okVal + ")";
 			}
 			if (methodName == "Err" && args.length == 1) {
@@ -7273,10 +7296,17 @@ class RustExpr {
 					case _:
 				}
 			}
+			var mapKeyTy:Null<IrType> = switch (IrQueries.follow(target.ty, symtab)) {
+				case TClass(_, ps) if (ps.length == 2): ps[0];
+				case TAbstract(_, ps, _) if (ps.length == 2): ps[0];
+				case _: null;
+			};
 			var keyArg = if (args.length >= 1) {
 				if (isStringType(args[0].ty)) {
 					imports.requireType("runtime.UString", "UString");
 					"UString::from(" + argTexts[0] + ")";
+				} else if (mapKeyTy != null && !isNullType(mapKeyTy) && isOptionExpr(args[0])) {
+					"(match &(" + argTexts[0] + ") { Some(__v) => __v.clone(), None => unreachable!() })";
 				} else {
 					argTexts[0];
 				}
@@ -7310,6 +7340,8 @@ class RustExpr {
 				} else if (isStringType(args[1].ty)) {
 					imports.requireType("runtime.UString", "UString");
 					"UString::from(" + argTexts[1] + ")";
+				} else if (mapValTy != null && !isNullType(mapValTy) && isOptionExpr(args[1])) {
+					"(match &(" + argTexts[1] + ") { Some(__v) => __v.clone(), None => unreachable!() })";
 				} else if (!isTypeCopy(args[1].ty) && !StringTools.endsWith(argTexts[1], ".clone()")) {
 					switch (stripWrap(args[1]).kind) {
 						case ELocal(_): argTexts[1] + ".clone()";

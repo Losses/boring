@@ -21,6 +21,7 @@ typedef PlaceBorrowHost = {
 	final optionNarrowingCount:Int;
 	final sharedClosureArrays:Array<Int>;
 	final sharedClosureScalars:Array<Int>;
+	final closureBoxedIds:Array<Int>;
 	final captureOwnedStringCopies:Array<Int>;
 	final f64AccumLocals:Array<Int>;
 	function stripWrap(e:IrExpr):IrExpr;
@@ -197,6 +198,7 @@ class RustPlaceBorrow {
 					|| (host.optionNarrowingCount > 0 && host.narrowedSubject(e) != null)
 					|| host.sharedClosureArrays.indexOf(v.id) >= 0
 					|| host.sharedClosureScalars.indexOf(v.id) >= 0
+					|| host.closureBoxedIds.indexOf(v.id) >= 0
 					|| host.captureOwnedStringCopies.indexOf(v.id) >= 0
 					|| host.f64AccumLocals.indexOf(v.id) >= 0
 					|| host.isNullType(v.ty)) {
@@ -366,6 +368,7 @@ class RustPlaceBorrow {
 					|| (host.optionNarrowingCount > 0 && host.narrowedSubject(e) != null)
 					|| host.sharedClosureArrays.indexOf(v.id) >= 0
 					|| host.sharedClosureScalars.indexOf(v.id) >= 0
+					|| host.closureBoxedIds.indexOf(v.id) >= 0
 					|| host.captureOwnedStringCopies.indexOf(v.id) >= 0
 					|| host.f64AccumLocals.indexOf(v.id) >= 0
 					|| host.isNullType(v.ty)) {
