@@ -276,7 +276,7 @@ class Plan {
         return target == "ts" || target == "kotlin" || target == "rust" || target == "swift" || target == "dart";
     }
 
-    /** Arguments for the typer stage of the opt-in BORING_BACKEND=brbr pipeline. */
+    /** Arguments for the typer stage of the default brbr pipeline. */
     public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String):Array<String> {
         final args:Array<String> = [];
         for (root in project.sourceRoots) {
@@ -301,7 +301,7 @@ class Plan {
         return args;
     }
 
-    /** Arguments for the brbr emission stage of the opt-in BORING_BACKEND=brbr pipeline. */
+    /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,

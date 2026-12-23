@@ -4,15 +4,6 @@
 #   runtime-import, runtime-emit, ts-output, kotlin-output, rust-output,
 #   float-precision (f64 default, f32 per feature spec 23)
 #
-# Macro entry points (on the package class path `packages/compiler`):
-#   --macro Intercept.run(<sourceDirs>, <excludedFiles>)
-#   plus exactly one target activation:
-#   --macro tscompiler.Compiler.use()
-#   --macro kotlincompiler.Compiler.use()
-#   --macro rustcompiler.Compiler.use()
-#
-# Target compilers sit below `packages/compiler` at non-package-aligned depth and cannot ride
-# the package class path; add them per compilation, as the bundle arguments
-# in boring.json do:
-#   -cp <boring>/packages/compiler/reflaxe/<target>/std-shadow
-#   -cp <boring>/packages/compiler/reflaxe/<target>
+# The default compilation pipeline runs the self-hosted `brbr` backend
+# (`boring-typer` -> `.bir.jsonl` -> `brbr --target <ts|dart|kotlin|swift|rust>`).
+# The legacy `packages/compiler` Reflaxe backend has been retired.

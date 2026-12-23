@@ -146,6 +146,41 @@ test("BORING_BACKEND=brbr forwards precision f32 to typer and brbr", () => {
   ]);
 });
 
+test("unset BORING_BACKEND defaults to brbr two-stage pipeline", () => {
+  const { dir, file } = fixture({
+    bundles: [{ id: "ts", target: "ts", sourceSet: "demo" }],
+  });
+  const typerLog = join(dir, "typer.log");
+  const brbrLog = join(dir, "brbr.log");
+  const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+  const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+  const result = run(file, ["gen", "ts"], {
+    BORING_BACKEND: undefined,
+    BORING_TYPER_BIN: typerBin,
+    BORING_BRBR_BIN: brbrBin,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const birPath = join(dir, "out", "ts", "ts.bir.jsonl");
+  const genDir = join(dir, "out", "ts", "gen");
+  expect(readArgLines(typerLog)).toEqual([
+    ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "--emit-bir-jsonl", birPath],
+  ]);
+  expect(readArgLines(brbrLog)).toEqual([
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun"],
+  ]);
+});
+
+test("BORING_BACKEND=legacy fails fast because packages/compiler is retired", () => {
+  const { dir, file } = fixture({});
+  const result = run(file, ["gen", "reference"], { BORING_BACKEND: "legacy" });
+  expect(result.code).toBe(1);
+  expect(result.output).toContain('BORING_BACKEND="legacy" is no longer supported');
+  expect(result.output).toContain("packages/compiler has been retired");
+  expect(existsSync(join(dir, "out", "reference", "gen"))).toBe(false);
+});
+
 test("unknown BORING_BACKEND fails fast without falling back", () => {
   const { dir, file } = fixture({});
   const result = run(file, ["gen", "reference"], { BORING_BACKEND: "brbr-typo" });
@@ -271,7 +306,6 @@ class MathUtil {
   const buildTyper = Bun.spawnSync(
     [
       "haxe",
-      "-lib", "boring",
       "-cp", join(repoRoot, "packages/typer/src"),
       "-cp", join(repoRoot, "packages/bir/src"),
       "-cp", join(repoRoot, "samples"),

@@ -120,10 +120,8 @@ function runTarget(target: Target): TargetRun {
     mkdirSync(dir, { recursive: true });
     const tracePath = join(dir, "trace.tsv");
     rmSync(tracePath, { force: true });
-    // The shared mechanisms must come from this checkout. A stale haxelib copy
-    // can shadow packages/compiler and silently compile an older Intercept,
-    // so the checkout classpath goes first.
-    const args = ["-cp", join(repoRoot, "packages/compiler"), traceHxml(target)];
+    // The shared mechanisms must come from this checkout.
+    const args = ["-cp", join(repoRoot, "packages/brbr/src"), traceHxml(target)];
     args.push("-D", "shared-module-trace=" + tracePath);
     args.push("-D", "shared-module-trace-target=" + target);
     for (const define of outputDefines[target]) {

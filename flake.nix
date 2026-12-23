@@ -7,12 +7,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Reflaxe is consumed as a dev haxelib; the pin keeps every machine
-    # on the same source of the compilation-target framework.
-    reflaxe = {
-      url = "github:SomeRanDev/reflaxe/v3.0.0";
-      flake = false;
-    };
     nixpkgs-libxml2 = {
       url = "github:NixOS/nixpkgs/nixos-24.05";
       flake = false;
@@ -24,7 +18,7 @@
   };
 
   outputs =
-    { self, nixpkgs, rust-overlay, reflaxe, nixpkgs-libxml2, swift-system }:
+    { self, nixpkgs, rust-overlay, nixpkgs-libxml2, swift-system }:
     let
       systems = [
         "x86_64-linux"
@@ -183,16 +177,8 @@
       packages = forAllSystems (
         pkgs:
         let
-          # The driver compiles against the dev haxelib views ("reflaxe",
-          # "boring") and the pinned libraries the checkout declares
-          # ("format", plus the "formatter" reflaxe depends on). A Nix build
-          # has neither the devShell shellHook nor a populated user haxelib
-          # repo, and the Linux build sandbox has no network, so the pinned
-          # library archives are fetched as fixed-output derivations and
-          # registered with "haxelib dev"; the build sandbox has no network
-          # for "haxelib install". Without this setup the derivation only ever
-          # resolved as a store cache hit; the first rebuild after a source
-          # change stopped at haxelib's first-run setup prompt.
+          # The driver compiles directly against packages/driver/src,
+          # packages/registry/src, and samples with Stage-0 haxe.
           haxelibFormat = pkgs.fetchurl {
             url = "https://lib.haxe.org/files/3.0/format-3,8,0.zip";
             hash = "sha256-6jpnJe5wfVSWVVDVMxyLHqtcVIw1s2gGIvsP+hW1Cf0=";
@@ -213,7 +199,6 @@
               export HOME="$TMPDIR/home"
               mkdir -p "$HAXELIB_PATH" "$HOME"
               haxelib setup "$HAXELIB_PATH"
-              haxelib dev reflaxe "${reflaxe}" >/dev/null
               # Point "boring" at the unpacked writable source root, not
               # "$src": the compiler's ledger macro resolves the repository
               # root through the class path and writes "$root/out", which the
@@ -338,8 +323,7 @@
               mkdir -p "$CFFIXED_USER_HOME"
               export XDG_CACHE_HOME="$CFFIXED_USER_HOME/.cache"
               mkdir -p "$XDG_CACHE_HOME"
-              haxelib dev reflaxe "${reflaxe}" >/dev/null
-              if [ -f "$PWD/haxelib.json" ] && [ -d "$PWD/packages/compiler" ]; then
+              if [ -f "$PWD/haxelib.json" ] && [ -d "$PWD/packages/brbr/src" ]; then
                 boring_source="$PWD"
               else
                 boring_source="${self.outPath}"

@@ -753,8 +753,11 @@ class Main {
     static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool):Void {
         final rawBackend = Host.env("BORING_BACKEND");
         final backend:String = rawBackend == null ? "" : rawBackend;
-        if (backend != "" && backend != "legacy" && backend != "brbr") {
-            fail('unknown BORING_BACKEND "$backend"; expected "legacy" or "brbr"');
+        if (backend == "legacy") {
+            fail('BORING_BACKEND="legacy" is no longer supported; packages/compiler has been retired (default backend is now "brbr")');
+        }
+        if (backend != "" && backend != "brbr") {
+            fail('unknown BORING_BACKEND "$backend"; expected "brbr" (legacy packages/compiler has been retired)');
         }
         for (bundle in bundles) {
             if (pack && bundle.packageName == "") {
@@ -768,7 +771,7 @@ class Main {
             deleteTree(genTests);
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
-            if (backend == "brbr" && Plan.isBrbrTarget(bundle.target)) {
+            if (Plan.isBrbrTarget(bundle.target)) {
                 final birPath = joinPath(resolveAgainst(project.root, joinPath(project.outRoot, bundle.id)), bundle.id + ".bir.jsonl");
                 deleteFile(birPath);
                 final typerBin = resolveBrbrTool("BORING_TYPER_BIN", "boring-typer");

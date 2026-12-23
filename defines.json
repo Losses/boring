@@ -9,15 +9,15 @@
   },
   {
     "define": "ts-output",
-    "doc": "Output directory for TypeScript generation (tscompiler)."
+    "doc": "Output directory for TypeScript generation (brbr)."
   },
   {
     "define": "kotlin-output",
-    "doc": "Output directory for Kotlin generation (kotlincompiler)."
+    "doc": "Output directory for Kotlin generation (brbr)."
   },
   {
     "define": "rust-output",
-    "doc": "Output directory for Rust generation (rustcompiler)."
+    "doc": "Output directory for Rust generation (brbr)."
   },
   {
     "define": "rust-test-threads",
@@ -25,7 +25,7 @@
   },
   {
     "define": "ts-test-output",
-    "doc": "Output directory for TypeScript test generation (tscompiler)."
+    "doc": "Output directory for TypeScript test generation (brbr)."
   },
   {
     "define": "ts-test-runner",
@@ -33,7 +33,7 @@
   },
   {
     "define": "kotlin-test-output",
-    "doc": "Output directory for Kotlin test generation (kotlincompiler)."
+    "doc": "Output directory for Kotlin test generation (brbr)."
   },
   {
     "define": "float-precision",

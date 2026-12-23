@@ -93,6 +93,8 @@ jobs:
       # "bun run test" in the collected-suite job.
       - name: Haxe observation compile smoke (tests/haxe/**/*.hxml)
         run: nix develop -c bash -c 'bun run test:haxe-smoke'
+      - name: Brbr driver and self-host verification gates
+        run: nix develop -c bash -c 'haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
       - name: Generate all targets
         run: nix develop -c bash -c 'bun install && bun run gen:all && bun run warning:gate'
       - name: Emit invariants
@@ -352,34 +354,12 @@ jobs:
           swift-version: swift-6.1.2-release
           swift-build: 6.1.2-RELEASE
           cache: true
-      # The driver needs haxe, the "boring" dev haxelib (classPath
-      # packages/compiler), reflaxe and format; flake.nix:150-211 builds the
-      # same bundle from the same two libraries inside the nix derivation.
-      - name: Install reflaxe and format
-        run: |
-          git clone https://github.com/SomeRanDev/reflaxe.git .reflaxe
-          git -C .reflaxe checkout 9fa459a0b4436d1706db6495823b81f2947ff7a0
-          haxelib dev reflaxe "$PWD/.reflaxe"
-          haxelib dev boring "$PWD"
-          haxelib install format 3.8.0
-      # Since 52aef3289 the gen scripts call the `boring` executable
-      # (`gen:swift` is `boring gen swift --project boring.json`; before it
-      # was `haxe examples/swift.hxml`). That executable is the flake's
-      # driver derivation (flake.nix packages.driver, whose bin/boring wraps
-      # `bun $out/share/boring/driver.js`), so it exists only inside the nix
-      # devShell; package.json has no bin entry and no step above installs
-      # one. That is why this job - green at 8366830d2a (run 44135072552)
-      # while the scripts were haxe invocations - stops at "Run Swift
-      # generation and tests" on master after the refactor (run
-      # 44209542672 at fa4e4af1); locally the same script in a shell
-      # without the driver exits 127 with `boring: command not found`.
+      # The driver compiles directly against packages/driver/src,
+      # packages/registry/src, and samples with Stage-0 haxe.
       #
       # Build the same platform-independent Haxe->JS bundle from this
       # checkout instead of downloading a published artifact: the driver is
-      # then exactly the commit under test, so there is no version or
-      # checksum to pin, and it compiles against the Haxe 4.3.7 /
-      # reflaxe 9fa459a0 / format 3.8.0 installed above. flake.nix:194-195
-      # is the same compile inside the nix derivation.
+      # then exactly the commit under test.
       - name: Build the boring driver
         run: |
           mkdir -p out/driver

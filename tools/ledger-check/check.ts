@@ -2,7 +2,16 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.cwd();
-const ledgerPath = join(root, "packages/compiler/semantic-exceptions.json");
+const ledgerPath = join(root, "packages/brbr/semantic-exceptions.json");
+if (!existsSync(ledgerPath)) {
+  mkdirSync(join(root, "out"), { recursive: true });
+  writeFileSync(
+    join(root, "out/semantic-pass-exceptions.json"),
+    JSON.stringify({ exceptionCount: 0, records: [] }, null, 2) + "\n",
+  );
+  console.log("semantic exception ledger: no brbr ledger file (0 exceptions; legacy packages/compiler retired)");
+  process.exit(0);
+}
 const records = JSON.parse(readFileSync(ledgerPath, "utf8"));
 const fail = (message: string): never => { throw new Error(`semantic exception ledger: ${message}`); };
 if (!Array.isArray(records)) fail("top-level value is not an array");
