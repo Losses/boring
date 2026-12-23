@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 const root = path.resolve(import.meta.dir, "../..");
 
@@ -64,32 +65,21 @@ test("Rust join hoists single top-level borrow, evaluates non-literal sep first,
     "",
   ].join("\n"));
 
-  const hxml = path.join(dir, "probe.hxml");
-  fs.writeFileSync(hxml, [
-    "-lib reflaxe",
-    "-lib boring",
-    `-cp ${path.join(root, "packages/compiler/reflaxe/rust/std-shadow")}`,
-    `-cp ${path.join(root, "packages/compiler/reflaxe/rust")}`,
-    `-cp ${path.join(root, "samples")}`,
-    `-cp ${sourceRoot}`,
-    `--macro Intercept.run(["${sourceRoot}"])`,
-    "--macro rustcompiler.Compiler.use()",
-    `-D rust-output=${output}`,
-    "-D runtime-import=crate::runtime",
-    "-D runtime-emit=runtime",
-    "-D package-name=rust-join-borrow-probe",
-    "fixture.Inner",
-    "fixture.Outer",
-    "fixture.Holder",
-    "",
-  ].join("\n"));
-
   try {
-    const gen = Bun.spawn(["haxe", hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [genCode, genStderr] = await Promise.all([gen.exited, new Response(gen.stderr).text()]);
-    expect({ genCode, genStderr }).toEqual({ genCode: 0, genStderr: "" });
+    const gen = compileWithBrbr({
+      sourceRoots: [sourceRoot, path.join(root, "samples")],
+      packages: ["fixture"],
+      target: "rust",
+      outDir: output,
+      defines: [
+        "runtime-import=crate::runtime",
+        "runtime-emit=runtime",
+        "package-name=rust-join-borrow-probe",
+      ],
+    });
+    expect({ genCode: gen.exitCode, genStderr: gen.stderr }).toEqual({ genCode: 0, genStderr: "" });
 
-    const holderRs = fs.readFileSync(path.join(output, "fixture/holder.rs"), "utf8");
+    const holderRs = fs.readFileSync(path.join(output, "src/fixture/holder.rs"), "utf8");
     // Non-literal separator must be bound before the borrow guard is acquired.
     const jsepIdx = holderRs.indexOf("let _jsep");
     const jtmpIdx = holderRs.indexOf("let _jtmp");

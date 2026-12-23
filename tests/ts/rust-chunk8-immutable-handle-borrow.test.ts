@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Chunk 8 whole-program immutable-handle borrow regression tests:
@@ -179,32 +180,26 @@ function compileProbe(dir: string, mainClass: string, haxeSource: string, pkgNam
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, mainClass + ".hx"), haxeSource);
 
-  const hxml = [
-    "-cp", path.join(dir, "src"),
-    "-cp", path.join(root, "samples"),
-    "-lib", "reflaxe",
-    "-lib", "boring",
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust"),
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('probe', '@:build(std.RecordMember.build())')",
-    "--macro", `Intercept.run(["${path.join(dir, "src")}"])`,
-    "--macro", "rustcompiler.Compiler.use()",
-    "-D", "runtime-import=crate::runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "package-name=" + pkgName,
-    "-D", "package-license=MIT",
-    "-D", "rust-output=" + outDir,
-    "probe." + mainClass,
-  ];
-  const gen = Bun.spawnSync(["haxe", ...hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(gen.exitCode, gen.stderr.toString()).toBe(0);
+  const gen = compileWithBrbr({
+    sourceRoots: [path.join(dir, "src"), path.join(root, "samples")],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: [
+      "runtime-import=crate::runtime",
+      "runtime-emit=runtime",
+      "package-name=" + pkgName,
+      "package-license=MIT",
+    ],
+  });
+  expect(gen.exitCode, gen.stderr).toBe(0);
   return outDir;
 }
 
 test("Chunk 8 borrows immutable Handle Vec fields directly and runs cleanly with ASCII heap UString", () => {
   const dir = makeScratch("runtime");
   const outDir = compileProbe(dir, "Chunk8ImmutableHandleBorrow", runtimeProbeHaxe, "chunk8-probe");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_immutable_handle_borrow.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_immutable_handle_borrow.rs"), "utf8");
   expect(rs).toContain("sum_with_other((other).clone(), &ctx.borrow().items)");
   expect(rs).toMatch(/mutate_wrapper_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 
@@ -226,7 +221,7 @@ test("Chunk 8 borrows immutable Handle Vec fields directly and runs cleanly with
 test("Chunk 8 treats constructor-closure mutation of this as mutable", () => {
   const dir = makeScratch("closure");
   const outDir = compileProbe(dir, "Chunk8ClosureMutProbe", closureProbeHaxe, "chunk8-closure");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_closure_mut_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_closure_mut_probe.rs"), "utf8");
   expect(rs).toMatch(/trigger_closure_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 }, 60_000);
 
@@ -286,7 +281,7 @@ class Chunk8MutGetProbe {
 test("Chunk 8 treats a mutating method named get() on a non-stdlib receiver as mutable", () => {
   const dir = makeScratch("mut-get");
   const outDir = compileProbe(dir, "Chunk8MutGetProbe", mutGetProbeHaxe, "chunk8-mut-get");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_mut_get_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_mut_get_probe.rs"), "utf8");
   expect(rs).toMatch(/call_mut_get_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(owner\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 }, 60_000);
 
@@ -337,7 +332,7 @@ class Chunk8TearOffProbe {
 test("Chunk 8 treats closure-wrapped mutating method calls as mutable", () => {
   const dir = makeScratch("tear-off");
   const outDir = compileProbe(dir, "Chunk8TearOffProbe", tearOffProbeHaxe, "chunk8-tear-off");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_tear_off_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_tear_off_probe.rs"), "utf8");
   expect(rs).toMatch(/tear_off_mutate_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 }, 60_000);
 
@@ -397,6 +392,6 @@ class Chunk8SubclassOverrideProbe {
 test("Chunk 8 does not treat a Handle base method as read-only when a subclass overrides it", () => {
   const dir = makeScratch("subclass-override");
   const outDir = compileProbe(dir, "Chunk8SubclassOverrideProbe", subclassOverrideProbeHaxe, "chunk8-subclass-override");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk8_subclass_override_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_subclass_override_probe.rs"), "utf8");
   expect(rs).toMatch(/touch_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
 }, 60_000);

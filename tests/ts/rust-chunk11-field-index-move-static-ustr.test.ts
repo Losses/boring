@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Chunk 11 regression tests:
@@ -140,32 +141,26 @@ function compileProbe(dir: string, mainClass: string, haxeSource: string, pkgNam
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, mainClass + ".hx"), haxeSource);
 
-  const hxml = [
-    "-cp", path.join(dir, "src"),
-    "-cp", path.join(root, "samples"),
-    "-lib", "reflaxe",
-    "-lib", "boring",
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust"),
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('probe', '@:build(std.RecordMember.build())')",
-    "--macro", `Intercept.run(["${path.join(dir, "src")}"])`,
-    "--macro", "rustcompiler.Compiler.use()",
-    "-D", "runtime-import=crate::runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "package-name=" + pkgName,
-    "-D", "package-license=MIT",
-    "-D", "rust-output=" + outDir,
-    "probe." + mainClass,
-  ];
-  const gen = Bun.spawnSync(["haxe", ...hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(gen.exitCode, gen.stderr.toString()).toBe(0);
+  const gen = compileWithBrbr({
+    sourceRoots: [path.join(dir, "src"), path.join(root, "samples")],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: [
+      "runtime-import=crate::runtime",
+      "runtime-emit=runtime",
+      "package-name=" + pkgName,
+      "package-license=MIT",
+    ],
+  });
+  expect(gen.exitCode, gen.stderr).toBe(0);
   return outDir;
 }
 
 test("chunk11: non-Handle field Vec index borrow, Some(dead_local) move, static UString", () => {
   const dir = makeScratch("probe");
   const outDir = compileProbe(dir, "Chunk11Probe", probeHaxe, "chunk11-probe");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk11_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk11_probe.rs"), "utf8");
 
   // 1. Nested non-Handle struct/field Vec indexing must not clone plan.solution or lines.
   expect(rs).not.toContain("(plan.solution).clone().lines");

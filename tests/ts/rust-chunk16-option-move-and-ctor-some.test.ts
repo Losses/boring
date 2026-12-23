@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Chunk 16 regression tests:
@@ -90,25 +91,19 @@ function compileProbe(dir: string, mainClass: string, source: string, pkgName: s
   fs.mkdirSync(pkgDir, { recursive: true });
   fs.writeFileSync(path.join(pkgDir, mainClass + ".hx"), source);
   const outDir = path.join(dir, "gen");
-  const hxml = [
-    "-cp", path.join(dir, "src"),
-    "-cp", path.join(root, "samples"),
-    "-lib", "reflaxe",
-    "-lib", "boring",
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust"),
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('probe', '@:build(std.RecordMember.build())')",
-    "--macro", `Intercept.run(["${path.join(dir, "src")}"])`,
-    "--macro", "rustcompiler.Compiler.use()",
-    "-D", "runtime-import=crate::runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "package-name=" + pkgName,
-    "-D", "package-license=MIT",
-    "-D", "rust-output=" + outDir,
-    "probe." + mainClass,
-  ];
-  const gen = Bun.spawnSync(["haxe", ...hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(gen.exitCode, gen.stderr.toString()).toBe(0);
+  const gen = compileWithBrbr({
+    sourceRoots: [path.join(dir, "src"), path.join(root, "samples")],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: [
+      "runtime-import=crate::runtime",
+      "runtime-emit=runtime",
+      "package-name=" + pkgName,
+      "package-license=MIT",
+    ],
+  });
+  expect(gen.exitCode, gen.stderr).toBe(0);
   return outDir;
 }
 
@@ -122,7 +117,7 @@ function fnSlice(rs: string, name: string): string {
 test("chunk16: dead owned Option and ctor Some(Vec) move without cloning", () => {
   const dir = makeScratch("probe");
   const outDir = compileProbe(dir, "Chunk16Probe", probeHaxe, "chunk16-probe");
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk16_probe.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk16_probe.rs"), "utf8");
 
   const deadRet = fnSlice(rs, "chunk16_probe_return_dead_option");
   expect(deadRet).toContain("match cached {");

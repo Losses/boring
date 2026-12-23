@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { installTargetTreeReport, withTargetTree, type TargetId } from "../support/target-trees";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 installTargetTreeReport(import.meta.path);
 
@@ -135,33 +136,16 @@ describe("static function field capture validation", () => {
 
       fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
       fs.writeFileSync(sourceFile, variant);
-      fs.writeFileSync(hxml, [
-        "-lib reflaxe",
-        "-lib boring",
-        "-cp " + path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-        "-cp " + path.join(root, "packages/compiler/reflaxe/rust"),
-        "-cp " + path.join(root, "samples"),
-        "-cp " + sourceRoot,
-        "--macro Intercept.run([\"" + sourceRoot + "\"])",
-        "--macro haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-        "--macro rustcompiler.Compiler.use()",
-        "-D rust-output=" + output,
-        "boring.FnValuesOps",
-        "",
-      ].join("\n"));
 
-      const proc = Bun.spawn(["haxe", hxml], {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "pipe",
+      const res = compileWithBrbr({
+        sourceRoots: [sourceRoot, path.join(root, "samples")],
+        packages: ["boring"],
+        target: "rust",
+        outDir: output,
+        defines: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
       });
-      const [exitCode, stdout, stderr] = await Promise.all([
-        proc.exited,
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-      ]);
-      expect(exitCode).not.toBe(0);
-      expect(stdout + stderr).toContain("static function fields accept capture-free initializers only");
+      expect(res.exitCode).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain("static function fields accept capture-free initializers only");
     } finally {
       fs.rmSync(mutationRoot, { recursive: true, force: true });
     }

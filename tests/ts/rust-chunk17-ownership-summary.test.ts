@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Chunk 17 regression tests for RustOwnershipSummary:
@@ -123,25 +124,19 @@ function compileProbe(dir: string, mainClass: string, source: string, pkgName: s
   fs.mkdirSync(pkgDir, { recursive: true });
   fs.writeFileSync(path.join(pkgDir, mainClass + ".hx"), source);
   const outDir = path.join(dir, "gen");
-  const hxml = [
-    "-cp", path.join(dir, "src"),
-    "-cp", path.join(root, "samples"),
-    "-lib", "reflaxe",
-    "-lib", "boring",
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust"),
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('probe', '@:build(std.RecordMember.build())')",
-    "--macro", `Intercept.run(["${path.join(dir, "src")}"])`,
-    "--macro", "rustcompiler.Compiler.use()",
-    "-D", "runtime-import=crate::runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "package-name=" + pkgName,
-    "-D", "package-license=MIT",
-    "-D", "rust-output=" + outDir,
-    "probe." + mainClass,
-  ];
-  const gen = Bun.spawnSync(["haxe", ...hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(gen.exitCode, gen.stderr.toString()).toBe(0);
+  const gen = compileWithBrbr({
+    sourceRoots: [path.join(dir, "src"), path.join(root, "samples")],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: [
+      "runtime-import=crate::runtime",
+      "runtime-emit=runtime",
+      "package-name=" + pkgName,
+      "package-license=MIT",
+    ],
+  });
+  expect(gen.exitCode, gen.stderr).toBe(0);
   return outDir;
 }
 
@@ -156,7 +151,7 @@ test("RustOwnershipSummary handles torn-off structs, &Struct, Option<&Vec>, and 
   const dir = makeScratch("probe");
   try {
     const outDir = compileProbe(dir, "Chunk17Probe", probeHaxe, "chunk17-probe");
-    const rsPath = path.join(outDir, "probe", "chunk17_probe.rs");
+    const rsPath = path.join(outDir, "src", "probe", "chunk17_probe.rs");
     const rs = fs.readFileSync(rsPath, "utf8");
 
     const tornFn = fnSlice(rs, "chunk17_probe_read_torn_off");

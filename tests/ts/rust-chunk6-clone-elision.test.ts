@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * Chunk 6 AST/SemanticPolicy-driven clone elimination regression tests:
@@ -175,27 +176,21 @@ test("Chunk 6 eliminates loop subject/element clones, moves dead locals, preserv
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, "Chunk6CloneElision.hx"), probeHaxe);
 
-  const hxml = [
-    "-cp", path.join(dir, "src"),
-    "-cp", path.join(root, "samples"),
-    "-lib", "reflaxe",
-    "-lib", "boring",
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", path.join(root, "packages/compiler/reflaxe/rust"),
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('probe', '@:build(std.RecordMember.build())')",
-    "--macro", `Intercept.run(["${path.join(dir, "src")}"])`,
-    "--macro", "rustcompiler.Compiler.use()",
-    "-D", "runtime-import=crate::runtime",
-    "-D", "runtime-emit=runtime",
-    "-D", "package-name=chunk6-probe",
-    "-D", "package-license=MIT",
-    "-D", "rust-output=" + outDir,
-    "probe.Chunk6CloneElision",
-  ];
-  const gen = Bun.spawnSync(["haxe", ...hxml], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  expect(gen.exitCode, gen.stderr.toString()).toBe(0);
+  const gen = compileWithBrbr({
+    sourceRoots: [path.join(dir, "src"), path.join(root, "samples")],
+    packages: ["probe"],
+    target: "rust",
+    outDir,
+    defines: [
+      "runtime-import=crate::runtime",
+      "runtime-emit=runtime",
+      "package-name=chunk6-probe",
+      "package-license=MIT",
+    ],
+  });
+  expect(gen.exitCode, gen.stderr).toBe(0);
 
-  const rs = fs.readFileSync(path.join(outDir, "probe", "chunk6_clone_elision.rs"), "utf8");
+  const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk6_clone_elision.rs"), "utf8");
   expect(rs).not.toMatch(/\.clone\(\)\)?\.clone\(/);
 
   // Generic return moves the fresh owned local directly without cloning.
