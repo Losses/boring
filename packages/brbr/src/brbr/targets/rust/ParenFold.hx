@@ -382,6 +382,12 @@ class ParenFold {
 				}
 			} else if (c == "\"") {
 				inString = true;
+			} else if (c == "'" && i + 2 < text.length && text.charAt(i + 2) == "'") {
+				i += 3;
+				continue;
+			} else if (c == "'" && i + 3 < text.length && text.charAt(i + 1) == "\\" && text.charAt(i + 3) == "'") {
+				i += 4;
+				continue;
 			} else if (c == "(") {
 				depth++;
 			} else if (c == ")") {
@@ -517,6 +523,12 @@ class ParenFold {
 				}
 			} else if (c == "\"") {
 				inString = true;
+			} else if (c == "'" && i + 2 < text.length && text.charAt(i + 2) == "'") {
+				i += 3;
+				continue;
+			} else if (c == "'" && i + 3 < text.length && text.charAt(i + 1) == "\\" && text.charAt(i + 3) == "'") {
+				i += 4;
+				continue;
 			} else if (c == "(") {
 				depth++;
 			} else if (c == ")") {

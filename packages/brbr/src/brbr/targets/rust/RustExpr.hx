@@ -5074,127 +5074,14 @@ class RustExpr {
 				if ((fullName == "std.Process.exit" || fullName == "Process.exit") && args.length == 1) {
 					return "std::process::exit(" + emitExpr(args[0], false) + ")";
 				}
-				if (fullName == "Test.fail" && args.length >= 1) {
-					var msg = emitExpr(args[0], false);
-					if (isOptionExpr(args[0])) {
-						msg = "match &" + msg + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }";
+				var testPrefix = StringTools.startsWith(fullName, "std.Test.") ? "std.Test."
+					: (StringTools.startsWith(fullName, "Test.") ? "Test."
+					: (StringTools.startsWith(fullName, "std.Assert.") ? "std.Assert." : null));
+				if (testPrefix != null) {
+					var testLowered = tryLowerTestCall(fullName.substr(testPrefix.length), args);
+					if (testLowered != null) {
+						return testLowered;
 					}
-					return "panic!(\"{}\", " + msg + ")";
-				}
-				if (fullName == "Test.ok" && args.length >= 1) {
-					var condText = emitCondition(args[0]);
-					var msgExpr = if (args.length >= 2) {
-						var m = emitExpr(args[1], false);
-						isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }" : m + ".to_utf8_lossy()";
-					} else {
-						"String::from(\"Assertion failed.\")";
-					};
-					return "{ if !(" + condText + ") { panic!(\"{}\", " + msgExpr + "); } }";
-				}
-				if (fullName == "Test.equals" && args.length >= 2) {
-					var expOpt = isOptionExpr(args[0]);
-					var actOpt = isOptionExpr(args[1]);
-					var expText = emitExpr(args[0], false);
-					var actText = emitExpr(args[1], false);
-					var expIsNum = isFloatType(args[0].ty) || isIntType(args[0].ty);
-					var actIsNum = isFloatType(args[1].ty) || isIntType(args[1].ty);
-					var expIsFloat = isFloatType(args[0].ty) || (expOpt && isFloatType(innerNonNull(args[0].ty)));
-					var actIsFloat = isFloatType(args[1].ty) || (actOpt && isFloatType(innerNonNull(args[1].ty)));
-					var msgExpr = if (args.length >= 3) {
-						var m = emitExpr(args[2], false);
-						isOptionExpr(args[2]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }" : m + ".to_utf8_lossy()";
-					} else {
-						"String::from(\"expected equal values\")";
-					};
-					if (expText == "vec![]" && !actOpt) {
-						return "{ let __act = " + actText + "; if !__act.is_empty() { panic!(\"{}\", " + msgExpr + "); } }";
-					}
-					if (actText == "vec![]" && !expOpt) {
-						return "{ let __exp = " + expText + "; if !__exp.is_empty() { panic!(\"{}\", " + msgExpr + "); } }";
-					}
-					if (expIsNum && actIsNum && (expIsFloat || actIsFloat)) {
-						expText = "(" + expText + ") as f64";
-						actText = "(" + actText + ") as f64";
-					} else if (!expOpt && !actOpt && isStringType(args[0].ty) && !isStringType(args[1].ty)) {
-						var actAbs = switch (IrQueries.follow(stripWrap(args[1]).ty, symtab)) {
-							case TAbstract(fn, _, _): symtab.findAbstract(fn);
-							default: null;
-						};
-						if (actAbs != null && RustType.isValueTypeAbstract(actAbs) && isStringType(actAbs.underlying)) {
-							expText = "(" + expText + ").clone()";
-							actText = "(" + actText + ").0.clone()";
-						} else {
-							expText = "(" + expText + ").clone()";
-							actText = "(" + actText + ").clone()";
-						}
-					} else if (!expOpt && !actOpt && isStringType(args[1].ty) && !isStringType(args[0].ty)) {
-						var expAbs = switch (IrQueries.follow(stripWrap(args[0]).ty, symtab)) {
-							case TAbstract(fn, _, _): symtab.findAbstract(fn);
-							default: null;
-						};
-						if (expAbs != null && RustType.isValueTypeAbstract(expAbs) && isStringType(expAbs.underlying)) {
-							expText = "(" + expText + ").0.clone()";
-							actText = "(" + actText + ").clone()";
-						} else {
-							expText = "(" + expText + ").clone()";
-							actText = "(" + actText + ").clone()";
-						}
-					} else if (!expOpt && !actOpt && isStringType(args[0].ty) && isStringType(args[1].ty) && (isUnwrappedStringAbstractBlock(args[0]) || isUnwrappedStringAbstractBlock(args[1]))) {
-						expText = isUnwrappedStringAbstractBlock(args[0]) ? "(" + expText + ").0.clone()" : "(" + expText + ").clone()";
-						actText = isUnwrappedStringAbstractBlock(args[1]) ? "(" + actText + ").0.clone()" : "(" + actText + ").clone()";
-					} else if (expOpt && !actOpt) {
-						if (expIsFloat && isIntType(args[1].ty)) {
-							actText = "Some((" + actText + ") as f64)";
-						} else if (isFloatType(args[1].ty) && isIntType(innerNonNull(args[0].ty))) {
-							expText = "(" + expText + ").map(|__v| __v as f64)";
-							actText = "Some(" + actText + ")";
-						} else {
-							actText = "Some((" + actText + ").clone())";
-						}
-					} else if (actOpt && !expOpt) {
-						if (actIsFloat && isIntType(args[0].ty)) {
-							expText = "Some((" + expText + ") as f64)";
-						} else if (isFloatType(args[0].ty) && isIntType(innerNonNull(args[1].ty))) {
-							actText = "(" + actText + ").map(|__v| __v as f64)";
-							expText = "Some(" + expText + ")";
-						} else {
-							expText = "Some((" + expText + ").clone())";
-						}
-					} else if (expOpt && actOpt && expIsFloat && actIsFloat) {
-						return "{ let __exp = (" + expText + ").clone(); let __act = (" + actText + ").clone(); let __eq = match (&__exp, &__act) { (Some(__a), Some(__b)) => { let __af = (*__a) as f64; let __bf = (*__b) as f64; (__af.is_nan() && __bf.is_nan()) || __af == __bf }, (None, None) => true, _ => false }; if !__eq { panic!(\"{}\", " + msgExpr + "); } }";
-					} else {
-						expText = "(" + expText + ").clone()";
-						actText = "(" + actText + ").clone()";
-					}
-					return "{ let __exp = " + expText + "; let __act = " + actText + "; if __exp != __act { panic!(\"{}\", " + msgExpr + "); } }";
-				}
-				if (fullName == "Test.equalsFloat" && args.length >= 2) {
-					var expText = emitExpr(args[0], false);
-					var actText = emitExpr(args[1], false);
-					var tolText = args.length >= 3 ? emitExpr(args[2], false) : "0.0";
-					if (isOptionExpr(args[0])) {
-						expText = "match &" + expText + " { Some(__v) => *__v, None => f64::NAN }";
-					}
-					if (isOptionExpr(args[1])) {
-						actText = "match &" + actText + " { Some(__v) => *__v, None => f64::NAN }";
-					}
-					var msgExpr = if (args.length >= 4) {
-						var m = emitExpr(args[3], false);
-						isOptionExpr(args[3]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Float assertion failed.\") }" : m + ".to_utf8_lossy()";
-					} else {
-						"format!(\"expected {} to equal {} (tol {})\", __exp, __act, __tol)";
-					};
-					return "{ let __exp = (" + expText + ") as f64; let __act = (" + actText + ") as f64; let __tol = (" + tolText + ") as f64; let __ok = if __exp.is_nan() && __act.is_nan() { true } else if __exp.is_infinite() || __act.is_infinite() { __exp == __act } else { (__exp - __act).abs() <= __tol }; if !__ok { panic!(\"{}\", " + msgExpr + "); } }";
-				}
-				if (fullName == "Test.expectErr" && args.length >= 1) {
-					var resText = emitExpr(args[0], false);
-					var msgExpr = if (args.length >= 2) {
-						var m = emitExpr(args[1], false);
-						isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => if __m.len() > 0 { __m.to_utf8_lossy() } else { String::from(\"expected Err, got Ok\") }, None => String::from(\"expected Err, got Ok\") }" : "{ let __m = (" + m + ").to_utf8_lossy(); if __m.is_empty() { String::from(\"expected Err, got Ok\") } else { __m } }";
-					} else {
-						"String::from(\"expected Err, got Ok\")";
-					};
-					return "{ match " + resText + " { Result::Err(__e) => Some(__e), Result::Ok(_) => { panic!(\"{}\", " + msgExpr + "); None } } }";
 				}
 				if (fullName == "runtime.SortedTable.mapBuilder" || fullName == "runtime.SortedTable.setBuilder"
 					|| fullName == "std.SortedTable.mapBuilder" || fullName == "std.SortedTable.setBuilder"
@@ -6389,7 +6276,140 @@ class RustExpr {
 		return out;
 	}
 
+	function tryLowerTestCall(methodName:String, args:Array<IrExpr>):Null<String> {
+		if (methodName == "fail" && args.length >= 1) {
+			var msg = emitExpr(args[0], false);
+			if (isOptionExpr(args[0])) {
+				msg = "match &" + msg + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }";
+			}
+			return "panic!(\"{}\", " + msg + ")";
+		}
+		if ((methodName == "ok" || methodName == "isTrue") && args.length >= 1) {
+			var condText = emitCondition(args[0]);
+			var msgExpr = if (args.length >= 2) {
+				var m = emitExpr(args[1], false);
+				isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }" : m + ".to_utf8_lossy()";
+			} else {
+				"String::from(\"Assertion failed.\")";
+			};
+			return "{ if !(" + condText + ") { panic!(\"{}\", " + msgExpr + "); } }";
+		}
+		if (methodName == "equals" && args.length >= 2) {
+			var expOpt = isOptionExpr(args[0]);
+			var actOpt = isOptionExpr(args[1]);
+			var expText = emitExpr(args[0], false);
+			var actText = emitExpr(args[1], false);
+			var expIsNum = isFloatType(args[0].ty) || isIntType(args[0].ty);
+			var actIsNum = isFloatType(args[1].ty) || isIntType(args[1].ty);
+			var expIsFloat = isFloatType(args[0].ty) || (expOpt && isFloatType(innerNonNull(args[0].ty)));
+			var actIsFloat = isFloatType(args[1].ty) || (actOpt && isFloatType(innerNonNull(args[1].ty)));
+			var msgExpr = if (args.length >= 3) {
+				var m = emitExpr(args[2], false);
+				isOptionExpr(args[2]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Assertion failed.\") }" : m + ".to_utf8_lossy()";
+			} else {
+				"String::from(\"expected equal values\")";
+			};
+			if (expText == "vec![]" && !actOpt) {
+				return "{ let __act = " + actText + "; if !__act.is_empty() { panic!(\"{}\", " + msgExpr + "); } }";
+			}
+			if (actText == "vec![]" && !expOpt) {
+				return "{ let __exp = " + expText + "; if !__exp.is_empty() { panic!(\"{}\", " + msgExpr + "); } }";
+			}
+			if (expIsNum && actIsNum && (expIsFloat || actIsFloat)) {
+				expText = "(" + expText + ") as f64";
+				actText = "(" + actText + ") as f64";
+			} else if (!expOpt && !actOpt && isStringType(args[0].ty) && !isStringType(args[1].ty)) {
+				var actAbs = switch (IrQueries.follow(stripWrap(args[1]).ty, symtab)) {
+					case TAbstract(fn, _, _): symtab.findAbstract(fn);
+					default: null;
+				};
+				if (actAbs != null && RustType.isValueTypeAbstract(actAbs) && isStringType(actAbs.underlying)) {
+					expText = "(" + expText + ").clone()";
+					actText = "(" + actText + ").0.clone()";
+				} else {
+					expText = "(" + expText + ").clone()";
+					actText = "(" + actText + ").clone()";
+				}
+			} else if (!expOpt && !actOpt && isStringType(args[1].ty) && !isStringType(args[0].ty)) {
+				var expAbs = switch (IrQueries.follow(stripWrap(args[0]).ty, symtab)) {
+					case TAbstract(fn, _, _): symtab.findAbstract(fn);
+					default: null;
+				};
+				if (expAbs != null && RustType.isValueTypeAbstract(expAbs) && isStringType(expAbs.underlying)) {
+					expText = "(" + expText + ").0.clone()";
+					actText = "(" + actText + ").clone()";
+				} else {
+					expText = "(" + expText + ").clone()";
+					actText = "(" + actText + ").clone()";
+				}
+			} else if (!expOpt && !actOpt && isStringType(args[0].ty) && isStringType(args[1].ty) && (isUnwrappedStringAbstractBlock(args[0]) || isUnwrappedStringAbstractBlock(args[1]))) {
+				expText = isUnwrappedStringAbstractBlock(args[0]) ? "(" + expText + ").0.clone()" : "(" + expText + ").clone()";
+				actText = isUnwrappedStringAbstractBlock(args[1]) ? "(" + actText + ").0.clone()" : "(" + actText + ").clone()";
+			} else if (expOpt && !actOpt) {
+				if (expIsFloat && isIntType(args[1].ty)) {
+					actText = "Some((" + actText + ") as f64)";
+				} else if (isFloatType(args[1].ty) && isIntType(innerNonNull(args[0].ty))) {
+					expText = "(" + expText + ").map(|__v| __v as f64)";
+					actText = "Some(" + actText + ")";
+				} else {
+					actText = "Some((" + actText + ").clone())";
+				}
+			} else if (actOpt && !expOpt) {
+				if (actIsFloat && isIntType(args[0].ty)) {
+					expText = "Some((" + expText + ") as f64)";
+				} else if (isFloatType(args[0].ty) && isIntType(innerNonNull(args[1].ty))) {
+					actText = "(" + actText + ").map(|__v| __v as f64)";
+					expText = "Some(" + expText + ")";
+				} else {
+					expText = "Some((" + expText + ").clone())";
+				}
+			} else if (expOpt && actOpt && expIsFloat && actIsFloat) {
+				return "{ let __exp = (" + expText + ").clone(); let __act = (" + actText + ").clone(); let __eq = match (&__exp, &__act) { (Some(__a), Some(__b)) => { let __af = (*__a) as f64; let __bf = (*__b) as f64; (__af.is_nan() && __bf.is_nan()) || __af == __bf }, (None, None) => true, _ => false }; if !__eq { panic!(\"{}\", " + msgExpr + "); } }";
+			} else {
+				expText = "(" + expText + ").clone()";
+				actText = "(" + actText + ").clone()";
+			}
+			return "{ let __exp = " + expText + "; let __act = " + actText + "; if __exp != __act { panic!(\"{}\", " + msgExpr + "); } }";
+		}
+		if (methodName == "equalsFloat" && args.length >= 2) {
+			var expText = emitExpr(args[0], false);
+			var actText = emitExpr(args[1], false);
+			var tolText = args.length >= 3 ? emitExpr(args[2], false) : "0.0";
+			if (isOptionExpr(args[0])) {
+				expText = "match &" + expText + " { Some(__v) => *__v, None => f64::NAN }";
+			}
+			if (isOptionExpr(args[1])) {
+				actText = "match &" + actText + " { Some(__v) => *__v, None => f64::NAN }";
+			}
+			var msgExpr = if (args.length >= 4) {
+				var m = emitExpr(args[3], false);
+				isOptionExpr(args[3]) ? "match &" + m + " { Some(__m) => __m.to_utf8_lossy(), None => String::from(\"Float assertion failed.\") }" : m + ".to_utf8_lossy()";
+			} else {
+				"format!(\"expected {} to equal {} (tol {})\", __exp, __act, __tol)";
+			};
+			return "{ let __exp = (" + expText + ") as f64; let __act = (" + actText + ") as f64; let __tol = (" + tolText + ") as f64; let __ok = if __exp.is_nan() && __act.is_nan() { true } else if __exp.is_infinite() || __act.is_infinite() { __exp == __act } else { (__exp - __act).abs() <= __tol }; if !__ok { panic!(\"{}\", " + msgExpr + "); } }";
+		}
+		if (methodName == "expectErr" && args.length >= 1) {
+			var resText = emitExpr(args[0], false);
+			var msgExpr = if (args.length >= 2) {
+				var m = emitExpr(args[1], false);
+				isOptionExpr(args[1]) ? "match &" + m + " { Some(__m) => if __m.len() > 0 { __m.to_utf8_lossy() } else { String::from(\"expected Err, got Ok\") }, None => String::from(\"expected Err, got Ok\") }" : "{ let __m = (" + m + ").to_utf8_lossy(); if __m.is_empty() { String::from(\"expected Err, got Ok\") } else { __m } }";
+			} else {
+				"String::from(\"expected Err, got Ok\")";
+			};
+			return "{ match " + resText + " { Result::Err(__e) => Some(__e), Result::Ok(_) => { panic!(\"{}\", " + msgExpr + "); None } } }";
+		}
+		return null;
+	}
+
 	function tryLowerStaticCall(fullName:String, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
+		// std.Test / Test / std.Assert lowerings
+		if (fullName == "std.Test" || fullName == "Test" || fullName == "std.Assert") {
+			var testLowered = tryLowerTestCall(methodName, args);
+			if (testLowered != null) {
+				return testLowered;
+			}
+		}
 		// std.Result / Result constructors
 		if (fullName == "std.Result" || fullName == "Result") {
 			if (methodName == "Ok" && args.length == 1) {
