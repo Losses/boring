@@ -4,7 +4,7 @@
 @main
 struct LengthRuntimeTests {
     static func main() {
-        print("coalesced=\(CharCount.charCount("a😀b"))")
-        print("present=\(CharCount.charCount("a😀b", 9))")
+        print("coalesced=\(CharCount.charCount(Array("a😀b".utf16)))")
+        print("present=\(CharCount.charCount(Array("a😀b".utf16), 9))")
     }
 }

@@ -8,10 +8,11 @@ import { compileWithBrbr } from "../support/brbr-compile";
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_SWIFT_POINTER_OUT ?? `${root}/out/swift-pointer-check/test-${crypto.randomUUID()}`;
 
-function compilePtr(outDir: string, testOutDir: string) {
+function compilePtr(outDir: string, testOutDir: string, excludes?: string[]) {
   return compileWithBrbr({
     sourceRoots: [`${root}/samples`, `${root}/tests/swift-pointer-check`],
     packages: ["ptr"],
+    excludes,
     target: "swift",
     outDir,
     defines: [
@@ -29,7 +30,7 @@ test("A1/A2 emit C pointer, out-parameter and buffer shapes", async () => {
   expect(existing.exitCode, `focused output directory already exists: ${out}`).toBe(1);
   Bun.spawnSync(["mkdir", "-p", out]);
 
-  const generate = compilePtr(`${out}/gen`, `${out}/tests`);
+  const generate = compilePtr(`${out}/gen`, `${out}/tests`, ["OutNegative"]);
   expect(generate.exitCode, generate.stderr || generate.stdout).toBe(0);
 
   const source = await Bun.file(`${out}/gen/ptr/OutFixture.swift`).text();

@@ -7,6 +7,7 @@ export type BrbrTarget = "ts" | "dart" | "kotlin" | "swift" | "rust";
 export interface BrbrCompileOptions {
   sourceRoots: string[];
   packages?: string[];
+  excludes?: string[];
   target: BrbrTarget;
   outDir: string;
   defines?: string[];
@@ -192,6 +193,11 @@ export function compileWithBrbr(opts: BrbrCompileOptions): BrbrCompileResult {
   }
   if (opts.packages !== undefined && opts.packages.length > 0) {
     typerArgs.push("--packages", opts.packages.join(","));
+  }
+  if (opts.excludes !== undefined) {
+    for (const ex of opts.excludes) {
+      typerArgs.push("--exclude", ex);
+    }
   }
   if (opts.defines !== undefined) {
     for (const define of opts.defines) {

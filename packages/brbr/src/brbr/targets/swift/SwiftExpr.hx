@@ -804,6 +804,9 @@ class SwiftExpr {
 			}
 		}
 		var retText = coerceToDest(value, currentFuncReturnType, DestinationRole.Return("return"));
+		if (currentFuncReturnType != null && isFloatLeafType(currentFuncReturnType) && isIfLetShadowed(value)) {
+			retText = intToFloatText(retText);
+		}
 		if (currentFuncReturnType != null && !isOptionalType(currentFuncReturnType) && !StringTools.endsWith(retText, "!") && retText != "nil") {
 			var retOptLocal = switch (unwrapMetaAndCast(value).kind) {
 				case ELocal(v): (optionalLocalIds.indexOf(v.id) >= 0 || isOptionalType(v.ty)) && ifLetShadowedIds.indexOf(v.id) < 0;
@@ -812,6 +815,11 @@ class SwiftExpr {
 			if (retOptLocal) {
 				retText = retText + "!";
 			}
+		}
+		switch (unwrapMeta(value).kind) {
+			case EBinOp(BOAdd | BOSub | BOMul | BODiv | BOMod, _, _):
+				retText = stripOuterParens(retText);
+			case _:
 		}
 		return [pad + "return " + retText];
 	}
@@ -1546,7 +1554,7 @@ class SwiftExpr {
 				var prevSupArr = suppressNarrowing;
 				suppressNarrowing = false;
 				var idxText = expr(index);
-				if (isIntType(index.ty) && !isIntLiteralExpr(index) && !isLengthFieldExpr(index)) {
+				if (isIntType(index.ty) && !isLengthFieldExpr(index)) {
 					idxText = "Int(" + idxText + ")";
 				} else if (isOptionalType(index.ty) && isIntType(IrQueries.unwrapNull(index.ty, view.symtab))) {
 					var unwrapped = StringTools.endsWith(idxText, "!") ? idxText : idxText + "!";
@@ -2497,20 +2505,32 @@ class SwiftExpr {
 					} else if (isIntType(pt) && isLengthFieldExpr(a)) {
 						t = "Int32(" + t + ")";
 					} else {
-						var proj = tryProjectStructTypedef(a, pt, t);
-						if (proj != null) {
-							t = proj;
-						} else if (!isOptionalType(pt) && isOptionalExpr(a) && t != "nil" && !StringTools.endsWith(t, "!")) {
-							var ptConcreteNonNull = switch (IrQueries.follow(pt, view.symtab)) {
-								case TParam(_), TVoid, TError: false;
-								case _: true;
-							};
-							if (ptConcreteNonNull) {
-								var defText = resolveCalleeParamDefault(callee, i);
-								if (defText != null) {
-									t = "(" + t + " ?? " + defText + ")";
-								} else {
-									t = t + "!";
+						var destAbs = valueTypeAbstractInfo(pt);
+						var valEffectiveTy:IrType = switch (unwrapMetaAndCast(a).kind) {
+							case ELocal(v): v.ty;
+							case _: a.ty;
+						};
+						var valAbs = valueTypeAbstractInfo(valEffectiveTy);
+						if (destAbs != null && valAbs == null && types.of(IrQueries.unwrapNull(valEffectiveTy, view.symtab)) == types.of(destAbs.underlying)) {
+							t = destAbs.name + "(" + t + ")";
+						} else if (valAbs != null && destAbs == null && types.of(IrQueries.unwrapNull(pt, view.symtab)) == types.of(valAbs.underlying)) {
+							t = t + "." + valAbs.field;
+						} else {
+							var proj = tryProjectStructTypedef(a, pt, t);
+							if (proj != null) {
+								t = proj;
+							} else if (!isOptionalType(pt) && isOptionalExpr(a) && t != "nil" && !StringTools.endsWith(t, "!")) {
+								var ptConcreteNonNull = switch (IrQueries.follow(pt, view.symtab)) {
+									case TParam(_), TVoid, TError: false;
+									case _: true;
+								};
+								if (ptConcreteNonNull) {
+									var defText = resolveCalleeParamDefault(callee, i);
+									if (defText != null) {
+										t = "(" + t + " ?? " + defText + ")";
+									} else {
+										t = t + "!";
+									}
 								}
 							}
 						}
@@ -3350,6 +3370,23 @@ class SwiftExpr {
 		if (stmts.length == 1) {
 			return expr(stmts[0]);
 		}
+		if (stmts.length == 2) {
+			switch (unwrapMeta(stmts[0]).kind) {
+				case EVar(v, init) if (init != null && v.name == "this"):
+					switch (unwrapMeta(stmts[1]).kind) {
+						case ELocal(lv) if (lv.id == v.id):
+							return expr(init);
+						case EReturn(retExpr) if (retExpr != null):
+							switch (unwrapMeta(retExpr).kind) {
+								case ELocal(lv) if (lv.id == v.id):
+									return expr(init);
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+		}
 		var vtAbs = valueTypeAbstractOf(whole.ty);
 		if (vtAbs != null) {
 			var folded = inlineValueTypeCtorExpr(stmts, vtAbs);
@@ -3623,6 +3660,22 @@ class SwiftExpr {
 			var pe = pushNarrowed(elseKeys);
 			var elseText = destTy != null ? coerceToDest(elseBranch, destTy, DestinationRole.Return("return")) : expr(elseBranch);
 			popNarrowed(pe);
+			if (destTy != null && !isOptionalType(destTy)) {
+				var thenCastOpt = castLaundersOptional(thenBranch) || switch (unwrapMeta(thenBranch).kind) {
+					case ECast(inner, _, _): isOptionalType(inner.ty);
+					case _: false;
+				};
+				if (thenCastOpt && StringTools.endsWith(thenText, "!") && !StringTools.endsWith(thenText, ")!")) {
+					thenText = "(" + thenText.substr(0, thenText.length - 1) + ")!";
+				}
+				var elseCastOpt = castLaundersOptional(elseBranch) || switch (unwrapMeta(elseBranch).kind) {
+					case ECast(inner, _, _): isOptionalType(inner.ty);
+					case _: false;
+				};
+				if (elseCastOpt && StringTools.endsWith(elseText, "!") && !StringTools.endsWith(elseText, ")!")) {
+					elseText = "(" + elseText.substr(0, elseText.length - 1) + ")!";
+				}
+			}
 			if (isReturn && destTy != null && !isOptionalType(destTy)) {
 				var fatalText = "({ () -> " + types.of(destTy) + " in Swift.fatalError(\"unreachable nil\") }())";
 				if (thenText == "nil" && elseText != "nil") {
@@ -4888,7 +4941,11 @@ class SwiftExpr {
 				if (isSortedMapTableType(destTy)) {
 					return "(" + rendered + " ?? SortedMapTable())";
 				}
-				return rendered + "!";
+				var isCastWrapped = switch (unwrapMeta(value).kind) {
+					case ECast(_, _, _): true;
+					case _: false;
+				};
+				return isCastWrapped ? "(" + rendered + ")!" : rendered + "!";
 			}
 		}
 		return rendered;

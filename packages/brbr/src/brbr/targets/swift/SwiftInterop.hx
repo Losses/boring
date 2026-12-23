@@ -380,7 +380,7 @@ class SwiftInterop {
 			}
 			moduleImports(cls, ctx);
 		}
-		if (IrView.hasMeta(cls.meta, BRIDGE_META)) {
+		if (IrView.hasMeta(cls.meta, BRIDGE_META) && !brbr.policy.PolicyQueries.isSyntheticImpl(cls.name)) {
 			ctx.error(BRIDGE_META + " declares a representation conversion and belongs on an abstract that wraps a C boundary", cls.span);
 		}
 		nativeTypeOfClass(cls, ctx);

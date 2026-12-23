@@ -8,10 +8,11 @@ import { compileWithBrbr } from "../support/brbr-compile";
 const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_SWIFT_OWNERSHIP_OUT ?? `${root}/out/swift-ownership-check/test-${crypto.randomUUID()}`;
 
-function compileOwn(outDir: string, testOutDir: string) {
+function compileOwn(outDir: string, testOutDir: string, excludes?: string[]) {
   return compileWithBrbr({
     sourceRoots: [`${root}/samples`, `${root}/tests/swift-pointer-check`, `${root}/tests/swift-ownership-check`],
     packages: ["own"],
+    excludes,
     target: "swift",
     outDir,
     defines: [
@@ -24,12 +25,14 @@ function compileOwn(outDir: string, testOutDir: string) {
   });
 }
 
+const ownNegatives = ["BadBridgeCode", "BadBridgeName", "ReleaseNegative", "TakeRetainedNegative"];
+
 test("B1 generates ARC-visible CF values and never the release family", async () => {
   const existing = Bun.spawnSync(["test", "-e", out], { cwd: root });
   expect(existing.exitCode, `focused output directory already exists: ${out}`).toBe(1);
   Bun.spawnSync(["mkdir", "-p", out]);
 
-  const generate = compileOwn(`${out}/gen`, `${out}/tests`);
+  const generate = compileOwn(`${out}/gen`, `${out}/tests`, ownNegatives);
   expect(generate.exitCode, generate.stderr || generate.stdout).toBe(0);
 
   const sources = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: `${out}/gen` }))).sort();
@@ -48,20 +51,20 @@ test("B1 generates ARC-visible CF values and never the release family", async ()
 });
 
 test("B1 rejects a declared CFRelease at generation time", () => {
-  const result = compileOwn(`${out}/release-negative`, `${out}/release-negative-tests`);
+  const result = compileOwn(`${out}/release-negative`, `${out}/release-negative-tests`, ownNegatives.filter((n) => n !== "ReleaseNegative"));
   const text = result.stderr + result.stdout;
   expect(result.exitCode, "the release negative must fail generation").not.toBe(0);
   expect(text).toContain("CFRelease is ARC-managed in Swift");
 });
 
 test("B2 refuses takeRetainedValue by default", () => {
-  const result = compileOwn(`${out}/retained-negative`, `${out}/retained-negative-tests`);
+  const result = compileOwn(`${out}/retained-negative`, `${out}/retained-negative-tests`, ownNegatives.filter((n) => n !== "TakeRetainedNegative"));
   const text = result.stderr + result.stdout;
   expect(result.exitCode, "the retained negative must fail generation").not.toBe(0);
   expect(text).toContain("takeRetainedValue is refused by default");
 });
 test("C builds CF containers from the constant bridge", async () => {
-  const generate = compileOwn(`${out}/c-gen`, `${out}/c-tests`);
+  const generate = compileOwn(`${out}/c-gen`, `${out}/c-tests`, ownNegatives);
   expect(generate.exitCode, generate.stderr || generate.stdout).toBe(0);
 
   const sources = (await Array.fromAsync(new Bun.Glob("**/*.swift").scan({ cwd: `${out}/c-gen` }))).sort();
@@ -77,14 +80,14 @@ test("C builds CF containers from the constant bridge", async () => {
 });
 
 test("a bridge value template with arbitrary code is rejected", () => {
-  const result = compileOwn(`${out}/bridge-code`, `${out}/bridge-code-tests`);
+  const result = compileOwn(`${out}/bridge-code`, `${out}/bridge-code-tests`, ownNegatives.filter((n) => n !== "BadBridgeCode"));
   const text = result.stderr + result.stdout;
   expect(result.exitCode, "the arbitrary-code bridge must fail generation").not.toBe(0);
   expect(text).toContain("value template must reference $0 or be a declared Swift constant");
 });
 
 test("a misspelled Swift constant is rejected at generation time", () => {
-  const result = compileOwn(`${out}/bridge-name`, `${out}/bridge-name-tests`);
+  const result = compileOwn(`${out}/bridge-name`, `${out}/bridge-name-tests`, ownNegatives.filter((n) => n !== "BadBridgeName"));
   const text = result.stderr + result.stdout;
   expect(result.exitCode, "the misspelled constant must fail generation").not.toBe(0);
   expect(text).toContain("no declaration for Swift constant kCFTypeArrayCallBackz");

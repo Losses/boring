@@ -98,6 +98,7 @@ class SwiftDecl {
 	final exprHooks:SwiftExprHooks;
 	final defaultArgs:Null<DefaultArgPass>;
 	final structTypedefs:Array<SwiftStructTypedefEntry>;
+	public final emittedAssets:Array<{path:String, content:String}>;
 	var deferredConstructorFields:Array<String>;
 
 	public function new(
@@ -122,6 +123,7 @@ class SwiftDecl {
 		this.imports = new SwiftImports(selfModule, ctx);
 		this.types = new SwiftType(imports, view, ctx, packageDeps, isTestModuleFn);
 		this.structTypedefs = [];
+		this.emittedAssets = [];
 		this.deferredConstructorFields = [];
 	}
 
@@ -1091,9 +1093,70 @@ class SwiftDecl {
 		var body = decodeBoundaryBody(cls, f, 2);
 		var vis = isInterfaceMethod(cls, f) ? "public " : grantedVis(f.field.isPublic, f.field.meta, cls, f.field.ty, f.func.retTy);
 		var head = "    " + vis + stat + "func " + SwiftNameEscape.escape(f.field.name) + genericStr + paramList(cls, f) + throwsStr + " -> " + ret + " {";
+		var assetPayload = extractAssetStringPayload(cls, f.field, f.func);
+		if (assetPayload != null) {
+			var assetIndex = emittedAssets.length;
+			var stem = cls.name + "__asset_" + Std.string(assetIndex);
+			var fileName = stem + ".txt";
+			emittedAssets.push({path: "Resources/" + fileName, content: assetPayload});
+			imports.foundation();
+			var returnExpr = ret == "[UInt16]" ? "Array(data.utf16)" : "data";
+			return [
+				head,
+				'        guard let url = Bundle.main.url(forResource: "' + stem + '", withExtension: "txt"),',
+				'              let data = try? String(contentsOf: url, encoding: .utf8) else {',
+				'            fatalError("missing asset: ' + fileName + '")',
+				'        }',
+				'        return ' + returnExpr,
+				"    }"
+			];
+		}
 		var out = withParamShadows([head], body, f.func.args, 2, cls, f);
 		out.push("    }");
 		return out;
+	}
+
+	static function extractAssetStringPayload(cls:IrClassDecl, f:IrField, func:IrFunc):Null<String> {
+		if (!IrView.hasMeta(cls.meta, ":asset") || !f.isStatic || func.body == null) {
+			return null;
+		}
+		var body = func.body;
+		while (true) {
+			switch (body.kind) {
+				case EMeta(_, inner): body = inner;
+				case _: break;
+			}
+		}
+		var retExpr:Null<IrExpr> = switch (body.kind) {
+			case EReturn(v): v;
+			case EBlock(stmts) if (stmts.length == 1):
+				var s = stmts[0];
+				while (true) {
+					switch (s.kind) {
+						case EMeta(_, inner): s = inner;
+						case _: break;
+					}
+				}
+				switch (s.kind) {
+					case EReturn(v): v;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (retExpr == null) {
+			return null;
+		}
+		var cur = retExpr;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: break;
+			}
+		}
+		return switch (cur.kind) {
+			case EConst(ICString(s)): s;
+			case _: null;
+		};
 	}
 
 	function extractedFuncDecl(module:String, cls:IrClassDecl, f:SwiftMethodEntry):Array<String> {
