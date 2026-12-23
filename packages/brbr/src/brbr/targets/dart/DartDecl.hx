@@ -1026,6 +1026,8 @@ class DartDecl {
 			lines.push("");
 			lines.push("  final String label;");
 			lines.push("  const " + en.name + "(this.label);");
+			lines.push("  @override");
+			lines.push("  String toString() => label;");
 			lines.push("}");
 			lines.push("");
 			lines.push("int compare" + en.name + "(" + en.name + " a, " + en.name + " b) => a.index.compareTo(b.index);");
@@ -1330,10 +1332,23 @@ class DartDecl {
 		return "const " + name + " = " + constValFloatInit(field.init, field.ty) + ";";
 	}
 
+	function lookupDataTable(cls:IrClassDecl, name:String):Null<bir.IrModule.IrDataTable> {
+		var modName = types.moduleOf(cls.fullName);
+		var table = view.getModuleDataTable(modName, name);
+		if (table != null) {
+			return table;
+		}
+		var qualified = view.getModuleDataTable(cls.fullName, name);
+		if (qualified != null) {
+			return qualified;
+		}
+		return view.getDataTable(name);
+	}
+
 	function varDecl(cls:IrClassDecl, v:DartVarEntry, lateFields:Array<String>, ?inlineInitFields:Array<String>):Array<String> {
 		var field = v.field;
 		if (v.isStatic && isDataTableField(field)) {
-			var table = view.getDataTable(field.name);
+			var table = lookupDataTable(cls, field.name);
 			if (table != null) {
 				return [
 					"  static final List<int> " + claimTopLevel(dartMemberName(field)) + " = [" + renderDataTableElements(table) + "];"
@@ -1361,6 +1376,12 @@ class DartDecl {
 		if (isGetterOnlyProperty(field)) {
 			return [];
 		}
+		if (lateFields.indexOf(field.name) >= 0) {
+			var getterName = findInstanceGetterName(cls, field.name);
+			if (getterName != null) {
+				return ["  " + types.of(field.ty) + " get " + dartMemberName(field) + " => " + getterName + "();"];
+			}
+		}
 		var late = lateFields.indexOf(field.name) >= 0 ? "late " : "";
 		var kw = field.isFinal ? "final " : "";
 		var initSuffix = (inlineInitFields != null && inlineInitFields.indexOf(field.name) >= 0 && field.init != null)
@@ -1372,7 +1393,7 @@ class DartDecl {
 	function varDeclTopLevel(cls:IrClassDecl, v:DartVarEntry):Array<String> {
 		var field = v.field;
 		if (v.isStatic && isDataTableField(field)) {
-			var table = view.getDataTable(field.name);
+			var table = lookupDataTable(cls, field.name);
 			if (table != null) {
 				return [
 					"final List<int> " + claimTopLevel(dartMemberName(field)) + " = [" + renderDataTableElements(table) + "];"
@@ -1402,6 +1423,21 @@ class DartDecl {
 		}
 		ctx.error("a statics-only class carries data tables and inline constants only", field.span);
 		return [];
+	}
+
+	static function findInstanceGetterName(cls:IrClassDecl, name:String):Null<String> {
+		var i = 0;
+		while (i < cls.fields.length) {
+			var cand = cls.fields[i];
+			if (cand.name == "get_" + name) {
+				switch (cand.kind) {
+					case IFKMethod(_): return dartMemberName(cand);
+					case _:
+				}
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	static function hasStaticAccessor(cls:IrClassDecl, name:String):Bool {

@@ -64,6 +64,19 @@ class DartBackendTests {
 		testSortedTableQualifiedStaticCompare();
 		testTestFailAndNullableGuardsAndComprehensions();
 		testValueTypeCollidingRepFieldAndNestedCtorBlock();
+		testSortedMapTableSetUsesLowerBound();
+		testSimpleEnumToStringAndLabel();
+		testNullableGetVarDeclPreservesNullability();
+		testArrayIndexAssignEmitsListSetGrow();
+		testClampingSubstringAndListSliceHelpers();
+		testInt32LiteralWrapsAndMinIntNegatesCleanly();
+		testEmptySwitchCaseEmitsBreakToPreventFallthrough();
+		testInstanceGetterPropertyEmitsGetterInsteadOfLateField();
+		testModuleScopedDataTableLookupAvoidsCollision();
+		testSortedSetTableToStringUsesBracketDelimiters();
+		testInt64ArithmeticOpsLowerToDartSignedInt();
+		testCoerceStructIfLeavesNullBranchUntouched();
+		testCallCoalescesNullableArgToCalleeDefaultValue();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -705,7 +718,7 @@ class DartBackendTests {
 			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TString), "enumConstructor", true), TString), [enumVal]),
 			TString
 		);
-		assert(contains(expr.rawExpression(ctorCall), "runtimeType.toString()") || contains(expr.rawExpression(ctorCall), ".name"), "Type.enumConstructor emits Dart enum name");
+		assert(contains(expr.rawExpression(ctorCall), "runtimeType.toString()") || contains(expr.rawExpression(ctorCall), ".label"), "Type.enumConstructor emits Dart enum label");
 
 		var allCall = mkExpr(
 			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TClass("Array", [TEnum("demo.Color", [])])), "allEnums", true), TClass("Array", [TEnum("demo.Color", [])])), [mkExpr(ETypeExpr("demo.Color"), TEnum("demo.Color", []))]),
@@ -1034,6 +1047,449 @@ class DartBackendTests {
 		assert(contains(emitted, ".representation"), "cross-module colliding rep field resolves to .representation, got: " + emitted);
 		assert(!contains(emitted, ".value"), "cross-module colliding rep field does not fall back to .value, got: " + emitted);
 		assert(contains(emitted, "return metric.Metric(") || contains(emitted, "return Metric("), "nested value-type ctor block is wrapped on return, got: " + emitted);
+	}
+
+	static function testSortedMapTableSetUsesLowerBound():Void {
+		var rt = DartRuntime.SOURCE;
+		assert(contains(rt, "final idx = _lowerBound(key);"), "SortedMapTable.set_ uses _lowerBound");
+		assert(contains(rt, "int _lowerBound(K key)"), "SortedMapTable defines _lowerBound");
+		assert(!contains(rt, "void set_(K key, V value) {\n    final idx = _locate(key);"), "SortedMapTable.set_ does not use _locate returning -1");
+	}
+
+	static function testSimpleEnumToStringAndLabel():Void {
+		var en:IrEnumDecl = {
+			typeId: 91,
+			fullName: "demo.BreakKind",
+			pack: ["demo"],
+			name: "BreakKind",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Required", index: 0, args: [], ty: TEnum("demo.BreakKind", []), declOrder: 0, span: span(0, 1)},
+				{name: "Forbidden", index: 1, args: [], ty: TEnum("demo.BreakKind", []), declOrder: 1, span: span(0, 2)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var mod = mkMod("demo.BreakKind", [IDEnum(en)]);
+		var prog = mkProgram([mod]);
+		var view = new IrView(prog);
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(view, ctx, sink);
+		var emitted = sink.get("lib/demo/break_kind.dart");
+		assert(emitted != null && contains(emitted, "String toString() => label;"), "simple enum overrides toString() to return label");
+
+		var imports = new DartImports("demo.Use", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var enumTy = TEnum("demo.BreakKind", []);
+		var enumVal = mkExpr(ELocal(mkVar(1, "k", enumTy)), enumTy);
+		var ctorCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TString), "enumConstructor", true), TString), [enumVal]),
+			TString
+		);
+		assert(expr.rawExpression(ctorCall) == "k.label", "Type.enumConstructor emits .label on simple enum, got: " + expr.rawExpression(ctorCall));
+		var createCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), enumTy), "createEnum", true), enumTy), [
+				mkExpr(ETypeExpr("demo.BreakKind"), enumTy),
+				mkExpr(EConst(ICString("Required")), TString)
+			]),
+			enumTy
+		);
+		assert(contains(expr.rawExpression(createCall), "e.label == "), "Type.createEnum compares e.label, got: " + expr.rawExpression(createCall));
+	}
+
+	static function testNullableGetVarDeclPreservesNullability():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var arrIntTy = TClass("Array", [TInt(32)]);
+		var mapTy = TClass("std.SortedMapTable", [TString, arrIntTy]);
+		var mapLocal = mkExpr(ELocal(mkVar(1, "exceptions", mapTy)), mapTy);
+		var getCall = mkExpr(
+			ECall(mkExpr(EField(mapLocal, "get_", false), arrIntTy), [mkExpr(EConst(ICString("abc")), TString)]),
+			arrIntTy
+		);
+		var explicitVar = mkVar(2, "explicit", arrIntTy);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(explicitVar, getCall), TVoid),
+			mkExpr(EIf(
+				mkExpr(EBinOp(BONotEq, mkExpr(ELocal(explicitVar), arrIntTy), mkExpr(EConst(ICNull), TNull(arrIntTy))), TBool),
+				mkExpr(EReturn(mkExpr(ELocal(explicitVar), arrIntTy)), TVoid),
+				null
+			), TVoid)
+		]), TVoid);
+		var out = expr.rawExpression(body);
+		assert(contains(out, "get_('abc');"), "EVarDecl for get_ call omits trailing !, got: " + out);
+		assert(!contains(out, "get_('abc')!;"), "EVarDecl for get_ call does not force unwrap null, got: " + out);
+	}
+
+	static function testArrayIndexAssignEmitsListSetGrow():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var arrTy = TClass("Array", [TNull(TString)]);
+		var arrVar = mkExpr(ELocal(mkVar(1, "items", arrTy)), arrTy);
+		var idxVar = mkExpr(ELocal(mkVar(2, "i", TInt(32))), TInt(32));
+		var assignExpr = mkExpr(
+			EBinOp(BOAssign, mkExpr(EArray(arrVar, idxVar), TNull(TString)), mkExpr(EConst(ICNull), TNull(TString))),
+			TNull(TString)
+		);
+		var out = expr.rawExpression(assignExpr);
+		assert(contains(out, "listSetGrow(items, i, null)"), "Array index assign uses listSetGrow, got: " + out);
+	}
+
+	static function testClampingSubstringAndListSliceHelpers():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var sVar = mkExpr(ELocal(mkVar(1, "s", TString)), TString);
+		var subOut = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(sVar, "substring", false), TString), [mkExpr(EConst(ICInt(2)), TInt(32))]),
+			TString
+		));
+		assert(contains(subOut, "stringSubstring(s, 2)"), "String.substring uses stringSubstring helper, got: " + subOut);
+		var arrTy = TClass("Array", [TString]);
+		var aVar = mkExpr(ELocal(mkVar(2, "a", arrTy)), arrTy);
+		var sliceOut = expr.rawExpression(mkExpr(
+			ECall(mkExpr(EField(aVar, "slice", false), arrTy), [mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(20)), TInt(32))]),
+			arrTy
+		));
+		assert(contains(sliceOut, "listSlice(a, 0, 20)"), "Array.slice uses listSlice helper, got: " + sliceOut);
+		assert(contains(DartRuntime.SOURCE, "T listSetGrow<T>("), "DartRuntime defines listSetGrow");
+		assert(contains(DartRuntime.SOURCE, "List<T> listSlice<T>("), "DartRuntime defines listSlice");
+		assert(contains(DartRuntime.SOURCE, "String stringSubstring("), "DartRuntime defines stringSubstring");
+	}
+
+	static function testInt32LiteralWrapsAndMinIntNegatesCleanly():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		// Test via raw 32-bit int value computed without overflowing 32-bit Haxe literals.
+		var maxU32 = (0x7fffffff) * 2 + 1;
+		var lit = expr.rawExpression(mkExpr(EConst(ICInt(maxU32)), TInt(32)));
+		assert(lit == "-1", "32-bit unsigned max wraps to -1, got: " + lit);
+		var negMin = expr.rawExpression(mkExpr(EUnOp(UONeg, false, mkExpr(EConst(ICInt(-2147483647 - 1)), TInt(32))), TInt(32)));
+		assert(negMin == "-2147483648", "negating INT32_MIN avoids -- syntax error, got: " + negMin);
+	}
+
+	static function testEmptySwitchCaseEmitsBreakToPreventFallthrough():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Main", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var resTy = TAbstract("std.Result", [TBool, TString], TBool);
+		var resLocal = mkExpr(ELocal(mkVar(1, "r", resTy)), resTy);
+		var sw = mkExpr(
+			ESwitch(
+				mkExpr(EEnumIndex(resLocal), TInt(32)),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(0)), TInt(32))],
+						body: mkExpr(EBlock([]), TVoid),
+						span: span(0, 1)
+					},
+					{
+						values: [mkExpr(EConst(ICInt(1)), TInt(32))],
+						body: mkExpr(EReturn(mkExpr(EConst(ICBool(false)), TBool)), TVoid),
+						span: span(0, 2)
+					}
+				],
+				null,
+				true
+			),
+			TVoid
+		);
+		var out = expr.rawExpression(sw);
+		assert(contains(out, "break;"), "empty Result switch case emits break to avoid Dart 3 fallthrough, got: " + out);
+	}
+
+	static function testInstanceGetterPropertyEmitsGetterInsteadOfLateField():Void {
+		var cls:IrClassDecl = {
+			typeId: 1,
+			fullName: "demo.Span",
+			pack: ["demo"],
+			name: "Span",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "start", ty: TInt(32), isOptional: false}, {name: "end", ty: TInt(32), isOptional: false}], TVoid),
+				kind: IFKMethod({
+					args: [
+						mkVar(1, "start", TInt(32)),
+						mkVar(2, "end", TInt(32))
+					],
+					retTy: TVoid,
+					body: mkExpr(EBlock([
+						mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.Span", [])), "start", false), TInt(32)), mkExpr(ELocal(mkVar(1, "start", TInt(32))), TInt(32))), TInt(32)),
+						mkExpr(EBinOp(BOAssign, mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.Span", [])), "end", false), TInt(32)), mkExpr(ELocal(mkVar(2, "end", TInt(32))), TInt(32))), TInt(32))
+					]), TVoid),
+					span: span(0, 1)
+				}),
+				init: null,
+				declOrder: 0,
+				span: span(0, 1)
+			},
+			fields: [
+				{name: "start", meta: [], isPublic: true, isStatic: false, isFinal: true, isInline: false, isOverride: false, isExtern: false, ty: TInt(32), kind: IFKVar(true, false), init: null, declOrder: 1, span: span(0, 2)},
+				{name: "end", meta: [], isPublic: true, isStatic: false, isFinal: true, isInline: false, isOverride: false, isExtern: false, ty: TInt(32), kind: IFKVar(true, false), init: null, declOrder: 2, span: span(0, 3)},
+				{name: "length", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false, ty: TInt(32), kind: IFKVar(false, false), init: null, declOrder: 3, span: span(0, 4)},
+				{
+					name: "get_length",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], TInt(32)),
+					kind: IFKMethod({
+						args: [],
+						retTy: TInt(32),
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+						span: span(0, 5)
+					}),
+					init: null,
+					declOrder: 4,
+					span: span(0, 5)
+				}
+			],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var mod = mkMod("demo.Span", [IDClass(cls)]);
+		var prog = mkProgram([mod]);
+		var view = new IrView(prog);
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(view, ctx, sink);
+		var emitted = sink.get("lib/demo/span.dart");
+		assert(emitted != null && contains(emitted, "int get length => get_length();"), "computed property emits getter, got: " + (emitted == null ? "null" : emitted));
+		assert(emitted != null && !contains(emitted, "late int length;"), "computed property does not emit late uninitialized field");
+	}
+
+	static function testModuleScopedDataTableLookupAvoidsCollision():Void {
+		var mkDataCls = function(fullName:String, name:String):IrClassDecl {
+			return {
+				typeId: 1,
+				fullName: fullName,
+				pack: ["demo"],
+				name: name,
+				meta: [],
+				metaFlags: 0,
+				reprRole: RRPlainClass,
+				capFlags: 0,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [
+					{
+						name: "RANGES",
+						meta: [{name: "dataTable", params: []}],
+						isPublic: true,
+						isStatic: true,
+						isFinal: true,
+						isInline: false,
+						isOverride: false,
+						isExtern: false,
+						ty: TClass("Array", [TInt(32)]),
+						kind: IFKVar(true, false),
+						init: null,
+						declOrder: 0,
+						span: span(0, 1)
+					}
+				],
+				declOrder: 0,
+				span: span(0, 1)
+			};
+		};
+		var modA:IrModule = {
+			name: "demo.Alpha",
+			fileIdx: 0,
+			filePath: "demo/Alpha.hx",
+			imports: [],
+			decls: [IDClass(mkDataCls("demo.Alpha", "Alpha"))],
+			dataTables: [{name: "RANGES", kind: DKInts, intValues: [1, 2, 3], floatValues: [], stringValues: [], byteValues: [], declOrder: 0}],
+			span: span(0, 1)
+		};
+		var modB:IrModule = {
+			name: "demo.Beta",
+			fileIdx: 1,
+			filePath: "demo/Beta.hx",
+			imports: [],
+			decls: [IDClass(mkDataCls("demo.Beta", "Beta"))],
+			dataTables: [{name: "RANGES", kind: DKInts, intValues: [7, 8, 9], floatValues: [], stringValues: [], byteValues: [], declOrder: 0}],
+			span: span(1, 1)
+		};
+		var prog = mkProgram([modA, modB]);
+		var view = new IrView(prog);
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(view, ctx, sink);
+		var betaOut = sink.get("lib/demo/beta.dart");
+		assert(betaOut != null && contains(betaOut, "7, 8, 9"), "Beta dataTable resolves own RANGES, not Alpha's, got: " + (betaOut == null ? "null" : betaOut));
+	}
+
+	static function testSortedSetTableToStringUsesBracketDelimiters():Void {
+		assert(contains(DartRuntime.SOURCE, "class SortedSetTable<K>"), "runtime defines SortedSetTable");
+		var idx = DartRuntime.SOURCE.indexOf("class SortedSetTable<K>");
+		var tail = DartRuntime.SOURCE.substr(idx);
+		assert(contains(tail, "final b = StringBuffer('[');") && contains(tail, "b.write(']');"), "SortedSetTable.toString formats elements with square brackets");
+	}
+
+	static function testInt64ArithmeticOpsLowerToDartSignedInt():Void {
+		var view = mkEmptyView([]);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.I64", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var i64Ty:IrType = TAbstract("haxe.Int64", [], TInt(32));
+		var mkStaticCall = function(methodName:String, callArgs:Array<IrExpr>, retTy:IrType):IrExpr {
+			var target = mkExpr(ETypeExpr("haxe.Int64"), i64Ty);
+			var callee = mkExpr(EField(target, methodName, true), TFn([], retTy));
+			return mkExpr(ECall(callee, callArgs), retTy);
+		};
+		var a = mkExpr(ELocal(mkVar(1, "a", i64Ty)), i64Ty);
+		var b = mkExpr(ELocal(mkVar(2, "b", i64Ty)), i64Ty);
+		var subOut = expr.rawExpression(mkStaticCall("sub", [a, b], i64Ty));
+		assert(contains(subOut, " - ") && contains(subOut, ".toSigned(64)"), "Int64.sub lowers to signed 64-bit subtraction, got: " + subOut);
+		var mulOut = expr.rawExpression(mkStaticCall("mul", [a, b], i64Ty));
+		assert(contains(mulOut, " * ") && contains(mulOut, ".toSigned(64)"), "Int64.mul lowers to signed 64-bit multiplication, got: " + mulOut);
+		var addOut = expr.rawExpression(mkStaticCall("add", [a, b], i64Ty));
+		assert(contains(addOut, " + ") && contains(addOut, ".toSigned(64)"), "Int64.add lowers to signed 64-bit addition, got: " + addOut);
+		var ofIntOut = expr.rawExpression(mkStaticCall("ofInt", [mkExpr(EConst(ICInt(42)), TInt(32))], i64Ty));
+		assert(contains(ofIntOut, "42") && contains(ofIntOut, ".toSigned(64)"), "Int64.ofInt lowers to signed 64-bit int, got: " + ofIntOut);
+	}
+
+	static function testCoerceStructIfLeavesNullBranchUntouched():Void {
+		var anonFields:Array<bir.IrTypes.IrAnonField> = [
+			{name: "size", ty: TNull(TFloat(FRNone)), isOptional: false, isFinal: false},
+			{name: "bold", ty: TNull(TBool), isOptional: false, isFinal: false}
+		];
+		var targetAnon = TAnon(11, anonFields);
+		var deltaTy:IrType = TTypedef(727, "demo.StyleDelta", [], targetAnon);
+		var rawAnonFields:Array<bir.IrTypes.IrAnonField> = [
+			{name: "size", ty: TFloat(FRNone), isOptional: false, isFinal: false},
+			{name: "bold", ty: TBool, isOptional: false, isFinal: false}
+		];
+		var rawAnonTy:IrType = TAnon(10, rawAnonFields);
+		var localVar = mkVar(99, "delta", TNull(deltaTy));
+		var objExpr = mkExpr(
+			EObjectDecl(10, [
+				{name: "size", expr: mkExpr(EConst(ICFloat("12.0")), TNull(TFloat(FRNone))), span: span(0, 1)},
+				{name: "bold", expr: mkExpr(EConst(ICBool(true)), TNull(TBool)), span: span(0, 1)}
+			]),
+			rawAnonTy
+		);
+		var nullExpr = mkExpr(EConst(ICNull), TNull(deltaTy));
+		var ifExpr = mkExpr(
+			EIf(mkExpr(EConst(ICBool(true)), TBool), objExpr, nullExpr),
+			TNull(rawAnonTy)
+		);
+		var assignExpr = mkExpr(
+			EBinOp(BOAssign, mkExpr(ELocal(localVar), TNull(deltaTy)), ifExpr),
+			TNull(deltaTy)
+		);
+		var prog = mkProgram([mkMod("demo.Style", [IDTypedef({typeId: 727, fullName: "demo.StyleDelta", pack: ["demo"], name: "StyleDelta", meta: [], metaFlags: 0, typeParams: [], target: targetAnon, declOrder: 0, span: span(0, 1)})])]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var imports = new DartImports("demo.Style", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var out = expr.rawExpression(assignExpr);
+		assert(contains(out, "StyleDelta(") && contains(out, ": null"), "conditional struct assignment uses named typedef and preserves null else branch, got: " + out);
+		assert(!contains(out, "_st"), "null branch is not coerced through a temp variable, got: " + out);
+	}
+
+	static function testCallCoalescesNullableArgToCalleeDefaultValue():Void {
+		var saved = brbr.passes.DefaultArgPass.lastPass;
+		var targetFn:bir.IrAst.IrFunc = {
+			args: [mkVar(10, "push", TBool)],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+			span: span(0, 1)
+		};
+		var fnTy:IrType = TFn([{name: "push", ty: TBool, isOptional: true}], TInt(32));
+		var targetCls:IrClassDecl = {
+			typeId: 1,
+			fullName: "demo.Breaker",
+			pack: ["demo"],
+			name: "Breaker",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [{
+				name: "run",
+				meta: [{name: "defaultArgs", params: ["0=bool:false"]}],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: fnTy,
+				kind: IFKMethod(targetFn),
+				init: null,
+				declOrder: 0,
+				span: span(0, 1)
+			}],
+			statics: [],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var prog = mkProgram([mkMod("demo.Breaker", [IDClass(targetCls)])]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var pass = new brbr.passes.DefaultArgPass();
+		pass.registerMethod("demo.Breaker", "run", [brbr.passes.DefaultArgPass.DefaultArgValue.DAVBool(false)]);
+		brbr.passes.DefaultArgPass.lastPass = pass;
+		var imports = new DartImports("demo.Breaker", ctx);
+		var types = new DartType(imports, view, ctx);
+		var expr = new DartExpr(imports, types, view, ctx);
+		var recv = mkExpr(ELocal(mkVar(1, "b", TClass("demo.Breaker", []))), TClass("demo.Breaker", []));
+		var pushArg = mkExpr(ELocal(mkVar(2, "push", TNull(TBool))), TNull(TBool));
+		var callExpr = mkExpr(ECall(mkExpr(EField(recv, "run", false), fnTy), [pushArg]), TInt(32));
+		var out = expr.rawExpression(callExpr);
+		brbr.passes.DefaultArgPass.lastPass = saved;
+		assert(contains(out, "(push ?? false)"), "nullable arg coalesces to callee default false, got: " + out);
 	}
 
 	static function endsWith(s:String, suffix:String):Bool {

@@ -135,6 +135,57 @@ int compareUnitOrder(String a, String b) {
   return a.compareTo(b);
 }
 
+/// Assigns to a growable List index, expanding with null padding when the
+/// index exceeds the current length (matching dynamic array assignment).
+T listSetGrow<T>(List<T> list, int index, T value) {
+  if (index == list.length) {
+    list.add(value);
+  } else if (index > list.length) {
+    list.length = index + 1;
+    list[index] = value;
+  } else {
+    list[index] = value;
+  }
+  return value;
+}
+
+/// Clamping slice matching Haxe Array.slice semantics (supports negative indices).
+List<T> listSlice<T>(List<T> list, int pos, [int? end]) {
+  final len = list.length;
+  var s = pos < 0 ? len + pos : pos;
+  if (s < 0) s = 0;
+  if (s > len) s = len;
+  var e = end == null ? len : (end < 0 ? len + end : end);
+  if (e < s) e = s;
+  if (e > len) e = len;
+  return list.sublist(s, e);
+}
+
+/// Clamping substring matching Haxe String.substring semantics.
+String stringSubstring(String s, int startIndex, [int? endIndex]) {
+  final len = s.length;
+  var a = startIndex < 0 ? 0 : (startIndex > len ? len : startIndex);
+  var b = endIndex == null ? len : (endIndex < 0 ? 0 : (endIndex > len ? len : endIndex));
+  if (a > b) {
+    final tmp = a;
+    a = b;
+    b = tmp;
+  }
+  return s.substring(a, b);
+}
+
+/// Clamping substr matching Haxe String.substr semantics.
+String stringSubstr(String s, int pos, [int? length]) {
+  final len = s.length;
+  var p = pos < 0 ? len + pos : pos;
+  if (p < 0) p = 0;
+  if (p >= len) return '';
+  if (length == null) return s.substring(p);
+  if (length <= 0) return '';
+  final end = p + length > len ? len : p + length;
+  return s.substring(p, end);
+}
+
 /// Canonical float spelling shared by generated business modules.
 String formatFloat(double? v) {
   if (v == null) return 'null';
@@ -425,13 +476,28 @@ class SortedMapTable<K, V> {
   List<V> values() => List<V>.from(_values);
 
   void set_(K key, V value) {
-    final idx = _locate(key);
+    final idx = _lowerBound(key);
     if (idx < _keys.length && _compare(_keys[idx], key) == 0) {
       _values[idx] = value;
     } else {
       _keys.insert(idx, key);
       _values.insert(idx, value);
     }
+  }
+
+  int _lowerBound(K key) {
+    var lo = 0;
+    var hi = _keys.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      final ord = _compare(_keys[mid], key);
+      if (ord < 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
   }
 
   int _locate(K key) {
@@ -532,12 +598,12 @@ class SortedSetTable<K> {
 
   @override
   String toString() {
-    final b = StringBuffer('{');
+    final b = StringBuffer('[');
     for (var i = 0; i < _keys.length; i++) {
       if (i > 0) b.write(', ');
       b.write('${_keys[i]}');
     }
-    b.write('}');
+    b.write(']');
     return b.toString();
   }
 
