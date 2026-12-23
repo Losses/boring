@@ -83,7 +83,7 @@ class KotlinComparisonPlan {
 					KCOHashMapOrder;
 				} else {
 					var cls = symtab.findClass(fullName);
-					if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+					if (cls != null && KotlinType.canEmitDataClassComparator(cls, symtab)) {
 						var argOps:Array<KotlinCmpOp> = [];
 						var i = 0;
 						while (i < params.length) {
@@ -119,9 +119,7 @@ class KotlinComparisonPlan {
 			case KCOParameterOrder(index):
 				"compareParam" + Std.string(index) + "(" + left + ", " + right + ")";
 			case KCOEnumOrdinalOrder(en):
-				var modDot = en.fullName.lastIndexOf(".");
-				var modName = modDot < 0 ? en.fullName : en.fullName.substr(0, modDot);
-				imports.requireType(modName, en.name);
+				imports.requireType(en.fullName, en.name);
 				var leftOrd = renderEnumOrdinal(en, left);
 				var rightOrd = renderEnumOrdinal(en, right);
 				leftOrd + ".compareTo(" + rightOrd + ")";

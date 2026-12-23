@@ -286,6 +286,10 @@ class KotlinCompiler {
 		emitShim(ctx, sink, "haxe.crypto.Sha256", "Sha256.kt", KotlinRuntime.SHA256_SOURCE, "", false);
 		emitShim(ctx, sink, "EReg", "EReg.kt", KotlinRuntime.EREG_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Result", "BoringResult.kt", KotlinRuntime.RESULT_SOURCE, "", false);
+		if (state.isShimUsed("std.SortedMapBuilder") || state.isShimUsed("std.SortedSet") || state.isShimUsed("std.SortedSetBuilder")) {
+			state.markShimUsed("std.SortedMap");
+		}
+		emitShim(ctx, sink, "std.SortedMap", "SortedTable.kt", KotlinRuntime.SORTED_TABLE_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx), "test", true);
 	}
 
@@ -538,7 +542,13 @@ class KotlinCompiler {
 		var indentedParts:Array<String> = [];
 		var ipi = 0;
 		while (ipi < privateParts.length) {
-			indentedParts.push(indentLines(privateParts[ipi], 4));
+			var nestedPart = privateParts[ipi];
+			if (StringTools.startsWith(nestedPart, "private class ")) {
+				nestedPart = "internal class " + nestedPart.substr("private class ".length);
+			} else if (StringTools.startsWith(nestedPart, "private data class ")) {
+				nestedPart = "internal data class " + nestedPart.substr("private data class ".length);
+			}
+			indentedParts.push(indentLines(nestedPart, 4));
 			ipi = ipi + 1;
 		}
 		var indented = indentedParts.join("\n");

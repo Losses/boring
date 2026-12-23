@@ -170,17 +170,19 @@ class KotlinType {
 				"BytesBuffer";
 			case "std.HashMap" if (params.length == 2):
 				"HashMap<" + of(params[0]) + ", " + of(params[1]) + ">";
+			case "Map", "haxe.ds.Map" if (params.length == 2):
+				"MutableMap<" + of(params[0]) + ", " + of(params[1]) + ">";
 			case "std.SortedMap" if (params.length == 2):
-				imports.requireType(moduleOf(fullName), "SortedMapTable");
+				imports.requireType(fullName, "SortedMapTable");
 				"SortedMapTable<" + of(params[0]) + ", " + of(params[1]) + ">";
 			case "std.SortedMapBuilder" if (params.length == 2):
-				imports.requireType(moduleOf(fullName), "SortedMapTableBuilder");
+				imports.requireType(fullName, "SortedMapTableBuilder");
 				"SortedMapTableBuilder<" + of(params[0]) + ", " + of(params[1]) + ">";
 			case "std.SortedSet" if (params.length == 1):
-				imports.requireType(moduleOf(fullName), "SortedSetTable");
+				imports.requireType(fullName, "SortedSetTable");
 				"SortedSetTable<" + of(params[0]) + ">";
 			case "std.SortedSetBuilder" if (params.length == 1):
-				imports.requireType(moduleOf(fullName), "SortedSetTableBuilder");
+				imports.requireType(fullName, "SortedSetTableBuilder");
 				"SortedSetTableBuilder<" + of(params[0]) + ">";
 			case _:
 				var modName = moduleOf(fullName);

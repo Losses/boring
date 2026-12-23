@@ -161,13 +161,25 @@ class KotlinImports {
 		if (module == "std.Result" && (resolvedName == "Result" || resolvedName == "ResultTools")) {
 			return;
 		}
-		if (module == "std.SortedMap" && (resolvedName == "SortedMap" || resolvedName == "SortedTable")) {
-			resolvedName = "SortedTable";
+		if ((module == "Map" || module == "haxe.ds.Map") && resolvedName == "Map") {
+			return;
 		}
-		if (module == "std.SortedSet" && (resolvedName == "SortedSet" || resolvedName == "SortedTable")) {
-			resolvedName = "SortedTable";
+		if (module == "Type" && resolvedName == "Type") {
+			return;
 		}
-		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.Exception" || module == "haxe.Log" || module == "Log" || module == "args" || module == "exit" || module == "println") {
+		if ((module == "std" || packOf(module) == "") && (resolvedName == "SortedMap" || resolvedName == "SortedSet" || resolvedName == "SortedMapTable" || resolvedName == "SortedSetTable" || resolvedName == "SortedMapTableBuilder" || resolvedName == "SortedSetTableBuilder" || resolvedName == "compareStrings" || resolvedName == "mapBuilder" || resolvedName == "setBuilder")) {
+			var runtimePackage = requireRuntimeImportName("module std.SortedMap");
+			state.markShimUsed("std.SortedMap");
+			require(runtimePackage + "." + resolvedName);
+			return;
+		}
+		if (module == "std.SortedMap" || module == "std.SortedMapBuilder" || module == "std.SortedSet" || module == "std.SortedSetBuilder") {
+			var runtimePackage = requireRuntimeImportName("module " + module);
+			state.markShimUsed("std.SortedMap");
+			require(runtimePackage + "." + resolvedName);
+			return;
+		}
+		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.Exception" || module == "haxe.Log" || module == "Log" || module == "args" || module == "exit" || module == "println" || module == "fail" || resolvedName == "fail") {
 			return;
 		}
 		if (module == "Fs" || module == "std.Fs") {
@@ -203,7 +215,7 @@ class KotlinImports {
 			if (collidingNames.indexOf(resolvedName) >= 0) {
 				return;
 			}
-			require(pack.length == 0 ? resolvedName : pack + "." + resolvedName);
+			require(pack.length > 0 ? pack + "." + resolvedName : resolvedName);
 		}
 	}
 

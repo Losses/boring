@@ -369,9 +369,37 @@ class KotlinDecl {
 			? exprHooks.initBlockStatements(cls, constructorFunc.field, constructorFunc.func)
 			: {lines: [], assigned: [], superDelegation: null};
 
+		if (isDataClass && constructorFunc != null && !allCtorArgsPromoted(cls, constructorFunc, remainingVars)) {
+			isDataClass = false;
+		}
+
 		var ctorHeader = constructorFunc != null
 			? buildPrimaryConstructor(cls, constructorFunc, remainingVars, isDataClass ? [] : ctorInit.assigned)
 			: "";
+
+		var promotedCtorFields:Array<String> = [];
+		if (constructorFunc != null) {
+			var pai = 0;
+			while (pai < constructorFunc.func.args.length) {
+				var pa = constructorFunc.func.args[pai];
+				var pvi = 0;
+				while (pvi < remainingVars.length) {
+					var pv = remainingVars[pvi];
+					if (pv.field.name == pa.name) {
+						var pBoundary = (!KotlinType.isNullableType(pv.field.ty)
+							&& KotlinType.isNullableType(pa.ty)
+							&& defaultAt(cls, constructorFunc.field.name, pai) == null)
+							|| (!isDataClass && ctorInit.assigned.indexOf(pa.name) >= 0);
+						if (!pBoundary) {
+							promotedCtorFields.push(pa.name);
+						}
+						break;
+					}
+					pvi = pvi + 1;
+				}
+				pai = pai + 1;
+			}
+		}
 
 		var ifaces:Array<String> = [];
 		var ii = 0;
@@ -438,8 +466,8 @@ class KotlinDecl {
 			}
 		}
 
-		var isPrivClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE);
-		lines.push((isDataClass ? "data " : "") + (isPrivClass ? "private " : "") + "class " + cls.name + classParams + ctorHeader + ifaceStr + superDecl + " {");
+		var isFilePrivate = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE);
+		lines.push((isFilePrivate ? "private " : "") + (isDataClass ? "data " : "") + "class " + cls.name + classParams + ctorHeader + ifaceStr + superDecl + " {");
 
 		var explicitAccessorNames:Array<String> = [];
 		var fi = 0;
@@ -488,7 +516,7 @@ class KotlinDecl {
 			vi = vi + 1;
 		}
 
-		var initLines = ctorInitBlock(ctorInit.lines);
+		var initLines = ctorInitBlock(ctorInit.lines, promotedCtorFields);
 		var ili = 0;
 		while (ili < initLines.length) {
 			lines.push(initLines[ili]);
@@ -813,7 +841,7 @@ class KotlinDecl {
 			while (ai < f.func.args.length) {
 				var a = f.func.args[ai];
 				var name = isOperator && ai == start ? "other" : KotlinNameEscape.escape(a.name);
-				var tyText = isOperator ? abs.name : types.of(a.ty);
+				var tyText = isOperator && (opName == "equals" || opName == "compareTo") ? abs.name : types.of(a.ty);
 				argParts.push(name + ": " + tyText);
 				ai = ai + 1;
 			}
@@ -1377,7 +1405,11 @@ class KotlinDecl {
 		var argParts:Array<String> = [];
 		var pi = 0;
 		while (pi < func.args.length) {
-			argParts.push(parameterText(cls, f.name, pi, func.args[pi], !isIface));
+			var paramArg = func.args[pi];
+			var paramOverride:Null<IrType> = (!isIface && !KotlinType.isNullableType(paramArg.ty) && func.body != null && paramIsNullChecked(func.body, paramArg.id))
+				? types.makeNullable(paramArg.ty)
+				: null;
+			argParts.push(parameterText(cls, f.name, pi, paramArg, !isIface, paramOverride));
 			pi = pi + 1;
 		}
 		var retType = types.of(func.retTy);
@@ -1392,7 +1424,7 @@ class KotlinDecl {
 		var overrideStr = (isIface || overridesAny || overridesInjected) ? "override " : "";
 		var vis = overrideStr.length > 0
 			? ""
-			: (f.isPublic ? "" : (IrView.hasMeta(f.meta, ":allow") ? "" : (state.accessGrants.isWidened(cls, f.name) ? "internal " : "private ")));
+			: (f.isPublic ? "" : (IrView.hasMeta(f.meta, ":allow") ? "" : "internal "));
 
 		var methodParams = collectMethodTypeParams(cls, func);
 		var genericStr = methodParams.length > 0 ? "<" + methodParams.join(", ") + "> " : "";
@@ -1429,7 +1461,7 @@ class KotlinDecl {
 			var a = func.args[pi];
 			var reg = defaultAt(cls, f.name, pi);
 			var paramTy = reg != null ? defaultParameterType(reg, a.ty) : a.ty;
-			var defaultText = reg != null ? " = " + exprHooks.defaultArgText(reg, a.ty) : "";
+			var defaultText = reg != null ? " = " + exprHooks.defaultArgText(reg, paramTy) : "";
 			argParts.push('${exprHooks.localName(a)}: ${types.of(paramTy)}$defaultText');
 			pi = pi + 1;
 		}
@@ -1573,8 +1605,8 @@ class KotlinDecl {
 				: exprHooks.rawExpression(init);
 			var isConst = field.isFinal && isConstField(field) && isKotlinConstAllowed(field.ty) && isKotlinConstExpr(init);
 			var kw = isConst ? "const val" : (field.isFinal ? "val" : "var");
-			var initStr = isConst && exprHooks.isIntOrLongType(init.ty) && exprHooks.isFloatType(field.ty)
-				? exprHooks.constValFloatLiteral(rawInit)
+			var initStr = exprHooks.isIntOrLongType(init.ty) && exprHooks.isFloatType(field.ty)
+				? (isPlainIntText(rawInit) ? exprHooks.constValFloatLiteral(rawInit) : "(" + rawInit + ").toDouble()")
 				: rawInit;
 			var typeText = nullInitialized ? types.of(field.ty) + "?" : types.of(field.ty);
 			var decl = '    $vis$kw ${KotlinNameEscape.escape(field.name)}: $typeText = $initStr';
@@ -1673,6 +1705,9 @@ class KotlinDecl {
 		var vis = memberVisibility(field, false);
 		var initStr = "";
 		var lateStr = "";
+		if (field.init != null) {
+			initStr = " = " + exprHooks.rawExpression(field.init);
+		} else {
 		switch (IrQueries.follow(field.ty, view.symtab)) {
 			case TInt(_):
 				initStr = " = 0";
@@ -1690,6 +1725,7 @@ class KotlinDecl {
 						initStr = " = " + defLit;
 					}
 				}
+		}
 		}
 		var renames = accessorRenameAnnotations(methodNames, field.name, !field.isFinal);
 		renames.push('    ${vis}${lateStr}${kw} ${KotlinNameEscape.escape(field.name)}: ${types.of(field.ty)}$initStr');
@@ -1767,19 +1803,96 @@ class KotlinDecl {
 				}
 				vi = vi + 1;
 			}
-			var boundary = fieldType != null && !KotlinType.isNullableType(fieldType)
-				&& KotlinType.isNullableType(a.ty)
-				&& defaultAt(cls, ctor.field.name, i) == null;
-			var typeOverride = fieldType != null && !boundary && KotlinType.isNullableType(a.ty)
-				&& !KotlinType.isNullableType(fieldType)
-				? fieldType
-				: null;
+			var typeOverride = fieldType;
 			var name = exprHooks.localName(a);
-			params.push(name + ": " + types.of(parameterKotlinType(cls, ctor.field.name, i, a.ty, typeOverride)) + " = this." + name);
-			args.push(name);
+			var paramTy = parameterKotlinType(cls, ctor.field.name, i, a.ty, typeOverride);
+			var paramTyText = types.of(paramTy);
+			var ctorTy = parameterKotlinType(cls, ctor.field.name, i, a.ty, null);
+			var ctorTyText = types.of(ctorTy);
+			params.push(name + ": " + paramTyText + " = this." + name);
+			var argExpr = name;
+			if (StringTools.startsWith(paramTyText, "List<") && StringTools.startsWith(ctorTyText, "MutableList<")) {
+				var pNull = StringTools.endsWith(paramTyText, "?");
+				var cNull = StringTools.endsWith(ctorTyText, "?");
+				if (pNull && cNull) {
+					argExpr = name + "?.toMutableList()";
+				} else if (pNull && !cNull) {
+					argExpr = name + "!!.toMutableList()";
+				} else {
+					argExpr = name + ".toMutableList()";
+				}
+			}
+			args.push(argExpr);
 			i = i + 1;
 		}
 		return ["    fun copy(" + params.join(", ") + "): " + cls.name + classParams + " = " + cls.name + "(" + args.join(", ") + ")"];
+	}
+
+	function paramIsNullChecked(body:IrExpr, paramId:Int):Bool {
+		var found = false;
+		var passedUnchecked = false;
+		function isTargetParam(e:IrExpr):Bool {
+			return switch (ExprNorm.stripWrap(e).kind) {
+				case ELocal(v): v.id == paramId;
+				case _: false;
+			};
+		}
+		function isNullLit(e:IrExpr):Bool {
+			return switch (ExprNorm.stripWrap(e).kind) {
+				case EConst(ICNull): true;
+				case _: false;
+			};
+		}
+		function isNotNullCond(cond:IrExpr):Bool {
+			return switch (ExprNorm.stripWrap(cond).kind) {
+				case EBinOp(BONotEq, lhs, rhs):
+					(isTargetParam(lhs) && isNullLit(rhs)) || (isTargetParam(rhs) && isNullLit(lhs));
+				case _: false;
+			};
+		}
+		function walk(node:IrExpr, narrowed:Bool):Void {
+			switch (node.kind) {
+				case EFunction(_):
+					return;
+				case EBinOp(BOEq | BONotEq, lhs, rhs):
+					if ((isTargetParam(lhs) && isNullLit(rhs)) || (isTargetParam(rhs) && isNullLit(lhs))) {
+						found = true;
+						return;
+					}
+				case EIf(cond, thenB, elseB):
+					walk(cond, narrowed);
+					walk(thenB, narrowed || isNotNullCond(cond));
+					if (elseB != null) {
+						walk(elseB, narrowed);
+					}
+					return;
+				case ECall(callee, args):
+					walk(callee, narrowed);
+					var ai = 0;
+					while (ai < args.length) {
+						if (!narrowed && isTargetParam(args[ai])) {
+							passedUnchecked = true;
+						}
+						walk(args[ai], narrowed);
+						ai = ai + 1;
+					}
+					return;
+				case ENew(_, _, args):
+					var ai = 0;
+					while (ai < args.length) {
+						if (!narrowed && isTargetParam(args[ai])) {
+							passedUnchecked = true;
+						}
+						walk(args[ai], narrowed);
+						ai = ai + 1;
+					}
+					return;
+				case _:
+			}
+			ExprNorm.iterChildren(node, function(ch) { walk(ch, narrowed); });
+		}
+		walk(body, false);
+		return found && !passedUnchecked;
 	}
 
 	function parameterKotlinType(cls:IrClassDecl, fieldName:String, argIndex:Int, rawTy:IrType, ?typeOverride:Null<IrType>):IrType {
@@ -1799,15 +1912,176 @@ class KotlinDecl {
 		var reg = defaultAt(cls, fieldName, argIndex);
 		var effTy = parameterKotlinType(cls, fieldName, argIndex, a.ty, typeOverride);
 		var defaultText = if (reg != null && emitDefault) {
-			" = " + exprHooks.defaultArgText(reg, a.ty);
+			" = " + exprHooks.defaultArgText(reg, effTy);
 		} else if (emitDefault && KotlinType.isNullableType(effTy)) {
 			" = null";
+		} else if (emitDefault && cls.ctor != null && fieldName == cls.ctor.name) {
+			var inferred = inferFactoryCtorDefault(cls, a.name, argIndex, switch (cls.ctor.kind) {
+				case IFKMethod(fn): fn.args.length;
+				case _: -1;
+			});
+			var inferredText = inferred != null && exprHooks.isFloatType(effTy) && isPlainIntText(inferred)
+				? exprHooks.constValFloatLiteral(inferred)
+				: inferred;
+			inferredText != null ? " = " + inferredText : "";
 		} else {
 			"";
 		};
 		var rawName = exprHooks.localName(a);
 		var renderedName = sortedTableFieldName(cls, rawName);
 		return renderedName + ": " + types.of(effTy) + defaultText;
+	}
+
+	function inferFactoryCtorDefault(cls:IrClassDecl, argName:String, argIndex:Int, argCount:Int):Null<String> {
+		if (argCount < 0) {
+			return null;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.name == "create") {
+				switch (sf.kind) {
+					case IFKMethod(fn) if (fn.args.length == argCount && fn.args[argIndex].name == argName && fn.body != null):
+						var isNullableParam = switch (IrQueries.follow(fn.args[argIndex].ty, view.symtab)) {
+							case TNull(_): true;
+							case _: false;
+						};
+						if (isNullableParam) {
+							var found = findNullFallbackInBody(fn.body, argName);
+							if (found != null) {
+								return found;
+							}
+						}
+					case _:
+				}
+			}
+			si = si + 1;
+		}
+		return null;
+	}
+
+	function findNullFallbackInBody(body:IrExpr, argName:String):Null<String> {
+		var cur = unwrapDeclMeta(body);
+		switch (cur.kind) {
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					var st = unwrapDeclMeta(stmts[i]);
+					switch (st.kind) {
+						case EVar(_, init) if (init != null):
+							var fallback = matchNullFallbackExpr(unwrapDeclMeta(init), argName);
+							if (fallback != null) {
+								return fallback;
+							}
+						case EReturn(retVal) if (retVal != null):
+							var rCur = unwrapDeclMeta(retVal);
+							switch (rCur.kind) {
+								case ECall(_, callArgs) if (callArgs.length == 1):
+									rCur = unwrapDeclMeta(callArgs[0]);
+								case _:
+							}
+							switch (rCur.kind) {
+								case ENew(_, _, newArgs):
+									var ni = 0;
+									while (ni < newArgs.length) {
+										var fallback = matchNullFallbackExpr(unwrapDeclMeta(newArgs[ni]), argName);
+										if (fallback != null) {
+											return fallback;
+										}
+										ni = ni + 1;
+									}
+								case _:
+							}
+						case _:
+					}
+					i = i + 1;
+				}
+			case _:
+		}
+		return null;
+	}
+
+	function matchNullFallbackExpr(e:IrExpr, argName:String):Null<String> {
+		return switch (e.kind) {
+			case EIf(cond, thenE, elseE) if (elseE != null):
+				var c = unwrapDeclMeta(cond);
+				switch (c.kind) {
+					case EBinOp(BOEq, l, r):
+						if (((isLocalNamed(l, argName) && isNullConst(r)) || (isNullConst(l) && isLocalNamed(r, argName)))
+							&& isLocalNamed(elseE, argName) && isSafeCtorDefaultExpr(thenE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(thenE));
+						} else {
+							null;
+						}
+					case EBinOp(BONotEq, l, r):
+						if (((isLocalNamed(l, argName) && isNullConst(r)) || (isNullConst(l) && isLocalNamed(r, argName)))
+							&& isLocalNamed(thenE, argName) && isSafeCtorDefaultExpr(elseE)) {
+							exprHooks.rawExpression(unwrapDeclMeta(elseE));
+						} else {
+							null;
+						}
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function isPlainIntText(s:String):Bool {
+		if (s.length == 0) {
+			return false;
+		}
+		var i = s.charAt(0) == "-" ? 1 : 0;
+		if (i >= s.length) {
+			return false;
+		}
+		while (i < s.length) {
+			var ch = s.charCodeAt(i);
+			if (ch == null || ch < 48 || ch > 57) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function unwrapDeclMeta(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: return cur;
+			}
+		}
+	}
+
+	static function isLocalNamed(e:IrExpr, name:String):Bool {
+		return switch (unwrapDeclMeta(e).kind) {
+			case ELocal(v): v.name == name;
+			case _: false;
+		};
+	}
+
+	static function isNullConst(e:IrExpr):Bool {
+		return switch (unwrapDeclMeta(e).kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	static function isSafeCtorDefaultExpr(e:IrExpr):Bool {
+		var cur = unwrapDeclMeta(e);
+		return switch (cur.kind) {
+			case EConst(_): true;
+			case EField(target, _, _):
+				switch (unwrapDeclMeta(target).kind) {
+					case ETypeExpr(_): true;
+					case _: false;
+				}
+			case ETypeExpr(_): true;
+			case ENew(_, _, newArgs) if (newArgs.length == 0): true;
+			case EUnOp(_, _, inner): isSafeCtorDefaultExpr(inner);
+			case _: false;
+		};
 	}
 
 	// ------------------------------------------------------------------
@@ -2408,10 +2682,56 @@ class KotlinDecl {
 			return null;
 		}
 		var defs = defaultArgs.findDefaults(cls.fullName, fieldName);
-		if (defs == null || argIndex < 0 || argIndex >= defs.length) {
+		if (defs != null && argIndex >= 0 && argIndex < defs.length && defs[argIndex] != null) {
+			return defs[argIndex];
+		}
+		if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
+			return interfaceDefaultAt(cls, fieldName, argIndex);
+		}
+		return null;
+	}
+
+	function interfaceDefaultAt(iface:IrClassDecl, fieldName:String, argIndex:Int):Null<DefaultArgValue> {
+		if (defaultArgs == null) {
 			return null;
 		}
-		return defs[argIndex];
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(impl) if (!IrTypeUtil.hasFlag(impl.metaFlags, DeclMetaFlags.INTERFACE) && classImplementsInterface(impl, iface.fullName)):
+						var defs = defaultArgs.findDefaults(impl.fullName, fieldName);
+						if (defs != null && argIndex >= 0 && argIndex < defs.length && defs[argIndex] != null) {
+							return defs[argIndex];
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return null;
+	}
+
+	function classImplementsInterface(cls:IrClassDecl, ifaceFullName:String):Bool {
+		var ii = 0;
+		while (ii < cls.interfaces.length) {
+			switch (cls.interfaces[ii]) {
+				case TInterface(fn, _) | TClass(fn, _):
+					if (fn == ifaceFullName) {
+						return true;
+					}
+					var parent = view.getClass(fn);
+					if (parent != null && classImplementsInterface(parent, ifaceFullName)) {
+						return true;
+					}
+				case _:
+			}
+			ii = ii + 1;
+		}
+		return false;
 	}
 
 	function defaultParameterType(reg:DefaultArgValue, fallback:IrType):IrType {
@@ -2502,15 +2822,78 @@ class KotlinDecl {
 		];
 	}
 
-	static function ctorInitBlock(body:Array<String>):Array<String> {
-		if (body.length == 0) {
+	function allCtorArgsPromoted(
+		cls:IrClassDecl,
+		ctor:KotlinMethodEntry,
+		varFields:Array<KotlinVarEntry>
+	):Bool {
+		if (ctor.func.args.length == 0) {
+			return false;
+		}
+		var i = 0;
+		while (i < ctor.func.args.length) {
+			var a = ctor.func.args[i];
+			var found = false;
+			var vi = 0;
+			while (vi < varFields.length) {
+				var v = varFields[vi];
+				if (v.field.name == a.name) {
+					found = true;
+					var boundary = !KotlinType.isNullableType(v.field.ty)
+						&& KotlinType.isNullableType(a.ty)
+						&& defaultAt(cls, ctor.field.name, i) == null;
+					if (boundary) {
+						return false;
+					}
+					break;
+				}
+				vi = vi + 1;
+			}
+			if (!found) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function isRedundantPromotedInitLine(line:String, promotedFields:Array<String>):Bool {
+		var trimmed = StringTools.trim(line);
+		if (!StringTools.startsWith(trimmed, "this.")) {
+			return false;
+		}
+		var i = 0;
+		while (i < promotedFields.length) {
+			var esc = KotlinNameEscape.escape(promotedFields[i]);
+			if (trimmed == "this." + esc + " = " + esc) {
+				return true;
+			}
+			if (trimmed == "this." + esc + " = if (" + esc + " == null) null else " + esc
+				|| trimmed == "this." + esc + " = (if (" + esc + " == null) null else " + esc + ")") {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function ctorInitBlock(body:Array<String>, promotedFields:Array<String>):Array<String> {
+		var kept:Array<String> = [];
+		var i = 0;
+		while (i < body.length) {
+			if (!isRedundantPromotedInitLine(body[i], promotedFields)) {
+				kept.push(body[i]);
+			}
+			i = i + 1;
+		}
+		if (kept.length == 0) {
 			return [];
 		}
 		var out:Array<String> = ["    init {"];
-		var i = 0;
-		while (i < body.length) {
-			out.push(body[i]);
-			i = i + 1;
+		var j = 0;
+		while (j < kept.length) {
+			out.push(kept[j]);
+			j = j + 1;
 		}
 		out.push("    }");
 		return out;
@@ -2520,7 +2903,7 @@ class KotlinDecl {
 		if (isOverride || field.isPublic || IrView.hasMeta(field.meta, ":allow")) {
 			return "";
 		}
-		return "private ";
+		return "internal ";
 	}
 
 	static function isTopLevelMarked(field:IrField):Bool {

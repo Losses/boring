@@ -63,6 +63,18 @@ class KotlinBackendTests {
 		testEnumIndexSwitchEmission();
 		testLogTraceLowering();
 		testGenericComparableBound();
+		testSortedTableRuntimeImportRouting();
+		testStdAndTypeStaticLowering();
+		testIntToFloatCallArgCoercion();
+		testMathMixedFloatIntAndPow();
+		testStringToolsIsSpaceInline();
+		testArrayInsertAndMapBuilderRef();
+		testBareEnumCtorQualification();
+		testNullableLocalFieldDereference();
+		testWidenedNullableReturnCallAssertedNonNull();
+		testHeterogeneousListAndIfWidenedToCommonInterface();
+		testNullableListElementAssertedNonNull();
+		testNullCheckedParamWidenedToNullable();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -655,6 +667,324 @@ class KotlinBackendTests {
 		assert(kt != null, "ArithCheck.kt emitted");
 		var code = kt != null ? kt : "";
 		assert(contains(code, "fun <T : Comparable<T>> within("), "ordered generic param gets Comparable<T> bound");
+	}
+
+	static function testSortedTableRuntimeImportRouting():Void {
+		var state = new KotlinEmissionState();
+		var ctx = new CompileContext(
+			{targetName: "kotlin", outDir: "out", sourceRoots: []},
+			[{key: "runtime-import", value: "brbr.rt"}, {key: "runtime-emit", value: "brbr/rt"}]
+		);
+		var imports = new KotlinImports("app.Demo", state, ctx);
+		imports.requireType("SortedMap", "SortedMap");
+		imports.requireType("SortedSet", "SortedSet");
+		imports.requireType("std.SortedMap", "SortedMapTable");
+		imports.requireType("compareStrings", "compareStrings");
+		imports.requireType("mapBuilder", "mapBuilder");
+		var rendered = imports.render();
+		assert(contains(rendered, "import brbr.rt.SortedMap"), "SortedMap routed to runtime package");
+		assert(contains(rendered, "import brbr.rt.SortedSet"), "SortedSet routed to runtime package");
+		assert(contains(rendered, "import brbr.rt.SortedMapTable"), "SortedMapTable routed to runtime package");
+		assert(contains(rendered, "import brbr.rt.compareStrings"), "compareStrings routed to runtime package");
+		assert(contains(rendered, "import brbr.rt.mapBuilder"), "mapBuilder routed to runtime package");
+		assert(state.isShimUsed("std.SortedMap"), "std.SortedMap shim marked used");
+	}
+
+	static function testStdAndTypeStaticLowering():Void {
+		var xVar = mkVar(220, "x", TString);
+		var isCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), TVoid), "isOfType", true), TVoid), [mkExpr(ELocal(xVar), TString), mkExpr(ETypeExpr("String"), TVoid)]),
+			TBool
+		);
+		var nameCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Type"), TVoid), "enumConstructor", true), TVoid), [mkExpr(ELocal(xVar), TString)]),
+			TString
+		);
+		var f1 = mkMethod("check", true, [xVar], TBool, mkExpr(EReturn(isCall), TVoid));
+		var f2 = mkMethod("ctorName", true, [xVar], TString, mkExpr(EReturn(nameCall), TVoid));
+		var cls = mkSimpleClass("app.MetaUtil", "MetaUtil", [], [f1, f2]);
+		var res = emitToSink([
+			{name: "app.MetaUtil", fileIdx: 0, filePath: "src/app/MetaUtil.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var kt = res.sink.get("app/MetaUtil.kt");
+		assert(kt != null, "MetaUtil.kt emitted");
+		var code = kt != null ? kt : "";
+		assert(contains(code, "(x is String)"), "Std.isOfType lowers to Kotlin is");
+		assert(contains(code, "(x).name"), "Type.enumConstructor lowers to .name");
+	}
+
+	static function testIntToFloatCallArgCoercion():Void {
+		var aParam = mkVar(230, "a", TFloat(FRValue));
+		var calleeTy = TFn([{name: "a", ty: TFloat(FRValue), isOptional: false}], TFloat(FRValue));
+		var callExpr = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("app.MathBox"), TVoid), "scale", true), calleeTy), [mkExpr(EConst(ICInt(16)), TInt(32))]),
+			TFloat(FRValue)
+		);
+		var scaleFn = mkMethod("scale", true, [aParam], TFloat(FRValue), mkExpr(EReturn(mkExpr(ELocal(aParam), TFloat(FRValue))), TVoid));
+		var runFn = mkMethod("run", true, [], TFloat(FRValue), mkExpr(EReturn(callExpr), TVoid));
+		var cls = mkSimpleClass("app.MathBox", "MathBox", [], [scaleFn, runFn]);
+		var res = emitToSink([
+			{name: "app.MathBox", fileIdx: 0, filePath: "src/app/MathBox.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var kt = res.sink.get("app/MathBox.kt");
+		assert(kt != null, "MathBox.kt emitted");
+		var code = kt != null ? kt : "";
+		assert(contains(code, "scale(16.0)"), "Int literal arg coerced to Double literal 16.0");
+	}
+
+	static function testMathMixedFloatIntAndPow():Void {
+		var x = mkVar(240, "x", TFloat(FRValue));
+		var maxCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TVoid), "max", true), TVoid), [
+				mkExpr(ELocal(x), TFloat(FRValue)),
+				mkExpr(EConst(ICInt(0)), TInt(32))
+			]),
+			TFloat(FRValue)
+		);
+		var powCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TVoid), "pow", true), TVoid), [
+				mkExpr(EConst(ICInt(2)), TInt(32)),
+				mkExpr(ELocal(x), TFloat(FRValue))
+			]),
+			TFloat(FRValue)
+		);
+		var cls = mkSimpleClass("app.MathMixed", "MathMixed", [], [
+			mkMethod("clamp", true, [x], TFloat(FRValue), mkExpr(EReturn(maxCall), TVoid)),
+			mkMethod("power", true, [x], TFloat(FRValue), mkExpr(EReturn(powCall), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.MathMixed", fileIdx: 0, filePath: "src/app/MathMixed.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/MathMixed.kt");
+		assert(code != null, "MathMixed.kt emitted");
+		var c = code != null ? code : "";
+		assert(contains(c, "kotlin.math.max(x, 0.0)"), "Math.max coerces Int literal alongside Double");
+		assert(contains(c, "java.lang.Math.pow(2.0, x)"), "Math.pow lowers to java.lang.Math.pow with Double args");
+	}
+
+	static function testStringToolsIsSpaceInline():Void {
+		var s = mkVar(241, "s", TString);
+		var i = mkVar(242, "i", TInt(32));
+		var call = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("StringTools"), TVoid), "isSpace", true), TVoid), [
+				mkExpr(ELocal(s), TString),
+				mkExpr(ELocal(i), TInt(32))
+			]),
+			TBool
+		);
+		var cls = mkSimpleClass("app.SpaceCheck", "SpaceCheck", [], [
+			mkMethod("check", true, [s, i], TBool, mkExpr(EReturn(call), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.SpaceCheck", fileIdx: 0, filePath: "src/app/SpaceCheck.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/SpaceCheck.kt");
+		assert(code != null, "SpaceCheck.kt emitted");
+		var c = code != null ? code : "";
+		assert(contains(c, "getOrNull(i)"), "StringTools.isSpace lowers inline using getOrNull");
+		assert(!contains(c, "import brbr.rt.StringTools"), "StringTools.isSpace emits no runtime StringTools import");
+	}
+
+	static function testArrayInsertAndMapBuilderRef():Void {
+		var arr = mkVar(243, "arr", TClass("Array", [TInt(32)]));
+		var insCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(arr), TClass("Array", [TInt(32)])), "insert", false), TVoid), [
+				mkExpr(EConst(ICInt(0)), TInt(32)),
+				mkExpr(EConst(ICInt(42)), TInt(32))
+			]),
+			TVoid
+		);
+		var mbCall = mkExpr(
+			ECall(mkExpr(ETypeExpr("mapBuilder"), TVoid), [mkExpr(ETypeExpr("compareStrings"), TVoid)]),
+			TVoid
+		);
+		var cls = mkSimpleClass("app.ColUtil", "ColUtil", [], [
+			mkMethod("ins", true, [arr], TVoid, insCall),
+			mkMethod("mk", true, [], TVoid, mbCall)
+		]);
+		var res = emitToSink([
+			{name: "app.ColUtil", fileIdx: 0, filePath: "src/app/ColUtil.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/ColUtil.kt");
+		assert(code != null, "ColUtil.kt emitted");
+		var c = code != null ? code : "";
+		assert(contains(c, "arr.add(0, 42)"), "Array.insert lowers to MutableList.add(pos, item)");
+		assert(contains(c, "mapBuilder(::compareStrings)"), "mapBuilder wraps compareStrings as function ref");
+	}
+
+	static function testBareEnumCtorQualification():Void {
+		var modeEnum:IrEnumDecl = {
+			typeId: 244,
+			fullName: "app.WrapMode",
+			pack: ["app"],
+			name: "WrapMode",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "AutoWrap", index: 0, args: [], ty: TEnum("app.WrapMode", []), declOrder: 0, span: span(0, 1)},
+				{name: "Manual", index: 1, args: [], ty: TEnum("app.WrapMode", []), declOrder: 1, span: span(0, 2)}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var m = mkVar(245, "m", TEnum("app.WrapMode", []));
+		var eq = mkExpr(
+			EBinOp(BOEq, mkExpr(ELocal(m), TEnum("app.WrapMode", [])), mkExpr(ETypeExpr("AutoWrap"), TVoid)),
+			TBool
+		);
+		var cls = mkSimpleClass("app.WrapCheck", "WrapCheck", [], [
+			mkMethod("isAuto", true, [m], TBool, mkExpr(EReturn(eq), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.WrapMode", fileIdx: 0, filePath: "src/app/WrapMode.hx", imports: [], decls: [IDEnum(modeEnum)], dataTables: [], span: span(0, 1)},
+			{name: "app.WrapCheck", fileIdx: 1, filePath: "src/app/WrapCheck.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/WrapCheck.kt");
+		assert(code != null, "WrapCheck.kt emitted");
+		var c = code != null ? code : "";
+		assert(contains(c, "m == WrapMode.AutoWrap"), "bare enum ctor qualified against peer enum type");
+	}
+
+	static function testNullableLocalFieldDereference():Void {
+		var boxTy = TClass("app.ItemBox", []);
+		var itemCls = mkSimpleClass("app.ItemBox", "ItemBox", [mkVarField("label", TString, false, true)], []);
+		var b = mkVar(246, "b", boxTy);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(b, mkExpr(EConst(ICNull), TNull(boxTy))), TVoid),
+			mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(b), boxTy), "label", false), TString)), TVoid)
+		]), TVoid);
+		var cls = mkSimpleClass("app.UseBox", "UseBox", [], [
+			mkMethod("read", true, [], TString, body)
+		]);
+		var res = emitToSink([
+			{name: "app.ItemBox", fileIdx: 0, filePath: "src/app/ItemBox.hx", imports: [], decls: [IDClass(itemCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.UseBox", fileIdx: 1, filePath: "src/app/UseBox.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/UseBox.kt");
+		assert(code != null, "UseBox.kt emitted");
+		var c = code != null ? code : "";
+		assert(contains(c, "b!!.label"), "nullable local initialized to null dereferenced with !!");
+	}
+
+	static function testWidenedNullableReturnCallAssertedNonNull():Void {
+		var itemTy = TClass("app.Item", []);
+		var itemCls = mkSimpleClass("app.Item", "Item", [mkVarField("score", TInt(32), false, true)], []);
+		var flag = mkVar(301, "flag", TBool);
+		var helperBody = mkExpr(EReturn(
+			mkExpr(EIf(
+				mkExpr(ELocal(flag), TBool),
+				mkExpr(ENew("app.Item", [], []), itemTy),
+				mkExpr(EConst(ICNull), TNull(itemTy))
+			), itemTy)
+		), TVoid);
+		var helperCls = mkSimpleClass("app.ItemHelper", "ItemHelper", [], [
+			mkMethod("single", true, [flag], itemTy, helperBody)
+		]);
+		var cVar = mkVar(302, "picked", itemTy);
+		var callExpr = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("app.ItemHelper"), TClass("app.ItemHelper", [])), "single", true), TFn([{name: "flag", ty: TBool, isOptional: false}], itemTy)),
+			[mkExpr(EConst(ICBool(true)), TBool)]
+		), itemTy);
+		var callerBody = mkExpr(EBlock([
+			mkExpr(EVar(cVar, callExpr), TVoid),
+			mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(cVar), itemTy), "score", false), TInt(32))), TVoid)
+		]), TVoid);
+		var callerCls = mkSimpleClass("app.UseItemHelper", "UseItemHelper", [], [
+			mkMethod("run", true, [], TInt(32), callerBody)
+		]);
+		var res = emitToSink([
+			{name: "app.Item", fileIdx: 0, filePath: "src/app/Item.hx", imports: [], decls: [IDClass(itemCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.ItemHelper", fileIdx: 1, filePath: "src/app/ItemHelper.hx", imports: [], decls: [IDClass(helperCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.UseItemHelper", fileIdx: 2, filePath: "src/app/UseItemHelper.hx", imports: [], decls: [IDClass(callerCls)], dataTables: [], span: span(0, 1)}
+		]);
+		var helperCode = res.sink.get("app/ItemHelper.kt");
+		var callerCode = res.sink.get("app/UseItemHelper.kt");
+		assert(helperCode != null && contains(helperCode, "fun single(flag: Boolean): Item?"), "widened helper returns nullable Item?");
+		assert(callerCode != null && contains(callerCode, "ItemHelper.single(true)!!"), "non-null binding asserts !! on widened nullable return call");
+	}
+
+	static function testHeterogeneousListAndIfWidenedToCommonInterface():Void {
+		var ifaceTy = TInterface("app.Breaker", []);
+		var ifaceCls = mkSimpleClass("app.Breaker", "Breaker", [], []);
+		ifaceCls.metaFlags = DeclMetaFlags.INTERFACE;
+		var aTy = TClass("app.FastBreaker", []);
+		var aCls = mkSimpleClass("app.FastBreaker", "FastBreaker", [], []);
+		aCls.interfaces = [ifaceTy];
+		var bTy = TClass("app.SmartBreaker", []);
+		var bCls = mkSimpleClass("app.SmartBreaker", "SmartBreaker", [], []);
+		bCls.interfaces = [ifaceTy];
+
+		var listVar = mkVar(310, "breakers", TClass("Array", [aTy]));
+		var listInit = mkExpr(EArrayDecl([
+			mkExpr(ENew("app.FastBreaker", [], []), aTy),
+			mkExpr(ENew("app.SmartBreaker", [], []), bTy)
+		]), TClass("Array", [aTy]));
+		var flag = mkVar(311, "useFast", TBool);
+		var pickVar = mkVar(312, "chosen", aTy);
+		var pickInit = mkExpr(EIf(
+			mkExpr(ELocal(flag), TBool),
+			mkExpr(ENew("app.FastBreaker", [], []), aTy),
+			mkExpr(ENew("app.SmartBreaker", [], []), bTy)
+		), aTy);
+		var owner = mkSimpleClass("app.BreakerDemo", "BreakerDemo", [], [
+			mkMethod("demo", true, [flag], TInt(32), mkExpr(EBlock([
+				mkExpr(EVar(listVar, listInit), TVoid),
+				mkExpr(EVar(pickVar, pickInit), TVoid),
+				mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+			]), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.Breaker", fileIdx: 0, filePath: "src/app/Breaker.hx", imports: [], decls: [IDClass(ifaceCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.FastBreaker", fileIdx: 1, filePath: "src/app/FastBreaker.hx", imports: [], decls: [IDClass(aCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.SmartBreaker", fileIdx: 2, filePath: "src/app/SmartBreaker.hx", imports: [], decls: [IDClass(bCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.BreakerDemo", fileIdx: 3, filePath: "src/app/BreakerDemo.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/BreakerDemo.kt");
+		var c = code != null ? code : "";
+		assert(contains(c, "val breakers: MutableList<Breaker>"), "heterogeneous list widened to common interface Breaker");
+		assert(contains(c, "val chosen: Breaker ="), "heterogeneous if/else local widened to common interface Breaker");
+	}
+
+	static function testNullableListElementAssertedNonNull():Void {
+		var elemTy = TClass("app.Atom", []);
+		var elemCls = mkSimpleClass("app.Atom", "Atom", [], []);
+		var maybeAtom = mkVar(320, "a", TNull(elemTy));
+		var listVar = mkVar(321, "items", TClass("Array", [elemTy]));
+		var owner = mkSimpleClass("app.AtomDemo", "AtomDemo", [], [
+			mkMethod("pack", true, [maybeAtom], TClass("Array", [elemTy]), mkExpr(EBlock([
+				mkExpr(EVar(listVar, mkExpr(EArrayDecl([mkExpr(ELocal(maybeAtom), TNull(elemTy))]), TClass("Array", [elemTy]))), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(listVar), TClass("Array", [elemTy]))), TVoid)
+			]), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.Atom", fileIdx: 0, filePath: "src/app/Atom.hx", imports: [], decls: [IDClass(elemCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.AtomDemo", fileIdx: 1, filePath: "src/app/AtomDemo.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/AtomDemo.kt");
+		assert(code != null && contains(code, "mutableListOf(a!!)"), "nullable element asserted non-null in non-null list literal");
+	}
+
+	static function testNullCheckedParamWidenedToNullable():Void {
+		var valTy = TClass("app.Wire", []);
+		var valCls = mkSimpleClass("app.Wire", "Wire", [], []);
+		var width = mkVar(330, "width", valTy);
+		var body = mkExpr(EReturn(mkExpr(EIf(
+			mkExpr(EBinOp(BONotEq, mkExpr(ELocal(width), valTy), mkExpr(EConst(ICNull), TNull(valTy))), TBool),
+			mkExpr(EConst(ICInt(1)), TInt(32)),
+			mkExpr(EConst(ICInt(0)), TInt(32))
+		), TInt(32))), TVoid);
+		var owner = mkSimpleClass("app.WireFactory", "WireFactory", [], [
+			mkMethod("make", true, [width], TInt(32), body)
+		]);
+		var res = emitToSink([
+			{name: "app.Wire", fileIdx: 0, filePath: "src/app/Wire.hx", imports: [], decls: [IDClass(valCls)], dataTables: [], span: span(0, 1)},
+			{name: "app.WireFactory", fileIdx: 1, filePath: "src/app/WireFactory.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
+		]);
+		var code = res.sink.get("app/WireFactory.kt");
+		assert(code != null && contains(code, "fun make(width: Wire? = null): Int"), "null-checked non-interface parameter widened to nullable");
 	}
 
 	// ------------------------------------------------------------------

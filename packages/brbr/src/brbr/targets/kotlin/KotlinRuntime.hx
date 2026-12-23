@@ -219,13 +219,29 @@ object Fs {
             BoringResult.Err(e.message ?: \"IO error\")
         }
     }
-    fun writeText(path: String, content: String) {
-        val file = File(path)
-        file.parentFile?.mkdirs()
-        file.writeText(content, Charsets.UTF_8)
+    fun writeText(path: String, content: String): BoringResult<Unit, String> {
+        return try {
+            val file = File(path)
+            file.parentFile?.mkdirs()
+            file.writeText(content, Charsets.UTF_8)
+            BoringResult.Ok(Unit)
+        } catch (e: Exception) {
+            BoringResult.Err(e.message ?: \"IO error\")
+        }
     }
     fun createDirectory(path: String) {
         File(path).mkdirs()
+    }
+    fun makeDirs(path: String): BoringResult<Unit, String> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                file.mkdirs()
+            }
+            BoringResult.Ok(Unit)
+        } catch (e: Exception) {
+            BoringResult.Err(e.message ?: \"IO error\")
+        }
     }
 }
 ";
@@ -519,8 +535,13 @@ class _BoringErr(
 }
 
 sealed class BoringResult<out T, out E> {
-    data class Ok<out T>(val value: T) : BoringResult<T, Nothing>()
-    data class Err<out E>(val error: E) : BoringResult<Nothing, E>()
+    abstract val ordinal: Int
+    data class Ok<out T>(val value: T) : BoringResult<T, Nothing>() {
+        override val ordinal: Int get() = 0
+    }
+    data class Err<out E>(val error: E) : BoringResult<Nothing, E>() {
+        override val ordinal: Int get() = 1
+    }
 }
 
 inline fun <T, E> boringCapture(block: () -> T): BoringResult<T, E> {
@@ -531,5 +552,219 @@ inline fun <T, E> boringCapture(block: () -> T): BoringResult<T, E> {
         BoringResult.Err(ex.payload as E)
     }
 }
+";
+
+	public static final SORTED_TABLE_SOURCE:String = "
+@Suppress(\"UNCHECKED_CAST\")
+private fun <K> defaultSortedCompare(a: K, b: K): Int {
+    if (a == null && b == null) return 0
+    if (a == null) return -1
+    if (b == null) return 1
+    if (a is Comparable<*> && b is Comparable<*>) {
+        return try {
+            (a as Comparable<Any?>).compareTo(b)
+        } catch (_: ClassCastException) {
+            a.toString().compareTo(b.toString())
+        }
+    }
+    return a.toString().compareTo(b.toString())
+}
+
+fun compareStrings(a: String, b: String): Int = a.compareTo(b)
+
+class SortedMapTable<K, V>(
+    private val keysList: List<K>,
+    private val valuesList: List<V>,
+    private val compare: (K, K) -> Int = ::defaultSortedCompare
+) {
+    fun size(): Int = keysList.size
+    val size: Int get() = keysList.size
+
+    fun keyAt(index: Int): K = keysList[index]
+    fun valueAt(index: Int): V = valuesList[index]
+
+    fun indexOf(key: K): Int {
+        var lo = 0
+        var hi = keysList.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(keysList[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return mid
+        }
+        return -1
+    }
+
+    fun has(key: K): Boolean = indexOf(key) >= 0
+
+    fun get(key: K): V? {
+        val idx = indexOf(key)
+        return if (idx >= 0) valuesList[idx] else null
+    }
+
+    fun set(key: K, value: V) {
+        val mk = keysList as? MutableList<K> ?: return
+        val mv = valuesList as? MutableList<V> ?: return
+        var lo = 0
+        var hi = mk.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(mk[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else {
+                mv[mid] = value
+                return
+            }
+        }
+        mk.add(lo, key)
+        mv.add(lo, value)
+    }
+
+    fun contentEquals(other: SortedMapTable<K, V>): Boolean {
+        if (keysList.size != other.keysList.size) return false
+        for (i in keysList.indices) {
+            if (keysList[i] != other.keysList[i] || valuesList[i] != other.valuesList[i]) return false
+        }
+        return true
+    }
+}
+
+class SortedMapTableBuilder<K, V>(
+    private val compare: (K, K) -> Int = ::defaultSortedCompare
+) {
+    private val keysList: MutableList<K> = mutableListOf()
+    private val valuesList: MutableList<V> = mutableListOf()
+
+    fun put(key: K, value: V) {
+        var lo = 0
+        var hi = keysList.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(keysList[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else {
+                valuesList[mid] = value
+                return
+            }
+        }
+        keysList.add(lo, key)
+        valuesList.add(lo, value)
+    }
+
+    fun has(key: K): Boolean {
+        var lo = 0
+        var hi = keysList.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(keysList[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return true
+        }
+        return false
+    }
+
+    fun get(key: K): V? {
+        var lo = 0
+        var hi = keysList.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(keysList[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return valuesList[mid]
+        }
+        return null
+    }
+
+    fun size(): Int = keysList.size
+    val size: Int get() = keysList.size
+
+    fun build(): SortedMapTable<K, V> = SortedMapTable(keysList.toList(), valuesList.toList(), compare)
+}
+
+object SortedMap {
+    fun <K, V> builder(compare: ((K, K) -> Int)? = null): SortedMapTableBuilder<K, V> =
+        if (compare != null) SortedMapTableBuilder(compare) else SortedMapTableBuilder(::defaultSortedCompare)
+}
+
+class SortedSetTable<K>(
+    private val items: List<K>,
+    private val compare: (K, K) -> Int = ::defaultSortedCompare
+) {
+    fun size(): Int = items.size
+    val size: Int get() = items.size
+
+    fun at(index: Int): K = items[index]
+
+    fun has(key: K): Boolean {
+        var lo = 0
+        var hi = items.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(items[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return true
+        }
+        return false
+    }
+
+    fun contentEquals(other: SortedSetTable<K>): Boolean {
+        if (items.size != other.items.size) return false
+        for (i in items.indices) {
+            if (items[i] != other.items[i]) return false
+        }
+        return true
+    }
+}
+
+class SortedSetTableBuilder<K>(
+    private val compare: (K, K) -> Int = ::defaultSortedCompare
+) {
+    private val items: MutableList<K> = mutableListOf()
+
+    fun put(key: K) {
+        var lo = 0
+        var hi = items.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(items[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return
+        }
+        items.add(lo, key)
+    }
+
+    fun has(key: K): Boolean {
+        var lo = 0
+        var hi = items.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compare(items[mid], key)
+            if (cmp < 0) lo = mid + 1
+            else if (cmp > 0) hi = mid - 1
+            else return true
+        }
+        return false
+    }
+
+    fun size(): Int = items.size
+    val size: Int get() = items.size
+
+    fun build(): SortedSetTable<K> = SortedSetTable(items.toList(), compare)
+}
+
+object SortedSet {
+    fun <K> builder(compare: ((K, K) -> Int)? = null): SortedSetTableBuilder<K> =
+        if (compare != null) SortedSetTableBuilder(compare) else SortedSetTableBuilder(::defaultSortedCompare)
+}
+
+fun <K, V> mapBuilder(compare: (K, K) -> Int): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
+fun <K> setBuilder(compare: (K, K) -> Int): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 ";
 }
