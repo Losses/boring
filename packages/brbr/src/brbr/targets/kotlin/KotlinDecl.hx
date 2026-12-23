@@ -305,6 +305,7 @@ class KotlinDecl {
 		}
 		var lines:Array<String> = ["class " + cls.name + " {"];
 		var sep = false;
+		var staticHelpers:Array<KotlinMethodEntry> = [];
 		var sortedFuncs = funcFields.copy();
 		sortMethodsBySpan(sortedFuncs);
 		var fi = 0;
@@ -325,6 +326,25 @@ class KotlinDecl {
 				continue;
 			}
 			if (!IrView.hasMeta(f.field.meta, ":test")) {
+				if (f.field.isStatic) {
+					staticHelpers.push(f);
+					fi = fi + 1;
+					continue;
+				}
+				if (!f.field.isPublic) {
+					if (sep) {
+						lines.push("");
+					}
+					sep = true;
+					var hlines = funcDecl(cls, f, false);
+					var li = 0;
+					while (li < hlines.length) {
+						lines.push(hlines[li]);
+						li = li + 1;
+					}
+					fi = fi + 1;
+					continue;
+				}
 				ctx.error(
 					"test class " + cls.name + " carries a non-test member " + f.field.name + "; shared logic belongs in an ordinary class",
 					f.field.span
@@ -341,6 +361,26 @@ class KotlinDecl {
 				li = li + 1;
 			}
 			fi = fi + 1;
+		}
+		if (staticHelpers.length > 0) {
+			if (sep) {
+				lines.push("");
+			}
+			lines.push("    companion object {");
+			var shi = 0;
+			while (shi < staticHelpers.length) {
+				if (shi > 0) {
+					lines.push("");
+				}
+				var slines = funcDecl(cls, staticHelpers[shi], true);
+				var li = 0;
+				while (li < slines.length) {
+					lines.push("    " + slines[li]);
+					li = li + 1;
+				}
+				shi = shi + 1;
+			}
+			lines.push("    }");
 		}
 		lines.push("}");
 		return lines.join("\n");
