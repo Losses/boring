@@ -39,7 +39,11 @@ interface CompilerOutcome {
 function runTsBrbr(options: GenerationOptions): CompilerOutcome {
   const doc = readProject();
   const sourceRoots = doc.sourceRoots.map((r) => path.resolve(REPO_ROOT, r));
-  const defines: string[] = [`runtime-import=${options.runtimeImport ?? "./runtime"}`];
+  const defines: string[] = [
+    `runtime-import=${options.runtimeImport ?? "./runtime"}`,
+    "runtime-emit=.",
+    `ts-test-output=${options.testOutput}`,
+  ];
   if (options.packageShell !== undefined) {
     defines.push(`package-shell=${options.packageShell}`);
   }
@@ -48,11 +52,18 @@ function runTsBrbr(options: GenerationOptions): CompilerOutcome {
   }
   const result = compileWithBrbr({
     sourceRoots,
+    packages: ["boring", "driver", "haxe", "registry", "runtime", "std", "tests"],
+    excludes: [
+      "StaticStateInvalidProbe",
+      "StdNullStringProbes",
+      "StdStringProbes",
+      "StringConvProbes",
+    ],
     target: "ts",
     outDir: options.tsOutput,
     defines,
   });
-  return { exitCode: result.exitCode, stderr: result.stdout + result.stderr };
+  return { exitCode: result.exitCode, stderr: result.stderr };
 }
 
 function tempTree(label: string): string {

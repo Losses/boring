@@ -6,11 +6,21 @@
   "resultsDir": "out/test-results",
   "baseline": "npm",
   "sourceRoots": ["src"],
+  "sourceSets": {
+    "scoped": {
+      "types": ["scoped.ScopedProbe"]
+    }
+  },
   "bundles": [
     {
       "id": "npm",
       "target": "ts",
-      "rootsFile": "targets/ts.hxml",
+      "sourceSet": "scoped",
+      "haxeArgs": [
+        "-D", "runtime-import=./runtime",
+        "-D", "runtime-emit=.",
+        "-D", "package-shell=emit"
+      ],
       "package": {
         "name": "tiqian-protocol",
         "npmName": "@tiqian/protocol",

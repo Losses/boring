@@ -9,6 +9,19 @@ import { dirname, join, resolve } from "node:path";
 
 import { command, commandOutcome, type CommandResult } from "../../packages/test/bin/cli-command.ts";
 import { createCliFixture, type CliFixture } from "../../packages/test/fixtures/cli-driver-fixture.ts";
+import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile.ts";
+
+function genDriver(target: BrbrTarget, outDir: string, defines: string[]): void {
+  const result = compileWithBrbr({
+    sourceRoots: ["samples", "packages/registry/src", "packages/driver/src"],
+    target,
+    outDir,
+    defines,
+  });
+  if (!result.ok) {
+    throw new Error(`brbr ${target} driver generation failed (exit ${result.exitCode}):\n${result.stdout}${result.stderr}`);
+  }
+}
 
 const root = resolve(".");
 const fx: CliFixture = createCliFixture();
@@ -135,14 +148,14 @@ try {
   genRuns.push(genScenarios(process.execPath, ["out/driver/driver.js"]));
   process.stdout.write("haxe-js: CLI comparison and verification passed\n");
 
-  command("haxe", ["packages/driver/ts.hxml"]);
+  genDriver("ts", "out/driver/ts/gen", ["runtime-import=./runtime", "runtime-emit=.", "package-shell=none"]);
   outputs.push(compare(process.execPath, ["packages/driver/launchers/ts.ts"]));
   verifications.push(verify(process.execPath, ["packages/driver/launchers/ts.ts"]));
   rootFiles.push(roots(process.execPath, ["packages/driver/launchers/ts.ts"]));
   genRuns.push(genScenarios(process.execPath, ["packages/driver/launchers/ts.ts"]));
   process.stdout.write("ts: CLI comparison passed\n");
 
-  command("haxe", ["packages/driver/kotlin.hxml"]);
+  genDriver("kotlin", "out/driver/kotlin/gen", ["runtime-import=boring.runtime", "runtime-emit=runtime"]);
   command("kotlinc", ["-nowarn", ...sources("out/driver/kotlin/gen", "kt"),
     "packages/driver/launchers/KotlinMain.kt", "-include-runtime", "-d", "out/driver/kotlin/driver.jar"]);
   outputs.push(compare("java", ["-jar", "out/driver/kotlin/driver.jar"]));
@@ -151,14 +164,14 @@ try {
   genRuns.push(genScenarios("java", ["-jar", "out/driver/kotlin/driver.jar"]));
   process.stdout.write("kotlin: CLI comparison passed\n");
 
-  command("haxe", ["packages/driver/rust.hxml"]);
+  genDriver("rust", "out/driver/rust/gen", ["runtime-import=crate::runtime", "runtime-emit=runtime", "package-name=boring-driver", "package-license=MIT"]);
   outputs.push(compare("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   verifications.push(verify("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   rootFiles.push(roots("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   genRuns.push(genScenarios("cargo", ["run", "--quiet", "--manifest-path", "packages/driver/rust-launcher/Cargo.toml", "--"]));
   process.stdout.write("rust: CLI comparison passed\n");
 
-  command("haxe", ["packages/driver/swift.hxml"]);
+  genDriver("swift", "out/driver/swift/gen", ["runtime-import=@boring/runtime", "runtime-emit=.", "package-shell=none"]);
   command("swiftc", [...sources("out/driver/swift/gen", "swift"),
     "packages/driver/launchers/SwiftMain.swift", "-o", "out/driver/swift/driver"]);
   outputs.push(compare("out/driver/swift/driver", []));
@@ -167,7 +180,7 @@ try {
   genRuns.push(genScenarios("out/driver/swift/driver", []));
   process.stdout.write("swift: CLI comparison passed\n");
 
-  command("haxe", ["packages/driver/dart.hxml"]);
+  genDriver("dart", "out/driver/dart/gen", ["runtime-import=@boring/runtime", "runtime-emit=lib"]);
   outputs.push(compare("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
   verifications.push(verify("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));
   rootFiles.push(roots("dart", ["run", "out/driver/dart/gen/lib/driver/main.dart"]));

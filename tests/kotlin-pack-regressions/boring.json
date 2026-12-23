@@ -24,17 +24,24 @@
     {
       "id": "kotlin-f32",
       "target": "kotlin",
+      "precision": "f32",
       "sourceSet": "fixture",
-      "rootsFile": "targets/kotlin-f32.hxml",
-      "haxeArgs": ["-D", "package-artifact-stem=kotlin-pack-regressions-f32"],
+      "haxeArgs": [
+        "-D", "runtime-import=kotlinpack.runtime",
+        "-D", "runtime-emit=runtime",
+        "-D", "package-artifact-stem=kotlin-pack-regressions-f32"
+      ],
       "package": { "name": "kotlin-pack-regressions", "version": "0.1.0", "license": "MIT" }
     },
     {
       "id": "kotlin-f64",
       "target": "kotlin",
       "sourceSet": "fixture",
-      "rootsFile": "targets/kotlin-f64.hxml",
-      "haxeArgs": ["-D", "package-artifact-stem=kotlin-pack-regressions-f64"],
+      "haxeArgs": [
+        "-D", "runtime-import=kotlinpack.runtime",
+        "-D", "runtime-emit=runtime",
+        "-D", "package-artifact-stem=kotlin-pack-regressions-f64"
+      ],
       "package": { "name": "kotlin-pack-regressions", "version": "0.1.0", "license": "MIT" }
     }
   ]
