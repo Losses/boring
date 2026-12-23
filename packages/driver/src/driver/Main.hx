@@ -741,11 +741,21 @@ class Main {
 
     static function resolveBrbrTool(envVar:String, fallback:String):String {
         final configured = Host.env(envVar);
-        if (configured != null && configured.length > 0) return configured;
+        if (configured != null && configured.length > 0) {
+            if (configured.indexOf("/") >= 0 && !exists(configured)) {
+                fail('$envVar points to a missing path: $configured');
+            }
+            return configured;
+        }
         return fallback;
     }
 
     static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool):Void {
+        final rawBackend = Host.env("BORING_BACKEND");
+        final backend:String = rawBackend == null ? "" : rawBackend;
+        if (backend != "" && backend != "legacy" && backend != "brbr") {
+            fail('unknown BORING_BACKEND "$backend"; expected "legacy" or "brbr"');
+        }
         for (bundle in bundles) {
             if (pack && bundle.packageName == "") {
                 fail('bundle "${bundle.id}": the pack action requires a package (name and version) on every named bundle');
@@ -758,9 +768,9 @@ class Main {
             deleteTree(genTests);
             makeDirs(genTests);
             print('[${pack ? "pack" : "gen"}] ${bundle.id} -> $generated, $genTests');
-            final backend = Host.env("BORING_BACKEND");
             if (backend == "brbr" && Plan.isBrbrTarget(bundle.target)) {
                 final birPath = joinPath(resolveAgainst(project.root, joinPath(project.outRoot, bundle.id)), bundle.id + ".bir.jsonl");
+                deleteFile(birPath);
                 final typerBin = resolveBrbrTool("BORING_TYPER_BIN", "boring-typer");
                 final brbrBin = resolveBrbrTool("BORING_BRBR_BIN", "brbr");
                 final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerBin,
