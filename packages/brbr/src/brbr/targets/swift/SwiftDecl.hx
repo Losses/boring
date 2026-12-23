@@ -250,7 +250,7 @@ class SwiftDecl {
 					var pfi = 0;
 					while (pfi < cls.fields.length) {
 						var propField = cls.fields[pfi];
-						if (propField.name == propName && isGetterOnlyProperty(propField)) {
+						if (propField.name == propName && isGetterOnlyProperty(cls, propField)) {
 							lines.push("    var " + SwiftNameEscape.escape(propName) + ": " + types.of(propField.ty) + " { get }");
 						}
 						pfi = pfi + 1;
@@ -299,6 +299,8 @@ class SwiftDecl {
 			var v = varFields[vi];
 			if (v.isStatic && IrView.hasMeta(v.field.meta, ":topLevel")) {
 				extractedVars.push(v);
+			} else if (!v.isStatic && isGetterOnlyProperty(cls, v.field)) {
+				// Emitted as a computed property next to its get_<name> method.
 			} else {
 				remainingVars.push(v);
 			}
@@ -362,6 +364,17 @@ class SwiftDecl {
 		var classParams = classParamNames.length > 0 ? "<" + classParamNames.join(", ") + ">" : "";
 
 		var emittedClsName = SwiftType.resolveTypeName(cls.fullName);
+		var toStringMethod = findMethod(ordinaryFuncs, "toString");
+		var hasClassToString = !staticsOnly
+			&& depth == 0
+			&& toStringMethod != null
+			&& !toStringMethod.isStatic
+			&& toStringMethod.func.args.length == 0
+			&& !fallibility.isThrowing(module, cls.name, "toString", false)
+			&& (switch (IrQueries.follow(toStringMethod.func.retTy, view.symtab)) {
+				case TString: true;
+				case _: false;
+			});
 		if (staticsOnly) {
 			lines.push("public enum " + emittedClsName + classParams + " {");
 		} else {
@@ -369,6 +382,9 @@ class SwiftDecl {
 			if (shouldEmitComparator) {
 				conformances.push("Equatable");
 				conformances.push("Hashable");
+			}
+			if (hasClassToString) {
+				conformances.push("CustomStringConvertible");
 			}
 			if (depth == 1) {
 				imports.runtime("BoringException");
@@ -425,7 +441,7 @@ class SwiftDecl {
 				var pfi = 0;
 				while (pfi < cls.fields.length) {
 					var propField = cls.fields[pfi];
-					if (propField.name == propName && isGetterOnlyProperty(propField)) {
+					if (propField.name == propName && isGetterOnlyProperty(cls, propField)) {
 						var propLines = propertyDecl(cls, module, propField);
 						var pli = 0;
 						while (pli < propLines.length) {
@@ -479,6 +495,17 @@ class SwiftDecl {
 					emitHashOperation(selectedComparator, hf.operation, "self." + SwiftNameEscape.escape(hf.field.name), "        ", lines, hashLocalIndex, "hasher");
 					hi = hi + 1;
 				}
+			}
+			lines.push("    }");
+		}
+
+		if (hasClassToString) {
+			lines.push("");
+			lines.push("    public var description: String {");
+			if (types.resident) {
+				lines.push("        return String(decoding: toString(), as: UTF16.self)");
+			} else {
+				lines.push("        return toString()");
 			}
 			lines.push("    }");
 		}
@@ -947,8 +974,16 @@ class SwiftDecl {
 		var kw = (isArrayField || !field.isFinal) ? "var" : "let";
 		var vis = grantedVis(field.isPublic, field.meta, cls, field.ty);
 		var deferred = deferredConstructorFields.indexOf(field.name) >= 0;
+		var initSuffix = "";
+		if (deferred) {
+			initSuffix = "! = nil";
+		} else if (field.init != null) {
+			var initText = constValFloatInit(field.init, field.ty);
+			initSuffix = " = " + (exprHooks.containsThrowingCall(field.init) ? "try! " + initText : initText);
+		}
+		var declKw = (deferred || field.init != null) ? "var " : kw + " ";
 		return [
-			"    " + vis + (deferred ? "var " : kw + " ") + SwiftNameEscape.escape(field.name) + ": " + types.of(field.ty) + (deferred ? "! = nil" : "")
+			"    " + vis + declKw + SwiftNameEscape.escape(field.name) + ": " + types.of(field.ty) + initSuffix
 		];
 	}
 
@@ -1524,12 +1559,13 @@ class SwiftDecl {
 				];
 				return emptyLines.join("\n");
 			}
-			var lines:Array<String> = ["public enum " + emittedEnumName + ": String, CaseIterable, Equatable {"];
+			var lines:Array<String> = ["public enum " + emittedEnumName + ": String, CaseIterable, Equatable, CustomStringConvertible {"];
 			ci = 0;
 			while (ci < sorted.length) {
 				lines.push('    case ' + SwiftNameEscape.escape(lowerFirst(sorted[ci].name)) + ' = "' + sorted[ci].name + '"');
 				ci = ci + 1;
 			}
+			lines.push("    public var description: String { return self.rawValue }");
 			lines.push("}");
 			lines.push("");
 			lines.push("public func compare" + emittedEnumName + "(_ a: " + emittedEnumName + ", _ b: " + emittedEnumName + ") -> Int32 {");
@@ -1917,8 +1953,25 @@ class SwiftDecl {
 		return true;
 	}
 
-	static function isGetterOnlyProperty(field:IrField):Bool {
-		return IrView.hasMeta(field.meta, ":isVar") == false && field.isFinal;
+	static function hasInstanceMethodNamed(cls:IrClassDecl, methodName:String):Bool {
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (!f.isStatic && f.name == methodName) {
+				switch (f.kind) {
+					case IFKMethod(_): return true;
+					case _:
+				}
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function isGetterOnlyProperty(cls:IrClassDecl, field:IrField):Bool {
+		return IrView.hasMeta(field.meta, ":isVar") == false
+			&& hasInstanceMethodNamed(cls, "get_" + field.name)
+			&& !hasInstanceMethodNamed(cls, "set_" + field.name);
 	}
 
 	static function constructorSelfCallFields(funcFields:Array<SwiftMethodEntry>):Array<String> {
@@ -1963,6 +2016,13 @@ class SwiftDecl {
 				containsConstructorSelfMethodCall(cond)
 				|| containsConstructorSelfMethodCall(t)
 				|| (el != null && containsConstructorSelfMethodCall(el));
+			case EWhile(cond, body, _):
+				containsConstructorSelfMethodCall(cond)
+				|| containsConstructorSelfMethodCall(body);
+			case ERangeFor(_, start, end, body):
+				containsConstructorSelfMethodCall(start)
+				|| containsConstructorSelfMethodCall(end)
+				|| containsConstructorSelfMethodCall(body);
 			case EVar(_, init):
 				init != null && containsConstructorSelfMethodCall(init);
 			case EBinOp(_, l, r):

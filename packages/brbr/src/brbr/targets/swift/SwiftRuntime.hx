@@ -740,7 +740,13 @@ public final class BoringArray<Element>: Sequence, Collection {
 
     public subscript(index: Int) -> Element {
         get { return items[index] }
-        set { items[index] = newValue }
+        set {
+            if index == items.count {
+                items.append(newValue)
+            } else {
+                items[index] = newValue
+            }
+        }
     }
 
     public var count: Int { return items.count }
@@ -1035,6 +1041,65 @@ extension SortedSetTable: Hashable where K: Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(keys)
     }
+}
+
+extension SortedSetTable: CustomStringConvertible {
+    public var description: String {
+        return "[" + keys.map { String(describing: $0) }.joined(separator: ", ") + "]"
+    }
+}
+
+extension BoringArray: CustomStringConvertible {
+    public var description: String {
+        return "[" + items.map { String(describing: $0) }.joined(separator: ", ") + "]"
+    }
+}
+
+@inline(__always)
+public func boringMathMin(_ a: Double, _ b: Double) -> Double {
+    if a.isNaN || b.isNaN { return .nan }
+    return a < b ? a : b
+}
+
+@inline(__always)
+public func boringMathMax(_ a: Double, _ b: Double) -> Double {
+    if a.isNaN || b.isNaN { return .nan }
+    return a > b ? a : b
+}
+
+@inline(__always) public func boringAdd(_ a: Int32, _ b: Int32) -> Int32 { return a &+ b }
+@_disfavoredOverload @inline(__always) public func boringAdd(_ a: Double, _ b: Double) -> Double { return a + b }
+@inline(__always) public func boringSub(_ a: Int32, _ b: Int32) -> Int32 { return a &- b }
+@_disfavoredOverload @inline(__always) public func boringSub(_ a: Double, _ b: Double) -> Double { return a - b }
+@inline(__always) public func boringMul(_ a: Int32, _ b: Int32) -> Int32 { return a &* b }
+@_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }
+
+public func boringFormatFloat(_ value: Double) -> String {
+    if value.isNaN { return "NaN" }
+    if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
+    return String(value)
+}
+
+public func boringJoinUtf16(_ parts: BoringArray<[UInt16]>, _ sep: [UInt16]) -> [UInt16] {
+    let n = parts.items.count
+    if n == 0 { return [] }
+    if n == 1 { return parts.items[0] }
+    var total = sep.count * (n - 1)
+    for p in parts.items { total += p.count }
+    var out: [UInt16] = []
+    out.reserveCapacity(total)
+    out.append(contentsOf: parts.items[0])
+    if sep.isEmpty {
+        for i in 1..<n {
+            out.append(contentsOf: parts.items[i])
+        }
+    } else {
+        for i in 1..<n {
+            out.append(contentsOf: sep)
+            out.append(contentsOf: parts.items[i])
+        }
+    }
+    return out
 }
 
 public final class SortedSetTableBuilder<K: Equatable> {

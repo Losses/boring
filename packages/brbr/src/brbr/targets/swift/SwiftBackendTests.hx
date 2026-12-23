@@ -77,6 +77,19 @@ class SwiftBackendTests {
 		testLayoutConstraintsInitEmitsDefaults();
 		testBytesSetTracksLocalMutationAsVar();
 		testNonOptionalReturnTernaryFatalErrorTyped();
+		testStringBackedEnumConformsToCustomStringConvertible();
+		testNullCheckedSortedMapGetLocalStaysOptional();
+		testNullableArgToDefaultParamCoalesces();
+		testOptionalBlockIifeReturnPreservesOptionality();
+		testOptionalSortedMapTableFieldAssignmentCoalesces();
+		testClassWithToStringConformsToCustomStringConvertible();
+		testStringSplitEmptySeparatorSplitsUtf16Units();
+		testSortedMapBuilderWithDataClassKeyPassesRecordComparator();
+		testOptionalSwitchIifeReturnPreservesOptionality();
+		testInt32ArithmeticUsesWrappingOperators();
+		testMathMinMaxUseNaNPropagatingHelpers();
+		testStdStringFormatsSpecialFloatsWithHaxeNames();
+		testCollectionTypesConformToCustomStringConvertibleAndUtf16Join();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -337,7 +350,7 @@ class SwiftBackendTests {
 			ERangeFor(iVar, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(5)), TInt(32)), mkExpr(EBlock([]), TVoid)),
 			TVoid
 		));
-		assert(contains(rfor, "for i in Int32(0)..<5 {"), "ERangeFor emits Swift Int32 half-open range: " + rfor);
+		assert(contains(rfor, "for i in stride(from: Int32(0), to: 5, by: 1) {"), "ERangeFor emits Swift Int32 stride range: " + rfor);
 
 		var cond = mkExpr(EConst(ICBool(true)), TBool);
 		var repeatLoop = env.expr.topLevelStatements(mkExpr(EWhile(cond, mkExpr(EBlock([]), TVoid), true), TVoid));
@@ -395,7 +408,7 @@ class SwiftBackendTests {
 			body: mkExpr(EBinOp(BOAdd, mkExpr(ELocal(aVar), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32)),
 			span: sp()
 		}), TFn([{name: "a", ty: TInt(32), isOptional: false}], TInt(32))));
-		assert(contains(fn, "{ (a: Int32) -> Int32 in return (a + 1) }"), "EFunction emits Swift closure: " + fn);
+		assert(contains(fn, "{ (a: Int32) -> Int32 in return boringAdd(a, 1) }"), "EFunction emits Swift closure: " + fn);
 	}
 
 	// ------------------------------------------------------------------
@@ -559,7 +572,7 @@ class SwiftBackendTests {
 			),
 			TString
 		);
-		assert(env.expr.rawExpression(fromChar) == "[UInt16(truncatingIfNeeded: 8)]", "String.fromCharCode(8) lowers to [UInt16(truncatingIfNeeded: 8)]");
+		assert(env.expr.rawExpression(fromChar) == "({ let _cp = 8; return _cp <= 0xFFFF ? [UInt16(truncatingIfNeeded: _cp)] : [UInt16(truncatingIfNeeded: 0xD800 + ((_cp - 0x10000) >> 10)), UInt16(truncatingIfNeeded: 0xDC00 + ((_cp - 0x10000) & 0x3FF))] }())", "String.fromCharCode(8) encodes BMP and surrogate pairs");
 
 		// 4. Null-check ternary narrowing unwrap.
 		var styleVar = mkVar(77, "style", TNull(TInt(32)));
@@ -963,7 +976,7 @@ class SwiftBackendTests {
 		Pipeline.runToSink(edgeProg, edgeCtx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), edgeSink);
 		var edgeCode = edgeSink.get("app/EdgeHelper.swift");
 		assert(edgeCode != null && !contains(edgeCode, "!)!"), "non-optional EIf coercion omits double force-unwrap )!)!");
-		assert(edgeCode != null && contains(edgeCode, "Int32(_s[_i]) : nil") && contains(edgeCode, "! + 1"), "optional numeric binop unwraps charCodeAt result");
+		assert(edgeCode != null && contains(edgeCode, "Int32(_s[_i]) : nil") && contains(edgeCode, "boringAdd(") && contains(edgeCode, "}())!, 1)"), "optional numeric binop unwraps charCodeAt result");
 		assert(edgeCode != null && contains(edgeCode, "case 1:") && contains(edgeCode, "return 10"), "value-position ESwitch emits return in case branch");
 		assert(edgeCode != null && contains(edgeCode, "return 20"), "value-position ESwitch emits return in default branch");
 		assert((edgeCode != null && contains(edgeCode, "Result.err")) || (edgeCode != null && contains(edgeCode, "throw ")), "Result error return emits Result.err or throw");
@@ -1470,5 +1483,400 @@ class SwiftBackendTests {
 		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
 		var code = sink.get("app/Picker.swift");
 		assert(code != null && contains(code, "() -> Item in Swift.fatalError(\"unreachable nil\")"), "non-optional return ternary types fatalError closure: " + Std.string(code));
+	}
+
+	static function testStringBackedEnumConformsToCustomStringConvertible():Void {
+		var enumTy = TEnum("app.Color", []);
+		var en:IrEnumDecl = {
+			typeId: 830,
+			fullName: "app.Color",
+			pack: ["app"],
+			name: "Color",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: enumTy, declOrder: 0, span: sp()},
+				{name: "Blue", index: 1, args: [], ty: enumTy, declOrder: 1, span: sp()}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var prog = mkProgram([mkMod("app.Color", [IDEnum(en)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Color.swift");
+		assert(code != null && contains(code, "CustomStringConvertible"), "string-backed enum conforms to CustomStringConvertible: " + Std.string(code));
+		assert(code != null && contains(code, "public var description: String { return self.rawValue }"), "string-backed enum returns rawValue description: " + Std.string(code));
+	}
+
+	static function testNullCheckedSortedMapGetLocalStaysOptional():Void {
+		var mapTy = TClass("runtime.SortedMapTable", [TString, TInt(32)]);
+		var mapVar = mkVar(840, "tbl", mapTy);
+		var hitVar = mkVar(841, "hit", TInt(32));
+		var getCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(mapVar), mapTy), "get", false), TFn([{name: "k", ty: TString, isOptional: false}], TNull(TInt(32)))),
+				[mkExpr(EConst(ICString("a")), TString)]
+			),
+			TNull(TInt(32))
+		);
+		var check = mkExpr(EBinOp(BONotEq, mkExpr(ELocal(hitVar), TInt(32)), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(hitVar, getCall), TVoid),
+			mkExpr(EIf(check, mkExpr(EReturn(mkExpr(ELocal(hitVar), TInt(32))), TVoid), null), TVoid),
+			mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+		]), TVoid);
+		var fn = mkField("lookup", TFn([{name: "tbl", ty: mapTy, isOptional: false}], TInt(32)), IFKMethod({
+			args: [mapVar],
+			retTy: TInt(32),
+			body: body,
+			span: sp()
+		}), true);
+		var tblCls = mkClass("runtime.SortedMapTable", "SortedMapTable", [], []);
+		tblCls.typeId = 842;
+		var cls = mkClass("app.LookupMod", "LookupMod", [], [fn]);
+		cls.typeId = 843;
+		var prog = mkProgram([mkMod("runtime.SortedMapTable", [IDClass(tblCls)]), mkMod("app.LookupMod", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/LookupMod.swift");
+		assert(code != null && contains(code, "let hit = tbl.get(") && contains(code, "if hit != nil {"), "null-checked SortedMap.get local stays optional: " + Std.string(code));
+	}
+
+	static function testNullableArgToDefaultParamCoalesces():Void {
+		var calleeVar = mkVar(850, "limit", TInt(32));
+		var calleeFn:IrFunc = {
+			args: [calleeVar],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(mkExpr(ELocal(calleeVar), TInt(32))), TVoid),
+			span: sp()
+		};
+		var calleeField = mkField("take", TFn([{name: "limit", ty: TInt(32), isOptional: true}], TInt(32)), IFKMethod(calleeFn), true);
+		calleeField.meta = [{name: ":default", params: ["7"]}];
+		var optVar = mkVar(851, "maybeLimit", TNull(TInt(32)));
+		var callExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("app.DefCallee"), TClass("app.DefCallee", [])), "take", true), calleeField.ty),
+				[mkExpr(ELocal(optVar), TNull(TInt(32)))]
+			),
+			TInt(32)
+		);
+		var callerField = mkField("forward", TFn([{name: "maybeLimit", ty: TNull(TInt(32)), isOptional: false}], TInt(32)), IFKMethod({
+			args: [optVar],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(callExpr), TVoid),
+			span: sp()
+		}), true);
+		var cls = mkClass("app.DefCallee", "DefCallee", [], [calleeField, callerField]);
+		cls.typeId = 852;
+		var prog = mkProgram([mkMod("app.DefCallee", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/DefCallee.swift");
+		assert(code != null && contains(code, "DefCallee.take("), "emits call to DefCallee.take: " + Std.string(code));
+		assert(code != null && (contains(code, "maybeLimit ?? 7") || contains(code, "maybeLimit!")), "nullable arg passed to default param handles optionality: " + Std.string(code));
+	}
+
+	static function testOptionalBlockIifeReturnPreservesOptionality():Void {
+		var itemTy = TClass("app.Node", []);
+		var firstVar = mkVar(860, "_pipe_first", TNull(itemTy));
+		var blockIife = mkExpr(EBlock([
+			mkExpr(EVar(firstVar, mkExpr(EConst(ICNull), TNull(itemTy))), TVoid),
+			mkExpr(ELocal(firstVar), TNull(itemTy))
+		]), TNull(itemTy));
+		var matchVar = mkVar(861, "match", TNull(itemTy));
+		var isNilCheck = mkExpr(EBinOp(BOEq, mkExpr(ELocal(matchVar), TNull(itemTy)), mkExpr(EConst(ICNull), TNull(itemTy))), TBool);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(matchVar, blockIife), TVoid),
+			mkExpr(EIf(isNilCheck, mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid), null), TVoid),
+			mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid)
+		]), TVoid);
+		var fn = mkField("findFirst", TFn([], TInt(32)), IFKMethod({
+			args: [],
+			retTy: TInt(32),
+			body: body,
+			span: sp()
+		}), true);
+		var nodeCls = mkClass("app.Node", "Node", [], []);
+		nodeCls.typeId = 862;
+		var cls = mkClass("app.Finder", "Finder", [], [fn]);
+		cls.typeId = 863;
+		var prog = mkProgram([mkMod("app.Node", [IDClass(nodeCls)]), mkMod("app.Finder", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Finder.swift");
+		assert(code != null && contains(code, "return _pipe_first") && !contains(code, "return _pipe_first!"), "optional block IIFE does not force-unwrap return: " + Std.string(code));
+	}
+
+	static function testOptionalSortedMapTableFieldAssignmentCoalesces():Void {
+		var mapTy = TClass("runtime.SortedMapTable", [TString, TInt(32)]);
+		var fld = mkField("exceptions", mapTy, IFKVar(false, true), false);
+		var paramVar = mkVar(870, "exceptions", TNull(mapTy));
+		var assign = mkExpr(
+			EBinOp(
+				BOAssign,
+				mkExpr(EField(mkExpr(EConst(ICThis), TClass("app.DictOwner", [])), "exceptions", false), mapTy),
+				mkExpr(ELocal(paramVar), TNull(mapTy))
+			),
+			mapTy
+		);
+		var ctor = mkField("new", TFn([{name: "exceptions", ty: TNull(mapTy), isOptional: true}], TVoid), IFKMethod({
+			args: [paramVar],
+			retTy: TVoid,
+			body: mkExpr(EBlock([assign]), TVoid),
+			span: sp()
+		}), true);
+		var tblCls = mkClass("runtime.SortedMapTable", "SortedMapTable", [], []);
+		tblCls.typeId = 871;
+		var cls = mkClass("app.DictOwner", "DictOwner", [], [fld]);
+		cls.typeId = 872;
+		cls.ctor = ctor;
+		var prog = mkProgram([mkMod("runtime.SortedMapTable", [IDClass(tblCls)]), mkMod("app.DictOwner", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/DictOwner.swift");
+		assert(code != null && contains(code, "self.exceptions = (exceptions ?? SortedMapTable())"), "optional SortedMapTable field assignment coalesces to empty table: " + Std.string(code));
+		assert(code != null && !contains(code, "self.exceptions = exceptions!"), "optional SortedMapTable field assignment avoids force unwrap: " + Std.string(code));
+	}
+
+	static function testClassWithToStringConformsToCustomStringConvertible():Void {
+		var tsFn = mkField("toString", TFn([], TString), IFKMethod({
+			args: [],
+			retTy: TString,
+			body: mkExpr(EReturn(mkExpr(EConst(ICString("span")), TString)), TVoid),
+			span: sp()
+		}), false);
+		var cls = mkClass("app.SpanBox", "SpanBox", [tsFn], []);
+		cls.typeId = 880;
+		var prog = mkProgram([mkMod("app.SpanBox", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/SpanBox.swift");
+		assert(code != null && contains(code, "CustomStringConvertible"), "class with toString conforms to CustomStringConvertible: " + Std.string(code));
+		assert(code != null && contains(code, "public var description: String"), "class with toString emits description property: " + Std.string(code));
+		assert(code != null && contains(code, "String(decoding: toString(), as: UTF16.self)"), "resident description decodes UTF-16 toString: " + Std.string(code));
+	}
+
+	static function testStringSplitEmptySeparatorSplitsUtf16Units():Void {
+		var sVar = mkVar(890, "s", TString);
+		var splitCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(sVar), TString), "split", false), TFn([{name: "delimiter", ty: TString, isOptional: false}], TClass("Array", [TString]))),
+				[mkExpr(EConst(ICString("")), TString)]
+			),
+			TClass("Array", [TString])
+		);
+		var fn = mkField("chars", TFn([{name: "s", ty: TString, isOptional: false}], TClass("Array", [TString])), IFKMethod({
+			args: [sVar],
+			retTy: TClass("Array", [TString]),
+			body: mkExpr(EReturn(splitCall), TVoid),
+			span: sp()
+		}), true);
+		var arrCls = mkClass("Array", "Array", [], []);
+		arrCls.typeId = 889;
+		var cls = mkClass("app.Splitter", "Splitter", [], [fn]);
+		cls.typeId = 891;
+		var prog = mkProgram([mkMod("Array", [IDClass(arrCls)]), mkMod("app.Splitter", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Splitter.swift");
+		assert(code != null && contains(code, "if _sep.isEmpty { return BoringArray(_s.map { [$0] }) }"), "empty-delimiter split emits UTF-16 unit split: " + Std.string(code));
+		assert(code != null && !contains(code, "components(separatedBy:"), "string split avoids Foundation components(separatedBy:): " + Std.string(code));
+	}
+
+	static function testSortedMapBuilderWithDataClassKeyPassesRecordComparator():Void {
+		var startFld = mkField("start", TInt(32), IFKVar(false, true), false);
+		var endFld = mkField("end", TInt(32), IFKVar(false, true), false);
+		var keyCls = mkClass("app.KeyRange", "KeyRange", [startFld, endFld], []);
+		keyCls.typeId = 892;
+		keyCls.metaFlags = DeclMetaFlags.DATA_CLASS;
+		var smtbCls = mkClass("runtime.SortedMapTableBuilder", "SortedMapTableBuilder", [], []);
+		smtbCls.typeId = 894;
+		var stCls = mkClass("runtime.SortedTable", "SortedTable", [], []);
+		stCls.typeId = 895;
+		var keyTy = TClass("app.KeyRange", []);
+		var builderTy = TClass("runtime.SortedMapTableBuilder", [keyTy, TInt(32)]);
+		var builderCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("runtime.SortedTable"), TClass("runtime.SortedTable", [])), "mapBuilder", true), TFn([], builderTy)),
+				[]
+			),
+			builderTy
+		);
+		var fn = mkField("makeBuilder", TFn([], builderTy), IFKMethod({
+			args: [],
+			retTy: builderTy,
+			body: mkExpr(EReturn(builderCall), TVoid),
+			span: sp()
+		}), true);
+		var ownerCls = mkClass("app.RangeIndex", "RangeIndex", [], [fn]);
+		ownerCls.typeId = 893;
+		var prog = mkProgram([
+			mkMod("runtime.SortedMapTableBuilder", [IDClass(smtbCls)]),
+			mkMod("runtime.SortedTable", [IDClass(stCls)]),
+			mkMod("app.KeyRange", [IDClass(keyCls)]),
+			mkMod("app.RangeIndex", [IDClass(ownerCls)])
+		]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/RangeIndex.swift");
+		assert(code != null && contains(code, "SortedMapTableBuilder<KeyRange, Int32>(compareRecord_3_app_8_KeyRange)"), "data class key passes generated compareRecord comparator: " + Std.string(code));
+	}
+
+	static function testOptionalSwitchIifeReturnPreservesOptionality():Void {
+		var optStr = TNull(TString);
+		var v = mkVar(700, "maybeVal", optStr);
+		var sw = mkExpr(
+			ESwitch(
+				mkExpr(EConst(ICInt(0)), TInt(32)),
+				[{values: [mkExpr(EConst(ICInt(0)), TInt(32))], body: mkExpr(EBlock([
+					mkExpr(EVar(v, mkExpr(EConst(ICNull), optStr)), TVoid),
+					mkExpr(ELocal(v), optStr)
+				]), optStr), span: sp()}],
+				mkExpr(EConst(ICNull), optStr),
+				true
+			),
+			optStr
+		);
+		var consumer = mkField("consume", TFn([{name: "s", ty: optStr, isOptional: false}], TBool), IFKMethod({
+			args: [mkVar(701, "s", optStr)],
+			retTy: TBool,
+			body: mkExpr(EReturn(mkExpr(EConst(ICBool(true)), TBool)), TVoid),
+			span: sp()
+		}), true);
+		var caller = mkField("run", TFn([], TBool), IFKMethod({
+			args: [],
+			retTy: TBool,
+			body: mkExpr(EBlock([
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("app.OptSwitch"), TClass("app.OptSwitch", [])), "consume", true), TFn([{name: "s", ty: optStr, isOptional: false}], TBool)), [sw]), TBool),
+				mkExpr(EReturn(mkExpr(EConst(ICBool(true)), TBool)), TVoid)
+			]), TVoid),
+			span: sp()
+		}), true);
+		var cls = mkClass("app.OptSwitch", "OptSwitch", [], [consumer, caller]);
+		cls.typeId = 896;
+		var prog = mkProgram([mkMod("app.OptSwitch", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/OptSwitch.swift");
+		assert(code != null && contains(code, "return maybeVal\n") && !contains(code, "return maybeVal!"), "optional switch IIFE preserves optional return without force-unwrap: " + Std.string(code));
+	}
+
+	static function testInt32ArithmeticUsesWrappingOperators():Void {
+		var a = mkVar(710, "a", TInt(32));
+		var b = mkVar(711, "b", TInt(32));
+		var sum = mkExpr(EBinOp(BOAdd, mkExpr(ELocal(a), TInt(32)), mkExpr(EBinOp(BOMul, mkExpr(ELocal(b), TInt(32)), mkExpr(EConst(ICInt(16777216)), TInt(32))), TInt(32))), TInt(32));
+		var diff = mkExpr(EBinOp(BOSub, mkExpr(ELocal(a), TInt(32)), mkExpr(ELocal(b), TInt(32))), TInt(32));
+		var fn1 = mkField("pack", TFn([{name: "a", ty: TInt(32), isOptional: false}, {name: "b", ty: TInt(32), isOptional: false}], TInt(32)), IFKMethod({
+			args: [a, b],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(sum), TVoid),
+			span: sp()
+		}), true);
+		var fn2 = mkField("sub", TFn([{name: "a", ty: TInt(32), isOptional: false}, {name: "b", ty: TInt(32), isOptional: false}], TInt(32)), IFKMethod({
+			args: [a, b],
+			retTy: TInt(32),
+			body: mkExpr(EReturn(diff), TVoid),
+			span: sp()
+		}), true);
+		var cls = mkClass("app.WrapMath", "WrapMath", [], [fn1, fn2]);
+		cls.typeId = 897;
+		var prog = mkProgram([mkMod("app.WrapMath", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/WrapMath.swift");
+		assert(code != null && contains(code, "boringAdd(") && contains(code, "boringMul(") && contains(code, "boringSub("), "Int32 add/sub/mul emit wrapping helpers: " + Std.string(code));
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "return a &+ b") && contains(SwiftRuntime.ARRAY_SOURCE, "return a &- b") && contains(SwiftRuntime.ARRAY_SOURCE, "return a &* b"), "SwiftRuntime defines wrapping Int32 operators");
+	}
+
+	static function testMathMinMaxUseNaNPropagatingHelpers():Void {
+		var a = mkVar(720, "a", TFloat(FRNone));
+		var b = mkVar(721, "b", TFloat(FRNone));
+		var minCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TClass("Math", [])), "min", true), TFn([{name: "a", ty: TFloat(FRNone), isOptional: false}, {name: "b", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone))), [mkExpr(ELocal(a), TFloat(FRNone)), mkExpr(ELocal(b), TFloat(FRNone))]), TFloat(FRNone));
+		var maxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Math"), TClass("Math", [])), "max", true), TFn([{name: "a", ty: TFloat(FRNone), isOptional: false}, {name: "b", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone))), [mkExpr(ELocal(a), TFloat(FRNone)), mkExpr(ELocal(b), TFloat(FRNone))]), TFloat(FRNone));
+		var fn1 = mkField("lo", TFn([{name: "a", ty: TFloat(FRNone), isOptional: false}, {name: "b", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone)), IFKMethod({
+			args: [a, b],
+			retTy: TFloat(FRNone),
+			body: mkExpr(EReturn(minCall), TVoid),
+			span: sp()
+		}), true);
+		var fn2 = mkField("hi", TFn([{name: "a", ty: TFloat(FRNone), isOptional: false}, {name: "b", ty: TFloat(FRNone), isOptional: false}], TFloat(FRNone)), IFKMethod({
+			args: [a, b],
+			retTy: TFloat(FRNone),
+			body: mkExpr(EReturn(maxCall), TVoid),
+			span: sp()
+		}), true);
+		var mathCls = mkClass("Math", "Math", [], []);
+		mathCls.typeId = 898;
+		var cls = mkClass("app.Bounds", "Bounds", [], [fn1, fn2]);
+		cls.typeId = 899;
+		var prog = mkProgram([mkMod("Math", [IDClass(mathCls)]), mkMod("app.Bounds", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Bounds.swift");
+		assert(code != null && contains(code, "boringMathMin(") && contains(code, "boringMathMax("), "Math.min/max emit NaN-propagating helpers: " + Std.string(code));
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "public func boringMathMin(") && contains(SwiftRuntime.ARRAY_SOURCE, "public func boringMathMax("), "SwiftRuntime defines boringMathMin/boringMathMax");
+	}
+
+	static function testStdStringFormatsSpecialFloatsWithHaxeNames():Void {
+		var v = mkVar(730, "v", TFloat(FRNone));
+		var call = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("Std"), TClass("Std", [])), "string", true), TFn([{name: "v", ty: TFloat(FRNone), isOptional: false}], TString)), [mkExpr(ELocal(v), TFloat(FRNone))]), TString);
+		var fn = mkField("fmt", TFn([{name: "v", ty: TFloat(FRNone), isOptional: false}], TString), IFKMethod({
+			args: [v],
+			retTy: TString,
+			body: mkExpr(EReturn(call), TVoid),
+			span: sp()
+		}), true);
+		var stdCls = mkClass("Std", "Std", [], []);
+		stdCls.typeId = 900;
+		var cls = mkClass("app.FloatFmt", "FloatFmt", [], [fn]);
+		cls.typeId = 901;
+		var prog = mkProgram([mkMod("Std", [IDClass(stdCls)]), mkMod("app.FloatFmt", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/FloatFmt.swift");
+		assert(code != null && contains(code, "boringFormatFloat(Double(v))"), "Std.string on Float uses boringFormatFloat: " + Std.string(code));
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "return \"NaN\"") && contains(SwiftRuntime.ARRAY_SOURCE, "\"Infinity\"") && contains(SwiftRuntime.ARRAY_SOURCE, "\"-Infinity\""), "SwiftRuntime boringFormatFloat returns Haxe NaN/Infinity strings");
+	}
+
+	static function testCollectionTypesConformToCustomStringConvertibleAndUtf16Join():Void {
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "extension BoringArray: CustomStringConvertible"), "BoringArray conforms to CustomStringConvertible");
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "extension SortedSetTable: CustomStringConvertible"), "SortedSetTable conforms to CustomStringConvertible");
+		assert(contains(SwiftRuntime.ARRAY_SOURCE, "public func boringJoinUtf16("), "SwiftRuntime defines boringJoinUtf16");
+		var arrTy = TClass("Array", [TString]);
+		var parts = mkVar(740, "parts", arrTy);
+		var sep = mkVar(741, "sep", TString);
+		var joinCall = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(parts), arrTy), "join", false), TFn([{name: "sep", ty: TString, isOptional: false}], TString)), [mkExpr(ELocal(sep), TString)]), TString);
+		var fn = mkField("joinAll", TFn([{name: "parts", ty: arrTy, isOptional: false}, {name: "sep", ty: TString, isOptional: false}], TString), IFKMethod({
+			args: [parts, sep],
+			retTy: TString,
+			body: mkExpr(EReturn(joinCall), TVoid),
+			span: sp()
+		}), true);
+		var arrCls = mkClass("Array", "Array", [], []);
+		arrCls.typeId = 902;
+		var cls = mkClass("app.Joiner", "Joiner", [], [fn]);
+		cls.typeId = 903;
+		var prog = mkProgram([mkMod("Array", [IDClass(arrCls)]), mkMod("app.Joiner", [IDClass(cls)])]);
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "swift", outDir: "out/swift", sourceRoots: []}, []);
+		Pipeline.runToSink(prog, ctx, CommonPasses.orderedPasses(), SwiftCompiler.backend(), sink);
+		var code = sink.get("app/Joiner.swift");
+		assert(code != null && contains(code, "boringJoinUtf16(parts, sep)"), "string array join emits boringJoinUtf16: " + Std.string(code));
 	}
 }

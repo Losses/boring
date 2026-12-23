@@ -34,6 +34,8 @@ import brbr.policy.FloatPrecision;
 import brbr.policy.PolicyQueries;
 import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayOptionality;
 import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPresenceFact;
+import brbr.targets.swift.SwiftComparisonPlan.SwiftComparisonPlanResult;
+import brbr.targets.swift.SwiftComparisonPlan.SwiftComparisonRequest;
 import brbr.targets.swift.SwiftDecl.SwiftExprHooks;
 
 typedef SwiftIntStringEntry = {
@@ -84,6 +86,7 @@ class SwiftExpr {
 	var currentFuncThrows:Bool;
 	var currentFuncReturnsOptional:Bool;
 	var currentFuncReturnType:Null<IrType>;
+	var currentFuncIsResult:Bool;
 	var currentFuncBody:Null<IrExpr>;
 	var valueTypeReceiverId:Int;
 	var valueTypeReceiverName:String;
@@ -130,6 +133,7 @@ class SwiftExpr {
 		this.currentFuncThrows = false;
 		this.currentFuncReturnsOptional = false;
 		this.currentFuncReturnType = null;
+		this.currentFuncIsResult = false;
 		this.currentFuncBody = null;
 		this.valueTypeReceiverId = -1;
 		this.valueTypeReceiverName = "";
@@ -778,6 +782,14 @@ class SwiftExpr {
 			}
 			return [pad + "return " + retText];
 		}
+		if (currentFuncIsResult) {
+			var errCtor = resultCtorCall(value);
+			if (errCtor != null && !errCtor.isOk) {
+				imports.runtime("BoringThrownErr");
+				var origin = currentModule + (currentClass != null ? "." + currentClass.name : "");
+				return [pad + "throw BoringThrownErr(payload: " + expr(errCtor.arg) + ", origin: " + quoteSwiftString(origin) + ")"];
+			}
+		}
 		var retText = coerceToDest(value, currentFuncReturnType, DestinationRole.Return("return"));
 		if (currentFuncReturnType != null && !isOptionalType(currentFuncReturnType) && !StringTools.endsWith(retText, "!") && retText != "nil") {
 			var retOptLocal = switch (unwrapMetaAndCast(value).kind) {
@@ -934,9 +946,12 @@ class SwiftExpr {
 			imports.runtime("boringCapture");
 			return [pad + kw + " " + name + ": " + tyText + " = boringCapture { " + expr(init) + " }"];
 		}
-		var initText = coerceToDest(init, v.ty, DestinationRole.Assignment(name));
+		var destTy = (!isOptionalType(v.ty) && optionalLocalIds.indexOf(v.id) >= 0 && (isSortedMapGetCall(init) || SwiftDecl.paramComparedWithNull(currentFuncBody, v.id)))
+			? TNull(v.ty)
+			: v.ty;
+		var initText = coerceToDest(init, destTy, DestinationRole.Assignment(name));
 		var smValTy = sortedMapArrayValueType(init);
-		if (smValTy != null && SwiftArrayBoundary.isReadOnlyArray(v.ty, view.symtab)) {
+		if (smValTy != null && SwiftArrayBoundary.isReadOnlyArray(v.ty, view.symtab) && !isOptionalType(destTy)) {
 			var isSmGet = isSortedMapGetCall(init);
 			if (isSmGet && !isOptionalType(v.ty) && initText != "nil" && !StringTools.endsWith(initText, "!")) {
 				initText = initText + "!";
@@ -1247,7 +1262,7 @@ class SwiftExpr {
 			startText = "Int32(" + startText + ")";
 		}
 		var out:Array<String> = [];
-		out.push(pad + "for " + name + " in " + startText + "..<" + endText + " {");
+		out.push(pad + "for " + name + " in stride(from: " + startText + ", to: " + endText + ", by: 1) {");
 		appendAll(out, blockBodyLines(body, indentLevel + 1, false));
 		out.push(pad + "}");
 		return out;
@@ -1486,7 +1501,13 @@ class SwiftExpr {
 			case ESwitch(subject, cases, defaultBody, isExhaustive):
 				var isVoidSw = isVoidType(e.ty);
 				var swRetTy = isVoidSw ? null : types.of(e.ty);
-				iife(switchStmtLines(subject, cases, defaultBody, isExhaustive, 1, !isVoidSw), isVoidSw, containsThrowingCall(e), swRetTy);
+				var savedRetTy = currentFuncReturnType;
+				if (!isVoidSw) {
+					currentFuncReturnType = e.ty;
+				}
+				var swLines = switchStmtLines(subject, cases, defaultBody, isExhaustive, 1, !isVoidSw);
+				currentFuncReturnType = savedRetTy;
+				iife(swLines, isVoidSw, containsThrowingCall(e), swRetTy);
 			case ETry(body, catches):
 				iife(tryStmtLines(body, catches, 1), isVoidType(e.ty), false);
 			case EReturn(value):
@@ -1517,6 +1538,8 @@ class SwiftExpr {
 			case ICInt(n):
 				if (isFloatLeafType(e.ty) && e.floatRole == FloatRole.FRValue) {
 					n + ".0";
+				} else if ((n : Float) > 2147483647.0 || (n : Float) < -2147483648.0) {
+					"Int32(bitPattern: " + Std.string(n) + ")";
 				} else {
 					Std.string(n);
 				}
@@ -1611,10 +1634,18 @@ class SwiftExpr {
 				"(" + unwrapOptExpr(lhs) + " ^ " + unwrapOptExpr(rhs) + ")";
 			case BOBoolAnd:
 				var lhsText = boolCondText(lhs);
+				switch (unwrapMeta(lhs).kind) {
+					case EBinOp(BOBoolOr, _, _): lhsText = "(" + lhsText + ")";
+					case _:
+				}
 				var keys:Array<String> = [];
 				collectNullCheckKeys(lhs, true, keys);
 				var pushed = pushNarrowed(keys);
 				var rhsText = boolCondText(rhs);
+				switch (unwrapMeta(rhs).kind) {
+					case EBinOp(BOBoolOr, _, _): rhsText = "(" + rhsText + ")";
+					case _:
+				}
 				popNarrowed(pushed);
 				var andTry = (containsThrowingCall(lhs) || containsThrowingCall(rhs)) ? "try " : "";
 				if (andTry.length > 0) {
@@ -1670,6 +1701,20 @@ class SwiftExpr {
 			}
 			if (isLengthFieldExpr(rhs)) {
 				rText = "Int32(" + rText + ")";
+			}
+			if (isIntType(lhs.ty) && isIntType(rhs.ty)) {
+				if (sym == "+") {
+					imports.runtime("BoringArray");
+					return "boringAdd(" + lText + ", " + rText + ")";
+				}
+				if (sym == "-") {
+					imports.runtime("BoringArray");
+					return "boringSub(" + lText + ", " + rText + ")";
+				}
+				if (sym == "*") {
+					imports.runtime("BoringArray");
+					return "boringMul(" + lText + ", " + rText + ")";
+				}
 			}
 		}
 		return "(" + lText + " " + sym + " " + rText + ")";
@@ -1921,7 +1966,12 @@ class SwiftExpr {
 			case UONot:
 				StringTools.startsWith(target, "try ") ? "!(" + target + ")" : "!" + wrapUnaryOperand(operand, target);
 			case UONeg:
-				StringTools.startsWith(target, "try ") ? "-(" + target + ")" : "-" + wrapUnaryOperand(operand, target);
+				switch (operand.kind) {
+					case EConst(ICInt(n)) if ((n : Float) == 2147483648.0 && !(isFloatLeafType(operand.ty) && operand.floatRole == FloatRole.FRValue)):
+						"Int32.min";
+					case _:
+						StringTools.startsWith(target, "try ") ? "-(" + target + ")" : "-" + wrapUnaryOperand(operand, target);
+				}
 			case UONegBits:
 				StringTools.startsWith(target, "try ") ? "~(" + target + ")" : "~" + wrapUnaryOperand(operand, target);
 			case UOSpread:
@@ -2075,7 +2125,11 @@ class SwiftExpr {
 				switch (IrQueries.follow(whole.ty, view.symtab)) {
 					case TClass(_, params) if (params.length == 2):
 						var _smbValRes = SwiftType.stdResultParams(params[1], view.symtab);
-					return "SortedMapTableBuilder<" + types.of(params[0]) + ", " + types.of(_smbValRes != null ? _smbValRes.ok : params[1]) + ">(" + argTexts.join(", ") + ")";
+						if (argTexts.length == 0) {
+							var _smbCmp = defaultSortedComparatorForKey(params[0]);
+							if (_smbCmp != null) argTexts.push(_smbCmp);
+						}
+						return "SortedMapTableBuilder<" + types.of(params[0]) + ", " + types.of(_smbValRes != null ? _smbValRes.ok : params[1]) + ">(" + argTexts.join(", ") + ")";
 					case _:
 				}
 				return "SortedMapTableBuilder(" + argTexts.join(", ") + ")";
@@ -2216,7 +2270,12 @@ class SwiftExpr {
 								case _: true;
 							};
 							if (ptConcreteNonNull) {
-								t = t + "!";
+								var defText = resolveCalleeParamDefault(callee, i);
+								if (defText != null) {
+									t = "(" + t + " ?? " + defText + ")";
+								} else {
+									t = t + "!";
+								}
 							}
 						}
 					}
@@ -2252,6 +2311,10 @@ class SwiftExpr {
 			switch (IrQueries.follow(whole.ty, view.symtab)) {
 				case TClass(_, params) if (params.length == 2):
 					var _smbValRes = SwiftType.stdResultParams(params[1], view.symtab);
+					if (argTexts.length == 0) {
+						var _smbCmp = defaultSortedComparatorForKey(params[0]);
+						if (_smbCmp != null) argTexts.push(_smbCmp);
+					}
 					return "SortedMapTableBuilder<" + types.of(params[0]) + ", " + types.of(_smbValRes != null ? _smbValRes.ok : params[1]) + ">(" + argTexts.join(", ") + ")";
 				case _:
 			}
@@ -2278,6 +2341,10 @@ class SwiftExpr {
 			switch (IrQueries.follow(whole.ty, view.symtab)) {
 				case TClass(_, params) if (params.length == 2):
 					var _smbValRes = SwiftType.stdResultParams(params[1], view.symtab);
+					if (argTexts.length == 0) {
+						var _smbCmp = defaultSortedComparatorForKey(params[0]);
+						if (_smbCmp != null) argTexts.push(_smbCmp);
+					}
 					return "SortedMapTableBuilder<" + types.of(params[0]) + ", " + types.of(_smbValRes != null ? _smbValRes.ok : params[1]) + ">(" + argTexts.join(", ") + ")";
 				case _:
 			}
@@ -2292,6 +2359,10 @@ class SwiftExpr {
 			}
 			switch (IrQueries.follow(whole.ty, view.symtab)) {
 				case TClass(_, params) if (params.length == 1):
+					if (argTexts.length == 0) {
+						var _ssbCmp = defaultSortedComparatorForKey(params[0]);
+						if (_ssbCmp != null) argTexts.push(_ssbCmp);
+					}
 					return "SortedSetTableBuilder<" + types.of(params[0]) + ">(" + argTexts.join(", ") + ")";
 				case _:
 			}
@@ -2349,7 +2420,8 @@ class SwiftExpr {
 		if (fullName == "String" && fieldName == "fromCharCode" && args.length == 1) {
 			var codeArg = unwrapOptExpr(args[0]);
 			var isFloatCode = exprContainsFloat(args[0]);
-			return "[UInt16(truncatingIfNeeded: " + (isFloatCode ? "Int64(" + codeArg + ")" : codeArg) + ")]";
+			var codeExpr = isFloatCode ? "Int64(" + codeArg + ")" : codeArg;
+			return "({ let _cp = " + codeExpr + "; return _cp <= 0xFFFF ? [UInt16(truncatingIfNeeded: _cp)] : [UInt16(truncatingIfNeeded: 0xD800 + ((_cp - 0x10000) >> 10)), UInt16(truncatingIfNeeded: 0xDC00 + ((_cp - 0x10000) & 0x3FF))] }())";
 		}
 		if (fullName == "haxe.Log" || fullName == "Log") {
 			if (fieldName == "trace" && args.length >= 1) {
@@ -2407,8 +2479,12 @@ class SwiftExpr {
 				case "round" if (args.length == 1): "Int32(round(" + ensureFloatArg(args[0]) + "))";
 				case "sqrt" if (args.length == 1): "sqrt(" + ensureFloatArg(args[0]) + ")";
 				case "pow" if (args.length == 2): "pow(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
-				case "min" if (args.length == 2): "min(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
-				case "max" if (args.length == 2): "max(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
+				case "min" if (args.length == 2):
+					imports.runtime("BoringArray");
+					"boringMathMin(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
+				case "max" if (args.length == 2):
+					imports.runtime("BoringArray");
+					"boringMathMax(" + ensureFloatArg(args[0]) + ", " + ensureFloatArg(args[1]) + ")";
 				case "sin" if (args.length == 1): "sin(" + ensureFloatArg(args[0]) + ")";
 				case "cos" if (args.length == 1): "cos(" + ensureFloatArg(args[0]) + ")";
 				case "tan" if (args.length == 1): "tan(" + ensureFloatArg(args[0]) + ")";
@@ -2667,7 +2743,8 @@ class SwiftExpr {
 							false;
 					};
 					if (isStrArr) {
-						"Array(" + recv + ".map { String(decoding: $0, as: UTF16.self) }.joined(separator: String(decoding: " + expr(args[0]) + ", as: UTF16.self)).utf16)";
+						imports.runtime("BoringArray");
+						"boringJoinUtf16(" + recv + ", " + expr(args[0]) + ")";
 					} else {
 						"Array(" + recv + ".map { String(describing: $0) }.joined(separator: String(decoding: " + expr(args[0]) + ", as: UTF16.self)).utf16)";
 					}
@@ -2716,11 +2793,26 @@ class SwiftExpr {
 				case "substring" if (args.length == 2):
 					"({ let _s = " + recv + "; var _a = max(0, min(_s.count, Int(" + expr(args[0]) + "))); var _b = max(0, min(_s.count, Int(" + expr(args[1]) + "))); if _a > _b { swap(&_a, &_b) }; return Array(_s[_a..<_b]) }())";
 				case "split" if (args.length == 1):
-					imports.foundation();
 					imports.runtime(SwiftRuntime.ARRAY_CLASS);
-					"BoringArray(String(decoding: " + recv + ", as: UTF16.self).components(separatedBy: String(decoding: " + expr(args[0]) + ", as: UTF16.self)).map { Array($0.utf16) })";
+					"({ () -> BoringArray<[UInt16]> in let _s = " + recv + "; let _sep = " + expr(args[0]) + "; if _sep.isEmpty { return BoringArray(_s.map { [$0] }) }; var _out: [[UInt16]] = []; var _start = 0; var _i = 0; while _i + _sep.count <= _s.count { var _ok = true; for _j in 0..<_sep.count { if _s[_i + _j] != _sep[_j] { _ok = false; break } }; if _ok { _out.append(Array(_s[_start..<_i])); _i += _sep.count; _start = _i } else { _i += 1 } }; _out.append(Array(_s[_start...])); return BoringArray(_out) }())";
 				case _: null;
 			};
+		}
+		return null;
+	}
+
+	function defaultSortedComparatorForKey(keyTy:IrType):Null<String> {
+		var resolved = IrQueries.follow(keyTy, view.symtab);
+		switch (resolved) {
+			case TClass(fullName, params) if (params.length == 0):
+				var cls = view.symtab.findClass(fullName);
+				if (cls != null && IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+					return switch (SwiftComparisonPlan.selectSchema(cls, SwiftComparisonRequest.SortedKey, view.symtab)) {
+						case SwiftComparisonPlanResult.SwiftComparisonPlanReady(plan): plan.name;
+						case _: null;
+					};
+				}
+			case _:
 		}
 		return null;
 	}
@@ -2757,7 +2849,8 @@ class SwiftExpr {
 			};
 			if (kParams.length == 2) {
 				var _smbKValRes = SwiftType.stdResultParams(kParams[1], view.symtab);
-				return "SortedMapTableBuilder<" + types.of(kParams[0]) + ", " + types.of(_smbKValRes != null ? _smbKValRes.ok : kParams[1]) + ">()";
+				var _smbKCmp = defaultSortedComparatorForKey(kParams[0]);
+				return "SortedMapTableBuilder<" + types.of(kParams[0]) + ", " + types.of(_smbKValRes != null ? _smbKValRes.ok : kParams[1]) + ">(" + (_smbKCmp != null ? _smbKCmp : "") + ")";
 			}
 			return "SortedMapTableBuilder()";
 		}
@@ -2925,8 +3018,10 @@ class SwiftExpr {
 		var resultRet = SwiftType.stdResultParams(func.retTy, view.symtab);
 		var savedThrows = currentFuncThrows;
 		var savedRet = currentFuncReturnType;
+		var savedIsResult = currentFuncIsResult;
 		currentFuncThrows = resultRet != null || (func.body != null && containsThrowingCall(func.body));
 		currentFuncReturnType = func.retTy;
+		currentFuncIsResult = resultRet != null;
 
 		var params:Array<String> = [];
 		var i = 0;
@@ -2947,6 +3042,7 @@ class SwiftExpr {
 
 		currentFuncThrows = savedThrows;
 		currentFuncReturnType = savedRet;
+		currentFuncIsResult = savedIsResult;
 
 		if (bodyLines.length == 0) {
 			return header + " }";
@@ -2960,8 +3056,10 @@ class SwiftExpr {
 	function functionExprNonThrowing(func:IrFunc):String {
 		var savedThrows = currentFuncThrows;
 		var savedRet = currentFuncReturnType;
+		var savedIsResult = currentFuncIsResult;
 		currentFuncThrows = true;
 		currentFuncReturnType = func.retTy;
+		currentFuncIsResult = false;
 
 		var params:Array<String> = [];
 		var i = 0;
@@ -2981,6 +3079,7 @@ class SwiftExpr {
 
 		currentFuncThrows = savedThrows;
 		currentFuncReturnType = savedRet;
+		currentFuncIsResult = savedIsResult;
 
 		if (bodyLines.length == 0) {
 			return header + " }";
@@ -3046,7 +3145,10 @@ class SwiftExpr {
 				if (isBuilderReturn) {
 					out.push(indent(1) + "return " + expr(s) + ".build()");
 				} else {
+					var savedRetTy = currentFuncReturnType;
+					currentFuncReturnType = whole.ty;
 					appendAll(out, returnStmtLines(s, 1));
+					currentFuncReturnType = savedRetTy;
 				}
 			} else {
 				appendAll(out, stmtLines(s, 1));
@@ -3358,7 +3460,7 @@ class SwiftExpr {
 				if (isIntLiteralExpr(startExpr) && isIntLiteralExpr(endExpr) && !StringTools.startsWith(startText, "Int32(")) {
 					startText = "Int32(" + startText + ")";
 				}
-				var out:Array<String> = [pad + "for " + name + " in " + startText + "..<" + endText + " {"];
+				var out:Array<String> = [pad + "for " + name + " in stride(from: " + startText + ", to: " + endText + ", by: 1) {"];
 				appendAll(out, arrayComprehensionLines(body, compName, elemTy, indentLevel + 1));
 				out.push(pad + "}");
 				out;
@@ -3765,17 +3867,30 @@ class SwiftExpr {
 			return text;
 		}
 		if (isOptionalType(arg.ty)) {
+			var unwrapped = IrQueries.unwrapNull(arg.ty, view.symtab);
 			var nnKey:Null<String> = nonNullKeyOf(arg);
 			if (nnKey != null && narrowedNonNullKeys.indexOf(nnKey) >= 0) {
-				if (isStringType(IrQueries.unwrapNull(arg.ty, view.symtab))) {
+				if (isStringType(unwrapped)) {
 					return text;
+				}
+				if (isFloatLeafType(unwrapped)) {
+					imports.runtime("BoringArray");
+					return "Array(boringFormatFloat(Double(" + text + ")).utf16)";
 				}
 				return "Array(String(describing: " + text + ").utf16)";
 			}
-			if (isStringType(IrQueries.unwrapNull(arg.ty, view.symtab))) {
+			if (isStringType(unwrapped)) {
 				return "(" + text + " ?? Array(\"null\".utf16))";
 			}
+			if (isFloatLeafType(unwrapped)) {
+				imports.runtime("BoringArray");
+				return "Array((" + text + ".map { boringFormatFloat(Double($0)) } ?? \"null\").utf16)";
+			}
 			return "Array((" + text + ".map { String(describing: $0) } ?? \"null\").utf16)";
+		}
+		if (isFloatLeafType(arg.ty)) {
+			imports.runtime("BoringArray");
+			return "Array(boringFormatFloat(Double(" + text + ")).utf16)";
 		}
 		return "Array(String(describing: " + text + ").utf16)";
 	}
@@ -4479,10 +4594,23 @@ class SwiftExpr {
 		if (!isOptionalType(destTy) && (isOptionalExpr(value) || valIsOptLocal) && rendered != "nil" && !StringTools.endsWith(rendered, "!")) {
 			var srcUnwrapped = unwrapNullPreservingTypedef(value.ty);
 			if ((srcUnwrapped != null && types.of(srcUnwrapped) == types.of(destTy)) || (valIsOptLocal && types.of(value.ty) == types.of(destTy))) {
+				if (isSortedMapTableType(destTy)) {
+					return "(" + rendered + " ?? SortedMapTable())";
+				}
 				return rendered + "!";
 			}
 		}
 		return rendered;
+	}
+
+	function isSortedMapTableType(t:Null<IrType>):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(IrQueries.unwrapNull(t, view.symtab), view.symtab)) {
+			case TClass("runtime.SortedMapTable", _) | TClass("SortedMapTable", _): true;
+			case _: false;
+		};
 	}
 
 	function unwrapNullPreservingTypedef(t:Null<IrType>):Null<IrType> {
@@ -4745,6 +4873,41 @@ class SwiftExpr {
 		};
 	}
 
+	function resolveCalleeParamDefault(callee:IrExpr, argIndex:Int):Null<String> {
+		var pass = brbr.passes.DefaultArgPass.lastPass;
+		if (pass == null) {
+			return null;
+		}
+		var targetInfo:Null<{cls:String, field:String}> = switch (callee.kind) {
+			case EField(target, fieldName, true):
+				switch (target.kind) {
+					case ETypeExpr(fullName): {cls: fullName, field: fieldName};
+					case _: null;
+				}
+			case EField(target, fieldName, false):
+				switch (IrQueries.follow(IrQueries.unwrapNull(target.ty, view.symtab), view.symtab)) {
+					case TClass(fullName, _): {cls: fullName, field: fieldName};
+					case _: null;
+				}
+			case _: null;
+		};
+		if (targetInfo == null) {
+			return null;
+		}
+		var defaults = pass.findDefaults(targetInfo.cls, targetInfo.field);
+		if (defaults == null || argIndex < 0 || argIndex >= defaults.length) {
+			return null;
+		}
+		var dv = defaults[argIndex];
+		if (dv == null) {
+			return null;
+		}
+		return switch (dv) {
+			case DAVNull: null;
+			case _: SwiftParameterPlan.defaultValueText(dv, types.of);
+		};
+	}
+
 	function resolveCalleeParamTypes(callee:IrExpr):Array<IrType> {
 		var fnParamTypes:Array<IrType> = switch (IrQueries.follow(callee.ty, view.symtab)) {
 			case TFn(args, _):
@@ -4837,6 +5000,7 @@ class SwiftExpr {
 		this.currentModule = moduleOf(cls.fullName);
 		this.currentFieldName = fieldName;
 		this.currentFuncReturnType = func.retTy;
+		this.currentFuncIsResult = SwiftType.stdResultParams(func.retTy, view.symtab) != null;
 		this.currentFuncBody = func.body;
 		this.currentFuncReturnsOptional = isOptionalType(func.retTy);
 		this.currentFuncThrows = fallibility.isThrowing(currentModule, cls.name, fieldName, false)
