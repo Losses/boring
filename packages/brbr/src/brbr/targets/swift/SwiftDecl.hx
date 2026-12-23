@@ -1207,6 +1207,9 @@ class SwiftDecl {
 				case _: "";
 			};
 			var paramTypeText = types.of(decision.parameterType);
+			if (SwiftArrayBoundary.isReadOnlyArray(decision.parameterType, view.symtab) || StringTools.startsWith(paramTypeText, "ReadOnlyArray<")) {
+				imports.runtime("ReadOnlyArray");
+			}
 			if (!StringTools.endsWith(paramTypeText, "?") && paramTypeText != "Any" && f.func.body != null && paramComparedWithNull(f.func.body, a.id)) {
 				paramTypeText = paramTypeText + "?";
 			}

@@ -9,10 +9,11 @@ const root = `${import.meta.dir}/../..`;
 const out = Bun.env.BORING_SWIFT_OWNERSHIP_OUT ?? `${root}/out/swift-ownership-check/test-${crypto.randomUUID()}`;
 
 function compileOwn(outDir: string, testOutDir: string, excludes?: string[]) {
+  const allExcludes = excludes ? [...excludes, "OutNegative"] : ["OutNegative"];
   return compileWithBrbr({
     sourceRoots: [`${root}/samples`, `${root}/tests/swift-pointer-check`, `${root}/tests/swift-ownership-check`],
-    packages: ["own"],
-    excludes,
+    packages: ["own", "ptr"],
+    excludes: allExcludes,
     target: "swift",
     outDir,
     defines: [
