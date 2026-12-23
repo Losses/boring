@@ -3191,8 +3191,23 @@ class RustDecl {
 		};
 	}
 
+	static function isScalarConstLiteralExpr(e:IrExpr):Bool {
+		return switch (stripParensAndMeta(e).kind) {
+			case EConst(ICInt(_) | ICFloat(_) | ICBool(_)): true;
+			case EUnOp(UONeg, false, inner):
+				switch (stripParensAndMeta(inner).kind) {
+					case EConst(ICInt(_) | ICFloat(_)): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
 	public function isRustConstSafeStaticVar(v:IrField):Bool {
-		if (!isConstVar(v) || v.init == null) {
+		if (v.init == null) {
+			return false;
+		}
+		if (!isConstVar(v) && !(v.isInline && isScalarConstLiteralExpr(v.init))) {
 			return false;
 		}
 		if (isConstructionExpr(v.init)) {
