@@ -1620,10 +1620,10 @@ class SwiftExpr {
 				}
 				var arrText = expr(target);
 				var unwrappedArrTarget = unwrapMeta(target);
-				var arrOpt = isOptionalType(target.ty) || switch (unwrappedArrTarget.kind) {
+				var arrOpt = !isIfLetShadowed(unwrappedArrTarget) && (isOptionalType(target.ty) || switch (unwrappedArrTarget.kind) {
 					case ELocal(v): optionalLocalIds.indexOf(v.id) >= 0;
 					case _: false;
-				};
+				});
 				if (arrOpt && !StringTools.endsWith(arrText, "!")) {
 					arrText = arrText + "!";
 				}
@@ -5686,6 +5686,34 @@ class SwiftExpr {
 		}
 	}
 
+	function isMutationThroughReferenceType(lhs:IrExpr):Bool {
+		var cur = SwiftInoutParams.stripWrap(lhs);
+		return switch (cur.kind) {
+			case ELocal(_):
+				false;
+			case EArray(arr, _):
+				var t = IrQueries.follow(IrQueries.unwrapNull(arr.ty, view.symtab), view.symtab);
+				switch (t) {
+					case TClass("Array" | "std.Array", _): true;
+					case _: isMutationThroughReferenceType(arr);
+				};
+			case EField(subj, _, _):
+				var t = IrQueries.follow(IrQueries.unwrapNull(subj.ty, view.symtab), view.symtab);
+				switch (t) {
+					case TClass(fullName, _):
+						if (fullName == "Array" || fullName == "std.Array") {
+							true;
+						} else {
+							var cls = view.symtab.findClass(fullName);
+							(cls != null && !SwiftType.isValueTypeClass(cls)) || isMutationThroughReferenceType(subj);
+						}
+					case _: isMutationThroughReferenceType(subj);
+				};
+			case _:
+				false;
+		};
+	}
+
 	function scanExprUsage(e:IrExpr, trackMutations:Bool):Void {
 		switch (e.kind) {
 			case ELocal(v):
@@ -5693,7 +5721,7 @@ class SwiftExpr {
 			case EBinOp(BOAssign, lhs, rhs) | EBinOp(BOAssignOp(_), lhs, rhs):
 				if (trackMutations) {
 					var root = SwiftInoutParams.rootLocal(lhs);
-					if (root != null && mutatedVarIds.indexOf(root.id) < 0) {
+					if (root != null && !isMutationThroughReferenceType(lhs) && mutatedVarIds.indexOf(root.id) < 0) {
 						mutatedVarIds.push(root.id);
 					}
 				}
@@ -5702,7 +5730,7 @@ class SwiftExpr {
 			case EUnOp(UOIncrement | UODecrement, _, operand):
 				if (trackMutations) {
 					var root = SwiftInoutParams.rootLocal(operand);
-					if (root != null && mutatedVarIds.indexOf(root.id) < 0) {
+					if (root != null && !isMutationThroughReferenceType(operand) && mutatedVarIds.indexOf(root.id) < 0) {
 						mutatedVarIds.push(root.id);
 					}
 				}

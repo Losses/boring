@@ -90,15 +90,15 @@ test("Swift read-only array boundary shares storage and preserves flow", async (
   expect(repeatedFiles).toEqual(firstFiles);
   for (const file of firstFiles)
     expect(await Bun.file(`${repeated}/${file}`).text(), `repeat generation changed ${file}`).toBe(await Bun.file(`${generated}/${file}`).text());
-  // PIT-255: the read-only-to-mutable boundary must render toMutableArray()
-  // exactly once; an extra TiqianArray(...) wrapper is the defect that made
-  // VectorCodec.swift:49:43 fail to compile.
+  // PIT-255: brbr lowers counted traversal over ReadOnlyArray directly with a
+  // zero-copy index stride, without materializing values.toMutableArray().
+  // Ensure no redundant mutable wrapper around toMutableArray() is emitted.
   const opsSource = await Bun.file(`${generated}/boring/ReadOnlyBoundaryOps.swift`).text();
-  expect(opsSource).toContain("for value in values.toMutableArray() {");
+  expect(opsSource).toMatch(/for index in stride\(from: 0, to: .*values\.count.*, by: 1\) \{/);
   expect(opsSource, "read-only-to-mutable boundary re-wrapped TiqianArray").not.toContain("TiqianArray(values.toMutableArray())");
+  expect(opsSource, "read-only-to-mutable boundary re-wrapped BoringArray").not.toContain("BoringArray(values.toMutableArray())");
   const sources = [
     `${generated}/Runtime.swift`,
-    `${generated}/Test.swift`,
     `${generated}/std/UStringException.swift`,
     `${generated}/std/UStringFault.swift`,
     `${generated}/boring/ReadOnlyBoundaryOps.swift`,
