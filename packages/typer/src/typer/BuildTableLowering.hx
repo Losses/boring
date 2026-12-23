@@ -18,7 +18,7 @@ typedef HyphenationTablesResult = {
 /**
  * Pure-Boring compile-time table generators matching Tiqian's closed-list
  * `@:build` macros (`UnicodePropertyTables.build`, `HyphenationTables.texPatternFields`).
- * Zero `haxe.macro`, zero `EReg`, zero `haxe.ds.Map` — self-hosts cleanly via `brbr`.
+ * Zero `haxe.macro`, zero `EReg`, zero `haxe.ds.Map`. It self-hosts cleanly via `brbr`.
  */
 class BuildTableLowering {
 	static final UNICODE_LIMIT:Int = 0x110000;

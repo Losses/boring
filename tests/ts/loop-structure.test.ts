@@ -331,7 +331,7 @@ async function scanTree(tree: SourceTree): Promise<LoopHit[]> {
           continue;
         }
         // u_string::parse_i32(...).map(|v| v as u32) is an Option::map scalar
-        // conversion, not collection iteration.
+        // conversion (excluding collection iteration).
         if (tree.label === "reference/rust/gen" && loop.body.includes(".map(|v| v as u32)")) {
           continue;
         }
