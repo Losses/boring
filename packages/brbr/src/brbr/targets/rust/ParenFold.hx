@@ -142,6 +142,9 @@ class ParenFold {
 								|| nextChar == "%" || nextChar == "=" || nextChar == "!" || nextChar == "&"
 								|| nextChar == "|" || nextChar == "^");
 						if (!(k < text.length && text.charAt(k) == "(")
+							&& !StringTools.startsWith(ltrimInner, "||")
+							&& !StringTools.startsWith(ltrimInner, "move ||")
+							&& !StringTools.startsWith(ltrimInner, "|")
 							&& !(k < text.length && text.charAt(k) == ".")
 							&& !(k < text.length && (text.substr(k, 3) == "as " || text.charAt(k) == "<" || text.charAt(k) == ">"))
 							&& !matchBeforeBinOp

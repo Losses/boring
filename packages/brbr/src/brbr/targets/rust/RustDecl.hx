@@ -632,12 +632,34 @@ class RustDecl {
 		return out.toString();
 	}
 
+	public static function signedI32Literal(v:Int):String {
+		var intStr = Std.string(v);
+		if (intStr.length == 10 && intStr.charAt(0) != "-" && intStr > "2147483647") {
+			var wrapped = Std.parseFloat(intStr) - 4294967296.0;
+			return Std.string(Std.int(wrapped));
+		}
+		if (intStr.length == 11 && intStr.charAt(0) == "-" && intStr > "-2147483648") {
+			var wrapped = Std.parseFloat(intStr) + 4294967296.0;
+			return Std.string(Std.int(wrapped));
+		}
+		return intStr;
+	}
+
 	function constValFloatInit(init:IrExpr, fieldType:IrType):String {
 		var stripped = stripParensAndMeta(init);
 		var isFloatField = RustType.isDirectFloatType(fieldType);
 		return switch (stripped.kind) {
 			case EConst(ICInt(v)):
-				isFloatField ? Std.string(v) + ".0" : Std.string(v);
+				if (isFloatField) {
+					Std.string(v) + ".0";
+				} else {
+					var targetRustTy = types.of(fieldType);
+					if (targetRustTy == "u32" || targetRustTy == "u64" || targetRustTy == "usize" || targetRustTy == "i64" || targetRustTy == "isize") {
+						Std.string(v);
+					} else {
+						signedI32Literal(v);
+					}
+				}
 			case EConst(ICFloat(s)):
 				normalizeFloatLiteral(s);
 			case EConst(ICBool(b)):

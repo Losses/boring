@@ -3144,10 +3144,13 @@ class RustExpr {
 				var intStr = Std.string(v);
 				if (isFloatType(ty)) {
 					intStr + ".0";
-				} else if (intStr.length == 10 && intStr.charAt(0) != "-" && intStr > "2147483647") {
-					Std.string(v | 0);
 				} else {
-					intStr;
+					var targetRustTy = types.of(ty);
+					if (targetRustTy == "u32" || targetRustTy == "u64" || targetRustTy == "usize" || targetRustTy == "i64" || targetRustTy == "isize") {
+						intStr;
+					} else {
+						RustDecl.signedI32Literal(v);
+					}
 				}
 			case ICFloat(s):
 				normalizeFloatLiteral(s);
@@ -4164,6 +4167,13 @@ class RustExpr {
 									}
 									return "({ let __g = " + staticName + ".lock().unwrap_or_else(|e| e.into_inner()).clone(); __g })";
 								case IFKMethod(_):
+									if (IrView.hasMeta(sf.meta, ":topLevel") || IrView.hasMeta(sf.meta, ":free")) {
+										var modName = types.moduleOf(fullName);
+										if (modName.length > 0 && modName != imports.selfModule) {
+											imports.requireType(modName, snake);
+										}
+										return snake;
+									}
 							}
 						}
 					}
@@ -4888,11 +4898,20 @@ class RustExpr {
 				}
 				if (resolvedStaticCls != null) {
 					var sMod = types.moduleOf(resolvedStaticCls.fullName);
+					var sSnake = RustImports.toSnakeCase(methodName);
+					var isTopLevel = resolvedField != null && (IrView.hasMeta(resolvedField.meta, ":topLevel") || IrView.hasMeta(resolvedField.meta, ":free"));
+					if (isTopLevel) {
+						if (sMod.length > 0 && sMod != imports.selfModule) {
+							imports.requireType(sMod, sSnake);
+						}
+						var sArgTexts = emitCallArgsForFunc(args, resolvedFn, true, resolvedCls, resolvedField);
+						return sSnake + "(" + sArgTexts.join(", ") + ")";
+					}
 					if (sMod.length > 0 && sMod != imports.selfModule) {
 						imports.requireType(sMod, resolvedStaticCls.name);
 					}
 					var sArgTexts = emitCallArgsForFunc(args, resolvedFn, true, resolvedCls, resolvedField);
-					return RustImports.declarationName(sMod, resolvedStaticCls.name) + "::" + RustImports.toSnakeCase(methodName) + "(" + sArgTexts.join(", ") + ")";
+					return RustImports.declarationName(sMod, resolvedStaticCls.name) + "::" + sSnake + "(" + sArgTexts.join(", ") + ")";
 				}
 				if (isStatic && methodName == "trace" && args.length >= 1) {
 					var isLogRecv = switch (stripWrap(target).kind) {
