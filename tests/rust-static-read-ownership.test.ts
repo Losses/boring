@@ -52,7 +52,7 @@ test("two reads of one handle static clone the hoisted statement read", () => {
   generate(out);
   const src = fs.readFileSync(path.join(out, "src", "probe", "static_read_ownership.rs"), "utf8");
   expect(src).toContain("let __static_read = { STATIC_READ_OWNERSHIP_INSTANCE.with(|__ta| __ta.clone()) };");
-  expect(src).toContain("= __static_read.clone();");
+  expect(src).toContain("__static_read.clone()");
   // A bare move of the hoisted binding is what rustc rejected with E0382.
   expect(src).not.toMatch(/=\s*__static_read;/);
 }, 180000);

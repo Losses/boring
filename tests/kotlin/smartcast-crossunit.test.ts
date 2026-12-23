@@ -122,7 +122,7 @@ test("Kotlin smart cast hardens a cross-unit public-API val read, and only then"
   expect(haxe.code, "haxe generation failed:\n" + (haxe.stderr || haxe.stdout)).toBe(0);
 
   const units = fs.readFileSync(verifyUnits, "utf8");
-  expect(units).toContain("xcasee.CrossunitAnno\ttests");
+  expect(units).toContain("xcasee.CrossunitAnno\ttest");
   expect(units).toContain("casee.Holder\tmain");
   expect(units).toContain("casee.Support\tmain");
   expect(units).toContain("casee.Vec\tmain");

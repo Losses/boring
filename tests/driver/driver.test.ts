@@ -614,8 +614,8 @@ test("dependsOn skips provided modules and imports the Rust crate", () => {
   const consumer = run(file, ["gen", "consumer"]);
   if (consumer.code !== 0) throw new Error(consumer.output);
   expect(readFileSync(join(dir, "out", "base", "modules.txt"), "utf8")).toContain("demo.Base");
-  expect(readFileSync(join(dir, "out", "consumer", "gen", "demo", "consumer.rs"), "utf8")).toContain("use base_pkg::demo::base::Base;");
-  expect(readdirSync(join(dir, "out", "consumer", "gen", "demo"))).not.toContain("base.rs");
+  expect(readFileSync(join(dir, "out", "consumer", "gen", "src", "demo", "consumer.rs"), "utf8")).toContain("use base_pkg::demo::base::Base;");
+  expect(readdirSync(join(dir, "out", "consumer", "gen", "src", "demo"))).not.toContain("base.rs");
 }, 30000);
 
 test("dependsOn skips provided modules on the Kotlin target", () => {

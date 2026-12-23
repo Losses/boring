@@ -229,9 +229,9 @@ describe("value wrapper generated trees", () => {
       expect(swift).toContain("public static func fromString(_ value: [UInt16]) throws -> StaticFace {");
       expect(swift).toContain("public func validate() throws -> StaticFace {");
       const dart = fs.readFileSync(path.join(sourceRoot, "dart/lib/mutation/static_face.dart"), "utf8");
-      expect(dart).toContain("static StaticFace of(String value) {");
-      expect(dart).toContain("static StaticFace fromString(String value) {");
-      expect(dart).toContain("StaticFace validate() {");
+      expect(dart).toContain("static runtime.BoringResult<StaticFace, BlankFaceError> of(String value) {");
+      expect(dart).toContain("static runtime.BoringResult<StaticFace, BlankFaceError> fromString(String value) {");
+      expect(dart).toContain("runtime.BoringResult<StaticFace, BlankFaceError> validate() {");
       expect(read("reference/swift/gen/boring/StaticStateOps.swift")).toContain("public static func install(_ value: [UInt16]) -> Void {");
     } finally {
       fs.rmSync(sourceRoot, { recursive: true, force: true });
