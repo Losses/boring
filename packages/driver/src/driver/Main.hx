@@ -874,7 +874,11 @@ class Main {
             }
             // The TypeScript and Rust compilers write the authoritative module
             // names (they know declaration case); other targets keep the scan.
-            if (bundle.target != "ts" && bundle.target != "rust" && bundle.target != "dart") writeModuleManifest(project, bundle, generated);
+            // On brbr targets, fall back to scanning when no manifest was emitted.
+            if ((bundle.target != "ts" && bundle.target != "rust" && bundle.target != "dart")
+                || (Plan.isBrbrTarget(bundle.target) && !exists(moduleManifestPath(project, bundle)))) {
+                writeModuleManifest(project, bundle, generated);
+            }
             final afterGen = bundle.afterGen;
             if (afterGen != null) {
                 final afterFailure = step(project, bundle, pack ? "pack" : "gen", "afterGen", afterGen.command,

@@ -317,6 +317,21 @@ class Plan {
             args.push("-D");
             args.push(define);
         }
+        var haxeIdx = 0;
+        while (haxeIdx < bundle.haxeArgs.length) {
+            final harg = bundle.haxeArgs[haxeIdx];
+            if (harg == "-D" && haxeIdx + 1 < bundle.haxeArgs.length) {
+                args.push("-D");
+                args.push(bundle.haxeArgs[haxeIdx + 1]);
+                haxeIdx += 2;
+                continue;
+            }
+            if (StringTools.startsWith(harg, "-D") && harg.length > 2) {
+                args.push("-D");
+                args.push(harg.substr(2));
+            }
+            haxeIdx += 1;
+        }
         if (bundle.precision == "f32") {
             args.push("-D");
             args.push("float-precision=f32");

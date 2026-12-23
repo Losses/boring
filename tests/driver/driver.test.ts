@@ -568,16 +568,7 @@ test("dependsOn skips provided modules and imports the dependency package", () =
       { id: "base", target: "ts", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/ts/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/ts"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "tscompiler.Compiler.use()",
     "-D", "runtime-import=./runtime", "-D", "runtime-emit=.", "-D", "package-shell=none",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -609,16 +600,7 @@ test("dependsOn skips provided modules and imports the Rust crate", () => {
       { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/rust"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "rustcompiler.Compiler.use()",
     "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -649,16 +631,7 @@ test("dependsOn skips provided modules on the Kotlin target", () => {
       { id: "base", target: "kotlin", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0", mavenGroup: "org.tiqian" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/kotlin/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/kotlin"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "kotlincompiler.Compiler.use()",
     "-D", "kotlin_emit_origins", "-D", "runtime-import=boring.runtime", "-D", "runtime-emit=runtime",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -690,16 +663,7 @@ test("dependsOn skips provided modules and imports the Dart package", () => {
       { id: "base", target: "dart", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/dart/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/dart"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "dartcompiler.Compiler.use()",
     "-D", "runtime-import=@boring/runtime", "-D", "runtime-emit=.",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -731,16 +695,7 @@ test("dependsOn skips provided modules and imports the Swift module", () => {
       { id: "base", target: "swift", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/swift/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/swift"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "swiftcompiler.Compiler.use()",
     "-D", "runtime-import=Runtime", "-D", "runtime-emit=.",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -774,16 +729,7 @@ test("pack writes declared dependencies into the package manifest", () => {
       { id: "base", target: "ts", sourceSet: "base", test: false, compare: false, package: { name: "base", npmName: "base-pkg", version: "1.2.3" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/ts/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/ts"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "tscompiler.Compiler.use()",
     "-D", "runtime-import=./runtime", "-D", "runtime-emit=.",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
@@ -818,16 +764,7 @@ test("gen writes declared Rust dependencies into Cargo.toml", () => {
       { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.2.3" } },
     ],
   });
-  const repo = resolve(".");
   const compilerArgs = [
-    "-lib", "reflaxe",
-    "-cp", join(repo, "packages/compiler"),
-    "-cp", join(repo, "samples"),
-    "-cp", join(repo, "packages/compiler/reflaxe/rust/std-shadow"),
-    "-cp", join(repo, "packages/compiler/reflaxe/rust"),
-    "--macro", 'Intercept.run(["src"])',
-    "--macro", "haxe.macro.Compiler.addGlobalMetadata('boring', '@:build(std.RecordMember.build())')",
-    "--macro", "rustcompiler.Compiler.use()",
     "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
   ];
   const config = JSON.parse(readFileSync(file, "utf8"));
