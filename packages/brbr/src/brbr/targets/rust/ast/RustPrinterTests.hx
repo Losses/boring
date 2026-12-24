@@ -79,7 +79,7 @@ class RustPrinterTests {
 		eq(c, RustPrinterType.printType(CoreAst.neverType()), "!", "never");
 		eq(c, RustPrinterType.printType(CoreAst.nullableType(CoreAst.int32Type())), "Option<i32>", "nullable");
 		eq(c, RustPrinterType.printType(CoreAst.arrayType(CoreAst.int32Type(), false)), "Vec<i32>", "vec");
-		eq(c, RustPrinterType.printType(CoreAst.arrayType(CoreAst.int32Type(), true)), "std::rc::Rc<[i32]>", "readonly vec");
+		eq(c, RustPrinterType.printType(CoreAst.arrayType(CoreAst.int32Type(), true)), "std::sync::Arc<[i32]>", "readonly vec");
 		eq(c, RustPrinterType.printType(CoreAst.resultType(CoreAst.stringType(), CoreAst.int32Type())), "Result<String, i32>", "result");
 		eq(c, RustPrinterType.printType(TTyTuple([])), "()", "empty tuple");
 		eq(c, RustPrinterType.printType(TTyTuple([CoreAst.int32Type()])), "(i32,)", "single tuple");

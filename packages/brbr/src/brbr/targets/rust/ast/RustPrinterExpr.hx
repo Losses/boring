@@ -86,6 +86,7 @@ class RustPrinterExpr {
 	static function isF64Type(ty:TType<RustTyExt>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
+			case TTyFloat(64, _): true;
 			case TTyNamed(_, "f64", _): true;
 			case _: false;
 		};
@@ -117,6 +118,37 @@ class RustPrinterExpr {
 		};
 	}
 
+	static function printIfExpr(
+		cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		thenExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		elseExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):String {
+		var thenStr = printRootExpr(thenExpr);
+		var elseStr = printRootExpr(elseExpr);
+		switch (cond.kind) {
+			case ECall(TCTMethod(recv, "is_some"), []):
+				switch (recv.kind) {
+					case EField(_, _) | EIdent(_):
+						var recvStr = printExpr(recv, PSReceiver, POPostfix, null);
+						if (StringTools.endsWith(recvStr, ".clone()")) {
+							recvStr = recvStr.substr(0, recvStr.length - ".clone()".length);
+						}
+						if (thenStr.indexOf(recvStr + ".clone()") >= 0) {
+							var replaced = StringTools.replace(thenStr, recvStr + ".clone()", "__v");
+							return "match " + recvStr + ".clone() { Some(__v) => " + replaced + ", None => " + elseStr + " }";
+						}
+					case _:
+				}
+			case _:
+		}
+		if (thenStr == "None" && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ")) {
+			elseStr = "Some(" + elseStr + ")";
+		} else if (elseStr == "None" && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ")) {
+			thenStr = "Some(" + thenStr + ")";
+		}
+		return "if " + printCondExpr(cond) + " { " + thenStr + " } else { " + elseStr + " }";
+	}
+
 	static function printExprRaw(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
 		return switch (expr.kind) {
 			case ELit(lit):
@@ -133,7 +165,11 @@ class RustPrinterExpr {
 				} else if (qualifier == "Math" && name == "PI") {
 					"std::f64::consts::PI";
 				} else {
-					qualifier + "::" + name;
+					var qIsStr = expr.ty != null && switch (expr.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					qIsStr ? qualifier + "::" + name + ".to_string()" : qualifier + "::" + name;
 				}
 			case EField(recv, name):
 				var prevLV = inLValue;
@@ -165,7 +201,13 @@ class RustPrinterExpr {
 						inLValue = true;
 						var recvStr = printExpr(recv, PSReceiver, POPostfix, null);
 						inLValue = prevLV;
-						if (name == "push_str" && args.length == 1) {
+						var isIntLitRecvFloatArg = (name == "min" || name == "max") && args.length == 1
+							&& (switch (recv.kind) { case ELit(TLInt(_)): true; case _: false; })
+							&& args[0].ty != null
+							&& (switch (args[0].ty) { case TTyFloat(_, _): true; case _: false; });
+						if (isIntLitRecvFloatArg) {
+							"(" + recvStr + " as f64)." + name + "(" + argStrs[0] + ")";
+						} else if (name == "push_str" && args.length == 1) {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
 								case EExt(RERef(_, _)): true;
@@ -173,6 +215,47 @@ class RustPrinterExpr {
 							};
 							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
 							recvStr + ".push_str(" + argStr + ")";
+						} else if ((name == "get" || name == "has" || name == "put" || name == "set" || name == "delete" || name == "contains_key") && args.length >= 1 && recv.ty != null && switch (recv.ty) {
+							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
+							case _: false;
+						}) {
+							var a0 = args[0];
+							var isRef = switch (a0.kind) {
+								case EExt(RERef(_, _)): true;
+								case _: false;
+							};
+							var newArgs = argStrs.copy();
+							if (!isRef) {
+								newArgs[0] = "&(" + argStrs[0] + ")";
+							}
+							recvStr + "." + name + "(" + newArgs.join(", ") + ")";
+						} else if (name == "push" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyScalar(TSString): true; case _: false; }) {
+							var a0 = args[0];
+							var isIntArg = argStrs[0].indexOf("str_char_code_at(") >= 0 || switch (a0.kind) {
+								case ELit(TLInt(_)): true;
+								case _: a0.ty != null && switch (a0.ty) {
+									case TTyScalar(TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+									case _: false;
+								};
+							};
+							var argStr = isIntArg ? "char::from_u32((" + argStrs[0] + ") as u32).unwrap_or('\\0')" : argStrs[0];
+							recvStr + ".push(" + argStr + ")";
+						} else if (name == "push" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyArray(TTyNullable(_), _): true; case _: false; }) {
+							var a0 = args[0];
+							var a0IsOpt = a0.ty != null && switch (a0.ty) {
+								case TTyNullable(_): true;
+								case _: false;
+							};
+							var a0Str = argStrs[0];
+							if (!a0IsOpt && a0Str != "None" && !StringTools.startsWith(a0Str, "Some(")) {
+								a0Str = "Some(" + a0Str + ")";
+							}
+							recvStr + ".push(" + a0Str + ")";
+						} else if (name == "push" && args.length == 1 && switch (args[0].kind) { case EIdent(_): args[0].ty != null && switch (args[0].ty) { case TTyScalar(TSString): true; case _: false; }; case _: false; }) {
+							recvStr + ".push(" + argStrs[0] + ".clone())";
+						} else if (name == "f64" && args.length == 1 && args[0].ty != null && switch (args[0].ty) { case TTyScalar(TSInt32) | TTyNullable(TTyScalar(TSInt32)): true; case _: false; }) {
+							recvStr + ".f64((" + argStrs[0] + ") as f64)";
 						} else {
 							recvStr + "." + name + "(" + joined + ")";
 						}
@@ -181,6 +264,20 @@ class RustPrinterExpr {
 							"crate::boring_rt::str_from_char_code(" + joined + ")";
 						} else if (typeName == "StringTools" && name == "hex") {
 							"crate::boring_rt::string_tools_hex(" + joined + ")";
+						} else if (typeName == "StringTools" && name == "starts_with" && args.length == 2) {
+							"crate::boring_rt::string_tools_starts_with(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
+						} else if (typeName == "StringTools" && name == "ends_with" && args.length == 2) {
+							"crate::boring_rt::string_tools_ends_with(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
+						} else if (typeName == "StringTools" && name == "lpad" && args.length == 3) {
+							"crate::boring_rt::string_tools_lpad(&(" + argStrs[0] + "), &(" + argStrs[1] + "), " + argStrs[2] + ")";
+						} else if (typeName == "StringTools" && name == "ltrim" && args.length == 1) {
+							"crate::boring_rt::string_tools_ltrim(&(" + argStrs[0] + "))";
+						} else if (typeName == "StringTools" && name == "trim" && args.length == 1) {
+							"crate::boring_rt::string_tools_trim(&(" + argStrs[0] + "))";
+						} else if (typeName == "StringTools" && name == "replace" && args.length == 3) {
+							"crate::boring_rt::string_tools_replace(&(" + argStrs[0] + "), &(" + argStrs[1] + "), &(" + argStrs[2] + "))";
+						} else if (typeName == "StringTools" && name == "is_space" && args.length == 2) {
+							"crate::boring_rt::string_tools_is_space(&(" + argStrs[0] + "), " + argStrs[1] + ")";
 						} else if (typeName == "Sha256" && name == "make" && args.length == 1) {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
@@ -189,11 +286,61 @@ class RustPrinterExpr {
 							};
 							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
 							"crate::runtime::sha256::Sha256::make(" + argStr + ")";
+						} else if (typeName == "FPHelper" && (name == "i64_to_double" || name == "i64_to_f32") && args.length == 2) {
+							"crate::runtime::fp_helper::FPHelper::" + name + "((" + argStrs[0] + ") as u32, (" + argStrs[1] + ") as u32)";
+						} else if (typeName == "Test" && name == "ok" && args.length == 1) {
+							"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
+						} else if (typeName == "Test" && name == "equals" && (args.length == 2 || args.length == 3)) {
+							var a0 = args[0];
+							var a1 = args[1];
+							var s0 = argStrs[0];
+							var s1 = argStrs[1];
+							var isOpt0 = a0.ty != null && switch (a0.ty) { case TTyNullable(_): true; case _: false; };
+							var isOpt1 = a1.ty != null && switch (a1.ty) { case TTyNullable(_): true; case _: false; };
+							if (isOpt1 && !isOpt0 && s0 != "None" && !StringTools.startsWith(s0, "Some(")) {
+								s0 = "Some(" + s0 + ")";
+							} else if (isOpt0 && !isOpt1 && s1 != "None" && !StringTools.startsWith(s1, "Some(")) {
+								s1 = "Some(" + s1 + ")";
+							}
+							var isArc0 = a0.ty != null && switch (a0.ty) { case TTyArray(_, true): true; case _: false; };
+							var isArc1 = a1.ty != null && switch (a1.ty) { case TTyArray(_, true): true; case _: false; };
+							if (isArc1 && !isArc0 && StringTools.startsWith(s0, "vec![")) {
+								s0 = "std::sync::Arc::from(" + s0 + ")";
+							} else if (isArc0 && !isArc1 && StringTools.startsWith(s1, "vec![")) {
+								s1 = "std::sync::Arc::from(" + s1 + ")";
+							}
+							if (args.length == 3) {
+								"crate::boring_rt::Test::equals_msg(" + s0 + ", " + s1 + ", " + argStrs[2] + ")";
+							} else {
+								"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
+							}
+						} else if (typeName == "Std" && name == "is_of_type" && args.length == 2) {
+							var a0IsOpt = args[0].ty != null && switch (args[0].ty) {
+								case TTyNullable(_): true;
+								case _: false;
+							};
+							if (a0IsOpt) {
+								"(" + argStrs[0] + ").is_some()";
+							} else {
+								"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
+							}
+						} else if (typeName == "Type" && name == "enum_constructor" && args.length == 1) {
+							"(" + argStrs[0] + ").__enum_constructor()";
+						} else if (typeName == "Type" && name == "all_enums" && args.length == 1) {
+							argStrs[0] + "::__all_enums()";
+						} else if (name == "f32" && args.length == 1 && args[0].ty != null && switch (args[0].ty) { case TTyScalar(TSInt32) | TTyNullable(TTyScalar(TSInt32)): true; case _: false; }) {
+							typeName + "::f32((" + argStrs[0] + ") as f64)";
 						} else {
 							var qual = switch (typeName) {
 								case "Sha256": "crate::runtime::sha256::Sha256";
 								case "FPHelper": "crate::runtime::fp_helper::FPHelper";
 								case "Int64": "crate::boring_rt::Int64";
+								case "Fs": "crate::runtime::fs::Fs";
+								case "HashMap" | "Map": "std::collections::HashMap";
+								case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
+								case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
+								case "UString": "crate::runtime::u_string::UString";
+								case "Test": "crate::boring_rt::Test";
 								case _: typeName;
 							};
 							qual + "::" + name + "(" + joined + ")";
@@ -201,14 +348,21 @@ class RustPrinterExpr {
 					case TCTClosure(callee):
 						printExpr(callee, PSCallee, POPostfix, null) + "(" + joined + ")";
 					case TCTNew(typeName, typeArgs):
+						var qualNew = switch (typeName) {
+							case "HashMap" | "Map": "std::collections::HashMap";
+							case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
+							case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
+							case "Fs": "crate::runtime::fs::Fs";
+							case _: typeName;
+						};
 						if (typeArgs.length == 0) {
-							typeName + "::new(" + joined + ")";
+							qualNew + "::new(" + joined + ")";
 						} else {
 							var tArgs:Array<String> = [];
 							for (ta in typeArgs) {
 								tArgs.push(RustPrinterType.printType(ta));
 							}
-							typeName + "::<" + tArgs.join(", ") + ">::new(" + joined + ")";
+							qualNew + "::<" + tArgs.join(", ") + ">::new(" + joined + ")";
 						}
 				}
 			case EUnary(op, operand):
@@ -228,14 +382,44 @@ class RustPrinterExpr {
 				if (isCmpOrArith) {
 					var leftIsF64 = isF64Type(left.ty);
 					var rightIsF64 = isF64Type(right.ty);
+					var leftIsI32 = left.ty != null && switch (left.ty) {
+						case TTyScalar(TSInt32): true;
+						case _: false;
+					};
+					var rightIsI32 = right.ty != null && switch (right.ty) {
+						case TTyScalar(TSInt32): true;
+						case _: false;
+					};
 					if (leftIsF64 && isIntLit(right)) {
 						rightStr = rightStr + ".0f64";
 					} else if (rightIsF64 && isIntLit(left)) {
 						leftStr = leftStr + ".0f64";
+					} else if (isIntLit(left) && (StringTools.endsWith(rightStr, ".floor()") || StringTools.endsWith(rightStr, ".ceil()") || StringTools.endsWith(rightStr, ".round()"))) {
+						rightStr = "(" + rightStr + ") as i32";
+					} else if (isIntLit(right) && (StringTools.endsWith(leftStr, ".floor()") || StringTools.endsWith(leftStr, ".ceil()") || StringTools.endsWith(leftStr, ".round()"))) {
+						leftStr = "(" + leftStr + ") as i32";
+					} else if (leftIsF64 && rightIsI32) {
+						rightStr = "(" + rightStr + " as f64)";
+					} else if (rightIsF64 && leftIsI32) {
+						leftStr = "(" + leftStr + " as f64)";
+					}
+				}
+				if (op == TBEq || op == TBNotEq) {
+					var leftIsStr = left.ty != null && switch (left.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					var rightIsStr = right.ty != null && switch (right.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					if (leftIsStr && rightIsStr) {
+						leftStr = "(" + leftStr + ").as_str()";
+						rightStr = "(" + rightStr + ").as_str()";
 					}
 				}
 				if (op == TBUShr) {
-					"((" + leftStr + " as u64) >> (" + rightStr + " & 63))";
+					"(((" + leftStr + " as u64) >> (" + rightStr + " & 63)) as i32)";
 				} else {
 					leftStr + " " + printBinOp(op) + " " + rightStr;
 				}
@@ -269,14 +453,7 @@ class RustPrinterExpr {
 					head + "{ " + parts.join(", ") + " }";
 				}
 			case ECond(cond, thenExpr, elseExpr):
-				var thenStr = printRootExpr(thenExpr);
-				var elseStr = printRootExpr(elseExpr);
-				if (thenStr == "None" && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ")) {
-					elseStr = "Some(" + elseStr + ")";
-				} else if (elseStr == "None" && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ")) {
-					thenStr = "Some(" + thenStr + ")";
-				}
-				"if " + printCondExpr(cond) + " { " + thenStr + " } else { " + elseStr + " }";
+				printIfExpr(cond, thenExpr, elseExpr);
 			case ECast(inner, targetType, _castKind):
 				printExpr(inner, PSLeft, POCast, null) + " as " + RustPrinterType.printType(targetType);
 			case ELambda(params, retType, body):
@@ -364,18 +541,32 @@ class RustPrinterExpr {
 				}
 				"match " + printCondExpr(subject) + " { " + parts.join(", ") + " }";
 			case REIfExpr(cond, thenExpr, elseExpr):
-				var thenStr = printRootExpr(thenExpr);
-				var elseStr = printRootExpr(elseExpr);
-				if (thenStr == "None" && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ")) {
-					elseStr = "Some(" + elseStr + ")";
-				} else if (elseStr == "None" && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ")) {
-					thenStr = "Some(" + thenStr + ")";
-				}
-				"if " + printCondExpr(cond) + " { " + thenStr + " } else { " + elseStr + " }";
+				printIfExpr(cond, thenExpr, elseExpr);
 			case REStructLit(typeName, fields, spread):
 				var parts:Array<String> = [];
-				for (f in fields) {
-					parts.push(RustImports.escapeFieldName(f.name) + ": " + printRootExpr(f.value));
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					var vStr = printRootExpr(f.value);
+					switch (f.value.kind) {
+						case EIdent(id) if (isKnownNonCopyType(f.value.ty)):
+							var usedLater = false;
+							var fj = fi + 1;
+							while (fj < fields.length) {
+								var laterStr = printRootExpr(fields[fj].value);
+								if (laterStr.indexOf(id + ".") >= 0 || laterStr.indexOf("(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ",") >= 0) {
+									usedLater = true;
+									break;
+								}
+								fj = fj + 1;
+							}
+							if (usedLater) {
+								vStr = vStr + ".clone()";
+							}
+						case _:
+					}
+					parts.push(RustImports.escapeFieldName(f.name) + ": " + vStr);
+					fi = fi + 1;
 				}
 				if (spread != null) {
 					parts.push(".." + printRootExpr(spread));
@@ -426,6 +617,19 @@ class RustPrinterExpr {
 						"_";
 					} else if (arm.fields.length == 0) {
 						arm.enumName + "::" + arm.variantName;
+					} else if (arm.enumName == "Result" || arm.enumName == "Option") {
+						var tParts:Array<String> = [];
+						for (f in arm.fields) {
+							if (f.name == "..") {
+								tParts.push("..");
+							} else {
+								if (f.bind != "_") {
+									hasBindings = true;
+								}
+								tParts.push(f.bind == "_" ? "_" : RustImports.escapeFieldName(f.bind));
+							}
+						}
+						arm.enumName + "::" + arm.variantName + "(" + tParts.join(", ") + ")";
 					} else {
 						var fParts:Array<String> = [];
 						for (f in arm.fields) {
@@ -449,12 +653,8 @@ class RustPrinterExpr {
 					};
 					parts.push(patStr + " => " + printRootExpr(arm.value));
 				}
-				var subjIsRef = subject.ty != null && switch (subject.ty) {
-					case TTyExt(RTRef(_, _, _)): true;
-					case _: false;
-				};
 				var subjStr = printCondExpr(subject);
-				if (subjIsRef && hasBindings) {
+				if (hasBindings && !StringTools.endsWith(subjStr, ".clone()")) {
 					subjStr = subjStr + ".clone()";
 				}
 				"match " + subjStr + " { " + parts.join(", ") + " }";

@@ -456,7 +456,7 @@ class RustBackendTests {
 		assert(contains(rustSrc, "let acc: i32 = 0;"), "RustMutInferPass keeps read-only acc immutable");
 		assert(contains(rustSrc, "let ro: i32 = 42;"), "RustMutInferPass clears spurious mut on ro");
 		assert(contains(rustSrc, "let mut items: Vec<i32> = Vec::with_capacity(3);"), "RustMutInferPass + RustVecOptPass emit Vec::with_capacity(3): " + rustSrc);
-		assert(contains(rustSrc, "let owned: String = s;") && !contains(rustSrc, "s.clone()"), "RustCloneElidePass elides last-use s.clone(): " + rustSrc);
+		assert(contains(rustSrc, "pub fn build_vec(s: &String)") && contains(rustSrc, "let owned: String = s.clone();"), "RustBorrowRewritePass borrows pub static s: &String and keeps required clone: " + rustSrc);
 		assert(contains(rustSrc, "pub const CALC_MAX_ITEMS: i32 = 64;"), "RustConstPromotePass emits pub const CALC_MAX_ITEMS: " + rustSrc);
 		var directSrc = RustCompiler.emitModuleViaTast(mod, view, ownership, plan);
 		assert(directSrc == rustSrc, "emitModuleViaTast matches full pipeline output");

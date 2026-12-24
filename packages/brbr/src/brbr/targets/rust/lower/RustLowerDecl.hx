@@ -185,6 +185,53 @@ class RustLowerDecl {
 			ii = ii + 1;
 		}
 
+		var assocConsts:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (sv in staticVars) {
+			var svConst = sv.isFinal || switch (sv.kind) {
+				case IFKVar(isFinal, isConst): isFinal || isConst;
+				case IFKMethod(_): false;
+			};
+			if (svConst && sv.init != null) {
+				var svInit = ctx.lowerExpr(sv.init);
+				var svTy = ctx.lowerType(sv.ty);
+				switch (svInit.kind) {
+					case ELit(TLInt(_, _, _)) | ELit(TLFloat(_, _)) | ELit(TLBool(_)):
+						assocConsts.push({
+							name: sv.name,
+							ty: svTy,
+							visibility: TVPublic,
+							mutability: TMConst,
+							isStatic: true,
+							init: svInit,
+							span: sv.span
+						});
+					case ELit(TLString(_)):
+						assocConsts.push({
+							name: sv.name,
+							ty: TTyNamed("&'static str", "&'static str", []),
+							visibility: TVPublic,
+							mutability: TMConst,
+							isStatic: true,
+							init: svInit,
+							span: sv.span
+						});
+					case _:
+						var printed = brbr.targets.rust.ast.RustPrinterExpr.printRootExpr(svInit);
+						if (StringTools.startsWith(printed, "\"") && StringTools.endsWith(printed, "\".to_string()")) {
+							assocConsts.push({
+								name: sv.name,
+								ty: TTyNamed("&'static str", "&'static str", []),
+								visibility: TVPublic,
+								mutability: TMConst,
+								isStatic: true,
+								init: svInit,
+								span: sv.span
+							});
+						}
+				}
+			}
+		}
+
 		var structDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
 			fullName: cls.fullName,
 			name: cls.name,
@@ -198,7 +245,7 @@ class RustLowerDecl {
 			ctor: ctor,
 			fields: fields,
 			methods: methods,
-			statics: [],
+			statics: assocConsts,
 			staticMethods: staticMethods,
 			span: cls.span
 		};
@@ -643,6 +690,29 @@ class RustLowerDecl {
 		var body:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 		if (func.body != null) {
 			body = ctx.lowerStmts(func.body);
+			if (isStatic) {
+				var hasLocalThisVal = false;
+				for (st in body) {
+					switch (st) {
+						case SLocal("this_val", _, _, _, _): hasLocalThisVal = true;
+						case _:
+					}
+				}
+				var hasParamThis = false;
+				for (p in params) {
+					if (p.name == "this") {
+						hasParamThis = true;
+					}
+				}
+				var targetName = hasLocalThisVal ? "this_val" : (hasParamThis ? "this" : null);
+				if (targetName != null) {
+					var renamedBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					for (st in body) {
+						renamedBody.push(renameSelfIdentInStmt(st, targetName));
+					}
+					body = renamedBody;
+				}
+			}
 			switch (retType) {
 				case TTyNullable(_):
 					body = wrapOptionReturns(body);
@@ -776,6 +846,28 @@ class RustLowerDecl {
 				func.span
 			));
 		} else {
+			var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+			var postStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (es in extraStmts) {
+				var lowered = ctx.lowerStmts(es);
+				for (st in lowered) {
+					if (!isSuperCtorCallStmt(st)) {
+						var renamed = renameSelfIdentInStmt(st, "self_val");
+						var isPre = switch (renamed) {
+							case SLocal(_, _, _, init, _): init == null || !exprMentionsIdent(init, "self_val");
+							case _: false;
+						};
+						if (isPre) {
+							preStmts.push(renamed);
+						} else {
+							postStmts.push(renamed);
+						}
+					}
+				}
+			}
+			for (st in preStmts) {
+				bodyStmts.push(st);
+			}
 			bodyStmts.push(SLocal(
 				"self_val",
 				selfTy,
@@ -783,11 +875,8 @@ class RustLowerDecl {
 				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
 				func.span
 			));
-			for (es in extraStmts) {
-				var lowered = ctx.lowerStmts(es);
-				for (st in lowered) {
-					bodyStmts.push(st);
-				}
+			for (st in postStmts) {
+				bodyStmts.push(st);
 			}
 			bodyStmts.push(SReturn(
 				CoreAst.mkExpr(EIdent("self_val"), selfTy, func.span),
@@ -840,6 +929,202 @@ class RustLowerDecl {
 				extras.push(s);
 			}
 		}
+	}
+
+	static function isSuperCtorCallStmt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (stmt) {
+			case SExpr(e, _): exprMentionsSuperIdent(e);
+			case _: false;
+		};
+	}
+
+	static function exprMentionsIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (expr.kind) {
+			case EIdent(id): id == name;
+			case EField(recv, _): exprMentionsIdent(recv, name);
+			case EIndex(recv, idx): exprMentionsIdent(recv, name) || exprMentionsIdent(idx, name);
+			case EBinary(_, l, r): exprMentionsIdent(l, name) || exprMentionsIdent(r, name);
+			case EUnary(_, x): exprMentionsIdent(x, name);
+			case ECast(x, _, _): exprMentionsIdent(x, name);
+			case ECond(c, t, f): exprMentionsIdent(c, name) || exprMentionsIdent(t, name) || exprMentionsIdent(f, name);
+			case ECall(target, args):
+				var hit = switch (target) {
+					case TCTMethod(r, _): exprMentionsIdent(r, name);
+					case TCTClosure(c): exprMentionsIdent(c, name);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (exprMentionsIdent(a, name)) return true;
+				false;
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) {
+					switch (s) {
+						case SLocal(_, _, _, init, _) if (init != null && exprMentionsIdent(init, name)): return true;
+						case SAssign(t, _, v, _) if (exprMentionsIdent(t, name) || exprMentionsIdent(v, name)): return true;
+						case SExpr(e, _) if (exprMentionsIdent(e, name)): return true;
+						case _:
+					}
+				}
+				tail != null && exprMentionsIdent(tail, name);
+			case EExt(REBorrowCall(recv, _)): exprMentionsIdent(recv, name);
+			case EExt(REClone(inner)): exprMentionsIdent(inner, name);
+			case EExt(RERef(_, inner)): exprMentionsIdent(inner, name);
+			case EExt(REDeref(inner)): exprMentionsIdent(inner, name);
+			case EExt(REStructLit(_, fields, _)):
+				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	static function exprMentionsSuperIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case EIdent("super"): true;
+			case ECall(TCTClosure(callee), _): exprMentionsSuperIdent(callee);
+			case EExt(REBorrowCall(recv, _)): exprMentionsSuperIdent(recv);
+			case EBlockExpr(stmts, tail):
+				var found = false;
+				for (s in stmts) {
+					switch (s) {
+						case SLocal(_, _, _, init, _) if (init != null && exprMentionsSuperIdent(init)): found = true;
+						case SExpr(e, _) if (exprMentionsSuperIdent(e)): found = true;
+						case _:
+					}
+				}
+				found || (tail != null && exprMentionsSuperIdent(tail));
+			case _: false;
+		};
+	}
+
+	static function renameSelfIdentInStmt(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		targetName:String
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (stmt) {
+			case SLocal(name, ty, mut, init, span):
+				SLocal(name, ty, mut, init == null ? null : renameSelfIdentInExpr(init, targetName), span);
+			case SAssign(lhs, op, rhs, span):
+				SAssign(renameSelfIdentInExpr(lhs, targetName), op, renameSelfIdentInExpr(rhs, targetName), span);
+			case SExpr(e, span):
+				SExpr(renameSelfIdentInExpr(e, targetName), span);
+			case SIf(cond, th, el, span):
+				SIf(
+					renameSelfIdentInExpr(cond, targetName),
+					[for (s in th) renameSelfIdentInStmt(s, targetName)],
+					el == null ? null : [for (s in el) renameSelfIdentInStmt(s, targetName)],
+					span
+				);
+			case SWhile(cond, body, span):
+				SWhile(renameSelfIdentInExpr(cond, targetName), [for (s in body) renameSelfIdentInStmt(s, targetName)], span);
+			case SDoWhile(body, cond, span):
+				SDoWhile([for (s in body) renameSelfIdentInStmt(s, targetName)], renameSelfIdentInExpr(cond, targetName), span);
+			case SForIter(it, iter, body, span):
+				SForIter(it, renameSelfIdentInExpr(iter, targetName), [for (s in body) renameSelfIdentInStmt(s, targetName)], span);
+			case SForRange(it, st, en, inc, body, span):
+				SForRange(it, renameSelfIdentInExpr(st, targetName), renameSelfIdentInExpr(en, targetName), inc, [for (s in body) renameSelfIdentInStmt(s, targetName)], span);
+			case SBlock(body, span):
+				SBlock([for (s in body) renameSelfIdentInStmt(s, targetName)], span);
+			case SReturn(e, span):
+				SReturn(e == null ? null : renameSelfIdentInExpr(e, targetName), span);
+			case SThrow(e, span):
+				SThrow(renameSelfIdentInExpr(e, targetName), span);
+			case SSwitch(subj, arms, def, span):
+				SSwitch(
+					renameSelfIdentInExpr(subj, targetName),
+					[for (a in arms) {pattern: a.pattern, guard: a.guard == null ? null : renameSelfIdentInExpr(a.guard, targetName), body: [for (s in a.body) renameSelfIdentInStmt(s, targetName)]}],
+					def == null ? null : [for (s in def) renameSelfIdentInStmt(s, targetName)],
+					span
+				);
+			case STryCatch(tb, en, ct, cb, fb, span):
+				STryCatch(
+					[for (s in tb) renameSelfIdentInStmt(s, targetName)],
+					en,
+					ct,
+					[for (s in cb) renameSelfIdentInStmt(s, targetName)],
+					fb == null ? null : [for (s in fb) renameSelfIdentInStmt(s, targetName)],
+					span
+				);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				stmt;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(pat, init, elseBody):
+						SExt(RSLetElse(pat, renameSelfIdentInExpr(init, targetName), [for (s in elseBody) renameSelfIdentInStmt(s, targetName)]));
+					case RSMatchArmBlock(pat, guard, body):
+						SExt(RSMatchArmBlock(pat, guard == null ? null : renameSelfIdentInExpr(guard, targetName), [for (s in body) renameSelfIdentInStmt(s, targetName)]));
+					case RSMutAssign(lhs, rhs):
+						SExt(RSMutAssign(renameSelfIdentInExpr(lhs, targetName), renameSelfIdentInExpr(rhs, targetName)));
+					case RSLoop(body):
+						SExt(RSLoop([for (s in body) renameSelfIdentInStmt(s, targetName)]));
+					case RSExprTail(e):
+						SExt(RSExprTail(renameSelfIdentInExpr(e, targetName)));
+					case RSThrowPanic(e):
+						SExt(RSThrowPanic(renameSelfIdentInExpr(e, targetName)));
+					case RSTryCatchPanic(tb, en, ct, cb):
+						SExt(RSTryCatchPanic([for (s in tb) renameSelfIdentInStmt(s, targetName)], en, ct, [for (s in cb) renameSelfIdentInStmt(s, targetName)]));
+					case RSTryCatchMultiPanic(tb, catches):
+						SExt(RSTryCatchMultiPanic([for (s in tb) renameSelfIdentInStmt(s, targetName)], [for (c in catches) {errName: c.errName, catchType: c.catchType, body: [for (s in c.body) renameSelfIdentInStmt(s, targetName)]}]));
+				}
+		};
+	}
+
+	static function renameSelfIdentInExpr(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		targetName:String
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var kind = switch (expr.kind) {
+			case EIdent("self"): EIdent(targetName);
+			case EIdent(_) | ELit(_) | EQualifiedIdent(_, _): expr.kind;
+			case EField(recv, name): EField(renameSelfIdentInExpr(recv, targetName), name);
+			case EIndex(recv, idx): EIndex(renameSelfIdentInExpr(recv, targetName), renameSelfIdentInExpr(idx, targetName));
+			case ECall(target, args):
+				var rTarget = switch (target) {
+					case TCTMethod(recv, name): TCTMethod(renameSelfIdentInExpr(recv, targetName), name);
+					case TCTClosure(callee): TCTClosure(renameSelfIdentInExpr(callee, targetName));
+					case _: target;
+				};
+				ECall(rTarget, [for (a in args) renameSelfIdentInExpr(a, targetName)]);
+			case EUnary(op, inner): EUnary(op, renameSelfIdentInExpr(inner, targetName));
+			case EBinary(op, l, r): EBinary(op, renameSelfIdentInExpr(l, targetName), renameSelfIdentInExpr(r, targetName));
+			case EArrayLit(elems): EArrayLit([for (e in elems) renameSelfIdentInExpr(e, targetName)]);
+			case ETupleLit(elems): ETupleLit([for (e in elems) renameSelfIdentInExpr(e, targetName)]);
+			case ERecordLit(tn, fields): ERecordLit(tn, [for (f in fields) {name: f.name, value: renameSelfIdentInExpr(f.value, targetName)}]);
+			case ECond(c, t, e): ECond(renameSelfIdentInExpr(c, targetName), renameSelfIdentInExpr(t, targetName), renameSelfIdentInExpr(e, targetName));
+			case ECast(inner, tt, ck): ECast(renameSelfIdentInExpr(inner, targetName), tt, ck);
+			case ELambda(ps, rt, body):
+				var rBody = switch (body) {
+					case TLBExpr(be): TLBExpr(renameSelfIdentInExpr(be, targetName));
+					case TLBBlock(ss): TLBBlock([for (s in ss) renameSelfIdentInStmt(s, targetName)]);
+				};
+				ELambda(ps, rt, rBody);
+			case EBlockExpr(ss, tail):
+				EBlockExpr([for (s in ss) renameSelfIdentInStmt(s, targetName)], tail == null ? null : renameSelfIdentInExpr(tail, targetName));
+			case EExt(ext):
+				EExt(switch (ext) {
+					case RERef(m, i): RERef(m, renameSelfIdentInExpr(i, targetName));
+					case REDeref(i): REDeref(renameSelfIdentInExpr(i, targetName));
+					case REClone(i): REClone(renameSelfIdentInExpr(i, targetName));
+					case REMoveClosure(ps, rt, ss): REMoveClosure(ps, rt, [for (s in ss) renameSelfIdentInStmt(s, targetName)]);
+					case RETryOp(i): RETryOp(renameSelfIdentInExpr(i, targetName));
+					case RERcRefCellNew(i): RERcRefCellNew(renameSelfIdentInExpr(i, targetName));
+					case REBorrowCall(r, m): REBorrowCall(renameSelfIdentInExpr(r, targetName), m);
+					case REVecMacro(es): REVecMacro([for (e in es) renameSelfIdentInExpr(e, targetName)]);
+					case RESliceLit(es): RESliceLit([for (e in es) renameSelfIdentInExpr(e, targetName)]);
+					case REVecWithCapacity(c): REVecWithCapacity(renameSelfIdentInExpr(c, targetName));
+					case REFormatMacro(fmt, es): REFormatMacro(fmt, [for (e in es) renameSelfIdentInExpr(e, targetName)]);
+					case REMatchArm(subj, arms): REMatchArm(renameSelfIdentInExpr(subj, targetName), [for (a in arms) {pat: a.pat, guard: a.guard == null ? null : renameSelfIdentInExpr(a.guard, targetName), value: renameSelfIdentInExpr(a.value, targetName)}]);
+					case REIfExpr(c, t, e): REIfExpr(renameSelfIdentInExpr(c, targetName), renameSelfIdentInExpr(t, targetName), renameSelfIdentInExpr(e, targetName));
+					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {name: f.name, value: renameSelfIdentInExpr(f.value, targetName)}], sp == null ? null : renameSelfIdentInExpr(sp, targetName));
+					case REPathCall(segs, es): REPathCall(segs, [for (e in es) renameSelfIdentInExpr(e, targetName)]);
+					case REUnsafe(ss): REUnsafe([for (s in ss) renameSelfIdentInStmt(s, targetName)]);
+					case REBoxNew(i): REBoxNew(renameSelfIdentInExpr(i, targetName));
+					case REStructEnumMatch(subj, arms): REStructEnumMatch(renameSelfIdentInExpr(subj, targetName), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: renameSelfIdentInExpr(a.value, targetName)}]);
+					case REStaticMutexGet(_): ext;
+					case REStaticMutexSet(n, v): REStaticMutexSet(n, renameSelfIdentInExpr(v, targetName));
+					case REBlockUnit(ss): REBlockUnit([for (s in ss) renameSelfIdentInStmt(s, targetName)]);
+				});
+		};
+		return CoreAst.mkExpr(kind, expr.ty, expr.span);
 	}
 
 	public static function lowerTypeParams(

@@ -17,6 +17,7 @@ import brbr.targets.rust.ast.RustPrinterDecl;
 import brbr.targets.rust.lower.RustLowerControl.RustControlCallbacks;
 import brbr.targets.rust.lower.RustLowerDecl.RustLowerDeclCtx;
 import brbr.targets.rust.passes.RustBorrowRewritePass;
+import brbr.targets.rust.passes.RustCallNormalizePass;
 import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustMutInferPass;
@@ -63,6 +64,11 @@ class RustAstPipeline {
 		var p = RustMutInferPass.run(prog);
 		p = RustBorrowRewritePass.run(p);
 		p = RustMutInferPass.run(p);
+		p = RustBorrowRewritePass.run(p);
+		p = RustMutInferPass.run(p);
+		p = RustBorrowRewritePass.run(p);
+		p = RustMutInferPass.run(p);
+		p = RustCallNormalizePass.run(p);
 		p = RustCloneElidePass.run(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
@@ -127,6 +133,7 @@ class RustAstPipeline {
 			return null;
 		};
 
+		var localThisIds = new Map<Int, Bool>();
 		var controlCb:RustControlCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerExprFn(e);
@@ -136,7 +143,10 @@ class RustAstPipeline {
 				return lowerPatternFn(e);
 			},
 			resolveEnumCtorFieldName: resolveEnumCtorFieldNameFn,
-			resolveEnumCtorByIndex: resolveEnumCtorByIndexFn
+			resolveEnumCtorByIndex: resolveEnumCtorByIndexFn,
+			onLocalThis: function(id:Int):Void {
+				localThisIds.set(id, true);
+			}
 		};
 
 		lowerPatternFn = function(e:IrExpr):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
@@ -183,7 +193,9 @@ class RustAstPipeline {
 				case EConst(c):
 					RustLowerLitAndOp.lowerConst(c, e.ty, e.floatRole, e.span, lowerTypeFn);
 				case ELocal(v):
-					var name = v.name == "this" ? "self" : RustImports.toSnakeCase(v.name);
+					var name = v.name == "this"
+						? (localThisIds.exists(v.id) ? "this_val" : "self")
+						: RustImports.toSnakeCase(v.name);
 					CoreAst.mkExpr(EIdent(name), lowerTypeFn(e.ty), e.span);
 				case EArray(target, index):
 					RustLowerCallAndHost.lowerArrayAccess(target, index, e.ty, e.span, lowerExprFn, lowerTypeFn);
@@ -236,7 +248,10 @@ class RustAstPipeline {
 					var bodyStmts = func.body == null ? [] : RustLowerControl.lowerBlockStmts(func.body, controlCb);
 					var closureExpr = CoreAst.mkExpr(EExt(REMoveClosure(params, retTy, bodyStmts)), lowerTypeFn(e.ty), e.span);
 					CoreAst.mkExpr(EExt(RERcRefCellNew(closureExpr)), lowerTypeFn(e.ty), e.span);
-				case EVar(_, _):
+				case EVar(v, _):
+					if (v.name == "this") {
+						localThisIds.set(v.id, true);
+					}
 					CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
 				case EBlock(stmts):
 					var bStmts = RustLowerControl.lowerBlock(stmts, controlCb);

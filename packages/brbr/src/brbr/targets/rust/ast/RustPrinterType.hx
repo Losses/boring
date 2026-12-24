@@ -15,14 +15,23 @@ class RustPrinterType {
 					case _: throw 'Unsupported Rust float bit width: $bits';
 				}
 			case TTyNamed(_fullName, localName, typeArgs):
+				var qName = switch (localName) {
+					case "SortedMapTable": "crate::runtime::sorted_table::SortedMapTable";
+					case "SortedMapTableBuilder": "crate::runtime::sorted_table::SortedMapTableBuilder";
+					case "SortedSetTable": "crate::runtime::sorted_table::SortedSetTable";
+					case "SortedSetTableBuilder": "crate::runtime::sorted_table::SortedSetTableBuilder";
+					case "UString": "crate::runtime::u_string::UString";
+					case "UStringFault": "crate::runtime::u_string::UStringFault";
+					case _: localName;
+				};
 				if (typeArgs.length == 0) {
-					localName;
+					qName;
 				} else {
 					var args:Array<String> = [];
 					for (arg in typeArgs) {
 						args.push(printType(arg));
 					}
-					localName + "<" + args.join(", ") + ">";
+					qName + "<" + args.join(", ") + ">";
 				}
 			case TTyParam(name):
 				name;
@@ -30,7 +39,7 @@ class RustPrinterType {
 				"Option<" + printType(inner) + ">";
 			case TTyArray(elem, isReadOnly):
 				if (isReadOnly) {
-					"std::rc::Rc<[" + printType(elem) + "]>";
+					"std::sync::Arc<[" + printType(elem) + "]>";
 				} else {
 					"Vec<" + printType(elem) + ">";
 				}

@@ -169,7 +169,7 @@ class RustBorrowRewritePass {
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
 	):Void {
-		if (!isInternalVisibility(fn.visibility) || fn.body == null) {
+		if (fn.body == null || (!isStatic && !isInternalVisibility(fn.visibility))) {
 			return;
 		}
 		var rewrittenParams:Array<Int> = [];
@@ -467,10 +467,14 @@ class RustBorrowRewritePass {
 							checkValueMoveOrStore(spread, state);
 							checkExpr(spread, state);
 						}
-					case REPathCall(_, args):
+					case REPathCall(segments, args):
+						var lastSeg = segments.length > 0 ? segments[segments.length - 1] : "";
+						var borrowsFirstArg = lastSeg == "str_char_code_at" || lastSeg == "str_char_at" || lastSeg == "parse_float" || lastSeg == "parse_int";
 						var i = 0;
 						while (i < args.length && !state.disqualified) {
-							checkCallArg(args[i], state);
+							if (!(i == 0 && borrowsFirstArg)) {
+								checkCallArg(args[i], state);
+							}
 							checkExpr(args[i], state);
 							i = i + 1;
 						}
@@ -480,20 +484,6 @@ class RustBorrowRewritePass {
 						checkValueMoveOrStore(inner, state);
 						checkExpr(inner, state);
 					case REStructEnumMatch(subject, arms):
-						var subjRoot = exprRootIdent(subject);
-						if (subjRoot == state.paramName) {
-							for (arm in arms) {
-								for (f in arm.fields) {
-									if (f.name != ".." && f.bind != "_") {
-										state.disqualified = true;
-										break;
-									}
-								}
-								if (state.disqualified) {
-									break;
-								}
-							}
-						}
 						checkExpr(subject, state);
 						var i = 0;
 						while (i < arms.length && !state.disqualified) {

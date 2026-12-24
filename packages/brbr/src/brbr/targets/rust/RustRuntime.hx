@@ -1123,6 +1123,8 @@ enum UStringRepr {
     Heap(Arc<[u16]>),
 }
 
+pub type UStringFault = String;
+
 #[derive(Clone)]
 pub struct UString(UStringRepr);
 

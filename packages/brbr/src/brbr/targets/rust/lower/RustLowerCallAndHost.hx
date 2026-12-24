@@ -204,10 +204,6 @@ class RustLowerCallAndHost {
 	):TCallTarget<RustStmtExt, RustExprExt, RustTyExt> {
 		var fullCallName = ownerFullName + "." + memberName;
 		var safeMember = memberName == "new" ? "new" : RustImports.toSnakeCase(memberName);
-		var topLevel = ownership.resolveTopLevelFunc(fullCallName);
-		if (topLevel != null) {
-			return TCTFreeFunc(RustImports.toSnakeCase(topLevel.fnName), null);
-		}
 		var owner = ownership.ownerOf(ownerFullName);
 		if (owner != null) {
 			return switch (owner) {

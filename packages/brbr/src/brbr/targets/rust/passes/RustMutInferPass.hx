@@ -40,6 +40,32 @@ class RustMutInferPass {
 		for (f in prog.files) {
 			files.push(runFile(f));
 		}
+		var definedTraits = new Map<String, Bool>();
+		var traitMethodMut = new Map<String, Bool>();
+		for (f in files) {
+			for (d in f.decls) {
+				collectTraitInfo(d, definedTraits, traitMethodMut);
+			}
+		}
+		if (Lambda.count(definedTraits) > 0) {
+			var alignedFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (f in files) {
+				var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (d in f.decls) {
+					decls.push(alignTraitDecl(d, definedTraits, traitMethodMut));
+				}
+				alignedFiles.push({
+					moduleName: f.moduleName,
+					outputPath: f.outputPath,
+					isTest: f.isTest,
+					headerComments: f.headerComments,
+					imports: f.imports,
+					requiredHelpers: f.requiredHelpers,
+					decls: decls
+				});
+			}
+			files = alignedFiles;
+		}
 		return {
 			target: prog.target,
 			files: files,
@@ -48,6 +74,110 @@ class RustMutInferPass {
 			packageDeps: prog.packageDeps,
 			accessGrants: prog.accessGrants,
 			externBindings: prog.externBindings
+		};
+	}
+
+	static function collectTraitInfo(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		definedTraits:Map<String, Bool>,
+		traitMethodMut:Map<String, Bool>
+	):Void {
+		switch (d) {
+			case DInterface(idecl):
+				definedTraits.set(idecl.name, true);
+			case DExt(RDAttr(_, inner)):
+				collectTraitInfo(inner, definedTraits, traitMethodMut);
+			case DExt(RDTraitImpl(traitName, _, _, methods)):
+				for (m in methods) {
+					if (m.params.length > 0 && m.params[0].name == "self") {
+						var key = traitName + "." + m.name;
+						var isMut = m.params[0].isMutable || switch (m.params[0].ty) {
+							case TTyExt(RTRef(rm, _, _)): rm;
+							case _: false;
+						};
+						if (isMut && m.body != null) {
+							traitMethodMut.set(key, true);
+						} else if (!traitMethodMut.exists(key)) {
+							traitMethodMut.set(key, false);
+						}
+					}
+				}
+			case _:
+		}
+	}
+
+	static function alignTraitMethodSelf(
+		m:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		wantMut:Bool
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (m.params.length == 0 || m.params[0].name != "self") {
+			return m;
+		}
+		var p0 = m.params[0];
+		var newTy = switch (p0.ty) {
+			case TTyExt(RTRef(_, lt, inner)): TTyExt(RTRef(wantMut, lt, inner));
+			case other: other;
+		};
+		var newParams:Array<TParam<RustTyExt>> = [];
+		for (i in 0...m.params.length) {
+			var p = m.params[i];
+			newParams.push(i == 0 ? {
+				name: p.name,
+				label: p.label,
+				ty: newTy,
+				isMutable: wantMut,
+				isOptional: p.isOptional,
+				isInout: p.isInout,
+				span: p.span
+			} : p);
+		}
+		return {
+			name: m.name,
+			visibility: m.visibility,
+			typeParams: m.typeParams,
+			params: newParams,
+			retType: m.retType,
+			body: m.body,
+			isStatic: m.isStatic,
+			isAsync: m.isAsync,
+			isOverride: m.isOverride,
+			span: m.span
+		};
+	}
+
+	static function alignTraitDecl(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		definedTraits:Map<String, Bool>,
+		traitMethodMut:Map<String, Bool>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (d) {
+			case DInterface(idecl):
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in idecl.methods) {
+					var wantMut = traitMethodMut.get(idecl.name + "." + m.name) == true;
+					methods.push(alignTraitMethodSelf(m, wantMut));
+				}
+				DInterface({
+					fullName: idecl.fullName,
+					name: idecl.name,
+					visibility: idecl.visibility,
+					typeParams: idecl.typeParams,
+					superInterfaces: idecl.superInterfaces,
+					fields: idecl.fields,
+					methods: methods,
+					span: idecl.span
+				});
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, alignTraitDecl(inner, definedTraits, traitMethodMut)));
+			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)) if (definedTraits.exists(traitName)):
+				var rMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) {
+					var wantMut = traitMethodMut.get(traitName + "." + m.name) == true;
+					rMethods.push(alignTraitMethodSelf(m, wantMut));
+				}
+				DExt(RDTraitImpl(traitName, typeName, typeParams, rMethods));
+			case _:
+				d;
 		};
 	}
 

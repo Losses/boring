@@ -22,7 +22,8 @@ typedef RustControlCallbacks = {
 	lowerType:RustLowerTypeFn,
 	lowerPattern:RustLowerPatternFn,
 	resolveEnumCtorFieldName:Null<String->String->Int->String>,
-	?resolveEnumCtorByIndex:Null<String->Int->{name:String, hasFields:Bool}>
+	?resolveEnumCtorByIndex:Null<String->Int->{name:String, hasFields:Bool}>,
+	?onLocalThis:Null<Int->Void>
 }
 
 /**
@@ -150,7 +151,18 @@ class RustLowerControl {
 		// Default conservatively to immutable unless explicitly mutable in BIR;
 		// RustMutInferPass refines mutability across assignments and borrows.
 		var mutability:TMutability = v.isMutable ? TMVar : TMLet;
-		return SLocal(RustImports.toSnakeCase(v.name), loweredTy, mutability, loweredInit, span);
+		if (loweredInit != null) {
+			switch ([loweredTy, loweredInit.kind]) {
+				case [TTyNamed(_, sName, []), EIdent(rName)] if (sName == rName):
+					loweredInit = CoreAst.mkExpr(EExt(REStructLit(sName, [], null)), loweredTy, span);
+				case _:
+			}
+		}
+		if (v.name == "this" && cb.onLocalThis != null) {
+			cb.onLocalThis(v.id);
+		}
+		var localName = v.name == "this" ? "this_val" : RustImports.toSnakeCase(v.name);
+		return SLocal(localName, loweredTy, mutability, loweredInit, span);
 	}
 
 	public static function lowerIfStmt(
@@ -468,6 +480,21 @@ class RustLowerControl {
 			});
 		}
 		var outTy = resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType();
+		if (defaultBody == null) {
+			var needsDefaultArm = switch (outTy) {
+				case TTyFloat(_, _) | TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+				case _: false;
+			};
+			if (needsDefaultArm) {
+				arms.push({
+					enumName: "",
+					variantName: "",
+					fields: [],
+					isWildcard: true,
+					value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), outTy, span)
+				});
+			}
+		}
 		return CoreAst.mkExpr(EExt(REStructEnumMatch(loweredSubj, arms)), outTy, span);
 	}
 
