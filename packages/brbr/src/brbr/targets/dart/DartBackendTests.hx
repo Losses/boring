@@ -57,6 +57,7 @@ class DartBackendTests {
 		testNominalTypedefsEmission();
 		testTopLevelMainForwarding();
 		testDartAstPipeline();
+		testPerfParityFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -847,5 +848,259 @@ class DartBackendTests {
 		assert(contains(dartCode, "case Point():"), "emitModuleViaTast emits Dart 3 unit variant pattern for sealed ADT");
 		assert(contains(dartCode, "enum Color"), "emitModuleViaTast emits unit enum Color");
 		assert(contains(dartCode, "case Color.Red:"), "emitModuleViaTast emits Color.Red without parens");
+	}
+
+	static function testPerfParityFixes():Void {
+		var sp = span(0, 1);
+		var intTy:IrType = TInt(32);
+		var strTy:IrType = TString;
+		var paramT:IrType = TParam({name: "T", ownerId: 2001, constraints: []});
+		var nodeTy:IrType = TEnum("demo.BenchNode", []);
+		var vName = mkVar(1, "name", strTy, false);
+		var vX = mkVar(2, "x", paramT, false);
+		var vNode = mkVar(3, "n", nodeTy, false);
+		var vLeaf = mkVar(4, "v", intTy, false);
+		var vSum = mkVar(5, "sum", intTy, false);
+		var vIdx = mkVar(6, "_g", intTy, false); // intentionally immutable to test demotion
+
+		// 1. Class with uninitialized non-nullable field and explicit ctor `this.name = name;`
+		var shapeCls:IrClassDecl = {
+			typeId: 201,
+			fullName: "demo.BaseShape",
+			pack: ["demo"],
+			name: "BaseShape",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "name", ty: strTy, isOptional: false}], TVoid),
+				kind: IFKMethod({
+					args: [vName],
+					retTy: TVoid,
+					body: mkExpr(EBlock([
+						mkExpr(EBinOp(BOAssign,
+							mkExpr(EField(mkExpr(EConst(ICThis), TClass("demo.BaseShape", [])), "name", false), strTy),
+							mkExpr(ELocal(vName), strTy)
+						), strTy)
+					]), TVoid),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			},
+			fields: [{
+				name: "name",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: strTy,
+				kind: IFKVar(false, false),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+
+		// 2. Sealed enum BenchNode { Leaf(v:Int); Branch(left:BenchNode, right:BenchNode, op:Int); }
+		var benchNodeEnum:IrEnumDecl = {
+			typeId: 202,
+			fullName: "demo.BenchNode",
+			pack: ["demo"],
+			name: "BenchNode",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRSealed,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Leaf", index: 0, args: [vLeaf], ty: nodeTy, declOrder: 0, span: sp},
+				{
+					name: "Branch",
+					index: 1,
+					args: [
+						mkVar(10, "left", nodeTy, false),
+						mkVar(11, "right", nodeTy, false),
+						mkVar(12, "op", intTy, false)
+					],
+					ty: nodeTy,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+
+		// 3. Static helper class with identity<T>, evalTree (EEnumIndex switch),
+		//    wildcard switch, StringMap, Log.trace, and assigned final loop var.
+		var evalBody = mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ESwitch(
+				mkExpr(EEnumIndex(mkExpr(ELocal(vNode), nodeTy)), intTy),
+				[{
+					values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(0)), intTy)), nodeTy)],
+					body: mkExpr(EBlock([
+						mkExpr(EVar(vLeaf, mkExpr(EEnumParameter(mkExpr(ELocal(vNode), nodeTy), "demo.BenchNode", "Leaf", 0), intTy)), intTy),
+						mkExpr(ELocal(vLeaf), intTy)
+					]), intTy),
+					span: sp
+				}],
+				mkExpr(EConst(ICInt(0)), intTy),
+				false
+			), intTy)), TVoid)
+		]), TVoid);
+
+		var makeLeafBody = mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("demo.BenchNode"), nodeTy), "Leaf", true), TFn([{name: "v", ty: intTy, isOptional: false}], nodeTy)),
+				[mkExpr(EConst(ICInt(7)), intTy)]
+			), nodeTy)), TVoid)
+		]), TVoid);
+
+		var switchWildcardBody = mkExpr(EBlock([
+			mkExpr(EVar(mkVar(20, "label", strTy, false), mkExpr(ESwitch(
+				mkExpr(ELocal(vSum), intTy),
+				[
+					{values: [mkExpr(EConst(ICInt(134)), intTy)], body: mkExpr(EConst(ICString("ok")), strTy), span: sp},
+					{values: [mkExpr(EConst(ICNull), intTy)], body: mkExpr(EConst(ICString("bad")), strTy), span: sp}
+				],
+				null,
+				false
+			), strTy)), strTy),
+			mkExpr(EVar(vIdx, mkExpr(EConst(ICInt(0)), intTy)), intTy),
+			mkExpr(EBinOp(BOAssignOp(BOAdd), mkExpr(ELocal(vIdx), intTy), mkExpr(EConst(ICInt(1)), intTy)), intTy),
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("haxe.Log"), TClass("haxe.Log", [])), "trace", true), TFn([{name: "v", ty: strTy, isOptional: false}], TVoid)),
+				[mkExpr(EConst(ICString("hi")), strTy)]
+			), TVoid),
+			mkExpr(EVar(mkVar(21, "m", TClass("haxe.ds.StringMap", [intTy]), false), mkExpr(ENew("haxe.ds.StringMap", [intTy], []), TClass("haxe.ds.StringMap", [intTy]))), TClass("haxe.ds.StringMap", [intTy])),
+			mkExpr(EReturn(mkExpr(EConst(ICString("ok")), strTy)), TVoid)
+		]), TVoid);
+
+		var helperCls:IrClassDecl = {
+			typeId: 203,
+			fullName: "demo.Fixes",
+			pack: ["demo"],
+			name: "Fixes",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "identity",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "x", ty: paramT, isOptional: false}], paramT),
+					kind: IFKMethod({
+						args: [vX],
+						retTy: paramT,
+						body: mkExpr(EBlock([mkExpr(EReturn(mkExpr(ELocal(vX), paramT)), TVoid)]), TVoid),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "evalTree",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "n", ty: nodeTy, isOptional: false}], intTy),
+					kind: IFKMethod({args: [vNode], retTy: intTy, body: evalBody, span: sp}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				},
+				{
+					name: "makeLeaf",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], nodeTy),
+					kind: IFKMethod({args: [], retTy: nodeTy, body: makeLeafBody, span: sp}),
+					init: null,
+					declOrder: 2,
+					span: sp
+				},
+				{
+					name: "misc",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "sum", ty: intTy, isOptional: false}], strTy),
+					kind: IFKMethod({args: [vSum], retTy: strTy, body: switchWildcardBody, span: sp}),
+					init: null,
+					declOrder: 3,
+					span: sp
+				}
+			],
+			declOrder: 2,
+			span: sp
+		};
+
+		var mod = mkMod("demo.Fixes", [IDClass(shapeCls), IDEnum(benchNodeEnum), IDClass(helperCls)]);
+		var prog = mkProgram([mod]);
+		var view = new IrView(prog);
+		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTDart);
+		var planBuilder = new EmitPlanBuilder(TTDart, ".", null, false);
+		planBuilder.addModule("demo.Fixes", false, "demo/fixes.dart");
+		var plan = planBuilder.build();
+		var code = new DartCompiler().emitModuleViaTast(mod, view, ownership, plan);
+
+		assert(contains(code, "BaseShape(this.name);"), "ctor converts this.name = name to initializing formal, got:\n" + code);
+		assert(contains(code, "static T identity<T>(T x)"), "generic static method emits <T>, got:\n" + code);
+		assert(contains(code, "switch (n)") && contains(code, "case Leaf(v: final v):"), "EEnumIndex/EEnumParameter switch lowers to Dart 3 pattern match, got:\n" + code);
+		assert(contains(code, "return v;"), "return switch emits direct return in arm without IIFE, got:\n" + code);
+		assert(!contains(code, ".index") && !contains(code, ".arg0"), "no .index or .arg0 emitted on sealed ADT switch");
+		assert(contains(code, "return Leaf(7);"), "sealed enum ctor emits Leaf(7) instead of BenchNode.Leaf(7), got:\n" + code);
+		assert(contains(code, "default:") && !contains(code, "case null:"), "wildcard switch arm emits default: instead of case null:, got:\n" + code);
+		assert(contains(code, "int _g = 0;"), "assigned TMFinal local demoted to mutable int _g, got:\n" + code);
+		assert(contains(code, "print(\"hi\");"), "haxe.Log.trace lowers to print(), got:\n" + code);
+		assert(contains(code, "Map<String, int> m = Map<String, int>();"), "StringMap<Int> lowers to Map<String, int>(), got:\n" + code);
 	}
 }

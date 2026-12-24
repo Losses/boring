@@ -38,7 +38,8 @@ typedef DartLowerCtx = {
 	lowerType:IrType->TType<DartTyExt>,
 	lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 	ownership:Null<SymbolOwnershipTable>,
-	?isSealedEnum:String->Bool
+	?isSealedEnum:String->Bool,
+	?lookupEnumCtor:String->Int->Null<{name:String, fields:Array<String>}>
 }
 
 /**
@@ -148,6 +149,12 @@ class DartLowerControlAndDecl {
 			interfaces.push(ctx.lowerType(cls.interfaces[ii]));
 			ii = ii + 1;
 		}
+		var enclosingTpNames = new Array<String>();
+		var tpi = 0;
+		while (tpi < typeParams.length) {
+			enclosingTpNames.push(typeParams[tpi].name);
+			tpi = tpi + 1;
+		}
 		var fields = new Array<TField<DartStmtExt, DartExprExt, DartTyExt>>();
 		var methods = new Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>();
 		var fi = 0;
@@ -158,7 +165,7 @@ class DartLowerControlAndDecl {
 					case IFKVar(isFinalField, isConstField):
 						fields.push(lowerField(f, isFinalField, isConstField, false, ctx));
 					case IFKMethod(func):
-						methods.push(lowerMethod(f, func, false, ctx));
+						methods.push(lowerMethod(f, func, false, ctx, enclosingTpNames));
 				}
 			}
 			fi = fi + 1;
@@ -182,7 +189,7 @@ class DartLowerControlAndDecl {
 		if (cls.ctor != null) {
 			switch (cls.ctor.kind) {
 				case IFKMethod(ctorFunc):
-					ctor = lowerMethod(cls.ctor, ctorFunc, false, ctx);
+					ctor = lowerMethod(cls.ctor, ctorFunc, false, ctx, enclosingTpNames);
 				case IFKVar(_, _):
 			}
 		}
@@ -434,7 +441,17 @@ class DartLowerControlAndDecl {
 			case EThrow(value):
 				SThrow(ctx.lowerExpr(value), expr.span);
 			case EReturn(value):
-				SReturn(value != null ? ctx.lowerExpr(value) : null, expr.span);
+				if (value != null) {
+					var unwrapped = unwrapMeta(value);
+					switch (unwrapped.kind) {
+						case ESwitch(swSubj, swCases, swDef, _):
+							lowerSwitchImpl(swSubj, swCases, swDef, unwrapped.span, ctx, true);
+						case _:
+							SReturn(ctx.lowerExpr(value), expr.span);
+					}
+				} else {
+					SReturn(null, expr.span);
+				}
 			case EBreak:
 				SBreak(expr.span);
 			case EContinue:
@@ -493,7 +510,20 @@ class DartLowerControlAndDecl {
 	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
 		var ty:Null<TType<DartTyExt>> = ctx.lowerType(v.ty);
 		var mutability:TMutability = v.isMutable ? TMVar : TMFinal;
-		var loweredInit:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = init != null ? ctx.lowerExpr(init) : null;
+		var loweredInit:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = null;
+		if (init != null) {
+			var unwrapped = unwrapMeta(init);
+			switch (unwrapped.kind) {
+				case ESwitch(swSubj, swCases, swDef, _):
+					loweredInit = CoreAst.mkExpr(
+						EBlockExpr([lowerSwitchImpl(swSubj, swCases, swDef, unwrapped.span, ctx, true)], null),
+						ty,
+						init.span
+					);
+				case _:
+					loweredInit = ctx.lowerExpr(init);
+			}
+		}
 		return SLocal(escapeDartIdent(v.name), ty, mutability, loweredInit, span);
 	}
 
@@ -567,10 +597,104 @@ class DartLowerControlAndDecl {
 		span:IrSpan,
 		ctx:DartLowerCtx
 	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
-		var loweredSubject = ctx.lowerExpr(subject);
+		return lowerSwitchImpl(subject, cases, defaultBody, span, ctx, false);
+	}
+
+	static function lowerSwitchImpl(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		span:IrSpan,
+		ctx:DartLowerCtx,
+		returnLast:Bool
+	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
 		var loweredDefault:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = defaultBody != null
-			? lowerBlockStmts(defaultBody, ctx)
+			? (returnLast ? lowerBlockStmtsForReturn(defaultBody, ctx) : lowerBlockStmts(defaultBody, ctx))
 			: null;
+
+		// Handle typer-lowered ADT switch: subject is `EEnumIndex(enumExpr)` and
+		// cases have `values: [EEnumIndex(ICInt(idx))]` with leading
+		// `EVar(name, EEnumParameter(enumExpr, enumName, ctorName, paramIndex))`.
+		var unwrappedSubj = unwrapMeta(subject);
+		switch (unwrappedSubj.kind) {
+			case EEnumIndex(enumExpr):
+				var enumName = enumFullNameOf(enumExpr.ty);
+				if (enumName != null && ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)) {
+					var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
+					var i = 0;
+					while (i < cases.length) {
+						var c = cases[i];
+						var ctorIdx = c.values.length > 0 ? extractEnumIndexInt(c.values[0]) : null;
+						var ctorInfo = (ctorIdx != null && ctx.lookupEnumCtor != null)
+							? ctx.lookupEnumCtor(enumName, ctorIdx)
+							: null;
+						var bodyExprs = switch (unwrapMeta(c.body).kind) {
+							case EBlock(stmts): stmts;
+							case _: [c.body];
+						};
+						var fieldBindings = new Array<{name:String, pattern:TDartPattern}>();
+						var bodyStart = 0;
+						var fallbackCtorName:Null<String> = null;
+						while (bodyStart < bodyExprs.length) {
+							var st = unwrapMeta(bodyExprs[bodyStart]);
+							var matched = false;
+							switch (st.kind) {
+								case EVar(lv, init) if (init != null):
+									switch (unwrapMeta(init).kind) {
+										case EEnumParameter(_, _, ctName, paramIdx):
+											fallbackCtorName = ctName;
+											var fName = (ctorInfo != null && paramIdx < ctorInfo.fields.length)
+												? ctorInfo.fields[paramIdx]
+												: ("arg" + Std.string(paramIdx));
+											var pat:TDartPattern = lv.name == "_"
+												? DPWildcard
+												: DPBind(escapeDartIdent(lv.name), !lv.isMutable);
+											fieldBindings.push({name: fName, pattern: pat});
+											matched = true;
+										case _:
+									}
+								case _:
+							}
+							if (!matched) {
+								break;
+							}
+							bodyStart = bodyStart + 1;
+						}
+						var ctorName = ctorInfo != null ? ctorInfo.name : (fallbackCtorName != null ? fallbackCtorName : "_");
+						var pattern:TDartPattern = if (ctorName == "_") {
+							DPWildcard;
+						} else {
+							DPObject(null, ctorName, fieldBindings);
+						};
+						var remStmts = new Array<IrExpr>();
+						var ri = bodyStart;
+						while (ri < bodyExprs.length) {
+							remStmts.push(bodyExprs[ri]);
+							ri = ri + 1;
+						}
+						var armBody:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = if (remStmts.length == 0) {
+							[];
+						} else if (returnLast) {
+							lowerBlockStmtsForReturn(
+								{kind: EBlock(remStmts), ty: c.body.ty, span: c.body.span, floatRole: c.body.floatRole, useMode: c.body.useMode},
+								ctx
+							);
+						} else {
+							lowerBlock(remStmts, ctx);
+						};
+						dartArms.push({
+							pattern: pattern,
+							guard: null,
+							body: armBody
+						});
+						i = i + 1;
+					}
+					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, loweredDefault));
+				}
+			case _:
+		}
+
+		var loweredSubject = ctx.lowerExpr(subject);
 		if (isSealedEnumSubject(subject.ty, cases, ctx)) {
 			var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 			var i = 0;
@@ -580,25 +704,110 @@ class DartLowerControlAndDecl {
 				dartArms.push({
 					pattern: pat,
 					guard: null,
-					body: lowerBlockStmts(c.body, ctx)
+					body: returnLast ? lowerBlockStmtsForReturn(c.body, ctx) : lowerBlockStmts(c.body, ctx)
 				});
 				i = i + 1;
 			}
 			return SExt(DSSwitchPattern(loweredSubject, dartArms, loweredDefault));
 		}
 		var coreArms = new Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>>();
+		var subjectNullable = isNullableIrType(subject.ty);
 		var ci = 0;
 		while (ci < cases.length) {
 			var c = cases[ci];
-			var pat = lowerCoreSwitchPatterns(c.values, ctx);
-			coreArms.push({
-				pattern: pat,
-				guard: null,
-				body: lowerBlockStmts(c.body, ctx)
-			});
+			var armBody = returnLast ? lowerBlockStmtsForReturn(c.body, ctx) : lowerBlockStmts(c.body, ctx);
+			if (!subjectNullable && loweredDefault == null && c.values.length == 1 && isNullConstPattern(c.values[0])) {
+				loweredDefault = armBody;
+			} else {
+				var pat = lowerCoreSwitchPatterns(c.values, ctx);
+				coreArms.push({
+					pattern: pat,
+					guard: null,
+					body: armBody
+				});
+			}
 			ci = ci + 1;
 		}
 		return SSwitch(loweredSubject, coreArms, loweredDefault, span);
+	}
+
+	static function lowerBlockStmtsForReturn(
+		expr:IrExpr,
+		ctx:DartLowerCtx
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var u = unwrapMeta(expr);
+		return switch (u.kind) {
+			case EBlock(stmts):
+				if (stmts.length == 0) {
+					[];
+				} else {
+					var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+					var i = 0;
+					while (i < stmts.length - 1) {
+						out.push(lowerStmt(stmts[i], ctx));
+						i = i + 1;
+					}
+					var lastStmts = lowerBlockStmtsForReturn(stmts[stmts.length - 1], ctx);
+					var li = 0;
+					while (li < lastStmts.length) {
+						out.push(lastStmts[li]);
+						li = li + 1;
+					}
+					out;
+				}
+			case EIf(cond, thenBranch, elseBranch) if (elseBranch != null):
+				[SIf(
+					ctx.lowerExpr(cond),
+					lowerBlockStmtsForReturn(thenBranch, ctx),
+					lowerBlockStmtsForReturn(elseBranch, ctx),
+					u.span
+				)];
+			case ESwitch(swSubj, swCases, swDef, _):
+				[lowerSwitchImpl(swSubj, swCases, swDef, u.span, ctx, true)];
+			case EReturn(_) | EThrow(_) | EBreak | EContinue:
+				[lowerStmt(u, ctx)];
+			case _:
+				[SReturn(ctx.lowerExpr(u), u.span)];
+		};
+	}
+
+	static function unwrapMeta(expr:IrExpr):IrExpr {
+		var cur = expr;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: return cur;
+			}
+		}
+	}
+
+	static function extractEnumIndexInt(expr:IrExpr):Null<Int> {
+		var u = unwrapMeta(expr);
+		return switch (u.kind) {
+			case EEnumIndex(inner): extractEnumIndexInt(inner);
+			case EConst(ICInt(v)): v;
+			case _: null;
+		};
+	}
+
+	static function isNullConstPattern(expr:IrExpr):Bool {
+		var u = unwrapMeta(expr);
+		return switch (u.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	static function isNullableIrType(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TNull(_): true;
+			case TTypeRef(target): isNullableIrType(target);
+			case TAbstract(fullName, _, _): fullName == "Null" || fullName == "StdTypes.Null";
+			case _: false;
+		};
 	}
 
 	public static function lowerTry(
@@ -825,12 +1034,14 @@ class DartLowerControlAndDecl {
 		f:IrField,
 		func:IrFunc,
 		isStatic:Bool,
-		ctx:DartLowerCtx
+		ctx:DartLowerCtx,
+		?enclosingTypeParams:Array<String>
 	):TFunc<DartStmtExt, DartExprExt, DartTyExt> {
+		var methodTypeParams = collectMethodTypeParams(func, isStatic ? [] : (enclosingTypeParams != null ? enclosingTypeParams : []), ctx);
 		return {
 			name: f.name,
 			visibility: f.isPublic ? TVPublic : TVPrivate,
-			typeParams: [],
+			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx),
 			retType: ctx.lowerType(func.retTy),
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
@@ -839,6 +1050,76 @@ class DartLowerControlAndDecl {
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function collectMethodTypeParams(
+		func:IrFunc,
+		enclosingNames:Array<String>,
+		ctx:DartLowerCtx
+	):Array<TTypeParam<DartTyExt>> {
+		var seen = new Array<String>();
+		var out = new Array<TTypeParam<DartTyExt>>();
+		function visit(ty:Null<IrType>):Void {
+			if (ty == null) {
+				return;
+			}
+			switch (ty) {
+				case TParam(info):
+					if (enclosingNames.indexOf(info.name) < 0 && seen.indexOf(info.name) < 0) {
+						seen.push(info.name);
+						var bounds = new Array<TType<DartTyExt>>();
+						var bi = 0;
+						while (bi < info.constraints.length) {
+							bounds.push(ctx.lowerType(info.constraints[bi]));
+							bi = bi + 1;
+						}
+						out.push({name: info.name, bounds: bounds});
+					}
+				case TNull(inner) | TTypeRef(inner):
+					visit(inner);
+				case TClass(_, params) | TInterface(_, params) | TEnum(_, params):
+					var i = 0;
+					while (i < params.length) {
+						visit(params[i]);
+						i = i + 1;
+					}
+				case TAbstract(_, params, underlying):
+					var i = 0;
+					while (i < params.length) {
+						visit(params[i]);
+						i = i + 1;
+					}
+					visit(underlying);
+				case TTypedef(_, _, params, target):
+					var i = 0;
+					while (i < params.length) {
+						visit(params[i]);
+						i = i + 1;
+					}
+					visit(target);
+				case TFn(args, ret):
+					var i = 0;
+					while (i < args.length) {
+						visit(args[i].ty);
+						i = i + 1;
+					}
+					visit(ret);
+				case TAnon(_, fields):
+					var i = 0;
+					while (i < fields.length) {
+						visit(fields[i].ty);
+						i = i + 1;
+					}
+				case TVoid | TBool | TInt(_) | TFloat(_) | TString | TError:
+			}
+		}
+		var ai = 0;
+		while (ai < func.args.length) {
+			visit(func.args[ai].ty);
+			ai = ai + 1;
+		}
+		visit(func.retTy);
+		return out;
 	}
 
 	static function lowerParams(args:Array<IrVar>, ctx:DartLowerCtx):Array<TParam<DartTyExt>> {

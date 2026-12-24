@@ -97,6 +97,18 @@ class DartAstPipeline {
 			}
 			return false;
 		};
+		var enumCtors = collectProgramEnumCtors(view);
+		var lookupEnumCtorFn:String->Int->Null<{name:String, fields:Array<String>}> = function(fullName:String, ctorIndex:Int) {
+			var ei = 0;
+			while (ei < enumCtors.length) {
+				var entry = enumCtors[ei];
+				if (entry.fullName == fullName && entry.index == ctorIndex) {
+					return {name: entry.ctorName, fields: entry.fields};
+				}
+				ei = ei + 1;
+			}
+			return null;
+		};
 
 		var lowerExprFn:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt> = null;
 		var ctx:DartLowerCtx = {
@@ -105,14 +117,16 @@ class DartAstPipeline {
 				return lowerExprFn(e);
 			},
 			ownership: ownership,
-			isSealedEnum: isSealedEnumFn
+			isSealedEnum: isSealedEnumFn,
+			lookupEnumCtor: lookupEnumCtorFn
 		};
 		var exprCb:DartLowerExprCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 				return lowerExprFn(e);
 			},
 			lowerType: lowerTypeNullable,
-			ownership: ownership
+			ownership: ownership,
+			isSealedEnum: isSealedEnumFn
 		};
 
 		lowerExprFn = function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
@@ -160,6 +174,41 @@ class DartAstPipeline {
 						}
 						if (hasPayload) {
 							out.push(en.fullName);
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return out;
+	}
+
+	static function collectProgramEnumCtors(view:IrView):Array<{fullName:String, index:Int, ctorName:String, fields:Array<String>}> {
+		var out = new Array<{fullName:String, index:Int, ctorName:String, fields:Array<String>}>();
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDEnum(en):
+						var ci = 0;
+						while (ci < en.ctors.length) {
+							var ctor = en.ctors[ci];
+							var fieldNames = new Array<String>();
+							var ai = 0;
+							while (ai < ctor.args.length) {
+								fieldNames.push(ctor.args[ai].name);
+								ai = ai + 1;
+							}
+							out.push({
+								fullName: en.fullName,
+								index: ctor.index,
+								ctorName: ctor.name,
+								fields: fieldNames
+							});
+							ci = ci + 1;
 						}
 					case _:
 				}

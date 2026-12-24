@@ -323,11 +323,13 @@ class DartAstPasses {
 		for (i in 0...transformed.length) {
 			var stmt = transformed[i];
 			var binding = localBindings[i];
-			if (binding != null && !binding.assigned) {
+			if (binding != null) {
 				switch (stmt) {
 					case SLocal(name, ty, mutability, init, span):
-						if (mutability == TMVar && init != null) {
+						if (!binding.assigned && mutability == TMVar && init != null) {
 							stmt = SLocal(name, ty, TMFinal, init, span);
+						} else if (binding.assigned && mutability == TMFinal && init != null) {
+							stmt = SLocal(name, ty, TMVar, init, span);
 						}
 					case _:
 				}

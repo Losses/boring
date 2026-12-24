@@ -202,11 +202,11 @@ void bench(String name, int Function() f) {
 }
 
 void main() {
-  print(ps.runAll());
-  bench('int_loop', pb.benchIntLoop);
-  bench('array_loop', pb.benchArrayLoop);
-  bench('string_work', pb.benchStringWork);
-  bench('adt_tree', pb.benchAdtTree);
+  print(ps.ParitySuite.runAll());
+  bench('int_loop', pb.PerfBench.benchIntLoop);
+  bench('array_loop', pb.PerfBench.benchArrayLoop);
+  bench('string_work', pb.PerfBench.benchStringWork);
+  bench('adt_tree', pb.PerfBench.benchAdtTree);
 }
 EOF
       if dart analyze "$OUT_DIR/lib" >"$RES_DIR/compile.log" 2>&1 \
@@ -267,7 +267,7 @@ func bench(_ name: String, _ f: () -> Int32) {
 
 do {
     let out = try ParitySuite.runAll()
-    print(String(decoding: out, as: UTF16.self))
+    print(out)
 } catch {
     print("PASS_ERROR=\(error)")
     exit(1)

@@ -117,7 +117,7 @@ class DartPrinterDecl {
 			printField(w, f, false);
 		}
 		if (decl.ctor != null) {
-			printConstructor(w, decl.name, decl.ctor);
+			printConstructor(w, decl.name, decl.ctor, decl.fields);
 		} else {
 			var uninitParams = new Array<String>();
 			for (f in decl.fields) {
@@ -251,17 +251,72 @@ class DartPrinterDecl {
 	static function printConstructor(
 		w:SourceWriter,
 		className:String,
-		ctor:TFunc<DartStmtExt, DartExprExt, DartTyExt>
+		ctor:TFunc<DartStmtExt, DartExprExt, DartTyExt>,
+		fields:Array<TField<DartStmtExt, DartExprExt, DartTyExt>>
 	):Void {
-		var paramsStr = formatParams(ctor.params);
-		var sig = className + "(" + paramsStr + ")";
-		var body = ctor.body;
-		if (body == null || body.length == 0) {
+		var uninitFields = new Array<String>();
+		for (f in fields) {
+			if (!f.isStatic && f.init == null) {
+				uninitFields.push(f.name);
+			}
+		}
+		var initFormals = new Array<String>();
+		var remainingBody = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		if (ctor.body != null) {
+			for (stmt in ctor.body) {
+				var matchedField:Null<String> = switch (stmt) {
+					case SAssign(lhs, null, rhs, _):
+						switch [lhs.kind, rhs.kind] {
+							case [EField(recv, fname), EIdent(rname)] if (fname == rname):
+								switch (recv.kind) {
+									case EIdent("this"):
+										var isUninit = uninitFields.indexOf(fname) >= 0;
+										var isParam = false;
+										for (p in ctor.params) {
+											if (p.name == fname) {
+												isParam = true;
+											}
+										}
+										(isUninit && isParam && initFormals.indexOf(fname) < 0) ? fname : null;
+									case _: null;
+								}
+							case _: null;
+						}
+					case _: null;
+				};
+				if (matchedField != null) {
+					initFormals.push(matchedField);
+				} else {
+					remainingBody.push(stmt);
+				}
+			}
+		}
+		var requiredParts = new Array<String>();
+		var optionalParts = new Array<String>();
+		for (param in ctor.params) {
+			var rendered = initFormals.indexOf(param.name) >= 0
+				? "this." + param.name
+				: DartPrinterType.printType(param.ty) + " " + param.name;
+			if (param.isOptional) {
+				optionalParts.push(rendered);
+			} else {
+				requiredParts.push(rendered);
+			}
+		}
+		var allParts = new Array<String>();
+		for (part in requiredParts) {
+			allParts.push(part);
+		}
+		if (optionalParts.length > 0) {
+			allParts.push("[" + joinStrings(optionalParts, ", ") + "]");
+		}
+		var sig = className + "(" + joinStrings(allParts, ", ") + ")";
+		if (remainingBody.length == 0) {
 			w.writeln(sig + ";");
 		} else {
 			w.writeln(sig + " {");
 			w.indent();
-			DartPrinterStmt.printStmts(w, body);
+			DartPrinterStmt.printStmts(w, remainingBody);
 			w.dedent();
 			w.writeln("}");
 		}

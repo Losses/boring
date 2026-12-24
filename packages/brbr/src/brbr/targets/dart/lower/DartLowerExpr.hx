@@ -18,7 +18,8 @@ import brbr.targets.dart.ast.DartExt;
 typedef DartLowerExprCallbacks = {
 	lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 	lowerType:Null<IrType>->TType<DartTyExt>,
-	ownership:SymbolOwnershipTable
+	ownership:SymbolOwnershipTable,
+	?isSealedEnum:String->Bool
 }
 
 /**
@@ -414,7 +415,11 @@ class DartLowerExpr {
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
 			return CoreAst.mkExpr(ECall(TCTNew("StringBuffer", []), dArgs), dTy, span);
 		}
-		if (classFullName == "haxe.ds.HashMap" || classFullName == "HashMap" || classFullName == "haxe.ds.StringMap" || classFullName == "StringMap") {
+		if (classFullName == "haxe.ds.StringMap" || classFullName == "StringMap") {
+			var mapTypeArgs = dTypeArgs.length == 1 ? [CoreAst.stringType(), dTypeArgs[0]] : dTypeArgs;
+			return CoreAst.mkExpr(ECall(TCTNew("Map", mapTypeArgs), dArgs), dTy, span);
+		}
+		if (classFullName == "haxe.ds.HashMap" || classFullName == "HashMap") {
 			return CoreAst.mkExpr(ECall(TCTNew("Map", dTypeArgs), dArgs), dTy, span);
 		}
 		return CoreAst.mkExpr(ECall(TCTNew(mappedName, dTypeArgs), dArgs), dTy, span);
@@ -427,7 +432,8 @@ class DartLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		lowerType:Null<IrType>->TType<DartTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?isSealedEnum:String->Bool
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
 		var dArgs = lowerArgList(args, lowerExpr);
@@ -438,7 +444,7 @@ class DartLowerExpr {
 						case ETypeExpr(fullName): fullName;
 						case _: "";
 					};
-					lowerStaticCall(typeName, fieldName, dArgs, args, dTy, span, lowerType, ownership);
+					lowerStaticCall(typeName, fieldName, dArgs, args, dTy, span, lowerType, ownership, isSealedEnum);
 				} else {
 					var recv = lowerExpr(target);
 					lowerInstanceCall(target.ty, recv, fieldName, dArgs, dTy, span);
@@ -477,7 +483,7 @@ class DartLowerExpr {
 			case ECast(inner, targetTy, castKind):
 				lowerCast(inner, targetTy, castKind, expr.span, lExpr, lType);
 			case ECall(callee, args):
-				lowerCall(callee, args, expr.ty, expr.span, lExpr, lType, ownership);
+				lowerCall(callee, args, expr.ty, expr.span, lExpr, lType, ownership, callbacks.isSealedEnum);
 			case ENew(classFullName, typeParams, args):
 				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership);
 			case EField(target, fieldName, isStatic):
@@ -516,8 +522,16 @@ class DartLowerExpr {
 		dTy:TType<DartTyExt>,
 		span:IrSpan,
 		lowerType:Null<IrType>->TType<DartTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?isSealedEnum:String->Bool
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		if ((typeName == "haxe.Log" || typeName == "Log") && methodName == "trace") {
+			var printArgs = dArgs.length > 0 ? [dArgs[0]] : dArgs;
+			return CoreAst.mkExpr(ECall(TCTFreeFunc("print", null), printArgs), CoreAst.voidType(), span);
+		}
+		if (isSealedEnum != null && isSealedEnum(typeName)) {
+			return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(methodName), []), dArgs), dTy, span);
+		}
 		if (typeName == "Math" || typeName == "std.Math") {
 			return lowerMathCall(methodName, dArgs, dTy, span);
 		}
@@ -606,7 +620,12 @@ class DartLowerExpr {
 				case "charCodeAt":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "codeUnitAt"), dArgs), dTy, span);
 				case "substr":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), dArgs), dTy, span);
+					if (dArgs.length >= 2) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), [dArgs[0], endExpr]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), dArgs), dTy, span);
+					}
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
@@ -845,7 +864,7 @@ class DartLowerExpr {
 		}
 		return switch (name) {
 			case "abstract" | "assert" | "async" | "await" | "base" | "const" | "covariant" | "deferred"
-				| "extension" | "external" | "factory" | "final" | "get" | "hide" | "is" | "late" | "library"
+				| "extension" | "external" | "factory" | "final" | "hide" | "is" | "late" | "library"
 				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
 				| "sync" | "typedef" | "when" | "with" | "yield":
 				name + "_";

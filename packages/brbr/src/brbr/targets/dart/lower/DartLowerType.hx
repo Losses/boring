@@ -192,6 +192,8 @@ class DartLowerType {
 				CoreAst.arrayType(CoreAst.int32Type(), false);
 			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map" if (params.length == 2):
 				TTyNamed(fullName, "Map", [lowerType(params[0]), lowerType(params[1])]);
+			case "haxe.ds.StringMap", "StringMap" if (params.length == 1):
+				TTyNamed(fullName, "Map", [CoreAst.stringType(), lowerType(params[0])]);
 			case "std.SortedMap", "runtime.SortedMapTable", "SortedMapTable" if (params.length == 2):
 				TTyNamed(fullName, "SortedMapTable", [lowerType(params[0]), lowerType(params[1])]);
 			case "std.SortedMapBuilder", "runtime.SortedMapTableBuilder", "SortedMapTableBuilder" if (params.length == 2):
