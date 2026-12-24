@@ -1242,6 +1242,11 @@ class KotlinAstPasses {
 		nullInits:Array<String>
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		return switch (expr.kind) {
+			case EIdent(vname) if (nullInits.indexOf(vname) >= 0 && narrowed.indexOf(vname) < 0):
+				switch (expr.ty) {
+					case TTyNullable(_): expr;
+					case _: CoreAst.mkExpr(expr.kind, CoreAst.nullableType(expr.ty), expr.span);
+				}
 			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
 				expr;
 			case EField(recv, name):

@@ -231,7 +231,21 @@ class KotlinPrinterExpr {
 					case TTyNullable(_): true;
 					case _: false;
 				};
-				var sep = (isSafeCallChain(recv) || (name == "ordinal" && isNullableRecv)) ? "?." : ".";
+				var isNullableCallRecv = isNullableRecv && switch (recv.kind) {
+					case ECall(_, _): true;
+					case _: false;
+				};
+				var isNullableOuter = switch (e.ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				var sep = if (isSafeCallChain(recv) || (name == "ordinal" && isNullableRecv)) {
+					"?.";
+				} else if (isNullableCallRecv) {
+					isNullableOuter ? "?." : "!!.";
+				} else {
+					".";
+				};
 				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + sep + name;
 			case EIndex(recv, index):
 				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
@@ -285,6 +299,13 @@ class KotlinPrinterExpr {
 					}
 					if (KotlinPrinterType.printType(right.ty) == "Boolean?") {
 						rStr = "(" + rStr + " == true)";
+					}
+				} else if (op == TBAdd || op == TBSub || op == TBMul || op == TBDiv || op == TBMod) {
+					if (isNullableFloatTy(left.ty)) {
+						lStr = "(" + lStr + " ?: 0.0)";
+					}
+					if (isNullableFloatTy(right.ty)) {
+						rStr = "(" + rStr + " ?: 0.0)";
 					}
 				}
 				lStr + " " + printBinOp(op) + " " + rStr;

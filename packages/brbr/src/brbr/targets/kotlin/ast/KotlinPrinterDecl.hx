@@ -1,7 +1,10 @@
 package brbr.targets.kotlin.ast;
 
+import bir.IrAst.IrConst;
+import bir.IrAst.IrExpr;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinNameEscape;
 import brbr.targets.kotlin.KotlinTestMeta;
 import brbr.targets.kotlin.ast.KotlinExt;
 import brbr.targets.kotlin.ast.KotlinPrinterExpr;
@@ -222,6 +225,17 @@ class KotlinPrinterDecl {
 						var fTyStr = KotlinPrinterType.printType(matchedField.ty);
 						var fInit = if (matchedField.init != null) {
 							" = " + printFieldInit(fTyStr, matchedField.init);
+						} else if (p.defaultExpr != null) {
+							var dStr = formatDefaultExpr(p.defaultExpr, fTyStr);
+							if (dStr != null) {
+								" = " + dStr;
+							} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+								" = null";
+							} else if (p.isOptional) {
+								defaultInitForNonNull(fTyStr);
+							} else {
+								"";
+							}
 						} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
 							" = null";
 						} else if (p.isOptional) {
@@ -605,10 +619,66 @@ class KotlinPrinterDecl {
 		};
 	}
 
+	static function formatDefaultExpr(expr:Null<IrExpr>, tyStr:String):Null<String> {
+		if (expr == null) {
+			return null;
+		}
+		var isNullable = tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63;
+		var baseTy = isNullable ? tyStr.substr(0, tyStr.length - 1) : tyStr;
+		return switch (expr.kind) {
+			case EConst(ICNull): "null";
+			case EConst(ICBool(v)): v ? "true" : "false";
+			case EConst(ICInt(v)):
+				if (baseTy == "Double") {
+					Std.string(v) + ".0";
+				} else if (baseTy == "Float") {
+					Std.string(v) + ".0f";
+				} else if (baseTy == "Long") {
+					Std.string(v) + "L";
+				} else {
+					Std.string(v);
+				}
+			case EConst(ICFloat(raw)):
+				var s = raw;
+				if (s.indexOf(".") < 0 && s.indexOf("e") < 0 && s.indexOf("E") < 0) {
+					s += ".0";
+				}
+				baseTy == "Float" ? s + "f" : s;
+			case EConst(ICString(s)):
+				"\"" + KotlinPrinterExpr.escapeString(s) + "\"";
+			case EField(target, fieldName, _):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						var lastDot = fullName.lastIndexOf(".");
+						var simpleName = lastDot >= 0 ? fullName.substr(lastDot + 1) : fullName;
+						KotlinNameEscape.escape(simpleName) + "." + KotlinNameEscape.escape(fieldName);
+					case _:
+						null;
+				}
+			case EUnOp(UONeg, false, operand):
+				var inner = formatDefaultExpr(operand, tyStr);
+				inner != null ? "-" + inner : null;
+			case _:
+				null;
+		};
+	}
+
 	static function formatParams(params:Array<TParam<KotlinTyExt>>, allowDefaults:Bool = true):String {
 		var parts:Array<String> = [];
 		for (p in params) {
 			var tyStr = KotlinPrinterType.printType(p.ty);
+			if (allowDefaults && p.defaultExpr != null) {
+				var dStr = formatDefaultExpr(p.defaultExpr, tyStr);
+				if (dStr != null) {
+					var isNullable = tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63;
+					if (dStr == "null" && !isNullable) {
+						parts.push(p.name + ": " + tyStr + "? = null");
+					} else {
+						parts.push(p.name + ": " + tyStr + " = " + dStr);
+					}
+					continue;
+				}
+			}
 			if (p.isOptional && allowDefaults) {
 				if (tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63) {
 					parts.push(p.name + ": " + tyStr + " = null");

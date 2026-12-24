@@ -778,7 +778,8 @@ class KotlinLowerExpr {
 		if ((isArrayIrType(target.ty) || isHashMapIrType(target.ty) || isBytesIrType(target.ty)) && fieldName == "length") {
 			member = "size";
 		}
-		if (isNullableIrType(target.ty)) {
+		var isRecvNullable = isNullableIrType(target.ty) || isNullableTType(recv.ty);
+		if (isRecvNullable) {
 			var nnRecv = lowerNotNull(recv, recv.ty, span);
 			return CoreAst.mkExpr(EField(nnRecv, member), kTy, span);
 		}
@@ -1591,7 +1592,26 @@ class KotlinLowerExpr {
 				case _:
 			}
 		}
-		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
+		var callRetTy = kTy;
+		if (view != null && typeName != "" && !isNullableTType(kTy)) {
+			var cls = view.getClass(typeName);
+			if (cls != null) {
+				var fi = 0;
+				while (fi < cls.fields.length) {
+					var fld = cls.fields[fi];
+					if (fld.name == methodName) {
+						switch (fld.kind) {
+							case IFKMethod(fn) if (fn.body != null && !isNullableIrType(fn.retTy) && KotlinLowerControlAndDecl.exprReturnsNull(fn.body)):
+								callRetTy = CoreAst.nullableType(kTy);
+							case _:
+						}
+						break;
+					}
+					fi = fi + 1;
+				}
+			}
+		}
+		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, KotlinNameEscape.escape(methodName)), kArgs), callRetTy, span);
 	}
 
 	static function lowerInstanceCall(
@@ -1973,6 +1993,12 @@ class KotlinLowerExpr {
 	public static function resolveTypeSymbol(fullName:String, ownership:SymbolOwnershipTable):String {
 		if (fullName == null || fullName == "") {
 			return "";
+		}
+		if (KotlinLowerType.activePrivateTypeRenames != null) {
+			var renamed = KotlinLowerType.activePrivateTypeRenames.get(fullName);
+			if (renamed != null) {
+				return renamed;
+			}
 		}
 		var entry = ownership.lookup(fullName);
 		if (entry != null) {

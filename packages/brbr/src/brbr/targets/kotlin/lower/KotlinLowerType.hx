@@ -34,6 +34,18 @@ import brbr.targets.kotlin.ast.KotlinExt.KotlinTyExt;
  *   - Star projection / non-null / variance -> `KotlinTyExt`
  */
 class KotlinLowerType {
+	public static var activePrivateTypeRenames:Null<Map<String, String>> = null;
+
+	public static function resolvePrivateTypeName(fullName:String, fallbackShort:String):String {
+		if (activePrivateTypeRenames != null && fullName != null) {
+			var renamed = activePrivateTypeRenames.get(fullName);
+			if (renamed != null) {
+				return renamed;
+			}
+		}
+		return fallbackShort;
+	}
+
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
 	final float32:Bool;
@@ -204,7 +216,7 @@ class KotlinLowerType {
 				TTyNamed(fullName, "SortedSetTableBuilder", lowerTypeList(params));
 			case _:
 				var modName = moduleOf(fullName);
-				var declared = KotlinImports.declarationName(modName, shortNameOf(fullName));
+				var declared = resolvePrivateTypeName(fullName, KotlinImports.declarationName(modName, shortNameOf(fullName)));
 				TTyNamed(fullName, declared, lowerTypeList(params));
 		};
 	}

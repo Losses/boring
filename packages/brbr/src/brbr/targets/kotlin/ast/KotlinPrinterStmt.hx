@@ -43,6 +43,19 @@ class KotlinPrinterStmt {
 						}
 					} else if (init != null && !endsWithQuestion(tyStr) && isCondWithNullBranch(init)) {
 						tyStr = tyStr + "?";
+					} else if (init != null) {
+						switch (init.kind) {
+							case EIndex(arrRecv, _):
+								switch (arrRecv.ty) {
+									case TTyArray(elemTy, _):
+										var elemTyStr = KotlinPrinterType.printType(elemTy);
+										if (elemTyStr != tyStr && elemTyStr != "Any" && elemTyStr != "Any?" && !endsWithQuestion(elemTyStr) && !isPrimitiveTypeName(elemTyStr)) {
+											tyStr = elemTyStr;
+										}
+									case _:
+								}
+							case _:
+						}
 					}
 					tyPart = ": " + tyStr;
 				}
@@ -67,6 +80,13 @@ class KotlinPrinterStmt {
 								initStr = "(" + initStr + ").toInt()";
 							}
 						}
+						if (!endsWithQuestion(fullTy) && KotlinPrinterType.printType(init.ty) == fullTy + "?") {
+							switch (init.kind) {
+								case ECall(_, _):
+									initStr = "(" + initStr + ")!!";
+								case _:
+							}
+						}
 					}
 					initPart = " = " + initStr;
 				}
@@ -79,7 +99,17 @@ class KotlinPrinterStmt {
 					var valueTyStr = KotlinPrinterType.printType(value.ty);
 					var isTargetDouble = targetTyStr == "Double" || targetTyStr == "Double?";
 					var isTargetFloat = targetTyStr == "Float" || targetTyStr == "Float?";
-					if (isTargetDouble || isTargetFloat) {
+					if (!endsWithQuestion(targetTyStr) && valueTyStr == targetTyStr + "?") {
+						switch (targetTyStr) {
+							case "Int": rhs = "(" + rhs + ") ?: 0";
+							case "Long": rhs = "(" + rhs + ") ?: 0L";
+							case "Double": rhs = "(" + rhs + ") ?: 0.0";
+							case "Float": rhs = "(" + rhs + ") ?: 0.0f";
+							case "Boolean": rhs = "(" + rhs + ") ?: false";
+							case "String": rhs = "(" + rhs + ") ?: \"\"";
+							case _:
+						}
+					} else if (isTargetDouble || isTargetFloat) {
 						var suffix = isTargetFloat ? ".0f" : ".0";
 						var convFn = isTargetFloat ? ".toFloat()" : ".toDouble()";
 						switch (value.kind) {
@@ -89,14 +119,6 @@ class KotlinPrinterStmt {
 								if (valueTyStr == "Int" || valueTyStr == "Long") {
 									rhs = "(" + rhs + ")" + convFn;
 								}
-						}
-					} else if (!endsWithQuestion(targetTyStr) && valueTyStr == targetTyStr + "?") {
-						switch (targetTyStr) {
-							case "Int": rhs = "(" + rhs + ") ?: 0";
-							case "Long": rhs = "(" + rhs + ") ?: 0L";
-							case "Boolean": rhs = "(" + rhs + ") ?: false";
-							case "String": rhs = "(" + rhs + ") ?: \"\"";
-							case _:
 						}
 					}
 					w.writeln(lhs + " = " + rhs);

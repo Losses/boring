@@ -62,6 +62,46 @@ class KotlinCompiler {
 		};
 	}
 
+	static function computePrivateTypeRenames(modules:Array<IrModule>):Map<String, String> {
+		var pkgCounts = new Map<String, Int>();
+		var privateEntries:Array<{pkgKey:String, fullName:String, ownerSimple:String, name:String}> = [];
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			var lastDot = mod.name.lastIndexOf(".");
+			var pkg = lastDot >= 0 ? mod.name.substr(0, lastDot) : "";
+			var ownerSimple = lastDot >= 0 ? mod.name.substr(lastDot + 1) : mod.name;
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls) if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)):
+						var key = pkg + "::" + cls.name;
+						var prev = pkgCounts.exists(key) ? pkgCounts.get(key) : 0;
+						pkgCounts.set(key, prev + 1);
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE)) {
+							privateEntries.push({
+								pkgKey: key,
+								fullName: cls.fullName,
+								ownerSimple: ownerSimple,
+								name: cls.name
+							});
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		var renames = new Map<String, String>();
+		for (entry in privateEntries) {
+			var count = pkgCounts.get(entry.pkgKey);
+			if (count != null && count > 1) {
+				renames.set(entry.fullName, entry.ownerSimple + "_" + entry.name);
+			}
+		}
+		return renames;
+	}
+
 	/** Static entry point running the full Kotlin backend against an IrView. */
 	public static function emit(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
 		var compiler = new KotlinCompiler();
@@ -177,6 +217,9 @@ class KotlinCompiler {
 		}
 		var plan = planBuilder.build();
 
+		var prevPrivateRenames = KotlinLowerType.activePrivateTypeRenames;
+		KotlinLowerType.activePrivateTypeRenames = computePrivateTypeRenames(modules);
+
 		var records:Array<KotlinModuleEmitRecord> = [];
 		var mi = 0;
 		while (mi < modules.length) {
@@ -239,6 +282,7 @@ class KotlinCompiler {
 			});
 			mi = mi + 1;
 		}
+		KotlinLowerType.activePrivateTypeRenames = prevPrivateRenames;
 
 		// Compute test-unit reference closure before emitting into dual trees.
 		applyTestUnitClosure(modules, records);

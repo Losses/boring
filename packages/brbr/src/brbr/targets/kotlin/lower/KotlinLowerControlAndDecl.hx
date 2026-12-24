@@ -231,7 +231,7 @@ class KotlinLowerControlAndDecl {
 			return [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
 		}
 		var extraDecls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
-		var escapedClsName = KotlinNameEscape.escape(cls.name);
+		var escapedClsName = KotlinNameEscape.escape(KotlinLowerType.resolvePrivateTypeName(cls.fullName, cls.name));
 		if (isDataClass && storedIrFields.length > 0 && isDataClassOrderable(cls, storedIrFields, ctx.view, [])) {
 			var cmpName = "compare" + escapedClsName;
 			var selfTy = CoreAst.namedType(cls.fullName, escapedClsName, []);
@@ -1052,7 +1052,8 @@ class KotlinLowerControlAndDecl {
 				isMutable: a.isMutable,
 				isOptional: isOpt,
 				isInout: a.isInout,
-				span: a.span
+				span: a.span,
+				defaultExpr: a.defaultExpr
 			});
 			i = i + 1;
 		}
@@ -1074,7 +1075,8 @@ class KotlinLowerControlAndDecl {
 				isMutable: a.isMutable,
 				isOptional: isNullableIrType(a.ty) || a.isOptional == true,
 				isInout: a.isInout,
-				span: a.span
+				span: a.span,
+				defaultExpr: a.defaultExpr
 			});
 			i = i + 1;
 		}
@@ -1440,8 +1442,8 @@ class KotlinLowerControlAndDecl {
 					case _:
 						isIrTypeOrderable(underlying, view, visiting);
 				}
-			case TClass("Array", params) if (params.length == 1):
-				isIrTypeOrderable(params[0], view, visiting);
+			case TClass("Array", _):
+				false;
 			case TClass(fullName, _):
 				if (view == null) {
 					false;
@@ -1652,7 +1654,7 @@ class KotlinLowerControlAndDecl {
 		}
 	}
 
-	static function exprReturnsNull(expr:IrExpr):Bool {
+	public static function exprReturnsNull(expr:IrExpr):Bool {
 		return switch (expr.kind) {
 			case EReturn(val):
 				val != null && valueExprCanBeNull(val);
