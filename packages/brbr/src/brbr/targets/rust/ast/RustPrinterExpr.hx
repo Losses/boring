@@ -336,9 +336,32 @@ class RustPrinterExpr {
 					typeName + " { " + parts.join(", ") + " }";
 				}
 			case REPathCall(segments, args):
+				var isStrRtFirst = segments.length == 3
+					&& segments[0] == "crate"
+					&& segments[1] == "boring_rt"
+					&& switch (segments[2]) {
+						case "bytes_of_string" | "parse_int" | "parse_float"
+							| "str_char_at" | "str_char_code_at" | "str_substring"
+							| "str_last_index_of": true;
+						case _: false;
+					};
+				var isStrRtSecond = segments.length == 3
+					&& segments[0] == "crate"
+					&& segments[1] == "boring_rt"
+					&& segments[2] == "str_last_index_of";
 				var parts:Array<String> = [];
-				for (a in args) {
-					parts.push(printRootExpr(a));
+				for (ai in 0...args.length) {
+					var a = args[ai];
+					var s = printRootExpr(a);
+					var alreadyRef = switch (a.kind) {
+						case EExt(RERef(_, _)): true;
+						case _: false;
+					};
+					if (!alreadyRef && ((ai == 0 && isStrRtFirst) || (ai == 1 && isStrRtSecond))) {
+						parts.push("&(" + s + ")");
+					} else {
+						parts.push(s);
+					}
 				}
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
