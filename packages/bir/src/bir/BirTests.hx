@@ -59,6 +59,7 @@ class BirTests {
 		testVerifyValidAndCorrupt();
 		testCodecErrors();
 		testUnsigned32BitIntRoundTrip();
+		testOptionalVarMetadataRoundTrip();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -714,6 +715,40 @@ class BirTests {
 		var underflowJsonl = StringTools.replace(baseJsonl, sentinel, "\"intValues\":[-2147483649]");
 		assertTrue(isErr(BirCodec.decodeProgram(underflowJsonl)), "decoder rejects -2147483649 (< Int32.MIN)");
 		#end
+	}
+
+	static function testOptionalVarMetadataRoundTrip():Void {
+		var prog = buildSampleProgram();
+		var baseJsonl = BirCodec.encodeProgram(prog);
+		assertTrue(baseJsonl.indexOf("\"isOptional\"") < 0, "required vars omit isOptional in JSON");
+
+		// Inject isOptional:true on the first variable object via span anchor
+		var vMarker = "\"isCaptured\":false,";
+		assertTrue(baseJsonl.indexOf(vMarker) >= 0, "var fixture marker present");
+		var injected = baseJsonl;
+		var pos = injected.indexOf(vMarker);
+		if (pos >= 0) {
+			var spanKeyPos = injected.indexOf("\"span\":", pos);
+			var spanObjEnd = spanKeyPos >= 0 ? injected.indexOf("}", spanKeyPos) : -1;
+			if (spanObjEnd > 0) {
+				injected = injected.substr(0, spanObjEnd + 1) + ",\"isOptional\":true" + injected.substr(spanObjEnd + 1);
+			}
+		}
+		switch (BirCodec.decodeProgram(injected)) {
+			case Err(msg):
+				assertTrue(false, "decode isOptional:true failed: " + msg);
+			case Ok(decoded):
+				var reencoded = BirCodec.encodeProgram(decoded);
+				assertTrue(reencoded.indexOf("\"isOptional\":true") >= 0, "isOptional:true preserved on re-encode");
+				switch (BirCodec.decodeProgram(reencoded)) {
+					case Err(msg2):
+						assertTrue(false, "re-decode isOptional:true failed: " + msg2);
+					case Ok(decoded2):
+						assertEqStr(BirCodec.encodeProgram(decoded2), reencoded, "isOptional round-trip idempotent");
+				}
+		}
+		var badType = StringTools.replace(injected, "\"isOptional\":true", "\"isOptional\":\"yes\"");
+		assertTrue(isErr(BirCodec.decodeProgram(badType)), "decoder rejects non-bool isOptional");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

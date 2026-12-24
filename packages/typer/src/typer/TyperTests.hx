@@ -85,6 +85,7 @@ class TyperTests {
 		testDiscardedUnifyDiagnostics();
 		testForwardGenericTypedefInstantiation();
 		testReadOnlyArrayTernaryAndPropagate();
+		testOptionalParamMetadataInBir();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3433,5 +3434,55 @@ class TyperTests {
 			i = i + 1;
 		}
 		assertTrue(errCount == 0, "ReadOnlyArray/ternary/Map/propagate/optional-arg skipping produce 0 errors");
+	}
+
+	static function testOptionalParamMetadataInBir():Void {
+		var src = [
+			"package t;",
+			"class OptMeta {",
+			"  public static function f(req:Int, ?opt:String, def:Bool = false):Int {",
+			"    return req + (opt == null ? 0 : opt.length) + (def ? 1 : 0);",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/OptMeta.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var ir = LowerToBir.lower(prog);
+		var found = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var mod = ir.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						if (cls.fullName == "t.OptMeta") {
+							var si = 0;
+							while (si < cls.statics.length) {
+								var sf = cls.statics[si];
+								if (sf.name == "f") {
+									switch (sf.kind) {
+										case IFKMethod(fn):
+											found = true;
+											assertTrue(fn.args.length == 3, "opt-meta: 3 params");
+											assertTrue(fn.args[0].isOptional != true, "opt-meta: req param isOptional != true");
+											assertTrue(fn.args[1].isOptional == true, "opt-meta: ?opt param isOptional == true");
+											assertTrue(fn.args[2].isOptional == true, "opt-meta: defaulted param isOptional == true");
+										case IFKVar(_, _):
+									}
+								}
+								si = si + 1;
+							}
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(found, "opt-meta: found t.OptMeta.f in lowered BIR");
+		var jsonl = bir.BirCodec.encodeProgram(ir);
+		assertTrue(jsonl.indexOf("\"isOptional\":true") >= 0, "opt-meta: encoded BIR JSONL contains isOptional:true");
 	}
 }

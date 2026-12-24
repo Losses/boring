@@ -882,6 +882,9 @@ class Typer implements TypeHierarchy {
 					var prmTy = prm.ty != null ? resolveTypeRef(prm.ty) : this.scope.allocMono();
 					var isOpt = prm.isOptional || prm.defaultExpr != null;
 					var v = this.scope.allocVar(prm.name, prmTy, false, FloatRole.FRNone, prm.span);
+					if (isOpt) {
+						v.isOptional = true;
+					}
 					args.push(v);
 					fnArgs.push({name: prm.name, ty: prmTy, isOptional: isOpt});
 					ai = ai + 1;
@@ -1871,6 +1874,9 @@ class Typer implements TypeHierarchy {
 				prmTy = wrapOptionalParamTy(rawPrmTy, prm.isOptional, prm.hasQuestionMark, prm.defaultExpr);
 			}
 			var v = this.scope.allocVar(prm.name, prmTy, false, FloatRole.FRNone, prm.span);
+			if (isOpt) {
+				v.isOptional = true;
+			}
 			args.push(v);
 			fnArgs.push({name: prm.name, ty: prmTy, isOptional: isOpt});
 			ai = ai + 1;
@@ -4514,6 +4520,9 @@ class Typer implements TypeHierarchy {
 			}
 			var isOpt = prm.isOptional || prm.defaultExpr != null;
 			var av = this.scope.allocVar(prm.name, prmTy, false, FloatRole.FRNone, prm.span);
+			if (isOpt) {
+				av.isOptional = true;
+			}
 			this.scope.defineLocal(av);
 			args.push(av);
 			fnArgs.push({name: prm.name, ty: prmTy, isOptional: isOpt});

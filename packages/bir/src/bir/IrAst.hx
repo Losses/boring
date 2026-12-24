@@ -198,7 +198,8 @@ typedef IrVar = {
 	isCaptured:Bool,
 	floatRole:FloatRole,
 	useMode:UseMode,
-	span:IrSpan
+	span:IrSpan,
+	?isOptional:Bool
 }
 
 typedef IrFunc = {

@@ -744,20 +744,23 @@ class BirCodec {
 	}
 
 	static function encVar(a:JsonArena, v:IrVar):Int {
-		return a.addObj(
-			["id", "name", "ty", "isMutable", "isInout", "isCaptured", "floatRole", "useMode", "span"],
-			[
-				a.addInt(v.id),
-				a.addStr(v.name),
-				encType(a, v.ty),
-				a.addBool(v.isMutable),
-				a.addBool(v.isInout),
-				a.addBool(v.isCaptured),
-				a.addStr(IrTypeUtil.floatRoleToString(v.floatRole)),
-				a.addStr(IrTypeUtil.useModeToString(v.useMode)),
-				encSpan(a, v.span)
-			]
-		);
+		var keys = ["id", "name", "ty", "isMutable", "isInout", "isCaptured", "floatRole", "useMode", "span"];
+		var vals = [
+			a.addInt(v.id),
+			a.addStr(v.name),
+			encType(a, v.ty),
+			a.addBool(v.isMutable),
+			a.addBool(v.isInout),
+			a.addBool(v.isCaptured),
+			a.addStr(IrTypeUtil.floatRoleToString(v.floatRole)),
+			a.addStr(IrTypeUtil.useModeToString(v.useMode)),
+			encSpan(a, v.span)
+		];
+		if (v.isOptional == true) {
+			keys.push("isOptional");
+			vals.push(a.addBool(true));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function encVarList(a:JsonArena, items:Array<IrVar>):Int {
@@ -1566,7 +1569,17 @@ class BirCodec {
 		if (useMode == null) return Err("unknown useMode: " + umStr);
 		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
 		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
-		return Ok({
+		var optId = findField(a, o, "isOptional");
+		var isOptional:Null<Bool> = null;
+		if (optId >= 0) {
+			var optKind = a.kinds[optId];
+			if (optKind == 1) {
+				isOptional = a.bools[optId];
+			} else if (optKind != 0) {
+				return Err("expected bool for field: isOptional");
+			}
+		}
+		var out:IrVar = {
 			id: vid,
 			name: name,
 			ty: ty,
@@ -1576,7 +1589,11 @@ class BirCodec {
 			floatRole: floatRole,
 			useMode: useMode,
 			span: span
-		});
+		};
+		if (isOptional == true) {
+			out.isOptional = true;
+		}
+		return Ok(out);
 	}
 
 	static function decVarList(a:JsonArena, id:Int):BirResult<Array<IrVar>, String> {

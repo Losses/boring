@@ -574,7 +574,7 @@ class LowerToBir {
 		var id = v.id >= 0 ? v.id : allocTempVarId(st);
 		var floatRole = lowerFloatRole(v.floatRole);
 		var ty = lowerTypeWithRole(st, v.ty, floatRole);
-		return {
+		var out:IrVar = {
 			id: id,
 			name: v.name,
 			ty: ty,
@@ -585,6 +585,10 @@ class LowerToBir {
 			useMode: useMode,
 			span: lowerSpan(v.span)
 		};
+		if (v.isOptional == true) {
+			out.isOptional = true;
+		}
+		return out;
 	}
 
 	static function lowerExpr(st:LowerState, e:TypedExpr, defaultMode:UseMode):IrExpr {
