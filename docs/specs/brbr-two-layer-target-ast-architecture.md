@@ -204,7 +204,7 @@ typedef TProgram<TDeclExt, TStmtExt, TExprExt, TTyExt> = {
 }
 ```
 
-Key invariant: `TFile.outputPath` is the single authoritative path for both disk output and relative-import calculation, eliminating the split between `savedPath` and `filePath`. `packageDeps`, `accessGrants`, and `externBindings` live on `TProgram` (and mirror into `EmitPlan`) rather than being re-derived ad hoc inside each target's string emitter.
+Key invariant: `TFile.outputPath` is the single authoritative path for both disk output and relative-import calculation, eliminating the split between `savedPath` and `filePath`. `packageDeps`, `accessGrants`, and `externBindings` live on `TProgram` (and mirror into `EmitPlan`); target string emitters do not re-derive them ad hoc.
 
 #### 2.3.2 Core Type Nodes `TType<TTyExt>`
 
@@ -257,7 +257,7 @@ enum TType<TTyExt> {
 }
 ```
 
-Note: `FloatRole` is attached only to `TTyFloat(bits:Int, role:FloatRole)` (not to non-float scalars), and `TTypeParam.bounds` stores structured `Array<TType<TTyExt>>` instead of raw strings.
+Note: `FloatRole` is attached only to `TTyFloat(bits:Int, role:FloatRole)` (not to non-float scalars), and `TTypeParam.bounds` stores structured `Array<TType<TTyExt>>` (never raw strings).
 
 #### 2.3.3 Core Declaration Nodes `TDecl<TDeclExt, TStmtExt, TExprExt, TTyExt>`
 
@@ -497,7 +497,7 @@ enum TExprKind<TStmtExt, TExprExt, TTyExt> {
 }
 ```
 
-Key invariant: `TExpr` wraps `TExprKind` together with `ty` and `span` so expression-level diagnostics retain source locations without repeating `ty` and `span` on every enum constructor. `TExpr` is parameterized with `TStmtExt` so `EBlockExpr` holds true `TStmt` arrays and `ELambda` accepts either `TLBExpr` or `TLBBlock`. `TLInt(value, bits, isSigned)` carries explicit bit width (`8`, `16`, `32`, or `64`) and signedness on the AST node itself, removing every decimal string-length guess. `ECast` carries explicit `TCastKind`, eliminating duplicate `*AsCast` Dialect nodes.
+Key invariant: `TExpr` wraps `TExprKind` together with `ty` and `span` so expression diagnostics retain source locations without repeating `ty` and `span` on every enum constructor. `TExpr` is parameterized with `TStmtExt` so `EBlockExpr` holds true `TStmt` arrays and `ELambda` accepts either `TLBExpr` or `TLBBlock`. `TLInt(value, bits, isSigned)` carries explicit bit width (`8`, `16`, `32`, or `64`) and signedness on the AST node itself, removing every decimal string-length guess. `ECast` carries explicit `TCastKind`, eliminating duplicate `*AsCast` Dialect nodes.
 
 ---
 ### 2.4 Complete Five-Target Dialect Layer (`Ext`) Definitions
@@ -668,7 +668,7 @@ enum DartExprExt {
 }
 ```
 
-For example, `case runtime.BoringErr(:final error):` is represented by `DSSwitchPattern` with `DPObject("runtime", "BoringErr", [{name: "error", pattern: DPBind("error", true)}])`, keeping its symbol prefix genuinely structured and linked to Core `TFile.imports` (`TIKPrefixed("runtime")`).
+For example, `case runtime.BoringErr(:final error):` is represented by `DSSwitchPattern` with `DPObject("runtime", "BoringErr", [{name: "error", pattern: DPBind("error", true)}])`, keeping its symbol prefix structured and linked to Core `TFile.imports` (`TIKPrefixed("runtime")`).
 
 #### 2.4.4 Kotlin (`KotlinExt`)
 
@@ -824,7 +824,7 @@ Entries are registered in fixed precedence order (highest first; first registrat
 4. `SOUserModule` and `SOTopLevelFunc`: User source modules and `@:topLevel` / `@:free` top-level functions.
 5. `SOExtern`: Deduplication is **namespace-aware** and uses `fullName` as the primary key across all 5 targets:
    - Namespaced targets (Rust, TypeScript, Dart, Kotlin) NEVER suppress an `SOExtern` solely because another module shares its `shortName`.
-   - Flat-namespace targets (Swift) detect `shortName` collisions explicitly and resolve them via deterministic qualification/mangling (or emit a targeted diagnostic) instead of silently dropping extern declarations.
+   - Flat-namespace targets (Swift) detect `shortName` collisions explicitly and resolve them via deterministic qualification/mangling (or emit a targeted diagnostic); they never silently drop extern declarations.
    - Any `SOExtern` whose `fullName` is already registered in tiers 1 through 4 is skipped uniformly, preventing duplicate-declaration failures like Swift `__extern__.swift` (F-05 and F-06).
 
 `TCallTarget` construction also queries `SymbolOwnershipTable` directly: any call targeting `SOTopLevelFunc` produces `TCTFreeFunc(fnName, moduleName)`, removing F-04.
@@ -972,7 +972,7 @@ Higher numbers bind more tightly. `1` is the lowest expression precedence (state
 Important notes:
 
 - **Rust**: `as` (`14`) binds more loosely than unary prefix `-`, `!`, `&`, and `*` (`15`). Thus `-x as i32` parses as `(-x) as i32`, whereas `-(x as i32)` is parenthesized automatically by `14 < 15`. Comparison/equality operators are `ANone`, so `(a as i32) < b` and `a < b < c` are parenthesized automatically.
-- **TypeScript**: `as` sits at relational/type-check level **`8`** (below `+`/`-` `13` and `*`/`/` `14`), NOT `15`. `(a + b) as number` and `a + (b as number)` are both disambiguated strictly. Per **`TS5076`**, `??` (`TENullishCoalesce`) MUST always be parenthesized when its immediate parent or child is `&&` or `||`.
+- **TypeScript**: `as` sits at relational/type-check level **`8`** (below `+`/`-` `13` and `*`/`/` `14`). It does not sit at `15`. `(a + b) as number` and `a + (b as number)` are both disambiguated strictly. Per **`TS5076`**, `??` (`TENullishCoalesce`) MUST always be parenthesized when its immediate parent or child is `&&` or `||`.
 - **Dart**: `as`, `is`, `is!`, and relational operators (`<`, `<=`, `>`, `>=`) share level **`8`** (`ANone`, strictly below bitwise `9`, shifts `12`, `+`/`-` `13`, and `*`/`/` `14`, and above equality `==`/`!=` `7`). `??` is **`ALeft`** at level `4` (below `||` `5`, above `?:` `3`).
 - **Kotlin**: Equality (`==`, `!=`, `===`, `!==` at **`7`**) is strictly BELOW Comparison (`<`, `<=`, `>`, `>=` at **`8`**). `in`/`is` sit at **`9`**, Elvis `?:` sits at **`10`** (below infix bitwise and above `in`/`is`), **ALL** infix bitwise operators (`or`, `xor`, `and`, `shl`, `shr`, `ushr`) share ONE single level **`11`** (`ALeft`) so `a or (b and c)` is always parenthesized, and `as`/`as?` sit at **`15`** (above `*`/`/` `14`, below unary `16`).
 - **Swift**: `<<`/`>>` (`15`) > `*`/`/`/`%`/`&` (`14`) > `+`/`-`/`|`/`^` (`13`) > `..<`/`...` (`12`) > `as`/`is` (`11`) > `??` (`10`, `ARight`) > Comparison/Equality (`7`, `ANone`) > `&&` (`6`) > `||` (`5`) > `?:` (`3`, `ARight`) > Assignment (`2`, `ARight`).
@@ -1016,7 +1016,7 @@ Determinism guarantees:
 The migration is decomposed into **Waves 0–5** so that **up to 10 subagents/engineers can execute concurrently per Wave** with zero merge conflicts and zero sandbagging:
 
 1. **Bounded unit size**: Every Atomic Work Unit (`WU-X.Y`) touches **1–3 files** and roughly **150–450 LOC** (no 3,000-line monolith rewrites).
-2. **Disjoint write sets**: Two WUs running concurrently inside the same Wave MUST have strictly disjoint file-write sets. Shared interfaces (`CoreAst.hx`, `*Ext.hx`, `SymbolOwnershipTable.hx`, `EmitPlan.hx`, `PrecedenceTable.hx`, `SourceWriter.hx`) freeze at their Wave exit gate before downstream Waves begin.
+2. **Disjoint write sets**: Two WUs running concurrently inside the same Wave MUST have strictly disjoint file-write sets. Shared interfaces (`CoreAst.hx`, `*Ext.hx`, `SymbolOwnershipTable.hx`, `EmitPlan.hx`, `PrecedenceTable.hx`, `SourceWriter.hx`) lock at their Wave exit gate before downstream Waves begin.
 3. **Zero stubs / zero workarounds**: No string-passthrough placeholders, no `.unwrap()` / `.expect(...)`, no `Array<T>` boxing hacks for recursive AST types, and no dual-track legacy emitter leftovers after cutover.
 4. **Mandatory per-WU verification + Wave Exit Gate**: Every WU ships with an explicit unit test or targeted check command. Every Wave ends with a hard gate: unit tests, 0-byte TS/Rust bootstrap diff, and real downstream native compilers on `tiqian`.
 

@@ -12,7 +12,7 @@ private typedef LocalBinding = {
  * Swift-specific Target AST optimization passes:
  * 1. Lexically scoped `let` inference (`TMVar` -> `TMLet`) for never-mutated initialized `SLocal` bindings,
  *    accounting for `SAssign`, `SEInOut`, and mutating value-type methods while respecting lexical shadowing.
- * 2. Redundant `SEForceUnwrap` collapse (`x!!` -> `x!`).
+ * 2. Redundant `SEForceUnwrap` deduplication (`x!!` -> `x!`).
  */
 class SwiftAstPasses {
 	public static function run(

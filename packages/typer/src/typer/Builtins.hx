@@ -619,7 +619,17 @@ class BuiltinEnv {
 		var tyArrInt = mkCls("Array", [Ty.TyInt]);
 		var tyArrStr = mkCls("Array", [Ty.TyString]);
 		newType("std.UStringFault", BTKEnum, [], null);
-		newType("std.FsError", BTKEnum, [], null);
+		var fsError = newType("std.FsError", BTKEnum, [], null);
+		var fsErr3 = mkFn([mkArg("operation", Ty.TyString, false), mkArg("path", Ty.TyString, false), mkArg("nativeDetail", Ty.TyString, false)], tyFsError);
+		var fsErr2 = mkFn([mkArg("operation", Ty.TyString, false), mkArg("path", Ty.TyString, false)], tyFsError);
+		addStaticMethod(fsError, "NotFound", fsErr3);
+		addStaticMethod(fsError, "PermissionDenied", fsErr3);
+		addStaticMethod(fsError, "NotDirectory", fsErr3);
+		addStaticMethod(fsError, "AlreadyExists", fsErr3);
+		addStaticMethod(fsError, "InvalidInput", fsErr3);
+		addStaticMethod(fsError, "IsDirectory", fsErr3);
+		addStaticMethod(fsError, "Unavailable", fsErr2);
+		addStaticMethod(fsError, "Other", fsErr3);
 
 		var ustring = newType("std.UString", BTKClass, [], null);
 		addStaticMethod(ustring, "count", mkFn([mkArg("s", Ty.TyString, false)], Ty.TyInt));

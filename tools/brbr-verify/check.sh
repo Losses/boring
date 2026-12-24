@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-echo "=== [1/10] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
+echo "=== [1/16] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
 python3 - << 'EOF'
 import os
 import re
@@ -102,51 +102,81 @@ if hits:
 print(f"Scan OK: 0 forbidden construct hits across {file_count} .hx files.")
 EOF
 
-echo "=== [2/10] BirTests (--interp and -js + node) ==="
+echo "=== [2/16] BirTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/bir/haxe/gen"
 (cd "$REPO_ROOT/packages/bir" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/bir" && haxe -cp src -main bir.BirTests -js ../../out/bir/haxe/gen/bir-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/bir/haxe/gen/bir-tests.js"
 
-echo "=== [3/10] BrbrTests (--interp and -js + node) ==="
+echo "=== [3/16] BrbrTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/brbr/haxe/gen"
 (cd "$REPO_ROOT/packages/brbr" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTests -js ../../out/brbr/haxe/gen/brbr-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tests.js"
 
-echo "=== [4/10] BrbrPassesTests (--interp and -js + node) ==="
+echo "=== [4/16] BrbrPassesTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests -js ../../out/brbr/haxe/gen/brbr-passes-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-passes-tests.js"
 
-echo "=== [5/10] BrbrTsTests (--interp and -js + node) ==="
+echo "=== [5/16] BrbrTsTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests -js ../../out/brbr/haxe/gen/brbr-ts-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-ts-tests.js"
 
-echo "=== [6/10] DartBackendTests (--interp and -js + node) ==="
+echo "=== [6/16] DartBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.DartBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.DartBackendTests -js ../../out/brbr/haxe/gen/dart-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/dart-backend-tests.js"
 
-echo "=== [7/10] KotlinBackendTests (--interp and -js + node) ==="
+echo "=== [7/16] KotlinBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.KotlinBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.KotlinBackendTests -js ../../out/brbr/haxe/gen/kotlin-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/kotlin-backend-tests.js"
 
-echo "=== [8/10] SwiftBackendTests (--interp and -js + node) ==="
+echo "=== [8/16] SwiftBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.SwiftBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.SwiftBackendTests -js ../../out/brbr/haxe/gen/swift-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/swift-backend-tests.js"
 
-echo "=== [9/10] RustBackendTests (--interp and -js + node) ==="
+echo "=== [9/16] RustBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.RustBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.RustBackendTests -js ../../out/brbr/haxe/gen/rust-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/rust-backend-tests.js"
 
-echo "=== [10/10] BrbrTastTests (--interp and -js + node) ==="
+echo "=== [10/16] BrbrTastTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTastTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTastTests -js ../../out/brbr/haxe/gen/brbr-tast-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tast-tests.js"
+
+echo "=== [11/16] RustPrinterTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.ast.RustPrinterTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.ast.RustPrinterTests -js ../../out/brbr/haxe/gen/rust-printer-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/rust-printer-tests.js"
+
+echo "=== [12/16] TsPrinterTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.ts.ast.TsPrinterTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.ts.ast.TsPrinterTests -js ../../out/brbr/haxe/gen/ts-printer-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/ts-printer-tests.js"
+
+echo "=== [13/16] DartPrinterTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.ast.DartPrinterTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.ast.DartPrinterTests -js ../../out/brbr/haxe/gen/dart-printer-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/dart-printer-tests.js"
+
+echo "=== [14/16] KotlinPrinterTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.ast.KotlinPrinterTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.ast.KotlinPrinterTests -js ../../out/brbr/haxe/gen/kotlin-printer-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/kotlin-printer-tests.js"
+
+echo "=== [15/16] SwiftPrinterTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.ast.SwiftPrinterTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.ast.SwiftPrinterTests -js ../../out/brbr/haxe/gen/swift-printer-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/swift-printer-tests.js"
+
+echo "=== [16/16] brbr.tests.KotlinBackendTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.tests.KotlinBackendTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.tests.KotlinBackendTests -js ../../out/brbr/haxe/gen/brbr-tests-kotlin-backend-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tests-kotlin-backend-tests.js"
 
 echo "=== ALL BRBR VERIFICATION GATES PASSED ==="

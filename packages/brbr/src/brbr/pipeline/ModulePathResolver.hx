@@ -6,7 +6,7 @@ import brbr.pipeline.EmitPlan.ModuleRoute;
  * Pure character/segment path normalization and relative-import arithmetic
  * shared across all brbr target backends.
  *
- * Guarantees POSIX `/` separators, collapses `.` and `..` segments, handles
+ * Guarantees POSIX `/` separators, resolves `.` and `..` segments, handles
  * Windows drive prefixes (`C:/...`) consistently with `OutputPaths`, and
  * computes every relative import strictly from `ModuleRoute.canonicalAbsPath`
  * so disk output location and import base depth cannot diverge (F-07).

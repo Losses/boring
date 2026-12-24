@@ -11,7 +11,7 @@ private typedef LocalBinding = {
 /**
  * Dart-specific Target AST optimization passes:
  * 1. Lexically scoped `final` inference for never-reassigned initialized `SLocal` bindings.
- * 2. Redundant `DENullAssert` collapse (`x!!` -> `x!`) and redundant `DEConstLit` unwrap.
+ * 2. Redundant `DENullAssert` deduplication (`x!!` -> `x!`) and redundant `DEConstLit` unwrap.
  * 3. Top-level `DConst` scalar literal promotion (`TMLet`/`TMFinal` -> `TMConst`).
  */
 class DartAstPasses {

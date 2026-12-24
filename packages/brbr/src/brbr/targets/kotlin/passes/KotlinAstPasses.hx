@@ -15,7 +15,7 @@ private typedef LocalBinding = {
 /**
  * AST optimization passes for the Kotlin backend:
  * 1. Lexical `val` inference (`TMVar` -> `TMFinal` for never-reassigned initialized locals)
- * 2. Redundant `KENotNull` collapse (`KENotNull(KENotNull(x))` -> `KENotNull(x)`)
+ * 2. Redundant `KENotNull` deduplication (`KENotNull(KENotNull(x))` -> `KENotNull(x)`)
  * 3. Top-level scalar `const val` promotion (`TMLet`/`TMFinal` -> `TMConst` for pure compile-time expressions)
  */
 class KotlinAstPasses {
@@ -834,7 +834,7 @@ class KotlinAstPasses {
 		return CoreAst.mkExpr(nextKind, expr.ty, expr.span);
 	}
 
-	// ---- Pass 2: Redundant KENotNull collapse ----
+	// ---- Pass 2: Redundant KENotNull deduplication ----
 
 	private static function collapseStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>

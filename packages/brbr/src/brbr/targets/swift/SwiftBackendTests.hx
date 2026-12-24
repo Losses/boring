@@ -2094,7 +2094,7 @@ class SwiftBackendTests {
 		var progFiles = SwiftCompiler.emitProgramViaTast(prog, view);
 		assert(progFiles.length == 1 && progFiles[0].path == "demo/PipelineDemo.swift", "SwiftCompiler.emitProgramViaTast emits expected path");
 
-		// 3. Direct SwiftAstPasses checks: inout var preservation + double SEForceUnwrap collapse
+		// 3. Direct SwiftAstPasses checks: inout var preservation + double SEForceUnwrap deduplication
 		var ioVar:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = CoreAst.mkExpr(EIdent("target"), CoreAst.int32Type(), CoreAst.emptySpan());
 		var ioStmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = SExpr(
 			CoreAst.mkExpr(
