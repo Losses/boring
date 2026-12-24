@@ -456,6 +456,14 @@ object Test {
         TestCore.equalsFloatTolerance(expected, actual, tolerance, message ?: "")
     }
 
+    fun equalsFloat(expected: Int, actual: ${real}, tolerance: ${real}, message: String? = null) {
+        TestCore.equalsFloatTolerance(expected.to${real}(), actual, tolerance, message ?: "")
+    }
+
+    fun equalsFloat(expected: ${real}, actual: Int, tolerance: ${real}, message: String? = null) {
+        TestCore.equalsFloatTolerance(expected, actual.to${real}(), tolerance, message ?: "")
+    }
+
 ${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: String? = null) {
         if (expected == null || actual == null) {
             if (expected != actual) {
@@ -493,6 +501,26 @@ ${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: 
             }
         } else {
             TestCore.equalsString(expected, actual, message ?: "")
+        }
+    }
+
+    fun equals(expected: ${real}?, actual: Int?, message: String? = null) {
+        equals(expected, actual?.to${real}(), message)
+    }
+
+    fun equals(expected: Int?, actual: ${real}?, message: String? = null) {
+        equals(expected?.to${real}(), actual, message)
+    }
+
+    fun <T> equals(expected: List<T>?, actual: List<T>?, message: String? = null) {
+        if (expected != actual) {
+            TestCore.reportFailure(message ?: "", expected?.toString() ?: "null", actual?.toString() ?: "null")
+        }
+    }
+
+    fun equals(expected: Any?, actual: Any?, message: String? = null) {
+        if (expected != actual) {
+            TestCore.reportFailure(message ?: "", expected?.toString() ?: "null", actual?.toString() ?: "null")
         }
     }
 

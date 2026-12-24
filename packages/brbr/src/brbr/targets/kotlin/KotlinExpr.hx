@@ -997,7 +997,7 @@ class KotlinExpr {
 				"return@" + lambdaReturnLabel;
 			}
 		} else if (inTestRunnerLambda) {
-			"return@test";
+			"return@run";
 		} else {
 			"return";
 		};
@@ -1013,6 +1013,10 @@ class KotlinExpr {
 				{text: retText, storage: null, presence: presenceOf(val), errorDomain: null, unit: null, origin: null, span: val.span},
 				{type: null, admitsAbsence: admitsAbsence, role: Return(""), errorSlot: null}
 			);
+			var retInner = unwrapNullType(retTy);
+			if (isFloatType(retInner) || isIntOrLongType(retInner)) {
+				retText = unwrapNumericValueType(val, retText);
+			}
 			if (isFloatType(retTy) && isIntLiteralExpr(ExprNorm.stripWrap(val))) {
 				retText = intToFloatText(retText);
 			} else if (isFloatType(retTy) && isIntOrLongType(unwrapNullType(val.ty)) && !isFloatType(unwrapNullType(val.ty))) {
@@ -2270,7 +2274,7 @@ class KotlinExpr {
 				} else {
 					var txt = exprWithExpected(slot, expectedArgTy);
 					var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
-					if (isNarrowedMutableField(slot) || (paramNonNull && !isSmartCastedField(slot) && KotlinType.isNullableType(slot.ty))) {
+					if (!isNullConst(ExprNorm.stripWrap(slot)) && (isNarrowedMutableField(slot) || (paramNonNull && !isSmartCastedField(slot) && KotlinType.isNullableType(slot.ty)))) {
 						var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
 							case TBool: true;
 							case _: false;
@@ -2295,7 +2299,7 @@ class KotlinExpr {
 					: ((enumArgTypes != null && i < enumArgTypes.length) ? enumArgTypes[i].ty : null);
 				var txt = exprWithExpected(a, expectedArgTy);
 				var paramNonNull = expectedArgTy != null && !KotlinType.isNullableType(expectedArgTy);
-				if (isNarrowedMutableField(a) || (paramNonNull && !isSmartCastedField(a) && (KotlinType.isNullableType(a.ty) || isNullableMapGetExpr(a)))) {
+				if (!isNullConst(ExprNorm.stripWrap(a)) && (isNarrowedMutableField(a) || (paramNonNull && !isSmartCastedField(a) && (KotlinType.isNullableType(a.ty) || isNullableMapGetExpr(a))))) {
 					var isBoolParam = expectedArgTy != null && switch (IrQueries.follow(unwrapNullType(expectedArgTy), view.symtab)) {
 						case TBool: true;
 						case _: false;
@@ -2578,6 +2582,23 @@ class KotlinExpr {
 
 		// std.Test lowerings
 		if (owner == "std.Test" || owner == "Test") {
+			if (methodName == "equals" && args.length >= 2) {
+				state.markShimUsed("std.Test");
+				imports.requireType("std.Test", "Test");
+				var parts:Array<String> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					var a = args[ai];
+					var s = ExprNorm.stripWrap(a);
+					if (ai < 2 && isNullConst(s)) {
+						parts.push("(null as Any?)");
+					} else {
+						parts.push(expr(a));
+					}
+					ai = ai + 1;
+				}
+				return "Test.equals(" + parts.join(", ") + ")";
+			}
 			if (methodName == "equalsFloat") {
 				state.markShimUsed("std.Test");
 				return "Test.equalsFloat(" + renderArgs(args) + ")";
@@ -2587,6 +2608,32 @@ class KotlinExpr {
 				state.markShimUsed("std.Result");
 				imports.requireBoringResult();
 				return "Test.expectErr(" + renderArgs(args) + ")";
+			}
+		}
+
+		// @:extension static methods are emitted as top-level Kotlin extension functions
+		if (args.length >= 1) {
+			var ownerCls = view.getClass(owner);
+			if (ownerCls != null) {
+				var sf = findStaticField(ownerCls, methodName);
+				if (sf != null && IrView.hasMeta(sf.meta, ":extension")) {
+					var modName = types.moduleOf(owner);
+					var escapedMethod = KotlinNameEscape.escape(methodName);
+					imports.requireType(modName, escapedMethod);
+					var admitsNullRecv = switch (sf.ty) {
+						case TFn(pa, _) if (pa.length > 0): KotlinType.isNullableType(pa[0].ty);
+						case _: false;
+					};
+					var recv = coercer.coerce(
+						{text: expr(args[0]), storage: null, presence: presenceOf(args[0]), errorDomain: null, unit: null, origin: null, span: args[0].span},
+						{type: null, admitsAbsence: admitsNullRecv, role: Receiver("Method"), errorSlot: null}
+					);
+					if (!admitsNullRecv && isNarrowedMutableField(args[0]) && !StringTools.endsWith(recv, "!!")) {
+						recv = recv + "!!";
+					}
+					var restArgs = args.slice(1);
+					return recv + "." + escapedMethod + "(" + renderArgs(restArgs) + ")";
+				}
 			}
 		}
 
@@ -3590,7 +3637,7 @@ class KotlinExpr {
 			case EConst(ICInt(v)): Std.string(v);
 			case _:
 				var recv = expr(inner);
-				if (isNarrowedMutableField(inner)) {
+				if (isNarrowedMutableField(inner) || presenceOf(inner) == MaybeAbsent) {
 					recv = recv + "!!";
 				}
 				recv + ".ordinal";
@@ -4662,7 +4709,7 @@ class KotlinExpr {
 	}
 
 	static function needsParensForNeg(s:String):Bool {
-		return s.indexOf(" ") >= 0 && !StringTools.startsWith(s, "(");
+		return (s.indexOf(" ") >= 0 || StringTools.startsWith(s, "-")) && !StringTools.startsWith(s, "(");
 	}
 
 	// ------------------------------------------------------------------

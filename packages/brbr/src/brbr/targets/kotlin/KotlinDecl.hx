@@ -406,6 +406,7 @@ class KotlinDecl {
 		}
 
 		var isDataClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
+		var wasDataClass = isDataClass;
 		var ctorInit:KotlinInitBlock = constructorFunc != null && constructorFunc.func.body != null
 			? exprHooks.initBlockStatements(cls, constructorFunc.field, constructorFunc.func)
 			: {lines: [], assigned: [], superDelegation: null};
@@ -429,8 +430,7 @@ class KotlinDecl {
 					if (pv.field.name == pa.name) {
 						var pBoundary = (!KotlinType.isNullableType(pv.field.ty)
 							&& KotlinType.isNullableType(pa.ty)
-							&& defaultAt(cls, constructorFunc.field.name, pai) == null
-							&& ctorBodyNullFallback(constructorFunc, pa.name) == null)
+							&& defaultAt(cls, constructorFunc.field.name, pai) == null)
 							|| (!isDataClass && ctorInit.assigned.indexOf(pa.name) >= 0);
 						if (!pBoundary) {
 							promotedCtorFields.push(pa.name);
@@ -698,8 +698,8 @@ class KotlinDecl {
 			lines.push("    }");
 		}
 
-		if (isDataClass && constructorFunc != null) {
-			appendDataClassManualHash(cls, constructorFunc, lines);
+		if (wasDataClass && constructorFunc != null) {
+			appendDataClassManualHash(cls, constructorFunc, lines, !isDataClass);
 		}
 
 		if (tableKind == "map") {
@@ -733,10 +733,10 @@ class KotlinDecl {
 		return dataCmp == "" ? result : result + "\n\n" + dataCmp;
 	}
 
-	function appendDataClassManualHash(cls:IrClassDecl, constructorFunc:KotlinMethodEntry, lines:Array<String>):Void {
-		var needsManualHash = false;
+	function appendDataClassManualHash(cls:IrClassDecl, constructorFunc:KotlinMethodEntry, lines:Array<String>, force:Bool = false):Void {
+		var needsManualHash = force;
 		var ai = 0;
-		while (ai < constructorFunc.func.args.length) {
+		while (!needsManualHash && ai < constructorFunc.func.args.length) {
 			var t = constructorFunc.func.args[ai].ty;
 			if (isSortedTable(t) || exprHooks.isFloatType(t)) {
 				needsManualHash = true;
@@ -1890,19 +1890,11 @@ class KotlinDecl {
 				}
 				vi = vi + 1;
 			}
-			var bodyFallback = (isField
-				&& fieldType != null
-				&& !KotlinType.isNullableType(fieldType)
-				&& KotlinType.isNullableType(a.ty)
-				&& defaultAt(cls, ctor.field.name, i) == null)
-				? ctorBodyNullFallback(ctor, a.name)
-				: null;
 			var boundary = (isField
 				&& fieldType != null
 				&& !KotlinType.isNullableType(fieldType)
 				&& KotlinType.isNullableType(a.ty)
-				&& defaultAt(cls, ctor.field.name, i) == null
-				&& bodyFallback == null)
+				&& defaultAt(cls, ctor.field.name, i) == null)
 				|| (isField && ctorAssigned.indexOf(a.name) >= 0);
 			var accessorClash = isField && !boundary && declaresAccessorNamed(cls, a.name);
 			var privateField = isField && !boundary && !isPublic;
@@ -1916,9 +1908,6 @@ class KotlinDecl {
 				? fieldType
 				: null;
 			var pText = parameterText(cls, ctor.field.name, i, a, true, typeOverride);
-			if (bodyFallback != null && typeOverride != null && pText.indexOf(" = ") < 0) {
-				pText = pText + " = " + bodyFallback;
-			}
 			params.push(prefix + pText);
 			i = i + 1;
 		}
@@ -3018,8 +3007,7 @@ class KotlinDecl {
 					found = true;
 					var boundary = !KotlinType.isNullableType(v.field.ty)
 						&& KotlinType.isNullableType(a.ty)
-						&& defaultAt(cls, ctor.field.name, i) == null
-						&& ctorBodyNullFallback(ctor, a.name) == null;
+						&& defaultAt(cls, ctor.field.name, i) == null;
 					if (boundary) {
 						return false;
 					}
@@ -3048,6 +3036,16 @@ class KotlinDecl {
 			}
 			if (trimmed == "this." + esc + " = if (" + esc + " == null) null else " + esc
 				|| trimmed == "this." + esc + " = (if (" + esc + " == null) null else " + esc + ")") {
+				return true;
+			}
+			var parenPrefix = "this." + esc + " = (if (" + esc + " == null) ";
+			var parenSuffix = " else " + esc + ")";
+			if (StringTools.startsWith(trimmed, parenPrefix) && StringTools.endsWith(trimmed, parenSuffix)) {
+				return true;
+			}
+			var barePrefix = "this." + esc + " = if (" + esc + " == null) ";
+			var bareSuffix = " else " + esc;
+			if (StringTools.startsWith(trimmed, barePrefix) && StringTools.endsWith(trimmed, bareSuffix)) {
 				return true;
 			}
 			i = i + 1;
