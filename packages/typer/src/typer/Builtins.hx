@@ -661,5 +661,46 @@ class BuiltinEnv {
 		addStaticMethod(testCls, "equalsFloat", mkFn([mkArg("expected", Ty.TyFloat, false), mkArg("actual", Ty.TyFloat, false), mkArg("tolerance", Ty.TyFloat, false), mkArg("message", mkNull(Ty.TyString), true)], Ty.TyVoid));
 		addStaticMethod(testCls, "expectErr", mkFn([mkArg("res", Ty.TyEnum("std.Result", [tOk, tErr]), false), mkArg("message", mkNull(Ty.TyString), true)], mkNull(tErr)));
 		addStaticMethod(testCls, "fail", mkFn([mkArg("message", Ty.TyString, false)], Ty.TyVoid));
+
+		// Boring runtime.SortedTable family (for projects compiled with restricted --packages)
+		var rmk = mkParam("K", 550);
+		var rmv = mkParam("V", 551);
+		var rsm = newType("runtime.SortedMapTable", BTKClass, ["K", "V"], null);
+		addMethod(rsm, "get", mkFn([mkArg("key", rmk, false)], mkNull(rmv)));
+		addMethod(rsm, "has", mkFn([mkArg("key", rmk, false)], Ty.TyBool));
+		addMethod(rsm, "size", mkFn([], Ty.TyInt));
+		addMethod(rsm, "keyAt", mkFn([mkArg("index", Ty.TyInt, false)], rmk));
+		addMethod(rsm, "valueAt", mkFn([mkArg("index", Ty.TyInt, false)], rmv));
+		addMethod(rsm, "contentEquals", mkFn([mkArg("other", mkCls("runtime.SortedMapTable", [rmk, rmv]), false)], Ty.TyBool));
+		addMethod(rsm, "toString", mkFn([], Ty.TyString));
+
+		var rbmk = mkParam("K", 552);
+		var rbmv = mkParam("V", 553);
+		var rsmb = newType("runtime.SortedMapTableBuilder", BTKClass, ["K", "V"], null);
+		addMethod(rsmb, "put", mkFn([mkArg("key", rbmk, false), mkArg("value", rbmv, false)], Ty.TyVoid));
+		addMethod(rsmb, "get", mkFn([mkArg("key", rbmk, false)], mkNull(rbmv)));
+		addMethod(rsmb, "build", mkFn([], mkCls("runtime.SortedMapTable", [rbmk, rbmv])));
+
+		var rsk = mkParam("K", 554);
+		var rss = newType("runtime.SortedSetTable", BTKClass, ["K"], null);
+		addMethod(rss, "has", mkFn([mkArg("key", rsk, false)], Ty.TyBool));
+		addMethod(rss, "size", mkFn([], Ty.TyInt));
+		addMethod(rss, "at", mkFn([mkArg("index", Ty.TyInt, false)], rsk));
+		addMethod(rss, "contentEquals", mkFn([mkArg("other", mkCls("runtime.SortedSetTable", [rsk]), false)], Ty.TyBool));
+		addMethod(rss, "toString", mkFn([], Ty.TyString));
+
+		var rsbk = mkParam("K", 555);
+		var rssb = newType("runtime.SortedSetTableBuilder", BTKClass, ["K"], null);
+		addMethod(rssb, "put", mkFn([mkArg("key", rsbk, false)], Ty.TyVoid));
+		addMethod(rssb, "build", mkFn([], mkCls("runtime.SortedSetTable", [rsbk])));
+
+		var rst = newType("runtime.SortedTable", BTKClass, [], null);
+		var stMapK = mkParam("K", 556);
+		var stMapV = mkParam("V", 557);
+		var stSetK = mkParam("K", 558);
+		addStaticMethod(rst, "compareInts", mkFn([mkArg("a", Ty.TyInt, false), mkArg("b", Ty.TyInt, false)], Ty.TyInt));
+		addStaticMethod(rst, "compareStrings", mkFn([mkArg("a", Ty.TyString, false), mkArg("b", Ty.TyString, false)], Ty.TyInt));
+		addStaticMethod(rst, "mapBuilder", mkFn([mkArg("compare", mkFn([mkArg("left", stMapK, false), mkArg("right", stMapK, false)], Ty.TyInt), false)], mkCls("runtime.SortedMapTableBuilder", [stMapK, stMapV])));
+		addStaticMethod(rst, "setBuilder", mkFn([mkArg("compare", mkFn([mkArg("left", stSetK, false), mkArg("right", stSetK, false)], Ty.TyInt), false)], mkCls("runtime.SortedSetTableBuilder", [stSetK])));
 	}
 }

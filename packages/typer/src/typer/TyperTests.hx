@@ -76,6 +76,7 @@ class TyperTests {
 		testStaticFlagAndMathNotShadowedByEnumCtor();
 		testUsingExtModuleFieldsAndAbstractInline();
 		testSortedMapBuilderQueries();
+		testRuntimeSortedTableAndNullEq();
 		testEnumDefaultArgsAndValueTypeStaticAccess();
 		testOversizedIntLiteralAsFloat();
 		testNullableDataClassCopyPreservesOverrides();
@@ -2688,6 +2689,42 @@ class TyperTests {
 		assertTrue(errCount == 0, "SortedMapBuilder.get/has/size typecheck cleanly");
 		var ir = LowerToBir.lower(prog);
 		assertTrue(ir.modules.length >= 1, "SortedMapBuilder query module lowers to BIR");
+	}
+
+	static function testRuntimeSortedTableAndNullEq():Void {
+		var src = [
+			"package demo;",
+			"import runtime.SortedTable;",
+			"class TableCheck {",
+			"    public static function build():runtime.SortedTable.SortedMapTable<String, Array<Int>> {",
+			"        final b = SortedTable.mapBuilder(SortedTable.compareStrings);",
+			"        b.put(\"k\", [1, 2]);",
+			"        return b.build();",
+			"    }",
+			"    public static function lookup(t:runtime.SortedTable.SortedMapTable<String, Array<Int>>, ?x:Null<Int>):Int {",
+			"        final v = t.get(\"k\");",
+			"        if (v != null) {",
+			"            return v.length + (x == null ? 0 : x);",
+			"        }",
+			"        return 0;",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "demo/TableCheck.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == typer.Source.DiagSeverity.DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "runtime.SortedTable mapBuilder/compareStrings/get typecheck cleanly");
+		var ir = LowerToBir.lower(prog);
+		var jsonl = bir.BirCodec.encodeProgram(ir);
+		assertTrue(jsonl.indexOf("\"k\":\"error\"") < 0, "runtime.SortedTable + null equality lowers with zero BIR error types");
 	}
 
 	static function testEnumDefaultArgsAndValueTypeStaticAccess():Void {

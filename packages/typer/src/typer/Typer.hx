@@ -282,6 +282,19 @@ class Typer implements TypeHierarchy {
 							imps.directTypes.set("SortedMapBuilder", "std.SortedMapBuilder");
 						} else if (joined == "std.SortedSet" && !imps.directTypes.exists("SortedSetBuilder")) {
 							imps.directTypes.set("SortedSetBuilder", "std.SortedSetBuilder");
+						} else if (joined == "runtime.SortedTable") {
+							if (!imps.directTypes.exists("SortedMapTable")) {
+								imps.directTypes.set("SortedMapTable", "runtime.SortedMapTable");
+							}
+							if (!imps.directTypes.exists("SortedMapTableBuilder")) {
+								imps.directTypes.set("SortedMapTableBuilder", "runtime.SortedMapTableBuilder");
+							}
+							if (!imps.directTypes.exists("SortedSetTable")) {
+								imps.directTypes.set("SortedSetTable", "runtime.SortedSetTable");
+							}
+							if (!imps.directTypes.exists("SortedSetTableBuilder")) {
+								imps.directTypes.set("SortedSetTableBuilder", "runtime.SortedSetTableBuilder");
+							}
 						}
 					}
 					ii = ii + 1;
@@ -6505,9 +6518,22 @@ class Typer implements TypeHierarchy {
 		return tryInlineCall(instCallee, [], resTy, sp);
 	}
 
+	static function isNullLiteralExpr(e:Expr):Bool {
+		return switch (e.kind) {
+			case ENull: true;
+			case EParent(inner): isNullLiteralExpr(inner);
+			case _: false;
+		};
+	}
+
 	function inferBinOp(op:BinOp, lhs:Expr, rhs:Expr, sp:Span):TypedExpr {
 		var tl = inferExpr(lhs, null);
-		var tr = inferExpr(rhs, null);
+		var rhsExpected:Null<Ty> = switch (op) {
+			case BOEq, BONe if (isNullLiteralExpr(rhs)):
+				Unifier.isNullType(tl.ty) ? tl.ty : Ty.TyNull(tl.ty);
+			case _: null;
+		};
+		var tr = inferExpr(rhs, rhsExpected);
 		var resTy:Ty = tl.ty;
 		switch (op) {
 			case BOAdd:
