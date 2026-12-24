@@ -1186,9 +1186,6 @@ class SwiftDecl {
 		var external = SwiftInterop.externalName(f.field, ctx);
 		var renderedName = external == null ? SwiftNameEscape.escape(f.field.name) : external;
 		var head = methodIndent + vis + "func " + renderedName + genericStr + paramList(cls, f, firstArg) + throwsStr + " -> " + ret + " {";
-		if (isExtension && f.func.args.length > 0) {
-			exprHooks.bindLocalName(f.func.args[0], "self");
-		}
 		var body = decodeBoundaryBody(cls, f, isExtension ? 2 : 1);
 		var method = withParamShadows([head], body, f.func.args, isExtension ? 2 : 1);
 		method.push(methodIndent + "}");
