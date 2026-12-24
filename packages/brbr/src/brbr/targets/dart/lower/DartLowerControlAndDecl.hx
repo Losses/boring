@@ -715,6 +715,9 @@ class DartLowerControlAndDecl {
 						} else {
 							lowerBlock(remStmts, ctx);
 						};
+						if (isResultEnum && ctorIdx == 1 && returnLast) {
+							rewriteErrReturnsToThrow(armBody);
+						}
 						dartArms.push({
 							pattern: pattern,
 							guard: null,
@@ -1071,18 +1074,146 @@ class DartLowerControlAndDecl {
 		?enclosingTypeParams:Array<String>
 	):TFunc<DartStmtExt, DartExprExt, DartTyExt> {
 		var methodTypeParams = collectMethodTypeParams(func, isStatic ? [] : (enclosingTypeParams != null ? enclosingTypeParams : []), ctx);
+		var retTy = ctx.lowerType(func.retTy);
+		var body = func.body != null ? lowerBlockStmts(func.body, ctx) : null;
+		if (body != null && stmtsUseBoringThrownErr(body)) {
+			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
+				case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
+					args[1];
+				case _: null;
+			};
+			if (errTy != null) {
+				var exIdent = CoreAst.mkExpr(EIdent("__boring_ex"), CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []), f.span);
+				var payload = CoreAst.mkExpr(EField(exIdent, "payload"), errTy, f.span);
+				var castPayload = CoreAst.mkExpr(ECast(payload, errTy, TCDowncast), errTy, f.span);
+				var retErr = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), [castPayload]), retTy, f.span);
+				body = [
+					STryCatch(
+						body,
+						"__boring_ex",
+						CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
+						[SReturn(retErr, f.span)],
+						null,
+						f.span
+					)
+				];
+			}
+		}
 		return {
 			name: f.name,
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx, func.body),
-			retType: ctx.lowerType(func.retTy),
-			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
+			retType: retTy,
+			body: body,
 			isStatic: isStatic,
 			isAsync: false,
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function rewriteErrReturnsToThrow(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SReturn(val, sp) if (val != null):
+					switch (val.kind) {
+						case ECall(TCTStaticMethod("runtime", "BoringErr"), args) if (args.length > 0):
+							var thrown = CoreAst.mkExpr(
+								ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+									args[0],
+									CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), sp)
+								]),
+								CoreAst.voidType(),
+								sp
+							);
+							stmts[i] = SThrow(thrown, sp);
+						case _:
+					}
+				case SIf(_, thenB, elseB, _):
+					rewriteErrReturnsToThrow(thenB);
+					if (elseB != null) rewriteErrReturnsToThrow(elseB);
+				case _:
+			}
+			i = i + 1;
+		}
+	}
+
+	static function exprUsesBoringThrownErr(e:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case ECall(TCTStaticMethod("runtime", "BoringThrownErr"), _): true;
+			case ECall(callee, args):
+				var found = switch (callee) {
+					case TCTMethod(recv, _): exprUsesBoringThrownErr(recv);
+					case TCTClosure(inner): exprUsesBoringThrownErr(inner);
+					case _: false;
+				};
+				if (found) true else {
+					var i = 0;
+					var any = false;
+					while (i < args.length && !any) {
+						if (exprUsesBoringThrownErr(args[i])) any = true;
+						i = i + 1;
+					}
+					any;
+				}
+			case EBlockExpr(stmts, tail):
+				stmtsUseBoringThrownErr(stmts) || exprUsesBoringThrownErr(tail);
+			case EArrayLit(elems):
+				var i = 0;
+				var any = false;
+				while (i < elems.length && !any) {
+					if (exprUsesBoringThrownErr(elems[i])) any = true;
+					i = i + 1;
+				}
+				any;
+			case EBinary(_, l, r): exprUsesBoringThrownErr(l) || exprUsesBoringThrownErr(r);
+			case EUnary(_, inner) | ECast(inner, _, _): exprUsesBoringThrownErr(inner);
+			case EField(recv, _): exprUsesBoringThrownErr(recv);
+			case EIndex(recv, idx): exprUsesBoringThrownErr(recv) || exprUsesBoringThrownErr(idx);
+			case ECond(c, t, el): exprUsesBoringThrownErr(c) || exprUsesBoringThrownErr(t) || exprUsesBoringThrownErr(el);
+			case _: false;
+		};
+	}
+
+	static function stmtsUseBoringThrownErr(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			var found = switch (stmts[i]) {
+				case SThrow(e, _): exprUsesBoringThrownErr(e);
+				case SReturn(e, _): exprUsesBoringThrownErr(e);
+				case SExpr(e, _): exprUsesBoringThrownErr(e);
+				case SLocal(_, _, _, init, _): exprUsesBoringThrownErr(init);
+				case SAssign(lhs, _, rhs, _): exprUsesBoringThrownErr(lhs) || exprUsesBoringThrownErr(rhs);
+				case SIf(cond, thenB, elseB, _):
+					exprUsesBoringThrownErr(cond) || stmtsUseBoringThrownErr(thenB) || (elseB != null && stmtsUseBoringThrownErr(elseB));
+				case SWhile(cond, body, _): exprUsesBoringThrownErr(cond) || stmtsUseBoringThrownErr(body);
+				case STryCatch(t, _, _, c, f, _):
+					stmtsUseBoringThrownErr(t) || stmtsUseBoringThrownErr(c) || (f != null && stmtsUseBoringThrownErr(f));
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var hit = exprUsesBoringThrownErr(subj) || (def != null && stmtsUseBoringThrownErr(def));
+					var ai = 0;
+					while (ai < arms.length && !hit) {
+						if (stmtsUseBoringThrownErr(arms[ai].body)) hit = true;
+						ai = ai + 1;
+					}
+					hit;
+				case SSwitch(subj, arms, def, _):
+					var hit = exprUsesBoringThrownErr(subj) || (def != null && stmtsUseBoringThrownErr(def));
+					var ai = 0;
+					while (ai < arms.length && !hit) {
+						if (stmtsUseBoringThrownErr(arms[ai].body)) hit = true;
+						ai = ai + 1;
+					}
+					hit;
+				case _: false;
+			};
+			if (found) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function collectMethodTypeParams(
