@@ -168,6 +168,12 @@ class DartPrinterDecl {
 		for (sm in decl.staticMethods) {
 			printFunc(w, sm, true);
 		}
+		if (isSealedVariant && decl.fields.length == 0) {
+			w.writeln("@override");
+			w.writeln("bool operator ==(Object other) => other is " + decl.name + DartPrinterType.printTypeParams(decl.typeParams) + ";");
+			w.writeln("@override");
+			w.writeln("int get hashCode => runtimeType.hashCode;");
+		}
 		w.dedent();
 		w.writeln("}");
 	}
@@ -219,6 +225,12 @@ class DartPrinterDecl {
 					ctorParams.push("this." + field.name);
 				}
 				w.writeln("const " + variant.name + "(" + joinStrings(ctorParams, ", ") + ");");
+				if (variant.fields.length == 0) {
+					w.writeln("@override");
+					w.writeln("bool operator ==(Object other) => other is " + variant.name + tp + ";");
+					w.writeln("@override");
+					w.writeln("int get hashCode => runtimeType.hashCode;");
+				}
 				w.dedent();
 				w.writeln("}");
 			}
@@ -307,7 +319,8 @@ class DartPrinterDecl {
 			case TMVar:
 		}
 		mods.push(DartPrinterType.printType(field.ty));
-		mods.push(field.name);
+		var fName = field.name == "base" ? "base_" : field.name;
+		mods.push(fName);
 		var decl = joinStrings(mods, " ");
 		if (field.init != null) {
 			w.writeln(decl + " = " + DartPrinterExpr.printExpr(field.init) + ";");
@@ -366,7 +379,8 @@ class DartPrinterDecl {
 				? "this." + param.name
 				: DartPrinterType.printType(param.ty) + " " + param.name;
 			if (param.isOptional) {
-				optionalParts.push(rendered);
+				var def = optionalDefaultForType(param.ty);
+				optionalParts.push(def != null ? rendered + " = " + def : rendered);
 			} else {
 				requiredParts.push(rendered);
 			}
@@ -378,13 +392,45 @@ class DartPrinterDecl {
 		if (optionalParts.length > 0) {
 			allParts.push("[" + joinStrings(optionalParts, ", ") + "]");
 		}
-		var sig = className + "(" + joinStrings(allParts, ", ") + ")";
-		if (remainingBody.length == 0) {
+		var superInit:Null<String> = null;
+		var finalBody = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (stmt in remainingBody) {
+			var matchedSuper:Null<String> = switch (stmt) {
+				case SExpr(callExpr, _):
+					switch (callExpr.kind) {
+						case ECall(TCTFreeFunc("super", _), sArgs):
+							var renderedArgs = new Array<String>();
+							for (sa in sArgs) {
+								renderedArgs.push(DartPrinterExpr.printExpr(sa));
+							}
+							"super(" + joinStrings(renderedArgs, ", ") + ")";
+						case ECall(TCTClosure(callee), sArgs):
+							switch (callee.kind) {
+								case EIdent("super"):
+									var renderedArgs = new Array<String>();
+									for (sa in sArgs) {
+										renderedArgs.push(DartPrinterExpr.printExpr(sa));
+									}
+									"super(" + joinStrings(renderedArgs, ", ") + ")";
+								case _: null;
+							}
+						case _: null;
+					}
+				case _: null;
+			};
+			if (superInit == null && matchedSuper != null) {
+				superInit = matchedSuper;
+			} else {
+				finalBody.push(stmt);
+			}
+		}
+		var sig = className + "(" + joinStrings(allParts, ", ") + ")" + (superInit != null ? " : " + superInit : "");
+		if (finalBody.length == 0) {
 			w.writeln(sig + ";");
 		} else {
 			w.writeln(sig + " {");
 			w.indent();
-			DartPrinterStmt.printStmts(w, remainingBody);
+			DartPrinterStmt.printStmts(w, finalBody);
 			w.dedent();
 			w.writeln("}");
 		}
@@ -403,7 +449,10 @@ class DartPrinterDecl {
 			sigParts.push("static");
 		}
 		sigParts.push(DartPrinterType.printType(fn.retType));
-		sigParts.push(fn.name + DartPrinterType.printTypeParams(fn.typeParams) + "(" + formatParams(fn.params) + ")");
+		var fnName = (fn.isStatic && isMember && fn.name == "toString")
+			? "toString_"
+			: (fn.name == "bool" ? "bool_" : (fn.name == "set" ? "set_" : fn.name));
+		sigParts.push(fnName + DartPrinterType.printTypeParams(fn.typeParams) + "(" + formatParams(fn.params) + ")");
 		if (fn.isAsync) {
 			sigParts.push("async");
 		}
@@ -480,13 +529,24 @@ class DartPrinterDecl {
 		}
 	}
 
+	static function optionalDefaultForType(ty:TType<DartTyExt>):Null<String> {
+		return switch (ty) {
+			case TTyFloat(_, _): "0.0";
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): "0";
+			case TTyScalar(TSBool): "false";
+			case TTyScalar(TSString): '""';
+			case _: null;
+		};
+	}
+
 	static function formatParams(params:Array<TParam<DartTyExt>>):String {
 		var requiredParts = new Array<String>();
 		var optionalParts = new Array<String>();
 		for (param in params) {
 			var rendered = DartPrinterType.printType(param.ty) + " " + param.name;
 			if (param.isOptional) {
-				optionalParts.push(rendered);
+				var def = optionalDefaultForType(param.ty);
+				optionalParts.push(def != null ? rendered + " = " + def : rendered);
 			} else {
 				requiredParts.push(rendered);
 			}

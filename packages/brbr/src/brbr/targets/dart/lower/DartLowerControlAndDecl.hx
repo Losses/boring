@@ -479,7 +479,24 @@ class DartLowerControlAndDecl {
 			case EFunction(func):
 				SExpr(lowerFunctionExpr(func, expr.ty, expr.span, ctx), expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
-				SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+				var loweredLhs = ctx.lowerExpr(lhs);
+				var loweredRhs = ctx.lowerExpr(rhs);
+				var lhsIsFloat = switch (loweredLhs.ty) {
+					case TTyFloat(_, _): true;
+					case _: false;
+				};
+				var rhsIsInt = switch (loweredRhs.ty) {
+					case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+					case _: false;
+				};
+				if (lhsIsFloat && rhsIsInt) {
+					loweredRhs = CoreAst.mkExpr(
+						ECall(TCTMethod(loweredRhs, "toDouble"), []),
+						loweredLhs.ty,
+						rhs.span
+					);
+				}
+				SAssign(loweredLhs, null, loweredRhs, expr.span);
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				SAssign(ctx.lowerExpr(lhs), DartLowerExpr.mapBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
 			case EUnOp(UOIncrement, _, operand):
@@ -543,8 +560,212 @@ class DartLowerControlAndDecl {
 				case _:
 					loweredInit = ctx.lowerExpr(init);
 			}
+			if (loweredInit != null && ty != null) {
+				switch (loweredInit.kind) {
+					case ELit(TLNull):
+						switch (ty) {
+							case TTyNullable(_):
+							case _: ty = TTyNullable(ty);
+						}
+					case ECall(TCTMethod(_, "codeUnitAt"), _):
+						switch (ty) {
+							case TTyNullable(inner): ty = inner;
+							case _:
+						}
+					case EExt(DENullAssert(_)):
+						switch (ty) {
+							case TTyNullable(inner): ty = inner;
+							case _:
+						}
+					case EBlockExpr([SExt(DSSwitchPattern(_, dartArms, null))], null):
+						// Narrow `final T? x = (() { switch (res) { case BoringOk: return v; case BoringErr: throw ...; } })();`
+						var isUnwrappingResult = dartArms.length == 2;
+						if (isUnwrappingResult) {
+							var hasOk = false;
+							var hasErrThrow = false;
+							for (arm in dartArms) {
+								switch (arm.pattern) {
+									case DPObject(_, "BoringOk", _):
+										hasOk = true;
+									case DPObject(_, "BoringErr", _):
+										if (arm.body.length == 1) {
+											switch (arm.body[0]) {
+												case SThrow(_, _): hasErrThrow = true;
+												case _:
+											}
+										}
+									case _:
+								}
+							}
+							if (hasOk && hasErrThrow) {
+								switch (ty) {
+									case TTyNullable(inner):
+										ty = inner;
+										loweredInit = CoreAst.mkExpr(EExt(DENullAssert(loweredInit)), inner, loweredInit.span);
+									case _:
+								}
+							}
+						}
+					case _:
+				}
+			}
 		}
 		return SLocal(escapeDartIdent(v.name), ty, mutability, loweredInit, span);
+	}
+
+	static function collectNonNullFieldGuards(
+		cond:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		out:Array<{recv:String, field:String}>
+	):Void {
+		switch (cond.kind) {
+			case EBinary(TBBoolAnd, l, r):
+				collectNonNullFieldGuards(l, out);
+				collectNonNullFieldGuards(r, out);
+			case EBinary(TBNotEq, l, r):
+				switch [l.kind, r.kind] {
+					case [EField(rv, f), ELit(TLNull)]:
+						switch (rv.kind) {
+							case EIdent(rn): out.push({recv: rn, field: f});
+							case _:
+						}
+					case [ELit(TLNull), EField(rv, f)]:
+						switch (rv.kind) {
+							case EIdent(rn): out.push({recv: rn, field: f});
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+	}
+
+	static function assertNonNullFieldExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		recvName:String,
+		fieldName:String
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var nonNullTy = switch (expr.ty) {
+			case TTyNullable(inner): inner;
+			case _: expr.ty;
+		};
+		return switch (expr.kind) {
+			case EField(r, f) if (f == fieldName):
+				var matches = switch (r.kind) {
+					case EIdent(rn): rn == recvName;
+					case _: false;
+				};
+				matches
+					? CoreAst.mkExpr(EExt(DENullAssert(expr)), nonNullTy, expr.span)
+					: CoreAst.mkExpr(EField(assertNonNullFieldExpr(r, recvName, fieldName), f), expr.ty, expr.span);
+			case EField(r, f):
+				CoreAst.mkExpr(EField(assertNonNullFieldExpr(r, recvName, fieldName), f), expr.ty, expr.span);
+			case EExt(DENullAssert(_)):
+				expr;
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(mRecv, mName):
+						TCTMethod(assertNonNullFieldExpr(mRecv, recvName, fieldName), mName);
+					case TCTClosure(callee):
+						TCTClosure(assertNonNullFieldExpr(callee, recvName, fieldName));
+					case _: target;
+				};
+				var newArgs = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (a in args) {
+					newArgs.push(assertNonNullFieldExpr(a, recvName, fieldName));
+				}
+				CoreAst.mkExpr(ECall(newTarget, newArgs), expr.ty, expr.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(
+					EBinary(op, assertNonNullFieldExpr(l, recvName, fieldName), assertNonNullFieldExpr(r, recvName, fieldName)),
+					expr.ty,
+					expr.span
+				);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, assertNonNullFieldExpr(inner, recvName, fieldName)), expr.ty, expr.span);
+			case ECond(c, t, e):
+				CoreAst.mkExpr(
+					ECond(
+						assertNonNullFieldExpr(c, recvName, fieldName),
+						assertNonNullFieldExpr(t, recvName, fieldName),
+						assertNonNullFieldExpr(e, recvName, fieldName)
+					),
+					expr.ty,
+					expr.span
+				);
+			case EIndex(arr, idx):
+				CoreAst.mkExpr(
+					EIndex(assertNonNullFieldExpr(arr, recvName, fieldName), assertNonNullFieldExpr(idx, recvName, fieldName)),
+					expr.ty,
+					expr.span
+				);
+			case _: expr;
+		};
+	}
+
+	static function assertNonNullFieldInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		recvName:String,
+		fieldName:String
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp):
+					var newInit = init != null ? assertNonNullFieldExpr(init, recvName, fieldName) : null;
+					var newTy = ty;
+					if (newInit != null && ty != null) {
+						switch (newInit.kind) {
+							case EExt(DENullAssert(_)):
+								switch (ty) {
+									case TTyNullable(inner): newTy = inner;
+									case _:
+								}
+							case _:
+						}
+					}
+					SLocal(n, newTy, m, newInit, sp);
+				case SAssign(lhs, op, rhs, sp):
+					SAssign(lhs, op, assertNonNullFieldExpr(rhs, recvName, fieldName), sp);
+				case SReturn(val, sp):
+					SReturn(val != null ? assertNonNullFieldExpr(val, recvName, fieldName) : null, sp);
+				case SExpr(e, sp):
+					SExpr(assertNonNullFieldExpr(e, recvName, fieldName), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(
+						assertNonNullFieldExpr(c, recvName, fieldName),
+						assertNonNullFieldInStmts(tb, recvName, fieldName),
+						eb != null ? assertNonNullFieldInStmts(eb, recvName, fieldName) : null,
+						sp
+					);
+				case SWhile(c, b, sp):
+					SWhile(
+						assertNonNullFieldExpr(c, recvName, fieldName),
+						assertNonNullFieldInStmts(b, recvName, fieldName),
+						sp
+					);
+				case SBlock(inner, sp):
+					SBlock(assertNonNullFieldInStmts(inner, recvName, fieldName), sp);
+				case _: st;
+			});
+		}
+		return out;
+	}
+
+	static function narrowAndChainFieldGuards(
+		cond:TExpr<DartStmtExt, DartExprExt, DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (cond.kind) {
+			case EBinary(TBBoolAnd, l, r):
+				var nl = narrowAndChainFieldGuards(l);
+				var nr = narrowAndChainFieldGuards(r);
+				var guards = new Array<{recv:String, field:String}>();
+				collectNonNullFieldGuards(nl, guards);
+				for (g in guards) {
+					nr = assertNonNullFieldExpr(nr, g.recv, g.field);
+				}
+				CoreAst.mkExpr(EBinary(TBBoolAnd, nl, nr), cond.ty, cond.span);
+			case _: cond;
+		};
 	}
 
 	public static function lowerIf(
@@ -554,8 +775,13 @@ class DartLowerControlAndDecl {
 		span:IrSpan,
 		ctx:DartLowerCtx
 	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
-		var loweredCond = ctx.lowerExpr(cond);
+		var loweredCond = narrowAndChainFieldGuards(ctx.lowerExpr(cond));
 		var thenStmts = lowerBlockStmts(thenBranch, ctx);
+		var guards = new Array<{recv:String, field:String}>();
+		collectNonNullFieldGuards(loweredCond, guards);
+		for (g in guards) {
+			thenStmts = assertNonNullFieldInStmts(thenStmts, g.recv, g.field);
+		}
 		var elseStmts:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = elseBranch != null
 			? lowerBlockStmts(elseBranch, ctx)
 			: null;
@@ -723,6 +949,29 @@ class DartLowerControlAndDecl {
 							guard: null,
 							body: armBody
 						});
+						// Emit additional constructor arms for or-patterns (e.g. case WArr() | WObj():).
+						var vi = 1;
+						while (vi < c.values.length) {
+							var extraIdx = extractEnumIndexInt(c.values[vi]);
+							var extraInfo = (!isResultEnum && extraIdx != null && ctx.lookupEnumCtor != null)
+								? ctx.lookupEnumCtor(enumName, extraIdx)
+								: null;
+							var extraName = if (isResultEnum) {
+								extraIdx == 0 ? "BoringOk" : (extraIdx == 1 ? "BoringErr" : null);
+							} else if (extraInfo != null) {
+								extraInfo.name;
+							} else {
+								null;
+							};
+							if (extraName != null) {
+								dartArms.push({
+									pattern: DPObject(null, extraName, []),
+									guard: null,
+									body: armBody
+								});
+							}
+							vi = vi + 1;
+						}
 						i = i + 1;
 					}
 					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, loweredDefault));
@@ -763,6 +1012,21 @@ class DartLowerControlAndDecl {
 				});
 			}
 			ci = ci + 1;
+		}
+		if (returnLast && loweredDefault == null) {
+			loweredDefault = [
+				SThrow(
+					CoreAst.mkExpr(
+						ECall(
+							TCTNew("StateError", []),
+							[CoreAst.mkExpr(ELit(TLString("Non-exhaustive switch")), CoreAst.stringType(), span)]
+						),
+						CoreAst.voidType(),
+						span
+					),
+					span
+				)
+			];
 		}
 		return SSwitch(loweredSubject, coreArms, loweredDefault, span);
 	}
@@ -1411,7 +1675,7 @@ class DartLowerControlAndDecl {
 		var ti = args.length - 1;
 		while (ti >= 0) {
 			var ta = args[ti];
-			if (isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name))) {
+			if (ta.isOptional == true || isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name))) {
 				optionalFlags[ti] = true;
 				ti = ti - 1;
 			} else {
@@ -1423,7 +1687,14 @@ class DartLowerControlAndDecl {
 		while (i < args.length) {
 			var arg = args[i];
 			var ty = ctx.lowerType(arg.ty);
-			if (optionalFlags[i] && !isNullableIrType(arg.ty)) {
+			var hasScalarDefault = switch (ty) {
+				case TTyFloat(_, _)
+					| TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)
+					| TTyScalar(TSBool)
+					| TTyScalar(TSString): true;
+				case _: false;
+			};
+			if (optionalFlags[i] && !isNullableIrType(arg.ty) && !(arg.isOptional == true && hasScalarDefault)) {
 				ty = CoreAst.nullableType(ty);
 			}
 			params.push({
@@ -1722,10 +1993,10 @@ class DartLowerControlAndDecl {
 			return "_";
 		}
 		return switch (name) {
-			case "abstract" | "assert" | "async" | "await" | "base" | "const" | "covariant" | "deferred"
+			case "abstract" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
 				| "extension" | "external" | "factory" | "final" | "get" | "hide" | "is" | "late" | "library"
 				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
-				| "sync" | "typedef" | "when" | "with" | "yield":
+				| "sync" | "this" | "typedef" | "when" | "with" | "yield":
 				name + "_";
 			case _:
 				name;

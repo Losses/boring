@@ -105,6 +105,8 @@ class BoringThrownErr implements Exception {
 /// Materialized representation used only when std.Result escapes return position.
 sealed class BoringResult<T, E> {
   const BoringResult();
+  int get index => this is BoringOk ? 0 : 1;
+  T get arg0 => (this as BoringOk<T, E>).value;
 }
 
 final class BoringOk<T, E> extends BoringResult<T, E> {
@@ -518,6 +520,10 @@ class SortedMapTableBuilder<K, V> {
 
   void set(K key, V value) => put(key, value);
 
+  void set_(K key, V value) => put(key, value);
+
+  V? get(K key) => get_(key);
+
   V? get_(K key) {
     for (var i = _keys.length - 1; i >= 0; i--) {
       if (_compare(_keys[i], key) == 0) return _values[i];
@@ -649,8 +655,20 @@ class Test {
     }
   }
 
+  static bool _deepEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (int i = 0; i < a.length; i++) {
+        if (!_deepEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
   static void equals(Object? expected, Object? actual, [String message = '']) {
-    if (expected != actual) {
+    if (!_deepEquals(expected, actual)) {
       final prefix = message.isNotEmpty ? '$message: ' : '';
       throw BoringException('${prefix}expected $expected, got $actual');
     }
@@ -768,6 +786,14 @@ class FPHelper {
 }
 
 class Int64 {
+  static int ofInt(int value) => value;
+  static int add(int a, int b) => a + b;
+  static int sub(int a, int b) => a - b;
+  static bool gte(int a, int b) => a >= b;
+  static int shl(int x, int n) => x << n;
+  static int shr(int x, int n) => x >> n;
+  static int ushr(int x, int n) => x >>> n;
+
   static int get_low(int x) {
     final bytes = ByteData(8);
     bytes.setInt64(0, x, Endian.little);
@@ -786,6 +812,19 @@ class Int64 {
     bytes.setInt32(4, high, Endian.little);
     return bytes.getInt64(0, Endian.little);
   }
+}
+
+String boringEnumConstructor(Object? value) {
+  if (value is Enum) return value.name;
+  return value.runtimeType.toString();
+}
+
+List<T> boringSplice<T>(List<T> list, int pos, int len) {
+  final start = pos < 0 ? (list.length + pos).clamp(0, list.length) : pos.clamp(0, list.length);
+  final end = (start + (len < 0 ? 0 : len)).clamp(start, list.length);
+  final removed = list.sublist(start, end);
+  list.removeRange(start, end);
+  return removed;
 }
 
 class UString {
