@@ -956,6 +956,12 @@ object SortedSet {
         if (compare != null) SortedSetTableBuilder(compare) else SortedSetTableBuilder(::defaultSortedCompare)
 }
 
+object SortedTable {
+    fun compareStrings(a: String, b: String): Int = a.compareTo(b)
+    fun <K, V> mapBuilder(compare: (K, K) -> Int): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
+    fun <K> setBuilder(compare: (K, K) -> Int): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
+}
+
 fun <K, V> mapBuilder(compare: (K, K) -> Int): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
 fun <K> setBuilder(compare: (K, K) -> Int): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 ";

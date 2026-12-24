@@ -243,14 +243,14 @@ class KotlinLowerExpr {
 		};
 	}
 
-	static function isConcreteNonNullIrType(ty:IrType):Bool {
+	public static function isConcreteNonNullIrType(ty:IrType):Bool {
 		return switch (unwrapTypeRef(ty)) {
 			case TNull(_) | TParam(_) | TError: false;
 			case _: true;
 		};
 	}
 
-	static function coerceNullableArgToNonNull(
+	public static function coerceNullableArgToNonNull(
 		arg:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		targetTy:TType<KotlinTyExt>,
 		span:IrSpan

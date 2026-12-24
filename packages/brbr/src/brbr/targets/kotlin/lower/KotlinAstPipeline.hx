@@ -112,6 +112,7 @@ class KotlinAstPipeline {
 			"SortedMapTableBuilder",
 			"SortedMap",
 			"SortedSet",
+			"SortedTable",
 			"mapBuilder",
 			"setBuilder",
 			"compareStrings"

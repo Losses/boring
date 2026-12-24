@@ -551,7 +551,20 @@ class KotlinLowerControlAndDecl {
 							SAssign(elemSet, null, loweredRhs, expr.span)
 						], expr.span);
 					case _:
-						SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+						var kLhs = ctx.lowerExpr(lhs);
+						var kRhs = ctx.lowerExpr(rhs);
+						var isNullLit = switch (kRhs.kind) {
+							case ELit(TLNull): true;
+							case _: false;
+						};
+						var rhsIsNullable = switch (kRhs.ty) {
+							case TTyNullable(_): true;
+							case _: false;
+						};
+						if (!isNullLit && rhsIsNullable && KotlinLowerExpr.isConcreteNonNullIrType(lhs.ty)) {
+							kRhs = KotlinLowerExpr.coerceNullableArgToNonNull(kRhs, kLhs.ty, rhs.span);
+						}
+						SAssign(kLhs, null, kRhs, expr.span);
 				}
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				SAssign(ctx.lowerExpr(lhs), KotlinLowerExpr.mapBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
