@@ -683,6 +683,9 @@ class KotlinLowerExpr {
 		if (classFullName == "haxe.ds.HashMap"
 			|| classFullName == "HashMap"
 			|| classFullName == "std.HashMap"
+			|| classFullName == "haxe.ds.Map"
+			|| classFullName == "Map"
+			|| classFullName == "std.Map"
 			|| classFullName == "haxe.ds.StringMap"
 			|| classFullName == "haxe.ds.IntMap"
 			|| classFullName == "StringMap"
@@ -694,6 +697,16 @@ class KotlinLowerExpr {
 				mapTypeArgs = [CoreAst.int32Type(), mapTypeArgs[0]];
 			}
 			return CoreAst.mkExpr(ECall(TCTNew("HashMap", mapTypeArgs), kArgs), kTy, span);
+		}
+		if (kArgs.length == 0
+			&& (classFullName == "std.SortedMap"
+				|| classFullName == "SortedMap"
+				|| classFullName == "runtime.SortedMapTable"
+				|| classFullName == "SortedMapTable")) {
+			return CoreAst.mkExpr(ECall(TCTNew("SortedMapTable", []), [
+				CoreAst.mkExpr(ECall(TCTFreeFunc("mutableListOf", null), []), kTy, span),
+				CoreAst.mkExpr(ECall(TCTFreeFunc("mutableListOf", null), []), kTy, span)
+			]), kTy, span);
 		}
 		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer" || classFullName == "std.BytesBuffer") {
 			return CoreAst.mkExpr(ECall(TCTNew("BytesBuffer", []), kArgs), kTy, span);
@@ -1352,7 +1365,18 @@ class KotlinLowerExpr {
 		}
 		if (typeName == "String" || typeName == "std.String") {
 			if (methodName == "fromCharCode" && kArgs.length > 0) {
-				var ch = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toChar"), []), CoreAst.charType(), span);
+				var codeExpr = kArgs[0];
+				var needsToInt = switch (codeExpr.ty) {
+					case TTyFloat(_, _): true;
+					case _:
+						switch (codeExpr.kind) {
+							case ELit(TLInt(_, _, _)): false;
+							case EIdent(_): false;
+							case _: true;
+						}
+				};
+				var intExpr = needsToInt ? CoreAst.mkExpr(ECall(TCTMethod(codeExpr, "toInt"), []), CoreAst.int32Type(), span) : codeExpr;
+				var ch = CoreAst.mkExpr(ECall(TCTMethod(intExpr, "toChar"), []), CoreAst.charType(), span);
 				return CoreAst.mkExpr(ECall(TCTMethod(ch, "toString"), []), CoreAst.stringType(), span);
 			}
 		}
@@ -1459,6 +1483,13 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "reversed"), []), kTy, span);
 				case "insert":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), kArgs), kTy, span);
+				case "unshift":
+					if (kArgs.length == 1) {
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), [zero, kArgs[0]]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), kArgs), kTy, span);
+					}
 				case "join":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "joinToString"), kArgs), kTy, span);
 				case "contains" | "remove" | "filter" | "map":

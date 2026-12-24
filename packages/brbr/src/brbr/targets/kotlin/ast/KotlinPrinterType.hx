@@ -1,6 +1,7 @@
 package brbr.targets.kotlin.ast;
 
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinNameEscape;
 import brbr.targets.kotlin.ast.KotlinExt;
 
 class KotlinPrinterType {
@@ -59,7 +60,7 @@ class KotlinPrinterType {
 						};
 					}
 					if (p.name != null && p.name.length > 0) {
-						paramParts.push(p.name + ": " + pTy);
+						paramParts.push(KotlinNameEscape.escape(p.name) + ": " + pTy);
 					} else {
 						paramParts.push(pTy);
 					}

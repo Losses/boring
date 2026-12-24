@@ -323,7 +323,7 @@ class KotlinPrinterTests {
 			]
 		};
 		var autoImpOut = KotlinPrinterDecl.printFile(autoImpMod);
-		assertContains(c, "auto-import-test", autoImpOut, "import kotlin.test.Test");
+		assertContains(c, "auto-import-test", autoImpOut, "import boring.test.Test");
 
 		var pointMod:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
 			moduleName: "sample.Point",

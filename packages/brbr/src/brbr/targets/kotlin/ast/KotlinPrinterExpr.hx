@@ -267,7 +267,8 @@ class KotlinPrinterExpr {
 					case TUBitNot:
 						printExpr(operand, postfixPrec, POPostfix, PSReceiver, null) + ".inv()";
 					case TUNeg:
-						"-" + printExpr(operand, unaryPrec, POUnary, PSOperand, TUNeg);
+						var innerStr = printExpr(operand, unaryPrec, POUnary, PSOperand, TUNeg);
+						if (innerStr == "-2147483648" || innerStr == "(-2147483648)") "Int.MIN_VALUE" else StringTools.startsWith(innerStr, "-") ? "-(" + innerStr + ")" : "-" + innerStr;
 					case TUNot:
 						"!" + printExpr(operand, unaryPrec, POUnary, PSOperand, TUNot);
 					case TUPlus:
@@ -353,7 +354,7 @@ class KotlinPrinterExpr {
 			case ELambda(params, _, body):
 				printLambda(params, body);
 			case EBlockExpr(stmts, tail):
-				printBlockExpr(stmts, tail);
+				printBlockExpr(stmts, tail, e.ty);
 			case EExt(ext):
 				printExtExpr(ext, postfixPrec, elvisPrec, checkPrec);
 		};
@@ -589,15 +590,30 @@ class KotlinPrinterExpr {
 		};
 	}
 
-	static function printBlockExpr(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>, tail:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):String {
+	static function printBlockExpr(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		tail:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		exprTy:TType<KotlinTyExt>
+	):String {
 		var w = new SourceWriter("    ");
 		w.writeln("run {");
+		var prevLabel = KotlinPrinterStmt.activeReturnLabel;
+		var prevInRun = KotlinPrinterStmt.inRunBlockExpr;
+		KotlinPrinterStmt.inRunBlockExpr = true;
+		if (tail == null && KotlinPrinterStmt.activeReturnType != null) {
+			var exprTyStr = KotlinPrinterType.printType(exprTy);
+			if (exprTyStr != "Unit" && exprTyStr != "Nothing" && exprTyStr != KotlinPrinterStmt.activeReturnType) {
+				KotlinPrinterStmt.activeReturnLabel = "run";
+			}
+		}
 		w.withIndent(function() {
 			KotlinPrinterStmt.printStmts(w, stmts);
 			if (tail != null) {
 				w.writeln(printExprRoot(tail));
 			}
 		});
+		KotlinPrinterStmt.activeReturnLabel = prevLabel;
+		KotlinPrinterStmt.inRunBlockExpr = prevInRun;
 		w.write("}");
 		return w.finish();
 	}

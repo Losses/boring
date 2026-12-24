@@ -9,9 +9,22 @@ import brbr.targets.kotlin.ast.KotlinPrinterType;
 class KotlinPrinterStmt {
 	public static var activeReturnLabel:Null<String> = null;
 	public static var activeReturnType:Null<String> = null;
+	public static var inRunBlockExpr:Bool = false;
 
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
+		var declaredMutable = new Map<String, Bool>();
 		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, _, mutability, init, _):
+					if (declaredMutable.exists(name) && declaredMutable.get(name) == true) {
+						if (init != null) {
+							w.writeln(name + " = " + KotlinPrinterExpr.printExprRoot(init));
+						}
+						continue;
+					}
+					declaredMutable.set(name, mutability == TMVar);
+				case _:
+			}
 			printStmt(w, s);
 		}
 	}
@@ -207,6 +220,17 @@ class KotlinPrinterStmt {
 				w.writeln("}");
 			case SReturn(value, _):
 				var kw = activeReturnLabel != null ? ("return@" + activeReturnLabel) : "return";
+				if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType != null) {
+					var rvTy = KotlinPrinterType.printType(value.ty);
+					var retBase = activeReturnType;
+					var ltIdx = retBase.indexOf("<");
+					var retHead = ltIdx >= 0 ? retBase.substr(0, ltIdx) : retBase;
+					var rvLt = rvTy.indexOf("<");
+					var rvHead = rvLt >= 0 ? rvTy.substr(0, rvLt) : rvTy;
+					if (rvTy != activeReturnType && rvTy + "?" != activeReturnType && rvHead != retHead && rvHead != "BoringResult") {
+						kw = "return@run";
+					}
+				}
 				if (value != null) {
 					var valStr = KotlinPrinterExpr.printExprRoot(value);
 					if (activeReturnLabel == null && activeReturnType != null) {
@@ -228,10 +252,25 @@ class KotlinPrinterStmt {
 												valStr = "(" + valStr + ")" + convFn;
 											}
 									}
+								case ECond(_, thenExpr, elseExpr):
+									var tTy = KotlinPrinterType.printType(thenExpr.ty);
+									var eTy = KotlinPrinterType.printType(elseExpr.ty);
+									if ((tTy == "Int" || tTy == "Long") && (eTy == "Int" || eTy == "Long")) {
+										valStr = "(" + valStr + ")" + convFn;
+									}
 								case _:
 									if (valTyStr == "Int" || valTyStr == "Long") {
 										valStr = "(" + valStr + ")" + convFn;
 									}
+							}
+						} else if (!endsWithQuestion(activeReturnType) && activeReturnType != "Any" && activeReturnType != "Unit") {
+							var valTyStr = KotlinPrinterType.printType(value.ty);
+							if (valTyStr == activeReturnType + "?") {
+								switch (value.kind) {
+									case EIdent(_) | EField(_, _) | EQualifiedIdent(_, _):
+										valStr = valStr + "!!";
+									case _:
+								}
 							}
 						}
 					}

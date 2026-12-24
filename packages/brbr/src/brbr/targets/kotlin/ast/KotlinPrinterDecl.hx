@@ -2,12 +2,15 @@ package brbr.targets.kotlin.ast;
 
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinTestMeta;
 import brbr.targets.kotlin.ast.KotlinExt;
 import brbr.targets.kotlin.ast.KotlinPrinterExpr;
 import brbr.targets.kotlin.ast.KotlinPrinterStmt;
 import brbr.targets.kotlin.ast.KotlinPrinterType;
 
 class KotlinPrinterDecl {
+	static var activeTestAnnotation:String = "@Test";
+
 	public static function printFile(file:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>):String {
 		var w = new SourceWriter("    ");
 		for (c in file.headerComments) {
@@ -29,11 +32,30 @@ class KotlinPrinterDecl {
 				case _:
 			}
 		}
-		if (hasTestSuite) {
+		var hasConflictingTestImport = false;
+		for (imp in file.imports) {
+			if (imp.canonicalPath != KotlinTestMeta.annotationPackage && imp.canonicalPath != "kotlin.test") {
+				switch (imp.kind) {
+					case TIKModule:
+						if (StringTools.endsWith(imp.canonicalPath, ".Test") || imp.canonicalPath == "Test") {
+							hasConflictingTestImport = true;
+						}
+					case TIKNamed(names):
+						for (n in names) {
+							if (n.name == "Test" && (n.alias == null || n.alias == "Test")) {
+								hasConflictingTestImport = true;
+							}
+						}
+					case _:
+				}
+			}
+		}
+		activeTestAnnotation = hasConflictingTestImport ? KotlinTestMeta.annotationUsage : "@Test";
+		if (hasTestSuite && !hasConflictingTestImport) {
 			w.requireImport({
 				kind: TIKNamed([{name: "Test", alias: null}]),
-				canonicalPath: "kotlin.test",
-				sortKey: "kotlin.test",
+				canonicalPath: KotlinTestMeta.annotationPackage,
+				sortKey: KotlinTestMeta.annotationPackage,
 				isTestOnly: true
 			});
 		}
@@ -328,7 +350,7 @@ class KotlinPrinterDecl {
 	}
 
 	static function printInterfaceDecl(w:SourceWriter, i:TInterfaceDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Void {
-		var vis = printVisibility(i.visibility);
+		var vis = i.visibility == TVPrivate ? "internal" : printVisibility(i.visibility);
 		var prefix = vis.length > 0 ? vis + " " : "";
 		var header = prefix + "interface " + i.name + printTypeParamsHeader(i.typeParams);
 		if (i.superInterfaces.length > 0) {
@@ -360,7 +382,7 @@ class KotlinPrinterDecl {
 	}
 
 	static function printEnumDecl(w:SourceWriter, e:TEnumDecl<KotlinTyExt>):Void {
-		var vis = printVisibility(e.visibility);
+		var vis = e.visibility == TVPrivate ? "internal" : printVisibility(e.visibility);
 		var prefix = vis.length > 0 ? vis + " " : "";
 		if (e.isSealed) {
 			var header = prefix + "sealed class " + e.name + printTypeParamsHeader(e.typeParams);
@@ -647,7 +669,7 @@ class KotlinPrinterDecl {
 				printFunc(w, h, true);
 			}
 			for (c in cases) {
-				w.writeln("@Test");
+				w.writeln(activeTestAnnotation);
 				w.writeln("fun " + c.name + "() {");
 				w.withIndent(function() {
 					if (c.returnsResult) {
@@ -742,6 +764,9 @@ class KotlinPrinterDecl {
 				w.writeln("object " + name + " {");
 				w.withIndent(function() {
 					for (f in fields) {
+						if (isImplObj && f.init == null) {
+							continue;
+						}
 						printField(w, f, f.mutability == TMConst);
 					}
 					for (m in methods) {
