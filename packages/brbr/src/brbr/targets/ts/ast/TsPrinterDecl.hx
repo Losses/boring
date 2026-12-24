@@ -1,5 +1,7 @@
 package brbr.targets.ts.ast;
 
+import brbr.passes.DefaultArgPass;
+import brbr.passes.DefaultArgPass.DefaultArgValue;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.ts.ast.TsExt.TsDeclExt;
@@ -12,6 +14,42 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
  * two-layer Target AST using SourceWriter.
  */
 class TsPrinterDecl {
+	static var metaDefaults:Array<{owner:String, field:String, defaults:Array<Null<DefaultArgValue>>}> = [];
+
+	public static function clearMetaDefaults():Void {
+		metaDefaults = [];
+	}
+
+	public static function registerMetaDefaults(
+		owner:String,
+		field:String,
+		defaults:Array<Null<DefaultArgValue>>
+	):Void {
+		var i = 0;
+		while (i < metaDefaults.length) {
+			if (metaDefaults[i].owner == owner && metaDefaults[i].field == field) {
+				metaDefaults[i].defaults = defaults;
+				return;
+			}
+			i = i + 1;
+		}
+		metaDefaults.push({owner: owner, field: field, defaults: defaults});
+	}
+
+	static function lookupDefaults(owner:String, field:String):Null<Array<Null<DefaultArgValue>>> {
+		var i = 0;
+		while (i < metaDefaults.length) {
+			if (metaDefaults[i].owner == owner && metaDefaults[i].field == field) {
+				return metaDefaults[i].defaults;
+			}
+			i = i + 1;
+		}
+		if (DefaultArgPass.lastPass != null) {
+			return DefaultArgPass.lastPass.findDefaults(owner, field);
+		}
+		return null;
+	}
+
 	public static function printFile(file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>):String {
 		var bodyWriter = new SourceWriter();
 		var i = 0;
@@ -132,7 +170,7 @@ class TsPrinterDecl {
 			fi = fi + 1;
 		}
 		if (decl.ctor != null) {
-			printCtor(decl.ctor, writer);
+			printCtor(decl.ctor, decl.fullName, writer);
 		} else {
 			var uninitFields:Array<TField<TsStmtExt, TsExprExt, TsTyExt>> = [];
 			var ufi = 0;
@@ -183,17 +221,20 @@ class TsPrinterDecl {
 		isStatic:Bool,
 		writer:SourceWriter
 	):Void {
+		var visKw = field.visibility == TVPublic ? "public " : "";
 		var staticKw = (isStatic || field.isStatic) ? "static " : "";
 		var roKw = (field.mutability == TMConst || field.mutability == TMFinal) ? "readonly " : "";
 		var initText = field.init != null ? " = " + TsPrinterExpr.printExpr(field.init, writer) : "";
-		writer.writeln(staticKw + roKw + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
+		writer.writeln(visKw + staticKw + roKw + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
 	}
 
 	static function printCtor(
 		ctor:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
+		classFullName:String,
 		writer:SourceWriter
 	):Void {
-		writer.writeln("constructor(" + printParams(ctor.params) + ") {");
+		var defaults:Null<Array<Null<DefaultArgValue>>> = lookupDefaults(classFullName, "new");
+		writer.writeln("constructor(" + printParams(ctor.params, defaults) + ") {");
 		writer.indent();
 		if (ctor.body != null) {
 			TsPrinterStmt.printStmts(ctor.body, writer);
@@ -272,11 +313,12 @@ class TsPrinterDecl {
 		isMethod:Bool,
 		writer:SourceWriter
 	):Void {
+		var visKw = (isMethod && fn.visibility == TVPublic) ? "public " : "";
 		var staticKw = (isMethod && fn.isStatic) ? "static " : "";
 		var overrideKw = (isMethod && fn.isOverride) ? "override " : "";
 		var asyncKw = fn.isAsync ? "async " : "";
 		var fnKw = isMethod ? "" : "function ";
-		var sig = exportPrefix + staticKw + overrideKw + asyncKw + fnKw + fn.name
+		var sig = exportPrefix + visKw + staticKw + overrideKw + asyncKw + fnKw + fn.name
 			+ TsPrinterType.printTypeParams(fn.typeParams)
 			+ "(" + printParams(fn.params) + "): " + TsPrinterType.printType(fn.retType);
 		if (fn.body == null) {
@@ -493,13 +535,32 @@ class TsPrinterDecl {
 		return parts.join(", ");
 	}
 
-	static function printParams(params:Array<TParam<TsTyExt>>):String {
+	static function formatDefaultArg(val:DefaultArgValue):String {
+		return switch (val) {
+			case DAVInt(v): Std.string(v);
+			case DAVFloat(s): s;
+			case DAVString(s): '"' + StringTools.replace(StringTools.replace(s, "\\", "\\\\"), '"', '\\"') + '"';
+			case DAVBool(b): b ? "true" : "false";
+			case DAVNull: "null";
+			case DAVEnum(_, ctorName, _): '{ tag: "' + ctorName + '" as const }';
+		};
+	}
+
+	static function printParams(
+		params:Array<TParam<TsTyExt>>,
+		?defaults:Null<Array<Null<DefaultArgValue>>>
+	):String {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < params.length) {
 			var p = params[i];
-			var opt = p.isOptional ? "?" : "";
-			parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+			var defVal = (defaults != null && i < defaults.length) ? defaults[i] : null;
+			if (defVal != null) {
+				parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
+			} else {
+				var opt = p.isOptional ? "?" : "";
+				parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+			}
 			i = i + 1;
 		}
 		return parts.join(", ");

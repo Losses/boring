@@ -433,6 +433,9 @@ class TsAstPasses {
 						popScope(a);
 					case TSStringBufReturnThread(_, callExpr):
 						analyzeExpr(callExpr, a);
+					case TSLabeledLoop(_, loop):
+						analyzeStmt(loop, a);
+					case TSLabeledBreak(_):
 				}
 		}
 	}
@@ -636,6 +639,10 @@ class TsAstPasses {
 						SExt(TSForOf(itemName, ni, nb));
 					case TSStringBufReturnThread(varNames, callExpr):
 						SExt(TSStringBufReturnThread(varNames, rewriteExpr(callExpr, c)));
+					case TSLabeledLoop(label, loop):
+						SExt(TSLabeledLoop(label, rewriteStmt(loop, c)));
+					case TSLabeledBreak(label):
+						SExt(TSLabeledBreak(label));
 				}
 		};
 	}
@@ -745,12 +752,597 @@ class TsAstPasses {
 
 	// ---- Pass 2: Redundant double-negation, identity cast & non-null assert simplification ----
 
+	static var swTempCounter:Int = 0;
+
+	static function isCallExpr(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function unwrapNullable(ty:Null<TType<TsTyExt>>):Null<TType<TsTyExt>> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNullable(inner): inner;
+			case _: ty;
+		};
+	}
+
+	static function isArrLenExpr(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EField({kind: EIdent(arrName)}, "length"): arrName;
+			case _: null;
+		};
+	}
+
+	static function isArrLengthEmptyGuard(cond:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		return switch (cond.kind) {
+			case EBinary(TBEq, left, {kind: ELit(TLInt("0", _, _))}),
+				EExt(TEStrictEq(left, {kind: ELit(TLInt("0", _, _))}, false)):
+				isArrLenExpr(left);
+			case EBinary(TBLt, left, right):
+				var isZero = switch (right.kind) {
+					case ELit(TLInt("0", _, _)): true;
+					case _: false;
+				};
+				isZero ? null : isArrLenExpr(left);
+			case _:
+				null;
+		};
+	}
+
+	static function narrowPopInExpr(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		arrName:String
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var pm = matchPopNullish(e);
+		if (pm != null && pm.arrName == arrName) {
+			var unwrapped = unwrapNullable(e.ty);
+			return {kind: EExt(TENonNullAssert(pm.popCall)), ty: unwrapped != null ? unwrapped : e.ty, span: e.span};
+		}
+		var newKind:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (e.kind) {
+			case ECall(target, args):
+				var nt:TCallTarget<TsStmtExt, TsExprExt, TsTyExt> = switch (target) {
+					case TCTMethod(r, m): TCTMethod(narrowPopInExpr(r, arrName), m);
+					case TCTClosure(c): TCTClosure(narrowPopInExpr(c, arrName));
+					case _: target;
+				};
+				var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (a in args) na.push(narrowPopInExpr(a, arrName));
+				ECall(nt, na);
+			case EField(t, f): EField(narrowPopInExpr(t, arrName), f);
+			case EIndex(t, idx): EIndex(narrowPopInExpr(t, arrName), narrowPopInExpr(idx, arrName));
+			case EBinary(op, l, r): EBinary(op, narrowPopInExpr(l, arrName), narrowPopInExpr(r, arrName));
+			case EUnary(op, inner): EUnary(op, narrowPopInExpr(inner, arrName));
+			case ECond(c, t, el): ECond(c, narrowPopInExpr(t, arrName), narrowPopInExpr(el, arrName));
+			case ECast(inner, ty, kind): ECast(narrowPopInExpr(inner, arrName), ty, kind);
+			case _: e.kind;
+		};
+		return {kind: newKind, ty: e.ty, span: e.span};
+	}
+
+	static function narrowPopInStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		arrNames:Array<String>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (arrNames.length == 0) return stmts;
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		for (s in stmts) {
+			var cur = s;
+			for (arrName in arrNames) {
+				cur = narrowPopInStmt(cur, arrName);
+			}
+			out.push(cur);
+		}
+		return out;
+	}
+
+	static function narrowPopInStmt(
+		s:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		arrName:String
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, mut, init, sp) if (init != null):
+				var narrowed = narrowPopInExpr(init, arrName);
+				var unwrapped = (narrowed != init && matchPopNullish(init) != null) ? unwrapNullable(ty) : ty;
+				SLocal(n, unwrapped, mut, narrowed, sp);
+			case SAssign(lhs, op, rhs, sp):
+				SAssign(lhs, op, narrowPopInExpr(rhs, arrName), sp);
+			case SWhile(cond, body, sp):
+				var nb:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (bs in body) nb.push(narrowPopInStmt(bs, arrName));
+				SWhile(cond, nb, sp);
+			case SBlock(body, sp):
+				var nb:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (bs in body) nb.push(narrowPopInStmt(bs, arrName));
+				SBlock(nb, sp);
+			case SIf(c, t, e, sp):
+				var nt:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (ts in t) nt.push(narrowPopInStmt(ts, arrName));
+				var ne = e == null ? null : [for (es in e) narrowPopInStmt(es, arrName)];
+				SIf(c, nt, ne, sp);
+			case _: s;
+		};
+	}
+
+	static function isArrLengthPosCond(cond:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		return switch (cond.kind) {
+			case EBinary(TBGt, left, {kind: ELit(TLInt("0", _, _))}):
+				isArrLenExpr(left);
+			case EBinary(TBNotEq, left, {kind: ELit(TLInt("0", _, _))}),
+				EExt(TEStrictEq(left, {kind: ELit(TLInt("0", _, _))}, true)):
+				isArrLenExpr(left);
+			case _:
+				null;
+		};
+	}
+
+	static function matchPopNullish(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<{arrName:String, popCall:TExpr<TsStmtExt, TsExprExt, TsTyExt>}> {
+		return switch (e.kind) {
+			case EExt(TENullishCoalesce(left, {kind: ELit(TLNull)})):
+				switch (left.kind) {
+					case ECall(TCTMethod({kind: EIdent(arrName)}, "pop"), []):
+						{arrName: arrName, popCall: left};
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function alwaysTerminates(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
+		if (stmts.length == 0) return false;
+		return switch (stmts[stmts.length - 1]) {
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case SExt(TSLabeledBreak(_)): true;
+			case _: false;
+		};
+	}
+
+	static function collectNonNullGuards(
+		cond:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		out:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>
+	):Void {
+		switch (cond.kind) {
+			case EBinary(TBBoolAnd, left, right):
+				collectNonNullGuards(left, out);
+				collectNonNullGuards(right, out);
+			case EBinary(TBNotEq, left, {kind: ELit(TLNull)}),
+				EExt(TEStrictEq(left, {kind: ELit(TLNull)}, true)):
+				out.push(left);
+			case _:
+		}
+	}
+
+	static function narrowFieldInExpr(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		varName:String,
+		fieldName:String
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		switch (e.kind) {
+			case EField({kind: EIdent(n)}, f) if (n == varName && f == fieldName):
+				return {kind: EExt(TENonNullAssert(e)), ty: unwrapNullable(e.ty) != null ? unwrapNullable(e.ty) : e.ty, span: e.span};
+			case EField(t, f):
+				return {kind: EField(narrowFieldInExpr(t, varName, fieldName), f), ty: e.ty, span: e.span};
+			case ECall(target, args):
+				var nt:TCallTarget<TsStmtExt, TsExprExt, TsTyExt> = switch (target) {
+					case TCTMethod(r, m): TCTMethod(narrowFieldInExpr(r, varName, fieldName), m);
+					case TCTClosure(c): TCTClosure(narrowFieldInExpr(c, varName, fieldName));
+					case _: target;
+				};
+				var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (a in args) na.push(narrowFieldInExpr(a, varName, fieldName));
+				return {kind: ECall(nt, na), ty: e.ty, span: e.span};
+			case EBinary(op, l, r):
+				return {kind: EBinary(op, narrowFieldInExpr(l, varName, fieldName), narrowFieldInExpr(r, varName, fieldName)), ty: e.ty, span: e.span};
+			case EUnary(op, inner):
+				return {kind: EUnary(op, narrowFieldInExpr(inner, varName, fieldName)), ty: e.ty, span: e.span};
+			case ECond(c, t, el):
+				return {kind: ECond(narrowFieldInExpr(c, varName, fieldName), narrowFieldInExpr(t, varName, fieldName), narrowFieldInExpr(el, varName, fieldName)), ty: e.ty, span: e.span};
+			case EIndex(t, idx):
+				return {kind: EIndex(narrowFieldInExpr(t, varName, fieldName), narrowFieldInExpr(idx, varName, fieldName)), ty: e.ty, span: e.span};
+			case ECast(inner, ty, k):
+				return {kind: ECast(narrowFieldInExpr(inner, varName, fieldName), ty, k), ty: e.ty, span: e.span};
+			case EExt(TENullishCoalesce(l, r)):
+				return {kind: EExt(TENullishCoalesce(narrowFieldInExpr(l, varName, fieldName), narrowFieldInExpr(r, varName, fieldName))), ty: e.ty, span: e.span};
+			case EExt(TEStrictEq(l, r, neg)):
+				return {kind: EExt(TEStrictEq(narrowFieldInExpr(l, varName, fieldName), narrowFieldInExpr(r, varName, fieldName), neg)), ty: e.ty, span: e.span};
+			case _:
+				return e;
+		}
+	}
+
+	static function narrowFieldInStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		varName:String,
+		fieldName:String
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, ty, m, init, sp):
+					SLocal(n, ty, m, init == null ? null : narrowFieldInExpr(init, varName, fieldName), sp);
+				case SAssign(t, op, v, sp):
+					SAssign(narrowFieldInExpr(t, varName, fieldName), op, narrowFieldInExpr(v, varName, fieldName), sp);
+				case SExpr(e, sp):
+					SExpr(narrowFieldInExpr(e, varName, fieldName), sp);
+				case SReturn(v, sp):
+					SReturn(v == null ? null : narrowFieldInExpr(v, varName, fieldName), sp);
+				case SIf(c, t, e, sp):
+					SIf(narrowFieldInExpr(c, varName, fieldName), narrowFieldInStmts(t, varName, fieldName), e == null ? null : narrowFieldInStmts(e, varName, fieldName), sp);
+				case SSwitch(subj, arms, def, sp):
+					var na:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					for (a in arms) na.push({pattern: a.pattern, guard: a.guard, body: narrowFieldInStmts(a.body, varName, fieldName)});
+					SSwitch(narrowFieldInExpr(subj, varName, fieldName), na, def == null ? null : narrowFieldInStmts(def, varName, fieldName), sp);
+				case SExt(TSTaggedUnionSwitch(subj, tf, cases, def)):
+					var nc:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+					for (c in cases) nc.push({tag: c.tag, body: narrowFieldInStmts(c.body, varName, fieldName)});
+					SExt(TSTaggedUnionSwitch(narrowFieldInExpr(subj, varName, fieldName), tf, nc, def == null ? null : narrowFieldInStmts(def, varName, fieldName)));
+				case SBlock(inner, sp):
+					SBlock(narrowFieldInStmts(inner, varName, fieldName), sp);
+				case SWhile(c, body, sp):
+					SWhile(narrowFieldInExpr(c, varName, fieldName), narrowFieldInStmts(body, varName, fieldName), sp);
+				case _:
+					s;
+			});
+		}
+		return out;
+	}
+
+	static function guardMatchesCallInit(
+		g:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		init:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):Bool {
+		if (exprEq(init, g)) return true;
+		return switch ([g.kind, init.kind]) {
+			case [ECall(TCTMethod(rg, mg), ag), ECall(TCTMethod(ri, mi), ai)]
+				if (mg == mi && ag.length == 1 && ai.length == 1 && exprEq(rg, ri)):
+				var isAdvance = switch (ai[0].kind) {
+					case ECall(TCTMethod(ra, "advance"), []) if (exprEq(ra, rg)): true;
+					case _: false;
+				};
+				isAdvance;
+			case _: false;
+		};
+	}
+
+	static function applyNonNullGuards(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		guards:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (guards.length == 0) return stmts;
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var narrowedAliases:Array<{v:String, f:String}> = [];
+		for (s in stmts) {
+			var cur = s;
+			for (al in narrowedAliases) {
+				cur = narrowFieldInStmts([cur], al.v, al.f)[0];
+			}
+			switch (cur) {
+				case SLocal(n, ty, m, init, sp) if (init != null):
+					var matchedDirect = false;
+					for (g in guards) {
+						if (guardMatchesCallInit(g, init)) {
+							var unwrapped = unwrapNullable(ty);
+							var nnInit:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(init)), ty: unwrapped != null ? unwrapped : init.ty, span: init.span};
+							out.push(SLocal(n, unwrapped, m, nnInit, sp));
+							matchedDirect = true;
+							break;
+						}
+					}
+					if (!matchedDirect) {
+						out.push(cur);
+						for (g in guards) {
+							switch (g.kind) {
+								case EField(gBase, gField) if (exprEq(gBase, init)):
+									narrowedAliases.push({v: n, f: gField});
+								case _:
+							}
+						}
+					}
+				case SAssign(lhs, op, rhs, sp):
+					var matchedAssign = false;
+					for (g in guards) {
+						if (guardMatchesCallInit(g, rhs)) {
+							var unwrapped = unwrapNullable(rhs.ty);
+							var nnRhs:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(rhs)), ty: unwrapped != null ? unwrapped : rhs.ty, span: rhs.span};
+							out.push(SAssign(lhs, op, nnRhs, sp));
+							matchedAssign = true;
+							break;
+						}
+					}
+					if (!matchedAssign) out.push(cur);
+				case _:
+					out.push(cur);
+			}
+		}
+		return out;
+	}
+
+	static function exprEq(a:TExpr<TsStmtExt, TsExprExt, TsTyExt>, b:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch ([a.kind, b.kind]) {
+			case [EIdent(n1), EIdent(n2)]: n1 == n2;
+			case [EQualifiedIdent(m1, n1), EQualifiedIdent(m2, n2)]: m1 == m2 && n1 == n2;
+			case [EField(t1, f1), EField(t2, f2)]: f1 == f2 && exprEq(t1, t2);
+			case [EIndex(t1, i1), EIndex(t2, i2)]: exprEq(t1, t2) && exprEq(i1, i2);
+			case [ECast(inner1, _, _), ECast(inner2, _, _)]: exprEq(inner1, inner2);
+			case [EArrayLit(el1), EArrayLit(el2)]:
+				if (el1.length != el2.length) {
+					false;
+				} else {
+					var ok = true;
+					var i = 0;
+					while (i < el1.length) {
+						if (!exprEq(el1[i], el2[i])) { ok = false; break; }
+						i = i + 1;
+					}
+					ok;
+				}
+			case [ELit(l1), ELit(l2)]:
+				switch ([l1, l2]) {
+					case [TLString(s1), TLString(s2)]: s1 == s2;
+					case [TLInt(v1, _, _), TLInt(v2, _, _)]: v1 == v2;
+					case [TLFloat(v1, _), TLFloat(v2, _)]: v1 == v2;
+					case [TLBool(b1), TLBool(b2)]: b1 == b2;
+					case [TLNull, TLNull]: true;
+					case _: false;
+				}
+			case [ECall(c1, a1), ECall(c2, a2)]:
+				if (a1.length != a2.length) {
+					false;
+				} else {
+					var targetOk = switch ([c1, c2]) {
+						case [TCTFreeFunc(n1, _), TCTFreeFunc(n2, _)]: n1 == n2;
+						case [TCTStaticMethod(o1, m1), TCTStaticMethod(o2, m2)]: o1 == o2 && m1 == m2;
+						case [TCTMethod(r1, m1), TCTMethod(r2, m2)]: m1 == m2 && exprEq(r1, r2);
+						case _: false;
+					};
+					if (!targetOk) {
+						false;
+					} else {
+						var ok = true;
+						var i = 0;
+						while (i < a1.length) {
+							if (!exprEq(a1[i], a2[i])) { ok = false; break; }
+							i = i + 1;
+						}
+						ok;
+					}
+				}
+			case _: false;
+		};
+	}
+
+	static function replaceMatchingExpr(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		needle:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		replacement:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		if (exprEq(e, needle)) {
+			return replacement;
+		}
+		var newKind:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (e.kind) {
+			case ECast(inner, ty, kind):
+				ECast(replaceMatchingExpr(inner, needle, replacement), ty, kind);
+			case EField(target, field):
+				EField(replaceMatchingExpr(target, needle, replacement), field);
+			case EExt(TENonNullAssert(inner)):
+				EExt(TENonNullAssert(replaceMatchingExpr(inner, needle, replacement)));
+			case _:
+				e.kind;
+		};
+		return {kind: newKind, ty: e.ty, span: e.span};
+	}
+
+	static function replaceInArmLeadingLocals(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		needle:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		replacement:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		var inHeader = true;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			if (inHeader) {
+				switch (s) {
+					case SLocal(name, ty, mut, init, sp) if (init != null):
+						var replaced = replaceMatchingExpr(init, needle, replacement);
+						out.push(SLocal(name, ty, mut, replaced, sp));
+					case _:
+						inHeader = false;
+						out.push(s);
+				}
+			} else {
+				out.push(s);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
 	static function optStmtList(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
 		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var guardedNonEmptyArrays:Array<String> = [];
+		var nullableRecordFields:Array<{v:String, f:String}> = [];
 		for (s in stmts) {
-			out.push(optStmt(s));
+			var opted = optStmt(s);
+			if (guardedNonEmptyArrays.length > 0) {
+				opted = narrowPopInStmts([opted], guardedNonEmptyArrays)[0];
+			}
+			switch (opted) {
+				case SLocal(n, ty, mut, init, sp) if (init != null):
+					if (ty != null) {
+						switch (ty) {
+							case TTyExt(TTRecordType(fields)):
+								for (fld in fields) {
+									switch (fld.ty) {
+										case TTyNullable(_):
+											nullableRecordFields.push({v: n, f: fld.name});
+										case _:
+									}
+								}
+							case _:
+						}
+					}
+					var popMatch = matchPopNullish(init);
+					if (popMatch != null && guardedNonEmptyArrays.indexOf(popMatch.arrName) >= 0) {
+						var unwrapped = unwrapNullable(ty);
+						var nnInit:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(popMatch.popCall)), ty: unwrapped != null ? unwrapped : init.ty, span: init.span};
+						out.push(SLocal(n, unwrapped, mut, nnInit, sp));
+					} else {
+						switch (init.kind) {
+							case ECond(cond, thenE, elseE):
+								var isElseNull = switch (elseE.kind) { case ELit(TLNull): true; case _: false; };
+								var isThenNN = switch (thenE.kind) { case EExt(TENonNullAssert(_)): true; case _: false; };
+								var posArr = isArrLengthPosCond(cond);
+								var thenPop = matchPopNullish(thenE);
+								if (posArr != null && thenPop != null && thenPop.arrName == posArr && !isElseNull) {
+									var unwrapped = unwrapNullable(ty);
+									var nnThen:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(thenPop.popCall)), ty: unwrapped != null ? unwrapped : thenE.ty, span: thenE.span};
+									var newCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: ECond(cond, nnThen, elseE), ty: unwrapped != null ? unwrapped : init.ty, span: init.span};
+									out.push(SLocal(n, unwrapped, mut, newCond, sp));
+								} else if (isThenNN && !isElseNull) {
+									var unwrapped = unwrapNullable(ty);
+									out.push(SLocal(n, unwrapped, mut, init, sp));
+								} else {
+									out.push(opted);
+								}
+							case _:
+								out.push(opted);
+						}
+					}
+				case SExt(TSTaggedUnionSwitch(subj, tagField, cases, def)) if (isCallExpr(subj)):
+					var tmpName = "_sw" + Std.string(swTempCounter);
+					swTempCounter = swTempCounter + 1;
+					var tmpIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EIdent(tmpName), ty: subj.ty, span: subj.span};
+					out.push(SLocal(tmpName, null, TMConst, subj, subj.span));
+					var newCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+					for (c in cases) {
+						newCases.push({tag: c.tag, body: replaceInArmLeadingLocals(c.body, subj, tmpIdent)});
+					}
+					var newDef = def == null ? null : replaceInArmLeadingLocals(def, subj, tmpIdent);
+					out.push(SExt(TSTaggedUnionSwitch(tmpIdent, tagField, newCases, newDef)));
+				case SExt(TSTaggedUnionSwitch(subj, tagField, cases, def)):
+					var narrowed = false;
+					switch (subj.kind) {
+						case EField(base, prop):
+							switch (base.kind) {
+								case EField({kind: EIdent(vName)}, fName):
+									var isNullable = (base.ty != null && switch (base.ty) {
+										case TTyNullable(_): true;
+										case _: false;
+									});
+									if (!isNullable) {
+										for (nf in nullableRecordFields) {
+											if (nf.v == vName && nf.f == fName) {
+												isNullable = true;
+												break;
+											}
+										}
+									}
+									if (isNullable) {
+										var nnBase:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(base)), ty: unwrapNullable(base.ty), span: base.span};
+										var newSubj:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EField(nnBase, prop), ty: subj.ty, span: subj.span};
+										var newCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+										for (c in cases) {
+											newCases.push({tag: c.tag, body: narrowFieldInStmts(c.body, vName, fName)});
+										}
+										var newDef = def == null ? null : narrowFieldInStmts(def, vName, fName);
+										out.push(SExt(TSTaggedUnionSwitch(newSubj, tagField, newCases, newDef)));
+										narrowed = true;
+									}
+								case _:
+							}
+						case _:
+					}
+					if (!narrowed) out.push(opted);
+				case SSwitch(subjExpr, arms, def, sp):
+					var callSubj:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = switch (subjExpr.kind) {
+						case EField(inner, "tag") if (isCallExpr(inner)): inner;
+						case _: null;
+					};
+					if (callSubj != null) {
+						var tmpName = "_sw" + Std.string(swTempCounter);
+						swTempCounter = swTempCounter + 1;
+						var tmpIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EIdent(tmpName), ty: callSubj.ty, span: callSubj.span};
+						var newSubj:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EField(tmpIdent, "tag"), ty: subjExpr.ty, span: subjExpr.span};
+						out.push(SLocal(tmpName, null, TMConst, callSubj, callSubj.span));
+						var newArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (a in arms) {
+							newArms.push({pattern: a.pattern, guard: a.guard, body: replaceInArmLeadingLocals(a.body, callSubj, tmpIdent)});
+						}
+						var newDef = def == null ? null : replaceInArmLeadingLocals(def, callSubj, tmpIdent);
+						out.push(SSwitch(newSubj, newArms, newDef, sp));
+					} else {
+						var narrowedSw = false;
+						switch (subjExpr.kind) {
+							case EField({kind: EField(base, prop)}, "tag"):
+								switch (base.kind) {
+									case EField({kind: EIdent(vName)}, fName):
+										var isNullable = (base.ty != null && switch (base.ty) {
+											case TTyNullable(_): true;
+											case _: false;
+										});
+										if (!isNullable) {
+											for (nf in nullableRecordFields) {
+												if (nf.v == vName && nf.f == fName) {
+													isNullable = true;
+													break;
+												}
+											}
+										}
+										if (isNullable) {
+											var nnBase:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EExt(TENonNullAssert(base)), ty: unwrapNullable(base.ty), span: base.span};
+											var newInner:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EField(nnBase, prop), ty: base.ty, span: subjExpr.span};
+											var newSubj:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EField(newInner, "tag"), ty: subjExpr.ty, span: subjExpr.span};
+											var newArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+											for (a in arms) {
+												newArms.push({pattern: a.pattern, guard: a.guard, body: narrowFieldInStmts(a.body, vName, fName)});
+											}
+											var newDef = def == null ? null : narrowFieldInStmts(def, vName, fName);
+											out.push(SSwitch(newSubj, newArms, newDef, sp));
+											narrowedSw = true;
+										}
+									case _:
+								}
+							case _:
+						}
+						if (!narrowedSw) out.push(opted);
+					}
+				case SIf(cond, t, e, sp):
+					var callSubj:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = switch (cond.kind) {
+						case EField(inner, "ok") if (isCallExpr(inner)): inner;
+						case _: null;
+					};
+					if (callSubj != null) {
+						var tmpName = "_sw" + Std.string(swTempCounter);
+						swTempCounter = swTempCounter + 1;
+						var tmpIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EIdent(tmpName), ty: callSubj.ty, span: callSubj.span};
+						var newCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EField(tmpIdent, "ok"), ty: cond.ty, span: cond.span};
+						out.push(SLocal(tmpName, null, TMConst, callSubj, callSubj.span));
+						var newThen = replaceInArmLeadingLocals(t, callSubj, tmpIdent);
+						var newElse = e == null ? null : replaceInArmLeadingLocals(e, callSubj, tmpIdent);
+						out.push(SIf(newCond, newThen, newElse, sp));
+					} else {
+						var guards:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						collectNonNullGuards(cond, guards);
+						var narrowedThen = guards.length > 0 ? applyNonNullGuards(t, guards) : t;
+						out.push(SIf(cond, narrowedThen, e, sp));
+						if (e == null && alwaysTerminates(t)) {
+							var guardedArr = isArrLengthEmptyGuard(cond);
+							if (guardedArr != null && guardedNonEmptyArrays.indexOf(guardedArr) < 0) {
+								guardedNonEmptyArrays.push(guardedArr);
+							}
+						}
+					}
+				case _:
+					out.push(opted);
+			}
 		}
 		return out;
 	}
@@ -831,6 +1423,10 @@ class TsAstPasses {
 						SExt(TSForOf(itemName, optExpr(iter), optStmtList(body)));
 					case TSStringBufReturnThread(varNames, callExpr):
 						SExt(TSStringBufReturnThread(varNames, optExpr(callExpr)));
+					case TSLabeledLoop(label, loop):
+						SExt(TSLabeledLoop(label, optStmt(loop)));
+					case TSLabeledBreak(label):
+						SExt(TSLabeledBreak(label));
 				}
 		};
 	}
@@ -874,7 +1470,23 @@ class TsAstPasses {
 				for (f in fields) out.push({name: f.name, value: optExpr(f.value)});
 				ERecordLit(typeName, out);
 			case ECond(cond, thenExpr, elseExpr):
-				ECond(optExpr(cond), optExpr(thenExpr), optExpr(elseExpr));
+				var optCond = optExpr(cond);
+				var optThen = optExpr(thenExpr);
+				var optElse = optExpr(elseExpr);
+				var posArr = isArrLengthPosCond(optCond);
+				if (posArr != null) {
+					optThen = narrowPopInExpr(optThen, posArr);
+				}
+				var guards:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				collectNonNullGuards(optCond, guards);
+				for (g in guards) {
+					if (exprEq(optThen, g)) {
+						var unwrapped = unwrapNullable(optThen.ty);
+						optThen = {kind: EExt(TENonNullAssert(optThen)), ty: unwrapped != null ? unwrapped : optThen.ty, span: optThen.span};
+						break;
+					}
+				}
+				ECond(optCond, optThen, optElse);
 			case ECast(inner, targetType, castKind):
 				ECast(optExpr(inner), targetType, castKind);
 			case ELambda(params, retType, body):
@@ -1174,6 +1786,9 @@ class TsAstPasses {
 						collectFromStmtList(body, keys);
 					case TSStringBufReturnThread(_, callExpr):
 						collectFromExpr(callExpr, keys);
+					case TSLabeledLoop(_, loop):
+						collectFromStmt(loop, keys);
+					case TSLabeledBreak(_):
 				}
 		}
 	}

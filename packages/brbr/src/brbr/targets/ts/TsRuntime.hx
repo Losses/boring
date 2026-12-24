@@ -72,7 +72,7 @@ export class StringBuf {
   }
 
   addChar(c: number): void {
-    this.parts.push(String.fromCharCode(c));
+    this.parts.push(String.fromCodePoint(c));
   }
 
   addSub(s: string, pos: number, len?: number): void {

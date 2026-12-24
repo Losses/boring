@@ -28,9 +28,14 @@ class TsPrinterStmt {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
 				var kw = mutabilityKeyword(mutability);
+				var needsBang = init == null && mutability == TMVar && ty != null && switch (ty) {
+					case TTyNullable(_) | TTyScalar(TSVoid) | TTyExt(TTVoid) | TTyExt(TTUnknown): false;
+					case _: true;
+				};
+				var bangText = needsBang ? "!" : "";
 				var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
 				var initText = init != null ? " = " + TsPrinterExpr.printExpr(init, writer) : "";
-				writer.writeln(kw + " " + name + tyText + initText + ";");
+				writer.writeln(kw + " " + name + bangText + tyText + initText + ";");
 			case SAssign(target, op, value, _):
 				var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
 				writer.writeln(
@@ -197,6 +202,11 @@ class TsPrinterStmt {
 				} else {
 					writer.writeln("[" + varNames.join(", ") + "] = " + callText + ";");
 				}
+			case TSLabeledLoop(label, loop):
+				writer.writeln(label + ":");
+				printStmt(loop, writer);
+			case TSLabeledBreak(label):
+				writer.writeln("break " + label + ";");
 		}
 	}
 
@@ -205,7 +215,7 @@ class TsPrinterStmt {
 			return false;
 		}
 		return switch (stmts[stmts.length - 1]) {
-			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_) | SExt(TSLabeledBreak(_)): true;
 			case _: false;
 		};
 	}

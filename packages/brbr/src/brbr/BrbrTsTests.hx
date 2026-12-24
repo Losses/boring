@@ -283,10 +283,10 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(contains(ts, "export class Loops"), "emits class Loops");
 			assert(contains(ts, "public static compute(n: number): number"), "emits static compute method");
-			assert(contains(ts, "for (let i = 0; i < n; i += 1)"), "emits ERangeFor loop");
-			assert(contains(ts, "while ((sum < 10))"), "emits while loop");
+			assert(contains(ts, "for (let i = 0; i < n; i++)"), "emits ERangeFor loop");
+			assert(contains(ts, "while (sum < 10)"), "emits while loop");
 			assert(contains(ts, "do {"), "emits do-while loop");
-			assert(contains(ts, "} while ((sum < 20));"), "emits do-while condition");
+			assert(contains(ts, "} while (sum < 20);"), "emits do-while condition");
 		}
 	}
 
@@ -452,9 +452,9 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/Shape.ts");
 		assert(ts != null, "emits sample/Shape.ts");
 		if (ts != null) {
-			assert(contains(ts, "export interface Dot"), "emits Dot variant interface");
-			assert(contains(ts, "export interface Circle"), "emits Circle variant interface");
-			assert(contains(ts, 'readonly kind: "Circle"'), "emits kind discriminator");
+			assert(contains(ts, '{ tag: "Dot" }'), "emits Dot union variant");
+			assert(contains(ts, '{ tag: "Circle";'), "emits Circle union variant");
+			assert(contains(ts, 'tag: "Circle"'), "emits tag discriminator");
 			assert(contains(ts, "export type Shape ="), "emits Shape union type");
 			assert(contains(ts, "switch ("), "emits switch statement");
 			assert(contains(ts, 'case "Dot":') && contains(ts, 'case "Circle":'), "emits switch cases");
@@ -672,8 +672,8 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/ResDemo.ts");
 		assert(ts != null, "emits sample/ResDemo.ts");
 		if (ts != null) {
-			assert(contains(ts, "return 42;"), "lowers Ok(42) to return 42");
-			assert(contains(ts, "throw new _BoringErr("), "lowers Err to throw new _BoringErr");
+			assert(contains(ts, "return { ok: true, value: 42 };"), "lowers Ok(42) to BoringResult ok");
+			assert(contains(ts, "return { ok: false, error:"), "lowers Err to BoringResult err");
 			assert(out.sink.contains("runtime.ts"), "emits runtime.ts when _BoringErr is used");
 		}
 	}
@@ -1057,8 +1057,8 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(!contains(ts, "let this"), "never emits illegal let this");
 			assert(!contains(ts, "const this"), "never emits illegal const this");
-			assert(contains(ts, "const _this = 2.5;") || contains(ts, "let _this = 2.5;"), "escapes local this to _this");
-			assert(contains(ts, "return (_this * factor);"), "binds static method ICThis to _this");
+			assert(contains(ts, "const _this: number = 2.5;") || contains(ts, "let _this: number = 2.5;"), "escapes local this to _this");
+			assert(contains(ts, "return _this * factor;"), "binds static method ICThis to _this");
 		}
 	}
 
@@ -1145,7 +1145,7 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/NonStaticFlagTest.ts");
 		if (ts != null) {
 			assert(!contains(ts, "Result.Err"), "lowers Result.Err even when isStatic=false");
-			assert(contains(ts, "_BoringErr"), "emits _BoringErr throw for returned Result.Err");
+			assert(contains(ts, "ok: false, error:"), "emits BoringResult err for returned Result.Err");
 		}
 	}
 
@@ -1358,7 +1358,7 @@ class BrbrTsTests {
 			assert(contains(ts, "SortedMapTableBuilder<number, string>([], [], compareSortedInts)"), "lowers SortedMap.builder() with int comparator");
 			assert(contains(ts, "SortedSetTableBuilder<string>([], compareSortedStrings)"), "lowers SortedSet.builder() with string comparator");
 			assert(contains(ts, "SortedMapTable"), "imports SortedMapTable for runtime.SortedMapTable field");
-			assert(contains(ts, "(r.ok ? 0 : 1)"), "emits ok-check for std.Result EEnumIndex");
+			assert(contains(ts, "r.ok ? 0 : 1"), "emits ok-check for std.Result EEnumIndex");
 			assert(contains(ts, "Array.from(s).length"), "lowers UString.count");
 		}
 		if (rt != null) {
@@ -1682,11 +1682,11 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/Wave4uc5g.ts");
 		if (ts != null) {
 			assert(contains(ts, "const items: string[] = [];") || contains(ts, "let items: string[] = [];"), "new Array<T>() local emits explicit type annotation");
-			assert(contains(ts, "export type FinderFindFn = (name: string, limit?: number) => number;"), "interface method type alias emits optional param without default");
+			assert(contains(ts, "find(name: string, limit: number): number;"), "interface method emits typed signature");
 			assert(!contains(ts, "limit?: number = "), "interface method type alias omits = default");
 			assert(contains(ts, "return b.foo;"), "getter-only property rewrites b.get_foo() to b.foo");
 			assert(!contains(ts, "b.get_foo()"), "does not emit b.get_foo() for getter-only property");
-			assert(contains(ts, "k.kind"), "Type.enumConstructor(k) emits k.kind");
+			assert(contains(ts, "k.tag"), "Type.enumConstructor(k) emits k.tag");
 			assert(contains(ts, "[Kind.Alpha, Kind.Beta]"), "Type.allEnums(Kind) emits [Kind.Alpha, Kind.Beta]");
 			assert(contains(ts, "let chosen: string | null = null;"), "non-nullable let x = null emits null-initialized union");
 			assert(contains(ts, "export function compareFlag(a: Flag, b: Flag): number"), "emits compareFlag for @:dataClass with TBool");
@@ -2100,8 +2100,8 @@ class BrbrTsTests {
 			assert(contains(ts, "export function compareMetric(a: Metric, b: Metric): number"), "emits compareMetric for @:dataClass with TFloat");
 			assert(contains(ts, "Number.isNaN(a.score)"), "TFloat comparator handles NaN deterministically");
 			assert(!contains(ts, "compareBadParent"), "does not emit compareBadParent when nested @:dataClass is non-comparable");
-			assert(contains(ts, "((code)! >> 4)"), "bitwise shift unwraps nullable operand");
-			assert(contains(ts, "(maybe)!") && !contains(ts, "as string"), "CKDowncast from T | null to T emits non-null assertion");
+			assert(contains(ts, "code! >> 4"), "bitwise shift unwraps nullable operand");
+			assert(contains(ts, "maybe!") && !contains(ts, "as string"), "CKDowncast from T | null to T emits non-null assertion");
 		}
 	}
 
@@ -2666,7 +2666,7 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(!contains(ts, ".groupBy("), "groupBy with EBlock/EReturn body is expanded");
 			assert(contains(ts, "m.get(\"a\") ?? null"), "Map.get emits nullish coalescing");
-			assert(contains(ts, "c?.kind === Color.Red.kind"), "nullable-widened enum equality uses optional chaining");
+			assert(contains(ts, "const c: Color | null = flag ? Color.Red : null;") && contains(ts, "c === Color.Red"), "nullable-widened enum equality compares widened nullable Color");
 			assert(contains(ts, "Box.create(10.0)"), "short ENew redirects to static create factory");
 		}
 
@@ -2686,7 +2686,7 @@ class BrbrTsTests {
 		var boxDefTs = sink2.get("sample/BoxDefault.ts");
 		assert(boxDefTs != null, "emits sample/BoxDefault.ts");
 		if (boxDefTs != null) {
-			assert(contains(boxDefTs, "_b: number = 7"), "constructor emits DefaultArgPass default parameter");
+			assert(contains(boxDefTs, "b: number = 7"), "constructor emits DefaultArgPass default parameter");
 		}
 	}
 
@@ -2854,11 +2854,11 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/WaveL.ts");
 		assert(ts != null, "emits sample/WaveL.ts");
 		if (ts != null) {
-			assert(contains(ts, "let pairs: {k: string}[] = ["), "array of object literals emits explicit type annotation");
-			assert(contains(ts, "((flag)! && true)"), "BOBoolAnd asserts non-null on nullable Bool operand");
-			assert(contains(ts, "new StrBox((s)!)"), "emitNew asserts non-null on nullable ctor argument");
-			assert(contains(ts, "take([(e)!])"), "emitArgsForCallee asserts non-null on nullable array literal element");
-			assert(contains(ts, "return ((cond ? n : 1))!;"), "emitReturnStmt asserts non-null on EIf with nullable branch");
+			assert(contains(ts, "const pairs: { k: string }[] = ["), "array of object literals emits explicit type annotation");
+			assert(contains(ts, "flag! && true"), "BOBoolAnd asserts non-null on nullable Bool operand");
+			assert(contains(ts, "new StrBox(s!)"), "emitNew asserts non-null on nullable ctor argument");
+			assert(contains(ts, "take([e!])"), "emitArgsForCallee asserts non-null on nullable array literal element");
+			assert(contains(ts, "return (cond ? n : 1)!;"), "emitReturnStmt asserts non-null on EIf with nullable branch");
 		}
 	}
 
@@ -3003,8 +3003,8 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/WaveM.ts");
 		assert(ts != null, "emits sample/WaveM.ts");
 		if (ts != null) {
-			assert(contains(ts, 'kind: MyKind = { kind: "Alpha" as const }'), "DAVEnum default arg emits discriminated union object literal");
-			assert(contains(ts, "return ((cond ? s : null))!;"), "emitReturnStmt asserts non-null on EIf with null branch");
+			assert(contains(ts, 'kind: MyKind = { tag: "Alpha" as const }'), "DAVEnum default arg emits discriminated union object literal");
+			assert(contains(ts, "return (cond ? s : null)!;"), "emitReturnStmt asserts non-null on EIf with null branch");
 			assert(contains(ts, "WaveM.take(null!)"), "emitArgsForCallee asserts non-null on literal null for non-null param");
 		}
 	}
@@ -3196,7 +3196,7 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/NullInit.ts");
 		if (ts != null) {
 			assert(contains(ts, "let chosen: string | null = null;"), "non-nullable let initialized to null widens to T | null = null");
-			assert(contains(ts, "return (chosen)!;"), "returning widened nullable local asserts non-null");
+			assert(contains(ts, "return chosen!;"), "returning widened nullable local asserts non-null");
 		}
 	}
 
@@ -3247,7 +3247,7 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/CodePoints.ts");
 		if (ts != null) {
 			assert(contains(ts, "String.fromCodePoint(code)"), "String.fromCharCode emits String.fromCodePoint");
-			assert(contains(ts, "buf.push(String.fromCodePoint(code))"), "StringBuf.addChar emits String.fromCodePoint");
+			assert(contains(ts, "buf.add(String.fromCodePoint(code))"), "StringBuf.addChar emits String.fromCodePoint");
 			assert(!contains(ts, "String.fromCharCode("), "does not emit String.fromCharCode");
 		}
 	}
@@ -3373,7 +3373,7 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/EnumLabel.ts");
 		assert(ts != null, "emits sample/EnumLabel.ts");
 		if (ts != null) {
-			assert(contains(ts, "Side.Leading.kind"), "Std.string on parameterless enum literal emits .kind even when arg.ty is TError");
+			assert(contains(ts, "Side.Leading.tag"), "Std.string on parameterless enum literal emits .tag even when arg.ty is TError");
 			assert(!contains(ts, "String(Side.Leading)"), "does not fall back to String(Side.Leading)");
 		}
 	}
@@ -3480,7 +3480,7 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(contains(ts, "Test.equalsFloat(1.0, 1.0, 0.01)"), "emits Test.equalsFloat call");
 			assert(contains(ts, "Test.expectErr(r, \"boom\")"), "emits Test.expectErr call");
-			assert(contains(ts, "switch (err?.kind)"), "unwraps Null<TEnum> in enum switch with optional chaining");
+			assert(contains(ts, "switch (err?.tag)"), "unwraps Null<TEnum> in enum switch with optional chaining");
 			assert(!contains(ts, "switch (err.kind)"), "does not emit unsafe switch (err.kind) on Null<TEnum>");
 		}
 	}
@@ -3728,10 +3728,10 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/Core.ts");
 		if (ts != null) {
 			assert(!contains(ts, "TTyExt<TTyExt>"), "does not shadow TTyExt interface with type param TTyExt");
-			assert(contains(ts, "export interface TTyExt<TTyExt_T>"), "renames colliding type param on variant interface");
-			assert(contains(ts, "readonly ext: TTyExt_T"), "renames colliding type param on variant payload field");
-			assert(contains(ts, "export type TType<TTyExt_T> ="), "renames colliding type param on enum union alias");
-			assert(contains(ts, "| TTyExt<TTyExt_T>;"), "references unshadowed variant interface in enum union alias");
+			assert(contains(ts, "TTyExt_"), "renames colliding type param on enum union");
+			assert(contains(ts, "ext: TTyExt_"), "renames colliding type param on variant payload field");
+			assert(contains(ts, "export type TType<TTyExt_> ="), "renames colliding type param on enum union alias");
+			assert(contains(ts, '{ tag: "TTyExt"; ext: TTyExt_ }'), "references unshadowed variant payload in enum union alias");
 		}
 	}
 
@@ -4074,10 +4074,10 @@ class BrbrTsTests {
 		var ts = out.sink.get("sample/KindUser.ts");
 		assert(ts != null, "emits sample/KindUser.ts");
 		if (ts != null) {
-			assert(contains(ts, 'readonly kind: "SETryExpr"'), "keeps discriminant kind property");
-			assert(contains(ts, "readonly kind_: SwiftTryKind"), "escapes colliding payload field to kind_ in interface");
+			assert(contains(ts, 'tag: "SETryExpr"'), "keeps discriminant tag property");
+			assert(contains(ts, "kind_: SwiftTryKind"), "escapes colliding payload field to kind_ in union variant");
 			assert(!contains(ts, "readonly kind: SwiftTryKind"), "does not declare duplicate kind property");
-			assert(contains(ts, 'kind: "SETryExpr" as const, kind_: k, tag: 1'), "escapes colliding payload field to kind_ in construction");
+			assert(contains(ts, '({ tag: "SETryExpr", kind_, tag_ })'), "escapes colliding payload field to kind_ in construction");
 			assert(contains(ts, ".kind_"), "escapes colliding payload field to kind_ in extraction");
 		}
 	}
@@ -4307,7 +4307,7 @@ class BrbrTsTests {
 		assert(ts != null, "StrictReg.ts emitted");
 		if (ts != null) {
 			assert(contains(ts, "let cb: ((x: number) => number) | null = null;"), "nullable TFn local parenthesizes function type");
-			assert(contains(ts, "(cb)!(1)"), "calling nullable-widened local fn emits non-null assertion");
+			assert(contains(ts, "cb!(1)"), "calling nullable-widened local fn emits non-null assertion");
 			assert(!contains(ts, "state.count = (() =>"), "field assign switch with early return hoists out of IIFE");
 		}
 	}

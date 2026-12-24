@@ -182,6 +182,8 @@ class TsPrinterType {
 		return switch (elem) {
 			case TTyNullable(_), TTyFn(_, _):
 				"(" + text + ")";
+			case TTyArray(_, true):
+				"(" + text + ")";
 			case TTyExt(TTUnion(_)), TTyExt(TTIntersection(_)):
 				"(" + text + ")";
 			case _:

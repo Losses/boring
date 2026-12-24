@@ -25,6 +25,44 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
  * `ownership:SymbolOwnershipTable` callbacks.
  */
 class TsLowerExpr {
+	static var activeEscapeThis:Bool = false;
+
+	public static function setEscapeThis(escape:Bool):Void {
+		activeEscapeThis = escape;
+	}
+
+	public static function getEscapeThis():Bool {
+		return activeEscapeThis;
+	}
+
+	static var activeWidenedLocals:Array<String> = [];
+
+	public static function setWidenedLocals(names:Array<String>):Void {
+		activeWidenedLocals = names;
+	}
+
+	public static function getWidenedLocals():Array<String> {
+		return activeWidenedLocals;
+	}
+
+	public static function markWidenedLocal(name:String):Void {
+		var i = 0;
+		while (i < activeWidenedLocals.length) {
+			if (activeWidenedLocals[i] == name) return;
+			i = i + 1;
+		}
+		activeWidenedLocals.push(name);
+	}
+
+	public static function isWidenedLocal(name:String):Bool {
+		var i = 0;
+		while (i < activeWidenedLocals.length) {
+			if (activeWidenedLocals[i] == name) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
 	/**
 	 * Dispatches a BIR expression node to its corresponding TypeScript AST
 	 * lowering helper.
@@ -41,7 +79,8 @@ class TsLowerExpr {
 			case EConst(c):
 				lowerConst(c, expr.ty, expr.floatRole, expr.span, lowerType);
 			case ELocal(v):
-				CoreAst.mkExpr(EIdent(v.name), lowerType(expr.ty), expr.span);
+				var localName = (v.name == "this" && activeEscapeThis) ? "_this" : v.name;
+				CoreAst.mkExpr(EIdent(localName), lowerType(expr.ty), expr.span);
 			case ETypeExpr(fullName):
 				CoreAst.mkExpr(EIdent(resolveTypeName(fullName, ownership)), lowerType(expr.ty), expr.span);
 			case EUnOp(op, isPostfix, operand):
@@ -51,9 +90,9 @@ class TsLowerExpr {
 			case ECast(inner, targetTy, castKind):
 				lowerCast(inner, targetTy, castKind, expr.span, lowerExpr, lowerType);
 			case ECall(callee, args):
-				lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+				lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case ENew(classFullName, typeParams, args):
-				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EField(target, fieldName, isStatic):
 				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership);
 			case EArray(target, index):
@@ -68,7 +107,14 @@ class TsLowerExpr {
 				lowerExpr(inner);
 			case EEnumIndex(target):
 				var lowered = lowerExpr(target);
-				CoreAst.mkExpr(EField(lowered, "tag"), lowerType(expr.ty), expr.span);
+				if (isResultType(target.ty)) {
+					var okField = CoreAst.mkExpr(EField(lowered, "ok"), CoreAst.boolType(), expr.span);
+					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), expr.span);
+					var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span);
+					CoreAst.mkExpr(ECond(okField, zero, one), lowerType(expr.ty), expr.span);
+				} else {
+					CoreAst.mkExpr(EField(lowered, "tag"), lowerType(expr.ty), expr.span);
+				}
 			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				var lowered = lowerExpr(target);
 				if (enumFullName == "std.Result.Result" || enumFullName == "std.Result" || enumFullName == "Result") {
@@ -319,6 +365,69 @@ class TsLowerExpr {
 
 		var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var defaultStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = defaultBody != null ? makeRetBody(defaultBody) : null;
+		var checkedEnumTy = enumTargetTy != null ? enumTargetTy : subject.ty;
+		var isLoweredResult = switch (lowerType(checkedEnumTy)) {
+			case TTyResult(_, _): true;
+			case _: isResultType(checkedEnumTy);
+		};
+		if (isLoweredResult) {
+			var okBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var errBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var rci = 0;
+			while (rci < cases.length) {
+				var rc = cases[rci];
+				var rbs = makeRetBody(rc.body);
+				if (rc.values.length == 0) {
+					defaultStmts = rbs;
+				} else {
+					var rvi = 0;
+					while (rvi < rc.values.length) {
+						var rv = rc.values[rvi];
+						var riv = switch (rv.kind) {
+							case EEnumIndex(ev): ev;
+							case _: rv;
+						};
+						var isOk:Null<Bool> = switch (riv.kind) {
+							case EConst(ICInt(0)): true;
+							case EConst(ICInt(1)): false;
+							case _:
+								switch (riv.kind) {
+									case EConst(ICString("Ok")): true;
+									case EConst(ICString("Err")): false;
+									case _: null;
+								}
+						};
+						if (isOk == true) {
+							okBody = rbs;
+						} else if (isOk == false) {
+							errBody = rbs;
+						} else {
+							defaultStmts = rbs;
+						}
+						rvi = rvi + 1;
+					}
+				}
+				rci = rci + 1;
+			}
+			var resSubj = switch (subject.kind) {
+				case EEnumIndex(inner): lowerExpr(inner);
+				case _: loweredSubj;
+			};
+			var okCheck = CoreAst.mkExpr(EField(resSubj, "ok"), CoreAst.boolType(), span);
+			var resStmt:TStmt<TsStmtExt, TsExprExt, TsTyExt> = if (okBody != null && errBody != null) {
+				SIf(okCheck, okBody, errBody, span);
+			} else if (okBody != null) {
+				SIf(okCheck, okBody, defaultStmts, span);
+			} else if (errBody != null) {
+				var notOk = CoreAst.mkExpr(EUnary(TUNot, okCheck), CoreAst.boolType(), span);
+				SIf(notOk, errBody, defaultStmts, span);
+			} else if (defaultStmts != null) {
+				SBlock(defaultStmts, span);
+			} else {
+				SBlock([], span);
+			};
+			return CoreAst.mkExpr(EBlockExpr([resStmt], null), outTy, span);
+		}
 		var ci = 0;
 		while (ci < cases.length) {
 			var c = cases[ci];
@@ -331,9 +440,10 @@ class TsLowerExpr {
 					var v = c.values[vi];
 					var isNullWildcard = switch (v.kind) {
 						case EConst(ICNull): true;
+						case ELocal(_): isEnumIndexSubj;
 						case _: false;
 					};
-					if (isNullWildcard && !isEnumIndexSubj) {
+					if (isNullWildcard) {
 						defaultStmts = bodyStmts;
 					} else {
 						var patExpr:TExpr<TsStmtExt, TsExprExt, TsTyExt> = if (isEnumIndexSubj && enumTargetTy != null) {
@@ -396,7 +506,7 @@ class TsLowerExpr {
 			case ICNull:
 				CoreAst.mkExpr(ELit(TLNull), tsTy, span);
 			case ICThis:
-				CoreAst.mkExpr(EIdent("this"), tsTy, span);
+				CoreAst.mkExpr(EIdent(activeEscapeThis ? "_this" : "this"), tsTy, span);
 			case ICSuper:
 				CoreAst.mkExpr(EIdent("super"), tsTy, span);
 		};
@@ -512,9 +622,37 @@ class TsLowerExpr {
 				);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), tsTy, span);
-			case BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+			case BOLt | BOLtEq | BOGt | BOGtEq:
 				var mapped = mapBinOp(op);
 				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), tsTy, span);
+			case BOAnd | BOOr | BOXor | BOShl | BOShr | BOUShr:
+				var mapped = mapBinOp(op);
+				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
+				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
+				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
+			case BOBoolAnd | BOBoolOr:
+				var mapped = mapBinOp(op);
+				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
+				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
+				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBBoolAnd, nl, nr), tsTy, span);
+		};
+	}
+
+	static function isNullableIrType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(_): true;
+			case TAbstract(fn, _, _) if (fn == "Null" || fn == "StdTypes.Null"): true;
+			case TTypedef(_, _, _, target): isNullableIrType(target);
+			case _: false;
+		};
+	}
+
+	static function unwrapNullIrType(ty:IrType):IrType {
+		return switch (ty) {
+			case TNull(inner): inner;
+			case TAbstract(fn, params, _) if ((fn == "Null" || fn == "StdTypes.Null") && params.length == 1): params[0];
+			case TTypedef(_, _, _, target): unwrapNullIrType(target);
+			case _: ty;
 		};
 	}
 
@@ -556,7 +694,11 @@ class TsLowerExpr {
 			case CKNumericConvert:
 				CoreAst.mkExpr(ECast(lowered, tsTarget, TCNumeric), tsTarget, span);
 			case CKDowncast:
-				CoreAst.mkExpr(ECast(lowered, tsTarget, TCDowncast), tsTarget, span);
+				if (isNullableIrType(expr.ty) && !isNullableIrType(targetTy)) {
+					CoreAst.mkExpr(EExt(TENonNullAssert(lowered)), tsTarget, span);
+				} else {
+					CoreAst.mkExpr(ECast(lowered, tsTarget, TCDowncast), tsTarget, span);
+				}
 			case CKArrayBoundary:
 				CoreAst.mkExpr(ECast(lowered, tsTarget, TCSafeCast), tsTarget, span);
 		};
@@ -575,32 +717,93 @@ class TsLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var outTy = lowerType(retTy);
 		var loweredArgs = lowerExprList(args, lowerExpr);
+		switch (callee.ty) {
+			case TFn(fnParams, _):
+				var ai = 0;
+				while (ai < loweredArgs.length && ai < fnParams.length) {
+					var p = fnParams[ai];
+					if (!p.isOptional && !isNullableIrType(p.ty)) {
+						var isNullLit = switch (args[ai].kind) {
+							case EConst(ICNull): true;
+							case _: false;
+						};
+						if (isNullLit || isNullableIrType(args[ai].ty)) {
+							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENonNullAssert(loweredArgs[ai])), lowerType(p.ty), args[ai].span);
+						} else {
+							switch (p.ty) {
+								case TClass("Array" | "std.Array", [elemTy]) if (!isNullableIrType(elemTy)):
+									switch (args[ai].kind) {
+										case EArrayDecl(irElems):
+											switch (loweredArgs[ai].kind) {
+												case EArrayLit(tsElems) if (tsElems.length == irElems.length):
+													var newElems:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+													var changed = false;
+													var ei = 0;
+													while (ei < irElems.length) {
+														if (isNullableIrType(irElems[ei].ty)) {
+															newElems.push(CoreAst.mkExpr(EExt(TENonNullAssert(tsElems[ei])), lowerType(elemTy), irElems[ei].span));
+															changed = true;
+														} else {
+															newElems.push(tsElems[ei]);
+														}
+														ei = ei + 1;
+													}
+													if (changed) {
+														loweredArgs[ai] = CoreAst.mkExpr(EArrayLit(newElems), loweredArgs[ai].ty, args[ai].span);
+													}
+												case _:
+											}
+										case _:
+									}
+								case _:
+							}
+						}
+					}
+					ai = ai + 1;
+				}
+			case _:
+		}
 
 		switch (callee.kind) {
 			case EField(target, fieldName, isStatic):
-				if (isStatic) {
-					var ownerFullName = staticOwnerOf(target);
-					if (ownerFullName != null) {
-						var stdStatic = lowerStaticStdCall(ownerFullName, fieldName, loweredArgs, outTy, span);
-						if (stdStatic != null) {
-							return stdStatic;
+				var ownerFullName = staticOwnerOf(target);
+				if (ownerFullName != null) {
+					var stdStatic = lowerStaticStdCall(ownerFullName, fieldName, args, loweredArgs, outTy, span, view);
+					if (stdStatic != null) {
+						return stdStatic;
+					}
+					if (isStatic) {
+						if (ownerFullName == "typer.ExprKind" && fieldName == "ECast" && loweredArgs.length == 3) {
+							return CoreAst.mkExpr(ECall(TCTStaticMethod("IrExprKind", "ECast"), loweredArgs), outTy, span);
 						}
 						var callTarget = resolveStaticCallTarget(ownerFullName, fieldName, ownership);
 						return CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
 					}
 				}
 				var recvExpr = lowerExpr(target);
+				// Rewrite getter-only property calls: b.get_foo() -> b.foo
+				if (args.length == 0 && StringTools.startsWith(fieldName, "get_") && fieldName.length > 4 && view != null) {
+					var propName = fieldName.substr(4);
+					if (isGetterOnlyProperty(view, target.ty, propName, fieldName)) {
+						return CoreAst.mkExpr(EField(recvExpr, propName), outTy, span);
+					}
+				}
 				var stdInst = lowerInstanceStdCall(target.ty, recvExpr, fieldName, loweredArgs, outTy, span);
 				if (stdInst != null) {
 					return stdInst;
 				}
 				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), loweredArgs), outTy, span);
 			case ELocal(v):
-				var calleeIdent = CoreAst.mkExpr(EIdent(v.name), lowerType(v.ty), callee.span);
+				var calleeName = (v.name == "this" && activeEscapeThis) ? "_this" : v.name;
+				var calleeIdent = CoreAst.mkExpr(EIdent(calleeName), lowerType(v.ty), callee.span);
+				if (isWidenedLocal(v.name) || isNullableIrType(callee.ty)) {
+					calleeIdent = CoreAst.mkExpr(EExt(TENonNullAssert(calleeIdent)), calleeIdent.ty, callee.span);
+				}
 				return CoreAst.mkExpr(ECall(TCTClosure(calleeIdent), loweredArgs), outTy, span);
 			case ETypeExpr(fullName):
 				var stdDirect = lowerDirectStdFunc(fullName, loweredArgs, outTy, span);
@@ -615,7 +818,7 @@ class TsLowerExpr {
 				if (lastDot > 0) {
 					var ownerPart = fullName.substr(0, lastDot);
 					var memberPart = fullName.substr(lastDot + 1);
-					var stdStatic = lowerStaticStdCall(ownerPart, memberPart, loweredArgs, outTy, span);
+					var stdStatic = lowerStaticStdCall(ownerPart, memberPart, args, loweredArgs, outTy, span, view);
 					if (stdStatic != null) {
 						return stdStatic;
 					}
@@ -627,8 +830,57 @@ class TsLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTNew(resolved, []), loweredArgs), outTy, span);
 			case _:
 				var calleeExpr = lowerExpr(callee);
+				switch (callee.kind) {
+					case ELocal(lv) if (isWidenedLocal(lv.name) || isNullableIrType(callee.ty)):
+						calleeExpr = CoreAst.mkExpr(EExt(TENonNullAssert(calleeExpr)), calleeExpr.ty, callee.span);
+					case _:
+				}
 				return CoreAst.mkExpr(ECall(TCTClosure(calleeExpr), loweredArgs), outTy, span);
 		}
+	}
+
+	static function isGetterOnlyProperty(
+		view:IrView,
+		recvTy:IrType,
+		propName:String,
+		getterName:String
+	):Bool {
+		var classFullName:Null<String> = switch (recvTy) {
+			case TNull(inner):
+				switch (inner) {
+					case TClass(fn, _): fn;
+					case _: null;
+				}
+			case TClass(fn, _): fn;
+			case _: null;
+		};
+		if (classFullName == null) {
+			return false;
+		}
+		var cls = view.getClass(classFullName);
+		if (cls == null) {
+			return false;
+		}
+		var hasPropField = false;
+		var hasSetterMethod = false;
+		var setterName = "set_" + propName;
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (f.name == propName) {
+				switch (f.kind) {
+					case IFKVar(_, _): hasPropField = true;
+					case IFKMethod(_):
+				}
+			} else if (f.name == setterName) {
+				switch (f.kind) {
+					case IFKMethod(_): hasSetterMethod = true;
+					case IFKVar(_, _):
+				}
+			}
+			i = i + 1;
+		}
+		return hasPropField && !hasSetterMethod;
 	}
 
 	/**
@@ -643,7 +895,8 @@ class TsLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var outTy = lowerType(retTy);
 		var loweredArgs = lowerExprList(args, lowerExpr);
@@ -652,6 +905,46 @@ class TsLowerExpr {
 		while (i < typeParams.length) {
 			loweredParams.push(lowerType(typeParams[i]));
 			i = i + 1;
+		}
+		if (view != null) {
+			var clsDecl = view.getClass(classFullName);
+			if (clsDecl != null && clsDecl.ctor != null) {
+				var ctorArgs:Null<Array<bir.IrAst.IrVar>> = switch (clsDecl.ctor.kind) {
+					case IFKMethod(fn): fn.args;
+					case _: null;
+				};
+				var ctorArity = ctorArgs != null ? ctorArgs.length : -1;
+				if (ctorArity >= 0 && args.length < ctorArity) {
+					var hasCreate = false;
+					var si = 0;
+					while (si < clsDecl.statics.length) {
+						if (clsDecl.statics[si].name == "create") {
+							hasCreate = true;
+							break;
+						}
+						si = si + 1;
+					}
+					if (hasCreate) {
+						var recvName = resolveTypeName(classFullName, ownership);
+						return CoreAst.mkExpr(ECall(TCTStaticMethod(recvName, "create"), loweredArgs), outTy, span);
+					}
+				}
+				if (ctorArgs != null) {
+					var ai = 0;
+					while (ai < loweredArgs.length && ai < ctorArgs.length) {
+						var pTy = ctorArgs[ai].ty;
+						if (!isNullableIrType(pTy) && isNullableIrType(args[ai].ty)) {
+							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENonNullAssert(loweredArgs[ai])), lowerType(pTy), args[ai].span);
+						}
+						ai = ai + 1;
+					}
+				}
+			}
+		}
+		if (classFullName == "Array" || classFullName == "std.Array") {
+			if (loweredArgs.length == 0) {
+				return CoreAst.mkExpr(EArrayLit([]), outTy, span);
+			}
 		}
 		if (classFullName == "haxe.ds.StringMap" || classFullName == "StringMap") {
 			var kvParams:Array<TType<TsTyExt>> = loweredParams.length == 1
@@ -798,6 +1091,23 @@ class TsLowerExpr {
 	/**
 	 * Resolves a static call target via `SymbolOwnershipTable`.
 	 */
+	static var activeTypeAliases:Array<{fullName:String, alias:String}> = [];
+
+	public static function setActiveTypeAliases(aliases:Array<{fullName:String, alias:String}>):Void {
+		activeTypeAliases = aliases;
+	}
+
+	public static function lookupActiveAlias(fullName:String):Null<String> {
+		var i = 0;
+		while (i < activeTypeAliases.length) {
+			if (activeTypeAliases[i].fullName == fullName) {
+				return activeTypeAliases[i].alias;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
 	public static function resolveStaticCallTarget(
 		ownerFullName:String,
 		memberName:String,
@@ -807,6 +1117,10 @@ class TsLowerExpr {
 		var topLevel = ownership.resolveTopLevelFunc(fullCallName);
 		if (topLevel != null) {
 			return TCTFreeFunc(topLevel.fnName, null);
+		}
+		var aliased = lookupActiveAlias(ownerFullName);
+		if (aliased != null) {
+			return TCTStaticMethod(aliased, memberName);
 		}
 		var owner = ownership.ownerOf(ownerFullName);
 		if (owner != null) {
@@ -832,7 +1146,7 @@ class TsLowerExpr {
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
 		var shortName = SymbolOwnershipTable.shortNameOf(fullName);
 		return switch (shortName) {
-			case "log" | "println" | "print":
+			case "log" | "println" | "print" | "trace":
 				CoreAst.mkExpr(ECall(TCTStaticMethod("console", "log"), args), outTy, span);
 			case "eprintln":
 				CoreAst.mkExpr(ECall(TCTStaticMethod("console", "error"), args), outTy, span);
@@ -900,9 +1214,11 @@ class TsLowerExpr {
 	static function lowerStaticStdCall(
 		ownerFullName:String,
 		fieldName:String,
+		rawArgs:Array<IrExpr>,
 		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		outTy:TType<TsTyExt>,
-		span:IrSpan
+		span:IrSpan,
+		?view:IrView
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
 		if (ownerFullName == "Math" || ownerFullName == "std.Math") {
 			if (fieldName == "isNaN" || fieldName == "isFinite") {
@@ -922,7 +1238,11 @@ class TsLowerExpr {
 		if (ownerFullName == "Std" || ownerFullName == "std.Std") {
 			return switch (fieldName) {
 				case "string":
-					CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), args), outTy, span);
+					if (rawArgs.length == 1 && isParameterlessEnumLiteral(rawArgs[0], view)) {
+						CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), args), outTy, span);
+					}
 				case "int":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
 				case "parseFloat":
@@ -938,11 +1258,68 @@ class TsLowerExpr {
 			};
 		}
 		if (ownerFullName == "String" || ownerFullName == "std.String") {
-			if (fieldName == "fromCharCode") {
-				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCharCode"), args), outTy, span);
+			if (fieldName == "fromCharCode" || fieldName == "fromCodePoint") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), outTy, span);
 			}
 		}
-		if (ownerFullName == "Result" || ownerFullName == "std.Result" || ownerFullName == "bir.IrTypes.BirResult") {
+		if (ownerFullName == "std.UString" || ownerFullName == "UString") {
+			if (fieldName == "count" && args.length == 1) {
+				var arrFrom = CoreAst.mkExpr(ECall(TCTStaticMethod("Array", "from"), args), TTyArray(CoreAst.stringType(), false), span);
+				return CoreAst.mkExpr(EField(arrFrom, "length"), outTy, span);
+			}
+		}
+		if (ownerFullName == "std.SortedMap" || ownerFullName == "SortedMap") {
+			if (fieldName == "builder") {
+				var typeArgs:Array<TType<TsTyExt>> = switch (outTy) {
+					case TTyNamed(_, _, ta): ta;
+					case _: [];
+				};
+				var cmpName = sortedComparatorForKeyType(typeArgs.length > 0 ? typeArgs[0] : null, view);
+				var cmpIdent = CoreAst.mkExpr(EIdent(cmpName), TTyExt(TTUnknown), span);
+				var emptyKeys = CoreAst.mkExpr(EArrayLit([]), TTyArray(TTyExt(TTUnknown), false), span);
+				var emptyVals = CoreAst.mkExpr(EArrayLit([]), TTyArray(TTyExt(TTUnknown), false), span);
+				return CoreAst.mkExpr(ECall(TCTNew("SortedMapTableBuilder", typeArgs), [emptyKeys, emptyVals, cmpIdent]), outTy, span);
+			}
+		}
+		if (ownerFullName == "std.SortedSet" || ownerFullName == "SortedSet") {
+			if (fieldName == "builder") {
+				var typeArgs:Array<TType<TsTyExt>> = switch (outTy) {
+					case TTyNamed(_, _, ta): ta;
+					case _: [];
+				};
+				var cmpName = sortedComparatorForKeyType(typeArgs.length > 0 ? typeArgs[0] : null, view);
+				var cmpIdent = CoreAst.mkExpr(EIdent(cmpName), TTyExt(TTUnknown), span);
+				var emptyKeys = CoreAst.mkExpr(EArrayLit([]), TTyArray(TTyExt(TTUnknown), false), span);
+				return CoreAst.mkExpr(ECall(TCTNew("SortedSetTableBuilder", typeArgs), [emptyKeys, cmpIdent]), outTy, span);
+			}
+		}
+		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
+			if (fieldName == "enumConstructor" && args.length == 1) {
+				return CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
+			}
+			if (fieldName == "allEnums" && rawArgs.length == 1 && view != null) {
+				var enumFullName:Null<String> = switch (rawArgs[0].kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				if (enumFullName != null) {
+					var en = view.getEnum(enumFullName);
+					if (en != null) {
+						var elems:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						var ci = 0;
+						while (ci < en.ctors.length) {
+							var ctor = en.ctors[ci];
+							if (ctor.args.length == 0) {
+								elems.push(CoreAst.mkExpr(EQualifiedIdent(en.name, ctor.name), TTyNamed(en.fullName, en.name, []), span));
+							}
+							ci = ci + 1;
+						}
+						return CoreAst.mkExpr(EArrayLit(elems), outTy, span);
+					}
+				}
+			}
+		}
+		if (ownerFullName == "Result" || ownerFullName == "std.Result" || ownerFullName == "std.Result.Result" || ownerFullName == "bir.IrTypes.BirResult") {
 			if (fieldName == "Ok" && args.length == 1) {
 				return CoreAst.mkExpr(
 					EExt(TEInlineObjectLit([
@@ -1052,7 +1429,14 @@ class TsLowerExpr {
 		}
 		if (isStringBufType(recvTy)) {
 			return switch (fieldName) {
-				case "add" | "addChar" | "addSub" | "toString":
+				case "addChar":
+					if (args.length == 1) {
+						var cp = CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), CoreAst.stringType(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "add"), [cp]), outTy, span);
+					} else {
+						null;
+					}
+				case "add" | "addSub" | "toString":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
 					null;
@@ -1218,6 +1602,10 @@ class TsLowerExpr {
 	}
 
 	static function resolveTypeName(fullName:String, ownership:SymbolOwnershipTable):String {
+		var aliased = lookupActiveAlias(fullName);
+		if (aliased != null) {
+			return aliased;
+		}
 		var owner = ownership.ownerOf(fullName);
 		if (owner != null) {
 			switch (owner) {
@@ -1278,12 +1666,9 @@ class TsLowerExpr {
 	}
 
 	static function isFloat32(ty:IrType, floatRole:FloatRole):Bool {
-		if (floatRole == FRValue || floatRole == FRBits || floatRole == FRWire) {
-			return true;
-		}
 		return switch (ty) {
-			case TFloat(role):
-				role == FRValue || role == FRBits || role == FRWire;
+			case TFloat(_):
+				false;
 			case TNull(inner):
 				isFloat32(inner, FRNone);
 			case TTypedef(_, _, _, target):
@@ -1319,7 +1704,9 @@ class TsLowerExpr {
 			case TNull(inner): isHashMapType(inner);
 			case TTypedef(_, _, _, target): isHashMapType(target);
 			case TClass(fullName, _) | TAbstract(fullName, _, _):
-				fullName == "haxe.ds.StringMap"
+				fullName == "Map"
+					|| fullName == "haxe.ds.Map"
+					|| fullName == "haxe.ds.StringMap"
 					|| fullName == "haxe.ds.IntMap"
 					|| fullName == "haxe.ds.HashMap"
 					|| fullName == "HashMap"
@@ -1333,7 +1720,9 @@ class TsLowerExpr {
 			case TNull(inner): isResultType(inner);
 			case TTypedef(_, _, _, target): isResultType(target);
 			case TEnum(fullName, _):
-				fullName == "Result" || fullName == "std.Result" || fullName == "bir.IrTypes.BirResult";
+				fullName == "std.Result.Result" || fullName == "std.Result" || fullName == "Result";
+			case TAbstract(fullName, _, _):
+				fullName == "std.Result.Result" || fullName == "std.Result" || fullName == "Result" || fullName == "BoringResult";
 			case _: false;
 		};
 	}
@@ -1354,5 +1743,61 @@ class TsLowerExpr {
 			case TClass(fullName, _): fullName == "haxe.io.Bytes" || fullName == "Bytes" || fullName == "std.Bytes";
 			case _: false;
 		};
+	}
+
+	static function sortedComparatorForKeyType(keyTy:Null<TType<TsTyExt>>, view:Null<IrView>):String {
+		if (keyTy == null) {
+			return "compareSortedKeys";
+		}
+		return switch (keyTy) {
+			case TTyScalar(TSString):
+				"compareSortedStrings";
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSUInt8 | TSUInt16 | TSUInt32 | TSChar):
+				"compareSortedInts";
+			case TTyNamed(fullName, localName, _):
+				if (view != null) {
+					var cls = view.getClass(fullName);
+					if (cls != null && bir.IrTypes.IrTypeUtil.hasFlag(cls.metaFlags, bir.IrTypes.DeclMetaFlags.DATA_CLASS)) {
+						return "compare" + localName;
+					}
+					var en = view.getEnum(fullName);
+					if (en != null) {
+						return "compare" + localName;
+					}
+				}
+				"compareSortedKeys";
+			case _:
+				"compareSortedKeys";
+		};
+	}
+
+	static function isParameterlessEnumLiteral(arg:IrExpr, view:Null<IrView>):Bool {
+		var cur = arg;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: break;
+			}
+		}
+		switch (cur.kind) {
+			case EField(target, fieldName, _):
+				var owner = staticOwnerOf(target);
+				if (owner != null && view != null) {
+					var en = view.getEnum(owner);
+					if (en != null) {
+						var i = 0;
+						while (i < en.ctors.length) {
+							var ctor = en.ctors[i];
+							if (ctor.name == fieldName && ctor.args.length == 0) {
+								return true;
+							}
+							i = i + 1;
+						}
+					}
+				}
+				return false;
+			case _:
+				return false;
+		}
 	}
 }

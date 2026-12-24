@@ -26,6 +26,8 @@ enum TsStmtExt {
 	TSTaggedUnionSwitch(subject:TExpr<TsStmtExt, TsExprExt, TsTyExt>, tagField:String, cases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}>, defaultBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>>);
 	TSForOf(itemName:String, iter:TExpr<TsStmtExt, TsExprExt, TsTyExt>, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>);
 	TSStringBufReturnThread(varNames:Array<String>, callExpr:TExpr<TsStmtExt, TsExprExt, TsTyExt>);
+	TSLabeledLoop(label:String, loop:TStmt<TsStmtExt, TsExprExt, TsTyExt>);
+	TSLabeledBreak(label:String);
 }
 
 enum TsExprExt {

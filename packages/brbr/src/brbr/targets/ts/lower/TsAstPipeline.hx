@@ -30,6 +30,7 @@ private typedef CollectedImportRef = {
 	moduleName:String,
 	canonicalPath:String,
 	name:String,
+	alias:Null<String>,
 	isValue:Bool
 }
 
@@ -175,8 +176,53 @@ class TsAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		var symbols = buildSymbolIndex(view);
+		var aliases = computeModuleAliases(mod.name, symbols);
+		TsLowerExpr.setActiveTypeAliases(aliases);
 		var ctx = buildCtx(view, ownership);
-		return TsLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var res = TsLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		TsLowerExpr.setActiveTypeAliases([]);
+		return res;
+	}
+
+	static function computeModuleAliases(
+		selfModule:String,
+		symbols:Array<ExportedSymbol>
+	):Array<{fullName:String, alias:String}> {
+		var out:Array<{fullName:String, alias:String}> = [];
+		var selfPkg = packageOfModule(selfModule);
+		var i = 0;
+		while (i < symbols.length) {
+			var s = symbols[i];
+			if (s.isValue && s.moduleName != selfModule) {
+				var sPkg = packageOfModule(s.moduleName);
+				// Check if another value symbol shares the same shortName and is preferred (same package or selfModule)
+				var hasCollision = false;
+				var j = 0;
+				while (j < symbols.length) {
+					var o = symbols[j];
+					if (j != i && o.isValue && o.shortName == s.shortName && o.moduleName != s.moduleName) {
+						var oPkg = packageOfModule(o.moduleName);
+						if (o.moduleName == selfModule || (oPkg == selfPkg && sPkg != selfPkg)) {
+							hasCollision = true;
+							break;
+						}
+					}
+					j = j + 1;
+				}
+				if (hasCollision) {
+					var alias = s.fullName.split(".").join("_");
+					out.push({fullName: s.fullName, alias: alias});
+				}
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function packageOfModule(modName:String):String {
+		var idx = modName.lastIndexOf(".");
+		return idx >= 0 ? modName.substr(0, idx) : "";
 	}
 
 	public static function optimizeProgram(
@@ -289,9 +335,9 @@ class TsAstPipeline {
 				var ref = refs[r];
 				if (ref.canonicalPath == p) {
 					if (ref.isValue) {
-						addUniqueImportItem(valueItems, ref.name);
+						addUniqueImportItem(valueItems, ref.name, ref.alias);
 					} else {
-						addUniqueImportItem(typeItems, ref.name);
+						addUniqueImportItem(typeItems, ref.name, ref.alias);
 					}
 				}
 				r = r + 1;
@@ -512,6 +558,24 @@ class TsAstPipeline {
 		if (containsString(RUNTIME_VALUE_SYMBOLS, name)) {
 			addRef(refs, "__runtime__", runtimeSpec, name, true);
 			return;
+		}
+		var aliases = computeModuleAliases(selfModule, symbols);
+		var ai = 0;
+		while (ai < aliases.length) {
+			if (aliases[ai].alias == name) {
+				var asym = findSymbol(symbols, aliases[ai].fullName, "");
+				if (asym != null && asym.moduleName != selfModule && asym.isValue) {
+					var aTargetRoute = EmitPlanBuilder.routeFor(plan, asym.moduleName);
+					if (aTargetRoute != null) {
+						var aSpec = fromRoute != null
+							? ModulePathResolver.relativeImport(fromRoute, aTargetRoute)
+							: ModulePathResolver.relativeFromTo(fromDir, aTargetRoute.canonicalAbsPath);
+						addRef(refs, asym.moduleName, aSpec, asym.shortName, true, aliases[ai].alias);
+						return;
+					}
+				}
+			}
+			ai = ai + 1;
 		}
 		var sym = findSymbolByShortName(symbols, name, selfModule);
 		if (sym == null || sym.moduleName == selfModule || !sym.isValue) {
@@ -853,6 +917,9 @@ class TsAstPipeline {
 						collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
 					case TSStringBufReturnThread(_, callExpr):
 						collectExprRefs(callExpr, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					case TSLabeledLoop(_, loop):
+						collectStmtRefs(loop, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					case TSLabeledBreak(_):
 				}
 		}
 	}
@@ -1005,12 +1072,13 @@ class TsAstPipeline {
 		moduleName:String,
 		canonicalPath:String,
 		name:String,
-		isValue:Bool
+		isValue:Bool,
+		?alias:String
 	):Void {
 		var i = 0;
 		while (i < refs.length) {
 			var r = refs[i];
-			if (r.name == name) {
+			if (r.name == name && r.alias == alias) {
 				if (r.canonicalPath == canonicalPath) {
 					if (isValue) {
 						r.isValue = true;
@@ -1028,6 +1096,7 @@ class TsAstPipeline {
 			moduleName: moduleName,
 			canonicalPath: canonicalPath,
 			name: name,
+			alias: alias,
 			isValue: isValue
 		});
 	}
@@ -1035,7 +1104,7 @@ class TsAstPipeline {
 	static function hasImportItem(items:Array<TImportItem>, name:String):Bool {
 		var i = 0;
 		while (i < items.length) {
-			if (items[i].name == name) {
+			if (items[i].name == name && items[i].alias == null) {
 				return true;
 			}
 			i = i + 1;
@@ -1043,10 +1112,15 @@ class TsAstPipeline {
 		return false;
 	}
 
-	static function addUniqueImportItem(items:Array<TImportItem>, name:String):Void {
-		if (!hasImportItem(items, name)) {
-			items.push({name: name, alias: null});
+	static function addUniqueImportItem(items:Array<TImportItem>, name:String, ?alias:String):Void {
+		var i = 0;
+		while (i < items.length) {
+			if (items[i].name == name && items[i].alias == alias) {
+				return;
+			}
+			i = i + 1;
 		}
+		items.push({name: name, alias: alias});
 	}
 
 	static function sortImportItems(items:Array<TImportItem>):Void {

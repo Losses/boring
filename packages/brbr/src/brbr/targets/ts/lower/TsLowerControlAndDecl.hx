@@ -28,10 +28,13 @@ import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
+import brbr.passes.DefaultArgPass;
+import brbr.passes.DefaultArgPass.DefaultArgValue;
 import brbr.targets.ts.ast.TsExt.TsDeclExt;
 import brbr.targets.ts.ast.TsExt.TsExprExt;
 import brbr.targets.ts.ast.TsExt.TsStmtExt;
 import brbr.targets.ts.ast.TsExt.TsTyExt;
+import brbr.targets.ts.ast.TsPrinterDecl;
 
 /**
  * Decoupled callback bundle for lowering BIR control flow and declarations
@@ -63,6 +66,15 @@ class TsLowerControlAndDecl {
 		ctx:TsLowerCtx
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var decls:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var tIdx = 0;
+		while (tIdx < mod.dataTables.length) {
+			var dt = mod.dataTables[tIdx];
+			var tableDecl = lowerDataTable(dt);
+			if (tableDecl != null) {
+				decls.push(tableDecl);
+			}
+			tIdx = tIdx + 1;
+		}
 		var i = 0;
 		while (i < mod.decls.length) {
 			var lowered = lowerTypeDecl(mod.decls[i], ctx);
@@ -81,6 +93,57 @@ class TsLowerControlAndDecl {
 			imports: [],
 			requiredHelpers: [],
 			decls: decls
+		};
+	}
+
+	static function lowerDataTable(dt:bir.IrModule.IrDataTable):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
+		return switch (dt.kind) {
+			case DKInts:
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < dt.intValues.length) {
+					var v = dt.intValues[i];
+					if (v >= 16) {
+						parts.push("0x" + StringTools.hex(v).toLowerCase());
+					} else {
+						parts.push(Std.string(v));
+					}
+					i = i + 1;
+				}
+				var src = "const " + dt.name + " = new Int32Array([" + parts.join(", ") + "]);";
+				DExt(TDRuntimeHelperDecl("dataTable:" + dt.name, src));
+			case DKStrings:
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < dt.stringValues.length) {
+					parts.push('"' + StringTools.replace(StringTools.replace(dt.stringValues[i], "\\", "\\\\"), '"', '\\"') + '"');
+					i = i + 1;
+				}
+				var src = "const " + dt.name + ": readonly string[] = [" + parts.join(", ") + "];";
+				DExt(TDRuntimeHelperDecl("dataTable:" + dt.name, src));
+			case DKFloats:
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < dt.floatValues.length) {
+					parts.push(dt.floatValues[i]);
+					i = i + 1;
+				}
+				var src = "const " + dt.name + " = new Float64Array([" + parts.join(", ") + "]);";
+				DExt(TDRuntimeHelperDecl("dataTable:" + dt.name, src));
+			case DKBytes:
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < dt.byteValues.length) {
+					var v = dt.byteValues[i];
+					if (v >= 16) {
+						parts.push("0x" + StringTools.hex(v).toLowerCase());
+					} else {
+						parts.push(Std.string(v));
+					}
+					i = i + 1;
+				}
+				var src = "const " + dt.name + " = new Uint8Array([" + parts.join(", ") + "]);";
+				DExt(TDRuntimeHelperDecl("dataTable:" + dt.name, src));
 		};
 	}
 
@@ -143,6 +206,7 @@ class TsLowerControlAndDecl {
 			fi = fi + 1;
 		}
 
+		var isFieldsHelper = StringTools.endsWith(cls.name, "_Fields_");
 		var statics:Array<TField<TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var staticMethods:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var si = 0;
@@ -153,7 +217,8 @@ class TsLowerControlAndDecl {
 					case IFKVar(_, _):
 						statics.push(lowerField(sf, true, ctx));
 					case IFKMethod(func):
-						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, false, ctx));
+						var vis = isFieldsHelper ? TVPublic : fieldVisibility(sf);
+						staticMethods.push(lowerFunc(sf.name, func, vis, true, false, ctx));
 				}
 			}
 			si = si + 1;
@@ -164,6 +229,7 @@ class TsLowerControlAndDecl {
 			switch (cls.ctor.kind) {
 				case IFKMethod(ctorFunc):
 					loweredCtor = lowerFunc("constructor", ctorFunc, TVPublic, false, false, ctx);
+					registerFieldMetaDefaults(cls.fullName, "new", cls.ctor.meta, ctorFunc.args.length);
 				case IFKVar(_, _):
 			}
 		}
@@ -193,7 +259,165 @@ class TsLowerControlAndDecl {
 			staticMethods: staticMethods,
 			span: cls.span
 		};
-		return [DExt(TDExportModifier(false, DClass(structDecl)))];
+		var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [
+			DExt(TDExportModifier(false, DClass(structDecl)))
+		];
+		if (structDecl.isDataClass && isDataClassComparable(cls, ctx.view)) {
+			var cmpDecl = buildDataClassComparator(cls.name, cls.fields);
+			if (cmpDecl != null) {
+				out.push(cmpDecl);
+			}
+		}
+		return out;
+	}
+
+	static function isDataClassComparable(cls:IrClassDecl, view:IrView):Bool {
+		var i = 0;
+		while (i < cls.fields.length) {
+			var f = cls.fields[i];
+			if (!f.isExtern && !f.isStatic) {
+				switch (f.kind) {
+					case IFKVar(_, _):
+						if (!isIrTypeComparable(f.ty, view, [cls.fullName])) {
+							return false;
+						}
+					case IFKMethod(_):
+				}
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function isIrTypeComparable(ty:IrType, view:IrView, visited:Array<String>):Bool {
+		return switch (ty) {
+			case TInt(_) | TFloat(_) | TBool | TString:
+				true;
+			case TNull(inner):
+				isIrTypeComparable(inner, view, visited);
+			case TTypedef(_, _, _, target):
+				isIrTypeComparable(target, view, visited);
+			case TAbstract(fn, _, underlying):
+				if (fn == "String" || fn == "Int" || fn == "Float" || fn == "Bool" || fn == "UInt") {
+					true;
+				} else {
+					isIrTypeComparable(underlying, view, visited);
+				}
+			case TClass(fn, _):
+				if (fn == "String" || fn == "std.String") {
+					true;
+				} else if (containsString(visited, fn)) {
+					false;
+				} else {
+					var cls = view.getClass(fn);
+					if (cls == null || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+						false;
+					} else {
+						var nextVisited = visited.copy();
+						nextVisited.push(fn);
+						var ok = true;
+						var i = 0;
+						while (i < cls.fields.length) {
+							var f = cls.fields[i];
+							if (!f.isExtern && !f.isStatic) {
+								switch (f.kind) {
+									case IFKVar(_, _):
+										if (!isIrTypeComparable(f.ty, view, nextVisited)) {
+											ok = false;
+											break;
+										}
+									case IFKMethod(_):
+								}
+							}
+							i = i + 1;
+						}
+						ok;
+					}
+				}
+			case TEnum(fn, _):
+				var en = view.getEnum(fn);
+				if (en == null) {
+					false;
+				} else {
+					var allParamless = true;
+					var i = 0;
+					while (i < en.ctors.length) {
+						if (en.ctors[i].args.length > 0) {
+							allParamless = false;
+							break;
+						}
+						i = i + 1;
+					}
+					allParamless;
+				}
+			case _:
+				false;
+		};
+	}
+
+	static function buildDataClassComparator(
+		className:String,
+		fields:Array<IrField>
+	):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
+		var lines:Array<String> = [];
+		lines.push("export function compare" + className + "(a: " + className + ", b: " + className + "): number {");
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			if (f.isExtern || f.isStatic) {
+				i = i + 1;
+				continue;
+			}
+			switch (f.kind) {
+				case IFKVar(_, _):
+					var cmpLines = comparatorLinesForField(f.name, f.ty);
+					for (l in cmpLines) {
+						lines.push("  " + l);
+					}
+				case IFKMethod(_):
+			}
+			i = i + 1;
+		}
+		lines.push("  return 0;");
+		lines.push("}");
+		return DExt(TDRuntimeHelperDecl("compare:" + className, lines.join("\n")));
+	}
+
+	static function comparatorLinesForField(fieldName:String, ty:IrType):Array<String> {
+		var aF = "a." + fieldName;
+		var bF = "b." + fieldName;
+		return switch (ty) {
+			case TInt(_):
+				["if (" + aF + " !== " + bF + ") return " + aF + " - " + bF + ";"];
+			case TBool:
+				["if (" + aF + " !== " + bF + ") return " + aF + " ? 1 : -1;"];
+			case TFloat(_):
+				[
+					"const _na = Number.isNaN(" + aF + "), _nb = Number.isNaN(" + bF + ");",
+					"if (_na !== _nb) return _na ? 1 : -1;",
+					"if (!_na && " + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"
+				];
+			case TString:
+				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
+			case TClass(fn, _) if (fn == "String"):
+				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
+			case TNull(inner):
+				var innerLines = comparatorLinesForField(fieldName, inner);
+				var out:Array<String> = [
+					"if (" + aF + " !== " + bF + ") {",
+					"  if (" + aF + " == null) return -1;",
+					"  if (" + bF + " == null) return 1;"
+				];
+				for (l in innerLines) {
+					out.push("  " + l);
+				}
+				out.push("}");
+				out;
+			case TTypedef(_, _, _, target):
+				comparatorLinesForField(fieldName, target);
+			case _:
+				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
+		};
 	}
 
 	static function lowerTopLevelClass(
@@ -377,6 +601,34 @@ class TsLowerControlAndDecl {
 			};
 			out.push(DExt(TDExportModifier(false, DConst(companionField))));
 		}
+		// Emit comparator for parameterless enums.
+		if (variants.length > 0 && typeParams.length == 0) {
+			var allParamless = true;
+			var pci = 0;
+			while (pci < variants.length) {
+				if (variants[pci].fields.length > 0) {
+					allParamless = false;
+					break;
+				}
+				pci = pci + 1;
+			}
+			if (allParamless) {
+				var lines:Array<String> = [];
+				lines.push("export function compare" + en.name + "(a: " + en.name + ", b: " + en.name + "): number {");
+				lines.push("  const tag = (v: " + en.name + "): number => {");
+				lines.push("    switch (v.tag) {");
+				var ti = 0;
+				while (ti < variants.length) {
+					lines.push('      case "' + variants[ti].tag + '": return ' + Std.string(ti) + ";");
+					ti = ti + 1;
+				}
+				lines.push("    }");
+				lines.push("  };");
+				lines.push("  return tag(a) - tag(b);");
+				lines.push("}");
+				out.push(DExt(TDRuntimeHelperDecl("compare:" + en.name, lines.join("\n"))));
+			}
+		}
 		return out;
 	}
 
@@ -388,6 +640,51 @@ class TsLowerControlAndDecl {
 			return [];
 		}
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
+		switch (def.target) {
+			case TAnon(_, fields):
+				var ifaceFields:Array<{name:String, ty:TType<TsTyExt>, isReadOnly:Bool}> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					ifaceFields.push({
+						name: f.name,
+						ty: ctx.lowerType(f.ty),
+						isReadOnly: f.isFinal
+					});
+					i = i + 1;
+				}
+				var ifaceDecl:TInterfaceDecl<TsStmtExt, TsExprExt, TsTyExt> = {
+					fullName: def.fullName,
+					name: def.name,
+					visibility: declVisibility(def.metaFlags),
+					typeParams: typeParams,
+					superInterfaces: [],
+					fields: ifaceFields,
+					methods: [],
+					span: def.span
+				};
+				var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [
+					DExt(TDExportModifier(false, DInterface(ifaceDecl)))
+				];
+				if (typeParams.length == 0 && fields.length > 0) {
+					var lines:Array<String> = [];
+					lines.push("export function compare" + def.name + "(a: " + def.name + ", b: " + def.name + "): number {");
+					var fi = 0;
+					while (fi < fields.length) {
+						var fl = fields[fi];
+						var cmpLines = comparatorLinesForField(fl.name, fl.ty);
+						for (l in cmpLines) {
+							lines.push("  " + l);
+						}
+						fi = fi + 1;
+					}
+					lines.push("  return 0;");
+					lines.push("}");
+					out.push(DExt(TDRuntimeHelperDecl("compare:" + def.name, lines.join("\n"))));
+				}
+				return out;
+			case _:
+		}
 		var target = ctx.lowerType(def.target);
 		return [DExt(TDTypeAliasExport(def.name, typeParams, target))];
 	}
@@ -494,11 +791,27 @@ class TsLowerControlAndDecl {
 					switch (lowered.kind) {
 						case EBlockExpr(stmts, null) if (stmts.length == 1):
 							switch (stmts[0]) {
-								case SSwitch(_, _, _, _):
+								case SSwitch(_, _, _, _) | SIf(_, _, _, _):
 									return stmts[0];
 								case _:
 							}
 						case _:
+					}
+					var retNonNull = activeRetType != null && switch (activeRetType) {
+						case TTyNullable(_) | TTyScalar(TSVoid) | TTyExt(TTVoid) | TTyExt(TTUnknown): false;
+						case _: true;
+					};
+					if (retNonNull) {
+						var mayBeNull = switch (value.kind) {
+							case EIf(_, tb, eb):
+								exprCanBeNull(tb) || (eb != null && exprCanBeNull(eb)) || isIrExprNullable(tb) || (eb != null && isIrExprNullable(eb));
+							case ELocal(lv):
+								TsLowerExpr.isWidenedLocal(lv.name);
+							case _: false;
+						};
+						if (mayBeNull) {
+							lowered = CoreAst.mkExpr(EExt(TENonNullAssert(lowered)), activeRetType, value.span);
+						}
 					}
 					SReturn(lowered, expr.span);
 				} else {
@@ -598,6 +911,55 @@ class TsLowerControlAndDecl {
 		return out;
 	}
 
+	static function inferTailIrType(expr:IrExpr):Null<IrType> {
+		var u = expr;
+		while (true) {
+			switch (u.kind) {
+				case EMeta(_, inner): u = inner;
+				case _: break;
+			}
+		}
+		return switch (u.kind) {
+			case EReturn(_) | EThrow(_) | EBreak | EContinue: null;
+			case EBlock(items) if (items.length > 0):
+				inferTailIrType(items[items.length - 1]);
+			case EBlock(_): null;
+			case _:
+				switch (u.ty) {
+					case TVoid | TError: null;
+					case _: u.ty;
+				}
+		};
+	}
+
+	static function inferSwitchVarType(
+		vDecl:IrVar,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		ctx:TsLowerCtx
+	):Null<TType<TsTyExt>> {
+		switch (vDecl.ty) {
+			case TVoid | TError:
+			case _:
+				return ctx.lowerType(vDecl.ty);
+		}
+		var ci = 0;
+		while (ci < cases.length) {
+			var t = inferTailIrType(cases[ci].body);
+			if (t != null) {
+				return ctx.lowerType(t);
+			}
+			ci = ci + 1;
+		}
+		if (defaultBody != null) {
+			var dt = inferTailIrType(defaultBody);
+			if (dt != null) {
+				return ctx.lowerType(dt);
+			}
+		}
+		return ctx.lowerType(vDecl.ty);
+	}
+
 	static function tryLowerVarSwitch(
 		expr:IrExpr,
 		ctx:TsLowerCtx
@@ -614,6 +976,21 @@ class TsLowerControlAndDecl {
 				origLhs = lhs;
 				lhsExpr = ctx.lowerExpr(lhs);
 				init = rhs;
+			case EArrayDecl(elems) if (elems.length == 1):
+				switch (elems[0].kind) {
+					case ERangeFor(iterVar, startExpr, endExpr, body):
+						var arrTy = ctx.lowerType(expr.ty);
+						var tmpName = "_comp";
+						var arrIdent = CoreAst.mkExpr(EIdent(tmpName), arrTy, expr.span);
+						var pushCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [ctx.lowerExpr(body)]), CoreAst.int32Type(), body.span);
+						var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, [SExpr(pushCall, body.span)], elems[0].span);
+						return [
+							SLocal(tmpName, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, expr.span), expr.span),
+							forLoop
+						];
+					case _:
+						return null;
+				}
 			case _:
 				return null;
 		}
@@ -624,9 +1001,78 @@ class TsLowerControlAndDecl {
 				case _: break;
 			}
 		}
+		var isRangeForComp = switch (cur.kind) {
+			case EArrayDecl(elems) if (elems.length == 1):
+				switch (elems[0].kind) {
+					case ERangeFor(_, _, _, _): true;
+					case _: false;
+				}
+			case _: false;
+		};
+		if (isRangeForComp && vDecl != null) {
+			switch (cur.kind) {
+				case EArrayDecl(elems):
+					switch (elems[0].kind) {
+						case ERangeFor(iterVar, startExpr, endExpr, body):
+							var arrTy = ctx.lowerType(vDecl.ty);
+							var arrIdent = CoreAst.mkExpr(EIdent(vDecl.name), arrTy, expr.span);
+							var pushCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [ctx.lowerExpr(body)]), CoreAst.int32Type(), body.span);
+							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, [SExpr(pushCall, body.span)], elems[0].span);
+							return [
+								SLocal(vDecl.name, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, cur.span), expr.span),
+								forLoop
+							];
+						case _:
+					}
+				case _:
+			}
+		}
+		var isSwitchLike = function(e:IrExpr):Bool {
+			var u = e;
+			while (true) {
+				switch (u.kind) {
+					case EMeta(_, inner): u = inner;
+					case _: break;
+				}
+			}
+			return switch (u.kind) {
+				case ESwitch(_, _, _, _): true;
+				case _: false;
+			};
+		};
+		switch (cur.kind) {
+			case EIf(cond, thenB, elseB) if (elseB != null && (isSwitchLike(thenB) || isSwitchLike(elseB))):
+				var vTy = vDecl != null ? ctx.lowerType(vDecl.ty) : null;
+				var targetLhs:IrExpr = origLhs != null ? origLhs : {
+					kind: ELocal(vDecl),
+					ty: cur.ty,
+					floatRole: FRNone,
+					useMode: UMNone,
+					span: cur.span
+				};
+				var mkBranch = function(branch:IrExpr):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+					var assignExpr:IrExpr = {
+						kind: EBinOp(BOAssign, targetLhs, branch),
+						ty: branch.ty,
+						floatRole: FRNone,
+						useMode: UMNone,
+						span: branch.span
+					};
+					var lifted = tryLowerVarSwitch(assignExpr, ctx);
+					if (lifted != null) {
+						return lifted;
+					}
+					return [lowerStmt(assignExpr, ctx)];
+				};
+				var ifStmt = SIf(ctx.lowerExpr(cond), mkBranch(thenB), mkBranch(elseB), cur.span);
+				return vDecl != null
+					? [SLocal(vDecl.name, vTy, TMVar, null, expr.span), ifStmt]
+					: [ifStmt];
+			case _:
+		}
 		return switch (cur.kind) {
 			case ESwitch(subj, cases, defaultBody, _):
-				var vTy = vDecl != null ? ctx.lowerType(vDecl.ty) : null;
+				var vTy = vDecl != null ? inferSwitchVarType(vDecl, cases, defaultBody, ctx) : null;
 				var targetExpr = vDecl != null
 					? CoreAst.mkExpr(EIdent(vDecl.name), vTy, expr.span)
 					: lhsExpr;
@@ -643,7 +1089,8 @@ class TsLowerControlAndDecl {
 						case EBlock(items) if (items.length > 0):
 							var k = 0;
 							while (k < items.length - 1) {
-								stmts.push(lowerStmt(items[k], ctx));
+								var sub = lowerBlockStmts(items[k], ctx);
+								for (ss in sub) stmts.push(ss);
 								k = k + 1;
 							}
 							var last = items[items.length - 1];
@@ -688,7 +1135,8 @@ class TsLowerControlAndDecl {
 								case EBlock(innerItems) if (innerItems.length > 0):
 									var ik = 0;
 									while (ik < innerItems.length - 1) {
-										stmts.push(lowerStmt(innerItems[ik], ctx));
+										var isub = lowerBlockStmts(innerItems[ik], ctx);
+										for (ss in isub) stmts.push(ss);
 										ik = ik + 1;
 									}
 									var innerLast = innerItems[innerItems.length - 1];
@@ -808,21 +1256,21 @@ class TsLowerControlAndDecl {
 								if (isWild) {
 									defaultStmts = bs;
 								} else {
-									var tag:String = if (isEnumIdx && enumTargetTy != null) {
-										switch (innerVal.kind) {
-											case EConst(ICInt(idx)):
-												var cn = resolveEnumCtorNameByIndex(ctx.view, enumTargetTy, idx);
-												cn != null ? cn : Std.string(idx);
-											case _:
-												extractEnumTag(innerVal);
-										}
-									} else {
-										extractEnumTag(innerVal);
+									var resolvedTy = enumTargetTy != null ? enumTargetTy : subj.ty;
+									var tag:String = switch (innerVal.kind) {
+										case EConst(ICInt(idx)):
+											var cn = resolveEnumCtorNameByIndex(ctx.view, resolvedTy, idx);
+											cn != null ? cn : Std.string(idx);
+										case _:
+											extractEnumTag(innerVal);
 									};
 									if (tag == "") {
 										defaultStmts = bs;
 									} else {
-										tagCases.push({tag: tag, body: bs});
+										var armBs = c.values.length > 1
+											? assignBody(rewriteOrCaseBodyForTag(c.body, tag))
+											: bs;
+										tagCases.push({tag: tag, body: armBs});
 									}
 								}
 								vi = vi + 1;
@@ -842,11 +1290,21 @@ class TsLowerControlAndDecl {
 						var c = cases[ai];
 						var bs = assignBody(c.body);
 						if (c.values.length == 0) {
-							arms.push({pattern: PWildcard, guard: null, body: bs});
+							defaultStmts = bs;
 						} else {
 							var vi = 0;
 							while (vi < c.values.length) {
-								arms.push({pattern: PLit(ctx.lowerExpr(c.values[vi])), guard: null, body: bs});
+								var v = c.values[vi];
+								var isWild = switch (v.kind) {
+									case EConst(ICNull): true;
+									case ELocal(lv): lv.name == "_";
+									case _: false;
+								};
+								if (isWild) {
+									defaultStmts = bs;
+								} else {
+									arms.push({pattern: PLit(ctx.lowerExpr(v)), guard: null, body: bs});
+								}
 								vi = vi + 1;
 							}
 						}
@@ -864,6 +1322,51 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static function containsAnyTypeParam(ty:TType<TsTyExt>):Bool {
+		return switch (ty) {
+			case TTyParam(_): true;
+			case TTyNullable(inner) | TTyArray(inner, _): containsAnyTypeParam(inner);
+			case TTyNamed(_, _, args) | TTyTuple(args):
+				var i = 0;
+				while (i < args.length) {
+					if (containsAnyTypeParam(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TTyFn(params, ret):
+				var i = 0;
+				while (i < params.length) {
+					if (containsAnyTypeParam(params[i].ty)) return true;
+					i = i + 1;
+				}
+				containsAnyTypeParam(ret);
+			case TTyResult(ok, err):
+				containsAnyTypeParam(ok) || containsAnyTypeParam(err);
+			case TTyExt(et):
+				switch (et) {
+					case TTUnion(members):
+						var i = 0;
+						while (i < members.length) {
+							if (containsAnyTypeParam(members[i])) return true;
+							i = i + 1;
+						}
+						false;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function exprCanBeNull(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EConst(ICNull): true;
+			case EMeta(_, inner): exprCanBeNull(inner);
+			case EIf(_, thenB, elseB):
+				exprCanBeNull(thenB) || (elseB != null && exprCanBeNull(elseB));
+			case _: false;
+		};
+	}
+
 	public static function lowerVar(
 		v:IrVar,
 		init:Null<IrExpr>,
@@ -873,7 +1376,9 @@ class TsLowerControlAndDecl {
 		var loweredTy:Null<TType<TsTyExt>> = ctx.lowerType(v.ty);
 		var loweredInit:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = init != null ? ctx.lowerExpr(init) : null;
 		if (loweredTy != null && loweredInit != null) {
-			switch (loweredTy) {
+			if (containsAnyTypeParam(loweredTy)) {
+				loweredTy = null;
+			} else switch (loweredTy) {
 				case TTyExt(TTUnknown):
 					switch (loweredInit.kind) {
 						case ECall(TCTFreeFunc("boringArgs", _), _):
@@ -883,13 +1388,34 @@ class TsLowerControlAndDecl {
 						case ECall(TCTMethod(_, "indexOf" | "lastIndexOf"), _):
 							loweredTy = CoreAst.int32Type();
 						case _:
+							loweredTy = null;
 					}
+				case TTyScalar(TSVoid) | TTyExt(TTVoid):
+					loweredTy = null;
 				case _:
+			}
+		}
+		var varName = (v.name == "this" && TsLowerExpr.getEscapeThis()) ? "_this" : v.name;
+		if (loweredTy != null) {
+			switch (loweredTy) {
+				case TTyNullable(TTyFn(_, _)):
+					TsLowerExpr.markWidenedLocal(varName);
+				case _:
+			}
+		}
+		if (loweredTy != null && init != null) {
+			if (exprCanBeNull(init)) {
+				switch (loweredTy) {
+					case TTyNullable(_) | TTyExt(TTUnknown) | TTyScalar(TSVoid):
+					case _:
+						loweredTy = CoreAst.nullableType(loweredTy);
+						TsLowerExpr.markWidenedLocal(varName);
+				}
 			}
 		}
 		// Emit as `let` (`TMVar`) so TsAstPasses.inferConstStmts promotes only
 		// never-reassigned initialized locals to `const`.
-		return SLocal(v.name, loweredTy, TMVar, loweredInit, span);
+		return SLocal(varName, loweredTy, TMVar, loweredInit, span);
 	}
 
 	public static function lowerIf(
@@ -907,6 +1433,90 @@ class TsLowerControlAndDecl {
 		return SIf(loweredCond, thenStmts, elseStmts, span);
 	}
 
+	static var loopLabelCounter:Int = 0;
+
+	static function hasSwitchBreak(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>, inSwitch:Bool):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SBreak(_):
+					if (inSwitch) return true;
+				case SBlock(inner, _):
+					if (hasSwitchBreak(inner, inSwitch)) return true;
+				case SIf(_, t, e, _):
+					if (hasSwitchBreak(t, inSwitch)) return true;
+					if (e != null && hasSwitchBreak(e, inSwitch)) return true;
+				case SSwitch(_, arms, def, _):
+					for (a in arms) {
+						if (hasSwitchBreak(a.body, true)) return true;
+					}
+					if (def != null && hasSwitchBreak(def, true)) return true;
+				case SExt(TSTaggedUnionSwitch(_, _, cases, def)):
+					for (c in cases) {
+						if (hasSwitchBreak(c.body, true)) return true;
+					}
+					if (def != null && hasSwitchBreak(def, true)) return true;
+				case STryCatch(tb, _, _, cb, fb, _):
+					if (hasSwitchBreak(tb, inSwitch)) return true;
+					if (hasSwitchBreak(cb, inSwitch)) return true;
+					if (fb != null && hasSwitchBreak(fb, inSwitch)) return true;
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function rewriteSwitchBreaks(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		label:String,
+		inSwitch:Bool
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			switch (s) {
+				case SBreak(_):
+					out.push(inSwitch ? SExt(TSLabeledBreak(label)) : s);
+				case SBlock(inner, sp):
+					out.push(SBlock(rewriteSwitchBreaks(inner, label, inSwitch), sp));
+				case SIf(cond, t, e, sp):
+					out.push(SIf(
+						cond,
+						rewriteSwitchBreaks(t, label, inSwitch),
+						e != null ? rewriteSwitchBreaks(e, label, inSwitch) : null,
+						sp
+					));
+				case SSwitch(subj, arms, def, sp):
+					var newArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					for (a in arms) {
+						newArms.push({pattern: a.pattern, guard: a.guard, body: rewriteSwitchBreaks(a.body, label, true)});
+					}
+					out.push(SSwitch(subj, newArms, def != null ? rewriteSwitchBreaks(def, label, true) : null, sp));
+				case SExt(TSTaggedUnionSwitch(subj, tagField, cases, def)):
+					var newCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+					for (c in cases) {
+						newCases.push({tag: c.tag, body: rewriteSwitchBreaks(c.body, label, true)});
+					}
+					out.push(SExt(TSTaggedUnionSwitch(subj, tagField, newCases, def != null ? rewriteSwitchBreaks(def, label, true) : null)));
+				case STryCatch(tb, en, et, cb, fb, sp):
+					out.push(STryCatch(
+						rewriteSwitchBreaks(tb, label, inSwitch),
+						en,
+						et,
+						rewriteSwitchBreaks(cb, label, inSwitch),
+						fb != null ? rewriteSwitchBreaks(fb, label, inSwitch) : null,
+						sp
+					));
+				case _:
+					out.push(s);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
 	public static function lowerWhile(
 		cond:IrExpr,
 		body:IrExpr,
@@ -916,6 +1526,13 @@ class TsLowerControlAndDecl {
 	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
 		var loweredCond = ctx.lowerExpr(cond);
 		var bodyStmts = lowerBlockStmts(body, ctx);
+		if (hasSwitchBreak(bodyStmts, false)) {
+			var label = "_loop_" + Std.string(loopLabelCounter);
+			loopLabelCounter = loopLabelCounter + 1;
+			var rewritten = rewriteSwitchBreaks(bodyStmts, label, false);
+			var loop = isDoWhile ? SDoWhile(rewritten, loweredCond, span) : SWhile(loweredCond, rewritten, span);
+			return SExt(TSLabeledLoop(label, loop));
+		}
 		if (isDoWhile) {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
@@ -933,6 +1550,12 @@ class TsLowerControlAndDecl {
 		var start = ctx.lowerExpr(startExpr);
 		var end = ctx.lowerExpr(endExpr);
 		var bodyStmts = lowerBlockStmts(body, ctx);
+		if (hasSwitchBreak(bodyStmts, false)) {
+			var label = "_loop_" + Std.string(loopLabelCounter);
+			loopLabelCounter = loopLabelCounter + 1;
+			var rewritten = rewriteSwitchBreaks(bodyStmts, label, false);
+			return SExt(TSLabeledLoop(label, SForRange(iterVar.name, start, end, false, rewritten, span)));
+		}
 		return SForRange(iterVar.name, start, end, false, bodyStmts, span);
 	}
 
@@ -1072,7 +1695,10 @@ class TsLowerControlAndDecl {
 							if (tag == "") {
 								defaultStmts = bodyStmts;
 							} else {
-								tagCases.push({tag: tag, body: bodyStmts});
+								var armStmts = c.values.length > 1
+									? lowerBlockStmts(rewriteOrCaseBodyForTag(c.body, tag), ctx)
+									: bodyStmts;
+								tagCases.push({tag: tag, body: armStmts});
 							}
 						}
 						vi = vi + 1;
@@ -1084,6 +1710,32 @@ class TsLowerControlAndDecl {
 				case EEnumIndex(inner): ctx.lowerExpr(inner);
 				case _: loweredSubject;
 			};
+			var isNullEnum = switch (subject.kind) {
+				case EEnumIndex(inner):
+					switch (inner.ty) {
+						case TNull(_): true;
+						case _: false;
+					}
+				case _:
+					switch (subject.ty) {
+						case TNull(_): true;
+						case _: false;
+					}
+			};
+			if (isNullEnum) {
+				var optSubj = CoreAst.mkExpr(EExt(TEOptionalChain(tagSubj, "tag")), TTyExt(TTUnknown), span);
+				var nullArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var nci = 0;
+				while (nci < tagCases.length) {
+					nullArms.push({
+						pattern: PLit(CoreAst.mkExpr(ELit(TLString(tagCases[nci].tag)), CoreAst.stringType(), span)),
+						guard: null,
+						body: tagCases[nci].body
+					});
+					nci = nci + 1;
+				}
+				return SSwitch(optSubj, nullArms, defaultStmts, span);
+			}
 			return SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
 		}
 
@@ -1093,12 +1745,22 @@ class TsLowerControlAndDecl {
 			var c = cases[ai];
 			var bodyStmts = lowerBlockStmts(c.body, ctx);
 			if (c.values.length == 0) {
-				arms.push({pattern: PWildcard, guard: null, body: bodyStmts});
+				defaultStmts = bodyStmts;
 			} else {
 				var vi = 0;
 				while (vi < c.values.length) {
-					var valExpr = ctx.lowerExpr(c.values[vi]);
-					arms.push({pattern: PLit(valExpr), guard: null, body: bodyStmts});
+					var v = c.values[vi];
+					var isWild = switch (v.kind) {
+						case EConst(ICNull): true;
+						case ELocal(lv): lv.name == "_";
+						case _: false;
+					};
+					if (isWild) {
+						defaultStmts = bodyStmts;
+					} else {
+						var valExpr = ctx.lowerExpr(v);
+						arms.push({pattern: PLit(valExpr), guard: null, body: bodyStmts});
+					}
 					vi = vi + 1;
 				}
 			}
@@ -1175,6 +1837,15 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static var activeRetType:Null<TType<TsTyExt>> = null;
+
+	static function isIrExprNullable(expr:IrExpr):Bool {
+		return switch (expr.ty) {
+			case TNull(_): true;
+			case _: false;
+		};
+	}
+
 	static function lowerFunc(
 		name:String,
 		func:IrFunc,
@@ -1184,11 +1855,37 @@ class TsLowerControlAndDecl {
 		ctx:TsLowerCtx,
 		?enclosingTypeParams:Array<IrTypeParamInfo>
 	):TFunc<TsStmtExt, TsExprExt, TsTyExt> {
-		var params = lowerParams(func.args, ctx);
+		var hasThisArg = false;
+		var hi = 0;
+		while (hi < func.args.length) {
+			if (func.args[hi].name == "this") {
+				hasThisArg = true;
+				break;
+			}
+			hi = hi + 1;
+		}
+		var shouldEscapeThis = isStatic && (hasThisArg || (func.body != null && exprDeclaresThisLocal(func.body)));
+		var prevEscapeThis = TsLowerExpr.getEscapeThis();
+		if (shouldEscapeThis) {
+			TsLowerExpr.setEscapeThis(true);
+		}
+		var params = lowerParams(func.args, ctx, shouldEscapeThis);
 		var retType = ctx.lowerType(func.retTy);
+		var prevRetType = activeRetType;
+		var prevWidened = TsLowerExpr.getWidenedLocals();
+		activeRetType = retType;
+		TsLowerExpr.setWidenedLocals([]);
 		var body:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = func.body != null
 			? lowerBlockStmts(func.body, ctx)
 			: null;
+		activeRetType = prevRetType;
+		TsLowerExpr.setWidenedLocals(prevWidened);
+		if (shouldEscapeThis) {
+			TsLowerExpr.setEscapeThis(prevEscapeThis);
+		}
+		if (name == "constructor" && body != null && body.length > 1) {
+			body = hoistSuperCallInCtor(body);
+		}
 		var known:Array<String> = [];
 		if (enclosingTypeParams != null) {
 			var ki = 0;
@@ -1254,14 +1951,16 @@ class TsLowerControlAndDecl {
 
 	static function lowerParams(
 		args:Array<IrVar>,
-		ctx:TsLowerCtx
+		ctx:TsLowerCtx,
+		?escapeThis:Bool = false
 	):Array<TParam<TsTyExt>> {
 		var out:Array<TParam<TsTyExt>> = [];
 		var i = 0;
 		while (i < args.length) {
 			var a = args[i];
+			var paramName = (escapeThis && a.name == "this") ? "_this" : a.name;
 			out.push({
-				name: a.name,
+				name: paramName,
 				label: null,
 				ty: ctx.lowerType(a.ty),
 				isMutable: a.isMutable,
@@ -1270,6 +1969,63 @@ class TsLowerControlAndDecl {
 				span: a.span
 			});
 			i = i + 1;
+		}
+		return out;
+	}
+
+	static function exprDeclaresThisLocal(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EVar(v, _): v.name == "this";
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprDeclaresThisLocal(stmts[i])) {
+						return true;
+					}
+					i = i + 1;
+				}
+				false;
+			case EMeta(_, inner): exprDeclaresThisLocal(inner);
+			case EIf(_, t, e): exprDeclaresThisLocal(t) || (e != null && exprDeclaresThisLocal(e));
+			case _: false;
+		};
+	}
+
+	static function hoistSuperCallInCtor(
+		body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var superIdx = -1;
+		var i = 0;
+		while (i < body.length) {
+			var isSuper = switch (body[i]) {
+				case SExpr(e, _):
+					switch (e.kind) {
+						case ECall(TCTClosure(callee), _):
+							switch (callee.kind) {
+								case EIdent("super"): true;
+								case _: false;
+							}
+						case ECall(TCTFreeFunc("super", _), _): true;
+						case _: false;
+					}
+				case _: false;
+			};
+			if (isSuper) {
+				superIdx = i;
+				break;
+			}
+			i = i + 1;
+		}
+		if (superIdx <= 0) {
+			return body;
+		}
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [body[superIdx]];
+		var j = 0;
+		while (j < body.length) {
+			if (j != superIdx) {
+				out.push(body[j]);
+			}
+			j = j + 1;
 		}
 		return out;
 	}
@@ -1300,6 +2056,48 @@ class TsLowerControlAndDecl {
 
 	static function fieldVisibility(field:IrField):TVisibility {
 		return field.isPublic ? TVPublic : TVPrivate;
+	}
+
+	static function registerFieldMetaDefaults(
+		ownerFullName:String,
+		fieldName:String,
+		meta:Array<IrMetaEntry>,
+		argCount:Int
+	):Void {
+		var defaults:Array<Null<DefaultArgValue>> = [];
+		var i = 0;
+		while (i < argCount) {
+			defaults.push(null);
+			i = i + 1;
+		}
+		var found = false;
+		var mi = 0;
+		while (mi < meta.length) {
+			var m = meta[mi];
+			if (m.name == ":defaultArgs" || m.name == "defaultArgs") {
+				var pi = 0;
+				while (pi < m.params.length) {
+					var raw = m.params[pi];
+					var eq = raw.indexOf("=");
+					if (eq > 0) {
+						var idx = Std.parseInt(StringTools.trim(raw.substr(0, eq)));
+						var spec = StringTools.trim(raw.substr(eq + 1));
+						if (idx != null && idx >= 0 && idx < defaults.length) {
+							var parsed = DefaultArgPass.parseDefaultSpec(spec);
+							if (parsed != null) {
+								defaults[idx] = parsed;
+								found = true;
+							}
+						}
+					}
+					pi = pi + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		if (found) {
+			TsPrinterDecl.registerMetaDefaults(ownerFullName, fieldName, defaults);
+		}
 	}
 
 	static function hasMeta(meta:Array<IrMetaEntry>, name:String):Bool {
@@ -1516,6 +2314,43 @@ class TsLowerControlAndDecl {
 			i = i + 1;
 		}
 		return name;
+	}
+
+	static function rewriteOrCaseBodyForTag(expr:IrExpr, activeTag:String):IrExpr {
+		var newKind:IrExprKind = switch (expr.kind) {
+			case EBlock(stmts):
+				var out:Array<IrExpr> = [];
+				var i = 0;
+				while (i < stmts.length) {
+					var s = stmts[i];
+					var isDeadEnumParam = switch (s.kind) {
+						case EEnumParameter(_, _, _, _): true;
+						case _: false;
+					};
+					if (!isDeadEnumParam || i == stmts.length - 1) {
+						out.push(rewriteOrCaseBodyForTag(s, activeTag));
+					}
+					i = i + 1;
+				}
+				EBlock(out);
+			case EVar(v, init):
+				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag));
+			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
+				if (ctorName != "" && ctorName != activeTag) {
+					EEnumParameter(target, enumFullName, activeTag, paramIndex);
+				} else {
+					expr.kind;
+				}
+			case _:
+				expr.kind;
+		};
+		return {
+			kind: newKind,
+			ty: expr.ty,
+			span: expr.span,
+			floatRole: expr.floatRole,
+			useMode: expr.useMode
+		};
 	}
 
 	static function containsString(items:Array<String>, value:String):Bool {
