@@ -205,19 +205,6 @@ String formatFloat(double? v) {
   return s;
 }
 
-/// The resident cursor walk (stdlib/03) reads code points through this;
-/// the same helper lives privately in every library that inlines the walk.
-int _codePointAt(String s, int i) {
-  final lead = s.codeUnitAt(i);
-  if (lead >= 55296 && lead <= 56319 && i + 1 < s.length) {
-    final tail = s.codeUnitAt(i + 1);
-    if (tail >= 56320 && tail <= 57343) {
-      return 65536 + ((lead - 55296) << 10) + (tail - 56320);
-    }
-  }
-  return lead;
-}
-
 /// Pure-Dart Unicode code-point helpers behind std.UStringRT.
 int uStringCount(String s) => s.runes.length;
 
@@ -762,19 +749,6 @@ void processExit(int code) {
 	 * out/test-results/dart.jsonl when the variable is unset.
 	 */
 	public static final TEST_SOURCE = "
-/// The code point at a unit index, the private twin of the runtime
-/// library's helper; TestCore inlines the same resident cursor walk.
-int _codePointAt(String s, int i) {
-  final lead = s.codeUnitAt(i);
-  if (lead >= 55296 && lead <= 56319 && i + 1 < s.length) {
-    final tail = s.codeUnitAt(i + 1);
-    if (tail >= 56320 && tail <= 57343) {
-      return 65536 + ((lead - 55296) << 10) + (tail - 56320);
-    }
-  }
-  return lead;
-}
-
 /// The assertion failure of features/19: the canonical message, raised
 /// as a plain exception object the host catches.
 class TestFailure implements Exception {

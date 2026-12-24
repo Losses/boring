@@ -608,7 +608,7 @@ class DartExpr {
 												}
 												fdi = fdi + 1;
 											}
-											if (fieldDeclTy != null && !DartType.isNullableType(fieldDeclTy) && DartType.isNullableType(rhs.ty) && rhsText != "null" && !StringTools.endsWith(rhsText, "!")) {
+											if (fieldDeclTy != null && !DartType.isNullableType(fieldDeclTy) && DartType.isNullableType(rhs.ty) && rhsText != "null" && !StringTools.endsWith(rhsText, "!") && !isLocalFlowNonNull(rhs)) {
 												rhsText = "(" + rhsText + ")!";
 											}
 											if (bodyLines.length == 0 && superCall == null && !referencesThis(rhs)) {
@@ -2317,7 +2317,7 @@ class DartExpr {
 											ri = ri + 1;
 										}
 										var recvStr = expr(args[0]);
-										if (DartType.isNullableType(args[0].ty) && !StringTools.endsWith(recvStr, "!")) {
+										if (DartType.isNullableType(args[0].ty) && !StringTools.endsWith(recvStr, "!") && !isLocalFlowNonNull(args[0])) {
 											recvStr = "(" + recvStr + ")!";
 										}
 										return recvStr + "." + fieldName + "(" + rest.join(", ") + ")";
@@ -2692,7 +2692,7 @@ class DartExpr {
 				case "ltrim": a0 + ".trimLeft()";
 				case "rtrim": a0 + ".trimRight()";
 				case "replace":
-					var rTarget = (args.length > 0 && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!")) ? ("(" + a0 + ")!") : a0;
+					var rTarget = (args.length > 0 && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!") && !isLocalFlowNonNull(args[0])) ? ("(" + a0 + ")!") : a0;
 					rTarget + ".replaceAll(" + a1 + ", " + a2 + ")";
 				case "lpad": a0 + ".padLeft(" + a2 + ", " + a1 + ")";
 				case "rpad": a0 + ".padRight(" + a2 + ", " + a1 + ")";
@@ -2938,7 +2938,7 @@ class DartExpr {
 					"(() { final _a = " + recv + "; return _a.isEmpty ? null : _a.removeAt(0); })()";
 				case "unshift":
 					var elemExp = arrayElementType(target.ty);
-					var uArg = (args.length > 0 && elemExp != null && !DartType.isNullableType(elemExp) && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!")) ? ("(" + a0 + ")!") : a0;
+					var uArg = (args.length > 0 && elemExp != null && !DartType.isNullableType(elemExp) && DartType.isNullableType(args[0].ty) && !StringTools.endsWith(a0, "!") && !isLocalFlowNonNull(args[0])) ? ("(" + a0 + ")!") : a0;
 					recv + ".insert(0, " + uArg + ")";
 				case "insert": recv + ".insert(" + a0 + ", " + a1 + ")";
 				case "remove": recv + ".remove(" + a0 + ")";
@@ -3643,7 +3643,7 @@ class DartExpr {
 			var fVal = expr(f.expr);
 			if (ef != null && types.of(unwrapNullType(ef.ty)) == "double" && isIntExpr(f.expr)) {
 				fVal = intToFloatText(fVal);
-			} else if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!")) {
+			} else if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!") && !isLocalFlowNonNull(f.expr)) {
 				fVal = "(" + fVal + ")!";
 			}
 			parts.push(DartDecl.dartSafeName(f.name) + ": " + fVal);
@@ -4002,7 +4002,7 @@ class DartExpr {
 					var ef = findAnonField(expFields, f.name);
 					var fc = ef != null ? coerceStructToExpected(f.expr, ef.ty) : null;
 					var fVal = fc != null ? fc : expr(f.expr);
-					if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!")) {
+					if (ef != null && isDartNullableExpr(f.expr) && !DartType.isNullableType(ef.ty) && !StringTools.endsWith(fVal, "!") && !isLocalFlowNonNull(f.expr)) {
 						fVal = "(" + fVal + ")!";
 					}
 					parts.push(DartDecl.dartSafeName(f.name) + ": " + fVal);

@@ -641,6 +641,47 @@ class SwiftCompiler {
 					prefix + SwiftTestHelper.testHelperSource(testTypes, view, ctx)
 				);
 			}
+		} else if (testEntries.length == 0) {
+			var mainDefine = ctx.definedValue("main");
+			var mainCandidates:Array<{moduleName:String, className:String}> = [];
+			var mmi = 0;
+			while (mmi < modules.length) {
+				var mmod = modules[mmi];
+				if (!packageDeps.provides(mmod.name, ctx) && !SwiftImports.isResidentModule(mmod.name) && !SwiftImports.isTestResidentModule(mmod.name) && testModules.indexOf(mmod.name) < 0) {
+					var mdi = 0;
+					while (mdi < mmod.decls.length) {
+						switch (mmod.decls[mdi]) {
+							case IDClass(cls) if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && hasZeroArgStaticMain(cls)):
+								mainCandidates.push({moduleName: mmod.name, className: SwiftType.resolveTypeName(cls.fullName)});
+							case _:
+						}
+						mdi = mdi + 1;
+					}
+				}
+				mmi = mmi + 1;
+			}
+			var selectedMain:Null<{moduleName:String, className:String}> = null;
+			if (mainDefine != null && mainDefine != "") {
+				var mci = 0;
+				while (mci < mainCandidates.length) {
+					var mc = mainCandidates[mci];
+					if (mc.moduleName == mainDefine || mc.className == mainDefine) {
+						selectedMain = mc;
+						break;
+					}
+					mci = mci + 1;
+				}
+			} else if (mainCandidates.length == 1) {
+				selectedMain = mainCandidates[0];
+			}
+			if (selectedMain != null) {
+				sink.write("main.swift", [
+					GENERATED_HEADER,
+					"",
+					selectedMain.className + ".main()",
+					""
+				].join("\n"));
+			}
 		}
 	}
 
@@ -1103,10 +1144,31 @@ class SwiftCompiler {
 		};
 	}
 
+	static function hasZeroArgStaticMain(cls:IrClassDecl):Bool {
+		var i = 0;
+		while (i < cls.statics.length) {
+			var f = cls.statics[i];
+			if (f.name == "main") {
+				switch (f.kind) {
+					case IFKMethod(func):
+						if (func.args.length == 0) {
+							return true;
+						}
+					case _:
+				}
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	static function runtimeEmitDir(ctx:CompileContext):Null<String> {
 		var val = ctx.definedValue("runtime-emit");
-		if (val == null || val == "none" || val == "") {
+		if (val == "none") {
 			return null;
+		}
+		if (val == null || val == "") {
+			return ".";
 		}
 		return val;
 	}

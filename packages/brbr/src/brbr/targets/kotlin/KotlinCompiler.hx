@@ -324,6 +324,39 @@ class KotlinCompiler {
 		var testOutput = ctx.definedValue("kotlin-test-output");
 		var mainOutput = ctx.target.outDir;
 		var anyEmittedAssets = false;
+		var mainDefine = ctx.definedValue("main");
+		var mainCandidates:Array<{moduleName:String, className:String}> = [];
+		var mmi = 0;
+		while (mmi < modules.length) {
+			var mmod = modules[mmi];
+			if (!packageDeps.provides(mmod.name, ctx) && !KotlinImports.isResidentModule(mmod.name) && !KotlinImports.isTestResidentModule(mmod.name) && testModules.indexOf(mmod.name) < 0 && !isTestSupportModule(mmod.name)) {
+				var mdi = 0;
+				while (mdi < mmod.decls.length) {
+					switch (mmod.decls[mdi]) {
+						case IDClass(cls) if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && hasZeroArgStaticMain(cls)):
+							mainCandidates.push({moduleName: mmod.name, className: cls.name});
+						case _:
+					}
+					mdi = mdi + 1;
+				}
+			}
+			mmi = mmi + 1;
+		}
+		var selectedMain:Null<{moduleName:String, className:String}> = null;
+		if (mainDefine != null && mainDefine != "") {
+			var mci = 0;
+			while (mci < mainCandidates.length) {
+				var mc = mainCandidates[mci];
+				var full = mc.moduleName == mc.className ? mc.className : mc.moduleName + "." + mc.className;
+				if (full == mainDefine || mc.moduleName == mainDefine || mc.className == mainDefine) {
+					selectedMain = mc;
+					break;
+				}
+				mci = mci + 1;
+			}
+		} else if (mainCandidates.length == 1) {
+			selectedMain = mainCandidates[0];
+		}
 
 		var ri = 0;
 		while (ri < records.length) {
@@ -339,6 +372,9 @@ class KotlinCompiler {
 
 			var imports = rec.decl.renderImports();
 			var body = assembleModuleBody(rec.moduleName, rec.parts);
+			if (selectedMain != null && !rec.isTest && !rec.isResident && rec.moduleName == selectedMain.moduleName) {
+				body = body + "\n\nfun main() {\n    " + selectedMain.className + ".main()\n}";
+			}
 			var content = assembleFile(imports, body);
 
 			var modRelPath = modulePath(rec.moduleName);
@@ -441,9 +477,9 @@ class KotlinCompiler {
 			state.markShimUsed("std.SortedMap");
 		}
 		emitShim(ctx, sink, "std.SortedMap", "SortedTable.kt", KotlinRuntime.SORTED_TABLE_SOURCE, "", false);
-		emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx, state.isShimUsed("std.Result")), "test", true);
-		emitShim(ctx, sink, "std.Test", "test/TestCore.kt", KotlinRuntime.testCoreSource(ctx), "test", true);
 		if (state.isShimUsed("std.Test")) {
+			emitShim(ctx, sink, "std.Test", "test/Test.kt", KotlinRuntime.testSource(ctx, state.isShimUsed("std.Result")), "test", true);
+			emitShim(ctx, sink, "std.Test", "test/TestCore.kt", KotlinRuntime.testCoreSource(ctx), "test", true);
 			var annoDir = runtimeEmitDir(ctx);
 			if (annoDir != null) {
 				var annoPath = emitPath(annoDir, "test/TestAnnotations.kt");
@@ -789,6 +825,24 @@ class KotlinCompiler {
 			out = out + "\n";
 		}
 		return out;
+	}
+
+	static function hasZeroArgStaticMain(cls:IrClassDecl):Bool {
+		var i = 0;
+		while (i < cls.statics.length) {
+			var f = cls.statics[i];
+			if (f.name == "main") {
+				switch (f.kind) {
+					case IFKMethod(func):
+						if (func.args.length == 0) {
+							return true;
+						}
+					case _:
+				}
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function runtimeEmitDir(ctx:CompileContext):Null<String> {
