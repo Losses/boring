@@ -481,14 +481,15 @@ class KotlinPrinterDecl {
 				w.writeln("fun " + c.name + "() {");
 				w.withIndent(function() {
 					if (c.returnsResult) {
-						w.writeln("val __res = run {");
+						w.writeln("fun __testBody(): Any? = run {");
 						w.withIndent(function() {
 							KotlinPrinterStmt.printStmts(w, c.body);
 						});
 						w.writeln("}");
-						w.writeln("if (__res is BoringResult.Err) {");
+						w.writeln("val __res = __testBody()");
+						w.writeln("if (__res is BoringResult.Err<*>) {");
 						w.withIndent(function() {
-							w.writeln("throw __res.error");
+							w.writeln("throw RuntimeException(__res.error.toString())");
 						});
 						w.writeln("}");
 					} else {

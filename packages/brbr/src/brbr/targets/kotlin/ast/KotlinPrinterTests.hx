@@ -301,7 +301,7 @@ class KotlinPrinterTests {
 		assertContains(c, "mod-companion", out, "companion object {");
 		assertContains(c, "mod-helper", out, "private fun checkHelper(): Unit");
 		assertContains(c, "mod-test-attr", out, "@Test");
-		assertContains(c, "mod-result-check", out, "if (__res is BoringResult.Err)");
+		assertContains(c, "mod-result-check", out, "if (__res is BoringResult.Err<*>)");
 
 		var autoImpMod:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
 			moduleName: "sample.AutoTest",

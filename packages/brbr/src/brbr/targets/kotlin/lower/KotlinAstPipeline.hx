@@ -91,12 +91,17 @@ class KotlinAstPipeline {
 		var optimized = optimizeFile(lowered);
 		var printed = KotlinPrinterDecl.printFile(optimized);
 		if (runtimePackage != null && runtimePackage.length > 0 && printed.length > 0) {
-			printed = ensureRuntimeImports(printed, runtimePackage);
+			printed = ensureRuntimeImports(printed, runtimePackage, view, mod);
 		}
 		return printed;
 	}
 
-	static function ensureRuntimeImports(source:String, runtimePackage:String):String {
+	static function ensureRuntimeImports(
+		source:String,
+		runtimePackage:String,
+		view:IrView,
+		selfMod:IrModule
+	):String {
 		var symbols = [
 			"BoringResult",
 			"SortedSetTable",
@@ -113,6 +118,30 @@ class KotlinAstPipeline {
 				extra.push(impLine);
 			}
 			i = i + 1;
+		}
+		var selfDot = selfMod.name.lastIndexOf(".");
+		var selfPkg = selfDot >= 0 ? selfMod.name.substr(0, selfDot) : "";
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var m = view.program.modules[mi];
+			var mDot = m.name.lastIndexOf(".");
+			var mPkg = mDot >= 0 ? m.name.substr(0, mDot) : "";
+			if (mPkg.length > 0 && mPkg != selfPkg) {
+				var di = 0;
+				while (di < m.decls.length) {
+					switch (m.decls[di]) {
+						case IDAbstract(abs):
+							var implName = abs.name + "_Impl_";
+							var impLine = "import " + mPkg + "." + implName;
+							if (source.indexOf(impLine) < 0 && hasIdentToken(source, implName)) {
+								extra.push(impLine);
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
 		}
 		if (extra.length == 0) {
 			return source;
