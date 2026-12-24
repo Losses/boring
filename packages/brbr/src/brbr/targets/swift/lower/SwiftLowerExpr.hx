@@ -713,6 +713,7 @@ class SwiftLowerExpr {
 		if (classFullName == "haxe.ds.StringMap"
 			|| classFullName == "haxe.ds.IntMap"
 			|| classFullName == "haxe.ds.HashMap"
+			|| classFullName == "haxe.ds.Map"
 			|| classFullName == "HashMap"
 			|| classFullName == "std.HashMap"
 			|| classFullName == "Map"
