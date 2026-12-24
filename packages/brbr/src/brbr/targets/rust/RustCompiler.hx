@@ -408,6 +408,7 @@ class RustCompiler {
 		for (shim in shimsUsed) {
 			switch (shim) {
 				case "haxe.Exception":
+					writeUStringShim(sink, emitted);
 					sink.write("src/runtime/exception.rs", wrapShim(RustRuntime.EXCEPTION_SOURCE));
 					addUnique(emitted, "exception");
 				case "std.Functional":
@@ -446,6 +447,7 @@ class RustCompiler {
 				case "std.UStringRT" | "runtime.UString":
 					writeUStringShim(sink, emitted);
 				case "std.SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder" | "runtime.SortedTable":
+					writeUStringShim(sink, emitted);
 					sink.write("src/runtime/sorted_table.rs", wrapShim(RustRuntime.SORTED_TABLE_SOURCE));
 					addUnique(emitted, "sorted_table");
 				case "std.ReadOnlyArray":

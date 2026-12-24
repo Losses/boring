@@ -210,6 +210,50 @@ class RustAstPipeline {
 							} else {
 								RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
 							}
+						case BOEq | BONotEq:
+							var enumIdxMatch:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+							var targetInner:Null<IrExpr> = null;
+							var targetIdx:Null<Int> = null;
+							switch ([lhs.kind, rhs.kind]) {
+								case [EEnumIndex(inner), EConst(ICInt(iv))]:
+									targetInner = inner;
+									targetIdx = iv;
+								case [EConst(ICInt(iv)), EEnumIndex(inner)]:
+									targetInner = inner;
+									targetIdx = iv;
+								case _:
+							}
+							if (targetInner != null && targetIdx != null) {
+								var enumFull:Null<String> = switch (targetInner.ty) {
+									case TEnum(fn, _): fn;
+									case TNull(TEnum(fn, _)): fn;
+									case _: null;
+								};
+								if (enumFull != null) {
+									var info = resolveEnumCtorByIndexFn(enumFull, targetIdx);
+									if (info == null && (enumFull == "std.Result" || enumFull == "Result")) {
+										info = targetIdx == 0 ? {name: "Ok", hasFields: true} : targetIdx == 1 ? {name: "Err", hasFields: true} : null;
+									} else if (info == null && (enumFull == "std.Option" || enumFull == "Option")) {
+										info = targetIdx == 0 ? {name: "Some", hasFields: true} : targetIdx == 1 ? {name: "None", hasFields: false} : null;
+									}
+									if (info != null) {
+										var shortEn = RustLowerType.shortNameOf(enumFull);
+										if (enumFull == "std.Result" || enumFull == "Result") shortEn = "Result";
+										else if (enumFull == "std.Option" || enumFull == "Option") shortEn = "Option";
+										var isEq = op == BOEq;
+										var fields:Array<{name:String, bind:String}> = info.hasFields ? [{name: "..", bind: ".."}] : [];
+										enumIdxMatch = CoreAst.mkExpr(
+											EExt(REStructEnumMatch(lowerExprFn(targetInner), [
+												{enumName: shortEn, variantName: info.name, fields: fields, isWildcard: false, value: CoreAst.mkExpr(ELit(TLBool(isEq)), CoreAst.boolType(), e.span)},
+												{enumName: "", variantName: "", fields: [], isWildcard: true, value: CoreAst.mkExpr(ELit(TLBool(!isEq)), CoreAst.boolType(), e.span)}
+											])),
+											CoreAst.boolType(),
+											e.span
+										);
+									}
+								}
+							}
+							enumIdxMatch != null ? enumIdxMatch : RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
 						case _:
 							RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
 					}
