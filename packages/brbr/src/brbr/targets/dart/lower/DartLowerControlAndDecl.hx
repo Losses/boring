@@ -596,6 +596,22 @@ class DartLowerControlAndDecl {
 								case TTyNullable(_):
 								case _: ty = TTyNullable(ty);
 							}
+						} else {
+							var tBase = switch (t.ty) {
+								case TTyNullable(inner): inner;
+								case other: other;
+							};
+							var eBase = switch (e.ty) {
+								case TTyNullable(inner): inner;
+								case other: other;
+							};
+							switch [tBase, eBase] {
+								case [TTyNamed(tf, _, _), TTyNamed(ef, _, _)] if (tf != ef):
+									// Use Dart LUB inference when ternary branches are distinct named types
+									// (e.g. concrete class vs interface where BIR kept the first branch type).
+									ty = null;
+								case _:
+							}
 						}
 					case ECall(TCTMethod(_, "codeUnitAt"), _):
 						switch (ty) {
@@ -730,6 +746,25 @@ class DartLowerControlAndDecl {
 							}
 						}
 					case _:
+				}
+			}
+			if (loweredInit != null && ty != null) {
+				var targetIsNullable = switch (ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				if (!targetIsNullable) {
+					var initIsNullable = switch (loweredInit.ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					var alreadyUnwrapped = switch (loweredInit.kind) {
+						case EExt(DENullAssert(_)) | ELit(TLNull) | ECond(_, _, _) | EBlockExpr(_, _): true;
+						case _: false;
+					};
+					if (initIsNullable && !alreadyUnwrapped) {
+						loweredInit = CoreAst.mkExpr(EExt(DENullAssert(loweredInit)), ty, loweredInit.span);
+					}
 				}
 			}
 		}
@@ -1354,6 +1389,28 @@ class DartLowerControlAndDecl {
 		var params = lowerParams(func.args, ctx);
 		var retTy = ctx.lowerType(func.retTy);
 		var bodyStmts = func.body != null ? lowerBlockStmts(func.body, ctx) : [];
+		switch (retTy) {
+			case TTyScalar(TSBool):
+				var bi = 0;
+				while (bi < bodyStmts.length) {
+					switch (bodyStmts[bi]) {
+						case SReturn(val, rSpan) if (val != null):
+							switch (val.ty) {
+								case TTyNullable(TTyScalar(TSBool)):
+									var coalesced = CoreAst.mkExpr(
+										EExt(DEIfNull(val, CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), rSpan))),
+										CoreAst.boolType(),
+										rSpan
+									);
+									bodyStmts[bi] = SReturn(coalesced, rSpan);
+								case _:
+							}
+						case _:
+					}
+					bi = bi + 1;
+				}
+			case _:
+		}
 		return CoreAst.mkExpr(
 			ELambda(params, retTy, TLBBlock(bodyStmts)),
 			ctx.lowerType(exprTy),
@@ -2184,7 +2241,7 @@ class DartLowerControlAndDecl {
 		var ti = args.length - 1;
 		while (ti >= 0) {
 			var ta = args[ti];
-			if (ta.isOptional == true || isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name))) {
+			if (ta.isOptional == true || isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name) && !exprPassesVarUnguarded(body, ta.id, ta.name, false))) {
 				optionalFlags[ti] = true;
 				ti = ti - 1;
 			} else {
@@ -2337,6 +2394,90 @@ class DartLowerControlAndDecl {
 			case ELocal(v): v.id == varId || v.name == varName;
 			case EMeta(_, inner): isLocalMatchingDart(inner, varId, varName);
 			case _: false;
+		};
+	}
+
+	static function condGuardsVarNullCheck(expr:IrExpr, varId:Int, varName:String, expectNotNull:Bool):Bool {
+		return switch (unwrapMeta(expr).kind) {
+			case EBinOp(BONotEq, lhs, rhs) if (expectNotNull):
+				(isLocalMatchingDart(lhs, varId, varName) && isNullConstPattern(rhs))
+				|| (isLocalMatchingDart(rhs, varId, varName) && isNullConstPattern(lhs));
+			case EBinOp(BOEq, lhs, rhs) if (!expectNotNull):
+				(isLocalMatchingDart(lhs, varId, varName) && isNullConstPattern(rhs))
+				|| (isLocalMatchingDart(rhs, varId, varName) && isNullConstPattern(lhs));
+			case EBinOp(BOBoolAnd, lhs, rhs) if (expectNotNull):
+				condGuardsVarNullCheck(lhs, varId, varName, true) || condGuardsVarNullCheck(rhs, varId, varName, true);
+			case EBinOp(BOBoolOr, lhs, rhs) if (!expectNotNull):
+				condGuardsVarNullCheck(lhs, varId, varName, false) || condGuardsVarNullCheck(rhs, varId, varName, false);
+			case _:
+				false;
+		};
+	}
+
+	static function exprPassesVarUnguarded(expr:IrExpr, varId:Int, varName:String, guarded:Bool):Bool {
+		return switch (expr.kind) {
+			case EBinOp(BOEq | BONotEq, lhs, rhs):
+				var isNullCheck = (isLocalMatchingDart(lhs, varId, varName) && isNullConstPattern(rhs))
+					|| (isLocalMatchingDart(rhs, varId, varName) && isNullConstPattern(lhs));
+				if (isNullCheck) false
+				else exprPassesVarUnguarded(lhs, varId, varName, guarded) || exprPassesVarUnguarded(rhs, varId, varName, guarded);
+			case EBinOp(BOBoolAnd, lhs, rhs):
+				exprPassesVarUnguarded(lhs, varId, varName, guarded)
+				|| exprPassesVarUnguarded(rhs, varId, varName, guarded || condGuardsVarNullCheck(lhs, varId, varName, true));
+			case EBinOp(_, lhs, rhs):
+				exprPassesVarUnguarded(lhs, varId, varName, guarded) || exprPassesVarUnguarded(rhs, varId, varName, guarded);
+			case EUnOp(_, _, op):
+				exprPassesVarUnguarded(op, varId, varName, guarded);
+			case EIf(cond, thenB, elseB):
+				var thenGuarded = guarded || condGuardsVarNullCheck(cond, varId, varName, true);
+				var elseGuarded = guarded || condGuardsVarNullCheck(cond, varId, varName, false);
+				exprPassesVarUnguarded(cond, varId, varName, guarded)
+				|| exprPassesVarUnguarded(thenB, varId, varName, thenGuarded)
+				|| (elseB != null && exprPassesVarUnguarded(elseB, varId, varName, elseGuarded));
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprPassesVarUnguarded(stmts[i], varId, varName, guarded)) return true;
+					i = i + 1;
+				}
+				false;
+			case EReturn(val):
+				val != null && exprPassesVarUnguarded(val, varId, varName, guarded);
+			case EVar(_, init):
+				init != null && exprPassesVarUnguarded(init, varId, varName, guarded);
+			case EWhile(cond, body, _):
+				exprPassesVarUnguarded(cond, varId, varName, guarded) || exprPassesVarUnguarded(body, varId, varName, guarded);
+			case ERangeFor(_, s, e, b):
+				exprPassesVarUnguarded(s, varId, varName, guarded) || exprPassesVarUnguarded(e, varId, varName, guarded) || exprPassesVarUnguarded(b, varId, varName, guarded);
+			case ESwitch(subj, cases, def, _):
+				if (exprPassesVarUnguarded(subj, varId, varName, guarded)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					if (exprPassesVarUnguarded(cases[ci].body, varId, varName, guarded)) return true;
+					ci = ci + 1;
+				}
+				def != null && exprPassesVarUnguarded(def, varId, varName, guarded);
+			case ECall(callee, args):
+				if (exprPassesVarUnguarded(callee, varId, varName, guarded)) return true;
+				var ai = 0;
+				while (ai < args.length) {
+					if (!guarded && isLocalMatchingDart(args[ai], varId, varName)) return true;
+					if (exprPassesVarUnguarded(args[ai], varId, varName, guarded)) return true;
+					ai = ai + 1;
+				}
+				false;
+			case ENew(_, _, args):
+				var ai = 0;
+				while (ai < args.length) {
+					if (!guarded && isLocalMatchingDart(args[ai], varId, varName)) return true;
+					if (exprPassesVarUnguarded(args[ai], varId, varName, guarded)) return true;
+					ai = ai + 1;
+				}
+				false;
+			case EMeta(_, inner):
+				exprPassesVarUnguarded(inner, varId, varName, guarded);
+			case _:
+				false;
 		};
 	}
 
