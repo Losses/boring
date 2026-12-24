@@ -2241,7 +2241,7 @@ class DartLowerControlAndDecl {
 		var ti = args.length - 1;
 		while (ti >= 0) {
 			var ta = args[ti];
-			if (ta.isOptional == true || isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name) && !exprPassesVarUnguarded(body, ta.id, ta.name, false))) {
+			if (ta.isOptional == true || ta.defaultExpr != null || isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name) && !exprPassesVarUnguarded(body, ta.id, ta.name, false))) {
 				optionalFlags[ti] = true;
 				ti = ti - 1;
 			} else {
@@ -2260,7 +2260,8 @@ class DartLowerControlAndDecl {
 					| TTyScalar(TSString): true;
 				case _: false;
 			};
-			if (optionalFlags[i] && !isNullableIrType(arg.ty) && !(arg.isOptional == true && hasScalarDefault)) {
+			var hasDefaultExpr = arg.defaultExpr != null;
+			if (optionalFlags[i] && !isNullableIrType(arg.ty) && !hasDefaultExpr && !(arg.isOptional == true && hasScalarDefault)) {
 				ty = CoreAst.nullableType(ty);
 			}
 			params.push({
@@ -2270,7 +2271,8 @@ class DartLowerControlAndDecl {
 				isMutable: arg.isMutable,
 				isOptional: optionalFlags[i],
 				isInout: arg.isInout,
-				span: arg.span
+				span: arg.span,
+				defaultExpr: arg.defaultExpr
 			});
 			i = i + 1;
 		}

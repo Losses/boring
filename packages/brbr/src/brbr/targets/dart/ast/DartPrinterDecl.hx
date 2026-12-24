@@ -1,5 +1,6 @@
 package brbr.targets.dart.ast;
 
+import bir.IrAst;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.dart.ast.DartExt;
@@ -397,9 +398,16 @@ class DartPrinterDecl {
 						}
 					}
 				}
-				var def = optionalDefaultForType(checkTy);
-				if (def != null) {
+				var def = param.defaultExpr != null
+					? printDefaultExpr(param.defaultExpr, checkTy)
+					: null;
+				if (def == null) {
+					def = optionalDefaultForType(checkTy);
+				}
+				if (def != null && !(def == "null" && !isNullableType(checkTy))) {
 					optionalParts.push(rendered + " = " + def);
+				} else if (isInitFormal && !isNullableType(checkTy) && isNullableType(param.ty) && optionalParts.length == 0) {
+					requiredParts.push(rendered);
 				} else {
 					optionalParts.push(rendered);
 				}
@@ -551,6 +559,47 @@ class DartPrinterDecl {
 		}
 	}
 
+	static function isNullableType(ty:TType<DartTyExt>):Bool {
+		return switch (ty) {
+			case TTyNullable(_): true;
+			case _: false;
+		};
+	}
+
+	static function printDefaultExpr(e:IrExpr, ty:TType<DartTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EConst(c):
+				switch (c) {
+					case ICInt(value):
+						switch (ty) {
+							case TTyFloat(_, _): Std.string(value) + ".0";
+							case _: Std.string(value);
+						}
+					case ICFloat(raw):
+						raw;
+					case ICBool(value):
+						value ? "true" : "false";
+					case ICString(value):
+						DartPrinterExpr.printLit(TLString(value));
+					case ICNull:
+						"null";
+					case _:
+						null;
+				}
+			case EField(target, memberName, true):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						var dot = fullName.lastIndexOf(".");
+						var shortName = dot >= 0 ? fullName.substr(dot + 1) : fullName;
+						shortName + "." + memberName;
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
 	static function optionalDefaultForType(ty:TType<DartTyExt>):Null<String> {
 		return switch (ty) {
 			case TTyFloat(_, _): "0.0";
@@ -567,7 +616,15 @@ class DartPrinterDecl {
 		for (param in params) {
 			var rendered = DartPrinterType.printType(param.ty) + " " + param.name;
 			if (param.isOptional) {
-				var def = optionalDefaultForType(param.ty);
+				var def = param.defaultExpr != null
+					? printDefaultExpr(param.defaultExpr, param.ty)
+					: null;
+				if (def == null) {
+					def = optionalDefaultForType(param.ty);
+				}
+				if (def == "null" && !isNullableType(param.ty)) {
+					def = null;
+				}
 				optionalParts.push(def != null ? rendered + " = " + def : rendered);
 			} else {
 				requiredParts.push(rendered);
