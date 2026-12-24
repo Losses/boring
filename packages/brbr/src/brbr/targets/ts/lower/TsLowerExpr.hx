@@ -632,6 +632,12 @@ class TsLowerExpr {
 		}
 		var lExpr = lowerExpr(lhs);
 		var rExpr = lowerExpr(rhs);
+		if (op == BOEq || op == BONotEq) {
+			var uL = tryLowerUStringAtAsInt(lhs, lowerExpr, span);
+			if (uL != null) lExpr = uL;
+			var uR = tryLowerUStringAtAsInt(rhs, lowerExpr, span);
+			if (uR != null) rExpr = uR;
+		}
 		return switch (op) {
 			case BOEq:
 				CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
@@ -1313,11 +1319,7 @@ class TsLowerExpr {
 						null;
 					}
 				case "parseInt":
-					var pArgs = args.copy();
-					if (pArgs.length == 1) {
-						pArgs.push(CoreAst.mkExpr(ELit(TLInt("10", 32, true)), TTyScalar(TSInt32), span));
-					}
-					CoreAst.mkExpr(ECall(TCTFreeFunc("parseInt", null), pArgs), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseInt", null), args), outTy, span);
 				case _:
 					null;
 			};
@@ -1331,6 +1333,16 @@ class TsLowerExpr {
 			if (fieldName == "count" && args.length == 1) {
 				var arrFrom = CoreAst.mkExpr(ECall(TCTStaticMethod("Array", "from"), args), TTyArray(CoreAst.stringType(), false), span);
 				return CoreAst.mkExpr(EField(arrFrom, "length"), outTy, span);
+			}
+			if (fieldName == "at" && args.length == 2) {
+				var isIntRet = switch (outTy) {
+					case TTyScalar(TSInt32) | TTyScalar(TSInt64): true;
+					case _: false;
+				};
+				if (isIntRet) {
+					var cpCall = CoreAst.mkExpr(ECall(TCTMethod(args[0], "codePointAt"), [args[1]]), TTyNullable(CoreAst.int32Type()), span);
+					return CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), outTy, span);
+				}
 			}
 		}
 		if (ownerFullName == "std.SortedMap" || ownerFullName == "SortedMap") {
@@ -1361,6 +1373,13 @@ class TsLowerExpr {
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			if (fieldName == "enumConstructor" && args.length == 1) {
 				return CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
+			}
+			if (fieldName == "createEnum" && args.length == 2) {
+				return CoreAst.mkExpr(
+					EExt(TEInlineObjectLit([{name: "tag", value: args[1], isShorthand: false}])),
+					outTy,
+					span
+				);
 			}
 			if (fieldName == "allEnums" && rawArgs.length == 1 && view != null) {
 				var enumFullName:Null<String> = switch (rawArgs[0].kind) {
@@ -1468,15 +1487,25 @@ class TsLowerExpr {
 			};
 		}
 		if (isHashMapType(recvTy)) {
+			var wrapKey = function(rawArgs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>):Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+				if (rawArgs.length == 0 || !hashMapNeedsDictKey(recvTy)) {
+					return rawArgs;
+				}
+				var out = rawArgs.copy();
+				out[0] = CoreAst.mkExpr(ECall(TCTFreeFunc("dictKey", null), [rawArgs[0]]), rawArgs[0].ty, span);
+				return out;
+			};
 			return switch (fieldName) {
 				case "exists":
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "has"), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "has"), wrapKey(args)), outTy, span);
 				case "remove":
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "delete"), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "delete"), wrapKey(args)), outTy, span);
 				case "get":
-					var getCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "get"), args), outTy, span);
+					var getCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "get"), wrapKey(args)), outTy, span);
 					CoreAst.mkExpr(EExt(TENullishCoalesce(getCall, CoreAst.mkExpr(ELit(TLNull), outTy, span))), outTy, span);
-				case "set" | "clear" | "keys" | "values":
+				case "set":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), wrapKey(args)), outTy, span);
+				case "clear" | "keys" | "values":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
 					null;
@@ -1569,6 +1598,51 @@ class TsLowerExpr {
 				CoreAst.mkExpr(ELit(TLFloat("NaN", 64)), outTy, span);
 			case _:
 				null;
+		};
+	}
+
+	static function hashMapNeedsDictKey(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): hashMapNeedsDictKey(inner);
+			case TTypedef(_, _, _, target): hashMapNeedsDictKey(target);
+			case TClass(fullName, params) | TAbstract(fullName, params, _)
+				if (fullName == "haxe.ds.HashMap" || fullName == "HashMap" || fullName == "std.HashMap" || fullName == "Map" || fullName == "std.Map"):
+				if (params.length < 1) {
+					false;
+				} else {
+					var kt = params[0];
+					var unwrap = true;
+					while (unwrap) {
+						switch (kt) {
+							case TNull(i): kt = i;
+							case TTypedef(_, _, _, t): kt = t;
+							case _: unwrap = false;
+						}
+					}
+					switch (kt) {
+						case TInt(_) | TFloat(_) | TBool | TString | TClass("String", _) | TClass("std.String", _): false;
+						case _: true;
+					}
+				}
+			case _: false;
+		};
+	}
+
+	static function tryLowerUStringAtAsInt(
+		e:IrExpr,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		span:IrSpan
+	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		return switch (e.kind) {
+			case ECall({kind: EField({kind: ETypeExpr(owner)}, "at", _)}, args)
+				if ((owner == "UString" || owner == "std.UString") && args.length == 2):
+				var cpCall = CoreAst.mkExpr(
+					ECall(TCTMethod(lowerExpr(args[0]), "codePointAt"), [lowerExpr(args[1])]),
+					TTyNullable(CoreAst.int32Type()),
+					span
+				);
+				CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), CoreAst.int32Type(), span);
+			case _: null;
 		};
 	}
 

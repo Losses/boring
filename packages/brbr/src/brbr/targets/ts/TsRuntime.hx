@@ -852,6 +852,13 @@ export class SortedMap<K, V> extends SortedMapTable<K, V> {
   }
 }
 
+export function boringParseInt(s: string, base?: number): number | null {
+  const trimmed = s.trim();
+  const effectiveBase = base !== undefined ? base : (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.startsWith("-0x") || trimmed.startsWith("-0X") || trimmed.startsWith("+0x") || trimmed.startsWith("+0X") ? 16 : 10);
+  const v = Number.parseInt(trimmed, effectiveBase);
+  return Number.isNaN(v) ? null : v;
+}
+
 export function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
