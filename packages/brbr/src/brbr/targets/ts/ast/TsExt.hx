@@ -17,6 +17,7 @@ enum TsDeclExt {
 	TDTypeAliasExport(name:String, typeParams:Array<TTypeParam<TsTyExt>>, target:TType<TsTyExt>);
 	TDRuntimeHelperDecl(helperKey:String, sourceBody:String);
 	TDTaggedUnionDecl(name:String, typeParams:Array<TTypeParam<TsTyExt>>, variants:Array<{tag:String, fields:Array<{name:String, ty:TType<TsTyExt>}>}>);
+	TDGenericEnumCompanion(name:String, typeParams:Array<TTypeParam<TsTyExt>>, variants:Array<{tag:String, fields:Array<{name:String, ty:TType<TsTyExt>}>}>);
 	TDExternBinding(moduleName:String, exportName:Null<String>, nativeName:Null<String>);
 }
 

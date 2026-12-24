@@ -163,7 +163,9 @@ class TsPrinterStmt {
 					writer.writeln("case " + TsPrinterExpr.quoteString(c.tag) + ": {");
 					writer.indent();
 					printStmts(c.body, writer);
-					writer.writeln("break;");
+					if (!endsWithTerminator(c.body)) {
+						writer.writeln("break;");
+					}
 					writer.dedent();
 					writer.writeln("}");
 					i = i + 1;
@@ -172,7 +174,9 @@ class TsPrinterStmt {
 					writer.writeln("default: {");
 					writer.indent();
 					printStmts(defaultBody, writer);
-					writer.writeln("break;");
+					if (!endsWithTerminator(defaultBody)) {
+						writer.writeln("break;");
+					}
 					writer.dedent();
 					writer.writeln("}");
 				}

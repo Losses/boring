@@ -320,7 +320,9 @@ class TsLowerControlAndDecl {
 		var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [
 			DExt(TDTaggedUnionDecl(en.name, typeParams, variants))
 		];
-		if (variants.length > 0 && typeParams.length == 0) {
+		if (variants.length > 0 && typeParams.length > 0) {
+			out.push(DExt(TDGenericEnumCompanion(en.name, typeParams, variants)));
+		} else if (variants.length > 0) {
 			var retTy:TType<TsTyExt> = TTyNamed(en.fullName, en.name, []);
 			var objFields:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
 			var typeFields:Array<{name:String, ty:TType<TsTyExt>, isOptional:Bool, isReadOnly:Bool}> = [];
@@ -545,7 +547,8 @@ class TsLowerControlAndDecl {
 			case EMeta(_, inner):
 				lowerBlockStmts(inner, ctx);
 			case _:
-				[lowerStmt(expr, ctx)];
+				var varSw = tryLowerVarSwitch(expr, ctx);
+				if (varSw != null) varSw else [lowerStmt(expr, ctx)];
 		};
 	}
 
@@ -554,12 +557,311 @@ class TsLowerControlAndDecl {
 		ctx:TsLowerCtx
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
 		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var declaredNames:Array<String> = [];
 		var i = 0;
 		while (i < stmts.length) {
-			out.push(lowerStmt(stmts[i], ctx));
+			var s = stmts[i];
+			var lowered = tryLowerVarSwitch(s, ctx);
+			if (lowered != null) {
+				var li = 0;
+				while (li < lowered.length) {
+					var st = lowered[li];
+					switch (st) {
+						case SLocal(nm, ty, _, init, sp) if (containsString(declaredNames, nm)):
+							if (init != null) {
+								out.push(SAssign(CoreAst.mkExpr(EIdent(nm), ty, sp), null, init, sp));
+							}
+						case SLocal(nm, _, _, _, _):
+							declaredNames.push(nm);
+							out.push(st);
+						case _:
+							out.push(st);
+					}
+					li = li + 1;
+				}
+			} else {
+				var st = lowerStmt(s, ctx);
+				switch (st) {
+					case SLocal(nm, ty, _, init, sp) if (containsString(declaredNames, nm)):
+						if (init != null) {
+							out.push(SAssign(CoreAst.mkExpr(EIdent(nm), ty, sp), null, init, sp));
+						}
+					case SLocal(nm, _, _, _, _):
+						declaredNames.push(nm);
+						out.push(st);
+					case _:
+						out.push(st);
+				}
+			}
 			i = i + 1;
 		}
 		return out;
+	}
+
+	static function tryLowerVarSwitch(
+		expr:IrExpr,
+		ctx:TsLowerCtx
+	):Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> {
+		var vDecl:Null<IrVar> = null;
+		var origLhs:Null<IrExpr> = null;
+		var lhsExpr:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = null;
+		var init:Null<IrExpr> = null;
+		switch (expr.kind) {
+			case EVar(v, vi) if (vi != null):
+				vDecl = v;
+				init = vi;
+			case EBinOp(BOAssign, lhs, rhs):
+				origLhs = lhs;
+				lhsExpr = ctx.lowerExpr(lhs);
+				init = rhs;
+			case _:
+				return null;
+		}
+		var cur = init;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: break;
+			}
+		}
+		return switch (cur.kind) {
+			case ESwitch(subj, cases, defaultBody, _):
+				var vTy = vDecl != null ? ctx.lowerType(vDecl.ty) : null;
+				var targetExpr = vDecl != null
+					? CoreAst.mkExpr(EIdent(vDecl.name), vTy, expr.span)
+					: lhsExpr;
+				var assignBody = function(body:IrExpr):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+					var b = body;
+					while (true) {
+						switch (b.kind) {
+							case EMeta(_, inner): b = inner;
+							case _: break;
+						}
+					}
+					var stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					switch (b.kind) {
+						case EBlock(items) if (items.length > 0):
+							var k = 0;
+							while (k < items.length - 1) {
+								stmts.push(lowerStmt(items[k], ctx));
+								k = k + 1;
+							}
+							var last = items[items.length - 1];
+							var lastUnwrap = last;
+							while (true) {
+								switch (lastUnwrap.kind) {
+									case EMeta(_, inner): lastUnwrap = inner;
+									case _: break;
+								}
+							}
+							switch (lastUnwrap.kind) {
+								case EReturn(_) | EThrow(_) | EBreak | EContinue:
+									stmts.push(lowerStmt(lastUnwrap, ctx));
+								case ESwitch(_, _, _, _):
+									var nestedLhs:IrExpr = origLhs != null ? origLhs : {
+										kind: ELocal(vDecl),
+										ty: lastUnwrap.ty,
+										floatRole: FRNone,
+										useMode: UMNone,
+										span: lastUnwrap.span
+									};
+									var nestedAssign:IrExpr = {
+										kind: EBinOp(BOAssign, nestedLhs, lastUnwrap),
+										ty: lastUnwrap.ty,
+										floatRole: FRNone,
+										useMode: UMNone,
+										span: lastUnwrap.span
+									};
+									var nested = tryLowerVarSwitch(nestedAssign, ctx);
+									if (nested != null) {
+										var ni = 0;
+										while (ni < nested.length) {
+											switch (nested[ni]) {
+												case SLocal(_, _, _, _, _):
+												case _: stmts.push(nested[ni]);
+											}
+											ni = ni + 1;
+										}
+									} else {
+										stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(lastUnwrap), last.span));
+									}
+								case EBlock(innerItems) if (innerItems.length > 0):
+									var ik = 0;
+									while (ik < innerItems.length - 1) {
+										stmts.push(lowerStmt(innerItems[ik], ctx));
+										ik = ik + 1;
+									}
+									var innerLast = innerItems[innerItems.length - 1];
+									while (true) {
+										switch (innerLast.kind) {
+											case EMeta(_, inner): innerLast = inner;
+											case _: break;
+										}
+									}
+									switch (innerLast.kind) {
+										case EReturn(_) | EThrow(_) | EBreak | EContinue:
+											stmts.push(lowerStmt(innerLast, ctx));
+										case _:
+											stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(innerLast), innerLast.span));
+									}
+								case _:
+									stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(lastUnwrap), last.span));
+							}
+						case EReturn(_) | EThrow(_) | EBreak | EContinue:
+							stmts.push(lowerStmt(b, ctx));
+						case _:
+							stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(b), b.span));
+					}
+					return stmts;
+				};
+				var loweredSubj = ctx.lowerExpr(subj);
+				var defaultStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = defaultBody != null
+					? assignBody(defaultBody)
+					: null;
+				var isEnumIdx = switch (subj.kind) {
+					case EEnumIndex(_): true;
+					case _: false;
+				};
+				var enumTargetTy:Null<IrType> = switch (subj.kind) {
+					case EEnumIndex(inner): inner.ty;
+					case _: null;
+				};
+				var checkedEnumTy = enumTargetTy != null ? enumTargetTy : subj.ty;
+				var isLoweredResult = switch (ctx.lowerType(checkedEnumTy)) {
+					case TTyResult(_, _): true;
+					case _: isStdResultIrType(checkedEnumTy);
+				};
+				var swStmt:TStmt<TsStmtExt, TsExprExt, TsTyExt> = if (isLoweredResult) {
+					var okBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+					var errBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+					var rci = 0;
+					while (rci < cases.length) {
+						var c = cases[rci];
+						var bs = assignBody(c.body);
+						if (c.values.length == 0) {
+							defaultStmts = bs;
+						} else {
+							var rvi = 0;
+							while (rvi < c.values.length) {
+								var v = c.values[rvi];
+								var iv = switch (v.kind) {
+									case EEnumIndex(ev): ev;
+									case _: v;
+								};
+								var isOk:Null<Bool> = switch (iv.kind) {
+									case EConst(ICInt(0)): true;
+									case EConst(ICInt(1)): false;
+									case _:
+										var tg = extractEnumTag(iv);
+										if (tg == "Ok") true else if (tg == "Err") false else null;
+								};
+								if (isOk == true) {
+									okBody = bs;
+								} else if (isOk == false) {
+									errBody = bs;
+								} else {
+									defaultStmts = bs;
+								}
+								rvi = rvi + 1;
+							}
+						}
+						rci = rci + 1;
+					}
+					var resSubj = switch (subj.kind) {
+						case EEnumIndex(inner): ctx.lowerExpr(inner);
+						case _: loweredSubj;
+					};
+					var okCheck = CoreAst.mkExpr(EField(resSubj, "ok"), CoreAst.boolType(), cur.span);
+					if (okBody != null && errBody != null) {
+						SIf(okCheck, okBody, errBody, cur.span);
+					} else if (okBody != null) {
+						SIf(okCheck, okBody, defaultStmts, cur.span);
+					} else if (errBody != null) {
+						var notOk = CoreAst.mkExpr(EUnary(TUNot, okCheck), CoreAst.boolType(), cur.span);
+						SIf(notOk, errBody, defaultStmts, cur.span);
+					} else if (defaultStmts != null) {
+						SBlock(defaultStmts, cur.span);
+					} else {
+						SBlock([], cur.span);
+					}
+				} else if (isEnumSubject(subj.ty) || isEnumIdx) {
+					var tagCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+					var ci = 0;
+					while (ci < cases.length) {
+						var c = cases[ci];
+						var bs = assignBody(c.body);
+						if (c.values.length == 0) {
+							defaultStmts = bs;
+						} else {
+							var vi = 0;
+							while (vi < c.values.length) {
+								var val = c.values[vi];
+								var innerVal = switch (val.kind) {
+									case EEnumIndex(ev): ev;
+									case _: val;
+								};
+								var isWild = switch (innerVal.kind) {
+									case EConst(ICNull): true;
+									case ELocal(lv): lv.name == "_";
+									case _: false;
+								};
+								if (isWild) {
+									defaultStmts = bs;
+								} else {
+									var tag:String = if (isEnumIdx && enumTargetTy != null) {
+										switch (innerVal.kind) {
+											case EConst(ICInt(idx)):
+												var cn = resolveEnumCtorNameByIndex(ctx.view, enumTargetTy, idx);
+												cn != null ? cn : Std.string(idx);
+											case _:
+												extractEnumTag(innerVal);
+										}
+									} else {
+										extractEnumTag(innerVal);
+									};
+									if (tag == "") {
+										defaultStmts = bs;
+									} else {
+										tagCases.push({tag: tag, body: bs});
+									}
+								}
+								vi = vi + 1;
+							}
+						}
+						ci = ci + 1;
+					}
+					var tagSubj = switch (subj.kind) {
+						case EEnumIndex(inner): ctx.lowerExpr(inner);
+						case _: loweredSubj;
+					};
+					SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+				} else {
+					var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var ai = 0;
+					while (ai < cases.length) {
+						var c = cases[ai];
+						var bs = assignBody(c.body);
+						if (c.values.length == 0) {
+							arms.push({pattern: PWildcard, guard: null, body: bs});
+						} else {
+							var vi = 0;
+							while (vi < c.values.length) {
+								arms.push({pattern: PLit(ctx.lowerExpr(c.values[vi])), guard: null, body: bs});
+								vi = vi + 1;
+							}
+						}
+						ai = ai + 1;
+					}
+					SSwitch(loweredSubj, arms, defaultStmts, cur.span);
+				};
+				if (vDecl != null) {
+					[SLocal(vDecl.name, vTy, TMVar, null, expr.span), swStmt];
+				} else {
+					[swStmt];
+				}
+			case _:
+				null;
+		};
 	}
 
 	public static function lowerVar(
@@ -570,6 +872,21 @@ class TsLowerControlAndDecl {
 	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
 		var loweredTy:Null<TType<TsTyExt>> = ctx.lowerType(v.ty);
 		var loweredInit:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = init != null ? ctx.lowerExpr(init) : null;
+		if (loweredTy != null && loweredInit != null) {
+			switch (loweredTy) {
+				case TTyExt(TTUnknown):
+					switch (loweredInit.kind) {
+						case ECall(TCTFreeFunc("boringArgs", _), _):
+							loweredTy = TTyArray(CoreAst.stringType(), false);
+						case ECall(TCTMethod(_, "split"), _):
+							loweredTy = TTyArray(CoreAst.stringType(), false);
+						case ECall(TCTMethod(_, "indexOf" | "lastIndexOf"), _):
+							loweredTy = CoreAst.int32Type();
+						case _:
+					}
+				case _:
+			}
+		}
 		// Emit as `let` (`TMVar`) so TsAstPasses.inferConstStmts promotes only
 		// never-reassigned initialized locals to `const`.
 		return SLocal(v.name, loweredTy, TMVar, loweredInit, span);
@@ -656,6 +973,67 @@ class TsLowerControlAndDecl {
 			case EEnumIndex(inner): inner.ty;
 			case _: null;
 		};
+		var checkedEnumTy = enumTargetTy != null ? enumTargetTy : subject.ty;
+		var isLoweredResult = switch (ctx.lowerType(checkedEnumTy)) {
+			case TTyResult(_, _): true;
+			case TTyNamed(_, ln, _): ln == "BoringResult" || ln == "Result";
+			case _: isStdResultIrType(checkedEnumTy);
+		};
+		if (isLoweredResult) {
+			var okBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var errBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var rci = 0;
+			while (rci < cases.length) {
+				var c = cases[rci];
+				var b = lowerBlockStmts(c.body, ctx);
+				if (c.values.length == 0) {
+					defaultStmts = b;
+				} else {
+					var rvi = 0;
+					while (rvi < c.values.length) {
+						var v = c.values[rvi];
+						var innerVal = switch (v.kind) {
+							case EEnumIndex(ev): ev;
+							case _: v;
+						};
+						var isOk:Null<Bool> = switch (innerVal.kind) {
+							case EConst(ICInt(0)): true;
+							case EConst(ICInt(1)): false;
+							case _:
+								var tg = extractEnumTag(innerVal);
+								if (tg == "Ok") true else if (tg == "Err") false else null;
+						};
+						if (isOk == true) {
+							okBody = b;
+						} else if (isOk == false) {
+							errBody = b;
+						} else {
+							defaultStmts = b;
+						}
+						rvi = rvi + 1;
+					}
+				}
+				rci = rci + 1;
+			}
+			var resSubj = switch (subject.kind) {
+				case EEnumIndex(inner): ctx.lowerExpr(inner);
+				case _: loweredSubject;
+			};
+			var okCheck = CoreAst.mkExpr(EField(resSubj, "ok"), CoreAst.boolType(), span);
+			if (okBody != null && errBody != null) {
+				return SIf(okCheck, okBody, errBody, span);
+			}
+			if (okBody != null) {
+				return SIf(okCheck, okBody, defaultStmts, span);
+			}
+			if (errBody != null) {
+				var notOk = CoreAst.mkExpr(EUnary(TUNot, okCheck), CoreAst.boolType(), span);
+				return SIf(notOk, errBody, defaultStmts, span);
+			}
+			if (defaultStmts != null) {
+				return SBlock(defaultStmts, span);
+			}
+		}
 		if (isEnumSubject(subject.ty) || isEnumIndexSubj) {
 			var tagCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
 			var ci = 0;
@@ -672,18 +1050,31 @@ class TsLowerControlAndDecl {
 							case EEnumIndex(ev): ev;
 							case _: v;
 						};
-						var tag:String = if (isEnumIndexSubj && enumTargetTy != null) {
-							switch (innerVal.kind) {
-								case EConst(ICInt(idx)):
-									var ctorName = resolveEnumCtorNameByIndex(ctx.view, enumTargetTy, idx);
-									ctorName != null ? ctorName : Std.string(idx);
-								case _:
-									extractEnumTag(innerVal);
-							}
-						} else {
-							extractEnumTag(innerVal);
+						var isWildcard = switch (innerVal.kind) {
+							case EConst(ICNull): true;
+							case ELocal(lv): lv.name == "_";
+							case _: false;
 						};
-						tagCases.push({tag: tag, body: bodyStmts});
+						if (isWildcard) {
+							defaultStmts = bodyStmts;
+						} else {
+							var tag:String = if (isEnumIndexSubj && enumTargetTy != null) {
+								switch (innerVal.kind) {
+									case EConst(ICInt(idx)):
+										var ctorName = resolveEnumCtorNameByIndex(ctx.view, enumTargetTy, idx);
+										ctorName != null ? ctorName : Std.string(idx);
+									case _:
+										extractEnumTag(innerVal);
+								}
+							} else {
+								extractEnumTag(innerVal);
+							};
+							if (tag == "") {
+								defaultStmts = bodyStmts;
+							} else {
+								tagCases.push({tag: tag, body: bodyStmts});
+							}
+						}
 						vi = vi + 1;
 					}
 				}
@@ -930,6 +1321,21 @@ class TsLowerControlAndDecl {
 				fullName == "Result" || fullName == "std.Result" || fullName == "BoringResult";
 			case TTypedef(_, _, _, target):
 				isResultType(target);
+			case _:
+				false;
+		};
+	}
+
+	static function isStdResultIrType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner):
+				isStdResultIrType(inner);
+			case TTypedef(_, _, _, target):
+				isStdResultIrType(target);
+			case TEnum(fullName, _):
+				fullName == "std.Result.Result" || fullName == "std.Result" || fullName == "Result";
+			case TAbstract(fullName, _, _):
+				fullName == "std.Result.Result" || fullName == "std.Result" || fullName == "Result" || fullName == "BoringResult";
 			case _:
 				false;
 		};

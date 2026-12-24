@@ -286,8 +286,31 @@ class TsPrinterDecl {
 		writer.writeln(sig + " {");
 		writer.indent();
 		TsPrinterStmt.printStmts(fn.body, writer);
+		if (!isVoidType(fn.retType) && endsWithSwitchWithoutDefault(fn.body)) {
+			writer.writeln('throw new Error("unreachable");');
+		}
 		writer.dedent();
 		writer.writeln("}");
+	}
+
+	static function isVoidType(ty:TType<TsTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSVoid) | TTyScalar(TSUnit): true;
+			case TTyExt(TTVoid): true;
+			case _: false;
+		};
+	}
+
+	static function endsWithSwitchWithoutDefault(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
+		if (stmts.length == 0) {
+			return false;
+		}
+		return switch (stmts[stmts.length - 1]) {
+			case SSwitch(_, _, defaultArm, _): defaultArm == null;
+			case SExt(TSTaggedUnionSwitch(_, _, _, defaultBody)): defaultBody == null;
+			case SBlock(inner, _): endsWithSwitchWithoutDefault(inner);
+			case _: false;
+		};
 	}
 
 	static function printTopConst(
@@ -370,6 +393,45 @@ class TsPrinterDecl {
 					var p = exportPrefix != "" ? exportPrefix : "export ";
 					writer.writeln(p + "type " + name + tp + " = " + parts.join(" | ") + ";");
 				}
+			case TDGenericEnumCompanion(name, typeParams, variants):
+				var p = exportPrefix != "" ? exportPrefix : "export ";
+				var tp = TsPrinterType.printTypeParams(typeParams);
+				var tpNames:Array<String> = [];
+				var tni = 0;
+				while (tni < typeParams.length) {
+					tpNames.push(typeParams[tni].name);
+					tni = tni + 1;
+				}
+				var neverArgs:Array<String> = [];
+				var nai = 0;
+				while (nai < typeParams.length) {
+					neverArgs.push("never");
+					nai = nai + 1;
+				}
+				var retTy = name + "<" + tpNames.join(", ") + ">";
+				var neverRetTy = name + "<" + neverArgs.join(", ") + ">";
+				var entries:Array<String> = [];
+				var i = 0;
+				while (i < variants.length) {
+					var v = variants[i];
+					var tagLit = TsPrinterExpr.quoteString(v.tag);
+					if (v.fields.length == 0) {
+						entries.push(v.tag + ": { tag: " + tagLit + " } as " + neverRetTy);
+					} else {
+						var params:Array<String> = [];
+						var objParts:Array<String> = ["tag: " + tagLit];
+						var fi = 0;
+						while (fi < v.fields.length) {
+							var f = v.fields[fi];
+							params.push(f.name + ": " + TsPrinterType.printType(f.ty));
+							objParts.push(f.name);
+							fi = fi + 1;
+						}
+						entries.push(v.tag + ": " + tp + "(" + params.join(", ") + "): " + retTy + " => ({ " + objParts.join(", ") + " })");
+					}
+					i = i + 1;
+				}
+				writer.writeln(p + "const " + name + " = { " + entries.join(", ") + " };");
 			case TDExternBinding(moduleName, exportName, nativeName):
 				if (exportName != null && nativeName != null && exportName != nativeName) {
 					writer.writeln(

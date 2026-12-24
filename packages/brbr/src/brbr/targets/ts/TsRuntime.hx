@@ -52,6 +52,42 @@ export function readUnit(text: string, index: number): number | null {
   return Number.isNaN(c) ? null : c;
 }
 
+export class StringBuf {
+  private parts: string[];
+
+  constructor() {
+    this.parts = [];
+  }
+
+  get length(): number {
+    let total = 0;
+    for (let i = 0; i < this.parts.length; i++) {
+      total += this.parts[i].length;
+    }
+    return total;
+  }
+
+  add(x: unknown): void {
+    this.parts.push(String(x));
+  }
+
+  addChar(c: number): void {
+    this.parts.push(String.fromCharCode(c));
+  }
+
+  addSub(s: string, pos: number, len?: number): void {
+    if (len === undefined) {
+      this.parts.push(s.substring(pos));
+    } else {
+      this.parts.push(s.substring(pos, pos + len));
+    }
+  }
+
+  toString(): string {
+    return this.parts.join("");
+  }
+}
+
 export class BytesBuffer {
   private bytes: Uint8Array;
   private length: number;
@@ -250,6 +286,187 @@ export function compareSortedStrings(a: string, b: string): number {
   if (lenA < lenB) return -1;
   if (lenA > lenB) return 1;
   return 0;
+}
+
+export const StringTools = {
+  startsWith(s: string, start: string): boolean {
+    return s.startsWith(start);
+  },
+  endsWith(s: string, end: string): boolean {
+    return s.endsWith(end);
+  },
+  replace(s: string, sub: string, by: string): string {
+    return s.split(sub).join(by);
+  },
+  trim(s: string): string {
+    return s.trim();
+  },
+  fromCharCode(code: number): string {
+    return String.fromCharCode(code);
+  },
+  fastCodeAt(s: string, index: number): number {
+    return index >= 0 && index < s.length ? s.charCodeAt(index) : -1;
+  },
+  hex(n: number, digits?: number): string {
+    return hex(n, digits);
+  },
+  lpad(s: string, c: string, l: number): string {
+    return lpad(s, c, l);
+  },
+  isSpace(s: string, pos: number): boolean {
+    return isSpace(s, pos);
+  }
+};
+
+export const Bytes = {
+  alloc(length: number): Uint8Array {
+    return new Uint8Array(length);
+  },
+  ofString(s: string): Uint8Array {
+    return new TextEncoder().encode(s);
+  },
+  ofData(data: Uint8Array): Uint8Array {
+    return data;
+  },
+  length(b: Uint8Array): number {
+    return b.length;
+  },
+  get(b: Uint8Array, pos: number): number {
+    return b[pos] ?? 0;
+  },
+  set(b: Uint8Array, pos: number, v: number): void {
+    b[pos] = v & 0xff;
+  },
+  sub(b: Uint8Array, pos: number, len: number): Uint8Array {
+    return b.slice(pos, pos + len);
+  },
+  getString(b: Uint8Array, pos: number, len: number): string {
+    return new TextDecoder().decode(b.subarray(pos, pos + len));
+  }
+};
+
+export const Sha256 = {
+  make(data: Uint8Array): Uint8Array {
+    return boringSha256(data);
+  }
+};
+
+interface _NodeFsLike {
+  readFileSync(p: string, enc: string): string;
+  writeFileSync(p: string, data: string, enc: string): void;
+  readdirSync(p: string): string[];
+  existsSync(p: string): boolean;
+  mkdirSync(p: string, opts: { recursive: boolean }): void;
+  statSync(p: string): { isDirectory(): boolean };
+}
+
+function _getNodeFs(): _NodeFsLike {
+  const g = globalThis as { process?: { getBuiltinModule?: (m: string) => unknown } };
+  const mod = g.process?.getBuiltinModule?.("node:fs");
+  if (mod === undefined || mod === null) {
+    throw new Error("node:fs is not available in this runtime");
+  }
+  return mod as _NodeFsLike;
+}
+
+type _FsErr = {
+  readonly kind: "Other";
+  readonly operation: string;
+  readonly path: string;
+  readonly nativeDetail: string;
+};
+
+function _fsErr(operation: string, path: string, ex: unknown): _FsErr {
+  return { kind: "Other", operation, path, nativeDetail: String(ex) };
+}
+
+export const Fs = {
+  readText(path: string): BoringResult<string, _FsErr> {
+    try {
+      return { ok: true, value: _getNodeFs().readFileSync(path, "utf8") };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("readText", path, ex) };
+    }
+  },
+  writeText(path: string, content: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().writeFileSync(path, content, "utf8");
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("writeText", path, ex) };
+    }
+  },
+  readDir(path: string): BoringResult<string[], _FsErr> {
+    try {
+      return { ok: true, value: _getNodeFs().readdirSync(path) };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("readDir", path, ex) };
+    }
+  },
+  exists(path: string): boolean {
+    return _getNodeFs().existsSync(path);
+  },
+  makeDirs(path: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().mkdirSync(path, { recursive: true });
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("makeDirs", path, ex) };
+    }
+  },
+  isDirectory(path: string): boolean {
+    try {
+      return _getNodeFs().statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+};
+
+export function boringArgs(): string[] {
+  const g = globalThis as { process?: { argv?: string[] } };
+  const argv = g.process?.argv;
+  return Array.isArray(argv) ? argv.slice(2) : [];
+}
+
+export function boringExit(code: number): never {
+  const g = globalThis as { process?: { exit?: (c: number) => never } };
+  if (typeof g.process?.exit === "function") {
+    g.process.exit(code);
+  }
+  throw new Error("exit " + String(code));
+}
+
+export function boringPathNormalize(p: string): string {
+  const isAbs = p.startsWith("/");
+  const parts = p.split("/");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i] as string;
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") {
+        out.pop();
+      } else if (!isAbs) {
+        out.push("..");
+      }
+    } else {
+      out.push(seg);
+    }
+  }
+  const joined = out.join("/");
+  return isAbs ? "/" + joined : (joined === "" ? "." : joined);
+}
+
+export function boringPathDirname(p: string): string {
+  const idx = p.lastIndexOf("/");
+  if (idx < 0) return ".";
+  if (idx === 0) return "/";
+  return p.slice(0, idx);
+}
+
+export function boringPathJoin(...parts: string[]): string {
+  return boringPathNormalize(parts.filter((s) => s.length > 0).join("/"));
 }
 
 export function compareSortedKeys(a: unknown, b: unknown): number {

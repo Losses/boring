@@ -222,7 +222,7 @@ class TsLowerType {
 			case "String":
 				CoreAst.stringType();
 			case "std.StringBuf", "StringBuf":
-				CoreAst.arrayType(CoreAst.stringType(), false);
+				TTyNamed("std.StringBuf", "StringBuf", []);
 			case "Array" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):

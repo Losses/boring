@@ -101,16 +101,78 @@ class TsCompiler {
 		view:IrView,
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
-		sink:EmitSink
+		sink:EmitSink,
+		?ctx:CompileContext
 	):Void {
 		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan);
 		var optimized = TsAstPipeline.optimizeProgram(lowered);
+		var emittedPaths:Array<String> = [];
+		var needsRuntime = false;
+		var needsFsError = false;
+		var needsUStringFault = false;
 		var i = 0;
 		while (i < optimized.files.length) {
 			var file = optimized.files[i];
 			var rendered = TsPrinterDecl.printFile(file);
 			sink.write(file.outputPath, rendered);
+			emittedPaths.push(file.outputPath);
+			var ii = 0;
+			while (ii < file.imports.length) {
+				var p = file.imports[ii].canonicalPath;
+				if (p == "./runtime.ts" || StringTools.endsWith(p, "/runtime.ts")) {
+					needsRuntime = true;
+				}
+				if (p == "./std/FsError.ts" || StringTools.endsWith(p, "/std/FsError.ts")) {
+					needsFsError = true;
+				}
+				if (p == "./std/UStringFault.ts" || StringTools.endsWith(p, "/std/UStringFault.ts")) {
+					needsUStringFault = true;
+				}
+				ii = ii + 1;
+			}
 			i = i + 1;
+		}
+		if (needsFsError && !sink.contains(modulePath("std.FsError"))) {
+			var fsErrorBody =
+				"export type FsError =\n"
+				+ '  | { readonly kind: "NotFound"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "PermissionDenied"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "NotDirectory"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "AlreadyExists"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "InvalidInput"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "IsDirectory"; readonly operation: string; readonly path: string; readonly nativeDetail: string }\n'
+				+ '  | { readonly kind: "Unavailable"; readonly operation: string; readonly path: string }\n'
+				+ '  | { readonly kind: "Other"; readonly operation: string; readonly path: string; readonly nativeDetail: string };\n';
+			sink.write(modulePath("std.FsError"), assembleModule("", "", fsErrorBody));
+		}
+		if (needsUStringFault && !sink.contains(modulePath("std.UStringFault"))) {
+			var uStringFaultBody =
+				"export interface InvalidCodePoint {\n"
+				+ '  readonly kind: "InvalidCodePoint";\n'
+				+ "  readonly code: number;\n"
+				+ "}\n\n"
+				+ "export interface UnpairedSurrogate {\n"
+				+ '  readonly kind: "UnpairedSurrogate";\n'
+				+ "  readonly unit: number;\n"
+				+ "}\n\n"
+				+ "export type UStringFault =\n"
+				+ "  | InvalidCodePoint\n"
+				+ "  | UnpairedSurrogate;\n";
+			sink.write(modulePath("std.UStringFault"), assembleModule("", "", uStringFaultBody));
+		}
+		var emitDir = ctx != null ? runtimeEmitDir(ctx) : ".";
+		var emittedRuntimePath:Null<String> = null;
+		if (needsRuntime && emitDir != null) {
+			var rtBody = StringTools.trim(TsRuntime.SOURCE) + "\n";
+			rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SHA256_SOURCE) + "\n";
+			if (rtBody.indexOf("class SortedMapTable") < 0 && rtBody.indexOf("class SortedSetTable") < 0) {
+				rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SORTED_TABLE_SOURCE) + "\n";
+			}
+			emittedRuntimePath = emitPath(emitDir, "runtime.ts");
+			sink.write(emittedRuntimePath, rtBody);
+		}
+		if (ctx != null && resolvePackageShell(ctx)) {
+			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));
 		}
 	}
 

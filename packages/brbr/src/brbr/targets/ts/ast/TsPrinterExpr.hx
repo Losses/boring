@@ -166,6 +166,13 @@ class TsPrinterExpr {
 		};
 	}
 
+	static function isBitwiseBinOp(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (expr.kind) {
+			case EBinary(TBBitAnd | TBBitOr | TBBitXor, _, _): true;
+			case _: false;
+		};
+	}
+
 	static function printLit(lit:TLit):String {
 		return switch (lit) {
 			case TLInt(value, bits, _):
@@ -341,6 +348,8 @@ class TsPrinterExpr {
 				var opStr = negated ? " !== " : " === ";
 				var leftText = printExprWithParent(left, parent, POEquality, PSLeft, null, writer);
 				var rightText = printExprWithParent(right, parent, POEquality, PSRight, null, writer);
+				if (isBitwiseBinOp(left)) leftText = "(" + leftText + ")";
+				if (isBitwiseBinOp(right)) rightText = "(" + rightText + ")";
 				leftText + opStr + rightText;
 			case TETemplateLit(parts, exprs):
 				var out = "`";

@@ -185,7 +185,7 @@ class TsAstPasses {
 				switch (ext) {
 					case TDExportModifier(isDefault, inner):
 						DExt(TDExportModifier(isDefault, optDecl(inner)));
-					case TDTypeAliasExport(_, _, _), TDRuntimeHelperDecl(_, _), TDTaggedUnionDecl(_, _, _), TDExternBinding(_, _, _):
+					case TDTypeAliasExport(_, _, _), TDRuntimeHelperDecl(_, _), TDTaggedUnionDecl(_, _, _), TDGenericEnumCompanion(_, _, _), TDExternBinding(_, _, _):
 						decl;
 				}
 		};
@@ -1101,7 +1101,7 @@ class TsAstPasses {
 				switch (ext) {
 					case TDExportModifier(_, inner):
 						collectFromDecl(inner, keys);
-					case TDTypeAliasExport(_, _, _), TDRuntimeHelperDecl(_, _), TDTaggedUnionDecl(_, _, _), TDExternBinding(_, _, _):
+					case TDTypeAliasExport(_, _, _), TDRuntimeHelperDecl(_, _), TDTaggedUnionDecl(_, _, _), TDGenericEnumCompanion(_, _, _), TDExternBinding(_, _, _):
 				}
 		}
 	}
