@@ -1,0 +1,770 @@
+package brbr.targets.rust.passes;
+
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+
+private typedef BindingCell = {
+	name:String,
+	mutated:Bool
+}
+
+private typedef ScopeFrame = {
+	bindings:Array<BindingCell>
+}
+
+private typedef RewriteStmtEntry = {
+	kind:RewriteStmtKind,
+	stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+	cell:Null<BindingCell>
+}
+
+private enum RewriteStmtKind {
+	RSKLocal(name:String, ty:Null<TType<RustTyExt>>, mutability:TMutability, init:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, span:bir.IrAst.IrSpan);
+	RSKOther;
+}
+
+/**
+ * Infers exact `mut` requirements for Rust local bindings, parameters, and
+ * pattern bindings using lexically scoped mutation tracking.
+ *
+ * Marks bindings mutated via `SAssign`, `RSMutAssign`, `RERef(true, _)`, or
+ * `REBorrowCall(_, true)` (resolving root identifiers through `EField`,
+ * `EIndex`, `REDeref`, and `RERef`), while clearing spurious `mut` flags on
+ * bindings that are never mutated.
+ */
+class RustMutInferPass {
+	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in prog.files) {
+			files.push(runFile(f));
+		}
+		return {
+			target: prog.target,
+			files: files,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	public static function runFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (d in file.decls) {
+			decls.push(rewriteDecl(d));
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: decls
+		};
+	}
+
+	public static function runStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var scope:Array<ScopeFrame> = [];
+		return rewriteStmtList(stmts, scope);
+	}
+
+	static function pushFrame(scope:Array<ScopeFrame>):ScopeFrame {
+		var frame:ScopeFrame = {bindings: []};
+		scope.push(frame);
+		return frame;
+	}
+
+	static function popFrame(scope:Array<ScopeFrame>):Void {
+		if (scope.length > 0) {
+			scope.pop();
+		}
+	}
+
+	static function bind(frame:ScopeFrame, name:String):BindingCell {
+		var cell:BindingCell = {name: name, mutated: false};
+		frame.bindings.push(cell);
+		return cell;
+	}
+
+	static function lookup(scope:Array<ScopeFrame>, name:String):Null<BindingCell> {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			var bindings = scope[i].bindings;
+			var j = bindings.length - 1;
+			while (j >= 0) {
+				if (bindings[j].name == name) {
+					return bindings[j];
+				}
+				j--;
+			}
+			i--;
+		}
+		return null;
+	}
+
+	static function markMutatedRoot(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, scope:Array<ScopeFrame>):Void {
+		var root = extractRootIdent(expr);
+		if (root == null) {
+			return;
+		}
+		var cell = lookup(scope, root);
+		if (cell != null) {
+			cell.mutated = true;
+		}
+	}
+
+	static function isMutatingMethod(name:String):Bool {
+		return switch (name) {
+			case "push" | "pop" | "clear" | "truncate" | "insert" | "remove"
+				| "swap_remove" | "extend" | "append" | "retain" | "sort"
+				| "sort_by" | "reverse" | "resize" | "drain" | "splice"
+				| "dedup" | "push_str" | "set" | "put" | "add" | "add_str"
+				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
+				| "write_bytes":
+				true;
+			case _:
+				false;
+		};
+	}
+
+	static function extractRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		var cur = expr;
+		while (true) {
+			switch (cur.kind) {
+				case EIdent(name):
+					return name;
+				case EField(recv, _):
+					cur = recv;
+				case EIndex(recv, _):
+					cur = recv;
+				case EExt(REDeref(inner)):
+					cur = inner;
+				case EExt(RERef(_, inner)):
+					cur = inner;
+				case _:
+					return null;
+			}
+		}
+	}
+
+	static function rewriteDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DClass(sdecl):
+				var ctor = sdecl.ctor == null ? null : rewriteFunc(sdecl.ctor);
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in sdecl.methods) {
+					methods.push(rewriteFunc(m));
+				}
+				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sm in sdecl.staticMethods) {
+					staticMethods.push(rewriteFunc(sm));
+				}
+				DClass({
+					fullName: sdecl.fullName,
+					name: sdecl.name,
+					visibility: sdecl.visibility,
+					isValueType: sdecl.isValueType,
+					isDataClass: sdecl.isDataClass,
+					isFinal: sdecl.isFinal,
+					typeParams: sdecl.typeParams,
+					superType: sdecl.superType,
+					interfaces: sdecl.interfaces,
+					ctor: ctor,
+					fields: rewriteFields(sdecl.fields),
+					methods: methods,
+					statics: rewriteFields(sdecl.statics),
+					staticMethods: staticMethods,
+					span: sdecl.span
+				});
+			case DInterface(idecl):
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in idecl.methods) {
+					methods.push(rewriteFunc(m));
+				}
+				DInterface({
+					fullName: idecl.fullName,
+					name: idecl.name,
+					visibility: idecl.visibility,
+					typeParams: idecl.typeParams,
+					superInterfaces: idecl.superInterfaces,
+					fields: idecl.fields,
+					methods: methods,
+					span: idecl.span
+				});
+			case DEnum(edecl):
+				DEnum(edecl);
+			case DFunc(fn):
+				DFunc(rewriteFunc(fn));
+			case DConst(field):
+				DConst(rewriteField(field));
+			case DTypeAlias(name, visibility, typeParams, target, span):
+				DTypeAlias(name, visibility, typeParams, target, span);
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var rHelpers:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (h in helpers) {
+					rHelpers.push(rewriteFunc(h));
+				}
+				var rStaticHelpers:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sh in staticHelpers) {
+					rStaticHelpers.push(rewriteFunc(sh));
+				}
+				var rCases:Array<TTestCase<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (tc in cases) {
+					rCases.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: runStmts(tc.body),
+						span: tc.span
+					});
+				}
+				DTestSuite(name, rHelpers, rStaticHelpers, rCases, span);
+			case DExt(ext):
+				DExt(rewriteDeclExt(ext));
+		};
+	}
+
+	static function rewriteDeclExt(ext:RustDeclExt):RustDeclExt {
+		return switch (ext) {
+			case RDAttr(attr, inner):
+				RDAttr(attr, rewriteDecl(inner));
+			case RDImplBlock(typeName, typeParams, methods, consts):
+				var rMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) {
+					rMethods.push(rewriteFunc(m));
+				}
+				RDImplBlock(typeName, typeParams, rMethods, rewriteFields(consts));
+			case RDTraitImpl(traitName, typeName, typeParams, methods):
+				var rMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) {
+					rMethods.push(rewriteFunc(m));
+				}
+				RDTraitImpl(traitName, typeName, typeParams, rMethods);
+			case RDConstDecl(name, ty, value, visibility):
+				var scope:Array<ScopeFrame> = [];
+				RDConstDecl(name, ty, rewriteExpr(value, scope), visibility);
+			case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
+				var scope:Array<ScopeFrame> = [];
+				RDStaticLazyLock(name, ty, rewriteExpr(init, scope), mode, harnessTestThreads);
+			case RDModDecl(name, isPublic):
+				RDModDecl(name, isPublic);
+		};
+	}
+
+	static function rewriteFields(
+		fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TField<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in fields) {
+			out.push(rewriteField(f));
+		}
+		return out;
+	}
+
+	static function rewriteField(
+		field:TField<RustStmtExt, RustExprExt, RustTyExt>
+	):TField<RustStmtExt, RustExprExt, RustTyExt> {
+		var scope:Array<ScopeFrame> = [];
+		var init = field.init == null ? null : rewriteExpr(field.init, scope);
+		return {
+			name: field.name,
+			ty: field.ty,
+			visibility: field.visibility,
+			mutability: field.mutability,
+			isStatic: field.isStatic,
+			init: init,
+			span: field.span
+		};
+	}
+
+	static function rewriteFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null) {
+			return fn;
+		}
+		var scope:Array<ScopeFrame> = [];
+		var frame = pushFrame(scope);
+		var paramCells:Array<BindingCell> = [];
+		for (p in fn.params) {
+			paramCells.push(bind(frame, p.name));
+		}
+		var body = rewriteStmtList(fn.body, scope);
+		var params:Array<TParam<RustTyExt>> = [];
+		var i = 0;
+		while (i < fn.params.length) {
+			var p = fn.params[i];
+			params.push({
+				name: p.name,
+				label: p.label,
+				ty: p.ty,
+				isMutable: paramCells[i].mutated,
+				isOptional: p.isOptional,
+				isInout: p.isInout,
+				span: p.span
+			});
+			i++;
+		}
+		popFrame(scope);
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: params,
+			retType: fn.retType,
+			body: body,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function rewriteStmtList(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		scope:Array<ScopeFrame>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var frame = pushFrame(scope);
+		var entries:Array<RewriteStmtEntry> = [];
+		for (stmt in stmts) {
+			switch (stmt) {
+				case SLocal(name, ty, mutability, init, span):
+					var rInit = init == null ? null : rewriteExpr(init, scope);
+					var cell = bind(frame, name);
+					entries.push({
+						kind: RSKLocal(name, ty, mutability, rInit, span),
+						stmt: stmt,
+						cell: cell
+					});
+				case _:
+					entries.push({
+						kind: RSKOther,
+						stmt: rewriteStmt(stmt, scope),
+						cell: null
+					});
+			}
+		}
+		popFrame(scope);
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (entry in entries) {
+			switch (entry.kind) {
+				case RSKLocal(name, ty, mutability, init, span):
+					var cell = entry.cell;
+					var newMut:TMutability = switch (mutability) {
+						case TMConst: TMConst;
+						case TMFinal: (cell != null && cell.mutated) ? TMVar : TMFinal;
+						case TMLet | TMVar: (cell != null && cell.mutated) ? TMVar : TMLet;
+					};
+					out.push(SLocal(name, ty, newMut, init, span));
+				case RSKOther:
+					out.push(entry.stmt);
+			}
+		}
+		return out;
+	}
+
+	static function rewriteStmt(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		scope:Array<ScopeFrame>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (stmt) {
+			case SLocal(name, ty, mutability, init, span):
+				var rInit = init == null ? null : rewriteExpr(init, scope);
+				SLocal(name, ty, mutability, rInit, span);
+			case SAssign(target, op, value, span):
+				markMutatedRoot(target, scope);
+				var rTarget = rewriteExpr(target, scope);
+				var rValue = rewriteExpr(value, scope);
+				SAssign(rTarget, op, rValue, span);
+			case SExpr(expr, span):
+				SExpr(rewriteExpr(expr, scope), span);
+			case SIf(cond, thenBranch, elseBranch, span):
+				var rCond = rewriteExpr(cond, scope);
+				var rThen = rewriteStmtList(thenBranch, scope);
+				var rElse = elseBranch == null ? null : rewriteStmtList(elseBranch, scope);
+				SIf(rCond, rThen, rElse, span);
+			case SWhile(cond, body, span):
+				var rCond = rewriteExpr(cond, scope);
+				var rBody = rewriteStmtList(body, scope);
+				SWhile(rCond, rBody, span);
+			case SDoWhile(body, cond, span):
+				var rBody = rewriteStmtList(body, scope);
+				var rCond = rewriteExpr(cond, scope);
+				SDoWhile(rBody, rCond, span);
+			case SForIter(itemName, iter, body, span):
+				var rIter = rewriteExpr(iter, scope);
+				var frame = pushFrame(scope);
+				bind(frame, itemName);
+				var rBody = rewriteStmtList(body, scope);
+				popFrame(scope);
+				SForIter(itemName, rIter, rBody, span);
+			case SForRange(itemName, start, end, inclusive, body, span):
+				var rStart = rewriteExpr(start, scope);
+				var rEnd = rewriteExpr(end, scope);
+				var frame = pushFrame(scope);
+				bind(frame, itemName);
+				var rBody = rewriteStmtList(body, scope);
+				popFrame(scope);
+				SForRange(itemName, rStart, rEnd, inclusive, rBody, span);
+			case SSwitch(subject, arms, defaultArm, span):
+				var rSubject = rewriteExpr(subject, scope);
+				var rArms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (arm in arms) {
+					var frame = pushFrame(scope);
+					var patCells:Array<BindingCell> = [];
+					collectPatternBindings(arm.pattern, frame, patCells);
+					var rGuard = arm.guard == null ? null : rewriteExpr(arm.guard, scope);
+					var rBody = rewriteStmtList(arm.body, scope);
+					var cursor = {idx: 0};
+					var rPat = applyPatternBindings(arm.pattern, patCells, cursor, scope);
+					popFrame(scope);
+					rArms.push({pattern: rPat, guard: rGuard, body: rBody});
+				}
+				var rDefault = defaultArm == null ? null : rewriteStmtList(defaultArm, scope);
+				SSwitch(rSubject, rArms, rDefault, span);
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+				var rTry = rewriteStmtList(tryBody, scope);
+				var frame = pushFrame(scope);
+				bind(frame, errName);
+				var rCatch = rewriteStmtList(catchBody, scope);
+				popFrame(scope);
+				var rFinally = finallyBody == null ? null : rewriteStmtList(finallyBody, scope);
+				STryCatch(rTry, errName, catchType, rCatch, rFinally, span);
+			case SReturn(value, span):
+				SReturn(value == null ? null : rewriteExpr(value, scope), span);
+			case SThrow(value, span):
+				SThrow(rewriteExpr(value, scope), span);
+			case SBreak(span):
+				SBreak(span);
+			case SContinue(span):
+				SContinue(span);
+			case SBlock(stmts, span):
+				SBlock(rewriteStmtList(stmts, scope), span);
+			case SComment(text):
+				SComment(text);
+			case SExt(ext):
+				SExt(rewriteStmtExt(ext, scope));
+		};
+	}
+
+	static function rewriteStmtExt(ext:RustStmtExt, scope:Array<ScopeFrame>):RustStmtExt {
+		return switch (ext) {
+			case RSLetElse(pattern, init, elseBody):
+				var rInit = rewriteExpr(init, scope);
+				var rElse = rewriteStmtList(elseBody, scope);
+				var frame = pushFrame(scope);
+				var patCells:Array<BindingCell> = [];
+				collectPatternBindings(pattern, frame, patCells);
+				var cursor = {idx: 0};
+				var rPat = applyPatternBindings(pattern, patCells, cursor, scope);
+				popFrame(scope);
+				RSLetElse(rPat, rInit, rElse);
+			case RSMatchArmBlock(pattern, guard, body):
+				var frame = pushFrame(scope);
+				var patCells:Array<BindingCell> = [];
+				collectPatternBindings(pattern, frame, patCells);
+				var rGuard = guard == null ? null : rewriteExpr(guard, scope);
+				var rBody = rewriteStmtList(body, scope);
+				var cursor = {idx: 0};
+				var rPat = applyPatternBindings(pattern, patCells, cursor, scope);
+				popFrame(scope);
+				RSMatchArmBlock(rPat, rGuard, rBody);
+			case RSMutAssign(target, value):
+				markMutatedRoot(target, scope);
+				RSMutAssign(rewriteExpr(target, scope), rewriteExpr(value, scope));
+			case RSLoop(body):
+				RSLoop(rewriteStmtList(body, scope));
+			case RSExprTail(expr):
+				RSExprTail(rewriteExpr(expr, scope));
+		};
+	}
+
+	static function collectPatternBindings(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		frame:ScopeFrame,
+		out:Array<BindingCell>
+	):Void {
+		switch (pat) {
+			case PWildcard | PLit(_):
+			case PBind(name, _):
+				out.push(bind(frame, name));
+			case PEnum(_, _, args):
+				for (a in args) {
+					collectPatternBindings(a, frame, out);
+				}
+			case PRecord(fields):
+				for (f in fields) {
+					collectPatternBindings(f.pattern, frame, out);
+				}
+			case POr(patterns):
+				for (p in patterns) {
+					collectPatternBindings(p, frame, out);
+				}
+		}
+	}
+
+	static function applyPatternBindings(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		cells:Array<BindingCell>,
+		cursor:{idx:Int},
+		scope:Array<ScopeFrame>
+	):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (pat) {
+			case PWildcard:
+				PWildcard;
+			case PBind(name, _):
+				var isMut = cursor.idx < cells.length ? cells[cursor.idx].mutated : false;
+				cursor.idx++;
+				PBind(name, isMut);
+			case PLit(expr):
+				PLit(rewriteExpr(expr, scope));
+			case PEnum(enumName, variantName, args):
+				var rArgs:Array<TPattern<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in args) {
+					rArgs.push(applyPatternBindings(a, cells, cursor, scope));
+				}
+				PEnum(enumName, variantName, rArgs);
+			case PRecord(fields):
+				var rFields:Array<{name:String, pattern:TPattern<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) {
+					rFields.push({
+						name: f.name,
+						pattern: applyPatternBindings(f.pattern, cells, cursor, scope)
+					});
+				}
+				PRecord(rFields);
+			case POr(patterns):
+				var rPats:Array<TPattern<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (p in patterns) {
+					rPats.push(applyPatternBindings(p, cells, cursor, scope));
+				}
+				POr(rPats);
+		};
+	}
+
+	static function rewriteExpr(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		scope:Array<ScopeFrame>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var rKind:TExprKind<RustStmtExt, RustExprExt, RustTyExt> = switch (expr.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+				expr.kind;
+			case EField(recv, name):
+				EField(rewriteExpr(recv, scope), name);
+			case EIndex(recv, index):
+				EIndex(rewriteExpr(recv, scope), rewriteExpr(index, scope));
+			case ECall(target, args):
+				var rTarget:TCallTarget<RustStmtExt, RustExprExt, RustTyExt> = switch (target) {
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
+						target;
+					case TCTMethod(recv, name):
+						if (isMutatingMethod(name)) {
+							markMutatedRoot(recv, scope);
+						}
+						TCTMethod(rewriteExpr(recv, scope), name);
+					case TCTClosure(callee):
+						TCTClosure(rewriteExpr(callee, scope));
+				};
+				ECall(rTarget, rewriteExprList(args, scope));
+			case EUnary(op, operand):
+				EUnary(op, rewriteExpr(operand, scope));
+			case EBinary(op, left, right):
+				EBinary(op, rewriteExpr(left, scope), rewriteExpr(right, scope));
+			case EArrayLit(elems):
+				EArrayLit(rewriteExprList(elems, scope));
+			case ETupleLit(elems):
+				ETupleLit(rewriteExprList(elems, scope));
+			case ERecordLit(typeName, fields):
+				var rFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) {
+					rFields.push({name: f.name, value: rewriteExpr(f.value, scope)});
+				}
+				ERecordLit(typeName, rFields);
+			case ECond(cond, thenExpr, elseExpr):
+				ECond(rewriteExpr(cond, scope), rewriteExpr(thenExpr, scope), rewriteExpr(elseExpr, scope));
+			case ECast(inner, targetType, castKind):
+				ECast(rewriteExpr(inner, scope), targetType, castKind);
+			case ELambda(params, retType, body):
+				var frame = pushFrame(scope);
+				var pCells:Array<BindingCell> = [];
+				for (p in params) {
+					pCells.push(bind(frame, p.name));
+				}
+				var rBody:TLambdaBody<RustStmtExt, RustExprExt, RustTyExt> = switch (body) {
+					case TLBExpr(bExpr):
+						TLBExpr(rewriteExpr(bExpr, scope));
+					case TLBBlock(stmts):
+						TLBBlock(rewriteStmtList(stmts, scope));
+				};
+				var rParams:Array<TParam<RustTyExt>> = [];
+				var i = 0;
+				while (i < params.length) {
+					var p = params[i];
+					rParams.push({
+						name: p.name,
+						label: p.label,
+						ty: p.ty,
+						isMutable: pCells[i].mutated,
+						isOptional: p.isOptional,
+						isInout: p.isInout,
+						span: p.span
+					});
+					i++;
+				}
+				popFrame(scope);
+				ELambda(rParams, retType, rBody);
+			case EBlockExpr(stmts, tail):
+				var frame = pushFrame(scope);
+				var rEntries:Array<RewriteStmtEntry> = [];
+				for (s in stmts) {
+					switch (s) {
+						case SLocal(name, ty, mutability, init, span):
+							var rInit = init == null ? null : rewriteExpr(init, scope);
+							var cell = bind(frame, name);
+							rEntries.push({
+								kind: RSKLocal(name, ty, mutability, rInit, span),
+								stmt: s,
+								cell: cell
+							});
+						case _:
+							rEntries.push({
+								kind: RSKOther,
+								stmt: rewriteStmt(s, scope),
+								cell: null
+							});
+					}
+				}
+				var rTail = tail == null ? null : rewriteExpr(tail, scope);
+				popFrame(scope);
+				var rStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (entry in rEntries) {
+					switch (entry.kind) {
+						case RSKLocal(name, ty, mutability, init, span):
+							var cell = entry.cell;
+							var newMut:TMutability = switch (mutability) {
+								case TMConst: TMConst;
+								case TMFinal: (cell != null && cell.mutated) ? TMVar : TMFinal;
+								case TMLet | TMVar: (cell != null && cell.mutated) ? TMVar : TMLet;
+							};
+							rStmts.push(SLocal(name, ty, newMut, init, span));
+						case RSKOther:
+							rStmts.push(entry.stmt);
+					}
+				}
+				EBlockExpr(rStmts, rTail);
+			case EExt(ext):
+				EExt(rewriteExprExt(ext, scope));
+		};
+		return {
+			kind: rKind,
+			ty: expr.ty,
+			span: expr.span
+		};
+	}
+
+	static function rewriteExprExt(ext:RustExprExt, scope:Array<ScopeFrame>):RustExprExt {
+		return switch (ext) {
+			case RERef(isMut, inner):
+				if (isMut) {
+					markMutatedRoot(inner, scope);
+				}
+				RERef(isMut, rewriteExpr(inner, scope));
+			case REDeref(inner):
+				REDeref(rewriteExpr(inner, scope));
+			case REClone(inner):
+				REClone(rewriteExpr(inner, scope));
+			case REMoveClosure(params, retType, body):
+				var frame = pushFrame(scope);
+				var pCells:Array<BindingCell> = [];
+				for (p in params) {
+					pCells.push(bind(frame, p.name));
+				}
+				var rBody = rewriteStmtList(body, scope);
+				var rParams:Array<TParam<RustTyExt>> = [];
+				var i = 0;
+				while (i < params.length) {
+					var p = params[i];
+					rParams.push({
+						name: p.name,
+						label: p.label,
+						ty: p.ty,
+						isMutable: pCells[i].mutated,
+						isOptional: p.isOptional,
+						isInout: p.isInout,
+						span: p.span
+					});
+					i++;
+				}
+				popFrame(scope);
+				REMoveClosure(rParams, retType, rBody);
+			case RETryOp(inner):
+				RETryOp(rewriteExpr(inner, scope));
+			case RERcRefCellNew(inner):
+				RERcRefCellNew(rewriteExpr(inner, scope));
+			case REBorrowCall(recv, isMut):
+				if (isMut) {
+					markMutatedRoot(recv, scope);
+				}
+				REBorrowCall(rewriteExpr(recv, scope), isMut);
+			case REVecMacro(elems):
+				REVecMacro(rewriteExprList(elems, scope));
+			case REVecWithCapacity(cap):
+				REVecWithCapacity(rewriteExpr(cap, scope));
+			case REFormatMacro(fmt, args):
+				REFormatMacro(fmt, rewriteExprList(args, scope));
+			case REMatchArm(subject, arms):
+				var rSubject = rewriteExpr(subject, scope);
+				var rArms:Array<{
+					pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+					guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+					value:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+				}> = [];
+				for (arm in arms) {
+					var frame = pushFrame(scope);
+					var patCells:Array<BindingCell> = [];
+					collectPatternBindings(arm.pat, frame, patCells);
+					var rGuard = arm.guard == null ? null : rewriteExpr(arm.guard, scope);
+					var rVal = rewriteExpr(arm.value, scope);
+					var cursor = {idx: 0};
+					var rPat = applyPatternBindings(arm.pat, patCells, cursor, scope);
+					popFrame(scope);
+					rArms.push({pat: rPat, guard: rGuard, value: rVal});
+				}
+				REMatchArm(rSubject, rArms);
+			case REIfExpr(cond, thenExpr, elseExpr):
+				REIfExpr(rewriteExpr(cond, scope), rewriteExpr(thenExpr, scope), rewriteExpr(elseExpr, scope));
+			case REStructLit(typeName, fields, spread):
+				var rFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) {
+					rFields.push({name: f.name, value: rewriteExpr(f.value, scope)});
+				}
+				var rSpread = spread == null ? null : rewriteExpr(spread, scope);
+				REStructLit(typeName, rFields, rSpread);
+			case REPathCall(segments, args):
+				REPathCall(segments, rewriteExprList(args, scope));
+			case REUnsafe(body):
+				REUnsafe(rewriteStmtList(body, scope));
+		};
+	}
+
+	static function rewriteExprList(
+		exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		scope:Array<ScopeFrame>
+	):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (e in exprs) {
+			out.push(rewriteExpr(e, scope));
+		}
+		return out;
+	}
+}

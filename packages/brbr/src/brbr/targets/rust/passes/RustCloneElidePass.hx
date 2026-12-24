@@ -1,0 +1,950 @@
+package brbr.targets.rust.passes;
+
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+
+private typedef ExprResult = {
+	expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+	live:Array<String>
+}
+
+private typedef StmtsResult = {
+	stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+	live:Array<String>
+}
+
+private typedef StmtResult = {
+	stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+	live:Array<String>
+}
+
+/**
+ * Backward-liveness REClone elision pass for the Rust Target AST.
+ *
+ * Elides REClone on:
+ *   1. Freshly constructed owned rvalue literals and constructors.
+ *   2. Owned non-reference locals at their last use within the same non-loop
+ *      scope (never inside a loop for outer variables, and never when the same
+ *      variable is read again later in the same expression).
+ */
+class RustCloneElidePass {
+	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var files = new Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>();
+		for (file in prog.files) {
+			files.push(runFile(file));
+		}
+		return {
+			target: prog.target,
+			files: files,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	public static function runFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var decls = new Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>();
+		for (decl in file.decls) {
+			decls.push(transformDecl(decl));
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: decls
+		};
+	}
+
+	public static function runStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return transformStmts(stmts, [], []).stmts;
+	}
+
+	static function transformDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DClass(s):
+				var methods = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (m in s.methods) {
+					methods.push(transformFunc(m));
+				}
+				var staticMethods = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (sm in s.staticMethods) {
+					staticMethods.push(transformFunc(sm));
+				}
+				var fields = new Array<TField<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (f in s.fields) {
+					fields.push(transformField(f));
+				}
+				var statics = new Array<TField<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (st in s.statics) {
+					statics.push(transformField(st));
+				}
+				DClass({
+					fullName: s.fullName,
+					name: s.name,
+					visibility: s.visibility,
+					isValueType: s.isValueType,
+					isDataClass: s.isDataClass,
+					isFinal: s.isFinal,
+					typeParams: s.typeParams,
+					superType: s.superType,
+					interfaces: s.interfaces,
+					ctor: s.ctor != null ? transformFunc(s.ctor) : null,
+					fields: fields,
+					methods: methods,
+					statics: statics,
+					staticMethods: staticMethods,
+					span: s.span
+				});
+			case DInterface(iface):
+				var methods = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (m in iface.methods) {
+					methods.push(transformFunc(m));
+				}
+				DInterface({
+					fullName: iface.fullName,
+					name: iface.name,
+					visibility: iface.visibility,
+					typeParams: iface.typeParams,
+					superInterfaces: iface.superInterfaces,
+					fields: iface.fields,
+					methods: methods,
+					span: iface.span
+				});
+			case DEnum(_):
+				decl;
+			case DFunc(fn):
+				DFunc(transformFunc(fn));
+			case DConst(field):
+				DConst(transformField(field));
+			case DTypeAlias(_, _, _, _, _):
+				decl;
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var newHelpers = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (h in helpers) {
+					newHelpers.push(transformFunc(h));
+				}
+				var newStaticHelpers = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (sh in staticHelpers) {
+					newStaticHelpers.push(transformFunc(sh));
+				}
+				var newCases = new Array<TTestCase<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (tc in cases) {
+					newCases.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: transformStmts(tc.body, [], []).stmts,
+						span: tc.span
+					});
+				}
+				DTestSuite(name, newHelpers, newStaticHelpers, newCases, span);
+			case DExt(ext):
+				DExt(transformDeclExt(ext));
+		};
+	}
+
+	static function transformDeclExt(ext:RustDeclExt):RustDeclExt {
+		return switch (ext) {
+			case RDAttr(attr, inner):
+				RDAttr(attr, transformDecl(inner));
+			case RDImplBlock(typeName, typeParams, methods, consts):
+				var newMethods = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (m in methods) {
+					newMethods.push(transformFunc(m));
+				}
+				var newConsts = new Array<TField<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (c in consts) {
+					newConsts.push(transformField(c));
+				}
+				RDImplBlock(typeName, typeParams, newMethods, newConsts);
+			case RDTraitImpl(traitName, typeName, typeParams, methods):
+				var newMethods = new Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (m in methods) {
+					newMethods.push(transformFunc(m));
+				}
+				RDTraitImpl(traitName, typeName, typeParams, newMethods);
+			case RDConstDecl(name, ty, value, visibility):
+				RDConstDecl(name, ty, transformExpr(value, [], []).expr, visibility);
+			case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
+				RDStaticLazyLock(name, ty, transformExpr(init, [], []).expr, mode, harnessTestThreads);
+			case RDModDecl(_, _):
+				ext;
+		};
+	}
+
+	static function transformField(
+		field:TField<RustStmtExt, RustExprExt, RustTyExt>
+	):TField<RustStmtExt, RustExprExt, RustTyExt> {
+		if (field.init == null) {
+			return field;
+		}
+		return {
+			name: field.name,
+			ty: field.ty,
+			visibility: field.visibility,
+			mutability: field.mutability,
+			isStatic: field.isStatic,
+			init: transformExpr(field.init, [], []).expr,
+			span: field.span
+		};
+	}
+
+	static function transformFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null) {
+			return fn;
+		}
+		var ownedParams = new Array<String>();
+		for (param in fn.params) {
+			if (!isBorrowedType(param.ty)) {
+				ownedParams = setAdd(ownedParams, param.name);
+			}
+		}
+		var res = transformStmts(fn.body, [], ownedParams);
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: res.stmts,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function transformStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		liveAfter:Array<String>,
+		ownedInScope:Array<String>
+	):StmtsResult {
+		var n = stmts.length;
+		if (n == 0) {
+			return {stmts: [], live: setCopy(liveAfter)};
+		}
+		// Compute owned local sets forward so each statement sees only locals
+		// declared strictly before it in the current scope.
+		var ownedBefore = new Array<Array<String>>();
+		var curOwned = setCopy(ownedInScope);
+		for (i in 0...n) {
+			ownedBefore.push(setCopy(curOwned));
+			switch (stmts[i]) {
+				case SLocal(name, ty, _, init, _):
+					if (isOwnedLocal(ty, init)) {
+						curOwned = setAdd(curOwned, name);
+					} else {
+						curOwned = setRemove(curOwned, name);
+					}
+				case _:
+			}
+		}
+		var reversed = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+		var live = setCopy(liveAfter);
+		var idx = n - 1;
+		while (idx >= 0) {
+			var res = transformStmt(stmts[idx], live, ownedBefore[idx]);
+			reversed.push(res.stmt);
+			live = res.live;
+			idx--;
+		}
+		reversed.reverse();
+		return {stmts: reversed, live: live};
+	}
+
+	static function transformStmt(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):StmtResult {
+		return switch (stmt) {
+			case SLocal(name, ty, mutability, init, span):
+				var liveWithoutLocal = setRemove(liveAfter, name);
+				if (init == null) {
+					{stmt: stmt, live: liveWithoutLocal};
+				} else {
+					var res = transformExpr(init, liveWithoutLocal, ownedScope);
+					{stmt: SLocal(name, ty, mutability, res.expr, span), live: res.live};
+				}
+			case SAssign(target, op, value, span):
+				var liveForVal = setCopy(liveAfter);
+				switch (target.kind) {
+					case EIdent(name) if (op == null):
+						liveForVal = setRemove(liveForVal, name);
+						var valRes = transformExpr(value, liveForVal, ownedScope);
+						{stmt: SAssign(target, op, valRes.expr, span), live: valRes.live};
+					case _:
+						var valRes = transformExpr(value, liveForVal, ownedScope);
+						var targetRes = transformExpr(target, valRes.live, ownedScope);
+						{stmt: SAssign(targetRes.expr, op, valRes.expr, span), live: targetRes.live};
+				}
+			case SExpr(expr, span):
+				var res = transformExpr(expr, liveAfter, ownedScope);
+				{stmt: SExpr(res.expr, span), live: res.live};
+			case SIf(cond, thenBranch, elseBranch, span):
+				var thenRes = transformStmts(thenBranch, liveAfter, ownedScope);
+				var newElse:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+				var liveElse = setCopy(liveAfter);
+				if (elseBranch != null) {
+					var elseRes = transformStmts(elseBranch, liveAfter, ownedScope);
+					newElse = elseRes.stmts;
+					liveElse = elseRes.live;
+				}
+				var afterCond = setUnion(thenRes.live, liveElse);
+				var condRes = transformExpr(cond, afterCond, ownedScope);
+				{stmt: SIf(condRes.expr, thenRes.stmts, newElse, span), live: condRes.live};
+			case SWhile(cond, body, span):
+				var loopReads = collectExprReads(cond);
+				loopReads = setUnion(loopReads, collectStmtsReads(body));
+				var liveInside = setUnion(liveAfter, loopReads);
+				var bodyRes = transformStmts(body, liveInside, []);
+				var condRes = transformExpr(cond, setUnion(liveInside, bodyRes.live), []);
+				{stmt: SWhile(condRes.expr, bodyRes.stmts, span), live: setUnion(liveInside, condRes.live)};
+			case SDoWhile(body, cond, span):
+				var loopReads = collectExprReads(cond);
+				loopReads = setUnion(loopReads, collectStmtsReads(body));
+				var liveInside = setUnion(liveAfter, loopReads);
+				var condRes = transformExpr(cond, liveInside, []);
+				var bodyRes = transformStmts(body, setUnion(liveInside, condRes.live), []);
+				{stmt: SDoWhile(bodyRes.stmts, condRes.expr, span), live: setUnion(liveInside, bodyRes.live)};
+			case SForIter(itemName, iter, body, span):
+				var bodyReads = collectStmtsReads(body);
+				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
+				var bodyRes = transformStmts(body, liveInside, []);
+				var iterRes = transformExpr(iter, setUnion(liveInside, bodyRes.live), ownedScope);
+				{stmt: SForIter(itemName, iterRes.expr, bodyRes.stmts, span), live: iterRes.live};
+			case SForRange(itemName, start, end, inclusive, body, span):
+				var bodyReads = collectStmtsReads(body);
+				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
+				var bodyRes = transformStmts(body, liveInside, []);
+				var endRes = transformExpr(end, setUnion(liveInside, bodyRes.live), ownedScope);
+				var startRes = transformExpr(start, endRes.live, ownedScope);
+				{stmt: SForRange(itemName, startRes.expr, endRes.expr, inclusive, bodyRes.stmts, span), live: startRes.live};
+			case SSwitch(subject, arms, defaultArm, span):
+				var branchLive = new Array<String>();
+				var newArms = new Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (arm in arms) {
+					var armOwned = addPatternBindings(ownedScope, arm.pattern);
+					var bodyRes = transformStmts(arm.body, liveAfter, armOwned);
+					var curLive = bodyRes.live;
+					var newGuard = arm.guard;
+					if (newGuard != null) {
+						var gRes = transformExpr(newGuard, curLive, armOwned);
+						newGuard = gRes.expr;
+						curLive = gRes.live;
+					}
+					curLive = removePatternBindings(curLive, arm.pattern);
+					branchLive = setUnion(branchLive, curLive);
+					newArms.push({pattern: arm.pattern, guard: newGuard, body: bodyRes.stmts});
+				}
+				var newDefault:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+				if (defaultArm != null) {
+					var defRes = transformStmts(defaultArm, liveAfter, ownedScope);
+					newDefault = defRes.stmts;
+					branchLive = setUnion(branchLive, defRes.live);
+				} else {
+					branchLive = setUnion(branchLive, liveAfter);
+				}
+				var subjRes = transformExpr(subject, branchLive, ownedScope);
+				{stmt: SSwitch(subjRes.expr, newArms, newDefault, span), live: subjRes.live};
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+				var finLive = setCopy(liveAfter);
+				var newFinally:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+				if (finallyBody != null) {
+					var fRes = transformStmts(finallyBody, liveAfter, ownedScope);
+					newFinally = fRes.stmts;
+					finLive = fRes.live;
+				}
+				var catchRes = transformStmts(catchBody, finLive, ownedScope);
+				var tryRes = transformStmts(tryBody, setUnion(finLive, catchRes.live), ownedScope);
+				{
+					stmt: STryCatch(tryRes.stmts, errName, catchType, catchRes.stmts, newFinally, span),
+					live: tryRes.live
+				};
+			case SReturn(value, span):
+				if (value == null) {
+					{stmt: stmt, live: []};
+				} else {
+					var res = transformExpr(value, [], ownedScope);
+					{stmt: SReturn(res.expr, span), live: res.live};
+				}
+			case SThrow(value, span):
+				var res = transformExpr(value, [], ownedScope);
+				{stmt: SThrow(res.expr, span), live: res.live};
+			case SBreak(_) | SContinue(_) | SComment(_):
+				{stmt: stmt, live: setCopy(liveAfter)};
+			case SBlock(stmts, span):
+				var res = transformStmts(stmts, liveAfter, ownedScope);
+				{stmt: SBlock(res.stmts, span), live: res.live};
+			case SExt(ext):
+				transformStmtExt(ext, liveAfter, ownedScope);
+		};
+	}
+
+	static function transformStmtExt(
+		ext:RustStmtExt,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):StmtResult {
+		return switch (ext) {
+			case RSLetElse(pattern, init, elseBody):
+				var liveWithoutBinds = removePatternBindings(liveAfter, pattern);
+				var elseRes = transformStmts(elseBody, [], ownedScope);
+				var initRes = transformExpr(init, setUnion(liveWithoutBinds, elseRes.live), ownedScope);
+				{stmt: SExt(RSLetElse(pattern, initRes.expr, elseRes.stmts)), live: initRes.live};
+			case RSMatchArmBlock(pattern, guard, body):
+				var armOwned = addPatternBindings(ownedScope, pattern);
+				var bodyRes = transformStmts(body, liveAfter, armOwned);
+				var curLive = bodyRes.live;
+				var newGuard = guard;
+				if (newGuard != null) {
+					var gRes = transformExpr(newGuard, curLive, armOwned);
+					newGuard = gRes.expr;
+					curLive = gRes.live;
+				}
+				curLive = removePatternBindings(curLive, pattern);
+				{stmt: SExt(RSMatchArmBlock(pattern, newGuard, bodyRes.stmts)), live: curLive};
+			case RSMutAssign(target, value):
+				var valRes = transformExpr(value, liveAfter, ownedScope);
+				var targetRes = transformExpr(target, valRes.live, ownedScope);
+				{stmt: SExt(RSMutAssign(targetRes.expr, valRes.expr)), live: targetRes.live};
+			case RSLoop(body):
+				var loopReads = collectStmtsReads(body);
+				var liveInside = setUnion(liveAfter, loopReads);
+				var bodyRes = transformStmts(body, liveInside, []);
+				{stmt: SExt(RSLoop(bodyRes.stmts)), live: setUnion(liveInside, bodyRes.live)};
+			case RSExprTail(expr):
+				var res = transformExpr(expr, liveAfter, ownedScope);
+				{stmt: SExt(RSExprTail(res.expr)), live: res.live};
+		};
+	}
+
+	static function transformExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):ExprResult {
+		return switch (e.kind) {
+			case ELit(_):
+				{expr: e, live: setCopy(liveAfter)};
+			case EIdent(name):
+				{expr: e, live: setAdd(liveAfter, name)};
+			case EQualifiedIdent(_, _):
+				{expr: e, live: setCopy(liveAfter)};
+			case EField(recv, name):
+				var r = transformExpr(recv, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EField(r.expr, name), e.ty, e.span), live: r.live};
+			case EIndex(recv, index):
+				var ir = transformExpr(index, liveAfter, ownedScope);
+				var rr = transformExpr(recv, ir.live, ownedScope);
+				{expr: CoreAst.mkExpr(EIndex(rr.expr, ir.expr), e.ty, e.span), live: rr.live};
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, "clone") if (args.length == 0):
+						if (isFreshRvalue(recv)) {
+							return transformExpr(recv, liveAfter, ownedScope);
+						}
+						switch (recv.kind) {
+							case EIdent(name):
+								var canElide = setContains(ownedScope, name) && !setContains(liveAfter, name);
+								var newLive = setAdd(liveAfter, name);
+								if (canElide) {
+									return {expr: recv, live: newLive};
+								} else {
+									return {expr: e, live: newLive};
+								}
+							case _:
+								var r = transformExpr(recv, liveAfter, ownedScope);
+								return {expr: CoreAst.mkExpr(ECall(TCTMethod(r.expr, "clone"), []), e.ty, e.span), live: r.live};
+						}
+					case _:
+				}
+				var argsRes = transformExprArrayBackward(args, liveAfter, ownedScope);
+				var tRes = transformCallTarget(target, argsRes.live, ownedScope);
+				{expr: CoreAst.mkExpr(ECall(tRes.target, argsRes.exprs), e.ty, e.span), live: tRes.live};
+			case EUnary(op, operand):
+				var r = transformExpr(operand, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EUnary(op, r.expr), e.ty, e.span), live: r.live};
+			case EBinary(op, left, right):
+				var rr = transformExpr(right, liveAfter, ownedScope);
+				var lr = transformExpr(left, rr.live, ownedScope);
+				{expr: CoreAst.mkExpr(EBinary(op, lr.expr, rr.expr), e.ty, e.span), live: lr.live};
+			case EArrayLit(elems):
+				var r = transformExprArrayBackward(elems, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EArrayLit(r.exprs), e.ty, e.span), live: r.live};
+			case ETupleLit(elems):
+				var r = transformExprArrayBackward(elems, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(ETupleLit(r.exprs), e.ty, e.span), live: r.live};
+			case ERecordLit(typeName, fields):
+				var curLive = setCopy(liveAfter);
+				var rev = new Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>();
+				var i = fields.length - 1;
+				while (i >= 0) {
+					var f = fields[i];
+					var fr = transformExpr(f.value, curLive, ownedScope);
+					rev.push({name: f.name, value: fr.expr});
+					curLive = fr.live;
+					i--;
+				}
+				rev.reverse();
+				{expr: CoreAst.mkExpr(ERecordLit(typeName, rev), e.ty, e.span), live: curLive};
+			case ECond(cond, thenExpr, elseExpr):
+				var tr = transformExpr(thenExpr, liveAfter, ownedScope);
+				var er = transformExpr(elseExpr, liveAfter, ownedScope);
+				var cr = transformExpr(cond, setUnion(tr.live, er.live), ownedScope);
+				{expr: CoreAst.mkExpr(ECond(cr.expr, tr.expr, er.expr), e.ty, e.span), live: cr.live};
+			case ECast(expr, targetType, castKind):
+				var r = transformExpr(expr, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(ECast(r.expr, targetType, castKind), e.ty, e.span), live: r.live};
+			case ELambda(params, retType, body):
+				var reads = switch (body) {
+					case TLBExpr(bExpr): collectExprReads(bExpr);
+					case TLBBlock(bStmts): collectStmtsReads(bStmts);
+				};
+				for (p in params) {
+					reads = setRemove(reads, p.name);
+				}
+				var newBody:TLambdaBody<RustStmtExt, RustExprExt, RustTyExt> = switch (body) {
+					case TLBExpr(bExpr): TLBExpr(transformExpr(bExpr, [], []).expr);
+					case TLBBlock(bStmts): TLBBlock(transformStmts(bStmts, [], []).stmts);
+				};
+				{expr: CoreAst.mkExpr(ELambda(params, retType, newBody), e.ty, e.span), live: setUnion(liveAfter, reads)};
+			case EBlockExpr(stmts, tail):
+				var tailLive = setCopy(liveAfter);
+				var newTail = tail;
+				if (newTail != null) {
+					var tr = transformExpr(newTail, tailLive, ownedScope);
+					newTail = tr.expr;
+					tailLive = tr.live;
+				}
+				var sr = transformStmts(stmts, tailLive, ownedScope);
+				{expr: CoreAst.mkExpr(EBlockExpr(sr.stmts, newTail), e.ty, e.span), live: sr.live};
+			case EExt(ext):
+				transformExprExt(e, ext, liveAfter, ownedScope);
+		};
+	}
+
+	static function transformExprExt(
+		outer:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		ext:RustExprExt,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):ExprResult {
+		return switch (ext) {
+			case REClone(inner):
+				if (isFreshRvalue(inner)) {
+					return transformExpr(inner, liveAfter, ownedScope);
+				}
+				switch (inner.kind) {
+					case EIdent(name):
+						var canElide = setContains(ownedScope, name) && !setContains(liveAfter, name);
+						var newLive = setAdd(liveAfter, name);
+						if (canElide) {
+							{expr: inner, live: newLive};
+						} else {
+							{expr: outer, live: newLive};
+						}
+					case _:
+						var r = transformExpr(inner, liveAfter, ownedScope);
+						{expr: CoreAst.mkExpr(EExt(REClone(r.expr)), outer.ty, outer.span), live: r.live};
+				}
+			case RERef(isMut, inner):
+				var r = transformExpr(inner, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(RERef(isMut, r.expr)), outer.ty, outer.span), live: r.live};
+			case REDeref(inner):
+				var r = transformExpr(inner, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REDeref(r.expr)), outer.ty, outer.span), live: r.live};
+			case REMoveClosure(params, retType, body):
+				var reads = collectStmtsReads(body);
+				for (p in params) {
+					reads = setRemove(reads, p.name);
+				}
+				var newBody = transformStmts(body, [], []).stmts;
+				{
+					expr: CoreAst.mkExpr(EExt(REMoveClosure(params, retType, newBody)), outer.ty, outer.span),
+					live: setUnion(liveAfter, reads)
+				};
+			case RETryOp(inner):
+				var r = transformExpr(inner, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(RETryOp(r.expr)), outer.ty, outer.span), live: r.live};
+			case RERcRefCellNew(inner):
+				var r = transformExpr(inner, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(RERcRefCellNew(r.expr)), outer.ty, outer.span), live: r.live};
+			case REBorrowCall(recv, isMut):
+				var r = transformExpr(recv, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REBorrowCall(r.expr, isMut)), outer.ty, outer.span), live: r.live};
+			case REVecMacro(elems):
+				var r = transformExprArrayBackward(elems, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REVecMacro(r.exprs)), outer.ty, outer.span), live: r.live};
+			case REVecWithCapacity(cap):
+				var r = transformExpr(cap, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REVecWithCapacity(r.expr)), outer.ty, outer.span), live: r.live};
+			case REFormatMacro(fmt, args):
+				var r = transformExprArrayBackward(args, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REFormatMacro(fmt, r.exprs)), outer.ty, outer.span), live: r.live};
+			case REMatchArm(subject, arms):
+				var branchLive = new Array<String>();
+				var newArms = new Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>();
+				for (arm in arms) {
+					var armOwned = addPatternBindings(ownedScope, arm.pat);
+					var vRes = transformExpr(arm.value, liveAfter, armOwned);
+					var curLive = vRes.live;
+					var newGuard = arm.guard;
+					if (newGuard != null) {
+						var gRes = transformExpr(newGuard, curLive, armOwned);
+						newGuard = gRes.expr;
+						curLive = gRes.live;
+					}
+					curLive = removePatternBindings(curLive, arm.pat);
+					branchLive = setUnion(branchLive, curLive);
+					newArms.push({pat: arm.pat, guard: newGuard, value: vRes.expr});
+				}
+				var subjRes = transformExpr(subject, branchLive, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REMatchArm(subjRes.expr, newArms)), outer.ty, outer.span), live: subjRes.live};
+			case REIfExpr(cond, thenExpr, elseExpr):
+				var tr = transformExpr(thenExpr, liveAfter, ownedScope);
+				var er = transformExpr(elseExpr, liveAfter, ownedScope);
+				var cr = transformExpr(cond, setUnion(tr.live, er.live), ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REIfExpr(cr.expr, tr.expr, er.expr)), outer.ty, outer.span), live: cr.live};
+			case REStructLit(typeName, fields, spread):
+				var curLive = setCopy(liveAfter);
+				var newSpread = spread;
+				if (newSpread != null) {
+					var sr = transformExpr(newSpread, curLive, ownedScope);
+					newSpread = sr.expr;
+					curLive = sr.live;
+				}
+				var rev = new Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>();
+				var i = fields.length - 1;
+				while (i >= 0) {
+					var f = fields[i];
+					var fr = transformExpr(f.value, curLive, ownedScope);
+					rev.push({name: f.name, value: fr.expr});
+					curLive = fr.live;
+					i--;
+				}
+				rev.reverse();
+				{expr: CoreAst.mkExpr(EExt(REStructLit(typeName, rev, newSpread)), outer.ty, outer.span), live: curLive};
+			case REPathCall(segments, args):
+				var r = transformExprArrayBackward(args, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REPathCall(segments, r.exprs)), outer.ty, outer.span), live: r.live};
+			case REUnsafe(body):
+				var r = transformStmts(body, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REUnsafe(r.stmts)), outer.ty, outer.span), live: r.live};
+		};
+	}
+
+	static function transformCallTarget(
+		target:TCallTarget<RustStmtExt, RustExprExt, RustTyExt>,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):{target:TCallTarget<RustStmtExt, RustExprExt, RustTyExt>, live:Array<String>} {
+		return switch (target) {
+			case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
+				{target: target, live: setCopy(liveAfter)};
+			case TCTMethod(recv, name):
+				var r = transformExpr(recv, liveAfter, ownedScope);
+				{target: TCTMethod(r.expr, name), live: r.live};
+			case TCTClosure(callee):
+				var r = transformExpr(callee, liveAfter, ownedScope);
+				{target: TCTClosure(r.expr), live: r.live};
+		};
+	}
+
+	static function transformExprArrayBackward(
+		exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		liveAfter:Array<String>,
+		ownedScope:Array<String>
+	):{exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, live:Array<String>} {
+		var curLive = setCopy(liveAfter);
+		var rev = new Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>();
+		var i = exprs.length - 1;
+		while (i >= 0) {
+			var r = transformExpr(exprs[i], curLive, ownedScope);
+			rev.push(r.expr);
+			curLive = r.live;
+			i--;
+		}
+		rev.reverse();
+		return {exprs: rev, live: curLive};
+	}
+
+	static function isOwnedLocal(
+		ty:Null<TType<RustTyExt>>,
+		init:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>
+	):Bool {
+		if (ty != null) {
+			return !isBorrowedType(ty);
+		}
+		if (init != null) {
+			return switch (init.kind) {
+				case EExt(RERef(_, _)) | EExt(REBorrowCall(_, _)): false;
+				case _: true;
+			};
+		}
+		return false;
+	}
+
+	static function isBorrowedType(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, _)) | TTyExt(RTSlice(_, _)): true;
+			case _: false;
+		};
+	}
+
+	static function isFreshRvalue(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EArrayLit(_) | ETupleLit(_) | ERecordLit(_, _): true;
+			case EExt(REStructLit(_, _, _)) | EExt(REVecMacro(_)) | EExt(REVecWithCapacity(_)): true;
+			case _: false;
+		};
+	}
+
+	static function collectStmtsReads(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Array<String> {
+		var reads = new Array<String>();
+		for (s in stmts) {
+			reads = setUnion(reads, collectStmtReads(s));
+		}
+		return reads;
+	}
+
+	static function collectStmtReads(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init != null ? collectExprReads(init) : [];
+			case SAssign(target, _, value, _): setUnion(collectExprReads(target), collectExprReads(value));
+			case SExpr(expr, _): collectExprReads(expr);
+			case SIf(cond, thenBranch, elseBranch, _):
+				var r = setUnion(collectExprReads(cond), collectStmtsReads(thenBranch));
+				elseBranch != null ? setUnion(r, collectStmtsReads(elseBranch)) : r;
+			case SWhile(cond, body, _): setUnion(collectExprReads(cond), collectStmtsReads(body));
+			case SDoWhile(body, cond, _): setUnion(collectStmtsReads(body), collectExprReads(cond));
+			case SForIter(_, iter, body, _): setUnion(collectExprReads(iter), collectStmtsReads(body));
+			case SForRange(_, start, end, _, body, _):
+				setUnion(setUnion(collectExprReads(start), collectExprReads(end)), collectStmtsReads(body));
+			case SSwitch(subject, arms, defaultArm, _):
+				var r = collectExprReads(subject);
+				for (arm in arms) {
+					if (arm.guard != null) {
+						r = setUnion(r, collectExprReads(arm.guard));
+					}
+					r = setUnion(r, collectStmtsReads(arm.body));
+				}
+				defaultArm != null ? setUnion(r, collectStmtsReads(defaultArm)) : r;
+			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+				var r = setUnion(collectStmtsReads(tryBody), collectStmtsReads(catchBody));
+				finallyBody != null ? setUnion(r, collectStmtsReads(finallyBody)) : r;
+			case SReturn(value, _): value != null ? collectExprReads(value) : [];
+			case SThrow(value, _): collectExprReads(value);
+			case SBreak(_) | SContinue(_) | SComment(_): [];
+			case SBlock(stmts, _): collectStmtsReads(stmts);
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, elseBody): setUnion(collectExprReads(init), collectStmtsReads(elseBody));
+					case RSMatchArmBlock(_, guard, body):
+						var r = collectStmtsReads(body);
+						guard != null ? setUnion(r, collectExprReads(guard)) : r;
+					case RSMutAssign(target, value): setUnion(collectExprReads(target), collectExprReads(value));
+					case RSLoop(body): collectStmtsReads(body);
+					case RSExprTail(expr): collectExprReads(expr);
+				};
+		};
+	}
+
+	static function collectExprReads(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
+		return switch (e.kind) {
+			case ELit(_) | EQualifiedIdent(_, _): [];
+			case EIdent(name): [name];
+			case EField(recv, _): collectExprReads(recv);
+			case EIndex(recv, index): setUnion(collectExprReads(recv), collectExprReads(index));
+			case ECall(target, args):
+				var r = switch (target) {
+					case TCTMethod(recv, _): collectExprReads(recv);
+					case TCTClosure(callee): collectExprReads(callee);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): [];
+				};
+				for (a in args) {
+					r = setUnion(r, collectExprReads(a));
+				}
+				r;
+			case EUnary(_, operand): collectExprReads(operand);
+			case EBinary(_, left, right): setUnion(collectExprReads(left), collectExprReads(right));
+			case EArrayLit(elems) | ETupleLit(elems):
+				var r = new Array<String>();
+				for (el in elems) {
+					r = setUnion(r, collectExprReads(el));
+				}
+				r;
+			case ERecordLit(_, fields):
+				var r = new Array<String>();
+				for (f in fields) {
+					r = setUnion(r, collectExprReads(f.value));
+				}
+				r;
+			case ECond(cond, thenExpr, elseExpr):
+				setUnion(collectExprReads(cond), setUnion(collectExprReads(thenExpr), collectExprReads(elseExpr)));
+			case ECast(expr, _, _): collectExprReads(expr);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(bExpr): collectExprReads(bExpr);
+					case TLBBlock(bStmts): collectStmtsReads(bStmts);
+				};
+			case EBlockExpr(stmts, tail):
+				var r = collectStmtsReads(stmts);
+				tail != null ? setUnion(r, collectExprReads(tail)) : r;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
+						| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REVecWithCapacity(inner):
+						collectExprReads(inner);
+					case REMoveClosure(_, _, body): collectStmtsReads(body);
+					case REVecMacro(elems):
+						var r = new Array<String>();
+						for (el in elems) {
+							r = setUnion(r, collectExprReads(el));
+						}
+						r;
+					case REFormatMacro(_, args) | REPathCall(_, args):
+						var r = new Array<String>();
+						for (a in args) {
+							r = setUnion(r, collectExprReads(a));
+						}
+						r;
+					case REMatchArm(subject, arms):
+						var r = collectExprReads(subject);
+						for (arm in arms) {
+							if (arm.guard != null) {
+								r = setUnion(r, collectExprReads(arm.guard));
+							}
+							r = setUnion(r, collectExprReads(arm.value));
+						}
+						r;
+					case REIfExpr(cond, thenExpr, elseExpr):
+						setUnion(collectExprReads(cond), setUnion(collectExprReads(thenExpr), collectExprReads(elseExpr)));
+					case REStructLit(_, fields, spread):
+						var r = spread != null ? collectExprReads(spread) : [];
+						for (f in fields) {
+							r = setUnion(r, collectExprReads(f.value));
+						}
+						r;
+					case REUnsafe(body): collectStmtsReads(body);
+				};
+		};
+	}
+
+	static function addPatternBindings(
+		base:Array<String>,
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>
+	):Array<String> {
+		return switch (pat) {
+			case PWildcard | PLit(_): setCopy(base);
+			case PBind(name, _): setAdd(base, name);
+			case PEnum(_, _, args):
+				var cur = setCopy(base);
+				for (a in args) {
+					cur = addPatternBindings(cur, a);
+				}
+				cur;
+			case PRecord(fields):
+				var cur = setCopy(base);
+				for (f in fields) {
+					cur = addPatternBindings(cur, f.pattern);
+				}
+				cur;
+			case POr(patterns):
+				var cur = setCopy(base);
+				for (p in patterns) {
+					cur = addPatternBindings(cur, p);
+				}
+				cur;
+		};
+	}
+
+	static function removePatternBindings(
+		base:Array<String>,
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>
+	):Array<String> {
+		return switch (pat) {
+			case PWildcard | PLit(_): setCopy(base);
+			case PBind(name, _): setRemove(base, name);
+			case PEnum(_, _, args):
+				var cur = setCopy(base);
+				for (a in args) {
+					cur = removePatternBindings(cur, a);
+				}
+				cur;
+			case PRecord(fields):
+				var cur = setCopy(base);
+				for (f in fields) {
+					cur = removePatternBindings(cur, f.pattern);
+				}
+				cur;
+			case POr(patterns):
+				var cur = setCopy(base);
+				for (p in patterns) {
+					cur = removePatternBindings(cur, p);
+				}
+				cur;
+		};
+	}
+
+	static function setCopy(s:Array<String>):Array<String> {
+		var out = new Array<String>();
+		for (item in s) {
+			out.push(item);
+		}
+		return out;
+	}
+
+	static function setContains(s:Array<String>, name:String):Bool {
+		for (item in s) {
+			if (item == name) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function setAdd(s:Array<String>, name:String):Array<String> {
+		if (setContains(s, name)) {
+			return setCopy(s);
+		}
+		var out = setCopy(s);
+		out.push(name);
+		return out;
+	}
+
+	static function setRemove(s:Array<String>, name:String):Array<String> {
+		var out = new Array<String>();
+		for (item in s) {
+			if (item != name) {
+				out.push(item);
+			}
+		}
+		return out;
+	}
+
+	static function setUnion(a:Array<String>, b:Array<String>):Array<String> {
+		var out = setCopy(a);
+		for (item in b) {
+			if (!setContains(out, item)) {
+				out.push(item);
+			}
+		}
+		return out;
+	}
+}

@@ -842,7 +842,30 @@ class RustCompiler {
 		raw = StringTools.replace(raw, RustSymbols.MAIN_PREFIX, "crate::");
 		raw = StringTools.replace(raw, RustSymbols.TEST_PREFIX, "crate::");
 		raw = StringTools.replace(raw, RustSymbols.SUPPORT_PREFIX, "crate::");
-		return ParenFold.strip(raw);
+		return raw;
+	}
+
+	public static function emitProgramViaTast(
+		view:IrView,
+		ownership:brbr.pipeline.SymbolOwnershipTable,
+		plan:brbr.pipeline.EmitPlan
+	):brbr.tast.CoreAst.TProgram<
+		brbr.targets.rust.ast.RustExt.RustDeclExt,
+		brbr.targets.rust.ast.RustExt.RustStmtExt,
+		brbr.targets.rust.ast.RustExt.RustExprExt,
+		brbr.targets.rust.ast.RustExt.RustTyExt
+	> {
+		var lowered = brbr.targets.rust.lower.RustAstPipeline.lowerProgram(view, ownership, plan);
+		return brbr.targets.rust.lower.RustAstPipeline.optimizeProgram(lowered);
+	}
+
+	public static function emitModuleViaTast(
+		mod:bir.IrModule,
+		view:IrView,
+		ownership:brbr.pipeline.SymbolOwnershipTable,
+		plan:brbr.pipeline.EmitPlan
+	):String {
+		return brbr.targets.rust.lower.RustAstPipeline.emitModuleToString(mod, view, ownership, plan);
 	}
 
 	static function writeUStringShim(sink:EmitSink, emitted:Array<String>):Void {

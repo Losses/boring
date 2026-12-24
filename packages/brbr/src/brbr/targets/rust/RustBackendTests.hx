@@ -28,7 +28,7 @@ import brbr.pipeline.EmitSink;
  * Comprehensive unit + E2E emission test suite for `brbr.targets.rust`.
  *
  * Covers types, shapes, zero-`as` conversions, ownership/liveness/place-borrow,
- * DeadInitializerMatchFusion, LoopCounterGuard, ParenFold, decls, expressions,
+ * DeadInitializerMatchFusion, LoopCounterGuard, RustAstPipeline, decls, expressions,
  * enums/match, handles, std.Result, and full RustCompiler crate emission.
  */
 class RustBackendTests {
@@ -48,7 +48,7 @@ class RustBackendTests {
 		testTypes();
 		testShapes();
 		testConversions();
-		testParenFold();
+		testRustAstPipeline();
 		testDeadInitializerMatchFusion();
 		testLoopCounterGuard();
 		testImportsAndNaming();
@@ -80,6 +80,7 @@ class RustBackendTests {
 		testAnonVecProjectionSkipsArrayDeclAndUnwrapsOption();
 		testNullEqualityExpectErrAndEqualsFloat();
 		testCopyEnumPayloadDeref();
+		testGenericRecordTypedefAndIndirectCycleBoxing();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -293,9 +294,114 @@ class RustBackendTests {
 		assert(contains(f2u, "match f64::from(f)") && !contains(f2u, " as "), "floatToU32 saturating match");
 	}
 
-	static function testParenFold():Void {
-		assert(ParenFold.strip("((x))") == "(x)", "ParenFold peels doubled parens");
-		assert(ParenFold.strip("a + b") == "a + b", "ParenFold leaves bare expr unchanged");
+	static function testRustAstPipeline():Void {
+		var sp:bir.IrAst.IrSpan = {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+		var fnBody = mkExpr(EBlock([
+			mkExpr(EVar(mkVar(1, "acc", TInt(32), false), mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+			mkExpr(EVar(mkVar(2, "ro", TInt(32), true), mkExpr(EConst(ICInt(42)), TInt(32))), TVoid),
+			mkExpr(EReturn(mkExpr(EBinOp(bir.IrAst.IrBinOp.BOAdd, mkExpr(ELocal(mkVar(1, "acc", TInt(32), false)), TInt(32)), mkExpr(ELocal(mkVar(2, "ro", TInt(32), true)), TInt(32))), TInt(32))), TVoid)
+		]), TInt(32));
+		var itemsVar = mkVar(3, "items", TClass("Array", [TInt(32)]), false);
+		var sVar = mkVar(4, "s", TString, false);
+		var ownedVar = mkVar(5, "owned", TString, false);
+		var vecBody = mkExpr(EBlock([
+			mkExpr(EVar(itemsVar, mkExpr(EArrayDecl([]), TClass("Array", [TInt(32)]))), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(itemsVar), itemsVar.ty), "push", false), TError), [mkExpr(EConst(ICInt(1)), TInt(32))]), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(itemsVar), itemsVar.ty), "push", false), TError), [mkExpr(EConst(ICInt(2)), TInt(32))]), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(itemsVar), itemsVar.ty), "push", false), TError), [mkExpr(EConst(ICInt(3)), TInt(32))]), TVoid),
+			mkExpr(EVar(ownedVar, mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(sVar), TString), "clone", false), TError), []), TString)), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(itemsVar), itemsVar.ty)), TVoid)
+		]), TClass("Array", [TInt(32)]));
+		var mod:bir.IrModule = {
+			name: "pipe_demo",
+			filePath: "pipe_demo.hx",
+			fileIdx: 0,
+			imports: [],
+			dataTables: [],
+			decls: [
+				IDClass({
+					typeId: 10,
+					fullName: "pipe_demo.Calc",
+					pack: ["pipe_demo"],
+					name: "Calc",
+					classKind: CKNormal,
+					reprRole: RRPlainClass,
+					metaFlags: 0,
+					capFlags: 0,
+					meta: [],
+					typeParams: [],
+					superClass: null,
+					interfaces: [],
+					ctor: null,
+					fields: [],
+					statics: [{
+						name: "sum",
+						meta: [],
+						isPublic: true,
+						isStatic: true,
+						isFinal: false,
+						isInline: false,
+						isOverride: false,
+						isExtern: false,
+						ty: TFn([], TInt(32)),
+						kind: IFKMethod({args: [], retTy: TInt(32), body: fnBody, span: sp}),
+						init: null,
+						declOrder: 0,
+						span: sp
+					}, {
+						name: "buildVec",
+						meta: [],
+						isPublic: true,
+						isStatic: true,
+						isFinal: false,
+						isInline: false,
+						isOverride: false,
+						isExtern: false,
+						ty: TFn([{name: "s", ty: TString, isOptional: false}], TClass("Array", [TInt(32)])),
+						kind: IFKMethod({args: [sVar], retTy: TClass("Array", [TInt(32)]), body: vecBody, span: sp}),
+						init: null,
+						declOrder: 1,
+						span: sp
+					}, {
+						name: "MAX_ITEMS",
+						meta: [],
+						isPublic: true,
+						isStatic: true,
+						isFinal: true,
+						isInline: false,
+						isOverride: false,
+						isExtern: false,
+						ty: TInt(32),
+						kind: IFKVar(false, false),
+						init: mkExpr(EConst(ICInt(64)), TInt(32)),
+						declOrder: 2,
+						span: sp
+					}],
+					declOrder: 0,
+					span: sp
+				})
+			],
+			span: sp
+		};
+		var prog = emptyProgram();
+		prog.modules.push(mod);
+		var view = new IrView(prog);
+		var ownership = brbr.pipeline.SymbolOwnershipTable.buildFromIrView(view, brbr.tast.CoreAst.TTarget.TTRust);
+		var planBuilder = new brbr.pipeline.EmitPlan.EmitPlanBuilder(brbr.tast.CoreAst.TTarget.TTRust, "out", null, false);
+		planBuilder.addModule("pipe_demo", false, "src/pipe_demo.rs");
+		var plan = planBuilder.build();
+		var tastProg = RustCompiler.emitProgramViaTast(view, ownership, plan);
+		assert(tastProg.files.length == 1, "RustAstPipeline emits 1 file");
+		var rustSrc = brbr.targets.rust.ast.RustPrinterDecl.printFile(tastProg.files[0]);
+		assert(contains(rustSrc, "pub struct Calc"), "RustAstPipeline emits struct Calc");
+		assert(contains(rustSrc, "fn sum()"), "RustAstPipeline emits fn sum");
+		assert(contains(rustSrc, "let acc: i32 = 0;"), "RustMutInferPass keeps read-only acc immutable");
+		assert(contains(rustSrc, "let ro: i32 = 42;"), "RustMutInferPass clears spurious mut on ro");
+		assert(contains(rustSrc, "let mut items: Vec<i32> = Vec::with_capacity(3);"), "RustMutInferPass + RustVecOptPass emit let mut items with Vec::with_capacity(3): " + rustSrc);
+		assert(contains(rustSrc, "let owned: String = s;") && !contains(rustSrc, "s.clone()"), "RustCloneElidePass elides last-use s.clone(): " + rustSrc);
+		assert(contains(rustSrc, "pub const CALC_MAX_ITEMS: i32 = 64;"), "RustStaticConstHoistPass emits pub const CALC_MAX_ITEMS: " + rustSrc);
+		var directSrc = RustCompiler.emitModuleViaTast(mod, view, ownership, plan);
+		assert(directSrc == rustSrc, "emitModuleViaTast matches full pipeline output");
 	}
 
 	static function testDeadInitializerMatchFusion():Void {
@@ -1786,5 +1892,218 @@ class RustBackendTests {
 		var paramOut = expr.rawExpression(mkExpr(EEnumParameter(mkExpr(ELocal(ev), errTy), "demo.CodeErr", "Code", 0), TInt(32)));
 		assert(contains(paramOut, "*__p0") && !contains(paramOut, "__p0.clone()"), "Copy enum payload dereferences *__p0 instead of clone(): " + paramOut);
 		assert(paramOut.indexOf(".unwrap(") < 0 && paramOut.indexOf(".expect(") < 0, "EEnumParameter avoids unwrap/expect");
+	}
+
+	static function testGenericRecordTypedefAndIndirectCycleBoxing():Void {
+		var tpS:bir.IrTypes.IrTypeParamInfo = {name: "S", ownerId: 2001, constraints: []};
+		var tpE:bir.IrTypes.IrTypeParamInfo = {name: "E", ownerId: 2001, constraints: []};
+		var tpT:bir.IrTypes.IrTypeParamInfo = {name: "T", ownerId: 2001, constraints: []};
+		var tParamS = TParam(tpS);
+		var tParamE = TParam(tpE);
+		var tParamT = TParam(tpT);
+
+		var tExprKindRef = TEnum("demo.TExprKind", [tParamS, tParamE, tParamT]);
+		var tExprAnon = TAnon(2001, [
+			{name: "kind", ty: tExprKindRef, isOptional: false, isFinal: false},
+			{name: "tag", ty: TInt(32), isOptional: false, isFinal: false}
+		]);
+		var tExprTypedef:IrTypedefDecl = {
+			typeId: 2001,
+			fullName: "demo.TExpr",
+			pack: ["demo"],
+			name: "TExpr",
+			meta: [],
+			metaFlags: 0,
+			typeParams: [tpS, tpE, tpT],
+			target: tExprAnon,
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var tExprGenericRef = TTypedef(2001, "demo.TExpr", [tParamS, tParamE, tParamT], tExprAnon);
+
+		var tExprKindDecl:IrEnumDecl = {
+			typeId: 2002,
+			fullName: "demo.TExprKind",
+			pack: ["demo"],
+			name: "TExprKind",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [tpS, tpE, tpT],
+			ctors: [
+				{
+					name: "ELit",
+					index: 0,
+					args: [mkVar(2010, "ty", tParamT)],
+					ty: tExprKindRef,
+					declOrder: 0,
+					span: span(0, 1)
+				},
+				{
+					name: "EStmt",
+					index: 1,
+					args: [mkVar(2015, "stmt", tParamS)],
+					ty: tExprKindRef,
+					declOrder: 1,
+					span: span(0, 1)
+				},
+				{
+					name: "EBin",
+					index: 2,
+					args: [mkVar(2011, "l", tExprGenericRef), mkVar(2012, "r", tExprGenericRef)],
+					ty: tExprKindRef,
+					declOrder: 2,
+					span: span(0, 1)
+				},
+				{
+					name: "ESelf",
+					index: 3,
+					args: [mkVar(2013, "next", tExprKindRef)],
+					ty: tExprKindRef,
+					declOrder: 3,
+					span: span(0, 1)
+				},
+				{
+					name: "EExt",
+					index: 4,
+					args: [mkVar(2014, "ext", tParamE)],
+					ty: tExprKindRef,
+					declOrder: 4,
+					span: span(0, 1)
+				}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var rustStmtExtDecl:IrEnumDecl = {
+			typeId: 2003,
+			fullName: "demo.RustStmtExt",
+			pack: ["demo"],
+			name: "RustStmtExt",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [{name: "RSNone", index: 0, args: [], ty: TEnum("demo.RustStmtExt", []), declOrder: 0, span: span(0, 1)}],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var rustTyExtDecl:IrEnumDecl = {
+			typeId: 2004,
+			fullName: "demo.RustTyExt",
+			pack: ["demo"],
+			name: "RustTyExt",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [{name: "RTNone", index: 0, args: [], ty: TEnum("demo.RustTyExt", []), declOrder: 0, span: span(0, 1)}],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var tExprConcreteRef = TTypedef(2001, "demo.TExpr", [TEnum("demo.RustStmtExt", []), TEnum("demo.RustExprExt", []), TEnum("demo.RustTyExt", [])], tExprAnon);
+		var rustExprExtDecl:IrEnumDecl = {
+			typeId: 2005,
+			fullName: "demo.RustExprExt",
+			pack: ["demo"],
+			name: "RustExprExt",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "RETryOp",
+					index: 0,
+					args: [mkVar(2020, "inner", tExprConcreteRef)],
+					ty: TEnum("demo.RustExprExt", []),
+					declOrder: 0,
+					span: span(0, 1)
+				}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var tExprNonCyclicRef = TTypedef(2001, "demo.TExpr", [TEnum("demo.RustStmtExt", []), TInt(32), TEnum("demo.RustTyExt", [])], tExprAnon);
+		var nonCyclicHolderDecl:IrEnumDecl = {
+			typeId: 2006,
+			fullName: "demo.NonCyclicHolder",
+			pack: ["demo"],
+			name: "NonCyclicHolder",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{
+					name: "Wrap",
+					index: 0,
+					args: [mkVar(2021, "expr", tExprNonCyclicRef)],
+					ty: TEnum("demo.NonCyclicHolder", []),
+					declOrder: 0,
+					span: span(0, 1)
+				}
+			],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+
+		var prog = emptyProgram([
+			mkMod("demo.TExpr", [IDTypedef(tExprTypedef)]),
+			mkMod("demo.TExprKind", [IDEnum(tExprKindDecl)]),
+			mkMod("demo.RustStmtExt", [IDEnum(rustStmtExtDecl)]),
+			mkMod("demo.RustTyExt", [IDEnum(rustTyExtDecl)]),
+			mkMod("demo.RustExprExt", [IDEnum(rustExprExtDecl)]),
+			mkMod("demo.NonCyclicHolder", [IDEnum(nonCyclicHolderDecl)])
+		]);
+		var view = new IrView(prog);
+		var ctx = mkCtx();
+		var state = new RustEmissionState();
+		var decl = new RustDecl("demo.AstTest", view, ctx, state);
+		var expr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
+		decl.setExprHooks(expr.hooks());
+
+		// 1. Generic 3-param record typedef emits struct TExpr<S, E, T>
+		var tdOut = decl.typedefDecl(tExprTypedef);
+		assert(tdOut != null && contains(tdOut, "pub struct TExpr<S, E, T>"), "generic typedef emits struct TExpr<S, E, T>: " + (tdOut != null ? tdOut : "null"));
+		assert(tdOut != null && contains(tdOut, "#[derive(Debug"), "generic typedef derives Debug: " + (tdOut != null ? tdOut : "null"));
+		assert(tdOut != null && contains(tdOut, "pub kind: TExprKind<S, E, T>"), "generic typedef field preserves <S, E, T>: " + (tdOut != null ? tdOut : "null"));
+		assert(tdOut != null && tdOut.indexOf(".unwrap(") < 0 && tdOut.indexOf(".expect(") < 0, "generic typedef avoids unwrap/expect");
+
+		// 2. Generic 3-param enum mutually recursive with TExpr<S, E, T> boxes with Rc preserving <S, E, T>
+		var ekOut = decl.enumDecl(tExprKindDecl);
+		assert(contains(ekOut, "pub enum TExprKind<S, E, T>"), "generic enum header emitted: " + ekOut);
+		assert(contains(ekOut, "l: std::rc::Rc<TExpr<S, E, T>>"), "mutual typedef field boxed with generic args: " + ekOut);
+		assert(contains(ekOut, "next: std::rc::Rc<TExprKind<S, E, T>>"), "self-recursive generic enum ctor preserves <S, E, T>: " + ekOut);
+		assert(contains(ekOut, "ext: E"), "non-cyclic type param ext stays unboxed: " + ekOut);
+		assert(contains(ekOut, "compare_t_expr_kind::<S, E, T>"), "recursive generic compare_t_expr_kind emits turbofish: " + ekOut);
+		assert(contains(ekOut, "Self::to_string(self)") && !contains(ekOut, "self.to_string()"), "Display::fmt uses Self::to_string(self): " + ekOut);
+
+		// 3. Concrete dialect enum instantiating TExpr<RustStmtExt, RustExprExt, RustTyExt> breaks indirect cycle through EExt(E)
+		var reOut = decl.enumDecl(rustExprExtDecl);
+		assert(contains(reOut, "inner: std::rc::Rc<TExpr<RustStmtExt, RustExprExt, RustTyExt>>"), "indirect cycle through EExt(E) boxed: " + reOut);
+		assert(!contains(reOut, "_ => 0,"), "single-variant enum compare omits unreachable _ => 0: " + reOut);
+
+		// 4. Cache key includes type args: non-cyclic TExpr<RustStmtExt, i32, RustTyExt> stays unboxed
+		var ncOut = decl.enumDecl(nonCyclicHolderDecl);
+		assert(contains(ncOut, "expr: TExpr<RustStmtExt, i32, RustTyExt>") && !contains(ncOut, "std::rc::Rc<TExpr<RustStmtExt, i32, RustTyExt>>"), "non-cyclic instantiation stays unboxed: " + ncOut);
+
+		// 5. RustExpr construction and EEnumParameter match stay consistent with std::rc::Rc
+		var localExpr = mkVar(2030, "innerExpr", tExprConcreteRef);
+		var reCtorOut = expr.rawExpression(mkExpr(ECall(
+			mkExpr(EField(mkExpr(ETypeExpr("demo.RustExprExt"), TError), "RETryOp", true), TError),
+			[mkExpr(ELocal(localExpr), tExprConcreteRef)]
+		), TEnum("demo.RustExprExt", [])));
+		assert(contains(reCtorOut, "std::rc::Rc::new("), "indirectly boxed enum ctor wraps with std::rc::Rc::new: " + reCtorOut);
+
+		var localRe = mkVar(2031, "re", TEnum("demo.RustExprExt", []));
+		var reParamOut = expr.rawExpression(mkExpr(EEnumParameter(mkExpr(ELocal(localRe), TEnum("demo.RustExprExt", [])), "demo.RustExprExt", "RETryOp", 0), tExprConcreteRef));
+		assert(contains(reParamOut, "(**__p0).clone()"), "indirectly boxed enum param unwraps with (**__p0).clone(): " + reParamOut);
 	}
 }
