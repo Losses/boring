@@ -28,6 +28,12 @@ private typedef ExportedSymbol = {
 	isValue:Bool
 }
 
+private typedef StaticMethodOwner = {
+	className:String,
+	moduleName:String,
+	pkgName:String
+}
+
 private typedef SymbolIndex = {
 	all:Array<ExportedSymbol>,
 	byFullName:StringMap<ExportedSymbol>,
@@ -70,6 +76,7 @@ class TsAstPipeline {
 		"i32ToFloat",
 		"FPHelper",
 		"Int64",
+		"boringToString",
 		"formatFloatRuntime",
 		"readUnit",
 		"StringBuf",
@@ -85,7 +92,10 @@ class TsAstPipeline {
 		"compareSortedInts",
 		"compareSortedStrings",
 		"compareSortedKeys",
+		"compareStrings",
+		"mapBuilder",
 		"boringSha256",
+		"SortedMap",
 		"SortedMapTable",
 		"SortedMapTableBuilder",
 		"SortedSetTable",
@@ -222,9 +232,11 @@ class TsAstPipeline {
 		if (helperSyms.length > symbols.all.length) {
 			symbols = indexSymbols(helperSyms);
 		}
+		var staticOwners = collectStaticMethodOwners(files);
 		var fi = 0;
 		while (fi < files.length) {
-			files[fi] = attachImportsWithIndex(files[fi], symbols, plan, runtimeRelPath);
+			var qualified = qualifyStaticCallsInFile(files[fi], staticOwners, symbols);
+			files[fi] = attachImportsWithIndex(qualified, symbols, plan, runtimeRelPath);
 			fi = fi + 1;
 		}
 		return {
@@ -1307,5 +1319,582 @@ class TsAstPipeline {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+
+	static function collectStaticMethodOwners(
+		files:Array<TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>>
+	):StringMap<Array<StaticMethodOwner>> {
+		var owners = new StringMap<Array<StaticMethodOwner>>();
+		var fi = 0;
+		while (fi < files.length) {
+			var f = files[fi];
+			var pkgName = packageOfModule(f.moduleName);
+			var di = 0;
+			while (di < f.decls.length) {
+				collectStaticMethodOwnersFromDecl(f.decls[di], f.moduleName, pkgName, owners);
+				di = di + 1;
+			}
+			fi = fi + 1;
+		}
+		return owners;
+	}
+
+	static function collectStaticMethodOwnersFromDecl(
+		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		moduleName:String,
+		pkgName:String,
+		owners:StringMap<Array<StaticMethodOwner>>
+	):Void {
+		switch (decl) {
+			case DExt(TDExportModifier(_, inner)):
+				collectStaticMethodOwnersFromDecl(inner, moduleName, pkgName, owners);
+			case DClass(c):
+				var mi = 0;
+				while (mi < c.staticMethods.length) {
+					var m = c.staticMethods[mi];
+					var entry:StaticMethodOwner = {
+						className: c.name,
+						moduleName: moduleName,
+						pkgName: pkgName
+					};
+					var bucket = owners.get(m.name);
+					if (bucket == null) {
+						owners.set(m.name, [entry]);
+					} else {
+						bucket.push(entry);
+					}
+					mi = mi + 1;
+				}
+			case _:
+		}
+	}
+
+	static function resolveStaticOwner(
+		name:String,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		localScope:StringMap<Int>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):Null<StaticMethodOwner> {
+		if (name.length == 0
+			|| localDecls.exists(name)
+			|| localScope.exists(name)
+			|| isTsBuiltin(name)
+			|| isRuntimeValue(name)
+			|| isRuntimeType(name)
+			|| symbols.byShortName.exists(name)) {
+			return null;
+		}
+		var bucket = staticOwners.get(name);
+		if (bucket == null || bucket.length == 0) {
+			return null;
+		}
+		if (bucket.length == 1) {
+			var only = bucket[0];
+			if (only.moduleName != selfModule && localDecls.exists(only.className)) {
+				return null;
+			}
+			return only;
+		}
+		var sameModMatch:Null<StaticMethodOwner> = null;
+		var sameModCount = 0;
+		var samePkgMatch:Null<StaticMethodOwner> = null;
+		var samePkgCount = 0;
+		var i = 0;
+		while (i < bucket.length) {
+			var o = bucket[i];
+			if (o.moduleName == selfModule) {
+				sameModMatch = o;
+				sameModCount = sameModCount + 1;
+			}
+			if (o.pkgName == selfPkg) {
+				samePkgMatch = o;
+				samePkgCount = samePkgCount + 1;
+			}
+			i = i + 1;
+		}
+		if (sameModCount == 1 && sameModMatch != null) {
+			return sameModMatch;
+		}
+		if (samePkgCount == 1 && samePkgMatch != null) {
+			if (samePkgMatch.moduleName != selfModule && localDecls.exists(samePkgMatch.className)) {
+				return null;
+			}
+			return samePkgMatch;
+		}
+		return null;
+	}
+
+	static function scopePush(scope:StringMap<Int>, name:String):Void {
+		if (name.length == 0) {
+			return;
+		}
+		var prev = scope.get(name);
+		scope.set(name, prev == null ? 1 : prev + 1);
+	}
+
+	static function scopePop(scope:StringMap<Int>, name:String):Void {
+		if (name.length == 0) {
+			return;
+		}
+		var prev = scope.get(name);
+		if (prev == null || prev <= 1) {
+			scope.remove(name);
+		} else {
+			scope.set(name, prev - 1);
+		}
+	}
+
+	static function qualifyStaticCallsInFile(
+		file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		var localDecls = new StringMap<Bool>();
+		var di = 0;
+		while (di < file.decls.length) {
+			collectLocalDeclNames(file.decls[di], localDecls);
+			di = di + 1;
+		}
+		var selfPkg = packageOfModule(file.moduleName);
+		var newDecls:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
+		di = 0;
+		while (di < file.decls.length) {
+			newDecls.push(qualifyDecl(file.decls[di], file.moduleName, selfPkg, localDecls, staticOwners, symbols));
+			di = di + 1;
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: newDecls
+		};
+	}
+
+	static function qualifyDecl(
+		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (decl) {
+			case DClass(c):
+				var newStatics:Array<TField<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (f in c.statics) {
+					var init = f.init != null ? qualifyExpr(f.init, selfModule, selfPkg, localDecls, new StringMap<Int>(), staticOwners, symbols) : null;
+					newStatics.push({name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: init, span: f.span});
+				}
+				var newFields:Array<TField<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (f in c.fields) {
+					var init = f.init != null ? qualifyExpr(f.init, selfModule, selfPkg, localDecls, new StringMap<Int>(), staticOwners, symbols) : null;
+					newFields.push({name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: init, span: f.span});
+				}
+				var newCtor = c.ctor != null ? qualifyFunc(c.ctor, selfModule, selfPkg, localDecls, staticOwners, symbols) : null;
+				var newStaticMethods:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (m in c.staticMethods) {
+					newStaticMethods.push(qualifyFunc(m, selfModule, selfPkg, localDecls, staticOwners, symbols));
+				}
+				var newMethods:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (m in c.methods) {
+					newMethods.push(qualifyFunc(m, selfModule, selfPkg, localDecls, staticOwners, symbols));
+				}
+				DClass({
+					fullName: c.fullName,
+					name: c.name,
+					visibility: c.visibility,
+					isValueType: c.isValueType,
+					isDataClass: c.isDataClass,
+					isFinal: c.isFinal,
+					typeParams: c.typeParams,
+					superType: c.superType,
+					interfaces: c.interfaces,
+					ctor: newCtor,
+					fields: newFields,
+					methods: newMethods,
+					statics: newStatics,
+					staticMethods: newStaticMethods,
+					span: c.span
+				});
+			case DFunc(fn):
+				DFunc(qualifyFunc(fn, selfModule, selfPkg, localDecls, staticOwners, symbols));
+			case DConst(f):
+				var init = f.init != null ? qualifyExpr(f.init, selfModule, selfPkg, localDecls, new StringMap<Int>(), staticOwners, symbols) : null;
+				DConst({name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: init, span: f.span});
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var newStaticHelpers:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (h in staticHelpers) {
+					newStaticHelpers.push(qualifyFunc(h, selfModule, selfPkg, localDecls, staticOwners, symbols));
+				}
+				var newHelpers:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (h in helpers) {
+					newHelpers.push(qualifyFunc(h, selfModule, selfPkg, localDecls, staticOwners, symbols));
+				}
+				var newCases:Array<TTestCase<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (tc in cases) {
+					newCases.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: qualifyStmtList(tc.body, selfModule, selfPkg, localDecls, new StringMap<Int>(), staticOwners, symbols),
+						span: tc.span
+					});
+				}
+				DTestSuite(name, newHelpers, newStaticHelpers, newCases, span);
+			case DExt(TDExportModifier(kind, inner)):
+				DExt(TDExportModifier(kind, qualifyDecl(inner, selfModule, selfPkg, localDecls, staticOwners, symbols)));
+			case _:
+				decl;
+		};
+	}
+
+	static function qualifyFunc(
+		fn:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):TFunc<TsStmtExt, TsExprExt, TsTyExt> {
+		var scope = new StringMap<Int>();
+		for (p in fn.params) {
+			scopePush(scope, p.name);
+		}
+		var newBody = fn.body != null ? qualifyStmtList(fn.body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: newBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function qualifyStmtList(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		scope:StringMap<Int>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var pushed:Array<String> = [];
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			out.push(qualifyStmt(s, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+			switch (s) {
+				case SLocal(name, _, _, _, _):
+					scopePush(scope, name);
+					pushed.push(name);
+				case SExt(TSConstDestruct(names, _)):
+					for (n in names) {
+						scopePush(scope, n);
+						pushed.push(n);
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		var pi = pushed.length - 1;
+		while (pi >= 0) {
+			scopePop(scope, pushed[pi]);
+			pi = pi - 1;
+		}
+		return out;
+	}
+
+	static function qualifyStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		scope:StringMap<Int>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (stmt) {
+			case SLocal(name, ty, isMutable, init, pos):
+				var newInit = init != null ? qualifyExpr(init, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+				SLocal(name, ty, isMutable, newInit, pos);
+			case SAssign(target, op, value, pos):
+				SAssign(
+					qualifyExpr(target, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					op,
+					qualifyExpr(value, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					pos
+				);
+			case SExpr(expr, pos):
+				SExpr(qualifyExpr(expr, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), pos);
+			case SIf(cond, thenBranch, elseBranch, pos):
+				SIf(
+					qualifyExpr(cond, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyStmtList(thenBranch, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					elseBranch != null ? qualifyStmtList(elseBranch, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null,
+					pos
+				);
+			case SWhile(cond, body, pos):
+				SWhile(
+					qualifyExpr(cond, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyStmtList(body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					pos
+				);
+			case SDoWhile(body, cond, pos):
+				SDoWhile(
+					qualifyStmtList(body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyExpr(cond, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					pos
+				);
+			case SForIter(binding, iter, body, pos):
+				var newIter = qualifyExpr(iter, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePush(scope, binding);
+				var newBody = qualifyStmtList(body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePop(scope, binding);
+				SForIter(binding, newIter, newBody, pos);
+			case SForRange(binding, start, end, inclusive, body, pos):
+				var newStart = qualifyExpr(start, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				var newEnd = qualifyExpr(end, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePush(scope, binding);
+				var newBody = qualifyStmtList(body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePop(scope, binding);
+				SForRange(binding, newStart, newEnd, inclusive, newBody, pos);
+			case SSwitch(subject, arms, defaultArm, pos):
+				var newSubject = qualifyExpr(subject, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				var newArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (arm in arms) {
+					newArms.push({
+						pattern: arm.pattern,
+						guard: arm.guard != null ? qualifyExpr(arm.guard, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null,
+						body: qualifyStmtList(arm.body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+					});
+				}
+				var newDefault = defaultArm != null ? qualifyStmtList(defaultArm, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+				SSwitch(newSubject, newArms, newDefault, pos);
+			case STryCatch(tryBody, catchName, catchType, catchBody, finallyBody, pos):
+				var newTry = qualifyStmtList(tryBody, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePush(scope, catchName);
+				var newCatch = qualifyStmtList(catchBody, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				scopePop(scope, catchName);
+				var newFinally = finallyBody != null ? qualifyStmtList(finallyBody, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+				STryCatch(newTry, catchName, catchType, newCatch, newFinally, pos);
+			case SReturn(value, pos):
+				SReturn(value != null ? qualifyExpr(value, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null, pos);
+			case SThrow(value, pos):
+				SThrow(qualifyExpr(value, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), pos);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				stmt;
+			case SBlock(stmts, pos):
+				SBlock(qualifyStmtList(stmts, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), pos);
+			case SExt(ext):
+				switch (ext) {
+					case TSConstDestruct(names, init):
+						SExt(TSConstDestruct(names, qualifyExpr(init, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TSTaggedUnionSwitch(subject, disc, cases, defaultBody):
+						var newSubject = qualifyExpr(subject, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+						var newCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+						for (c in cases) {
+							var cBody = qualifyStmtList(c.body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+							newCases.push({tag: c.tag, body: cBody});
+						}
+						var newDefault = defaultBody != null ? qualifyStmtList(defaultBody, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+						SExt(TSTaggedUnionSwitch(newSubject, disc, newCases, newDefault));
+					case TSForOf(binding, iter, body):
+						var newIter = qualifyExpr(iter, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+						scopePush(scope, binding);
+						var newBody = qualifyStmtList(body, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+						scopePop(scope, binding);
+						SExt(TSForOf(binding, newIter, newBody));
+					case TSStringBufReturnThread(bufName, callExpr):
+						SExt(TSStringBufReturnThread(bufName, qualifyExpr(callExpr, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TSLabeledLoop(label, loop):
+						SExt(TSLabeledLoop(label, qualifyStmt(loop, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TSLabeledBreak(_):
+						stmt;
+				}
+		};
+	}
+
+	static function qualifyExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		selfModule:String,
+		selfPkg:String,
+		localDecls:StringMap<Bool>,
+		scope:StringMap<Int>,
+		staticOwners:StringMap<Array<StaticMethodOwner>>,
+		symbols:SymbolIndex
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var newKind:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (expr.kind) {
+			case ELit(_):
+				expr.kind;
+			case EIdent(name):
+				var owner = resolveStaticOwner(name, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+				owner != null ? EQualifiedIdent(owner.className, name) : expr.kind;
+			case EQualifiedIdent(_, _):
+				expr.kind;
+			case EField(recv, name):
+				EField(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), name);
+			case EIndex(recv, index):
+				EIndex(
+					qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyExpr(index, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+				);
+			case ECall(target, args):
+				var newTarget:TCallTarget<TsStmtExt, TsExprExt, TsTyExt> = switch (target) {
+					case TCTFreeFunc(name, targs):
+						var owner = resolveStaticOwner(name, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+						owner != null ? TCTStaticMethod(owner.className, name) : TCTFreeFunc(name, targs);
+					case TCTMethod(recv, mName):
+						TCTMethod(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), mName);
+					case TCTStaticMethod(_, _):
+						target;
+					case TCTClosure(callee):
+						TCTClosure(qualifyExpr(callee, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+					case TCTNew(_, _):
+						target;
+				};
+				var newArgs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (a in args) {
+					newArgs.push(qualifyExpr(a, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+				}
+				ECall(newTarget, newArgs);
+			case EUnary(op, operand):
+				EUnary(op, qualifyExpr(operand, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+			case EBinary(op, left, right):
+				EBinary(
+					op,
+					qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyExpr(right, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+				);
+			case EArrayLit(elems):
+				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (el in elems) {
+					ne.push(qualifyExpr(el, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+				}
+				EArrayLit(ne);
+			case ETupleLit(elems):
+				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (el in elems) {
+					ne.push(qualifyExpr(el, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+				}
+				ETupleLit(ne);
+			case ERecordLit(typeName, fields):
+				var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>}> = [];
+				for (f in fields) {
+					nf.push({
+						name: f.name,
+						value: qualifyExpr(f.value, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+					});
+				}
+				ERecordLit(typeName, nf);
+			case ECond(cond, thenExpr, elseExpr):
+				ECond(
+					qualifyExpr(cond, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyExpr(thenExpr, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+					qualifyExpr(elseExpr, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+				);
+			case ECast(inner, targetType, castKind):
+				ECast(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), targetType, castKind);
+			case ELambda(params, retType, body):
+				for (p in params) {
+					scopePush(scope, p.name);
+				}
+				var newBody:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt> = switch (body) {
+					case TLBExpr(e):
+						TLBExpr(qualifyExpr(e, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+					case TLBBlock(stmts):
+						TLBBlock(qualifyStmtList(stmts, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+				};
+				for (p in params) {
+					scopePop(scope, p.name);
+				}
+				ELambda(params, retType, newBody);
+			case EBlockExpr(stmts, tail):
+				var pushed:Array<String> = [];
+				var ns:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (s in stmts) {
+					ns.push(qualifyStmt(s, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+					switch (s) {
+						case SLocal(n, _, _, _, _):
+							scopePush(scope, n);
+							pushed.push(n);
+						case SExt(TSConstDestruct(names, _)):
+							for (n in names) {
+								scopePush(scope, n);
+								pushed.push(n);
+							}
+						case _:
+					}
+				}
+				var newTail = tail != null ? qualifyExpr(tail, selfModule, selfPkg, localDecls, scope, staticOwners, symbols) : null;
+				var pi = pushed.length - 1;
+				while (pi >= 0) {
+					scopePop(scope, pushed[pi]);
+					pi = pi - 1;
+				}
+				EBlockExpr(ns, newTail);
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(inner):
+						EExt(TENonNullAssert(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TETypeof(inner):
+						EExt(TETypeof(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TEMathFround(inner):
+						EExt(TEMathFround(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TEInstanceOf(left, right):
+						EExt(TEInstanceOf(
+							qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+							qualifyExpr(right, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+						));
+					case TEInlineObjectLit(fields):
+						var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
+						for (f in fields) {
+							nf.push({
+								name: f.name,
+								value: qualifyExpr(f.value, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+								isShorthand: f.isShorthand
+							});
+						}
+						EExt(TEInlineObjectLit(nf));
+					case TERuntimeHelperCall(hName, args):
+						var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (a in args) {
+							na.push(qualifyExpr(a, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+						}
+						EExt(TERuntimeHelperCall(hName, na));
+					case TEOptionalChain(recv, path):
+						EExt(TEOptionalChain(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), path));
+					case TENullishCoalesce(left, right):
+						EExt(TENullishCoalesce(
+							qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+							qualifyExpr(right, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)
+						));
+					case TEStrictEq(left, right, negated):
+						EExt(TEStrictEq(
+							qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+							qualifyExpr(right, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),
+							negated
+						));
+					case TETemplateLit(parts, exprs):
+						var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (e in exprs) {
+							ne.push(qualifyExpr(e, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
+						}
+						EExt(TETemplateLit(parts, ne));
+				}
+		};
+		return {kind: newKind, ty: expr.ty, span: expr.span};
 	}
 }

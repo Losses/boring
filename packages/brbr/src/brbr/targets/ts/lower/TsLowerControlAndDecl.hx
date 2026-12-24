@@ -263,7 +263,7 @@ class TsLowerControlAndDecl {
 			DExt(TDExportModifier(false, DClass(structDecl)))
 		];
 		if (structDecl.isDataClass && isDataClassComparable(cls, ctx.view)) {
-			var cmpDecl = buildDataClassComparator(cls.name, cls.fields);
+			var cmpDecl = buildDataClassComparator(cls.name, cls.fields, ctx.view);
 			if (cmpDecl != null) {
 				out.push(cmpDecl);
 			}
@@ -297,15 +297,19 @@ class TsLowerControlAndDecl {
 				isIrTypeComparable(inner, view, visited);
 			case TTypedef(_, _, _, target):
 				isIrTypeComparable(target, view, visited);
-			case TAbstract(fn, _, underlying):
+			case TAbstract(fn, params, underlying):
 				if (fn == "String" || fn == "Int" || fn == "Float" || fn == "Bool" || fn == "UInt") {
 					true;
+				} else if ((fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1) {
+					isIrTypeComparable(params[0], view, visited);
 				} else {
 					isIrTypeComparable(underlying, view, visited);
 				}
-			case TClass(fn, _):
+			case TClass(fn, params):
 				if (fn == "String" || fn == "std.String") {
 					true;
+				} else if ((fn == "Array" || fn == "std.Array" || fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1) {
+					isIrTypeComparable(params[0], view, visited);
 				} else if (containsString(visited, fn)) {
 					false;
 				} else {
@@ -357,10 +361,12 @@ class TsLowerControlAndDecl {
 
 	static function buildDataClassComparator(
 		className:String,
-		fields:Array<IrField>
+		fields:Array<IrField>,
+		view:IrView
 	):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
 		var lines:Array<String> = [];
 		var nanCounter = {n: 0};
+		var auxCounter = {n: 0};
 		lines.push("export function compare" + className + "(a: " + className + ", b: " + className + "): number {");
 		var i = 0;
 		while (i < fields.length) {
@@ -371,7 +377,7 @@ class TsLowerControlAndDecl {
 			}
 			switch (f.kind) {
 				case IFKVar(_, _):
-					var cmpLines = comparatorLinesForField(f.name, f.ty, nanCounter);
+					var cmpLines = comparatorLinesForField("a." + f.name, "b." + f.name, f.ty, view, nanCounter, [], auxCounter);
 					for (l in cmpLines) {
 						lines.push("  " + l);
 					}
@@ -384,9 +390,16 @@ class TsLowerControlAndDecl {
 		return DExt(TDRuntimeHelperDecl("compare:" + className, lines.join("\n")));
 	}
 
-	static function comparatorLinesForField(fieldName:String, ty:IrType, nanCounter:{n:Int}):Array<String> {
-		var aF = "a." + fieldName;
-		var bF = "b." + fieldName;
+	static function comparatorLinesForField(
+		aF:String,
+		bF:String,
+		ty:IrType,
+		view:IrView,
+		nanCounter:{n:Int},
+		visited:Array<String>,
+		?auxCounter:Null<{n:Int}>
+	):Array<String> {
+		var aux = auxCounter != null ? auxCounter : nanCounter;
 		return switch (ty) {
 			case TInt(_):
 				["if (" + aF + " !== " + bF + ") return " + aF + " - " + bF + ";"];
@@ -403,22 +416,89 @@ class TsLowerControlAndDecl {
 				];
 			case TString:
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
-			case TClass(fn, _) if (fn == "String"):
+			case TClass(fn, _) if (fn == "String" || fn == "std.String"):
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
-			case TNull(inner):
-				var innerLines = comparatorLinesForField(fieldName, inner, nanCounter);
+			case TEnum(_, _):
+				["if (" + aF + ".tag !== " + bF + ".tag) return " + aF + ".tag < " + bF + ".tag ? -1 : 1;"];
+			case TClass(fn, params) if ((fn == "Array" || fn == "std.Array" || fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1):
+				var idx = "_i" + aux.n;
+				var len = "_l" + aux.n;
+				aux.n = aux.n + 1;
+				var elemLines = comparatorLinesForField(aF + "[" + idx + "]", bF + "[" + idx + "]", params[0], view, nanCounter, visited, aux);
 				var out:Array<String> = [
-					"if (" + aF + " !== " + bF + ") {",
-					"  if (" + aF + " == null) return -1;",
-					"  if (" + bF + " == null) return 1;"
+					"const " + len + " = Math.min(" + aF + ".length, " + bF + ".length);",
+					"for (let " + idx + " = 0; " + idx + " < " + len + "; " + idx + " += 1) {"
 				];
-				for (l in innerLines) {
+				for (l in elemLines) {
 					out.push("  " + l);
 				}
 				out.push("}");
+				out.push("if (" + aF + ".length !== " + bF + ".length) return " + aF + ".length - " + bF + ".length;");
 				out;
+			case TClass(fn, _) if (!containsString(visited, fn)):
+				var nested = view.getClass(fn);
+				if (nested != null && IrTypeUtil.hasFlag(nested.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+					var nextVisited = visited.copy();
+					nextVisited.push(fn);
+					var out:Array<String> = [];
+					var ni = 0;
+					while (ni < nested.fields.length) {
+						var nf = nested.fields[ni];
+						if (!nf.isExtern && !nf.isStatic) {
+							switch (nf.kind) {
+								case IFKVar(_, _):
+									var nestedLines = comparatorLinesForField(aF + "." + nf.name, bF + "." + nf.name, nf.ty, view, nanCounter, nextVisited, aux);
+									for (l in nestedLines) {
+										out.push(l);
+									}
+								case IFKMethod(_):
+							}
+						}
+						ni = ni + 1;
+					}
+					out;
+				} else {
+					["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
+				}
+			case TAbstract(_, _, underlying):
+				comparatorLinesForField(aF, bF, underlying, view, nanCounter, visited, aux);
+			case TNull(inner):
+				var isScalarInner = switch (inner) {
+					case TInt(_) | TFloat(_) | TBool | TString: true;
+					case TClass(fn, _) if (fn == "String" || fn == "std.String"): true;
+					case _: false;
+				};
+				if (isScalarInner) {
+					var innerLines = comparatorLinesForField(aF, bF, inner, view, nanCounter, visited, aux);
+					var out:Array<String> = [
+						"if (" + aF + " !== " + bF + ") {",
+						"  if (" + aF + " == null) return -1;",
+						"  if (" + bF + " == null) return 1;"
+					];
+					for (l in innerLines) {
+						out.push("  " + l);
+					}
+					out.push("}");
+					out;
+				} else {
+					var va = "_va" + aux.n;
+					var vb = "_vb" + aux.n;
+					aux.n = aux.n + 1;
+					var innerLines = comparatorLinesForField(va, vb, inner, view, nanCounter, visited, aux);
+					var out:Array<String> = [
+						"const " + va + " = " + aF + ", " + vb + " = " + bF + ";",
+						"if (" + va + " !== " + vb + ") {",
+						"  if (" + va + " == null) return -1;",
+						"  if (" + vb + " == null) return 1;"
+					];
+					for (l in innerLines) {
+						out.push("  " + l);
+					}
+					out.push("}");
+					out;
+				}
 			case TTypedef(_, _, _, target):
-				comparatorLinesForField(fieldName, target, nanCounter);
+				comparatorLinesForField(aF, bF, target, view, nanCounter, visited, aux);
 			case _:
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 		};
@@ -677,7 +757,7 @@ class TsLowerControlAndDecl {
 					var fi = 0;
 					while (fi < fields.length) {
 						var fl = fields[fi];
-						var cmpLines = comparatorLinesForField(fl.name, fl.ty, nanCounter);
+						var cmpLines = comparatorLinesForField("a." + fl.name, "b." + fl.name, fl.ty, ctx.view, nanCounter, []);
 						for (l in cmpLines) {
 							lines.push("  " + l);
 						}

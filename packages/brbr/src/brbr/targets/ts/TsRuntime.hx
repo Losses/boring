@@ -38,6 +38,45 @@ export function i32ToFloat(bits: number): number {
   return FLOAT_SCRATCH.getFloat32(0);
 }
 
+export function boringToString(v: unknown): string {
+  if (v === null) return "null";
+  if (v === undefined) return "undefined";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
+  if (typeof v === "object") {
+    const obj = v as Record<string, unknown>;
+    const tagKey = "tag" in obj && typeof obj["tag"] === "string"
+      ? "tag"
+      : ("kind" in obj && typeof obj["kind"] === "string" ? "kind" : null);
+    if (tagKey !== null) {
+      const tag = obj[tagKey] as string;
+      const keys = Object.keys(obj);
+      const payloadKeys: string[] = [];
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        if (k !== undefined && k !== tagKey) payloadKeys.push(k);
+      }
+      if (payloadKeys.length === 0) return tag;
+      let out = tag + "(";
+      for (let i = 0; i < payloadKeys.length; i += 1) {
+        if (i > 0) out += ",";
+        const pk = payloadKeys[i];
+        out += boringToString(pk !== undefined ? obj[pk] : undefined);
+      }
+      return out + ")";
+    }
+    if (Array.isArray(v)) {
+      let out = "[";
+      for (let i = 0; i < v.length; i += 1) {
+        if (i > 0) out += ",";
+        out += boringToString(v[i]);
+      }
+      return out + "]";
+    }
+  }
+  return String(v);
+}
+
 export const FPHelper = {
   doubleToI64(value: number): bigint {
     DOUBLE_SCRATCH.setFloat64(0, value);
@@ -710,9 +749,9 @@ export function boringSha256(data: Uint8Array): Uint8Array {
     **/
     public static final SORTED_TABLE_SOURCE = '
 export class SortedMapTable<K, V> {
-  private readonly keys: K[];
-  private readonly values: V[];
-  private readonly compare: SortedTableCompare<K>;
+  protected readonly keys: K[];
+  protected readonly values: V[];
+  protected readonly compare: SortedTableCompare<K>;
 
   constructor(keys: K[], values: V[], compare: SortedTableCompare<K> = compareSortedKeys) {
     this.keys = keys;
@@ -780,6 +819,39 @@ export class SortedMapTable<K, V> {
     }
     return -1;
   }
+}
+
+export class SortedMap<K, V> extends SortedMapTable<K, V> {
+  constructor(keys: K[] = [], values: V[] = [], compare: SortedTableCompare<K> = compareSortedKeys) {
+    super(keys, values, compare);
+  }
+
+  public set(key: K, value: V): void {
+    let low = 0;
+    let high = this.keys.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const order = this.compare(this.keys[mid] as K, key);
+      if (order < 0) {
+        low = mid + 1;
+      } else if (order > 0) {
+        high = mid;
+      } else {
+        this.values[mid] = value;
+        return;
+      }
+    }
+    this.keys.splice(low, 0, key);
+    this.values.splice(low, 0, value);
+  }
+}
+
+export function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function mapBuilder<K, V>(compare: SortedTableCompare<K> = compareSortedKeys): SortedMapTableBuilder<K, V> {
+  return new SortedMapTableBuilder<K, V>([], [], compare);
 }
 
 export class SortedMapTableBuilder<K, V> {
@@ -1136,17 +1208,20 @@ export class Test {
     if (typeof v === "object") {
       const obj = v as Record<string, unknown>;
       const keys = Object.keys(obj);
-      if ("kind" in obj && typeof obj["kind"] === "string") {
-        const kind = obj["kind"] as string;
+      const tagKey = "tag" in obj && typeof obj["tag"] === "string"
+        ? "tag"
+        : ("kind" in obj && typeof obj["kind"] === "string" ? "kind" : null);
+      if (tagKey !== null) {
+        const tag = obj[tagKey] as string;
         const payloadKeys: string[] = [];
         for (let i = 0, len = keys.length; i < len; i += 1) {
           const k = keys[i];
-          if (k !== undefined && k !== "kind") payloadKeys.push(k);
+          if (k !== undefined && k !== tagKey) payloadKeys.push(k);
         }
         if (payloadKeys.length === 0) {
-          return kind;
+          return tag;
         } else {
-          let out = kind + "(";
+          let out = tag + "(";
           for (let i = 0, len = payloadKeys.length; i < len; i += 1) {
             if (i > 0) out += ", ";
             const pk = payloadKeys[i];

@@ -1274,7 +1274,7 @@ class TsLowerExpr {
 					if (rawArgs.length == 1 && isParameterlessEnumLiteral(rawArgs[0], view)) {
 						CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
 					} else {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), args), outTy, span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), outTy, span);
 					}
 				case "int":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);

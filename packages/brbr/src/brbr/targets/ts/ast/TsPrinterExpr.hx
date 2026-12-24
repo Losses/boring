@@ -134,7 +134,13 @@ class TsPrinterExpr {
 			case EUnary(op, operand):
 				var parent = PrecedenceTable.lookup(TTTypeScript, POUnary);
 				var opStr = unOpText(op);
-				opStr + printExprWithParent(operand, parent, POUnary, PSOperand, op, writer);
+				var operandText = printExprWithParent(operand, parent, POUnary, PSOperand, op, writer);
+				if ((opStr == "-" && operandText.length > 0 && operandText.charAt(0) == "-")
+					|| (opStr == "+" && operandText.length > 0 && operandText.charAt(0) == "+")) {
+					opStr + "(" + operandText + ")";
+				} else {
+					opStr + operandText;
+				}
 			case EBinary(op, left, right):
 				var pop = PrecedenceTable.binOpToPrecOp(op);
 				var parent = PrecedenceTable.lookup(TTTypeScript, pop);
