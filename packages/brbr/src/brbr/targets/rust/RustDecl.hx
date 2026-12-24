@@ -3818,7 +3818,16 @@ class RustDecl {
 		var selfParam = if (isCtor) {
 			"";
 		} else if (useHandle) {
-			"this: &Rc<RefCell<" + emittedName + ">>";
+			var clsTpArgs = if (cls.typeParams.length > 0) {
+				var tpNames:Array<String> = [];
+				for (tp in cls.typeParams) {
+					tpNames.push(tp.name);
+				}
+				"<" + tpNames.join(", ") + ">";
+			} else {
+				"";
+			};
+			"this: &Rc<RefCell<" + emittedName + clsTpArgs + ">>";
 		} else if (isMutating) {
 			"&mut self";
 		} else {

@@ -2839,33 +2839,29 @@ class RustExpr {
 			}
 			return "return Err(" + rendered + ");";
 		}
-		return "panic!(\"{:?}\", " + rendered + ");";
+		return "std::panic::panic_any(" + rendered + ");";
 	}
 
 	function emitTry(body:IrExpr, catches:Array<{local:IrVar, body:IrExpr, span:bir.IrAst.IrSpan}>):String {
 		var tryLines = emitBlockLines(body, true);
 		var resultVar = "__brbr_try_res";
-		var errTyStr = catches.length > 0 ? types.of(catches[0].local.ty, true) : "_";
+		var errTyStr = catches.length > 0 ? types.of(catches[0].local.ty, false) : "_";
 		if (errTyStr == "Exception" || errTyStr == "haxe.Exception") {
 			imports.requireType("runtime.UString", "UString");
 			errTyStr = "UString";
 		}
-		var buf = "let " + resultVar + " = (|| -> Result<_, " + errTyStr + "> {\n"
-			+ "    let __try_val = {\n" + indentLines(tryLines, "        ") + "\n    };\n"
-			+ "    Ok(__try_val)\n})();\n";
+		var buf = "let " + resultVar + " = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n"
+			+ indentLines(tryLines, "    ") + "\n}));\n";
 		buf += "match " + resultVar + " {\n";
-		buf += "    Ok(__v) => __v,\n";
-		if (catches.length == 1) {
+		buf += "    Ok(_) => (),\n";
+		if (catches.length >= 1) {
 			var c = catches[0];
 			var catchName = localName(c.local);
 			var cLines = emitBlockLines(c.body, true);
-			buf += "    Err(" + catchName + ") => {\n" + indentLines(cLines, "        ") + "\n    },\n";
-		} else {
-			for (c in catches) {
-				var catchName = localName(c.local);
-				var cLines = emitBlockLines(c.body, true);
-				buf += "    Err(" + catchName + ") => {\n" + indentLines(cLines, "        ") + "\n    },\n";
-			}
+			buf += "    Err(__brbr_payload) => {\n";
+			buf += "        let " + catchName + ": " + errTyStr + " = if let Some(__s) = __brbr_payload.downcast_ref::<" + errTyStr + ">() { __s.clone() } else if let Some(__s) = __brbr_payload.downcast_ref::<&str>() { UString::from(*__s) } else if let Some(__s) = __brbr_payload.downcast_ref::<String>() { UString::from(__s.as_str()) } else { std::panic::resume_unwind(__brbr_payload) };\n";
+			buf += indentLines(cLines, "        ") + "\n";
+			buf += "    },\n";
 		}
 		buf += "}";
 		return buf;
@@ -5129,9 +5125,27 @@ class RustExpr {
 				};
 				if (isClosureValue && !isBareClosure) {
 					if (isNullType(callee.ty) || isOptionExpr(callee)) {
-						return "{ let __r = (match " + fnText + " { Some(ref __cb) => __cb.clone(), None => unreachable!() }.borrow_mut())(" + argTexts.join(", ") + "); __r }";
+						var argBinds:Array<String> = [];
+						var argNames:Array<String> = [];
+						var bi = 0;
+						while (bi < argTexts.length) {
+							argBinds.push("let __ca" + bi + " = " + argTexts[bi] + ";");
+							argNames.push("__ca" + bi);
+							bi = bi + 1;
+						}
+						var bindPrefix = argBinds.length > 0 ? argBinds.join(" ") + " " : "";
+						return "{ " + bindPrefix + "let __r = (match " + fnText + " { Some(ref __cb) => __cb.clone(), None => unreachable!() }.borrow_mut())(" + argNames.join(", ") + "); __r }";
 					}
-					return "{ let __r = (" + fnText + ".borrow_mut())(" + argTexts.join(", ") + "); __r }";
+					var argBinds:Array<String> = [];
+					var argNames:Array<String> = [];
+					var bi = 0;
+					while (bi < argTexts.length) {
+						argBinds.push("let __ca" + bi + " = " + argTexts[bi] + ";");
+						argNames.push("__ca" + bi);
+						bi = bi + 1;
+					}
+					var bindPrefix = argBinds.length > 0 ? argBinds.join(" ") + " " : "";
+					return "{ " + bindPrefix + "let __r = (" + fnText + ".borrow_mut())(" + argNames.join(", ") + "); __r }";
 				}
 				return fnText + "(" + argTexts.join(", ") + ")";
 		}
@@ -7399,7 +7413,8 @@ class RustExpr {
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
 			return "Vec::<u16>::new()";
 		}
-		if (classFullName == "Map" || classFullName == "haxe.ds.Map" || classFullName == "std.Map") {
+		if (classFullName == "Map" || classFullName == "haxe.ds.Map" || classFullName == "std.Map"
+			|| classFullName == "haxe.ds.StringMap" || classFullName == "haxe.ds.IntMap" || classFullName == "haxe.ds.HashMap") {
 			imports.require("std::collections::HashMap");
 			return "HashMap::new()";
 		}

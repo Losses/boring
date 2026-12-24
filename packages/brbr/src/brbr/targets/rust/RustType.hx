@@ -697,9 +697,16 @@ class RustType {
 				imports.markShimUsed("haxe.io.BytesBuffer");
 				imports.require("crate::runtime::bytes_buffer::BytesBuffer");
 				"BytesBuffer";
-			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map" if (params.length == 2):
+			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map", "haxe.ds.HashMap" if (params.length == 2):
 				imports.require("std::collections::HashMap");
 				"HashMap<" + of(params[0]) + ", " + of(params[1]) + ">";
+			case "haxe.ds.StringMap" if (params.length == 1):
+				imports.require("std::collections::HashMap");
+				imports.requireType("runtime.UString", "UString");
+				"HashMap<UString, " + of(params[0]) + ">";
+			case "haxe.ds.IntMap" if (params.length == 1):
+				imports.require("std::collections::HashMap");
+				"HashMap<i32, " + of(params[0]) + ">";
 			case "std.SortedMap", "runtime.SortedMapTable" if (params.length == 2):
 				imports.requireType("std.SortedMap", "SortedMapTable");
 				"SortedMapTable<" + of(params[0]) + ", " + of(sortedMapValueType(params[1], view.symtab)) + ">";
