@@ -166,9 +166,10 @@ class RustPrinterStmt {
 					valStr = "Some(" + valStr + ")";
 				}
 				if (op == TBAdd && target.ty != null && switch (target.ty) { case TTyScalar(TSString): true; case _: false; }) {
+					var valIsStr = value.ty != null && switch (value.ty) { case TTyScalar(TSString): true; case _: false; };
 					var alreadyRef = switch (value.kind) { case EExt(RERef(_, _)): true; case _: false; };
 					if (!alreadyRef) {
-						valStr = "&(" + valStr + ")";
+						valStr = valIsStr ? "&(" + valStr + ")" : "&((" + valStr + ").to_string())";
 					}
 				}
 				w.writeln(lhsStr + " " + opStr + " " + valStr + ";");

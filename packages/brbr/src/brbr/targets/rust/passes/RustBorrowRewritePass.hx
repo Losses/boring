@@ -997,6 +997,7 @@ class RustBorrowRewritePass {
 				isMutable: p.isMutable,
 				isOptional: p.isOptional,
 				isInout: p.isInout,
+				defaultExpr: p.defaultExpr,
 				span: p.span
 			});
 			i = i + 1;
@@ -1904,6 +1905,7 @@ class RustBorrowRewritePass {
 					isMutable: false,
 					isOptional: p.isOptional,
 					isInout: p.isInout,
+					defaultExpr: p.defaultExpr,
 					span: p.span
 				});
 			} else {

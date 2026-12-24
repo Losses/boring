@@ -465,7 +465,7 @@ class RustCallNormalizePass {
 								markNarrowed(n);
 							} else if (!isAlreadyOptionExpr(rInit)) {
 								switch (rInit.kind) {
-									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)):
+									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)) | EExt(REMatchArm(_, _)):
 										rInit = coerceValueToTarget(rInit, effTy);
 									case _:
 										var unwrapped = switch (rInit.kind) {
@@ -477,6 +477,14 @@ class RustCallNormalizePass {
 								}
 							}
 						case _:
+							var initEffTy = effectiveTypeOfExpr(rInit);
+							if (initEffTy != null && !isNarrowedIdent(rInit)) {
+								switch (unwrapRefType(initEffTy).inner) {
+									case TTyNullable(optIn):
+										rInit = unwrapOptionExpr(rInit, optIn, rInit.span);
+									case _:
+								}
+							}
 					}
 				}
 				if (effTy != null) localTypes.set(n, effTy);
@@ -484,24 +492,31 @@ class RustCallNormalizePass {
 			case SAssign(t, op, v, sp):
 				var rt = rewriteExpr(t, staticSigs, methodSigs);
 				var rv = rewriteExpr(v, staticSigs, methodSigs);
-				switch (rt.kind) {
-					case EIdent(n) if (localTypes.exists(n)):
-						var lty = localTypes.get(n);
-						switch (lty) {
-							case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString):
-								rv = coerceValueToTarget(rv, lty);
-							case TTyNullable(optInner):
-								if (!isAlreadyOptionExpr(rv)) {
-									var unwrapped = switch (rv.kind) {
-										case EExt(RERef(_, inner)): inner;
-										case _: rv;
-									};
-									var coerced = coerceValueToTarget(unwrapped, optInner);
-									rv = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coerced]), lty, rv.span);
+				var targetTy:Null<TType<RustTyExt>> = switch (rt.kind) {
+					case EIdent(n) if (localTypes.exists(n)): localTypes.get(n);
+					case EField(_, _): effectiveTypeOfExpr(rt);
+					case _: null;
+				};
+				if (targetTy != null) {
+					switch (targetTy) {
+						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString):
+							rv = coerceValueToTarget(rv, targetTy);
+						case TTyNullable(optInner):
+							if (!isAlreadyOptionExpr(rv)) {
+								switch (rv.kind) {
+									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)) | EExt(REMatchArm(_, _)):
+										rv = coerceValueToTarget(rv, targetTy);
+									case _:
+										var unwrapped = switch (rv.kind) {
+											case EExt(RERef(_, inner)): inner;
+											case _: rv;
+										};
+										var coerced = coerceValueToTarget(unwrapped, optInner);
+										rv = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coerced]), targetTy, rv.span);
 								}
-							case _:
-						}
-					case _:
+							}
+						case _:
+					}
 				}
 				SAssign(rt, op, rv, sp);
 			case SExpr(e, sp):
@@ -688,10 +703,20 @@ class RustCallNormalizePass {
 					switch (currentRetTy) {
 						case TTyFloat(_, _) | TTyArray(_, _):
 							rv = coerceValueToTarget(rv, currentRetTy);
+						case TTyExt(RTRcRefCell(_)):
+							var rvEffRc = effectiveTypeOfExpr(rv);
+							if (rvEffRc != null && !isNarrowedIdent(rv)) {
+								switch (unwrapRefType(rvEffRc).inner) {
+									case TTyNullable(optIn):
+										rv = unwrapOptionExpr(rv, optIn, rv.span);
+									case _:
+								}
+							}
+							rv = coerceValueToTarget(rv, currentRetTy);
 						case TTyNullable(optInner):
 							if (!isAlreadyOptionExpr(rv)) {
 								switch (rv.kind) {
-									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)):
+									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)) | EExt(REMatchArm(_, _)):
 										rv = coerceValueToTarget(rv, currentRetTy);
 									case _:
 										var unwrapped = switch (rv.kind) {
@@ -702,7 +727,29 @@ class RustCallNormalizePass {
 										rv = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coerced]), currentRetTy, rv.span);
 								}
 							}
+						case TTyResult(okTy, _):
+							switch (okTy) {
+								case TTyNullable(_):
+									switch (rv.kind) {
+										case ECall(TCTFreeFunc("Ok", ta), [okArg]):
+											var cOk = coerceValueToTarget(okArg, okTy);
+											if (cOk != okArg) rv = CoreAst.mkExpr(ECall(TCTFreeFunc("Ok", ta), [cOk]), currentRetTy, rv.span);
+										case ECall(TCTStaticMethod("Result", "Ok"), [okArg]):
+											var cOk = coerceValueToTarget(okArg, okTy);
+											if (cOk != okArg) rv = CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "Ok"), [cOk]), currentRetTy, rv.span);
+										case _:
+									}
+								case _:
+							}
 						case _:
+							var rvEffTy = effectiveTypeOfExpr(rv);
+							if (rvEffTy != null && !isNarrowedIdent(rv)) {
+								switch (unwrapRefType(rvEffTy).inner) {
+									case TTyNullable(optIn):
+										rv = unwrapOptionExpr(rv, optIn, rv.span);
+									case _:
+								}
+							}
 					}
 				}
 				SReturn(rv, sp);
@@ -959,7 +1006,7 @@ class RustCallNormalizePass {
 		switch (e.kind) {
 			case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _)):
 				return false;
-			case EIdent(n) if (narrowedLocals.exists(n)):
+			case EIdent(n) if (narrowedLocals.exists(n) || StringTools.startsWith(n, "__opt_")):
 				return false;
 			case EIdent(n) if (localTypes.exists(n)):
 				return switch (unwrapRefType(localTypes.get(n)).inner) {
@@ -995,10 +1042,22 @@ class RustCallNormalizePass {
 				return false;
 			case EExt(REMatchArm(_, arms)):
 				if (arms.length == 0) return false;
+				var sawValue = false;
 				for (arm in arms) {
+					if (isDivergingExpr(arm.value)) continue;
+					sawValue = true;
 					if (!isAlreadyOptionExpr(arm.value)) return false;
 				}
-				return true;
+				return sawValue;
+			case EExt(REStructEnumMatch(_, arms)):
+				if (arms.length == 0) return false;
+				var sawValue = false;
+				for (arm in arms) {
+					if (isDivergingExpr(arm.value)) continue;
+					sawValue = true;
+					if (!isAlreadyOptionExpr(arm.value)) return false;
+				}
+				return sawValue;
 			case _:
 		}
 		if (e.ty != null) {
@@ -1008,6 +1067,21 @@ class RustCallNormalizePass {
 			}
 		}
 		return false;
+	}
+
+	static function isDivergingExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc("panic!", _), _) | EExt(REPathCall(["panic!"], _)): true;
+			case EBlockExpr(stmts, tail):
+				if (tail != null) return isDivergingExpr(tail);
+				if (stmts.length > 0) return switch (stmts[stmts.length - 1]) {
+					case SReturn(_, _) | SBreak(_) | SContinue(_) | SThrow(_, _): true;
+					case SExpr(lastE, _): isDivergingExpr(lastE);
+					case _: false;
+				};
+				false;
+			case _: false;
+		};
 	}
 
 	static function inferFloatType(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TType<RustTyExt>> {
@@ -1167,10 +1241,58 @@ class RustCallNormalizePass {
 					coercedArr;
 				}
 			case TTyExt(RTRcRefCell(_)):
-				var isAlreadyRc = switch (a.ty) {
+				if (isDivergingExpr(a)) {
+					return a;
+				}
+				switch (a.kind) {
+					case ECond(c, t, f):
+						var rt = coerceValueToTarget(t, targetTy);
+						var rf = coerceValueToTarget(f, targetTy);
+						return (rt != t || rf != f) ? CoreAst.mkExpr(ECond(c, rt, rf), targetTy, a.span) : a;
+					case EExt(REIfExpr(c, t, f)):
+						var rt = coerceValueToTarget(t, targetTy);
+						var rf = coerceValueToTarget(f, targetTy);
+						return (rt != t || rf != f) ? CoreAst.mkExpr(EExt(REIfExpr(c, rt, rf)), targetTy, a.span) : a;
+					case EExt(REMatchArm(subj, arms)):
+						var changed = false;
+						var rArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (arm in arms) {
+							var someBind:Null<String> = switch (arm.pat) {
+								case PEnum("Option", "Some", [PBind(bn, _)]): bn;
+								case _: null;
+							};
+							var rv = if (isDivergingExpr(arm.value)) {
+								arm.value;
+							} else if (someBind != null && switch (arm.value.kind) {
+								case EIdent(vn) if (vn == someBind): true;
+								case EExt(REClone(inner)) if (switch (inner.kind) { case EIdent(vn) if (vn == someBind): true; case _: false; }): true;
+								case _: false;
+							}) {
+								// Bound directly from Option<Rc<RefCell<dyn T>>> arm; already Rc<RefCell<...>>
+								arm.value;
+							} else {
+								coerceValueToTarget(arm.value, targetTy);
+							};
+							if (rv != arm.value) changed = true;
+							rArms.push({pat: arm.pat, guard: arm.guard, value: rv});
+						}
+						return changed ? CoreAst.mkExpr(EExt(REMatchArm(subj, rArms)), targetTy, a.span) : a;
+					case _:
+				}
+				var aEff = effectiveTypeOfExpr(a);
+				var aTyCheck = aEff != null ? unwrapRefType(aEff).inner : a.ty;
+				var isAlreadyRc = switch (aTyCheck) {
 					case TTyExt(RTRcRefCell(_)): true;
 					case _: switch (a.kind) {
 						case EExt(RERcRefCellNew(_)): true;
+						case EExt(REClone(inner)):
+							var ie = effectiveTypeOfExpr(inner);
+							ie != null && switch (unwrapRefType(ie).inner) { case TTyExt(RTRcRefCell(_)): true; case _: false; };
+						case EIdent(n) if (narrowedLocals.exists(n)):
+							localTypes.exists(n) && switch (unwrapRefType(localTypes.get(n)).inner) {
+								case TTyNullable(TTyExt(RTRcRefCell(_))) | TTyExt(RTRcRefCell(_)): true;
+								case _: false;
+							};
 						case _: false;
 					};
 				};
@@ -1229,6 +1351,15 @@ class RustCallNormalizePass {
 						var rt = coerceValueToTarget(t, targetTy);
 						var rf = coerceValueToTarget(f, targetTy);
 						(rt != t || rf != f) ? CoreAst.mkExpr(EExt(REIfExpr(c, rt, rf)), targetTy, a.span) : a;
+					case EExt(REMatchArm(subj, arms)):
+						var changed = false;
+						var rArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (arm in arms) {
+							var rv = isDivergingExpr(arm.value) ? arm.value : coerceValueToTarget(arm.value, targetTy);
+							if (rv != arm.value) changed = true;
+							rArms.push({pat: arm.pat, guard: arm.guard, value: rv});
+						}
+						changed ? CoreAst.mkExpr(EExt(REMatchArm(subj, rArms)), targetTy, a.span) : a;
 					case _:
 						if (!isAlreadyOptionExpr(a)) {
 							var unwrapped = switch (a.kind) { case EExt(RERef(_, inner)): inner; case _: a; };
@@ -1493,11 +1624,7 @@ class RustCallNormalizePass {
 				switch (target) {
 					case TCTFreeFunc("Some", _) if (rArgs.length == 1):
 						if (isAlreadyOptionExpr(rArgs[0])) {
-							switch (rArgs[0].kind) {
-								case ECond(_, _, _) | EExt(REIfExpr(_, _, _)) | EExt(REMatchArm(_, _)):
-									return rArgs[0];
-								case _:
-							}
+							return rArgs[0];
 						} else {
 							var a0Ty = effectiveTypeOfExpr(rArgs[0]);
 							if (a0Ty != null) {
@@ -1510,10 +1637,72 @@ class RustCallNormalizePass {
 					case _:
 				}
 				var rTarget = switch (target) {
-					case TCTMethod(recv, name): TCTMethod(rewriteExpr(recv, staticSigs, methodSigs), name);
+					case TCTMethod(recv, name):
+						var rRecv = rewriteExpr(recv, staticSigs, methodSigs);
+						var isOptMethod = switch (name) {
+							case "is_some" | "is_none" | "unwrap" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default"
+								| "as_ref" | "as_mut" | "clone" | "cloned" | "copied" | "map" | "and_then"
+								| "or" | "or_else" | "ok_or" | "ok_or_else" | "expect" | "take" | "replace"
+								| "insert" | "get_or_insert" | "get_or_insert_with" | "filter" | "flatten"
+								| "zip" | "to_owned" | "eq" | "ne" | "partial_cmp" | "cmp" | "fmt" | "default" | "into"
+								| "push" | "pop" | "clear" | "remove" | "sort" | "sort_by" | "reverse" | "resize" | "drain":
+								true;
+							case _: false;
+						};
+						if (!isOptMethod && !isNarrowedIdent(rRecv)) {
+							var rRecvTy = effectiveTypeOfExpr(rRecv);
+							if (rRecvTy != null) {
+								switch (unwrapRefType(rRecvTy).inner) {
+									case TTyNullable(optIn):
+										rRecv = unwrapOptionExpr(rRecv, optIn, rRecv.span);
+									case _:
+								}
+							}
+						}
+						TCTMethod(rRecv, name);
 					case TCTClosure(c): TCTClosure(rewriteExpr(c, staticSigs, methodSigs));
 					case other: other;
 				};
+				switch (rTarget) {
+					case TCTMethod(recv, "unshift") if (rArgs.length == 1):
+						return CoreAst.mkExpr(ECall(TCTMethod(recv, "insert"), [CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSUInt64), sp), rArgs[0]]), e.ty, sp);
+					case TCTMethod(recv, "floor") if (rArgs.length == 0):
+						var recvTy = effectiveTypeOfExpr(recv);
+						if (recvTy != null && switch (unwrapRefType(recvTy).inner) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: false;
+						}) {
+							return recv;
+						}
+					case TCTMethod(recv, "set") if (rArgs.length == 2):
+						var recvTy = effectiveTypeOfExpr(recv);
+						if (recvTy != null) {
+							switch (unwrapRefType(recvTy).inner) {
+								case TTyNamed(_, rn, _) if (rn == "HashMap"):
+									rTarget = TCTMethod(recv, "insert");
+								case TTyArray(TTyScalar(TSUInt8), false):
+									var idxExpr = CoreAst.mkExpr(ECast(rArgs[0], TTyScalar(TSUInt64), TCNumeric), TTyScalar(TSUInt64), rArgs[0].span);
+									var valExpr = CoreAst.mkExpr(ECast(rArgs[1], TTyScalar(TSUInt8), TCNumeric), TTyScalar(TSUInt8), rArgs[1].span);
+									var lhsExpr = CoreAst.mkExpr(EIndex(recv, idxExpr), TTyScalar(TSUInt8), sp);
+									return CoreAst.mkExpr(EExt(REBlockUnit([SAssign(lhsExpr, null, valExpr, sp)])), CoreAst.unitType(), sp);
+								case _:
+							}
+						}
+					case TCTMethod(recv, fn) if (fn != "clone" && fn != "borrow" && fn != "borrow_mut" && fn != "as_ptr" && fn != "ptr_eq"):
+						var recvTy = effectiveTypeOfExpr(recv);
+						var alreadyBorrowed = switch (recv.kind) {
+							case ECall(TCTMethod(_, "borrow" | "borrow_mut"), []): true;
+							case EExt(REBorrowCall(_, _)): true;
+							case _: false;
+						};
+						if (!alreadyBorrowed && recvTy != null && switch (unwrapRefType(recvTy).inner) {
+							case TTyExt(RTRcRefCell(_)): true;
+							case _: false;
+						}) {
+							rTarget = TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(recv, "borrow_mut"), []), recvTy, recv.span), fn);
+						}
+					case _:
+				}
 				switch (rTarget) {
 					case TCTMethod(recv, "push") if (rArgs.length == 1):
 						var recvTy = effectiveTypeOfExpr(recv);
@@ -1792,39 +1981,31 @@ class RustCallNormalizePass {
 			case EBinary(op, l, r):
 				var rl = rewriteExpr(l, staticSigs, methodSigs);
 				var rr = rewriteExpr(r, staticSigs, methodSigs);
-				if (op == TBEq || op == TBNotEq) {
-					var lTy = switch (rl.kind) {
-						case EIdent(n) if (localTypes.exists(n)): localTypes.get(n);
-						case _: rl.ty;
-					};
-					var rTy = switch (rr.kind) {
-						case EIdent(n) if (localTypes.exists(n)): localTypes.get(n);
-						case _: rr.ty;
-					};
+				if (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq) {
+					var lTy = effectiveTypeOfExpr(rl);
+					var rTy = effectiveTypeOfExpr(rr);
 					var lRef = switch (rl.kind) { case EExt(RERef(_, _)): true; case _: lTy != null && unwrapRefType(lTy).isRef; };
 					var rRef = switch (rr.kind) { case EExt(RERef(_, _)): true; case _: rTy != null && unwrapRefType(rTy).isRef; };
 					var rIsNull = switch (rr.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
 					var lIsNull = switch (rl.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
 					var lOptInner = lTy == null ? null : switch (unwrapRefType(lTy).inner) { case TTyNullable(i): i; case _: null; };
 					var rOptInner = rTy == null ? null : switch (unwrapRefType(rTy).inner) { case TTyNullable(i): i; case _: null; };
-					var lIsScalarInt = lOptInner != null && switch (lOptInner) { case TTyScalar(TSInt32 | TSInt64) | TTyFloat(_, _): true; case _: false; };
-					var rIsScalarInt = rOptInner != null && switch (rOptInner) { case TTyScalar(TSInt32 | TSInt64) | TTyFloat(_, _): true; case _: false; };
 					var lIsOpt = lOptInner != null || isAlreadyOptionExpr(rl);
 					var rIsOpt = rOptInner != null || isAlreadyOptionExpr(rr);
-					if (lOptInner != null && !lIsScalarInt && !rIsOpt && !rIsNull) {
+					if (lOptInner != null && !isNarrowedIdent(rl) && !rIsOpt && !rIsNull) {
 						var unwrappedR = switch (rr.kind) { case EExt(RERef(_, inner)): inner; case _: rr; };
 						var coercedR = coerceValueToTarget(unwrappedR, lOptInner);
 						rr = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coercedR]), lTy, rr.span);
 						rRef = false;
-					} else if (rOptInner != null && !rIsScalarInt && !lIsOpt && !lIsNull) {
+					} else if (rOptInner != null && !isNarrowedIdent(rr) && !lIsOpt && !lIsNull) {
 						var unwrappedL = switch (rl.kind) { case EExt(RERef(_, inner)): inner; case _: rl; };
 						var coercedL = coerceValueToTarget(unwrappedL, rOptInner);
 						rl = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coercedL]), rTy, rl.span);
 						lRef = false;
 					}
-					if (lRef && !rRef && !rIsNull && !lIsNull) {
+					if ((op == TBEq || op == TBNotEq) && lRef && !rRef && !rIsNull && !lIsNull) {
 						rr = CoreAst.mkExpr(EExt(RERef(false, rr)), lTy, rr.span);
-					} else if (rRef && !lRef && !rIsNull && !lIsNull) {
+					} else if ((op == TBEq || op == TBNotEq) && rRef && !lRef && !rIsNull && !lIsNull) {
 						rl = CoreAst.mkExpr(EExt(RERef(false, rl)), rTy, rl.span);
 					}
 				}

@@ -183,6 +183,7 @@ class RustCompiler {
 		}
 
 		// Populate sibling `use crate::...::*;` imports and print each module file.
+		sanitizeTransitiveDerives(tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
 		while (fi < tastProg.files.length) {
@@ -220,6 +221,23 @@ class RustCompiler {
 				detectRequestedShims(deps, allShimsUsed);
 			}
 			var printed = RustPrinterDecl.printFile(f);
+			var extraDeps = collectAstQualDeps(printed, f.moduleName, typeNames, typeMods, modNames, f.imports);
+			if (extraDeps.length > 0) {
+				sortStrings(extraDeps);
+				for (dep in extraDeps) {
+					var rustDepPath = "crate::" + RustImports.moduleToRustPath(dep);
+					if (!hasImportPath(f.imports, rustDepPath)) {
+						f.imports.push({
+							kind: TIKWildcard(null),
+							canonicalPath: rustDepPath,
+							isTestOnly: false,
+							sortKey: rustDepPath
+						});
+					}
+				}
+				detectRequestedShims(extraDeps, allShimsUsed);
+				printed = RustPrinterDecl.printFile(f);
+			}
 			detectRuntimeShimsInSource(printed, allShimsUsed);
 			printedFiles.push({outputPath: f.outputPath, content: HEADER + printed + "\n"});
 			fi = fi + 1;
@@ -283,6 +301,7 @@ class RustCompiler {
 			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = pos.clamp(0, l) as usize; let e = end.clamp(s as i32, l) as usize; a[s..e].to_vec() }");
 			libLines.push("    pub fn array_index_of<T: PartialEq>(a: &[T], x: T) -> i32 { a.iter().position(|it| *it == x).map(|i| i as i32).unwrap_or(-1) }");
 			libLines.push("    pub fn array_concat<T: Clone>(a: impl AsRef<[T]>, b: impl AsRef<[T]>) -> Vec<T> { let mut out = a.as_ref().to_vec(); out.extend_from_slice(b.as_ref()); out }");
+			libLines.push("    pub fn array_splice<T>(a: &mut Vec<T>, pos: i32, len: i32) -> Vec<T> { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; let k = if len < 0 { 0 } else { len.min(l - p as i32) } as usize; a.drain(p..(p + k)).collect() }");
 			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { if i < 0 { String::new() } else { s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() } }");
 			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { -1 } else { s.chars().nth(i as usize).map(|c| c as i32).unwrap_or(-1) } }");
 			libLines.push("    pub fn str_from_char_code(code: i32) -> String { char::from_u32(code.max(0) as u32).map(|c| c.to_string()).unwrap_or_default() }");
@@ -742,6 +761,277 @@ class RustCompiler {
 
 	static function addTypeDep(selfMod:String, fullName:String, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
 		addDep(selfMod, resolveTypeModule(fullName, typeNames, typeMods), out);
+	}
+
+	static function collectAstQualDeps(
+		printed:String,
+		selfMod:String,
+		typeNames:Array<String>,
+		typeMods:Array<String>,
+		modNames:Array<String>,
+		existingImports:Array<TImport>
+	):Array<String> {
+		var out:Array<String> = [];
+		var rx = ~/\b([A-Z][A-Za-z0-9_]*)::/g;
+		var pos = 0;
+		var seen = new Map<String, Bool>();
+		while (rx.matchSub(printed, pos)) {
+			var mp = rx.matchedPos();
+			var qual = rx.matched(1);
+			pos = mp.pos + mp.len;
+			if (seen.exists(qual)) continue;
+			seen.set(qual, true);
+			if (qual == "Self" || qual == "Option" || qual == "Result" || qual == "Vec" || qual == "String" || qual == "Box" || qual == "Rc" || qual == "Arc" || qual == "RefCell" || qual == "HashMap" || qual == "Default" || qual == "Mutex" || qual == "LazyLock" || qual == "Ordering") continue;
+			var matchedMod:Null<String> = null;
+			var ambiguous = false;
+			for (i in 0...typeNames.length) {
+				var fn = typeNames[i];
+				var dot = fn.lastIndexOf(".");
+				var sn = dot >= 0 ? fn.substr(dot + 1) : fn;
+				if (sn == qual) {
+					var m = typeMods[i];
+					if (matchedMod == null) {
+						matchedMod = m;
+					} else if (matchedMod != m) {
+						ambiguous = true;
+						break;
+					}
+				}
+			}
+			if (matchedMod != null && !ambiguous && matchedMod != selfMod && modNames.indexOf(matchedMod) >= 0) {
+				var rustDepPath = "crate::" + RustImports.moduleToRustPath(matchedMod);
+				if (!hasImportPath(existingImports, rustDepPath)) {
+					addUnique(out, matchedMod);
+				}
+			}
+		}
+		return out;
+	}
+
+	static function sanitizeTransitiveDerives(files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		var structFields = new Map<String, Array<TType<RustTyExt>>>();
+		var structDerives = new Map<String, Array<String>>();
+		var noDebug = new Map<String, Bool>();
+		var noPartialEq = new Map<String, Bool>();
+
+		var hasDynOrFn:TType<RustTyExt>->Bool = null;
+		hasDynOrFn = function(ty:TType<RustTyExt>):Bool {
+			return switch (ty) {
+				case TTyFn(_, _): true;
+				case TTyExt(RTRcRefCell(inner)):
+					switch (inner) {
+						case TTyFn(_, _): true;
+						case TTyNamed(_, n, _): StringTools.startsWith(n, "dyn ") || noDebug.exists(n);
+						case _: hasDynOrFn(inner);
+					}
+				case TTyExt(RTRef(_, _, inner)): hasDynOrFn(inner);
+				case TTyExt(RTBox(inner)): hasDynOrFn(inner);
+				case TTyNullable(inner): hasDynOrFn(inner);
+				case TTyArray(inner, _): hasDynOrFn(inner);
+				case TTyTuple(elems):
+					var bad = false;
+					for (e in elems) if (hasDynOrFn(e)) bad = true;
+					bad;
+				case TTyResult(okTy, errTy): hasDynOrFn(okTy) || hasDynOrFn(errTy);
+				case TTyNamed(_, n, args):
+					if (StringTools.startsWith(n, "dyn ") || StringTools.startsWith(n, "Fn")) return true;
+					var bad = false;
+					for (a in args) if (hasDynOrFn(a)) bad = true;
+					bad;
+				case _: false;
+			};
+		};
+
+		var typeMentionsBad:TType<RustTyExt>->Map<String, Bool>->Bool = null;
+		typeMentionsBad = function(ty:TType<RustTyExt>, badSet:Map<String, Bool>):Bool {
+			return switch (ty) {
+				case TTyFn(_, _): true;
+				case TTyExt(RTRcRefCell(inner)): typeMentionsBad(inner, badSet);
+				case TTyExt(RTRef(_, _, inner)): typeMentionsBad(inner, badSet);
+				case TTyExt(RTBox(inner)): typeMentionsBad(inner, badSet);
+				case TTyNullable(inner): typeMentionsBad(inner, badSet);
+				case TTyArray(inner, _): typeMentionsBad(inner, badSet);
+				case TTyTuple(elems):
+					var bad = false;
+					for (e in elems) if (typeMentionsBad(e, badSet)) bad = true;
+					bad;
+				case TTyResult(okTy, errTy): typeMentionsBad(okTy, badSet) || typeMentionsBad(errTy, badSet);
+				case TTyNamed(_, n, args):
+					if (StringTools.startsWith(n, "dyn ") || badSet.exists(n)) return true;
+					var bad = false;
+					for (a in args) if (typeMentionsBad(a, badSet)) bad = true;
+					bad;
+				case _: false;
+			};
+		};
+
+		for (f in files) {
+			for (d in f.decls) {
+				switch (d) {
+					case DExt(RDAttr(RADerive(derives), DClass(s))):
+						var tys:Array<TType<RustTyExt>> = [];
+						for (fld in s.fields) tys.push(fld.ty);
+						structFields.set(s.name, tys);
+						structDerives.set(s.name, derives);
+						var hasDebug = derives.indexOf("Debug") >= 0;
+						var hasEq = derives.indexOf("PartialEq") >= 0;
+						if (!hasDebug) noDebug.set(s.name, true);
+						if (!hasEq) noPartialEq.set(s.name, true);
+						for (t in tys) {
+							if (hasDynOrFn(t)) {
+								noDebug.set(s.name, true);
+								noPartialEq.set(s.name, true);
+								break;
+							}
+						}
+					case DExt(RDAttr(RADerive(derives), DEnum(e))):
+						var tys:Array<TType<RustTyExt>> = [];
+						for (v in e.variants) {
+							for (fld in v.fields) tys.push(fld.ty);
+						}
+						structFields.set(e.name, tys);
+						structDerives.set(e.name, derives);
+						if (derives.indexOf("Debug") < 0) noDebug.set(e.name, true);
+						if (derives.indexOf("PartialEq") < 0) noPartialEq.set(e.name, true);
+						for (t in tys) {
+							if (hasDynOrFn(t)) {
+								noDebug.set(e.name, true);
+								noPartialEq.set(e.name, true);
+								break;
+							}
+						}
+					case DClass(s):
+						noDebug.set(s.name, true);
+						noPartialEq.set(s.name, true);
+					case _:
+				}
+			}
+		}
+
+		var changed = true;
+		var iters = 0;
+		while (changed && iters < 16) {
+			changed = false;
+			iters++;
+			for (name in structFields.keys()) {
+				var tys = structFields.get(name);
+				if (!noDebug.exists(name)) {
+					for (t in tys) {
+						if (typeMentionsBad(t, noDebug)) {
+							noDebug.set(name, true);
+							changed = true;
+							break;
+						}
+					}
+				}
+				if (!noPartialEq.exists(name)) {
+					for (t in tys) {
+						if (typeMentionsBad(t, noPartialEq)) {
+							noPartialEq.set(name, true);
+							changed = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		for (f in files) {
+			var di = 0;
+			while (di < f.decls.length) {
+				switch (f.decls[di]) {
+					case DExt(RDAttr(RADerive(derives), inner)):
+						var tName:Null<String> = switch (inner) {
+							case DClass(s): s.name;
+							case DEnum(e): e.name;
+							case _: null;
+						};
+						if (tName != null && (noDebug.exists(tName) || noPartialEq.exists(tName))) {
+							var dropDebug = noDebug.exists(tName);
+							var dropEq = noPartialEq.exists(tName);
+							var kept:Array<String> = [];
+							for (drv in derives) {
+								if (dropDebug && drv == "Debug") continue;
+								if (dropEq && (drv == "PartialEq" || drv == "Eq" || drv == "PartialOrd" || drv == "Ord" || drv == "Hash")) continue;
+								kept.push(drv);
+							}
+							if (kept.length != derives.length) {
+								f.decls[di] = kept.length > 0 ? DExt(RDAttr(RADerive(kept), inner)) : inner;
+							}
+						}
+					case _:
+				}
+				di++;
+			}
+		}
+
+		// Iteratively derive Default on structs whose fields are all Default.
+		var isDefaultTy:TType<RustTyExt>->Map<String, Bool>->Bool = null;
+		isDefaultTy = function(ty:TType<RustTyExt>, defStructs:Map<String, Bool>):Bool {
+			return switch (ty) {
+				case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString): true;
+				case TTyFloat(_, _): true;
+				case TTyNullable(_): true;
+				case TTyArray(_, _): true;
+				case TTyNamed(_, n, args):
+					if (defStructs.exists(n)) return true;
+					if (n == "Vec" || n == "Option" || n == "HashMap" || n == "BTreeMap" || n == "HashSet" || n == "BTreeSet" || n == "String") return true;
+					if (n == "Arc" && args.length == 1) return isDefaultTy(args[0], defStructs);
+					false;
+				case TTyTuple(elems):
+					for (e in elems) if (!isDefaultTy(e, defStructs)) return false;
+					true;
+				case _: false;
+			};
+		};
+		var defaultStructs = new Map<String, Bool>();
+		for (f in files) {
+			for (d in f.decls) {
+				switch (d) {
+					case DExt(RDAttr(RADerive(derives), DClass(s))) if (derives.indexOf("Default") >= 0):
+						defaultStructs.set(s.name, true);
+					case _:
+				}
+			}
+		}
+		var dChanged = true;
+		var dIters = 0;
+		while (dChanged && dIters < 16) {
+			dChanged = false;
+			dIters++;
+			for (f in files) {
+				for (d in f.decls) {
+					switch (d) {
+						case DExt(RDAttr(RADerive(derives), DClass(s))) if (!defaultStructs.exists(s.name) && s.typeParams.length == 0):
+							var allDef = true;
+							for (fld in s.fields) {
+								if (!isDefaultTy(fld.ty, defaultStructs)) {
+									allDef = false;
+									break;
+								}
+							}
+							if (allDef) {
+								defaultStructs.set(s.name, true);
+								dChanged = true;
+							}
+						case _:
+					}
+				}
+			}
+		}
+		for (f in files) {
+			var di2 = 0;
+			while (di2 < f.decls.length) {
+				switch (f.decls[di2]) {
+					case DExt(RDAttr(RADerive(derives), DClass(s))) if (defaultStructs.exists(s.name) && derives.indexOf("Default") < 0):
+						var nextDerives = derives.copy();
+						nextDerives.push("Default");
+						f.decls[di2] = DExt(RDAttr(RADerive(nextDerives), DClass(s)));
+					case _:
+				}
+				di2++;
+			}
+		}
 	}
 
 	static function collectModuleDeps(mod:IrModule, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {

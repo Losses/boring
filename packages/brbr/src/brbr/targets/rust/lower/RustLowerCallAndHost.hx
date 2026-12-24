@@ -168,7 +168,49 @@ class RustLowerCallAndHost {
 		lowerExpr:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		lowerType:IrType->TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
-		return CoreAst.mkExpr(EExt(REVecMacro(lowerExprList(elements, lowerExpr))), lowerType(arrTy), span);
+		var rArrTy = lowerType(arrTy);
+		if (elements.length == 1) {
+			switch (elements[0].kind) {
+				case ERangeFor(iterVar, startExpr, endExpr, body):
+					var arrName = "__comp_arr";
+					var arrIdent = CoreAst.mkExpr(EIdent(arrName), rArrTy, span);
+					var initStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+						arrName,
+						rArrTy,
+						TMVar,
+						CoreAst.mkExpr(EExt(REPathCall(["Vec", "new"], [])), rArrTy, span),
+						span
+					);
+					var pushBody = buildCompPushStmt(arrIdent, body, lowerExpr, span);
+					var loopStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SForRange(
+						RustImports.toSnakeCase(iterVar.name),
+						lowerExpr(startExpr),
+						lowerExpr(endExpr),
+						false,
+						[pushBody],
+						elements[0].span
+					);
+					return CoreAst.mkExpr(EBlockExpr([initStmt, loopStmt], arrIdent), rArrTy, span);
+				case _:
+			}
+		}
+		return CoreAst.mkExpr(EExt(REVecMacro(lowerExprList(elements, lowerExpr))), rArrTy, span);
+	}
+
+	static function buildCompPushStmt(
+		arrIdent:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		body:IrExpr,
+		lowerExpr:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		span:IrSpan
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (body.kind) {
+			case EIf(cond, thenB, null):
+				SIf(lowerExpr(cond), [buildCompPushStmt(arrIdent, thenB, lowerExpr, body.span)], null, body.span);
+			case EBlock(stmts) if (stmts.length == 1):
+				buildCompPushStmt(arrIdent, stmts[0], lowerExpr, body.span);
+			case _:
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [lowerExpr(body)]), CoreAst.unitType(), body.span), body.span);
+		};
 	}
 
 	public static function lowerObjectDecl(
@@ -347,6 +389,9 @@ class RustLowerCallAndHost {
 						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
 					};
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "join"), [sepArg]), outTy, span);
+				case "splice" if (args.length == 2):
+					var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recvExpr)), TTyExt(RTRef(true, null, recvExpr.ty)), span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_splice"], [mutRecv, args[0], args[1]])), outTy, span);
 				case "slice" | "indexOf" | "concat":
 					var helperArgs = [recvExpr];
 					var i = 0;

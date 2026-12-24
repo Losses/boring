@@ -164,6 +164,15 @@ class RustPrinterExpr {
 					"f64::NEG_INFINITY";
 				} else if (qualifier == "Math" && name == "PI") {
 					"std::f64::consts::PI";
+				} else if (qualifier == "SortedTable") {
+					var mapped = switch (name) {
+						case "map_builder" | "mapBuilder": "sorted_table_map_builder";
+						case "set_builder" | "setBuilder": "sorted_table_set_builder";
+						case "compare_strings" | "compareStrings": "sorted_table_compare_strings";
+						case "compare_ints" | "compareInts": "sorted_table_compare_ints";
+						case _: name;
+					};
+					"crate::runtime::sorted_table::SortedTable::" + mapped;
 				} else {
 					var qIsStr = expr.ty != null && switch (expr.ty) {
 						case TTyScalar(TSString): true;
@@ -224,6 +233,23 @@ class RustPrinterExpr {
 							};
 							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
 							recvStr + ".push_str(" + argStr + ")";
+						} else if (name == "floor" && args.length == 0 && recv.ty != null && switch (recv.ty) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: false;
+						}) {
+							recvStr;
+						} else if (name == "set" && args.length == 2 && recv.ty != null && switch (recv.ty) {
+							case TTyArray(TTyScalar(TSUInt8), false): true;
+							case TTyExt(RTRef(_, _, TTyArray(TTyScalar(TSUInt8), false))): true;
+							case _: false;
+						}) {
+							recvStr + "[" + argStrs[0] + " as usize] = (" + argStrs[1] + ") as u8";
+						} else if (name == "set" && args.length == 2 && recv.ty != null && switch (recv.ty) {
+							case TTyNamed(_, rn, _) if (rn == "HashMap"): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap"): true;
+							case _: false;
+						}) {
+							recvStr + ".insert(" + argStrs[0] + ", " + argStrs[1] + ")";
 						} else if ((name == "get" || name == "has" || name == "put" || name == "set" || name == "delete" || name == "contains_key") && args.length >= 1 && recv.ty != null && switch (recv.ty) {
 							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
 							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
@@ -348,11 +374,23 @@ class RustPrinterExpr {
 								case "HashMap" | "Map": "std::collections::HashMap";
 								case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
 								case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
+								case "SortedTable": "crate::runtime::sorted_table::SortedTable";
 								case "UString": "crate::runtime::u_string::UString";
 								case "Test": "crate::boring_rt::Test";
 								case _: typeName;
 							};
-							qual + "::" + name + "(" + joined + ")";
+							var mappedName = if (typeName == "SortedTable") {
+								switch (name) {
+									case "map_builder" | "mapBuilder": "sorted_table_map_builder";
+									case "set_builder" | "setBuilder": "sorted_table_set_builder";
+									case "compare_strings" | "compareStrings": "sorted_table_compare_strings";
+									case "compare_ints" | "compareInts": "sorted_table_compare_ints";
+									case _: name;
+								}
+							} else {
+								name;
+							};
+							qual + "::" + mappedName + "(" + joined + ")";
 						}
 					case TCTClosure(callee):
 						var cStr = printExpr(callee, PSCallee, POPostfix, null);
@@ -427,12 +465,16 @@ class RustPrinterExpr {
 						case _: false;
 					};
 					if (leftIsStr && rightIsStr) {
-						leftStr = "(" + leftStr + ").as_str()";
-						rightStr = "(" + rightStr + ").as_str()";
+						var leftLooksOpt = leftStr.indexOf("Some(") >= 0 || leftStr.indexOf("None") >= 0;
+						var rightLooksOpt = rightStr.indexOf("Some(") >= 0 || rightStr.indexOf("None") >= 0;
+						if (!leftLooksOpt && !rightLooksOpt) {
+							leftStr = "(" + leftStr + ").as_str()";
+							rightStr = "(" + rightStr + ").as_str()";
+						}
 					}
 				}
 				if (op == TBUShr) {
-					"(((" + leftStr + " as u64) >> (" + rightStr + " & 63)) as i32)";
+					"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
 				} else {
 					leftStr + " " + printBinOp(op) + " " + rightStr;
 				}
@@ -476,10 +518,17 @@ class RustPrinterExpr {
 					case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)): true;
 					case _: false;
 				};
+				var innerTyStr = inner.ty != null ? RustPrinterType.printType(inner.ty) : "";
+				var targetTyStr = RustPrinterType.printType(targetType);
+				var isTraitObjDowncast = StringTools.contains(innerTyStr, "RefCell<")
+					&& StringTools.contains(innerTyStr, "dyn ")
+					&& !StringTools.contains(targetTyStr, "dyn ");
 				if (isUsizeTarget && isOptIntInner) {
 					"match " + printRootExpr(inner) + " { Option::Some(__v) => __v, _ => 0 } as usize";
+				} else if (isTraitObjDowncast) {
+					"match (" + printRootExpr(inner) + ").borrow().__as_any().downcast_ref::<" + targetTyStr + ">() { Option::Some(__v) => __v.clone(), Option::None => panic!(\"invalid downcast\") }";
 				} else {
-					printExpr(inner, PSLeft, POCast, null) + " as " + RustPrinterType.printType(targetType);
+					printExpr(inner, PSLeft, POCast, null) + " as " + targetTyStr;
 				}
 			case ELambda(params, retType, body):
 				var pParts:Array<String> = [];

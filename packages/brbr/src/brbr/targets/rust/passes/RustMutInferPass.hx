@@ -212,6 +212,7 @@ class RustMutInferPass {
 				isMutable: wantMut,
 				isOptional: p.isOptional,
 				isInout: p.isInout,
+				defaultExpr: p.defaultExpr,
 				span: p.span
 			} : p);
 		}
@@ -530,6 +531,7 @@ class RustMutInferPass {
 							isMutable: true,
 							isOptional: p.isOptional,
 							isInout: p.isInout,
+							defaultExpr: p.defaultExpr,
 							span: p.span
 						} : p);
 					}
@@ -650,6 +652,7 @@ class RustMutInferPass {
 				isMutable: paramCells[i].mutated,
 				isOptional: p.isOptional,
 				isInout: p.isInout,
+				defaultExpr: p.defaultExpr,
 				span: p.span
 			});
 			i++;
@@ -978,6 +981,7 @@ class RustMutInferPass {
 						isMutable: pCells[i].mutated,
 						isOptional: p.isOptional,
 						isInout: p.isInout,
+						defaultExpr: p.defaultExpr,
 						span: p.span
 					});
 					i++;
@@ -1062,6 +1066,7 @@ class RustMutInferPass {
 						isMutable: pCells[i].mutated,
 						isOptional: p.isOptional,
 						isInout: p.isInout,
+						defaultExpr: p.defaultExpr,
 						span: p.span
 					});
 					i++;

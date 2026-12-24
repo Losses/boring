@@ -323,11 +323,34 @@ class RustAstPipeline {
 				case EMeta(_meta, inner):
 					lowerExprFn(inner);
 				case EEnumIndex(inner):
-					CoreAst.mkExpr(
-						ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, lowerExprFn(inner))), lowerTypeFn(inner.ty), inner.span)]),
-						lowerTypeFn(e.ty),
-						e.span
-					);
+					var loweredInner = lowerExprFn(inner);
+					var innerTy = lowerTypeFn(inner.ty);
+					switch (innerTy) {
+						case TTyResult(_, _):
+							CoreAst.mkExpr(
+								EExt(REMatchArm(loweredInner, [
+									{pat: PEnum("Result", "Ok", [PWildcard]), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},
+									{pat: PEnum("Result", "Err", [PWildcard]), guard: null, value: CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), e.span)}
+								])),
+								CoreAst.int32Type(),
+								e.span
+							);
+						case TTyNullable(_):
+							CoreAst.mkExpr(
+								EExt(REMatchArm(loweredInner, [
+									{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},
+									{pat: PEnum("Option", "Some", [PWildcard]), guard: null, value: CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), e.span)}
+								])),
+								CoreAst.int32Type(),
+								e.span
+							);
+						case _:
+							CoreAst.mkExpr(
+								ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, loweredInner)), innerTy, inner.span)]),
+								lowerTypeFn(e.ty),
+								e.span
+							);
+					}
 				case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
 					var armPat = PEnum(
 						RustLowerType.shortNameOf(enumFullName),

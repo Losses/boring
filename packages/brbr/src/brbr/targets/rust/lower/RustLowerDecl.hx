@@ -144,7 +144,7 @@ class RustLowerDecl {
 					case IFKMethod(func):
 						if (ifaceMethodNames.indexOf(f.name) < 0) {
 							var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
-							var fn = lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, mTps, ctx);
+							var fn = lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, mTps, ctx, f.meta);
 							methods.push(fn);
 						}
 				}
@@ -163,7 +163,7 @@ class RustLowerDecl {
 						staticVars.push(sf);
 					case IFKMethod(func):
 						var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
-						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx));
+						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx, sf.meta));
 				}
 			}
 			si = si + 1;
@@ -173,7 +173,7 @@ class RustLowerDecl {
 		if (cls.ctor != null && !cls.ctor.isExtern) {
 			switch (cls.ctor.kind) {
 				case IFKMethod(func):
-					ctor = lowerCtor(cls, func, fieldVisibility(cls.ctor), enclosingTpNames, ctx);
+					ctor = lowerCtor(cls, func, fieldVisibility(cls.ctor), enclosingTpNames, ctx, cls.ctor.meta);
 				case IFKVar(_, _):
 			}
 		}
@@ -672,7 +672,8 @@ class RustLowerDecl {
 		isStatic:Bool,
 		isOverride:Bool,
 		typeParams:Array<TTypeParam<RustTyExt>>,
-		ctx:RustLowerDeclCtx
+		ctx:RustLowerDeclCtx,
+		?meta:Array<bir.IrAst.IrMetaEntry>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var params:Array<TParam<RustTyExt>> = [];
 		if (!isStatic) {
@@ -687,9 +688,15 @@ class RustLowerDecl {
 				span: func.span
 			});
 		}
+		var metaDefaults = extractDefaultArgs(meta, func.args);
 		var i = 0;
 		while (i < func.args.length) {
-			params.push(lowerParam(func.args[i], ctx));
+			var lp = lowerParam(func.args[i], ctx);
+			if (lp.defaultExpr == null && metaDefaults.exists(i)) {
+				lp.defaultExpr = metaDefaults.get(i);
+				lp.isOptional = true;
+			}
+			params.push(lp);
 			i = i + 1;
 		}
 		var retType = ctx.lowerType(func.retTy);
@@ -721,7 +728,9 @@ class RustLowerDecl {
 			}
 			switch (retType) {
 				case TTyNullable(_):
-					body = wrapOptionReturns(body);
+					body = wrapOptionReturns(body, false);
+				case TTyResult(TTyNullable(_), _):
+					body = wrapOptionReturns(body, true);
 				case _:
 			}
 		}
@@ -760,39 +769,108 @@ class RustLowerDecl {
 		};
 	}
 
-	static function wrapOptionReturns(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+	static function wrapOptionReturns(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, wrapResultOk:Bool):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (st in stmts) {
 			out.push(switch (st) {
 				case SReturn(val, sp):
-					val != null ? SReturn(wrapOptionExpr(val), sp) : st;
+					if (val == null) {
+						st;
+					} else if (wrapResultOk) {
+						switch (val.kind) {
+							case ECall(TCTFreeFunc("Ok", q), [inner]):
+								SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Ok", q), [wrapOptionExpr(inner)]), val.ty, val.span), sp);
+							case ECall(TCTStaticMethod("Result", "Ok"), [inner]):
+								SReturn(CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "Ok"), [wrapOptionExpr(inner)]), val.ty, val.span), sp);
+							case _:
+								st;
+						}
+					} else {
+						SReturn(wrapOptionExpr(val), sp);
+					}
 				case SBlock(inner, sp):
-					SBlock(wrapOptionReturns(inner), sp);
+					SBlock(wrapOptionReturns(inner, wrapResultOk), sp);
 				case SIf(cond, thenBody, elseBody, sp):
-					SIf(cond, wrapOptionReturns(thenBody), elseBody != null ? wrapOptionReturns(elseBody) : null, sp);
+					SIf(cond, wrapOptionReturns(thenBody, wrapResultOk), elseBody != null ? wrapOptionReturns(elseBody, wrapResultOk) : null, sp);
 				case SWhile(cond, inner, sp):
-					SWhile(cond, wrapOptionReturns(inner), sp);
+					SWhile(cond, wrapOptionReturns(inner, wrapResultOk), sp);
 				case SDoWhile(inner, cond, sp):
-					SDoWhile(wrapOptionReturns(inner), cond, sp);
+					SDoWhile(wrapOptionReturns(inner, wrapResultOk), cond, sp);
 				case SForRange(v, s, e, inc, inner, sp):
-					SForRange(v, s, e, inc, wrapOptionReturns(inner), sp);
+					SForRange(v, s, e, inc, wrapOptionReturns(inner, wrapResultOk), sp);
 				case SForIter(v, it, inner, sp):
-					SForIter(v, it, wrapOptionReturns(inner), sp);
+					SForIter(v, it, wrapOptionReturns(inner, wrapResultOk), sp);
 				case SSwitch(subj, arms, defBody, sp):
 					var newArms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
 					for (a in arms) {
-						newArms.push({pattern: a.pattern, guard: a.guard, body: wrapOptionReturns(a.body)});
+						newArms.push({pattern: a.pattern, guard: a.guard, body: wrapOptionReturns(a.body, wrapResultOk)});
 					}
-					SSwitch(subj, newArms, defBody != null ? wrapOptionReturns(defBody) : null, sp);
+					SSwitch(subj, newArms, defBody != null ? wrapOptionReturns(defBody, wrapResultOk) : null, sp);
 				case STryCatch(tb, en, et, cb, fb, sp):
-					STryCatch(wrapOptionReturns(tb), en, et, wrapOptionReturns(cb), fb != null ? wrapOptionReturns(fb) : null, sp);
+					STryCatch(wrapOptionReturns(tb, wrapResultOk), en, et, wrapOptionReturns(cb, wrapResultOk), fb != null ? wrapOptionReturns(fb, wrapResultOk) : null, sp);
 				case SExt(RSLoop(inner)):
-					SExt(RSLoop(wrapOptionReturns(inner)));
+					SExt(RSLoop(wrapOptionReturns(inner, wrapResultOk)));
 				case SExt(RSMatchArmBlock(pat, guard, inner)):
-					SExt(RSMatchArmBlock(pat, guard, wrapOptionReturns(inner)));
+					SExt(RSMatchArmBlock(pat, guard, wrapOptionReturns(inner, wrapResultOk)));
 				case _:
 					st;
 			});
+		}
+		return out;
+	}
+
+	static function extractDefaultArgs(
+		meta:Null<Array<bir.IrAst.IrMetaEntry>>,
+		args:Array<IrVar>
+	):Map<Int, IrExpr> {
+		var out = new Map<Int, IrExpr>();
+		if (meta == null) return out;
+		for (m in meta) {
+			if (m.name != ":defaultArgs" && m.name != "defaultArgs") continue;
+			for (raw in m.params) {
+				var eq = raw.indexOf("=");
+				if (eq <= 0) continue;
+				var idx = Std.parseInt(raw.substr(0, eq));
+				if (idx == null || idx < 0 || idx >= args.length) continue;
+				var spec = raw.substr(eq + 1);
+				var colon = spec.indexOf(":");
+				var kind = colon >= 0 ? spec.substr(0, colon) : spec;
+				var val = colon >= 0 ? spec.substr(colon + 1) : "";
+				var arg = args[idx];
+				var exprKind:Null<bir.IrAst.IrExprKind> = switch (kind) {
+					case "null": EConst(ICNull);
+					case "bool": EConst(ICBool(val == "true"));
+					case "int":
+						var iv = Std.parseInt(val);
+						iv != null ? EConst(ICInt(iv)) : null;
+					case "float": EConst(ICFloat(val));
+					case "str" | "string": EConst(ICString(val));
+					case "enum":
+						var dot = val.lastIndexOf(".");
+						if (dot > 0) {
+							var enumFull = val.substr(0, dot);
+							var ctor = val.substr(dot + 1);
+							var target:IrExpr = {
+								kind: ETypeExpr(enumFull),
+								ty: arg.ty,
+								span: arg.span,
+								floatRole: FRNone,
+								useMode: arg.useMode
+							};
+							EField(target, ctor, true);
+						} else null;
+					case _: null;
+				};
+				if (exprKind != null) {
+					out.set(idx, {
+						kind: exprKind,
+						ty: arg.ty,
+						span: arg.span,
+						floatRole: FRNone,
+						useMode: arg.useMode
+					});
+				}
+			}
 		}
 		return out;
 	}
@@ -802,12 +880,19 @@ class RustLowerDecl {
 		func:IrFunc,
 		visibility:TVisibility,
 		enclosingTpNames:Array<String>,
-		ctx:RustLowerDeclCtx
+		ctx:RustLowerDeclCtx,
+		?meta:Array<bir.IrAst.IrMetaEntry>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var params:Array<TParam<RustTyExt>> = [];
+		var metaDefaults = extractDefaultArgs(meta, func.args);
 		var i = 0;
 		while (i < func.args.length) {
-			params.push(lowerParam(func.args[i], ctx));
+			var lp = lowerParam(func.args[i], ctx);
+			if (lp.defaultExpr == null && metaDefaults.exists(i)) {
+				lp.defaultExpr = metaDefaults.get(i);
+				lp.isOptional = true;
+			}
+			params.push(lp);
 			i = i + 1;
 		}
 		var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
