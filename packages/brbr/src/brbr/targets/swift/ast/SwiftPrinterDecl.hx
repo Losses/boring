@@ -2,6 +2,7 @@ package brbr.targets.swift.ast;
 
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.swift.SwiftNameEscape;
 import brbr.targets.swift.ast.SwiftExt;
 
 class SwiftPrinterDecl {
@@ -306,10 +307,10 @@ class SwiftPrinterDecl {
 			w.write("static ");
 		}
 		w.write("func ");
-		w.write(fn.name);
+		w.write(SwiftNameEscape.escape(fn.name));
 		w.write(SwiftPrinterType.printTypeParams(fn.typeParams));
 		w.write("(");
-		w.write(formatParams(fn.params));
+		w.write(formatParams(fn.params, true));
 		w.write(")");
 		if (fn.isAsync) {
 			w.write(" async");
@@ -438,7 +439,7 @@ class SwiftPrinterDecl {
 			w.write(" ");
 		}
 		w.write("init(");
-		w.write(formatParams(ctor.params));
+		w.write(formatParams(ctor.params, true));
 		w.write(")");
 		if (ctor.body == null) {
 			w.newline();
@@ -544,7 +545,7 @@ class SwiftPrinterDecl {
 		w.writeln("}");
 	}
 
-	static function formatParams(params:Array<TParam<SwiftTyExt>>):String {
+	static function formatParams(params:Array<TParam<SwiftTyExt>>, allowDefaultNil:Bool = false):String {
 		var buf = new StringBuf();
 		var i = 0;
 		while (i < params.length) {
@@ -558,12 +559,18 @@ class SwiftPrinterDecl {
 			} else {
 				buf.add("_ ");
 			}
-			buf.add(p.name);
+			buf.add(SwiftNameEscape.escape(p.name));
 			buf.add(": ");
 			if (p.isInout) {
 				buf.add("inout ");
 			}
 			buf.add(SwiftPrinterType.printType(p.ty));
+			if (allowDefaultNil && p.isOptional && !p.isInout) {
+				switch (p.ty) {
+					case TTyNullable(_): buf.add(" = nil");
+					case _:
+				}
+			}
 			i = i + 1;
 		}
 		return buf.toString();

@@ -205,7 +205,7 @@ class SwiftLowerControlAndDecl {
 		en:IrEnumDecl,
 		ctx:SwiftLowerCtx
 	):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var vis:TVisibility = IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
+		var vis:TVisibility = IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var typeParams = lowerTypeParams(en.typeParams, ctx);
 		var variants = new Array<TEnumVariant<SwiftTyExt>>();
 		var i = 0;
@@ -745,12 +745,16 @@ class SwiftLowerControlAndDecl {
 		var i = 0;
 		while (i < args.length) {
 			var arg = args[i];
+			var isOpt = switch (arg.ty) {
+				case TNull(_): true;
+				case _: false;
+			};
 			params.push({
 				name: arg.name,
 				label: null,
 				ty: ctx.lowerType(arg.ty),
 				isMutable: arg.isMutable,
-				isOptional: false,
+				isOptional: isOpt,
 				isInout: arg.isInout,
 				span: arg.span
 			});

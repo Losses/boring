@@ -3,7 +3,9 @@ package brbr.targets.swift.lower;
 import bir.IrAst.IrExpr;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
+import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
+import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
@@ -260,6 +262,59 @@ class SwiftAstPipeline {
 			"  return String(decoding: units[start..<end], as: UTF16.self)",
 			"}",
 			"",
+			"@inline(__always) public func boringSubstring(_ s: String, _ startIndex: Int32, _ endIndex: Int32? = nil) -> String {",
+			"  let units = Array(s.utf16)",
+			"  let len = units.count",
+			"  var a = max(0, min(len, Int(startIndex)))",
+			"  var b = endIndex.map { max(0, min(len, Int($0))) } ?? len",
+			"  if a > b { let tmp = a; a = b; b = tmp }",
+			"  if b <= a { return \"\" }",
+			"  return String(decoding: units[a..<b], as: UTF16.self)",
+			"}",
+			"",
+			"@inline(__always) public func boringLastIndexOf(_ s: String, _ sub: String, _ startIndex: Int32? = nil) -> Int32 {",
+			"  let units = Array(s.utf16)",
+			"  let needle = Array(sub.utf16)",
+			"  let maxStart = units.count - needle.count",
+			"  if maxStart < 0 { return -1 }",
+			"  var from = startIndex.map { min(maxStart, Int($0)) } ?? maxStart",
+			"  if from < 0 { return -1 }",
+			"  if needle.isEmpty { return Int32(from) }",
+			"  var i = from",
+			"  while i >= 0 {",
+			"    var ok = true",
+			"    var j = 0",
+			"    while j < needle.count {",
+			"      if units[i + j] != needle[j] { ok = false; break }",
+			"      j += 1",
+			"    }",
+			"    if ok { return Int32(i) }",
+			"    i -= 1",
+			"  }",
+			"  return -1",
+			"}",
+			"",
+			"@inline(__always) public func boringEnumIndex<T, E: Error>(_ v: Result<T, E>) -> Int32 {",
+			"  switch v {",
+			"  case .success: return 0",
+			"  case .failure: return 1",
+			"  }",
+			"}",
+			"",
+			"@inline(__always) public func boringEnumParam_Result_Ok_0<T, E: Error>(_ v: Result<T, E>) -> T {",
+			"  switch v {",
+			"  case .success(let p): return p",
+			"  case .failure: fatalError(\"enum param mismatch\")",
+			"  }",
+			"}",
+			"",
+			"@inline(__always) public func boringEnumParam_Result_Err_0<T, E: Error>(_ v: Result<T, E>) -> E {",
+			"  switch v {",
+			"  case .failure(let p): return p",
+			"  case .success: fatalError(\"enum param mismatch\")",
+			"  }",
+			"}",
+			"",
 			"@inline(__always) public func boringCharAt(_ s: String, _ idx: Int32) -> String {",
 			"  return boringSubstr(s, idx, 1)",
 			"}",
@@ -297,8 +352,9 @@ class SwiftAstPipeline {
 							}
 							tParams = "<" + names.join(", ") + ">";
 						}
+						var enumAccess = IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE) ? "internal" : "public";
 						var enumSig = en.name + tParams;
-						lines.push("@inline(__always) public func boringEnumIndex" + tParams + "(_ v: " + enumSig + ") -> Int32 {");
+						lines.push("@inline(__always) " + enumAccess + " func boringEnumIndex" + tParams + "(_ v: " + enumSig + ") -> Int32 {");
 						lines.push("  switch v {");
 						var ci = 0;
 						while (ci < en.ctors.length) {
@@ -330,7 +386,7 @@ class SwiftAstPipeline {
 										}
 										var argTyStr = SwiftPrinterType.printType(typeLower.lowerType(ct.args[ai].ty));
 										var fnName = "boringEnumParam_" + en.name + "_" + ct.name + "_" + Std.string(ai);
-										lines.push("@inline(__always) public func " + fnName + tParams + "(_ v: " + enumSig + ") -> " + argTyStr + " {");
+										lines.push("@inline(__always) " + enumAccess + " func " + fnName + tParams + "(_ v: " + enumSig + ") -> " + argTyStr + " {");
 										lines.push("  switch v {");
 										lines.push("  case ." + ct.name + "(" + binds.join(", ") + "): return p");
 										lines.push("  default: fatalError(\"enum param mismatch\")");
@@ -349,7 +405,113 @@ class SwiftAstPipeline {
 			}
 			mi = mi + 1;
 		}
+		var resultErrEnums = collectResultErrorTypes(prog);
+		var rei = 0;
+		while (rei < resultErrEnums.length) {
+			lines.push("extension " + resultErrEnums[rei] + ": Error {}");
+			rei = rei + 1;
+		}
+		if (resultErrEnums.length > 0) {
+			lines.push("");
+		}
 		return lines.join("\n");
+	}
+
+	static function collectResultErrorTypes(prog:IrProgram):Array<String> {
+		var out:Array<String> = [];
+		var declared:Array<String> = [];
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDEnum(en) if (!SwiftLowerType.isStdResultEnum(en.fullName)):
+						if (!containsStr(declared, en.name)) declared.push(en.name);
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		function visitType(ty:Null<IrType>):Void {
+			if (ty == null) return;
+			switch (ty) {
+				case TEnum(fullName, params):
+					if (SwiftLowerType.isStdResultEnum(fullName) && params.length == 2) {
+						switch (params[1]) {
+							case TEnum(errFull, _):
+								var lastDot = errFull.lastIndexOf(".");
+								var shortName = lastDot >= 0 ? errFull.substr(lastDot + 1) : errFull;
+								if (containsStr(declared, shortName) && !containsStr(out, shortName)) {
+									out.push(shortName);
+								}
+							case _:
+						}
+					}
+					var pi = 0;
+					while (pi < params.length) {
+						visitType(params[pi]);
+						pi = pi + 1;
+					}
+				case TClass(_, params) | TTypedef(_, _, params, _) | TAbstract(_, params, _) | TInterface(_, params):
+					var pi = 0;
+					while (pi < params.length) {
+						visitType(params[pi]);
+						pi = pi + 1;
+					}
+				case TNull(inner):
+					visitType(inner);
+				case TFn(args, ret):
+					var ai = 0;
+					while (ai < args.length) {
+						visitType(args[ai].ty);
+						ai = ai + 1;
+					}
+					visitType(ret);
+				case _:
+			}
+		}
+		mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						var fi = 0;
+						while (fi < cls.fields.length) {
+							visitType(cls.fields[fi].ty);
+							fi = fi + 1;
+						}
+						fi = 0;
+						while (fi < cls.statics.length) {
+							visitType(cls.statics[fi].ty);
+							fi = fi + 1;
+						}
+						if (cls.ctor != null) {
+							visitType(cls.ctor.ty);
+						}
+					case IDEnum(en):
+						var ci = 0;
+						while (ci < en.ctors.length) {
+							visitType(en.ctors[ci].ty);
+							var ai = 0;
+							while (ai < en.ctors[ci].args.length) {
+								visitType(en.ctors[ci].args[ai].ty);
+								ai = ai + 1;
+							}
+							ci = ci + 1;
+						}
+					case IDTypedef(def):
+						visitType(def.target);
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return out;
 	}
 
 	static function isUntypedIrCatch(ty:IrType):Bool {

@@ -2,6 +2,7 @@ package brbr.targets.swift.ast;
 
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.swift.SwiftNameEscape;
 import brbr.targets.swift.ast.SwiftExt;
 
 class SwiftPrinterStmt {
@@ -28,7 +29,7 @@ class SwiftPrinterStmt {
 				};
 				w.write(kw);
 				w.write(" ");
-				w.write(name);
+				w.write(SwiftNameEscape.escape(name));
 				if (ty != null) {
 					w.write(": ");
 					w.write(SwiftPrinterType.printType(ty));

@@ -9,6 +9,7 @@ import bir.IrAst.IrExpr;
 import bir.IrAst.IrExprKind;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrModule;
@@ -53,6 +54,7 @@ class SwiftBackendTests {
 		testSwiftAstPipeline();
 		testSwiftTastHelpersAndOptimization();
 		testMultiModuleTiqianFixes();
+		testWaveBSwiftCutoverFixes();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -518,5 +520,94 @@ class SwiftBackendTests {
 		// 2. Control and unprintable ASCII characters escaped as \u{XX}
 		var escaped = SwiftPrinterExpr.escapeString(String.fromCharCode(1) + String.fromCharCode(30) + String.fromCharCode(31) + String.fromCharCode(127));
 		assert(escaped == "\\u{01}\\u{1e}\\u{1f}\\u{7f}", "Swift escapes control/DEL ASCII as \\u{XX}, got: " + escaped);
+	}
+
+	// ------------------------------------------------------------------
+	// 9. Wave B Swift cutover fixes (access levels, Result helpers,
+	//    Error conformance, optional = nil, keyword escaping)
+	// ------------------------------------------------------------------
+	static function testWaveBSwiftCutoverFixes():Void {
+		var privEnumTy = TEnum("demo.PrivKind", []);
+		var errEnumTy = TEnum("demo.AppError", []);
+		var privEnum:IrEnumDecl = {
+			typeId: 4001,
+			fullName: "demo.PrivKind",
+			pack: ["demo"],
+			name: "PrivKind",
+			meta: [],
+			metaFlags: DeclMetaFlags.PRIVATE,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Alpha", index: 0, args: [], ty: privEnumTy, declOrder: 0, span: sp()},
+				{name: "Beta", index: 1, args: [mkVar(4101, "n", TInt(32))], ty: privEnumTy, declOrder: 1, span: sp()}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var errEnum:IrEnumDecl = {
+			typeId: 4002,
+			fullName: "demo.AppError",
+			pack: ["demo"],
+			name: "AppError",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [{name: "Bad", index: 0, args: [mkVar(4102, "msg", TString)], ty: errEnumTy, declOrder: 0, span: sp()}],
+			declOrder: 1,
+			span: sp()
+		};
+		var resultTy = TEnum("Result", [TInt(32), errEnumTy]);
+		var optInitCls = mkClass("demo.Policy", "Policy", [], []);
+		optInitCls.typeId = 4003;
+		var ctorFn:IrFunc = {
+			args: [mkVar(4103, "init", TNull(TInt(32)))],
+			retTy: TVoid,
+			body: {kind: EBlock([]), ty: TVoid, span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+			span: sp()
+		};
+		optInitCls.ctor = mkField("new", TFn([{name: "x", ty: TNull(TInt(32)), isOptional: true}], TClass("demo.Policy", [])), IFKMethod(ctorFn), false, true, {
+			kind: EFunction(ctorFn),
+			ty: TFn([{name: "init", ty: TNull(TInt(32)), isOptional: true}], TVoid),
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		});
+		var computeFn:IrFunc = {
+			args: [],
+			retTy: resultTy,
+			body: {kind: EBlock([]), ty: TVoid, span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+			span: sp()
+		};
+		optInitCls.statics.push(mkField("compute", TFn([], resultTy), IFKMethod(computeFn), true, true, {
+			kind: EFunction(computeFn),
+			ty: TFn([], resultTy),
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		}));
+		var prog = mkProgram([mkMod("demo.Policy", [IDEnum(privEnum), IDEnum(errEnum), IDClass(optInitCls)])]);
+		var helpers = SwiftAstPipeline.emitTastHelpers(prog);
+		assert(contains(helpers, "internal func boringEnumIndex(_ v: PrivKind) -> Int32"), "private enum gets internal boringEnumIndex");
+		assert(contains(helpers, "internal func boringEnumParam_PrivKind_Beta_0(_ v: PrivKind) -> Int32"), "private enum gets internal boringEnumParam");
+		assert(!contains(helpers, "public func boringEnumIndex(_ v: PrivKind)"), "private enum does not emit public boringEnumIndex");
+		assert(contains(helpers, "public func boringSubstring("), "TastHelpers emits boringSubstring");
+		assert(contains(helpers, "public func boringLastIndexOf("), "TastHelpers emits boringLastIndexOf");
+		assert(contains(helpers, "public func boringEnumIndex<T, E: Error>(_ v: Result<T, E>) -> Int32"), "TastHelpers emits Result boringEnumIndex");
+		assert(contains(helpers, "public func boringEnumParam_Result_Ok_0<T, E: Error>"), "TastHelpers emits Result Ok accessor");
+		assert(contains(helpers, "public func boringEnumParam_Result_Err_0<T, E: Error>"), "TastHelpers emits Result Err accessor");
+		assert(contains(helpers, "extension AppError: Error {}"), "TastHelpers emits Error conformance for Result error enum");
+
+		var emitted = SwiftAstPipeline.emitProgram(prog);
+		var policySwift = findFile(emitted, "demo/Policy.swift");
+		assert(policySwift != null, "emits demo/Policy.swift");
+		if (policySwift != null) {
+			assert(contains(policySwift, "internal enum PrivKind"), "private enum emits as internal enum");
+			assert(!contains(policySwift, "private enum PrivKind"), "private enum does not emit as private enum");
+			assert(contains(policySwift, "public init(_ `init`: Int32? = nil)"), "init escapes keyword param and adds = nil for optional TNull param");
+		}
 	}
 }
