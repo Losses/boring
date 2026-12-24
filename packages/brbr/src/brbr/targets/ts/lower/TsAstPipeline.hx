@@ -18,12 +18,21 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
 import brbr.targets.ts.ast.TsPrinterDecl;
 import brbr.targets.ts.lower.TsLowerControlAndDecl.TsLowerCtx;
 import brbr.targets.ts.passes.TsAstPasses;
+import haxe.ds.StringMap;
 
 private typedef ExportedSymbol = {
 	fullName:String,
 	shortName:String,
 	moduleName:String,
+	pkgName:String,
 	isValue:Bool
+}
+
+private typedef SymbolIndex = {
+	all:Array<ExportedSymbol>,
+	byFullName:StringMap<ExportedSymbol>,
+	byShortName:StringMap<Array<ExportedSymbol>>,
+	collidingValueShortNames:Array<String>
 }
 
 private typedef CollectedImportRef = {
@@ -32,6 +41,19 @@ private typedef CollectedImportRef = {
 	name:String,
 	alias:Null<String>,
 	isValue:Bool
+}
+
+private typedef ImportCollectCtx = {
+	selfModule:String,
+	localDecls:StringMap<Bool>,
+	symbols:SymbolIndex,
+	aliasByName:StringMap<{sym:ExportedSymbol, alias:String}>,
+	plan:EmitPlan,
+	fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
+	fromDir:String,
+	runtimeSpec:String,
+	refs:Array<CollectedImportRef>,
+	refMap:StringMap<CollectedImportRef>
 }
 
 /**
@@ -45,6 +67,8 @@ class TsAstPipeline {
 		"i64ToDouble",
 		"floatToI32",
 		"i32ToFloat",
+		"FPHelper",
+		"Int64",
 		"formatFloatRuntime",
 		"readUnit",
 		"StringBuf",
@@ -139,6 +163,41 @@ class TsAstPipeline {
 		"any"
 	];
 
+	static var runtimeValueSet:Null<StringMap<Bool>> = null;
+	static var runtimeTypeSet:Null<StringMap<Bool>> = null;
+	static var tsBuiltinSet:Null<StringMap<Bool>> = null;
+
+	static function buildStringSet(items:Array<String>):StringMap<Bool> {
+		var m = new StringMap<Bool>();
+		var i = 0;
+		while (i < items.length) {
+			m.set(items[i], true);
+			i = i + 1;
+		}
+		return m;
+	}
+
+	static function isRuntimeValue(name:String):Bool {
+		if (runtimeValueSet == null) {
+			runtimeValueSet = buildStringSet(RUNTIME_VALUE_SYMBOLS);
+		}
+		return runtimeValueSet.exists(name);
+	}
+
+	static function isRuntimeType(name:String):Bool {
+		if (runtimeTypeSet == null) {
+			runtimeTypeSet = buildStringSet(RUNTIME_TYPE_SYMBOLS);
+		}
+		return runtimeTypeSet.exists(name);
+	}
+
+	static function isTsBuiltin(name:String):Bool {
+		if (tsBuiltinSet == null) {
+			tsBuiltinSet = buildStringSet(TS_BUILTIN_NAMES);
+		}
+		return tsBuiltinSet.exists(name);
+	}
+
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
@@ -146,17 +205,18 @@ class TsAstPipeline {
 	):TProgram<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var files:Array<TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var modules = view.program.modules;
+		var symbols = buildSymbolIndex(view);
+		var ctx = buildCtx(view, ownership);
 		var i = 0;
 		while (i < modules.length) {
 			if (modules[i].name != "__extern__") {
-				files.push(lowerModule(modules[i], view, ownership, plan));
+				files.push(lowerModuleWithIndex(modules[i], symbols, ctx, plan));
 			}
 			i = i + 1;
 		}
-		var symbols = buildSymbolIndex(view);
 		var fi = 0;
 		while (fi < files.length) {
-			files[fi] = attachImports(files[fi], symbols, plan, "runtime.ts");
+			files[fi] = attachImportsWithIndex(files[fi], symbols, plan, "runtime.ts");
 			fi = fi + 1;
 		}
 		return {
@@ -177,9 +237,18 @@ class TsAstPipeline {
 		plan:EmitPlan
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var symbols = buildSymbolIndex(view);
+		var ctx = buildCtx(view, ownership);
+		return lowerModuleWithIndex(mod, symbols, ctx, plan);
+	}
+
+	static function lowerModuleWithIndex(
+		mod:IrModule,
+		symbols:SymbolIndex,
+		ctx:TsLowerCtx,
+		plan:EmitPlan
+	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var aliases = computeModuleAliases(mod.name, symbols);
 		TsLowerExpr.setActiveTypeAliases(aliases);
-		var ctx = buildCtx(view, ownership);
 		var res = TsLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
 		TsLowerExpr.setActiveTypeAliases([]);
 		return res;
@@ -187,35 +256,44 @@ class TsAstPipeline {
 
 	static function computeModuleAliases(
 		selfModule:String,
-		symbols:Array<ExportedSymbol>
+		symbols:SymbolIndex
 	):Array<{fullName:String, alias:String}> {
 		var out:Array<{fullName:String, alias:String}> = [];
 		var selfPkg = packageOfModule(selfModule);
-		var i = 0;
-		while (i < symbols.length) {
-			var s = symbols[i];
-			if (s.isValue && s.moduleName != selfModule) {
-				var sPkg = packageOfModule(s.moduleName);
-				// Check if another value symbol shares the same shortName and is preferred (same package or selfModule)
-				var hasCollision = false;
-				var j = 0;
-				while (j < symbols.length) {
-					var o = symbols[j];
-					if (j != i && o.isValue && o.shortName == s.shortName && o.moduleName != s.moduleName) {
-						var oPkg = packageOfModule(o.moduleName);
-						if (o.moduleName == selfModule || (oPkg == selfPkg && sPkg != selfPkg)) {
-							hasCollision = true;
-							break;
+		var ci = 0;
+		while (ci < symbols.collidingValueShortNames.length) {
+			var shortName = symbols.collidingValueShortNames[ci];
+			var bucket = symbols.byShortName.get(shortName);
+			if (bucket != null) {
+				var selfCount = 0;
+				var selfPkgCount = 0;
+				var bi = 0;
+				while (bi < bucket.length) {
+					var o = bucket[bi];
+					if (o.isValue) {
+						if (o.moduleName == selfModule) {
+							selfCount = selfCount + 1;
+						}
+						if (o.pkgName == selfPkg) {
+							selfPkgCount = selfPkgCount + 1;
 						}
 					}
-					j = j + 1;
+					bi = bi + 1;
 				}
-				if (hasCollision) {
-					var alias = s.fullName.split(".").join("_");
-					out.push({fullName: s.fullName, alias: alias});
+				bi = 0;
+				while (bi < bucket.length) {
+					var s = bucket[bi];
+					if (s.isValue && s.moduleName != selfModule) {
+						var hasCollision = selfCount > 0 || (selfPkgCount > 0 && s.pkgName != selfPkg);
+						if (hasCollision) {
+							var alias = s.fullName.split(".").join("_");
+							out.push({fullName: s.fullName, alias: alias});
+						}
+					}
+					bi = bi + 1;
 				}
 			}
-			i = i + 1;
+			ci = ci + 1;
 		}
 		return out;
 	}
@@ -243,10 +321,11 @@ class TsAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):String {
-		var lowered = lowerModule(mod, view, ownership, plan);
-		var optimized = optimizeFile(lowered);
 		var symbols = buildSymbolIndex(view);
-		var withImports = attachImports(optimized, symbols, plan, "runtime.ts");
+		var ctx = buildCtx(view, ownership);
+		var lowered = lowerModuleWithIndex(mod, symbols, ctx, plan);
+		var optimized = optimizeFile(lowered);
+		var withImports = attachImportsWithIndex(optimized, symbols, plan, "runtime.ts");
 		return TsPrinterDecl.printFile(withImports);
 	}
 
@@ -287,7 +366,16 @@ class TsAstPipeline {
 		plan:EmitPlan,
 		runtimeRelPath:String
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
-		var localDecls:Array<String> = [];
+		return attachImportsWithIndex(file, indexSymbols(symbols), plan, runtimeRelPath);
+	}
+
+	static function attachImportsWithIndex(
+		file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		symbols:SymbolIndex,
+		plan:EmitPlan,
+		runtimeRelPath:String
+	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		var localDecls = new StringMap<Bool>();
 		var i = 0;
 		while (i < file.decls.length) {
 			collectLocalDeclNames(file.decls[i], localDecls);
@@ -295,6 +383,18 @@ class TsAstPipeline {
 		}
 
 		var refs:Array<CollectedImportRef> = [];
+		var refMap = new StringMap<CollectedImportRef>();
+		var aliasList = computeModuleAliases(file.moduleName, symbols);
+		var aliasByName = new StringMap<{sym:ExportedSymbol, alias:String}>();
+		var ai = 0;
+		while (ai < aliasList.length) {
+			var asym = symbols.byFullName.get(aliasList[ai].fullName);
+			if (asym != null && asym.moduleName != file.moduleName && asym.isValue) {
+				aliasByName.set(aliasList[ai].alias, {sym: asym, alias: aliasList[ai].alias});
+			}
+			ai = ai + 1;
+		}
+
 		var fromRoute = EmitPlanBuilder.routeFor(plan, file.moduleName);
 		var fromAbs = fromRoute != null
 			? fromRoute.canonicalAbsPath
@@ -303,9 +403,22 @@ class TsAstPipeline {
 		var runtimeAbs = ModulePathResolver.canonicalize(plan.rootOutDir, runtimeRelPath);
 		var runtimeSpec = ModulePathResolver.relativeFromTo(fromDir, runtimeAbs);
 
+		var ictx:ImportCollectCtx = {
+			selfModule: file.moduleName,
+			localDecls: localDecls,
+			symbols: symbols,
+			aliasByName: aliasByName,
+			plan: plan,
+			fromRoute: fromRoute,
+			fromDir: fromDir,
+			runtimeSpec: runtimeSpec,
+			refs: refs,
+			refMap: refMap
+		};
+
 		var di = 0;
 		while (di < file.decls.length) {
-			collectDeclRefs(file.decls[di], file.moduleName, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+			collectDeclRefs(file.decls[di], ictx);
 			di = di + 1;
 		}
 
@@ -316,11 +429,21 @@ class TsAstPipeline {
 			ri = ri + 1;
 		}
 
-		// Group refs by canonicalPath, separating value vs type-only imports.
+		// Group refs by canonicalPath in O(R), separating value vs type-only imports.
+		var pathSet = new StringMap<Bool>();
 		var paths:Array<String> = [];
+		var byPath = new StringMap<Array<CollectedImportRef>>();
 		var k = 0;
 		while (k < refs.length) {
-			addUniqueString(paths, refs[k].canonicalPath);
+			var ref = refs[k];
+			var p = ref.canonicalPath;
+			if (!pathSet.exists(p)) {
+				pathSet.set(p, true);
+				paths.push(p);
+				byPath.set(p, [ref]);
+			} else {
+				byPath.get(p).push(ref);
+			}
 			k = k + 1;
 		}
 		sortStrings(paths);
@@ -328,26 +451,32 @@ class TsAstPipeline {
 		var pi = 0;
 		while (pi < paths.length) {
 			var p = paths[pi];
+			var group = byPath.get(p);
 			var valueItems:Array<TImportItem> = [];
 			var typeItems:Array<TImportItem> = [];
-			var r = 0;
-			while (r < refs.length) {
-				var ref = refs[r];
-				if (ref.canonicalPath == p) {
+			var valuePlainNames = new StringMap<Bool>();
+			if (group != null) {
+				var r = 0;
+				while (r < group.length) {
+					var ref = group[r];
 					if (ref.isValue) {
 						addUniqueImportItem(valueItems, ref.name, ref.alias);
+						if (ref.alias == null) {
+							valuePlainNames.set(ref.name, true);
+						}
 					} else {
 						addUniqueImportItem(typeItems, ref.name, ref.alias);
 					}
+					r = r + 1;
 				}
-				r = r + 1;
 			}
 			// Remove any type-only item that is already imported as a value.
 			var filteredTypeItems:Array<TImportItem> = [];
 			var ti = 0;
 			while (ti < typeItems.length) {
-				if (!hasImportItem(valueItems, typeItems[ti].name)) {
-					filteredTypeItems.push(typeItems[ti]);
+				var item = typeItems[ti];
+				if (!(item.alias == null && valuePlainNames.exists(item.name))) {
+					filteredTypeItems.push(item);
 				}
 				ti = ti + 1;
 			}
@@ -383,7 +512,47 @@ class TsAstPipeline {
 		};
 	}
 
-	static function buildSymbolIndex(view:IrView):Array<ExportedSymbol> {
+	static function indexSymbols(list:Array<ExportedSymbol>):SymbolIndex {
+		var byFullName = new StringMap<ExportedSymbol>();
+		var byShortName = new StringMap<Array<ExportedSymbol>>();
+		var valueModsByShort = new StringMap<String>();
+		var collidingSet = new StringMap<Bool>();
+		var collidingValueShortNames:Array<String> = [];
+
+		var i = 0;
+		while (i < list.length) {
+			var sym = list[i];
+			if (!byFullName.exists(sym.fullName)) {
+				byFullName.set(sym.fullName, sym);
+			}
+			var bucket = byShortName.get(sym.shortName);
+			if (bucket == null) {
+				bucket = [sym];
+				byShortName.set(sym.shortName, bucket);
+			} else {
+				bucket.push(sym);
+			}
+			if (sym.isValue) {
+				var firstMod = valueModsByShort.get(sym.shortName);
+				if (firstMod == null) {
+					valueModsByShort.set(sym.shortName, sym.moduleName);
+				} else if (firstMod != sym.moduleName && !collidingSet.exists(sym.shortName)) {
+					collidingSet.set(sym.shortName, true);
+					collidingValueShortNames.push(sym.shortName);
+				}
+			}
+			i = i + 1;
+		}
+
+		return {
+			all: list,
+			byFullName: byFullName,
+			byShortName: byShortName,
+			collidingValueShortNames: collidingValueShortNames
+		};
+	}
+
+	static function buildSymbolIndex(view:IrView):SymbolIndex {
 		var out:Array<ExportedSymbol> = [];
 		var modules = view.program.modules;
 		var mi = 0;
@@ -393,6 +562,7 @@ class TsAstPipeline {
 				mi = mi + 1;
 				continue;
 			}
+			var modPkg = packageOfModule(mod.name);
 			var di = 0;
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
@@ -407,6 +577,7 @@ class TsAstPipeline {
 											fullName: cls.fullName + "." + sf.name,
 											shortName: sf.name,
 											moduleName: mod.name,
+											pkgName: modPkg,
 											isValue: true
 										});
 									}
@@ -417,6 +588,7 @@ class TsAstPipeline {
 									fullName: cls.fullName,
 									shortName: cls.name,
 									moduleName: mod.name,
+									pkgName: modPkg,
 									isValue: true
 								});
 							}
@@ -427,6 +599,7 @@ class TsAstPipeline {
 								fullName: iface.fullName,
 								shortName: iface.name,
 								moduleName: mod.name,
+								pkgName: modPkg,
 								isValue: false
 							});
 						}
@@ -436,6 +609,7 @@ class TsAstPipeline {
 								fullName: en.fullName,
 								shortName: en.name,
 								moduleName: mod.name,
+								pkgName: modPkg,
 								isValue: en.ctors.length > 0
 							});
 						}
@@ -445,6 +619,7 @@ class TsAstPipeline {
 								fullName: def.fullName,
 								shortName: def.name,
 								moduleName: mod.name,
+								pkgName: modPkg,
 								isValue: false
 							});
 						}
@@ -454,6 +629,7 @@ class TsAstPipeline {
 								fullName: abs.fullName,
 								shortName: abs.name,
 								moduleName: mod.name,
+								pkgName: modPkg,
 								isValue: false
 							});
 						}
@@ -462,27 +638,27 @@ class TsAstPipeline {
 			}
 			mi = mi + 1;
 		}
-		return out;
+		return indexSymbols(out);
 	}
 
 	static function collectLocalDeclNames(
 		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
-		out:Array<String>
+		out:StringMap<Bool>
 	):Void {
 		switch (decl) {
-			case DClass(c): addUniqueString(out, c.name);
-			case DInterface(i): addUniqueString(out, i.name);
-			case DEnum(e): addUniqueString(out, e.name);
-			case DFunc(fn): addUniqueString(out, fn.name);
-			case DConst(f): addUniqueString(out, f.name);
-			case DTypeAlias(name, _, _, _, _): addUniqueString(out, name);
-			case DTestSuite(name, _, _, _, _): addUniqueString(out, name);
+			case DClass(c): out.set(c.name, true);
+			case DInterface(i): out.set(i.name, true);
+			case DEnum(e): out.set(e.name, true);
+			case DFunc(fn): out.set(fn.name, true);
+			case DConst(f): out.set(f.name, true);
+			case DTypeAlias(name, _, _, _, _): out.set(name, true);
+			case DTestSuite(name, _, _, _, _): out.set(name, true);
 			case DExt(ext):
 				switch (ext) {
 					case TDExportModifier(_, inner): collectLocalDeclNames(inner, out);
-					case TDTypeAliasExport(name, _, _): addUniqueString(out, name);
-					case TDTaggedUnionDecl(name, _, _): addUniqueString(out, name);
-					case TDGenericEnumCompanion(name, _, _): addUniqueString(out, name);
+					case TDTypeAliasExport(name, _, _): out.set(name, true);
+					case TDTaggedUnionDecl(name, _, _): out.set(name, true);
+					case TDGenericEnumCompanion(name, _, _): out.set(name, true);
 					case TDRuntimeHelperDecl(_, _), TDExternBinding(_, _, _):
 				}
 		}
@@ -491,202 +667,175 @@ class TsAstPipeline {
 	static function recordTypeRef(
 		fullName:String,
 		localName:String,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
-		if (containsString(localDecls, localName) || containsString(TS_BUILTIN_NAMES, localName)) {
+		if (ictx.localDecls.exists(localName) || isTsBuiltin(localName)) {
 			return;
 		}
-		if (containsString(RUNTIME_TYPE_SYMBOLS, localName)) {
-			addRef(refs, "__runtime__", runtimeSpec, localName, false);
+		if (isRuntimeType(localName)) {
+			addRef(ictx, "__runtime__", ictx.runtimeSpec, localName, false);
 			return;
 		}
-		if (containsString(RUNTIME_VALUE_SYMBOLS, localName)) {
-			addRef(refs, "__runtime__", runtimeSpec, localName, true);
+		if (isRuntimeValue(localName)) {
+			addRef(ictx, "__runtime__", ictx.runtimeSpec, localName, true);
 			return;
 		}
 		if (fullName == "std.FsError" || localName == "FsError") {
-			var fsRoute = EmitPlanBuilder.routeFor(plan, "std.FsError");
-			var spec = (fromRoute != null && fsRoute != null)
-				? ModulePathResolver.relativeImport(fromRoute, fsRoute)
-				: ModulePathResolver.relativeFromTo(fromDir, ModulePathResolver.canonicalize(plan.rootOutDir, "std/FsError.ts"));
-			addRef(refs, "std.FsError", spec, "FsError", false);
+			var fsRoute = EmitPlanBuilder.routeFor(ictx.plan, "std.FsError");
+			var spec = (ictx.fromRoute != null && fsRoute != null)
+				? ModulePathResolver.relativeImport(ictx.fromRoute, fsRoute)
+				: ModulePathResolver.relativeFromTo(ictx.fromDir, ModulePathResolver.canonicalize(ictx.plan.rootOutDir, "std/FsError.ts"));
+			addRef(ictx, "std.FsError", spec, "FsError", false);
 			return;
 		}
 		if (fullName == "std.UStringFault" || localName == "UStringFault") {
-			var uRoute = EmitPlanBuilder.routeFor(plan, "std.UStringFault");
-			var spec = (fromRoute != null && uRoute != null)
-				? ModulePathResolver.relativeImport(fromRoute, uRoute)
-				: ModulePathResolver.relativeFromTo(fromDir, ModulePathResolver.canonicalize(plan.rootOutDir, "std/UStringFault.ts"));
-			addRef(refs, "std.UStringFault", spec, "UStringFault", false);
+			var uRoute = EmitPlanBuilder.routeFor(ictx.plan, "std.UStringFault");
+			var spec = (ictx.fromRoute != null && uRoute != null)
+				? ModulePathResolver.relativeImport(ictx.fromRoute, uRoute)
+				: ModulePathResolver.relativeFromTo(ictx.fromDir, ModulePathResolver.canonicalize(ictx.plan.rootOutDir, "std/UStringFault.ts"));
+			addRef(ictx, "std.UStringFault", spec, "UStringFault", false);
 			return;
 		}
-		var sym = findSymbol(symbols, fullName, localName);
-		if (sym == null || sym.moduleName == selfModule) {
+		var sym = findSymbol(ictx.symbols, fullName, localName);
+		if (sym == null || sym.moduleName == ictx.selfModule) {
 			return;
 		}
-		var targetRoute = EmitPlanBuilder.routeFor(plan, sym.moduleName);
+		var targetRoute = EmitPlanBuilder.routeFor(ictx.plan, sym.moduleName);
 		if (targetRoute == null) {
 			return;
 		}
-		var spec = fromRoute != null
-			? ModulePathResolver.relativeImport(fromRoute, targetRoute)
-			: ModulePathResolver.relativeFromTo(fromDir, targetRoute.canonicalAbsPath);
-		addRef(refs, sym.moduleName, spec, sym.shortName, false);
+		var spec = ictx.fromRoute != null
+			? ModulePathResolver.relativeImport(ictx.fromRoute, targetRoute)
+			: ModulePathResolver.relativeFromTo(ictx.fromDir, targetRoute.canonicalAbsPath);
+		addRef(ictx, sym.moduleName, spec, sym.shortName, false);
 	}
 
 	static function recordValueRef(
 		name:String,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
-		if (name.length == 0 || containsString(localDecls, name) || containsString(TS_BUILTIN_NAMES, name)) {
+		if (name.length == 0 || ictx.localDecls.exists(name) || isTsBuiltin(name)) {
 			return;
 		}
-		if (containsString(RUNTIME_VALUE_SYMBOLS, name)) {
-			addRef(refs, "__runtime__", runtimeSpec, name, true);
+		if (isRuntimeValue(name)) {
+			addRef(ictx, "__runtime__", ictx.runtimeSpec, name, true);
 			return;
 		}
-		var aliases = computeModuleAliases(selfModule, symbols);
-		var ai = 0;
-		while (ai < aliases.length) {
-			if (aliases[ai].alias == name) {
-				var asym = findSymbol(symbols, aliases[ai].fullName, "");
-				if (asym != null && asym.moduleName != selfModule && asym.isValue) {
-					var aTargetRoute = EmitPlanBuilder.routeFor(plan, asym.moduleName);
-					if (aTargetRoute != null) {
-						var aSpec = fromRoute != null
-							? ModulePathResolver.relativeImport(fromRoute, aTargetRoute)
-							: ModulePathResolver.relativeFromTo(fromDir, aTargetRoute.canonicalAbsPath);
-						addRef(refs, asym.moduleName, aSpec, asym.shortName, true, aliases[ai].alias);
-						return;
-					}
-				}
+		var aliasEntry = ictx.aliasByName.get(name);
+		if (aliasEntry != null) {
+			var asym = aliasEntry.sym;
+			var aTargetRoute = EmitPlanBuilder.routeFor(ictx.plan, asym.moduleName);
+			if (aTargetRoute != null) {
+				var aSpec = ictx.fromRoute != null
+					? ModulePathResolver.relativeImport(ictx.fromRoute, aTargetRoute)
+					: ModulePathResolver.relativeFromTo(ictx.fromDir, aTargetRoute.canonicalAbsPath);
+				addRef(ictx, asym.moduleName, aSpec, asym.shortName, true, aliasEntry.alias);
+				return;
 			}
-			ai = ai + 1;
 		}
-		var sym = findSymbolByShortName(symbols, name, selfModule);
-		if (sym == null || sym.moduleName == selfModule || !sym.isValue) {
+		var sym = findSymbolByShortName(ictx.symbols, name, ictx.selfModule);
+		if (sym == null || sym.moduleName == ictx.selfModule || !sym.isValue) {
 			return;
 		}
-		var targetRoute = EmitPlanBuilder.routeFor(plan, sym.moduleName);
+		var targetRoute = EmitPlanBuilder.routeFor(ictx.plan, sym.moduleName);
 		if (targetRoute == null) {
 			return;
 		}
-		var spec = fromRoute != null
-			? ModulePathResolver.relativeImport(fromRoute, targetRoute)
-			: ModulePathResolver.relativeFromTo(fromDir, targetRoute.canonicalAbsPath);
-		addRef(refs, sym.moduleName, spec, sym.shortName, true);
+		var spec = ictx.fromRoute != null
+			? ModulePathResolver.relativeImport(ictx.fromRoute, targetRoute)
+			: ModulePathResolver.relativeFromTo(ictx.fromDir, targetRoute.canonicalAbsPath);
+		addRef(ictx, sym.moduleName, spec, sym.shortName, true);
 	}
 
 	static function collectDeclRefs(
 		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		switch (decl) {
 			case DClass(c):
 				var tparams:Array<String> = [];
-				collectTypeParamListRefs(c.typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeParamListRefs(c.typeParams, tparams, ictx);
 				if (c.superType != null) {
-					collectTypeRefs(c.superType, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(c.superType, tparams, ictx);
 				}
 				for (iface in c.interfaces) {
-					collectTypeRefs(iface, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(iface, tparams, ictx);
 				}
 				for (f in c.statics) {
-					collectFieldRefs(f, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFieldRefs(f, tparams, ictx);
 				}
 				for (f in c.fields) {
-					collectFieldRefs(f, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFieldRefs(f, tparams, ictx);
 				}
 				if (c.ctor != null) {
-					collectFuncRefs(c.ctor, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(c.ctor, tparams, ictx);
 				}
 				for (m in c.staticMethods) {
-					collectFuncRefs(m, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(m, tparams, ictx);
 				}
 				for (m in c.methods) {
-					collectFuncRefs(m, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(m, tparams, ictx);
 				}
 			case DInterface(i):
 				var tparams:Array<String> = [];
-				collectTypeParamListRefs(i.typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeParamListRefs(i.typeParams, tparams, ictx);
 				for (si in i.superInterfaces) {
-					collectTypeRefs(si, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(si, tparams, ictx);
 				}
 				for (f in i.fields) {
-					collectTypeRefs(f.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(f.ty, tparams, ictx);
 				}
 				for (m in i.methods) {
-					collectFuncRefs(m, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(m, tparams, ictx);
 				}
 			case DEnum(en):
 				var tparams:Array<String> = [];
-				collectTypeParamListRefs(en.typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeParamListRefs(en.typeParams, tparams, ictx);
 				for (v in en.variants) {
 					for (f in v.fields) {
-						collectTypeRefs(f.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectTypeRefs(f.ty, tparams, ictx);
 					}
 				}
 			case DFunc(fn):
-				collectFuncRefs(fn, [], selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectFuncRefs(fn, [], ictx);
 			case DConst(f):
-				collectFieldRefs(f, [], selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectFieldRefs(f, [], ictx);
 			case DTypeAlias(_, _, typeParams, target, _):
 				var tparams:Array<String> = [];
-				collectTypeParamListRefs(typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectTypeRefs(target, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeParamListRefs(typeParams, tparams, ictx);
+				collectTypeRefs(target, tparams, ictx);
 			case DTestSuite(_, helpers, staticHelpers, cases, _):
 				for (h in staticHelpers) {
-					collectFuncRefs(h, [], selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(h, [], ictx);
 				}
 				for (h in helpers) {
-					collectFuncRefs(h, [], selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectFuncRefs(h, [], ictx);
 				}
 				for (tc in cases) {
-					collectStmtListRefs(tc.body, [], selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectStmtListRefs(tc.body, [], ictx);
 				}
 			case DExt(ext):
 				switch (ext) {
 					case TDExportModifier(_, inner):
-						collectDeclRefs(inner, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectDeclRefs(inner, ictx);
 					case TDTypeAliasExport(_, typeParams, target):
 						var tparams:Array<String> = [];
-						collectTypeParamListRefs(typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-						collectTypeRefs(target, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectTypeParamListRefs(typeParams, tparams, ictx);
+						collectTypeRefs(target, tparams, ictx);
 					case TDTaggedUnionDecl(_, typeParams, variants):
 						var tparams:Array<String> = [];
-						collectTypeParamListRefs(typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectTypeParamListRefs(typeParams, tparams, ictx);
 						for (v in variants) {
 							for (f in v.fields) {
-								collectTypeRefs(f.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+								collectTypeRefs(f.ty, tparams, ictx);
 							}
 						}
 					case TDGenericEnumCompanion(_, typeParams, variants):
 						var tparams:Array<String> = [];
-						collectTypeParamListRefs(typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectTypeParamListRefs(typeParams, tparams, ictx);
 						for (v in variants) {
 							for (f in v.fields) {
-								collectTypeRefs(f.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+								collectTypeRefs(f.ty, tparams, ictx);
 							}
 						}
 					case TDRuntimeHelperDecl(_, _), TDExternBinding(_, _, _):
@@ -697,21 +846,14 @@ class TsAstPipeline {
 	static function collectTypeParamListRefs(
 		params:Array<TTypeParam<TsTyExt>>,
 		tparamsOut:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		for (p in params) {
 			addUniqueString(tparamsOut, p.name);
 		}
 		for (p in params) {
 			for (b in p.bounds) {
-				collectTypeRefs(b, tparamsOut, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeRefs(b, tparamsOut, ictx);
 			}
 		}
 	}
@@ -719,91 +861,70 @@ class TsAstPipeline {
 	static function collectFieldRefs(
 		field:TField<TsStmtExt, TsExprExt, TsTyExt>,
 		tparams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
-		collectTypeRefs(field.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+		collectTypeRefs(field.ty, tparams, ictx);
 		if (field.init != null) {
-			collectExprRefs(field.init, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+			collectExprRefs(field.init, tparams, ictx);
 		}
 	}
 
 	static function collectFuncRefs(
 		fn:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
 		outerTParams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		var tparams = outerTParams.copy();
-		collectTypeParamListRefs(fn.typeParams, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+		collectTypeParamListRefs(fn.typeParams, tparams, ictx);
 		for (p in fn.params) {
-			collectTypeRefs(p.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+			collectTypeRefs(p.ty, tparams, ictx);
 		}
-		collectTypeRefs(fn.retType, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+		collectTypeRefs(fn.retType, tparams, ictx);
 		if (fn.body != null) {
-			collectStmtListRefs(fn.body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+			collectStmtListRefs(fn.body, tparams, ictx);
 		}
 	}
 
 	static function collectTypeRefs(
 		ty:TType<TsTyExt>,
 		tparams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		switch (ty) {
 			case TTyScalar(_) | TTyFloat(_, _) | TTyParam(_):
 			case TTyNamed(fullName, localName, args):
 				if (!containsString(tparams, localName)) {
-					recordTypeRef(fullName, localName, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					recordTypeRef(fullName, localName, ictx);
 				}
 				for (a in args) {
-					collectTypeRefs(a, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(a, tparams, ictx);
 				}
 			case TTyNullable(inner) | TTyArray(inner, _):
-				collectTypeRefs(inner, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeRefs(inner, tparams, ictx);
 			case TTyTuple(elems):
 				for (e in elems) {
-					collectTypeRefs(e, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(e, tparams, ictx);
 				}
 			case TTyFn(params, ret):
 				for (p in params) {
-					collectTypeRefs(p.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(p.ty, tparams, ictx);
 				}
-				collectTypeRefs(ret, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeRefs(ret, tparams, ictx);
 			case TTyResult(ok, err):
-				addRef(refs, "__runtime__", runtimeSpec, "BoringResult", false);
-				collectTypeRefs(ok, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectTypeRefs(err, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				addRef(ictx, "__runtime__", ictx.runtimeSpec, "BoringResult", false);
+				collectTypeRefs(ok, tparams, ictx);
+				collectTypeRefs(err, tparams, ictx);
 			case TTyExt(ext):
 				switch (ext) {
 					case TTUnion(members) | TTIntersection(members):
 						for (m in members) {
-							collectTypeRefs(m, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectTypeRefs(m, tparams, ictx);
 						}
 					case TTReadonly(inner):
-						collectTypeRefs(inner, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectTypeRefs(inner, tparams, ictx);
 					case TTRecordType(fields):
 						for (f in fields) {
-							collectTypeRefs(f.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectTypeRefs(f.ty, tparams, ictx);
 						}
 					case TTLiteralStr(_) | TTUnknown | TTVoid:
 				}
@@ -813,112 +934,98 @@ class TsAstPipeline {
 	static function collectStmtListRefs(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
 		tparams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		for (s in stmts) {
-			collectStmtRefs(s, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+			collectStmtRefs(s, tparams, ictx);
 		}
 	}
 
 	static function collectStmtRefs(
 		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
 		tparams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		switch (stmt) {
 			case SLocal(_, ty, _, init, _):
 				if (ty != null) {
-					collectTypeRefs(ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(ty, tparams, ictx);
 				}
 				if (init != null) {
-					collectExprRefs(init, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(init, tparams, ictx);
 				}
 			case SAssign(target, _, value, _):
-				collectExprRefs(target, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(value, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(target, tparams, ictx);
+				collectExprRefs(value, tparams, ictx);
 			case SExpr(expr, _):
-				collectExprRefs(expr, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(expr, tparams, ictx);
 			case SIf(cond, thenBranch, elseBranch, _):
-				collectExprRefs(cond, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectStmtListRefs(thenBranch, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(cond, tparams, ictx);
+				collectStmtListRefs(thenBranch, tparams, ictx);
 				if (elseBranch != null) {
-					collectStmtListRefs(elseBranch, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectStmtListRefs(elseBranch, tparams, ictx);
 				}
 			case SWhile(cond, body, _):
-				collectExprRefs(cond, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(cond, tparams, ictx);
+				collectStmtListRefs(body, tparams, ictx);
 			case SDoWhile(body, cond, _):
-				collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(cond, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectStmtListRefs(body, tparams, ictx);
+				collectExprRefs(cond, tparams, ictx);
 			case SForIter(_, iter, body, _):
-				collectExprRefs(iter, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(iter, tparams, ictx);
+				collectStmtListRefs(body, tparams, ictx);
 			case SForRange(_, start, end, _, body, _):
-				collectExprRefs(start, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(end, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(start, tparams, ictx);
+				collectExprRefs(end, tparams, ictx);
+				collectStmtListRefs(body, tparams, ictx);
 			case SSwitch(subject, arms, defaultArm, _):
-				collectExprRefs(subject, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(subject, tparams, ictx);
 				for (arm in arms) {
 					if (arm.guard != null) {
-						collectExprRefs(arm.guard, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(arm.guard, tparams, ictx);
 					}
-					collectStmtListRefs(arm.body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectStmtListRefs(arm.body, tparams, ictx);
 				}
 				if (defaultArm != null) {
-					collectStmtListRefs(defaultArm, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectStmtListRefs(defaultArm, tparams, ictx);
 				}
 			case STryCatch(tryBody, _, catchType, catchBody, finallyBody, _):
-				collectStmtListRefs(tryBody, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectStmtListRefs(tryBody, tparams, ictx);
 				if (catchType != null) {
-					collectTypeRefs(catchType, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(catchType, tparams, ictx);
 				}
-				collectStmtListRefs(catchBody, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectStmtListRefs(catchBody, tparams, ictx);
 				if (finallyBody != null) {
-					collectStmtListRefs(finallyBody, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectStmtListRefs(finallyBody, tparams, ictx);
 				}
 			case SReturn(value, _):
 				if (value != null) {
-					collectExprRefs(value, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(value, tparams, ictx);
 				}
 			case SThrow(value, _):
-				collectExprRefs(value, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(value, tparams, ictx);
 			case SBreak(_) | SContinue(_) | SComment(_):
 			case SBlock(stmts, _):
-				collectStmtListRefs(stmts, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectStmtListRefs(stmts, tparams, ictx);
 			case SExt(ext):
 				switch (ext) {
 					case TSConstDestruct(_, init):
-						collectExprRefs(init, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(init, tparams, ictx);
 					case TSTaggedUnionSwitch(subject, _, cases, defaultBody):
-						collectExprRefs(subject, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(subject, tparams, ictx);
 						for (c in cases) {
-							collectStmtListRefs(c.body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectStmtListRefs(c.body, tparams, ictx);
 						}
 						if (defaultBody != null) {
-							collectStmtListRefs(defaultBody, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectStmtListRefs(defaultBody, tparams, ictx);
 						}
 					case TSForOf(_, iter, body):
-						collectExprRefs(iter, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-						collectStmtListRefs(body, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(iter, tparams, ictx);
+						collectStmtListRefs(body, tparams, ictx);
 					case TSStringBufReturnThread(_, callExpr):
-						collectExprRefs(callExpr, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(callExpr, tparams, ictx);
 					case TSLabeledLoop(_, loop):
-						collectStmtRefs(loop, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectStmtRefs(loop, tparams, ictx);
 					case TSLabeledBreak(_):
 				}
 		}
@@ -927,189 +1034,163 @@ class TsAstPipeline {
 	static function collectExprRefs(
 		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		tparams:Array<String>,
-		selfModule:String,
-		localDecls:Array<String>,
-		symbols:Array<ExportedSymbol>,
-		plan:EmitPlan,
-		fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
-		fromDir:String,
-		runtimeSpec:String,
-		refs:Array<CollectedImportRef>
+		ictx:ImportCollectCtx
 	):Void {
 		switch (expr.kind) {
 			case ELit(_):
 			case EIdent(name):
-				recordValueRef(name, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				recordValueRef(name, ictx);
 			case EQualifiedIdent(qualifier, _):
-				recordValueRef(qualifier, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				recordValueRef(qualifier, ictx);
 			case EField(recv, _):
-				collectExprRefs(recv, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(recv, tparams, ictx);
 			case EIndex(recv, index):
-				collectExprRefs(recv, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(index, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(recv, tparams, ictx);
+				collectExprRefs(index, tparams, ictx);
 			case ECall(target, args):
 				switch (target) {
 					case TCTFreeFunc(name, _):
-						recordValueRef(name, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						recordValueRef(name, ictx);
 					case TCTMethod(recv, _):
-						collectExprRefs(recv, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(recv, tparams, ictx);
 					case TCTStaticMethod(typeName, _):
-						recordValueRef(typeName, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						recordValueRef(typeName, ictx);
 					case TCTClosure(callee):
-						collectExprRefs(callee, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(callee, tparams, ictx);
 					case TCTNew(typeName, typeArgs):
-						recordValueRef(typeName, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						recordValueRef(typeName, ictx);
 						for (ta in typeArgs) {
-							collectTypeRefs(ta, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectTypeRefs(ta, tparams, ictx);
 						}
 				}
 				for (a in args) {
-					collectExprRefs(a, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(a, tparams, ictx);
 				}
 			case EUnary(_, operand):
-				collectExprRefs(operand, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(operand, tparams, ictx);
 			case EBinary(_, left, right):
-				collectExprRefs(left, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(right, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(left, tparams, ictx);
+				collectExprRefs(right, tparams, ictx);
 			case EArrayLit(elems) | ETupleLit(elems):
 				for (el in elems) {
-					collectExprRefs(el, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(el, tparams, ictx);
 				}
 			case ERecordLit(_, fields):
 				for (f in fields) {
-					collectExprRefs(f.value, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(f.value, tparams, ictx);
 				}
 			case ECond(cond, thenExpr, elseExpr):
-				collectExprRefs(cond, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(thenExpr, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectExprRefs(elseExpr, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(cond, tparams, ictx);
+				collectExprRefs(thenExpr, tparams, ictx);
+				collectExprRefs(elseExpr, tparams, ictx);
 			case ECast(inner, targetType, _):
-				collectExprRefs(inner, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-				collectTypeRefs(targetType, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectExprRefs(inner, tparams, ictx);
+				collectTypeRefs(targetType, tparams, ictx);
 			case ELambda(params, retType, body):
 				for (p in params) {
-					collectTypeRefs(p.ty, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectTypeRefs(p.ty, tparams, ictx);
 				}
-				collectTypeRefs(retType, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectTypeRefs(retType, tparams, ictx);
 				switch (body) {
 					case TLBExpr(e):
-						collectExprRefs(e, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(e, tparams, ictx);
 					case TLBBlock(stmts):
-						collectStmtListRefs(stmts, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectStmtListRefs(stmts, tparams, ictx);
 				}
 			case EBlockExpr(stmts, tail):
-				collectStmtListRefs(stmts, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+				collectStmtListRefs(stmts, tparams, ictx);
 				if (tail != null) {
-					collectExprRefs(tail, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+					collectExprRefs(tail, tparams, ictx);
 				}
 			case EExt(ext):
 				switch (ext) {
 					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner):
-						collectExprRefs(inner, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(inner, tparams, ictx);
 					case TEInlineObjectLit(fields):
 						for (f in fields) {
-							collectExprRefs(f.value, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectExprRefs(f.value, tparams, ictx);
 						}
 					case TERuntimeHelperCall(_, args):
 						for (a in args) {
-							collectExprRefs(a, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectExprRefs(a, tparams, ictx);
 						}
 					case TEOptionalChain(recv, _):
-						collectExprRefs(recv, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(recv, tparams, ictx);
 					case TENullishCoalesce(left, right) | TEStrictEq(left, right, _):
-						collectExprRefs(left, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
-						collectExprRefs(right, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+						collectExprRefs(left, tparams, ictx);
+						collectExprRefs(right, tparams, ictx);
 					case TETemplateLit(_, exprs):
 						for (e in exprs) {
-							collectExprRefs(e, tparams, selfModule, localDecls, symbols, plan, fromRoute, fromDir, runtimeSpec, refs);
+							collectExprRefs(e, tparams, ictx);
 						}
 				}
 		}
 	}
 
-	static function findSymbol(symbols:Array<ExportedSymbol>, fullName:String, shortName:String):Null<ExportedSymbol> {
-		var i = 0;
-		while (i < symbols.length) {
-			if (symbols[i].fullName == fullName) {
-				return symbols[i];
-			}
-			i = i + 1;
+	static function findSymbol(symbols:SymbolIndex, fullName:String, shortName:String):Null<ExportedSymbol> {
+		var exact = symbols.byFullName.get(fullName);
+		if (exact != null) {
+			return exact;
 		}
 		return findSymbolByShortName(symbols, shortName);
 	}
 
 	static function findSymbolByShortName(
-		symbols:Array<ExportedSymbol>,
+		symbols:SymbolIndex,
 		shortName:String,
 		?selfModule:String
 	):Null<ExportedSymbol> {
-		var selfPkg = "";
+		var bucket = symbols.byShortName.get(shortName);
+		if (bucket == null || bucket.length == 0) {
+			return null;
+		}
 		if (selfModule != null) {
 			var dot = selfModule.lastIndexOf(".");
 			if (dot > 0) {
-				selfPkg = selfModule.substr(0, dot + 1);
-			}
-		}
-		var firstMatch:Null<ExportedSymbol> = null;
-		var i = 0;
-		while (i < symbols.length) {
-			var s = symbols[i];
-			if (s.shortName == shortName) {
-				if (selfPkg != "" && StringTools.startsWith(s.moduleName, selfPkg)) {
-					return s;
-				}
-				if (firstMatch == null) {
-					firstMatch = s;
+				var selfPkg = selfModule.substr(0, dot + 1);
+				var i = 0;
+				while (i < bucket.length) {
+					if (StringTools.startsWith(bucket[i].moduleName, selfPkg)) {
+						return bucket[i];
+					}
+					i = i + 1;
 				}
 			}
-			i = i + 1;
 		}
-		return firstMatch;
+		return bucket[0];
 	}
 
 	static function addRef(
-		refs:Array<CollectedImportRef>,
+		ictx:ImportCollectCtx,
 		moduleName:String,
 		canonicalPath:String,
 		name:String,
 		isValue:Bool,
 		?alias:String
 	):Void {
-		var i = 0;
-		while (i < refs.length) {
-			var r = refs[i];
-			if (r.name == name && r.alias == alias) {
-				if (r.canonicalPath == canonicalPath) {
-					if (isValue) {
-						r.isValue = true;
-					}
-				} else if (isValue && !r.isValue) {
-					r.moduleName = moduleName;
-					r.canonicalPath = canonicalPath;
-					r.isValue = true;
+		var key = alias != null ? (name + "\x01" + alias) : name;
+		var existing = ictx.refMap.get(key);
+		if (existing != null) {
+			if (existing.canonicalPath == canonicalPath) {
+				if (isValue) {
+					existing.isValue = true;
 				}
-				return;
+			} else if (isValue && !existing.isValue) {
+				existing.moduleName = moduleName;
+				existing.canonicalPath = canonicalPath;
+				existing.isValue = true;
 			}
-			i = i + 1;
+			return;
 		}
-		refs.push({
+		var entry:CollectedImportRef = {
 			moduleName: moduleName,
 			canonicalPath: canonicalPath,
 			name: name,
 			alias: alias,
 			isValue: isValue
-		});
-	}
-
-	static function hasImportItem(items:Array<TImportItem>, name:String):Bool {
-		var i = 0;
-		while (i < items.length) {
-			if (items[i].name == name && items[i].alias == null) {
-				return true;
-			}
-			i = i + 1;
-		}
-		return false;
+		};
+		ictx.refMap.set(key, entry);
+		ictx.refs.push(entry);
 	}
 
 	static function addUniqueImportItem(items:Array<TImportItem>, name:String, ?alias:String):Void {

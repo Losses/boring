@@ -38,6 +38,44 @@ export function i32ToFloat(bits: number): number {
   return FLOAT_SCRATCH.getFloat32(0);
 }
 
+export const FPHelper = {
+  doubleToI64(value: number): bigint {
+    DOUBLE_SCRATCH.setFloat64(0, value);
+    return DOUBLE_SCRATCH.getBigInt64(0);
+  },
+  i64ToDouble(low: number, high: number): number {
+    DOUBLE_SCRATCH.setUint32(0, high >>> 0);
+    DOUBLE_SCRATCH.setUint32(4, low >>> 0);
+    return DOUBLE_SCRATCH.getFloat64(0);
+  },
+  floatToI32(value: number): number {
+    FLOAT_SCRATCH.setFloat32(0, value);
+    return FLOAT_SCRATCH.getInt32(0);
+  },
+  i32ToFloat(bits: number): number {
+    FLOAT_SCRATCH.setInt32(0, bits);
+    return FLOAT_SCRATCH.getFloat32(0);
+  }
+};
+
+export const Int64 = {
+  get_low(x: bigint): number {
+    return Number(x & BigInt(0xffffffff)) | 0;
+  },
+  get_high(x: bigint): number {
+    return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  },
+  make(high: number, low: number): bigint {
+    return (BigInt(high | 0) << BigInt(32)) | BigInt(low >>> 0);
+  },
+  ofInt(x: number): bigint {
+    return BigInt(x | 0);
+  },
+  toInt(x: bigint): number {
+    return Number(x & BigInt(0xffffffff)) | 0;
+  }
+};
+
 export function formatFloatRuntime(v: number): string {
   if (Number.isNaN(v)) return "NaN";
   if (v === Infinity) return "Infinity";

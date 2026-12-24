@@ -102,6 +102,7 @@ class BrbrTsTests {
 		testEnumCtorParamNamedKindDoesNotCollideWithTag();
 		testTsAstPipeline();
 		testSelfHostStrictCodegenRegressions();
+		testTsRuntimeImportsAndUniqueNanTemps();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -4310,5 +4311,139 @@ class BrbrTsTests {
 			assert(contains(ts, "cb!(1)"), "calling nullable-widened local fn emits non-null assertion");
 			assert(!contains(ts, "state.count = (() =>"), "field assign switch with early return hoists out of IIFE");
 		}
+	}
+
+	static function testTsRuntimeImportsAndUniqueNanTemps():Void {
+		var sp = span(0, 1);
+		var floatTy = TFloat(FRValue);
+		var i64Ty = TInt(64);
+		var td:IrTypedefDecl = {
+			typeId: 950,
+			fullName: "sample.FloatPair",
+			pack: ["sample"],
+			name: "FloatPair",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [],
+			target: TAnon(950, [
+				{name: "x", ty: floatTy, isOptional: false, isFinal: false},
+				{name: "y", ty: floatTy, isOptional: false, isFinal: false},
+				{name: "z", ty: TNull(floatTy), isOptional: true, isFinal: false}
+			]),
+			declOrder: 0,
+			span: sp
+		};
+		var vVal = mkVar(951, "value", floatTy);
+		var vBits = mkVar(952, "bits", i64Ty);
+		var fpCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("FPHelper"), TClass("FPHelper", [])), "doubleToI64", true), TFn([{name: "v", ty: floatTy, isOptional: false}], i64Ty)),
+				[mkExpr(ELocal(vVal), floatTy)]
+			),
+			i64Ty
+		);
+		var lowCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Int64"), TClass("Int64", [])), "get_low", true), TFn([{name: "x", ty: i64Ty, isOptional: false}], TInt(32))),
+				[mkExpr(ELocal(vBits), i64Ty)]
+			),
+			TInt(32)
+		);
+		var highCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Int64"), TClass("Int64", [])), "get_high", true), TFn([{name: "x", ty: i64Ty, isOptional: false}], TInt(32))),
+				[mkExpr(ELocal(vBits), i64Ty)]
+			),
+			TInt(32)
+		);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(vBits, fpCall), TVoid),
+			mkExpr(EReturn(mkExpr(EBinOp(BOAdd, lowCall, highCall), TInt(32))), TVoid)
+		]), TVoid);
+		var method:IrField = {
+			name: "hashBits",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "value", ty: floatTy, isOptional: false}], TInt(32)),
+			kind: IFKMethod({args: [vVal], retTy: TInt(32), body: body, span: sp}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 951,
+			fullName: "sample.RuntimeCheck",
+			pack: ["sample"],
+			name: "RuntimeCheck",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [method],
+			declOrder: 1,
+			span: sp
+		};
+		var externFp:IrClassDecl = {
+			typeId: 952,
+			fullName: "FPHelper",
+			pack: [],
+			name: "FPHelper",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 2,
+			span: sp
+		};
+		var externI64:IrClassDecl = {
+			typeId: 953,
+			fullName: "Int64",
+			pack: [],
+			name: "Int64",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 3,
+			span: sp
+		};
+		var prog = mkBaseProgram("sample.RuntimeCheck", [IDClass(externFp), IDClass(externI64), IDTypedef(td), IDClass(cls)]);
+		var emitted = emitProgram(prog);
+		assert(emitted.res.ok, "RuntimeCheck emits cleanly: " + emitted.res.failureReason);
+		var ts = emitted.sink.get("sample/RuntimeCheck.ts");
+		assert(ts != null, "RuntimeCheck.ts emitted");
+		if (ts != null) {
+			assert(contains(ts, "const _na0 = Number.isNaN(a.x), _nb0 = Number.isNaN(b.x);"), "first float field uses _na0/_nb0");
+			assert(contains(ts, "const _na1 = Number.isNaN(a.y), _nb1 = Number.isNaN(b.y);"), "second float field uses _na1/_nb1");
+			assert(contains(ts, "const _na2 = Number.isNaN(a.z), _nb2 = Number.isNaN(b.z);"), "nullable float field uses _na2/_nb2");
+			assert(contains(ts, "FPHelper") && contains(ts, "Int64") && contains(ts, "runtime.ts"), "FPHelper and Int64 imported from runtime.ts");
+		}
+		assert(contains(TsRuntime.SOURCE, "export const FPHelper ="), "TsRuntime exports FPHelper");
+		assert(contains(TsRuntime.SOURCE, "export const Int64 ="), "TsRuntime exports Int64");
 	}
 }

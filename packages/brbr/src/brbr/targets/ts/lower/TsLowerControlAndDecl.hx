@@ -360,6 +360,7 @@ class TsLowerControlAndDecl {
 		fields:Array<IrField>
 	):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
 		var lines:Array<String> = [];
+		var nanCounter = {n: 0};
 		lines.push("export function compare" + className + "(a: " + className + ", b: " + className + "): number {");
 		var i = 0;
 		while (i < fields.length) {
@@ -370,7 +371,7 @@ class TsLowerControlAndDecl {
 			}
 			switch (f.kind) {
 				case IFKVar(_, _):
-					var cmpLines = comparatorLinesForField(f.name, f.ty);
+					var cmpLines = comparatorLinesForField(f.name, f.ty, nanCounter);
 					for (l in cmpLines) {
 						lines.push("  " + l);
 					}
@@ -383,7 +384,7 @@ class TsLowerControlAndDecl {
 		return DExt(TDRuntimeHelperDecl("compare:" + className, lines.join("\n")));
 	}
 
-	static function comparatorLinesForField(fieldName:String, ty:IrType):Array<String> {
+	static function comparatorLinesForField(fieldName:String, ty:IrType, nanCounter:{n:Int}):Array<String> {
 		var aF = "a." + fieldName;
 		var bF = "b." + fieldName;
 		return switch (ty) {
@@ -392,17 +393,20 @@ class TsLowerControlAndDecl {
 			case TBool:
 				["if (" + aF + " !== " + bF + ") return " + aF + " ? 1 : -1;"];
 			case TFloat(_):
+				var na = "_na" + nanCounter.n;
+				var nb = "_nb" + nanCounter.n;
+				nanCounter.n = nanCounter.n + 1;
 				[
-					"const _na = Number.isNaN(" + aF + "), _nb = Number.isNaN(" + bF + ");",
-					"if (_na !== _nb) return _na ? 1 : -1;",
-					"if (!_na && " + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"
+					"const " + na + " = Number.isNaN(" + aF + "), " + nb + " = Number.isNaN(" + bF + ");",
+					"if (" + na + " !== " + nb + ") return " + na + " ? 1 : -1;",
+					"if (!" + na + " && " + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"
 				];
 			case TString:
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TClass(fn, _) if (fn == "String"):
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TNull(inner):
-				var innerLines = comparatorLinesForField(fieldName, inner);
+				var innerLines = comparatorLinesForField(fieldName, inner, nanCounter);
 				var out:Array<String> = [
 					"if (" + aF + " !== " + bF + ") {",
 					"  if (" + aF + " == null) return -1;",
@@ -414,7 +418,7 @@ class TsLowerControlAndDecl {
 				out.push("}");
 				out;
 			case TTypedef(_, _, _, target):
-				comparatorLinesForField(fieldName, target);
+				comparatorLinesForField(fieldName, target, nanCounter);
 			case _:
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 		};
@@ -668,11 +672,12 @@ class TsLowerControlAndDecl {
 				];
 				if (typeParams.length == 0 && fields.length > 0) {
 					var lines:Array<String> = [];
+					var nanCounter = {n: 0};
 					lines.push("export function compare" + def.name + "(a: " + def.name + ", b: " + def.name + "): number {");
 					var fi = 0;
 					while (fi < fields.length) {
 						var fl = fields[fi];
-						var cmpLines = comparatorLinesForField(fl.name, fl.ty);
+						var cmpLines = comparatorLinesForField(fl.name, fl.ty, nanCounter);
 						for (l in cmpLines) {
 							lines.push("  " + l);
 						}
