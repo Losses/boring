@@ -714,7 +714,9 @@ class SwiftLowerExpr {
 			|| classFullName == "haxe.ds.IntMap"
 			|| classFullName == "haxe.ds.HashMap"
 			|| classFullName == "HashMap"
-			|| classFullName == "std.HashMap") {
+			|| classFullName == "std.HashMap"
+			|| classFullName == "Map"
+			|| classFullName == "std.Map") {
 			if (loweredArgs.length == 0) {
 				return CoreAst.mkExpr(ERecordLit(null, []), outTy, span);
 			}

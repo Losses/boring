@@ -522,6 +522,7 @@ class SwiftAstPasses {
 	static function extractNamedType(ty:TType<SwiftTyExt>):Null<String> {
 		return switch (ty) {
 			case TTyNamed(_, localName, _): localName;
+			case TTyExt(STExistential(protoName)): protoName;
 			case TTyNullable(inner): extractNamedType(inner);
 			case _: null;
 		};
@@ -576,6 +577,208 @@ class SwiftAstPasses {
 		return out;
 	}
 
+	static function hasMethodNamed(methods:Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		for (m in methods) {
+			if (m.name == name) return true;
+		}
+		return false;
+	}
+
+	static function typeMentionsAny(ty:TType<SwiftTyExt>, names:Array<String>):Bool {
+		if (ty == null || names.length == 0) return false;
+		return switch (ty) {
+			case TTyNamed(fullName, localName, args):
+				if (names.indexOf(localName) >= 0 || names.indexOf(fullName) >= 0) return true;
+				for (a in args) if (typeMentionsAny(a, names)) return true;
+				false;
+			case TTyNullable(inner):
+				typeMentionsAny(inner, names);
+			case TTyArray(elem, _):
+				typeMentionsAny(elem, names);
+			case TTyResult(ok, err):
+				typeMentionsAny(ok, names) || typeMentionsAny(err, names);
+			case TTyTuple(elems):
+				for (e in elems) if (typeMentionsAny(e, names)) return true;
+				false;
+			case TTyFn(params, ret):
+				for (p in params) if (typeMentionsAny(p.ty, names)) return true;
+				typeMentionsAny(ret, names);
+			case _: false;
+		};
+	}
+
+	static function fnMentionsPrivateType(fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, privNames:Array<String>):Bool {
+		if (typeMentionsAny(fn.retType, privNames)) return true;
+		for (p in fn.params) {
+			if (typeMentionsAny(p.ty, privNames)) return true;
+		}
+		return false;
+	}
+
+	static function fixProtocolConformancesAndVisibility(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		var publicProtoMethods:Array<{proto:String, methods:Array<String>}> = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DInterface(iface):
+						for (f in iface.fields) {
+							if (!f.isReadOnly && hasMethodNamed(iface.methods, "get_" + f.name) && !hasMethodNamed(iface.methods, "set_" + f.name)) {
+								f.isReadOnly = true;
+							}
+						}
+						if (iface.visibility == TVPublic) {
+							var mnames:Array<String> = [];
+							for (m in iface.methods) mnames.push(m.name);
+							publicProtoMethods.push({proto: iface.name, methods: mnames});
+						}
+					case _:
+				}
+			}
+		}
+		if (publicProtoMethods.length == 0) return;
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						var reqMethods:Array<String> = [];
+						for (ifaceTy in c.interfaces) {
+							var iname = extractNamedType(ifaceTy);
+							if (iname == null) continue;
+							for (entry in publicProtoMethods) {
+								if (entry.proto == iname) {
+									for (mn in entry.methods) reqMethods.push(mn);
+								}
+							}
+						}
+						if (reqMethods.length > 0) {
+							for (m in c.methods) {
+								if (m.visibility != TVPublic && reqMethods.indexOf(m.name) >= 0) {
+									m.visibility = TVPublic;
+								}
+							}
+						}
+					case _:
+				}
+			}
+		}
+	}
+
+	static function lowerMethodsUsingPrivateTypes(
+		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		var privNames:Array<String> = [];
+		for (decl in file.decls) {
+			switch (decl) {
+				case DClass(c) if (c.visibility == TVPrivate): privNames.push(c.name);
+				case DEnum(e) if (e.visibility == TVPrivate): privNames.push(e.name);
+				case DInterface(i) if (i.visibility == TVPrivate): privNames.push(i.name);
+				case _:
+			}
+		}
+		if (privNames.length == 0) return;
+		for (decl in file.decls) {
+			switch (decl) {
+				case DClass(c) if (c.visibility != TVPrivate):
+					for (m in c.methods) {
+						if (m.visibility != TVPrivate && fnMentionsPrivateType(m, privNames)) {
+							m.visibility = TVPrivate;
+						}
+					}
+					for (sm in c.staticMethods) {
+						if (sm.visibility != TVPrivate && fnMentionsPrivateType(sm, privNames)) {
+							sm.visibility = TVPrivate;
+						}
+					}
+				case _:
+			}
+		}
+	}
+
+	static var structFieldOrders:Array<{name:String, fields:Array<String>}> = [];
+
+	static function collectStructFieldOrders(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		structFieldOrders = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						var fnames:Array<String> = [];
+						for (f in c.fields) fnames.push(f.name);
+						if (fnames.length > 0) {
+							structFieldOrders.push({name: c.name, fields: fnames});
+						}
+					case _:
+				}
+			}
+		}
+	}
+
+	static function lookupStructFieldOrder(name:String):Null<Array<String>> {
+		var i = 0;
+		while (i < structFieldOrders.length) {
+			if (structFieldOrders[i].name == name) return structFieldOrders[i].fields;
+			i++;
+		}
+		return null;
+	}
+
+	static function fieldsMatchSet(
+		declOrder:Array<String>,
+		fields:Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>
+	):Bool {
+		if (declOrder.length != fields.length) return false;
+		for (fn in declOrder) {
+			var found = false;
+			for (f in fields) {
+				if (f.name == fn) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) return false;
+		}
+		return true;
+	}
+
+	static function reorderRecordFields(
+		typeName:Null<String>,
+		fields:Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>
+	):Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}> {
+		if (typeName == null || fields.length <= 1) return fields;
+		var order = lookupStructFieldOrder(typeName);
+		if (order == null || !fieldsMatchSet(order, fields)) return fields;
+		var out = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+		for (fn in order) {
+			for (f in fields) {
+				if (f.name == fn) {
+					out.push(f);
+					break;
+				}
+			}
+		}
+		return out;
+	}
+
+	static function retargetRecordLit(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		targetName:String
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return switch (expr.kind) {
+			case ERecordLit(recName, fields) if (recName != null && StringTools.startsWith(recName, "AnonStruct_") && recName != targetName):
+				var order = lookupStructFieldOrder(targetName);
+				if (order != null && fieldsMatchSet(order, fields)) {
+					CoreAst.mkExpr(ERecordLit(targetName, reorderRecordFields(targetName, fields)), TTyNamed(targetName, targetName, []), expr.span);
+				} else {
+					expr;
+				}
+			case _: expr;
+		};
+	}
+
 	public static function run(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
@@ -583,6 +786,8 @@ class SwiftAstPasses {
 		collectFloatMethodParams(prog);
 		collectStaticMethodOwners(prog);
 		disambiguateDuplicateClasses(prog);
+		fixProtocolConformancesAndVisibility(prog);
+		collectStructFieldOrders(prog);
 		var outFiles = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (file in prog.files) {
 			outFiles.push(runFile(file));
@@ -604,6 +809,7 @@ class SwiftAstPasses {
 		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		hoistCounter = 0;
+		lowerMethodsUsingPrivateTypes(file);
 		var outDecls = new Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (decl in file.decls) {
 			outDecls.push(transformDecl(decl));
@@ -1024,10 +1230,34 @@ class SwiftAstPasses {
 					}
 					var outInit = init != null ? transformExpr(init, scope) : null;
 					var outTy = ty;
+					if (outInit != null) {
+						var arrElemTarget = switch (outTy) {
+							case TTyArray(et, _): extractNamedType(et);
+							case _: null;
+						};
+						if (arrElemTarget != null) {
+							outInit = switch (outInit.kind) {
+								case EArrayLit(elems):
+									var retargeted = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+									for (el in elems) retargeted.push(retargetRecordLit(el, arrElemTarget));
+									CoreAst.mkExpr(EArrayLit(retargeted), outInit.ty, outInit.span);
+								case _: outInit;
+							};
+						}
+					}
 					var tyIsNullable = switch (outTy) { case TTyNullable(_): true; case _: false; };
 					var initIsNonOptHelper = outInit != null && switch (outInit.kind) { case ECall(TCTFreeFunc("boringCharCodeAt", _), _): true; case _: false; };
 					var initIsForceUnwrapTop = outInit != null && switch (outInit.kind) { case EExt(SEForceUnwrap(_)): true; case _: false; };
-					if (tyIsNullable && (initIsNonOptHelper || (initIsForceUnwrapTop && (mutability == TMLet || !blockReassignsLocal(stmts, si + 1, name))))) {
+					var initIsNarrowedIdent = outInit != null && switch (outInit.kind) { case EIdent(inm): isNarrowed(inm); case _: false; };
+					var initIsNarrowedFieldAccess = outInit != null && switch (outInit.kind) {
+						case EField(r, fn):
+							switch (r.kind) {
+								case EIdent(rn): isNarrowedField(rn, fn);
+								case _: false;
+							}
+						case _: false;
+					};
+					if (tyIsNullable && (initIsNonOptHelper || ((initIsForceUnwrapTop || initIsNarrowedIdent || initIsNarrowedFieldAccess) && (mutability == TMLet || !blockReassignsLocal(stmts, si + 1, name))))) {
 						outTy = switch (outTy) { case TTyNullable(inner): inner; case _: outTy; };
 						tyIsNullable = false;
 						narrowedNames.push(name);
@@ -1045,7 +1275,7 @@ class SwiftAstPasses {
 						var initIsForceUnwrap = switch (outInit.kind) { case EExt(SEForceUnwrap(_)): true; case _: false; };
 						if (initIsNullLit || initIsTernaryNull) {
 							outTy = CoreAst.nullableType(outTy);
-						} else if ((initIsNullable || initIsOptChain) && !initIsForceUnwrap && !initIsNonOptHelper) {
+						} else if ((initIsNullable || initIsOptChain) && !initIsForceUnwrap && !initIsNonOptHelper && !initIsNarrowedIdent && !initIsNarrowedFieldAccess) {
 							outInit = CoreAst.mkExpr(EExt(SEForceUnwrap(outInit)), outTy, outInit.span);
 						}
 					}
@@ -1089,6 +1319,19 @@ class SwiftAstPasses {
 					if (tgtFloatBits > 0 && valIsInt) {
 						var fName = tgtFloatBits == 32 ? "Float" : "Double";
 						outValue = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [outValue]), outTarget.ty, outValue.span);
+					}
+					var tgtIsString = switch (outTarget.ty) { case TTyScalar(TSString): true; case _: false; };
+					var valIsString = switch (outValue.ty) { case TTyScalar(TSString): true; case _: false; };
+					if (op == TBAdd && tgtIsString && !valIsString) {
+						outValue = CoreAst.mkExpr(
+							EExt(SELabeledCall(TCTFreeFunc("String", null), [{label: "describing", value: outValue}])),
+							CoreAst.stringType(),
+							outValue.span
+						);
+					}
+					var valIsNullLit = switch (outValue.kind) { case ELit(TLNull): true; case _: false; };
+					if (op == null && !isNullableTy(outTarget.ty) && isSwiftOptionalExpr(outValue) && !valIsNullLit) {
+						outValue = ensureUnwrapped(outValue);
 					}
 					markMutatedTarget(outTarget, scope);
 					if (op == null) {
@@ -1171,17 +1414,31 @@ class SwiftAstPasses {
 								elseShadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
 							}
 						}
+						var elseFields:Array<{recv:String, field:String}> = [];
+						collectEqNilFields(outCond, elseFields);
+						var savedElseFields = narrowedFields.length;
+						for (ef in elseFields) {
+							if (!isNarrowedField(ef.recv, ef.field)) narrowedFields.push(ef);
+						}
 						outElse = transformBlock(elseBranch, scope);
+						while (narrowedFields.length > savedElseFields) narrowedFields.pop();
 						while (narrowedNames.length > savedElseNarrow) narrowedNames.pop();
 						if (elseShadows.length > 0) {
 							outElse = elseShadows.concat(outElse);
 						}
 					}
 					if (outElse == null) {
+						var alwaysExits = stmtsAlwaysExit(outThen);
+						if (alwaysExits) {
+							var postFields:Array<{recv:String, field:String}> = [];
+							collectEqNilFields(outCond, postFields);
+							for (pf in postFields) {
+								if (!isNarrowedField(pf.recv, pf.field)) narrowedFields.push(pf);
+							}
+						}
 						var postNarrow:Array<String> = [];
 						collectEqNilIdents(outCond, postNarrow);
 						if (postNarrow.length > 0) {
-							var alwaysExits = stmtsAlwaysExit(outThen);
 							var shadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 							for (nm in postNarrow) {
 								var innerTy = lookupNullableInner(nm);
@@ -1506,7 +1763,11 @@ class SwiftAstPasses {
 						EField(transformExpr(recv, scope), name);
 				}
 			case EIndex(recv, index):
-				EIndex(transformExpr(recv, scope), transformExpr(index, scope));
+				var outRecv = transformExpr(recv, scope);
+				if (isSwiftOptionalExpr(outRecv)) {
+					outRecv = ensureUnwrapped(outRecv);
+				}
+				EIndex(outRecv, transformExpr(index, scope));
 			case ECall(target, args):
 				var outTarget = transformCallTarget(target, scope);
 				var outArgs = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
@@ -1527,19 +1788,57 @@ class SwiftAstPasses {
 					case TCTFreeFunc(fName, _) if ((fName == "boringEnumIndex" || StringTools.startsWith(fName, "boringEnumParam_")) && outArgs.length >= 1 && isSwiftOptionalExpr(outArgs[0])):
 						outArgs[0] = ensureUnwrapped(outArgs[0]);
 						ECall(outTarget, outArgs);
+					case TCTFreeFunc(fName, _) if ((fName == "floor" || fName == "ceil" || fName == "round") && outArgs.length == 1):
+						var argIsInt = switch (outArgs[0].ty) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: switch (outArgs[0].kind) {
+								case EBinary(TBDiv | TBAdd | TBSub | TBMul, l, r):
+									var lInt = switch (l.ty) { case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true; case _: false; };
+									var rInt = switch (r.ty) { case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true; case _: false; };
+									lInt && rInt;
+								case _: false;
+							};
+						};
+						if (argIsInt) {
+							outArgs[0] = CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), [outArgs[0]]), TTyFloat(64, FRNone), outArgs[0].span);
+						}
+						ECall(outTarget, outArgs);
+					case TCTStaticMethod("Test", "equals") if (outArgs.length >= 2):
+						var a0Opt = switch (outArgs[0].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
+						var a1Opt = switch (outArgs[1].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
+						if (a0Opt && !a1Opt) outArgs[0] = ensureUnwrapped(outArgs[0]);
+						if (a1Opt && !a0Opt) outArgs[1] = ensureUnwrapped(outArgs[1]);
+						ECall(outTarget, outArgs);
+					case TCTStaticMethod("Test", "ok") if (outArgs.length >= 1 && isSwiftOptionalExpr(outArgs[0])):
+						outArgs[0] = CoreAst.mkExpr(EExt(SENilCoalesce(outArgs[0], CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), outArgs[0].span))), CoreAst.boolType(), outArgs[0].span);
+						ECall(outTarget, outArgs);
+					case TCTStaticMethod("StringTools", "startsWith" | "endsWith") if (outArgs.length >= 2):
+						if (isSwiftOptionalExpr(outArgs[0])) outArgs[0] = ensureUnwrapped(outArgs[0]);
+						if (isSwiftOptionalExpr(outArgs[1])) outArgs[1] = ensureUnwrapped(outArgs[1]);
+						ECall(outTarget, outArgs);
 					case TCTStaticMethod(clsName, mName):
 						outArgs = applyInoutToCallArgs(clsName, mName, outArgs, scope);
 						outArgs = coerceFloatCallArgs(clsName, mName, true, outArgs);
 						ECall(outTarget, outArgs);
 					case TCTMethod(recv, mName):
-						if ((mName == "append" || mName == "push") && outArgs.length == 1 && isSwiftOptionalExpr(outArgs[0])) {
-							var elemIsNullable = switch (recv.ty) {
-								case TTyArray(et, _): isNullableTy(et);
-								case TTyNullable(TTyArray(et, _)): isNullableTy(et);
-								case _: true;
+						if ((mName == "append" || mName == "push") && outArgs.length == 1) {
+							var elemTarget = switch (recv.ty) {
+								case TTyArray(et, _): extractNamedType(et);
+								case TTyNullable(TTyArray(et, _)): extractNamedType(et);
+								case _: null;
 							};
-							if (!elemIsNullable) {
-								outArgs[0] = ensureUnwrapped(outArgs[0]);
+							if (elemTarget != null) {
+								outArgs[0] = retargetRecordLit(outArgs[0], elemTarget);
+							}
+							if (isSwiftOptionalExpr(outArgs[0])) {
+								var elemIsNullable = switch (recv.ty) {
+									case TTyArray(et, _): isNullableTy(et);
+									case TTyNullable(TTyArray(et, _)): isNullableTy(et);
+									case _: true;
+								};
+								if (!elemIsNullable) {
+									outArgs[0] = ensureUnwrapped(outArgs[0]);
+								}
 							}
 						}
 						var recvCls = extractNamedType(recv.ty);
@@ -1551,16 +1850,24 @@ class SwiftAstPasses {
 						ECall(outTarget, outArgs);
 				}
 			case EUnary(op, operand):
-				EUnary(op, transformExpr(operand, scope));
+				var outOp = transformExpr(operand, scope);
+				if (op == TUNot && isSwiftOptionalExpr(outOp)) {
+					outOp = CoreAst.mkExpr(EExt(SENilCoalesce(outOp, CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), outOp.span))), CoreAst.boolType(), outOp.span);
+				}
+				EUnary(op, outOp);
 			case EBinary(op, left, right):
 				var outLeft = transformExpr(left, scope);
 				var savedRhsUnwrap = ternaryUnwrapNames.length;
+				var savedRhsFields = narrowedFields.length;
 				if (op == TBBoolAnd || op == TBBoolOr) {
 					var rhsNarrow:Array<String> = [];
+					var rhsFields:Array<{recv:String, field:String}> = [];
 					if (op == TBBoolAnd) {
 						collectNotNilIdents(outLeft, rhsNarrow);
+						collectNotNilFields(outLeft, rhsFields);
 					} else {
 						collectEqNilIdents(outLeft, rhsNarrow);
+						collectEqNilFields(outLeft, rhsFields);
 					}
 					for (nm in rhsNarrow) {
 						var innerTy = lookupNullableInner(nm);
@@ -1568,8 +1875,12 @@ class SwiftAstPasses {
 							ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
 						}
 					}
+					for (rf in rhsFields) {
+						if (!isNarrowedField(rf.recv, rf.field)) narrowedFields.push(rf);
+					}
 				}
 				var outRight = transformExpr(right, scope);
+				while (narrowedFields.length > savedRhsFields) narrowedFields.pop();
 				while (ternaryUnwrapNames.length > savedRhsUnwrap) ternaryUnwrapNames.pop();
 				if (op == TBEq || op == TBNotEq) {
 					var lExist = switch (outLeft.ty) { case TTyExt(STExistential(_)): true; case _: false; };
@@ -1643,9 +1954,12 @@ class SwiftAstPasses {
 						value: transformExpr(field.value, scope)
 					});
 				}
-				ERecordLit(typeName, outFields);
+				ERecordLit(typeName, reorderRecordFields(typeName, outFields));
 			case ECond(cond, thenExpr, elseExpr):
 				var outCond = transformExpr(cond, scope);
+				if (isSwiftOptionalExpr(outCond)) {
+					outCond = CoreAst.mkExpr(EExt(SENilCoalesce(outCond, CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), outCond.span))), CoreAst.boolType(), outCond.span);
+				}
 				var thenNarrow:Array<String> = [];
 				collectNotNilIdents(outCond, thenNarrow);
 				var savedThenUnwrap = ternaryUnwrapNames.length;
@@ -1687,6 +2001,10 @@ class SwiftAstPasses {
 				ECast(transformExpr(inner, scope), targetType, castKind);
 			case ELambda(params, retType, body):
 				var saved = scope.length;
+				var savedFnRetNull = currentFnRetNullable;
+				if (retType != null) {
+					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
+				}
 				for (param in params) {
 					scope.push({name: param.name, mutated: false});
 				}
@@ -1696,6 +2014,7 @@ class SwiftAstPasses {
 					case TLBBlock(stmts):
 						TLBBlock(transformBlock(stmts, scope));
 				};
+				currentFnRetNullable = savedFnRetNull;
 				popScopeTo(scope, saved);
 				ELambda(params, retType, outBody);
 			case EBlockExpr(stmts, tail):
@@ -1761,10 +2080,15 @@ class SwiftAstPasses {
 				SEIsCheck(transformExpr(inner, scope), target);
 			case SESwiftClosure(params, retType, isEscaping, body):
 				var saved = scope.length;
+				var savedFnRetNull = currentFnRetNullable;
+				if (retType != null) {
+					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
+				}
 				for (param in params) {
 					scope.push({name: param.name, mutated: false});
 				}
 				var outBody = transformBlock(body, scope);
+				currentFnRetNullable = savedFnRetNull;
 				popScopeTo(scope, saved);
 				SESwiftClosure(params, retType, isEscaping, outBody);
 			case SEStringInterp(parts, exprs):
@@ -1776,15 +2100,23 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function stripBackticks(name:String):String {
+		if (name.length >= 2 && name.charAt(0) == "`" && name.charAt(name.length - 1) == "`") {
+			return name.substring(1, name.length - 1);
+		}
+		return name;
+	}
+
 	static function markMutatedTarget(
 		target:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		scope:Array<LocalBinding>
 	):Void {
 		switch (target.kind) {
 			case EIdent(name):
+				var bare = stripBackticks(name);
 				var i = scope.length - 1;
 				while (i >= 0) {
-					if (scope[i].name == name) {
+					if (stripBackticks(scope[i].name) == bare) {
 						scope[i].mutated = true;
 						return;
 					}
@@ -1823,6 +2155,9 @@ class SwiftAstPasses {
 				| "removeAt"
 				| "removeSubrange"
 				| "insert"
+				| "unshift"
+				| "splice"
+				| "pop"
 				| "sort"
 				| "reverse"
 				| "shuffle"

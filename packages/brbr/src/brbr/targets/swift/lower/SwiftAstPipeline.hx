@@ -373,8 +373,9 @@ class SwiftAstPipeline {
 			"  public static func equalsFloat(_ expected: Double, _ actual: Double, _ eps: Double = 1e-6, _ msg: String? = nil) {",
 			"    if abs(expected - actual) > eps { fatalError(msg ?? \"Test.equalsFloat failed: expected \\(expected), got \\(actual)\") }",
 			"  }",
-			"  public static func expectErr<T, E: Error>(_ result: Result<T, E>, _ msg: String? = nil) {",
-			"    if case .success = result { fatalError(msg ?? \"Test.expectErr failed: expected failure, got success\") }",
+			"  @discardableResult public static func expectErr<T, E: Error>(_ result: Result<T, E>, _ msg: String? = nil) -> E {",
+			"    if case .failure(let err) = result { return err }",
+			"    fatalError(msg ?? \"Test.expectErr failed: expected failure, got success\")",
 			"  }",
 			"}",
 			"",
@@ -626,6 +627,7 @@ class SwiftAstPipeline {
 			"",
 			"@inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
 			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
+			"@inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
 			"@inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
 			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
 			""
@@ -931,7 +933,7 @@ class SwiftAstPipeline {
 							case TEnum(errFull, _):
 								var lastDot = errFull.lastIndexOf(".");
 								var shortName = lastDot >= 0 ? errFull.substr(lastDot + 1) : errFull;
-								if (containsStr(declared, shortName) && !containsStr(out, shortName)) {
+								if (shortName != "UStringFault" && containsStr(declared, shortName) && !containsStr(out, shortName)) {
 									out.push(shortName);
 								}
 							case _:

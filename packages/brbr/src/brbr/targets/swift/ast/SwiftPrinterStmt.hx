@@ -69,7 +69,15 @@ class SwiftPrinterStmt {
 				}
 			case SIf(cond, thenBranch, elseBranch, _):
 				w.write("if ");
-				w.write(SwiftPrinterExpr.printRootExpr(cond));
+				var condText = SwiftPrinterExpr.printRootExpr(cond);
+				switch (cond.kind) {
+					case EBlockExpr(_, _):
+						w.write("(");
+						w.write(condText);
+						w.write(")");
+					case _:
+						w.write(condText);
+				}
 				w.writeln(" {");
 				w.withIndent(function() {
 					printStmts(w, thenBranch);
@@ -83,7 +91,15 @@ class SwiftPrinterStmt {
 				w.writeln("}");
 			case SWhile(cond, body, _):
 				w.write("while ");
-				w.write(SwiftPrinterExpr.printRootExpr(cond));
+				var condText = SwiftPrinterExpr.printRootExpr(cond);
+				switch (cond.kind) {
+					case EBlockExpr(_, _):
+						w.write("(");
+						w.write(condText);
+						w.write(")");
+					case _:
+						w.write(condText);
+				}
 				w.writeln(" {");
 				w.withIndent(function() {
 					printStmts(w, body);
