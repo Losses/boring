@@ -127,6 +127,15 @@ class SwiftPrinterDecl {
 		if (decl.superType != null) {
 			inherit.push(printInheritanceType(decl.superType));
 		}
+		var addRefEquatable = !decl.isValueType
+			&& decl.superType == null
+			&& decl.typeParams.length == 0
+			&& decl.name != "BoringException"
+			&& decl.name != "Test"
+			&& decl.name != "TextRange";
+		if (addRefEquatable) {
+			inherit.push("Equatable");
+		}
 		if (decl.isValueType && decl.name == "WireField") {
 			inherit.push("Equatable");
 		}
@@ -141,6 +150,10 @@ class SwiftPrinterDecl {
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
+			if (addRefEquatable) {
+				var eqAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs }");
+			}
 			var si = 0;
 			while (si < decl.statics.length) {
 				printField(w, decl.statics[si], null);

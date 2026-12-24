@@ -86,6 +86,30 @@ class SwiftAstPasses {
 		}
 	}
 
+	static function stmtAlwaysExits(stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (stmt) {
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case SIf(_, tb, eb, _) if (eb != null): stmtsAlwaysExit(tb) && stmtsAlwaysExit(eb);
+			case SBlock(inner, _): stmtsAlwaysExit(inner);
+			case SExpr(e, _):
+				switch (e.kind) {
+					case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+					case ECall(TCTFreeFunc("fatalError", _), _): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function stmtsAlwaysExit(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtAlwaysExits(stmts[i])) return true;
+			i++;
+		}
+		return false;
+	}
+
 	static function collectEqNilIdents(
 		cond:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		out:Array<String>
@@ -621,18 +645,31 @@ class SwiftAstPasses {
 		var savedLen = scope.length;
 		var savedAliases = classAliases.length;
 		var savedNulls = nullableLocals.length;
+		var savedNarrowed = narrowedNames.length;
 		var transformed = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var localBindings = new Array<Null<LocalBinding>>();
-		for (stmt in stmts) {
+		var si = 0;
+		while (si < stmts.length) {
+			var stmt = stmts[si];
 			var binding:Null<LocalBinding> = null;
+			var postNarrowShadows:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = null;
 			var nextStmt = switch (stmt) {
 				case SLocal(name, ty, mutability, init, span):
 					var aliasTarget = matchClassAlias(ty, init);
 					if (aliasTarget != null) {
 						classAliases.push({alias: name, target: aliasTarget});
+						si = si + 1;
 						continue;
 					}
 					var outInit = init != null ? transformExpr(init, scope) : null;
+					var tyIsNullable = switch (ty) { case TTyNullable(_): true; case _: false; };
+					if (!tyIsNullable && outInit != null) {
+						var initIsNullable = switch (outInit.ty) { case TTyNullable(_): true; case _: false; };
+						var initIsNullLit = switch (outInit.kind) { case ELit(TLNull): true; case _: false; };
+						if (initIsNullable && !initIsNullLit) {
+							outInit = CoreAst.mkExpr(EExt(SEForceUnwrap(outInit)), ty, outInit.span);
+						}
+					}
 					binding = {name: name, mutated: false};
 					scope.push(binding);
 					switch (ty) {
@@ -693,6 +730,28 @@ class SwiftAstPasses {
 						while (narrowedNames.length > savedElseNarrow) narrowedNames.pop();
 						if (elseShadows.length > 0) {
 							outElse = elseShadows.concat(outElse);
+						}
+					}
+					if (outElse == null && stmtsAlwaysExit(outThen)) {
+						var postNarrow:Array<String> = [];
+						collectEqNilIdents(outCond, postNarrow);
+						if (postNarrow.length > 0) {
+							var shadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+							for (nm in postNarrow) {
+								var innerTy = lookupNullableInner(nm);
+								if (innerTy != null && !isNarrowed(nm)) {
+									narrowedNames.push(nm);
+									var unwrapInit = CoreAst.mkExpr(
+										EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
+										innerTy,
+										span
+									);
+									shadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
+								}
+							}
+							if (shadows.length > 0) {
+								postNarrowShadows = shadows;
+							}
 						}
 					}
 					SIf(outCond, outThen, outElse, span);
@@ -762,8 +821,18 @@ class SwiftAstPasses {
 			};
 			transformed.push(nextStmt);
 			localBindings.push(binding);
+			if (postNarrowShadows != null && si + 1 < stmts.length) {
+				var rest = stmts.slice(si + 1);
+				var inner = transformBlock(rest, scope);
+				var combined = postNarrowShadows.concat(inner);
+				transformed.push(SBlock(combined, combined[0] != null ? switch (combined[0]) { case SLocal(_, _, _, _, sp): sp; case _: null; } : null));
+				localBindings.push(null);
+				break;
+			}
+			si = si + 1;
 		}
 		popScopeTo(scope, savedLen);
+		while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
 		while (nullableLocals.length > savedNulls) nullableLocals.pop();
 		while (classAliases.length > savedAliases) classAliases.pop();
 		var result = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
