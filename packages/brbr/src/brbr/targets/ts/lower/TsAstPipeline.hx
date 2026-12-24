@@ -95,6 +95,8 @@ class TsAstPipeline {
 		"compareSortedKeys",
 		"compareStrings",
 		"mapBuilder",
+		"setBuilder",
+		"SortedTable",
 		"boringSha256",
 		"SortedMap",
 		"SortedMapTable",

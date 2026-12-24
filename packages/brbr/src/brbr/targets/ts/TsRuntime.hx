@@ -863,6 +863,17 @@ export function mapBuilder<K, V>(compare: SortedTableCompare<K> = compareSortedK
   return new SortedMapTableBuilder<K, V>([], [], compare);
 }
 
+export function setBuilder<K>(compare: SortedTableCompare<K> = compareSortedKeys): SortedSetTableBuilder<K> {
+  return new SortedSetTableBuilder<K>([], compare);
+}
+
+export const SortedTable = {
+  compareInts: compareSortedInts,
+  compareStrings: compareSortedStrings,
+  mapBuilder,
+  setBuilder
+};
+
 export class SortedMapTableBuilder<K, V> {
   private readonly keys: K[];
   private readonly values: V[];
