@@ -1037,8 +1037,8 @@ class KotlinLowerControlAndDecl {
 		while (i < args.length) {
 			var a = args[i];
 			var ty = ctx.lowerType(a.ty);
-			var isOpt = false;
-			if (body != null && !isNullableIrType(a.ty) && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name)) {
+			var isOpt = isNullableIrType(a.ty);
+			if (!isOpt && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name)) {
 				ty = CoreAst.nullableType(ty);
 				isOpt = true;
 			}

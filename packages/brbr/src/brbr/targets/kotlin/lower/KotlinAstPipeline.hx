@@ -89,7 +89,77 @@ class KotlinAstPipeline {
 	):String {
 		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage);
 		var optimized = optimizeFile(lowered);
-		return KotlinPrinterDecl.printFile(optimized);
+		var printed = KotlinPrinterDecl.printFile(optimized);
+		if (runtimePackage != null && runtimePackage.length > 0 && printed.length > 0) {
+			printed = ensureRuntimeImports(printed, runtimePackage);
+		}
+		return printed;
+	}
+
+	static function ensureRuntimeImports(source:String, runtimePackage:String):String {
+		var symbols = [
+			"BoringResult",
+			"SortedSetTable",
+			"SortedMapTable",
+			"SortedSetTableBuilder",
+			"SortedMapTableBuilder"
+		];
+		var extra:Array<String> = [];
+		var i = 0;
+		while (i < symbols.length) {
+			var sym = symbols[i];
+			var impLine = "import " + runtimePackage + "." + sym;
+			if (source.indexOf(impLine) < 0 && hasIdentToken(source, sym)) {
+				extra.push(impLine);
+			}
+			i = i + 1;
+		}
+		if (extra.length == 0) {
+			return source;
+		}
+		var pkgIdx = source.indexOf("\npackage ");
+		if (pkgIdx < 0) {
+			if (StringTools.startsWith(source, "package ")) {
+				pkgIdx = 0;
+			} else {
+				return extra.join("\n") + "\n" + source;
+			}
+		} else {
+			pkgIdx = pkgIdx + 1;
+		}
+		var lineEnd = source.indexOf("\n", pkgIdx);
+		if (lineEnd < 0) {
+			return source + "\n" + extra.join("\n") + "\n";
+		}
+		return source.substr(0, lineEnd + 1) + "\n" + extra.join("\n") + "\n" + source.substr(lineEnd + 1);
+	}
+
+	static function hasIdentToken(text:String, ident:String):Bool {
+		var pos = 0;
+		while (pos < text.length) {
+			var idx = text.indexOf(ident, pos);
+			if (idx < 0) {
+				return false;
+			}
+			var beforeOk = idx == 0 || !isIdentChar(text.charCodeAt(idx - 1));
+			var afterIdx = idx + ident.length;
+			var afterOk = afterIdx >= text.length || !isIdentChar(text.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) {
+				return true;
+			}
+			pos = idx + ident.length;
+		}
+		return false;
+	}
+
+	static function isIdentChar(code:Null<Int>):Bool {
+		if (code == null) {
+			return false;
+		}
+		return (code >= 48 && code <= 57)
+			|| (code >= 65 && code <= 90)
+			|| (code >= 97 && code <= 122)
+			|| code == 95;
 	}
 
 	public static function emitModule(
@@ -209,8 +279,9 @@ class KotlinAstPipeline {
 		return switch (name) {
 			case "Int64" | "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
-				| "SortedSet" | "SortedSetBuilder" | "Test" | "TestTraceRecorder"
-				| "UStringRT" | "ListFill":
+				| "SortedSet" | "SortedSetBuilder" | "SortedMapTable" | "SortedMapTableBuilder"
+				| "SortedSetTable" | "SortedSetTableBuilder"
+				| "Test" | "TestTraceRecorder" | "UStringRT" | "ListFill":
 				true;
 			case _:
 				false;

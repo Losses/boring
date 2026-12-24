@@ -96,6 +96,7 @@ class KotlinBackendTests {
 		testComparableDataClassSkipsComputedGetterAndImplementsComparable();
 		testExpectErrEqualsFloatAndResultGating();
 		testParityPerfCodegenFixes();
+		testWaveBKotlinFixes();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1712,6 +1713,50 @@ class KotlinBackendTests {
 			assert(contains(kt, "throw RuntimeException(\"boom\")"), "throw String wraps in RuntimeException: " + kt);
 			assert(contains(kt, "catch (e_ex: Throwable)"), "catch String lowers to catch Throwable: " + kt);
 			assert(contains(kt, "x * 2") && !contains(kt, "-> Unit"), "lambda unwraps return instead of emitting Unit: " + kt);
+		}
+	}
+
+	static function testWaveBKotlinFixes():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var nullIntTy = TNull(intTy);
+		var strTy = TString;
+		var roArrTy = TAbstract("haxe.ds.ReadOnlyArray", [strTy], TClass("Array", [strTy]));
+		var vMaxLines = mkVar(1, "maxLines", nullIntTy);
+		var vItems = mkVar(2, "items", roArrTy);
+		var vFlag = mkVar(3, "flag", intTy);
+		var resTy = TClass("BoringResult", [intTy, strTy]);
+		var vRes = mkVar(4, "res", resTy);
+		var helperCls = mkSimpleClass("pkg.w.WaveBHelper", "WaveBHelper", [], [
+			mkMethod("create", true, [vMaxLines], intTy, mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy)), intTy)),
+			mkMethod("countItems", true, [vItems], intTy, mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(vItems), roArrTy), "length", false), intTy)), intTy)),
+			mkMethod("classify", true, [vFlag], strTy, mkExpr(EReturn(mkExpr(ESwitch(
+				mkExpr(ELocal(vFlag), intTy),
+				[{values: [mkExpr(EConst(ICInt(0)), intTy)], body: mkExpr(EConst(ICString("zero")), strTy), span: sp}],
+				null,
+				false
+			), strTy)), strTy)),
+			mkMethod("unwrapOk", true, [vRes], intTy, mkExpr(EReturn(mkExpr(EEnumParameter(mkExpr(ELocal(vRes), resTy), "BoringResult", "Ok", 0), intTy)), intTy))
+		]);
+		var res = emitToSink([
+			{
+				name: "pkg.w.WaveBHelper",
+				filePath: "src/pkg/w/WaveBHelper.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(helperCls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "Wave B Kotlin fixture emits without errors");
+		var kt = res.sink.get("pkg/w/WaveBHelper.kt");
+		assert(kt != null, "emits pkg/w/WaveBHelper.kt");
+		if (kt != null) {
+			assert(contains(kt, "maxLines: Int? = null"), "nullable param emits = null default: " + kt);
+			assert(contains(kt, "items.size") && !contains(kt, "items.length"), "ReadOnlyArray.length lowers to .size: " + kt);
+			assert(contains(kt, "IllegalStateException(\"exhaustive\")"), "expression when without default emits exhaustive throw: " + kt);
+			assert(contains(kt, "BoringResult.Ok<*>") && !contains(kt, "component1"), "BoringResult EEnumParameter casts to Ok.value instead of component1: " + kt);
 		}
 	}
 }

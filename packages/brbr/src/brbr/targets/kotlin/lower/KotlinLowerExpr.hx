@@ -657,9 +657,28 @@ class KotlinLowerExpr {
 			case EMeta(_, inner):
 				lExpr(inner);
 			case EEnumIndex(inner):
-				CoreAst.mkExpr(EField(lExpr(inner), "ordinal"), CoreAst.int32Type(), expr.span);
-			case EEnumParameter(inner, _, _, paramIndex):
-				CoreAst.mkExpr(ECall(TCTMethod(lExpr(inner), "component" + Std.string(paramIndex + 1)), []), lType(expr.ty), expr.span);
+				var constIdx = extractEnumIndexInt(inner);
+				if (constIdx != null) {
+					CoreAst.mkExpr(ELit(TLInt(Std.string(constIdx), 32, true)), CoreAst.int32Type(), expr.span);
+				} else {
+					CoreAst.mkExpr(EField(lExpr(inner), "ordinal"), CoreAst.int32Type(), expr.span);
+				}
+			case EEnumParameter(inner, enumName, ctorName, paramIndex):
+				if (enumName == "BoringResult" || enumName == "std.Result" || enumName == "Result" || enumName == "bir.IrTypes.BirResult") {
+					var isErr = ctorName == "Err" || ctorName == "err";
+					var variantName = isErr ? "BoringResult.Err" : "BoringResult.Ok";
+					var fieldName = isErr ? "error" : "value";
+					var resTy = lType(expr.ty);
+					var castVariant = CoreAst.mkExpr(
+						ECast(lExpr(inner), CoreAst.namedType(variantName, variantName, [CoreAst.namedType("Any", "*", [])]), TCDowncast),
+						CoreAst.namedType(variantName, variantName, [CoreAst.namedType("Any", "*", [])]),
+						expr.span
+					);
+					var fieldExpr = CoreAst.mkExpr(EField(castVariant, fieldName), CoreAst.namedType("Any?", "Any?", []), expr.span);
+					CoreAst.mkExpr(ECast(fieldExpr, resTy, TCDowncast), resTy, expr.span);
+				} else {
+					CoreAst.mkExpr(ECall(TCTMethod(lExpr(inner), "component" + Std.string(paramIndex + 1)), []), lType(expr.ty), expr.span);
+				}
 			case EFunction(func):
 				var params:Array<TParam<KotlinTyExt>> = [];
 				var i = 0;
@@ -811,6 +830,45 @@ class KotlinLowerExpr {
 					return lowerWhenExpr(lowerExpr(enumInner), eBranches, elseE, kTy, span);
 				}
 			}
+			// Handle BoringResult / std.Result / Result ordinal switches where view.getEnum is null.
+			var isResultSubj = enumFull == "BoringResult" || enumFull == "std.Result" || enumFull == "Result" || enumFull == "bir.IrTypes.BirResult";
+			if (isResultSubj) {
+				var rBranches:Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+				var rAllMapped = true;
+				var rci = 0;
+				while (rci < cases.length && rAllMapped) {
+					var rc = cases[rci];
+					var rVal = lowerExpr(rc.body);
+					var rvi = 0;
+					while (rvi < rc.values.length && rAllMapped) {
+						var rIdx:Null<Int> = extractEnumIndexInt(rc.values[rvi]);
+						if (rIdx == 0) {
+							rBranches.push({cond: KWCExpr(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), rc.values[rvi].span)), value: rVal});
+						} else if (rIdx == 1) {
+							rBranches.push({cond: KWCExpr(CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), rc.values[rvi].span)), value: rVal});
+						} else {
+							rAllMapped = false;
+						}
+						rvi = rvi + 1;
+					}
+					rci = rci + 1;
+				}
+				if (rAllMapped) {
+					var rElse:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = defaultBody != null
+						? lowerExpr(defaultBody)
+						: CoreAst.mkExpr(
+							EBlockExpr([SThrow(CoreAst.mkExpr(ECall(TCTNew("IllegalStateException", []), [CoreAst.mkExpr(ELit(TLString("exhaustive")), CoreAst.stringType(), span)]), kTy, span), span)], null),
+							kTy,
+							span
+						);
+					var rTagExpr = CoreAst.mkExpr(
+						EField(lowerExpr(enumInner), "ordinal"),
+						CoreAst.int32Type(),
+						span
+					);
+					return lowerWhenExpr(rTagExpr, rBranches, rElse, kTy, span);
+				}
+			}
 		}
 		var subj = lowerExpr(subject);
 		var branches:Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
@@ -836,6 +894,13 @@ class KotlinLowerExpr {
 				vi = vi + 1;
 			}
 			i = i + 1;
+		}
+		if (elseExpr == null) {
+			elseExpr = CoreAst.mkExpr(
+				EBlockExpr([SThrow(CoreAst.mkExpr(ECall(TCTNew("IllegalStateException", []), [CoreAst.mkExpr(ELit(TLString("exhaustive")), CoreAst.stringType(), span)]), kTy, span), span)], null),
+				kTy,
+				span
+			);
 		}
 		return lowerWhenExpr(subj, branches, elseExpr, kTy, span);
 	}
@@ -1532,8 +1597,13 @@ class KotlinLowerExpr {
 			return false;
 		}
 		return switch (ty) {
-			case TClass("Array", _) | TClass("std.Array", _) | TClass("List", _) | TClass("MutableList", _) | TClass("ReadOnlyArray", _):
+			case TClass("Array", _) | TClass("std.Array", _) | TClass("List", _) | TClass("MutableList", _)
+				| TClass("ReadOnlyArray", _) | TClass("std.ReadOnlyArray", _) | TClass("haxe.ds.ReadOnlyArray", _):
 				true;
+			case TAbstract("ReadOnlyArray", _, _) | TAbstract("std.ReadOnlyArray", _, _) | TAbstract("haxe.ds.ReadOnlyArray", _, _):
+				true;
+			case TAbstract(_, _, underlying):
+				isArrayIrType(underlying);
 			case TNull(inner): isArrayIrType(inner);
 			case TTypeRef(target): isArrayIrType(target);
 			case TTypedef(_, _, _, target): isArrayIrType(target);
