@@ -191,6 +191,14 @@ class DartLowerExpr {
 				} else {
 					CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
 				}
+			case BOLt | BOLtEq | BOGt | BOGtEq:
+				if (isStringIrType(lhs.ty) && isStringIrType(rhs.ty)) {
+					var cmp = CoreAst.mkExpr(ECall(TCTMethod(lExpr, "compareTo"), [rExpr]), CoreAst.int32Type(), span);
+					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+					CoreAst.mkExpr(EBinary(mapBinOp(op), cmp, zero), CoreAst.boolType(), span);
+				} else {
+					CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
+				}
 			case BOAssign:
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), dTy, span);
 			case BOAssignOp(innerOp):
@@ -203,7 +211,7 @@ class DartLowerExpr {
 				]), dTy, span);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), dTy, span);
-			case BOSub | BOMul | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
 				var mapped = mapBinOp(op);
 				var finalOp:TBinOp = mapped != null ? mapped : TBAdd;
 				CoreAst.mkExpr(EBinary(finalOp, lExpr, rExpr), dTy, span);
@@ -398,8 +406,27 @@ class DartLowerExpr {
 				return lowerMathField(fieldName, dTy, span);
 			}
 			var resolvedOwner = resolveTypeSymbol(ownerName, ownership);
-			if (view != null && ownerName != "" && view.getAbstract(ownerName) != null) {
-				resolvedOwner = resolvedOwner + "_Impl_";
+			if (view != null && ownerName != "") {
+				var enumDecl = view.getEnum(ownerName);
+				if (enumDecl != null) {
+					var isSealed = false;
+					for (ec in enumDecl.ctors) {
+						if (ec.args.length > 0) {
+							isSealed = true;
+							break;
+						}
+					}
+					if (isSealed) {
+						for (ec in enumDecl.ctors) {
+							if (ec.name == fieldName && ec.args.length == 0) {
+								return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(fieldName), []), []), dTy, span);
+							}
+						}
+					}
+				}
+				if (view.getAbstract(ownerName) != null) {
+					resolvedOwner = resolvedOwner + "_Impl_";
+				}
 			}
 			return CoreAst.mkExpr(EExt(DEPrefixedRef(resolvedOwner, escapeDartIdent(fieldName))), dTy, span);
 		}
@@ -658,6 +685,12 @@ class DartLowerExpr {
 			return switch (methodName) {
 				case "charCodeAt":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "codeUnitAt"), dArgs), dTy, span);
+				case "charAt":
+					if (dArgs.length > 0) {
+						CoreAst.mkExpr(EIndex(recv, dArgs[0]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "charAt"), dArgs), dTy, span);
+					}
 				case "substr":
 					if (dArgs.length >= 2) {
 						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
@@ -707,6 +740,22 @@ class DartLowerExpr {
 						CoreAst.mkExpr(EIndex(recv, dArgs[0]), dTy, span);
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "get"), dArgs), dTy, span);
+					}
+				case "set":
+					if (dArgs.length >= 2) {
+						var slot = CoreAst.mkExpr(EIndex(recv, dArgs[0]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(EBlockExpr([SAssign(slot, null, dArgs[1], span)], null), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "set_"), dArgs), dTy, span);
+					}
+				case "getString":
+					if (dArgs.length >= 2) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+						var slice = CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), CoreAst.bytesType(), span);
+						var utf8Ident = CoreAst.mkExpr(EIdent("utf8"), TTyNamed("dart.convert.Utf8Codec", "Utf8Codec", []), span);
+						CoreAst.mkExpr(ECall(TCTMethod(utf8Ident, "decode"), [slice]), CoreAst.stringType(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "getString"), dArgs), dTy, span);
 					}
 				case "sub":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);

@@ -189,7 +189,7 @@ class DartLowerType {
 			case "haxe.io.Bytes":
 				CoreAst.bytesType();
 			case "haxe.io.BytesBuffer":
-				CoreAst.arrayType(CoreAst.int32Type(), false);
+				TTyNamed("haxe.io.BytesBuffer", "BytesBuffer", []);
 			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map" if (params.length == 2):
 				TTyNamed(fullName, "Map", [lowerType(params[0]), lowerType(params[1])]);
 			case "haxe.ds.StringMap", "StringMap" if (params.length == 1):

@@ -716,6 +716,121 @@ class StringTools {
   }
 }
 
+class BytesBuffer {
+  final List<int> _bytes = <int>[];
+
+  int get length => _bytes.length;
+
+  void addByte(int byte) {
+    _bytes.add(byte & 0xff);
+  }
+
+  void add(Uint8List src) {
+    _bytes.addAll(src);
+  }
+
+  void addBytes(Uint8List src, int pos, int len) {
+    _bytes.addAll(src.sublist(pos, pos + len));
+  }
+
+  Uint8List getBytes() => Uint8List.fromList(_bytes);
+}
+
+class Sha256 {
+  static Uint8List make(Uint8List data) => boringSha256(data);
+}
+
+class FPHelper {
+  static int doubleToI64(double value) {
+    final bytes = ByteData(8);
+    bytes.setFloat64(0, value, Endian.little);
+    return bytes.getInt64(0, Endian.little);
+  }
+
+  static double i64ToDouble(int low, int high) {
+    final bytes = ByteData(8);
+    bytes.setInt32(0, low, Endian.little);
+    bytes.setInt32(4, high, Endian.little);
+    return bytes.getFloat64(0, Endian.little);
+  }
+
+  static int floatToI32(double value) {
+    final bytes = ByteData(4);
+    bytes.setFloat32(0, value, Endian.little);
+    return bytes.getInt32(0, Endian.little);
+  }
+
+  static double i32ToFloat(int bits) {
+    final bytes = ByteData(4);
+    bytes.setInt32(0, bits, Endian.little);
+    return bytes.getFloat32(0, Endian.little);
+  }
+}
+
+class Int64 {
+  static int get_low(int x) {
+    final bytes = ByteData(8);
+    bytes.setInt64(0, x, Endian.little);
+    return bytes.getInt32(0, Endian.little);
+  }
+
+  static int get_high(int x) {
+    final bytes = ByteData(8);
+    bytes.setInt64(0, x, Endian.little);
+    return bytes.getInt32(4, Endian.little);
+  }
+
+  static int make(int high, int low) {
+    final bytes = ByteData(8);
+    bytes.setInt32(0, low, Endian.little);
+    bytes.setInt32(4, high, Endian.little);
+    return bytes.getInt64(0, Endian.little);
+  }
+}
+
+class UString {
+  static int count(String s) => uStringCount(s);
+  static int at(String s, int index) => uStringAt(s, index);
+  static String slice(String s, int from, [int? to]) => uStringSlice(s, from, to);
+  static List<int> toCodePoints(String s) => uStringToCodePoints(s);
+  static String fromCodePoints(List<int> codes) => uStringFromCodePoints(codes);
+  static BoringResult<String, UStringFault> fromCodePoint(int code) => uStringFromCodePoint(code);
+}
+
+class Fs {
+  static BoringResult<Object?, String> makeDirs(String path) {
+    try {
+      Directory(path).createSync(recursive: true);
+      return const BoringOk<Object?, String>(null);
+    } catch (e) {
+      return BoringErr<Object?, String>(e.toString());
+    }
+  }
+
+  static BoringResult<Object?, String> writeText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text);
+      return const BoringOk<Object?, String>(null);
+    } catch (e) {
+      return BoringErr<Object?, String>(e.toString());
+    }
+  }
+
+  static BoringResult<String, String> readText(String path) {
+    try {
+      return BoringOk<String, String>(File(path).readAsStringSync());
+    } catch (e) {
+      return BoringErr<String, String>(e.toString());
+    }
+  }
+
+  static bool exists(String path) {
+    return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+  }
+}
+
 ";
 
 	/**

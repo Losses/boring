@@ -201,6 +201,9 @@ class DartCompiler {
 				|| body.indexOf("UString") >= 0
 				|| body.indexOf("FPHelper") >= 0
 				|| body.indexOf("Int64") >= 0
+				|| body.indexOf("Sha256") >= 0
+				|| body.indexOf("BytesBuffer") >= 0
+				|| body.indexOf("Fs.") >= 0
 				|| body.indexOf("Test.") >= 0;
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
@@ -310,7 +313,7 @@ class DartCompiler {
 
 		// Emit runtime.dart (and test_host.dart if needed).
 		if (emitDir != null && (anyRuntime || anyPlatformHost || testEntries.length > 0)) {
-			var rtBody = HEADER + "\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
+			var rtBody = HEADER + "\nimport 'dart:io';\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
 			sink.write(rtPath, rtBody);
 
 			if (testEntries.length > 0 || anyRuntimeTest) {
