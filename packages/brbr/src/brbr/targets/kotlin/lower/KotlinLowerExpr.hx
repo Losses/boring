@@ -753,8 +753,18 @@ class KotlinLowerExpr {
 						}
 						i = i + 1;
 					}
-					var tail = lExpr(stmts[stmts.length - 1]);
-					CoreAst.mkExpr(EBlockExpr(bodyStmts, tail), lType(expr.ty), expr.span);
+					var lastIr = stmts[stmts.length - 1];
+					switch (lastIr.kind) {
+						case EReturn(retVal):
+							bodyStmts.push(SReturn(retVal != null ? lExpr(retVal) : null, lastIr.span));
+							CoreAst.mkExpr(EBlockExpr(bodyStmts, null), lType(expr.ty), expr.span);
+						case EThrow(errVal):
+							bodyStmts.push(SThrow(lExpr(errVal), lastIr.span));
+							CoreAst.mkExpr(EBlockExpr(bodyStmts, null), lType(expr.ty), expr.span);
+						case _:
+							var tail = lExpr(lastIr);
+							CoreAst.mkExpr(EBlockExpr(bodyStmts, tail), lType(expr.ty), expr.span);
+					}
 				}
 			case EVar(v, init):
 				var initExpr = init != null ? lExpr(init) : null;
@@ -766,7 +776,11 @@ class KotlinLowerExpr {
 					lType(expr.ty),
 					expr.span
 				);
-			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
+			case EReturn(retVal):
+				CoreAst.mkExpr(EBlockExpr([SReturn(retVal != null ? lExpr(retVal) : null, expr.span)], null), lType(expr.ty), expr.span);
+			case EThrow(errVal):
+				CoreAst.mkExpr(EBlockExpr([SThrow(lExpr(errVal), expr.span)], null), lType(expr.ty), expr.span);
+			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ETry(_, _) | EBreak | EContinue:
 				CoreAst.mkExpr(EIdent("Unit"), lType(expr.ty), expr.span);
 		};
 	}
@@ -988,11 +1002,11 @@ class KotlinLowerExpr {
 		if (typeName == "Result" || typeName == "std.Result" || typeName == "bir.IrTypes.BirResult") {
 			return switch (methodName) {
 				case "Ok" | "ok":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "success"), kArgs), kTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", "Ok"), kArgs), kTy, span);
 				case "Err" | "err":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "failure"), kArgs), kTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", "Err"), kArgs), kTy, span);
 				case _:
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Result", KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 			};
 		}
 		if (typeName == "haxe.io.Bytes" || typeName == "Bytes" || typeName == "std.Bytes") {
