@@ -255,7 +255,8 @@ class KotlinAstPasses {
 		for (stmt in stmts) {
 			collapsed.push(collapseStmt(stmt));
 		}
-		return inferValStmts(collapsed);
+		var narrowed = narrowNullSafetyStmts(collapsed, [], []);
+		return inferValStmts(narrowed);
 	}
 
 	// ---- Pass 1: Lexical val inference ----
@@ -1086,6 +1087,277 @@ class KotlinAstPasses {
 				}
 			case EIdent(_) | EQualifiedIdent(_, _) | EField(_, _) | EIndex(_, _) | ECall(_, _) | EArrayLit(_) | ETupleLit(_) | ERecordLit(_, _) | ECond(_, _, _) | ECast(_, _, _) | ELambda(_, _, _) | EBlockExpr(_, _) | EExt(_):
 				false;
+		};
+	}
+
+	// ---- Pass 4: Smart-cast narrowing & null-initialized local dereference ----
+
+	private static function extractNullCheckVar(
+		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		wantNotNull:Bool
+	):Null<String> {
+		var targetOp:TBinOp = wantNotNull ? TBNotEq : TBEq;
+		return switch (cond.kind) {
+			case EBinary(op, left, right) if (op == targetOp):
+				switch [left.kind, right.kind] {
+					case [EIdent(name), ELit(TLNull)]: name;
+					case [ELit(TLNull), EIdent(name)]: name;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	private static function narrowNullSafetyStmts(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		narrowed:Array<String>,
+		nullInits:Array<String>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var localNullInits = nullInits.copy();
+		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, ty, mut, init, span):
+					var nextInit = init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits);
+					var nextTy = ty;
+					if (init != null) {
+						switch (init.kind) {
+							case ELit(TLNull):
+								if (localNullInits.indexOf(name) < 0) {
+									localNullInits.push(name);
+								}
+								if (nextTy != null) {
+									switch (nextTy) {
+										case TTyNullable(_):
+										case _: nextTy = CoreAst.nullableType(nextTy);
+									}
+								}
+							case _:
+								var idx = localNullInits.indexOf(name);
+								if (idx >= 0) {
+									localNullInits.splice(idx, 1);
+								}
+						}
+					}
+					out.push(SLocal(name, nextTy, mut, nextInit, span));
+				case SAssign(target, op, value, span):
+					var nextTarget = narrowNullSafetyExpr(target, narrowed, localNullInits);
+					var nextValue = narrowNullSafetyExpr(value, narrowed, localNullInits);
+					switch (target.kind) {
+						case EIdent(name):
+							switch (value.kind) {
+								case ELit(TLNull):
+									if (localNullInits.indexOf(name) < 0) {
+										localNullInits.push(name);
+									}
+								case _:
+									var idx = localNullInits.indexOf(name);
+									if (idx >= 0) {
+										localNullInits.splice(idx, 1);
+									}
+							}
+						case _:
+					}
+					out.push(SAssign(nextTarget, op, nextValue, span));
+				case SIf(cond, thenBranch, elseBranch, span):
+					var nextCond = narrowNullSafetyExpr(cond, narrowed, localNullInits);
+					var thenNarrowed = narrowed.copy();
+					var nnThen = extractNullCheckVar(nextCond, true);
+					if (nnThen != null && thenNarrowed.indexOf(nnThen) < 0) {
+						thenNarrowed.push(nnThen);
+					}
+					var nextThen = narrowNullSafetyStmts(thenBranch, thenNarrowed, localNullInits);
+					var nextElse:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = null;
+					if (elseBranch != null) {
+						var elseNarrowed = narrowed.copy();
+						var nnElse = extractNullCheckVar(nextCond, false);
+						if (nnElse != null && elseNarrowed.indexOf(nnElse) < 0) {
+							elseNarrowed.push(nnElse);
+						}
+						nextElse = narrowNullSafetyStmts(elseBranch, elseNarrowed, localNullInits);
+					}
+					out.push(SIf(nextCond, nextThen, nextElse, span));
+				case SBlock(inner, span):
+					out.push(SBlock(narrowNullSafetyStmts(inner, narrowed, localNullInits), span));
+				case SWhile(cond, body, span):
+					var nextCond = narrowNullSafetyExpr(cond, narrowed, localNullInits);
+					var bodyNarrowed = narrowed.copy();
+					var nn = extractNullCheckVar(nextCond, true);
+					if (nn != null && bodyNarrowed.indexOf(nn) < 0) {
+						bodyNarrowed.push(nn);
+					}
+					out.push(SWhile(nextCond, narrowNullSafetyStmts(body, bodyNarrowed, localNullInits), span));
+				case SDoWhile(body, cond, span):
+					out.push(SDoWhile(narrowNullSafetyStmts(body, narrowed, localNullInits), narrowNullSafetyExpr(cond, narrowed, localNullInits), span));
+				case SForIter(itemName, iter, body, span):
+					out.push(SForIter(itemName, narrowNullSafetyExpr(iter, narrowed, localNullInits), narrowNullSafetyStmts(body, narrowed, localNullInits), span));
+				case SForRange(itemName, start, end, inclusive, body, span):
+					out.push(SForRange(itemName, narrowNullSafetyExpr(start, narrowed, localNullInits), narrowNullSafetyExpr(end, narrowed, localNullInits), inclusive, narrowNullSafetyStmts(body, narrowed, localNullInits), span));
+				case SSwitch(subject, arms, defaultArm, span):
+					var nextSubj = narrowNullSafetyExpr(subject, narrowed, localNullInits);
+					var nextArms = new Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+					for (arm in arms) {
+						nextArms.push({
+							pattern: arm.pattern,
+							guard: arm.guard == null ? null : narrowNullSafetyExpr(arm.guard, narrowed, localNullInits),
+							body: narrowNullSafetyStmts(arm.body, narrowed, localNullInits)
+						});
+					}
+					var nextDef = defaultArm == null ? null : narrowNullSafetyStmts(defaultArm, narrowed, localNullInits);
+					out.push(SSwitch(nextSubj, nextArms, nextDef, span));
+				case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+					out.push(STryCatch(
+						narrowNullSafetyStmts(tryBody, narrowed, localNullInits),
+						errName,
+						catchType,
+						narrowNullSafetyStmts(catchBody, narrowed, localNullInits),
+						finallyBody == null ? null : narrowNullSafetyStmts(finallyBody, narrowed, localNullInits),
+						span
+					));
+				case SReturn(value, span):
+					out.push(SReturn(value == null ? null : narrowNullSafetyExpr(value, narrowed, localNullInits), span));
+				case SThrow(value, span):
+					out.push(SThrow(narrowNullSafetyExpr(value, narrowed, localNullInits), span));
+				case SExpr(expr, span):
+					out.push(SExpr(narrowNullSafetyExpr(expr, narrowed, localNullInits), span));
+				case SBreak(_) | SContinue(_) | SComment(_):
+					out.push(s);
+				case SExt(ext):
+					out.push(SExt(switch (ext) {
+						case KSSmartCastGuard(localName, targetType, body):
+							KSSmartCastGuard(localName, targetType, narrowNullSafetyStmts(body, narrowed, localNullInits));
+						case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
+							KSDeclStorage(name, ty, init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits), nullInitialized, extractsAtDecl, nullInitExtract);
+					}));
+			}
+		}
+		return out;
+	}
+
+	private static function narrowNullSafetyExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		narrowed:Array<String>,
+		nullInits:Array<String>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (expr.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+				expr;
+			case EField(recv, name):
+				var nextRecv = narrowNullSafetyExpr(recv, narrowed, nullInits);
+				switch (nextRecv.kind) {
+					case EIdent(vname) if (nullInits.indexOf(vname) >= 0 && narrowed.indexOf(vname) < 0):
+						var asserted = CoreAst.mkExpr(EExt(KENotNull(nextRecv)), nextRecv.ty, nextRecv.span);
+						CoreAst.mkExpr(EField(asserted, name), expr.ty, expr.span);
+					case _:
+						CoreAst.mkExpr(EField(nextRecv, name), expr.ty, expr.span);
+				}
+			case EIndex(recv, index):
+				CoreAst.mkExpr(EIndex(narrowNullSafetyExpr(recv, narrowed, nullInits), narrowNullSafetyExpr(index, narrowed, nullInits)), expr.ty, expr.span);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): target;
+					case TCTMethod(recv, name):
+						TCTMethod(narrowNullSafetyExpr(recv, narrowed, nullInits), name);
+					case TCTClosure(callee):
+						TCTClosure(narrowNullSafetyExpr(callee, narrowed, nullInits));
+				};
+				var nextArgs = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (a in args) {
+					nextArgs.push(narrowNullSafetyExpr(a, narrowed, nullInits));
+				}
+				CoreAst.mkExpr(ECall(nextTarget, nextArgs), expr.ty, expr.span);
+			case EUnary(op, operand):
+				CoreAst.mkExpr(EUnary(op, narrowNullSafetyExpr(operand, narrowed, nullInits)), expr.ty, expr.span);
+			case EBinary(op, left, right):
+				CoreAst.mkExpr(EBinary(op, narrowNullSafetyExpr(left, narrowed, nullInits), narrowNullSafetyExpr(right, narrowed, nullInits)), expr.ty, expr.span);
+			case EArrayLit(elems):
+				var nextElems = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (e in elems) {
+					nextElems.push(narrowNullSafetyExpr(e, narrowed, nullInits));
+				}
+				CoreAst.mkExpr(EArrayLit(nextElems), expr.ty, expr.span);
+			case ETupleLit(elems):
+				var nextElems = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (e in elems) {
+					nextElems.push(narrowNullSafetyExpr(e, narrowed, nullInits));
+				}
+				CoreAst.mkExpr(ETupleLit(nextElems), expr.ty, expr.span);
+			case ERecordLit(typeName, fields):
+				var nextFields = new Array<{name:String, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+				for (f in fields) {
+					nextFields.push({name: f.name, value: narrowNullSafetyExpr(f.value, narrowed, nullInits)});
+				}
+				CoreAst.mkExpr(ERecordLit(typeName, nextFields), expr.ty, expr.span);
+			case ECond(cond, thenExpr, elseExpr):
+				var nextCond = narrowNullSafetyExpr(cond, narrowed, nullInits);
+				var thenNarrowed = narrowed.copy();
+				var nnThen = extractNullCheckVar(nextCond, true);
+				if (nnThen != null && thenNarrowed.indexOf(nnThen) < 0) {
+					thenNarrowed.push(nnThen);
+				}
+				var elseNarrowed = narrowed.copy();
+				var nnElse = extractNullCheckVar(nextCond, false);
+				if (nnElse != null && elseNarrowed.indexOf(nnElse) < 0) {
+					elseNarrowed.push(nnElse);
+				}
+				CoreAst.mkExpr(ECond(nextCond, narrowNullSafetyExpr(thenExpr, thenNarrowed, nullInits), narrowNullSafetyExpr(elseExpr, elseNarrowed, nullInits)), expr.ty, expr.span);
+			case ECast(inner, targetType, castKind):
+				CoreAst.mkExpr(ECast(narrowNullSafetyExpr(inner, narrowed, nullInits), targetType, castKind), expr.ty, expr.span);
+			case ELambda(params, retType, body):
+				var nextBody = switch (body) {
+					case TLBExpr(inner): TLBExpr(narrowNullSafetyExpr(inner, narrowed, nullInits));
+					case TLBBlock(innerStmts): TLBBlock(narrowNullSafetyStmts(innerStmts, narrowed, nullInits));
+				};
+				CoreAst.mkExpr(ELambda(params, retType, nextBody), expr.ty, expr.span);
+			case EBlockExpr(innerStmts, tail):
+				CoreAst.mkExpr(EBlockExpr(narrowNullSafetyStmts(innerStmts, narrowed, nullInits), tail == null ? null : narrowNullSafetyExpr(tail, narrowed, nullInits)), expr.ty, expr.span);
+			case EExt(ext):
+				switch (ext) {
+					case KESafeCall(recv, member):
+						var nextRecv = narrowNullSafetyExpr(recv, narrowed, nullInits);
+						switch (nextRecv.kind) {
+							case EIdent(vname) if (narrowed.indexOf(vname) >= 0):
+								CoreAst.mkExpr(EField(nextRecv, member), expr.ty, expr.span);
+							case _:
+								CoreAst.mkExpr(EExt(KESafeCall(nextRecv, member)), expr.ty, expr.span);
+						}
+					case KENotNull(inner):
+						var nextInner = narrowNullSafetyExpr(inner, narrowed, nullInits);
+						switch (nextInner.kind) {
+							case EIdent(vname) if (narrowed.indexOf(vname) >= 0):
+								nextInner;
+							case _:
+								CoreAst.mkExpr(EExt(KENotNull(nextInner)), expr.ty, expr.span);
+						}
+					case KEElvis(left, right):
+						CoreAst.mkExpr(EExt(KEElvis(narrowNullSafetyExpr(left, narrowed, nullInits), narrowNullSafetyExpr(right, narrowed, nullInits))), expr.ty, expr.span);
+					case KEIsCheck(inner, target, negated):
+						CoreAst.mkExpr(EExt(KEIsCheck(narrowNullSafetyExpr(inner, narrowed, nullInits), target, negated)), expr.ty, expr.span);
+					case KEWhenExpr(subject, branches, elseExpr):
+						var nextSub = subject == null ? null : narrowNullSafetyExpr(subject, narrowed, nullInits);
+						var nextBranches = new Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+						for (b in branches) {
+							var nextCond = switch (b.cond) {
+								case KWCExpr(ce): KWCExpr(narrowNullSafetyExpr(ce, narrowed, nullInits));
+								case KWCIs(_, _): b.cond;
+								case KWCIn(rc, neg): KWCIn(narrowNullSafetyExpr(rc, narrowed, nullInits), neg);
+							};
+							nextBranches.push({cond: nextCond, value: narrowNullSafetyExpr(b.value, narrowed, nullInits)});
+						}
+						var nextElse = elseExpr == null ? null : narrowNullSafetyExpr(elseExpr, narrowed, nullInits);
+						CoreAst.mkExpr(EExt(KEWhenExpr(nextSub, nextBranches, nextElse)), expr.ty, expr.span);
+					case KELabeledCall(recv, name, args):
+						var nextRecv = recv == null ? null : narrowNullSafetyExpr(recv, narrowed, nullInits);
+						var nextArgs = new Array<{label:Null<String>, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+						for (a in args) {
+							nextArgs.push({label: a.label, value: narrowNullSafetyExpr(a.value, narrowed, nullInits)});
+						}
+						CoreAst.mkExpr(EExt(KELabeledCall(nextRecv, name, nextArgs)), expr.ty, expr.span);
+					case KEClassRef(_):
+						expr;
+					case KEArrayGet(recv, index):
+						CoreAst.mkExpr(EExt(KEArrayGet(narrowNullSafetyExpr(recv, narrowed, nullInits), narrowNullSafetyExpr(index, narrowed, nullInits))), expr.ty, expr.span);
+				}
 		};
 	}
 }

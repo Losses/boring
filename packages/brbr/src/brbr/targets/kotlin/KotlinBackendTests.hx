@@ -217,35 +217,34 @@ class KotlinBackendTests {
 
 	static function testTypeMappings():Void {
 		var view = new IrView(mkEmptyProgram([]));
-		var ctx = mkCtx();
-		var state = new KotlinEmissionState();
-		var imports = new KotlinImports("app.Sample", state, ctx);
-		var types = new KotlinType(imports, state, view, ctx);
+		var lower = new brbr.targets.kotlin.lower.KotlinLowerType(view, null, false);
+		var print = function(t:IrType):String {
+			return brbr.targets.kotlin.ast.KotlinPrinterType.printType(lower.lowerType(t));
+		};
 
-		assertEq(types.of(TVoid), "Unit", "TVoid -> Unit");
-		assertEq(types.of(TBool), "Boolean", "TBool -> Boolean");
-		assertEq(types.of(TInt(32)), "Int", "TInt -> Int");
-		assertEq(types.of(TFloat(FRValue)), "Double", "TFloat f64 -> Double");
-		assertEq(types.of(TString), "String", "TString -> String");
-		assertEq(types.of(TNull(TString)), "String?", "TNull(String) -> String?");
-		assertEq(types.of(TClass("Array", [TInt(32)])), "MutableList<Int>", "Array<Int> -> MutableList<Int>");
+		assertEq(print(TVoid), "Unit", "TVoid -> Unit");
+		assertEq(print(TBool), "Boolean", "TBool -> Boolean");
+		assertEq(print(TInt(32)), "Int", "TInt -> Int");
+		assertEq(print(TFloat(FRValue)), "Double", "TFloat f64 -> Double");
+		assertEq(print(TString), "String", "TString -> String");
+		assertEq(print(TNull(TString)), "String?", "TNull(String) -> String?");
+		assertEq(print(TClass("Array", [TInt(32)])), "MutableList<Int>", "Array<Int> -> MutableList<Int>");
 		assertEq(
-			types.of(TAbstract("std.ReadOnlyArray", [TString], TClass("Array", [TString]))),
+			print(TAbstract("std.ReadOnlyArray", [TString], TClass("Array", [TString]))),
 			"List<String>",
 			"ReadOnlyArray<String> -> List<String>"
 		);
 		assertEq(
-			types.of(TAbstract("haxe.ds.Map", [TString, TInt(32)], TVoid)),
+			print(TAbstract("haxe.ds.Map", [TString, TInt(32)], TVoid)),
 			"MutableMap<String, Int>",
 			"Map<String,Int> -> MutableMap<String, Int>"
 		);
-		assertEq(types.of(TAbstract("haxe.Int64", [], TInt(64))), "Long", "Int64 -> Long");
-		assertEq(types.of(TClass("haxe.io.Bytes", [])), "ByteArray", "Bytes -> ByteArray");
-		assertEq(types.of(TClass("std.StringBuf", [])), "StringBuilder", "StringBuf -> StringBuilder");
+		assertEq(print(TAbstract("haxe.Int64", [], TInt(64))), "Long", "Int64 -> Long");
+		assertEq(print(TClass("haxe.io.Bytes", [])), "ByteArray", "Bytes -> ByteArray");
+		assertEq(print(TClass("std.StringBuf", [])), "StringBuilder", "StringBuf -> StringBuilder");
 
-		var ctxF32 = mkCtx("out/kt", [{key: "float-precision", value: "f32"}]);
-		var typesF32 = new KotlinType(new KotlinImports("app.Sample", new KotlinEmissionState(), ctxF32), new KotlinEmissionState(), view, ctxF32);
-		assertEq(typesF32.of(TFloat(FRValue)), "Float", "TFloat f32 -> Float");
+		var lowerF32 = new brbr.targets.kotlin.lower.KotlinLowerType(view, null, true);
+		assertEq(brbr.targets.kotlin.ast.KotlinPrinterType.printType(lowerF32.lowerType(TFloat(FRValue))), "Float", "TFloat f32 -> Float");
 	}
 
 	// ------------------------------------------------------------------
@@ -728,8 +727,8 @@ class KotlinBackendTests {
 		var kt = res.sink.get("app/MetaUtil.kt");
 		assert(kt != null, "MetaUtil.kt emitted");
 		var code = kt != null ? kt : "";
-		assert(contains(code, "(x is String)"), "Std.isOfType lowers to Kotlin is");
-		assert(contains(code, "(x).name"), "Type.enumConstructor lowers to .name");
+		assert(contains(code, "x is String"), "Std.isOfType lowers to Kotlin is");
+		assert(contains(code, "x.name"), "Type.enumConstructor lowers to .name");
 	}
 
 	static function testIntToFloatCallArgCoercion():Void {

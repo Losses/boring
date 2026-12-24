@@ -181,17 +181,22 @@ class KotlinPrinterDecl {
 		mods.push("class");
 		var header = mods.join(" ") + " " + s.name + printTypeParamsHeader(s.typeParams);
 		var bodyFields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
-		if (s.ctor != null) {
-			header += "(" + formatParams(s.ctor.params) + ")";
-			bodyFields = s.fields;
-		} else if (isDataClass && s.fields.length > 0) {
+		var hasDataClassCtorFromFields = isDataClass && s.fields.length > 0;
+		if (hasDataClassCtorFromFields) {
 			var ctorParts:Array<String> = [];
 			for (f in s.fields) {
-				var kw = f.mutability == TMVar ? "var" : "val";
-				var fInit = f.init != null ? " = " + KotlinPrinterExpr.printExprRoot(f.init) : "";
-				ctorParts.push(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty) + fInit);
+				if (isComputedGetterField(f)) {
+					bodyFields.push(f);
+				} else {
+					var kw = f.mutability == TMVar ? "var" : "val";
+					var fInit = f.init != null ? " = " + KotlinPrinterExpr.printExprRoot(f.init) : "";
+					ctorParts.push(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty) + fInit);
+				}
 			}
 			header += "(" + ctorParts.join(", ") + ")";
+		} else if (s.ctor != null) {
+			header += "(" + formatParams(s.ctor.params) + ")";
+			bodyFields = s.fields;
 		} else {
 			var ctorParts:Array<String> = [];
 			for (f in s.fields) {
@@ -220,7 +225,8 @@ class KotlinPrinterDecl {
 		if (whereStr.length > 0) {
 			header += " " + whereStr;
 		}
-		var hasBody = bodyFields.length > 0 || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
+		var hasCtorBody = s.ctor != null && s.ctor.body != null && s.ctor.body.length > 0;
+		var hasBody = bodyFields.length > 0 || hasCtorBody || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
 		if (!hasBody) {
 			w.writeln(header);
 			return;
@@ -229,6 +235,13 @@ class KotlinPrinterDecl {
 		w.withIndent(function() {
 			for (f in bodyFields) {
 				printField(w, f, false);
+			}
+			if (hasCtorBody && s.ctor != null && s.ctor.body != null) {
+				w.writeln("init {");
+				w.withIndent(function() {
+					KotlinPrinterStmt.printStmts(w, s.ctor.body);
+				});
+				w.writeln("}");
 			}
 			for (m in s.methods) {
 				printFunc(w, m, false);
@@ -332,11 +345,35 @@ class KotlinPrinterDecl {
 		return "<" + names.join(", ") + ">";
 	}
 
+	static function isComputedGetterField(field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return extractGetterFacadeName(field) != null;
+	}
+
+	static function extractGetterFacadeName(field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<String> {
+		if (field.init == null) {
+			return null;
+		}
+		return switch (field.init.kind) {
+			case EExt(KELabeledCall(null, "__kotlin_getter__", args)) if (args.length == 1):
+				switch (args[0].value.kind) {
+					case EIdent(getterName): getterName;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
 	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {
 		var vis = printVisibility(field.visibility);
 		var mods:Array<String> = [];
 		if (vis.length > 0) {
 			mods.push(vis);
+		}
+		var getterName = extractGetterFacadeName(field);
+		if (getterName != null) {
+			mods.push("val");
+			w.writeln(mods.join(" ") + " " + field.name + ": " + KotlinPrinterType.printType(field.ty) + " get() = " + getterName + "()");
+			return;
 		}
 		var kw = switch (field.mutability) {
 			case TMVar: "var";
@@ -376,6 +413,14 @@ class KotlinPrinterDecl {
 			w.writeln(header);
 			return;
 		}
+		if (fn.isOverride && fn.name == "compareTo" && body.length == 1) {
+			switch (body[0]) {
+				case SReturn(retExpr, _) if (retExpr != null):
+					w.writeln(header + " = " + KotlinPrinterExpr.printExprRoot(retExpr));
+					return;
+				case _:
+			}
+		}
 		w.writeln(header + " {");
 		w.withIndent(function() {
 			KotlinPrinterStmt.printStmts(w, body);
@@ -386,7 +431,15 @@ class KotlinPrinterDecl {
 	static function formatParams(params:Array<TParam<KotlinTyExt>>):String {
 		var parts:Array<String> = [];
 		for (p in params) {
-			parts.push(p.name + ": " + KotlinPrinterType.printType(p.ty));
+			var tyStr = KotlinPrinterType.printType(p.ty);
+			if (p.isOptional) {
+				if (tyStr.length == 0 || tyStr.charCodeAt(tyStr.length - 1) != 63) {
+					tyStr = tyStr + "?";
+				}
+				parts.push(p.name + ": " + tyStr + " = null");
+			} else {
+				parts.push(p.name + ": " + tyStr);
+			}
 		}
 		return parts.join(", ");
 	}
@@ -461,7 +514,17 @@ class KotlinPrinterDecl {
 				w.writeln(header + " {");
 				w.withIndent(function() {
 					for (m in members) {
-						printDecl(w, m);
+						switch (m) {
+							case DClass(s) if (!s.isDataClass && s.fields.length == 0 && s.methods.length == 0 && s.ctor == null && s.statics.length == 0 && s.staticMethods.length == 0):
+								var supers:Array<String> = [];
+								for (iface in s.interfaces) {
+									supers.push(KotlinPrinterType.printType(iface));
+								}
+								var superStr = supers.length > 0 ? " : " + supers.join(", ") : "";
+								w.writeln("data object " + s.name + superStr);
+							case _:
+								printDecl(w, m);
+						}
 					}
 				});
 				w.writeln("}");

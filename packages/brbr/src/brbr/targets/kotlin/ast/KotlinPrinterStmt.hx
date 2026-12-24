@@ -29,6 +29,8 @@ class KotlinPrinterStmt {
 					var opStr = KotlinPrinterExpr.printBinOp(op);
 					if (isCompoundAssignOp(op)) {
 						w.writeln(lhs + " " + opStr + "= " + rhs);
+					} else if (isBitwiseInfixOp(op)) {
+						w.writeln(lhs + " = " + lhs + " " + opStr + " (" + rhs + ")");
 					} else {
 						w.writeln(lhs + " = " + lhs + " " + opStr + " " + rhs);
 					}
@@ -48,7 +50,19 @@ class KotlinPrinterStmt {
 				}
 				w.writeln("}");
 			case SWhile(cond, body, _):
-				w.writeln("while (" + KotlinPrinterExpr.printExprRoot(cond) + ") {");
+				var condStr = KotlinPrinterExpr.printExprRoot(cond);
+				if (body.length == 1) {
+					switch (body[0]) {
+						case SExpr(bodyExpr, _):
+							var bodyStr = KotlinPrinterExpr.printExprRoot(bodyExpr);
+							if (bodyStr.indexOf("\n") < 0) {
+								w.writeln("while (" + condStr + ") " + bodyStr);
+								return;
+							}
+						case _:
+					}
+				}
+				w.writeln("while (" + condStr + ") {");
 				w.withIndent(function() {
 					printStmts(w, body);
 				});
@@ -208,6 +222,13 @@ class KotlinPrinterStmt {
 		return switch (op) {
 			case TBAdd | TBSub | TBMul | TBDiv | TBMod: true;
 			case TBEq | TBNotEq | TBLt | TBLtEq | TBGt | TBGtEq | TBBoolAnd | TBBoolOr | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: false;
+		};
+	}
+
+	static function isBitwiseInfixOp(op:TBinOp):Bool {
+		return switch (op) {
+			case TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: true;
+			case _: false;
 		};
 	}
 

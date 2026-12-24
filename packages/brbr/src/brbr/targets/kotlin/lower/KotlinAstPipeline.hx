@@ -134,36 +134,49 @@ class KotlinAstPipeline {
 		var lowerTypeFn:IrType->TType<KotlinTyExt> = function(t:IrType):TType<KotlinTyExt> {
 			return typeLowerer.lowerType(t);
 		};
+		var isSealedFn:String->Bool = function(fullName:String):Bool {
+			var decl = view.getEnum(fullName);
+			if (decl == null) {
+				return false;
+			}
+			var idx = 0;
+			while (idx < decl.ctors.length) {
+				if (decl.ctors[idx].args.length > 0) {
+					return true;
+				}
+				idx = idx + 1;
+			}
+			return false;
+		};
 		var lowerExprFn:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = null;
+		var ctxRef:Null<KotlinLowerCtx> = null;
+		var lowerStmtFn:IrExpr->TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = function(e:IrExpr):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+			var activeCtx = ctxRef;
+			if (activeCtx == null) {
+				return SExpr(lowerExprFn(e), e.span);
+			}
+			return KotlinLowerControlAndDecl.lowerStmt(e, activeCtx);
+		};
 		var callbacks:KotlinLowerExprCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 				return lowerExprFn(e);
 			},
 			lowerType: lowerTypeNullFn,
-			ownership: ownership
+			ownership: ownership,
+			lowerStmt: lowerStmtFn,
+			view: view
 		};
 		lowerExprFn = function(e:IrExpr):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 			return KotlinLowerExpr.lowerExpr(e, callbacks);
 		};
-		return {
+		ctxRef = {
 			lowerType: lowerTypeFn,
 			lowerExpr: lowerExprFn,
 			ownership: ownership,
-			isSealedEnum: function(fullName:String):Bool {
-				var decl = view.getEnum(fullName);
-				if (decl == null) {
-					return false;
-				}
-				var idx = 0;
-				while (idx < decl.ctors.length) {
-					if (decl.ctors[idx].args.length > 0) {
-						return true;
-					}
-					idx = idx + 1;
-				}
-				return false;
-			}
+			isSealedEnum: isSealedFn,
+			view: view
 		};
+		return ctxRef;
 	}
 
 	public static function modulePath(moduleName:String):String {

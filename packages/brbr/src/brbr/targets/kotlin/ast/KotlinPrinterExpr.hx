@@ -237,7 +237,17 @@ class KotlinPrinterExpr {
 						var callee = (moduleName != null && moduleName.length > 0) ? moduleName + "." + name : name;
 						callee + "(" + argStrs + ")";
 					case TCTMethod(recv, name):
-						printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "." + name + "(" + argStrs + ")";
+						var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
+						if (args.length == 1) {
+							switch (args[0].kind) {
+								case ELambda(lParams, _, lBody) if (lParams.length == 0):
+									recvStr + "." + name + " " + printLambda(lParams, lBody);
+								case _:
+									recvStr + "." + name + "(" + argStrs + ")";
+							}
+						} else {
+							recvStr + "." + name + "(" + argStrs + ")";
+						}
 					case TCTStaticMethod(typeName, name):
 						typeName + "." + name + "(" + argStrs + ")";
 					case TCTClosure(callee):

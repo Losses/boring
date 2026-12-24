@@ -1,11 +1,9 @@
 package brbr.targets.kotlin;
 
-import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
-import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
@@ -14,7 +12,6 @@ import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
-import brbr.passes.DefaultArgPass;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
@@ -25,11 +22,12 @@ import brbr.policy.PolicyQueries;
 import brbr.targets.kotlin.KotlinAccessGrants.DefaultStaticTarget;
 import brbr.targets.kotlin.ast.KotlinPrinterDecl;
 import brbr.targets.kotlin.lower.KotlinAstPipeline;
+import brbr.targets.kotlin.lower.KotlinLowerType;
 
 typedef KotlinModuleEmitRecord = {
 	moduleName:String,
-	decl:KotlinDecl,
-	parts:Array<String>,
+	content:String,
+	hasContent:Bool,
 	isTest:Bool,
 	isResident:Bool
 }
@@ -38,9 +36,11 @@ typedef KotlinModuleEmitRecord = {
  * Pure Boring Kotlin target compiler backend implementing
  * `brbr.pipeline.Pipeline.TargetBackend`.
  *
- * Provides deterministic sorted module emission through `EmitSink`,
- * pre-emission `KotlinAccessGrants` widening, sealed exception payload
- * linkage, file-private class nesting, and demand-driven `KotlinRuntime`
+ * Uses the two-layer Kotlin Target AST pipeline (`KotlinAstPipeline`) as the
+ * sole code generation path, providing deterministic sorted module emission
+ * through `EmitSink`, pre-emission `KotlinAccessGrants` widening, sealed
+ * exception payload linkage, dual-tree test-unit routing, `fun main()` entry
+ * generation, Gradle dependency emission, and demand-driven `KotlinRuntime`
  * shim emission.
  */
 class KotlinCompiler {
@@ -125,8 +125,8 @@ class KotlinCompiler {
 			cti = cti + 1;
 		}
 
-		// Pre-compute test-unit module membership so cross-unit smart-cast checks
-		// know each module's compilation unit during expression lowering.
+		// Pre-compute test-unit module membership so cross-unit checks know each
+		// module's compilation unit.
 		var preTestOutput = ctx.definedValue("kotlin-test-output");
 		if (preTestOutput != null && preTestOutput != "") {
 			var preTestRoots:Array<String> = [];
@@ -166,140 +166,65 @@ class KotlinCompiler {
 			}
 		}
 
+		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTKotlin);
+		var planBuilder = new EmitPlanBuilder(TTKotlin, ctx.target.outDir, preTestOutput, false);
+		var pbi = 0;
+		while (pbi < modules.length) {
+			var pbMod = modules[pbi];
+			var pbIsTest = testModules.indexOf(pbMod.name) >= 0 || isTestSupportModule(pbMod.name);
+			planBuilder.addModule(pbMod.name, pbIsTest, modulePath(pbMod.name));
+			pbi = pbi + 1;
+		}
+		var plan = planBuilder.build();
+
 		var records:Array<KotlinModuleEmitRecord> = [];
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
 			var isResident = KotlinImports.isResidentModule(mod.name);
 			var isTestResident = KotlinImports.isTestResidentModule(mod.name);
-
-			var exprRef = new KotlinExprRef();
-			var hooks = buildExprHooks(exprRef);
-
-			var decl = new KotlinDecl(
-				mod.name,
-				state,
-				view,
-				ctx,
-				hooks,
-				DefaultArgPass.lastPass
-			);
-			var ktExpr = new KotlinExpr(decl.imports, decl.types, state, view, ctx);
-			exprRef.value = ktExpr;
-
-			var parts:Array<String> = [];
 			var hasTestsInMod = false;
+			var hasEmittableDecl = false;
 
 			var di = 0;
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
 						if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-							if (PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName)) {
-								// Unreferenced synthetic abstract impl class stays omitted.
-							} else {
+							if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName))) {
+								hasEmittableDecl = true;
 								if (hasTestMethods(cls)) {
 									hasTestsInMod = true;
-								}
-								var code = decl.classDecl(cls);
-								if (code.length > 0) {
-									parts.push(code);
 								}
 							}
 						}
 					case IDInterface(iface):
 						if (shouldEmitClass(mod.name, iface, view, ctx, isResident)) {
-							var ifaceCode = decl.classDecl(iface);
-							if (ifaceCode.length > 0) {
-								parts.push(ifaceCode);
-							}
+							hasEmittableDecl = true;
 						}
 					case IDEnum(en):
 						if (shouldEmitEnum(mod.name, en, view, ctx)) {
-							var enCode = decl.enumDecl(en);
-							if (enCode.length > 0) {
-								parts.push(enCode);
-							}
+							hasEmittableDecl = true;
 						}
 					case IDTypedef(def):
 						if (shouldEmitTypedef(mod.name, def, view, ctx)) {
-							var tdCode = decl.typedefDecl(def);
-							if (tdCode.length > 0) {
-								parts.push(tdCode);
-							}
+							hasEmittableDecl = true;
 						}
 					case IDAbstract(abs):
-						if (KotlinType.isValueTypeAbstract(abs)) {
-							var implCls = findImplClass(mod, abs);
-							if (implCls != null) {
-								var vtCode = decl.valueTypeDecl(abs, implCls);
-								if (vtCode.length > 0) {
-									parts.push(vtCode);
-								}
-							}
+						if (KotlinLowerType.isValueTypeAbstract(abs)) {
+							hasEmittableDecl = true;
 						}
 				}
 				di = di + 1;
 			}
 
-			var colliding = decl.imports.findCollidingNames();
-			if (colliding.length > 0) {
-				var exprRef2 = new KotlinExprRef();
-				var hooks2 = buildExprHooks(exprRef2);
-				var decl2 = new KotlinDecl(mod.name, state, view, ctx, hooks2, DefaultArgPass.lastPass);
-				decl2.imports.registerCollisions(colliding);
-				var ktExpr2 = new KotlinExpr(decl2.imports, decl2.types, state, view, ctx);
-				exprRef2.value = ktExpr2;
-				var parts2:Array<String> = [];
-				var di2 = 0;
-				while (di2 < mod.decls.length) {
-					switch (mod.decls[di2]) {
-						case IDClass(cls):
-							if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-								if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName))) {
-									var code2 = decl2.classDecl(cls);
-									if (code2.length > 0) {
-										parts2.push(code2);
-									}
-								}
-							}
-						case IDInterface(iface):
-							if (shouldEmitClass(mod.name, iface, view, ctx, isResident)) {
-								var ifaceCode2 = decl2.classDecl(iface);
-								if (ifaceCode2.length > 0) {
-									parts2.push(ifaceCode2);
-								}
-							}
-						case IDEnum(en):
-							if (shouldEmitEnum(mod.name, en, view, ctx)) {
-								var enCode2 = decl2.enumDecl(en);
-								if (enCode2.length > 0) {
-									parts2.push(enCode2);
-								}
-							}
-						case IDTypedef(def):
-							if (shouldEmitTypedef(mod.name, def, view, ctx)) {
-								var tdCode2 = decl2.typedefDecl(def);
-								if (tdCode2.length > 0) {
-									parts2.push(tdCode2);
-								}
-							}
-						case IDAbstract(abs):
-							if (KotlinType.isValueTypeAbstract(abs)) {
-								var implCls2 = findImplClass(mod, abs);
-								if (implCls2 != null) {
-									var vtCode2 = decl2.valueTypeDecl(abs, implCls2);
-									if (vtCode2.length > 0) {
-										parts2.push(vtCode2);
-									}
-								}
-							}
-					}
-					di2 = di2 + 1;
-				}
-				decl = decl2;
-				parts = parts2;
+			var content = "";
+			if (hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
+				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan);
 			}
+
+			// Demand-driven runtime shim detection from emitted/referenced module symbols.
+			scanShimUsage(mod, state);
 
 			if (hasTestsInMod && testModules.indexOf(mod.name) < 0) {
 				testModules.push(mod.name);
@@ -307,8 +232,8 @@ class KotlinCompiler {
 
 			records.push({
 				moduleName: mod.name,
-				decl: decl,
-				parts: parts,
+				content: content,
+				hasContent: hasEmittableDecl && content.length > 0,
 				isTest: hasTestsInMod || testModules.indexOf(mod.name) >= 0 || isTestSupportModule(mod.name),
 				isResident: isResident || isTestResident
 			});
@@ -323,13 +248,16 @@ class KotlinCompiler {
 
 		var testOutput = ctx.definedValue("kotlin-test-output");
 		var mainOutput = ctx.target.outDir;
-		var anyEmittedAssets = false;
 		var mainDefine = ctx.definedValue("main");
 		var mainCandidates:Array<{moduleName:String, className:String}> = [];
 		var mmi = 0;
 		while (mmi < modules.length) {
 			var mmod = modules[mmi];
-			if (!packageDeps.provides(mmod.name, ctx) && !KotlinImports.isResidentModule(mmod.name) && !KotlinImports.isTestResidentModule(mmod.name) && testModules.indexOf(mmod.name) < 0 && !isTestSupportModule(mmod.name)) {
+			if (!packageDeps.provides(mmod.name, ctx)
+				&& !KotlinImports.isResidentModule(mmod.name)
+				&& !KotlinImports.isTestResidentModule(mmod.name)
+				&& testModules.indexOf(mmod.name) < 0
+				&& !isTestSupportModule(mmod.name)) {
 				var mdi = 0;
 				while (mdi < mmod.decls.length) {
 					switch (mmod.decls[mdi]) {
@@ -361,7 +289,7 @@ class KotlinCompiler {
 		var ri = 0;
 		while (ri < records.length) {
 			var rec = records[ri];
-			if (packageDeps.provides(rec.moduleName, ctx) || rec.parts.length == 0) {
+			if (packageDeps.provides(rec.moduleName, ctx) || !rec.hasContent) {
 				ri = ri + 1;
 				continue;
 			}
@@ -370,37 +298,33 @@ class KotlinCompiler {
 				continue;
 			}
 
-			var imports = rec.decl.renderImports();
-			var body = assembleModuleBody(rec.moduleName, rec.parts);
+			var outContent = rec.content;
 			if (selectedMain != null && !rec.isTest && !rec.isResident && rec.moduleName == selectedMain.moduleName) {
-				body = body + "\n\nfun main() {\n    " + selectedMain.className + ".main()\n}";
+				if (outContent.indexOf("\nfun main()") < 0 && !StringTools.startsWith(outContent, "fun main()")) {
+					outContent = outContent + "\nfun main() {\n    " + selectedMain.className + ".main()\n}\n";
+				}
 			}
-			var content = assembleFile(imports, body);
+			if (!StringTools.endsWith(outContent, "\n")) {
+				outContent = outContent + "\n";
+			}
 
 			var modRelPath = modulePath(rec.moduleName);
 			if (rec.isTest && testOutput != null && testOutput != "") {
 				var rel = computeRelativePath(mainOutput, testOutput + "/" + modRelPath);
-				sink.write(rel, content);
+				sink.write(rel, outContent);
 				deleteIfExists(mainOutput + "/" + modRelPath);
 			} else {
-				sink.write(modRelPath, content);
+				sink.write(modRelPath, outContent);
 				if (testOutput != null && testOutput != "") {
 					deleteIfExists(testOutput + "/" + modRelPath);
 				}
-			}
-			var ai = 0;
-			while (ai < rec.decl.emittedAssets.length) {
-				var asset = rec.decl.emittedAssets[ai];
-				sink.write(asset.path, asset.content);
-				anyEmittedAssets = true;
-				ai = ai + 1;
 			}
 			ri = ri + 1;
 		}
 
 		var gradleDeps = collectGradleDependencies(ctx);
 		var shellVal = ctx.definedValue("package-shell");
-		if (anyEmittedAssets || shellVal == "emit" || (shellVal != "none" && gradleDeps.length > 0)) {
+		if (shellVal == "emit" || (shellVal != "none" && gradleDeps.length > 0)) {
 			var gradleLines:Array<String> = [
 				"// Generated by the brbr Kotlin target. Do not edit.",
 				"plugins {",
@@ -425,9 +349,6 @@ class KotlinCompiler {
 			gradleLines.push("sourceSets {");
 			gradleLines.push("    main {");
 			gradleLines.push('        kotlin.srcDir(".")');
-			if (anyEmittedAssets) {
-				gradleLines.push('        resources.srcDir("resources")');
-			}
 			gradleLines.push("    }");
 			gradleLines.push("}");
 			gradleLines.push("");
@@ -440,7 +361,7 @@ class KotlinCompiler {
 			var ui = 0;
 			while (ui < records.length) {
 				var urec = records[ui];
-				if (!packageDeps.provides(urec.moduleName, ctx) && urec.parts.length > 0) {
+				if (!packageDeps.provides(urec.moduleName, ctx) && urec.hasContent) {
 					if (!(state.isOutOfScopeGuaranteedStd(urec.moduleName) && !state.isShimUsed(urec.moduleName))) {
 						var lane = (urec.isTest && testOutput != null && testOutput != "") ? "tests" : "main";
 						unitLines.push(urec.moduleName + "\t" + lane);
@@ -546,7 +467,7 @@ class KotlinCompiler {
 						if (KotlinImports.isGuaranteedStdModule(mod.name) && !isInScope(view.getPosInfos(cls.span).file, ctx)) {
 							state.markOutOfScopeGuaranteedStd(mod.name);
 						}
-						if (KotlinDecl.isExceptionSubclass(cls) && cls.ctor != null) {
+						if (isExceptionSubclass(cls) && cls.ctor != null) {
 							switch (cls.ctor.kind) {
 								case IFKMethod(func):
 									var ai = 0;
@@ -580,6 +501,216 @@ class KotlinCompiler {
 			mi = mi + 1;
 		}
 		state.accessGrants.collect(view, defaultTargets);
+	}
+
+	static function scanShimUsage(mod:IrModule, state:KotlinEmissionState):Void {
+		var refs:Array<String> = [];
+		collectModuleDepNames(mod, refs);
+		var i = 0;
+		while (i < refs.length) {
+			var r = refs[i];
+			switch (r) {
+				case "std.Console" | "Console": state.markShimUsed("std.Console");
+				case "std.Env" | "Env": state.markShimUsed("std.Env");
+				case "std.Process" | "Process": state.markShimUsed("std.Process");
+				case "std.Fs" | "Fs": state.markShimUsed("std.Fs");
+				case "std.Result" | "Result": state.markShimUsed("std.Result");
+				case "std.Test" | "Test": state.markShimUsed("std.Test");
+				case "std.UStringRT" | "UStringRT": state.markShimUsed("std.UStringRT");
+				case "std.SortedMap" | "SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder":
+					state.markShimUsed("std.SortedMap");
+				case "haxe.io.FPHelper" | "FPHelper": state.markShimUsed("haxe.io.FPHelper");
+				case "haxe.io.BytesBuffer" | "BytesBuffer": state.markShimUsed("haxe.io.BytesBuffer");
+				case "haxe.crypto.Sha256" | "Sha256": state.markShimUsed("haxe.crypto.Sha256");
+				case "EReg": state.markShimUsed("EReg");
+				case "runtime.ListFill": state.markShimUsed("runtime.ListFill");
+				case _:
+			}
+			i = i + 1;
+		}
+	}
+
+	static function collectModuleDepNames(mod:IrModule, out:Array<String>):Void {
+		var ii = 0;
+		while (ii < mod.imports.length) {
+			if (out.indexOf(mod.imports[ii]) < 0) {
+				out.push(mod.imports[ii]);
+			}
+			ii = ii + 1;
+		}
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls) | IDInterface(cls):
+					if (cls.ctor != null) {
+						collectFieldShimRefs(cls.ctor, out);
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						collectFieldShimRefs(cls.fields[fi], out);
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						collectFieldShimRefs(cls.statics[si], out);
+						si = si + 1;
+					}
+				case _:
+			}
+			di = di + 1;
+		}
+	}
+
+	static function collectFieldShimRefs(field:IrField, out:Array<String>):Void {
+		collectTypeShimRefs(field.ty, out);
+		if (field.init != null) {
+			collectExprShimRefs(field.init, out);
+		}
+		switch (field.kind) {
+			case IFKMethod(func):
+				collectFuncShimRefs(func, out);
+			case IFKVar(_, _):
+		}
+	}
+
+	static function collectFuncShimRefs(func:IrFunc, out:Array<String>):Void {
+		collectTypeShimRefs(func.retTy, out);
+		var i = 0;
+		while (i < func.args.length) {
+			collectTypeShimRefs(func.args[i].ty, out);
+			i = i + 1;
+		}
+		if (func.body != null) {
+			collectExprShimRefs(func.body, out);
+		}
+	}
+
+	static function collectTypeShimRefs(ty:IrType, out:Array<String>):Void {
+		switch (ty) {
+			case TClass(fullName, params) | TInterface(fullName, params) | TEnum(fullName, params):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeShimRefs(params[i], out);
+					i = i + 1;
+				}
+			case TAbstract(fullName, params, underlying):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeShimRefs(params[i], out);
+					i = i + 1;
+				}
+				if (underlying != null) collectTypeShimRefs(underlying, out);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeShimRefs(inner, out);
+			case _:
+		}
+	}
+
+	static function collectExprShimRefs(expr:IrExpr, out:Array<String>):Void {
+		collectTypeShimRefs(expr.ty, out);
+		switch (expr.kind) {
+			case ETypeExpr(fullName):
+				if (out.indexOf(fullName) < 0) out.push(fullName);
+			case ENew(classFullName, _, args):
+				if (out.indexOf(classFullName) < 0) out.push(classFullName);
+				var i = 0;
+				while (i < args.length) {
+					collectExprShimRefs(args[i], out);
+					i = i + 1;
+				}
+			case ECall(callee, args):
+				collectExprShimRefs(callee, out);
+				var i = 0;
+				while (i < args.length) {
+					collectExprShimRefs(args[i], out);
+					i = i + 1;
+				}
+			case EField(target, _, _):
+				collectExprShimRefs(target, out);
+			case EArray(target, index):
+				collectExprShimRefs(target, out);
+				collectExprShimRefs(index, out);
+			case EBinOp(_, lhs, rhs):
+				collectExprShimRefs(lhs, out);
+				collectExprShimRefs(rhs, out);
+			case EUnOp(_, _, operand):
+				collectExprShimRefs(operand, out);
+			case EFunction(func):
+				collectFuncShimRefs(func, out);
+			case EVar(_, init):
+				if (init != null) collectExprShimRefs(init, out);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					collectExprShimRefs(stmts[i], out);
+					i = i + 1;
+				}
+			case EIf(cond, thenBranch, elseBranch):
+				collectExprShimRefs(cond, out);
+				collectExprShimRefs(thenBranch, out);
+				if (elseBranch != null) collectExprShimRefs(elseBranch, out);
+			case ERangeFor(_, startExpr, endExpr, body):
+				collectExprShimRefs(startExpr, out);
+				collectExprShimRefs(endExpr, out);
+				collectExprShimRefs(body, out);
+			case EWhile(cond, body, _):
+				collectExprShimRefs(cond, out);
+				collectExprShimRefs(body, out);
+			case ESwitch(subject, cases, defaultBody, _):
+				collectExprShimRefs(subject, out);
+				var ci = 0;
+				while (ci < cases.length) {
+					collectExprShimRefs(cases[ci].body, out);
+					ci = ci + 1;
+				}
+				if (defaultBody != null) collectExprShimRefs(defaultBody, out);
+			case ETry(body, catches):
+				collectExprShimRefs(body, out);
+				var i = 0;
+				while (i < catches.length) {
+					collectExprShimRefs(catches[i].body, out);
+					i = i + 1;
+				}
+			case EReturn(value):
+				if (value != null) collectExprShimRefs(value, out);
+			case EThrow(value):
+				collectExprShimRefs(value, out);
+			case ECast(inner, targetTy, _):
+				collectExprShimRefs(inner, out);
+				collectTypeShimRefs(targetTy, out);
+			case EArrayDecl(elements):
+				var i = 0;
+				while (i < elements.length) {
+					collectExprShimRefs(elements[i], out);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectExprShimRefs(fields[i].expr, out);
+					i = i + 1;
+				}
+			case EMeta(_, inner):
+				collectExprShimRefs(inner, out);
+			case EEnumIndex(inner):
+				collectExprShimRefs(inner, out);
+			case EEnumParameter(inner, enumFullName, _, _):
+				collectExprShimRefs(inner, out);
+				if (out.indexOf(enumFullName) < 0) out.push(enumFullName);
+			case EConst(_) | ELocal(_) | EBreak | EContinue:
+		}
+	}
+
+	public static function isExceptionSubclass(cls:IrClassDecl):Bool {
+		if (cls.superClass == null) {
+			return false;
+		}
+		return switch (cls.superClass) {
+			case TClass(fullName, _): fullName == "haxe.Exception";
+			case _: false;
+		};
 	}
 
 	static function collectDefaultTargetsFromClass(cls:IrClassDecl, out:Array<DefaultStaticTarget>):Void {
@@ -618,7 +749,7 @@ class KotlinCompiler {
 	}
 
 	// ------------------------------------------------------------------
-	// Module filtering & file assembly
+	// Module filtering & path helpers
 	// ------------------------------------------------------------------
 
 	function shouldEmitClass(
@@ -641,7 +772,7 @@ class KotlinCompiler {
 	}
 
 	function shouldEmitEnum(moduleName:String, en:IrEnumDecl, view:IrView, ctx:CompileContext):Bool {
-		if (KotlinType.isStdResultEnum(en.fullName)) {
+		if (KotlinLowerType.isStdResultEnum(en.fullName)) {
 			return false;
 		}
 		if (state.getPayloadEnumOwner(moduleName) != null) {
@@ -699,132 +830,6 @@ class KotlinCompiler {
 			i = i + 1;
 		}
 		return false;
-	}
-
-	static function findImplClass(mod:IrModule, abs:IrAbstractDecl):Null<IrClassDecl> {
-		var di = 0;
-		while (di < mod.decls.length) {
-			switch (mod.decls[di]) {
-				case IDClass(cls) if (cls.fullName == abs.implFullName || cls.name == abs.name + "_Impl_"):
-					return cls;
-				case _:
-			}
-			di = di + 1;
-		}
-		return null;
-	}
-
-	static function assembleModuleBody(module:String, moduleParts:Array<String>):String {
-		var privateParts:Array<String> = [];
-		var pi = 0;
-		while (pi < moduleParts.length) {
-			if (isFilePrivateClassPart(moduleParts[pi])) {
-				privateParts.push(moduleParts[pi]);
-			}
-			pi = pi + 1;
-		}
-		if (privateParts.length == 0) {
-			return moduleParts.join("\n\n");
-		}
-		var segments = module.split(".");
-		var leaf = segments[segments.length - 1];
-		var primaryIndex = -1;
-		var i = 0;
-		while (i < moduleParts.length) {
-			if (!isFilePrivateClassPart(moduleParts[i]) && isPrimaryTypePart(moduleParts[i], leaf)) {
-				primaryIndex = i;
-				break;
-			}
-			i = i + 1;
-		}
-		if (primaryIndex < 0) {
-			return moduleParts.join("\n\n");
-		}
-		var indentedParts:Array<String> = [];
-		var ipi = 0;
-		while (ipi < privateParts.length) {
-			var nestedPart = privateParts[ipi];
-			if (StringTools.startsWith(nestedPart, "private class ")) {
-				nestedPart = "internal class " + nestedPart.substr("private class ".length);
-			} else if (StringTools.startsWith(nestedPart, "private data class ")) {
-				nestedPart = "internal data class " + nestedPart.substr("private data class ".length);
-			}
-			indentedParts.push(indentLines(nestedPart, 4));
-			ipi = ipi + 1;
-		}
-		var indented = indentedParts.join("\n");
-		var out:Array<String> = [];
-		var j = 0;
-		while (j < moduleParts.length) {
-			if (isFilePrivateClassPart(moduleParts[j])) {
-				j = j + 1;
-				continue;
-			}
-			if (j == primaryIndex) {
-				out.push(nestIntoPrimary(moduleParts[j], indented));
-			} else {
-				out.push(moduleParts[j]);
-			}
-			j = j + 1;
-		}
-		return out.join("\n\n");
-	}
-
-	static function isFilePrivateClassPart(part:String):Bool {
-		return StringTools.startsWith(part, "private class ") || StringTools.startsWith(part, "private data class ");
-	}
-
-	static function isPrimaryTypePart(part:String, leaf:String):Bool {
-		if (!StringTools.endsWith(StringTools.rtrim(part), "}")) {
-			return false;
-		}
-		var firstLine = part.split("\n")[0];
-		var headers = ["object ", "class ", "sealed class ", "sealed interface ", "interface ", "data class ", "final class ", "abstract class "];
-		var i = 0;
-		while (i < headers.length) {
-			var candidate = headers[i] + leaf;
-			if (StringTools.startsWith(firstLine, candidate)) {
-				var rest = firstLine.substr(candidate.length);
-				return rest.length == 0 || rest.charAt(0) == " " || rest.charAt(0) == "{" || rest.charAt(0) == "<" || rest.charAt(0) == "(";
-			}
-			i = i + 1;
-		}
-		return false;
-	}
-
-	static function indentLines(part:String, indent:Int):String {
-		var pad = "";
-		var p = 0;
-		while (p < indent) {
-			pad = pad + " ";
-			p = p + 1;
-		}
-		var lines = part.split("\n");
-		var out:Array<String> = [];
-		var i = 0;
-		while (i < lines.length) {
-			out.push(pad + lines[i]);
-			i = i + 1;
-		}
-		return out.join("\n");
-	}
-
-	static function nestIntoPrimary(primaryPart:String, nested:String):String {
-		var head = StringTools.rtrim(primaryPart);
-		var body = head.substr(0, head.length - 1);
-		return body + nested + "\n}";
-	}
-
-	static function assembleFile(imports:String, body:String):String {
-		var out = HEADER;
-		if (imports.length > 0) {
-			out = out + imports + "\n";
-		}
-		out = out + body;
-		if (!StringTools.endsWith(out, "\n")) {
-			out = out + "\n";
-		}
-		return out;
 	}
 
 	static function hasZeroArgStaticMain(cls:IrClassDecl):Bool {
@@ -902,99 +907,6 @@ class KotlinCompiler {
 	static function moduleOf(fullName:String):String {
 		var dot = fullName.lastIndexOf(".");
 		return dot < 0 ? fullName : fullName.substr(0, dot);
-	}
-
-	static function buildExprHooks(exprRef:KotlinExprRef):brbr.targets.kotlin.KotlinDecl.KotlinExprHooks {
-		return {
-			resetLocalNames: function() {
-				var x = exprRef.value;
-				if (x != null) x.resetLocalNames();
-			},
-			reserveName: function(n) {
-				var x = exprRef.value;
-				if (x != null) x.reserveName(n);
-			},
-			localName: function(v) {
-				var x = exprRef.value;
-				return x != null ? x.localName(v) : v.name;
-			},
-			bindLocalName: function(v, n) {
-				var x = exprRef.value;
-				if (x != null) x.bindLocalName(v, n);
-			},
-			boundNameOf: function(v) {
-				var x = exprRef.value;
-				return x != null ? x.boundNameOf(v) : null;
-			},
-			adoptParamName: function(v, n) {
-				var x = exprRef.value;
-				if (x != null) x.adoptParamName(v, n);
-			},
-			rawExpression: function(e) {
-				var x = exprRef.value;
-				return x != null ? x.rawExpression(e) : "";
-			},
-			rawArrayExpression: function(e, w) {
-				var x = exprRef.value;
-				return x != null ? x.rawArrayExpression(e, w) : "";
-			},
-			topLevelStatements: function(e) {
-				var x = exprRef.value;
-				return x != null ? x.topLevelStatements(e) : "";
-			},
-			preparedInitializer: function(c, f, e) {
-				var x = exprRef.value;
-				return x != null ? x.preparedInitializer(c, f, e) : "";
-			},
-			initBlockStatements: function(c, f, fn) {
-				var x = exprRef.value;
-				return x != null ? x.initBlockStatements(c, f, fn) : {lines: [], assigned: [], superDelegation: null};
-			},
-			functionBody: function(c, f, fn, a) {
-				var x = exprRef.value;
-				return x != null ? x.functionBody(c, f, fn, a) : [];
-			},
-			returnWidening: function(c, f, fn, a) {
-				var x = exprRef.value;
-				return x != null ? x.returnWidening(c, f, fn, a) : false;
-			},
-			valueTypeConstructorBody: function(c, f, fn) {
-				var x = exprRef.value;
-				return x != null ? x.valueTypeConstructorBody(c, f, fn) : [];
-			},
-			valueTypeFunctionBody: function(c, f, fn, r) {
-				var x = exprRef.value;
-				return x != null ? x.valueTypeFunctionBody(c, f, fn, r) : [];
-			},
-			defaultArgText: function(v, t) {
-				var x = exprRef.value;
-				return x != null ? x.defaultArgText(v, t) : "";
-			},
-			constValFloatLiteral: function(s) {
-				var x = exprRef.value;
-				return x != null ? x.constValFloatLiteral(s) : s;
-			},
-			payloadName: function(e, c, i) {
-				var x = exprRef.value;
-				return x != null ? x.payloadName(e, c, i) : "p" + Std.string(i);
-			},
-			setDecodeBoundary: function(b) {
-				var x = exprRef.value;
-				if (x != null) x.setDecodeBoundary(b);
-			},
-			setTestRunnerLambda: function(b) {
-				var x = exprRef.value;
-				if (x != null) x.setTestRunnerLambda(b);
-			},
-			isFloatType: function(t) {
-				var x = exprRef.value;
-				return x != null ? x.isFloatType(t) : false;
-			},
-			isIntOrLongType: function(t) {
-				var x = exprRef.value;
-				return x != null ? x.isIntOrLongType(t) : false;
-			}
-		};
 	}
 
 	static function computeTestUnitModules(modules:Array<IrModule>, testRoots:Array<String>, residentModules:Array<String>):Array<String> {
@@ -1218,16 +1130,6 @@ class KotlinCompiler {
 					collectTypeDeps(mod.name, def.target, typeNames, typeMods, out);
 				case IDAbstract(abs):
 					collectTypeDeps(mod.name, abs.underlying, typeNames, typeMods, out);
-					var afi = 0;
-					while (afi < abs.fields.length) {
-						collectFieldDeps(mod.name, abs.fields[afi], typeNames, typeMods, out);
-						afi = afi + 1;
-					}
-					var asi = 0;
-					while (asi < abs.statics.length) {
-						collectFieldDeps(mod.name, abs.statics[asi], typeNames, typeMods, out);
-						asi = asi + 1;
-					}
 			}
 			di = di + 1;
 		}
@@ -1236,24 +1138,20 @@ class KotlinCompiler {
 	static function collectFieldDeps(selfMod:String, field:IrField, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
 		collectTypeDeps(selfMod, field.ty, typeNames, typeMods, out);
 		if (field.init != null) {
-			collectExprDeps(selfMod, field.init, typeNames, typeMods, out);
+			collectExprShimRefs(field.init, out);
 		}
 		switch (field.kind) {
 			case IFKMethod(func):
-				collectFuncDeps(selfMod, func, typeNames, typeMods, out);
+				collectTypeDeps(selfMod, func.retTy, typeNames, typeMods, out);
+				var i = 0;
+				while (i < func.args.length) {
+					collectTypeDeps(selfMod, func.args[i].ty, typeNames, typeMods, out);
+					i = i + 1;
+				}
+				if (func.body != null) {
+					collectExprShimRefs(func.body, out);
+				}
 			case IFKVar(_, _):
-		}
-	}
-
-	static function collectFuncDeps(selfMod:String, func:IrFunc, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
-		collectTypeDeps(selfMod, func.retTy, typeNames, typeMods, out);
-		var i = 0;
-		while (i < func.args.length) {
-			collectTypeDeps(selfMod, func.args[i].ty, typeNames, typeMods, out);
-			i = i + 1;
-		}
-		if (func.body != null) {
-			collectExprDeps(selfMod, func.body, typeNames, typeMods, out);
 		}
 	}
 
@@ -1302,123 +1200,6 @@ class KotlinCompiler {
 					i = i + 1;
 				}
 			case _:
-		}
-	}
-
-	static function collectExprDeps(selfMod:String, expr:IrExpr, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
-		collectTypeDeps(selfMod, expr.ty, typeNames, typeMods, out);
-		switch (expr.kind) {
-			case EConst(_) | ELocal(_) | EBreak | EContinue:
-			case ETypeExpr(fullName):
-				addTypeDep(selfMod, fullName, typeNames, typeMods, out);
-			case ENew(classFullName, typeParams, args):
-				addTypeDep(selfMod, classFullName, typeNames, typeMods, out);
-				var ti = 0;
-				while (ti < typeParams.length) {
-					collectTypeDeps(selfMod, typeParams[ti], typeNames, typeMods, out);
-					ti = ti + 1;
-				}
-				var ai = 0;
-				while (ai < args.length) {
-					collectExprDeps(selfMod, args[ai], typeNames, typeMods, out);
-					ai = ai + 1;
-				}
-			case EArray(target, index):
-				collectExprDeps(selfMod, target, typeNames, typeMods, out);
-				collectExprDeps(selfMod, index, typeNames, typeMods, out);
-			case EBinOp(_, lhs, rhs):
-				collectExprDeps(selfMod, lhs, typeNames, typeMods, out);
-				collectExprDeps(selfMod, rhs, typeNames, typeMods, out);
-			case EUnOp(_, _, operand):
-				collectExprDeps(selfMod, operand, typeNames, typeMods, out);
-			case EField(target, _, _):
-				collectExprDeps(selfMod, target, typeNames, typeMods, out);
-			case ECall(callee, args):
-				collectExprDeps(selfMod, callee, typeNames, typeMods, out);
-				var i = 0;
-				while (i < args.length) {
-					collectExprDeps(selfMod, args[i], typeNames, typeMods, out);
-					i = i + 1;
-				}
-			case EFunction(func):
-				collectFuncDeps(selfMod, func, typeNames, typeMods, out);
-			case EVar(v, init):
-				collectTypeDeps(selfMod, v.ty, typeNames, typeMods, out);
-				if (init != null) {
-					collectExprDeps(selfMod, init, typeNames, typeMods, out);
-				}
-			case EBlock(stmts):
-				var i = 0;
-				while (i < stmts.length) {
-					collectExprDeps(selfMod, stmts[i], typeNames, typeMods, out);
-					i = i + 1;
-				}
-			case EIf(cond, thenBranch, elseBranch):
-				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
-				collectExprDeps(selfMod, thenBranch, typeNames, typeMods, out);
-				if (elseBranch != null) {
-					collectExprDeps(selfMod, elseBranch, typeNames, typeMods, out);
-				}
-			case ERangeFor(iterVar, startExpr, endExpr, body):
-				collectTypeDeps(selfMod, iterVar.ty, typeNames, typeMods, out);
-				collectExprDeps(selfMod, startExpr, typeNames, typeMods, out);
-				collectExprDeps(selfMod, endExpr, typeNames, typeMods, out);
-				collectExprDeps(selfMod, body, typeNames, typeMods, out);
-			case EWhile(cond, body, _):
-				collectExprDeps(selfMod, cond, typeNames, typeMods, out);
-				collectExprDeps(selfMod, body, typeNames, typeMods, out);
-			case ESwitch(subject, cases, defaultBody, _):
-				collectExprDeps(selfMod, subject, typeNames, typeMods, out);
-				var ci = 0;
-				while (ci < cases.length) {
-					var c = cases[ci];
-					var vi = 0;
-					while (vi < c.values.length) {
-						collectExprDeps(selfMod, c.values[vi], typeNames, typeMods, out);
-						vi = vi + 1;
-					}
-					collectExprDeps(selfMod, c.body, typeNames, typeMods, out);
-					ci = ci + 1;
-				}
-				if (defaultBody != null) {
-					collectExprDeps(selfMod, defaultBody, typeNames, typeMods, out);
-				}
-			case ETry(body, catches):
-				collectExprDeps(selfMod, body, typeNames, typeMods, out);
-				var i = 0;
-				while (i < catches.length) {
-					collectTypeDeps(selfMod, catches[i].local.ty, typeNames, typeMods, out);
-					collectExprDeps(selfMod, catches[i].body, typeNames, typeMods, out);
-					i = i + 1;
-				}
-			case EReturn(value):
-				if (value != null) {
-					collectExprDeps(selfMod, value, typeNames, typeMods, out);
-				}
-			case EThrow(value):
-				collectExprDeps(selfMod, value, typeNames, typeMods, out);
-			case ECast(inner, targetTy, _):
-				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
-				collectTypeDeps(selfMod, targetTy, typeNames, typeMods, out);
-			case EArrayDecl(elements):
-				var i = 0;
-				while (i < elements.length) {
-					collectExprDeps(selfMod, elements[i], typeNames, typeMods, out);
-					i = i + 1;
-				}
-			case EObjectDecl(_, fields):
-				var i = 0;
-				while (i < fields.length) {
-					collectExprDeps(selfMod, fields[i].expr, typeNames, typeMods, out);
-					i = i + 1;
-				}
-			case EMeta(_, inner):
-				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
-			case EEnumIndex(inner):
-				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
-			case EEnumParameter(inner, enumFullName, _, _):
-				collectExprDeps(selfMod, inner, typeNames, typeMods, out);
-				addTypeDep(selfMod, enumFullName, typeNames, typeMods, out);
 		}
 	}
 
@@ -1500,13 +1281,5 @@ class KotlinCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
-	}
-}
-
-private class KotlinExprRef {
-	public var value:Null<KotlinExpr>;
-
-	public function new() {
-		this.value = null;
 	}
 }

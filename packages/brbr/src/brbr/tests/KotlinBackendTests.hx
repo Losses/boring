@@ -307,8 +307,8 @@ class KotlinBackendTests {
 		assert(contains(kt, "val base: Int = a + b"), "val inference promotes never-reassigned local to val");
 		assert(contains(kt, "var acc: Int = base"), "val inference keeps reassigned local as var");
 		assert(contains(kt, "enum class RunMode"), "pipeline emits unit-only enum class");
-		assert(contains(kt, "class PipelineDemo"), "pipeline emits PipelineDemo class");
-		assert(contains(kt, "fun sum(x: Int, y: Int): Int"), "pipeline emits companion method sum");
+		assert(contains(kt, "object PipelineDemo"), "pipeline emits PipelineDemo object");
+		assert(contains(kt, "fun sum(x: Int, y: Int): Int"), "pipeline emits static method sum");
 	}
 
 	public static function testNotNullCollapsePass():Void {
