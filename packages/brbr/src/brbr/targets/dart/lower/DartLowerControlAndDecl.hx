@@ -620,7 +620,7 @@ class DartLowerControlAndDecl {
 		return lowerSwitchImpl(subject, cases, defaultBody, span, ctx, false);
 	}
 
-	static function lowerSwitchImpl(
+	public static function lowerSwitchImpl(
 		subject:IrExpr,
 		cases:Array<IrSwitchCase>,
 		defaultBody:Null<IrExpr>,

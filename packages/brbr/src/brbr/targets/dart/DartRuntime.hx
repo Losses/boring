@@ -676,6 +676,46 @@ class Test {
   }
 }
 
+class SortedMap {
+  static SortedMapTableBuilder<K, V> builder<K, V>([SortedTableCompare<K>? compare]) {
+    final cmp = compare ?? ((K a, K b) => (a as Comparable<Object?>).compareTo(b));
+    return SortedMapTableBuilder<K, V>(<K>[], <V>[], cmp);
+  }
+}
+
+class SortedSet {
+  static SortedSetTableBuilder<K> builder<K>([SortedTableCompare<K>? compare]) {
+    final cmp = compare ?? ((K a, K b) => (a as Comparable<Object?>).compareTo(b));
+    return SortedSetTableBuilder<K>(<K>[], cmp);
+  }
+}
+
+class StringTools {
+  static bool startsWith(String s, String start) => s.startsWith(start);
+  static bool endsWith(String s, String end) => s.endsWith(end);
+  static String trim(String s) => s.trim();
+  static String ltrim(String s) => s.trimLeft();
+  static String rtrim(String s) => s.trimRight();
+  static String replace(String s, String sub, String by) => s.replaceAll(sub, by);
+  static String lpad(String s, String c, int l) {
+    if (c.isEmpty) return s;
+    var out = s;
+    while (out.length < l) {
+      out = c + out;
+    }
+    return out;
+  }
+  static String hex(int n, [int? digits]) {
+    final s = n.toUnsigned(32).toRadixString(16).toUpperCase();
+    return digits != null ? s.padLeft(digits, '0') : s;
+  }
+  static bool isSpace(String s, int pos) {
+    if (pos < 0 || pos >= s.length) return false;
+    final c = s.codeUnitAt(pos);
+    return c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32;
+  }
+}
+
 ";
 
 	/**

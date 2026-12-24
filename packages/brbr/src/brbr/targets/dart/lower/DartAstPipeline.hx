@@ -149,7 +149,13 @@ class DartAstPipeline {
 						lowerTypeNonNull(e.ty),
 						e.span
 					);
-				case EVar(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
+				case ESwitch(swSubj, swCases, swDef, _):
+					CoreAst.mkExpr(
+						EBlockExpr([DartLowerControlAndDecl.lowerSwitchImpl(swSubj, swCases, swDef, e.span, ctx, true)], null),
+						lowerTypeNonNull(e.ty),
+						e.span
+					);
+				case EVar(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
 					CoreAst.mkExpr(
 						EBlockExpr([DartLowerControlAndDecl.lowerStmt(e, ctx)], null),
 						lowerTypeNonNull(e.ty),
