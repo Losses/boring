@@ -651,6 +651,25 @@ class TsPrinterDecl {
 		?defaults:Null<Array<Null<DefaultArgValue>>>,
 		allowDefaults:Bool = true
 	):String {
+		var trailingNullableFrom = params.length;
+		if (allowDefaults) {
+			var oi = params.length - 1;
+			while (oi >= 0) {
+				var hasDef = (defaults != null && oi < defaults.length && defaults[oi] != null);
+				var isNullable = switch (params[oi].ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				if (hasDef || params[oi].isOptional || isNullable) {
+					if (isNullable && !hasDef) {
+						trailingNullableFrom = oi;
+					}
+					oi = oi - 1;
+				} else {
+					break;
+				}
+			}
+		}
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < params.length) {
@@ -658,17 +677,16 @@ class TsPrinterDecl {
 			var defVal = (defaults != null && i < defaults.length) ? defaults[i] : null;
 			if (defVal != null) {
 				parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
-			} else if (p.isOptional) {
-				if (allowDefaults) {
-					switch (p.ty) {
-						case TTyNullable(_):
-							parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = null");
-						case _:
-							parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
-					}
-				} else {
-					parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
+			} else if (allowDefaults && i >= trailingNullableFrom) {
+				switch (p.ty) {
+					case TTyNullable(_):
+						parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = null");
+					case _:
+						var opt = p.isOptional ? "?" : "";
+						parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
 				}
+			} else if (p.isOptional) {
+				parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
 			} else {
 				parts.push(p.name + ": " + TsPrinterType.printType(p.ty));
 			}
