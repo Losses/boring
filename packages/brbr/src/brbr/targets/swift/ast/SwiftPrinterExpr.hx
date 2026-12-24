@@ -178,7 +178,13 @@ class SwiftPrinterExpr {
 			case ECall(target, args):
 				printCallTarget(target) + "(" + joinArgs(args) + ")";
 			case EUnary(op, operand):
-				printUnOp(op) + printExpr(operand, selfPrec, selfOp, PSOperand, op);
+				var opStr = printUnOp(op);
+				var innerStr = printExpr(operand, selfPrec, selfOp, PSOperand, op);
+				if (opStr == "-" && StringTools.startsWith(innerStr, "-")) {
+					"-(" + innerStr + ")";
+				} else {
+					opStr + innerStr;
+				}
 			case EBinary(op, left, right):
 				printExpr(left, selfPrec, selfOp, PSLeft, null)
 					+ " "
@@ -252,7 +258,8 @@ class SwiftPrinterExpr {
 			case SEInOut(inner):
 				"&" + printExpr(inner, selfPrec, selfOp, PSOperand, null);
 			case SEForceUnwrap(inner):
-				printExpr(inner, selfPrec, selfOp, PSReceiver, null) + "!";
+				var printed = printExpr(inner, selfPrec, selfOp, PSReceiver, null);
+				if (containsOptionalChain(inner)) "(" + printed + ")!" else printed + "!";
 			case SEOptionalChain(recv, member):
 				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "?." + member;
 			case SENilCoalesce(left, right):
@@ -508,6 +515,14 @@ class SwiftPrinterExpr {
 	static function exprIsStructLit(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
 		return switch (e.kind) {
 			case ERecordLit(typeName, _): typeName != null;
+			case _: false;
+		};
+	}
+
+	static function containsOptionalChain(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case EExt(SEOptionalChain(_, _)): true;
+			case EField(recv, _): containsOptionalChain(recv);
 			case _: false;
 		};
 	}

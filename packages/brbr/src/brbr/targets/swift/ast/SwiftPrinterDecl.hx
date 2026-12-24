@@ -613,6 +613,11 @@ class SwiftPrinterDecl {
 			buf.add(": ");
 			if (p.isInout) {
 				buf.add("inout ");
+			} else {
+				switch (p.ty) {
+					case TTyFn(_, _): buf.add("@escaping ");
+					case _:
+				}
 			}
 			var printedTy = SwiftPrinterType.printType(p.ty);
 			buf.add(printedTy);
