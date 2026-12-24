@@ -1,0 +1,464 @@
+package brbr.targets.ts.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.ts.ast.TsExt.TsDeclExt;
+import brbr.targets.ts.ast.TsExt.TsExprExt;
+import brbr.targets.ts.ast.TsExt.TsStmtExt;
+import brbr.targets.ts.ast.TsExt.TsTyExt;
+
+/**
+ * Prints TypeScript declarations and complete TFile modules from the
+ * two-layer Target AST using SourceWriter.
+ */
+class TsPrinterDecl {
+	public static function printFile(file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>):String {
+		var bodyWriter = new SourceWriter();
+		var i = 0;
+		while (i < file.decls.length) {
+			if (i > 0) {
+				bodyWriter.newline();
+			}
+			printDecl(file.decls[i], bodyWriter);
+			i = i + 1;
+		}
+
+		var out = new SourceWriter();
+		var h = 0;
+		while (h < file.headerComments.length) {
+			out.writeln("// " + file.headerComments[h]);
+			h = h + 1;
+		}
+		if (file.headerComments.length > 0 && (file.imports.length > 0 || file.decls.length > 0)) {
+			out.newline();
+		}
+
+		var impIdx = 0;
+		while (impIdx < file.imports.length) {
+			out.requireImport(file.imports[impIdx]);
+			impIdx = impIdx + 1;
+		}
+		var bodyImports = bodyWriter.sortedImports();
+		var bi = 0;
+		while (bi < bodyImports.length) {
+			out.requireImport(bodyImports[bi]);
+			bi = bi + 1;
+		}
+
+		var sortedImports = out.sortedImports();
+		var si = 0;
+		while (si < sortedImports.length) {
+			printImport(sortedImports[si], out);
+			si = si + 1;
+		}
+		if (sortedImports.length > 0 && file.decls.length > 0) {
+			out.newline();
+		}
+
+		out.write(bodyWriter.finish());
+		return out.finish();
+	}
+
+	public static function printDecl(
+		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		writer:SourceWriter
+	):Void {
+		printDeclWithPrefix(decl, "", writer);
+	}
+
+	static function printDeclWithPrefix(
+		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				var exp = resolveExportPrefix(c.visibility, exportPrefix);
+				printClass(c, exp, writer);
+			case DInterface(iface):
+				var exp = resolveExportPrefix(iface.visibility, exportPrefix);
+				printInterface(iface, exp, writer);
+			case DEnum(en):
+				var exp = resolveExportPrefix(en.visibility, exportPrefix);
+				printEnum(en, exp, writer);
+			case DFunc(fn):
+				var exp = resolveExportPrefix(fn.visibility, exportPrefix);
+				printFunc(fn, exp, false, writer);
+			case DConst(field):
+				var exp = resolveExportPrefix(field.visibility, exportPrefix);
+				printTopConst(field, exp, writer);
+			case DTypeAlias(name, visibility, typeParams, target, _):
+				var exp = resolveExportPrefix(visibility, exportPrefix);
+				writer.writeln(
+					exp + "type " + name + TsPrinterType.printTypeParams(typeParams)
+					+ " = " + TsPrinterType.printType(target) + ";"
+				);
+			case DTestSuite(name, helpers, staticHelpers, cases, _):
+				printTestSuite(name, helpers, staticHelpers, cases, writer);
+			case DExt(ext):
+				printExt(ext, exportPrefix, writer);
+		}
+	}
+
+	static function printClass(
+		decl:TStructDecl<TsStmtExt, TsExprExt, TsTyExt>,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		var header = exportPrefix + "class " + decl.name + TsPrinterType.printTypeParams(decl.typeParams);
+		if (decl.superType != null) {
+			header = header + " extends " + TsPrinterType.printType(decl.superType);
+		}
+		if (decl.interfaces.length > 0) {
+			var implParts:Array<String> = [];
+			var i = 0;
+			while (i < decl.interfaces.length) {
+				implParts.push(TsPrinterType.printType(decl.interfaces[i]));
+				i = i + 1;
+			}
+			header = header + " implements " + implParts.join(", ");
+		}
+		writer.writeln(header + " {");
+		writer.indent();
+
+		var si = 0;
+		while (si < decl.statics.length) {
+			printClassField(decl.statics[si], true, writer);
+			si = si + 1;
+		}
+		var fi = 0;
+		while (fi < decl.fields.length) {
+			printClassField(decl.fields[fi], false, writer);
+			fi = fi + 1;
+		}
+		if (decl.ctor != null) {
+			printCtor(decl.ctor, writer);
+		} else {
+			var uninitFields:Array<TField<TsStmtExt, TsExprExt, TsTyExt>> = [];
+			var ufi = 0;
+			while (ufi < decl.fields.length) {
+				var uf = decl.fields[ufi];
+				if (!uf.isStatic && uf.init == null) {
+					uninitFields.push(uf);
+				}
+				ufi = ufi + 1;
+			}
+			if (uninitFields.length > 0) {
+				var ctorParams:Array<String> = [];
+				var cpi = 0;
+				while (cpi < uninitFields.length) {
+					var cf = uninitFields[cpi];
+					ctorParams.push(cf.name + ": " + TsPrinterType.printType(cf.ty));
+					cpi = cpi + 1;
+				}
+				writer.writeln("constructor(" + ctorParams.join(", ") + ") {");
+				writer.indent();
+				var cai = 0;
+				while (cai < uninitFields.length) {
+					var af = uninitFields[cai];
+					writer.writeln("this." + af.name + " = " + af.name + ";");
+					cai = cai + 1;
+				}
+				writer.dedent();
+				writer.writeln("}");
+			}
+		}
+		var smi = 0;
+		while (smi < decl.staticMethods.length) {
+			printFunc(decl.staticMethods[smi], "", true, writer);
+			smi = smi + 1;
+		}
+		var mi = 0;
+		while (mi < decl.methods.length) {
+			printFunc(decl.methods[mi], "", true, writer);
+			mi = mi + 1;
+		}
+
+		writer.dedent();
+		writer.writeln("}");
+	}
+
+	static function printClassField(
+		field:TField<TsStmtExt, TsExprExt, TsTyExt>,
+		isStatic:Bool,
+		writer:SourceWriter
+	):Void {
+		var staticKw = (isStatic || field.isStatic) ? "static " : "";
+		var roKw = (field.mutability == TMConst || field.mutability == TMFinal) ? "readonly " : "";
+		var initText = field.init != null ? " = " + TsPrinterExpr.printExpr(field.init, writer) : "";
+		writer.writeln(staticKw + roKw + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
+	}
+
+	static function printCtor(
+		ctor:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
+		writer:SourceWriter
+	):Void {
+		writer.writeln("constructor(" + printParams(ctor.params) + ") {");
+		writer.indent();
+		if (ctor.body != null) {
+			TsPrinterStmt.printStmts(ctor.body, writer);
+		}
+		writer.dedent();
+		writer.writeln("}");
+	}
+
+	static function printInterface(
+		decl:TInterfaceDecl<TsStmtExt, TsExprExt, TsTyExt>,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		var header = exportPrefix + "interface " + decl.name + TsPrinterType.printTypeParams(decl.typeParams);
+		if (decl.superInterfaces.length > 0) {
+			var parts:Array<String> = [];
+			var i = 0;
+			while (i < decl.superInterfaces.length) {
+				parts.push(TsPrinterType.printType(decl.superInterfaces[i]));
+				i = i + 1;
+			}
+			header = header + " extends " + parts.join(", ");
+		}
+		writer.writeln(header + " {");
+		writer.indent();
+		var fi = 0;
+		while (fi < decl.fields.length) {
+			var f = decl.fields[fi];
+			var ro = f.isReadOnly ? "readonly " : "";
+			writer.writeln(ro + f.name + ": " + TsPrinterType.printType(f.ty) + ";");
+			fi = fi + 1;
+		}
+		var mi = 0;
+		while (mi < decl.methods.length) {
+			var m = decl.methods[mi];
+			writer.writeln(
+				m.name + TsPrinterType.printTypeParams(m.typeParams)
+				+ "(" + printParams(m.params) + "): " + TsPrinterType.printType(m.retType) + ";"
+			);
+			mi = mi + 1;
+		}
+		writer.dedent();
+		writer.writeln("}");
+	}
+
+	static function printEnum(
+		decl:TEnumDecl<TsTyExt>,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		var tp = TsPrinterType.printTypeParams(decl.typeParams);
+		if (decl.variants.length == 0) {
+			writer.writeln(exportPrefix + "type " + decl.name + tp + " = never;");
+			return;
+		}
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < decl.variants.length) {
+			var v = decl.variants[i];
+			var fParts:Array<String> = ["tag: " + TsPrinterExpr.quoteString(v.name)];
+			var fi = 0;
+			while (fi < v.fields.length) {
+				var f = v.fields[fi];
+				fParts.push(f.name + ": " + TsPrinterType.printType(f.ty));
+				fi = fi + 1;
+			}
+			parts.push("{ " + fParts.join("; ") + " }");
+			i = i + 1;
+		}
+		writer.writeln(exportPrefix + "type " + decl.name + tp + " = " + parts.join(" | ") + ";");
+	}
+
+	static function printFunc(
+		fn:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
+		exportPrefix:String,
+		isMethod:Bool,
+		writer:SourceWriter
+	):Void {
+		var staticKw = (isMethod && fn.isStatic) ? "static " : "";
+		var overrideKw = (isMethod && fn.isOverride) ? "override " : "";
+		var asyncKw = fn.isAsync ? "async " : "";
+		var fnKw = isMethod ? "" : "function ";
+		var sig = exportPrefix + staticKw + overrideKw + asyncKw + fnKw + fn.name
+			+ TsPrinterType.printTypeParams(fn.typeParams)
+			+ "(" + printParams(fn.params) + "): " + TsPrinterType.printType(fn.retType);
+		if (fn.body == null) {
+			writer.writeln(sig + ";");
+			return;
+		}
+		writer.writeln(sig + " {");
+		writer.indent();
+		TsPrinterStmt.printStmts(fn.body, writer);
+		writer.dedent();
+		writer.writeln("}");
+	}
+
+	static function printTopConst(
+		field:TField<TsStmtExt, TsExprExt, TsTyExt>,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		var kw = field.mutability == TMVar ? "let" : "const";
+		var initText = field.init != null ? " = " + TsPrinterExpr.printExpr(field.init, writer) : "";
+		writer.writeln(exportPrefix + kw + " " + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
+	}
+
+	static function printTestSuite(
+		name:String,
+		helpers:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>>,
+		staticHelpers:Array<TFunc<TsStmtExt, TsExprExt, TsTyExt>>,
+		cases:Array<TTestCase<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:SourceWriter
+	):Void {
+		writer.writeln("// test suite: " + name);
+		var shi = 0;
+		while (shi < staticHelpers.length) {
+			printFunc(staticHelpers[shi], "", false, writer);
+			shi = shi + 1;
+		}
+		var hi = 0;
+		while (hi < helpers.length) {
+			printFunc(helpers[hi], "", false, writer);
+			hi = hi + 1;
+		}
+		var ci = 0;
+		while (ci < cases.length) {
+			var tc = cases[ci];
+			var retTy = tc.returnsResult ? "BoringResult<void, string>" : "void";
+			writer.writeln("export function test_" + sanitizeIdent(tc.name) + "(): " + retTy + " {");
+			writer.indent();
+			TsPrinterStmt.printStmts(tc.body, writer);
+			writer.dedent();
+			writer.writeln("}");
+			ci = ci + 1;
+		}
+	}
+
+	static function printExt(
+		ext:TsDeclExt,
+		exportPrefix:String,
+		writer:SourceWriter
+	):Void {
+		switch (ext) {
+			case TDExportModifier(isDefault, inner):
+				var prefix = isDefault ? "export default " : "export ";
+				printDeclWithPrefix(inner, prefix, writer);
+			case TDTypeAliasExport(name, typeParams, target):
+				writer.writeln(
+					"export type " + name + TsPrinterType.printTypeParams(typeParams)
+					+ " = " + TsPrinterType.printType(target) + ";"
+				);
+			case TDRuntimeHelperDecl(helperKey, sourceBody):
+				writer.writeln("// runtime helper: " + helperKey);
+				writer.writeIndentedLines(sourceBody);
+			case TDTaggedUnionDecl(name, typeParams, variants):
+				var tp = TsPrinterType.printTypeParams(typeParams);
+				if (variants.length == 0) {
+					writer.writeln(exportPrefix + "type " + name + tp + " = never;");
+				} else {
+					var parts:Array<String> = [];
+					var i = 0;
+					while (i < variants.length) {
+						var v = variants[i];
+						var fParts:Array<String> = ["tag: " + TsPrinterExpr.quoteString(v.tag)];
+						var fi = 0;
+						while (fi < v.fields.length) {
+							var f = v.fields[fi];
+							fParts.push(f.name + ": " + TsPrinterType.printType(f.ty));
+							fi = fi + 1;
+						}
+						parts.push("{ " + fParts.join("; ") + " }");
+						i = i + 1;
+					}
+					var p = exportPrefix != "" ? exportPrefix : "export ";
+					writer.writeln(p + "type " + name + tp + " = " + parts.join(" | ") + ";");
+				}
+			case TDExternBinding(moduleName, exportName, nativeName):
+				if (exportName != null && nativeName != null && exportName != nativeName) {
+					writer.writeln(
+						"import { " + exportName + " as " + nativeName + " } from "
+						+ TsPrinterExpr.quoteString(moduleName) + ";"
+					);
+				} else if (exportName != null) {
+					writer.writeln(
+						"import { " + exportName + " } from "
+						+ TsPrinterExpr.quoteString(moduleName) + ";"
+					);
+				} else if (nativeName != null) {
+					writer.writeln(
+						"import * as " + nativeName + " from "
+						+ TsPrinterExpr.quoteString(moduleName) + ";"
+					);
+				} else {
+					writer.writeln("import " + TsPrinterExpr.quoteString(moduleName) + ";");
+				}
+		}
+	}
+
+	static function printImport(imp:TImport, writer:SourceWriter):Void {
+		var pathLit = TsPrinterExpr.quoteString(imp.canonicalPath);
+		switch (imp.kind) {
+			case TIKModule:
+				writer.writeln("import " + pathLit + ";");
+			case TIKNamed(names):
+				writer.writeln("import { " + formatImportItems(names) + " } from " + pathLit + ";");
+			case TIKTypeOnly(names):
+				writer.writeln("import type { " + formatImportItems(names) + " } from " + pathLit + ";");
+			case TIKWildcard(alias):
+				writer.writeln("import * as " + alias + " from " + pathLit + ";");
+			case TIKPrefixed(alias):
+				writer.writeln("import * as " + alias + " from " + pathLit + ";");
+			case TIKRuntimeHelper(helperKey):
+				writer.writeln("// runtime helper import: " + helperKey);
+			case TIKHostEdge(edgeKey):
+				writer.writeln("// host edge: " + edgeKey);
+			case TIKPart(relPath):
+				writer.writeln("import " + TsPrinterExpr.quoteString(relPath) + ";");
+			case TIKPartOf(relPath):
+				writer.writeln("// part of: " + relPath);
+		}
+	}
+
+	static function formatImportItems(items:Array<TImportItem>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < items.length) {
+			var item = items[i];
+			if (item.alias != null && item.alias != item.name) {
+				parts.push(item.name + " as " + item.alias);
+			} else {
+				parts.push(item.name);
+			}
+			i = i + 1;
+		}
+		return parts.join(", ");
+	}
+
+	static function printParams(params:Array<TParam<TsTyExt>>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			var p = params[i];
+			var opt = p.isOptional ? "?" : "";
+			parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+			i = i + 1;
+		}
+		return parts.join(", ");
+	}
+
+	static function resolveExportPrefix(visibility:TVisibility, explicitPrefix:String):String {
+		if (explicitPrefix != "") {
+			return explicitPrefix;
+		}
+		return visibility == TVPublic ? "export " : "";
+	}
+
+	static function sanitizeIdent(name:String):String {
+		var out = "";
+		var i = 0;
+		while (i < name.length) {
+			var c = name.charCodeAt(i);
+			var isAlphaNum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+			out = out + (isAlphaNum ? name.charAt(i) : "_");
+			i = i + 1;
+		}
+		return out;
+	}
+}

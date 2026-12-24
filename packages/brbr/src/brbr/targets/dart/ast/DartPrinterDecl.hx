@@ -1,0 +1,390 @@
+package brbr.targets.dart.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.dart.ast.DartExt;
+
+class DartPrinterDecl {
+	public static function printFile(
+		file:TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
+	):String {
+		var w = new SourceWriter();
+		for (comment in file.headerComments) {
+			w.writeln("// " + comment);
+		}
+		if (file.headerComments.length > 0 && (file.imports.length > 0 || file.decls.length > 0)) {
+			w.newline();
+		}
+		for (imp in file.imports) {
+			w.requireImport(imp);
+		}
+		var sorted = w.sortedImports();
+		for (imp in sorted) {
+			printImport(w, imp);
+		}
+		if (sorted.length > 0 && file.decls.length > 0) {
+			w.newline();
+		}
+		for (i in 0...file.decls.length) {
+			if (i > 0) {
+				w.newline();
+			}
+			printDecl(w, file.decls[i]);
+		}
+		return w.finish();
+	}
+
+	public static function printImport(w:SourceWriter, imp:TImport):Void {
+		switch (imp.kind) {
+			case TIKPartOf(relPath):
+				w.writeln("part of '" + relPath + "';");
+			case TIKPart(relPath):
+				w.writeln("part '" + relPath + "';");
+			case TIKPrefixed(alias):
+				w.writeln("import '" + imp.canonicalPath + "' as " + alias + ";");
+			case TIKWildcard(alias):
+				w.writeln("import '" + imp.canonicalPath + "' as " + alias + ";");
+			case TIKNamed(names):
+				var showParts = formatImportNames(names);
+				if (showParts.length > 0) {
+					w.writeln("import '" + imp.canonicalPath + "' show " + showParts + ";");
+				} else {
+					w.writeln("import '" + imp.canonicalPath + "';");
+				}
+			case TIKTypeOnly(names):
+				var showParts = formatImportNames(names);
+				if (showParts.length > 0) {
+					w.writeln("import '" + imp.canonicalPath + "' show " + showParts + ";");
+				} else {
+					w.writeln("import '" + imp.canonicalPath + "';");
+				}
+			case TIKModule:
+				w.writeln("import '" + imp.canonicalPath + "';");
+			case TIKRuntimeHelper(_) | TIKHostEdge(_):
+				if (imp.canonicalPath.length > 0) {
+					w.writeln("import '" + imp.canonicalPath + "';");
+				}
+		}
+	}
+
+	public static function printDecl(
+		w:SourceWriter,
+		decl:TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
+	):Void {
+		switch (decl) {
+			case DClass(structDecl):
+				printStructDecl(w, structDecl, false);
+			case DInterface(iface):
+				printInterfaceDecl(w, iface);
+			case DEnum(en):
+				printEnumDecl(w, en);
+			case DFunc(fn):
+				printFunc(w, fn, false);
+			case DConst(field):
+				printField(w, field, true);
+			case DTypeAlias(name, _, typeParams, target, _):
+				w.writeln("typedef " + name + DartPrinterType.printTypeParams(typeParams) + " = " + DartPrinterType.printType(target) + ";");
+			case DTestSuite(name, helpers, staticHelpers, cases, _):
+				printTestSuite(w, name, helpers, staticHelpers, cases);
+			case DExt(ext):
+				printExtDecl(w, ext);
+		}
+	}
+
+	static function printStructDecl(
+		w:SourceWriter,
+		decl:TStructDecl<DartStmtExt, DartExprExt, DartTyExt>,
+		isSealedVariant:Bool
+	):Void {
+		var prefix = decl.isFinal && !isSealedVariant ? "final " : "";
+		var header = prefix + "class " + decl.name + DartPrinterType.printTypeParams(decl.typeParams);
+		if (decl.superType != null) {
+			header = header + " extends " + DartPrinterType.printType(decl.superType);
+		}
+		if (decl.interfaces.length > 0) {
+			var ifaceParts = new Array<String>();
+			for (iface in decl.interfaces) {
+				ifaceParts.push(DartPrinterType.printType(iface));
+			}
+			header = header + " implements " + joinStrings(ifaceParts, ", ");
+		}
+		w.writeln(header + " {");
+		w.indent();
+		for (s in decl.statics) {
+			printField(w, s, false);
+		}
+		for (f in decl.fields) {
+			printField(w, f, false);
+		}
+		if (decl.ctor != null) {
+			printConstructor(w, decl.name, decl.ctor);
+		} else {
+			var uninitParams = new Array<String>();
+			for (f in decl.fields) {
+				if (!f.isStatic && f.init == null) {
+					uninitParams.push("this." + f.name);
+				}
+			}
+			if (uninitParams.length > 0) {
+				w.writeln(decl.name + "(" + joinStrings(uninitParams, ", ") + ");");
+			}
+		}
+		for (m in decl.methods) {
+			printFunc(w, m, true);
+		}
+		for (sm in decl.staticMethods) {
+			printFunc(w, sm, true);
+		}
+		w.dedent();
+		w.writeln("}");
+	}
+
+	static function printInterfaceDecl(
+		w:SourceWriter,
+		iface:TInterfaceDecl<DartStmtExt, DartExprExt, DartTyExt>
+	):Void {
+		var header = "abstract interface class " + iface.name + DartPrinterType.printTypeParams(iface.typeParams);
+		if (iface.superInterfaces.length > 0) {
+			var superParts = new Array<String>();
+			for (sup in iface.superInterfaces) {
+				superParts.push(DartPrinterType.printType(sup));
+			}
+			header = header + " implements " + joinStrings(superParts, ", ");
+		}
+		w.writeln(header + " {");
+		w.indent();
+		for (field in iface.fields) {
+			w.writeln(DartPrinterType.printType(field.ty) + " get " + field.name + ";");
+			if (!field.isReadOnly) {
+				w.writeln("set " + field.name + "(" + DartPrinterType.printType(field.ty) + " value);");
+			}
+		}
+		for (m in iface.methods) {
+			printFunc(w, m, true);
+		}
+		w.dedent();
+		w.writeln("}");
+	}
+
+	static function printEnumDecl(w:SourceWriter, en:TEnumDecl<DartTyExt>):Void {
+		if (en.isSealed) {
+			var tp = DartPrinterType.printTypeParams(en.typeParams);
+			w.writeln("sealed class " + en.name + tp + " {");
+			w.indent();
+			w.writeln("const " + en.name + "();");
+			w.dedent();
+			w.writeln("}");
+			for (variant in en.variants) {
+				w.newline();
+				w.writeln("final class " + variant.name + tp + " extends " + en.name + tp + " {");
+				w.indent();
+				for (field in variant.fields) {
+					w.writeln("final " + DartPrinterType.printType(field.ty) + " " + field.name + ";");
+				}
+				var ctorParams = new Array<String>();
+				for (field in variant.fields) {
+					ctorParams.push("this." + field.name);
+				}
+				w.writeln("const " + variant.name + "(" + joinStrings(ctorParams, ", ") + ");");
+				w.dedent();
+				w.writeln("}");
+			}
+			return;
+		}
+		w.writeln("enum " + en.name + DartPrinterType.printTypeParams(en.typeParams) + " {");
+		w.indent();
+		for (i in 0...en.variants.length) {
+			var variant = en.variants[i];
+			var suffix = i + 1 < en.variants.length ? "," : ";";
+			if (variant.fields.length == 0) {
+				w.writeln(variant.name + suffix);
+			} else {
+				var fieldNames = new Array<String>();
+				for (field in variant.fields) {
+					fieldNames.push(field.name);
+				}
+				w.writeln(variant.name + "(" + joinStrings(fieldNames, ", ") + ")" + suffix);
+			}
+		}
+		w.dedent();
+		w.writeln("}");
+	}
+
+	static function printField(
+		w:SourceWriter,
+		field:TField<DartStmtExt, DartExprExt, DartTyExt>,
+		isTopLevel:Bool
+	):Void {
+		var mods = new Array<String>();
+		if (field.isStatic && !isTopLevel) {
+			mods.push("static");
+		}
+		switch (field.mutability) {
+			case TMConst:
+				mods.push("const");
+			case TMLet | TMFinal:
+				mods.push("final");
+			case TMVar:
+		}
+		mods.push(DartPrinterType.printType(field.ty));
+		mods.push(field.name);
+		var decl = joinStrings(mods, " ");
+		if (field.init != null) {
+			w.writeln(decl + " = " + DartPrinterExpr.printExpr(field.init) + ";");
+		} else {
+			w.writeln(decl + ";");
+		}
+	}
+
+	static function printConstructor(
+		w:SourceWriter,
+		className:String,
+		ctor:TFunc<DartStmtExt, DartExprExt, DartTyExt>
+	):Void {
+		var paramsStr = formatParams(ctor.params);
+		var sig = className + "(" + paramsStr + ")";
+		var body = ctor.body;
+		if (body == null || body.length == 0) {
+			w.writeln(sig + ";");
+		} else {
+			w.writeln(sig + " {");
+			w.indent();
+			DartPrinterStmt.printStmts(w, body);
+			w.dedent();
+			w.writeln("}");
+		}
+	}
+
+	static function printFunc(
+		w:SourceWriter,
+		fn:TFunc<DartStmtExt, DartExprExt, DartTyExt>,
+		isMember:Bool
+	):Void {
+		if (fn.isOverride) {
+			w.writeln("@override");
+		}
+		var sigParts = new Array<String>();
+		if (fn.isStatic && isMember) {
+			sigParts.push("static");
+		}
+		sigParts.push(DartPrinterType.printType(fn.retType));
+		sigParts.push(fn.name + DartPrinterType.printTypeParams(fn.typeParams) + "(" + formatParams(fn.params) + ")");
+		if (fn.isAsync) {
+			sigParts.push("async");
+		}
+		var sig = joinStrings(sigParts, " ");
+		var body = fn.body;
+		if (body == null) {
+			w.writeln(sig + ";");
+		} else {
+			w.writeln(sig + " {");
+			w.indent();
+			DartPrinterStmt.printStmts(w, body);
+			w.dedent();
+			w.writeln("}");
+		}
+	}
+
+	static function printTestSuite(
+		w:SourceWriter,
+		name:String,
+		helpers:Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>,
+		staticHelpers:Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>,
+		cases:Array<TTestCase<DartStmtExt, DartExprExt, DartTyExt>>
+	):Void {
+		w.writeln("class " + name + " {");
+		w.indent();
+		for (sh in staticHelpers) {
+			printFunc(w, sh, true);
+		}
+		for (h in helpers) {
+			printFunc(w, h, true);
+		}
+		for (tc in cases) {
+			var retStr = tc.returnsResult ? "BoringResult<void, String>" : "void";
+			w.writeln(retStr + " " + tc.name + "() {");
+			w.indent();
+			DartPrinterStmt.printStmts(w, tc.body);
+			w.dedent();
+			w.writeln("}");
+		}
+		w.dedent();
+		w.writeln("}");
+	}
+
+	static function printExtDecl(w:SourceWriter, ext:DartDeclExt):Void {
+		switch (ext) {
+			case DDSealedClass(name, typeParams, variants):
+				var tp = DartPrinterType.printTypeParams(typeParams);
+				w.writeln("sealed class " + name + tp + " {");
+				w.indent();
+				w.writeln("const " + name + "();");
+				w.dedent();
+				w.writeln("}");
+				for (variant in variants) {
+					w.newline();
+					printStructDecl(w, variant, true);
+				}
+			case DDExtensionDecl(name, onType, methods):
+				var namePart = name != null && name != "" ? name + " " : "";
+				w.writeln("extension " + namePart + "on " + DartPrinterType.printType(onType) + " {");
+				w.indent();
+				for (m in methods) {
+					printFunc(w, m, true);
+				}
+				w.dedent();
+				w.writeln("}");
+			case DDMixinDecl(name, methods):
+				w.writeln("mixin " + name + " {");
+				w.indent();
+				for (m in methods) {
+					printFunc(w, m, true);
+				}
+				w.dedent();
+				w.writeln("}");
+		}
+	}
+
+	static function formatParams(params:Array<TParam<DartTyExt>>):String {
+		var requiredParts = new Array<String>();
+		var optionalParts = new Array<String>();
+		for (param in params) {
+			var rendered = DartPrinterType.printType(param.ty) + " " + param.name;
+			if (param.isOptional) {
+				optionalParts.push(rendered);
+			} else {
+				requiredParts.push(rendered);
+			}
+		}
+		var allParts = new Array<String>();
+		for (part in requiredParts) {
+			allParts.push(part);
+		}
+		if (optionalParts.length > 0) {
+			allParts.push("[" + joinStrings(optionalParts, ", ") + "]");
+		}
+		return joinStrings(allParts, ", ");
+	}
+
+	static function formatImportNames(items:Array<TImportItem>):String {
+		var parts = new Array<String>();
+		for (item in items) {
+			parts.push(item.name);
+		}
+		return joinStrings(parts, ", ");
+	}
+
+	static function joinStrings(parts:Array<String>, sep:String):String {
+		if (parts.length == 0) {
+			return "";
+		}
+		var buf = new StringBuf();
+		for (i in 0...parts.length) {
+			if (i > 0) {
+				buf.add(sep);
+			}
+			buf.add(parts[i]);
+		}
+		return buf.toString();
+	}
+}

@@ -1,0 +1,596 @@
+package brbr.targets.swift.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.swift.ast.SwiftExt;
+
+class SwiftPrinterDecl {
+	public static function printFile(
+		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):String {
+		var w = new SourceWriter("  ");
+		var i = 0;
+		while (i < file.headerComments.length) {
+			w.write("// ");
+			w.writeln(file.headerComments[i]);
+			i = i + 1;
+		}
+		if (file.headerComments.length > 0) {
+			w.newline();
+		}
+		var j = 0;
+		while (j < file.imports.length) {
+			w.requireImport(file.imports[j]);
+			j = j + 1;
+		}
+		var sorted = w.sortedImports();
+		var emittedImport = false;
+		var k = 0;
+		while (k < sorted.length) {
+			var line = printImport(sorted[k]);
+			if (line != null) {
+				w.writeln(line);
+				emittedImport = true;
+			}
+			k = k + 1;
+		}
+		if (emittedImport) {
+			w.newline();
+		}
+		var d = 0;
+		while (d < file.decls.length) {
+			if (d > 0) {
+				w.newline();
+			}
+			printDecl(w, file.decls[d]);
+			d = d + 1;
+		}
+		return w.finish();
+	}
+
+	public static function printImport(imp:TImport):Null<String> {
+		return switch (imp.kind) {
+			case TIKModule | TIKPrefixed(_) | TIKWildcard(_) | TIKRuntimeHelper(_) | TIKHostEdge(_):
+				"import " + imp.canonicalPath;
+			case TIKNamed(names):
+				if (names.length == 0) {
+					"import " + imp.canonicalPath;
+				} else {
+					"import " + imp.canonicalPath + "." + names[0].name;
+				}
+			case TIKTypeOnly(_):
+				"import " + imp.canonicalPath;
+			case TIKPart(_) | TIKPartOf(_):
+				null;
+		};
+	}
+
+	public static function printDecl(
+		w:SourceWriter,
+		decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		printDeclWithAccess(w, decl, null);
+	}
+
+	static function printDeclWithAccess(
+		w:SourceWriter,
+		decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		switch (decl) {
+			case DClass(structDecl):
+				printStruct(w, structDecl, overrideAccess);
+			case DInterface(ifaceDecl):
+				printInterface(w, ifaceDecl, overrideAccess);
+			case DEnum(enumDecl):
+				printEnum(w, enumDecl, overrideAccess, false);
+			case DFunc(fn):
+				printFunc(w, fn, overrideAccess, false, false, null);
+			case DConst(field):
+				printField(w, field, overrideAccess);
+			case DTypeAlias(name, visibility, typeParams, target, _):
+				var access = resolveAccess(visibility, overrideAccess);
+				if (access.length > 0) {
+					w.write(access);
+					w.write(" ");
+				}
+				w.write("typealias ");
+				w.write(name);
+				w.write(SwiftPrinterType.printTypeParams(typeParams));
+				w.write(" = ");
+				w.writeln(SwiftPrinterType.printType(target));
+			case DTestSuite(name, helpers, staticHelpers, cases, _):
+				printTestSuite(w, name, helpers, staticHelpers, cases, overrideAccess);
+			case DExt(ext):
+				printDeclExt(w, ext, overrideAccess);
+		}
+	}
+
+	public static function printStruct(
+		w:SourceWriter,
+		decl:TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		var access = resolveAccess(decl.visibility, overrideAccess);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		if (!decl.isValueType && decl.isFinal) {
+			w.write("final ");
+		}
+		w.write(decl.isValueType ? "struct " : "class ");
+		w.write(decl.name);
+		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
+		var inherit:Array<String> = [];
+		if (decl.superType != null) {
+			inherit.push(SwiftPrinterType.printType(decl.superType));
+		}
+		var i = 0;
+		while (i < decl.interfaces.length) {
+			inherit.push(SwiftPrinterType.printType(decl.interfaces[i]));
+			i = i + 1;
+		}
+		if (inherit.length > 0) {
+			w.write(": ");
+			w.write(inherit.join(", "));
+		}
+		w.writeln(" {");
+		w.withIndent(function() {
+			var si = 0;
+			while (si < decl.statics.length) {
+				printField(w, decl.statics[si], null);
+				si = si + 1;
+			}
+			var fi = 0;
+			while (fi < decl.fields.length) {
+				printField(w, decl.fields[fi], null);
+				fi = fi + 1;
+			}
+			if (decl.ctor != null) {
+				printInit(w, decl.ctor);
+			} else if (!decl.isValueType) {
+				var uninitFields:Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+				var ufi = 0;
+				while (ufi < decl.fields.length) {
+					var uf = decl.fields[ufi];
+					if (!uf.isStatic && uf.init == null) {
+						uninitFields.push(uf);
+					}
+					ufi = ufi + 1;
+				}
+				if (uninitFields.length > 0) {
+					var ctorParams:Array<String> = [];
+					var cpi = 0;
+					while (cpi < uninitFields.length) {
+						var cf = uninitFields[cpi];
+						ctorParams.push(cf.name + ": " + SwiftPrinterType.printType(cf.ty));
+						cpi = cpi + 1;
+					}
+					var initAccess = resolveAccess(decl.visibility, overrideAccess);
+					if (initAccess.length > 0) {
+						w.write(initAccess);
+						w.write(" ");
+					}
+					w.writeln("init(" + ctorParams.join(", ") + ") {");
+					w.withIndent(function() {
+						var cai = 0;
+						while (cai < uninitFields.length) {
+							var af = uninitFields[cai];
+							w.writeln("self." + af.name + " = " + af.name);
+							cai = cai + 1;
+						}
+					});
+					w.writeln("}");
+				}
+			}
+			var sm = 0;
+			while (sm < decl.staticMethods.length) {
+				printFunc(w, decl.staticMethods[sm], null, false, false, null);
+				sm = sm + 1;
+			}
+			var mi = 0;
+			while (mi < decl.methods.length) {
+				printFunc(w, decl.methods[mi], null, false, false, null);
+				mi = mi + 1;
+			}
+		});
+		w.writeln("}");
+	}
+
+	public static function printInterface(
+		w:SourceWriter,
+		decl:TInterfaceDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		var access = resolveAccess(decl.visibility, overrideAccess);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		w.write("protocol ");
+		w.write(decl.name);
+		if (decl.superInterfaces.length > 0) {
+			w.write(": ");
+			var i = 0;
+			while (i < decl.superInterfaces.length) {
+				if (i > 0) {
+					w.write(", ");
+				}
+				w.write(SwiftPrinterType.printType(decl.superInterfaces[i]));
+				i = i + 1;
+			}
+		}
+		w.writeln(" {");
+		w.withIndent(function() {
+			var fi = 0;
+			while (fi < decl.fields.length) {
+				var f = decl.fields[fi];
+				w.write("var ");
+				w.write(f.name);
+				w.write(": ");
+				w.write(SwiftPrinterType.printType(f.ty));
+				w.writeln(f.isReadOnly ? " { get }" : " { get set }");
+				fi = fi + 1;
+			}
+			var mi = 0;
+			while (mi < decl.methods.length) {
+				printProtocolMethod(w, decl.methods[mi]);
+				mi = mi + 1;
+			}
+		});
+		w.writeln("}");
+	}
+
+	public static function printEnum(
+		w:SourceWriter,
+		decl:TEnumDecl<SwiftTyExt>,
+		?overrideAccess:Null<SwiftAccessLevel>,
+		?forceIndirect:Bool
+	):Void {
+		var access = resolveAccess(decl.visibility, overrideAccess);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		if (decl.isIndirect || forceIndirect == true) {
+			w.write("indirect ");
+		}
+		w.write("enum ");
+		w.write(decl.name);
+		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
+		w.writeln(" {");
+		w.withIndent(function() {
+			var i = 0;
+			while (i < decl.variants.length) {
+				var v = decl.variants[i];
+				w.write("case ");
+				w.write(v.name);
+				if (v.fields.length > 0) {
+					w.write("(");
+					var j = 0;
+					while (j < v.fields.length) {
+						if (j > 0) {
+							w.write(", ");
+						}
+						var f = v.fields[j];
+						if (f.name.length > 0) {
+							w.write(f.name);
+							w.write(": ");
+						}
+						w.write(SwiftPrinterType.printType(f.ty));
+						j = j + 1;
+					}
+					w.write(")");
+				}
+				w.newline();
+				i = i + 1;
+			}
+		});
+		w.writeln("}");
+	}
+
+	public static function printFunc(
+		w:SourceWriter,
+		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?overrideAccess:Null<SwiftAccessLevel>,
+		?isThrowing:Bool,
+		?isRethrows:Bool,
+		?errorDomains:Null<Array<String>>
+	):Void {
+		var access = resolveAccess(fn.visibility, overrideAccess);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		if (fn.isOverride) {
+			w.write("override ");
+		}
+		if (fn.isStatic) {
+			w.write("static ");
+		}
+		w.write("func ");
+		w.write(fn.name);
+		w.write(SwiftPrinterType.printTypeParams(fn.typeParams));
+		w.write("(");
+		w.write(formatParams(fn.params));
+		w.write(")");
+		if (fn.isAsync) {
+			w.write(" async");
+		}
+		if (isRethrows == true) {
+			w.write(" rethrows");
+		} else if (isThrowing == true) {
+			if (errorDomains != null && errorDomains.length == 1) {
+				w.write(" throws(");
+				w.write(errorDomains[0]);
+				w.write(")");
+			} else {
+				w.write(" throws");
+			}
+		}
+		if (!isVoidRet(fn.retType)) {
+			w.write(" -> ");
+			w.write(SwiftPrinterType.printType(fn.retType));
+		}
+		if (fn.body == null) {
+			w.newline();
+		} else {
+			w.writeln(" {");
+			w.withIndent(function() {
+				SwiftPrinterStmt.printStmts(w, fn.body);
+			});
+			w.writeln("}");
+		}
+	}
+
+	static function printDeclExt(
+		w:SourceWriter,
+		ext:SwiftDeclExt,
+		overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		switch (ext) {
+			case SDAccessControl(level, inner):
+				printDeclWithAccess(w, inner, level);
+			case SDIndirectEnum(decl):
+				printEnum(w, decl, overrideAccess, true);
+			case SDExtensionDecl(targetType, protocols, whereClauses, methods):
+				w.write("extension ");
+				w.write(targetType);
+				if (protocols.length > 0) {
+					w.write(": ");
+					w.write(protocols.join(", "));
+				}
+				if (whereClauses.length > 0) {
+					w.write(" ");
+					w.write(SwiftPrinterType.printWhereClauses(whereClauses));
+				}
+				w.writeln(" {");
+				w.withIndent(function() {
+					var i = 0;
+					while (i < methods.length) {
+						printFunc(w, methods[i], overrideAccess, false, false, null);
+						i = i + 1;
+					}
+				});
+				w.writeln("}");
+			case SDProtocolConformance(typeName, protocolName, methods):
+				w.write("extension ");
+				w.write(typeName);
+				w.write(": ");
+				w.write(protocolName);
+				w.writeln(" {");
+				w.withIndent(function() {
+					var i = 0;
+					while (i < methods.length) {
+						printFunc(w, methods[i], overrideAccess, false, false, null);
+						i = i + 1;
+					}
+				});
+				w.writeln("}");
+			case SDThrowingFunc(fn, isRethrows, errorDomains):
+				printFunc(w, fn, overrideAccess, true, isRethrows, errorDomains);
+			case SDHostEdgeHelper(edgeKey, needsSystemPackage, needsFoundationEssentials):
+				if (needsSystemPackage) {
+					w.writeln("import SystemPackage");
+				}
+				if (needsFoundationEssentials) {
+					w.writeln("import FoundationEssentials");
+				}
+				w.write("// host-edge: ");
+				w.writeln(edgeKey);
+		}
+	}
+
+	static function printField(
+		w:SourceWriter,
+		field:TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		var access = resolveAccess(field.visibility, overrideAccess);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		if (field.isStatic) {
+			w.write("static ");
+		}
+		var kw = switch (field.mutability) {
+			case TMLet | TMConst | TMFinal: "let";
+			case TMVar: "var";
+		};
+		w.write(kw);
+		w.write(" ");
+		w.write(field.name);
+		w.write(": ");
+		w.write(SwiftPrinterType.printType(field.ty));
+		if (field.init != null) {
+			w.write(" = ");
+			w.write(SwiftPrinterExpr.printRootExpr(field.init));
+		}
+		w.newline();
+	}
+
+	static function printInit(
+		w:SourceWriter,
+		ctor:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		var access = resolveAccess(ctor.visibility, null);
+		if (access.length > 0) {
+			w.write(access);
+			w.write(" ");
+		}
+		w.write("init(");
+		w.write(formatParams(ctor.params));
+		w.write(")");
+		if (ctor.body == null) {
+			w.newline();
+		} else {
+			w.writeln(" {");
+			w.withIndent(function() {
+				SwiftPrinterStmt.printStmts(w, ctor.body);
+			});
+			w.writeln("}");
+		}
+	}
+
+	static function printProtocolMethod(
+		w:SourceWriter,
+		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		if (fn.isStatic) {
+			w.write("static ");
+		}
+		w.write("func ");
+		w.write(fn.name);
+		w.write(SwiftPrinterType.printTypeParams(fn.typeParams));
+		w.write("(");
+		w.write(formatParams(fn.params));
+		w.write(")");
+		if (fn.isAsync) {
+			w.write(" async");
+		}
+		if (!isVoidRet(fn.retType)) {
+			w.write(" -> ");
+			w.write(SwiftPrinterType.printType(fn.retType));
+		}
+		w.newline();
+	}
+
+	static function printTestSuite(
+		w:SourceWriter,
+		name:String,
+		helpers:Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		staticHelpers:Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		cases:Array<TTestCase<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		overrideAccess:Null<SwiftAccessLevel>
+	):Void {
+		var access = overrideAccess == null ? "internal" : SwiftPrinterType.printAccessLevel(overrideAccess);
+		w.write(access);
+		w.write(" enum ");
+		w.write(name);
+		w.writeln(" {");
+		w.withIndent(function() {
+			var si = 0;
+			while (si < staticHelpers.length) {
+				var sh = staticHelpers[si];
+				var staticFn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+					name: sh.name,
+					visibility: sh.visibility,
+					typeParams: sh.typeParams,
+					params: sh.params,
+					retType: sh.retType,
+					body: sh.body,
+					isStatic: true,
+					isAsync: sh.isAsync,
+					isOverride: sh.isOverride,
+					span: sh.span
+				};
+				printFunc(w, staticFn, null, false, false, null);
+				si = si + 1;
+			}
+			var hi = 0;
+			while (hi < helpers.length) {
+				var h = helpers[hi];
+				var helperFn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+					name: h.name,
+					visibility: h.visibility,
+					typeParams: h.typeParams,
+					params: h.params,
+					retType: h.retType,
+					body: h.body,
+					isStatic: true,
+					isAsync: h.isAsync,
+					isOverride: h.isOverride,
+					span: h.span
+				};
+				printFunc(w, helperFn, null, false, false, null);
+				hi = hi + 1;
+			}
+			var ci = 0;
+			while (ci < cases.length) {
+				var tc = cases[ci];
+				w.write("static func ");
+				w.write(tc.name);
+				w.write("()");
+				if (tc.returnsResult) {
+					w.write(" throws");
+				}
+				w.writeln(" {");
+				w.withIndent(function() {
+					SwiftPrinterStmt.printStmts(w, tc.body);
+				});
+				w.writeln("}");
+				ci = ci + 1;
+			}
+		});
+		w.writeln("}");
+	}
+
+	static function formatParams(params:Array<TParam<SwiftTyExt>>):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < params.length) {
+			if (i > 0) {
+				buf.add(", ");
+			}
+			var p = params[i];
+			if (p.label != null) {
+				buf.add(p.label);
+				buf.add(" ");
+			} else {
+				buf.add("_ ");
+			}
+			buf.add(p.name);
+			buf.add(": ");
+			if (p.isInout) {
+				buf.add("inout ");
+			}
+			buf.add(SwiftPrinterType.printType(p.ty));
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
+	static function resolveAccess(
+		visibility:TVisibility,
+		overrideAccess:Null<SwiftAccessLevel>
+	):String {
+		if (overrideAccess != null) {
+			return SwiftPrinterType.printAccessLevel(overrideAccess);
+		}
+		return switch (visibility) {
+			case TVPublic: "public";
+			case TVInternal: "internal";
+			case TVPrivate: "private";
+			case TVPackage: "internal";
+		};
+	}
+
+	static function isVoidRet(ty:TType<SwiftTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSUnit): true;
+			case _: false;
+		};
+	}
+}

@@ -1,0 +1,217 @@
+package brbr.targets.kotlin.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.kotlin.ast.KotlinExt;
+import brbr.targets.kotlin.ast.KotlinPrinterExpr;
+import brbr.targets.kotlin.ast.KotlinPrinterType;
+
+class KotlinPrinterStmt {
+	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
+		for (s in stmts) {
+			printStmt(w, s);
+		}
+	}
+
+	public static function printStmt(w:SourceWriter, stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Void {
+		switch (stmt) {
+			case SLocal(name, ty, mutability, init, _):
+				var kw = mutability == TMVar ? "var" : "val";
+				var tyPart = ty != null ? ": " + KotlinPrinterType.printType(ty) : "";
+				var initPart = init != null ? " = " + KotlinPrinterExpr.printExprRoot(init) : "";
+				w.writeln(kw + " " + name + tyPart + initPart);
+			case SAssign(target, op, value, _):
+				var lhs = KotlinPrinterExpr.printExprRoot(target);
+				var rhs = KotlinPrinterExpr.printExprRoot(value);
+				if (op == null) {
+					w.writeln(lhs + " = " + rhs);
+				} else {
+					var opStr = KotlinPrinterExpr.printBinOp(op);
+					if (isCompoundAssignOp(op)) {
+						w.writeln(lhs + " " + opStr + "= " + rhs);
+					} else {
+						w.writeln(lhs + " = " + lhs + " " + opStr + " " + rhs);
+					}
+				}
+			case SExpr(expr, _):
+				w.writeln(KotlinPrinterExpr.printExprRoot(expr));
+			case SIf(cond, thenBranch, elseBranch, _):
+				w.writeln("if (" + KotlinPrinterExpr.printExprRoot(cond) + ") {");
+				w.withIndent(function() {
+					printStmts(w, thenBranch);
+				});
+				if (elseBranch != null) {
+					w.writeln("} else {");
+					w.withIndent(function() {
+						printStmts(w, elseBranch);
+					});
+				}
+				w.writeln("}");
+			case SWhile(cond, body, _):
+				w.writeln("while (" + KotlinPrinterExpr.printExprRoot(cond) + ") {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SDoWhile(body, cond, _):
+				w.writeln("do {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("} while (" + KotlinPrinterExpr.printExprRoot(cond) + ")");
+			case SForIter(itemName, iter, body, _):
+				w.writeln("for (" + itemName + " in " + KotlinPrinterExpr.printExprRoot(iter) + ") {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SForRange(itemName, start, end, inclusive, body, _):
+				var rangeOp = inclusive ? ".." : " until ";
+				var rangeExpr = KotlinPrinterExpr.printExprRoot(start) + rangeOp + KotlinPrinterExpr.printExprRoot(end);
+				w.writeln("for (" + itemName + " in " + rangeExpr + ") {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SSwitch(subject, arms, defaultArm, _):
+				w.writeln("when (" + KotlinPrinterExpr.printExprRoot(subject) + ") {");
+				w.withIndent(function() {
+					for (arm in arms) {
+						var patStr = printPattern(arm.pattern);
+						var armHead = arm.guard != null ? patStr + " if (" + KotlinPrinterExpr.printExprRoot(arm.guard) + ")" : patStr;
+						if (arm.body.length == 0) {
+							w.writeln(armHead + " -> {}");
+						} else {
+							w.writeln(armHead + " -> {");
+							w.withIndent(function() {
+								printStmts(w, arm.body);
+							});
+							w.writeln("}");
+						}
+					}
+					if (defaultArm != null) {
+						if (defaultArm.length == 0) {
+							w.writeln("else -> {}");
+						} else {
+							w.writeln("else -> {");
+							w.withIndent(function() {
+								printStmts(w, defaultArm);
+							});
+							w.writeln("}");
+						}
+					}
+				});
+				w.writeln("}");
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
+				w.writeln("try {");
+				w.withIndent(function() {
+					printStmts(w, tryBody);
+				});
+				var cTypeStr = catchType != null ? KotlinPrinterType.printType(catchType) : "Throwable";
+				w.writeln("} catch (" + errName + ": " + cTypeStr + ") {");
+				w.withIndent(function() {
+					printStmts(w, catchBody);
+				});
+				if (finallyBody != null) {
+					w.writeln("} finally {");
+					w.withIndent(function() {
+						printStmts(w, finallyBody);
+					});
+				}
+				w.writeln("}");
+			case SReturn(value, _):
+				if (value != null) {
+					w.writeln("return " + KotlinPrinterExpr.printExprRoot(value));
+				} else {
+					w.writeln("return");
+				}
+			case SThrow(value, _):
+				w.writeln("throw " + KotlinPrinterExpr.printExprRoot(value));
+			case SBreak(_):
+				w.writeln("break");
+			case SContinue(_):
+				w.writeln("continue");
+			case SBlock(stmts, _):
+				w.writeln("run {");
+				w.withIndent(function() {
+					printStmts(w, stmts);
+				});
+				w.writeln("}");
+			case SComment(text):
+				w.writeln("// " + text);
+			case SExt(ext):
+				printExtStmt(w, ext);
+		}
+	}
+
+	static function printExtStmt(w:SourceWriter, ext:KotlinStmtExt):Void {
+		switch (ext) {
+			case KSSmartCastGuard(localName, targetType, body):
+				w.writeln("if (" + localName + " is " + KotlinPrinterType.printType(targetType) + ") {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
+				var tyStr = ty != null ? KotlinPrinterType.printType(ty) : null;
+				if (nullInitialized) {
+					var nullableTy = tyStr != null ? (endsWithQuestion(tyStr) ? tyStr : tyStr + "?") : "Any?";
+					var suffix = nullInitExtract ? " // null-init-extract" : "";
+					w.writeln("var " + name + ": " + nullableTy + " = null" + suffix);
+				} else if (extractsAtDecl) {
+					var tPart = tyStr != null ? ": " + tyStr : "";
+					var iPart = init != null ? " = " + KotlinPrinterExpr.printExprRoot(init) : "";
+					w.writeln("var " + name + tPart + iPart);
+				} else {
+					var tPart = tyStr != null ? ": " + tyStr : "";
+					var iPart = init != null ? " = " + KotlinPrinterExpr.printExprRoot(init) : "";
+					w.writeln("val " + name + tPart + iPart);
+				}
+		}
+	}
+
+	public static function printPattern(pat:TPattern<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):String {
+		return switch (pat) {
+			case PWildcard:
+				"else";
+			case PBind(name, _):
+				name;
+			case PLit(expr):
+				KotlinPrinterExpr.printExprRoot(expr);
+			case PEnum(enumName, variantName, args):
+				var base = enumName.length > 0 ? "is " + enumName + "." + variantName : "is " + variantName;
+				if (args.length == 0) {
+					base;
+				} else {
+					var argParts:Array<String> = [];
+					for (a in args) {
+						argParts.push(printPattern(a));
+					}
+					base + "(" + argParts.join(", ") + ")";
+				}
+			case PRecord(fields):
+				var fParts:Array<String> = [];
+				for (f in fields) {
+					fParts.push(f.name + " = " + printPattern(f.pattern));
+				}
+				"(" + fParts.join(", ") + ")";
+			case POr(patterns):
+				var pParts:Array<String> = [];
+				for (p in patterns) {
+					pParts.push(printPattern(p));
+				}
+				pParts.join(", ");
+		};
+	}
+
+	static function isCompoundAssignOp(op:TBinOp):Bool {
+		return switch (op) {
+			case TBAdd | TBSub | TBMul | TBDiv | TBMod: true;
+			case TBEq | TBNotEq | TBLt | TBLtEq | TBGt | TBGtEq | TBBoolAnd | TBBoolOr | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: false;
+		};
+	}
+
+	static function endsWithQuestion(s:String):Bool {
+		return s.length > 0 && s.charCodeAt(s.length - 1) == 63;
+	}
+}

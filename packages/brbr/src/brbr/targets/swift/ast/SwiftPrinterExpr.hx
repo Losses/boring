@@ -1,0 +1,484 @@
+package brbr.targets.swift.ast;
+
+import brbr.printer.PrecedenceTable;
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.swift.ast.SwiftExt;
+
+class SwiftPrinterExpr {
+	public static function printRootExpr(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):String {
+		var rootPrec = PrecedenceTable.lookup(TTSwift, POClosureOrBlock);
+		return printExpr(e, rootPrec, null, PSRoot, null);
+	}
+
+	public static function printExpr(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?parentPrec:PrecEntry,
+		?parentOp:Null<PrecOp>,
+		?side:PrintSide,
+		?parentUnOp:Null<TUnOp>
+	):String {
+		var effectiveParent = parentPrec == null ? PrecedenceTable.lookup(TTSwift, POClosureOrBlock) : parentPrec;
+		var effectiveSide = side == null ? PSRoot : side;
+		var childOp = exprPrecOp(e);
+		var childPrec = PrecedenceTable.lookup(TTSwift, childOp);
+		var childUnOp = exprUnOp(e);
+		var isClosureOrBlock = exprIsClosureOrBlock(e);
+		var isStructLit = exprIsStructLit(e);
+		var raw = printExprRaw(e, childPrec, childOp);
+		var wrap = PrecedenceTable.needsParens(
+			TTSwift,
+			effectiveParent,
+			parentOp,
+			childPrec,
+			childOp,
+			effectiveSide,
+			isClosureOrBlock,
+			isStructLit,
+			false,
+			parentUnOp,
+			childUnOp
+		);
+		return wrap ? "(" + raw + ")" : raw;
+	}
+
+	public static function printCallTarget(target:TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):String {
+		return switch (target) {
+			case TCTFreeFunc(name, moduleName):
+				if (moduleName != null && moduleName.length > 0) {
+					moduleName + "." + name;
+				} else {
+					name;
+				}
+			case TCTMethod(recv, name):
+				var postfixPrec = PrecedenceTable.lookup(TTSwift, POPostfix);
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "." + name;
+			case TCTStaticMethod(typeName, name):
+				typeName + "." + name;
+			case TCTClosure(callee):
+				var postfixPrec = PrecedenceTable.lookup(TTSwift, POPostfix);
+				printExpr(callee, postfixPrec, POPostfix, PSCallee, null);
+			case TCTNew(typeName, typeArgs):
+				if (typeArgs.length == 0) {
+					typeName;
+				} else {
+					var buf = new StringBuf();
+					buf.add(typeName);
+					buf.add("<");
+					var i = 0;
+					while (i < typeArgs.length) {
+						if (i > 0) {
+							buf.add(", ");
+						}
+						buf.add(SwiftPrinterType.printType(typeArgs[i]));
+						i = i + 1;
+					}
+					buf.add(">");
+					buf.toString();
+				}
+		};
+	}
+
+	public static function printBinOp(op:TBinOp):String {
+		return switch (op) {
+			case TBAdd: "+";
+			case TBSub: "-";
+			case TBMul: "*";
+			case TBDiv: "/";
+			case TBMod: "%";
+			case TBEq: "==";
+			case TBNotEq: "!=";
+			case TBLt: "<";
+			case TBLtEq: "<=";
+			case TBGt: ">";
+			case TBGtEq: ">=";
+			case TBBoolAnd: "&&";
+			case TBBoolOr: "||";
+			case TBBitAnd: "&";
+			case TBBitOr: "|";
+			case TBBitXor: "^";
+			case TBShl: "<<";
+			case TBShr: ">>";
+			case TBUShr: ">>";
+		};
+	}
+
+	public static function printUnOp(op:TUnOp):String {
+		return switch (op) {
+			case TUNeg: "-";
+			case TUNot: "!";
+			case TUBitNot: "~";
+			case TUPlus: "+";
+		};
+	}
+
+	public static function printLit(lit:TLit):String {
+		return switch (lit) {
+			case TLInt(value, _, _):
+				value;
+			case TLFloat(canonicalText, _):
+				canonicalText;
+			case TLBool(value):
+				value ? "true" : "false";
+			case TLString(value):
+				"\"" + escapeString(value) + "\"";
+			case TLChar(codePoint):
+				"UnicodeScalar(" + Std.string(codePoint) + ")!";
+			case TLNull:
+				"nil";
+		};
+	}
+
+	public static function escapeString(value:String):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < value.length) {
+			var c = value.charCodeAt(i);
+			if (c == 92) {
+				buf.add("\\\\");
+			} else if (c == 34) {
+				buf.add("\\\"");
+			} else if (c == 10) {
+				buf.add("\\n");
+			} else if (c == 13) {
+				buf.add("\\r");
+			} else if (c == 9) {
+				buf.add("\\t");
+			} else {
+				buf.add(value.charAt(i));
+			}
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
+	static function printExprRaw(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		selfPrec:PrecEntry,
+		selfOp:PrecOp
+	):String {
+		return switch (e.kind) {
+			case ELit(lit):
+				printLit(lit);
+			case EIdent(name):
+				name;
+			case EQualifiedIdent(qualifier, name):
+				qualifier + "." + name;
+			case EField(recv, name):
+				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "." + name;
+			case EIndex(recv, index):
+				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "[" + printRootExpr(index) + "]";
+			case ECall(target, args):
+				printCallTarget(target) + "(" + joinArgs(args) + ")";
+			case EUnary(op, operand):
+				printUnOp(op) + printExpr(operand, selfPrec, selfOp, PSOperand, op);
+			case EBinary(op, left, right):
+				printExpr(left, selfPrec, selfOp, PSLeft, null)
+					+ " "
+					+ printBinOp(op)
+					+ " "
+					+ printExpr(right, selfPrec, selfOp, PSRight, null);
+			case EArrayLit(elems):
+				"[" + joinArgs(elems) + "]";
+			case ETupleLit(elems):
+				"(" + joinArgs(elems) + ")";
+			case ERecordLit(typeName, fields):
+				printRecordLit(typeName, fields);
+			case ECond(cond, thenExpr, elseExpr):
+				printExpr(cond, selfPrec, selfOp, PSLeft, null)
+					+ " ? "
+					+ printExpr(thenExpr, selfPrec, selfOp, PSArg, null)
+					+ " : "
+					+ printExpr(elseExpr, selfPrec, selfOp, PSRight, null);
+			case ECast(expr, targetType, castKind):
+				var kw = switch (castKind) {
+					case TCNumeric | TCUpcast | TCTypeAssert: "as";
+					case TCSafeCast: "as?";
+					case TCDowncast | TCForceCast: "as!";
+				};
+				printExpr(expr, selfPrec, selfOp, PSLeft, null)
+					+ " "
+					+ kw
+					+ " "
+					+ SwiftPrinterType.printType(targetType);
+			case ELambda(params, retType, body):
+				printLambda(params, retType, body);
+			case EBlockExpr(stmts, tail):
+				printBlockExpr(stmts, tail);
+			case EExt(ext):
+				printExprExt(ext, selfPrec, selfOp);
+		};
+	}
+
+	static function printExprExt(
+		ext:SwiftExprExt,
+		selfPrec:PrecEntry,
+		selfOp:PrecOp
+	):String {
+		return switch (ext) {
+			case SELabeledCall(callee, args):
+				var buf = new StringBuf();
+				buf.add(printCallTarget(callee));
+				buf.add("(");
+				var i = 0;
+				while (i < args.length) {
+					if (i > 0) {
+						buf.add(", ");
+					}
+					var a = args[i];
+					if (a.label != null) {
+						buf.add(a.label);
+						buf.add(": ");
+					}
+					buf.add(printRootExpr(a.value));
+					i = i + 1;
+				}
+				buf.add(")");
+				buf.toString();
+			case SETryExpr(kind, inner):
+				var kw = switch (kind) {
+					case STKTrying: "try ";
+					case STKOptional: "try? ";
+					case STKForce: "try! ";
+				};
+				kw + printExpr(inner, selfPrec, selfOp, PSOperand, null);
+			case SEInOut(inner):
+				"&" + printExpr(inner, selfPrec, selfOp, PSOperand, null);
+			case SEForceUnwrap(inner):
+				printExpr(inner, selfPrec, selfOp, PSReceiver, null) + "!";
+			case SEOptionalChain(recv, member):
+				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "?." + member;
+			case SENilCoalesce(left, right):
+				printExpr(left, selfPrec, selfOp, PSLeft, null)
+					+ " ?? "
+					+ printExpr(right, selfPrec, selfOp, PSRight, null);
+			case SEIsCheck(inner, target):
+				printExpr(inner, selfPrec, selfOp, PSLeft, null)
+					+ " is "
+					+ SwiftPrinterType.printType(target);
+			case SESwiftClosure(params, retType, _, body):
+				printSwiftClosure(params, retType, body);
+			case SEStringInterp(parts, exprs):
+				var buf = new StringBuf();
+				buf.add("\"");
+				var i = 0;
+				while (i < parts.length) {
+					buf.add(escapeString(parts[i]));
+					if (i < exprs.length) {
+						buf.add("\\(");
+						buf.add(printRootExpr(exprs[i]));
+						buf.add(")");
+					}
+					i = i + 1;
+				}
+				buf.add("\"");
+				buf.toString();
+		};
+	}
+
+	static function printRecordLit(
+		typeName:Null<String>,
+		fields:Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>
+	):String {
+		var buf = new StringBuf();
+		if (typeName != null && typeName.length > 0) {
+			buf.add(typeName);
+			buf.add("(");
+			var i = 0;
+			while (i < fields.length) {
+				if (i > 0) {
+					buf.add(", ");
+				}
+				buf.add(fields[i].name);
+				buf.add(": ");
+				buf.add(printRootExpr(fields[i].value));
+				i = i + 1;
+			}
+			buf.add(")");
+		} else {
+			buf.add("[");
+			if (fields.length == 0) {
+				buf.add(":");
+			} else {
+				var i = 0;
+				while (i < fields.length) {
+					if (i > 0) {
+						buf.add(", ");
+					}
+					buf.add("\"");
+					buf.add(escapeString(fields[i].name));
+					buf.add("\": ");
+					buf.add(printRootExpr(fields[i].value));
+					i = i + 1;
+				}
+			}
+			buf.add("]");
+		}
+		return buf.toString();
+	}
+
+	static function printLambda(
+		params:Array<TParam<SwiftTyExt>>,
+		retType:TType<SwiftTyExt>,
+		body:TLambdaBody<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):String {
+		var w = new SourceWriter("  ");
+		w.write("{ ");
+		if (params.length > 0) {
+			w.write("(");
+			w.write(formatClosureParams(params));
+			w.write(") -> ");
+			w.write(SwiftPrinterType.printType(retType));
+			w.write(" in ");
+		}
+		switch (body) {
+			case TLBExpr(expr):
+				w.write(printRootExpr(expr));
+				w.write(" }");
+			case TLBBlock(stmts):
+				if (stmts.length == 0) {
+					w.write("}");
+				} else {
+					w.newline();
+					w.withIndent(function() {
+						SwiftPrinterStmt.printStmts(w, stmts);
+					});
+					w.write("}");
+				}
+		}
+		return w.finish();
+	}
+
+	static function printSwiftClosure(
+		params:Array<TParam<SwiftTyExt>>,
+		retType:Null<TType<SwiftTyExt>>,
+		body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):String {
+		var w = new SourceWriter("  ");
+		w.write("{");
+		if (params.length > 0 || retType != null) {
+			w.write(" (");
+			w.write(formatClosureParams(params));
+			w.write(")");
+			if (retType != null) {
+				w.write(" -> ");
+				w.write(SwiftPrinterType.printType(retType));
+			}
+			w.write(" in");
+		}
+		if (body.length == 0) {
+			w.write(" }");
+		} else {
+			w.newline();
+			w.withIndent(function() {
+				SwiftPrinterStmt.printStmts(w, body);
+			});
+			w.write("}");
+		}
+		return w.finish();
+	}
+
+	static function printBlockExpr(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		tail:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):String {
+		var w = new SourceWriter("  ");
+		w.writeln("{");
+		w.withIndent(function() {
+			SwiftPrinterStmt.printStmts(w, stmts);
+			if (tail != null) {
+				w.writeln(printRootExpr(tail));
+			}
+		});
+		w.write("}()");
+		return w.finish();
+	}
+
+	static function formatClosureParams(params:Array<TParam<SwiftTyExt>>):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < params.length) {
+			if (i > 0) {
+				buf.add(", ");
+			}
+			var p = params[i];
+			buf.add(p.name);
+			buf.add(": ");
+			if (p.isInout) {
+				buf.add("inout ");
+			}
+			buf.add(SwiftPrinterType.printType(p.ty));
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
+	static function joinArgs(args:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < args.length) {
+			if (i > 0) {
+				buf.add(", ");
+			}
+			buf.add(printRootExpr(args[i]));
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
+	static function exprPrecOp(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):PrecOp {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EArrayLit(_) | ETupleLit(_) | ERecordLit(_, _):
+				POAtomic;
+			case EQualifiedIdent(_, _) | EField(_, _) | EIndex(_, _) | ECall(_, _):
+				POPostfix;
+			case EUnary(_, _):
+				POUnary;
+			case EBinary(op, _, _):
+				PrecedenceTable.binOpToPrecOp(op);
+			case ECond(_, _, _):
+				POTernary;
+			case ECast(_, _, _):
+				POCast;
+			case ELambda(_, _, _) | EBlockExpr(_, _):
+				POClosureOrBlock;
+			case EExt(ext):
+				switch (ext) {
+					case SELabeledCall(_, _) | SEForceUnwrap(_) | SEOptionalChain(_, _):
+						POPostfix;
+					case SETryExpr(_, _) | SEInOut(_):
+						POUnary;
+					case SENilCoalesce(_, _):
+						PONullCoalesce;
+					case SEIsCheck(_, _):
+						POTypeCheck;
+					case SESwiftClosure(_, _, _, _):
+						POClosureOrBlock;
+					case SEStringInterp(_, _):
+						POAtomic;
+				};
+		};
+	}
+
+	static function exprUnOp(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<TUnOp> {
+		return switch (e.kind) {
+			case EUnary(op, _): op;
+			case _: null;
+		};
+	}
+
+	static function exprIsClosureOrBlock(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case ELambda(_, _, _) | EBlockExpr(_, _): true;
+			case EExt(SESwiftClosure(_, _, _, _)): true;
+			case _: false;
+		};
+	}
+
+	static function exprIsStructLit(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case ERecordLit(typeName, _): typeName != null;
+			case _: false;
+		};
+	}
+}

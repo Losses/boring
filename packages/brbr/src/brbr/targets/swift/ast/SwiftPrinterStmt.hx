@@ -1,0 +1,384 @@
+package brbr.targets.swift.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.swift.ast.SwiftExt;
+
+class SwiftPrinterStmt {
+	public static function printStmts(
+		w:SourceWriter,
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			printStmt(w, stmts[i]);
+			i = i + 1;
+		}
+	}
+
+	public static function printStmt(
+		w:SourceWriter,
+		stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		switch (stmt) {
+			case SLocal(name, ty, mutability, init, _):
+				var kw = switch (mutability) {
+					case TMLet | TMConst | TMFinal: "let";
+					case TMVar: "var";
+				};
+				w.write(kw);
+				w.write(" ");
+				w.write(name);
+				if (ty != null) {
+					w.write(": ");
+					w.write(SwiftPrinterType.printType(ty));
+				}
+				if (init != null) {
+					w.write(" = ");
+					w.write(SwiftPrinterExpr.printRootExpr(init));
+				}
+				w.newline();
+			case SAssign(target, op, value, _):
+				w.write(SwiftPrinterExpr.printRootExpr(target));
+				w.write(" ");
+				w.write(printAssignOp(op));
+				w.write(" ");
+				w.write(SwiftPrinterExpr.printRootExpr(value));
+				w.newline();
+			case SExpr(expr, _):
+				switch (expr.kind) {
+					case EBlockExpr(stmts, tail):
+						w.writeln("do {");
+						w.withIndent(function() {
+							printStmts(w, stmts);
+							if (tail != null) {
+								var isBareIdent = switch (tail.kind) {
+									case EIdent(_): true;
+									case _: false;
+								};
+								if (!isBareIdent) {
+									w.write("_ = ");
+									w.writeln(SwiftPrinterExpr.printRootExpr(tail));
+								}
+							}
+						});
+						w.writeln("}");
+					case _:
+						w.writeln(SwiftPrinterExpr.printRootExpr(expr));
+				}
+			case SIf(cond, thenBranch, elseBranch, _):
+				w.write("if ");
+				w.write(SwiftPrinterExpr.printRootExpr(cond));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, thenBranch);
+				});
+				if (elseBranch != null) {
+					w.writeln("} else {");
+					w.withIndent(function() {
+						printStmts(w, elseBranch);
+					});
+				}
+				w.writeln("}");
+			case SWhile(cond, body, _):
+				w.write("while ");
+				w.write(SwiftPrinterExpr.printRootExpr(cond));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SDoWhile(body, cond, _):
+				w.writeln("repeat {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.write("} while ");
+				w.writeln(SwiftPrinterExpr.printRootExpr(cond));
+			case SForIter(itemName, iter, body, _):
+				w.write("for ");
+				w.write(itemName);
+				w.write(" in ");
+				w.write(SwiftPrinterExpr.printRootExpr(iter));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SForRange(itemName, start, end, inclusive, body, _):
+				w.write("for ");
+				w.write(itemName);
+				w.write(" in ");
+				w.write(SwiftPrinterExpr.printRootExpr(start));
+				w.write(inclusive ? "..." : "..<");
+				w.write(SwiftPrinterExpr.printRootExpr(end));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+			case SSwitch(subject, arms, defaultArm, _):
+				w.write("switch ");
+				w.write(SwiftPrinterExpr.printRootExpr(subject));
+				w.writeln(" {");
+				var i = 0;
+				while (i < arms.length) {
+					var arm = arms[i];
+					w.write("case ");
+					w.write(printPattern(arm.pattern));
+					if (arm.guard != null) {
+						w.write(" where ");
+						w.write(SwiftPrinterExpr.printRootExpr(arm.guard));
+					}
+					w.writeln(":");
+					w.withIndent(function() {
+						if (arm.body.length == 0) {
+							w.writeln("break");
+						} else {
+							printStmts(w, arm.body);
+						}
+					});
+					i = i + 1;
+				}
+				if (defaultArm != null) {
+					w.writeln("default:");
+					w.withIndent(function() {
+						if (defaultArm.length == 0) {
+							w.writeln("break");
+						} else {
+							printStmts(w, defaultArm);
+						}
+					});
+				}
+				w.writeln("}");
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
+				if (finallyBody != null) {
+					w.writeln("defer {");
+					w.withIndent(function() {
+						printStmts(w, finallyBody);
+					});
+					w.writeln("}");
+				}
+				w.writeln("do {");
+				w.withIndent(function() {
+					printStmts(w, tryBody);
+				});
+				if (catchType != null) {
+					w.write("} catch let ");
+					w.write(errName);
+					w.write(" as ");
+					w.write(SwiftPrinterType.printType(catchType));
+					w.writeln(" {");
+				} else {
+					w.write("} catch let ");
+					w.write(errName);
+					w.writeln(" {");
+				}
+				w.withIndent(function() {
+					printStmts(w, catchBody);
+				});
+				w.writeln("}");
+			case SReturn(value, _):
+				if (value == null) {
+					w.writeln("return");
+				} else {
+					w.write("return ");
+					w.writeln(SwiftPrinterExpr.printRootExpr(value));
+				}
+			case SThrow(value, _):
+				w.write("throw ");
+				w.writeln(SwiftPrinterExpr.printRootExpr(value));
+			case SBreak(_):
+				w.writeln("break");
+			case SContinue(_):
+				w.writeln("continue");
+			case SBlock(stmts, _):
+				w.writeln("do {");
+				w.withIndent(function() {
+					printStmts(w, stmts);
+				});
+				w.writeln("}");
+			case SComment(text):
+				w.write("// ");
+				w.writeln(text);
+			case SExt(ext):
+				printStmtExt(w, ext);
+		}
+	}
+
+	public static function printAssignOp(op:Null<TBinOp>):String {
+		if (op == null) {
+			return "=";
+		}
+		return SwiftPrinterExpr.printBinOp(op) + "=";
+	}
+
+	public static function printPattern(pat:TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):String {
+		return switch (pat) {
+			case PWildcard:
+				"_";
+			case PBind(name, isMutable):
+				(isMutable ? "var " : "let ") + name;
+			case PLit(expr):
+				SwiftPrinterExpr.printRootExpr(expr);
+			case PEnum(enumName, variantName, args):
+				var head = enumName.length > 0 ? enumName + "." + variantName : "." + variantName;
+				if (args.length == 0) {
+					head;
+				} else {
+					var buf = new StringBuf();
+					buf.add(head);
+					buf.add("(");
+					var i = 0;
+					while (i < args.length) {
+						if (i > 0) {
+							buf.add(", ");
+						}
+						buf.add(printPattern(args[i]));
+						i = i + 1;
+					}
+					buf.add(")");
+					buf.toString();
+				}
+			case PRecord(fields):
+				var buf = new StringBuf();
+				buf.add("(");
+				var i = 0;
+				while (i < fields.length) {
+					if (i > 0) {
+						buf.add(", ");
+					}
+					buf.add(fields[i].name);
+					buf.add(": ");
+					buf.add(printPattern(fields[i].pattern));
+					i = i + 1;
+				}
+				buf.add(")");
+				buf.toString();
+			case POr(patterns):
+				var buf = new StringBuf();
+				var i = 0;
+				while (i < patterns.length) {
+					if (i > 0) {
+						buf.add(", ");
+					}
+					buf.add(printPattern(patterns[i]));
+					i = i + 1;
+				}
+				buf.toString();
+		};
+	}
+
+	static function printStmtExt(w:SourceWriter, ext:SwiftStmtExt):Void {
+		switch (ext) {
+			case SSGuardLet(bindings, elseBody):
+				w.write("guard ");
+				w.write(formatLetBindings(bindings));
+				w.writeln(" else {");
+				w.withIndent(function() {
+					printStmts(w, elseBody);
+				});
+				w.writeln("}");
+			case SSIfLet(bindings, thenBody, elseBody):
+				w.write("if ");
+				w.write(formatLetBindings(bindings));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, thenBody);
+				});
+				if (elseBody != null) {
+					w.writeln("} else {");
+					w.withIndent(function() {
+						printStmts(w, elseBody);
+					});
+				}
+				w.writeln("}");
+			case SSDoCatchTyped(doBody, clauses):
+				w.writeln("do {");
+				w.withIndent(function() {
+					printStmts(w, doBody);
+				});
+				var i = 0;
+				while (i < clauses.length) {
+					printCatchClause(w, clauses[i]);
+					i = i + 1;
+				}
+				w.writeln("}");
+			case SSDefer(body):
+				w.writeln("defer {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+				w.writeln("}");
+		}
+	}
+
+	static function printCatchClause(w:SourceWriter, clause:SwiftCatchClause):Void {
+		switch (clause) {
+			case SCCWildcard(body):
+				w.writeln("} catch {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+			case SCCBind(errName, body):
+				w.write("} catch let ");
+				w.write(errName);
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+			case SCCType(errName, errType, body):
+				w.write("} catch let ");
+				w.write(errName);
+				w.write(" as ");
+				w.write(SwiftPrinterType.printType(errType));
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+			case SCCEnum(enumName, caseName, bindings, body):
+				w.write("} catch ");
+				if (enumName.length > 0) {
+					w.write(enumName);
+				}
+				w.write(".");
+				w.write(caseName);
+				if (bindings.length > 0) {
+					w.write("(");
+					var i = 0;
+					while (i < bindings.length) {
+						if (i > 0) {
+							w.write(", ");
+						}
+						w.write("let ");
+						w.write(bindings[i]);
+						i = i + 1;
+					}
+					w.write(")");
+				}
+				w.writeln(" {");
+				w.withIndent(function() {
+					printStmts(w, body);
+				});
+		}
+	}
+
+	static function formatLetBindings(
+		bindings:Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>
+	):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < bindings.length) {
+			if (i > 0) {
+				buf.add(", ");
+			}
+			var b = bindings[i];
+			buf.add("let ");
+			buf.add(b.name);
+			buf.add(" = ");
+			buf.add(SwiftPrinterExpr.printRootExpr(b.value));
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+}

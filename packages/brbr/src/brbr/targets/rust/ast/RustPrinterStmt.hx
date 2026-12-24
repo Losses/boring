@@ -1,0 +1,173 @@
+package brbr.targets.rust.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+
+class RustPrinterStmt {
+	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		for (stmt in stmts) {
+			printStmt(w, stmt);
+		}
+	}
+
+	public static function printBlock(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		if (stmts.length == 0) {
+			w.write("{}");
+			return;
+		}
+		w.writeln("{");
+		w.indent();
+		printStmts(w, stmts);
+		w.dedent();
+		w.write("}");
+	}
+
+	public static function printBlockToString(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, ?indentUnit:String):String {
+		var w = new SourceWriter(indentUnit == null ? "    " : indentUnit);
+		printBlock(w, stmts);
+		return w.finish();
+	}
+
+	public static function printStmt(w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (stmt) {
+			case SLocal(name, ty, mutability, init, _span):
+				var kw = switch (mutability) {
+					case TMConst: "const ";
+					case TMVar: "let mut ";
+					case TMLet | TMFinal: "let ";
+				};
+				var tyStr = ty == null ? "" : ": " + RustPrinterType.printType(ty);
+				var initStr = init == null ? "" : " = " + RustPrinterExpr.printRootExpr(init);
+				w.writeln(kw + name + tyStr + initStr + ";");
+
+			case SAssign(target, op, value, _span):
+				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
+				w.writeln(RustPrinterExpr.printRootExpr(target) + " " + opStr + " " + RustPrinterExpr.printRootExpr(value) + ";");
+
+			case SExpr(expr, _span):
+				w.writeln(RustPrinterExpr.printRootExpr(expr) + ";");
+
+			case SIf(cond, thenBranch, elseBranch, _span):
+				w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
+				printBlock(w, thenBranch);
+				if (elseBranch != null) {
+					w.write(" else ");
+					printBlock(w, elseBranch);
+				}
+				w.newline();
+
+			case SWhile(cond, body, _span):
+				w.write("while " + RustPrinterExpr.printCondExpr(cond) + " ");
+				printBlock(w, body);
+				w.newline();
+
+			case SDoWhile(body, cond, _span):
+				w.writeln("loop {");
+				w.indent();
+				printStmts(w, body);
+				w.writeln("if !(" + RustPrinterExpr.printRootExpr(cond) + ") { break; }");
+				w.dedent();
+				w.writeln("}");
+
+			case SForIter(itemName, iter, body, _span):
+				w.write("for " + itemName + " in " + RustPrinterExpr.printRootExpr(iter) + " ");
+				printBlock(w, body);
+				w.newline();
+
+			case SForRange(itemName, start, end, inclusive, body, _span):
+				var dots = inclusive ? "..=" : "..";
+				w.write("for " + itemName + " in " + RustPrinterExpr.printRootExpr(start) + dots + RustPrinterExpr.printRootExpr(end) + " ");
+				printBlock(w, body);
+				w.newline();
+
+			case SSwitch(subject, arms, defaultArm, _span):
+				w.writeln("match " + RustPrinterExpr.printCondExpr(subject) + " {");
+				w.indent();
+				for (arm in arms) {
+					var guardStr = arm.guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(arm.guard);
+					w.write(RustPrinterExpr.printPattern(arm.pattern) + guardStr + " => ");
+					printBlock(w, arm.body);
+					w.newline();
+				}
+				if (defaultArm != null) {
+					w.write("_ => ");
+					printBlock(w, defaultArm);
+					w.newline();
+				}
+				w.dedent();
+				w.writeln("}");
+
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _span):
+				var errTyStr = catchType == null ? "_" : RustPrinterType.printType(catchType);
+				w.writeln("match (|| -> Result<_, " + errTyStr + "> {");
+				w.indent();
+				printStmts(w, tryBody);
+				w.writeln("Ok(())");
+				w.dedent();
+				w.writeln("})() {");
+				w.indent();
+				w.writeln("Ok(_) => {}");
+				w.write("Err(" + errName + ") => ");
+				printBlock(w, catchBody);
+				w.newline();
+				w.dedent();
+				w.writeln("}");
+				if (finallyBody != null && finallyBody.length > 0) {
+					printStmts(w, finallyBody);
+				}
+
+			case SReturn(value, _span):
+				if (value == null) {
+					w.writeln("return;");
+				} else {
+					w.writeln("return " + RustPrinterExpr.printRootExpr(value) + ";");
+				}
+
+			case SThrow(value, _span):
+				w.writeln("return Err(" + RustPrinterExpr.printRootExpr(value) + ");");
+
+			case SBreak(_span):
+				w.writeln("break;");
+
+			case SContinue(_span):
+				w.writeln("continue;");
+
+			case SBlock(stmts, _span):
+				printBlock(w, stmts);
+				w.newline();
+
+			case SComment(text):
+				w.writeln("// " + text);
+
+			case SExt(ext):
+				printStmtExt(w, ext);
+		}
+	}
+
+	static function printStmtExt(w:SourceWriter, ext:RustStmtExt):Void {
+		switch (ext) {
+			case RSLetElse(pattern, init, elseBody):
+				w.write("let " + RustPrinterExpr.printPattern(pattern) + " = " + RustPrinterExpr.printRootExpr(init) + " else ");
+				printBlock(w, elseBody);
+				w.writeln(";");
+
+			case RSMatchArmBlock(pattern, guard, body):
+				var guardStr = guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(guard);
+				w.write(RustPrinterExpr.printPattern(pattern) + guardStr + " => ");
+				printBlock(w, body);
+				w.newline();
+
+			case RSMutAssign(target, value):
+				w.writeln(RustPrinterExpr.printRootExpr(target) + " = " + RustPrinterExpr.printRootExpr(value) + ";");
+
+			case RSLoop(body):
+				w.write("loop ");
+				printBlock(w, body);
+				w.newline();
+
+			case RSExprTail(expr):
+				w.writeln(RustPrinterExpr.printRootExpr(expr));
+		}
+	}
+}

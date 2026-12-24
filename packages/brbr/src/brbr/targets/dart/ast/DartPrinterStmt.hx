@@ -1,0 +1,188 @@
+package brbr.targets.dart.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.dart.ast.DartExt;
+
+class DartPrinterStmt {
+	public static function printStmts(
+		w:SourceWriter,
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Void {
+		for (stmt in stmts) {
+			printStmt(w, stmt);
+		}
+	}
+
+	public static function printBlock(
+		w:SourceWriter,
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Void {
+		w.writeln("{");
+		w.indent();
+		printStmts(w, stmts);
+		w.dedent();
+		w.writeln("}");
+	}
+
+	public static function printStmt(
+		w:SourceWriter,
+		stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>
+	):Void {
+		switch (stmt) {
+			case SLocal(name, ty, mutability, init, _):
+				var declPrefix = switch (mutability) {
+					case TMConst:
+						ty != null ? "const " + DartPrinterType.printType(ty) + " " : "const ";
+					case TMLet | TMFinal:
+						ty != null ? "final " + DartPrinterType.printType(ty) + " " : "final ";
+					case TMVar:
+						ty != null ? DartPrinterType.printType(ty) + " " : "var ";
+				};
+				if (init != null) {
+					w.writeln(declPrefix + name + " = " + DartPrinterExpr.printExpr(init) + ";");
+				} else {
+					w.writeln(declPrefix + name + ";");
+				}
+			case SAssign(target, op, value, _):
+				var opStr = op != null ? DartPrinterExpr.printBinOp(op) + "=" : "=";
+				w.writeln(DartPrinterExpr.printExpr(target) + " " + opStr + " " + DartPrinterExpr.printExpr(value) + ";");
+			case SExpr(expr, _):
+				w.writeln(DartPrinterExpr.printExpr(expr) + ";");
+			case SIf(cond, thenBranch, elseBranch, _):
+				w.writeln("if (" + DartPrinterExpr.printExpr(cond) + ") {");
+				w.indent();
+				printStmts(w, thenBranch);
+				w.dedent();
+				if (elseBranch != null && elseBranch.length > 0) {
+					w.writeln("} else {");
+					w.indent();
+					printStmts(w, elseBranch);
+					w.dedent();
+				}
+				w.writeln("}");
+			case SWhile(cond, body, _):
+				w.writeln("while (" + DartPrinterExpr.printExpr(cond) + ") {");
+				w.indent();
+				printStmts(w, body);
+				w.dedent();
+				w.writeln("}");
+			case SDoWhile(body, cond, _):
+				w.writeln("do {");
+				w.indent();
+				printStmts(w, body);
+				w.dedent();
+				w.writeln("} while (" + DartPrinterExpr.printExpr(cond) + ");");
+			case SForIter(itemName, iter, body, _):
+				w.writeln("for (final " + itemName + " in " + DartPrinterExpr.printExpr(iter) + ") {");
+				w.indent();
+				printStmts(w, body);
+				w.dedent();
+				w.writeln("}");
+			case SForRange(itemName, start, end, inclusive, body, _):
+				var cmp = inclusive ? " <= " : " < ";
+				var header = "for (var "
+					+ itemName
+					+ " = "
+					+ DartPrinterExpr.printExpr(start)
+					+ "; "
+					+ itemName
+					+ cmp
+					+ DartPrinterExpr.printExpr(end)
+					+ "; "
+					+ itemName
+					+ "++) {";
+				w.writeln(header);
+				w.indent();
+				printStmts(w, body);
+				w.dedent();
+				w.writeln("}");
+			case SSwitch(subject, arms, defaultArm, _):
+				w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
+				w.indent();
+				for (arm in arms) {
+					var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
+					w.writeln("case " + DartPrinterExpr.printCorePattern(arm.pattern) + guardStr + ":");
+					w.indent();
+					printStmts(w, arm.body);
+					w.dedent();
+				}
+				if (defaultArm != null) {
+					w.writeln("default:");
+					w.indent();
+					printStmts(w, defaultArm);
+					w.dedent();
+				}
+				w.dedent();
+				w.writeln("}");
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
+				w.writeln("try {");
+				w.indent();
+				printStmts(w, tryBody);
+				w.dedent();
+				if (catchType != null) {
+					w.writeln("} on " + DartPrinterType.printType(catchType) + " catch (" + errName + ") {");
+				} else {
+					w.writeln("} catch (" + errName + ") {");
+				}
+				w.indent();
+				printStmts(w, catchBody);
+				w.dedent();
+				if (finallyBody != null && finallyBody.length > 0) {
+					w.writeln("} finally {");
+					w.indent();
+					printStmts(w, finallyBody);
+					w.dedent();
+				}
+				w.writeln("}");
+			case SReturn(value, _):
+				if (value != null) {
+					w.writeln("return " + DartPrinterExpr.printExpr(value) + ";");
+				} else {
+					w.writeln("return;");
+				}
+			case SThrow(value, _):
+				w.writeln("throw " + DartPrinterExpr.printExpr(value) + ";");
+			case SBreak(_):
+				w.writeln("break;");
+			case SContinue(_):
+				w.writeln("continue;");
+			case SBlock(stmts, _):
+				printBlock(w, stmts);
+			case SComment(text):
+				w.writeln("// " + text);
+			case SExt(ext):
+				printExtStmt(w, ext);
+		}
+	}
+
+	static function printExtStmt(w:SourceWriter, ext:DartStmtExt):Void {
+		switch (ext) {
+			case DSLateVar(name, ty, init):
+				var decl = "late " + DartPrinterType.printType(ty) + " " + name;
+				if (init != null) {
+					w.writeln(decl + " = " + DartPrinterExpr.printExpr(init) + ";");
+				} else {
+					w.writeln(decl + ";");
+				}
+			case DSSwitchPattern(subject, arms, defaultBody):
+				w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
+				w.indent();
+				for (arm in arms) {
+					var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
+					w.writeln("case " + DartPrinterExpr.printPattern(arm.pattern) + guardStr + ":");
+					w.indent();
+					printStmts(w, arm.body);
+					w.dedent();
+				}
+				if (defaultBody != null) {
+					w.writeln("default:");
+					w.indent();
+					printStmts(w, defaultBody);
+					w.dedent();
+				}
+				w.dedent();
+				w.writeln("}");
+		}
+	}
+}

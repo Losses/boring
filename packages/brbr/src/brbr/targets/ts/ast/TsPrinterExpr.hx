@@ -1,0 +1,464 @@
+package brbr.targets.ts.ast;
+
+import brbr.printer.PrecedenceTable;
+import brbr.printer.PrecedenceTable.PrecEntry;
+import brbr.printer.PrecedenceTable.PrecOp;
+import brbr.printer.PrecedenceTable.PrintSide;
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.ts.ast.TsExt.TsExprExt;
+import brbr.targets.ts.ast.TsExt.TsStmtExt;
+import brbr.targets.ts.ast.TsExt.TsTyExt;
+
+/**
+ * Prints TypeScript expressions from the two-layer Target AST using
+ * PrecedenceTable for all parenthesization decisions.
+ */
+class TsPrinterExpr {
+	public static function printExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		?writer:SourceWriter
+	):String {
+		return printExprInner(expr, writer);
+	}
+
+	public static function printExprStmtStart(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		?writer:SourceWriter
+	):String {
+		var text = printExprInner(expr, writer);
+		if (isObjectLitExpr(expr)) {
+			return "(" + text + ")";
+		}
+		return text;
+	}
+
+	public static function printExprWithParent(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		parent:PrecEntry,
+		parentOp:Null<PrecOp>,
+		side:PrintSide,
+		parentUnOp:Null<TUnOp>,
+		?writer:SourceWriter
+	):String {
+		var childOp = exprPrecOp(expr);
+		var child = PrecedenceTable.lookup(TTTypeScript, childOp);
+		var childUnOp = exprUnOp(expr);
+		var wrap = PrecedenceTable.needsParens(
+			TTTypeScript,
+			parent,
+			parentOp,
+			child,
+			childOp,
+			side,
+			isClosureOrBlockExpr(expr),
+			false,
+			isObjectLitExpr(expr),
+			parentUnOp,
+			childUnOp
+		);
+		var text = printExprInner(expr, writer);
+		if (wrap) {
+			return "(" + text + ")";
+		}
+		return text;
+	}
+
+	public static function binOpText(op:TBinOp):String {
+		return switch (op) {
+			case TBAdd: "+";
+			case TBSub: "-";
+			case TBMul: "*";
+			case TBDiv: "/";
+			case TBMod: "%";
+			case TBEq: "===";
+			case TBNotEq: "!==";
+			case TBLt: "<";
+			case TBLtEq: "<=";
+			case TBGt: ">";
+			case TBGtEq: ">=";
+			case TBBoolAnd: "&&";
+			case TBBoolOr: "||";
+			case TBBitAnd: "&";
+			case TBBitOr: "|";
+			case TBBitXor: "^";
+			case TBShl: "<<";
+			case TBShr: ">>";
+			case TBUShr: ">>>";
+		};
+	}
+
+	public static function quoteString(value:String):String {
+		var out = "\"";
+		var i = 0;
+		while (i < value.length) {
+			var ch = value.charAt(i);
+			if (ch == "\\") {
+				out = out + "\\\\";
+			} else if (ch == "\"") {
+				out = out + "\\\"";
+			} else if (ch == "\n") {
+				out = out + "\\n";
+			} else if (ch == "\r") {
+				out = out + "\\r";
+			} else if (ch == "\t") {
+				out = out + "\\t";
+			} else {
+				out = out + ch;
+			}
+			i = i + 1;
+		}
+		return out + "\"";
+	}
+
+	static function printExprInner(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		writer:Null<SourceWriter>
+	):String {
+		return switch (expr.kind) {
+			case ELit(lit):
+				printLit(lit);
+			case EIdent(name):
+				name;
+			case EQualifiedIdent(qualifier, name):
+				qualifier + "." + name;
+			case EField(recv, name):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "." + name;
+			case EIndex(recv, index):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer)
+					+ "[" + printExprInner(index, writer) + "]";
+			case ECall(target, args):
+				printCall(target, args, writer);
+			case EUnary(op, operand):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POUnary);
+				var opStr = unOpText(op);
+				opStr + printExprWithParent(operand, parent, POUnary, PSOperand, op, writer);
+			case EBinary(op, left, right):
+				var pop = PrecedenceTable.binOpToPrecOp(op);
+				var parent = PrecedenceTable.lookup(TTTypeScript, pop);
+				var leftText = printExprWithParent(left, parent, pop, PSLeft, null, writer);
+				var rightText = printExprWithParent(right, parent, pop, PSRight, null, writer);
+				leftText + " " + binOpText(op) + " " + rightText;
+			case EArrayLit(elems):
+				"[" + joinExprs(elems, writer) + "]";
+			case ETupleLit(elems):
+				"[" + joinExprs(elems, writer) + "]";
+			case ERecordLit(_, fields):
+				printRecordFields(fields, writer);
+			case ECond(cond, thenExpr, elseExpr):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POTernary);
+				var cText = printExprWithParent(cond, parent, POTernary, PSLeft, null, writer);
+				var tText = printExprWithParent(thenExpr, parent, POTernary, PSRight, null, writer);
+				var eText = printExprWithParent(elseExpr, parent, POTernary, PSRight, null, writer);
+				cText + " ? " + tText + " : " + eText;
+			case ECast(inner, targetType, _):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POCast);
+				printExprWithParent(inner, parent, POCast, PSLeft, null, writer)
+					+ " as " + TsPrinterType.printType(targetType);
+			case ELambda(params, retType, body):
+				printLambda(params, retType, body, writer);
+			case EBlockExpr(stmts, tail):
+				printBlockExpr(stmts, tail, writer);
+			case EExt(ext):
+				printExt(ext, writer);
+		};
+	}
+
+	static function printLit(lit:TLit):String {
+		return switch (lit) {
+			case TLInt(value, bits, _):
+				bits == 64 ? value + "n" : value;
+			case TLFloat(canonicalText, _):
+				canonicalText;
+			case TLBool(value):
+				value ? "true" : "false";
+			case TLString(value):
+				quoteString(value);
+			case TLChar(codePoint):
+				Std.string(codePoint);
+			case TLNull:
+				"null";
+		};
+	}
+
+	static function unOpText(op:TUnOp):String {
+		return switch (op) {
+			case TUNeg: "-";
+			case TUNot: "!";
+			case TUBitNot: "~";
+			case TUPlus: "+";
+		};
+	}
+
+	static function printCall(
+		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
+		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:Null<SourceWriter>
+	):String {
+		var argsText = joinExprs(args, writer);
+		var postParent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+		return switch (target) {
+			case TCTFreeFunc(name, moduleName):
+				if (moduleName != null && moduleName != "") {
+					moduleName + "." + name + "(" + argsText + ")";
+				} else {
+					name + "(" + argsText + ")";
+				}
+			case TCTMethod(recv, name):
+				printExprWithParent(recv, postParent, POPostfix, PSReceiver, null, writer)
+					+ "." + name + "(" + argsText + ")";
+			case TCTStaticMethod(typeName, name):
+				typeName + "." + name + "(" + argsText + ")";
+			case TCTClosure(callee):
+				printExprWithParent(callee, postParent, POPostfix, PSCallee, null, writer)
+					+ "(" + argsText + ")";
+			case TCTNew(typeName, typeArgs):
+				var tArgs = "";
+				if (typeArgs.length > 0) {
+					var parts:Array<String> = [];
+					var i = 0;
+					while (i < typeArgs.length) {
+						parts.push(TsPrinterType.printType(typeArgs[i]));
+						i = i + 1;
+					}
+					tArgs = "<" + parts.join(", ") + ">";
+				}
+				"new " + typeName + tArgs + "(" + argsText + ")";
+		};
+	}
+
+	static function printRecordFields(
+		fields:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>}>,
+		writer:Null<SourceWriter>
+	):String {
+		if (fields.length == 0) {
+			return "{}";
+		}
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			parts.push(f.name + ": " + printExprInner(f.value, writer));
+			i = i + 1;
+		}
+		return "{ " + parts.join(", ") + " }";
+	}
+
+	static function printLambda(
+		params:Array<TParam<TsTyExt>>,
+		retType:TType<TsTyExt>,
+		body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt>,
+		writer:Null<SourceWriter>
+	):String {
+		var pParts:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			var p = params[i];
+			var opt = p.isOptional ? "?" : "";
+			pParts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+			i = i + 1;
+		}
+		var header = "(" + pParts.join(", ") + "): " + TsPrinterType.printType(retType) + " => ";
+		return switch (body) {
+			case TLBExpr(bodyExpr):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POClosureOrBlock);
+				header + printExprWithParent(bodyExpr, parent, POClosureOrBlock, PSLambdaBody, null, writer);
+			case TLBBlock(stmts):
+				var blockWriter = new SourceWriter();
+				blockWriter.writeln("{");
+				blockWriter.indent();
+				TsPrinterStmt.printStmts(stmts, blockWriter);
+				blockWriter.dedent();
+				blockWriter.write("}");
+				propagateHelpers(blockWriter, writer);
+				header + blockWriter.finish();
+		};
+	}
+
+	static function printBlockExpr(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		tail:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:Null<SourceWriter>
+	):String {
+		var blockWriter = new SourceWriter();
+		blockWriter.writeln("(() => {");
+		blockWriter.indent();
+		TsPrinterStmt.printStmts(stmts, blockWriter);
+		if (tail != null) {
+			blockWriter.writeln("return " + printExprInner(tail, blockWriter) + ";");
+		}
+		blockWriter.dedent();
+		blockWriter.write("})()");
+		propagateHelpers(blockWriter, writer);
+		return blockWriter.finish();
+	}
+
+	static function printExt(
+		ext:TsExprExt,
+		writer:Null<SourceWriter>
+	):String {
+		return switch (ext) {
+			case TENonNullAssert(inner):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				printExprWithParent(inner, parent, POPostfix, PSReceiver, null, writer) + "!";
+			case TETypeof(inner):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POUnary);
+				"typeof " + printExprWithParent(inner, parent, POUnary, PSOperand, null, writer);
+			case TEInlineObjectLit(fields):
+				if (fields.length == 0) {
+					"{}";
+				} else {
+					var parts:Array<String> = [];
+					var i = 0;
+					while (i < fields.length) {
+						var f = fields[i];
+						if (f.isShorthand) {
+							parts.push(f.name);
+						} else {
+							parts.push(f.name + ": " + printExprInner(f.value, writer));
+						}
+						i = i + 1;
+					}
+					"{ " + parts.join(", ") + " }";
+				}
+			case TERuntimeHelperCall(helperKey, args):
+				if (writer != null) {
+					writer.requireHelper(helperKey);
+				}
+				helperKey + "(" + joinExprs(args, writer) + ")";
+			case TEOptionalChain(recv, member):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "?." + member;
+			case TENullishCoalesce(left, right):
+				var parent = PrecedenceTable.lookup(TTTypeScript, PONullCoalesce);
+				var leftText = printExprWithParent(left, parent, PONullCoalesce, PSLeft, null, writer);
+				var rightText = printExprWithParent(right, parent, PONullCoalesce, PSRight, null, writer);
+				leftText + " ?? " + rightText;
+			case TEStrictEq(left, right, negated):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POEquality);
+				var opStr = negated ? " !== " : " === ";
+				var leftText = printExprWithParent(left, parent, POEquality, PSLeft, null, writer);
+				var rightText = printExprWithParent(right, parent, POEquality, PSRight, null, writer);
+				leftText + opStr + rightText;
+			case TETemplateLit(parts, exprs):
+				var out = "`";
+				var i = 0;
+				while (i < parts.length) {
+					out = out + escapeTemplatePart(parts[i]);
+					if (i < exprs.length) {
+						out = out + "${" + printExprInner(exprs[i], writer) + "}";
+					}
+					i = i + 1;
+				}
+				out + "`";
+			case TEMathFround(inner):
+				"Math.fround(" + printExprInner(inner, writer) + ")";
+		};
+	}
+
+	static function joinExprs(
+		exprs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:Null<SourceWriter>
+	):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < exprs.length) {
+			parts.push(printExprInner(exprs[i], writer));
+			i = i + 1;
+		}
+		return parts.join(", ");
+	}
+
+	static function escapeTemplatePart(part:String):String {
+		var out = "";
+		var i = 0;
+		while (i < part.length) {
+			var ch = part.charAt(i);
+			if (ch == "\\") {
+				out = out + "\\\\";
+			} else if (ch == "`") {
+				out = out + "\\`";
+			} else if (ch == "$" && i + 1 < part.length && part.charAt(i + 1) == "{") {
+				out = out + "\\$";
+			} else {
+				out = out + ch;
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function exprPrecOp(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):PrecOp {
+		return switch (expr.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EArrayLit(_) | ETupleLit(_) | ERecordLit(_, _):
+				POAtomic;
+			case EField(_, _) | EIndex(_, _) | ECall(_, _):
+				POPostfix;
+			case EUnary(_, _):
+				POUnary;
+			case EBinary(op, _, _):
+				PrecedenceTable.binOpToPrecOp(op);
+			case ECond(_, _, _):
+				POTernary;
+			case ECast(_, _, _):
+				POCast;
+			case ELambda(_, _, _) | EBlockExpr(_, _):
+				POClosureOrBlock;
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(_) | TEOptionalChain(_, _) | TERuntimeHelperCall(_, _) | TEMathFround(_):
+						POPostfix;
+					case TETypeof(_):
+						POUnary;
+					case TEInlineObjectLit(_) | TETemplateLit(_, _):
+						POAtomic;
+					case TENullishCoalesce(_, _):
+						PONullCoalesce;
+					case TEStrictEq(_, _, _):
+						POEquality;
+				};
+		};
+	}
+
+	static function exprUnOp(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<TUnOp> {
+		return switch (expr.kind) {
+			case EUnary(op, _): op;
+			case _: null;
+		};
+	}
+
+	static function isClosureOrBlockExpr(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (expr.kind) {
+			case ELambda(_, _, _) | EBlockExpr(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function isObjectLitExpr(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (expr.kind) {
+			case ERecordLit(_, _): true;
+			case EExt(TEInlineObjectLit(_)): true;
+			case _: false;
+		};
+	}
+
+	static function propagateHelpers(from:SourceWriter, to:Null<SourceWriter>):Void {
+		if (to == null) {
+			return;
+		}
+		var helpers = from.sortedHelpers();
+		var i = 0;
+		while (i < helpers.length) {
+			to.requireHelper(helpers[i]);
+			i = i + 1;
+		}
+		var imports = from.sortedImports();
+		var j = 0;
+		while (j < imports.length) {
+			to.requireImport(imports[j]);
+			j = j + 1;
+		}
+	}
+}

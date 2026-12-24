@@ -1,0 +1,577 @@
+package brbr.targets.kotlin.ast;
+
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.kotlin.ast.KotlinExt;
+import brbr.targets.kotlin.ast.KotlinPrinterExpr;
+import brbr.targets.kotlin.ast.KotlinPrinterStmt;
+import brbr.targets.kotlin.ast.KotlinPrinterType;
+
+class KotlinPrinterDecl {
+	public static function printFile(file:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>):String {
+		var w = new SourceWriter("    ");
+		for (c in file.headerComments) {
+			w.writeln("// " + c);
+		}
+		if (file.headerComments.length > 0) {
+			w.newline();
+		}
+		for (imp in file.imports) {
+			w.requireImport(imp);
+		}
+		var hasTestSuite = false;
+		for (d in file.decls) {
+			switch (d) {
+				case DTestSuite(_, _, _, cases, _):
+					if (cases.length > 0) {
+						hasTestSuite = true;
+					}
+				case _:
+			}
+		}
+		if (hasTestSuite) {
+			w.requireImport({
+				kind: TIKNamed([{name: "Test", alias: null}]),
+				canonicalPath: "kotlin.test",
+				sortKey: "kotlin.test",
+				isTestOnly: true
+			});
+		}
+		var packageHeader = extractPackageHeader(file.decls);
+		if (packageHeader != null) {
+			w.writeln("package " + packageHeader);
+			w.newline();
+		}
+		var sortedImps = w.sortedImports();
+		for (imp in sortedImps) {
+			printImport(w, imp);
+		}
+		if (sortedImps.length > 0) {
+			w.newline();
+		}
+		var first = true;
+		for (d in file.decls) {
+			switch (d) {
+				case DExt(KDPackageHeader(_)):
+				case _:
+					if (!first) {
+						w.newline();
+					}
+					printDecl(w, d);
+					first = false;
+			}
+		}
+		return w.finish();
+	}
+
+	public static function printTypeParamsHeader(params:Array<TTypeParam<KotlinTyExt>>):String {
+		if (params.length == 0) {
+			return "";
+		}
+		var parts:Array<String> = [];
+		for (p in params) {
+			if (p.bounds.length == 1) {
+				parts.push(p.name + " : " + KotlinPrinterType.printType(p.bounds[0]));
+			} else {
+				parts.push(p.name);
+			}
+		}
+		return "<" + parts.join(", ") + ">";
+	}
+
+	public static function printWhereClause(params:Array<TTypeParam<KotlinTyExt>>):String {
+		var clauses:Array<String> = [];
+		for (p in params) {
+			if (p.bounds.length > 1) {
+				for (b in p.bounds) {
+					clauses.push(p.name + " : " + KotlinPrinterType.printType(b));
+				}
+			}
+		}
+		if (clauses.length == 0) {
+			return "";
+		}
+		return "where " + clauses.join(", ");
+	}
+
+	public static function printDecl(w:SourceWriter, decl:TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Void {
+		switch (decl) {
+			case DClass(s):
+				printStructDecl(w, s, s.isDataClass);
+			case DInterface(i):
+				printInterfaceDecl(w, i);
+			case DEnum(e):
+				printEnumDecl(w, e);
+			case DFunc(fn):
+				printFunc(w, fn, false);
+			case DConst(field):
+				printField(w, field, true);
+			case DTypeAlias(name, vis, typeParams, target, _):
+				var vStr = printVisibility(vis);
+				var tpStr = printTypeParamsHeader(typeParams);
+				var prefix = vStr.length > 0 ? vStr + " " : "";
+				w.writeln(prefix + "typealias " + name + tpStr + " = " + KotlinPrinterType.printType(target));
+			case DTestSuite(name, helpers, staticHelpers, cases, _):
+				printTestSuite(w, name, helpers, staticHelpers, cases);
+			case DExt(ext):
+				printExtDecl(w, ext);
+		}
+	}
+
+	static function extractPackageHeader(decls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Null<String> {
+		for (d in decls) {
+			switch (d) {
+				case DExt(KDPackageHeader(packName)):
+					return packName;
+				case _:
+			}
+		}
+		return null;
+	}
+
+	static function printImport(w:SourceWriter, imp:TImport):Void {
+		switch (imp.kind) {
+			case TIKModule:
+				w.writeln("import " + imp.canonicalPath);
+			case TIKNamed(names):
+				for (item in names) {
+					if (item.alias != null && item.alias.length > 0) {
+						w.writeln("import " + imp.canonicalPath + "." + item.name + " as " + item.alias);
+					} else {
+						w.writeln("import " + imp.canonicalPath + "." + item.name);
+					}
+				}
+			case TIKWildcard(_):
+				w.writeln("import " + imp.canonicalPath + ".*");
+			case TIKTypeOnly(names):
+				for (item in names) {
+					if (item.alias != null && item.alias.length > 0) {
+						w.writeln("import " + imp.canonicalPath + "." + item.name + " as " + item.alias);
+					} else {
+						w.writeln("import " + imp.canonicalPath + "." + item.name);
+					}
+				}
+			case TIKPrefixed(alias):
+				w.writeln("import " + imp.canonicalPath + " as " + alias);
+			case TIKRuntimeHelper(_) | TIKHostEdge(_) | TIKPart(_) | TIKPartOf(_):
+		}
+	}
+
+	static function printVisibility(vis:TVisibility):String {
+		return switch (vis) {
+			case TVPublic: "";
+			case TVPrivate: "private";
+			case TVInternal: "internal";
+			case TVPackage: "internal";
+		};
+	}
+
+	static function printStructDecl(w:SourceWriter, s:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, isDataClass:Bool):Void {
+		var vis = printVisibility(s.visibility);
+		var mods:Array<String> = [];
+		if (vis.length > 0) {
+			mods.push(vis);
+		}
+		if (!s.isFinal && !isDataClass) {
+			mods.push("open");
+		}
+		if (isDataClass) {
+			mods.push("data");
+		}
+		mods.push("class");
+		var header = mods.join(" ") + " " + s.name + printTypeParamsHeader(s.typeParams);
+		var bodyFields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+		if (s.ctor != null) {
+			header += "(" + formatParams(s.ctor.params) + ")";
+			bodyFields = s.fields;
+		} else if (isDataClass && s.fields.length > 0) {
+			var ctorParts:Array<String> = [];
+			for (f in s.fields) {
+				var kw = f.mutability == TMVar ? "var" : "val";
+				var fInit = f.init != null ? " = " + KotlinPrinterExpr.printExprRoot(f.init) : "";
+				ctorParts.push(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty) + fInit);
+			}
+			header += "(" + ctorParts.join(", ") + ")";
+		} else {
+			var ctorParts:Array<String> = [];
+			for (f in s.fields) {
+				if (!f.isStatic && f.init == null) {
+					var kw = f.mutability == TMVar ? "var" : "val";
+					ctorParts.push(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty));
+				} else {
+					bodyFields.push(f);
+				}
+			}
+			if (ctorParts.length > 0) {
+				header += "(" + ctorParts.join(", ") + ")";
+			}
+		}
+		var supers:Array<String> = [];
+		if (s.superType != null) {
+			supers.push(KotlinPrinterType.printType(s.superType));
+		}
+		for (iface in s.interfaces) {
+			supers.push(KotlinPrinterType.printType(iface));
+		}
+		if (supers.length > 0) {
+			header += " : " + supers.join(", ");
+		}
+		var whereStr = printWhereClause(s.typeParams);
+		if (whereStr.length > 0) {
+			header += " " + whereStr;
+		}
+		var hasBody = bodyFields.length > 0 || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
+		if (!hasBody) {
+			w.writeln(header);
+			return;
+		}
+		w.writeln(header + " {");
+		w.withIndent(function() {
+			for (f in bodyFields) {
+				printField(w, f, false);
+			}
+			for (m in s.methods) {
+				printFunc(w, m, false);
+			}
+			if (s.statics.length > 0 || s.staticMethods.length > 0) {
+				printCompanionObject(w, s.statics, s.staticMethods);
+			}
+		});
+		w.writeln("}");
+	}
+
+	static function printInterfaceDecl(w:SourceWriter, i:TInterfaceDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Void {
+		var vis = printVisibility(i.visibility);
+		var prefix = vis.length > 0 ? vis + " " : "";
+		var header = prefix + "interface " + i.name + printTypeParamsHeader(i.typeParams);
+		if (i.superInterfaces.length > 0) {
+			var supers:Array<String> = [];
+			for (si in i.superInterfaces) {
+				supers.push(KotlinPrinterType.printType(si));
+			}
+			header += " : " + supers.join(", ");
+		}
+		var whereStr = printWhereClause(i.typeParams);
+		if (whereStr.length > 0) {
+			header += " " + whereStr;
+		}
+		if (i.fields.length == 0 && i.methods.length == 0) {
+			w.writeln(header);
+			return;
+		}
+		w.writeln(header + " {");
+		w.withIndent(function() {
+			for (f in i.fields) {
+				var kw = f.isReadOnly ? "val" : "var";
+				w.writeln(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty));
+			}
+			for (m in i.methods) {
+				printFunc(w, m, false);
+			}
+		});
+		w.writeln("}");
+	}
+
+	static function printEnumDecl(w:SourceWriter, e:TEnumDecl<KotlinTyExt>):Void {
+		var vis = printVisibility(e.visibility);
+		var prefix = vis.length > 0 ? vis + " " : "";
+		if (e.isSealed) {
+			var header = prefix + "sealed class " + e.name + printTypeParamsHeader(e.typeParams);
+			var whereStr = printWhereClause(e.typeParams);
+			if (whereStr.length > 0) {
+				header += " " + whereStr;
+			}
+			w.writeln(header + " {");
+			w.withIndent(function() {
+				for (v in e.variants) {
+					if (v.fields.length == 0) {
+						w.writeln("data object " + v.name + " : " + e.name + (e.typeParams.length > 0 ? "<" + repeatNothing(e.typeParams.length) + ">" : "") + "()");
+					} else {
+						var fParts:Array<String> = [];
+						for (f in v.fields) {
+							fParts.push("val " + f.name + ": " + KotlinPrinterType.printType(f.ty));
+						}
+						w.writeln("data class " + v.name + "(" + fParts.join(", ") + ") : " + e.name + printTypeParamsUse(e.typeParams) + "()");
+					}
+				}
+			});
+			w.writeln("}");
+		} else {
+			w.writeln(prefix + "enum class " + e.name + " {");
+			w.withIndent(function() {
+				var i = 0;
+				while (i < e.variants.length) {
+					var v = e.variants[i];
+					var suffix = i + 1 < e.variants.length ? "," : "";
+					w.writeln(v.name + suffix);
+					i++;
+				}
+			});
+			w.writeln("}");
+		}
+	}
+
+	static function repeatNothing(count:Int):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < count) {
+			parts.push("Nothing");
+			i++;
+		}
+		return parts.join(", ");
+	}
+
+	static function printTypeParamsUse(params:Array<TTypeParam<KotlinTyExt>>):String {
+		if (params.length == 0) {
+			return "";
+		}
+		var names:Array<String> = [];
+		for (p in params) {
+			names.push(p.name);
+		}
+		return "<" + names.join(", ") + ">";
+	}
+
+	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {
+		var vis = printVisibility(field.visibility);
+		var mods:Array<String> = [];
+		if (vis.length > 0) {
+			mods.push(vis);
+		}
+		var kw = switch (field.mutability) {
+			case TMVar: "var";
+			case TMConst: allowConst ? "const val" : "val";
+			case TMLet | TMFinal: "val";
+		};
+		mods.push(kw);
+		var initPart = field.init != null ? " = " + KotlinPrinterExpr.printExprRoot(field.init) : "";
+		w.writeln(mods.join(" ") + " " + field.name + ": " + KotlinPrinterType.printType(field.ty) + initPart);
+	}
+
+	static function printFunc(w:SourceWriter, fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, forcePrivate:Bool):Void {
+		var vis = forcePrivate ? "private" : printVisibility(fn.visibility);
+		var mods:Array<String> = [];
+		if (vis.length > 0) {
+			mods.push(vis);
+		}
+		if (fn.isOverride) {
+			mods.push("override");
+		}
+		if (fn.isAsync) {
+			mods.push("suspend");
+		}
+		mods.push("fun");
+		var tpStr = printTypeParamsHeader(fn.typeParams);
+		var header = mods.join(" ");
+		if (tpStr.length > 0) {
+			header += " " + tpStr;
+		}
+		header += " " + fn.name + "(" + formatParams(fn.params) + "): " + KotlinPrinterType.printType(fn.retType);
+		var whereStr = printWhereClause(fn.typeParams);
+		if (whereStr.length > 0) {
+			header += " " + whereStr;
+		}
+		var body = fn.body;
+		if (body == null) {
+			w.writeln(header);
+			return;
+		}
+		w.writeln(header + " {");
+		w.withIndent(function() {
+			KotlinPrinterStmt.printStmts(w, body);
+		});
+		w.writeln("}");
+	}
+
+	static function formatParams(params:Array<TParam<KotlinTyExt>>):String {
+		var parts:Array<String> = [];
+		for (p in params) {
+			parts.push(p.name + ": " + KotlinPrinterType.printType(p.ty));
+		}
+		return parts.join(", ");
+	}
+
+	static function printCompanionObject(
+		w:SourceWriter,
+		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		methods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Void {
+		w.writeln("companion object {");
+		w.withIndent(function() {
+			for (f in fields) {
+				printField(w, f, f.mutability == TMConst);
+			}
+			for (m in methods) {
+				printFunc(w, m, false);
+			}
+		});
+		w.writeln("}");
+	}
+
+	static function printTestSuite(
+		w:SourceWriter,
+		name:String,
+		helpers:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		staticHelpers:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		cases:Array<TTestCase<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Void {
+		w.writeln("class " + name + " {");
+		w.withIndent(function() {
+			if (staticHelpers.length > 0) {
+				printCompanionObject(w, [], staticHelpers);
+			}
+			for (h in helpers) {
+				printFunc(w, h, true);
+			}
+			for (c in cases) {
+				w.writeln("@Test");
+				w.writeln("fun " + c.name + "() {");
+				w.withIndent(function() {
+					if (c.returnsResult) {
+						w.writeln("val __res = run {");
+						w.withIndent(function() {
+							KotlinPrinterStmt.printStmts(w, c.body);
+						});
+						w.writeln("}");
+						w.writeln("if (__res is BoringResult.Err) {");
+						w.withIndent(function() {
+							w.writeln("throw __res.error");
+						});
+						w.writeln("}");
+					} else {
+						KotlinPrinterStmt.printStmts(w, c.body);
+					}
+				});
+				w.writeln("}");
+			}
+		});
+		w.writeln("}");
+	}
+
+	static function printExtDecl(w:SourceWriter, ext:KotlinDeclExt):Void {
+		switch (ext) {
+			case KDDataClass(decl):
+				printStructDecl(w, decl, true);
+			case KDSealedInterface(name, typeParams, members):
+				var header = "sealed interface " + name + printTypeParamsHeader(typeParams);
+				var whereStr = printWhereClause(typeParams);
+				if (whereStr.length > 0) {
+					header += " " + whereStr;
+				}
+				w.writeln(header + " {");
+				w.withIndent(function() {
+					for (m in members) {
+						printDecl(w, m);
+					}
+				});
+				w.writeln("}");
+			case KDSealedClass(name, typeParams, members):
+				var header = "sealed class " + name + printTypeParamsHeader(typeParams);
+				var whereStr = printWhereClause(typeParams);
+				if (whereStr.length > 0) {
+					header += " " + whereStr;
+				}
+				w.writeln(header + " {");
+				w.withIndent(function() {
+					for (m in members) {
+						printDecl(w, m);
+					}
+				});
+				w.writeln("}");
+			case KDCompanionObject(fields, methods):
+				printCompanionObject(w, fields, methods);
+			case KDObjectDecl(name, fields, methods):
+				w.writeln("object " + name + " {");
+				w.withIndent(function() {
+					for (f in fields) {
+						printField(w, f, f.mutability == TMConst);
+					}
+					for (m in methods) {
+						printFunc(w, m, false);
+					}
+				});
+				w.writeln("}");
+			case KDAnnotation(name, args, inner):
+				var argStr = args.length > 0 ? "(" + args.join(", ") + ")" : "";
+				w.writeln("@" + name + argStr);
+				printDecl(w, inner);
+			case KDPackageHeader(packName):
+				w.writeln("package " + packName);
+			case KDInternalAccessGrant(targetSymbol, inner):
+				w.writeln("// internal access grant: " + targetSymbol);
+				printDecl(w, widenToInternal(inner));
+		}
+	}
+
+	static function widenToInternal(decl:TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (decl) {
+			case DClass(s):
+				DClass({
+					fullName: s.fullName,
+					name: s.name,
+					visibility: TVInternal,
+					isValueType: s.isValueType,
+					isDataClass: s.isDataClass,
+					isFinal: s.isFinal,
+					typeParams: s.typeParams,
+					superType: s.superType,
+					interfaces: s.interfaces,
+					ctor: s.ctor,
+					fields: s.fields,
+					methods: s.methods,
+					statics: s.statics,
+					staticMethods: s.staticMethods,
+					span: s.span
+				});
+			case DInterface(i):
+				DInterface({
+					fullName: i.fullName,
+					name: i.name,
+					visibility: TVInternal,
+					typeParams: i.typeParams,
+					superInterfaces: i.superInterfaces,
+					fields: i.fields,
+					methods: i.methods,
+					span: i.span
+				});
+			case DEnum(e):
+				DEnum({
+					fullName: e.fullName,
+					name: e.name,
+					visibility: TVInternal,
+					typeParams: e.typeParams,
+					variants: e.variants,
+					isSealed: e.isSealed,
+					isIndirect: e.isIndirect,
+					span: e.span
+				});
+			case DFunc(fn):
+				DFunc({
+					name: fn.name,
+					visibility: TVInternal,
+					typeParams: fn.typeParams,
+					params: fn.params,
+					retType: fn.retType,
+					body: fn.body,
+					isStatic: fn.isStatic,
+					isAsync: fn.isAsync,
+					isOverride: fn.isOverride,
+					span: fn.span
+				});
+			case DConst(f):
+				DConst({
+					name: f.name,
+					ty: f.ty,
+					visibility: TVInternal,
+					mutability: f.mutability,
+					isStatic: f.isStatic,
+					init: f.init,
+					span: f.span
+				});
+			case DTypeAlias(name, _, typeParams, target, span):
+				DTypeAlias(name, TVInternal, typeParams, target, span);
+			case DTestSuite(_, _, _, _, _) | DExt(_):
+				decl;
+		};
+	}
+}

@@ -1,0 +1,420 @@
+package brbr.targets.dart.ast;
+
+import brbr.printer.PrecedenceTable;
+import brbr.printer.PrecedenceTable.PrecEntry;
+import brbr.printer.PrecedenceTable.PrecOp;
+import brbr.printer.PrecedenceTable.PrintSide;
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.dart.ast.DartExt;
+
+class DartPrinterExpr {
+	public static function printExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		?parentPrec:PrecEntry,
+		?parentOp:Null<PrecOp>,
+		?side:PrintSide,
+		?parentUnOp:Null<TUnOp>
+	):String {
+		var rendered = renderExpr(e);
+		if (parentPrec == null || side == null) {
+			return rendered;
+		}
+		var childOp = exprPrecOp(e);
+		var childPrec = PrecedenceTable.lookup(TTDart, childOp);
+		var childIsClosureOrBlock = isClosureOrBlock(e);
+		var childUnOp = extractUnOp(e);
+		var wrap = PrecedenceTable.needsParens(
+			TTDart,
+			parentPrec,
+			parentOp,
+			childPrec,
+			childOp,
+			side,
+			childIsClosureOrBlock,
+			false,
+			false,
+			parentUnOp,
+			childUnOp
+		);
+		return wrap ? "(" + rendered + ")" : rendered;
+	}
+
+	public static function exprPrecOp(e:TExpr<DartStmtExt, DartExprExt, DartTyExt>):PrecOp {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_) | EArrayLit(_) | ETupleLit(_) | ERecordLit(_):
+				POAtomic;
+			case EField(_, _) | EIndex(_, _) | ECall(_, _):
+				POPostfix;
+			case EUnary(_, _):
+				POUnary;
+			case EBinary(op, _, _):
+				PrecedenceTable.binOpToPrecOp(op);
+			case ECond(_, _, _):
+				POTernary;
+			case ECast(_, _, _):
+				POCast;
+			case ELambda(_, _, _) | EBlockExpr(_, _):
+				POClosureOrBlock;
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(_) | DEConditionalAccess(_, _):
+						POPostfix;
+					case DEIsCheck(_, _, _):
+						POTypeCheck;
+					case DEIfNull(_, _):
+						PONullCoalesce;
+					case DECascade(_, _):
+						POAssign;
+					case DEPrefixedRef(_, _):
+						POAtomic;
+					case DEConstLit(_):
+						POUnary;
+					case DESwitchExpr(_, _):
+						POClosureOrBlock;
+				};
+		};
+	}
+
+	public static function printLit(lit:TLit):String {
+		return switch (lit) {
+			case TLInt(value, _, _):
+				value;
+			case TLFloat(canonicalText, _):
+				canonicalText;
+			case TLBool(value):
+				value ? "true" : "false";
+			case TLString(value):
+				"\"" + escapeDartString(value) + "\"";
+			case TLChar(codePoint):
+				Std.string(codePoint);
+			case TLNull:
+				"null";
+		};
+	}
+
+	public static function escapeDartString(s:String):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < s.length) {
+			var code = s.charCodeAt(i);
+			if (code == 92) {
+				buf.add("\\\\");
+			} else if (code == 34) {
+				buf.add("\\\"");
+			} else if (code == 36) {
+				buf.add("\\$");
+			} else if (code == 10) {
+				buf.add("\\n");
+			} else if (code == 13) {
+				buf.add("\\r");
+			} else if (code == 9) {
+				buf.add("\\t");
+			} else {
+				buf.addChar(code);
+			}
+			i++;
+		}
+		return buf.toString();
+	}
+
+	public static function printPattern(pat:TDartPattern):String {
+		return switch (pat) {
+			case DPWildcard:
+				"_";
+			case DPBind(name, isFinal):
+				(isFinal ? "final " : "var ") + name;
+			case DPLit(lit):
+				printLit(lit);
+			case DPObject(prefix, typeName, fields):
+				var head = prefix != null && prefix != "" ? prefix + "." + typeName : typeName;
+				var parts = new Array<String>();
+				for (field in fields) {
+					parts.push(field.name + ": " + printPattern(field.pattern));
+				}
+				head + "(" + joinStrings(parts, ", ") + ")";
+			case DPOr(patterns):
+				var parts = new Array<String>();
+				for (sub in patterns) {
+					parts.push(printPattern(sub));
+				}
+				joinStrings(parts, " || ");
+		};
+	}
+
+	public static function printCorePattern(pat:TPattern<DartStmtExt, DartExprExt, DartTyExt>):String {
+		return switch (pat) {
+			case PWildcard:
+				"_";
+			case PBind(name, isMutable):
+				(isMutable ? "var " : "final ") + name;
+			case PLit(expr):
+				printExpr(expr);
+			case PEnum(enumName, variantName, args):
+				var head = enumName != "" ? enumName + "." + variantName : variantName;
+				if (args.length == 0) {
+					head;
+				} else {
+					var parts = new Array<String>();
+					for (arg in args) {
+						parts.push(printCorePattern(arg));
+					}
+					head + "(" + joinStrings(parts, ", ") + ")";
+				}
+			case PRecord(fields):
+				var parts = new Array<String>();
+				for (field in fields) {
+					parts.push(field.name + ": " + printCorePattern(field.pattern));
+				}
+				"(" + joinStrings(parts, ", ") + ")";
+			case POr(patterns):
+				var parts = new Array<String>();
+				for (sub in patterns) {
+					parts.push(printCorePattern(sub));
+				}
+				joinStrings(parts, " || ");
+		};
+	}
+
+	public static function printCallTarget(target:TCallTarget<DartStmtExt, DartExprExt, DartTyExt>):String {
+		var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+		return switch (target) {
+			case TCTFreeFunc(name, moduleName):
+				moduleName != null && moduleName != "" ? moduleName + "." + name : name;
+			case TCTMethod(recv, name):
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver) + "." + name;
+			case TCTStaticMethod(typeName, name):
+				typeName + "." + name;
+			case TCTClosure(callee):
+				printExpr(callee, postfixPrec, POPostfix, PSCallee);
+			case TCTNew(typeName, typeArgs):
+				if (typeArgs.length == 0) {
+					typeName;
+				} else {
+					var args = new Array<String>();
+					for (arg in typeArgs) {
+						args.push(DartPrinterType.printType(arg));
+					}
+					typeName + "<" + joinStrings(args, ", ") + ">";
+				}
+		};
+	}
+
+	public static function printBinOp(op:TBinOp):String {
+		return switch (op) {
+			case TBAdd: "+";
+			case TBSub: "-";
+			case TBMul: "*";
+			case TBDiv: "/";
+			case TBMod: "%";
+			case TBEq: "==";
+			case TBNotEq: "!=";
+			case TBLt: "<";
+			case TBLtEq: "<=";
+			case TBGt: ">";
+			case TBGtEq: ">=";
+			case TBBoolAnd: "&&";
+			case TBBoolOr: "||";
+			case TBBitAnd: "&";
+			case TBBitOr: "|";
+			case TBBitXor: "^";
+			case TBShl: "<<";
+			case TBShr: ">>";
+			case TBUShr: ">>>";
+		};
+	}
+
+	public static function printUnOp(op:TUnOp):String {
+		return switch (op) {
+			case TUNeg: "-";
+			case TUNot: "!";
+			case TUBitNot: "~";
+			case TUPlus: "+";
+		};
+	}
+
+	static function renderExpr(e:TExpr<DartStmtExt, DartExprExt, DartTyExt>):String {
+		return switch (e.kind) {
+			case ELit(lit):
+				printLit(lit);
+			case EIdent(name):
+				name;
+			case EQualifiedIdent(qualifier, name):
+				qualifier + "." + name;
+			case EField(recv, name):
+				var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver) + "." + name;
+			case EIndex(recv, index):
+				var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver) + "[" + printExpr(index) + "]";
+			case ECall(target, args):
+				var renderedArgs = new Array<String>();
+				for (arg in args) {
+					renderedArgs.push(printExpr(arg));
+				}
+				printCallTarget(target) + "(" + joinStrings(renderedArgs, ", ") + ")";
+			case EUnary(op, operand):
+				var unaryPrec = PrecedenceTable.lookup(TTDart, POUnary);
+				printUnOp(op) + printExpr(operand, unaryPrec, POUnary, PSOperand, op);
+			case EBinary(op, left, right):
+				var precOp = PrecedenceTable.binOpToPrecOp(op);
+				var prec = PrecedenceTable.lookup(TTDart, precOp);
+				printExpr(left, prec, precOp, PSLeft) + " " + printBinOp(op) + " " + printExpr(right, prec, precOp, PSRight);
+			case EArrayLit(elems):
+				var parts = new Array<String>();
+				for (elem in elems) {
+					parts.push(printExpr(elem));
+				}
+				"[" + joinStrings(parts, ", ") + "]";
+			case ETupleLit(elems):
+				if (elems.length == 0) {
+					"()";
+				} else if (elems.length == 1) {
+					"(" + printExpr(elems[0]) + ",)";
+				} else {
+					var parts = new Array<String>();
+					for (elem in elems) {
+						parts.push(printExpr(elem));
+					}
+					"(" + joinStrings(parts, ", ") + ")";
+				}
+			case ERecordLit(typeName, fields):
+				var parts = new Array<String>();
+				for (field in fields) {
+					parts.push(field.name + ": " + printExpr(field.value));
+				}
+				var head = typeName != null ? typeName : "";
+				head + "(" + joinStrings(parts, ", ") + ")";
+			case ECond(cond, thenExpr, elseExpr):
+				var ternPrec = PrecedenceTable.lookup(TTDart, POTernary);
+				printExpr(cond, ternPrec, POTernary, PSLeft)
+					+ " ? "
+					+ printExpr(thenExpr, ternPrec, POTernary, PSArg)
+					+ " : "
+					+ printExpr(elseExpr, ternPrec, POTernary, PSRight);
+			case ECast(expr, targetType, _):
+				var castPrec = PrecedenceTable.lookup(TTDart, POCast);
+				printExpr(expr, castPrec, POCast, PSLeft) + " as " + DartPrinterType.printType(targetType);
+			case ELambda(params, _retType, body):
+				printLambda(params, body);
+			case EBlockExpr(stmts, tail):
+				var w = new SourceWriter();
+				w.writeln("(() {");
+				w.indent();
+				DartPrinterStmt.printStmts(w, stmts);
+				if (tail != null) {
+					w.writeln("return " + printExpr(tail) + ";");
+				}
+				w.dedent();
+				w.write("})()");
+				w.finish();
+			case EExt(ext):
+				renderExt(ext);
+		};
+	}
+
+	static function renderExt(ext:DartExprExt):String {
+		return switch (ext) {
+			case DENullAssert(inner):
+				var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+				printExpr(inner, postfixPrec, POPostfix, PSReceiver) + "!";
+			case DEIsCheck(inner, target, negated):
+				var checkPrec = PrecedenceTable.lookup(TTDart, POTypeCheck);
+				var op = negated ? " is! " : " is ";
+				printExpr(inner, checkPrec, POTypeCheck, PSLeft) + op + DartPrinterType.printType(target);
+			case DEIfNull(left, right):
+				var coalescePrec = PrecedenceTable.lookup(TTDart, PONullCoalesce);
+				printExpr(left, coalescePrec, PONullCoalesce, PSLeft)
+					+ " ?? "
+					+ printExpr(right, coalescePrec, PONullCoalesce, PSRight);
+			case DEConditionalAccess(recv, member):
+				var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver) + "?." + member;
+			case DECascade(recv, ops):
+				var cascadePrec = PrecedenceTable.lookup(TTDart, POAssign);
+				var buf = new StringBuf();
+				buf.add(printExpr(recv, cascadePrec, POAssign, PSReceiver));
+				for (op in ops) {
+					buf.add(" ..");
+					buf.add(printExpr(op));
+				}
+				buf.toString();
+			case DEPrefixedRef(prefix, name):
+				prefix + "." + name;
+			case DEConstLit(inner):
+				var unaryPrec = PrecedenceTable.lookup(TTDart, POUnary);
+				"const " + printExpr(inner, unaryPrec, POUnary, PSOperand);
+			case DESwitchExpr(subject, arms):
+				var w = new SourceWriter();
+				w.writeln("switch (" + printExpr(subject) + ") {");
+				w.indent();
+				for (i in 0...arms.length) {
+					var arm = arms[i];
+					var comma = i + 1 < arms.length ? "," : "";
+					w.writeln(printPattern(arm.pattern) + " => " + printExpr(arm.value) + comma);
+				}
+				w.dedent();
+				w.write("}");
+				w.finish();
+		};
+	}
+
+	static function printLambda(
+		params:Array<TParam<DartTyExt>>,
+		body:TLambdaBody<DartStmtExt, DartExprExt, DartTyExt>
+	):String {
+		var paramParts = new Array<String>();
+		for (param in params) {
+			paramParts.push(DartPrinterType.printType(param.ty) + " " + param.name);
+		}
+		var header = "(" + joinStrings(paramParts, ", ") + ")";
+		return switch (body) {
+			case TLBExpr(expr):
+				var closurePrec = PrecedenceTable.lookup(TTDart, POClosureOrBlock);
+				header + " => " + printExpr(expr, closurePrec, POClosureOrBlock, PSLambdaBody);
+			case TLBBlock(stmts):
+				var w = new SourceWriter();
+				w.writeln(header + " {");
+				w.indent();
+				DartPrinterStmt.printStmts(w, stmts);
+				w.dedent();
+				w.write("}");
+				w.finish();
+		};
+	}
+
+	static function isClosureOrBlock(e:TExpr<DartStmtExt, DartExprExt, DartTyExt>):Bool {
+		return switch (e.kind) {
+			case ELambda(_, _, _) | EBlockExpr(_, _):
+				true;
+			case EExt(ext):
+				switch (ext) {
+					case DESwitchExpr(_, _): true;
+					case _: false;
+				};
+			case _:
+				false;
+		};
+	}
+
+	static function extractUnOp(e:TExpr<DartStmtExt, DartExprExt, DartTyExt>):Null<TUnOp> {
+		return switch (e.kind) {
+			case EUnary(op, _): op;
+			case _: null;
+		};
+	}
+
+	static function joinStrings(parts:Array<String>, sep:String):String {
+		if (parts.length == 0) {
+			return "";
+		}
+		var buf = new StringBuf();
+		for (i in 0...parts.length) {
+			if (i > 0) {
+				buf.add(sep);
+			}
+			buf.add(parts[i]);
+		}
+		return buf.toString();
+	}
+}

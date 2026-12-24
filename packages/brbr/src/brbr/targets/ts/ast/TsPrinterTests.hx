@@ -1,0 +1,416 @@
+package brbr.targets.ts.ast;
+
+import bir.IrTypes.FloatRole;
+import brbr.host.HostIo;
+import brbr.printer.SourceWriter;
+import brbr.tast.CoreAst;
+import brbr.targets.ts.ast.TsExt.TsDeclExt;
+import brbr.targets.ts.ast.TsExt.TsExprExt;
+import brbr.targets.ts.ast.TsExt.TsStmtExt;
+import brbr.targets.ts.ast.TsExt.TsTyExt;
+
+private class TsTestCounts {
+	public var passed:Int;
+
+	public function new() {
+		passed = 0;
+	}
+}
+
+/**
+ * Unit tests for TypeScript two-layer Target AST printers.
+ */
+class TsPrinterTests {
+	public static function main():Void {
+		var passed = runAll();
+		HostIo.printLine("TsPrinterTests: " + Std.string(passed) + " assertions passed.");
+	}
+
+	public static function runAll():Int {
+		var c = new TsTestCounts();
+		testTypes(c);
+		testPrecedence(c);
+		testExprExt(c);
+		testStmtExt(c);
+		testDeclExtAndFile(c);
+		return c.passed;
+	}
+
+	static function assertEq(c:TsTestCounts, actual:String, expected:String, label:String):Void {
+		if (actual != expected) {
+			throw "FAIL [" + label + "]: expected <" + expected + "> but got <" + actual + ">";
+		}
+		c.passed = c.passed + 1;
+	}
+
+	static function assertContains(c:TsTestCounts, haystack:String, needle:String, label:String):Void {
+		if (haystack.indexOf(needle) < 0) {
+			throw "FAIL [" + label + "]: expected output to contain <" + needle + "> in:\n" + haystack;
+		}
+		c.passed = c.passed + 1;
+	}
+
+	static function mkExpr(kind:TExprKind<TsStmtExt, TsExprExt, TsTyExt>):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return CoreAst.mkExpr(kind, TTyExt(TTUnknown), CoreAst.emptySpan());
+	}
+
+	static function ident(name:String):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return mkExpr(EIdent(name));
+	}
+
+	static function bin(op:TBinOp, left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return mkExpr(EBinary(op, left, right));
+	}
+
+	static function nullCoalesce(left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return mkExpr(EExt(TENullishCoalesce(left, right)));
+	}
+
+	static function asCast(inner:TExpr<TsStmtExt, TsExprExt, TsTyExt>, ty:TType<TsTyExt>):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return mkExpr(ECast(inner, ty, TCForceCast));
+	}
+
+	static function testTypes(c:TsTestCounts):Void {
+		var strTy:TType<TsTyExt> = CoreAst.stringType();
+		var numTy:TType<TsTyExt> = CoreAst.floatType(64, FloatRole.FRValue);
+		var bytesTy:TType<TsTyExt> = CoreAst.bytesType();
+
+		assertEq(c, TsPrinterType.printType(numTy), "number", "TTyFloat -> number");
+		assertEq(c, TsPrinterType.printType(bytesTy), "Uint8Array", "TSBytes -> Uint8Array");
+		assertEq(c, TsPrinterType.printType(CoreAst.int64Type()), "bigint", "TSInt64 -> bigint");
+		assertEq(c, TsPrinterType.printType(CoreAst.nullableType(strTy)), "string | null", "TTyNullable");
+		assertEq(c, 
+			TsPrinterType.printType(TTyArray(TTyExt(TTUnion([strTy, numTy])), true)),
+			"readonly (string | number)[]",
+			"readonly union array parens"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyArray(TTyFn([{name: "x", ty: numTy, isOptional: false}], strTy), false)),
+			"((x: number) => string)[]",
+			"fn array parens"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyTuple([strTy, numTy])),
+			"[string, number]",
+			"TTyTuple"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyResult(strTy, numTy)),
+			"BoringResult<string, number>",
+			"TTyResult"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyExt(TTUnion([strTy, numTy]))),
+			"string | number",
+			"TTUnion"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyExt(TTIntersection([strTy, numTy]))),
+			"string & number",
+			"TTIntersection"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyExt(TTLiteralStr("a\"b\nc"))),
+			"\"a\\\"b\\nc\"",
+			"TTLiteralStr escaping"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyExt(TTReadonly(CoreAst.namedType("m.Foo", "Foo", [numTy])))),
+			"Readonly<Foo<number>>",
+			"TTReadonly"
+		);
+		assertEq(c, 
+			TsPrinterType.printType(TTyExt(TTRecordType([
+				{name: "id", ty: strTy, isOptional: false, isReadOnly: true},
+				{name: "count", ty: numTy, isOptional: true, isReadOnly: false}
+			]))),
+			"{ readonly id: string; count?: number }",
+			"TTRecordType"
+		);
+		assertEq(c, TsPrinterType.printType(TTyExt(TTUnknown)), "unknown", "TTUnknown");
+		assertEq(c, TsPrinterType.printType(TTyExt(TTVoid)), "void", "TTVoid");
+		assertEq(c, 
+			TsPrinterType.printTypeParams([
+				{name: "T", bounds: [TTyExt(TTUnknown)]},
+				{name: "U", bounds: []}
+			]),
+			"<T extends unknown, U>",
+			"printTypeParams"
+		);
+	}
+
+	static function testPrecedence(c:TsTestCounts):Void {
+		var a = ident("a");
+		var b = ident("b");
+		var cExpr = ident("c");
+		var numTy:TType<TsTyExt> = CoreAst.floatType(64, FloatRole.FRValue);
+
+		// TS5076: mixing ?? with && or ||
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBBoolAnd, nullCoalesce(a, b), cExpr)),
+			"(a ?? b) && c",
+			"TS5076 (a ?? b) && c"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBBoolAnd, a, nullCoalesce(b, cExpr))),
+			"a && (b ?? c)",
+			"TS5076 a && (b ?? c)"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBBoolOr, nullCoalesce(a, b), cExpr)),
+			"(a ?? b) || c",
+			"TS5076 (a ?? b) || c"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBBoolOr, a, nullCoalesce(b, cExpr))),
+			"a || (b ?? c)",
+			"TS5076 a || (b ?? c)"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(nullCoalesce(bin(TBBoolAnd, a, b), cExpr)),
+			"(a && b) ?? c",
+			"TS5076 (a && b) ?? c"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(nullCoalesce(a, bin(TBBoolOr, b, cExpr))),
+			"a ?? (b || c)",
+			"TS5076 a ?? (b || c)"
+		);
+
+		// as cast (prec 8) vs + (prec 13) and * (prec 14)
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBAdd, a, asCast(b, numTy))),
+			"a + (b as number)",
+			"as inside add"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(asCast(bin(TBAdd, a, b), numTy)),
+			"a + b as number",
+			"add inside as"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(bin(TBMul, a, asCast(b, numTy))),
+			"a * (b as number)",
+			"as inside mul"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(asCast(bin(TBMul, a, b), numTy)),
+			"a * b as number",
+			"mul inside as"
+		);
+
+		// Object literal in expression-statement start and arrow body
+		var objExpr = mkExpr(EExt(TEInlineObjectLit([{name: "a", value: mkExpr(ELit(TLInt("1", 32, true))), isShorthand: false}])));
+		assertEq(c, 
+			TsPrinterExpr.printExprStmtStart(objExpr),
+			"({ a: 1 })",
+			"object lit at expr stmt start"
+		);
+		var recExpr = mkExpr(ERecordLit(null, [{name: "k", value: ident("v")}]));
+		var arrowExpr = mkExpr(ELambda([], TTyExt(TTUnknown), TLBExpr(recExpr)));
+		assertEq(c, 
+			TsPrinterExpr.printExpr(arrowExpr),
+			"(): unknown => ({ k: v })",
+			"record lit in arrow body"
+		);
+		var arrowInlineObj = mkExpr(ELambda([], TTyExt(TTUnknown), TLBExpr(objExpr)));
+		assertEq(c, 
+			TsPrinterExpr.printExpr(arrowInlineObj),
+			"(): unknown => ({ a: 1 })",
+			"inline object lit in arrow body"
+		);
+
+		// Unary token merge hazard
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EUnary(TUNeg, mkExpr(EUnary(TUNeg, ident("x")))))),
+			"-(-x)",
+			"nested unary neg"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EUnary(TUPlus, mkExpr(EUnary(TUPlus, ident("x")))))),
+			"+(+x)",
+			"nested unary plus"
+		);
+	}
+
+	static function testExprExt(c:TsTestCounts):Void {
+		var w = new SourceWriter();
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TENonNullAssert(ident("x"))))),
+			"x!",
+			"TENonNullAssert"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TETypeof(ident("x"))))),
+			"typeof x",
+			"TETypeof"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TEInlineObjectLit([
+				{name: "a", value: ident("a"), isShorthand: true},
+				{name: "b", value: mkExpr(ELit(TLInt("2", 32, true))), isShorthand: false}
+			])))),
+			"{ a, b: 2 }",
+			"TEInlineObjectLit"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TERuntimeHelperCall("boringSha256", [ident("bytes")]))), w),
+			"boringSha256(bytes)",
+			"TERuntimeHelperCall"
+		);
+		assertEq(c, w.sortedHelpers().join(","), "boringSha256", "requiredHelpers recorded");
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TEOptionalChain(ident("obj"), "prop")))),
+			"obj?.prop",
+			"TEOptionalChain"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TEStrictEq(ident("a"), ident("b"), false)))),
+			"a === b",
+			"TEStrictEq eq"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TEStrictEq(ident("a"), ident("b"), true)))),
+			"a !== b",
+			"TEStrictEq neq"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TETemplateLit(["hi ", "!"], [ident("name")])))),
+			"`hi ${name}!`",
+			"TETemplateLit"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(EExt(TEMathFround(mkExpr(ELit(TLFloat("1.5", 32))))))),
+			"Math.fround(1.5)",
+			"TEMathFround"
+		);
+		assertEq(c, 
+			TsPrinterExpr.printExpr(mkExpr(ELit(TLInt("42", 64, true)))),
+			"42n",
+			"64-bit int literal"
+		);
+	}
+
+	static function testStmtExt(c:TsTestCounts):Void {
+		var w = new SourceWriter();
+		var sp = CoreAst.emptySpan();
+		TsPrinterStmt.printStmt(SExt(TSConstDestruct(["x", "y"], ident("pair"))), w);
+		TsPrinterStmt.printStmt(
+			SExt(TSTaggedUnionSwitch(
+				ident("val"),
+				"tag",
+				[{tag: "Ok", body: [SReturn(ident("val"), sp)]}],
+				[SThrow(ident("val"), sp)]
+			)),
+			w
+		);
+		TsPrinterStmt.printStmt(SExt(TSForOf("item", ident("items"), [SBreak(sp)])), w);
+		TsPrinterStmt.printStmt(SExt(TSStringBufReturnThread(["out", "buf"], ident("writeAll"))), w);
+		TsPrinterStmt.printStmt(SExpr(mkExpr(ERecordLit(null, [{name: "p", value: ident("q")}])), sp), w);
+
+		var out = w.finish();
+		assertContains(c, out, "const [x, y] = pair;", "TSConstDestruct");
+		assertContains(c, out, "switch (val.tag) {", "TSTaggedUnionSwitch header");
+		assertContains(c, out, "case \"Ok\": {", "TSTaggedUnionSwitch case");
+		assertContains(c, out, "default: {", "TSTaggedUnionSwitch default");
+		assertContains(c, out, "for (const item of items) {", "TSForOf");
+		assertContains(c, out, "[out, buf] = writeAll;", "TSStringBufReturnThread");
+		assertContains(c, out, "({ p: q });", "SExpr wraps object literal");
+	}
+
+	static function testDeclExtAndFile(c:TsTestCounts):Void {
+		var sp = CoreAst.emptySpan();
+		var numTy:TType<TsTyExt> = CoreAst.floatType(64, FloatRole.FRValue);
+		var file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
+			moduleName: "demo",
+			outputPath: "demo.ts",
+			isTest: true,
+			headerComments: ["Generated"],
+			imports: [
+				{
+					kind: TIKNamed([{name: "BoringResult", alias: null}]),
+					canonicalPath: "./runtime",
+					sortKey: "runtime",
+					isTestOnly: false
+				}
+			],
+			requiredHelpers: [],
+			decls: [
+				DExt(TDExternBinding("node:child_process", "spawnSync", "nodeSpawnSync")),
+				DExt(TDTypeAliasExport("Id", [], CoreAst.stringType())),
+				DExt(TDTaggedUnionDecl("Outcome", [{name: "T", bounds: []}], [
+					{tag: "Ok", fields: [{name: "value", ty: TTyParam("T")}]},
+					{tag: "Err", fields: [{name: "msg", ty: CoreAst.stringType()}]}
+				])),
+				DExt(TDRuntimeHelperDecl("idHelper", "function idHelper(x: number): number {\n  return x;\n}\n")),
+				DExt(TDExportModifier(false, DConst({
+					name: "ANSWER",
+					ty: numTy,
+					visibility: TVPrivate,
+					mutability: TMConst,
+					isStatic: false,
+					init: mkExpr(ELit(TLInt("42", 32, true))),
+					span: sp
+				}))),
+				DTestSuite(
+					"MathSuite",
+					[],
+					[],
+					[{
+						suiteName: "MathSuite",
+						name: "adds two",
+						returnsResult: false,
+						body: [SReturn(null, sp)],
+						span: sp
+					}],
+					sp
+				)
+			]
+		};
+
+		var out = TsPrinterDecl.printFile(file);
+		assertContains(c, out, "// Generated", "file header");
+		assertContains(c, out, "import { BoringResult } from \"./runtime\";", "file import");
+		assertContains(c, out, "import { spawnSync as nodeSpawnSync } from \"node:child_process\";", "TDExternBinding");
+		assertContains(c, out, "export type Id = string;", "TDTypeAliasExport");
+		assertContains(c, out, "export type Outcome<T> = { tag: \"Ok\"; value: T } | { tag: \"Err\"; msg: string };", "TDTaggedUnionDecl");
+		assertContains(c, out, "function idHelper(x: number): number {", "TDRuntimeHelperDecl");
+		assertContains(c, out, "export const ANSWER: number = 42;", "TDExportModifier");
+		assertContains(c, out, "export function test_adds_two(): void {", "DTestSuite test case");
+
+		var pointFile:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
+			moduleName: "point",
+			outputPath: "point.ts",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DClass({
+					fullName: "Point",
+					name: "Point",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: false,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					ctor: null,
+					fields: [
+						{name: "x", ty: numTy, visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: sp},
+						{name: "y", ty: numTy, visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: sp}
+					],
+					methods: [],
+					statics: [],
+					staticMethods: [],
+					span: sp
+				})
+			]
+		};
+		var pointOut = TsPrinterDecl.printFile(pointFile);
+		assertContains(c, pointOut, "constructor(x: number, y: number) {", "TS auto-ctor signature");
+		assertContains(c, pointOut, "this.x = x;", "TS auto-ctor init x");
+		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
+	}
+}
