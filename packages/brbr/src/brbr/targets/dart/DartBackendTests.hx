@@ -60,6 +60,7 @@ class DartBackendTests {
 		testPerfParityFixes();
 		testMultiModuleTiqianFixes();
 		testExternSkippedAndUnusedCatchOmitted();
+		testWaveBDartFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1341,6 +1342,132 @@ class DartBackendTests {
 			assert(!contains(emitted, "__extern__"), "skips __extern__ import, got:\n" + emitted);
 			assert(contains(emitted, "} on String {"), "omits unused catch variable on typed catch, got:\n" + emitted);
 			assert(contains(emitted, "} on String catch (e) {"), "keeps used catch variable on typed catch, got:\n" + emitted);
+		}
+	}
+
+	static function testWaveBDartFixes():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var nullIntTy = TNull(intTy);
+		var toneTy = TEnum("pkg.w.Tone", []);
+		var toneEnum:IrEnumDecl = {
+			typeId: 100,
+			name: "Tone",
+			fullName: "pkg.w.Tone",
+			pack: ["pkg", "w"],
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Flat", index: 0, args: [], ty: toneTy, declOrder: 0, span: sp},
+				{name: "Rise", index: 1, args: [], ty: toneTy, declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var vTone = mkVar(1, "t", toneTy);
+		var vLimit = mkVar(2, "limit", nullIntTy);
+		var clsTy = TClass("pkg.w.Cfg", []);
+		var vThis = mkExpr(EConst(ICThis), clsTy);
+		var limitField = mkExpr(EField(vThis, "limit", false), intTy);
+		var ctorBody = mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssign, limitField, mkExpr(EIf(
+				mkExpr(EBinOp(BOEq, mkExpr(ELocal(vLimit), nullIntTy), mkExpr(EConst(ICNull), nullIntTy)), TBool),
+				mkExpr(EConst(ICInt(10)), intTy),
+				mkExpr(ELocal(vLimit), intTy)
+			), intTy)), intTy)
+		]), TVoid);
+		var tagFnBody = mkExpr(ESwitch(
+			mkExpr(EEnumIndex(mkExpr(ELocal(vTone), toneTy)), intTy),
+			[
+				{values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(0)), intTy)), intTy)], body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), intTy), span: sp},
+				{values: [mkExpr(EEnumIndex(mkExpr(EConst(ICInt(1)), intTy)), intTy)], body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy)), intTy), span: sp}
+			],
+			null,
+			false
+		), intTy);
+		var cls:IrClassDecl = {
+			typeId: 101,
+			name: "Cfg",
+			fullName: "pkg.w.Cfg",
+			pack: ["pkg", "w"],
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "limit", ty: nullIntTy, isOptional: true}], TVoid),
+				kind: IFKMethod({args: [vLimit], retTy: TVoid, body: ctorBody, span: sp}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			},
+			fields: [{
+				name: "limit",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: true,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: intTy,
+				kind: IFKVar(true, false),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			statics: [{
+				name: "tag",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "t", ty: toneTy, isOptional: false}], intTy),
+				kind: IFKMethod({args: [vTone], retTy: intTy, body: tagFnBody, span: sp}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.w.Cfg",
+			filePath: "src/pkg/w/Cfg.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDEnum(toneEnum), IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), ctx, sink);
+
+		var emitted = sink.get("lib/pkg/w/cfg.dart");
+		assert(emitted != null, "emits lib/pkg/w/cfg.dart");
+		if (emitted != null) {
+			assert(contains(emitted, "case 0:") && !contains(emitted, "0.index"), "enum index switch emits case 0: not 0.index, got:\n" + emitted);
+			assert(contains(emitted, "Cfg([int? limit])"), "trailing nullable ctor param is optional positional [int? limit], got:\n" + emitted);
+			assert(!contains(emitted, "final int limit;"), "final field assigned in ctor body becomes mutable, got:\n" + emitted);
 		}
 	}
 }

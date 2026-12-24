@@ -189,7 +189,19 @@ class DartCompiler {
 			var usesMath = body.indexOf("math.") >= 0;
 			var usesIoAlias = body.indexOf("io.stdin") >= 0 || body.indexOf("io.stdout") >= 0;
 			var usesConvert = body.indexOf("utf8.") >= 0;
-			var usesRt = body.indexOf("runtime.") >= 0 || body.indexOf("BoringResult") >= 0 || body.indexOf("BoringException") >= 0;
+			var usesRtAlias = body.indexOf("runtime.") >= 0;
+			var usesRtBare = body.indexOf("BoringResult") >= 0
+				|| body.indexOf("BoringOk") >= 0
+				|| body.indexOf("BoringErr") >= 0
+				|| body.indexOf("BoringException") >= 0
+				|| body.indexOf("BoringThrownErr") >= 0
+				|| body.indexOf("SortedSet") >= 0
+				|| body.indexOf("SortedMap") >= 0
+				|| body.indexOf("StringTools") >= 0
+				|| body.indexOf("UString") >= 0
+				|| body.indexOf("FPHelper") >= 0
+				|| body.indexOf("Int64") >= 0;
+			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
 			var usesTh = body.indexOf("test_host.") >= 0;
 			var usesHelper = body.indexOf("test_helper.") >= 0;
@@ -221,10 +233,12 @@ class DartCompiler {
 				importLines.push("import '" + importSpecifier(filePath, dartOutput + "/" + phPath) + "' as platform_host;");
 			}
 			if (usesRt) {
-				if (emitDir == null) {
-					importLines.push("import 'runtime.dart' as runtime;");
-				} else {
-					importLines.push("import '" + importSpecifier(filePath, dartOutput + "/" + rtPath) + "' as runtime;");
+				var rtSpec = emitDir == null ? "runtime.dart" : importSpecifier(filePath, dartOutput + "/" + rtPath);
+				if (usesRtAlias) {
+					importLines.push("import '" + rtSpec + "' as runtime;");
+				}
+				if (usesRtBare) {
+					importLines.push("import '" + rtSpec + "';");
 				}
 			}
 			if (usesTh) {

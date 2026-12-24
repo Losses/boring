@@ -193,6 +193,26 @@ class DartLowerControlAndDecl {
 				case IFKVar(_, _):
 			}
 		}
+		if (ctor != null && ctor.body != null) {
+			var assignedInBody = new Array<String>();
+			collectBodyAssignedFields(ctor.body, ctor.params, fields, assignedInBody);
+			var afi = 0;
+			while (afi < fields.length) {
+				var fl = fields[afi];
+				if (!fl.isStatic && fl.mutability == TMFinal && assignedInBody.indexOf(fl.name) >= 0) {
+					fields[afi] = {
+						name: fl.name,
+						ty: fl.ty,
+						visibility: fl.visibility,
+						mutability: TMVar,
+						isStatic: fl.isStatic,
+						init: fl.init,
+						span: fl.span
+					};
+				}
+				afi = afi + 1;
+			}
+		}
 		var resultDecls:Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>> = [
 			DClass({
 				fullName: cls.fullName,
@@ -619,13 +639,14 @@ class DartLowerControlAndDecl {
 		switch (unwrappedSubj.kind) {
 			case EEnumIndex(enumExpr):
 				var enumName = enumFullNameOf(enumExpr.ty);
-				if (enumName != null && ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)) {
+				var isResultEnum = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
+				if (enumName != null && (isResultEnum || (ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)))) {
 					var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 					var i = 0;
 					while (i < cases.length) {
 						var c = cases[i];
 						var ctorIdx = c.values.length > 0 ? extractEnumIndexInt(c.values[0]) : null;
-						var ctorInfo = (ctorIdx != null && ctx.lookupEnumCtor != null)
+						var ctorInfo = (!isResultEnum && ctorIdx != null && ctx.lookupEnumCtor != null)
 							? ctx.lookupEnumCtor(enumName, ctorIdx)
 							: null;
 						var bodyExprs = switch (unwrapMeta(c.body).kind) {
@@ -643,9 +664,13 @@ class DartLowerControlAndDecl {
 									switch (unwrapMeta(init).kind) {
 										case EEnumParameter(_, _, ctName, paramIdx):
 											fallbackCtorName = ctName;
-											var fName = (ctorInfo != null && paramIdx < ctorInfo.fields.length)
-												? ctorInfo.fields[paramIdx]
-												: ("arg" + Std.string(paramIdx));
+											var fName = if (isResultEnum) {
+												ctorIdx == 1 ? "error" : "value";
+											} else if (ctorInfo != null && paramIdx < ctorInfo.fields.length) {
+												ctorInfo.fields[paramIdx];
+											} else {
+												"arg" + Std.string(paramIdx);
+											};
 											var pat:TDartPattern = lv.name == "_"
 												? DPWildcard
 												: DPBind(escapeDartIdent(lv.name), !lv.isMutable);
@@ -660,7 +685,15 @@ class DartLowerControlAndDecl {
 							}
 							bodyStart = bodyStart + 1;
 						}
-						var ctorName = ctorInfo != null ? ctorInfo.name : (fallbackCtorName != null ? fallbackCtorName : "_");
+						var ctorName = if (isResultEnum) {
+							ctorIdx == 0 ? "BoringOk" : (ctorIdx == 1 ? "BoringErr" : "_");
+						} else if (ctorInfo != null) {
+							ctorInfo.name;
+						} else if (fallbackCtorName != null) {
+							fallbackCtorName;
+						} else {
+							"_";
+						};
 						var pattern:TDartPattern = if (ctorName == "_") {
 							DPWildcard;
 						} else {
@@ -1042,7 +1075,7 @@ class DartLowerControlAndDecl {
 			name: f.name,
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			typeParams: methodTypeParams,
-			params: lowerParams(func.args, ctx),
+			params: lowerParams(func.args, ctx, func.body),
 			retType: ctx.lowerType(func.retTy),
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
 			isStatic: isStatic,
@@ -1122,23 +1155,163 @@ class DartLowerControlAndDecl {
 		return out;
 	}
 
-	static function lowerParams(args:Array<IrVar>, ctx:DartLowerCtx):Array<TParam<DartTyExt>> {
-		var params = new Array<TParam<DartTyExt>>();
+	static function lowerParams(args:Array<IrVar>, ctx:DartLowerCtx, ?body:Null<IrExpr>):Array<TParam<DartTyExt>> {
+		var optionalFlags = new Array<Bool>();
 		var i = 0;
 		while (i < args.length) {
+			optionalFlags.push(false);
+			i = i + 1;
+		}
+		var ti = args.length - 1;
+		while (ti >= 0) {
+			var ta = args[ti];
+			if (isNullableIrType(ta.ty) || (body != null && exprNullChecksVar(body, ta.id, ta.name))) {
+				optionalFlags[ti] = true;
+				ti = ti - 1;
+			} else {
+				break;
+			}
+		}
+		var params = new Array<TParam<DartTyExt>>();
+		i = 0;
+		while (i < args.length) {
 			var arg = args[i];
+			var ty = ctx.lowerType(arg.ty);
+			if (optionalFlags[i] && !isNullableIrType(arg.ty)) {
+				ty = CoreAst.nullableType(ty);
+			}
 			params.push({
 				name: escapeDartIdent(arg.name),
 				label: null,
-				ty: ctx.lowerType(arg.ty),
+				ty: ty,
 				isMutable: arg.isMutable,
-				isOptional: false,
+				isOptional: optionalFlags[i],
 				isInout: arg.isInout,
 				span: arg.span
 			});
 			i = i + 1;
 		}
 		return params;
+	}
+
+	static function collectBodyAssignedFields(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		params:Array<TParam<DartTyExt>>,
+		fields:Array<TField<DartStmtExt, DartExprExt, DartTyExt>>,
+		out:Array<String>
+	):Void {
+		var uninitFields = new Array<String>();
+		var fi = 0;
+		while (fi < fields.length) {
+			if (!fields[fi].isStatic && fields[fi].init == null) {
+				uninitFields.push(fields[fi].name);
+			}
+			fi = fi + 1;
+		}
+		var initFormals = new Array<String>();
+		var si = 0;
+		while (si < stmts.length) {
+			var st = stmts[si];
+			switch (st) {
+				case SAssign(lhs, null, rhs, _):
+					var fieldName:Null<String> = switch (lhs.kind) {
+						case EField(recv, fname):
+							switch (recv.kind) {
+								case EIdent("this"): fname;
+								case _: null;
+							}
+						case _: null;
+					};
+					if (fieldName != null) {
+						var isTrivialFormal = false;
+						switch (rhs.kind) {
+							case EIdent(rname) if (rname == fieldName && uninitFields.indexOf(fieldName) >= 0 && initFormals.indexOf(fieldName) < 0):
+								var pi = 0;
+								while (pi < params.length) {
+									if (params[pi].name == fieldName) {
+										isTrivialFormal = true;
+									}
+									pi = pi + 1;
+								}
+							case _:
+						}
+						if (isTrivialFormal) {
+							initFormals.push(fieldName);
+						} else if (out.indexOf(fieldName) < 0) {
+							out.push(fieldName);
+						}
+					}
+				case SIf(_, thenStmts, elseStmts, _):
+					collectBodyAssignedFields(thenStmts, params, fields, out);
+					if (elseStmts != null) {
+						collectBodyAssignedFields(elseStmts, params, fields, out);
+					}
+				case SWhile(_, bodyStmts, _):
+					collectBodyAssignedFields(bodyStmts, params, fields, out);
+				case SBlock(bodyStmts, _):
+					collectBodyAssignedFields(bodyStmts, params, fields, out);
+				case _:
+			}
+			si = si + 1;
+		}
+	}
+
+	static function exprNullChecksVar(expr:IrExpr, varId:Int, varName:String):Bool {
+		return switch (expr.kind) {
+			case EBinOp(BOEq | BONotEq, lhs, rhs):
+				var matchesLhs = isLocalMatchingDart(lhs, varId, varName) && isNullConstPattern(rhs);
+				var matchesRhs = isLocalMatchingDart(rhs, varId, varName) && isNullConstPattern(lhs);
+				matchesLhs || matchesRhs || exprNullChecksVar(lhs, varId, varName) || exprNullChecksVar(rhs, varId, varName);
+			case EBinOp(_, lhs, rhs):
+				exprNullChecksVar(lhs, varId, varName) || exprNullChecksVar(rhs, varId, varName);
+			case EUnOp(_, _, op):
+				exprNullChecksVar(op, varId, varName);
+			case EIf(cond, thenB, elseB):
+				exprNullChecksVar(cond, varId, varName) || exprNullChecksVar(thenB, varId, varName) || (elseB != null && exprNullChecksVar(elseB, varId, varName));
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprNullChecksVar(stmts[i], varId, varName)) return true;
+					i = i + 1;
+				}
+				false;
+			case EReturn(val):
+				val != null && exprNullChecksVar(val, varId, varName);
+			case EVar(_, init):
+				init != null && exprNullChecksVar(init, varId, varName);
+			case EWhile(cond, body, _):
+				exprNullChecksVar(cond, varId, varName) || exprNullChecksVar(body, varId, varName);
+			case ERangeFor(_, s, e, b):
+				exprNullChecksVar(s, varId, varName) || exprNullChecksVar(e, varId, varName) || exprNullChecksVar(b, varId, varName);
+			case ESwitch(subj, cases, def, _):
+				if (exprNullChecksVar(subj, varId, varName)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					if (exprNullChecksVar(cases[ci].body, varId, varName)) return true;
+					ci = ci + 1;
+				}
+				def != null && exprNullChecksVar(def, varId, varName);
+			case ECall(callee, args):
+				if (exprNullChecksVar(callee, varId, varName)) return true;
+				var ai = 0;
+				while (ai < args.length) {
+					if (exprNullChecksVar(args[ai], varId, varName)) return true;
+					ai = ai + 1;
+				}
+				false;
+			case EMeta(_, inner):
+				exprNullChecksVar(inner, varId, varName);
+			case _:
+				false;
+		};
+	}
+
+	static function isLocalMatchingDart(expr:IrExpr, varId:Int, varName:String):Bool {
+		return switch (expr.kind) {
+			case ELocal(v): v.id == varId || v.name == varName;
+			case EMeta(_, inner): isLocalMatchingDart(inner, varId, varName);
+			case _: false;
+		};
 	}
 
 	static function lowerTypeParams(

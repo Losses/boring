@@ -505,7 +505,24 @@ class DartLowerExpr {
 			case EMeta(_, inner):
 				lExpr(inner);
 			case EEnumIndex(inner):
-				CoreAst.mkExpr(EField(lExpr(inner), "index"), CoreAst.int32Type(), expr.span);
+				var cur = inner;
+				var constIdx:Null<Int> = null;
+				while (cur != null) {
+					switch (cur.kind) {
+						case EMeta(_, next) | EEnumIndex(next):
+							cur = next;
+						case EConst(ICInt(v)):
+							constIdx = v;
+							cur = null;
+						case _:
+							cur = null;
+					}
+				}
+				if (constIdx != null) {
+					CoreAst.mkExpr(ELit(TLInt(Std.string(constIdx), 32, true)), CoreAst.int32Type(), expr.span);
+				} else {
+					CoreAst.mkExpr(EField(lExpr(inner), "index"), CoreAst.int32Type(), expr.span);
+				}
 			case EEnumParameter(inner, _, _, paramIndex):
 				var argName = "arg" + Std.string(paramIndex);
 				CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
