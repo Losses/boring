@@ -37,7 +37,19 @@ class RustPrinterStmt {
 					case TMVar: "let mut ";
 					case TMLet | TMFinal: "let ";
 				};
-				var tyStr = ty == null ? "" : ": " + RustPrinterType.printType(ty);
+				var isCharCodeAt = init != null && switch (init.kind) {
+					case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _)): true;
+					case _: false;
+				};
+				var effectiveTy = if (isCharCodeAt && ty != null) {
+					switch (ty) {
+						case TTyNullable(inner): inner;
+						case _: ty;
+					}
+				} else {
+					ty;
+				};
+				var tyStr = effectiveTy == null ? "" : ": " + RustPrinterType.printType(effectiveTy);
 				var initStr = init == null ? "" : " = " + RustPrinterExpr.printRootExpr(init);
 				w.writeln(kw + name + tyStr + initStr + ";");
 

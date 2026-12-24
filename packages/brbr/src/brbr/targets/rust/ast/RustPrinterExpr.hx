@@ -109,15 +109,37 @@ class RustPrinterExpr {
 							name + "(" + joined + ")";
 						}
 					case TCTMethod(recv, name):
-						printExpr(recv, PSReceiver, POPostfix, null) + "." + name + "(" + joined + ")";
+						if (name == "push_str" && args.length == 1) {
+							var a0 = args[0];
+							var isRef = switch (a0.kind) {
+								case EExt(RERef(_, _)): true;
+								case _: false;
+							};
+							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
+							printExpr(recv, PSReceiver, POPostfix, null) + ".push_str(" + argStr + ")";
+						} else {
+							printExpr(recv, PSReceiver, POPostfix, null) + "." + name + "(" + joined + ")";
+						}
 					case TCTStaticMethod(typeName, name):
-						var qual = switch (typeName) {
-							case "Sha256": "crate::runtime::sha256::Sha256";
-							case "FPHelper": "crate::runtime::fp_helper::FPHelper";
-							case "Int64": "crate::boring_rt::Int64";
-							case _: typeName;
-						};
-						qual + "::" + name + "(" + joined + ")";
+						if (typeName == "String" && name == "from_char_code") {
+							"crate::boring_rt::str_from_char_code(" + joined + ")";
+						} else if (typeName == "Sha256" && name == "make" && args.length == 1) {
+							var a0 = args[0];
+							var isRef = switch (a0.kind) {
+								case EExt(RERef(_, _)): true;
+								case _: false;
+							};
+							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
+							"crate::runtime::sha256::Sha256::make(" + argStr + ")";
+						} else {
+							var qual = switch (typeName) {
+								case "Sha256": "crate::runtime::sha256::Sha256";
+								case "FPHelper": "crate::runtime::fp_helper::FPHelper";
+								case "Int64": "crate::boring_rt::Int64";
+								case _: typeName;
+							};
+							qual + "::" + name + "(" + joined + ")";
+						}
 					case TCTClosure(callee):
 						printExpr(callee, PSCallee, POPostfix, null) + "(" + joined + ")";
 					case TCTNew(typeName, typeArgs):
@@ -136,7 +158,7 @@ class RustPrinterExpr {
 			case EBinary(op, left, right):
 				var binPrecOp = PrecedenceTable.binOpToPrecOp(op);
 				var leftStr = printExpr(left, PSLeft, binPrecOp, null);
-				if ((op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq)
+				if ((op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq || op == TBShl || op == TBShr)
 					&& isCastExpr(left)
 					&& !(StringTools.startsWith(leftStr, "(") && StringTools.endsWith(leftStr, ")"))) {
 					leftStr = "(" + leftStr + ")";
@@ -240,7 +262,12 @@ class RustPrinterExpr {
 				}
 				"&[" + parts.join(", ") + "]";
 			case REVecWithCapacity(cap):
-				"Vec::with_capacity(" + printRootExpr(cap) + ")";
+				var capIsLit = switch (cap.kind) {
+					case ELit(TLInt(_)): true;
+					case _: false;
+				};
+				var capStr = capIsLit ? printRootExpr(cap) : "(" + printRootExpr(cap) + ") as usize";
+				"Vec::with_capacity(" + capStr + ")";
 			case REFormatMacro(fmt, args):
 				var flatFmt = new StringBuf();
 				var flatArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];

@@ -468,9 +468,30 @@ class RustLowerCallAndHost {
 		}
 		if (isClassNamed(recvTy, "haxe.io.BytesBuffer") || isClassNamed(recvTy, "BytesBuffer")) {
 			return switch (methodName) {
-				case "addByte": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push"), args), outTy, span);
-				case "add": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "extend_from_slice"), args), outTy, span);
+				case "addByte" if (args.length == 1):
+					var u8Ty:TType<RustTyExt> = TTyNamed("u8", "u8", []);
+					var byteArg = CoreAst.mkExpr(ECast(args[0], u8Ty, TCNumeric), u8Ty, span);
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push"), [byteArg]), outTy, span);
+				case "add" if (args.length == 1):
+					var refArg = switch (args[0].kind) {
+						case EExt(RERef(_, _)): args[0];
+						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
+					};
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "extend_from_slice"), [refArg]), outTy, span);
 				case "getBytes": CoreAst.mkExpr(EExt(REClone(recvExpr)), outTy, span);
+				case _: null;
+			};
+		}
+		if (isClassNamed(recvTy, "haxe.io.Bytes") || isClassNamed(recvTy, "Bytes")) {
+			return switch (methodName) {
+				case "get" if (args.length == 1):
+					var usizeTy:TType<RustTyExt> = TTyNamed("usize", "usize", []);
+					var idx = CoreAst.mkExpr(ECast(args[0], usizeTy, TCNumeric), usizeTy, span);
+					var elem = CoreAst.mkExpr(EIndex(recvExpr, idx), TTyNamed("u8", "u8", []), span);
+					CoreAst.mkExpr(ECast(elem, CoreAst.int32Type(), TCNumeric), CoreAst.int32Type(), span);
+				case "getString" if (args.length == 2):
+					var refRecv = CoreAst.mkExpr(EExt(RERef(false, recvExpr)), recvExpr.ty, span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "bytes_get_string"], [refRecv, args[0], args[1]])), outTy, span);
 				case _: null;
 			};
 		}

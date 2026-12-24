@@ -251,6 +251,7 @@ class RustCompiler {
 			libLines.push("pub mod boring_rt {");
 			libLines.push("    pub fn bytes_alloc(len: i32) -> Vec<u8> { vec![0u8; len.max(0) as usize] }");
 			libLines.push("    pub fn bytes_of_string(s: String) -> Vec<u8> { s.into_bytes() }");
+			libLines.push("    pub fn bytes_get_string(b: &[u8], pos: i32, len: i32) -> String { let s = pos.max(0) as usize; let e = s.saturating_add(len.max(0) as usize).min(b.len()); String::from_utf8_lossy(&b[s..e]).into_owned() }");
 			libLines.push("    pub fn parse_int(s: String) -> Option<i32> { s.trim().parse::<i32>().ok() }");
 			libLines.push("    pub fn parse_float(s: String) -> f64 { s.trim().parse::<f64>().unwrap_or(f64::NAN) }");
 			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = pos.clamp(0, l) as usize; let e = end.clamp(s as i32, l) as usize; a[s..e].to_vec() }");
@@ -258,6 +259,7 @@ class RustCompiler {
 			libLines.push("    pub fn array_concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> { let mut out = a.to_vec(); out.extend_from_slice(b); out }");
 			libLines.push("    pub fn str_char_at(s: String, i: i32) -> String { if i < 0 { String::new() } else { s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() } }");
 			libLines.push("    pub fn str_char_code_at(s: String, i: i32) -> i32 { if i < 0 { -1 } else { s.chars().nth(i as usize).map(|c| c as i32).unwrap_or(-1) } }");
+			libLines.push("    pub fn str_from_char_code(code: i32) -> String { char::from_u32(code.max(0) as u32).map(|c| c.to_string()).unwrap_or_default() }");
 			libLines.push("    pub fn str_substring(s: String, a: i32, b: i32) -> String { let s1 = a.max(0) as usize; let e1 = b.max(s1 as i32) as usize; s.chars().skip(s1).take(e1 - s1).collect() }");
 			libLines.push("    pub fn str_last_index_of(s: String, sub: String) -> i32 { s.rfind(sub.as_str()).map(|i| i as i32).unwrap_or(-1) }");
 			libLines.push("    pub struct Int64;");

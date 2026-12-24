@@ -310,7 +310,7 @@ class RustLowerType {
 			case "haxe.io.Bytes":
 				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : CoreAst.bytesType();
 			case "haxe.io.BytesBuffer":
-				TTyNamed("runtime.bytes_buffer.BytesBuffer", "BytesBuffer", []);
+				TTyNamed("Vec", "Vec", [TTyNamed("u8", "u8", [])]);
 			case "haxe.ds.StringMap" if (params.length == 1):
 				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [CoreAst.stringType(), lowerType(params[0], false)]);
 			case "haxe.ds.IntMap" if (params.length == 1):
