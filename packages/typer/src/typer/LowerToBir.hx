@@ -450,7 +450,11 @@ class LowerToBir {
 		var args:Array<IrVar> = [];
 		var i = 0;
 		while (i < c.args.length) {
-			args.push(lowerVar(st, c.args[i], UMNone));
+			var irArg = lowerVar(st, c.args[i], UMNone);
+			if (c.args[i].defaultExpr != null) {
+				irArg.defaultExpr = lowerExpr(st, c.args[i].defaultExpr, UMRead);
+			}
+			args.push(irArg);
 			i = i + 1;
 		}
 		return {
@@ -558,7 +562,11 @@ class LowerToBir {
 		var args:Array<IrVar> = [];
 		var i = 0;
 		while (i < fn.args.length) {
-			args.push(lowerVar(st, fn.args[i], UMRead));
+			var irArg = lowerVar(st, fn.args[i], UMRead);
+			if (fn.args[i].defaultExpr != null) {
+				irArg.defaultExpr = lowerExpr(st, fn.args[i].defaultExpr, UMRead);
+			}
+			args.push(irArg);
 			i = i + 1;
 		}
 		var body:Null<IrExpr> = fn.body != null ? lowerExpr(st, fn.body, UMNone) : null;
@@ -583,7 +591,8 @@ class LowerToBir {
 			isCaptured: v.isCaptured,
 			floatRole: floatRole,
 			useMode: useMode,
-			span: lowerSpan(v.span)
+			span: lowerSpan(v.span),
+			defaultExpr: null
 		};
 		if (v.isOptional == true) {
 			out.isOptional = true;
@@ -809,7 +818,8 @@ class LowerToBir {
 							isCaptured: false,
 							floatRole: floatRole,
 							useMode: UMRead,
-							span: span
+							span: span,
+							defaultExpr: null
 						};
 						var declExpr:IrExpr = {
 							kind: EVar(tmpVar, irLhs),

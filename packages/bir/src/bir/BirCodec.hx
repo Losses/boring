@@ -760,6 +760,10 @@ class BirCodec {
 			keys.push("isOptional");
 			vals.push(a.addBool(true));
 		}
+		if (v.defaultExpr != null) {
+			keys.push("defaultExpr");
+			vals.push(encExpr(a, v.defaultExpr));
+		}
 		return a.addObj(keys, vals);
 	}
 
@@ -1579,6 +1583,14 @@ class BirCodec {
 				return Err("expected bool for field: isOptional");
 			}
 		}
+		var defId = findField(a, o, "defaultExpr");
+		var defaultExpr:Null<IrExpr> = null;
+		if (defId >= 0 && a.kinds[defId] != 0) {
+			switch (decExpr(a, defId)) {
+				case Err(m): return Err("invalid defaultExpr: " + m);
+				case Ok(de): defaultExpr = de;
+			}
+		}
 		var out:IrVar = {
 			id: vid,
 			name: name,
@@ -1588,10 +1600,14 @@ class BirCodec {
 			isCaptured: isCaptured,
 			floatRole: floatRole,
 			useMode: useMode,
-			span: span
+			span: span,
+			defaultExpr: null
 		};
 		if (isOptional == true) {
 			out.isOptional = true;
+		}
+		if (defaultExpr != null) {
+			out.defaultExpr = defaultExpr;
 		}
 		return Ok(out);
 	}

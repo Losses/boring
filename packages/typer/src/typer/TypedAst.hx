@@ -161,7 +161,8 @@ typedef TypedVar = {
 	isCaptured:Bool,
 	floatRole:FloatRole,
 	span:Span,
-	?isOptional:Bool
+	?isOptional:Bool,
+	?defaultExpr:Null<TypedExpr>
 }
 
 typedef TypedFunc = {

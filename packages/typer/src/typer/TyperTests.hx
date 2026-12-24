@@ -3439,9 +3439,10 @@ class TyperTests {
 	static function testOptionalParamMetadataInBir():Void {
 		var src = [
 			"package t;",
+			"enum Kind { A; B; }",
 			"class OptMeta {",
-			"  public static function f(req:Int, ?opt:String, def:Bool = false):Int {",
-			"    return req + (opt == null ? 0 : opt.length) + (def ? 1 : 0);",
+			"  public static function f(req:Int, ?opt:String, def:Bool = false, n:Int = 42, f:Float = 1.5, s:String = \"hi\", k:Kind = Kind.B):Int {",
+			"    return req + (opt == null ? 0 : opt.length) + (def ? 1 : 0) + n + (f > 0 ? 1 : 0) + s.length + (k == Kind.B ? 1 : 0);",
 			"  }",
 			"}"
 		].join("\n");
@@ -3465,10 +3466,29 @@ class TyperTests {
 									switch (sf.kind) {
 										case IFKMethod(fn):
 											found = true;
-											assertTrue(fn.args.length == 3, "opt-meta: 3 params");
+											assertTrue(fn.args.length == 7, "opt-meta: 7 params");
 											assertTrue(fn.args[0].isOptional != true, "opt-meta: req param isOptional != true");
+											assertTrue(fn.args[0].defaultExpr == null, "opt-meta: req param defaultExpr == null");
 											assertTrue(fn.args[1].isOptional == true, "opt-meta: ?opt param isOptional == true");
-											assertTrue(fn.args[2].isOptional == true, "opt-meta: defaulted param isOptional == true");
+											assertTrue(fn.args[1].defaultExpr == null, "opt-meta: ?opt param defaultExpr == null");
+											assertTrue(fn.args[2].isOptional == true, "opt-meta: defaulted bool param isOptional == true");
+											assertTrue(fn.args[2].defaultExpr != null, "opt-meta: defaulted bool param has defaultExpr");
+											assertTrue(fn.args[3].defaultExpr != null, "opt-meta: defaulted int param has defaultExpr");
+											assertTrue(fn.args[4].defaultExpr != null, "opt-meta: defaulted float param has defaultExpr");
+											assertTrue(fn.args[5].defaultExpr != null, "opt-meta: defaulted string param has defaultExpr");
+											assertTrue(fn.args[6].defaultExpr != null, "opt-meta: defaulted enum param has defaultExpr");
+											switch (fn.args[2].defaultExpr.kind) {
+												case EConst(ICBool(false)):
+												case _: assertTrue(false, "opt-meta: bool default is ICBool(false)");
+											}
+											switch (fn.args[3].defaultExpr.kind) {
+												case EConst(ICInt(42)):
+												case _: assertTrue(false, "opt-meta: int default is ICInt(42)");
+											}
+											switch (fn.args[6].defaultExpr.kind) {
+												case EField(_, "B", true):
+												case _: assertTrue(false, "opt-meta: enum default is EField(_, B, true)");
+											}
 										case IFKVar(_, _):
 									}
 								}
@@ -3484,5 +3504,13 @@ class TyperTests {
 		assertTrue(found, "opt-meta: found t.OptMeta.f in lowered BIR");
 		var jsonl = bir.BirCodec.encodeProgram(ir);
 		assertTrue(jsonl.indexOf("\"isOptional\":true") >= 0, "opt-meta: encoded BIR JSONL contains isOptional:true");
+		assertTrue(jsonl.indexOf("\"defaultExpr\":") >= 0, "opt-meta: encoded BIR JSONL contains defaultExpr");
+		switch (bir.BirCodec.decodeProgram(jsonl)) {
+			case Err(msg):
+				assertTrue(false, "opt-meta: decode round-trip failed: " + msg);
+			case Ok(decoded):
+				var reenc = bir.BirCodec.encodeProgram(decoded);
+				assertEqStr(reenc, jsonl, "opt-meta: BIR JSONL round-trip with defaultExpr is idempotent");
+		}
 	}
 }

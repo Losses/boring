@@ -2423,6 +2423,7 @@ class Typer implements TypeHierarchy {
 			if (pi < params.length && params[pi].defaultExpr != null) {
 				var defTyped = inferExpr(params[pi].defaultExpr, func.args[ai].ty);
 				this.unifyOrReportResultMismatch(func.args[ai].ty, defTyped.ty, defTyped.span, "default argument");
+				func.args[ai].defaultExpr = defTyped;
 				var defSpec = defaultArgSpecOfExpr(defTyped);
 				if (defSpec != null) {
 					defaultArgParams.push({kind: ExprKind.EString(Std.string(ai) + "=" + defSpec), span: defTyped.span});
@@ -4522,6 +4523,11 @@ class Typer implements TypeHierarchy {
 			var av = this.scope.allocVar(prm.name, prmTy, false, FloatRole.FRNone, prm.span);
 			if (isOpt) {
 				av.isOptional = true;
+			}
+			if (prm.defaultExpr != null) {
+				var defTyped = inferExpr(prm.defaultExpr, prmTy);
+				this.unifyOrReportResultMismatch(prmTy, defTyped.ty, defTyped.span, "default argument");
+				av.defaultExpr = defTyped;
 			}
 			this.scope.defineLocal(av);
 			args.push(av);

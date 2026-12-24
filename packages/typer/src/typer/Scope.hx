@@ -143,7 +143,8 @@ class Scope {
 			isInout: false,
 			isCaptured: false,
 			floatRole: floatRole,
-			span: span
+			span: span,
+			defaultExpr: null
 		};
 	}
 

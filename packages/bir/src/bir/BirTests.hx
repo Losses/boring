@@ -749,6 +749,26 @@ class BirTests {
 		}
 		var badType = StringTools.replace(injected, "\"isOptional\":true", "\"isOptional\":\"yes\"");
 		assertTrue(isErr(BirCodec.decodeProgram(badType)), "decoder rejects non-bool isOptional");
+
+		// Inject defaultExpr (ICInt(7)) on the first variable object
+		var defExprJson = "{\"kind\":{\"k\":\"const\",\"c\":{\"k\":\"int\",\"v\":7}},\"ty\":{\"k\":\"int\",\"w\":32},\"span\":{\"fileIdx\":0,\"start\":0,\"end\":1,\"line\":1,\"col\":1},\"floatRole\":\"none\",\"useMode\":\"read\"}";
+		var withDef = StringTools.replace(injected, "\"isOptional\":true", "\"isOptional\":true,\"defaultExpr\":" + defExprJson);
+		assertTrue(baseJsonl.indexOf("\"defaultExpr\"") < 0, "vars without defaultExpr omit it in JSON");
+		switch (BirCodec.decodeProgram(withDef)) {
+			case Err(msg):
+				assertTrue(false, "decode defaultExpr failed: " + msg);
+			case Ok(decodedDef):
+				var reencodedDef = BirCodec.encodeProgram(decodedDef);
+				assertTrue(reencodedDef.indexOf("\"defaultExpr\"") >= 0, "defaultExpr preserved on re-encode");
+				switch (BirCodec.decodeProgram(reencodedDef)) {
+					case Err(msg2):
+						assertTrue(false, "re-decode defaultExpr failed: " + msg2);
+					case Ok(decodedDef2):
+						assertEqStr(BirCodec.encodeProgram(decodedDef2), reencodedDef, "defaultExpr round-trip idempotent");
+				}
+		}
+		var badDef = StringTools.replace(injected, "\"isOptional\":true", "\"isOptional\":true,\"defaultExpr\":\"bad\"");
+		assertTrue(isErr(BirCodec.decodeProgram(badDef)), "decoder rejects non-object defaultExpr");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {
