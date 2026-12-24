@@ -20,7 +20,8 @@ typedef RustLowerPatternFn = IrExpr->TPattern<RustStmtExt, RustExprExt, RustTyEx
 typedef RustControlCallbacks = {
 	lowerExpr:RustLowerExprFn,
 	lowerType:RustLowerTypeFn,
-	lowerPattern:RustLowerPatternFn
+	lowerPattern:RustLowerPatternFn,
+	resolveEnumCtorFieldName:Null<String->String->Int->String>
 }
 
 /**
@@ -49,13 +50,32 @@ class RustLowerControl {
 			case ETry(body, catches):
 				lowerTry(body, catches, expr.span, cb);
 			case EThrow(value):
-				SThrow(cb.lowerExpr(value), expr.span);
+				SExt(RSThrowPanic(cb.lowerExpr(value)));
 			case EReturn(value):
 				SReturn(value != null ? cb.lowerExpr(value) : null, expr.span);
 			case EBreak:
 				SBreak(expr.span);
 			case EContinue:
 				SContinue(expr.span);
+			case EBinOp(BOAssign, lhs, rhs):
+				var lExpr = cb.lowerExpr(lhs);
+				var rExpr = cb.lowerExpr(rhs);
+				switch (lExpr.kind) {
+					case EExt(REStaticMutexGet(staticKey)):
+						SExpr(CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, rExpr)), CoreAst.unitType(), expr.span), expr.span);
+					case _:
+						SAssign(lExpr, null, rExpr, expr.span);
+				}
+			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
+				var lExpr = cb.lowerExpr(lhs);
+				var rExpr = cb.lowerExpr(rhs);
+				switch (lExpr.kind) {
+					case EExt(REStaticMutexGet(staticKey)):
+						var combined = CoreAst.mkExpr(EBinary(RustLowerLitAndOp.mapBinOp(innerOp), lExpr, rExpr), lExpr.ty, expr.span);
+						SExpr(CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, combined)), CoreAst.unitType(), expr.span), expr.span);
+					case _:
+						SAssign(lExpr, RustLowerLitAndOp.mapBinOp(innerOp), rExpr, expr.span);
+				}
 			case EMeta(_, inner):
 				lowerStmt(inner, cb);
 			case _:
@@ -96,10 +116,40 @@ class RustLowerControl {
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		var loweredTy:Null<TType<RustTyExt>> = cb.lowerType(v.ty);
 		var loweredInit:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = init != null ? cb.lowerExpr(init) : null;
+		if (init != null && loweredInit != null) {
+			var targetIsIface = switch (v.ty) {
+				case TInterface(_, _): true;
+				case _: false;
+			};
+			var initIsIface = switch (init.ty) {
+				case TInterface(_, _): true;
+				case _: false;
+			};
+			if (targetIsIface && !initIsIface) {
+				loweredInit = CoreAst.mkExpr(EExt(RERcRefCellNew(loweredInit)), loweredTy, span);
+			} else {
+				var needsCloneFromIndex = switch (init.kind) {
+					case EArray(_, _):
+						switch (v.ty) {
+							case TString | TClass("Array", _): true;
+							case _: false;
+						}
+					case ELocal(_):
+						v.name == "_g1" && switch (v.ty) {
+							case TClass("Array", _): true;
+							case _: false;
+						}
+					case _: false;
+				};
+				if (needsCloneFromIndex) {
+					loweredInit = CoreAst.mkExpr(EExt(REClone(loweredInit)), loweredTy, span);
+				}
+			}
+		}
 		// Default conservatively to immutable unless explicitly mutable in BIR;
 		// RustMutInferPass refines mutability across assignments and borrows.
 		var mutability:TMutability = v.isMutable ? TMVar : TMLet;
-		return SLocal(v.name, loweredTy, mutability, loweredInit, span);
+		return SLocal(RustImports.toSnakeCase(v.name), loweredTy, mutability, loweredInit, span);
 	}
 
 	public static function lowerIfStmt(
@@ -125,6 +175,18 @@ class RustLowerControl {
 		span:IrSpan,
 		cb:RustControlCallbacks
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var nullCheck = tryExtractNullCheckLocal(cond);
+		if (nullCheck != null && elseBranch != null) {
+			var optExpr = cb.lowerExpr(nullCheck.target);
+			var bindName = RustImports.toSnakeCase(nullCheck.name);
+			var someVal = nullCheck.isNotNull ? branchToExpr(thenBranch, cb) : branchToExpr(elseBranch, cb);
+			var noneVal = nullCheck.isNotNull ? branchToExpr(elseBranch, cb) : branchToExpr(thenBranch, cb);
+			var arms = [
+				{pat: PEnum("Option", "Some", [PBind(bindName, false)]), guard: null, value: someVal},
+				{pat: PWildcard, guard: null, value: noneVal}
+			];
+			return CoreAst.mkExpr(EExt(REMatchArm(optExpr, arms)), cb.lowerType(resultTy), span);
+		}
 		var loweredCond = cb.lowerExpr(cond);
 		var loweredThen = branchToExpr(thenBranch, cb);
 		var loweredElse:TExpr<RustStmtExt, RustExprExt, RustTyExt> = elseBranch != null
@@ -132,6 +194,40 @@ class RustLowerControl {
 			: CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), span);
 		var ty = cb.lowerType(resultTy);
 		return CoreAst.mkExpr(EExt(REIfExpr(loweredCond, loweredThen, loweredElse)), ty, span);
+	}
+
+	static function tryExtractNullCheckLocal(cond:IrExpr):Null<{target:IrExpr, name:String, isNotNull:Bool}> {
+		return switch (cond.kind) {
+			case EBinOp(BONotEq, lhs, rhs):
+				if (RustLowerLitAndOp.isNullConst(rhs)) {
+					switch (lhs.kind) {
+						case ELocal(v): {target: lhs, name: v.name, isNotNull: true};
+						case _: null;
+					}
+				} else if (RustLowerLitAndOp.isNullConst(lhs)) {
+					switch (rhs.kind) {
+						case ELocal(v): {target: rhs, name: v.name, isNotNull: true};
+						case _: null;
+					}
+				} else {
+					null;
+				}
+			case EBinOp(BOEq, lhs, rhs):
+				if (RustLowerLitAndOp.isNullConst(rhs)) {
+					switch (lhs.kind) {
+						case ELocal(v): {target: lhs, name: v.name, isNotNull: false};
+						case _: null;
+					}
+				} else if (RustLowerLitAndOp.isNullConst(lhs)) {
+					switch (rhs.kind) {
+						case ELocal(v): {target: rhs, name: v.name, isNotNull: false};
+						case _: null;
+					}
+				} else {
+					null;
+				}
+			case _: null;
+		};
 	}
 
 	public static function lowerWhile(
@@ -164,7 +260,7 @@ class RustLowerControl {
 		var start = cb.lowerExpr(startExpr);
 		var end = cb.lowerExpr(endExpr);
 		var bodyStmts = lowerBlockStmts(body, cb);
-		return SForRange(iterVar.name, start, end, false, bodyStmts, span);
+		return SForRange(RustImports.toSnakeCase(iterVar.name), start, end, false, bodyStmts, span);
 	}
 
 	public static function lowerIterFor(
@@ -176,7 +272,7 @@ class RustLowerControl {
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		var iter = cb.lowerExpr(iterExpr);
 		var bodyStmts = lowerBlockStmts(body, cb);
-		return SForIter(itemName, iter, bodyStmts, span);
+		return SForIter(RustImports.toSnakeCase(itemName), iter, bodyStmts, span);
 	}
 
 	public static function lowerSwitchStmt(
@@ -187,6 +283,10 @@ class RustLowerControl {
 		span:IrSpan,
 		cb:RustControlCallbacks
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		var enumMatch = tryLowerEnumIndexSwitchExpr(subject, cases, defaultBody, null, span, cb);
+		if (enumMatch != null) {
+			return SExpr(enumMatch, span);
+		}
 		var loweredSubj = cb.lowerExpr(subject);
 		var arms = new Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>();
 		for (c in cases) {
@@ -212,6 +312,10 @@ class RustLowerControl {
 		span:IrSpan,
 		cb:RustControlCallbacks
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var enumMatch = tryLowerEnumIndexSwitchExpr(subject, cases, defaultBody, resultTy, span, cb);
+		if (enumMatch != null) {
+			return enumMatch;
+		}
 		var loweredSubj = cb.lowerExpr(subject);
 		var arms = new Array<{
 			pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
@@ -235,6 +339,115 @@ class RustLowerControl {
 		return CoreAst.mkExpr(EExt(REMatchArm(loweredSubj, arms)), cb.lowerType(resultTy), span);
 	}
 
+	static function tryLowerEnumIndexSwitchExpr(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		resultTy:Null<IrType>,
+		span:IrSpan,
+		cb:RustControlCallbacks
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var enumSubject = switch (subject.kind) {
+			case EEnumIndex(inner): inner;
+			case _: return null;
+		};
+		var loweredSubj = cb.lowerExpr(enumSubject);
+		var arms = new Array<RustStructEnumArm>();
+		for (c in cases) {
+			var bodyStmts = switch (c.body.kind) {
+				case EBlock(s): s;
+				case _: [c.body];
+			};
+			var enumName = "";
+			var ctorName = "";
+			var fields = new Array<{name:String, bind:String}>();
+			var derefStmts = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+			var remaining = new Array<IrExpr>();
+			var i = 0;
+			while (i < bodyStmts.length) {
+				var st = bodyStmts[i];
+				var matchedParam = false;
+				switch (st.kind) {
+					case EVar(v, init):
+						if (init != null) {
+							switch (init.kind) {
+								case EEnumParameter(_, eFull, cName, pIdx):
+									if (enumName.length == 0) {
+										enumName = RustLowerType.shortNameOf(eFull);
+										ctorName = cName;
+									}
+									var fName = cb.resolveEnumCtorFieldName != null
+										? cb.resolveEnumCtorFieldName(eFull, cName, pIdx)
+										: ("p" + Std.string(pIdx));
+									var bindName = RustImports.toSnakeCase(v.name);
+									fields.push({
+										name: RustImports.toSnakeCase(fName),
+										bind: bindName
+									});
+									if (isCopyPrimitiveType(v.ty)) {
+										var primTy = cb.lowerType(v.ty);
+										derefStmts.push(SLocal(
+											bindName,
+											null,
+											TMLet,
+											CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(bindName), primTy, st.span))), primTy, st.span),
+											st.span
+										));
+									}
+									matchedParam = true;
+								case _:
+							}
+						}
+					case _:
+				}
+				if (!matchedParam) {
+					remaining.push(st);
+				}
+				i++;
+			}
+			// If no EEnumParameter was present, this is either a 0-arg variant or unknown.
+			if (ctorName.length == 0) {
+				continue;
+			}
+			var valExpr = if (remaining.length == 0) {
+				CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
+			} else if (remaining.length == 1 && derefStmts.length == 0) {
+				branchToExpr(remaining[0], cb);
+			} else {
+				var prefix = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (ds in derefStmts) {
+					prefix.push(ds);
+				}
+				for (j in 0...(remaining.length - 1)) {
+					prefix.push(lowerStmt(remaining[j], cb));
+				}
+				var tail = branchToExpr(remaining[remaining.length - 1], cb);
+				CoreAst.mkExpr(EBlockExpr(prefix, tail), resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType(), c.body.span);
+			};
+			arms.push({
+				enumName: enumName,
+				variantName: ctorName,
+				fields: fields,
+				isWildcard: false,
+				value: valExpr
+			});
+		}
+		if (arms.length == 0) {
+			return null;
+		}
+		if (defaultBody != null) {
+			arms.push({
+				enumName: "",
+				variantName: "",
+				fields: [],
+				isWildcard: true,
+				value: branchToExpr(defaultBody, cb)
+			});
+		}
+		var outTy = resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType();
+		return CoreAst.mkExpr(EExt(REStructEnumMatch(loweredSubj, arms)), outTy, span);
+	}
+
 	public static function lowerTry(
 		body:IrExpr,
 		catches:Array<IrCatch>,
@@ -249,7 +462,7 @@ class RustLowerControl {
 		if (catches.length == 1) {
 			var catchTy = cb.lowerType(first.local.ty);
 			var catchBody = lowerBlockStmts(first.body, cb);
-			return STryCatch(tryBody, first.local.name, catchTy, catchBody, null, span);
+			return SExt(RSTryCatchPanic(tryBody, RustImports.toSnakeCase(first.local.name), catchTy, catchBody));
 		}
 		// Multiple catch clauses: bind the error once and dispatch in order.
 		var errName = "__err";
@@ -257,7 +470,7 @@ class RustLowerControl {
 		for (c in catches) {
 			var cBody = lowerBlockStmts(c.body, cb);
 			var cTy = cb.lowerType(c.local.ty);
-			var binding = SLocal(c.local.name, cTy, c.local.isMutable ? TMVar : TMLet, CoreAst.mkExpr(EIdent(errName), cTy, c.span), c.span);
+			var binding = SLocal(RustImports.toSnakeCase(c.local.name), cTy, c.local.isMutable ? TMVar : TMLet, CoreAst.mkExpr(EIdent(errName), cTy, c.span), c.span);
 			var wrapped = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
 			wrapped.push(binding);
 			for (st in cBody) {
@@ -278,7 +491,7 @@ class RustLowerControl {
 		var params = new Array<TParam<RustTyExt>>();
 		for (arg in func.args) {
 			params.push({
-				name: arg.name,
+				name: RustImports.toSnakeCase(arg.name),
 				label: null,
 				ty: cb.lowerType(arg.ty),
 				isMutable: arg.isMutable,
@@ -310,9 +523,9 @@ class RustLowerControl {
 			case EConst(ICBool(v)):
 				PLit(CoreAst.mkExpr(ELit(TLBool(v)), CoreAst.boolType(), expr.span));
 			case EConst(ICNull):
-				PLit(CoreAst.mkExpr(ELit(TLNull), CoreAst.voidType(), expr.span));
+				PWildcard;
 			case ELocal(v):
-				v.name == "_" ? PWildcard : PBind(v.name, v.isMutable);
+				v.name == "_" ? PWildcard : PBind(RustImports.toSnakeCase(v.name), v.isMutable);
 			case EField(target, fieldName, _):
 				var enumName = extractEnumName(target);
 				PEnum(enumName, fieldName, []);
@@ -374,6 +587,13 @@ class RustLowerControl {
 				branchToExpr(inner, cb);
 			case _:
 				cb.lowerExpr(branch);
+		};
+	}
+
+	static function isCopyPrimitiveType(ty:IrType):Bool {
+		return switch (ty) {
+			case TInt(_) | TFloat(_) | TBool: true;
+			case _: false;
 		};
 	}
 

@@ -317,6 +317,12 @@ class RustBorrowRewritePass {
 					case RSExprTail(expr):
 						checkValueMoveOrStore(expr, state);
 						checkExpr(expr, state);
+					case RSThrowPanic(value):
+						checkValueMoveOrStore(value, state);
+						checkExpr(value, state);
+					case RSTryCatchPanic(tryBody, _, _, catchBody):
+						checkStmts(tryBody, state);
+						checkStmts(catchBody, state);
 				}
 		}
 	}
@@ -457,6 +463,22 @@ class RustBorrowRewritePass {
 							i = i + 1;
 						}
 					case REUnsafe(body):
+						checkStmts(body, state);
+					case REBoxNew(inner):
+						checkValueMoveOrStore(inner, state);
+						checkExpr(inner, state);
+					case REStructEnumMatch(subject, arms):
+						checkExpr(subject, state);
+						var i = 0;
+						while (i < arms.length && !state.disqualified) {
+							checkExpr(arms[i].value, state);
+							i = i + 1;
+						}
+					case REStaticMutexGet(_):
+					case REStaticMutexSet(_, value):
+						checkValueMoveOrStore(value, state);
+						checkExpr(value, state);
+					case REBlockUnit(body):
 						checkStmts(body, state);
 				}
 		}
@@ -600,6 +622,10 @@ class RustBorrowRewritePass {
 						stmtsMentionIdent(body, name);
 					case RSExprTail(expr):
 						exprMentionsIdent(expr, name);
+					case RSThrowPanic(value):
+						exprMentionsIdent(value, name);
+					case RSTryCatchPanic(tryBody, _, _, catchBody):
+						stmtsMentionIdent(tryBody, name) || stmtsMentionIdent(catchBody, name);
 				};
 		};
 	}
@@ -651,8 +677,24 @@ class RustBorrowRewritePass {
 					case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
 						| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REVecWithCapacity(inner):
 						exprMentionsIdent(inner, name);
-					case REMoveClosure(_, _, body) | REUnsafe(body):
+					case REMoveClosure(_, _, body) | REUnsafe(body) | REBlockUnit(body):
 						stmtsMentionIdent(body, name);
+					case REBoxNew(inner) | REStaticMutexSet(_, inner):
+						exprMentionsIdent(inner, name);
+					case REStaticMutexGet(_):
+						false;
+					case REStructEnumMatch(subject, arms):
+						if (exprMentionsIdent(subject, name)) {
+							return true;
+						}
+						var i = 0;
+						while (i < arms.length) {
+							if (exprMentionsIdent(arms[i].value, name)) {
+								return true;
+							}
+							i = i + 1;
+						}
+						false;
 					case REVecMacro(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
 						exprsMentionIdent(elems, name);
 					case REMatchArm(subject, arms):
@@ -1041,6 +1083,15 @@ class RustBorrowRewritePass {
 						SExt(RSLoop(rewriteStmts(body, moduleName, entries)));
 					case RSExprTail(expr):
 						SExt(RSExprTail(rewriteExpr(expr, moduleName, entries)));
+					case RSThrowPanic(value):
+						SExt(RSThrowPanic(rewriteExpr(value, moduleName, entries)));
+					case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+						SExt(RSTryCatchPanic(
+							rewriteStmts(tryBody, moduleName, entries),
+							errName,
+							catchType,
+							rewriteStmts(catchBody, moduleName, entries)
+						));
 				};
 		};
 	}
@@ -1200,6 +1251,27 @@ class RustBorrowRewritePass {
 				EExt(REPathCall(segments, rewriteCallArgs(args, callEntry, moduleName, entries)));
 			case REUnsafe(body):
 				EExt(REUnsafe(rewriteStmts(body, moduleName, entries)));
+			case REBoxNew(inner):
+				EExt(REBoxNew(rewriteExpr(inner, moduleName, entries)));
+			case REStructEnumMatch(subject, arms):
+				var rSubj = rewriteExpr(subject, moduleName, entries);
+				var rArms:Array<brbr.targets.rust.ast.RustExt.RustStructEnumArm> = [];
+				for (arm in arms) {
+					rArms.push({
+						enumName: arm.enumName,
+						variantName: arm.variantName,
+						fields: arm.fields,
+						isWildcard: arm.isWildcard,
+						value: rewriteExpr(arm.value, moduleName, entries)
+					});
+				}
+				EExt(REStructEnumMatch(rSubj, rArms));
+			case REStaticMutexGet(name):
+				EExt(REStaticMutexGet(name));
+			case REStaticMutexSet(name, value):
+				EExt(REStaticMutexSet(name, rewriteExpr(value, moduleName, entries)));
+			case REBlockUnit(body):
+				EExt(REBlockUnit(rewriteStmts(body, moduleName, entries)));
 		};
 	}
 

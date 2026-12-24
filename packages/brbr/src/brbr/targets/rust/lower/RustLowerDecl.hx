@@ -40,7 +40,8 @@ typedef RustLowerDeclCtx = {
 	lowerStmts:IrExpr->Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 	ownership:SymbolOwnershipTable,
 	isRecursiveEnumField:Null<String->IrType->Bool>,
-	staticMode:Null<RustStaticMode>
+	staticMode:Null<RustStaticMode>,
+	getInterfaceMethodNames:Null<String->Array<String>>
 }
 
 /**
@@ -125,6 +126,9 @@ class RustLowerDecl {
 		var isFinal = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.FINAL);
 		var vis = declVisibility(cls.metaFlags);
 		var typeParams = lowerTypeParams(cls.typeParams, ctx);
+		var enclosingTpNames = collectTypeParamNames(cls.typeParams);
+
+		var ifaceMethodNames = collectInterfaceMethodNames(cls.interfaces, ctx);
 
 		var fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -136,7 +140,11 @@ class RustLowerDecl {
 					case IFKVar(_, _):
 						fields.push(lowerField(f, false, ctx));
 					case IFKMethod(func):
-						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, [], ctx));
+						if (ifaceMethodNames.indexOf(f.name) < 0) {
+							var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+							var fn = lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, mTps, ctx);
+							methods.push(fn);
+						}
 				}
 			}
 			fi = fi + 1;
@@ -152,7 +160,8 @@ class RustLowerDecl {
 					case IFKVar(_, _):
 						staticVars.push(sf);
 					case IFKMethod(func):
-						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, [], ctx));
+						var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx));
 				}
 			}
 			si = si + 1;
@@ -162,7 +171,7 @@ class RustLowerDecl {
 		if (cls.ctor != null && !cls.ctor.isExtern) {
 			switch (cls.ctor.kind) {
 				case IFKMethod(func):
-					ctor = lowerFunc("new", func, fieldVisibility(cls.ctor), true, false, [], ctx);
+					ctor = lowerCtor(cls, func, fieldVisibility(cls.ctor), enclosingTpNames, ctx);
 				case IFKVar(_, _):
 			}
 		}
@@ -192,11 +201,63 @@ class RustLowerDecl {
 			span: cls.span
 		};
 
+		// Add Clone bound to class type params when an instance method returns `self.<field>`
+		// by value (e.g. `Box<T>.get(&self) -> T`).
+		for (tp in typeParams) {
+			var hasClone = false;
+			for (b in tp.bounds) {
+				switch (b) {
+					case TTyNamed(_, "Clone", _): hasClone = true;
+					case _:
+				}
+			}
+			if (!hasClone && methodsReturnTypeParamField(methods, tp.name)) {
+				tp.bounds.push(TTyNamed("Clone", "Clone", []));
+				rewriteMethodsCloneTypeParamReturn(methods, tp.name);
+			}
+		}
+
 		var derives:Array<String> = ["Clone", "Debug"];
 		if (isValueType || isDataClass) {
 			derives.push("PartialEq");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
+
+		// Emit impl Trait for Struct blocks for implemented interfaces.
+		var ti = 0;
+		while (ti < cls.interfaces.length) {
+			var ifaceTy = cls.interfaces[ti];
+			var ifaceFull = switch (ifaceTy) {
+				case TInterface(fullName, _): fullName;
+				case TClass(fullName, _): fullName;
+				case _: "";
+			};
+			var ifaceShort = ifaceFull.length > 0 ? RustLowerType.shortNameOf(ifaceFull) : "";
+			var thisIfaceMethods:Array<String> = (ctx.getInterfaceMethodNames != null && ifaceFull.length > 0)
+				? ctx.getInterfaceMethodNames(ifaceFull)
+				: [];
+			if (ifaceShort.length > 0) {
+				var traitMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var tfi = 0;
+				while (tfi < cls.fields.length) {
+					var cf = cls.fields[tfi];
+					if (!cf.isExtern && (thisIfaceMethods.length == 0 || thisIfaceMethods.indexOf(cf.name) >= 0)) {
+						switch (cf.kind) {
+							case IFKMethod(func):
+								var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+								var fn = lowerFunc(cf.name, func, TVPrivate, false, false, mTps, ctx);
+								traitMethods.push(fn);
+							case IFKVar(_, _):
+						}
+					}
+					tfi = tfi + 1;
+				}
+				if (traitMethods.length > 0) {
+					out.push(DExt(RDTraitImpl(ifaceShort, cls.name, typeParams, traitMethods)));
+				}
+			}
+			ti = ti + 1;
+		}
 
 		var svi = 0;
 		while (svi < staticVars.length) {
@@ -458,7 +519,7 @@ class RustLowerDecl {
 			case IFKVar(isFinal, isConst):
 				if (isConst) {
 					TMConst;
-				} else if (isFinal) {
+				} else if (isFinal || field.isFinal) {
 					TMFinal;
 				} else {
 					TMVar;
@@ -467,7 +528,7 @@ class RustLowerDecl {
 				TMConst;
 		};
 		return {
-			name: field.name,
+			name: RustImports.toSnakeCase(field.name),
 			ty: ctx.lowerType(field.ty),
 			visibility: fieldVisibility(field),
 			mutability: mut,
@@ -487,6 +548,18 @@ class RustLowerDecl {
 		ctx:RustLowerDeclCtx
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var params:Array<TParam<RustTyExt>> = [];
+		if (!isStatic) {
+			var mutSelf = func.body != null && bodyMutatesSelf(func.body);
+			params.push({
+				name: "self",
+				label: null,
+				ty: TTyExt(RTRef(mutSelf, null, TTyNamed("Self", "Self", []))),
+				isMutable: false,
+				isOptional: false,
+				isInout: false,
+				span: func.span
+			});
+		}
 		var i = 0;
 		while (i < func.args.length) {
 			params.push(lowerParam(func.args[i], ctx));
@@ -496,8 +569,9 @@ class RustLowerDecl {
 		if (func.body != null) {
 			body = ctx.lowerStmts(func.body);
 		}
+		var fnName = name == "new" ? "new" : RustImports.toSnakeCase(name);
 		return {
-			name: name,
+			name: fnName,
 			visibility: visibility,
 			typeParams: typeParams,
 			params: params,
@@ -508,6 +582,127 @@ class RustLowerDecl {
 			isOverride: isOverride,
 			span: func.span
 		};
+	}
+
+	static function lowerCtor(
+		cls:IrClassDecl,
+		func:IrFunc,
+		visibility:TVisibility,
+		enclosingTpNames:Array<String>,
+		ctx:RustLowerDeclCtx
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var params:Array<TParam<RustTyExt>> = [];
+		var i = 0;
+		while (i < func.args.length) {
+			params.push(lowerParam(func.args[i], ctx));
+			i = i + 1;
+		}
+		var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+		var selfTy:TType<RustTyExt> = TTyNamed("Self", "Self", []);
+		var bodyStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var initFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+
+		// Hoist top-level `this.field = expr;` assignments directly into `Self { field: expr, ... }`
+		// so constructors like `Box<T>.new(value)` never require `T: Default`.
+		var hoistedFields = new Array<{name:String, expr:IrExpr}>();
+		var extraStmts = new Array<IrExpr>();
+		if (func.body != null) {
+			partitionCtorBody(func.body, hoistedFields, extraStmts);
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var cf = cls.fields[fi];
+			if (!cf.isExtern) {
+				switch (cf.kind) {
+					case IFKVar(_, _):
+						var snakeName = RustImports.toSnakeCase(cf.name);
+						var assigned:Null<IrExpr> = null;
+						for (sa in hoistedFields) {
+							if (sa.name == cf.name) {
+								assigned = sa.expr;
+							}
+						}
+						var valExpr = assigned != null
+							? ctx.lowerExpr(assigned)
+							: (cf.init != null
+								? ctx.lowerExpr(cf.init)
+								: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(cf.ty), cf.span));
+						initFields.push({name: snakeName, value: valExpr});
+					case IFKMethod(_):
+				}
+			}
+			fi = fi + 1;
+		}
+		if (extraStmts.length == 0) {
+			bodyStmts.push(SReturn(
+				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
+				func.span
+			));
+		} else {
+			bodyStmts.push(SLocal(
+				"self_val",
+				selfTy,
+				TMVar,
+				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
+				func.span
+			));
+			for (es in extraStmts) {
+				var lowered = ctx.lowerStmts(es);
+				for (st in lowered) {
+					bodyStmts.push(st);
+				}
+			}
+			bodyStmts.push(SReturn(
+				CoreAst.mkExpr(EIdent("self_val"), selfTy, func.span),
+				func.span
+			));
+		}
+
+		return {
+			name: "new",
+			visibility: visibility,
+			typeParams: mTps,
+			params: params,
+			retType: selfTy,
+			body: bodyStmts,
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: func.span
+		};
+	}
+
+	static function partitionCtorBody(
+		body:IrExpr,
+		hoisted:Array<{name:String, expr:IrExpr}>,
+		extras:Array<IrExpr>
+	):Void {
+		var stmts = switch (body.kind) {
+			case EBlock(s): s;
+			case _: [body];
+		};
+		for (s in stmts) {
+			var wasHoisted = false;
+			switch (s.kind) {
+				case EBinOp(BOAssign, lhs, rhs):
+					switch (lhs.kind) {
+						case EField(target, fieldName, false):
+							var isThis = isThisExpr(target);
+							if (isThis) {
+								hoisted.push({name: fieldName, expr: rhs});
+								wasHoisted = true;
+							}
+						case _:
+					}
+				case EMeta(_, inner):
+					partitionCtorBody(inner, hoisted, extras);
+					wasHoisted = true;
+				case _:
+			}
+			if (!wasHoisted) {
+				extras.push(s);
+			}
+		}
 	}
 
 	public static function lowerTypeParams(
@@ -636,7 +831,13 @@ class RustLowerDecl {
 		var initExpr = field.init != null
 			? ctx.lowerExpr(field.init)
 			: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ty, field.span);
-		var mode = ctx.staticMode != null ? ctx.staticMode : RSMImmutableLazy;
+		var isConstOrFinal = field.isFinal || switch (field.kind) {
+			case IFKVar(isFinal, isConst): isFinal || isConst;
+			case IFKMethod(_): true;
+		};
+		var mode = ctx.staticMode != null
+			? ctx.staticMode
+			: (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared);
 		var staticName = ownerName != null ? (ownerName + "_" + field.name).toUpperCase() : field.name.toUpperCase();
 		return DExt(RDStaticLazyLock(staticName, ty, initExpr, mode, null));
 	}
@@ -646,13 +847,339 @@ class RustLowerDecl {
 		ctx:RustLowerDeclCtx
 	):TParam<RustTyExt> {
 		return {
-			name: arg.name,
+			name: RustImports.toSnakeCase(arg.name),
 			label: null,
 			ty: ctx.lowerType(arg.ty),
 			isMutable: arg.isMutable,
 			isOptional: false,
 			isInout: arg.isInout,
 			span: arg.span
+		};
+	}
+
+	static function collectTypeParamNames(params:Array<IrTypeParamInfo>):Array<String> {
+		var out:Array<String> = [];
+		for (p in params) {
+			if (out.indexOf(p.name) < 0) {
+				out.push(p.name);
+			}
+		}
+		return out;
+	}
+
+	static function collectInterfaceMethodNames(interfaces:Array<IrType>, ctx:RustLowerDeclCtx):Array<String> {
+		var out:Array<String> = [];
+		if (ctx.getInterfaceMethodNames == null) {
+			return out;
+		}
+		for (ifaceTy in interfaces) {
+			var ifaceFull = switch (ifaceTy) {
+				case TInterface(fullName, _): fullName;
+				case TClass(fullName, _): fullName;
+				case _: "";
+			};
+			if (ifaceFull.length > 0) {
+				for (m in ctx.getInterfaceMethodNames(ifaceFull)) {
+					if (out.indexOf(m) < 0) {
+						out.push(m);
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	static function collectFuncTypeParams(
+		func:IrFunc,
+		enclosing:Array<String>,
+		ctx:RustLowerDeclCtx
+	):Array<TTypeParam<RustTyExt>> {
+		var found:Array<String> = [];
+		var out:Array<TTypeParam<RustTyExt>> = [];
+		for (a in func.args) {
+			collectTypeParamsInType(a.ty, enclosing, found, out, ctx);
+		}
+		collectTypeParamsInType(func.retTy, enclosing, found, out, ctx);
+		return out;
+	}
+
+	static function collectTypeParamsInType(
+		ty:Null<IrType>,
+		enclosing:Array<String>,
+		found:Array<String>,
+		out:Array<TTypeParam<RustTyExt>>,
+		ctx:RustLowerDeclCtx
+	):Void {
+		if (ty == null) {
+			return;
+		}
+		switch (ty) {
+			case TParam(info):
+				if (enclosing.indexOf(info.name) < 0 && found.indexOf(info.name) < 0) {
+					found.push(info.name);
+					var bounds:Array<TType<RustTyExt>> = [];
+					for (c in info.constraints) {
+						bounds.push(ctx.lowerType(c));
+					}
+					out.push({name: info.name, bounds: bounds});
+				}
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params):
+				for (p in params) {
+					collectTypeParamsInType(p, enclosing, found, out, ctx);
+				}
+			case TAbstract(_, params, underlying):
+				for (p in params) {
+					collectTypeParamsInType(p, enclosing, found, out, ctx);
+				}
+				collectTypeParamsInType(underlying, enclosing, found, out, ctx);
+			case TTypedef(_, _, params, target):
+				for (p in params) {
+					collectTypeParamsInType(p, enclosing, found, out, ctx);
+				}
+				collectTypeParamsInType(target, enclosing, found, out, ctx);
+			case TFn(args, ret):
+				for (a in args) {
+					collectTypeParamsInType(a.ty, enclosing, found, out, ctx);
+				}
+				collectTypeParamsInType(ret, enclosing, found, out, ctx);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeParamsInType(inner, enclosing, found, out, ctx);
+			case TAnon(_, fields):
+				for (f in fields) {
+					collectTypeParamsInType(f.ty, enclosing, found, out, ctx);
+				}
+			case _:
+		}
+	}
+
+	static function collectTypeParamsInExpr(
+		expr:IrExpr,
+		enclosing:Array<String>,
+		found:Array<String>,
+		out:Array<TTypeParam<RustTyExt>>,
+		ctx:RustLowerDeclCtx
+	):Void {
+		collectTypeParamsInType(expr.ty, enclosing, found, out, ctx);
+		switch (expr.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+			case EBinOp(_, lhs, rhs):
+				collectTypeParamsInExpr(lhs, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(rhs, enclosing, found, out, ctx);
+			case EUnOp(_, _, operand):
+				collectTypeParamsInExpr(operand, enclosing, found, out, ctx);
+			case EField(target, _, _):
+				collectTypeParamsInExpr(target, enclosing, found, out, ctx);
+			case EArray(target, index):
+				collectTypeParamsInExpr(target, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(index, enclosing, found, out, ctx);
+			case ECall(callee, args):
+				collectTypeParamsInExpr(callee, enclosing, found, out, ctx);
+				for (a in args) {
+					collectTypeParamsInExpr(a, enclosing, found, out, ctx);
+				}
+			case ENew(_, typeParams, args):
+				for (tp in typeParams) {
+					collectTypeParamsInType(tp, enclosing, found, out, ctx);
+				}
+				for (a in args) {
+					collectTypeParamsInExpr(a, enclosing, found, out, ctx);
+				}
+			case EVar(v, init):
+				collectTypeParamsInType(v.ty, enclosing, found, out, ctx);
+				if (init != null) {
+					collectTypeParamsInExpr(init, enclosing, found, out, ctx);
+				}
+			case EBlock(stmts):
+				for (s in stmts) {
+					collectTypeParamsInExpr(s, enclosing, found, out, ctx);
+				}
+			case EIf(cond, thenB, elseB):
+				collectTypeParamsInExpr(cond, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(thenB, enclosing, found, out, ctx);
+				if (elseB != null) {
+					collectTypeParamsInExpr(elseB, enclosing, found, out, ctx);
+				}
+			case EWhile(cond, body, _):
+				collectTypeParamsInExpr(cond, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(body, enclosing, found, out, ctx);
+			case ERangeFor(_, s, e, body):
+				collectTypeParamsInExpr(s, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(e, enclosing, found, out, ctx);
+				collectTypeParamsInExpr(body, enclosing, found, out, ctx);
+			case EReturn(val):
+				if (val != null) {
+					collectTypeParamsInExpr(val, enclosing, found, out, ctx);
+				}
+			case ECast(inner, targetTy, _):
+				collectTypeParamsInExpr(inner, enclosing, found, out, ctx);
+				collectTypeParamsInType(targetTy, enclosing, found, out, ctx);
+			case EMeta(_, inner):
+				collectTypeParamsInExpr(inner, enclosing, found, out, ctx);
+			case EArrayDecl(elems):
+				for (el in elems) {
+					collectTypeParamsInExpr(el, enclosing, found, out, ctx);
+				}
+			case EObjectDecl(_, fields):
+				for (f in fields) {
+					collectTypeParamsInExpr(f.expr, enclosing, found, out, ctx);
+				}
+			case ESwitch(subj, cases, def, _):
+				collectTypeParamsInExpr(subj, enclosing, found, out, ctx);
+				for (c in cases) {
+					collectTypeParamsInExpr(c.body, enclosing, found, out, ctx);
+				}
+				if (def != null) {
+					collectTypeParamsInExpr(def, enclosing, found, out, ctx);
+				}
+			case ETry(body, catches):
+				collectTypeParamsInExpr(body, enclosing, found, out, ctx);
+				for (c in catches) {
+					collectTypeParamsInExpr(c.body, enclosing, found, out, ctx);
+				}
+			case EThrow(val):
+				collectTypeParamsInExpr(val, enclosing, found, out, ctx);
+			case EFunction(fn):
+				for (a in fn.args) {
+					collectTypeParamsInType(a.ty, enclosing, found, out, ctx);
+				}
+				collectTypeParamsInType(fn.retTy, enclosing, found, out, ctx);
+				if (fn.body != null) {
+					collectTypeParamsInExpr(fn.body, enclosing, found, out, ctx);
+				}
+			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				collectTypeParamsInExpr(inner, enclosing, found, out, ctx);
+		}
+	}
+
+	static function methodsReturnTypeParamField(
+		methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		tpName:String
+	):Bool {
+		for (m in methods) {
+			if (m.isStatic || m.body == null) {
+				continue;
+			}
+			var retMatches = switch (m.retType) {
+				case TTyParam(n): n == tpName;
+				case TTyNamed(_, n, _): n == tpName;
+				case _: false;
+			};
+			if (!retMatches) {
+				continue;
+			}
+			for (s in m.body) {
+				switch (s) {
+					case SReturn(val, _) if (val != null):
+						switch (val.kind) {
+							case EField(recv, _):
+								switch (recv.kind) {
+									case EIdent("self"): return true;
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			}
+		}
+		return false;
+	}
+
+	static function rewriteMethodsCloneTypeParamReturn(
+		methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		tpName:String
+	):Void {
+		for (m in methods) {
+			if (m.isStatic || m.body == null) {
+				continue;
+			}
+			var retMatches = switch (m.retType) {
+				case TTyParam(n): n == tpName;
+				case TTyNamed(_, n, _): n == tpName;
+				case _: false;
+			};
+			if (!retMatches) {
+				continue;
+			}
+			var i = 0;
+			while (i < m.body.length) {
+				switch (m.body[i]) {
+					case SReturn(val, sp) if (val != null):
+						switch (val.kind) {
+							case EField(recv, _):
+								switch (recv.kind) {
+									case EIdent("self"):
+										m.body[i] = SReturn(CoreAst.mkExpr(EExt(REClone(val)), val.ty, sp), sp);
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+				i++;
+			}
+		}
+	}
+
+	static function isThisExpr(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EConst(ICThis): true;
+			case ELocal(v): v.name == "this";
+			case EMeta(_, inner): isThisExpr(inner);
+			case _: false;
+		};
+	}
+
+	static function bodyMutatesSelf(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EBinOp(BOAssign, lhs, rhs) | EBinOp(BOAssignOp(_), lhs, rhs):
+				var targetIsThisField = switch (lhs.kind) {
+					case EField(t, _, false):
+						isThisExpr(t);
+					case _: false;
+				};
+				targetIsThisField || bodyMutatesSelf(rhs);
+			case EBlock(stmts):
+				var hit = false;
+				for (s in stmts) {
+					if (bodyMutatesSelf(s)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EIf(c, t, e):
+				bodyMutatesSelf(c) || bodyMutatesSelf(t) || (e != null && bodyMutatesSelf(e));
+			case EWhile(c, b, _):
+				bodyMutatesSelf(c) || bodyMutatesSelf(b);
+			case ERangeFor(_, s, e, b):
+				bodyMutatesSelf(s) || bodyMutatesSelf(e) || bodyMutatesSelf(b);
+			case ESwitch(subj, cases, def, _):
+				var hit = bodyMutatesSelf(subj) || (def != null && bodyMutatesSelf(def));
+				if (!hit) {
+					for (c in cases) {
+						if (bodyMutatesSelf(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case ETry(b, catches):
+				var hit = bodyMutatesSelf(b);
+				if (!hit) {
+					for (c in catches) {
+						if (bodyMutatesSelf(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case EMeta(_, inner):
+				bodyMutatesSelf(inner);
+			case _:
+				false;
 		};
 	}
 

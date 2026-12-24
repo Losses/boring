@@ -39,6 +39,16 @@ enum RustStmtExt {
 	RSMutAssign(target:TExpr<RustStmtExt, RustExprExt, RustTyExt>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	RSLoop(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
 	RSExprTail(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
+	RSThrowPanic(value:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
+	RSTryCatchPanic(tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, errName:String, catchType:Null<TType<RustTyExt>>, catchBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
+}
+
+typedef RustStructEnumArm = {
+	enumName:String,
+	variantName:String,
+	fields:Array<{name:String, bind:String}>,
+	isWildcard:Bool,
+	value:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 }
 
 enum RustExprExt {
@@ -57,4 +67,9 @@ enum RustExprExt {
 	REStructLit(typeName:String, fields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>, spread:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>);
 	REPathCall(segments:Array<String>, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>);
 	REUnsafe(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
+	REBoxNew(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
+	REStructEnumMatch(subject:TExpr<RustStmtExt, RustExprExt, RustTyExt>, arms:Array<RustStructEnumArm>);
+	REStaticMutexGet(name:String);
+	REStaticMutexSet(name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
+	REBlockUnit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
 }

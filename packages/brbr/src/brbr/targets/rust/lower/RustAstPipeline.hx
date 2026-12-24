@@ -95,11 +95,24 @@ class RustAstPipeline {
 		ownership:SymbolOwnershipTable
 	):RustLowerDeclCtx {
 		var typeLowerer = new RustLowerType(view, ownership);
+		var mutableStatics = collectMutableStaticVars(view);
 		var lowerTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
 			return typeLowerer.lowerType(t, false);
 		};
 		var lowerExprFn:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt> = null;
 		var lowerPatternFn:IrExpr->TPattern<RustStmtExt, RustExprExt, RustTyExt> = null;
+
+		var resolveEnumCtorFieldNameFn:String->String->Int->String = function(eFull:String, cName:String, pIdx:Int):String {
+			var en = view.getEnum(eFull);
+			if (en != null) {
+				for (ctor in en.ctors) {
+					if (ctor.name == cName && pIdx >= 0 && pIdx < ctor.args.length) {
+						return ctor.args[pIdx].name;
+					}
+				}
+			}
+			return "p" + Std.string(pIdx);
+		};
 
 		var controlCb:RustControlCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -108,15 +121,18 @@ class RustAstPipeline {
 			lowerType: lowerTypeFn,
 			lowerPattern: function(e:IrExpr):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerPatternFn(e);
-			}
+			},
+			resolveEnumCtorFieldName: resolveEnumCtorFieldNameFn
 		};
 
 		lowerPatternFn = function(e:IrExpr):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
 			return switch (e.kind) {
+				case EConst(ICNull):
+					PWildcard;
 				case EConst(c):
 					PLit(RustLowerLitAndOp.lowerConst(c, e.ty, e.floatRole, e.span, lowerTypeFn));
 				case ELocal(v):
-					PBind(v.name, v.isMutable);
+					v.name == "_" ? PWildcard : PBind(RustImports.toSnakeCase(v.name), v.isMutable);
 				case EField(target, fieldName, _):
 					var enumName = switch (target.kind) {
 						case ETypeExpr(fullName): RustLowerType.shortNameOf(fullName);
@@ -145,29 +161,53 @@ class RustAstPipeline {
 
 		lowerExprFn = function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 			return switch (e.kind) {
+				case EConst(ICString(s)):
+					var lit = RustLowerLitAndOp.lowerConst(ICString(s), e.ty, e.floatRole, e.span, lowerTypeFn);
+					CoreAst.mkExpr(ECall(TCTMethod(lit, "to_string"), []), CoreAst.stringType(), e.span);
 				case EConst(c):
 					RustLowerLitAndOp.lowerConst(c, e.ty, e.floatRole, e.span, lowerTypeFn);
 				case ELocal(v):
-					CoreAst.mkExpr(EIdent(v.name), lowerTypeFn(e.ty), e.span);
+					var name = v.name == "this" ? "self" : RustImports.toSnakeCase(v.name);
+					CoreAst.mkExpr(EIdent(name), lowerTypeFn(e.ty), e.span);
 				case EArray(target, index):
 					RustLowerCallAndHost.lowerArrayAccess(target, index, e.ty, e.span, lowerExprFn, lowerTypeFn);
 				case EBinOp(op, lhs, rhs):
-					RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
+					switch (op) {
+						case BOAssign:
+							var staticKey = resolveMutableStaticKey(lhs, mutableStatics);
+							if (staticKey != null) {
+								CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, lowerExprFn(rhs))), CoreAst.unitType(), e.span);
+							} else {
+								RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
+							}
+						case _:
+							RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
+					}
 				case EUnOp(op, isPostfix, operand):
 					RustLowerLitAndOp.lowerUnOp(op, isPostfix, operand, e.ty, e.span, lowerExprFn, lowerTypeFn);
 				case EField(target, fieldName, isStatic):
-					RustLowerCallAndHost.lowerField(target, fieldName, isStatic, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+					var staticKey = isStatic ? resolveMutableStaticKey(e, mutableStatics) : null;
+					if (staticKey != null) {
+						CoreAst.mkExpr(EExt(REStaticMutexGet(staticKey)), lowerTypeFn(e.ty), e.span);
+					} else {
+						RustLowerCallAndHost.lowerField(target, fieldName, isStatic, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+					}
 				case ETypeExpr(fullName):
 					CoreAst.mkExpr(EIdent(RustLowerType.shortNameOf(fullName)), lowerTypeFn(e.ty), e.span);
 				case ECall(callee, args):
-					RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+					var enumCtor = tryLowerEnumCtorCall(callee, args, e.ty, e.span, view, typeLowerer, lowerExprFn, lowerTypeFn);
+					if (enumCtor != null) {
+						enumCtor;
+					} else {
+						RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+					}
 				case ENew(classFullName, typeParams, args):
 					RustLowerCallAndHost.lowerNew(classFullName, typeParams, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
 				case EFunction(func):
 					var params:Array<TParam<RustTyExt>> = [];
 					for (a in func.args) {
 						params.push({
-							name: a.name,
+							name: RustImports.toSnakeCase(a.name),
 							label: null,
 							ty: lowerTypeFn(a.ty),
 							isMutable: a.isMutable,
@@ -178,7 +218,8 @@ class RustAstPipeline {
 					}
 					var retTy = lowerTypeFn(func.retTy);
 					var bodyStmts = func.body == null ? [] : RustLowerControl.lowerBlockStmts(func.body, controlCb);
-					CoreAst.mkExpr(ELambda(params, retTy, TLBBlock(bodyStmts)), lowerTypeFn(e.ty), e.span);
+					var closureExpr = CoreAst.mkExpr(EExt(REMoveClosure(params, retTy, bodyStmts)), lowerTypeFn(e.ty), e.span);
+					CoreAst.mkExpr(EExt(RERcRefCellNew(closureExpr)), lowerTypeFn(e.ty), e.span);
 				case EVar(_, _):
 					CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
 				case EBlock(stmts):
@@ -244,14 +285,129 @@ class RustAstPipeline {
 			return typeLowerer.needsRcBox(fieldTy, en);
 		};
 
+		var getInterfaceMethodNamesFn:String->Array<String> = function(ifaceFull:String):Array<String> {
+			var out:Array<String> = [];
+			var iface = view.getClass(ifaceFull);
+			if (iface != null) {
+				for (f in iface.fields) {
+					switch (f.kind) {
+						case IFKMethod(_):
+							if (out.indexOf(f.name) < 0) {
+								out.push(f.name);
+							}
+						case IFKVar(_, _):
+					}
+				}
+			}
+			return out;
+		};
+
 		return {
 			lowerType: lowerTypeFn,
 			lowerExpr: lowerExprFn,
 			lowerStmts: lowerStmtsFn,
 			ownership: ownership,
 			isRecursiveEnumField: isRecursiveEnumFieldFn,
-			staticMode: null
+			staticMode: null,
+			getInterfaceMethodNames: getInterfaceMethodNamesFn
 		};
+	}
+
+	static function collectMutableStaticVars(view:IrView):Array<String> {
+		var out:Array<String> = [];
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKVar(isFinal, isConst):
+									if (!sf.isFinal && !isFinal && !isConst) {
+										var key = (cls.name + "_" + sf.name).toUpperCase();
+										if (out.indexOf(key) < 0) {
+											out.push(key);
+										}
+									}
+								case IFKMethod(_):
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return out;
+	}
+
+	static function resolveMutableStaticKey(expr:IrExpr, mutableStatics:Array<String>):Null<String> {
+		return switch (expr.kind) {
+			case EField(target, fieldName, true):
+				var owner = switch (target.kind) {
+					case ETypeExpr(fullName): RustLowerType.shortNameOf(fullName);
+					case _: "";
+				};
+				if (owner.length > 0) {
+					var key = (owner + "_" + fieldName).toUpperCase();
+					mutableStatics.indexOf(key) >= 0 ? key : null;
+				} else {
+					null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function tryLowerEnumCtorCall(
+		callee:IrExpr,
+		args:Array<IrExpr>,
+		resultTy:IrType,
+		span:IrSpan,
+		view:IrView,
+		typeLowerer:RustLowerType,
+		lowerExprFn:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		lowerTypeFn:Null<IrType>->TType<RustTyExt>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var enumFull = "";
+		var ctorName = "";
+		switch (callee.kind) {
+			case EField(target, fieldName, _):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						enumFull = fullName;
+						ctorName = fieldName;
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		var en = view.getEnum(enumFull);
+		if (en == null) {
+			return null;
+		}
+		var matchedCtor = null;
+		for (c in en.ctors) {
+			if (c.name == ctorName) {
+				matchedCtor = c;
+				break;
+			}
+		}
+		if (matchedCtor == null) {
+			return null;
+		}
+		var fields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+		var i = 0;
+		while (i < args.length) {
+			var fName = i < matchedCtor.args.length ? RustImports.toSnakeCase(matchedCtor.args[i].name) : ("p" + Std.string(i));
+			var valExpr = lowerExprFn(args[i]);
+			var isRecursive = i < matchedCtor.args.length && typeLowerer.needsRcBox(matchedCtor.args[i].ty, en);
+			if (isRecursive) {
+				valExpr = CoreAst.mkExpr(EExt(REBoxNew(valExpr)), TTyExt(RTBox(valExpr.ty)), args[i].span);
+			}
+			fields.push({name: fName, value: valExpr});
+			i++;
+		}
+		var variantPath = RustLowerType.shortNameOf(enumFull) + "::" + ctorName;
+		return CoreAst.mkExpr(EExt(REStructLit(variantPath, fields, null)), lowerTypeFn(resultTy), span);
 	}
 
 	static function buildParamExtractPattern(

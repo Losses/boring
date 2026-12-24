@@ -64,8 +64,7 @@ class RustLowerType {
 			case TFloat(role):
 				CoreAst.floatType(64, role);
 			case TString:
-				var strTy:TType<RustTyExt> = CoreAst.stringType();
-				isParam ? TTyExt(RTRef(false, null, TTyNamed("runtime.UString.UStr", "UStr", []))) : strTy;
+				CoreAst.stringType();
 			case TNull(inner):
 				CoreAst.nullableType(lowerType(inner, false));
 			case TAbstract(fullName, params, underlying):
@@ -85,15 +84,13 @@ class RustLowerType {
 					TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params, false));
 				}
 			case TFn(args, ret):
-				var fnParams:Array<TFnParamType<RustTyExt>> = [];
+				var argTyStrs:Array<String> = [];
 				for (a in args) {
-					fnParams.push({
-						name: a.name,
-						ty: lowerType(a.ty, true),
-						isOptional: a.isOptional
-					});
+					argTyStrs.push(brbr.targets.rust.ast.RustPrinterType.printType(lowerType(a.ty, false)));
 				}
-				TTyFn(fnParams, lowerReturnType(ret));
+				var retStr = brbr.targets.rust.ast.RustPrinterType.printType(lowerReturnType(ret));
+				var dynFn = "dyn FnMut(" + argTyStrs.join(", ") + ") -> " + retStr;
+				TTyExt(RTRcRefCell(TTyNamed("FnMut", dynFn, [])));
 			case TAnon(typeId, _):
 				TTyNamed("anon#" + Std.string(typeId), "Anon" + Std.string(typeId), []);
 			case TParam(info):
@@ -300,13 +297,11 @@ class RustLowerType {
 	function lowerNamedClass(fullName:String, params:Array<IrType>, isParam:Bool):TType<RustTyExt> {
 		return switch (fullName) {
 			case "String", "haxe.Exception", "Exception":
-				isParam ? TTyExt(RTRef(false, null, TTyNamed("runtime.UString.UStr", "UStr", []))) : CoreAst.stringType();
+				CoreAst.stringType();
 			case "std.StringBuf", "StringBuf":
-				var vecU16:TType<RustTyExt> = CoreAst.arrayType(CoreAst.uint16Type(), false);
-				isParam ? TTyExt(RTRef(true, null, vecU16)) : vecU16;
+				CoreAst.stringType();
 			case "Array" if (params.length == 1):
-				var vecTy:TType<RustTyExt> = CoreAst.arrayType(lowerType(params[0], false), false);
-				isParam ? TTyExt(RTRef(false, null, vecTy)) : vecTy;
+				CoreAst.arrayType(lowerType(params[0], false), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				var elemTy = lowerType(params[0], false);
 				isParam ? TTyExt(RTSlice(false, elemTy)) : CoreAst.arrayType(elemTy, true);
@@ -316,8 +311,12 @@ class RustLowerType {
 				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : CoreAst.bytesType();
 			case "haxe.io.BytesBuffer":
 				TTyNamed("runtime.bytes_buffer.BytesBuffer", "BytesBuffer", []);
-			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map" if (params.length == 2):
-				TTyNamed("std.collections.HashMap", "HashMap", [lowerType(params[0], false), lowerType(params[1], false)]);
+			case "haxe.ds.StringMap" if (params.length == 1):
+				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [CoreAst.stringType(), lowerType(params[0], false)]);
+			case "haxe.ds.IntMap" if (params.length == 1):
+				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [CoreAst.int32Type(), lowerType(params[0], false)]);
+			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map", "haxe.ds.HashMap" if (params.length == 2):
+				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [lowerType(params[0], false), lowerType(params[1], false)]);
 			case "std.SortedMap", "runtime.SortedMapTable" if (params.length == 2):
 				TTyNamed(fullName, "SortedMapTable", [lowerType(params[0], false), lowerType(params[1], false)]);
 			case "std.SortedMapBuilder", "runtime.SortedMapTableBuilder" if (params.length == 2):

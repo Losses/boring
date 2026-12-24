@@ -78,8 +78,20 @@ class RustPrinterDecl {
 		var tpStr = RustPrinterType.printTypeParams(fn.typeParams);
 		var paramParts:Array<String> = [];
 		for (p in fn.params) {
-			var mutPrefix = p.isMutable ? "mut " : "";
-			paramParts.push(mutPrefix + p.name + ": " + RustPrinterType.printType(p.ty));
+			var isSelfReceiver = !fn.isStatic && p.name == "self" && switch (p.ty) {
+				case TTyExt(RTRef(_, _, TTyNamed(_, "Self", _))): true;
+				case _: false;
+			};
+			if (isSelfReceiver) {
+				switch (p.ty) {
+					case TTyExt(RTRef(isMut, _, _)):
+						paramParts.push(isMut ? "&mut self" : "&self");
+					case _:
+				}
+			} else {
+				var mutPrefix = p.isMutable ? "mut " : "";
+				paramParts.push(mutPrefix + p.name + ": " + RustPrinterType.printType(p.ty));
+			}
 		}
 		var retStr = isUnitType(fn.retType) ? "" : " -> " + RustPrinterType.printType(fn.retType);
 		var sig = visStr + asyncStr + "fn " + fn.name + tpStr + "(" + paramParts.join(", ") + ")" + retStr;
@@ -369,13 +381,13 @@ class RustPrinterDecl {
 						w.writeln("}");
 					case RSMThreadSafeShared:
 						w.writeln(
-							"static "
+							"pub static "
 							+ name
-							+ ": std::sync::LazyLock<std::sync::Arc<std::sync::Mutex<"
+							+ ": std::sync::LazyLock<std::sync::Mutex<"
 							+ tyStr
-							+ ">>> = std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::Mutex::new("
+							+ ">> = std::sync::LazyLock::new(|| std::sync::Mutex::new("
 							+ initStr
-							+ ")));"
+							+ "));"
 						);
 				}
 			case RDModDecl(name, isPublic):

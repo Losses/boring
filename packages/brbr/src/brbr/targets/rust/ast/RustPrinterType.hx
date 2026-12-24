@@ -138,7 +138,7 @@ class RustPrinterType {
 				buf.add(printType(inner));
 				buf.toString();
 			case RTBox(inner):
-				"Box<" + printType(inner) + ">";
+				"std::boxed::Box<" + printType(inner) + ">";
 			case RTRcRefCell(inner):
 				"std::rc::Rc<std::cell::RefCell<" + printType(inner) + ">>";
 			case RTArcMutex(inner):

@@ -130,12 +130,26 @@ class RustLowerLitAndOp {
 					CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), rTy, span);
 				}
 			case BOAssign:
-				var unit = CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), span);
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], unit), rTy, span);
+				CoreAst.mkExpr(EExt(REBlockUnit([SAssign(lExpr, null, rExpr, span)])), rTy, span);
 			case BOAssignOp(innerOp):
 				var mapped = mapBinOp(innerOp);
-				var unit = CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), span);
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mapped, rExpr, span)], unit), rTy, span);
+				CoreAst.mkExpr(EExt(REBlockUnit([SAssign(lExpr, mapped, rExpr, span)])), rTy, span);
+			case BOEq:
+				if (isNullConst(rhs) && isNullableIrType(lhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTMethod(lExpr, "is_none"), []), rTy, span);
+				} else if (isNullConst(lhs) && isNullableIrType(rhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTMethod(rExpr, "is_none"), []), rTy, span);
+				} else {
+					CoreAst.mkExpr(EBinary(TBEq, lExpr, rExpr), rTy, span);
+				}
+			case BONotEq:
+				if (isNullConst(rhs) && isNullableIrType(lhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTMethod(lExpr, "is_some"), []), rTy, span);
+				} else if (isNullConst(lhs) && isNullableIrType(rhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTMethod(rExpr, "is_some"), []), rTy, span);
+				} else {
+					CoreAst.mkExpr(EBinary(TBNotEq, lExpr, rExpr), rTy, span);
+				}
 			case BOInterval:
 				CoreAst.mkExpr(EExt(REStructLit("std::ops::Range", [
 					{name: "start", value: lExpr},
@@ -143,7 +157,7 @@ class RustLowerLitAndOp {
 				], null)), rTy, span);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), rTy, span);
-			case BOSub | BOMul | BODiv | BOMod | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+			case BOSub | BOMul | BODiv | BOMod | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
 				var mapped = mapBinOp(op);
 				var finalOp:TBinOp = mapped != null ? mapped : TBAdd;
 				CoreAst.mkExpr(EBinary(finalOp, lExpr, rExpr), rTy, span);
@@ -296,6 +310,14 @@ class RustLowerLitAndOp {
 			return CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [expr]), rTy, span);
 		}
 		return expr;
+	}
+
+	public static function isNullConst(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICNull): true;
+			case EMeta(_, inner): isNullConst(inner);
+			case _: false;
+		};
 	}
 
 	static function isNullableIrType(ty:Null<IrType>):Bool {

@@ -326,6 +326,12 @@ class RustVecOptPass {
 				RSLoop(nextBody);
 			case RSExprTail(expr):
 				RSExprTail(rewriteExpr(expr, minLen));
+			case RSThrowPanic(value):
+				RSThrowPanic(rewriteExpr(value, minLen));
+			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+				var nextTry = runStmtsWithState(tryBody, cloneMap(minLen));
+				var nextCatch = runStmtsWithState(catchBody, cloneMap(minLen));
+				RSTryCatchPanic(nextTry, errName, catchType, nextCatch);
 		};
 	}
 
@@ -442,6 +448,27 @@ class RustVecOptPass {
 				REPathCall(segments, rewriteExprArray(args, minLen));
 			case REUnsafe(body):
 				REUnsafe(runStmtsWithState(body, cloneMap(minLen)));
+			case REBoxNew(inner):
+				REBoxNew(rewriteExpr(inner, minLen));
+			case REStructEnumMatch(subject, arms):
+				var nextSubj = rewriteExpr(subject, minLen);
+				var nextArms:Array<RustStructEnumArm> = [];
+				for (arm in arms) {
+					nextArms.push({
+						enumName: arm.enumName,
+						variantName: arm.variantName,
+						fields: arm.fields,
+						isWildcard: arm.isWildcard,
+						value: rewriteExpr(arm.value, cloneMap(minLen))
+					});
+				}
+				REStructEnumMatch(nextSubj, nextArms);
+			case REStaticMutexGet(name):
+				REStaticMutexGet(name);
+			case REStaticMutexSet(name, value):
+				REStaticMutexSet(name, rewriteExpr(value, minLen));
+			case REBlockUnit(stmts):
+				REBlockUnit(runStmtsWithState(stmts, cloneMap(minLen)));
 		};
 	}
 
@@ -770,6 +797,10 @@ class RustVecOptPass {
 					addAllUnique(out, collectMutatedVecs(eb));
 				case SExt(RSMatchArmBlock(_, _, b)):
 					addAllUnique(out, collectMutatedVecs(b));
+				case SExt(RSThrowPanic(_)):
+				case SExt(RSTryCatchPanic(tb, _, _, cb)):
+					addAllUnique(out, collectMutatedVecs(tb));
+					addAllUnique(out, collectMutatedVecs(cb));
 				case SLocal(_, _, _, _, _) | SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_) | SComment(_) | SExt(RSExprTail(_)):
 			}
 		}
@@ -865,8 +896,23 @@ class RustVecOptPass {
 							}
 						}
 						found;
-					case REMoveClosure(_, _, _) | REUnsafe(_):
+					case REMoveClosure(_, _, _) | REUnsafe(_) | REBlockUnit(_):
 						true;
+					case REBoxNew(inner) | REStaticMutexSet(_, inner):
+						exprMentionsIdent(inner, name);
+					case REStaticMutexGet(_):
+						false;
+					case REStructEnumMatch(subject, arms):
+						var hit = exprMentionsIdent(subject, name);
+						if (!hit) {
+							for (arm in arms) {
+								if (exprMentionsIdent(arm.value, name)) {
+									hit = true;
+									break;
+								}
+							}
+						}
+						hit;
 				}
 		};
 	}

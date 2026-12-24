@@ -91,7 +91,7 @@ class RustPrinterTests {
 		);
 		eq(c, RustPrinterType.printType(TTyExt(RTRef(false, null, CoreAst.stringType()))), "&String", "ref");
 		eq(c, RustPrinterType.printType(TTyExt(RTRef(true, "a", CoreAst.int32Type()))), "&'a mut i32", "ref mut lifetime");
-		eq(c, RustPrinterType.printType(TTyExt(RTBox(CoreAst.int64Type()))), "Box<i64>", "box");
+		eq(c, RustPrinterType.printType(TTyExt(RTBox(CoreAst.int64Type()))), "std::boxed::Box<i64>", "box");
 		eq(c, RustPrinterType.printType(TTyExt(RTRcRefCell(CoreAst.boolType()))), "std::rc::Rc<std::cell::RefCell<bool>>", "rc refcell");
 		eq(c, RustPrinterType.printType(TTyExt(RTArcMutex(CoreAst.int32Type()))), "std::sync::Arc<std::sync::Mutex<i32>>", "arc mutex");
 		eq(c, RustPrinterType.printType(TTyExt(RTSlice(false, CoreAst.uint8Type()))), "&[u8]", "slice");
@@ -265,7 +265,7 @@ class RustPrinterTests {
 		has(c, out, "pub const MAX: u32 = 10u32;", "const decl");
 		has(c, out, "static G1: std::sync::LazyLock<i32>", "lazy lock immutable");
 		has(c, out, "thread_local! {", "lazy lock thread local");
-		has(c, out, "static G3: std::sync::LazyLock<std::sync::Arc<std::sync::Mutex<i32>>>", "lazy lock shared");
+		has(c, out, "pub static G3: std::sync::LazyLock<std::sync::Mutex<i32>>", "lazy lock shared");
 		has(c, out, "pub mod helpers;", "mod decl");
 	}
 

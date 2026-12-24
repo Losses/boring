@@ -168,6 +168,29 @@ class RustPrinterStmt {
 
 			case RSExprTail(expr):
 				w.writeln(RustPrinterExpr.printRootExpr(expr));
+
+			case RSThrowPanic(value):
+				w.writeln("std::panic::panic_any(" + RustPrinterExpr.printRootExpr(value) + ");");
+
+			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+				var errTyStr = catchType == null ? "String" : RustPrinterType.printType(catchType);
+				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
+				w.indent();
+				printStmts(w, tryBody);
+				w.dedent();
+				w.writeln("})) {");
+				w.indent();
+				w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
+				w.indent();
+				printStmts(w, catchBody);
+				w.dedent();
+				w.writeln("} else {");
+				w.indent();
+				w.writeln("std::panic::resume_unwind(__panic_payload);");
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
 		}
 	}
 }

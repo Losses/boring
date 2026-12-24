@@ -486,6 +486,15 @@ class RustMutInferPass {
 				RSLoop(rewriteStmtList(body, scope));
 			case RSExprTail(expr):
 				RSExprTail(rewriteExpr(expr, scope));
+			case RSThrowPanic(value):
+				RSThrowPanic(rewriteExpr(value, scope));
+			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+				var rTry = rewriteStmtList(tryBody, scope);
+				var frame = pushFrame(scope);
+				bind(frame, errName);
+				var rCatch = rewriteStmtList(catchBody, scope);
+				popFrame(scope);
+				RSTryCatchPanic(rTry, errName, catchType, rCatch);
 		};
 	}
 
@@ -573,6 +582,7 @@ class RustMutInferPass {
 						}
 						TCTMethod(rewriteExpr(recv, scope), name);
 					case TCTClosure(callee):
+						markMutatedRoot(callee, scope);
 						TCTClosure(rewriteExpr(callee, scope));
 				};
 				ECall(rTarget, rewriteExprList(args, scope));
@@ -754,6 +764,35 @@ class RustMutInferPass {
 				REPathCall(segments, rewriteExprList(args, scope));
 			case REUnsafe(body):
 				REUnsafe(rewriteStmtList(body, scope));
+			case REBoxNew(inner):
+				REBoxNew(rewriteExpr(inner, scope));
+			case REStructEnumMatch(subject, arms):
+				var rSubject = rewriteExpr(subject, scope);
+				var rArms:Array<RustStructEnumArm> = [];
+				for (arm in arms) {
+					var frame = pushFrame(scope);
+					for (f in arm.fields) {
+						if (f.bind != "_") {
+							bind(frame, f.bind);
+						}
+					}
+					var rVal = rewriteExpr(arm.value, scope);
+					popFrame(scope);
+					rArms.push({
+						enumName: arm.enumName,
+						variantName: arm.variantName,
+						fields: arm.fields,
+						isWildcard: arm.isWildcard,
+						value: rVal
+					});
+				}
+				REStructEnumMatch(rSubject, rArms);
+			case REStaticMutexGet(name):
+				REStaticMutexGet(name);
+			case REStaticMutexSet(name, value):
+				REStaticMutexSet(name, rewriteExpr(value, scope));
+			case REBlockUnit(stmts):
+				REBlockUnit(rewriteStmtList(stmts, scope));
 		};
 	}
 

@@ -431,6 +431,13 @@ class RustCloneElidePass {
 			case RSExprTail(expr):
 				var res = transformExpr(expr, liveAfter, ownedScope);
 				{stmt: SExt(RSExprTail(res.expr)), live: res.live};
+			case RSThrowPanic(value):
+				var res = transformExpr(value, [], ownedScope);
+				{stmt: SExt(RSThrowPanic(res.expr)), live: res.live};
+			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+				var catchRes = transformStmts(catchBody, liveAfter, ownedScope);
+				var tryRes = transformStmts(tryBody, setUnion(liveAfter, catchRes.live), ownedScope);
+				{stmt: SExt(RSTryCatchPanic(tryRes.stmts, errName, catchType, catchRes.stmts)), live: tryRes.live};
 		};
 	}
 
@@ -646,6 +653,45 @@ class RustCloneElidePass {
 			case REUnsafe(body):
 				var r = transformStmts(body, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(REUnsafe(r.stmts)), outer.ty, outer.span), live: r.live};
+			case REBoxNew(inner):
+				var r = transformExpr(inner, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REBoxNew(r.expr)), outer.ty, outer.span), live: r.live};
+			case REStructEnumMatch(subject, arms):
+				var branchLive = new Array<String>();
+				var newArms = new Array<RustStructEnumArm>();
+				for (arm in arms) {
+					var armOwned = setCopy(ownedScope);
+					for (f in arm.fields) {
+						if (f.bind != "_") {
+							armOwned = setAdd(armOwned, f.bind);
+						}
+					}
+					var vRes = transformExpr(arm.value, liveAfter, armOwned);
+					var curLive = vRes.live;
+					for (f in arm.fields) {
+						if (f.bind != "_") {
+							curLive = setRemove(curLive, f.bind);
+						}
+					}
+					branchLive = setUnion(branchLive, curLive);
+					newArms.push({
+						enumName: arm.enumName,
+						variantName: arm.variantName,
+						fields: arm.fields,
+						isWildcard: arm.isWildcard,
+						value: vRes.expr
+					});
+				}
+				var subjRes = transformExpr(subject, branchLive, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REStructEnumMatch(subjRes.expr, newArms)), outer.ty, outer.span), live: subjRes.live};
+			case REStaticMutexGet(_):
+				{expr: outer, live: setCopy(liveAfter)};
+			case REStaticMutexSet(name, value):
+				var r = transformExpr(value, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REStaticMutexSet(name, r.expr)), outer.ty, outer.span), live: r.live};
+			case REBlockUnit(stmts):
+				var r = transformStmts(stmts, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(REBlockUnit(r.stmts)), outer.ty, outer.span), live: r.live};
 		};
 	}
 
@@ -761,6 +807,8 @@ class RustCloneElidePass {
 					case RSMutAssign(target, value): setUnion(collectExprReads(target), collectExprReads(value));
 					case RSLoop(body): collectStmtsReads(body);
 					case RSExprTail(expr): collectExprReads(expr);
+					case RSThrowPanic(value): collectExprReads(value);
+					case RSTryCatchPanic(tryBody, _, _, catchBody): setUnion(collectStmtsReads(tryBody), collectStmtsReads(catchBody));
 				};
 		};
 	}
@@ -842,6 +890,16 @@ class RustCloneElidePass {
 						}
 						r;
 					case REUnsafe(body): collectStmtsReads(body);
+					case REBoxNew(inner): collectExprReads(inner);
+					case REStructEnumMatch(subject, arms):
+						var r = collectExprReads(subject);
+						for (arm in arms) {
+							r = setUnion(r, collectExprReads(arm.value));
+						}
+						r;
+					case REStaticMutexGet(_): [];
+					case REStaticMutexSet(_, value): collectExprReads(value);
+					case REBlockUnit(stmts): collectStmtsReads(stmts);
 				};
 		};
 	}

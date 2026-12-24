@@ -250,6 +250,37 @@ class RustPrinterExpr {
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
 				"unsafe " + printInlineBlock(body);
+			case REBoxNew(inner):
+				"std::boxed::Box::new(" + printRootExpr(inner) + ")";
+			case REStructEnumMatch(subject, arms):
+				var parts:Array<String> = [];
+				for (arm in arms) {
+					var patStr = if (arm.isWildcard) {
+						"_";
+					} else if (arm.fields.length == 0) {
+						arm.enumName + "::" + arm.variantName;
+					} else {
+						var fParts:Array<String> = [];
+						for (f in arm.fields) {
+							if (f.bind == "_") {
+								fParts.push(f.name + ": _");
+							} else if (f.bind == f.name) {
+								fParts.push(f.name);
+							} else {
+								fParts.push(f.name + ": " + f.bind);
+							}
+						}
+						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
+					};
+					parts.push(patStr + " => " + printRootExpr(arm.value));
+				}
+				"match " + printCondExpr(subject) + " { " + parts.join(", ") + " }";
+			case REStaticMutexGet(name):
+				name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+			case REStaticMutexSet(name, value):
+				"{ let __v = " + printRootExpr(value) + "; *(" + name + ".lock().unwrap_or_else(|e| e.into_inner())) = __v; }";
+			case REBlockUnit(stmts):
+				printInlineBlock(stmts);
 		};
 	}
 
@@ -473,8 +504,8 @@ class RustPrinterExpr {
 				switch (ext) {
 					case RERef(_, _) | REDeref(_): POUnary;
 					case REClone(_) | RETryOp(_) | REBorrowCall(_, _): POPostfix;
-					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_): POClosureOrBlock;
-					case RERcRefCellNew(_) | REVecMacro(_) | REVecWithCapacity(_) | REFormatMacro(_, _) | REStructLit(_, _, _) | REPathCall(_, _): POAtomic;
+					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): POClosureOrBlock;
+					case RERcRefCellNew(_) | REVecMacro(_) | REVecWithCapacity(_) | REFormatMacro(_, _) | REStructLit(_, _, _) | REPathCall(_, _) | REBoxNew(_) | REStaticMutexGet(_) | REStaticMutexSet(_, _): POAtomic;
 				};
 		};
 	}
@@ -485,7 +516,7 @@ class RustPrinterExpr {
 				true;
 			case EExt(ext):
 				switch (ext) {
-					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_): true;
+					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): true;
 					case _: false;
 				};
 			case _:
