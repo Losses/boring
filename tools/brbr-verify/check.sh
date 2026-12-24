@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-echo "=== [1/9] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
+echo "=== [1/10] Static forbidden-construct scan (packages/bir/src, packages/brbr/src) ==="
 python3 - << 'EOF'
 import os
 import re
@@ -102,46 +102,51 @@ if hits:
 print(f"Scan OK: 0 forbidden construct hits across {file_count} .hx files.")
 EOF
 
-echo "=== [2/9] BirTests (--interp and -js + node) ==="
+echo "=== [2/10] BirTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/bir/haxe/gen"
 (cd "$REPO_ROOT/packages/bir" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/bir" && haxe -cp src -main bir.BirTests -js ../../out/bir/haxe/gen/bir-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/bir/haxe/gen/bir-tests.js"
 
-echo "=== [3/9] BrbrTests (--interp and -js + node) ==="
+echo "=== [3/10] BrbrTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/brbr/haxe/gen"
 (cd "$REPO_ROOT/packages/brbr" && haxe test.hxml)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTests -js ../../out/brbr/haxe/gen/brbr-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tests.js"
 
-echo "=== [4/9] BrbrPassesTests (--interp and -js + node) ==="
+echo "=== [4/10] BrbrPassesTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrPassesTests -js ../../out/brbr/haxe/gen/brbr-passes-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-passes-tests.js"
 
-echo "=== [5/9] BrbrTsTests (--interp and -js + node) ==="
+echo "=== [5/10] BrbrTsTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTsTests -js ../../out/brbr/haxe/gen/brbr-ts-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-ts-tests.js"
 
-echo "=== [6/9] DartBackendTests (--interp and -js + node) ==="
+echo "=== [6/10] DartBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.DartBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.dart.DartBackendTests -js ../../out/brbr/haxe/gen/dart-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/dart-backend-tests.js"
 
-echo "=== [7/9] KotlinBackendTests (--interp and -js + node) ==="
+echo "=== [7/10] KotlinBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.KotlinBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.kotlin.KotlinBackendTests -js ../../out/brbr/haxe/gen/kotlin-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/kotlin-backend-tests.js"
 
-echo "=== [8/9] SwiftBackendTests (--interp and -js + node) ==="
+echo "=== [8/10] SwiftBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.SwiftBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.swift.SwiftBackendTests -js ../../out/brbr/haxe/gen/swift-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/swift-backend-tests.js"
 
-echo "=== [9/9] RustBackendTests (--interp and -js + node) ==="
+echo "=== [9/10] RustBackendTests (--interp and -js + node) ==="
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.RustBackendTests --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.targets.rust.RustBackendTests -js ../../out/brbr/haxe/gen/rust-backend-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/rust-backend-tests.js"
+
+echo "=== [10/10] BrbrTastTests (--interp and -js + node) ==="
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTastTests --interp)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTastTests -js ../../out/brbr/haxe/gen/brbr-tast-tests.js -D analyzer-optimize)
+node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tast-tests.js"
 
 echo "=== ALL BRBR VERIFICATION GATES PASSED ==="
