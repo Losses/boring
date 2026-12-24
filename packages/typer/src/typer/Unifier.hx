@@ -145,6 +145,10 @@ class Unifier {
 					case TyClass(n2, p2):
 						if (n1 == n2) {
 							unifyParams(p1, p2);
+						} else if (isMapName(n1) && isMapName(n2)) {
+							unifyParams(p1, p2);
+						} else if ((n1 == "Array" && isReadOnlyArrayName(n2)) || (isReadOnlyArrayName(n1) && n2 == "Array") || (isReadOnlyArrayName(n1) && isReadOnlyArrayName(n2))) {
+							unifyParams(p1, p2);
 						} else {
 							isClassSubtype(n1, n2) || isClassSubtype(n2, n1);
 						}
@@ -466,6 +470,16 @@ class Unifier {
 			if (isClassSubtype(c2, c1)) {
 				return t1;
 			}
+			if (c1 == "Array" && isReadOnlyArrayName(c2)) {
+				if (unify(t1, t2)) {
+					return TyUtil.followMono(t2);
+				}
+			}
+			if (isReadOnlyArrayName(c1) && c2 == "Array") {
+				if (unify(t1, t2)) {
+					return TyUtil.followMono(t1);
+				}
+			}
 		}
 
 		// Fallback: try unifying directly
@@ -497,7 +511,9 @@ class Unifier {
 		var sCls = extractClassName(s);
 		var pCls = extractClassName(p);
 		if (sCls != null && pCls != null) {
-			if (sCls == pCls || isClassSubtype(sCls, pCls)) {
+			if (sCls == pCls || isClassSubtype(sCls, pCls)
+				|| (sCls == "Array" && isReadOnlyArrayName(pCls))
+				|| (isMapName(sCls) && isMapName(pCls))) {
 				return true;
 			}
 		}
@@ -919,6 +935,14 @@ class Unifier {
 				res = null;
 		}
 		return res;
+	}
+
+	static function isReadOnlyArrayName(name:String):Bool {
+		return name == "std.ReadOnlyArray" || name == "haxe.ds.ReadOnlyArray" || name == "ReadOnlyArray";
+	}
+
+	static function isMapName(name:String):Bool {
+		return name == "Map" || name == "haxe.ds.Map";
 	}
 
 	public static function extractInterfaceName(ty:Ty):Null<String> {

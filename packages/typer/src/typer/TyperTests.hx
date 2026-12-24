@@ -84,6 +84,7 @@ class TyperTests {
 		testStdTestExpectErrAndEqualsFloat();
 		testDiscardedUnifyDiagnostics();
 		testForwardGenericTypedefInstantiation();
+		testReadOnlyArrayTernaryAndPropagate();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3371,5 +3372,66 @@ class TyperTests {
 			i = i + 1;
 		}
 		assertTrue(errCount == 0, "forward-referenced generic typedef instantiates and unifies with 0 errors");
+	}
+
+	static function testReadOnlyArrayTernaryAndPropagate():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools {",
+			"  public static function propagate<T, E>(r:Result<T, E>):T { return null; }",
+			"}"
+		].join("\n");
+		var testSrc = [
+			"package t;",
+			"import std.ReadOnlyArray;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class ItemA { public function new() {} }",
+			"class ItemB { public function new() {} }",
+			"class OptHolder {",
+			"  public final a:ReadOnlyArray<Int>;",
+			"  public final b:ReadOnlyArray<ItemA>;",
+			"  public final c:ReadOnlyArray<ItemB>;",
+			"  public function new(?a:Array<Int>, ?b:Array<ItemA>, ?c:Array<ItemB>) {",
+			"    this.a = a == null ? [] : a;",
+			"    this.b = b == null ? [] : b;",
+			"    this.c = c == null ? [] : c;",
+			"  }",
+			"}",
+			"class Sample {",
+			"  static function expectEq<T>(expected:T, actual:T):Void {}",
+			"  static function makeRoInt():ReadOnlyArray<Int> { return [1, 2]; }",
+			"  static function makeBoolRes():Result<Bool, String> { return Ok(true); }",
+			"  static function makeItemBRes():Result<ItemB, String> { return Ok(new ItemB()); }",
+			"  public static function run(?feats:ReadOnlyArray<String>, ?objs:Map<Int, String>, ?nums:Array<Float>):Result<Bool, String> {",
+			"    var arr:Array<String> = [\"a\"];",
+			"    var ro:ReadOnlyArray<String> = arr;",
+			"    var chosen:ReadOnlyArray<String> = feats == null ? [] : feats;",
+			"    var m = objs == null ? new Map() : objs;",
+			"    var optNums:Null<ReadOnlyArray<Float>> = nums;",
+			"    expectEq(([] : ReadOnlyArray<Int>), makeRoInt());",
+			"    if (chosen.length > 0 && optNums != null) {",
+			"      ResultTools.propagate(makeBoolRes());",
+			"    }",
+			"    var h = new OptHolder(null, [ResultTools.propagate(makeItemBRes())]);",
+			"    return Ok(ro.length + m.keys().hasNext().toString().length + h.c.length >= 0);",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var resAst = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), diags);
+		var sampleAst = parseSource(testSrc, "t/Sample.hx", new HashMap<String, String>(), diags);
+		Typer.typeProgram([resAst, sampleAst], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == DSError) {
+				errCount = errCount + 1;
+				printLine("  unexpected diag: " + diags[i].message);
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "ReadOnlyArray/ternary/Map/propagate/optional-arg skipping produce 0 errors");
 	}
 }

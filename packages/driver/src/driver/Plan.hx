@@ -276,21 +276,81 @@ class Plan {
         return target == "ts" || target == "kotlin" || target == "rust" || target == "swift" || target == "dart";
     }
 
+    static function pushUniqueCp(args:Array<String>, seen:Array<String>, cpPath:String):Void {
+        if (cpPath == "") return;
+        for (existing in seen) {
+            if (existing == cpPath) return;
+        }
+        seen.push(cpPath);
+        args.push("--cp");
+        args.push(cpPath);
+    }
+
+    static function forwardHaxeClassPaths(haxeArgs:Array<String>, args:Array<String>, seen:Array<String>):Void {
+        var idx = 0;
+        while (idx < haxeArgs.length) {
+            final harg = haxeArgs[idx];
+            if (harg == "-cp" && idx + 1 < haxeArgs.length) {
+                pushUniqueCp(args, seen, haxeArgs[idx + 1]);
+                idx += 2;
+                continue;
+            }
+            if (StringTools.startsWith(harg, "-cp") && harg.length > 3) {
+                pushUniqueCp(args, seen, harg.substr(3));
+            }
+            idx += 1;
+        }
+    }
+
+    static function haxeFlagTakesValue(flag:String):Bool {
+        return flag == "-cp" || flag == "-p" || flag == "-lib" || flag == "-L"
+            || flag == "-D" || flag == "--macro" || flag == "-main" || flag == "-m"
+            || flag == "-js" || flag == "-dce" || flag == "-cmd" || flag == "--cwd"
+            || flag == "-C" || flag == "-resource" || flag == "-r" || flag == "--define";
+    }
+
+    static function extractExplicitRootTypes(haxeArgs:Array<String>):Array<String> {
+        final types:Array<String> = [];
+        var idx = 0;
+        while (idx < haxeArgs.length) {
+            final harg = haxeArgs[idx];
+            if (haxeFlagTakesValue(harg)) {
+                idx += 2;
+                continue;
+            }
+            if (StringTools.startsWith(harg, "-")) {
+                idx += 1;
+                continue;
+            }
+            types.push(harg);
+            idx += 1;
+        }
+        return sortedUnique(types);
+    }
+
     /** Arguments for the typer stage of the default brbr pipeline. */
     public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String):Array<String> {
         final args:Array<String> = [];
+        final seenCps:Array<String> = [];
         for (root in project.sourceRoots) {
-            args.push("--cp");
-            args.push(root);
+            pushUniqueCp(args, seenCps, root);
         }
+        forwardHaxeClassPaths(project.haxeArgs, args, seenCps);
+        forwardHaxeClassPaths(bundle.haxeArgs, args, seenCps);
         final selected = sourceSet(project, bundle.sourceSet);
         if (selected != null && selected.packages.length > 0) {
             args.push("--packages");
             args.push(selected.packages.join(","));
         }
+        final explicitTypes:Array<String> = [];
         if (selected != null && selected.types.length > 0) {
+            for (t in selected.types) explicitTypes.push(t);
+        } else {
+            for (t in extractExplicitRootTypes(bundle.haxeArgs)) explicitTypes.push(t);
+        }
+        if (explicitTypes.length > 0) {
             args.push("--types");
-            args.push(selected.types.join(","));
+            args.push(sortedUnique(explicitTypes).join(","));
         }
         for (define in targetDefaultDefines(bundle.target)) {
             args.push("-D");
