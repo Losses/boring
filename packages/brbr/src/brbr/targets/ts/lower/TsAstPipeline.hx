@@ -30,7 +30,9 @@ class TsAstPipeline {
 		var modules = view.program.modules;
 		var i = 0;
 		while (i < modules.length) {
-			files.push(lowerModule(modules[i], view, ownership, plan));
+			if (modules[i].name != "__extern__") {
+				files.push(lowerModule(modules[i], view, ownership, plan));
+			}
 			i = i + 1;
 		}
 		return {
@@ -85,14 +87,21 @@ class TsAstPipeline {
 		var lowerTypeFn:IrType->TType<TsTyExt> = function(t:IrType):TType<TsTyExt> {
 			return typeLowerer.lowerType(t);
 		};
+		var ctx:TsLowerCtx = null;
+		var lowerBlockStmtsFn:IrExpr->Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = function(e:IrExpr):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+			return TsLowerControlAndDecl.lowerBlockStmts(e, ctx);
+		};
 		var lowerExprFn:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt> = null;
 		lowerExprFn = function(e:IrExpr):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
-			return TsLowerExpr.lower(e, lowerExprFn, lowerTypeFn, ownership);
+			return TsLowerExpr.lower(e, lowerExprFn, lowerTypeFn, ownership, lowerBlockStmtsFn, view);
 		};
-		return {
+		ctx = {
 			lowerType: lowerTypeFn,
 			lowerExpr: lowerExprFn,
-			ownership: ownership
+			lowerBlockStmts: lowerBlockStmtsFn,
+			ownership: ownership,
+			view: view
 		};
+		return ctx;
 	}
 }

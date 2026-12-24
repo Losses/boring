@@ -90,7 +90,9 @@ class TsPrinterStmt {
 					writer.writeln("case " + printPatternLabel(arm.pattern, writer) + ": {");
 					writer.indent();
 					printStmts(arm.body, writer);
-					writer.writeln("break;");
+					if (!endsWithTerminator(arm.body)) {
+						writer.writeln("break;");
+					}
 					writer.dedent();
 					writer.writeln("}");
 					i = i + 1;
@@ -99,7 +101,9 @@ class TsPrinterStmt {
 					writer.writeln("default: {");
 					writer.indent();
 					printStmts(defaultArm, writer);
-					writer.writeln("break;");
+					if (!endsWithTerminator(defaultArm)) {
+						writer.writeln("break;");
+					}
 					writer.dedent();
 					writer.writeln("}");
 				}
@@ -190,6 +194,16 @@ class TsPrinterStmt {
 					writer.writeln("[" + varNames.join(", ") + "] = " + callText + ";");
 				}
 		}
+	}
+
+	static function endsWithTerminator(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
+		if (stmts.length == 0) {
+			return false;
+		}
+		return switch (stmts[stmts.length - 1]) {
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case _: false;
+		};
 	}
 
 	static function mutabilityKeyword(mutability:TMutability):String {

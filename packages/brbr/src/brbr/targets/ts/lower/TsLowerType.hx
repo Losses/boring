@@ -231,6 +231,10 @@ class TsLowerType {
 				TTyNamed(fullName, "Error", []);
 			case "EReg":
 				TTyNamed("EReg", "RegExp", []);
+			case "haxe.ds.StringMap", "StringMap" if (params.length == 1):
+				TTyNamed(fullName, "Map", [CoreAst.stringType(), lowerType(params[0])]);
+			case "haxe.ds.IntMap", "IntMap" if (params.length == 1):
+				TTyNamed(fullName, "Map", [CoreAst.int32Type(), lowerType(params[0])]);
 			case "std.HashMap" if (params.length == 2):
 				TTyNamed(fullName, "Map", lowerTypeList(params));
 			case "haxe.io.Bytes":

@@ -19,6 +19,7 @@ import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrVar;
 import bir.IrModule;
+import brbr.ir.IrView;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
@@ -40,7 +41,9 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
 typedef TsLowerCtx = {
 	lowerType:IrType->TType<TsTyExt>,
 	lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
-	ownership:SymbolOwnershipTable
+	lowerBlockStmts:IrExpr->Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+	ownership:SymbolOwnershipTable,
+	view:IrView
 }
 
 typedef TsNameRename = {
@@ -134,7 +137,7 @@ class TsLowerControlAndDecl {
 					case IFKVar(_, _):
 						fields.push(lowerField(f, false, ctx));
 					case IFKMethod(func):
-						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, ctx));
+						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, ctx, cls.typeParams));
 				}
 			}
 			fi = fi + 1;
@@ -314,7 +317,65 @@ class TsLowerControlAndDecl {
 			vi = vi + 1;
 		}
 
-		return [DExt(TDTaggedUnionDecl(en.name, typeParams, variants))];
+		var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [
+			DExt(TDTaggedUnionDecl(en.name, typeParams, variants))
+		];
+		if (variants.length > 0 && typeParams.length == 0) {
+			var retTy:TType<TsTyExt> = TTyNamed(en.fullName, en.name, []);
+			var objFields:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
+			var typeFields:Array<{name:String, ty:TType<TsTyExt>, isOptional:Bool, isReadOnly:Bool}> = [];
+			var fi = 0;
+			while (fi < variants.length) {
+				var v = variants[fi];
+				var litFields:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [
+					{name: "tag", value: CoreAst.mkExpr(ELit(TLString(v.tag)), CoreAst.stringType(), en.span), isShorthand: false}
+				];
+				if (v.fields.length == 0) {
+					var valLit = CoreAst.mkExpr(EExt(TEInlineObjectLit(litFields)), retTy, en.span);
+					objFields.push({name: v.tag, value: valLit, isShorthand: false});
+					typeFields.push({name: v.tag, ty: retTy, isOptional: false, isReadOnly: true});
+				} else {
+					var ctorParams:Array<TParam<TsTyExt>> = [];
+					var fnParams:Array<TFnParamType<TsTyExt>> = [];
+					var ai = 0;
+					while (ai < v.fields.length) {
+						var vf = v.fields[ai];
+						ctorParams.push({
+							name: vf.name,
+							label: null,
+							ty: vf.ty,
+							isMutable: false,
+							isOptional: false,
+							isInout: false,
+							span: en.span
+						});
+						fnParams.push({name: vf.name, ty: vf.ty, isOptional: false});
+						litFields.push({
+							name: vf.name,
+							value: CoreAst.mkExpr(EIdent(vf.name), vf.ty, en.span),
+							isShorthand: true
+						});
+						ai = ai + 1;
+					}
+					var retLit = CoreAst.mkExpr(EExt(TEInlineObjectLit(litFields)), retTy, en.span);
+					var ctorFn = CoreAst.mkExpr(ELambda(ctorParams, retTy, TLBExpr(retLit)), retTy, en.span);
+					objFields.push({name: v.tag, value: ctorFn, isShorthand: false});
+					typeFields.push({name: v.tag, ty: TTyFn(fnParams, retTy), isOptional: false, isReadOnly: true});
+				}
+				fi = fi + 1;
+			}
+			var companionField:TField<TsStmtExt, TsExprExt, TsTyExt> = {
+				name: en.name,
+				ty: TTyExt(TTRecordType(typeFields)),
+				visibility: declVisibility(en.metaFlags),
+				mutability: TMConst,
+				isStatic: false,
+				init: CoreAst.mkExpr(EExt(TEInlineObjectLit(objFields)), retTy, en.span),
+				span: en.span
+			};
+			out.push(DExt(TDExportModifier(false, DConst(companionField))));
+		}
+		return out;
 	}
 
 	public static function lowerTypedef(
@@ -426,13 +487,49 @@ class TsLowerControlAndDecl {
 			case EThrow(value):
 				SThrow(ctx.lowerExpr(value), expr.span);
 			case EReturn(value):
-				SReturn(value != null ? ctx.lowerExpr(value) : null, expr.span);
+				if (value != null) {
+					var lowered = ctx.lowerExpr(value);
+					switch (lowered.kind) {
+						case EBlockExpr(stmts, null) if (stmts.length == 1):
+							switch (stmts[0]) {
+								case SSwitch(_, _, _, _):
+									return stmts[0];
+								case _:
+							}
+						case _:
+					}
+					SReturn(lowered, expr.span);
+				} else {
+					SReturn(null, expr.span);
+				}
 			case EBreak:
 				SBreak(expr.span);
 			case EContinue:
 				SContinue(expr.span);
 			case EMeta(_, inner):
 				lowerStmt(inner, ctx);
+			case EBinOp(BOAssign, lhs, rhs):
+				SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
+				var mapped = switch (innerOp) {
+					case BOAdd: TBAdd;
+					case BOSub: TBSub;
+					case BOMul: TBMul;
+					case BODiv: TBDiv;
+					case BOMod: TBMod;
+					case BOAnd: TBBitAnd;
+					case BOOr: TBBitOr;
+					case BOXor: TBBitXor;
+					case BOShl: TBShl;
+					case BOShr: TBShr;
+					case BOUShr: TBUShr;
+					case _: null;
+				};
+				SAssign(ctx.lowerExpr(lhs), mapped, ctx.lowerExpr(rhs), expr.span);
+			case EUnOp(UOIncrement, _, operand):
+				SAssign(ctx.lowerExpr(operand), TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
+			case EUnOp(UODecrement, _, operand):
+				SAssign(ctx.lowerExpr(operand), TBSub, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
 			case _:
 				SExpr(ctx.lowerExpr(expr), expr.span);
 		};
@@ -473,9 +570,9 @@ class TsLowerControlAndDecl {
 	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
 		var loweredTy:Null<TType<TsTyExt>> = ctx.lowerType(v.ty);
 		var loweredInit:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = init != null ? ctx.lowerExpr(init) : null;
-		// In strict TypeScript, uninitialized locals cannot be declared const.
-		var mutability:TMutability = (v.isMutable || loweredInit == null) ? TMVar : TMLet;
-		return SLocal(v.name, loweredTy, mutability, loweredInit, span);
+		// Emit as `let` (`TMVar`) so TsAstPasses.inferConstStmts promotes only
+		// never-reassigned initialized locals to `const`.
+		return SLocal(v.name, loweredTy, TMVar, loweredInit, span);
 	}
 
 	public static function lowerIf(
@@ -551,21 +648,52 @@ class TsLowerControlAndDecl {
 			? lowerBlockStmts(defaultBody, ctx)
 			: null;
 
-		if (isEnumSubject(subject.ty)) {
+		var isEnumIndexSubj = switch (subject.kind) {
+			case EEnumIndex(_): true;
+			case _: false;
+		};
+		var enumTargetTy:Null<IrType> = switch (subject.kind) {
+			case EEnumIndex(inner): inner.ty;
+			case _: null;
+		};
+		if (isEnumSubject(subject.ty) || isEnumIndexSubj) {
 			var tagCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
 			var ci = 0;
 			while (ci < cases.length) {
 				var c = cases[ci];
 				var bodyStmts = lowerBlockStmts(c.body, ctx);
-				var vi = 0;
-				while (vi < c.values.length) {
-					var tag = extractEnumTag(c.values[vi]);
-					tagCases.push({tag: tag, body: bodyStmts});
-					vi = vi + 1;
+				if (c.values.length == 0) {
+					defaultStmts = bodyStmts;
+				} else {
+					var vi = 0;
+					while (vi < c.values.length) {
+						var v = c.values[vi];
+						var innerVal = switch (v.kind) {
+							case EEnumIndex(ev): ev;
+							case _: v;
+						};
+						var tag:String = if (isEnumIndexSubj && enumTargetTy != null) {
+							switch (innerVal.kind) {
+								case EConst(ICInt(idx)):
+									var ctorName = resolveEnumCtorNameByIndex(ctx.view, enumTargetTy, idx);
+									ctorName != null ? ctorName : Std.string(idx);
+								case _:
+									extractEnumTag(innerVal);
+							}
+						} else {
+							extractEnumTag(innerVal);
+						};
+						tagCases.push({tag: tag, body: bodyStmts});
+						vi = vi + 1;
+					}
 				}
 				ci = ci + 1;
 			}
-			return SExt(TSTaggedUnionSwitch(loweredSubject, "tag", tagCases, defaultStmts));
+			var tagSubj = switch (subject.kind) {
+				case EEnumIndex(inner): ctx.lowerExpr(inner);
+				case _: loweredSubject;
+			};
+			return SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
 		}
 
 		var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
@@ -600,7 +728,20 @@ class TsLowerControlAndDecl {
 		}
 		var firstCatch = catches[0];
 		var catchStmts = lowerBlockStmts(firstCatch.body, ctx);
-		return STryCatch(tryStmts, firstCatch.local.name, null, catchStmts, null, span);
+		var catchVar = firstCatch.local;
+		var isStringCatch = switch (catchVar.ty) {
+			case TString: true;
+			case TClass(fn, _): fn == "String";
+			case _: false;
+		};
+		if (isStringCatch) {
+			var rawName = "__raw_" + catchVar.name;
+			var rawIdent = CoreAst.mkExpr(EIdent(rawName), TTyExt(TTUnknown), span);
+			var coerced = CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [rawIdent]), CoreAst.stringType(), span);
+			catchStmts.unshift(SLocal(catchVar.name, CoreAst.stringType(), TMConst, coerced, span));
+			return STryCatch(tryStmts, rawName, null, catchStmts, null, span);
+		}
+		return STryCatch(tryStmts, catchVar.name, null, catchStmts, null, span);
 	}
 
 	public static function lowerFunctionExpr(
@@ -649,17 +790,39 @@ class TsLowerControlAndDecl {
 		visibility:TVisibility,
 		isStatic:Bool,
 		isOverride:Bool,
-		ctx:TsLowerCtx
+		ctx:TsLowerCtx,
+		?enclosingTypeParams:Array<IrTypeParamInfo>
 	):TFunc<TsStmtExt, TsExprExt, TsTyExt> {
 		var params = lowerParams(func.args, ctx);
 		var retType = ctx.lowerType(func.retTy);
 		var body:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = func.body != null
 			? lowerBlockStmts(func.body, ctx)
 			: null;
+		var known:Array<String> = [];
+		if (enclosingTypeParams != null) {
+			var ki = 0;
+			while (ki < enclosingTypeParams.length) {
+				known.push(enclosingTypeParams[ki].name);
+				ki = ki + 1;
+			}
+		}
+		var inferredNames:Array<String> = [];
+		var pi = 0;
+		while (pi < params.length) {
+			collectTypeParamNames(params[pi].ty, known, inferredNames);
+			pi = pi + 1;
+		}
+		collectTypeParamNames(retType, known, inferredNames);
+		var typeParams:Array<TTypeParam<TsTyExt>> = [];
+		var ti = 0;
+		while (ti < inferredNames.length) {
+			typeParams.push({name: inferredNames[ti], bounds: []});
+			ti = ti + 1;
+		}
 		return {
 			name: name,
 			visibility: visibility,
-			typeParams: [],
+			typeParams: typeParams,
 			params: params,
 			retType: retType,
 			body: body,
@@ -668,6 +831,34 @@ class TsLowerControlAndDecl {
 			isOverride: isOverride,
 			span: func.span
 		};
+	}
+
+	static function collectTypeParamNames(ty:TType<TsTyExt>, known:Array<String>, out:Array<String>):Void {
+		switch (ty) {
+			case TTyParam(name):
+				if (!containsString(known, name) && !containsString(out, name)) {
+					out.push(name);
+				}
+			case TTyNullable(inner) | TTyArray(inner, _):
+				collectTypeParamNames(inner, known, out);
+			case TTyNamed(_, _, args) | TTyTuple(args):
+				var i = 0;
+				while (i < args.length) {
+					collectTypeParamNames(args[i], known, out);
+					i = i + 1;
+				}
+			case TTyFn(params, ret):
+				var i = 0;
+				while (i < params.length) {
+					collectTypeParamNames(params[i].ty, known, out);
+					i = i + 1;
+				}
+				collectTypeParamNames(ret, known, out);
+			case TTyResult(ok, err):
+				collectTypeParamNames(ok, known, out);
+				collectTypeParamNames(err, known, out);
+			case TTyScalar(_) | TTyFloat(_, _) | TTyExt(_):
+		}
 	}
 
 	static function lowerParams(
@@ -755,6 +946,26 @@ class TsLowerControlAndDecl {
 			case _:
 				false;
 		};
+	}
+
+	static function resolveEnumCtorNameByIndex(view:IrView, enumTy:IrType, idx:Int):Null<String> {
+		var enumName:Null<String> = switch (enumTy) {
+			case TEnum(fn, _): fn;
+			case TNull(inner):
+				switch (inner) {
+					case TEnum(fn, _): fn;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (enumName == null) {
+			return null;
+		}
+		var en = view.getEnum(enumName);
+		if (en != null && idx >= 0 && idx < en.ctors.length) {
+			return en.ctors[idx].name;
+		}
+		return null;
 	}
 
 	static function extractEnumTag(expr:IrExpr):String {
