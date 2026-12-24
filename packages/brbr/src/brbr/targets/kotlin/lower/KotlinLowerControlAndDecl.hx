@@ -168,15 +168,17 @@ class KotlinLowerControlAndDecl {
 						var getterName = findComputedGetterOnlyName(cls, f.name);
 						if (getterName != null) {
 							computedFieldNames.push(f.name);
+							var isFieldOvr = f.isOverride || isInterfaceFieldOverride(cls, f.name, ctx.view);
+							var markerName = isFieldOvr ? "__kotlin_override_getter__" : "__kotlin_getter__";
 							var marker = CoreAst.mkExpr(
-								EExt(KELabeledCall(null, "__kotlin_getter__", [{label: null, value: CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(getterName)), CoreAst.unitType(), f.span)}])),
+								EExt(KELabeledCall(null, markerName, [{label: null, value: CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(getterName)), CoreAst.unitType(), f.span)}])),
 								ctx.lowerType(f.ty),
 								f.span
 							);
 							fields.push({
 								name: KotlinNameEscape.escape(f.name),
 								ty: ctx.lowerType(f.ty),
-								visibility: f.isPublic ? TVPublic : TVPrivate,
+								visibility: (f.isPublic || isFieldOvr) ? TVPublic : TVPrivate,
 								mutability: TMLet,
 								isStatic: false,
 								init: marker,
@@ -334,7 +336,7 @@ class KotlinLowerControlAndDecl {
 						fields.push({
 							name: KotlinNameEscape.escape(f.name),
 							ty: ctx.lowerType(f.ty),
-							isReadOnly: isFinalField || isConstField || f.isFinal
+							isReadOnly: isFinalField || isConstField || f.isFinal || findComputedGetterOnlyName(iface, f.name) != null
 						});
 					case IFKMethod(func):
 						var ifaceTypeParamNames:Array<String> = [];
@@ -985,7 +987,7 @@ class KotlinLowerControlAndDecl {
 		return {
 			name: KotlinNameEscape.escape(f.name),
 			ty: ctx.lowerType(f.ty),
-			visibility: f.isPublic ? TVPublic : TVPrivate,
+			visibility: f.isPublic ? TVPublic : TVInternal,
 			mutability: mutability,
 			isStatic: isStatic,
 			init: f.init != null ? ctx.lowerExpr(f.init) : null,
@@ -1015,7 +1017,7 @@ class KotlinLowerControlAndDecl {
 		);
 		return {
 			name: KotlinNameEscape.escape(f.name),
-			visibility: (forcePublic || f.isPublic) ? TVPublic : TVPrivate,
+			visibility: (forcePublic || f.isPublic || f.isOverride || forceOverride || isAnyOverride) ? TVPublic : TVInternal,
 			typeParams: typeParams,
 			params: params,
 			retType: retTy,
@@ -1037,8 +1039,9 @@ class KotlinLowerControlAndDecl {
 		while (i < args.length) {
 			var a = args[i];
 			var ty = ctx.lowerType(a.ty);
-			var isOpt = isNullableIrType(a.ty);
-			if (!isOpt && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name)) {
+			var isNullable = isNullableIrType(a.ty);
+			var isOpt = isNullable || a.isOptional == true;
+			if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name)) {
 				ty = CoreAst.nullableType(ty);
 				isOpt = true;
 			}
@@ -1069,7 +1072,7 @@ class KotlinLowerControlAndDecl {
 				label: null,
 				ty: ctx.lowerType(a.ty),
 				isMutable: a.isMutable,
-				isOptional: false,
+				isOptional: isNullableIrType(a.ty) || a.isOptional == true,
 				isInout: a.isInout,
 				span: a.span
 			});
@@ -2000,5 +2003,53 @@ class KotlinLowerControlAndDecl {
 			si = si + 1;
 		}
 		return false;
+	}
+
+	static function isInterfaceFieldOverride(cls:IrClassDecl, fieldName:String, view:Null<IrView>):Bool {
+		if (view == null) {
+			return false;
+		}
+		var i = 0;
+		while (i < cls.interfaces.length) {
+			if (interfaceTypeDeclaresField(cls.interfaces[i], fieldName, view)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		if (cls.superClass != null && interfaceTypeDeclaresField(cls.superClass, fieldName, view)) {
+			return true;
+		}
+		return false;
+	}
+
+	static function interfaceTypeDeclaresField(ifaceTy:IrType, fieldName:String, view:IrView):Bool {
+		var fullName = switch (ifaceTy) {
+			case TInterface(n, _) | TClass(n, _): n;
+			case TTypeRef(inner):
+				return interfaceTypeDeclaresField(inner, fieldName, view);
+			case _: null;
+		};
+		if (fullName == null) {
+			return false;
+		}
+		var iface = view.getClass(fullName);
+		if (iface == null) {
+			return false;
+		}
+		var fi = 0;
+		while (fi < iface.fields.length) {
+			if (iface.fields[fi].name == fieldName) {
+				return true;
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < iface.interfaces.length) {
+			if (interfaceTypeDeclaresField(iface.interfaces[si], fieldName, view)) {
+				return true;
+			}
+			si = si + 1;
+		}
+		return iface.superClass != null && interfaceTypeDeclaresField(iface.superClass, fieldName, view);
 	}
 }

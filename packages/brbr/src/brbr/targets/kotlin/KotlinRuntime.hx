@@ -111,6 +111,11 @@ class KotlinRuntime {
     }
     fun compareTo(a: String, b: String): Int = a.compareTo(b)
 }
+
+sealed class UStringFault {
+    data class InvalidCodePoint(val code: Int) : UStringFault()
+    data class UnpairedSurrogate(val unit: Int) : UStringFault()
+}
 ";
 
 	public static final LIST_FILL_SOURCE = "object ListFill {

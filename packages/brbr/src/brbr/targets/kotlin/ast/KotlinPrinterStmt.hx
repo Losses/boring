@@ -8,6 +8,7 @@ import brbr.targets.kotlin.ast.KotlinPrinterType;
 
 class KotlinPrinterStmt {
 	public static var activeReturnLabel:Null<String> = null;
+	public static var activeReturnType:Null<String> = null;
 
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
 		for (s in stmts) {
@@ -19,13 +20,57 @@ class KotlinPrinterStmt {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
 				var kw = mutability == TMVar ? "var" : "val";
-				var tyPart = ty != null ? ": " + KotlinPrinterType.printType(ty) : "";
-				var initPart = init != null ? " = " + KotlinPrinterExpr.printExprRoot(init) : "";
+				var tyPart = "";
+				if (ty != null) {
+					var tyStr = KotlinPrinterType.printType(ty);
+					if (mutability != TMVar && init != null && endsWithQuestion(tyStr)) {
+						var initTyStr = KotlinPrinterType.printType(init.ty);
+						if (!endsWithQuestion(initTyStr) && isPrimitiveTypeName(initTyStr) && tyStr == initTyStr + "?") {
+							tyStr = initTyStr;
+						}
+					}
+					tyPart = ": " + tyStr;
+				}
+				var initPart = "";
+				if (init != null) {
+					var initStr = KotlinPrinterExpr.printExprRoot(init);
+					if (ty != null) {
+						var fullTy = tyPart.substr(2);
+						if (fullTy == "Double" || fullTy == "Double?") {
+							switch (init.kind) {
+								case ELit(TLInt(raw, _, _)): initStr = raw + ".0";
+								case _:
+							}
+						} else if (fullTy == "Float" || fullTy == "Float?") {
+							switch (init.kind) {
+								case ELit(TLInt(raw, _, _)): initStr = raw + ".0f";
+								case _:
+							}
+						}
+					}
+					initPart = " = " + initStr;
+				}
 				w.writeln(kw + " " + name + tyPart + initPart);
 			case SAssign(target, op, value, _):
 				var lhs = KotlinPrinterExpr.printExprRoot(target);
 				var rhs = KotlinPrinterExpr.printExprRoot(value);
 				if (op == null) {
+					var targetTyStr = KotlinPrinterType.printType(target.ty);
+					var isTargetDouble = targetTyStr == "Double" || targetTyStr == "Double?";
+					var isTargetFloat = targetTyStr == "Float" || targetTyStr == "Float?";
+					if (isTargetDouble || isTargetFloat) {
+						var suffix = isTargetFloat ? ".0f" : ".0";
+						var convFn = isTargetFloat ? ".toFloat()" : ".toDouble()";
+						var valueTyStr = KotlinPrinterType.printType(value.ty);
+						switch (value.kind) {
+							case ELit(TLInt(raw, _, _)):
+								rhs = raw + suffix;
+							case _:
+								if (valueTyStr == "Int" || valueTyStr == "Long") {
+									rhs = "(" + rhs + ")" + convFn;
+								}
+						}
+					}
 					w.writeln(lhs + " = " + rhs);
 				} else {
 					var opStr = KotlinPrinterExpr.printBinOp(op);
@@ -115,6 +160,8 @@ class KotlinPrinterStmt {
 							});
 							w.writeln("}");
 						}
+					} else if (arms.length > 0 && isOrdinalSwitchSubject(subject)) {
+						w.writeln("else -> throw IllegalStateException(\"exhaustive\")");
 					}
 				});
 				w.writeln("}");
@@ -138,7 +185,34 @@ class KotlinPrinterStmt {
 			case SReturn(value, _):
 				var kw = activeReturnLabel != null ? ("return@" + activeReturnLabel) : "return";
 				if (value != null) {
-					w.writeln(kw + " " + KotlinPrinterExpr.printExprRoot(value));
+					var valStr = KotlinPrinterExpr.printExprRoot(value);
+					if (activeReturnLabel == null && activeReturnType != null) {
+						var isRetDouble = activeReturnType == "Double" || activeReturnType == "Double?";
+						var isRetFloat = activeReturnType == "Float" || activeReturnType == "Float?";
+						if (isRetDouble || isRetFloat) {
+							var suffix = isRetFloat ? ".0f" : ".0";
+							var convFn = isRetFloat ? ".toFloat()" : ".toDouble()";
+							var valTyStr = KotlinPrinterType.printType(value.ty);
+							switch (value.kind) {
+								case ELit(TLInt(raw, _, _)):
+									valStr = raw + suffix;
+								case EUnary(TUNeg, inner):
+									switch (inner.kind) {
+										case ELit(TLInt(raw, _, _)):
+											valStr = "-" + raw + suffix;
+										case _:
+											if (valTyStr == "Int" || valTyStr == "Long") {
+												valStr = "(" + valStr + ")" + convFn;
+											}
+									}
+								case _:
+									if (valTyStr == "Int" || valTyStr == "Long") {
+										valStr = "(" + valStr + ")" + convFn;
+									}
+							}
+						}
+					}
+					w.writeln(kw + " " + valStr);
 				} else {
 					w.writeln(kw);
 				}
@@ -237,5 +311,16 @@ class KotlinPrinterStmt {
 
 	static function endsWithQuestion(s:String):Bool {
 		return s.length > 0 && s.charCodeAt(s.length - 1) == 63;
+	}
+
+	static function isPrimitiveTypeName(s:String):Bool {
+		return s == "Int" || s == "Long" || s == "Double" || s == "Float" || s == "Boolean" || s == "Char";
+	}
+
+	static function isOrdinalSwitchSubject(subj:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (subj.kind) {
+			case EField(_, "ordinal"): true;
+			case _: false;
+		};
 	}
 }

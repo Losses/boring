@@ -516,7 +516,7 @@ class KotlinCompiler {
 				case "std.Fs" | "Fs": state.markShimUsed("std.Fs");
 				case "std.Result" | "Result": state.markShimUsed("std.Result");
 				case "std.Test" | "Test": state.markShimUsed("std.Test");
-				case "std.UStringRT" | "UStringRT": state.markShimUsed("std.UStringRT");
+				case "std.UStringRT" | "UStringRT" | "std.UString" | "UString": state.markShimUsed("std.UStringRT");
 				case "std.SortedMap" | "SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder":
 					state.markShimUsed("std.SortedMap");
 				case "haxe.io.FPHelper" | "FPHelper": state.markShimUsed("haxe.io.FPHelper");
@@ -525,6 +525,9 @@ class KotlinCompiler {
 				case "EReg": state.markShimUsed("EReg");
 				case "runtime.ListFill": state.markShimUsed("runtime.ListFill");
 				case _:
+					if (StringTools.endsWith(r, ".UString") || StringTools.endsWith(r, ".UStringRT")) {
+						state.markShimUsed("std.UStringRT");
+					}
 			}
 			i = i + 1;
 		}

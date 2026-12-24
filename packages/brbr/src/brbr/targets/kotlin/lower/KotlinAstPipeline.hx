@@ -104,6 +104,8 @@ class KotlinAstPipeline {
 	):String {
 		var symbols = [
 			"BoringResult",
+			"UString",
+			"UStringFault",
 			"SortedSetTable",
 			"SortedMapTable",
 			"SortedSetTableBuilder",
@@ -114,7 +116,7 @@ class KotlinAstPipeline {
 		while (i < symbols.length) {
 			var sym = symbols[i];
 			var impLine = "import " + runtimePackage + "." + sym;
-			if (source.indexOf(impLine) < 0 && hasIdentToken(source, sym)) {
+			if (source.indexOf(impLine + "\n") < 0 && hasIdentToken(source, sym)) {
 				extra.push(impLine);
 			}
 			i = i + 1;
@@ -306,11 +308,11 @@ class KotlinAstPipeline {
 
 	static function isRuntimeShimType(name:String):Bool {
 		return switch (name) {
-			case "Int64" | "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
+			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
 				| "SortedSet" | "SortedSetBuilder" | "SortedMapTable" | "SortedMapTableBuilder"
 				| "SortedSetTable" | "SortedSetTableBuilder"
-				| "Test" | "TestTraceRecorder" | "UStringRT" | "ListFill":
+				| "Test" | "TestTraceRecorder" | "UStringRT" | "UString" | "ListFill":
 				true;
 			case _:
 				false;
@@ -358,7 +360,12 @@ class KotlinAstPipeline {
 					return;
 				}
 				usedRuntime = true;
-				addImport(runtimePackage, shortSym);
+				var mappedSym = switch (shortSym) {
+					case "SortedMapBuilder": "SortedMapTableBuilder";
+					case "SortedSetBuilder": "SortedSetTableBuilder";
+					case _: shortSym;
+				};
+				addImport(runtimePackage, mappedSym);
 				return;
 			}
 			var entry = view.getType(fullName);

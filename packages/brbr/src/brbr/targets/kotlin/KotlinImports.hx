@@ -182,16 +182,26 @@ class KotlinImports {
 		if (module == "Type" && resolvedName == "Type") {
 			return;
 		}
-		if ((module == "std" || packOf(module) == "") && (resolvedName == "SortedMap" || resolvedName == "SortedSet" || resolvedName == "SortedMapTable" || resolvedName == "SortedSetTable" || resolvedName == "SortedMapTableBuilder" || resolvedName == "SortedSetTableBuilder" || resolvedName == "compareStrings" || resolvedName == "mapBuilder" || resolvedName == "setBuilder")) {
+		if ((module == "std" || packOf(module) == "") && (resolvedName == "SortedMap" || resolvedName == "SortedSet" || resolvedName == "SortedMapBuilder" || resolvedName == "SortedSetBuilder" || resolvedName == "SortedMapTable" || resolvedName == "SortedSetTable" || resolvedName == "SortedMapTableBuilder" || resolvedName == "SortedSetTableBuilder" || resolvedName == "compareStrings" || resolvedName == "mapBuilder" || resolvedName == "setBuilder")) {
 			var runtimePackage = requireRuntimeImportName("module std.SortedMap");
 			state.markShimUsed("std.SortedMap");
-			require(runtimePackage + "." + resolvedName);
+			var mappedName = switch (resolvedName) {
+				case "SortedMapBuilder": "SortedMapTableBuilder";
+				case "SortedSetBuilder": "SortedSetTableBuilder";
+				case _: resolvedName;
+			};
+			require(runtimePackage + "." + mappedName);
 			return;
 		}
 		if (module == "std.SortedMap" || module == "std.SortedMapBuilder" || module == "std.SortedSet" || module == "std.SortedSetBuilder") {
 			var runtimePackage = requireRuntimeImportName("module " + module);
 			state.markShimUsed("std.SortedMap");
-			require(runtimePackage + "." + resolvedName);
+			var mappedName = switch (resolvedName) {
+				case "SortedMapBuilder": "SortedMapTableBuilder";
+				case "SortedSetBuilder": "SortedSetTableBuilder";
+				case _: resolvedName;
+			};
+			require(runtimePackage + "." + mappedName);
 			return;
 		}
 		if (module == "Std" || module == "Math" || module == "String" || module == "haxe.Int64" || module == "haxe.Exception" || module == "haxe.Log" || module == "Log" || module == "args" || module == "exit" || module == "println" || module == "fail" || resolvedName == "fail") {

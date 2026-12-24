@@ -167,7 +167,7 @@ class KotlinPrinterDecl {
 	}
 
 	static function printStructDecl(w:SourceWriter, s:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, isDataClass:Bool):Void {
-		var vis = printVisibility(s.visibility);
+		var vis = s.visibility == TVPrivate ? "internal" : printVisibility(s.visibility);
 		var mods:Array<String> = [];
 		if (vis.length > 0) {
 			mods.push(vis);
@@ -197,8 +197,17 @@ class KotlinPrinterDecl {
 					if (matchedField != null) {
 						usedNames.push(matchedField.name);
 						var kw = matchedField.mutability == TMVar ? "var" : "val";
-						var fInit = matchedField.init != null ? " = " + KotlinPrinterExpr.printExprRoot(matchedField.init) : "";
-						ctorParts.push(kw + " " + matchedField.name + ": " + KotlinPrinterType.printType(matchedField.ty) + fInit);
+						var fTyStr = KotlinPrinterType.printType(matchedField.ty);
+						var fInit = if (matchedField.init != null) {
+							" = " + printFieldInit(fTyStr, matchedField.init);
+						} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+							" = null";
+						} else if (p.isOptional) {
+							defaultInitForNonNull(fTyStr);
+						} else {
+							"";
+						};
+						ctorParts.push(kw + " " + matchedField.name + ": " + fTyStr + fInit);
 					}
 				}
 			}
@@ -210,8 +219,15 @@ class KotlinPrinterDecl {
 					bodyFields.push(f);
 				} else {
 					var kw = f.mutability == TMVar ? "var" : "val";
-					var fInit = f.init != null ? " = " + KotlinPrinterExpr.printExprRoot(f.init) : "";
-					ctorParts.push(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty) + fInit);
+					var fTyStr = KotlinPrinterType.printType(f.ty);
+					var fInit = if (f.init != null) {
+						" = " + printFieldInit(fTyStr, f.init);
+					} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+						" = null";
+					} else {
+						"";
+					};
+					ctorParts.push(kw + " " + f.name + ": " + fTyStr + fInit);
 				}
 			}
 			header += "(" + ctorParts.join(", ") + ")";
@@ -370,18 +386,68 @@ class KotlinPrinterDecl {
 		return extractGetterFacadeName(field) != null;
 	}
 
-	static function extractGetterFacadeName(field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<String> {
+	static function extractGetterFacadeName(field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<{name:String, isOverride:Bool}> {
 		if (field.init == null) {
 			return null;
 		}
 		return switch (field.init.kind) {
 			case EExt(KELabeledCall(null, "__kotlin_getter__", args)) if (args.length == 1):
 				switch (args[0].value.kind) {
-					case EIdent(getterName): getterName;
+					case EIdent(getterName): {name: getterName, isOverride: false};
+					case _: null;
+				}
+			case EExt(KELabeledCall(null, "__kotlin_override_getter__", args)) if (args.length == 1):
+				switch (args[0].value.kind) {
+					case EIdent(getterName): {name: getterName, isOverride: true};
 					case _: null;
 				}
 			case _: null;
 		};
+	}
+
+	static function isKotlinConstType(ty:TType<KotlinTyExt>):Bool {
+		var s = KotlinPrinterType.printType(ty);
+		return s == "Int" || s == "Long" || s == "Short" || s == "Byte"
+			|| s == "UInt" || s == "ULong" || s == "UShort" || s == "UByte"
+			|| s == "Double" || s == "Float" || s == "Boolean" || s == "Char" || s == "String";
+	}
+
+	static function isKotlinConstInit(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull): false;
+			case ELit(_): true;
+			case EUnary(TUNeg | TUPlus, inner):
+				switch (inner.kind) {
+					case ELit(TLInt(_, _, _) | TLFloat(_, _)): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function printFieldInit(tyStr:String, init:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):String {
+		if (tyStr == "Double" || tyStr == "Double?") {
+			switch (init.kind) {
+				case ELit(TLInt(raw, _, _)): return raw + ".0";
+				case EUnary(TUNeg, inner):
+					switch (inner.kind) {
+						case ELit(TLInt(raw, _, _)): return "-" + raw + ".0";
+						case _:
+					}
+				case _:
+			}
+		} else if (tyStr == "Float" || tyStr == "Float?") {
+			switch (init.kind) {
+				case ELit(TLInt(raw, _, _)): return raw + ".0f";
+				case EUnary(TUNeg, inner):
+					switch (inner.kind) {
+						case ELit(TLInt(raw, _, _)): return "-" + raw + ".0f";
+						case _:
+					}
+				case _:
+			}
+		}
+		return KotlinPrinterExpr.printExprRoot(init);
 	}
 
 	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {
@@ -390,20 +456,24 @@ class KotlinPrinterDecl {
 		if (vis.length > 0) {
 			mods.push(vis);
 		}
-		var getterName = extractGetterFacadeName(field);
-		if (getterName != null) {
+		var getterInfo = extractGetterFacadeName(field);
+		if (getterInfo != null) {
+			if (getterInfo.isOverride) {
+				mods.push("override");
+			}
 			mods.push("val");
-			w.writeln(mods.join(" ") + " " + field.name + ": " + KotlinPrinterType.printType(field.ty) + " get() = " + getterName + "()");
+			w.writeln(mods.join(" ") + " " + field.name + ": " + KotlinPrinterType.printType(field.ty) + " get() = " + getterInfo.name + "()");
 			return;
 		}
 		var kw = switch (field.mutability) {
 			case TMVar: "var";
-			case TMConst: allowConst ? "const val" : "val";
+			case TMConst: (allowConst && isKotlinConstType(field.ty) && (field.init == null || isKotlinConstInit(field.init))) ? "const val" : "val";
 			case TMLet | TMFinal: "val";
 		};
 		mods.push(kw);
-		var initPart = field.init != null ? " = " + KotlinPrinterExpr.printExprRoot(field.init) : "";
-		w.writeln(mods.join(" ") + " " + field.name + ": " + KotlinPrinterType.printType(field.ty) + initPart);
+		var tyStr = KotlinPrinterType.printType(field.ty);
+		var initPart = field.init != null ? " = " + printFieldInit(tyStr, field.init) : "";
+		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + initPart);
 	}
 
 	static function printFunc(w:SourceWriter, fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, forcePrivate:Bool):Void {
@@ -424,7 +494,7 @@ class KotlinPrinterDecl {
 		if (tpStr.length > 0) {
 			header += " " + tpStr;
 		}
-		header += " " + fn.name + "(" + formatParams(fn.params) + "): " + KotlinPrinterType.printType(fn.retType);
+		header += " " + fn.name + "(" + formatParams(fn.params, !fn.isOverride) + "): " + KotlinPrinterType.printType(fn.retType);
 		var whereStr = printWhereClause(fn.typeParams);
 		if (whereStr.length > 0) {
 			header += " " + whereStr;
@@ -442,22 +512,54 @@ class KotlinPrinterDecl {
 				case _:
 			}
 		}
+		var retTyStr = KotlinPrinterType.printType(fn.retType);
 		w.writeln(header + " {");
+		var prevRetTy = KotlinPrinterStmt.activeReturnType;
+		KotlinPrinterStmt.activeReturnType = retTyStr;
 		w.withIndent(function() {
 			KotlinPrinterStmt.printStmts(w, body);
 		});
+		KotlinPrinterStmt.activeReturnType = prevRetTy;
 		w.writeln("}");
 	}
 
-	static function formatParams(params:Array<TParam<KotlinTyExt>>):String {
+	static function defaultInitForNonNull(tyStr:String):String {
+		return switch (tyStr) {
+			case "Int": " = 0";
+			case "Long": " = 0L";
+			case "Double": " = 0.0";
+			case "Float": " = 0.0f";
+			case "Boolean": " = false";
+			case "Char": " = '\\u0000'";
+			case "String": " = \"\"";
+			case _: "";
+		};
+	}
+
+	static function formatParams(params:Array<TParam<KotlinTyExt>>, allowDefaults:Bool = true):String {
 		var parts:Array<String> = [];
 		for (p in params) {
 			var tyStr = KotlinPrinterType.printType(p.ty);
-			if (p.isOptional) {
-				if (tyStr.length == 0 || tyStr.charCodeAt(tyStr.length - 1) != 63) {
-					tyStr = tyStr + "?";
+			if (p.isOptional && allowDefaults) {
+				if (tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63) {
+					parts.push(p.name + ": " + tyStr + " = null");
+				} else if (tyStr == "Int") {
+					parts.push(p.name + ": Int = 0");
+				} else if (tyStr == "Long") {
+					parts.push(p.name + ": Long = 0L");
+				} else if (tyStr == "Double") {
+					parts.push(p.name + ": Double = 0.0");
+				} else if (tyStr == "Float") {
+					parts.push(p.name + ": Float = 0.0f");
+				} else if (tyStr == "Boolean") {
+					parts.push(p.name + ": Boolean = false");
+				} else if (tyStr == "Char") {
+					parts.push(p.name + ": Char = '\\u0000'");
+				} else if (tyStr == "String") {
+					parts.push(p.name + ": String = \"\"");
+				} else {
+					parts.push(p.name + ": " + tyStr + "? = null");
 				}
-				parts.push(p.name + ": " + tyStr + " = null");
 			} else {
 				parts.push(p.name + ": " + tyStr);
 			}

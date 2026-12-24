@@ -227,7 +227,12 @@ class KotlinPrinterExpr {
 			case EQualifiedIdent(qualifier, name):
 				qualifier + "." + name;
 			case EField(recv, name):
-				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "." + name;
+				var isNullableRecv = switch (recv.ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				var sep = (isSafeCallChain(recv) || (name == "ordinal" && isNullableRecv)) ? "?." : ".";
+				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + sep + name;
 			case EIndex(recv, index):
 				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
 			case ECall(target, args):
@@ -237,16 +242,17 @@ class KotlinPrinterExpr {
 						var callee = (moduleName != null && moduleName.length > 0) ? moduleName + "." + name : name;
 						callee + "(" + argStrs + ")";
 					case TCTMethod(recv, name):
+						var sep = isSafeCallChain(recv) ? "?." : ".";
 						var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
 						if (args.length == 1) {
 							switch (args[0].kind) {
 								case ELambda(lParams, _, lBody) if (lParams.length == 0):
-									recvStr + "." + name + " " + printLambda(lParams, lBody);
+									recvStr + sep + name + " " + printLambda(lParams, lBody);
 								case _:
-									recvStr + "." + name + "(" + argStrs + ")";
+									recvStr + sep + name + "(" + argStrs + ")";
 							}
 						} else {
-							recvStr + "." + name + "(" + argStrs + ")";
+							recvStr + sep + name + "(" + argStrs + ")";
 						}
 					case TCTStaticMethod(typeName, name):
 						typeName + "." + name + "(" + argStrs + ")";
@@ -299,6 +305,19 @@ class KotlinPrinterExpr {
 				var cStr = printExpr(cond, ternaryPrec, POTernary, PSCond, null);
 				var tStr = printExprRoot(thenExpr);
 				var eStr = printExprRoot(elseExpr);
+				var tIsFloat = isFloatExprTy(thenExpr.ty);
+				var eIsFloat = isFloatExprTy(elseExpr.ty);
+				if (tIsFloat && !eIsFloat) {
+					switch (elseExpr.kind) {
+						case ELit(TLInt(raw, _, _)): eStr = raw + ".0";
+						case _:
+					}
+				} else if (eIsFloat && !tIsFloat) {
+					switch (thenExpr.kind) {
+						case ELit(TLInt(raw, _, _)): tStr = raw + ".0";
+						case _:
+					}
+				}
 				"if (" + cStr + ") " + tStr + " else " + eStr;
 			case ECast(expr, targetType, castKind):
 				var kw = switch (castKind) {
@@ -312,6 +331,29 @@ class KotlinPrinterExpr {
 				printBlockExpr(stmts, tail);
 			case EExt(ext):
 				printExtExpr(ext, postfixPrec, elvisPrec, checkPrec);
+		};
+	}
+
+	static function isSafeCallChain(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case EExt(KESafeCall(_, _)): true;
+			case EField(inner, _): isSafeCallChain(inner);
+			case ECall(TCTMethod(inner, _), _): isSafeCallChain(inner);
+			case _: false;
+		};
+	}
+
+	static function isFloatExprTy(ty:TType<KotlinTyExt>):Bool {
+		return switch (ty) {
+			case TTyFloat(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function isNullableFloatTy(ty:TType<KotlinTyExt>):Bool {
+		return switch (ty) {
+			case TTyNullable(TTyFloat(_, _)): true;
+			case _: false;
 		};
 	}
 
@@ -345,7 +387,13 @@ class KotlinPrinterExpr {
 		}
 		return switch (body) {
 			case TLBExpr(expr):
-				"{ " + header + printExprRoot(expr) + " }";
+				var needsLabel = exprHasDirectReturn(expr);
+				var label = needsLabel ? "boring_fn" : null;
+				var prevLabel = KotlinPrinterStmt.activeReturnLabel;
+				KotlinPrinterStmt.activeReturnLabel = label;
+				var exprStr = printExprRoot(expr);
+				KotlinPrinterStmt.activeReturnLabel = prevLabel;
+				(needsLabel ? (label + "@{ ") : "{ ") + header + exprStr + " }";
 			case TLBBlock(stmts):
 				var needsLabel = stmtsHaveDirectReturn(stmts);
 				var label = needsLabel ? "boring_fn" : null;
@@ -374,15 +422,21 @@ class KotlinPrinterExpr {
 	static function stmtHasDirectReturn(s:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
 		return switch (s) {
 			case SReturn(_, _): true;
-			case SIf(_, thenBody, elseBody, _):
-				stmtsHaveDirectReturn(thenBody) || (elseBody != null && stmtsHaveDirectReturn(elseBody));
-			case SWhile(_, body, _) | SDoWhile(body, _, _) | SBlock(body, _):
+			case SIf(cond, thenBody, elseBody, _):
+				exprHasDirectReturn(cond) || stmtsHaveDirectReturn(thenBody) || (elseBody != null && stmtsHaveDirectReturn(elseBody));
+			case SWhile(cond, body, _) | SDoWhile(body, cond, _):
+				exprHasDirectReturn(cond) || stmtsHaveDirectReturn(body);
+			case SForIter(_, iter, body, _):
+				exprHasDirectReturn(iter) || stmtsHaveDirectReturn(body);
+			case SForRange(_, start, end, _, body, _):
+				exprHasDirectReturn(start) || exprHasDirectReturn(end) || stmtsHaveDirectReturn(body);
+			case SBlock(body, _):
 				stmtsHaveDirectReturn(body);
-			case SSwitch(_, cases, defaultBody, _):
-				var found = defaultBody != null && stmtsHaveDirectReturn(defaultBody);
+			case SSwitch(subject, cases, defaultBody, _):
+				var found = exprHasDirectReturn(subject) || (defaultBody != null && stmtsHaveDirectReturn(defaultBody));
 				if (!found) {
 					for (c in cases) {
-						if (stmtsHaveDirectReturn(c.body)) {
+						if ((c.guard != null && exprHasDirectReturn(c.guard)) || stmtsHaveDirectReturn(c.body)) {
 							found = true;
 							break;
 						}
@@ -391,7 +445,122 @@ class KotlinPrinterExpr {
 				found;
 			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
 				stmtsHaveDirectReturn(tryBody) || stmtsHaveDirectReturn(catchBody) || (finallyBody != null && stmtsHaveDirectReturn(finallyBody));
+			case SExpr(e, _):
+				exprHasDirectReturn(e);
+			case SLocal(_, _, _, init, _):
+				init != null && exprHasDirectReturn(init);
+			case SAssign(target, _, value, _):
+				exprHasDirectReturn(target) || exprHasDirectReturn(value);
+			case SThrow(value, _):
+				exprHasDirectReturn(value);
+			case SExt(ext):
+				switch (ext) {
+					case KSSmartCastGuard(_, _, body):
+						stmtsHaveDirectReturn(body);
+					case KSDeclStorage(_, _, init, _, _, _):
+						init != null && exprHasDirectReturn(init);
+				}
 			case _: false;
+		};
+	}
+
+	static function exprHasDirectReturn(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ELambda(_, _, _):
+				false;
+			case EBlockExpr(stmts, tail):
+				stmtsHaveDirectReturn(stmts) || (tail != null && exprHasDirectReturn(tail));
+			case ECond(cond, thenExpr, elseExpr):
+				exprHasDirectReturn(cond) || exprHasDirectReturn(thenExpr) || exprHasDirectReturn(elseExpr);
+			case ECall(target, args):
+				var found = switch (target) {
+					case TCTMethod(recv, _): exprHasDirectReturn(recv);
+					case TCTClosure(callee): exprHasDirectReturn(callee);
+					case _: false;
+				};
+				if (!found) {
+					for (a in args) {
+						if (exprHasDirectReturn(a)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case EBinary(_, left, right):
+				exprHasDirectReturn(left) || exprHasDirectReturn(right);
+			case EUnary(_, operand):
+				exprHasDirectReturn(operand);
+			case EField(recv, _):
+				exprHasDirectReturn(recv);
+			case EIndex(recv, index):
+				exprHasDirectReturn(recv) || exprHasDirectReturn(index);
+			case ECast(inner, _, _):
+				exprHasDirectReturn(inner);
+			case EArrayLit(elems) | ETupleLit(elems):
+				var found = false;
+				for (el in elems) {
+					if (exprHasDirectReturn(el)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case ERecordLit(_, fields):
+				var found = false;
+				for (f in fields) {
+					if (exprHasDirectReturn(f.value)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case EExt(ext):
+				switch (ext) {
+					case KESafeCall(recv, _):
+						exprHasDirectReturn(recv);
+					case KEElvis(left, right):
+						exprHasDirectReturn(left) || exprHasDirectReturn(right);
+					case KENotNull(inner) | KEIsCheck(inner, _, _):
+						exprHasDirectReturn(inner);
+					case KEArrayGet(recv, index):
+						exprHasDirectReturn(recv) || exprHasDirectReturn(index);
+					case KELabeledCall(recv, _, args):
+						var found = recv != null && exprHasDirectReturn(recv);
+						if (!found) {
+							for (a in args) {
+								if (exprHasDirectReturn(a.value)) {
+									found = true;
+									break;
+								}
+							}
+						}
+						found;
+					case KEWhenExpr(subject, branches, elseExpr):
+						var found = (subject != null && exprHasDirectReturn(subject)) || (elseExpr != null && exprHasDirectReturn(elseExpr));
+						if (!found) {
+							for (b in branches) {
+								if (exprHasDirectReturn(b.value)) {
+									found = true;
+									break;
+								}
+								switch (b.cond) {
+									case KWCExpr(ce) if (exprHasDirectReturn(ce)):
+										found = true;
+										break;
+									case KWCIn(rc, _) if (exprHasDirectReturn(rc)):
+										found = true;
+										break;
+									case _:
+								}
+							}
+						}
+						found;
+					case KEClassRef(_):
+						false;
+				}
+			case _:
+				false;
 		};
 	}
 
@@ -429,13 +598,30 @@ class KotlinPrinterExpr {
 			case KESafeCall(recv, member):
 				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "?." + member;
 			case KEElvis(left, right):
-				printExpr(left, elvisPrec, PONullCoalesce, PSLeft, null) + " ?: " + printExpr(right, elvisPrec, PONullCoalesce, PSRight, null);
+				var lStr = printExpr(left, elvisPrec, PONullCoalesce, PSLeft, null);
+				var rStr = printExpr(right, elvisPrec, PONullCoalesce, PSRight, null);
+				var lTyStr = KotlinPrinterType.printType(left.ty);
+				if (isNullableFloatTy(left.ty) || lTyStr == "Double?" || lTyStr == "Double") {
+					rStr = coerceIntLitToFloatStr(right, rStr, ".0");
+				} else if (lTyStr == "Float?" || lTyStr == "Float") {
+					rStr = coerceIntLitToFloatStr(right, rStr, ".0f");
+				}
+				lStr + " ?: " + rStr;
 			case KENotNull(inner):
 				printExpr(inner, postfixPrec, POPostfix, PSReceiver, null) + "!!";
 			case KEIsCheck(inner, target, negated):
 				var op = negated ? " !is " : " is ";
 				printExpr(inner, checkPrec, POTypeCheck, PSLeft, null) + op + KotlinPrinterType.printType(target);
 			case KEWhenExpr(subject, branches, elseExpr):
+				var hasFloatBranch = elseExpr != null && (isFloatExprTy(elseExpr.ty) || isNullableFloatTy(elseExpr.ty));
+				if (!hasFloatBranch) {
+					for (b in branches) {
+						if (isFloatExprTy(b.value.ty) || isNullableFloatTy(b.value.ty)) {
+							hasFloatBranch = true;
+							break;
+						}
+					}
+				}
 				var w = new SourceWriter("    ");
 				if (subject != null) {
 					w.writeln("when (" + printExprRoot(subject) + ") {");
@@ -444,10 +630,18 @@ class KotlinPrinterExpr {
 				}
 				w.withIndent(function() {
 					for (b in branches) {
-						w.writeln(printWhenCond(b.cond) + " -> " + printExprRoot(b.value));
+						var vStr = printExprRoot(b.value);
+						if (hasFloatBranch) {
+							vStr = coerceIntLitToFloatStr(b.value, vStr, ".0");
+						}
+						w.writeln(printWhenCond(b.cond) + " -> " + vStr);
 					}
 					if (elseExpr != null) {
-						w.writeln("else -> " + printExprRoot(elseExpr));
+						var eStr = printExprRoot(elseExpr);
+						if (hasFloatBranch) {
+							eStr = coerceIntLitToFloatStr(elseExpr, eStr, ".0");
+						}
+						w.writeln("else -> " + eStr);
 					}
 				});
 				w.write("}");
@@ -467,6 +661,22 @@ class KotlinPrinterExpr {
 				typeName + "::class";
 			case KEArrayGet(recv, index):
 				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+		};
+	}
+
+	static function coerceIntLitToFloatStr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		fallback:String,
+		suffix:String
+	):String {
+		return switch (expr.kind) {
+			case ELit(TLInt(raw, _, _)): raw + suffix;
+			case EUnary(TUNeg, inner):
+				switch (inner.kind) {
+					case ELit(TLInt(raw, _, _)): "-" + raw + suffix;
+					case _: fallback;
+				}
+			case _: fallback;
 		};
 	}
 }
