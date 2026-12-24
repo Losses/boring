@@ -564,24 +564,32 @@ class KotlinLowerExpr {
 		if (view != null) {
 			var cls = view.getClass(classFullName);
 			if (cls != null) {
-				var ctorParams:Array<{name:String, ty:IrType}> = [];
+				var ctorParams:Array<{name:String, ty:IrType, fieldTy:IrType}> = [];
 				var paramHasDefault:Array<Bool> = [];
+				var isDataClass = IrView.hasMeta(cls.meta, "dataClass") || IrView.hasMeta(cls.meta, ":dataClass");
 				if (cls.ctor != null) {
 					switch (cls.ctor.kind) {
 						case IFKMethod(ctorFunc):
 							var pi = 0;
 							while (pi < ctorFunc.args.length) {
 								var pa = ctorFunc.args[pi];
-								ctorParams.push({name: pa.name, ty: pa.ty});
+								var matchedFieldTy:IrType = pa.ty;
 								var hasDef = false;
 								var fi = 0;
 								while (fi < cls.fields.length) {
-									if (cls.fields[fi].name == pa.name && cls.fields[fi].init != null) {
-										hasDef = true;
+									if (cls.fields[fi].name == pa.name) {
+										matchedFieldTy = cls.fields[fi].ty;
+										if (cls.fields[fi].init != null) {
+											hasDef = true;
+										}
 										break;
 									}
 									fi = fi + 1;
 								}
+								if (isDataClass && !isNullableIrType(matchedFieldTy) && isNullableIrType(pa.ty)) {
+									hasDef = true;
+								}
+								ctorParams.push({name: pa.name, ty: pa.ty, fieldTy: matchedFieldTy});
 								paramHasDefault.push(hasDef);
 								pi = pi + 1;
 							}
@@ -595,7 +603,7 @@ class KotlinLowerExpr {
 						if (!fl.isStatic && !fl.isExtern) {
 							switch (fl.kind) {
 								case IFKVar(_, _):
-									ctorParams.push({name: fl.name, ty: fl.ty});
+									ctorParams.push({name: fl.name, ty: fl.ty, fieldTy: fl.ty});
 									paramHasDefault.push(fl.init != null);
 								case IFKMethod(_):
 							}
@@ -606,7 +614,7 @@ class KotlinLowerExpr {
 				var skippedAnyNull = false;
 				var ai = 0;
 				while (ai < kArgs.length && ai < ctorParams.length) {
-					var paramTy = ctorParams[ai].ty;
+					var paramTy = ctorParams[ai].fieldTy;
 					if (isFloatIrType(paramTy) && ai < args.length && isIntIrType(args[ai].ty)) {
 						var bits = floatBitsForType(paramTy, FRNone);
 						kArgs[ai] = switch (kArgs[ai].kind) {
@@ -634,7 +642,7 @@ class KotlinLowerExpr {
 							case ELit(TLNull): true;
 							case _: false;
 						};
-						if (isNullLit && !isNullableIrType(ctorParams[li].ty) && paramHasDefault[li]) {
+						if (isNullLit && !isNullableIrType(ctorParams[li].fieldTy) && paramHasDefault[li]) {
 							li = li + 1;
 							continue;
 						}
