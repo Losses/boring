@@ -344,7 +344,120 @@ class DartLowerExpr {
 				}
 			case _:
 		}
+		var cIsNullableBool = switch (cExpr.ty) {
+			case TTyNullable(TTyScalar(TSBool)): true;
+			case _: false;
+		};
+		if (cIsNullableBool) {
+			cExpr = CoreAst.mkExpr(
+				EBinary(TBEq, cExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), cond.span)),
+				CoreAst.boolType(),
+				cond.span
+			);
+		}
+		var dIsFloat = switch (dTy) {
+			case TTyFloat(_, _): true;
+			case _: false;
+		};
+		var tIsFloat = switch (tExpr.ty) {
+			case TTyFloat(_, _): true;
+			case _: false;
+		};
+		var eIsFloat = switch (eExpr.ty) {
+			case TTyFloat(_, _): true;
+			case _: false;
+		};
+		var tIsInt = switch (tExpr.ty) {
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+			case _: false;
+		};
+		var eIsInt = switch (eExpr.ty) {
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+			case _: false;
+		};
+		if ((dIsFloat || eIsFloat) && tIsInt) {
+			tExpr = CoreAst.mkExpr(
+				ECall(TCTMethod(tExpr, "toDouble"), []),
+				CoreAst.floatType(64, FRValue),
+				thenExpr.span
+			);
+		}
+		if ((dIsFloat || tIsFloat) && eIsInt) {
+			eExpr = CoreAst.mkExpr(
+				ECall(TCTMethod(eExpr, "toDouble"), []),
+				CoreAst.floatType(64, FRValue),
+				elseExpr.span
+			);
+		}
+		if (dIsFloat || eIsFloat) {
+			tExpr = coerceBlockReturnsToDouble(tExpr);
+		}
+		if (dIsFloat || tIsFloat) {
+			eExpr = coerceBlockReturnsToDouble(eExpr);
+		}
 		return CoreAst.mkExpr(ECond(cExpr, tExpr, eExpr), dTy, span);
+	}
+
+	static function coerceBlockReturnsToDouble(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EBlockExpr(stmts, tail):
+				var newStmts = coerceStmtReturnsToDouble(stmts);
+				var newTail = tail;
+				if (tail != null) {
+					var isInt = switch (tail.ty) {
+						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+						case _: false;
+					};
+					if (isInt) {
+						newTail = CoreAst.mkExpr(
+							ECall(TCTMethod(tail, "toDouble"), []),
+							CoreAst.floatType(64, FRValue),
+							tail.span
+						);
+					}
+				}
+				CoreAst.mkExpr(EBlockExpr(newStmts, newTail), expr.ty, expr.span);
+			case _: expr;
+		};
+	}
+
+	static function coerceStmtReturnsToDouble(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SReturn(val, sp) if (val != null):
+					var isInt = switch (val.ty) {
+						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+						case _: false;
+					};
+					if (isInt) {
+						SReturn(
+							CoreAst.mkExpr(
+								ECall(TCTMethod(val, "toDouble"), []),
+								CoreAst.floatType(64, FRValue),
+								val.span
+							),
+							sp
+						);
+					} else {
+						st;
+					}
+				case SSwitch(subj, arms, def, sp):
+					var newArms = new Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>>();
+					for (a in arms) {
+						newArms.push({pattern: a.pattern, guard: a.guard, body: coerceStmtReturnsToDouble(a.body)});
+					}
+					SSwitch(subj, newArms, def != null ? coerceStmtReturnsToDouble(def) : null, sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, coerceStmtReturnsToDouble(tb), eb != null ? coerceStmtReturnsToDouble(eb) : null, sp);
+				case _: st;
+			});
+		}
+		return out;
 	}
 
 	static function assertNonNullField(
@@ -404,6 +517,35 @@ class DartLowerExpr {
 					expr.ty,
 					expr.span
 				);
+			case EBlockExpr(stmts, tail):
+				var newStmts = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (st in stmts) {
+					newStmts.push(switch (st) {
+						case SLocal(n, ty, m, init, sp):
+							var newInit = init != null ? assertNonNullField(init, recvName, fieldName) : null;
+							var newTy = ty;
+							if (newInit != null && ty != null) {
+								switch (newInit.kind) {
+									case EExt(DENullAssert(_)):
+										switch (ty) {
+											case TTyNullable(inner): newTy = inner;
+											case _:
+										}
+									case _:
+								}
+							}
+							SLocal(n, newTy, m, newInit, sp);
+						case SAssign(lhs, op, rhs, sp):
+							SAssign(lhs, op, assertNonNullField(rhs, recvName, fieldName), sp);
+						case SReturn(val, sp):
+							SReturn(val != null ? assertNonNullField(val, recvName, fieldName) : null, sp);
+						case SExpr(e, sp):
+							SExpr(assertNonNullField(e, recvName, fieldName), sp);
+						case _: st;
+					});
+				}
+				var newTail = tail != null ? assertNonNullField(tail, recvName, fieldName) : null;
+				CoreAst.mkExpr(EBlockExpr(newStmts, newTail), expr.ty, expr.span);
 			case _: expr;
 		};
 	}
@@ -1297,6 +1439,9 @@ class DartLowerExpr {
 			case "random":
 				var rng = CoreAst.mkExpr(ECall(TCTNew("math.Random", []), []), dTy, span);
 				CoreAst.mkExpr(ECall(TCTMethod(rng, "nextDouble"), []), CoreAst.floatType(64, FRValue), span);
+			case "pow":
+				var powCall = CoreAst.mkExpr(ECall(TCTStaticMethod("math", "pow"), dArgs), dTy, span);
+				CoreAst.mkExpr(ECall(TCTMethod(powCall, "toDouble"), []), CoreAst.floatType(64, FRValue), span);
 			case _:
 				CoreAst.mkExpr(ECall(TCTStaticMethod("math", methodName), dArgs), dTy, span);
 		};

@@ -105,7 +105,11 @@ class DartPrinterStmt {
 					var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
 					w.writeln("case " + DartPrinterExpr.printCorePattern(arm.pattern) + guardStr + ":");
 					w.indent();
-					printStmts(w, arm.body);
+					if (arm.body.length == 0) {
+						w.writeln("break;");
+					} else {
+						printStmts(w, arm.body);
+					}
 					w.dedent();
 				}
 				if (defaultArm != null) {
@@ -178,7 +182,11 @@ class DartPrinterStmt {
 					var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
 					w.writeln("case " + DartPrinterExpr.printPattern(arm.pattern) + guardStr + ":");
 					w.indent();
-					printStmts(w, arm.body);
+					if (arm.body.length == 0) {
+						w.writeln("break;");
+					} else {
+						printStmts(w, arm.body);
+					}
 					w.dedent();
 				}
 				if (defaultBody != null) {

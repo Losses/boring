@@ -499,7 +499,27 @@ class DartLowerControlAndDecl {
 				}
 				SAssign(loweredLhs, null, loweredRhs, expr.span);
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
-				SAssign(ctx.lowerExpr(lhs), DartLowerExpr.mapBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
+				var loweredLhs = ctx.lowerExpr(lhs);
+				var loweredRhs = ctx.lowerExpr(rhs);
+				var mappedOp = DartLowerExpr.mapBinOp(innerOp);
+				if (mappedOp == TBAdd) {
+					var lhsIsString = switch (loweredLhs.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					var rhsIsString = switch (loweredRhs.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					if (lhsIsString && !rhsIsString) {
+						loweredRhs = CoreAst.mkExpr(
+							ECall(TCTMethod(loweredRhs, "toString"), []),
+							CoreAst.stringType(),
+							rhs.span
+						);
+					}
+				}
+				SAssign(loweredLhs, mappedOp, loweredRhs, expr.span);
 			case EUnOp(UOIncrement, _, operand):
 				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), ctx.lowerType(operand.ty), expr.span);
 				SAssign(ctx.lowerExpr(operand), TBAdd, one, expr.span);
@@ -762,6 +782,14 @@ class DartLowerControlAndDecl {
 					: CoreAst.mkExpr(EField(assertNonNullFieldExpr(r, recvName, fieldName), f), expr.ty, expr.span);
 			case EField(r, f):
 				CoreAst.mkExpr(EField(assertNonNullFieldExpr(r, recvName, fieldName), f), expr.ty, expr.span);
+			case EExt(DEConditionalAccess(r, f)) if (f == fieldName):
+				var matches = switch (r.kind) {
+					case EIdent(rn): rn == recvName;
+					case _: false;
+				};
+				matches
+					? CoreAst.mkExpr(EExt(DENullAssert(expr)), nonNullTy, expr.span)
+					: expr;
 			case EExt(DENullAssert(_)):
 				expr;
 			case ECall(target, args):
@@ -907,6 +935,16 @@ class DartLowerControlAndDecl {
 								case _: null;
 							}
 						case [ELit(TLNull), EField(recv, fname)]:
+							switch (recv.kind) {
+								case EIdent(rn): {recv: rn, field: fname};
+								case _: null;
+							}
+						case [EExt(DEConditionalAccess(recv, fname)), ELit(TLNull)]:
+							switch (recv.kind) {
+								case EIdent(rn): {recv: rn, field: fname};
+								case _: null;
+							}
+						case [ELit(TLNull), EExt(DEConditionalAccess(recv, fname))]:
 							switch (recv.kind) {
 								case EIdent(rn): {recv: rn, field: fname};
 								case _: null;
@@ -1147,7 +1185,11 @@ class DartLowerControlAndDecl {
 			}
 			ci = ci + 1;
 		}
-		if (returnLast && loweredDefault == null) {
+		var isEnumIndexSubject = switch (loweredSubject.kind) {
+			case EField(_, "index"): true;
+			case _: false;
+		};
+		if ((returnLast || isEnumIndexSubject) && loweredDefault == null) {
 			loweredDefault = [
 				SThrow(
 					CoreAst.mkExpr(

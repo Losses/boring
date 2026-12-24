@@ -137,18 +137,53 @@ class DartAstPipeline {
 					DartLowerControlAndDecl.lowerFunctionExpr(func, e.ty, e.span, ctx);
 				case EBlock(stmts):
 					var loweredStmts = DartLowerControlAndDecl.lowerBlock(stmts, ctx);
+					var dTy = lowerTypeNonNull(e.ty);
+					var isVoid = switch (dTy) {
+						case TTyScalar(TSVoid): true;
+						case _: false;
+					};
 					var tailExpr:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = null;
 					if (loweredStmts.length > 0) {
 						switch (loweredStmts[loweredStmts.length - 1]) {
 							case SExpr(lastExpr, _):
 								tailExpr = lastExpr;
 								loweredStmts.pop();
+							case SBlock(innerStmts, sp) if (!isVoid && innerStmts.length > 0):
+								var inner = innerStmts.copy();
+								switch (inner[inner.length - 1]) {
+									case SExpr(innerLast, _):
+										inner.pop();
+										tailExpr = CoreAst.mkExpr(EBlockExpr(inner, innerLast), dTy, sp);
+										loweredStmts.pop();
+									case _:
+								}
+							case SIf(cond, tb, eb, sp) if (!isVoid && tb.length > 0):
+								var newTb = tb.copy();
+								var newEb = eb != null ? eb.copy() : null;
+								var changed = false;
+								switch (newTb[newTb.length - 1]) {
+									case SExpr(tLast, tSp):
+										newTb[newTb.length - 1] = SReturn(tLast, tSp);
+										changed = true;
+									case _:
+								}
+								if (newEb != null && newEb.length > 0) {
+									switch (newEb[newEb.length - 1]) {
+										case SExpr(eLast, eSp):
+											newEb[newEb.length - 1] = SReturn(eLast, eSp);
+											changed = true;
+										case _:
+									}
+								}
+								if (changed) {
+									loweredStmts[loweredStmts.length - 1] = SIf(cond, newTb, newEb, sp);
+								}
 							case _:
 						}
 					}
 					CoreAst.mkExpr(
 						EBlockExpr(loweredStmts, tailExpr),
-						lowerTypeNonNull(e.ty),
+						dTy,
 						e.span
 					);
 				case ESwitch(swSubj, swCases, swDef, _):

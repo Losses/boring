@@ -255,7 +255,14 @@ class DartPrinterExpr {
 				printCallTarget(target) + "(" + joinStrings(renderedArgs, ", ") + ")";
 			case EUnary(op, operand):
 				var unaryPrec = PrecedenceTable.lookup(TTDart, POUnary);
-				printUnOp(op) + printExpr(operand, unaryPrec, POUnary, PSOperand, op);
+				var opStr = printUnOp(op);
+				var operandStr = printExpr(operand, unaryPrec, POUnary, PSOperand, op);
+				if ((op == TUNeg && StringTools.startsWith(operandStr, "-"))
+					|| (op == TUPlus && StringTools.startsWith(operandStr, "+"))) {
+					opStr + "(" + operandStr + ")";
+				} else {
+					opStr + operandStr;
+				}
 			case EBinary(op, left, right):
 				var precOp = PrecedenceTable.binOpToPrecOp(op);
 				var prec = PrecedenceTable.lookup(TTDart, precOp);
@@ -325,7 +332,11 @@ class DartPrinterExpr {
 		return switch (ext) {
 			case DENullAssert(inner):
 				var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
-				printExpr(inner, postfixPrec, POPostfix, PSReceiver) + "!";
+				var innerStr = printExpr(inner, postfixPrec, POPostfix, PSReceiver);
+				switch (inner.kind) {
+					case EExt(DEConditionalAccess(_, _)): "(" + innerStr + ")!";
+					case _: innerStr + "!";
+				};
 			case DEIsCheck(inner, target, negated):
 				var checkPrec = PrecedenceTable.lookup(TTDart, POTypeCheck);
 				var op = negated ? " is! " : " is ";
