@@ -278,14 +278,36 @@ class KotlinPrinterExpr {
 				var bp = PrecedenceTable.lookup(TTKotlin, bop);
 				var lStr = printExpr(left, bp, bop, PSLeft, null);
 				var rStr = printExpr(right, bp, bop, PSRight, null);
+				if (op == TBBoolAnd || op == TBBoolOr) {
+					if (KotlinPrinterType.printType(left.ty) == "Boolean?") {
+						lStr = "(" + lStr + " == true)";
+					}
+					if (KotlinPrinterType.printType(right.ty) == "Boolean?") {
+						rStr = "(" + rStr + " == true)";
+					}
+				}
 				lStr + " " + printBinOp(op) + " " + rStr;
 			case EArrayLit(elems):
 				var isReadOnly = switch (e.ty) {
 					case TTyArray(_, ro): ro;
 					case _: false;
 				};
+				var elemIsDouble = switch (e.ty) {
+					case TTyArray(et, _): KotlinPrinterType.printType(et) == "Double";
+					case _: false;
+				};
 				var fnName = isReadOnly ? "listOf" : "mutableListOf";
-				fnName + "(" + printArgList(elems) + ")";
+				if (elems.length == 1 && printExprRoot(elems[0]) == "Unit") {
+					fnName + "()";
+				} else if (elemIsDouble) {
+					var parts:Array<String> = [];
+					for (el in elems) {
+						parts.push(coerceIntLitToFloatStr(el, printExprRoot(el), ".0"));
+					}
+					fnName + "(" + parts.join(", ") + ")";
+				} else {
+					fnName + "(" + printArgList(elems) + ")";
+				}
 			case ETupleLit(elems):
 				switch (elems.length) {
 					case 0: "Unit";
@@ -303,6 +325,9 @@ class KotlinPrinterExpr {
 				prefix + "(" + parts.join(", ") + ")";
 			case ECond(cond, thenExpr, elseExpr):
 				var cStr = printExpr(cond, ternaryPrec, POTernary, PSCond, null);
+				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
+					cStr = "(" + cStr + ") == true";
+				}
 				var tStr = printExprRoot(thenExpr);
 				var eStr = printExprRoot(elseExpr);
 				var tIsFloat = isFloatExprTy(thenExpr.ty);
@@ -623,8 +648,18 @@ class KotlinPrinterExpr {
 					}
 				}
 				var w = new SourceWriter("    ");
+				var hoistedVarSubj = false;
 				if (subject != null) {
-					w.writeln("when (" + printExprRoot(subject) + ") {");
+					var subjStr = printExprRoot(subject);
+					if (subjStr.indexOf("var ") >= 0 && subjStr.indexOf("run {") >= 0) {
+						hoistedVarSubj = true;
+						w.writeln("run {");
+						w.indent();
+						w.writeln("val __when_subj = " + subjStr);
+						w.writeln("when (__when_subj) {");
+					} else {
+						w.writeln("when (" + subjStr + ") {");
+					}
 				} else {
 					w.writeln("when {");
 				}
@@ -644,7 +679,13 @@ class KotlinPrinterExpr {
 						w.writeln("else -> " + eStr);
 					}
 				});
-				w.write("}");
+				if (hoistedVarSubj) {
+					w.writeln("}");
+					w.dedent();
+					w.write("}");
+				} else {
+					w.write("}");
+				}
 				w.finish();
 			case KELabeledCall(recv, name, args):
 				var argParts:Array<String> = [];

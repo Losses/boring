@@ -1708,7 +1708,7 @@ class KotlinLowerControlAndDecl {
 			case EMeta(_, inner):
 				valueExprCanBeNull(inner);
 			case _:
-				isNullableIrType(expr.ty);
+				false;
 		};
 	}
 

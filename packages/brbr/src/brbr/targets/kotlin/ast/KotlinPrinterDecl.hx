@@ -249,8 +249,44 @@ class KotlinPrinterDecl {
 			}
 		}
 		var supers:Array<String> = [];
+		var superArgs:Null<Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = null;
+		var filteredCtorBody:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = null;
+		if (s.superType != null && s.ctor != null && s.ctor.body != null) {
+			var kept:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+			for (st in s.ctor.body) {
+				if (superArgs == null) {
+					var matched:Null<Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = switch (st) {
+						case SExpr(e, _):
+							switch (e.kind) {
+								case ECall(TCTFreeFunc("super", _), args): args;
+								case ECall(TCTClosure(callee), args):
+									switch (callee.kind) {
+										case EIdent("super"): args;
+										case _: null;
+									}
+								case _: null;
+							}
+						case _: null;
+					};
+					if (matched != null) {
+						superArgs = matched;
+						continue;
+					}
+				}
+				kept.push(st);
+			}
+			filteredCtorBody = kept;
+		}
 		if (s.superType != null) {
-			supers.push(KotlinPrinterType.printType(s.superType));
+			var superStr = KotlinPrinterType.printType(s.superType);
+			if (superArgs != null) {
+				var saParts:Array<String> = [];
+				for (sa in superArgs) {
+					saParts.push(KotlinPrinterExpr.printExprRoot(sa));
+				}
+				superStr += "(" + saParts.join(", ") + ")";
+			}
+			supers.push(superStr);
 		}
 		for (iface in s.interfaces) {
 			supers.push(KotlinPrinterType.printType(iface));
@@ -262,7 +298,8 @@ class KotlinPrinterDecl {
 		if (whereStr.length > 0) {
 			header += " " + whereStr;
 		}
-		var hasCtorBody = s.ctor != null && s.ctor.body != null && s.ctor.body.length > 0;
+		var effectiveCtorBody = filteredCtorBody != null ? filteredCtorBody : (s.ctor != null ? s.ctor.body : null);
+		var hasCtorBody = effectiveCtorBody != null && effectiveCtorBody.length > 0;
 		var hasBody = bodyFields.length > 0 || hasCtorBody || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
 		if (!hasBody) {
 			w.writeln(header);
@@ -273,10 +310,10 @@ class KotlinPrinterDecl {
 			for (f in bodyFields) {
 				printField(w, f, false);
 			}
-			if (hasCtorBody && s.ctor != null && s.ctor.body != null) {
+			if (hasCtorBody && effectiveCtorBody != null) {
 				w.writeln("init {");
 				w.withIndent(function() {
-					KotlinPrinterStmt.printStmts(w, s.ctor.body);
+					KotlinPrinterStmt.printStmts(w, effectiveCtorBody);
 				});
 				w.writeln("}");
 			}
@@ -366,6 +403,16 @@ class KotlinPrinterDecl {
 		var i = 0;
 		while (i < count) {
 			parts.push("Nothing");
+			i++;
+		}
+		return parts.join(", ");
+	}
+
+	static function repeatStar(count:Int):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < count) {
+			parts.push("*");
 			i++;
 		}
 		return parts.join(", ");
@@ -637,6 +684,29 @@ class KotlinPrinterDecl {
 				}
 				w.writeln(header + " {");
 				w.withIndent(function() {
+					var variantEntries:Array<{vName:String, typeParamCount:Int, index:Int}> = [];
+					var vi = 0;
+					for (m in members) {
+						switch (m) {
+							case DClass(s):
+								variantEntries.push({vName: s.name, typeParamCount: s.typeParams.length, index: vi});
+								vi = vi + 1;
+							case _:
+						}
+					}
+					if (variantEntries.length > 0) {
+						w.writeln("val ordinal: Int");
+						w.withIndent(function() {
+							w.writeln("get() = when (this) {");
+							w.withIndent(function() {
+								for (ve in variantEntries) {
+									var tpStar = ve.typeParamCount > 0 ? "<" + repeatStar(ve.typeParamCount) + ">" : "";
+									w.writeln("is " + ve.vName + tpStar + " -> " + Std.string(ve.index));
+								}
+							});
+							w.writeln("}");
+						});
+					}
 					for (m in members) {
 						switch (m) {
 							case DClass(s) if (!s.isDataClass && s.fields.length == 0 && s.methods.length == 0 && s.ctor == null && s.statics.length == 0 && s.staticMethods.length == 0):
@@ -668,13 +738,18 @@ class KotlinPrinterDecl {
 			case KDCompanionObject(fields, methods):
 				printCompanionObject(w, fields, methods);
 			case KDObjectDecl(name, fields, methods):
+				var isImplObj = StringTools.endsWith(name, "_Impl_");
 				w.writeln("object " + name + " {");
 				w.withIndent(function() {
 					for (f in fields) {
 						printField(w, f, f.mutability == TMConst);
 					}
 					for (m in methods) {
-						printFunc(w, m, false);
+						if (isImplObj) {
+							printFunc(w, escapeImplThisInFunc(m), false);
+						} else {
+							printFunc(w, m, false);
+						}
 					}
 				});
 				w.writeln("}");
@@ -688,6 +763,66 @@ class KotlinPrinterDecl {
 				w.writeln("// internal access grant: " + targetSymbol);
 				printDecl(w, widenToInternal(inner));
 		}
+	}
+
+	static function escapeImplThisInFunc(fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var body = fn.body != null ? escapeImplThisInStmts(fn.body) : null;
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: body,
+			span: fn.span
+		};
+	}
+
+	static function escapeImplThisInStmts(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var out:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, ty, m, init, sp):
+					SLocal(n, ty, m, init != null ? escapeImplThisInExpr(init) : null, sp);
+				case SAssign(t, op, v, sp):
+					SAssign(escapeImplThisInExpr(t), op, escapeImplThisInExpr(v), sp);
+				case SReturn(v, sp):
+					SReturn(v != null ? escapeImplThisInExpr(v) : null, sp);
+				case SExpr(e, sp):
+					SExpr(escapeImplThisInExpr(e), sp);
+				case SIf(c, th, el, sp):
+					SIf(escapeImplThisInExpr(c), escapeImplThisInStmts(th), el != null ? escapeImplThisInStmts(el) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(escapeImplThisInExpr(c), escapeImplThisInStmts(b), sp);
+				case _: s;
+			});
+		}
+		return out;
+	}
+
+	static function escapeImplThisInExpr(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var nk = switch (e.kind) {
+			case EIdent("this"): EIdent("`this`");
+			case EField(r, f): EField(escapeImplThisInExpr(r), f);
+			case ECall(t, args):
+				var nt = switch (t) {
+					case TCTMethod(r, m): TCTMethod(escapeImplThisInExpr(r), m);
+					case TCTClosure(c): TCTClosure(escapeImplThisInExpr(c));
+					case _: t;
+				};
+				var na:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (a in args) na.push(escapeImplThisInExpr(a));
+				ECall(nt, na);
+			case EBinary(op, l, r): EBinary(op, escapeImplThisInExpr(l), escapeImplThisInExpr(r));
+			case EUnary(op, opd): EUnary(op, escapeImplThisInExpr(opd));
+			case ECond(c, t, f): ECond(escapeImplThisInExpr(c), escapeImplThisInExpr(t), escapeImplThisInExpr(f));
+			case EBlockExpr(stmts, tail): EBlockExpr(escapeImplThisInStmts(stmts), tail != null ? escapeImplThisInExpr(tail) : null);
+			case _: e.kind;
+		};
+		return {kind: nk, ty: e.ty, span: e.span};
 	}
 
 	static function widenToInternal(decl:TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {

@@ -109,7 +109,12 @@ class KotlinAstPipeline {
 			"SortedSetTable",
 			"SortedMapTable",
 			"SortedSetTableBuilder",
-			"SortedMapTableBuilder"
+			"SortedMapTableBuilder",
+			"SortedMap",
+			"SortedSet",
+			"mapBuilder",
+			"setBuilder",
+			"compareStrings"
 		];
 		var extra:Array<String> = [];
 		var i = 0;

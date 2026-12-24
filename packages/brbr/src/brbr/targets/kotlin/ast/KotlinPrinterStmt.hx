@@ -28,6 +28,8 @@ class KotlinPrinterStmt {
 						if (!endsWithQuestion(initTyStr) && isPrimitiveTypeName(initTyStr) && tyStr == initTyStr + "?") {
 							tyStr = initTyStr;
 						}
+					} else if (init != null && !endsWithQuestion(tyStr) && isCondWithNullBranch(init)) {
+						tyStr = tyStr + "?";
 					}
 					tyPart = ": " + tyStr;
 				}
@@ -46,6 +48,11 @@ class KotlinPrinterStmt {
 								case ELit(TLInt(raw, _, _)): initStr = raw + ".0f";
 								case _:
 							}
+						} else if (fullTy == "Int") {
+							var initTyStr = KotlinPrinterType.printType(init.ty);
+							if (initTyStr == "Double" || initTyStr == "Float" || StringTools.startsWith(initStr, "kotlin.math.floor(") || StringTools.startsWith(initStr, "kotlin.math.ceil(")) {
+								initStr = "(" + initStr + ").toInt()";
+							}
 						}
 					}
 					initPart = " = " + initStr;
@@ -56,12 +63,12 @@ class KotlinPrinterStmt {
 				var rhs = KotlinPrinterExpr.printExprRoot(value);
 				if (op == null) {
 					var targetTyStr = KotlinPrinterType.printType(target.ty);
+					var valueTyStr = KotlinPrinterType.printType(value.ty);
 					var isTargetDouble = targetTyStr == "Double" || targetTyStr == "Double?";
 					var isTargetFloat = targetTyStr == "Float" || targetTyStr == "Float?";
 					if (isTargetDouble || isTargetFloat) {
 						var suffix = isTargetFloat ? ".0f" : ".0";
 						var convFn = isTargetFloat ? ".toFloat()" : ".toDouble()";
-						var valueTyStr = KotlinPrinterType.printType(value.ty);
 						switch (value.kind) {
 							case ELit(TLInt(raw, _, _)):
 								rhs = raw + suffix;
@@ -69,6 +76,14 @@ class KotlinPrinterStmt {
 								if (valueTyStr == "Int" || valueTyStr == "Long") {
 									rhs = "(" + rhs + ")" + convFn;
 								}
+						}
+					} else if (!endsWithQuestion(targetTyStr) && valueTyStr == targetTyStr + "?") {
+						switch (targetTyStr) {
+							case "Int": rhs = "(" + rhs + ") ?: 0";
+							case "Long": rhs = "(" + rhs + ") ?: 0L";
+							case "Boolean": rhs = "(" + rhs + ") ?: false";
+							case "String": rhs = "(" + rhs + ") ?: \"\"";
+							case _:
 						}
 					}
 					w.writeln(lhs + " = " + rhs);
@@ -85,7 +100,11 @@ class KotlinPrinterStmt {
 			case SExpr(expr, _):
 				w.writeln(KotlinPrinterExpr.printExprRoot(expr));
 			case SIf(cond, thenBranch, elseBranch, _):
-				w.writeln("if (" + KotlinPrinterExpr.printExprRoot(cond) + ") {");
+				var ifCondStr = KotlinPrinterExpr.printExprRoot(cond);
+				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
+					ifCondStr = "(" + ifCondStr + ") == true";
+				}
+				w.writeln("if (" + ifCondStr + ") {");
 				w.withIndent(function() {
 					printStmts(w, thenBranch);
 				});
@@ -98,6 +117,9 @@ class KotlinPrinterStmt {
 				w.writeln("}");
 			case SWhile(cond, body, _):
 				var condStr = KotlinPrinterExpr.printExprRoot(cond);
+				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
+					condStr = "(" + condStr + ") == true";
+				}
 				if (body.length == 1) {
 					switch (body[0]) {
 						case SExpr(bodyExpr, _):
@@ -127,9 +149,10 @@ class KotlinPrinterStmt {
 				});
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var safeName = itemName == "_" ? "__unused" : itemName;
 				var rangeOp = inclusive ? ".." : " until ";
 				var rangeExpr = KotlinPrinterExpr.printExprRoot(start) + rangeOp + KotlinPrinterExpr.printExprRoot(end);
-				w.writeln("for (" + itemName + " in " + rangeExpr + ") {");
+				w.writeln("for (" + safeName + " in " + rangeExpr + ") {");
 				w.withIndent(function() {
 					printStmts(w, body);
 				});
@@ -320,6 +343,21 @@ class KotlinPrinterStmt {
 	static function isOrdinalSwitchSubject(subj:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
 		return switch (subj.kind) {
 			case EField(_, "ordinal"): true;
+			case _: false;
+		};
+	}
+
+	static function isCondWithNullBranch(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ECond(_, thenE, elseE):
+				isNullLit(thenE) || isNullLit(elseE);
+			case _: false;
+		};
+	}
+
+	static function isNullLit(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull): true;
 			case _: false;
 		};
 	}
