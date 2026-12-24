@@ -561,6 +561,8 @@ class KotlinAstPasses {
 				var nextMut = mutability;
 				if (mutability == TMVar && nextInit != null && !assigned[id]) {
 					nextMut = TMFinal;
+				} else if (mutability != TMVar && mutability != TMConst && assigned[id]) {
+					nextMut = TMVar;
 				}
 				SLocal(name, ty, nextMut, nextInit, span);
 			case SAssign(target, op, value, span):

@@ -121,7 +121,12 @@ class DartPrinterStmt {
 				printStmts(w, tryBody);
 				w.dedent();
 				if (catchType != null) {
-					w.writeln("} on " + DartPrinterType.printType(catchType) + " catch (" + errName + ") {");
+					var typeStr = DartPrinterType.printType(catchType);
+					if (catchBodyUsesIdent(catchBody, errName)) {
+						w.writeln("} on " + typeStr + " catch (" + errName + ") {");
+					} else {
+						w.writeln("} on " + typeStr + " {");
+					}
 				} else {
 					w.writeln("} catch (" + errName + ") {");
 				}
@@ -184,5 +189,41 @@ class DartPrinterStmt {
 				w.dedent();
 				w.writeln("}");
 		}
+	}
+
+	static function catchBodyUsesIdent(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		ident:String
+	):Bool {
+		var tmp = new SourceWriter();
+		printStmts(tmp, stmts);
+		var text = tmp.finish();
+		var idLen = ident.length;
+		if (idLen == 0) {
+			return false;
+		}
+		var pos = 0;
+		while (pos <= text.length - idLen) {
+			var idx = text.indexOf(ident, pos);
+			if (idx < 0) {
+				return false;
+			}
+			var beforeOk = idx == 0 || !isIdentChar(text.charCodeAt(idx - 1));
+			var afterIdx = idx + idLen;
+			var afterOk = afterIdx >= text.length || !isIdentChar(text.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) {
+				return true;
+			}
+			pos = idx + 1;
+		}
+		return false;
+	}
+
+	static function isIdentChar(code:Int):Bool {
+		return (code >= 48 && code <= 57)
+			|| (code >= 65 && code <= 90)
+			|| (code >= 97 && code <= 122)
+			|| code == 95
+			|| code == 36;
 	}
 }

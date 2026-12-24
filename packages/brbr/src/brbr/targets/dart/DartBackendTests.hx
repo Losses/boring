@@ -59,6 +59,7 @@ class DartBackendTests {
 		testDartAstPipeline();
 		testPerfParityFixes();
 		testMultiModuleTiqianFixes();
+		testExternSkippedAndUnusedCatchOmitted();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1247,6 +1248,99 @@ class DartBackendTests {
 		assert(mainDart != null, "emits test/main.dart");
 		if (mainDart != null) {
 			assert(contains(mainDart, "user_test.UserTest.checksCount()"), "test/main.dart calls class-qualified static test method, got:\n" + mainDart);
+		}
+	}
+
+	static function testExternSkippedAndUnusedCatchOmitted():Void {
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 1, line: 1, col: 1};
+		var intTy = TInt(32);
+		var strTy = TString;
+		var okVar = mkVar(1, "ok", intTy, true);
+		var errUnused = mkVar(2, "e", strTy, false);
+		var errUsed = mkVar(3, "e", strTy, false);
+		var caughtVar = mkVar(4, "caught", strTy, true);
+
+		var tryUnused = mkExpr(ETry(
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(okVar), intTy), mkExpr(EConst(ICInt(1)), intTy)), intTy),
+			[{
+				local: errUnused,
+				body: mkExpr(EBinOp(BOAssign, mkExpr(ELocal(okVar), intTy), mkExpr(EConst(ICInt(-1)), intTy)), intTy),
+				span: sp
+			}]
+		), TVoid);
+		var tryUsed = mkExpr(ETry(
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(caughtVar), strTy), mkExpr(EConst(ICString("ok")), strTy)), strTy),
+			[{
+				local: errUsed,
+				body: mkExpr(EBinOp(BOAssign, mkExpr(ELocal(caughtVar), strTy), mkExpr(ELocal(errUsed), strTy)), strTy),
+				span: sp
+			}]
+		), TVoid);
+		var cls:IrClassDecl = {
+			typeId: 401,
+			fullName: "pkg.c.TryExtern",
+			pack: ["pkg", "c"],
+			name: "TryExtern",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "check",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], strTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: strTy,
+						body: mkExpr(EBlock([
+							mkExpr(EVar(okVar, mkExpr(EConst(ICInt(0)), intTy)), TVoid),
+							tryUnused,
+							mkExpr(EVar(caughtVar, mkExpr(EConst(ICString("none")), strTy)), TVoid),
+							tryUsed,
+							mkExpr(EReturn(mkExpr(ELocal(caughtVar), strTy)), TVoid)
+						]), strTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.c.TryExtern",
+			filePath: "src/pkg/c/TryExtern.hx",
+			fileIdx: 0,
+			imports: ["__extern__"],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), ctx, sink);
+
+		var emitted = sink.get("lib/pkg/c/try_extern.dart");
+		assert(emitted != null, "emits lib/pkg/c/try_extern.dart");
+		if (emitted != null) {
+			assert(!contains(emitted, "__extern__"), "skips __extern__ import, got:\n" + emitted);
+			assert(contains(emitted, "} on String {"), "omits unused catch variable on typed catch, got:\n" + emitted);
+			assert(contains(emitted, "} on String catch (e) {"), "keeps used catch variable on typed catch, got:\n" + emitted);
 		}
 	}
 }

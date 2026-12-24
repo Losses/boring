@@ -531,8 +531,15 @@ class KotlinLowerExpr {
 			|| classFullName == "std.HashMap"
 			|| classFullName == "haxe.ds.StringMap"
 			|| classFullName == "haxe.ds.IntMap"
-			|| classFullName == "StringMap") {
-			return CoreAst.mkExpr(ECall(TCTNew("HashMap", kTypeArgs), kArgs), kTy, span);
+			|| classFullName == "StringMap"
+			|| classFullName == "IntMap") {
+			var mapTypeArgs = kTypeArgs;
+			if ((classFullName == "haxe.ds.StringMap" || classFullName == "StringMap") && mapTypeArgs.length == 1) {
+				mapTypeArgs = [CoreAst.stringType(), mapTypeArgs[0]];
+			} else if ((classFullName == "haxe.ds.IntMap" || classFullName == "IntMap") && mapTypeArgs.length == 1) {
+				mapTypeArgs = [CoreAst.int32Type(), mapTypeArgs[0]];
+			}
+			return CoreAst.mkExpr(ECall(TCTNew("HashMap", mapTypeArgs), kArgs), kTy, span);
 		}
 		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer" || classFullName == "std.BytesBuffer") {
 			return CoreAst.mkExpr(ECall(TCTNew("BytesBuffer", []), kArgs), kTy, span);
@@ -670,9 +677,46 @@ class KotlinLowerExpr {
 					i = i + 1;
 				}
 				var retTy = lType(func.retTy);
-				var body:TLambdaBody<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = func.body != null
-					? TLBExpr(lExpr(func.body))
-					: TLBBlock([]);
+				var body:TLambdaBody<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = if (func.body == null) {
+					TLBBlock([]);
+				} else {
+					switch (func.body.kind) {
+						case EReturn(inner) if (inner != null):
+							TLBExpr(lExpr(inner));
+						case EBlock(stmts) if (stmts.length == 1):
+							switch (stmts[0].kind) {
+								case EReturn(inner) if (inner != null):
+									TLBExpr(lExpr(inner));
+								case _:
+									TLBExpr(lExpr(stmts[0]));
+							}
+						case EBlock(stmts) if (stmts.length > 1):
+							var bodyStmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+							var si = 0;
+							while (si < stmts.length - 1) {
+								if (callbacks.lowerStmt != null) {
+									bodyStmts.push(callbacks.lowerStmt(stmts[si]));
+								} else {
+									bodyStmts.push(SExpr(lExpr(stmts[si]), stmts[si].span));
+								}
+								si = si + 1;
+							}
+							var lastStmt = stmts[stmts.length - 1];
+							switch (lastStmt.kind) {
+								case EReturn(inner) if (inner != null):
+									bodyStmts.push(SExpr(lExpr(inner), lastStmt.span));
+								case _:
+									if (callbacks.lowerStmt != null) {
+										bodyStmts.push(callbacks.lowerStmt(lastStmt));
+									} else {
+										bodyStmts.push(SExpr(lExpr(lastStmt), lastStmt.span));
+									}
+							}
+							TLBBlock(bodyStmts);
+						case _:
+							TLBExpr(lExpr(func.body));
+					}
+				};
 				CoreAst.mkExpr(ELambda(params, retTy, body), lType(expr.ty), expr.span);
 			case EBlock(stmts):
 				if (stmts.length == 0) {
@@ -770,21 +814,29 @@ class KotlinLowerExpr {
 		}
 		var subj = lowerExpr(subject);
 		var branches:Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+		var elseExpr:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = defaultBody != null ? lowerExpr(defaultBody) : null;
 		var i = 0;
 		while (i < cases.length) {
 			var c = cases[i];
 			var valExpr = lowerExpr(c.body);
 			var vi = 0;
 			while (vi < c.values.length) {
-				branches.push({
-					cond: KWCExpr(lowerExpr(c.values[vi])),
-					value: valExpr
-				});
+				var isWildcardNull = switch (c.values[vi].kind) {
+					case EConst(ICNull): !isNullableIrType(subject.ty);
+					case _: false;
+				};
+				if (isWildcardNull && elseExpr == null) {
+					elseExpr = valExpr;
+				} else {
+					branches.push({
+						cond: KWCExpr(lowerExpr(c.values[vi])),
+						value: valExpr
+					});
+				}
 				vi = vi + 1;
 			}
 			i = i + 1;
 		}
-		var elseExpr = defaultBody != null ? lowerExpr(defaultBody) : null;
 		return lowerWhenExpr(subj, branches, elseExpr, kTy, span);
 	}
 
@@ -966,7 +1018,12 @@ class KotlinLowerExpr {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "charCodeAt"), kArgs), kTy, span);
 					}
 				case "substr":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), kArgs), kTy, span);
+					if (kArgs.length == 2) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), [kArgs[0], endExpr]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), kArgs), kTy, span);
+					}
 				case "toLowerCase":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "lowercase"), kArgs), kTy, span);
 				case "toUpperCase":

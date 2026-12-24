@@ -188,6 +188,10 @@ class KotlinLowerType {
 				CoreAst.uint64Type();
 			case "std.HashMap" if (params.length == 2):
 				TTyNamed(fullName, "HashMap", lowerTypeList(params));
+			case "haxe.ds.StringMap", "StringMap" if (params.length == 1):
+				TTyNamed(fullName, "HashMap", [CoreAst.stringType(), lowerType(params[0])]);
+			case "haxe.ds.IntMap", "IntMap" if (params.length == 1):
+				TTyNamed(fullName, "HashMap", [CoreAst.int32Type(), lowerType(params[0])]);
 			case "Map", "haxe.ds.Map" if (params.length == 2):
 				TTyNamed(fullName, "MutableMap", lowerTypeList(params));
 			case "std.SortedMap", "runtime.SortedMapTable", "SortedMapTable" if (params.length == 2):

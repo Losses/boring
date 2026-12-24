@@ -95,6 +95,7 @@ class KotlinBackendTests {
 		testComputedGetterOnlyFieldEmitsPropertyFacade();
 		testComparableDataClassSkipsComputedGetterAndImplementsComparable();
 		testExpectErrEqualsFloatAndResultGating();
+		testParityPerfCodegenFixes();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1590,5 +1591,127 @@ class KotlinBackendTests {
 			declOrder: 0,
 			span: span(0, 1)
 		};
+	}
+
+	static function testParityPerfCodegenFixes():Void {
+		var sp = span(0, 1);
+		var describeField:IrField = {
+			name: "describe",
+			meta: [],
+			isPublic: false,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TString),
+			kind: IFKMethod({args: [], retTy: TString, body: null, span: sp}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var iface:IrClassDecl = {
+			typeId: 901,
+			fullName: "pkg.p.Describable",
+			pack: ["pkg", "p"],
+			name: "Describable",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRInterface,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [describeField],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var implCls = mkSimpleClass("pkg.p.Rect", "Rect", [
+			mkMethod("describe", false, [], TString, mkExpr(EBlock([mkExpr(EReturn(mkExpr(EConst(ICString("rect")), TString)), TVoid)]), TString))
+		], []);
+		implCls.interfaces = [TInterface("pkg.p.Describable", [])];
+
+		var tParam:bir.IrTypes.IrTypeParamInfo = {name: "T", ownerId: 902, constraints: []};
+		var boxCls = mkSimpleClass("pkg.p.Box", "Box", [
+			mkVarField("value", TParam(tParam), false, false),
+			mkMethod("get", false, [], TParam(tParam), mkExpr(EBlock([
+				mkExpr(EReturn(mkExpr(EField(mkExpr(EConst(ICThis), TClass("pkg.p.Box", [TParam(tParam)])), "value", false), TParam(tParam))), TVoid)
+			]), TParam(tParam)))
+		], []);
+		boxCls.typeParams = [tParam];
+
+		var mapTy = TClass("haxe.ds.StringMap", [TInt(32)]);
+		var mVar = mkVar(10, "m", mapTy);
+		var sVar = mkVar(11, "s", TString);
+		var xVar = mkVar(12, "x", TInt(32));
+		var eVar = mkVar(13, "e", TString);
+		var fnExpr = mkExpr(EFunction({
+			args: [xVar],
+			retTy: TInt(32),
+			body: mkExpr(EBlock([mkExpr(EReturn(mkExpr(EBinOp(BOMul, mkExpr(ELocal(xVar), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32))), TInt(32))), TVoid)]), TInt(32)),
+			span: sp
+		}), TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32)));
+		var fnVar = mkVar(14, "fn", TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32)));
+		var swExpr = mkExpr(ESwitch(
+			mkExpr(ELocal(xVar), TInt(32)),
+			[
+				{values: [mkExpr(EConst(ICInt(1)), TInt(32))], body: mkExpr(EConst(ICString("one")), TString), span: sp},
+				{values: [mkExpr(EConst(ICNull), TNull(TInt(32)))], body: mkExpr(EConst(ICString("other")), TString), span: sp}
+			],
+			null,
+			false
+		), TString);
+		var lblVar = mkVar(15, "lbl", TString);
+		var tryStmt = mkExpr(ETry(
+			mkExpr(EThrow(mkExpr(EConst(ICString("boom")), TString)), TVoid),
+			[{local: eVar, body: mkExpr(ELocal(eVar), TString), span: sp}]
+		), TVoid);
+		var subCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(sVar), TString), "substr", false), TFn([
+				{name: "pos", ty: TInt(32), isOptional: false},
+				{name: "len", ty: TInt(32), isOptional: false}
+			], TString)),
+			[mkExpr(EConst(ICInt(6)), TInt(32)), mkExpr(EConst(ICInt(6)), TInt(32))]
+		), TString);
+		var suiteCls = mkSimpleClass("pkg.p.Suite", "Suite", [], [
+			mkMethod("run", true, [sVar, xVar], TVoid, mkExpr(EBlock([
+				mkExpr(EVar(mVar, mkExpr(ENew("haxe.ds.StringMap", [TInt(32)], []), mapTy)), TVoid),
+				mkExpr(EVar(fnVar, fnExpr), TVoid),
+				mkExpr(EVar(lblVar, swExpr), TVoid),
+				subCall,
+				tryStmt
+			]), TVoid))
+		]);
+
+		var res = emitToSink([
+			{
+				name: "pkg.p.Suite",
+				filePath: "src/pkg/p/Suite.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDInterface(iface), IDClass(implCls), IDClass(boxCls), IDClass(suiteCls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "parity-perf Kotlin fixture emits without errors");
+		var kt = res.sink.get("pkg/p/Suite.kt");
+		assert(kt != null, "emits pkg/p/Suite.kt");
+		if (kt != null) {
+			assert(!contains(kt, "private fun describe(): String"), "interface method describe() is never private: " + kt);
+			assert(contains(kt, "override fun describe(): String"), "implementing class marks describe() override: " + kt);
+			assert(contains(kt, "fun get(): T"), "Box<T>.get() does not shadow class type param T: " + kt);
+			assert(!contains(kt, "fun <T> get(): T"), "Box<T>.get() omits redundant <T>: " + kt);
+			assert(contains(kt, "HashMap<String, Int>"), "StringMap<Int> maps to HashMap<String, Int>: " + kt);
+			assert(!contains(kt, "StringMap<Int>"), "no raw StringMap<Int> emitted: " + kt);
+			assert(contains(kt, "else -> \"other\""), "wildcard null switch arm emits else ->: " + kt);
+			assert(contains(kt, "s.substring(6, 6 + 6)"), "substr(6, 6) lowers to substring(6, 6 + 6): " + kt);
+			assert(contains(kt, "throw RuntimeException(\"boom\")"), "throw String wraps in RuntimeException: " + kt);
+			assert(contains(kt, "catch (e_ex: Throwable)"), "catch String lowers to catch Throwable: " + kt);
+			assert(contains(kt, "x * 2") && !contains(kt, "-> Unit"), "lambda unwraps return instead of emitting Unit: " + kt);
+		}
 	}
 }

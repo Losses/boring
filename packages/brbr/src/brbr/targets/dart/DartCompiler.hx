@@ -400,7 +400,7 @@ class DartCompiler {
 		var ii = 0;
 		while (ii < mod.imports.length) {
 			var imp = mod.imports[ii];
-			if (imp != mod.name && out.indexOf(imp) < 0) {
+			if (imp != mod.name && imp != "__extern__" && out.indexOf(imp) < 0) {
 				out.push(imp);
 			}
 			ii = ii + 1;
@@ -458,7 +458,7 @@ class DartCompiler {
 				targetMod = fullName.substr(0, dot);
 			}
 		}
-		if (targetMod != null && targetMod != selfMod && out.indexOf(targetMod) < 0) {
+		if (targetMod != null && targetMod != selfMod && targetMod != "__extern__" && out.indexOf(targetMod) < 0) {
 			out.push(targetMod);
 		}
 	}

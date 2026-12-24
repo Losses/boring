@@ -187,7 +187,14 @@ class KotlinLowerControlAndDecl {
 							fields.push(lowerField(f, isFinalField, isConstField, false, ctx));
 						}
 					case IFKMethod(func):
-						methods.push(lowerMethod(f, func, false, ctx));
+						var isIfaceOverride = !f.isOverride && isInterfaceMethodOverride(cls, f.name, ctx.view);
+						var clsTypeParamNames:Array<String> = [];
+						var tpi = 0;
+						while (tpi < cls.typeParams.length) {
+							clsTypeParamNames.push(cls.typeParams[tpi].name);
+							tpi = tpi + 1;
+						}
+						methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, false, isIfaceOverride));
 				}
 			}
 			fi = fi + 1;
@@ -330,7 +337,13 @@ class KotlinLowerControlAndDecl {
 							isReadOnly: isFinalField || isConstField || f.isFinal
 						});
 					case IFKMethod(func):
-						methods.push(lowerMethod(f, func, false, ctx));
+						var ifaceTypeParamNames:Array<String> = [];
+						var tpi = 0;
+						while (tpi < iface.typeParams.length) {
+							ifaceTypeParamNames.push(iface.typeParams[tpi].name);
+							tpi = tpi + 1;
+						}
+						methods.push(lowerMethod(f, func, false, ctx, ifaceTypeParamNames, true, false));
 				}
 			}
 			fi = fi + 1;
@@ -496,7 +509,17 @@ class KotlinLowerControlAndDecl {
 			case ETry(body, catches):
 				lowerTry(body, catches, expr.span, ctx);
 			case EThrow(value):
-				SThrow(ctx.lowerExpr(value), expr.span);
+				var loweredVal = ctx.lowerExpr(value);
+				if (isStringIrType(value.ty)) {
+					var wrapped = CoreAst.mkExpr(
+						ECall(TCTNew("RuntimeException", []), [loweredVal]),
+						CoreAst.namedType("haxe.Exception", "RuntimeException", []),
+						expr.span
+					);
+					SThrow(wrapped, expr.span);
+				} else {
+					SThrow(loweredVal, expr.span);
+				}
 			case EReturn(value):
 				SReturn(value != null ? ctx.lowerExpr(value) : null, expr.span);
 			case EBreak:
@@ -761,8 +784,27 @@ class KotlinLowerControlAndDecl {
 		}
 		if (catches.length == 1) {
 			var c = catches[0];
+			var errName = KotlinNameEscape.escape(c.local.name);
+			var bodyStmts = lowerBlockStmts(c.body, ctx);
+			if (isStringIrType(c.local.ty)) {
+				var rawErrName = errName + "_ex";
+				var throwableTy = CoreAst.namedType("kotlin.Throwable", "Throwable", []);
+				var rawErrRef = CoreAst.mkExpr(EIdent(rawErrName), throwableTy, c.span);
+				var msgField = CoreAst.mkExpr(EField(rawErrRef, "message"), CoreAst.nullableType(CoreAst.stringType()), c.span);
+				var fallback = CoreAst.mkExpr(ECall(TCTMethod(rawErrRef, "toString"), []), CoreAst.stringType(), c.span);
+				var msgExpr = CoreAst.mkExpr(EExt(KEElvis(msgField, fallback)), CoreAst.stringType(), c.span);
+				var wrappedBody:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [
+					SLocal(errName, CoreAst.stringType(), TMFinal, msgExpr, c.span)
+				];
+				var bi = 0;
+				while (bi < bodyStmts.length) {
+					wrappedBody.push(bodyStmts[bi]);
+					bi = bi + 1;
+				}
+				return STryCatch(tryStmts, rawErrName, throwableTy, wrappedBody, null, span);
+			}
 			var catchTy:Null<TType<KotlinTyExt>> = isUntypedCatch(c.local.ty) ? null : ctx.lowerType(c.local.ty);
-			return STryCatch(tryStmts, KotlinNameEscape.escape(c.local.name), catchTy, lowerBlockStmts(c.body, ctx), null, span);
+			return STryCatch(tryStmts, errName, catchTy, bodyStmts, null, span);
 		}
 		var errName = KotlinNameEscape.escape(catches[0].local.name);
 		var errRef = CoreAst.mkExpr(EIdent(errName), ctx.lowerType(catches[0].local.ty), span);
@@ -955,13 +997,16 @@ class KotlinLowerControlAndDecl {
 		f:IrField,
 		func:IrFunc,
 		isStatic:Bool,
-		ctx:KotlinLowerCtx
+		ctx:KotlinLowerCtx,
+		?excludeTypeParams:Array<String>,
+		forcePublic:Bool = false,
+		forceOverride:Bool = false
 	):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var retTy = ctx.lowerType(func.retTy);
 		if (!isNullableIrType(func.retTy) && func.body != null && exprReturnsNull(func.body)) {
 			retTy = CoreAst.nullableType(retTy);
 		}
-		var typeParams = collectMethodTypeParams(func, ctx);
+		var typeParams = collectMethodTypeParams(func, ctx, excludeTypeParams);
 		var params = lowerParamsWithNullChecks(func.args, func.body, ctx);
 		var isAnyOverride = !isStatic && (
 			(f.name == "toString" && func.args.length == 0)
@@ -970,14 +1015,14 @@ class KotlinLowerControlAndDecl {
 		);
 		return {
 			name: KotlinNameEscape.escape(f.name),
-			visibility: f.isPublic ? TVPublic : TVPrivate,
+			visibility: (forcePublic || f.isPublic) ? TVPublic : TVPrivate,
 			typeParams: typeParams,
 			params: params,
 			retType: retTy,
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
 			isStatic: isStatic,
 			isAsync: false,
-			isOverride: f.isOverride || isAnyOverride,
+			isOverride: f.isOverride || forceOverride || isAnyOverride,
 			span: f.span
 		};
 	}
@@ -1730,8 +1775,19 @@ class KotlinLowerControlAndDecl {
 		};
 	}
 
-	static function collectMethodTypeParams(func:IrFunc, ctx:KotlinLowerCtx):Array<TTypeParam<KotlinTyExt>> {
+	static function collectMethodTypeParams(
+		func:IrFunc,
+		ctx:KotlinLowerCtx,
+		?excludeNames:Array<String>
+	):Array<TTypeParam<KotlinTyExt>> {
 		var seen:Array<String> = [];
+		if (excludeNames != null) {
+			var ei = 0;
+			while (ei < excludeNames.length) {
+				seen.push(excludeNames[ei]);
+				ei = ei + 1;
+			}
+		}
 		var infos:Array<IrTypeParamInfo> = [];
 		var i = 0;
 		while (i < func.args.length) {
@@ -1883,5 +1939,66 @@ class KotlinLowerControlAndDecl {
 				markIfTParam(target, out);
 			case _:
 		}
+	}
+
+	static function isStringIrType(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TString: true;
+			case TClass("String", _): true;
+			case TTypeRef(target): isStringIrType(target);
+			case _: false;
+		};
+	}
+
+	static function isInterfaceMethodOverride(cls:IrClassDecl, methodName:String, view:Null<IrView>):Bool {
+		if (view == null || cls.interfaces.length == 0) {
+			return false;
+		}
+		var i = 0;
+		while (i < cls.interfaces.length) {
+			if (interfaceTypeDeclaresMethod(cls.interfaces[i], methodName, view)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function interfaceTypeDeclaresMethod(ifaceTy:IrType, methodName:String, view:IrView):Bool {
+		var fullName = switch (ifaceTy) {
+			case TInterface(n, _) | TClass(n, _): n;
+			case TTypeRef(inner):
+				return interfaceTypeDeclaresMethod(inner, methodName, view);
+			case _: null;
+		};
+		if (fullName == null) {
+			return false;
+		}
+		var iface = view.getClass(fullName);
+		if (iface == null) {
+			return false;
+		}
+		var fi = 0;
+		while (fi < iface.fields.length) {
+			var f = iface.fields[fi];
+			if (f.name == methodName) {
+				switch (f.kind) {
+					case IFKMethod(_): return true;
+					case _:
+				}
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < iface.interfaces.length) {
+			if (interfaceTypeDeclaresMethod(iface.interfaces[si], methodName, view)) {
+				return true;
+			}
+			si = si + 1;
+		}
+		return false;
 	}
 }
