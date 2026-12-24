@@ -1242,6 +1242,59 @@ class TsAstPasses {
 		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
 		return switch (e.kind) {
+			case EBlockExpr(stmts, resultExpr) if (resultExpr != null && stmts.length >= 2):
+				var sLen = stmts.length;
+				switch (stmts[sLen - 1]) {
+					case SIf(cond, thenStmts, elseStmts, ifSpan) if (elseStmts != null && elseStmts.length >= 2):
+						var swVar = switch (cond.kind) {
+							case EField(recv, "ok"):
+								switch (recv.kind) {
+									case EIdent(cn): cn;
+									case _: null;
+								}
+							case _: null;
+						};
+						if (swVar == null) return null;
+						var eLen = elseStmts.length;
+						var errDecl = switch (elseStmts[eLen - 2]) {
+							case SLocal(ev, ety, _, errExtract, esp) if (errExtract != null):
+								switch (elseStmts[eLen - 1]) {
+									case SReturn(er, ersp) if (er != null && isErrReturnObject(er)):
+										{v: ev, ty: ety, ex: errExtract, sp: esp, ret: er, retSp: ersp};
+									case _: null;
+								}
+							case _: null;
+						};
+						if (errDecl == null) return null;
+						var ppi = 0;
+						while (ppi < sLen - 1) {
+							hoisted.push(hoistResultPropFromStmt(stmts[ppi], hoisted));
+							ppi = ppi + 1;
+						}
+						var notCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {
+							kind: EUnary(TUNot, cond),
+							ty: CoreAst.boolType(),
+							span: ifSpan
+						};
+						var uniqueErrName = StringTools.startsWith(errDecl.v, "__boring_err_") ? errDecl.v + swVar : errDecl.v;
+						var errBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						var epi = 0;
+						while (epi < eLen - 2) {
+							errBody.push(elseStmts[epi]);
+							epi = epi + 1;
+						}
+						errBody.push(SLocal(uniqueErrName, errDecl.ty, TMConst, errDecl.ex, errDecl.sp));
+						var newErrRet = uniqueErrName != errDecl.v
+							? renameIdentExpr(errDecl.ret, errDecl.v, uniqueErrName)
+							: errDecl.ret;
+						errBody.push(SReturn(newErrRet, errDecl.retSp));
+						hoisted.push(SIf(notCond, errBody, null, ifSpan));
+						for (ts in thenStmts) {
+							hoisted.push(ts);
+						}
+						hoistResultPropFromExpr(resultExpr, hoisted);
+					case _: null;
+				}
 			case EBlockExpr(stmts, null) if (stmts.length >= 2):
 				var sLen = stmts.length;
 				switch (stmts[sLen - 2]) {
@@ -1323,6 +1376,59 @@ class TsAstPasses {
 								};
 							case _: null;
 						}
+					case SIf(cond, thenStmts, elseStmts, ifSpan)
+						if (sLen >= 3 && elseStmts != null && elseStmts.length >= 2):
+						switch (stmts[sLen - 1]) {
+							case SReturn(finalExpr, _) if (finalExpr != null):
+								var swVar = switch (cond.kind) {
+									case EField(recv, "ok"):
+										switch (recv.kind) {
+											case EIdent(cn): cn;
+											case _: null;
+										}
+									case _: null;
+								};
+								if (swVar == null) return null;
+								var eLen = elseStmts.length;
+								var errDecl = switch (elseStmts[eLen - 2]) {
+									case SLocal(ev, ety, _, errExtract, esp) if (errExtract != null):
+										switch (elseStmts[eLen - 1]) {
+											case SReturn(er, ersp) if (er != null && isErrReturnObject(er)):
+												{v: ev, ty: ety, ex: errExtract, sp: esp, ret: er, retSp: ersp};
+											case _: null;
+										}
+									case _: null;
+								};
+								if (errDecl == null) return null;
+								var ppi = 0;
+								while (ppi < sLen - 2) {
+									hoisted.push(hoistResultPropFromStmt(stmts[ppi], hoisted));
+									ppi = ppi + 1;
+								}
+								var notCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {
+									kind: EUnary(TUNot, cond),
+									ty: CoreAst.boolType(),
+									span: ifSpan
+								};
+								var uniqueErrName = StringTools.startsWith(errDecl.v, "__boring_err_") ? errDecl.v + swVar : errDecl.v;
+								var errBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+								var epi = 0;
+								while (epi < eLen - 2) {
+									errBody.push(elseStmts[epi]);
+									epi = epi + 1;
+								}
+								errBody.push(SLocal(uniqueErrName, errDecl.ty, TMConst, errDecl.ex, errDecl.sp));
+								var newErrRet = uniqueErrName != errDecl.v
+									? renameIdentExpr(errDecl.ret, errDecl.v, uniqueErrName)
+									: errDecl.ret;
+								errBody.push(SReturn(newErrRet, errDecl.retSp));
+								hoisted.push(SIf(notCond, errBody, null, ifSpan));
+								for (ts in thenStmts) {
+									hoisted.push(ts);
+								}
+								finalExpr;
+							case _: null;
+						}
 					case _: null;
 				}
 			case _: null;
@@ -1375,6 +1481,10 @@ class TsAstPasses {
 				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
 				for (el in elems) ne.push(hoistResultPropFromExpr(el, hoisted));
 				EArrayLit(ne);
+			case ERecordLit(typeName, fields):
+				var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: hoistResultPropFromExpr(f.value, hoisted)});
+				ERecordLit(typeName, nf);
 			case ETupleLit(elems):
 				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
 				for (el in elems) ne.push(hoistResultPropFromExpr(el, hoisted));
@@ -1417,11 +1527,41 @@ class TsAstPasses {
 			case ECast(inner, ty, ck):
 				ECast(hoistResultPropFromExpr(inner, hoisted), ty, ck);
 			case ECond(cond, t, el):
-				ECond(hoistResultPropFromExpr(cond, hoisted), t, el);
+				var newCond = hoistResultPropFromExpr(cond, hoisted);
+				var tHoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var newT = hoistResultPropFromExpr(t, tHoisted);
+				var eHoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var newE = hoistResultPropFromExpr(el, eHoisted);
+				if (tHoisted.length == 0 && eHoisted.length == 0) {
+					ECond(newCond, newT, newE);
+				} else {
+					var scVar = "_sc" + swTempCounter;
+					swTempCounter = swTempCounter + 1;
+					hoisted.push(SLocal(scVar, expr.ty, TMVar, null, expr.span));
+					var scIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {kind: EIdent(scVar), ty: expr.ty, span: expr.span};
+					var tBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					for (hs in tHoisted) tBody.push(hs);
+					tBody.push(SAssign(scIdent, null, newT, expr.span));
+					var eBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					for (hs in eHoisted) eBody.push(hs);
+					eBody.push(SAssign(scIdent, null, newE, expr.span));
+					hoisted.push(SIf(newCond, tBody, eBody, expr.span));
+					EIdent(scVar);
+				}
 			case EExt(ext):
 				switch (ext) {
 					case TENonNullAssert(inner):
 						EExt(TENonNullAssert(hoistResultPropFromExpr(inner, hoisted)));
+					case TETypeof(inner):
+						EExt(TETypeof(hoistResultPropFromExpr(inner, hoisted)));
+					case TEOptionalChain(recv, member):
+						EExt(TEOptionalChain(hoistResultPropFromExpr(recv, hoisted), member));
+					case TENullishCoalesce(l, r):
+						EExt(TENullishCoalesce(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted)));
+					case TETemplateLit(parts, exprs):
+						var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (ex in exprs) ne.push(hoistResultPropFromExpr(ex, hoisted));
+						EExt(TETemplateLit(parts, ne));
 					case TEInlineObjectLit(fields):
 						var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
 						for (f in fields) nf.push({name: f.name, value: hoistResultPropFromExpr(f.value, hoisted), isShorthand: f.isShorthand});
@@ -1445,13 +1585,71 @@ class TsAstPasses {
 		return {kind: newKind, ty: expr.ty, span: expr.span};
 	}
 
+	static function findMapBuilderPutTypes(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		startIdx:Int,
+		varName:String
+	):Null<{kTy:TType<TsTyExt>, vTy:TType<TsTyExt>}> {
+		var i = startIdx;
+		while (i < stmts.length) {
+			var found = findMapBuilderPutInStmt(stmts[i], varName);
+			if (found != null) {
+				return found;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function isConcreteType(ty:TType<TsTyExt>):Bool {
+		return switch (ty) {
+			case TTyExt(TTUnknown) | TTyScalar(TSVoid) | TTyExt(TTVoid) | TTyParam(_): false;
+			case TTyArray(inner, _): isConcreteType(inner);
+			case TTyNullable(inner): isConcreteType(inner);
+			case _: true;
+		};
+	}
+
+	static function findMapBuilderPutInStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		varName:String
+	):Null<{kTy:TType<TsTyExt>, vTy:TType<TsTyExt>}> {
+		return switch (stmt) {
+			case SExpr(e, _):
+				switch (e.kind) {
+					case ECall(TCTMethod(recv, "put"), args) if (args.length == 2):
+						var matches = switch (recv.kind) {
+							case EIdent(n): n == varName;
+							case _: false;
+						};
+						if (matches && isConcreteType(args[0].ty) && isConcreteType(args[1].ty)) {
+							{kTy: args[0].ty, vTy: args[1].ty};
+						} else {
+							null;
+						}
+					case _: null;
+				}
+			case SWhile(_, body, _) | SDoWhile(body, _, _):
+				findMapBuilderPutTypes(body, 0, varName);
+			case SIf(_, thenB, elseB, _):
+				var f = findMapBuilderPutTypes(thenB, 0, varName);
+				if (f != null) f else (elseB != null ? findMapBuilderPutTypes(elseB, 0, varName) : null);
+			case SBlock(body, _):
+				findMapBuilderPutTypes(body, 0, varName);
+			case _:
+				null;
+		};
+	}
+
 	static function optStmtList(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
 		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var guardedNonEmptyArrays:Array<String> = [];
 		var nullableRecordFields:Array<{v:String, f:String}> = [];
-		for (s in stmts) {
+		var si = 0;
+		while (si < stmts.length) {
+			var s = stmts[si];
 			var opted = optStmt(s);
 			var hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 			opted = hoistResultPropFromStmt(opted, hoisted);
@@ -1461,6 +1659,25 @@ class TsAstPasses {
 			if (guardedNonEmptyArrays.length > 0) {
 				opted = narrowPopInStmts([opted], guardedNonEmptyArrays)[0];
 			}
+			switch (opted) {
+				case SLocal(mbName, mbTy, mbMut, mbInit, mbSp) if (mbTy == null && mbInit != null):
+					switch (mbInit.kind) {
+						case ECall(TCTFreeFunc("mapBuilder", null), mbArgs):
+							var kv = findMapBuilderPutTypes(stmts, si + 1, mbName);
+							if (kv != null) {
+								var typedCallName = "mapBuilder<" + brbr.targets.ts.ast.TsPrinterType.printType(kv.kTy) + ", " + brbr.targets.ts.ast.TsPrinterType.printType(kv.vTy) + ">";
+								var newInit:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {
+									kind: ECall(TCTFreeFunc(typedCallName, null), mbArgs),
+									ty: mbInit.ty,
+									span: mbInit.span
+								};
+								opted = SLocal(mbName, null, mbMut, newInit, mbSp);
+							}
+						case _:
+					}
+				case _:
+			}
+			si = si + 1;
 			switch (opted) {
 				case SLocal(n, ty, mut, init, sp) if (init != null):
 					if (ty != null) {

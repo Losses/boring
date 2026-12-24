@@ -673,7 +673,9 @@ class TsLowerExpr {
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), tsTy, span);
 			case BOLt | BOLtEq | BOGt | BOGtEq:
 				var mapped = mapBinOp(op);
-				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), tsTy, span);
+				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
+				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
+				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
 			case BOAnd | BOOr | BOXor | BOShl | BOShr | BOUShr:
 				var mapped = mapBinOp(op);
 				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
@@ -684,6 +686,14 @@ class TsLowerExpr {
 				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
 				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
 				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBBoolAnd, nl, nr), tsTy, span);
+		};
+	}
+
+	static function isNullableOrWidened(e:IrExpr):Bool {
+		if (isNullableIrType(e.ty)) return true;
+		return switch (e.kind) {
+			case ELocal(v): isWidenedLocal(v.name);
+			case _: false;
 		};
 	}
 
@@ -698,6 +708,12 @@ class TsLowerExpr {
 
 	static function irExprMatchesParam(arg:IrExpr, paramTy:IrType):Bool {
 		switch (arg.kind) {
+			case EField(recv, _, true):
+				switch (recv.ty) {
+					case TTypeRef(inner):
+						return irTypeMatchesParam(inner, paramTy);
+					case _:
+				}
 			case EArrayDecl(elems) if (elems.length > 0):
 				var p = unwrapNullIrType(paramTy);
 				return switch (p) {
@@ -855,12 +871,17 @@ class TsLowerExpr {
 				var ai = 0;
 				while (ai < loweredArgs.length && ai < fnParams.length) {
 					var p = fnParams[ai];
-					if (!p.isOptional && !isNullableIrType(p.ty)) {
+					if (p.isOptional && !isNullableIrType(p.ty)) {
+						if (isNullableIrType(args[ai].ty)) {
+							var undefExpr = CoreAst.mkExpr(EIdent("undefined"), lowerType(p.ty), args[ai].span);
+							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENullishCoalesce(loweredArgs[ai], undefExpr)), lowerType(p.ty), args[ai].span);
+						}
+					} else if (!p.isOptional && !isNullableIrType(p.ty)) {
 						var isNullLit = switch (args[ai].kind) {
 							case EConst(ICNull): true;
 							case _: false;
 						};
-						if (isNullLit || isNullableIrType(args[ai].ty)) {
+						if (isNullLit || isNullableOrWidened(args[ai])) {
 							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENonNullAssert(loweredArgs[ai])), lowerType(p.ty), args[ai].span);
 						} else {
 							switch (p.ty) {
@@ -914,7 +935,7 @@ class TsLowerExpr {
 					}
 				}
 				var recvExpr = lowerExpr(target);
-				if (isNullableIrType(target.ty)) {
+				if (isNullableOrWidened(target)) {
 					recvExpr = switch (recvExpr.kind) {
 						case EExt(TENonNullAssert(_)): recvExpr;
 						case _: CoreAst.mkExpr(EExt(TENonNullAssert(recvExpr)), lowerType(unwrapNullIrType(target.ty)), target.span);
@@ -1208,7 +1229,7 @@ class TsLowerExpr {
 			}
 		}
 		var recvExpr = lowerExpr(target);
-		if (isNullableIrType(target.ty)) {
+		if (isNullableOrWidened(target)) {
 			recvExpr = switch (recvExpr.kind) {
 				case EExt(TENonNullAssert(_)): recvExpr;
 				case _: CoreAst.mkExpr(EExt(TENonNullAssert(recvExpr)), lowerType(unwrapNullIrType(target.ty)), target.span);

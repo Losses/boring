@@ -1101,10 +1101,7 @@ export class SortedSetTableBuilder<K> {
         the host file system; the general entry above stays free of node
         imports so a browser can load it.
     **/
-    public static final TEST_SOURCE = 'import * as fs from "node:fs";
-import * as path from "node:path";
-
-export type TestBody = () => void;
+    public static final TEST_SOURCE = 'export type TestBody = () => void;
 
 export function readUnit(text: string, index: number): number | null {
   const c = text.charCodeAt(index);
@@ -1298,13 +1295,16 @@ export class Test {
   }
 
   private static recordResult(id: string, name: string, verdict: "pass" | "fail" | "not_applicable", message: string | null): void {
-    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    const g = globalThis as { process?: { env?: Record<string, string | undefined>; getBuiltinModule?: (id: string) => any } };
     const envPath = g.process?.env ? g.process.env["BORING_TEST_RESULTS"] : null;
     const filePath = envPath && envPath.length > 0 ? envPath : "out/test-results/ts.jsonl";
     const jsonLine = verdict === "not_applicable"
       ? TestCore.notApplicableLine(id, name)
       : TestCore.resultLine(id, name, verdict === "fail", message ?? "");
     try {
+      const fs = g.process?.getBuiltinModule?.("node:fs");
+      const path = g.process?.getBuiltinModule?.("node:path");
+      if (!fs || !path) return;
       const dir = path.dirname(filePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });

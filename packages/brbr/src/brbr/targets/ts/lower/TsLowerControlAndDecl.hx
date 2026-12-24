@@ -889,7 +889,7 @@ class TsLowerControlAndDecl {
 						case _: true;
 					};
 					if (retNonNull) {
-						var mayBeNull = switch (value.kind) {
+						var mayBeNull = isIrExprNullable(value) || switch (value.kind) {
 							case EIf(_, tb, eb):
 								exprCanBeNull(tb) || (eb != null && exprCanBeNull(eb)) || isIrExprNullable(tb) || (eb != null && isIrExprNullable(eb));
 							case ELocal(lv):
@@ -911,7 +911,16 @@ class TsLowerControlAndDecl {
 			case EMeta(_, inner):
 				lowerStmt(inner, ctx);
 			case EBinOp(BOAssign, lhs, rhs):
-				SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+				var loweredLhs = ctx.lowerExpr(lhs);
+				var loweredRhs = ctx.lowerExpr(rhs);
+				if (!isIrExprNullable(lhs) && isIrExprNullable(rhs)) {
+					var lhsNonNullTy = ctx.lowerType(lhs.ty);
+					loweredRhs = switch (loweredRhs.kind) {
+						case EExt(TENonNullAssert(_)): loweredRhs;
+						case _: CoreAst.mkExpr(EExt(TENonNullAssert(loweredRhs)), lhsNonNullTy, rhs.span);
+					};
+				}
+				SAssign(loweredLhs, null, loweredRhs, expr.span);
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				var mapped = switch (innerOp) {
 					case BOAdd: TBAdd;
@@ -1475,6 +1484,52 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static var widenedArrayLocals:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap<Bool>();
+
+	static function findCommonElemInterface(
+		elems:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		declaredShort:String,
+		ctx:TsLowerCtx
+	):Null<TType<TsTyExt>> {
+		var hasDifferent = false;
+		var commonFullNames:Null<Array<String>> = null;
+		var commonTypes:haxe.ds.StringMap<TType<TsTyExt>> = new haxe.ds.StringMap<TType<TsTyExt>>();
+		for (el in elems) {
+			var fullName = switch (el.ty) {
+				case TTyNamed(fn, sn, _):
+					if (sn != declaredShort) hasDifferent = true;
+					fn;
+				case _:
+					return null;
+			};
+			var cls = ctx.view.getClass(fullName);
+			if (cls == null) return null;
+			var ifaces:Array<String> = [];
+			for (ifaceTy in cls.interfaces) {
+				var lt = ctx.lowerType(ifaceTy);
+				switch (lt) {
+					case TTyNamed(ifn, _, _):
+						ifaces.push(ifn);
+						if (!commonTypes.exists(ifn)) commonTypes.set(ifn, lt);
+					case _:
+				}
+			}
+			if (commonFullNames == null) {
+				commonFullNames = ifaces;
+			} else {
+				var next:Array<String> = [];
+				for (c in commonFullNames) {
+					if (ifaces.indexOf(c) >= 0) next.push(c);
+				}
+				commonFullNames = next;
+			}
+		}
+		if (!hasDifferent || commonFullNames == null || commonFullNames.length == 0) {
+			return null;
+		}
+		return commonTypes.get(commonFullNames[0]);
+	}
+
 	static function exprCanBeNull(expr:IrExpr):Bool {
 		return switch (expr.kind) {
 			case EConst(ICNull): true;
@@ -1536,13 +1591,45 @@ class TsLowerControlAndDecl {
 			}
 		}
 		if (loweredTy != null && init != null) {
-			if (exprCanBeNull(init)) {
+			if (exprCanBeNull(init) || isIrExprNullable(init)) {
 				switch (loweredTy) {
 					case TTyNullable(_) | TTyExt(TTUnknown) | TTyScalar(TSVoid):
 					case _:
 						loweredTy = CoreAst.nullableType(loweredTy);
 						TsLowerExpr.markWidenedLocal(varName);
 				}
+			}
+		}
+		if (loweredTy != null && loweredInit != null) {
+			switch (loweredTy) {
+				case TTyNamed(fullName, "SortedMapTable", params):
+					switch (loweredInit.kind) {
+						case ECall(TCTNew("SortedMap", _), _):
+							loweredTy = TTyNamed(fullName, "SortedMap", params);
+						case _:
+					}
+				case TTyArray(TTyNamed(_, elemShort, _), ro):
+					switch (loweredInit.kind) {
+						case EArrayLit(elems) if (elems.length >= 2):
+							var commonIface = findCommonElemInterface(elems, elemShort, ctx);
+							if (commonIface != null) {
+								loweredTy = TTyArray(commonIface, ro);
+								widenedArrayLocals.set(varName, true);
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		if (loweredTy != null && loweredInit != null) {
+			switch (loweredInit.kind) {
+				case EIndex(recv, _):
+					switch (recv.kind) {
+						case EIdent(an) if (widenedArrayLocals.exists(an)):
+							loweredTy = null;
+						case _:
+					}
+				case _:
 			}
 		}
 		// Emit as `let` (`TMVar`) so TsAstPasses.inferConstStmts promotes only
