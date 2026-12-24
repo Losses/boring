@@ -17,11 +17,19 @@ import brbr.passes.DefaultArgPass;
 import brbr.passes.EnumQueryPass;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.PolicyQueries;
+import brbr.tast.CoreAst.TProgram;
 import brbr.targets.dart.DartDecl.DartExprHooks;
 import brbr.targets.dart.DartTestHelper.DartTestMainEntry;
+import brbr.targets.dart.ast.DartExt.DartDeclExt;
+import brbr.targets.dart.ast.DartExt.DartExprExt;
+import brbr.targets.dart.ast.DartExt.DartStmtExt;
+import brbr.targets.dart.ast.DartExt.DartTyExt;
+import brbr.targets.dart.lower.DartAstPipeline;
 
 typedef DartModuleEmitRecord = {
 	moduleName:String,
@@ -70,6 +78,26 @@ class DartCompiler {
 	public static function emit(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
 		var compiler = new DartCompiler();
 		compiler.emitProgram(view, ctx, sink);
+	}
+
+	/** Lowers and optimizes an entire program through the Dart Target AST pipeline. */
+	public function emitProgramViaTast(
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		var lowered = DartAstPipeline.lowerProgram(view, ownership, plan);
+		return DartAstPipeline.optimizeProgram(lowered);
+	}
+
+	/** Lowers, optimizes, and prints a single module through the Dart Target AST pipeline. */
+	public function emitModuleViaTast(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):String {
+		return DartAstPipeline.emitModuleToString(mod, view, ownership, plan);
 	}
 
 	public function emitProgram(view:IrView, ctx:CompileContext, sink:EmitSink):Void {

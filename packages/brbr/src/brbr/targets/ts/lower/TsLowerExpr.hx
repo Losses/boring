@@ -1,0 +1,944 @@
+package brbr.targets.ts.lower;
+
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrObjectField;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrUnOp;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrType;
+import brbr.passes.IntLitNormPass;
+import brbr.pipeline.SymbolOwnershipTable;
+import brbr.tast.CoreAst;
+import brbr.targets.ts.ast.TsExt.TsExprExt;
+import brbr.targets.ts.ast.TsExt.TsStmtExt;
+import brbr.targets.ts.ast.TsExt.TsTyExt;
+
+/**
+ * Lowers structured BIR expressions (`bir.IrExpr`) into TypeScript two-layer
+ * Target AST expressions (`TExpr<TsStmtExt, TsExprExt, TsTyExt>`).
+ *
+ * Strictly zero string rendering; decoupled via `lowerExpr`, `lowerType`, and
+ * `ownership:SymbolOwnershipTable` callbacks.
+ */
+class TsLowerExpr {
+	/**
+	 * Dispatches a BIR expression node to its corresponding TypeScript AST
+	 * lowering helper.
+	 */
+	public static function lower(
+		expr:IrExpr,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>,
+		ownership:SymbolOwnershipTable
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (expr.kind) {
+			case EConst(c):
+				lowerConst(c, expr.ty, expr.floatRole, expr.span, lowerType);
+			case ELocal(v):
+				CoreAst.mkExpr(EIdent(v.name), lowerType(expr.ty), expr.span);
+			case ETypeExpr(fullName):
+				CoreAst.mkExpr(EIdent(resolveTypeName(fullName, ownership)), lowerType(expr.ty), expr.span);
+			case EUnOp(op, isPostfix, operand):
+				lowerUnOp(op, isPostfix, operand, expr.ty, expr.floatRole, expr.span, lowerExpr, lowerType);
+			case EBinOp(op, lhs, rhs):
+				lowerBinOp(op, lhs, rhs, expr.ty, expr.floatRole, expr.span, lowerExpr, lowerType);
+			case ECast(inner, targetTy, castKind):
+				lowerCast(inner, targetTy, castKind, expr.span, lowerExpr, lowerType);
+			case ECall(callee, args):
+				lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+			case ENew(classFullName, typeParams, args):
+				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+			case EField(target, fieldName, isStatic):
+				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+			case EArray(target, index):
+				lowerArray(target, index, expr.ty, expr.span, lowerExpr, lowerType);
+			case EArrayDecl(elements):
+				lowerArrayDecl(elements, expr.ty, expr.span, lowerExpr, lowerType);
+			case EObjectDecl(_, fields):
+				lowerObjectDecl(fields, expr.ty, expr.span, lowerExpr, lowerType);
+			case EIf(cond, thenBranch, elseBranch):
+				lowerIfExpr(cond, thenBranch, elseBranch, expr.ty, expr.span, lowerExpr, lowerType);
+			case EMeta(_, inner):
+				lowerExpr(inner);
+			case EEnumIndex(target):
+				var lowered = lowerExpr(target);
+				CoreAst.mkExpr(EField(lowered, "_index"), lowerType(expr.ty), expr.span);
+			case EEnumParameter(target, _, _, paramIndex):
+				var lowered = lowerExpr(target);
+				CoreAst.mkExpr(EField(lowered, "_" + Std.string(paramIndex)), lowerType(expr.ty), expr.span);
+			case EFunction(func):
+				var params:Array<TParam<TsTyExt>> = [];
+				var i = 0;
+				while (i < func.args.length) {
+					var a = func.args[i];
+					params.push({
+						name: a.name,
+						label: null,
+						ty: lowerType(a.ty),
+						isMutable: a.isMutable,
+						isOptional: false,
+						isInout: a.isInout,
+						span: a.span
+					});
+					i = i + 1;
+				}
+				var retTy = lowerType(func.retTy);
+				var body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt> = func.body != null
+					? TLBExpr(lowerExpr(func.body))
+					: TLBBlock([]);
+				CoreAst.mkExpr(ELambda(params, retTy, body), lowerType(expr.ty), expr.span);
+			case EBlock(stmts):
+				if (stmts.length == 0) {
+					CoreAst.mkExpr(EIdent("undefined"), lowerType(expr.ty), expr.span);
+				} else if (stmts.length == 1) {
+					lowerExpr(stmts[0]);
+				} else {
+					var bodyStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var i = 0;
+					while (i < stmts.length - 1) {
+						bodyStmts.push(SExpr(lowerExpr(stmts[i]), stmts[i].span));
+						i = i + 1;
+					}
+					var tail = lowerExpr(stmts[stmts.length - 1]);
+					CoreAst.mkExpr(EBlockExpr(bodyStmts, tail), lowerType(expr.ty), expr.span);
+				}
+			case EVar(v, init):
+				var initExpr = init != null ? lowerExpr(init) : null;
+				CoreAst.mkExpr(
+					EBlockExpr(
+						[SLocal(v.name, lowerType(v.ty), v.isMutable ? TMVar : TMLet, initExpr, expr.span)],
+						null
+					),
+					lowerType(expr.ty),
+					expr.span
+				);
+			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
+				CoreAst.mkExpr(EIdent("undefined"), lowerType(expr.ty), expr.span);
+		};
+	}
+
+	/**
+	 * Lowers BIR constant literals via `IntLitNormPass` so 64-bit integers
+	 * emit `TLInt(..., 64, ...)` (printed with `n` suffix) and floats preserve
+	 * canonical IEEE 754 formatting.
+	 */
+	public static function lowerConst(
+		c:IrConst,
+		ty:IrType,
+		floatRole:FloatRole,
+		span:IrSpan,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var tsTy = lowerType(ty);
+		return switch (c) {
+			case ICInt(value):
+				var spec = intSpecForType(ty);
+				var lit = IntLitNormPass.normalizeIntLit(Std.string(value), spec.bits, spec.isSigned);
+				CoreAst.mkExpr(ELit(lit), tsTy, span);
+			case ICFloat(raw):
+				var bits = floatBitsForType(ty, floatRole);
+				var lit = IntLitNormPass.normalizeFloatLit(raw, bits);
+				var litExpr = CoreAst.mkExpr(ELit(lit), tsTy, span);
+				bits == 32 ? wrapFround(litExpr, tsTy, span) : litExpr;
+			case ICString(value):
+				CoreAst.mkExpr(ELit(TLString(value)), tsTy, span);
+			case ICBool(value):
+				CoreAst.mkExpr(ELit(TLBool(value)), tsTy, span);
+			case ICNull:
+				CoreAst.mkExpr(ELit(TLNull), tsTy, span);
+			case ICThis:
+				CoreAst.mkExpr(EIdent("this"), tsTy, span);
+			case ICSuper:
+				CoreAst.mkExpr(EIdent("super"), tsTy, span);
+		};
+	}
+
+	/**
+	 * Lowers unary operations, wrapping Float32 negation in `Math.fround(...)`.
+	 */
+	public static function lowerUnOp(
+		op:IrUnOp,
+		isPostfix:Bool,
+		operand:IrExpr,
+		ty:IrType,
+		floatRole:FloatRole,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var tsTy = lowerType(ty);
+		var lowered = lowerExpr(operand);
+		return switch (op) {
+			case UONeg:
+				var negExpr = CoreAst.mkExpr(EUnary(TUNeg, lowered), tsTy, span);
+				isFloat32(ty, floatRole) ? wrapFround(negExpr, tsTy, span) : negExpr;
+			case UONot:
+				CoreAst.mkExpr(EUnary(TUNot, lowered), tsTy, span);
+			case UONegBits:
+				CoreAst.mkExpr(EUnary(TUBitNot, lowered), tsTy, span);
+			case UOIncrement | UODecrement:
+				var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
+				var one = CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
+				if (isPostfix) {
+					var prevName = "__prev";
+					var prevIdent = CoreAst.mkExpr(EIdent(prevName), tsTy, span);
+					CoreAst.mkExpr(EBlockExpr([
+						SLocal(prevName, tsTy, TMConst, lowered, span),
+						SAssign(lowered, binOp, one, span)
+					], prevIdent), tsTy, span);
+				} else {
+					CoreAst.mkExpr(EBlockExpr([
+						SAssign(lowered, binOp, one, span)
+					], lowered), tsTy, span);
+				}
+			case UOSpread:
+				lowered;
+		};
+	}
+
+	/**
+	 * Lowers binary operations:
+	 * - `==` / `!=` -> `TEStrictEq` (`===` / `!==`).
+	 * - Float32 arithmetic (`+`, `-`, `*`, `/`, `%`) -> wrapped in `TEMathFround`.
+	 * - Assignment ops (`=`, `+=`, ...) -> `EBlockExpr([SAssign(...)], lhs)`.
+	 */
+	public static function lowerBinOp(
+		op:IrBinOp,
+		lhs:IrExpr,
+		rhs:IrExpr,
+		ty:IrType,
+		floatRole:FloatRole,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var tsTy = lowerType(ty);
+		var lExpr = lowerExpr(lhs);
+		var rExpr = lowerExpr(rhs);
+		return switch (op) {
+			case BOEq:
+				CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
+			case BONotEq:
+				CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
+			case BOAdd | BOSub | BOMul | BODiv | BOMod:
+				var mapped = mapBinOp(op);
+				var binExpr = CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), tsTy, span);
+				if (isFloat32(ty, floatRole) && !isStringType(ty) && !isStringType(lhs.ty) && !isStringType(rhs.ty)) {
+					wrapFround(binExpr, tsTy, span);
+				} else {
+					binExpr;
+				}
+			case BOAssign:
+				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), tsTy, span);
+			case BOAssignOp(innerOp):
+				var mappedInner = mapBinOp(innerOp);
+				var rhsVal = (isFloat32(ty, floatRole) && isFloatArithOp(innerOp))
+					? wrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, lExpr, rExpr), tsTy, span), tsTy, span)
+					: rExpr;
+				var assignOp = (isFloat32(ty, floatRole) && isFloatArithOp(innerOp)) ? null : mappedInner;
+				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, assignOp, rhsVal, span)], lExpr), tsTy, span);
+			case BOInterval:
+				CoreAst.mkExpr(
+					EExt(TEInlineObjectLit([
+						{name: "start", value: lExpr, isShorthand: false},
+						{name: "end", value: rExpr, isShorthand: false}
+					])),
+					tsTy,
+					span
+				);
+			case BOArrow:
+				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), tsTy, span);
+			case BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+				var mapped = mapBinOp(op);
+				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), tsTy, span);
+		};
+	}
+
+	/**
+	 * Produces a TypeScript nullish coalescing expression (`left ?? right`).
+	 * `TsPrinterExpr` uses `PrecedenceTable` so mixed `||`/`&&` with `??` are
+	 * parenthesized cleanly to avoid TS5076.
+	 */
+	public static function lowerNullCoalesce(
+		left:IrExpr,
+		right:IrExpr,
+		ty:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var lExpr = lowerExpr(left);
+		var rExpr = lowerExpr(right);
+		return CoreAst.mkExpr(EExt(TENullishCoalesce(lExpr, rExpr)), lowerType(ty), span);
+	}
+
+	/**
+	 * Lowers `ECast` into `TCNumeric`, `TCDowncast`, or `TCSafeCast`
+	 * (unwrapping transparent casts directly).
+	 */
+	public static function lowerCast(
+		expr:IrExpr,
+		targetTy:IrType,
+		castKind:CastKind,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var tsTarget = lowerType(targetTy);
+		var lowered = lowerExpr(expr);
+		return switch (castKind) {
+			case CKTransparent:
+				lowered;
+			case CKNumericConvert:
+				CoreAst.mkExpr(ECast(lowered, tsTarget, TCNumeric), tsTarget, span);
+			case CKDowncast:
+				CoreAst.mkExpr(ECast(lowered, tsTarget, TCDowncast), tsTarget, span);
+			case CKArrayBoundary:
+				CoreAst.mkExpr(ECast(lowered, tsTarget, TCSafeCast), tsTarget, span);
+		};
+	}
+
+	/**
+	 * Lowers call expressions using `SymbolOwnershipTable` to classify
+	 * `TCTFreeFunc`, `TCTMethod`, `TCTStaticMethod`, `TCTClosure`, and `TCTNew`,
+	 * plus stdlib mappings for `Array`, `String`, `Math`, `Std`, `Result`,
+	 * `Bytes`, `StringBuf`, `HashMap`, and `HostIo`.
+	 */
+	public static function lowerCall(
+		callee:IrExpr,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>,
+		ownership:SymbolOwnershipTable
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var outTy = lowerType(retTy);
+		var loweredArgs = lowerExprList(args, lowerExpr);
+
+		switch (callee.kind) {
+			case EField(target, fieldName, isStatic):
+				if (isStatic) {
+					var ownerFullName = staticOwnerOf(target);
+					if (ownerFullName != null) {
+						var stdStatic = lowerStaticStdCall(ownerFullName, fieldName, loweredArgs, outTy, span);
+						if (stdStatic != null) {
+							return stdStatic;
+						}
+						var callTarget = resolveStaticCallTarget(ownerFullName, fieldName, ownership);
+						return CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
+					}
+				}
+				var recvExpr = lowerExpr(target);
+				var stdInst = lowerInstanceStdCall(target.ty, recvExpr, fieldName, loweredArgs, outTy, span);
+				if (stdInst != null) {
+					return stdInst;
+				}
+				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), loweredArgs), outTy, span);
+			case ELocal(v):
+				var calleeIdent = CoreAst.mkExpr(EIdent(v.name), lowerType(v.ty), callee.span);
+				return CoreAst.mkExpr(ECall(TCTClosure(calleeIdent), loweredArgs), outTy, span);
+			case ETypeExpr(fullName):
+				var resolved = resolveTypeName(fullName, ownership);
+				return CoreAst.mkExpr(ECall(TCTNew(resolved, []), loweredArgs), outTy, span);
+			case _:
+				var calleeExpr = lowerExpr(callee);
+				return CoreAst.mkExpr(ECall(TCTClosure(calleeExpr), loweredArgs), outTy, span);
+		}
+	}
+
+	/**
+	 * Lowers `ENew` expressions, mapping stdlib collection/buffer constructors
+	 * to their TypeScript runtime equivalents.
+	 */
+	public static function lowerNew(
+		classFullName:String,
+		typeParams:Array<IrType>,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>,
+		ownership:SymbolOwnershipTable
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var outTy = lowerType(retTy);
+		var loweredArgs = lowerExprList(args, lowerExpr);
+		var loweredParams:Array<TType<TsTyExt>> = [];
+		var i = 0;
+		while (i < typeParams.length) {
+			loweredParams.push(lowerType(typeParams[i]));
+			i = i + 1;
+		}
+		if (classFullName == "haxe.ds.StringMap"
+			|| classFullName == "haxe.ds.IntMap"
+			|| classFullName == "haxe.ds.HashMap"
+			|| classFullName == "HashMap"
+			|| classFullName == "std.HashMap") {
+			return CoreAst.mkExpr(ECall(TCTNew("Map", loweredParams), loweredArgs), outTy, span);
+		}
+		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
+			return CoreAst.mkExpr(ECall(TCTNew("StringBuf", []), loweredArgs), outTy, span);
+		}
+		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer" || classFullName == "std.BytesBuffer") {
+			return CoreAst.mkExpr(ECall(TCTNew("BytesBuffer", []), loweredArgs), outTy, span);
+		}
+		var resolvedName = resolveTypeName(classFullName, ownership);
+		return CoreAst.mkExpr(ECall(TCTNew(resolvedName, loweredParams), loweredArgs), outTy, span);
+	}
+
+	/**
+	 * Lowers field accesses (static qualified identifiers, Math constants,
+	 * `Map.size`, and regular member access).
+	 */
+	public static function lowerField(
+		target:IrExpr,
+		fieldName:String,
+		isStatic:Bool,
+		fieldTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>,
+		ownership:SymbolOwnershipTable
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var outTy = lowerType(fieldTy);
+		if (isStatic) {
+			var ownerFullName = staticOwnerOf(target);
+			if (ownerFullName != null) {
+				if (ownerFullName == "Math" || ownerFullName == "std.Math") {
+					var mathConst = lowerMathConst(fieldName, outTy, span);
+					if (mathConst != null) {
+						return mathConst;
+					}
+				}
+				var resolvedOwner = resolveTypeName(ownerFullName, ownership);
+				return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, fieldName), outTy, span);
+			}
+		}
+		var recvExpr = lowerExpr(target);
+		if (isHashMapType(target.ty) && fieldName == "length") {
+			return CoreAst.mkExpr(EField(recvExpr, "size"), outTy, span);
+		}
+		return CoreAst.mkExpr(EField(recvExpr, fieldName), outTy, span);
+	}
+
+	/**
+	 * Lowers array/index access (`target[index]`).
+	 */
+	public static function lowerArray(
+		target:IrExpr,
+		index:IrExpr,
+		elemTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return CoreAst.mkExpr(EIndex(lowerExpr(target), lowerExpr(index)), lowerType(elemTy), span);
+	}
+
+	/**
+	 * Lowers array literal declarations (`[a, b, c]`).
+	 */
+	public static function lowerArrayDecl(
+		elements:Array<IrExpr>,
+		arrTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return CoreAst.mkExpr(EArrayLit(lowerExprList(elements, lowerExpr)), lowerType(arrTy), span);
+	}
+
+	/**
+	 * Lowers anonymous object literal declarations (`{ k: v, ... }`).
+	 */
+	public static function lowerObjectDecl(
+		fields:Array<IrObjectField>,
+		objTy:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var loweredFields:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>}> = [];
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			loweredFields.push({
+				name: f.name,
+				value: lowerExpr(f.expr)
+			});
+			i = i + 1;
+		}
+		return CoreAst.mkExpr(ERecordLit(null, loweredFields), lowerType(objTy), span);
+	}
+
+	/**
+	 * Lowers `EIf` expressions and ternaries, collapsing canonical null-check
+	 * patterns (`x != null ? x : fb` / `x == null ? fb : x`) into
+	 * `TENullishCoalesce`.
+	 */
+	public static function lowerIfExpr(
+		cond:IrExpr,
+		thenBranch:IrExpr,
+		elseBranch:Null<IrExpr>,
+		ty:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var outTy = lowerType(ty);
+		if (elseBranch != null) {
+			var coalesced = tryExtractNullCoalesce(cond, thenBranch, elseBranch);
+			if (coalesced != null) {
+				return lowerNullCoalesce(coalesced.left, coalesced.right, ty, span, lowerExpr, lowerType);
+			}
+			return CoreAst.mkExpr(
+				ECond(lowerExpr(cond), lowerExpr(thenBranch), lowerExpr(elseBranch)),
+				outTy,
+				span
+			);
+		}
+		var undef = CoreAst.mkExpr(EIdent("undefined"), outTy, span);
+		return CoreAst.mkExpr(ECond(lowerExpr(cond), lowerExpr(thenBranch), undef), outTy, span);
+	}
+
+	/**
+	 * Resolves a static call target via `SymbolOwnershipTable`.
+	 */
+	public static function resolveStaticCallTarget(
+		ownerFullName:String,
+		memberName:String,
+		ownership:SymbolOwnershipTable
+	):TCallTarget<TsStmtExt, TsExprExt, TsTyExt> {
+		var fullCallName = ownerFullName + "." + memberName;
+		var topLevel = ownership.resolveTopLevelFunc(fullCallName);
+		if (topLevel != null) {
+			return TCTFreeFunc(topLevel.fnName, null);
+		}
+		var owner = ownership.ownerOf(ownerFullName);
+		if (owner != null) {
+			return switch (owner) {
+				case SOExtern(_, targetSymbol):
+					TCTStaticMethod(targetSymbol, memberName);
+				case SORuntimeBuiltin(_),
+					SOStdGuaranteed(_),
+					SOTestResident(_),
+					SOUserModule(_),
+					SOTopLevelFunc(_, _):
+					TCTStaticMethod(SymbolOwnershipTable.shortNameOf(ownerFullName), memberName);
+			};
+		}
+		return TCTStaticMethod(SymbolOwnershipTable.shortNameOf(ownerFullName), memberName);
+	}
+
+	static function lowerStaticStdCall(
+		ownerFullName:String,
+		fieldName:String,
+		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		outTy:TType<TsTyExt>,
+		span:IrSpan
+	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (ownerFullName == "Math" || ownerFullName == "std.Math") {
+			if (fieldName == "isNaN" || fieldName == "isFinite") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("Number", fieldName), args), outTy, span);
+			}
+			return CoreAst.mkExpr(ECall(TCTStaticMethod("Math", fieldName), args), outTy, span);
+		}
+		if (ownerFullName == "Std" || ownerFullName == "std.Std") {
+			return switch (fieldName) {
+				case "string":
+					CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), args), outTy, span);
+				case "int":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
+				case "parseFloat":
+					CoreAst.mkExpr(ECall(TCTFreeFunc("parseFloat", null), args), outTy, span);
+				case "parseInt":
+					var pArgs = args.copy();
+					if (pArgs.length == 1) {
+						pArgs.push(CoreAst.mkExpr(ELit(TLInt("10", 32, true)), TTyScalar(TSInt32), span));
+					}
+					CoreAst.mkExpr(ECall(TCTFreeFunc("parseInt", null), pArgs), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (ownerFullName == "String" || ownerFullName == "std.String") {
+			if (fieldName == "fromCharCode") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCharCode"), args), outTy, span);
+			}
+		}
+		if (ownerFullName == "Result" || ownerFullName == "std.Result" || ownerFullName == "bir.IrTypes.BirResult") {
+			if (fieldName == "Ok" && args.length == 1) {
+				return CoreAst.mkExpr(
+					EExt(TEInlineObjectLit([
+						{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), span), isShorthand: false},
+						{name: "value", value: args[0], isShorthand: false}
+					])),
+					outTy,
+					span
+				);
+			}
+			if (fieldName == "Err" && args.length == 1) {
+				return CoreAst.mkExpr(
+					EExt(TEInlineObjectLit([
+						{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span), isShorthand: false},
+						{name: "error", value: args[0], isShorthand: false}
+					])),
+					outTy,
+					span
+				);
+			}
+		}
+		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Sys") {
+			return switch (fieldName) {
+				case "println" | "print" | "trace":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "log"), args), outTy, span);
+				case "eprintln":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "error"), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (ownerFullName == "haxe.io.Bytes" || ownerFullName == "Bytes" || ownerFullName == "std.Bytes") {
+			return switch (fieldName) {
+				case "alloc" | "ofString" | "ofData":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", fieldName), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		return null;
+	}
+
+	static function lowerInstanceStdCall(
+		recvTy:IrType,
+		recvExpr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		fieldName:String,
+		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		outTy:TType<TsTyExt>,
+		span:IrSpan
+	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (isArrayType(recvTy)) {
+			return switch (fieldName) {
+				case "copy":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "slice"), []), outTy, span);
+				case "contains":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "includes"), args), outTy, span);
+				case "insert":
+					if (args.length == 2) {
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "splice"), [args[0], zero, args[1]]), outTy, span);
+					} else {
+						null;
+					}
+				case "remove":
+					CoreAst.mkExpr(EExt(TERuntimeHelperCall("__boring_array_remove", [recvExpr].concat(args))), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (isStringType(recvTy)) {
+			return switch (fieldName) {
+				case "substr":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "substring"), args), outTy, span);
+				case "toLowerCase" | "toUpperCase" | "indexOf" | "lastIndexOf" | "split" | "charAt" | "charCodeAt" | "startsWith" | "endsWith" | "trim" | "replace":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (isHashMapType(recvTy)) {
+			return switch (fieldName) {
+				case "exists":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "has"), args), outTy, span);
+				case "remove":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "delete"), args), outTy, span);
+				case "set" | "get" | "clear" | "keys" | "values":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (isResultType(recvTy)) {
+			return switch (fieldName) {
+				case "isOk":
+					CoreAst.mkExpr(EField(recvExpr, "ok"), outTy, span);
+				case "isErr":
+					CoreAst.mkExpr(EUnary(TUNot, CoreAst.mkExpr(EField(recvExpr, "ok"), CoreAst.boolType(), span)), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (isStringBufType(recvTy)) {
+			return switch (fieldName) {
+				case "add" | "addChar" | "addSub" | "toString":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (isBytesType(recvTy)) {
+			return switch (fieldName) {
+				case "get" | "set" | "sub" | "blit" | "compare" | "toString":
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		return null;
+	}
+
+	static function lowerMathConst(
+		fieldName:String,
+		outTy:TType<TsTyExt>,
+		span:IrSpan
+	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		return switch (fieldName) {
+			case "PI":
+				CoreAst.mkExpr(EQualifiedIdent("Math", "PI"), outTy, span);
+			case "NEGATIVE_INFINITY":
+				CoreAst.mkExpr(ELit(TLFloat("-Infinity", 64)), outTy, span);
+			case "POSITIVE_INFINITY":
+				CoreAst.mkExpr(ELit(TLFloat("Infinity", 64)), outTy, span);
+			case "NaN":
+				CoreAst.mkExpr(ELit(TLFloat("NaN", 64)), outTy, span);
+			case _:
+				null;
+		};
+	}
+
+	static function mapBinOp(op:IrBinOp):Null<TBinOp> {
+		return switch (op) {
+			case BOAdd: TBAdd;
+			case BOSub: TBSub;
+			case BOMul: TBMul;
+			case BODiv: TBDiv;
+			case BOMod: TBMod;
+			case BOEq: TBEq;
+			case BONotEq: TBNotEq;
+			case BOLt: TBLt;
+			case BOLtEq: TBLtEq;
+			case BOGt: TBGt;
+			case BOGtEq: TBGtEq;
+			case BOAnd: TBBitAnd;
+			case BOOr: TBBitOr;
+			case BOXor: TBBitXor;
+			case BOBoolAnd: TBBoolAnd;
+			case BOBoolOr: TBBoolOr;
+			case BOShl: TBShl;
+			case BOShr: TBShr;
+			case BOUShr: TBUShr;
+			case BOAssign | BOAssignOp(_) | BOInterval | BOArrow: null;
+		};
+	}
+
+	static function isFloatArithOp(op:IrBinOp):Bool {
+		return switch (op) {
+			case BOAdd | BOSub | BOMul | BODiv | BOMod: true;
+			case _: false;
+		};
+	}
+
+	static function wrapFround(
+		inner:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		ty:TType<TsTyExt>,
+		span:IrSpan
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return CoreAst.mkExpr(EExt(TEMathFround(inner)), ty, span);
+	}
+
+	static function tryExtractNullCoalesce(
+		cond:IrExpr,
+		thenBranch:IrExpr,
+		elseBranch:IrExpr
+	):Null<{left:IrExpr, right:IrExpr}> {
+		return switch (cond.kind) {
+			case EBinOp(op, lhs, rhs):
+				var checked:Null<IrExpr> = null;
+				if (isNullConst(rhs)) {
+					checked = lhs;
+				} else if (isNullConst(lhs)) {
+					checked = rhs;
+				}
+				if (checked == null) {
+					return null;
+				}
+				if (op == BONotEq && sameLocalExpr(checked, thenBranch)) {
+					return {left: thenBranch, right: elseBranch};
+				}
+				if (op == BOEq && sameLocalExpr(checked, elseBranch)) {
+					return {left: elseBranch, right: thenBranch};
+				}
+				null;
+			case _:
+				null;
+		};
+	}
+
+	static function isNullConst(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	static function sameLocalExpr(a:IrExpr, b:IrExpr):Bool {
+		return switch (a.kind) {
+			case ELocal(va):
+				switch (b.kind) {
+					case ELocal(vb): va.id == vb.id;
+					case _: false;
+				}
+			case _:
+				false;
+		};
+	}
+
+	static function staticOwnerOf(expr:IrExpr):Null<String> {
+		return switch (expr.kind) {
+			case ETypeExpr(fullName): fullName;
+			case _: null;
+		};
+	}
+
+	static function resolveTypeName(fullName:String, ownership:SymbolOwnershipTable):String {
+		var owner = ownership.ownerOf(fullName);
+		if (owner != null) {
+			switch (owner) {
+				case SOExtern(_, targetSymbol):
+					return targetSymbol;
+				case SORuntimeBuiltin(_),
+					SOStdGuaranteed(_),
+					SOTestResident(_),
+					SOUserModule(_),
+					SOTopLevelFunc(_, _):
+			}
+		}
+		return SymbolOwnershipTable.shortNameOf(fullName);
+	}
+
+	static function lowerExprList(
+		exprs:Array<IrExpr>,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		while (i < exprs.length) {
+			out.push(lowerExpr(exprs[i]));
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function intSpecForType(ty:IrType):{bits:Int, isSigned:Bool} {
+		return switch (ty) {
+			case TInt(width):
+				{bits: width == 0 ? 32 : width, isSigned: true};
+			case TNull(inner):
+				intSpecForType(inner);
+			case TTypedef(_, _, _, target):
+				intSpecForType(target);
+			case TAbstract(fullName, _, _):
+				switch (fullName) {
+					case "haxe.Int64" | "Int64" | "std.Int64": {bits: 64, isSigned: true};
+					case "UInt64" | "std.UInt64": {bits: 64, isSigned: false};
+					case "UInt" | "UInt32" | "std.UInt32": {bits: 32, isSigned: false};
+					case "Int16" | "std.Int16": {bits: 16, isSigned: true};
+					case "UInt16" | "std.UInt16": {bits: 16, isSigned: false};
+					case "Int8" | "std.Int8": {bits: 8, isSigned: true};
+					case "UInt8" | "std.UInt8": {bits: 8, isSigned: false};
+					case _: {bits: 32, isSigned: true};
+				}
+			case _:
+				{bits: 32, isSigned: true};
+		};
+	}
+
+	static function floatBitsForType(ty:IrType, floatRole:FloatRole):Int {
+		if (isFloat32(ty, floatRole)) {
+			return 32;
+		}
+		return 64;
+	}
+
+	static function isFloat32(ty:IrType, floatRole:FloatRole):Bool {
+		if (floatRole == FRValue || floatRole == FRBits || floatRole == FRWire) {
+			return true;
+		}
+		return switch (ty) {
+			case TFloat(role):
+				role == FRValue || role == FRBits || role == FRWire;
+			case TNull(inner):
+				isFloat32(inner, FRNone);
+			case TTypedef(_, _, _, target):
+				isFloat32(target, FRNone);
+			case TAbstract(fullName, _, _):
+				fullName == "Float32" || fullName == "std.Float32" || fullName == "Single";
+			case _:
+				false;
+		};
+	}
+
+	static function isStringType(ty:IrType):Bool {
+		return switch (ty) {
+			case TString: true;
+			case TNull(inner): isStringType(inner);
+			case TTypedef(_, _, _, target): isStringType(target);
+			case TClass(fullName, _): fullName == "String" || fullName == "std.String";
+			case _: false;
+		};
+	}
+
+	static function isArrayType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isArrayType(inner);
+			case TTypedef(_, _, _, target): isArrayType(target);
+			case TClass(fullName, _): fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray";
+			case _: false;
+		};
+	}
+
+	static function isHashMapType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isHashMapType(inner);
+			case TTypedef(_, _, _, target): isHashMapType(target);
+			case TClass(fullName, _) | TAbstract(fullName, _, _):
+				fullName == "haxe.ds.StringMap"
+					|| fullName == "haxe.ds.IntMap"
+					|| fullName == "haxe.ds.HashMap"
+					|| fullName == "HashMap"
+					|| fullName == "std.HashMap";
+			case _: false;
+		};
+	}
+
+	static function isResultType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isResultType(inner);
+			case TTypedef(_, _, _, target): isResultType(target);
+			case TEnum(fullName, _):
+				fullName == "Result" || fullName == "std.Result" || fullName == "bir.IrTypes.BirResult";
+			case _: false;
+		};
+	}
+
+	static function isStringBufType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isStringBufType(inner);
+			case TTypedef(_, _, _, target): isStringBufType(target);
+			case TClass(fullName, _): fullName == "StringBuf" || fullName == "std.StringBuf";
+			case _: false;
+		};
+	}
+
+	static function isBytesType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isBytesType(inner);
+			case TTypedef(_, _, _, target): isBytesType(target);
+			case TClass(fullName, _): fullName == "haxe.io.Bytes" || fullName == "Bytes" || fullName == "std.Bytes";
+			case _: false;
+		};
+	}
+}

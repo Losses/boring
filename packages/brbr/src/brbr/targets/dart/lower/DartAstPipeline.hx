@@ -1,0 +1,172 @@
+package brbr.targets.dart.lower;
+
+import bir.IrAst.IrExpr;
+import bir.IrModule;
+import bir.IrTypes.IrType;
+import brbr.ir.IrView;
+import brbr.pipeline.EmitPlan;
+import brbr.pipeline.SymbolOwnershipTable;
+import brbr.tast.CoreAst;
+import brbr.targets.dart.ast.DartExt;
+import brbr.targets.dart.ast.DartPrinterDecl;
+import brbr.targets.dart.lower.DartLowerControlAndDecl.DartLowerCtx;
+import brbr.targets.dart.lower.DartLowerExpr.DartLowerExprCallbacks;
+import brbr.targets.dart.passes.DartAstPasses;
+
+/**
+ * End-to-end Dart Target AST pipeline connecting `DartLowerType`,
+ * `DartLowerExpr`, `DartLowerControlAndDecl`, `DartAstPasses`, and
+ * `DartPrinterDecl.printFile`.
+ */
+class DartAstPipeline {
+	public static function lowerProgram(
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		var files = new Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>();
+		var i = 0;
+		while (i < view.program.modules.length) {
+			files.push(lowerModule(view.program.modules[i], view, ownership, plan));
+			i = i + 1;
+		}
+		return {
+			target: TTDart,
+			files: files,
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+	}
+
+	public static function lowerModule(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		var ctx = buildCtx(view, ownership);
+		return DartLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+	}
+
+	public static function optimizeProgram(
+		prog:TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
+	):TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		return DartAstPasses.run(prog);
+	}
+
+	public static function optimizeFile(
+		file:TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
+	):TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		return DartAstPasses.runFile(file);
+	}
+
+	public static function emitModuleToString(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):String {
+		var lowered = lowerModule(mod, view, ownership, plan);
+		var optimized = optimizeFile(lowered);
+		return DartPrinterDecl.printFile(optimized);
+	}
+
+	public static function buildCtx(
+		view:IrView,
+		ownership:SymbolOwnershipTable
+	):DartLowerCtx {
+		var typeLowerer = new DartLowerType(view, ownership);
+		var lowerTypeNullable:Null<IrType>->TType<DartTyExt> = function(t:Null<IrType>):TType<DartTyExt> {
+			return typeLowerer.lowerType(t);
+		};
+		var lowerTypeNonNull:IrType->TType<DartTyExt> = function(t:IrType):TType<DartTyExt> {
+			return typeLowerer.lowerType(t);
+		};
+
+		var sealedNames = collectProgramSealedEnums(view);
+		var isSealedEnumFn:String->Bool = function(fullName:String):Bool {
+			var idx = 0;
+			while (idx < sealedNames.length) {
+				if (sealedNames[idx] == fullName) {
+					return true;
+				}
+				idx = idx + 1;
+			}
+			return false;
+		};
+
+		var lowerExprFn:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt> = null;
+		var ctx:DartLowerCtx = {
+			lowerType: lowerTypeNonNull,
+			lowerExpr: function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+				return lowerExprFn(e);
+			},
+			ownership: ownership,
+			isSealedEnum: isSealedEnumFn
+		};
+		var exprCb:DartLowerExprCallbacks = {
+			lowerExpr: function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+				return lowerExprFn(e);
+			},
+			lowerType: lowerTypeNullable,
+			ownership: ownership
+		};
+
+		lowerExprFn = function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+			return switch (e.kind) {
+				case EFunction(func):
+					DartLowerControlAndDecl.lowerFunctionExpr(func, e.ty, e.span, ctx);
+				case EBlock(stmts):
+					CoreAst.mkExpr(
+						EBlockExpr(DartLowerControlAndDecl.lowerBlock(stmts, ctx), null),
+						lowerTypeNonNull(e.ty),
+						e.span
+					);
+				case EVar(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
+					CoreAst.mkExpr(
+						EBlockExpr([DartLowerControlAndDecl.lowerStmt(e, ctx)], null),
+						lowerTypeNonNull(e.ty),
+						e.span
+					);
+				case EMeta(_, inner):
+					lowerExprFn(inner);
+				case _:
+					DartLowerExpr.lowerExpr(e, exprCb);
+			};
+		};
+
+		return ctx;
+	}
+
+	static function collectProgramSealedEnums(view:IrView):Array<String> {
+		var out = new Array<String>();
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDEnum(en):
+						var hasPayload = false;
+						var ci = 0;
+						while (ci < en.ctors.length) {
+							if (en.ctors[ci].args.length > 0) {
+								hasPayload = true;
+							}
+							ci = ci + 1;
+						}
+						if (hasPayload) {
+							out.push(en.fullName);
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return out;
+	}
+}

@@ -22,9 +22,12 @@ import bir.IrTypes.UseMode;
 import brbr.host.HostIo;
 import brbr.ir.IrView;
 import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitPlan.EmitPlanBuilder;
 import brbr.pipeline.EmitSink;
+import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.LoweredValue.Lowered;
 import brbr.policy.LoweredValue.Presence;
+import brbr.tast.CoreAst.TTarget;
 
 /**
  * Comprehensive unit + E2E emission test suite for `brbr.targets.dart`
@@ -88,6 +91,7 @@ class DartBackendTests {
 		testCallCoalescesNullableArgToCalleeDefaultValue();
 		testCrossPackageImportPrefixCollisionDisambiguates();
 		testExpectErrAndEqualsFloatLowering();
+		testDartAstPipeline();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1559,6 +1563,242 @@ class DartBackendTests {
 			expr.rawExpression(expectErrCall) == "test_host.expectErr(r, 'boom')",
 			"Test.expectErr lowers to test_host.expectErr, got: " + expr.rawExpression(expectErrCall)
 		);
+	}
+
+	static function testDartAstPipeline():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var shapeTy = TEnum("demo.Shape", []);
+		var colorTy = TEnum("demo.Color", []);
+
+		var vBase = mkVar(1, "base", intTy);
+		vBase.isMutable = true;
+		var vLimit = mkVar(2, "limit", intTy);
+		var vRadius = mkVar(3, "r", intTy);
+		var vShape = mkVar(4, "s", shapeTy);
+		var vColor = mkVar(5, "c", colorTy);
+		var vArg = mkVar(6, "arg0", intTy);
+
+		var computeBody = mkExpr(EBlock([
+			mkExpr(EVar(vBase, mkExpr(EConst(ICInt(10)), intTy)), TVoid),
+			mkExpr(EIf(
+				mkExpr(EBinOp(BOGt, mkExpr(ELocal(vLimit), intTy), mkExpr(EConst(ICInt(0)), intTy)), TBool),
+				mkExpr(EReturn(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vBase), intTy), mkExpr(ELocal(vLimit), intTy)), intTy)), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(vBase), intTy)), TVoid)
+			), TVoid)
+		]), TVoid);
+
+		var shapeBody = mkExpr(ESwitch(
+			mkExpr(ELocal(vShape), shapeTy),
+			[
+				{
+					values: [mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("demo.Shape"), TVoid), "Circle", true), TVoid), [mkExpr(ELocal(vRadius), intTy)]), shapeTy)],
+					body: mkExpr(EReturn(mkExpr(ELocal(vRadius), intTy)), TVoid),
+					span: sp
+				},
+				{
+					values: [mkExpr(EField(mkExpr(ETypeExpr("demo.Shape"), TVoid), "Point", true), shapeTy)],
+					body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), TVoid),
+					span: sp
+				}
+			],
+			null,
+			true
+		), TVoid);
+
+		var colorBody = mkExpr(ESwitch(
+			mkExpr(ELocal(vColor), colorTy),
+			[
+				{
+					values: [mkExpr(EField(mkExpr(ETypeExpr("demo.Color"), TVoid), "Red", true), colorTy)],
+					body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy)), TVoid),
+					span: sp
+				}
+			],
+			mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), TVoid),
+			true
+		), TVoid);
+
+		var topLevelCls:IrClassDecl = {
+			typeId: 101,
+			fullName: "demo.PipelineTop",
+			pack: ["demo"],
+			name: "PipelineTop",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRTopLevel,
+			capFlags: 0,
+			classKind: CKTopLevel,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "MAX_ITEMS",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, false),
+					init: mkExpr(EConst(ICInt(42)), intTy),
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "computeTotal",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{ name: "limit", ty: intTy, isOptional: false }], intTy),
+					kind: IFKMethod({ args: [vLimit], retTy: intTy, body: computeBody, span: sp }),
+					init: null,
+					declOrder: 1,
+					span: sp
+				},
+				{
+					name: "shapeRadius",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{ name: "s", ty: shapeTy, isOptional: false }], intTy),
+					kind: IFKMethod({ args: [vShape], retTy: intTy, body: shapeBody, span: sp }),
+					init: null,
+					declOrder: 2,
+					span: sp
+				},
+				{
+					name: "colorCode",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{ name: "c", ty: colorTy, isOptional: false }], intTy),
+					kind: IFKMethod({ args: [vColor], retTy: intTy, body: colorBody, span: sp }),
+					init: null,
+					declOrder: 3,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+
+		var counterCls:IrClassDecl = {
+			typeId: 102,
+			fullName: "demo.Counter",
+			pack: ["demo"],
+			name: "Counter",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "value",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 1,
+			span: sp
+		};
+
+		var unitEnum:IrEnumDecl = {
+			typeId: 103,
+			fullName: "demo.Color",
+			pack: ["demo"],
+			name: "Color",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{ name: "Red", index: 0, args: [], ty: colorTy, declOrder: 0, span: sp },
+				{ name: "Green", index: 1, args: [], ty: colorTy, declOrder: 1, span: sp }
+			],
+			declOrder: 2,
+			span: sp
+		};
+
+		var adtEnum:IrEnumDecl = {
+			typeId: 104,
+			fullName: "demo.Shape",
+			pack: ["demo"],
+			name: "Shape",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRSealed,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{ name: "Circle", index: 0, args: [vArg], ty: shapeTy, declOrder: 0, span: sp },
+				{ name: "Point", index: 1, args: [], ty: shapeTy, declOrder: 1, span: sp }
+			],
+			declOrder: 3,
+			span: sp
+		};
+
+		var mod = mkMod("demo.Pipeline", [
+			IDClass(topLevelCls),
+			IDClass(counterCls),
+			IDEnum(unitEnum),
+			IDEnum(adtEnum)
+		]);
+		var prog = mkProgram([mod]);
+		var view = new IrView(prog);
+		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTDart);
+		var planBuilder = new EmitPlanBuilder(TTDart, ".", null, false);
+		planBuilder.addModule("demo.Pipeline", false, "demo/pipeline.dart");
+		var plan = planBuilder.build();
+
+		var compiler = new DartCompiler();
+		var tastProg = compiler.emitProgramViaTast(view, ownership, plan);
+		assert(tastProg.target == TTDart, "emitProgramViaTast sets target TTDart");
+		assert(tastProg.files.length == 1, "emitProgramViaTast emits 1 file");
+
+		var dartCode = compiler.emitModuleViaTast(mod, view, ownership, plan);
+		assert(contains(dartCode, "const int MAX_ITEMS = 42;"), "DartAstPasses promotes scalar DConst to const, got:\n" + dartCode);
+		assert(contains(dartCode, "final int base_ = 10;"), "DartAstPasses infers final on never-reassigned local, got:\n" + dartCode);
+		assert(contains(dartCode, "class Counter"), "emitModuleViaTast emits Counter class");
+		assert(contains(dartCode, "sealed class Shape"), "emitModuleViaTast emits sealed ADT enum Shape");
+		assert(contains(dartCode, "case Circle(arg0: final r):"), "emitModuleViaTast emits Dart 3 object pattern for sealed ADT");
+		assert(contains(dartCode, "case Point():"), "emitModuleViaTast emits Dart 3 unit variant pattern for sealed ADT");
+		assert(contains(dartCode, "enum Color"), "emitModuleViaTast emits unit enum Color");
+		assert(contains(dartCode, "case Color.Red:"), "emitModuleViaTast emits Color.Red without parens");
 	}
 
 	static function endsWith(s:String, suffix:String):Bool {
