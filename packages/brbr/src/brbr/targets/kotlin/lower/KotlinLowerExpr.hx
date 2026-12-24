@@ -188,7 +188,18 @@ class KotlinLowerExpr {
 				var finalOp:TBinOp = mapped != null ? mapped : TBEq;
 				CoreAst.mkExpr(EBinary(finalOp, qL, qR), kTy, span);
 			case BOAssign:
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), kTy, span);
+				var assignRhs = rExpr;
+				if (isFloatIrType(lhs.ty) && isIntIrType(rhs.ty)) {
+					var bits = floatBitsForType(lhs.ty, FRNone);
+					assignRhs = switch (rExpr.kind) {
+						case ELit(TLInt(raw, _, _)):
+							CoreAst.mkExpr(ELit(TLFloat(raw + ".0", bits)), CoreAst.floatType(bits, FRValue), rhs.span);
+						case _:
+							var fn = bits == 32 ? "toFloat" : "toDouble";
+							CoreAst.mkExpr(ECall(TCTMethod(rExpr, fn), []), CoreAst.floatType(bits, FRValue), rhs.span);
+					};
+				}
+				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, assignRhs, span)], lExpr), kTy, span);
 			case BOAssignOp(innerOp):
 				var mapped = mapBinOp(innerOp);
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mapped, rExpr, span)], lExpr), kTy, span);
@@ -472,7 +483,8 @@ class KotlinLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		lowerType:Null<IrType>->TType<KotlinTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
 		if (isStatic) {
@@ -484,6 +496,9 @@ class KotlinLowerExpr {
 				return lowerMathField(fieldName, kTy, span);
 			}
 			var resolvedOwner = resolveTypeSymbol(ownerName, ownership);
+			if (view != null && ownerName != "" && view.getAbstract(ownerName) != null) {
+				resolvedOwner = resolvedOwner + "_Impl_";
+			}
 			return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, KotlinNameEscape.escape(fieldName)), kTy, span);
 		}
 		var recv = lowerExpr(target);
@@ -505,7 +520,8 @@ class KotlinLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		lowerType:Null<IrType>->TType<KotlinTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
 		var kArgs = lowerArgList(args, lowerExpr);
@@ -545,6 +561,78 @@ class KotlinLowerExpr {
 			return CoreAst.mkExpr(ECall(TCTNew("BytesBuffer", []), kArgs), kTy, span);
 		}
 		var mappedName = resolveTypeSymbol(classFullName, ownership);
+		if (view != null) {
+			var cls = view.getClass(classFullName);
+			if (cls != null) {
+				var ctorParams:Array<bir.IrAst.IrVar> = [];
+				var paramHasDefault:Array<Bool> = [];
+				if (cls.ctor != null) {
+					switch (cls.ctor.kind) {
+						case IFKMethod(ctorFunc):
+							var pi = 0;
+							while (pi < ctorFunc.args.length) {
+								var pa = ctorFunc.args[pi];
+								ctorParams.push(pa);
+								var hasDef = false;
+								var fi = 0;
+								while (fi < cls.fields.length) {
+									if (cls.fields[fi].name == pa.name && cls.fields[fi].init != null) {
+										hasDef = true;
+										break;
+									}
+									fi = fi + 1;
+								}
+								paramHasDefault.push(hasDef);
+								pi = pi + 1;
+							}
+						case IFKVar(_, _):
+					}
+				}
+				var skippedAnyNull = false;
+				var ai = 0;
+				while (ai < kArgs.length && ai < ctorParams.length) {
+					var paramTy = ctorParams[ai].ty;
+					if (isFloatIrType(paramTy) && ai < args.length && isIntIrType(args[ai].ty)) {
+						var bits = floatBitsForType(paramTy, FRNone);
+						kArgs[ai] = switch (kArgs[ai].kind) {
+							case ELit(TLInt(raw, _, _)):
+								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", bits)), CoreAst.floatType(bits, FRValue), args[ai].span);
+							case _:
+								var fn = bits == 32 ? "toFloat" : "toDouble";
+								CoreAst.mkExpr(ECall(TCTMethod(kArgs[ai], fn), []), CoreAst.floatType(bits, FRValue), args[ai].span);
+						};
+					}
+					var isNullLit = switch (kArgs[ai].kind) {
+						case ELit(TLNull): true;
+						case _: false;
+					};
+					if (isNullLit && !isNullableIrType(paramTy) && paramHasDefault[ai]) {
+						skippedAnyNull = true;
+					}
+					ai = ai + 1;
+				}
+				if (skippedAnyNull) {
+					var labeled:Array<{label:Null<String>, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+					var li = 0;
+					while (li < kArgs.length && li < ctorParams.length) {
+						var isNullLit = switch (kArgs[li].kind) {
+							case ELit(TLNull): true;
+							case _: false;
+						};
+						if (isNullLit && !isNullableIrType(ctorParams[li].ty) && paramHasDefault[li]) {
+							li = li + 1;
+							continue;
+						}
+						labeled.push({
+							label: KotlinNameEscape.escape(ctorParams[li].name),
+							value: kArgs[li]
+						});
+						li = li + 1;
+					}
+					return lowerLabeledCall(null, mappedName, labeled, kTy, span);
+				}
+			}
+		}
 		return CoreAst.mkExpr(ECall(TCTNew(mappedName, kTypeArgs), kArgs), kTy, span);
 	}
 
@@ -641,9 +729,9 @@ class KotlinLowerExpr {
 			case ECall(callee, args):
 				lowerCall(callee, args, expr.ty, expr.span, lExpr, lType, ownership, view);
 			case ENew(classFullName, typeParams, args):
-				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership);
+				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership, view);
 			case EField(target, fieldName, isStatic):
-				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lExpr, lType, ownership);
+				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lExpr, lType, ownership, view);
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lExpr, lType);
 			case EArrayDecl(elements):
