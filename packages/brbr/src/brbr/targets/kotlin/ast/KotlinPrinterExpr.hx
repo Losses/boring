@@ -347,13 +347,51 @@ class KotlinPrinterExpr {
 			case TLBExpr(expr):
 				"{ " + header + printExprRoot(expr) + " }";
 			case TLBBlock(stmts):
+				var needsLabel = stmtsHaveDirectReturn(stmts);
+				var label = needsLabel ? "boring_fn" : null;
+				var prevLabel = KotlinPrinterStmt.activeReturnLabel;
 				var w = new SourceWriter("    ");
-				w.writeln("{ " + header);
+				w.writeln((needsLabel ? (label + "@{ ") : "{ ") + header);
+				KotlinPrinterStmt.activeReturnLabel = label;
 				w.withIndent(function() {
 					KotlinPrinterStmt.printStmts(w, stmts);
 				});
+				KotlinPrinterStmt.activeReturnLabel = prevLabel;
 				w.write("}");
 				w.finish();
+		};
+	}
+
+	static function stmtsHaveDirectReturn(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Bool {
+		for (s in stmts) {
+			if (stmtHasDirectReturn(s)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function stmtHasDirectReturn(s:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (s) {
+			case SReturn(_, _): true;
+			case SIf(_, thenBody, elseBody, _):
+				stmtsHaveDirectReturn(thenBody) || (elseBody != null && stmtsHaveDirectReturn(elseBody));
+			case SWhile(_, body, _) | SDoWhile(body, _, _) | SBlock(body, _):
+				stmtsHaveDirectReturn(body);
+			case SSwitch(_, cases, defaultBody, _):
+				var found = defaultBody != null && stmtsHaveDirectReturn(defaultBody);
+				if (!found) {
+					for (c in cases) {
+						if (stmtsHaveDirectReturn(c.body)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+				stmtsHaveDirectReturn(tryBody) || stmtsHaveDirectReturn(catchBody) || (finallyBody != null && stmtsHaveDirectReturn(finallyBody));
+			case _: false;
 		};
 	}
 

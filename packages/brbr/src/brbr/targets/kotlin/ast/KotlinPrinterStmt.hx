@@ -7,6 +7,8 @@ import brbr.targets.kotlin.ast.KotlinPrinterExpr;
 import brbr.targets.kotlin.ast.KotlinPrinterType;
 
 class KotlinPrinterStmt {
+	public static var activeReturnLabel:Null<String> = null;
+
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
 		for (s in stmts) {
 			printStmt(w, s);
@@ -134,10 +136,11 @@ class KotlinPrinterStmt {
 				}
 				w.writeln("}");
 			case SReturn(value, _):
+				var kw = activeReturnLabel != null ? ("return@" + activeReturnLabel) : "return";
 				if (value != null) {
-					w.writeln("return " + KotlinPrinterExpr.printExprRoot(value));
+					w.writeln(kw + " " + KotlinPrinterExpr.printExprRoot(value));
 				} else {
-					w.writeln("return");
+					w.writeln(kw);
 				}
 			case SThrow(value, _):
 				w.writeln("throw " + KotlinPrinterExpr.printExprRoot(value));
