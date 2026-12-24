@@ -382,23 +382,28 @@ class PipelineExpandPass {
 
 	function expandAssociate(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
 		var src = freshVar("_pipe_src", arr.ty, false, span);
-		var out = freshVar("_pipe_map", resTy, false, span);
+		var builderTy = sortedMapBuilderType(resTy);
+		var useBuilder = builderTy != null;
+		var outTy = useBuilder ? builderTy : resTy;
+		var out = freshVar("_pipe_map", outTy, true, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
 		var item = freshVar("_pipe_item", elemTy, false, span);
 		var key = freshVar("_pipe_key", body.ty, false, span);
 		var keyInit = substituteLocal(body, p.id, mkLocal(item, span));
-		var setStmt = mkMethodCall(mkLocal(out, span), "set", [mkLocal(key, span), mkLocal(item, span)], TVoid, span);
+		var setStmt = mkMethodCall(mkLocal(out, span), useBuilder ? "put" : "set", [mkLocal(key, span), mkLocal(item, span)], TVoid, span);
 		var loopBody = mkBlock([
 			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
 			mkVarDecl(key, keyInit, span),
 			setStmt
 		], TVoid, span);
 		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		var mapInit = useBuilder ? mkMapBuilderInit(builderTy, span) : mkMapInit(resTy, span);
+		var resultExpr = useBuilder ? mkMethodCall(mkLocal(out, span), "build", [], resTy, span) : mkLocal(out, span);
 		return mkBlock([
 			mkVarDecl(src, arr, span),
-			mkVarDecl(out, mkMapInit(resTy, span), span),
+			mkVarDecl(out, mapInit, span),
 			loop,
-			mkLocal(out, span)
+			resultExpr
 		], resTy, span);
 	}
 
@@ -465,7 +470,10 @@ class PipelineExpandPass {
 
 	function expandGroupBy(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
 		var src = freshVar("_pipe_src", arr.ty, false, span);
-		var out = freshVar("_pipe_groups", resTy, false, span);
+		var builderTy = sortedMapBuilderType(resTy);
+		var useBuilder = builderTy != null;
+		var outTy = useBuilder ? builderTy : resTy;
+		var out = freshVar("_pipe_groups", outTy, true, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
 		var item = freshVar("_pipe_item", elemTy, false, span);
 		var pairBody = extractKeyValuePair(body);
@@ -474,28 +482,34 @@ class PipelineExpandPass {
 		var valTy = rawValExpr != null ? rawValExpr.ty : elemTy;
 		var key = freshVar("_pipe_key", rawKeyExpr.ty, false, span);
 		var bucketTy = TClass("Array", [valTy]);
-		var bucket = freshVar("_pipe_bucket", TNull(bucketTy), true, span);
+		var bucket = freshVar("_pipe_bucket", TNull(bucketTy), false, span);
+		var nextBucket = freshVar("_pipe_next", bucketTy, true, span);
 		var keyInit = substituteLocal(rawKeyExpr, p.id, mkLocal(item, span));
 		var pushVal = rawValExpr != null ? substituteLocal(rawValExpr, p.id, mkLocal(item, span)) : mkLocal(item, span);
-		var isMissing = mkExpr(EBinOp(BOEq, mkLocal(bucket, span), mkExpr(EConst(ICNull), TNull(bucketTy), span)), TBool, span);
-		var initBucket = mkBlock([
-			mkAssign(mkLocal(bucket, span), mkExpr(EArrayDecl([]), bucketTy, span), span),
-			mkMethodCall(mkLocal(out, span), "set", [mkLocal(key, span), mkLocal(bucket, span)], TVoid, span)
-		], TVoid, span);
-		var pushStmt = mkMethodCall(mkLocal(bucket, span), "push", [pushVal], TVoid, span);
+		var isPresent = mkExpr(EBinOp(BONotEq, mkLocal(bucket, span), mkExpr(EConst(ICNull), TNull(bucketTy), span)), TBool, span);
+		var unwrapBucket = mkExpr(
+			EIf(isPresent, mkExpr(ELocal(bucket), bucketTy, span), mkExpr(EArrayDecl([]), bucketTy, span)),
+			bucketTy,
+			span
+		);
+		var pushStmt = mkMethodCall(mkLocal(nextBucket, span), "push", [pushVal], TVoid, span);
+		var putStmt = mkMethodCall(mkLocal(out, span), useBuilder ? "put" : "set", [mkLocal(key, span), mkLocal(nextBucket, span)], TVoid, span);
 		var loopBody = mkBlock([
 			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
 			mkVarDecl(key, keyInit, span),
 			mkVarDecl(bucket, mkMethodCall(mkLocal(out, span), "get", [mkLocal(key, span)], TNull(bucketTy), span), span),
-			mkExpr(EIf(isMissing, initBucket, null), TVoid, span),
-			pushStmt
+			mkVarDecl(nextBucket, unwrapBucket, span),
+			pushStmt,
+			putStmt
 		], TVoid, span);
 		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+		var mapInit = useBuilder ? mkMapBuilderInit(builderTy, span) : mkMapInit(resTy, span);
+		var resultExpr = useBuilder ? mkMethodCall(mkLocal(out, span), "build", [], resTy, span) : mkLocal(out, span);
 		return mkBlock([
 			mkVarDecl(src, arr, span),
-			mkVarDecl(out, mkMapInit(resTy, span), span),
+			mkVarDecl(out, mapInit, span),
 			loop,
-			mkLocal(out, span)
+			resultExpr
 		], resTy, span);
 	}
 
@@ -531,6 +545,19 @@ class PipelineExpandPass {
 				keyExpr != null && valExpr != null ? {keyExpr: keyExpr, valExpr: valExpr} : null;
 			case _: null;
 		};
+	}
+
+	static function sortedMapBuilderType(resTy:IrType):Null<IrType> {
+		return switch (resTy) {
+			case TClass("std.SortedMap" | "runtime.SortedMapTable", params):
+				TClass("std.SortedMapBuilder", params);
+			case _: null;
+		};
+	}
+
+	static function mkMapBuilderInit(builderTy:IrType, span:IrSpan):IrExpr {
+		var target = mkExpr(ETypeExpr("std.SortedMap"), TTypeRef(TClass("std.SortedMap", [])), span);
+		return mkExpr(ECall(mkExpr(EField(target, "builder", true), TFn([], builderTy), span), []), builderTy, span);
 	}
 
 	static function mkMapInit(resTy:IrType, span:IrSpan):IrExpr {

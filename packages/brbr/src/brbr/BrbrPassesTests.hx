@@ -232,13 +232,36 @@ class BrbrPassesTests {
 			declOrder: 5,
 			span: span(7)
 		};
+		var mapBuilderDecl:IrClassDecl = {
+			typeId: 100,
+			fullName: "std.SortedMapBuilder",
+			pack: ["std"],
+			name: "SortedMapBuilder",
+			meta: [],
+			metaFlags: DeclMetaFlags.EXTERN,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.CAP_EXTERN,
+			classKind: CKNormal,
+			typeParams: [
+				{name: "K", ownerId: 100, constraints: []},
+				{name: "V", ownerId: 100, constraints: []}
+			],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 100,
+			span: span(8)
+		};
 		return [
 			IDClass(arrayDecl),
 			IDClass(typeClassDecl),
 			IDEnum(colorEnum),
 			IDEnum(payloadEnum),
 			IDEnum(resultEnum),
-			IDClass(mapDecl)
+			IDClass(mapDecl),
+			IDClass(mapBuilderDecl)
 		];
 	}
 
@@ -793,31 +816,90 @@ class BrbrPassesTests {
 							k = k + 1;
 						}
 						assert(allBlocks, "PipelineExpandPass lowered every op into a structured EBlock loop");
-						var checkMapInit = function(blockExpr:IrExpr, label:String) {
+						var checkMapBuilderInit = function(blockExpr:IrExpr, label:String) {
 							switch (blockExpr.kind) {
-								case EBlock(bStmts) if (bStmts.length >= 2):
-									switch (bStmts[1].kind) {
-										case EVar(_, init) if (init != null):
+								case EBlock(bStmts) if (bStmts.length >= 4):
+									var initOk = switch (bStmts[1].kind) {
+										case EVar(v, init) if (init != null && v.isMutable):
 											switch (init.kind) {
-												case EMeta(m, inner) if (m.name == ":mapInit"):
-													switch (inner.kind) {
-														case ENew("std.SortedMap", _, _):
-															assert(true, label);
-														case _:
-															assert(false, label + " (expected ENew std.SortedMap)");
+												case ECall(callee, []):
+													switch (callee.kind) {
+														case EField(target, "builder", true):
+															switch (target.kind) {
+																case ETypeExpr("std.SortedMap"): true;
+																case _: false;
+															}
+														case _: false;
 													}
-												case _:
-													assert(false, label + " (expected EMeta :mapInit)");
+												case _: false;
 											}
-										case _:
-											assert(false, label + " (expected EVar init)");
-									}
+										case _: false;
+									};
+									var buildOk = switch (bStmts[bStmts.length - 1].kind) {
+										case ECall(callee, []):
+											switch (callee.kind) {
+												case EField(_, "build", false): true;
+												case _: false;
+											}
+										case _: false;
+									};
+									assert(initOk && buildOk, label);
 								case _:
 									assert(false, label + " (expected EBlock)");
 							}
 						};
-						checkMapInit(outStmts[9], "PipelineExpandPass associate uses EMeta(:mapInit, ENew(std.SortedMap))");
-						checkMapInit(outStmts[11], "PipelineExpandPass groupBy uses EMeta(:mapInit, ENew(std.SortedMap))");
+						checkMapBuilderInit(outStmts[9], "PipelineExpandPass associate uses mutable SortedMap.builder() and build()");
+						checkMapBuilderInit(outStmts[11], "PipelineExpandPass groupBy uses mutable SortedMap.builder() and build()");
+						// Regression check: groupBy must unwrap nullable _pipe_bucket into non-null mutable _pipe_next,
+						// push onto _pipe_next, and write back with builder.put(...).
+						switch (outStmts[11].kind) {
+							case EBlock(gStmts) if (gStmts.length >= 4):
+								switch (gStmts[2].kind) {
+									case ERangeFor(_, _, _, loopBody):
+										switch (loopBody.kind) {
+											case EBlock(lStmts) if (lStmts.length == 6):
+												var unwrapOk = switch (lStmts[3].kind) {
+													case EVar(nv, init) if (nv.name == "_pipe_next" && nv.isMutable && init != null):
+														switch (init.kind) {
+															case EIf(cond, thenE, elseE) if (elseE != null):
+																switch ([cond.kind, thenE.kind, elseE.kind]) {
+																	case [EBinOp(BONotEq, _, _), ELocal(_), EArrayDecl([])]: true;
+																	case _: false;
+																}
+															case _: false;
+														}
+													case _: false;
+												};
+												var pushOk = switch (lStmts[4].kind) {
+													case ECall(callee, _):
+														switch (callee.kind) {
+															case EField(t, "push", false):
+																switch (t.kind) {
+																	case ELocal(tv) if (tv.name == "_pipe_next"): true;
+																	case _: false;
+																}
+															case _: false;
+														}
+													case _: false;
+												};
+												var putOk = switch (lStmts[5].kind) {
+													case ECall(callee, args) if (args.length == 2):
+														switch (callee.kind) {
+															case EField(_, "put", false): true;
+															case _: false;
+														}
+													case _: false;
+												};
+												assert(unwrapOk && pushOk && putOk, "PipelineExpandPass groupBy unwraps _pipe_bucket to _pipe_next, pushes, and calls put()");
+											case _:
+												assert(false, "PipelineExpandPass groupBy loop body shape");
+										}
+									case _:
+										assert(false, "PipelineExpandPass groupBy expected ERangeFor");
+								}
+							case _:
+								assert(false, "PipelineExpandPass groupBy expected EBlock");
+						}
 					case _: assert(false, "expected EBlock");
 				}
 			case _:
