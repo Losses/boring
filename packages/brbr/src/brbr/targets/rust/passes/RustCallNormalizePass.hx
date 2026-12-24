@@ -93,6 +93,16 @@ class RustCallNormalizePass {
 				for (m in sdecl.methods) {
 					methodSigs.set(sdecl.name + "." + m.name, sigOfParams(m.params));
 				}
+			case DEnum(edecl):
+				for (v in edecl.variants) {
+					if (v.fields.length > 0) {
+						var vfMap = new Map<String, TType<RustTyExt>>();
+						for (f in v.fields) {
+							vfMap.set(f.name, f.ty);
+						}
+						structFields.set(edecl.name + "::" + v.name, vfMap);
+					}
+				}
 			case DExt(RDAttr(_, inner)):
 				collectDecl(inner, staticSigs, methodSigs);
 			case DExt(RDImplBlock(typeName, _, methods, _)):
@@ -274,19 +284,34 @@ class RustCallNormalizePass {
 	static function extractOptionGuardIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
 		return switch (e.kind) {
 			case ECall(TCTMethod(recv, m), []) if (m == methodName):
-				var cur = recv;
-				while (true) {
-					switch (cur.kind) {
-						case EExt(REClone(inner)) | EExt(RERef(_, inner)): cur = inner;
-						case _: break;
-					}
-				}
-				switch (cur.kind) {
+				switch (unwrapCloneRef(recv).kind) {
 					case EIdent(n): n;
 					case _: null;
 				}
+			case EBinary(TBNotEq, l, r) if (methodName == "is_some"):
+				var rNull = switch (r.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
+				var lNull = switch (l.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
+				if (rNull) switch (unwrapCloneRef(l).kind) { case EIdent(n): n; case _: null; }
+				else if (lNull) switch (unwrapCloneRef(r).kind) { case EIdent(n): n; case _: null; }
+				else null;
+			case EBinary(TBEq, l, r) if (methodName == "is_none"):
+				var rNull = switch (r.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
+				var lNull = switch (l.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
+				if (rNull) switch (unwrapCloneRef(l).kind) { case EIdent(n): n; case _: null; }
+				else if (lNull) switch (unwrapCloneRef(r).kind) { case EIdent(n): n; case _: null; }
+				else null;
 			case _: null;
 		};
+	}
+
+	static function collectOrDisjuncts(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		switch (e.kind) {
+			case EBinary(TBBoolOr, l, r):
+				collectOrDisjuncts(l, out);
+				collectOrDisjuncts(r, out);
+			case _:
+				out.push(e);
+		}
 	}
 
 	static function collectIsNoneOrChain(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Bool {
@@ -370,6 +395,28 @@ class RustCallNormalizePass {
 						}
 						continue;
 					}
+					var orParts:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					collectOrDisjuncts(c, orParts);
+					if (orParts.length > 1) {
+						var hasNoneGuard = false;
+						for (op in orParts) {
+							if (extractOptionGuardIdent(op, "is_none") != null) { hasNoneGuard = true; break; }
+						}
+						if (hasNoneGuard) {
+							var rTb = rewriteStmts(tb, staticSigs, methodSigs);
+							for (op in orParts) {
+								var gn = extractOptionGuardIdent(op, "is_none");
+								if (gn != null) {
+									var initExpr = CoreAst.mkExpr(EIdent(gn), null, sp);
+									out.push(SExt(RSLetElse(PEnum("Option", "Some", [PBind(gn, false)]), initExpr, rTb)));
+									markNarrowed(gn);
+								} else {
+									out.push(rewriteStmt(SIf(op, tb, null, sp), staticSigs, methodSigs));
+								}
+							}
+							continue;
+						}
+					}
 				case _:
 			}
 			var rs = rewriteStmt(s, staticSigs, methodSigs);
@@ -392,10 +439,7 @@ class RustCallNormalizePass {
 			case SLocal(n, ty, m, init, sp):
 				var rInit = init == null ? null : rewriteExpr(init, staticSigs, methodSigs);
 				var effTy = ty;
-				var isInitNull = rInit != null && switch (rInit.kind) {
-					case ELit(TLNull) | EIdent("None"): true;
-					case _: false;
-				};
+				var isInitNull = rInit != null && exprReturnsNone(rInit);
 				if (isInitNull && effTy != null) {
 					switch (effTy) {
 						case TTyNullable(_):
@@ -407,7 +451,12 @@ class RustCallNormalizePass {
 						case TTyFloat(_, _) | TTyArray(_, _):
 							rInit = coerceValueToTarget(rInit, effTy);
 						case TTyNullable(optInner):
-							if (!isAlreadyOptionExpr(rInit)) {
+							var initRoot = extractRootIdent(rInit);
+							var isNarrowedInit = (m == TMLet || m == TMConst) && initRoot != null && (narrowedLocals.exists(initRoot) || StringTools.startsWith(initRoot, "__opt_"));
+							if (isNarrowedInit) {
+								effTy = optInner;
+								markNarrowed(n);
+							} else if (!isAlreadyOptionExpr(rInit)) {
 								var unwrapped = switch (rInit.kind) {
 									case EExt(RERef(_, inner)): inner;
 									case _: rInit;
@@ -458,9 +507,7 @@ class RustCallNormalizePass {
 									guardExpr = arms[0].value;
 								case _:
 							}
-							var subjIdent:Null<String> = switch (subj.kind) {
-								case EExt(RERef(_, inner)):
-									switch (inner.kind) { case EIdent(sn): sn; case _: null; };
+							var subjIdent:Null<String> = switch (unwrapCloneRef(subj).kind) {
 								case EIdent(sn): sn;
 								case _: null;
 							};
@@ -584,6 +631,9 @@ class RustCallNormalizePass {
 			case SReturn(v, sp):
 				var rv = v == null ? null : rewriteExpr(v, staticSigs, methodSigs);
 				if (rv != null && currentRetTy != null) {
+					if (!unwrapRefType(currentRetTy).isRef && localTypes.exists("self") && unwrapRefType(localTypes.get("self")).isRef) {
+						rv = cloneSelfInReturnExpr(rv, currentRetTy);
+					}
 					switch (currentRetTy) {
 						case TTyFloat(_, _) | TTyArray(_, _):
 							rv = coerceValueToTarget(rv, currentRetTy);
@@ -842,6 +892,17 @@ class RustCallNormalizePass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (targetTy) {
 			case TTyArray(elemTy, isArc):
+				switch (a.kind) {
+					case ECond(c, t, f):
+						var rt = coerceValueToTarget(t, targetTy);
+						var rf = coerceValueToTarget(f, targetTy);
+						return (rt != t || rf != f) ? CoreAst.mkExpr(ECond(c, rt, rf), targetTy, a.span) : a;
+					case EExt(REIfExpr(c, t, f)):
+						var rt = coerceValueToTarget(t, targetTy);
+						var rf = coerceValueToTarget(f, targetTy);
+						return (rt != t || rf != f) ? CoreAst.mkExpr(EExt(REIfExpr(c, rt, rf)), targetTy, a.span) : a;
+					case _:
+				}
 				var coercedArr = switch (a.kind) {
 					case EExt(REVecMacro(elems)):
 						var ce:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -1038,6 +1099,9 @@ class RustCallNormalizePass {
 					};
 					if (u.isRef && !alreadyRef && !isNullish) {
 						a = CoreAst.mkExpr(EExt(RERef(u.isMut, coerced)), ps.ty, a.span);
+					} else if (!u.isRef && alreadyRef && switch (u.inner) { case TTyScalar(TSString): true; case _: false; }) {
+						var refInner = switch (coerced.kind) { case EExt(RERef(_, inner)): inner; case _: coerced; };
+						a = CoreAst.mkExpr(EExt(REClone(refInner)), u.inner, a.span);
 					} else if (coerced != a) {
 						a = u.isRef ? CoreAst.mkExpr(EExt(RERef(u.isMut, coerced)), ps.ty, a.span) : coerced;
 					}
@@ -1169,6 +1233,16 @@ class RustCallNormalizePass {
 						if (rn != null && !methodSigs.exists(rn + "." + fn) && staticSigs.exists(rn + "::" + fn)) {
 							rTarget = TCTStaticMethod(rn, fn);
 							staticSigs.get(rn + "::" + fn);
+						} else if (rn != null && !methodSigs.exists(rn + "." + fn) && structFields.exists(rn) && structFields.get(rn).exists(fn)) {
+							var fTy = structFields.get(rn).get(fn);
+							var fieldExpr = CoreAst.mkExpr(EField(recv, fn), fTy, recv.span);
+							var isRefCell = fTy != null && switch (unwrapRefType(fTy).inner) {
+								case TTyExt(RTRcRefCell(_)): true;
+								case _: false;
+							};
+							var callee = isRefCell ? CoreAst.mkExpr(EExt(REBorrowCall(fieldExpr, true)), null, recv.span) : fieldExpr;
+							rTarget = TCTClosure(callee);
+							null;
 						} else {
 							rn != null ? methodSigs.get(rn + "." + fn) : null;
 						}
@@ -1198,14 +1272,69 @@ class RustCallNormalizePass {
 						if (!a1Ref) {
 							normArgs[1] = CoreAst.mkExpr(EExt(RERef(false, a1)), a1.ty, a1.span);
 						}
+					case TCTMethod(_, "has") if (sig == null && normArgs.length == 1):
+						var a0 = normArgs[0];
+						var a0Ref = switch (a0.kind) {
+							case EExt(RERef(_, _)): true;
+							case _: a0.ty != null && unwrapRefType(a0.ty).isRef;
+						};
+						if (!a0Ref) {
+							normArgs[0] = CoreAst.mkExpr(EExt(RERef(false, a0)), a0.ty, a0.span);
+						}
+					case TCTStaticMethod(cls, "array_index_of") if (StringTools.endsWith(cls, "boring_rt") && normArgs.length >= 1):
+						var a0 = normArgs[0];
+						var a0Ref = switch (a0.kind) { case EExt(RERef(_, _)): true; case _: a0.ty != null && unwrapRefType(a0.ty).isRef; };
+						if (!a0Ref) {
+							normArgs[0] = CoreAst.mkExpr(EExt(RERef(false, a0)), a0.ty, a0.span);
+						}
+					case TCTStaticMethod(cls, _) if (StringTools.endsWith(cls, "UString") && normArgs.length >= 1):
+						var a0 = normArgs[0];
+						var a0IsStr = a0.ty != null && switch (unwrapRefType(a0.ty).inner) {
+							case TTyScalar(TSString): true;
+							case _: false;
+						};
+						if (!a0IsStr) {
+							a0IsStr = switch (a0.kind) {
+								case ELit(TLString(_)): true;
+								case EIdent(id) if (localTypes.exists(id)):
+									switch (unwrapRefType(localTypes.get(id)).inner) {
+										case TTyScalar(TSString): true;
+										case _: false;
+									}
+								case EExt(REClone(inner)) | EExt(RERef(_, inner)):
+									inner.ty != null && switch (unwrapRefType(inner.ty).inner) {
+										case TTyScalar(TSString): true;
+										case _: false;
+									}
+								case _: false;
+							};
+						}
+						if (a0IsStr) {
+							var src = switch (a0.kind) { case EExt(REClone(inner)): inner; case _: a0; };
+							var srcRef = switch (src.kind) {
+								case EExt(RERef(_, _)): src;
+								case _: CoreAst.mkExpr(EExt(RERef(false, src)), src.ty, a0.span);
+							};
+							var ustr = CoreAst.mkExpr(
+								EExt(REPathCall(["crate", "runtime", "u_string", "UString", "from_str_utf16"], [srcRef])),
+								null,
+								a0.span
+							);
+							normArgs[0] = CoreAst.mkExpr(EExt(RERef(false, ustr)), null, a0.span);
+						}
 					case TCTStaticMethod(cls, "equals_float") if ((cls == "Test" || StringTools.endsWith(cls, "::Test")) && normArgs.length >= 2):
+						var coerceCount = normArgs.length >= 4 ? 3 : normArgs.length;
+						if (normArgs.length == 4) {
+							rTarget = TCTStaticMethod(cls, "equals_float_msg");
+						}
 						var fTy:Null<TType<RustTyExt>> = null;
-						for (na in normArgs) {
+						for (i in 0...coerceCount) {
+							var na = normArgs[i];
 							if (na.ty != null) switch (na.ty) { case TTyFloat(_, _): fTy = na.ty; case _: }
 							if (fTy != null) break;
 						}
 						if (fTy != null) {
-							for (i in 0...normArgs.length) {
+							for (i in 0...coerceCount) {
 								normArgs[i] = coerceValueToTarget(normArgs[i], fTy);
 							}
 						}
@@ -1236,7 +1365,7 @@ class RustCallNormalizePass {
 				var guardName:Null<String> = null;
 				for (i in 0...parts.length) {
 					var gn = extractOptionGuardIdent(parts[i], "is_some");
-					if (gn != null) {
+					if (gn != null && !narrowedLocals.exists(gn)) {
 						guardIdx = i;
 						guardName = gn;
 						break;
@@ -1248,17 +1377,18 @@ class RustCallNormalizePass {
 					narrowedLocals = copyMapBool(narrowedLocals);
 					localTypes = copyMapTy(localTypes);
 					markNarrowed(guardName);
-					var rhs = rewriteExpr(parts[guardIdx + 1], staticSigs, methodSigs);
+					var rhsExpr = parts[guardIdx + 1];
 					for (i in (guardIdx + 2)...parts.length) {
-						rhs = CoreAst.mkExpr(
-							EBinary(TBBoolAnd, rhs, rewriteExpr(parts[i], staticSigs, methodSigs)),
+						rhsExpr = CoreAst.mkExpr(
+							EBinary(TBBoolAnd, rhsExpr, parts[i]),
 							CoreAst.scalarType(TSBool),
 							sp
 						);
 					}
+					var rhs = rewriteExpr(rhsExpr, staticSigs, methodSigs);
 					narrowedLocals = prevN;
 					localTypes = prevL;
-					var refExpr = CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent(guardName), null, sp))), null, sp);
+					var refExpr = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(guardName), null, sp))), null, sp);
 					var falseExpr = CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.scalarType(TSBool), sp);
 					var guarded = CoreAst.mkExpr(EExt(REMatchArm(refExpr, [
 						{pat: PEnum("Option", "Some", [PBind(guardName, false)]), guard: null, value: rhs},
@@ -1282,6 +1412,26 @@ class RustCallNormalizePass {
 					var rr = rewriteExpr(r, staticSigs, methodSigs);
 					EBinary(TBBoolAnd, rl, rr);
 				}
+			case EBinary(TBBoolOr, l, r):
+				var noneGuard = extractOptionGuardIdent(l, "is_none");
+				if (noneGuard != null && !narrowedLocals.exists(noneGuard)) {
+					var prevN = narrowedLocals;
+					var prevL = localTypes;
+					narrowedLocals = copyMapBool(narrowedLocals);
+					localTypes = copyMapTy(localTypes);
+					markNarrowed(noneGuard);
+					var rr = rewriteExpr(r, staticSigs, methodSigs);
+					narrowedLocals = prevN;
+					localTypes = prevL;
+					var refExpr = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(noneGuard), null, sp))), null, sp);
+					var trueExpr = CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.scalarType(TSBool), sp);
+					EExt(REMatchArm(refExpr, [
+						{pat: PEnum("Option", "Some", [PBind(noneGuard, false)]), guard: null, value: rr},
+						{pat: PWildcard, guard: null, value: trueExpr}
+					]));
+				} else {
+					EBinary(TBBoolOr, rewriteExpr(l, staticSigs, methodSigs), rewriteExpr(r, staticSigs, methodSigs));
+				}
 			case EBinary(op, l, r):
 				var rl = rewriteExpr(l, staticSigs, methodSigs);
 				var rr = rewriteExpr(r, staticSigs, methodSigs);
@@ -1298,6 +1448,23 @@ class RustCallNormalizePass {
 					var rRef = switch (rr.kind) { case EExt(RERef(_, _)): true; case _: rTy != null && unwrapRefType(rTy).isRef; };
 					var rIsNull = switch (rr.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
 					var lIsNull = switch (rl.kind) { case ELit(TLNull) | EIdent("None"): true; case _: false; };
+					var lOptInner = lTy == null ? null : switch (unwrapRefType(lTy).inner) { case TTyNullable(i): i; case _: null; };
+					var rOptInner = rTy == null ? null : switch (unwrapRefType(rTy).inner) { case TTyNullable(i): i; case _: null; };
+					var lIsScalarInt = lOptInner != null && switch (lOptInner) { case TTyScalar(TSInt32 | TSInt64) | TTyFloat(_, _): true; case _: false; };
+					var rIsScalarInt = rOptInner != null && switch (rOptInner) { case TTyScalar(TSInt32 | TSInt64) | TTyFloat(_, _): true; case _: false; };
+					var lIsOpt = lOptInner != null || isAlreadyOptionExpr(rl);
+					var rIsOpt = rOptInner != null || isAlreadyOptionExpr(rr);
+					if (lOptInner != null && !lIsScalarInt && !rIsOpt && !rIsNull) {
+						var unwrappedR = switch (rr.kind) { case EExt(RERef(_, inner)): inner; case _: rr; };
+						var coercedR = coerceValueToTarget(unwrappedR, lOptInner);
+						rr = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coercedR]), lTy, rr.span);
+						rRef = false;
+					} else if (rOptInner != null && !rIsScalarInt && !lIsOpt && !lIsNull) {
+						var unwrappedL = switch (rl.kind) { case EExt(RERef(_, inner)): inner; case _: rl; };
+						var coercedL = coerceValueToTarget(unwrappedL, rOptInner);
+						rl = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coercedL]), rTy, rl.span);
+						lRef = false;
+					}
 					if (lRef && !rRef && !rIsNull && !lIsNull) {
 						rr = CoreAst.mkExpr(EExt(RERef(false, rr)), lTy, rr.span);
 					} else if (rRef && !lRef && !rIsNull && !lIsNull) {
@@ -1311,13 +1478,18 @@ class RustCallNormalizePass {
 				ECast(rewriteExpr(x, staticSigs, methodSigs), ty, k);
 			case ECond(c, t, f):
 				var rc = rewriteExpr(c, staticSigs, methodSigs);
-				var rt = rewriteExpr(t, staticSigs, methodSigs);
-				var rf = rewriteExpr(f, staticSigs, methodSigs);
-				var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
-				var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
-				if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
-				else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
-				ECond(rc, rt, rf);
+				var narrowedCond = tryRewriteOptionIfExpr(rc, t, f, e.ty, sp, staticSigs, methodSigs);
+				if (narrowedCond != null) {
+					narrowedCond.kind;
+				} else {
+					var rt = rewriteExpr(t, staticSigs, methodSigs);
+					var rf = rewriteExpr(f, staticSigs, methodSigs);
+					var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
+					var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
+					if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
+					else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
+					ECond(rc, rt, rf);
+				}
 			case EField(r, n):
 				var rr = rewriteExpr(r, staticSigs, methodSigs);
 				var clsName:Null<String> = rr.ty == null ? null : switch (unwrapRefType(rr.ty).inner) {
@@ -1368,6 +1540,14 @@ class RustCallNormalizePass {
 					case REPathCall(segs, pArgs):
 						var rp:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (a in pArgs) rp.push(rewriteExpr(a, staticSigs, methodSigs));
+						if (segs.length >= 2 && segs[segs.length - 1] == "array_index_of" && rp.length >= 1) {
+							var a0 = rp[0];
+							var a0Ref = switch (a0.kind) { case EExt(RERef(_, _)): true; case _: a0.ty != null && unwrapRefType(a0.ty).isRef; };
+							if (!a0Ref) {
+								var src = switch (a0.kind) { case EExt(REClone(inner)): inner; case _: a0; };
+								rp[0] = CoreAst.mkExpr(EExt(RERef(false, src)), src.ty, a0.span);
+							}
+						}
 						REPathCall(segs, rp);
 					case REStructLit(n, fields, spread):
 						var sKey = n == "Self" && currentStructName != null ? currentStructName : n;
@@ -1447,13 +1627,21 @@ class RustCallNormalizePass {
 						REMatchArm(rewriteExpr(subj, staticSigs, methodSigs), ra);
 					case REIfExpr(c, t, f):
 						var rc = rewriteExpr(c, staticSigs, methodSigs);
-						var rt = rewriteExpr(t, staticSigs, methodSigs);
-						var rf = rewriteExpr(f, staticSigs, methodSigs);
-						var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
-						var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
-						if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
-						else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
-						REIfExpr(rc, rt, rf);
+						var narrowedIf = tryRewriteOptionIfExpr(rc, t, f, e.ty, sp, staticSigs, methodSigs);
+						if (narrowedIf != null) {
+							switch (narrowedIf.kind) {
+								case EExt(ext): ext;
+								case _: REIfExpr(rc, rewriteExpr(t, staticSigs, methodSigs), rewriteExpr(f, staticSigs, methodSigs));
+							}
+						} else {
+							var rt = rewriteExpr(t, staticSigs, methodSigs);
+							var rf = rewriteExpr(f, staticSigs, methodSigs);
+							var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
+							var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
+							if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
+							else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
+							REIfExpr(rc, rt, rf);
+						}
 					case REVecMacro(elems):
 						var re:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (el in elems) re.push(rewriteExpr(el, staticSigs, methodSigs));
@@ -1685,6 +1873,175 @@ class RustCallNormalizePass {
 		return {kind: kind, ty: e.ty, span: e.span};
 	}
 
+	static function cloneSelfInReturnExpr(
+		rv:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		retTy:TType<RustTyExt>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (rv.kind) {
+			case EIdent("self"):
+				CoreAst.mkExpr(EExt(REClone(rv)), retTy, rv.span);
+			case ECond(c, t, f):
+				var ct = cloneSelfInReturnExpr(t, retTy);
+				var cf = cloneSelfInReturnExpr(f, retTy);
+				(ct != t || cf != f) ? CoreAst.mkExpr(ECond(c, ct, cf), retTy, rv.span) : rv;
+			case EExt(REIfExpr(c, t, f)):
+				var ct = cloneSelfInReturnExpr(t, retTy);
+				var cf = cloneSelfInReturnExpr(f, retTy);
+				(ct != t || cf != f) ? CoreAst.mkExpr(EExt(REIfExpr(c, ct, cf)), retTy, rv.span) : rv;
+			case _: rv;
+		};
+	}
+
+	static function exprReturnsNone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull) | EIdent("None"): true;
+			case ECond(_, t, f) | EExt(REIfExpr(_, t, f)): exprReturnsNone(t) || exprReturnsNone(f);
+			case EExt(REMatchArm(_, arms)):
+				for (a in arms) if (exprReturnsNone(a.value)) return true;
+				false;
+			case EExt(REStructEnumMatch(_, arms)):
+				for (a in arms) if (exprReturnsNone(a.value)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	static function unwrapCloneRef(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EExt(REClone(inner)) | EExt(RERef(_, inner)): cur = inner;
+				case _: break;
+			}
+		}
+		return cur;
+	}
+
+	static function tryRewriteOptionIfExpr(
+		rc:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		t:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		f:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		outTy:Null<TType<RustTyExt>>,
+		sp:bir.IrAst.IrSpan,
+		staticSigs:Map<String, Array<ParamSig>>,
+		methodSigs:Map<String, Array<ParamSig>>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		switch (rc.kind) {
+			case ECall(TCTMethod(recv, "is_none"), []):
+				var cur = unwrapCloneRef(recv);
+				switch (cur.kind) {
+					case EField(obj, fieldName):
+						var objName = extractRootIdent(obj);
+						if (objName != null) {
+							var useBind = "__opt_" + fieldName;
+							var adjF = substFieldInExpr(f, objName, fieldName, useBind);
+							var prevN = narrowedLocals;
+							var prevL = localTypes;
+							narrowedLocals = copyMapBool(narrowedLocals);
+							localTypes = copyMapTy(localTypes);
+							narrowedLocals.set(useBind, true);
+							var rf = rewriteExpr(adjF, staticSigs, methodSigs);
+							narrowedLocals = prevN;
+							localTypes = prevL;
+							var rt = rewriteExpr(t, staticSigs, methodSigs);
+							var subjClone = CoreAst.mkExpr(EExt(REClone(cur)), null, sp);
+							return CoreAst.mkExpr(EExt(REMatchArm(subjClone, [
+								{pat: PEnum("Option", "Some", [PBind(useBind, false)]), guard: null, value: rf},
+								{pat: PWildcard, guard: null, value: rt}
+							])), outTy, sp);
+						}
+					case EIdent(identName) if (!narrowedLocals.exists(identName)):
+						var prevN = narrowedLocals;
+						var prevL = localTypes;
+						narrowedLocals = copyMapBool(narrowedLocals);
+						localTypes = copyMapTy(localTypes);
+						markNarrowed(identName);
+						var rf = rewriteExpr(f, staticSigs, methodSigs);
+						narrowedLocals = prevN;
+						localTypes = prevL;
+						var rt = rewriteExpr(t, staticSigs, methodSigs);
+						var refExpr = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(identName), null, sp))), null, sp);
+						return CoreAst.mkExpr(EExt(REMatchArm(refExpr, [
+							{pat: PEnum("Option", "Some", [PBind(identName, false)]), guard: null, value: rf},
+							{pat: PWildcard, guard: null, value: rt}
+						])), outTy, sp);
+					case _:
+				}
+			case ECall(TCTMethod(recv, "is_some"), []):
+				var cur = unwrapCloneRef(recv);
+				switch (cur.kind) {
+					case EField(obj, fieldName):
+						var objName = extractRootIdent(obj);
+						if (objName != null) {
+							var useBind = "__opt_" + fieldName;
+							var adjT = substFieldInExpr(t, objName, fieldName, useBind);
+							var prevN = narrowedLocals;
+							var prevL = localTypes;
+							narrowedLocals = copyMapBool(narrowedLocals);
+							localTypes = copyMapTy(localTypes);
+							narrowedLocals.set(useBind, true);
+							var rt = rewriteExpr(adjT, staticSigs, methodSigs);
+							narrowedLocals = prevN;
+							localTypes = prevL;
+							var rf = rewriteExpr(f, staticSigs, methodSigs);
+							var subjClone = CoreAst.mkExpr(EExt(REClone(cur)), null, sp);
+							return CoreAst.mkExpr(EExt(REMatchArm(subjClone, [
+								{pat: PEnum("Option", "Some", [PBind(useBind, false)]), guard: null, value: rt},
+								{pat: PWildcard, guard: null, value: rf}
+							])), outTy, sp);
+						}
+					case EIdent(identName) if (!narrowedLocals.exists(identName)):
+						var prevN = narrowedLocals;
+						var prevL = localTypes;
+						narrowedLocals = copyMapBool(narrowedLocals);
+						localTypes = copyMapTy(localTypes);
+						markNarrowed(identName);
+						var rt = rewriteExpr(t, staticSigs, methodSigs);
+						narrowedLocals = prevN;
+						localTypes = prevL;
+						var rf = rewriteExpr(f, staticSigs, methodSigs);
+						var refExpr = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(identName), null, sp))), null, sp);
+						return CoreAst.mkExpr(EExt(REMatchArm(refExpr, [
+							{pat: PEnum("Option", "Some", [PBind(identName, false)]), guard: null, value: rt},
+							{pat: PWildcard, guard: null, value: rf}
+						])), outTy, sp);
+					case _:
+				}
+			case EExt(REMatchArm(subj, arms)) if (arms.length == 2):
+				var someBind:Null<String> = null;
+				var guardExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+				switch ([arms[0].pat, arms[1].pat, arms[1].value.kind]) {
+					case [PEnum("Option", "Some", [PBind(bn, _)]), PWildcard, ELit(TLBool(false))]:
+						someBind = bn;
+						guardExpr = arms[0].value;
+					case _:
+				}
+				var subjIdent:Null<String> = switch (unwrapCloneRef(subj).kind) {
+					case EIdent(sn): sn;
+					case _: null;
+				};
+				if (someBind != null && guardExpr != null && subjIdent != null) {
+					var prevN = narrowedLocals;
+					var prevL = localTypes;
+					narrowedLocals = copyMapBool(narrowedLocals);
+					localTypes = copyMapTy(localTypes);
+					markNarrowed(someBind);
+					var rt = rewriteExpr(t, staticSigs, methodSigs);
+					narrowedLocals = prevN;
+					localTypes = prevL;
+					var rf = rewriteExpr(f, staticSigs, methodSigs);
+					var innerIf = CoreAst.mkExpr(EExt(REIfExpr(guardExpr, rt, rf)), outTy, sp);
+					var refExpr = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(subjIdent), null, sp))), null, sp);
+					return CoreAst.mkExpr(EExt(REMatchArm(refExpr, [
+						{pat: PEnum("Option", "Some", [PBind(someBind, false)]), guard: null, value: innerIf},
+						{pat: PWildcard, guard: null, value: rf}
+					])), outTy, sp);
+				}
+			case _:
+		}
+		return null;
+	}
+
 	static function isFieldAccessMatch(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, objName:String, fieldName:String):Bool {
 		var cur = e;
 		while (true) {
@@ -1726,10 +2083,26 @@ class RustCallNormalizePass {
 				SExpr(substFieldInExpr(e, objName, fieldName, toName), sp);
 			case SIf(c, tb, eb, sp):
 				SIf(substFieldInExpr(c, objName, fieldName, toName), substFieldInStmts(tb, objName, fieldName, toName), eb == null ? null : substFieldInStmts(eb, objName, fieldName, toName), sp);
+			case SWhile(c, b, sp):
+				SWhile(substFieldInExpr(c, objName, fieldName, toName), substFieldInStmts(b, objName, fieldName, toName), sp);
+			case SForIter(itN, it, b, sp):
+				SForIter(itN, substFieldInExpr(it, objName, fieldName, toName), substFieldInStmts(b, objName, fieldName, toName), sp);
+			case SForRange(itN, st, en, inc, b, sp):
+				SForRange(itN, substFieldInExpr(st, objName, fieldName, toName), substFieldInExpr(en, objName, fieldName, toName), inc, substFieldInStmts(b, objName, fieldName, toName), sp);
 			case SReturn(v, sp):
 				SReturn(v == null ? null : substFieldInExpr(v, objName, fieldName, toName), sp);
+			case SThrow(v, sp):
+				SThrow(substFieldInExpr(v, objName, fieldName, toName), sp);
 			case SBlock(b, sp):
 				SBlock(substFieldInStmts(b, objName, fieldName, toName), sp);
+			case SSwitch(subj, cases, def, sp):
+				var rc:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (cs in cases) rc.push({pattern: cs.pattern, guard: cs.guard == null ? null : substFieldInExpr(cs.guard, objName, fieldName, toName), body: substFieldInStmts(cs.body, objName, fieldName, toName)});
+				SSwitch(substFieldInExpr(subj, objName, fieldName, toName), rc, def == null ? null : substFieldInStmts(def, objName, fieldName, toName), sp);
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(t, substFieldInExpr(v, objName, fieldName, toName)));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(substFieldInExpr(e, objName, fieldName, toName)));
 			case _: s;
 		};
 	}
@@ -1740,6 +2113,11 @@ class RustCallNormalizePass {
 		fieldName:String,
 		toName:String
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		switch (e.kind) {
+			case EExt(RERef(m, inner)):
+				return {kind: EExt(RERef(m, substFieldInExpr(inner, objName, fieldName, toName))), ty: e.ty, span: e.span};
+			case _:
+		}
 		if (isFieldAccessMatch(e, objName, fieldName)) {
 			return {kind: EIdent(toName), ty: e.ty, span: e.span};
 		}
@@ -1762,8 +2140,34 @@ class RustCallNormalizePass {
 			case EUnary(op, x): EUnary(op, substFieldInExpr(x, objName, fieldName, toName));
 			case ECast(x, ty, k): ECast(substFieldInExpr(x, objName, fieldName, toName), ty, k);
 			case ECond(c, t, f): ECond(substFieldInExpr(c, objName, fieldName, toName), substFieldInExpr(t, objName, fieldName, toName), substFieldInExpr(f, objName, fieldName, toName));
+			case EIndex(r, i): EIndex(substFieldInExpr(r, objName, fieldName, toName), substFieldInExpr(i, objName, fieldName, toName));
+			case EArrayLit(elems):
+				var re:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (el in elems) re.push(substFieldInExpr(el, objName, fieldName, toName));
+				EArrayLit(re);
+			case ETupleLit(elems):
+				var re:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (el in elems) re.push(substFieldInExpr(el, objName, fieldName, toName));
+				ETupleLit(re);
 			case EExt(REClone(inner)): EExt(REClone(substFieldInExpr(inner, objName, fieldName, toName)));
 			case EExt(RERef(m, inner)): EExt(RERef(m, substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(REIfExpr(c, t, f)): EExt(REIfExpr(substFieldInExpr(c, objName, fieldName, toName), substFieldInExpr(t, objName, fieldName, toName), substFieldInExpr(f, objName, fieldName, toName)));
+			case EExt(REFormatMacro(fmt, fArgs)):
+				var rf:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in fArgs) rf.push(substFieldInExpr(a, objName, fieldName, toName));
+				EExt(REFormatMacro(fmt, rf));
+			case EExt(REVecMacro(elems)):
+				var re:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (el in elems) re.push(substFieldInExpr(el, objName, fieldName, toName));
+				EExt(REVecMacro(re));
+			case EExt(REStructLit(n, fields, spread)):
+				var rf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) rf.push({name: f.name, value: substFieldInExpr(f.value, objName, fieldName, toName)});
+				EExt(REStructLit(n, rf, spread == null ? null : substFieldInExpr(spread, objName, fieldName, toName)));
+			case EExt(REMatchArm(subj, arms)):
+				var ra:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (a in arms) ra.push({pat: a.pat, guard: a.guard == null ? null : substFieldInExpr(a.guard, objName, fieldName, toName), value: substFieldInExpr(a.value, objName, fieldName, toName)});
+				EExt(REMatchArm(substFieldInExpr(subj, objName, fieldName, toName), ra));
 			case other: other;
 		};
 		return {kind: kind, ty: e.ty, span: e.span};

@@ -164,6 +164,24 @@ class RustCompiler {
 		var packageName = resolvePackageName(ctx);
 		var allShimsUsed:Array<String> = [];
 
+		// Collect trait modules implemented by classes in each module so callers bring trait methods into scope.
+		var modTraitMods:Map<String, Array<String>> = new Map();
+		for (m in sortedMods) {
+			var tm:Array<String> = [];
+			for (decl in m.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						for (iface in cls.interfaces) {
+							collectTypeDeps(m.name, iface, typeNames, typeMods, tm);
+						}
+					case _:
+				}
+			}
+			if (tm.length > 0) {
+				modTraitMods.set(m.name, tm);
+			}
+		}
+
 		// Populate sibling `use crate::...::*;` imports and print each module file.
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
@@ -177,6 +195,14 @@ class RustCompiler {
 			if (srcMod != null) {
 				var deps:Array<String> = [];
 				collectModuleDeps(srcMod, typeNames, typeMods, deps);
+				var extraTraits:Array<String> = [];
+				for (dep in deps) {
+					var tms = modTraitMods.get(dep);
+					if (tms != null) {
+						for (t in tms) addUnique(extraTraits, t);
+					}
+				}
+				for (t in extraTraits) addUnique(deps, t);
 				sortStrings(deps);
 				for (dep in deps) {
 					if (dep != f.moduleName && modNames.indexOf(dep) >= 0) {
@@ -275,8 +301,9 @@ class RustCompiler {
 			libLines.push("        pub fn equals<T: PartialEq + std::fmt::Debug>(expected: T, actual: T) { assert_eq!(actual, expected); }");
 			libLines.push("        pub fn equals_msg<T: PartialEq + std::fmt::Debug>(expected: T, actual: T, msg: String) { assert_eq!(actual, expected, \"{}\", msg); }");
 			libLines.push("        pub fn equals_float(expected: f64, actual: f64, tolerance: f64) { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float_msg(expected: f64, actual: f64, tolerance: f64, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
 			libLines.push("        pub fn ok(cond: bool, msg: String) { assert!(cond, \"{}\", msg); }");
-			libLines.push("        pub fn expect_err<T: std::fmt::Debug, E>(res: Result<T, E>) { if let Ok(v) = res { panic!(\"expected Err, got {:?}\", v); } }");
+			libLines.push("        pub fn expect_err<T: std::fmt::Debug, E>(res: Result<T, E>) -> Option<E> { match res { Err(e) => Some(e), Ok(v) => panic!(\"expected Err, got {:?}\", v) } }");
 			libLines.push("        pub fn fail(msg: String) { panic!(\"{}\", msg); }");
 			libLines.push("    }");
 			libLines.push("    pub struct Int64;");

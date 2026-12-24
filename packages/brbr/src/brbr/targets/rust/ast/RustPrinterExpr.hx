@@ -355,7 +355,11 @@ class RustPrinterExpr {
 							qual + "::" + name + "(" + joined + ")";
 						}
 					case TCTClosure(callee):
-						printExpr(callee, PSCallee, POPostfix, null) + "(" + joined + ")";
+						var cStr = printExpr(callee, PSCallee, POPostfix, null);
+						switch (callee.kind) {
+							case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + joined + ")";
+							case _: cStr + "(" + joined + ")";
+						}
 					case TCTNew(typeName, typeArgs):
 						var qualNew = switch (typeName) {
 							case "HashMap" | "Map": "std::collections::HashMap";

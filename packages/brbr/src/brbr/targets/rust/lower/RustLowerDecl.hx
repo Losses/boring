@@ -1272,7 +1272,7 @@ class RustLowerDecl {
 			label: null,
 			ty: ctx.lowerType(arg.ty),
 			isMutable: arg.isMutable,
-			isOptional: false,
+			isOptional: arg.isOptional == true,
 			isInout: arg.isInout,
 			span: arg.span
 		};

@@ -1610,6 +1610,12 @@ impl UString {
     pub fn count(s: &UStr) -> i32 {
         count(s) as i32
     }
+
+    /// Slice of `s` from scalar index `from` to `to` as `UString`.
+    #[inline]
+    pub fn slice(s: &UStr, from: i32, to: i32) -> UString {
+        slice(s, from, to)
+    }
 }
 
 // String append (Haxe String += operand) accepts a borrowed Haxe string,
