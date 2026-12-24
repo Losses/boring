@@ -613,6 +613,32 @@ class SwiftLowerExpr {
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var outTy = lowerType(retTy);
 		var loweredArgs = lowerCallArgs(args, lowerExpr);
+		if (callee.ty != null) {
+			var calleeSwiftTy = lowerType(callee.ty);
+			switch (calleeSwiftTy) {
+				case TTyFn(paramTys, _):
+					var ai = 0;
+					while (ai < loweredArgs.length && ai < paramTys.length) {
+						var pTy = paramTys[ai].ty;
+						var aTy = loweredArgs[ai].ty;
+						var targetFloat:Null<TType<SwiftTyExt>> = switch (pTy) {
+							case TTyFloat(b, _): pTy;
+							case TTyNullable(inner): switch (inner) { case TTyFloat(_, _): inner; case _: null; };
+							case _: null;
+						};
+						var argIsInt = switch (aTy) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: false;
+						};
+						if (targetFloat != null && argIsInt) {
+							var fName = switch (targetFloat) { case TTyFloat(32, _): "Float"; case _: "Double"; };
+							loweredArgs[ai] = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [loweredArgs[ai]]), targetFloat, loweredArgs[ai].span);
+						}
+						ai++;
+					}
+				case _:
+			}
+		}
 
 		switch (callee.kind) {
 			case EField(target, fieldName, isStatic):
@@ -742,9 +768,10 @@ class SwiftLowerExpr {
 		}
 		var recvExpr = lowerExpr(target);
 		if (fieldName == "length" && (isArrayType(target.ty) || isStringType(target.ty) || isHashMapType(target.ty) || isBytesType(target.ty))) {
+			var lenProp = isStringType(target.ty) ? "utf16.count" : "count";
 			var countExpr = isNullableType(target.ty)
-				? lowerOptionalChain(recvExpr, "count", outTy, span)
-				: CoreAst.mkExpr(EField(recvExpr, "count"), outTy, span);
+				? lowerOptionalChain(recvExpr, lenProp, outTy, span)
+				: CoreAst.mkExpr(EField(recvExpr, lenProp), outTy, span);
 			return isNullableType(target.ty)
 				? countExpr
 				: CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [countExpr]), outTy, span);
@@ -973,7 +1000,7 @@ class SwiftLowerExpr {
 						TCTMethod(recvExpr, "insert"),
 						[
 							{label: null, value: args[1]},
-							{label: "at", value: args[0]}
+							{label: "at", value: CoreAst.mkExpr(ECall(TCTFreeFunc("Int", null), [args[0]]), CoreAst.int32Type(), span)}
 						],
 						outTy,
 						span

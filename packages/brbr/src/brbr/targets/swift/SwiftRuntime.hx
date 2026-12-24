@@ -502,11 +502,15 @@ public final class EReg {
 ';
 
 	public static final USTRING_PRELUDE = '/// Code-point-addressed access behind std.UStringRT (stdlib/10).
-public enum UStringFault: Equatable {
+public enum UStringFault: Error, Equatable {
     case invalidCodePoint(Int32)
 }
 
 public enum UString {
+    public static func count(_ s: String) -> Int32 {
+        return Int32(s.unicodeScalars.count)
+    }
+
     public static func count(_ units: [UInt16]) -> Int32 {
         var total: Int32 = 0
         var i = 0
@@ -515,6 +519,20 @@ public enum UString {
             i += (units[i] >= 0xD800 && units[i] <= 0xDBFF) ? 2 : 1
         }
         return total
+    }
+
+    public static func at(_ s: String, _ index: Int32) -> Int32? {
+        if index < 0 {
+            return nil
+        }
+        var remaining = index
+        for scalar in s.unicodeScalars {
+            if remaining == 0 {
+                return Int32(scalar.value)
+            }
+            remaining -= 1
+        }
+        return nil
     }
 
     public static func at(_ units: [UInt16], _ index: Int32) -> Int32? {
@@ -572,14 +590,27 @@ public enum UString {
         return out
     }
 
-    public static func fromCodePoint(_ code: Int32) -> BoringResult<[UInt16], UStringFault> {
+    public static func slice(_ s: String, _ from: Int32, _ to: Int32) -> String {
+        let scalars = s.unicodeScalars
+        let total = Int32(scalars.count)
+        let lo = from > 0 ? from : 0
+        let hi = to < total ? to : total
+        if lo >= hi {
+            return ""
+        }
+        let start = scalars.index(scalars.startIndex, offsetBy: Int(lo))
+        let end = scalars.index(start, offsetBy: Int(hi - lo))
+        return String(scalars[start..<end])
+    }
+
+    public static func fromCodePoint(_ code: Int32) -> Result<String, UStringFault> {
         if code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) {
-            return .err(.invalidCodePoint(code))
+            return .failure(.invalidCodePoint(code))
         }
         if let scalar = Unicode.Scalar(UInt32(code)) {
-            return .ok(Array(String(scalar).utf16))
+            return .success(String(scalar))
         }
-        return .err(.invalidCodePoint(code))
+        return .failure(.invalidCodePoint(code))
     }
 }
 ';

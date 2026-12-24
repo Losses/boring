@@ -746,6 +746,7 @@ class SwiftLowerControlAndDecl {
 		var i = 0;
 		while (i < args.length) {
 			var arg = args[i];
+			var loweredTy = ctx.lowerType(arg.ty);
 			var isOpt = switch (arg.ty) {
 				case TNull(_): true;
 				case _: false;
@@ -753,7 +754,7 @@ class SwiftLowerControlAndDecl {
 			params.push({
 				name: arg.name,
 				label: null,
-				ty: ctx.lowerType(arg.ty),
+				ty: loweredTy,
 				isMutable: arg.isMutable,
 				isOptional: isOpt,
 				isInout: arg.isInout,

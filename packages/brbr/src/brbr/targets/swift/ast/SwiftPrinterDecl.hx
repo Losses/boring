@@ -455,8 +455,15 @@ class SwiftPrinterDecl {
 		if (field.isStatic) {
 			w.write("static ");
 		}
+		var isValueCollection = switch (field.ty) {
+			case TTyArray(_, _): true;
+			case TTyNullable(TTyArray(_, _)): true;
+			case TTyScalar(TSString): !field.isStatic;
+			case TTyNamed(name, _, _) if (name == "StringBuf" || name == "haxe.io.Bytes" || name == "Bytes"): true;
+			case _: false;
+		};
 		var kw = switch (field.mutability) {
-			case TMLet | TMConst | TMFinal: "let";
+			case TMLet | TMConst | TMFinal: isValueCollection ? "var" : "let";
 			case TMVar: "var";
 		};
 		w.write(kw);
