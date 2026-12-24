@@ -186,7 +186,7 @@ class DartLowerControlAndDecl {
 				case IFKVar(_, _):
 			}
 		}
-		return [
+		var resultDecls:Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>> = [
 			DClass({
 				fullName: cls.fullName,
 				name: cls.name,
@@ -205,6 +205,34 @@ class DartLowerControlAndDecl {
 				span: cls.span
 			})
 		];
+		// Emit top-level `void main()` forwarding to a zero-arg static `main()`
+		// (or `_main()`) so Dart can execute the file and clear unused_element warnings.
+		var mainMethodIdx = 0;
+		while (mainMethodIdx < staticMethods.length) {
+			var sm = staticMethods[mainMethodIdx];
+			if ((sm.name == "main" || sm.name == "_main") && sm.params.length == 0) {
+				var callTarget = CoreAst.mkExpr(
+					ECall(TCTStaticMethod(cls.name, sm.name), []),
+					CoreAst.voidType(),
+					sm.span
+				);
+				resultDecls.push(DFunc({
+					name: "main",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [],
+					retType: CoreAst.voidType(),
+					body: [SExpr(callTarget, sm.span)],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sm.span
+				}));
+				break;
+			}
+			mainMethodIdx = mainMethodIdx + 1;
+		}
+		return resultDecls;
 	}
 
 	public static function lowerEnum(
@@ -413,6 +441,16 @@ class DartLowerControlAndDecl {
 				SContinue(expr.span);
 			case EFunction(func):
 				SExpr(lowerFunctionExpr(func, expr.ty, expr.span, ctx), expr.span);
+			case EBinOp(BOAssign, lhs, rhs):
+				SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
+				SAssign(ctx.lowerExpr(lhs), DartLowerExpr.mapBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
+			case EUnOp(UOIncrement, _, operand):
+				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), ctx.lowerType(operand.ty), expr.span);
+				SAssign(ctx.lowerExpr(operand), TBAdd, one, expr.span);
+			case EUnOp(UODecrement, _, operand):
+				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), ctx.lowerType(operand.ty), expr.span);
+				SAssign(ctx.lowerExpr(operand), TBSub, one, expr.span);
 			case EMeta(_, inner):
 				lowerStmt(inner, ctx);
 			case _:
@@ -1111,5 +1149,60 @@ class DartLowerControlAndDecl {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	public static function hasBirMeta(meta:Array<IrMetaEntry>, name:String):Bool {
+		return hasMeta(meta, name) || hasMeta(meta, ":" + name);
+	}
+
+	public static function dartMemberName(field:IrField):String {
+		var base = field.name == "hashCode" ? "hashCodeValue" : field.name;
+		var isAccessor = StringTools.startsWith(field.name, "get_") || StringTools.startsWith(field.name, "set_");
+		return field.isPublic || isAccessor || hasBirMeta(field.meta, "allow") ? escapeDartIdent(base) : "_" + base;
+	}
+
+	public static function dartInterfaceMemberName(field:IrField):String {
+		var base = field.name == "hashCode" ? "hashCodeValue" : field.name;
+		return escapeDartIdent(base);
+	}
+
+	public static function constructClassName(enumName:String, constructName:String):String {
+		return enumName + upperFirst(constructName);
+	}
+
+	public static function lowerFirst(s:String):String {
+		if (s.length == 0) {
+			return s;
+		}
+		return s.charAt(0).toLowerCase() + s.substr(1);
+	}
+
+	public static function upperFirst(s:String):String {
+		if (s.length == 0) {
+			return s;
+		}
+		return s.charAt(0).toUpperCase() + s.substr(1);
+	}
+
+	public static function seqEqualsSource():String {
+		return [
+			"bool _seqEquals(List<Object?> a, List<Object?> b) {",
+			"  if (a.length != b.length) {",
+			"    return false;",
+			"  }",
+			"  for (var i = 0; i < a.length; i++) {",
+			"    final x = a[i];",
+			"    final y = b[i];",
+			"    if (x is List<Object?> && y is List<Object?>) {",
+			"      if (!_seqEquals(x, y)) {",
+			"        return false;",
+			"      }",
+			"    } else if (x != y) {",
+			"      return false;",
+			"    }",
+			"  }",
+			"  return true;",
+			"}"
+		].join("\n");
 	}
 }

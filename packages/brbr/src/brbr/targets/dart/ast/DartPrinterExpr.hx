@@ -261,11 +261,19 @@ class DartPrinterExpr {
 				var prec = PrecedenceTable.lookup(TTDart, precOp);
 				printExpr(left, prec, precOp, PSLeft) + " " + printBinOp(op) + " " + printExpr(right, prec, precOp, PSRight);
 			case EArrayLit(elems):
-				var parts = new Array<String>();
-				for (elem in elems) {
-					parts.push(printExpr(elem));
+				if (elems.length == 0) {
+					var elemTypeStr = switch (e.ty) {
+						case TTyArray(elemTy, _): DartPrinterType.printType(elemTy);
+						case _: "Object?";
+					};
+					"<" + elemTypeStr + ">[]";
+				} else {
+					var parts = new Array<String>();
+					for (elem in elems) {
+						parts.push(printExpr(elem));
+					}
+					"[" + joinStrings(parts, ", ") + "]";
 				}
-				"[" + joinStrings(parts, ", ") + "]";
 			case ETupleLit(elems):
 				if (elems.length == 0) {
 					"()";

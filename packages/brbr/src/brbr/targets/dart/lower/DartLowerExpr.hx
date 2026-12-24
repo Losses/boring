@@ -166,6 +166,12 @@ class DartLowerExpr {
 				} else {
 					CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), dTy, span);
 				}
+			case BOMod:
+				if (isIntIrType(lhs.ty) && isIntIrType(rhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTMethod(lExpr, "remainder"), [rExpr]), dTy, span);
+				} else {
+					CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
+				}
 			case BOAssign:
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), dTy, span);
 			case BOAssignOp(innerOp):
@@ -178,7 +184,7 @@ class DartLowerExpr {
 				]), dTy, span);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), dTy, span);
-			case BOSub | BOMul | BOMod | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+			case BOSub | BOMul | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
 				var mapped = mapBinOp(op);
 				var finalOp:TBinOp = mapped != null ? mapped : TBAdd;
 				CoreAst.mkExpr(EBinary(finalOp, lExpr, rExpr), dTy, span);
@@ -526,12 +532,18 @@ class DartLowerExpr {
 		if (typeName == "Result" || typeName == "std.Result") {
 			return switch (methodName) {
 				case "Ok" | "ok":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", "ok"), dArgs), dTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringOk"), dArgs), dTy, span);
 				case "Err" | "err":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", "err"), dArgs), dTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), dArgs), dTy, span);
 				case _:
-					CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", methodName), dArgs), dTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime.BoringResult", methodName), dArgs), dTy, span);
 			};
+		}
+		if (typeName == "Test" || typeName == "std.Test") {
+			if (methodName == "fail") {
+				var errObj = CoreAst.mkExpr(ECall(TCTNew("StateError", []), dArgs), dTy, span);
+				return CoreAst.mkExpr(EBlockExpr([SThrow(errObj, span)], null), CoreAst.voidType(), span);
+			}
 		}
 		if (typeName == "haxe.io.Bytes" || typeName == "Bytes" || typeName == "std.Bytes") {
 			return switch (methodName) {

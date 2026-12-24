@@ -122,11 +122,23 @@ class DartPrinterDecl {
 			var uninitParams = new Array<String>();
 			for (f in decl.fields) {
 				if (!f.isStatic && f.init == null) {
-					uninitParams.push("this." + f.name);
+					if (decl.isDataClass) {
+						var isOpt = switch (f.ty) {
+							case TTyNullable(_): true;
+							case _: false;
+						};
+						uninitParams.push((isOpt ? "" : "required ") + "this." + f.name);
+					} else {
+						uninitParams.push("this." + f.name);
+					}
 				}
 			}
 			if (uninitParams.length > 0) {
-				w.writeln(decl.name + "(" + joinStrings(uninitParams, ", ") + ");");
+				if (decl.isDataClass) {
+					w.writeln(decl.name + "({" + joinStrings(uninitParams, ", ") + "});");
+				} else {
+					w.writeln(decl.name + "(" + joinStrings(uninitParams, ", ") + ");");
+				}
 			}
 		}
 		for (m in decl.methods) {

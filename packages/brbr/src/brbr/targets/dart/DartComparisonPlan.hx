@@ -12,6 +12,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.pipeline.CompileContext;
 import brbr.policy.PolicyQueries;
+import brbr.targets.dart.lower.DartLowerControlAndDecl;
 
 enum DartComparisonOp {
 	IntegerOrder;
@@ -64,7 +65,7 @@ class DartComparisonPlan {
 		var i = 0;
 		while (i < list.length) {
 			var ctor = list[i];
-			var name = DartDecl.constructClassName(en.name, ctor.name);
+			var name = DartLowerControlAndDecl.constructClassName(en.name, ctor.name);
 			var prefix = imports.type(modName, name);
 			arms.push((prefix.length > 0 ? prefix + "." : "") + name + "() => " + Std.string(ctor.index));
 			i = i + 1;

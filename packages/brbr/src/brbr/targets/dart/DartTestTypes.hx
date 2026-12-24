@@ -8,6 +8,7 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.pipeline.CompileContext;
+import brbr.targets.dart.lower.DartLowerType;
 
 typedef DartTestTypeEntry = {
 	tag:String,
@@ -90,7 +91,7 @@ class DartTestTypes {
 				if (fullName == "haxe.io.Bytes") {
 					"Bytes";
 				} else {
-					DartType.shortNameOf(fullName);
+					DartLowerType.shortNameOf(fullName);
 				}
 			case TAnon(_, fields):
 				if (structLookup != null) {
@@ -102,7 +103,7 @@ class DartTestTypes {
 				ctx.error("test assertion record literal must match a named structure typedef");
 				"";
 			case TEnum(fullName, _):
-				DartType.shortNameOf(fullName);
+				DartLowerType.shortNameOf(fullName);
 			case TTypeRef(target):
 				tagOf(target);
 			case _:

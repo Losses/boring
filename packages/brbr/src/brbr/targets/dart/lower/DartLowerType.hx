@@ -7,9 +7,13 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
+import brbr.pipeline.CompileContext;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.policy.FloatPrecision;
 import brbr.tast.CoreAst;
+import brbr.targets.dart.DartComparisonPlan;
 import brbr.targets.dart.ast.DartExt;
+import brbr.targets.dart.ast.DartPrinterType;
 
 /**
  * Lowers `bir.IrTypes.IrType` directly into typed `TType<DartTyExt>` nodes
@@ -34,6 +38,10 @@ class DartLowerType {
 	public function new(?view:IrView, ?ownership:SymbolOwnershipTable) {
 		this.view = view;
 		this.ownership = ownership;
+	}
+
+	public function of(t:Null<IrType>):String {
+		return DartPrinterType.printType(lowerType(t));
 	}
 
 	public function lowerType(t:Null<IrType>):TType<DartTyExt> {
@@ -118,6 +126,18 @@ class DartLowerType {
 			});
 		}
 		return out;
+	}
+
+	public static function checkFloatPrecision(ctx:CompileContext):Bool {
+		if (FloatPrecision.isF32(ctx)) {
+			ctx.error("Dart target does not support -D float-precision=f32; use f64 (double)");
+			return false;
+		}
+		return true;
+	}
+
+	public static function canEmitDataClassComparator(cls:IrClassDecl, view:IrView):Bool {
+		return DartComparisonPlan.schema(cls, view) != null;
 	}
 
 	public static function isStdResultEnum(fullName:String):Bool {

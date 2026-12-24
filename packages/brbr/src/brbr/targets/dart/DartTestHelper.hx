@@ -7,6 +7,8 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.pipeline.CompileContext;
+import brbr.targets.dart.lower.DartLowerControlAndDecl;
+import brbr.targets.dart.lower.DartLowerType;
 import brbr.policy.PolicyQueries;
 import brbr.targets.dart.DartTestTypes.DartTestTypeEntry;
 
@@ -125,7 +127,7 @@ class DartTestHelper {
 	 */
 	public static function testHelperSource(
 		imports:DartImports,
-		types:DartType,
+		types:DartLowerType,
 		testTypes:DartTestTypes,
 		view:IrView,
 		ctx:CompileContext,
@@ -258,7 +260,7 @@ class DartTestHelper {
 	}
 
 	static function assertDecl(
-		types:DartType,
+		types:DartLowerType,
 		entry:DartTestTypeEntry,
 		ctx:CompileContext,
 		structLookup:Null<Array<IrAnonField>->Null<{module:String, name:String}>>
@@ -278,7 +280,7 @@ class DartTestHelper {
 	}
 
 	static function equalsDecl(
-		types:DartType,
+		types:DartLowerType,
 		testTypes:DartTestTypes,
 		entry:DartTestTypeEntry,
 		ctx:CompileContext,
@@ -353,7 +355,7 @@ class DartTestHelper {
 
 	static function formatDecl(
 		imports:DartImports,
-		types:DartType,
+		types:DartLowerType,
 		testTypes:DartTestTypes,
 		entry:DartTestTypeEntry,
 		view:IrView,
@@ -472,7 +474,7 @@ class DartTestHelper {
 		var ci = 0;
 		while (ci < ctors.length) {
 			var ctor = ctors[ci];
-			var cls = DartDecl.constructClassName(en.name, ctor.name);
+			var cls = DartLowerControlAndDecl.constructClassName(en.name, ctor.name);
 			if (ctor.args.length == 0) {
 				lines.push("    case " + prefixDot + cls + "():");
 				lines.push("      return '" + ctor.name + "';");
