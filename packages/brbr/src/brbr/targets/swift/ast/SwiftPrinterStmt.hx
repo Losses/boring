@@ -150,6 +150,11 @@ class SwiftPrinterStmt {
 							printStmts(w, defaultArm);
 						}
 					});
+				} else {
+					w.writeln("default:");
+					w.withIndent(function() {
+						w.writeln("break");
+					});
 				}
 				w.writeln("}");
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):

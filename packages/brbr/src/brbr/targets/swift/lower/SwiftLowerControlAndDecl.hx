@@ -128,7 +128,8 @@ class SwiftLowerControlAndDecl {
 		if (cls.classKind == CKTopLevel) {
 			return lowerTopLevelClass(cls, ctx);
 		}
-		var vis:TVisibility = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
+		var isImplClass = cls.name.length > 6 && cls.name.substr(cls.name.length - 6) == "_Impl_";
+		var vis:TVisibility = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) ? (isImplClass ? TVInternal : TVPrivate) : TVPublic;
 		var isValueType = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || hasMeta(cls.meta, ":valueType");
 		var isDataClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
 		var isFinal = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.FINAL);
