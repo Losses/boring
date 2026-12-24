@@ -174,7 +174,14 @@ class RustPrinterExpr {
 			case EField(recv, name):
 				var prevLV = inLValue;
 				inLValue = false;
-				var fieldBase = printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+				var isArrLen = name == "length" && recv.ty != null && (switch (recv.ty) {
+					case TTyArray(_, _) | TTyNullable(TTyArray(_, _)): true;
+					case TTyExt(RTRef(_, _, TTyArray(_, _) | TTyNullable(TTyArray(_, _)))): true;
+					case _: false;
+				});
+				var fieldBase = isArrLen
+					? printExpr(recv, PSReceiver, POPostfix, null) + ".len() as i32"
+					: printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
 				inLValue = prevLV;
 				(!inLValue && isKnownNonCopyType(expr.ty)) ? fieldBase + ".clone()" : fieldBase;
 			case EIndex(recv, index):
@@ -207,6 +214,8 @@ class RustPrinterExpr {
 							&& (switch (args[0].ty) { case TTyFloat(_, _): true; case _: false; });
 						if (isIntLitRecvFloatArg) {
 							"(" + recvStr + " as f64)." + name + "(" + argStrs[0] + ")";
+						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyNullable(_) | TTyArray(_, _): true; case TTyExt(RTRef(_, _, TTyNullable(_) | TTyArray(_, _))): true; case _: false; })) {
+							"format!(\"{:?}\", " + recvStr + ")";
 						} else if (name == "push_str" && args.length == 1) {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
@@ -529,7 +538,11 @@ class RustPrinterExpr {
 				var parts:Array<String> = [escapeRustString(ok ? flatFmt.toString() : fmt)];
 				var targetArgs = ok ? flatArgs : args;
 				for (a in targetArgs) {
-					parts.push(printRootExpr(a));
+					var isOpt = a.ty != null && switch (a.ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					parts.push(isOpt ? "format!(\"{:?}\", " + printRootExpr(a) + ")" : printRootExpr(a));
 				}
 				"format!(" + parts.join(", ") + ")";
 			case REMatchArm(subject, arms):
@@ -867,6 +880,27 @@ class RustPrinterExpr {
 		}
 		if (stmts.length == 0 && tail != null) {
 			return "{ " + printRootExpr(tail) + " }";
+		}
+		if (tail == null && stmts.length > 0) {
+			var promotedTail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (stmts[stmts.length - 1]) {
+				case SExpr(lastE, _):
+					switch (lastE.kind) {
+						case EIdent(_): lastE;
+						case _: null;
+					}
+				case _: null;
+			};
+			if (promotedTail != null) {
+				var prefix = stmts.slice(0, stmts.length - 1);
+				var w = new SourceWriter("    ");
+				w.writeln("{");
+				w.indent();
+				RustPrinterStmt.printStmts(w, prefix);
+				w.writeln(printRootExpr(promotedTail));
+				w.dedent();
+				w.write("}");
+				return w.finish();
+			}
 		}
 		var w = new SourceWriter("    ");
 		w.writeln("{");

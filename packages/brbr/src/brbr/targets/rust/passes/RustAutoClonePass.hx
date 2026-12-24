@@ -1,0 +1,544 @@
+package brbr.targets.rust.passes;
+
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+
+/**
+ * Backward-liveness auto-clone pass for owned non-Copy Rust locals and
+ * parameters used in move positions (call args, struct/array/tuple literals,
+ * SLocal inits, SAssign rhs, SReturn values) while still live afterward.
+ */
+class RustAutoClonePass {
+	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in prog.files) {
+			files.push(runFile(f));
+		}
+		return {
+			target: prog.target,
+			files: files,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	public static function runFile(
+		f:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (d in f.decls) {
+			decls.push(rewriteDecl(d));
+		}
+		return {
+			moduleName: f.moduleName,
+			outputPath: f.outputPath,
+			isTest: f.isTest,
+			headerComments: f.headerComments,
+			imports: f.imports,
+			requiredHelpers: f.requiredHelpers,
+			decls: decls
+		};
+	}
+
+	static function isCopyOrRefType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return true;
+		return switch (ty) {
+			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit | TSVoid | TSNever): true;
+			case TTyFloat(_, _): true;
+			case TTyExt(RTRef(_, _, _)): true;
+			case TTyNullable(inner): isCopyOrRefType(inner);
+			case _: false;
+		};
+	}
+
+	static function rewriteDecl(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (d) {
+			case DClass(s):
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in s.methods) methods.push(rewriteFunc(m));
+				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sm in s.staticMethods) staticMethods.push(rewriteFunc(sm));
+				DClass({
+					fullName: s.fullName,
+					name: s.name,
+					visibility: s.visibility,
+					isValueType: s.isValueType,
+					isDataClass: s.isDataClass,
+					isFinal: s.isFinal,
+					typeParams: s.typeParams,
+					superType: s.superType,
+					interfaces: s.interfaces,
+					ctor: s.ctor == null ? null : rewriteFunc(s.ctor),
+					fields: s.fields,
+					methods: methods,
+					statics: s.statics,
+					staticMethods: staticMethods,
+					span: s.span
+				});
+			case DFunc(fn):
+				DFunc(rewriteFunc(fn));
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var rh:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (h in helpers) rh.push(rewriteFunc(h));
+				var rsh:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sh in staticHelpers) rsh.push(rewriteFunc(sh));
+				var rc:Array<TTestCase<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (tc in cases) {
+					var nonCopy = new Map<String, Bool>();
+					collectNonCopyLocals(tc.body, nonCopy);
+					var live = new Map<String, Bool>();
+					rc.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: rewriteStmts(tc.body, nonCopy, live, false),
+						span: tc.span
+					});
+				}
+				DTestSuite(name, rh, rsh, rc, span);
+			case DExt(ext):
+				DExt(switch (ext) {
+					case RDAttr(attr, inner): RDAttr(attr, rewriteDecl(inner));
+					case RDImplBlock(tn, tp, methods, consts):
+						var rm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (m in methods) rm.push(rewriteFunc(m));
+						RDImplBlock(tn, tp, rm, consts);
+					case RDTraitImpl(tr, tn, tp, methods):
+						var rm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (m in methods) rm.push(rewriteFunc(m));
+						RDTraitImpl(tr, tn, tp, rm);
+					case other: other;
+				});
+			case other: other;
+		};
+	}
+
+	static function rewriteFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null) return fn;
+		var nonCopy = new Map<String, Bool>();
+		for (p in fn.params) {
+			if (p.name != "self" && !isCopyOrRefType(p.ty)) {
+				nonCopy.set(p.name, true);
+			}
+		}
+		collectNonCopyLocals(fn.body, nonCopy);
+		var live = new Map<String, Bool>();
+		var newBody = rewriteStmts(fn.body, nonCopy, live, false);
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: newBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function collectNonCopyLocals(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		nonCopy:Map<String, Bool>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, _, init, _):
+					var effTy = ty != null ? ty : (init != null ? init.ty : null);
+					if (effTy != null && !isCopyOrRefType(effTy)) {
+						nonCopy.set(n, true);
+					} else if (effTy != null && isCopyOrRefType(effTy)) {
+						nonCopy.remove(n);
+					}
+				case SIf(_, tb, eb, _):
+					collectNonCopyLocals(tb, nonCopy);
+					if (eb != null) collectNonCopyLocals(eb, nonCopy);
+				case SWhile(_, b, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+					collectNonCopyLocals(b, nonCopy);
+				case SSwitch(_, cases, def, _):
+					for (cs in cases) collectNonCopyLocals(cs.body, nonCopy);
+					if (def != null) collectNonCopyLocals(def, nonCopy);
+				case SExt(RSLetElse(_, _, eb)):
+					collectNonCopyLocals(eb, nonCopy);
+				case SExt(RSMatchArmBlock(_, _, b)) | SExt(RSLoop(b)):
+					collectNonCopyLocals(b, nonCopy);
+				case _:
+			}
+		}
+	}
+
+	static function cloneMap(m:Map<String, Bool>):Map<String, Bool> {
+		var out = new Map<String, Bool>();
+		for (k in m.keys()) out.set(k, true);
+		return out;
+	}
+
+	static function unionInto(dst:Map<String, Bool>, src:Map<String, Bool>):Void {
+		for (k in src.keys()) dst.set(k, true);
+	}
+
+	static function markReads(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
+		switch (e.kind) {
+			case EIdent(n): live.set(n, true);
+			case ECall(t, args):
+				switch (t) {
+					case TCTMethod(r, _): markReads(r, live);
+					case TCTClosure(c): markReads(c, live);
+					case _:
+				}
+				for (a in args) markReads(a, live);
+			case EBinary(_, l, r): markReads(l, live); markReads(r, live);
+			case EUnary(_, x): markReads(x, live);
+			case ECast(x, _, _): markReads(x, live);
+			case ECond(c, t, f): markReads(c, live); markReads(t, live); markReads(f, live);
+			case EField(r, _): markReads(r, live);
+			case EIndex(r, i): markReads(r, live); markReads(i, live);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) markReads(el, live);
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) markStmtReads(s, live);
+				if (tail != null) markReads(tail, live);
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, inner) | REDeref(inner) | REClone(inner) | REBorrowCall(inner, _) | RERcRefCellNew(inner) | REBoxNew(inner):
+						markReads(inner, live);
+					case REPathCall(_, args) | REVecMacro(args) | REFormatMacro(_, args):
+						for (a in args) markReads(a, live);
+					case REStructLit(_, fields, spread):
+						for (f in fields) markReads(f.value, live);
+						if (spread != null) markReads(spread, live);
+					case REStructEnumMatch(subj, arms):
+						markReads(subj, live);
+						for (a in arms) markReads(a.value, live);
+					case REMatchArm(subj, arms):
+						markReads(subj, live);
+						for (a in arms) {
+							if (a.guard != null) markReads(a.guard, live);
+							markReads(a.value, live);
+						}
+					case REIfExpr(c, t, f):
+						markReads(c, live); markReads(t, live); markReads(f, live);
+					case _:
+				}
+			case _:
+		}
+	}
+
+	static function markStmtReads(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
+		switch (s) {
+			case SLocal(_, _, _, init, _): if (init != null) markReads(init, live);
+			case SAssign(t, _, v, _): markReads(t, live); markReads(v, live);
+			case SExpr(e, _) | SThrow(e, _): markReads(e, live);
+			case SReturn(e, _): if (e != null) markReads(e, live);
+			case SIf(c, tb, eb, _):
+				markReads(c, live);
+				for (st in tb) markStmtReads(st, live);
+				if (eb != null) for (st in eb) markStmtReads(st, live);
+			case SWhile(c, b, _):
+				markReads(c, live);
+				for (st in b) markStmtReads(st, live);
+			case SForIter(_, it, b, _):
+				markReads(it, live);
+				for (st in b) markStmtReads(st, live);
+			case SForRange(_, st, en, _, b, _):
+				markReads(st, live); markReads(en, live);
+				for (sx in b) markStmtReads(sx, live);
+			case SBlock(b, _):
+				for (st in b) markStmtReads(st, live);
+			case SSwitch(subj, cases, def, _):
+				markReads(subj, live);
+				for (cs in cases) {
+					if (cs.guard != null) markReads(cs.guard, live);
+					for (st in cs.body) markStmtReads(st, live);
+				}
+				if (def != null) for (st in def) markStmtReads(st, live);
+			case SExt(RSLetElse(_, v, eb)):
+				markReads(v, live);
+				for (st in eb) markStmtReads(st, live);
+			case SExt(RSMatchArmBlock(_, g, b)):
+				if (g != null) markReads(g, live);
+				for (st in b) markStmtReads(st, live);
+			case SExt(RSLoop(b)):
+				for (st in b) markStmtReads(st, live);
+			case SExt(RSMutAssign(t, v)):
+				markReads(t, live); markReads(v, live);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				markReads(e, live);
+			case _:
+		}
+	}
+
+	static function rewriteStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		nonCopy:Map<String, Bool>,
+		live:Map<String, Bool>,
+		inLoop:Bool
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+		var i = stmts.length - 1;
+		while (i >= 0) {
+			out.push(rewriteStmt(stmts[i], nonCopy, live, inLoop));
+			i--;
+		}
+		out.reverse();
+		return out;
+	}
+
+	static function rewriteStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		nonCopy:Map<String, Bool>,
+		live:Map<String, Bool>,
+		inLoop:Bool
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				var rInit = init == null ? null : rewriteExpr(init, nonCopy, live, true, inLoop);
+				live.remove(n);
+				SLocal(n, ty, m, rInit, sp);
+			case SAssign(t, op, v, sp):
+				var rv = rewriteExpr(v, nonCopy, live, true, inLoop);
+				markReads(t, live);
+				SAssign(t, op, rv, sp);
+			case SExpr(e, sp):
+				SExpr(rewriteExpr(e, nonCopy, live, false, inLoop), sp);
+			case SReturn(v, sp):
+				SReturn(v == null ? null : rewriteExpr(v, nonCopy, live, true, inLoop), sp);
+			case SThrow(v, sp):
+				SThrow(rewriteExpr(v, nonCopy, live, true, inLoop), sp);
+			case SIf(c, tb, eb, sp):
+				var lThen = cloneMap(live);
+				var lElse = cloneMap(live);
+				var rTb = rewriteStmts(tb, nonCopy, lThen, inLoop);
+				var rEb = eb == null ? null : rewriteStmts(eb, nonCopy, lElse, inLoop);
+				unionInto(live, lThen);
+				if (rEb != null) unionInto(live, lElse);
+				var rC = rewriteExpr(c, nonCopy, live, false, inLoop);
+				SIf(rC, rTb, rEb, sp);
+			case SWhile(c, b, sp):
+				var lLoop = cloneMap(live);
+				markReads(c, lLoop);
+				for (st in b) markStmtReads(st, lLoop);
+				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				var rC = rewriteExpr(c, nonCopy, cloneMap(lLoop), false, true);
+				unionInto(live, lLoop);
+				SWhile(rC, rB, sp);
+			case SForIter(itN, it, b, sp):
+				var lLoop = cloneMap(live);
+				for (st in b) markStmtReads(st, lLoop);
+				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				unionInto(live, lLoop);
+				live.remove(itN);
+				var rIt = rewriteExpr(it, nonCopy, live, true, inLoop);
+				SForIter(itN, rIt, rB, sp);
+			case SForRange(itN, st, en, inc, b, sp):
+				var lLoop = cloneMap(live);
+				for (sx in b) markStmtReads(sx, lLoop);
+				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				unionInto(live, lLoop);
+				live.remove(itN);
+				var rEn = rewriteExpr(en, nonCopy, live, false, inLoop);
+				var rSt = rewriteExpr(st, nonCopy, live, false, inLoop);
+				SForRange(itN, rSt, rEn, inc, rB, sp);
+			case SBlock(b, sp):
+				SBlock(rewriteStmts(b, nonCopy, live, inLoop), sp);
+			case SSwitch(subj, cases, def, sp):
+				var merged = cloneMap(live);
+				var rc:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (cs in cases) {
+					var lc = cloneMap(live);
+					var rb = rewriteStmts(cs.body, nonCopy, lc, inLoop);
+					unionInto(merged, lc);
+					rc.push({pattern: cs.pattern, guard: cs.guard, body: rb});
+				}
+				var rDef:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+				if (def != null) {
+					var ld = cloneMap(live);
+					rDef = rewriteStmts(def, nonCopy, ld, inLoop);
+					unionInto(merged, ld);
+				}
+				unionInto(live, merged);
+				var rSubj = rewriteExpr(subj, nonCopy, live, false, inLoop);
+				SSwitch(rSubj, rc, rDef, sp);
+			case SExt(RSLetElse(pat, init, eb)):
+				var le = cloneMap(live);
+				var rEb = rewriteStmts(eb, nonCopy, le, inLoop);
+				unionInto(live, le);
+				var rInit = rewriteExpr(init, nonCopy, live, true, inLoop);
+				SExt(RSLetElse(pat, rInit, rEb));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				var rB = rewriteStmts(b, nonCopy, live, inLoop);
+				var rG = g == null ? null : rewriteExpr(g, nonCopy, live, false, inLoop);
+				SExt(RSMatchArmBlock(pat, rG, rB));
+			case SExt(RSLoop(b)):
+				var lLoop = cloneMap(live);
+				for (st in b) markStmtReads(st, lLoop);
+				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				unionInto(live, lLoop);
+				SExt(RSLoop(rB));
+			case SExt(RSMutAssign(t, v)):
+				var rV = rewriteExpr(v, nonCopy, live, true, inLoop);
+				markReads(t, live);
+				SExt(RSMutAssign(t, rV));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(rewriteExpr(e, nonCopy, live, true, inLoop)));
+			case SExt(RSThrowPanic(e)):
+				SExt(RSThrowPanic(rewriteExpr(e, nonCopy, live, true, inLoop)));
+			case other:
+				other;
+		};
+	}
+
+	static function rewriteExprList(
+		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		nonCopy:Map<String, Bool>,
+		live:Map<String, Bool>,
+		inMovePos:Bool,
+		inLoop:Bool
+	):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out = new Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>();
+		var i = args.length - 1;
+		while (i >= 0) {
+			out.push(rewriteExpr(args[i], nonCopy, live, inMovePos, inLoop));
+			i--;
+		}
+		out.reverse();
+		return out;
+	}
+
+	static function rewriteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		nonCopy:Map<String, Bool>,
+		live:Map<String, Bool>,
+		inMovePos:Bool,
+		inLoop:Bool
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(n):
+				var shouldClone = inMovePos && nonCopy.exists(n) && (inLoop || live.exists(n));
+				live.set(n, true);
+				if (shouldClone) {
+					CoreAst.mkExpr(EExt(REClone(e)), e.ty, e.span);
+				} else {
+					e;
+				}
+			case ECall(target, args):
+				var rArgs = rewriteExprList(args, nonCopy, live, true, inLoop);
+				var rTarget = switch (target) {
+					case TCTMethod(recv, name):
+						TCTMethod(rewriteExpr(recv, nonCopy, live, false, inLoop), name);
+					case TCTClosure(c):
+						TCTClosure(rewriteExpr(c, nonCopy, live, false, inLoop));
+					case other: other;
+				};
+				CoreAst.mkExpr(ECall(rTarget, rArgs), e.ty, e.span);
+			case EBinary(op, l, r):
+				var rr = rewriteExpr(r, nonCopy, live, false, inLoop);
+				var rl = rewriteExpr(l, nonCopy, live, false, inLoop);
+				CoreAst.mkExpr(EBinary(op, rl, rr), e.ty, e.span);
+			case EUnary(op, x):
+				CoreAst.mkExpr(EUnary(op, rewriteExpr(x, nonCopy, live, false, inLoop)), e.ty, e.span);
+			case ECast(x, ty, k):
+				CoreAst.mkExpr(ECast(rewriteExpr(x, nonCopy, live, false, inLoop), ty, k), e.ty, e.span);
+			case ECond(c, t, f):
+				var lT = cloneMap(live);
+				var lF = cloneMap(live);
+				var rT = rewriteExpr(t, nonCopy, lT, inMovePos, inLoop);
+				var rF = rewriteExpr(f, nonCopy, lF, inMovePos, inLoop);
+				unionInto(live, lT);
+				unionInto(live, lF);
+				var rC = rewriteExpr(c, nonCopy, live, false, inLoop);
+				CoreAst.mkExpr(ECond(rC, rT, rF), e.ty, e.span);
+			case EField(r, n):
+				CoreAst.mkExpr(EField(rewriteExpr(r, nonCopy, live, false, inLoop), n), e.ty, e.span);
+			case EIndex(r, i):
+				var ri = rewriteExpr(i, nonCopy, live, false, inLoop);
+				var rr = rewriteExpr(r, nonCopy, live, false, inLoop);
+				CoreAst.mkExpr(EIndex(rr, ri), e.ty, e.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
+			case EBlockExpr(stmts, tail):
+				var rTail = tail == null ? null : rewriteExpr(tail, nonCopy, live, inMovePos, inLoop);
+				var rStmts = rewriteStmts(stmts, nonCopy, live, inLoop);
+				CoreAst.mkExpr(EBlockExpr(rStmts, rTail), e.ty, e.span);
+			case EExt(ext):
+				var rExt = switch (ext) {
+					case RERef(m, inner):
+						RERef(m, rewriteExpr(inner, nonCopy, live, false, inLoop));
+					case REDeref(inner):
+						REDeref(rewriteExpr(inner, nonCopy, live, false, inLoop));
+					case REClone(inner):
+						REClone(rewriteExpr(inner, nonCopy, live, false, inLoop));
+					case REBorrowCall(inner, m):
+						REBorrowCall(rewriteExpr(inner, nonCopy, live, false, inLoop), m);
+					case RERcRefCellNew(inner):
+						RERcRefCellNew(rewriteExpr(inner, nonCopy, live, true, inLoop));
+					case REBoxNew(inner):
+						REBoxNew(rewriteExpr(inner, nonCopy, live, true, inLoop));
+					case REPathCall(segs, args):
+						REPathCall(segs, rewriteExprList(args, nonCopy, live, true, inLoop));
+					case REStructLit(n, fields, spread):
+						var rSpread = spread == null ? null : rewriteExpr(spread, nonCopy, live, true, inLoop);
+						var rf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						var i = fields.length - 1;
+						while (i >= 0) {
+							var f = fields[i];
+							rf.push({name: f.name, value: rewriteExpr(f.value, nonCopy, live, true, inLoop)});
+							i--;
+						}
+						rf.reverse();
+						REStructLit(n, rf, rSpread);
+					case REVecMacro(elems):
+						REVecMacro(rewriteExprList(elems, nonCopy, live, true, inLoop));
+					case REFormatMacro(fmt, args):
+						REFormatMacro(fmt, rewriteExprList(args, nonCopy, live, false, inLoop));
+					case REIfExpr(c, t, f):
+						var lT = cloneMap(live);
+						var lF = cloneMap(live);
+						var rT = rewriteExpr(t, nonCopy, lT, inMovePos, inLoop);
+						var rF = rewriteExpr(f, nonCopy, lF, inMovePos, inLoop);
+						unionInto(live, lT);
+						unionInto(live, lF);
+						var rC = rewriteExpr(c, nonCopy, live, false, inLoop);
+						REIfExpr(rC, rT, rF);
+					case REStructEnumMatch(subj, arms):
+						var merged = cloneMap(live);
+						var ra:Array<RustStructEnumArm> = [];
+						for (a in arms) {
+							var la = cloneMap(live);
+							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
+							unionInto(merged, la);
+							ra.push({enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rv});
+						}
+						unionInto(live, merged);
+						REStructEnumMatch(rewriteExpr(subj, nonCopy, live, false, inLoop), ra);
+					case REMatchArm(subj, arms):
+						var merged = cloneMap(live);
+						var ra:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (a in arms) {
+							var la = cloneMap(live);
+							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
+							var rg = a.guard == null ? null : rewriteExpr(a.guard, nonCopy, la, false, inLoop);
+							unionInto(merged, la);
+							ra.push({pat: a.pat, guard: rg, value: rv});
+						}
+						unionInto(live, merged);
+						REMatchArm(rewriteExpr(subj, nonCopy, live, false, inLoop), ra);
+					case other: other;
+				};
+				CoreAst.mkExpr(EExt(rExt), e.ty, e.span);
+			case _: e;
+		};
+	}
+}

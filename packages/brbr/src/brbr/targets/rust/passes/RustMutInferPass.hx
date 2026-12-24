@@ -33,9 +33,17 @@ private enum RewriteStmtKind {
  * bindings that are never mutated.
  */
 class RustMutInferPass {
+	static var mutSelfMethods:Map<String, Bool> = new Map();
+
 	public static function run(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		mutSelfMethods = new Map();
+		for (f in prog.files) {
+			for (d in f.decls) {
+				collectMutSelfMethods(d);
+			}
+		}
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (f in prog.files) {
 			files.push(runFile(f));
@@ -75,6 +83,82 @@ class RustMutInferPass {
 			accessGrants: prog.accessGrants,
 			externBindings: prog.externBindings
 		};
+	}
+
+	static function collectMutSelfMethods(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):Void {
+		switch (d) {
+			case DClass(sdecl):
+				for (m in sdecl.methods) {
+					if (m.params.length > 0 && m.params[0].name == "self") {
+						var isMut = m.params[0].isMutable || switch (m.params[0].ty) {
+							case TTyExt(RTRef(rm, _, _)): rm;
+							case _: false;
+						};
+						if (isMut) {
+							mutSelfMethods.set(sdecl.name + "." + m.name, true);
+						}
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				collectMutSelfMethods(inner);
+			case DExt(RDImplBlock(typeName, _, methods, _)):
+				for (m in methods) {
+					if (m.params.length > 0 && m.params[0].name == "self") {
+						var isMut = m.params[0].isMutable || switch (m.params[0].ty) {
+							case TTyExt(RTRef(rm, _, _)): rm;
+							case _: false;
+						};
+						if (isMut) {
+							mutSelfMethods.set(typeName + "." + m.name, true);
+						}
+					}
+				}
+			case DExt(RDTraitImpl(_, typeName, _, methods)):
+				for (m in methods) {
+					if (m.params.length > 0 && m.params[0].name == "self") {
+						var isMut = m.params[0].isMutable || switch (m.params[0].ty) {
+							case TTyExt(RTRef(rm, _, _)): rm;
+							case _: false;
+						};
+						if (isMut) {
+							mutSelfMethods.set(typeName + "." + m.name, true);
+						}
+					}
+				}
+			case _:
+		}
+	}
+
+	static var localTypeMap:Map<String, String> = new Map();
+
+	static function isMutatingMethodForRecv(
+		recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		if (isMutatingMethod(name)) return true;
+		var cur = recv;
+		while (true) {
+			switch (cur.kind) {
+				case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(REBorrowCall(inner, _)):
+					cur = inner;
+				case _: break;
+			}
+		}
+		var ty = cur.ty;
+		var rName:Null<String> = ty == null ? null : switch (ty) {
+			case TTyNamed(_, n, _): n;
+			case TTyExt(RTRef(_, _, TTyNamed(_, n, _))): n;
+			case _: null;
+		};
+		if (rName == null) {
+			switch (cur.kind) {
+				case EIdent(id): rName = localTypeMap.get(id);
+				case _:
+			}
+		}
+		return rName != null && mutSelfMethods.exists(rName + "." + name);
 	}
 
 	static function collectTraitInfo(
@@ -526,19 +610,35 @@ class RustMutInferPass {
 		};
 	}
 
+	static function recordLocalType(name:String, ty:Null<TType<RustTyExt>>):Void {
+		if (ty == null) return;
+		var n:Null<String> = switch (ty) {
+			case TTyNamed(_, tn, _): tn;
+			case TTyExt(RTRef(_, _, TTyNamed(_, tn, _))): tn;
+			case _: null;
+		};
+		if (n != null) {
+			localTypeMap.set(name, n);
+		}
+	}
+
 	static function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) {
 			return fn;
 		}
+		var prevTypeMap = localTypeMap;
+		localTypeMap = new Map();
 		var scope:Array<ScopeFrame> = [];
 		var frame = pushFrame(scope);
 		var paramCells:Array<BindingCell> = [];
 		for (p in fn.params) {
 			paramCells.push(bind(frame, p.name));
+			recordLocalType(p.name, p.ty);
 		}
 		var body = rewriteStmtList(fn.body, scope);
+		localTypeMap = prevTypeMap;
 		var params:Array<TParam<RustTyExt>> = [];
 		var i = 0;
 		while (i < fn.params.length) {
@@ -580,6 +680,7 @@ class RustMutInferPass {
 				case SLocal(name, ty, mutability, init, span):
 					var rInit = init == null ? null : rewriteExpr(init, scope);
 					var cell = bind(frame, name);
+					recordLocalType(name, ty != null ? ty : (rInit != null ? rInit.ty : null));
 					entries.push({
 						kind: RSKLocal(name, ty, mutability, rInit, span),
 						stmt: stmt,
@@ -827,7 +928,7 @@ class RustMutInferPass {
 					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
 						target;
 					case TCTMethod(recv, name):
-						if (isMutatingMethod(name)) {
+						if (isMutatingMethodForRecv(recv, name)) {
 							markMutatedRoot(recv, scope);
 						}
 						TCTMethod(rewriteExpr(recv, scope), name);

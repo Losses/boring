@@ -16,6 +16,7 @@ import brbr.targets.rust.ast.RustExt;
 import brbr.targets.rust.ast.RustPrinterDecl;
 import brbr.targets.rust.lower.RustLowerControl.RustControlCallbacks;
 import brbr.targets.rust.lower.RustLowerDecl.RustLowerDeclCtx;
+import brbr.targets.rust.passes.RustAutoClonePass;
 import brbr.targets.rust.passes.RustBorrowRewritePass;
 import brbr.targets.rust.passes.RustCallNormalizePass;
 import brbr.targets.rust.passes.RustCloneElidePass;
@@ -70,6 +71,7 @@ class RustAstPipeline {
 		p = RustMutInferPass.run(p);
 		p = RustCallNormalizePass.run(p);
 		p = RustCloneElidePass.run(p);
+		p = RustAutoClonePass.run(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
 		return p;

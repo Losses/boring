@@ -70,7 +70,7 @@ class RustPrinterDecl {
 	public static function printVisibility(vis:TVisibility):String {
 		return switch (vis) {
 			case TVPublic: "pub ";
-			case TVPrivate: "";
+			case TVPrivate: "pub(crate) ";
 			case TVInternal: "pub(crate) ";
 			case TVPackage: "pub(super) ";
 		};
@@ -465,7 +465,7 @@ class RustPrinterDecl {
 				}
 				switch (mode) {
 					case RSMImmutableLazy:
-						w.writeln("static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
+						w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
 						if (StringTools.endsWith(name, "_INSTANCE") && initStr == tyStr + "::new()" && emptyStructs.exists(tyStr)) {
 							w.newline();
 							w.writeln("impl " + tyStr + " {");
