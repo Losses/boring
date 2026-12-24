@@ -155,6 +155,11 @@ open class BoringException: Error, @unchecked Sendable {
         self.cause = cause
     }
 
+    public init(_ message: String, cause: BoringException? = nil) {
+        self.message = message
+        self.cause = cause
+    }
+
     public init(_ message: [UInt16], cause: BoringException? = nil) {
         self.message = String(decoding: message, as: UTF16.self)
         self.cause = cause

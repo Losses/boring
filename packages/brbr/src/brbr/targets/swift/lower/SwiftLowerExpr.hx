@@ -301,6 +301,7 @@ class SwiftLowerExpr {
 			|| op == BOSub
 			|| op == BOMul
 			|| op == BODiv
+			|| op == BOMod
 			|| op == BOLt
 			|| op == BOLtEq
 			|| op == BOGt
@@ -346,6 +347,13 @@ class SwiftLowerExpr {
 				lowerRange(lExpr, rExpr, false, sTy, span);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), sTy, span);
+			case BOMod if (isFloatType(ty) || isFloatType(lhs.ty) || isFloatType(rhs.ty)):
+				lowerLabeledCall(
+					TCTMethod(lExpr, "truncatingRemainder"),
+					[{label: "dividingBy", value: rExpr}],
+					sTy,
+					span
+				);
 			case BOSub | BOMul | BODiv | BOMod | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
 				var mapped = mapBinOp(op);
 				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), sTy, span);
@@ -885,7 +893,12 @@ class SwiftLowerExpr {
 				case "int" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), args), outTy, span);
+					lowerNilCoalesce(
+						CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), args), CoreAst.nullableType(outTy), span),
+						CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("Double"), outTy, span), "nan"), outTy, span),
+						outTy,
+						span
+					);
 				case "parseInt" if (args.length == 1):
 					lowerLabeledCall(
 						TCTFreeFunc("Int32", null),
@@ -902,7 +915,8 @@ class SwiftLowerExpr {
 		}
 		if (ownerFullName == "String" || ownerFullName == "std.String") {
 			if (fieldName == "fromCharCode" && args.length == 1) {
-				var scalar = CoreAst.mkExpr(ECall(TCTFreeFunc("UnicodeScalar", null), args), TTyScalar(TSChar), span);
+				var codeArg = CoreAst.mkExpr(ECall(TCTFreeFunc("UInt32", null), args), TTyScalar(TSUInt32), span);
+				var scalar = CoreAst.mkExpr(ECall(TCTFreeFunc("UnicodeScalar", null), [codeArg]), TTyScalar(TSChar), span);
 				var unwrapped = lowerForceUnwrap(scalar, TTyScalar(TSChar), span);
 				return CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [unwrapped]), outTy, span);
 			}
@@ -1083,9 +1097,11 @@ class SwiftLowerExpr {
 				case "add":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), args), outTy, span);
 				case "addChar" if (args.length == 1):
-					var scalar = CoreAst.mkExpr(ECall(TCTFreeFunc("UnicodeScalar", null), args), TTyScalar(TSChar), span);
+					var codeArg = CoreAst.mkExpr(ECall(TCTFreeFunc("UInt32", null), args), TTyScalar(TSUInt32), span);
+					var scalar = CoreAst.mkExpr(ECall(TCTFreeFunc("UnicodeScalar", null), [codeArg]), TTyScalar(TSChar), span);
+					var ch = CoreAst.mkExpr(ECall(TCTFreeFunc("Character", null), [lowerForceUnwrap(scalar, TTyScalar(TSChar), span)]), TTyScalar(TSChar), span);
 					CoreAst.mkExpr(
-						ECall(TCTMethod(recvExpr, "append"), [lowerForceUnwrap(scalar, TTyScalar(TSChar), span)]),
+						ECall(TCTMethod(recvExpr, "append"), [ch]),
 						outTy,
 						span
 					);
