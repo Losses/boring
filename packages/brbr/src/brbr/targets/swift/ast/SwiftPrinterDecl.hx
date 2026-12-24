@@ -1,9 +1,11 @@
 package brbr.targets.swift.ast;
 
+import bir.IrAst;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.swift.SwiftNameEscape;
 import brbr.targets.swift.ast.SwiftExt;
+import brbr.targets.swift.ast.SwiftPrinterExpr;
 
 class SwiftPrinterDecl {
 	public static function printFile(
@@ -622,32 +624,77 @@ class SwiftPrinterDecl {
 			var printedTy = SwiftPrinterType.printType(p.ty);
 			buf.add(printedTy);
 			if (allowDefaultNil && !p.isInout) {
-				switch (p.ty) {
-					case TTyNullable(_) if (p.isOptional || seenDefault):
-						buf.add(" = nil");
+				var emittedDefault = false;
+				if (p.defaultExpr != null) {
+					var defStr = printDefaultExpr(p.defaultExpr, p.ty);
+					if (defStr != null) {
+						buf.add(" = ");
+						buf.add(defStr);
 						seenDefault = true;
-					case _ if (p.isOptional || seenDefault):
-						switch (printedTy) {
-							case "Int32" | "Int" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64":
-								buf.add(" = 0");
-								seenDefault = true;
-							case "Double" | "Float":
-								buf.add(" = 0.0");
-								seenDefault = true;
-							case "Bool":
-								buf.add(" = false");
-								seenDefault = true;
-							case "String":
-								buf.add(" = \"\"");
-								seenDefault = true;
-							case _:
-						}
-					case _:
+						emittedDefault = true;
+					}
+				}
+				if (!emittedDefault) {
+					switch (p.ty) {
+						case TTyNullable(_) if (p.isOptional || seenDefault):
+							buf.add(" = nil");
+							seenDefault = true;
+						case _ if (p.isOptional || seenDefault):
+							switch (printedTy) {
+								case "Int32" | "Int" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64":
+									buf.add(" = 0");
+									seenDefault = true;
+								case "Double" | "Float":
+									buf.add(" = 0.0");
+									seenDefault = true;
+								case "Bool":
+									buf.add(" = false");
+									seenDefault = true;
+								case "String":
+									buf.add(" = \"\"");
+									seenDefault = true;
+								case _:
+							}
+						case _:
+					}
 				}
 			}
 			i = i + 1;
 		}
 		return buf.toString();
+	}
+
+	static function printDefaultExpr(expr:IrExpr, paramTy:TType<SwiftTyExt>):Null<String> {
+		var innerTy = switch (paramTy) {
+			case TTyNullable(t): t;
+			case _: paramTy;
+		};
+		return switch (expr.kind) {
+			case EConst(ICInt(v)):
+				switch (SwiftPrinterType.printType(innerTy)) {
+					case "Double" | "Float": Std.string(v) + ".0";
+					case _: Std.string(v);
+				}
+			case EConst(ICFloat(s)):
+				s;
+			case EConst(ICBool(b)):
+				b ? "true" : "false";
+			case EConst(ICString(s)):
+				"\"" + SwiftPrinterExpr.escapeString(s) + "\"";
+			case EConst(ICNull):
+				"nil";
+			case EField(target, member, true):
+				switch (target.kind) {
+					case ETypeExpr(fullName):
+						var dot = fullName.lastIndexOf(".");
+						var shortName = dot >= 0 ? fullName.substr(dot + 1) : fullName;
+						shortName + "." + SwiftNameEscape.escape(member);
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
 	}
 
 	static function resolveAccess(

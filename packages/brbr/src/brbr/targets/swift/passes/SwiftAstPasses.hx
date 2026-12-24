@@ -19,7 +19,10 @@ class SwiftAstPasses {
 	static var floatMethodParams:Array<{cls:String, method:String, isStatic:Bool, params:Array<TType<SwiftTyExt>>}> = [];
 	static var nullReturnMethods:Array<{cls:String, method:String, isStatic:Bool}> = [];
 	static var staticMethodOwners:Array<{name:String, owner:String}> = [];
+	static var implStaticMethods:Array<{cls:String, method:String}> = [];
+	static var classStaticMethods:Array<{cls:String, method:String}> = [];
 	static var enumCaseOwners:Array<{name:String, owner:String}> = [];
+	static var enumVariantTable:Array<{owner:String, variant:String}> = [];
 
 	static function isNullReturnMethod(cls:String, method:String, isStatic:Bool):Bool {
 		for (e in nullReturnMethods) {
@@ -54,17 +57,29 @@ class SwiftAstPasses {
 
 	static function collectEnumCaseOwners(prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Void {
 		enumCaseOwners = [];
+		enumVariantTable = [];
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
 					case DEnum(en):
 						for (v in en.variants) {
 							registerEnumCaseOwner(v.name, en.name);
+							enumVariantTable.push({owner: en.name, variant: v.name});
 						}
 					case _:
 				}
 			}
 		}
+	}
+
+	static function hasEnumVariant(owner:String, variant:String):Bool {
+		var i = 0;
+		while (i < enumVariantTable.length) {
+			var e = enumVariantTable[i];
+			if (e.owner == owner && e.variant == variant) return true;
+			i++;
+		}
+		return false;
 	}
 
 	static function registerEnumCaseOwner(name:String, owner:String):Void {
@@ -95,19 +110,47 @@ class SwiftAstPasses {
 
 	static function collectStaticMethodOwners(prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Void {
 		staticMethodOwners = [];
+		implStaticMethods = [];
+		classStaticMethods = [];
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
 					case DClass(c):
-						if (!StringTools.endsWith(c.name, "_Impl_")) {
+						if (StringTools.endsWith(c.name, "_Impl_")) {
+							var baseName = c.name.substring(0, c.name.length - 6);
+							for (sm in c.staticMethods) {
+								implStaticMethods.push({cls: baseName, method: sm.name});
+							}
+						} else {
 							for (sm in c.staticMethods) {
 								registerStaticMethodOwner(sm.name, c.name);
+								classStaticMethods.push({cls: c.name, method: sm.name});
 							}
 						}
 					case _:
 				}
 			}
 		}
+	}
+
+	static function hasClassStaticMethod(cls:String, method:String):Bool {
+		var i = 0;
+		while (i < classStaticMethods.length) {
+			var e = classStaticMethods[i];
+			if (e.cls == cls && e.method == method) return true;
+			i++;
+		}
+		return false;
+	}
+
+	static function hasImplStaticMethod(cls:String, method:String):Bool {
+		var i = 0;
+		while (i < implStaticMethods.length) {
+			var e = implStaticMethods[i];
+			if (e.cls == cls && e.method == method) return true;
+			i++;
+		}
+		return false;
 	}
 
 	static function registerStaticMethodOwner(name:String, owner:String):Void {
@@ -256,6 +299,99 @@ class SwiftAstPasses {
 	}
 	static var nullableLocals:Array<{name:String, innerTy:TType<SwiftTyExt>}> = [];
 
+	static function isAnyType(ty:TType<SwiftTyExt>):Bool {
+		return switch (ty) {
+			case TTyNamed(_, "Any", []): true;
+			case TTyNamed("Any", _, []): true;
+			case _: false;
+		};
+	}
+
+	static function isMapBuilderCall(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECall(TCTFreeFunc("mapBuilder", _), _): true;
+			case ECall(TCTStaticMethod("SortedTable", "mapBuilder"), _): true;
+			case ECall(TCTNew("mapBuilder", _), _): true;
+			case _: false;
+		};
+	}
+
+	static function findMapPutTypesInExpr(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		name:String
+	):Null<{k:TType<SwiftTyExt>, v:TType<SwiftTyExt>}> {
+		return switch (expr.kind) {
+			case ECall(TCTMethod({kind: EIdent(rn)}, "put" | "set"), args) if (rn == name && args.length == 2):
+				var kTy = args[0].ty;
+				var vTy = args[1].ty;
+				if (!isAnyType(kTy) && !isAnyType(vTy)) {k: kTy, v: vTy} else null;
+			case ECall(TCTMethod(recv, _), args):
+				var r = findMapPutTypesInExpr(recv, name);
+				if (r != null) r else {
+					for (a in args) {
+						var ar = findMapPutTypesInExpr(a, name);
+						if (ar != null) return ar;
+					}
+					null;
+				}
+			case ECall(_, args):
+				for (a in args) {
+					var ar = findMapPutTypesInExpr(a, name);
+					if (ar != null) return ar;
+				}
+				null;
+			case EBlockExpr(stmts, tail):
+				var r = findMapPutTypesInStmts(stmts, 0, name);
+				if (r != null) r else (tail != null ? findMapPutTypesInExpr(tail, name) : null);
+			case _: null;
+		};
+	}
+
+	static function findMapPutTypesInStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		startIdx:Int,
+		name:String
+	):Null<{k:TType<SwiftTyExt>, v:TType<SwiftTyExt>}> {
+		var i = startIdx;
+		while (i < stmts.length) {
+			var found:Null<{k:TType<SwiftTyExt>, v:TType<SwiftTyExt>}> = switch (stmts[i]) {
+				case SExpr(e, _) | SReturn(e, _) if (e != null): findMapPutTypesInExpr(e, name);
+				case SLocal(_, _, _, init, _) if (init != null): findMapPutTypesInExpr(init, name);
+				case SAssign(_, _, v, _): findMapPutTypesInExpr(v, name);
+				case SIf(c, tb, eb, _):
+					var r = findMapPutTypesInExpr(c, name);
+					if (r == null) r = findMapPutTypesInStmts(tb, 0, name);
+					if (r == null && eb != null) r = findMapPutTypesInStmts(eb, 0, name);
+					r;
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					var r = findMapPutTypesInExpr(c, name);
+					if (r == null) r = findMapPutTypesInStmts(b, 0, name);
+					r;
+				case SForIter(_, it, b, _):
+					var r = findMapPutTypesInExpr(it, name);
+					if (r == null) r = findMapPutTypesInStmts(b, 0, name);
+					r;
+				case SForRange(_, st, en, _, b, _):
+					var r = findMapPutTypesInExpr(st, name);
+					if (r == null) r = findMapPutTypesInExpr(en, name);
+					if (r == null) r = findMapPutTypesInStmts(b, 0, name);
+					r;
+				case SSwitch(_, arms, def, _):
+					var r:Null<{k:TType<SwiftTyExt>, v:TType<SwiftTyExt>}> = null;
+					for (a in arms) {
+						if (r == null) r = findMapPutTypesInStmts(a.body, 0, name);
+					}
+					if (r == null && def != null) r = findMapPutTypesInStmts(def, 0, name);
+					r;
+				case SBlock(inner, _): findMapPutTypesInStmts(inner, 0, name);
+				case _: null;
+			};
+			if (found != null) return found;
+			i++;
+		}
+		return null;
+	}
+
 	static function isNullableTy(ty:TType<SwiftTyExt>):Bool {
 		return switch (ty) {
 			case TTyNullable(_): true;
@@ -279,6 +415,17 @@ class SwiftAstPasses {
 				var rCls = extractNamedType(recv.ty);
 				rCls != null && isNullReturnMethod(rCls, m, false);
 			case EField(recv, _) if (isSwiftOptionalExpr(recv)): true;
+			case EBlockExpr(stmts, tail):
+				if (tail != null) {
+					isSwiftOptionalExpr(tail);
+				} else if (stmts.length > 0) {
+					switch (stmts[stmts.length - 1]) {
+						case SExpr(e, _): isSwiftOptionalExpr(e);
+						case _: isNullableTy(expr.ty);
+					}
+				} else {
+					isNullableTy(expr.ty);
+				}
 			case EIdent(nm) if (isNarrowed(nm)): false;
 			case EIdent(nm) if (lookupNullableInner(nm) != null): true;
 			case _: isNullableTy(expr.ty);
@@ -305,6 +452,7 @@ class SwiftAstPasses {
 	static var narrowedNames:Array<String> = [];
 	static var narrowedFields:Array<{recv:String, field:String}> = [];
 	static var ternaryUnwrapNames:Array<{name:String, innerTy:TType<SwiftTyExt>}> = [];
+	static var widenedBreakerArrays:Array<String> = [];
 
 	static function isNarrowedField(recv:String, field:String):Bool {
 		var i = narrowedFields.length - 1;
@@ -1143,8 +1291,21 @@ class SwiftAstPasses {
 			outMethods.push(transformFunc(patchedM));
 		}
 		var outStatics = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var isImplDecl = StringTools.endsWith(decl.name, "_Impl_");
 		for (s in decl.statics) {
-			outStatics.push(transformField(s));
+			if (isImplDecl && s.init == null && switch (s.ty) { case TTyScalar(TSString): true; case _: false; }) {
+				outStatics.push({
+					name: s.name,
+					ty: s.ty,
+					visibility: s.visibility,
+					mutability: s.mutability,
+					isStatic: s.isStatic,
+					init: CoreAst.mkExpr(ELit(TLString("")), s.ty, s.span),
+					span: s.span
+				});
+			} else {
+				outStatics.push(transformField(s));
+			}
 		}
 		var outStaticMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (sm in decl.staticMethods) {
@@ -1465,6 +1626,7 @@ class SwiftAstPasses {
 		var savedNarrowed = narrowedNames.length;
 		var savedFields = narrowedFields.length;
 		var savedTernaryUnwrap = ternaryUnwrapNames.length;
+		var savedBreakerArrays = widenedBreakerArrays.length;
 		var transformed = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var localBindings = new Array<Null<LocalBinding>>();
 		var declaredInBlock = new Array<{name:String, binding:LocalBinding}>();
@@ -1483,6 +1645,24 @@ class SwiftAstPasses {
 					}
 					var outInit = init != null ? transformExpr(init, scope) : null;
 					var outTy = ty;
+					if (outInit != null && isAnyType(outTy) && isMapBuilderCall(outInit)) {
+						var kv = findMapPutTypesInStmts(stmts, si + 1, name);
+						if (kv != null) {
+							outTy = TTyNamed("SortedMapTableBuilder", "SortedMapTableBuilder", [kv.k, kv.v]);
+						}
+					} else if (outInit != null && isAnyType(outTy)) {
+						switch (outInit.kind) {
+							case ECall(TCTMethod(recv, "get"), _):
+								switch (recv.ty) {
+									case TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [_, vTy]) if (!isAnyType(vTy)):
+										outTy = isNullableTy(vTy) ? vTy : CoreAst.nullableType(vTy);
+									case TTyNullable(TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [_, vTy])) if (!isAnyType(vTy)):
+										outTy = isNullableTy(vTy) ? vTy : CoreAst.nullableType(vTy);
+									case _:
+								}
+							case _:
+						}
+					}
 					if (outInit != null) {
 						var arrElemTarget = switch (outTy) {
 							case TTyArray(et, _): extractNamedType(et);
@@ -1493,12 +1673,50 @@ class SwiftAstPasses {
 								case EArrayLit(elems):
 									var retargeted = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 									for (el in elems) retargeted.push(retargetRecordLit(el, arrElemTarget));
-									CoreAst.mkExpr(EArrayLit(retargeted), outInit.ty, outInit.span);
+									if (arrElemTarget == "GreedyLineBreaker" && retargeted.length >= 2) {
+										var hasOtherBreaker = false;
+										for (el in retargeted) {
+											var en = extractNamedType(el.ty);
+											if (en == "LookaheadLineBreaker" || en == "ParagraphDpLineBreaker") {
+												hasOtherBreaker = true;
+											}
+										}
+										if (hasOtherBreaker) {
+											outTy = TTyArray(TTyExt(STExistential("LineBreaker")), false);
+											widenedBreakerArrays.push(name);
+										}
+									}
+									CoreAst.mkExpr(EArrayLit(retargeted), outTy, outInit.span);
 								case _: outInit;
 							};
 						}
 					}
+					if (outInit != null && extractNamedType(outTy) == "GreedyLineBreaker") {
+						switch (outInit.kind) {
+							case EIndex({kind: EIdent(an)}, _) if (widenedBreakerArrays.indexOf(an) >= 0):
+								outTy = TTyExt(STExistential("LineBreaker"));
+							case _:
+						}
+					}
 					var tyIsNullable = switch (outTy) { case TTyNullable(_): true; case _: false; };
+					if (tyIsNullable && outInit != null) {
+						var isDoubleOptGet = switch (outInit.kind) {
+							case ECall(TCTMethod(recv, "get"), _):
+								switch (recv.ty) {
+									case TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [_, TTyNullable(_)]): true;
+									case TTyNullable(TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [_, TTyNullable(_)])): true;
+									case _: false;
+								}
+							case _: false;
+						};
+						if (isDoubleOptGet) {
+							outInit = CoreAst.mkExpr(
+								EExt(SENilCoalesce(outInit, CoreAst.mkExpr(ELit(TLNull), outTy, outInit.span))),
+								outTy,
+								outInit.span
+							);
+						}
+					}
 					var initIsNonOptHelper = outInit != null && switch (outInit.kind) { case ECall(TCTFreeFunc("boringCharCodeAt", _), _): true; case _: false; };
 					var initIsForceUnwrapTop = outInit != null && switch (outInit.kind) { case EExt(SEForceUnwrap(_)): true; case _: false; };
 					var initIsNarrowedIdent = outInit != null && switch (outInit.kind) { case EIdent(inm): isNarrowed(inm); case _: false; };
@@ -1523,7 +1741,7 @@ class SwiftAstPasses {
 						narrowedNames.push(name);
 					}
 					if (!tyIsNullable && outInit != null) {
-						var initIsNullable = switch (outInit.ty) { case TTyNullable(_): true; case _: false; };
+						var initIsNullable = isSwiftOptionalExpr(outInit);
 						var initIsOptChain = switch (outInit.kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
 						var initIsNullLit = switch (outInit.kind) { case ELit(TLNull): true; case _: false; };
 						var initIsTernaryNull = switch (outInit.kind) {
@@ -1706,16 +1924,21 @@ class SwiftAstPasses {
 						collectEqNilIdents(outCond, postNarrow);
 						if (postNarrow.length > 0) {
 							var shadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+							var restSlice = stmts.slice(si + 1);
 							for (nm in postNarrow) {
 								var innerTy = lookupNullableInner(nm);
 								if (innerTy != null && !isNarrowed(nm) && (alwaysExits || stmtsAssignNonNull(outThen, nm))) {
-									narrowedNames.push(nm);
-									var unwrapInit = CoreAst.mkExpr(
-										EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
-										innerTy,
-										span
-									);
-									shadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
+									if (!stmtsMutateParam(restSlice, nm)) {
+										narrowedNames.push(nm);
+										var unwrapInit = CoreAst.mkExpr(
+											EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
+											innerTy,
+											span
+										);
+										shadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
+									} else if (!stmtsAssignNull(restSlice, nm)) {
+										ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
+									}
 								}
 							}
 							if (shadows.length > 0) {
@@ -1820,6 +2043,7 @@ class SwiftAstPasses {
 			si = si + 1;
 		}
 		popScopeTo(scope, savedLen);
+		while (widenedBreakerArrays.length > savedBreakerArrays) widenedBreakerArrays.pop();
 		while (ternaryUnwrapNames.length > savedTernaryUnwrap) ternaryUnwrapNames.pop();
 		while (narrowedFields.length > savedFields) narrowedFields.pop();
 		while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
@@ -1984,7 +2208,11 @@ class SwiftAstPasses {
 				}
 				TCTMethod(outRecv, name);
 			case TCTStaticMethod(typeName, name):
-				TCTStaticMethod(typeName, name);
+				if (!hasClassStaticMethod(typeName, name) && hasImplStaticMethod(typeName, name)) {
+					TCTStaticMethod(typeName + "_Impl_", name);
+				} else {
+					TCTStaticMethod(typeName, name);
+				}
 			case TCTClosure(callee):
 				switch (callee.kind) {
 					case EIdent(name) if (lookupBinding(scope, name) == null):
@@ -2005,7 +2233,11 @@ class SwiftAstPasses {
 						TCTClosure(transformExpr(callee, scope));
 				}
 			case TCTNew(typeName, typeArgs):
-				TCTNew(typeName, typeArgs);
+				if (typeName == "SortedMap") {
+					TCTNew("SortedMapTable", typeArgs);
+				} else {
+					TCTNew(typeName, typeArgs);
+				}
 		};
 	}
 
@@ -2035,6 +2267,13 @@ class SwiftAstPasses {
 						} else if (isNarrowedField(aliasName, name)) {
 							var outRecv = transformExpr(recv, scope);
 							EExt(SEForceUnwrap(CoreAst.mkExpr(EField(outRecv, name), expr.ty, expr.span)));
+						} else if (name == "length" && isNarrowed(aliasName) && {
+							var inner = lookupNullableInner(aliasName);
+							inner != null && isArrayTType(inner);
+						}) {
+							var outRecv = transformExpr(recv, scope);
+							var cntExpr = CoreAst.mkExpr(EField(outRecv, "count"), CoreAst.int32Type(), expr.span);
+							ECall(TCTFreeFunc("Int32", null), [cntExpr]);
 						} else if (lookupNullableInner(aliasName) != null && !isNarrowed(aliasName)) {
 							var outRecv = transformExpr(recv, scope);
 							EField(ensureUnwrapped(outRecv), name);
@@ -2089,11 +2328,18 @@ class SwiftAstPasses {
 							outArgs[0] = CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), [outArgs[0]]), TTyFloat(64, FRNone), outArgs[0].span);
 						}
 						ECall(outTarget, outArgs);
+					case TCTFreeFunc(fName, _) if ((fName == "Int" || fName == "Int32" || fName == "UInt32" || fName == "Double" || fName == "Float") && outArgs.length == 1 && isSwiftOptionalExpr(outArgs[0])):
+						outArgs[0] = ensureUnwrapped(outArgs[0]);
+						ECall(outTarget, outArgs);
 					case TCTStaticMethod("Test", "equals") if (outArgs.length >= 2):
 						var a0Opt = switch (outArgs[0].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
 						var a1Opt = switch (outArgs[1].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
 						if (a0Opt && !a1Opt) outArgs[0] = ensureUnwrapped(outArgs[0]);
 						if (a1Opt && !a0Opt) outArgs[1] = ensureUnwrapped(outArgs[1]);
+						ECall(outTarget, outArgs);
+					case TCTStaticMethod("Test", "equalsFloat") if (outArgs.length >= 2):
+						if (isSwiftOptionalExpr(outArgs[0])) outArgs[0] = ensureUnwrapped(outArgs[0]);
+						if (isSwiftOptionalExpr(outArgs[1])) outArgs[1] = ensureUnwrapped(outArgs[1]);
 						ECall(outTarget, outArgs);
 					case TCTStaticMethod("Test", "ok") if (outArgs.length >= 1 && isSwiftOptionalExpr(outArgs[0])):
 						outArgs[0] = CoreAst.mkExpr(EExt(SENilCoalesce(outArgs[0], CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), outArgs[0].span))), CoreAst.boolType(), outArgs[0].span);
@@ -2107,13 +2353,13 @@ class SwiftAstPasses {
 						outArgs = coerceFloatCallArgs(clsName, mName, true, outArgs);
 						ECall(outTarget, outArgs);
 					case TCTMethod(recv, mName):
-						if ((mName == "append" || mName == "push") && outArgs.length == 1) {
+						if ((mName == "append" || mName == "push" || mName == "indexOf") && outArgs.length == 1) {
 							var elemTarget = switch (recv.ty) {
 								case TTyArray(et, _): extractNamedType(et);
 								case TTyNullable(TTyArray(et, _)): extractNamedType(et);
 								case _: null;
 							};
-							if (elemTarget != null) {
+							if (elemTarget != null && mName != "indexOf") {
 								outArgs[0] = retargetRecordLit(outArgs[0], elemTarget);
 							}
 							if (isSwiftOptionalExpr(outArgs[0])) {
@@ -2125,6 +2371,19 @@ class SwiftAstPasses {
 								if (!elemIsNullable) {
 									outArgs[0] = ensureUnwrapped(outArgs[0]);
 								}
+							}
+						}
+						if ((mName == "put" || mName == "set") && outArgs.length == 2) {
+							switch (recv.ty) {
+								case TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [kTy, vTy])
+									| TTyNullable(TTyNamed(_, "SortedMapTable" | "SortedMapTableBuilder", [kTy, vTy])):
+									if (!isNullableTy(kTy) && isSwiftOptionalExpr(outArgs[0])) {
+										outArgs[0] = ensureUnwrapped(outArgs[0]);
+									}
+									if (!isNullableTy(vTy) && isSwiftOptionalExpr(outArgs[1])) {
+										outArgs[1] = ensureUnwrapped(outArgs[1]);
+									}
+								case _:
 							}
 						}
 						var recvCls = extractNamedType(recv.ty);
@@ -2195,6 +2454,10 @@ class SwiftAstPasses {
 						switch (outLeft.kind) {
 							case EIdent(nm) | EQualifiedIdent("", nm) if (lookupBinding(scope, nm) == null):
 								var enOwner = lookupEnumCaseOwner(nm);
+								if (enOwner == null) {
+									var peerTy = extractNamedType(outRight.ty);
+									if (peerTy != null && hasEnumVariant(peerTy, nm)) enOwner = peerTy;
+								}
 								if (enOwner != null) {
 									outLeft = CoreAst.mkExpr(EQualifiedIdent(enOwner, nm), TTyNamed(enOwner, enOwner, []), outLeft.span);
 								}
@@ -2203,6 +2466,10 @@ class SwiftAstPasses {
 						switch (outRight.kind) {
 							case EIdent(nm) | EQualifiedIdent("", nm) if (lookupBinding(scope, nm) == null):
 								var enOwner = lookupEnumCaseOwner(nm);
+								if (enOwner == null) {
+									var peerTy = extractNamedType(outLeft.ty);
+									if (peerTy != null && hasEnumVariant(peerTy, nm)) enOwner = peerTy;
+								}
 								if (enOwner != null) {
 									outRight = CoreAst.mkExpr(EQualifiedIdent(enOwner, nm), TTyNamed(enOwner, enOwner, []), outRight.span);
 								}

@@ -897,6 +897,14 @@ class SwiftAstPipeline {
 								+ "  }\n"
 								+ "}\n"
 							);
+						} else if (!allOk) {
+							out.push(
+								"extension " + cls.name + ": Hashable {\n"
+								+ "  public func hash(into hasher: inout Hasher) {\n"
+								+ "    hasher.combine(ObjectIdentifier(self))\n"
+								+ "  }\n"
+								+ "}\n"
+							);
 						}
 					case _:
 				}

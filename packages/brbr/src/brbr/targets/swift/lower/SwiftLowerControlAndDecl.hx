@@ -701,7 +701,14 @@ class SwiftLowerControlAndDecl {
 		isStatic:Bool,
 		ctx:SwiftLowerCtx
 	):TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var mutability:TMutability = if (isConstField) {
+		var loweredFieldTy = ctx.lowerType(f.ty);
+		var isSwiftDictValue = switch (loweredFieldTy) {
+			case TTyNamed(_, "Dictionary", _): true;
+			case _: false;
+		};
+		var mutability:TMutability = if (isSwiftDictValue) {
+			TMVar;
+		} else if (isConstField) {
 			TMConst;
 		} else if (isFinalField || f.isFinal) {
 			TMLet;
@@ -710,7 +717,7 @@ class SwiftLowerControlAndDecl {
 		};
 		return {
 			name: f.name,
-			ty: ctx.lowerType(f.ty),
+			ty: loweredFieldTy,
 			visibility: f.isPublic ? TVPublic : TVInternal,
 			mutability: mutability,
 			isStatic: isStatic,
@@ -756,8 +763,9 @@ class SwiftLowerControlAndDecl {
 				label: null,
 				ty: loweredTy,
 				isMutable: arg.isMutable,
-				isOptional: isOpt,
+				isOptional: isOpt || arg.isOptional == true || arg.defaultExpr != null,
 				isInout: arg.isInout,
+				defaultExpr: arg.defaultExpr,
 				span: arg.span
 			});
 			i = i + 1;
