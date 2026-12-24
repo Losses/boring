@@ -1380,7 +1380,29 @@ class TsAstPasses {
 			case EBinary(op, l, r):
 				switch (op) {
 					case TBBoolAnd | TBBoolOr:
-						EBinary(op, hoistResultPropFromExpr(l, hoisted), r);
+						var newL = hoistResultPropFromExpr(l, hoisted);
+						var rHoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						var newR = hoistResultPropFromExpr(r, rHoisted);
+						if (rHoisted.length == 0) {
+							EBinary(op, newL, newR);
+						} else {
+							var scVar = "_sc" + swTempCounter;
+							swTempCounter = swTempCounter + 1;
+							hoisted.push(SLocal(scVar, CoreAst.boolType(), TMVar, newL, expr.span));
+							var scIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {
+								kind: EIdent(scVar),
+								ty: CoreAst.boolType(),
+								span: expr.span
+							};
+							var guardCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = op == TBBoolAnd
+								? scIdent
+								: {kind: EUnary(TUNot, scIdent), ty: CoreAst.boolType(), span: expr.span};
+							var thenBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+							for (hs in rHoisted) thenBody.push(hs);
+							thenBody.push(SAssign(scIdent, null, newR, expr.span));
+							hoisted.push(SIf(guardCond, thenBody, null, expr.span));
+							EIdent(scVar);
+						}
 					case _:
 						EBinary(op, hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted));
 				}

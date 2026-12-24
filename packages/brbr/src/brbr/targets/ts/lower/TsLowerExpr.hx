@@ -696,6 +696,85 @@ class TsLowerExpr {
 		};
 	}
 
+	static function irExprMatchesParam(arg:IrExpr, paramTy:IrType):Bool {
+		switch (arg.kind) {
+			case EArrayDecl(elems) if (elems.length > 0):
+				var p = unwrapNullIrType(paramTy);
+				return switch (p) {
+					case TClass("Array" | "std.Array", [elemTy]):
+						irExprMatchesParam(elems[0], elemTy);
+					case _:
+						false;
+				};
+			case _:
+		}
+		return irTypeMatchesParam(arg.ty, paramTy);
+	}
+
+	static function irTypeMatchesParam(argTy:IrType, paramTy:IrType):Bool {
+		var a = unwrapNullIrType(argTy);
+		var p = unwrapNullIrType(paramTy);
+		return switch (a) {
+			case TInt(_):
+				switch (p) {
+					case TInt(_) | TFloat(_): true;
+					case _: false;
+				}
+			case TFloat(_):
+				switch (p) {
+					case TFloat(_): true;
+					case _: false;
+				}
+			case TBool:
+				switch (p) {
+					case TBool: true;
+					case _: false;
+				}
+			case TString:
+				switch (p) {
+					case TString | TClass("String" | "std.String", _): true;
+					case _: false;
+				}
+			case TClass(afn, aparams):
+				switch (p) {
+					case TClass(pfn, pparams):
+						if (afn != pfn) return false;
+						if (aparams.length == 0 || pparams.length == 0) return true;
+						if (aparams.length != pparams.length) return false;
+						var i = 0;
+						while (i < aparams.length) {
+							if (!irTypeMatchesParam(aparams[i], pparams[i])) return false;
+							i = i + 1;
+						}
+						true;
+					case TInt(_) | TFloat(_) | TBool | TString | TEnum(_, _) | TAbstract(_, _, _): false;
+					case _: true;
+				}
+			case TEnum(afn, _):
+				switch (p) {
+					case TEnum(pfn, _): afn == pfn;
+					case TInt(_) | TFloat(_) | TBool | TString | TClass(_, _) | TAbstract(_, _, _): false;
+					case _: true;
+				}
+			case TAbstract(afn, aparams, _):
+				switch (p) {
+					case TAbstract(pfn, pparams, _):
+						if (afn != pfn) return false;
+						if (aparams.length == 0 || pparams.length == 0) return true;
+						if (aparams.length != pparams.length) return false;
+						var i = 0;
+						while (i < aparams.length) {
+							if (!irTypeMatchesParam(aparams[i], pparams[i])) return false;
+							i = i + 1;
+						}
+						true;
+					case TInt(_) | TFloat(_) | TBool | TString | TClass(_, _) | TEnum(_, _): false;
+					case _: true;
+				}
+			case _: true;
+		};
+	}
+
 	static function unwrapNullIrType(ty:IrType):IrType {
 		return switch (ty) {
 			case TNull(inner): inner;
@@ -990,11 +1069,67 @@ class TsLowerExpr {
 						return CoreAst.mkExpr(ECall(TCTStaticMethod(recvName, "create"), loweredArgs), outTy, span);
 					}
 				}
+				if (ctorArgs != null && args.length < ctorArgs.length) {
+					var alignedArgs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var ai = 0;
+					var pi = 0;
+					var skippedAny = false;
+					while (ai < args.length && pi < ctorArgs.length) {
+						var isNullLit = switch (args[ai].kind) {
+							case EConst(ICNull): true;
+							case _: false;
+						};
+						if (isNullLit || irExprMatchesParam(args[ai], ctorArgs[pi].ty)) {
+							alignedArgs.push(loweredArgs[ai]);
+							ai = ai + 1;
+							pi = pi + 1;
+						} else if (isNullableIrType(ctorArgs[pi].ty)) {
+							var foundPj = -1;
+							var pj = pi + 1;
+							while (pj < ctorArgs.length && ctorArgs.length - pj >= args.length - ai) {
+								if (irExprMatchesParam(args[ai], ctorArgs[pj].ty)) {
+									foundPj = pj;
+									break;
+								}
+								if (!isNullableIrType(ctorArgs[pj].ty)) {
+									break;
+								}
+								pj = pj + 1;
+							}
+							if (foundPj >= 0) {
+								var fill = pi;
+								while (fill < foundPj) {
+									alignedArgs.push(CoreAst.mkExpr(ELit(TLNull), lowerType(ctorArgs[fill].ty), span));
+									fill = fill + 1;
+								}
+								alignedArgs.push(loweredArgs[ai]);
+								ai = ai + 1;
+								pi = foundPj + 1;
+								skippedAny = true;
+							} else {
+								alignedArgs.push(loweredArgs[ai]);
+								ai = ai + 1;
+								pi = pi + 1;
+							}
+						} else {
+							alignedArgs.push(loweredArgs[ai]);
+							ai = ai + 1;
+							pi = pi + 1;
+						}
+					}
+					if (skippedAny && ai == args.length) {
+						loweredArgs = alignedArgs;
+					}
+				}
 				if (ctorArgs != null) {
 					var ai = 0;
 					while (ai < loweredArgs.length && ai < ctorArgs.length) {
 						var pTy = ctorArgs[ai].ty;
-						if (!isNullableIrType(pTy) && isNullableIrType(args[ai].ty)) {
+						var isArgNullLit = switch (loweredArgs[ai].kind) {
+							case ELit(TLNull): true;
+							case _: false;
+						};
+						if (!isArgNullLit && ai < args.length && loweredArgs.length == args.length && !isNullableIrType(pTy) && isNullableIrType(args[ai].ty)) {
 							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENonNullAssert(loweredArgs[ai])), lowerType(pTy), args[ai].span);
 						}
 						ai = ai + 1;
