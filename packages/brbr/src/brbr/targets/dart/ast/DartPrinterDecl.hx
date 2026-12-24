@@ -293,7 +293,11 @@ class DartPrinterDecl {
 		}
 		switch (field.mutability) {
 			case TMConst:
-				if ((isTopLevel || field.isStatic) && field.init != null) {
+				var isConstSafe = field.init != null && switch (field.init.kind) {
+					case ELit(_): true;
+					case _: false;
+				};
+				if ((isTopLevel || field.isStatic) && isConstSafe) {
 					mods.push("const");
 				} else {
 					mods.push("final");
@@ -433,7 +437,7 @@ class DartPrinterDecl {
 		}
 		for (tc in cases) {
 			var retStr = tc.returnsResult ? "BoringResult<void, String>" : "void";
-			w.writeln(retStr + " " + tc.name + "() {");
+			w.writeln("static " + retStr + " " + tc.name + "() {");
 			w.indent();
 			DartPrinterStmt.printStmts(w, tc.body);
 			w.dedent();

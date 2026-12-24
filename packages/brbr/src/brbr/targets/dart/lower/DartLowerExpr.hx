@@ -212,9 +212,7 @@ class DartLowerExpr {
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), dTy, span);
 			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
-				var mapped = mapBinOp(op);
-				var finalOp:TBinOp = mapped != null ? mapped : TBAdd;
-				CoreAst.mkExpr(EBinary(finalOp, lExpr, rExpr), dTy, span);
+				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
 	}
 
@@ -842,7 +840,9 @@ class DartLowerExpr {
 			case "parseInt":
 				CoreAst.mkExpr(ECall(TCTStaticMethod("int", "tryParse"), dArgs), dTy, span);
 			case "parseFloat":
-				CoreAst.mkExpr(ECall(TCTStaticMethod("double", "tryParse"), dArgs), dTy, span);
+				var parsed = CoreAst.mkExpr(ECall(TCTStaticMethod("double", "tryParse"), dArgs), CoreAst.nullableType(CoreAst.floatType(64, FRValue)), span);
+				var nanExpr = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("double"), CoreAst.floatType(64, FRValue), span), "nan"), CoreAst.floatType(64, FRValue), span);
+				CoreAst.mkExpr(EExt(DEIfNull(parsed, nanExpr)), dTy, span);
 			case "isOfType":
 				if (dArgs.length >= 2) {
 					var targetTy = rawArgs.length >= 2 ? lowerType(rawArgs[1].ty) : dTy;
