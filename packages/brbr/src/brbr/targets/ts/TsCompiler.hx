@@ -77,10 +77,13 @@ class TsCompiler {
 		?ctx:CompileContext
 	):Void {
 		TsPrinterDecl.clearMetaDefaults();
-		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan);
+		var emitDir = ctx != null ? runtimeEmitDir(ctx) : ".";
+		var runtimeRelPath = emitDir != null ? emitPath(emitDir, "runtime.ts") : "runtime.ts";
+		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath);
 		var optimized = TsAstPipeline.optimizeProgram(lowered);
 		var emittedPaths:Array<String> = [];
 		var needsRuntime = false;
+		var needsTestRuntime = false;
 		var needsFsError = false;
 		var needsUStringFault = false;
 		var i = 0;
@@ -94,6 +97,9 @@ class TsCompiler {
 				var p = file.imports[ii].canonicalPath;
 				if (p == "./runtime.ts" || StringTools.endsWith(p, "/runtime.ts")) {
 					needsRuntime = true;
+				}
+				if (p == "./test.ts" || StringTools.endsWith(p, "/test.ts")) {
+					needsTestRuntime = true;
 				}
 				if (p == "./std/FsError.ts" || StringTools.endsWith(p, "/std/FsError.ts")) {
 					needsFsError = true;
@@ -137,7 +143,6 @@ class TsCompiler {
 				sink.write(uFaultPath, assembleModule("", "", uStringFaultBody));
 			}
 		}
-		var emitDir = ctx != null ? runtimeEmitDir(ctx) : ".";
 		var emittedRuntimePath:Null<String> = null;
 		if (needsRuntime && emitDir != null) {
 			var rtBody = StringTools.trim(TsRuntime.SOURCE) + "\n";
@@ -147,6 +152,10 @@ class TsCompiler {
 			}
 			emittedRuntimePath = emitPath(emitDir, "runtime.ts");
 			sink.write(emittedRuntimePath, rtBody);
+		}
+		if (needsTestRuntime && emitDir != null) {
+			var testBody = StringTools.trim(TsRuntime.TEST_SOURCE) + "\n\n" + StringTools.trim(TsRuntime.TEST_CORE_SOURCE) + "\n";
+			sink.write(emitPath(emitDir, "test.ts"), testBody);
 		}
 		if (ctx != null && resolvePackageShell(ctx)) {
 			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));

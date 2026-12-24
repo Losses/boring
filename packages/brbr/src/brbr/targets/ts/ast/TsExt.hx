@@ -40,4 +40,5 @@ enum TsExprExt {
 	TEStrictEq(left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>, negated:Bool);
 	TETemplateLit(parts:Array<String>, exprs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>);
 	TEMathFround(inner:TExpr<TsStmtExt, TsExprExt, TsTyExt>);
+	TEInstanceOf(left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>);
 }

@@ -54,6 +54,26 @@ class TsLowerExpr {
 		activeWidenedLocals.push(name);
 	}
 
+	public static function blockDeclaresThisLocal(stmts:Array<IrExpr>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			var cur = stmts[i];
+			while (true) {
+				switch (cur.kind) {
+					case EMeta(_, inner): cur = inner;
+					case _: break;
+				}
+			}
+			switch (cur.kind) {
+				case EVar(v, _) if (v.name == "this"):
+					return true;
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	public static function isWidenedLocal(name:String):Bool {
 		var i = 0;
 		while (i < activeWidenedLocals.length) {
@@ -94,7 +114,7 @@ class TsLowerExpr {
 			case ENew(classFullName, typeParams, args):
 				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EField(target, fieldName, isStatic):
-				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lowerExpr, lowerType);
 			case EArrayDecl(elements):
@@ -164,6 +184,11 @@ class TsLowerExpr {
 				} else if (stmts.length == 1) {
 					lowerExpr(stmts[0]);
 				} else {
+					var escapeThis = blockDeclaresThisLocal(stmts);
+					var prevEscapeThis = activeEscapeThis;
+					if (escapeThis) {
+						activeEscapeThis = true;
+					}
 					var bodyStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 					var i = 0;
 					while (i < stmts.length - 1) {
@@ -186,13 +211,17 @@ class TsLowerExpr {
 						i = i + 1;
 					}
 					var tail = lowerExpr(stmts[stmts.length - 1]);
+					if (escapeThis) {
+						activeEscapeThis = prevEscapeThis;
+					}
 					CoreAst.mkExpr(EBlockExpr(bodyStmts, tail), lowerType(expr.ty), expr.span);
 				}
 			case EVar(v, init):
 				var initExpr = init != null ? lowerExpr(init) : null;
+				var varName = (v.name == "this") ? "_this" : v.name;
 				CoreAst.mkExpr(
 					EBlockExpr(
-						[SLocal(v.name, lowerType(v.ty), TMVar, initExpr, expr.span)],
+						[SLocal(varName, lowerType(v.ty), TMVar, initExpr, expr.span)],
 						null
 					),
 					lowerType(expr.ty),
@@ -985,7 +1014,8 @@ class TsLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:Null<IrView>
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var outTy = lowerType(fieldTy);
 		if (isStatic) {
@@ -998,6 +1028,9 @@ class TsLowerExpr {
 					}
 				}
 				var resolvedOwner = resolveTypeName(ownerFullName, ownership);
+				if (view != null && !StringTools.endsWith(resolvedOwner, "_Impl_") && view.getAbstract(ownerFullName) != null) {
+					resolvedOwner = resolvedOwner + "_Impl_";
+				}
 				return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, fieldName), outTy, span);
 			}
 		}
@@ -1247,6 +1280,12 @@ class TsLowerExpr {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
 				case "parseFloat":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("parseFloat", null), args), outTy, span);
+				case "isOfType":
+					if (args.length == 2) {
+						CoreAst.mkExpr(EExt(TEInstanceOf(args[0], args[1])), outTy, span);
+					} else {
+						null;
+					}
 				case "parseInt":
 					var pArgs = args.copy();
 					if (pArgs.length == 1) {

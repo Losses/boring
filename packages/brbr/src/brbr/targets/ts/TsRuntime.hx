@@ -73,6 +73,21 @@ export const Int64 = {
   },
   toInt(x: bigint): number {
     return Number(x & BigInt(0xffffffff)) | 0;
+  },
+  add(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a + b);
+  },
+  sub(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a - b);
+  },
+  shl(a: bigint, b: number): bigint {
+    return BigInt.asIntN(64, a << BigInt(b & 63));
+  },
+  ushr(a: bigint, b: number): bigint {
+    return BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(b & 63));
+  },
+  gte(a: bigint, b: bigint): boolean {
+    return a >= b;
   }
 };
 
@@ -325,6 +340,35 @@ export function compareSortedStrings(a: string, b: string): number {
   if (lenA > lenB) return 1;
   return 0;
 }
+
+export const UString = {
+  fromCodePoint(code: number): BoringResult<string, { readonly kind: "InvalidCodePoint"; readonly code: number }> {
+    if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+      return { ok: false, error: { kind: "InvalidCodePoint", code } };
+    }
+    return { ok: true, value: String.fromCodePoint(code) };
+  },
+  at(s: string, index: number): BoringResult<number, { readonly kind: "InvalidCodePoint"; readonly code: number } | { readonly kind: "UnpairedSurrogate"; readonly unit: number }> {
+    const unit = s.charCodeAt(index);
+    if (Number.isNaN(unit)) {
+      return { ok: false, error: { kind: "InvalidCodePoint", code: -1 } };
+    }
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = s.charCodeAt(index + 1);
+      if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) {
+        return { ok: false, error: { kind: "UnpairedSurrogate", unit } };
+      }
+      return { ok: true, value: ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000 };
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return { ok: false, error: { kind: "UnpairedSurrogate", unit } };
+    }
+    return { ok: true, value: unit };
+  },
+  slice(s: string, start: number, end?: number): string {
+    return end === undefined ? s.slice(start) : s.slice(start, end);
+  }
+};
 
 export const StringTools = {
   startsWith(s: string, start: string): boolean {

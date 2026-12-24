@@ -874,6 +874,11 @@ class TsLowerControlAndDecl {
 		stmts:Array<IrExpr>,
 		ctx:TsLowerCtx
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var escapeThis = TsLowerExpr.blockDeclaresThisLocal(stmts);
+		var prevEscapeThis = TsLowerExpr.getEscapeThis();
+		if (escapeThis) {
+			TsLowerExpr.setEscapeThis(true);
+		}
 		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var declaredNames:Array<String> = [];
 		var i = 0;
@@ -912,6 +917,9 @@ class TsLowerControlAndDecl {
 				}
 			}
 			i = i + 1;
+		}
+		if (escapeThis) {
+			TsLowerExpr.setEscapeThis(prevEscapeThis);
 		}
 		return out;
 	}
@@ -1405,6 +1413,20 @@ class TsLowerControlAndDecl {
 			switch (loweredTy) {
 				case TTyNullable(TTyFn(_, _)):
 					TsLowerExpr.markWidenedLocal(varName);
+				case _:
+			}
+		}
+		if (loweredTy != null && init != null) {
+			var unwrappedInit = init;
+			while (true) {
+				switch (unwrappedInit.kind) {
+					case EMeta(_, inner): unwrappedInit = inner;
+					case _: break;
+				}
+			}
+			switch (unwrappedInit.kind) {
+				case ETypeExpr(_):
+					loweredTy = null;
 				case _:
 			}
 		}
@@ -1974,6 +1996,31 @@ class TsLowerControlAndDecl {
 				span: a.span
 			});
 			i = i + 1;
+		}
+		var firstOptional = out.length;
+		var oi = out.length - 1;
+		while (oi >= 0) {
+			switch (out[oi].ty) {
+				case TTyNullable(_):
+					firstOptional = oi;
+				case _:
+					break;
+			}
+			oi = oi - 1;
+		}
+		var ui = firstOptional;
+		while (ui < out.length) {
+			var p = out[ui];
+			out[ui] = {
+				name: p.name,
+				label: p.label,
+				ty: p.ty,
+				isMutable: p.isMutable,
+				isOptional: true,
+				isInout: p.isInout,
+				span: p.span
+			};
+			ui = ui + 1;
 		}
 		return out;
 	}

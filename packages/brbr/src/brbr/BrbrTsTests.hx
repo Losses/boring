@@ -103,6 +103,7 @@ class BrbrTsTests {
 		testTsAstPipeline();
 		testSelfHostStrictCodegenRegressions();
 		testTsRuntimeImportsAndUniqueNanTemps();
+		testWaveBTsFixes();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -4445,5 +4446,191 @@ class BrbrTsTests {
 		}
 		assert(contains(TsRuntime.SOURCE, "export const FPHelper ="), "TsRuntime exports FPHelper");
 		assert(contains(TsRuntime.SOURCE, "export const Int64 ="), "TsRuntime exports Int64");
+	}
+
+	static function testWaveBTsFixes():Void {
+		var sp = span(0, 1);
+		var vThis = mkVar(960, "this", TFloat(FRNone), true);
+		var vCount = mkVar(961, "count", TFloat(FRNone), false);
+		var iifeBlock = mkExpr(EBlock([
+			mkExpr(EVar(vThis, null), TVoid, 1),
+			mkExpr(EVar(vCount, mkExpr(EConst(ICFloat("1.5")), TFloat(FRNone), 1)), TVoid, 1),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vThis), TFloat(FRNone), 1), mkExpr(ELocal(vCount), TFloat(FRNone), 1)), TFloat(FRNone), 1),
+			mkExpr(ELocal(vThis), TFloat(FRNone), 1)
+		]), TFloat(FRNone), 1);
+		var unitTy = TAbstract("sample.Unit", [], TFloat(FRNone));
+		var zeroField:IrField = {
+			name: "Zero",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: unitTy,
+			kind: IFKVar(false, false),
+			init: iifeBlock,
+			declOrder: 0,
+			span: sp
+		};
+		var unitImplCls:IrClassDecl = {
+			typeId: 970,
+			fullName: "sample.Unit_Impl_",
+			pack: ["sample"],
+			name: "Unit_Impl_",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [zeroField],
+			declOrder: 1,
+			span: sp
+		};
+		var absDecl:bir.IrAst.IrAbstractDecl = {
+			typeId: 962,
+			fullName: "sample.Unit",
+			implFullName: "sample.Unit_Impl_",
+			pack: ["sample"],
+			name: "Unit",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRAbstract,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			underlying: TFloat(FRNone),
+			fromTypes: [],
+			toTypes: [],
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var pReq = mkVar(963, "a", TInt(32), false);
+		var pOpt1 = mkVar(964, "b", TNull(TInt(32)), false);
+		var pOpt2 = mkVar(965, "c", TNull(TString), false);
+		var vAlias = mkVar(966, "U", TClass("sample.Helper", []), false);
+		var vObj = mkVar(967, "x", TClass("sample.Helper", []), false);
+		var useStaticField = mkExpr(
+			EField(mkExpr(ETypeExpr("sample.Unit"), unitTy, 1), "Zero", true),
+			unitTy,
+			1
+		);
+		var isOfTypeFnTy = TFn([
+			{name: "value", ty: TClass("sample.Helper", []), isOptional: false},
+			{name: "type", ty: TTypeRef(TClass("sample.Helper", [])), isOptional: false}
+		], TBool);
+		var vZ = mkVar(968, "z", unitTy, false);
+		var isOfTypeCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Std"), TTypeRef(TClass("Std", [])), 1), "isOfType", true), isOfTypeFnTy, 1),
+				[mkExpr(ELocal(vObj), TClass("sample.Helper", []), 1), mkExpr(ELocal(vAlias), TTypeRef(TClass("sample.Helper", [])), 1)]
+			),
+			TBool,
+			1
+		);
+		var helperMethod:IrField = {
+			name: "check",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([
+				{name: pReq.name, ty: pReq.ty, isOptional: false},
+				{name: pOpt1.name, ty: pOpt1.ty, isOptional: false},
+				{name: pOpt2.name, ty: pOpt2.ty, isOptional: false}
+			], TBool),
+			kind: IFKMethod({
+				args: [pReq, pOpt1, pOpt2],
+				retTy: TBool,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(vAlias, mkExpr(ETypeExpr("sample.Helper"), TClass("sample.Helper", []), 1)), TVoid, 1),
+					mkExpr(EVar(vZ, useStaticField), TVoid, 1),
+					mkExpr(EVar(vObj, mkExpr(ENew("sample.Helper", [], []), TClass("sample.Helper", []), 1)), TVoid, 1),
+					mkExpr(EReturn(mkExpr(EBinOp(BOBoolAnd, isOfTypeCall, mkExpr(EBinOp(BOEq, mkExpr(ELocal(vZ), unitTy, 1), mkExpr(ELocal(vZ), unitTy, 1)), TBool, 1)), TBool, 1)), TVoid, 1)
+				]), TVoid, 1),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var getterField:IrField = {
+			name: "isEmpty",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TBool,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 1,
+			span: sp
+		};
+		var getterMethod:IrField = {
+			name: "get_isEmpty",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TBool),
+			kind: IFKMethod({
+				args: [],
+				retTy: TBool,
+				body: mkExpr(EReturn(mkExpr(EConst(ICBool(true)), TBool, 1)), TVoid, 1),
+				span: sp
+			}),
+			init: null,
+			declOrder: 2,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 969,
+			fullName: "sample.Helper",
+			pack: ["sample"],
+			name: "Helper",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [getterField, getterMethod],
+			statics: [helperMethod],
+			declOrder: 2,
+			span: sp
+		};
+		var prog = mkBaseProgram("sample.WaveB", [mkExternClass(5, "Std", []), IDAbstract(absDecl), IDClass(unitImplCls), IDClass(cls)]);
+		var emitted = emitProgram(prog);
+		assert(emitted.res.ok, "WaveB emits cleanly: " + emitted.res.failureReason);
+		var ts = emitted.sink.get("sample/WaveB.ts");
+		assert(ts != null, "WaveB.ts emitted");
+		if (ts != null) {
+			assert(!contains(ts, "let this"), "never emits invalid let this");
+			assert(contains(ts, "let _this!: number;"), "escapes local this to _this in EBlock IIFE");
+			assert(contains(ts, "b: number | null = null, c: string | null = null"), "defaults trailing nullable params to null");
+			assert(contains(ts, "const U = Helper;"), "omits instance type annotation on ETypeExpr alias");
+			assert(contains(ts, "Unit_Impl_.Zero"), "rewrites abstract static field access to _Impl_");
+			assert(contains(ts, "instanceof U"), "lowers Std.isOfType to instanceof");
+			assert(contains(ts, "get isEmpty(): boolean { return this.get_isEmpty(); }"), "emits getter-only property as TS getter");
+		}
 	}
 }

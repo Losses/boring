@@ -164,9 +164,24 @@ class TsPrinterDecl {
 			printClassField(decl.statics[si], true, writer);
 			si = si + 1;
 		}
+		var getterNames:Array<String> = [];
+		var gmi = 0;
+		while (gmi < decl.methods.length) {
+			var mn = decl.methods[gmi].name;
+			if (StringTools.startsWith(mn, "get_")) {
+				getterNames.push(mn.substr(4));
+			}
+			gmi = gmi + 1;
+		}
 		var fi = 0;
 		while (fi < decl.fields.length) {
-			printClassField(decl.fields[fi], false, writer);
+			var cf = decl.fields[fi];
+			if (!cf.isStatic && cf.init == null && getterNames.indexOf(cf.name) >= 0) {
+				var vis = cf.visibility == TVPublic ? "public " : (cf.visibility == TVPrivate ? "private " : "");
+				writer.writeln(vis + "get " + cf.name + "(): " + TsPrinterType.printType(cf.ty) + " { return this.get_" + cf.name + "(); }");
+			} else {
+				printClassField(cf, false, writer);
+			}
 			fi = fi + 1;
 		}
 		if (decl.ctor != null) {
@@ -176,7 +191,7 @@ class TsPrinterDecl {
 			var ufi = 0;
 			while (ufi < decl.fields.length) {
 				var uf = decl.fields[ufi];
-				if (!uf.isStatic && uf.init == null) {
+				if (!uf.isStatic && uf.init == null && getterNames.indexOf(uf.name) < 0) {
 					uninitFields.push(uf);
 				}
 				ufi = ufi + 1;
@@ -272,7 +287,7 @@ class TsPrinterDecl {
 			var m = decl.methods[mi];
 			writer.writeln(
 				m.name + TsPrinterType.printTypeParams(m.typeParams)
-				+ "(" + printParams(m.params) + "): " + TsPrinterType.printType(m.retType) + ";"
+				+ "(" + printParams(m.params, null, false) + "): " + TsPrinterType.printType(m.retType) + ";"
 			);
 			mi = mi + 1;
 		}
@@ -320,7 +335,7 @@ class TsPrinterDecl {
 		var fnKw = isMethod ? "" : "function ";
 		var sig = exportPrefix + visKw + staticKw + overrideKw + asyncKw + fnKw + fn.name
 			+ TsPrinterType.printTypeParams(fn.typeParams)
-			+ "(" + printParams(fn.params) + "): " + TsPrinterType.printType(fn.retType);
+			+ "(" + printParams(fn.params, null, fn.body != null) + "): " + TsPrinterType.printType(fn.retType);
 		if (fn.body == null) {
 			writer.writeln(sig + ";");
 			return;
@@ -386,13 +401,98 @@ class TsPrinterDecl {
 		var ci = 0;
 		while (ci < cases.length) {
 			var tc = cases[ci];
-			var retTy = tc.returnsResult ? "BoringResult<void, string>" : "void";
+			var retTy = tc.returnsResult ? inferTestResultType(tc.body) : "void";
 			writer.writeln("export function test_" + sanitizeIdent(tc.name) + "(): " + retTy + " {");
 			writer.indent();
 			TsPrinterStmt.printStmts(tc.body, writer);
 			writer.dedent();
 			writer.writeln("}");
 			ci = ci + 1;
+		}
+	}
+
+	static function inferTestResultType(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):String {
+		var okTy:Null<String> = null;
+		var errTy:Null<String> = null;
+		var found:Array<String> = [null, null];
+		scanTestResultReturns(stmts, found);
+		okTy = found[0] != null ? found[0] : "void";
+		errTy = found[1] != null ? found[1] : "string";
+		return "BoringResult<" + okTy + ", " + errTy + ">";
+	}
+
+	static function scanTestResultReturns(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		found:Array<String>
+	):Void {
+		var errLocalTypes:Array<{name:String, ty:String}> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, _, _, _) if (ty != null):
+					errLocalTypes.push({name: n, ty: TsPrinterType.printType(ty)});
+				case SReturn(re, _) if (re != null):
+					switch (re.kind) {
+						case EExt(TEInlineObjectLit(fields)):
+							var okVal:Null<Bool> = null;
+							var valExpr:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = null;
+							var errExpr:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = null;
+							for (f in fields) {
+								if (f.name == "ok") {
+									switch (f.value.kind) {
+										case ELit(TLBool(b)): okVal = b;
+										case _:
+									}
+								} else if (f.name == "value") {
+									valExpr = f.value;
+								} else if (f.name == "error") {
+									errExpr = f.value;
+								}
+							}
+							if (okVal == true && valExpr != null && found[0] == null) {
+								switch (valExpr.kind) {
+									case ELit(TLBool(_)): found[0] = "boolean";
+									case _:
+										var vt = TsPrinterType.printType(valExpr.ty);
+										if (vt != "unknown" && vt != "undefined") {
+											found[0] = vt;
+										}
+								}
+							} else if (okVal == false && errExpr != null && found[1] == null) {
+								var et:Null<String> = null;
+								switch (errExpr.kind) {
+									case EIdent(en):
+										for (lt in errLocalTypes) {
+											if (lt.name == en) {
+												et = lt.ty;
+												break;
+											}
+										}
+									case _:
+								}
+								if (et == null) {
+									var pt = TsPrinterType.printType(errExpr.ty);
+									if (pt != "unknown" && pt != "undefined") et = pt;
+								}
+								if (et != null) found[1] = et;
+							}
+						case _:
+					}
+				case SIf(_, tb, eb, _):
+					scanTestResultReturns(tb, found);
+					if (eb != null) scanTestResultReturns(eb, found);
+				case SBlock(inner, _):
+					scanTestResultReturns(inner, found);
+				case SWhile(_, body, _):
+					scanTestResultReturns(body, found);
+				case SForRange(_, _, _, _, body, _):
+					scanTestResultReturns(body, found);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) scanTestResultReturns(a.body, found);
+					if (def != null) scanTestResultReturns(def, found);
+				case _:
+			}
 		}
 	}
 
@@ -548,7 +648,8 @@ class TsPrinterDecl {
 
 	static function printParams(
 		params:Array<TParam<TsTyExt>>,
-		?defaults:Null<Array<Null<DefaultArgValue>>>
+		?defaults:Null<Array<Null<DefaultArgValue>>>,
+		allowDefaults:Bool = true
 	):String {
 		var parts:Array<String> = [];
 		var i = 0;
@@ -557,9 +658,19 @@ class TsPrinterDecl {
 			var defVal = (defaults != null && i < defaults.length) ? defaults[i] : null;
 			if (defVal != null) {
 				parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
+			} else if (p.isOptional) {
+				if (allowDefaults) {
+					switch (p.ty) {
+						case TTyNullable(_):
+							parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = null");
+						case _:
+							parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
+					}
+				} else {
+					parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
+				}
 			} else {
-				var opt = p.isOptional ? "?" : "";
-				parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+				parts.push(p.name + ": " + TsPrinterType.printType(p.ty));
 			}
 			i = i + 1;
 		}

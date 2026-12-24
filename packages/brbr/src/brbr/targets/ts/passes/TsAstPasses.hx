@@ -496,6 +496,9 @@ class TsAstPasses {
 				switch (ext) {
 					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner):
 						analyzeExpr(inner, a);
+					case TEInstanceOf(left, right):
+						analyzeExpr(left, a);
+						analyzeExpr(right, a);
 					case TEInlineObjectLit(fields):
 						for (f in fields) analyzeExpr(f.value, a);
 					case TERuntimeHelperCall(_, args):
@@ -727,6 +730,8 @@ class TsAstPasses {
 						EExt(TETypeof(rewriteExpr(inner, c)));
 					case TEMathFround(inner):
 						EExt(TEMathFround(rewriteExpr(inner, c)));
+					case TEInstanceOf(left, right):
+						EExt(TEInstanceOf(rewriteExpr(left, c), rewriteExpr(right, c)));
 					case TEInlineObjectLit(fields):
 						var out:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
 						for (f in fields) out.push({name: f.name, value: rewriteExpr(f.value, c), isShorthand: f.isShorthand});
@@ -1163,6 +1168,228 @@ class TsAstPasses {
 		return out;
 	}
 
+	static function isErrReturnObject(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (e.kind) {
+			case EExt(TEInlineObjectLit(fields)):
+				var hasOkFalse = false;
+				var hasError = false;
+				for (f in fields) {
+					if (f.name == "ok") {
+						switch (f.value.kind) {
+							case ELit(TLBool(false)): hasOkFalse = true;
+							case _:
+						}
+					} else if (f.name == "error") {
+						hasError = true;
+					}
+				}
+				hasOkFalse && hasError;
+			case _:
+				false;
+		};
+	}
+
+	static function renameIdentExpr(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		oldName:String,
+		newName:String
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var nk:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (e.kind) {
+			case EIdent(n) if (n == oldName):
+				EIdent(newName);
+			case EExt(TEInlineObjectLit(fields)):
+				var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
+				for (f in fields) {
+					var nv = renameIdentExpr(f.value, oldName, newName);
+					nf.push({name: f.name, value: nv, isShorthand: f.isShorthand && f.name == newName});
+				}
+				EExt(TEInlineObjectLit(nf));
+			case _:
+				e.kind;
+		};
+		return {kind: nk, ty: e.ty, span: e.span};
+	}
+
+	static function tryHoistResultPropBlock(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
+		return switch (e.kind) {
+			case EBlockExpr(stmts, null) if (stmts.length == 2):
+				switch (stmts[0]) {
+					case SLocal(swVar, swTy, _, initExpr, swSpan) if (initExpr != null):
+						switch (stmts[1]) {
+							case SIf(cond, thenStmts, elseStmts, ifSpan)
+								if (thenStmts.length >= 2 && elseStmts != null && elseStmts.length >= 2):
+								var condMatches = switch (cond.kind) {
+									case EField(recv, "ok"):
+										switch (recv.kind) {
+											case EIdent(cn): cn == swVar;
+											case _: false;
+										}
+									case _: false;
+								};
+								if (!condMatches) return null;
+								var tLen = thenStmts.length;
+								var okInfo = switch (thenStmts[tLen - 2]) {
+									case SLocal(okVar, okTy, _, okExtract, okSpan) if (okExtract != null):
+										var retOk = switch (thenStmts[tLen - 1]) {
+											case SReturn(re, _) if (re != null):
+												switch (re.kind) {
+													case EIdent(rn): rn == okVar;
+													case _: false;
+												}
+											case _: false;
+										};
+										retOk ? {v: okVar, ty: okTy, ex: okExtract, sp: okSpan} : null;
+									case _: null;
+								};
+								if (okInfo == null) return null;
+								var eLen = elseStmts.length;
+								var errDecl = switch (elseStmts[eLen - 2]) {
+									case SLocal(ev, ety, _, errExtract, esp) if (errExtract != null):
+										switch (elseStmts[eLen - 1]) {
+											case SReturn(er, ersp) if (er != null && isErrReturnObject(er)):
+												{v: ev, ty: ety, ex: errExtract, sp: esp, ret: er, retSp: ersp};
+											case _: null;
+										}
+									case _: null;
+								};
+								if (errDecl == null) return null;
+								var newInit = hoistResultPropFromExpr(initExpr, hoisted);
+								hoisted.push(SLocal(swVar, swTy, TMConst, newInit, swSpan));
+								var notCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {
+									kind: EUnary(TUNot, cond),
+									ty: CoreAst.boolType(),
+									span: ifSpan
+								};
+								var uniqueErrName = StringTools.startsWith(errDecl.v, "__boring_err_") ? errDecl.v + swVar : errDecl.v;
+								var errBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+								var epi = 0;
+								while (epi < eLen - 2) {
+									errBody.push(elseStmts[epi]);
+									epi = epi + 1;
+								}
+								errBody.push(SLocal(uniqueErrName, errDecl.ty, TMConst, errDecl.ex, errDecl.sp));
+								var newErrRet = uniqueErrName != errDecl.v
+									? renameIdentExpr(errDecl.ret, errDecl.v, uniqueErrName)
+									: errDecl.ret;
+								errBody.push(SReturn(newErrRet, errDecl.retSp));
+								hoisted.push(SIf(notCond, errBody, null, ifSpan));
+								var tpi = 0;
+								while (tpi < tLen - 2) {
+									hoisted.push(thenStmts[tpi]);
+									tpi = tpi + 1;
+								}
+								var uniqueOkName = StringTools.startsWith(okInfo.v, "__boring_ok_") ? okInfo.v + swVar : okInfo.v;
+								hoisted.push(SLocal(uniqueOkName, okInfo.ty, TMConst, okInfo.ex, okInfo.sp));
+								{
+									kind: EIdent(uniqueOkName),
+									ty: okInfo.ty != null ? okInfo.ty : e.ty,
+									span: e.span
+								};
+							case _: null;
+						}
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function hoistResultPropFromStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (stmt) {
+			case SLocal(n, ty, mut, init, sp):
+				SLocal(n, ty, mut, init != null ? hoistResultPropFromExpr(init, hoisted) : null, sp);
+			case SAssign(target, op, value, sp):
+				SAssign(hoistResultPropFromExpr(target, hoisted), op, hoistResultPropFromExpr(value, hoisted), sp);
+			case SReturn(value, sp):
+				SReturn(value != null ? hoistResultPropFromExpr(value, hoisted) : null, sp);
+			case SExpr(e, sp):
+				SExpr(hoistResultPropFromExpr(e, hoisted), sp);
+			case SIf(cond, thenB, elseB, sp):
+				SIf(hoistResultPropFromExpr(cond, hoisted), thenB, elseB, sp);
+			case SSwitch(subj, arms, def, sp):
+				SSwitch(hoistResultPropFromExpr(subj, hoisted), arms, def, sp);
+			case SThrow(e, sp):
+				SThrow(hoistResultPropFromExpr(e, hoisted), sp);
+			case _:
+				stmt;
+		};
+	}
+
+	static function hoistResultPropFromExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var matched = tryHoistResultPropBlock(expr, hoisted);
+		if (matched != null) {
+			return matched;
+		}
+		var newKind:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (expr.kind) {
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(hoistResultPropFromExpr(recv, hoisted), m);
+					case TCTClosure(c): TCTClosure(hoistResultPropFromExpr(c, hoisted));
+					case _: target;
+				};
+				var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (a in args) na.push(hoistResultPropFromExpr(a, hoisted));
+				ECall(nt, na);
+			case EArrayLit(elems):
+				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (el in elems) ne.push(hoistResultPropFromExpr(el, hoisted));
+				EArrayLit(ne);
+			case ETupleLit(elems):
+				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (el in elems) ne.push(hoistResultPropFromExpr(el, hoisted));
+				ETupleLit(ne);
+			case EField(recv, fname):
+				EField(hoistResultPropFromExpr(recv, hoisted), fname);
+			case EIndex(recv, idx):
+				EIndex(hoistResultPropFromExpr(recv, hoisted), hoistResultPropFromExpr(idx, hoisted));
+			case EBinary(op, l, r):
+				switch (op) {
+					case TBBoolAnd | TBBoolOr:
+						EBinary(op, hoistResultPropFromExpr(l, hoisted), r);
+					case _:
+						EBinary(op, hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted));
+				}
+			case EUnary(op, inner):
+				EUnary(op, hoistResultPropFromExpr(inner, hoisted));
+			case ECast(inner, ty, ck):
+				ECast(hoistResultPropFromExpr(inner, hoisted), ty, ck);
+			case ECond(cond, t, el):
+				ECond(hoistResultPropFromExpr(cond, hoisted), t, el);
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(inner):
+						EExt(TENonNullAssert(hoistResultPropFromExpr(inner, hoisted)));
+					case TEInlineObjectLit(fields):
+						var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
+						for (f in fields) nf.push({name: f.name, value: hoistResultPropFromExpr(f.value, hoisted), isShorthand: f.isShorthand});
+						EExt(TEInlineObjectLit(nf));
+					case TERuntimeHelperCall(k, args):
+						var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (a in args) na.push(hoistResultPropFromExpr(a, hoisted));
+						EExt(TERuntimeHelperCall(k, na));
+					case TEStrictEq(l, r, neg):
+						EExt(TEStrictEq(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted), neg));
+					case TEMathFround(inner):
+						EExt(TEMathFround(hoistResultPropFromExpr(inner, hoisted)));
+					case TEInstanceOf(l, r):
+						EExt(TEInstanceOf(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted)));
+					case _:
+						expr.kind;
+				}
+			case _:
+				expr.kind;
+		};
+		return {kind: newKind, ty: expr.ty, span: expr.span};
+	}
+
 	static function optStmtList(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
@@ -1171,6 +1398,11 @@ class TsAstPasses {
 		var nullableRecordFields:Array<{v:String, f:String}> = [];
 		for (s in stmts) {
 			var opted = optStmt(s);
+			var hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+			opted = hoistResultPropFromStmt(opted, hoisted);
+			for (hs in hoisted) {
+				out.push(hs);
+			}
 			if (guardedNonEmptyArrays.length > 0) {
 				opted = narrowPopInStmts([opted], guardedNonEmptyArrays)[0];
 			}
@@ -1507,6 +1739,8 @@ class TsAstPasses {
 						EExt(TETypeof(optExpr(inner)));
 					case TEMathFround(inner):
 						EExt(TEMathFround(optExpr(inner)));
+					case TEInstanceOf(left, right):
+						EExt(TEInstanceOf(optExpr(left), optExpr(right)));
 					case TEInlineObjectLit(fields):
 						var out:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
 						for (f in fields) out.push({name: f.name, value: optExpr(f.value), isShorthand: f.isShorthand});
@@ -1859,6 +2093,9 @@ class TsAstPasses {
 				switch (ext) {
 					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner):
 						collectFromExpr(inner, keys);
+					case TEInstanceOf(left, right):
+						collectFromExpr(left, keys);
+						collectFromExpr(right, keys);
 					case TEInlineObjectLit(fields):
 						for (f in fields) collectFromExpr(f.value, keys);
 					case TERuntimeHelperCall(key, args):

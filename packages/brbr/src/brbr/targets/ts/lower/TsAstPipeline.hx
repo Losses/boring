@@ -52,6 +52,7 @@ private typedef ImportCollectCtx = {
 	fromRoute:Null<brbr.pipeline.EmitPlan.ModuleRoute>,
 	fromDir:String,
 	runtimeSpec:String,
+	testSpec:String,
 	refs:Array<CollectedImportRef>,
 	refMap:StringMap<CollectedImportRef>
 }
@@ -90,9 +91,11 @@ class TsAstPipeline {
 		"SortedSetTable",
 		"SortedSetTableBuilder",
 		"StringTools",
+		"UString",
 		"Bytes",
 		"Sha256",
 		"Fs",
+		"Test",
 		"boringArgs",
 		"boringExit",
 		"boringPathNormalize",
@@ -201,7 +204,8 @@ class TsAstPipeline {
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		?runtimeRelPath:String = "runtime.ts"
 	):TProgram<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var files:Array<TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var modules = view.program.modules;
@@ -214,9 +218,13 @@ class TsAstPipeline {
 			}
 			i = i + 1;
 		}
+		var helperSyms = collectEmittedHelperSymbols(files, symbols.all);
+		if (helperSyms.length > symbols.all.length) {
+			symbols = indexSymbols(helperSyms);
+		}
 		var fi = 0;
 		while (fi < files.length) {
-			files[fi] = attachImportsWithIndex(files[fi], symbols, plan, "runtime.ts");
+			files[fi] = attachImportsWithIndex(files[fi], symbols, plan, runtimeRelPath);
 			fi = fi + 1;
 		}
 		return {
@@ -402,6 +410,11 @@ class TsAstPipeline {
 		var fromDir = ModulePathResolver.dirname(fromAbs);
 		var runtimeAbs = ModulePathResolver.canonicalize(plan.rootOutDir, runtimeRelPath);
 		var runtimeSpec = ModulePathResolver.relativeFromTo(fromDir, runtimeAbs);
+		var testRelPath = StringTools.endsWith(runtimeRelPath, "/runtime.ts")
+			? runtimeRelPath.substr(0, runtimeRelPath.length - "runtime.ts".length) + "test.ts"
+			: "test.ts";
+		var testAbs = ModulePathResolver.canonicalize(plan.rootOutDir, testRelPath);
+		var testSpec = ModulePathResolver.relativeFromTo(fromDir, testAbs);
 
 		var ictx:ImportCollectCtx = {
 			selfModule: file.moduleName,
@@ -412,6 +425,7 @@ class TsAstPipeline {
 			fromRoute: fromRoute,
 			fromDir: fromDir,
 			runtimeSpec: runtimeSpec,
+			testSpec: testSpec,
 			refs: refs,
 			refMap: refMap
 		};
@@ -510,6 +524,38 @@ class TsAstPipeline {
 			requiredHelpers: file.requiredHelpers,
 			decls: file.decls
 		};
+	}
+
+	static function collectEmittedHelperSymbols(
+		files:Array<TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>>,
+		baseSymbols:Array<ExportedSymbol>
+	):Array<ExportedSymbol> {
+		var out = baseSymbols.copy();
+		var fi = 0;
+		while (fi < files.length) {
+			var f = files[fi];
+			var pkgName = packageOfModule(f.moduleName);
+			var di = 0;
+			while (di < f.decls.length) {
+				switch (f.decls[di]) {
+					case DExt(TDRuntimeHelperDecl(helperKey, _)):
+						if (StringTools.startsWith(helperKey, "compare:")) {
+							var name = "compare" + helperKey.substr(8);
+							out.push({
+								fullName: f.moduleName + "." + name,
+								shortName: name,
+								moduleName: f.moduleName,
+								pkgName: pkgName,
+								isValue: true
+							});
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			fi = fi + 1;
+		}
+		return out;
 	}
 
 	static function indexSymbols(list:Array<ExportedSymbol>):SymbolIndex {
@@ -632,6 +678,13 @@ class TsAstPipeline {
 								pkgName: modPkg,
 								isValue: false
 							});
+							out.push({
+								fullName: abs.fullName + "_Impl_",
+								shortName: abs.name + "_Impl_",
+								moduleName: mod.name,
+								pkgName: modPkg,
+								isValue: true
+							});
 						}
 				}
 				di = di + 1;
@@ -715,6 +768,10 @@ class TsAstPipeline {
 		ictx:ImportCollectCtx
 	):Void {
 		if (name.length == 0 || ictx.localDecls.exists(name) || isTsBuiltin(name)) {
+			return;
+		}
+		if (name == "Test") {
+			addRef(ictx, "__runtime_test__", ictx.testSpec, name, true);
 			return;
 		}
 		if (isRuntimeValue(name)) {
@@ -1106,6 +1163,9 @@ class TsAstPipeline {
 				switch (ext) {
 					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner):
 						collectExprRefs(inner, tparams, ictx);
+					case TEInstanceOf(left, right):
+						collectExprRefs(left, tparams, ictx);
+						collectExprRefs(right, tparams, ictx);
 					case TEInlineObjectLit(fields):
 						for (f in fields) {
 							collectExprRefs(f.value, tparams, ictx);
