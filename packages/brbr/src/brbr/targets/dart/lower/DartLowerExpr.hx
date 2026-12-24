@@ -154,8 +154,24 @@ class DartLowerExpr {
 		return switch (op) {
 			case BOAdd:
 				if (isStringIrType(ty) || isStringIrType(lhs.ty) || isStringIrType(rhs.ty)) {
-					var lStr = isStringIrType(lhs.ty) ? lExpr : toStringCall(lExpr, span);
-					var rStr = isStringIrType(rhs.ty) ? rExpr : toStringCall(rExpr, span);
+					var lStr = if (isStringIrType(lhs.ty)) {
+						if (isNullableIrType(lhs.ty)) {
+							CoreAst.mkExpr(EExt(DEIfNull(lExpr, CoreAst.mkExpr(ELit(TLString("null")), CoreAst.stringType(), span))), CoreAst.stringType(), span);
+						} else {
+							lExpr;
+						}
+					} else {
+						toStringCall(lExpr, span);
+					};
+					var rStr = if (isStringIrType(rhs.ty)) {
+						if (isNullableIrType(rhs.ty)) {
+							CoreAst.mkExpr(EExt(DEIfNull(rExpr, CoreAst.mkExpr(ELit(TLString("null")), CoreAst.stringType(), span))), CoreAst.stringType(), span);
+						} else {
+							rExpr;
+						}
+					} else {
+						toStringCall(rExpr, span);
+					};
 					CoreAst.mkExpr(EBinary(TBAdd, lStr, rStr), CoreAst.stringType(), span);
 				} else {
 					CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), dTy, span);

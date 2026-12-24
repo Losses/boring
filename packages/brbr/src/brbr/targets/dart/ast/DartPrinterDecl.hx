@@ -110,11 +110,32 @@ class DartPrinterDecl {
 		}
 		w.writeln(header + " {");
 		w.indent();
+		var lateFields = new Array<String>();
+		if (decl.ctor != null) {
+			var ctorUninit = new Array<String>();
+			for (f in decl.fields) {
+				if (!f.isStatic && f.init == null) {
+					var isNullTy = switch (f.ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					if (!isNullTy) {
+						ctorUninit.push(f.name);
+					}
+				}
+			}
+			var boundFormals = collectInitFormals(decl.ctor, ctorUninit);
+			for (uname in ctorUninit) {
+				if (boundFormals.indexOf(uname) < 0) {
+					lateFields.push(uname);
+				}
+			}
+		}
 		for (s in decl.statics) {
-			printField(w, s, false);
+			printField(w, s, false, false);
 		}
 		for (f in decl.fields) {
-			printField(w, f, false);
+			printField(w, f, false, lateFields.indexOf(f.name) >= 0);
 		}
 		if (decl.ctor != null) {
 			printConstructor(w, decl.name, decl.ctor, decl.fields);
@@ -222,14 +243,53 @@ class DartPrinterDecl {
 		w.writeln("}");
 	}
 
+	static function collectInitFormals(
+		ctor:TFunc<DartStmtExt, DartExprExt, DartTyExt>,
+		uninitFields:Array<String>
+	):Array<String> {
+		var initFormals = new Array<String>();
+		if (ctor.body != null) {
+			for (stmt in ctor.body) {
+				var matchedField:Null<String> = switch (stmt) {
+					case SAssign(lhs, null, rhs, _):
+						switch [lhs.kind, rhs.kind] {
+							case [EField(recv, fname), EIdent(rname)] if (fname == rname):
+								switch (recv.kind) {
+									case EIdent("this"):
+										var isUninit = uninitFields.indexOf(fname) >= 0;
+										var isParam = false;
+										for (p in ctor.params) {
+											if (p.name == fname) {
+												isParam = true;
+											}
+										}
+										(isUninit && isParam && initFormals.indexOf(fname) < 0) ? fname : null;
+									case _: null;
+								}
+							case _: null;
+						}
+					case _: null;
+				};
+				if (matchedField != null) {
+					initFormals.push(matchedField);
+				}
+			}
+		}
+		return initFormals;
+	}
+
 	static function printField(
 		w:SourceWriter,
 		field:TField<DartStmtExt, DartExprExt, DartTyExt>,
-		isTopLevel:Bool
+		isTopLevel:Bool,
+		isLate:Bool = false
 	):Void {
 		var mods = new Array<String>();
 		if (field.isStatic && !isTopLevel) {
 			mods.push("static");
+		}
+		if (isLate && !field.isStatic && field.init == null) {
+			mods.push("late");
 		}
 		switch (field.mutability) {
 			case TMConst:

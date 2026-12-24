@@ -134,8 +134,18 @@ class DartAstPipeline {
 				case EFunction(func):
 					DartLowerControlAndDecl.lowerFunctionExpr(func, e.ty, e.span, ctx);
 				case EBlock(stmts):
+					var loweredStmts = DartLowerControlAndDecl.lowerBlock(stmts, ctx);
+					var tailExpr:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = null;
+					if (loweredStmts.length > 0) {
+						switch (loweredStmts[loweredStmts.length - 1]) {
+							case SExpr(lastExpr, _):
+								tailExpr = lastExpr;
+								loweredStmts.pop();
+							case _:
+						}
+					}
 					CoreAst.mkExpr(
-						EBlockExpr(DartLowerControlAndDecl.lowerBlock(stmts, ctx), null),
+						EBlockExpr(loweredStmts, tailExpr),
 						lowerTypeNonNull(e.ty),
 						e.span
 					);

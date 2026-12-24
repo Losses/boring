@@ -642,6 +642,40 @@ class SortedSetTableBuilder<K> {
   }
 }
 
+class Test {
+  static void ok(bool condition, [String message = '']) {
+    if (!condition) {
+      throw BoringException(message.isNotEmpty ? message : 'assertion failed');
+    }
+  }
+
+  static void equals(Object? expected, Object? actual, [String message = '']) {
+    if (expected != actual) {
+      final prefix = message.isNotEmpty ? '$message: ' : '';
+      throw BoringException('${prefix}expected $expected, got $actual');
+    }
+  }
+
+  static void equalsFloat(double expected, double actual, [double tolerance = 1e-9, String message = '']) {
+    if (expected != actual) {
+      final diff = (expected - actual).abs();
+      if (diff.isNaN || diff > tolerance) {
+        final prefix = message.isNotEmpty ? '$message: ' : '';
+        throw BoringException('${prefix}expected $expected, got $actual');
+      }
+    }
+  }
+
+  static E expectErr<T, E>(BoringResult<T, E> result, [String message = '']) {
+    switch (result) {
+      case BoringErr<T, E>(:final error):
+        return error;
+      case BoringOk<T, E>():
+        throw BoringException(message.isNotEmpty ? message : 'expected Err, got Ok');
+    }
+  }
+}
+
 ";
 
 	/**

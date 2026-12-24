@@ -200,7 +200,8 @@ class DartCompiler {
 				|| body.indexOf("StringTools") >= 0
 				|| body.indexOf("UString") >= 0
 				|| body.indexOf("FPHelper") >= 0
-				|| body.indexOf("Int64") >= 0;
+				|| body.indexOf("Int64") >= 0
+				|| body.indexOf("Test.") >= 0;
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
 			var usesTh = body.indexOf("test_host.") >= 0;
