@@ -1242,10 +1242,11 @@ class TsAstPasses {
 		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
 		return switch (e.kind) {
-			case EBlockExpr(stmts, null) if (stmts.length == 2):
-				switch (stmts[0]) {
+			case EBlockExpr(stmts, null) if (stmts.length >= 2):
+				var sLen = stmts.length;
+				switch (stmts[sLen - 2]) {
 					case SLocal(swVar, swTy, _, initExpr, swSpan) if (initExpr != null):
-						switch (stmts[1]) {
+						switch (stmts[sLen - 1]) {
 							case SIf(cond, thenStmts, elseStmts, ifSpan)
 								if (thenStmts.length >= 2 && elseStmts != null && elseStmts.length >= 2):
 								var condMatches = switch (cond.kind) {
@@ -1283,6 +1284,11 @@ class TsAstPasses {
 									case _: null;
 								};
 								if (errDecl == null) return null;
+								var ppi = 0;
+								while (ppi < sLen - 2) {
+									hoisted.push(hoistResultPropFromStmt(stmts[ppi], hoisted));
+									ppi = ppi + 1;
+								}
 								var newInit = hoistResultPropFromExpr(initExpr, hoisted);
 								hoisted.push(SLocal(swVar, swTy, TMConst, newInit, swSpan));
 								var notCond:TExpr<TsStmtExt, TsExprExt, TsTyExt> = {

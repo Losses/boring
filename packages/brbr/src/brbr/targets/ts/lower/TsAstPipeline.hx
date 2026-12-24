@@ -827,6 +827,13 @@ class TsAstPipeline {
 				collectTypeParamListRefs(c.typeParams, tparams, ictx);
 				if (c.superType != null) {
 					collectTypeRefs(c.superType, tparams, ictx);
+					switch (c.superType) {
+						case TTyNamed(_, localName, _):
+							if (!containsString(tparams, localName)) {
+								recordValueRef(localName, ictx);
+							}
+						case _:
+					}
 				}
 				for (iface in c.interfaces) {
 					collectTypeRefs(iface, tparams, ictx);

@@ -228,7 +228,7 @@ export function dictKey(k: any): any {
 function canonicalDictKey(k: any): string {
   if (k === null || k === undefined) return "n";
   const kind: string = typeof k;
-  if (kind === "string") return "s" + JSON.stringify(k);
+  if (kind === "string") return "s" + k.length + ":" + k;
   if (kind === "number") return "i" + formatFloatRuntime(k);
   if (kind === "boolean") return "b" + (k ? "1" : "0");
   if (kind !== "object") return "n";
@@ -285,7 +285,7 @@ function canonicalDictKey(k: any): string {
     const name: string = fieldNames[index] as string;
     const value: any = k[name];
     if (typeof value === "function") continue;
-    fields.push(JSON.stringify(name) + ":" + canonicalDictKey(value));
+    fields.push(name.length + ":" + name + ":" + canonicalDictKey(value));
   }
   return "o{" + fields.join(",") + "}";
 }

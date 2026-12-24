@@ -914,6 +914,12 @@ class TsLowerExpr {
 					}
 				}
 				var recvExpr = lowerExpr(target);
+				if (isNullableIrType(target.ty)) {
+					recvExpr = switch (recvExpr.kind) {
+						case EExt(TENonNullAssert(_)): recvExpr;
+						case _: CoreAst.mkExpr(EExt(TENonNullAssert(recvExpr)), lowerType(unwrapNullIrType(target.ty)), target.span);
+					};
+				}
 				// Rewrite getter-only property calls: b.get_foo() -> b.foo
 				if (args.length == 0 && StringTools.startsWith(fieldName, "get_") && fieldName.length > 4 && view != null) {
 					var propName = fieldName.substr(4);
@@ -1202,6 +1208,12 @@ class TsLowerExpr {
 			}
 		}
 		var recvExpr = lowerExpr(target);
+		if (isNullableIrType(target.ty)) {
+			recvExpr = switch (recvExpr.kind) {
+				case EExt(TENonNullAssert(_)): recvExpr;
+				case _: CoreAst.mkExpr(EExt(TENonNullAssert(recvExpr)), lowerType(unwrapNullIrType(target.ty)), target.span);
+			};
+		}
 		if (isHashMapType(target.ty) && fieldName == "length") {
 			return CoreAst.mkExpr(EField(recvExpr, "size"), outTy, span);
 		}
