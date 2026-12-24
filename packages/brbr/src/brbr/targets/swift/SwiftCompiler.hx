@@ -20,17 +20,14 @@ import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.PolicyQueries;
-import brbr.targets.swift.SwiftDecl.SwiftExprHooks;
-import brbr.targets.swift.SwiftDecl.SwiftMethodEntry;
-import brbr.targets.swift.SwiftDecl.SwiftVarEntry;
 import brbr.targets.swift.SwiftTestHelper.SwiftTestMainEntry;
 import brbr.targets.swift.lower.SwiftAstPipeline;
 import brbr.targets.swift.lower.SwiftAstPipeline.EmittedFile;
+import brbr.targets.swift.lower.SwiftLowerType;
 
 typedef SwiftModuleEmitRecord = {
 	moduleName:String,
-	decl:SwiftDecl,
-	parts:Array<String>,
+	content:String,
 	isTest:Bool,
 	isResident:Bool
 }
@@ -223,139 +220,26 @@ class SwiftCompiler {
 			}
 			ci = ci + 1;
 		}
-		SwiftType.collidingFullNames = colliding;
-
+		var tastFiles = SwiftAstPipeline.emitProgram(view.program, view);
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
 			var isResident = SwiftImports.isResidentModule(mod.name);
 			var isTestResident = SwiftImports.isTestResidentModule(mod.name);
+			var hasTestsInMod = testModules.indexOf(mod.name) >= 0;
 
-			var exprRef = new SwiftExprRef();
-			var hooks = buildExprHooks(exprRef);
-
-			var decl = new SwiftDecl(
-				mod.name,
-				view,
-				ctx,
-				hooks,
-				accessGrants,
-				fallibility,
-				inoutParams,
-				DefaultArgPass.lastPass,
-				packageDeps,
-				isTestModuleFn
-			);
-			var swiftExpr = new SwiftExpr(
-				decl.imports,
-				decl.types,
-				view,
-				ctx,
-				fallibility,
-				inoutParams,
-				interop,
-				accessGrants,
-				buildStructLookup(decl)
-			);
-			exprRef.value = swiftExpr;
-
-			// Register in-scope anonymous typedefs across all modules so object literals resolve nominal structs.
-			var smi = 0;
-			while (smi < modules.length) {
-				var smod = modules[smi];
-				var tdi = 0;
-				while (tdi < smod.decls.length) {
-					switch (smod.decls[tdi]) {
-						case IDTypedef(def):
-							switch (def.target) {
-								case TAnon(_, _):
-									decl.registerStructTypedef(def);
-								case _:
-							}
-						case _:
-					}
-					tdi = tdi + 1;
-				}
-				smi = smi + 1;
+			var emitted = "";
+			if (!packageDeps.provides(mod.name, ctx) && !isResident && !isTestResident && mi < tastFiles.length) {
+				emitted = tastFiles[mi].content;
 			}
 
-			var parts:Array<String> = [];
-			var hasTestsInMod = false;
-
-			var di = 0;
-			while (di < mod.decls.length) {
-				switch (mod.decls[di]) {
-					case IDClass(cls):
-						if (emitClassDecl(mod, cls, decl, view, ctx, isResident, testRunner, testOutput, parts, testEntries)) {
-							hasTestsInMod = true;
-						}
-					case IDInterface(iface):
-						if (shouldEmitClass(mod.name, iface, view, ctx, isResident)) {
-							var vars = collectVarEntries(iface);
-							var methods = collectMethodEntries(iface);
-							var ifaceCode = decl.classDecl(iface, vars, methods);
-							if (ifaceCode.length > 0) {
-								parts.push(ifaceCode);
-							}
-						}
-					case IDEnum(en):
-						if (shouldEmitEnum(mod.name, en, view, ctx, isResident)) {
-							var enCode = decl.enumDecl(en);
-							if (enCode.length > 0) {
-								parts.push(enCode);
-							}
-						}
-					case IDTypedef(def):
-						var emittedTdName = SwiftType.resolveTypeName(def.fullName);
-						if (!isResident && shouldEmitTypedef(mod.name, def, view, ctx) && emittedTypedefNames.indexOf(emittedTdName) < 0) {
-							var tdCode = decl.typedefDecl(def);
-							if (tdCode.length > 0) {
-								emittedTypedefNames.push(emittedTdName);
-								parts.push(tdCode);
-							}
-						}
-					case IDAbstract(abs):
-						if (SwiftType.isValueTypeAbstract(abs)) {
-							var implCls = findImplClass(mod, abs);
-							if (implCls != null) {
-								var vars = collectVarEntries(implCls);
-								var methods = collectMethodEntries(implCls);
-								var vtCode = decl.valueTypeDecl(implCls, abs, vars, methods);
-								if (vtCode.length > 0) {
-									parts.push(vtCode);
-								}
-							}
-						}
-				}
-				di = di + 1;
-			}
-
-			if (hasTestsInMod && testModules.indexOf(mod.name) < 0) {
-				testModules.push(mod.name);
-			}
-			if (decl.usesRuntime()) {
+			if (emitted.length > 0) {
 				anyRuntime = true;
-			}
-			if (decl.usesRuntimeTest()) {
-				anyRuntimeTest = true;
-			}
-			if (isTestResident) {
-				if (parts.length > 0) {
-					testResidentParts.push(parts.join("\n\n"));
-				}
-			} else if (isResident) {
-				if (mod.name == "runtime.UString" && parts.length > 0) {
-					hasUStringResident = true;
-				}
-				if (parts.length > 0) {
-					residentParts.push(parts.join("\n\n"));
-				}
 			}
 
 			records.push({
 				moduleName: mod.name,
-				decl: decl,
-				parts: parts,
+				content: emitted,
 				isTest: hasTestsInMod || isTestModuleFn(mod.name),
 				isResident: isResident || isTestResident
 			});
@@ -368,7 +252,7 @@ class SwiftCompiler {
 		var bci = 0;
 		while (bci < records.length) {
 			var r = records[bci];
-			if (!packageDeps.provides(r.moduleName, ctx) && !r.isResident && r.parts.length > 0) {
+			if (!packageDeps.provides(r.moduleName, ctx) && !r.isResident && r.content.length > 0) {
 				var base = moduleBaseName(r.moduleName);
 				incrementCount(baseCounts, base);
 			}
@@ -384,13 +268,12 @@ class SwiftCompiler {
 		var emittedUStringException = false;
 		while (ri < records.length) {
 			var rec = records[ri];
-			if (packageDeps.provides(rec.moduleName, ctx) || rec.isResident || rec.parts.length == 0) {
+			if (packageDeps.provides(rec.moduleName, ctx) || rec.isResident || rec.content.length == 0) {
 				ri = ri + 1;
 				continue;
 			}
 
-			var body = rec.parts.join("\n\n");
-			var content = fileContent(rec, body, ctx);
+			var content = fileContent(rec, rec.content, ctx);
 			var outRel = uniqueModulePath(rec.moduleName, baseCounts);
 			if (rec.isTest && testOutput != null && testOutput != "") {
 				var relRoot = OutputPaths.relativeFromTo(swiftOutput, testOutput);
@@ -408,23 +291,12 @@ class SwiftCompiler {
 			} else if (rec.moduleName == "std.UStringException") {
 				emittedUStringException = true;
 			}
-			var hk = rec.decl.hostEdgeKeys();
-			var hki = 0;
-			while (hki < hk.length) {
-				if (SwiftHostEdges.needsFoundationEssentials(hk[hki])) {
-					anyFsHostEdge = true;
-					anyRuntime = true;
-				}
-				hki = hki + 1;
-			}
-			var ai = 0;
-			while (ai < rec.decl.emittedAssets.length) {
-				var asset = rec.decl.emittedAssets[ai];
-				sink.write(asset.path, asset.content);
-				anyEmittedAssets = true;
-				ai = ai + 1;
-			}
 			ri = ri + 1;
+		}
+
+		var tastHelpers = SwiftAstPipeline.emitTastHelpers(view.program);
+		if (tastHelpers.length > 0) {
+			sink.write("TastHelpers.swift", tastHelpers + "\n");
 		}
 
 		if (anyFsHostEdge) {
@@ -561,7 +433,7 @@ class SwiftCompiler {
 			var ui = 0;
 			while (ui < records.length) {
 				var urec = records[ui];
-				if (!packageDeps.provides(urec.moduleName, ctx) && !urec.isResident && urec.parts.length > 0) {
+				if (!packageDeps.provides(urec.moduleName, ctx) && !urec.isResident && urec.content.length > 0) {
 					var lane = (urec.isTest && testOutput != null && testOutput != "") ? "tests" : "main";
 					unitLines.push(urec.moduleName + "\t" + lane);
 				}
@@ -652,7 +524,7 @@ class SwiftCompiler {
 					while (mdi < mmod.decls.length) {
 						switch (mmod.decls[mdi]) {
 							case IDClass(cls) if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && hasZeroArgStaticMain(cls)):
-								mainCandidates.push({moduleName: mmod.name, className: SwiftType.resolveTypeName(cls.fullName)});
+								mainCandidates.push({moduleName: mmod.name, className: SwiftLowerType.shortNameOf(cls.fullName)});
 							case _:
 						}
 						mdi = mdi + 1;
@@ -732,84 +604,6 @@ class SwiftCompiler {
 		].join("\n");
 	}
 
-	function emitClassDecl(
-		mod:IrModule,
-		cls:IrClassDecl,
-		decl:SwiftDecl,
-		view:IrView,
-		ctx:CompileContext,
-		isResident:Bool,
-		testRunner:Null<String>,
-		testOutput:Null<String>,
-		parts:Array<String>,
-		testEntries:Array<SwiftTestMainEntry>
-	):Bool {
-		if (SwiftInterop.isSupportClass(cls)) {
-			return false;
-		}
-		if (mod.name == "std.Result" && cls.name == "ResultTools") {
-			return false;
-		}
-		if (!shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-			return false;
-		}
-		if (PolicyQueries.isSyntheticImpl(cls.name) && referencedImplModules.indexOf(mod.name) < 0) {
-			return false;
-		}
-
-		var varEntries = collectVarEntries(cls);
-		var methodEntries = collectMethodEntries(cls);
-		var testMethods:Array<SwiftMethodEntry> = [];
-		var mi = 0;
-		while (mi < methodEntries.length) {
-			if (IrView.hasMeta(methodEntries[mi].field.meta, ":test")) {
-				testMethods.push(methodEntries[mi]);
-			}
-			mi = mi + 1;
-		}
-
-		if (testMethods.length > 0) {
-			decl.collectInteropImports(cls);
-			var body:Array<String> = [];
-			var ti = 0;
-			while (ti < testMethods.length) {
-				var entry = testMethods[ti];
-				if (body.length > 0) {
-					body.push("");
-				}
-				var lines = decl.testFuncDecl(cls, entry);
-				var li = 0;
-				while (li < lines.length) {
-					body.push(lines[li]);
-					li = li + 1;
-				}
-				var id = mod.name + "." + entry.field.name;
-				testEntries.push({
-					id: id,
-					runnerName: runnerNameOf(id, entry.field),
-					call: cls.name + "." + entry.field.name,
-					notApplicable: false
-				});
-				ti = ti + 1;
-			}
-			var enumLines = ["enum " + cls.name + " {"];
-			var bi = 0;
-			while (bi < body.length) {
-				enumLines.push(body[bi]);
-				bi = bi + 1;
-			}
-			enumLines.push("}");
-			parts.push(enumLines.join("\n"));
-			return true;
-		}
-
-		var code = decl.classDecl(cls, varEntries, methodEntries);
-		if (code.length > 0) {
-			parts.push(code);
-		}
-		return false;
-	}
-
 	function fileContent(rec:SwiftModuleEmitRecord, body:String, ctx:CompileContext):String {
 		var header:Array<String> = [];
 		var testImport = ctx.definedValue("swift-test-import");
@@ -822,72 +616,14 @@ class SwiftCompiler {
 			header.push("import " + depMods[di]);
 			di = di + 1;
 		}
-		var imported = rec.decl.importedModuleNames();
-		var ii = 0;
-		while (ii < imported.length) {
-			header.push("import " + imported[ii]);
-			ii = ii + 1;
-		}
-		if (rec.decl.usesFoundation()) {
-			header.push("import Foundation");
-		}
-		var hostKeys = rec.decl.hostEdgeKeys();
-		var needsFoundationEssentials = false;
-		var needsSystemPackage = false;
-		var hi = 0;
-		while (hi < hostKeys.length) {
-			if (SwiftHostEdges.needsFoundationEssentials(hostKeys[hi])) {
-				needsFoundationEssentials = true;
-			}
-			if (SwiftHostEdges.needsSystemPackage(hostKeys[hi])) {
-				needsSystemPackage = true;
-			}
-			hi = hi + 1;
-		}
-		if (needsFoundationEssentials) {
-			header.push("#if canImport(FoundationEssentials)");
-			header.push("import FoundationEssentials");
-			header.push("#endif");
-			header.push("#if canImport(Foundation)");
-			header.push("import Foundation");
-			header.push("#endif");
-		}
-		if (hostKeys.length > 0) {
-			header.push("#if canImport(Glibc)");
-			header.push("import Glibc");
-			header.push("#endif");
-			header.push("#if canImport(Darwin)");
-			header.push("import Darwin");
-			header.push("#endif");
-			header.push("#if canImport(CRT)");
-			header.push("import CRT");
-			header.push("#endif");
-			header.push("#if canImport(WinSDK)");
-			header.push("import WinSDK");
-			header.push("#endif");
-		}
-		if (needsSystemPackage) {
-			header.push("import SystemPackage");
-		}
-
 		var content:Array<String> = [];
 		if (header.length > 0) {
 			content.push(header.join("\n"));
 		}
 		content.push(GENERATED_HEADER);
-
-		var ki = 0;
-		while (ki < SwiftHostEdges.KEYS.length) {
-			var key = SwiftHostEdges.KEYS[ki];
-			if (hostKeys.indexOf(key) >= 0) {
-				var src = SwiftHostEdges.source(key);
-				if (src != null && src.length > 0) {
-					content.push(StringTools.trim(src));
-				}
-			}
-			ki = ki + 1;
+		if (body.length > 0) {
+			content.push(body);
 		}
-		content.push(body);
 		return content.join("\n\n") + "\n";
 	}
 
@@ -915,7 +651,7 @@ class SwiftCompiler {
 							recordNonExternType(iface.fullName, iface.name);
 						}
 					case IDEnum(en):
-						if (!SwiftType.isStdResultEnum(en.fullName)
+						if (!SwiftLowerType.isStdResultEnum(en.fullName)
 							&& (isResident || isGuaranteed || isInScope(view.getPosInfos(en.span).file, ctx))) {
 							recordNonExternType(en.fullName, en.name);
 						}
@@ -929,7 +665,7 @@ class SwiftCompiler {
 							}
 						}
 					case IDAbstract(abs):
-						if (SwiftType.isValueTypeAbstract(abs)) {
+						if (SwiftLowerType.isValueTypeAbstract(abs)) {
 							recordNonExternType(abs.fullName, abs.name);
 						}
 				}
@@ -988,7 +724,7 @@ class SwiftCompiler {
 		ctx:CompileContext,
 		isResident:Bool
 	):Bool {
-		if (SwiftType.isStdResultEnum(en.fullName)) {
+		if (SwiftLowerType.isStdResultEnum(en.fullName)) {
 			return false;
 		}
 		// Skip __extern__ declarations already emitted by user/std modules or built into Runtime.swift.
@@ -1030,58 +766,6 @@ class SwiftCompiler {
 		return PolicyQueries.inSourceScope(filePath, ctx.target.sourceRoots);
 	}
 
-	static function collectVarEntries(cls:IrClassDecl):Array<SwiftVarEntry> {
-		var out:Array<SwiftVarEntry> = [];
-		var i = 0;
-		while (i < cls.fields.length) {
-			var f = cls.fields[i];
-			switch (f.kind) {
-				case IFKVar(_, _): out.push({field: f, isStatic: false});
-				case IFKMethod(_):
-			}
-			i = i + 1;
-		}
-		var si = 0;
-		while (si < cls.statics.length) {
-			var f = cls.statics[si];
-			switch (f.kind) {
-				case IFKVar(_, _): out.push({field: f, isStatic: true});
-				case IFKMethod(_):
-			}
-			si = si + 1;
-		}
-		return out;
-	}
-
-	static function collectMethodEntries(cls:IrClassDecl):Array<SwiftMethodEntry> {
-		var out:Array<SwiftMethodEntry> = [];
-		if (cls.ctor != null) {
-			switch (cls.ctor.kind) {
-				case IFKMethod(func): out.push({field: cls.ctor, func: func, isStatic: false});
-				case IFKVar(_, _):
-			}
-		}
-		var i = 0;
-		while (i < cls.fields.length) {
-			var f = cls.fields[i];
-			switch (f.kind) {
-				case IFKMethod(func): out.push({field: f, func: func, isStatic: false});
-				case IFKVar(_, _):
-			}
-			i = i + 1;
-		}
-		var si = 0;
-		while (si < cls.statics.length) {
-			var f = cls.statics[si];
-			switch (f.kind) {
-				case IFKMethod(func): out.push({field: f, func: func, isStatic: true});
-				case IFKVar(_, _):
-			}
-			si = si + 1;
-		}
-		return out;
-	}
-
 	static function findImplClass(mod:IrModule, abs:IrAbstractDecl):Null<IrClassDecl> {
 		var i = 0;
 		while (i < mod.decls.length) {
@@ -1107,41 +791,6 @@ class SwiftCompiler {
 			i = i + 1;
 		}
 		return id;
-	}
-
-	static function buildStructLookup(decl:SwiftDecl):String->Null<IrTypedefDecl> {
-		return function(sig:String):Null<IrTypedefDecl> {
-			return decl.findStructTypedef(sig);
-		};
-	}
-
-	static function buildExprHooks(exprRef:SwiftExprRef):SwiftExprHooks {
-		return {
-			rawExpression: function(e) return exprRef.value != null ? exprRef.value.rawExpression(e) : "",
-			topLevelStatements: function(e) return exprRef.value != null ? exprRef.value.topLevelStatements(e) : "",
-			functionBody: function(cls, f, func, ind) return exprRef.value != null ? exprRef.value.functionBody(cls, f, func, ind) : [],
-			constructorBody: function(cls, name, f, func, isVt) return exprRef.value != null ? exprRef.value.constructorBody(cls, name, f, func, isVt) : [],
-			valueTypeConstructorBody: function(cls, f, func) return exprRef.value != null ? exprRef.value.valueTypeConstructorBody(cls, f, func) : [],
-			valueTypeFunctionBody: function(cls, f, func, recv) return exprRef.value != null ? exprRef.value.valueTypeFunctionBody(cls, f, func, recv) : [],
-			setDecodeBoundary: function(b) {
-				if (exprRef.value != null) exprRef.value.setDecodeBoundary(b);
-			},
-			reserveName: function(n) {
-				if (exprRef.value != null) exprRef.value.reserveName(n);
-			},
-			bindLocalName: function(v, n) {
-				if (exprRef.value != null) exprRef.value.bindLocalName(v, n);
-			},
-			shadowMutatedParams: function(args, ind) return exprRef.value != null ? exprRef.value.shadowMutatedParams(args, ind) : [],
-			scanUnusedLocals: function(body, prefix) {
-				if (exprRef.value != null) exprRef.value.scanUnusedLocals(body, prefix);
-			},
-			parameterIsMutated: function(name) return exprRef.value != null ? exprRef.value.parameterIsMutated(name) : false,
-			containsThrowingCall: function(e) return exprRef.value != null ? exprRef.value.containsThrowingCall(e) : false,
-			isIntType: function(t) return exprRef.value != null ? exprRef.value.isIntType(t) : false,
-			isFloatLeafType: function(t) return exprRef.value != null ? exprRef.value.isFloatLeafType(t) : false,
-			intToFloatText: function(text) return exprRef.value != null ? exprRef.value.intToFloatText(text) : text
-		};
 	}
 
 	static function hasZeroArgStaticMain(cls:IrClassDecl):Bool {
@@ -1509,13 +1158,5 @@ class SwiftCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
-	}
-}
-
-private class SwiftExprRef {
-	public var value:Null<SwiftExpr>;
-
-	public function new() {
-		this.value = null;
 	}
 }

@@ -75,15 +75,14 @@ class SwiftLowerExpr {
 			case EEnumIndex(target):
 				var lowered = lowerExpr(target);
 				CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumIndex", null), [lowered]), lowerType(expr.ty), expr.span);
-			case EEnumParameter(target, _, _, paramIndex):
+			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				var lowered = lowerExpr(target);
-				var idx = CoreAst.mkExpr(
-					ELit(IntLitNormPass.normalizeIntLit(Std.string(paramIndex), 32, true)),
-					CoreAst.int32Type(),
-					expr.span
-				);
+				var shortEnum = enumFullName;
+				var dotIdx = shortEnum.lastIndexOf(".");
+				if (dotIdx >= 0) shortEnum = shortEnum.substr(dotIdx + 1);
+				var fnName = "boringEnumParam_" + shortEnum + "_" + ctorName + "_" + Std.string(paramIndex);
 				CoreAst.mkExpr(
-					ECall(TCTFreeFunc("boringEnumParam", null), [lowered, idx]),
+					ECall(TCTFreeFunc(fnName, null), [lowered]),
 					lowerType(expr.ty),
 					expr.span
 				);
@@ -303,9 +302,15 @@ class SwiftLowerExpr {
 					var lStr = isStringType(lhs.ty) ? lExpr : toStringExpr(lExpr, span);
 					var rStr = isStringType(rhs.ty) ? rExpr : toStringExpr(rExpr, span);
 					CoreAst.mkExpr(EBinary(TBAdd, lStr, rStr), CoreAst.stringType(), span);
+				} else if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)) {
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringAdd", null), [lExpr, rExpr]), sTy, span);
 				} else {
 					CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), sTy, span);
 				}
+			case BOSub if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)):
+				CoreAst.mkExpr(ECall(TCTFreeFunc("boringSub", null), [lExpr, rExpr]), sTy, span);
+			case BOMul if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)):
+				CoreAst.mkExpr(ECall(TCTFreeFunc("boringMul", null), [lExpr, rExpr]), sTy, span);
 			case BOAssign:
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), sTy, span);
 			case BOAssignOp(innerOp):
@@ -694,9 +699,12 @@ class SwiftLowerExpr {
 		}
 		var recvExpr = lowerExpr(target);
 		if (fieldName == "length" && (isArrayType(target.ty) || isStringType(target.ty) || isHashMapType(target.ty) || isBytesType(target.ty))) {
-			return isNullableType(target.ty)
+			var countExpr = isNullableType(target.ty)
 				? lowerOptionalChain(recvExpr, "count", outTy, span)
 				: CoreAst.mkExpr(EField(recvExpr, "count"), outTy, span);
+			return isNullableType(target.ty)
+				? countExpr
+				: CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [countExpr]), outTy, span);
 		}
 		var escaped = SwiftNameEscape.escape(fieldName);
 		if (isNullableType(target.ty)) {
@@ -716,7 +724,11 @@ class SwiftLowerExpr {
 		lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		lowerType:Null<IrType>->TType<SwiftTyExt>
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		return CoreAst.mkExpr(EIndex(lowerExpr(target), lowerExpr(index)), lowerType(elemTy), span);
+		var idxExpr = lowerExpr(index);
+		if (isIntType(index.ty) && !isHashMapType(target.ty)) {
+			idxExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("Int", null), [idxExpr]), CoreAst.int32Type(), span);
+		}
+		return CoreAst.mkExpr(EIndex(lowerExpr(target), idxExpr), lowerType(elemTy), span);
 	}
 
 	/**
@@ -868,7 +880,7 @@ class SwiftLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTClosure(lowerLeadingDot("failure", outTy, span)), args), outTy, span);
 			}
 		}
-		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Sys") {
+		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Sys" || ownerFullName == "haxe.Log" || ownerFullName == "Log") {
 			return switch (fieldName) {
 				case "println" | "print" | "trace":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("print", null), args), outTy, span);
@@ -948,12 +960,7 @@ class SwiftLowerExpr {
 				case "endsWith":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "hasSuffix"), args), outTy, span);
 				case "split" if (args.length == 1):
-					lowerLabeledCall(
-						TCTMethod(recvExpr, "components"),
-						[{label: "separatedBy", value: args[0]}],
-						outTy,
-						span
-					);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringSplit", null), [recvExpr, args[0]]), outTy, span);
 				case "trim":
 					lowerLabeledCall(
 						TCTMethod(recvExpr, "trimmingCharacters"),
@@ -1329,13 +1336,27 @@ class SwiftLowerExpr {
 		};
 	}
 
+	static function isInt32Type(ty:IrType):Bool {
+		return switch (ty) {
+			case TInt(width): width == 0 || width == 32;
+			case TNull(inner): isInt32Type(inner);
+			case TTypedef(_, _, _, target): isInt32Type(target);
+			case TAbstract(fullName, _, _): fullName == "Int" || fullName == "StdTypes.Int" || fullName == "Int32" || fullName == "std.Int32";
+			case _: false;
+		};
+	}
+
 	static function isHashMapType(ty:IrType):Bool {
 		return switch (ty) {
 			case TNull(inner): isHashMapType(inner);
 			case TTypedef(_, _, _, target): isHashMapType(target);
 			case TClass(fullName, _) | TAbstract(fullName, _, _):
 				fullName == "haxe.ds.StringMap"
+					|| fullName == "StringMap"
+					|| fullName == "std.StringMap"
 					|| fullName == "haxe.ds.IntMap"
+					|| fullName == "IntMap"
+					|| fullName == "std.IntMap"
 					|| fullName == "haxe.ds.HashMap"
 					|| fullName == "HashMap"
 					|| fullName == "std.HashMap";

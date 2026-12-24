@@ -124,11 +124,11 @@ class SwiftPrinterDecl {
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
 		var inherit:Array<String> = [];
 		if (decl.superType != null) {
-			inherit.push(SwiftPrinterType.printType(decl.superType));
+			inherit.push(printInheritanceType(decl.superType));
 		}
 		var i = 0;
 		while (i < decl.interfaces.length) {
-			inherit.push(SwiftPrinterType.printType(decl.interfaces[i]));
+			inherit.push(printInheritanceType(decl.interfaces[i]));
 			i = i + 1;
 		}
 		if (inherit.length > 0) {
@@ -274,10 +274,6 @@ class SwiftPrinterDecl {
 							w.write(", ");
 						}
 						var f = v.fields[j];
-						if (f.name.length > 0) {
-							w.write(f.name);
-							w.write(": ");
-						}
 						w.write(SwiftPrinterType.printType(f.ty));
 						j = j + 1;
 					}
@@ -318,9 +314,10 @@ class SwiftPrinterDecl {
 		if (fn.isAsync) {
 			w.write(" async");
 		}
+		var effectiveThrowing = isThrowing == true || (fn.body != null && stmtsCanThrow(fn.body));
 		if (isRethrows == true) {
 			w.write(" rethrows");
-		} else if (isThrowing == true) {
+		} else if (effectiveThrowing) {
 			if (errorDomains != null && errorDomains.length == 1) {
 				w.write(" throws(");
 				w.write(errorDomains[0]);
@@ -590,6 +587,149 @@ class SwiftPrinterDecl {
 	static function isVoidRet(ty:TType<SwiftTyExt>):Bool {
 		return switch (ty) {
 			case TTyScalar(TSVoid | TSUnit): true;
+			case _: false;
+		};
+	}
+
+	static function printInheritanceType(ty:TType<SwiftTyExt>):String {
+		return switch (ty) {
+			case TTyExt(STExistential(protocolName)): protocolName;
+			case _: SwiftPrinterType.printType(ty);
+		};
+	}
+
+	static function stmtsCanThrow(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtCanThrow(stmts[i])) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtCanThrow(stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (stmt) {
+			case SThrow(_, _): true;
+			case SLocal(_, _, _, init, _): init != null && exprCanThrow(init);
+			case SAssign(target, _, value, _): exprCanThrow(target) || exprCanThrow(value);
+			case SExpr(expr, _): exprCanThrow(expr);
+			case SIf(cond, thenBranch, elseBranch, _):
+				exprCanThrow(cond) || stmtsCanThrow(thenBranch) || (elseBranch != null && stmtsCanThrow(elseBranch));
+			case SWhile(cond, body, _): exprCanThrow(cond) || stmtsCanThrow(body);
+			case SDoWhile(body, cond, _): stmtsCanThrow(body) || exprCanThrow(cond);
+			case SForIter(_, iter, body, _): exprCanThrow(iter) || stmtsCanThrow(body);
+			case SForRange(_, start, end, _, body, _): exprCanThrow(start) || exprCanThrow(end) || stmtsCanThrow(body);
+			case SSwitch(subject, arms, defaultArm, _):
+				if (exprCanThrow(subject)) return true;
+				var i = 0;
+				while (i < arms.length) {
+					if (stmtsCanThrow(arms[i].body)) return true;
+					i = i + 1;
+				}
+				defaultArm != null && stmtsCanThrow(defaultArm);
+			case STryCatch(_, _, catchType, catchBody, finallyBody, _):
+				catchType != null || stmtsCanThrow(catchBody) || (finallyBody != null && stmtsCanThrow(finallyBody));
+			case SReturn(value, _): value != null && exprCanThrow(value);
+			case SBlock(inner, _): stmtsCanThrow(inner);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SExt(ext):
+				switch (ext) {
+					case SSGuardLet(bindings, elseBody):
+						var i = 0;
+						while (i < bindings.length) {
+							if (exprCanThrow(bindings[i].value)) return true;
+							i = i + 1;
+						}
+						stmtsCanThrow(elseBody);
+					case SSIfLet(bindings, thenBody, elseBody):
+						var i = 0;
+						while (i < bindings.length) {
+							if (exprCanThrow(bindings[i].value)) return true;
+							i = i + 1;
+						}
+						stmtsCanThrow(thenBody) || (elseBody != null && stmtsCanThrow(elseBody));
+					case SSDoCatchTyped(_, clauses):
+						var i = 0;
+						while (i < clauses.length) {
+							var throws = switch (clauses[i]) {
+								case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b): stmtsCanThrow(b);
+							};
+							if (throws) return true;
+							i = i + 1;
+						}
+						false;
+					case SSDefer(body): stmtsCanThrow(body);
+				};
+		};
+	}
+
+	static function exprCanThrow(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case EExt(SETryExpr(STKTrying, _)): true;
+			case EExt(SESwiftClosure(_, _, _, _)) | ELambda(_, _, _): false;
+			case EField(recv, _): exprCanThrow(recv);
+			case EIndex(recv, idx): exprCanThrow(recv) || exprCanThrow(idx);
+			case ECall(target, args):
+				var tThrows = switch (target) {
+					case TCTMethod(recv, _): exprCanThrow(recv);
+					case TCTClosure(callee): exprCanThrow(callee);
+					case _: false;
+				};
+				if (tThrows) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (exprCanThrow(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EUnary(_, operand): exprCanThrow(operand);
+			case EBinary(_, left, right): exprCanThrow(left) || exprCanThrow(right);
+			case EArrayLit(elems) | ETupleLit(elems):
+				var i = 0;
+				while (i < elems.length) {
+					if (exprCanThrow(elems[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case ERecordLit(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprCanThrow(fields[i].value)) return true;
+					i = i + 1;
+				}
+				false;
+			case ECond(c, t, f): exprCanThrow(c) || exprCanThrow(t) || exprCanThrow(f);
+			case ECast(inner, _, _): exprCanThrow(inner);
+			case EBlockExpr(stmts, tail): stmtsCanThrow(stmts) || (tail != null && exprCanThrow(tail));
+			case EExt(ext):
+				switch (ext) {
+					case SELabeledCall(callee, args):
+						var tThrows = switch (callee) {
+							case TCTMethod(recv, _): exprCanThrow(recv);
+							case TCTClosure(c): exprCanThrow(c);
+							case _: false;
+						};
+						if (tThrows) return true;
+						var i = 0;
+						while (i < args.length) {
+							if (exprCanThrow(args[i].value)) return true;
+							i = i + 1;
+						}
+						false;
+					case SEInOut(inner) | SEForceUnwrap(inner) | SEOptionalChain(inner, _) | SEIsCheck(inner, _):
+						exprCanThrow(inner);
+					case SENilCoalesce(l, r): exprCanThrow(l) || exprCanThrow(r);
+					case SEStringInterp(_, exprs):
+						var i = 0;
+						while (i < exprs.length) {
+							if (exprCanThrow(exprs[i])) return true;
+							i = i + 1;
+						}
+						false;
+					case _: false;
+				};
 			case _: false;
 		};
 	}

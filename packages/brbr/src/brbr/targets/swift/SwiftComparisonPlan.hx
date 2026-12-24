@@ -10,6 +10,7 @@ import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
+import brbr.targets.swift.lower.SwiftLowerType;
 
 enum SwiftComparisonRequest {
 	OptionalEqualityCapability;
@@ -276,7 +277,7 @@ private class SwiftPlanBuilder {
 					SwiftOperationReady(SwiftBooleanOrder);
 				} else {
 					var absDecl = symtab.findAbstract(fullName);
-					if (absDecl != null && SwiftType.isValueTypeAbstract(absDecl)) {
+					if (absDecl != null && SwiftLowerType.isValueTypeAbstract(absDecl)) {
 						SwiftOperationReady(SwiftIntegerOrder);
 					} else {
 						planType(underlying, path, owner);

@@ -108,7 +108,7 @@ class SwiftPrinterStmt {
 			case SForRange(itemName, start, end, inclusive, body, _):
 				w.write("for ");
 				w.write(itemName);
-				w.write(" in ");
+				w.write(": Int32 in ");
 				w.write(SwiftPrinterExpr.printRootExpr(start));
 				w.write(inclusive ? "..." : "..<");
 				w.write(SwiftPrinterExpr.printRootExpr(end));
@@ -177,6 +177,12 @@ class SwiftPrinterStmt {
 				w.withIndent(function() {
 					printStmts(w, catchBody);
 				});
+				if (catchType != null) {
+					w.writeln("} catch {");
+					w.withIndent(function() {
+						w.writeln("throw error");
+					});
+				}
 				w.writeln("}");
 			case SReturn(value, _):
 				if (value == null) {

@@ -156,6 +156,12 @@ class SwiftLowerType {
 	}
 
 	function lowerNamedClass(fullName:String, params:Array<IrType>):TType<SwiftTyExt> {
+		if ((fullName == "StringMap" || fullName == "haxe.ds.StringMap" || fullName == "std.StringMap") && params.length == 1) {
+			return TTyNamed(fullName, "Dictionary", [CoreAst.stringType(), lowerType(params[0])]);
+		}
+		if ((fullName == "IntMap" || fullName == "haxe.ds.IntMap" || fullName == "std.IntMap") && params.length == 1) {
+			return TTyNamed(fullName, "Dictionary", [CoreAst.int32Type(), lowerType(params[0])]);
+		}
 		if (isMapName(fullName) && params.length == 2) {
 			return TTyNamed(fullName, "Dictionary", [lowerType(params[0]), lowerType(params[1])]);
 		}

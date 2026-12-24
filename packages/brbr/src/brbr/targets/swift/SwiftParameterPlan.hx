@@ -95,12 +95,28 @@ class SwiftParameterPlan {
 	public static function defaultValueText(value:DefaultArgValue, renderType:IrType->String):String {
 		return switch (value) {
 			case DAVInt(v): Std.string(v);
-			case DAVFloat(s): SwiftExpr.normalizeFloatLiteral(s);
+			case DAVFloat(s): normalizeFloatLiteral(s);
 			case DAVString(s): 'Array("' + escapeString(s) + '".utf16)';
 			case DAVBool(b): b ? "true" : "false";
 			case DAVNull: "nil";
 			case DAVEnum(_, ctorName, _): "." + SwiftNameEscape.escape(lowerFirst(ctorName));
 		};
+	}
+
+	static function normalizeFloatLiteral(raw:String):String {
+		var s = raw;
+		if (s.length == 0) {
+			return "0.0";
+		}
+		if (s.charAt(0) == ".") {
+			s = "0" + s;
+		} else if (s.length > 1 && s.charAt(0) == "-" && s.charAt(1) == ".") {
+			s = "-0" + s.substr(1);
+		}
+		if (s.charAt(s.length - 1) == ".") {
+			s = s + "0";
+		}
+		return s;
 	}
 
 	static function lowerFirst(s:String):String {

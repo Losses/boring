@@ -26,7 +26,11 @@ class SwiftPrinterExpr {
 		var isClosureOrBlock = exprIsClosureOrBlock(e);
 		var isStructLit = exprIsStructLit(e);
 		var raw = printExprRaw(e, childPrec, childOp);
-		var wrap = PrecedenceTable.needsParens(
+		var isTryOnNonRoot = switch (e.kind) {
+			case EExt(SETryExpr(_, _)): effectiveSide == PSRight || effectiveSide == PSLeft;
+			case _: false;
+		};
+		var wrap = isTryOnNonRoot || PrecedenceTable.needsParens(
 			TTSwift,
 			effectiveParent,
 			parentOp,
@@ -387,6 +391,9 @@ class SwiftPrinterExpr {
 		w.withIndent(function() {
 			SwiftPrinterStmt.printStmts(w, stmts);
 			if (tail != null) {
+				if (stmts.length > 0) {
+					w.write("return ");
+				}
 				w.writeln(printRootExpr(tail));
 			}
 		});

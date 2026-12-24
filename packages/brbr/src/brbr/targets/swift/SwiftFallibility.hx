@@ -174,7 +174,7 @@ class SwiftFallibility {
 		switch (field.kind) {
 			case IFKMethod(func):
 				var key = funcKey(module, className, field.name, isStatic);
-				if (SwiftType.isStdResultType(func.retTy, symtab) && resultReturning.indexOf(key) < 0) {
+				if (isStdResultType(func.retTy, symtab) && resultReturning.indexOf(key) < 0) {
 					resultReturning.push(key);
 					addUnique(getOrCreateDomains(key), RETHROWN);
 				}
@@ -414,7 +414,7 @@ class SwiftFallibility {
 					infect(infections, absorbed, INFECTION_SOURCE);
 					return;
 				}
-				if (SwiftType.isThrowingThunkField(subj.ty, fieldName, symtab)) {
+				if (isThrowingThunkField(subj.ty, fieldName, symtab)) {
 					infect(infections, absorbed, RETHROWN);
 				}
 				var ownerFullName:Null<String> = switch (IrQueries.follow(IrQueries.unwrapNull(subj.ty, symtab), symtab)) {
@@ -434,11 +434,74 @@ class SwiftFallibility {
 					}
 				}
 			case ELocal(v):
-				if (localFunctionIds.indexOf(v.id) < 0 && SwiftType.isThrowingThunk(v.ty, symtab)) {
+				if (localFunctionIds.indexOf(v.id) < 0 && isThrowingThunk(v.ty, symtab)) {
 					infect(infections, absorbed, RETHROWN);
 				}
 			case _:
 		}
+	}
+
+	static function isStdResultType(t:Null<IrType>, symtab:IrSymtab):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(IrQueries.unwrapNull(t, symtab), symtab)) {
+			case TEnum(fullName, params):
+				(fullName == "std.Result" || fullName == "Result") && params.length == 2;
+			case _:
+				false;
+		};
+	}
+
+	static function isThrowingThunk(t:Null<IrType>, symtab:IrSymtab):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (IrQueries.follow(t, symtab)) {
+			case TFn(args, ret):
+				isStdResultType(ret, symtab) || (args.length == 0 && isVoidType(ret, symtab));
+			case _:
+				false;
+		};
+	}
+
+	static function isVoidType(t:IrType, symtab:IrSymtab):Bool {
+		return switch (IrQueries.follow(t, symtab)) {
+			case TVoid: true;
+			case TAbstract(fullName, _, _): fullName == "Void" || fullName == "StdTypes.Void";
+			case _: false;
+		};
+	}
+
+	static function isThrowingThunkField(targetTy:Null<IrType>, fieldName:String, symtab:IrSymtab):Bool {
+		if (targetTy == null) {
+			return false;
+		}
+		var followed = IrQueries.follow(IrQueries.unwrapNull(targetTy, symtab), symtab);
+		return switch (followed) {
+			case TClass(fullName, _):
+				var cls = symtab.findClass(fullName);
+				if (cls == null) {
+					false;
+				} else {
+					var found = false;
+					var i = 0;
+					while (i < cls.fields.length) {
+						var f = cls.fields[i];
+						if (!f.isStatic && f.name == fieldName) {
+							switch (f.kind) {
+								case IFKVar(_, _):
+									found = isThrowingThunk(f.ty, symtab);
+								case _:
+							}
+						}
+						i = i + 1;
+					}
+					found;
+				}
+			case _:
+				false;
+		};
 	}
 
 	static function infect(infections:Array<String>, absorbed:Array<String>, domain:String):Void {

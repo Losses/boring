@@ -152,7 +152,7 @@ class SwiftLowerControlAndDecl {
 					case IFKVar(isFinalField, isConstField):
 						fields.push(lowerField(f, isFinalField, isConstField, false, ctx));
 					case IFKMethod(func):
-						methods.push(lowerMethod(f, func, false, ctx));
+						methods.push(lowerMethod(f, func, false, ctx, cls.typeParams));
 				}
 			}
 			fi = fi + 1;
@@ -167,7 +167,7 @@ class SwiftLowerControlAndDecl {
 					case IFKVar(isFinalStatic, isConstStatic):
 						statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
 					case IFKMethod(func):
-						staticMethods.push(lowerMethod(sf, func, true, ctx));
+						staticMethods.push(lowerMethod(sf, func, true, ctx, cls.typeParams));
 				}
 			}
 			si = si + 1;
@@ -375,7 +375,27 @@ class SwiftLowerControlAndDecl {
 			case EThrow(value):
 				SThrow(ctx.lowerExpr(value), expr.span);
 			case EReturn(value):
-				SReturn(value != null ? ctx.lowerExpr(value) : null, expr.span);
+				if (value != null) {
+					switch (value.kind) {
+						case ESwitch(subj, cases, defBody, _):
+							lowerReturnSwitch(subj, cases, defBody, expr.span, ctx);
+						case EMeta(_, inner):
+							switch (inner.kind) {
+								case ESwitch(subj, cases, defBody, _):
+									lowerReturnSwitch(subj, cases, defBody, expr.span, ctx);
+								case _:
+									SReturn(ctx.lowerExpr(value), expr.span);
+							}
+						case _:
+							SReturn(ctx.lowerExpr(value), expr.span);
+					}
+				} else {
+					SReturn(null, expr.span);
+				}
+			case EBinOp(BOAssign, lhs, rhs):
+				SAssign(ctx.lowerExpr(lhs), null, ctx.lowerExpr(rhs), expr.span);
+			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
+				SAssign(ctx.lowerExpr(lhs), mapAssignBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
 			case EBreak:
 				SBreak(expr.span);
 			case EContinue:
@@ -501,20 +521,24 @@ class SwiftLowerControlAndDecl {
 		var loweredSubject = ctx.lowerExpr(subject);
 		var subjectIsEnum = isEnumType(subject.ty);
 		var arms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
-		var ci = 0;
-		while (ci < cases.length) {
-			var c = cases[ci];
-			var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
-			arms.push({
-				pattern: pat,
-				guard: null,
-				body: lowerBlockStmts(c.body, ctx)
-			});
-			ci = ci + 1;
-		}
 		var loweredDefault:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = defaultBody != null
 			? lowerBlockStmts(defaultBody, ctx)
 			: null;
+		var ci = 0;
+		while (ci < cases.length) {
+			var c = cases[ci];
+			if (isNullDefaultCase(c.values)) {
+				loweredDefault = lowerBlockStmts(c.body, ctx);
+			} else {
+				var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
+				arms.push({
+					pattern: pat,
+					guard: null,
+					body: lowerBlockStmts(c.body, ctx)
+				});
+			}
+			ci = ci + 1;
+		}
 		return SSwitch(loweredSubject, arms, loweredDefault, span);
 	}
 
@@ -698,12 +722,14 @@ class SwiftLowerControlAndDecl {
 		f:IrField,
 		func:IrFunc,
 		isStatic:Bool,
-		ctx:SwiftLowerCtx
+		ctx:SwiftLowerCtx,
+		?ownerTypeParams:Array<IrTypeParamInfo>
 	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var methodTypeParams = collectMethodTypeParams(func, ownerTypeParams, ctx);
 		return {
 			name: f.name,
 			visibility: f.isPublic ? TVPublic : TVPrivate,
-			typeParams: [],
+			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx),
 			retType: ctx.lowerType(func.retTy),
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
@@ -799,6 +825,15 @@ class SwiftLowerControlAndDecl {
 			case EField(target, fieldName, _):
 				var prefix = subjectIsEnum ? "" : extractQualifier(target);
 				PEnum(prefix != null ? prefix : "", fieldName, []);
+			case EEnumIndex(inner):
+				switch (inner.kind) {
+					case EConst(ICInt(k)):
+						PLit(CoreAst.mkExpr(ELit(TLInt(Std.string(k), 32, true)), CoreAst.int32Type(), expr.span));
+					case _:
+						PLit(ctx.lowerExpr(expr));
+				}
+			case EConst(ICNull):
+				PWildcard;
 			case _:
 				PLit(ctx.lowerExpr(expr));
 		};
@@ -983,5 +1018,173 @@ class SwiftLowerControlAndDecl {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function isNullDefaultCase(values:Array<IrExpr>):Bool {
+		if (values.length == 0) {
+			return true;
+		}
+		var i = 0;
+		while (i < values.length) {
+			switch (values[i].kind) {
+				case EConst(ICNull): return true;
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function mapAssignBinOp(op:bir.IrAst.IrBinOp):Null<TBinOp> {
+		return switch (op) {
+			case BOAdd: TBAdd;
+			case BOSub: TBSub;
+			case BOMul: TBMul;
+			case BODiv: TBDiv;
+			case BOMod: TBMod;
+			case BOAnd: TBBitAnd;
+			case BOOr: TBBitOr;
+			case BOXor: TBBitXor;
+			case BOShl: TBShl;
+			case BOShr: TBShr;
+			case BOUShr: TBUShr;
+			case _: null;
+		};
+	}
+
+	public static function lowerReturnSwitch(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		span:IrSpan,
+		ctx:SwiftLowerCtx
+	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var loweredSubject = ctx.lowerExpr(subject);
+		var subjectIsEnum = isEnumType(subject.ty);
+		var arms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var loweredDefault:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = defaultBody != null
+			? wrapTailWithReturn(lowerBlockStmts(defaultBody, ctx), span)
+			: null;
+		var ci = 0;
+		while (ci < cases.length) {
+			var c = cases[ci];
+			if (isNullDefaultCase(c.values)) {
+				loweredDefault = wrapTailWithReturn(lowerBlockStmts(c.body, ctx), span);
+			} else {
+				var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
+				arms.push({
+					pattern: pat,
+					guard: null,
+					body: wrapTailWithReturn(lowerBlockStmts(c.body, ctx), span)
+				});
+			}
+			ci = ci + 1;
+		}
+		if (loweredDefault == null) {
+			loweredDefault = [
+				SExpr(
+					CoreAst.mkExpr(
+						ECall(TCTFreeFunc("fatalError", null), [CoreAst.mkExpr(ELit(TLString("unreachable switch")), CoreAst.stringType(), span)]),
+						CoreAst.voidType(),
+						span
+					),
+					span
+				)
+			];
+		}
+		return SSwitch(loweredSubject, arms, loweredDefault, span);
+	}
+
+	public static function wrapTailWithReturn(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		span:IrSpan
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(e, sp):
+				out[lastIdx] = SReturn(e, sp);
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(wrapTailWithReturn(inner, sp), sp);
+			case SIf(cond, thenB, elseB, sp):
+				var wt = wrapTailWithReturn(thenB, sp);
+				var we = elseB != null ? wrapTailWithReturn(elseB, sp) : null;
+				out[lastIdx] = SIf(cond, wt, we, sp);
+			case SReturn(_, _) | SThrow(_, _):
+			case _:
+		}
+		return out;
+	}
+
+	static function collectMethodTypeParams(
+		func:IrFunc,
+		ownerTypeParams:Null<Array<IrTypeParamInfo>>,
+		ctx:SwiftLowerCtx
+	):Array<TTypeParam<SwiftTyExt>> {
+		var seen:Array<String> = [];
+		if (ownerTypeParams != null) {
+			var oi = 0;
+			while (oi < ownerTypeParams.length) {
+				seen.push(ownerTypeParams[oi].name);
+				oi = oi + 1;
+			}
+		}
+		var found:Array<IrTypeParamInfo> = [];
+		var ai = 0;
+		while (ai < func.args.length) {
+			collectTypeParamsFromIrType(func.args[ai].ty, seen, found);
+			ai = ai + 1;
+		}
+		collectTypeParamsFromIrType(func.retTy, seen, found);
+		return lowerTypeParams(found, ctx);
+	}
+
+	static function collectTypeParamsFromIrType(
+		ty:Null<IrType>,
+		seen:Array<String>,
+		out:Array<IrTypeParamInfo>
+	):Void {
+		if (ty == null) {
+			return;
+		}
+		switch (ty) {
+			case TParam(info):
+				if (!containsString(seen, info.name)) {
+					seen.push(info.name);
+					out.push(info);
+				}
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeParamsFromIrType(inner, seen, out);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params) | TTypedef(_, _, params, _):
+				var i = 0;
+				while (i < params.length) {
+					collectTypeParamsFromIrType(params[i], seen, out);
+					i = i + 1;
+				}
+			case TAbstract(_, params, underlying):
+				var i = 0;
+				while (i < params.length) {
+					collectTypeParamsFromIrType(params[i], seen, out);
+					i = i + 1;
+				}
+				collectTypeParamsFromIrType(underlying, seen, out);
+			case TFn(args, ret):
+				var i = 0;
+				while (i < args.length) {
+					collectTypeParamsFromIrType(args[i].ty, seen, out);
+					i = i + 1;
+				}
+				collectTypeParamsFromIrType(ret, seen, out);
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectTypeParamsFromIrType(fields[i].ty, seen, out);
+					i = i + 1;
+				}
+			case _:
+		}
 	}
 }

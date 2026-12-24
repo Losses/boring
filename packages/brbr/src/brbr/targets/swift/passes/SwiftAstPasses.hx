@@ -324,6 +324,14 @@ class SwiftAstPasses {
 						}
 					case _:
 				}
+			} else if (binding != null && binding.mutated) {
+				switch (stmt) {
+					case SLocal(name, ty, mutability, init, span):
+						if (mutability == TMLet) {
+							stmt = SLocal(name, ty, TMVar, init, span);
+						}
+					case _:
+				}
 			}
 			result.push(stmt);
 		}
