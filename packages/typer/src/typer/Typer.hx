@@ -110,6 +110,12 @@ private typedef PendingTypedef = {
 	imports:ModuleImports
 }
 
+private typedef PendingTypedefInst = {
+	td:TypedTypedefDecl,
+	params:Array<Ty>,
+	placeholder:typer.Types.MonoVar
+}
+
 private typedef PendingAbstract = {
 	ast:FileAst,
 	decl:AbstractDecl,
@@ -171,6 +177,7 @@ class Typer implements TypeHierarchy {
 	final pendingInterfaces:Array<PendingInterface>;
 	final pendingEnums:Array<PendingEnum>;
 	final pendingTypedefs:Array<PendingTypedef>;
+	final pendingTypedefInsts:Array<PendingTypedefInst>;
 	final pendingAbstracts:Array<PendingAbstract>;
 	final pendingBodies:Array<PendingFieldBody>;
 	final pendingSynthToStrings:Array<PendingSynthToString>;
@@ -198,6 +205,7 @@ class Typer implements TypeHierarchy {
 		this.pendingInterfaces = [];
 		this.pendingEnums = [];
 		this.pendingTypedefs = [];
+		this.pendingTypedefInsts = [];
 		this.pendingAbstracts = [];
 		this.pendingBodies = [];
 		this.pendingSynthToStrings = [];
@@ -829,6 +837,23 @@ class Typer implements TypeHierarchy {
 				j = j + 1;
 			}
 			pass = pass + 1;
+		}
+		// Third pass: instantiate generic typedef references created before their target was resolved.
+		var tdPass = 0;
+		while (tdPass < 4) {
+			var pi = 0;
+			while (pi < this.pendingTypedefInsts.length) {
+				var inst = this.pendingTypedefInsts[pi];
+				var tdMap = new HashMap<Int, Ty>();
+				var tpi = 0;
+				while (tpi < inst.td.typeParams.length) {
+					tdMap.set(inst.td.typeParams[tpi].ownerId, inst.params[tpi]);
+					tpi = tpi + 1;
+				}
+				inst.placeholder.binding = Unifier.substitute(inst.td.target, tdMap);
+				pi = pi + 1;
+			}
+			tdPass = tdPass + 1;
 		}
 	}
 
@@ -2199,7 +2224,39 @@ class Typer implements TypeHierarchy {
 		}
 		var td = this.typedefsByName.get(fullName);
 		if (td != null) {
-			return Ty.TyTypedef(td.fullName, params, td.target);
+			var target = td.target;
+			if (td.typeParams.length > 0 && params.length == td.typeParams.length) {
+				var isUnresolvedTarget = false;
+				switch (TyUtil.followMono(td.target)) {
+					case TyMono(_): isUnresolvedTarget = true;
+					case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+						TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+						TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+						TyFn(_, _), TyParam(_), TyDynamic(_), TyTypeRef(_), TyError:
+						isUnresolvedTarget = false;
+				}
+				if (isUnresolvedTarget) {
+					var instTarget = this.scope.allocMono();
+					switch (instTarget) {
+						case TyMono(mv):
+							this.pendingTypedefInsts.push({td: td, params: params, placeholder: mv});
+						case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+							TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+							TyAbstract(_, _, _), TyTypedef(_, _, _), TyAnon(_),
+							TyFn(_, _), TyParam(_), TyDynamic(_), TyTypeRef(_), TyError:
+					}
+					target = instTarget;
+				} else {
+					var tdMap = new HashMap<Int, Ty>();
+					var tpi = 0;
+					while (tpi < td.typeParams.length) {
+						tdMap.set(td.typeParams[tpi].ownerId, params[tpi]);
+						tpi = tpi + 1;
+					}
+					target = Unifier.substitute(td.target, tdMap);
+				}
+			}
+			return Ty.TyTypedef(td.fullName, params, target);
 		}
 		var abs = this.abstractsByName.get(fullName);
 		if (abs != null) {
@@ -2279,6 +2336,23 @@ class Typer implements TypeHierarchy {
 				res = false;
 		}
 		return res;
+	}
+
+	function reportTyMismatch(expected:Ty, actual:Ty, span:Span, context:String):Void {
+		this.diags.push(Diagnostics.error(
+			DiagCode.DCTyMismatch,
+			context + ": expected " + TyUtil.formatCanonical(TyUtil.followMono(expected))
+				+ ", got " + TyUtil.formatCanonical(TyUtil.followMono(actual)),
+			span
+		));
+	}
+
+	function unifyOrReportMismatch(expected:Ty, actual:Ty, span:Span, context:String):Bool {
+		var ok = this.unifier.unify(expected, actual);
+		if (!ok) {
+			reportTyMismatch(expected, actual, span, context);
+		}
+		return ok;
 	}
 
 	function unifyOrReportResultMismatch(expected:Ty, actual:Ty, span:Span, context:String):Bool {
@@ -3292,7 +3366,7 @@ class Typer implements TypeHierarchy {
 	function inferIf(cond:Expr, thenBranch:Expr, elseBranch:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
 		var tt = inferExpr(thenBranch, expected);
-		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, expected != null ? expected : tt.ty) : null;
+		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, expected) : null;
 		var resTy = te != null ? coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty)) : Ty.TyVoid;
 		return mkExpr(TypedExprKind.TIf(tc, tt, te), resTy, sp);
 	}
@@ -3378,12 +3452,12 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	function unifyMapTypeParams(a:Ty, b:Ty):Void {
+	function unifyMapTypeParams(a:Ty, b:Ty, span:Span):Void {
 		var pa = extractMapParams(a);
 		var pb = extractMapParams(b);
 		if (pa != null && pb != null && pa.length == 2 && pb.length == 2) {
-			this.unifier.unify(pa[0], pb[0]);
-			this.unifier.unify(pa[1], pb[1]);
+			this.unifyOrReportMismatch(pa[0], pb[0], span, "map key type");
+			this.unifyOrReportMismatch(pa[1], pb[1], span, "map value type");
 		}
 	}
 
@@ -3423,12 +3497,14 @@ class Typer implements TypeHierarchy {
 		var te = inferNarrowedBranch(nullName, elseBranch, expected != null ? expected : tt.ty);
 		if (expected == null && containsUnboundMono(tt.ty) && !containsUnboundMono(te.ty)) {
 			var teInner = Unifier.unwrapNull(te.ty);
-			this.unifier.unify(tt.ty, teInner);
-			unifyMapTypeParams(tt.ty, teInner);
+			if (this.unifyOrReportMismatch(tt.ty, teInner, te.span, "ternary branch")) {
+				unifyMapTypeParams(tt.ty, teInner, te.span);
+			}
 		} else if (expected == null && containsUnboundMono(te.ty) && !containsUnboundMono(tt.ty)) {
 			var ttInner = Unifier.unwrapNull(tt.ty);
-			this.unifier.unify(te.ty, ttInner);
-			unifyMapTypeParams(te.ty, ttInner);
+			if (this.unifyOrReportMismatch(te.ty, ttInner, tt.span, "ternary branch")) {
+				unifyMapTypeParams(te.ty, ttInner, tt.span);
+			}
 		}
 		var resTy = coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty));
 		if (expected != null) {
@@ -4281,7 +4357,7 @@ class Typer implements TypeHierarchy {
 					switch (TyUtil.followMono(tv.ty)) {
 						case TyClass(cn, cps):
 							if (cn == "Array" && cps.length == 1) {
-								this.unifier.unify(expElem, cps[0]);
+								this.unifyOrReportMismatch(expElem, cps[0], tv.span, "return array element");
 							}
 						case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
 							TyInterface(_, _), TyEnum(_, _), TyAbstract(_, _, _),
@@ -4293,7 +4369,7 @@ class Typer implements TypeHierarchy {
 			return mkExpr(TypedExprKind.TReturn(tv), Ty.TyVoid, sp);
 		} else {
 			if (curRet != null) {
-				this.unifier.unify(curRet, Ty.TyVoid);
+				this.unifyOrReportMismatch(curRet, Ty.TyVoid, sp, "return value");
 			}
 			return mkExpr(TypedExprKind.TReturn(null), Ty.TyVoid, sp);
 		}
@@ -5177,12 +5253,12 @@ class Typer implements TypeHierarchy {
 		var errTy = this.scope.allocMono();
 		var resultTy = Ty.TyEnum("std.Result", [okTy, errTy]);
 		var tExpr = inferExpr(exprAst, resultTy);
-		this.unifier.unify(tExpr.ty, resultTy);
+		this.unifyOrReportMismatch(resultTy, tExpr.ty, tExpr.span, "ResultTools.propagate");
 		var curRet = this.scope.currentReturnTy();
 		if (mapErrAst == null && curRet != null) {
 			var curErrTy = unwrapResultErrType(curRet);
 			if (curErrTy != null) {
-				this.unifier.unify(errTy, curErrTy);
+				this.unifyOrReportMismatch(curErrTy, errTy, sp, "ResultTools.propagate error type");
 			}
 		}
 		var resolvedOk = TyUtil.followMono(okTy);
@@ -5212,12 +5288,12 @@ class Typer implements TypeHierarchy {
 			if (curRet != null) {
 				var curErrMapTy = unwrapResultErrType(curRet);
 				if (curErrMapTy != null) {
-					this.unifier.unify(mappedErrTy, curErrMapTy);
+					this.unifyOrReportMismatch(curErrMapTy, mappedErrTy, sp, "ResultTools.propagateWith error type");
 				}
 			}
 			var mapFnTy = Ty.TyFn([{name: "e", ty: resolvedErr, isOptional: false}], mappedErrTy);
 			var tMapErr = inferExpr(mapErrAst, mapFnTy);
-			this.unifier.unify(tMapErr.ty, mapFnTy);
+			this.unifyOrReportMismatch(mapFnTy, tMapErr.ty, tMapErr.span, "ResultTools.propagateWith mapper");
 			errOutTy = TyUtil.followMono(mappedErrTy);
 			errPayload = mkExpr(TypedExprKind.TCall(tMapErr, [errLocal]), errOutTy, sp);
 		}
@@ -5234,7 +5310,7 @@ class Typer implements TypeHierarchy {
 		};
 
 		if (expected != null) {
-			this.unifier.unify(expected, okTy);
+			this.unifyOrReportMismatch(expected, okTy, sp, "ResultTools.propagate result");
 		}
 		var switchSubj = mkExpr(TypedExprKind.TEnumIndex(tExpr), Ty.TyInt, tExpr.span);
 		return mkExpr(TypedExprKind.TSwitch(switchSubj, [okCase, errCase], null), TyUtil.followMono(okTy), sp);
@@ -5325,7 +5401,7 @@ class Typer implements TypeHierarchy {
 				}
 				var resTy = Ty.TyAnon(outTyFields);
 				if (expected != null && !isNullable) {
-					this.unifier.unify(expected, resTy);
+					this.unifyOrReportMismatch(expected, resTy, sp, "RecordCopy.copy");
 				}
 				res = mkExpr(TypedExprKind.TObjectDecl(objFields), resTy, sp);
 			case TyClass(fullName, typeParams):
@@ -5346,7 +5422,7 @@ class Typer implements TypeHierarchy {
 						ai = ai + 1;
 					}
 					if (expected != null && !isNullable) {
-						this.unifier.unify(expected, targetTy);
+						this.unifyOrReportMismatch(expected, targetTy, sp, "RecordCopy.copy");
 					}
 					res = mkExpr(TypedExprKind.TNew(fullName, typeParams, newArgs), targetTy, sp);
 				}
@@ -5363,7 +5439,7 @@ class Typer implements TypeHierarchy {
 				var notNullCond = mkExpr(TypedExprKind.TBinOp(BinOp.BONe, checkLocal, nullConst), Ty.TyBool, sp);
 				var copyIf = mkExpr(TypedExprKind.TIf(notNullCond, res, nullConst), followed, sp);
 				if (expected != null) {
-					this.unifier.unify(expected, followed);
+					this.unifyOrReportMismatch(expected, followed, sp, "RecordCopy.copy");
 				}
 				return mkExpr(TypedExprKind.TBlock([recvBind, copyIf]), followed, sp);
 			}
@@ -5462,7 +5538,7 @@ class Typer implements TypeHierarchy {
 		var tB = inferExpr(bAst, tA.ty);
 		var shape = extractRecordShape(tA.ty);
 		if (expected != null) {
-			this.unifier.unify(expected, Ty.TyBool);
+			this.unifyOrReportMismatch(expected, Ty.TyBool, sp, "RecordEq.eq");
 		}
 		if (shape == null || shape.names.length == 0) {
 			return mkExpr(TypedExprKind.TConst(TypedConst.TCBool(true)), Ty.TyBool, sp);
@@ -5621,7 +5697,7 @@ class Typer implements TypeHierarchy {
 			var tTarget = inferExpr(args[0], null);
 			var shape = extractRecordShape(tTarget.ty);
 			if (expected != null) {
-				this.unifier.unify(expected, Ty.TyString);
+				this.unifyOrReportMismatch(expected, Ty.TyString, sp, "RecordStr.str");
 			}
 			if (shape != null) {
 				return buildRecordStrExpr(tTarget, shape, sp);
@@ -5648,7 +5724,7 @@ class Typer implements TypeHierarchy {
 						var tTarget = inferExpr(target, null);
 						var shape = extractRecordShape(tTarget.ty);
 						if (expected != null) {
-							this.unifier.unify(expected, Ty.TyString);
+							this.unifyOrReportMismatch(expected, Ty.TyString, sp, "RecordStr.str");
 						}
 						if (shape != null) {
 							return buildRecordStrExpr(tTarget, shape, sp);
@@ -5669,8 +5745,8 @@ class Typer implements TypeHierarchy {
 									case TyFn(_, r): TyUtil.followMono(r);
 									case _: tRecv.ty;
 								};
-								if (expected != null) {
-									this.unifier.unify(expected, idRet);
+								if (expected != null && !isVoidTy(expected)) {
+									this.unifyOrReportMismatch(expected, idRet, sp, "call result");
 								}
 								return mkExpr(tRecv.kind, idRet, sp);
 							}
@@ -5702,8 +5778,8 @@ class Typer implements TypeHierarchy {
 								ei = ei + 1;
 							}
 							var extIsVoid = isVoidTy(extRetTy);
-							if (expected != null && !extIsVoid) {
-								this.unifier.unify(expected, extRetTy);
+							if (expected != null && !extIsVoid && !isVoidTy(expected)) {
+								this.unifyOrReportMismatch(expected, extRetTy, sp, "call result");
 							}
 							var extFinalRet = extIsVoid ? Ty.TyVoid : TyUtil.followMono(extRetTy);
 							var extFullArgs:Array<FnArg> = [{name: "this", ty: tRecv.ty, isOptional: false}];
@@ -5784,8 +5860,10 @@ class Typer implements TypeHierarchy {
 				TyParam(_), TyMono(_), TyTypeRef(_), TyError:
 				retTy = defaultRetTy;
 		}
+		var checkedExpected = false;
 		if (expected != null && isEnumCtorCallee(tCallee)) {
-			this.unifier.unify(expected, retTy);
+			this.unifyOrReportMismatch(expected, retTy, sp, "enum constructor");
+			checkedExpected = true;
 		}
 		var typedArgs:Array<TypedExpr> = [];
 		var i = 0;
@@ -5799,8 +5877,8 @@ class Typer implements TypeHierarchy {
 			i = i + 1;
 		}
 		var isVoidCallee = isVoidTy(retTy);
-		if (expected != null && !isVoidCallee) {
-			this.unifier.unify(expected, retTy);
+		if (expected != null && !isVoidCallee && !checkedExpected && !isVoidTy(expected)) {
+			this.unifyOrReportMismatch(expected, retTy, sp, "call result");
 		}
 		var rawRet = isVoidTy(retTy) ? Ty.TyVoid : TyUtil.followMono(retTy);
 		var finalRet = rawRet;
@@ -6390,7 +6468,7 @@ class Typer implements TypeHierarchy {
 			case BOInterval:
 				resTy = Ty.TyClass("IntIterator", []);
 			case BOAssign:
-				this.unifier.unify(tl.ty, tr.ty);
+				this.unifyOrReportMismatch(tl.ty, tr.ty, tr.span, "assignment");
 				resTy = tl.ty;
 			case BOAssignOp(_):
 				resTy = tl.ty;

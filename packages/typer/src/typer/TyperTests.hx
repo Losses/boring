@@ -82,6 +82,8 @@ class TyperTests {
 		testStringLiteralCodePropertyFoldsToInt();
 		testRefConditionNormalizesToNotNull();
 		testStdTestExpectErrAndEqualsFloat();
+		testDiscardedUnifyDiagnostics();
+		testForwardGenericTypedefInstantiation();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3203,5 +3205,171 @@ class TyperTests {
 		var exe = builtins.lookupField("std.Test", "expectErr", true);
 		assertTrue(eqf != null, "builtins: std.Test.equalsFloat present");
 		assertTrue(exe != null, "builtins: std.Test.expectErr present");
+	}
+
+	static function countTyMismatch(diags:Array<Diagnostic>):Int {
+		var count = 0;
+		var i = 0;
+		while (i < diags.length) {
+			switch (diags[i].code) {
+				case DiagCode.DCTyMismatch:
+					count = count + 1;
+				case _:
+			}
+			i = i + 1;
+		}
+		return count;
+	}
+
+	static function testDiscardedUnifyDiagnostics():Void {
+		var resultSrc = [
+			"package std;",
+			"enum Result<T, E> { Ok(value:T); Err(error:E); }",
+			"class ResultTools {",
+			"  public static function propagate<T, E>(r:Result<T, E>):T { return null; }",
+			"  public static function propagateWith<T, E, E2>(r:Result<T, E>, mapErr:E->E2):T { return null; }",
+			"}"
+		].join("\n");
+
+		// 1. ResultTools.propagate error type mismatch (Result<Int, Int> in Result<Int, String> fn)
+		var propErrSrc = [
+			"package t;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class PropErrMismatch {",
+			"  public static function run(r:Result<Int, Int>):Result<Int, String> {",
+			"    var v:Int = ResultTools.propagate(r);",
+			"    return Result.Ok(v);",
+			"  }",
+			"}"
+		].join("\n");
+		var d1:Array<Diagnostic> = [];
+		var rAst1 = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), d1);
+		var pAst1 = parseSource(propErrSrc, "t/PropErrMismatch.hx", new HashMap<String, String>(), d1);
+		Typer.typeProgram([rAst1, pAst1], d1);
+		assertTrue(countTyMismatch(d1) >= 1, "ResultTools.propagate error mismatch reports DCTyMismatch");
+
+		// 2. ResultTools.propagateWith mapper return type mismatch
+		var mapErrSrc = [
+			"package t;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class MapErrMismatch {",
+			"  public static function badMap(e:Int):Bool { return e > 0; }",
+			"  public static function run(r:Result<Int, Int>):Result<Int, String> {",
+			"    var v:Int = ResultTools.propagateWith(r, badMap);",
+			"    return Result.Ok(v);",
+			"  }",
+			"}"
+		].join("\n");
+		var d2:Array<Diagnostic> = [];
+		var rAst2 = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), d2);
+		var pAst2 = parseSource(mapErrSrc, "t/MapErrMismatch.hx", new HashMap<String, String>(), d2);
+		Typer.typeProgram([rAst2, pAst2], d2);
+		assertTrue(countTyMismatch(d2) >= 1, "ResultTools.propagateWith mapper mismatch reports DCTyMismatch");
+
+		// 3. Assignment (BOAssign) operand mismatch
+		var assignSrc = [
+			"package t;",
+			"class AssignMismatch {",
+			"  public static function run():Int {",
+			"    var x:Int = 1;",
+			"    x = \"nope\";",
+			"    return x;",
+			"  }",
+			"}"
+		].join("\n");
+		var d3:Array<Diagnostic> = [];
+		var pAst3 = parseSource(assignSrc, "t/AssignMismatch.hx", new HashMap<String, String>(), d3);
+		Typer.typeProgram([pAst3], d3);
+		assertTrue(countTyMismatch(d3) == 1, "BOAssign Int = String reports exactly 1 DCTyMismatch");
+
+		// 4. Bare return in non-Void function
+		var bareRetSrc = [
+			"package t;",
+			"class BareRetMismatch {",
+			"  public static function run():Int {",
+			"    return;",
+			"  }",
+			"}"
+		].join("\n");
+		var d4:Array<Diagnostic> = [];
+		var pAst4 = parseSource(bareRetSrc, "t/BareRetMismatch.hx", new HashMap<String, String>(), d4);
+		Typer.typeProgram([pAst4], d4);
+		assertTrue(countTyMismatch(d4) == 1, "bare return in Int fn reports exactly 1 DCTyMismatch");
+
+		// 5. Expected-type mismatch on call result
+		var callRetSrc = [
+			"package t;",
+			"class CallRetMismatch {",
+			"  public static function getStr():String { return \"hi\"; }",
+			"  public static function run():Int {",
+			"    var n:Int = getStr();",
+			"    return n;",
+			"  }",
+			"}"
+		].join("\n");
+		var d5:Array<Diagnostic> = [];
+		var pAst5 = parseSource(callRetSrc, "t/CallRetMismatch.hx", new HashMap<String, String>(), d5);
+		Typer.typeProgram([pAst5], d5);
+		assertTrue(countTyMismatch(d5) == 1, "call result String -> Int reports exactly 1 DCTyMismatch");
+
+		// 6. Valid matching cases produce zero DCTyMismatch
+		var okSrc = [
+			"package t;",
+			"import std.Result;",
+			"import std.Result.ResultTools;",
+			"class UnifyOk {",
+			"  public static function okMap(e:Int):String { return \"e\"; }",
+			"  public static function run(r:Result<Int, Int>):Result<Int, String> {",
+			"    var v:Int = ResultTools.propagateWith(r, okMap);",
+			"    var x:Int = 1;",
+			"    x = v;",
+			"    return Result.Ok(x);",
+			"  }",
+			"}"
+		].join("\n");
+		var d6:Array<Diagnostic> = [];
+		var rAst6 = parseSource(resultSrc, "std/Result.hx", new HashMap<String, String>(), d6);
+		var pAst6 = parseSource(okSrc, "t/UnifyOk.hx", new HashMap<String, String>(), d6);
+		Typer.typeProgram([rAst6, pAst6], d6);
+		assertTrue(countTyMismatch(d6) == 0, "matching Result/assign/call produces zero DCTyMismatch");
+	}
+
+	static function testForwardGenericTypedefInstantiation():Void {
+		var src = [
+			"package t;",
+			"class Holder {",
+			"  public var boxed:Box<Int>;",
+			"  public var nested:Wrapper<String>;",
+			"  public function new(b:Box<Int>, w:Wrapper<String>) {",
+			"    this.boxed = b;",
+			"    this.nested = w;",
+			"  }",
+			"  public static function readValue(b:Box<Int>):Int {",
+			"    return b.value;",
+			"  }",
+			"  public static function run():Int {",
+			"    var b:Box<Int> = { value: 42 };",
+			"    var w:Wrapper<String> = { item: { value: \"ok\" } };",
+			"    var s:String = w.item.value;",
+			"    return readValue(b) + s.length;",
+			"  }",
+			"}",
+			"typedef Wrapper<U> = { item:Box<U> };",
+			"typedef Box<T> = { value:T };"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/ForwardGenericTypedef.hx", new HashMap<String, String>(), diags);
+		Typer.typeProgram([ast], diags);
+		var errCount = 0;
+		var i = 0;
+		while (i < diags.length) {
+			if (diags[i].severity == DSError) {
+				errCount = errCount + 1;
+			}
+			i = i + 1;
+		}
+		assertTrue(errCount == 0, "forward-referenced generic typedef instantiates and unifies with 0 errors");
 	}
 }

@@ -251,170 +251,193 @@ class BirCodec {
 		return lines.join("\n") + "\n";
 	}
 
-	public static function decodeProgram(jsonl:String):BirResult<IrProgram, String> {
-		var rawLines = jsonl.split("\n");
-		var sawHeader = false;
-		var sawEnd = false;
-		var formatVersion = FORMAT_VERSION;
-		var mainModule:Null<String> = null;
-		var mainType:Null<String> = null;
-		var modules:Array<IrModule> = [];
-		var declCount = 0;
-		var dataCount = 0;
+	public static function newProgramDecoder():BirStreamDecoder {
+		return new BirStreamDecoder();
+	}
 
-		var li = 0;
-		while (li < rawLines.length) {
-			var line = trimRightCR(rawLines[li]);
-			li = li + 1;
-			if (line.length == 0) {
-				continue;
+	public static function decodeProgram(jsonl:String):BirResult<IrProgram, String> {
+		var dec = new BirStreamDecoder();
+		var start = 0;
+		var len = jsonl.length;
+		while (start <= len) {
+			var nl = jsonl.indexOf("\n", start);
+			var line:String;
+			if (nl < 0) {
+				line = jsonl.substring(start, len);
+				start = len + 1;
+			} else {
+				line = jsonl.substring(start, nl);
+				start = nl + 1;
 			}
-			var arena = new JsonArena();
-			var obj = switch (parseJson(arena, line)) {
-				case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-				case Ok(id):
-					if (arena.kinds[id] != 5) {
-						return Err("line " + Std.string(li) + ": expected JSON object");
-					}
-					id;
-			};
-			var recTag = switch (reqStr(arena, obj, "rec")) {
-				case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
+			switch (dec.feedLine(line)) {
+				case Err(msg): return Err(msg);
+				case Ok(_):
+			}
+		}
+		return dec.finish();
+	}
+
+	/** @private Internal single-line decoder used by BirStreamDecoder. */
+	@:allow(bir.BirStreamDecoder)
+	static function decodeLineInto(
+		rawLine:String,
+		lineNum:Int,
+		state:BirStreamDecoder
+	):BirResult<Bool, String> {
+		var line = trimRightCR(rawLine);
+		if (line.length == 0) {
+			return Ok(true);
+		}
+		var arena = new JsonArena();
+		var obj = switch (parseJson(arena, line)) {
+			case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+			case Ok(id):
+				if (arena.kinds[id] != 5) {
+					return Err("line " + Std.string(lineNum) + ": expected JSON object");
+				}
+				id;
+		};
+		var recTag = switch (reqStr(arena, obj, "rec")) {
+			case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+			case Ok(s): s;
+		};
+		if (recTag == "header") {
+			if (state.sawHeader) {
+				return Err("line " + Std.string(lineNum) + ": duplicate header record");
+			}
+			var fmt = switch (reqStr(arena, obj, "format")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
 				case Ok(s): s;
 			};
-			if (recTag == "header") {
-				if (sawHeader) {
-					return Err("line " + Std.string(li) + ": duplicate header record");
-				}
-				var fmt = switch (reqStr(arena, obj, "format")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(s): s;
-				};
-				if (fmt != FORMAT_TAG) {
-					return Err("line " + Std.string(li) + ": unsupported format " + fmt);
-				}
-				formatVersion = switch (reqInt(arena, obj, "version")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				mainModule = switch (getOptStr(arena, obj, "mainModule")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				mainType = switch (getOptStr(arena, obj, "mainType")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				sawHeader = true;
-			} else if (recTag == "module") {
-				if (!sawHeader) {
-					return Err("line " + Std.string(li) + ": module record before header");
-				}
-				var name = switch (reqStr(arena, obj, "name")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(s): s;
-				};
-				var fileIdx = switch (reqInt(arena, obj, "fileIdx")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				var filePath = switch (reqStr(arena, obj, "filePath")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(s): s;
-				};
-				var imports = switch (reqStrArray(arena, obj, "imports")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(a): a;
-				};
-				var span = switch (reqVal(arena, obj, "span")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(sv):
-						switch (decSpan(arena, sv)) {
-							case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-							case Ok(sp): sp;
-						}
-				};
-				modules.push({
-					name: name,
-					fileIdx: fileIdx,
-					filePath: filePath,
-					imports: imports,
-					decls: [],
-					dataTables: [],
-					span: span
-				});
-			} else if (recTag == "decl") {
-				var modName = switch (reqStr(arena, obj, "module")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(s): s;
-				};
-				var targetIdx = findModuleIndex(modules, modName);
-				if (targetIdx < 0) {
-					return Err("line " + Std.string(li) + ": decl references unknown module " + modName);
-				}
-				var declVal = switch (reqVal(arena, obj, "decl")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				switch (decDecl(arena, declVal)) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(d):
-						modules[targetIdx].decls.push(d);
-						declCount = declCount + 1;
-				}
-			} else if (recTag == "data") {
-				var modName = switch (reqStr(arena, obj, "module")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(s): s;
-				};
-				var targetIdx = findModuleIndex(modules, modName);
-				if (targetIdx < 0) {
-					return Err("line " + Std.string(li) + ": data references unknown module " + modName);
-				}
-				var tblVal = switch (reqVal(arena, obj, "table")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				switch (decDataTable(arena, tblVal)) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(dt):
-						modules[targetIdx].dataTables.push(dt);
-						dataCount = dataCount + 1;
-				}
-			} else if (recTag == "end") {
-				var expectedMods = switch (reqInt(arena, obj, "moduleCount")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				var expectedDecls = switch (reqInt(arena, obj, "declCount")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				var expectedData = switch (reqInt(arena, obj, "dataTableCount")) {
-					case Err(msg): return Err("line " + Std.string(li) + ": " + msg);
-					case Ok(v): v;
-				};
-				if (expectedMods != modules.length || expectedDecls != declCount || expectedData != dataCount) {
-					return Err("line " + Std.string(li) + ": end record counts do not match stream");
-				}
-				sawEnd = true;
-			} else {
-				return Err("line " + Std.string(li) + ": unknown record tag " + recTag);
+			if (fmt != FORMAT_TAG) {
+				return Err("line " + Std.string(lineNum) + ": unsupported format " + fmt);
 			}
+			state.formatVersion = switch (reqInt(arena, obj, "version")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			state.mainModule = switch (getOptStr(arena, obj, "mainModule")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			state.mainType = switch (getOptStr(arena, obj, "mainType")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			state.sawHeader = true;
+		} else if (recTag == "module") {
+			if (!state.sawHeader) {
+				return Err("line " + Std.string(lineNum) + ": module record before header");
+			}
+			var name = switch (reqStr(arena, obj, "name")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(s): s;
+			};
+			var fileIdx = switch (reqInt(arena, obj, "fileIdx")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			var filePath = switch (reqStr(arena, obj, "filePath")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(s): s;
+			};
+			var imports = switch (reqStrArray(arena, obj, "imports")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(a): a;
+			};
+			var span = switch (reqVal(arena, obj, "span")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(sv):
+					switch (decSpan(arena, sv)) {
+						case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+						case Ok(sp): sp;
+					}
+			};
+			state.lastModuleIdx = state.modules.length;
+			state.modules.push({
+				name: name,
+				fileIdx: fileIdx,
+				filePath: filePath,
+				imports: imports,
+				decls: [],
+				dataTables: [],
+				span: span
+			});
+		} else if (recTag == "decl") {
+			var modName = switch (reqStr(arena, obj, "module")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(s): s;
+			};
+			var targetIdx = -1;
+			if (state.lastModuleIdx >= 0 && state.lastModuleIdx < state.modules.length && state.modules[state.lastModuleIdx].name == modName) {
+				targetIdx = state.lastModuleIdx;
+			} else {
+				targetIdx = findModuleIndex(state.modules, modName);
+				if (targetIdx >= 0) {
+					state.lastModuleIdx = targetIdx;
+				}
+			}
+			if (targetIdx < 0) {
+				return Err("line " + Std.string(lineNum) + ": decl references unknown module " + modName);
+			}
+			var declVal = switch (reqVal(arena, obj, "decl")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			switch (decDecl(arena, declVal)) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(d):
+					state.modules[targetIdx].decls.push(d);
+					state.declCount = state.declCount + 1;
+			}
+		} else if (recTag == "data") {
+			var modName = switch (reqStr(arena, obj, "module")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(s): s;
+			};
+			var targetIdx = -1;
+			if (state.lastModuleIdx >= 0 && state.lastModuleIdx < state.modules.length && state.modules[state.lastModuleIdx].name == modName) {
+				targetIdx = state.lastModuleIdx;
+			} else {
+				targetIdx = findModuleIndex(state.modules, modName);
+				if (targetIdx >= 0) {
+					state.lastModuleIdx = targetIdx;
+				}
+			}
+			if (targetIdx < 0) {
+				return Err("line " + Std.string(lineNum) + ": data references unknown module " + modName);
+			}
+			var tblVal = switch (reqVal(arena, obj, "table")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			switch (decDataTable(arena, tblVal)) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(dt):
+					state.modules[targetIdx].dataTables.push(dt);
+					state.dataCount = state.dataCount + 1;
+			}
+		} else if (recTag == "end") {
+			var expectedMods = switch (reqInt(arena, obj, "moduleCount")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			var expectedDecls = switch (reqInt(arena, obj, "declCount")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			var expectedData = switch (reqInt(arena, obj, "dataTableCount")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			if (expectedMods != state.modules.length || expectedDecls != state.declCount || expectedData != state.dataCount) {
+				return Err("line " + Std.string(lineNum) + ": end record counts do not match stream");
+			}
+			state.sawEnd = true;
+		} else {
+			return Err("line " + Std.string(lineNum) + ": unknown record tag " + recTag);
 		}
-
-		if (!sawHeader) {
-			return Err("missing header record");
-		}
-		if (!sawEnd) {
-			return Err("missing end record");
-		}
-		return Ok({
-			formatVersion: formatVersion,
-			modules: modules,
-			mainModule: mainModule,
-			mainType: mainType
-		});
+		return Ok(true);
 	}
 
 	// ---- Encoders ----
@@ -2234,5 +2257,56 @@ class BirCodec {
 			q = q + 10;
 		}
 		return (-2147483647 - 1) + (d * 10 + q);
+	}
+}
+
+/**
+ * Incremental line-by-line decoder for BIR JSONL programs.
+ * Feeds one JSONL line at a time so multi-hundred-MiB files never need to be
+ * loaded into a single contiguous string.
+ */
+class BirStreamDecoder {
+	public var sawHeader:Bool;
+	public var sawEnd:Bool;
+	public var formatVersion:Int;
+	public var mainModule:Null<String>;
+	public var mainType:Null<String>;
+	public var modules:Array<IrModule>;
+	public var declCount:Int;
+	public var dataCount:Int;
+	public var lastModuleIdx:Int;
+	var lineNum:Int;
+
+	public function new() {
+		sawHeader = false;
+		sawEnd = false;
+		formatVersion = BirCodec.FORMAT_VERSION;
+		mainModule = null;
+		mainType = null;
+		modules = [];
+		declCount = 0;
+		dataCount = 0;
+		lastModuleIdx = -1;
+		lineNum = 0;
+	}
+
+	public function feedLine(rawLine:String):BirResult<Bool, String> {
+		lineNum = lineNum + 1;
+		return BirCodec.decodeLineInto(rawLine, lineNum, this);
+	}
+
+	public function finish():BirResult<IrProgram, String> {
+		if (!sawHeader) {
+			return Err("missing header record");
+		}
+		if (!sawEnd) {
+			return Err("missing end record");
+		}
+		return Ok({
+			formatVersion: formatVersion,
+			modules: modules,
+			mainModule: mainModule,
+			mainType: mainType
+		});
 	}
 }

@@ -638,7 +638,7 @@ class RustExpr {
 	}
 
 	public function rawExpression(e:IrExpr):String {
-		return ParenFold.strip(emitExpr(e, false));
+		return emitExpr(e, false);
 	}
 
 	public function rawArrayLiteral(e:IrExpr):String {
@@ -8405,7 +8405,7 @@ class RustExpr {
 			return "matches!(" + text + ", Some(true))";
 		}
 		if (StringTools.startsWith(text, "(") && StringTools.endsWith(text, ")")) {
-			return ParenFold.strip(text);
+			return text;
 		}
 		return text;
 	}

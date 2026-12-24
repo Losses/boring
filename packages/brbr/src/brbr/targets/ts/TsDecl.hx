@@ -1423,20 +1423,110 @@ class TsDecl {
 		};
 	}
 
+	static function renameTypeParams(t:IrType, renames:Array<{from:String, to:String}>):IrType {
+		return switch (t) {
+			case TVoid, TBool, TInt(_), TFloat(_), TString, TError:
+				t;
+			case TParam(info):
+				var i = 0;
+				while (i < renames.length) {
+					if (renames[i].from == info.name) {
+						return TParam({name: renames[i].to, ownerId: info.ownerId, constraints: info.constraints});
+					}
+					i = i + 1;
+				}
+				t;
+			case TNull(inner):
+				TNull(renameTypeParams(inner, renames));
+			case TClass(fullName, params):
+				TClass(fullName, renameTypeParamArray(params, renames));
+			case TInterface(fullName, params):
+				TInterface(fullName, renameTypeParamArray(params, renames));
+			case TEnum(fullName, params):
+				TEnum(fullName, renameTypeParamArray(params, renames));
+			case TAbstract(fullName, params, underlying):
+				TAbstract(fullName, renameTypeParamArray(params, renames), renameTypeParams(underlying, renames));
+			case TTypedef(typeId, fullName, params, target):
+				TTypedef(typeId, fullName, renameTypeParamArray(params, renames), target);
+			case TAnon(typeId, fields):
+				var next:Array<IrAnonField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					next.push({
+						name: f.name,
+						ty: renameTypeParams(f.ty, renames),
+						isOptional: f.isOptional,
+						isFinal: f.isFinal
+					});
+					i = i + 1;
+				}
+				TAnon(typeId, next);
+			case TFn(args, ret):
+				var nextArgs:Array<bir.IrTypes.IrFnArg> = [];
+				var i = 0;
+				while (i < args.length) {
+					var a = args[i];
+					nextArgs.push({name: a.name, ty: renameTypeParams(a.ty, renames), isOptional: a.isOptional});
+					i = i + 1;
+				}
+				TFn(nextArgs, renameTypeParams(ret, renames));
+			case TTypeRef(target):
+				TTypeRef(renameTypeParams(target, renames));
+		};
+	}
+
+	static function renameTypeParamArray(items:Array<IrType>, renames:Array<{from:String, to:String}>):Array<IrType> {
+		var out:Array<IrType> = [];
+		var i = 0;
+		while (i < items.length) {
+			out.push(renameTypeParams(items[i], renames));
+			i = i + 1;
+		}
+		return out;
+	}
+
 	// ------------------------------------------------------------------
 	// Variant enums (stdlib/03)
 	// ------------------------------------------------------------------
 
+	/**
+	 * Escapes enum constructor payload field names that collide with the
+	 * TypeScript tagged-union discriminant (`kind`).
+	 */
+	public static function escapeEnumFieldName(name:String):String {
+		return name == "kind" ? "kind_" : name;
+	}
+
 	public function enumDecl(en:IrEnumDecl):String {
 		imports.declareLocal(en.name);
+		var sorted = PolicyQueries.sortedEnumCtors(en);
+		var reservedNames:Array<String> = [en.name];
+		var ri = 0;
+		while (ri < sorted.length) {
+			reservedNames.push(sorted[ri].name);
+			ri = ri + 1;
+		}
 		var paramNames:Array<String> = [];
+		var paramRenames:Array<{from:String, to:String}> = [];
 		var pi = 0;
 		while (pi < en.typeParams.length) {
-			paramNames.push(en.typeParams[pi].name);
+			var origName = en.typeParams[pi].name;
+			var emittedName = origName;
+			if (reservedNames.indexOf(emittedName) >= 0 || paramNames.indexOf(emittedName) >= 0) {
+				var candidate = origName + "_T";
+				var suffix = 2;
+				while (reservedNames.indexOf(candidate) >= 0 || paramNames.indexOf(candidate) >= 0) {
+					candidate = origName + "_T" + Std.string(suffix);
+					suffix = suffix + 1;
+				}
+				emittedName = candidate;
+				paramRenames.push({from: origName, to: emittedName});
+			}
+			paramNames.push(emittedName);
 			pi = pi + 1;
 		}
 		var generics = paramNames.length > 0 ? "<" + paramNames.join(", ") + ">" : "";
-		var sorted = PolicyQueries.sortedEnumCtors(en);
 		if (sorted.length == 0) {
 			return 'export type ${en.name}${generics} = never;';
 		}
@@ -1449,7 +1539,8 @@ class TsDecl {
 			var members:Array<String> = ['  readonly kind: "${o.name}"'];
 			var ai = 0;
 			while (ai < o.args.length) {
-				members.push('  readonly ${o.args[ai].name}: ${types.of(o.args[ai].ty)}');
+				var argTy = paramRenames.length > 0 ? renameTypeParams(o.args[ai].ty, paramRenames) : o.args[ai].ty;
+				members.push('  readonly ${escapeEnumFieldName(o.args[ai].name)}: ${types.of(argTy)}');
 				ai = ai + 1;
 			}
 			blocks.push('export interface ${o.name}${generics} {\n' + members.join("\n") + "\n}");
@@ -1516,14 +1607,21 @@ class TsDecl {
 	// Record typedefs (features/14, features/18)
 	// ------------------------------------------------------------------
 
-	public function functionTypeDecl(def:IrTypedefDecl):String {
+	function typedefGenericsSuffix(def:IrTypedefDecl):String {
+		if (def.typeParams.length == 0) {
+			return "";
+		}
 		var paramNames:Array<String> = [];
 		var i = 0;
 		while (i < def.typeParams.length) {
 			paramNames.push(def.typeParams[i].name);
 			i = i + 1;
 		}
-		var generics = paramNames.length > 0 ? "<" + paramNames.join(", ") + ">" : "";
+		return "<" + paramNames.join(", ") + ">";
+	}
+
+	public function functionTypeDecl(def:IrTypedefDecl):String {
+		var generics = typedefGenericsSuffix(def);
 		return "export type " + def.name + generics + " = " + types.of(def.target) + ";";
 	}
 
@@ -1540,10 +1638,11 @@ class TsDecl {
 					fieldLines.push('  ${sorted[i].name}: ${types.of(sorted[i].ty)};');
 					i = i + 1;
 				}
-				var interfaceStr = ['export interface ${def.name} {', fieldLines.join("\n"), "}"].join("\n");
+				var generics = typedefGenericsSuffix(def);
+				var interfaceStr = ['export interface ${def.name}$generics {', fieldLines.join("\n"), "}"].join("\n");
 				if (isStructKeyCandidate(sorted)) {
 					var cmpLines:Array<String> = [
-						'export function compare${def.name}(a: ${def.name}, b: ${def.name}): number {',
+						'export function compare${def.name}$generics(a: ${def.name}$generics, b: ${def.name}$generics): number {',
 						"  if (a === b) return 0;"
 					];
 					var fi = 0;
@@ -1575,16 +1674,7 @@ class TsDecl {
 					interfaceStr;
 				}
 			case TTypedef(_, _, _):
-				var typeParamsStr = "";
-				if (def.typeParams.length > 0) {
-					var ps:Array<String> = [];
-					var pi = 0;
-					while (pi < def.typeParams.length) {
-						ps.push(def.typeParams[pi].name);
-						pi = pi + 1;
-					}
-					typeParamsStr = "<" + ps.join(", ") + ">";
-				}
+				var typeParamsStr = typedefGenericsSuffix(def);
 				'export type ${def.name}$typeParamsStr = ${types.of(def.target)};';
 			case _:
 				ctx.error("typedef alias has no lowering; name the structure instead", def.span);

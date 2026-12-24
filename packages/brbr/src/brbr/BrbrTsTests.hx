@@ -26,11 +26,15 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.ReprRole;
 import bir.IrTypes.UseMode;
 import brbr.host.HostIo;
+import brbr.ir.IrView;
 import brbr.passes.CommonPasses;
 import brbr.passes.DefaultArgPass;
 import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline;
+import brbr.pipeline.SymbolOwnershipTable;
+import brbr.tast.CoreAst.TTarget;
 import brbr.targets.ts.PackageDependencies;
 import brbr.targets.ts.TsCompiler;
 import brbr.targets.ts.TsRuntime;
@@ -91,6 +95,13 @@ class BrbrTsTests {
 		testStdStringEnumLiteral();
 		testTestExpectErrEqualsFloatAndNullEnumSwitch();
 		testPackageShellAndArtifacts();
+		testGenericRecordTypedefMutualRecursion();
+		testEnumTypeParamShadowingCtorName();
+		testUnboundTypeParamOmittedOnLocalVar();
+		testGenericCallLocalRetainsExplicitTypeAnnotation();
+		testEnumCtorParamNamedKindDoesNotCollideWithTag();
+		testTsAstPipeline();
+		testSelfHostStrictCodegenRegressions();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3601,5 +3612,703 @@ class BrbrTsTests {
 		var artNoTsc = emitProgram(prog, [{key: "runtime-import", value: "./runtime"}, {key: "package-artifacts", value: "emit"}]);
 		assert(!artNoTsc.res.ok, "package-artifacts=emit without package-tsc fails");
 		assert(hasDiag(artNoTsc.ctx, "package artifacts on the TypeScript target require the TypeScript compiler"), "missing package-tsc error text");
+	}
+
+	static function testGenericRecordTypedefMutualRecursion():Void {
+		var sp = span(0, 1);
+		var tpS = {name: "S", ownerId: 300, constraints: []};
+		var tpE = {name: "E", ownerId: 300, constraints: []};
+		var tpT = {name: "T", ownerId: 300, constraints: []};
+		var enumParams:Array<IrType> = [TParam(tpS), TParam(tpE), TParam(tpT)];
+		var tdS = {name: "S", ownerId: 301, constraints: []};
+		var tdE = {name: "E", ownerId: 301, constraints: []};
+		var tdT = {name: "T", ownerId: 301, constraints: []};
+		var tdParams:Array<IrType> = [TParam(tdS), TParam(tdE), TParam(tdT)];
+
+		var fields:Array<IrAnonField> = [
+			{name: "kind", ty: TEnum("sample.Ast.TExprKind", tdParams), isOptional: false, isFinal: false},
+			{name: "tag", ty: TInt(32), isOptional: false, isFinal: false}
+		];
+		var tdExpr:IrTypedefDecl = {
+			typeId: 301,
+			fullName: "sample.Ast.TExpr",
+			pack: ["sample"],
+			name: "TExpr",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [tdS, tdE, tdT],
+			target: TAnon(301, fields),
+			declOrder: 0,
+			span: sp
+		};
+		var enKind:IrEnumDecl = {
+			typeId: 300,
+			fullName: "sample.Ast.TExprKind",
+			pack: ["sample"],
+			name: "TExprKind",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [tpS, tpE, tpT],
+			ctors: [
+				{
+					name: "ELit",
+					index: 0,
+					args: [mkVar(310, "value", TParam(tpT), false)],
+					ty: TEnum("sample.Ast.TExprKind", enumParams),
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "EWrap",
+					index: 1,
+					args: [mkVar(311, "inner", TTypedef(301, "sample.Ast.TExpr", enumParams, TAnon(301, fields)), false)],
+					ty: TEnum("sample.Ast.TExprKind", enumParams),
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+
+		var out = emitProgram(mkBaseProgram("sample.Ast", [IDTypedef(tdExpr), IDEnum(enKind)]));
+		assert(out.res.ok, "generic record typedef mutual recursion emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Ast.ts");
+		assert(ts != null, "emits sample/Ast.ts");
+		if (ts != null) {
+			assert(contains(ts, "export interface TExpr<S, E, T> {"), "emits generic interface TExpr<S, E, T>");
+			assert(contains(ts, "kind: TExprKind<S, E, T>;"), "emits generic enum field kind: TExprKind<S, E, T>");
+			assert(contains(ts, "tag: number;"), "emits tag: number field");
+			assert(contains(ts, "export type TExprKind<S, E, T> ="), "emits generic enum TExprKind<S, E, T>");
+			assert(contains(ts, "TExpr<S, E, T>"), "emits generic typedef reference TExpr<S, E, T> inside enum payload");
+			assert(!contains(ts, "export function compareTExpr"), "omits compareTExpr for non-key generic record");
+		}
+	}
+
+	static function testEnumTypeParamShadowingCtorName():Void {
+		var sp = span(0, 1);
+		var tpExt = {name: "TTyExt", ownerId: 400, constraints: []};
+		var enumParams:Array<IrType> = [TParam(tpExt)];
+		var enType:IrEnumDecl = {
+			typeId: 400,
+			fullName: "sample.Core.TType",
+			pack: ["sample"],
+			name: "TType",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [tpExt],
+			ctors: [
+				{
+					name: "TTyScalar",
+					index: 0,
+					args: [],
+					ty: TEnum("sample.Core.TType", enumParams),
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "TTyExt",
+					index: 1,
+					args: [mkVar(410, "ext", TParam(tpExt), false)],
+					ty: TEnum("sample.Core.TType", enumParams),
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.Core", [IDEnum(enType)]));
+		assert(out.res.ok, "enum with type param shadowing ctor name emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Core.ts");
+		assert(ts != null, "emits sample/Core.ts");
+		if (ts != null) {
+			assert(!contains(ts, "TTyExt<TTyExt>"), "does not shadow TTyExt interface with type param TTyExt");
+			assert(contains(ts, "export interface TTyExt<TTyExt_T>"), "renames colliding type param on variant interface");
+			assert(contains(ts, "readonly ext: TTyExt_T"), "renames colliding type param on variant payload field");
+			assert(contains(ts, "export type TType<TTyExt_T> ="), "renames colliding type param on enum union alias");
+			assert(contains(ts, "| TTyExt<TTyExt_T>;"), "references unshadowed variant interface in enum union alias");
+		}
+	}
+
+	static function testUnboundTypeParamOmittedOnLocalVar():Void {
+		var sp = span(0, 1);
+		var tpStmt = {name: "TStmtExt", ownerId: 500, constraints: []};
+		var tpExpr = {name: "TExprExt", ownerId: 501, constraints: []};
+		var tpTy = {name: "TTyExt", ownerId: 502, constraints: []};
+		var concreteArgs:Array<IrType> = [
+			TEnum("sample.DartStmtExt", []),
+			TEnum("sample.DartExprExt", []),
+			TEnum("sample.DartTyExt", [])
+		];
+		var rawArgs:Array<IrType> = [TParam(tpStmt), TParam(tpExpr), TParam(tpTy)];
+		var tdFunc:IrTypedefDecl = {
+			typeId: 503,
+			fullName: "sample.Ast.TFunc",
+			pack: ["sample"],
+			name: "TFunc",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [tpStmt, tpExpr, tpTy],
+			target: TAnon(503, [
+				{
+					name: "body",
+					ty: TNull(TEnum("sample.Ast.TStmt", rawArgs)),
+					isOptional: false,
+					isFinal: false
+				}
+			]),
+			declOrder: 0,
+			span: sp
+		};
+		var mkEmptyEnum = function(id:Int, fullName:String, name:String, order:Int):IrEnumDecl {
+			return {
+				typeId: id,
+				fullName: fullName,
+				pack: ["sample"],
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.NONE,
+				reprRole: RREnum,
+				capFlags: CapFlags.NONE,
+				typeParams: [],
+				ctors: [{name: "None", index: 0, args: [], ty: TEnum(fullName, []), declOrder: 0, span: sp}],
+				declOrder: order,
+				span: sp
+			};
+		};
+		var enTStmt:IrEnumDecl = {
+			typeId: 507,
+			fullName: "sample.Ast.TStmt",
+			pack: ["sample"],
+			name: "TStmt",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [tpStmt, tpExpr, tpTy],
+			ctors: [{name: "SNoop", index: 0, args: [], ty: TEnum("sample.Ast.TStmt", rawArgs), declOrder: 0, span: sp}],
+			declOrder: 5,
+			span: sp
+		};
+		var ctorVar = mkVar(510, "ctor", TTypedef(503, "sample.Ast.TFunc", concreteArgs, tdFunc.target), false);
+		var bodyVar = mkVar(511, "body", TNull(TEnum("sample.Ast.TStmt", rawArgs)), false);
+		var bodyExpr = mkExpr(
+			EBlock([
+				mkExpr(
+					EVar(bodyVar, mkExpr(EField(mkExpr(ELocal(ctorVar), ctorVar.ty), "body", false), bodyVar.ty)),
+					TVoid
+				),
+				mkExpr(EReturn(mkExpr(ELocal(bodyVar), bodyVar.ty)), TVoid)
+			]),
+			TVoid
+		);
+		var fnField:IrField = {
+			name: "printBody",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "ctor", ty: ctorVar.ty, isOptional: false}], TNull(TEnum("sample.Ast.TStmt", concreteArgs))),
+			kind: IFKMethod({
+				args: [ctorVar],
+				retTy: TNull(TEnum("sample.Ast.TStmt", concreteArgs)),
+				body: bodyExpr,
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 520,
+			fullName: "sample.Printer",
+			pack: ["sample"],
+			name: "Printer",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fnField],
+			declOrder: 1,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.Printer", [
+			IDEnum(mkEmptyEnum(504, "sample.DartStmtExt", "DartStmtExt", 2)),
+			IDEnum(mkEmptyEnum(505, "sample.DartExprExt", "DartExprExt", 3)),
+			IDEnum(mkEmptyEnum(506, "sample.DartTyExt", "DartTyExt", 4)),
+			IDEnum(enTStmt),
+			IDTypedef(tdFunc),
+			IDClass(cls)
+		]));
+		assert(out.res.ok, "unbound local type param test emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Printer.ts");
+		assert(ts != null, "emits sample/Printer.ts");
+		if (ts != null) {
+			assert(!contains(ts, "const body: "), "omits unbound explicit annotation on const body");
+			assert(!contains(ts, "let body: "), "omits unbound explicit annotation on let body");
+			assert(contains(ts, "const body = ctor.body;") || contains(ts, "let body = ctor.body;"), "infers body type from initializer");
+		}
+	}
+
+	static function testGenericCallLocalRetainsExplicitTypeAnnotation():Void {
+		var sp = span(0, 1);
+		var tpS = {name: "S", ownerId: 600, constraints: []};
+		var tpE = {name: "E", ownerId: 601, constraints: []};
+		var tpT = {name: "T", ownerId: 602, constraints: []};
+		var concreteArgs:Array<IrType> = [
+			TEnum("sample.DSNone", []),
+			TEnum("sample.DENone", []),
+			TEnum("sample.DTNone", [])
+		];
+		var tdExpr:IrTypedefDecl = {
+			typeId: 603,
+			fullName: "sample.TExpr",
+			pack: ["sample"],
+			name: "TExpr",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			typeParams: [tpS, tpE, tpT],
+			target: TAnon(603, [{name: "tag", ty: TInt(32), isOptional: false, isFinal: false}]),
+			declOrder: 0,
+			span: sp
+		};
+		var litTy = TTypedef(603, "sample.TExpr", concreteArgs, tdExpr.target);
+		var litVar = mkVar(610, "litExpr", litTy, false);
+		var callExpr = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("sample.Caller"), TVoid), "mkExpr", true), TFn([{name: "tag", ty: TInt(32), isOptional: false}], litTy)),
+				[mkExpr(EConst(ICInt(42)), TInt(32))]
+			),
+			litTy
+		);
+		var bodyExpr = mkExpr(
+			EBlock([
+				mkExpr(EVar(litVar, callExpr), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(litVar), litTy)), TVoid)
+			]),
+			TVoid
+		);
+		var fnField:IrField = {
+			name: "build",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], litTy),
+			kind: IFKMethod({args: [], retTy: litTy, body: bodyExpr, span: sp}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 620,
+			fullName: "sample.Caller",
+			pack: ["sample"],
+			name: "Caller",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fnField],
+			declOrder: 1,
+			span: sp
+		};
+		var mkEmptyEnum2 = function(id:Int, fullName:String, name:String, order:Int):IrEnumDecl {
+			return {
+				typeId: id,
+				fullName: fullName,
+				pack: ["sample"],
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.NONE,
+				reprRole: RREnum,
+				capFlags: CapFlags.NONE,
+				typeParams: [],
+				ctors: [{name: "None", index: 0, args: [], ty: TEnum(fullName, []), declOrder: 0, span: sp}],
+				declOrder: order,
+				span: sp
+			};
+		};
+		var out = emitProgram(mkBaseProgram("sample.Caller", [
+			IDEnum(mkEmptyEnum2(604, "sample.DSNone", "DSNone", 2)),
+			IDEnum(mkEmptyEnum2(605, "sample.DENone", "DENone", 3)),
+			IDEnum(mkEmptyEnum2(606, "sample.DTNone", "DTNone", 4)),
+			IDTypedef(tdExpr),
+			IDClass(cls)
+		]));
+		assert(out.res.ok, "generic call local annotation test emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/Caller.ts");
+		assert(ts != null, "emits sample/Caller.ts");
+		if (ts != null) {
+			assert(contains(ts, "litExpr: TExpr<DSNone, DENone, DTNone> = Caller.mkExpr(42);"), "retains explicit generic typedef annotation on local var initialized by call");
+		}
+	}
+
+	static function testEnumCtorParamNamedKindDoesNotCollideWithTag():Void {
+		var sp = span(0, 1);
+		var enTryKind:IrEnumDecl = {
+			typeId: 700,
+			fullName: "sample.SwiftTryKind",
+			pack: ["sample"],
+			name: "SwiftTryKind",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "STKTrying", index: 0, args: [], ty: TEnum("sample.SwiftTryKind", []), declOrder: 0, span: sp},
+				{name: "STKOptional", index: 1, args: [], ty: TEnum("sample.SwiftTryKind", []), declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var enExprExt:IrEnumDecl = {
+			typeId: 701,
+			fullName: "sample.SwiftExprExt",
+			pack: ["sample"],
+			name: "SwiftExprExt",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{
+					name: "SETryExpr",
+					index: 0,
+					args: [
+						mkVar(710, "kind", TEnum("sample.SwiftTryKind", []), false),
+						mkVar(711, "tag", TInt(32), false)
+					],
+					ty: TEnum("sample.SwiftExprExt", []),
+					declOrder: 0,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var kindArg = mkVar(720, "k", TEnum("sample.SwiftTryKind", []), false);
+		var extVar = mkVar(721, "e", TEnum("sample.SwiftExprExt", []), false);
+		var constructCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("sample.SwiftExprExt"), TVoid), "SETryExpr", true), TFn([
+					{name: "kind", ty: TEnum("sample.SwiftTryKind", []), isOptional: false},
+					{name: "tag", ty: TInt(32), isOptional: false}
+				], TEnum("sample.SwiftExprExt", []))),
+				[mkExpr(ELocal(kindArg), kindArg.ty), mkExpr(EConst(ICInt(1)), TInt(32))]
+			),
+			TEnum("sample.SwiftExprExt", [])
+		);
+		var extractKind = mkExpr(
+			EEnumParameter(mkExpr(ELocal(extVar), extVar.ty), "sample.SwiftExprExt", "SETryExpr", 0),
+			TEnum("sample.SwiftTryKind", [])
+		);
+		var bodyExpr = mkExpr(
+			EBlock([
+				mkExpr(EVar(extVar, constructCall), TVoid),
+				mkExpr(EReturn(extractKind), TVoid)
+			]),
+			TVoid
+		);
+		var fnField:IrField = {
+			name: "roundtrip",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "k", ty: kindArg.ty, isOptional: false}], kindArg.ty),
+			kind: IFKMethod({args: [kindArg], retTy: kindArg.ty, body: bodyExpr, span: sp}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 730,
+			fullName: "sample.KindUser",
+			pack: ["sample"],
+			name: "KindUser",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fnField],
+			declOrder: 2,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("sample.KindUser", [IDEnum(enTryKind), IDEnum(enExprExt), IDClass(cls)]));
+		assert(out.res.ok, "enum ctor param named kind emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/KindUser.ts");
+		assert(ts != null, "emits sample/KindUser.ts");
+		if (ts != null) {
+			assert(contains(ts, 'readonly kind: "SETryExpr"'), "keeps discriminant kind property");
+			assert(contains(ts, "readonly kind_: SwiftTryKind"), "escapes colliding payload field to kind_ in interface");
+			assert(!contains(ts, "readonly kind: SwiftTryKind"), "does not declare duplicate kind property");
+			assert(contains(ts, 'kind: "SETryExpr" as const, kind_: k, tag: 1'), "escapes colliding payload field to kind_ in construction");
+			assert(contains(ts, ".kind_"), "escapes colliding payload field to kind_ in extraction");
+		}
+	}
+
+	static function testTsAstPipeline():Void {
+		var sp = span(0, 1);
+		var f32Ty = TAbstract("Float32", [], TFloat(FRValue));
+		var vKind = mkVar(801, "kind", TString, false);
+		var vTag = mkVar(802, "val", TInt(32), false);
+		var en:IrEnumDecl = {
+			typeId: 800,
+			fullName: "sample.PipelineKind",
+			pack: ["sample"],
+			name: "PipelineKind",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Tagged", index: 0, args: [vKind, vTag], ty: TEnum("sample.PipelineKind", []), declOrder: 0, span: sp},
+				{name: "Empty", index: 1, args: [], ty: TEnum("sample.PipelineKind", []), declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+
+		var vA = mkVar(810, "a", f32Ty, false);
+		var vB = mkVar(811, "b", f32Ty, false);
+		var vOpt = mkVar(812, "opt", TNull(TBool), false);
+		var vFallback = mkVar(813, "fallback", TBool, false);
+		var vAlt = mkVar(814, "alt", TBool, false);
+		var vImmutable = mkVar(815, "immutableVal", TInt(32), true);
+		var vMutable = mkVar(816, "acc", TInt(32), true);
+		var vF32Sum:IrExpr = {
+			kind: EBinOp(BOAdd, mkExpr(ELocal(vA), f32Ty), mkExpr(ELocal(vB), f32Ty)),
+			ty: f32Ty,
+			span: sp,
+			floatRole: FRValue,
+			useMode: UMRead
+		};
+		var vF32Local = mkVar(817, "sum32", f32Ty, true);
+		var nullCheckCoalesce = mkExpr(
+			EIf(
+				mkExpr(EBinOp(BONotEq, mkExpr(ELocal(vOpt), TNull(TBool)), mkExpr(EConst(ICNull), TNull(TBool))), TBool),
+				mkExpr(ELocal(vOpt), TNull(TBool)),
+				mkExpr(ELocal(vFallback), TBool)
+			),
+			TBool
+		);
+		var ts5076Expr = mkExpr(EBinOp(BOBoolOr, nullCheckCoalesce, mkExpr(ELocal(vAlt), TBool)), TBool);
+		var vFlag = mkVar(818, "flag", TBool, true);
+
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(vImmutable, mkExpr(EConst(ICInt(7)), TInt(32))), TVoid),
+			mkExpr(EVar(vMutable, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vMutable), TInt(32)), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vMutable), TInt(32)), mkExpr(ELocal(vImmutable), TInt(32))), TInt(32))), TInt(32)),
+			mkExpr(EVar(vF32Local, vF32Sum), TVoid),
+			mkExpr(EVar(vFlag, ts5076Expr), TVoid),
+			mkExpr(EIf(
+				mkExpr(ELocal(vFlag), TBool),
+				mkExpr(EReturn(mkExpr(ELocal(vF32Local), f32Ty)), TVoid),
+				mkExpr(EReturn(mkExpr(ELocal(vMutable), TInt(32))), TVoid)
+			), TVoid)
+		]), TVoid);
+
+		var computeMethod:IrField = {
+			name: "compute",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([
+				{name: "a", ty: f32Ty, isOptional: false},
+				{name: "b", ty: f32Ty, isOptional: false},
+				{name: "opt", ty: TNull(TBool), isOptional: false},
+				{name: "fallback", ty: TBool, isOptional: false},
+				{name: "alt", ty: TBool, isOptional: false}
+			], TFloat(FRValue)),
+			kind: IFKMethod({
+				args: [vA, vB, vOpt, vFallback, vAlt],
+				retTy: TFloat(FRValue),
+				body: body,
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+
+		var cls:IrClassDecl = {
+			typeId: 820,
+			fullName: "sample.PipelineDemo",
+			pack: ["sample"],
+			name: "PipelineDemo",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [computeMethod],
+			declOrder: 1,
+			span: sp
+		};
+
+		var prog = mkBaseProgram("sample.PipelineDemo", [IDEnum(en), IDClass(cls)]);
+		var mod = prog.modules[0];
+		var view = new IrView(prog);
+		var ownership = new SymbolOwnershipTable();
+		var planBuilder = new EmitPlanBuilder(TTTypeScript, "out/ts", null, false);
+		planBuilder.addModule("sample.PipelineDemo", false, "sample/PipelineDemo.ts");
+		var plan = planBuilder.build();
+
+		var ts = TsCompiler.emitModuleViaTast(mod, view, ownership, plan);
+		assert(contains(ts, "export type PipelineKind"), "tast pipeline emits PipelineKind tagged union");
+		assert(contains(ts, "kind_: string"), "tast pipeline escapes colliding kind field to kind_");
+		assert(contains(ts, "export class PipelineDemo"), "tast pipeline emits PipelineDemo class");
+		assert(contains(ts, "const immutableVal: number = 7;"), "tast pipeline promotes never-reassigned local to const");
+		assert(contains(ts, "let acc: number = 0;"), "tast pipeline keeps reassigned local as let");
+		assert(contains(ts, "Math.fround(a + b)"), "tast pipeline wraps Float32 addition in Math.fround");
+		assert(contains(ts, "(opt ?? fallback) || alt"), "tast pipeline parenthesizes ?? with || for TS5076 safety");
+
+		var sink = new EmitSink();
+		TsCompiler.emitProgramViaTast(view, ownership, plan, sink);
+		var sinkTs = sink.get("sample/PipelineDemo.ts");
+		assert(sinkTs != null && sinkTs == ts, "emitProgramViaTast writes identical module output to sink");
+	}
+
+	static function testSelfHostStrictCodegenRegressions():Void {
+		var sp = span(0, 1);
+		var fnTy = TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32));
+		var vFn = mkVar(901, "cb", fnTy);
+		var vArg = mkVar(902, "x", TInt(32));
+		var vState = mkVar(903, "state", TClass("sample.StrictReg", []));
+		var resEnumTy = TEnum("sample.BirResult", [TInt(32), TString]);
+		var errCtor:IrEnumCtor = {name: "Err", index: 0, args: [mkVar(904, "error", TString)], ty: resEnumTy, declOrder: 0, span: sp};
+		var okCtor:IrEnumCtor = {name: "Ok", index: 1, args: [mkVar(905, "value", TInt(32))], ty: resEnumTy, declOrder: 1, span: sp};
+		var birResultDecl:IrEnumDecl = {
+			typeId: 901,
+			fullName: "sample.BirResult",
+			pack: ["sample"],
+			name: "BirResult",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [errCtor, okCtor],
+			declOrder: 0,
+			span: sp
+		};
+		var vMsg = mkVar(906, "msg", TString);
+		var vVal = mkVar(907, "val", TInt(32));
+		var vRes = mkVar(908, "res", resEnumTy);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(vFn, mkExpr(EConst(ICNull), fnTy)), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vFn), fnTy), mkExpr(ELocal(vFn), fnTy)), TVoid),
+			mkExpr(EVar(vArg, mkExpr(ECall(mkExpr(ELocal(vFn), fnTy), [mkExpr(EConst(ICInt(1)), TInt(32))]), TInt(32))), TVoid),
+			mkExpr(EBinOp(
+				BOAssign,
+				mkExpr(EField(mkExpr(ELocal(vState), vState.ty), "count", false), TInt(32)),
+				mkExpr(ESwitch(
+					mkExpr(ELocal(vRes), resEnumTy),
+					[
+						{
+							values: [mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("sample.BirResult"), resEnumTy), "Err", true), fnTy), [mkExpr(ELocal(vMsg), TString)]), resEnumTy)],
+							body: mkExpr(EReturn(mkExpr(EConst(ICNull), resEnumTy)), TVoid),
+							span: sp
+						},
+						{
+							values: [mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("sample.BirResult"), resEnumTy), "Ok", true), fnTy), [mkExpr(ELocal(vVal), TInt(32))]), resEnumTy)],
+							body: mkExpr(ELocal(vVal), TInt(32)),
+							span: sp
+						}
+					],
+					null,
+					true
+				), TInt(32))
+			), TVoid)
+		]), TVoid);
+		var method:IrField = {
+			name: "check",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "state", ty: vState.ty, isOptional: false}, {name: "res", ty: resEnumTy, isOptional: false}], resEnumTy),
+			kind: IFKMethod({args: [vState, vRes], retTy: resEnumTy, body: body, span: sp}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 902,
+			fullName: "sample.StrictReg",
+			pack: ["sample"],
+			name: "StrictReg",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [method],
+			declOrder: 1,
+			span: sp
+		};
+		var prog = mkBaseProgram("sample.StrictReg", [IDEnum(birResultDecl), IDClass(cls)]);
+		var emitted = emitProgram(prog);
+		assert(emitted.res.ok, "StrictReg emits cleanly: " + emitted.res.failureReason);
+		var ts = emitted.sink.get("sample/StrictReg.ts");
+		assert(ts != null, "StrictReg.ts emitted");
+		if (ts != null) {
+			assert(contains(ts, "let cb: ((x: number) => number) | null = null;"), "nullable TFn local parenthesizes function type");
+			assert(contains(ts, "(cb)!(1)"), "calling nullable-widened local fn emits non-null assertion");
+			assert(!contains(ts, "state.count = (() =>"), "field assign switch with early return hoists out of IIFE");
+		}
 	}
 }

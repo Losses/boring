@@ -49,6 +49,30 @@ class Unifier {
 			return t2Res;
 		}
 
+		// Fast nominal match for identical typedef instantiations (matches Haxe semantics
+		// and avoids false mismatches on forward-referenced/recursive generic typedefs).
+		var sameTypedefRes:Null<Bool> = null;
+		switch (t1) {
+			case TyTypedef(n1, p1, _):
+				switch (t2) {
+					case TyTypedef(n2, p2, _):
+						if (n1 == n2 && p1.length == p2.length) {
+							sameTypedefRes = unifyParams(p1, p2);
+						}
+					case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+						TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+						TyAbstract(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+						TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+				TyClass(_, _), TyInterface(_, _), TyEnum(_, _),
+				TyAbstract(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+		}
+		if (sameTypedefRes != null) {
+			return sameTypedefRes;
+		}
+
 		// Follow typedefs for structural comparison
 		var f1 = TyUtil.follow(t1);
 		var f2 = TyUtil.follow(t2);
@@ -666,7 +690,7 @@ class Unifier {
 			case TyAbstract(n, ps, u):
 				res = Ty.TyAbstract(n, subArr(ps, map), substitute(u, map));
 			case TyTypedef(n, ps, t):
-				res = Ty.TyTypedef(n, subArr(ps, map), t);
+				res = Ty.TyTypedef(n, subArr(ps, map), substitute(t, map));
 			case TyAnon(fields):
 				res = subAnon(fields, map);
 			case TyFn(args, ret):
@@ -702,7 +726,7 @@ class Unifier {
 			case TyAbstract(n, ps, u):
 				res = Ty.TyAbstract(n, subArrByName(ps, map), substituteByName(u, map));
 			case TyTypedef(n, ps, t):
-				res = Ty.TyTypedef(n, subArrByName(ps, map), t);
+				res = Ty.TyTypedef(n, subArrByName(ps, map), substituteByName(t, map));
 			case TyAnon(fields):
 				res = subAnonByName(fields, map);
 			case TyFn(args, ret):

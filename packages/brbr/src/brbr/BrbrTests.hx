@@ -79,6 +79,7 @@ class BrbrTests {
 		testPolicyQueriesAndStructUnify();
 		testFusionAndVarFusionPlans();
 		testValueTypeLoweredDestination();
+		testStreamDecoder();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -687,5 +688,47 @@ class BrbrTests {
 			}
 		);
 		assert(vtPlan.abstractDecl == null && vtPlan.kind == ValueTypeFallback, "ValueTypePlan returns fallback for unmarked type");
+	}
+
+	static function testStreamDecoder():Void {
+		var prog = mkFixtureProgram();
+		var jsonl = bir.BirCodec.encodeProgram(prog);
+
+		var dec = bir.BirCodec.newProgramDecoder();
+		var start = 0;
+		var len = jsonl.length;
+		var feedOk = true;
+		while (start <= len && feedOk) {
+			var nl = jsonl.indexOf("\n", start);
+			var line = nl < 0 ? jsonl.substring(start, len) : jsonl.substring(start, nl);
+			start = nl < 0 ? len + 1 : nl + 1;
+			switch (dec.feedLine(line)) {
+				case Err(msg):
+					feedOk = false;
+					assert(false, "BirStreamDecoder.feedLine failed: " + msg);
+				case Ok(_):
+			}
+		}
+		assert(feedOk, "BirStreamDecoder feeds all lines without error");
+		switch (dec.finish()) {
+			case Err(msg):
+				assert(false, "BirStreamDecoder.finish failed: " + msg);
+			case Ok(decoded):
+				assert(decoded.modules.length == prog.modules.length, "BirStreamDecoder module count matches");
+				assert(decoded.modules[0].decls.length == prog.modules[0].decls.length, "BirStreamDecoder decl count matches");
+				assert(decoded.modules[0].dataTables.length == prog.modules[0].dataTables.length, "BirStreamDecoder dataTable count matches");
+				assert(decoded.mainModule == prog.mainModule && decoded.mainType == prog.mainType, "BirStreamDecoder header fields match");
+		}
+
+		var incomplete = bir.BirCodec.newProgramDecoder();
+		switch (incomplete.finish()) {
+			case Err(_): assert(true, "BirStreamDecoder rejects missing header/end");
+			case Ok(_): assert(false, "BirStreamDecoder should reject empty stream");
+		}
+
+		switch (HostIo.forEachLine("__nonexistent_brbr_stream_test__.bir.jsonl", function(_) return Ok(true))) {
+			case Err(_): assert(true, "HostIo.forEachLine reports error for missing file");
+			case Ok(_): assert(false, "HostIo.forEachLine should fail for missing file");
+		}
 	}
 }

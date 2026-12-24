@@ -110,7 +110,14 @@ class TsType {
 						imports.type(modName, shortName);
 						shortName;
 					} else {
-						fail(t);
+						var localName = imports.typeName(modName, shortName);
+						var renderedParams:Array<String> = [];
+						var pi = 0;
+						while (pi < params.length) {
+							renderedParams.push(of(params[pi]));
+							pi = pi + 1;
+						}
+						localName + "<" + renderedParams.join(", ") + ">";
 					}
 				}
 			case TEnum(fullName, params):

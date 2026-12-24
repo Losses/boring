@@ -1427,7 +1427,7 @@ class RustDecl {
 			var dispImplLines:Array<String> = [];
 			dispImplLines.push("impl" + implGenerics + " std::fmt::Display for " + emittedName + genericStr + " {");
 			dispImplLines.push("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
-			dispImplLines.push('        write!(f, "{}", self.to_string())');
+			dispImplLines.push('        write!(f, "{}", Self::to_string(self))');
 			dispImplLines.push("    }");
 			dispImplLines.push("}");
 			result = result + "\n\n" + dispImplLines.join("\n");
@@ -1761,6 +1761,17 @@ class RustDecl {
 		return lines.join("\n");
 	}
 
+	function compareTurbofish(params:Array<IrType>):String {
+		if (params.length == 0) return "";
+		var args:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			args.push(types.of(params[i]));
+			i = i + 1;
+		}
+		return "::<" + args.join(", ") + ">";
+	}
+
 	function scalarCompareExpr(t:IrType, left:String, right:String):Null<String> {
 		return switch (view.follow(t)) {
 			case TInt(_):
@@ -1775,22 +1786,22 @@ class RustDecl {
 				RustEmissionState.addUniqueString(state.shimsUsed, "std.SortedMap");
 				imports.requireType("runtime.SortedTable", "SortedTable");
 				"SortedTable::sorted_table_compare_strings(" + left + ".as_ustr(), " + right + ".as_ustr())";
-			case TEnum(fullName, _):
+			case TEnum(fullName, params):
 				var shortN = shortNameOf(fullName);
 				var cmpName = "compare_" + RustImports.toSnakeCase(shortN);
 				imports.requireType(moduleOfFullName(fullName), cmpName);
-				cmpName + "(&" + left + ", &" + right + ")";
-			case TTypedef(_, fullName, _, _):
+				cmpName + compareTurbofish(params) + "(&" + left + ", &" + right + ")";
+			case TTypedef(_, fullName, params, _):
 				var shortN = shortNameOf(fullName);
 				var cmpName = "compare_" + RustImports.toSnakeCase(shortN);
 				imports.requireType(moduleOfFullName(fullName), cmpName);
-				cmpName + "(&" + left + ", &" + right + ")";
-			case TClass(fullName, _):
+				cmpName + compareTurbofish(params) + "(&" + left + ", &" + right + ")";
+			case TClass(fullName, params):
 				var target = view.getClass(fullName);
 				if (target != null && isDataClass(target)) {
 					var cmpName = "compare_" + RustImports.toSnakeCase(target.name);
 					imports.requireType(moduleOfFullName(target.fullName), cmpName);
-					cmpName + "(&" + left + ", &" + right + ")";
+					cmpName + compareTurbofish(params) + "(&" + left + ", &" + right + ")";
 				} else {
 					null;
 				}
@@ -2122,7 +2133,7 @@ class RustDecl {
 		lines.push("impl std::fmt::Display for " + name + " {");
 		lines.push("    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
 		if (hasToString) {
-			lines.push('        write!(formatter, "{}", self.to_string())');
+			lines.push('        write!(formatter, "{}", Self::to_string(self))');
 		} else {
 			lines.push('        write!(formatter, "{}", self.0)');
 		}
@@ -5319,7 +5330,9 @@ class RustDecl {
 				}
 				i = i + 1;
 			}
-			lines.push("        _ => 0,");
+			if (sorted.length > 1 || (growth != null && growth.length > 0)) {
+				lines.push("        _ => 0,");
+			}
 			lines.push("    }");
 			lines.push("}");
 		}
@@ -5327,7 +5340,7 @@ class RustDecl {
 		lines.push("");
 		var displayBounds:Array<String> = [];
 		for (tp in enumTypeParams) {
-			displayBounds.push(tp + ": core::fmt::Display");
+			displayBounds.push(tp + ": core::fmt::Display + core::fmt::Debug");
 		}
 		var implHeader = enumTypeParams.length > 0
 			? "impl<" + displayBounds.join(", ") + "> " + en.name + enumHeaderParams + " {"
@@ -5374,7 +5387,7 @@ class RustDecl {
 			: "impl std::fmt::Display for " + en.name + " {";
 		lines.push(dispHeader);
 		lines.push("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
-		lines.push('        write!(f, "{}", self.to_string())');
+		lines.push('        write!(f, "{}", Self::to_string(self))');
 		lines.push("    }");
 		lines.push("}");
 
@@ -5416,6 +5429,11 @@ class RustDecl {
 	// ------------------------------------------------------------------
 
 	public function typedefDecl(def:IrTypedefDecl):Null<String> {
+		var defTypeParams:Array<String> = [];
+		for (tp in def.typeParams) {
+			defTypeParams.push(tp.name);
+		}
+		var defHeaderParams = defTypeParams.length > 0 ? "<" + defTypeParams.join(", ") + ">" : "";
 		return switch (def.target) {
 			case TAnon(_, anonFields):
 				var fields = PolicyQueries.sortedAnonFields(anonFields);
@@ -5444,15 +5462,27 @@ class RustDecl {
 				if (fieldsPartialEq) deriveTraits.push("PartialEq");
 				if (fieldsPartialEq && fieldsEq) deriveTraits.push("Eq");
 				if (fieldsPartialEq && fieldsHash) deriveTraits.push("Hash");
-				var structStr = "#[derive(" + deriveTraits.join(", ") + ")]\npub struct " + def.name + " {\n" + fieldLines.join("\n") + "\n}";
+				var structStr = "#[derive(" + deriveTraits.join(", ") + ")]\npub struct " + def.name + defHeaderParams + " {\n" + fieldLines.join("\n") + "\n}";
 
 				var recordHashImpl = "";
 				if (!fieldsHash && (hasRecordFloat || allRecordHashWithFloat) && allRecordHashWithFloat && fieldsPartialEq) {
+					var eqBounds:Array<String> = [];
+					var hashBounds:Array<String> = [];
+					for (tp in defTypeParams) {
+						eqBounds.push(tp + ": Eq");
+						hashBounds.push(tp + ": core::hash::Hash");
+					}
+					var eqImplHeader = eqBounds.length > 0
+						? "impl<" + eqBounds.join(", ") + "> Eq for " + def.name + defHeaderParams + " {}"
+						: "impl Eq for " + def.name + " {}";
+					var hashImplHeader = hashBounds.length > 0
+						? "impl<" + hashBounds.join(", ") + "> core::hash::Hash for " + def.name + defHeaderParams + " {"
+						: "impl core::hash::Hash for " + def.name + " {";
 					var rLines:Array<String> = [
 						"",
 						"",
-						"impl Eq for " + def.name + " {}",
-						"impl core::hash::Hash for " + def.name + " {",
+						eqImplHeader,
+						hashImplHeader,
 						"    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {"
 					];
 					i = 0;
@@ -5476,7 +5506,13 @@ class RustDecl {
 
 				if (isStructKeyCandidate(fields)) {
 					var fnName = "compare_" + RustImports.toSnakeCase(def.name);
-					var cmpLines:Array<String> = ["pub fn " + fnName + "(a: &" + def.name + ", b: &" + def.name + ") -> i32 {"];
+					var cmpBounds:Array<String> = [];
+					for (tp in defTypeParams) {
+						cmpBounds.push(tp + ": PartialEq");
+					}
+					var cmpFnParams = cmpBounds.length > 0 ? "<" + cmpBounds.join(", ") + ">" : "";
+					var cmpArgType = "&" + def.name + defHeaderParams;
+					var cmpLines:Array<String> = ["pub fn " + fnName + cmpFnParams + "(a: " + cmpArgType + ", b: " + cmpArgType + ") -> i32 {"];
 					i = 0;
 					while (i < fields.length) {
 						var f = fields[i];
@@ -5495,9 +5531,9 @@ class RustDecl {
 				}
 				structStr + recordHashImpl;
 			case TTypedef(_, _, _, _):
-				"pub type " + def.name + " = " + types.of(def.target) + ";";
+				"pub type " + def.name + defHeaderParams + " = " + types.of(def.target) + ";";
 			case TFn(_, _):
-				"pub type " + def.name + " = " + types.of(def.target) + ";";
+				"pub type " + def.name + defHeaderParams + " = " + types.of(def.target) + ";";
 			default:
 				null;
 		};
@@ -5622,7 +5658,7 @@ class RustDecl {
 			return false;
 		}
 		return switch (view.follow(t)) {
-			case TBool | TInt(_) | TFloat(_) | TString | TVoid: true;
+			case TBool | TInt(_) | TFloat(_) | TString | TVoid | TParam(_): true;
 			case TNull(inner): isDebugTypeDepth(inner, depth + 1, root);
 			case TClass(fullName, params):
 				if (fullName == "Array" || fullName == "haxe.ds.Map" || fullName == "Map") {

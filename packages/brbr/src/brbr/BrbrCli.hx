@@ -100,16 +100,17 @@ class BrbrCli {
 			return 1;
 		}
 
-		var jsonl:String = "";
-		switch (HostIo.readFile(birPath)) {
+		var decoder = BirCodec.newProgramDecoder();
+		switch (HostIo.forEachLine(birPath, function(line:String) {
+			return decoder.feedLine(line);
+		})) {
 			case Err(msg):
 				HostIo.printLine("error: " + msg);
 				return 1;
-			case Ok(content):
-				jsonl = content;
+			case Ok(_):
 		}
 
-		var program = switch (BirCodec.decodeProgram(jsonl)) {
+		var program = switch (decoder.finish()) {
 			case Err(msg):
 				HostIo.printLine("error: failed to decode BIR JSONL: " + msg);
 				return 1;

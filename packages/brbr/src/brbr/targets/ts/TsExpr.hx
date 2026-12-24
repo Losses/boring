@@ -104,6 +104,7 @@ class TsExpr {
 	var crossClassPrivateAccessKeys:Null<Array<String>>;
 	final narrowedVariants:Array<NarrowedVariantEntry>;
 	final hoistedVarTypes:Array<IntTypeEntry>;
+	final currentInScopeTypeParams:Array<String>;
 
 	public function new(
 		imports:TsImports,
@@ -159,6 +160,7 @@ class TsExpr {
 		this.usedNames = [];
 		this.narrowedVariants = [];
 		this.hoistedVarTypes = [];
+		this.currentInScopeTypeParams = [];
 	}
 
 	/**
@@ -236,6 +238,7 @@ class TsExpr {
 		currentClass = cls;
 		currentModule = types.moduleOf(cls.fullName);
 		currentFieldName = field.name;
+		captureInScopeTypeParams(cls, func);
 		currentFuncReturnsNullable = PolicyQueries.isNullableType(func.retTy, view.symtab);
 		currentFuncReturnsArray = ExprNorm.isArrayType(func.retTy, view.symtab);
 		var resParams = TsType.stdResultParams(func.retTy, view.symtab);
@@ -278,6 +281,7 @@ class TsExpr {
 		currentClass = cls;
 		currentModule = types.moduleOf(cls.fullName);
 		currentFieldName = field.name;
+		captureInScopeTypeParams(cls, func);
 		var ai = 0;
 		while (ai < func.args.length) {
 			reserveName(localName(func.args[ai]));
@@ -332,6 +336,7 @@ class TsExpr {
 		currentClass = cls;
 		currentModule = types.moduleOf(cls.fullName);
 		currentFieldName = field.name;
+		captureInScopeTypeParams(cls, func);
 		if (func.args.length > 0) {
 			valueTypeReceiverId = func.args[0].id;
 			valueTypeReceiverName = "value";
@@ -367,6 +372,7 @@ class TsExpr {
 		currentClass = cls;
 		currentModule = types.moduleOf(cls.fullName);
 		currentFieldName = field.name;
+		captureInScopeTypeParams(cls, func);
 		if (func.args.length > 0 && func.args[0].name == "this") {
 			valueTypeReceiverId = func.args[0].id;
 			valueTypeReceiverName = receiverName;
@@ -571,6 +577,9 @@ class TsExpr {
 		currentLambdaResultTy = null;
 		currentFuncBody = null;
 		valueTypeReceiverId = -1;
+		while (currentInScopeTypeParams.length > 0) {
+			currentInScopeTypeParams.pop();
+		}
 		valueTypeReceiverName = "";
 	}
 
@@ -585,6 +594,9 @@ class TsExpr {
 		currentLambdaResultTy = null;
 		currentFuncBody = null;
 		valueTypeReceiverId = -1;
+		while (currentInScopeTypeParams.length > 0) {
+			currentInScopeTypeParams.pop();
+		}
 		valueTypeReceiverName = "";
 	}
 
@@ -825,16 +837,25 @@ class TsExpr {
 		}
 		var tyAnnotation = "";
 		if (ExprNorm.isNullExpr(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && keyword == "let") {
-			var tStr = types.of(v.ty);
-			if (tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
-				addUniqueInt(nullableWidenedVarIds, v.id);
-				return [ind + "let " + name + ": " + tStr + " | null = null;"];
+			if (!hasUnboundTypeParam(v.ty)) {
+				var tStr = types.of(v.ty);
+				if (tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
+					addUniqueInt(nullableWidenedVarIds, v.id);
+					var nullableStr = switch (IrQueries.follow(v.ty, view.symtab)) {
+						case TFn(_, _): "(" + tStr + ") | null";
+						case _: tStr + " | null";
+					};
+					return [ind + "let " + name + ": " + nullableStr + " = null;"];
+				}
 			}
 		}
-		if (needsExplicitVarType(v.ty, unwrappedInit)) {
+		if (needsExplicitVarType(v.ty, unwrappedInit) && !hasUnboundTypeParam(v.ty)) {
 			var tStr = types.of(v.ty);
 			if (isNullTernaryBranch(unwrappedInit) && !PolicyQueries.isNullableType(v.ty, view.symtab) && tStr != "unknown" && !StringTools.endsWith(tStr, " | null")) {
-				tStr = tStr + " | null";
+				tStr = switch (IrQueries.follow(v.ty, view.symtab)) {
+					case TFn(_, _): "(" + tStr + ") | null";
+					case _: tStr + " | null";
+				};
 				addUniqueInt(nullableWidenedVarIds, v.id);
 			}
 			tyAnnotation = ": " + tStr;
@@ -1009,12 +1030,134 @@ class TsExpr {
 		};
 	}
 
+	function captureInScopeTypeParams(cls:IrClassDecl, func:IrFunc):Void {
+		while (currentInScopeTypeParams.length > 0) {
+			currentInScopeTypeParams.pop();
+		}
+		var ci = 0;
+		while (ci < cls.typeParams.length) {
+			var name = cls.typeParams[ci].name;
+			if (currentInScopeTypeParams.indexOf(name) < 0) {
+				currentInScopeTypeParams.push(name);
+			}
+			ci = ci + 1;
+		}
+		collectInScopeTypeParams(func.retTy);
+		var ai = 0;
+		while (ai < func.args.length) {
+			collectInScopeTypeParams(func.args[ai].ty);
+			ai = ai + 1;
+		}
+	}
+
+	function collectInScopeTypeParams(t:Null<IrType>):Void {
+		if (t == null) {
+			return;
+		}
+		switch (t) {
+			case TParam(info):
+				if (currentInScopeTypeParams.indexOf(info.name) < 0) {
+					currentInScopeTypeParams.push(info.name);
+				}
+			case TNull(inner):
+				collectInScopeTypeParams(inner);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params) | TAbstract(_, params, _) | TTypedef(_, _, params, _):
+				var i = 0;
+				while (i < params.length) {
+					collectInScopeTypeParams(params[i]);
+					i = i + 1;
+				}
+			case TFn(args, ret):
+				var i = 0;
+				while (i < args.length) {
+					collectInScopeTypeParams(args[i].ty);
+					i = i + 1;
+				}
+				collectInScopeTypeParams(ret);
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectInScopeTypeParams(fields[i].ty);
+					i = i + 1;
+				}
+			case TTypeRef(target):
+				collectInScopeTypeParams(target);
+			case TVoid, TBool, TInt(_), TFloat(_), TString, TError:
+		}
+	}
+
+	function hasUnboundTypeParam(t:Null<IrType>):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (t) {
+			case TParam(info):
+				currentInScopeTypeParams.indexOf(info.name) < 0;
+			case TNull(inner):
+				hasUnboundTypeParam(inner);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params) | TAbstract(_, params, _) | TTypedef(_, _, params, _):
+				var i = 0;
+				var found = false;
+				while (i < params.length) {
+					if (hasUnboundTypeParam(params[i])) {
+						found = true;
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case TFn(args, ret):
+				var i = 0;
+				var found = hasUnboundTypeParam(ret);
+				while (!found && i < args.length) {
+					if (hasUnboundTypeParam(args[i].ty)) {
+						found = true;
+					}
+					i = i + 1;
+				}
+				found;
+			case TAnon(_, fields):
+				var i = 0;
+				var found = false;
+				while (i < fields.length) {
+					if (hasUnboundTypeParam(fields[i].ty)) {
+						found = true;
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case TTypeRef(target):
+				hasUnboundTypeParam(target);
+			case TVoid, TBool, TInt(_), TFloat(_), TString, TError:
+				false;
+		};
+	}
+
+	static function isParameterizedType(t:Null<IrType>):Bool {
+		if (t == null) {
+			return false;
+		}
+		return switch (t) {
+			case TTypedef(_, _, params, _): params.length > 0;
+			case TClass(_, params): params.length > 0;
+			case TInterface(_, params): params.length > 0;
+			case TEnum(_, params): params.length > 0;
+			case TNull(inner): isParameterizedType(inner);
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				isParameterizedType(params[0]);
+			case _: false;
+		};
+	}
+
 	function needsExplicitVarType(varTy:IrType, init:IrExpr):Bool {
 		if (ExprNorm.isNullExpr(init)) {
 			return true;
 		}
 		switch (init.kind) {
 			case EConst(ICThis):
+				return true;
+			case ECall(_, _) | EIf(_, _, _) if (isParameterizedType(varTy) && !hasUnboundTypeParam(varTy)):
 				return true;
 			case _:
 		}
@@ -1031,7 +1174,7 @@ class TsExpr {
 			case _:
 		}
 		return switch (init.kind) {
-			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems) || hasObjectDeclElement(elems)): true;
+			case EArrayDecl(elems) if (elems.length == 0 || hasNullElement(elems) || hasObjectDeclElement(elems) || isEnumArrayType(varTy)): true;
 			case EObjectDecl(_): true;
 			case ENew(cls, _, _) if (cls == "Array" || cls == "std.HashMap" || cls == "std.SortedMap" || cls == "std.SortedSet"): true;
 			case _:
@@ -1045,6 +1188,15 @@ class TsExpr {
 			case EIf(_, thenBranch, elseBranch) if (elseBranch != null):
 				ExprNorm.isNullExpr(thenBranch) || ExprNorm.isNullExpr(elseBranch);
 			case _: false;
+		};
+	}
+
+	function isEnumArrayType(t:IrType):Bool {
+		return switch (IrQueries.follow(t, view.symtab)) {
+			case TClass("Array", [elem]):
+				enumDeclOfType(elem) != null;
+			case _:
+				false;
 		};
 	}
 
@@ -2506,7 +2658,13 @@ class TsExpr {
 				return "super(" + emitArgs(args) + ")";
 			case _:
 		}
-		return expr(callee) + "(" + emitArgsForCallee(args, callee.ty) + ")";
+		var calleeStr = expr(callee);
+		switch (stripped.kind) {
+			case ELocal(v) if (nullableWidenedVarIds.indexOf(v.id) >= 0):
+				calleeStr = "(" + calleeStr + ")!";
+			case _:
+		}
+		return calleeStr + "(" + emitArgsForCallee(args, callee.ty) + ")";
 	}
 
 	function emitStaticCall(target:IrExpr, methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
@@ -3184,8 +3342,12 @@ class TsExpr {
 		}
 		var ind = indentStr(indentLevel);
 		var name = localName(v);
-		var effectiveTy = isVoidType(v.ty) ? inferTailType(init) : v.ty;
-		if (effectiveTy != null && isVoidType(v.ty)) {
+		var isUnknownVarTy = isVoidType(v.ty) || switch (v.ty) {
+			case TError: true;
+			case _: false;
+		};
+		var effectiveTy = isUnknownVarTy ? inferTailType(init) : v.ty;
+		if (effectiveTy != null && isUnknownVarTy) {
 			setIntType(hoistedVarTypes, v.id, effectiveTy);
 		}
 		var tyText = effectiveTy != null ? types.of(effectiveTy) : "any";
@@ -3209,6 +3371,16 @@ class TsExpr {
 		};
 	}
 
+	static function isVoidOrError(t:Null<IrType>):Bool {
+		if (t == null) {
+			return true;
+		}
+		return switch (t) {
+			case TVoid | TError: true;
+			case _: false;
+		};
+	}
+
 	function inferTailType(e:IrExpr):Null<IrType> {
 		return switch (ExprNorm.stripWrap(e).kind) {
 			case EReturn(_) | EThrow(_) | EBreak | EContinue:
@@ -3217,12 +3389,12 @@ class TsExpr {
 				if (stmts.length == 0) null else inferTailType(stmts[stmts.length - 1]);
 			case EIf(_, thenBranch, elseBranch):
 				var t = inferTailType(thenBranch);
-				if (t != null && !isVoidType(t)) t else (elseBranch != null ? inferTailType(elseBranch) : null);
+				if (!isVoidOrError(t)) t else (elseBranch != null ? inferTailType(elseBranch) : null);
 			case ESwitch(_, cases, defaultBody, _):
 				var ci = 0;
 				while (ci < cases.length) {
 					var ct = inferTailType(cases[ci].body);
-					if (ct != null && !isVoidType(ct)) {
+					if (!isVoidOrError(ct)) {
 						return ct;
 					}
 					ci = ci + 1;
@@ -3230,11 +3402,11 @@ class TsExpr {
 				defaultBody != null ? inferTailType(defaultBody) : null;
 			case ETry(body, catches):
 				var bt = inferTailType(body);
-				if (bt != null && !isVoidType(bt)) return bt;
+				if (!isVoidOrError(bt)) return bt;
 				var ki = 0;
 				while (ki < catches.length) {
 					var kt = inferTailType(catches[ki].body);
-					if (kt != null && !isVoidType(kt)) {
+					if (!isVoidOrError(kt)) {
 						return kt;
 					}
 					ki = ki + 1;
@@ -3249,15 +3421,27 @@ class TsExpr {
 		if (!shouldHoistInit(rhs)) {
 			return null;
 		}
-		return switch (ExprNorm.stripWrap(lhs).kind) {
-			case ELocal(v):
-				stmtLines(assignTailTo(v, rhs), indentLevel);
+		var unwrapped = ExprNorm.stripWrap(lhs);
+		return switch (unwrapped.kind) {
+			case ELocal(_) | EField(_, _):
+				stmtLines(assignTailToExpr(unwrapped, rhs), indentLevel);
 			case _:
 				null;
 		};
 	}
 
 	function assignTailTo(targetVar:IrVar, e:IrExpr):IrExpr {
+		var lhs:IrExpr = {
+			kind: ELocal(targetVar),
+			ty: targetVar.ty,
+			span: e.span,
+			floatRole: FRNone,
+			useMode: UMWrite
+		};
+		return assignTailToExpr(lhs, e);
+	}
+
+	function assignTailToExpr(targetLhs:IrExpr, e:IrExpr):IrExpr {
 		return switch (e.kind) {
 			case EReturn(_) | EThrow(_) | EBreak | EContinue:
 				e;
@@ -3271,7 +3455,7 @@ class TsExpr {
 						copy.push(stmts[i]);
 						i = i + 1;
 					}
-					copy.push(assignTailTo(targetVar, stmts[stmts.length - 1]));
+					copy.push(assignTailToExpr(targetLhs, stmts[stmts.length - 1]));
 					{
 						kind: EBlock(copy),
 						ty: TVoid,
@@ -3282,7 +3466,7 @@ class TsExpr {
 				}
 			case EIf(cond, thenBranch, elseBranch):
 				{
-					kind: EIf(cond, assignTailTo(targetVar, thenBranch), elseBranch != null ? assignTailTo(targetVar, elseBranch) : null),
+					kind: EIf(cond, assignTailToExpr(targetLhs, thenBranch), elseBranch != null ? assignTailToExpr(targetLhs, elseBranch) : null),
 					ty: TVoid,
 					span: e.span,
 					floatRole: e.floatRole,
@@ -3295,13 +3479,13 @@ class TsExpr {
 					var c = cases[ci];
 					newCases.push({
 						values: c.values,
-						body: assignTailTo(targetVar, c.body),
+						body: assignTailToExpr(targetLhs, c.body),
 						span: c.span
 					});
 					ci = ci + 1;
 				}
 				{
-					kind: ESwitch(subject, newCases, defaultBody != null ? assignTailTo(targetVar, defaultBody) : null, isExhaustive),
+					kind: ESwitch(subject, newCases, defaultBody != null ? assignTailToExpr(targetLhs, defaultBody) : null, isExhaustive),
 					ty: TVoid,
 					span: e.span,
 					floatRole: e.floatRole,
@@ -3314,13 +3498,13 @@ class TsExpr {
 					var k = catches[ki];
 					newCatches.push({
 						local: k.local,
-						body: assignTailTo(targetVar, k.body),
+						body: assignTailToExpr(targetLhs, k.body),
 						span: k.span
 					});
 					ki = ki + 1;
 				}
 				{
-					kind: ETry(assignTailTo(targetVar, body), newCatches),
+					kind: ETry(assignTailToExpr(targetLhs, body), newCatches),
 					ty: TVoid,
 					span: e.span,
 					floatRole: e.floatRole,
@@ -3328,22 +3512,15 @@ class TsExpr {
 				};
 			case EMeta(meta, inner):
 				{
-					kind: EMeta(meta, assignTailTo(targetVar, inner)),
+					kind: EMeta(meta, assignTailToExpr(targetLhs, inner)),
 					ty: TVoid,
 					span: e.span,
 					floatRole: e.floatRole,
 					useMode: e.useMode
 				};
 			case _:
-				var lhs:IrExpr = {
-					kind: ELocal(targetVar),
-					ty: targetVar.ty,
-					span: e.span,
-					floatRole: FRNone,
-					useMode: UMWrite
-				};
 				{
-					kind: EBinOp(BOAssign, lhs, e),
+					kind: EBinOp(BOAssign, targetLhs, e),
 					ty: TVoid,
 					span: e.span,
 					floatRole: e.floatRole,
@@ -3757,7 +3934,7 @@ class TsExpr {
 		var parts:Array<String> = ['kind: "' + ctorName + '" as const'];
 		var i = 0;
 		while (i < args.length && i < ctor.args.length) {
-			parts.push(ctor.args[i].name + ": " + maybeAssertNonNull(args[i], expr(args[i]), ctor.args[i].ty));
+			parts.push(TsDecl.escapeEnumFieldName(ctor.args[i].name) + ": " + maybeAssertNonNull(args[i], expr(args[i]), ctor.args[i].ty));
 			i = i + 1;
 		}
 		return "{ " + parts.join(", ") + " }";
@@ -3993,7 +4170,7 @@ class TsExpr {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < c.args.length) {
-			parts.push("String(" + text + "." + c.args[i].name + ")");
+			parts.push("String(" + text + "." + TsDecl.escapeEnumFieldName(c.args[i].name) + ")");
 			i = i + 1;
 		}
 		return "(" + quoteString(c.name + "(") + " + " + parts.join(' + ", " + ') + ' + ")")';
@@ -4153,8 +4330,7 @@ class TsExpr {
 	}
 
 	function emitFsCall(methodName:String, args:Array<IrExpr>, retTy:IrType):Null<String> {
-		// brbr.host.HostIo (compiled under boring_selfhost) expects raw string/void std.Fs calls.
-		var wantsResult = currentModule != "brbr.host.HostIo" && !ctx.defined("boring_selfhost") && isStdResultType(retTy);
+		var wantsResult = isStdResultType(retTy);
 		return switch (methodName) {
 			case "readBytes" if (args.length == 1):
 				var helper = imports.fsHelper("readBytes", 'function fsReadBytes(p: string): Uint8Array { return new Uint8Array(fs.readFileSync(p)); }');
@@ -4778,9 +4954,82 @@ class TsExpr {
 		};
 	}
 
+	static function syntheticFsErrorEnum():IrEnumDecl {
+		var sp:bir.IrAst.IrSpan = {fileIdx: 0, start: 0, end: 0, line: 0, col: 0};
+		function mkArg(id:Int, name:String):IrVar {
+			return {
+				id: id,
+				name: name,
+				ty: TString,
+				isMutable: false,
+				isCaptured: false,
+				isInout: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp
+			};
+		}
+		var selfTy = TEnum("std.FsError", []);
+		function detailCtor(name:String, idx:Int):IrEnumCtor {
+			return {
+				name: name,
+				index: idx,
+				args: [
+					mkArg(0, "operation"),
+					mkArg(1, "path"),
+					mkArg(2, "nativeDetail")
+				],
+				ty: selfTy,
+				declOrder: idx,
+				span: sp
+			};
+		}
+		return {
+			typeId: -1,
+			fullName: "std.FsError",
+			pack: ["std"],
+			name: "FsError",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				detailCtor("NotFound", 0),
+				detailCtor("PermissionDenied", 1),
+				detailCtor("NotDirectory", 2),
+				detailCtor("AlreadyExists", 3),
+				detailCtor("InvalidInput", 4),
+				detailCtor("IsDirectory", 5),
+				{
+					name: "Unavailable",
+					index: 6,
+					args: [
+						mkArg(0, "operation"),
+						mkArg(1, "path")
+					],
+					ty: selfTy,
+					declOrder: 6,
+					span: sp
+				},
+				detailCtor("Other", 7)
+			],
+			declOrder: 0,
+			span: sp
+		};
+	}
+
 	function enumDeclOfType(ty:IrType):Null<IrEnumDecl> {
 		return switch (IrQueries.follow(ty, view.symtab)) {
-			case TEnum(fullName, _): view.getEnum(fullName);
+			case TEnum(fullName, _):
+				var found = view.getEnum(fullName);
+				if (found == null && (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "FsError")) {
+					syntheticFsErrorEnum();
+				} else {
+					found;
+				}
+			case TTypedef(_, fullName, _, _) if (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "__extern__.FsError" || fullName == "FsError"):
+				syntheticFsErrorEnum();
 			case TNull(inner): enumDeclOfType(inner);
 			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
 				enumDeclOfType(params[0]);
@@ -4803,7 +5052,7 @@ class TsExpr {
 		if (en != null) {
 			var ctor = findEnumCtor(en, ctorName);
 			if (ctor != null && index >= 0 && index < ctor.args.length) {
-				return ctor.args[index].name;
+				return TsDecl.escapeEnumFieldName(ctor.args[index].name);
 			}
 		}
 		return "arg" + Std.string(index);

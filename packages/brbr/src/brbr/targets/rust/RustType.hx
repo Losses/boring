@@ -22,6 +22,11 @@ typedef BoolCacheEntry = {
 	value:Bool
 }
 
+typedef TypeParamBinding = {
+	name:String,
+	ty:IrType
+}
+
 typedef ExceptionPayloadEntry = {
 	classKey:String,
 	payloadModule:String,
@@ -187,19 +192,123 @@ class RustType {
 		return found;
 	}
 
+	function typeKey(t:IrType):String {
+		return switch (t) {
+			case TNull(inner): "N(" + typeKey(inner) + ")";
+			case TAbstract(fullName, params, _):
+				params.length > 0 ? "A:" + fullName + "<" + typeKeyList(params) + ">" : "A:" + fullName;
+			case TEnum(fullName, params):
+				params.length > 0 ? "E:" + fullName + "<" + typeKeyList(params) + ">" : "E:" + fullName;
+			case TClass(fullName, params):
+				params.length > 0 ? "C:" + fullName + "<" + typeKeyList(params) + ">" : "C:" + fullName;
+			case TTypedef(_, fullName, params, _):
+				params.length > 0 ? "T:" + fullName + "<" + typeKeyList(params) + ">" : "T:" + fullName;
+			case TParam(info):
+				"P:" + info.name;
+			case TInt(bits): "I:" + Std.string(bits);
+			case TFloat(_): "F";
+			case TBool: "B";
+			case TString: "S";
+			case TVoid: "V";
+			case TAnon(id, _): "An:" + Std.string(id);
+			case TInterface(fullName, params):
+				params.length > 0 ? "If:" + fullName + "<" + typeKeyList(params) + ">" : "If:" + fullName;
+			case TFn(_, _): "Fn";
+			case TTypeRef(target): "TR:" + typeKey(target);
+			case TError: "Err";
+		};
+	}
+
+	function typeKeyList(params:Array<IrType>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			parts.push(typeKey(params[i]));
+			i = i + 1;
+		}
+		return parts.join(",");
+	}
+
+	function lookupTypeParamBinding(env:Array<TypeParamBinding>, name:String):Null<IrType> {
+		var i = env.length - 1;
+		while (i >= 0) {
+			if (env[i].name == name) {
+				return env[i].ty;
+			}
+			i = i - 1;
+		}
+		return null;
+	}
+
+	function substituteTypeParams(t:IrType, env:Array<TypeParamBinding>):IrType {
+		if (env.length == 0) {
+			return t;
+		}
+		return switch (t) {
+			case TParam(info):
+				var bound = lookupTypeParamBinding(env, info.name);
+				bound != null ? bound : t;
+			case TNull(inner):
+				TNull(substituteTypeParams(inner, env));
+			case TAbstract(fullName, params, underlying):
+				TAbstract(fullName, substituteTypeParamList(params, env), underlying);
+			case TEnum(fullName, params):
+				TEnum(fullName, substituteTypeParamList(params, env));
+			case TClass(fullName, params):
+				TClass(fullName, substituteTypeParamList(params, env));
+			case TTypedef(id, fullName, params, target):
+				TTypedef(id, fullName, substituteTypeParamList(params, env), target);
+			case TAnon(id, fields):
+				var subFields:Array<bir.IrTypes.IrAnonField> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					subFields.push({name: f.name, ty: substituteTypeParams(f.ty, env), isOptional: f.isOptional, isFinal: f.isFinal});
+					fi = fi + 1;
+				}
+				TAnon(id, subFields);
+			case _:
+				t;
+		};
+	}
+
+	function substituteTypeParamList(params:Array<IrType>, env:Array<TypeParamBinding>):Array<IrType> {
+		var out:Array<IrType> = [];
+		var i = 0;
+		while (i < params.length) {
+			out.push(substituteTypeParams(params[i], env));
+			i = i + 1;
+		}
+		return out;
+	}
+
+	function buildTypeParamEnv(typeParams:Array<bir.IrTypes.IrTypeParamInfo>, args:Array<IrType>, outerEnv:Array<TypeParamBinding>):Array<TypeParamBinding> {
+		var next:Array<TypeParamBinding> = [];
+		var i = 0;
+		while (i < typeParams.length && i < args.length) {
+			next.push({name: typeParams[i].name, ty: substituteTypeParams(args[i], outerEnv)});
+			i = i + 1;
+		}
+		return next;
+	}
+
 	public function typeReachesEnumDirectly(root:IrEnumDecl, t:IrType, visiting:Array<String>, depth:Int = 0):Bool {
+		return typeReachesEnumDirectlyEnv(root, t, visiting, depth, []);
+	}
+
+	function typeReachesEnumDirectlyEnv(root:IrEnumDecl, t:IrType, visiting:Array<String>, depth:Int, env:Array<TypeParamBinding>):Bool {
 		if (depth > 16) {
 			return false;
 		}
 		var topCacheKey:Null<String> = null;
-		if (depth == 0) {
+		if (depth == 0 && env.length == 0) {
 			switch (t) {
-				case TTypedef(_, fullName, _, _):
-					topCacheKey = root.fullName + "|T:" + fullName;
-				case TEnum(fullName, _):
-					topCacheKey = root.fullName + "|E:" + fullName;
-				case TClass(fullName, _):
-					topCacheKey = root.fullName + "|C:" + fullName;
+				case TTypedef(_, fullName, params, _):
+					topCacheKey = root.fullName + "|T:" + fullName + (params.length > 0 ? "<" + typeKeyList(params) + ">" : "");
+				case TEnum(fullName, params):
+					topCacheKey = root.fullName + "|E:" + fullName + (params.length > 0 ? "<" + typeKeyList(params) + ">" : "");
+				case TClass(fullName, params):
+					topCacheKey = root.fullName + "|C:" + fullName + (params.length > 0 ? "<" + typeKeyList(params) + ">" : "");
 				case _:
 			}
 			if (topCacheKey != null) {
@@ -209,53 +318,74 @@ class RustType {
 				}
 			}
 		}
-		var result = typeReachesEnumDirectlyImpl(root, t, visiting, depth);
+		var result = typeReachesEnumDirectlyImpl(root, t, visiting, depth, env);
 		if (topCacheKey != null) {
 			setBoolCache(directEnumReachCache, topCacheKey, result);
 		}
 		return result;
 	}
 
-	function typeReachesEnumDirectlyImpl(root:IrEnumDecl, t:IrType, visiting:Array<String>, depth:Int):Bool {
+	function typeReachesEnumDirectlyImpl(root:IrEnumDecl, t:IrType, visiting:Array<String>, depth:Int, env:Array<TypeParamBinding>):Bool {
 		if (depth > 16) {
 			return false;
 		}
 		var cur = t;
+		var curEnv = env;
 		while (true) {
 			switch (cur) {
-				case TTypedef(_, fullName, _, target):
-					var tkey = "T:" + fullName;
+				case TTypedef(_, fullName, params, target):
+					var subParams = substituteTypeParamList(params, curEnv);
+					var tkey = "T:" + fullName + (subParams.length > 0 ? "<" + typeKeyList(subParams) + ">" : "");
 					if (visiting.indexOf(tkey) >= 0) {
 						return false;
 					}
 					visiting.push(tkey);
+					var td = view.getTypedef(fullName);
+					if (td != null && td.typeParams.length > 0 && subParams.length == td.typeParams.length) {
+						curEnv = buildTypeParamEnv(td.typeParams, subParams, []);
+					}
 					cur = target;
 				case _:
 					break;
 			}
 		}
 		return switch (IrQueries.follow(cur, view.symtab)) {
+			case TParam(info):
+				var bound = lookupTypeParamBinding(curEnv, info.name);
+				if (bound == null) {
+					return false;
+				}
+				var pkey = "P:" + info.name + "=" + typeKey(bound);
+				if (visiting.indexOf(pkey) >= 0) {
+					return false;
+				}
+				visiting.push(pkey);
+				typeReachesEnumDirectlyEnv(root, bound, visiting, depth + 1, []);
 			case TNull(inner):
-				typeReachesEnumDirectly(root, inner, visiting, depth + 1);
+				typeReachesEnumDirectlyEnv(root, inner, visiting, depth + 1, curEnv);
 			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
-				typeReachesEnumDirectly(root, params[0], visiting, depth + 1);
-			case TEnum(fullName, _):
+				typeReachesEnumDirectlyEnv(root, params[0], visiting, depth + 1, curEnv);
+			case TEnum(fullName, params):
 				if (fullName == root.fullName) {
 					return true;
 				}
-				var key = "E:" + fullName;
+				var subParams = substituteTypeParamList(params, curEnv);
+				var key = "E:" + fullName + (subParams.length > 0 ? "<" + typeKeyList(subParams) + ">" : "");
 				if (visiting.indexOf(key) >= 0) {
 					return false;
 				}
 				visiting.push(key);
 				final target = view.getEnum(fullName);
 				if (target != null) {
+					var nextEnv = (target.typeParams.length > 0 && subParams.length == target.typeParams.length)
+						? buildTypeParamEnv(target.typeParams, subParams, [])
+						: curEnv;
 					var ci = 0;
 					while (ci < target.ctors.length) {
 						var ctor = target.ctors[ci];
 						var ai = 0;
 						while (ai < ctor.args.length) {
-							if (typeReachesEnumDirectly(root, ctor.args[ai].ty, visiting, depth + 1)) {
+							if (typeReachesEnumDirectlyEnv(root, ctor.args[ai].ty, visiting, depth + 1, nextEnv)) {
 								return true;
 							}
 							ai = ai + 1;
@@ -264,7 +394,7 @@ class RustType {
 					}
 				}
 				false;
-			case TClass(fullName, _):
+			case TClass(fullName, params):
 				if (fullName == "Array"
 					|| fullName == "String"
 					|| fullName == "StringBuf"
@@ -284,17 +414,21 @@ class RustType {
 					|| IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)) {
 					return false;
 				}
-				var key = "C:" + fullName;
+				var subParams = substituteTypeParamList(params, curEnv);
+				var key = "C:" + fullName + (subParams.length > 0 ? "<" + typeKeyList(subParams) + ">" : "");
 				if (visiting.indexOf(key) >= 0) {
 					return false;
 				}
 				visiting.push(key);
+				var nextEnv = (cls.typeParams.length > 0 && subParams.length == cls.typeParams.length)
+					? buildTypeParamEnv(cls.typeParams, subParams, [])
+					: curEnv;
 				var fi = 0;
 				while (fi < cls.fields.length) {
 					var f = cls.fields[fi];
 					switch (f.kind) {
 						case IFKVar(_, _):
-							if (typeReachesEnumDirectly(root, f.ty, visiting, depth + 1)) {
+							if (typeReachesEnumDirectlyEnv(root, f.ty, visiting, depth + 1, nextEnv)) {
 								return true;
 							}
 						case IFKMethod(_):
@@ -308,7 +442,7 @@ class RustType {
 				}
 				var fi = 0;
 				while (fi < fields.length) {
-					if (typeReachesEnumDirectly(root, fields[fi].ty, visiting, depth + 1)) {
+					if (typeReachesEnumDirectlyEnv(root, fields[fi].ty, visiting, depth + 1, curEnv)) {
 						return true;
 					}
 					fi = fi + 1;
@@ -328,7 +462,7 @@ class RustType {
 			case _:
 				switch (IrQueries.follow(t, view.symtab)) {
 					case TEnum(fullName, _) if (fullName == root.fullName):
-						"std::rc::Rc<" + shortNameOf(root.fullName) + ">";
+						"std::rc::Rc<" + of(t) + ">";
 					case TEnum(_, _) if (typeReachesEnumDirectly(root, t, [])):
 						"std::rc::Rc<" + of(t) + ">";
 					case TClass(fullName, params) if (fullName == "Array" && params.length == 1):
@@ -472,7 +606,13 @@ class RustType {
 					imports.requireType(modName, shortName);
 					shortName;
 				} else {
-					fail(t);
+					var shortName = shortNameOf(fullName);
+					imports.requireType(modName, shortName);
+					var pStrs:Array<String> = [];
+					for (p in params) {
+						pStrs.push(of(p));
+					}
+					shortName + "<" + pStrs.join(", ") + ">";
 				}
 			case TEnum(fullName, params):
 				if (isStdResultEnum(fullName) && params.length == 2) {

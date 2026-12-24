@@ -11,6 +11,139 @@ import bir.IrTypes.BirResult;
  * builds route through `std.Fs`.
  */
 class HostIo {
+	public static function forEachLine(path:String, onLine:String->BirResult<Bool, String>):BirResult<Bool, String> {
+		#if (haxe && !boring_selfhost)
+		#if sys
+		if (!sys.FileSystem.exists(path)) {
+			return Err("file not found: " + path);
+		}
+		var fin:Null<sys.io.FileInput> = null;
+		return try {
+			fin = sys.io.File.read(path, false);
+			var errMsg:Null<String> = null;
+			try {
+				while (true) {
+					var line = fin.readLine();
+					switch (onLine(line)) {
+						case Err(msg):
+							errMsg = msg;
+							break;
+						case Ok(_):
+					}
+				}
+			} catch (_:haxe.io.Eof) {
+				// Normal end of file.
+			}
+			fin.close();
+			fin = null;
+			if (errMsg != null) Err(errMsg) else Ok(true);
+		} catch (e:haxe.Exception) {
+			if (fin != null) {
+				try {
+					fin.close();
+				} catch (_:haxe.Exception) {}
+			}
+			Err("failed to read " + path + ": " + e.message);
+		};
+		#elseif js
+		if (!exists(path)) {
+			return Err("file not found: " + path);
+		}
+		return try {
+			var errMsg:Null<String> = js.Syntax.code("(function(p, cb) {
+				const fs = require('fs');
+				const fd = fs.openSync(p, 'r');
+				const chunkSize = 65536;
+				const buf = Buffer.allocUnsafe(chunkSize);
+				let pending = [];
+				let err = null;
+				try {
+					while (true) {
+						const bytesRead = fs.readSync(fd, buf, 0, chunkSize, null);
+						if (bytesRead === 0) break;
+						let start = 0;
+						while (start < bytesRead) {
+							const nl = buf.indexOf(10, start);
+							if (nl === -1 || nl >= bytesRead) {
+								const tail = Buffer.allocUnsafe(bytesRead - start);
+								buf.copy(tail, 0, start, bytesRead);
+								pending.push(tail);
+								break;
+							}
+							let line;
+							if (pending.length === 0) {
+								line = buf.toString('utf8', start, nl);
+							} else {
+								if (nl > start) {
+									const part = Buffer.allocUnsafe(nl - start);
+									buf.copy(part, 0, start, nl);
+									pending.push(part);
+								}
+								line = Buffer.concat(pending).toString('utf8');
+								pending = [];
+							}
+							const r = cb(line);
+							if (r && r._hx_index === 1) {
+								err = r.error;
+								break;
+							}
+							start = nl + 1;
+						}
+						if (err !== null) break;
+					}
+					if (err === null && pending.length > 0) {
+						const line = Buffer.concat(pending).toString('utf8');
+						pending = [];
+						const r = cb(line);
+						if (r && r._hx_index === 1) {
+							err = r.error;
+						}
+					}
+				} finally {
+					fs.closeSync(fd);
+				}
+				return err;
+			})({0}, {1})", path, onLine);
+			if (errMsg != null) Err(errMsg) else Ok(true);
+		} catch (e:haxe.Exception) {
+			Err("failed to read " + path + ": " + e.message);
+		};
+		#else
+		return Err("HostIo.forEachLine unavailable without sys target: " + path);
+		#end
+		#else
+		if (!std.Fs.exists(path)) {
+			return Err("file not found: " + path);
+		}
+		var content:String = "";
+		switch (std.Fs.readText(path)) {
+			case Ok(text):
+				content = text;
+			case Err(err):
+				return Err("failed to read " + path + ": " + formatFsError(err));
+		}
+		var start = 0;
+		var len = content.length;
+		while (start <= len) {
+			var nl = content.indexOf("\n", start);
+			var line:String;
+			if (nl < 0) {
+				line = content.substring(start, len);
+				start = len + 1;
+			} else {
+				line = content.substring(start, nl);
+				start = nl + 1;
+			}
+			switch (onLine(line)) {
+				case Err(msg):
+					return Err(msg);
+				case Ok(_):
+			}
+		}
+		return Ok(true);
+		#end
+	}
+
 	public static function readFile(path:String):BirResult<String, String> {
 		#if (haxe && !boring_selfhost)
 		#if sys
@@ -39,10 +172,11 @@ class HostIo {
 		if (!std.Fs.exists(path)) {
 			return Err("file not found: " + path);
 		}
-		return try {
-			Ok(std.Fs.readText(path));
-		} catch (e:haxe.Exception) {
-			Err("failed to read " + path + ": " + e.message);
+		return switch (std.Fs.readText(path)) {
+			case Ok(text):
+				Ok(text);
+			case Err(err):
+				Err("failed to read " + path + ": " + formatFsError(err));
 		};
 		#end
 	}
@@ -94,11 +228,11 @@ class HostIo {
 				case Ok(_):
 			}
 		}
-		return try {
-			std.Fs.writeText(path, content);
-			Ok(true);
-		} catch (e:haxe.Exception) {
-			Err("failed to write " + path + ": " + e.message);
+		return switch (std.Fs.writeText(path, content)) {
+			case Ok(_):
+				Ok(true);
+			case Err(err):
+				Err("failed to write " + path + ": " + formatFsError(err));
 		};
 		#end
 	}
@@ -137,14 +271,20 @@ class HostIo {
 		return Err("HostIo.createDirRecursive unavailable without sys target: " + path);
 		#end
 		#else
-		return try {
-			std.Fs.createDirectory(path);
-			Ok(true);
-		} catch (e:haxe.Exception) {
-			Err("failed to create directory " + path + ": " + e.message);
+		return switch (std.Fs.makeDirs(path)) {
+			case Ok(_):
+				Ok(true);
+			case Err(err):
+				Err("failed to create directory " + path + ": " + formatFsError(err));
 		};
 		#end
 	}
+
+	#if (!haxe || boring_selfhost)
+	static function formatFsError(err:std.FsError):String {
+		return Std.string(err);
+	}
+	#end
 
 	public static function args():Array<String> {
 		#if (haxe && !boring_selfhost)
