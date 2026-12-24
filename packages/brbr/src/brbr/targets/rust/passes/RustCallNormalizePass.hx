@@ -17,9 +17,11 @@ private typedef ParamSig = {
  *   3. Converts `Vec<T>` / `vec![...]` arguments passed to `Arc<[T]>` parameters (`E0308`).
  */
 class RustCallNormalizePass {
+	public static var threadLocalStatics:Map<String, Bool> = new Map();
 	static var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var structFields:Map<String, Map<String, TType<RustTyExt>>> = new Map();
+	static var mutSelfMethods:Map<String, Bool> = new Map();
 	static var currentStructName:Null<String> = null;
 	static var localTypes:Map<String, TType<RustTyExt>> = new Map();
 	static var narrowedLocals:Map<String, Bool> = new Map();
@@ -29,12 +31,27 @@ class RustCallNormalizePass {
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var staticSigs = new Map<String, Array<ParamSig>>();
 		var methodSigs = new Map<String, Array<ParamSig>>();
+		threadLocalStatics = new Map();
 		staticLazyConsts = new Map();
 		staticMutexConsts = new Map();
 		structFields = new Map();
+		mutSelfMethods = new Map();
 		for (f in prog.files) {
 			for (d in f.decls) {
 				collectDecl(d, staticSigs, methodSigs);
+			}
+		}
+		var nonSendStructs = computeNonSendStructs();
+		for (k in staticLazyConsts.keys()) {
+			var e = staticLazyConsts.get(k);
+			if (isTypeNonSend(e.ty, nonSendStructs)) {
+				threadLocalStatics.set(e.name, true);
+			}
+		}
+		for (k in staticMutexConsts.keys()) {
+			var e = staticMutexConsts.get(k);
+			if (isTypeNonSend(e.ty, nonSendStructs)) {
+				threadLocalStatics.set(e.name, true);
 			}
 		}
 		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -62,6 +79,18 @@ class RustCallNormalizePass {
 			accessGrants: prog.accessGrants,
 			externBindings: prog.externBindings
 		};
+	}
+
+	static function isMutSelfFunc(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		if (fn.params.length > 0 && fn.params[0].name == "self") {
+			var p = fn.params[0];
+			if (p.isMutable) return true;
+			if (p.ty != null) return switch (p.ty) {
+				case TTyExt(RTRef(true, _, _)): true;
+				case _: false;
+			};
+		}
+		return false;
 	}
 
 	static function sigOfParams(params:Array<TParam<RustTyExt>>):Array<ParamSig> {
@@ -93,6 +122,7 @@ class RustCallNormalizePass {
 				}
 				for (m in sdecl.methods) {
 					methodSigs.set(sdecl.name + "." + m.name, sigOfParams(m.params));
+					if (isMutSelfFunc(m)) mutSelfMethods.set(sdecl.name + "." + m.name, true);
 				}
 			case DEnum(edecl):
 				for (v in edecl.variants) {
@@ -112,6 +142,7 @@ class RustCallNormalizePass {
 						staticSigs.set(typeName + "::" + m.name, sigOfParams(m.params));
 					} else {
 						methodSigs.set(typeName + "." + m.name, sigOfParams(m.params));
+						if (isMutSelfFunc(m)) mutSelfMethods.set(typeName + "." + m.name, true);
 					}
 				}
 			case DExt(RDTraitImpl(traitName, typeName, _, methods)):
@@ -123,6 +154,10 @@ class RustCallNormalizePass {
 					} else {
 						methodSigs.set(typeName + "." + m.name, sig);
 						if (!methodSigs.exists(traitName + "." + m.name)) methodSigs.set(traitName + "." + m.name, sig);
+						if (isMutSelfFunc(m)) {
+							mutSelfMethods.set(typeName + "." + m.name, true);
+							mutSelfMethods.set(traitName + "." + m.name, true);
+						}
 					}
 				}
 			case DInterface(idecl):
@@ -131,6 +166,7 @@ class RustCallNormalizePass {
 					if (!methodSigs.exists(idecl.name + "." + m.name)) {
 						methodSigs.set(idecl.name + "." + m.name, sig);
 					}
+					if (isMutSelfFunc(m)) mutSelfMethods.set(idecl.name + "." + m.name, true);
 				}
 			case DExt(RDStaticLazyLock(name, ty, _, mode, _)) if (mode == RSMImmutableLazy):
 				staticLazyConsts.set(name.toUpperCase(), {name: name, ty: ty});
@@ -211,9 +247,60 @@ class RustCallNormalizePass {
 			case DExt(RDStaticLazyLock(name, ty, init, mode, htt)):
 				var ri = rewriteExpr(init, staticSigs, methodSigs);
 				if (ty != null) ri = coerceValueToTarget(ri, ty);
-				DExt(RDStaticLazyLock(name, ty, ri, mode, htt));
+				var effMode = threadLocalStatics.exists(name) ? RSMThreadAffine : mode;
+				DExt(RDStaticLazyLock(name, ty, ri, effMode, htt));
 			case _:
 				d;
+		};
+	}
+
+	static function computeNonSendStructs():Map<String, Bool> {
+		var nonSend = new Map<String, Bool>();
+		var changed = true;
+		var guard = 0;
+		while (changed && guard < 16) {
+			changed = false;
+			guard++;
+			for (structName in structFields.keys()) {
+				if (nonSend.exists(structName)) continue;
+				var fMap = structFields.get(structName);
+				for (fname in fMap.keys()) {
+					if (isTypeNonSend(fMap.get(fname), nonSend)) {
+						nonSend.set(structName, true);
+						changed = true;
+						break;
+					}
+				}
+			}
+		}
+		return nonSend;
+	}
+
+	static function isTypeNonSend(ty:Null<TType<RustTyExt>>, nonSendStructs:Map<String, Bool>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRcRefCell(_)): true;
+			case TTyExt(RTRef(_, _, inner)) | TTyExt(RTBox(inner)) | TTyExt(RTSlice(_, inner)) | TTyExt(RTArcMutex(inner)):
+				isTypeNonSend(inner, nonSendStructs);
+			case TTyExt(RTNamedWithLifetime(name, _, args)):
+				if (nonSendStructs.exists(name) || name.indexOf("SortedMapTable") >= 0 || name.indexOf("SortedSetTable") >= 0 || name.indexOf("dyn ") >= 0) return true;
+				for (a in args) if (isTypeNonSend(a, nonSendStructs)) return true;
+				false;
+			case TTyNullable(inner) | TTyArray(inner, _):
+				isTypeNonSend(inner, nonSendStructs);
+			case TTyResult(ok, err):
+				isTypeNonSend(ok, nonSendStructs) || isTypeNonSend(err, nonSendStructs);
+			case TTyTuple(elems):
+				for (el in elems) if (isTypeNonSend(el, nonSendStructs)) return true;
+				false;
+			case TTyFn(_, _):
+				true;
+			case TTyNamed(_, name, args):
+				if (nonSendStructs.exists(name) || name.indexOf("SortedMapTable") >= 0 || name.indexOf("SortedSetTable") >= 0 || name.indexOf("dyn ") >= 0 || name.indexOf("Rc<") >= 0 || name.indexOf("RefCell<") >= 0) return true;
+				for (a in args) if (isTypeNonSend(a, nonSendStructs)) return true;
+				false;
+			case _:
+				false;
 		};
 	}
 
@@ -1189,6 +1276,15 @@ class RustCallNormalizePass {
 						var rt = coerceValueToTarget(t, targetTy);
 						var rf = coerceValueToTarget(f, targetTy);
 						return (rt != t || rf != f) ? CoreAst.mkExpr(EExt(REIfExpr(c, rt, rf)), targetTy, a.span) : a;
+					case EExt(REMatchArm(subj, arms)):
+						var changed = false;
+						var rArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (arm in arms) {
+							var rv = isDivergingExpr(arm.value) ? arm.value : coerceValueToTarget(arm.value, targetTy);
+							if (rv != arm.value) changed = true;
+							rArms.push({pat: arm.pat, guard: arm.guard, value: rv});
+						}
+						return changed ? CoreAst.mkExpr(EExt(REMatchArm(subj, rArms)), targetTy, a.span) : a;
 					case _:
 				}
 				var elemIsOpt = switch (elemTy) { case TTyNullable(_): true; case _: false; };
@@ -1369,7 +1465,7 @@ class RustCallNormalizePass {
 							switch (a.kind) {
 								case ECall(TCTFreeFunc("Some", _), [sa]):
 									var sc = coerceValueToTarget(sa, optInner);
-									sc != sa ? CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [sc]), targetTy, a.span) : a;
+									isAlreadyOptionExpr(sc) ? sc : (sc != sa ? CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [sc]), targetTy, a.span) : a);
 								case _:
 									var arcElemTy:Null<TType<RustTyExt>> = switch (optInner) {
 										case TTyArray(ie, true):
@@ -1523,9 +1619,19 @@ class RustCallNormalizePass {
 					};
 					if (u.isRef && !alreadyRef && !isNullish) {
 						a = CoreAst.mkExpr(EExt(RERef(u.isMut, coerced)), ps.ty, a.span);
-					} else if (!u.isRef && alreadyRef && switch (u.inner) { case TTyScalar(TSString): true; case _: false; }) {
+					} else if (!u.isRef && alreadyRef) {
 						var refInner = switch (coerced.kind) { case EExt(RERef(_, inner)): inner; case _: coerced; };
-						a = CoreAst.mkExpr(EExt(REClone(refInner)), u.inner, a.span);
+						var isCopyScalar = switch (u.inner) {
+							case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar) | TTyFloat(_, _): true;
+							case _: false;
+						};
+						if (isCopyScalar) {
+							a = refInner;
+						} else if (switch (u.inner) { case TTyScalar(TSString) | TTyNamed(_, _, _): true; case _: false; }) {
+							a = CoreAst.mkExpr(EExt(REClone(refInner)), u.inner, a.span);
+						} else if (coerced != a) {
+							a = coerced;
+						}
 					} else if (coerced != a) {
 						a = u.isRef ? CoreAst.mkExpr(EExt(RERef(u.isMut, coerced)), ps.ty, a.span) : coerced;
 					}
@@ -1606,7 +1712,9 @@ class RustCallNormalizePass {
 					entry = staticLazyConsts.get(modName.toUpperCase() + "_IMPL__" + ident.toUpperCase());
 				}
 				if (entry != null) {
-					EExt(REClone(CoreAst.mkExpr(EIdent(entry.name), entry.ty, sp)));
+					threadLocalStatics.exists(entry.name)
+						? EExt(REStaticMutexGet(entry.name))
+						: EExt(REClone(CoreAst.mkExpr(EIdent(entry.name), entry.ty, sp)));
 				} else {
 					var mEntry = staticMutexConsts.get(modName.toUpperCase() + "_" + ident.toUpperCase());
 					if (mEntry == null) {
@@ -1615,7 +1723,14 @@ class RustCallNormalizePass {
 					if (mEntry != null) {
 						EExt(REStaticMutexGet(mEntry.name));
 					} else {
-						e.kind;
+						var snakeIdent = RustImports.toSnakeCase(ident);
+						if (snakeIdent != ident && staticSigs.exists(modName + "::" + snakeIdent)) {
+							EExt(RERcRefCellNew(CoreAst.mkExpr(EQualifiedIdent(modName, snakeIdent), e.ty, sp)));
+						} else if (staticSigs.exists(modName + "::" + ident)) {
+							EExt(RERcRefCellNew(CoreAst.mkExpr(EQualifiedIdent(modName, ident), e.ty, sp)));
+						} else {
+							e.kind;
+						}
 					}
 				}
 			case ECall(target, args):
@@ -1658,6 +1773,28 @@ class RustCallNormalizePass {
 									case _:
 								}
 							}
+						}
+						switch (rRecv.kind) {
+							case EExt(REBorrowCall(inner, false)):
+								var innerTy = effectiveTypeOfExpr(inner);
+								var tn:Null<String> = innerTy == null ? null : switch (unwrapRefType(innerTy).inner) {
+									case TTyExt(RTRcRefCell(rcIn)):
+										switch (rcIn) {
+											case TTyNamed(_, n, _): n;
+											case _: null;
+										}
+									case TTyNamed(_, n, _): n;
+									case _: null;
+								};
+								if (tn != null) {
+									var cleanTn = StringTools.startsWith(tn, "dyn ") ? tn.substr(4) : tn;
+									var dot = cleanTn.lastIndexOf("::");
+									var shortTn = dot >= 0 ? cleanTn.substr(dot + 2) : cleanTn;
+									if (mutSelfMethods.exists(shortTn + "." + name) || mutSelfMethods.exists(cleanTn + "." + name)) {
+										rRecv = CoreAst.mkExpr(EExt(REBorrowCall(inner, true)), rRecv.ty, rRecv.span);
+									}
+								}
+							case _:
 						}
 						TCTMethod(rRecv, name);
 					case TCTClosure(c): TCTClosure(rewriteExpr(c, staticSigs, methodSigs));
@@ -2009,9 +2146,33 @@ class RustCallNormalizePass {
 						rl = CoreAst.mkExpr(EExt(RERef(false, rl)), rTy, rl.span);
 					}
 				}
+				if (op == TBBoolAnd || op == TBBoolOr) {
+					var lTyB = effectiveTypeOfExpr(rl);
+					if (lTyB != null && !isNarrowedIdent(rl)) {
+						switch (unwrapRefType(lTyB).inner) {
+							case TTyNullable(TTyScalar(TSBool)): rl = unwrapOptionExpr(rl, TTyScalar(TSBool), rl.span);
+							case _:
+						}
+					}
+					var rTyB = effectiveTypeOfExpr(rr);
+					if (rTyB != null && !isNarrowedIdent(rr)) {
+						switch (unwrapRefType(rTyB).inner) {
+							case TTyNullable(TTyScalar(TSBool)): rr = unwrapOptionExpr(rr, TTyScalar(TSBool), rr.span);
+							case _:
+						}
+					}
+				}
 				EBinary(op, rl, rr);
 			case EUnary(op, x):
-				EUnary(op, rewriteExpr(x, staticSigs, methodSigs));
+				var rx = rewriteExpr(x, staticSigs, methodSigs);
+				if (op == TUNot && !isNarrowedIdent(rx)) {
+					var xTyB = effectiveTypeOfExpr(rx);
+					if (xTyB != null) switch (unwrapRefType(xTyB).inner) {
+						case TTyNullable(TTyScalar(TSBool)): rx = unwrapOptionExpr(rx, TTyScalar(TSBool), rx.span);
+						case _:
+					}
+				}
+				EUnary(op, rx);
 			case ECast(x, ty, k):
 				ECast(rewriteExpr(x, staticSigs, methodSigs), ty, k);
 			case ECond(c, t, f):
@@ -2061,7 +2222,9 @@ class RustCallNormalizePass {
 						var lKey = clsName.toUpperCase() + "_" + n.toUpperCase();
 						var lEntry = staticLazyConsts.get(lKey);
 						if (lEntry != null) {
-							EExt(REClone(CoreAst.mkExpr(EIdent(lEntry.name), lEntry.ty, sp)));
+							threadLocalStatics.exists(lEntry.name)
+								? EExt(REStaticMutexGet(lEntry.name))
+								: EExt(REClone(CoreAst.mkExpr(EIdent(lEntry.name), lEntry.ty, sp)));
 						} else {
 							var mEntry = staticMutexConsts.get(lKey);
 							if (mEntry != null) {
@@ -2077,7 +2240,16 @@ class RustCallNormalizePass {
 					EField(rr, n);
 				}
 			case EIndex(r, i):
-				EIndex(rewriteExpr(r, staticSigs, methodSigs), rewriteExpr(i, staticSigs, methodSigs));
+				var rr = rewriteExpr(r, staticSigs, methodSigs);
+				var ri = rewriteExpr(i, staticSigs, methodSigs);
+				if (!isNarrowedIdent(rr)) {
+					var rIdxTy = effectiveTypeOfExpr(rr);
+					if (rIdxTy != null) switch (unwrapRefType(rIdxTy).inner) {
+						case TTyNullable(optIn): rr = unwrapOptionExpr(rr, optIn, rr.span);
+						case _:
+					}
+				}
+				EIndex(rr, ri);
 			case EArrayLit(elems):
 				var re:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (el in elems) re.push(rewriteExpr(el, staticSigs, methodSigs));

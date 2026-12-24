@@ -415,6 +415,18 @@ class RustAutoClonePass {
 		return out;
 	}
 
+	static function isAlwaysCloneOnMoveTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRcRefCell(_)): true;
+			case TTyNullable(TTyExt(RTRcRefCell(_))): true;
+			case TTyNullable(TTyArray(_, false)): true;
+			case TTyFn(_, _): true;
+			case TTyNullable(TTyFn(_, _)): true;
+			case _: false;
+		};
+	}
+
 	static function rewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		nonCopy:Map<String, Bool>,
@@ -459,11 +471,13 @@ class RustAutoClonePass {
 				var rC = rewriteExpr(c, nonCopy, live, false, inLoop);
 				CoreAst.mkExpr(ECond(rC, rT, rF), e.ty, e.span);
 			case EField(r, n):
-				CoreAst.mkExpr(EField(rewriteExpr(r, nonCopy, live, false, inLoop), n), e.ty, e.span);
+				var out = CoreAst.mkExpr(EField(rewriteExpr(r, nonCopy, live, false, inLoop), n), e.ty, e.span);
+				if (inMovePos && isAlwaysCloneOnMoveTy(e.ty)) CoreAst.mkExpr(EExt(REClone(out)), e.ty, e.span) else out;
 			case EIndex(r, i):
 				var ri = rewriteExpr(i, nonCopy, live, false, inLoop);
 				var rr = rewriteExpr(r, nonCopy, live, false, inLoop);
-				CoreAst.mkExpr(EIndex(rr, ri), e.ty, e.span);
+				var out = CoreAst.mkExpr(EIndex(rr, ri), e.ty, e.span);
+				if (inMovePos && isAlwaysCloneOnMoveTy(e.ty)) CoreAst.mkExpr(EExt(REClone(out)), e.ty, e.span) else out;
 			case EArrayLit(elems):
 				CoreAst.mkExpr(EArrayLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
 			case ETupleLit(elems):

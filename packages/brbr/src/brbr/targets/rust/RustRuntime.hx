@@ -1617,6 +1617,12 @@ impl UString {
         slice(s, from, to)
     }
 
+    pub fn from_code_point(code: i32) -> Result<String, UStringFault> {
+        let cu = u32::try_from(code).map_err(|_| "Invalid Unicode code point".to_string())?;
+        let ch = char::from_u32(cu).ok_or_else(|| "Invalid Unicode code point".to_string())?;
+        Ok(ch.to_string())
+    }
+
     pub fn at(s: &UStr, index: i32) -> i32 {
         if index < 0 {
             return 0;

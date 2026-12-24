@@ -468,8 +468,8 @@ class RustPrinterExpr {
 						var leftLooksOpt = leftStr.indexOf("Some(") >= 0 || leftStr.indexOf("None") >= 0;
 						var rightLooksOpt = rightStr.indexOf("Some(") >= 0 || rightStr.indexOf("None") >= 0;
 						if (!leftLooksOpt && !rightLooksOpt) {
-							leftStr = "(" + leftStr + ").as_str()";
-							rightStr = "(" + rightStr + ").as_str()";
+							leftStr = "(" + leftStr + ")" + (leftStr.indexOf("u_string::UString::slice(") >= 0 ? ".to_utf8_lossy().as_str()" : ".as_str()");
+							rightStr = "(" + rightStr + ")" + (rightStr.indexOf("u_string::UString::slice(") >= 0 ? ".to_utf8_lossy().as_str()" : ".as_str()");
 						}
 					}
 				}
@@ -747,7 +747,7 @@ class RustPrinterExpr {
 					else if ((arm.enumName == "Result" && arm.variantName == "Ok") || (arm.enumName == "Option" && arm.variantName == "Some")) hasOkOrSome = true;
 					else if ((arm.enumName == "Result" && arm.variantName == "Err") || (arm.enumName == "Option" && arm.variantName == "None")) hasErrOrNone = true;
 				}
-				if (!hasWildcard && hasOkOrSome && !hasErrOrNone) {
+				if (!hasWildcard && ((hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
 					parts.push("_ => {}");
 				}
 				var subjStr = printCondExpr(subject);
@@ -756,9 +756,13 @@ class RustPrinterExpr {
 				}
 				"match " + subjStr + " { " + parts.join(", ") + " }";
 			case REStaticMutexGet(name):
-				name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
+					? name + ".with(|__s| __s.borrow().clone())"
+					: name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
 			case REStaticMutexSet(name, value):
-				"{ let __v = " + printRootExpr(value) + "; *(" + name + ".lock().unwrap_or_else(|e| e.into_inner())) = __v; }";
+				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
+					? "{ let __v = " + printRootExpr(value) + "; " + name + ".with(|__s| *__s.borrow_mut() = __v); }"
+					: "{ let __v = " + printRootExpr(value) + "; *(" + name + ".lock().unwrap_or_else(|e| e.into_inner())) = __v; }";
 			case REBlockUnit(stmts):
 				printInlineBlock(stmts);
 		};

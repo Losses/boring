@@ -503,7 +503,7 @@ class RustPrinterDecl {
 					case RSMThreadAffine:
 						w.writeln("thread_local! {");
 						w.indent();
-						w.writeln("static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
+						w.writeln("pub static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
 						w.dedent();
 						w.writeln("}");
 					case RSMThreadSafeShared:

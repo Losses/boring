@@ -256,16 +256,17 @@ class RustPrinterStmt {
 					w.newline();
 				} else {
 					var hasOkOrSome = false;
-					var hasErrOrNoneOrWild = false;
+					var hasErrOrNone = false;
+					var hasWild = false;
 					for (arm in arms) {
 						switch (arm.pattern) {
-							case PWildcard | PBind(_, _): hasErrOrNoneOrWild = true;
+							case PWildcard | PBind(_, _): hasWild = true;
 							case PEnum(_, "Ok" | "Some", _): hasOkOrSome = true;
-							case PEnum(_, "Err" | "None", _): hasErrOrNoneOrWild = true;
+							case PEnum(_, "Err" | "None", _): hasErrOrNone = true;
 							case _:
 						}
 					}
-					if (hasOkOrSome && !hasErrOrNoneOrWild) {
+					if (!hasWild && ((hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
 						w.writeln("_ => {}");
 					}
 				}
