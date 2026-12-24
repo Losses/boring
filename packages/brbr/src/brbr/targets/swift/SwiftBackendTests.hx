@@ -35,8 +35,14 @@ import brbr.passes.CommonPasses;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline;
+import brbr.pipeline.SymbolOwnershipTable;
+import brbr.tast.CoreAst;
 import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayOptionality;
 import brbr.targets.swift.SwiftArrayBoundary.SwiftArrayPresenceFact;
+import brbr.targets.swift.ast.SwiftExt;
+import brbr.targets.swift.ast.SwiftPrinterDecl;
+import brbr.targets.swift.lower.SwiftAstPipeline;
+import brbr.targets.swift.passes.SwiftAstPasses;
 
 /**
  * Comprehensive unit and end-to-end test suite for the pure Boring Swift
@@ -101,6 +107,7 @@ class SwiftBackendTests {
 		testCollectionTypesConformToCustomStringConvertibleAndUtf16Join();
 		testExpectErrAndEqualsFloat();
 		testNarrowedResultOkReturn();
+		testSwiftAstPipeline();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1977,5 +1984,163 @@ class SwiftBackendTests {
 		assert(contains(code, "return maybe"), "narrowed Ok(maybe) returns shadowed maybe: " + code);
 		assert(!contains(code, "return maybe!"), "narrowed Ok(maybe) does not force-unwrap shadowed maybe: " + code);
 		assert(contains(code, "throw BoringThrownErr("), "Err returns throw BoringThrownErr: " + code);
+	}
+
+	static function testSwiftAstPipeline():Void {
+		// 1. SymbolOwnershipTable TTSwift extern-vs-extern shortName collision
+		var sot = new SymbolOwnershipTable();
+		assert(sot.registerExtern("extA.Logger", "Logger", "__extern__", "Logger"), "SOT register extA.Logger");
+		assert(sot.registerExtern("extB.Logger", "Logger", "__extern__", "Logger"), "SOT register extB.Logger");
+		switch (sot.shouldEmitExtern("extA.Logger", "Logger", TTSwift)) {
+			case EEDEmitQualified(qName, _):
+				assert(qName == "extA__Logger", "SOT Swift extern-vs-extern qualifies extA.Logger: " + qName);
+			case _:
+				assert(false, "SOT Swift extern-vs-extern must return EEDEmitQualified for extA.Logger");
+		}
+		switch (sot.shouldEmitExtern("extB.Logger", "Logger", TTSwift)) {
+			case EEDEmitQualified(qName, _):
+				assert(qName == "extB__Logger", "SOT Swift extern-vs-extern qualifies extB.Logger: " + qName);
+			case _:
+				assert(false, "SOT Swift extern-vs-extern must return EEDEmitQualified for extB.Logger");
+		}
+		switch (sot.shouldEmitExtern("extA.Logger", "Logger", TTRust)) {
+			case EEDEmit(sym):
+				assert(sym == "Logger", "SOT namespaced Rust ignores extern-vs-extern shortName collision");
+			case _:
+				assert(false, "SOT namespaced Rust must not qualify extA.Logger");
+		}
+
+		// 2. End-to-end BIR -> SwiftAstPipeline.emitModule
+		var exprTy = TEnum("demo.Expr", []);
+		var exprEnum:IrEnumDecl = {
+			typeId: 1001,
+			fullName: "demo.Expr",
+			pack: ["demo"],
+			name: "Expr",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Lit", index: 0, args: [mkVar(799, "v", TInt(32))], ty: exprTy, declOrder: 0, span: sp()},
+				{name: "Neg", index: 1, args: [mkVar(800, "inner", exprTy)], ty: exprTy, declOrder: 1, span: sp()}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+
+		var xField = mkField("x", TInt(32), IFKVar(true, false), false);
+		var yField = mkField("y", TInt(32), IFKVar(true, false), false);
+		var pointCls = mkClass("demo.Point", "Point", [xField, yField], []);
+		pointCls.typeId = 1002;
+		pointCls.metaFlags = DeclMetaFlags.VALUE_TYPE;
+
+		var immutVar = mkVar(801, "fixed", TInt(32), true);
+		var mutVar = mkVar(802, "total", TInt(32), true);
+		var itemsVar = mkVar(803, "items", TClass("Array", [TInt(32)]), true);
+		var argVar = mkVar(804, "v", TInt(32));
+		var lamBody = mkExpr(EBinOp(BOAdd, mkExpr(ELocal(argVar), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32));
+		var lamExpr = mkExpr(EFunction({
+			args: [argVar],
+			retTy: TInt(32),
+			body: lamBody,
+			span: sp()
+		}), TFn([{name: "v", ty: TInt(32), isOptional: false}], TInt(32)));
+		var fnVar = mkVar(805, "inc", TFn([{name: "v", ty: TInt(32), isOptional: false}], TInt(32)), true);
+
+		var computeBody = mkExpr(EBlock([
+			mkExpr(EVar(immutVar, mkExpr(EConst(ICInt(10)), TInt(32))), TVoid),
+			mkExpr(EVar(mutVar, mkExpr(EConst(ICInt(0)), TInt(32))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(mutVar), TInt(32)), mkExpr(EConst(ICInt(5)), TInt(32))), TInt(32)),
+			mkExpr(EVar(itemsVar, mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32))]), TClass("Array", [TInt(32)]))), TVoid),
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ELocal(itemsVar), TClass("Array", [TInt(32)])), "append", false), TFn([{name: "el", ty: TInt(32), isOptional: false}], TVoid)),
+				[mkExpr(EConst(ICInt(2)), TInt(32))]
+			), TVoid),
+			mkExpr(EVar(fnVar, lamExpr), TVoid),
+			mkExpr(EReturn(mkExpr(EBinOp(
+				BOAdd,
+				mkExpr(ELocal(immutVar), TInt(32)),
+				mkExpr(ECall(mkExpr(ELocal(fnVar), fnVar.ty), [mkExpr(ELocal(mutVar), TInt(32))]), TInt(32))
+			), TInt(32))), TVoid)
+		]), TVoid);
+
+		var computeMethod = mkField("compute", TFn([], TInt(32)), IFKMethod({
+			args: [],
+			retTy: TInt(32),
+			body: computeBody,
+			span: sp()
+		}), true);
+		var helperCls = mkClass("demo.Helper", "Helper", [], [computeMethod]);
+		helperCls.typeId = 1003;
+
+		var mod = mkMod("demo.PipelineDemo", [IDEnum(exprEnum), IDClass(pointCls), IDClass(helperCls)]);
+		var prog = mkProgram([mod]);
+		var view = new IrView(prog);
+
+		var emitted = SwiftAstPipeline.emitModule(mod, view);
+		assert(contains(emitted, "public indirect enum Expr"), "Pipeline emits indirect enum Expr: " + emitted);
+		assert(contains(emitted, "public struct Point"), "Pipeline emits @:valueType struct Point: " + emitted);
+		assert(contains(emitted, "public class Helper"), "Pipeline emits class Helper: " + emitted);
+		assert(contains(emitted, "let fixed: Int32 = 10"), "Pipeline infers let for immutable local: " + emitted);
+		assert(contains(emitted, "var total: Int32 = 0"), "Pipeline preserves var for reassigned local: " + emitted);
+		assert(contains(emitted, "var items: [Int32] = [1]"), "Pipeline preserves var for append-mutated local: " + emitted);
+		assert(contains(emitted, "{ (v: Int32) -> Int32 in"), "Pipeline parenthesizes typed closure params: " + emitted);
+
+		// Verify SwiftCompiler entrypoints match
+		var viaCompiler = SwiftCompiler.emitModuleViaTast(mod, view);
+		assert(viaCompiler == emitted, "SwiftCompiler.emitModuleViaTast matches SwiftAstPipeline.emitModule");
+		var progFiles = SwiftCompiler.emitProgramViaTast(prog, view);
+		assert(progFiles.length == 1 && progFiles[0].path == "demo/PipelineDemo.swift", "SwiftCompiler.emitProgramViaTast emits expected path");
+
+		// 3. Direct SwiftAstPasses checks: inout var preservation + double SEForceUnwrap collapse
+		var ioVar:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = CoreAst.mkExpr(EIdent("target"), CoreAst.int32Type(), CoreAst.emptySpan());
+		var ioStmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = SExpr(
+			CoreAst.mkExpr(
+				ECall(TCTFreeFunc("mutate", null), [CoreAst.mkExpr(EExt(SEInOut(ioVar)), CoreAst.int32Type(), CoreAst.emptySpan())]),
+				CoreAst.voidType(),
+				CoreAst.emptySpan()
+			),
+			CoreAst.emptySpan()
+		);
+		var ioLocal:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = SLocal(
+			"target",
+			CoreAst.int32Type(),
+			TMVar,
+			CoreAst.mkExpr(ELit(TLInt("7", 32, true)), CoreAst.int32Type(), CoreAst.emptySpan()),
+			CoreAst.emptySpan()
+		);
+		var optIdent:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = CoreAst.mkExpr(EIdent("maybe"), CoreAst.nullableType(CoreAst.int32Type()), CoreAst.emptySpan());
+		var doubleUnwrap = CoreAst.mkExpr(
+			EExt(SEForceUnwrap(CoreAst.mkExpr(EExt(SEForceUnwrap(optIdent)), CoreAst.int32Type(), CoreAst.emptySpan()))),
+			CoreAst.int32Type(),
+			CoreAst.emptySpan()
+		);
+		var passFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "demo.PassCheck",
+			outputPath: "demo/PassCheck.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "check",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "maybe", label: null, ty: CoreAst.nullableType(CoreAst.int32Type()), isMutable: false, isOptional: false, isInout: false, span: CoreAst.emptySpan()}],
+					retType: CoreAst.int32Type(),
+					body: [ioLocal, ioStmt, SReturn(doubleUnwrap, CoreAst.emptySpan())],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: CoreAst.emptySpan()
+				})
+			]
+		};
+		var passOut = SwiftPrinterDecl.printFile(SwiftAstPasses.runFile(passFile));
+		assert(contains(passOut, "var target: Int32 = 7"), "SwiftAstPasses preserves var for SEInOut: " + passOut);
+		assert(contains(passOut, "return maybe!") && !contains(passOut, "maybe!!"), "SwiftAstPasses collapses double SEForceUnwrap: " + passOut);
 	}
 }

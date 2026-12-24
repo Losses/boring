@@ -1,0 +1,648 @@
+package brbr.targets.swift.passes;
+
+import brbr.tast.CoreAst;
+import brbr.targets.swift.ast.SwiftExt;
+
+private typedef LocalBinding = {
+	name:String,
+	mutated:Bool
+}
+
+/**
+ * Swift-specific Target AST optimization passes:
+ * 1. Lexically scoped `let` inference (`TMVar` -> `TMLet`) for never-mutated initialized `SLocal` bindings,
+ *    accounting for `SAssign`, `SEInOut`, and mutating value-type methods while respecting lexical shadowing.
+ * 2. Redundant `SEForceUnwrap` collapse (`x!!` -> `x!`).
+ */
+class SwiftAstPasses {
+	public static function run(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var outFiles = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (file in prog.files) {
+			outFiles.push(runFile(file));
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	public static function runFile(
+		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var outDecls = new Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (decl in file.decls) {
+			outDecls.push(transformDecl(decl));
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: outDecls
+		};
+	}
+
+	public static function inferLetStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var scope = new Array<LocalBinding>();
+		return transformBlock(stmts, scope);
+	}
+
+	static function transformDecl(
+		decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return switch (decl) {
+			case DClass(structDecl):
+				DClass(transformStructDecl(structDecl));
+			case DInterface(iface):
+				var methods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (m in iface.methods) {
+					methods.push(transformFunc(m));
+				}
+				DInterface({
+					fullName: iface.fullName,
+					name: iface.name,
+					visibility: iface.visibility,
+					typeParams: iface.typeParams,
+					superInterfaces: iface.superInterfaces,
+					fields: iface.fields,
+					methods: methods,
+					span: iface.span
+				});
+			case DEnum(en):
+				DEnum(en);
+			case DFunc(fn):
+				DFunc(transformFunc(fn));
+			case DConst(field):
+				DConst(transformField(field));
+			case DTypeAlias(name, visibility, typeParams, target, span):
+				DTypeAlias(name, visibility, typeParams, target, span);
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var outHelpers = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (h in helpers) {
+					outHelpers.push(transformFunc(h));
+				}
+				var outStatics = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (sh in staticHelpers) {
+					outStatics.push(transformFunc(sh));
+				}
+				var outCases = new Array<TTestCase<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (tc in cases) {
+					outCases.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: inferLetStmts(tc.body),
+						span: tc.span
+					});
+				}
+				DTestSuite(name, outHelpers, outStatics, outCases, span);
+			case DExt(ext):
+				DExt(transformDeclExt(ext));
+		};
+	}
+
+	static function transformStructDecl(
+		decl:TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var outCtor = decl.ctor != null ? transformFunc(decl.ctor) : null;
+		var outFields = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (f in decl.fields) {
+			outFields.push(transformField(f));
+		}
+		var outMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (m in decl.methods) {
+			outMethods.push(transformFunc(m));
+		}
+		var outStatics = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in decl.statics) {
+			outStatics.push(transformField(s));
+		}
+		var outStaticMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (sm in decl.staticMethods) {
+			outStaticMethods.push(transformFunc(sm));
+		}
+		return {
+			fullName: decl.fullName,
+			name: decl.name,
+			visibility: decl.visibility,
+			isValueType: decl.isValueType,
+			isDataClass: decl.isDataClass,
+			isFinal: decl.isFinal,
+			typeParams: decl.typeParams,
+			superType: decl.superType,
+			interfaces: decl.interfaces,
+			ctor: outCtor,
+			fields: outFields,
+			methods: outMethods,
+			statics: outStatics,
+			staticMethods: outStaticMethods,
+			span: decl.span
+		};
+	}
+
+	static function transformDeclExt(ext:SwiftDeclExt):SwiftDeclExt {
+		return switch (ext) {
+			case SDAccessControl(level, inner):
+				SDAccessControl(level, transformDecl(inner));
+			case SDIndirectEnum(decl):
+				SDIndirectEnum(decl);
+			case SDExtensionDecl(targetType, protocols, whereClauses, methods):
+				var outMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (m in methods) {
+					outMethods.push(transformFunc(m));
+				}
+				SDExtensionDecl(targetType, protocols, whereClauses, outMethods);
+			case SDProtocolConformance(typeName, protocolName, methods):
+				var outMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (m in methods) {
+					outMethods.push(transformFunc(m));
+				}
+				SDProtocolConformance(typeName, protocolName, outMethods);
+			case SDThrowingFunc(fn, isRethrows, errorDomains):
+				SDThrowingFunc(transformFunc(fn), isRethrows, errorDomains);
+			case SDHostEdgeHelper(edgeKey, needsSystemPackage, needsFoundationEssentials):
+				SDHostEdgeHelper(edgeKey, needsSystemPackage, needsFoundationEssentials);
+		};
+	}
+
+	static function transformField(
+		field:TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var scope = new Array<LocalBinding>();
+		var outInit = field.init != null ? transformExpr(field.init, scope) : null;
+		return {
+			name: field.name,
+			ty: field.ty,
+			visibility: field.visibility,
+			mutability: field.mutability,
+			isStatic: field.isStatic,
+			init: outInit,
+			span: field.span
+		};
+	}
+
+	static function transformFunc(
+		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var outBody:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = null;
+		if (fn.body != null) {
+			var scope = new Array<LocalBinding>();
+			for (param in fn.params) {
+				scope.push({name: param.name, mutated: false});
+			}
+			outBody = transformBlock(fn.body, scope);
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: outBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function transformBlock(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		scope:Array<LocalBinding>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var savedLen = scope.length;
+		var transformed = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var localBindings = new Array<Null<LocalBinding>>();
+		for (stmt in stmts) {
+			var binding:Null<LocalBinding> = null;
+			var nextStmt = switch (stmt) {
+				case SLocal(name, ty, mutability, init, span):
+					var outInit = init != null ? transformExpr(init, scope) : null;
+					binding = {name: name, mutated: false};
+					scope.push(binding);
+					SLocal(name, ty, mutability, outInit, span);
+				case SAssign(target, op, value, span):
+					var outTarget = transformExpr(target, scope);
+					var outValue = transformExpr(value, scope);
+					markMutatedTarget(outTarget, scope);
+					SAssign(outTarget, op, outValue, span);
+				case SExpr(expr, span):
+					SExpr(transformExpr(expr, scope), span);
+				case SIf(cond, thenBranch, elseBranch, span):
+					var outCond = transformExpr(cond, scope);
+					var outThen = transformBlock(thenBranch, scope);
+					var outElse = elseBranch != null ? transformBlock(elseBranch, scope) : null;
+					SIf(outCond, outThen, outElse, span);
+				case SWhile(cond, body, span):
+					var outCond = transformExpr(cond, scope);
+					var outBody = transformBlock(body, scope);
+					SWhile(outCond, outBody, span);
+				case SDoWhile(body, cond, span):
+					var outBody = transformBlock(body, scope);
+					var outCond = transformExpr(cond, scope);
+					SDoWhile(outBody, outCond, span);
+				case SForIter(itemName, iter, body, span):
+					var outIter = transformExpr(iter, scope);
+					var loopSaved = scope.length;
+					scope.push({name: itemName, mutated: false});
+					var outBody = transformBlock(body, scope);
+					popScopeTo(scope, loopSaved);
+					SForIter(itemName, outIter, outBody, span);
+				case SForRange(itemName, start, end, inclusive, body, span):
+					var outStart = transformExpr(start, scope);
+					var outEnd = transformExpr(end, scope);
+					var loopSaved = scope.length;
+					scope.push({name: itemName, mutated: false});
+					var outBody = transformBlock(body, scope);
+					popScopeTo(scope, loopSaved);
+					SForRange(itemName, outStart, outEnd, inclusive, outBody, span);
+				case SSwitch(subject, arms, defaultArm, span):
+					var outSubject = transformExpr(subject, scope);
+					var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (arm in arms) {
+						var armSaved = scope.length;
+						var outPat = transformCorePattern(arm.pattern, scope);
+						var outGuard = arm.guard != null ? transformExpr(arm.guard, scope) : null;
+						var outArmBody = transformBlock(arm.body, scope);
+						popScopeTo(scope, armSaved);
+						outArms.push({
+							pattern: outPat,
+							guard: outGuard,
+							body: outArmBody
+						});
+					}
+					var outDefault = defaultArm != null ? transformBlock(defaultArm, scope) : null;
+					SSwitch(outSubject, outArms, outDefault, span);
+				case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+					var outTry = transformBlock(tryBody, scope);
+					var catchSaved = scope.length;
+					scope.push({name: errName, mutated: false});
+					var outCatch = transformBlock(catchBody, scope);
+					popScopeTo(scope, catchSaved);
+					var outFinally = finallyBody != null ? transformBlock(finallyBody, scope) : null;
+					STryCatch(outTry, errName, catchType, outCatch, outFinally, span);
+				case SReturn(value, span):
+					var outVal = value != null ? transformExpr(value, scope) : null;
+					SReturn(outVal, span);
+				case SThrow(value, span):
+					SThrow(transformExpr(value, scope), span);
+				case SBreak(span):
+					SBreak(span);
+				case SContinue(span):
+					SContinue(span);
+				case SBlock(innerStmts, span):
+					SBlock(transformBlock(innerStmts, scope), span);
+				case SComment(text):
+					SComment(text);
+				case SExt(ext):
+					SExt(transformStmtExt(ext, scope));
+			};
+			transformed.push(nextStmt);
+			localBindings.push(binding);
+		}
+		popScopeTo(scope, savedLen);
+		var result = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (i in 0...transformed.length) {
+			var stmt = transformed[i];
+			var binding = localBindings[i];
+			if (binding != null && !binding.mutated) {
+				switch (stmt) {
+					case SLocal(name, ty, mutability, init, span):
+						if (mutability == TMVar && init != null) {
+							stmt = SLocal(name, ty, TMLet, init, span);
+						}
+					case _:
+				}
+			}
+			result.push(stmt);
+		}
+		return result;
+	}
+
+	static function transformStmtExt(ext:SwiftStmtExt, scope:Array<LocalBinding>):SwiftStmtExt {
+		return switch (ext) {
+			case SSGuardLet(bindings, elseBody):
+				var outBindings = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (b in bindings) {
+					outBindings.push({
+						name: b.name,
+						value: transformExpr(b.value, scope)
+					});
+				}
+				var outElse = transformBlock(elseBody, scope);
+				for (b in outBindings) {
+					scope.push({name: b.name, mutated: false});
+				}
+				SSGuardLet(outBindings, outElse);
+			case SSIfLet(bindings, thenBody, elseBody):
+				var outBindings = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (b in bindings) {
+					outBindings.push({
+						name: b.name,
+						value: transformExpr(b.value, scope)
+					});
+				}
+				var thenSaved = scope.length;
+				for (b in outBindings) {
+					scope.push({name: b.name, mutated: false});
+				}
+				var outThen = transformBlock(thenBody, scope);
+				popScopeTo(scope, thenSaved);
+				var outElse = elseBody != null ? transformBlock(elseBody, scope) : null;
+				SSIfLet(outBindings, outThen, outElse);
+			case SSDoCatchTyped(doBody, clauses):
+				var outDo = transformBlock(doBody, scope);
+				var outClauses = new Array<SwiftCatchClause>();
+				for (clause in clauses) {
+					outClauses.push(switch (clause) {
+						case SCCWildcard(body):
+							SCCWildcard(transformBlock(body, scope));
+						case SCCBind(errName, body):
+							var saved = scope.length;
+							scope.push({name: errName, mutated: false});
+							var outBody = transformBlock(body, scope);
+							popScopeTo(scope, saved);
+							SCCBind(errName, outBody);
+						case SCCType(errName, errType, body):
+							var saved = scope.length;
+							scope.push({name: errName, mutated: false});
+							var outBody = transformBlock(body, scope);
+							popScopeTo(scope, saved);
+							SCCType(errName, errType, outBody);
+						case SCCEnum(enumName, caseName, bindings, body):
+							var saved = scope.length;
+							for (name in bindings) {
+								scope.push({name: name, mutated: false});
+							}
+							var outBody = transformBlock(body, scope);
+							popScopeTo(scope, saved);
+							SCCEnum(enumName, caseName, bindings, outBody);
+					});
+				}
+				SSDoCatchTyped(outDo, outClauses);
+			case SSDefer(body):
+				SSDefer(transformBlock(body, scope));
+		};
+	}
+
+	static function transformCorePattern(
+		pat:TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		scope:Array<LocalBinding>
+	):TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return switch (pat) {
+			case PWildcard:
+				PWildcard;
+			case PBind(name, isMutable):
+				scope.push({name: name, mutated: false});
+				PBind(name, isMutable);
+			case PLit(expr):
+				PLit(transformExpr(expr, scope));
+			case PEnum(enumName, variantName, args):
+				var outArgs = new Array<TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (arg in args) {
+					outArgs.push(transformCorePattern(arg, scope));
+				}
+				PEnum(enumName, variantName, outArgs);
+			case PRecord(fields):
+				var outFields = new Array<{name:String, pattern:TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (field in fields) {
+					outFields.push({
+						name: field.name,
+						pattern: transformCorePattern(field.pattern, scope)
+					});
+				}
+				PRecord(outFields);
+			case POr(patterns):
+				var outPatterns = new Array<TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (sub in patterns) {
+					outPatterns.push(transformCorePattern(sub, scope));
+				}
+				POr(outPatterns);
+		};
+	}
+
+	static function transformCallTarget(
+		target:TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		scope:Array<LocalBinding>
+	):TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return switch (target) {
+			case TCTFreeFunc(name, moduleName):
+				TCTFreeFunc(name, moduleName);
+			case TCTMethod(recv, name):
+				var outRecv = transformExpr(recv, scope);
+				if (isMutatingMethod(name)) {
+					markMutatedTarget(outRecv, scope);
+				}
+				TCTMethod(outRecv, name);
+			case TCTStaticMethod(typeName, name):
+				TCTStaticMethod(typeName, name);
+			case TCTClosure(callee):
+				TCTClosure(transformExpr(callee, scope));
+			case TCTNew(typeName, typeArgs):
+				TCTNew(typeName, typeArgs);
+		};
+	}
+
+	static function transformExpr(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		scope:Array<LocalBinding>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var nextKind = switch (expr.kind) {
+			case ELit(lit):
+				ELit(lit);
+			case EIdent(name):
+				EIdent(name);
+			case EQualifiedIdent(qualifier, name):
+				EQualifiedIdent(qualifier, name);
+			case EField(recv, name):
+				EField(transformExpr(recv, scope), name);
+			case EIndex(recv, index):
+				EIndex(transformExpr(recv, scope), transformExpr(index, scope));
+			case ECall(target, args):
+				var outTarget = transformCallTarget(target, scope);
+				var outArgs = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (arg in args) {
+					outArgs.push(transformExpr(arg, scope));
+				}
+				ECall(outTarget, outArgs);
+			case EUnary(op, operand):
+				EUnary(op, transformExpr(operand, scope));
+			case EBinary(op, left, right):
+				EBinary(op, transformExpr(left, scope), transformExpr(right, scope));
+			case EArrayLit(elems):
+				var outElems = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (elem in elems) {
+					outElems.push(transformExpr(elem, scope));
+				}
+				EArrayLit(outElems);
+			case ETupleLit(elems):
+				var outElems = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (elem in elems) {
+					outElems.push(transformExpr(elem, scope));
+				}
+				ETupleLit(outElems);
+			case ERecordLit(typeName, fields):
+				var outFields = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (field in fields) {
+					outFields.push({
+						name: field.name,
+						value: transformExpr(field.value, scope)
+					});
+				}
+				ERecordLit(typeName, outFields);
+			case ECond(cond, thenExpr, elseExpr):
+				ECond(transformExpr(cond, scope), transformExpr(thenExpr, scope), transformExpr(elseExpr, scope));
+			case ECast(inner, targetType, castKind):
+				ECast(transformExpr(inner, scope), targetType, castKind);
+			case ELambda(params, retType, body):
+				var saved = scope.length;
+				for (param in params) {
+					scope.push({name: param.name, mutated: false});
+				}
+				var outBody = switch (body) {
+					case TLBExpr(bodyExpr):
+						TLBExpr(transformExpr(bodyExpr, scope));
+					case TLBBlock(stmts):
+						TLBBlock(transformBlock(stmts, scope));
+				};
+				popScopeTo(scope, saved);
+				ELambda(params, retType, outBody);
+			case EBlockExpr(stmts, tail):
+				var saved = scope.length;
+				var outStmts = transformBlock(stmts, scope);
+				var outTail = tail != null ? transformExpr(tail, scope) : null;
+				popScopeTo(scope, saved);
+				EBlockExpr(outStmts, outTail);
+			case EExt(ext):
+				EExt(transformExprExt(ext, scope));
+		};
+		return {
+			kind: nextKind,
+			ty: expr.ty,
+			span: expr.span
+		};
+	}
+
+	static function transformExprExt(ext:SwiftExprExt, scope:Array<LocalBinding>):SwiftExprExt {
+		return switch (ext) {
+			case SELabeledCall(callee, args):
+				var outCallee = transformCallTarget(callee, scope);
+				var outArgs = new Array<{label:Null<String>, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (arg in args) {
+					outArgs.push({
+						label: arg.label,
+						value: transformExpr(arg.value, scope)
+					});
+				}
+				SELabeledCall(outCallee, outArgs);
+			case SETryExpr(kind, inner):
+				SETryExpr(kind, transformExpr(inner, scope));
+			case SEInOut(inner):
+				var outInner = transformExpr(inner, scope);
+				markMutatedTarget(outInner, scope);
+				SEInOut(outInner);
+			case SEForceUnwrap(inner):
+				var outInner = transformExpr(inner, scope);
+				switch (outInner.kind) {
+					case EExt(SEForceUnwrap(unwrapped)):
+						SEForceUnwrap(unwrapped);
+					case _:
+						SEForceUnwrap(outInner);
+				}
+			case SEOptionalChain(recv, member):
+				SEOptionalChain(transformExpr(recv, scope), member);
+			case SENilCoalesce(left, right):
+				SENilCoalesce(transformExpr(left, scope), transformExpr(right, scope));
+			case SEIsCheck(inner, target):
+				SEIsCheck(transformExpr(inner, scope), target);
+			case SESwiftClosure(params, retType, isEscaping, body):
+				var saved = scope.length;
+				for (param in params) {
+					scope.push({name: param.name, mutated: false});
+				}
+				var outBody = transformBlock(body, scope);
+				popScopeTo(scope, saved);
+				SESwiftClosure(params, retType, isEscaping, outBody);
+			case SEStringInterp(parts, exprs):
+				var outExprs = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (e in exprs) {
+					outExprs.push(transformExpr(e, scope));
+				}
+				SEStringInterp(parts, outExprs);
+		};
+	}
+
+	static function markMutatedTarget(
+		target:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		scope:Array<LocalBinding>
+	):Void {
+		switch (target.kind) {
+			case EIdent(name):
+				var i = scope.length - 1;
+				while (i >= 0) {
+					if (scope[i].name == name) {
+						scope[i].mutated = true;
+						return;
+					}
+					i--;
+				}
+			case EField(recv, _):
+				markMutatedTarget(recv, scope);
+			case EIndex(recv, _):
+				markMutatedTarget(recv, scope);
+			case ECast(inner, _, _):
+				markMutatedTarget(inner, scope);
+			case EExt(SEForceUnwrap(inner)):
+				markMutatedTarget(inner, scope);
+			case EExt(SEInOut(inner)):
+				markMutatedTarget(inner, scope);
+			case _:
+		}
+	}
+
+	static function isMutatingMethod(name:String):Bool {
+		return switch (name) {
+			case "append"
+				| "appendContentsOf"
+				| "remove"
+				| "removeAll"
+				| "removeFirst"
+				| "removeLast"
+				| "removeAt"
+				| "removeSubrange"
+				| "insert"
+				| "sort"
+				| "reverse"
+				| "shuffle"
+				| "swapAt"
+				| "replaceSubrange"
+				| "popLast"
+				| "reserveCapacity"
+				| "updateValue"
+				| "formUnion"
+				| "formIntersection"
+				| "formSymmetricDifference"
+				| "subtract":
+				true;
+			case _:
+				false;
+		};
+	}
+
+	static function popScopeTo(scope:Array<LocalBinding>, targetLen:Int):Void {
+		while (scope.length > targetLen) {
+			scope.pop();
+		}
+	}
+}

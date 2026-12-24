@@ -8,6 +8,7 @@ import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
 import bir.IrQueries;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrTypeUtil;
@@ -17,11 +18,14 @@ import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.PolicyQueries;
 import brbr.targets.swift.SwiftDecl.SwiftExprHooks;
 import brbr.targets.swift.SwiftDecl.SwiftMethodEntry;
 import brbr.targets.swift.SwiftDecl.SwiftVarEntry;
 import brbr.targets.swift.SwiftTestHelper.SwiftTestMainEntry;
+import brbr.targets.swift.lower.SwiftAstPipeline;
+import brbr.targets.swift.lower.SwiftAstPipeline.EmittedFile;
 
 typedef SwiftModuleEmitRecord = {
 	moduleName:String,
@@ -98,6 +102,23 @@ class SwiftCompiler {
 	public static function emit(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
 		var compiler = new SwiftCompiler();
 		compiler.emitProgram(view, ctx, sink);
+	}
+
+	/** Emits a single BIR module through the typed Swift Target AST pipeline. */
+	public static function emitModuleViaTast(
+		mod:IrModule,
+		view:IrView,
+		?ownership:SymbolOwnershipTable
+	):String {
+		return SwiftAstPipeline.emitModule(mod, view, ownership);
+	}
+
+	/** Emits an entire BIR program through the typed Swift Target AST pipeline. */
+	public static function emitProgramViaTast(
+		prog:IrProgram,
+		?view:IrView
+	):Array<EmittedFile> {
+		return SwiftAstPipeline.emitProgram(prog, view);
 	}
 
 	public function emitProgram(view:IrView, ctx:CompileContext, sink:EmitSink):Void {

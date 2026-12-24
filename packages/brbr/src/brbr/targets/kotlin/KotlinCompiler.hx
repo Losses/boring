@@ -17,10 +17,14 @@ import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.PolicyQueries;
 import brbr.targets.kotlin.KotlinAccessGrants.DefaultStaticTarget;
+import brbr.targets.kotlin.ast.KotlinPrinterDecl;
+import brbr.targets.kotlin.lower.KotlinAstPipeline;
 
 typedef KotlinModuleEmitRecord = {
 	moduleName:String,
@@ -62,6 +66,40 @@ class KotlinCompiler {
 	public static function emit(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
 		var compiler = new KotlinCompiler();
 		compiler.emitProgram(view, ctx, sink);
+	}
+
+	/**
+	 * Lowers, optimizes, and prints a single `IrModule` through the two-layer
+	 * Kotlin Target AST pipeline (`KotlinAstPipeline`).
+	 */
+	public static function emitModuleViaTast(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):String {
+		return KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan);
+	}
+
+	/**
+	 * Lowers, optimizes, and emits an entire `IrView` through `KotlinAstPipeline`
+	 * into `sink` using deterministic paths from `plan`.
+	 */
+	public static function emitProgramViaTast(
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan,
+		sink:EmitSink
+	):Void {
+		var lowered = KotlinAstPipeline.lowerProgram(view, ownership, plan);
+		var optimized = KotlinAstPipeline.optimizeProgram(lowered);
+		var i = 0;
+		while (i < optimized.files.length) {
+			var file = optimized.files[i];
+			var rendered = KotlinPrinterDecl.printFile(file);
+			sink.write(file.outputPath, rendered);
+			i = i + 1;
+		}
 	}
 
 	public function emitProgram(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
