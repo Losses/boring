@@ -778,7 +778,10 @@ class KotlinLowerExpr {
 		if ((isArrayIrType(target.ty) || isHashMapIrType(target.ty) || isBytesIrType(target.ty)) && fieldName == "length") {
 			member = "size";
 		}
-		var isRecvNullable = isNullableIrType(target.ty) || isNullableTType(recv.ty);
+		var isRecvNullable = isNullableIrType(target.ty) || isNullableTType(recv.ty) || (view != null && switch (target.kind) {
+			case ECall(callee, _): KotlinLowerControlAndDecl.callTargetsWidenedNullableMethod(callee, view);
+			case _: false;
+		});
 		if (isRecvNullable) {
 			var nnRecv = lowerNotNull(recv, recv.ty, span);
 			return CoreAst.mkExpr(EField(nnRecv, member), kTy, span);

@@ -96,13 +96,19 @@ class KotlinRuntime {
         }
         return s.substring(startCursor, cursor)
     }
-    fun fromCodePoint(codePoint: Int): String {
+    private fun encodeCodePoint(codePoint: Int): String {
         if (codePoint < 0x10000) return codePoint.toChar().toString()
         val v = codePoint - 0x10000
         return (0xD800 + (v shr 10)).toChar().toString() + (0xDC00 + (v and 0x3FF)).toChar().toString()
     }
-    fun fromCodePoints(codePoints: Array<Int>): String = codePoints.joinToString(\"\") { fromCodePoint(it) }
-    fun fromCodePoints(codePoints: List<Int>): String = codePoints.joinToString(\"\") { fromCodePoint(it) }
+    fun fromCodePoint(codePoint: Int): BoringResult<String, UStringFault> {
+        if (codePoint < 0 || codePoint > 0x10FFFF || codePoint in 0xD800..0xDFFF) {
+            return BoringResult.Err(UStringFault.InvalidCodePoint(codePoint))
+        }
+        return BoringResult.Ok(encodeCodePoint(codePoint))
+    }
+    fun fromCodePoints(codePoints: Array<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
+    fun fromCodePoints(codePoints: List<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
     fun toCodePoints(s: String): MutableList<Int> {
         val out = mutableListOf<Int>()
         var cursor = 0

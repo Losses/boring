@@ -624,7 +624,10 @@ class KotlinLowerControlAndDecl {
 				case EIf(_, thenB, elseB) if (elseB != null):
 					var common = findCommonInterface([thenB.ty, elseB.ty], ctx.view);
 					if (common != null) {
-						ty = ctx.lowerType(common);
+						var loweredCommon = ctx.lowerType(common);
+						ty = (isNullableIrType(thenB.ty) || isNullableIrType(elseB.ty))
+							? CoreAst.nullableType(loweredCommon)
+							: loweredCommon;
 					}
 				case ECall(callee, _) if (loweredInit != null && !isNullableIrType(v.ty)):
 					if (callTargetsWidenedNullableMethod(callee, ctx.view)) {
@@ -1041,7 +1044,7 @@ class KotlinLowerControlAndDecl {
 			var ty = ctx.lowerType(a.ty);
 			var isNullable = isNullableIrType(a.ty);
 			var isOpt = isNullable || a.isOptional == true;
-			if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name)) {
+			if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name) && !exprPassesVarToNonNullCtorArg(body, a.id, a.name, ctx.view)) {
 				ty = CoreAst.nullableType(ty);
 				isOpt = true;
 			}
@@ -1529,18 +1532,31 @@ class KotlinLowerControlAndDecl {
 		};
 	}
 
+	static function unwrapNullableIrType(ty:Null<IrType>):Null<IrType> {
+		if (ty == null) {
+			return null;
+		}
+		return switch (ty) {
+			case TNull(inner): unwrapNullableIrType(inner);
+			case TTypeRef(target): unwrapNullableIrType(target);
+			case TTypedef(_, _, _, target): unwrapNullableIrType(target);
+			case _: ty;
+		};
+	}
+
 	static function findCommonInterface(types:Array<IrType>, view:IrView):Null<IrType> {
 		if (types.length < 2) {
 			return null;
 		}
-		var firstName = extractClassName(types[0]);
+		var firstTy = unwrapNullableIrType(types[0]);
+		var firstName = extractClassName(firstTy);
 		if (firstName == null) {
 			return null;
 		}
 		var allSame = true;
 		var ti = 1;
 		while (ti < types.length) {
-			if (extractClassName(types[ti]) != firstName) {
+			if (extractClassName(unwrapNullableIrType(types[ti])) != firstName) {
 				allSame = false;
 			}
 			ti = ti + 1;
@@ -1548,7 +1564,7 @@ class KotlinLowerControlAndDecl {
 		if (allSame) {
 			return null;
 		}
-		var firstIfaces = collectImplementedInterfaces(types[0], view);
+		var firstIfaces = collectImplementedInterfaces(firstTy, view);
 		var fi = 0;
 		while (fi < firstIfaces.length) {
 			var candidate = firstIfaces[fi];
@@ -1557,7 +1573,7 @@ class KotlinLowerControlAndDecl {
 				var ok = true;
 				var oi = 1;
 				while (oi < types.length) {
-					var otherIfaces = collectImplementedInterfaces(types[oi], view);
+					var otherIfaces = collectImplementedInterfaces(unwrapNullableIrType(types[oi]), view);
 					var found = false;
 					var j = 0;
 					while (j < otherIfaces.length) {
@@ -1616,7 +1632,7 @@ class KotlinLowerControlAndDecl {
 		return out;
 	}
 
-	static function callTargetsWidenedNullableMethod(callee:IrExpr, view:IrView):Bool {
+	public static function callTargetsWidenedNullableMethod(callee:IrExpr, view:IrView):Bool {
 		switch (callee.kind) {
 			case EField(target, fieldName, isStatic):
 				var ownerName:Null<String> = if (isStatic) {
@@ -1709,6 +1725,66 @@ class KotlinLowerControlAndDecl {
 				defaultBody != null && valueExprCanBeNull(defaultBody);
 			case EMeta(_, inner):
 				valueExprCanBeNull(inner);
+			case _:
+				false;
+		};
+	}
+
+	static function exprPassesVarToNonNullCtorArg(expr:IrExpr, varId:Int, varName:String, view:Null<IrView>):Bool {
+		if (view == null) {
+			return false;
+		}
+		return switch (expr.kind) {
+			case ENew(classFullName, _, args):
+				var cls = view.getClass(classFullName);
+				if (cls != null && cls.ctor != null) {
+					switch (cls.ctor.kind) {
+						case IFKMethod(ctorFn):
+							var ai = 0;
+							while (ai < args.length && ai < ctorFn.args.length) {
+								var p = ctorFn.args[ai];
+								if (isLocalMatching(args[ai], varId, varName) && !isNullableIrType(p.ty) && p.isOptional != true) {
+									return true;
+								}
+								ai = ai + 1;
+							}
+						case _:
+					}
+				}
+				var i = 0;
+				while (i < args.length) {
+					if (exprPassesVarToNonNullCtorArg(args[i], varId, varName, view)) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(cond, thenB, elseB):
+				if (exprPassesVarToNonNullCtorArg(cond, varId, varName, view)) return true;
+				var guardsVar = switch (cond.kind) {
+					case EBinOp(BONotEq, lhs, rhs):
+						(isLocalMatching(lhs, varId, varName) && isNullConstExpr(rhs)) || (isLocalMatching(rhs, varId, varName) && isNullConstExpr(lhs));
+					case _: false;
+				};
+				if (!guardsVar && exprPassesVarToNonNullCtorArg(thenB, varId, varName, view)) return true;
+				elseB != null && exprPassesVarToNonNullCtorArg(elseB, varId, varName, view);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprPassesVarToNonNullCtorArg(stmts[i], varId, varName, view)) return true;
+					i = i + 1;
+				}
+				false;
+			case EReturn(val):
+				val != null && exprPassesVarToNonNullCtorArg(val, varId, varName, view);
+			case ECall(callee, args):
+				if (exprPassesVarToNonNullCtorArg(callee, varId, varName, view)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (exprPassesVarToNonNullCtorArg(args[i], varId, varName, view)) return true;
+					i = i + 1;
+				}
+				false;
+			case EVar(_, init):
+				init != null && exprPassesVarToNonNullCtorArg(init, varId, varName, view);
 			case _:
 				false;
 		};

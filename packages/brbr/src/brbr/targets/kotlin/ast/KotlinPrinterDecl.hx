@@ -673,6 +673,8 @@ class KotlinPrinterDecl {
 					var isNullable = tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63;
 					if (dStr == "null" && !isNullable) {
 						parts.push(p.name + ": " + tyStr + "? = null");
+					} else if (dStr != "null" && isNullable && (tyStr == "Boolean?" || tyStr == "Int?" || tyStr == "Long?" || tyStr == "Double?" || tyStr == "Float?")) {
+						parts.push(p.name + ": " + tyStr.substr(0, tyStr.length - 1) + " = " + dStr);
 					} else {
 						parts.push(p.name + ": " + tyStr + " = " + dStr);
 					}

@@ -10,12 +10,15 @@ class KotlinPrinterStmt {
 	public static var activeReturnLabel:Null<String> = null;
 	public static var activeReturnType:Null<String> = null;
 	public static var inRunBlockExpr:Bool = false;
+	static var declaredArrayElems:Map<String, String> = new Map();
 
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
 		var declaredMutable = new Map<String, Bool>();
+		var savedElems = new Map<String, Null<String>>();
+		var touchedElems:Array<String> = [];
 		for (s in stmts) {
 			switch (s) {
-				case SLocal(name, _, mutability, init, _):
+				case SLocal(name, ty, mutability, init, _):
 					if (declaredMutable.exists(name) && declaredMutable.get(name) == true) {
 						if (init != null) {
 							w.writeln(name + " = " + KotlinPrinterExpr.printExprRoot(init));
@@ -23,10 +26,53 @@ class KotlinPrinterStmt {
 						continue;
 					}
 					declaredMutable.set(name, mutability == TMVar);
+					if (ty != null) {
+						var elemTy = extractListElemTypeName(KotlinPrinterType.printType(ty));
+						if (elemTy != null) {
+							if (!savedElems.exists(name)) {
+								savedElems.set(name, declaredArrayElems.exists(name) ? declaredArrayElems.get(name) : null);
+								touchedElems.push(name);
+							}
+							declaredArrayElems.set(name, elemTy);
+						}
+					}
 				case _:
 			}
 			printStmt(w, s);
 		}
+		for (name in touchedElems) {
+			var prev = savedElems.get(name);
+			if (prev == null) {
+				declaredArrayElems.remove(name);
+			} else {
+				declaredArrayElems.set(name, prev);
+			}
+		}
+	}
+
+	static function extractListElemTypeName(tyStr:String):Null<String> {
+		for (prefix in ["MutableList<", "List<"]) {
+			if (StringTools.startsWith(tyStr, prefix) && StringTools.endsWith(tyStr, ">")) {
+				return tyStr.substr(prefix.length, tyStr.length - prefix.length - 1);
+			}
+		}
+		return null;
+	}
+
+	static function rewriteAnonStructToTarget(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetName:String
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (expr.kind) {
+			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+				CoreAst.mkExpr(ERecordLit(targetName, rfields), expr.ty, expr.span);
+			case ECond(c, t, e):
+				var nt = rewriteAnonStructToTarget(t, targetName);
+				var ne = rewriteAnonStructToTarget(e, targetName);
+				(nt != t || ne != e) ? CoreAst.mkExpr(ECond(c, nt, ne), expr.ty, expr.span) : expr;
+			case _:
+				expr;
+		};
 	}
 
 	public static function printStmt(w:SourceWriter, stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Void {
@@ -45,14 +91,18 @@ class KotlinPrinterStmt {
 						tyStr = tyStr + "?";
 					} else if (init != null) {
 						switch (init.kind) {
-							case EIndex(arrRecv, _):
-								switch (arrRecv.ty) {
-									case TTyArray(elemTy, _):
-										var elemTyStr = KotlinPrinterType.printType(elemTy);
-										if (elemTyStr != tyStr && elemTyStr != "Any" && elemTyStr != "Any?" && !endsWithQuestion(elemTyStr) && !isPrimitiveTypeName(elemTyStr)) {
-											tyStr = elemTyStr;
-										}
+							case EIndex(arrRecv, _) | EExt(KEArrayGet(arrRecv, _)):
+								var elemTyStr:Null<String> = switch (arrRecv.kind) {
+									case EIdent(arrName) if (declaredArrayElems.exists(arrName)):
+										declaredArrayElems.get(arrName);
 									case _:
+										switch (arrRecv.ty) {
+											case TTyArray(elemTy, _): KotlinPrinterType.printType(elemTy);
+											case _: null;
+										};
+								};
+								if (elemTyStr != null && elemTyStr != tyStr && elemTyStr != "Any" && elemTyStr != "Any?" && !endsWithQuestion(elemTyStr) && !isPrimitiveTypeName(elemTyStr)) {
+									tyStr = elemTyStr;
 								}
 							case _:
 						}
@@ -93,9 +143,13 @@ class KotlinPrinterStmt {
 				w.writeln(kw + " " + name + tyPart + initPart);
 			case SAssign(target, op, value, _):
 				var lhs = KotlinPrinterExpr.printExprRoot(target);
-				var rhs = KotlinPrinterExpr.printExprRoot(value);
 				if (op == null) {
 					var targetTyStr = KotlinPrinterType.printType(target.ty);
+					var baseTargetTy = endsWithQuestion(targetTyStr) ? targetTyStr.substr(0, targetTyStr.length - 1) : targetTyStr;
+					if (baseTargetTy.length > 0 && !StringTools.startsWith(baseTargetTy, "AnonStruct_") && !isPrimitiveTypeName(baseTargetTy) && baseTargetTy != "String" && baseTargetTy != "Any" && baseTargetTy.indexOf("<") < 0 && baseTargetTy.indexOf("(") < 0) {
+						value = rewriteAnonStructToTarget(value, baseTargetTy);
+					}
+					var rhs = KotlinPrinterExpr.printExprRoot(value);
 					var valueTyStr = KotlinPrinterType.printType(value.ty);
 					var isTargetDouble = targetTyStr == "Double" || targetTyStr == "Double?";
 					var isTargetFloat = targetTyStr == "Float" || targetTyStr == "Float?";
@@ -123,6 +177,7 @@ class KotlinPrinterStmt {
 					}
 					w.writeln(lhs + " = " + rhs);
 				} else {
+					var rhs = KotlinPrinterExpr.printExprRoot(value);
 					var opStr = KotlinPrinterExpr.printBinOp(op);
 					if (isCompoundAssignOp(op)) {
 						w.writeln(lhs + " " + opStr + "= " + rhs);
