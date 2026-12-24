@@ -90,8 +90,13 @@ class RustPrinterDecl {
 					case _:
 				}
 			} else {
-				var mutPrefix = p.isMutable ? "mut " : "";
-				paramParts.push(mutPrefix + p.name + ": " + RustPrinterType.printType(p.ty));
+				switch (p.ty) {
+					case TTyExt(RTRef(false, lt, inner)) if (p.isMutable):
+						paramParts.push(p.name + ": " + RustPrinterType.printType(TTyExt(RTRef(true, lt, inner))));
+					case _:
+						var mutPrefix = p.isMutable ? "mut " : "";
+						paramParts.push(mutPrefix + p.name + ": " + RustPrinterType.printType(p.ty));
+				}
 			}
 		}
 		var retStr = isUnitType(fn.retType) ? "" : " -> " + RustPrinterType.printType(fn.retType);

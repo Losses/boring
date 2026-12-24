@@ -73,6 +73,34 @@ class RustPrinterExpr {
 		return wrap ? "(" + raw + ")" : raw;
 	}
 
+	static var inLValue:Bool = false;
+
+	public static function printLValueExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+		var prev = inLValue;
+		inLValue = true;
+		var s = printRootExpr(expr);
+		inLValue = prev;
+		return s;
+	}
+
+	static function isKnownNonCopyType(ty:TType<RustTyExt>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, name, _):
+				switch (name) {
+					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat": false;
+					case _: true;
+				}
+			case TTyArray(_, _): true;
+			case TTyNullable(inner): isKnownNonCopyType(inner);
+			case _: false;
+		};
+	}
+
 	static function printExprRaw(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
 		return switch (expr.kind) {
 			case ELit(lit):
@@ -94,7 +122,11 @@ class RustPrinterExpr {
 			case EField(recv, name):
 				printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
 			case EIndex(recv, index):
-				printExpr(recv, PSReceiver, POPostfix, null) + "[" + printRootExpr(index) + "]";
+				var prevLV = inLValue;
+				inLValue = false;
+				var idxBase = printExpr(recv, PSReceiver, POPostfix, null) + "[" + printRootExpr(index) + "]";
+				inLValue = prevLV;
+				(!inLValue && isKnownNonCopyType(expr.ty)) ? idxBase + ".clone()" : idxBase;
 			case ECall(target, args):
 				var argStrs:Array<String> = [];
 				for (arg in args) {

@@ -128,7 +128,9 @@ class RustMutInferPass {
 				| "sort_by" | "reverse" | "resize" | "drain" | "splice"
 				| "dedup" | "push_str" | "set" | "put" | "add" | "add_str"
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
-				| "write_bytes":
+				| "write_bytes" | "u8" | "u16" | "u32" | "f64" | "str"
+				| "tag" | "bool" | "emit_bits" | "bytes_str_list" | "raw"
+				| "intern":
 				true;
 			case _:
 				false;

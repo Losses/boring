@@ -55,7 +55,7 @@ class RustPrinterStmt {
 
 			case SAssign(target, op, value, _span):
 				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
-				w.writeln(RustPrinterExpr.printRootExpr(target) + " " + opStr + " " + RustPrinterExpr.printRootExpr(value) + ";");
+				w.writeln(RustPrinterExpr.printLValueExpr(target) + " " + opStr + " " + RustPrinterExpr.printRootExpr(value) + ";");
 
 			case SExpr(expr, _span):
 				w.writeln(RustPrinterExpr.printRootExpr(expr) + ";");
