@@ -555,7 +555,6 @@ class RustLowerDecl {
 		var out:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var vis = declVisibility(abs.metaFlags);
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
-		var isValueType = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.VALUE_TYPE);
 
 		var hasInstanceFields = false;
 		var fi = 0;
@@ -584,7 +583,7 @@ class RustLowerDecl {
 			si = si + 1;
 		}
 
-		if (isValueType || hasInstanceFields) {
+		if (hasInstanceFields) {
 			var fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 			var i = 0;
 			while (i < abs.fields.length) {

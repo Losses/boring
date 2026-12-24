@@ -617,6 +617,9 @@ class RustPrinterExpr {
 						parts.push(s);
 					}
 				}
+				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && segments[2] == "str_substring" && parts.length == 2) {
+					parts.push("i32::MAX");
+				}
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
 				"unsafe " + printInlineBlock(body);
@@ -665,6 +668,17 @@ class RustPrinterExpr {
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
 					parts.push(patStr + " => " + printRootExpr(arm.value));
+				}
+				var hasWildcard = false;
+				var hasOkOrSome = false;
+				var hasErrOrNone = false;
+				for (arm in arms) {
+					if (arm.isWildcard) hasWildcard = true;
+					else if ((arm.enumName == "Result" && arm.variantName == "Ok") || (arm.enumName == "Option" && arm.variantName == "Some")) hasOkOrSome = true;
+					else if ((arm.enumName == "Result" && arm.variantName == "Err") || (arm.enumName == "Option" && arm.variantName == "None")) hasErrOrNone = true;
+				}
+				if (!hasWildcard && hasOkOrSome && !hasErrOrNone) {
+					parts.push("_ => {}");
 				}
 				var subjStr = printCondExpr(subject);
 				if (hasBindings && !StringTools.endsWith(subjStr, ".clone()")) {

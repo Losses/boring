@@ -253,6 +253,20 @@ class RustPrinterStmt {
 					w.write("_ => ");
 					printBlock(w, defaultArm);
 					w.newline();
+				} else {
+					var hasOkOrSome = false;
+					var hasErrOrNoneOrWild = false;
+					for (arm in arms) {
+						switch (arm.pattern) {
+							case PWildcard | PBind(_, _): hasErrOrNoneOrWild = true;
+							case PEnum(_, "Ok" | "Some", _): hasOkOrSome = true;
+							case PEnum(_, "Err" | "None", _): hasErrOrNoneOrWild = true;
+							case _:
+						}
+					}
+					if (hasOkOrSome && !hasErrOrNoneOrWild) {
+						w.writeln("_ => {}");
+					}
 				}
 				w.dedent();
 				w.writeln("}");
