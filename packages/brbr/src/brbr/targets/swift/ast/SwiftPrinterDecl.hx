@@ -148,7 +148,30 @@ class SwiftPrinterDecl {
 			}
 			var fi = 0;
 			while (fi < decl.fields.length) {
-				printField(w, decl.fields[fi], null);
+				var f = decl.fields[fi];
+				var getterName = "get_" + f.name;
+				var setterName = "set_" + f.name;
+				var hasGetter = false;
+				var hasSetter = false;
+				var gmi = 0;
+				while (gmi < decl.methods.length) {
+					var mn = decl.methods[gmi].name;
+					if (mn == getterName) hasGetter = true;
+					if (mn == setterName) hasSetter = true;
+					gmi = gmi + 1;
+				}
+				if (f.init == null && !f.isStatic && hasGetter && !hasSetter) {
+					w.write(resolveAccess(f.visibility, null));
+					w.write(" var ");
+					w.write(SwiftNameEscape.escape(f.name));
+					w.write(": ");
+					w.write(SwiftPrinterType.printType(f.ty));
+					w.write(" { return self.");
+					w.write(SwiftNameEscape.escape(getterName));
+					w.writeln("() }");
+				} else {
+					printField(w, f, null);
+				}
 				fi = fi + 1;
 			}
 			if (decl.ctor != null) {
@@ -553,6 +576,7 @@ class SwiftPrinterDecl {
 
 	static function formatParams(params:Array<TParam<SwiftTyExt>>, allowDefaultNil:Bool = false):String {
 		var buf = new StringBuf();
+		var seenDefault = false;
 		var i = 0;
 		while (i < params.length) {
 			if (i > 0) {
@@ -570,10 +594,29 @@ class SwiftPrinterDecl {
 			if (p.isInout) {
 				buf.add("inout ");
 			}
-			buf.add(SwiftPrinterType.printType(p.ty));
-			if (allowDefaultNil && p.isOptional && !p.isInout) {
+			var printedTy = SwiftPrinterType.printType(p.ty);
+			buf.add(printedTy);
+			if (allowDefaultNil && !p.isInout) {
 				switch (p.ty) {
-					case TTyNullable(_): buf.add(" = nil");
+					case TTyNullable(_) if (p.isOptional || seenDefault):
+						buf.add(" = nil");
+						seenDefault = true;
+					case _ if (p.isOptional || seenDefault):
+						switch (printedTy) {
+							case "Int32" | "Int" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64":
+								buf.add(" = 0");
+								seenDefault = true;
+							case "Double" | "Float":
+								buf.add(" = 0.0");
+								seenDefault = true;
+							case "Bool":
+								buf.add(" = false");
+								seenDefault = true;
+							case "String":
+								buf.add(" = \"\"");
+								seenDefault = true;
+							case _:
+						}
 					case _:
 				}
 			}

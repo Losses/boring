@@ -16,6 +16,89 @@ private typedef LocalBinding = {
  */
 class SwiftAstPasses {
 	static var inoutTargets:Array<{cls:String, method:String, idx:Int}> = [];
+	static var inImplStaticThis:Bool = false;
+	static var nullableLocals:Array<{name:String, innerTy:TType<SwiftTyExt>}> = [];
+	static var narrowedNames:Array<String> = [];
+	static var ternaryUnwrapNames:Array<{name:String, innerTy:TType<SwiftTyExt>}> = [];
+
+	static function lookupTernaryUnwrap(name:String):Null<TType<SwiftTyExt>> {
+		var i = ternaryUnwrapNames.length - 1;
+		while (i >= 0) {
+			if (ternaryUnwrapNames[i].name == name) return ternaryUnwrapNames[i].innerTy;
+			i--;
+		}
+		return null;
+	}
+
+	static function lookupNullableInner(name:String):Null<TType<SwiftTyExt>> {
+		var i = nullableLocals.length - 1;
+		while (i >= 0) {
+			if (nullableLocals[i].name == name) return nullableLocals[i].innerTy;
+			i--;
+		}
+		return null;
+	}
+
+	static function isNarrowed(name:String):Bool {
+		var i = narrowedNames.length - 1;
+		while (i >= 0) {
+			if (narrowedNames[i] == name) return true;
+			i--;
+		}
+		return false;
+	}
+
+	static function extractNilCheckIdent(
+		cond:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		wantNotEq:Bool
+	):Null<String> {
+		return switch (cond.kind) {
+			case EBinary(op, lhs, rhs):
+				var matchOp = wantNotEq ? op == TBNotEq : op == TBEq;
+				if (!matchOp) {
+					null;
+				} else {
+					var lNull = switch (lhs.kind) { case ELit(TLNull): true; case _: false; };
+					var rNull = switch (rhs.kind) { case ELit(TLNull): true; case _: false; };
+					if (rNull) {
+						switch (lhs.kind) { case EIdent(n): n; case _: null; }
+					} else if (lNull) {
+						switch (rhs.kind) { case EIdent(n): n; case _: null; }
+					} else {
+						null;
+					}
+				}
+			case _: null;
+		};
+	}
+
+	static function collectNotNilIdents(
+		cond:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		out:Array<String>
+	):Void {
+		switch (cond.kind) {
+			case EBinary(TBBoolAnd, lhs, rhs):
+				collectNotNilIdents(lhs, out);
+				collectNotNilIdents(rhs, out);
+			case _:
+				var n = extractNilCheckIdent(cond, true);
+				if (n != null && out.indexOf(n) < 0) out.push(n);
+		}
+	}
+
+	static function collectEqNilIdents(
+		cond:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		out:Array<String>
+	):Void {
+		switch (cond.kind) {
+			case EBinary(TBBoolOr, lhs, rhs):
+				collectEqNilIdents(lhs, out);
+				collectEqNilIdents(rhs, out);
+			case _:
+				var n = extractNilCheckIdent(cond, false);
+				if (n != null && out.indexOf(n) < 0) out.push(n);
+		}
+	}
 
 	static function isInoutTarget(cls:String, method:String, idx:Int):Bool {
 		var i = 0;
@@ -324,7 +407,12 @@ class SwiftAstPasses {
 				isOverride: sm.isOverride,
 				span: sm.span
 			};
+			var prevImplThis = inImplStaticThis;
+			if (StringTools.endsWith(decl.name, "_Impl_")) {
+				inImplStaticThis = true;
+			}
 			outStaticMethods.push(transformFunc(patchedSm));
+			inImplStaticThis = prevImplThis;
 		}
 		return {
 			fullName: decl.fullName,
@@ -471,10 +559,19 @@ class SwiftAstPasses {
 		if (fn.body != null) {
 			var scope = new Array<LocalBinding>();
 			var savedAliases = classAliases.length;
+			var savedNulls = nullableLocals.length;
+			var savedNarrowed = narrowedNames.length;
 			for (param in fn.params) {
 				scope.push({name: param.name, mutated: false});
+				switch (param.ty) {
+					case TTyNullable(inner):
+						nullableLocals.push({name: param.name, innerTy: inner});
+					case _:
+				}
 			}
 			outBody = transformBlock(fn.body, scope);
+			while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
+			while (nullableLocals.length > savedNulls) nullableLocals.pop();
 			while (classAliases.length > savedAliases) classAliases.pop();
 			if (!isResultType(fn.retType)) {
 				var isVoid = switch (fn.retType) {
@@ -523,6 +620,7 @@ class SwiftAstPasses {
 	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
 		var savedLen = scope.length;
 		var savedAliases = classAliases.length;
+		var savedNulls = nullableLocals.length;
 		var transformed = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var localBindings = new Array<Null<LocalBinding>>();
 		for (stmt in stmts) {
@@ -537,6 +635,11 @@ class SwiftAstPasses {
 					var outInit = init != null ? transformExpr(init, scope) : null;
 					binding = {name: name, mutated: false};
 					scope.push(binding);
+					switch (ty) {
+						case TTyNullable(inner):
+							nullableLocals.push({name: name, innerTy: inner});
+						case _:
+					}
 					SLocal(name, ty, mutability, outInit, span);
 				case SAssign(target, op, value, span):
 					var outTarget = transformExpr(target, scope);
@@ -547,8 +650,51 @@ class SwiftAstPasses {
 					SExpr(transformExpr(expr, scope), span);
 				case SIf(cond, thenBranch, elseBranch, span):
 					var outCond = transformExpr(cond, scope);
+					var thenNarrow:Array<String> = [];
+					collectNotNilIdents(outCond, thenNarrow);
+					var thenShadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					var savedThenNarrow = narrowedNames.length;
+					for (nm in thenNarrow) {
+						var innerTy = lookupNullableInner(nm);
+						if (innerTy != null && !isNarrowed(nm) && !stmtsMutateParam(thenBranch, nm)) {
+							narrowedNames.push(nm);
+							var unwrapInit = CoreAst.mkExpr(
+								EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
+								innerTy,
+								span
+							);
+							thenShadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
+						}
+					}
 					var outThen = transformBlock(thenBranch, scope);
-					var outElse = elseBranch != null ? transformBlock(elseBranch, scope) : null;
+					while (narrowedNames.length > savedThenNarrow) narrowedNames.pop();
+					if (thenShadows.length > 0) {
+						outThen = thenShadows.concat(outThen);
+					}
+					var outElse:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = null;
+					if (elseBranch != null) {
+						var elseNarrow:Array<String> = [];
+						collectEqNilIdents(outCond, elseNarrow);
+						var elseShadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+						var savedElseNarrow = narrowedNames.length;
+						for (nm in elseNarrow) {
+							var innerTy = lookupNullableInner(nm);
+							if (innerTy != null && !isNarrowed(nm) && !stmtsMutateParam(elseBranch, nm)) {
+								narrowedNames.push(nm);
+								var unwrapInit = CoreAst.mkExpr(
+									EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
+									innerTy,
+									span
+								);
+								elseShadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
+							}
+						}
+						outElse = transformBlock(elseBranch, scope);
+						while (narrowedNames.length > savedElseNarrow) narrowedNames.pop();
+						if (elseShadows.length > 0) {
+							outElse = elseShadows.concat(outElse);
+						}
+					}
 					SIf(outCond, outThen, outElse, span);
 				case SWhile(cond, body, span):
 					var outCond = transformExpr(cond, scope);
@@ -618,6 +764,7 @@ class SwiftAstPasses {
 			localBindings.push(binding);
 		}
 		popScopeTo(scope, savedLen);
+		while (nullableLocals.length > savedNulls) nullableLocals.pop();
 		while (classAliases.length > savedAliases) classAliases.pop();
 		var result = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (i in 0...transformed.length) {
@@ -785,7 +932,13 @@ class SwiftAstPasses {
 			case ELit(lit):
 				ELit(lit);
 			case EIdent(name):
-				EIdent(name);
+				var resolvedName = if (inImplStaticThis && name == "self") "this" else name;
+				var unwrapInner = lookupTernaryUnwrap(resolvedName);
+				if (unwrapInner != null) {
+					EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(resolvedName), CoreAst.nullableType(unwrapInner), expr.span)));
+				} else {
+					EIdent(resolvedName);
+				}
 			case EQualifiedIdent(qualifier, name):
 				EQualifiedIdent(qualifier, name);
 			case EField(recv, name):
@@ -840,7 +993,30 @@ class SwiftAstPasses {
 				}
 				ERecordLit(typeName, outFields);
 			case ECond(cond, thenExpr, elseExpr):
-				ECond(transformExpr(cond, scope), transformExpr(thenExpr, scope), transformExpr(elseExpr, scope));
+				var outCond = transformExpr(cond, scope);
+				var thenNarrow:Array<String> = [];
+				collectNotNilIdents(outCond, thenNarrow);
+				var savedThenUnwrap = ternaryUnwrapNames.length;
+				for (nm in thenNarrow) {
+					var innerTy = lookupNullableInner(nm);
+					if (innerTy != null && !isNarrowed(nm) && !exprMutatesParam(thenExpr, nm)) {
+						ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
+					}
+				}
+				var outThen = transformExpr(thenExpr, scope);
+				while (ternaryUnwrapNames.length > savedThenUnwrap) ternaryUnwrapNames.pop();
+				var elseNarrow:Array<String> = [];
+				collectEqNilIdents(outCond, elseNarrow);
+				var savedElseUnwrap = ternaryUnwrapNames.length;
+				for (nm in elseNarrow) {
+					var innerTy = lookupNullableInner(nm);
+					if (innerTy != null && !isNarrowed(nm) && !exprMutatesParam(elseExpr, nm)) {
+						ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
+					}
+				}
+				var outElse = transformExpr(elseExpr, scope);
+				while (ternaryUnwrapNames.length > savedElseUnwrap) ternaryUnwrapNames.pop();
+				ECond(outCond, outThen, outElse);
 			case ECast(inner, targetType, castKind):
 				ECast(transformExpr(inner, scope), targetType, castKind);
 			case ELambda(params, retType, body):
@@ -862,6 +1038,14 @@ class SwiftAstPasses {
 				var outTail = tail != null ? transformExpr(tail, scope) : null;
 				popScopeTo(scope, saved);
 				EBlockExpr(outStmts, outTail);
+			case EExt(SEOptionalChain(recv, member)):
+				var outRecv = transformExpr(recv, scope);
+				switch (outRecv.kind) {
+					case EIdent(rname) if (isNarrowed(rname)):
+						EField(outRecv, member);
+					case _:
+						EExt(SEOptionalChain(outRecv, member));
+				}
 			case EExt(ext):
 				EExt(transformExprExt(ext, scope));
 		};

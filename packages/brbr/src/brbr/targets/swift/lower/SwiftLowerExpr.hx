@@ -628,6 +628,12 @@ class SwiftLowerExpr {
 					return CoreAst.mkExpr(ECall(TCTClosure(optRecv), loweredArgs), outTy, span);
 				}
 				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, escapedMethod), loweredArgs), outTy, span);
+			case EConst(ICSuper):
+				return CoreAst.mkExpr(
+					ECall(TCTMethod(CoreAst.mkExpr(EIdent("super"), lowerType(callee.ty), callee.span), "init"), loweredArgs),
+					outTy,
+					span
+				);
 			case ELocal(v):
 				var calleeIdent = lowerIdent(v.name, v.ty, callee.span, lowerType);
 				return CoreAst.mkExpr(ECall(TCTClosure(calleeIdent), loweredArgs), outTy, span);
