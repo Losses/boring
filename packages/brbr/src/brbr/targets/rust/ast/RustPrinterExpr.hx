@@ -3,6 +3,7 @@ package brbr.targets.rust.ast;
 import brbr.printer.PrecedenceTable;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.rust.RustImports;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterExpr {
@@ -81,7 +82,7 @@ class RustPrinterExpr {
 			case EQualifiedIdent(qualifier, name):
 				qualifier + "::" + name;
 			case EField(recv, name):
-				printExpr(recv, PSReceiver, POPostfix, null) + "." + name;
+				printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
 			case EIndex(recv, index):
 				printExpr(recv, PSReceiver, POPostfix, null) + "[" + printRootExpr(index) + "]";
 			case ECall(target, args):
@@ -119,6 +120,11 @@ class RustPrinterExpr {
 			case EBinary(op, left, right):
 				var binPrecOp = PrecedenceTable.binOpToPrecOp(op);
 				var leftStr = printExpr(left, PSLeft, binPrecOp, null);
+				if ((op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq)
+					&& isCastExpr(left)
+					&& !(StringTools.startsWith(leftStr, "(") && StringTools.endsWith(leftStr, ")"))) {
+					leftStr = "(" + leftStr + ")";
+				}
 				var rightStr = printExpr(right, PSRight, binPrecOp, null);
 				if (op == TBUShr) {
 					"((" + leftStr + " as u64) >> (" + rightStr + " & 63))";
@@ -150,7 +156,7 @@ class RustPrinterExpr {
 				} else {
 					var parts:Array<String> = [];
 					for (f in fields) {
-						parts.push(f.name + ": " + printRootExpr(f.value));
+						parts.push(RustImports.escapeFieldName(f.name) + ": " + printRootExpr(f.value));
 					}
 					head + "{ " + parts.join(", ") + " }";
 				}
@@ -211,11 +217,21 @@ class RustPrinterExpr {
 					parts.push(printRootExpr(e));
 				}
 				"vec![" + parts.join(", ") + "]";
+			case RESliceLit(elems):
+				var parts:Array<String> = [];
+				for (e in elems) {
+					parts.push(printRootExpr(e));
+				}
+				"&[" + parts.join(", ") + "]";
 			case REVecWithCapacity(cap):
 				"Vec::with_capacity(" + printRootExpr(cap) + ")";
 			case REFormatMacro(fmt, args):
-				var parts:Array<String> = [escapeRustString(fmt)];
-				for (a in args) {
+				var flatFmt = new StringBuf();
+				var flatArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var ok = flattenFormatMacro(fmt, args, flatFmt, flatArgs);
+				var parts:Array<String> = [escapeRustString(ok ? flatFmt.toString() : fmt)];
+				var targetArgs = ok ? flatArgs : args;
+				for (a in targetArgs) {
 					parts.push(printRootExpr(a));
 				}
 				"format!(" + parts.join(", ") + ")";
@@ -232,7 +248,7 @@ class RustPrinterExpr {
 			case REStructLit(typeName, fields, spread):
 				var parts:Array<String> = [];
 				for (f in fields) {
-					parts.push(f.name + ": " + printRootExpr(f.value));
+					parts.push(RustImports.escapeFieldName(f.name) + ": " + printRootExpr(f.value));
 				}
 				if (spread != null) {
 					parts.push(".." + printRootExpr(spread));
@@ -262,12 +278,13 @@ class RustPrinterExpr {
 					} else {
 						var fParts:Array<String> = [];
 						for (f in arm.fields) {
+							var escName = RustImports.escapeFieldName(f.name);
 							if (f.bind == "_") {
-								fParts.push(f.name + ": _");
+								fParts.push(escName + ": _");
 							} else if (f.bind == f.name) {
-								fParts.push(f.name);
+								fParts.push(escName);
 							} else {
-								fParts.push(f.name + ": " + f.bind);
+								fParts.push(escName + ": " + RustImports.escapeFieldName(f.bind));
 							}
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
@@ -309,7 +326,7 @@ class RustPrinterExpr {
 				} else {
 					var parts:Array<String> = [];
 					for (f in fields) {
-						parts.push(f.name + ": " + printPattern(f.pattern));
+						parts.push(RustImports.escapeFieldName(f.name) + ": " + printPattern(f.pattern));
 					}
 					"{ " + parts.join(", ") + " }";
 				}
@@ -419,6 +436,19 @@ class RustPrinterExpr {
 				case _:
 					if (c >= 32 && c < 127) {
 						buf.addChar(c);
+					} else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+						var lo = s.charCodeAt(i + 1);
+						if (lo >= 0xDC00 && lo <= 0xDFFF) {
+							var scalar = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+							buf.add("\\u{");
+							buf.add(StringTools.hex(scalar).toLowerCase());
+							buf.add("}");
+							i++;
+						} else {
+							buf.add("\\u{");
+							buf.add(StringTools.hex(c).toLowerCase());
+							buf.add("}");
+						}
 					} else {
 						buf.add("\\u{");
 						buf.add(StringTools.hex(c).toLowerCase());
@@ -505,9 +535,56 @@ class RustPrinterExpr {
 					case RERef(_, _) | REDeref(_): POUnary;
 					case REClone(_) | RETryOp(_) | REBorrowCall(_, _): POPostfix;
 					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): POClosureOrBlock;
-					case RERcRefCellNew(_) | REVecMacro(_) | REVecWithCapacity(_) | REFormatMacro(_, _) | REStructLit(_, _, _) | REPathCall(_, _) | REBoxNew(_) | REStaticMutexGet(_) | REStaticMutexSet(_, _): POAtomic;
+					case RERcRefCellNew(_) | REVecMacro(_) | RESliceLit(_) | REVecWithCapacity(_) | REFormatMacro(_, _) | REStructLit(_, _, _) | REPathCall(_, _) | REBoxNew(_) | REStaticMutexGet(_) | REStaticMutexSet(_, _): POAtomic;
 				};
 		};
+	}
+
+	static function isCastExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECast(_, _, _): true;
+			case _: false;
+		};
+	}
+
+	static function flattenFormatMacro(
+		fmt:String,
+		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		outFmt:StringBuf,
+		outArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>
+	):Bool {
+		var argIdx = 0;
+		var i = 0;
+		while (i < fmt.length) {
+			var ch = fmt.charCodeAt(i);
+			if (ch == 123 && i + 1 < fmt.length && fmt.charCodeAt(i + 1) == 125) {
+				if (argIdx >= args.length) {
+					return false;
+				}
+				var arg = args[argIdx];
+				switch (arg.kind) {
+					case EExt(REFormatMacro(innerFmt, innerArgs)):
+						if (!flattenFormatMacro(innerFmt, innerArgs, outFmt, outArgs)) {
+							return false;
+						}
+					case _:
+						outFmt.add("{}");
+						outArgs.push(arg);
+				}
+				argIdx++;
+				i += 2;
+			} else if (ch == 123 && i + 1 < fmt.length && fmt.charCodeAt(i + 1) == 123) {
+				outFmt.add("{{");
+				i += 2;
+			} else if (ch == 125 && i + 1 < fmt.length && fmt.charCodeAt(i + 1) == 125) {
+				outFmt.add("}}");
+				i += 2;
+			} else {
+				outFmt.add(fmt.charAt(i));
+				i++;
+			}
+		}
+		return argIdx == args.length;
 	}
 
 	static function isClosureOrBlock(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {

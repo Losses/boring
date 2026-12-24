@@ -739,6 +739,8 @@ class RustMutInferPass {
 				REBorrowCall(rewriteExpr(recv, scope), isMut);
 			case REVecMacro(elems):
 				REVecMacro(rewriteExprList(elems, scope));
+			case RESliceLit(elems):
+				RESliceLit(rewriteExprList(elems, scope));
 			case REVecWithCapacity(cap):
 				REVecWithCapacity(rewriteExpr(cap, scope));
 			case REFormatMacro(fmt, args):

@@ -61,6 +61,7 @@ enum RustExprExt {
 	RERcRefCellNew(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REBorrowCall(recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>, isMut:Bool);
 	REVecMacro(elems:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>);
+	RESliceLit(elems:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>);
 	REVecWithCapacity(cap:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REFormatMacro(fmt:String, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>);
 	REMatchArm(subject:TExpr<RustStmtExt, RustExprExt, RustTyExt>, arms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>);

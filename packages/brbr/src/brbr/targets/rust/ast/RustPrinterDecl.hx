@@ -2,6 +2,7 @@ package brbr.targets.rust.ast;
 
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.rust.RustImports;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterDecl {
@@ -158,7 +159,7 @@ class RustPrinterDecl {
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {");
 			w.indent();
 			for (f in sdecl.fields) {
-				w.writeln(printVisibility(f.visibility) + f.name + ": " + RustPrinterType.printType(f.ty) + ",");
+				w.writeln(printVisibility(f.visibility) + RustImports.escapeFieldName(f.name) + ": " + RustPrinterType.printType(f.ty) + ",");
 			}
 			w.dedent();
 			w.writeln("}");
@@ -220,7 +221,7 @@ class RustPrinterDecl {
 			} else {
 				var parts:Array<String> = [];
 				for (f in v.fields) {
-					parts.push(f.name + ": " + RustPrinterType.printType(f.ty));
+					parts.push(RustImports.escapeFieldName(f.name) + ": " + RustPrinterType.printType(f.ty));
 				}
 				w.writeln(v.name + " { " + parts.join(", ") + " },");
 			}

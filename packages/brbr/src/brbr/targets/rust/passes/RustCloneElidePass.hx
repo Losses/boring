@@ -608,6 +608,9 @@ class RustCloneElidePass {
 			case REVecMacro(elems):
 				var r = transformExprArrayBackward(elems, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(REVecMacro(r.exprs)), outer.ty, outer.span), live: r.live};
+			case RESliceLit(elems):
+				var r = transformExprArrayBackward(elems, liveAfter, ownedScope);
+				{expr: CoreAst.mkExpr(EExt(RESliceLit(r.exprs)), outer.ty, outer.span), live: r.live};
 			case REVecWithCapacity(cap):
 				var r = transformExpr(cap, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(REVecWithCapacity(r.expr)), outer.ty, outer.span), live: r.live};
@@ -876,7 +879,7 @@ class RustCloneElidePass {
 						| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REVecWithCapacity(inner):
 						collectExprReads(inner);
 					case REMoveClosure(_, _, body): collectStmtsReads(body);
-					case REVecMacro(elems):
+					case REVecMacro(elems) | RESliceLit(elems):
 						var r = new Array<String>();
 						for (el in elems) {
 							r = setUnion(r, collectExprReads(el));

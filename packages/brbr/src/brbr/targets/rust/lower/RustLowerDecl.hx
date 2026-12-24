@@ -427,7 +427,7 @@ class RustLowerDecl {
 			}
 			var arrTy:TType<RustTyExt> = TTyNamed("", "&'static [Self]", []);
 			var sliceExpr = CoreAst.mkExpr(
-				EExt(RERef(false, CoreAst.mkExpr(EArrayLit(variantExprs), arrTy, en.span))),
+				EExt(RESliceLit(variantExprs)),
 				arrTy,
 				en.span
 			);

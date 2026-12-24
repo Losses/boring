@@ -152,6 +152,13 @@ class RustPrinterTests {
 
 		var moveLam = e(EExt(REMoveClosure([], null, [SExt(RSExprTail(intLit("9")))])));
 		has(c, RustPrinterExpr.printRootExpr(e(ECall(TCTClosure(moveLam), []))), "(move || {", "move closure callee parens");
+
+		// Rust generic ambiguity: cast LHS in comparisons must be parenthesized.
+		var lenCast = e(ECast(e(ECall(TCTMethod(id("segments"), "len"), [])), CoreAst.int32Type(), TCNumeric));
+		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBLt, lenCast, intLit("2")))), "(segments.len() as i32) < 2", "cast lhs lt parens");
+		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBLtEq, castExpr, intLit("2")))), "(x as i64) <= 2", "cast lhs lte parens");
+		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBGt, castExpr, intLit("0")))), "(x as i64) > 0", "cast lhs gt parens");
+		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBGtEq, castExpr, intLit("0")))), "(x as i64) >= 0", "cast lhs gte parens");
 	}
 
 	static function testLiterals(c:RustTestCounts):Void {
@@ -165,6 +172,8 @@ class RustPrinterTests {
 		eq(c, RustPrinterExpr.printLit(TLFloat("-Infinity", 64)), "f64::NEG_INFINITY", "f64 neg inf");
 		eq(c, RustPrinterExpr.printLit(TLBool(true)), "true", "bool true");
 		eq(c, RustPrinterExpr.printLit(TLString("a\"b\nc")), "\"a\\\"b\\nc\"", "string escape");
+		var grin = String.fromCharCode(0xD83D) + String.fromCharCode(0xDE00);
+		eq(c, RustPrinterExpr.escapeRustString(grin), "\"\\u{1f600}\"", "utf16 surrogate pair escape");
 		eq(c, RustPrinterExpr.printLit(TLChar(39)), "'\\''", "char quote");
 		eq(c, RustPrinterExpr.printLit(TLNull), "None", "null lit");
 	}
@@ -179,8 +188,18 @@ class RustPrinterTests {
 		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REBorrowCall(id("cell"), false)))), "cell.borrow()", "re borrow");
 		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REBorrowCall(id("cell"), true)))), "cell.borrow_mut()", "re borrow mut");
 		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REVecMacro([intLit("1"), intLit("2")])))), "vec![1, 2]", "re vec macro");
+		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RESliceLit([id("Self::A"), id("Self::B")])))), "&[Self::A, Self::B]", "re slice lit");
 		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REVecWithCapacity(intLit("16"))))), "Vec::with_capacity(16)", "re vec cap");
 		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REFormatMacro("hi {}", [id("n")])))), "format!(\"hi {}\", n)", "re format macro");
+		var nestedFmt = e(EExt(REFormatMacro("{}{}", [
+			e(EExt(REFormatMacro("{}{}", [id("a"), id("b")]))),
+			e(EExt(REFormatMacro("{}{}", [id("c"), id("d")])))
+		])));
+		eq(c, RustPrinterExpr.printRootExpr(nestedFmt), "format!(\"{}{}{}{}\", a, b, c, d)", "flattened nested format macro");
+		eq(c, RustPrinterExpr.printRootExpr(e(EField(id("x"), "type"))), "x.r#type", "keyword field access escaped");
+		eq(c, RustPrinterExpr.printRootExpr(e(ERecordLit("Anon", [{name: "type", value: intLit("1")}]))), "Anon { r#type: 1 }", "keyword record lit field escaped");
+		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REStructLit("Anon", [{name: "type", value: intLit("1")}, {name: "match", value: intLit("2")}], null)))), "Anon { r#type: 1, r#match: 2 }", "keyword struct lit fields escaped");
+		eq(c, RustPrinterExpr.printPattern(PRecord([{name: "type", pattern: PBind("k", false)}])), "{ r#type: k }", "keyword record pattern field escaped");
 		eq(c, 
 			RustPrinterExpr.printRootExpr(e(EExt(REMatchArm(id("v"), [
 				{pat: PEnum("Option", "Some", [PBind("x", false)]), guard: null, value: id("x")},

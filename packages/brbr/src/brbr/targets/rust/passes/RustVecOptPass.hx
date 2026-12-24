@@ -429,6 +429,8 @@ class RustVecOptPass {
 				REBorrowCall(rewriteExpr(recv, minLen), isMut);
 			case REVecMacro(elems):
 				REVecMacro(rewriteExprArray(elems, minLen));
+			case RESliceLit(elems):
+				RESliceLit(rewriteExprArray(elems, minLen));
 			case REVecWithCapacity(cap):
 				REVecWithCapacity(rewriteExpr(cap, minLen));
 			case REFormatMacro(fmt, args):
@@ -884,7 +886,7 @@ class RustVecOptPass {
 				switch (ext) {
 					case RERef(_, i) | REDeref(i) | REClone(i) | RETryOp(i) | RERcRefCellNew(i) | REBorrowCall(i, _) | REVecWithCapacity(i):
 						exprMentionsIdent(i, name);
-					case REVecMacro(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
+					case REVecMacro(elems) | RESliceLit(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
 						var found = false;
 						for (el in elems) {
 							if (exprMentionsIdent(el, name)) {

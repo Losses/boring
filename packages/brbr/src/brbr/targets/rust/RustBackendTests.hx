@@ -773,6 +773,8 @@ class RustBackendTests {
 		var axisFile = sink.get("src/demo/axis.rs");
 		assert(axisFile != null && contains(axisFile, "PartialOrd, Ord"), "plain enum derives PartialOrd, Ord");
 		assert(axisFile != null && contains(axisFile, "pub fn all_variants() -> &'static [Self]"), "plain enum emits all_variants()");
+		assert(axisFile != null && contains(axisFile, "&[Axis::Horizontal, Axis::Vertical]"), "all_variants() uses static slice literal");
+		assert(axisFile != null && !contains(axisFile, "&vec!["), "all_variants() does not return dangling &vec![]");
 		var keyFile = sink.get("src/demo/axis_key.rs");
 		assert(keyFile != null && contains(keyFile, "PartialOrd, Ord"), "struct with plain enum + Option<Int> derives PartialOrd, Ord");
 		assert(keyFile != null && contains(keyFile, "use crate::demo::axis::*;"), "AxisKey imports sibling demo::axis");

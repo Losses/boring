@@ -425,6 +425,17 @@ class RustImports {
 		return RUST_KEYWORDS.indexOf(name) >= 0 ? "r#" + name : name;
 	}
 
+	/** Escapes Rust reserved keywords for struct/record field names as raw identifiers (`r#<kw>`). */
+	public static function escapeFieldName(name:String):String {
+		if (name == null || name.length == 0 || StringTools.startsWith(name, "r#")) {
+			return name;
+		}
+		if (name == "self" || name == "Self" || name == "super" || name == "crate") {
+			return name;
+		}
+		return RUST_KEYWORDS.indexOf(name) >= 0 ? "r#" + name : name;
+	}
+
 	static function rawSnakeCase(s:String):String {
 		if (s == null || s.length == 0) {
 			return s;

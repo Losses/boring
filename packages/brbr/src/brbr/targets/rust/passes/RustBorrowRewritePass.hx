@@ -428,6 +428,12 @@ class RustBorrowRewritePass {
 							checkExpr(elems[i], state);
 							i = i + 1;
 						}
+					case RESliceLit(elems):
+						var i = 0;
+						while (i < elems.length && !state.disqualified) {
+							checkExpr(elems[i], state);
+							i = i + 1;
+						}
 					case REFormatMacro(_, args):
 						var i = 0;
 						while (i < args.length && !state.disqualified) {
@@ -711,7 +717,7 @@ class RustBorrowRewritePass {
 							i = i + 1;
 						}
 						false;
-					case REVecMacro(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
+					case REVecMacro(elems) | RESliceLit(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
 						exprsMentionIdent(elems, name);
 					case REMatchArm(subject, arms):
 						if (exprMentionsIdent(subject, name)) {
@@ -1235,6 +1241,8 @@ class RustBorrowRewritePass {
 				EExt(REBorrowCall(rewriteExpr(recv, moduleName, entries), isMut));
 			case REVecMacro(elems):
 				EExt(REVecMacro(rewriteExprs(elems, moduleName, entries)));
+			case RESliceLit(elems):
+				EExt(RESliceLit(rewriteExprs(elems, moduleName, entries)));
 			case REVecWithCapacity(cap):
 				EExt(REVecWithCapacity(rewriteExpr(cap, moduleName, entries)));
 			case REFormatMacro(fmt, args):
