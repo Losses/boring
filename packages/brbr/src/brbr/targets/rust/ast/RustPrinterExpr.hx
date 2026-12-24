@@ -83,11 +83,27 @@ class RustPrinterExpr {
 		return s;
 	}
 
+	static function isF64Type(ty:TType<RustTyExt>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNamed(_, "f64", _): true;
+			case _: false;
+		};
+	}
+
+	static function isIntLit(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case ELit(TLInt(_, _, _)): true;
+			case _: false;
+		};
+	}
+
 	static function isKnownNonCopyType(ty:TType<RustTyExt>):Bool {
 		if (ty == null) {
 			return false;
 		}
 		return switch (ty) {
+			case TTyScalar(TSString | TSBytes): true;
 			case TTyNamed(_, name, _):
 				switch (name) {
 					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
@@ -120,7 +136,11 @@ class RustPrinterExpr {
 					qualifier + "::" + name;
 				}
 			case EField(recv, name):
-				printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+				var prevLV = inLValue;
+				inLValue = false;
+				var fieldBase = printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+				inLValue = prevLV;
+				(!inLValue && isKnownNonCopyType(expr.ty)) ? fieldBase + ".clone()" : fieldBase;
 			case EIndex(recv, index):
 				var prevLV = inLValue;
 				inLValue = false;
@@ -141,6 +161,10 @@ class RustPrinterExpr {
 							name + "(" + joined + ")";
 						}
 					case TCTMethod(recv, name):
+						var prevLV = inLValue;
+						inLValue = true;
+						var recvStr = printExpr(recv, PSReceiver, POPostfix, null);
+						inLValue = prevLV;
 						if (name == "push_str" && args.length == 1) {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
@@ -148,9 +172,9 @@ class RustPrinterExpr {
 								case _: false;
 							};
 							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
-							printExpr(recv, PSReceiver, POPostfix, null) + ".push_str(" + argStr + ")";
+							recvStr + ".push_str(" + argStr + ")";
 						} else {
-							printExpr(recv, PSReceiver, POPostfix, null) + "." + name + "(" + joined + ")";
+							recvStr + "." + name + "(" + joined + ")";
 						}
 					case TCTStaticMethod(typeName, name):
 						if (typeName == "String" && name == "from_char_code") {
@@ -198,6 +222,18 @@ class RustPrinterExpr {
 					leftStr = "(" + leftStr + ")";
 				}
 				var rightStr = printExpr(right, PSRight, binPrecOp, null);
+				var isCmpOrArith = (op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq
+					|| op == TBEq || op == TBNotEq
+					|| op == TBAdd || op == TBSub || op == TBMul || op == TBDiv || op == TBMod);
+				if (isCmpOrArith) {
+					var leftIsF64 = isF64Type(left.ty);
+					var rightIsF64 = isF64Type(right.ty);
+					if (leftIsF64 && isIntLit(right)) {
+						rightStr = rightStr + ".0f64";
+					} else if (rightIsF64 && isIntLit(left)) {
+						leftStr = leftStr + ".0f64";
+					}
+				}
 				if (op == TBUShr) {
 					"((" + leftStr + " as u64) >> (" + rightStr + " & 63))";
 				} else {
@@ -233,7 +269,14 @@ class RustPrinterExpr {
 					head + "{ " + parts.join(", ") + " }";
 				}
 			case ECond(cond, thenExpr, elseExpr):
-				"if " + printCondExpr(cond) + " { " + printRootExpr(thenExpr) + " } else { " + printRootExpr(elseExpr) + " }";
+				var thenStr = printRootExpr(thenExpr);
+				var elseStr = printRootExpr(elseExpr);
+				if (thenStr == "None" && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ")) {
+					elseStr = "Some(" + elseStr + ")";
+				} else if (elseStr == "None" && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ")) {
+					thenStr = "Some(" + thenStr + ")";
+				}
+				"if " + printCondExpr(cond) + " { " + thenStr + " } else { " + elseStr + " }";
 			case ECast(inner, targetType, _castKind):
 				printExpr(inner, PSLeft, POCast, null) + " as " + RustPrinterType.printType(targetType);
 			case ELambda(params, retType, body):
@@ -321,7 +364,14 @@ class RustPrinterExpr {
 				}
 				"match " + printCondExpr(subject) + " { " + parts.join(", ") + " }";
 			case REIfExpr(cond, thenExpr, elseExpr):
-				"if " + printCondExpr(cond) + " { " + printRootExpr(thenExpr) + " } else { " + printRootExpr(elseExpr) + " }";
+				var thenStr = printRootExpr(thenExpr);
+				var elseStr = printRootExpr(elseExpr);
+				if (thenStr == "None" && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ")) {
+					elseStr = "Some(" + elseStr + ")";
+				} else if (elseStr == "None" && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ")) {
+					thenStr = "Some(" + thenStr + ")";
+				}
+				"if " + printCondExpr(cond) + " { " + thenStr + " } else { " + elseStr + " }";
 			case REStructLit(typeName, fields, spread):
 				var parts:Array<String> = [];
 				for (f in fields) {
@@ -370,6 +420,7 @@ class RustPrinterExpr {
 				"std::boxed::Box::new(" + printRootExpr(inner) + ")";
 			case REStructEnumMatch(subject, arms):
 				var parts:Array<String> = [];
+				var hasBindings = false;
 				for (arm in arms) {
 					var patStr = if (arm.isWildcard) {
 						"_";
@@ -381,6 +432,9 @@ class RustPrinterExpr {
 							if (f.name == "..") {
 								fParts.push("..");
 							} else {
+								if (f.bind != "_") {
+									hasBindings = true;
+								}
 								var escName = RustImports.escapeFieldName(f.name);
 								if (f.bind == "_") {
 									fParts.push(escName + ": _");
@@ -395,7 +449,15 @@ class RustPrinterExpr {
 					};
 					parts.push(patStr + " => " + printRootExpr(arm.value));
 				}
-				"match " + printCondExpr(subject) + " { " + parts.join(", ") + " }";
+				var subjIsRef = subject.ty != null && switch (subject.ty) {
+					case TTyExt(RTRef(_, _, _)): true;
+					case _: false;
+				};
+				var subjStr = printCondExpr(subject);
+				if (subjIsRef && hasBindings) {
+					subjStr = subjStr + ".clone()";
+				}
+				"match " + subjStr + " { " + parts.join(", ") + " }";
 			case REStaticMutexGet(name):
 				name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
 			case REStaticMutexSet(name, value):

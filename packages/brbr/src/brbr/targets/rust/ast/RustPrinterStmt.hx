@@ -55,19 +55,44 @@ class RustPrinterStmt {
 
 			case SAssign(target, op, value, _span):
 				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
-				w.writeln(RustPrinterExpr.printLValueExpr(target) + " " + opStr + " " + RustPrinterExpr.printRootExpr(value) + ";");
+				var valStr = RustPrinterExpr.printRootExpr(value);
+				if (op == TBAdd && target.ty != null && switch (target.ty) { case TTyScalar(TSString): true; case _: false; }) {
+					var alreadyRef = switch (value.kind) { case EExt(RERef(_, _)): true; case _: false; };
+					if (!alreadyRef) {
+						valStr = "&(" + valStr + ")";
+					}
+				}
+				w.writeln(RustPrinterExpr.printLValueExpr(target) + " " + opStr + " " + valStr + ";");
 
 			case SExpr(expr, _span):
 				w.writeln(RustPrinterExpr.printRootExpr(expr) + ";");
 
 			case SIf(cond, thenBranch, elseBranch, _span):
-				w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
-				printBlock(w, thenBranch);
-				if (elseBranch != null) {
-					w.write(" else ");
+				var isSomeIdent = extractOptionCheckIdent(cond, "is_some");
+				var isNoneIdent = extractOptionCheckIdent(cond, "is_none");
+				if (isSomeIdent != null) {
+					w.write("if let Some(" + isSomeIdent + ") = " + isSomeIdent + ".clone() ");
+					printBlock(w, thenBranch);
+					if (elseBranch != null) {
+						w.write(" else ");
+						printBlock(w, elseBranch);
+					}
+					w.newline();
+				} else if (isNoneIdent != null && elseBranch != null) {
+					w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
+					printBlock(w, thenBranch);
+					w.write(" else if let Some(" + isNoneIdent + ") = " + isNoneIdent + ".clone() ");
 					printBlock(w, elseBranch);
+					w.newline();
+				} else {
+					w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
+					printBlock(w, thenBranch);
+					if (elseBranch != null) {
+						w.write(" else ");
+						printBlock(w, elseBranch);
+					}
+					w.newline();
 				}
-				w.newline();
 
 			case SWhile(cond, body, _span):
 				w.write("while " + RustPrinterExpr.printCondExpr(cond) + " ");
@@ -234,5 +259,19 @@ class RustPrinterStmt {
 				w.dedent();
 				w.writeln("}");
 		}
+	}
+
+	static function extractOptionCheckIdent(cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
+		if (cond == null) {
+			return null;
+		}
+		return switch (cond.kind) {
+			case ECall(TCTMethod(recv, m), args) if (m == methodName && args.length == 0):
+				switch (recv.kind) {
+					case EIdent(name): name;
+					case _: null;
+				}
+			case _: null;
+		};
 	}
 }

@@ -62,6 +62,7 @@ class RustAstPipeline {
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var p = RustMutInferPass.run(prog);
 		p = RustBorrowRewritePass.run(p);
+		p = RustMutInferPass.run(p);
 		p = RustCloneElidePass.run(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
