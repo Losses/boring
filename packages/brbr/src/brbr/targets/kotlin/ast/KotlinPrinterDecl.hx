@@ -184,7 +184,28 @@ class KotlinPrinterDecl {
 		var hasDataClassCtorFromFields = isDataClass && s.fields.length > 0;
 		if (hasDataClassCtorFromFields) {
 			var ctorParts:Array<String> = [];
+			var usedNames:Array<String> = [];
+			if (s.ctor != null && s.ctor.params.length > 0) {
+				for (p in s.ctor.params) {
+					var matchedField:Null<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = null;
+					for (f in s.fields) {
+						if (f.name == p.name && !isComputedGetterField(f)) {
+							matchedField = f;
+							break;
+						}
+					}
+					if (matchedField != null) {
+						usedNames.push(matchedField.name);
+						var kw = matchedField.mutability == TMVar ? "var" : "val";
+						var fInit = matchedField.init != null ? " = " + KotlinPrinterExpr.printExprRoot(matchedField.init) : "";
+						ctorParts.push(kw + " " + matchedField.name + ": " + KotlinPrinterType.printType(matchedField.ty) + fInit);
+					}
+				}
+			}
 			for (f in s.fields) {
+				if (usedNames.indexOf(f.name) >= 0) {
+					continue;
+				}
 				if (isComputedGetterField(f)) {
 					bodyFields.push(f);
 				} else {

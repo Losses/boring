@@ -564,7 +564,7 @@ class KotlinLowerExpr {
 		if (view != null) {
 			var cls = view.getClass(classFullName);
 			if (cls != null) {
-				var ctorParams:Array<bir.IrAst.IrVar> = [];
+				var ctorParams:Array<{name:String, ty:IrType}> = [];
 				var paramHasDefault:Array<Bool> = [];
 				if (cls.ctor != null) {
 					switch (cls.ctor.kind) {
@@ -572,7 +572,7 @@ class KotlinLowerExpr {
 							var pi = 0;
 							while (pi < ctorFunc.args.length) {
 								var pa = ctorFunc.args[pi];
-								ctorParams.push(pa);
+								ctorParams.push({name: pa.name, ty: pa.ty});
 								var hasDef = false;
 								var fi = 0;
 								while (fi < cls.fields.length) {
@@ -586,6 +586,21 @@ class KotlinLowerExpr {
 								pi = pi + 1;
 							}
 						case IFKVar(_, _):
+					}
+				}
+				if (ctorParams.length == 0) {
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						var fl = cls.fields[fi];
+						if (!fl.isStatic && !fl.isExtern) {
+							switch (fl.kind) {
+								case IFKVar(_, _):
+									ctorParams.push({name: fl.name, ty: fl.ty});
+									paramHasDefault.push(fl.init != null);
+								case IFKMethod(_):
+							}
+						}
+						fi = fi + 1;
 					}
 				}
 				var skippedAnyNull = false;
