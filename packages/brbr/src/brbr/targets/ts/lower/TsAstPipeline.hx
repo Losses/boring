@@ -1758,8 +1758,18 @@ class TsAstPipeline {
 						owner != null ? TCTStaticMethod(owner.className, name) : TCTFreeFunc(name, targs);
 					case TCTMethod(recv, mName):
 						TCTMethod(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), mName);
-					case TCTStaticMethod(_, _):
-						target;
+					case TCTStaticMethod(typeName, mName):
+						var implName = typeName + "_Impl_";
+						if (!localDecls.exists(typeName) && symbols.byShortName.exists(implName)) {
+							var typeSym = findSymbolByShortName(symbols, typeName, selfModule);
+							if (typeSym != null && !typeSym.isValue) {
+								TCTStaticMethod(implName, mName);
+							} else {
+								target;
+							}
+						} else {
+							target;
+						}
 					case TCTClosure(callee):
 						TCTClosure(qualifyExpr(callee, selfModule, selfPkg, localDecls, scope, staticOwners, symbols));
 					case TCTNew(_, _):

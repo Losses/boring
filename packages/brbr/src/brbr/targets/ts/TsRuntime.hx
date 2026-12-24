@@ -422,6 +422,12 @@ export const StringTools = {
   trim(s: string): string {
     return s.trim();
   },
+  ltrim(s: string): string {
+    return s.trimStart();
+  },
+  rtrim(s: string): string {
+    return s.trimEnd();
+  },
   fromCharCode(code: number): string {
     return String.fromCharCode(code);
   },

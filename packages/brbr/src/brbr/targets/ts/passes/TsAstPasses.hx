@@ -1197,6 +1197,33 @@ class TsAstPasses {
 		var nk:TExprKind<TsStmtExt, TsExprExt, TsTyExt> = switch (e.kind) {
 			case EIdent(n) if (n == oldName):
 				EIdent(newName);
+			case ECall(target, args):
+				var nt:TCallTarget<TsStmtExt, TsExprExt, TsTyExt> = switch (target) {
+					case TCTMethod(r, m): TCTMethod(renameIdentExpr(r, oldName, newName), m);
+					case TCTClosure(c): TCTClosure(renameIdentExpr(c, oldName, newName));
+					case _: target;
+				};
+				var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (a in args) {
+					na.push(renameIdentExpr(a, oldName, newName));
+				}
+				ECall(nt, na);
+			case EField(obj, fName):
+				EField(renameIdentExpr(obj, oldName, newName), fName);
+			case EIndex(obj, idx):
+				EIndex(renameIdentExpr(obj, oldName, newName), renameIdentExpr(idx, oldName, newName));
+			case EArrayLit(elems):
+				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (el in elems) {
+					ne.push(renameIdentExpr(el, oldName, newName));
+				}
+				EArrayLit(ne);
+			case EBinary(op, lhs, rhs):
+				EBinary(op, renameIdentExpr(lhs, oldName, newName), renameIdentExpr(rhs, oldName, newName));
+			case EUnary(op, inner):
+				EUnary(op, renameIdentExpr(inner, oldName, newName));
+			case ECond(cond, thenE, elseE):
+				ECond(renameIdentExpr(cond, oldName, newName), renameIdentExpr(thenE, oldName, newName), renameIdentExpr(elseE, oldName, newName));
 			case EExt(TEInlineObjectLit(fields)):
 				var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
 				for (f in fields) {

@@ -615,6 +615,20 @@ class TsLowerExpr {
 				var lLit = CoreAst.mkExpr(ELit(TLString(resolvedLhs)), CoreAst.stringType(), lhs.span);
 				return CoreAst.mkExpr(EExt(TEStrictEq(lLit, rExprEq, op == BONotEq)), tsTy, span);
 			}
+			var ctorRhs = resolveEnumCtorTagComparison(lhs, rhs, view);
+			if (ctorRhs != null) {
+				var lExprEq = lowerExpr(lhs);
+				var lTag = CoreAst.mkExpr(EExt(TEOptionalChain(lExprEq, "tag")), CoreAst.stringType(), lhs.span);
+				var rLit = CoreAst.mkExpr(ELit(TLString(ctorRhs)), CoreAst.stringType(), rhs.span);
+				return CoreAst.mkExpr(EExt(TEStrictEq(lTag, rLit, op == BONotEq)), tsTy, span);
+			}
+			var ctorLhs = resolveEnumCtorTagComparison(rhs, lhs, view);
+			if (ctorLhs != null) {
+				var rExprEq = lowerExpr(rhs);
+				var rTag = CoreAst.mkExpr(EExt(TEOptionalChain(rExprEq, "tag")), CoreAst.stringType(), rhs.span);
+				var lLit = CoreAst.mkExpr(ELit(TLString(ctorLhs)), CoreAst.stringType(), lhs.span);
+				return CoreAst.mkExpr(EExt(TEStrictEq(lLit, rTag, op == BONotEq)), tsTy, span);
+			}
 		}
 		var lExpr = lowerExpr(lhs);
 		var rExpr = lowerExpr(rhs);
@@ -947,8 +961,20 @@ class TsLowerExpr {
 					var hasCreate = false;
 					var si = 0;
 					while (si < clsDecl.statics.length) {
-						if (clsDecl.statics[si].name == "create") {
-							hasCreate = true;
+						var sf = clsDecl.statics[si];
+						if (sf.name == "create") {
+							var returnsResult = switch (sf.ty) {
+								case TFn(_, ret):
+									switch (ret) {
+										case TAbstract(rfn, _, _) | TEnum(rfn, _):
+											rfn == "Result" || rfn == "std.Result" || rfn == "std.Result.Result" || rfn == "BoringResult";
+										case _: false;
+									}
+								case _: false;
+							};
+							if (!returnsResult) {
+								hasCreate = true;
+							}
 							break;
 						}
 						si = si + 1;
@@ -1544,6 +1570,59 @@ class TsLowerExpr {
 			case _:
 				null;
 		};
+	}
+
+	static function resolveEnumCtorTagComparison(
+		enumSide:IrExpr,
+		ctorSide:IrExpr,
+		view:Null<IrView>
+	):Null<String> {
+		if (view == null) {
+			return null;
+		}
+		var ty = enumSide.ty;
+		var unwrap = true;
+		while (unwrap) {
+			switch (ty) {
+				case TNull(inner): ty = inner;
+				case TTypedef(_, _, _, target): ty = target;
+				case _: unwrap = false;
+			}
+		}
+		var enumFullName:Null<String> = switch (ty) {
+			case TEnum(fn, _): fn;
+			case _: null;
+		};
+		if (enumFullName == null) {
+			return null;
+		}
+		var dotIdx = enumFullName.lastIndexOf(".");
+		var enumShortName = dotIdx >= 0 ? enumFullName.substr(dotIdx + 1) : enumFullName;
+		var ctorName:Null<String> = switch (ctorSide.kind) {
+			case ETypeExpr(n):
+				n.indexOf(".") >= 0 ? null : n;
+			case EField(owner, fName, _):
+				switch (owner.kind) {
+					case ETypeExpr(on) if (on == enumFullName || on == enumShortName): fName;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (ctorName == null || ctorName.indexOf(".") >= 0) {
+			return null;
+		}
+		var enumDecl = view.getEnum(enumFullName);
+		if (enumDecl == null) {
+			return null;
+		}
+		var i = 0;
+		while (i < enumDecl.ctors.length) {
+			if (enumDecl.ctors[i].name == ctorName) {
+				return ctorName;
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	static function mapBinOp(op:IrBinOp):Null<TBinOp> {

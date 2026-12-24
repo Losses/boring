@@ -218,12 +218,12 @@ class TsPrinterDecl {
 		}
 		var smi = 0;
 		while (smi < decl.staticMethods.length) {
-			printFunc(decl.staticMethods[smi], "", true, writer);
+			printFunc(decl.staticMethods[smi], "", true, writer, decl.fullName);
 			smi = smi + 1;
 		}
 		var mi = 0;
 		while (mi < decl.methods.length) {
-			printFunc(decl.methods[mi], "", true, writer);
+			printFunc(decl.methods[mi], "", true, writer, decl.fullName);
 			mi = mi + 1;
 		}
 
@@ -326,16 +326,18 @@ class TsPrinterDecl {
 		fn:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
 		exportPrefix:String,
 		isMethod:Bool,
-		writer:SourceWriter
+		writer:SourceWriter,
+		?ownerFullName:String
 	):Void {
 		var visKw = (isMethod && fn.visibility == TVPublic) ? "public " : "";
 		var staticKw = (isMethod && fn.isStatic) ? "static " : "";
 		var overrideKw = (isMethod && fn.isOverride) ? "override " : "";
 		var asyncKw = fn.isAsync ? "async " : "";
 		var fnKw = isMethod ? "" : "function ";
+		var defaults:Null<Array<Null<DefaultArgValue>>> = ownerFullName != null ? lookupDefaults(ownerFullName, fn.name) : null;
 		var sig = exportPrefix + visKw + staticKw + overrideKw + asyncKw + fnKw + fn.name
 			+ TsPrinterType.printTypeParams(fn.typeParams)
-			+ "(" + printParams(fn.params, null, fn.body != null) + "): " + TsPrinterType.printType(fn.retType);
+			+ "(" + printParams(fn.params, defaults, fn.body != null) + "): " + TsPrinterType.printType(fn.retType);
 		if (fn.body == null) {
 			writer.writeln(sig + ";");
 			return;

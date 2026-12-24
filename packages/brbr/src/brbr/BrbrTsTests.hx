@@ -2668,8 +2668,8 @@ class BrbrTsTests {
 		if (ts != null) {
 			assert(!contains(ts, ".groupBy("), "groupBy with EBlock/EReturn body is expanded");
 			assert(contains(ts, "m.get(\"a\") ?? null"), "Map.get emits nullish coalescing");
-			assert(contains(ts, "const c: Color | null = flag ? Color.Red : null;") && contains(ts, "c === Color.Red"), "nullable-widened enum equality compares widened nullable Color");
-			assert(contains(ts, "Box.create(10.0)"), "short ENew redirects to static create factory");
+			assert(contains(ts, "const c: Color | null = flag ? Color.Red : null;") && contains(ts, "c?.tag === \"Red\""), "nullable-widened enum equality compares widened nullable Color tag");
+			assert(!contains(ts, "Box.create(10.0)") && contains(ts, "new Box(10.0)"), "short ENew does not redirect to Result-returning static create factory");
 		}
 
 		// Verify DefaultArgPass defaults also emit for constructors (no @:defaultArgs meta).

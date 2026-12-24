@@ -201,6 +201,7 @@ class TsLowerControlAndDecl {
 						fields.push(lowerField(f, false, ctx));
 					case IFKMethod(func):
 						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, f.isOverride, ctx, cls.typeParams));
+						registerFieldMetaDefaults(cls.fullName, f.name, f.meta, func.args.length);
 				}
 			}
 			fi = fi + 1;
@@ -219,6 +220,7 @@ class TsLowerControlAndDecl {
 					case IFKMethod(func):
 						var vis = isFieldsHelper ? TVPublic : fieldVisibility(sf);
 						staticMethods.push(lowerFunc(sf.name, func, vis, true, false, ctx));
+						registerFieldMetaDefaults(cls.fullName, sf.name, sf.meta, func.args.length);
 				}
 			}
 			si = si + 1;
@@ -468,7 +470,7 @@ class TsLowerControlAndDecl {
 					case TClass(fn, _) if (fn == "String" || fn == "std.String"): true;
 					case _: false;
 				};
-				if (isScalarInner) {
+				if (isScalarInner && aF.indexOf("[") < 0) {
 					var innerLines = comparatorLinesForField(aF, bF, inner, view, nanCounter, visited, aux);
 					var out:Array<String> = [
 						"if (" + aF + " !== " + bF + ") {",
@@ -1053,6 +1055,29 @@ class TsLowerControlAndDecl {
 		return ctx.lowerType(vDecl.ty);
 	}
 
+	static function lowerRangeForCompBody(
+		arrIdent:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		body:IrExpr,
+		ctx:TsLowerCtx
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var u = body;
+		while (true) {
+			switch (u.kind) {
+				case EMeta(_, inner): u = inner;
+				case _: break;
+			}
+		}
+		return switch (u.kind) {
+			case EIf(cond, thenBranch, null):
+				[SIf(ctx.lowerExpr(cond), lowerRangeForCompBody(arrIdent, thenBranch, ctx), null, u.span)];
+			case EIf(cond, thenBranch, elseBranch):
+				[SIf(ctx.lowerExpr(cond), lowerRangeForCompBody(arrIdent, thenBranch, ctx), lowerRangeForCompBody(arrIdent, elseBranch, ctx), u.span)];
+			case _:
+				var pushCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [ctx.lowerExpr(body)]), CoreAst.int32Type(), body.span);
+				[SExpr(pushCall, body.span)];
+		};
+	}
+
 	static function tryLowerVarSwitch(
 		expr:IrExpr,
 		ctx:TsLowerCtx
@@ -1075,8 +1100,8 @@ class TsLowerControlAndDecl {
 						var arrTy = ctx.lowerType(expr.ty);
 						var tmpName = "_comp";
 						var arrIdent = CoreAst.mkExpr(EIdent(tmpName), arrTy, expr.span);
-						var pushCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [ctx.lowerExpr(body)]), CoreAst.int32Type(), body.span);
-						var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, [SExpr(pushCall, body.span)], elems[0].span);
+						var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
+						var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);
 						return [
 							SLocal(tmpName, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, expr.span), expr.span),
 							forLoop
@@ -1109,8 +1134,8 @@ class TsLowerControlAndDecl {
 						case ERangeFor(iterVar, startExpr, endExpr, body):
 							var arrTy = ctx.lowerType(vDecl.ty);
 							var arrIdent = CoreAst.mkExpr(EIdent(vDecl.name), arrTy, expr.span);
-							var pushCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "push"), [ctx.lowerExpr(body)]), CoreAst.int32Type(), body.span);
-							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, [SExpr(pushCall, body.span)], elems[0].span);
+							var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
+							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);
 							return [
 								SLocal(vDecl.name, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, cur.span), expr.span),
 								forLoop
