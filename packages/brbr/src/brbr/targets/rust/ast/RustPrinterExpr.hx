@@ -80,7 +80,17 @@ class RustPrinterExpr {
 			case EIdent(name):
 				name;
 			case EQualifiedIdent(qualifier, name):
-				qualifier + "::" + name;
+				if (qualifier == "Math" && name == "NaN") {
+					"f64::NAN";
+				} else if (qualifier == "Math" && name == "POSITIVE_INFINITY") {
+					"f64::INFINITY";
+				} else if (qualifier == "Math" && name == "NEGATIVE_INFINITY") {
+					"f64::NEG_INFINITY";
+				} else if (qualifier == "Math" && name == "PI") {
+					"std::f64::consts::PI";
+				} else {
+					qualifier + "::" + name;
+				}
 			case EField(recv, name):
 				printExpr(recv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
 			case EIndex(recv, index):
@@ -101,7 +111,13 @@ class RustPrinterExpr {
 					case TCTMethod(recv, name):
 						printExpr(recv, PSReceiver, POPostfix, null) + "." + name + "(" + joined + ")";
 					case TCTStaticMethod(typeName, name):
-						typeName + "::" + name + "(" + joined + ")";
+						var qual = switch (typeName) {
+							case "Sha256": "crate::runtime::sha256::Sha256";
+							case "FPHelper": "crate::runtime::fp_helper::FPHelper";
+							case "Int64": "crate::boring_rt::Int64";
+							case _: typeName;
+						};
+						qual + "::" + name + "(" + joined + ")";
 					case TCTClosure(callee):
 						printExpr(callee, PSCallee, POPostfix, null) + "(" + joined + ")";
 					case TCTNew(typeName, typeArgs):
@@ -278,13 +294,17 @@ class RustPrinterExpr {
 					} else {
 						var fParts:Array<String> = [];
 						for (f in arm.fields) {
-							var escName = RustImports.escapeFieldName(f.name);
-							if (f.bind == "_") {
-								fParts.push(escName + ": _");
-							} else if (f.bind == f.name) {
-								fParts.push(escName);
+							if (f.name == "..") {
+								fParts.push("..");
 							} else {
-								fParts.push(escName + ": " + RustImports.escapeFieldName(f.bind));
+								var escName = RustImports.escapeFieldName(f.name);
+								if (f.bind == "_") {
+									fParts.push(escName + ": _");
+								} else if (f.bind == f.name) {
+									fParts.push(escName);
+								} else {
+									fParts.push(escName + ": " + RustImports.escapeFieldName(f.bind));
+								}
 							}
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";

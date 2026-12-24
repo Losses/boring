@@ -21,7 +21,8 @@ typedef RustControlCallbacks = {
 	lowerExpr:RustLowerExprFn,
 	lowerType:RustLowerTypeFn,
 	lowerPattern:RustLowerPatternFn,
-	resolveEnumCtorFieldName:Null<String->String->Int->String>
+	resolveEnumCtorFieldName:Null<String->String->Int->String>,
+	?resolveEnumCtorByIndex:Null<String->Int->{name:String, hasFields:Bool}>
 }
 
 /**
@@ -405,9 +406,26 @@ class RustLowerControl {
 				}
 				i++;
 			}
-			// If no EEnumParameter was present, this is either a 0-arg variant or unknown.
+			// If no EEnumParameter was present, resolve variant name by constructor index.
 			if (ctorName.length == 0) {
-				continue;
+				var enumFullFromSubj = switch (enumSubject.ty) {
+					case TEnum(fn, _): fn;
+					case _: "";
+				};
+				var ctorIdx = extractEnumIndexValue(c.values);
+				if (enumFullFromSubj.length > 0 && ctorIdx != null && cb.resolveEnumCtorByIndex != null) {
+					var info = cb.resolveEnumCtorByIndex(enumFullFromSubj, ctorIdx);
+					if (info != null) {
+						enumName = RustLowerType.shortNameOf(enumFullFromSubj);
+						ctorName = info.name;
+						if (info.hasFields) {
+							fields.push({name: "..", bind: ".."});
+						}
+					}
+				}
+				if (ctorName.length == 0) {
+					continue;
+				}
 			}
 			var valExpr = if (remaining.length == 0) {
 				CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
@@ -540,8 +558,28 @@ class RustLowerControl {
 				}
 			case EMeta(_, inner):
 				lowerDefaultPattern(inner, cb);
+			case EEnumIndex(inner):
+				lowerDefaultPattern(inner, cb);
 			case _:
 				PLit(cb.lowerExpr(expr));
+		};
+	}
+
+	static function extractEnumIndexValue(values:Array<IrExpr>):Null<Int> {
+		if (values.length != 1) {
+			return null;
+		}
+		var v = values[0];
+		return switch (v.kind) {
+			case EConst(ICInt(n)): n;
+			case EEnumIndex(inner):
+				switch (inner.kind) {
+					case EConst(ICInt(n)): n;
+					case _: null;
+				}
+			case EMeta(_, inner):
+				extractEnumIndexValue([inner]);
+			case _: null;
 		};
 	}
 

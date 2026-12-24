@@ -114,6 +114,9 @@ class RustLowerCallAndHost {
 			i = i + 1;
 		}
 		var resolvedName = resolveTypeName(classFullName, ownership);
+		if (resolvedName == "Array") {
+			resolvedName = "Vec";
+		}
 		return CoreAst.mkExpr(ECall(TCTNew(resolvedName, loweredParams), loweredArgs), outTy, span);
 	}
 
@@ -181,13 +184,17 @@ class RustLowerCallAndHost {
 		while (i < fields.length) {
 			var f = fields[i];
 			loweredFields.push({
-				name: f.name,
+				name: RustImports.toSnakeCase(f.name),
 				value: lowerExpr(f.expr)
 			});
 			i = i + 1;
 		}
-		var typeName = "Anon_" + Std.string(typeId);
-		return CoreAst.mkExpr(EExt(REStructLit(typeName, loweredFields, null)), lowerType(objTy), span);
+		var loweredObjTy = lowerType(objTy);
+		var typeName = switch (loweredObjTy) {
+			case TTyNamed(_, shortName, _) if (shortName.length > 0 && shortName != "Value"): shortName;
+			case _: "Anon_" + Std.string(typeId);
+		};
+		return CoreAst.mkExpr(EExt(REStructLit(typeName, loweredFields, null)), loweredObjTy, span);
 	}
 
 	public static function resolveStaticCallTarget(
@@ -263,7 +270,7 @@ class RustLowerCallAndHost {
 		if (ownerFullName == "haxe.io.Bytes" || ownerFullName == "Bytes") {
 			if (memberName == "alloc" || memberName == "ofString") {
 				var fnName = memberName == "alloc" ? "bytes_alloc" : "bytes_of_string";
-				return CoreAst.mkExpr(EExt(REPathCall(["boring_rt", fnName], args)), outTy, span);
+				return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", fnName], args)), outTy, span);
 			}
 			if (memberName == "ofData" && args.length == 1) {
 				return args[0];
@@ -288,10 +295,10 @@ class RustLowerCallAndHost {
 			return CoreAst.mkExpr(ECall(TCTMethod(args[0], "to_string"), []), outTy, span);
 		}
 		if (memberName == "parseInt" && args.length == 1) {
-			return CoreAst.mkExpr(EExt(REPathCall(["boring_rt", "parse_int"], args)), outTy, span);
+			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "parse_int"], args)), outTy, span);
 		}
 		if (memberName == "parseFloat" && args.length == 1) {
-			return CoreAst.mkExpr(EExt(REPathCall(["boring_rt", "parse_float"], args)), outTy, span);
+			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "parse_float"], args)), outTy, span);
 		}
 		return null;
 	}
@@ -355,7 +362,7 @@ class RustLowerCallAndHost {
 						case "indexOf": "array_index_of";
 						case _: "array_" + methodName;
 					};
-					CoreAst.mkExpr(EExt(REPathCall(["boring_rt", fnName], helperArgs)), outTy, span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", fnName], helperArgs)), outTy, span);
 				case _: null;
 			};
 		}
@@ -418,7 +425,7 @@ class RustLowerCallAndHost {
 						case "lastIndexOf": "str_last_index_of";
 						case _: "str_" + methodName;
 					};
-					CoreAst.mkExpr(EExt(REPathCall(["boring_rt", fnName], helperArgs)), outTy, span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", fnName], helperArgs)), outTy, span);
 				case _: null;
 			};
 		}

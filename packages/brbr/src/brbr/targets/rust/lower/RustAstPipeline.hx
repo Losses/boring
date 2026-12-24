@@ -114,6 +114,18 @@ class RustAstPipeline {
 			return "p" + Std.string(pIdx);
 		};
 
+		var resolveEnumCtorByIndexFn:String->Int->{name:String, hasFields:Bool} = function(eFull:String, idx:Int):Null<{name:String, hasFields:Bool}> {
+			var en = view.getEnum(eFull);
+			if (en != null) {
+				for (ctor in en.ctors) {
+					if (ctor.index == idx) {
+						return {name: ctor.name, hasFields: ctor.args.length > 0};
+					}
+				}
+			}
+			return null;
+		};
+
 		var controlCb:RustControlCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerExprFn(e);
@@ -122,7 +134,8 @@ class RustAstPipeline {
 			lowerPattern: function(e:IrExpr):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerPatternFn(e);
 			},
-			resolveEnumCtorFieldName: resolveEnumCtorFieldNameFn
+			resolveEnumCtorFieldName: resolveEnumCtorFieldNameFn,
+			resolveEnumCtorByIndex: resolveEnumCtorByIndexFn
 		};
 
 		lowerPatternFn = function(e:IrExpr):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
@@ -131,6 +144,8 @@ class RustAstPipeline {
 					PWildcard;
 				case EConst(c):
 					PLit(RustLowerLitAndOp.lowerConst(c, e.ty, e.floatRole, e.span, lowerTypeFn));
+				case EEnumIndex(inner):
+					lowerPatternFn(inner);
 				case ELocal(v):
 					v.name == "_" ? PWildcard : PBind(RustImports.toSnakeCase(v.name), v.isMutable);
 				case EField(target, fieldName, _):
