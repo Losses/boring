@@ -319,10 +319,10 @@ class SwiftAstPipeline {
 			"  return boringSubstr(s, idx, 1)",
 			"}",
 			"",
-			"@inline(__always) public func boringCharCodeAt(_ s: String, _ idx: Int32) -> Int32? {",
+			"@inline(__always) public func boringCharCodeAt(_ s: String, _ idx: Int32) -> Int32 {",
 			"  let units = Array(s.utf16)",
 			"  let i = Int(idx)",
-			"  if i < 0 || i >= units.count { return nil }",
+			"  if i < 0 || i >= units.count { return -1 }",
 			"  return Int32(units[i])",
 			"}",
 			"",
@@ -332,6 +332,29 @@ class SwiftAstPipeline {
 			"    return true",
 			"  }",
 			"  return false",
+			"}",
+			"",
+			"public enum Test {",
+			"  public static func ok(_ cond: Bool, _ msg: String? = nil) {",
+			"    if !cond { fatalError(msg ?? \"Test.ok failed\") }",
+			"  }",
+			"  public static func fail(_ msg: String? = nil) {",
+			"    fatalError(msg ?? \"Test.fail\")",
+			"  }",
+			"  public static func equals<T: Equatable>(_ expected: T, _ actual: T, _ msg: String? = nil) {",
+			"    if expected != actual { fatalError(msg ?? \"Test.equals failed: expected \\(expected), got \\(actual)\") }",
+			"  }",
+			"  public static func equals<T>(_ expected: T, _ actual: T, _ msg: String? = nil) {",
+			"    if String(describing: expected) != String(describing: actual) {",
+			"      fatalError(msg ?? \"Test.equals failed: expected \\(expected), got \\(actual)\")",
+			"    }",
+			"  }",
+			"  public static func equalsFloat(_ expected: Double, _ actual: Double, _ eps: Double = 1e-6, _ msg: String? = nil) {",
+			"    if abs(expected - actual) > eps { fatalError(msg ?? \"Test.equalsFloat failed: expected \\(expected), got \\(actual)\") }",
+			"  }",
+			"  public static func expectErr<T, E: Error>(_ result: Result<T, E>, _ msg: String? = nil) {",
+			"    if case .success = result { fatalError(msg ?? \"Test.expectErr failed: expected failure, got success\") }",
+			"  }",
 			"}",
 			""
 		];
@@ -414,7 +437,137 @@ class SwiftAstPipeline {
 		if (resultErrEnums.length > 0) {
 			lines.push("");
 		}
+		var hashableExts = collectHashableKeyExtensions(prog);
+		var hei = 0;
+		while (hei < hashableExts.length) {
+			lines.push(hashableExts[hei]);
+			hei = hei + 1;
+		}
 		return lines.join("\n");
+	}
+
+	static function collectHashableKeyExtensions(prog:IrProgram):Array<String> {
+		var keyNames:Array<String> = [];
+		function isHashableScalar(ty:IrType):Bool {
+			return switch (ty) {
+				case TBool | TInt(_) | TFloat(_) | TString: true;
+				case _: false;
+			};
+		}
+		function visitType(ty:Null<IrType>):Void {
+			if (ty == null) return;
+			switch (ty) {
+				case TClass(fullName, params):
+					if ((fullName == "haxe.ds.HashMap" || fullName == "HashMap" || fullName == "std.HashMap" || fullName == "Dictionary") && params.length == 2) {
+						switch (params[0]) {
+							case TClass(keyFull, _):
+								var dot = keyFull.lastIndexOf(".");
+								var shortName = dot >= 0 ? keyFull.substr(dot + 1) : keyFull;
+								if (!containsStr(keyNames, shortName)) keyNames.push(shortName);
+							case _:
+						}
+					}
+					var pi = 0;
+					while (pi < params.length) {
+						visitType(params[pi]);
+						pi = pi + 1;
+					}
+				case TEnum(_, params) | TInterface(_, params) | TAbstract(_, params, _) | TTypedef(_, _, params, _):
+					var pi = 0;
+					while (pi < params.length) {
+						visitType(params[pi]);
+						pi = pi + 1;
+					}
+				case TNull(inner):
+					visitType(inner);
+				case TFn(args, ret):
+					var ai = 0;
+					while (ai < args.length) {
+						visitType(args[ai].ty);
+						ai = ai + 1;
+					}
+					visitType(ret);
+				case _:
+			}
+		}
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls):
+						var fi = 0;
+						while (fi < cls.fields.length) {
+							visitType(cls.fields[fi].ty);
+							fi = fi + 1;
+						}
+						fi = 0;
+						while (fi < cls.statics.length) {
+							visitType(cls.statics[fi].ty);
+							fi = fi + 1;
+						}
+						if (cls.ctor != null) visitType(cls.ctor.ty);
+					case IDTypedef(def):
+						visitType(def.target);
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		var out:Array<String> = [];
+		mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(cls) if (containsStr(keyNames, cls.name)):
+						var stored:Array<String> = [];
+						var allOk = true;
+						var fi = 0;
+						while (fi < cls.fields.length) {
+							var f = cls.fields[fi];
+							switch (f.kind) {
+								case IFKVar(_, _):
+									if (isHashableScalar(f.ty)) {
+										stored.push(f.name);
+									} else {
+										allOk = false;
+									}
+								case _:
+							}
+							fi = fi + 1;
+						}
+						if (allOk && stored.length > 0) {
+							var eqParts:Array<String> = [];
+							var hashLines:Array<String> = [];
+							var si = 0;
+							while (si < stored.length) {
+								var fn = stored[si];
+								eqParts.push("lhs." + fn + " == rhs." + fn);
+								hashLines.push("    hasher.combine(" + fn + ")");
+								si = si + 1;
+							}
+							out.push(
+								"extension " + cls.name + ": Hashable {\n"
+								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
+								+ "    return " + eqParts.join(" && ") + "\n"
+								+ "  }\n"
+								+ "  public func hash(into hasher: inout Hasher) {\n"
+								+ hashLines.join("\n") + "\n"
+								+ "  }\n"
+								+ "}\n"
+							);
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return out;
 	}
 
 	static function collectResultErrorTypes(prog:IrProgram):Array<String> {

@@ -33,9 +33,12 @@ class SwiftAstPasses {
 		};
 	}
 
+	static var hoistCounter:Int = 0;
+
 	public static function runFile(
 		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		hoistCounter = 0;
 		var outDecls = new Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (decl in file.decls) {
 			outDecls.push(transformDecl(decl));
@@ -335,7 +338,7 @@ class SwiftAstPasses {
 			}
 			result.push(stmt);
 		}
-		return result;
+		return hoistResultPropagationsInBlock(result);
 	}
 
 	static function transformStmtExt(ext:SwiftStmtExt, scope:Array<LocalBinding>):SwiftStmtExt {
@@ -652,5 +655,201 @@ class SwiftAstPasses {
 		while (scope.length > targetLen) {
 			scope.pop();
 		}
+	}
+
+	static function isFailureReturnExpr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECall(TCTClosure(target), _):
+				switch (target.kind) {
+					case EQualifiedIdent("", "failure"): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function stmtsHaveFailureReturn(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(val, _) if (val != null && isFailureReturnExpr(val)):
+					return true;
+				case SSwitch(_, arms, defArm, _):
+					for (a in arms) {
+						if (stmtsHaveFailureReturn(a.body)) return true;
+					}
+					if (defArm != null && stmtsHaveFailureReturn(defArm)) return true;
+				case SIf(_, tBody, eBody, _):
+					if (stmtsHaveFailureReturn(tBody)) return true;
+					if (eBody != null && stmtsHaveFailureReturn(eBody)) return true;
+				case SBlock(inner, _):
+					if (stmtsHaveFailureReturn(inner)) return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function rewriteSwitchReturnsToAssign(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		tmpName:String,
+		tmpTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SReturn(val, sp) if (val != null && !isFailureReturnExpr(val)):
+					SAssign(CoreAst.mkExpr(EIdent(tmpName), tmpTy, sp), null, val, sp);
+				case SBlock(inner, sp):
+					SBlock(rewriteSwitchReturnsToAssign(inner, tmpName, tmpTy), sp);
+				case SIf(cond, tBody, eBody, sp):
+					SIf(
+						cond,
+						rewriteSwitchReturnsToAssign(tBody, tmpName, tmpTy),
+						eBody != null ? rewriteSwitchReturnsToAssign(eBody, tmpName, tmpTy) : null,
+						sp
+					);
+				case SSwitch(subj, arms, defArm, sp):
+					var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (a in arms) {
+						outArms.push({
+							pattern: a.pattern,
+							guard: a.guard,
+							body: rewriteSwitchReturnsToAssign(a.body, tmpName, tmpTy)
+						});
+					}
+					SSwitch(
+						subj,
+						outArms,
+						defArm != null ? rewriteSwitchReturnsToAssign(defArm, tmpName, tmpTy) : null,
+						sp
+					);
+				case other: other;
+			});
+		}
+		return out;
+	}
+
+	static function hoistExpr(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		prefix:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var newKind:TExprKind<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = switch (expr.kind) {
+			case EBlockExpr(stmts, tail) if (tail == null && stmts.length == 1 && stmtsHaveFailureReturn(stmts)):
+				var sw = stmts[0];
+				switch (sw) {
+					case SSwitch(subj, arms, defArm, sp):
+						var hSubj = hoistExpr(subj, prefix);
+						var tmpName = "__boring_try_" + Std.string(hoistCounter);
+						hoistCounter = hoistCounter + 1;
+						prefix.push(SLocal(tmpName, expr.ty, TMLet, null, sp));
+						var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+						for (a in arms) {
+							outArms.push({
+								pattern: a.pattern,
+								guard: a.guard,
+								body: rewriteSwitchReturnsToAssign(a.body, tmpName, expr.ty)
+							});
+						}
+						var outDef = defArm != null ? rewriteSwitchReturnsToAssign(defArm, tmpName, expr.ty) : null;
+						prefix.push(SSwitch(hSubj, outArms, outDef, sp));
+						EIdent(tmpName);
+					case _:
+						expr.kind;
+				}
+			case ECall(callee, args):
+				var hCallee = switch (callee) {
+					case TCTMethod(recv, name): TCTMethod(hoistExpr(recv, prefix), name);
+					case TCTClosure(e): TCTClosure(hoistExpr(e, prefix));
+					case other: other;
+				};
+				var hArgs = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (a in args) {
+					hArgs.push(hoistExpr(a, prefix));
+				}
+				ECall(hCallee, hArgs);
+			case EField(recv, name):
+				EField(hoistExpr(recv, prefix), name);
+			case EIndex(recv, idx):
+				EIndex(hoistExpr(recv, prefix), hoistExpr(idx, prefix));
+			case EUnary(op, inner):
+				EUnary(op, hoistExpr(inner, prefix));
+			case EBinary(op, lhs, rhs):
+				// Only hoist rhs if not short-circuiting logical op
+				if (op == TBBoolAnd || op == TBBoolOr) {
+					EBinary(op, hoistExpr(lhs, prefix), rhs);
+				} else {
+					EBinary(op, hoistExpr(lhs, prefix), hoistExpr(rhs, prefix));
+				}
+			case EArrayLit(elems):
+				var hElems = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (el in elems) {
+					hElems.push(hoistExpr(el, prefix));
+				}
+				EArrayLit(hElems);
+			case ERecordLit(typeName, fields):
+				var hFields = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (f in fields) {
+					hFields.push({name: f.name, value: hoistExpr(f.value, prefix)});
+				}
+				ERecordLit(typeName, hFields);
+			case ECast(inner, kind, ty):
+				ECast(hoistExpr(inner, prefix), kind, ty);
+			case EExt(SEForceUnwrap(inner)):
+				EExt(SEForceUnwrap(hoistExpr(inner, prefix)));
+			case EExt(SEOptionalChain(recv, name)):
+				EExt(SEOptionalChain(hoistExpr(recv, prefix), name));
+			case EExt(SEInOut(inner)):
+				EExt(SEInOut(hoistExpr(inner, prefix)));
+			case EExt(SELabeledCall(callee, args)):
+				var hCallee = switch (callee) {
+					case TCTMethod(recv, name): TCTMethod(hoistExpr(recv, prefix), name);
+					case TCTClosure(e): TCTClosure(hoistExpr(e, prefix));
+					case other: other;
+				};
+				var hArgs = new Array<{label:Null<String>, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (a in args) {
+					hArgs.push({label: a.label, value: hoistExpr(a.value, prefix)});
+				}
+				EExt(SELabeledCall(hCallee, hArgs));
+			case other:
+				other;
+		};
+		return {
+			kind: newKind,
+			ty: expr.ty,
+			span: expr.span
+		};
+	}
+
+	static function hoistResultPropagationsInBlock(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in stmts) {
+			var prefix = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+			var rewritten = switch (s) {
+				case SLocal(name, ty, mutability, init, sp):
+					var hInit = init != null ? hoistExpr(init, prefix) : null;
+					SLocal(name, ty, mutability, hInit, sp);
+				case SAssign(target, op, value, sp):
+					SAssign(hoistExpr(target, prefix), op, hoistExpr(value, prefix), sp);
+				case SReturn(val, sp):
+					SReturn(val != null ? hoistExpr(val, prefix) : null, sp);
+				case SExpr(expr, sp):
+					SExpr(hoistExpr(expr, prefix), sp);
+				case SIf(cond, tBody, eBody, sp):
+					SIf(hoistExpr(cond, prefix), tBody, eBody, sp);
+				case other:
+					other;
+			};
+			if (prefix.length > 0) {
+				var hoistedPrefix = hoistResultPropagationsInBlock(prefix);
+				for (ps in hoistedPrefix) {
+					out.push(ps);
+				}
+			}
+			out.push(rewritten);
+		}
+		return out;
 	}
 }

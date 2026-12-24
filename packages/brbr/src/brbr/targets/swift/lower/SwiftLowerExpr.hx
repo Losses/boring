@@ -655,6 +655,9 @@ class SwiftLowerExpr {
 			return CoreAst.mkExpr(ECall(TCTNew("Dictionary", loweredParams), loweredArgs), outTy, span);
 		}
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
+			if (loweredArgs.length == 0) {
+				return CoreAst.mkExpr(ELit(TLString("")), outTy, span);
+			}
 			return CoreAst.mkExpr(ECall(TCTNew("StringBuf", []), loweredArgs), outTy, span);
 		}
 		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer" || classFullName == "std.BytesBuffer") {
@@ -1331,7 +1334,10 @@ class SwiftLowerExpr {
 		return switch (ty) {
 			case TNull(inner): isArrayType(inner);
 			case TTypedef(_, _, _, target): isArrayType(target);
-			case TClass(fullName, _): fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray";
+			case TClass(fullName, _):
+				fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray";
+			case TAbstract(fullName, _, underlying):
+				fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray" || isArrayType(underlying);
 			case _: false;
 		};
 	}
