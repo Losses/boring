@@ -18,6 +18,7 @@
  * Each hit is a candidate that requires manual judgment and may be accepted.
  */
 
+import { existsSync } from "node:fs";
 import { dirname, extname, relative, resolve } from "node:path";
 import { Glob } from "bun";
 
@@ -885,9 +886,11 @@ export async function readTargets(args: ReadonlyArray<string>): Promise<Readonly
   for (const path of [...new Set(targets)].sort()) {
     const extension = extname(path);
     if (extension !== MARKDOWN_EXTENSION && !SOURCE_EXTENSIONS.has(extension)) continue;
+    if (!existsSync(path)) continue;
     readable.push({ path, text: await Bun.file(path).text() });
   }
   for (const path of [...new Set(explicitFiles)].sort()) {
+    if (!existsSync(path)) continue;
     readable.push({ path, text: await Bun.file(path).text() });
   }
   return readable;
