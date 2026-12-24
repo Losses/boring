@@ -385,7 +385,12 @@ class RustLowerControl {
 										name: RustImports.toSnakeCase(fName),
 										bind: bindName
 									});
-									if (isCopyPrimitiveType(v.ty)) {
+									var loweredSubjTy = cb.lowerType(enumSubject.ty);
+									var subjectIsRef = switch (loweredSubjTy) {
+										case TTyExt(RTRef(_, _, _)): true;
+										case _: false;
+									};
+									if (subjectIsRef && isCopyPrimitiveType(v.ty)) {
 										var primTy = cb.lowerType(v.ty);
 										derefStmts.push(SLocal(
 											bindName,

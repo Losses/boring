@@ -124,7 +124,7 @@ class RustMutInferPass {
 	static function isMutatingMethod(name:String):Bool {
 		return switch (name) {
 			case "push" | "pop" | "clear" | "truncate" | "insert" | "remove"
-				| "swap_remove" | "extend" | "append" | "retain" | "sort"
+				| "swap_remove" | "extend" | "extend_from_slice" | "append" | "retain" | "sort"
 				| "sort_by" | "reverse" | "resize" | "drain" | "splice"
 				| "dedup" | "push_str" | "set" | "put" | "add" | "add_str"
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
@@ -165,6 +165,7 @@ class RustMutInferPass {
 				for (m in sdecl.methods) {
 					methods.push(rewriteFunc(m));
 				}
+				propagateMutSelfMethods(methods);
 				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (sm in sdecl.staticMethods) {
 					staticMethods.push(rewriteFunc(sm));
@@ -284,6 +285,112 @@ class RustMutInferPass {
 			isStatic: field.isStatic,
 			init: init,
 			span: field.span
+		};
+	}
+
+	static function propagateMutSelfMethods(methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		var changed = true;
+		while (changed) {
+			changed = false;
+			var mutNames:Array<String> = [];
+			for (m in methods) {
+				if (m.params.length > 0 && m.params[0].name == "self" && m.params[0].isMutable) {
+					mutNames.push(m.name);
+				}
+			}
+			for (mi in 0...methods.length) {
+				var m = methods[mi];
+				if (m.body == null || m.params.length == 0 || m.params[0].name != "self" || m.params[0].isMutable) {
+					continue;
+				}
+				if (stmtsCallSelfMethod(m.body, mutNames)) {
+					var newParams:Array<TParam<RustTyExt>> = [];
+					for (pi in 0...m.params.length) {
+						var p = m.params[pi];
+						newParams.push(pi == 0 ? {
+							name: p.name,
+							label: p.label,
+							ty: p.ty,
+							isMutable: true,
+							isOptional: p.isOptional,
+							isInout: p.isInout,
+							span: p.span
+						} : p);
+					}
+					methods[mi] = {
+						name: m.name,
+						visibility: m.visibility,
+						typeParams: m.typeParams,
+						params: newParams,
+						retType: m.retType,
+						body: m.body,
+						isStatic: m.isStatic,
+						isAsync: m.isAsync,
+						isOverride: m.isOverride,
+						span: m.span
+					};
+					changed = true;
+				}
+			}
+		}
+	}
+
+	static function stmtsCallSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mutNames:Array<String>):Bool {
+		for (s in stmts) {
+			if (stmtCallsSelfMethod(s, mutNames)) return true;
+		}
+		return false;
+	}
+
+	static function stmtCallsSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprCallsSelfMethod(init, mutNames);
+			case SAssign(t, _, v, _): exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(v, mutNames);
+			case SExpr(e, _): exprCallsSelfMethod(e, mutNames);
+			case SIf(c, tb, eb, _): exprCallsSelfMethod(c, mutNames) || stmtsCallSelfMethod(tb, mutNames) || (eb != null && stmtsCallSelfMethod(eb, mutNames));
+			case SWhile(c, b, _): exprCallsSelfMethod(c, mutNames) || stmtsCallSelfMethod(b, mutNames);
+			case SForIter(_, it, b, _): exprCallsSelfMethod(it, mutNames) || stmtsCallSelfMethod(b, mutNames);
+			case SForRange(_, start, end, _, b, _): exprCallsSelfMethod(start, mutNames) || exprCallsSelfMethod(end, mutNames) || stmtsCallSelfMethod(b, mutNames);
+			case SReturn(v, _): v != null && exprCallsSelfMethod(v, mutNames);
+			case SBlock(b, _): stmtsCallSelfMethod(b, mutNames);
+			case SThrow(v, _): exprCallsSelfMethod(v, mutNames);
+			case SSwitch(subj, cases, def, _):
+				if (exprCallsSelfMethod(subj, mutNames)) return true;
+				for (cs in cases) {
+					if ((cs.guard != null && exprCallsSelfMethod(cs.guard, mutNames)) || stmtsCallSelfMethod(cs.body, mutNames)) return true;
+				}
+				def != null && stmtsCallSelfMethod(def, mutNames);
+			case _: false;
+		};
+	}
+
+	static function exprCallsSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, name), args):
+				var isSelf = switch (recv.kind) {
+					case EIdent("self"): true;
+					case _: false;
+				};
+				if (isSelf && mutNames.indexOf(name) >= 0) return true;
+				if (exprCallsSelfMethod(recv, mutNames)) return true;
+				for (a in args) if (exprCallsSelfMethod(a, mutNames)) return true;
+				false;
+			case ECall(target, args):
+				var tHit = switch (target) {
+					case TCTMethod(r, _): exprCallsSelfMethod(r, mutNames);
+					case TCTClosure(c): exprCallsSelfMethod(c, mutNames);
+					case _: false;
+				};
+				if (tHit) return true;
+				for (a in args) if (exprCallsSelfMethod(a, mutNames)) return true;
+				false;
+			case EBinary(_, l, r): exprCallsSelfMethod(l, mutNames) || exprCallsSelfMethod(r, mutNames);
+			case EUnary(_, x): exprCallsSelfMethod(x, mutNames);
+			case ECast(x, _, _): exprCallsSelfMethod(x, mutNames);
+			case ECond(c, t, f): exprCallsSelfMethod(c, mutNames) || exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(f, mutNames);
+			case EField(r, _): exprCallsSelfMethod(r, mutNames);
+			case EIndex(r, i): exprCallsSelfMethod(r, mutNames) || exprCallsSelfMethod(i, mutNames);
+			case _: false;
 		};
 	}
 

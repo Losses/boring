@@ -123,6 +123,8 @@ class RustPrinterExpr {
 					case TCTStaticMethod(typeName, name):
 						if (typeName == "String" && name == "from_char_code") {
 							"crate::boring_rt::str_from_char_code(" + joined + ")";
+						} else if (typeName == "StringTools" && name == "hex") {
+							"crate::boring_rt::string_tools_hex(" + joined + ")";
 						} else if (typeName == "Sha256" && name == "make" && args.length == 1) {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {

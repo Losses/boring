@@ -262,6 +262,7 @@ class RustCompiler {
 			libLines.push("    pub fn str_from_char_code(code: i32) -> String { char::from_u32(code.max(0) as u32).map(|c| c.to_string()).unwrap_or_default() }");
 			libLines.push("    pub fn str_substring(s: String, a: i32, b: i32) -> String { let s1 = a.max(0) as usize; let e1 = b.max(s1 as i32) as usize; s.chars().skip(s1).take(e1 - s1).collect() }");
 			libLines.push("    pub fn str_last_index_of(s: String, sub: String) -> i32 { s.rfind(sub.as_str()).map(|i| i as i32).unwrap_or(-1) }");
+			libLines.push("    pub fn string_tools_hex(n: i32, digits: i32) -> String { format!(\"{:0width$X}\", n as u32, width = digits.max(0) as usize) }");
 			libLines.push("    pub struct Int64;");
 			libLines.push("    impl Int64 {");
 			libLines.push("        pub fn get_low(v: i64) -> i32 { v as i32 }");

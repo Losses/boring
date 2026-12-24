@@ -86,7 +86,7 @@ class RustPrinterDecl {
 			if (isSelfReceiver) {
 				switch (p.ty) {
 					case TTyExt(RTRef(isMut, _, _)):
-						paramParts.push(isMut ? "&mut self" : "&self");
+						paramParts.push((isMut || p.isMutable) ? "&mut self" : "&self");
 					case _:
 				}
 			} else {
