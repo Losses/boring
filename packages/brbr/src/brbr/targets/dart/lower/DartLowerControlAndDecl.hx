@@ -1076,6 +1076,9 @@ class DartLowerControlAndDecl {
 		var methodTypeParams = collectMethodTypeParams(func, isStatic ? [] : (enclosingTypeParams != null ? enclosingTypeParams : []), ctx);
 		var retTy = ctx.lowerType(func.retTy);
 		var body = func.body != null ? lowerBlockStmts(func.body, ctx) : null;
+		if (body != null) {
+			inlineClassAliases(body);
+		}
 		if (body != null && stmtsUseBoringThrownErr(body)) {
 			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
 				case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
@@ -1111,6 +1114,118 @@ class DartLowerControlAndDecl {
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function inlineClassAliases(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Void {
+		var aliasNames = new Array<String>();
+		var targetNames = new Array<String>();
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SLocal(localName, ty, _, init, _) if (init != null && ty != null):
+					var clsName:Null<String> = switch (ty) {
+						case TTyNamed(_, lName, _): lName;
+						case _: null;
+					};
+					var initIdent:Null<String> = switch (init.kind) {
+						case EIdent(idName): idName;
+						case _: null;
+					};
+					if (clsName != null && initIdent != null && clsName == initIdent) {
+						aliasNames.push(localName);
+						targetNames.push(initIdent);
+						stmts.splice(i, 1);
+						continue;
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		if (aliasNames.length == 0) return;
+		rewriteAliasStmts(stmts, aliasNames, targetNames);
+	}
+
+	static function rewriteAliasExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		aliases:Array<String>,
+		targets:Array<String>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var newKind = switch (e.kind) {
+			case EIdent(name):
+				var idx = aliases.indexOf(name);
+				idx >= 0 ? EIdent(targets[idx]) : e.kind;
+			case EField(recv, f):
+				EField(rewriteAliasExpr(recv, aliases, targets), f);
+			case ECall(callee, args):
+				var newCallee = switch (callee) {
+					case TCTMethod(recv, m): TCTMethod(rewriteAliasExpr(recv, aliases, targets), m);
+					case TCTClosure(inner): TCTClosure(rewriteAliasExpr(inner, aliases, targets));
+					case _: callee;
+				};
+				var newArgs = [for (a in args) rewriteAliasExpr(a, aliases, targets)];
+				ECall(newCallee, newArgs);
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) rewriteAliasExpr(el, aliases, targets)]);
+			case EIndex(recv, idx):
+				EIndex(rewriteAliasExpr(recv, aliases, targets), rewriteAliasExpr(idx, aliases, targets));
+			case EBinary(op, l, r):
+				EBinary(op, rewriteAliasExpr(l, aliases, targets), rewriteAliasExpr(r, aliases, targets));
+			case EUnary(op, inner):
+				EUnary(op, rewriteAliasExpr(inner, aliases, targets));
+			case ECast(inner, t, k):
+				ECast(rewriteAliasExpr(inner, aliases, targets), t, k);
+			case ECond(c, t, el):
+				ECond(rewriteAliasExpr(c, aliases, targets), rewriteAliasExpr(t, aliases, targets), rewriteAliasExpr(el, aliases, targets));
+			case EBlockExpr(bStmts, tail):
+				rewriteAliasStmts(bStmts, aliases, targets);
+				EBlockExpr(bStmts, tail != null ? rewriteAliasExpr(tail, aliases, targets) : null);
+			case _: e.kind;
+		};
+		return {kind: newKind, ty: e.ty, span: e.span};
+	}
+
+	static function rewriteAliasStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		aliases:Array<String>,
+		targets:Array<String>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SLocal(n, ty, m, init, sp) if (init != null):
+					stmts[i] = SLocal(n, ty, m, rewriteAliasExpr(init, aliases, targets), sp);
+				case SAssign(lhs, op, rhs, sp):
+					stmts[i] = SAssign(rewriteAliasExpr(lhs, aliases, targets), op, rewriteAliasExpr(rhs, aliases, targets), sp);
+				case SExpr(e, sp):
+					stmts[i] = SExpr(rewriteAliasExpr(e, aliases, targets), sp);
+				case SReturn(e, sp) if (e != null):
+					stmts[i] = SReturn(rewriteAliasExpr(e, aliases, targets), sp);
+				case SThrow(e, sp):
+					stmts[i] = SThrow(rewriteAliasExpr(e, aliases, targets), sp);
+				case SIf(cond, thenB, elseB, sp):
+					rewriteAliasStmts(thenB, aliases, targets);
+					if (elseB != null) rewriteAliasStmts(elseB, aliases, targets);
+					stmts[i] = SIf(rewriteAliasExpr(cond, aliases, targets), thenB, elseB, sp);
+				case SWhile(cond, body, sp):
+					rewriteAliasStmts(body, aliases, targets);
+					stmts[i] = SWhile(rewriteAliasExpr(cond, aliases, targets), body, sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					for (arm in arms) rewriteAliasStmts(arm.body, aliases, targets);
+					if (def != null) rewriteAliasStmts(def, aliases, targets);
+					stmts[i] = SExt(DSSwitchPattern(rewriteAliasExpr(subj, aliases, targets), arms, def));
+				case SSwitch(subj, arms, def, sp):
+					for (arm in arms) rewriteAliasStmts(arm.body, aliases, targets);
+					if (def != null) rewriteAliasStmts(def, aliases, targets);
+					stmts[i] = SSwitch(rewriteAliasExpr(subj, aliases, targets), arms, def, sp);
+				case STryCatch(t, en, ct, c, f, sp):
+					rewriteAliasStmts(t, aliases, targets);
+					rewriteAliasStmts(c, aliases, targets);
+					if (f != null) rewriteAliasStmts(f, aliases, targets);
+					stmts[i] = STryCatch(t, en, ct, c, f, sp);
+				case _:
+			}
+			i = i + 1;
+		}
 	}
 
 	static function rewriteErrReturnsToThrow(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Void {

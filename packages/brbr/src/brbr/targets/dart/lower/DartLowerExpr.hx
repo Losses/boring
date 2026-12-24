@@ -9,6 +9,7 @@ import bir.IrAst.IrUnOp;
 import bir.IrTypes.CastKind;
 import bir.IrTypes.FloatRole;
 import bir.IrTypes.IrType;
+import brbr.ir.IrView;
 import brbr.passes.IntLitNormPass;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.pipeline.SymbolOwnershipTable.SymbolOwner;
@@ -19,7 +20,8 @@ typedef DartLowerExprCallbacks = {
 	lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 	lowerType:Null<IrType>->TType<DartTyExt>,
 	ownership:SymbolOwnershipTable,
-	?isSealedEnum:String->Bool
+	?isSealedEnum:String->Bool,
+	?view:IrView
 }
 
 /**
@@ -383,7 +385,8 @@ class DartLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		lowerType:Null<IrType>->TType<DartTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
 		if (isStatic) {
@@ -395,6 +398,9 @@ class DartLowerExpr {
 				return lowerMathField(fieldName, dTy, span);
 			}
 			var resolvedOwner = resolveTypeSymbol(ownerName, ownership);
+			if (view != null && ownerName != "" && view.getAbstract(ownerName) != null) {
+				resolvedOwner = resolvedOwner + "_Impl_";
+			}
 			return CoreAst.mkExpr(EExt(DEPrefixedRef(resolvedOwner, escapeDartIdent(fieldName))), dTy, span);
 		}
 		var recv = lowerExpr(target);
@@ -503,7 +509,7 @@ class DartLowerExpr {
 			case ENew(classFullName, typeParams, args):
 				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership);
 			case EField(target, fieldName, isStatic):
-				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lExpr, lType, ownership);
+				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lExpr, lType, ownership, callbacks.view);
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lExpr, lType);
 			case EArrayDecl(elements):

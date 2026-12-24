@@ -126,7 +126,8 @@ class DartAstPipeline {
 			},
 			lowerType: lowerTypeNullable,
 			ownership: ownership,
-			isSealedEnum: isSealedEnumFn
+			isSealedEnum: isSealedEnumFn,
+			view: view
 		};
 
 		lowerExprFn = function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
