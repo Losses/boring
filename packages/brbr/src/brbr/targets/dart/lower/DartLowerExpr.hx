@@ -93,6 +93,9 @@ class DartLowerExpr {
 		lowerType:Null<IrType>->TType<DartTyExt>
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
+		if (name == "compareStrings") {
+			return CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("SortedTable"), CoreAst.namedType("SortedTable", "SortedTable", []), span), "compareStrings"), dTy, span);
+		}
 		return CoreAst.mkExpr(EIdent(escapeDartIdent(name)), dTy, span);
 	}
 
@@ -178,6 +181,12 @@ class DartLowerExpr {
 					};
 					CoreAst.mkExpr(EBinary(TBAdd, lStr, rStr), CoreAst.stringType(), span);
 				} else {
+					if (isNullableIrType(lhs.ty)) {
+						lExpr = wrapNullAssertIfNeeded(lExpr, lhs.span);
+					}
+					if (isNullableIrType(rhs.ty)) {
+						rExpr = wrapNullAssertIfNeeded(rExpr, rhs.span);
+					}
 					var addExpr = CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), dTy, span);
 					var isLeU32 = switch [lExpr.kind, rExpr.kind] {
 						case [EBinary(TBBitOr, _, _), EBinary(TBMul, _, mulR)]:
@@ -209,6 +218,12 @@ class DartLowerExpr {
 					CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
 				}
 			case BOLt | BOLtEq | BOGt | BOGtEq:
+				if (isNullableIrType(lhs.ty)) {
+					lExpr = wrapNullAssertIfNeeded(lExpr, lhs.span);
+				}
+				if (isNullableIrType(rhs.ty)) {
+					rExpr = wrapNullAssertIfNeeded(rExpr, rhs.span);
+				}
 				if (isStringIrType(lhs.ty) && isStringIrType(rhs.ty)) {
 					var cmp = CoreAst.mkExpr(ECall(TCTMethod(lExpr, "compareTo"), [rExpr]), CoreAst.int32Type(), span);
 					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
@@ -228,7 +243,23 @@ class DartLowerExpr {
 				]), dTy, span);
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), dTy, span);
-			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor | BOBoolAnd | BOBoolOr | BOShl | BOShr | BOUShr:
+			case BOBoolAnd | BOBoolOr:
+				if (isNullableIrType(lhs.ty)) {
+					lExpr = CoreAst.mkExpr(
+						EBinary(TBEq, lExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), lhs.span)),
+						CoreAst.boolType(),
+						lhs.span
+					);
+				}
+				if (isNullableIrType(rhs.ty)) {
+					rExpr = CoreAst.mkExpr(
+						EBinary(TBEq, rExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), rhs.span)),
+						CoreAst.boolType(),
+						rhs.span
+					);
+				}
+				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
+			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor | BOShl | BOShr | BOUShr:
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
 	}
@@ -437,6 +468,39 @@ class DartLowerExpr {
 		return CoreAst.mkExpr(EExt(DEConstLit(inner)), inner.ty, span);
 	}
 
+	static function wrapNullAssertIfNeeded(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		span:IrSpan
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EExt(DENullAssert(inner)):
+				switch (inner.kind) {
+					case EExt(DEConditionalAccess(recv, member)):
+						var nnRecv = wrapNullAssertIfNeeded(recv, recv.span);
+						var fieldAccess = CoreAst.mkExpr(EField(nnRecv, member), expr.ty, inner.span);
+						lowerNullAssert(fieldAccess, expr.ty, span);
+					case _:
+						expr;
+				}
+			case EExt(DEConditionalAccess(recv, member)):
+				var nnRecv = wrapNullAssertIfNeeded(recv, recv.span);
+				var nonNullTy = switch (expr.ty) {
+					case TTyNullable(inner): inner;
+					case _: expr.ty;
+				};
+				var fieldAccess = CoreAst.mkExpr(EField(nnRecv, member), nonNullTy, span);
+				lowerNullAssert(fieldAccess, nonNullTy, span);
+			case ELit(TLNull):
+				expr;
+			case _:
+				var nonNullTy = switch (expr.ty) {
+					case TTyNullable(inner): inner;
+					case _: expr.ty;
+				};
+				lowerNullAssert(expr, nonNullTy, span);
+		};
+	}
+
 	public static function lowerArray(
 		target:IrExpr,
 		index:IrExpr,
@@ -445,7 +509,143 @@ class DartLowerExpr {
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		lowerType:Null<IrType>->TType<DartTyExt>
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
-		return CoreAst.mkExpr(EIndex(lowerExpr(target), lowerExpr(index)), lowerType(ty), span);
+		var recv = lowerExpr(target);
+		if (isNullableIrType(target.ty)) {
+			recv = wrapNullAssertIfNeeded(recv, target.span);
+		}
+		var idx = lowerExpr(index);
+		if (isNullableIrType(index.ty)) {
+			idx = wrapNullAssertIfNeeded(idx, index.span);
+		}
+		return CoreAst.mkExpr(EIndex(recv, idx), lowerType(ty), span);
+	}
+
+	static function stmtContainsLoop(s:TStmt<DartStmtExt, DartExprExt, DartTyExt>):Bool {
+		return switch (s) {
+			case SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _) | SWhile(_, _, _): true;
+			case SIf(_, thenBody, elseBody, _):
+				var found = false;
+				for (t in thenBody) {
+					if (stmtContainsLoop(t)) {
+						found = true;
+						break;
+					}
+				}
+				if (!found && elseBody != null) {
+					for (e in elseBody) {
+						if (stmtContainsLoop(e)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case SBlock(body, _):
+				var found = false;
+				for (b in body) {
+					if (stmtContainsLoop(b)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	static function collectTailExprToList(
+		s:TStmt<DartStmtExt, DartExprExt, DartTyExt>,
+		accIdent:String,
+		elemTy:TType<DartTyExt>
+	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
+		var accTy = CoreAst.arrayType(elemTy, false);
+		return switch (s) {
+			case SSwitch(subj, arms, defaultArm, sp):
+				var newArms = [];
+				for (arm in arms) {
+					var newBody = [];
+					for (i in 0...arm.body.length) {
+						newBody.push(i == arm.body.length - 1 ? collectTailExprToList(arm.body[i], accIdent, elemTy) : arm.body[i]);
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: newBody});
+				}
+				var newDef:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = null;
+				if (defaultArm != null) {
+					var db = [];
+					for (i in 0...defaultArm.length) {
+						db.push(i == defaultArm.length - 1 ? collectTailExprToList(defaultArm[i], accIdent, elemTy) : defaultArm[i]);
+					}
+					newDef = db;
+				}
+				SSwitch(subj, newArms, newDef, sp);
+			case SExpr(e, sp):
+				switch (e.kind) {
+					case EBlockExpr(bstmts, btail):
+						if (btail != null) {
+							var newB = bstmts.copy();
+							newB.push(SExpr(CoreAst.mkExpr(
+								ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "add"), [btail]),
+								CoreAst.voidType(),
+								btail.span
+							), btail.span));
+							SBlock(newB, sp);
+						} else if (bstmts.length > 0) {
+							var newB = [];
+							for (i in 0...bstmts.length) {
+								newB.push(i == bstmts.length - 1 ? collectTailExprToList(bstmts[i], accIdent, elemTy) : bstmts[i]);
+							}
+							SBlock(newB, sp);
+						} else {
+							s;
+						}
+					case _:
+						var addCall = CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "add"), [e]),
+							CoreAst.voidType(),
+							sp
+						);
+						SExpr(addCall, sp);
+				}
+			case SIf(cond, thenBody, elseBody, sp):
+				var nt = [];
+				for (i in 0...thenBody.length) {
+					nt.push(i == thenBody.length - 1 ? collectTailExprToList(thenBody[i], accIdent, elemTy) : thenBody[i]);
+				}
+				var ne:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = null;
+				if (elseBody != null) {
+					var arr = [];
+					for (i in 0...elseBody.length) {
+						arr.push(i == elseBody.length - 1 ? collectTailExprToList(elseBody[i], accIdent, elemTy) : elseBody[i]);
+					}
+					ne = arr;
+				}
+				SIf(cond, nt, ne, sp);
+			case SForIter(name, iter, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToList(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForIter(name, iter, nb, sp);
+			case SForRange(name, start, end, inc, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToList(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForRange(name, start, end, inc, nb, sp);
+			case SWhile(cond, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToList(body[i], accIdent, elemTy) : body[i]);
+				}
+				SWhile(cond, nb, sp);
+			case SBlock(body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToList(body[i], accIdent, elemTy) : body[i]);
+				}
+				SBlock(nb, sp);
+			case _: s;
+		};
 	}
 
 	public static function lowerArrayDecl(
@@ -455,13 +655,42 @@ class DartLowerExpr {
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		lowerType:Null<IrType>->TType<DartTyExt>
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var dTy = lowerType(ty);
 		var out:Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = [];
 		var i = 0;
 		while (i < elements.length) {
 			out.push(lowerExpr(elements[i]));
 			i = i + 1;
 		}
-		return CoreAst.mkExpr(EArrayLit(out), lowerType(ty), span);
+		if (out.length == 1) {
+			switch (out[0].kind) {
+				case EBlockExpr(stmts, null) if (stmts.length > 0):
+					var hasLoop = false;
+					for (st in stmts) {
+						if (stmtContainsLoop(st)) {
+							hasLoop = true;
+							break;
+						}
+					}
+					if (hasLoop) {
+						var elemTy = switch (dTy) {
+							case TTyArray(et, _): et;
+							case _: out[0].ty;
+						};
+						var accName = "__comp";
+						var accTy = CoreAst.arrayType(elemTy, false);
+						var newStmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [
+							SLocal(accName, accTy, TMFinal, CoreAst.mkExpr(EArrayLit([]), accTy, span), span)
+						];
+						for (st in stmts) {
+							newStmts.push(stmtContainsLoop(st) ? collectTailExprToList(st, accName, elemTy) : st);
+						}
+						return CoreAst.mkExpr(EBlockExpr(newStmts, CoreAst.mkExpr(EIdent(accName), accTy, span)), dTy, span);
+					}
+				case _:
+			}
+		}
+		return CoreAst.mkExpr(EArrayLit(out), dTy, span);
 	}
 
 	public static function lowerObjectDecl(
@@ -532,8 +761,11 @@ class DartLowerExpr {
 			return CoreAst.mkExpr(EExt(DEPrefixedRef(resolvedOwner, escapeDartIdent(fieldName))), dTy, span);
 		}
 		var recv = lowerExpr(target);
-		if (isNullableIrType(target.ty) && isNullableIrType(ty)) {
-			return lowerConditionalAccess(recv, escapeDartIdent(fieldName), dTy, span);
+		if (isNullableIrType(target.ty)) {
+			if (isNullableIrType(ty)) {
+				return lowerConditionalAccess(recv, escapeDartIdent(fieldName), dTy, span);
+			}
+			recv = wrapNullAssertIfNeeded(recv, target.span);
 		}
 		return CoreAst.mkExpr(EField(recv, escapeDartIdent(fieldName)), dTy, span);
 	}
@@ -546,10 +778,35 @@ class DartLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		lowerType:Null<IrType>->TType<DartTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
 		var dArgs = lowerArgList(args, lowerExpr);
+		if (view != null) {
+			var cls = view.getClass(classFullName);
+			if (cls != null && cls.ctor != null) {
+				switch (cls.ctor.kind) {
+					case IFKMethod(ctorFunc):
+						var ai = 0;
+						while (ai < dArgs.length && ai < ctorFunc.args.length) {
+							var paramTy = ctorFunc.args[ai].ty;
+							if (isFloatIrType(paramTy) && ai < args.length && isIntIrType(args[ai].ty)) {
+								dArgs[ai] = switch (dArgs[ai].kind) {
+									case ELit(TLInt(raw, _, _)):
+										CoreAst.mkExpr(ELit(TLFloat(raw + ".0", 64)), CoreAst.floatType(64, FRValue), args[ai].span);
+									case _:
+										CoreAst.mkExpr(ECall(TCTMethod(dArgs[ai], "toDouble"), []), CoreAst.floatType(64, FRValue), args[ai].span);
+								};
+							} else if (!isNullableIrType(paramTy) && ai < args.length && isNullableIrType(args[ai].ty)) {
+								dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
+							}
+							ai = ai + 1;
+						}
+					case _:
+				}
+			}
+		}
 		var dTypeArgs:Array<TType<DartTyExt>> = [];
 		var ti = 0;
 		while (ti < typeParams.length) {
@@ -588,6 +845,14 @@ class DartLowerExpr {
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
 		var dArgs = lowerArgList(args, lowerExpr);
+		var isTestEquals = switch (callee.kind) {
+			case EField(target, "equals", true):
+				switch (target.kind) {
+					case ETypeExpr("Test" | "std.Test"): true;
+					case _: false;
+				}
+			case _: false;
+		};
 		switch (callee.ty) {
 			case TFn(fnArgs, _):
 				var ai = 0;
@@ -600,6 +865,8 @@ class DartLowerExpr {
 							case _:
 								CoreAst.mkExpr(ECall(TCTMethod(dArgs[ai], "toDouble"), []), CoreAst.floatType(64, FRValue), args[ai].span);
 						};
+					} else if (!isTestEquals && !isNullableIrType(paramTy) && ai < args.length && isNullableIrType(args[ai].ty)) {
+						dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
 					}
 					ai = ai + 1;
 				}
@@ -618,8 +885,16 @@ class DartLowerExpr {
 					lowerInstanceCall(target.ty, recv, fieldName, dArgs, dTy, span);
 				}
 			case ETypeExpr(fullName):
-				var resolved = resolveCallSymbol(fullName, ownership);
-				CoreAst.mkExpr(ECall(TCTFreeFunc(resolved.name, resolved.module), dArgs), dTy, span);
+				if (StringTools.startsWith(fullName, "runtime.SortedTable.")) {
+					var fn = fullName.substr("runtime.SortedTable.".length);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", fn), dArgs), dTy, span);
+				} else if (StringTools.startsWith(fullName, "SortedTable.")) {
+					var fn = fullName.substr("SortedTable.".length);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", fn), dArgs), dTy, span);
+				} else {
+					var resolved = resolveCallSymbol(fullName, ownership);
+					CoreAst.mkExpr(ECall(TCTFreeFunc(resolved.name, resolved.module), dArgs), dTy, span);
+				}
 			case _:
 				var loweredCallee = lowerExpr(callee);
 				CoreAst.mkExpr(ECall(TCTClosure(loweredCallee), dArgs), dTy, span);
@@ -642,8 +917,16 @@ class DartLowerExpr {
 			case ELocal(v):
 				lowerIdent(v.name, expr.ty, expr.span, lType);
 			case ETypeExpr(fullName):
-				var resolved = resolveTypeSymbol(fullName, ownership);
-				CoreAst.mkExpr(EIdent(resolved), lType(expr.ty), expr.span);
+				if (StringTools.startsWith(fullName, "runtime.SortedTable.")) {
+					var fn = fullName.substr("runtime.SortedTable.".length);
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("SortedTable"), CoreAst.namedType("SortedTable", "SortedTable", []), expr.span), fn), lType(expr.ty), expr.span);
+				} else if (StringTools.startsWith(fullName, "SortedTable.")) {
+					var fn = fullName.substr("SortedTable.".length);
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("SortedTable"), CoreAst.namedType("SortedTable", "SortedTable", []), expr.span), fn), lType(expr.ty), expr.span);
+				} else {
+					var resolved = resolveTypeSymbol(fullName, ownership);
+					CoreAst.mkExpr(EIdent(resolved), lType(expr.ty), expr.span);
+				}
 			case EUnOp(op, isPostfix, operand):
 				lowerUnOp(op, isPostfix, operand, expr.ty, expr.span, lExpr, lType);
 			case EBinOp(op, lhs, rhs):
@@ -653,7 +936,7 @@ class DartLowerExpr {
 			case ECall(callee, args):
 				lowerCall(callee, args, expr.ty, expr.span, lExpr, lType, ownership, callbacks.isSealedEnum, callbacks.view);
 			case ENew(classFullName, typeParams, args):
-				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership);
+				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lExpr, lType, ownership, callbacks.view);
 			case EField(target, fieldName, isStatic):
 				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lExpr, lType, ownership, callbacks.view);
 			case EArray(target, index):
@@ -721,6 +1004,10 @@ class DartLowerExpr {
 		if ((typeName == "Type" || typeName == "std.Type") && methodName == "allEnums" && dArgs.length > 0) {
 			return CoreAst.mkExpr(EField(dArgs[0], "values"), dTy, span);
 		}
+		if ((typeName == "Type" || typeName == "std.Type") && methodName == "createEnum" && dArgs.length >= 2) {
+			var valuesExpr = CoreAst.mkExpr(EField(dArgs[0], "values"), CoreAst.arrayType(dTy, true), span);
+			return CoreAst.mkExpr(ECall(TCTMethod(valuesExpr, "byName"), [dArgs[1]]), dTy, span);
+		}
 		if (isSealedEnum != null && isSealedEnum(typeName)) {
 			return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(methodName), []), dArgs), dTy, span);
 		}
@@ -784,6 +1071,9 @@ class DartLowerExpr {
 			resolvedOwner = resolvedOwner + "_Impl_";
 		}
 		if (resolvedOwner == "") {
+			if (methodName == "mapBuilder") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", "mapBuilder"), dArgs), dTy, span);
+			}
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(escapeDartIdent(methodName), null), dArgs), dTy, span);
 		}
 		if (methodName == "builder" && (resolvedOwner == "SortedMap" || resolvedOwner == "SortedSet")) {
@@ -808,6 +1098,9 @@ class DartLowerExpr {
 		dTy:TType<DartTyExt>,
 		span:IrSpan
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		if (isNullableIrType(recvTy)) {
+			recv = wrapNullAssertIfNeeded(recv, recv.span);
+		}
 		if (isArrayIrType(recvTy)) {
 			return switch (methodName) {
 				case "push":
@@ -871,6 +1164,23 @@ class DartLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
 		}
+		if (methodName == "hashCode" && dArgs.length == 0) {
+			return CoreAst.mkExpr(ECall(TCTMethod(recv, "hashCode_"), dArgs), dTy, span);
+		}
+		if ((methodName == "add" || methodName == "push") && dArgs.length == 1) {
+			var elemTyName:Null<String> = switch (recv.ty) {
+				case TTyArray(TTyNamed(_, n, _), _): n;
+				case TTyNullable(TTyArray(TTyNamed(_, n, _), _)): n;
+				case _: null;
+			};
+			if (elemTyName != null && !StringTools.startsWith(elemTyName, "AnonStruct_")) {
+				switch (dArgs[0].kind) {
+					case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+						dArgs[0] = CoreAst.mkExpr(ERecordLit(elemTyName, rfields), dArgs[0].ty, dArgs[0].span);
+					case _:
+				}
+			}
+		}
 		if (isStringBufIrType(recvTy)) {
 			return switch (methodName) {
 				case "add" | "addSub":
@@ -881,7 +1191,12 @@ class DartLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
 		}
-		if (isHashMapIrType(recvTy)) {
+		var isMapRecv = isHashMapIrType(recvTy) || switch (recv.ty) {
+			case TTyNamed(_, "Map", _): true;
+			case TTyNullable(TTyNamed(_, "Map", _)): true;
+			case _: false;
+		};
+		if (isMapRecv) {
 			return switch (methodName) {
 				case "get":
 					if (dArgs.length > 0) {

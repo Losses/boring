@@ -80,17 +80,18 @@ class DartPrinterStmt {
 				w.dedent();
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var loopName = itemName == "_" ? "__for_idx" : itemName;
 				var cmp = inclusive ? " <= " : " < ";
 				var header = "for (var "
-					+ itemName
+					+ loopName
 					+ " = "
 					+ DartPrinterExpr.printExpr(start)
 					+ "; "
-					+ itemName
+					+ loopName
 					+ cmp
 					+ DartPrinterExpr.printExpr(end)
 					+ "; "
-					+ itemName
+					+ loopName
 					+ "++) {";
 				w.writeln(header);
 				w.indent();

@@ -39,7 +39,8 @@ typedef DartLowerCtx = {
 	lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 	ownership:Null<SymbolOwnershipTable>,
 	?isSealedEnum:String->Bool,
-	?lookupEnumCtor:String->Int->Null<{name:String, fields:Array<String>}>
+	?lookupEnumCtor:String->Int->Null<{name:String, fields:Array<String>}>,
+	?view:brbr.ir.IrView
 }
 
 /**
@@ -567,10 +568,112 @@ class DartLowerControlAndDecl {
 							case TTyNullable(_):
 							case _: ty = TTyNullable(ty);
 						}
+					case ECond(_, t, e):
+						var tIsNull = switch (t.kind) { case ELit(TLNull): true; case _: false; };
+						var eIsNull = switch (e.kind) { case ELit(TLNull): true; case _: false; };
+						if (tIsNull || eIsNull) {
+							switch (ty) {
+								case TTyNullable(_):
+								case _: ty = TTyNullable(ty);
+							}
+						}
 					case ECall(TCTMethod(_, "codeUnitAt"), _):
 						switch (ty) {
 							case TTyNullable(inner): ty = inner;
 							case _:
+						}
+					case ECall(TCTStaticMethod("SortedTable", "mapBuilder"), _):
+						ty = null;
+					case ECall(TCTMethod(recv, "get"), _):
+						switch (recv.ty) {
+							case TTyNamed(_, "SortedMapTable", typeArgs) if (typeArgs.length == 2):
+								ty = CoreAst.nullableType(typeArgs[1]);
+							case _:
+						}
+					case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+						var targetName = switch (ty) {
+							case TTyNamed(_, tn, _): tn;
+							case TTyNullable(TTyNamed(_, tn, _)): tn;
+							case _: null;
+						};
+						if (targetName != null && !StringTools.startsWith(targetName, "AnonStruct_")) {
+							loweredInit = CoreAst.mkExpr(ERecordLit(targetName, rfields), loweredInit.ty, loweredInit.span);
+						}
+					case EArrayLit(elems) if (elems.length > 0):
+						var targetElemName:Null<String> = switch (ty) {
+							case TTyArray(TTyNamed(_, tn, _), _): tn;
+							case _: null;
+						};
+						if (targetElemName != null && !StringTools.startsWith(targetElemName, "AnonStruct_")) {
+							var changed = false;
+							var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+							for (el in elems) {
+								switch (el.kind) {
+									case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+										newElems.push(CoreAst.mkExpr(ERecordLit(targetElemName, rfields), el.ty, el.span));
+										changed = true;
+									case _:
+										newElems.push(el);
+								}
+							}
+							if (changed) {
+								loweredInit = CoreAst.mkExpr(EArrayLit(newElems), loweredInit.ty, loweredInit.span);
+							}
+						}
+						// Widen heterogeneous array literals to a shared interface if available.
+						if (elems.length >= 2 && ctx.view != null) {
+							switch (ty) {
+								case TTyArray(TTyNamed(firstFull, firstLocal, _), ro):
+									var anyDiff = false;
+									var elemFullNames = new Array<String>();
+									for (el in elems) {
+										switch (el.ty) {
+											case TTyNamed(ef, elLocal, _):
+												if (elLocal != firstLocal) {
+													anyDiff = true;
+												}
+												if (elemFullNames.indexOf(ef) < 0) {
+													elemFullNames.push(ef);
+												}
+											case _:
+										}
+									}
+									if (anyDiff && elemFullNames.length >= 2) {
+										var commonIfaces:Null<Array<String>> = null;
+										for (ef in elemFullNames) {
+											var cls = ctx.view.getClass(ef);
+											if (cls == null) {
+												commonIfaces = null;
+												break;
+											}
+											var ifaces = new Array<String>();
+											for (ifaceTy in cls.interfaces) {
+												switch (ifaceTy) {
+													case TClass(inm, _) | TInterface(inm, _): ifaces.push(inm);
+													case _:
+												}
+											}
+											if (commonIfaces == null) {
+												commonIfaces = ifaces;
+											} else {
+												var filtered = new Array<String>();
+												for (ci in commonIfaces) {
+													if (ifaces.indexOf(ci) >= 0) {
+														filtered.push(ci);
+													}
+												}
+												commonIfaces = filtered;
+											}
+										}
+										if (commonIfaces != null && commonIfaces.length > 0) {
+											var cFull = commonIfaces[0];
+											var dotIdx = cFull.lastIndexOf(".");
+											var cLocal = dotIdx >= 0 ? cFull.substr(dotIdx + 1) : cFull;
+											ty = CoreAst.arrayType(CoreAst.namedType(cFull, cLocal, []), ro);
+										}
+									}
+								case _:
+							}
 						}
 					case EExt(DENullAssert(_)):
 						switch (ty) {
@@ -776,6 +879,15 @@ class DartLowerControlAndDecl {
 		ctx:DartLowerCtx
 	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
 		var loweredCond = narrowAndChainFieldGuards(ctx.lowerExpr(cond));
+		switch (loweredCond.ty) {
+			case TTyNullable(_):
+				loweredCond = CoreAst.mkExpr(
+					EBinary(TBEq, loweredCond, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), loweredCond.span)),
+					CoreAst.boolType(),
+					loweredCond.span
+				);
+			case _:
+		}
 		var thenStmts = lowerBlockStmts(thenBranch, ctx);
 		var guards = new Array<{recv:String, field:String}>();
 		collectNonNullFieldGuards(loweredCond, guards);
@@ -785,6 +897,28 @@ class DartLowerControlAndDecl {
 		var elseStmts:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = elseBranch != null
 			? lowerBlockStmts(elseBranch, ctx)
 			: null;
+		if (elseStmts != null) {
+			var eqNullGuard:Null<{recv:String, field:String}> = switch (loweredCond.kind) {
+				case EBinary(TBEq, l, r):
+					switch [l.kind, r.kind] {
+						case [EField(recv, fname), ELit(TLNull)]:
+							switch (recv.kind) {
+								case EIdent(rn): {recv: rn, field: fname};
+								case _: null;
+							}
+						case [ELit(TLNull), EField(recv, fname)]:
+							switch (recv.kind) {
+								case EIdent(rn): {recv: rn, field: fname};
+								case _: null;
+							}
+						case _: null;
+					}
+				case _: null;
+			};
+			if (eqNullGuard != null) {
+				elseStmts = assertNonNullFieldInStmts(elseStmts, eqNullGuard.recv, eqNullGuard.field);
+			}
+		}
 		return SIf(loweredCond, thenStmts, elseStmts, span);
 	}
 
@@ -1342,6 +1476,24 @@ class DartLowerControlAndDecl {
 		var body = func.body != null ? lowerBlockStmts(func.body, ctx) : null;
 		if (body != null) {
 			inlineClassAliases(body);
+			if (isStatic) {
+				body = rewriteStaticThisInStmts(body);
+			}
+			if (retTy != null) {
+				body = coerceReturnsInStmts(body, retTy);
+			}
+			var widenedLocals = new Array<String>();
+			collectWidenedNullableLocals(body, widenedLocals);
+			if (widenedLocals.length > 0) {
+				var retNonNull = retTy != null && (switch (retTy) {
+					case TTyNullable(_): false;
+					case _: true;
+				});
+				body = assertWidenedNullableLocalsInStmts(body, widenedLocals, retNonNull);
+			}
+			var widenedArrayElems = new Array<{name:String, ty:TType<DartTyExt>}>();
+			body = waveUCleanupStmts(body, ctx.view, widenedArrayElems, retTy);
+			body = rewriteListAddAnonStructs(body, []);
 		}
 		if (body != null && stmtsUseBoringThrownErr(body)) {
 			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
@@ -1367,7 +1519,7 @@ class DartLowerControlAndDecl {
 			}
 		}
 		return {
-			name: f.name,
+			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : f.name,
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx, func.body),
@@ -1378,6 +1530,321 @@ class DartLowerControlAndDecl {
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function rewriteStaticThisInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EIdent("this"):
+				CoreAst.mkExpr(EIdent("this_"), expr.ty, expr.span);
+			case EField(r, f):
+				CoreAst.mkExpr(EField(rewriteStaticThisInExpr(r), f), expr.ty, expr.span);
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(mRecv, mName):
+						TCTMethod(rewriteStaticThisInExpr(mRecv), mName);
+					case TCTClosure(callee):
+						TCTClosure(rewriteStaticThisInExpr(callee));
+					case _: target;
+				};
+				var newArgs = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (a in args) {
+					newArgs.push(rewriteStaticThisInExpr(a));
+				}
+				CoreAst.mkExpr(ECall(newTarget, newArgs), expr.ty, expr.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rewriteStaticThisInExpr(l), rewriteStaticThisInExpr(r)), expr.ty, expr.span);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, rewriteStaticThisInExpr(inner)), expr.ty, expr.span);
+			case ECond(c, t, e):
+				CoreAst.mkExpr(ECond(rewriteStaticThisInExpr(c), rewriteStaticThisInExpr(t), rewriteStaticThisInExpr(e)), expr.ty, expr.span);
+			case EIndex(arr, idx):
+				CoreAst.mkExpr(EIndex(rewriteStaticThisInExpr(arr), rewriteStaticThisInExpr(idx)), expr.ty, expr.span);
+			case EBlockExpr(stmts, tail):
+				CoreAst.mkExpr(EBlockExpr(rewriteStaticThisInStmts(stmts), tail != null ? rewriteStaticThisInExpr(tail) : null), expr.ty, expr.span);
+			case EExt(DENullAssert(inner)):
+				CoreAst.mkExpr(EExt(DENullAssert(rewriteStaticThisInExpr(inner))), expr.ty, expr.span);
+			case _: expr;
+		};
+	}
+
+	static function rewriteStaticThisInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp):
+					SLocal(n, ty, m, init != null ? rewriteStaticThisInExpr(init) : null, sp);
+				case SAssign(lhs, op, rhs, sp):
+					SAssign(rewriteStaticThisInExpr(lhs), op, rewriteStaticThisInExpr(rhs), sp);
+				case SReturn(val, sp):
+					SReturn(val != null ? rewriteStaticThisInExpr(val) : null, sp);
+				case SExpr(e, sp):
+					SExpr(rewriteStaticThisInExpr(e), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(
+						rewriteStaticThisInExpr(c),
+						rewriteStaticThisInStmts(tb),
+						eb != null ? rewriteStaticThisInStmts(eb) : null,
+						sp
+					);
+				case SWhile(c, b, sp):
+					SWhile(rewriteStaticThisInExpr(c), rewriteStaticThisInStmts(b), sp);
+				case SBlock(inner, sp):
+					SBlock(rewriteStaticThisInStmts(inner), sp);
+				case _: st;
+			});
+		}
+		return out;
+	}
+
+	static function coerceReturnExpr(
+		val:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		retTy:TType<DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var retIsNullable = switch (retTy) {
+			case TTyNullable(_): true;
+			case _: false;
+		};
+		var retIsFloat = switch (retTy) {
+			case TTyFloat(_, _): true;
+			case _: false;
+		};
+		var valIsNullable = switch (val.ty) {
+			case TTyNullable(_): true;
+			case _: false;
+		};
+		var valIsInt = switch (val.ty) {
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+			case _: false;
+		};
+		var isNullLit = switch (val.kind) {
+			case ELit(TLNull): true;
+			case _: false;
+		};
+		var isAlreadyNullAssert = switch (val.kind) {
+			case EExt(DENullAssert(_)): true;
+			case _: false;
+		};
+		if (!retIsNullable && valIsNullable && !isNullLit && !isAlreadyNullAssert) {
+			return CoreAst.mkExpr(EExt(DENullAssert(val)), retTy, val.span);
+		}
+		if (retIsFloat && valIsInt) {
+			return CoreAst.mkExpr(ECall(TCTMethod(val, "toDouble"), []), retTy, val.span);
+		}
+		if (retIsFloat) {
+			switch (val.kind) {
+				case ECond(c, t, el):
+					var nt = coerceReturnExpr(t, retTy);
+					var ne = coerceReturnExpr(el, retTy);
+					if (nt != t || ne != el) {
+						return CoreAst.mkExpr(ECond(c, nt, ne), retTy, val.span);
+					}
+				case _:
+			}
+		}
+		return val;
+	}
+
+	static function coerceReturnsInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		retTy:TType<DartTyExt>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SReturn(val, sp) if (val != null):
+					SReturn(coerceReturnExpr(val, retTy), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, coerceReturnsInStmts(tb, retTy), eb != null ? coerceReturnsInStmts(eb, retTy) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, coerceReturnsInStmts(b, retTy), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(coerceReturnsInStmts(b, retTy), c, sp);
+				case SForIter(item, iter, b, sp):
+					SForIter(item, iter, coerceReturnsInStmts(b, retTy), sp);
+				case SForRange(item, s, e, inc, b, sp):
+					SForRange(item, s, e, inc, coerceReturnsInStmts(b, retTy), sp);
+				case SBlock(inner, sp):
+					SBlock(coerceReturnsInStmts(inner, retTy), sp);
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					STryCatch(
+						coerceReturnsInStmts(tb, retTy),
+						cn,
+						ct,
+						cb != null ? coerceReturnsInStmts(cb, retTy) : null,
+						fb != null ? coerceReturnsInStmts(fb, retTy) : null,
+						sp
+					);
+				case _: st;
+			});
+		}
+		return out;
+	}
+
+	static function collectWidenedNullableLocals(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		out:Array<String>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, _, init, _) if (ty != null && init != null):
+					var isNullInit = switch (init.kind) {
+						case ELit(TLNull): true;
+						case _: false;
+					};
+					var isNullableTy = switch (ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					if (isNullInit && isNullableTy && out.indexOf(n) < 0) {
+						out.push(n);
+					}
+				case SIf(_, tb, eb, _):
+					collectWidenedNullableLocals(tb, out);
+					if (eb != null) {
+						collectWidenedNullableLocals(eb, out);
+					}
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+					collectWidenedNullableLocals(b, out);
+				case _:
+			}
+		}
+	}
+
+	static function wrapWidenedIdent(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		widened:Array<String>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EIdent(n) if (widened.indexOf(n) >= 0):
+				var nonNullTy = switch (expr.ty) {
+					case TTyNullable(inner): inner;
+					case _: expr.ty;
+				};
+				CoreAst.mkExpr(EExt(DENullAssert(expr)), nonNullTy, expr.span);
+			case _: expr;
+		};
+	}
+
+	static function assertWidenedNullableLocalsInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		widened:Array<String>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EExt(DENullAssert(_)):
+				expr;
+			case EField(r, f):
+				var nr = wrapWidenedIdent(assertWidenedNullableLocalsInExpr(r, widened), widened);
+				CoreAst.mkExpr(EField(nr, f), expr.ty, expr.span);
+			case EIndex(arr, idx):
+				var na = wrapWidenedIdent(assertWidenedNullableLocalsInExpr(arr, widened), widened);
+				CoreAst.mkExpr(EIndex(na, assertWidenedNullableLocalsInExpr(idx, widened)), expr.ty, expr.span);
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(mRecv, mName):
+						var nm = wrapWidenedIdent(assertWidenedNullableLocalsInExpr(mRecv, widened), widened);
+						TCTMethod(nm, mName);
+					case TCTClosure(callee):
+						TCTClosure(assertWidenedNullableLocalsInExpr(callee, widened));
+					case _: target;
+				};
+				var newArgs = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (a in args) {
+					newArgs.push(assertWidenedNullableLocalsInExpr(a, widened));
+				}
+				CoreAst.mkExpr(ECall(newTarget, newArgs), expr.ty, expr.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(
+					EBinary(op, assertWidenedNullableLocalsInExpr(l, widened), assertWidenedNullableLocalsInExpr(r, widened)),
+					expr.ty,
+					expr.span
+				);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, assertWidenedNullableLocalsInExpr(inner, widened)), expr.ty, expr.span);
+			case ECond(c, t, e):
+				CoreAst.mkExpr(
+					ECond(
+						assertWidenedNullableLocalsInExpr(c, widened),
+						assertWidenedNullableLocalsInExpr(t, widened),
+						assertWidenedNullableLocalsInExpr(e, widened)
+					),
+					expr.ty,
+					expr.span
+				);
+			case EArrayLit(elems):
+				var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (el in elems) {
+					newElems.push(assertWidenedNullableLocalsInExpr(el, widened));
+				}
+				CoreAst.mkExpr(EArrayLit(newElems), expr.ty, expr.span);
+			case _: expr;
+		};
+	}
+
+	static function assertWidenedNullableLocalsInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		widened:Array<String>,
+		retNonNull:Bool
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp):
+					SLocal(n, ty, m, init != null ? assertWidenedNullableLocalsInExpr(init, widened) : null, sp);
+				case SAssign(lhs, op, rhs, sp):
+					SAssign(lhs, op, assertWidenedNullableLocalsInExpr(rhs, widened), sp);
+				case SReturn(val, sp) if (val != null):
+					var nv = assertWidenedNullableLocalsInExpr(val, widened);
+					if (retNonNull) {
+						nv = wrapWidenedIdent(nv, widened);
+					}
+					SReturn(nv, sp);
+				case SExpr(e, sp):
+					SExpr(assertWidenedNullableLocalsInExpr(e, widened), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(
+						assertWidenedNullableLocalsInExpr(c, widened),
+						assertWidenedNullableLocalsInStmts(tb, widened, retNonNull),
+						eb != null ? assertWidenedNullableLocalsInStmts(eb, widened, retNonNull) : null,
+						sp
+					);
+				case SWhile(c, b, sp):
+					SWhile(
+						assertWidenedNullableLocalsInExpr(c, widened),
+						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						sp
+					);
+				case SDoWhile(b, c, sp):
+					SDoWhile(
+						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						assertWidenedNullableLocalsInExpr(c, widened),
+						sp
+					);
+				case SForIter(item, iter, b, sp):
+					SForIter(
+						item,
+						assertWidenedNullableLocalsInExpr(iter, widened),
+						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						sp
+					);
+				case SForRange(item, s, e, inc, b, sp):
+					SForRange(
+						item,
+						assertWidenedNullableLocalsInExpr(s, widened),
+						assertWidenedNullableLocalsInExpr(e, widened),
+						inc,
+						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						sp
+					);
+				case SBlock(inner, sp):
+					SBlock(assertWidenedNullableLocalsInStmts(inner, widened, retNonNull), sp);
+				case _: st;
+			});
+		}
+		return out;
 	}
 
 	static function inlineClassAliases(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Void {
@@ -2153,6 +2620,495 @@ class DartLowerControlAndDecl {
 			return s;
 		}
 		return s.charAt(0).toUpperCase() + s.substr(1);
+	}
+
+	static function rewriteAnonStructInExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		targetName:String
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		if (StringTools.startsWith(targetName, "AnonStruct_")) {
+			return e;
+		}
+		return switch (e.kind) {
+			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+				CoreAst.mkExpr(ERecordLit(targetName, rfields), e.ty, e.span);
+			case ECond(c, t, el):
+				var nt = rewriteAnonStructInExpr(t, targetName);
+				var nel = rewriteAnonStructInExpr(el, targetName);
+				(nt != t || nel != el) ? CoreAst.mkExpr(ECond(c, nt, nel), e.ty, e.span) : e;
+			case _: e;
+		};
+	}
+
+	static function findWidenedElem(
+		arr:Array<{name:String, ty:TType<DartTyExt>}>,
+		name:String
+	):Null<TType<DartTyExt>> {
+		for (entry in arr) {
+			if (entry.name == name) {
+				return entry.ty;
+			}
+		}
+		return null;
+	}
+
+	static function fixCompStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		accName:String,
+		elemTy:TType<DartTyExt>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var accTy = CoreAst.arrayType(elemTy, false);
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SForRange(n, st, en, inc, b, sp):
+					SForRange(n, st, en, inc, fixCompStmts(b, accName, elemTy), sp);
+				case SForIter(n, it, b, sp):
+					SForIter(n, it, fixCompStmts(b, accName, elemTy), sp);
+				case SWhile(c, b, sp):
+					SWhile(c, fixCompStmts(b, accName, elemTy), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, fixCompStmts(tb, accName, elemTy), eb != null ? fixCompStmts(eb, accName, elemTy) : null, sp);
+				case SBlock(b, sp):
+					SBlock(fixCompStmts(b, accName, elemTy), sp);
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					var newArms = new Array();
+					for (arm in arms) {
+						var nb = arm.body;
+						switch (arm.pattern) {
+							case DPObject(_, "BoringOk", _):
+								if (nb.length > 0) {
+									var last = nb[nb.length - 1];
+									switch (last) {
+										case SExpr(e, lsp):
+											nb = nb.slice(0, nb.length - 1);
+											nb.push(SExpr(CoreAst.mkExpr(
+												ECall(TCTMethod(CoreAst.mkExpr(EIdent(accName), accTy, lsp), "add"), [e]),
+												CoreAst.voidType(),
+												lsp
+											), lsp));
+										case _:
+									}
+								}
+							case DPObject(_, "BoringErr", _):
+								var eb = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+								for (bs in nb) {
+									switch (bs) {
+										case SReturn(re, rsp) if (re != null):
+											switch (re.kind) {
+												case ECall(TCTStaticMethod(_, "BoringErr"), rargs) if (rargs.length == 1):
+													var thrown = CoreAst.mkExpr(
+														ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+															rargs[0],
+															CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+														]),
+														CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
+														rsp
+													);
+													eb.push(SThrow(thrown, rsp));
+												case _:
+													eb.push(bs);
+											}
+										case _:
+											eb.push(bs);
+									}
+								}
+								nb = eb;
+							case _:
+								nb = fixCompStmts(nb, accName, elemTy);
+						}
+						newArms.push({pattern: arm.pattern, guard: arm.guard, body: nb});
+					}
+					var ndef = defArm != null ? fixCompStmts(defArm, accName, elemTy) : null;
+					SExt(DSSwitchPattern(subj, newArms, ndef));
+				case _: s;
+			});
+		}
+		return out;
+	}
+
+	static function rewriteListAddAnonStructs(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		listElems:Array<{name:String, elemName:String}>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var scope = listElems.copy();
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, ty, mut, init, sp):
+					if (ty != null) {
+						switch (ty) {
+							case TTyArray(TTyNamed(_, elemName, _), _) if (!StringTools.startsWith(elemName, "AnonStruct_")):
+								scope.push({name: name, elemName: elemName});
+							case _:
+						}
+					}
+					out.push(s);
+				case SExpr({kind: ECall(TCTMethod({kind: EIdent(arrName)}, "add"), [{kind: ERecordLit(rn, rfields), ty: rty, span: rsp}]), ty: cty, span: csp}, sp)
+					if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+					var matched:Null<String> = null;
+					for (entry in scope) {
+						if (entry.name == arrName) {
+							matched = entry.elemName;
+						}
+					}
+					if (matched != null) {
+						var newRec = CoreAst.mkExpr(ERecordLit(matched, rfields), rty, rsp);
+						var newRecv = CoreAst.mkExpr(EIdent(arrName), TTyArray(TTyNamed(matched, matched, []), null), csp);
+						var newCall = CoreAst.mkExpr(ECall(TCTMethod(newRecv, "add"), [newRec]), cty, csp);
+						out.push(SExpr(newCall, sp));
+					} else {
+						out.push(s);
+					}
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(c, rewriteListAddAnonStructs(tb, scope), eb != null ? rewriteListAddAnonStructs(eb, scope) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(c, rewriteListAddAnonStructs(b, scope), sp));
+				case SForRange(n, st, en, inc, b, sp):
+					out.push(SForRange(n, st, en, inc, rewriteListAddAnonStructs(b, scope), sp));
+				case SForIter(n, it, b, sp):
+					out.push(SForIter(n, it, rewriteListAddAnonStructs(b, scope), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteListAddAnonStructs(b, scope), sp));
+				case _:
+					out.push(s);
+			}
+		}
+		return out;
+	}
+
+	static function findMapBuilderPutTypes(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		builderName:String
+	):Null<{k:TType<DartTyExt>, v:TType<DartTyExt>}> {
+		for (s in stmts) {
+			var found:Null<{k:TType<DartTyExt>, v:TType<DartTyExt>}> = switch (s) {
+				case SExpr({kind: ECall(TCTMethod({kind: EIdent(rn)}, "put"), [kArg, vArg])}, _) if (rn == builderName):
+					{k: kArg.ty, v: vArg.ty};
+				case SIf(_, tb, eb, _):
+					var f = findMapBuilderPutTypes(tb, builderName);
+					f != null ? f : (eb != null ? findMapBuilderPutTypes(eb, builderName) : null);
+				case SWhile(_, b, _):
+					findMapBuilderPutTypes(b, builderName);
+				case SForRange(_, _, _, _, b, _):
+					findMapBuilderPutTypes(b, builderName);
+				case SForIter(_, _, b, _):
+					findMapBuilderPutTypes(b, builderName);
+				case SBlock(b, _):
+					findMapBuilderPutTypes(b, builderName);
+				case _:
+					null;
+			};
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	static function waveUCleanupExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		view:Null<brbr.ir.IrView>,
+		widenedArrayElems:Array<{name:String, ty:TType<DartTyExt>}>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (e.kind) {
+			case EBlockExpr(stmts, tail):
+				var ns = waveUCleanupStmts(stmts, view, widenedArrayElems);
+				var nt = tail != null ? waveUCleanupExpr(tail, view, widenedArrayElems) : null;
+				if (tail != null) {
+					switch (tail.kind) {
+						case EIdent("__comp"):
+							var elemTy = switch (e.ty) {
+								case TTyArray(et, _): et;
+								case _: tail.ty;
+							};
+							ns = fixCompStmts(ns, "__comp", elemTy);
+						case _:
+					}
+				}
+				CoreAst.mkExpr(EBlockExpr(ns, nt), e.ty, e.span);
+			case EBinary(op, lhs, rhs):
+				var nl = waveUCleanupExpr(lhs, view, widenedArrayElems);
+				var nr = waveUCleanupExpr(rhs, view, widenedArrayElems);
+				if ((op == TBEq || op == TBNotEq) && view != null) {
+					switch [nl.ty, nr.kind] {
+						case [TTyNamed(enumFull, enumLocal, _), EIdent(ctorName)]:
+							var en = view.getEnum(enumFull);
+							if (en != null) {
+								var found = false;
+								for (c in en.ctors) {
+									if (c.name == ctorName) {
+										found = true;
+										break;
+									}
+								}
+								if (found) {
+									nr = CoreAst.mkExpr(
+										EField(CoreAst.mkExpr(EIdent(enumLocal), nl.ty, nr.span), ctorName),
+										nl.ty,
+										nr.span
+									);
+								}
+							}
+						case _:
+					}
+				}
+				CoreAst.mkExpr(EBinary(op, nl, nr), e.ty, e.span);
+			case ECall(callee, args):
+				var na = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (a in args) {
+					na.push(waveUCleanupExpr(a, view, widenedArrayElems));
+				}
+				CoreAst.mkExpr(ECall(callee, na), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(
+					waveUCleanupExpr(c, view, widenedArrayElems),
+					waveUCleanupExpr(t, view, widenedArrayElems),
+					waveUCleanupExpr(el, view, widenedArrayElems)
+				), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	static function waveUCleanupStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		view:Null<brbr.ir.IrView>,
+		widenedArrayElems:Array<{name:String, ty:TType<DartTyExt>}>,
+		?retTy:Null<TType<DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var declaredHere = new Array<String>();
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, ty, mut, init, sp):
+					if (init != null) {
+						switch (init.kind) {
+							case EIdent(rname) if (rname == name):
+								// Skip self-referencing `final T x = x;` emitted for abstract factory lowering.
+								continue;
+							case _:
+						}
+					}
+					var newInit = init != null ? waveUCleanupExpr(init, view, widenedArrayElems) : null;
+					var newTy = ty;
+					if (declaredHere.indexOf(name) >= 0) {
+						if (newInit != null) {
+							out.push(SAssign(CoreAst.mkExpr(EIdent(name), newTy != null ? newTy : newInit.ty, sp), null, newInit, sp));
+						}
+						continue;
+					}
+					declaredHere.push(name);
+					if (newInit != null && newTy == null) {
+						switch (newInit.kind) {
+							case ECall(TCTStaticMethod("SortedTable", "mapBuilder"), _):
+								var kv = findMapBuilderPutTypes(stmts, name);
+								if (kv != null) {
+									newTy = TTyNamed("SortedMapTableBuilder", "SortedMapTableBuilder", [kv.k, kv.v]);
+								}
+							case _:
+						}
+					}
+					if (newInit != null && newTy != null) {
+						switch [newTy, newInit.kind] {
+							case [TTyNamed(_, "SortedMapTable", params), ECall(TCTNew("SortedMap", _), [])]
+								| [TTyNamed(_, "SortedMapTable", params), ECall(TCTStaticMethod("SortedMap", "SortedMap"), [])]
+								if (params.length == 2):
+								var kTy = params[0];
+								var emptyKeys = CoreAst.mkExpr(EArrayLit([]), TTyArray(kTy, null), newInit.span);
+								var emptyVals = CoreAst.mkExpr(EArrayLit([]), TTyArray(params[1], null), newInit.span);
+								var cmpTargetTy = CoreAst.namedType("Comparable", "Comparable", [CoreAst.nullableType(CoreAst.namedType("Object", "Object", []))]);
+								var aIdent = CoreAst.mkExpr(EIdent("a"), kTy, newInit.span);
+								var bIdent = CoreAst.mkExpr(EIdent("b"), kTy, newInit.span);
+								var aCast = CoreAst.mkExpr(ECast(aIdent, cmpTargetTy, TCDowncast), cmpTargetTy, newInit.span);
+								var cmpCall = CoreAst.mkExpr(ECall(TCTMethod(aCast, "compareTo"), [bIdent]), CoreAst.int32Type(), newInit.span);
+								var cmpLambda = CoreAst.mkExpr(ELambda(
+									[
+										{name: "a", ty: kTy, isOptional: false, label: null, isMutable: false, isInout: false, span: newInit.span},
+										{name: "b", ty: kTy, isOptional: false, label: null, isMutable: false, isInout: false, span: newInit.span}
+									],
+									CoreAst.int32Type(),
+									TLBExpr(cmpCall)
+								), CoreAst.voidType(), newInit.span);
+								newInit = CoreAst.mkExpr(ECall(TCTNew("SortedMapTable", params), [emptyKeys, emptyVals, cmpLambda]), newTy, newInit.span);
+							case _:
+						}
+					}
+					if (newInit != null && newTy != null) {
+						var targetName:Null<String> = switch (newTy) {
+							case TTyNamed(_, tn, _): tn;
+							case TTyNullable(TTyNamed(_, tn, _)): tn;
+							case _: null;
+						};
+						if (targetName != null) {
+							newInit = rewriteAnonStructInExpr(newInit, targetName);
+						}
+						switch [newTy, newInit.kind] {
+							case [TTyArray(et, _), EArrayLit(elems)] if (elems.length >= 2):
+								var isNamedElem = switch (et) {
+									case TTyNamed(_, _, _): true;
+									case _: false;
+								};
+								if (isNamedElem) {
+									// Replace entry immutably so sibling scopes stay isolated.
+									var replaced = false;
+									for (ei in 0...widenedArrayElems.length) {
+										if (widenedArrayElems[ei].name == name) {
+											widenedArrayElems[ei] = {name: name, ty: et};
+											replaced = true;
+											break;
+										}
+									}
+									if (!replaced) {
+										widenedArrayElems.push({name: name, ty: et});
+									}
+								}
+							case [TTyNamed(curFull, _, _), EIndex(recv, _)] if (view != null):
+								switch (recv.kind) {
+									case EIdent(arrName):
+										var wElem = findWidenedElem(widenedArrayElems, arrName);
+										if (wElem != null) {
+											switch (wElem) {
+												case TTyNamed(wFull, _, _):
+													var curCls = view.getClass(curFull);
+													if (curCls != null) {
+														for (ifaceTy in curCls.interfaces) {
+															switch (ifaceTy) {
+																case TClass(inm, _) | TInterface(inm, _) if (inm == wFull):
+																	newTy = wElem;
+																case _:
+															}
+														}
+													}
+												case _:
+											}
+										}
+									case _:
+								}
+							case _:
+						}
+					}
+					out.push(SLocal(name, newTy, mut, newInit, sp));
+				case SAssign(lhs, op, rhs, sp):
+					var nr = waveUCleanupExpr(rhs, view, widenedArrayElems);
+					if (op == null) {
+						var targetName:Null<String> = switch (lhs.ty) {
+							case TTyNamed(_, tn, _): tn;
+							case TTyNullable(TTyNamed(_, tn, _)): tn;
+							case _: null;
+						};
+						if (targetName != null) {
+							nr = rewriteAnonStructInExpr(nr, targetName);
+						}
+					}
+					out.push(SAssign(lhs, op, nr, sp));
+				case SExpr(e, sp):
+					out.push(SExpr(waveUCleanupExpr(e, view, widenedArrayElems), sp));
+				case SReturn(e, sp):
+					var re = e != null ? waveUCleanupExpr(e, view, widenedArrayElems) : null;
+					if (re != null && retTy != null) {
+						switch [retTy, re.kind] {
+							case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
+								var changed = false;
+								var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+								for (el in elems) {
+									switch (el.kind) {
+										case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+											newElems.push(CoreAst.mkExpr(ERecordLit(elemName, rfields), el.ty, el.span));
+											changed = true;
+										case _:
+											newElems.push(el);
+									}
+								}
+								if (changed) {
+									re = CoreAst.mkExpr(EArrayLit(newElems), re.ty, re.span);
+								}
+							case [TTyResult(okTy, _), ECall(TCTStaticMethod(o, "BoringOk"), [inner])]:
+								switch [okTy, inner.kind] {
+									case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
+										var changed = false;
+										var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+										for (el in elems) {
+											switch (el.kind) {
+												case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+													newElems.push(CoreAst.mkExpr(ERecordLit(elemName, rfields), el.ty, el.span));
+													changed = true;
+												case _:
+													newElems.push(el);
+											}
+										}
+										if (changed) {
+											var newInner = CoreAst.mkExpr(EArrayLit(newElems), inner.ty, inner.span);
+											re = CoreAst.mkExpr(ECall(TCTStaticMethod(o, "BoringOk"), [newInner]), re.ty, re.span);
+										}
+									case _:
+								}
+							case [TTyNamed(_, "BoringResult", rParams), ECall(TCTStaticMethod(o, "BoringOk"), [inner])] if (rParams.length >= 1):
+								switch [rParams[0], inner.kind] {
+									case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
+										var changed = false;
+										var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+										for (el in elems) {
+											switch (el.kind) {
+												case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+													newElems.push(CoreAst.mkExpr(ERecordLit(elemName, rfields), el.ty, el.span));
+													changed = true;
+												case _:
+													newElems.push(el);
+											}
+										}
+										if (changed) {
+											var newInner = CoreAst.mkExpr(EArrayLit(newElems), inner.ty, inner.span);
+											re = CoreAst.mkExpr(ECall(TCTStaticMethod(o, "BoringOk"), [newInner]), re.ty, re.span);
+										}
+									case _:
+								}
+							case [_, ECond(_, t, el)]:
+								var retIsNull = switch (retTy) {
+									case TTyNullable(_): true;
+									case _: false;
+								};
+								var tNull = switch (t.kind) { case ELit(TLNull): true; case _: false; };
+								var elNull = switch (el.kind) { case ELit(TLNull): true; case _: false; };
+								if (!retIsNull && (tNull || elNull)) {
+									re = CoreAst.mkExpr(EExt(DENullAssert(re)), retTy, re.span);
+								}
+							case _:
+						}
+					}
+					out.push(SReturn(re, sp));
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(
+						waveUCleanupExpr(c, view, widenedArrayElems),
+						waveUCleanupStmts(tb, view, widenedArrayElems),
+						eb != null ? waveUCleanupStmts(eb, view, widenedArrayElems) : null,
+						sp
+					));
+				case SWhile(c, b, sp):
+					out.push(SWhile(
+						waveUCleanupExpr(c, view, widenedArrayElems),
+						waveUCleanupStmts(b, view, widenedArrayElems),
+						sp
+					));
+				case SForRange(n, st, en, inc, b, sp):
+					out.push(SForRange(n, st, en, inc, waveUCleanupStmts(b, view, widenedArrayElems), sp));
+				case SForIter(n, it, b, sp):
+					out.push(SForIter(n, it, waveUCleanupStmts(b, view, widenedArrayElems), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(waveUCleanupStmts(b, view, widenedArrayElems.copy()), sp));
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					out.push(STryCatch(waveUCleanupStmts(tb, view, widenedArrayElems), cn, ct, waveUCleanupStmts(cb, view, widenedArrayElems), fb != null ? waveUCleanupStmts(fb, view, widenedArrayElems) : null, sp));
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					var na = new Array();
+					for (arm in arms) {
+						na.push({pattern: arm.pattern, guard: arm.guard, body: waveUCleanupStmts(arm.body, view, widenedArrayElems)});
+					}
+					var nd = defArm != null ? waveUCleanupStmts(defArm, view, widenedArrayElems) : null;
+					out.push(SExt(DSSwitchPattern(waveUCleanupExpr(subj, view, widenedArrayElems), na, nd)));
+				case _:
+					out.push(s);
+			}
+		}
+		return out;
 	}
 
 	public static function seqEqualsSource():String {

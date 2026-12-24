@@ -132,7 +132,11 @@ class DartPrinterDecl {
 			}
 		}
 		for (s in decl.statics) {
-			printField(w, s, false, false);
+			var sIsLate = s.init == null && switch (s.ty) {
+				case TTyNullable(_): false;
+				case _: true;
+			};
+			printField(w, s, false, sIsLate);
 		}
 		for (f in decl.fields) {
 			printField(w, f, false, lateFields.indexOf(f.name) >= 0);
@@ -236,6 +240,10 @@ class DartPrinterDecl {
 			}
 			return;
 		}
+		if (en.variants.length == 0) {
+			w.writeln("abstract class " + en.name + DartPrinterType.printTypeParams(en.typeParams) + " {}");
+			return;
+		}
 		w.writeln("enum " + en.name + DartPrinterType.printTypeParams(en.typeParams) + " {");
 		w.indent();
 		for (i in 0...en.variants.length) {
@@ -300,7 +308,7 @@ class DartPrinterDecl {
 		if (field.isStatic && !isTopLevel) {
 			mods.push("static");
 		}
-		if (isLate && !field.isStatic && field.init == null) {
+		if (isLate && field.init == null) {
 			mods.push("late");
 		}
 		switch (field.mutability) {
@@ -375,12 +383,26 @@ class DartPrinterDecl {
 		var requiredParts = new Array<String>();
 		var optionalParts = new Array<String>();
 		for (param in ctor.params) {
-			var rendered = initFormals.indexOf(param.name) >= 0
+			var isInitFormal = initFormals.indexOf(param.name) >= 0;
+			var rendered = isInitFormal
 				? "this." + param.name
 				: DartPrinterType.printType(param.ty) + " " + param.name;
 			if (param.isOptional) {
-				var def = optionalDefaultForType(param.ty);
-				optionalParts.push(def != null ? rendered + " = " + def : rendered);
+				var checkTy = param.ty;
+				if (isInitFormal) {
+					for (f in fields) {
+						if (f.name == param.name) {
+							checkTy = f.ty;
+							break;
+						}
+					}
+				}
+				var def = optionalDefaultForType(checkTy);
+				if (def != null) {
+					optionalParts.push(rendered + " = " + def);
+				} else {
+					optionalParts.push(rendered);
+				}
 			} else {
 				requiredParts.push(rendered);
 			}

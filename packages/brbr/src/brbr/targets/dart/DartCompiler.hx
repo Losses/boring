@@ -197,6 +197,7 @@ class DartCompiler {
 				|| body.indexOf("BoringThrownErr") >= 0
 				|| body.indexOf("SortedSet") >= 0
 				|| body.indexOf("SortedMap") >= 0
+				|| body.indexOf("SortedTable") >= 0
 				|| body.indexOf("StringTools") >= 0
 				|| body.indexOf("UString") >= 0
 				|| body.indexOf("FPHelper") >= 0

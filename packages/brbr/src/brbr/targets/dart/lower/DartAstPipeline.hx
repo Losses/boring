@@ -118,7 +118,8 @@ class DartAstPipeline {
 			},
 			ownership: ownership,
 			isSealedEnum: isSealedEnumFn,
-			lookupEnumCtor: lookupEnumCtorFn
+			lookupEnumCtor: lookupEnumCtorFn,
+			view: view
 		};
 		var exprCb:DartLowerExprCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
