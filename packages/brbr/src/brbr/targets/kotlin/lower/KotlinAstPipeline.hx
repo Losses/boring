@@ -51,10 +51,21 @@ class KotlinAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		?runtimePackage:String
 	):TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var ctx = buildCtx(view, ownership);
-		return KotlinLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var file = KotlinLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var imports = collectCrossPackageImports(mod, view, plan, runtimePackage);
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: file.decls
+		};
 	}
 
 	public static function optimizeProgram(
@@ -73,9 +84,10 @@ class KotlinAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		?runtimePackage:String
 	):String {
-		var lowered = lowerModule(mod, view, ownership, plan);
+		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage);
 		var optimized = optimizeFile(lowered);
 		return KotlinPrinterDecl.printFile(optimized);
 	}
@@ -181,5 +193,368 @@ class KotlinAstPipeline {
 
 	public static function modulePath(moduleName:String):String {
 		return moduleName.split(".").join("/") + ".kt";
+	}
+
+	static function packageOf(moduleName:String):String {
+		var dot = moduleName.lastIndexOf(".");
+		return dot > 0 ? moduleName.substr(0, dot) : "";
+	}
+
+	static function shortNameOf(fullName:String):String {
+		var dot = fullName.lastIndexOf(".");
+		return dot >= 0 && dot + 1 < fullName.length ? fullName.substr(dot + 1) : fullName;
+	}
+
+	static function isRuntimeShimType(name:String):Bool {
+		return switch (name) {
+			case "Int64" | "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
+				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
+				| "SortedSet" | "SortedSetBuilder" | "Test" | "TestTraceRecorder"
+				| "UStringRT" | "ListFill":
+				true;
+			case _:
+				false;
+		};
+	}
+
+	static function collectCrossPackageImports(
+		mod:IrModule,
+		view:IrView,
+		plan:EmitPlan,
+		runtimePackage:Null<String>
+	):Array<TImport> {
+		var selfPkg = packageOf(mod.name);
+		var importPaths:Array<String> = [];
+		var importSymbols:Array<String> = [];
+		var usedRuntime = false;
+		var usedTestRuntime = false;
+
+		function addImport(pkg:String, symbol:String):Void {
+			if (pkg.length == 0 || pkg == selfPkg || symbol.length == 0) {
+				return;
+			}
+			var fullKey = pkg + "." + symbol;
+			if (importPaths.indexOf(fullKey) < 0) {
+				importPaths.push(fullKey);
+				importSymbols.push(symbol);
+			}
+		}
+
+		function recordFullName(fullName:String):Void {
+			var shortSym = shortNameOf(fullName);
+			if (shortSym == "Test") {
+				usedTestRuntime = true;
+				return;
+			}
+			if (isRuntimeShimType(shortSym) && runtimePackage != null && runtimePackage != "") {
+				if (shortSym == "TestTraceRecorder") {
+					var trEntry = view.getType(fullName);
+					if (trEntry != null) {
+						var trPkg = packageOf(trEntry.moduleName);
+						if (trPkg != selfPkg && trPkg.length > 0) {
+							addImport(trPkg, shortSym);
+						}
+					}
+					return;
+				}
+				usedRuntime = true;
+				addImport(runtimePackage, shortSym);
+				return;
+			}
+			var entry = view.getType(fullName);
+			if (entry != null) {
+				if (entry.moduleName == mod.name) {
+					return;
+				}
+				var targetRoute = EmitPlanBuilder.routeFor(plan, entry.moduleName);
+				if (targetRoute != null) {
+					var targetPkg = packageOf(entry.moduleName);
+					if (targetPkg.length > 0 && targetPkg != selfPkg) {
+						addImport(targetPkg, shortNameOf(fullName));
+					}
+				}
+			} else {
+				var modPkg = packageOf(fullName);
+				if (modPkg.length > 0 && modPkg != selfPkg) {
+					var modRoute = EmitPlanBuilder.routeFor(plan, fullName);
+					if (modRoute != null) {
+						addImport(modPkg, shortSym);
+					}
+				}
+			}
+		}
+
+		function visitType(ty:Null<IrType>):Void {
+			if (ty == null) {
+				return;
+			}
+			switch (ty) {
+				case TClass(fullName, params) | TInterface(fullName, params) | TEnum(fullName, params):
+					recordFullName(fullName);
+					var i = 0;
+					while (i < params.length) {
+						visitType(params[i]);
+						i = i + 1;
+					}
+				case TAbstract(fullName, params, underlying):
+					recordFullName(fullName);
+					var i = 0;
+					while (i < params.length) {
+						visitType(params[i]);
+						i = i + 1;
+					}
+					visitType(underlying);
+				case TTypedef(_, fullName, params, target):
+					recordFullName(fullName);
+					var i = 0;
+					while (i < params.length) {
+						visitType(params[i]);
+						i = i + 1;
+					}
+					visitType(target);
+				case TNull(inner) | TTypeRef(inner):
+					visitType(inner);
+				case TFn(args, ret):
+					var i = 0;
+					while (i < args.length) {
+						visitType(args[i].ty);
+						i = i + 1;
+					}
+					visitType(ret);
+				case TAnon(_, fields):
+					var i = 0;
+					while (i < fields.length) {
+						visitType(fields[i].ty);
+						i = i + 1;
+					}
+				case _:
+			}
+		}
+
+		function visitExpr(e:IrExpr):Void {
+			visitType(e.ty);
+			switch (e.kind) {
+				case ETypeExpr(fullName):
+					recordFullName(fullName);
+				case ENew(classFullName, _, args):
+					recordFullName(classFullName);
+					var i = 0;
+					while (i < args.length) {
+						visitExpr(args[i]);
+						i = i + 1;
+					}
+				case ELocal(v):
+					visitType(v.ty);
+				case EArray(target, index):
+					visitExpr(target);
+					visitExpr(index);
+				case EBinOp(_, lhs, rhs):
+					visitExpr(lhs);
+					visitExpr(rhs);
+				case EUnOp(_, _, op):
+					visitExpr(op);
+				case EField(target, _, _):
+					visitExpr(target);
+				case ECall(callee, args):
+					visitExpr(callee);
+					var i = 0;
+					while (i < args.length) {
+						visitExpr(args[i]);
+						i = i + 1;
+					}
+				case EFunction(func):
+					var i = 0;
+					while (i < func.args.length) {
+						visitType(func.args[i].ty);
+						i = i + 1;
+					}
+					visitType(func.retTy);
+					if (func.body != null) {
+						visitExpr(func.body);
+					}
+				case EVar(v, init):
+					visitType(v.ty);
+					if (init != null) {
+						visitExpr(init);
+					}
+				case EBlock(stmts):
+					var i = 0;
+					while (i < stmts.length) {
+						visitExpr(stmts[i]);
+						i = i + 1;
+					}
+				case EIf(cond, thenB, elseB):
+					visitExpr(cond);
+					visitExpr(thenB);
+					if (elseB != null) {
+						visitExpr(elseB);
+					}
+				case EWhile(cond, body, _):
+					visitExpr(cond);
+					visitExpr(body);
+				case ERangeFor(iterVar, startExpr, endExpr, body):
+					visitType(iterVar.ty);
+					visitExpr(startExpr);
+					visitExpr(endExpr);
+					visitExpr(body);
+				case ESwitch(subj, cases, defBody, _):
+					visitExpr(subj);
+					var ci = 0;
+					while (ci < cases.length) {
+						var vi = 0;
+						while (vi < cases[ci].values.length) {
+							visitExpr(cases[ci].values[vi]);
+							vi = vi + 1;
+						}
+						visitExpr(cases[ci].body);
+						ci = ci + 1;
+					}
+					if (defBody != null) {
+						visitExpr(defBody);
+					}
+				case ETry(body, catches):
+					visitExpr(body);
+					var ki = 0;
+					while (ki < catches.length) {
+						visitType(catches[ki].local.ty);
+						visitExpr(catches[ki].body);
+						ki = ki + 1;
+					}
+				case EReturn(val):
+					if (val != null) {
+						visitExpr(val);
+					}
+				case EThrow(val):
+					visitExpr(val);
+				case ECast(inner, targetTy, _):
+					visitExpr(inner);
+					visitType(targetTy);
+				case EArrayDecl(elems):
+					var i = 0;
+					while (i < elems.length) {
+						visitExpr(elems[i]);
+						i = i + 1;
+					}
+				case EObjectDecl(_, fields):
+					var i = 0;
+					while (i < fields.length) {
+						visitExpr(fields[i].expr);
+						i = i + 1;
+					}
+				case EEnumIndex(inner):
+					visitExpr(inner);
+				case EEnumParameter(inner, enumFullName, _, _):
+					visitExpr(inner);
+					recordFullName(enumFullName);
+				case EMeta(_, inner):
+					visitExpr(inner);
+				case EConst(_) | EBreak | EContinue:
+			}
+		}
+
+		function visitField(f:bir.IrAst.IrField):Void {
+			visitType(f.ty);
+			if (f.init != null) {
+				visitExpr(f.init);
+			}
+			switch (f.kind) {
+				case IFKMethod(func):
+					var i = 0;
+					while (i < func.args.length) {
+						visitType(func.args[i].ty);
+						i = i + 1;
+					}
+					visitType(func.retTy);
+					if (func.body != null) {
+						visitExpr(func.body);
+					}
+				case IFKVar(_, _):
+			}
+		}
+
+		var ii = 0;
+		while (ii < mod.imports.length) {
+			recordFullName(mod.imports[ii]);
+			ii = ii + 1;
+		}
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls) | IDInterface(cls):
+					if (cls.superClass != null) {
+						visitType(cls.superClass);
+					}
+					var ifi = 0;
+					while (ifi < cls.interfaces.length) {
+						visitType(cls.interfaces[ifi]);
+						ifi = ifi + 1;
+					}
+					if (cls.ctor != null) {
+						visitField(cls.ctor);
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						visitField(cls.fields[fi]);
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						visitField(cls.statics[si]);
+						si = si + 1;
+					}
+				case IDEnum(en):
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						var ai = 0;
+						while (ai < en.ctors[ci].args.length) {
+							visitType(en.ctors[ci].args[ai].ty);
+							ai = ai + 1;
+						}
+						ci = ci + 1;
+					}
+				case IDTypedef(def):
+					visitType(def.target);
+				case IDAbstract(abs):
+					visitType(abs.underlying);
+			}
+			di = di + 1;
+		}
+
+		if (usedTestRuntime && runtimePackage != null && runtimePackage != "") {
+			addImport(runtimePackage + ".test", "Test");
+		}
+		if (usedRuntime && runtimePackage != null && runtimePackage != "") {
+			// Already added per-symbol above.
+		}
+
+		// Deterministic insertion sort by full import key.
+		var a = 1;
+		while (a < importPaths.length) {
+			var curP = importPaths[a];
+			var curS = importSymbols[a];
+			var b = a - 1;
+			while (b >= 0 && importPaths[b] > curP) {
+				importPaths[b + 1] = importPaths[b];
+				importSymbols[b + 1] = importSymbols[b];
+				b = b - 1;
+			}
+			importPaths[b + 1] = curP;
+			importSymbols[b + 1] = curS;
+			a = a + 1;
+		}
+
+		var out:Array<TImport> = [];
+		var oi = 0;
+		while (oi < importPaths.length) {
+			var full = importPaths[oi];
+			out.push({
+				kind: TIKModule,
+				canonicalPath: full,
+				sortKey: full,
+				isTestOnly: false
+			});
+			oi = oi + 1;
+		}
+		return out;
 	}
 }

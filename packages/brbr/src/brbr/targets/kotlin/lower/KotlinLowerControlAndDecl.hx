@@ -216,7 +216,7 @@ class KotlinLowerControlAndDecl {
 			}
 		}
 		if (isDataClass && ctor != null && ctor.body != null) {
-			ctor.body = filterTrivialCtorAssigns(ctor.body, storedIrFields);
+			ctor.body = extractDataClassDefaultsAndFilterAssigns(ctor.body, fields, storedIrFields);
 		}
 		if (ctor == null && superType == null && interfaces.length == 0 && fields.length == 0 && methods.length == 0 && (statics.length > 0 || staticMethods.length > 0)) {
 			return [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
@@ -963,6 +963,11 @@ class KotlinLowerControlAndDecl {
 		}
 		var typeParams = collectMethodTypeParams(func, ctx);
 		var params = lowerParamsWithNullChecks(func.args, func.body, ctx);
+		var isAnyOverride = !isStatic && (
+			(f.name == "toString" && func.args.length == 0)
+			|| (f.name == "hashCode" && func.args.length == 0)
+			|| (f.name == "equals" && func.args.length == 1)
+		);
 		return {
 			name: KotlinNameEscape.escape(f.name),
 			visibility: f.isPublic ? TVPublic : TVPrivate,
@@ -972,7 +977,7 @@ class KotlinLowerControlAndDecl {
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
 			isStatic: isStatic,
 			isAsync: false,
-			isOverride: f.isOverride,
+			isOverride: f.isOverride || isAnyOverride,
 			span: f.span
 		};
 	}
@@ -1245,6 +1250,68 @@ class KotlinLowerControlAndDecl {
 			return null;
 		}
 		return getterName;
+	}
+
+	static function extractDataClassDefaultsAndFilterAssigns(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		storedFields:Array<IrField>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var out:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			var skip = false;
+			switch (s) {
+				case SAssign(target, null, value, _):
+					switch (target.kind) {
+						case EField(recv, fname):
+							var isThis = switch (recv.kind) {
+								case EIdent("this"): true;
+								case _: false;
+							};
+							if (isThis) {
+								var fi = 0;
+								var isStored = false;
+								while (fi < storedFields.length) {
+									if (KotlinNameEscape.escape(storedFields[fi].name) == fname) {
+										isStored = true;
+										break;
+									}
+									fi = fi + 1;
+								}
+								if (isStored) {
+									switch (value.kind) {
+										case EIdent(vname) if (fname == vname):
+											skip = true;
+										case EExt(KEElvis(lhs, fallback)):
+											switch (lhs.kind) {
+												case EIdent(vname) if (fname == vname):
+													var tfi = 0;
+													while (tfi < fields.length) {
+														if (fields[tfi].name == fname && fields[tfi].init == null) {
+															fields[tfi].init = fallback;
+															break;
+														}
+														tfi = tfi + 1;
+													}
+													skip = true;
+												case _:
+											}
+										case _:
+									}
+								}
+							}
+						case _:
+					}
+				case _:
+			}
+			if (!skip) {
+				out.push(s);
+			}
+			i = i + 1;
+		}
+		return out;
 	}
 
 	static function filterTrivialCtorAssigns(

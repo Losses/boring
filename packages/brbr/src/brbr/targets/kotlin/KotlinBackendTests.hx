@@ -78,6 +78,7 @@ class KotlinBackendTests {
 		testMathMixedFloatIntAndPow();
 		testStringToolsIsSpaceInline();
 		testArrayInsertAndMapBuilderRef();
+		testMultiModuleTiqianFixes();
 		testBareEnumCtorQualification();
 		testNullableLocalFieldDereference();
 		testWidenedNullableReturnCallAssertedNonNull();
@@ -1500,6 +1501,59 @@ class KotlinBackendTests {
 		assert(!errOut.ctx.hasErrors(), "ErrCheck emits with 0 errors");
 		var errKt = errOut.sink.get("app/ErrCheck.kt");
 		assert(errKt != null && contains(errKt, "Test.expectErr(r, \"boom\")"), "Kotlin Test.expectErr lowers cleanly, got: " + (errKt == null ? "<null>" : errKt));
+	}
+
+	static function testMultiModuleTiqianFixes():Void {
+		// 1. Cross-package imports emitted for referenced sibling packages
+		var helperTy = TClass("pkg.helper.Util", []);
+		var helperCls = mkSimpleClass("pkg.helper.Util", "Util", [], [
+			mkMethod("get", true, [], TInt(32), mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid))
+		]);
+		var userCls = mkSimpleClass("pkg.app.User", "User", [
+			mkVarField("u", helperTy, false, true),
+			mkMethod("toString", false, [], TString, mkExpr(EReturn(mkExpr(EConst(ICString("user")), TString)), TVoid)),
+			mkMethod("hashCode", false, [], TInt(32), mkExpr(EReturn(mkExpr(EConst(ICInt(42)), TInt(32))), TVoid)),
+			mkMethod("equals", false, [mkVar(1, "other", TNull(TClass("pkg.app.User", [])))], TBool, mkExpr(EReturn(mkExpr(EConst(ICBool(true)), TBool)), TVoid))
+		], []);
+		var out = emitToSink([
+			{name: "pkg.helper.Util", filePath: "src/pkg/helper/Util.hx", fileIdx: 0, imports: [], decls: [IDClass(helperCls)], dataTables: [], span: span(0, 1)},
+			{name: "pkg.app.User", filePath: "src/pkg/app/User.hx", fileIdx: 1, imports: [], decls: [IDClass(userCls)], dataTables: [], span: span(0, 1)}
+		]);
+		assert(!out.ctx.hasErrors(), "Multi-module Kotlin emits with 0 errors");
+		var userKt = out.sink.get("pkg/app/User.kt");
+		assert(userKt != null && contains(userKt, "import pkg.helper.Util"), "Kotlin emits cross-package import for pkg.helper.Util, got: " + (userKt == null ? "<null>" : userKt));
+
+		// 2. override emitted on toString, hashCode, equals
+		assert(userKt != null && contains(userKt, "override fun toString(): String"), "Kotlin emits override on toString()");
+		assert(userKt != null && contains(userKt, "override fun hashCode(): Int"), "Kotlin emits override on hashCode()");
+		assert(userKt != null && contains(userKt, "override fun equals("), "Kotlin emits override on equals()");
+
+		// 3. data class default parameter promoted to primary constructor (no val reassignment in init {})
+		var countArg = mkVar(2, "count", TNull(TInt(32)));
+		var thisCount = mkExpr(EField(mkExpr(EConst(ICThis), TClass("pkg.app.Cfg", [])), "count", false), TInt(32));
+		var fallbackAssign = mkExpr(
+			EBinOp(BOAssign, thisCount, mkExpr(
+				EIf(
+					mkExpr(EBinOp(BONotEq, mkExpr(ELocal(countArg), TNull(TInt(32))), mkExpr(EConst(ICNull), TNull(TInt(32)))), TBool),
+					mkExpr(ELocal(countArg), TInt(32)),
+					mkExpr(EConst(ICInt(5)), TInt(32))
+				),
+				TInt(32)
+			)),
+			TInt(32)
+		);
+		var cfgCls = mkSimpleClass("pkg.app.Cfg", "Cfg", [mkVarField("count", TInt(32), false, true)], []);
+		cfgCls.meta = [{name: ":dataClass", params: []}];
+		cfgCls.metaFlags = DeclMetaFlags.DATA_CLASS;
+		cfgCls.ctor = mkMethod("new", false, [countArg], TVoid, mkExpr(EBlock([fallbackAssign]), TVoid));
+		var cfgOut = emitToSink([
+			{name: "pkg.app.Cfg", filePath: "src/pkg/app/Cfg.hx", fileIdx: 0, imports: [], decls: [IDClass(cfgCls)], dataTables: [], span: span(0, 1)}
+		]);
+		assert(!cfgOut.ctx.hasErrors(), "Cfg data class emits with 0 errors");
+		var cfgKt = cfgOut.sink.get("pkg/app/Cfg.kt");
+		assert(cfgKt != null && contains(cfgKt, "data class Cfg("), "Cfg emitted as data class: " + (cfgKt == null ? "<null>" : cfgKt));
+		assert(cfgKt != null && contains(cfgKt, "= 5"), "Cfg primary constructor has default = 5: " + (cfgKt == null ? "<null>" : cfgKt));
+		assert(cfgKt != null && !contains(cfgKt, "this.count ="), "Cfg does not reassign val count in init: " + (cfgKt == null ? "<null>" : cfgKt));
 	}
 
 	static function mkVarField(name:String, ty:IrType, isStatic:Bool, isFinal:Bool):IrField {

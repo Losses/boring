@@ -148,6 +148,9 @@ class SwiftPrinterExpr {
 				buf.add("\\r");
 			} else if (c == 9) {
 				buf.add("\\t");
+			} else if (c != null && (c < 32 || c == 127)) {
+				var hex = StringTools.hex(c, 2).toLowerCase();
+				buf.add("\\u{" + hex + "}");
 			} else {
 				buf.add(value.charAt(i));
 			}

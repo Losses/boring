@@ -28,6 +28,7 @@ import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
 import brbr.targets.swift.ast.SwiftExt;
 import brbr.targets.swift.ast.SwiftPrinterDecl;
+import brbr.targets.swift.ast.SwiftPrinterExpr;
 import brbr.targets.swift.ast.SwiftPrinterType;
 import brbr.targets.swift.lower.SwiftAstPipeline;
 import brbr.targets.swift.lower.SwiftLowerType;
@@ -51,6 +52,7 @@ class SwiftBackendTests {
 		testSwiftCompilerBackendE2E();
 		testSwiftAstPipeline();
 		testSwiftTastHelpersAndOptimization();
+		testMultiModuleTiqianFixes();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -480,5 +482,41 @@ class SwiftBackendTests {
 		assert(contains(helpers, "public func boringEnumParam_Node_Pair_1(_ v: Node) -> Int32"), "emits concrete typed Pair_1 accessor");
 		assert(!contains(helpers, "as! __R"), "no dynamic as! __R cast in enum param accessors");
 		assert(contains(helpers, "s.range(of: sub)"), "boringIndexOf uses zero-alloc fast path for startIndex <= 0");
+	}
+
+	// ------------------------------------------------------------------
+	// 8. Multi-module tiqian audit fixes (__extern__ skip & ASCII escaping)
+	// ------------------------------------------------------------------
+	static function testMultiModuleTiqianFixes():Void {
+		// 1. __extern__ module is skipped so it cannot collide with Runtime.swift
+		var extEnum:IrEnumDecl = {
+			typeId: 3001,
+			fullName: "UStringFault",
+			pack: [],
+			name: "UStringFault",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [],
+			declOrder: 0,
+			span: sp()
+		};
+		var appCls = mkClass("demo.App", "App", [], []);
+		appCls.typeId = 3002;
+		var appMod = mkMod("demo.App", [IDClass(appCls)]);
+		var extMod = mkMod("__extern__", [IDEnum(extEnum)]);
+		var prog = mkProgram([extMod, appMod]);
+		var view = new IrView(prog);
+		var ctx = mkCtx([{key: "swift-runtime-dir", value: "out/swift"}]);
+		var sink = new EmitSink();
+		SwiftCompiler.backend().emit(view, ctx, sink);
+		assert(findFile(sink.files, "__extern__.swift") == null, "Swift skips __extern__.swift emission");
+		assert(findFile(sink.files, "demo/App.swift") != null, "Swift still emits demo/App.swift after skipping __extern__");
+
+		// 2. Control and unprintable ASCII characters escaped as \u{XX}
+		var escaped = SwiftPrinterExpr.escapeString(String.fromCharCode(1) + String.fromCharCode(30) + String.fromCharCode(31) + String.fromCharCode(127));
+		assert(escaped == "\\u{01}\\u{1e}\\u{1f}\\u{7f}", "Swift escapes control/DEL ASCII as \\u{XX}, got: " + escaped);
 	}
 }

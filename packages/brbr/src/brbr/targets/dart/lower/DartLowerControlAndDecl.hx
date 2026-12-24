@@ -1012,9 +1012,9 @@ class DartLowerControlAndDecl {
 		isStatic:Bool,
 		ctx:DartLowerCtx
 	):TField<DartStmtExt, DartExprExt, DartTyExt> {
-		var mutability:TMutability = if (isConstField) {
+		var mutability:TMutability = if (isStatic && isConstField && f.init != null) {
 			TMConst;
-		} else if (isFinalField || f.isFinal) {
+		} else if (isConstField || isFinalField || f.isFinal) {
 			TMFinal;
 		} else {
 			TMVar;

@@ -220,7 +220,7 @@ class KotlinCompiler {
 
 			var content = "";
 			if (hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
-				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan);
+				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan, ctx.definedValue("runtime-import"));
 			}
 
 			// Demand-driven runtime shim detection from emitted/referenced module symbols.

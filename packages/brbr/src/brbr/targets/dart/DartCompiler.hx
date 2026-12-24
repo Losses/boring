@@ -234,16 +234,22 @@ class DartCompiler {
 				importLines.push("import '" + importSpecifier(filePath, effectiveTestOutput + "/test_helper.dart") + "' as test_helper;");
 			}
 
+			var referencedMods:Array<String> = [];
+			collectModuleReferencedModules(mod, view, referencedMods);
+			sortStrings(referencedMods);
 			var impIdx = 0;
-			while (impIdx < mod.imports.length) {
-				var impMod = mod.imports[impIdx];
+			while (impIdx < referencedMods.length) {
+				var impMod = referencedMods[impIdx];
 				if (impMod != mod.name && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
 					if (impRoute != null) {
 						var targetPath = impRoute.isTest
 							? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
 							: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
-						importLines.push("import '" + importSpecifier(filePath, targetPath) + "';");
+						var impLine = "import '" + importSpecifier(filePath, targetPath) + "';";
+						if (importLines.indexOf(impLine) < 0) {
+							importLines.push(impLine);
+						}
 					}
 				}
 				impIdx = impIdx + 1;
@@ -266,7 +272,7 @@ class DartCompiler {
 								id: tid,
 								runnerName: tid,
 								module: mod.name,
-								fn: pair.field.name,
+								fn: cls.name + "." + pair.field.name,
 								notApplicable: false
 							});
 							tmi = tmi + 1;
@@ -374,6 +380,275 @@ class DartCompiler {
 			di = di + 1;
 		}
 		return false;
+	}
+
+	static function sortStrings(items:Array<String>):Void {
+		var a = 1;
+		while (a < items.length) {
+			var cur = items[a];
+			var b = a - 1;
+			while (b >= 0 && items[b] > cur) {
+				items[b + 1] = items[b];
+				b = b - 1;
+			}
+			items[b + 1] = cur;
+			a = a + 1;
+		}
+	}
+
+	static function collectModuleReferencedModules(mod:IrModule, view:IrView, out:Array<String>):Void {
+		var ii = 0;
+		while (ii < mod.imports.length) {
+			var imp = mod.imports[ii];
+			if (imp != mod.name && out.indexOf(imp) < 0) {
+				out.push(imp);
+			}
+			ii = ii + 1;
+		}
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls) | IDInterface(cls):
+					if (cls.superClass != null) {
+						collectTypeModules(cls.superClass, view, mod.name, out);
+					}
+					var ifi = 0;
+					while (ifi < cls.interfaces.length) {
+						collectTypeModules(cls.interfaces[ifi], view, mod.name, out);
+						ifi = ifi + 1;
+					}
+					if (cls.ctor != null) {
+						collectFieldModules(cls.ctor, view, mod.name, out);
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						collectFieldModules(cls.fields[fi], view, mod.name, out);
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						collectFieldModules(cls.statics[si], view, mod.name, out);
+						si = si + 1;
+					}
+				case IDEnum(en):
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						var ai = 0;
+						while (ai < en.ctors[ci].args.length) {
+							collectTypeModules(en.ctors[ci].args[ai].ty, view, mod.name, out);
+							ai = ai + 1;
+						}
+						ci = ci + 1;
+					}
+				case IDTypedef(def):
+					collectTypeModules(def.target, view, mod.name, out);
+				case IDAbstract(abs):
+					collectTypeModules(abs.underlying, view, mod.name, out);
+			}
+			di = di + 1;
+		}
+	}
+
+	static function addTypeModuleRef(fullName:String, view:IrView, selfMod:String, out:Array<String>):Void {
+		var entry = view.getType(fullName);
+		var targetMod = entry != null ? entry.moduleName : null;
+		if (targetMod == null) {
+			var dot = fullName.lastIndexOf(".");
+			if (dot > 0) {
+				targetMod = fullName.substr(0, dot);
+			}
+		}
+		if (targetMod != null && targetMod != selfMod && out.indexOf(targetMod) < 0) {
+			out.push(targetMod);
+		}
+	}
+
+	static function collectTypeModules(ty:Null<bir.IrTypes.IrType>, view:IrView, selfMod:String, out:Array<String>):Void {
+		if (ty == null) {
+			return;
+		}
+		switch (ty) {
+			case TClass(fullName, params) | TInterface(fullName, params) | TEnum(fullName, params):
+				addTypeModuleRef(fullName, view, selfMod, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeModules(params[i], view, selfMod, out);
+					i = i + 1;
+				}
+			case TAbstract(fullName, params, underlying):
+				addTypeModuleRef(fullName, view, selfMod, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeModules(params[i], view, selfMod, out);
+					i = i + 1;
+				}
+				collectTypeModules(underlying, view, selfMod, out);
+			case TTypedef(_, fullName, params, target):
+				addTypeModuleRef(fullName, view, selfMod, out);
+				var i = 0;
+				while (i < params.length) {
+					collectTypeModules(params[i], view, selfMod, out);
+					i = i + 1;
+				}
+				collectTypeModules(target, view, selfMod, out);
+			case TNull(inner) | TTypeRef(inner):
+				collectTypeModules(inner, view, selfMod, out);
+			case TFn(args, ret):
+				var i = 0;
+				while (i < args.length) {
+					collectTypeModules(args[i].ty, view, selfMod, out);
+					i = i + 1;
+				}
+				collectTypeModules(ret, view, selfMod, out);
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectTypeModules(fields[i].ty, view, selfMod, out);
+					i = i + 1;
+				}
+			case _:
+		}
+	}
+
+	static function collectFieldModules(f:IrField, view:IrView, selfMod:String, out:Array<String>):Void {
+		collectTypeModules(f.ty, view, selfMod, out);
+		if (f.init != null) {
+			collectExprModules(f.init, view, selfMod, out);
+		}
+		switch (f.kind) {
+			case IFKMethod(func):
+				var i = 0;
+				while (i < func.args.length) {
+					collectTypeModules(func.args[i].ty, view, selfMod, out);
+					i = i + 1;
+				}
+				collectTypeModules(func.retTy, view, selfMod, out);
+				if (func.body != null) {
+					collectExprModules(func.body, view, selfMod, out);
+				}
+			case IFKVar(_, _):
+		}
+	}
+
+	static function collectExprModules(e:bir.IrAst.IrExpr, view:IrView, selfMod:String, out:Array<String>):Void {
+		collectTypeModules(e.ty, view, selfMod, out);
+		switch (e.kind) {
+			case ETypeExpr(fullName):
+				addTypeModuleRef(fullName, view, selfMod, out);
+			case ENew(classFullName, _, args):
+				addTypeModuleRef(classFullName, view, selfMod, out);
+				var i = 0;
+				while (i < args.length) {
+					collectExprModules(args[i], view, selfMod, out);
+					i = i + 1;
+				}
+			case ELocal(v):
+				collectTypeModules(v.ty, view, selfMod, out);
+			case EArray(target, index):
+				collectExprModules(target, view, selfMod, out);
+				collectExprModules(index, view, selfMod, out);
+			case EBinOp(_, lhs, rhs):
+				collectExprModules(lhs, view, selfMod, out);
+				collectExprModules(rhs, view, selfMod, out);
+			case EUnOp(_, _, op):
+				collectExprModules(op, view, selfMod, out);
+			case EField(target, _, _):
+				collectExprModules(target, view, selfMod, out);
+			case ECall(callee, args):
+				collectExprModules(callee, view, selfMod, out);
+				var i = 0;
+				while (i < args.length) {
+					collectExprModules(args[i], view, selfMod, out);
+					i = i + 1;
+				}
+			case EFunction(func):
+				var i = 0;
+				while (i < func.args.length) {
+					collectTypeModules(func.args[i].ty, view, selfMod, out);
+					i = i + 1;
+				}
+				collectTypeModules(func.retTy, view, selfMod, out);
+				if (func.body != null) {
+					collectExprModules(func.body, view, selfMod, out);
+				}
+			case EVar(v, init):
+				collectTypeModules(v.ty, view, selfMod, out);
+				if (init != null) {
+					collectExprModules(init, view, selfMod, out);
+				}
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					collectExprModules(stmts[i], view, selfMod, out);
+					i = i + 1;
+				}
+			case EIf(cond, thenB, elseB):
+				collectExprModules(cond, view, selfMod, out);
+				collectExprModules(thenB, view, selfMod, out);
+				if (elseB != null) {
+					collectExprModules(elseB, view, selfMod, out);
+				}
+			case EWhile(cond, body, _):
+				collectExprModules(cond, view, selfMod, out);
+				collectExprModules(body, view, selfMod, out);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				collectTypeModules(iterVar.ty, view, selfMod, out);
+				collectExprModules(startExpr, view, selfMod, out);
+				collectExprModules(endExpr, view, selfMod, out);
+				collectExprModules(body, view, selfMod, out);
+			case ESwitch(subj, cases, defBody, _):
+				collectExprModules(subj, view, selfMod, out);
+				var ci = 0;
+				while (ci < cases.length) {
+					var vi = 0;
+					while (vi < cases[ci].values.length) {
+						collectExprModules(cases[ci].values[vi], view, selfMod, out);
+						vi = vi + 1;
+					}
+					collectExprModules(cases[ci].body, view, selfMod, out);
+					ci = ci + 1;
+				}
+				if (defBody != null) {
+					collectExprModules(defBody, view, selfMod, out);
+				}
+			case ETry(body, catches):
+				collectExprModules(body, view, selfMod, out);
+				var ki = 0;
+				while (ki < catches.length) {
+					collectTypeModules(catches[ki].local.ty, view, selfMod, out);
+					collectExprModules(catches[ki].body, view, selfMod, out);
+					ki = ki + 1;
+				}
+			case EReturn(val):
+				if (val != null) {
+					collectExprModules(val, view, selfMod, out);
+				}
+			case EThrow(val):
+				collectExprModules(val, view, selfMod, out);
+			case ECast(inner, targetTy, _):
+				collectExprModules(inner, view, selfMod, out);
+				collectTypeModules(targetTy, view, selfMod, out);
+			case EArrayDecl(elems):
+				var i = 0;
+				while (i < elems.length) {
+					collectExprModules(elems[i], view, selfMod, out);
+					i = i + 1;
+				}
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					collectExprModules(fields[i].expr, view, selfMod, out);
+					i = i + 1;
+				}
+			case EEnumIndex(inner):
+				collectExprModules(inner, view, selfMod, out);
+			case EEnumParameter(inner, enumFullName, _, _):
+				collectExprModules(inner, view, selfMod, out);
+				addTypeModuleRef(enumFullName, view, selfMod, out);
+			case EMeta(_, inner):
+				collectExprModules(inner, view, selfMod, out);
+			case EConst(_) | EBreak | EContinue:
+		}
 	}
 
 	static function sortModulesByName(items:Array<IrModule>):Void {

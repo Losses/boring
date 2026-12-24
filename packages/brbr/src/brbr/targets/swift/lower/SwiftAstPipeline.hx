@@ -113,10 +113,12 @@ class SwiftAstPipeline {
 		var fi = 0;
 		while (fi < optimized.files.length) {
 			var f = optimized.files[fi];
-			out.push({
-				path: f.outputPath,
-				content: SwiftPrinterDecl.printFile(f)
-			});
+			if (f.moduleName != "__extern__") {
+				out.push({
+					path: f.outputPath,
+					content: SwiftPrinterDecl.printFile(f)
+				});
+			}
 			fi = fi + 1;
 		}
 		return out;
@@ -533,7 +535,7 @@ class SwiftAstPipeline {
 		return out;
 	}
 
-	static function moduleRelPath(moduleName:String):String {
+	public static function moduleRelPath(moduleName:String):String {
 		var parts = moduleName.split(".");
 		return parts.join("/") + ".swift";
 	}

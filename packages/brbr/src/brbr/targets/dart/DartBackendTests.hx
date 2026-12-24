@@ -58,6 +58,7 @@ class DartBackendTests {
 		testTopLevelMainForwarding();
 		testDartAstPipeline();
 		testPerfParityFixes();
+		testMultiModuleTiqianFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1102,5 +1103,150 @@ class DartBackendTests {
 		assert(contains(code, "int _g = 0;"), "assigned TMFinal local demoted to mutable int _g, got:\n" + code);
 		assert(contains(code, "print(\"hi\");"), "haxe.Log.trace lowers to print(), got:\n" + code);
 		assert(contains(code, "Map<String, int> m = Map<String, int>();"), "StringMap<Int> lowers to Map<String, int>(), got:\n" + code);
+	}
+
+	static function testMultiModuleTiqianFixes():Void {
+		var sp = span(0, 1);
+		var intTy:IrType = TInt(32);
+		var helperCls:IrClassDecl = {
+			typeId: 301,
+			fullName: "pkg.a.Helper",
+			pack: ["pkg", "a"],
+			name: "Helper",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var userCls:IrClassDecl = {
+			typeId: 302,
+			fullName: "pkg.b.User",
+			pack: ["pkg", "b"],
+			name: "User",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "count",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, true),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "helper",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TClass("pkg.a.Helper", []),
+					kind: IFKVar(true, true),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			statics: [
+				{
+					name: "MAX_COUNT",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, true),
+					init: mkExpr(EConst(ICInt(10)), intTy),
+					declOrder: 0,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var testCls:IrClassDecl = {
+			typeId: 303,
+			fullName: "pkg.b.UserTest",
+			pack: ["pkg", "b"],
+			name: "UserTest",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "checksCount",
+					meta: [{name: ":test", params: []}],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], TVoid),
+					kind: IFKMethod({args: [], retTy: TVoid, body: mkExpr(EBlock([]), TVoid), span: sp}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var modA = mkMod("pkg.a.Helper", [IDClass(helperCls)]);
+		var modB = mkMod("pkg.b.User", [IDClass(userCls)]);
+		var modT = mkMod("pkg.b.UserTest", [IDClass(testCls)]);
+		var ctx = mkCtx("out");
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([modA, modB, modT])), ctx, sink);
+
+		var userDart = sink.get("lib/pkg/b/user.dart");
+		assert(userDart != null, "emits lib/pkg/b/user.dart");
+		if (userDart != null) {
+			assert(contains(userDart, "import '../a/helper.dart';"), "emits cross-module import for pkg.a.Helper, got:\n" + userDart);
+			assert(contains(userDart, "final int count;"), "instance const field lowered to final, got:\n" + userDart);
+			assert(!contains(userDart, "\n  const int count;"), "never emits const on instance field");
+			assert(contains(userDart, "static const int MAX_COUNT = 10;"), "static const with init preserved");
+		}
+		var mainDart = sink.get("test/main.dart");
+		assert(mainDart != null, "emits test/main.dart");
+		if (mainDart != null) {
+			assert(contains(mainDart, "user_test.UserTest.checksCount()"), "test/main.dart calls class-qualified static test method, got:\n" + mainDart);
+		}
 	}
 }

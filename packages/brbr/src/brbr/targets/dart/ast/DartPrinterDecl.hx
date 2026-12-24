@@ -233,7 +233,11 @@ class DartPrinterDecl {
 		}
 		switch (field.mutability) {
 			case TMConst:
-				mods.push("const");
+				if ((isTopLevel || field.isStatic) && field.init != null) {
+					mods.push("const");
+				} else {
+					mods.push("final");
+				}
 			case TMLet | TMFinal:
 				mods.push("final");
 			case TMVar:

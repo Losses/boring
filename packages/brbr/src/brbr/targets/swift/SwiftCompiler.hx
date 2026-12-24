@@ -229,8 +229,16 @@ class SwiftCompiler {
 			var hasTestsInMod = testModules.indexOf(mod.name) >= 0;
 
 			var emitted = "";
-			if (!packageDeps.provides(mod.name, ctx) && !isResident && !isTestResident && mi < tastFiles.length) {
-				emitted = tastFiles[mi].content;
+			if (mod.name != "__extern__" && !packageDeps.provides(mod.name, ctx) && !isResident && !isTestResident) {
+				var targetRel = SwiftAstPipeline.moduleRelPath(mod.name);
+				var tfi = 0;
+				while (tfi < tastFiles.length) {
+					if (tastFiles[tfi].path == targetRel) {
+						emitted = tastFiles[tfi].content;
+						break;
+					}
+					tfi = tfi + 1;
+				}
 			}
 
 			if (emitted.length > 0) {
