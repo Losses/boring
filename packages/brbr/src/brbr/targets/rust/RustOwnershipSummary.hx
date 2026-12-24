@@ -97,7 +97,7 @@ typedef ResolvedFieldTargetMetaEntry = {
 }
 
 /**
- * Hooks supplied by the declaration/emission layer (`RustDecl` in Wave 3C)
+ * Hooks supplied by the declaration/emission layer
  * so `RustOwnershipSummary` stays decoupled with zero circular dependencies.
  */
 typedef OwnershipSummaryHooks = {

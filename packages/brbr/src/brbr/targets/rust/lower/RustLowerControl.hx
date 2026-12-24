@@ -464,21 +464,18 @@ class RustLowerControl {
 			var catchBody = lowerBlockStmts(first.body, cb);
 			return SExt(RSTryCatchPanic(tryBody, RustImports.toSnakeCase(first.local.name), catchTy, catchBody));
 		}
-		// Multiple catch clauses: bind the error once and dispatch in order.
-		var errName = "__err";
-		var catchStmts = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+		// Multiple catch clauses: dispatch each clause in order by panic payload type.
+		var multiCatches = new Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>();
 		for (c in catches) {
 			var cBody = lowerBlockStmts(c.body, cb);
 			var cTy = cb.lowerType(c.local.ty);
-			var binding = SLocal(RustImports.toSnakeCase(c.local.name), cTy, c.local.isMutable ? TMVar : TMLet, CoreAst.mkExpr(EIdent(errName), cTy, c.span), c.span);
-			var wrapped = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
-			wrapped.push(binding);
-			for (st in cBody) {
-				wrapped.push(st);
-			}
-			catchStmts.push(SBlock(wrapped, c.span));
+			multiCatches.push({
+				errName: RustImports.toSnakeCase(c.local.name),
+				catchType: cTy,
+				body: cBody
+			});
 		}
-		return STryCatch(tryBody, errName, null, catchStmts, null, span);
+		return SExt(RSTryCatchMultiPanic(tryBody, multiCatches));
 	}
 
 	public static function lowerFunction(

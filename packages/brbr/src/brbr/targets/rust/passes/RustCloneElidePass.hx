@@ -438,6 +438,16 @@ class RustCloneElidePass {
 				var catchRes = transformStmts(catchBody, liveAfter, ownedScope);
 				var tryRes = transformStmts(tryBody, setUnion(liveAfter, catchRes.live), ownedScope);
 				{stmt: SExt(RSTryCatchPanic(tryRes.stmts, errName, catchType, catchRes.stmts)), live: tryRes.live};
+			case RSTryCatchMultiPanic(tryBody, catches):
+				var unionLive = liveAfter;
+				var outCatches = [];
+				for (c in catches) {
+					var cRes = transformStmts(c.body, liveAfter, ownedScope);
+					unionLive = setUnion(unionLive, cRes.live);
+					outCatches.push({errName: c.errName, catchType: c.catchType, body: cRes.stmts});
+				}
+				var tryRes = transformStmts(tryBody, unionLive, ownedScope);
+				{stmt: SExt(RSTryCatchMultiPanic(tryRes.stmts, outCatches)), live: tryRes.live};
 		};
 	}
 
@@ -809,6 +819,12 @@ class RustCloneElidePass {
 					case RSExprTail(expr): collectExprReads(expr);
 					case RSThrowPanic(value): collectExprReads(value);
 					case RSTryCatchPanic(tryBody, _, _, catchBody): setUnion(collectStmtsReads(tryBody), collectStmtsReads(catchBody));
+					case RSTryCatchMultiPanic(tryBody, catches):
+						var u = collectStmtsReads(tryBody);
+						for (c in catches) {
+							u = setUnion(u, collectStmtsReads(c.body));
+						}
+						u;
 				};
 		};
 	}

@@ -191,6 +191,36 @@ class RustPrinterStmt {
 				w.writeln("}");
 				w.dedent();
 				w.writeln("}");
+
+			case RSTryCatchMultiPanic(tryBody, catches):
+				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
+				w.indent();
+				printStmts(w, tryBody);
+				w.dedent();
+				w.writeln("})) {");
+				w.indent();
+				var ci = 0;
+				while (ci < catches.length) {
+					var c = catches[ci];
+					var prefix = ci == 0 ? "if " : "} else if ";
+					var errTyStr = c.catchType == null ? "String" : RustPrinterType.printType(c.catchType);
+					w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
+					w.indent();
+					printStmts(w, c.body);
+					w.dedent();
+					ci++;
+				}
+				if (catches.length > 0) {
+					w.writeln("} else {");
+					w.indent();
+					w.writeln("std::panic::resume_unwind(__panic_payload);");
+					w.dedent();
+					w.writeln("}");
+				} else {
+					w.writeln("std::panic::resume_unwind(__panic_payload);");
+				}
+				w.dedent();
+				w.writeln("}");
 		}
 	}
 }

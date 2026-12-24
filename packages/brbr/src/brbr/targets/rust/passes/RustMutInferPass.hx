@@ -495,6 +495,17 @@ class RustMutInferPass {
 				var rCatch = rewriteStmtList(catchBody, scope);
 				popFrame(scope);
 				RSTryCatchPanic(rTry, errName, catchType, rCatch);
+			case RSTryCatchMultiPanic(tryBody, catches):
+				var rTry = rewriteStmtList(tryBody, scope);
+				var rCatches = [];
+				for (c in catches) {
+					var frame = pushFrame(scope);
+					bind(frame, c.errName);
+					var rBody = rewriteStmtList(c.body, scope);
+					popFrame(scope);
+					rCatches.push({errName: c.errName, catchType: c.catchType, body: rBody});
+				}
+				RSTryCatchMultiPanic(rTry, rCatches);
 		};
 	}
 

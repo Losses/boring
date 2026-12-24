@@ -302,6 +302,10 @@ class RustAstPipeline {
 			return out;
 		};
 
+		var mutatingTraitMethods = collectMutatingTraitMethods(view);
+		var isOrdTypeFn:IrType->Bool = function(ty:IrType):Bool {
+			return isOrdIrType(ty, view, []);
+		};
 		return {
 			lowerType: lowerTypeFn,
 			lowerExpr: lowerExprFn,
@@ -309,7 +313,127 @@ class RustAstPipeline {
 			ownership: ownership,
 			isRecursiveEnumField: isRecursiveEnumFieldFn,
 			staticMode: null,
-			getInterfaceMethodNames: getInterfaceMethodNamesFn
+			getInterfaceMethodNames: getInterfaceMethodNamesFn,
+			isMutatingTraitMethod: function(ifaceFull:String, methodName:String):Bool {
+				return mutatingTraitMethods.indexOf(ifaceFull + "::" + methodName) >= 0;
+			},
+			isOrdType: isOrdTypeFn
+		};
+	}
+
+	static function collectMutatingTraitMethods(view:IrView):Array<String> {
+		var out:Array<String> = [];
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.interfaces.length == 0) {
+							continue;
+						}
+						for (f in cls.fields) {
+							switch (f.kind) {
+								case IFKMethod(fn):
+									if (fn.body != null && exprMutatesThis(fn.body)) {
+										for (ifaceTy in cls.interfaces) {
+											var ifaceFull = switch (ifaceTy) {
+												case TInterface(fullName, _) | TClass(fullName, _): fullName;
+												case _: "";
+											};
+											if (ifaceFull.length > 0) {
+												var key = ifaceFull + "::" + f.name;
+												if (out.indexOf(key) < 0) {
+													out.push(key);
+												}
+											}
+										}
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return out;
+	}
+
+	static function exprMutatesThis(e:IrExpr):Bool {
+		if (e == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EBinOp(BOAssign, lhs, rhs):
+				var writesThis = switch (lhs.kind) {
+					case EField(target, _, false):
+						switch (target.kind) {
+							case EConst(ICThis): true;
+							case ELocal(v): v.name == "this" || v.name == "self";
+							case _: false;
+						}
+					case _: false;
+				};
+				writesThis || exprMutatesThis(lhs) || exprMutatesThis(rhs);
+			case EBinOp(_, lhs, rhs): exprMutatesThis(lhs) || exprMutatesThis(rhs);
+			case EUnOp(_, _, operand): exprMutatesThis(operand);
+			case EBlock(stmts):
+				for (s in stmts) {
+					if (exprMutatesThis(s)) return true;
+				}
+				false;
+			case EIf(cond, eThen, eElse):
+				exprMutatesThis(cond) || exprMutatesThis(eThen) || (eElse != null && exprMutatesThis(eElse));
+			case EWhile(cond, body, _):
+				exprMutatesThis(cond) || exprMutatesThis(body);
+			case ERangeFor(_, startE, endE, body):
+				exprMutatesThis(startE) || exprMutatesThis(endE) || exprMutatesThis(body);
+			case ESwitch(subj, cases, def, _):
+				if (exprMutatesThis(subj)) return true;
+				for (c in cases) {
+					if (exprMutatesThis(c.body)) return true;
+				}
+				def != null && exprMutatesThis(def);
+			case ETry(body, catches):
+				if (exprMutatesThis(body)) return true;
+				for (c in catches) {
+					if (exprMutatesThis(c.body)) return true;
+				}
+				false;
+			case EVar(_, init): init != null && exprMutatesThis(init);
+			case EReturn(val) | EThrow(val): val != null && exprMutatesThis(val);
+			case EMeta(_, inner) | ECast(inner, _, _) | EField(inner, _, _): exprMutatesThis(inner);
+			case ECall(callee, args):
+				if (exprMutatesThis(callee)) return true;
+				for (a in args) {
+					if (exprMutatesThis(a)) return true;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function isOrdIrType(ty:IrType, view:IrView, visiting:Array<String>):Bool {
+		return switch (ty) {
+			case TInt(_) | TBool | TString: true;
+			case TNull(inner): isOrdIrType(inner, view, visiting);
+			case TEnum(fullName, params):
+				if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
+					false;
+				} else {
+					var en = view.getEnum(fullName);
+					if (en == null || en.ctors.length == 0 || en.typeParams.length > 0) {
+						false;
+					} else {
+						var plain = true;
+						for (c in en.ctors) {
+							if (c.args.length > 0) {
+								plain = false;
+								break;
+							}
+						}
+						plain;
+					}
+				}
+			case _: false;
 		};
 	}
 

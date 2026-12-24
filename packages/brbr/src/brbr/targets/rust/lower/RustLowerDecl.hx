@@ -41,7 +41,9 @@ typedef RustLowerDeclCtx = {
 	ownership:SymbolOwnershipTable,
 	isRecursiveEnumField:Null<String->IrType->Bool>,
 	staticMode:Null<RustStaticMode>,
-	getInterfaceMethodNames:Null<String->Array<String>>
+	getInterfaceMethodNames:Null<String->Array<String>>,
+	?isMutatingTraitMethod:Null<String->String->Bool>,
+	?isOrdType:Null<IrType->Bool>
 }
 
 /**
@@ -217,9 +219,33 @@ class RustLowerDecl {
 			}
 		}
 
+		var allFieldsOrd = fields.length > 0 && ctx.isOrdType != null;
+		if (allFieldsOrd) {
+			var oi = 0;
+			while (oi < cls.fields.length) {
+				var of = cls.fields[oi];
+				if (!of.isExtern) {
+					switch (of.kind) {
+						case IFKVar(_, _):
+							if (!ctx.isOrdType(of.ty)) {
+								allFieldsOrd = false;
+							}
+						case IFKMethod(_):
+					}
+				}
+				oi = oi + 1;
+			}
+		}
+
 		var derives:Array<String> = ["Clone", "Debug"];
-		if (isValueType || isDataClass) {
+		if (isValueType || isDataClass || allFieldsOrd) {
 			derives.push("PartialEq");
+		}
+		if (allFieldsOrd) {
+			derives.push("Eq");
+			derives.push("PartialOrd");
+			derives.push("Ord");
+			derives.push("Hash");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
 
@@ -297,7 +323,13 @@ class RustLowerDecl {
 							isReadOnly: isFinal || isConst
 						});
 					case IFKMethod(func):
-						methods.push(lowerFunc(f.name, func, TVPublic, false, f.isOverride, [], ctx));
+						var fn = lowerFunc(f.name, func, TVPublic, false, f.isOverride, [], ctx);
+						if (ctx.isMutatingTraitMethod != null && ctx.isMutatingTraitMethod(iface.fullName, f.name)) {
+							if (fn.params.length > 0 && fn.params[0].name == "self") {
+								fn.params[0].ty = TTyExt(RTRef(true, null, TTyNamed("", "Self", [])));
+							}
+						}
+						methods.push(fn);
 				}
 			}
 			fi = fi + 1;
@@ -368,10 +400,52 @@ class RustLowerDecl {
 			span: en.span
 		};
 
-		var derives:Array<String> = variants.length > 0
-			? ["Clone", "Debug", "PartialEq"]
-			: ["Clone", "Debug"];
-		return [DExt(RDAttr(RADerive(derives), DEnum(enumDecl)))];
+		var isPlainEnum = variants.length > 0 && typeParams.length == 0;
+		if (isPlainEnum) {
+			for (v in variants) {
+				if (v.fields.length > 0) {
+					isPlainEnum = false;
+					break;
+				}
+			}
+		}
+
+		var derives:Array<String> = isPlainEnum
+			? ["Clone", "Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"]
+			: (variants.length > 0 ? ["Clone", "Debug", "PartialEq"] : ["Clone", "Debug"]);
+		var out:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [
+			DExt(RDAttr(RADerive(derives), DEnum(enumDecl)))
+		];
+		if (isPlainEnum) {
+			var variantExprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (v in variants) {
+				variantExprs.push(CoreAst.mkExpr(
+					EIdent(en.name + "::" + v.name),
+					TTyNamed(en.fullName, en.name, []),
+					v.span
+				));
+			}
+			var arrTy:TType<RustTyExt> = TTyNamed("", "&'static [Self]", []);
+			var sliceExpr = CoreAst.mkExpr(
+				EExt(RERef(false, CoreAst.mkExpr(EArrayLit(variantExprs), arrTy, en.span))),
+				arrTy,
+				en.span
+			);
+			var allVariantsFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+				name: "all_variants",
+				visibility: TVPublic,
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				typeParams: [],
+				params: [],
+				retType: arrTy,
+				body: [SReturn(sliceExpr, en.span)],
+				span: en.span
+			};
+			out.push(DExt(RDImplBlock(en.name, [], [allVariantsFn], [])));
+		}
+		return out;
 	}
 
 	public static function lowerTypedef(

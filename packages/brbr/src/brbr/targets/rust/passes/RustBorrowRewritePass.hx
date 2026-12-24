@@ -323,6 +323,11 @@ class RustBorrowRewritePass {
 					case RSTryCatchPanic(tryBody, _, _, catchBody):
 						checkStmts(tryBody, state);
 						checkStmts(catchBody, state);
+					case RSTryCatchMultiPanic(tryBody, catches):
+						checkStmts(tryBody, state);
+						for (c in catches) {
+							checkStmts(c.body, state);
+						}
 				}
 		}
 	}
@@ -626,6 +631,17 @@ class RustBorrowRewritePass {
 						exprMentionsIdent(value, name);
 					case RSTryCatchPanic(tryBody, _, _, catchBody):
 						stmtsMentionIdent(tryBody, name) || stmtsMentionIdent(catchBody, name);
+					case RSTryCatchMultiPanic(tryBody, catches):
+						var hit = stmtsMentionIdent(tryBody, name);
+						if (!hit) {
+							for (c in catches) {
+								if (stmtsMentionIdent(c.body, name)) {
+									hit = true;
+									break;
+								}
+							}
+						}
+						hit;
 				};
 		};
 	}
@@ -1091,6 +1107,19 @@ class RustBorrowRewritePass {
 							errName,
 							catchType,
 							rewriteStmts(catchBody, moduleName, entries)
+						));
+					case RSTryCatchMultiPanic(tryBody, catches):
+						var outCatches = [];
+						for (c in catches) {
+							outCatches.push({
+								errName: c.errName,
+								catchType: c.catchType,
+								body: rewriteStmts(c.body, moduleName, entries)
+							});
+						}
+						SExt(RSTryCatchMultiPanic(
+							rewriteStmts(tryBody, moduleName, entries),
+							outCatches
 						));
 				};
 		};

@@ -332,6 +332,13 @@ class RustVecOptPass {
 				var nextTry = runStmtsWithState(tryBody, cloneMap(minLen));
 				var nextCatch = runStmtsWithState(catchBody, cloneMap(minLen));
 				RSTryCatchPanic(nextTry, errName, catchType, nextCatch);
+			case RSTryCatchMultiPanic(tryBody, catches):
+				var nextTry = runStmtsWithState(tryBody, cloneMap(minLen));
+				var nextCatches = [];
+				for (c in catches) {
+					nextCatches.push({errName: c.errName, catchType: c.catchType, body: runStmtsWithState(c.body, cloneMap(minLen))});
+				}
+				RSTryCatchMultiPanic(nextTry, nextCatches);
 		};
 	}
 
@@ -801,6 +808,11 @@ class RustVecOptPass {
 				case SExt(RSTryCatchPanic(tb, _, _, cb)):
 					addAllUnique(out, collectMutatedVecs(tb));
 					addAllUnique(out, collectMutatedVecs(cb));
+				case SExt(RSTryCatchMultiPanic(tb, catches)):
+					addAllUnique(out, collectMutatedVecs(tb));
+					for (c in catches) {
+						addAllUnique(out, collectMutatedVecs(c.body));
+					}
 				case SLocal(_, _, _, _, _) | SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_) | SComment(_) | SExt(RSExprTail(_)):
 			}
 		}

@@ -41,6 +41,7 @@ enum RustStmtExt {
 	RSExprTail(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	RSThrowPanic(value:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	RSTryCatchPanic(tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, errName:String, catchType:Null<TType<RustTyExt>>, catchBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
+	RSTryCatchMultiPanic(tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, catches:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>);
 }
 
 typedef RustStructEnumArm = {

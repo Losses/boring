@@ -1,40 +1,37 @@
 package brbr.targets.rust;
 
-import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrClassDecl;
-import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
-import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFunc;
-import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrModule;
-import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
-import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
+import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
-import brbr.policy.PolicyQueries;
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+import brbr.targets.rust.ast.RustPrinterDecl;
+import brbr.targets.rust.lower.RustAstPipeline;
+import brbr.targets.rust.lower.RustLowerType;
 
-private typedef RustModuleRecord = {
+private typedef RustMainCandidate = {
 	moduleName:String,
-	decl:RustDecl,
-	parts:Array<String>,
-	isTest:Bool,
-	isSupport:Bool,
-	isResident:Bool,
-	hasMain:Bool
+	className:String,
+	isTest:Bool
 }
 
 /**
  * Pure Boring Rust target compiler backend implementing
  * `brbr.pipeline.Pipeline.TargetBackend`.
  *
- * Replaces `packages/compiler/reflaxe/rust/rustcompiler/Compiler.hx` with:
+ * Uses `RustAstPipeline` (`lower -> optimize -> RustPrinterDecl`) as the sole
+ * code-generation path with:
  * - zero Reflaxe base class inheritance
  * - zero `Context.onAfterTyping` hooks
  * - zero `haxe.macro.*`, `Dynamic`, `Reflect.`, `Type.`, `haxe.ds.Map`
@@ -64,360 +61,303 @@ class RustCompiler {
 
 	/** Static entry point running the full Rust backend against an IrView. */
 	public static function emit(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
-		if (ctx.definedValue("rust-ast-pipeline") != null) {
-			emitCrateViaTast(view, ctx, sink);
-			return;
-		}
 		var compiler = new RustCompiler();
 		compiler.emitProgram(view, ctx, sink);
 	}
 
+	/** Sole code-generation path: emits a full Cargo crate via `RustAstPipeline`. */
 	public function emitProgram(view:IrView, ctx:CompileContext, sink:EmitSink):Void {
 		packageDeps.load(ctx);
+		emitCrateViaTast(view, ctx, sink);
+	}
 
-		var modules = view.program.modules;
+	public static function emitProgramViaTast(
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan);
+		return RustAstPipeline.optimizeProgram(lowered);
+	}
+
+	public static function emitModuleViaTast(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan
+	):String {
+		return RustAstPipeline.emitModuleToString(mod, view, ownership, plan);
+	}
+
+	/**
+	 * Emits a full runnable Cargo crate via `RustAstPipeline` through `EmitSink`.
+	 * Writes `Cargo.toml`, `src/lib.rs`, optional `src/main.rs`, demand-driven
+	 * `src/runtime/*` shims (including `u_string`), nested `mod.rs` files, and
+	 * lowered + optimized module `.rs` files with sibling `use crate::...` imports.
+	 */
+	public static function emitCrateViaTast(
+		view:IrView,
+		ctx:CompileContext,
+		sink:EmitSink
+	):Void {
 		var collectedTests = TestCollectorPass.collect(view, ctx);
 		if (ctx.hasErrors() || ctx.hasFatal) {
 			return;
 		}
-
 		var testModules:Array<String> = [];
-		var ti = 0;
-		while (ti < collectedTests.length) {
-			if (testModules.indexOf(collectedTests[ti].moduleName) < 0) {
-				testModules.push(collectedTests[ti].moduleName);
+		for (ct in collectedTests) {
+			addUnique(testModules, ct.moduleName);
+		}
+
+		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTRust);
+		var planBuilder = new EmitPlanBuilder(TTRust, "src", null, false);
+
+		var sortedMods:Array<IrModule> = [];
+		for (m in view.program.modules) {
+			if (m.name != "__extern__") {
+				sortedMods.push(m);
 			}
-			ti = ti + 1;
+		}
+		sortModules(sortedMods);
+
+		var modPaths:Array<String> = [];
+		var modNames:Array<String> = [];
+		var typeNames:Array<String> = [];
+		var typeMods:Array<String> = [];
+		var mainCandidates:Array<RustMainCandidate> = [];
+
+		for (m in sortedMods) {
+			var rel = moduleCrateRelPath(m.name);
+			var outRel = "src/" + rel + ".rs";
+			var isTestMod = testModules.indexOf(m.name) >= 0;
+			planBuilder.addModule(m.name, isTestMod, outRel);
+			modPaths.push(rel);
+			modNames.push(m.name);
+
+			for (decl in m.decls) {
+				var fullName = switch (decl) {
+					case IDClass(cls):
+						if (hasStaticMain(cls)) {
+							mainCandidates.push({
+								moduleName: m.name,
+								className: cls.name,
+								isTest: isTestMod
+							});
+						}
+						cls.fullName;
+					case IDInterface(iface): iface.fullName;
+					case IDEnum(en): en.fullName;
+					case IDTypedef(def): def.fullName;
+					case IDAbstract(abs): abs.fullName;
+				};
+				if (fullName.length > 0 && typeNames.indexOf(fullName) < 0) {
+					typeNames.push(fullName);
+					typeMods.push(m.name);
+				}
+			}
 		}
 
-		var isTestModuleFn = function(modName:String):Bool {
-			return testModules.indexOf(modName) >= 0;
-		};
-
-		var symbols = new RustSymbols(packageDeps, isTestModuleFn, ctx);
-		for (tm in testModules) {
-			symbols.addTestModule(tm);
-		}
-
+		var plan = planBuilder.build();
+		var tastProg = emitProgramViaTast(view, ownership, plan);
+		var isF32 = FloatPrecision.isF32(ctx);
 		var crateName = resolveCrateName(ctx);
 		var packageName = resolvePackageName(ctx);
-		var isF32 = FloatPrecision.isF32(ctx);
-		var records:Array<RustModuleRecord> = [];
 		var allShimsUsed:Array<String> = [];
-		var hasAnyMain = false;
 
-		// Pre-pass: aggregate trait method mutability/fallibility across all
-		// implementing classes so traits and impls agree on &self / &mut self.
-		var pmi = 0;
-		while (pmi < modules.length) {
-			var pmod = modules[pmi];
-			var pDecl = new RustDecl(pmod.name, view, ctx, state, symbols);
-			var pdi = 0;
-			while (pdi < pmod.decls.length) {
-				switch (pmod.decls[pdi]) {
-					case IDClass(pcls):
-						if (shouldEmitClass(pmod.name, pcls, view, ctx, RustImports.isResidentModule(pmod.name))) {
-							pDecl.registerInterfaceMethodShapes(pcls);
-						}
-					case _:
-				}
-				pdi = pdi + 1;
-			}
-			pmi = pmi + 1;
-		}
-
-		// Emit every module declaration through RustDecl + RustExpr.
-		var mi = 0;
-		while (mi < modules.length) {
-			var mod = modules[mi];
-			var isResident = RustImports.isResidentModule(mod.name);
-			var decl = new RustDecl(mod.name, view, ctx, state, symbols);
-			var rustExpr = new RustExpr(decl.imports, decl.types, state, view, ctx, decl);
-			decl.setExprHooks(rustExpr.hooks());
-
-			// Register all handle-identity classes across the program so every
-			// field, param, and return type uses Rc<RefCell<T>> consistently.
-			var rmi = 0;
-			while (rmi < modules.length) {
-				var rmod = modules[rmi];
-				var rdi = 0;
-				while (rdi < rmod.decls.length) {
-					switch (rmod.decls[rdi]) {
-						case IDClass(rcls):
-							if (shouldEmitClass(rmod.name, rcls, view, ctx, RustImports.isResidentModule(rmod.name))
-								&& decl.usesHandleIdentity(rcls)) {
-								decl.types.registerPlainClassHandle(rcls.fullName);
-							}
-						case _:
-					}
-					rdi = rdi + 1;
-				}
-				rmi = rmi + 1;
-			}
-
-			var parts:Array<String> = [];
-			var hasTestsInMod = false;
-			var hasMainInMod = false;
-
-			var di = 0;
-			while (di < mod.decls.length) {
-				switch (mod.decls[di]) {
-					case IDClass(cls):
-						if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-							auditStaticCompound(cls, view, ctx, decl);
-							var clsTests = collectTestMethods(cls);
-							if (clsTests.length > 0) {
-								hasTestsInMod = true;
-								for (tf in clsTests) {
-									var tLines = decl.testFuncDecl(cls, tf);
-									if (tLines.length > 0) {
-										parts.push(tLines.join("\n"));
-										symbols.emitted({module: mod.name, name: tf.name});
-									}
-								}
-							} else {
-								if (hasStaticMain(cls)) {
-									hasMainInMod = true;
-									hasAnyMain = true;
-								}
-								var clsCode = decl.classDecl(cls);
-								if (clsCode != null && clsCode.length > 0) {
-									parts.push(clsCode);
-									symbols.emitted({module: mod.name, name: cls.name});
-								}
-							}
-						}
-					case IDInterface(iface):
-						if (shouldEmitClass(mod.name, iface, view, ctx, isResident)) {
-							var ifaceCode = decl.classDecl(iface);
-							if (ifaceCode != null && ifaceCode.length > 0) {
-								parts.push(ifaceCode);
-								symbols.emitted({module: mod.name, name: iface.name});
-							}
-						}
-					case IDEnum(en):
-						if (shouldEmitEnum(mod.name, en, view, ctx) && !decl.isExceptionPayloadEnum(mod, en)) {
-							var enCode = decl.enumDecl(en);
-							if (enCode.length > 0) {
-								parts.push(enCode);
-								symbols.emitted({module: mod.name, name: en.name});
-							}
-						}
-					case IDTypedef(def):
-						if (shouldEmitTypedef(mod.name, def, view, ctx)) {
-							var tdCode = decl.typedefDecl(def);
-							if (tdCode != null && tdCode.length > 0) {
-								parts.push(tdCode);
-								symbols.emitted({module: mod.name, name: def.name});
-							}
-						}
-					case IDAbstract(abs):
-						if (RustType.isValueTypeAbstract(abs)) {
-							var implCls = findImplClass(mod, abs);
-							if (implCls != null) {
-								var vtCode = decl.valueTypeDecl(implCls, abs);
-								if (vtCode.length > 0) {
-									parts.push(vtCode);
-									symbols.emitted({module: mod.name, name: abs.name});
-								}
-							}
-						}
-				}
-				di = di + 1;
-			}
-
-			for (shim in decl.imports.usedShims()) {
-				if (allShimsUsed.indexOf(shim) < 0) {
-					allShimsUsed.push(shim);
-				}
-			}
-
-			if (hasTestsInMod && testModules.indexOf(mod.name) < 0) {
-				testModules.push(mod.name);
-				symbols.addTestModule(mod.name);
-			}
-
-			records.push({
-				moduleName: mod.name,
-				decl: decl,
-				parts: parts,
-				isTest: hasTestsInMod || isTestModuleFn(mod.name),
-				isSupport: false,
-				isResident: isResident,
-				hasMain: hasMainInMod
-			});
-			mi = mi + 1;
-		}
-
-		// Sort deterministically by moduleName.
-		sortRecords(records);
-
-		// Reclassify main modules reachable only from tests as test support units.
-		var depGraph = applyTestUnitClosure(modules, records);
-
-		var testOutput = ctx.definedValue("rust-test-output");
-		var splitTests = testOutput != null && testOutput != "" && hasTestRoot(records);
-		var wsCrateName = stripRawPrefix(crateName);
-		if (wsCrateName == "gen") {
-			wsCrateName = "generated";
-		}
-
-		var workspaceMembers:Array<String> = [];
-		var defaultMembers:Array<String> = ["."];
-
-		// Emit module files and collect top-level `pub mod` declarations.
-		var emittedModPaths:Array<String> = [];
-		var ri = 0;
-		while (ri < records.length) {
-			var rec = records[ri];
-			if (rec.isResident || rec.parts.length == 0 || packageDeps.crateOf(rec.moduleName, ctx) != null) {
-				ri = ri + 1;
+		// Populate sibling `use crate::...::*;` imports and print each module file.
+		var printedFiles:Array<{outputPath:String, content:String}> = [];
+		var fi = 0;
+		while (fi < tastProg.files.length) {
+			var f = tastProg.files[fi];
+			if (f.moduleName == "__extern__") {
+				fi = fi + 1;
 				continue;
 			}
-			var body = rec.parts.join("\n\n");
-			var imports = rec.decl.renderImportsFiltered(body);
-			var content = assembleRustFile(imports, body);
+			var srcMod = findModuleByName(sortedMods, f.moduleName);
+			if (srcMod != null) {
+				var deps:Array<String> = [];
+				collectModuleDeps(srcMod, typeNames, typeMods, deps);
+				sortStrings(deps);
+				for (dep in deps) {
+					if (dep != f.moduleName && modNames.indexOf(dep) >= 0) {
+						var rustDepPath = "crate::" + RustImports.moduleToRustPath(dep);
+						if (!hasImportPath(f.imports, rustDepPath)) {
+							f.imports.push({
+								kind: TIKWildcard(null),
+								canonicalPath: rustDepPath,
+								isTestOnly: false,
+								sortKey: rustDepPath
+							});
+						}
+					}
+				}
+				detectRequestedShims(deps, allShimsUsed);
+			}
+			var printed = RustPrinterDecl.printFile(f);
+			detectRuntimeShimsInSource(printed, allShimsUsed);
+			printedFiles.push({outputPath: f.outputPath, content: HEADER + printed + "\n"});
+			fi = fi + 1;
+		}
 
-			if (splitTests && rec.isTest && !rec.isSupport) {
-				var testRel = moduleCrateRelPath(rec.moduleName);
-				var testCrateDir = "tests/" + testRel;
-				var testCrateIdent = wsCrateName + "_tests_" + StringTools.replace(testRel, "/", "_");
-				var testPkgName = StringTools.replace(testCrateIdent, "_", "-");
-				var reachable = computeReachable([rec.moduleName], depGraph.names, depGraph.lists);
-				var supportMods:Array<String> = [];
+		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink);
+
+		var hasAnyMain = mainCandidates.length > 0;
+		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx);
+		sink.write("Cargo.toml", cargo);
+
+		var topMods:Array<String> = [];
+		var dirChildren:Array<{dir:String, child:String}> = [];
+		for (rel in modPaths) {
+			var segs = rel.split("/");
+			if (segs.length > 0) {
+				addUnique(topMods, segs[0]);
 				var si = 0;
-				while (si < records.length) {
-					var srec = records[si];
-					if (srec.isSupport && !srec.isResident && srec.parts.length > 0 && reachable.indexOf(srec.moduleName) >= 0) {
-						supportMods.push(srec.moduleName);
+				while (si + 1 < segs.length) {
+					var dirParts:Array<String> = [];
+					var di = 0;
+					while (di <= si) {
+						dirParts.push(segs[di]);
+						di = di + 1;
+					}
+					var dirKey = dirParts.join("/");
+					var childName = segs[si + 1];
+					var exists = false;
+					for (dc in dirChildren) {
+						if (dc.dir == dirKey && dc.child == childName) {
+							exists = true;
+							break;
+						}
+					}
+					if (!exists) {
+						dirChildren.push({dir: dirKey, child: childName});
 					}
 					si = si + 1;
 				}
-				var supportCrateDir = testCrateDir + "_support";
-				var supportCrateIdent = testCrateIdent + "_support";
-				var supportPkgName = testPkgName + "-support";
-				var rewritten = content;
-				if (supportMods.length > 0) {
-					for (sm in supportMods) {
-						var smRust = RustImports.moduleToRustPath(sm);
-						rewritten = StringTools.replace(rewritten, "crate::" + smRust + "::", supportCrateIdent + "::" + smRust + "::");
-					}
-					var supDeps:Array<String> = [];
-					sink.write(supportCrateDir + "/Cargo.toml", renderMemberCargoToml(supportPkgName, supportCrateIdent, supportCrateDir + "/lib.rs", supDeps));
-					addUnique(workspaceMembers, supportCrateDir + "/");
-				}
-				rewritten = StringTools.replace(rewritten, "crate::runtime::test", wsCrateName + "::runtime::test");
-				rewritten = StringTools.replace(rewritten, "crate::runtime::", wsCrateName + "::runtime::");
-				sink.write(testCrateDir + "/" + testRel + ".rs", rewritten);
-				var testDeps:Array<String> = [wsCrateName + ' = { path = "../../.." }'];
-				if (supportMods.length > 0) {
-					testDeps.push(supportCrateIdent + ' = { path = "../' + lastSegment(supportCrateDir) + '" }');
-				}
-				sink.write(testCrateDir + "/Cargo.toml", renderMemberCargoToml(testPkgName, testCrateIdent, testRel + ".rs", testDeps));
-				addUnique(workspaceMembers, testCrateDir + "/");
-				addUnique(defaultMembers, testCrateDir + "/");
-				ri = ri + 1;
-				continue;
-			}
-
-			if (splitTests && rec.isSupport) {
-				var owner = findSupportOwner(rec.moduleName, records, depGraph.names, depGraph.lists);
-				if (owner != null) {
-					var ownerRel = moduleCrateRelPath(owner);
-					var supDir = "tests/" + ownerRel + "_support";
-					var supRel = moduleCrateRelPath(rec.moduleName);
-					sink.write(supDir + "/" + supRel + ".rs", content);
-					ri = ri + 1;
-					continue;
-				}
-			}
-
-			if (splitTests) {
-				var mainRel = moduleCrateRelPath(rec.moduleName) + ".rs";
-				sink.write(mainRel, content);
-			} else {
-				var relPath = moduleFilePath(rec.moduleName);
-				sink.write(relPath, content);
-			}
-			emittedModPaths.push(rec.moduleName);
-			ri = ri + 1;
-		}
-
-		// Emit demand-driven runtime shims (include module-emission shims from state).
-		for (shim in state.shimsUsed) {
-			if (allShimsUsed.indexOf(shim) < 0) {
-				allShimsUsed.push(shim);
 			}
 		}
-		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink);
+		sortStrings(topMods);
 
-		// Emit intermediate mod.rs files for nested packages.
-		if (!splitTests) {
-			emitPackageModFiles(emittedModPaths, sink);
-		}
-
-		// Emit src/lib.rs.
-		var libLines:Array<String> = [];
-		libLines.push("// Generated by the brbr Rust target. Do not edit.");
-		libLines.push("#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, non_camel_case_types)]");
-		libLines.push("");
-		libLines.push("pub type TiqianFloat = " + (isF32 ? "f32" : "f64") + ";");
-		libLines.push("pub type TiqianBits = " + (isF32 ? "u32" : "u64") + ";");
-		libLines.push(isF32
-			? "pub const TIQIAN_NAN_BITS: u32 = 0x7fc00000;"
-			: "pub const TIQIAN_NAN_BITS: u64 = 0x7ff8000000000000;");
-		libLines.push("pub const TIQIAN_ZERO_BITS: TiqianBits = 0;");
-		libLines.push("");
-
+		var libLines:Array<String> = [
+			"// Generated by the brbr Rust AST pipeline. Do not edit.",
+			"#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, unused_parens)]",
+			""
+		];
 		if (emittedRuntimeMods.length > 0) {
 			libLines.push("pub mod runtime;");
 		}
-		var topMods = collectTopLevelMods(emittedModPaths);
 		for (tm in topMods) {
 			libLines.push("pub mod " + tm + ";");
 		}
 		sink.write("src/lib.rs", libLines.join("\n") + "\n");
 
-		// Emit src/main.rs when a static main entry point exists.
 		if (hasAnyMain) {
-			var mainRec = selectMainRecord(records, view.program.mainModule);
+			var mainRec = selectMainCandidate(mainCandidates, view.program.mainModule);
 			if (mainRec != null) {
 				var rustMod = RustImports.moduleToRustPath(mainRec.moduleName);
-				var shortName = RustType.shortNameOf(mainRec.moduleName);
-				var mainLines:Array<String> = [];
-				mainLines.push("// Generated by the brbr Rust target. Do not edit.");
-				mainLines.push("fn main() {");
-				mainLines.push("    " + crateName + "::" + rustMod + "::" + shortName + "::main();");
-				mainLines.push("}");
+				var mainLines:Array<String> = [
+					"// Generated by the brbr Rust AST pipeline. Do not edit.",
+					"fn main() {",
+					"    " + crateName + "::" + rustMod + "::" + mainRec.className + "::main();",
+					"}"
+				];
 				sink.write("src/main.rs", mainLines.join("\n") + "\n");
 			}
 		}
 
-		// Emit Cargo.toml.
-		sink.write("Cargo.toml", renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx, workspaceMembers, defaultMembers));
-
-		// Emit compilation_units_dump (units.tsv) if requested.
-		var unitsDump = ctx.definedValue("compilation_units_dump");
-		if (unitsDump != null && unitsDump != "") {
-			var unitLines:Array<String> = [];
-			var ui = 0;
-			while (ui < records.length) {
-				var urec = records[ui];
-				if (!urec.isResident && urec.parts.length > 0 && packageDeps.crateOf(urec.moduleName, ctx) == null) {
-					var lane = (urec.isTest && testOutput != null && testOutput != "") ? "tests" : "main";
-					unitLines.push(urec.moduleName + "\t" + lane);
+		var dirs:Array<String> = [];
+		for (dc in dirChildren) {
+			addUnique(dirs, dc.dir);
+		}
+		sortStrings(dirs);
+		for (d in dirs) {
+			var children:Array<String> = [];
+			for (dc in dirChildren) {
+				if (dc.dir == d) {
+					addUnique(children, dc.child);
 				}
-				ui = ui + 1;
 			}
-			var relDump = computeRelativePath(ctx.target.outDir, unitsDump);
-			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
+			sortStrings(children);
+			var mLines:Array<String> = [];
+			for (c in children) {
+				mLines.push("pub mod " + c + ";");
+			}
+			sink.write("src/" + d + "/mod.rs", mLines.join("\n") + "\n");
 		}
 
-		// Run reference-definition resolution audit.
-		symbols.checkAll(ctx);
+		for (pf in printedFiles) {
+			sink.write(pf.outputPath, pf.content);
+		}
 	}
 
-	function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink):Array<String> {
+	static function hasImportPath(imports:Array<TImport>, canonicalPath:String):Bool {
+		for (imp in imports) {
+			if (imp.canonicalPath == canonicalPath) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function detectRequestedShims(deps:Array<String>, out:Array<String>):Void {
+		for (d in deps) {
+			switch (d) {
+				case "haxe.Exception" | "std.Functional" | "haxe.io.BytesBuffer" | "haxe.crypto.Sha256"
+					| "haxe.io.FPHelper" | "std.Console" | "std.Env" | "std.Fs" | "EReg" | "std.Process"
+					| "std.UStringRT" | "runtime.UString" | "std.SortedMap" | "std.SortedMapBuilder"
+					| "std.SortedSet" | "std.SortedSetBuilder" | "runtime.SortedTable"
+					| "std.ReadOnlyArray" | "std.Test" | "std.Assert" | "Test":
+					addUnique(out, d);
+				case _:
+			}
+		}
+	}
+
+	static function detectRuntimeShimsInSource(src:String, out:Array<String>):Void {
+		if (src.indexOf("UString") >= 0) {
+			addUnique(out, "std.UStringRT");
+		}
+		if (src.indexOf("runtime::exception") >= 0) {
+			addUnique(out, "haxe.Exception");
+		}
+		if (src.indexOf("runtime::functional") >= 0) {
+			addUnique(out, "std.Functional");
+		}
+		if (src.indexOf("runtime::bytes_buffer") >= 0) {
+			addUnique(out, "haxe.io.BytesBuffer");
+		}
+		if (src.indexOf("runtime::sha256") >= 0) {
+			addUnique(out, "haxe.crypto.Sha256");
+		}
+		if (src.indexOf("runtime::fp_helper") >= 0) {
+			addUnique(out, "haxe.io.FPHelper");
+		}
+		if (src.indexOf("runtime::console") >= 0) {
+			addUnique(out, "std.Console");
+		}
+		if (src.indexOf("runtime::env") >= 0) {
+			addUnique(out, "std.Env");
+		}
+		if (src.indexOf("runtime::fs") >= 0) {
+			addUnique(out, "std.Fs");
+		}
+		if (src.indexOf("runtime::e_reg") >= 0) {
+			addUnique(out, "EReg");
+		}
+		if (src.indexOf("runtime::process") >= 0) {
+			addUnique(out, "std.Process");
+		}
+		if (src.indexOf("runtime::sorted_table") >= 0) {
+			addUnique(out, "runtime.SortedTable");
+		}
+		if (src.indexOf("runtime::shared_slice") >= 0) {
+			addUnique(out, "std.ReadOnlyArray");
+		}
+		if (src.indexOf("runtime::test") >= 0) {
+			addUnique(out, "std.Test");
+		}
+	}
+
+	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink):Array<String> {
 		var emitted:Array<String> = [];
 		if (shimsUsed.length == 0) {
 			return emitted;
@@ -489,152 +429,75 @@ class RustCompiler {
 		return emitted;
 	}
 
-	function emitPackageModFiles(emittedModPaths:Array<String>, sink:EmitSink):Void {
-		var pkgDirs:Array<String> = [];
-		var children:Array<{dir:String, mods:Array<String>}> = [];
-
-		for (modName in emittedModPaths) {
-			var segs = modName.split(".");
-			if (segs.length <= 1) {
-				continue;
-			}
-			var i = 0;
-			while (i < segs.length - 1) {
-				var dirParts:Array<String> = [];
-				var j = 0;
-				while (j <= i) {
-					dirParts.push(RustImports.toSnakeCase(segs[j]));
-					j = j + 1;
-				}
-				var dirKey = dirParts.join("/");
-				var childName = RustImports.toSnakeCase(segs[i + 1]);
-				addUnique(pkgDirs, dirKey);
-				var found = false;
-				var ci = 0;
-				while (ci < children.length) {
-					if (children[ci].dir == dirKey) {
-						addUnique(children[ci].mods, childName);
-						found = true;
-						break;
-					}
-					ci = ci + 1;
-				}
-				if (!found) {
-					children.push({dir: dirKey, mods: [childName]});
-				}
-				i = i + 1;
-			}
+	static function writeUStringShim(sink:EmitSink, emitted:Array<String>):Void {
+		if (emitted.indexOf("u_string") >= 0) {
+			return;
 		}
-
-		sortStrings(pkgDirs);
-		for (dir in pkgDirs) {
-			var lines:Array<String> = [HEADER];
-			for (entry in children) {
-				if (entry.dir == dir) {
-					sortStrings(entry.mods);
-					for (cm in entry.mods) {
-						lines.push("pub mod " + cm + ";");
-					}
-					break;
-				}
-			}
-			sink.write("src/" + dir + "/mod.rs", lines.join("\n") + "\n");
-		}
+		var combined = StringTools.trim(RustRuntime.USTRING_TYPE_SOURCE)
+			+ "\n\n"
+			+ StringTools.trim(RustRuntime.USTRING_ABI_SOURCE_NEW);
+		sink.write("src/runtime/u_string.rs", wrapShim(combined));
+		addUnique(emitted, "u_string");
 	}
 
-	function auditStaticCompound(cls:IrClassDecl, view:IrView, ctx:CompileContext, decl:RustDecl):Void {
-		var isShared = function(c:IrClassDecl, f:IrField):Bool {
-			return decl.isThreadSafeSharedStatic(c, f);
-		};
-		for (f in cls.statics) {
-			switch (f.kind) {
-				case IFKMethod(fn):
-					RustStaticCompound.audit(fn.body, view.symtab, ctx, isShared);
-				case _:
-			}
-		}
-		for (f in cls.fields) {
-			switch (f.kind) {
-				case IFKMethod(fn):
-					RustStaticCompound.audit(fn.body, view.symtab, ctx, isShared);
-				case _:
-			}
-		}
+	static function wrapShim(source:String):String {
+		return HEADER + StringTools.trim(source) + "\n";
 	}
 
-	function shouldEmitClass(
-		moduleName:String,
-		cls:IrClassDecl,
-		view:IrView,
-		ctx:CompileContext,
-		isResident:Bool
-	):Bool {
-		if (moduleName == "std.Result" && cls.name == "ResultTools") {
-			return false;
-		}
-		if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
-			return false;
-		}
-		if (PolicyQueries.isSyntheticImpl(cls.name) && !emissionPlan.isImplModuleReferenced(moduleName)) {
-			return false;
-		}
-		if (isResident) {
-			return true;
-		}
-		var pos = view.getPosInfos(cls.span);
-		return isInScope(pos.file, ctx);
-	}
-
-	function shouldEmitEnum(moduleName:String, en:IrEnumDecl, view:IrView, ctx:CompileContext):Bool {
-		if (RustType.isStdResultEnum(en.fullName)) {
-			return false;
-		}
-		if (RustImports.isResidentModule(moduleName)) {
-			return true;
-		}
-		var pos = view.getPosInfos(en.span);
-		return isInScope(pos.file, ctx);
-	}
-
-	function shouldEmitTypedef(moduleName:String, def:IrTypedefDecl, view:IrView, ctx:CompileContext):Bool {
-		var pos = view.getPosInfos(def.span);
-		if (!isInScope(pos.file, ctx)) {
-			return false;
-		}
-		return switch (def.target) {
-			case TAnon(_, _): true;
-			case TFn(_, _): true;
-			case TTypedef(_, _, _, _): true;
-			case _: false;
-		};
-	}
-
-	static function isInScope(filePath:String, ctx:CompileContext):Bool {
-		if (ctx.target.sourceRoots.length == 0) {
-			return true;
-		}
-		return PolicyQueries.inSourceScope(filePath, ctx.target.sourceRoots);
-	}
-
-	static function findImplClass(mod:IrModule, abs:IrAbstractDecl):Null<IrClassDecl> {
-		for (d in mod.decls) {
-			switch (d) {
-				case IDClass(cls) if (cls.fullName == abs.implFullName):
-					return cls;
-				case _:
+	static function findModuleByName(modules:Array<IrModule>, name:String):Null<IrModule> {
+		for (m in modules) {
+			if (m.name == name) {
+				return m;
 			}
 		}
 		return null;
 	}
 
-	static function collectTestMethods(cls:IrClassDecl):Array<IrField> {
-		var out:Array<IrField> = [];
-		for (f in cls.statics) {
-			if (IrView.hasMeta(f.meta, ":test")) {
-				out.push(f);
+	static function sortModules(modules:Array<IrModule>):Void {
+		var i = 1;
+		while (i < modules.length) {
+			var cur = modules[i];
+			var j = i - 1;
+			while (j >= 0 && modules[j].name > cur.name) {
+				modules[j + 1] = modules[j];
+				j = j - 1;
 			}
+			modules[j + 1] = cur;
+			i = i + 1;
 		}
-		return out;
+	}
+
+	static function sortStrings(arr:Array<String>):Void {
+		var i = 1;
+		while (i < arr.length) {
+			var cur = arr[i];
+			var j = i - 1;
+			while (j >= 0 && arr[j] > cur) {
+				arr[j + 1] = arr[j];
+				j = j - 1;
+			}
+			arr[j + 1] = cur;
+			i = i + 1;
+		}
+	}
+
+	static function addUnique(arr:Array<String>, item:String):Void {
+		if (arr.indexOf(item) < 0) {
+			arr.push(item);
+		}
+	}
+
+	static function stripRawPrefix(ident:String):String {
+		return StringTools.startsWith(ident, "r#") ? ident.substr(2) : ident;
+	}
+
+	static function moduleCrateRelPath(moduleName:String):String {
+		var segs = moduleName.split(".");
+		var parts:Array<String> = [];
+		for (s in segs) {
+			parts.push(stripRawPrefix(RustImports.toSnakeCase(s)));
+		}
+		return parts.join("/");
 	}
 
 	static function hasStaticMain(cls:IrClassDecl):Bool {
@@ -649,54 +512,35 @@ class RustCompiler {
 		return false;
 	}
 
-	static function selectMainRecord(records:Array<RustModuleRecord>, preferredMainModule:Null<String>):Null<RustModuleRecord> {
+	static function selectMainCandidate(
+		candidates:Array<RustMainCandidate>,
+		preferredMainModule:Null<String>
+	):Null<RustMainCandidate> {
 		if (preferredMainModule != null && preferredMainModule.length > 0) {
-			for (rec in records) {
-				if (rec.hasMain && rec.moduleName == preferredMainModule) {
-					return rec;
+			for (c in candidates) {
+				if (c.moduleName == preferredMainModule) {
+					return c;
 				}
 			}
 		}
-		for (rec in records) {
-			if (rec.hasMain && rec.moduleName == "brbr.BrbrCli") {
-				return rec;
+		for (c in candidates) {
+			if (c.moduleName == "brbr.BrbrCli") {
+				return c;
 			}
 		}
-		for (rec in records) {
-			if (rec.hasMain && !rec.isTest && !StringTools.endsWith(rec.moduleName, "Tests")) {
-				return rec;
+		for (c in candidates) {
+			if (!c.isTest && !StringTools.endsWith(c.moduleName, "Tests")) {
+				return c;
 			}
 		}
-		for (rec in records) {
-			if (rec.hasMain) {
-				return rec;
-			}
-		}
-		return null;
-	}
-
-	static function moduleFilePath(moduleName:String):String {
-		var segs = moduleName.split(".");
-		var parts:Array<String> = [];
-		for (s in segs) {
-			parts.push(RustImports.toSnakeCase(s));
-		}
-		return "src/" + parts.join("/") + ".rs";
-	}
-
-	static function collectTopLevelMods(emittedModPaths:Array<String>):Array<String> {
-		var out:Array<String> = [];
-		for (modName in emittedModPaths) {
-			var segs = modName.split(".");
-			var top = RustImports.toSnakeCase(segs[0]);
-			addUnique(out, top);
-		}
-		sortStrings(out);
-		return out;
+		return candidates.length > 0 ? candidates[0] : null;
 	}
 
 	static function resolveCrateName(ctx:CompileContext):String {
-		var defined = ctx.definedValue("rust-package-name");
+		var defined = ctx.definedValue("crate-name");
+		if (defined == null || defined.length == 0) {
+			defined = ctx.definedValue("rust-package-name");
+		}
 		if (defined != null && defined.length > 0) {
 			return RustImports.toSnakeCase(StringTools.replace(defined, "-", "_"));
 		}
@@ -717,6 +561,10 @@ class RustCompiler {
 		if (defined != null && defined.length > 0) {
 			return defined;
 		}
+		defined = ctx.definedValue("crate-name");
+		if (defined != null && defined.length > 0) {
+			return defined;
+		}
 		return resolveCrateName(ctx);
 	}
 
@@ -725,9 +573,7 @@ class RustCompiler {
 		crateName:String,
 		hasBin:Bool,
 		isF32:Bool,
-		ctx:CompileContext,
-		workspaceMembers:Array<String>,
-		defaultMembers:Array<String>
+		ctx:CompileContext
 	):String {
 		var lines:Array<String> = [
 			"[package]",
@@ -755,42 +601,6 @@ class RustCompiler {
 			lines.push("[dependencies]");
 			for (dep in deps) {
 				lines.push(dep);
-			}
-			lines.push("");
-		}
-		if (workspaceMembers.length > 0) {
-			lines.push("[workspace]");
-			lines.push("members = [");
-			for (wm in workspaceMembers) {
-				lines.push('    "' + wm + '",');
-			}
-			lines.push("]");
-			lines.push("default-members = [");
-			for (dm in defaultMembers) {
-				lines.push('    "' + dm + '",');
-			}
-			lines.push("]");
-			lines.push("");
-		}
-		return lines.join("\n");
-	}
-
-	static function renderMemberCargoToml(packageName:String, crateName:String, libPath:String, deps:Array<String>):String {
-		var lines:Array<String> = [
-			"[package]",
-			'name = "' + packageName + '"',
-			'version = "0.1.0"',
-			'edition = "2021"',
-			"",
-			"[lib]",
-			'name = "' + crateName + '"',
-			'path = "' + libPath + '"',
-			""
-		];
-		if (deps.length > 0) {
-			lines.push("[dependencies]");
-			for (d in deps) {
-				lines.push(d);
 			}
 			lines.push("");
 		}
@@ -833,436 +643,6 @@ class RustCompiler {
 		}
 		sortStrings(out);
 		return out;
-	}
-
-	static function assembleRustFile(imports:String, body:String):String {
-		var trimmedImports = StringTools.trim(imports);
-		var trimmedBody = StringTools.trim(body);
-		var raw = HEADER;
-		if (trimmedImports.length > 0) {
-			raw += trimmedImports + "\n\n";
-		}
-		raw += trimmedBody + "\n";
-		raw = StringTools.replace(raw, RustSymbols.MAIN_PREFIX, "crate::");
-		raw = StringTools.replace(raw, RustSymbols.TEST_PREFIX, "crate::");
-		raw = StringTools.replace(raw, RustSymbols.SUPPORT_PREFIX, "crate::");
-		return raw;
-	}
-
-	public static function emitProgramViaTast(
-		view:IrView,
-		ownership:brbr.pipeline.SymbolOwnershipTable,
-		plan:brbr.pipeline.EmitPlan
-	):brbr.tast.CoreAst.TProgram<
-		brbr.targets.rust.ast.RustExt.RustDeclExt,
-		brbr.targets.rust.ast.RustExt.RustStmtExt,
-		brbr.targets.rust.ast.RustExt.RustExprExt,
-		brbr.targets.rust.ast.RustExt.RustTyExt
-	> {
-		var lowered = brbr.targets.rust.lower.RustAstPipeline.lowerProgram(view, ownership, plan);
-		return brbr.targets.rust.lower.RustAstPipeline.optimizeProgram(lowered);
-	}
-
-	public static function emitModuleViaTast(
-		mod:bir.IrModule,
-		view:IrView,
-		ownership:brbr.pipeline.SymbolOwnershipTable,
-		plan:brbr.pipeline.EmitPlan
-	):String {
-		return brbr.targets.rust.lower.RustAstPipeline.emitModuleToString(mod, view, ownership, plan);
-	}
-
-	/**
-	 * Emits a full runnable Cargo crate via `RustAstPipeline` through `EmitSink`.
-	 * Writes `Cargo.toml`, `src/lib.rs`, nested `mod.rs` files, and lowered+optimized
-	 * module `.rs` files.
-	 */
-	public static function emitCrateViaTast(
-		view:IrView,
-		ctx:CompileContext,
-		sink:EmitSink
-	):Void {
-		var ownership = brbr.pipeline.SymbolOwnershipTable.buildFromIrView(view, brbr.tast.CoreAst.TTarget.TTRust);
-		var planBuilder = new brbr.pipeline.EmitPlan.EmitPlanBuilder(brbr.tast.CoreAst.TTarget.TTRust, "src", null, false);
-		var modPaths:Array<String> = [];
-		var modNames:Array<String> = [];
-		var sortedMods:Array<IrModule> = [];
-		for (m in view.program.modules) {
-			if (m.name != "__extern__") {
-				sortedMods.push(m);
-			}
-		}
-		var i = 1;
-		while (i < sortedMods.length) {
-			var cur = sortedMods[i];
-			var j = i - 1;
-			while (j >= 0 && sortedMods[j].name > cur.name) {
-				sortedMods[j + 1] = sortedMods[j];
-				j = j - 1;
-			}
-			sortedMods[j + 1] = cur;
-			i = i + 1;
-		}
-		for (m in sortedMods) {
-			var rel = moduleCrateRelPath(m.name);
-			var outRel = "src/" + rel + ".rs";
-			planBuilder.addModule(m.name, false, outRel);
-			modPaths.push(rel);
-			modNames.push(m.name);
-		}
-		var plan = planBuilder.build();
-		var tastProg = emitProgramViaTast(view, ownership, plan);
-
-		var crateName = ctx.definedValue("crate-name");
-		if (crateName == null || crateName.length == 0) {
-			crateName = ctx.definedValue("rust-package-name");
-		}
-		if (crateName == null || crateName.length == 0) {
-			crateName = "brbr_tast_out";
-		}
-		var cargo = "[package]\n"
-			+ 'name = "' + crateName + '"\n'
-			+ 'version = "0.1.0"\n'
-			+ 'edition = "2021"\n\n'
-			+ "[lib]\n"
-			+ 'name = "' + StringTools.replace(crateName, "-", "_") + '"\n'
-			+ 'path = "src/lib.rs"\n';
-		sink.write("Cargo.toml", cargo);
-
-		var topMods:Array<String> = [];
-		var dirChildren:Array<{dir:String, child:String}> = [];
-		for (rel in modPaths) {
-			var segs = rel.split("/");
-			if (segs.length > 0) {
-				addUnique(topMods, segs[0]);
-				var si = 0;
-				while (si + 1 < segs.length) {
-					var dirParts:Array<String> = [];
-					var di = 0;
-					while (di <= si) {
-						dirParts.push(segs[di]);
-						di++;
-					}
-					var dirKey = dirParts.join("/");
-					var childName = segs[si + 1];
-					var exists = false;
-					for (dc in dirChildren) {
-						if (dc.dir == dirKey && dc.child == childName) {
-							exists = true;
-							break;
-						}
-					}
-					if (!exists) {
-						dirChildren.push({dir: dirKey, child: childName});
-					}
-					si++;
-				}
-			}
-		}
-		sortStrings(topMods);
-
-		var libLines:Array<String> = [
-			"// Generated by the brbr Rust AST pipeline. Do not edit.",
-			"#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, unused_parens)]",
-			""
-		];
-		for (tm in topMods) {
-			libLines.push("pub mod " + tm + ";");
-		}
-		sink.write("src/lib.rs", libLines.join("\n") + "\n");
-
-		var dirs:Array<String> = [];
-		for (dc in dirChildren) {
-			addUnique(dirs, dc.dir);
-		}
-		sortStrings(dirs);
-		for (d in dirs) {
-			var children:Array<String> = [];
-			for (dc in dirChildren) {
-				if (dc.dir == d) {
-					addUnique(children, dc.child);
-				}
-			}
-			sortStrings(children);
-			var mLines:Array<String> = [];
-			for (c in children) {
-				mLines.push("pub mod " + c + ";");
-			}
-			sink.write("src/" + d + "/mod.rs", mLines.join("\n") + "\n");
-		}
-
-		for (f in tastProg.files) {
-			var printed = brbr.targets.rust.ast.RustPrinterDecl.printFile(f);
-			sink.write(f.outputPath, HEADER + printed + "\n");
-		}
-	}
-
-	static function writeUStringShim(sink:EmitSink, emitted:Array<String>):Void {
-		if (emitted.indexOf("u_string") >= 0) {
-			return;
-		}
-		var combined = StringTools.trim(RustRuntime.USTRING_TYPE_SOURCE)
-			+ "\n\n"
-			+ StringTools.trim(RustRuntime.USTRING_ABI_SOURCE_NEW);
-		sink.write("src/runtime/u_string.rs", wrapShim(combined));
-		addUnique(emitted, "u_string");
-	}
-
-	static function wrapShim(source:String):String {
-		return HEADER + StringTools.trim(source) + "\n";
-	}
-
-	static function sortRecords(records:Array<RustModuleRecord>):Void {
-		var i = 1;
-		while (i < records.length) {
-			var cur = records[i];
-			var j = i - 1;
-			while (j >= 0 && records[j].moduleName > cur.moduleName) {
-				records[j + 1] = records[j];
-				j = j - 1;
-			}
-			records[j + 1] = cur;
-			i = i + 1;
-		}
-	}
-
-	static function sortStrings(arr:Array<String>):Void {
-		var i = 1;
-		while (i < arr.length) {
-			var cur = arr[i];
-			var j = i - 1;
-			while (j >= 0 && arr[j] > cur) {
-				arr[j + 1] = arr[j];
-				j = j - 1;
-			}
-			arr[j + 1] = cur;
-			i = i + 1;
-		}
-	}
-
-	static function addUnique(arr:Array<String>, item:String):Void {
-		if (arr.indexOf(item) < 0) {
-			arr.push(item);
-		}
-	}
-
-	static function hasTestRoot(records:Array<RustModuleRecord>):Bool {
-		for (r in records) {
-			if (r.isTest && !r.isSupport && !r.isResident && r.parts.length > 0) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	static function stripRawPrefix(ident:String):String {
-		return StringTools.startsWith(ident, "r#") ? ident.substr(2) : ident;
-	}
-
-	static function moduleCrateRelPath(moduleName:String):String {
-		var segs = moduleName.split(".");
-		var parts:Array<String> = [];
-		for (s in segs) {
-			parts.push(stripRawPrefix(RustImports.toSnakeCase(s)));
-		}
-		return parts.join("/");
-	}
-
-	static function lastSegment(p:String):String {
-		var trimmed = StringTools.endsWith(p, "/") ? p.substr(0, p.length - 1) : p;
-		var idx = trimmed.lastIndexOf("/");
-		return idx >= 0 ? trimmed.substr(idx + 1) : trimmed;
-	}
-
-	static function computeRelativePath(fromDir:String, toPath:String):String {
-		var fromSegs = normalizePathSegs(fromDir);
-		var toSegs = normalizePathSegs(toPath);
-		var common = 0;
-		while (common < fromSegs.length && common < toSegs.length && fromSegs[common] == toSegs[common]) {
-			common = common + 1;
-		}
-		var out:Array<String> = [];
-		var i = common;
-		while (i < fromSegs.length) {
-			out.push("..");
-			i = i + 1;
-		}
-		var j = common;
-		while (j < toSegs.length) {
-			out.push(toSegs[j]);
-			j = j + 1;
-		}
-		return out.length > 0 ? out.join("/") : ".";
-	}
-
-	static function normalizePathSegs(p:String):Array<String> {
-		var raw = StringTools.replace(p, "\\", "/").split("/");
-		var out:Array<String> = [];
-		for (seg in raw) {
-			if (seg == "" || seg == ".") {
-				continue;
-			}
-			if (seg == "..") {
-				if (out.length > 0) {
-					out.pop();
-				}
-			} else {
-				out.push(seg);
-			}
-		}
-		return out;
-	}
-
-	static function findSupportOwner(
-		supportMod:String,
-		records:Array<RustModuleRecord>,
-		names:Array<String>,
-		lists:Array<Array<String>>
-	):Null<String> {
-		for (r in records) {
-			if (r.isTest && !r.isSupport && !r.isResident && r.parts.length > 0) {
-				var reach = computeReachable([r.moduleName], names, lists);
-				if (reach.indexOf(supportMod) >= 0) {
-					return r.moduleName;
-				}
-			}
-		}
-		return null;
-	}
-
-	static function applyTestUnitClosure(
-		modules:Array<IrModule>,
-		records:Array<RustModuleRecord>
-	):{names:Array<String>, lists:Array<Array<String>>} {
-		var typeNames:Array<String> = [];
-		var typeMods:Array<String> = [];
-		var ti = 0;
-		while (ti < modules.length) {
-			var mod = modules[ti];
-			var di = 0;
-			while (di < mod.decls.length) {
-				var fullName = switch (mod.decls[di]) {
-					case IDClass(cls): cls.fullName;
-					case IDInterface(iface): iface.fullName;
-					case IDEnum(en): en.fullName;
-					case IDTypedef(def): def.fullName;
-					case IDAbstract(abs): abs.fullName;
-				};
-				if (fullName.length > 0 && typeNames.indexOf(fullName) < 0) {
-					typeNames.push(fullName);
-					typeMods.push(mod.name);
-				}
-				di = di + 1;
-			}
-			ti = ti + 1;
-		}
-
-		var depNames:Array<String> = [];
-		var depLists:Array<Array<String>> = [];
-		var mainOnly:Array<String> = [];
-		var mi = 0;
-		while (mi < modules.length) {
-			var mod = modules[mi];
-			var deps:Array<String> = [];
-			collectModuleDeps(mod, typeNames, typeMods, deps);
-			depNames.push(mod.name);
-			depLists.push(deps);
-			if (moduleHasMainOnly(mod)) {
-				mainOnly.push(mod.name);
-			}
-			mi = mi + 1;
-		}
-
-		var testRoots:Array<String> = [];
-		var ri = 0;
-		while (ri < records.length) {
-			if (records[ri].isTest) {
-				testRoots.push(records[ri].moduleName);
-			}
-			ri = ri + 1;
-		}
-		if (testRoots.length == 0) {
-			return {names: depNames, lists: depLists};
-		}
-
-		var testReachable = computeReachable(testRoots, depNames, depLists);
-		var mainRoots:Array<String> = [];
-		var mj = 0;
-		while (mj < records.length) {
-			var rec = records[mj];
-			if (!rec.isTest && !rec.isResident) {
-				if (mainOnly.indexOf(rec.moduleName) >= 0 || testReachable.indexOf(rec.moduleName) < 0) {
-					mainRoots.push(rec.moduleName);
-				}
-			}
-			mj = mj + 1;
-		}
-		var mainClosure = computeReachable(mainRoots, depNames, depLists);
-
-		var rk = 0;
-		while (rk < records.length) {
-			var rec = records[rk];
-			if (!rec.isTest && !rec.isResident
-				&& testReachable.indexOf(rec.moduleName) >= 0
-				&& mainClosure.indexOf(rec.moduleName) < 0) {
-				rec.isTest = true;
-				rec.isSupport = true;
-			}
-			rk = rk + 1;
-		}
-		return {names: depNames, lists: depLists};
-	}
-
-	static function computeReachable(roots:Array<String>, names:Array<String>, lists:Array<Array<String>>):Array<String> {
-		var visited:Array<String> = [];
-		var queue:Array<String> = [];
-		var i = 0;
-		while (i < roots.length) {
-			var r = roots[i];
-			if (visited.indexOf(r) < 0) {
-				visited.push(r);
-				queue.push(r);
-			}
-			i = i + 1;
-		}
-		var head = 0;
-		while (head < queue.length) {
-			var cur = queue[head];
-			head = head + 1;
-			var idx = names.indexOf(cur);
-			if (idx < 0) {
-				continue;
-			}
-			var deps = lists[idx];
-			var j = 0;
-			while (j < deps.length) {
-				var d = deps[j];
-				if (visited.indexOf(d) < 0) {
-					visited.push(d);
-					queue.push(d);
-				}
-				j = j + 1;
-			}
-		}
-		return visited;
-	}
-
-	static function moduleHasMainOnly(mod:IrModule):Bool {
-		var i = 0;
-		while (i < mod.decls.length) {
-			var has = switch (mod.decls[i]) {
-				case IDClass(cls): IrView.hasMeta(cls.meta, ":mainOnly");
-				case IDInterface(iface): IrView.hasMeta(iface.meta, ":mainOnly");
-				case IDEnum(en): IrView.hasMeta(en.meta, ":mainOnly");
-				case IDTypedef(def): IrView.hasMeta(def.meta, ":mainOnly");
-				case IDAbstract(abs): IrView.hasMeta(abs.meta, ":mainOnly");
-			};
-			if (has) {
-				return true;
-			}
-			i = i + 1;
-		}
-		return false;
 	}
 
 	static function addDep(selfMod:String, targetMod:String, out:Array<String>):Void {
