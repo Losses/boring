@@ -284,7 +284,14 @@ class RustLowerDecl {
 			}
 		}
 
-		var derives:Array<String> = ["Clone", "Debug"];
+		var allFieldsDebug = true;
+		for (f in fields) {
+			if (containsDynType(f.ty)) {
+				allFieldsDebug = false;
+				break;
+			}
+		}
+		var derives:Array<String> = allFieldsDebug ? ["Clone", "Debug"] : ["Clone"];
 		if (isValueType || isDataClass || allFieldsOrd) {
 			derives.push("PartialEq");
 		}
@@ -422,7 +429,7 @@ class RustLowerDecl {
 					isIndirect = true;
 				}
 				vFields.push({
-					name: arg.name,
+					name: RustImports.toSnakeCase(arg.name),
 					ty: ty
 				});
 				ai = ai + 1;
@@ -1637,6 +1644,57 @@ class RustLowerDecl {
 		return switch (ty) {
 			case TEnum(fullName, _):
 				fullName == enumFullName;
+			case _:
+				false;
+		};
+	}
+
+	static function containsDynType(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyNamed(_, localName, typeArgs):
+				if (StringTools.startsWith(localName, "dyn ")) {
+					true;
+				} else {
+					var found = false;
+					for (a in typeArgs) {
+						if (containsDynType(a)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				}
+			case TTyNullable(inner):
+				containsDynType(inner);
+			case TTyArray(elem, _):
+				containsDynType(elem);
+			case TTyTuple(elems):
+				var found = false;
+				for (e in elems) {
+					if (containsDynType(e)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case TTyFn(_, _):
+				true;
+			case TTyResult(ok, err):
+				containsDynType(ok) || containsDynType(err);
+			case TTyExt(ext):
+				switch (ext) {
+					case RTRef(_, _, inner) | RTBox(inner) | RTRcRefCell(inner) | RTArcMutex(inner) | RTSlice(_, inner):
+						containsDynType(inner);
+					case RTNamedWithLifetime(_, _, args):
+						var found = false;
+						for (a in args) {
+							if (containsDynType(a)) {
+								found = true;
+								break;
+							}
+						}
+						found;
+				}
 			case _:
 				false;
 		};

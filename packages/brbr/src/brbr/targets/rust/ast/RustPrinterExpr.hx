@@ -468,7 +468,19 @@ class RustPrinterExpr {
 			case ECond(cond, thenExpr, elseExpr):
 				printIfExpr(cond, thenExpr, elseExpr);
 			case ECast(inner, targetType, _castKind):
-				printExpr(inner, PSLeft, POCast, null) + " as " + RustPrinterType.printType(targetType);
+				var isUsizeTarget = switch (targetType) {
+					case TTyNamed(_, "usize", _): true;
+					case _: false;
+				};
+				var isOptIntInner = inner.ty != null && switch (inner.ty) {
+					case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)): true;
+					case _: false;
+				};
+				if (isUsizeTarget && isOptIntInner) {
+					"match " + printRootExpr(inner) + " { Option::Some(__v) => __v, _ => 0 } as usize";
+				} else {
+					printExpr(inner, PSLeft, POCast, null) + " as " + RustPrinterType.printType(targetType);
+				}
 			case ELambda(params, retType, body):
 				var pParts:Array<String> = [];
 				for (p in params) {
@@ -652,8 +664,10 @@ class RustPrinterExpr {
 						arm.enumName + "::" + arm.variantName + "(" + tParts.join(", ") + ")";
 					} else {
 						var fParts:Array<String> = [];
+						var hasRest = false;
 						for (f in arm.fields) {
 							if (f.name == "..") {
+								hasRest = true;
 								fParts.push("..");
 							} else {
 								if (f.bind != "_") {
@@ -668,6 +682,9 @@ class RustPrinterExpr {
 									fParts.push(escName + ": " + RustImports.escapeFieldName(f.bind));
 								}
 							}
+						}
+						if (!hasRest) {
+							fParts.push("..");
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
@@ -900,12 +917,15 @@ class RustPrinterExpr {
 			return "{ " + printRootExpr(tail) + " }";
 		}
 		if (tail == null && stmts.length > 0) {
-			var promotedTail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (stmts[stmts.length - 1]) {
+			var lastStmt = stmts[stmts.length - 1];
+			var promotedTail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (lastStmt) {
 				case SExpr(lastE, _):
 					switch (lastE.kind) {
-						case EIdent(_): lastE;
+						case EIdent(_) | EBlockExpr(_, _): lastE;
 						case _: null;
 					}
+				case SBlock(innerStmts, innerSpan):
+					CoreAst.mkExpr(EBlockExpr(innerStmts, null), null, innerSpan);
 				case _: null;
 			};
 			if (promotedTail != null) {

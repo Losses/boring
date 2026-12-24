@@ -193,6 +193,31 @@ class RustPrinterDecl {
 			w.newline();
 			printImplBlock(w, sdecl.name, sdecl.typeParams, methods, sdecl.statics);
 		}
+		var hasToString = false;
+		for (m in sdecl.methods) {
+			if (m.name == "to_string" && m.params.length == 0) {
+				var returnsString = switch (m.retType) {
+					case TTyScalar(TSString): true;
+					case _: false;
+				};
+				if (returnsString) {
+					hasToString = true;
+					break;
+				}
+			}
+		}
+		if (hasToString && sdecl.typeParams.length == 0) {
+			w.newline();
+			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+			w.indent();
+			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+			w.indent();
+			w.writeln("write!(f, \"{}\", self.to_string())");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+		}
 	}
 
 	static function isStdTrait(name:String):Bool {

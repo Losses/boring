@@ -1264,7 +1264,15 @@ class RustBorrowRewritePass {
 					});
 					i = i + 1;
 				}
-				EExt(REMatchArm(rewriteExpr(subject, moduleName, entries), outArms));
+				var rSubj = rewriteExpr(subject, moduleName, entries);
+				if (outArms.length == 2 && outArms[0].guard == null && outArms[1].guard == null) {
+					switch ([outArms[0].pat, outArms[0].value.kind, outArms[1].pat, rSubj.kind]) {
+						case [PEnum("Option", "Some", [PBind(bn, _)]), EIdent(vn), PWildcard | PEnum("Option", "None", []), EIdent(_)] if (bn == vn):
+							rSubj = CoreAst.mkExpr(EExt(REClone(rSubj)), rSubj.ty, rSubj.span);
+						case _:
+					}
+				}
+				EExt(REMatchArm(rSubj, outArms));
 			case REIfExpr(cond, thenExpr, elseExpr):
 				EExt(REIfExpr(
 					rewriteExpr(cond, moduleName, entries),

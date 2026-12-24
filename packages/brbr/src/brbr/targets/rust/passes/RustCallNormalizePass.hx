@@ -449,7 +449,7 @@ class RustCallNormalizePass {
 				}
 				if (rInit != null && effTy != null) {
 					switch (effTy) {
-						case TTyFloat(_, _) | TTyArray(_, _):
+						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString):
 							rInit = coerceValueToTarget(rInit, effTy);
 						case TTyNullable(optInner):
 							var isCharCodeAt = switch (rInit.kind) {
@@ -488,7 +488,7 @@ class RustCallNormalizePass {
 					case EIdent(n) if (localTypes.exists(n)):
 						var lty = localTypes.get(n);
 						switch (lty) {
-							case TTyFloat(_, _) | TTyArray(_, _):
+							case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString):
 								rv = coerceValueToTarget(rv, lty);
 							case TTyNullable(optInner):
 								if (!isAlreadyOptionExpr(rv)) {
@@ -985,7 +985,14 @@ class RustCallNormalizePass {
 			case ECall(TCTMethod(_, "to_string"), []):
 				return false;
 			case ECond(_, t, f) | EExt(REIfExpr(_, t, f)):
-				return isAlreadyOptionExpr(t) && isAlreadyOptionExpr(f);
+				return f != null && isAlreadyOptionExpr(t) && isAlreadyOptionExpr(f);
+			case EBlockExpr(stmts, tail):
+				if (tail != null) return isAlreadyOptionExpr(tail);
+				if (stmts.length > 0) return switch (stmts[stmts.length - 1]) {
+					case SExpr(lastE, _): isAlreadyOptionExpr(lastE);
+					case _: false;
+				};
+				return false;
 			case EExt(REMatchArm(_, arms)):
 				if (arms.length == 0) return false;
 				for (arm in arms) {
@@ -1232,9 +1239,44 @@ class RustCallNormalizePass {
 								case ECall(TCTFreeFunc("Some", _), [sa]):
 									var sc = coerceValueToTarget(sa, optInner);
 									sc != sa ? CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [sc]), targetTy, a.span) : a;
-								case _: a;
+								case _:
+									var arcElemTy:Null<TType<RustTyExt>> = switch (optInner) {
+										case TTyArray(ie, true):
+											(a.ty != null && switch (unwrapRefType(a.ty).inner) {
+												case TTyNullable(TTyArray(_, false)): true;
+												case _: false;
+											}) ? ie : null;
+										case _: null;
+									};
+									if (arcElemTy != null) {
+										var vecTy = TTyArray(arcElemTy, false);
+										var mapFn = CoreAst.mkExpr(ELambda(
+											[{name: "__v", label: null, ty: vecTy, isMutable: false, isOptional: false, isInout: false, span: a.span}],
+											optInner,
+											TLBExpr(CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [CoreAst.mkExpr(EIdent("__v"), vecTy, a.span)])), optInner, a.span))
+										), optInner, a.span);
+										CoreAst.mkExpr(ECall(TCTMethod(a, "map"), [mapFn]), targetTy, a.span);
+									} else {
+										a;
+									}
 							}
 						}
+				}
+			case TTyScalar(TSString):
+				var isUString = a.ty != null && switch (unwrapRefType(a.ty).inner) {
+					case TTyNamed(_, "UString", _): true;
+					case _: false;
+				};
+				if (isUString) {
+					CoreAst.mkExpr(ECall(TCTMethod(a, "to_string"), []), targetTy, a.span);
+				} else {
+					switch (a.kind) {
+						case ECall(TCTStaticMethod("UString", _), _):
+							CoreAst.mkExpr(ECall(TCTMethod(a, "to_string"), []), targetTy, a.span);
+						case EExt(REPathCall(path, _)) if (path.length >= 2 && path[path.length - 2] == "UString"):
+							CoreAst.mkExpr(ECall(TCTMethod(a, "to_string"), []), targetTy, a.span);
+						case _: a;
+					}
 				}
 			case _:
 				a;
@@ -1366,7 +1408,7 @@ class RustCallNormalizePass {
 			var i = out.length;
 			while (i < sig.length) {
 				var ps = sig[i];
-				var isOpt = ps.isOptional || switch (unwrapRefType(ps.ty).inner) {
+				var isOpt = ps.isOptional || ps.defaultExpr != null || switch (unwrapRefType(ps.ty).inner) {
 					case TTyNullable(_): true;
 					case _: false;
 				};
@@ -1493,7 +1535,13 @@ class RustCallNormalizePass {
 					case _:
 				}
 				var sig:Null<Array<ParamSig>> = switch (rTarget) {
-					case TCTStaticMethod(cls, fn): staticSigs.get(cls + "::" + fn);
+					case TCTStaticMethod(cls, fn):
+						if (!staticSigs.exists(cls + "::" + fn) && staticSigs.exists(cls + "_Impl_::" + fn)) {
+							rTarget = TCTStaticMethod(cls + "_Impl_", fn);
+							staticSigs.get(cls + "_Impl_::" + fn);
+						} else {
+							staticSigs.get(cls + "::" + fn);
+						}
 					case TCTNew(cls, _): staticSigs.get(cls + "::new");
 					case TCTMethod(recv, fn):
 						var rn = recv.ty == null ? null : switch (unwrapRefType(recv.ty).inner) {
@@ -1535,6 +1583,9 @@ class RustCallNormalizePass {
 									case _: null;
 								};
 							}
+						}
+						if (rn != null && StringTools.startsWith(rn, "dyn ")) {
+							rn = rn.substr(4);
 						}
 						if (rn != null && !methodSigs.exists(rn + "." + fn) && staticSigs.exists(rn + "::" + fn)) {
 							rTarget = TCTStaticMethod(rn, fn);
@@ -1925,6 +1976,27 @@ class RustCallNormalizePass {
 						}
 						REStructEnumMatch(rSubj, ra);
 					case REMatchArm(subj, arms):
+						if (arms.length == 2 && arms[0].guard == null && arms[1].guard == null) {
+							var subjIdent = switch (subj.kind) {
+								case EIdent(n): n;
+								case EExt(REClone(inner)):
+									switch (inner.kind) {
+										case EIdent(n2): n2;
+										case _: null;
+									}
+								case _: null;
+							};
+							if (subjIdent != null && narrowedLocals.exists(subjIdent)) {
+								switch ([arms[0].pat, arms[1].pat]) {
+									case [PEnum(_, "Some", [PBind(bn, _)]), PWildcard | PEnum(_, "None", [])]:
+										var collapsed = bn == subjIdent
+											? arms[0].value
+											: substReadIdentInExpr(arms[0].value, bn, subjIdent);
+										return rewriteExpr(collapsed, staticSigs, methodSigs);
+									case _:
+								}
+							}
+						}
 						var ra:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 						var isFloatMatch = e.ty != null && switch (e.ty) { case TTyFloat(_, _): true; case _: false; };
 						for (a in arms) {

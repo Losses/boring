@@ -492,6 +492,40 @@ class RustAstPipeline {
 		return switch (ty) {
 			case TInt(_) | TBool | TString: true;
 			case TNull(inner): isOrdIrType(inner, view, visiting);
+			case TAbstract(_, _, underlying): isOrdIrType(underlying, view, visiting);
+			case TTypedef(_, _, _, target): isOrdIrType(target, view, visiting);
+			case TClass(fullName, params):
+				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
+					isOrdIrType(params[0], view, visiting);
+				} else if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
+					false;
+				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString") {
+					true;
+				} else {
+					var cls = view.getClass(fullName);
+					if (cls == null || cls.typeParams.length > 0 || (cls.metaFlags & bir.IrTypes.DeclMetaFlags.INTERFACE) != 0 || (cls.metaFlags & bir.IrTypes.DeclMetaFlags.EXTERN) != 0 || cls.superClass != null) {
+						false;
+					} else {
+						var nextVisiting = visiting.copy();
+						nextVisiting.push(fullName);
+						var allOrd = cls.fields.length > 0;
+						var hasVar = false;
+						for (f in cls.fields) {
+							if (!f.isExtern) {
+								switch (f.kind) {
+									case IFKVar(_, _):
+										hasVar = true;
+										if (!isOrdIrType(f.ty, view, nextVisiting)) {
+											allOrd = false;
+											break;
+										}
+									case IFKMethod(_):
+								}
+							}
+						}
+						hasVar && allOrd;
+					}
+				}
 			case TEnum(fullName, params):
 				if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
 					false;

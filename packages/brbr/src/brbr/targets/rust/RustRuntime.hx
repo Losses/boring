@@ -1616,6 +1616,13 @@ impl UString {
     pub fn slice(s: &UStr, from: i32, to: i32) -> UString {
         slice(s, from, to)
     }
+
+    pub fn at(s: &UStr, index: i32) -> i32 {
+        if index < 0 {
+            return 0;
+        }
+        s.as_slice().get(index as usize).copied().map(|u| u as i32).unwrap_or(0)
+    }
 }
 
 // String append (Haxe String += operand) accepts a borrowed Haxe string,

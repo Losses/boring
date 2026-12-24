@@ -385,7 +385,7 @@ class RustLowerCallAndHost {
 				case "indexOf" if (args.length == 1 || args.length == 2):
 					var needleArg = switch (args[0].kind) {
 						case ELit(TLString(_)): args[0];
-						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
+						case _: CoreAst.mkExpr(ECall(TCTMethod(args[0], "as_str"), []), TTyExt(RTRef(false, null, TTyNamed("str", "str", []))), span);
 					};
 					var findCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "find"), [needleArg]), outTy, span);
 					var mapFn = CoreAst.mkExpr(ELambda(
@@ -398,7 +398,7 @@ class RustLowerCallAndHost {
 				case "split" if (args.length == 1):
 					var delimArg = switch (args[0].kind) {
 						case ELit(TLString(_)): args[0];
-						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
+						case _: CoreAst.mkExpr(ECall(TCTMethod(args[0], "as_str"), []), TTyExt(RTRef(false, null, TTyNamed("str", "str", []))), span);
 					};
 					var splitCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "split"), [delimArg]), outTy, span);
 					var mapFn = CoreAst.mkExpr(ELambda(
@@ -523,8 +523,8 @@ class RustLowerCallAndHost {
 
 	static function isMapType(ty:IrType):Bool {
 		return switch (ty) {
-			case TClass(fullName, _): fullName == "haxe.ds.StringMap" || fullName == "haxe.ds.IntMap" || fullName == "haxe.ds.HashMap";
-			case TAbstract(fullName, _, _): fullName == "haxe.ds.Map" || fullName == "Map";
+			case TClass(fullName, _): fullName == "haxe.ds.StringMap" || fullName == "haxe.ds.IntMap" || fullName == "haxe.ds.HashMap" || fullName == "std.HashMap" || fullName == "HashMap" || fullName == "std.collections.HashMap";
+			case TAbstract(fullName, _, _): fullName == "haxe.ds.Map" || fullName == "Map" || fullName == "std.Map";
 			case _: false;
 		};
 	}
