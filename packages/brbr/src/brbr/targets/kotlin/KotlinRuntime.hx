@@ -509,12 +509,12 @@ ${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: 
         }
     }
 
-    fun equals(expected: ${real}?, actual: Int?, message: String? = null) {
-        equals(expected, actual?.to${real}(), message)
+    fun equals(expected: ${real}, actual: Int, message: String? = null) {
+        equals(expected, actual.to${real}(), message)
     }
 
-    fun equals(expected: Int?, actual: ${real}?, message: String? = null) {
-        equals(expected?.to${real}(), actual, message)
+    fun equals(expected: Int, actual: ${real}, message: String? = null) {
+        equals(expected.to${real}(), actual, message)
     }
 
     fun <T> equals(expected: List<T>?, actual: List<T>?, message: String? = null) {

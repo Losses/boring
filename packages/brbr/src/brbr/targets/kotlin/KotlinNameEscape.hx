@@ -39,6 +39,20 @@ class KotlinNameEscape {
 	];
 
 	public static function escape(name:String):String {
+		if (name.length > 0 && isAllUnderscores(name)) {
+			return name + "unused";
+		}
 		return KEYWORDS.indexOf(name) >= 0 ? "`" + name + "`" : name;
+	}
+
+	static function isAllUnderscores(name:String):Bool {
+		var i = 0;
+		while (i < name.length) {
+			if (name.charCodeAt(i) != "_".code) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
 	}
 }

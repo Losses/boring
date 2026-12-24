@@ -9,6 +9,7 @@ import bir.IrAst.IrSwitchCase;
 import bir.IrAst.IrUnOp;
 import bir.IrTypes.CastKind;
 import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrAnonField;
 import bir.IrTypes.IrType;
 import brbr.ir.IrView;
 import brbr.passes.IntLitNormPass;
@@ -420,6 +421,49 @@ class KotlinLowerExpr {
 		};
 	}
 
+	static function isIntTType(ty:TType<KotlinTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+			case _: false;
+		};
+	}
+
+	static function coerceExprToFloat(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		bits:Int,
+		span:IrSpan
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var targetTy = CoreAst.floatType(bits, FRValue);
+		return switch (expr.kind) {
+			case ELit(TLInt(raw, _, _)):
+				CoreAst.mkExpr(ELit(TLFloat(raw + ".0", bits)), targetTy, span);
+			case EBlockExpr(stmts, tail) if (tail != null):
+				CoreAst.mkExpr(EBlockExpr(stmts, coerceExprToFloat(tail, bits, tail.span)), targetTy, span);
+			case ECond(c, t, e):
+				CoreAst.mkExpr(ECond(c, coerceExprToFloat(t, bits, t.span), coerceExprToFloat(e, bits, e.span)), targetTy, span);
+			case _ if (isIntTType(expr.ty)):
+				var fn = bits == 32 ? "toFloat" : "toDouble";
+				CoreAst.mkExpr(ECall(TCTMethod(expr, fn), []), targetTy, span);
+			case _:
+				expr;
+		};
+	}
+
+	static function shouldCoerceBranchToFloat(
+		branchIr:IrExpr,
+		branchKotlin:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):Bool {
+		if (isIntIrType(branchIr.ty)) {
+			return true;
+		}
+		return switch (branchKotlin.kind) {
+			case EBlockExpr(_, tail) if (tail != null && isIntTType(tail.ty)): true;
+			case ELit(TLInt(_, _, _)): true;
+			case _ if (isIntTType(branchKotlin.ty)): true;
+			case _: false;
+		};
+	}
+
 	public static function lowerCond(
 		cond:IrExpr,
 		thenBranch:IrExpr,
@@ -435,8 +479,24 @@ class KotlinLowerExpr {
 			if (coalesced != null) {
 				return lowerElvis(lowerExpr(coalesced.left), lowerExpr(coalesced.right), kTy, span);
 			}
+			var tExpr = lowerExpr(thenBranch);
+			var eExpr = lowerExpr(elseBranch);
+			var targetIsFloat = isFloatIrType(ty)
+				|| (isFloatIrType(thenBranch.ty) && shouldCoerceBranchToFloat(elseBranch, eExpr))
+				|| (isFloatIrType(elseBranch.ty) && shouldCoerceBranchToFloat(thenBranch, tExpr));
+			if (targetIsFloat) {
+				var bits = isFloatIrType(ty) ? floatBitsForType(ty, FRNone)
+					: (isFloatIrType(thenBranch.ty) ? floatBitsForType(thenBranch.ty, FRNone)
+						: floatBitsForType(elseBranch.ty, FRNone));
+				if (shouldCoerceBranchToFloat(thenBranch, tExpr)) {
+					tExpr = coerceExprToFloat(tExpr, bits, thenBranch.span);
+				}
+				if (shouldCoerceBranchToFloat(elseBranch, eExpr)) {
+					eExpr = coerceExprToFloat(eExpr, bits, elseBranch.span);
+				}
+			}
 			return CoreAst.mkExpr(
-				ECond(lowerExpr(cond), lowerExpr(thenBranch), lowerExpr(elseBranch)),
+				ECond(lowerExpr(cond), tExpr, eExpr),
 				kTy,
 				span
 			);
@@ -550,12 +610,35 @@ class KotlinLowerExpr {
 		return elem;
 	}
 
+	static function resolveAnonFieldsForIrType(ty:Null<IrType>, ?view:IrView):Null<Array<IrAnonField>> {
+		if (ty == null) {
+			return null;
+		}
+		return switch (ty) {
+			case TAnon(_, fields):
+				fields;
+			case TTypedef(_, fullName, _, target):
+				var fromTarget = resolveAnonFieldsForIrType(target, view);
+				if (fromTarget != null) {
+					fromTarget;
+				} else if (view != null) {
+					var td = view.getTypedef(fullName);
+					if (td != null) resolveAnonFieldsForIrType(td.target, view) else null;
+				} else null;
+			case TTypeRef(target):
+				resolveAnonFieldsForIrType(target, view);
+			case _:
+				null;
+		};
+	}
+
 	public static function lowerArrayDecl(
 		elements:Array<IrExpr>,
 		ty:IrType,
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
-		lowerType:Null<IrType>->TType<KotlinTyExt>
+		lowerType:Null<IrType>->TType<KotlinTyExt>,
+		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
 		var elemIrTy:Null<IrType> = switch (unwrapTypeRef(ty)) {
@@ -565,6 +648,12 @@ class KotlinLowerExpr {
 			case TAbstract("std.ReadOnlyArray", params, _) if (params.length == 1): params[0];
 			case _: null;
 		};
+		var targetElemTy = elemIrTy != null ? lowerType(elemIrTy) : null;
+		var targetElemName:Null<String> = targetElemTy != null ? switch (targetElemTy) {
+			case TTyNamed(_, localName, _) if (!StringTools.startsWith(localName, "AnonStruct_")): localName;
+			case _: null;
+		} : null;
+		var targetStructFields = targetElemName != null ? resolveAnonFieldsForIrType(elemIrTy, view) : null;
 		var kElems:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 		var i = 0;
 		while (i < elements.length) {
@@ -573,6 +662,32 @@ class KotlinLowerExpr {
 			if (elemIrTy != null && KotlinPrinterType.printType(lowered.ty) == "Unit") {
 				i = i + 1;
 				continue;
+			}
+			if (targetElemName != null && targetElemTy != null) {
+				switch (lowered.kind) {
+					case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+						var nextFields = rfields;
+						if (targetStructFields != null) {
+							nextFields = [];
+							for (rf in rfields) {
+								var matchedTy:Null<IrType> = null;
+								for (tf in targetStructFields) {
+									if (KotlinNameEscape.escape(tf.name) == rf.name) {
+										matchedTy = tf.ty;
+										break;
+									}
+								}
+								var val = rf.value;
+								if (matchedTy != null && isFloatIrType(matchedTy) && isIntTType(val.ty)) {
+									var bits = floatBitsForType(matchedTy, FRNone);
+									val = coerceExprToFloat(val, bits, val.span);
+								}
+								nextFields.push({name: rf.name, value: val});
+							}
+						}
+						lowered = CoreAst.mkExpr(ERecordLit(targetElemName, nextFields), targetElemTy, lowered.span);
+					case _:
+				}
 			}
 			if (elemIrTy != null && !isNullableIrType(elemIrTy) && isNullableIrType(el.ty)) {
 				lowered = lowerNotNull(lowered, lowerType(elemIrTy), el.span);
@@ -588,14 +703,34 @@ class KotlinLowerExpr {
 		ty:IrType,
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
-		lowerType:Null<IrType>->TType<KotlinTyExt>
+		lowerType:Null<IrType>->TType<KotlinTyExt>,
+		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
+		var targetFields = resolveAnonFieldsForIrType(ty, view);
 		var out:Array<{name:String, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			out.push({name: KotlinNameEscape.escape(f.name), value: lowerExpr(f.expr)});
+			var val = lowerExpr(f.expr);
+			if (targetFields != null) {
+				var matchedTy:Null<IrType> = null;
+				for (tf in targetFields) {
+					if (tf.name == f.name) {
+						matchedTy = tf.ty;
+						break;
+					}
+				}
+				if (matchedTy != null) {
+					if (isFloatIrType(matchedTy) && (isIntIrType(f.expr.ty) || isIntTType(val.ty))) {
+						var bits = floatBitsForType(matchedTy, FRNone);
+						val = coerceExprToFloat(val, bits, f.expr.span);
+					} else if (!isNullLitExpr(val) && isConcreteNonNullIrType(matchedTy) && isNullableTType(val.ty)) {
+						val = coerceNullableArgToNonNull(val, lowerType(matchedTy), f.expr.span);
+					}
+				}
+			}
+			out.push({name: KotlinNameEscape.escape(f.name), value: val});
 			i = i + 1;
 		}
 		var typeName = switch (kTy) {
@@ -916,9 +1051,9 @@ class KotlinLowerExpr {
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lExpr, lType);
 			case EArrayDecl(elements):
-				lowerArrayDecl(elements, expr.ty, expr.span, lExpr, lType);
+				lowerArrayDecl(elements, expr.ty, expr.span, lExpr, lType, view);
 			case EObjectDecl(_, fields):
-				lowerObjectDecl(fields, expr.ty, expr.span, lExpr, lType);
+				lowerObjectDecl(fields, expr.ty, expr.span, lExpr, lType, view);
 			case EIf(cond, thenBranch, elseBranch):
 				lowerCond(cond, thenBranch, elseBranch, expr.ty, expr.span, lExpr, lType);
 			case ESwitch(subject, cases, defaultBody, _):
@@ -1314,7 +1449,8 @@ class KotlinLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTFreeFunc("println", null), traceArgs), CoreAst.unitType(), span);
 			}
 		}
-		if (typeName == "Int64" || typeName == "haxe.Int64" || typeName == "std.Int64") {
+		if (typeName == "Int64" || typeName == "haxe.Int64" || typeName == "std.Int64"
+			|| typeName == "Int64_Impl_" || typeName == "haxe.Int64_Impl_" || typeName == "std.Int64_Impl_") {
 			if (methodName == "ofInt" && kArgs.length >= 1) {
 				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toLong"), []), CoreAst.int64Type(), span);
 			}
@@ -1335,6 +1471,24 @@ class KotlinLowerExpr {
 			}
 			if (methodName == "ushr" && kArgs.length >= 2) {
 				return CoreAst.mkExpr(EBinary(TBUShr, kArgs[0], kArgs[1]), CoreAst.int64Type(), span);
+			}
+			if (methodName == "eq" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBEq, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
+			}
+			if (methodName == "neq" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBNotEq, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
+			}
+			if (methodName == "lt" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBLt, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
+			}
+			if (methodName == "lte" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBLtEq, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
+			}
+			if (methodName == "gt" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBGt, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
+			}
+			if (methodName == "gte" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBGtEq, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
 			}
 			if (methodName == "get_low" && kArgs.length >= 1) {
 				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toInt"), []), CoreAst.int32Type(), span);
@@ -1358,6 +1512,9 @@ class KotlinLowerExpr {
 			if (methodName == "allEnums" && kArgs.length == 1) {
 				var entries = CoreAst.mkExpr(EField(kArgs[0], "entries"), kTy, span);
 				return CoreAst.mkExpr(ECall(TCTMethod(entries, "toMutableList"), []), kTy, span);
+			}
+			if (methodName == "createEnum" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "valueOf"), [kArgs[1]]), kTy, span);
 			}
 		}
 		if ((typeName == "haxe.io.FPHelper" || typeName == "FPHelper") && methodName == "doubleToI64" && kArgs.length == 1) {
@@ -1449,7 +1606,23 @@ class KotlinLowerExpr {
 		if (isArrayIrType(recvTy)) {
 			return switch (methodName) {
 				case "push":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), kArgs), kTy, span);
+					var pushArgs = kArgs;
+					if (kArgs.length == 1) {
+						switch (recv.ty) {
+							case TTyArray(elemTy, _):
+								switch (elemTy) {
+									case TTyNamed(_, elemName, _) if (!StringTools.startsWith(elemName, "AnonStruct_")):
+										switch (kArgs[0].kind) {
+											case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+												pushArgs = [CoreAst.mkExpr(ERecordLit(elemName, rfields), elemTy, kArgs[0].span)];
+											case _:
+										}
+									case _:
+								}
+							case _:
+						}
+					}
+					CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), pushArgs), kTy, span);
 				case "pop":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeLast"), kArgs), kTy, span);
 				case "slice":
