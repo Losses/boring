@@ -1,5 +1,6 @@
 package brbr.tast;
 
+import bir.IrAst.IrExpr;
 import bir.IrAst.IrSpan;
 import bir.IrTypes.FloatRole;
 
@@ -141,7 +142,8 @@ typedef TParam<TTyExt> = {
 	isMutable:Bool,
 	isOptional:Bool,
 	isInout:Bool,
-	span:IrSpan
+	span:IrSpan,
+	?defaultExpr:Null<IrExpr>
 }
 
 typedef TField<TStmtExt, TExprExt, TTyExt> = {
