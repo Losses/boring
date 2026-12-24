@@ -28,7 +28,7 @@ renderer template, fixture, or patch record re-decides the same question by
 syntax position or by a compiler error message.
 
 The executable encoding of this policy is
-`packages/compiler/SemanticPolicy.hx`. The typed IR it defines
+`packages/brbr/src/brbr/policy/SemanticPolicy.hx`. The typed IR it defines
 (ReprType, UseMode, ExprInfo, ReceiverAbi, ParamMode) is the policy's runnable
 form; the validator (added in the follow-up IR task) is its enforcement; and
 `Rc<RefCell<T>>`, the three static realization modes, and all other concrete
@@ -40,7 +40,7 @@ policy itself.
 | Layer | Owns | Where |
 | --- | --- | --- |
 | Policy (this document) | The cross-target semantic rules | `docs/specs/target-semantic-policy.md` |
-| Typed IR | The executable encoding of the rules | `packages/compiler/SemanticPolicy.hx` |
+| Typed IR | The executable encoding of the rules | `packages/brbr/src/brbr/policy/SemanticPolicy.hx` |
 | Validator | Enforcement of the rules (M2) | follow-up IR task, cites entry ids P-n |
 | Target realization | The concrete representation per target | Rust mapped here; TS/Kotlin/Swift/Dart left as TODO interfaces |
 | Renderer | Prints only already-resolved modes | follow-up IR task; consumes the typed IR |
@@ -65,7 +65,7 @@ implicitly promise it.
 
 ## Typed IR vocabulary
 
-Defined in `packages/compiler/SemanticPolicy.hx`; one-to-one with the entries
+Defined in `packages/brbr/src/brbr/policy/SemanticPolicy.hx`; one-to-one with the entries
 below.
 
 - `ReprType`: the representation category of a Haxe type:

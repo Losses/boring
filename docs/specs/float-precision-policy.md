@@ -16,9 +16,10 @@ context" onto a verifiable representation and conversion plan. It does **not**
 decide Haxe source semantics; source numeric facts are inputs, produced
 upstream, the same way SemanticFacts feeds SemanticPolicy.decide.
 
-The executable encoding lives in packages/compiler/FloatPrecisionPolicy.hx
-(types + decide/explain) and packages/compiler/FloatPrecisionValidator.hx
-(enforcement skeleton, this round interface-only). The policy is a sibling of
+The executable encoding lives in packages/brbr/src/brbr/policy/FloatPrecisionPolicy.hx
+(types + decide/explain); the FloatPrecisionValidator.hx skeleton referenced
+originally under packages/compiler/ is not present in the current tree
+(interface-only draft). The policy is a sibling of
 docs/specs/target-semantic-policy.md, with its own ids: FP-n and P-n are
 independent namespaces and never mix ids.
 
@@ -72,9 +73,11 @@ and target restrictions.
   mode resolves to Value/f32 with no conversion edges. Negative -- the same
   expression where the plan emits computeType=f64 while storageType=f32 is a
   validator failure (width mismatch).
-- **Target restrictions**: Rust f32/f64; Kotlin Float/Double; TypeScript only
-  under the F64 mode (`number` is binary64, F32 is rejected at
-  compilation start, consistent with FloatPrecision.hx).
+- **Target restrictions**: Rust f32/f64; Kotlin Float/Double; Swift Float/Double;
+  Dart double (Float32 slots narrowed explicitly at writeback); TypeScript
+  `number` (binary64) supports F64 natively and `v1 mixed` / F32 boundaries via
+  explicit `Math.fround` narrowing on Float32 slot writes (and `Float32Array`
+  for contiguous storage).
 
 ### FP-2 Accumulator
 
@@ -241,7 +244,35 @@ RepresentationRole variant and no FP entry cites a P-n id as its authority.
 The two policies consume the same IR and may share the validator harness, but
 their entry namespaces, versions, and governance stay separate.
 
+## Beep 1.0 Audited Alignment
+
+- **`std.math` transcendental default:** `CORE-MATH` (`<= 0.5 ULP` correctly
+  rounded) / `fdlibm` (`<= 2 ULP`), with `@fastMath` strictly opt-in.
+- **Integer widths & checked arithmetic:** `Int = Int32` (with `Int64`/`UInt64`
+  in `std.sys` for `> 2 GiB` offsets); 7 checked arithmetic methods
+  (`.checkedAdd`/`.checkedSub`/`.checkedMul`/`.checkedDiv`/`.checkedRem`/`.checkedNeg`/`.checkedAbs`).
+  Permanent ban on `.unwrap()` and `.expect(...)`.
+- **Binary `.bir` & Shadow Shim hooks:** `.bir` Section Directory comprises
+  `META (0x0001)`, `POOL (0x0002)`, `BODY (0x0003)`, `SMAP (0x0004)`, optional
+  `DATA (0x0005)` (constant data section for large paged tables such as Unicode
+  18.0.0), and `EXT_* (0x0100+)`, hashed with SHA-256 (first 16B) for
+  `signatureHash`/`bodyHash`/`contentHash`. The read-only `boring.ir.*` Shadow
+  Shim facade keeps `onAfterTyping` / `onAfterGenerate` as static pipeline
+  hooks (no live Haxe macro APIs).
+- **Host / target bindings:** `Fs.withFile<T, E>` is provided by a `std.sys`
+  scoped helper over non-generic `extern interface Fs`; `trySend` returns
+  4-state `SendOutcome` (`Sent | EvictedOldest | DroppedNewest | Full`); Swift
+  `@host` preserves parameter labels by default (opt-in omission); Kotlin
+  typed slice lowers to `ReadOnlyIntBuffer`/`ReadOnlyByteBuffer`.
+- **Canonical Beep 1.0 layout & baseline:** `README.md`, `docs/` (5 spec
+  docs), `trywrites/` (48 `.beep` trywrites `01`–`48`), `beep-prototype/`
+  (`core/`, `scenarios/` 13 `.ts` runners, `selftests/` 11 `.ts` suites,
+  `run-v6-node.mjs`); verified baseline `24 reports, 627 checks, 0 failed`
+  (`selftests/100` `G01`–`G15` `15/15`).
+
 ## Scope of this round
 
-Specification plus the policy/validator skeletons in packages/compiler/. No
+Specification plus the policy encoding in packages/brbr/src/brbr/policy/FloatPrecisionPolicy.hx
+(the FloatPrecisionValidator.hx skeleton originally listed under
+packages/compiler/ is not present in the current tree). No
 emitter is wired, no backend changes, and boring.json is untouched.
