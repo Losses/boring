@@ -392,16 +392,36 @@ class SwiftPrinterExpr {
 		var w = new SourceWriter("  ");
 		w.writeln("{");
 		w.withIndent(function() {
-			SwiftPrinterStmt.printStmts(w, stmts);
 			if (tail != null) {
+				SwiftPrinterStmt.printStmts(w, stmts);
 				if (stmts.length > 0) {
 					w.write("return ");
 				}
 				w.writeln(printRootExpr(tail));
+			} else if (stmts.length > 1) {
+				var last = stmts[stmts.length - 1];
+				switch (last) {
+					case SExpr(e, _) if (!isVoidExpr(e)):
+						var head = stmts.slice(0, stmts.length - 1);
+						SwiftPrinterStmt.printStmts(w, head);
+						w.write("return ");
+						w.writeln(printRootExpr(e));
+					case _:
+						SwiftPrinterStmt.printStmts(w, stmts);
+				}
+			} else {
+				SwiftPrinterStmt.printStmts(w, stmts);
 			}
 		});
 		w.write("}()");
 		return w.finish();
+	}
+
+	static function isVoidExpr(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.ty) {
+			case TTyScalar(TSVoid): true;
+			case _: false;
+		};
 	}
 
 	static function formatClosureParams(params:Array<TParam<SwiftTyExt>>):String {

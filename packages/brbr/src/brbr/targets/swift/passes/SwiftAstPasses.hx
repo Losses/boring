@@ -260,9 +260,7 @@ class SwiftAstPasses {
 				var outCases = new Array<TTestCase<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 				for (tc in cases) {
 					var tcBody = inferLetStmts(tc.body);
-					if (!tc.returnsResult) {
-						tcBody = rewriteNonResultReturnsInBlock(tcBody, true);
-					}
+					tcBody = rewriteNonResultReturnsInBlock(tcBody, true);
 					outCases.push({
 						suiteName: tc.suiteName,
 						name: tc.name,

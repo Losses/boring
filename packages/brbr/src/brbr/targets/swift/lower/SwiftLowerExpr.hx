@@ -296,11 +296,35 @@ class SwiftLowerExpr {
 		var sTy = lowerType(ty);
 		var lExpr = lowerExpr(lhs);
 		var rExpr = lowerExpr(rhs);
+		var coerceMixedFloat = (
+			op == BOAdd
+			|| op == BOSub
+			|| op == BOMul
+			|| op == BODiv
+			|| op == BOLt
+			|| op == BOLtEq
+			|| op == BOGt
+			|| op == BOGtEq
+		)
+			&& !isStringType(ty)
+			&& !isStringType(lhs.ty)
+			&& !isStringType(rhs.ty)
+			&& !isNullableType(lhs.ty)
+			&& !isNullableType(rhs.ty);
+		if (coerceMixedFloat) {
+			if (isFloatType(lhs.ty) && isIntType(rhs.ty)) {
+				var fName = isFloat32(lhs.ty, floatRole) ? "Float" : "Double";
+				rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [rExpr]), lowerType(lhs.ty), span);
+			} else if (isIntType(lhs.ty) && isFloatType(rhs.ty)) {
+				var fName = isFloat32(rhs.ty, floatRole) ? "Float" : "Double";
+				lExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [lExpr]), lowerType(rhs.ty), span);
+			}
+		}
 		return switch (op) {
 			case BOAdd:
 				if (isStringType(ty) || isStringType(lhs.ty) || isStringType(rhs.ty)) {
-					var lStr = isStringType(lhs.ty) ? lExpr : toStringExpr(lExpr, span);
-					var rStr = isStringType(rhs.ty) ? rExpr : toStringExpr(rExpr, span);
+					var lStr = isStringType(lhs.ty) ? ensureNonNullString(lExpr, lhs.ty, span) : toStringExpr(lExpr, span);
+					var rStr = isStringType(rhs.ty) ? ensureNonNullString(rExpr, rhs.ty, span) : toStringExpr(rExpr, span);
 					CoreAst.mkExpr(EBinary(TBAdd, lStr, rStr), CoreAst.stringType(), span);
 				} else if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)) {
 					CoreAst.mkExpr(ECall(TCTFreeFunc("boringAdd", null), [lExpr, rExpr]), sTy, span);
@@ -851,12 +875,12 @@ class SwiftLowerExpr {
 				case "string" if (args.length == 1):
 					toStringExpr(args[0], span);
 				case "int" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTFreeFunc("Int", null), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), args), outTy, span);
 				case "parseInt" if (args.length == 1):
 					lowerLabeledCall(
-						TCTFreeFunc("Int", null),
+						TCTFreeFunc("Int32", null),
 						[
 							{label: null, value: args[0]},
 							{label: "radix", value: CoreAst.mkExpr(ELit(TLInt("10", 32, true)), CoreAst.int32Type(), span)}
@@ -1310,6 +1334,26 @@ class SwiftLowerExpr {
 				fullName == "Float" || fullName == "StdTypes.Float" || fullName == "Float32" || fullName == "Single";
 			case _: false;
 		};
+	}
+
+	static function hasOptionalChainResult(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case EExt(SEOptionalChain(_, _)): true;
+			case ECall(TCTClosure(callee), _): hasOptionalChainResult(callee);
+			case ECond(_, thenE, elseE): hasOptionalChainResult(thenE) || hasOptionalChainResult(elseE);
+			case _: false;
+		};
+	}
+
+	static function ensureNonNullString(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		irTy:IrType,
+		span:IrSpan
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		if (isNullableType(irTy) || hasOptionalChainResult(expr)) {
+			return lowerNilCoalesce(expr, CoreAst.mkExpr(ELit(TLString("null")), CoreAst.stringType(), span), CoreAst.stringType(), span);
+		}
+		return expr;
 	}
 
 	static function isNullableType(ty:IrType):Bool {

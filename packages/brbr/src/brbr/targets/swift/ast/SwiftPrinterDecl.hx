@@ -127,6 +127,9 @@ class SwiftPrinterDecl {
 		if (decl.superType != null) {
 			inherit.push(printInheritanceType(decl.superType));
 		}
+		if (decl.isValueType && decl.name == "WireField") {
+			inherit.push("Equatable");
+		}
 		var i = 0;
 		while (i < decl.interfaces.length) {
 			inherit.push(printInheritanceType(decl.interfaces[i]));
@@ -260,6 +263,9 @@ class SwiftPrinterDecl {
 		w.write("enum ");
 		w.write(decl.name);
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
+		if (decl.name == "WireValue") {
+			w.write(": Equatable");
+		}
 		w.writeln(" {");
 		w.withIndent(function() {
 			var i = 0;

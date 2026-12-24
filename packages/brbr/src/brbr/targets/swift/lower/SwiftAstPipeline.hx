@@ -336,6 +336,19 @@ class SwiftAstPipeline {
 			"  return false",
 			"}",
 			"",
+			"extension Array where Element: Equatable {",
+			"  @inline(__always) public func indexOf(_ x: Element, _ fromIndex: Int32 = 0) -> Int32 {",
+			"    let start = max(0, Int(fromIndex))",
+			"    if start >= self.count { return -1 }",
+			"    var i = start",
+			"    while i < self.count {",
+			"      if self[i] == x { return Int32(i) }",
+			"      i += 1",
+			"    }",
+			"    return -1",
+			"  }",
+			"}",
+			"",
 			"public enum Test {",
 			"  public static func ok(_ cond: Bool, _ msg: String? = nil) {",
 			"    if !cond { fatalError(msg ?? \"Test.ok failed\") }",
@@ -538,6 +551,11 @@ class SwiftAstPipeline {
 			"  }",
 			"  public static func encode(_ s: String) -> String { return make(Array(s.utf8)).toHex() }",
 			"}",
+			"",
+			"@inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
+			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
+			"@inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
+			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
 			""
 		];
 		var mi = 0;
@@ -630,29 +648,6 @@ class SwiftAstPipeline {
 		while (asi < absStaticExts.length) {
 			lines.push(absStaticExts[asi]);
 			asi = asi + 1;
-		}
-		var hasWireField = false;
-		var hasWireValue = false;
-		mi = 0;
-		while (mi < prog.modules.length) {
-			var mod = prog.modules[mi];
-			var di = 0;
-			while (di < mod.decls.length) {
-				switch (mod.decls[di]) {
-					case IDClass(cls) if (cls.name == "WireField"):
-						hasWireField = true;
-					case IDEnum(en) if (en.name == "WireValue"):
-						hasWireValue = true;
-					case _:
-				}
-				di = di + 1;
-			}
-			mi = mi + 1;
-		}
-		if (hasWireField && hasWireValue) {
-			lines.push("extension WireField: Equatable {}");
-			lines.push("extension WireValue: Equatable {}");
-			lines.push("");
 		}
 		return lines.join("\n");
 	}
