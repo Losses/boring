@@ -217,7 +217,7 @@ class SwiftPrinterExpr {
 			case ELambda(params, retType, body):
 				printLambda(params, retType, body);
 			case EBlockExpr(stmts, tail):
-				printBlockExpr(stmts, tail);
+				printBlockExpr(stmts, tail, e.ty);
 			case EExt(ext):
 				printExprExt(ext, selfPrec, selfOp);
 		};
@@ -392,12 +392,32 @@ class SwiftPrinterExpr {
 		return w.finish();
 	}
 
+	static function isConcreteBlockRetType(ty:Null<TType<SwiftTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSVoid): false;
+			case TTyNamed(_, name, _) if (name == "Any" || name == "Void" || name == "Dynamic"): false;
+			case _:
+				var printed = SwiftPrinterType.printType(ty);
+				printed != "Any" && printed != "Void" && printed.length > 0;
+		};
+	}
+
 	static function printBlockExpr(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
-		tail:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+		tail:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		retTy:Null<TType<SwiftTyExt>> = null
 	):String {
+		var isSingleExprBlock = tail == null && stmts.length == 1 && switch (stmts[0]) {
+			case SExpr(_, _): true;
+			case _: false;
+		};
 		var w = new SourceWriter("  ");
-		w.writeln("{");
+		if (!isSingleExprBlock && isConcreteBlockRetType(retTy)) {
+			w.writeln("{ () -> " + SwiftPrinterType.printType(retTy) + " in");
+		} else {
+			w.writeln("{");
+		}
 		w.withIndent(function() {
 			if (tail != null) {
 				SwiftPrinterStmt.printStmts(w, stmts);

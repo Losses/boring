@@ -522,27 +522,30 @@ class SwiftAstPasses {
 	}
 
 	static function lookupTernaryUnwrap(name:String):Null<TType<SwiftTyExt>> {
+		var bare = stripBackticks(name);
 		var i = ternaryUnwrapNames.length - 1;
 		while (i >= 0) {
-			if (ternaryUnwrapNames[i].name == name) return ternaryUnwrapNames[i].innerTy;
+			if (stripBackticks(ternaryUnwrapNames[i].name) == bare) return ternaryUnwrapNames[i].innerTy;
 			i--;
 		}
 		return null;
 	}
 
 	static function lookupNullableInner(name:String):Null<TType<SwiftTyExt>> {
+		var bare = stripBackticks(name);
 		var i = nullableLocals.length - 1;
 		while (i >= 0) {
-			if (nullableLocals[i].name == name) return nullableLocals[i].innerTy;
+			if (stripBackticks(nullableLocals[i].name) == bare) return nullableLocals[i].innerTy;
 			i--;
 		}
 		return null;
 	}
 
 	static function isNarrowed(name:String):Bool {
+		var bare = stripBackticks(name);
 		var i = narrowedNames.length - 1;
 		while (i >= 0) {
-			if (narrowedNames[i] == name) return true;
+			if (stripBackticks(narrowedNames[i]) == bare) return true;
 			i--;
 		}
 		return false;
@@ -1136,6 +1139,103 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function extractExprExistential(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Null<String> {
+		return switch (expr.ty) {
+			case TTyExt(STExistential(pn)): pn;
+			case TTyNullable(TTyExt(STExistential(pn))): pn;
+			case _:
+				switch (expr.kind) {
+					case EExt(SEForceUnwrap(inner)): extractExprExistential(inner);
+					case _: null;
+				};
+		};
+	}
+
+	static function returnTailExprs(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		retIsNullable:Bool
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (stmts.length == 0) return stmts;
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		var last = out[lastIdx];
+		out[lastIdx] = switch (last) {
+			case SExpr(e, sp):
+				var isVoid = switch (e.ty) {
+					case TTyScalar(TSVoid): true;
+					case _: false;
+				};
+				isVoid ? last : SReturn(e, sp);
+			case SBlock(inner, sp):
+				SBlock(returnTailExprs(inner, retIsNullable), sp);
+			case SIf(cond, thenBody, elseBody, sp):
+				SIf(
+					cond,
+					returnTailExprs(thenBody, retIsNullable),
+					elseBody != null ? returnTailExprs(elseBody, retIsNullable) : null,
+					sp
+				);
+			case SSwitch(subj, arms, defArm, sp):
+				var newArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (arm in arms) {
+					newArms.push({
+						pattern: arm.pattern,
+						guard: arm.guard,
+						body: returnTailExprs(arm.body, retIsNullable)
+					});
+				}
+				var newDef = defArm != null ? returnTailExprs(defArm, retIsNullable) : null;
+				SSwitch(subj, newArms, newDef, sp);
+			case SBreak(sp) if (retIsNullable):
+				SReturn(CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.voidType()), sp), sp);
+			case _: last;
+		};
+		return out;
+	}
+
+	static function retargetExprToType(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		targetTy:Null<TType<SwiftTyExt>>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		if (targetTy == null) return expr;
+		var unwrapped = switch (targetTy) {
+			case TTyNullable(inner): inner;
+			case _: targetTy;
+		};
+		return switch (expr.kind) {
+			case ERecordLit(_, _):
+				var targetName = extractNamedType(unwrapped);
+				targetName != null ? retargetRecordLit(expr, targetName) : expr;
+			case ECond(c, t, e):
+				var nt = retargetExprToType(t, targetTy);
+				var ne = retargetExprToType(e, targetTy);
+				(nt != t || ne != e) ? CoreAst.mkExpr(ECond(c, nt, ne), expr.ty, expr.span) : expr;
+			case EArrayLit(elems):
+				switch (unwrapped) {
+					case TTyArray(et, _):
+						var changed = false;
+						var outElems = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+						for (el in elems) {
+							var nel = retargetExprToType(el, et);
+							if (nel != el) changed = true;
+							outElems.push(nel);
+						}
+						changed ? CoreAst.mkExpr(EArrayLit(outElems), expr.ty, expr.span) : expr;
+					case _: expr;
+				}
+			case ECall(TCTClosure({kind: EQualifiedIdent("", "success")}), args) if (args.length == 1):
+				switch (unwrapped) {
+					case TTyResult(okTy, _):
+						var na = retargetExprToType(args[0], okTy);
+						na != args[0] ? CoreAst.mkExpr(ECall(TCTClosure({kind: EQualifiedIdent("", "success"), ty: expr.ty, span: expr.span}), [na]), expr.ty, expr.span) : expr;
+					case _: expr;
+				}
+			case _: expr;
+		};
+	}
+
 	public static function run(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
@@ -1664,6 +1764,34 @@ class SwiftAstPasses {
 						}
 					}
 					if (outInit != null) {
+						switch (outInit.kind) {
+							case ECond(_, t, e):
+								var isConcrete = switch (outTy) {
+									case TTyNamed(_, _, _) | TTyNullable(TTyNamed(_, _, _)): true;
+									case _: false;
+								};
+								if (isConcrete) {
+									var tEx = extractExprExistential(t);
+									var eEx = extractExprExistential(e);
+									var exName = tEx != null ? tEx : eEx;
+									if (exName != null) {
+										var exTy:TType<SwiftTyExt> = TTyExt(STExistential(exName));
+										outTy = isNullableTy(outTy) ? CoreAst.nullableType(exTy) : exTy;
+									}
+								}
+							case EBlockExpr(bStmts, null) if (bStmts.length > 0):
+								var retIsVoid = switch (outTy) {
+									case TTyScalar(TSVoid): true;
+									case _: false;
+								};
+								if (!retIsVoid) {
+									var retIsNull = isNullableTy(outTy);
+									var fixed = returnTailExprs(bStmts, retIsNull);
+									outInit = CoreAst.mkExpr(EBlockExpr(fixed, null), outTy, outInit.span);
+								}
+							case _:
+						}
+						outInit = retargetExprToType(outInit, outTy);
 						var arrElemTarget = switch (outTy) {
 							case TTyArray(et, _): extractNamedType(et);
 							case _: null;
@@ -1795,6 +1923,9 @@ class SwiftAstPasses {
 							transformExpr(target, scope);
 					};
 					var outValue = transformExpr(value, scope);
+					if (op == null) {
+						outValue = retargetExprToType(outValue, outTarget.ty);
+					}
 					var tgtFloatBits = switch (outTarget.ty) { case TTyFloat(b, _): b; case _: 0; };
 					var valIsInt = switch (outValue.ty) {
 						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
@@ -2007,6 +2138,9 @@ class SwiftAstPasses {
 					STryCatch(outTry, errName, catchType, outCatch, outFinally, span);
 				case SReturn(value, span):
 					var outVal = value != null ? transformExpr(value, scope) : null;
+					if (outVal != null && currentFnRetType != null) {
+						outVal = retargetExprToType(outVal, currentFnRetType);
+					}
 					if (!currentFnRetNullable && outVal != null && isSwiftOptionalExpr(outVal)) {
 						outVal = ensureUnwrapped(outVal);
 					}

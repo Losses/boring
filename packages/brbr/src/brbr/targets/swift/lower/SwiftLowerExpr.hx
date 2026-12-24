@@ -1125,7 +1125,23 @@ class SwiftLowerExpr {
 		if (isStringBufType(recvTy)) {
 			return switch (fieldName) {
 				case "add":
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), args), outTy, span);
+					var addArgs = args;
+					if (args.length == 1) {
+						var isStr = switch (args[0].ty) {
+							case TTyScalar(TSString): true;
+							case _: false;
+						};
+						if (!isStr) {
+							addArgs = [
+								CoreAst.mkExpr(
+									EExt(SELabeledCall(TCTFreeFunc("String", null), [{label: "describing", value: args[0]}])),
+									TTyScalar(TSString),
+									args[0].span
+								)
+							];
+						}
+					}
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), addArgs), outTy, span);
 				case "addChar" if (args.length == 1):
 					var codeArg = CoreAst.mkExpr(ECall(TCTFreeFunc("UInt32", null), args), TTyScalar(TSUInt32), span);
 					var scalar = CoreAst.mkExpr(ECall(TCTFreeFunc("UnicodeScalar", null), [codeArg]), TTyScalar(TSChar), span);
