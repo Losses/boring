@@ -728,30 +728,53 @@ class TsLowerControlAndDecl {
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
 		switch (def.target) {
 			case TAnon(_, fields):
-				var ifaceFields:Array<{name:String, ty:TType<TsTyExt>, isReadOnly:Bool}> = [];
-				var i = 0;
-				while (i < fields.length) {
-					var f = fields[i];
-					ifaceFields.push({
-						name: f.name,
-						ty: ctx.lowerType(f.ty),
-						isReadOnly: f.isFinal
-					});
-					i = i + 1;
+				var hasOptional = false;
+				var oi = 0;
+				while (oi < fields.length) {
+					if (fields[oi].isOptional) {
+						hasOptional = true;
+						break;
+					}
+					oi = oi + 1;
 				}
-				var ifaceDecl:TInterfaceDecl<TsStmtExt, TsExprExt, TsTyExt> = {
-					fullName: def.fullName,
-					name: def.name,
-					visibility: declVisibility(def.metaFlags),
-					typeParams: typeParams,
-					superInterfaces: [],
-					fields: ifaceFields,
-					methods: [],
-					span: def.span
+				var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = if (hasOptional) {
+					var recFields:Array<{name:String, ty:TType<TsTyExt>, isOptional:Bool, isReadOnly:Bool}> = [];
+					var ri = 0;
+					while (ri < fields.length) {
+						var rf = fields[ri];
+						recFields.push({
+							name: rf.name,
+							ty: ctx.lowerType(rf.ty),
+							isOptional: rf.isOptional,
+							isReadOnly: rf.isFinal
+						});
+						ri = ri + 1;
+					}
+					[DExt(TDTypeAliasExport(def.name, typeParams, TTyExt(TTRecordType(recFields))))];
+				} else {
+					var ifaceFields:Array<{name:String, ty:TType<TsTyExt>, isReadOnly:Bool}> = [];
+					var i = 0;
+					while (i < fields.length) {
+						var f = fields[i];
+						ifaceFields.push({
+							name: f.name,
+							ty: ctx.lowerType(f.ty),
+							isReadOnly: f.isFinal
+						});
+						i = i + 1;
+					}
+					var ifaceDecl:TInterfaceDecl<TsStmtExt, TsExprExt, TsTyExt> = {
+						fullName: def.fullName,
+						name: def.name,
+						visibility: declVisibility(def.metaFlags),
+						typeParams: typeParams,
+						superInterfaces: [],
+						fields: ifaceFields,
+						methods: [],
+						span: def.span
+					};
+					[DExt(TDExportModifier(false, DInterface(ifaceDecl)))];
 				};
-				var out:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [
-					DExt(TDExportModifier(false, DInterface(ifaceDecl)))
-				];
 				if (typeParams.length == 0 && fields.length > 0) {
 					var lines:Array<String> = [];
 					var nanCounter = {n: 0};

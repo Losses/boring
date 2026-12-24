@@ -145,38 +145,34 @@ export function readUnit(text: string, index: number): number | null {
 }
 
 export class StringBuf {
-  private parts: string[];
+  private buf: string;
 
   constructor() {
-    this.parts = [];
+    this.buf = "";
   }
 
   get length(): number {
-    let total = 0;
-    for (let i = 0; i < this.parts.length; i++) {
-      total += this.parts[i].length;
-    }
-    return total;
+    return this.buf.length;
   }
 
   add(x: unknown): void {
-    this.parts.push(String(x));
+    this.buf += typeof x === "string" ? x : String(x);
   }
 
   addChar(c: number): void {
-    this.parts.push(String.fromCodePoint(c));
+    this.buf += String.fromCodePoint(c);
   }
 
   addSub(s: string, pos: number, len?: number): void {
     if (len === undefined) {
-      this.parts.push(s.substring(pos));
+      this.buf += s.substring(pos);
     } else {
-      this.parts.push(s.substring(pos, pos + len));
+      this.buf += s.substring(pos, pos + len);
     }
   }
 
   toString(): string {
-    return this.parts.join("");
+    return this.buf;
   }
 }
 
@@ -897,6 +893,22 @@ export class SortedMapTableBuilder<K, V> {
 
   public build(): SortedMapTable<K, V> {
     const total = this.keys.length;
+    if (total === 0) {
+      return new SortedMapTable<K, V>([], [], this.compare);
+    }
+    if (total === 1) {
+      return new SortedMapTable<K, V>([this.keys[0] as K], [this.values[0] as V], this.compare);
+    }
+    let strictlySorted = true;
+    for (let i = 1; i < total; i += 1) {
+      if (this.compare(this.keys[i - 1] as K, this.keys[i] as K) >= 0) {
+        strictlySorted = false;
+        break;
+      }
+    }
+    if (strictlySorted) {
+      return new SortedMapTable<K, V>(this.keys.slice(), this.values.slice(), this.compare);
+    }
     const order: number[] = [];
     const tmp: number[] = [];
     for (let i = 0; i < total; i += 1) {
