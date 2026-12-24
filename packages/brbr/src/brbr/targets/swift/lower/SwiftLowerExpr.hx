@@ -313,11 +313,13 @@ class SwiftLowerExpr {
 			&& !isNullableType(rhs.ty);
 		if (coerceMixedFloat) {
 			if (isFloatType(lhs.ty) && isIntType(rhs.ty)) {
-				var fName = isFloat32(lhs.ty, floatRole) ? "Float" : "Double";
-				rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [rExpr]), lowerType(lhs.ty), span);
+				var targetTy = lowerType(lhs.ty);
+				var fName = switch (targetTy) { case TTyFloat(32, _): "Float"; case _: "Double"; };
+				rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [rExpr]), targetTy, span);
 			} else if (isIntType(lhs.ty) && isFloatType(rhs.ty)) {
-				var fName = isFloat32(rhs.ty, floatRole) ? "Float" : "Double";
-				lExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [lExpr]), lowerType(rhs.ty), span);
+				var targetTy = lowerType(rhs.ty);
+				var fName = switch (targetTy) { case TTyFloat(32, _): "Float"; case _: "Double"; };
+				lExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [lExpr]), targetTy, span);
 			}
 		}
 		return switch (op) {
@@ -528,7 +530,7 @@ class SwiftLowerExpr {
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(swiftIntTypeName(targetTy), null), [lowered]), sTarget, span);
 		}
 		if (isFloatType(targetTy) && isIntType(expr.ty)) {
-			var fName = isFloat32(targetTy, FRNone) ? "Float" : "Double";
+			var fName = switch (sTarget) { case TTyFloat(32, _): "Float"; case _: "Double"; };
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [lowered]), sTarget, span);
 		}
 		if (!isNullableType(targetTy) && isNullableType(expr.ty)) {

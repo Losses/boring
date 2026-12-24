@@ -129,7 +129,7 @@ class SwiftLowerControlAndDecl {
 			return lowerTopLevelClass(cls, ctx);
 		}
 		var isImplClass = cls.name.length > 6 && cls.name.substr(cls.name.length - 6) == "_Impl_";
-		var vis:TVisibility = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) ? (isImplClass ? TVInternal : TVPrivate) : TVPublic;
+		var vis:TVisibility = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var isValueType = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || hasMeta(cls.meta, ":valueType");
 		var isDataClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
 		var isFinal = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.FINAL);
@@ -235,7 +235,7 @@ class SwiftLowerControlAndDecl {
 		def:IrTypedefDecl,
 		ctx:SwiftLowerCtx
 	):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var vis:TVisibility = IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
+		var vis:TVisibility = IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
 		switch (def.target) {
 			case TAnon(_, anonFields) if (anonFields.length > 0):
@@ -600,7 +600,7 @@ class SwiftLowerControlAndDecl {
 		if (IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.EXTERN)) {
 			return [];
 		}
-		var vis:TVisibility = IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
+		var vis:TVisibility = IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var typeParams = lowerTypeParams(iface.typeParams, ctx);
 		var superInterfaces = new Array<TType<SwiftTyExt>>();
 		var si = 0;
@@ -646,7 +646,7 @@ class SwiftLowerControlAndDecl {
 		if (IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.EXTERN)) {
 			return [];
 		}
-		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
+		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
 		return [DTypeAlias(abs.name, vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
 	}
@@ -711,7 +711,7 @@ class SwiftLowerControlAndDecl {
 		return {
 			name: f.name,
 			ty: ctx.lowerType(f.ty),
-			visibility: f.isPublic ? TVPublic : TVPrivate,
+			visibility: f.isPublic ? TVPublic : TVInternal,
 			mutability: mutability,
 			isStatic: isStatic,
 			init: f.init != null ? ctx.lowerExpr(f.init) : null,
@@ -729,7 +729,7 @@ class SwiftLowerControlAndDecl {
 		var methodTypeParams = collectMethodTypeParams(func, ownerTypeParams, ctx);
 		return {
 			name: f.name,
-			visibility: f.isPublic ? TVPublic : TVPrivate,
+			visibility: f.isPublic ? TVPublic : TVInternal,
 			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx),
 			retType: ctx.lowerType(func.retTy),
