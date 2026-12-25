@@ -5,12 +5,15 @@ import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrClassKind;
 import bir.IrAst.IrConst;
+import bir.IrAst.IrDeferEntryDesc;
+import bir.IrAst.IrDeferStackDesc;
 import bir.IrAst.IrEnumCtor;
 import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrExprKind;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFlowFrameDesc;
 import bir.IrAst.IrFunc;
 import bir.IrAst.IrMetaEntry;
 import bir.IrAst.IrObjectField;
@@ -33,7 +36,10 @@ import bir.IrTypes.IrFnArg;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
 import bir.IrTypes.IrTypeUtil;
+import bir.IrTypes.OwnershipKind;
+import bir.IrTypes.RecordOriginTag;
 import bir.IrTypes.ReprRole;
+import bir.IrTypes.ResultEscapeKind;
 import bir.IrTypes.UseMode;
 
 /**
@@ -191,6 +197,26 @@ class BirCodec {
 			optStr(ha, prog.mainModule),
 			optStr(ha, prog.mainType)
 		];
+		if (prog.ownership != null) {
+			hKeys.push("ownership");
+			hVals.push(ha.addStr(IrTypeUtil.ownershipToString(prog.ownership)));
+		}
+		if (prog.resultEscape != null) {
+			hKeys.push("resultEscape");
+			hVals.push(ha.addStr(IrTypeUtil.resultEscapeToString(prog.resultEscape)));
+		}
+		if (prog.nonEscapingMut != null) {
+			hKeys.push("nonEscapingMut");
+			hVals.push(ha.addBool(prog.nonEscapingMut));
+		}
+		if (prog.containsCowContainer != null) {
+			hKeys.push("containsCowContainer");
+			hVals.push(ha.addBool(prog.containsCowContainer));
+		}
+		if (prog.originTag != null) {
+			hKeys.push("originTag");
+			hVals.push(ha.addStr(IrTypeUtil.recordOriginTagToString(prog.originTag)));
+		}
 		lines.push(stringify(ha, ha.addObj(hKeys, hVals)));
 
 		var mi = 0;
@@ -324,6 +350,41 @@ class BirCodec {
 				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
 				case Ok(v): v;
 			};
+			var ownStr = switch (getOptFieldStr(arena, obj, "ownership")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			if (ownStr != null) {
+				var own = IrTypeUtil.ownershipFromString(ownStr);
+				if (own == null) return Err("line " + Std.string(lineNum) + ": unknown ownership " + ownStr);
+				state.ownership = own;
+			}
+			var reStr = switch (getOptFieldStr(arena, obj, "resultEscape")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			if (reStr != null) {
+				var re = IrTypeUtil.resultEscapeFromString(reStr);
+				if (re == null) return Err("line " + Std.string(lineNum) + ": unknown resultEscape " + reStr);
+				state.resultEscape = re;
+			}
+			state.nonEscapingMut = switch (getOptFieldBool(arena, obj, "nonEscapingMut")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			state.containsCowContainer = switch (getOptFieldBool(arena, obj, "containsCowContainer")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			var otStr = switch (getOptFieldStr(arena, obj, "originTag")) {
+				case Err(msg): return Err("line " + Std.string(lineNum) + ": " + msg);
+				case Ok(v): v;
+			};
+			if (otStr != null) {
+				var ot = IrTypeUtil.recordOriginTagFromString(otStr);
+				if (ot == null) return Err("line " + Std.string(lineNum) + ": unknown originTag " + otStr);
+				state.originTag = ot;
+			}
 			state.sawHeader = true;
 		} else if (recTag == "module") {
 			if (!state.sawHeader) {
@@ -543,10 +604,17 @@ class BirCodec {
 				var i = 0;
 				while (i < fields.length) {
 					var f = fields[i];
-					fs.push(a.addObj(
-						["n", "t", "opt", "fin"],
-						[a.addStr(f.name), encType(a, f.ty), a.addBool(f.isOptional), a.addBool(f.isFinal)]
-					));
+					var fKeys = ["n", "t", "opt", "fin"];
+					var fVals = [a.addStr(f.name), encType(a, f.ty), a.addBool(f.isOptional), a.addBool(f.isFinal)];
+					if (f.declOrder != null) {
+						fKeys.push("declOrder");
+						fVals.push(a.addInt(f.declOrder));
+					}
+					if (f.originTag != null) {
+						fKeys.push("originTag");
+						fVals.push(a.addStr(IrTypeUtil.recordOriginTagToString(f.originTag)));
+					}
+					fs.push(a.addObj(fKeys, fVals));
 					i = i + 1;
 				}
 				a.addObj(["k", "id", "f"], [a.addStr("anon"), a.addInt(typeId), a.addArr(fs)]);
@@ -591,33 +659,40 @@ class BirCodec {
 	}
 
 	static function encClassDecl(a:JsonArena, kind:String, d:IrClassDecl):Int {
-		return a.addObj(
-			[
-				"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
-				"reprRole", "capFlags", "classKind", "typeParams", "superClass",
-				"interfaces", "ctor", "fields", "statics", "declOrder", "span"
-			],
-			[
-				a.addStr(kind),
-				a.addInt(d.typeId),
-				a.addStr(d.fullName),
-				strArray(a, d.pack),
-				a.addStr(d.name),
-				encMetaList(a, d.meta),
-				a.addInt(d.metaFlags),
-				a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
-				a.addInt(d.capFlags),
-				encClassKind(a, d.classKind),
-				encTypeParamList(a, d.typeParams),
-				d.superClass == null ? a.addNull() : encType(a, d.superClass),
-				encTypeList(a, d.interfaces),
-				d.ctor == null ? a.addNull() : encField(a, d.ctor),
-				encFieldList(a, d.fields),
-				encFieldList(a, d.statics),
-				a.addInt(d.declOrder),
-				encSpan(a, d.span)
-			]
-		);
+		var keys = [
+			"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
+			"reprRole", "capFlags", "classKind", "typeParams", "superClass",
+			"interfaces", "ctor", "fields", "statics", "declOrder", "span"
+		];
+		var vals = [
+			a.addStr(kind),
+			a.addInt(d.typeId),
+			a.addStr(d.fullName),
+			strArray(a, d.pack),
+			a.addStr(d.name),
+			encMetaList(a, d.meta),
+			a.addInt(d.metaFlags),
+			a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
+			a.addInt(d.capFlags),
+			encClassKind(a, d.classKind),
+			encTypeParamList(a, d.typeParams),
+			d.superClass == null ? a.addNull() : encType(a, d.superClass),
+			encTypeList(a, d.interfaces),
+			d.ctor == null ? a.addNull() : encField(a, d.ctor),
+			encFieldList(a, d.fields),
+			encFieldList(a, d.statics),
+			a.addInt(d.declOrder),
+			encSpan(a, d.span)
+		];
+		if (d.containsCowContainer != null) {
+			keys.push("containsCowContainer");
+			vals.push(a.addBool(d.containsCowContainer));
+		}
+		if (d.originTag != null) {
+			keys.push("originTag");
+			vals.push(a.addStr(IrTypeUtil.recordOriginTagToString(d.originTag)));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function encEnumDecl(a:JsonArena, d:IrEnumDecl):Int {
@@ -631,27 +706,30 @@ class BirCodec {
 			));
 			i = i + 1;
 		}
-		return a.addObj(
-			[
-				"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
-				"reprRole", "capFlags", "typeParams", "ctors", "declOrder", "span"
-			],
-			[
-				a.addStr("enum"),
-				a.addInt(d.typeId),
-				a.addStr(d.fullName),
-				strArray(a, d.pack),
-				a.addStr(d.name),
-				encMetaList(a, d.meta),
-				a.addInt(d.metaFlags),
-				a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
-				a.addInt(d.capFlags),
-				encTypeParamList(a, d.typeParams),
-				a.addArr(cs),
-				a.addInt(d.declOrder),
-				encSpan(a, d.span)
-			]
-		);
+		var keys = [
+			"k", "typeId", "fullName", "pack", "name", "meta", "metaFlags",
+			"reprRole", "capFlags", "typeParams", "ctors", "declOrder", "span"
+		];
+		var vals = [
+			a.addStr("enum"),
+			a.addInt(d.typeId),
+			a.addStr(d.fullName),
+			strArray(a, d.pack),
+			a.addStr(d.name),
+			encMetaList(a, d.meta),
+			a.addInt(d.metaFlags),
+			a.addStr(IrTypeUtil.reprRoleToString(d.reprRole)),
+			a.addInt(d.capFlags),
+			encTypeParamList(a, d.typeParams),
+			a.addArr(cs),
+			a.addInt(d.declOrder),
+			encSpan(a, d.span)
+		];
+		if (d.containsCowContainer != null) {
+			keys.push("containsCowContainer");
+			vals.push(a.addBool(d.containsCowContainer));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function encAbstractDecl(a:JsonArena, d:IrAbstractDecl):Int {
@@ -764,6 +842,14 @@ class BirCodec {
 			keys.push("defaultExpr");
 			vals.push(encExpr(a, v.defaultExpr));
 		}
+		if (v.ownership != null) {
+			keys.push("ownership");
+			vals.push(a.addStr(IrTypeUtil.ownershipToString(v.ownership)));
+		}
+		if (v.nonEscapingMut != null) {
+			keys.push("nonEscapingMut");
+			vals.push(a.addBool(v.nonEscapingMut));
+		}
 		return a.addObj(keys, vals);
 	}
 
@@ -777,11 +863,54 @@ class BirCodec {
 		return a.addArr(out);
 	}
 
-	static function encFunc(a:JsonArena, fn:IrFunc):Int {
+	static function encFlowFrame(a:JsonArena, ff:IrFlowFrameDesc):Int {
+		var liveRows:Array<Int> = [];
+		var i = 0;
+		while (i < ff.liveVarIdsByState.length) {
+			liveRows.push(intArray(a, ff.liveVarIdsByState[i]));
+			i = i + 1;
+		}
 		return a.addObj(
-			["args", "retTy", "body", "span"],
-			[encVarList(a, fn.args), encType(a, fn.retTy), fn.body == null ? a.addNull() : encExpr(a, fn.body), encSpan(a, fn.span)]
+			["stateCount", "liveVarIdsByState", "suspendSpanLines"],
+			[a.addInt(ff.stateCount), a.addArr(liveRows), intArray(a, ff.suspendSpanLines)]
 		);
+	}
+
+	static function encDeferStack(a:JsonArena, ds:IrDeferStackDesc):Int {
+		var entries:Array<Int> = [];
+		var i = 0;
+		while (i < ds.entries.length) {
+			var e = ds.entries[i];
+			entries.push(a.addObj(
+				["id", "scopeDepth", "capturedVarIds", "span"],
+				[a.addInt(e.id), a.addInt(e.scopeDepth), intArray(a, e.capturedVarIds), encSpan(a, e.span)]
+			));
+			i = i + 1;
+		}
+		return a.addObj(["entries"], [a.addArr(entries)]);
+	}
+
+	static function encFunc(a:JsonArena, fn:IrFunc):Int {
+		var keys = ["args", "retTy", "body", "span"];
+		var vals = [
+			encVarList(a, fn.args),
+			encType(a, fn.retTy),
+			fn.body == null ? a.addNull() : encExpr(a, fn.body),
+			encSpan(a, fn.span)
+		];
+		if (fn.resultEscape != null) {
+			keys.push("resultEscape");
+			vals.push(a.addStr(IrTypeUtil.resultEscapeToString(fn.resultEscape)));
+		}
+		if (fn.flowFrame != null) {
+			keys.push("flowFrame");
+			vals.push(encFlowFrame(a, fn.flowFrame));
+		}
+		if (fn.deferStack != null) {
+			keys.push("deferStack");
+			vals.push(encDeferStack(a, fn.deferStack));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function encExprList(a:JsonArena, items:Array<IrExpr>):Int {
@@ -1036,6 +1165,33 @@ class BirCodec {
 		};
 	}
 
+	static function getOptFieldStr(a:JsonArena, objId:Int, key:String):BirResult<Null<String>, String> {
+		var id = findField(a, objId, key);
+		if (id < 0) return Ok(null);
+		var k = a.kinds[id];
+		if (k == 0) return Ok(null);
+		if (k == 3) return Ok(a.strs[id]);
+		return Err("expected string or null for field: " + key);
+	}
+
+	static function getOptFieldBool(a:JsonArena, objId:Int, key:String):BirResult<Null<Bool>, String> {
+		var id = findField(a, objId, key);
+		if (id < 0) return Ok(null);
+		var k = a.kinds[id];
+		if (k == 0) return Ok(null);
+		if (k == 1) return Ok(a.bools[id]);
+		return Err("expected bool or null for field: " + key);
+	}
+
+	static function getOptFieldInt(a:JsonArena, objId:Int, key:String):BirResult<Null<Int>, String> {
+		var id = findField(a, objId, key);
+		if (id < 0) return Ok(null);
+		var k = a.kinds[id];
+		if (k == 0) return Ok(null);
+		if (k == 2) return Ok(a.ints[id]);
+		return Err("expected int or null for field: " + key);
+	}
+
 	static function reqInt(a:JsonArena, objId:Int, key:String):BirResult<Int, String> {
 		return switch (reqVal(a, objId, key)) {
 			case Err(m): Err(m);
@@ -1239,7 +1395,17 @@ class BirCodec {
 					var ft = switch (decType(a, ftv)) { case Err(m): return Err(m); case Ok(x): x; };
 					var opt = switch (reqBool(a, fo, "opt")) { case Err(m): return Err(m); case Ok(x): x; };
 					var fin = switch (reqBool(a, fo, "fin")) { case Err(m): return Err(m); case Ok(x): x; };
-					fs.push({name: fn, ty: ft, isOptional: opt, isFinal: fin});
+					var fDeclOrder = switch (getOptFieldInt(a, fo, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
+					var fOriginStr = switch (getOptFieldStr(a, fo, "originTag")) { case Err(m): return Err(m); case Ok(x): x; };
+					var fOrigin:Null<RecordOriginTag> = null;
+					if (fOriginStr != null) {
+						fOrigin = IrTypeUtil.recordOriginTagFromString(fOriginStr);
+						if (fOrigin == null) return Err("unknown originTag: " + fOriginStr);
+					}
+					var af:IrAnonField = {name: fn, ty: ft, isOptional: opt, isFinal: fin};
+					if (fDeclOrder != null) af.declOrder = fDeclOrder;
+					if (fOrigin != null) af.originTag = fOrigin;
+					fs.push(af);
 					i = i + 1;
 				}
 				Ok(TAnon(tid, fs));
@@ -1337,7 +1503,14 @@ class BirCodec {
 		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
 		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
 		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
-		return Ok({
+		var cow = switch (getOptFieldBool(a, o, "containsCowContainer")) { case Err(m): return Err(m); case Ok(x): x; };
+		var otStr = switch (getOptFieldStr(a, o, "originTag")) { case Err(m): return Err(m); case Ok(x): x; };
+		var ot:Null<RecordOriginTag> = null;
+		if (otStr != null) {
+			ot = IrTypeUtil.recordOriginTagFromString(otStr);
+			if (ot == null) return Err("unknown originTag: " + otStr);
+		}
+		var out:IrClassDecl = {
 			typeId: typeId,
 			fullName: fullName,
 			pack: pack,
@@ -1355,7 +1528,10 @@ class BirCodec {
 			statics: statics,
 			declOrder: declOrder,
 			span: span
-		});
+		};
+		if (cow != null) out.containsCowContainer = cow;
+		if (ot != null) out.originTag = ot;
+		return Ok(out);
 	}
 
 	static function decEnumDecl(a:JsonArena, o:Int):BirResult<IrEnumDecl, String> {
@@ -1395,7 +1571,8 @@ class BirCodec {
 		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
 		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
 		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
-		return Ok({
+		var cow = switch (getOptFieldBool(a, o, "containsCowContainer")) { case Err(m): return Err(m); case Ok(x): x; };
+		var out:IrEnumDecl = {
 			typeId: typeId,
 			fullName: fullName,
 			pack: pack,
@@ -1408,7 +1585,9 @@ class BirCodec {
 			ctors: ctors,
 			declOrder: declOrder,
 			span: span
-		});
+		};
+		if (cow != null) out.containsCowContainer = cow;
+		return Ok(out);
 	}
 
 	static function decAbstractDecl(a:JsonArena, o:Int):BirResult<IrAbstractDecl, String> {
@@ -1609,6 +1788,16 @@ class BirCodec {
 		if (defaultExpr != null) {
 			out.defaultExpr = defaultExpr;
 		}
+		var ownStr = switch (getOptFieldStr(a, o, "ownership")) { case Err(m): return Err(m); case Ok(x): x; };
+		if (ownStr != null) {
+			var own = IrTypeUtil.ownershipFromString(ownStr);
+			if (own == null) return Err("unknown ownership: " + ownStr);
+			out.ownership = own;
+		}
+		var nem = switch (getOptFieldBool(a, o, "nonEscapingMut")) { case Err(m): return Err(m); case Ok(x): x; };
+		if (nem != null) {
+			out.nonEscapingMut = nem;
+		}
 		return Ok(out);
 	}
 
@@ -1628,6 +1817,64 @@ class BirCodec {
 		return Ok(out);
 	}
 
+	static function decFlowFrame(a:JsonArena, id:Int):BirResult<IrFlowFrameDesc, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var stateCount = switch (reqInt(a, o, "stateCount")) { case Err(m): return Err(m); case Ok(x): x; };
+		var lv = switch (reqVal(a, o, "liveVarIdsByState")) { case Err(m): return Err(m); case Ok(x): x; };
+		var outerArr = switch (asArr(a, lv)) { case Err(m): return Err(m); case Ok(x): x; };
+		var liveRows:Array<Array<Int>> = [];
+		var oStart = a.starts[outerArr];
+		var oEnd = oStart + a.lens[outerArr];
+		var oi = oStart;
+		while (oi < oEnd) {
+			var innerArr = switch (asArr(a, a.arrItems[oi])) { case Err(m): return Err(m); case Ok(x): x; };
+			var row:Array<Int> = [];
+			var iStart = a.starts[innerArr];
+			var iEnd = iStart + a.lens[innerArr];
+			var ii = iStart;
+			while (ii < iEnd) {
+				var itemId = a.arrItems[ii];
+				if (a.kinds[itemId] != 2) return Err("expected int element in liveVarIdsByState");
+				row.push(a.ints[itemId]);
+				ii = ii + 1;
+			}
+			liveRows.push(row);
+			oi = oi + 1;
+		}
+		var suspendSpanLines = switch (reqIntArray(a, o, "suspendSpanLines")) { case Err(m): return Err(m); case Ok(x): x; };
+		return Ok({
+			stateCount: stateCount,
+			liveVarIdsByState: liveRows,
+			suspendSpanLines: suspendSpanLines
+		});
+	}
+
+	static function decDeferStack(a:JsonArena, id:Int):BirResult<IrDeferStackDesc, String> {
+		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
+		var ev = switch (reqVal(a, o, "entries")) { case Err(m): return Err(m); case Ok(x): x; };
+		var arrId = switch (asArr(a, ev)) { case Err(m): return Err(m); case Ok(x): x; };
+		var entries:Array<IrDeferEntryDesc> = [];
+		var start = a.starts[arrId];
+		var end = start + a.lens[arrId];
+		var i = start;
+		while (i < end) {
+			var eo = switch (asObj(a, a.arrItems[i])) { case Err(m): return Err(m); case Ok(x): x; };
+			var eid = switch (reqInt(a, eo, "id")) { case Err(m): return Err(m); case Ok(x): x; };
+			var scopeDepth = switch (reqInt(a, eo, "scopeDepth")) { case Err(m): return Err(m); case Ok(x): x; };
+			var capturedVarIds = switch (reqIntArray(a, eo, "capturedVarIds")) { case Err(m): return Err(m); case Ok(x): x; };
+			var spv = switch (reqVal(a, eo, "span")) { case Err(m): return Err(m); case Ok(x): x; };
+			var esp = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
+			entries.push({
+				id: eid,
+				scopeDepth: scopeDepth,
+				capturedVarIds: capturedVarIds,
+				span: esp
+			});
+			i = i + 1;
+		}
+		return Ok({entries: entries});
+	}
+
 	static function decFunc(a:JsonArena, id:Int):BirResult<IrFunc, String> {
 		var o = switch (asObj(a, id)) { case Err(m): return Err(m); case Ok(x): x; };
 		var av = switch (reqVal(a, o, "args")) { case Err(m): return Err(m); case Ok(x): x; };
@@ -1640,7 +1887,28 @@ class BirCodec {
 			: switch (decExpr(a, bv)) { case Err(m): return Err(m); case Ok(x): x; };
 		var spv = switch (reqVal(a, o, "span")) { case Err(m): return Err(m); case Ok(x): x; };
 		var span = switch (decSpan(a, spv)) { case Err(m): return Err(m); case Ok(x): x; };
-		return Ok({args: args, retTy: retTy, body: body, span: span});
+		var out:IrFunc = {args: args, retTy: retTy, body: body, span: span};
+		var reStr = switch (getOptFieldStr(a, o, "resultEscape")) { case Err(m): return Err(m); case Ok(x): x; };
+		if (reStr != null) {
+			var re = IrTypeUtil.resultEscapeFromString(reStr);
+			if (re == null) return Err("unknown resultEscape: " + reStr);
+			out.resultEscape = re;
+		}
+		var ffId = findField(a, o, "flowFrame");
+		if (ffId >= 0 && a.kinds[ffId] != 0) {
+			switch (decFlowFrame(a, ffId)) {
+				case Err(m): return Err("invalid flowFrame: " + m);
+				case Ok(ff): out.flowFrame = ff;
+			}
+		}
+		var dsId = findField(a, o, "deferStack");
+		if (dsId >= 0 && a.kinds[dsId] != 0) {
+			switch (decDeferStack(a, dsId)) {
+				case Err(m): return Err("invalid deferStack: " + m);
+				case Ok(ds): out.deferStack = ds;
+			}
+		}
+		return Ok(out);
 	}
 
 	static function decExprList(a:JsonArena, id:Int):BirResult<Array<IrExpr>, String> {
@@ -2304,6 +2572,11 @@ class BirStreamDecoder {
 	public var formatVersion:Int;
 	public var mainModule:Null<String>;
 	public var mainType:Null<String>;
+	public var ownership:Null<OwnershipKind>;
+	public var resultEscape:Null<ResultEscapeKind>;
+	public var nonEscapingMut:Null<Bool>;
+	public var containsCowContainer:Null<Bool>;
+	public var originTag:Null<RecordOriginTag>;
 	public var modules:Array<IrModule>;
 	public var declCount:Int;
 	public var dataCount:Int;
@@ -2316,6 +2589,11 @@ class BirStreamDecoder {
 		formatVersion = BirCodec.FORMAT_VERSION;
 		mainModule = null;
 		mainType = null;
+		ownership = null;
+		resultEscape = null;
+		nonEscapingMut = null;
+		containsCowContainer = null;
+		originTag = null;
 		modules = [];
 		declCount = 0;
 		dataCount = 0;
@@ -2335,11 +2613,17 @@ class BirStreamDecoder {
 		if (!sawEnd) {
 			return Err("missing end record");
 		}
-		return Ok({
+		var out:IrProgram = {
 			formatVersion: formatVersion,
 			modules: modules,
 			mainModule: mainModule,
 			mainType: mainType
-		});
+		};
+		if (ownership != null) out.ownership = ownership;
+		if (resultEscape != null) out.resultEscape = resultEscape;
+		if (nonEscapingMut != null) out.nonEscapingMut = nonEscapingMut;
+		if (containsCowContainer != null) out.containsCowContainer = containsCowContainer;
+		if (originTag != null) out.originTag = originTag;
+		return Ok(out);
 	}
 }

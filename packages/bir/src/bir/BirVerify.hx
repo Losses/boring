@@ -5,12 +5,15 @@ import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
 import bir.IrAst.IrTypeDecl;
+import bir.IrAst.IrVar;
 import bir.IrModule.IrDataTable;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
 import bir.IrTypes.BirResult;
 import bir.IrTypes.IrType;
+import bir.IrTypes.OwnershipKind;
+import bir.IrTypes.RecordOriginTag;
 
 /**
  * Summary returned when a .bir module or program passes verification.
@@ -271,6 +274,10 @@ class BirVerify {
 			}
 			var ai = 0;
 			while (ai < c.args.length) {
+				switch (verifyVarOwnership(c.args[ai])) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
 				switch (verifyTypeRefs(c.args[ai].ty, symtab)) {
 					case Err(msg): return Err(msg);
 					case Ok(_):
@@ -324,6 +331,10 @@ class BirVerify {
 				while (ai < func.args.length) {
 					if (func.args[ai].id < 0) {
 						return Err("negative param id on method " + f.name);
+					}
+					switch (verifyVarOwnership(func.args[ai])) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
 					}
 					switch (verifyTypeRefs(func.args[ai].ty, symtab)) {
 						case Err(msg): return Err(msg);
@@ -439,7 +450,16 @@ class BirVerify {
 				} else {
 					var i = 0;
 					while (i < fields.length) {
-						switch (verifyTypeRefs(fields[i].ty, symtab)) {
+						var af = fields[i];
+						if (af.declOrder != null && af.declOrder < 0) {
+							return Err("negative declOrder on anon field " + af.name);
+						}
+						if (af.originTag == RONamed || af.originTag == ROProjection) {
+							if (af.declOrder == null || af.declOrder < 0) {
+								return Err("missing or negative declOrder on non-anonymous record field " + af.name);
+							}
+						}
+						switch (verifyTypeRefs(af.ty, symtab)) {
 							case Err(msg): return Err(msg);
 							case Ok(_):
 						}
@@ -483,7 +503,14 @@ class BirVerify {
 			case EConst(_):
 				Ok(true);
 			case ELocal(v):
-				if (v.id < 0) Err("negative local id on " + v.name) else verifyTypeRefs(v.ty, symtab);
+				if (v.id < 0) {
+					Err("negative local id on " + v.name);
+				} else {
+					switch (verifyVarOwnership(v)) {
+						case Err(msg): Err(msg);
+						case Ok(_): verifyTypeRefs(v.ty, symtab);
+					}
+				}
 			case EArray(target, index):
 				verifyPair(target, index, symtab);
 			case EBinOp(_, lhs, rhs):
@@ -515,6 +542,10 @@ class BirVerify {
 					if (arg.id < 0) {
 						return Err("negative function arg id on " + arg.name);
 					}
+					switch (verifyVarOwnership(arg)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
 					switch (verifyTypeRefs(arg.ty, symtab)) {
 						case Err(msg): return Err(msg);
 						case Ok(_):
@@ -530,10 +561,14 @@ class BirVerify {
 				if (v.id < 0) {
 					Err("negative var id on " + v.name);
 				} else {
-					switch (verifyTypeRefs(v.ty, symtab)) {
+					switch (verifyVarOwnership(v)) {
 						case Err(msg): Err(msg);
 						case Ok(_):
-							if (init != null) verifyExpr(init, symtab) else Ok(true);
+							switch (verifyTypeRefs(v.ty, symtab)) {
+								case Err(msg): Err(msg);
+								case Ok(_):
+									if (init != null) verifyExpr(init, symtab) else Ok(true);
+							}
 					}
 				}
 			case EBlock(stmts):
@@ -548,9 +583,13 @@ class BirVerify {
 				if (iterVar.id < 0) {
 					Err("negative range-for iterator id");
 				} else {
-					switch (verifyPair(startExpr, endExpr, symtab)) {
+					switch (verifyVarOwnership(iterVar)) {
 						case Err(msg): Err(msg);
-						case Ok(_): verifyExpr(body, symtab);
+						case Ok(_):
+							switch (verifyPair(startExpr, endExpr, symtab)) {
+								case Err(msg): Err(msg);
+								case Ok(_): verifyExpr(body, symtab);
+							}
 					}
 				}
 			case EWhile(cond, body, _):
@@ -586,6 +625,10 @@ class BirVerify {
 							var catchLocal = catches[ci].local;
 							if (catchLocal.id < 0) {
 								return Err("negative catch local id on " + catchLocal.name);
+							}
+							switch (verifyVarOwnership(catchLocal)) {
+								case Err(msg): return Err(msg);
+								case Ok(_):
 							}
 							switch (verifyTypeRefs(catchLocal.ty, symtab)) {
 								case Err(msg): return Err(msg);
@@ -660,6 +703,18 @@ class BirVerify {
 				case Ok(_):
 			}
 			i = i + 1;
+		}
+		return Ok(true);
+	}
+
+	static function verifyVarOwnership(v:IrVar):BirResult<Bool, String> {
+		if (v.ownership != null) {
+			if (v.isInout && v.ownership != OKInout) {
+				return Err("var " + v.name + " has isInout=true but conflicting ownership");
+			}
+			if (!v.isInout && v.ownership == OKInout) {
+				return Err("var " + v.name + " has ownership=OKInout but isInout=false");
+			}
 		}
 		return Ok(true);
 	}

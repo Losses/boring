@@ -7,11 +7,14 @@ import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrClassKind;
 import bir.IrAst.IrConst;
+import bir.IrAst.IrDeferEntryDesc;
+import bir.IrAst.IrDeferStackDesc;
 import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrExprKind;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFlowFrameDesc;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrTypedefDecl;
@@ -32,7 +35,10 @@ import bir.IrTypes.IrAnonField;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
 import bir.IrTypes.IrTypeUtil;
+import bir.IrTypes.OwnershipKind;
+import bir.IrTypes.RecordOriginTag;
 import bir.IrTypes.ReprRole;
+import bir.IrTypes.ResultEscapeKind;
 import bir.IrTypes.UseMode;
 
 /**
@@ -60,6 +66,7 @@ class BirTests {
 		testCodecErrors();
 		testUnsigned32BitIntRoundTrip();
 		testOptionalVarMetadataRoundTrip();
+		testWu02BeepMetadataRoundTrip();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -769,6 +776,232 @@ class BirTests {
 		}
 		var badDef = StringTools.replace(injected, "\"isOptional\":true", "\"isOptional\":true,\"defaultExpr\":\"bad\"");
 		assertTrue(isErr(BirCodec.decodeProgram(badDef)), "decoder rejects non-object defaultExpr");
+	}
+
+	static function testWu02BeepMetadataRoundTrip():Void {
+		// Verify FloatRole variants and CapFlags.CAP_ASYNC constants remain intact
+		var roles:Array<FloatRole> = [FRNone, FRValue, FRAccumulator, FRBits, FRWire, FRNumericHelper, FRIntToFloat];
+		var ri = 0;
+		while (ri < roles.length) {
+			var rs = IrTypeUtil.floatRoleToString(roles[ri]);
+			assertTrue(IrTypeUtil.floatRoleFromString(rs) == roles[ri], "FloatRole round-trip: " + rs);
+			ri = ri + 1;
+		}
+		assertEqInt(CapFlags.CAP_ASYNC, 0x0020, "CapFlags.CAP_ASYNC remains 0x0020");
+
+		var namedRecTy = TAnon(901, [
+			{name: "x", ty: TInt(32), isOptional: false, isFinal: true, declOrder: 0, originTag: RONamed},
+			{name: "y", ty: TInt(32), isOptional: true, isFinal: false, declOrder: 1, originTag: ROProjection}
+		]);
+		var ownedArg:IrVar = {
+			id: 11,
+			name: "p",
+			ty: namedRecTy,
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMMove,
+			span: sp(10),
+			ownership: OKOwned,
+			nonEscapingMut: false
+		};
+		var inoutArg:IrVar = {
+			id: 12,
+			name: "acc",
+			ty: TFloat(FRAccumulator),
+			isMutable: true,
+			isInout: true,
+			isCaptured: false,
+			floatRole: FRAccumulator,
+			useMode: UMMutBorrow,
+			span: sp(11),
+			ownership: OKInout,
+			nonEscapingMut: true
+		};
+		var ff:IrFlowFrameDesc = {
+			stateCount: 2,
+			liveVarIdsByState: [[11], [11, 12]],
+			suspendSpanLines: [12, 15]
+		};
+		var ds:IrDeferStackDesc = {
+			entries: [
+				{id: 1, scopeDepth: 0, capturedVarIds: [11], span: sp(13)},
+				{id: 2, scopeDepth: 1, capturedVarIds: [11, 12], span: sp(14)}
+			]
+		};
+		var fnField:IrField = {
+			name: "step",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "p", ty: namedRecTy, isOptional: false}, {name: "acc", ty: TFloat(FRAccumulator), isOptional: false}], TInt(32)),
+			kind: IFKMethod({
+				args: [ownedArg, inoutArg],
+				retTy: TInt(32),
+				body: {kind: EConst(ICInt(0)), ty: TInt(32), span: sp(16), floatRole: FRNone, useMode: UMRead},
+				span: sp(10),
+				resultEscape: REValueResult,
+				flowFrame: ff,
+				deferStack: ds
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp(10)
+		};
+		var cls:IrClassDecl = {
+			typeId: 201,
+			fullName: "beep.Sample",
+			pack: ["beep"],
+			name: "Sample",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.CAP_ASYNC,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [fnField],
+			statics: [],
+			declOrder: 0,
+			span: sp(1),
+			containsCowContainer: true,
+			originTag: RONamed
+		};
+		var en:IrEnumDecl = {
+			typeId: 202,
+			fullName: "beep.State",
+			pack: ["beep"],
+			name: "State",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Ok", index: 0, args: [{
+					id: 21, name: "v", ty: TInt(32), isMutable: false, isInout: false, isCaptured: false,
+					floatRole: FRNone, useMode: UMRead, span: sp(20), ownership: OKShared
+				}], ty: TEnum("beep.State", []), declOrder: 0, span: sp(20)}
+			],
+			declOrder: 1,
+			span: sp(20),
+			containsCowContainer: true
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.Sample", fileIdx: 0, filePath: "beep/Sample.bp", imports: [], decls: [IDClass(cls), IDEnum(en)], dataTables: [], span: sp(1)}],
+			mainModule: "beep.Sample",
+			mainType: "beep.Sample",
+			ownership: OKOwned,
+			resultEscape: REValueResult,
+			nonEscapingMut: true,
+			containsCowContainer: true,
+			originTag: RONamed
+		};
+
+		assertTrue(!isErr(BirVerify.verifyProgram(prog)), "WU-02 valid program verifies");
+		var encoded = BirCodec.encodeProgram(prog);
+		assertTrue(encoded.indexOf("\"ownership\":\"owned\"") >= 0, "encoded header ownership");
+		assertTrue(encoded.indexOf("\"resultEscape\":\"valueResult\"") >= 0, "encoded resultEscape");
+		assertTrue(encoded.indexOf("\"containsCowContainer\":true") >= 0, "encoded containsCowContainer");
+		assertTrue(encoded.indexOf("\"flowFrame\"") >= 0, "encoded flowFrame");
+		assertTrue(encoded.indexOf("\"deferStack\"") >= 0, "encoded deferStack");
+
+		switch (BirCodec.decodeProgram(encoded)) {
+			case Err(msg):
+				assertTrue(false, "WU-02 decode failed: " + msg);
+			case Ok(dec):
+				assertTrue(!isErr(BirVerify.verifyProgram(dec)), "WU-02 decoded program verifies");
+				assertTrue(dec.ownership == OKOwned, "decoded header ownership");
+				assertTrue(dec.resultEscape == REValueResult, "decoded header resultEscape");
+				assertTrue(dec.nonEscapingMut == true, "decoded header nonEscapingMut");
+				assertTrue(dec.containsCowContainer == true, "decoded header containsCowContainer");
+				assertTrue(dec.originTag == RONamed, "decoded header originTag");
+				assertEqStr(BirCodec.encodeProgram(dec), encoded, "WU-02 round-trip idempotent");
+		}
+
+		// Negative: conflicting ownership with isInout=true
+		var badArg1:IrVar = {
+			id: 12, name: "acc", ty: TFloat(FRAccumulator), isMutable: true, isInout: true, isCaptured: false,
+			floatRole: FRAccumulator, useMode: UMMutBorrow, span: sp(11), ownership: OKBorrowed
+		};
+		var badProg1:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.Sample", fileIdx: 0, filePath: "beep/Sample.bp", imports: [], decls: [IDClass({
+				typeId: 201, fullName: "beep.Sample", pack: ["beep"], name: "Sample", meta: [],
+				metaFlags: DeclMetaFlags.NONE, reprRole: RRDataClass, capFlags: 0,
+				classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+				fields: [{
+					name: "bad", meta: [], isPublic: true, isStatic: false, isFinal: false,
+					isInline: false, isOverride: false, isExtern: false, ty: TVoid,
+					kind: IFKMethod({args: [badArg1], retTy: TVoid, body: null, span: sp(1)}),
+					init: null, declOrder: 0, span: sp(1)
+				}],
+				statics: [], declOrder: 0, span: sp(1)
+			})], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null
+		};
+		assertTrue(isErr(BirVerify.verifyProgram(badProg1)), "verify rejects isInout=true with OKBorrowed");
+
+		// Negative: conflicting ownership=OKInout with isInout=false
+		var badArg2:IrVar = {
+			id: 12, name: "acc", ty: TFloat(FRAccumulator), isMutable: true, isInout: false, isCaptured: false,
+			floatRole: FRAccumulator, useMode: UMMutBorrow, span: sp(11), ownership: OKInout
+		};
+		var badProg2:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.Sample", fileIdx: 0, filePath: "beep/Sample.bp", imports: [], decls: [IDClass({
+				typeId: 201, fullName: "beep.Sample", pack: ["beep"], name: "Sample", meta: [],
+				metaFlags: DeclMetaFlags.NONE, reprRole: RRDataClass, capFlags: 0,
+				classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+				fields: [{
+					name: "bad", meta: [], isPublic: true, isStatic: false, isFinal: false,
+					isInline: false, isOverride: false, isExtern: false, ty: TVoid,
+					kind: IFKMethod({args: [badArg2], retTy: TVoid, body: null, span: sp(1)}),
+					init: null, declOrder: 0, span: sp(1)
+				}],
+				statics: [], declOrder: 0, span: sp(1)
+			})], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null
+		};
+		assertTrue(isErr(BirVerify.verifyProgram(badProg2)), "verify rejects OKInout with isInout=false");
+
+		// Negative: missing declOrder on RONamed TAnon field
+		var badRecProg:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.Sample", fileIdx: 0, filePath: "beep/Sample.bp", imports: [], decls: [IDTypedef({
+				typeId: 301, fullName: "beep.BadRec", pack: ["beep"], name: "BadRec", meta: [],
+				metaFlags: DeclMetaFlags.NONE, typeParams: [],
+				target: TAnon(902, [{name: "f", ty: TInt(32), isOptional: false, isFinal: false, originTag: RONamed}]),
+				declOrder: 0, span: sp(1)
+			})], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null
+		};
+		assertTrue(isErr(BirVerify.verifyProgram(badRecProg)), "verify rejects missing declOrder on RONamed TAnon field");
+
+		// Negative: negative declOrder on ROProjection TAnon field
+		var badProjProg:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.Sample", fileIdx: 0, filePath: "beep/Sample.bp", imports: [], decls: [IDTypedef({
+				typeId: 302, fullName: "beep.BadProj", pack: ["beep"], name: "BadProj", meta: [],
+				metaFlags: DeclMetaFlags.NONE, typeParams: [],
+				target: TAnon(903, [{name: "f", ty: TInt(32), isOptional: false, isFinal: false, declOrder: -1, originTag: ROProjection}]),
+				declOrder: 0, span: sp(1)
+			})], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null
+		};
+		assertTrue(isErr(BirVerify.verifyProgram(badProjProg)), "verify rejects negative declOrder on ROProjection TAnon field");
+
+		// Negative: unknown ownership string rejected by decoder
+		var badOwnEnc = StringTools.replace(encoded, "\"ownership\":\"owned\"", "\"ownership\":\"invalid_mode\"");
+		assertTrue(isErr(BirCodec.decodeProgram(badOwnEnc)), "decoder rejects unknown ownership");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

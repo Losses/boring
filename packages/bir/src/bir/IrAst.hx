@@ -4,7 +4,10 @@ import bir.IrTypes.CastKind;
 import bir.IrTypes.FloatRole;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
+import bir.IrTypes.OwnershipKind;
+import bir.IrTypes.RecordOriginTag;
 import bir.IrTypes.ReprRole;
+import bir.IrTypes.ResultEscapeKind;
 import bir.IrTypes.UseMode;
 
 /**
@@ -105,7 +108,9 @@ typedef IrClassDecl = {
 	fields:Array<IrField>,
 	statics:Array<IrField>,
 	declOrder:Int,
-	span:IrSpan
+	span:IrSpan,
+	?containsCowContainer:Bool,
+	?originTag:RecordOriginTag
 }
 
 typedef IrEnumCtor = {
@@ -129,7 +134,8 @@ typedef IrEnumDecl = {
 	typeParams:Array<IrTypeParamInfo>,
 	ctors:Array<IrEnumCtor>,
 	declOrder:Int,
-	span:IrSpan
+	span:IrSpan,
+	?containsCowContainer:Bool
 }
 
 typedef IrAbstractDecl = {
@@ -187,6 +193,32 @@ typedef IrField = {
 }
 
 /**
+ * Lexical LIFO defer entry lowering descriptor attached to lowered functions.
+ */
+typedef IrDeferEntryDesc = {
+	id:Int,
+	scopeDepth:Int,
+	capturedVarIds:Array<Int>,
+	span:IrSpan
+}
+
+/**
+ * Defer unwind stack descriptor attached to lowered functions.
+ */
+typedef IrDeferStackDesc = {
+	entries:Array<IrDeferEntryDesc>
+}
+
+/**
+ * Suspend-point frame liveness descriptor attached to lowered flow functions.
+ */
+typedef IrFlowFrameDesc = {
+	stateCount:Int,
+	liveVarIdsByState:Array<Array<Int>>,
+	suspendSpanLines:Array<Int>
+}
+
+/**
  * Local variable or parameter with unique monotonic id and semantic roles.
  */
 typedef IrVar = {
@@ -200,14 +232,19 @@ typedef IrVar = {
 	useMode:UseMode,
 	span:IrSpan,
 	?isOptional:Bool,
-	?defaultExpr:Null<IrExpr>
+	?defaultExpr:Null<IrExpr>,
+	?ownership:OwnershipKind,
+	?nonEscapingMut:Bool
 }
 
 typedef IrFunc = {
 	args:Array<IrVar>,
 	retTy:IrType,
 	body:Null<IrExpr>,
-	span:IrSpan
+	span:IrSpan,
+	?resultEscape:ResultEscapeKind,
+	?flowFrame:IrFlowFrameDesc,
+	?deferStack:IrDeferStackDesc
 }
 
 /**

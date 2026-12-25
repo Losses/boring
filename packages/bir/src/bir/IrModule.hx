@@ -7,6 +7,10 @@ import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrTypeDecl;
 
+import bir.IrTypes.OwnershipKind;
+import bir.IrTypes.RecordOriginTag;
+import bir.IrTypes.ResultEscapeKind;
+
 /**
  * Value kinds stored in the .bir DATA section (static tables such as
  * DataTables and GraphemeData).
@@ -51,7 +55,12 @@ typedef IrProgram = {
 	formatVersion:Int,
 	modules:Array<IrModule>,
 	mainModule:Null<String>,
-	mainType:Null<String>
+	mainType:Null<String>,
+	?ownership:OwnershipKind,
+	?resultEscape:ResultEscapeKind,
+	?nonEscapingMut:Bool,
+	?containsCowContainer:Bool,
+	?originTag:RecordOriginTag
 }
 
 /**

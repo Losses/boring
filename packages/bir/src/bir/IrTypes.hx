@@ -45,6 +45,33 @@ enum UseMode {
 }
 
 /**
+ * Explicit ownership mode for Beep values, parameters, and locals.
+ */
+enum OwnershipKind {
+	OKOwned;
+	OKBorrowed;
+	OKShared;
+	OKNonEscapingView;
+	OKInout;
+}
+
+/**
+ * Result escape channel classification for Beep functions and programs.
+ */
+enum ResultEscapeKind {
+	REValueResult;
+}
+
+/**
+ * Origin tag distinguishing named records, projections, and anonymous records.
+ */
+enum RecordOriginTag {
+	ROAnonymous;
+	RONamed;
+	ROProjection;
+}
+
+/**
  * Precomputed cast classification replacing Context.unify checks in backends.
  */
 enum CastKind {
@@ -107,7 +134,9 @@ typedef IrAnonField = {
 	name:String,
 	ty:IrType,
 	isOptional:Bool,
-	isFinal:Bool
+	isFinal:Bool,
+	?declOrder:Int,
+	?originTag:RecordOriginTag
 }
 
 /**
@@ -226,6 +255,57 @@ class IrTypeUtil {
 			case "borrow": UMBorrow;
 			case "mut_borrow": UMMutBorrow;
 			case "clone": UMClone;
+			case _: null;
+		};
+	}
+
+	public static function ownershipToString(mode:OwnershipKind):String {
+		return switch (mode) {
+			case OKOwned: "owned";
+			case OKBorrowed: "borrowed";
+			case OKShared: "shared";
+			case OKNonEscapingView: "nonEscapingView";
+			case OKInout: "inout";
+		};
+	}
+
+	public static function ownershipFromString(s:String):Null<OwnershipKind> {
+		return switch (s) {
+			case "owned": OKOwned;
+			case "borrowed": OKBorrowed;
+			case "shared": OKShared;
+			case "nonEscapingView": OKNonEscapingView;
+			case "inout": OKInout;
+			case _: null;
+		};
+	}
+
+	public static function resultEscapeToString(kind:ResultEscapeKind):String {
+		return switch (kind) {
+			case REValueResult: "valueResult";
+		};
+	}
+
+	public static function resultEscapeFromString(s:String):Null<ResultEscapeKind> {
+		return switch (s) {
+			case "valueResult": REValueResult;
+			case _: null;
+		};
+	}
+
+	public static function recordOriginTagToString(tag:RecordOriginTag):String {
+		return switch (tag) {
+			case ROAnonymous: "anonymous";
+			case RONamed: "named";
+			case ROProjection: "projection";
+		};
+	}
+
+	public static function recordOriginTagFromString(s:String):Null<RecordOriginTag> {
+		return switch (s) {
+			case "anonymous": ROAnonymous;
+			case "named": RONamed;
+			case "projection": ROProjection;
 			case _: null;
 		};
 	}
