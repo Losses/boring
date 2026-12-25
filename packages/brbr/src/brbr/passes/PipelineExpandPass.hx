@@ -447,10 +447,11 @@ class PipelineExpandPass {
 			TBool,
 			span
 		);
+		var sortIdx = freshVar("_pipe_i", TInt(32), false, span);
 		var sortBody = mkBlock([
-			mkVarDecl(curItem, mkArrayRead(mkLocal(out, span), mkLocal(idx, span), elemTy, span), span),
+			mkVarDecl(curItem, mkArrayRead(mkLocal(out, span), mkLocal(sortIdx, span), elemTy, span), span),
 			mkVarDecl(curKey, substituteLocal(body, p.id, mkLocal(curItem, span)), span),
-			mkVarDecl(jdx, mkExpr(EBinOp(BOSub, mkLocal(idx, span), mkInt(1, span)), TInt(32), span), span),
+			mkVarDecl(jdx, mkExpr(EBinOp(BOSub, mkLocal(sortIdx, span), mkInt(1, span)), TInt(32), span), span),
 			mkExpr(EWhile(whileCond, shiftBody, false), TVoid, span),
 			mkAssign(
 				mkArrayRead(mkLocal(out, span), mkExpr(EBinOp(BOAdd, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), elemTy, span),
@@ -458,7 +459,7 @@ class PipelineExpandPass {
 				span
 			)
 		], TVoid, span);
-		var sortLoop = mkRangeFor(idx, mkInt(1, span), mkField(mkLocal(out, span), "length", TInt(32), span), sortBody, span);
+		var sortLoop = mkRangeFor(sortIdx, mkInt(1, span), mkField(mkLocal(out, span), "length", TInt(32), span), sortBody, span);
 		return mkBlock([
 			mkVarDecl(src, arr, span),
 			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
