@@ -371,6 +371,12 @@ impl Process {
         std::process::exit(code);
     }
 
+    pub fn args() -> Vec<UString> {
+        let mut raw = std::env::args();
+        raw.next();
+        raw.map(|argument| UString::from(argument.as_str())).collect()
+    }
+
     pub fn cwd() -> UString {
         let path = std::env::current_dir().unwrap_or_else(|error| panic!("{}", error));
         UString::from(path.to_string_lossy().as_ref())
@@ -391,6 +397,29 @@ impl Process {
             stdout: UString::from(String::from_utf8_lossy(&output.stdout).as_ref()),
             stderr: UString::from(String::from_utf8_lossy(&output.stderr).as_ref()),
         }
+    }
+}
+';
+
+    public static final PROCESS_LITE_SOURCE = '
+pub struct Process;
+
+use crate::runtime::u_string::UString;
+
+impl Process {
+    pub fn exit(code: i32) -> ! {
+        std::process::exit(code);
+    }
+
+    pub fn args() -> Vec<UString> {
+        let mut raw = std::env::args();
+        raw.next();
+        raw.map(|argument| UString::from(argument.as_str())).collect()
+    }
+
+    pub fn cwd() -> UString {
+        let path = std::env::current_dir().unwrap_or_else(|error| panic!("{}", error));
+        UString::from(path.to_string_lossy().as_ref())
     }
 }
 ';

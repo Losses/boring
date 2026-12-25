@@ -18,6 +18,7 @@ private typedef ParamSig = {
  */
 class RustCallNormalizePass {
 	public static var threadLocalStatics:Map<String, Bool> = new Map();
+	public static var lazyLockStatics:Map<String, Bool> = new Map();
 	static var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var structFields:Map<String, Map<String, TType<RustTyExt>>> = new Map();
@@ -32,6 +33,7 @@ class RustCallNormalizePass {
 		var staticSigs = new Map<String, Array<ParamSig>>();
 		var methodSigs = new Map<String, Array<ParamSig>>();
 		threadLocalStatics = new Map();
+		lazyLockStatics = new Map();
 		staticLazyConsts = new Map();
 		staticMutexConsts = new Map();
 		structFields = new Map();
@@ -46,6 +48,8 @@ class RustCallNormalizePass {
 			var e = staticLazyConsts.get(k);
 			if (isTypeNonSend(e.ty, nonSendStructs)) {
 				threadLocalStatics.set(e.name, true);
+			} else {
+				lazyLockStatics.set(e.name, true);
 			}
 		}
 		for (k in staticMutexConsts.keys()) {
@@ -519,9 +523,15 @@ class RustCallNormalizePass {
 							for (op in orParts) {
 								var gn = extractOptionGuardIdent(op, "is_none");
 								if (gn != null) {
-									var initExpr = CoreAst.mkExpr(EIdent(gn), null, sp);
-									out.push(SExt(RSLetElse(PEnum("Option", "Some", [PBind(gn, false)]), initExpr, rTb)));
-									markNarrowed(gn);
+									var isOpt = !localTypes.exists(gn) || switch (unwrapRefType(localTypes.get(gn)).inner) {
+										case TTyNullable(_): true;
+										case _: false;
+									};
+									if (isOpt) {
+										var initExpr = CoreAst.mkExpr(EIdent(gn), null, sp);
+										out.push(SExt(RSLetElse(PEnum("Option", "Some", [PBind(gn, false)]), initExpr, rTb)));
+										markNarrowed(gn);
+									}
 								} else {
 									out.push(rewriteStmt(SIf(op, tb, null, sp), staticSigs, methodSigs));
 								}

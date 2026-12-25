@@ -464,11 +464,11 @@ class RustCloneElidePass {
 			case EQualifiedIdent(_, _):
 				{expr: e, live: setCopy(liveAfter)};
 			case EField(recv, name):
-				var r = transformExpr(recv, liveAfter, ownedScope);
+				var r = transformExpr(unwrapReceiverClone(recv), liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EField(r.expr, name), e.ty, e.span), live: r.live};
 			case EIndex(recv, index):
 				var ir = transformExpr(index, liveAfter, ownedScope);
-				var rr = transformExpr(recv, ir.live, ownedScope);
+				var rr = transformExpr(unwrapReceiverClone(recv), ir.live, ownedScope);
 				{expr: CoreAst.mkExpr(EIndex(rr.expr, ir.expr), e.ty, e.span), live: rr.live};
 			case ECall(target, args):
 				switch (target) {
@@ -717,11 +717,33 @@ class RustCloneElidePass {
 			case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
 				{target: target, live: setCopy(liveAfter)};
 			case TCTMethod(recv, name):
-				var r = transformExpr(recv, liveAfter, ownedScope);
+				var effRecv = isBorrowOnlyMethod(name) ? unwrapReceiverClone(recv) : recv;
+				var r = transformExpr(effRecv, liveAfter, ownedScope);
 				{target: TCTMethod(r.expr, name), live: r.live};
 			case TCTClosure(callee):
 				var r = transformExpr(callee, liveAfter, ownedScope);
 				{target: TCTClosure(r.expr), live: r.live};
+		};
+	}
+
+	static function isBorrowOnlyMethod(name:String):Bool {
+		return switch (name) {
+			case "len" | "is_empty" | "is_some" | "is_none" | "iter" | "get" | "first" | "last"
+				| "contains" | "contains_key" | "binary_search"
+				| "starts_with" | "ends_with"
+				| "as_slice" | "as_str" | "as_bytes" | "chars" | "bytes": true;
+			case _: false;
+		};
+	}
+
+	static function unwrapReceiverClone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case EIdent(_) | EField(_, _) | EIndex(_, _): unwrapReceiverClone(inner);
+					case _: e;
+				}
+			case _: e;
 		};
 	}
 

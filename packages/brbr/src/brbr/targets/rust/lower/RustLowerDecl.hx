@@ -945,6 +945,7 @@ class RustLowerDecl {
 		if (func.body != null) {
 			partitionCtorBody(func.body, hoistedFields, extraStmts);
 		}
+		var deferredSelfFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ty:TType<RustTyExt>, span:IrSpan}> = [];
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var cf = cls.fields[fi];
@@ -967,13 +968,19 @@ class RustLowerDecl {
 							: (cf.init != null
 								? ctx.lowerExpr(cf.init)
 								: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(cf.ty), cf.span));
-						initFields.push({name: snakeName, value: valExpr});
+						if (exprMentionsIdent(valExpr, "self")) {
+							var fieldTy = ctx.lowerType(cf.ty);
+							deferredSelfFields.push({name: snakeName, value: valExpr, ty: fieldTy, span: cf.span});
+							initFields.push({name: snakeName, value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span)});
+						} else {
+							initFields.push({name: snakeName, value: valExpr});
+						}
 					case IFKMethod(_):
 				}
 			}
 			fi = fi + 1;
 		}
-		if (extraStmts.length == 0) {
+		if (extraStmts.length == 0 && deferredSelfFields.length == 0) {
 			bodyStmts.push(SReturn(
 				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
 				func.span
@@ -981,6 +988,15 @@ class RustLowerDecl {
 		} else {
 			var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 			var postStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (df in deferredSelfFields) {
+				var assignStmt = SAssign(
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), selfTy, df.span), df.name), df.ty, df.span),
+					null,
+					df.value,
+					df.span
+				);
+				postStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
+			}
 			for (es in extraStmts) {
 				var lowered = ctx.lowerStmts(es);
 				for (st in lowered) {
@@ -1124,6 +1140,16 @@ class RustLowerDecl {
 			case EExt(REClone(inner)): exprMentionsIdent(inner, name);
 			case EExt(RERef(_, inner)): exprMentionsIdent(inner, name);
 			case EExt(REDeref(inner)): exprMentionsIdent(inner, name);
+			case EExt(REIfExpr(cond, thenExpr, elseExpr)):
+				exprMentionsIdent(cond, name) || exprMentionsIdent(thenExpr, name) || exprMentionsIdent(elseExpr, name);
+			case EExt(REMatchArm(subject, arms)):
+				if (exprMentionsIdent(subject, name)) return true;
+				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
+				false;
+			case EExt(REStructEnumMatch(subject, arms)):
+				if (exprMentionsIdent(subject, name)) return true;
+				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
+				false;
 			case EExt(REStructLit(_, fields, _)):
 				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
 				false;

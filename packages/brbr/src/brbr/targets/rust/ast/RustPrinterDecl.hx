@@ -13,6 +13,8 @@ class RustPrinterDecl {
 	public static function resetPartialEqTypes():Void {
 		partialEqTypes = new Map();
 		partialEqTypesInitialized = false;
+		RustPrinterExpr.structFieldTypes = new Map();
+		RustPrinterExpr.enumBoxedFields = new Map();
 	}
 
 	public static function isPartialEqType(name:String):Bool {
@@ -38,13 +40,19 @@ class RustPrinterDecl {
 		candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
 		switch (d) {
+			case DClass(sdecl):
+				recordStructFieldTypes(sdecl);
+			case DEnum(edecl):
+				recordEnumBoxedFields(edecl);
 			case DExt(RDAttr(RADerive(derives), DClass(sdecl))):
+				recordStructFieldTypes(sdecl);
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
 				} else if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
 					candidates.push(sdecl);
 				}
 			case DExt(RDAttr(RADerive(derives), DEnum(edecl))):
+				recordEnumBoxedFields(edecl);
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(edecl.name, true);
 				}
@@ -52,9 +60,40 @@ class RustPrinterDecl {
 		}
 	}
 
+	static function recordStructFieldTypes(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		var fm = new Map<String, TType<RustTyExt>>();
+		for (fld in sdecl.fields) {
+			fm.set(RustImports.escapeFieldName(fld.name), fld.ty);
+			fm.set(fld.name, fld.ty);
+		}
+		RustPrinterExpr.structFieldTypes.set(sdecl.name, fm);
+	}
+
+	static function recordEnumBoxedFields(edecl:TEnumDecl<RustTyExt>):Void {
+		for (v in edecl.variants) {
+			var bm:Null<Map<String, Bool>> = null;
+			for (fld in v.fields) {
+				var isBox = switch (fld.ty) {
+					case TTyExt(RTBox(_)): true;
+					case _: false;
+				};
+				if (isBox) {
+					if (bm == null) bm = new Map<String, Bool>();
+					bm.set(fld.name, true);
+					bm.set(RustImports.escapeFieldName(fld.name), true);
+				}
+			}
+			if (bm != null) {
+				RustPrinterExpr.enumBoxedFields.set(edecl.name + "::" + v.name, bm);
+			}
+		}
+	}
+
 	public static function computePartialEqTypes(
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
+		RustPrinterExpr.structFieldTypes = new Map();
+		RustPrinterExpr.enumBoxedFields = new Map();
 		var eqSet = new Map<String, Bool>();
 		var candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (f in files) {
@@ -338,8 +377,22 @@ class RustPrinterDecl {
 		if (body == null) {
 			w.writeln(sig + ";");
 		} else {
+			var prevBorrowed = RustPrinterExpr.borrowedImmutParams;
+			var prevCharCodes = RustPrinterExpr.i32CharCodeLocals;
+			var nextBorrowed = new Map<String, Bool>();
+			for (p in fn.params) {
+				switch (p.ty) {
+					case TTyExt(RTRef(false, _, _)) if (!p.isMutable):
+						nextBorrowed.set(p.name, true);
+					case _:
+				}
+			}
+			RustPrinterExpr.borrowedImmutParams = nextBorrowed;
+			RustPrinterExpr.i32CharCodeLocals = new Map<String, Bool>();
 			w.write(sig + " ");
 			RustPrinterStmt.printBlock(w, body);
+			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
+			RustPrinterExpr.i32CharCodeLocals = prevCharCodes;
 			w.newline();
 		}
 	}

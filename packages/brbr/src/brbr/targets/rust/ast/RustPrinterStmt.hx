@@ -6,6 +6,7 @@ import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterStmt {
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		var savedBorrowed:Array<String> = [];
 		var i = 0;
 		while (i < stmts.length) {
 			var stmt = stmts[i];
@@ -13,11 +14,20 @@ class RustPrinterStmt {
 				case SLocal(name, ty, mut, init, span) if (init != null):
 					var clonedInit = cloneReusedStringArgsInInit(init, stmts, i + 1);
 					printStmt(w, SLocal(name, ty, mut, clonedInit, span));
+					var s = RustPrinterExpr.shadowBorrowedParams([name]);
+					for (n in s) savedBorrowed.push(n);
+				case SExt(RSLetElse(pattern, _, _)):
+					printStmt(w, stmt);
+					var binds:Array<String> = [];
+					RustPrinterExpr.collectPatternBindings(pattern, binds);
+					var s = RustPrinterExpr.shadowBorrowedParams(binds);
+					for (n in s) savedBorrowed.push(n);
 				case _:
 					printStmt(w, stmt);
 			}
 			i = i + 1;
 		}
+		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 	}
 
 	static function cloneReusedStringArgsInInit(
@@ -108,6 +118,7 @@ class RustPrinterStmt {
 				};
 				var isCharCodeAt = init != null && switch (init.kind) {
 					case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _)): true;
+					case EIdent(rhsId): RustPrinterExpr.i32CharCodeLocals.exists(rhsId);
 					case _: false;
 				};
 				var effectiveTy = if (isCharCodeAt && ty != null) {
@@ -115,10 +126,30 @@ class RustPrinterStmt {
 						case TTyNullable(inner): inner;
 						case _: ty;
 					}
+				} else if (ty != null && init != null && switch (ty) { case TTyScalar(TSUnit | TSVoid): true; case _: false; }) {
+					var initIsUnit = init.ty == null || switch (init.ty) { case TTyScalar(TSUnit | TSVoid): true; case _: false; };
+					var initLooksNonUnit = switch (init.kind) {
+						case EExt(REStructLit(_, _, _)): true;
+						case _: !initIsUnit;
+					};
+					initLooksNonUnit ? null : ty;
 				} else {
 					ty;
 				};
-				var initStr = init == null ? "" : " = " + RustPrinterExpr.printRootExpr(init);
+				if (isCharCodeAt) {
+					RustPrinterExpr.i32CharCodeLocals.set(name, true);
+				} else {
+					RustPrinterExpr.i32CharCodeLocals.remove(name);
+				}
+				var effectiveInit = init;
+				if (init != null && effectiveTy != null) {
+					switch ([effectiveTy, init.kind]) {
+						case [TTyNamed(_, targetName, _), EExt(REStructLit(litName, fields, spread))] if (StringTools.startsWith(litName, "AnonStruct_") && targetName != "" && targetName != litName):
+							effectiveInit = CoreAst.mkExpr(EExt(REStructLit(targetName, fields, spread)), effectiveTy, init.span);
+						case _:
+					}
+				}
+				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(effectiveInit);
 				if (init != null) {
 					switch (init.kind) {
 						case EExt(RERcRefCellNew(closureExpr)):
@@ -157,7 +188,11 @@ class RustPrinterStmt {
 				if (isI32Local && init != null && (StringTools.endsWith(initStr, ".floor()") || StringTools.endsWith(initStr, ".ceil()") || StringTools.endsWith(initStr, ".round()"))) {
 					initStr = " = (" + initStr.substr(3) + ") as i32";
 				}
-				var tyStr = effectiveTy == null ? "" : ": " + RustPrinterType.printType(effectiveTy);
+				var tyStr = if (effectiveTy == null || (init != null && !isInitNone && StringTools.startsWith(name, "_boring_subj_") && StringTools.startsWith(initStr, " = crate::runtime::"))) {
+					"";
+				} else {
+					": " + RustPrinterType.printType(effectiveTy);
+				};
 				w.writeln(kw + name + tyStr + initStr + ";");
 
 			case SAssign(target, op, value, _span):
@@ -176,20 +211,73 @@ class RustPrinterStmt {
 				}
 				var hoistedIdx = false;
 				switch (target.kind) {
-					case EIndex(recv, _):
-						switch (recv.kind) {
-							case EIdent(arrName):
-								var brk = lhsStr.indexOf("[");
-								var endBrk = lhsStr.lastIndexOf("]");
-								if (brk > 0 && endBrk > brk) {
-									var idxPart = lhsStr.substring(brk + 1, endBrk);
-									if (idxPart.indexOf(arrName + ".len()") >= 0) {
-										w.writeln("let __assign_idx = " + idxPart + ";");
-										w.writeln(lhsStr.substring(0, brk) + "[__assign_idx] " + opStr + " " + valStr + ";");
-										hoistedIdx = true;
+					case EIndex(recv, idx):
+						var elemTy = vecElementType(recv.ty);
+						if (op == null && elemTy != null) {
+							var recvStr = RustPrinterExpr.printLValueExpr(recv);
+							var idxStr = RustPrinterExpr.printRootExpr(idx);
+							var isNullableElem = switch (elemTy) {
+								case TTyNullable(_): true;
+								case _: target.ty != null && switch (target.ty) {
+									case TTyNullable(_): true;
+									case _: false;
+								};
+							};
+							w.writeln("{");
+							w.indent();
+							w.writeln("let __assign_idx = " + idxStr + ";");
+							w.writeln("let __assign_val = " + valStr + ";");
+							if (isNullableElem) {
+								w.writeln("if __assign_idx >= " + recvStr + ".len() {");
+								w.indent();
+								w.writeln(recvStr + ".resize_with(__assign_idx, || None);");
+								w.writeln(recvStr + ".push(__assign_val);");
+								w.dedent();
+								w.writeln("} else {");
+								w.indent();
+								w.writeln(recvStr + "[__assign_idx] = __assign_val;");
+								w.dedent();
+								w.writeln("}");
+							} else if (isKnownDefaultType(elemTy)) {
+								w.writeln("if __assign_idx >= " + recvStr + ".len() {");
+								w.indent();
+								w.writeln(recvStr + ".resize_with(__assign_idx, Default::default);");
+								w.writeln(recvStr + ".push(__assign_val);");
+								w.dedent();
+								w.writeln("} else {");
+								w.indent();
+								w.writeln(recvStr + "[__assign_idx] = __assign_val;");
+								w.dedent();
+								w.writeln("}");
+							} else {
+								w.writeln("if __assign_idx == " + recvStr + ".len() {");
+								w.indent();
+								w.writeln(recvStr + ".push(__assign_val);");
+								w.dedent();
+								w.writeln("} else {");
+								w.indent();
+								w.writeln(recvStr + "[__assign_idx] = __assign_val;");
+								w.dedent();
+								w.writeln("}");
+							}
+							w.dedent();
+							w.writeln("}");
+							hoistedIdx = true;
+						} else {
+							switch (recv.kind) {
+								case EIdent(arrName):
+									var brk = lhsStr.indexOf("[");
+									var endBrk = lhsStr.lastIndexOf("]");
+									if (brk > 0 && endBrk > brk) {
+										var idxPart = lhsStr.substring(brk + 1, endBrk);
+										if (idxPart.indexOf(arrName + ".len()") >= 0) {
+											w.writeln("let __assign_idx = " + idxPart + ";");
+											w.writeln(lhsStr.substring(0, brk) + "[__assign_idx] " + opStr + " " + valStr + ";");
+											hoistedIdx = true;
+										}
 									}
-								}
-							case _:
+								case _:
+							}
 						}
 					case _:
 				}
@@ -210,7 +298,12 @@ class RustPrinterStmt {
 					case _:
 				}
 				if (!handledSort) {
-					w.writeln(RustPrinterExpr.printRootExpr(expr) + ";");
+					var exprStr = RustPrinterExpr.printRootExpr(expr);
+					if (exprStr == "None") {
+						w.writeln("();");
+					} else {
+						w.writeln(exprStr + ";");
+					}
 				}
 
 			case SIf(cond, thenBranch, elseBranch, _span):
@@ -275,12 +368,37 @@ class RustPrinterStmt {
 				w.newline();
 
 			case SSwitch(subject, arms, defaultArm, _span):
+				var ccSubjName:Null<String> = switch (subject.kind) {
+					case EIdent(id) if (RustPrinterExpr.i32CharCodeLocals.exists(id)): id;
+					case EExt(REClone({kind: EIdent(id)})) if (RustPrinterExpr.i32CharCodeLocals.exists(id)): id;
+					case _: null;
+				};
+				if (ccSubjName != null && arms.length == 1 && defaultArm == null) {
+					switch (arms[0].pattern) {
+						case PEnum("Option", "Some", [PBind(b, _)]):
+							w.write("if " + ccSubjName + " >= 0 ");
+							var bindStmt = SLocal(RustImports.escapeFieldName(b), TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(EIdent(ccSubjName), TTyScalar(TSInt32), _span), _span);
+							var armBody = b == ccSubjName ? arms[0].body : [bindStmt].concat(arms[0].body);
+							printBlock(w, armBody);
+							w.newline();
+							return;
+						case _:
+					}
+				}
 				w.writeln("match " + RustPrinterExpr.printCondExpr(subject) + " {");
 				w.indent();
 				for (arm in arms) {
+					var binds:Array<String> = [];
+					RustPrinterExpr.collectPatternBindings(arm.pattern, binds);
+					var optBinds:Array<String> = [];
+					RustPrinterExpr.collectNarrowedOptionBindings(arm.pattern, optBinds);
+					var saved = RustPrinterExpr.shadowBorrowedParams(binds);
+					var addedOpt = RustPrinterExpr.pushNarrowedOptions(optBinds);
 					var guardStr = arm.guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(arm.guard);
 					w.write(RustPrinterExpr.printPattern(arm.pattern) + guardStr + " => ");
 					printBlock(w, arm.body);
+					RustPrinterExpr.popNarrowedOptions(addedOpt);
+					RustPrinterExpr.restoreBorrowedParams(saved);
 					w.newline();
 				}
 				if (defaultArm != null) {
@@ -382,13 +500,17 @@ class RustPrinterStmt {
 				w.writeln(";");
 
 			case RSMatchArmBlock(pattern, guard, body):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pattern, binds);
+				var saved = RustPrinterExpr.shadowBorrowedParams(binds);
 				var guardStr = guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(guard);
 				w.write(RustPrinterExpr.printPattern(pattern) + guardStr + " => ");
 				printBlock(w, body);
+				RustPrinterExpr.restoreBorrowedParams(saved);
 				w.newline();
 
 			case RSMutAssign(target, value):
-				w.writeln(RustPrinterExpr.printRootExpr(target) + " = " + RustPrinterExpr.printRootExpr(value) + ";");
+				w.writeln(RustPrinterExpr.printLValueExpr(target) + " = " + RustPrinterExpr.printRootExpr(value) + ";");
 
 			case RSLoop(body):
 				w.write("loop ");
@@ -559,5 +681,33 @@ class RustPrinterStmt {
 				collectIndexedIdentsInExpr(inner, locals, out);
 			case _:
 		}
+	}
+
+	static function vecElementType(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, inner)): vecElementType(inner);
+			case TTyArray(elem, _): elem;
+			case TTyNamed(_, "Vec", [elem]): elem;
+			case _: null;
+		};
+	}
+
+	static function isKnownDefaultType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(_): true;
+			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSBytes): true;
+			case TTyFloat(_, _): true;
+			case TTyArray(_, _): true;
+			case TTyNamed(_, name, _):
+				switch (name) {
+					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+						| "f32" | "f64" | "bool" | "char" | "String" | "Vec" | "TiqianFloat": true;
+					case _: false;
+				}
+			case _: false;
+		};
 	}
 }

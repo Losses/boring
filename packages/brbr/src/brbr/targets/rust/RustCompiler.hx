@@ -244,7 +244,8 @@ class RustCompiler {
 			fi = fi + 1;
 		}
 
-		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink);
+		var hasStdProcess = modPaths.indexOf("std/process") >= 0;
+		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess);
 
 		var hasAnyMain = mainCandidates.length > 0;
 		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx);
@@ -303,10 +304,10 @@ class RustCompiler {
 			libLines.push("    pub fn array_index_of<T: PartialEq>(a: &[T], x: T) -> i32 { a.iter().position(|it| *it == x).map(|i| i as i32).unwrap_or(-1) }");
 			libLines.push("    pub fn array_concat<T: Clone>(a: impl AsRef<[T]>, b: impl AsRef<[T]>) -> Vec<T> { let mut out = a.as_ref().to_vec(); out.extend_from_slice(b.as_ref()); out }");
 			libLines.push("    pub fn array_splice<T>(a: &mut Vec<T>, pos: i32, len: i32) -> Vec<T> { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; let k = if len < 0 { 0 } else { len.min(l - p as i32) } as usize; a.drain(p..(p + k)).collect() }");
-			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { if i < 0 { String::new() } else { s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() } }");
-			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { -1 } else { s.chars().nth(i as usize).map(|c| c as i32).unwrap_or(-1) } }");
+			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { if i < 0 { return String::new(); } if s.is_ascii() { return s.as_bytes().get(i as usize).map(|&b| (b as char).to_string()).unwrap_or_default(); } s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() }");
+			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { return -1; } if s.is_ascii() { return s.as_bytes().get(i as usize).map(|&b| b as i32).unwrap_or(-1); } s.chars().nth(i as usize).map(|c| c as i32).unwrap_or(-1) }");
 			libLines.push("    pub fn str_from_char_code(code: i32) -> String { char::from_u32(code.max(0) as u32).map(|c| c.to_string()).unwrap_or_default() }");
-			libLines.push("    pub fn str_substring(s: &str, a: i32, b: i32) -> String { let s1 = a.max(0) as usize; let e1 = b.max(s1 as i32) as usize; s.chars().skip(s1).take(e1 - s1).collect() }");
+			libLines.push("    pub fn str_substring(s: &str, a: i32, b: i32) -> String { let s1 = a.max(0) as usize; let e1 = b.max(s1 as i32) as usize; if s.is_ascii() { let e = e1.min(s.len()); return if s1 >= e { String::new() } else { s[s1..e].to_string() }; } s.chars().skip(s1).take(e1 - s1).collect() }");
 			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { s.rfind(sub).map(|i| i as i32).unwrap_or(-1) }");
 			libLines.push("    pub fn string_tools_hex(n: i32, digits: i32) -> String { format!(\"{:0width$X}\", n as u32, width = digits.max(0) as usize) }");
 			libLines.push("    pub fn string_tools_starts_with(s: &str, start: &str) -> bool { s.starts_with(start) }");
@@ -315,7 +316,7 @@ class RustCompiler {
 			libLines.push("    pub fn string_tools_ltrim(s: &str) -> String { s.trim_start().to_string() }");
 			libLines.push("    pub fn string_tools_trim(s: &str) -> String { s.trim().to_string() }");
 			libLines.push("    pub fn string_tools_replace(s: &str, sub: &str, by: &str) -> String { s.replace(sub, by) }");
-			libLines.push("    pub fn string_tools_is_space(s: &str, pos: i32) -> bool { if pos < 0 { false } else { s.chars().nth(pos as usize).map(|c| c.is_whitespace()).unwrap_or(false) } }");
+			libLines.push("    pub fn string_tools_is_space(s: &str, pos: i32) -> bool { if pos < 0 { return false; } if s.is_ascii() { return s.as_bytes().get(pos as usize).map(|&b| (b as char).is_whitespace()).unwrap_or(false); } s.chars().nth(pos as usize).map(|c| c.is_whitespace()).unwrap_or(false) }");
 			libLines.push("    pub struct Test;");
 			libLines.push("    impl Test {");
 			libLines.push("        pub fn equals<T: PartialEq>(expected: T, actual: T) { assert!(actual == expected, \"values not equal\"); }");
@@ -459,7 +460,7 @@ class RustCompiler {
 		}
 	}
 
-	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink):Array<String> {
+	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink, hasStdProcess:Bool = true):Array<String> {
 		var emitted:Array<String> = [];
 		if (shimsUsed.length == 0) {
 			return emitted;
@@ -503,7 +504,7 @@ class RustCompiler {
 					addUnique(emitted, "e_reg");
 				case "std.Process":
 					writeUStringShim(sink, emitted);
-					sink.write("src/runtime/process.rs", wrapShim(RustRuntime.PROCESS_SOURCE));
+					sink.write("src/runtime/process.rs", wrapShim(hasStdProcess ? RustRuntime.PROCESS_SOURCE : RustRuntime.PROCESS_LITE_SOURCE));
 					addUnique(emitted, "process");
 				case "std.UStringRT" | "runtime.UString":
 					writeUStringShim(sink, emitted);

@@ -56,6 +56,138 @@ class RustAutoClonePass {
 		};
 	}
 
+	static function isCopyFieldAccessOf(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case EField(recv, _): isCopyFieldAccessOf(recv, name);
+			case _: false;
+		};
+	}
+
+	static function exprOnlyReadsIdentCopyFields(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n != name;
+			case EField(_, _):
+				if (isCopyFieldAccessOf(e, name)) {
+					isCopyOrRefType(e.ty);
+				} else {
+					true;
+				}
+			case EBinary(_, l, r): exprOnlyReadsIdentCopyFields(l, name) && exprOnlyReadsIdentCopyFields(r, name);
+			case EUnary(_, inner) | ECast(inner, _, _): exprOnlyReadsIdentCopyFields(inner, name);
+			case ECond(c, t, f):
+				exprOnlyReadsIdentCopyFields(c, name)
+				&& exprOnlyReadsIdentCopyFields(t, name)
+				&& exprOnlyReadsIdentCopyFields(f, name);
+			case EExt(REIfExpr(c, t, f)):
+				exprOnlyReadsIdentCopyFields(c, name)
+				&& exprOnlyReadsIdentCopyFields(t, name)
+				&& exprOnlyReadsIdentCopyFields(f, name);
+			case EBlockExpr(stmts, tail):
+				stmts.length == 0 && tail != null && exprOnlyReadsIdentCopyFields(tail, name);
+			case _: !exprUsesIdentAsNonCopy(e, name);
+		};
+	}
+
+	static function collectPatBindNames(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+		switch (p) {
+			case PBind(n, _):
+				if (n != "_") out.push(n);
+			case PEnum(_, _, args):
+				for (a in args) collectPatBindNames(a, out);
+			case _:
+		}
+	}
+
+	static function canBorrowMatchSubject(
+		subj:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		arms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>
+	):Bool {
+		var isPlace = switch (subj.kind) {
+			case EIdent(_) | EField(_, _): true;
+			case _: false;
+		};
+		if (!isPlace || isCopyOrRefType(subj.ty)) return false;
+		var anyBind = false;
+		for (a in arms) {
+			var binds:Array<String> = [];
+			collectPatBindNames(a.pat, binds);
+			for (bn in binds) {
+				anyBind = true;
+				if (a.guard != null && !exprOnlyReadsIdentCopyFields(a.guard, bn)) return false;
+				if (!exprOnlyReadsIdentCopyFields(a.value, bn)) return false;
+			}
+		}
+		return anyBind;
+	}
+
+	static function exprUsesIdentAsNonCopy(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == name && !isCopyOrRefType(e.ty);
+			case EField(recv, _): exprUsesIdentAsNonCopy(recv, name);
+			case EIndex(recv, idx): exprUsesIdentAsNonCopy(recv, name) || exprUsesIdentAsNonCopy(idx, name);
+			case ECall(target, args):
+				var hit = switch (target) {
+					case TCTMethod(recv, _): exprUsesIdentAsNonCopy(recv, name);
+					case TCTClosure(c): exprUsesIdentAsNonCopy(c, name);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (exprUsesIdentAsNonCopy(a, name)) return true;
+				false;
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) if (stmtUsesIdentAsNonCopy(s, name)) return true;
+				tail != null && exprUsesIdentAsNonCopy(tail, name);
+			case EBinary(_, l, r): exprUsesIdentAsNonCopy(l, name) || exprUsesIdentAsNonCopy(r, name);
+			case EUnary(_, inner) | ECast(inner, _, _): exprUsesIdentAsNonCopy(inner, name);
+			case ECond(c, t, f): exprUsesIdentAsNonCopy(c, name) || exprUsesIdentAsNonCopy(t, name) || exprUsesIdentAsNonCopy(f, name);
+			case EExt(ext):
+				switch (ext) {
+					case REClone(inner) | RERef(_, inner) | REDeref(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner):
+						exprUsesIdentAsNonCopy(inner, name);
+					case REPathCall(_, args) | REVecMacro(args) | REFormatMacro(_, args):
+						for (a in args) if (exprUsesIdentAsNonCopy(a, name)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprUsesIdentAsNonCopy(f.value, name)) return true;
+						spread != null && exprUsesIdentAsNonCopy(spread, name);
+					case REIfExpr(c, t, f): exprUsesIdentAsNonCopy(c, name) || exprUsesIdentAsNonCopy(t, name) || exprUsesIdentAsNonCopy(f, name);
+					case REStructEnumMatch(subj, arms):
+						if (exprUsesIdentAsNonCopy(subj, name)) return true;
+						for (a in arms) if (exprUsesIdentAsNonCopy(a.value, name)) return true;
+						false;
+					case REMatchArm(subj, arms):
+						if (exprUsesIdentAsNonCopy(subj, name)) return true;
+						for (a in arms) if (exprUsesIdentAsNonCopy(a.value, name)) return true;
+						false;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function stmtUsesIdentAsNonCopy(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprUsesIdentAsNonCopy(init, name);
+			case SAssign(t, _, v, _): exprUsesIdentAsNonCopy(t, name) || exprUsesIdentAsNonCopy(v, name);
+			case SExpr(e, _): exprUsesIdentAsNonCopy(e, name);
+			case SReturn(e, _): e != null && exprUsesIdentAsNonCopy(e, name);
+			case SBlock(st, _):
+				for (x in st) if (stmtUsesIdentAsNonCopy(x, name)) return true;
+				false;
+			case SIf(c, tb, eb, _):
+				if (exprUsesIdentAsNonCopy(c, name)) return true;
+				for (x in tb) if (stmtUsesIdentAsNonCopy(x, name)) return true;
+				if (eb != null) for (x in eb) if (stmtUsesIdentAsNonCopy(x, name)) return true;
+				false;
+			case SWhile(c, b, _):
+				if (exprUsesIdentAsNonCopy(c, name)) return true;
+				for (x in b) if (stmtUsesIdentAsNonCopy(x, name)) return true;
+				false;
+			case _: false;
+		};
+	}
+
 	static function rewriteDecl(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -269,6 +401,8 @@ class RustAutoClonePass {
 						markReads(c, live); markReads(t, live); markReads(f, live);
 					case REStaticMutexSet(_, v):
 						markReads(v, live);
+					case REBlockUnit(stmts):
+						for (st in stmts) markStmtReads(st, live);
 					case REMoveClosure(params, _, body):
 						var innerLive = new Map<String, Bool>();
 						for (st in body) markStmtReads(st, innerLive);
@@ -404,7 +538,11 @@ class RustAutoClonePass {
 				var rc:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (cs in cases) {
 					var lc = cloneMap(live);
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(cs.pattern, binds);
+					for (b in binds) lc.remove(b);
 					var rb = rewriteStmts(cs.body, nonCopy, lc, inLoop);
+					for (b in binds) lc.remove(b);
 					unionInto(merged, lc);
 					rc.push({pattern: cs.pattern, guard: cs.guard, body: rb});
 				}
@@ -418,6 +556,9 @@ class RustAutoClonePass {
 				var rSubj = rewriteExpr(subj, nonCopy, live, false, inLoop);
 				SSwitch(rSubj, rc, rDef, sp);
 			case SExt(RSLetElse(pat, init, eb)):
+				var binds:Array<String> = [];
+				brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(pat, binds);
+				for (b in binds) live.remove(b);
 				var le = cloneMap(live);
 				var rEb = rewriteStmts(eb, nonCopy, le, inLoop);
 				unionInto(live, le);
@@ -542,8 +683,10 @@ class RustAutoClonePass {
 			case ETupleLit(elems):
 				CoreAst.mkExpr(ETupleLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
 			case EBlockExpr(stmts, tail):
-				var rTail = tail == null ? null : rewriteExpr(tail, nonCopy, live, inMovePos, inLoop);
-				var rStmts = rewriteStmts(stmts, nonCopy, live, inLoop);
+				var blockNonCopy = cloneMap(nonCopy);
+				collectNonCopyLocals(stmts, blockNonCopy);
+				var rTail = tail == null ? null : rewriteExpr(tail, blockNonCopy, live, inMovePos, inLoop);
+				var rStmts = rewriteStmts(stmts, blockNonCopy, live, inLoop);
 				CoreAst.mkExpr(EBlockExpr(rStmts, rTail), e.ty, e.span);
 			case EExt(ext):
 				var rExt = switch (ext) {
@@ -589,8 +732,20 @@ class RustAutoClonePass {
 						var merged = cloneMap(live);
 						var ra:Array<RustStructEnumArm> = [];
 						for (a in arms) {
+							var armNonCopy = cloneMap(nonCopy);
+							var binds:Array<String> = [];
+							for (f in a.fields) {
+								if (f.bind != "_") {
+									binds.push(f.bind);
+									if (!armNonCopy.exists(f.bind) && exprUsesIdentAsNonCopy(a.value, f.bind)) {
+										armNonCopy.set(f.bind, true);
+									}
+								}
+							}
 							var la = cloneMap(live);
-							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
+							for (b in binds) la.remove(b);
+							var rv = rewriteExpr(a.value, armNonCopy, la, inMovePos, inLoop);
+							for (b in binds) la.remove(b);
 							unionInto(merged, la);
 							ra.push({enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rv});
 						}
@@ -601,15 +756,30 @@ class RustAutoClonePass {
 						var ra:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 						for (a in arms) {
 							var la = cloneMap(live);
+							var binds:Array<String> = [];
+							brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(a.pat, binds);
+							for (b in binds) la.remove(b);
 							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
 							var rg = a.guard == null ? null : rewriteExpr(a.guard, nonCopy, la, false, inLoop);
+							for (b in binds) la.remove(b);
 							unionInto(merged, la);
 							ra.push({pat: a.pat, guard: rg, value: rv});
 						}
 						unionInto(live, merged);
-						REMatchArm(rewriteExpr(subj, nonCopy, live, true, inLoop), ra);
+						var rSubj = if (canBorrowMatchSubject(subj, arms)) {
+							var inner = rewriteExpr(subj, nonCopy, live, false, inLoop);
+							var refTy = inner.ty != null ? TTyExt(RTRef(false, null, inner.ty)) : null;
+							CoreAst.mkExpr(EExt(RERef(false, inner)), refTy, inner.span);
+						} else {
+							rewriteExpr(subj, nonCopy, live, true, inLoop);
+						};
+						REMatchArm(rSubj, ra);
 					case REStaticMutexSet(n, v):
 						REStaticMutexSet(n, rewriteExpr(v, nonCopy, live, true, inLoop));
+					case REBlockUnit(stmts):
+						var blockNonCopy = cloneMap(nonCopy);
+						collectNonCopyLocals(stmts, blockNonCopy);
+						REBlockUnit(rewriteStmts(stmts, blockNonCopy, live, inLoop));
 					case REMoveClosure(params, retTy, body):
 						var innerNonCopy = cloneMap(nonCopy);
 						for (p in params) {

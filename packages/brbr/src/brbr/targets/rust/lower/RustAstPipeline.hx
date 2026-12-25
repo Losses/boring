@@ -23,6 +23,7 @@ import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
+import brbr.targets.rust.passes.RustSharedCellPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
 /**
@@ -64,22 +65,39 @@ class RustAstPipeline {
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var p = RustMutInferPass.run(prog);
-		p = RustBorrowRewritePass.run(p);
-		p = RustMutInferPass.run(p);
-		p = RustBorrowRewritePass.run(p);
-		p = RustMutInferPass.run(p);
-		p = RustBorrowRewritePass.run(p);
-		p = RustMutInferPass.run(p);
+		var borrowIter = 0;
+		while (borrowIter < 12) {
+			p = RustBorrowRewritePass.run(p);
+			if (RustBorrowRewritePass.lastRewrittenCount == 0 && borrowIter >= 2) {
+				break;
+			}
+			p = RustMutInferPass.run(p);
+			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+				break;
+			}
+			borrowIter = borrowIter + 1;
+		}
 		p = RustNullableParamPass.run(p);
 		p = RustCallNormalizePass.run(p);
+		var postNormIter = 0;
+		while (postNormIter < 4) {
+			p = RustBorrowRewritePass.run(p);
+			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+				break;
+			}
+			postNormIter = postNormIter + 1;
+		}
 		p = RustBorrowRewritePass.syncMutRefCallArgs(p);
 		RustMutInferPass.localsOnly = true;
 		p = RustMutInferPass.run(p);
 		RustMutInferPass.localsOnly = false;
 		p = RustCloneElidePass.run(p);
 		p = RustAutoClonePass.run(p);
+		p = RustBorrowRewritePass.rewriteOptionRefParams(p);
+		p = RustBorrowRewritePass.rewriteLocalBorrows(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
+		p = RustSharedCellPass.run(p);
 		return p;
 	}
 
@@ -375,19 +393,53 @@ class RustAstPipeline {
 							);
 					}
 				case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
-					var armPat = PEnum(
-						RustLowerType.shortNameOf(enumFullName),
-						ctorName,
-						buildParamExtractPattern(paramIndex)
-					);
-					CoreAst.mkExpr(
-						EExt(REMatchArm(lowerExprFn(inner), [
-							{pat: armPat, guard: null, value: CoreAst.mkExpr(EIdent("__p"), lowerTypeFn(e.ty), e.span)},
-							{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), CoreAst.neverType(), e.span)}
-						])),
-						lowerTypeFn(e.ty),
-						e.span
-					);
+					var enDecl = view.getEnum(enumFullName);
+					var ctorInfo = null;
+					if (enDecl != null) {
+						for (c in enDecl.ctors) {
+							if (c.name == ctorName) {
+								ctorInfo = c;
+								break;
+							}
+						}
+					}
+					if (ctorInfo != null && paramIndex >= 0 && paramIndex < ctorInfo.args.length) {
+						var fName = RustImports.toSnakeCase(ctorInfo.args[paramIndex].name);
+						CoreAst.mkExpr(
+							EExt(REStructEnumMatch(lowerExprFn(inner), [
+								{
+									enumName: RustLowerType.shortNameOf(enumFullName),
+									variantName: ctorName,
+									fields: [{name: fName, bind: "__p"}],
+									isWildcard: false,
+									value: CoreAst.mkExpr(EIdent("__p"), lowerTypeFn(e.ty), e.span)
+								},
+								{
+									enumName: "",
+									variantName: "",
+									fields: [],
+									isWildcard: true,
+									value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), CoreAst.neverType(), e.span)
+								}
+							])),
+							lowerTypeFn(e.ty),
+							e.span
+						);
+					} else {
+						var armPat = PEnum(
+							RustLowerType.shortNameOf(enumFullName),
+							ctorName,
+							buildParamExtractPattern(paramIndex)
+						);
+						CoreAst.mkExpr(
+							EExt(REMatchArm(lowerExprFn(inner), [
+								{pat: armPat, guard: null, value: CoreAst.mkExpr(EIdent("__p"), lowerTypeFn(e.ty), e.span)},
+								{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), CoreAst.neverType(), e.span)}
+							])),
+							lowerTypeFn(e.ty),
+							e.span
+						);
+					}
 			};
 		};
 
