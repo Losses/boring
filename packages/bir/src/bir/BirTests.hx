@@ -5,6 +5,9 @@ import bir.BirVerify;
 import bir.analysis.LivenessMove;
 import bir.analysis.LivenessMove.IntIntEntry;
 import bir.analysis.LivenessMove.LivenessMovePredicates;
+import bir.analysis.OwnershipSummary;
+import bir.analysis.OwnershipSummary.OwnershipSummaryHooks;
+import bir.analysis.OwnershipSummary.OwnershipSummaryTarget;
 import bir.analysis.PlaceBorrow;
 import bir.analysis.PlaceBorrow.PlaceBorrowPredicates;
 import bir.IrAst.IrAbstractDecl;
@@ -80,6 +83,7 @@ class BirTests {
 		testWu04VerifyRulesAndLifecycle();
 		testWu05LivenessMove();
 		testWu06PlaceBorrow();
+		testWu07OwnershipSummary();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2269,6 +2273,266 @@ class BirTests {
 		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithUnrelated, 3), "WU-06 exprHasCallOrClosureMentioningLocal false for unrelated call arg");
 		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithA, 3), "WU-06 exprHasCallOrClosureMentioningLocal flags closure mentioning local");
 		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithCopyAX, 3), "WU-06 exprHasCallOrClosureMentioningLocal allows copy field read of non-ref-cell chain");
+	}
+
+	static function testWu07OwnershipSummary():Void {
+		final intTy = TInt(32);
+		final strTy = TString;
+		final arrIntTy = TClass("Array", [intTy]);
+		final mutArrIntTy = TClass("MutArray", [intTy]);
+		final purePointTy = TClass("demo.PurePoint", []);
+		final purePairTy = TClass("demo.PurePair", []);
+		final cowHolderTy = TClass("demo.CowHolder", []);
+		final outerHolderTy = TClass("demo.OuterCowHolder", []);
+		final selfRecNodeTy = TClass("demo.ImmNode", []);
+
+		function mkLocal(id:Int, name:String, ty:IrType, line:Int):IrVar {
+			return mkVar(id, name, ty, line, FRNone, UMNone);
+		}
+
+		function ex(kind:IrExprKind, ty:IrType, line:Int):IrExpr {
+			return BirTests.ex(kind, ty, line, FRNone, UMNone);
+		}
+
+		function mkFieldVar(name:String, ty:IrType, line:Int):IrField {
+			return {
+				name: name,
+				kind: IFKVar(false, false),
+				ty: ty,
+				isPublic: true,
+				isStatic: false,
+				isFinal: true,
+				isExtern: false,
+				isInline: false,
+				isOverride: false,
+				meta: [],
+				init: null,
+				declOrder: line,
+				span: sp(line)
+			};
+		}
+
+		function mkMethod(name:String, argName:String, argTy:IrType, retTy:IrType, body:IrExpr, isStatic:Bool, line:Int):IrField {
+			final fnTy = TFn([{name: argName, ty: argTy, isOptional: false}], retTy);
+			final vArg = mkLocal(line * 10 + 1, argName, argTy, line);
+			return {
+				name: name,
+				kind: IFKMethod({
+					args: [vArg],
+					retTy: retTy,
+					body: body,
+					span: sp(line)
+				}),
+				ty: fnTy,
+				isPublic: true,
+				isStatic: isStatic,
+				isFinal: true,
+				isExtern: false,
+				isInline: false,
+				isOverride: false,
+				meta: [],
+				init: null,
+				declOrder: line,
+				span: sp(line)
+			};
+		}
+
+		function mkCls(fullName:String, name:String, fields:Array<IrField>, statics:Array<IrField>, line:Int):IrClassDecl {
+			return {
+				typeId: 700 + line,
+				fullName: fullName,
+				pack: ["demo"],
+				name: name,
+				meta: [],
+				metaFlags: DeclMetaFlags.VALUE_TYPE,
+				reprRole: RRValueType,
+				capFlags: CapFlags.NONE,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: fields,
+				statics: statics,
+				declOrder: line,
+				span: sp(line)
+			};
+		}
+
+		final clsPurePoint = mkCls("demo.PurePoint", "PurePoint", [
+			mkFieldVar("x", intTy, 1),
+			mkFieldVar("y", TFloat(FRValue), 2)
+		], [], 1);
+
+		final clsPurePair = mkCls("demo.PurePair", "PurePair", [
+			mkFieldVar("a", purePointTy, 3),
+			mkFieldVar("label", strTy, 4)
+		], [], 2);
+
+		final clsCowHolder = mkCls("demo.CowHolder", "CowHolder", [
+			mkFieldVar("items", mutArrIntTy, 5)
+		], [], 3);
+
+		final clsOuterHolder = mkCls("demo.OuterCowHolder", "OuterCowHolder", [
+			mkFieldVar("inner", cowHolderTy, 6)
+		], [], 4);
+
+		final clsImmNode = mkCls("demo.ImmNode", "ImmNode", [
+			mkFieldVar("val", intTy, 7),
+			mkFieldVar("next", TNull(selfRecNodeTy), 8)
+		], [], 5);
+
+		// Helper class with transitive read-only, transitive mutating, and escaping mutual cycle methods
+		final helperTypeExpr = ex(ETypeExpr("demo.Helpers"), TVoid, 10);
+
+		final vRoIn = mkLocal(101, "xs", arrIntTy, 10);
+		final bodyRoInner = ex(EField(ex(ELocal(vRoIn), arrIntTy, 10), "length", false), intTy, 10);
+		final mRoInner = mkMethod("roInner", "xs", arrIntTy, intTy, bodyRoInner, true, 10);
+
+		final vRoOut = mkLocal(111, "xs", arrIntTy, 11);
+		final bodyRoOuter = ex(ECall(ex(EField(helperTypeExpr, "roInner", true), mRoInner.ty, 11), [ex(ELocal(vRoOut), arrIntTy, 11)]), intTy, 11);
+		final mRoOuter = mkMethod("roOuter", "xs", arrIntTy, intTy, bodyRoOuter, true, 11);
+
+		final vMutIn = mkLocal(121, "xs", arrIntTy, 12);
+		final bodyMutInner = ex(ECall(ex(EField(ex(ELocal(vMutIn), arrIntTy, 12), "push", false), TFn([{name: "v", ty: intTy, isOptional: false}], intTy), 12), [ex(EConst(ICInt(1)), intTy, 12)]), intTy, 12);
+		final mMutInner = mkMethod("mutInner", "xs", arrIntTy, intTy, bodyMutInner, true, 12);
+
+		final vMutOut = mkLocal(131, "xs", arrIntTy, 13);
+		final bodyMutOuter = ex(ECall(ex(EField(helperTypeExpr, "mutInner", true), mMutInner.ty, 13), [ex(ELocal(vMutOut), arrIntTy, 13)]), intTy, 13);
+		final mMutOuter = mkMethod("mutOuter", "xs", arrIntTy, intTy, bodyMutOuter, true, 13);
+
+		// Mutual cycle: cycleA calls cycleB; cycleB calls cycleA and mutates + returns xs (escapes)
+		final vCycA = mkLocal(141, "xs", arrIntTy, 14);
+		final bodyCycA = ex(ECall(ex(EField(helperTypeExpr, "cycleB", true), TFn([{name: "xs", ty: arrIntTy, isOptional: false}], arrIntTy), 14), [ex(ELocal(vCycA), arrIntTy, 14)]), arrIntTy, 14);
+		final mCycA = mkMethod("cycleA", "xs", arrIntTy, arrIntTy, bodyCycA, true, 14);
+
+		final vCycB = mkLocal(151, "xs", arrIntTy, 15);
+		final bodyCycB = ex(EBlock([
+			ex(ECall(ex(EField(ex(ELocal(vCycB), arrIntTy, 15), "push", false), TFn([{name: "v", ty: intTy, isOptional: false}], intTy), 15), [ex(EConst(ICInt(7)), intTy, 15)]), intTy, 15),
+			ex(ECall(ex(EField(helperTypeExpr, "cycleA", true), TFn([{name: "xs", ty: arrIntTy, isOptional: false}], arrIntTy), 15), [ex(ELocal(vCycB), arrIntTy, 15)]), arrIntTy, 15),
+			ex(EReturn(ex(ELocal(vCycB), arrIntTy, 15)), arrIntTy, 15)
+		]), arrIntTy, 15);
+		final mCycB = mkMethod("cycleB", "xs", arrIntTy, arrIntTy, bodyCycB, true, 15);
+
+		final clsHelpers = mkCls("demo.Helpers", "Helpers", [], [
+			mRoInner, mRoOuter, mMutInner, mMutOuter, mCycA, mCycB
+		], 6);
+
+		// Instance class testing receiver mutation propagation
+		final recvThis = ex(EConst(ICThis), TClass("demo.Counter", []), 20);
+		final mWriteVal = mkMethod("writeVal", "n", intTy, TVoid, ex(EBinOp(BOAssign, ex(EField(recvThis, "count", false), intTy, 20), ex(ELocal(mkLocal(201, "n", intTy, 20)), intTy, 20)), intTy, 20), false, 20);
+		final mBump = mkMethod("bump", "n", intTy, TVoid, ex(ECall(ex(EField(recvThis, "writeVal", false), mWriteVal.ty, 21), [ex(ELocal(mkLocal(211, "n", intTy, 21)), intTy, 21)]), TVoid, 21), false, 21);
+		final clsCounter = mkCls("demo.Counter", "Counter", [
+			mkFieldVar("count", intTy, 19),
+			mWriteVal,
+			mBump
+		], [], 7);
+
+		final mod:IrModule = {
+			name: "demo.Wu07",
+			filePath: "Wu07.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [
+				IDClass(clsPurePoint),
+				IDClass(clsPurePair),
+				IDClass(clsCowHolder),
+				IDClass(clsOuterHolder),
+				IDClass(clsImmNode),
+				IDClass(clsHelpers),
+				IDClass(clsCounter)
+			],
+			dataTables: [],
+			span: sp(1)
+		};
+		final symtab = IrSymtab.fromModule(mod);
+		final hooks:OwnershipSummaryHooks = {
+			isMutableRefParamType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TClass(fn, _): fn == "Array" || fn == "MutArray";
+					case _: false;
+				};
+			},
+			isStructRefCandidateType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TClass(fn, _): fn == "demo.PurePoint" || fn == "demo.PurePair";
+					case _: false;
+				};
+			},
+			isNullArrayParamType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TNull(TClass("Array", _)): true;
+					case _: false;
+				};
+			},
+			usesHandleIdentity: function(_:IrClassDecl):Bool { return false; },
+			isVirtualOrInterfaceMethod: function(_:IrClassDecl, _:IrField, _:Bool):Bool { return false; },
+			isMutatingTraitMethod: function(_:String):Bool { return false; },
+			isExternField: function(cf:IrField):Bool { return cf.isExtern; },
+			interfaceMethodKey: function(modName:String, clsName:String, fieldName:String):String {
+				return modName + "." + clsName + "::" + fieldName;
+			}
+		};
+
+		final summary = new OwnershipSummary(symtab, hooks);
+
+		// Positive 1 & 2: containsCowContainer for pure immutable records vs nested MutArray
+		assertTrue(!summary.containsCowContainer(intTy), "WU-07 Int containsCowContainer is false");
+		assertTrue(!summary.containsCowContainer(purePointTy), "WU-07 PurePoint containsCowContainer is false");
+		assertTrue(!summary.containsCowContainer(purePairTy), "WU-07 PurePair containsCowContainer is false");
+		assertTrue(!summary.containsCowContainer(selfRecNodeTy), "WU-07 recursive immutable ImmNode terminates with false");
+		assertTrue(summary.containsCowContainer(mutArrIntTy), "WU-07 MutArray<Int> containsCowContainer is true");
+		assertTrue(summary.containsCowContainer(cowHolderTy), "WU-07 CowHolder with MutArray field is true");
+		assertTrue(summary.containsCowContainer(outerHolderTy), "WU-07 OuterCowHolder transitively containing MutArray is true");
+
+		// Positive 3: transitive read-only vs mutating helper chains
+		assertTrue(!summary.argIsMutated(bodyRoOuter, "xs"), "WU-07 transitive read-only chain argIsMutated is false");
+		assertTrue(summary.argIsMutated(bodyMutOuter, "xs"), "WU-07 transitive mutating chain argIsMutated is true");
+
+		// Positive 4: direct paramEscapes checks
+		assertTrue(!OwnershipSummary.paramEscapes(bodyRoInner, "xs"), "WU-07 paramEscapes false for field length read");
+		assertTrue(!OwnershipSummary.paramEscapes(bodyMutInner, "xs"), "WU-07 paramEscapes false for in-place push");
+		assertTrue(OwnershipSummary.paramEscapes(bodyCycB, "xs"), "WU-07 paramEscapes true for returned parameter");
+		final closureEsc = ex(EFunction({args: [], retTy: arrIntTy, body: ex(ELocal(vRoIn), arrIntTy, 30), span: sp(30)}), TFn([], arrIntTy), 30);
+		assertTrue(OwnershipSummary.paramEscapes(closureEsc, "xs"), "WU-07 paramEscapes true for closure capture");
+
+		// Positive 5 & Negative 1: fixed-point summary across read-only, mutating, and escaping mutual cycle
+		final targets:Array<OwnershipSummaryTarget> = [
+			{cls: clsHelpers, cf: mRoInner, isStatic: true},
+			{cls: clsHelpers, cf: mRoOuter, isStatic: true},
+			{cls: clsHelpers, cf: mMutInner, isStatic: true},
+			{cls: clsHelpers, cf: mMutOuter, isStatic: true},
+			{cls: clsHelpers, cf: mCycA, isStatic: true},
+			{cls: clsHelpers, cf: mCycB, isStatic: true},
+			{cls: clsCounter, cf: mWriteVal, isStatic: false},
+			{cls: clsCounter, cf: mBump, isStatic: false}
+		];
+		final results = summary.summarizeFunctionsFixedPoint(targets, 16);
+		assertTrue(results.length == 8, "WU-07 summarizeFunctionsFixedPoint returns 8 summaries");
+
+		final sRoOut = results[1];
+		assertTrue(sRoOut.converged && sRoOut.params[0].ownership == OKBorrowed && !sRoOut.params[0].mutated && !sRoOut.params[0].escapes && !sRoOut.params[0].nonEscapingMut, "WU-07 roOuter summary is OKBorrowed");
+
+		final sMutOut = results[3];
+		assertTrue(sMutOut.converged && sMutOut.params[0].ownership == OKInout && sMutOut.params[0].mutated && !sMutOut.params[0].escapes && sMutOut.params[0].nonEscapingMut, "WU-07 mutOuter summary is OKInout nonEscapingMut");
+
+		final sCycA = results[4];
+		final sCycB = results[5];
+		assertTrue(sCycA.converged && sCycA.params[0].mutated && sCycA.params[0].escapes && !sCycA.params[0].nonEscapingMut && sCycA.params[0].ownership == OKOwned, "WU-07 cycleA converges and flags escape/mutation as OKOwned");
+		assertTrue(sCycB.converged && sCycB.params[0].mutated && sCycB.params[0].escapes && !sCycB.params[0].nonEscapingMut && sCycB.params[0].ownership == OKOwned, "WU-07 cycleB converges and flags escape/mutation as OKOwned");
+		assertTrue(sCycB.ret.containsCowContainer && sCycB.ret.returnsParamIndices.length == 1 && sCycB.ret.returnsParamIndices[0] == 0, "WU-07 cycleB return summary tracks COW container and returned param 0");
+
+		// Negative 2: receiver mutation propagation across helper call
+		assertTrue(summary.fieldWritesReceiver(mBump, clsCounter), "WU-07 fieldWritesReceiver propagates across this.writeVal");
+		assertTrue(results[7].selfMutated, "WU-07 bump summary flags selfMutated = true");
+		assertTrue(summary.isReadOnlyNullArrayParam(clsHelpers, mRoInner, bodyRoInner, "xs", true), "WU-07 isReadOnlyNullArrayParam true for read-only body");
+		assertTrue(!summary.isReadOnlyNullArrayParam(clsHelpers, mMutInner, bodyMutInner, "xs", true), "WU-07 isReadOnlyNullArrayParam false for mutated body");
+		assertTrue(!summary.isReadOnlyNullArrayParam(clsHelpers, mCycB, bodyCycB, "xs", true), "WU-07 isReadOnlyNullArrayParam false for escaping body");
+
+		// Negative 3: unconverged fixed-point falls back conservatively to OKOwned / escapes = true / nonEscapingMut = false
+		final unconv = summary.summarizeFunctionsFixedPoint(targets, 1);
+		final sUnconvRo = unconv[1];
+		assertTrue(!sUnconvRo.converged && sUnconvRo.params[0].escapes && !sUnconvRo.params[0].nonEscapingMut && sUnconvRo.params[0].ownership == OKOwned, "WU-07 maxIterations=1 unconverged falls back conservatively to OKOwned");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {
