@@ -1,0 +1,3002 @@
+package beep;
+
+import std.HashMap;
+import std.Result;
+import beep.Ast;
+import beep.TyperSymbols;
+
+/**
+ * Deterministic error kinds for Beep bidirectional type inference,
+ * generic parameters, trait bounds, and turbofish (::<>).
+ */
+enum BeepTypeErrorKind {
+	TETypeMismatch;
+	TEUnresolvedTypeVar;
+	TEDuplicateTypeParam;
+	TEGenericArityMismatch;
+	TETurbofishArityMismatch;
+	TEUnsatisfiedBound;
+	TEUnknownIdentifier;
+	TEUnknownType;
+	TEArgArityMismatch;
+	TENotCallable;
+	TEInvalidAnnotation;
+	TEInvalidFieldAccess;
+	TEInvalidIndexAccess;
+	TEInvalidOperator;
+	TEDuplicateBinding;
+	TEMissingReturnType;
+	TEInfiniteType;
+	TEInvalidTraitBound;
+	TEPrivateAccess;
+}
+
+typedef BeepTypeError = {
+	kind:BeepTypeErrorKind,
+	message:String,
+	span:Span
+}
+
+typedef BeepRecordField = {
+	name:String,
+	ty:BeepType,
+	declOrder:Int
+}
+
+/**
+ * Structural representation of Beep types.
+ * Equality is always structural via Typer.typesEqual (never string-based).
+ */
+enum BeepType {
+	BTUnit;
+	BTBool;
+	BTInt;
+	BTInt8;
+	BTInt16;
+	BTInt64;
+	BTUInt8;
+	BTUInt16;
+	BTUInt32;
+	BTUInt64;
+	BTFloat;
+	BTFloat32;
+	BTDecimal;
+	BTString;
+	BTChar;
+	BTBytes;
+	BTNever;
+	BTTypeParam(id:Int, name:String);
+	BTVar(id:Int);
+	BTNamed(moduleName:String, name:String, args:Array<BeepType>);
+	BTFn(params:Array<BeepType>, ret:BeepType, isFlow:Bool);
+	BTTuple(items:Array<BeepType>);
+	BTInout(inner:BeepType);
+	BTDyn(moduleName:String, ifaceName:String, args:Array<BeepType>);
+	BTRecord(fields:Array<BeepRecordField>);
+}
+
+typedef TraitBound = {
+	moduleName:String,
+	ifaceName:String,
+	args:Array<BeepType>,
+	span:Span
+}
+
+typedef GenericParamInfo = {
+	id:Int,
+	name:String,
+	bounds:Array<TraitBound>,
+	defaultType:Null<BeepType>,
+	span:Span
+}
+
+typedef ParamScheme = {
+	name:String,
+	ty:BeepType,
+	isInout:Bool,
+	isMut:Bool,
+	span:Span
+}
+
+typedef FnScheme = {
+	moduleName:String,
+	name:String,
+	typeParams:Array<GenericParamInfo>,
+	params:Array<ParamScheme>,
+	retType:BeepType,
+	isFlow:Bool,
+	span:Span
+}
+
+typedef TypeDeclScheme = {
+	moduleName:String,
+	name:String,
+	typeParams:Array<GenericParamInfo>,
+	isRecord:Bool,
+	isEnum:Bool,
+	isInterface:Bool,
+	isAlias:Bool,
+	aliasTarget:Null<BeepType>,
+	fields:Array<BeepRecordField>,
+	span:Span
+}
+
+typedef ImplEntry = {
+	moduleName:String,
+	ifaceModule:String,
+	ifaceName:String,
+	ifaceArgs:Array<BeepType>,
+	target:BeepType,
+	typeParams:Array<GenericParamInfo>,
+	span:Span
+}
+
+typedef TypedVar = {
+	id:Int,
+	name:String,
+	ty:BeepType,
+	isMut:Bool,
+	isInout:Bool,
+	span:Span
+}
+
+typedef TypedFn = {
+	moduleName:String,
+	name:String,
+	scheme:FnScheme,
+	vars:Array<TypedVar>,
+	nextVarId:Int,
+	inferredRet:BeepType,
+	span:Span
+}
+
+typedef TypedModule = {
+	moduleName:String,
+	fns:HashMap<String, TypedFn>,
+	fnOrder:Array<String>,
+	fnSchemes:HashMap<String, FnScheme>,
+	typeSchemes:HashMap<String, TypeDeclScheme>,
+	constTypes:HashMap<String, BeepType>
+}
+
+typedef TypedProgram = {
+	modules:HashMap<String, TypedModule>,
+	moduleOrder:Array<String>,
+	impls:Array<ImplEntry>
+}
+
+typedef PendingBound = {
+	ty:BeepType,
+	bound:TraitBound,
+	span:Span
+}
+
+typedef ScopeFrame = {
+	vars:HashMap<String, TypedVar>,
+	names:Array<String>
+}
+
+typedef PendingVar = {
+	id:Int,
+	span:Span
+}
+
+typedef TypeCtx = {
+	symbols:SymbolTable,
+	program:TypedProgram,
+	currentModule:ModuleTable,
+	subst:HashMap<Int, BeepType>,
+	nextVarId:Int,
+	nextTypeParamId:Int,
+	pendingVars:Array<PendingVar>,
+	pendingBounds:Array<PendingBound>,
+	typeParamBounds:HashMap<Int, Array<TraitBound>>,
+	activeTypeParams:HashMap<String, GenericParamInfo>,
+	activeTypeParamNames:Array<String>,
+	scopes:Array<ScopeFrame>,
+	fnVars:Array<TypedVar>,
+	fnNextLocalId:Int,
+	currentRetType:BeepType,
+	deferAliasExpansion:Bool,
+	errors:Array<BeepTypeError>
+}
+
+/**
+ * Pure Beep standalone bidirectional type checker (WU-10):
+ *  - Bidirectional checking/synthesis for lambdas, calls, blocks, ifs, tuples, arrays
+ *  - Generic type parameters with duplicate-name & arity checks
+ *  - Trait bounds & impl satisfaction checking
+ *  - Explicit turbofish ::<> instantiation with strict arity enforcement
+ *  - Monotonic function-local IrVar.id assignment
+ *  - Zero imports of beep.Vm / beep.BbcWriter / beep.VmExec
+ */
+class Typer {
+	static inline var MAX_BOUND_DEPTH:Int = 32;
+
+	public static function errorKindName(kind:BeepTypeErrorKind):String {
+		return switch (kind) {
+			case TETypeMismatch: "TETypeMismatch";
+			case TEUnresolvedTypeVar: "TEUnresolvedTypeVar";
+			case TEDuplicateTypeParam: "TEDuplicateTypeParam";
+			case TEGenericArityMismatch: "TEGenericArityMismatch";
+			case TETurbofishArityMismatch: "TETurbofishArityMismatch";
+			case TEUnsatisfiedBound: "TEUnsatisfiedBound";
+			case TEUnknownIdentifier: "TEUnknownIdentifier";
+			case TEUnknownType: "TEUnknownType";
+			case TEArgArityMismatch: "TEArgArityMismatch";
+			case TENotCallable: "TENotCallable";
+			case TEInvalidAnnotation: "TEInvalidAnnotation";
+			case TEInvalidFieldAccess: "TEInvalidFieldAccess";
+			case TEInvalidIndexAccess: "TEInvalidIndexAccess";
+			case TEInvalidOperator: "TEInvalidOperator";
+			case TEDuplicateBinding: "TEDuplicateBinding";
+			case TEMissingReturnType: "TEMissingReturnType";
+			case TEInfiniteType: "TEInfiniteType";
+			case TEInvalidTraitBound: "TEInvalidTraitBound";
+			case TEPrivateAccess: "TEPrivateAccess";
+		};
+	}
+
+	public static function formatError(err:BeepTypeError):String {
+		return errorKindName(err.kind) + ": " + err.message;
+	}
+
+	static function makeErr(kind:BeepTypeErrorKind, message:String, span:Span):BeepTypeError {
+		return {
+			kind: kind,
+			message: message,
+			span: span
+		};
+	}
+
+	static function pushErr(ctx:TypeCtx, kind:BeepTypeErrorKind, message:String, span:Span):Void {
+		ctx.errors.push(makeErr(kind, message, span));
+	}
+
+	static function mapSymbolAccessError(e:SymbolError, isTypePosition:Bool):BeepTypeErrorKind {
+		return switch (e.kind) {
+			case SEPrivateAccess: TEPrivateAccess;
+			default: isTypePosition ? TEUnknownType : TEUnknownIdentifier;
+		};
+	}
+
+	static function emptySpan(file:String):Span {
+		return {
+			file: file,
+			start: 0,
+			end: 0,
+			line: 1,
+			col: 1
+		};
+	}
+
+	static function freshTypeVar(ctx:TypeCtx, span:Span):BeepType {
+		var id = ctx.nextVarId;
+		ctx.nextVarId = id + 1;
+		ctx.pendingVars.push({ id: id, span: span });
+		return BTVar(id);
+	}
+
+	static function freshTypeParamId(ctx:TypeCtx):Int {
+		var id = ctx.nextTypeParamId;
+		ctx.nextTypeParamId = id + 1;
+		return id;
+	}
+
+	static function allocLocalVar(
+		ctx:TypeCtx,
+		name:String,
+		ty:BeepType,
+		isMut:Bool,
+		isInout:Bool,
+		span:Span
+	):TypedVar {
+		var id = ctx.fnNextLocalId;
+		ctx.fnNextLocalId = id + 1;
+		var tv:TypedVar = {
+			id: id,
+			name: name,
+			ty: ty,
+			isMut: isMut,
+			isInout: isInout,
+			span: span
+		};
+		ctx.fnVars.push(tv);
+		if (ctx.scopes.length > 0) {
+			var top = ctx.scopes[ctx.scopes.length - 1];
+			top.vars.set(name, tv);
+			top.names.push(name);
+		}
+		return tv;
+	}
+
+	static function pushScope(ctx:TypeCtx):Void {
+		ctx.scopes.push({
+			vars: new HashMap<String, TypedVar>(),
+			names: []
+		});
+	}
+
+	static function popScope(ctx:TypeCtx):Void {
+		if (ctx.scopes.length > 0) {
+			ctx.scopes.pop();
+		}
+	}
+
+	static function lookupLocal(ctx:TypeCtx, name:String):Null<TypedVar> {
+		var i = ctx.scopes.length - 1;
+		while (i >= 0) {
+			var frame = ctx.scopes[i];
+			if (frame.vars.exists(name)) {
+				return frame.vars.get(name);
+			}
+			i = i - 1;
+		}
+		return null;
+	}
+
+	public static function typeToString(ty:BeepType, subst:HashMap<Int, BeepType>):String {
+		var r = resolve(ty, subst);
+		return switch (r) {
+			case BTUnit: "Unit";
+			case BTBool: "Bool";
+			case BTInt: "Int";
+			case BTInt8: "Int8";
+			case BTInt16: "Int16";
+			case BTInt64: "Int64";
+			case BTUInt8: "UInt8";
+			case BTUInt16: "UInt16";
+			case BTUInt32: "UInt32";
+			case BTUInt64: "UInt64";
+			case BTFloat: "Float";
+			case BTFloat32: "Float32";
+			case BTDecimal: "Decimal";
+			case BTString: "String";
+			case BTChar: "Char";
+			case BTBytes: "Bytes";
+			case BTNever: "Never";
+			case BTTypeParam(_, name): name;
+			case BTVar(id): "?T" + id;
+			case BTNamed(modName, name, args):
+				var base = modName.length > 0 ? modName + "." + name : name;
+				if (args.length == 0) {
+					base;
+				} else {
+					var parts:Array<String> = [];
+					var i = 0;
+					while (i < args.length) {
+						parts.push(typeToString(args[i], subst));
+						i = i + 1;
+					}
+					base + "<" + parts.join(", ") + ">";
+				}
+			case BTFn(params, ret, isFlow):
+				var ps:Array<String> = [];
+				var i = 0;
+				while (i < params.length) {
+					ps.push(typeToString(params[i], subst));
+					i = i + 1;
+				}
+				var prefix = isFlow ? "flow fn(" : "fn(";
+				prefix + ps.join(", ") + ") -> " + typeToString(ret, subst);
+			case BTTuple(items):
+				var ts:Array<String> = [];
+				var i = 0;
+				while (i < items.length) {
+					ts.push(typeToString(items[i], subst));
+					i = i + 1;
+				}
+				"(" + ts.join(", ") + ")";
+			case BTInout(inner):
+				"inout " + typeToString(inner, subst);
+			case BTDyn(modName, ifaceName, args):
+				var base = modName.length > 0 ? modName + "." + ifaceName : ifaceName;
+				if (args.length == 0) {
+					"dyn " + base;
+				} else {
+					var parts:Array<String> = [];
+					var i = 0;
+					while (i < args.length) {
+						parts.push(typeToString(args[i], subst));
+						i = i + 1;
+					}
+					"dyn " + base + "<" + parts.join(", ") + ">";
+				}
+			case BTRecord(fields):
+				var fs:Array<String> = [];
+				var i = 0;
+				while (i < fields.length) {
+					fs.push(fields[i].name + ": " + typeToString(fields[i].ty, subst));
+					i = i + 1;
+				}
+				"{ " + fs.join(", ") + " }";
+		};
+	}
+
+	public static function resolve(ty:BeepType, subst:HashMap<Int, BeepType>):BeepType {
+		var firstId:Int = -1;
+		var cur:BeepType = switch (ty) {
+			case BTVar(id):
+				if (!subst.exists(id)) return ty;
+				var n = subst.get(id);
+				if (n == null) return ty;
+				firstId = id;
+				n;
+			default:
+				return ty;
+		};
+		var visited:Null<Array<Int>> = null;
+		var steps = 1;
+		while (steps < 256) {
+			var varId:Int = -1;
+			var next:Null<BeepType> = switch (cur) {
+				case BTVar(id):
+					varId = id;
+					if (subst.exists(id)) subst.get(id) else null;
+				default:
+					null;
+			};
+			if (next == null) {
+				break;
+			}
+			if (visited == null) {
+				visited = [firstId];
+			}
+			visited.push(varId);
+			cur = next;
+			steps = steps + 1;
+		}
+		if (visited != null) {
+			var i = 0;
+			var limit = visited.length - 1;
+			while (i < limit) {
+				subst.set(visited[i], cur);
+				i = i + 1;
+			}
+		}
+		return cur;
+	}
+
+	public static function resolveDeep(ty:BeepType, subst:HashMap<Int, BeepType>):BeepType {
+		var r = resolve(ty, subst);
+		return switch (r) {
+			case BTNamed(m, n, args):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					out.push(resolveDeep(args[i], subst));
+					i = i + 1;
+				}
+				BTNamed(m, n, out);
+			case BTFn(params, ret, isFlow):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < params.length) {
+					out.push(resolveDeep(params[i], subst));
+					i = i + 1;
+				}
+				BTFn(out, resolveDeep(ret, subst), isFlow);
+			case BTTuple(items):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					out.push(resolveDeep(items[i], subst));
+					i = i + 1;
+				}
+				BTTuple(out);
+			case BTInout(inner):
+				BTInout(resolveDeep(inner, subst));
+			case BTDyn(m, n, args):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					out.push(resolveDeep(args[i], subst));
+					i = i + 1;
+				}
+				BTDyn(m, n, out);
+			case BTRecord(fields):
+				var out:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					out.push({
+						name: fields[i].name,
+						ty: resolveDeep(fields[i].ty, subst),
+						declOrder: fields[i].declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(out);
+			default:
+				r;
+		};
+	}
+
+	static function occursIn(varId:Int, ty:BeepType, subst:HashMap<Int, BeepType>):Bool {
+		var r = resolve(ty, subst);
+		return switch (r) {
+			case BTVar(id):
+				id == varId;
+			case BTNamed(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (occursIn(varId, args[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTFn(params, ret, _):
+				var i = 0;
+				while (i < params.length) {
+					if (occursIn(varId, params[i], subst)) return true;
+					i = i + 1;
+				}
+				occursIn(varId, ret, subst);
+			case BTTuple(items):
+				var i = 0;
+				while (i < items.length) {
+					if (occursIn(varId, items[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTInout(inner):
+				occursIn(varId, inner, subst);
+			case BTDyn(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (occursIn(varId, args[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTRecord(fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (occursIn(varId, fields[i].ty, subst)) return true;
+					i = i + 1;
+				}
+				false;
+			default:
+				false;
+		};
+	}
+
+	static function hasUnresolvedVar(ty:BeepType, subst:HashMap<Int, BeepType>):Bool {
+		var r = resolve(ty, subst);
+		return switch (r) {
+			case BTVar(_): true;
+			case BTNamed(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (hasUnresolvedVar(args[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTFn(params, ret, _):
+				var i = 0;
+				while (i < params.length) {
+					if (hasUnresolvedVar(params[i], subst)) return true;
+					i = i + 1;
+				}
+				hasUnresolvedVar(ret, subst);
+			case BTTuple(items):
+				var i = 0;
+				while (i < items.length) {
+					if (hasUnresolvedVar(items[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTInout(inner):
+				hasUnresolvedVar(inner, subst);
+			case BTDyn(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (hasUnresolvedVar(args[i], subst)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTRecord(fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (hasUnresolvedVar(fields[i].ty, subst)) return true;
+					i = i + 1;
+				}
+				false;
+			default:
+				false;
+		};
+	}
+
+	/**
+	 * Structural type equality (zero string comparisons).
+	 */
+	public static function typesEqual(a:BeepType, b:BeepType, subst:HashMap<Int, BeepType>):Bool {
+		var ra = resolve(a, subst);
+		var rb = resolve(b, subst);
+		return switch (ra) {
+			case BTUnit:
+				switch (rb) { case BTUnit: true; default: false; };
+			case BTBool:
+				switch (rb) { case BTBool: true; default: false; };
+			case BTInt:
+				switch (rb) { case BTInt: true; default: false; };
+			case BTInt8:
+				switch (rb) { case BTInt8: true; default: false; };
+			case BTInt16:
+				switch (rb) { case BTInt16: true; default: false; };
+			case BTInt64:
+				switch (rb) { case BTInt64: true; default: false; };
+			case BTUInt8:
+				switch (rb) { case BTUInt8: true; default: false; };
+			case BTUInt16:
+				switch (rb) { case BTUInt16: true; default: false; };
+			case BTUInt32:
+				switch (rb) { case BTUInt32: true; default: false; };
+			case BTUInt64:
+				switch (rb) { case BTUInt64: true; default: false; };
+			case BTFloat:
+				switch (rb) { case BTFloat: true; default: false; };
+			case BTFloat32:
+				switch (rb) { case BTFloat32: true; default: false; };
+			case BTDecimal:
+				switch (rb) { case BTDecimal: true; default: false; };
+			case BTString:
+				switch (rb) { case BTString: true; default: false; };
+			case BTChar:
+				switch (rb) { case BTChar: true; default: false; };
+			case BTBytes:
+				switch (rb) { case BTBytes: true; default: false; };
+			case BTNever:
+				switch (rb) { case BTNever: true; default: false; };
+			case BTTypeParam(idA, _):
+				switch (rb) { case BTTypeParam(idB, _): idA == idB; default: false; };
+			case BTVar(idA):
+				switch (rb) { case BTVar(idB): idA == idB; default: false; };
+			case BTNamed(modA, nameA, argsA):
+				switch (rb) {
+					case BTNamed(modB, nameB, argsB):
+						if (modA != modB || nameA != nameB || argsA.length != argsB.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < argsA.length) {
+								if (!typesEqual(argsA[i], argsB[i], subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				};
+			case BTFn(pA, rA, fA):
+				switch (rb) {
+					case BTFn(pB, rB, fB):
+						if (fA != fB || pA.length != pB.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < pA.length) {
+								if (!typesEqual(pA[i], pB[i], subst)) return false;
+								i = i + 1;
+							}
+							typesEqual(rA, rB, subst);
+						}
+					default: false;
+				};
+			case BTTuple(iA):
+				switch (rb) {
+					case BTTuple(iB):
+						if (iA.length != iB.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < iA.length) {
+								if (!typesEqual(iA[i], iB[i], subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				};
+			case BTInout(innerA):
+				switch (rb) {
+					case BTInout(innerB): typesEqual(innerA, innerB, subst);
+					default: false;
+				};
+			case BTDyn(modA, ifaceA, argsA):
+				switch (rb) {
+					case BTDyn(modB, ifaceB, argsB):
+						if (modA != modB || ifaceA != ifaceB || argsA.length != argsB.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < argsA.length) {
+								if (!typesEqual(argsA[i], argsB[i], subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				};
+			case BTRecord(fA):
+				switch (rb) {
+					case BTRecord(fB):
+						if (fA.length != fB.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < fA.length) {
+								var fieldA = fA[i];
+								var matchedB:Null<BeepRecordField> = null;
+								var j = 0;
+								while (j < fB.length) {
+									if (fB[j].name == fieldA.name) {
+										matchedB = fB[j];
+										break;
+									}
+									j = j + 1;
+								}
+								if (matchedB == null || !typesEqual(fieldA.ty, matchedB.ty, subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				};
+		};
+	}
+
+	static function isNumeric(ty:BeepType, subst:HashMap<Int, BeepType>):Bool {
+		return switch (resolve(ty, subst)) {
+			case BTInt, BTInt8, BTInt16, BTInt64, BTUInt8, BTUInt16, BTUInt32, BTUInt64, BTFloat, BTFloat32, BTDecimal:
+				true;
+			default:
+				false;
+		};
+	}
+
+	static function isInteger(ty:BeepType, subst:HashMap<Int, BeepType>):Bool {
+		return switch (resolve(ty, subst)) {
+			case BTInt, BTInt8, BTInt16, BTInt64, BTUInt8, BTUInt16, BTUInt32, BTUInt64:
+				true;
+			default:
+				false;
+		};
+	}
+
+	static function substituteType(ty:BeepType, mapping:HashMap<Int, BeepType>):BeepType {
+		return switch (ty) {
+			case BTTypeParam(id, _):
+				if (mapping.exists(id)) {
+					var mapped = mapping.get(id);
+					mapped != null ? mapped : ty;
+				} else {
+					ty;
+				}
+			case BTNamed(m, n, args):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					out.push(substituteType(args[i], mapping));
+					i = i + 1;
+				}
+				BTNamed(m, n, out);
+			case BTFn(params, ret, isFlow):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < params.length) {
+					out.push(substituteType(params[i], mapping));
+					i = i + 1;
+				}
+				BTFn(out, substituteType(ret, mapping), isFlow);
+			case BTTuple(items):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					out.push(substituteType(items[i], mapping));
+					i = i + 1;
+				}
+				BTTuple(out);
+			case BTInout(inner):
+				BTInout(substituteType(inner, mapping));
+			case BTDyn(m, n, args):
+				var out:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					out.push(substituteType(args[i], mapping));
+					i = i + 1;
+				}
+				BTDyn(m, n, out);
+			case BTRecord(fields):
+				var out:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					out.push({
+						name: fields[i].name,
+						ty: substituteType(fields[i].ty, mapping),
+						declOrder: fields[i].declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(out);
+			default:
+				ty;
+		};
+	}
+
+	static function substituteBound(b:TraitBound, mapping:HashMap<Int, BeepType>):TraitBound {
+		var outArgs:Array<BeepType> = [];
+		var i = 0;
+		while (i < b.args.length) {
+			outArgs.push(substituteType(b.args[i], mapping));
+			i = i + 1;
+		}
+		return {
+			moduleName: b.moduleName,
+			ifaceName: b.ifaceName,
+			args: outArgs,
+			span: b.span
+		};
+	}
+
+	static function unify(ctx:TypeCtx, actual:BeepType, expected:BeepType, span:Span):Bool {
+		var a = resolve(actual, ctx.subst);
+		var b = resolve(expected, ctx.subst);
+		if (typesEqual(a, b, ctx.subst)) return true;
+
+		switch (a) {
+			case BTNever:
+				return true;
+			case BTVar(idA):
+				if (occursIn(idA, b, ctx.subst)) {
+					pushErr(ctx, TEInfiniteType, "infinite type while unifying " + typeToString(a, ctx.subst) + " with " + typeToString(b, ctx.subst), span);
+					return false;
+				}
+				ctx.subst.set(idA, b);
+				return true;
+			default:
+		}
+
+		switch (b) {
+			case BTNever:
+				return true;
+			case BTVar(idB):
+				if (occursIn(idB, a, ctx.subst)) {
+					pushErr(ctx, TEInfiniteType, "infinite type while unifying " + typeToString(a, ctx.subst) + " with " + typeToString(b, ctx.subst), span);
+					return false;
+				}
+				ctx.subst.set(idB, a);
+				return true;
+			default:
+		}
+
+		switch (a) {
+			case BTNamed(modA, nameA, argsA):
+				switch (b) {
+					case BTNamed(modB, nameB, argsB):
+						if (modA == modB && nameA == nameB && argsA.length == argsB.length) {
+							var ok = true;
+							var i = 0;
+							while (i < argsA.length) {
+								if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
+								i = i + 1;
+							}
+							return ok;
+						}
+					default:
+				}
+			case BTFn(pA, rA, fA):
+				switch (b) {
+					case BTFn(pB, rB, fB):
+						if (fA == fB && pA.length == pB.length) {
+							var ok = true;
+							var i = 0;
+							while (i < pA.length) {
+								if (!unify(ctx, pA[i], pB[i], span)) ok = false;
+								i = i + 1;
+							}
+							if (!unify(ctx, rA, rB, span)) ok = false;
+							return ok;
+						}
+					default:
+				}
+			case BTTuple(iA):
+				switch (b) {
+					case BTTuple(iB):
+						if (iA.length == iB.length) {
+							var ok = true;
+							var i = 0;
+							while (i < iA.length) {
+								if (!unify(ctx, iA[i], iB[i], span)) ok = false;
+								i = i + 1;
+							}
+							return ok;
+						}
+					default:
+				}
+			case BTInout(innerA):
+				switch (b) {
+					case BTInout(innerB):
+						return unify(ctx, innerA, innerB, span);
+					default:
+				}
+			case BTDyn(modA, ifaceA, argsA):
+				switch (b) {
+					case BTDyn(modB, ifaceB, argsB):
+						if (modA == modB && ifaceA == ifaceB && argsA.length == argsB.length) {
+							var ok = true;
+							var i = 0;
+							while (i < argsA.length) {
+								if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
+								i = i + 1;
+							}
+							return ok;
+						}
+					default:
+				}
+			case BTRecord(fA):
+				switch (b) {
+					case BTRecord(fB):
+						if (fA.length == fB.length) {
+							var ok = true;
+							var matched:Array<BeepRecordField> = [];
+							var i = 0;
+							while (i < fA.length) {
+								var fieldA = fA[i];
+								var found:Null<BeepRecordField> = null;
+								var j = 0;
+								while (j < fB.length) {
+									if (fB[j].name == fieldA.name) {
+										found = fB[j];
+										break;
+									}
+									j = j + 1;
+								}
+								if (found == null) {
+									ok = false;
+									break;
+								}
+								matched.push(found);
+								i = i + 1;
+							}
+							if (ok) {
+								var k = 0;
+								while (k < fA.length) {
+									if (!unify(ctx, fA[k].ty, matched[k].ty, span)) ok = false;
+									k = k + 1;
+								}
+								return ok;
+							}
+						}
+					default:
+				}
+			default:
+		}
+
+		pushErr(
+			ctx,
+			TETypeMismatch,
+			"type mismatch: expected " + typeToString(b, ctx.subst) + ", found " + typeToString(a, ctx.subst),
+			span
+		);
+		return false;
+	}
+
+	static function resolveBuiltinType(name:String):Null<BeepType> {
+		return switch (name) {
+			case "Unit": BTUnit;
+			case "Bool": BTBool;
+			case "Int", "Int32": BTInt;
+			case "Int8": BTInt8;
+			case "Int16": BTInt16;
+			case "Int64": BTInt64;
+			case "UInt8": BTUInt8;
+			case "UInt16": BTUInt16;
+			case "UInt32": BTUInt32;
+			case "UInt64": BTUInt64;
+			case "Float", "Float64": BTFloat;
+			case "Float32": BTFloat32;
+			case "Decimal": BTDecimal;
+			case "String": BTString;
+			case "Char": BTChar;
+			case "Bytes": BTBytes;
+			case "Never": BTNever;
+			default: null;
+		};
+	}
+
+	static function builtinGenericArity(name:String):Int {
+		return switch (name) {
+			case "Array", "MutArray", "Set", "Option", "ReadOnlySlice", "Slice": 1;
+			case "Map", "MutMap", "Result": 2;
+			default: -1;
+		};
+	}
+
+	static function lookupTypeScheme(ctx:TypeCtx, moduleName:String, name:String):Null<TypeDeclScheme> {
+		if (!ctx.program.modules.exists(moduleName)) return null;
+		var tm = ctx.program.modules.get(moduleName);
+		if (tm == null || !tm.typeSchemes.exists(name)) return null;
+		return tm.typeSchemes.get(name);
+	}
+
+	static function lookupFnScheme(ctx:TypeCtx, moduleName:String, name:String):Null<FnScheme> {
+		if (!ctx.program.modules.exists(moduleName)) return null;
+		var tm = ctx.program.modules.get(moduleName);
+		if (tm == null || !tm.fnSchemes.exists(name)) return null;
+		return tm.fnSchemes.get(name);
+	}
+
+	static function resolveNamedPath(ctx:TypeCtx, path:Array<String>, span:Span):Null<{ moduleName:String, name:String, isBuiltin:Bool }> {
+		if (path.length == 0) {
+			pushErr(ctx, TEUnknownType, "empty type path", span);
+			return null;
+		}
+		if (path.length == 1) {
+			var n = path[0];
+			if (resolveBuiltinType(n) != null || builtinGenericArity(n) >= 0) {
+				return { moduleName: "", name: n, isBuiltin: true };
+			}
+			var mod = ctx.currentModule;
+			if (mod.symbols.exists(n)) {
+				return { moduleName: mod.moduleName, name: n, isBuiltin: false };
+			}
+			if (mod.importedSymbols.exists(n)) {
+				var entry = mod.importedSymbols.get(n);
+				if (entry != null) {
+					return { moduleName: entry.moduleName, name: entry.name, isBuiltin: false };
+				}
+			}
+			pushErr(ctx, TEUnknownType, "unknown type '" + n + "' in module '" + mod.moduleName + "'", span);
+			return null;
+		}
+		var alias = path[0];
+		var symName = path[path.length - 1];
+		var mod = ctx.currentModule;
+		if (path.length == 2 && mod.importAliases.exists(alias)) {
+			var targetMod = mod.importAliases.get(alias);
+			if (targetMod != null) {
+				switch (TyperSymbols.checkSymbolAccess(ctx.symbols, mod.moduleName, targetMod, symName, span)) {
+					case Ok(entry):
+						return { moduleName: entry.moduleName, name: entry.name, isBuiltin: false };
+					case Err(e):
+						pushErr(ctx, mapSymbolAccessError(e, true), TyperSymbols.formatError(e), span);
+						return null;
+				}
+			}
+		}
+		var modParts:Array<String> = [];
+		var i = 0;
+		while (i < path.length - 1) {
+			modParts.push(path[i]);
+			i = i + 1;
+		}
+		var qMod = modParts.join(".");
+		if (ctx.symbols.modules.exists(qMod)) {
+			switch (TyperSymbols.checkSymbolAccess(ctx.symbols, mod.moduleName, qMod, symName, span)) {
+				case Ok(entry):
+					return { moduleName: entry.moduleName, name: entry.name, isBuiltin: false };
+				case Err(e):
+					pushErr(ctx, mapSymbolAccessError(e, true), TyperSymbols.formatError(e), span);
+					return null;
+			}
+		}
+		pushErr(ctx, TEUnknownType, "unknown type '" + path.join(".") + "'", span);
+		return null;
+	}
+
+	static function resolveTypeExpr(ctx:TypeCtx, tyExpr:TypeExpr):BeepType {
+		return switch (tyExpr) {
+			case TyUnit(_):
+				BTUnit;
+			case TySelf(_):
+				if (ctx.activeTypeParams.exists("Self")) {
+					var gp = ctx.activeTypeParams.get("Self");
+					gp != null ? BTTypeParam(gp.id, "Self") : BTUnit;
+				} else {
+					BTTypeParam(-1, "Self");
+				}
+			case TyNamed(path, args, span):
+				if (path.length == 1 && ctx.activeTypeParams.exists(path[0])) {
+					if (args.length > 0) {
+						pushErr(ctx, TEGenericArityMismatch, "type parameter '" + path[0] + "' does not accept type arguments", span);
+					}
+					var gp = ctx.activeTypeParams.get(path[0]);
+					return gp != null ? BTTypeParam(gp.id, gp.name) : BTUnit;
+				}
+				var resolvedArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					resolvedArgs.push(resolveTypeExpr(ctx, args[i]));
+					i = i + 1;
+				}
+				var info = resolveNamedPath(ctx, path, span);
+				if (info == null) {
+					return freshTypeVar(ctx, span);
+				}
+				if (info.isBuiltin) {
+					var prim = resolveBuiltinType(info.name);
+					if (prim != null) {
+						if (resolvedArgs.length != 0) {
+							pushErr(ctx, TEGenericArityMismatch, "primitive type '" + info.name + "' expects 0 type arguments, got " + resolvedArgs.length, span);
+						}
+						return prim;
+					}
+					var expectedArity = builtinGenericArity(info.name);
+					if (expectedArity >= 0 && resolvedArgs.length != expectedArity) {
+						pushErr(
+							ctx,
+							TEGenericArityMismatch,
+							"generic type '" + info.name + "' expects " + expectedArity + " type argument(s), got " + resolvedArgs.length,
+							span
+						);
+					}
+					return BTNamed("", info.name, resolvedArgs);
+				}
+				var scheme = lookupTypeScheme(ctx, info.moduleName, info.name);
+				if (scheme != null) {
+					if (resolvedArgs.length > scheme.typeParams.length) {
+						pushErr(
+							ctx,
+							TEGenericArityMismatch,
+							"type '" + info.name + "' expects at most " + scheme.typeParams.length + " type argument(s), got " + resolvedArgs.length,
+							span
+						);
+					} else if (resolvedArgs.length < scheme.typeParams.length) {
+						var k = resolvedArgs.length;
+						while (k < scheme.typeParams.length) {
+							var defTy = scheme.typeParams[k].defaultType;
+							if (defTy != null) {
+								resolvedArgs.push(defTy);
+							} else {
+								pushErr(
+									ctx,
+									TEGenericArityMismatch,
+									"type '" + info.name + "' expects " + scheme.typeParams.length + " type argument(s), got " + args.length,
+									span
+								);
+								break;
+							}
+							k = k + 1;
+						}
+					}
+					if (!ctx.deferAliasExpansion && scheme.isAlias && scheme.aliasTarget != null) {
+						var aliasKey = scheme.moduleName + "." + scheme.name;
+						var mapping = new HashMap<Int, BeepType>();
+						var mIdx = 0;
+						while (mIdx < scheme.typeParams.length) {
+							var argTy = mIdx < resolvedArgs.length ? resolvedArgs[mIdx] : freshTypeVar(ctx, span);
+							mapping.set(scheme.typeParams[mIdx].id, argTy);
+							mIdx = mIdx + 1;
+						}
+						var expanded = substituteType(scheme.aliasTarget, mapping);
+						return expandTypeAlias(ctx, expanded, 1, [aliasKey], span);
+					}
+				}
+				BTNamed(info.moduleName, info.name, resolvedArgs);
+			case TyFn(params, ret, isFlow, _):
+				var ps:Array<BeepType> = [];
+				var i = 0;
+				while (i < params.length) {
+					ps.push(resolveTypeExpr(ctx, params[i]));
+					i = i + 1;
+				}
+				BTFn(ps, resolveTypeExpr(ctx, ret), isFlow);
+			case TyTuple(items, _):
+				var ts:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					ts.push(resolveTypeExpr(ctx, items[i]));
+					i = i + 1;
+				}
+				BTTuple(ts);
+			case TyInout(inner, _):
+				BTInout(resolveTypeExpr(ctx, inner));
+			case TyDyn(iface, span):
+				var resolvedIface = resolveTypeExpr(ctx, iface);
+				switch (resolvedIface) {
+					case BTNamed(m, n, args):
+						BTDyn(m, n, args);
+					default:
+						pushErr(ctx, TEInvalidTraitBound, "dyn requires an interface type", span);
+						resolvedIface;
+				}
+			case TyRecord(fields, _):
+				var rfs:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					rfs.push({
+						name: fields[i].name,
+						ty: resolveTypeExpr(ctx, fields[i].ty),
+						declOrder: fields[i].declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(rfs);
+			case TyUnion(_, _, span), TyPlus(_, _, span), TyMinus(_, _, span),
+				TyLiteral(_, span), TyCall(_, _, span), TyArrayLit(_, span), TyMatch(_, _, span):
+				pushErr(ctx, TEInvalidAnnotation, "type expression requires TypeVm evaluation (handled outside WU-10 core)", span);
+				freshTypeVar(ctx, span);
+		};
+	}
+
+	static function resolveTraitBound(ctx:TypeCtx, tyExpr:TypeExpr):Null<TraitBound> {
+		return switch (tyExpr) {
+			case TyNamed(path, args, span):
+				var info = resolveNamedPath(ctx, path, span);
+				if (info == null) return null;
+				var resolvedArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					resolvedArgs.push(resolveTypeExpr(ctx, args[i]));
+					i = i + 1;
+				}
+				{
+					moduleName: info.moduleName,
+					ifaceName: info.name,
+					args: resolvedArgs,
+					span: span
+				};
+			default:
+				pushErr(ctx, TEInvalidTraitBound, "trait bound must be a named interface type", emptySpan(ctx.currentModule.file));
+				null;
+		};
+	}
+
+	static function registerGenericParams(
+		ctx:TypeCtx,
+		params:Array<GenericParam>,
+		ownerLabel:String
+	):Array<GenericParamInfo> {
+		var out:Array<GenericParamInfo> = [];
+		var seen = new HashMap<String, Bool>();
+		// Pass 1: allocate IDs and check duplicate names so bounds may forward-reference params.
+		var i = 0;
+		while (i < params.length) {
+			var gp = params[i];
+			if (seen.exists(gp.name)) {
+				pushErr(
+					ctx,
+					TEDuplicateTypeParam,
+					"duplicate generic type parameter '" + gp.name + "' on " + ownerLabel,
+					gp.span
+				);
+				i = i + 1;
+				continue;
+			}
+			seen.set(gp.name, true);
+			var id = freshTypeParamId(ctx);
+			var info:GenericParamInfo = {
+				id: id,
+				name: gp.name,
+				bounds: [],
+				defaultType: null,
+				span: gp.span
+			};
+			putActiveTypeParam(ctx, gp.name, info);
+			out.push(info);
+			i = i + 1;
+		}
+		// Pass 2: resolve bounds and defaults.
+		var j = 0;
+		while (j < params.length) {
+			var gp = params[j];
+			var info = ctx.activeTypeParams.get(gp.name);
+			if (info != null) {
+				var bIdx = 0;
+				while (bIdx < gp.bounds.length) {
+					var tb = resolveTraitBound(ctx, gp.bounds[bIdx]);
+					if (tb != null) {
+						info.bounds.push(tb);
+					}
+					bIdx = bIdx + 1;
+				}
+				ctx.typeParamBounds.set(info.id, info.bounds);
+				if (gp.defaultType != null) {
+					info.defaultType = resolveTypeExpr(ctx, gp.defaultType);
+				}
+			}
+			j = j + 1;
+		}
+		return out;
+	}
+
+	static function putActiveTypeParam(ctx:TypeCtx, name:String, info:GenericParamInfo):Void {
+		if (!ctx.activeTypeParams.exists(name)) {
+			ctx.activeTypeParamNames.push(name);
+		}
+		ctx.activeTypeParams.set(name, info);
+	}
+
+	static function saveActiveTypeParams(ctx:TypeCtx):{ map:HashMap<String, GenericParamInfo>, names:Array<String> } {
+		var saved = new HashMap<String, GenericParamInfo>();
+		var savedNames:Array<String> = [];
+		var i = 0;
+		while (i < ctx.activeTypeParamNames.length) {
+			var k = ctx.activeTypeParamNames[i];
+			var v = ctx.activeTypeParams.get(k);
+			if (v != null) {
+				saved.set(k, v);
+				savedNames.push(k);
+			}
+			i = i + 1;
+		}
+		return { map: saved, names: savedNames };
+	}
+
+	static function restoreActiveTypeParams(ctx:TypeCtx, saved:{ map:HashMap<String, GenericParamInfo>, names:Array<String> }):Void {
+		ctx.activeTypeParams = saved.map;
+		ctx.activeTypeParamNames = saved.names;
+	}
+
+	static function boundsEqual(a:TraitBound, b:TraitBound, subst:HashMap<Int, BeepType>):Bool {
+		if (a.moduleName != b.moduleName || a.ifaceName != b.ifaceName || a.args.length != b.args.length) {
+			return false;
+		}
+		var i = 0;
+		while (i < a.args.length) {
+			if (!typesEqual(a.args[i], b.args[i], subst)) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function matchImplTarget(
+		pattern:BeepType,
+		concrete:BeepType,
+		localBindings:HashMap<Int, BeepType>,
+		subst:HashMap<Int, BeepType>
+	):Bool {
+		var c = resolve(concrete, subst);
+		return switch (pattern) {
+			case BTTypeParam(tpId, _):
+				if (localBindings.exists(tpId)) {
+					var prev = localBindings.get(tpId);
+					prev != null && typesEqual(prev, c, subst);
+				} else {
+					localBindings.set(tpId, c);
+					true;
+				}
+			case BTNamed(pm, pn, pArgs):
+				switch (c) {
+					case BTNamed(cm, cn, cArgs):
+						if (pm != cm || pn != cn || pArgs.length != cArgs.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < pArgs.length) {
+								if (!matchImplTarget(pArgs[i], cArgs[i], localBindings, subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				}
+			case BTTuple(pItems):
+				switch (c) {
+					case BTTuple(cItems):
+						if (pItems.length != cItems.length) {
+							false;
+						} else {
+							var i = 0;
+							while (i < pItems.length) {
+								if (!matchImplTarget(pItems[i], cItems[i], localBindings, subst)) return false;
+								i = i + 1;
+							}
+							true;
+						}
+					default: false;
+				}
+			default:
+				typesEqual(pattern, c, subst);
+		};
+	}
+
+	static function satisfiesBound(ctx:TypeCtx, ty:BeepType, bound:TraitBound, depth:Int):Bool {
+		if (depth > MAX_BOUND_DEPTH) return false;
+		var resolved = resolve(ty, ctx.subst);
+		switch (resolved) {
+			case BTTypeParam(tpId, _):
+				if (ctx.typeParamBounds.exists(tpId)) {
+					var declared = ctx.typeParamBounds.get(tpId);
+					if (declared != null) {
+						var i = 0;
+						while (i < declared.length) {
+							if (boundsEqual(declared[i], bound, ctx.subst)) return true;
+							i = i + 1;
+						}
+					}
+				}
+			default:
+		}
+
+		var impls = ctx.program.impls;
+		var i = 0;
+		while (i < impls.length) {
+			var imp = impls[i];
+			if (imp.ifaceModule == bound.moduleName
+				&& imp.ifaceName == bound.ifaceName
+				&& imp.ifaceArgs.length == bound.args.length) {
+				var localBindings = new HashMap<Int, BeepType>();
+				var ok = matchImplTarget(imp.target, resolved, localBindings, ctx.subst);
+				if (ok) {
+					var aIdx = 0;
+					while (aIdx < imp.ifaceArgs.length) {
+						if (!matchImplTarget(imp.ifaceArgs[aIdx], bound.args[aIdx], localBindings, ctx.subst)) {
+							ok = false;
+							break;
+						}
+						aIdx = aIdx + 1;
+					}
+				}
+				if (ok) {
+					var tpIdx = 0;
+					while (tpIdx < imp.typeParams.length) {
+						var tp = imp.typeParams[tpIdx];
+						var boundTy = localBindings.get(tp.id);
+						if (boundTy != null) {
+							var bIdx = 0;
+							while (bIdx < tp.bounds.length) {
+								var reqBound = substituteBound(tp.bounds[bIdx], localBindings);
+								if (!satisfiesBound(ctx, boundTy, reqBound, depth + 1)) {
+									ok = false;
+									break;
+								}
+								bIdx = bIdx + 1;
+							}
+						}
+						if (!ok) break;
+						tpIdx = tpIdx + 1;
+					}
+				}
+				if (ok) return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function instantiateScheme(
+		ctx:TypeCtx,
+		scheme:FnScheme,
+		typeArgs:Array<TypeExpr>,
+		span:Span
+	):{ paramTypes:Array<BeepType>, retType:BeepType } {
+		var mapping = new HashMap<Int, BeepType>();
+		if (typeArgs.length > 0) {
+			var arityOk = true;
+			if (typeArgs.length > scheme.typeParams.length) {
+				arityOk = false;
+			} else if (typeArgs.length < scheme.typeParams.length) {
+				var c = typeArgs.length;
+				while (c < scheme.typeParams.length) {
+					if (scheme.typeParams[c].defaultType == null) {
+						arityOk = false;
+						break;
+					}
+					c = c + 1;
+				}
+			}
+			if (!arityOk) {
+				pushErr(
+					ctx,
+					TETurbofishArityMismatch,
+					"turbofish on '" + scheme.name + "' expects " + scheme.typeParams.length + " type argument(s), got " + typeArgs.length,
+					span
+				);
+			}
+			var i = 0;
+			while (i < scheme.typeParams.length) {
+				var tp = scheme.typeParams[i];
+				var instTy:BeepType = if (i < typeArgs.length) {
+					resolveTypeExpr(ctx, typeArgs[i]);
+				} else if (tp.defaultType != null) {
+					substituteType(tp.defaultType, mapping);
+				} else {
+					freshTypeVar(ctx, span);
+				};
+				mapping.set(tp.id, instTy);
+				i = i + 1;
+			}
+		} else {
+			var i = 0;
+			while (i < scheme.typeParams.length) {
+				var tp = scheme.typeParams[i];
+				mapping.set(tp.id, freshTypeVar(ctx, span));
+				i = i + 1;
+			}
+		}
+
+		// Record deferred trait bound checks.
+		var bIdx = 0;
+		while (bIdx < scheme.typeParams.length) {
+			var tp = scheme.typeParams[bIdx];
+			var instTy = mapping.get(tp.id);
+			if (instTy != null) {
+				var k = 0;
+				while (k < tp.bounds.length) {
+					ctx.pendingBounds.push({
+						ty: instTy,
+						bound: substituteBound(tp.bounds[k], mapping),
+						span: span
+					});
+					k = k + 1;
+				}
+			}
+			bIdx = bIdx + 1;
+		}
+
+		var outParams:Array<BeepType> = [];
+		var p = 0;
+		while (p < scheme.params.length) {
+			var baseTy = substituteType(scheme.params[p].ty, mapping);
+			outParams.push(scheme.params[p].isInout ? BTInout(baseTy) : baseTy);
+			p = p + 1;
+		}
+		var outRet = substituteType(scheme.retType, mapping);
+		return { paramTypes: outParams, retType: outRet };
+	}
+
+	static function lookupFnSchemeByExpr(
+		ctx:TypeCtx,
+		callee:Expr
+	):{ scheme:Null<FnScheme>, accessDenied:Bool } {
+		return switch (callee) {
+			case EIdent(name, _):
+				if (lookupLocal(ctx, name) != null) {
+					{ scheme: null, accessDenied: false };
+				} else {
+					var mod = ctx.currentModule;
+					if (mod.symbols.exists(name)) {
+						{ scheme: lookupFnScheme(ctx, mod.moduleName, name), accessDenied: false };
+					} else if (mod.importedSymbols.exists(name)) {
+						var entry = mod.importedSymbols.get(name);
+						{ scheme: if (entry != null) lookupFnScheme(ctx, entry.moduleName, entry.name) else null, accessDenied: false };
+					} else {
+						{ scheme: null, accessDenied: false };
+					}
+				}
+			case EField(obj, field, span):
+				switch (obj) {
+					case EIdent(alias, _):
+						if (lookupLocal(ctx, alias) == null && ctx.currentModule.importAliases.exists(alias)) {
+							var targetMod = ctx.currentModule.importAliases.get(alias);
+							if (targetMod != null) {
+								switch (TyperSymbols.checkSymbolAccess(ctx.symbols, ctx.currentModule.moduleName, targetMod, field, span)) {
+									case Ok(entry):
+										{ scheme: lookupFnScheme(ctx, entry.moduleName, entry.name), accessDenied: false };
+									case Err(e):
+										pushErr(ctx, mapSymbolAccessError(e, false), TyperSymbols.formatError(e), span);
+										{ scheme: null, accessDenied: true };
+								}
+							} else {
+								{ scheme: null, accessDenied: false };
+							}
+						} else {
+							{ scheme: null, accessDenied: false };
+						}
+					default:
+						{ scheme: null, accessDenied: false };
+				}
+			default:
+				{ scheme: null, accessDenied: false };
+		};
+	}
+
+	static function checkCall(
+		ctx:TypeCtx,
+		callee:Expr,
+		typeArgs:Array<TypeExpr>,
+		args:Array<NamedOrPosArg>,
+		expected:Null<BeepType>,
+		span:Span
+	):BeepType {
+		var lookup = lookupFnSchemeByExpr(ctx, callee);
+		if (lookup.accessDenied) {
+			var aIdx = 0;
+			while (aIdx < args.length) {
+				synthExpr(ctx, args[aIdx].value);
+				aIdx = aIdx + 1;
+			}
+			return expected != null ? expected : freshTypeVar(ctx, span);
+		}
+		var scheme = lookup.scheme;
+		if (scheme != null) {
+			var inst = instantiateScheme(ctx, scheme, typeArgs, span);
+			if (args.length != inst.paramTypes.length) {
+				pushErr(
+					ctx,
+					TEArgArityMismatch,
+					"call to '" + scheme.name + "' expects " + inst.paramTypes.length + " argument(s), got " + args.length,
+					span
+				);
+			}
+			var i = 0;
+			while (i < args.length) {
+				var a = args[i];
+				if (i < inst.paramTypes.length) {
+					var paramTy = inst.paramTypes[i];
+					var expectedArgTy = switch (resolve(paramTy, ctx.subst)) {
+						case BTInout(inner): inner;
+						default: paramTy;
+					};
+					checkExpr(ctx, a.value, expectedArgTy);
+				} else {
+					synthExpr(ctx, a.value);
+				}
+				i = i + 1;
+			}
+			if (expected != null) {
+				unify(ctx, inst.retType, expected, span);
+			}
+			return inst.retType;
+		}
+
+		if (typeArgs.length > 0) {
+			pushErr(
+				ctx,
+				TETurbofishArityMismatch,
+				"turbofish type arguments are only allowed on generic function calls",
+				span
+			);
+		}
+		var calleeTy = resolve(synthExpr(ctx, callee), ctx.subst);
+		return switch (calleeTy) {
+			case BTFn(params, ret, _):
+				if (args.length != params.length) {
+					pushErr(
+						ctx,
+						TEArgArityMismatch,
+						"function value call expects " + params.length + " argument(s), got " + args.length,
+						span
+					);
+				}
+				var i = 0;
+				while (i < args.length) {
+					if (i < params.length) {
+						checkExpr(ctx, args[i].value, params[i]);
+					} else {
+						synthExpr(ctx, args[i].value);
+					}
+					i = i + 1;
+				}
+				if (expected != null) {
+					unify(ctx, ret, expected, span);
+				}
+				ret;
+			case BTVar(_):
+				var argTypes:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					argTypes.push(synthExpr(ctx, args[i].value));
+					i = i + 1;
+				}
+				var retVar = expected != null ? expected : freshTypeVar(ctx, span);
+				unify(ctx, calleeTy, BTFn(argTypes, retVar, false), span);
+				retVar;
+			default:
+				pushErr(ctx, TENotCallable, "expression of type " + typeToString(calleeTy, ctx.subst) + " is not callable", span);
+				freshTypeVar(ctx, span);
+		};
+	}
+
+	static function checkClosure(
+		ctx:TypeCtx,
+		params:Array<Param>,
+		retAnn:Null<TypeExpr>,
+		isFlow:Bool,
+		body:FnBody,
+		expected:Null<BeepType>,
+		span:Span
+	):BeepType {
+		var expParams:Null<Array<BeepType>> = null;
+		var expRet:Null<BeepType> = null;
+		if (expected != null) {
+			switch (resolve(expected, ctx.subst)) {
+				case BTFn(ps, rt, _):
+					expParams = ps;
+					expRet = rt;
+				default:
+			}
+		}
+		if (expParams != null && params.length != expParams.length) {
+			pushErr(
+				ctx,
+				TEArgArityMismatch,
+				"closure expects " + expParams.length + " parameter(s), got " + params.length,
+				span
+			);
+		}
+		var savedRet = ctx.currentRetType;
+		pushScope(ctx);
+		var paramTypes:Array<BeepType> = [];
+		var i = 0;
+		while (i < params.length) {
+			var p = params[i];
+			var pTy:BeepType;
+			if (p.ty != null) {
+				pTy = resolveTypeExpr(ctx, p.ty);
+				if (expParams != null && i < expParams.length) {
+					unify(ctx, pTy, expParams[i], p.span);
+				}
+			} else if (expParams != null && i < expParams.length) {
+				pTy = expParams[i];
+			} else {
+				pTy = freshTypeVar(ctx, p.span);
+			}
+			allocLocalVar(ctx, p.name, pTy, p.isMut, p.isInout, p.span);
+			paramTypes.push(pTy);
+			i = i + 1;
+		}
+		var retTy:BeepType;
+		if (retAnn != null) {
+			retTy = resolveTypeExpr(ctx, retAnn);
+			if (expRet != null) {
+				unify(ctx, retTy, expRet, span);
+			}
+		} else if (expRet != null) {
+			retTy = expRet;
+		} else {
+			retTy = freshTypeVar(ctx, span);
+		}
+		ctx.currentRetType = retTy;
+		switch (body) {
+			case FExpr(ex):
+				checkExpr(ctx, ex, retTy);
+			case FBlock(stmts):
+				var bodyTy = checkStmtListTail(ctx, stmts, retTy, span);
+				unify(ctx, bodyTy, retTy, span);
+		}
+		popScope(ctx);
+		ctx.currentRetType = savedRet;
+		var fnTy = BTFn(paramTypes, retTy, isFlow);
+		if (expected != null) {
+			unify(ctx, fnTy, expected, span);
+		}
+		return fnTy;
+	}
+
+	static function checkStmtListTail(ctx:TypeCtx, stmts:Array<Stmt>, expected:Null<BeepType>, span:Span):BeepType {
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			var isLast = (i == stmts.length - 1);
+			if (isLast) {
+				switch (s) {
+					case SExpr(ex, _):
+						return expected != null ? checkExpr(ctx, ex, expected) : synthExpr(ctx, ex);
+					case SReturn(_, _), SBreak(_, _), SContinue(_):
+						checkStmt(ctx, s);
+						return BTNever;
+					default:
+						checkStmt(ctx, s);
+				}
+			} else {
+				checkStmt(ctx, s);
+			}
+			i = i + 1;
+		}
+		return BTUnit;
+	}
+
+	static function bindPattern(ctx:TypeCtx, pat:Pattern, ty:BeepType, isMut:Bool):Void {
+		switch (pat) {
+			case PWildcard(_), PLit(_, _):
+				return;
+			case PIdent(name, span):
+				if (name != "_") {
+					allocLocalVar(ctx, name, ty, isMut, false, span);
+				}
+			case PTuple(items, span):
+				var itemTys:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					itemTys.push(freshTypeVar(ctx, span));
+					i = i + 1;
+				}
+				unify(ctx, ty, BTTuple(itemTys), span);
+				var j = 0;
+				while (j < items.length) {
+					bindPattern(ctx, items[j], itemTys[j], isMut);
+					j = j + 1;
+				}
+			case PVariant(_, args, named, _):
+				var i = 0;
+				while (i < args.length) {
+					bindPattern(ctx, args[i], freshTypeVar(ctx, args[i] != null ? spanOfPattern(args[i]) : emptySpan(ctx.currentModule.file)), isMut);
+					i = i + 1;
+				}
+				var j = 0;
+				while (j < named.length) {
+					var nf = named[j];
+					if (nf.pat != null) {
+						bindPattern(ctx, nf.pat, freshTypeVar(ctx, nf.span), isMut);
+					} else {
+						allocLocalVar(ctx, nf.name, freshTypeVar(ctx, nf.span), isMut, false, nf.span);
+					}
+					j = j + 1;
+				}
+			case PRecord(_, fields, _, _):
+				var i = 0;
+				while (i < fields.length) {
+					var rf = fields[i];
+					if (rf.pat != null) {
+						bindPattern(ctx, rf.pat, freshTypeVar(ctx, rf.span), isMut);
+					} else {
+						allocLocalVar(ctx, rf.name, freshTypeVar(ctx, rf.span), isMut, false, rf.span);
+					}
+					i = i + 1;
+				}
+			case POr(left, _, _):
+				bindPattern(ctx, left, ty, isMut);
+		}
+	}
+
+	static function spanOfPattern(pat:Pattern):Span {
+		return switch (pat) {
+			case PWildcard(s): s;
+			case PIdent(_, s): s;
+			case PLit(_, s): s;
+			case PTuple(_, s): s;
+			case PVariant(_, _, _, s): s;
+			case PRecord(_, _, _, s): s;
+			case POr(_, _, s): s;
+		};
+	}
+
+	static function checkStmt(ctx:TypeCtx, stmt:Stmt):Void {
+		switch (stmt) {
+			case SLet(pat, tyAnn, init, elseBlock, span):
+				var varTy:BeepType;
+				if (tyAnn != null) {
+					varTy = resolveTypeExpr(ctx, tyAnn);
+					checkExpr(ctx, init, varTy);
+				} else {
+					varTy = synthExpr(ctx, init);
+				}
+				if (elseBlock != null) {
+					pushScope(ctx);
+					checkStmtListTail(ctx, elseBlock, null, span);
+					popScope(ctx);
+				}
+				bindPattern(ctx, pat, varTy, false);
+			case SVar(name, tyAnn, init, span):
+				var varTy:BeepType;
+				if (tyAnn != null) {
+					varTy = resolveTypeExpr(ctx, tyAnn);
+					checkExpr(ctx, init, varTy);
+				} else {
+					varTy = synthExpr(ctx, init);
+				}
+				allocLocalVar(ctx, name, varTy, true, false, span);
+			case SAssign(target, _, value, span):
+				var tTy = synthExpr(ctx, target);
+				checkExpr(ctx, value, tTy);
+			case SExpr(ex, _):
+				synthExpr(ctx, ex);
+			case SReturn(value, _):
+				if (value != null) {
+					checkExpr(ctx, value, ctx.currentRetType);
+				} else {
+					unify(ctx, BTUnit, ctx.currentRetType, emptySpan(ctx.currentModule.file));
+				}
+			case SBreak(value, _):
+				if (value != null) synthExpr(ctx, value);
+			case SContinue(_):
+				return;
+			case SDefer(inner, _):
+				checkStmt(ctx, inner);
+			case SFor(pat, iter, body, span):
+				var iterTy = resolve(synthExpr(ctx, iter), ctx.subst);
+				var elemTy:BeepType = switch (iterTy) {
+					case BTNamed(_, "Array", args) if (args.length == 1): args[0];
+					case BTNamed(_, "MutArray", args) if (args.length == 1): args[0];
+					default: freshTypeVar(ctx, span);
+				};
+				pushScope(ctx);
+				bindPattern(ctx, pat, elemTy, false);
+				checkStmtListTail(ctx, body, null, span);
+				popScope(ctx);
+			case SWhile(cond, body, span):
+				checkExpr(ctx, cond, BTBool);
+				pushScope(ctx);
+				checkStmtListTail(ctx, body, null, span);
+				popScope(ctx);
+			case SLoop(body, span):
+				pushScope(ctx);
+				checkStmtListTail(ctx, body, null, span);
+				popScope(ctx);
+			case SCheckpoint(label, _):
+				synthExpr(ctx, label);
+			case SEmit(port, value, _):
+				synthExpr(ctx, port);
+				synthExpr(ctx, value);
+		}
+	}
+
+	static function checkExpr(ctx:TypeCtx, expr:Expr, expected:BeepType):BeepType {
+		return switch (expr) {
+			case EClosure(params, retAnn, isFlow, body, span):
+				checkClosure(ctx, params, retAnn, isFlow, body, expected, span);
+			case ECall(callee, typeArgs, args, span):
+				checkCall(ctx, callee, typeArgs, args, expected, span);
+			case EArray(items, span):
+				switch (resolve(expected, ctx.subst)) {
+					case BTNamed(_, kind, args) if ((kind == "Array" || kind == "MutArray") && args.length == 1):
+						var elemTy = args[0];
+						var i = 0;
+						while (i < items.length) {
+							checkExpr(ctx, items[i], elemTy);
+							i = i + 1;
+						}
+						expected;
+					default:
+						var actual = synthExpr(ctx, expr);
+						unify(ctx, actual, expected, span);
+						actual;
+				}
+			case ETuple(items, span):
+				switch (resolve(expected, ctx.subst)) {
+					case BTTuple(expItems) if (expItems.length == items.length):
+						var i = 0;
+						while (i < items.length) {
+							checkExpr(ctx, items[i], expItems[i]);
+							i = i + 1;
+						}
+						expected;
+					default:
+						var actual = synthExpr(ctx, expr);
+						unify(ctx, actual, expected, span);
+						actual;
+				}
+			case EBlock(stmts, tail, span):
+				pushScope(ctx);
+				var i = 0;
+				while (i < stmts.length) {
+					checkStmt(ctx, stmts[i]);
+					i = i + 1;
+				}
+				var res = tail != null
+					? checkExpr(ctx, tail, expected)
+					: { unify(ctx, BTUnit, expected, span); BTUnit; };
+				popScope(ctx);
+				res;
+			case EIf(cond, thenBranch, elseBranch, span):
+				checkExpr(ctx, cond, BTBool);
+				pushScope(ctx);
+				var thenTy = checkStmtListTail(ctx, thenBranch, expected, span);
+				popScope(ctx);
+				if (elseBranch != null) {
+					var elseTy = checkExpr(ctx, elseBranch, expected);
+					unify(ctx, elseTy, thenTy, span);
+					expected;
+				} else {
+					unify(ctx, BTUnit, expected, span);
+					BTUnit;
+				}
+			case EReturn(value, span):
+				if (value != null) {
+					checkExpr(ctx, value, ctx.currentRetType);
+				} else {
+					unify(ctx, BTUnit, ctx.currentRetType, span);
+				}
+				BTNever;
+			default:
+				var actual = synthExpr(ctx, expr);
+				unify(ctx, actual, expected, spanOfExpr(expr));
+				actual;
+		};
+	}
+
+	static function spanOfExpr(e:Expr):Span {
+		return switch (e) {
+			case EInt(_, _, s): s;
+			case EFloat(_, _, s): s;
+			case EBool(_, s): s;
+			case EString(_, _, s): s;
+			case EInterpString(_, s): s;
+			case EChar(_, s): s;
+			case EUnit(s): s;
+			case EIdent(_, s): s;
+			case ESpecial(_, s): s;
+			case EField(_, _, s): s;
+			case EIndex(_, _, s): s;
+			case ECall(_, _, _, s): s;
+			case EUnary(_, _, s): s;
+			case EBinary(_, _, _, s): s;
+			case ETry(_, s): s;
+			case EAwait(_, s): s;
+			case EBlock(_, _, s): s;
+			case EIf(_, _, _, s): s;
+			case EMatch(_, _, s): s;
+			case ERace(_, s): s;
+			case EClosure(_, _, _, _, s): s;
+			case ERecordInit(_, _, s): s;
+			case EArray(_, s): s;
+			case ETuple(_, s): s;
+			case EMap(_, s): s;
+			case EReturn(_, s): s;
+			case EBreak(_, s): s;
+			case EContinue(s): s;
+			case EAs(_, _, s): s;
+			case EFlowBlock(_, _, _, s): s;
+			case ESpawn(_, s): s;
+			case ECancelFlow(_, s): s;
+			case EJoin(_, s): s;
+		};
+	}
+
+	static function synthExpr(ctx:TypeCtx, expr:Expr):BeepType {
+		return switch (expr) {
+			case EInt(_, suffix, _):
+				switch (suffix) {
+					case SI64: BTInt64;
+					case SU64: BTUInt64;
+					case SDecimal: BTDecimal;
+					case SF32: BTFloat32;
+					case SF64: BTFloat;
+					default: BTInt;
+				}
+			case EFloat(_, suffix, _):
+				switch (suffix) {
+					case SF32: BTFloat32;
+					case SDecimal: BTDecimal;
+					default: BTFloat;
+				}
+			case EBool(_, _): BTBool;
+			case EString(_, _, _), EInterpString(_, _): BTString;
+			case EChar(_, _): BTChar;
+			case EUnit(_): BTUnit;
+			case EContinue(_), EBreak(_, _): BTNever;
+			case EReturn(value, span):
+				if (value != null) {
+					checkExpr(ctx, value, ctx.currentRetType);
+				} else {
+					unify(ctx, BTUnit, ctx.currentRetType, span);
+				}
+				BTNever;
+			case EIdent(name, span):
+				var lv = lookupLocal(ctx, name);
+				if (lv != null) {
+					lv.ty;
+				} else {
+					var mod = ctx.currentModule;
+					if (mod.symbols.exists(name)) {
+						var fnSch = lookupFnScheme(ctx, mod.moduleName, name);
+						if (fnSch != null) {
+							var inst = instantiateScheme(ctx, fnSch, [], span);
+							BTFn(inst.paramTypes, inst.retType, fnSch.isFlow);
+						} else {
+							var tm = ctx.program.modules.get(mod.moduleName);
+							if (tm != null && tm.constTypes.exists(name)) {
+								var ct = tm.constTypes.get(name);
+								ct != null ? ct : freshTypeVar(ctx, span);
+							} else {
+								freshTypeVar(ctx, span);
+							}
+						}
+					} else if (mod.importedSymbols.exists(name)) {
+						var entry = mod.importedSymbols.get(name);
+						if (entry != null) {
+							var fnSch = lookupFnScheme(ctx, entry.moduleName, entry.name);
+							if (fnSch != null) {
+								var inst = instantiateScheme(ctx, fnSch, [], span);
+								BTFn(inst.paramTypes, inst.retType, fnSch.isFlow);
+							} else {
+								var tm = ctx.program.modules.get(entry.moduleName);
+								if (tm != null && tm.constTypes.exists(entry.name)) {
+									var ct = tm.constTypes.get(entry.name);
+									ct != null ? ct : freshTypeVar(ctx, span);
+								} else {
+									freshTypeVar(ctx, span);
+								}
+							}
+						} else {
+							pushErr(ctx, TEUnknownIdentifier, "unknown identifier '" + name + "'", span);
+							freshTypeVar(ctx, span);
+						}
+					} else {
+						pushErr(ctx, TEUnknownIdentifier, "unknown identifier '" + name + "' in module '" + mod.moduleName + "'", span);
+						freshTypeVar(ctx, span);
+					}
+				}
+			case ESpecial(_, span):
+				freshTypeVar(ctx, span);
+			case EField(obj, field, span):
+				switch (obj) {
+					case EIdent(alias, _):
+						if (lookupLocal(ctx, alias) == null && ctx.currentModule.importAliases.exists(alias)) {
+							var targetMod = ctx.currentModule.importAliases.get(alias);
+							if (targetMod != null) {
+								switch (TyperSymbols.checkSymbolAccess(ctx.symbols, ctx.currentModule.moduleName, targetMod, field, span)) {
+									case Ok(entry):
+										var fnSch = lookupFnScheme(ctx, entry.moduleName, entry.name);
+										if (fnSch != null) {
+											var inst = instantiateScheme(ctx, fnSch, [], span);
+											return BTFn(inst.paramTypes, inst.retType, fnSch.isFlow);
+										}
+										var tm = ctx.program.modules.get(entry.moduleName);
+										if (tm != null && tm.constTypes.exists(entry.name)) {
+											var ct = tm.constTypes.get(entry.name);
+											return ct != null ? ct : freshTypeVar(ctx, span);
+										}
+										return freshTypeVar(ctx, span);
+									case Err(e):
+										pushErr(ctx, mapSymbolAccessError(e, false), TyperSymbols.formatError(e), span);
+										return freshTypeVar(ctx, span);
+								}
+							}
+						}
+					default:
+				}
+				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+				switch (objTy) {
+					case BTRecord(fields):
+						var i = 0;
+						while (i < fields.length) {
+							if (fields[i].name == field) return fields[i].ty;
+							i = i + 1;
+						}
+						pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + field + "' on anonymous record", span);
+						freshTypeVar(ctx, span);
+					case BTNamed(modName, recName, _):
+						switch (TyperSymbols.checkFieldAccess(ctx.symbols, ctx.currentModule.moduleName, modName, recName, field, span)) {
+							case Ok(_):
+								var ts = lookupTypeScheme(ctx, modName, recName);
+								if (ts != null) {
+									var i = 0;
+									while (i < ts.fields.length) {
+										if (ts.fields[i].name == field) return ts.fields[i].ty;
+										i = i + 1;
+									}
+								}
+								freshTypeVar(ctx, span);
+							case Err(e):
+								pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(e), span);
+								freshTypeVar(ctx, span);
+						}
+					default:
+						freshTypeVar(ctx, span);
+				}
+			case EIndex(obj, idx, span):
+				checkExpr(ctx, idx, BTInt);
+				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+				switch (objTy) {
+					case BTNamed(_, kind, args) if ((kind == "Array" || kind == "MutArray" || kind == "ReadOnlySlice") && args.length == 1):
+						args[0];
+					default:
+						freshTypeVar(ctx, span);
+				}
+			case ECall(callee, typeArgs, args, span):
+				checkCall(ctx, callee, typeArgs, args, null, span);
+			case EUnary(op, operand, span):
+				var opTy = synthExpr(ctx, operand);
+				switch (op) {
+					case UNot:
+						unify(ctx, opTy, BTBool, span);
+						BTBool;
+					case UNeg:
+						var r = resolve(opTy, ctx.subst);
+						if (!isNumeric(r, ctx.subst)) {
+							switch (r) {
+								case BTVar(_):
+								default:
+									pushErr(ctx, TEInvalidOperator, "unary '-' requires numeric type, got " + typeToString(r, ctx.subst), span);
+							}
+						}
+						opTy;
+					case UBitNot:
+						var r = resolve(opTy, ctx.subst);
+						if (!isInteger(r, ctx.subst)) {
+							switch (r) {
+								case BTVar(_):
+								default:
+									pushErr(ctx, TEInvalidOperator, "unary '~' requires integer type, got " + typeToString(r, ctx.subst), span);
+							}
+						}
+						opTy;
+				}
+			case EBinary(op, left, right, span):
+				var lt = synthExpr(ctx, left);
+				var rt = synthExpr(ctx, right);
+				switch (op) {
+					case OpAnd, OpOr:
+						unify(ctx, lt, BTBool, span);
+						unify(ctx, rt, BTBool, span);
+						BTBool;
+					case OpEq, OpNotEq, OpLt, OpLtEq, OpGt, OpGtEq:
+						unify(ctx, lt, rt, span);
+						BTBool;
+					case OpAdd:
+						unify(ctx, lt, rt, span);
+						lt;
+					case OpSub, OpMul, OpDiv, OpMod:
+						unify(ctx, lt, rt, span);
+						lt;
+					case OpBitAnd, OpBitOr, OpBitXor, OpShl, OpShr, OpUShr:
+						unify(ctx, lt, rt, span);
+						lt;
+					case OpPipe:
+						rt;
+					case OpRange, OpRangeEq:
+						unify(ctx, lt, rt, span);
+						BTNamed("", "Range", [lt]);
+					case OpIs:
+						BTBool;
+					case OpSpaceship:
+						unify(ctx, lt, rt, span);
+						BTInt;
+					case OpNullCoalesce:
+						unify(ctx, lt, rt, span);
+						lt;
+				}
+			case EClosure(params, retAnn, isFlow, body, span):
+				checkClosure(ctx, params, retAnn, isFlow, body, null, span);
+			case EArray(items, span):
+				if (items.length == 0) {
+					BTNamed("", "Array", [freshTypeVar(ctx, span)]);
+				} else {
+					var elemTy = synthExpr(ctx, items[0]);
+					var i = 1;
+					while (i < items.length) {
+						checkExpr(ctx, items[i], elemTy);
+						i = i + 1;
+					}
+					BTNamed("", "Array", [elemTy]);
+				}
+			case ETuple(items, _):
+				var ts:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					ts.push(synthExpr(ctx, items[i]));
+					i = i + 1;
+				}
+				BTTuple(ts);
+			case EBlock(stmts, tail, span):
+				pushScope(ctx);
+				var i = 0;
+				while (i < stmts.length) {
+					checkStmt(ctx, stmts[i]);
+					i = i + 1;
+				}
+				var res = tail != null ? synthExpr(ctx, tail) : BTUnit;
+				popScope(ctx);
+				res;
+			case EIf(cond, thenBranch, elseBranch, span):
+				checkExpr(ctx, cond, BTBool);
+				pushScope(ctx);
+				var thenTy = checkStmtListTail(ctx, thenBranch, null, span);
+				popScope(ctx);
+				if (elseBranch != null) {
+					var elseTy = synthExpr(ctx, elseBranch);
+					joinBranchTypes(ctx, thenTy, elseTy, span);
+				} else {
+					BTUnit;
+				}
+			case EMatch(scrutinee, arms, span):
+				var scTy = synthExpr(ctx, scrutinee);
+				var armTy:BeepType = BTNever;
+				var i = 0;
+				while (i < arms.length) {
+					var arm = arms[i];
+					pushScope(ctx);
+					bindPattern(ctx, arm.pattern, scTy, false);
+					if (arm.guard != null) checkExpr(ctx, arm.guard, BTBool);
+					var resolvedAcc = resolve(armTy, ctx.subst);
+					var accIsNever = switch (resolvedAcc) {
+						case BTNever: true;
+						default: false;
+					};
+					var bt = accIsNever ? synthExpr(ctx, arm.body) : checkExpr(ctx, arm.body, resolvedAcc);
+					armTy = joinBranchTypes(ctx, armTy, bt, span);
+					popScope(ctx);
+					i = i + 1;
+				}
+				arms.length == 0 ? freshTypeVar(ctx, span) : armTy;
+			case ERecordInit(path, fields, span):
+				if (path != null && path.length > 0) {
+					var info = resolveNamedPath(ctx, path, span);
+					var i = 0;
+					while (i < fields.length) {
+						synthExpr(ctx, fields[i].value);
+						i = i + 1;
+					}
+					info != null ? BTNamed(info.moduleName, info.name, []) : freshTypeVar(ctx, span);
+				} else {
+					var rfs:Array<BeepRecordField> = [];
+					var i = 0;
+					while (i < fields.length) {
+						rfs.push({
+							name: fields[i].name,
+							ty: synthExpr(ctx, fields[i].value),
+							declOrder: i
+						});
+						i = i + 1;
+					}
+					BTRecord(rfs);
+				}
+			case EMap(entries, span):
+				if (entries.length == 0) {
+					BTNamed("", "Map", [freshTypeVar(ctx, span), freshTypeVar(ctx, span)]);
+				} else {
+					var kt = synthExpr(ctx, entries[0].key);
+					var vt = synthExpr(ctx, entries[0].value);
+					var i = 1;
+					while (i < entries.length) {
+						checkExpr(ctx, entries[i].key, kt);
+						checkExpr(ctx, entries[i].value, vt);
+						i = i + 1;
+					}
+					BTNamed("", "Map", [kt, vt]);
+				}
+			case EAs(inner, tyAnn, _):
+				synthExpr(ctx, inner);
+				resolveTypeExpr(ctx, tyAnn);
+			case ETry(operand, span):
+				synthExpr(ctx, operand);
+				freshTypeVar(ctx, span);
+			case EAwait(operand, span):
+				synthExpr(ctx, operand);
+				freshTypeVar(ctx, span);
+			case ERace(arms, span):
+				var i = 0;
+				while (i < arms.length) {
+					synthExpr(ctx, arms[i].body);
+					i = i + 1;
+				}
+				freshTypeVar(ctx, span);
+			case EFlowBlock(_, _, body, span):
+				pushScope(ctx);
+				var ft = checkStmtListTail(ctx, body, null, span);
+				popScope(ctx);
+				ft;
+			case ESpawn(target, span):
+				synthExpr(ctx, target);
+				freshTypeVar(ctx, span);
+			case ECancelFlow(_, _):
+				BTUnit;
+			case EJoin(handle, span):
+				synthExpr(ctx, handle);
+				freshTypeVar(ctx, span);
+		};
+	}
+
+	static function finalizePendingBounds(ctx:TypeCtx):Void {
+		var i = 0;
+		while (i < ctx.pendingBounds.length) {
+			var pb = ctx.pendingBounds[i];
+			var resolvedTy = resolve(pb.ty, ctx.subst);
+			switch (resolvedTy) {
+				case BTVar(_):
+					pushErr(
+						ctx,
+						TEUnresolvedTypeVar,
+						"ambiguous unconstrained type variable for bound '" + pb.bound.ifaceName + "'",
+						pb.span
+					);
+				default:
+					if (!satisfiesBound(ctx, resolvedTy, pb.bound, 0)) {
+						pushErr(
+							ctx,
+							TEUnsatisfiedBound,
+							"type " + typeToString(resolvedTy, ctx.subst) + " does not satisfy bound '" + pb.bound.ifaceName + "'",
+							pb.span
+						);
+					}
+			}
+			i = i + 1;
+		}
+		ctx.pendingBounds = [];
+	}
+
+	static function expandTypeAlias(
+		ctx:TypeCtx,
+		ty:BeepType,
+		depth:Int,
+		active:Array<String>,
+		span:Span
+	):BeepType {
+		if (depth > MAX_BOUND_DEPTH) {
+			pushErr(
+				ctx,
+				TEInfiniteType,
+				"type alias expansion depth exceeded",
+				span
+			);
+			return freshTypeVar(ctx, span);
+		}
+		return switch (ty) {
+			case BTNamed(modName, name, args):
+				var expandedArgs:Array<BeepType> = [];
+				var aIdx = 0;
+				while (aIdx < args.length) {
+					expandedArgs.push(expandTypeAlias(ctx, args[aIdx], depth + 1, active, span));
+					aIdx = aIdx + 1;
+				}
+				var scheme = lookupTypeScheme(ctx, modName, name);
+				if (scheme != null && scheme.isAlias && scheme.aliasTarget != null) {
+					var aliasKey = scheme.moduleName + "." + scheme.name;
+					var cIdx = 0;
+					while (cIdx < active.length) {
+						if (active[cIdx] == aliasKey) {
+							pushErr(
+								ctx,
+								TEInfiniteType,
+								"cyclic type alias '" + scheme.name + "'",
+								span
+							);
+							return freshTypeVar(ctx, span);
+						}
+						cIdx = cIdx + 1;
+					}
+					var mapping = new HashMap<Int, BeepType>();
+					var mIdx = 0;
+					while (mIdx < scheme.typeParams.length) {
+						var argTy = mIdx < expandedArgs.length ? expandedArgs[mIdx] : freshTypeVar(ctx, span);
+						mapping.set(scheme.typeParams[mIdx].id, argTy);
+						mIdx = mIdx + 1;
+					}
+					var nextActive = active.copy();
+					nextActive.push(aliasKey);
+					expandTypeAlias(ctx, substituteType(scheme.aliasTarget, mapping), depth + 1, nextActive, span);
+				} else {
+					BTNamed(modName, name, expandedArgs);
+				}
+			case BTFn(params, ret, isFlow):
+				var ps:Array<BeepType> = [];
+				var i = 0;
+				while (i < params.length) {
+					ps.push(expandTypeAlias(ctx, params[i], depth, active, span));
+					i = i + 1;
+				}
+				BTFn(ps, expandTypeAlias(ctx, ret, depth, active, span), isFlow);
+			case BTTuple(items):
+				var ts:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					ts.push(expandTypeAlias(ctx, items[i], depth, active, span));
+					i = i + 1;
+				}
+				BTTuple(ts);
+			case BTInout(inner):
+				BTInout(expandTypeAlias(ctx, inner, depth, active, span));
+			case BTDyn(modName, ifaceName, args):
+				var ds:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					ds.push(expandTypeAlias(ctx, args[i], depth, active, span));
+					i = i + 1;
+				}
+				BTDyn(modName, ifaceName, ds);
+			case BTRecord(fields):
+				var fs:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					fs.push({
+						name: f.name,
+						ty: expandTypeAlias(ctx, f.ty, depth, active, span),
+						declOrder: f.declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(fs);
+			default:
+				ty;
+		};
+	}
+
+	static function joinBranchTypes(ctx:TypeCtx, acc:BeepType, next:BeepType, span:Span):BeepType {
+		var ra = resolve(acc, ctx.subst);
+		var rn = resolve(next, ctx.subst);
+		switch (ra) {
+			case BTNever:
+				return rn;
+			default:
+		}
+		switch (rn) {
+			case BTNever:
+				return ra;
+			default:
+		}
+		unify(ctx, rn, ra, span);
+		return resolve(ra, ctx.subst);
+	}
+
+	static function applyWhereBounds(
+		ctx:TypeCtx,
+		tps:Array<GenericParamInfo>,
+		whereBounds:Array<WhereBound>,
+		ownerLabel:String
+	):Void {
+		var wIdx = 0;
+		while (wIdx < whereBounds.length) {
+			var wb = whereBounds[wIdx];
+			switch (wb.target) {
+				case TyNamed(path, args, _) if (path.length == 1 && args.length == 0):
+					var paramName = path[0];
+					var matched:Null<GenericParamInfo> = null;
+					var tpIdx = 0;
+					while (tpIdx < tps.length) {
+						if (tps[tpIdx].name == paramName) {
+							matched = tps[tpIdx];
+							break;
+						}
+						tpIdx = tpIdx + 1;
+					}
+					if (matched == null) {
+						pushErr(
+							ctx,
+							TEUnknownType,
+							"unknown type parameter '" + paramName + "' in where clause on " + ownerLabel,
+							wb.span
+						);
+					} else {
+						var bIdx = 0;
+						while (bIdx < wb.bounds.length) {
+							var tb = resolveTraitBound(ctx, wb.bounds[bIdx]);
+							if (tb != null) {
+								matched.bounds.push(tb);
+							}
+							bIdx = bIdx + 1;
+						}
+						ctx.typeParamBounds.set(matched.id, matched.bounds);
+					}
+				default:
+					pushErr(
+						ctx,
+						TEUnknownType,
+						"unsupported where clause target on " + ownerLabel,
+						wb.span
+					);
+			}
+			wIdx = wIdx + 1;
+		}
+	}
+
+	static function finalizePendingVars(ctx:TypeCtx, ?scheme:Null<FnScheme>):Void {
+		var i = 0;
+		while (i < ctx.pendingVars.length) {
+			var pv = ctx.pendingVars[i];
+			if (hasUnresolvedVar(BTVar(pv.id), ctx.subst)) {
+				pushErr(
+					ctx,
+					TEUnresolvedTypeVar,
+					"unresolved type inference variable ?T" + pv.id,
+					pv.span
+				);
+			}
+			i = i + 1;
+		}
+		if (scheme != null) {
+			var p = 0;
+			while (p < scheme.params.length) {
+				var ps = scheme.params[p];
+				if (hasUnresolvedVar(ps.ty, ctx.subst)) {
+					pushErr(
+						ctx,
+						TEUnresolvedTypeVar,
+						"unresolved type for parameter '" + ps.name + "' on fn '" + scheme.name + "'",
+						ps.span
+					);
+				}
+				p = p + 1;
+			}
+			if (hasUnresolvedVar(scheme.retType, ctx.subst)) {
+				pushErr(
+					ctx,
+					TEUnresolvedTypeVar,
+					"unresolved return type on fn '" + scheme.name + "'",
+					scheme.span
+				);
+			}
+		}
+		ctx.pendingVars = [];
+	}
+
+	static function registerTypeDecls(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule):Void {
+		var i = 0;
+		while (i < mod.ast.decls.length) {
+			var d = mod.ast.decls[i];
+			switch (d) {
+				case DRecord(r):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, r.typeParams, "record '" + r.name + "'");
+					tm.typeSchemes.set(r.name, {
+						moduleName: mod.moduleName,
+						name: r.name,
+						typeParams: tps,
+						isRecord: true,
+						isEnum: false,
+						isInterface: false,
+						isAlias: false,
+						aliasTarget: null,
+						fields: [],
+						span: r.span
+					});
+					restoreActiveTypeParams(ctx, saved);
+				case DEnum(e):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, e.typeParams, "enum '" + e.name + "'");
+					tm.typeSchemes.set(e.name, {
+						moduleName: mod.moduleName,
+						name: e.name,
+						typeParams: tps,
+						isRecord: false,
+						isEnum: true,
+						isInterface: false,
+						isAlias: false,
+						aliasTarget: null,
+						fields: [],
+						span: e.span
+					});
+					restoreActiveTypeParams(ctx, saved);
+				case DInterface(iface):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, iface.typeParams, "interface '" + iface.name + "'");
+					tm.typeSchemes.set(iface.name, {
+						moduleName: mod.moduleName,
+						name: iface.name,
+						typeParams: tps,
+						isRecord: false,
+						isEnum: false,
+						isInterface: true,
+						isAlias: false,
+						aliasTarget: null,
+						fields: [],
+						span: iface.span
+					});
+					restoreActiveTypeParams(ctx, saved);
+				case DTypeAlias(ta):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, ta.typeParams, "type alias '" + ta.name + "'");
+					tm.typeSchemes.set(ta.name, {
+						moduleName: mod.moduleName,
+						name: ta.name,
+						typeParams: tps,
+						isRecord: false,
+						isEnum: false,
+						isInterface: false,
+						isAlias: true,
+						aliasTarget: null,
+						fields: [],
+						span: ta.span
+					});
+					restoreActiveTypeParams(ctx, saved);
+				default:
+			}
+			i = i + 1;
+		}
+	}
+
+	static function registerModuleSignatures(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule):Void {
+		var i = 0;
+		while (i < mod.ast.decls.length) {
+			var d = mod.ast.decls[i];
+			switch (d) {
+				case DRecord(r):
+					var ts = tm.typeSchemes.get(r.name);
+					if (ts != null) {
+						var saved = saveActiveTypeParams(ctx);
+						var pIdx = 0;
+						while (pIdx < ts.typeParams.length) {
+							putActiveTypeParam(ctx, ts.typeParams[pIdx].name, ts.typeParams[pIdx]);
+							pIdx = pIdx + 1;
+						}
+						var fIdx = 0;
+						while (fIdx < r.fields.length) {
+							var f = r.fields[fIdx];
+							ts.fields.push({
+								name: f.name,
+								ty: resolveTypeExpr(ctx, f.ty),
+								declOrder: f.declOrder
+							});
+							fIdx = fIdx + 1;
+						}
+						restoreActiveTypeParams(ctx, saved);
+					}
+				case DTypeAlias(_):
+					// Registered in dedicated two-phase pass before signature expansion.
+				case DFn(fn):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, fn.typeParams, "fn '" + fn.name + "'");
+					applyWhereBounds(ctx, tps, fn.whereBounds, "fn '" + fn.name + "'");
+					var paramSchemes:Array<ParamScheme> = [];
+					var pIdx = 0;
+					while (pIdx < fn.params.length) {
+						var p = fn.params[pIdx];
+						var pTy = p.ty != null ? resolveTypeExpr(ctx, p.ty) : freshTypeVar(ctx, p.span);
+						paramSchemes.push({
+							name: p.name,
+							ty: pTy,
+							isInout: p.isInout,
+							isMut: p.isMut,
+							span: p.span
+						});
+						pIdx = pIdx + 1;
+					}
+					var retTy = fn.retType != null ? resolveTypeExpr(ctx, fn.retType) : BTUnit;
+					tm.fnSchemes.set(fn.name, {
+						moduleName: mod.moduleName,
+						name: fn.name,
+						typeParams: tps,
+						params: paramSchemes,
+						retType: retTy,
+						isFlow: fn.isFlow,
+						span: fn.span
+					});
+					restoreActiveTypeParams(ctx, saved);
+				case DImpl(imp):
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, imp.typeParams, "impl");
+					applyWhereBounds(ctx, tps, imp.whereBounds, "impl");
+					if (imp.iface != null) {
+						var tb = resolveTraitBound(ctx, imp.iface);
+						if (tb != null) {
+							var targetTy = resolveTypeExpr(ctx, imp.target);
+							ctx.program.impls.push({
+								moduleName: mod.moduleName,
+								ifaceModule: tb.moduleName,
+								ifaceName: tb.ifaceName,
+								ifaceArgs: tb.args,
+								target: targetTy,
+								typeParams: tps,
+								span: imp.span
+							});
+						}
+					}
+					restoreActiveTypeParams(ctx, saved);
+				default:
+			}
+			i = i + 1;
+		}
+	}
+
+	static function checkFnDecl(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule, fn:FnDecl):Void {
+		var scheme = tm.fnSchemes.get(fn.name);
+		if (scheme == null) return;
+		var saved = saveActiveTypeParams(ctx);
+		var tpIdx = 0;
+		while (tpIdx < scheme.typeParams.length) {
+			putActiveTypeParam(ctx, scheme.typeParams[tpIdx].name, scheme.typeParams[tpIdx]);
+			tpIdx = tpIdx + 1;
+		}
+
+		ctx.fnVars = [];
+		ctx.fnNextLocalId = 0;
+		ctx.pendingVars = [];
+		ctx.pendingBounds = [];
+		ctx.subst = new HashMap<Int, BeepType>();
+		ctx.scopes = [];
+		ctx.currentRetType = scheme.retType;
+		pushScope(ctx);
+
+		var pIdx = 0;
+		while (pIdx < scheme.params.length) {
+			var ps = scheme.params[pIdx];
+			allocLocalVar(ctx, ps.name, ps.ty, ps.isMut, ps.isInout, ps.span);
+			pIdx = pIdx + 1;
+		}
+
+		var inferredRet = scheme.retType;
+		if (fn.body != null) {
+			switch (fn.body) {
+				case FExpr(ex):
+					inferredRet = checkExpr(ctx, ex, scheme.retType);
+				case FBlock(stmts):
+					inferredRet = checkStmtListTail(ctx, stmts, scheme.retType, fn.span);
+					unify(ctx, inferredRet, scheme.retType, fn.span);
+			}
+		}
+
+		popScope(ctx);
+		finalizePendingBounds(ctx);
+		finalizePendingVars(ctx, scheme);
+
+		var resolvedVars:Array<TypedVar> = [];
+		var vIdx = 0;
+		while (vIdx < ctx.fnVars.length) {
+			var v = ctx.fnVars[vIdx];
+			resolvedVars.push({
+				id: v.id,
+				name: v.name,
+				ty: resolveDeep(v.ty, ctx.subst),
+				isMut: v.isMut,
+				isInout: v.isInout,
+				span: v.span
+			});
+			vIdx = vIdx + 1;
+		}
+
+		tm.fns.set(fn.name, {
+			moduleName: mod.moduleName,
+			name: fn.name,
+			scheme: scheme,
+			vars: resolvedVars,
+			nextVarId: ctx.fnNextLocalId,
+			inferredRet: resolveDeep(inferredRet, ctx.subst),
+			span: fn.span
+		});
+		tm.fnOrder.push(fn.name);
+		restoreActiveTypeParams(ctx, saved);
+	}
+
+	/**
+	 * Type-check all modules in a validated SymbolTable.
+	 */
+	public static function typeCheck(symbols:SymbolTable):Result<TypedProgram, Array<BeepTypeError>> {
+		var program:TypedProgram = {
+			modules: new HashMap<String, TypedModule>(),
+			moduleOrder: symbols.moduleOrder.copy(),
+			impls: []
+		};
+		var dummyMod = symbols.moduleOrder.length > 0 ? symbols.modules.get(symbols.moduleOrder[0]) : null;
+		if (dummyMod == null) {
+			return Ok(program);
+		}
+		var ctx:TypeCtx = {
+			symbols: symbols,
+			program: program,
+			currentModule: dummyMod,
+			subst: new HashMap<Int, BeepType>(),
+			nextVarId: 0,
+			nextTypeParamId: 1,
+			pendingVars: [],
+			pendingBounds: [],
+			typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+			activeTypeParams: new HashMap<String, GenericParamInfo>(),
+			activeTypeParamNames: [],
+			scopes: [],
+			fnVars: [],
+			fnNextLocalId: 0,
+			currentRetType: BTUnit,
+			deferAliasExpansion: false,
+			errors: []
+		};
+
+		// Allocate TypedModule shells and register type parameter headers first.
+		var i = 0;
+		while (i < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[i];
+			var mod = symbols.modules.get(modName);
+			if (mod != null) {
+				var tm:TypedModule = {
+					moduleName: modName,
+					fns: new HashMap<String, TypedFn>(),
+					fnOrder: [],
+					fnSchemes: new HashMap<String, FnScheme>(),
+					typeSchemes: new HashMap<String, TypeDeclScheme>(),
+					constTypes: new HashMap<String, BeepType>()
+				};
+				program.modules.set(modName, tm);
+				ctx.currentModule = mod;
+				registerTypeDecls(ctx, mod, tm);
+			}
+			i = i + 1;
+		}
+
+		// Phase 2a: register raw DTypeAlias targets across all modules without recursive expansion.
+		ctx.deferAliasExpansion = true;
+		var aModIdx = 0;
+		while (aModIdx < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[aModIdx];
+			var mod = symbols.modules.get(modName);
+			var tm = program.modules.get(modName);
+			if (mod != null && tm != null) {
+				ctx.currentModule = mod;
+				var dIdx = 0;
+				while (dIdx < mod.ast.decls.length) {
+					switch (mod.ast.decls[dIdx]) {
+						case DTypeAlias(ta):
+							var ts = tm.typeSchemes.get(ta.name);
+							if (ts != null) {
+								var saved = saveActiveTypeParams(ctx);
+								var pIdx = 0;
+								while (pIdx < ts.typeParams.length) {
+									putActiveTypeParam(ctx, ts.typeParams[pIdx].name, ts.typeParams[pIdx]);
+									pIdx = pIdx + 1;
+								}
+								ts.aliasTarget = resolveTypeExpr(ctx, ta.target);
+								restoreActiveTypeParams(ctx, saved);
+							}
+						default:
+					}
+					dIdx = dIdx + 1;
+				}
+			}
+			aModIdx = aModIdx + 1;
+		}
+
+		// Phase 2b: validate all registered type aliases (including unreferenced ones) for cycles.
+		ctx.deferAliasExpansion = false;
+		var vModIdx = 0;
+		while (vModIdx < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[vModIdx];
+			var mod = symbols.modules.get(modName);
+			var tm = program.modules.get(modName);
+			if (mod != null && tm != null) {
+				ctx.currentModule = mod;
+				var dIdx = 0;
+				while (dIdx < mod.ast.decls.length) {
+					switch (mod.ast.decls[dIdx]) {
+						case DTypeAlias(ta):
+							var ts = tm.typeSchemes.get(ta.name);
+							if (ts != null && ts.isAlias && ts.aliasTarget != null) {
+								var aliasKey = ts.moduleName + "." + ts.name;
+								expandTypeAlias(ctx, ts.aliasTarget, 1, [aliasKey], ts.span);
+							}
+						default:
+					}
+					dIdx = dIdx + 1;
+				}
+			}
+			vModIdx = vModIdx + 1;
+		}
+
+		// Register function signatures, record field types, and impls.
+		var j = 0;
+		while (j < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[j];
+			var mod = symbols.modules.get(modName);
+			var tm = program.modules.get(modName);
+			if (mod != null && tm != null) {
+				ctx.currentModule = mod;
+				registerModuleSignatures(ctx, mod, tm);
+			}
+			j = j + 1;
+		}
+
+		// Type-check const initializers.
+		var cIdx = 0;
+		while (cIdx < symbols.constOrder.length) {
+			var ck = symbols.constOrder[cIdx];
+			var cNode = symbols.consts.get(ck);
+			if (cNode != null) {
+				var mod = symbols.modules.get(cNode.moduleName);
+				var tm = program.modules.get(cNode.moduleName);
+				if (mod != null && tm != null) {
+					ctx.currentModule = mod;
+					ctx.fnVars = [];
+					ctx.fnNextLocalId = 0;
+					ctx.pendingVars = [];
+					ctx.pendingBounds = [];
+					ctx.subst = new HashMap<Int, BeepType>();
+					ctx.scopes = [];
+					var cTy:BeepType;
+					if (cNode.decl.ty != null) {
+						cTy = resolveTypeExpr(ctx, cNode.decl.ty);
+						checkExpr(ctx, cNode.decl.value, cTy);
+					} else {
+						cTy = synthExpr(ctx, cNode.decl.value);
+					}
+					finalizePendingBounds(ctx);
+					finalizePendingVars(ctx);
+					tm.constTypes.set(cNode.name, resolveDeep(cTy, ctx.subst));
+				}
+			}
+			cIdx = cIdx + 1;
+		}
+
+		// Type-check function bodies.
+		var k = 0;
+		while (k < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[k];
+			var mod = symbols.modules.get(modName);
+			var tm = program.modules.get(modName);
+			if (mod != null && tm != null) {
+				ctx.currentModule = mod;
+				var dIdx = 0;
+				while (dIdx < mod.ast.decls.length) {
+					switch (mod.ast.decls[dIdx]) {
+						case DFn(fn):
+							checkFnDecl(ctx, mod, tm, fn);
+						default:
+					}
+					dIdx = dIdx + 1;
+				}
+			}
+			k = k + 1;
+		}
+
+		if (ctx.errors.length > 0) {
+			return Err(ctx.errors);
+		}
+		return Ok(program);
+	}
+}

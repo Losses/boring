@@ -1,0 +1,1000 @@
+package beep;
+
+import std.Console;
+import std.HashMap;
+import std.Process;
+import std.Result;
+import beep.Ast;
+import beep.TyperSymbols;
+import beep.Typer;
+
+/**
+ * Pure Boring assertion suite for Typer (WU-10):
+ *  - Bidirectional type inference (lambdas, calls, arrays, tuples)
+ *  - Generics with duplicate-name & arity checks
+ *  - Trait bounds & recursive generic impl satisfaction
+ *  - Explicit turbofish ::<> instantiation & arity rejection
+ *  - Monotonic function-local IrVar.id assignment
+ *  - Structural type equality
+ */
+class TyperAssertTest {
+	static var passed:Int = 0;
+	static var failures:Int = 0;
+
+	static function assertTrue(cond:Bool, label:String):Void {
+		if (!cond) {
+			failures = failures + 1;
+			Console.log("ASSERT FAIL: " + label);
+		} else {
+			passed = passed + 1;
+		}
+	}
+
+	static function sp(file:String):Span {
+		return {
+			file: file,
+			start: 0,
+			end: 0,
+			line: 1,
+			col: 1
+		};
+	}
+
+	static function tyNamed(name:String, args:Array<TypeExpr>, file:String):TypeExpr {
+		return TyNamed([name], args, sp(file));
+	}
+
+	static function tyPath(path:Array<String>, args:Array<TypeExpr>, file:String):TypeExpr {
+		return TyNamed(path, args, sp(file));
+	}
+
+	static function gp(name:String, bounds:Array<TypeExpr>, defTy:Null<TypeExpr>, file:String):GenericParam {
+		return {
+			name: name,
+			bounds: bounds,
+			defaultType: defTy,
+			span: sp(file)
+		};
+	}
+
+	static function param(name:String, ty:Null<TypeExpr>, file:String):Param {
+		return {
+			name: name,
+			ty: ty,
+			isInout: false,
+			isMut: false,
+			isSelf: false,
+			defaultExpr: null,
+			span: sp(file)
+		};
+	}
+
+	static function arg(val:Expr, file:String):NamedOrPosArg {
+		return {
+			name: null,
+			isInout: false,
+			value: val,
+			span: sp(file)
+		};
+	}
+
+	static function mkFn(
+		name:String,
+		vis:Visibility,
+		tps:Array<GenericParam>,
+		params:Array<Param>,
+		ret:Null<TypeExpr>,
+		body:Null<FnBody>,
+		file:String
+	):TopDecl {
+		return mkFnWhere(name, vis, tps, [], params, ret, body, file);
+	}
+
+	static function mkFnWhere(
+		name:String,
+		vis:Visibility,
+		tps:Array<GenericParam>,
+		whereBounds:Array<WhereBound>,
+		params:Array<Param>,
+		ret:Null<TypeExpr>,
+		body:Null<FnBody>,
+		file:String
+	):TopDecl {
+		return DFn({
+			vis: vis,
+			attrs: [],
+			effect: null,
+			isFlow: false,
+			isExtern: false,
+			name: name,
+			typeParams: tps,
+			params: params,
+			retType: ret,
+			fromParam: null,
+			whereBounds: whereBounds,
+			body: body,
+			span: sp(file)
+		});
+	}
+
+	static function wb(name:String, bounds:Array<TypeExpr>, file:String):WhereBound {
+		return {
+			target: tyNamed(name, [], file),
+			bounds: bounds,
+			span: sp(file)
+		};
+	}
+
+	static function mkIface(name:String, vis:Visibility, tps:Array<GenericParam>, file:String):TopDecl {
+		return DInterface({
+			vis: vis,
+			attrs: [],
+			isExtern: false,
+			name: name,
+			typeParams: tps,
+			superBounds: [],
+			assocTypes: [],
+			methods: [],
+			span: sp(file)
+		});
+	}
+
+	static function mkImpl(tps:Array<GenericParam>, iface:TypeExpr, target:TypeExpr, file:String):TopDecl {
+		return mkImplWhere(tps, [], iface, target, file);
+	}
+
+	static function mkImplWhere(
+		tps:Array<GenericParam>,
+		whereBounds:Array<WhereBound>,
+		iface:TypeExpr,
+		target:TypeExpr,
+		file:String
+	):TopDecl {
+		return DImpl({
+			attrs: [],
+			typeParams: tps,
+			iface: iface,
+			target: target,
+			whereBounds: whereBounds,
+			assocBindings: [],
+			methods: [],
+			span: sp(file)
+		});
+	}
+
+	static function mkRecord(name:String, vis:Visibility, tps:Array<GenericParam>, fields:Array<FieldDecl>, file:String):TopDecl {
+		return DRecord({
+			vis: vis,
+			attrs: [],
+			name: name,
+			typeParams: tps,
+			fields: fields,
+			methods: [],
+			span: sp(file)
+		});
+	}
+
+	static function mkEnum(name:String, vis:Visibility, tps:Array<GenericParam>, file:String):TopDecl {
+		return DEnum({
+			vis: vis,
+			attrs: [],
+			isOpen: false,
+			name: name,
+			typeParams: tps,
+			variants: [],
+			methods: [],
+			span: sp(file)
+		});
+	}
+
+	static function mkField(name:String, ty:TypeExpr, order:Int, file:String):FieldDecl {
+		return {
+			vis: VPublic,
+			attrs: [],
+			name: name,
+			ty: ty,
+			defaultExpr: null,
+			declOrder: order,
+			span: sp(file)
+		};
+	}
+
+	static function mkInput(file:String, pkg:String, modName:String, imports:Array<ImportDecl>, decls:Array<TopDecl>):ModuleInput {
+		return {
+			file: file,
+			packageName: pkg,
+			moduleName: modName,
+			ast: {
+				name: modName.split("."),
+				imports: imports,
+				decls: decls,
+				span: sp(file)
+			}
+		};
+	}
+
+	static function mkImportSyms(path:Array<String>, syms:Array<String>, file:String):ImportDecl {
+		var list:Array<ImportSymbol> = [];
+		var i = 0;
+		while (i < syms.length) {
+			list.push({ name: syms[i], alias: null, span: sp(file) });
+			i = i + 1;
+		}
+		return {
+			vis: VPrivate,
+			path: path,
+			symbols: list,
+			alias: null,
+			span: sp(file)
+		};
+	}
+
+	static function mkImportAlias(path:Array<String>, alias:String, file:String):ImportDecl {
+		return {
+			vis: VPrivate,
+			path: path,
+			symbols: null,
+			alias: alias,
+			span: sp(file)
+		};
+	}
+
+	static function expectErrNot(
+		inputs:Array<ModuleInput>,
+		want:BeepTypeErrorKind,
+		forbid:BeepTypeErrorKind,
+		label:String
+	):Void {
+		var symRes = TyperSymbols.build(inputs);
+		switch (symRes) {
+			case Err(se):
+				failures = failures + 1;
+				Console.log("ASSERT FAIL: " + label + " (unexpected symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
+			case Ok(syms):
+				switch (Typer.typeCheck(syms)) {
+					case Ok(_):
+						failures = failures + 1;
+						Console.log("ASSERT FAIL: " + label + " (expected " + Typer.errorKindName(want) + ", got Ok)");
+					case Err(errs):
+						if (hasErr(errs, want) && !hasErr(errs, forbid) && errs.length == 1) {
+							passed = passed + 1;
+						} else {
+							failures = failures + 1;
+							var summary = errs.length > 0 ? Typer.formatError(errs[0]) : "none";
+							Console.log("ASSERT FAIL: " + label + " (expected sole " + Typer.errorKindName(want) + ", not " + Typer.errorKindName(forbid) + ", count=" + errs.length + ", first=" + summary + ")");
+						}
+				}
+		}
+	}
+
+	static function hasErr(errs:Array<BeepTypeError>, kind:BeepTypeErrorKind):Bool {
+		var want = Typer.errorKindName(kind);
+		var i = 0;
+		while (i < errs.length) {
+			if (Typer.errorKindName(errs[i].kind) == want) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function expectOk(inputs:Array<ModuleInput>, label:String):Null<TypedProgram> {
+		var symRes = TyperSymbols.build(inputs);
+		switch (symRes) {
+			case Err(se):
+				failures = failures + 1;
+				Console.log("ASSERT FAIL: " + label + " (symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
+				return null;
+			case Ok(syms):
+				switch (Typer.typeCheck(syms)) {
+					case Ok(prog):
+						passed = passed + 1;
+						return prog;
+					case Err(errs):
+						failures = failures + 1;
+						Console.log("ASSERT FAIL: " + label + " (type error: " + (errs.length > 0 ? Typer.formatError(errs[0]) : "unknown") + ")");
+						return null;
+				}
+		}
+	}
+
+	static function expectErr(inputs:Array<ModuleInput>, kind:BeepTypeErrorKind, label:String):Void {
+		var symRes = TyperSymbols.build(inputs);
+		switch (symRes) {
+			case Err(se):
+				failures = failures + 1;
+				Console.log("ASSERT FAIL: " + label + " (unexpected symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
+			case Ok(syms):
+				switch (Typer.typeCheck(syms)) {
+					case Ok(_):
+						failures = failures + 1;
+						Console.log("ASSERT FAIL: " + label + " (expected " + Typer.errorKindName(kind) + ", got Ok)");
+					case Err(errs):
+						assertTrue(hasErr(errs, kind), label + " (got " + (errs.length > 0 ? Typer.formatError(errs[0]) : "none") + ")");
+				}
+		}
+	}
+
+	static function testPositiveCases():Void {
+		var f = "pos.beep";
+		var emptySubst = new HashMap<Int, BeepType>();
+
+		// 1. Structural equality checks
+		assertTrue(Typer.typesEqual(BTInt, BTInt, emptySubst), "pos: structural BTInt == BTInt");
+		assertTrue(!Typer.typesEqual(BTInt, BTString, emptySubst), "pos: structural BTInt != BTString");
+		assertTrue(
+			Typer.typesEqual(
+				BTNamed("", "Result", [BTInt, BTString]),
+				BTNamed("", "Result", [BTInt, BTString]),
+				emptySubst
+			),
+			"pos: structural Result<Int, String> equal"
+		);
+		assertTrue(
+			!Typer.typesEqual(
+				BTNamed("", "Result", [BTInt, BTString]),
+				BTNamed("", "Result", [BTInt, BTBool]),
+				emptySubst
+			),
+			"pos: structural Result<Int, String> != Result<Int, Bool>"
+		);
+
+		// 2. Bidirectional lambda inference, nested generics, turbofish, trait bounds, and monotonic var IDs
+		var showIface = mkIface("Show", VPublic, [], f);
+		var implShowInt = mkImpl([], tyNamed("Show", [], f), tyNamed("Int", [], f), f);
+		var implShowStr = mkImpl([], tyNamed("Show", [], f), tyNamed("String", [], f), f);
+		var boxRec = mkRecord("Box", VPublic, [gp("T", [], null, f)], [
+			mkField("value", tyNamed("T", [], f), 0, f)
+		], f);
+		var implShowBox = mkImpl(
+			[gp("T", [tyNamed("Show", [], f)], null, f)],
+			tyNamed("Show", [], f),
+			tyNamed("Box", [tyNamed("T", [], f)], f),
+			f
+		);
+		var defRec = mkRecord("OptPair", VPublic, [
+			gp("A", [], null, f),
+			gp("B", [], tyNamed("Int", [], f), f)
+		], [
+			mkField("first", tyNamed("A", [], f), 0, f),
+			mkField("second", tyNamed("B", [], f), 1, f)
+		], f);
+
+		// fn apply(x: Int, f: fn(Int) -> Int) -> Int
+		var applyFn = mkFn("apply", VPublic, [], [
+			param("x", tyNamed("Int", [], f), f),
+			param("f", TyFn([tyNamed("Int", [], f)], tyNamed("Int", [], f), false, sp(f)), f)
+		], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("f", sp(f)), [], [arg(EIdent("x", sp(f)), f)], sp(f))
+		), f);
+
+		// fn pair<A, B>(a: A, b: B) -> (A, B)
+		var pairFn = mkFn("pair", VPublic, [
+			gp("A", [], null, f),
+			gp("B", [], null, f)
+		], [
+			param("a", tyNamed("A", [], f), f),
+			param("b", tyNamed("B", [], f), f)
+		], TyTuple([tyNamed("A", [], f), tyNamed("B", [], f)], sp(f)), FExpr(
+			ETuple([EIdent("a", sp(f)), EIdent("b", sp(f))], sp(f))
+		), f);
+
+		// fn render<T: Show>(x: T) -> String
+		var renderFn = mkFn("render", VPublic, [
+			gp("T", [tyNamed("Show", [], f)], null, f)
+		], [
+			param("x", tyNamed("T", [], f), f)
+		], tyNamed("String", [], f), FExpr(
+			EString("ok", false, sp(f))
+		), f);
+
+		// fn renderGeneric<U: Show>(u: U) -> String = render(u)
+		var renderGenFn = mkFn("renderGeneric", VPublic, [
+			gp("U", [tyNamed("Show", [], f)], null, f)
+		], [
+			param("u", tyNamed("U", [], f), f)
+		], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("render", sp(f)), [], [arg(EIdent("u", sp(f)), f)], sp(f))
+		), f);
+
+		// fn useLambda() -> Int = apply(10, |x| x + 1)
+		var useLambdaFn = mkFn("useLambda", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("apply", sp(f)), [], [
+				arg(EInt("10", SNone, sp(f)), f),
+				arg(EClosure([param("x", null, f)], null, false, FExpr(
+					EBinary(OpAdd, EIdent("x", sp(f)), EInt("1", SNone, sp(f)), sp(f))
+				), sp(f)), f)
+			], sp(f))
+		), f);
+
+		// fn useTurbofish() -> (Int, String) = pair::<Int, String>(1, "hi")
+		var useTurboFn = mkFn("useTurbofish", VPublic, [], [], TyTuple([tyNamed("Int", [], f), tyNamed("String", [], f)], sp(f)), FExpr(
+			ECall(EIdent("pair", sp(f)), [tyNamed("Int", [], f), tyNamed("String", [], f)], [
+				arg(EInt("1", SNone, sp(f)), f),
+				arg(EString("hi", false, sp(f)), f)
+			], sp(f))
+		), f);
+
+		// fn useNested() -> ((Int, String), (Bool, Float))
+		var useNestedFn = mkFn("useNested", VPublic, [], [], TyTuple([
+			TyTuple([tyNamed("Int", [], f), tyNamed("String", [], f)], sp(f)),
+			TyTuple([tyNamed("Bool", [], f), tyNamed("Float", [], f)], sp(f))
+		], sp(f)), FExpr(
+			ECall(EIdent("pair", sp(f)), [], [
+				arg(ECall(EIdent("pair", sp(f)), [], [
+					arg(EInt("1", SNone, sp(f)), f),
+					arg(EString("a", false, sp(f)), f)
+				], sp(f)), f),
+				arg(ECall(EIdent("pair", sp(f)), [], [
+					arg(EBool(true, sp(f)), f),
+					arg(EFloat("2.5", SNone, sp(f)), f)
+				], sp(f)), f)
+			], sp(f))
+		), f);
+
+		// fn useBounds(b: Box<Int>, d: OptPair<String>) -> String
+		var useBoundsFn = mkFn("useBounds", VPublic, [], [
+			param("b", tyNamed("Box", [tyNamed("Int", [], f)], f), f),
+			param("d", tyNamed("OptPair", [tyNamed("String", [], f)], f), f)
+		], tyNamed("String", [], f), FBlock([
+			SLet(PIdent("s1", sp(f)), tyNamed("String", [], f), ECall(EIdent("render", sp(f)), [], [arg(EInt("7", SNone, sp(f)), f)], sp(f)), null, sp(f)),
+			SLet(PIdent("s2", sp(f)), tyNamed("String", [], f), ECall(EIdent("render", sp(f)), [], [arg(EIdent("b", sp(f)), f)], sp(f)), null, sp(f)),
+			SLet(PIdent("xs", sp(f)), tyNamed("Array", [tyNamed("Float32", [], f)], f), EArray([
+				EFloat("1.0", SF32, sp(f)),
+				EFloat("2.0", SF32, sp(f))
+			], sp(f)), null, sp(f)),
+			SExpr(EIdent("s2", sp(f)), sp(f))
+		]), f);
+
+		var mod = mkInput(f, "app", "app.main", [], [
+			showIface, implShowInt, implShowStr, boxRec, implShowBox, defRec,
+			applyFn, pairFn, renderFn, renderGenFn, useLambdaFn, useTurboFn, useNestedFn, useBoundsFn
+		]);
+
+		var prog = expectOk([mod], "pos: full bidirectional + generics + turbofish + bounds suite");
+		if (prog != null) {
+			var tm = prog.modules.get("app.main");
+			assertTrue(tm != null, "pos: typed module app.main exists");
+			if (tm != null) {
+				// Verify monotonic function-local IrVar.id assignment on useBounds
+				var tf = tm.fns.get("useBounds");
+				assertTrue(tf != null, "pos: typed fn useBounds exists");
+				if (tf != null) {
+					assertTrue(tf.vars.length == 5, "pos: useBounds has 5 local vars (b, d, s1, s2, xs)");
+					var idx = 0;
+					var mono = true;
+					while (idx < tf.vars.length) {
+						if (tf.vars[idx].id != idx) mono = false;
+						idx = idx + 1;
+					}
+					assertTrue(mono, "pos: IrVar.id monotonic 0..4 in useBounds");
+				}
+				// Verify lambda parameter x inferred as BTInt
+				var ul = tm.fns.get("useLambda");
+				assertTrue(ul != null && ul.vars.length == 1 && Typer.typesEqual(ul.vars[0].ty, BTInt, emptySubst),
+					"pos: bidirectional lambda param x inferred as BTInt");
+			}
+		}
+
+		// 3. Cross-module generic call via selective import
+		var libFile = "lib.beep";
+		var callerFile = "caller.beep";
+		var libMod = mkInput(libFile, "lib", "lib.util", [], [
+			mkFn("id", VPublic, [gp("T", [], null, libFile)], [
+				param("v", tyNamed("T", [], libFile), libFile)
+			], tyNamed("T", [], libFile), FExpr(EIdent("v", sp(libFile))), libFile)
+		]);
+		var callerMod = mkInput(callerFile, "caller", "caller.app", [
+			mkImportSyms(["lib", "util"], ["id"], callerFile)
+		], [
+			mkFn("run", VPublic, [], [], tyNamed("String", [], callerFile), FExpr(
+				ECall(EIdent("id", sp(callerFile)), [tyNamed("String", [], callerFile)], [
+					arg(EString("hello", false, sp(callerFile)), callerFile)
+				], sp(callerFile))
+			), callerFile)
+		]);
+		expectOk([libMod, callerMod], "pos: cross-module generic turbofish call");
+
+		// 4. WU-10 QC fixes: whereBounds on fn & impl, defaultType turbofish, BTRecord field order, BTNever branch join
+		var qcFile = "qc_pos.beep";
+		var showIface2 = mkIface("Show", VPublic, [], qcFile);
+		var implShowInt2 = mkImpl([], tyNamed("Show", [], qcFile), tyNamed("Int", [], qcFile), qcFile);
+		var boxRec2 = mkRecord("Box", VPublic, [gp("T", [], null, qcFile)], [
+			mkField("value", tyNamed("T", [], qcFile), 0, qcFile)
+		], qcFile);
+		var implShowBoxWhere = mkImplWhere(
+			[gp("T", [], null, qcFile)],
+			[wb("T", [tyNamed("Show", [], qcFile)], qcFile)],
+			tyNamed("Show", [], qcFile),
+			tyNamed("Box", [tyNamed("T", [], qcFile)], qcFile),
+			qcFile
+		);
+		var renderWhereFn = mkFnWhere(
+			"renderWhere",
+			VPublic,
+			[gp("T", [], null, qcFile)],
+			[wb("T", [tyNamed("Show", [], qcFile)], qcFile)],
+			[param("x", tyNamed("T", [], qcFile), qcFile)],
+			tyNamed("String", [], qcFile),
+			FExpr(EString("ok", false, sp(qcFile))),
+			qcFile
+		);
+		var defPairFn = mkFn("defPair", VPublic, [
+			gp("A", [], null, qcFile),
+			gp("B", [], tyNamed("String", [], qcFile), qcFile)
+		], [
+			param("a", tyNamed("A", [], qcFile), qcFile),
+			param("b", tyNamed("B", [], qcFile), qcFile)
+		], TyTuple([tyNamed("A", [], qcFile), tyNamed("B", [], qcFile)], sp(qcFile)), FExpr(
+			ETuple([EIdent("a", sp(qcFile)), EIdent("b", sp(qcFile))], sp(qcFile))
+		), qcFile);
+		var useQcPos = mkFn("useQcPos", VPublic, [], [
+			param("b", tyNamed("Box", [tyNamed("Int", [], qcFile)], qcFile), qcFile)
+		], tyNamed("String", [], qcFile), FBlock([
+			SLet(PIdent("s1", sp(qcFile)), tyNamed("String", [], qcFile),
+				ECall(EIdent("renderWhere", sp(qcFile)), [], [arg(EInt("1", SNone, sp(qcFile)), qcFile)], sp(qcFile)), null, sp(qcFile)),
+			SLet(PIdent("s2", sp(qcFile)), tyNamed("String", [], qcFile),
+				ECall(EIdent("renderWhere", sp(qcFile)), [], [arg(EIdent("b", sp(qcFile)), qcFile)], sp(qcFile)), null, sp(qcFile)),
+			// Turbofish omitting trailing generic parameter with defaultType = String
+			SLet(PIdent("p", sp(qcFile)), TyTuple([tyNamed("Int", [], qcFile), tyNamed("String", [], qcFile)], sp(qcFile)),
+				ECall(EIdent("defPair", sp(qcFile)), [tyNamed("Int", [], qcFile)], [
+					arg(EInt("42", SNone, sp(qcFile)), qcFile),
+					arg(EString("hi", false, sp(qcFile)), qcFile)
+				], sp(qcFile)), null, sp(qcFile)),
+			// EIf with returning then-branch and String else-branch yields String
+			SLet(PIdent("s3", sp(qcFile)), tyNamed("String", [], qcFile),
+				EIf(EBool(true, sp(qcFile)), [SReturn(EString("early", false, sp(qcFile)), sp(qcFile))],
+					EString("late", false, sp(qcFile)), sp(qcFile)), null, sp(qcFile)),
+			// EMatch where all arms return yields BTNever (compatible with Int)
+			SLet(PIdent("n", sp(qcFile)), tyNamed("Int", [], qcFile),
+				EMatch(EInt("1", SNone, sp(qcFile)), [
+					{ pattern: PWildcard(sp(qcFile)), guard: null, body: EReturn(EString("done", false, sp(qcFile)), sp(qcFile)), span: sp(qcFile) }
+				], sp(qcFile)), null, sp(qcFile)),
+			SExpr(EIdent("s3", sp(qcFile)), sp(qcFile))
+		]), qcFile);
+		expectOk([mkInput(qcFile, "qc", "qc.pos", [], [
+			showIface2, implShowInt2, boxRec2, implShowBoxWhere, renderWhereFn, defPairFn, useQcPos
+		])], "pos: whereBounds (fn+impl), turbofish defaultType, BTNever EIf/EMatch");
+
+		// 5. BTRecord field-order-independent structural equality
+		var recA = BTRecord([
+			{ name: "b", ty: BTInt, declOrder: 0 },
+			{ name: "a", ty: BTString, declOrder: 1 }
+		]);
+		var recB = BTRecord([
+			{ name: "a", ty: BTString, declOrder: 0 },
+			{ name: "b", ty: BTInt, declOrder: 1 }
+		]);
+		assertTrue(Typer.typesEqual(recA, recB, emptySubst), "pos: BTRecord structural equality ignores field order");
+
+		var recAssignFn = mkFn("recOrder", VPublic, [], [], tyNamed("Unit", [], qcFile), FBlock([
+			SLet(PIdent("r1", sp(qcFile)), null, ERecordInit(null, [
+				{ name: "b", value: EInt("1", SNone, sp(qcFile)), span: sp(qcFile) },
+				{ name: "a", value: EString("x", false, sp(qcFile)), span: sp(qcFile) }
+			], sp(qcFile)), null, sp(qcFile)),
+			SLet(PIdent("r2", sp(qcFile)), null, ERecordInit(null, [
+				{ name: "a", value: EString("y", false, sp(qcFile)), span: sp(qcFile) },
+				{ name: "b", value: EInt("2", SNone, sp(qcFile)), span: sp(qcFile) }
+			], sp(qcFile)), null, sp(qcFile)),
+			SLet(PIdent("same", sp(qcFile)), null, EIf(EBool(true, sp(qcFile)), [SExpr(EIdent("r1", sp(qcFile)), sp(qcFile))], EIdent("r2", sp(qcFile)), sp(qcFile)), null, sp(qcFile))
+		]), qcFile);
+		expectOk([mkInput(qcFile, "qc", "qc.rec", [], [recAssignFn])], "pos: BTRecord EIf branch join ignores field order");
+
+		// 6. P2-5: resolve path compression
+		var chainSubst = new HashMap<Int, BeepType>();
+		chainSubst.set(0, BTVar(1));
+		chainSubst.set(1, BTVar(2));
+		chainSubst.set(2, BTInt);
+		var resolvedRoot = Typer.resolve(BTVar(0), chainSubst);
+		var compressed = chainSubst.get(0);
+		assertTrue(
+			Typer.typesEqual(resolvedRoot, BTInt, chainSubst)
+				&& compressed != null
+				&& switch (compressed) { case BTInt: true; default: false; },
+			"pos: resolve compresses BTVar chain directly to root"
+		);
+
+		// 7. P2-6: generic DTypeAlias expansion
+		var aliasPairDecl = DTypeAlias({
+			vis: VPublic,
+			attrs: [],
+			name: "Pair",
+			typeParams: [gp("T", [], null, qcFile)],
+			target: TyTuple([tyNamed("T", [], qcFile), tyNamed("T", [], qcFile)], sp(qcFile)),
+			span: sp(qcFile)
+		});
+		var aliasIntPairDecl = DTypeAlias({
+			vis: VPublic,
+			attrs: [],
+			name: "IntPair",
+			typeParams: [],
+			target: tyNamed("Pair", [tyNamed("Int", [], qcFile)], qcFile),
+			span: sp(qcFile)
+		});
+		var useAliasFn = mkFn("useAlias", VPublic, [], [
+			param("p", tyNamed("IntPair", [], qcFile), qcFile)
+		], TyTuple([tyNamed("Int", [], qcFile), tyNamed("Int", [], qcFile)], sp(qcFile)), FExpr(
+			EIdent("p", sp(qcFile))
+		), qcFile);
+		expectOk([mkInput(qcFile, "qc", "qc.alias", [], [aliasPairDecl, aliasIntPairDecl, useAliasFn])],
+			"pos: generic chained DTypeAlias expands to (Int, Int)");
+	}
+
+	static function testNegativeCases():Void {
+		var f = "neg.beep";
+
+		// 1. Ambiguous unconstrained type variable
+		var mkUnbound = mkFn("mkUnbound", VPublic, [gp("T", [], null, f)], [], tyNamed("Int", [], f), FExpr(EInt("0", SNone, sp(f))), f);
+		var callUnbound = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("mkUnbound", sp(f)), [], [], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [mkUnbound, callUnbound])], TEUnresolvedTypeVar,
+			"neg: ambiguous unconstrained type variable");
+
+		// 2. Wrong turbofish arity (too few)
+		var pairFn = mkFn("pair", VPublic, [gp("A", [], null, f), gp("B", [], null, f)], [
+			param("a", tyNamed("A", [], f), f),
+			param("b", tyNamed("B", [], f), f)
+		], TyTuple([tyNamed("A", [], f), tyNamed("B", [], f)], sp(f)), FExpr(
+			ETuple([EIdent("a", sp(f)), EIdent("b", sp(f))], sp(f))
+		), f);
+		var badTurbo1 = mkFn("bad", VPublic, [], [], TyTuple([tyNamed("Int", [], f), tyNamed("String", [], f)], sp(f)), FExpr(
+			ECall(EIdent("pair", sp(f)), [tyNamed("Int", [], f)], [
+				arg(EInt("1", SNone, sp(f)), f),
+				arg(EString("hi", false, sp(f)), f)
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [pairFn, badTurbo1])], TETurbofishArityMismatch,
+			"neg: turbofish too few type args");
+
+		// 3. Wrong turbofish arity (too many)
+		var badTurbo2 = mkFn("bad", VPublic, [], [], TyTuple([tyNamed("Int", [], f), tyNamed("String", [], f)], sp(f)), FExpr(
+			ECall(EIdent("pair", sp(f)), [tyNamed("Int", [], f), tyNamed("String", [], f), tyNamed("Bool", [], f)], [
+				arg(EInt("1", SNone, sp(f)), f),
+				arg(EString("hi", false, sp(f)), f)
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [pairFn, badTurbo2])], TETurbofishArityMismatch,
+			"neg: turbofish too many type args");
+
+		// 4. Unsatisfied generic trait bound
+		var showIface = mkIface("Show", VPublic, [], f);
+		var implShowInt = mkImpl([], tyNamed("Show", [], f), tyNamed("Int", [], f), f);
+		var renderFn = mkFn("render", VPublic, [gp("T", [tyNamed("Show", [], f)], null, f)], [
+			param("x", tyNamed("T", [], f), f)
+		], tyNamed("String", [], f), FExpr(EString("ok", false, sp(f))), f);
+		var badBound = mkFn("bad", VPublic, [], [], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("render", sp(f)), [], [arg(EBool(true, sp(f)), f)], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [showIface, implShowInt, renderFn, badBound])], TEUnsatisfiedBound,
+			"neg: unsatisfied generic trait bound on Bool");
+
+		// 5. Unsatisfied recursive generic impl bound: Box<Bool> when only impl Show for Int exists
+		var boxRec = mkRecord("Box", VPublic, [gp("T", [], null, f)], [
+			mkField("value", tyNamed("T", [], f), 0, f)
+		], f);
+		var implShowBox = mkImpl(
+			[gp("T", [tyNamed("Show", [], f)], null, f)],
+			tyNamed("Show", [], f),
+			tyNamed("Box", [tyNamed("T", [], f)], f),
+			f
+		);
+		var badRecBound = mkFn("bad", VPublic, [], [
+			param("b", tyNamed("Box", [tyNamed("Bool", [], f)], f), f)
+		], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("render", sp(f)), [], [arg(EIdent("b", sp(f)), f)], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [showIface, implShowInt, boxRec, implShowBox, renderFn, badRecBound])], TEUnsatisfiedBound,
+			"neg: unsatisfied recursive generic bound on Box<Bool>");
+
+		// 6. Duplicate generic parameter name on fn
+		var dupFn = mkFn("dup", VPublic, [gp("T", [], null, f), gp("T", [], null, f)], [], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [dupFn])], TEDuplicateTypeParam,
+			"neg: duplicate generic param name on fn");
+
+		// 7. Duplicate generic parameter name on record
+		var dupRec = mkRecord("Dup", VPublic, [gp("A", [], null, f), gp("A", [], null, f)], [], f);
+		expectErr([mkInput(f, "p", "p.m", [], [dupRec])], TEDuplicateTypeParam,
+			"neg: duplicate generic param name on record");
+
+		// 8. Duplicate generic parameter name on enum
+		var dupEnum = mkEnum("DupE", VPublic, [gp("K", [], null, f), gp("K", [], null, f)], f);
+		expectErr([mkInput(f, "p", "p.m", [], [dupEnum])], TEDuplicateTypeParam,
+			"neg: duplicate generic param name on enum");
+
+		// 9. Mismatched generic arity on builtin & user type
+		var badArity1 = mkFn("bad", VPublic, [], [
+			param("xs", tyNamed("Array", [tyNamed("Int", [], f), tyNamed("String", [], f)], f), f)
+		], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badArity1])], TEGenericArityMismatch,
+			"neg: Array<Int, String> arity mismatch");
+
+		var badArity2 = mkFn("bad", VPublic, [], [
+			param("b", tyNamed("Box", [], f), f)
+		], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [boxRec, badArity2])], TEGenericArityMismatch,
+			"neg: Box missing type argument");
+
+		// 10. Primitive with generic args
+		var badPrim = mkFn("bad", VPublic, [], [
+			param("x", tyNamed("Int", [tyNamed("String", [], f)], f), f)
+		], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badPrim])], TEGenericArityMismatch,
+			"neg: Int<String> primitive type arg rejected");
+
+		// 11. Bidirectional lambda return type mismatch
+		var applyFn = mkFn("apply", VPublic, [], [
+			param("x", tyNamed("Int", [], f), f),
+			param("f", TyFn([tyNamed("Int", [], f)], tyNamed("Int", [], f), false, sp(f)), f)
+		], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("f", sp(f)), [], [arg(EIdent("x", sp(f)), f)], sp(f))
+		), f);
+		var badLamRet = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("apply", sp(f)), [], [
+				arg(EInt("10", SNone, sp(f)), f),
+				arg(EClosure([param("x", null, f)], null, false, FExpr(
+					EBinary(OpEq, EIdent("x", sp(f)), EInt("1", SNone, sp(f)), sp(f))
+				), sp(f)), f)
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [applyFn, badLamRet])], TETypeMismatch,
+			"neg: bidirectional lambda return mismatch");
+
+		// 12. Lambda parameter arity mismatch
+		var badLamArity = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("apply", sp(f)), [], [
+				arg(EInt("10", SNone, sp(f)), f),
+				arg(EClosure([param("x", null, f), param("y", null, f)], null, false, FExpr(
+					EIdent("x", sp(f))
+				), sp(f)), f)
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [applyFn, badLamArity])], TEArgArityMismatch,
+			"neg: closure param arity mismatch");
+
+		// 13. Call argument arity mismatch
+		var badCallArity = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("apply", sp(f)), [], [arg(EInt("10", SNone, sp(f)), f)], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [applyFn, badCallArity])], TEArgArityMismatch,
+			"neg: call arg arity mismatch");
+
+		// 14. Return type mismatch
+		var badRet = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(EString("nope", false, sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badRet])], TETypeMismatch,
+			"neg: return type mismatch");
+
+		// 15. Unknown identifier
+		var badIdent = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(EIdent("doesNotExist", sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badIdent])], TEUnknownIdentifier,
+			"neg: unknown identifier");
+
+		// 16. Calling non-callable value
+		var badCall = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FBlock([
+			SLet(PIdent("x", sp(f)), tyNamed("Int", [], f), EInt("1", SNone, sp(f)), null, sp(f)),
+			SExpr(ECall(EIdent("x", sp(f)), [], [], sp(f)), sp(f))
+		]), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badCall])], TENotCallable,
+			"neg: calling non-callable Int value");
+
+		// 17. Turbofish on non-generic function
+		var plainFn = mkFn("plain", VPublic, [], [], tyNamed("Int", [], f), FExpr(EInt("1", SNone, sp(f))), f);
+		var badPlainTurbo = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			ECall(EIdent("plain", sp(f)), [tyNamed("Int", [], f)], [], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [plainFn, badPlainTurbo])], TETurbofishArityMismatch,
+			"neg: turbofish on non-generic function");
+
+		// 18. fn whereBounds unsatisfied (Bool does not implement Show)
+		var renderWhere = mkFnWhere(
+			"renderWhere",
+			VPublic,
+			[gp("T", [], null, f)],
+			[wb("T", [tyNamed("Show", [], f)], f)],
+			[param("x", tyNamed("T", [], f), f)],
+			tyNamed("String", [], f),
+			FExpr(EString("ok", false, sp(f))),
+			f
+		);
+		var badFnWhere = mkFn("bad", VPublic, [], [], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("renderWhere", sp(f)), [], [arg(EBool(true, sp(f)), f)], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [showIface, implShowInt, renderWhere, badFnWhere])], TEUnsatisfiedBound,
+			"neg: fn whereBounds unsatisfied on Bool");
+
+		// 19. impl whereBounds unsatisfied (Box<Bool> when impl<T> Show for Box<T> where T: Show)
+		var implShowBoxWhere = mkImplWhere(
+			[gp("T", [], null, f)],
+			[wb("T", [tyNamed("Show", [], f)], f)],
+			tyNamed("Show", [], f),
+			tyNamed("Box", [tyNamed("T", [], f)], f),
+			f
+		);
+		var badImplWhere = mkFn("bad", VPublic, [], [
+			param("b", tyNamed("Box", [tyNamed("Bool", [], f)], f), f)
+		], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("renderWhere", sp(f)), [], [arg(EIdent("b", sp(f)), f)], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [showIface, implShowInt, boxRec, implShowBoxWhere, renderWhere, badImplWhere])], TEUnsatisfiedBound,
+			"neg: impl whereBounds unsatisfied on Box<Bool>");
+
+		// 20. Unknown type parameter in where clause
+		var badWhereTp = mkFnWhere(
+			"badWhereTp",
+			VPublic,
+			[gp("T", [], null, f)],
+			[wb("U", [tyNamed("Show", [], f)], f)],
+			[param("x", tyNamed("T", [], f), f)],
+			tyNamed("String", [], f),
+			FExpr(EString("ok", false, sp(f))),
+			f
+		);
+		expectErr([mkInput(f, "p", "p.m", [], [showIface, badWhereTp])], TEUnknownType,
+			"neg: unknown generic param in where clause");
+
+		// 21. Cross-module call to private fn / package fn via module alias reports TEPrivateAccess only
+		var secretFile = "secret.beep";
+		var useSecretFile = "use_secret.beep";
+		var secretMod = mkInput(secretFile, "pkg_a", "pkg_a.secret", [], [
+			mkFn("privFn", VPrivate, [], [], tyNamed("Int", [], secretFile), FExpr(EInt("1", SNone, sp(secretFile))), secretFile),
+			mkFn("pkgFn", VPackage, [], [], tyNamed("Int", [], secretFile), FExpr(EInt("2", SNone, sp(secretFile))), secretFile)
+		]);
+		var callPrivMod = mkInput(useSecretFile, "pkg_b", "pkg_b.app", [
+			mkImportAlias(["pkg_a", "secret"], "s", useSecretFile)
+		], [
+			mkFn("run", VPublic, [], [], tyNamed("Int", [], useSecretFile), FExpr(
+				ECall(EField(EIdent("s", sp(useSecretFile)), "privFn", sp(useSecretFile)), [], [], sp(useSecretFile))
+			), useSecretFile)
+		]);
+		expectErrNot([secretMod, callPrivMod], TEPrivateAccess, TEUnknownIdentifier,
+			"neg: cross-module alias call to private fn reports sole TEPrivateAccess");
+		var callPkgMod = mkInput(useSecretFile, "pkg_b", "pkg_b.app", [
+			mkImportAlias(["pkg_a", "secret"], "s", useSecretFile)
+		], [
+			mkFn("run", VPublic, [], [], tyNamed("Int", [], useSecretFile), FExpr(
+				ECall(EField(EIdent("s", sp(useSecretFile)), "pkgFn", sp(useSecretFile)), [], [], sp(useSecretFile))
+			), useSecretFile)
+		]);
+		expectErrNot([secretMod, callPkgMod], TEPrivateAccess, TEUnknownIdentifier,
+			"neg: cross-module alias call to package fn reports sole TEPrivateAccess");
+
+		// 22. EIf with returning then-branch and String else-branch assigned to Int fails
+		var badIfNever = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FBlock([
+			SLet(PIdent("v", sp(f)), tyNamed("Int", [], f),
+				EIf(EBool(true, sp(f)), [SReturn(EInt("0", SNone, sp(f)), sp(f))],
+					EString("nope", false, sp(f)), sp(f)), null, sp(f)),
+			SExpr(EIdent("v", sp(f)), sp(f))
+		]), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badIfNever])], TETypeMismatch,
+			"neg: EIf then=return else=String assigned to Int");
+
+		// 23. EMatch with leading return arm still checks subsequent Int vs String arms
+		var badMatchNever = mkFn("bad", VPublic, [], [], tyNamed("Int", [], f), FExpr(
+			EMatch(EInt("1", SNone, sp(f)), [
+				{ pattern: PLit(EInt("0", SNone, sp(f)), sp(f)), guard: null, body: EReturn(EInt("0", SNone, sp(f)), sp(f)), span: sp(f) },
+				{ pattern: PLit(EInt("1", SNone, sp(f)), sp(f)), guard: null, body: EInt("2", SNone, sp(f)), span: sp(f) },
+				{ pattern: PWildcard(sp(f)), guard: null, body: EString("mismatch", false, sp(f)), span: sp(f) }
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [badMatchNever])], TETypeMismatch,
+			"neg: EMatch leading return arm still checks Int vs String");
+
+		// 24. TEInfiniteType (occurs check: fn(x) { x(x) })
+		var selfApply = mkFn("bad", VPublic, [], [], tyNamed("Unit", [], f), FBlock([
+			SLet(PIdent("f", sp(f)), null, EClosure([param("x", null, f)], null, false, FExpr(
+				ECall(EIdent("x", sp(f)), [], [arg(EIdent("x", sp(f)), f)], sp(f))
+			), sp(f)), null, sp(f))
+		]), f);
+		expectErr([mkInput(f, "p", "p.m", [], [selfApply])], TEInfiniteType,
+			"neg: occurs check reports TEInfiniteType on x(x)");
+
+		// 25. Turbofish omitting non-default generic param still fails
+		var mixedDefFn = mkFn("mixed", VPublic, [
+			gp("A", [], null, f),
+			gp("B", [], null, f),
+			gp("C", [], tyNamed("String", [], f), f)
+		], [
+			param("a", tyNamed("A", [], f), f),
+			param("b", tyNamed("B", [], f), f),
+			param("c", tyNamed("C", [], f), f)
+		], tyNamed("String", [], f), FExpr(EString("ok", false, sp(f))), f);
+		var badMixedTurbo = mkFn("bad", VPublic, [], [], tyNamed("String", [], f), FExpr(
+			ECall(EIdent("mixed", sp(f)), [tyNamed("Int", [], f)], [
+				arg(EInt("1", SNone, sp(f)), f),
+				arg(EBool(true, sp(f)), f),
+				arg(EString("s", false, sp(f)), f)
+			], sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [mixedDefFn, badMixedTurbo])], TETurbofishArityMismatch,
+			"neg: turbofish omitting non-default generic param fails");
+
+		// 26. Unannotated fn parameter with unresolved BTVar caught at fn exit
+		var unannParamFn = mkFn("bad", VPublic, [], [param("x", null, f)], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [unannParamFn])], TEUnresolvedTypeVar,
+			"neg: unannotated fn param unresolved type var caught");
+
+		// 27. Cyclic DTypeAlias rejected (self-cycle & mutual cycle)
+		var selfCycleAlias = DTypeAlias({
+			vis: VPublic,
+			attrs: [],
+			name: "Loop",
+			typeParams: [],
+			target: tyNamed("Loop", [], f),
+			span: sp(f)
+		});
+		var useSelfCycle = mkFn("bad", VPublic, [], [
+			param("x", tyNamed("Loop", [], f), f)
+		], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [selfCycleAlias, useSelfCycle])], TEInfiniteType,
+			"neg: self-cyclic DTypeAlias rejected with TEInfiniteType");
+
+		var mutA = DTypeAlias({
+			vis: VPublic,
+			attrs: [],
+			name: "MutA",
+			typeParams: [],
+			target: tyNamed("MutB", [], f),
+			span: sp(f)
+		});
+		var mutB = DTypeAlias({
+			vis: VPublic,
+			attrs: [],
+			name: "MutB",
+			typeParams: [],
+			target: tyNamed("MutA", [], f),
+			span: sp(f)
+		});
+		var useMutCycle = mkFn("bad", VPublic, [], [
+			param("x", tyNamed("MutA", [], f), f)
+		], tyNamed("Unit", [], f), FExpr(EUnit(sp(f))), f);
+		expectErr([mkInput(f, "p", "p.m", [], [mutA, mutB, useMutCycle])], TEInfiniteType,
+			"neg: mutually cyclic DTypeAlias rejected with TEInfiniteType");
+
+		// 28. BTRecord with matching field names but mismatched field type reports exactly 1 TETypeMismatch
+		var badRecFn = mkFn("bad", VPublic, [], [
+			param("b", TyRecord([mkField("x", tyNamed("String", [], f), 0, f)], sp(f)), f)
+		], TyRecord([mkField("x", tyNamed("Int", [], f), 0, f)], sp(f)), FExpr(
+			EIdent("b", sp(f))
+		), f);
+		expectErrNot([mkInput(f, "p", "p.m", [], [badRecFn])], TETypeMismatch, TEUnknownType,
+			"neg: BTRecord field type mismatch reports sole TETypeMismatch");
+
+		// 29. Missing function via module alias reports TEUnknownIdentifier (not TEPrivateAccess)
+		var callMissingMod = mkInput(useSecretFile, "pkg_b", "pkg_b.app", [
+			mkImportAlias(["pkg_a", "secret"], "s", useSecretFile)
+		], [
+			mkFn("run", VPublic, [], [], tyNamed("Int", [], useSecretFile), FExpr(
+				ECall(EField(EIdent("s", sp(useSecretFile)), "nonExistent", sp(useSecretFile)), [], [], sp(useSecretFile))
+			), useSecretFile)
+		]);
+		expectErrNot([secretMod, callMissingMod], TEUnknownIdentifier, TEPrivateAccess,
+			"neg: cross-module alias call to missing fn reports sole TEUnknownIdentifier");
+
+		// 30. Missing type via module alias reports TEUnknownType (not TEPrivateAccess)
+		var missingTypeMod = mkInput(useSecretFile, "pkg_b", "pkg_b.app", [
+			mkImportAlias(["pkg_a", "secret"], "s", useSecretFile)
+		], [
+			mkFn("run", VPublic, [], [], TyNamed(["s", "NoSuchType"], [], sp(useSecretFile)), FExpr(
+				EUnit(sp(useSecretFile))
+			), useSecretFile)
+		]);
+		expectErrNot([secretMod, missingTypeMod], TEUnknownType, TEPrivateAccess,
+			"neg: cross-module alias ref to missing type reports sole TEUnknownType");
+
+		// 31. Unreferenced cyclic DTypeAlias (self-cycle & mutual cycle) rejected with TEInfiniteType
+		expectErr([mkInput(f, "p", "p.m", [], [selfCycleAlias])], TEInfiniteType,
+			"neg: unreferenced self-cyclic DTypeAlias rejected with TEInfiniteType");
+		expectErr([mkInput(f, "p", "p.m", [], [mutA, mutB])], TEInfiniteType,
+			"neg: unreferenced mutually cyclic DTypeAlias rejected with TEInfiniteType");
+	}
+
+	public static function main():Void {
+		passed = 0;
+		failures = 0;
+		testPositiveCases();
+		testNegativeCases();
+		Console.log("TyperAssertTest: " + passed + " passed, " + failures + " failed");
+		if (failures > 0) {
+			Process.exit(1);
+		}
+	}
+}
