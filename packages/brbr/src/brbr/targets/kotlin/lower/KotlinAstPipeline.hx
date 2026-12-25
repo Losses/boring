@@ -370,6 +370,7 @@ class KotlinAstPipeline {
 				var mappedSym = switch (shortSym) {
 					case "SortedMapBuilder": "SortedMapTableBuilder";
 					case "SortedSetBuilder": "SortedSetTableBuilder";
+					case "UStringRT": "UString";
 					case _: shortSym;
 				};
 				addImport(runtimePackage, mappedSym);

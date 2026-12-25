@@ -1796,6 +1796,9 @@ class KotlinLowerExpr {
 		if (resolvedOwner == "") {
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinNameEscape.escape(methodName), null), kArgs), kTy, span);
 		}
+		if (resolvedOwner == "UStringRT") {
+			resolvedOwner = "UString";
+		}
 		if (view != null && typeName != "" && view.getAbstract(typeName) != null && !StringTools.endsWith(resolvedOwner, "_Impl_")) {
 			resolvedOwner = resolvedOwner + "_Impl_";
 		}

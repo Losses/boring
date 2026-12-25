@@ -196,7 +196,8 @@ class KotlinLowerControlAndDecl {
 							clsTypeParamNames.push(cls.typeParams[tpi].name);
 							tpi = tpi + 1;
 						}
-						methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, false, isIfaceOverride));
+						var isPubAccessor = isPublicPropertyAccessor(cls.fields, f.name);
+						methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, isPubAccessor, isIfaceOverride));
 				}
 			}
 			fi = fi + 1;
@@ -211,7 +212,8 @@ class KotlinLowerControlAndDecl {
 					case IFKVar(isFinalStatic, isConstStatic):
 						statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
 					case IFKMethod(func):
-						staticMethods.push(lowerMethod(sf, func, true, ctx));
+						var isPubStaticAccessor = isPublicPropertyAccessor(cls.statics, sf.name);
+						staticMethods.push(lowerMethod(sf, func, true, ctx, null, isPubStaticAccessor));
 				}
 			}
 			si = si + 1;
@@ -1052,6 +1054,28 @@ class KotlinLowerControlAndDecl {
 		};
 	}
 
+	static function isPublicPropertyAccessor(members:Array<IrField>, name:String):Bool {
+		var propName:Null<String> = if (StringTools.startsWith(name, "get_")) {
+			name.substr(4);
+		} else if (StringTools.startsWith(name, "set_")) {
+			name.substr(4);
+		} else {
+			null;
+		};
+		if (propName == null || propName.length == 0) {
+			return false;
+		}
+		var i = 0;
+		while (i < members.length) {
+			var m = members[i];
+			if (m.name == propName && m.isPublic) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	static function lowerMethod(
 		f:IrField,
 		func:IrFunc,
@@ -1074,7 +1098,7 @@ class KotlinLowerControlAndDecl {
 		);
 		return {
 			name: KotlinNameEscape.escape(f.name),
-			visibility: (forcePublic || f.isPublic || f.isOverride || forceOverride || isAnyOverride) ? TVPublic : TVInternal,
+			visibility: (forcePublic || f.isPublic || f.isOverride || forceOverride || isAnyOverride || IrView.hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal,
 			typeParams: typeParams,
 			params: params,
 			retType: retTy,

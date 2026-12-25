@@ -220,7 +220,8 @@ class KotlinImports {
 		if (isShimModule(module)) {
 			var runtimePackage = requireRuntimeImportName("module " + module);
 			state.markShimUsed(module);
-			require(runtimePackage + "." + resolvedName);
+			var mappedShim = resolvedName == "UStringRT" ? "UString" : resolvedName;
+			require(runtimePackage + "." + mappedShim);
 			return;
 		}
 		if (isResidentModule(module)) {

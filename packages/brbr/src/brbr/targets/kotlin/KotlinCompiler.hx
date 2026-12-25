@@ -13,6 +13,7 @@ import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.TestCollectorPass.CollectedTest;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
@@ -20,6 +21,7 @@ import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.PolicyQueries;
 import brbr.targets.kotlin.KotlinAccessGrants.DefaultStaticTarget;
+import brbr.targets.kotlin.KotlinTestHelper.KotlinTestMainEntry;
 import brbr.targets.kotlin.ast.KotlinPrinterDecl;
 import brbr.targets.kotlin.lower.KotlinAstPipeline;
 import brbr.targets.kotlin.lower.KotlinLowerType;
@@ -418,6 +420,29 @@ class KotlinCompiler {
 			}
 			var relDump = computeRelativePath(mainOutput, unitsDump);
 			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
+		}
+
+		// Emit TestMain.kt when @:test functions were collected (no package declaration so JVM class is TestMainKt).
+		if (collectedTests.length > 0) {
+			state.markShimUsed("std.Test");
+			var testEntries:Array<KotlinTestMainEntry> = [];
+			var tei = 0;
+			while (tei < collectedTests.length) {
+				var ct = collectedTests[tei];
+				var isSuite = testClassIsSuite(ct, view);
+				var returnsResult = !isSuite && testReturnsResult(ct, view);
+				if (returnsResult && !ct.excluded) {
+					state.markShimUsed("std.Result");
+				}
+				testEntries.push(KotlinTestHelper.buildEntry(ct, returnsResult, isSuite));
+				tei = tei + 1;
+			}
+			var testMainSrc = KotlinTestHelper.testMainSource(testEntries, ctx.definedValue("runtime-import"));
+			if (testOutput != null && testOutput != "") {
+				sink.write(computeRelativePath(mainOutput, testOutput + "/TestMain.kt"), testMainSrc);
+			} else {
+				sink.write("TestMain.kt", testMainSrc);
+			}
 		}
 
 		// Demand-driven runtime shim emission.
@@ -863,6 +888,65 @@ class KotlinCompiler {
 				return true;
 			}
 			i = i + 1;
+		}
+		return false;
+	}
+
+	static function testClassIsSuite(ct:CollectedTest, view:IrView):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == ct.moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == ct.className):
+							return IrView.hasMeta(cls.meta, ":test");
+						case _:
+					}
+					di = di + 1;
+				}
+				return false;
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
+	static function testReturnsResult(ct:CollectedTest, view:IrView):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == ct.moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == ct.className):
+							var si = 0;
+							while (si < cls.statics.length) {
+								var field = cls.statics[si];
+								if (field.name == ct.fieldName) {
+									return switch (field.kind) {
+										case IFKMethod(func):
+											switch (IrQueries.follow(func.retTy, view.symtab)) {
+												case TEnum(fullName, params) | TAbstract(fullName, params, _):
+													fullName == "std.Result" && params.length == 2;
+												case _:
+													false;
+											}
+										case IFKVar(_, _):
+											false;
+									};
+								}
+								si = si + 1;
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+				return false;
+			}
+			mi = mi + 1;
 		}
 		return false;
 	}
