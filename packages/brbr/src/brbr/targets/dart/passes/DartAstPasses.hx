@@ -5,7 +5,8 @@ import brbr.targets.dart.ast.DartExt;
 
 private typedef LocalBinding = {
 	name:String,
-	assigned:Bool
+	assigned:Bool,
+	?nullable:Bool
 }
 
 /**
@@ -15,9 +16,65 @@ private typedef LocalBinding = {
  * 3. Top-level `DConst` scalar literal promotion (`TMLet`/`TMFinal` -> `TMConst`).
  */
 class DartAstPasses {
+	static var structFieldTypes:Array<{name:String, fields:Array<String>, types:Array<TType<DartTyExt>>}> = [];
+
+	public static function collectStructFieldTypesFromFiles(
+		files:Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>
+	):Void {
+		structFieldTypes = [];
+		for (file in files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						var fnames:Array<String> = [];
+						var ftypes:Array<TType<DartTyExt>> = [];
+						for (f in c.fields) {
+							fnames.push(f.name);
+							ftypes.push(f.ty);
+						}
+						if (fnames.length > 0) {
+							structFieldTypes.push({name: c.name, fields: fnames, types: ftypes});
+						}
+					case _:
+				}
+			}
+		}
+	}
+
+	static function collectStructFieldTypes(
+		prog:TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
+	):Void {
+		collectStructFieldTypesFromFiles(prog.files);
+	}
+
+	static function lookupStructFieldType(structName:String, fieldName:String):Null<TType<DartTyExt>> {
+		var i = 0;
+		while (i < structFieldTypes.length) {
+			if (structFieldTypes[i].name == structName) {
+				var entry = structFieldTypes[i];
+				var j = 0;
+				while (j < entry.fields.length) {
+					if (entry.fields[j] == fieldName) return entry.types[j];
+					j++;
+				}
+				return null;
+			}
+			i++;
+		}
+		return null;
+	}
+
+	static function isNullableDartTy(ty:TType<DartTyExt>):Bool {
+		return switch (ty) {
+			case TTyNullable(_): true;
+			case _: false;
+		};
+	}
+
 	public static function run(
 		prog:TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
 	):TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		collectStructFieldTypes(prog);
 		var outFiles = new Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>();
 		for (file in prog.files) {
 			outFiles.push(runFile(file));
@@ -274,7 +331,7 @@ class DartAstPasses {
 				case SLocal(name, ty, mutability, init, span):
 					var outInit = init != null ? transformExpr(init, scope, promoted) : null;
 					removeName(promoted, name);
-					binding = {name: name, assigned: false};
+					binding = {name: name, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
 					scope.push(binding);
 					SLocal(name, ty, mutability, outInit, span);
 				case SAssign(target, op, value, span):
@@ -532,9 +589,36 @@ class DartAstPasses {
 			case ERecordLit(typeName, fields):
 				var outFields = new Array<{name:String, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}>();
 				for (field in fields) {
+					var val = transformExpr(field.value, scope, promoted);
+					if (typeName != null) {
+						var declaredTy = lookupStructFieldType(typeName, field.name);
+						var valIsNullable = isNullableDartTy(val.ty) || switch (val.kind) {
+							case EIdent(nm):
+								var found = false;
+								var bi = scope.length - 1;
+								while (bi >= 0) {
+									if (scope[bi].name == nm) {
+										found = scope[bi].nullable == true;
+										break;
+									}
+									bi--;
+								}
+								found && promoted.indexOf(nm) < 0;
+							case _: false;
+						};
+						if (declaredTy != null && !isNullableDartTy(declaredTy) && valIsNullable) {
+							var isNullOrUnwrapped = switch (val.kind) {
+								case ELit(TLNull) | EExt(DENullAssert(_)): true;
+								case _: false;
+							};
+							if (!isNullOrUnwrapped) {
+								val = CoreAst.mkExpr(EExt(DENullAssert(val)), declaredTy, val.span);
+							}
+						}
+					}
 					outFields.push({
 						name: field.name,
-						value: transformExpr(field.value, scope, promoted)
+						value: val
 					});
 				}
 				ERecordLit(typeName, outFields);

@@ -174,27 +174,40 @@ class DartCompiler {
 		var anyProcessArgs = false;
 		var testEntries:Array<DartTestMainEntry> = [];
 
-		var emi = 0;
-		while (emi < sortedMods.length) {
-			var mod = sortedMods[emi];
+		var loweredEntries:Array<{mod:IrModule, route:brbr.pipeline.EmitPlan.ModuleRoute, lowered:brbr.tast.CoreAst.TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>}> = [];
+		var loweredFiles:Array<brbr.tast.CoreAst.TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>> = [];
+		var li = 0;
+		while (li < sortedMods.length) {
+			var mod = sortedMods[li];
 			var isRes = DartImports.isResidentModule(mod.name)
 				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestRes = DartImports.isTestResidentModule(mod.name);
 			if (isRes || isTestRes || packageDeps.packageOf(mod.name) != null) {
-				emi = emi + 1;
+				li = li + 1;
 				continue;
 			}
 			var route = EmitPlanBuilder.routeFor(plan, mod.name);
 			if (route == null) {
-				emi = emi + 1;
+				li = li + 1;
 				continue;
 			}
-
 			var lowered = DartAstPipeline.lowerModule(mod, view, ownership, plan);
 			if (lowered.decls.length == 0) {
-				emi = emi + 1;
+				li = li + 1;
 				continue;
 			}
+			loweredEntries.push({mod: mod, route: route, lowered: lowered});
+			loweredFiles.push(lowered);
+			li = li + 1;
+		}
+		DartAstPipeline.prepareStructFieldTypes(loweredFiles);
+
+		var emi = 0;
+		while (emi < loweredEntries.length) {
+			var entry = loweredEntries[emi];
+			var mod = entry.mod;
+			var route = entry.route;
+			var lowered = entry.lowered;
 			var optimized = DartAstPipeline.optimizeFile(lowered);
 			var body = DartPrinterDecl.printFile(optimized);
 			if (body.length == 0) {

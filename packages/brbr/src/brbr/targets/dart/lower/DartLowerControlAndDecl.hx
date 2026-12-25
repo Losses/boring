@@ -787,6 +787,29 @@ class DartLowerControlAndDecl {
 					}
 				}
 			}
+			if (init != null && loweredInit != null) {
+				switch (v.ty) {
+					case TError:
+						switch (init.kind) {
+							case ECall(callee, _):
+								switch (callee.kind) {
+									case EField(targetExpr, _, true):
+										switch (targetExpr.ty) {
+											case TTypeRef(innerTy):
+												switch (innerTy) {
+													case TEnum(_, _):
+														ty = ctx.lowerType(innerTy);
+													case _:
+												}
+											case _:
+										}
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			}
 		}
 		return SLocal(escapeDartIdent(v.name), ty, mutability, loweredInit, span);
 	}
@@ -2717,7 +2740,7 @@ class DartLowerControlAndDecl {
 			return "_";
 		}
 		return switch (name) {
-			case "abstract" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
+			case "abstract" | "as" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
 				| "extension" | "external" | "factory" | "final" | "get" | "hide" | "is" | "late" | "library"
 				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
 				| "sync" | "this" | "typedef" | "when" | "with" | "yield":
@@ -3027,6 +3050,26 @@ class DartLowerControlAndDecl {
 					out.push(SForIter(n, it, rewriteListAddAnonStructs(b, scope), sp));
 				case SBlock(b, sp):
 					out.push(SBlock(rewriteListAddAnonStructs(b, scope), sp));
+				case SSwitch(subj, arms, defArm, sp):
+					var newArms = [];
+					for (arm in arms) {
+						newArms.push({
+							pattern: arm.pattern,
+							guard: arm.guard,
+							body: rewriteListAddAnonStructs(arm.body, scope)
+						});
+					}
+					out.push(SSwitch(subj, newArms, defArm != null ? rewriteListAddAnonStructs(defArm, scope) : null, sp));
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					var newArms = [];
+					for (arm in arms) {
+						newArms.push({
+							pattern: arm.pattern,
+							guard: arm.guard,
+							body: rewriteListAddAnonStructs(arm.body, scope)
+						});
+					}
+					out.push(SExt(DSSwitchPattern(subj, newArms, defArm != null ? rewriteListAddAnonStructs(defArm, scope) : null)));
 				case _:
 					out.push(s);
 			}
@@ -3281,6 +3324,9 @@ class DartLowerControlAndDecl {
 								}
 							case [TTyResult(okTy, _), ECall(TCTStaticMethod(o, "BoringOk"), [inner])]:
 								switch [okTy, inner.kind] {
+									case [TTyNamed(_, targetName, _), ERecordLit(rn, rfields)] if (!StringTools.startsWith(targetName, "AnonStruct_") && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+										var newInner = CoreAst.mkExpr(ERecordLit(targetName, rfields), okTy, inner.span);
+										re = CoreAst.mkExpr(ECall(TCTStaticMethod(o, "BoringOk"), [newInner]), re.ty, re.span);
 									case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
 										var changed = false;
 										var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
@@ -3301,6 +3347,9 @@ class DartLowerControlAndDecl {
 								}
 							case [TTyNamed(_, "BoringResult", rParams), ECall(TCTStaticMethod(o, "BoringOk"), [inner])] if (rParams.length >= 1):
 								switch [rParams[0], inner.kind] {
+									case [TTyNamed(_, targetName, _), ERecordLit(rn, rfields)] if (!StringTools.startsWith(targetName, "AnonStruct_") && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+										var newInner = CoreAst.mkExpr(ERecordLit(targetName, rfields), rParams[0], inner.span);
+										re = CoreAst.mkExpr(ECall(TCTStaticMethod(o, "BoringOk"), [newInner]), re.ty, re.span);
 									case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
 										var changed = false;
 										var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
@@ -3336,30 +3385,30 @@ class DartLowerControlAndDecl {
 				case SIf(c, tb, eb, sp):
 					out.push(SIf(
 						waveUCleanupExpr(c, view, widenedArrayElems),
-						waveUCleanupStmts(tb, view, widenedArrayElems),
-						eb != null ? waveUCleanupStmts(eb, view, widenedArrayElems) : null,
+						waveUCleanupStmts(tb, view, widenedArrayElems, retTy),
+						eb != null ? waveUCleanupStmts(eb, view, widenedArrayElems, retTy) : null,
 						sp
 					));
 				case SWhile(c, b, sp):
 					out.push(SWhile(
 						waveUCleanupExpr(c, view, widenedArrayElems),
-						waveUCleanupStmts(b, view, widenedArrayElems),
+						waveUCleanupStmts(b, view, widenedArrayElems, retTy),
 						sp
 					));
 				case SForRange(n, st, en, inc, b, sp):
-					out.push(SForRange(n, st, en, inc, waveUCleanupStmts(b, view, widenedArrayElems), sp));
+					out.push(SForRange(n, st, en, inc, waveUCleanupStmts(b, view, widenedArrayElems, retTy), sp));
 				case SForIter(n, it, b, sp):
-					out.push(SForIter(n, it, waveUCleanupStmts(b, view, widenedArrayElems), sp));
+					out.push(SForIter(n, it, waveUCleanupStmts(b, view, widenedArrayElems, retTy), sp));
 				case SBlock(b, sp):
-					out.push(SBlock(waveUCleanupStmts(b, view, widenedArrayElems.copy()), sp));
+					out.push(SBlock(waveUCleanupStmts(b, view, widenedArrayElems.copy(), retTy), sp));
 				case STryCatch(tb, cn, ct, cb, fb, sp):
-					out.push(STryCatch(waveUCleanupStmts(tb, view, widenedArrayElems), cn, ct, waveUCleanupStmts(cb, view, widenedArrayElems), fb != null ? waveUCleanupStmts(fb, view, widenedArrayElems) : null, sp));
+					out.push(STryCatch(waveUCleanupStmts(tb, view, widenedArrayElems, retTy), cn, ct, waveUCleanupStmts(cb, view, widenedArrayElems, retTy), fb != null ? waveUCleanupStmts(fb, view, widenedArrayElems, retTy) : null, sp));
 				case SExt(DSSwitchPattern(subj, arms, defArm)):
 					var na = new Array();
 					for (arm in arms) {
-						na.push({pattern: arm.pattern, guard: arm.guard, body: waveUCleanupStmts(arm.body, view, widenedArrayElems)});
+						na.push({pattern: arm.pattern, guard: arm.guard, body: waveUCleanupStmts(arm.body, view, widenedArrayElems, retTy)});
 					}
-					var nd = defArm != null ? waveUCleanupStmts(defArm, view, widenedArrayElems) : null;
+					var nd = defArm != null ? waveUCleanupStmts(defArm, view, widenedArrayElems, retTy) : null;
 					out.push(SExt(DSSwitchPattern(waveUCleanupExpr(subj, view, widenedArrayElems), na, nd)));
 				case _:
 					out.push(s);

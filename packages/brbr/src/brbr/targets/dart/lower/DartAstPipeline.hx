@@ -57,6 +57,12 @@ class DartAstPipeline {
 		return DartAstPasses.run(prog);
 	}
 
+	public static function prepareStructFieldTypes(
+		files:Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>
+	):Void {
+		DartAstPasses.collectStructFieldTypesFromFiles(files);
+	}
+
 	public static function optimizeFile(
 		file:TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>
 	):TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {

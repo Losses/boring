@@ -250,7 +250,13 @@ class DartPrinterExpr {
 			case ECall(target, args):
 				var renderedArgs = new Array<String>();
 				for (arg in args) {
-					renderedArgs.push(printExpr(arg));
+					var printed = printExpr(arg);
+					switch (arg.kind) {
+						case EArrayLit(elems) if (elems.length == 0 && printed == "<Object?>[]"):
+							renderedArgs.push("[]");
+						case _:
+							renderedArgs.push(printed);
+					}
 				}
 				printCallTarget(target) + "(" + joinStrings(renderedArgs, ", ") + ")";
 			case EUnary(op, operand):

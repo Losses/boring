@@ -1316,7 +1316,7 @@ class DartLowerExpr {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("BytesBuffer", methodName), dArgs), dTy, span);
 			};
 		}
-		if (typeName == "HostIo" || typeName == "std.HostIo") {
+		if (typeName == "HostIo" || typeName == "std.HostIo" || typeName == "Console" || typeName == "std.Console") {
 			return lowerHostIoCall(methodName, dArgs, dTy, span);
 		}
 		if (typeName == "UStringRT" || typeName == "std.UStringRT") {
@@ -1644,7 +1644,7 @@ class DartLowerExpr {
 		span:IrSpan
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		return switch (methodName) {
-			case "print" | "println":
+			case "log" | "print" | "println":
 				CoreAst.mkExpr(ECall(TCTFreeFunc("print", null), dArgs), CoreAst.voidType(), span);
 			case "readLine":
 				CoreAst.mkExpr(ECall(TCTStaticMethod("io.stdin", "readLineSync"), dArgs), dTy, span);
@@ -1727,7 +1727,7 @@ class DartLowerExpr {
 			return "_";
 		}
 		return switch (name) {
-			case "abstract" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
+			case "abstract" | "as" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
 				| "extension" | "external" | "factory" | "final" | "hide" | "is" | "late" | "library"
 				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
 				| "sync" | "this" | "typedef" | "when" | "with" | "yield":

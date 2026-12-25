@@ -46,7 +46,22 @@ class DartPrinterStmt {
 				}
 			case SAssign(target, op, value, _):
 				var opStr = op != null ? DartPrinterExpr.printBinOp(op) + "=" : "=";
-				w.writeln(DartPrinterExpr.printExpr(target) + " " + opStr + " " + DartPrinterExpr.printExpr(value) + ";");
+				var valText = DartPrinterExpr.printExpr(value);
+				if (op == null) {
+					var tgtIsDouble = switch (target.ty) {
+						case TTyFloat(64, _): true;
+						case TTyNullable(TTyFloat(64, _)): true;
+						case _: false;
+					};
+					var valIsInt32 = switch (value.ty) {
+						case TTyScalar(TSInt32): true;
+						case _: false;
+					};
+					if (tgtIsDouble && valIsInt32) {
+						valText = "(" + valText + ").toDouble()";
+					}
+				}
+				w.writeln(DartPrinterExpr.printExpr(target) + " " + opStr + " " + valText + ";");
 			case SExpr(expr, _):
 				w.writeln(DartPrinterExpr.printExpr(expr) + ";");
 			case SIf(cond, thenBranch, elseBranch, _):

@@ -965,6 +965,31 @@ class Fs {
   static bool exists(String path) {
     return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
   }
+
+  static bool isDirectory(String path) {
+    return FileSystemEntity.isDirectorySync(path);
+  }
+
+  static BoringResult<List<String>, String> readDir(String path) {
+    try {
+      final entries = Directory(path)
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+          .toList()
+        ..sort();
+      return BoringOk<List<String>, String>(entries);
+    } catch (e) {
+      return BoringErr<List<String>, String>(e.toString());
+    }
+  }
+}
+
+Never _boringProcessExit(int code) => exit(code);
+
+class Process {
+  static List<String> args() => List<String>.from(Platform.executableArguments);
+  static Never exit(int code) => _boringProcessExit(code);
+  static String cwd() => Directory.current.path;
 }
 
 ";
