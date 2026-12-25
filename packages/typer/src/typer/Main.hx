@@ -305,6 +305,7 @@ class Main {
 			}
 			i = i + 1;
 		}
+		var seenRefs:Array<String> = [];
 		var q = 0;
 		while (q < queue.length) {
 			var cur = queue[q];
@@ -315,11 +316,14 @@ class Main {
 				var ri = 0;
 				while (ri < refs.length) {
 					var refName = refs[ri];
-					if (keepNames.indexOf(refName) < 0) {
-						var targetMod = findIrModule(ir, refName);
-						if (targetMod != null) {
-							keepNames.push(targetMod.name);
-							queue.push(targetMod);
+					if (seenRefs.indexOf(refName) < 0) {
+						seenRefs.push(refName);
+						if (keepNames.indexOf(refName) < 0) {
+							var targetMod = findIrModule(ir, refName);
+							if (targetMod != null && keepNames.indexOf(targetMod.name) < 0) {
+								keepNames.push(targetMod.name);
+								queue.push(targetMod);
+							}
 						}
 					}
 					ri = ri + 1;
