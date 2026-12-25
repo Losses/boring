@@ -328,6 +328,66 @@ class Plan {
         return sortedUnique(types);
     }
 
+    static function defineKey(raw:String):String {
+        final eq = raw.indexOf("=");
+        return eq >= 0 ? raw.substr(0, eq) : raw;
+    }
+
+    static function hasDefineKey(defines:Array<String>, key:String):Bool {
+        for (existing in defines) {
+            if (defineKey(existing) == key) return true;
+        }
+        return false;
+    }
+
+    static function defineValue(defines:Array<String>, key:String):Null<String> {
+        var idx = defines.length - 1;
+        while (idx >= 0) {
+            final entry = defines[idx];
+            if (defineKey(entry) == key) {
+                final eq = entry.indexOf("=");
+                return eq >= 0 ? entry.substr(eq + 1) : "1";
+            }
+            idx -= 1;
+        }
+        return null;
+    }
+
+    static function setDefine(defines:Array<String>, raw:String):Void {
+        final key = defineKey(raw);
+        for (idx in 0...defines.length) {
+            if (defineKey(defines[idx]) == key) {
+                defines[idx] = raw;
+                return;
+            }
+        }
+        defines.push(raw);
+    }
+
+    static function forwardHaxeDefines(haxeArgs:Array<String>, defines:Array<String>):Void {
+        var idx = 0;
+        while (idx < haxeArgs.length) {
+            final harg = haxeArgs[idx];
+            if ((harg == "-D" || harg == "--define") && idx + 1 < haxeArgs.length) {
+                setDefine(defines, haxeArgs[idx + 1]);
+                idx += 2;
+                continue;
+            }
+            if (StringTools.startsWith(harg, "-D") && harg.length > 2) {
+                setDefine(defines, harg.substr(2));
+            }
+            idx += 1;
+        }
+    }
+
+    static function testOutputDefineKey(target:String):Null<String> {
+        if (target == "kotlin") return "kotlin-test-output";
+        if (target == "swift") return "swift-test-output";
+        if (target == "dart") return "dart-test-output";
+        if (target == "ts") return "ts-test-output";
+        return null;
+    }
+
     /** Arguments for the typer stage of the default brbr pipeline. */
     public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String):Array<String> {
         final args:Array<String> = [];
@@ -352,13 +412,18 @@ class Plan {
             args.push("--types");
             args.push(sortedUnique(explicitTypes).join(","));
         }
+        final defines:Array<String> = [];
         for (define in targetDefaultDefines(bundle.target)) {
+            setDefine(defines, define);
+        }
+        forwardHaxeDefines(project.haxeArgs, defines);
+        forwardHaxeDefines(bundle.haxeArgs, defines);
+        if (bundle.precision == "f32") {
+            setDefine(defines, "float-precision=f32");
+        }
+        for (define in defines) {
             args.push("-D");
             args.push(define);
-        }
-        if (bundle.precision == "f32") {
-            args.push("-D");
-            args.push("float-precision=f32");
         }
         args.push("--emit-bir-jsonl");
         args.push(birJsonlPath);
@@ -367,7 +432,8 @@ class Plan {
 
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
-        pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>, packageTsc:Null<String> = null):Array<String> {
+        pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>, packageTsc:Null<String> = null,
+        genTestsDir:Null<String> = null):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -377,64 +443,62 @@ class Plan {
             args.push("--source-root");
             args.push(root);
         }
+        final defines:Array<String> = [];
         for (define in targetDefaultDefines(bundle.target)) {
-            args.push("-D");
-            args.push(define);
+            setDefine(defines, define);
         }
-        var haxeIdx = 0;
-        while (haxeIdx < bundle.haxeArgs.length) {
-            final harg = bundle.haxeArgs[haxeIdx];
-            if (harg == "-D" && haxeIdx + 1 < bundle.haxeArgs.length) {
-                args.push("-D");
-                args.push(bundle.haxeArgs[haxeIdx + 1]);
-                haxeIdx += 2;
-                continue;
+        forwardHaxeDefines(project.haxeArgs, defines);
+        forwardHaxeDefines(bundle.haxeArgs, defines);
+        final testOutputKey = testOutputDefineKey(bundle.target);
+        if (bundle.hasTests && testOutputKey != null && genTestsDir != null && genTestsDir != ""
+            && !hasDefineKey(defines, testOutputKey)) {
+            setDefine(defines, testOutputKey + "=" + genTestsDir);
+        }
+        if (bundle.target == "rust" && !hasDefineKey(defines, "rust-package-name")) {
+            var rustPkgName = bundle.packageName;
+            if (rustPkgName == "") {
+                final explicitPkgName = defineValue(defines, "package-name");
+                if (explicitPkgName != null && explicitPkgName != "") {
+                    rustPkgName = explicitPkgName;
+                }
             }
-            if (StringTools.startsWith(harg, "-D") && harg.length > 2) {
-                args.push("-D");
-                args.push(harg.substr(2));
+            if (rustPkgName != "") {
+                setDefine(defines, "rust-package-name=" + rustPkgName);
             }
-            haxeIdx += 1;
         }
         if (bundle.precision == "f32") {
-            args.push("-D");
-            args.push("float-precision=f32");
+            setDefine(defines, "float-precision=f32");
         }
         if (pack) {
-            args.push("-D");
-            args.push("package-name=" + bundle.packageName);
-            args.push("-D");
-            args.push("package-version=" + bundle.packageVersion);
+            setDefine(defines, "package-name=" + bundle.packageName);
+            setDefine(defines, "package-version=" + bundle.packageVersion);
             if (bundle.packageLicense != "") {
-                args.push("-D");
-                args.push("package-license=" + bundle.packageLicense);
+                setDefine(defines, "package-license=" + bundle.packageLicense);
             }
-            args.push("-D");
-            args.push("package-shell=emit");
+            setDefine(defines, "package-shell=emit");
             if (bundle.mavenPublication != null || bundle.kmpPublication) {
                 // The bundle's publication command writes the Maven repository
                 // directory during the pack action, so the compiler writes no
                 // artifact of its own (bundle driver spec 59).
-                args.push("-D");
-                args.push("package-artifacts=none");
+                setDefine(defines, "package-artifacts=none");
             } else {
-                args.push("-D");
-                args.push("package-artifacts=emit");
+                setDefine(defines, "package-artifacts=emit");
                 if (bundle.target == "ts" && packageTsc != null && packageTsc != "") {
-                    args.push("-D");
-                    args.push("package-tsc=" + packageTsc);
+                    setDefine(defines, "package-tsc=" + packageTsc);
                 }
             }
         }
         if (depFilePath != null && depFilePath != "") {
-            args.push("-D");
-            args.push("package-dependency-file=" + depFilePath);
+            setDefine(defines, "package-dependency-file=" + depFilePath);
         }
         if (extraDefines != null) {
             for (define in extraDefines) {
-                args.push("-D");
-                args.push(define);
+                setDefine(defines, define);
             }
+        }
+        for (define in defines) {
+            args.push("-D");
+            args.push(define);
         }
         return args;
     }

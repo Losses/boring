@@ -898,7 +898,8 @@ class Main {
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
                 final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrTool.command,
-                    brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs, packageTsc)), [], null);
+                    brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs, packageTsc,
+                        bundle.hasTests ? genTests : null)), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

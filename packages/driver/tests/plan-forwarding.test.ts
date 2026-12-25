@@ -1,0 +1,234 @@
+import { afterEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const entry = resolve("out/driver/driver.js");
+const repoRoot = resolve(".");
+const dirs: string[] = [];
+
+type Fixture = { dir: string; file: string };
+type RunResult = { code: number; output: string };
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture(config: Record<string, unknown>): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), "boring-driver-plan-"));
+  dirs.push(dir);
+  const file = join(dir, "boring.json");
+  const bundles = (config.bundles as Array<{ id: string }> | undefined) ?? [
+    { id: "demo", target: "ts", sourceSet: "demo" },
+  ];
+  writeFileSync(
+    file,
+    JSON.stringify({
+      outRoot: "out",
+      resultsDir: "results",
+      baseline: bundles[0].id,
+      sourceRoots: ["src"],
+      sourceSets: {
+        demo: { packages: ["demo"] },
+      },
+      bundles,
+      ...config,
+    }),
+  );
+  return { dir, file };
+}
+
+function run(file: string, args: string[], env: Record<string, string | undefined> = {}): RunResult {
+  const merged: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
+  const result = Bun.spawnSync([process.execPath, entry, ...args, "--project", file], {
+    cwd: repoRoot,
+    env: merged,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
+}
+
+function writeMockTool(dir: string, name: string, logPath: string): string {
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const scriptPath = join(binDir, name);
+  const script = `#!/usr/bin/env bun
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+`;
+  writeFileSync(scriptPath, script);
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
+}
+
+function readArgLines(logPath: string): string[][] {
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as string[]);
+}
+
+function collectDefines(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-D" && i + 1 < args.length) {
+      out.push(args[i + 1]);
+      i++;
+    }
+  }
+  return out;
+}
+
+test("forwards project and bundle -D defines to typer and brbr with bundle overriding project and no duplicates", () => {
+  const { dir, file } = fixture({
+    haxeArgs: ["-D", "shared_flag", "-D", "mode=project", "-Dts-test-runner=project-runner", "--define", "extra=1"],
+    bundles: [
+      {
+        id: "ts-app",
+        target: "ts",
+        sourceSet: "demo",
+        precision: "f32",
+        haxeArgs: ["-D", "bundle_flag", "-D", "mode=bundle", "-D", "float-precision=f64", "-Dts-test-runner=custom-bun"],
+      },
+    ],
+  });
+  const typerLog = join(dir, "typer.log");
+  const brbrLog = join(dir, "brbr.log");
+  const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+  const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+  const result = run(file, ["gen", "ts-app"], {
+    BORING_TYPER_BIN: typerBin,
+    BORING_BRBR_BIN: brbrBin,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const typerDefines = collectDefines(readArgLines(typerLog)[0]);
+  expect(typerDefines).toEqual([
+    "ts-test-runner=custom-bun",
+    "shared_flag",
+    "mode=bundle",
+    "extra=1",
+    "bundle_flag",
+    "float-precision=f32",
+  ]);
+
+  const genTests = join(dir, "out", "ts-app", "gen-tests");
+  const modulesFile = join(dir, "out", "ts-app", "modules.txt");
+  const brbrDefines = collectDefines(readArgLines(brbrLog)[0]);
+  expect(brbrDefines).toEqual([
+    "ts-test-runner=custom-bun",
+    "shared_flag",
+    "mode=bundle",
+    "extra=1",
+    "bundle_flag",
+    "float-precision=f32",
+    `ts-test-output=${genTests}`,
+    `package-modules-file=${modulesFile}`,
+  ]);
+});
+
+for (const target of ["kotlin", "swift", "dart", "ts"] as const) {
+  test(`forwards ${target}-test-output for testable ${target} bundle and respects explicit override`, () => {
+    const { dir, file } = fixture({
+      bundles: [
+        { id: `${target}-default`, target, sourceSet: "demo" },
+        { id: `${target}-notest`, target, sourceSet: "demo", test: false },
+        { id: `${target}-override`, target, sourceSet: "demo", haxeArgs: ["-D", `${target}-test-output=/custom/tests`] },
+      ],
+    });
+    const typerLog = join(dir, "typer.log");
+    const brbrLog = join(dir, "brbr.log");
+    const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+    const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+    const result = run(file, ["gen", `${target}-default`, `${target}-notest`, `${target}-override`], {
+      BORING_TYPER_BIN: typerBin,
+      BORING_BRBR_BIN: brbrBin,
+    });
+    expect(result.code, result.output).toBe(0);
+
+    const brbrCalls = readArgLines(brbrLog);
+    expect(brbrCalls.length).toBe(3);
+
+    const defaultDefs = collectDefines(brbrCalls[0]);
+    expect(defaultDefs).toContain(`${target}-test-output=${join(dir, "out", `${target}-default`, "gen-tests")}`);
+
+    const noTestDefs = collectDefines(brbrCalls[1]);
+    expect(noTestDefs.some((d) => d.startsWith(`${target}-test-output=`))).toBe(false);
+
+    const overrideDefs = collectDefines(brbrCalls[2]);
+    expect(overrideDefs.filter((d) => d.startsWith(`${target}-test-output=`))).toEqual([
+      `${target}-test-output=/custom/tests`,
+    ]);
+  });
+}
+
+test("rust forwards rust-package-name from package.cargoName, package.name, or -D package-name, and respects explicit override", () => {
+  const { dir, file } = fixture({
+    bundles: [
+      { id: "rs-cargo", target: "rust", sourceSet: "demo", package: { name: "base-pkg", cargoName: "custom_crate", version: "1.0.0" } },
+      { id: "rs-name", target: "rust", sourceSet: "demo", package: { name: "plain_crate", version: "1.0.0" } },
+      { id: "rs-define", target: "rust", sourceSet: "demo", haxeArgs: ["-D", "package-name=from_define"] },
+      { id: "rs-explicit", target: "rust", sourceSet: "demo", package: { name: "ignored_crate", version: "1.0.0" }, haxeArgs: ["-D", "rust-package-name=explicit_crate"] },
+    ],
+  });
+  const typerLog = join(dir, "typer.log");
+  const brbrLog = join(dir, "brbr.log");
+  const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+  const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+  const result = run(file, ["gen", "rs-cargo", "rs-name", "rs-define", "rs-explicit"], {
+    BORING_TYPER_BIN: typerBin,
+    BORING_BRBR_BIN: brbrBin,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const calls = readArgLines(brbrLog);
+  expect(collectDefines(calls[0])).toContain("rust-package-name=custom_crate");
+  expect(collectDefines(calls[0]).some((d) => d.startsWith("rust-test-output="))).toBe(false);
+  expect(collectDefines(calls[1])).toContain("rust-package-name=plain_crate");
+  expect(collectDefines(calls[2])).toContain("rust-package-name=from_define");
+  expect(collectDefines(calls[3]).filter((d) => d.startsWith("rust-package-name="))).toEqual([
+    "rust-package-name=explicit_crate",
+  ]);
+});
+
+test("ts pack forwards package-name using npmName override or fallback package.name", () => {
+  const { dir, file } = fixture({
+    bundles: [
+      { id: "ts-scoped", target: "ts", sourceSet: "demo", package: { name: "demo-engine", npmName: "@scope/engine", version: "1.0.0" } },
+      { id: "ts-plain", target: "ts", sourceSet: "demo", package: { name: "demo-shared", version: "1.0.0" } },
+    ],
+  });
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const tsc = join(binDir, "tsc");
+  writeFileSync(tsc, "#!/bin/sh\nexit 0\n");
+  chmodSync(tsc, 0o755);
+  const typerLog = join(dir, "typer.log");
+  const brbrLog = join(dir, "brbr.log");
+  const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+  const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+  const result = run(file, ["pack", "ts-scoped", "ts-plain"], {
+    BORING_TYPER_BIN: typerBin,
+    BORING_BRBR_BIN: brbrBin,
+    BORING_PACKAGE_TSC: tsc,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const calls = readArgLines(brbrLog);
+  expect(collectDefines(calls[0])).toContain("package-name=@scope/engine");
+  expect(collectDefines(calls[1])).toContain("package-name=demo-shared");
+});

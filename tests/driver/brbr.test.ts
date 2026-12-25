@@ -80,14 +80,14 @@ function readArgLines(logPath: string): string[][] {
 }
 
 const brbrTargets = [
-  { target: "ts", defaultDefine: "ts-test-runner=bun" },
-  { target: "dart", defaultDefine: "dart-test-runner=native" },
-  { target: "kotlin", defaultDefine: null },
-  { target: "swift", defaultDefine: "swift-test-runner=native" },
-  { target: "rust", defaultDefine: null },
+  { target: "ts", defaultDefine: "ts-test-runner=bun", hasTestOutput: true },
+  { target: "dart", defaultDefine: "dart-test-runner=native", hasTestOutput: true },
+  { target: "kotlin", defaultDefine: null, hasTestOutput: true },
+  { target: "swift", defaultDefine: "swift-test-runner=native", hasTestOutput: true },
+  { target: "rust", defaultDefine: null, hasTestOutput: false },
 ] as const;
 
-for (const { target, defaultDefine } of brbrTargets) {
+for (const { target, defaultDefine, hasTestOutput } of brbrTargets) {
   test(`BORING_BACKEND=brbr passes exact two-stage args for ${target}`, () => {
     const { dir, file } = fixture({
       bundles: [{ id: target, target, sourceSet: "demo" }],
@@ -106,6 +106,7 @@ for (const { target, defaultDefine } of brbrTargets) {
 
     const birPath = join(dir, "out", target, `${target}.bir.jsonl`);
     const genDir = join(dir, "out", target, "gen");
+    const genTestsDir = join(dir, "out", target, "gen-tests");
     const modulesFile = join(dir, "out", target, "modules.txt");
 
     const expectedTyperArgs = ["--cp", "src", "--packages", "demo"];
@@ -114,6 +115,7 @@ for (const { target, defaultDefine } of brbrTargets) {
 
     const expectedBrbrArgs = ["--bir", birPath, "--target", target, "--out-dir", genDir, "--source-root", "src"];
     if (defaultDefine !== null) expectedBrbrArgs.push("-D", defaultDefine);
+    if (hasTestOutput) expectedBrbrArgs.push("-D", `${target}-test-output=${genTestsDir}`);
     expectedBrbrArgs.push("-D", `package-modules-file=${modulesFile}`);
 
     expect(readArgLines(typerLog)).toEqual([expectedTyperArgs]);
@@ -139,13 +141,14 @@ test("BORING_BACKEND=brbr forwards precision f32 to typer and brbr", () => {
 
   const birPath = join(dir, "out", "ts-f32", "ts-f32.bir.jsonl");
   const genDir = join(dir, "out", "ts-f32", "gen");
+  const genTestsDir = join(dir, "out", "ts-f32", "gen-tests");
   const modulesFile = join(dir, "out", "ts-f32", "modules.txt");
 
   expect(readArgLines(typerLog)).toEqual([
     ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "-D", "float-precision=f32", "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", "float-precision=f32", "-D", `package-modules-file=${modulesFile}`],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-test-output=${genTestsDir}`, "-D", "float-precision=f32", "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 
@@ -167,12 +170,13 @@ test("unset BORING_BACKEND defaults to brbr two-stage pipeline", () => {
 
   const birPath = join(dir, "out", "ts", "ts.bir.jsonl");
   const genDir = join(dir, "out", "ts", "gen");
+  const genTestsDir = join(dir, "out", "ts", "gen-tests");
   const modulesFile = join(dir, "out", "ts", "modules.txt");
   expect(readArgLines(typerLog)).toEqual([
     ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `package-modules-file=${modulesFile}`],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-test-output=${genTestsDir}`, "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 
