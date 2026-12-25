@@ -79,8 +79,9 @@ class ModuleLoader {
 				} else if (StringTools.endsWith(entryName, ".hx")) {
 					var baseName = entryName.substr(0, entryName.length - 3);
 					var modPath = pack.length > 0 ? pack.join(".") + "." + baseName : baseName;
-					if (matchesPackageFilter(modPath, packagePrefixes) && !this.modulesByName.exists(modPath)) {
-						registerFile(modPath, fullPath);
+					var normFull = Path.normalize(fullPath);
+					if (matchesPackageFilter(modPath, packagePrefixes) && !this.modulesByName.exists(modPath) && !this.modulesByFile.exists(normFull)) {
+						registerFile(modPath, normFull);
 						added = added + 1;
 					}
 				}
@@ -96,6 +97,10 @@ class ModuleLoader {
 			return existing;
 		}
 		var normFile = Path.normalize(filePath);
+		var existingByFile = this.modulesByFile.get(normFile);
+		if (existingByFile != null) {
+			return existingByFile;
+		}
 		var parts = modulePathToParts(modulePath);
 		var pack:Array<String> = [];
 		var i = 0;

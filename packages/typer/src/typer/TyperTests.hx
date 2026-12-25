@@ -63,6 +63,7 @@ class TyperTests {
 		testParityAuditFixes();
 		testValidator();
 		testRecordMemberSingletonAndResultPropagate();
+		testModuleLoaderFileDedup();
 		testAstValidatorPass1();
 		testBirRoundTripAndCorruption();
 		testLowerToBirRoundTrip();
@@ -4015,5 +4016,14 @@ class TyperTests {
 		assertTrue(foundTools, "macro-omit: IR contains t.macrofilter.Tools");
 		assertTrue(foundHelper, "macro-omit: IR keeps non-macro static helper");
 		assertTrue(!foundPropagate, "macro-omit: IR omits macro static propagate");
+	}
+
+	static function testModuleLoaderFileDedup():Void {
+		var loader = new ModuleLoader(["samples", "samples/haxe"]);
+		var first = loader.registerFile("haxe.crypto.Sha256", "samples/haxe/crypto/Sha256.hx");
+		var second = loader.registerFile("crypto.Sha256", "samples/haxe/../haxe/crypto/Sha256.hx");
+		assertTrue(loader.moduleCount() == 1, "module-loader: deduplicates identical normalized file across classpaths");
+		assertTrue(second.fileIdx == first.fileIdx, "module-loader: returns existing entry when file path matches");
+		assertTrue(second.modulePath == "haxe.crypto.Sha256", "module-loader: preserves first registered modulePath");
 	}
 }
