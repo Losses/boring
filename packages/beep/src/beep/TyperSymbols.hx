@@ -1,0 +1,1247 @@
+package beep;
+
+import std.HashMap;
+import std.Result;
+import beep.Ast.ConstDecl;
+import beep.Ast.Expr;
+import beep.Ast.FieldDecl;
+import beep.Ast.FieldInit;
+import beep.Ast.FnBody;
+import beep.Ast.ImportDecl;
+import beep.Ast.ImportSymbol;
+import beep.Ast.MapEntry;
+import beep.Ast.MatchArm;
+import beep.Ast.ModuleDecl;
+import beep.Ast.NamedOrPosArg;
+import beep.Ast.Pattern;
+import beep.Ast.RecordDecl;
+import beep.Ast.Span;
+import beep.Ast.Stmt;
+import beep.Ast.StringPart;
+import beep.Ast.TopDecl;
+import beep.Ast.Visibility;
+
+/**
+ * Deterministic error kinds for Beep frontend symbol table construction and DAG gates.
+ */
+enum SymbolErrorKind {
+	SEDuplicateModule;
+	SEDuplicateSymbol;
+	SEMissingModule;
+	SEMissingSymbol;
+	SEPrivateAccess;
+	SECrossPackageCycle;
+	SEConstCycle;
+	SEUninitializedConst;
+	SEInvalidModuleName;
+}
+
+typedef SymbolError = {
+	kind:SymbolErrorKind,
+	message:String,
+	span:Span,
+	cyclePath:Array<String>
+}
+
+enum SymbolKind {
+	SKFn;
+	SKRecord;
+	SKEnum;
+	SKInterface;
+	SKTypeAlias;
+	SKConst;
+	SKLet;
+	SKIsland;
+	SKGraph;
+	SKHostClass;
+	SKHost;
+	SKBudget;
+	SKDomain;
+	SKSlot;
+	SKAdapter;
+	SKPlugin;
+}
+
+typedef SymbolEntry = {
+	name:String,
+	qualifiedName:String,
+	moduleName:String,
+	packageName:String,
+	kind:SymbolKind,
+	vis:Visibility,
+	decl:TopDecl,
+	span:Span,
+	isExtern:Bool
+}
+
+typedef FieldSymbol = {
+	name:String,
+	vis:Visibility,
+	declOrder:Int,
+	span:Span
+}
+
+typedef RecordSymbol = {
+	ownerModule:String,
+	ownerPackage:String,
+	name:String,
+	fields:HashMap<String, FieldSymbol>,
+	fieldNames:Array<String>
+}
+
+typedef ModuleInput = {
+	file:String,
+	packageName:String,
+	moduleName:String,
+	ast:ModuleDecl
+}
+
+typedef ResolvedImport = {
+	fromModule:String,
+	fromPackage:String,
+	targetModule:String,
+	targetPackage:String,
+	symbolName:String,
+	localName:String,
+	span:Span
+}
+
+typedef ModuleTable = {
+	file:String,
+	moduleName:String,
+	packageName:String,
+	ast:ModuleDecl,
+	symbols:HashMap<String, SymbolEntry>,
+	symbolOrder:Array<String>,
+	records:HashMap<String, RecordSymbol>,
+	imports:Array<ResolvedImport>,
+	importedSymbols:HashMap<String, SymbolEntry>,
+	importAliases:HashMap<String, String>
+}
+
+typedef ConstNode = {
+	key:String,
+	moduleName:String,
+	packageName:String,
+	name:String,
+	decl:ConstDecl,
+	deps:Array<String>
+}
+
+typedef SymbolTable = {
+	modules:HashMap<String, ModuleTable>,
+	moduleOrder:Array<String>,
+	files:HashMap<String, String>,
+	packages:HashMap<String, Array<String>>,
+	packageOrder:Array<String>,
+	consts:HashMap<String, ConstNode>,
+	constOrder:Array<String>
+}
+
+/**
+ * Frontend symbol table builder, intra-package mutual import resolver,
+ * cross-package import DAG checker, and const compile-time initialization DAG checker.
+ *
+ * Pure typing-layer module: never imports Vm or BbcWriter.
+ */
+class TyperSymbols {
+	public static function errorKindName(kind:SymbolErrorKind):String {
+		return switch (kind) {
+			case SEDuplicateModule: "SEDuplicateModule";
+			case SEDuplicateSymbol: "SEDuplicateSymbol";
+			case SEMissingModule: "SEMissingModule";
+			case SEMissingSymbol: "SEMissingSymbol";
+			case SEPrivateAccess: "SEPrivateAccess";
+			case SECrossPackageCycle: "SECrossPackageCycle";
+			case SEConstCycle: "SEConstCycle";
+			case SEUninitializedConst: "SEUninitializedConst";
+			case SEInvalidModuleName: "SEInvalidModuleName";
+		};
+	}
+
+	public static function formatError(err:SymbolError):String {
+		var base = errorKindName(err.kind) + ": " + err.message;
+		if (err.cyclePath.length > 0) {
+			base = base + " [" + err.cyclePath.join(" -> ") + "]";
+		}
+		return base;
+	}
+
+	static function makeErr(
+		kind:SymbolErrorKind,
+		message:String,
+		span:Span,
+		cyclePath:Array<String>
+	):SymbolError {
+		return {
+			kind: kind,
+			message: message,
+			span: span,
+			cyclePath: cyclePath
+		};
+	}
+
+	static function emptySpan(file:String):Span {
+		return {
+			file: file,
+			start: 0,
+			end: 0,
+			line: 1,
+			col: 1
+		};
+	}
+
+	static function sortStrings(arr:Array<String>):Void {
+		var i = 1;
+		while (i < arr.length) {
+			var key = arr[i];
+			var j = i - 1;
+			while (j >= 0 && arr[j] > key) {
+				arr[j + 1] = arr[j];
+				j = j - 1;
+			}
+			arr[j + 1] = key;
+			i = i + 1;
+		}
+	}
+
+	static function addUnique(arr:Array<String>, item:String):Void {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i] == item) return;
+			i = i + 1;
+		}
+		arr.push(item);
+	}
+
+	static function constKey(moduleName:String, name:String):String {
+		return moduleName + "::" + name;
+	}
+
+	static function visAllowed(
+		vis:Visibility,
+		fromModule:String,
+		fromPackage:String,
+		targetModule:String,
+		targetPackage:String
+	):Bool {
+		return switch (vis) {
+			case VPrivate: fromModule == targetModule;
+			case VPackage: fromPackage == targetPackage;
+			case VPublic: true;
+		};
+	}
+
+	static function isNullIdent(name:String):Bool {
+		return name == "null";
+	}
+
+	static function registerDecl(
+		mod:ModuleTable,
+		d:TopDecl,
+		isExtern:Bool,
+		consts:HashMap<String, ConstNode>,
+		errors:Array<SymbolError>
+	):Void {
+		switch (d) {
+			case DExtern(ex):
+				registerDecl(mod, ex.inner, true, consts, errors);
+			case DFn(x):
+				addSymbol(mod, x.name, SKFn, x.vis, d, x.span, isExtern, errors);
+			case DRecord(x):
+				if (addSymbol(mod, x.name, SKRecord, x.vis, d, x.span, isExtern, errors)) {
+					registerRecordFields(mod, x, errors);
+				}
+			case DHostClass(x):
+				if (addSymbol(mod, x.name, SKHostClass, x.vis, d, x.span, isExtern, errors)) {
+					registerRecordFields(mod, x, errors);
+				}
+			case DEnum(x):
+				addSymbol(mod, x.name, SKEnum, x.vis, d, x.span, isExtern, errors);
+			case DInterface(x):
+				addSymbol(mod, x.name, SKInterface, x.vis, d, x.span, isExtern, errors);
+			case DTypeAlias(x):
+				addSymbol(mod, x.name, SKTypeAlias, x.vis, d, x.span, isExtern, errors);
+			case DConst(x):
+				addSymbol(mod, x.name, SKConst, x.vis, d, x.span, isExtern, errors);
+				var key = constKey(mod.moduleName, x.name);
+				if (!consts.exists(key)) {
+					consts.set(key, {
+						key: key,
+						moduleName: mod.moduleName,
+						packageName: mod.packageName,
+						name: x.name,
+						decl: x,
+						deps: []
+					});
+				}
+			case DLet(x):
+				addSymbol(mod, x.name, SKLet, x.vis, d, x.span, isExtern, errors);
+			case DIsland(x):
+				addSymbol(mod, x.name, SKIsland, x.vis, d, x.span, isExtern, errors);
+			case DGraph(x):
+				addSymbol(mod, x.name, SKGraph, x.vis, d, x.span, isExtern, errors);
+			case DHost(x):
+				addSymbol(mod, x.name, SKHost, x.vis, d, x.span, isExtern, errors);
+			case DBudget(x):
+				addSymbol(mod, x.name, SKBudget, x.vis, d, x.span, isExtern, errors);
+			case DDomain(x):
+				addSymbol(mod, x.name, SKDomain, VPublic, d, x.span, isExtern, errors);
+			case DSlot(x):
+				addSymbol(mod, x.name, SKSlot, VPublic, d, x.span, isExtern, errors);
+			case DAdapter(x):
+				addSymbol(mod, x.name, SKAdapter, VPublic, d, x.span, isExtern, errors);
+			case DPlugin(x):
+				addSymbol(mod, x.name, SKPlugin, VPublic, d, x.span, isExtern, errors);
+			case DImpl(_):
+				return;
+			case DFrom(_):
+				return;
+			case DLoad(_):
+				return;
+			case DProject(_):
+				return;
+		}
+	}
+
+	static function addSymbol(
+		mod:ModuleTable,
+		name:String,
+		kind:SymbolKind,
+		vis:Visibility,
+		decl:TopDecl,
+		span:Span,
+		isExtern:Bool,
+		errors:Array<SymbolError>
+	):Bool {
+		if (mod.symbols.exists(name)) {
+			errors.push(makeErr(
+				SEDuplicateSymbol,
+				"duplicate symbol '" + name + "' in module '" + mod.moduleName + "'",
+				span,
+				[]
+			));
+			return false;
+		}
+		var entry:SymbolEntry = {
+			name: name,
+			qualifiedName: mod.moduleName + "." + name,
+			moduleName: mod.moduleName,
+			packageName: mod.packageName,
+			kind: kind,
+			vis: vis,
+			decl: decl,
+			span: span,
+			isExtern: isExtern
+		};
+		mod.symbols.set(name, entry);
+		mod.symbolOrder.push(name);
+		return true;
+	}
+
+	static function registerRecordFields(
+		mod:ModuleTable,
+		rec:RecordDecl,
+		errors:Array<SymbolError>
+	):Void {
+		var fieldsMap = new HashMap<String, FieldSymbol>();
+		var fieldNames:Array<String> = [];
+		var i = 0;
+		while (i < rec.fields.length) {
+			var f:FieldDecl = rec.fields[i];
+			if (fieldsMap.exists(f.name)) {
+				errors.push(makeErr(
+					SEDuplicateSymbol,
+					"duplicate field '" + f.name + "' on record '" + rec.name + "' in module '" + mod.moduleName + "'",
+					f.span,
+					[]
+				));
+			} else {
+				fieldsMap.set(f.name, {
+					name: f.name,
+					vis: f.vis,
+					declOrder: f.declOrder,
+					span: f.span
+				});
+				fieldNames.push(f.name);
+			}
+			i = i + 1;
+		}
+		mod.records.set(rec.name, {
+			ownerModule: mod.moduleName,
+			ownerPackage: mod.packageName,
+			name: rec.name,
+			fields: fieldsMap,
+			fieldNames: fieldNames
+		});
+	}
+
+	static function resolveImports(
+		mod:ModuleTable,
+		table:SymbolTable,
+		packageDeps:HashMap<String, Array<String>>,
+		errors:Array<SymbolError>
+	):Void {
+		var i = 0;
+		while (i < mod.ast.imports.length) {
+			var imp:ImportDecl = mod.ast.imports[i];
+			var targetName = imp.path.join(".");
+			if (!table.modules.exists(targetName)) {
+				errors.push(makeErr(
+					SEMissingModule,
+					"module '" + targetName + "' imported by '" + mod.moduleName + "' not found",
+					imp.span,
+					[]
+				));
+				i = i + 1;
+				continue;
+			}
+			var targetMod = table.modules.get(targetName);
+			if (targetMod == null) {
+				i = i + 1;
+				continue;
+			}
+
+			if (mod.packageName != targetMod.packageName) {
+				var deps = packageDeps.get(mod.packageName);
+				if (deps == null) {
+					deps = [];
+					packageDeps.set(mod.packageName, deps);
+				}
+				addUnique(deps, targetMod.packageName);
+			}
+
+			if (imp.symbols == null) {
+				var localAlias = imp.alias != null ? imp.alias : imp.path[imp.path.length - 1];
+				if (localAlias != null && localAlias.length > 0) {
+					if (mod.importAliases.exists(localAlias)
+						|| mod.symbols.exists(localAlias)
+						|| mod.importedSymbols.exists(localAlias)) {
+						errors.push(makeErr(
+							SEDuplicateSymbol,
+							"import alias '" + localAlias + "' conflicts with existing binding in module '" + mod.moduleName + "'",
+							imp.span,
+							[]
+						));
+						i = i + 1;
+						continue;
+					}
+					mod.importAliases.set(localAlias, targetMod.moduleName);
+				}
+				mod.imports.push({
+					fromModule: mod.moduleName,
+					fromPackage: mod.packageName,
+					targetModule: targetMod.moduleName,
+					targetPackage: targetMod.packageName,
+					symbolName: "",
+					localName: localAlias != null ? localAlias : targetMod.moduleName,
+					span: imp.span
+				});
+			} else {
+				var syms:Array<ImportSymbol> = imp.symbols;
+				var j = 0;
+				while (j < syms.length) {
+					var sym = syms[j];
+					if (!targetMod.symbols.exists(sym.name)) {
+						errors.push(makeErr(
+							SEMissingSymbol,
+							"symbol '" + sym.name + "' not found in module '" + targetMod.moduleName + "'",
+							sym.span,
+							[]
+						));
+						j = j + 1;
+						continue;
+					}
+					var entry = targetMod.symbols.get(sym.name);
+					if (entry == null) {
+						j = j + 1;
+						continue;
+					}
+					if (!visAllowed(entry.vis, mod.moduleName, mod.packageName, targetMod.moduleName, targetMod.packageName)) {
+						errors.push(makeErr(
+							SEPrivateAccess,
+							"cannot import non-visible symbol '" + sym.name + "' from module '" + targetMod.moduleName + "' into '" + mod.moduleName + "'",
+							sym.span,
+							[]
+						));
+						j = j + 1;
+						continue;
+					}
+					var localName = sym.alias != null ? sym.alias : sym.name;
+					if (mod.importedSymbols.exists(localName)
+						|| mod.symbols.exists(localName)
+						|| mod.importAliases.exists(localName)) {
+						errors.push(makeErr(
+							SEDuplicateSymbol,
+							"imported symbol '" + localName + "' conflicts with existing binding in module '" + mod.moduleName + "'",
+							sym.span,
+							[]
+						));
+						j = j + 1;
+						continue;
+					}
+					mod.importedSymbols.set(localName, entry);
+					mod.imports.push({
+						fromModule: mod.moduleName,
+						fromPackage: mod.packageName,
+						targetModule: targetMod.moduleName,
+						targetPackage: targetMod.packageName,
+						symbolName: sym.name,
+						localName: localName,
+						span: sym.span
+					});
+					j = j + 1;
+				}
+			}
+			i = i + 1;
+		}
+	}
+
+	static function extractCyclePath(stack:Array<String>, target:String):Array<String> {
+		var path:Array<String> = [];
+		var found = false;
+		var i = 0;
+		while (i < stack.length) {
+			if (!found && stack[i] == target) {
+				found = true;
+			}
+			if (found) {
+				path.push(stack[i]);
+			}
+			i = i + 1;
+		}
+		path.push(target);
+		return path;
+	}
+
+	static function dfsTopo(
+		node:String,
+		graph:HashMap<String, Array<String>>,
+		state:HashMap<String, Int>,
+		stack:Array<String>,
+		order:Array<String>,
+		cycleErrKind:SymbolErrorKind,
+		cycleLabel:String,
+		span:Span,
+		errors:Array<SymbolError>
+	):Void {
+		state.set(node, 1);
+		stack.push(node);
+		var deps = graph.get(node);
+		if (deps != null) {
+			var sortedDeps = deps.copy();
+			sortStrings(sortedDeps);
+			var i = 0;
+			while (i < sortedDeps.length) {
+				var dep = sortedDeps[i];
+				var st = state.exists(dep) ? state.get(dep) : 0;
+				if (st == 1) {
+					var cyclePath = extractCyclePath(stack, dep);
+					errors.push(makeErr(
+						cycleErrKind,
+						cycleLabel + " cycle detected: " + cyclePath.join(" -> "),
+						span,
+						cyclePath
+					));
+				} else if (st == 0 || st == null) {
+					if (graph.exists(dep)) {
+						dfsTopo(dep, graph, state, stack, order, cycleErrKind, cycleLabel, span, errors);
+					}
+				}
+				i = i + 1;
+			}
+		}
+		stack.pop();
+		state.set(node, 2);
+		order.push(node);
+	}
+
+	static function topoSortGraph(
+		nodes:Array<String>,
+		graph:HashMap<String, Array<String>>,
+		cycleErrKind:SymbolErrorKind,
+		cycleLabel:String,
+		span:Span,
+		errors:Array<SymbolError>
+	):Array<String> {
+		var sorted = nodes.copy();
+		sortStrings(sorted);
+		var state = new HashMap<String, Int>();
+		var stack:Array<String> = [];
+		var order:Array<String> = [];
+		var i = 0;
+		while (i < sorted.length) {
+			var n = sorted[i];
+			var st = state.exists(n) ? state.get(n) : 0;
+			if (st == 0 || st == null) {
+				dfsTopo(n, graph, state, stack, order, cycleErrKind, cycleLabel, span, errors);
+			}
+			i = i + 1;
+		}
+		return order;
+	}
+
+	static function isShadowed(shadowed:Array<String>, name:String):Bool {
+		var i = 0;
+		while (i < shadowed.length) {
+			if (shadowed[i] == name) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function cloneShadowed(shadowed:Array<String>):Array<String> {
+		return shadowed.copy();
+	}
+
+	static function addShadowName(shadowed:Array<String>, name:String):Void {
+		if (name.length > 0 && name != "_") {
+			addUnique(shadowed, name);
+		}
+	}
+
+	static function collectPatternBindings(pat:Pattern, out:Array<String>):Void {
+		switch (pat) {
+			case PWildcard(_), PLit(_, _):
+				return;
+			case PIdent(name, _):
+				if (name != "true" && name != "false" && name != "null" && name != "_") {
+					addShadowName(out, name);
+				}
+			case PTuple(items, _):
+				var i = 0;
+				while (i < items.length) {
+					collectPatternBindings(items[i], out);
+					i = i + 1;
+				}
+			case PVariant(_, args, named, _):
+				var i = 0;
+				while (i < args.length) {
+					collectPatternBindings(args[i], out);
+					i = i + 1;
+				}
+				var j = 0;
+				while (j < named.length) {
+					var nf = named[j];
+					if (nf.pat != null) {
+						collectPatternBindings(nf.pat, out);
+					} else {
+						addShadowName(out, nf.name);
+					}
+					j = j + 1;
+				}
+			case PRecord(_, fields, _, _):
+				var i = 0;
+				while (i < fields.length) {
+					var rf = fields[i];
+					if (rf.pat != null) {
+						collectPatternBindings(rf.pat, out);
+					} else {
+						addShadowName(out, rf.name);
+					}
+					i = i + 1;
+				}
+			case POr(left, right, _):
+				collectPatternBindings(left, out);
+				collectPatternBindings(right, out);
+		}
+	}
+
+	static function collectConstRef(
+		name:String,
+		span:Span,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		if (isShadowed(shadowed, name)) {
+			return;
+		}
+		if (isNullIdent(name)) {
+			errors.push(makeErr(
+				SEUninitializedConst,
+				"null or uninitialized reference in const initializer inside module '" + mod.moduleName + "'",
+				span,
+				[]
+			));
+			return;
+		}
+		var localKey = constKey(mod.moduleName, name);
+		if (table.consts.exists(localKey)) {
+			addUnique(deps, localKey);
+			return;
+		}
+		if (mod.importedSymbols.exists(name)) {
+			var entry = mod.importedSymbols.get(name);
+			if (entry != null) {
+				switch (entry.kind) {
+					case SKConst:
+						var targetKey = constKey(entry.moduleName, entry.name);
+						addUnique(deps, targetKey);
+					case SKFn, SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
+						return;
+				}
+			}
+		}
+	}
+
+	static function collectFieldConstRef(
+		obj:Expr,
+		field:String,
+		span:Span,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		switch (obj) {
+			case EIdent(alias, _):
+				if (isShadowed(shadowed, alias)) {
+					return;
+				}
+				if (mod.importAliases.exists(alias)) {
+					var targetModName = mod.importAliases.get(alias);
+					if (targetModName != null && table.modules.exists(targetModName)) {
+						var targetMod = table.modules.get(targetModName);
+						if (targetMod != null) {
+							if (!targetMod.symbols.exists(field)) {
+								errors.push(makeErr(
+									SEMissingSymbol,
+									"const reference '" + alias + "." + field + "' not found in module '" + targetModName + "'",
+									span,
+									[]
+								));
+								return;
+							}
+							var entry = targetMod.symbols.get(field);
+							if (entry == null) return;
+							if (!visAllowed(entry.vis, mod.moduleName, mod.packageName, targetMod.moduleName, targetMod.packageName)) {
+								errors.push(makeErr(
+									SEPrivateAccess,
+									"cannot access non-visible symbol '" + field + "' in module '" + targetModName + "' from '" + mod.moduleName + "'",
+									span,
+									[]
+								));
+								return;
+							}
+							switch (entry.kind) {
+								case SKConst:
+									addUnique(deps, constKey(targetModName, field));
+								case SKFn, SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
+									return;
+							}
+							return;
+						}
+					}
+				}
+				collectExprDeps(obj, mod, table, deps, shadowed, errors);
+			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EInterpString(_, _),
+				EChar(_, _), EUnit(_), ESpecial(_, _), EField(_, _, _), EIndex(_, _, _),
+				ECall(_, _, _, _), EUnary(_, _, _), EBinary(_, _, _, _), ETry(_, _), EAwait(_, _),
+				EBlock(_, _, _), EIf(_, _, _, _), EMatch(_, _, _), ERace(_, _), EClosure(_, _, _, _, _),
+				ERecordInit(_, _, _), EArray(_, _), ETuple(_, _), EMap(_, _), EReturn(_, _),
+				EBreak(_, _), EContinue(_), EAs(_, _, _), EFlowBlock(_, _, _, _), ESpawn(_, _),
+				ECancelFlow(_, _), EJoin(_, _):
+				collectExprDeps(obj, mod, table, deps, shadowed, errors);
+		}
+	}
+
+	static function collectFnBodyDeps(
+		body:FnBody,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		switch (body) {
+			case FBlock(stmts):
+				collectStmtsDeps(stmts, mod, table, deps, cloneShadowed(shadowed), errors);
+			case FExpr(ex):
+				collectExprDeps(ex, mod, table, deps, shadowed, errors);
+		}
+	}
+
+	static function collectStmtsDeps(
+		stmts:Array<Stmt>,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		var scope = cloneShadowed(shadowed);
+		var i = 0;
+		while (i < stmts.length) {
+			collectStmtDeps(stmts[i], mod, table, deps, scope, errors);
+			i = i + 1;
+		}
+	}
+
+	static function collectStmtDeps(
+		s:Stmt,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		switch (s) {
+			case SLet(pat, _, init, elseBlock, _):
+				collectExprDeps(init, mod, table, deps, shadowed, errors);
+				if (elseBlock != null) collectStmtsDeps(elseBlock, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectPatternBindings(pat, shadowed);
+			case SVar(name, _, init, _):
+				collectExprDeps(init, mod, table, deps, shadowed, errors);
+				addShadowName(shadowed, name);
+			case SAssign(target, _, value, _):
+				collectExprDeps(target, mod, table, deps, shadowed, errors);
+				collectExprDeps(value, mod, table, deps, shadowed, errors);
+			case SExpr(ex, _):
+				collectExprDeps(ex, mod, table, deps, shadowed, errors);
+			case SReturn(value, _):
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+			case SBreak(value, _):
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+			case SContinue(_):
+				return;
+			case SDefer(inner, _):
+				collectStmtDeps(inner, mod, table, deps, cloneShadowed(shadowed), errors);
+			case SFor(pat, iter, body, _):
+				collectExprDeps(iter, mod, table, deps, shadowed, errors);
+				var loopScope = cloneShadowed(shadowed);
+				collectPatternBindings(pat, loopScope);
+				collectStmtsDeps(body, mod, table, deps, loopScope, errors);
+			case SWhile(cond, body, _):
+				collectExprDeps(cond, mod, table, deps, shadowed, errors);
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+			case SLoop(body, _):
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+			case SCheckpoint(label, _):
+				collectExprDeps(label, mod, table, deps, shadowed, errors);
+			case SEmit(port, value, _):
+				collectExprDeps(port, mod, table, deps, shadowed, errors);
+				collectExprDeps(value, mod, table, deps, shadowed, errors);
+		}
+	}
+
+	static function collectExprDeps(
+		e:Expr,
+		mod:ModuleTable,
+		table:SymbolTable,
+		deps:Array<String>,
+		shadowed:Array<String>,
+		errors:Array<SymbolError>
+	):Void {
+		switch (e) {
+			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EChar(_, _), EUnit(_), EContinue(_):
+				return;
+			case EInterpString(parts, _):
+				var i = 0;
+				while (i < parts.length) {
+					switch (parts[i]) {
+						case SPLit(_):
+						case SPExpr(ex):
+							collectExprDeps(ex, mod, table, deps, shadowed, errors);
+					}
+					i = i + 1;
+				}
+			case EIdent(name, span):
+				collectConstRef(name, span, mod, table, deps, shadowed, errors);
+			case ESpecial(name, span):
+				if (isNullIdent(name)) {
+					errors.push(makeErr(
+						SEUninitializedConst,
+						"null or uninitialized reference in const initializer inside module '" + mod.moduleName + "'",
+						span,
+						[]
+					));
+				}
+			case EField(obj, field, span):
+				collectFieldConstRef(obj, field, span, mod, table, deps, shadowed, errors);
+			case EIndex(obj, idx, _):
+				collectExprDeps(obj, mod, table, deps, shadowed, errors);
+				collectExprDeps(idx, mod, table, deps, shadowed, errors);
+			case ECall(callee, _, args, _):
+				collectExprDeps(callee, mod, table, deps, shadowed, errors);
+				var i = 0;
+				while (i < args.length) {
+					var a:NamedOrPosArg = args[i];
+					collectExprDeps(a.value, mod, table, deps, shadowed, errors);
+					i = i + 1;
+				}
+			case EUnary(_, operand, _):
+				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+			case EBinary(_, left, right, _):
+				collectExprDeps(left, mod, table, deps, shadowed, errors);
+				collectExprDeps(right, mod, table, deps, shadowed, errors);
+			case ETry(operand, _):
+				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+			case EAwait(operand, _):
+				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+			case EBlock(stmts, tail, _):
+				var blockScope = cloneShadowed(shadowed);
+				var i = 0;
+				while (i < stmts.length) {
+					collectStmtDeps(stmts[i], mod, table, deps, blockScope, errors);
+					i = i + 1;
+				}
+				if (tail != null) collectExprDeps(tail, mod, table, deps, blockScope, errors);
+			case EIf(cond, thenBranch, elseBranch, _):
+				collectExprDeps(cond, mod, table, deps, shadowed, errors);
+				collectStmtsDeps(thenBranch, mod, table, deps, cloneShadowed(shadowed), errors);
+				if (elseBranch != null) collectExprDeps(elseBranch, mod, table, deps, cloneShadowed(shadowed), errors);
+			case EMatch(scrutinee, arms, _):
+				collectExprDeps(scrutinee, mod, table, deps, shadowed, errors);
+				var i = 0;
+				while (i < arms.length) {
+					var arm:MatchArm = arms[i];
+					var armScope = cloneShadowed(shadowed);
+					collectPatternBindings(arm.pattern, armScope);
+					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors);
+					collectExprDeps(arm.body, mod, table, deps, armScope, errors);
+					i = i + 1;
+				}
+			case ERace(arms, _):
+				var i = 0;
+				while (i < arms.length) {
+					var arm:MatchArm = arms[i];
+					var armScope = cloneShadowed(shadowed);
+					collectPatternBindings(arm.pattern, armScope);
+					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors);
+					collectExprDeps(arm.body, mod, table, deps, armScope, errors);
+					i = i + 1;
+				}
+			case EClosure(params, _, _, body, _):
+				var fnScope = cloneShadowed(shadowed);
+				var i = 0;
+				while (i < params.length) {
+					addShadowName(fnScope, params[i].name);
+					i = i + 1;
+				}
+				collectFnBodyDeps(body, mod, table, deps, fnScope, errors);
+			case ERecordInit(_, fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					var fi:FieldInit = fields[i];
+					collectExprDeps(fi.value, mod, table, deps, shadowed, errors);
+					i = i + 1;
+				}
+			case EArray(items, _):
+				var i = 0;
+				while (i < items.length) {
+					collectExprDeps(items[i], mod, table, deps, shadowed, errors);
+					i = i + 1;
+				}
+			case ETuple(items, _):
+				var i = 0;
+				while (i < items.length) {
+					collectExprDeps(items[i], mod, table, deps, shadowed, errors);
+					i = i + 1;
+				}
+			case EMap(entries, _):
+				var i = 0;
+				while (i < entries.length) {
+					var entry:MapEntry = entries[i];
+					collectExprDeps(entry.key, mod, table, deps, shadowed, errors);
+					collectExprDeps(entry.value, mod, table, deps, shadowed, errors);
+					i = i + 1;
+				}
+			case EReturn(value, _):
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+			case EBreak(value, _):
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+			case EAs(inner, _, _):
+				collectExprDeps(inner, mod, table, deps, shadowed, errors);
+			case EFlowBlock(_, _, body, _):
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+			case ESpawn(target, _):
+				collectExprDeps(target, mod, table, deps, shadowed, errors);
+			case ECancelFlow(_, _):
+				return;
+			case EJoin(handle, _):
+				collectExprDeps(handle, mod, table, deps, shadowed, errors);
+		}
+	}
+
+	/**
+	 * Build deterministic module/package symbol tables with:
+	 *  - 1 file = 1 module enforcement
+	 *  - Two-pass declaration registration supporting intra-package mutual imports
+	 *  - Strict cross-package import DAG checking
+	 *  - Strict const compile-time initialization DAG checking
+	 */
+	public static function build(inputs:Array<ModuleInput>):Result<SymbolTable, Array<SymbolError>> {
+		var errors:Array<SymbolError> = [];
+		var table:SymbolTable = {
+			modules: new HashMap<String, ModuleTable>(),
+			moduleOrder: [],
+			files: new HashMap<String, String>(),
+			packages: new HashMap<String, Array<String>>(),
+			packageOrder: [],
+			consts: new HashMap<String, ConstNode>(),
+			constOrder: []
+		};
+		var packageNames:Array<String> = [];
+		var packageDeps = new HashMap<String, Array<String>>();
+
+		// Pass 1: Enforce 1 file = 1 module and register all declarations before import/body resolution.
+		var i = 0;
+		while (i < inputs.length) {
+			var inp = inputs[i];
+			var span = inp.ast.span;
+			if (inp.file.length == 0) {
+				errors.push(makeErr(SEInvalidModuleName, "module input has empty file path", span, []));
+				i = i + 1;
+				continue;
+			}
+			var modName = inp.moduleName;
+			if (inp.ast.name != null) {
+				var astName = inp.ast.name.join(".");
+				if (modName.length == 0) {
+					modName = astName;
+				} else if (astName != modName) {
+					errors.push(makeErr(
+						SEInvalidModuleName,
+						"module header '" + astName + "' does not match file module '" + modName + "' in '" + inp.file + "'",
+						span,
+						[]
+					));
+					i = i + 1;
+					continue;
+				}
+			}
+			if (modName.length == 0) {
+				errors.push(makeErr(SEInvalidModuleName, "missing module name for file '" + inp.file + "'", span, []));
+				i = i + 1;
+				continue;
+			}
+			if (table.files.exists(inp.file)) {
+				errors.push(makeErr(
+					SEDuplicateModule,
+					"file '" + inp.file + "' defines more than one module (1 file = 1 module)",
+					span,
+					[]
+				));
+				i = i + 1;
+				continue;
+			}
+			if (table.modules.exists(modName)) {
+				errors.push(makeErr(
+					SEDuplicateModule,
+					"duplicate module '" + modName + "' (already defined in another file)",
+					span,
+					[]
+				));
+				i = i + 1;
+				continue;
+			}
+			var pkg = inp.packageName;
+			if (pkg.length == 0) {
+				var parts = modName.split(".");
+				if (parts.length > 1) {
+					parts.pop();
+					pkg = parts.join(".");
+				} else {
+					pkg = modName;
+				}
+			}
+			var modTable:ModuleTable = {
+				file: inp.file,
+				moduleName: modName,
+				packageName: pkg,
+				ast: inp.ast,
+				symbols: new HashMap<String, SymbolEntry>(),
+				symbolOrder: [],
+				records: new HashMap<String, RecordSymbol>(),
+				imports: [],
+				importedSymbols: new HashMap<String, SymbolEntry>(),
+				importAliases: new HashMap<String, String>()
+			};
+			table.files.set(inp.file, modName);
+			table.modules.set(modName, modTable);
+			table.moduleOrder.push(modName);
+
+			if (!table.packages.exists(pkg)) {
+				table.packages.set(pkg, []);
+				packageNames.push(pkg);
+				packageDeps.set(pkg, []);
+			}
+			var pkgMods = table.packages.get(pkg);
+			if (pkgMods != null) {
+				pkgMods.push(modName);
+			}
+
+			var j = 0;
+			while (j < inp.ast.decls.length) {
+				registerDecl(modTable, inp.ast.decls[j], false, table.consts, errors);
+				j = j + 1;
+			}
+			i = i + 1;
+		}
+
+		sortStrings(table.moduleOrder);
+		sortStrings(packageNames);
+		var p = 0;
+		while (p < packageNames.length) {
+			var pkgMods = table.packages.get(packageNames[p]);
+			if (pkgMods != null) sortStrings(pkgMods);
+			p = p + 1;
+		}
+
+		// Pass 2: Resolve imports (mutual intra-package imports allowed; visibility enforced).
+		var m = 0;
+		while (m < table.moduleOrder.length) {
+			var modName = table.moduleOrder[m];
+			var modTable = table.modules.get(modName);
+			if (modTable != null) {
+				resolveImports(modTable, table, packageDeps, errors);
+			}
+			m = m + 1;
+		}
+
+		// Cross-package import DAG gate.
+		var pkgSpan = emptySpan("<package-graph>");
+		table.packageOrder = topoSortGraph(
+			packageNames,
+			packageDeps,
+			SECrossPackageCycle,
+			"cross-package import",
+			pkgSpan,
+			errors
+		);
+
+		// Const compile-time initialization graph DAG gate.
+		var constKeys:Array<String> = [];
+		var constGraph = new HashMap<String, Array<String>>();
+		var cm = 0;
+		while (cm < table.moduleOrder.length) {
+			var modName = table.moduleOrder[cm];
+			var modTable = table.modules.get(modName);
+			if (modTable != null) {
+				var s = 0;
+				while (s < modTable.symbolOrder.length) {
+					var symName = modTable.symbolOrder[s];
+					var key = constKey(modName, symName);
+					if (table.consts.exists(key)) {
+						var cNode = table.consts.get(key);
+						if (cNode != null) {
+							var deps:Array<String> = [];
+							collectExprDeps(cNode.decl.value, modTable, table, deps, [], errors);
+							sortStrings(deps);
+							cNode.deps = deps;
+							constKeys.push(key);
+							constGraph.set(key, deps);
+						}
+					}
+					s = s + 1;
+				}
+			}
+			cm = cm + 1;
+		}
+		sortStrings(constKeys);
+		var constSpan = emptySpan("<const-graph>");
+		table.constOrder = topoSortGraph(
+			constKeys,
+			constGraph,
+			SEConstCycle,
+			"const initialization",
+			constSpan,
+			errors
+		);
+
+		if (errors.length > 0) {
+			return Err(errors);
+		}
+		return Ok(table);
+	}
+
+	/**
+	 * Verify that fromModule may access symbolName declared in targetModule.
+	 */
+	public static function checkSymbolAccess(
+		table:SymbolTable,
+		fromModule:String,
+		targetModule:String,
+		symbolName:String,
+		span:Span
+	):Result<SymbolEntry, SymbolError> {
+		if (!table.modules.exists(fromModule)) {
+			return Err(makeErr(SEMissingModule, "caller module '" + fromModule + "' not found", span, []));
+		}
+		if (!table.modules.exists(targetModule)) {
+			return Err(makeErr(SEMissingModule, "target module '" + targetModule + "' not found", span, []));
+		}
+		var fromMod = table.modules.get(fromModule);
+		var targetMod = table.modules.get(targetModule);
+		if (fromMod == null || targetMod == null) {
+			return Err(makeErr(SEMissingModule, "module lookup returned null", span, []));
+		}
+		if (!targetMod.symbols.exists(symbolName)) {
+			return Err(makeErr(SEMissingSymbol, "symbol '" + symbolName + "' not found in module '" + targetModule + "'", span, []));
+		}
+		var entry = targetMod.symbols.get(symbolName);
+		if (entry == null) {
+			return Err(makeErr(SEMissingSymbol, "symbol entry '" + symbolName + "' is null", span, []));
+		}
+		if (!visAllowed(entry.vis, fromMod.moduleName, fromMod.packageName, targetMod.moduleName, targetMod.packageName)) {
+			return Err(makeErr(
+				SEPrivateAccess,
+				"cannot access non-visible symbol '" + targetModule + "." + symbolName + "' from module '" + fromModule + "'",
+				span,
+				[]
+			));
+		}
+		return Ok(entry);
+	}
+
+	/**
+	 * Verify that fromModule may access fieldName on recordName declared in targetModule.
+	 */
+	public static function checkFieldAccess(
+		table:SymbolTable,
+		fromModule:String,
+		targetModule:String,
+		recordName:String,
+		fieldName:String,
+		span:Span
+	):Result<FieldSymbol, SymbolError> {
+		if (!table.modules.exists(fromModule)) {
+			return Err(makeErr(SEMissingModule, "caller module '" + fromModule + "' not found", span, []));
+		}
+		if (!table.modules.exists(targetModule)) {
+			return Err(makeErr(SEMissingModule, "target module '" + targetModule + "' not found", span, []));
+		}
+		var fromMod = table.modules.get(fromModule);
+		var targetMod = table.modules.get(targetModule);
+		if (fromMod == null || targetMod == null) {
+			return Err(makeErr(SEMissingModule, "module lookup returned null", span, []));
+		}
+		if (!targetMod.records.exists(recordName)) {
+			return Err(makeErr(SEMissingSymbol, "record '" + recordName + "' not found in module '" + targetModule + "'", span, []));
+		}
+		var rec = targetMod.records.get(recordName);
+		if (rec == null) {
+			return Err(makeErr(SEMissingSymbol, "record entry '" + recordName + "' is null", span, []));
+		}
+		if (!rec.fields.exists(fieldName)) {
+			return Err(makeErr(SEMissingSymbol, "field '" + fieldName + "' not found on record '" + recordName + "'", span, []));
+		}
+		var f = rec.fields.get(fieldName);
+		if (f == null) {
+			return Err(makeErr(SEMissingSymbol, "field entry '" + fieldName + "' is null", span, []));
+		}
+		if (!visAllowed(f.vis, fromMod.moduleName, fromMod.packageName, targetMod.moduleName, targetMod.packageName)) {
+			return Err(makeErr(
+				SEPrivateAccess,
+				"cannot access non-visible field '" + recordName + "." + fieldName + "' in module '" + targetModule + "' from '" + fromModule + "'",
+				span,
+				[]
+			));
+		}
+		return Ok(f);
+	}
+}
