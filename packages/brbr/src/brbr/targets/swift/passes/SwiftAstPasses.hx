@@ -2869,9 +2869,32 @@ class SwiftAstPasses {
 					popScopeTo(scope, loopSaved);
 					SForRange(itemName, outStart, outEnd, inclusive, outBody, span);
 				case SSwitch(subject, arms, defaultArm, span):
-					var outSubject = transformExpr(subject, scope);
+					var hoistedName:Null<String> = null;
+					var hoistedInit:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = null;
+					var inSubject = subject;
+					var inArms = arms;
+					var inDefault = defaultArm;
+					var scrutSaved = -1;
+					switch (subject.kind) {
+						case ECall(TCTFreeFunc("boringEnumIndex", fnTy), [scrut]) if (!isTrivialEnumScrut(scrut)):
+							var tmpName = "__boring_scrut_" + Std.string(nextEnumScrutId++);
+							var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), scrut.ty, span);
+							hoistedName = tmpName;
+							hoistedInit = transformExpr(scrut, scope);
+							inSubject = CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumIndex", fnTy), [tmpIdent]), subject.ty, subject.span);
+							inArms = [for (a in arms) {
+								pattern: a.pattern,
+								guard: a.guard != null ? replaceEnumParamScrutExpr(a.guard, scrut, tmpIdent) : null,
+								body: replaceEnumParamScrutStmts(a.body, scrut, tmpIdent)
+							}];
+							inDefault = defaultArm != null ? replaceEnumParamScrutStmts(defaultArm, scrut, tmpIdent) : null;
+							scrutSaved = scope.length;
+							scope.push({name: tmpName, mutated: false});
+						case _:
+					}
+					var outSubject = transformExpr(inSubject, scope);
 					var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
-					for (arm in arms) {
+					for (arm in inArms) {
 						var armSaved = scope.length;
 						var outPat = transformCorePattern(arm.pattern, scope);
 						var outGuard = arm.guard != null ? transformExpr(arm.guard, scope) : null;
@@ -2893,24 +2916,15 @@ class SwiftAstPasses {
 							body: outArmBody
 						});
 					}
-					var outDefault = defaultArm != null ? transformBlock(defaultArm, scope) : null;
-					switch (outSubject.kind) {
-						case ECall(TCTFreeFunc("boringEnumIndex", fnTy), [scrut]) if (!isTrivialEnumScrut(scrut)):
-							var tmpName = "__boring_scrut_" + Std.string(nextEnumScrutId++);
-							var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), scrut.ty, span);
-							var newSubj = CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumIndex", fnTy), [tmpIdent]), outSubject.ty, outSubject.span);
-							var rwArms = [for (a in outArms) {
-								pattern: a.pattern,
-								guard: a.guard != null ? replaceEnumParamScrutExpr(a.guard, scrut, tmpIdent) : null,
-								body: replaceEnumParamScrutStmts(a.body, scrut, tmpIdent)
-							}];
-							var rwDef = outDefault != null ? replaceEnumParamScrutStmts(outDefault, scrut, tmpIdent) : null;
-							SBlock([
-								SLocal(tmpName, null, TMLet, scrut, span),
-								SSwitch(newSubj, rwArms, rwDef, span)
-							], span);
-						case _:
-							SSwitch(outSubject, outArms, outDefault, span);
+					var outDefault = inDefault != null ? transformBlock(inDefault, scope) : null;
+					if (hoistedName != null) {
+						popScopeTo(scope, scrutSaved);
+						SBlock([
+							SLocal(hoistedName, null, TMLet, hoistedInit, span),
+							SSwitch(outSubject, outArms, outDefault, span)
+						], span);
+					} else {
+						SSwitch(outSubject, outArms, outDefault, span);
 					}
 				case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
 					var outTry = transformBlock(tryBody, scope);
@@ -4087,6 +4101,57 @@ class SwiftAstPasses {
 			case [TCTStaticMethod(oa, na), TCTStaticMethod(ob, nb)]: oa == ob && na == nb;
 			case [TCTMethod(ra, na), TCTMethod(rb, nb)]: na == nb && exprStructEqual(ra, rb);
 			case [TCTClosure(ca), TCTClosure(cb)]: exprStructEqual(ca, cb);
+			case [TCTNew(ta, argsA), TCTNew(tb, argsB)]:
+				if (ta != tb || argsA.length != argsB.length) return false;
+				for (i in 0...argsA.length) if (Std.string(argsA[i]) != Std.string(argsB[i])) return false;
+				true;
+			case _: false;
+		};
+	}
+
+	static function stmtsStructEqual(
+		a:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		b:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Bool {
+		if (a.length != b.length) return false;
+		for (i in 0...a.length) if (!stmtStructEqual(a[i], b[i])) return false;
+		return true;
+	}
+
+	static function stmtStructEqual(
+		a:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		b:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Bool {
+		return switch ([a, b]) {
+			case [SLocal(na, _, ma, ia, _), SLocal(nb, _, mb, ib, _)]:
+				na == nb && ma == mb && ((ia == null && ib == null) || (ia != null && ib != null && exprStructEqual(ia, ib)));
+			case [SExpr(ea, _), SExpr(eb, _)]: exprStructEqual(ea, eb);
+			case [SReturn(ea, _), SReturn(eb, _)]:
+				(ea == null && eb == null) || (ea != null && eb != null && exprStructEqual(ea, eb));
+			case [SThrow(ea, _), SThrow(eb, _)]: exprStructEqual(ea, eb);
+			case [SBreak(_), SBreak(_)] | [SContinue(_), SContinue(_)]: true;
+			case [SAssign(la, oa, ra, _), SAssign(lb, ob, rb, _)]:
+				oa == ob && exprStructEqual(la, lb) && exprStructEqual(ra, rb);
+			case [SIf(ca, ta, ea, _), SIf(cb, tb, eb, _)]:
+				exprStructEqual(ca, cb) && stmtsStructEqual(ta, tb) && ((ea == null && eb == null) || (ea != null && eb != null && stmtsStructEqual(ea, eb)));
+			case [SWhile(ca, ba, _), SWhile(cb, bb, _)]: exprStructEqual(ca, cb) && stmtsStructEqual(ba, bb);
+			case [SDoWhile(ba, ca, _), SDoWhile(bb, cb, _)]: exprStructEqual(ca, cb) && stmtsStructEqual(ba, bb);
+			case [SForIter(na, ia, ba, _), SForIter(nb, ib, bb, _)]: na == nb && exprStructEqual(ia, ib) && stmtsStructEqual(ba, bb);
+			case [SForRange(na, sa, ea, ia, ba, _), SForRange(nb, sb, eb, ib, bb, _)]:
+				na == nb && ia == ib && exprStructEqual(sa, sb) && exprStructEqual(ea, eb) && stmtsStructEqual(ba, bb);
+			case [SBlock(ba, _), SBlock(bb, _)]: stmtsStructEqual(ba, bb);
+			case [SSwitch(sa, aa, da, _), SSwitch(sb, ab, db, _)]:
+				if (!exprStructEqual(sa, sb) || aa.length != ab.length) return false;
+				for (i in 0...aa.length) {
+					var ga = aa[i].guard;
+					var gb = ab[i].guard;
+					if (Std.string(aa[i].pattern) != Std.string(ab[i].pattern)) return false;
+					if (!((ga == null && gb == null) || (ga != null && gb != null && exprStructEqual(ga, gb)))) return false;
+					if (!stmtsStructEqual(aa[i].body, ab[i].body)) return false;
+				}
+				(da == null && db == null) || (da != null && db != null && stmtsStructEqual(da, db));
+			case [STryCatch(ta, ea, _, ca, fa, _), STryCatch(tb, eb, _, cb, fb, _)]:
+				ea == eb && stmtsStructEqual(ta, tb) && stmtsStructEqual(ca, cb) && ((fa == null && fb == null) || (fa != null && fb != null && stmtsStructEqual(fa, fb)));
 			case _: false;
 		};
 	}
@@ -4109,10 +4174,24 @@ class SwiftAstPasses {
 				if (ea.length != eb.length) return false;
 				for (i in 0...ea.length) if (!exprStructEqual(ea[i], eb[i])) return false;
 				true;
+			case [ERecordLit(ta, fa), ERecordLit(tb, fb)]:
+				if (ta != tb || fa.length != fb.length) return false;
+				for (i in 0...fa.length) if (fa[i].name != fb[i].name || !exprStructEqual(fa[i].value, fb[i].value)) return false;
+				true;
 			case [ECall(ta, aa), ECall(tb, ab)]:
 				if (!callTargetStructEqual(ta, tb) || aa.length != ab.length) return false;
 				for (i in 0...aa.length) if (!exprStructEqual(aa[i], ab[i])) return false;
 				true;
+			case [EBlockExpr(sa, ta), EBlockExpr(sb, tb)]:
+				stmtsStructEqual(sa, sb) && ((ta == null && tb == null) || (ta != null && tb != null && exprStructEqual(ta, tb)));
+			case [ELambda(pa, _, ba), ELambda(pb, _, bb)]:
+				if (pa.length != pb.length) return false;
+				for (i in 0...pa.length) if (pa[i].name != pb[i].name) return false;
+				switch ([ba, bb]) {
+					case [TLBExpr(ea), TLBExpr(eb)]: exprStructEqual(ea, eb);
+					case [TLBBlock(sa), TLBBlock(sb)]: stmtsStructEqual(sa, sb);
+					case _: false;
+				};
 			case [EExt(SEForceUnwrap(ea)), EExt(SEForceUnwrap(eb))]: exprStructEqual(ea, eb);
 			case [EExt(SEInOut(ea)), EExt(SEInOut(eb))]: exprStructEqual(ea, eb);
 			case [EExt(SENilCoalesce(la, ra)), EExt(SENilCoalesce(lb, rb))]: exprStructEqual(la, lb) && exprStructEqual(ra, rb);
@@ -4142,10 +4221,33 @@ class SwiftAstPasses {
 					SExpr(replaceEnumParamScrutExpr(e, scrut, tmpIdent), sp);
 				case SReturn(e, sp):
 					SReturn(e != null ? replaceEnumParamScrutExpr(e, scrut, tmpIdent) : null, sp);
+				case SThrow(e, sp):
+					SThrow(replaceEnumParamScrutExpr(e, scrut, tmpIdent), sp);
 				case SAssign(lhs, op, rhs, sp):
 					SAssign(replaceEnumParamScrutExpr(lhs, scrut, tmpIdent), op, replaceEnumParamScrutExpr(rhs, scrut, tmpIdent), sp);
 				case SIf(c, t, e, sp):
 					SIf(replaceEnumParamScrutExpr(c, scrut, tmpIdent), replaceEnumParamScrutStmts(t, scrut, tmpIdent), e != null ? replaceEnumParamScrutStmts(e, scrut, tmpIdent) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(replaceEnumParamScrutExpr(c, scrut, tmpIdent), replaceEnumParamScrutStmts(b, scrut, tmpIdent), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(replaceEnumParamScrutStmts(b, scrut, tmpIdent), replaceEnumParamScrutExpr(c, scrut, tmpIdent), sp);
+				case SForIter(name, it, b, sp):
+					SForIter(name, replaceEnumParamScrutExpr(it, scrut, tmpIdent), replaceEnumParamScrutStmts(b, scrut, tmpIdent), sp);
+				case SForRange(name, st, en, inc, b, sp):
+					SForRange(name, replaceEnumParamScrutExpr(st, scrut, tmpIdent), replaceEnumParamScrutExpr(en, scrut, tmpIdent), inc, replaceEnumParamScrutStmts(b, scrut, tmpIdent), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(
+						replaceEnumParamScrutExpr(subj, scrut, tmpIdent),
+						[for (a in arms) {
+							pattern: a.pattern,
+							guard: a.guard != null ? replaceEnumParamScrutExpr(a.guard, scrut, tmpIdent) : null,
+							body: replaceEnumParamScrutStmts(a.body, scrut, tmpIdent)
+						}],
+						def != null ? replaceEnumParamScrutStmts(def, scrut, tmpIdent) : null,
+						sp
+					);
+				case STryCatch(tb, errName, catchType, cb, fb, sp):
+					STryCatch(replaceEnumParamScrutStmts(tb, scrut, tmpIdent), errName, catchType, replaceEnumParamScrutStmts(cb, scrut, tmpIdent), fb != null ? replaceEnumParamScrutStmts(fb, scrut, tmpIdent) : null, sp);
 				case SBlock(inner, sp):
 					SBlock(replaceEnumParamScrutStmts(inner, scrut, tmpIdent), sp);
 				case other:
@@ -4170,10 +4272,47 @@ class SwiftAstPasses {
 					case other: other;
 				};
 				ECall(outT, [for (a in args) replaceEnumParamScrutExpr(a, scrut, tmpIdent)]);
+			case EBinary(op, l, r):
+				EBinary(op, replaceEnumParamScrutExpr(l, scrut, tmpIdent), replaceEnumParamScrutExpr(r, scrut, tmpIdent));
+			case EUnary(op, inner):
+				EUnary(op, replaceEnumParamScrutExpr(inner, scrut, tmpIdent));
+			case EField(r, n):
+				EField(replaceEnumParamScrutExpr(r, scrut, tmpIdent), n);
+			case EIndex(a, i):
+				EIndex(replaceEnumParamScrutExpr(a, scrut, tmpIdent), replaceEnumParamScrutExpr(i, scrut, tmpIdent));
+			case ECond(c, t, f):
+				ECond(replaceEnumParamScrutExpr(c, scrut, tmpIdent), replaceEnumParamScrutExpr(t, scrut, tmpIdent), replaceEnumParamScrutExpr(f, scrut, tmpIdent));
+			case ECast(inner, ty, kind):
+				ECast(replaceEnumParamScrutExpr(inner, scrut, tmpIdent), ty, kind);
+			case EArrayLit(elems):
+				EArrayLit([for (e in elems) replaceEnumParamScrutExpr(e, scrut, tmpIdent)]);
+			case ETupleLit(elems):
+				ETupleLit([for (e in elems) replaceEnumParamScrutExpr(e, scrut, tmpIdent)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {name: f.name, value: replaceEnumParamScrutExpr(f.value, scrut, tmpIdent)}]);
+			case ELambda(params, retTy, body):
+				var outBody = switch (body) {
+					case TLBExpr(be): TLBExpr(replaceEnumParamScrutExpr(be, scrut, tmpIdent));
+					case TLBBlock(bs): TLBBlock(replaceEnumParamScrutStmts(bs, scrut, tmpIdent));
+				};
+				ELambda(params, retTy, outBody);
 			case EExt(SEForceUnwrap(inner)):
 				EExt(SEForceUnwrap(replaceEnumParamScrutExpr(inner, scrut, tmpIdent)));
+			case EExt(SEInOut(inner)):
+				EExt(SEInOut(replaceEnumParamScrutExpr(inner, scrut, tmpIdent)));
 			case EExt(SENilCoalesce(l, r)):
 				EExt(SENilCoalesce(replaceEnumParamScrutExpr(l, scrut, tmpIdent), replaceEnumParamScrutExpr(r, scrut, tmpIdent)));
+			case EExt(SEOptionalChain(r, n)):
+				EExt(SEOptionalChain(replaceEnumParamScrutExpr(r, scrut, tmpIdent), n));
+			case EExt(SETryExpr(k, inner)):
+				EExt(SETryExpr(k, replaceEnumParamScrutExpr(inner, scrut, tmpIdent)));
+			case EExt(SELabeledCall(target, args)):
+				var outT = switch (target) {
+					case TCTMethod(r, n): TCTMethod(replaceEnumParamScrutExpr(r, scrut, tmpIdent), n);
+					case TCTClosure(c): TCTClosure(replaceEnumParamScrutExpr(c, scrut, tmpIdent));
+					case other: other;
+				};
+				EExt(SELabeledCall(outT, [for (a in args) {label: a.label, value: replaceEnumParamScrutExpr(a.value, scrut, tmpIdent)}]));
 			case EBlockExpr(stmts, tail):
 				EBlockExpr(replaceEnumParamScrutStmts(stmts, scrut, tmpIdent), tail != null ? replaceEnumParamScrutExpr(tail, scrut, tmpIdent) : null);
 			case other:

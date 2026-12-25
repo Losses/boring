@@ -471,8 +471,24 @@ class SwiftLowerControlAndDecl {
 		span:IrSpan,
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var loweredCond = ctx.lowerExpr(cond);
 		var bodyStmts = lowerBlockStmts(body, ctx);
+		if (!isDoWhile) {
+			switch (cond.kind) {
+				case ECall(callee, callArgs) if (callArgs.length == 0):
+					switch (callee.kind) {
+						case EField(iterTarget, "iterator", false) if (bodyStmts.length >= 1):
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var loweredIter = ctx.lowerExpr(iterTarget);
+									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		var loweredCond = ctx.lowerExpr(cond);
 		if (isDoWhile) {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
@@ -733,13 +749,19 @@ class SwiftLowerControlAndDecl {
 		ctx:SwiftLowerCtx,
 		?ownerTypeParams:Array<IrTypeParamInfo>
 	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var methodTypeParams = collectMethodTypeParams(func, ownerTypeParams, ctx);
+		var loweredParams = lowerParams(func.args, ctx);
+		var loweredRet = ctx.lowerType(func.retTy);
+		var methodTypeParams = filterTypeParamsUsedInSignature(
+			collectMethodTypeParams(func, ownerTypeParams, ctx),
+			loweredParams,
+			loweredRet
+		);
 		return {
 			name: f.name,
 			visibility: f.isPublic ? TVPublic : TVInternal,
 			typeParams: methodTypeParams,
-			params: lowerParams(func.args, ctx),
-			retType: ctx.lowerType(func.retTy),
+			params: loweredParams,
+			retType: loweredRet,
 			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
 			isStatic: isStatic,
 			isAsync: false,
@@ -1199,6 +1221,78 @@ class SwiftLowerControlAndDecl {
 					i = i + 1;
 				}
 			case _:
+		}
+	}
+
+	static function filterTypeParamsUsedInSignature(
+		typeParams:Array<TTypeParam<SwiftTyExt>>,
+		params:Array<TParam<SwiftTyExt>>,
+		retType:TType<SwiftTyExt>
+	):Array<TTypeParam<SwiftTyExt>> {
+		if (typeParams.length == 0) {
+			return typeParams;
+		}
+		var used:Array<String> = [];
+		var i = 0;
+		while (i < params.length) {
+			collectTypeParamNamesFromTType(params[i].ty, used);
+			i = i + 1;
+		}
+		collectTypeParamNamesFromTType(retType, used);
+		var out:Array<TTypeParam<SwiftTyExt>> = [];
+		var j = 0;
+		while (j < typeParams.length) {
+			var tp = typeParams[j];
+			if (containsString(used, tp.name)) {
+				out.push(tp);
+			}
+			j = j + 1;
+		}
+		return out;
+	}
+
+	static function collectTypeParamNamesFromTType(ty:Null<TType<SwiftTyExt>>, used:Array<String>):Void {
+		if (ty == null) {
+			return;
+		}
+		switch (ty) {
+			case TTyParam(name):
+				if (!containsString(used, name)) {
+					used.push(name);
+				}
+			case TTyNullable(inner):
+				collectTypeParamNamesFromTType(inner, used);
+			case TTyArray(elem, _):
+				collectTypeParamNamesFromTType(elem, used);
+			case TTyNamed(_, _, typeArgs):
+				var i = 0;
+				while (i < typeArgs.length) {
+					collectTypeParamNamesFromTType(typeArgs[i], used);
+					i = i + 1;
+				}
+			case TTyTuple(elems):
+				var i = 0;
+				while (i < elems.length) {
+					collectTypeParamNamesFromTType(elems[i], used);
+					i = i + 1;
+				}
+			case TTyFn(fnParams, ret):
+				var i = 0;
+				while (i < fnParams.length) {
+					collectTypeParamNamesFromTType(fnParams[i].ty, used);
+					i = i + 1;
+				}
+				collectTypeParamNamesFromTType(ret, used);
+			case TTyResult(ok, err):
+				collectTypeParamNamesFromTType(ok, used);
+				collectTypeParamNamesFromTType(err, used);
+			case TTyExt(ext):
+				switch (ext) {
+					case STImplicitUnwrap(inner) | STInOut(inner) | STEscaping(inner) | STArraySlice(inner):
+						collectTypeParamNamesFromTType(inner, used);
+					case STExistential(_):
+				}
+			case TTyScalar(_) | TTyFloat(_, _):
 		}
 	}
 }

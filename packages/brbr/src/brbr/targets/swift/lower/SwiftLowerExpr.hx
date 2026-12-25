@@ -863,6 +863,9 @@ class SwiftLowerExpr {
 		ownership:SymbolOwnershipTable
 	):TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var escapedMember = SwiftNameEscape.escape(memberName);
+		if (ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") {
+			return TCTStaticMethod("UString", escapedMember);
+		}
 		var fullCallName = ownerFullName + "." + memberName;
 		var topLevel = ownership.resolveTopLevelFunc(fullCallName);
 		if (topLevel != null) {
@@ -888,6 +891,9 @@ class SwiftLowerExpr {
 	 * Resolves a type name via `SymbolOwnershipTable`.
 	 */
 	public static function resolveTypeName(fullName:String, ownership:SymbolOwnershipTable):String {
+		if (fullName == "std.UStringRT" || fullName == "UStringRT") {
+			return "UString";
+		}
 		var owner = ownership.ownerOf(fullName);
 		if (owner != null) {
 			switch (owner) {

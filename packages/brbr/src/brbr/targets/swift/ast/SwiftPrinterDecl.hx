@@ -133,8 +133,7 @@ class SwiftPrinterDecl {
 			&& decl.superType == null
 			&& decl.typeParams.length == 0
 			&& decl.name != "BoringException"
-			&& decl.name != "Test"
-			&& decl.name != "TextRange";
+			&& decl.name != "Test";
 		if (addRefEquatable) {
 			inherit.push("Equatable");
 		}

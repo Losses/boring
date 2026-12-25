@@ -746,7 +746,7 @@ class SwiftBackendTests {
 		assert(contains(rt, "public static func compareInts(_ a: Int32, _ b: Int32) -> Int32"), "SortedTable emits compareInts");
 		assert(contains(rt, "public static func compareStrings(_ a: String, _ b: String) -> Int32"), "SortedTable emits compareStrings");
 		assert(contains(rt, "public static func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V>"), "SortedTable emits mapBuilder");
-		assert(contains(rt, "public static func setBuilder<K: Equatable>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K>"), "SortedTable emits setBuilder");
+		assert(contains(rt, "public static func setBuilder<K>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K>"), "SortedTable emits setBuilder");
 	}
 
 	static function testNoRedundantForceUnwrap():Void {
