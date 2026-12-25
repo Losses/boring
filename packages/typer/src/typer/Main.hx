@@ -318,9 +318,17 @@ class Main {
 					var refName = refs[ri];
 					if (seenRefs.indexOf(refName) < 0) {
 						seenRefs.push(refName);
+						if (StringTools.startsWith(refName, "std.") && !matchesTypeRoot(refName, typeRoots)) {
+							ri = ri + 1;
+							continue;
+						}
 						if (keepNames.indexOf(refName) < 0) {
 							var targetMod = findIrModule(ir, refName);
 							if (targetMod != null && keepNames.indexOf(targetMod.name) < 0) {
+								if (StringTools.startsWith(targetMod.name, "std.") && !matchesTypeRoot(targetMod.name, typeRoots)) {
+									ri = ri + 1;
+									continue;
+								}
 								keepNames.push(targetMod.name);
 								queue.push(targetMod);
 							}

@@ -90,6 +90,7 @@ class TyperTests {
 		testOptionalArgSkipExactPositions();
 		testNullToNonNullDowncastLowering();
 		testEnumEqAndCommonInterfaceArray();
+		testMacroMethodsOmittedFromBir();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3946,5 +3947,47 @@ class TyperTests {
 		assertEqStr(runnersTy, "Array<t.enumuse.Runner>", "iface-array: [RunnerA, RunnerB, RunnerC] unifies to Array<Runner>");
 		assertEqStr(mixedTy, "Array<t.enumuse.Runner>", "iface-array: [RunnerA, Runner] unifies to Array<Runner>");
 		assertEqStr(makeReasonTy, "t.enumcore.Reason", "createEnum: Type.createEnum(Reason, n) types as Reason");
+	}
+
+	static function testMacroMethodsOmittedFromBir():Void {
+		var resultSrc = [
+			"package t.macrofilter;",
+			"class Tools {",
+			"    public static function helper(x:Int):Int { return x + 1; }",
+			"    public static macro function propagate(expr:Dynamic):Dynamic {",
+			"        var id = nextTempId++;",
+			"        return {expr: new EConst(new CIdent('ok_' + id)), pos: expr.pos};",
+			"    }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var prog = Typer.typeProgram([
+			parseSource(resultSrc, "t/macrofilter/Tools.hx", new HashMap<String, String>(), diags)
+		], diags);
+		var ir = LowerToBir.lower(prog);
+		var foundTools = false;
+		var foundHelper = false;
+		var foundPropagate = false;
+		var mi = 0;
+		while (mi < ir.modules.length) {
+			var m = ir.modules[mi];
+			var di = 0;
+			while (di < m.decls.length) {
+				switch (m.decls[di]) {
+					case IDClass(c) if (c.fullName == "t.macrofilter.Tools"):
+						foundTools = true;
+						for (sf in c.statics) {
+							if (sf.name == "helper") foundHelper = true;
+							if (sf.name == "propagate") foundPropagate = true;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		assertTrue(foundTools, "macro-omit: IR contains t.macrofilter.Tools");
+		assertTrue(foundHelper, "macro-omit: IR keeps non-macro static helper");
+		assertTrue(!foundPropagate, "macro-omit: IR omits macro static propagate");
 	}
 }

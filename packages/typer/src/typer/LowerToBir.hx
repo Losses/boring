@@ -416,7 +416,7 @@ class LowerToBir {
 			superClass = lowerType(st, d.superClass);
 		}
 		var interfaces = lowerTypeArray(st, d.interfaces);
-		var ctor:Null<IrField> = d.ctor != null ? lowerField(st, d.ctor) : null;
+		var ctor:Null<IrField> = d.ctor != null && !d.ctor.isMacro ? lowerField(st, d.ctor) : null;
 		var fields = lowerFieldList(st, d.fields);
 		var statics = lowerFieldList(st, d.statics);
 
@@ -546,7 +546,7 @@ class LowerToBir {
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			if (f.name.length == 0 || containsStr(seen, f.name)) {
+			if (f.name.length == 0 || f.isMacro || containsStr(seen, f.name)) {
 				i = i + 1;
 				continue;
 			}
