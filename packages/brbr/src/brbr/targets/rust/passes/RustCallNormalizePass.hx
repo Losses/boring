@@ -2143,6 +2143,14 @@ class RustCallNormalizePass {
 									case _:
 								}
 							}
+						} else if (name == "to_string" && isNarrowedIdent(rRecv) && rRecv.ty != null) {
+							var rUnw = switch (unwrapRefType(rRecv.ty).inner) {
+								case TTyNullable(optIn): optIn;
+								case _: rRecv.ty;
+							};
+							if (rUnw != rRecv.ty) {
+								rRecv = {kind: rRecv.kind, ty: rUnw, span: rRecv.span};
+							}
 						}
 						switch (rRecv.kind) {
 							case EExt(REBorrowCall(inner, false)):
@@ -2917,8 +2925,8 @@ class RustCallNormalizePass {
 					var rf = rewriteExpr(f, staticSigs, methodSigs);
 					var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
 					var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
-					if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
-					else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
+					if (tFloat && !fFloat && !isAlreadyOptionExpr(rf)) rf = coerceValueToTarget(rf, rt.ty);
+					else if (fFloat && !tFloat && !isAlreadyOptionExpr(rt)) rt = coerceValueToTarget(rt, rf.ty);
 					ECond(rc, rt, rf);
 				}
 			case EField(r, n):
@@ -3435,8 +3443,8 @@ class RustCallNormalizePass {
 							var rf = rewriteExpr(f, staticSigs, methodSigs);
 							var tFloat = rt.ty != null && switch (rt.ty) { case TTyFloat(_, _): true; case _: false; };
 							var fFloat = rf.ty != null && switch (rf.ty) { case TTyFloat(_, _): true; case _: false; };
-							if (tFloat && !fFloat) rf = coerceValueToTarget(rf, rt.ty);
-							else if (fFloat && !tFloat) rt = coerceValueToTarget(rt, rf.ty);
+							if (tFloat && !fFloat && !isAlreadyOptionExpr(rf)) rf = coerceValueToTarget(rf, rt.ty);
+							else if (fFloat && !tFloat && !isAlreadyOptionExpr(rt)) rt = coerceValueToTarget(rt, rf.ty);
 							var eIsNullable = e.ty != null && switch (e.ty) { case TTyNullable(_): true; case _: false; };
 							var branchOpt = rf != null && (isAlreadyOptionExpr(rt) || isAlreadyOptionExpr(rf));
 							if (branchOpt && !eIsNullable) {
@@ -3927,7 +3935,18 @@ class RustCallNormalizePass {
 		}
 		var kind = switch (e.kind) {
 			case EField(r, "length") if (isFieldAccessMatch(r, objName, fieldName)):
-				var lenCall = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent(toName), r.ty, r.span), "len"), []), CoreAst.int32Type(), e.span);
+				var isStr = r.ty != null && switch (unwrapRefType(r.ty).inner) {
+					case TTyScalar(TSString): true;
+					case TTyNullable(TTyScalar(TSString)): true;
+					case _: false;
+				};
+				var identExpr = CoreAst.mkExpr(EIdent(toName), r.ty, r.span);
+				var lenCall = if (isStr) {
+					var encCall = CoreAst.mkExpr(ECall(TCTMethod(identExpr, "encode_utf16"), []), CoreAst.int32Type(), e.span);
+					CoreAst.mkExpr(ECall(TCTMethod(encCall, "count"), []), CoreAst.int32Type(), e.span);
+				} else {
+					CoreAst.mkExpr(ECall(TCTMethod(identExpr, "len"), []), CoreAst.int32Type(), e.span);
+				};
 				ECast(lenCall, CoreAst.int32Type(), TCNumeric);
 			case EField(r, n):
 				EField(substFieldInExpr(r, objName, fieldName, toName), n);

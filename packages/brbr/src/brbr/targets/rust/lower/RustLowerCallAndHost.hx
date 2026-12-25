@@ -137,6 +137,11 @@ class RustLowerCallAndHost {
 			return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, fieldName), outTy, span);
 		}
 		var recvExpr = lowerExpr(target);
+		if (fieldName == "length" && isStringType(target.ty)) {
+			var encCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "encode_utf16"), []), outTy, span);
+			var cntCall = CoreAst.mkExpr(ECall(TCTMethod(encCall, "count"), []), outTy, span);
+			return CoreAst.mkExpr(ECast(cntCall, CoreAst.int32Type(), TCNumeric), outTy, span);
+		}
 		if (fieldName == "length" && isLengthMethodReceiver(target.ty)) {
 			var lenCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "len"), []), outTy, span);
 			return CoreAst.mkExpr(ECast(lenCall, CoreAst.int32Type(), TCNumeric), outTy, span);
