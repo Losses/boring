@@ -1,7 +1,11 @@
 package brbr.targets.ts;
 
+import bir.IrAst.IrClassKind;
 import bir.IrModule.IrModule;
+import bir.IrQueries;
 import brbr.ir.IrView;
+import brbr.passes.TestCollectorPass;
+import brbr.passes.TestCollectorPass.CollectedTest;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
@@ -11,6 +15,7 @@ import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
 import brbr.tast.CoreAst.TTarget;
+import brbr.targets.ts.TsTestHelper.TsTestMainEntry;
 import brbr.targets.ts.ast.TsPrinterDecl;
 import brbr.targets.ts.lower.TsAstPipeline;
 
@@ -210,6 +215,11 @@ class TsCompiler {
 		packageDeps.reset();
 		packageDeps.load(ctx);
 
+		var collectedTests = TestCollectorPass.collect(view, ctx);
+		if (ctx.hasErrors() || ctx.hasFatal) {
+			return;
+		}
+
 		var modules = view.program.modules;
 		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTTypeScript);
 		var testOutput = ctx.definedValue("ts-test-output");
@@ -235,6 +245,170 @@ class TsCompiler {
 		}
 		var plan = pb.build();
 		emitProgramViaTast(view, ownership, plan, sink, ctx);
+
+		if (collectedTests.length > 0) {
+			emitTestMain(collectedTests, view, plan, ctx, sink, hasTestOutput ? testOutput : null, testRel);
+		}
+	}
+
+	static function emitTestMain(
+		collectedTests:Array<CollectedTest>,
+		view:IrView,
+		plan:EmitPlan,
+		ctx:CompileContext,
+		sink:EmitSink,
+		testOutput:Null<String>,
+		testRel:Null<String>
+	):Void {
+		var testDirAbs = testOutput != null
+			? ModulePathResolver.canonicalize(ctx.target.outDir, testOutput)
+			: ModulePathResolver.normalizePath(ctx.target.outDir);
+		var testMainRel = testRel != null
+			? ModulePathResolver.normalizePath(testRel + "/TestMain.test.ts")
+			: "TestMain.test.ts";
+
+		var emitDir = runtimeEmitDir(ctx);
+		var testRtRel = emitDir != null ? emitPath(emitDir, "test.ts") : "test.ts";
+		var testRtAbs = ModulePathResolver.canonicalize(ctx.target.outDir, testRtRel);
+		var testRtImport = ModulePathResolver.relativeFromTo(testDirAbs, testRtAbs);
+
+		var rtRel = emitDir != null ? emitPath(emitDir, "runtime.ts") : "runtime.ts";
+		var rtAbs = ModulePathResolver.canonicalize(ctx.target.outDir, rtRel);
+		var rtImport = ModulePathResolver.relativeFromTo(testDirAbs, rtAbs);
+
+		var entries:Array<TsTestMainEntry> = [];
+		var anyReturnsResult = false;
+		var i = 0;
+		while (i < collectedTests.length) {
+			var ct = collectedTests[i];
+			var routeAbs = findRouteAbsPath(plan, ct.moduleName);
+			var importPath = routeAbs != null
+				? ModulePathResolver.relativeFromTo(testDirAbs, routeAbs)
+				: ModulePathResolver.relativeFromTo(testDirAbs, ModulePathResolver.canonicalize(ctx.target.outDir, modulePath(ct.moduleName)));
+			var isTestSuite = testClassIsTestSuite(view, ct.moduleName, ct.className);
+			var isTopLevel = !isTestSuite && testClassIsTopLevel(view, ct.moduleName, ct.className);
+			var returnsResult = testMethodReturnsResult(view, ct.moduleName, ct.className, ct.fieldName);
+			if (!ct.excluded && returnsResult) {
+				anyReturnsResult = true;
+			}
+			entries.push({
+				id: ct.id,
+				runnerName: ct.name,
+				importPath: importPath,
+				className: ct.className,
+				fieldName: ct.fieldName,
+				isTopLevel: isTopLevel,
+				isTestSuite: isTestSuite,
+				returnsResult: returnsResult,
+				excluded: ct.excluded
+			});
+			i = i + 1;
+		}
+
+		if (emitDir != null && !sink.contains(testRtRel)) {
+			var testBody = StringTools.trim(TsRuntime.TEST_SOURCE) + "\n\n" + StringTools.trim(TsRuntime.TEST_CORE_SOURCE) + "\n";
+			sink.write(testRtRel, testBody);
+		}
+		if (anyReturnsResult && emitDir != null && !sink.contains(rtRel)) {
+			var rtBody = StringTools.trim(TsRuntime.SOURCE) + "\n";
+			rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SHA256_SOURCE) + "\n";
+			if (rtBody.indexOf("class SortedMapTable") < 0 && rtBody.indexOf("class SortedSetTable") < 0) {
+				rtBody = rtBody + "\n" + StringTools.trim(TsRuntime.SORTED_TABLE_SOURCE) + "\n";
+			}
+			sink.write(rtRel, rtBody);
+		}
+
+		sink.write(testMainRel, TsTestHelper.testMainSource(entries, testRtImport, rtImport));
+	}
+
+	static function findRouteAbsPath(plan:EmitPlan, moduleName:String):Null<String> {
+		var i = 0;
+		while (i < plan.routes.length) {
+			if (plan.routes[i].moduleName == moduleName) {
+				return plan.routes[i].canonicalAbsPath;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function testClassIsTestSuite(view:IrView, moduleName:String, className:String):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == className):
+							return IrView.findMeta(cls.meta, ":test") != null;
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
+	static function testClassIsTopLevel(view:IrView, moduleName:String, className:String):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == className):
+							return cls.classKind == CKTopLevel;
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
+	static function testMethodReturnsResult(view:IrView, moduleName:String, className:String, fieldName:String):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == className):
+							var si = 0;
+							while (si < cls.statics.length) {
+								var field = cls.statics[si];
+								if (field.name == fieldName) {
+									return switch (field.kind) {
+										case IFKMethod(func):
+											switch (IrQueries.follow(func.retTy, view.symtab)) {
+												case TEnum(fullName, params):
+													fullName == "std.Result" && params.length == 2;
+												case TAbstract(fullName, params, _):
+													fullName == "std.Result" && params.length == 2;
+												case _:
+													false;
+											}
+										case _:
+											false;
+									};
+								}
+								si = si + 1;
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		return false;
 	}
 
 	static function moduleHasTest(mod:IrModule):Bool {
