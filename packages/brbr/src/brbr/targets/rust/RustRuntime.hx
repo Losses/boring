@@ -244,8 +244,8 @@ impl FPHelper {
         (v as f32).to_bits() as i32
     }
 
-    pub fn i32_to_float(v: i32) -> crate::TiqianFloat {
-        f32::from_bits(v as u32) as crate::TiqianFloat
+    pub fn i32_to_float(v: i32) -> f64 {
+        f32::from_bits(v as u32) as f64
     }
 
     pub fn f32_to_i32(v: f32) -> i32 {
@@ -256,15 +256,15 @@ impl FPHelper {
         f32::from_bits(v as u32)
     }
 
-    pub fn i64_to_double(low: u32, high: u32) -> crate::TiqianFloat {
+    pub fn i64_to_double(low: u32, high: u32) -> f64 {
         let h = high.to_be_bytes();
         let l = low.to_be_bytes();
         let bits = u64::from_be_bytes([h[0], h[1], h[2], h[3], l[0], l[1], l[2], l[3]]);
-        f64::from_bits(bits) as crate::TiqianFloat
+        f64::from_bits(bits)
     }
 
-    pub fn double_to_i64(v: crate::TiqianFloat) -> i64 {
-        (v as f64).to_bits() as i64
+    pub fn double_to_i64(v: f64) -> i64 {
+        v.to_bits() as i64
     }
 
     // Binary32 variants of the two value edges: the same 8 wire bytes
@@ -326,7 +326,7 @@ impl FPHelper {
     }
 
     pub fn f32_to_i64(v: f32) -> i64 {
-        Self::double_to_i64(v as crate::TiqianFloat)
+        Self::double_to_i64(v as f64)
     }
 }
 ';
