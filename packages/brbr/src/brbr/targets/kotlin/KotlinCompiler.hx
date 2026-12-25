@@ -19,8 +19,10 @@ import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.policy.FloatPrecision;
 import brbr.policy.PolicyQueries;
 import brbr.targets.kotlin.KotlinAccessGrants.DefaultStaticTarget;
+import brbr.targets.kotlin.KotlinTestHelper.KotlinTestFlushEntry;
 import brbr.targets.kotlin.KotlinTestHelper.KotlinTestMainEntry;
 import brbr.targets.kotlin.ast.KotlinPrinterDecl;
 import brbr.targets.kotlin.lower.KotlinAstPipeline;
@@ -213,7 +215,8 @@ class KotlinCompiler {
 		var pbi = 0;
 		while (pbi < modules.length) {
 			var pbMod = modules[pbi];
-			if (!SymbolOwnershipTable.isRuntimeProvidedStdModule(pbMod.name)) {
+			if (!SymbolOwnershipTable.isRuntimeProvidedStdModule(pbMod.name)
+				&& !KotlinAstPipeline.isRuntimeShimModule(pbMod.name)) {
 				var pbIsTest = testModules.indexOf(pbMod.name) >= 0 || isTestSupportModule(pbMod.name);
 				planBuilder.addModule(pbMod.name, pbIsTest, modulePath(pbMod.name));
 			}
@@ -228,6 +231,7 @@ class KotlinCompiler {
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
+			var isShimMod = KotlinAstPipeline.isRuntimeShimModule(mod.name);
 			var isResident = KotlinImports.isResidentModule(mod.name)
 				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestResident = KotlinImports.isTestResidentModule(mod.name);
@@ -267,8 +271,8 @@ class KotlinCompiler {
 			}
 
 			var content = "";
-			if (hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
-				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan, ctx.definedValue("runtime-import"));
+			if (!isShimMod && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
+				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
 			}
 
 			// Demand-driven runtime shim detection from emitted/referenced module symbols.
@@ -281,7 +285,7 @@ class KotlinCompiler {
 			records.push({
 				moduleName: mod.name,
 				content: content,
-				hasContent: hasEmittableDecl && content.length > 0,
+				hasContent: !isShimMod && hasEmittableDecl && content.length > 0,
 				isTest: hasTestsInMod || testModules.indexOf(mod.name) >= 0 || isTestSupportModule(mod.name),
 				isResident: isResident || isTestResident
 			});
@@ -426,6 +430,8 @@ class KotlinCompiler {
 		if (collectedTests.length > 0) {
 			state.markShimUsed("std.Test");
 			var testEntries:Array<KotlinTestMainEntry> = [];
+			var flushEntries:Array<KotlinTestFlushEntry> = [];
+			var seenFlushClasses:Array<String> = [];
 			var tei = 0;
 			while (tei < collectedTests.length) {
 				var ct = collectedTests[tei];
@@ -435,9 +441,17 @@ class KotlinCompiler {
 					state.markShimUsed("std.Result");
 				}
 				testEntries.push(KotlinTestHelper.buildEntry(ct, returnsResult, isSuite));
+				var classKey = ct.moduleName + "." + ct.className;
+				if (seenFlushClasses.indexOf(classKey) < 0) {
+					seenFlushClasses.push(classKey);
+					var flushEntry = collectTestClassFlushEntry(ct.moduleName, ct.className, view, ctx);
+					if (flushEntry != null) {
+						flushEntries.push(flushEntry);
+					}
+				}
 				tei = tei + 1;
 			}
-			var testMainSrc = KotlinTestHelper.testMainSource(testEntries, ctx.definedValue("runtime-import"));
+			var testMainSrc = KotlinTestHelper.testMainSource(testEntries, ctx.definedValue("runtime-import"), flushEntries);
 			if (testOutput != null && testOutput != "") {
 				sink.write(computeRelativePath(mainOutput, testOutput + "/TestMain.kt"), testMainSrc);
 			} else {
@@ -890,6 +904,62 @@ class KotlinCompiler {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function collectTestClassFlushEntry(
+		moduleName:String,
+		className:String,
+		view:IrView,
+		ctx:CompileContext
+	):Null<KotlinTestFlushEntry> {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == className):
+							var si = 0;
+							while (si < cls.statics.length) {
+								var field = cls.statics[si];
+								// Feature spec 27 ruling 7: conventional per-class flush entry.
+								// A function carrying @:test stays an ordinary test even when
+								// it shares the name.
+								if (field.name == "flushTestTrace" && !IrView.hasMeta(field.meta, ":test")) {
+									var id = "flush entry " + className + ".flushTestTrace";
+									if (!field.isPublic) {
+										ctx.error(id + " must be public", field.span);
+										return null;
+									}
+									switch (field.kind) {
+										case IFKMethod(func):
+											var isVoid = switch (IrQueries.follow(func.retTy, view.symtab)) {
+												case TVoid: true;
+												case _: false;
+											};
+											if (func.args.length != 0 || !isVoid) {
+												ctx.error(id + " must take no arguments and return Void", field.span);
+												return null;
+											}
+											return KotlinTestHelper.buildFlushEntry(moduleName, className, field.name);
+										case IFKVar(_, _):
+											ctx.error(id + " must be a function", field.span);
+											return null;
+									}
+								}
+								si = si + 1;
+							}
+							return null;
+						case _:
+					}
+					di = di + 1;
+				}
+				return null;
+			}
+			mi = mi + 1;
+		}
+		return null;
 	}
 
 	static function testClassIsSuite(ct:CollectedTest, view:IrView):Bool {

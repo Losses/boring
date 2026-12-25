@@ -27,13 +27,14 @@ class KotlinAstPipeline {
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		float32:Bool = false
 	):TProgram<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var files:Array<TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 		var modules = view.program.modules;
 		var i = 0;
 		while (i < modules.length) {
-			files.push(lowerModule(modules[i], view, ownership, plan));
+			files.push(lowerModule(modules[i], view, ownership, plan, null, float32));
 			i = i + 1;
 		}
 		return {
@@ -52,10 +53,14 @@ class KotlinAstPipeline {
 		view:IrView,
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
-		?runtimePackage:String
+		?runtimePackage:String,
+		float32:Bool = false
 	):TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
-		var ctx = buildCtx(view, ownership);
+		var ctx = buildCtx(view, ownership, float32);
+		var prevFloatBits = KotlinLowerExpr.activeFloatBits;
+		KotlinLowerExpr.activeFloatBits = float32 ? 32 : 64;
 		var file = KotlinLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		KotlinLowerExpr.activeFloatBits = prevFloatBits;
 		var imports = collectCrossPackageImports(mod, view, plan, runtimePackage);
 		return {
 			moduleName: file.moduleName,
@@ -85,9 +90,10 @@ class KotlinAstPipeline {
 		view:IrView,
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
-		?runtimePackage:String
+		?runtimePackage:String,
+		float32:Bool = false
 	):String {
-		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage);
+		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage, float32);
 		var optimized = optimizeFile(lowered);
 		var printed = KotlinPrinterDecl.printFile(optimized);
 		if (runtimePackage != null && runtimePackage.length > 0 && printed.length > 0) {
@@ -245,9 +251,10 @@ class KotlinAstPipeline {
 
 	public static function buildCtx(
 		view:IrView,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		float32:Bool = false
 	):KotlinLowerCtx {
-		var typeLowerer = new KotlinLowerType(view, ownership);
+		var typeLowerer = new KotlinLowerType(view, ownership, float32);
 		var lowerTypeNullFn:Null<IrType>->TType<KotlinTyExt> = function(t:Null<IrType>):TType<KotlinTyExt> {
 			return typeLowerer.lowerType(t);
 		};
@@ -313,17 +320,34 @@ class KotlinAstPipeline {
 		return dot >= 0 && dot + 1 < fullName.length ? fullName.substr(dot + 1) : fullName;
 	}
 
-	static function isRuntimeShimType(name:String):Bool {
+	public static function isRuntimeShimType(name:String):Bool {
 		return switch (name) {
 			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
 				| "SortedSet" | "SortedSetBuilder" | "SortedTable" | "SortedMapTable" | "SortedMapTableBuilder"
 				| "SortedSetTable" | "SortedSetTableBuilder"
-				| "Test" | "TestTraceRecorder" | "UStringRT" | "UString" | "ListFill":
+				| "Test" | "TestTraceRecorder" | "UStringRT" | "UStringCodec" | "UString" | "UStringFault" | "ListFill":
 				true;
 			case _:
 				false;
 		};
+	}
+
+	/**
+	 * Returns true when `moduleName` is backed by a Kotlin runtime shim
+	 * and must not be emitted as a standalone generated file in either
+	 * the main or test source tree.
+	 */
+	public static function isRuntimeShimModule(moduleName:String):Bool {
+		if (KotlinImports.isShimModule(moduleName)) {
+			return true;
+		}
+		var shortName = shortNameOf(moduleName);
+		if (shortName == "TestTraceRecorder" || !isRuntimeShimType(shortName)) {
+			return false;
+		}
+		var pkg = packageOf(moduleName);
+		return pkg == "std" || pkg == "haxe.io" || pkg == "haxe.crypto";
 	}
 
 	static function collectCrossPackageImports(
@@ -370,7 +394,7 @@ class KotlinAstPipeline {
 				var mappedSym = switch (shortSym) {
 					case "SortedMapBuilder": "SortedMapTableBuilder";
 					case "SortedSetBuilder": "SortedSetTableBuilder";
-					case "UStringRT": "UString";
+					case "UStringRT" | "UStringCodec": "UString";
 					case _: shortSym;
 				};
 				addImport(runtimePackage, mappedSym);

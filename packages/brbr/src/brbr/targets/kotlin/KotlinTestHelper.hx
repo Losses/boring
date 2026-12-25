@@ -7,7 +7,13 @@ typedef KotlinTestMainEntry = {
 	runnerName:String,
 	call:String,
 	returnsResult:Bool,
-	excluded:Bool
+	excluded:Bool,
+	?classKey:String
+}
+
+typedef KotlinTestFlushEntry = {
+	classKey:String,
+	call:String
 }
 
 /**
@@ -19,10 +25,30 @@ typedef KotlinTestMainEntry = {
 class KotlinTestHelper {
 	public static function testMainSource(
 		entries:Array<KotlinTestMainEntry>,
-		runtimeImport:Null<String>
+		runtimeImport:Null<String>,
+		?flushEntries:Array<KotlinTestFlushEntry>
 	):String {
 		var sorted = entries.copy();
 		sortMainEntries(sorted);
+
+		var flushByClass = new Map<String, String>();
+		if (flushEntries != null) {
+			var fi = 0;
+			while (fi < flushEntries.length) {
+				flushByClass.set(flushEntries[fi].classKey, flushEntries[fi].call);
+				fi = fi + 1;
+			}
+		}
+
+		var lastIndexByClass = new Map<String, Int>();
+		var li = 0;
+		while (li < sorted.length) {
+			var ck = sorted[li].classKey;
+			if (ck != null && ck != "") {
+				lastIndexByClass.set(ck, li);
+			}
+			li = li + 1;
+		}
 
 		var hasResultTests = false;
 		var ri = 0;
@@ -74,6 +100,17 @@ class KotlinTestHelper {
 				lines.push("        failures += 1");
 				lines.push("    }");
 			}
+			var ck = e.classKey;
+			if (ck != null && ck != "" && lastIndexByClass.get(ck) == i) {
+				var flushCall = flushByClass.get(ck);
+				if (flushCall != null && flushCall != "") {
+					lines.push("    try {");
+					lines.push("        " + flushCall);
+					lines.push("    } catch (_: Throwable) {");
+					lines.push("        failures += 1");
+					lines.push("    }");
+				}
+			}
 			i = i + 1;
 		}
 
@@ -84,23 +121,25 @@ class KotlinTestHelper {
 		return lines.join("\n") + "\n";
 	}
 
+	public static function buildFlushEntry(
+		moduleName:String,
+		className:String,
+		fieldName:String
+	):KotlinTestFlushEntry {
+		var pkgPrefix = packagePrefixOf(moduleName);
+		var recv = pkgPrefix + KotlinNameEscape.escape(className);
+		return {
+			classKey: moduleName + "." + className,
+			call: recv + "." + KotlinNameEscape.escape(fieldName) + "()"
+		};
+	}
+
 	public static function buildEntry(
 		ct:CollectedTest,
 		returnsResult:Bool,
 		isInstanceMethod:Bool = false
 	):KotlinTestMainEntry {
-		var lastDot = ct.moduleName.lastIndexOf(".");
-		var pkgPrefix = "";
-		if (lastDot >= 0) {
-			var rawPkg = ct.moduleName.substr(0, lastDot).split(".");
-			var escapedPkg:Array<String> = [];
-			var i = 0;
-			while (i < rawPkg.length) {
-				escapedPkg.push(KotlinNameEscape.escape(rawPkg[i]));
-				i = i + 1;
-			}
-			pkgPrefix = escapedPkg.join(".") + ".";
-		}
+		var pkgPrefix = packagePrefixOf(ct.moduleName);
 		var recv = pkgPrefix + KotlinNameEscape.escape(ct.className) + (isInstanceMethod ? "()" : "");
 		var call = recv + "." + KotlinNameEscape.escape(ct.fieldName) + "()";
 		return {
@@ -108,8 +147,24 @@ class KotlinTestHelper {
 			runnerName: ct.name,
 			call: call,
 			returnsResult: returnsResult,
-			excluded: ct.excluded
+			excluded: ct.excluded,
+			classKey: ct.moduleName + "." + ct.className
 		};
+	}
+
+	static function packagePrefixOf(moduleName:String):String {
+		var lastDot = moduleName.lastIndexOf(".");
+		if (lastDot < 0) {
+			return "";
+		}
+		var rawPkg = moduleName.substr(0, lastDot).split(".");
+		var escapedPkg:Array<String> = [];
+		var i = 0;
+		while (i < rawPkg.length) {
+			escapedPkg.push(KotlinNameEscape.escape(rawPkg[i]));
+			i = i + 1;
+		}
+		return escapedPkg.join(".") + ".";
 	}
 
 	static function sortMainEntries(items:Array<KotlinTestMainEntry>):Void {

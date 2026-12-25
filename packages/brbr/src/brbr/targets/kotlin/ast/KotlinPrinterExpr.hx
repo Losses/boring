@@ -302,10 +302,12 @@ class KotlinPrinterExpr {
 					}
 				} else if (op == TBAdd || op == TBSub || op == TBMul || op == TBDiv || op == TBMod) {
 					if (isNullableFloatTy(left.ty)) {
-						lStr = "(" + lStr + " ?: 0.0)";
+						var lZero = KotlinPrinterType.printType(left.ty) == "Float?" ? "0.0f" : "0.0";
+						lStr = "(" + lStr + " ?: " + lZero + ")";
 					}
 					if (isNullableFloatTy(right.ty)) {
-						rStr = "(" + rStr + " ?: 0.0)";
+						var rZero = KotlinPrinterType.printType(right.ty) == "Float?" ? "0.0f" : "0.0";
+						rStr = "(" + rStr + " ?: " + rZero + ")";
 					}
 				}
 				lStr + " " + printBinOp(op) + " " + rStr;
@@ -314,17 +316,22 @@ class KotlinPrinterExpr {
 					case TTyArray(_, ro): ro;
 					case _: false;
 				};
-				var elemIsDouble = switch (e.ty) {
-					case TTyArray(et, _): KotlinPrinterType.printType(et) == "Double";
-					case _: false;
+				var elemFloatSuffix:Null<String> = switch (e.ty) {
+					case TTyArray(et, _):
+						switch (KotlinPrinterType.printType(et)) {
+							case "Float": ".0f";
+							case "Double": ".0";
+							case _: null;
+						}
+					case _: null;
 				};
 				var fnName = isReadOnly ? "listOf" : "mutableListOf";
 				if (elems.length == 1 && printExprRoot(elems[0]) == "Unit") {
 					fnName + "()";
-				} else if (elemIsDouble) {
+				} else if (elemFloatSuffix != null) {
 					var parts:Array<String> = [];
 					for (el in elems) {
-						parts.push(coerceIntLitToFloatStr(el, printExprRoot(el), ".0"));
+						parts.push(coerceIntLitToFloatStr(el, printExprRoot(el), elemFloatSuffix));
 					}
 					fnName + "(" + parts.join(", ") + ")";
 				} else {
@@ -355,13 +362,15 @@ class KotlinPrinterExpr {
 				var tIsFloat = isFloatExprTy(thenExpr.ty);
 				var eIsFloat = isFloatExprTy(elseExpr.ty);
 				if (tIsFloat && !eIsFloat) {
+					var suf = KotlinPrinterType.printType(thenExpr.ty) == "Float" ? ".0f" : ".0";
 					switch (elseExpr.kind) {
-						case ELit(TLInt(raw, _, _)): eStr = raw + ".0";
+						case ELit(TLInt(raw, _, _)): eStr = raw + suf;
 						case _:
 					}
 				} else if (eIsFloat && !tIsFloat) {
+					var suf = KotlinPrinterType.printType(elseExpr.ty) == "Float" ? ".0f" : ".0";
 					switch (thenExpr.kind) {
-						case ELit(TLInt(raw, _, _)): tStr = raw + ".0";
+						case ELit(TLInt(raw, _, _)): tStr = raw + suf;
 						case _:
 					}
 				}
@@ -676,14 +685,22 @@ class KotlinPrinterExpr {
 				printExpr(inner, checkPrec, POTypeCheck, PSLeft, null) + op + KotlinPrinterType.printType(target);
 			case KEWhenExpr(subject, branches, elseExpr):
 				var hasFloatBranch = elseExpr != null && (isFloatExprTy(elseExpr.ty) || isNullableFloatTy(elseExpr.ty));
-				if (!hasFloatBranch) {
+				var hasF32Branch = elseExpr != null && switch (elseExpr.ty) {
+					case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): true;
+					case _: false;
+				};
+				if (!hasFloatBranch || !hasF32Branch) {
 					for (b in branches) {
 						if (isFloatExprTy(b.value.ty) || isNullableFloatTy(b.value.ty)) {
 							hasFloatBranch = true;
-							break;
+							switch (b.value.ty) {
+								case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): hasF32Branch = true;
+								case _:
+							}
 						}
 					}
 				}
+				var floatSuffix = hasF32Branch ? ".0f" : ".0";
 				var w = new SourceWriter("    ");
 				var hoistedVarSubj = false;
 				if (subject != null) {
@@ -704,14 +721,14 @@ class KotlinPrinterExpr {
 					for (b in branches) {
 						var vStr = printExprRoot(b.value);
 						if (hasFloatBranch) {
-							vStr = coerceIntLitToFloatStr(b.value, vStr, ".0");
+							vStr = coerceIntLitToFloatStr(b.value, vStr, floatSuffix);
 						}
 						w.writeln(printWhenCond(b.cond) + " -> " + vStr);
 					}
 					if (elseExpr != null) {
 						var eStr = printExprRoot(elseExpr);
 						if (hasFloatBranch) {
-							eStr = coerceIntLitToFloatStr(elseExpr, eStr, ".0");
+							eStr = coerceIntLitToFloatStr(elseExpr, eStr, floatSuffix);
 						}
 						w.writeln("else -> " + eStr);
 					}

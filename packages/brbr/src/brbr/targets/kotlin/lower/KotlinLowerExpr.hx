@@ -82,7 +82,10 @@ class KotlinLowerExpr {
 		lowerType:Null<IrType>->TType<KotlinTyExt>
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
-		var bits = floatBitsForType(ty, floatRole);
+		var bits = switch (kTy) {
+			case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+			case _: floatBitsForType(ty, floatRole);
+		};
 		var lit = IntLitNormPass.normalizeFloatLit(raw, bits);
 		return CoreAst.mkExpr(ELit(lit), kTy, span);
 	}
@@ -175,11 +178,17 @@ class KotlinLowerExpr {
 				var dL = lExpr;
 				var dR = rExpr;
 				if (isFloatIrType(ty)) {
+					var divBits = switch (kTy) {
+						case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+						case _: 64;
+					};
+					var divCast = divBits == 32 ? "toFloat" : "toDouble";
+					var divTy = CoreAst.floatType(divBits, FRValue);
 					if (isIntIrType(lhs.ty)) {
-						dL = CoreAst.mkExpr(ECall(TCTMethod(lExpr, "toDouble"), []), CoreAst.floatType(64, FRValue), lhs.span);
+						dL = CoreAst.mkExpr(ECall(TCTMethod(lExpr, divCast), []), divTy, lhs.span);
 					}
 					if (isIntIrType(rhs.ty)) {
-						dR = CoreAst.mkExpr(ECall(TCTMethod(rExpr, "toDouble"), []), CoreAst.floatType(64, FRValue), rhs.span);
+						dR = CoreAst.mkExpr(ECall(TCTMethod(rExpr, divCast), []), divTy, rhs.span);
 					}
 				}
 				CoreAst.mkExpr(EBinary(TBDiv, dL, dR), kTy, span);
@@ -191,9 +200,9 @@ class KotlinLowerExpr {
 				} else if (isIntIrType(lhs.ty) && isFloatIrType(rhs.ty)) {
 					qL = coerceIntExprToFloat(qL, floatBitsForType(rhs.ty, FRNone), lhs.span);
 				} else if (isFloatScalarTy(qL.ty) && isIntScalarTy(qR.ty)) {
-					qR = coerceIntExprToFloat(qR, 64, rhs.span);
+					qR = coerceIntExprToFloat(qR, activeFloatBits, rhs.span);
 				} else if (isIntScalarTy(qL.ty) && isFloatScalarTy(qR.ty)) {
-					qL = coerceIntExprToFloat(qL, 64, lhs.span);
+					qL = coerceIntExprToFloat(qL, activeFloatBits, lhs.span);
 				}
 				var mapped = mapBinOp(op);
 				var finalOp:TBinOp = mapped != null ? mapped : TBEq;
@@ -201,7 +210,7 @@ class KotlinLowerExpr {
 			case BOAssign:
 				var assignRhs = rExpr;
 				if ((isFloatIrType(lhs.ty) || isFloatScalarTy(lExpr.ty)) && (isIntIrType(rhs.ty) || isIntScalarTy(rExpr.ty))) {
-					var bits = isFloatIrType(lhs.ty) ? floatBitsForType(lhs.ty, FRNone) : 64;
+					var bits = isFloatIrType(lhs.ty) ? floatBitsForType(lhs.ty, FRNone) : activeFloatBits;
 					assignRhs = coerceIntExprToFloat(rExpr, bits, rhs.span);
 				}
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, assignRhs, span)], lExpr), kTy, span);
@@ -680,6 +689,13 @@ class KotlinLowerExpr {
 		}
 		if (elemIrTy != null && !isNullableIrType(elemIrTy) && isNullableIrType(el.ty)) {
 			lowered = lowerNotNull(lowered, lowerType(elemIrTy), el.span);
+		}
+		if (targetElemTy != null && isFloatScalarTy(targetElemTy) && isIntScalarTy(lowered.ty)) {
+			var bits = switch (targetElemTy) {
+				case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+				case _: activeFloatBits;
+			};
+			lowered = coerceIntExprToFloat(lowered, bits, lowered.span);
 		}
 		return lowered;
 	}
@@ -1738,7 +1754,21 @@ class KotlinLowerExpr {
 			}
 		}
 		if ((typeName == "haxe.io.FPHelper" || typeName == "FPHelper") && methodName == "doubleToI64" && kArgs.length == 1) {
-			return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toRawBits"), []), CoreAst.int64Type(), span);
+			var arg = kArgs[0];
+			var isF32 = switch (arg.ty) {
+				case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): true;
+				case _: false;
+			};
+			var dblArg = isF32 ? CoreAst.mkExpr(ECall(TCTMethod(arg, "toDouble"), []), CoreAst.floatType(64, FRValue), span) : arg;
+			return CoreAst.mkExpr(ECall(TCTMethod(dblArg, "toRawBits"), []), CoreAst.int64Type(), span);
+		}
+		if ((typeName == "haxe.io.FPHelper" || typeName == "FPHelper") && methodName == "i64ToDouble" && kArgs.length == 2) {
+			var isF32Ret = switch (kTy) {
+				case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): true;
+				case _: false;
+			};
+			var call = CoreAst.mkExpr(ECall(TCTStaticMethod("FPHelper", "i64ToDouble"), kArgs), CoreAst.floatType(64, FRValue), span);
+			return isF32Ret ? CoreAst.mkExpr(ECall(TCTMethod(call, "toFloat"), []), CoreAst.floatType(32, FRValue), span) : call;
 		}
 		if (typeName == "String" || typeName == "std.String") {
 			if (methodName == "fromCharCode" && kArgs.length > 0) {
@@ -1796,7 +1826,7 @@ class KotlinLowerExpr {
 		if (resolvedOwner == "") {
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinNameEscape.escape(methodName), null), kArgs), kTy, span);
 		}
-		if (resolvedOwner == "UStringRT") {
+		if (resolvedOwner == "UStringRT" || resolvedOwner == "UStringCodec") {
 			resolvedOwner = "UString";
 		}
 		if (view != null && typeName != "" && view.getAbstract(typeName) != null && !StringTools.endsWith(resolvedOwner, "_Impl_")) {
@@ -2079,15 +2109,19 @@ class KotlinLowerExpr {
 		kTy:TType<KotlinTyExt>,
 		span:IrSpan
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var floatCls = switch (kTy) {
+			case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): "Float";
+			case _: "Double";
+		};
 		return switch (fieldName) {
 			case "PI":
 				CoreAst.mkExpr(EQualifiedIdent("kotlin.math", "PI"), kTy, span);
 			case "POSITIVE_INFINITY":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "POSITIVE_INFINITY"), kTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatCls, "POSITIVE_INFINITY"), kTy, span);
 			case "NEGATIVE_INFINITY":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "NEGATIVE_INFINITY"), kTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatCls, "NEGATIVE_INFINITY"), kTy, span);
 			case "NaN":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "NaN"), kTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatCls, "NaN"), kTy, span);
 			case _:
 				CoreAst.mkExpr(EQualifiedIdent("kotlin.math", KotlinNameEscape.escape(fieldName)), kTy, span);
 		};
@@ -2100,12 +2134,21 @@ class KotlinLowerExpr {
 		kTy:TType<KotlinTyExt>,
 		span:IrSpan
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var retBits = switch (kTy) {
+			case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+			case _: 64;
+		};
 		return switch (methodName) {
 			case "round":
 				if (kArgs.length > 0) {
-					var half = CoreAst.mkExpr(ELit(TLFloat("0.5", 64)), CoreAst.floatType(64, FRValue), span);
-					var sum = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], half), CoreAst.floatType(64, FRValue), span);
-					var floored = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", "floor"), [sum]), CoreAst.floatType(64, FRValue), span);
+					var argBits = switch (kArgs[0].ty) {
+						case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+						case _: 64;
+					};
+					var rTy = CoreAst.floatType(argBits, FRValue);
+					var half = CoreAst.mkExpr(ELit(TLFloat("0.5", argBits)), rTy, span);
+					var sum = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], half), rTy, span);
+					var floored = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", "floor"), [sum]), rTy, span);
 					CoreAst.mkExpr(ECall(TCTMethod(floored, "toInt"), []), CoreAst.int32Type(), span);
 				} else {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", "round"), kArgs), kTy, span);
@@ -2116,16 +2159,25 @@ class KotlinLowerExpr {
 				while (i < kArgs.length) {
 					var arg = kArgs[i];
 					var isF = i < rawArgs.length && isFloatIrType(rawArgs[i].ty);
+					var argBits = switch (arg.ty) {
+						case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+						case _: 64;
+					};
 					var dArg = switch (arg.kind) {
 						case ELit(TLInt(raw, _, _)):
 							CoreAst.mkExpr(ELit(TLFloat(raw + ".0", 64)), CoreAst.floatType(64, FRValue), span);
 						case _:
-							if (isF) arg else CoreAst.mkExpr(ECall(TCTMethod(arg, "toDouble"), []), CoreAst.floatType(64, FRValue), span);
+							if (isF && argBits == 64) arg else CoreAst.mkExpr(ECall(TCTMethod(arg, "toDouble"), []), CoreAst.floatType(64, FRValue), span);
 					};
 					dArgs.push(dArg);
 					i = i + 1;
 				}
-				CoreAst.mkExpr(ECall(TCTStaticMethod("java.lang.Math", "pow"), dArgs), CoreAst.floatType(64, FRValue), span);
+				var powCall = CoreAst.mkExpr(ECall(TCTStaticMethod("java.lang.Math", "pow"), dArgs), CoreAst.floatType(64, FRValue), span);
+				if (retBits == 32) {
+					CoreAst.mkExpr(ECall(TCTMethod(powCall, "toFloat"), []), CoreAst.floatType(32, FRValue), span);
+				} else {
+					powCall;
+				}
 			case "max" | "min":
 				var mArgs = kArgs;
 				if (kArgs.length == 2 && rawArgs.length == 2) {
@@ -2134,14 +2186,14 @@ class KotlinLowerExpr {
 					if (isFloat0 && !isFloat1) {
 						var coerced1 = switch (kArgs[1].kind) {
 							case ELit(TLInt(raw, _, _)):
-								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", 64)), CoreAst.floatType(64, FRValue), span);
+								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", retBits)), CoreAst.floatType(retBits, FRValue), span);
 							case _: kArgs[1];
 						};
 						mArgs = [kArgs[0], coerced1];
 					} else if (!isFloat0 && isFloat1) {
 						var coerced0 = switch (kArgs[0].kind) {
 							case ELit(TLInt(raw, _, _)):
-								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", 64)), CoreAst.floatType(64, FRValue), span);
+								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", retBits)), CoreAst.floatType(retBits, FRValue), span);
 							case _: kArgs[0];
 						};
 						mArgs = [coerced0, kArgs[1]];
@@ -2161,7 +2213,12 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("Double", "isFinite"), kArgs), CoreAst.boolType(), span);
 				}
 			case "random":
-				CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "random"), []), CoreAst.floatType(64, FRValue), span);
+				var rnd = CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "random"), []), CoreAst.floatType(64, FRValue), span);
+				if (retBits == 32) {
+					CoreAst.mkExpr(ECall(TCTMethod(rnd, "toFloat"), []), CoreAst.floatType(32, FRValue), span);
+				} else {
+					rnd;
+				}
 			case _:
 				CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 		};
@@ -2224,13 +2281,19 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ELit(TLNull), kTy, span);
 				}
 			case "parseFloat":
-				var dblTy = CoreAst.namedType("Double", "Double", []);
+				var bits = switch (kTy) {
+					case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+					case _: activeFloatBits;
+				};
+				var fTy = CoreAst.floatType(bits, FRValue);
+				var parseMethod = bits == 32 ? "toFloatOrNull" : "toDoubleOrNull";
+				var nanCls = bits == 32 ? "Float" : "Double";
 				if (kArgs.length > 0) {
-					var parsed = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toDoubleOrNull"), []), CoreAst.nullableType(dblTy), span);
-					var nan = CoreAst.mkExpr(EQualifiedIdent("Double", "NaN"), dblTy, span);
-					CoreAst.mkExpr(EExt(KEElvis(parsed, nan)), dblTy, span);
+					var parsed = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], parseMethod), []), CoreAst.nullableType(fTy), span);
+					var nan = CoreAst.mkExpr(EQualifiedIdent(nanCls, "NaN"), fTy, span);
+					CoreAst.mkExpr(EExt(KEElvis(parsed, nan)), fTy, span);
 				} else {
-					CoreAst.mkExpr(EQualifiedIdent("Double", "NaN"), dblTy, span);
+					CoreAst.mkExpr(EQualifiedIdent(nanCls, "NaN"), fTy, span);
 				}
 			case "isOfType":
 				if (kArgs.length >= 2) {
@@ -2455,6 +2518,8 @@ class KotlinLowerExpr {
 		};
 	}
 
+	public static var activeFloatBits:Int = 64;
+
 	public static function floatBitsForType(ty:Null<IrType>, role:FloatRole):Int {
 		if (ty != null) {
 			switch (ty) {
@@ -2473,7 +2538,7 @@ class KotlinLowerExpr {
 		}
 		return switch (role) {
 			case FRBits | FRWire: 32;
-			case _: 64;
+			case _: activeFloatBits;
 		};
 	}
 
