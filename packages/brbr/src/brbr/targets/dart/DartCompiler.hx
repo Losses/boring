@@ -346,12 +346,12 @@ class DartCompiler {
 			emi = emi + 1;
 		}
 
-		// Emit pubspec.yaml when package-shell=emit or dependency defines are present.
+		// Emit pubspec.yaml unless package-shell=none.
 		var depKeys:Array<String> = [];
 		var depVals:Array<String> = [];
 		collectManifestDependencies(ctx, depKeys, depVals);
 		var shellVal = ctx.definedValue("package-shell");
-		if (shellVal == "emit" || (shellVal != "none" && depKeys.length > 0)) {
+		if (shellVal != "none") {
 			sink.write("pubspec.yaml", renderPubspecYaml(ctx, depKeys, depVals));
 		}
 
