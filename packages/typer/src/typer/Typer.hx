@@ -2921,18 +2921,77 @@ class Typer implements TypeHierarchy {
 		}
 		var ctorArgs = lookupCtorArgTypes(clsName, typeParams);
 		var ctorOpts = lookupCtorArgOptionality(clsName);
+		var typedArgs = alignOptionalArgs(args, ctorArgs, ctorOpts, sp, "constructor argument");
+		var inlinedCtor = tryInlineAbstractCtor(targetTy, typedArgs, sp);
+		if (inlinedCtor != null) {
+			return inlinedCtor;
+		}
+		return mkExpr(TypedExprKind.TNew(clsName, typeParams, typedArgs), targetTy, sp);
+	}
+
+	static function isUnresolvedTypeExprMono(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TTypeExpr(_):
+				switch (TyUtil.followMono(e.ty)) {
+					case TyMono(_): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	function probeArg(arg:Expr, expA:Ty):Null<TypedExpr> {
+		var savedDiags = this.diags.length;
+		var mark = typer.Types.MonoVar.beginProbe();
+		var probe = inferExpr(arg, expA);
+		var ok = (this.diags.length == savedDiags) && !isUnresolvedTypeExprMono(probe) && this.unifier.unify(expA, probe.ty);
+		if (ok) {
+			// Guard against inferArray silently falling back via Unifier.commonType
+			// when an element type does not unify with expectedElem.
+			switch (probe.kind) {
+				case TArrayDecl(elems):
+					var expElem = extractExpectedArrayElem(TyUtil.follow(expA));
+					if (expElem != null) {
+						var ei = 0;
+						while (ei < elems.length) {
+							if (isUnresolvedTypeExprMono(elems[ei]) || !this.unifier.unify(expElem, elems[ei].ty)) {
+								ok = false;
+								break;
+							}
+							ei = ei + 1;
+						}
+					}
+				case _:
+			}
+		}
+		if (ok) {
+			typer.Types.MonoVar.commitProbe(mark);
+			return probe;
+		}
+		while (this.diags.length > savedDiags) {
+			this.diags.pop();
+		}
+		typer.Types.MonoVar.rollbackProbe(mark);
+		return null;
+	}
+
+	function alignOptionalArgs(
+		args:Array<Expr>,
+		paramTypes:Array<Ty>,
+		paramOpts:Array<Bool>,
+		sp:Span,
+		mismatchContext:String
+	):Array<TypedExpr> {
 		var typedArgs:Array<TypedExpr> = [];
 		var i = 0;
 		var paramIdx = 0;
 		while (i < args.length) {
-			var expA:Null<Ty> = (paramIdx < ctorArgs.length) ? ctorArgs[paramIdx] : null;
-			var isOpt = paramIdx < ctorOpts.length && ctorOpts[paramIdx];
-			var canSkipOpt = isOpt && args.length < ctorArgs.length && !isNullExpr(args[i]);
-			if (canSkipOpt) {
-				var savedDiags = this.diags.length;
-				var probe = inferExpr(args[i], expA);
-				var probeOk = (this.diags.length == savedDiags) && (expA == null || this.unifier.unify(expA, probe.ty));
-				if (probeOk) {
+			var expA:Null<Ty> = (paramIdx < paramTypes.length) ? paramTypes[paramIdx] : null;
+			var isOpt = paramIdx < paramOpts.length && paramOpts[paramIdx];
+			var canSkipOpt = isOpt && args.length < paramTypes.length && !isNullExpr(args[i]);
+			if (canSkipOpt && expA != null) {
+				var probe = probeArg(args[i], expA);
+				if (probe != null) {
 					typedArgs.push(probe);
 					paramIdx = paramIdx + 1;
 					i = i + 1;
@@ -2941,14 +3000,10 @@ class Typer implements TypeHierarchy {
 				var matchedIdx = -1;
 				var matchedExpr:Null<TypedExpr> = null;
 				var j = paramIdx + 1;
-				while (j < ctorArgs.length) {
-					if (j < ctorOpts.length && ctorOpts[j]) {
-						while (this.diags.length > savedDiags) {
-							this.diags.pop();
-						}
-						var jProbe = inferExpr(args[i], ctorArgs[j]);
-						var jOk = (this.diags.length == savedDiags) && this.unifier.unify(ctorArgs[j], jProbe.ty);
-						if (jOk) {
+				while (j < paramTypes.length) {
+					if (j < paramOpts.length && paramOpts[j]) {
+						var jProbe = probeArg(args[i], paramTypes[j]);
+						if (jProbe != null) {
 							matchedIdx = j;
 							matchedExpr = jProbe;
 							break;
@@ -2959,7 +3014,8 @@ class Typer implements TypeHierarchy {
 				if (matchedIdx >= 0 && matchedExpr != null) {
 					var k = paramIdx;
 					while (k < matchedIdx) {
-						typedArgs.push(mkExpr(TypedExprKind.TConst(TypedConst.TCNull), Ty.TyNull(ctorArgs[k]), sp));
+						var fillTy = Unifier.isNullType(paramTypes[k]) ? paramTypes[k] : Ty.TyNull(paramTypes[k]);
+						typedArgs.push(mkExpr(TypedExprKind.TConst(TypedConst.TCNull), fillTy, sp));
 						k = k + 1;
 					}
 					typedArgs.push(matchedExpr);
@@ -2967,23 +3023,16 @@ class Typer implements TypeHierarchy {
 					i = i + 1;
 					continue;
 				}
-				while (this.diags.length > savedDiags) {
-					this.diags.pop();
-				}
 			}
 			var ta = inferExpr(args[i], expA);
 			if (expA != null) {
-				this.unifyOrReportResultMismatch(expA, ta.ty, ta.span, "constructor argument");
+				this.unifyOrReportResultMismatch(expA, ta.ty, ta.span, mismatchContext);
 			}
 			typedArgs.push(ta);
 			paramIdx = paramIdx + 1;
 			i = i + 1;
 		}
-		var inlinedCtor = tryInlineAbstractCtor(targetTy, typedArgs, sp);
-		if (inlinedCtor != null) {
-			return inlinedCtor;
-		}
-		return mkExpr(TypedExprKind.TNew(clsName, typeParams, typedArgs), targetTy, sp);
+		return typedArgs;
 	}
 
 	function tryInlineAbstractCtor(targetTy:Ty, typedArgs:Array<TypedExpr>, sp:Span):Null<TypedExpr> {
@@ -4697,7 +4746,7 @@ class Typer implements TypeHierarchy {
 				var supTy = (cls != null && cls.superClass != null) ? cls.superClass : this.scope.allocMono();
 				res = mkExpr(TypedExprKind.TConst(TypedConst.TCSuper), supTy, sp);
 			case EIdent(name):
-				res = inferIdent(name, sp);
+				res = inferIdent(name, expected, sp);
 			case EParent(inner):
 				res = inferExpr(inner, expected);
 			case EMeta(meta, inner):
@@ -4782,7 +4831,7 @@ class Typer implements TypeHierarchy {
 		return inferFunction(mTypeParams, params, retRef, body, expected, sp);
 	}
 
-	function inferIdent(name:String, sp:Span):TypedExpr {
+	function inferIdent(name:String, expected:Null<Ty>, sp:Span):TypedExpr {
 		var local = this.scope.lookupLocal(name);
 		if (local != null) {
 			return mkExpr(TypedExprKind.TLocal(local), local.ty, sp);
@@ -4828,6 +4877,12 @@ class Typer implements TypeHierarchy {
 		if (isKnownType(fullName)) {
 			var namedTy = constructNamedTy(fullName, [], name);
 			return mkExpr(TypedExprKind.TTypeExpr(fullName), Ty.TyTypeRef(namedTy), sp);
+		}
+		if (expected != null) {
+			var expectedCtor = resolveExpectedEnumCtor(name, expected, sp);
+			if (expectedCtor != null) {
+				return expectedCtor;
+			}
 		}
 		return mkExpr(TypedExprKind.TTypeExpr(name), this.scope.allocMono(), sp);
 	}
@@ -5945,17 +6000,15 @@ class Typer implements TypeHierarchy {
 			this.unifyOrReportMismatch(expected, retTy, sp, "enum constructor");
 			checkedExpected = true;
 		}
-		var typedArgs:Array<TypedExpr> = [];
-		var i = 0;
-		while (i < args.length) {
-			var expA:Null<Ty> = (i < argExpected.length) ? argExpected[i].ty : null;
-			var ta = inferExpr(args[i], expA);
-			if (expA != null) {
-				this.unifyOrReportResultMismatch(expA, ta.ty, ta.span, "call argument");
-			}
-			typedArgs.push(ta);
-			i = i + 1;
+		var callArgTypes:Array<Ty> = [];
+		var callArgOpts:Array<Bool> = [];
+		var ai = 0;
+		while (ai < argExpected.length) {
+			callArgTypes.push(argExpected[ai].ty);
+			callArgOpts.push(argExpected[ai].isOptional);
+			ai = ai + 1;
 		}
+		var typedArgs = alignOptionalArgs(args, callArgTypes, callArgOpts, sp, "call argument");
 		var isVoidCallee = isVoidTy(retTy);
 		if (expected != null && !isVoidCallee && !checkedExpected && !isVoidTy(expected)) {
 			this.unifyOrReportMismatch(expected, retTy, sp, "call result");
@@ -6526,14 +6579,62 @@ class Typer implements TypeHierarchy {
 		};
 	}
 
+	function isEnumOrNullEnumTy(ty:Ty):Bool {
+		var t = TyUtil.follow(ty);
+		var res = false;
+		switch (t) {
+			case TyEnum(_, _):
+				res = true;
+			case TyNull(inner):
+				switch (TyUtil.follow(inner)) {
+					case TyEnum(_, _): res = true;
+					case TyVoid, TyBool, TyInt, TyFloat, TyString, TyNull(_),
+						TyClass(_, _), TyInterface(_, _), TyAbstract(_, _, _),
+						TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+						TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+						res = false;
+				}
+			case TyVoid, TyBool, TyInt, TyFloat, TyString,
+				TyClass(_, _), TyInterface(_, _), TyAbstract(_, _, _),
+				TyTypedef(_, _, _), TyAnon(_), TyFn(_, _), TyParam(_),
+				TyMono(_), TyDynamic(_), TyTypeRef(_), TyError:
+				res = false;
+		}
+		return res;
+	}
+
 	function inferBinOp(op:BinOp, lhs:Expr, rhs:Expr, sp:Span):TypedExpr {
 		var tl = inferExpr(lhs, null);
 		var rhsExpected:Null<Ty> = switch (op) {
 			case BOEq, BONe if (isNullLiteralExpr(rhs)):
 				Unifier.isNullType(tl.ty) ? tl.ty : Ty.TyNull(tl.ty);
+			case BOEq, BONe if (isEnumOrNullEnumTy(tl.ty)):
+				tl.ty;
 			case _: null;
 		};
 		var tr = inferExpr(rhs, rhsExpected);
+		switch (op) {
+			case BOEq, BONe:
+				if (isUnresolvedMono(tl.ty) && isEnumOrNullEnumTy(tr.ty)) {
+					switch (tl.kind) {
+						case TTypeExpr(name):
+							var resolvedLhs = resolveExpectedEnumCtor(name, tr.ty, tl.span);
+							if (resolvedLhs != null) {
+								tl = resolvedLhs;
+							}
+						case TConst(_), TLocal(_), TArray(_, _), TBinOp(_, _, _), TUnOp(_, _, _),
+							TField(_, _, _), TCall(_, _), TNew(_, _, _), TFunction(_),
+							TVar(_, _), TBlock(_), TIf(_, _, _), TWhile(_, _, _),
+							TSwitch(_, _, _), TTry(_, _), TReturn(_), TBreak, TContinue,
+							TThrow(_), TCast(_, _), TArrayDecl(_), TObjectDecl(_),
+							TMeta(_, _), TEnumIndex(_), TEnumParameter(_, _, _, _):
+					}
+				}
+			case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr,
+				BOLt, BOLe, BOGt, BOGe, BOBitAnd, BOBitOr, BOBitXor,
+				BOShl, BOShr, BOUShr, BONullCoalesce, BOInterval, BOIn,
+				BOAssign, BOAssignOp(_):
+		}
 		var resTy:Ty = tl.ty;
 		switch (op) {
 			case BOAdd:

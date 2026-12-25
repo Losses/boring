@@ -48,6 +48,39 @@ class CapFlags {
  * with path compression.
  */
 class MonoVar {
+	public static var probeDepth:Int = 0;
+	static var trail:Array<{mv:MonoVar, isParent:Bool, prevParent:Null<MonoVar>, prevBinding:Null<Ty>}> = [];
+
+	public static function beginProbe():Int {
+		probeDepth = probeDepth + 1;
+		return trail.length;
+	}
+
+	public static function rollbackProbe(mark:Int):Void {
+		while (trail.length > mark) {
+			var e = trail.pop();
+			if (e != null) {
+				if (e.isParent) {
+					e.mv.parent = e.prevParent;
+				} else {
+					e.mv.binding = e.prevBinding;
+				}
+			}
+		}
+		if (probeDepth > 0) {
+			probeDepth = probeDepth - 1;
+		}
+	}
+
+	public static function commitProbe(mark:Int):Void {
+		if (probeDepth > 0) {
+			probeDepth = probeDepth - 1;
+		}
+		if (probeDepth == 0) {
+			trail.resize(0);
+		}
+	}
+
 	public final id:Int;
 	public var parent:Null<MonoVar>;
 	public var binding:Null<Ty>;
@@ -66,11 +99,13 @@ class MonoVar {
 		while (root.parent != null) {
 			root = root.parent;
 		}
-		var curr = this;
-		while (curr.parent != null && curr.parent != root) {
-			var next = curr.parent;
-			curr.parent = root;
-			curr = next;
+		if (probeDepth == 0) {
+			var curr = this;
+			while (curr.parent != null && curr.parent != root) {
+				var next = curr.parent;
+				curr.parent = root;
+				curr = next;
+			}
 		}
 		return root;
 	}
@@ -80,6 +115,9 @@ class MonoVar {
 	 */
 	public function bind(ty:Ty):Void {
 		var root = find();
+		if (probeDepth > 0) {
+			trail.push({mv: root, isParent: false, prevParent: null, prevBinding: root.binding});
+		}
 		root.binding = ty;
 	}
 
@@ -90,6 +128,9 @@ class MonoVar {
 		var r1 = find();
 		var r2 = other.find();
 		if (r1.id != r2.id) {
+			if (probeDepth > 0) {
+				trail.push({mv: r2, isParent: true, prevParent: r2.parent, prevBinding: null});
+			}
 			r2.parent = r1;
 		}
 	}

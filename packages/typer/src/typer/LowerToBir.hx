@@ -85,7 +85,9 @@ private typedef LowerState = {
 	enumCtorsByName:HashMap<String, Array<String>>,
 	enumOwnerModule:HashMap<String, String>,
 	curModName:String,
-	curModImports:Array<String>
+	curModImports:Array<String>,
+	curRetTy:Null<IrType>,
+	ctorArgTypesByClass:HashMap<String, Array<Ty>>
 }
 
 /**
@@ -124,7 +126,9 @@ class LowerToBir {
 			enumCtorsByName: new HashMap<String, Array<String>>(),
 			enumOwnerModule: new HashMap<String, String>(),
 			curModName: "",
-			curModImports: []
+			curModImports: [],
+			curRetTy: null,
+			ctorArgTypesByClass: new HashMap<String, Array<Ty>>()
 		};
 
 		// Reserve deterministic positive typeIds for all declared types first,
@@ -143,6 +147,26 @@ class LowerToBir {
 					st.declTypeIds.set(fullName, allocTypeId(st));
 				}
 				switch (tDecl) {
+					case TTDClass(cls):
+						if (cls.fullName.length > 0 && cls.ctor != null) {
+							switch (cls.ctor.kind) {
+								case TFKMethod(cfn):
+									var cArgTys:Array<Ty> = [];
+									var cai = 0;
+									while (cai < cfn.args.length) {
+										var cArg = cfn.args[cai];
+										var cArgTy = cArg.ty;
+										var isNullDef = cArg.defaultExpr != null && isNullDefaultTypedExpr(cArg.defaultExpr);
+										if ((cArg.isOptional == true || isNullDef) && !isNullableTy(cArgTy)) {
+											cArgTy = TyNull(cArgTy);
+										}
+										cArgTys.push(cArgTy);
+										cai = cai + 1;
+									}
+									st.ctorArgTypesByClass.set(cls.fullName, cArgTys);
+								case _:
+							}
+						}
 					case TTDEnum(en):
 						if (en.fullName.length > 0) {
 							st.enumOwnerModule.set(en.fullName, mod.name);
@@ -569,12 +593,117 @@ class LowerToBir {
 			args.push(irArg);
 			i = i + 1;
 		}
+		var retTy = lowerType(st, fn.retTy);
+		var prevRetTy = st.curRetTy;
+		st.curRetTy = retTy;
 		var body:Null<IrExpr> = fn.body != null ? lowerExpr(st, fn.body, UMNone) : null;
+		st.curRetTy = prevRetTy;
 		return {
 			args: args,
-			retTy: lowerType(st, fn.retTy),
+			retTy: retTy,
 			body: body,
 			span: lowerSpan(fn.span)
+		};
+	}
+
+	static function isNullLiteralExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICNull): true;
+			case EMeta(_, inner): isNullLiteralExpr(inner);
+			case _: false;
+		};
+	}
+
+	static function isNullDefaultTypedExpr(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TConst(TCNull): true;
+			case TMeta(_, inner): isNullDefaultTypedExpr(inner);
+			case _: false;
+		};
+	}
+
+	static function isNullableTy(ty:Ty):Bool {
+		return switch (TyUtil.followMono(ty)) {
+			case TyNull(_): true;
+			case TyAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1): true;
+			case _: false;
+		};
+	}
+
+	static function isNullableIrType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(_): true;
+			case _: false;
+		};
+	}
+
+	/**
+	 * Non-strict Null<T> -> T boundary lowering: emits an explicit
+	 * `ECast(expr, targetTy, CKDowncast)` so strict targets see an explicit
+	 * downcast, preventing an implicit null leak. Skips `null` literals,
+	 * `TTypeRef`/`TVoid`/`TError`/`TParam`, already non-null expressions, and
+	 * nullable target types.
+	 */
+	static function maybeUnwrapNull(st:LowerState, expr:IrExpr, targetTy:IrType, span:IrSpan):IrExpr {
+		// Unwrap nullable elements inside array literals flowing into Array<T> / ReadOnlyArray<T>
+		// (since Typer.inferArray widens elemTy via commonType(T, Null<T>) -> Null<T>).
+		switch (expr.kind) {
+			case EArrayDecl(elems):
+				var targetElemTy:Null<IrType> = switch (targetTy) {
+					case TClass("Array", [el]) | TClass("haxe.ds.ReadOnlyArray", [el]): el;
+					case _: null;
+				};
+				if (targetElemTy != null && !isNullableIrType(targetElemTy)) {
+					var changed = false;
+					var i = 0;
+					while (i < elems.length) {
+						var unwrapped = maybeUnwrapNull(st, elems[i], targetElemTy, elems[i].span);
+						if (unwrapped != elems[i]) {
+							elems[i] = unwrapped;
+							changed = true;
+						}
+						i = i + 1;
+					}
+					if (changed) {
+						return {
+							kind: EArrayDecl(elems),
+							ty: targetTy,
+							span: expr.span,
+							floatRole: expr.floatRole,
+							useMode: expr.useMode
+						};
+					}
+				}
+			case _:
+		}
+		if (!isNullableIrType(expr.ty) || isNullableIrType(targetTy)) {
+			return expr;
+		}
+		if (isNullLiteralExpr(expr)) {
+			return expr;
+		}
+		switch (targetTy) {
+			case TTypeRef(_) | TVoid | TError | TParam(_):
+				return expr;
+			case _:
+		}
+		switch (expr.ty) {
+			case TNull(inner):
+				switch (inner) {
+					case TTypeRef(_) | TVoid | TError | TParam(_):
+						return expr;
+					case _:
+				}
+			case _:
+				return expr;
+		}
+		st.castCount = st.castCount + 1;
+		return {
+			kind: ECast(expr, targetTy, CKDowncast),
+			ty: targetTy,
+			span: span,
+			floatRole: expr.floatRole,
+			useMode: expr.useMode
 		};
 	}
 
@@ -627,7 +756,15 @@ class LowerToBir {
 			case TField(target, fieldName, isStatic):
 				mode = defaultMode == UMNone ? UMRead : defaultMode;
 				var targetMode = isStatic ? UMNone : UMBorrow;
-				EField(lowerExpr(st, target, targetMode), fieldName, isStatic);
+				var irTarget = lowerExpr(st, target, targetMode);
+				if (!isStatic) {
+					switch (irTarget.ty) {
+						case TNull(inner):
+							irTarget = maybeUnwrapNull(st, irTarget, inner, irTarget.span);
+						case _:
+					}
+				}
+				EField(irTarget, fieldName, isStatic);
 			case TTypeExpr(fullName):
 				if (fullName == "trace") {
 					mode = defaultMode == UMNone ? UMRead : defaultMode;
@@ -661,15 +798,35 @@ class LowerToBir {
 			case TCall(callee, args):
 				var loweredCallee = lowerExpr(st, callee, UMRead);
 				var loweredArgs = lowerExprList(st, args, UMRead);
+				switch (loweredCallee.ty) {
+					case TFn(fnParams, _):
+						var pi = 0;
+						while (pi < loweredArgs.length && pi < fnParams.length) {
+							if (!fnParams[pi].isOptional) {
+								loweredArgs[pi] = maybeUnwrapNull(st, loweredArgs[pi], fnParams[pi].ty, loweredArgs[pi].span);
+							}
+							pi = pi + 1;
+						}
+					case _:
+				}
 				ECall(loweredCallee, loweredArgs);
 			case TNew(classFullName, typeParams, args):
 				noteExternClass(st, classFullName);
-				ENew(classFullName, lowerTypeArray(st, typeParams), lowerExprList(st, args, UMRead));
+				var loweredNewArgs = lowerExprList(st, args, UMRead);
+				var ctorArgTys = st.ctorArgTypesByClass.get(classFullName);
+				if (ctorArgTys != null) {
+					var ci = 0;
+					while (ci < loweredNewArgs.length && ci < ctorArgTys.length) {
+						loweredNewArgs[ci] = maybeUnwrapNull(st, loweredNewArgs[ci], lowerType(st, ctorArgTys[ci]), loweredNewArgs[ci].span);
+						ci = ci + 1;
+					}
+				}
+				ENew(classFullName, lowerTypeArray(st, typeParams), loweredNewArgs);
 			case TFunction(func):
 				EFunction(lowerFunc(st, func));
 			case TVar(v, init):
 				var irVar = lowerVar(st, v, v.isMutable ? UMWrite : UMRead);
-				var irInit:Null<IrExpr> = init != null ? lowerExpr(st, init, UMMove) : null;
+				var irInit:Null<IrExpr> = init != null ? maybeUnwrapNull(st, lowerExpr(st, init, UMMove), irVar.ty, lowerSpan(init.span)) : null;
 				EVar(irVar, irInit);
 			case TBlock(stmts):
 				var rf = tryLowerRangeFor(st, stmts);
@@ -726,7 +883,11 @@ class LowerToBir {
 				}
 				ETry(irBody, irCatches);
 			case TReturn(value):
-				EReturn(value != null ? lowerExpr(st, value, UMMove) : null);
+				var irRetVal = value != null ? lowerExpr(st, value, UMMove) : null;
+				if (irRetVal != null && st.curRetTy != null) {
+					irRetVal = maybeUnwrapNull(st, irRetVal, st.curRetTy, irRetVal.span);
+				}
+				EReturn(irRetVal);
 			case TBreak:
 				EBreak;
 			case TContinue:
@@ -740,7 +901,19 @@ class LowerToBir {
 				// Placeholder CastKind; resolved in finalizeCastsInProgram against full IrSymtab.
 				ECast(irInner, irTarget, CKDowncast);
 			case TArrayDecl(elements):
-				EArrayDecl(lowerExprList(st, elements, UMMove));
+				var loweredElems = lowerExprList(st, elements, UMMove);
+				var arrElemTy:Null<IrType> = switch (ty) {
+					case TClass("Array", [el]) | TClass("haxe.ds.ReadOnlyArray", [el]): el;
+					case _: null;
+				};
+				if (arrElemTy != null) {
+					var ei = 0;
+					while (ei < loweredElems.length) {
+						loweredElems[ei] = maybeUnwrapNull(st, loweredElems[ei], arrElemTy, loweredElems[ei].span);
+						ei = ei + 1;
+					}
+				}
+				EArrayDecl(loweredElems);
 			case TObjectDecl(fields):
 				var objTypeId = extractNominalTypeId(st, ty);
 				var irFields:Array<IrObjectField> = [];
@@ -859,7 +1032,9 @@ class LowerToBir {
 						EBlock([declExpr, ifExpr]);
 				}
 			case BOAssign:
-				EBinOp(BOAssign, lowerExpr(st, lhs, UMWrite), lowerExpr(st, rhs, UMMove));
+				var irLhs = lowerExpr(st, lhs, UMWrite);
+				var irRhs = maybeUnwrapNull(st, lowerExpr(st, rhs, UMMove), irLhs.ty, lowerSpan(rhs.span));
+				EBinOp(BOAssign, irLhs, irRhs);
 			case BOAssignOp(inner):
 				EBinOp(BOAssignOp(lowerBinOp(inner)), lowerExpr(st, lhs, UMReadWrite), lowerExpr(st, rhs, UMRead));
 			case BOAdd, BOSub, BOMul, BODiv, BOMod, BOAnd, BOOr, BOEq, BONe,

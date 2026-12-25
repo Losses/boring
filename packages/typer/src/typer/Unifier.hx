@@ -460,9 +460,11 @@ class Unifier {
 			return Ty.TyVoid;
 		}
 
-		// Class supertype walking
+		// Class supertype and common interface walking
 		var c1 = extractClassName(t1);
 		var c2 = extractClassName(t2);
+		var i1 = extractInterfaceName(t1);
+		var i2 = extractInterfaceName(t2);
 		if (c1 != null && c2 != null) {
 			if (isClassSubtype(c1, c2)) {
 				return t2;
@@ -480,6 +482,29 @@ class Unifier {
 					return TyUtil.followMono(t1);
 				}
 			}
+			var commonSup = findCommonSuperClass(c1, c2);
+			if (commonSup != null) {
+				return commonSup;
+			}
+			var commonIface = findCommonInterface(c1, c2);
+			if (commonIface != null) {
+				return commonIface;
+			}
+		} else if (i1 != null && c2 != null && implementsInterface(c2, i1)) {
+			return t1;
+		} else if (c1 != null && i2 != null && implementsInterface(c1, i2)) {
+			return t2;
+		} else if (i1 != null && i2 != null) {
+			if (implementsInterface(i1, i2)) {
+				return t2;
+			}
+			if (implementsInterface(i2, i1)) {
+				return t1;
+			}
+			var sharedIface = findCommonInterface(i1, i2);
+			if (sharedIface != null) {
+				return sharedIface;
+			}
 		}
 
 		// Fallback: try unifying directly
@@ -487,6 +512,78 @@ class Unifier {
 			return TyUtil.followMono(t1);
 		}
 		return t1;
+	}
+
+	function findCommonSuperClass(c1:String, c2:String):Null<Ty> {
+		var h = this.hierarchy;
+		if (h == null) {
+			return null;
+		}
+		var cur:Null<String> = c1;
+		var depth = 0;
+		while (cur != null && depth < 32) {
+			var sup = h.getSuperClass(cur);
+			if (sup == null) {
+				break;
+			}
+			var supName = extractClassName(sup);
+			if (supName != null && isClassSubtype(c2, supName)) {
+				return sup;
+			}
+			cur = supName;
+			depth = depth + 1;
+		}
+		return null;
+	}
+
+	function collectImplementedInterfaces(typeName:String):Array<Ty> {
+		var out:Array<Ty> = [];
+		var h = this.hierarchy;
+		if (h == null) {
+			return out;
+		}
+		var seen = new HashMap<String, Bool>();
+		var queue:Array<String> = [typeName];
+		var qi = 0;
+		while (qi < queue.length && qi < 64) {
+			var cur = queue[qi];
+			qi = qi + 1;
+			var ifaces = h.getInterfaces(cur);
+			var i = 0;
+			while (i < ifaces.length) {
+				var it = ifaces[i];
+				var iname = extractInterfaceName(it);
+				if (iname != null && !seen.exists(iname)) {
+					seen.set(iname, true);
+					out.push(it);
+					queue.push(iname);
+				}
+				i = i + 1;
+			}
+			var sup = h.getSuperClass(cur);
+			if (sup != null) {
+				var supName = extractClassName(sup);
+				if (supName != null && !seen.exists(supName)) {
+					seen.set(supName, true);
+					queue.push(supName);
+				}
+			}
+		}
+		return out;
+	}
+
+	function findCommonInterface(n1:String, n2:String):Null<Ty> {
+		var ifaces1 = collectImplementedInterfaces(n1);
+		var i = 0;
+		while (i < ifaces1.length) {
+			var it = ifaces1[i];
+			var iname = extractInterfaceName(it);
+			if (iname != null && implementsInterface(n2, iname)) {
+				return it;
+			}
+			i = i + 1;
+		}
+		return null;
 	}
 
 	/**

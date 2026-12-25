@@ -87,6 +87,9 @@ class TyperTests {
 		testForwardGenericTypedefInstantiation();
 		testReadOnlyArrayTernaryAndPropagate();
 		testOptionalParamMetadataInBir();
+		testOptionalArgSkipExactPositions();
+		testNullToNonNullDowncastLowering();
+		testEnumEqAndCommonInterfaceArray();
 
 		printLine("TyperTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3549,5 +3552,399 @@ class TyperTests {
 				var reenc = bir.BirCodec.encodeProgram(decoded);
 				assertEqStr(reenc, jsonl, "opt-meta: BIR JSONL round-trip with defaultExpr is idempotent");
 		}
+	}
+
+	static function collectTNewArgs(e:TypedExpr, clsSuffix:String, out:Array<Array<TypedExpr>>):Void {
+		switch (e.kind) {
+			case TNew(clsName, _, args):
+				if (clsName == clsSuffix || StringTools.endsWith(clsName, "." + clsSuffix)) {
+					out.push(args);
+				}
+				var i = 0;
+				while (i < args.length) {
+					collectTNewArgs(args[i], clsSuffix, out);
+					i = i + 1;
+				}
+			case TBlock(stmts):
+				for (s in stmts) collectTNewArgs(s, clsSuffix, out);
+			case TVar(_, init):
+				if (init != null) collectTNewArgs(init, clsSuffix, out);
+			case TReturn(val):
+				if (val != null) collectTNewArgs(val, clsSuffix, out);
+			case TCall(callee, args):
+				collectTNewArgs(callee, clsSuffix, out);
+				for (a in args) collectTNewArgs(a, clsSuffix, out);
+			case TArrayDecl(elems):
+				for (el in elems) collectTNewArgs(el, clsSuffix, out);
+			case _:
+		}
+	}
+
+	static function collectTCallArgs(e:TypedExpr, methodName:String, out:Array<Array<TypedExpr>>):Void {
+		switch (e.kind) {
+			case TCall(callee, args):
+				switch (callee.kind) {
+					case TField(_, name, _) if (name == methodName):
+						out.push(args);
+					case _:
+				}
+				collectTCallArgs(callee, methodName, out);
+				for (a in args) collectTCallArgs(a, methodName, out);
+			case TBlock(stmts):
+				for (s in stmts) collectTCallArgs(s, methodName, out);
+			case TVar(_, init):
+				if (init != null) collectTCallArgs(init, methodName, out);
+			case TReturn(val):
+				if (val != null) collectTCallArgs(val, methodName, out);
+			case TNew(_, _, args):
+				for (a in args) collectTCallArgs(a, methodName, out);
+			case TArrayDecl(elems):
+				for (el in elems) collectTCallArgs(el, methodName, out);
+			case _:
+		}
+	}
+
+	static function isTCNull(e:TypedExpr):Bool {
+		return switch (e.kind) {
+			case TConst(TCNull): true;
+			case _: false;
+		};
+	}
+
+	static function testOptionalArgSkipExactPositions():Void {
+		var enumSrc = [
+			"package other;",
+			"enum RubyKind { Pinyin; Zhuyin; }"
+		].join("\n");
+		var src = [
+			"package t;",
+			"import other.*;",
+			"class RubySpan {",
+			"  public function new(base:String, reading:String, ?notes:Array<String>, kind:RubyKind = RubyKind.Pinyin, ?locale:Null<String>) {}",
+			"}",
+			"class LineBreakSpan {",
+			"  public function new() {}",
+			"}",
+			"class TextContent {",
+			"  public function new(text:String, ?rubySpans:Array<RubySpan>, ?breakSpans:Array<LineBreakSpan>) {}",
+			"}",
+			"class OptSkipTest {",
+			"  public static function make(a:String, ?opt1:Array<RubySpan>, ?opt2:Array<LineBreakSpan>, kind:RubyKind = RubyKind.Pinyin):Int {",
+			"    return a.length;",
+			"  }",
+			"  public static function run():Void {",
+			"    var tc = new TextContent(\"ab\", null, [new LineBreakSpan()]);",
+			"    var tcSkip = new TextContent(\"ab\", [new LineBreakSpan()]);",
+			"    var rs = new RubySpan(\"z\", \"zhong\", Pinyin);",
+			"    var r1 = make(\"x\", [new LineBreakSpan()]);",
+			"    var r2 = make(\"x\", Pinyin);",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var enumAst = parseSource(enumSrc, "other/RubyKind.hx", new HashMap<String, String>(), diags);
+		var ast = parseSource(src, "t/OptSkipTest.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([enumAst, ast], diags);
+		var errCount = 0;
+		for (d in diags) {
+			if (d.severity == DSError) {
+				errCount = errCount + 1;
+				printLine("  opt-skip diag: " + d.message);
+			}
+		}
+		assertTrue(errCount == 0, "opt-skip: 0 errors");
+
+		var runBody:Null<TypedExpr> = null;
+		for (mod in prog.modules) {
+			for (td in mod.types) {
+				switch (td) {
+					case TTDClass(cls) if (cls.fullName == "t.OptSkipTest"):
+						for (f in cls.statics) {
+							if (f.name == "run") {
+								switch (f.kind) {
+									case TFKMethod(fn): runBody = fn.body;
+									case _:
+								}
+							}
+						}
+					case _:
+				}
+			}
+		}
+		assertTrue(runBody != null, "opt-skip: found OptSkipTest.run body");
+		if (runBody == null) return;
+
+		var tcNews:Array<Array<TypedExpr>> = [];
+		collectTNewArgs(runBody, "TextContent", tcNews);
+		assertTrue(tcNews.length == 2, "opt-skip: found 2 TextContent TNew nodes");
+		assertTrue(tcNews[0].length == 3, "opt-skip: TextContent(text, null, [LineBreakSpan]) has 3 args");
+		assertTrue(isTCNull(tcNews[0][1]), "opt-skip: TextContent arg[1] is null");
+		assertTrue(!isTCNull(tcNews[0][2]), "opt-skip: TextContent arg[2] is non-null array");
+		assertTrue(tcNews[1].length == 3, "opt-skip: TextContent(text, [LineBreakSpan]) aligned to 3 args");
+		assertTrue(isTCNull(tcNews[1][1]), "opt-skip: TextContent skipped arg[1] inserted null");
+		assertTrue(!isTCNull(tcNews[1][2]), "opt-skip: TextContent skipped arg[2] is [LineBreakSpan]");
+
+		var rsNews:Array<Array<TypedExpr>> = [];
+		collectTNewArgs(runBody, "RubySpan", rsNews);
+		assertTrue(rsNews.length == 1, "opt-skip: found 1 RubySpan TNew node");
+		assertTrue(rsNews[0].length == 4, "opt-skip: RubySpan(base, reading, Pinyin) aligned to 4 args");
+		assertTrue(isTCNull(rsNews[0][2]), "opt-skip: RubySpan arg[2] inserted null for ?notes:Array<String>");
+		assertTrue(!isTCNull(rsNews[0][3]), "opt-skip: RubySpan arg[3] is RubyKind.Pinyin");
+
+		var makeCalls:Array<Array<TypedExpr>> = [];
+		collectTCallArgs(runBody, "make", makeCalls);
+		assertTrue(makeCalls.length == 2, "opt-skip: found 2 make TCall nodes");
+		assertTrue(makeCalls[0].length == 3, "opt-skip: make(x, [LineBreakSpan]) aligned to 3 args");
+		assertTrue(isTCNull(makeCalls[0][1]), "opt-skip: make arg[1] inserted null");
+		assertTrue(!isTCNull(makeCalls[0][2]), "opt-skip: make arg[2] is [LineBreakSpan]");
+		assertTrue(makeCalls[1].length == 4, "opt-skip: make(x, Pinyin) aligned to 4 args");
+		assertTrue(isTCNull(makeCalls[1][1]) && isTCNull(makeCalls[1][2]), "opt-skip: make inserted nulls at [1] and [2]");
+		assertTrue(!isTCNull(makeCalls[1][3]), "opt-skip: make arg[3] is RubyKind.Pinyin");
+	}
+
+	static function countDowncasts(e:bir.IrAst.IrExpr):Int {
+		var c = 0;
+		switch (e.kind) {
+			case ECast(inner, _, CKDowncast):
+				c = c + 1 + countDowncasts(inner);
+			case ECast(inner, _, _):
+				c = c + countDowncasts(inner);
+			case EBlock(stmts):
+				for (s in stmts) c = c + countDowncasts(s);
+			case EVar(_, init):
+				if (init != null) c = c + countDowncasts(init);
+			case EReturn(val):
+				if (val != null) c = c + countDowncasts(val);
+			case ECall(callee, args):
+				c = c + countDowncasts(callee);
+				for (a in args) c = c + countDowncasts(a);
+			case ENew(_, _, args):
+				for (a in args) c = c + countDowncasts(a);
+			case EArrayDecl(elems):
+				for (el in elems) c = c + countDowncasts(el);
+			case EField(target, _, _):
+				c = c + countDowncasts(target);
+			case EBinOp(_, l, r):
+				c = c + countDowncasts(l) + countDowncasts(r);
+			case EIf(cond, th, el):
+				c = c + countDowncasts(cond) + countDowncasts(th) + (el != null ? countDowncasts(el) : 0);
+			case _:
+		}
+		return c;
+	}
+
+	static function testNullToNonNullDowncastLowering():Void {
+		var src = [
+			"package t;",
+			"class Box {",
+			"  public var x:Int;",
+			"  public function new(x:Int) { this.x = x; }",
+			"}",
+			"class Holder {",
+			"  public function new(b:Box) {}",
+			"}",
+			"class OptHolder {",
+			"  public function new(?b:Box, flag:Bool = false) {}",
+			"}",
+			"class NullLowerTest {",
+			"  public static function takeBox(b:Box):Int { return b.x; }",
+			"  public static function takeOptBox(?b:Box, flag:Bool = false):Int { return b != null ? b.x : (flag ? 1 : 0); }",
+			"  public static function retNonNull(m:Null<Box>):Box { return m; }",
+			"  public static function varInit(m:Null<Box>):Int { var b:Box = m; return b.x; }",
+			"  public static function arrElem(m:Null<Box>):Int { var a:Array<Box> = [m]; return a.length; }",
+			"  public static function callArg(m:Null<Box>):Int { return takeBox(m); }",
+			"  public static function newArg(m:Null<Box>):Holder { return new Holder(m); }",
+			"  public static function optCallArg(m:Null<Box>, f:Null<Bool>):Int { return takeOptBox(m, f); }",
+			"  public static function optNewArg(m:Null<Box>, f:Null<Bool>):OptHolder { return new OptHolder(m, f); }",
+			"  public static function fieldRecv(m:Null<Box>):Int { return m.x; }",
+			"  public static function arrAssign(m:Null<Box>, out:Array<Box>):Void { out[0] = m; }",
+			"  public static function nullCmp(m:Null<Box>):Bool { return m == null || m != null; }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var ast = parseSource(src, "t/NullLowerTest.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([ast], diags);
+		var ir = LowerToBir.lower(prog);
+		var found:HashMap<String, Int> = new HashMap<String, Int>();
+		for (mod in ir.modules) {
+			for (d in mod.decls) {
+				switch (d) {
+					case IDClass(cls) if (cls.fullName == "t.NullLowerTest"):
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn) if (fn.body != null):
+									found.set(sf.name, countDowncasts(fn.body));
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		assertTrue(found.get("retNonNull") == 1, "null-lower: retNonNull emits 1 CKDowncast");
+		assertTrue(found.get("varInit") == 1, "null-lower: varInit emits 1 CKDowncast");
+		assertTrue(found.get("arrElem") == 1, "null-lower: arrElem emits 1 CKDowncast");
+		assertTrue(found.get("callArg") == 1, "null-lower: callArg emits 1 CKDowncast");
+		assertTrue(found.get("newArg") == 1, "null-lower: newArg emits 1 CKDowncast");
+		assertTrue(found.get("optCallArg") == 0, "null-lower: optCallArg emits 0 CKDowncasts");
+		assertTrue(found.get("optNewArg") == 0, "null-lower: optNewArg emits 0 CKDowncasts");
+		assertTrue(found.get("fieldRecv") == 1, "null-lower: fieldRecv emits 1 CKDowncast");
+		assertTrue(found.get("arrAssign") == 1, "null-lower: arrAssign emits 1 CKDowncast");
+		assertTrue(found.get("nullCmp") == 0, "null-lower: nullCmp (== / != null) emits 0 CKDowncasts");
+	}
+
+	static function testEnumEqAndCommonInterfaceArray():Void {
+		// 1. Unqualified enum constructor resolved via expected type in == / !=
+		// 2. Heterogeneous array literal of classes sharing an interface unifies to Array<Iface>
+		// 3. Type.createEnum returns the concrete enum type
+		var srcReason = [
+			"package t.enumcore;",
+			"enum Reason {",
+			"  AutoWrap;",
+			"  HardBreak;",
+			"}"
+		].join("\n");
+		var srcUse = [
+			"package t.enumuse;",
+			"import t.enumcore.*;",
+			"interface Runner {",
+			"  public function name():String;",
+			"}",
+			"class RunnerA implements Runner {",
+			"  public function new() {}",
+			"  public function name():String { return \"a\"; }",
+			"}",
+			"class RunnerB implements Runner {",
+			"  public function new() {}",
+			"  public function name():String { return \"b\"; }",
+			"}",
+			"class RunnerC implements Runner {",
+			"  public function new() {}",
+			"  public function name():String { return \"c\"; }",
+			"}",
+			"class UseTest {",
+			"  public static function eqRight(r:Reason):Bool { return r == AutoWrap; }",
+			"  public static function neRight(r:Reason):Bool { return r != HardBreak; }",
+			"  public static function eqLeft(r:Reason):Bool { return AutoWrap == r; }",
+			"  public static function eqNull(r:Null<Reason>):Bool { return r == AutoWrap; }",
+			"  public static function runners():Array<Runner> {",
+			"    var xs = [new RunnerA(), new RunnerB(), new RunnerC()];",
+			"    return xs;",
+			"  }",
+			"  public static function mixedOrder(first:Runner):Array<Runner> {",
+			"    var xs = [new RunnerA(), first];",
+			"    return xs;",
+			"  }",
+			"  public static function makeReason(n:String):Reason {",
+			"    return Type.createEnum(Reason, n);",
+			"  }",
+			"}"
+		].join("\n");
+		var diags:Array<Diagnostic> = [];
+		var astReason = parseSource(srcReason, "t/enumcore/Reason.hx", new HashMap<String, String>(), diags);
+		var astUse = parseSource(srcUse, "t/enumuse/UseTest.hx", new HashMap<String, String>(), diags);
+		var prog = Typer.typeProgram([astReason, astUse], diags);
+		var ir = LowerToBir.lower(prog);
+
+		var errCount = 0;
+		var di = 0;
+		while (di < diags.length) {
+			if (diags[di].severity == DSError) {
+				errCount = errCount + 1;
+			}
+			di = di + 1;
+		}
+		assertEqInt(errCount, 0, "enum-eq-and-iface-array: 0 typer errors");
+
+		var eqRightOk = false;
+		var neRightOk = false;
+		var eqLeftOk = false;
+		var eqNullOk = false;
+		var runnersTy = "";
+		var mixedTy = "";
+		var makeReasonTy = "";
+		var fmtTy = function(t:IrType):String {
+			return switch (t) {
+				case TEnum(n, _): n;
+				case TInterface(n, _): n;
+				case TClass(n, ps) if (ps.length == 1):
+					switch (ps[0]) {
+						case TInterface(inn, _): n + "<" + inn + ">";
+						case TClass(cn, _): n + "<" + cn + ">";
+						case TEnum(en, _): n + "<" + en + ">";
+						case _: n + "<?>";
+					}
+				case TClass(n, _): n;
+				case _: "other";
+			};
+		};
+		for (mod in ir.modules) {
+			for (d in mod.decls) {
+				switch (d) {
+					case IDClass(cls) if (cls.fullName == "t.enumuse.UseTest"):
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn) if (fn.body != null):
+									var bodyExpr = fn.body;
+									switch (bodyExpr.kind) {
+										case EBlock(stmts) if (stmts.length == 1):
+											bodyExpr = stmts[0];
+										case _:
+									}
+									switch (bodyExpr.kind) {
+										case EReturn(ret) if (ret != null):
+											if (sf.name == "eqRight") {
+												switch (ret.kind) {
+													case EBinOp(BOEq, _, rhs):
+														eqRightOk = fmtTy(rhs.ty) == "t.enumcore.Reason";
+													case _:
+												}
+											} else if (sf.name == "neRight") {
+												switch (ret.kind) {
+													case EBinOp(BONotEq, _, rhs):
+														neRightOk = fmtTy(rhs.ty) == "t.enumcore.Reason";
+													case _:
+												}
+											} else if (sf.name == "eqLeft") {
+												switch (ret.kind) {
+													case EBinOp(BOEq, lhs, _):
+														eqLeftOk = fmtTy(lhs.ty) == "t.enumcore.Reason";
+													case _:
+												}
+											} else if (sf.name == "eqNull") {
+												switch (ret.kind) {
+													case EBinOp(BOEq, _, rhs):
+														eqNullOk = fmtTy(rhs.ty) == "t.enumcore.Reason";
+													case _:
+												}
+											} else if (sf.name == "makeReason") {
+												makeReasonTy = fmtTy(ret.ty);
+											}
+										case EBlock(stmts) if (stmts.length > 0):
+											switch (stmts[0].kind) {
+												case EVar(v, _):
+													if (sf.name == "runners") {
+														runnersTy = fmtTy(v.ty);
+													} else if (sf.name == "mixedOrder") {
+														mixedTy = fmtTy(v.ty);
+													}
+												case _:
+											}
+										case _:
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		assertTrue(eqRightOk, "enum-eq: r == AutoWrap resolves RHS to t.enumcore.Reason");
+		assertTrue(neRightOk, "enum-eq: r != HardBreak resolves RHS to t.enumcore.Reason");
+		assertTrue(eqLeftOk, "enum-eq: AutoWrap == r resolves LHS to t.enumcore.Reason");
+		assertTrue(eqNullOk, "enum-eq: Null<Reason> == AutoWrap resolves RHS to t.enumcore.Reason");
+		assertEqStr(runnersTy, "Array<t.enumuse.Runner>", "iface-array: [RunnerA, RunnerB, RunnerC] unifies to Array<Runner>");
+		assertEqStr(mixedTy, "Array<t.enumuse.Runner>", "iface-array: [RunnerA, Runner] unifies to Array<Runner>");
+		assertEqStr(makeReasonTy, "t.enumcore.Reason", "createEnum: Type.createEnum(Reason, n) types as Reason");
 	}
 }
