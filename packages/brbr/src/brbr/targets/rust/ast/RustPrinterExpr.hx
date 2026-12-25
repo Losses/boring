@@ -634,7 +634,13 @@ class RustPrinterExpr {
 								case _: false;
 							};
 							if (a0IsOpt) {
-								"(" + argStrs[0] + ").is_some()";
+								var optArg = switch (args[0].kind) {
+									case EExt(REClone(inner)): printRootExpr(inner);
+									case _:
+										var s = argStrs[0];
+										StringTools.endsWith(s, ".clone()") ? s.substr(0, s.length - ".clone()".length) : s;
+								};
+								"(" + optArg + ").is_some()";
 							} else {
 								"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
 							}

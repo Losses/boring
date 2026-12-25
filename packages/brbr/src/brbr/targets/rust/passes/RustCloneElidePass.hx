@@ -256,15 +256,108 @@ class RustCloneElidePass {
 		}
 		var reversed = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
 		var live = setCopy(liveAfter);
+		var prevLiveAfter = setCopy(liveAfter);
 		var idx = n - 1;
 		while (idx >= 0) {
+			var curLiveAfter = setCopy(live);
+			var hoisted = tryHoistOptionCheck(stmts[idx], reversed, prevLiveAfter, ownedBefore[idx]);
+			if (hoisted != null) {
+				reversed[reversed.length - 1] = hoisted.updatedIf;
+				var matchRes = transformStmt(hoisted.matchStmt, hoisted.liveBeforeIf, ownedBefore[idx]);
+				reversed.push(matchRes.stmt);
+				var checkRes = transformStmt(hoisted.checkStmt, matchRes.live, ownedBefore[idx]);
+				reversed.push(checkRes.stmt);
+				prevLiveAfter = curLiveAfter;
+				live = checkRes.live;
+				idx--;
+				continue;
+			}
 			var res = transformStmt(stmts[idx], live, ownedBefore[idx]);
 			reversed.push(res.stmt);
+			prevLiveAfter = curLiveAfter;
 			live = res.live;
 			idx--;
 		}
 		reversed.reverse();
 		return {stmts: reversed, live: live};
+	}
+
+	static function unwrapCloneIdentName(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(name): name;
+			case EExt(REClone(inner)): unwrapCloneIdentName(inner);
+			case _: null;
+		};
+	}
+
+	static function tryHoistOptionCheck(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		reversed:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		liveAfterIf:Array<String>,
+		ownedScope:Array<String>
+	):Null<{checkStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, matchStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, updatedIf:TStmt<RustStmtExt, RustExprExt, RustTyExt>, liveBeforeIf:Array<String>}> {
+		if (reversed.length == 0) {
+			return null;
+		}
+		var nextStmt = reversed[reversed.length - 1];
+		return switch ([stmt, nextStmt]) {
+			case [
+				SLocal(x, xTy, xMut, matchExpr, span),
+				SIf(cond, thenBranch, null, ifSpan)
+			]:
+				switch ([matchExpr.kind, cond.kind]) {
+					case [
+						EExt(REMatchArm(subj, arms)),
+						ECall(TCTMethod(recv, checkName), [])
+					] if (checkName == "is_none" || checkName == "is_some"):
+						var optName = unwrapCloneIdentName(subj);
+						var recvName = unwrapCloneIdentName(recv);
+						if (optName == null || recvName != optName || optName == x) {
+							return null;
+						}
+						if (!setContains(ownedScope, optName) || setContains(liveAfterIf, optName)) {
+							return null;
+						}
+						var thenReads = collectStmtsReads(thenBranch);
+						if (setContains(thenReads, optName)) {
+							return null;
+						}
+						for (arm in arms) {
+							var armBinds = addPatternBindings([], arm.pat);
+							if (!setContains(armBinds, optName)) {
+								if (setContains(collectExprReads(arm.value), optName)) {
+									return null;
+								}
+								if (arm.guard != null && setContains(collectExprReads(arm.guard), optName)) {
+									return null;
+								}
+							}
+						}
+						var checkVar = "__" + optName + "_" + checkName;
+						if (setContains(liveAfterIf, checkVar) || setContains(thenReads, checkVar)) {
+							return null;
+						}
+						var rawOptExpr = CoreAst.mkExpr(EIdent(optName), subj.ty, subj.span);
+						var newMatchExpr = CoreAst.mkExpr(EExt(REMatchArm(rawOptExpr, arms)), matchExpr.ty, matchExpr.span);
+						var checkCall = CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EIdent(optName), recv.ty, recv.span), checkName), []),
+							TTyScalar(TSBool),
+							ifSpan
+						);
+						var checkStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(checkVar, TTyScalar(TSBool), TMLet, checkCall, ifSpan);
+						var matchStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(x, xTy, xMut, newMatchExpr, span);
+						var updatedIf:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SIf(
+							CoreAst.mkExpr(EIdent(checkVar), TTyScalar(TSBool), ifSpan),
+							thenBranch,
+							null,
+							ifSpan
+						);
+						var liveBeforeIf = setAdd(setUnion(liveAfterIf, thenReads), checkVar);
+						{checkStmt: checkStmt, matchStmt: matchStmt, updatedIf: updatedIf, liveBeforeIf: liveBeforeIf};
+					case _: null;
+				}
+			case _: null;
+		};
 	}
 
 	static function transformStmt(

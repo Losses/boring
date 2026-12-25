@@ -2039,5 +2039,85 @@ class RustBackendTests {
 		assert(contains(r12Printed, "*slot.value.borrow_mut() = None"), "field write uses *slot.value.borrow_mut(): " + r12Printed);
 		assert(contains(r12Printed, "slot.value.borrow().clone()"), "field read uses slot.value.borrow().clone(): " + r12Printed);
 		assert(contains(r12Printed, "pub x: i32"), "value-type single-field class is NOT wrapped: " + r12Printed);
+
+		// Round 13: Std::is_of_type on Option<T> avoids cloning; Option is_none() check hoisted before match.
+		var r13BigTy = TTyNamed("demo.Big", "Big", []);
+		var r13OptBigTy = TTyNullable(r13BigTy);
+		var r13IsOfTypeFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "check_opt",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{ name: "cached", label: null, ty: r13OptBigTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null }
+			],
+			retType: r13BigTy,
+			body: [
+				SIf(
+					CoreAst.mkExpr(
+						ECall(TCTStaticMethod("Std", "is_of_type"), [
+							CoreAst.mkExpr(EIdent("cached"), r13OptBigTy, null),
+							CoreAst.mkExpr(EIdent("Big"), null, null)
+						]),
+						CoreAst.boolType(),
+						null
+					),
+					[SReturn(CoreAst.mkExpr(EExt(REMatchArm(
+						CoreAst.mkExpr(EIdent("cached"), r13OptBigTy, null),
+						[
+							{ pat: PEnum("Option", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), r13BigTy, null) },
+							{ pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["Big", "default"], [])), r13BigTy, null) }
+						]
+					)), r13BigTy, null), null)],
+					[SReturn(CoreAst.mkExpr(EExt(REPathCall(["Big", "default"], [])), r13BigTy, null), null)],
+					null
+				)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r13HoistFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "hoist_opt_check",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r13BigTy,
+			body: [
+				SLocal("cached", r13OptBigTy, TMLet, CoreAst.mkExpr(EExt(REPathCall(["Memo", "load"], [])), r13OptBigTy, null), null),
+				SLocal("val", r13BigTy, TMLet, CoreAst.mkExpr(EExt(REMatchArm(
+					CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("cached"), r13OptBigTy, null))), r13OptBigTy, null),
+					[
+						{ pat: PEnum("Option", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), r13BigTy, null) },
+						{ pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["Big", "default"], [])), r13BigTy, null) }
+					]
+				)), r13BigTy, null), null),
+				SIf(
+					CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("cached"), r13OptBigTy, null), "is_none"), []), CoreAst.boolType(), null),
+					[SExpr(CoreAst.mkExpr(EExt(REPathCall(["Memo", "store"], [CoreAst.mkExpr(EIdent("val"), r13BigTy, null)])), CoreAst.voidType(), null), null)],
+					null,
+					null
+				),
+				SReturn(CoreAst.mkExpr(EIdent("val"), r13BigTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r13Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.R13Opt", outputPath: "demo/r13_opt.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r13IsOfTypeFn), DFunc(r13HoistFn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r13After = brbr.targets.rust.passes.RustAutoClonePass.run(
+			brbr.targets.rust.passes.RustCloneElidePass.run(
+				brbr.targets.rust.passes.RustBorrowRewritePass.run(r13Prog)
+			)
+		);
+		var r13Printed = RustPrinterDecl.printFile(r13After.files[0]);
+		assert(contains(r13Printed, "(cached).is_some()"), "Std::is_of_type(Option) prints without clone: " + r13Printed);
+		assert(!contains(r13Printed, "(cached.clone()).is_some()"), "Std::is_of_type(Option) must not clone: " + r13Printed);
+		assert(contains(r13Printed, "let __cached_is_none: bool = cached.is_none();"), "hoists is_none() check before match: " + r13Printed);
+		assert(contains(r13Printed, "match cached {"), "moves cached in match after hoisting is_none(): " + r13Printed);
+		assert(!contains(r13Printed, "match cached.clone()"), "must not clone cached in match after hoisting is_none(): " + r13Printed);
 	}
 }

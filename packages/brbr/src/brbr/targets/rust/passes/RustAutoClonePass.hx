@@ -644,7 +644,21 @@ class RustAutoClonePass {
 						case _:
 					}
 				}
-				var rArgs = rewriteExprList(args, nonCopy, live, true, inLoop);
+				var isOptIsOfType = switch (target) {
+					case TCTStaticMethod("Std", "is_of_type") if (args.length == 2):
+						args[0].ty != null && switch (args[0].ty) {
+							case TTyNullable(_): true;
+							case _: false;
+						};
+					case _: false;
+				};
+				var rArgs = if (isOptIsOfType) {
+					var a1 = rewriteExpr(args[1], nonCopy, live, true, inLoop);
+					var a0 = rewriteExpr(args[0], nonCopy, live, false, inLoop);
+					[a0, a1];
+				} else {
+					rewriteExprList(args, nonCopy, live, true, inLoop);
+				};
 				var rTarget = switch (target) {
 					case TCTMethod(recv, name):
 						TCTMethod(rewriteExpr(recv, nonCopy, live, false, inLoop), name);
