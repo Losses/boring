@@ -411,6 +411,9 @@ class RustLowerCallAndHost {
 				case "splice" if (args.length == 2):
 					var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recvExpr)), TTyExt(RTRef(true, null, recvExpr.ty)), span);
 					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_splice"], [mutRecv, args[0], args[1]])), outTy, span);
+				case "slice" if (args.length == 1):
+					var maxEnd = CoreAst.mkExpr(ELit(TLInt("2147483647", 32, true)), CoreAst.int32Type(), span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_slice"], [recvExpr, args[0], maxEnd])), outTy, span);
 				case "slice" | "indexOf" | "concat":
 					var helperArgs = [recvExpr];
 					var i = 0;

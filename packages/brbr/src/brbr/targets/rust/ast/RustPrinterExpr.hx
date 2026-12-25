@@ -363,7 +363,7 @@ class RustPrinterExpr {
 							"crate::boring_rt::string_tools_replace(&(" + argStrs[0] + "), &(" + argStrs[1] + "), &(" + argStrs[2] + "))";
 						} else if (typeName == "StringTools" && name == "is_space" && args.length == 2) {
 							"crate::boring_rt::string_tools_is_space(&(" + argStrs[0] + "), " + argStrs[1] + ")";
-						} else if (typeName == "Sha256" && name == "make" && args.length == 1) {
+						} else if (typeName == "Sha256" && name == "make" && args.length == 1 && currentStructName != "Sha256") {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
 								case EExt(RERef(_, _)): true;
@@ -439,7 +439,7 @@ class RustPrinterExpr {
 							typeName + "::f32((" + argStrs[0] + ") as f64)";
 						} else {
 							var qual = switch (typeName) {
-								case "Sha256": "crate::runtime::sha256::Sha256";
+								case "Sha256": currentStructName == "Sha256" ? "Sha256" : "crate::runtime::sha256::Sha256";
 								case "FPHelper": "crate::runtime::fp_helper::FPHelper";
 								case "Int64": "crate::boring_rt::Int64";
 								case "Fs": "crate::runtime::fs::Fs";
@@ -487,6 +487,16 @@ class RustPrinterExpr {
 										"crate::runtime::u_string::at(" + usArg + ", (" + argStrs[1] + ") as u32).map(|__c| __c as i32)";
 									case "slice" if (argStrs.length == 3):
 										"crate::runtime::u_string::slice(" + usArg + ", " + argStrs[1] + ", " + argStrs[2] + ").to_utf8_lossy()";
+									case "from_code_point" if (argStrs.length == 1):
+										"crate::runtime::u_string::UString::u_string_from_code_point(" + argStrs[0] + ").to_utf8_lossy()";
+									case "from_code_points" if (argStrs.length == 1):
+										var a0 = args[0];
+										var isRef = switch (a0.kind) {
+											case EExt(RERef(_, _)): true;
+											case _: false;
+										};
+										var refArg = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
+										"crate::runtime::u_string::UString::u_string_from_code_points(" + refArg + ").to_utf8_lossy()";
 									case _:
 										qual + "::" + mappedName + "(" + joined + ")";
 								}

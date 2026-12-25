@@ -763,6 +763,36 @@ class RustCallNormalizePass {
 				}
 				var someGuardName = extractOptionGuardIdent(rCond, "is_some");
 				var noneGuardName = extractOptionGuardIdent(rCond, "is_none");
+				if (someGuardName != null && stmtsAssignToIdent(tb, someGuardName)) {
+					var matchSubj = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(someGuardName), null, sp))), null, sp);
+					var useBind = "__opt_" + someGuardName;
+					var adjTb = substReadIdentInStmts(tb, someGuardName, useBind);
+					var prevN = narrowedLocals;
+					var prevL = localTypes;
+					narrowedLocals = copyMapBool(narrowedLocals);
+					localTypes = copyMapTy(localTypes);
+					markNarrowed(useBind);
+					var rAdjTb = rewriteStmts(adjTb, staticSigs, methodSigs);
+					narrowedLocals = prevN;
+					localTypes = prevL;
+					var rEbAssign:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+					if (eb != null) {
+						var prevN2 = narrowedLocals;
+						var prevL2 = localTypes;
+						narrowedLocals = copyMapBool(narrowedLocals);
+						localTypes = copyMapTy(localTypes);
+						if (noneGuardName != null) markNarrowed(noneGuardName);
+						rEbAssign = rewriteStmts(eb, staticSigs, methodSigs);
+						narrowedLocals = prevN2;
+						localTypes = prevL2;
+					}
+					return SSwitch(
+						matchSubj,
+						[{pattern: PEnum("Option", "Some", [PBind(useBind, false)]), guard: null, body: rAdjTb}],
+						rEbAssign,
+						sp
+					);
+				}
 				var rTb:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>;
 				{
 					var prevN = narrowedLocals;
@@ -866,7 +896,7 @@ class RustCallNormalizePass {
 							}
 						case TTyResult(okTy, _):
 							switch (okTy) {
-								case TTyNullable(_) | TTyArray(_, _) | TTyNamed(_, _, _):
+								case TTyNullable(_) | TTyArray(_, _) | TTyNamed(_, _, _) | TTyExt(RTRcRefCell(_)):
 									switch (rv.kind) {
 										case ECall(TCTFreeFunc("Ok", ta), [okArg]):
 											var cOk = coerceValueToTarget(okArg, okTy);
@@ -929,6 +959,11 @@ class RustCallNormalizePass {
 										}
 									case _:
 								}
+							}
+							switch (currentRetTy) {
+								case TTyNamed(_, _, _):
+									rv = coerceValueToTarget(rv, currentRetTy);
+								case _:
 							}
 					}
 				}

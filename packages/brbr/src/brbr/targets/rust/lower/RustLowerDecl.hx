@@ -142,7 +142,9 @@ class RustLowerDecl {
 			if (!f.isExtern) {
 				switch (f.kind) {
 					case IFKVar(_, _):
-						fields.push(lowerField(f, false, ctx));
+						if (!isPureComputedProperty(cls, f)) {
+							fields.push(lowerField(f, false, ctx));
+						}
 					case IFKMethod(func):
 						if (ifaceMethodNames.indexOf(f.name) < 0) {
 							var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
@@ -947,6 +949,10 @@ class RustLowerDecl {
 			if (!cf.isExtern) {
 				switch (cf.kind) {
 					case IFKVar(_, _):
+						if (isPureComputedProperty(cls, cf)) {
+							fi = fi + 1;
+							continue;
+						}
 						var snakeName = RustImports.toSnakeCase(cf.name);
 						var assigned:Null<IrExpr> = null;
 						for (sa in hoistedFields) {
@@ -1692,6 +1698,101 @@ class RustLowerDecl {
 				i++;
 			}
 		}
+	}
+
+	static function isPureComputedProperty(cls:IrClassDecl, cf:IrField):Bool {
+		if (cf.init != null) return false;
+		var getterName = "get_" + cf.name;
+		var setterName = "set_" + cf.name;
+		var hasGetter = false;
+		for (f in cls.fields) {
+			if (!f.isExtern) {
+				switch (f.kind) {
+					case IFKMethod(_):
+						if (f.name == getterName) hasGetter = true;
+						if (f.name == setterName) return false;
+					case _:
+				}
+			}
+		}
+		if (!hasGetter) return false;
+		if (cls.ctor != null) {
+			switch (cls.ctor.kind) {
+				case IFKMethod(func) if (func.body != null && exprReferencesThisField(func.body, cf.name)):
+					return false;
+				case _:
+			}
+		}
+		for (f in cls.fields) {
+			if (!f.isExtern) {
+				switch (f.kind) {
+					case IFKMethod(func) if (func.body != null && exprReferencesThisField(func.body, cf.name)):
+						return false;
+					case _:
+				}
+			}
+		}
+		return true;
+	}
+
+	static function exprReferencesThisField(expr:IrExpr, fieldName:String):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EField(t, name, false):
+				(isThisExpr(t) && name == fieldName) || exprReferencesThisField(t, fieldName);
+			case EBlock(stmts):
+				var hit = false;
+				for (s in stmts) if (exprReferencesThisField(s, fieldName)) { hit = true; break; }
+				hit;
+			case EBinOp(_, l, r):
+				exprReferencesThisField(l, fieldName) || exprReferencesThisField(r, fieldName);
+			case EUnOp(_, _, op):
+				exprReferencesThisField(op, fieldName);
+			case EIf(c, t, e):
+				exprReferencesThisField(c, fieldName) || exprReferencesThisField(t, fieldName) || (e != null && exprReferencesThisField(e, fieldName));
+			case EWhile(c, b, _):
+				exprReferencesThisField(c, fieldName) || exprReferencesThisField(b, fieldName);
+			case ERangeFor(_, s, e, b):
+				exprReferencesThisField(s, fieldName) || exprReferencesThisField(e, fieldName) || exprReferencesThisField(b, fieldName);
+			case ESwitch(subj, cases, def, _):
+				var hit = exprReferencesThisField(subj, fieldName) || (def != null && exprReferencesThisField(def, fieldName));
+				if (!hit) for (c in cases) if (exprReferencesThisField(c.body, fieldName)) { hit = true; break; }
+				hit;
+			case ETry(b, catches):
+				var hit = exprReferencesThisField(b, fieldName);
+				if (!hit) for (c in catches) if (exprReferencesThisField(c.body, fieldName)) { hit = true; break; }
+				hit;
+			case EReturn(v):
+				v != null && exprReferencesThisField(v, fieldName);
+			case EThrow(v):
+				exprReferencesThisField(v, fieldName);
+			case EVar(_, init):
+				init != null && exprReferencesThisField(init, fieldName);
+			case ECall(callee, args):
+				var hit = exprReferencesThisField(callee, fieldName);
+				if (!hit) for (a in args) if (exprReferencesThisField(a, fieldName)) { hit = true; break; }
+				hit;
+			case ENew(_, _, args):
+				var hit = false;
+				for (a in args) if (exprReferencesThisField(a, fieldName)) { hit = true; break; }
+				hit;
+			case EArray(a, i):
+				exprReferencesThisField(a, fieldName) || exprReferencesThisField(i, fieldName);
+			case EArrayDecl(elems):
+				var hit = false;
+				for (el in elems) if (exprReferencesThisField(el, fieldName)) { hit = true; break; }
+				hit;
+			case EObjectDecl(_, fields):
+				var hit = false;
+				for (fld in fields) if (exprReferencesThisField(fld.expr, fieldName)) { hit = true; break; }
+				hit;
+			case ECast(inner, _, _):
+				exprReferencesThisField(inner, fieldName);
+			case EMeta(_, inner):
+				exprReferencesThisField(inner, fieldName);
+			case _:
+				false;
+		};
 	}
 
 	static function isThisExpr(expr:IrExpr):Bool {
