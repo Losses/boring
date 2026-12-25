@@ -41,17 +41,7 @@ class RustPrinterExpr {
 	public static var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 
 	public static function collectPatternBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
-		switch (pat) {
-			case PBind(name, _):
-				if (name != "_" && out.indexOf(name) < 0) out.push(name);
-			case PEnum(_, _, args):
-				for (a in args) collectPatternBindings(a, out);
-			case PRecord(fields):
-				for (f in fields) collectPatternBindings(f.pattern, out);
-			case POr(patterns):
-				for (p in patterns) collectPatternBindings(p, out);
-			case PWildcard | PLit(_):
-		}
+		RustExt.RustPatternUtil.collectPatternBindings(pat, out);
 	}
 
 	public static function shadowBorrowedParams(names:Array<String>):Array<String> {
@@ -1019,6 +1009,17 @@ class RustPrinterExpr {
 					sig += " -> " + RustPrinterType.printType(retType);
 				}
 				sig + " " + printInlineBlock(body);
+			case REBorrowClosure(params, retType, body):
+				var pParts:Array<String> = [];
+				for (p in params) {
+					var prefix = p.isMutable ? "mut " : "";
+					pParts.push(prefix + p.name + ": " + RustPrinterType.printType(p.ty));
+				}
+				var sig = "|" + pParts.join(", ") + "|";
+				if (retType != null) {
+					sig += " -> " + RustPrinterType.printType(retType);
+				}
+				sig + " " + printInlineBlock(body);
 			case RETryOp(inner):
 				printExpr(inner, PSReceiver, POPostfix, null) + "?";
 			case RERcRefCellNew(inner):
@@ -1131,11 +1132,20 @@ class RustPrinterExpr {
 								switch (elem.kind) {
 									case EIdent(id) if (!isKnownCopyScalar(elem.ty)):
 										vStr = "vec![" + id + ".clone()]";
-									case _:
-										for (cand in usedLaterIds) {
-											vStr = StringTools.replace(vStr, ": " + cand + " }", ": " + cand + ".clone() }");
-											vStr = StringTools.replace(vStr, ": " + cand + ",", ": " + cand + ".clone(),");
+									case ERecordLit(rTyName, rFields):
+										var clonedFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+										for (rf in rFields) {
+											var rv = rf.value;
+											switch (rv.kind) {
+												case EIdent(id) if (usedLaterIds.indexOf(id) >= 0 && !isKnownCopyScalar(rv.ty)):
+													rv = CoreAst.mkExpr(EExt(REClone(rv)), rv.ty, rv.span);
+												case _:
+											}
+											clonedFields.push({name: rf.name, value: rv});
 										}
+										var clonedElem = CoreAst.mkExpr(ERecordLit(rTyName, clonedFields), elem.ty, elem.span);
+										vStr = printRootExpr(CoreAst.mkExpr(EExt(REVecMacro([clonedElem])), f.value.ty, f.value.span));
+									case _:
 								}
 							}
 						case _:
@@ -1662,7 +1672,7 @@ class RustPrinterExpr {
 				switch (ext) {
 					case RERef(_, _) | REDeref(_): POUnary;
 					case REClone(_) | RETryOp(_) | REBorrowCall(_, _): POPostfix;
-					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): POClosureOrBlock;
+					case REMoveClosure(_, _, _) | REBorrowClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): POClosureOrBlock;
 					case RERcRefCellNew(_) | REVecMacro(_) | RESliceLit(_) | REVecWithCapacity(_) | REFormatMacro(_, _) | REStructLit(_, _, _) | REPathCall(_, _) | REBoxNew(_) | REStaticMutexGet(_) | REStaticMutexSet(_, _): POAtomic;
 				};
 		};
@@ -1721,7 +1731,7 @@ class RustPrinterExpr {
 				true;
 			case EExt(ext):
 				switch (ext) {
-					case REMoveClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): true;
+					case REMoveClosure(_, _, _) | REBorrowClosure(_, _, _) | REMatchArm(_, _) | REIfExpr(_, _, _) | REUnsafe(_) | REStructEnumMatch(_, _) | REBlockUnit(_): true;
 					case _: false;
 				};
 			case _:

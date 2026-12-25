@@ -58,6 +58,7 @@ enum RustExprExt {
 	REDeref(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REClone(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REMoveClosure(params:Array<TParam<RustTyExt>>, retType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
+	REBorrowClosure(params:Array<TParam<RustTyExt>>, retType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
 	RETryOp(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	RERcRefCellNew(inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REBorrowCall(recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>, isMut:Bool);
@@ -75,4 +76,23 @@ enum RustExprExt {
 	REStaticMutexGet(name:String);
 	REStaticMutexSet(name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>);
 	REBlockUnit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>);
+}
+
+/**
+ * Shared pattern-binding helpers used by both Rust AST passes and printers.
+ */
+class RustPatternUtil {
+	public static function collectPatternBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+		switch (pat) {
+			case PBind(name, _):
+				if (name != "_" && out.indexOf(name) < 0) out.push(name);
+			case PEnum(_, _, args):
+				for (a in args) collectPatternBindings(a, out);
+			case PRecord(fields):
+				for (f in fields) collectPatternBindings(f.pattern, out);
+			case POr(patterns):
+				for (p in patterns) collectPatternBindings(p, out);
+			case PWildcard | PLit(_):
+		}
+	}
 }

@@ -170,6 +170,259 @@ class RustPlaceBorrow {
 		return PlaceBorrow.structRefPlaceRootLocal(host, e);
 	}
 
+	static function exprMentionsThis(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICThis): true;
+			case EMeta(_, inner) | ECast(inner, _, _) | EUnOp(_, _, inner) | EEnumIndex(inner) | EEnumParameter(inner, _, _, _) | EThrow(inner):
+				exprMentionsThis(inner);
+			case EReturn(inner):
+				inner != null && exprMentionsThis(inner);
+			case EVar(_, init):
+				init != null && exprMentionsThis(init);
+			case EField(base, _, false):
+				exprMentionsThis(base);
+			case EArray(arr, idx):
+				exprMentionsThis(arr) || exprMentionsThis(idx);
+			case EBinOp(_, l, r):
+				exprMentionsThis(l) || exprMentionsThis(r);
+			case ECall(fn, args):
+				var hit = exprMentionsThis(fn);
+				if (!hit) {
+					for (a in args) {
+						if (exprMentionsThis(a)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case ENew(_, _, args):
+				var hit = false;
+				for (a in args) {
+					if (exprMentionsThis(a)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EBlock(stmts):
+				var hit = false;
+				for (s in stmts) {
+					if (exprMentionsThis(s)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EIf(c, t, f):
+				exprMentionsThis(c) || exprMentionsThis(t) || (f != null && exprMentionsThis(f));
+			case ERangeFor(_, startExpr, endExpr, body):
+				exprMentionsThis(startExpr) || exprMentionsThis(endExpr) || exprMentionsThis(body);
+			case EWhile(cond, body, _):
+				exprMentionsThis(cond) || exprMentionsThis(body);
+			case ESwitch(subj, cases, def, _):
+				var hit = exprMentionsThis(subj) || (def != null && exprMentionsThis(def));
+				if (!hit) {
+					for (c in cases) {
+						for (v in c.values) {
+							if (exprMentionsThis(v)) {
+								hit = true;
+								break;
+							}
+						}
+						if (hit || exprMentionsThis(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case ETry(body, catches):
+				var hit = exprMentionsThis(body);
+				if (!hit) {
+					for (c in catches) {
+						if (exprMentionsThis(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case EFunction(fn):
+				fn.body != null && exprMentionsThis(fn.body);
+			case EArrayDecl(elems):
+				var hit = false;
+				for (el in elems) {
+					if (exprMentionsThis(el)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EObjectDecl(_, fields):
+				var hit = false;
+				for (f in fields) {
+					if (exprMentionsThis(f.expr)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EField(_, _, true) | EBreak | EContinue:
+				false;
+		};
+	}
+
+	static function exprIsThisRooted(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICThis): true;
+			case EMeta(_, inner) | ECast(inner, _, _): exprIsThisRooted(inner);
+			case EField(base, _, false): exprIsThisRooted(base);
+			case EArray(arr, _): exprIsThisRooted(arr);
+			case _: false;
+		};
+	}
+
+	static function exprMayMutateThis(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EMeta(_, inner) | ECast(inner, _, _):
+				exprMayMutateThis(inner);
+			case EBinOp(BOAssign, lhs, rhs):
+				exprIsThisRooted(lhs) || exprMayMutateThis(lhs) || exprMayMutateThis(rhs);
+			case EBinOp(op, lhs, rhs):
+				if (exprIsThisRooted(lhs)) {
+					switch (op) {
+						case BOAdd | BOSub | BOMul | BODiv | BOMod | BOAnd | BOOr | BOEq | BONotEq | BOLt | BOLtEq | BOGt | BOGtEq:
+						case _: return true;
+					}
+				}
+				exprMayMutateThis(lhs) || exprMayMutateThis(rhs);
+			case EUnOp(op, _, inner):
+				switch (op) {
+					case UOIncrement | UODecrement if (exprIsThisRooted(inner)): true;
+					case _: exprMayMutateThis(inner);
+				}
+			case ECall(fn, args):
+				if (exprMentionsThis(fn)) {
+					return true;
+				}
+				for (a in args) {
+					if (exprMentionsThis(a)) {
+						return true;
+					}
+				}
+				false;
+			case EBlock(stmts):
+				var hit = false;
+				for (s in stmts) {
+					if (exprMayMutateThis(s)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EIf(c, t, f):
+				exprMayMutateThis(c) || exprMayMutateThis(t) || (f != null && exprMayMutateThis(f));
+			case ESwitch(subj, cases, def, _):
+				var hit = exprMayMutateThis(subj) || (def != null && exprMayMutateThis(def));
+				if (!hit) {
+					for (c in cases) {
+						for (v in c.values) {
+							if (exprMayMutateThis(v)) {
+								hit = true;
+								break;
+							}
+						}
+						if (hit || exprMayMutateThis(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case ETry(body, catches):
+				var hit = exprMayMutateThis(body);
+				if (!hit) {
+					for (c in catches) {
+						if (exprMayMutateThis(c.body)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				hit;
+			case EWhile(cond, body, _):
+				exprMayMutateThis(cond) || exprMayMutateThis(body);
+			case ERangeFor(_, startExpr, endExpr, body):
+				exprMayMutateThis(startExpr) || exprMayMutateThis(endExpr) || exprMayMutateThis(body);
+			case EVar(_, init):
+				init != null && exprMayMutateThis(init);
+			case EReturn(inner):
+				inner != null && exprMayMutateThis(inner);
+			case EThrow(inner):
+				exprMayMutateThis(inner);
+			case EArray(arr, idx):
+				exprMayMutateThis(arr) || exprMayMutateThis(idx);
+			case EField(base, _, false):
+				exprMayMutateThis(base);
+			case ENew(_, _, args):
+				var hit = false;
+				for (a in args) {
+					if (exprMayMutateThis(a)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EArrayDecl(elems):
+				var hit = false;
+				for (el in elems) {
+					if (exprMayMutateThis(el)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EObjectDecl(_, fields):
+				var hit = false;
+				for (f in fields) {
+					if (exprMayMutateThis(f.expr)) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case EFunction(fn):
+				fn.body != null && exprMayMutateThis(fn.body);
+			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				exprMayMutateThis(inner);
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EField(_, _, true) | EBreak | EContinue:
+				false;
+		};
+	}
+
+	static function siblingMayMutateThis(
+		allArgs:Array<IrExpr>,
+		argIndex:Int,
+		paramOffset:Int,
+		mutablePositions:Null<Array<Int>>
+	):Bool {
+		for (j in 0...allArgs.length) {
+			if (j == argIndex) {
+				continue;
+			}
+			final sibling = allArgs[j];
+			final sibParamIndex = j + paramOffset;
+			if (mutablePositions != null && mutablePositions.indexOf(sibParamIndex) >= 0 && exprMentionsThis(sibling)) {
+				return true;
+			}
+			if (exprMayMutateThis(sibling)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function canBorrowStructRefPlaceArg(
 		host:PlaceBorrowHost,
 		arg:Null<IrExpr>,
@@ -188,6 +441,9 @@ class RustPlaceBorrow {
 		final root = PlaceBorrow.structRefPlaceRootLocal(host, arg);
 		if (root != null) {
 			return !PlaceBorrow.siblingMayMutateChainRoot(host, allArgs, argIndex, root.id, paramOffset, mutablePositions);
+		}
+		if (exprIsThisRooted(arg)) {
+			return !siblingMayMutateThis(allArgs, argIndex, paramOffset, mutablePositions);
 		}
 		return true;
 	}

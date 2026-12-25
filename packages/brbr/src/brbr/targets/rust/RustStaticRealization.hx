@@ -59,7 +59,7 @@ Target configuration and test harness must select the same mode; parallel tests 
 	 * - pure read-only with Sendable fields maps to `ImmutableLazy` (Send + Sync).
 	 * - mutable or non-Sendable host classes map to `ThreadAffine` (`Rc<RefCell<T>>`, !Send + !Sync).
 	 */
-	public static function classifyHostClass(pureReadOnly:Bool, allFieldsSendable:Bool, lazyBacked:Bool = true, directArray:Bool = false):StaticRealizationMode {
+	public static function classifyHostClass(pureReadOnly:Bool, allFieldsSendable:Bool):StaticRealizationMode {
 		if (!pureReadOnly || !allFieldsSendable) {
 			return ThreadAffine;
 		}

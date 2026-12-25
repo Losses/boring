@@ -83,6 +83,7 @@ class BrbrTests {
 		testValueTypeLoweredDestination();
 		testStreamDecoder();
 		testWu08RustClassificationAndMutInfer();
+		testRustPlaceBorrowThisMutationGuards();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -737,17 +738,12 @@ class BrbrTests {
 
 	static function testWu08RustClassificationAndMutInfer():Void {
 		// Positive: pureReadOnly && allFieldsSendable always maps to ImmutableLazy
-		// (even when lazyBacked=false or directArray=true, never falling back to ThreadSafeShared)
-		assert(RustStaticRealization.classifyHostClass(true, true, true, false) == ImmutableLazy, "classifyHostClass(true, true, true, false) == ImmutableLazy");
-		assert(RustStaticRealization.classifyHostClass(true, true, false, false) == ImmutableLazy, "classifyHostClass(true, true, false, false) == ImmutableLazy");
-		assert(RustStaticRealization.classifyHostClass(true, true, false, true) == ImmutableLazy, "classifyHostClass(true, true, false, true) == ImmutableLazy");
-		assert(RustStaticRealization.classifyHostClass(true, true) == ImmutableLazy, "classifyHostClass(true, true) default == ImmutableLazy");
+		assert(RustStaticRealization.classifyHostClass(true, true) == ImmutableLazy, "classifyHostClass(true, true) == ImmutableLazy");
 
 		// Negative: mutable or non-Sendable host classes always map to ThreadAffine
-		assert(RustStaticRealization.classifyHostClass(false, true, true, false) == ThreadAffine, "classifyHostClass(false, true, true, false) == ThreadAffine");
-		assert(RustStaticRealization.classifyHostClass(true, false, true, false) == ThreadAffine, "classifyHostClass(true, false, true, false) == ThreadAffine");
-		assert(RustStaticRealization.classifyHostClass(false, false, false, false) == ThreadAffine, "classifyHostClass(false, false, false, false) == ThreadAffine");
-		assert(RustStaticRealization.classifyHostClass(false, true, false, true) == ThreadAffine, "classifyHostClass(false, true, false, true) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(false, true) == ThreadAffine, "classifyHostClass(false, true) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(true, false) == ThreadAffine, "classifyHostClass(true, false) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(false, false) == ThreadAffine, "classifyHostClass(false, false) == ThreadAffine");
 
 		// Positive: mutating methods return true
 		assert(RustMutInferPass.isMutatingMethod("push"), "isMutatingMethod(push) == true");
@@ -762,5 +758,60 @@ class BrbrTests {
 		assert(!RustMutInferPass.isMutatingMethod("contains"), "isMutatingMethod(contains) == false");
 		assert(!RustMutInferPass.isMutatingMethod("size"), "isMutatingMethod(size) == false");
 		assert(!RustMutInferPass.isMutatingMethod("unknown_query"), "isMutatingMethod(unknown_query) == false");
+	}
+
+	static function testRustPlaceBorrowThisMutationGuards():Void {
+		var view = new IrView(mkFixtureProgram());
+		var sp = span(0, 1, 0, 1);
+		var itemTy = TClass("sample.Item", []);
+		var intTy = TInt(32);
+		var host:brbr.targets.rust.RustPlaceBorrow.PlaceBorrowHost = {
+			symtab: view.symtab,
+			substIds: [],
+			optionNarrowingCount: 0,
+			sharedClosureArrays: [],
+			sharedClosureScalars: [],
+			closureBoxedIds: [],
+			captureOwnedStringCopies: [],
+			f64AccumLocals: [],
+			thisBindingName: "self",
+			stripWrap: PolicyQueries.stripWrap,
+			isNullType: function(t) return switch (t) { case TNull(_): true; case _: false; },
+			isOwnedVecType: function(_) return false,
+			isTypeCopy: function(_) return false,
+			usesHandleIdentity: function(_) return false,
+			narrowedSubject: function(_) return null,
+			localName: function(v) return v.name,
+			targetMentions: function(_, _) return false,
+			receiverNeedsRcBorrow: function(_) return false,
+			isBorrowedExpression: function(_) return false,
+			readOnlyReceiverText: function(_) return "",
+			renderExpr: function(_) return "expr"
+		};
+
+		var thisExpr = mkExpr(EConst(ICThis), itemTy, 1);
+		var argField = mkExpr(EField(thisExpr, "data", false), itemTy, 1);
+		var mutThis = mkExpr(EBinOp(BOAssign, mkExpr(EField(thisExpr, "count", false), intTy, 1), mkExpr(EConst(ICInt(1)), intTy, 1)), intTy, 1);
+
+		// Baseline: pure read sibling allows borrowing this.data.
+		var pureSib = mkExpr(EConst(ICInt(7)), intTy, 1);
+		assert(
+			brbr.targets.rust.RustPlaceBorrow.canBorrowStructRefPlaceArg(host, argField, [argField, pureSib], 0, 0, null),
+			"canBorrowStructRefPlaceArg allows borrowing this.data with pure sibling"
+		);
+
+		// EMeta wrapping a mutation of this must return false.
+		var metaMutSib = mkExpr(EMeta({name: ":keep", params: []}, mutThis), intTy, 1);
+		assert(
+			!brbr.targets.rust.RustPlaceBorrow.canBorrowStructRefPlaceArg(host, argField, [argField, metaMutSib], 0, 0, null),
+			"canBorrowStructRefPlaceArg rejects EMeta-wrapped mutation of this"
+		);
+
+		// EBlock containing a mutation of this must return false.
+		var blockMutSib = mkExpr(EBlock([mkExpr(EConst(ICInt(0)), intTy, 1), mutThis]), intTy, 1);
+		assert(
+			!brbr.targets.rust.RustPlaceBorrow.canBorrowStructRefPlaceArg(host, argField, [argField, blockMutSib], 0, 0, null),
+			"canBorrowStructRefPlaceArg rejects EBlock containing mutation of this"
+		);
 	}
 }

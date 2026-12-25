@@ -539,7 +539,7 @@ class RustAutoClonePass {
 				for (cs in cases) {
 					var lc = cloneMap(live);
 					var binds:Array<String> = [];
-					brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(cs.pattern, binds);
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(cs.pattern, binds);
 					for (b in binds) lc.remove(b);
 					var rb = rewriteStmts(cs.body, nonCopy, lc, inLoop);
 					for (b in binds) lc.remove(b);
@@ -557,7 +557,7 @@ class RustAutoClonePass {
 				SSwitch(rSubj, rc, rDef, sp);
 			case SExt(RSLetElse(pat, init, eb)):
 				var binds:Array<String> = [];
-				brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(pat, binds);
+				brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(pat, binds);
 				for (b in binds) live.remove(b);
 				var le = cloneMap(live);
 				var rEb = rewriteStmts(eb, nonCopy, le, inLoop);
@@ -771,7 +771,7 @@ class RustAutoClonePass {
 						for (a in arms) {
 							var la = cloneMap(live);
 							var binds:Array<String> = [];
-							brbr.targets.rust.ast.RustPrinterExpr.collectPatternBindings(a.pat, binds);
+							brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
 							for (b in binds) la.remove(b);
 							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
 							var rg = a.guard == null ? null : rewriteExpr(a.guard, nonCopy, la, false, inLoop);
@@ -828,6 +828,25 @@ class RustAutoClonePass {
 							return CoreAst.mkExpr(EBlockExpr(preStmts, closureExpr), e.ty, e.span);
 						}
 						REMoveClosure(params, retTy, rBody);
+					case REBorrowClosure(params, retTy, body):
+						var innerNonCopy = cloneMap(nonCopy);
+						for (p in params) {
+							if (isCopyOrRefType(p.ty)) innerNonCopy.remove(p.name);
+							else innerNonCopy.set(p.name, true);
+						}
+						collectNonCopyLocals(body, innerNonCopy);
+						var innerLive = new Map<String, Bool>();
+						var rBody = rewriteStmts(body, innerNonCopy, innerLive, true);
+						var captured = new Map<String, Bool>();
+						for (st in rBody) markStmtReads(st, captured);
+						for (p in params) captured.remove(p.name);
+						var closureDeclared = new Map<String, Bool>();
+						collectDeclaredLocals(rBody, closureDeclared);
+						for (dn in closureDeclared.keys()) captured.remove(dn);
+						for (cap in captured.keys()) {
+							live.set(cap, true);
+						}
+						REBorrowClosure(params, retTy, rBody);
 					case other: other;
 				};
 				CoreAst.mkExpr(EExt(rExt), e.ty, e.span);
@@ -888,6 +907,7 @@ class RustAutoClonePass {
 					case REPathCall(p, args): REPathCall(p, [for (a in args) substSelfInExpr(a, target)]);
 					case REIfExpr(c, t, f): REIfExpr(substSelfInExpr(c, target), substSelfInExpr(t, target), substSelfInExpr(f, target));
 					case REMoveClosure(ps, rt, body): REMoveClosure(ps, rt, substSelfInStmts(body, target));
+					case REBorrowClosure(ps, rt, body): REBorrowClosure(ps, rt, substSelfInStmts(body, target));
 					case other: other;
 				};
 				EExt(re);
