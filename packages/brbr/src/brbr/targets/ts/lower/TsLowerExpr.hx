@@ -607,7 +607,7 @@ class TsLowerExpr {
 
 	/**
 	 * Lowers binary operations:
-	 * - `==` / `!=` -> `TEStrictEq` (`===` / `!==`).
+	 * - `==` / `!=` with `ICNull` -> `TERelNullEq` (`== null` / `!= null`); otherwise `TEStrictEq` (`===` / `!==`).
 	 * - Float32 arithmetic (`+`, `-`, `*`, `/`, `%`) -> wrapped in `TEMathFround`.
 	 * - Assignment ops (`=`, `+=`, ...) -> `EBlockExpr([SAssign(...)], lhs)`.
 	 */

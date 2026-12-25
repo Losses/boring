@@ -231,6 +231,23 @@ class TsPrinterTests {
 			"+(+x)",
 			"nested unary plus"
 		);
+
+		// TERelNullEq precedence parenthesization
+		assertEq(c,
+			TsPrinterExpr.printExpr(mkExpr(EExt(TERelNullEq(bin(TBBitAnd, ident("a"), ident("b")), false)))),
+			"(a & b) == null",
+			"TERelNullEq wraps bitwise and"
+		);
+		assertEq(c,
+			TsPrinterExpr.printExpr(mkExpr(EUnary(TUNot, mkExpr(EExt(TERelNullEq(ident("a"), false)))))),
+			"!(a == null)",
+			"unary not wraps TERelNullEq"
+		);
+		assertEq(c,
+			TsPrinterExpr.printExpr(mkExpr(EExt(TERelNullEq(mkExpr(EExt(TENullishCoalesce(ident("a"), ident("b")))), false)))),
+			"(a ?? b) == null",
+			"TERelNullEq wraps nullish coalescing"
+		);
 	}
 
 	static function testExprExt(c:TsTestCounts):Void {

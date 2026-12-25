@@ -104,6 +104,7 @@ class BrbrTsTests {
 		testSelfHostStrictCodegenRegressions();
 		testTsRuntimeImportsAndUniqueNanTemps();
 		testWaveBTsFixes();
+		testRewriteOrCaseBodyForTagRegressions();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -4631,6 +4632,173 @@ class BrbrTsTests {
 			assert(contains(ts, "Unit_Impl_.Zero"), "rewrites abstract static field access to _Impl_");
 			assert(contains(ts, "instanceof U"), "lowers Std.isOfType to instanceof");
 			assert(contains(ts, "get isEmpty(): boolean { return this.get_isEmpty(); }"), "emits getter-only property as TS getter");
+		}
+	}
+
+	static function testRewriteOrCaseBodyForTagRegressions():Void {
+		var sp = span(0, 1);
+		var shapeTy = TEnum("sample.Shape", []);
+		var intTy = TInt(32);
+		var vSubj = mkVar(980, "s", shapeTy, false);
+		var subjExpr = mkExpr(ELocal(vSubj), shapeTy, 1);
+		var vTA = mkVar(981, "tA", intTy, false);
+		var vTB = mkVar(982, "tB", intTy, false);
+		var vPA = mkVar(983, "pA", intTy, false);
+		var vPB = mkVar(984, "pB", intTy, false);
+
+		// 1. Multiple same-type fields via EVar(init) wrapped in EMeta / ECast:
+		//    Triple(x:String, a:Int, b:Int) indices 1 & 2 vs Pair(a:Int, b:Int) indices 0 & 1.
+		var metaTripleA = mkExpr(
+			EMeta({name: ":keep", params: []}, mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Triple", 1), intTy, 1)),
+			intTy,
+			1
+		);
+		var castTripleB = mkExpr(
+			ECast(mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Triple", 2), intTy, 1), intTy, bir.IrTypes.CastKind.CKTransparent),
+			intTy,
+			1
+		);
+		var pairA = mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1);
+		var pairB = mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 1), intTy, 1);
+
+		var block = mkExpr(EBlock([
+			mkExpr(EVar(vTA, metaTripleA), TVoid, 1),
+			mkExpr(EVar(vTB, castTripleB), TVoid, 1),
+			mkExpr(EVar(vPA, pairA), TVoid, 1),
+			mkExpr(EVar(vPB, pairB), TVoid, 1)
+		]), TVoid, 1);
+
+		var rewritten = brbr.targets.ts.lower.TsLowerControlAndDecl.rewriteOrCaseBodyForTag(block, "Triple");
+		switch (rewritten.kind) {
+			case EBlock(stmts):
+				assert(stmts.length == 4, "EVar(EEnumParameter) statements preserved");
+				switch (stmts[2].kind) {
+					case EVar(_, init):
+						assert(init != null, "pairA init non-null");
+						if (init != null) {
+							switch (init.kind) {
+								case EEnumParameter(_, _, ctor, idx):
+									assert(ctor == "Triple" && idx == 1, "Pair(0) maps to Triple(1), got " + ctor + "(" + idx + ")");
+								case _:
+									assert(false, "pairA init should remain EEnumParameter");
+							}
+						}
+					case _:
+						assert(false, "stmts[2] should be EVar");
+				}
+				switch (stmts[3].kind) {
+					case EVar(_, init):
+						assert(init != null, "pairB init non-null");
+						if (init != null) {
+							switch (init.kind) {
+								case EEnumParameter(_, _, ctor, idx):
+									assert(ctor == "Triple" && idx == 2, "Pair(1) maps to Triple(2), got " + ctor + "(" + idx + ")");
+								case _:
+									assert(false, "pairB init should remain EEnumParameter");
+							}
+						}
+					case _:
+						assert(false, "stmts[3] should be EVar");
+				}
+			case _:
+				assert(false, "rewritten ordinal block should remain EBlock");
+		}
+
+		// 2. Nested switch on same enum type with different scrutinee ID must stay isolated.
+		var vInner = mkVar(985, "innerS", shapeTy, false);
+		var innerSubj = mkExpr(ELocal(vInner), shapeTy, 1);
+		var nestedPair = mkExpr(EEnumParameter(innerSubj, "sample.Shape", "Pair", 0), intTy, 1);
+		var outerWithNested = mkExpr(EBlock([
+			mkExpr(EVar(vTA, mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Triple", 1), intTy, 1)), TVoid, 1),
+			mkExpr(ESwitch(innerSubj, [{values: [], body: nestedPair, span: sp}], null, true), intTy, 1)
+		]), intTy, 1);
+		var rewrittenNested = brbr.targets.ts.lower.TsLowerControlAndDecl.rewriteOrCaseBodyForTag(outerWithNested, "Triple");
+		switch (rewrittenNested.kind) {
+			case EBlock(stmts):
+				switch (stmts[1].kind) {
+					case ESwitch(_, cases, _, _):
+						switch (cases[0].body.kind) {
+							case EEnumParameter(_, _, ctor, idx):
+								assert(ctor == "Pair" && idx == 0, "nested switch scrutinee isolated: got " + ctor + "(" + idx + ")");
+							case _:
+								assert(false, "nested switch body should remain EEnumParameter");
+						}
+					case _:
+						assert(false, "stmts[1] should be ESwitch");
+				}
+			case _:
+				assert(false, "rewritten nested block should remain EBlock");
+		}
+
+		// 3. ERangeFor, ETry (body + catch body), and EFunction (fn.body) recurse cleanly.
+		var vIter = mkVar(986, "i", intTy, false);
+		var vErr = mkVar(987, "e", TClass("haxe.Exception", []), false);
+		var deepBlock = mkExpr(EBlock([
+			mkExpr(EVar(vTA, mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Triple", 1), intTy, 1)), TVoid, 1),
+			mkExpr(ERangeFor(
+				vIter,
+				mkExpr(EConst(ICInt(0)), intTy, 1),
+				mkExpr(EConst(ICInt(3)), intTy, 1),
+				mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1)
+			), TVoid, 1),
+			mkExpr(ETry(
+				mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1),
+				[{local: vErr, body: mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1), span: sp}]
+			), intTy, 1),
+			mkExpr(EFunction({
+				args: [],
+				retTy: intTy,
+				body: mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1),
+				span: sp
+			}), TFn([], intTy), 1)
+		]), TVoid, 1);
+		var rewrittenDeep = brbr.targets.ts.lower.TsLowerControlAndDecl.rewriteOrCaseBodyForTag(deepBlock, "Triple");
+		switch (rewrittenDeep.kind) {
+			case EBlock(stmts):
+				switch (stmts[1].kind) {
+					case ERangeFor(_, _, _, body):
+						switch (body.kind) {
+							case EEnumParameter(_, _, ctor, idx):
+								assert(ctor == "Triple" && idx == 1, "ERangeFor body rewritten to Triple(1)");
+							case _:
+								assert(false, "ERangeFor body should remain EEnumParameter");
+						}
+					case _:
+						assert(false, "stmts[1] should be ERangeFor");
+				}
+				switch (stmts[2].kind) {
+					case ETry(body, catches):
+						switch (body.kind) {
+							case EEnumParameter(_, _, ctor, idx):
+								assert(ctor == "Triple" && idx == 1, "ETry body rewritten to Triple(1)");
+							case _:
+								assert(false, "ETry body should remain EEnumParameter");
+						}
+						switch (catches[0].body.kind) {
+							case EEnumParameter(_, _, ctor, idx):
+								assert(ctor == "Triple" && idx == 1, "ETry catch body rewritten to Triple(1)");
+							case _:
+								assert(false, "ETry catch body should remain EEnumParameter");
+						}
+					case _:
+						assert(false, "stmts[2] should be ETry");
+				}
+				switch (stmts[3].kind) {
+					case EFunction(fn):
+						assert(fn.body != null, "EFunction body non-null");
+						if (fn.body != null) {
+							switch (fn.body.kind) {
+								case EEnumParameter(_, _, ctor, idx):
+									assert(ctor == "Triple" && idx == 1, "EFunction body rewritten to Triple(1)");
+								case _:
+									assert(false, "EFunction body should remain EEnumParameter");
+							}
+						}
+					case _:
+						assert(false, "stmts[3] should be EFunction");
+				}
+			case _:
+				assert(false, "rewritten deep block should remain EBlock");
 		}
 	}
 }

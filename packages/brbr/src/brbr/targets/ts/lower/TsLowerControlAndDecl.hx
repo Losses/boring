@@ -2694,30 +2694,70 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static function enumParamTargetId(target:IrExpr):Int {
+		var cur = target;
+		var depth = 0;
+		while (depth < 16) {
+			switch (cur.kind) {
+				case ELocal(v):
+					return v.id;
+				case EMeta(_, inner) | ECast(inner, _, _):
+					cur = inner;
+				case _:
+					return -1;
+			}
+			depth = depth + 1;
+		}
+		return -1;
+	}
+
 	public static function rewriteOrCaseBodyForTag(
 		expr:IrExpr,
 		activeTag:String,
-		?preferredParams:Array<{enumFullName:String, paramIndex:Int, tyKey:String}>
+		?preferredParams:Array<{targetId:Int, enumFullName:String, paramIndex:Int, tyKey:String, ordinal:Int}>,
+		?seenOtherOrdinals:Array<{targetId:Int, enumFullName:String, ctorName:String, tyKey:String, paramIndex:Int, ordinal:Int}>
 	):IrExpr {
 		var newKind:IrExprKind = switch (expr.kind) {
 			case EBlock(stmts):
-				var localPreferred:Array<{enumFullName:String, paramIndex:Int, tyKey:String}> = preferredParams != null ? preferredParams.copy() : [];
+				var localPreferred:Array<{targetId:Int, enumFullName:String, paramIndex:Int, tyKey:String, ordinal:Int}> =
+					preferredParams != null ? preferredParams.copy() : [];
+				var localSeenOther:Array<{targetId:Int, enumFullName:String, ctorName:String, tyKey:String, paramIndex:Int, ordinal:Int}> =
+					seenOtherOrdinals != null ? seenOtherOrdinals.copy() : [];
 				var pi = 0;
 				while (pi < stmts.length) {
-					switch (stmts[pi].kind) {
-						case EEnumParameter(_, enumFullName, ctorName, paramIndex) if (ctorName == activeTag):
-							var tk = irTypeShapeKey(stmts[pi].ty);
-							var exists = false;
-							for (pp in localPreferred) {
-								if (pp.enumFullName == enumFullName && pp.tyKey == tk) {
-									exists = true;
-									break;
+					var cand:Null<IrExpr> = switch (stmts[pi].kind) {
+						case EVar(_, init): init;
+						case _: stmts[pi];
+					};
+					while (cand != null) {
+						switch (cand.kind) {
+							case EMeta(_, inner) | ECast(inner, _, _):
+								cand = inner;
+							case _:
+								break;
+						}
+					}
+					if (cand != null) {
+						switch (cand.kind) {
+							case EEnumParameter(target, enumFullName, ctorName, paramIndex) if (ctorName == activeTag):
+								var tId = enumParamTargetId(target);
+								var tk = irTypeShapeKey(cand.ty);
+								var exists = false;
+								var ord = 0;
+								for (pp in localPreferred) {
+									if (pp.targetId == tId && pp.enumFullName == enumFullName && pp.tyKey == tk) {
+										if (pp.paramIndex == paramIndex) {
+											exists = true;
+											break;
+										}
+										ord = ord + 1;
+									}
 								}
-							}
-							if (!exists) {
-								localPreferred.push({enumFullName: enumFullName, paramIndex: paramIndex, tyKey: tk});
-							}
-						case _:
+								if (!exists) {
+									localPreferred.push({targetId: tId, enumFullName: enumFullName, paramIndex: paramIndex, tyKey: tk, ordinal: ord});
+								}
+							case _:
+						}
 					}
 					pi = pi + 1;
 				}
@@ -2730,26 +2770,169 @@ class TsLowerControlAndDecl {
 						case _: false;
 					};
 					if (!isDeadEnumParam || i == stmts.length - 1) {
-						out.push(rewriteOrCaseBodyForTag(s, activeTag, localPreferred));
+						out.push(rewriteOrCaseBodyForTag(s, activeTag, localPreferred, localSeenOther));
 					}
 					i = i + 1;
 				}
 				EBlock(out);
 			case EVar(v, init):
-				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag, preferredParams));
+				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag, preferredParams, seenOtherOrdinals));
+			case EMeta(m, inner):
+				EMeta(m, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+			case ECast(inner, t, isSafe):
+				ECast(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals), t, isSafe);
+			case EReturn(inner):
+				EReturn(inner == null ? null : rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+			case EThrow(inner):
+				EThrow(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+			case ECall(fn, args):
+				ECall(
+					rewriteOrCaseBodyForTag(fn, activeTag, preferredParams, seenOtherOrdinals),
+					args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals))
+				);
+			case EIf(cond, thenBranch, elseBranch):
+				EIf(
+					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(thenBranch, activeTag, preferredParams, seenOtherOrdinals),
+					elseBranch == null ? null : rewriteOrCaseBodyForTag(elseBranch, activeTag, preferredParams, seenOtherOrdinals)
+				);
+			case EBinOp(op, lhs, rhs):
+				EBinOp(
+					op,
+					rewriteOrCaseBodyForTag(lhs, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(rhs, activeTag, preferredParams, seenOtherOrdinals)
+				);
+			case EUnOp(op, postFix, inner):
+				EUnOp(op, postFix, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+			case ESwitch(subj, cases, def, isExhaustive):
+				var nextSubj = rewriteOrCaseBodyForTag(subj, activeTag, preferredParams, seenOtherOrdinals);
+				var nextCases:Array<IrSwitchCase> = [];
+				for (c in cases) {
+					nextCases.push({
+						values: c.values.map(v -> rewriteOrCaseBodyForTag(v, activeTag, preferredParams, seenOtherOrdinals)),
+						body: rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals),
+						span: c.span
+					});
+				}
+				var nextDef = def == null ? null : rewriteOrCaseBodyForTag(def, activeTag, preferredParams, seenOtherOrdinals);
+				ESwitch(nextSubj, nextCases, nextDef, isExhaustive);
+			case EField(target, fieldName, isStatic):
+				EField(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals), fieldName, isStatic);
+			case EArray(arr, idx):
+				EArray(
+					rewriteOrCaseBodyForTag(arr, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(idx, activeTag, preferredParams, seenOtherOrdinals)
+				);
+			case EArrayDecl(elems):
+				EArrayDecl(elems.map(el -> rewriteOrCaseBodyForTag(el, activeTag, preferredParams, seenOtherOrdinals)));
+			case EObjectDecl(objTy, fields):
+				EObjectDecl(objTy, fields.map(f -> {
+					name: f.name,
+					expr: rewriteOrCaseBodyForTag(f.expr, activeTag, preferredParams, seenOtherOrdinals),
+					span: f.span
+				}));
+			case ENew(fullName, tyArgs, args):
+				ENew(fullName, tyArgs, args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals)));
+			case EWhile(cond, body, normalWhile):
+				EWhile(
+					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals),
+					normalWhile
+				);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				ERangeFor(
+					iterVar,
+					rewriteOrCaseBodyForTag(startExpr, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(endExpr, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals)
+				);
+			case ETry(body, catches):
+				var nextCatches:Array<IrCatch> = [];
+				for (c in catches) {
+					nextCatches.push({
+						local: c.local,
+						body: rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals),
+						span: c.span
+					});
+				}
+				ETry(
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals),
+					nextCatches
+				);
+			case EFunction(fn):
+				EFunction({
+					args: fn.args,
+					retTy: fn.retTy,
+					body: fn.body == null ? null : rewriteOrCaseBodyForTag(fn.body, activeTag, preferredParams, seenOtherOrdinals),
+					span: fn.span,
+					resultEscape: fn.resultEscape,
+					flowFrame: fn.flowFrame,
+					deferStack: fn.deferStack
+				});
+			case EEnumIndex(target):
+				EEnumIndex(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals));
 			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				if (ctorName != "" && ctorName != activeTag) {
+					var tId = enumParamTargetId(target);
 					var targetParamIdx = paramIndex;
 					if (preferredParams != null) {
 						var tk = irTypeShapeKey(expr.ty);
+						var ord = -1;
+						if (seenOtherOrdinals != null) {
+							for (so in seenOtherOrdinals) {
+								if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk && so.paramIndex == paramIndex) {
+									ord = so.ordinal;
+									break;
+								}
+							}
+							if (ord < 0) {
+								var nextOrd = 0;
+								for (so in seenOtherOrdinals) {
+									if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk) {
+										nextOrd = nextOrd + 1;
+									}
+								}
+								ord = nextOrd;
+								seenOtherOrdinals.push({
+									targetId: tId,
+									enumFullName: enumFullName,
+									ctorName: ctorName,
+									tyKey: tk,
+									paramIndex: paramIndex,
+									ordinal: ord
+								});
+							}
+						} else {
+							ord = 0;
+						}
+						var matched = false;
 						for (pp in preferredParams) {
-							if (pp.enumFullName == enumFullName && pp.tyKey == tk) {
+							if (pp.targetId == tId && pp.enumFullName == enumFullName && pp.tyKey == tk && pp.ordinal == ord) {
 								targetParamIdx = pp.paramIndex;
+								matched = true;
+								break;
+							}
+						}
+						if (!matched) {
+							// Keep original paramIndex if this target/enum has no preferred mapping for this ordinal.
+							targetParamIdx = paramIndex;
+						}
+					}
+					var hasTargetMatch = false;
+					if (preferredParams != null) {
+						for (pp in preferredParams) {
+							if (pp.targetId == tId && pp.enumFullName == enumFullName) {
+								hasTargetMatch = true;
 								break;
 							}
 						}
 					}
-					EEnumParameter(target, enumFullName, activeTag, targetParamIdx);
+					if (preferredParams != null && preferredParams.length > 0 && !hasTargetMatch) {
+						// Belongs to a different nested switch scrutinee; leave untouched.
+						expr.kind;
+					} else {
+						EEnumParameter(target, enumFullName, activeTag, targetParamIdx);
+					}
 				} else {
 					expr.kind;
 				}
