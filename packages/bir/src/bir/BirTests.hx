@@ -22,9 +22,12 @@ import bir.IrAst.IrUnOp;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrDataKind;
 import bir.IrModule.IrDataTable;
+import bir.IrModule.IrDataTableUtil;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
+import haxe.crypto.Sha256;
+import haxe.io.Bytes;
 import bir.IrQueries;
 import bir.IrTypes.BirResult;
 import bir.IrTypes.CapFlags;
@@ -67,6 +70,7 @@ class BirTests {
 		testUnsigned32BitIntRoundTrip();
 		testOptionalVarMetadataRoundTrip();
 		testWu02BeepMetadataRoundTrip();
+		testWu03DataTableChunkingAndDigest();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1002,6 +1006,231 @@ class BirTests {
 		// Negative: unknown ownership string rejected by decoder
 		var badOwnEnc = StringTools.replace(encoded, "\"ownership\":\"owned\"", "\"ownership\":\"invalid_mode\"");
 		assertTrue(isErr(BirCodec.decodeProgram(badOwnEnc)), "decoder rejects unknown ownership");
+	}
+
+	static function testWu03DataTableChunkingAndDigest():Void {
+		// Positive 1: Legacy IrDataTable without optional WU-03 fields remains backward-compatible
+		var legacyDt:IrDataTable = {
+			name: "LegacyTable",
+			kind: DKInts,
+			intValues: [1, 2, 3, 4],
+			stringValues: [],
+			floatValues: [],
+			byteValues: [],
+			declOrder: 0
+		};
+		var legacyProg:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.DataLegacy", fileIdx: 0, filePath: "beep/DataLegacy.bp", imports: [], decls: [], dataTables: [legacyDt], span: sp(1)}],
+			mainModule: null,
+			mainType: null
+		};
+		assertTrue(!isErr(BirVerify.verifyProgram(legacyProg)), "WU-03 legacy IrDataTable verifies");
+		switch (BirCodec.decodeProgram(BirCodec.encodeProgram(legacyProg))) {
+			case Err(msg):
+				assertTrue(false, "WU-03 legacy decode failed: " + msg);
+			case Ok(dec):
+				assertTrue(!isErr(BirVerify.verifyProgram(dec)), "WU-03 decoded legacy IrDataTable verifies");
+				assertEqInt(dec.modules[0].dataTables[0].intValues.length, 4, "WU-03 legacy intValues preserved");
+				assertTrue(dec.modules[0].dataTables[0].tableId == null, "WU-03 legacy tableId stays null");
+		}
+
+		// Positive 2: 128 KiB synthetic table with chunkSize = 16384 yields 8 exact chunks + matching SHA-256 prefix16
+		var totalBytes = 131072;
+		var chunkSize = 16384;
+		var rawValues:Array<Int> = [];
+		var rawBytes = Bytes.alloc(totalBytes);
+		var bi = 0;
+		while (bi < totalBytes) {
+			var v = (bi * 31 + 17) & 0xFF;
+			rawValues.push(v);
+			rawBytes.set(bi, v);
+			bi = bi + 1;
+		}
+		var fullHash = Sha256.make(rawBytes);
+		var expectedPrefix = Bytes.alloc(16);
+		expectedPrefix.blit(0, fullHash, 0, 16);
+
+		var bigDt:IrDataTable = {
+			name: "GraphemeSynth128K",
+			kind: DKBytes,
+			intValues: [],
+			stringValues: [],
+			floatValues: [],
+			byteValues: rawValues,
+			declOrder: 0,
+			tableId: 7,
+			chunkSize: chunkSize,
+			isExported: true,
+			sha256Prefix16: expectedPrefix
+		};
+		var privateDt:IrDataTable = {
+			name: "InternalScratch",
+			kind: DKInts,
+			intValues: [10, 20, 30],
+			stringValues: [],
+			floatValues: [],
+			byteValues: [],
+			declOrder: 1,
+			tableId: 8,
+			isExported: false
+		};
+
+		assertEqInt(IrDataTableUtil.chunkCount(bigDt), 8, "WU-03 128 KiB / 16384 = 8 chunks");
+		var rebuilt:Array<Int> = [];
+		var seenChunks = 0;
+		IrDataTableUtil.forEachByteChunk(bigDt, function(idx:Int, chunk:Array<Int>):Void {
+			assertEqInt(idx, seenChunks, "WU-03 chunk index monotonic");
+			assertEqInt(chunk.length, chunkSize, "WU-03 chunk size exact 16384");
+			var ci = 0;
+			while (ci < chunk.length) {
+				rebuilt.push(chunk[ci]);
+				ci = ci + 1;
+			}
+			seenChunks = seenChunks + 1;
+		});
+		assertEqInt(seenChunks, 8, "WU-03 iterated 8 chunks");
+		assertEqInt(rebuilt.length, totalBytes, "WU-03 rebuilt byte length == 131072");
+		var mismatch = false;
+		var ri = 0;
+		while (ri < totalBytes) {
+			if (rebuilt[ri] != rawValues[ri]) {
+				mismatch = true;
+				break;
+			}
+			ri = ri + 1;
+		}
+		assertTrue(!mismatch, "WU-03 chunk concatenation matches input byte-for-byte");
+		assertTrue(IrDataTableUtil.bytesEqual(IrDataTableUtil.computeSha256Prefix16(bigDt), expectedPrefix), "WU-03 computeSha256Prefix16 matches Sha256.make");
+
+		var exported = IrDataTableUtil.exportedTableDigests([bigDt, privateDt]);
+		assertEqInt(exported.length, 1, "WU-03 exportedTableDigests only includes exported tables");
+		assertEqStr(exported[0].name, "GraphemeSynth128K", "WU-03 exported table name matches");
+		assertTrue(IrDataTableUtil.bytesEqual(exported[0].sha256Prefix16, expectedPrefix), "WU-03 exported digest matches prefix16");
+
+		var chunkProg:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "beep.DataBig", fileIdx: 0, filePath: "beep/DataBig.bp", imports: [], decls: [], dataTables: [bigDt, privateDt], span: sp(1)}],
+			mainModule: null,
+			mainType: null
+		};
+		assertTrue(!isErr(BirVerify.verifyProgram(chunkProg)), "WU-03 valid chunked program verifies");
+
+		var encoded = BirCodec.encodeProgram(chunkProg);
+		assertTrue(encoded.indexOf("\"tableId\":7") >= 0, "WU-03 encoded tableId");
+		assertTrue(encoded.indexOf("\"chunkSize\":16384") >= 0, "WU-03 encoded chunkSize");
+		assertTrue(encoded.indexOf("\"isExported\":true") >= 0, "WU-03 encoded isExported");
+		assertTrue(encoded.indexOf("\"sha256Prefix16\":\"" + IrDataTableUtil.bytesToHex(expectedPrefix) + "\"") >= 0, "WU-03 encoded sha256Prefix16 hex");
+		switch (BirCodec.decodeProgram(encoded)) {
+			case Err(msg):
+				assertTrue(false, "WU-03 chunked decode failed: " + msg);
+			case Ok(dec):
+				assertTrue(!isErr(BirVerify.verifyProgram(dec)), "WU-03 decoded chunked program verifies");
+				var d0 = dec.modules[0].dataTables[0];
+				assertTrue(d0.tableId == 7, "WU-03 decoded tableId == 7");
+				assertTrue(d0.chunkSize == 16384, "WU-03 decoded chunkSize == 16384");
+				assertTrue(d0.isExported == true, "WU-03 decoded isExported == true");
+				assertTrue(d0.sha256Prefix16 != null && IrDataTableUtil.bytesEqual(d0.sha256Prefix16, expectedPrefix), "WU-03 decoded sha256Prefix16 matches");
+		}
+
+		// Negative 1: chunkSize == 0 rejected
+		var badCs0:IrDataTable = {name: "BadCs0", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2], declOrder: 0, chunkSize: 0};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badCs0], span: sp(1)})), "WU-03 rejects chunkSize == 0");
+
+		// Negative 2: chunkSize < 0 rejected
+		var badCsNeg:IrDataTable = {name: "BadCsNeg", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2], declOrder: 0, chunkSize: -16};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badCsNeg], span: sp(1)})), "WU-03 rejects chunkSize < 0");
+
+		// Negative 3: truncated sha256Prefix16 rejected
+		var shortHash = Bytes.alloc(8);
+		shortHash.blit(0, expectedPrefix, 0, 8);
+		var badShort:IrDataTable = {name: "BadShort", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2], declOrder: 0, sha256Prefix16: shortHash};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badShort], span: sp(1)})), "WU-03 rejects truncated sha256Prefix16");
+
+		// Negative 4: mismatched sha256Prefix16 on exported table rejected
+		var wrongHash = Bytes.alloc(16);
+		wrongHash.blit(0, expectedPrefix, 0, 16);
+		wrongHash.set(0, wrongHash.get(0) ^ 0xFF);
+		var badDigest:IrDataTable = {name: "BadDigest", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 3], declOrder: 0, isExported: true, sha256Prefix16: wrongHash};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badDigest], span: sp(1)})), "WU-03 rejects mismatched exported sha256Prefix16");
+
+		// Negative 5: duplicate tableId rejected
+		var dupA:IrDataTable = {name: "DupA", kind: DKInts, intValues: [1], stringValues: [], floatValues: [], byteValues: [], declOrder: 0, tableId: 42};
+		var dupB:IrDataTable = {name: "DupB", kind: DKInts, intValues: [2], stringValues: [], floatValues: [], byteValues: [], declOrder: 1, tableId: 42};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [dupA, dupB], span: sp(1)})), "WU-03 rejects duplicate tableId");
+
+		// Negative 6: negative tableId rejected
+		var negTid:IrDataTable = {name: "NegTid", kind: DKInts, intValues: [1], stringValues: [], floatValues: [], byteValues: [], declOrder: 0, tableId: -1};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [negTid], span: sp(1)})), "WU-03 rejects negative tableId");
+
+		// Negative 7: invalid hex in sha256Prefix16 rejected by decoder
+		var badHexEnc = StringTools.replace(encoded, IrDataTableUtil.bytesToHex(expectedPrefix), "abc");
+		assertTrue(isErr(BirCodec.decodeProgram(badHexEnc)), "WU-03 decoder rejects odd-length sha256Prefix16 hex");
+
+		// Edge 1: Empty byte table
+		var emptyDt:IrDataTable = {name: "EmptyBytes", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [], declOrder: 0, chunkSize: 16};
+		assertEqInt(IrDataTableUtil.chunkCount(emptyDt), 0, "WU-03 empty table chunkCount == 0");
+		assertEqInt(IrDataTableUtil.getByteChunk(emptyDt, 0).length, 0, "WU-03 empty table getByteChunk(0) empty");
+		assertEqInt(IrDataTableUtil.payloadBytes(emptyDt).length, 0, "WU-03 empty table payloadBytes length == 0");
+
+		// Edge 2: Less than 1 chunk, non-divisible remainder chunk, and out-of-bounds chunkIndex
+		var smallDt:IrDataTable = {name: "SmallBytes", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 3], declOrder: 0, chunkSize: 8};
+		assertEqInt(IrDataTableUtil.chunkCount(smallDt), 1, "WU-03 sub-chunk table chunkCount == 1");
+		assertEqInt(IrDataTableUtil.getByteChunk(smallDt, 0).length, 3, "WU-03 sub-chunk table chunk 0 length == 3");
+		assertEqInt(IrDataTableUtil.getByteChunk(smallDt, -1).length, 0, "WU-03 sub-chunk table chunk -1 empty");
+		assertEqInt(IrDataTableUtil.getByteChunk(smallDt, 1).length, 0, "WU-03 sub-chunk table chunk >= chunkCount empty");
+
+		var remDt:IrDataTable = {name: "RemBytes", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [10, 20, 30, 40, 50], declOrder: 0, chunkSize: 2};
+		assertEqInt(IrDataTableUtil.chunkCount(remDt), 3, "WU-03 5 bytes / 2 = 3 chunks");
+		assertEqInt(IrDataTableUtil.getByteChunk(remDt, 2).length, 1, "WU-03 remainder chunk length == 1");
+		assertEqInt(IrDataTableUtil.getByteChunk(remDt, 2)[0], 50, "WU-03 remainder chunk byte == 50");
+		assertEqInt(IrDataTableUtil.getByteChunk(remDt, -1).length, 0, "WU-03 remainder table chunk -1 empty");
+		assertEqInt(IrDataTableUtil.getByteChunk(remDt, 3).length, 0, "WU-03 remainder table chunk >= chunkCount empty");
+
+		// Edge 3: forEachByteChunk on DKInts invokes callback 0 times
+		var nonByteCalls = 0;
+		IrDataTableUtil.forEachByteChunk(privateDt, function(_idx:Int, _chunk:Array<Int>):Void {
+			nonByteCalls = nonByteCalls + 1;
+		});
+		assertEqInt(nonByteCalls, 0, "WU-03 forEachByteChunk on DKInts calls fn 0 times");
+
+		// Negative 8: mismatched sha256Prefix16 on non-exported tables (isExported: false and null) rejected
+		var badDigestFalse:IrDataTable = {name: "BadDigestFalse", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 3], declOrder: 0, isExported: false, sha256Prefix16: wrongHash};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badDigestFalse], span: sp(1)})), "WU-03 rejects mismatched sha256Prefix16 with isExported=false");
+		var badDigestNull:IrDataTable = {name: "BadDigestNull", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 3], declOrder: 0, sha256Prefix16: wrongHash};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badDigestNull], span: sp(1)})), "WU-03 rejects mismatched sha256Prefix16 with isExported=null");
+
+		// Negative 9: oversized (> 16 bytes) sha256Prefix16 rejected
+		var longHash = Bytes.alloc(17);
+		longHash.blit(0, expectedPrefix, 0, 16);
+		longHash.set(16, 0xAB);
+		var badLong:IrDataTable = {name: "BadLong", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2], declOrder: 0, sha256Prefix16: longHash};
+		assertTrue(isErr(BirVerify.verifyModule({name: "m", fileIdx: 0, filePath: "m.bp", imports: [], decls: [], dataTables: [badLong], span: sp(1)})), "WU-03 rejects oversized (> 16 bytes) sha256Prefix16");
+
+		// Positive 3: same tableId across different modules verifies
+		var modDtA:IrDataTable = {name: "ModATable", kind: DKInts, intValues: [1], stringValues: [], floatValues: [], byteValues: [], declOrder: 0, tableId: 99};
+		var modDtB:IrDataTable = {name: "ModBTable", kind: DKInts, intValues: [2], stringValues: [], floatValues: [], byteValues: [], declOrder: 0, tableId: 99};
+		var crossModProg:IrProgram = {
+			formatVersion: 1,
+			modules: [
+				{name: "beep.ModA", fileIdx: 0, filePath: "beep/ModA.bp", imports: [], decls: [], dataTables: [modDtA], span: sp(1)},
+				{name: "beep.ModB", fileIdx: 1, filePath: "beep/ModB.bp", imports: [], decls: [], dataTables: [modDtB], span: sp(1)}
+			],
+			mainModule: null,
+			mainType: null
+		};
+		assertTrue(!isErr(BirVerify.verifyProgram(crossModProg)), "WU-03 allows same tableId across different modules");
+
+		// Positive/Negative: hexToBytes uppercase A-F accepted, invalid chars rejected
+		switch (IrDataTableUtil.hexToBytes("0A1B2C3D4E5F")) {
+			case Ok(hb):
+				assertEqInt(hb.length, 6, "WU-03 hexToBytes uppercase length == 6");
+				assertEqInt(hb.get(0), 0x0A, "WU-03 hexToBytes uppercase byte 0 == 0x0A");
+				assertEqInt(hb.get(5), 0x5F, "WU-03 hexToBytes uppercase byte 5 == 0x5F");
+			case Err(msg):
+				assertTrue(false, "WU-03 hexToBytes uppercase failed: " + msg);
+		}
+		assertTrue(isErr(IrDataTableUtil.hexToBytes("zz")), "WU-03 hexToBytes rejects invalid hex chars 'zz'");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

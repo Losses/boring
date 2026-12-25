@@ -26,6 +26,7 @@ import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrModule.IrDataKind;
 import bir.IrModule.IrDataTable;
+import bir.IrModule.IrDataTableUtil;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrTypes.BirResult;
@@ -1022,10 +1023,25 @@ class BirCodec {
 			case DKFloats: "floats";
 			case DKBytes: "bytes";
 		};
-		return a.addObj(
-			["name", "kind", "intValues", "stringValues", "floatValues", "byteValues", "declOrder"],
-			[a.addStr(dt.name), a.addStr(kindStr), intArray(a, dt.intValues), strArray(a, dt.stringValues), strArray(a, dt.floatValues), intArray(a, dt.byteValues), a.addInt(dt.declOrder)]
-		);
+		var keys:Array<String> = ["name", "kind", "intValues", "stringValues", "floatValues", "byteValues", "declOrder"];
+		var vals:Array<Int> = [a.addStr(dt.name), a.addStr(kindStr), intArray(a, dt.intValues), strArray(a, dt.stringValues), strArray(a, dt.floatValues), intArray(a, dt.byteValues), a.addInt(dt.declOrder)];
+		if (dt.tableId != null) {
+			keys.push("tableId");
+			vals.push(a.addInt(dt.tableId));
+		}
+		if (dt.chunkSize != null) {
+			keys.push("chunkSize");
+			vals.push(a.addInt(dt.chunkSize));
+		}
+		if (dt.isExported != null) {
+			keys.push("isExported");
+			vals.push(a.addBool(dt.isExported));
+		}
+		if (dt.sha256Prefix16 != null) {
+			keys.push("sha256Prefix16");
+			vals.push(a.addStr(IrDataTableUtil.bytesToHex(dt.sha256Prefix16)));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function binOpToString(op:IrBinOp):String {
@@ -2189,7 +2205,11 @@ class BirCodec {
 		var floatValues = switch (reqStrArray(a, o, "floatValues")) { case Err(m): return Err(m); case Ok(x): x; };
 		var byteValues = switch (reqIntArray(a, o, "byteValues")) { case Err(m): return Err(m); case Ok(x): x; };
 		var declOrder = switch (reqInt(a, o, "declOrder")) { case Err(m): return Err(m); case Ok(x): x; };
-		return Ok({
+		var tableId = switch (getOptFieldInt(a, o, "tableId")) { case Err(m): return Err(m); case Ok(x): x; };
+		var chunkSize = switch (getOptFieldInt(a, o, "chunkSize")) { case Err(m): return Err(m); case Ok(x): x; };
+		var isExported = switch (getOptFieldBool(a, o, "isExported")) { case Err(m): return Err(m); case Ok(x): x; };
+		var shaHex = switch (getOptFieldStr(a, o, "sha256Prefix16")) { case Err(m): return Err(m); case Ok(x): x; };
+		var dt:IrDataTable = {
 			name: name,
 			kind: kind,
 			intValues: intValues,
@@ -2197,7 +2217,17 @@ class BirCodec {
 			floatValues: floatValues,
 			byteValues: byteValues,
 			declOrder: declOrder
-		});
+		};
+		if (tableId != null) dt.tableId = tableId;
+		if (chunkSize != null) dt.chunkSize = chunkSize;
+		if (isExported != null) dt.isExported = isExported;
+		if (shaHex != null) {
+			switch (IrDataTableUtil.hexToBytes(shaHex)) {
+				case Err(m): return Err(m);
+				case Ok(b): dt.sha256Prefix16 = b;
+			}
+		}
+		return Ok(dt);
 	}
 
 	// ---- Deterministic JSON stringifier ----

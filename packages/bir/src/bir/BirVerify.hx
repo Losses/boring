@@ -7,6 +7,7 @@ import bir.IrAst.IrField;
 import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrDataTable;
+import bir.IrModule.IrDataTableUtil;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
@@ -82,10 +83,11 @@ class BirVerify {
 			}
 
 			var seenDataNames:Array<String> = [];
+			var seenTableIds:Array<Int> = [];
 			var dti = 0;
 			while (dti < mod.dataTables.length) {
 				var dt = mod.dataTables[dti];
-				var dtRes = verifyDataTable(dt, seenDataNames);
+				var dtRes = verifyDataTable(dt, seenDataNames, seenTableIds);
 				switch (dtRes) {
 					case Err(msg):
 						return Err("Module " + mod.name + ": " + msg);
@@ -356,7 +358,7 @@ class BirVerify {
 		return Ok(true);
 	}
 
-	static function verifyDataTable(dt:IrDataTable, seenDataNames:Array<String>):BirResult<Bool, String> {
+	static function verifyDataTable(dt:IrDataTable, seenDataNames:Array<String>, seenTableIds:Array<Int>):BirResult<Bool, String> {
 		if (dt.name.length == 0) {
 			return Err("DATA table has empty name");
 		}
@@ -365,6 +367,22 @@ class BirVerify {
 		}
 		if (dt.declOrder < 0) {
 			return Err("negative declOrder on DATA table: " + dt.name);
+		}
+		if (dt.tableId != null) {
+			var tid:Int = dt.tableId;
+			if (tid < 0) {
+				return Err("negative tableId on DATA table: " + dt.name);
+			}
+			if (containsInt(seenTableIds, tid)) {
+				return Err("duplicate tableId " + Std.string(tid) + " on DATA table: " + dt.name);
+			}
+			seenTableIds.push(tid);
+		}
+		if (dt.chunkSize != null && dt.chunkSize <= 0) {
+			return Err("invalid non-positive chunkSize " + Std.string(dt.chunkSize) + " on DATA table: " + dt.name);
+		}
+		if (dt.sha256Prefix16 != null && dt.sha256Prefix16.length != IrDataTableUtil.SHA256_PREFIX_BYTES) {
+			return Err("DATA table " + dt.name + " sha256Prefix16 must be 16 bytes, got " + Std.string(dt.sha256Prefix16.length));
 		}
 		seenDataNames.push(dt.name);
 		switch (dt.kind) {
@@ -392,6 +410,12 @@ class BirVerify {
 					}
 					bi = bi + 1;
 				}
+		}
+		if (dt.sha256Prefix16 != null) {
+			var expected = IrDataTableUtil.computeSha256Prefix16(dt);
+			if (!IrDataTableUtil.bytesEqual(dt.sha256Prefix16, expected)) {
+				return Err("DATA table " + dt.name + " sha256Prefix16 digest mismatch");
+			}
 		}
 		return Ok(true);
 	}
