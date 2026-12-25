@@ -269,6 +269,9 @@ class RustAstPipeline {
 					var staticKey = isStatic ? resolveMutableStaticKey(e, mutableStatics) : null;
 					if (staticKey != null) {
 						CoreAst.mkExpr(EExt(REStaticMutexGet(staticKey)), lowerTypeFn(e.ty), e.span);
+					} else if (!isStatic && isPureComputedFieldRead(target.ty, fieldName, view)) {
+						var recvExpr = lowerExprFn(target);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, RustImports.toSnakeCase("get_" + fieldName)), []), lowerTypeFn(e.ty), e.span);
 					} else {
 						RustLowerCallAndHost.lowerField(target, fieldName, isStatic, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
 					}
@@ -656,13 +659,13 @@ class RustAstPipeline {
 						for (f in cls.fields) {
 							if (!f.isExtern) {
 								switch (f.kind) {
-									case IFKVar(_, _):
+									case IFKVar(_, _) if (!RustLowerDecl.isPureComputedProperty(cls, f)):
 										hasVar = true;
 										if (!isHashWithFloatBitsIrType(f.ty, view, nextVisiting)) {
 											allHash = false;
 											break;
 										}
-									case IFKMethod(_):
+									case _:
 								}
 							}
 						}
@@ -734,6 +737,28 @@ class RustAstPipeline {
 			}
 		}
 		return out;
+	}
+
+	static function isPureComputedFieldRead(targetTy:IrType, fieldName:String, view:IrView):Bool {
+		var fullName = switch (targetTy) {
+			case TClass(name, _): name;
+			case _: return false;
+		};
+		var cls = view.getClass(fullName);
+		if (cls == null) {
+			return false;
+		}
+		for (f in cls.fields) {
+			if (!f.isExtern && f.name == fieldName) {
+				switch (f.kind) {
+					case IFKVar(_, _):
+						return RustLowerDecl.isPureComputedProperty(cls, f);
+					case IFKMethod(_):
+						return false;
+				}
+			}
+		}
+		return false;
 	}
 
 	static function resolveMutableStaticKey(expr:IrExpr, mutableStatics:Array<String>):Null<String> {

@@ -278,7 +278,7 @@ class RustLowerDecl {
 				if (!of.isExtern) {
 					switch (of.kind) {
 						case IFKVar(_, _):
-							if (!ctx.isOrdType(of.ty)) {
+							if (!isPureComputedProperty(cls, of) && !ctx.isOrdType(of.ty)) {
 								allFieldsOrd = false;
 							}
 						case IFKMethod(_):
@@ -296,7 +296,7 @@ class RustLowerDecl {
 				if (!hf.isExtern) {
 					switch (hf.kind) {
 						case IFKVar(_, _):
-							if (!ctx.isHashWithFloatBits(hf.ty)) {
+							if (!isPureComputedProperty(cls, hf) && !ctx.isHashWithFloatBits(hf.ty)) {
 								allFieldsHashWithFloatBits = false;
 							}
 						case IFKMethod(_):
@@ -330,8 +330,10 @@ class RustLowerDecl {
 				if (!cf.isExtern) {
 					switch (cf.kind) {
 						case IFKVar(_, _):
-							var hTy = ctx.resolveHashFieldTy != null ? ctx.resolveHashFieldTy(cf.ty) : ctx.lowerType(cf.ty);
-							hashFields.push({name: RustImports.toSnakeCase(cf.name), ty: hTy});
+							if (!isPureComputedProperty(cls, cf)) {
+								var hTy = ctx.resolveHashFieldTy != null ? ctx.resolveHashFieldTy(cf.ty) : ctx.lowerType(cf.ty);
+								hashFields.push({name: RustImports.toSnakeCase(cf.name), ty: hTy});
+							}
 						case IFKMethod(_):
 					}
 				}
@@ -1700,7 +1702,7 @@ class RustLowerDecl {
 		}
 	}
 
-	static function isPureComputedProperty(cls:IrClassDecl, cf:IrField):Bool {
+	public static function isPureComputedProperty(cls:IrClassDecl, cf:IrField):Bool {
 		if (cf.init != null) return false;
 		var getterName = "get_" + cf.name;
 		var setterName = "set_" + cf.name;
