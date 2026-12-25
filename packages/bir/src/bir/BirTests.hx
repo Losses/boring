@@ -85,6 +85,7 @@ class BirTests {
 		testWu06PlaceBorrow();
 		testWu07OwnershipSummary();
 		testWu08AnalysisAlignment();
+		testP2SweepRegressions();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2269,11 +2270,13 @@ class BirTests {
 		var eCallWithA = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: recTy, isOptional: false}], TVoid), 27), [eA]), TVoid, 27);
 		var eCallWithUnrelated = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: recTy, isOptional: false}], TVoid), 27), [eY]), TVoid, 27);
 		var eClosureWithA = ex(EFunction({args: [], retTy: TVoid, body: eA, span: sp(27)}), TFn([], TVoid), 27);
-		var eClosureWithCopyAX = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: intTy, isOptional: false}], TVoid), 27), [eAX]), TVoid, 27);
+		var eCallWithCopyAX = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: intTy, isOptional: false}], TVoid), 27), [eAX]), TVoid, 27);
+		var eClosureWithCopyAX = ex(EFunction({args: [], retTy: TVoid, body: eAX, span: sp(27)}), TFn([], TVoid), 27);
 		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithA, 3), "WU-06 exprHasCallOrClosureMentioningLocal flags call arg mentioning local");
 		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithUnrelated, 3), "WU-06 exprHasCallOrClosureMentioningLocal false for unrelated call arg");
 		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithA, 3), "WU-06 exprHasCallOrClosureMentioningLocal flags closure mentioning local");
-		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithCopyAX, 3), "WU-06 exprHasCallOrClosureMentioningLocal allows copy field read of non-ref-cell chain");
+		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithCopyAX, 3), "WU-06 exprHasCallOrClosureMentioningLocal allows copy field read call arg of non-ref-cell chain");
+		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithCopyAX, 3), "WU-06 exprHasCallOrClosureMentioningLocal conservatively flags real EFunction closure mentioning local");
 	}
 
 	static function testWu07OwnershipSummary():Void {
@@ -2588,6 +2591,311 @@ class BirTests {
 		final pathArrI = PlaceBorrow.extractPlacePath(ex(EArray(ex(ELocal(vArr), vArr.ty, 7), ex(ELocal(vI), intTy, 7)), intTy, 7), idStrip);
 		final pathArrJ = PlaceBorrow.extractPlacePath(ex(EArray(ex(ELocal(vArr), vArr.ty, 8), ex(ELocal(vJ), intTy, 8)), intTy, 8), idStrip);
 		assertTrue(pathArrI != null && pathArrJ != null && PlaceBorrow.placePathsOverlap(pathArrI, pathArrJ), "WU-08 dual array index borrows arr[i] and arr[j] conservatively overlap");
+	}
+
+	static function testP2SweepRegressions():Void {
+		final intTy = TInt(32);
+		final strTy = TString;
+		final voidTy = TVoid;
+		final ex = function(kind:IrExprKind, ty:IrType, line:Int):IrExpr {
+			return {
+				kind: kind,
+				ty: ty,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp(line)
+			};
+		};
+		final mkLocal = function(id:Int, name:String, ty:IrType, line:Int):IrVar {
+			return {
+				id: id,
+				name: name,
+				ty: ty,
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp(line)
+			};
+		};
+		final mkMethod = function(name:String, ty:IrType, fn:IrFunc, isStatic:Bool, declOrder:Int, line:Int):IrField {
+			return {
+				name: name,
+				kind: IFKMethod(fn),
+				ty: ty,
+				isStatic: isStatic,
+				isPublic: true,
+				isOverride: false,
+				isFinal: false,
+				isInline: false,
+				isExtern: false,
+				declOrder: declOrder,
+				init: null,
+				meta: [],
+				span: sp(line)
+			};
+		};
+		final mkCls = function(typeId:Int, fullName:String, fields:Array<IrField>, statics:Array<IrField>, declOrder:Int):IrClassDecl {
+			var parts = fullName.split(".");
+			var clsName = parts[parts.length - 1];
+			var pack = parts.slice(0, parts.length - 1);
+			return {
+				typeId: typeId,
+				fullName: fullName,
+				pack: pack,
+				name: clsName,
+				typeParams: [],
+				classKind: CKNormal,
+				superClass: null,
+				interfaces: [],
+				fields: fields,
+				statics: statics,
+				ctor: null,
+				meta: [],
+				metaFlags: 0,
+				reprRole: RRPlainClass,
+				capFlags: 0,
+				declOrder: declOrder,
+				span: sp(1)
+			};
+		};
+		final mkMod = function(name:String, decls:Array<IrTypeDecl>):IrModule {
+			return {
+				name: name,
+				fileIdx: 0,
+				filePath: name + ".bp",
+				imports: [],
+				decls: decls,
+				dataTables: [],
+				span: sp(1)
+			};
+		};
+		final mkFunc = function(body:IrExpr, ?deferStack:IrDeferStackDesc, ?flowFrame:IrFlowFrameDesc):IrFunc {
+			return {
+				args: [],
+				retTy: voidTy,
+				body: body,
+				span: sp(1),
+				deferStack: deferStack,
+				flowFrame: flowFrame
+			};
+		};
+		final mkModWithFunc = function(fn:IrFunc):IrModule {
+			return mkMod("p2.TestCls", [IDClass(mkCls(1, "p2.TestCls", [], [mkMethod("run", TFn([], voidTy), fn, true, 0, 1)], 0))]);
+		};
+
+		// 1. BirVerify flowFrame checks
+		var emptyBody = ex(EBlock([]), voidTy, 1);
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, null, {
+			stateCount: -1,
+			liveVarIdsByState: [],
+			suspendSpanLines: []
+		})))), "P2 BirVerify rejects negative flowFrame.stateCount");
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, null, {
+			stateCount: 2,
+			liveVarIdsByState: [[]],
+			suspendSpanLines: []
+		})))), "P2 BirVerify rejects flowFrame liveVarIdsByState length mismatch");
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, null, {
+			stateCount: 1,
+			liveVarIdsByState: [[-3]],
+			suspendSpanLines: []
+		})))), "P2 BirVerify rejects negative var id in flowFrame");
+
+		// 2. BirVerify deferStack checks
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
+			entries: [{id: -1, scopeDepth: 0, capturedVarIds: [], span: sp(2)}]
+		})))), "P2 BirVerify rejects negative defer entry id");
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
+			entries: [{id: 0, scopeDepth: -1, capturedVarIds: [], span: sp(2)}]
+		})))), "P2 BirVerify rejects negative defer scopeDepth");
+		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
+			entries: [{id: 0, scopeDepth: 0, capturedVarIds: [-5], span: sp(2)}]
+		})))), "P2 BirVerify rejects negative defer capturedVarId");
+
+		// 3. BirVerify enum ctor declOrder < 0
+		var badEnumMod = mkMod("p2.BadEnum", [IDEnum({
+			typeId: 2,
+			fullName: "p2.BadEnum",
+			pack: ["p2"],
+			name: "BadEnum",
+			typeParams: [],
+			reprRole: RREnum,
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			ctors: [{
+				name: "A",
+				index: 0,
+				args: [],
+				ty: TEnum("p2.BadEnum", []),
+				declOrder: -1,
+				span: sp(2)
+			}],
+			declOrder: 0,
+			span: sp(1)
+		})]);
+		assertTrue(isErr(BirVerify.verifyModule(badEnumMod)), "P2 BirVerify rejects negative enum ctor declOrder");
+
+		// 4. IrDataTableUtil chunk getters overflow-safe upper bound
+		var dtBytes:IrDataTable = {name: "b", kind: DKBytes, byteValues: [1, 2, 3], intValues: [], stringValues: [], floatValues: [], chunkSize: 2, declOrder: 0};
+		var dtInts:IrDataTable = {name: "i", kind: DKInts, byteValues: [], intValues: [10, 20, 30], stringValues: [], floatValues: [], chunkSize: 2, declOrder: 1};
+		var dtStrs:IrDataTable = {name: "s", kind: DKStrings, byteValues: [], intValues: [], stringValues: ["a", "b"], floatValues: [], chunkSize: 2, declOrder: 2};
+		var dtFlts:IrDataTable = {name: "f", kind: DKFloats, byteValues: [], intValues: [], stringValues: [], floatValues: ["1.0", "2.0"], chunkSize: 2, declOrder: 3};
+		assertTrue(IrDataTableUtil.getByteChunk(dtBytes, 0x7fffffff).length == 0, "P2 getByteChunk overflow-safe upper bound");
+		assertTrue(IrDataTableUtil.getIntChunk(dtInts, 0x7fffffff).length == 0, "P2 getIntChunk overflow-safe upper bound");
+		assertTrue(IrDataTableUtil.getStringChunk(dtStrs, 0x7fffffff).length == 0, "P2 getStringChunk overflow-safe upper bound");
+		assertTrue(IrDataTableUtil.getFloatChunk(dtFlts, 0x7fffffff).length == 0, "P2 getFloatChunk overflow-safe upper bound");
+		assertTrue(IrDataTableUtil.getByteChunk(dtBytes, 1).length == 1 && IrDataTableUtil.getByteChunk(dtBytes, 1)[0] == 3, "P2 getByteChunk valid tail chunk");
+
+		// 5. BirVerify ESwitch case value wrapped in EMeta/ECast
+		var eEnumMod = mkMod("p2.WrapEnum", [
+			IDEnum({
+				typeId: 10,
+				fullName: "p2.Two",
+				pack: ["p2"],
+				name: "Two",
+				typeParams: [],
+				reprRole: RREnum,
+				meta: [],
+				metaFlags: 0,
+				capFlags: 0,
+				ctors: [
+					{name: "One", index: 0, args: [], ty: TEnum("p2.Two", []), declOrder: 0, span: sp(2)},
+					{name: "Two", index: 1, args: [], ty: TEnum("p2.Two", []), declOrder: 1, span: sp(3)}
+				],
+				declOrder: 0,
+				span: sp(1)
+			}),
+			IDClass(mkCls(11, "p2.WrapEnum", [], [
+				mkMethod(
+					"f",
+					TFn([{name: "x", ty: TEnum("p2.Two", []), isOptional: false}], intTy),
+					{
+						args: [mkLocal(100, "x", TEnum("p2.Two", []), 4)],
+						retTy: intTy,
+						body: ex(ESwitch(
+							ex(EEnumIndex(ex(ELocal(mkLocal(100, "x", TEnum("p2.Two", []), 4)), TEnum("p2.Two", []), 4)), intTy, 4),
+							[
+								{
+									values: [ex(EMeta({name: "tag", params: []}, ex(EConst(ICInt(0)), intTy, 5)), intTy, 5)],
+									body: ex(EReturn(ex(EConst(ICInt(1)), intTy, 5)), voidTy, 5),
+									span: sp(5)
+								},
+								{
+									values: [ex(ECast(ex(EConst(ICString("Two")), strTy, 6), intTy, CKTransparent), intTy, 6)],
+									body: ex(EReturn(ex(EConst(ICInt(2)), intTy, 6)), voidTy, 6),
+									span: sp(6)
+								}
+							],
+							null,
+							true
+						), intTy, 4),
+						span: sp(4)
+					},
+					true,
+					0,
+					4
+				)
+			], 1))
+		]);
+		assertTrue(!isErr(BirVerify.verifyModule(eEnumMod)), "P2 BirVerify accepts exhaustive ESwitch with EMeta/ECast case values");
+
+		// 6. LivenessMove.alwaysTerminates: mid-block EReturn
+		var vM = mkLocal(900, "m", strTy, 1);
+		var vCond = mkLocal(901, "cond", TBool, 1);
+		var moveExpr = ex(EMeta({name: "move_local", params: []}, ex(ELocal(vM), strTy, 2)), strTy, 2);
+		var thenMidRet = ex(EBlock([
+			moveExpr,
+			ex(EReturn(null), voidTy, 3),
+			ex(EConst(ICInt(0)), intTy, 3)
+		]), voidTy, 2);
+		var afterIf = [
+			ex(EIf(ex(ELocal(vCond), TBool, 2), thenMidRet, null), voidTy, 2),
+			ex(ELocal(vM), strTy, 4)
+		];
+		var livenessViolations = LivenessMove.detectUseAfterMove(afterIf, [], function(e:IrExpr):IrExpr { return e; });
+		assertTrue(livenessViolations.length == 0, "P2 LivenessMove recognizes mid-block EReturn as terminating");
+
+		// 7. OwnershipSummary: read-only arg escape, indirect return, receiver selfMutated
+		var arrIntTy = TClass("Array", [intTy]);
+		var boxTy = TClass("p2.Box", []);
+		var vXs = mkLocal(910, "xs", arrIntTy, 1);
+		var vOther = mkLocal(911, "other", boxTy, 1);
+		var vB = mkLocal(912, "b", boxTy, 6);
+		var clsBox = mkCls(
+			20,
+			"p2.Box",
+			[
+				mkMethod("mutateSelf", TFn([], voidTy), {
+					args: [],
+					retTy: voidTy,
+					body: ex(EBinOp(BOAssign, ex(EField(ex(EConst(ICThis), boxTy, 2), "v", false), intTy, 2), ex(EConst(ICInt(1)), intTy, 2)), intTy, 2),
+					span: sp(2)
+				}, false, 0, 2)
+			],
+			[
+				mkMethod("escapeViaReadOnlyArg", TFn([{name: "other", ty: boxTy, isOptional: false}, {name: "xs", ty: arrIntTy, isOptional: false}], intTy), {
+					args: [vOther, vXs],
+					retTy: intTy,
+					body: ex(EReturn(ex(ECall(ex(EField(ex(ELocal(vOther), boxTy, 3), "get", false), TFn([{name: "k", ty: arrIntTy, isOptional: false}], intTy), 3), [ex(ELocal(vXs), arrIntTy, 3)]), intTy, 3)), voidTy, 3),
+					span: sp(3)
+				}, true, 0, 3),
+				mkMethod("passThrough", TFn([{name: "xs", ty: arrIntTy, isOptional: false}], arrIntTy), {
+					args: [vXs],
+					retTy: arrIntTy,
+					body: ex(EReturn(ex(ELocal(vXs), arrIntTy, 4)), voidTy, 4),
+					span: sp(4)
+				}, true, 1, 4),
+				mkMethod("callPassThrough", TFn([{name: "xs", ty: arrIntTy, isOptional: false}], arrIntTy), {
+					args: [vXs],
+					retTy: arrIntTy,
+					body: ex(EReturn(ex(ECall(ex(EField(ex(ETypeExpr("p2.Box"), boxTy, 5), "passThrough", true), TFn([{name: "xs", ty: arrIntTy, isOptional: false}], arrIntTy), 5), [ex(ELocal(vXs), arrIntTy, 5)]), arrIntTy, 5)), voidTy, 5),
+					span: sp(5)
+				}, true, 2, 5),
+				mkMethod("callMutReceiver", TFn([{name: "b", ty: boxTy, isOptional: false}], voidTy), {
+					args: [vB],
+					retTy: voidTy,
+					body: ex(ECall(ex(EField(ex(ELocal(vB), boxTy, 6), "mutateSelf", false), TFn([], voidTy), 6), []), voidTy, 6),
+					span: sp(6)
+				}, true, 3, 6)
+			],
+			0
+		);
+		var owMod = mkMod("p2.Box", [IDClass(clsBox)]);
+		var owSymtab = IrSymtab.fromModule(owMod);
+		var owHooks:OwnershipSummaryHooks = {
+			isMutableRefParamType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TClass(fn, _): fn == "Array";
+					case _: false;
+				};
+			},
+			isStructRefCandidateType: function(_:IrType):Bool { return false; },
+			isNullArrayParamType: function(_:IrType):Bool { return false; },
+			usesHandleIdentity: function(_:IrClassDecl):Bool { return false; },
+			isVirtualOrInterfaceMethod: function(_:IrClassDecl, _:IrField, _:Bool):Bool { return false; },
+			isMutatingTraitMethod: function(_:String):Bool { return false; },
+			isExternField: function(cf:IrField):Bool { return cf.isExtern; },
+			interfaceMethodKey: function(modName:String, clsName:String, fieldName:String):String {
+				return modName + "." + clsName + "::" + fieldName;
+			}
+		};
+		var ow = new OwnershipSummary(owSymtab, owHooks);
+		var targets:Array<OwnershipSummaryTarget> = [
+			{cls: clsBox, cf: clsBox.fields[0], isStatic: false},
+			{cls: clsBox, cf: clsBox.statics[0], isStatic: true},
+			{cls: clsBox, cf: clsBox.statics[1], isStatic: true},
+			{cls: clsBox, cf: clsBox.statics[2], isStatic: true},
+			{cls: clsBox, cf: clsBox.statics[3], isStatic: true}
+		];
+		var summaries = ow.summarizeFunctionsFixedPoint(targets, 16);
+		assertTrue(summaries[0].selfMutated, "P2 OwnershipSummary mutateSelf sets selfMutated");
+		assertTrue(summaries[1].params[1].escapes, "P2 OwnershipSummary other.get(xs) marks argument xs as escaping");
+		assertTrue(summaries[2].ret.returnsParamIndices.indexOf(0) >= 0, "P2 OwnershipSummary passThrough returns param 0");
+		assertTrue(summaries[3].ret.returnsParamIndices.indexOf(0) >= 0, "P2 OwnershipSummary callPassThrough propagates indirect return param 0");
+		assertTrue(summaries[4].params[0].mutated, "P2 OwnershipSummary callMutReceiver propagates receiver selfMutated to param 0");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

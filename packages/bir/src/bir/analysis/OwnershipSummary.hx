@@ -1058,6 +1058,13 @@ class OwnershipSummary {
 				}
 			case EBlock(stmts) if (stmts.length > 0):
 				collectBareLocals(stmts[stmts.length - 1], out);
+			case ESwitch(_, cases, def, _):
+				for (c in cases) {
+					collectBareLocals(c.body, out);
+				}
+				if (def != null) {
+					collectBareLocals(def, out);
+				}
 			case _:
 		}
 	}
@@ -1893,16 +1900,12 @@ class OwnershipSummary {
 					}
 				case ECall(fn, args):
 					if (treatCallsAsEscaping) {
-						final isReadOnlyCall = switch (stripDecorations(fn).kind) {
-							case EField(_, fieldName, _): isKnownReadOnlyMethodName(fieldName);
-							case _: false;
-						};
-						if (!isReadOnlyCall) {
-							for (a in args) {
-								if (containsBareLocal(a, name)) {
-									escapes = true;
-									return;
-								}
+						// Read-only method names only guarantee the receiver itself does not escape;
+						// passing the local as a regular argument (e.g. `other.get(xs)`) may still escape it.
+						for (a in args) {
+							if (containsBareLocal(a, name)) {
+								escapes = true;
+								return;
 							}
 						}
 					}
@@ -1931,6 +1934,8 @@ class OwnershipSummary {
 		final selfMutatedFlags:Array<Bool> = [];
 		final returnedParamIndices:Array<Array<Int>> = [];
 		final callForwardEdges:Array<Array<ParamForwardCallEdge>> = [];
+		final receiverCallEdges:Array<Array<{callerParamIdx:Int, calleeIdx:Int}>> = [];
+		final returnCallEdges:Array<Array<{calleeIdx:Int, calleeParamIdx:Int, callerParamIdx:Int}>> = [];
 		final selfCallKeys:Array<Array<String>> = [];
 
 		function indexOfKey(k:String):Int {
@@ -1962,6 +1967,8 @@ class OwnershipSummary {
 			selfMutatedFlags.push(false);
 			returnedParamIndices.push([]);
 			callForwardEdges.push([]);
+			receiverCallEdges.push([]);
+			returnCallEdges.push([]);
 			selfCallKeys.push([]);
 		}
 
@@ -2037,6 +2044,33 @@ class OwnershipSummary {
 								addUniqueInt(returnedParamIndices[ti], pi);
 							}
 						}
+						switch (stripDecorations(ret).kind) {
+							case ECall(retFn, retArgs):
+								switch (stripDecorations(retFn).kind) {
+									case EField(retSubj, retField, retIsStatic):
+										final retResolved = resolveFieldTargetMeta(retSubj, retField, retIsStatic);
+										if (retResolved != null) {
+											final rcIdx = indexOfKey(retResolved.methodKey);
+											if (rcIdx >= 0) {
+												for (ai in 0...retArgs.length) {
+													if (ai < paramsList[rcIdx].length) {
+														for (pi in 0...params.length) {
+															if (containsBareLocal(retArgs[ai], params[pi].name)) {
+																returnCallEdges[ti].push({
+																	calleeIdx: rcIdx,
+																	calleeParamIdx: ai,
+																	callerParamIdx: pi
+																});
+															}
+														}
+													}
+												}
+											}
+										}
+									case _:
+								}
+							case _:
+						}
 					case ECall(fn, args):
 						final stripped = stripDecorations(fn);
 						switch (stripped.kind) {
@@ -2045,6 +2079,16 @@ class OwnershipSummary {
 								if (resolved != null) {
 									final cIdx = indexOfKey(resolved.methodKey);
 									if (cIdx >= 0) {
+										if (!isStatic) {
+											for (pi in 0...params.length) {
+												if (containsBareLocal(subj, params[pi].name)) {
+													receiverCallEdges[ti].push({
+														callerParamIdx: pi,
+														calleeIdx: cIdx
+													});
+												}
+											}
+										}
 										for (ai in 0...args.length) {
 											if (ai < paramsList[cIdx].length) {
 												for (pi in 0...params.length) {
@@ -2054,8 +2098,9 @@ class OwnershipSummary {
 												}
 											}
 										}
-									} else if (!isKnownReadOnlyMethodName(fieldName)) {
-										// Resolved callee outside target set: conservatively mark non-read-only forwarded args as escaping.
+									} else {
+										// Resolved callee outside target set: read-only name only protects receiver,
+										// never regular arguments (e.g. `other.get(xs)`).
 										for (a in args) {
 											for (pi in 0...params.length) {
 												if (containsBareLocal(a, params[pi].name)) {
@@ -2064,8 +2109,8 @@ class OwnershipSummary {
 											}
 										}
 									}
-								} else if (!isKnownReadOnlyMethodName(fieldName)) {
-									// Unknown callee: conservatively mark forwarded bare local args as escaping.
+								} else {
+									// Unknown callee: read-only name only protects receiver, never regular arguments.
 									for (a in args) {
 										for (pi in 0...params.length) {
 											if (containsBareLocal(a, params[pi].name)) {
@@ -2106,6 +2151,19 @@ class OwnershipSummary {
 							changed = true;
 							break;
 						}
+					}
+				}
+				for (re in receiverCallEdges[ti]) {
+					if (selfMutatedFlags[re.calleeIdx] && !mutatedFlags[ti][re.callerParamIdx]) {
+						mutatedFlags[ti][re.callerParamIdx] = true;
+						changed = true;
+					}
+				}
+				for (rce in returnCallEdges[ti]) {
+					if (returnedParamIndices[rce.calleeIdx].indexOf(rce.calleeParamIdx) >= 0
+						&& returnedParamIndices[ti].indexOf(rce.callerParamIdx) < 0) {
+						returnedParamIndices[ti].push(rce.callerParamIdx);
+						changed = true;
 					}
 				}
 				for (edge in callForwardEdges[ti]) {

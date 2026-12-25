@@ -951,8 +951,40 @@ class LivenessMove {
 			final unwrapped = stripWrap(e);
 			return switch (unwrapped.kind) {
 				case EReturn(_) | EThrow(_) | EBreak | EContinue: true;
-				case EBlock(ss): ss.length > 0 && alwaysTerminates(ss[ss.length - 1]);
+				case EBlock(ss):
+					for (s in ss) {
+						if (alwaysTerminates(s)) {
+							return true;
+						}
+					}
+					false;
 				case EIf(_, t, el): el != null && alwaysTerminates(t) && alwaysTerminates(el);
+				case ESwitch(_, cases, defaultBody, isExhaustive):
+					if (cases.length == 0 && defaultBody == null) {
+						return false;
+					}
+					for (c in cases) {
+						if (!alwaysTerminates(c.body)) {
+							return false;
+						}
+					}
+					if (defaultBody != null) {
+						alwaysTerminates(defaultBody);
+					} else {
+						isExhaustive;
+					}
+				case ETry(body, catches):
+					if (!alwaysTerminates(body)) {
+						return false;
+					}
+					for (c in catches) {
+						if (!alwaysTerminates(c.body)) {
+							return false;
+						}
+					}
+					true;
+				case EMeta(_, inner) | ECast(inner, _, _):
+					alwaysTerminates(inner);
 				case _: false;
 			};
 		}

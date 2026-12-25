@@ -307,14 +307,11 @@ class IrDataTableUtil {
 	public static function getByteChunk(dt:IrDataTable, chunkIndex:Int):Array<Int> {
 		var out:Array<Int> = [];
 		var total = dt.byteValues.length;
-		if (chunkIndex < 0 || total == 0) {
-			return out;
-		}
 		var cs = effectiveChunkSize(dt);
-		var start = chunkIndex * cs;
-		if (start < 0 || start >= total) {
+		if (chunkIndex < 0 || total <= 0 || chunkIndex > Std.int((total - 1) / cs)) {
 			return out;
 		}
+		var start = chunkIndex * cs;
 		var end = (cs > total - start) ? total : start + cs;
 		var i = start;
 		while (i < end) {
@@ -327,14 +324,11 @@ class IrDataTableUtil {
 	public static function getIntChunk(dt:IrDataTable, chunkIndex:Int):Array<Int> {
 		var out:Array<Int> = [];
 		var total = dt.intValues.length;
-		if (chunkIndex < 0 || total == 0) {
-			return out;
-		}
 		var cs = effectiveChunkSize(dt);
-		var start = chunkIndex * cs;
-		if (start < 0 || start >= total) {
+		if (chunkIndex < 0 || total <= 0 || chunkIndex > Std.int((total - 1) / cs)) {
 			return out;
 		}
+		var start = chunkIndex * cs;
 		var end = (cs > total - start) ? total : start + cs;
 		var i = start;
 		while (i < end) {
@@ -347,14 +341,11 @@ class IrDataTableUtil {
 	public static function getStringChunk(dt:IrDataTable, chunkIndex:Int):Array<String> {
 		var out:Array<String> = [];
 		var total = dt.stringValues.length;
-		if (chunkIndex < 0 || total == 0) {
-			return out;
-		}
 		var cs = effectiveChunkSize(dt);
-		var start = chunkIndex * cs;
-		if (start < 0 || start >= total) {
+		if (chunkIndex < 0 || total <= 0 || chunkIndex > Std.int((total - 1) / cs)) {
 			return out;
 		}
+		var start = chunkIndex * cs;
 		var end = (cs > total - start) ? total : start + cs;
 		var i = start;
 		while (i < end) {
@@ -367,14 +358,11 @@ class IrDataTableUtil {
 	public static function getFloatChunk(dt:IrDataTable, chunkIndex:Int):Array<String> {
 		var out:Array<String> = [];
 		var total = dt.floatValues.length;
-		if (chunkIndex < 0 || total == 0) {
-			return out;
-		}
 		var cs = effectiveChunkSize(dt);
-		var start = chunkIndex * cs;
-		if (start < 0 || start >= total) {
+		if (chunkIndex < 0 || total <= 0 || chunkIndex > Std.int((total - 1) / cs)) {
 			return out;
 		}
+		var start = chunkIndex * cs;
 		var end = (cs > total - start) ? total : start + cs;
 		var i = start;
 		while (i < end) {

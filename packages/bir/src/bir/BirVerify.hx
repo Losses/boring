@@ -361,6 +361,9 @@ class BirVerify {
 			if (c.index != i) {
 				return Err("enum " + d.fullName + " constructor " + c.name + " index mismatch: expected " + Std.string(i) + " got " + Std.string(c.index));
 			}
+			if (c.declOrder < 0) {
+				return Err("negative declOrder on enum ctor " + d.fullName + "." + c.name);
+			}
 			seenCtorNames.push(c.name);
 			switch (verifyTypeRefs(c.ty, symtab)) {
 				case Err(msg): return Err(msg);
@@ -446,9 +449,18 @@ class BirVerify {
 				if (!IrQueries.isValidOriginSpan(entry.span, funcStrict)) {
 					return Err("RB04: missing or invalid SourceMapOriginSpan on defer entry in " + label);
 				}
+				if (entry.id < 0) {
+					return Err("LIFECYCLE_INVALID_DEFER_STACK: negative entry id on " + label);
+				}
+				if (entry.scopeDepth < 0) {
+					return Err("LIFECYCLE_INVALID_DEFER_STACK: negative scopeDepth on " + label);
+				}
 				var ci = 0;
 				while (ci < entry.capturedVarIds.length) {
 					var cid = entry.capturedVarIds[ci];
+					if (cid < 0) {
+						return Err("LIFECYCLE_INVALID_DEFER_STACK: negative capturedVarId on " + label);
+					}
 					if (!containsInt(deferCaptured, cid)) {
 						deferCaptured.push(cid);
 					}
@@ -463,6 +475,18 @@ class BirVerify {
 			}
 			if (func.flowFrame.liveVarIdsByState.length != func.flowFrame.stateCount) {
 				return Err("LIFECYCLE_INVALID_FLOW_FRAME: liveVarIdsByState length mismatch on " + label);
+			}
+			var si = 0;
+			while (si < func.flowFrame.liveVarIdsByState.length) {
+				var liveIds = func.flowFrame.liveVarIdsByState[si];
+				var li = 0;
+				while (li < liveIds.length) {
+					if (liveIds[li] < 0) {
+						return Err("LIFECYCLE_INVALID_FLOW_FRAME: negative live var id in state " + Std.string(si) + " on " + label);
+					}
+					li = li + 1;
+				}
+				si = si + 1;
 			}
 		}
 		var ffVal:Null<IrFlowFrameDesc> = null;
