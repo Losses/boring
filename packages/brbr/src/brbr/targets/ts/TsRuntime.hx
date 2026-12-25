@@ -369,9 +369,9 @@ export function compareSortedStrings(a: string, b: string): number {
 }
 
 export const UString = {
-  fromCodePoint(code: number): BoringResult<string, { readonly kind: "InvalidCodePoint"; readonly code: number }> {
+  fromCodePoint(code: number): BoringResult<string, { readonly tag: "InvalidCodePoint"; readonly code: number }> {
     if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-      return { ok: false, error: { kind: "InvalidCodePoint", code } };
+      return { ok: false, error: { tag: "InvalidCodePoint", code } };
     }
     return { ok: true, value: String.fromCodePoint(code) };
   },
@@ -383,20 +383,20 @@ export const UString = {
     }
     return out;
   },
-  at(s: string, index: number): BoringResult<number, { readonly kind: "InvalidCodePoint"; readonly code: number } | { readonly kind: "UnpairedSurrogate"; readonly unit: number }> {
+  at(s: string, index: number): BoringResult<number, { readonly tag: "InvalidCodePoint"; readonly code: number } | { readonly tag: "UnpairedSurrogate"; readonly unit: number }> {
     const unit = s.charCodeAt(index);
     if (Number.isNaN(unit)) {
-      return { ok: false, error: { kind: "InvalidCodePoint", code: -1 } };
+      return { ok: false, error: { tag: "InvalidCodePoint", code: -1 } };
     }
     if (unit >= 0xd800 && unit <= 0xdbff) {
       const next = s.charCodeAt(index + 1);
       if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) {
-        return { ok: false, error: { kind: "UnpairedSurrogate", unit } };
+        return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
       }
       return { ok: true, value: ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000 };
     }
     if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return { ok: false, error: { kind: "UnpairedSurrogate", unit } };
+      return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
     }
     return { ok: true, value: unit };
   },
@@ -493,14 +493,14 @@ function _getNodeFs(): _NodeFsLike {
 }
 
 type _FsErr = {
-  readonly kind: "Other";
+  readonly tag: "Other";
   readonly operation: string;
   readonly path: string;
   readonly nativeDetail: string;
 };
 
 function _fsErr(operation: string, path: string, ex: unknown): _FsErr {
-  return { kind: "Other", operation, path, nativeDetail: String(ex) };
+  return { tag: "Other", operation, path, nativeDetail: String(ex) };
 }
 
 export const Fs = {
