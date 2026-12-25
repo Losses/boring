@@ -1,149 +1,32 @@
 package brbr.targets.rust;
 
-import bir.IrAst.IrBinOp;
-import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrConst;
 import bir.IrAst.IrExpr;
-import bir.IrAst.IrUnOp;
 import bir.IrAst.IrVar;
-import bir.IrModule.IrSymtab;
-import bir.IrQueries;
-import bir.IrTypes.IrType;
+import bir.analysis.PlaceBorrow;
+import bir.analysis.PlaceBorrow.PlaceBorrowPredicates;
 
 /**
  * Host interface satisfied by the Rust expression lowering layer
  * so `RustPlaceBorrow` can run with zero circular dependencies.
  */
 typedef PlaceBorrowHost = {
-	final symtab:IrSymtab;
+	> PlaceBorrowPredicates,
 	final thisBindingName:String;
-	final substIds:Array<Int>;
-	final optionNarrowingCount:Int;
-	final sharedClosureArrays:Array<Int>;
-	final sharedClosureScalars:Array<Int>;
-	final closureBoxedIds:Array<Int>;
-	final captureOwnedStringCopies:Array<Int>;
-	final f64AccumLocals:Array<Int>;
-	function stripWrap(e:IrExpr):IrExpr;
-	function isNullType(ty:IrType):Bool;
-	function isOwnedVecType(ty:IrType):Bool;
-	function isTypeCopy(ty:IrType):Bool;
-	function usesHandleIdentity(cls:IrClassDecl):Bool;
 	function receiverNeedsRcBorrow(subj:IrExpr):Bool;
 	function isBorrowedExpression(subj:IrExpr):Bool;
 	function readOnlyReceiverText(subj:IrExpr):String;
-	function narrowedSubject(e:IrExpr):Null<IrExpr>;
-	function localName(v:IrVar):String;
-	function targetMentions(lhs:IrExpr, localId:Int):Bool;
 	function renderExpr(e:IrExpr):String;
 }
 
 /**
- * Centralized AST place-borrowing and mutation-conflict analysis for the
- * Rust backend. All pure non-RefCell field-chain checks, `&Struct` place
- * borrowing, owned Vec field index path extraction, and sibling-argument
- * mutation-conflict guards live here.
+ * Rust backend adapter over pure `bir.analysis.PlaceBorrow`.
  *
- * Pure Boring migration of `rustcompiler/RustPlaceBorrow.hx`.
+ * Delegates all target-neutral place-chain extraction, root lookup,
+ * local-mention/mutation checks, and sibling conflict guards to
+ * `bir.analysis.PlaceBorrow`, keeping only Rust syntax rendering here.
  */
 class RustPlaceBorrow {
-	static function isHandleType(host:PlaceBorrowHost, ty:IrType):Bool {
-		return switch (IrQueries.follow(ty, host.symtab)) {
-			case TClass(fullName, _):
-				final cls = host.symtab.findClass(fullName);
-				cls != null && host.usesHandleIdentity(cls);
-			case _: false;
-		};
-	}
-
-	static function iterChildren(e:IrExpr, fn:IrExpr->Void):Void {
-		switch (e.kind) {
-			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
-			case EArray(target, index):
-				fn(target);
-				fn(index);
-			case EBinOp(_, lhs, rhs):
-				fn(lhs);
-				fn(rhs);
-			case EUnOp(_, _, operand):
-				fn(operand);
-			case EField(target, _, _):
-				fn(target);
-			case ECall(callee, args):
-				fn(callee);
-				for (a in args) {
-					fn(a);
-				}
-			case ENew(_, _, args):
-				for (a in args) {
-					fn(a);
-				}
-			case EFunction(func):
-				if (func.body != null) {
-					fn(func.body);
-				}
-			case EVar(_, init):
-				if (init != null) {
-					fn(init);
-				}
-			case EBlock(stmts):
-				for (s in stmts) {
-					fn(s);
-				}
-			case EIf(cond, thenBranch, elseBranch):
-				fn(cond);
-				fn(thenBranch);
-				if (elseBranch != null) {
-					fn(elseBranch);
-				}
-			case ERangeFor(_, startExpr, endExpr, body):
-				fn(startExpr);
-				fn(endExpr);
-				fn(body);
-			case EWhile(cond, body, _):
-				fn(cond);
-				fn(body);
-			case ESwitch(subject, cases, defaultBody, _):
-				fn(subject);
-				for (c in cases) {
-					for (v in c.values) {
-						fn(v);
-					}
-					fn(c.body);
-				}
-				if (defaultBody != null) {
-					fn(defaultBody);
-				}
-			case ETry(body, catches):
-				fn(body);
-				for (c in catches) {
-					fn(c.body);
-				}
-			case EReturn(value):
-				if (value != null) {
-					fn(value);
-				}
-			case EThrow(value):
-				fn(value);
-			case ECast(expr, _, _):
-				fn(expr);
-			case EArrayDecl(elements):
-				for (el in elements) {
-					fn(el);
-				}
-			case EObjectDecl(_, fields):
-				for (f in fields) {
-					fn(f.expr);
-				}
-			case EMeta(_, inner):
-				fn(inner);
-			case EEnumIndex(expr):
-				fn(expr);
-			case EEnumParameter(expr, _, _, _):
-				fn(expr);
-		}
-	}
-
 	/**
 	 * The bare field path of an owned non-Copy Vec field read (e.g. `self.keys`),
 	 * or null.
@@ -192,144 +75,31 @@ class RustPlaceBorrow {
 	 * intermediate structs or the outer Vec. (NonHandleFieldVecIndexBorrow)
 	 */
 	public static function nonRefCellFieldChainPath(host:PlaceBorrowHost, e:IrExpr):Null<String> {
-		return switch (host.stripWrap(e).kind) {
-			case ELocal(v):
-				if (host.substIds.indexOf(v.id) >= 0
-					|| (host.optionNarrowingCount > 0 && host.narrowedSubject(e) != null)
-					|| host.sharedClosureArrays.indexOf(v.id) >= 0
-					|| host.sharedClosureScalars.indexOf(v.id) >= 0
-					|| host.closureBoxedIds.indexOf(v.id) >= 0
-					|| host.captureOwnedStringCopies.indexOf(v.id) >= 0
-					|| host.f64AccumLocals.indexOf(v.id) >= 0
-					|| host.isNullType(v.ty)) {
-					return null;
-				}
-				if (isHandleType(host, v.ty)) {
-					return null;
-				}
-				RustImports.toSnakeCase(host.localName(v));
-			case EField(base, name, false):
-				if (name == "length" || host.isNullType(e.ty)) {
-					return null;
-				}
-				if (isHandleType(host, e.ty)) {
-					return null;
-				}
-				final basePath = nonRefCellFieldChainPath(host, base);
-				basePath == null ? null : basePath + "." + RustImports.toSnakeCase(name);
-			case _:
-				null;
-		};
+		final chain = PlaceBorrow.nonRefCellFieldChain(host, e);
+		if (chain == null) {
+			return null;
+		}
+		var out = RustImports.toSnakeCase(host.localName(chain.root));
+		for (f in chain.fields) {
+			out = out + "." + RustImports.toSnakeCase(f);
+		}
+		return out;
 	}
 
 	public static function nonRefCellChainRootLocal(host:PlaceBorrowHost, e:IrExpr):Null<IrVar> {
-		return switch (host.stripWrap(e).kind) {
-			case ELocal(v): v;
-			case EField(base, _, false): nonRefCellChainRootLocal(host, base);
-			case _: null;
-		};
+		return PlaceBorrow.nonRefCellChainRootLocal(host, e);
 	}
 
 	public static function exprMentionsLocal(e:IrExpr, localId:Int):Bool {
-		var found = false;
-		function walk(node:IrExpr):Void {
-			if (found) {
-				return;
-			}
-			switch (node.kind) {
-				case ELocal(v) if (v.id == localId):
-					found = true;
-					return;
-				case _:
-			}
-			iterChildren(node, walk);
-		}
-		walk(e);
-		return found;
+		return PlaceBorrow.exprMentionsLocal(e, localId);
 	}
 
 	public static function exprHasCallOrClosureMentioningLocal(host:PlaceBorrowHost, e:IrExpr, localId:Int):Bool {
-		var found = false;
-		function checkArg(node:IrExpr):Void {
-			if (found) {
-				return;
-			}
-			switch (host.stripWrap(node).kind) {
-				case ELocal(v) if (v.id == localId):
-					found = true;
-					return;
-				case EField(base, _, _) if (host.isTypeCopy(node.ty)):
-					if (nonRefCellFieldChainPath(host, node) != null) {
-						return;
-					}
-					checkArg(base);
-					return;
-				case EField(_, _, _):
-					if (exprMentionsLocal(node, localId)) {
-						found = true;
-						return;
-					}
-				case _:
-					iterChildren(node, checkArg);
-			}
-		}
-		function walk(node:IrExpr):Void {
-			if (found) {
-				return;
-			}
-			switch (node.kind) {
-				case ECall(callee, callArgs):
-					walk(callee);
-					for (ca in callArgs) {
-						checkArg(ca);
-					}
-					return;
-				case ENew(_, _, ctorArgs):
-					for (ca in ctorArgs) {
-						checkArg(ca);
-					}
-					return;
-				case EFunction(_):
-					if (exprMentionsLocal(node, localId)) {
-						found = true;
-						return;
-					}
-				case _:
-			}
-			iterChildren(node, walk);
-		}
-		walk(e);
-		return found;
+		return PlaceBorrow.exprHasCallOrClosureMentioningLocal(host, e, localId);
 	}
 
 	public static function exprMutatesLocal(host:PlaceBorrowHost, e:Null<IrExpr>, localId:Int):Bool {
-		var found = false;
-		function walk(node:Null<IrExpr>):Void {
-			if (found || node == null) {
-				return;
-			}
-			switch (node.kind) {
-				case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
-					if (host.targetMentions(lhs, localId)) {
-						found = true;
-						return;
-					}
-					walk(lhs);
-					walk(rhs);
-					return;
-				case EUnOp(UOIncrement | UODecrement, _, subj):
-					if (host.targetMentions(subj, localId)) {
-						found = true;
-						return;
-					}
-					walk(subj);
-					return;
-				case _:
-			}
-			iterChildren(node, walk);
-		}
-		walk(e);
-		return found;
+		return PlaceBorrow.exprMutatesLocal(host, e, localId);
 	}
 
 	public static function siblingMayMutateChainRoot(
@@ -340,23 +110,7 @@ class RustPlaceBorrow {
 		paramOffset:Int,
 		mutablePositions:Null<Array<Int>>
 	):Bool {
-		for (j in 0...allArgs.length) {
-			if (j == argIndex) {
-				continue;
-			}
-			final sibling = allArgs[j];
-			if (exprMutatesLocal(host, sibling, rootId)) {
-				return true;
-			}
-			final sibParamIndex = j + paramOffset;
-			if (mutablePositions != null && mutablePositions.indexOf(sibParamIndex) >= 0 && exprMentionsLocal(sibling, rootId)) {
-				return true;
-			}
-			if (exprHasCallOrClosureMentioningLocal(host, sibling, rootId)) {
-				return true;
-			}
-		}
-		return false;
+		return PlaceBorrow.siblingMayMutateChainRoot(host, allArgs, argIndex, rootId, paramOffset, mutablePositions);
 	}
 
 	public static function borrowStructRefPlacePath(host:PlaceBorrowHost, e:IrExpr):Null<String> {
@@ -374,7 +128,7 @@ class RustPlaceBorrow {
 					|| host.isNullType(v.ty)) {
 					return null;
 				}
-				if (isHandleType(host, v.ty)) {
+				if (PlaceBorrow.isHandleType(host, v.ty)) {
 					return null;
 				}
 				RustImports.toSnakeCase(host.localName(v));
@@ -382,7 +136,7 @@ class RustPlaceBorrow {
 				if (name == "length" || host.isNullType(e.ty)) {
 					return null;
 				}
-				if (isHandleType(host, e.ty)) {
+				if (PlaceBorrow.isHandleType(host, e.ty)) {
 					return null;
 				}
 				final basePath = borrowStructRefPlacePath(host, base);
@@ -391,15 +145,15 @@ class RustPlaceBorrow {
 				if (host.isNullType(arr.ty) || !host.isOwnedVecType(arr.ty) || host.isNullType(e.ty)) {
 					return null;
 				}
-				if (isHandleType(host, e.ty)) {
+				if (PlaceBorrow.isHandleType(host, e.ty)) {
 					return null;
 				}
 				final arrPath = borrowStructRefPlacePath(host, arr);
 				if (arrPath == null) {
 					return null;
 				}
-				final root = structRefPlaceRootLocal(host, arr);
-				if (root != null && exprHasCallOrClosureMentioningLocal(host, idx, root.id)) {
+				final root = PlaceBorrow.structRefPlaceRootLocal(host, arr);
+				if (root != null && PlaceBorrow.exprHasCallOrClosureMentioningLocal(host, idx, root.id)) {
 					return null;
 				}
 				final idxStr = host.renderExpr(idx);
@@ -413,12 +167,7 @@ class RustPlaceBorrow {
 	}
 
 	public static function structRefPlaceRootLocal(host:PlaceBorrowHost, e:IrExpr):Null<IrVar> {
-		return switch (host.stripWrap(e).kind) {
-			case ELocal(v): v;
-			case EField(base, _, false): structRefPlaceRootLocal(host, base);
-			case EArray(arr, _): structRefPlaceRootLocal(host, arr);
-			case _: null;
-		};
+		return PlaceBorrow.structRefPlaceRootLocal(host, e);
 	}
 
 	public static function canBorrowStructRefPlaceArg(
@@ -436,9 +185,9 @@ class RustPlaceBorrow {
 		if (path == null || (path.indexOf(".") < 0 && path.indexOf("[") < 0)) {
 			return false;
 		}
-		final root = structRefPlaceRootLocal(host, arg);
+		final root = PlaceBorrow.structRefPlaceRootLocal(host, arg);
 		if (root != null) {
-			return !siblingMayMutateChainRoot(host, allArgs, argIndex, root.id, paramOffset, mutablePositions);
+			return !PlaceBorrow.siblingMayMutateChainRoot(host, allArgs, argIndex, root.id, paramOffset, mutablePositions);
 		}
 		return true;
 	}
@@ -451,18 +200,7 @@ class RustPlaceBorrow {
 		paramOffset:Int,
 		mutablePositions:Null<Array<Int>>
 	):Bool {
-		if (arg == null || host.isNullType(arg.ty)) {
-			return false;
-		}
-		final path = nonRefCellFieldChainPath(host, arg);
-		if (path == null || path.indexOf(".") < 0) {
-			return false;
-		}
-		final root = nonRefCellChainRootLocal(host, arg);
-		if (root == null) {
-			return false;
-		}
-		return !siblingMayMutateChainRoot(host, allArgs, argIndex, root.id, paramOffset, mutablePositions);
+		return PlaceBorrow.canBorrowNonRefCellFieldChainArg(host, arg, allArgs, argIndex, paramOffset, mutablePositions);
 	}
 
 	/**
@@ -479,25 +217,6 @@ class RustPlaceBorrow {
 		paramOffset:Int,
 		mutablePositions:Null<Array<Int>>
 	):Bool {
-		if (arg == null || host.isNullType(arg.ty)) {
-			return false;
-		}
-		return switch (host.stripWrap(arg).kind) {
-			case EField(base, name, false) if (name != "length"):
-				switch (host.stripWrap(base).kind) {
-					case ELocal(v):
-						if (host.substIds.indexOf(v.id) >= 0
-							|| (host.optionNarrowingCount > 0 && host.narrowedSubject(base) != null)
-							|| host.isNullType(v.ty)
-							|| !isHandleType(host, v.ty)) {
-							return false;
-						}
-						!siblingMayMutateChainRoot(host, allArgs, argIndex, v.id, paramOffset, mutablePositions);
-					case _:
-						false;
-				}
-			case _:
-				false;
-		};
+		return PlaceBorrow.canBorrowImmutableHandleFieldArg(host, arg, allArgs, argIndex, paramOffset, mutablePositions);
 	}
 }

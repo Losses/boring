@@ -11,7 +11,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-03` | Extend existing `IrDataTable` & `DATA (0x0005)` chunking metadata | DONE (QC PASS) | `BirTests`: `168/168`; `BrbrTests`: `64/64`; `verify-selfhost.sh`: `VERIFY SELFHOST OK`; `doc-style`: `hits: 0`; independent QC verdict `PASS` (`0` P0, `0` P1) |
 | `WU-04` | `BirVerify.hx` rules for Beep lifecycle, acyclicity & `RB01`–`RB04` | DONE (QC PASS) | `BirTests`: `187/187`; `BrbrTests`: `64/64`; `verify-selfhost.sh`: `VERIFY SELFHOST OK` (`TyperTests`: `326/326`, `LexerTest`: `63/63`, `trywrites`: `48/48`); `doc-style`: `hits: 0`; Track A `WU-01`–`WU-04` `4/4` closed; independent QC verdict `PASS` (`0` P0, `0` P1) |
 | `WU-05` | Extract pure `bir.analysis.LivenessMove` from `RustLivenessMove.hx` | DONE (QC PASS) | `BirTests`: `221/221`; `BrbrTests`: `64/64`; `verify-selfhost.sh`: `VERIFY SELFHOST OK`; `typer tsc --strict`: `0 errors`; `BbcAssertTest`: `48/48` + `wu01Pos=3/3` + `wu01Neg=14/14`; `VmAssertTest`: `15/15`; `TypeVmAssertTest`: `16/16`; `Main`: `48/48`; `doc-style`: `hits: 0.`; independent QC verdict `PASS` |
-| `WU-06` | Extract pure `bir.analysis.PlaceBorrow` and exclusivity checks | IN PROGRESS | Pending implementation and independent QC |
+| `WU-06` | Extract pure `bir.analysis.PlaceBorrow` and exclusivity checks | DONE (QC PASS) | `BirTests`: `264/264`; `BrbrTests`: `64/64`; reverse import `import brbr\|import beep` in `packages/bir/src/`: `0` matches; `doc-style`: `hits: 0.`; 2 rounds independent QC closed (`VERDICT: PASS`, `P0: 0, P1: 0`, including `PlaceRoot { PRLocal; PRThis }` fix) |
+| `WU-07` | Extract pure `bir.analysis.OwnershipSummary` | IN PROGRESS | Pending implementation and independent QC |
 
 ## Notes
 

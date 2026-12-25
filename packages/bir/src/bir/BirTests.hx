@@ -5,6 +5,8 @@ import bir.BirVerify;
 import bir.analysis.LivenessMove;
 import bir.analysis.LivenessMove.IntIntEntry;
 import bir.analysis.LivenessMove.LivenessMovePredicates;
+import bir.analysis.PlaceBorrow;
+import bir.analysis.PlaceBorrow.PlaceBorrowPredicates;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
@@ -77,6 +79,7 @@ class BirTests {
 		testWu03DataTableChunkingAndDigest();
 		testWu04VerifyRulesAndLifecycle();
 		testWu05LivenessMove();
+		testWu06PlaceBorrow();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2027,6 +2030,245 @@ class BirTests {
 		assertTrue(flowAct.lastUseMoveIds.indexOf(1) < 0, "WU-05 FlowFrame-live var excluded from move_local");
 		assertTrue(flowAct.dropLocalIds.indexOf(1) < 0, "WU-05 FlowFrame-live var excluded from premature drop_local");
 		assertTrue(flowAct.preservedFlowIds.indexOf(1) >= 0, "WU-05 FlowFrame-live var recorded in preservedFlowIds");
+	}
+
+	static function testWu06PlaceBorrow():Void {
+		var sp = function(line:Int):IrSpan {
+			return {fileIdx: 0, start: line * 10, end: line * 10 + 9, line: line, col: 1};
+		};
+		var ex = function(kind:IrExprKind, ty:IrType, line:Int):IrExpr {
+			return {kind: kind, ty: ty, span: sp(line), floatRole: FRNone, useMode: UMRead};
+		};
+		var mkVar = function(id:Int, name:String, ty:IrType, line:Int):IrVar {
+			return {
+				id: id,
+				name: name,
+				ty: ty,
+				isMutable: true,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp(line)
+			};
+		};
+		var idStrip = function(e:IrExpr):IrExpr {
+			var cur = e;
+			while (true) {
+				switch (cur.kind) {
+					case EMeta(_, inner):
+						cur = inner;
+					case _:
+						return cur;
+				}
+			}
+		};
+
+		var intTy = TInt(32);
+		var strTy = TString;
+		var arrTy = TClass("Array", [intTy]);
+		var recTy = TClass("Point", []);
+		var handleTy = TClass("MyHandle", []);
+		var nullStrTy = TNull(strTy);
+
+		var handleCls:IrClassDecl = {
+			typeId: 900,
+			fullName: "MyHandle",
+			pack: [],
+			name: "MyHandle",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp(1)
+		};
+		var symtab = IrSymtab.fromProgram({
+			formatVersion: 1,
+			modules: [{
+				name: "wu06",
+				fileIdx: 0,
+				filePath: "wu06.hx",
+				imports: [],
+				decls: [IDClass(handleCls)],
+				dataTables: [],
+				span: sp(1)
+			}],
+			mainModule: null,
+			mainType: null
+		});
+
+		var mentionsTarget = function(lhs:IrExpr, localId:Int):Bool {
+			return PlaceBorrow.exprMentionsLocal(lhs, localId);
+		};
+		var preds:PlaceBorrowPredicates = {
+			symtab: symtab,
+			substIds: [],
+			optionNarrowingCount: 0,
+			sharedClosureArrays: [],
+			sharedClosureScalars: [],
+			closureBoxedIds: [],
+			captureOwnedStringCopies: [],
+			f64AccumLocals: [],
+			stripWrap: idStrip,
+			isNullType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TNull(_): true;
+					case _: false;
+				};
+			},
+			isOwnedVecType: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TClass("Array", _): true;
+					case _: false;
+				};
+			},
+			isTypeCopy: function(ty:IrType):Bool {
+				return switch (ty) {
+					case TInt(_) | TBool: true;
+					case _: false;
+				};
+			},
+			usesHandleIdentity: function(cls:IrClassDecl):Bool {
+				return cls.fullName == "MyHandle";
+			},
+			narrowedSubject: function(_:IrExpr):Null<IrExpr> {
+				return null;
+			},
+			localName: function(v:IrVar):String {
+				return v.name;
+			},
+			targetMentions: mentionsTarget
+		};
+
+		var vX = mkVar(1, "x", intTy, 1);
+		var vY = mkVar(2, "y", intTy, 1);
+		var vA = mkVar(3, "a", recTy, 2);
+		var vArr = mkVar(4, "arr", arrTy, 3);
+		var vI = mkVar(5, "i", intTy, 3);
+		var vJ = mkVar(6, "j", intTy, 3);
+		var vH = mkVar(7, "h", handleTy, 4);
+		var vNull = mkVar(8, "opt", nullStrTy, 4);
+
+		var eX = ex(ELocal(vX), intTy, 10);
+		var eY = ex(ELocal(vY), intTy, 10);
+		var eA = ex(ELocal(vA), recTy, 10);
+		var eAX = ex(EField(eA, "x", false), intTy, 11);
+		var eAY = ex(EField(eA, "y", false), intTy, 11);
+		var eALeft = ex(EField(eA, "left", false), recTy, 12);
+		var eARight = ex(EField(eA, "right", false), recTy, 12);
+		var eALeftV = ex(EField(eALeft, "v", false), intTy, 12);
+		var eARightV = ex(EField(eARight, "v", false), intTy, 12);
+		var eArr = ex(ELocal(vArr), arrTy, 13);
+		var eArrI = ex(EArray(eArr, ex(ELocal(vI), intTy, 13)), intTy, 13);
+		var eArrJ = ex(EArray(eArr, ex(ELocal(vJ), intTy, 13)), intTy, 13);
+		var eAItems = ex(EField(eA, "items", false), arrTy, 14);
+		var eAItemsI = ex(EArray(eAItems, ex(ELocal(vI), intTy, 14)), intTy, 14);
+		var eAItemsJ = ex(EArray(eAItems, ex(ELocal(vJ), intTy, 14)), intTy, 14);
+		var eWrappedAX = ex(EMeta({name: "paren", params: []}, eAX), intTy, 15);
+		var eH = ex(ELocal(vH), handleTy, 16);
+		var eHFlat = ex(EField(eH, "flat", false), strTy, 16);
+		var eALen = ex(EField(eA, "length", false), intTy, 17);
+		var eNull = ex(ELocal(vNull), nullStrTy, 17);
+
+		// Positive 1: Disjoint locals (x, y) and disjoint sibling fields (a.x, a.y)
+		assertTrue(!PlaceBorrow.exprPlacePathsOverlap(eX, eY, idStrip), "WU-06 disjoint locals x, y do not overlap");
+		assertTrue(!PlaceBorrow.exprPlacePathsOverlap(eAX, eAY, idStrip), "WU-06 disjoint sibling fields a.x, a.y do not overlap");
+		assertTrue(!PlaceBorrow.exprPlacePathsOverlap(eALeftV, eARightV, idStrip), "WU-06 disjoint nested fields a.left.v, a.right.v do not overlap");
+		assertTrue(PlaceBorrow.findOverlappingArgPairs([eAX, eAY, eY], idStrip).length == 0, "WU-06 findOverlappingArgPairs empty for [a.x, a.y, y]");
+
+		// Positive 2: Non-place expression returns null
+		assertTrue(PlaceBorrow.extractPlacePath(ex(EConst(ICInt(42)), intTy, 18), idStrip) == null, "WU-06 literal is not a place path");
+		assertTrue(PlaceBorrow.extractPlacePath(eALen, idStrip) == null, "WU-06 .length field is not a mutable place path");
+
+		// Positive 3: nonRefCellFieldChain and root local extraction
+		var chain = PlaceBorrow.nonRefCellFieldChain(preds, eALeftV);
+		assertTrue(chain != null && chain.root.id == 3 && chain.fields.length == 2 && chain.fields[0] == "left" && chain.fields[1] == "v", "WU-06 nonRefCellFieldChain extracts a.left.v");
+		assertTrue(PlaceBorrow.nonRefCellChainRootLocal(preds, eALeftV) != null && PlaceBorrow.nonRefCellChainRootLocal(preds, eALeftV).id == 3, "WU-06 nonRefCellChainRootLocal returns a");
+		assertTrue(PlaceBorrow.structRefPlaceRootLocal(preds, eAItemsI) != null && PlaceBorrow.structRefPlaceRootLocal(preds, eAItemsI).id == 3, "WU-06 structRefPlaceRootLocal returns a for a.items[i]");
+
+		// Positive 4: canBorrowNonRefCellFieldChainArg & canBorrowImmutableHandleFieldArg without conflict
+		assertTrue(PlaceBorrow.canBorrowNonRefCellFieldChainArg(preds, eAX, [eAX, eY], 0, 0, null), "WU-06 canBorrowNonRefCellFieldChainArg accepts a.x with unrelated sibling y");
+		assertTrue(PlaceBorrow.canBorrowImmutableHandleFieldArg(preds, eHFlat, [eHFlat, eY], 0, 0, null), "WU-06 canBorrowImmutableHandleFieldArg accepts h.flat with unrelated sibling y");
+
+		// Negative 1: Identical paths (x, x) and (a.x, a.x) including wrapped metadata
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eX, eX, idStrip), "WU-06 identical local x, x overlaps");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eAX, eWrappedAX, idStrip), "WU-06 wrapped field path a.x overlaps a.x");
+
+		// Negative 2: Parent/child prefix paths (a, a.b) and (arr, arr[i])
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eA, eAX, idStrip), "WU-06 parent/child a vs a.x overlaps");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eAX, eA, idStrip), "WU-06 child/parent a.x vs a overlaps");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eArr, eArrI, idStrip), "WU-06 array vs element arr vs arr[i] overlaps");
+
+		// Negative 3: Dual array index borrows (arr[i], arr[j]) and nested (a.items[i], a.items[j])
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eArrI, eArrJ, idStrip), "WU-06 dual array index arr[i], arr[j] overlaps");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eAItemsI, eAItemsJ, idStrip), "WU-06 nested dual array index a.items[i], a.items[j] overlaps");
+
+		// Negative 4: findOverlappingArgPairs reports exact pair indices
+		var pairs = PlaceBorrow.findOverlappingArgPairs([eX, eA, eAX, eArrI, eArrJ], idStrip);
+		assertTrue(pairs.length == 2 && pairs[0].i == 1 && pairs[0].j == 2 && pairs[1].i == 3 && pairs[1].j == 4, "WU-06 findOverlappingArgPairs reports (1,2) and (3,4)");
+
+		// Negative 5: Sibling mutation, mutable param position, and handle/null exclusions
+		var mutSibling = ex(EBinOp(BOAssign, eAX, ex(EConst(ICInt(1)), intTy, 19)), intTy, 19);
+		assertTrue(PlaceBorrow.siblingMayMutateChainRoot(preds, [eAX, mutSibling], 0, 3, 0, null), "WU-06 siblingMayMutateChainRoot flags BOAssign on root");
+		assertTrue(!PlaceBorrow.canBorrowNonRefCellFieldChainArg(preds, eAX, [eAX, eA], 0, 0, [1]), "WU-06 canBorrowNonRefCellFieldChainArg rejects mutable sibling param");
+		assertTrue(!PlaceBorrow.canBorrowImmutableHandleFieldArg(preds, eHFlat, [eHFlat, eH], 0, 0, [1]), "WU-06 canBorrowImmutableHandleFieldArg rejects mutable sibling handle");
+		assertTrue(PlaceBorrow.nonRefCellFieldChain(preds, eHFlat) == null, "WU-06 nonRefCellFieldChain rejects Handle root");
+		assertTrue(PlaceBorrow.nonRefCellFieldChain(preds, eNull) == null, "WU-06 nonRefCellFieldChain rejects nullable root");
+		assertTrue(PlaceBorrow.nonRefCellFieldChain(preds, eALen) == null, "WU-06 nonRefCellFieldChain rejects .length field");
+
+		// P1 / P2 regression assertions: this-rooted places, non-place/static, nested prefix/EMeta, const indices, mutation/call/closure helpers
+		var eThis = ex(EConst(ICThis), recTy, 20);
+		var eThisX = ex(EField(eThis, "x", false), intTy, 20);
+		var eThisY = ex(EField(eThis, "y", false), intTy, 20);
+		assertTrue(PlaceBorrow.extractPlacePath(eThis, idStrip) != null, "WU-06 extractPlacePath supports EConst(ICThis)");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eThis, eThisX, idStrip), "WU-06 this vs this.x overlaps");
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eThisX, eThisX, idStrip), "WU-06 this.x vs this.x overlaps");
+		assertTrue(!PlaceBorrow.exprPlacePathsOverlap(eThisX, eThisY, idStrip), "WU-06 this.x vs this.y does not overlap");
+		assertTrue(!PlaceBorrow.exprPlacePathsOverlap(eThis, eA, idStrip), "WU-06 this vs ELocal does not overlap");
+
+		var eCallFoo = ex(ECall(ex(ELocal(mkVar(9, "foo", TFn([], recTy), 21)), TFn([], recTy), 21), []), recTy, 21);
+		var eCallFooX = ex(EField(eCallFoo, "x", false), intTy, 21);
+		assertTrue(PlaceBorrow.extractPlacePath(eCallFooX, idStrip) == null, "WU-06 non-place foo().x returns null");
+
+		var eStaticField = ex(EField(eA, "x", true), intTy, 22);
+		assertTrue(PlaceBorrow.extractPlacePath(eStaticField, idStrip) == null, "WU-06 static field EField(base, name, true) returns null");
+
+		var eAB = ex(EField(eA, "b", false), recTy, 23);
+		var eABC = ex(EField(eAB, "c", false), intTy, 23);
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eAB, eABC, idStrip), "WU-06 multi-level prefix a.b vs a.b.c overlaps");
+
+		var eDoubleWrappedAX = ex(EMeta({name: "outer", params: []}, ex(EMeta({name: "inner", params: []}, eAX), intTy, 24)), intTy, 24);
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eAX, eDoubleWrappedAX, idStrip), "WU-06 multi-layer EMeta(EMeta(a.x)) unwraps and overlaps a.x");
+
+		var eArr0 = ex(EArray(eArr, ex(EConst(ICInt(0)), intTy, 25)), intTy, 25);
+		var eArr1 = ex(EArray(eArr, ex(EConst(ICInt(1)), intTy, 25)), intTy, 25);
+		assertTrue(PlaceBorrow.exprPlacePathsOverlap(eArr0, eArr1, idStrip), "WU-06 distinct const indices arr[0] vs arr[1] conservatively overlap");
+
+		var mutAssignOp = ex(EBinOp(BOAssignOp(BOAdd), eAX, ex(EConst(ICInt(1)), intTy, 26)), intTy, 26);
+		var mutInc = ex(EUnOp(UOIncrement, false, eAX), intTy, 26);
+		var mutDec = ex(EUnOp(UODecrement, true, eAX), intTy, 26);
+		assertTrue(PlaceBorrow.exprMutatesLocal(preds, mutAssignOp, 3), "WU-06 exprMutatesLocal flags BOAssignOp");
+		assertTrue(PlaceBorrow.exprMutatesLocal(preds, mutInc, 3), "WU-06 exprMutatesLocal flags UOIncrement");
+		assertTrue(PlaceBorrow.exprMutatesLocal(preds, mutDec, 3), "WU-06 exprMutatesLocal flags UODecrement");
+		assertTrue(!PlaceBorrow.exprMutatesLocal(preds, mutAssignOp, 2), "WU-06 exprMutatesLocal false for unrelated local");
+
+		var vFn = mkVar(10, "useIt", TFn([{name: "p", ty: recTy, isOptional: false}], TVoid), 27);
+		var eCallWithA = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: recTy, isOptional: false}], TVoid), 27), [eA]), TVoid, 27);
+		var eCallWithUnrelated = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: recTy, isOptional: false}], TVoid), 27), [eY]), TVoid, 27);
+		var eClosureWithA = ex(EFunction({args: [], retTy: TVoid, body: eA, span: sp(27)}), TFn([], TVoid), 27);
+		var eClosureWithCopyAX = ex(ECall(ex(ELocal(vFn), TFn([{name: "p", ty: intTy, isOptional: false}], TVoid), 27), [eAX]), TVoid, 27);
+		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithA, 3), "WU-06 exprHasCallOrClosureMentioningLocal flags call arg mentioning local");
+		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eCallWithUnrelated, 3), "WU-06 exprHasCallOrClosureMentioningLocal false for unrelated call arg");
+		assertTrue(PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithA, 3), "WU-06 exprHasCallOrClosureMentioningLocal flags closure mentioning local");
+		assertTrue(!PlaceBorrow.exprHasCallOrClosureMentioningLocal(preds, eClosureWithCopyAX, 3), "WU-06 exprHasCallOrClosureMentioningLocal allows copy field read of non-ref-cell chain");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {
