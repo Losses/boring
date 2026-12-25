@@ -188,11 +188,24 @@ class SwiftPrinterExpr {
 			case EBinary(TBUShr, left, right):
 				"boringUShr(" + printRootExpr(left) + ", " + printRootExpr(right) + ")";
 			case EBinary(op, left, right):
-				var printedBin = printExpr(left, selfPrec, selfOp, PSLeft, null)
+				var leftText = printExpr(left, selfPrec, selfOp, PSLeft, null);
+				var rightText = printExpr(right, selfPrec, selfOp, PSRight, null);
+				if (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq) {
+					var lIsInt32 = switch (left.ty) { case TTyScalar(TSInt32): true; case _: false; };
+					var rIsInt32 = switch (right.ty) { case TTyScalar(TSInt32): true; case _: false; };
+					var lIsDouble = switch (left.ty) { case TTyFloat(64, _): true; case _: false; };
+					var rIsDouble = switch (right.ty) { case TTyFloat(64, _): true; case _: false; };
+					if (lIsInt32 && rIsDouble) {
+						leftText = "Double(" + leftText + ")";
+					} else if (lIsDouble && rIsInt32) {
+						rightText = "Double(" + rightText + ")";
+					}
+				}
+				var printedBin = leftText
 					+ " "
 					+ printBinOp(op)
 					+ " "
-					+ printExpr(right, selfPrec, selfOp, PSRight, null);
+					+ rightText;
 				if ((op == TBBoolAnd || op == TBBoolOr) && exprHasDirectThrow(right)) {
 					"(try (" + printedBin + "))";
 				} else {

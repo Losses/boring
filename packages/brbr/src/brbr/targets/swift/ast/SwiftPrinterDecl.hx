@@ -287,7 +287,8 @@ class SwiftPrinterDecl {
 					var cpi = 0;
 					while (cpi < uninitFields.length) {
 						var cf = uninitFields[cpi];
-						ctorParams.push(cf.name + ": " + SwiftPrinterType.printType(cf.ty));
+						var cfName = SwiftNameEscape.escape(cf.name);
+						ctorParams.push(cfName + ": " + SwiftPrinterType.printType(cf.ty));
 						cpi = cpi + 1;
 					}
 					var initAccess = resolveAccess(decl.visibility, overrideAccess);
@@ -300,7 +301,8 @@ class SwiftPrinterDecl {
 						var cai = 0;
 						while (cai < uninitFields.length) {
 							var af = uninitFields[cai];
-							w.writeln("self." + af.name + " = " + af.name);
+							var afName = SwiftNameEscape.escape(af.name);
+							w.writeln("self." + afName + " = " + afName);
 							cai = cai + 1;
 						}
 					});
@@ -577,7 +579,7 @@ class SwiftPrinterDecl {
 		};
 		w.write(kw);
 		w.write(" ");
-		w.write(field.name);
+		w.write(SwiftNameEscape.escape(field.name));
 		w.write(": ");
 		w.write(SwiftPrinterType.printType(field.ty));
 		if (field.init != null) {

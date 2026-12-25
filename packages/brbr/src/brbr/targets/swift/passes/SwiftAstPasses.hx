@@ -17,6 +17,7 @@ private typedef LocalBinding = {
  */
 class SwiftAstPasses {
 	static var inoutTargets:Array<{cls:String, method:String, idx:Int}> = [];
+	static var valueTypeNames:Array<String> = [];
 	static var floatMethodParams:Array<{cls:String, method:String, isStatic:Bool, params:Array<TType<SwiftTyExt>>, defaults:Array<Null<IrExpr>>}> = [];
 	static var nullReturnMethods:Array<{cls:String, method:String, isStatic:Bool}> = [];
 	static var staticMethodOwners:Array<{name:String, owner:String}> = [];
@@ -660,11 +661,27 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function isMutatableInoutTType(ty:TType<SwiftTyExt>):Bool {
+		return switch (ty) {
+			case TTyArray(_): true;
+			case TTyNamed(fullName, localName, _):
+				localName == "Dictionary"
+				|| fullName == "std.HashMap"
+				|| fullName == "Dictionary"
+				|| fullName == "haxe.ds.StringMap"
+				|| fullName == "haxe.ds.IntMap"
+				|| fullName == "haxe.ds.ObjectMap"
+				|| valueTypeNames.indexOf(localName) >= 0;
+			case TTyExt(STInOut(inner)): isMutatableInoutTType(inner);
+			case _: false;
+		};
+	}
+
 	static function stmtsMutateParam(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			switch (s) {
-				case SAssign(target, _, _, _):
-					if (exprRootIdent(target) == name) return true;
+				case SAssign(target, _, value, _):
+					if (exprRootIdent(target) == name || exprMutatesParam(value, name)) return true;
 				case SExpr(e, _) | SReturn(e, _) if (e != null):
 					if (exprMutatesParam(e, name)) return true;
 				case SLocal(_, _, _, init, _) if (init != null):
@@ -694,6 +711,7 @@ class SwiftAstPasses {
 	static function exprRootIdent(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
+			case EField(recv, _): exprRootIdent(recv);
 			case EIndex(recv, _): exprRootIdent(recv);
 			case EExt(SEForceUnwrap(inner)) | EExt(SEInOut(inner)): exprRootIdent(inner);
 			case _: null;
@@ -724,6 +742,8 @@ class SwiftAstPasses {
 			case EUnary(_, o): exprMutatesParam(o, name);
 			case EBinary(_, l, r): exprMutatesParam(l, name) || exprMutatesParam(r, name);
 			case ECond(c, t, f): exprMutatesParam(c, name) || exprMutatesParam(t, name) || exprMutatesParam(f, name);
+			case EBlockExpr(stmts, tail):
+				stmtsMutateParam(stmts, name) || (tail != null && exprMutatesParam(tail, name));
 			case EExt(SEInOut(inner)): exprRootIdent(inner) == name || exprMutatesParam(inner, name);
 			case EExt(SEForceUnwrap(inner)): exprMutatesParam(inner, name);
 			case _: false;
@@ -732,9 +752,19 @@ class SwiftAstPasses {
 
 	static function collectArrayInoutParams(prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Void {
 		inoutTargets = [];
+		valueTypeNames = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(cls) if (cls.isValueType):
+						if (valueTypeNames.indexOf(cls.name) < 0) valueTypeNames.push(cls.name);
+					case _:
+				}
+			}
+		}
 		var changed = true;
 		var iters = 0;
-		while (changed && iters < 4) {
+		while (changed && iters < 8) {
 			changed = false;
 			iters++;
 			for (file in prog.files) {
@@ -746,7 +776,7 @@ class SwiftAstPasses {
 									var pi = 0;
 									while (pi < m.params.length) {
 										var p = m.params[pi];
-										if (isArrayTType(p.ty) && stmtsMutateParam(m.body, p.name)) {
+										if (isMutatableInoutTType(p.ty) && stmtsMutateParam(m.body, p.name)) {
 											if (addInoutTarget(cls.name, m.name, pi)) changed = true;
 										}
 										pi++;
@@ -758,7 +788,7 @@ class SwiftAstPasses {
 									var pi = 0;
 									while (pi < m.params.length) {
 										var p = m.params[pi];
-										if (isArrayTType(p.ty) && stmtsMutateParam(m.body, p.name)) {
+										if (isMutatableInoutTType(p.ty) && stmtsMutateParam(m.body, p.name)) {
 											if (addInoutTarget(cls.name, m.name, pi)) changed = true;
 										}
 										pi++;
@@ -1115,7 +1145,7 @@ class SwiftAstPasses {
 		}
 	}
 
-	static var structFieldOrders:Array<{name:String, fields:Array<String>}> = [];
+	static var structFieldOrders:Array<{name:String, fields:Array<String>, types:Array<TType<SwiftTyExt>>}> = [];
 
 	static function collectStructFieldOrders(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
@@ -1126,9 +1156,13 @@ class SwiftAstPasses {
 				switch (decl) {
 					case DClass(c):
 						var fnames:Array<String> = [];
-						for (f in c.fields) fnames.push(f.name);
+						var ftypes:Array<TType<SwiftTyExt>> = [];
+						for (f in c.fields) {
+							fnames.push(f.name);
+							ftypes.push(f.ty);
+						}
 						if (fnames.length > 0) {
-							structFieldOrders.push({name: c.name, fields: fnames});
+							structFieldOrders.push({name: c.name, fields: fnames, types: ftypes});
 						}
 					case _:
 				}
@@ -1140,6 +1174,23 @@ class SwiftAstPasses {
 		var i = 0;
 		while (i < structFieldOrders.length) {
 			if (structFieldOrders[i].name == name) return structFieldOrders[i].fields;
+			i++;
+		}
+		return null;
+	}
+
+	static function lookupStructFieldType(structName:String, fieldName:String):Null<TType<SwiftTyExt>> {
+		var i = 0;
+		while (i < structFieldOrders.length) {
+			if (structFieldOrders[i].name == structName) {
+				var entry = structFieldOrders[i];
+				var j = 0;
+				while (j < entry.fields.length) {
+					if (entry.fields[j] == fieldName) return entry.types[j];
+					j++;
+				}
+				return null;
+			}
 			i++;
 		}
 		return null;
@@ -1190,7 +1241,27 @@ class SwiftAstPasses {
 			case ERecordLit(recName, fields) if (recName != null && StringTools.startsWith(recName, "AnonStruct_") && recName != targetName):
 				var order = lookupStructFieldOrder(targetName);
 				if (order != null && fieldsMatchSet(order, fields)) {
-					CoreAst.mkExpr(ERecordLit(targetName, reorderRecordFields(targetName, fields)), TTyNamed(targetName, targetName, []), expr.span);
+					var reordered = reorderRecordFields(targetName, fields);
+					var unwrapped = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+					for (rf in reordered) {
+						var rval = rf.value;
+						var alreadyNarrowed = switch (rval.kind) {
+							case EIdent(nm): isNarrowed(nm);
+							case _: false;
+						};
+						var dTy = lookupStructFieldType(targetName, rf.name);
+						if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
+							var isNullLit = switch (rval.kind) {
+								case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+								case _: false;
+							};
+							if (!isNullLit) {
+								rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+							}
+						}
+						unwrapped.push({name: rf.name, value: rval});
+					}
+					CoreAst.mkExpr(ERecordLit(targetName, unwrapped), TTyNamed(targetName, targetName, []), expr.span);
 				} else {
 					expr;
 				}
@@ -2449,6 +2520,25 @@ class SwiftAstPasses {
 				});
 			}
 			outBody = transformBlock(fn.body, scope);
+			var shadows = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+			for (op in outParams) {
+				if (!op.isInout) {
+					switch (op.ty) {
+						case TTyNullable(TTyArray(_, _)) if (stmtsMutateParam(outBody, op.name)):
+							shadows.push(SLocal(
+								op.name,
+								op.ty,
+								TMVar,
+								CoreAst.mkExpr(EIdent(op.name), op.ty, op.span),
+								op.span
+							));
+						case _:
+					}
+				}
+			}
+			if (shadows.length > 0) {
+				outBody = shadows.concat(outBody);
+			}
 			var didPropagateThrow = fnHasPropagateThrow;
 			currentFnRetNullable = savedFnRetNull;
 			currentFnRetType = savedFnRetTy;
@@ -3552,9 +3642,22 @@ class SwiftAstPasses {
 			case ERecordLit(typeName, fields):
 				var outFields = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
 				for (field in fields) {
+					var val = transformExpr(field.value, scope);
+					if (typeName != null) {
+						var declaredTy = lookupStructFieldType(typeName, field.name);
+						if (declaredTy != null && !isNullableTy(declaredTy) && (isNullableTy(val.ty) || isSwiftOptionalExpr(val))) {
+							var isNullLit = switch (val.kind) {
+								case ELit(TLNull): true;
+								case _: false;
+							};
+							if (!isNullLit) {
+								val = CoreAst.mkExpr(EExt(SEForceUnwrap(val)), declaredTy, val.span);
+							}
+						}
+					}
 					outFields.push({
 						name: field.name,
-						value: transformExpr(field.value, scope)
+						value: val
 					});
 				}
 				ERecordLit(typeName, reorderRecordFields(typeName, outFields));
@@ -3615,6 +3718,8 @@ class SwiftAstPasses {
 				ECast(transformExpr(inner, scope), targetType, castKind);
 			case ELambda(params, retType, body):
 				var saved = scope.length;
+				var savedNulls = nullableLocals.length;
+				var savedNarrowed = narrowedNames.length;
 				var savedFnRetNull = currentFnRetNullable;
 				var savedFnRetTy = currentFnRetType;
 				var savedFnHasProp = fnHasPropagateThrow;
@@ -3627,6 +3732,11 @@ class SwiftAstPasses {
 				inTryDepth = 0;
 				for (param in params) {
 					scope.push({name: param.name, mutated: false});
+					switch (param.ty) {
+						case TTyNullable(inner):
+							nullableLocals.push({name: param.name, innerTy: inner});
+						case _:
+					}
 				}
 				var outBody = switch (body) {
 					case TLBExpr(bodyExpr):
@@ -3642,6 +3752,8 @@ class SwiftAstPasses {
 				currentFnRetType = savedFnRetTy;
 				fnHasPropagateThrow = savedFnHasProp;
 				inTryDepth = savedTryDepth;
+				while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
+				while (nullableLocals.length > savedNulls) nullableLocals.pop();
 				popScopeTo(scope, saved);
 				ELambda(params, retType, outBody);
 			case EBlockExpr(stmts, tail):

@@ -482,6 +482,55 @@ class SwiftLowerControlAndDecl {
 		var ty:Null<TType<SwiftTyExt>> = ctx.lowerType(v.ty);
 		var mutability:TMutability = v.isMutable ? TMVar : TMLet;
 		var loweredInit:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = init != null ? ctx.lowerExpr(init) : null;
+		if (init != null && loweredInit != null) {
+			switch (v.ty) {
+				case TError:
+					switch (init.kind) {
+						case ECall(callee, _):
+							switch (callee.kind) {
+								case EField(targetExpr, _, true):
+									switch (targetExpr.ty) {
+										case TTypeRef(innerTy):
+											switch (innerTy) {
+												case TEnum(_, _):
+													ty = ctx.lowerType(innerTy);
+												case _:
+											}
+										case _:
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+			var tgtNullable = switch (ty) {
+				case null: true;
+				case TTyNullable(_): true;
+				case _: false;
+			};
+			if (!tgtNullable) {
+				switch (loweredInit.kind) {
+					case ECond(c, t, f):
+						var nt = switch (t.kind) {
+							case ECall(TCTMethod(_, "popLast"), _):
+								CoreAst.mkExpr(EExt(SEForceUnwrap(t)), ty, t.span);
+							case _: t;
+						};
+						var nf = switch (f.kind) {
+							case ECall(TCTMethod(_, "popLast"), _):
+								CoreAst.mkExpr(EExt(SEForceUnwrap(f)), ty, f.span);
+							case _: f;
+						};
+						if (nt != t || nf != f) {
+							loweredInit = CoreAst.mkExpr(ECond(c, nt, nf), ty, loweredInit.span);
+						}
+					case ECall(TCTMethod(_, "popLast"), _):
+						loweredInit = CoreAst.mkExpr(EExt(SEForceUnwrap(loweredInit)), ty, loweredInit.span);
+					case _:
+				}
+			}
+		}
 		return SLocal(v.name, ty, mutability, loweredInit, span);
 	}
 

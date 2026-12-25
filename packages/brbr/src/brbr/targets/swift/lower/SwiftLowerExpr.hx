@@ -1015,7 +1015,11 @@ class SwiftLowerExpr {
 				case "push":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), args), outTy, span);
 				case "pop":
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), outTy, span);
+					var popCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), CoreAst.nullableType(outTy), span);
+					switch (outTy) {
+						case TTyNullable(_): CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), outTy, span);
+						case _: CoreAst.mkExpr(EExt(SEForceUnwrap(popCall)), outTy, span);
+					}
 				case "copy":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Array", null), [recvExpr]), outTy, span);
 				case "contains":

@@ -35,8 +35,34 @@ class SwiftPrinterStmt {
 					w.write(SwiftPrinterType.printType(ty));
 				}
 				if (init != null) {
+					var initExpr = init;
+					var isNonNull = ty != null && switch (ty) {
+						case TTyNullable(_): false;
+						case _: true;
+					};
+					if (isNonNull) {
+						switch (initExpr.kind) {
+							case ECond(c, t, f):
+								var nt = switch (t.kind) {
+									case ECall(TCTMethod(_, "popLast"), _):
+										CoreAst.mkExpr(EExt(SEForceUnwrap(t)), ty, t.span);
+									case _: t;
+								};
+								var nf = switch (f.kind) {
+									case ECall(TCTMethod(_, "popLast"), _):
+										CoreAst.mkExpr(EExt(SEForceUnwrap(f)), ty, f.span);
+									case _: f;
+								};
+								if (nt != t || nf != f) {
+									initExpr = CoreAst.mkExpr(ECond(c, nt, nf), ty, initExpr.span);
+								}
+							case ECall(TCTMethod(_, "popLast"), _):
+								initExpr = CoreAst.mkExpr(EExt(SEForceUnwrap(initExpr)), ty, initExpr.span);
+							case _:
+						}
+					}
 					w.write(" = ");
-					w.write(SwiftPrinterExpr.printRootExpr(init));
+					w.write(SwiftPrinterExpr.printRootExpr(initExpr));
 				}
 				w.newline();
 			case SAssign(target, op, value, _):
@@ -75,11 +101,28 @@ class SwiftPrinterStmt {
 					w.write(" ");
 					w.write(printAssignOp(op));
 					w.write(" ");
-					w.write(SwiftPrinterExpr.printRootExpr(value));
+					var rhsText = SwiftPrinterExpr.printRootExpr(value);
+					if (op == null) {
+						var tgtIsDouble = switch (target.ty) {
+							case TTyFloat(64, _): true;
+							case TTyNullable(TTyFloat(64, _)): true;
+							case _: false;
+						};
+						var valIsInt32 = switch (value.ty) {
+							case TTyScalar(TSInt32): true;
+							case _: false;
+						};
+						if (tgtIsDouble && valIsInt32) {
+							rhsText = "Double(" + rhsText + ")";
+						}
+					}
+					w.write(rhsText);
 					w.newline();
 				}
 			case SExpr(expr, _):
 				switch (expr.kind) {
+					case ELit(TLNull):
+						w.writeln("_ = nil as Any?");
 					case EBlockExpr(stmts, tail):
 						w.writeln("do {");
 						w.withIndent(function() {

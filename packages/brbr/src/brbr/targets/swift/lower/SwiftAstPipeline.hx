@@ -623,7 +623,44 @@ class SwiftAstPipeline {
 			"  @inline(__always) public static func get_high(_ v: Int64) -> Int32 { return Int32(truncatingIfNeeded: v >> 32) }",
 			"}",
 			"",
+			"public enum Console {",
+			"  public static func log(_ message: Any) { print(message) }",
+			"  public static func println(_ message: Any) { print(message) }",
+			"  public static func error(_ message: Any) {",
+			"    if let data = (String(describing: message) + \"\\n\").data(using: .utf8) {",
+			"      FileHandle.standardError.write(data)",
+			"    }",
+			"  }",
+			"}",
+			"",
+			"public enum Process {",
+			"  public static func args() -> [String] { return Array(CommandLine.arguments.dropFirst()) }",
+			"  public static func exit(_ code: Int32) -> Never { Foundation.exit(code) }",
+			"  public static func cwd() -> String { return FileManager.default.currentDirectoryPath }",
+			"}",
+			"",
 			"public enum Fs {",
+			"  public static func exists(_ path: String) -> Bool {",
+			"    return FileManager.default.fileExists(atPath: path)",
+			"  }",
+			"  public static func isDirectory(_ path: String) -> Bool {",
+			"    var isDir: ObjCBool = false",
+			"    return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue",
+			"  }",
+			"  public static func readDir(_ path: String) -> Result<[String], BoringException> {",
+			"    do {",
+			"      return .success(try FileManager.default.contentsOfDirectory(atPath: path).sorted())",
+			"    } catch {",
+			"      return .failure(BoringException(String(describing: error)))",
+			"    }",
+			"  }",
+			"  public static func readText(_ path: String) -> Result<String, BoringException> {",
+			"    do {",
+			"      return .success(try String(contentsOfFile: path, encoding: .utf8))",
+			"    } catch {",
+			"      return .failure(BoringException(String(describing: error)))",
+			"    }",
+			"  }",
 			"  public static func makeDirs(_ path: String) -> Result<Bool, BoringException> {",
 			"    do {",
 			"      try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)",
@@ -1080,6 +1117,7 @@ class SwiftAstPipeline {
 	static function collectResultErrorTypes(prog:IrProgram, ?includeModule:Null<String->Bool>):Array<String> {
 		var out:Array<String> = [];
 		var declared:Array<String> = [];
+		var aliasTargets = new Map<String, String>();
 		var mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
@@ -1092,11 +1130,34 @@ class SwiftAstPipeline {
 				switch (mod.decls[di]) {
 					case IDEnum(en) if (!SwiftLowerType.isStdResultEnum(en.fullName)):
 						if (!containsStr(declared, en.name)) declared.push(en.name);
+					case IDClass(cls):
+						if (!containsStr(declared, cls.name)) declared.push(cls.name);
+					case IDTypedef(def):
+						switch (def.target) {
+							case TAnon(_):
+								if (!containsStr(declared, def.name)) declared.push(def.name);
+							case TTypedef(_, tgtFull, _, _) | TEnum(tgtFull, _) | TClass(tgtFull, _):
+								var dot = tgtFull.lastIndexOf(".");
+								aliasTargets.set(def.name, dot >= 0 ? tgtFull.substr(dot + 1) : tgtFull);
+							case _:
+						}
 					case _:
 				}
 				di = di + 1;
 			}
 			mi = mi + 1;
+		}
+		function addErrType(errFull:String):Void {
+			var lastDot = errFull.lastIndexOf(".");
+			var shortName = lastDot >= 0 ? errFull.substr(lastDot + 1) : errFull;
+			var hops = 0;
+			while (aliasTargets.exists(shortName) && hops < 8) {
+				shortName = aliasTargets.get(shortName);
+				hops = hops + 1;
+			}
+			if (containsStr(declared, shortName) && !containsStr(out, shortName)) {
+				out.push(shortName);
+			}
 		}
 		function visitType(ty:Null<IrType>):Void {
 			if (ty == null) return;
@@ -1104,12 +1165,8 @@ class SwiftAstPipeline {
 				case TEnum(fullName, params):
 					if (SwiftLowerType.isStdResultEnum(fullName) && params.length == 2) {
 						switch (params[1]) {
-							case TEnum(errFull, _):
-								var lastDot = errFull.lastIndexOf(".");
-								var shortName = lastDot >= 0 ? errFull.substr(lastDot + 1) : errFull;
-								if (containsStr(declared, shortName) && !containsStr(out, shortName)) {
-									out.push(shortName);
-								}
+							case TEnum(errFull, _) | TTypedef(_, errFull, _, _) | TClass(errFull, _):
+								addErrType(errFull);
 							case _:
 						}
 					}
