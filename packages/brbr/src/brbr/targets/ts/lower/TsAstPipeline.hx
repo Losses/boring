@@ -1183,7 +1183,7 @@ class TsAstPipeline {
 				}
 			case EExt(ext):
 				switch (ext) {
-					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner):
+					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner) | TEIncDec(inner, _, _):
 						collectExprRefs(inner, tparams, ictx);
 					case TEInstanceOf(left, right):
 						collectExprRefs(left, tparams, ictx);
@@ -1873,6 +1873,8 @@ class TsAstPipeline {
 						EExt(TETypeof(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
 					case TEMathFround(inner):
 						EExt(TEMathFround(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols)));
+					case TEIncDec(operand, isInc, isPostfix):
+						EExt(TEIncDec(qualifyExpr(operand, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), isInc, isPostfix));
 					case TEInstanceOf(left, right):
 						EExt(TEInstanceOf(
 							qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),

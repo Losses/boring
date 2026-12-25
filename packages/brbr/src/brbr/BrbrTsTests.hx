@@ -3249,7 +3249,7 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/CodePoints.ts");
 		if (ts != null) {
 			assert(contains(ts, "String.fromCodePoint(code)"), "String.fromCharCode emits String.fromCodePoint");
-			assert(contains(ts, "buf.add(String.fromCodePoint(code))"), "StringBuf.addChar emits String.fromCodePoint");
+			assert(contains(ts, "buf.addChar(code)"), "StringBuf.addChar emits buf.addChar");
 			assert(!contains(ts, "String.fromCharCode("), "does not emit String.fromCharCode");
 		}
 	}

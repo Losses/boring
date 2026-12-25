@@ -496,6 +496,9 @@ class TsAstPasses {
 				switch (ext) {
 					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner):
 						analyzeExpr(inner, a);
+					case TEIncDec(inner, _, _):
+						analyzeExpr(inner, a);
+						analyzeAssignTarget(inner, a);
 					case TEInstanceOf(left, right):
 						analyzeExpr(left, a);
 						analyzeExpr(right, a);
@@ -730,6 +733,8 @@ class TsAstPasses {
 						EExt(TETypeof(rewriteExpr(inner, c)));
 					case TEMathFround(inner):
 						EExt(TEMathFround(rewriteExpr(inner, c)));
+					case TEIncDec(operand, isInc, isPostfix):
+						EExt(TEIncDec(rewriteExpr(operand, c), isInc, isPostfix));
 					case TEInstanceOf(left, right):
 						EExt(TEInstanceOf(rewriteExpr(left, c), rewriteExpr(right, c)));
 					case TEInlineObjectLit(fields):
@@ -1574,6 +1579,8 @@ class TsAstPasses {
 						EExt(TEStrictEq(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted), neg));
 					case TEMathFround(inner):
 						EExt(TEMathFround(hoistResultPropFromExpr(inner, hoisted)));
+					case TEIncDec(operand, isInc, isPostfix):
+						EExt(TEIncDec(hoistResultPropFromExpr(operand, hoisted), isInc, isPostfix));
 					case TEInstanceOf(l, r):
 						EExt(TEInstanceOf(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted)));
 					case _:
@@ -2011,6 +2018,8 @@ class TsAstPasses {
 						EExt(TETypeof(optExpr(inner)));
 					case TEMathFround(inner):
 						EExt(TEMathFround(optExpr(inner)));
+					case TEIncDec(operand, isInc, isPostfix):
+						EExt(TEIncDec(optExpr(operand), isInc, isPostfix));
 					case TEInstanceOf(left, right):
 						EExt(TEInstanceOf(optExpr(left), optExpr(right)));
 					case TEInlineObjectLit(fields):
@@ -2363,7 +2372,7 @@ class TsAstPasses {
 				if (tail != null) collectFromExpr(tail, keys);
 			case EExt(ext):
 				switch (ext) {
-					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner):
+					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner), TEIncDec(inner, _, _):
 						collectFromExpr(inner, keys);
 					case TEInstanceOf(left, right):
 						collectFromExpr(left, keys);

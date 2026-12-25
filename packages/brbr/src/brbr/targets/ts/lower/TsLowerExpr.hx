@@ -565,19 +565,27 @@ class TsLowerExpr {
 			case UONegBits:
 				CoreAst.mkExpr(EUnary(TUBitNot, lowered), tsTy, span);
 			case UOIncrement | UODecrement:
-				var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
-				var one = CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
-				if (isPostfix) {
-					var prevName = "__prev";
-					var prevIdent = CoreAst.mkExpr(EIdent(prevName), tsTy, span);
-					CoreAst.mkExpr(EBlockExpr([
-						SLocal(prevName, tsTy, TMConst, lowered, span),
-						SAssign(lowered, binOp, one, span)
-					], prevIdent), tsTy, span);
+				var isSimpleLvalue = switch (lowered.kind) {
+					case EIdent(_): true;
+					case _: false;
+				};
+				if (isSimpleLvalue && !isFloat32(ty, floatRole)) {
+					CoreAst.mkExpr(EExt(TEIncDec(lowered, op == UOIncrement, isPostfix)), tsTy, span);
 				} else {
-					CoreAst.mkExpr(EBlockExpr([
-						SAssign(lowered, binOp, one, span)
-					], lowered), tsTy, span);
+					var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
+					var one = CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
+					if (isPostfix) {
+						var prevName = "__prev";
+						var prevIdent = CoreAst.mkExpr(EIdent(prevName), tsTy, span);
+						CoreAst.mkExpr(EBlockExpr([
+							SLocal(prevName, tsTy, TMConst, lowered, span),
+							SAssign(lowered, binOp, one, span)
+						], prevIdent), tsTy, span);
+					} else {
+						CoreAst.mkExpr(EBlockExpr([
+							SAssign(lowered, binOp, one, span)
+						], lowered), tsTy, span);
+					}
 				}
 			case UOSpread:
 				lowered;
@@ -1477,7 +1485,31 @@ class TsLowerExpr {
 						CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), outTy, span);
 					}
 				case "int":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
+					var fastIntDiv = false;
+					if (args.length == 1) {
+						switch (args[0].kind) {
+							case EBinary(TBDiv, lhs, rhs):
+								var lhsIsInt32 = switch (lhs.ty) {
+									case TTyScalar(TSInt32): true;
+									case _: false;
+								};
+								var rhsIsSafeDiv = switch (rhs.kind) {
+									case ELit(TLInt(v, _, _)):
+										var parsed = Std.parseInt(v);
+										parsed != null && (parsed >= 2 || parsed <= -2);
+									case _: false;
+								};
+								if (lhsIsInt32 && rhsIsSafeDiv) {
+									fastIntDiv = true;
+								}
+							case _:
+						}
+					}
+					if (fastIntDiv) {
+						CoreAst.mkExpr(EBinary(TBBitOr, args[0], CoreAst.mkExpr(ELit(TLInt("0", 32, true)), outTy, span)), outTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
+					}
 				case "parseFloat":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("parseFloat", null), args), outTy, span);
 				case "isOfType":
@@ -1637,6 +1669,13 @@ class TsLowerExpr {
 					}
 				case "remove":
 					CoreAst.mkExpr(EExt(TERuntimeHelperCall("__boring_array_remove", [recvExpr].concat(args))), outTy, span);
+				case "resize":
+					if (args.length == 1) {
+						var lenField = CoreAst.mkExpr(EField(recvExpr, "length"), TTyScalar(TSInt32), span);
+						CoreAst.mkExpr(EBlockExpr([SAssign(lenField, null, args[0], span)], null), outTy, span);
+					} else {
+						null;
+					}
 				case "pop":
 					var popCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "pop"), args), outTy, span);
 					CoreAst.mkExpr(EExt(TENullishCoalesce(popCall, CoreAst.mkExpr(ELit(TLNull), outTy, span))), outTy, span);
@@ -1693,12 +1732,23 @@ class TsLowerExpr {
 			return switch (fieldName) {
 				case "addChar":
 					if (args.length == 1) {
-						var cp = CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), CoreAst.stringType(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "add"), [cp]), outTy, span);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "addChar"), args), outTy, span);
 					} else {
 						null;
 					}
-				case "add" | "addSub" | "toString":
+				case "add":
+					if (args.length == 1) {
+						switch (args[0].kind) {
+							case ECall(TCTStaticMethod("String", fnName), cpArgs)
+								if ((fnName == "fromCodePoint" || fnName == "fromCharCode") && cpArgs.length == 1):
+								CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "addChar"), cpArgs), outTy, span);
+							case _:
+								CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "add"), args), outTy, span);
+						}
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "add"), args), outTy, span);
+					}
+				case "addSub" | "toString":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
 					null;

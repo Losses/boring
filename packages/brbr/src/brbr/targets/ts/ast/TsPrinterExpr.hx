@@ -372,6 +372,10 @@ class TsPrinterExpr {
 				"Math.fround(" + printExprInner(inner, writer) + ")";
 			case TEInstanceOf(left, right):
 				"(" + printExprInner(left, writer) + " instanceof " + printExprInner(right, writer) + ")";
+			case TEIncDec(operand, isInc, isPostfix):
+				var opStr = isInc ? "++" : "--";
+				var opExpr = printExprInner(operand, writer);
+				isPostfix ? (opExpr + opStr) : (opStr + opExpr);
 		};
 	}
 
@@ -427,6 +431,8 @@ class TsPrinterExpr {
 				switch (ext) {
 					case TENonNullAssert(_) | TEOptionalChain(_, _) | TERuntimeHelperCall(_, _) | TEMathFround(_) | TEInstanceOf(_, _):
 						POPostfix;
+					case TEIncDec(_, _, isPostfix):
+						isPostfix ? POPostfix : POUnary;
 					case TETypeof(_):
 						POUnary;
 					case TEInlineObjectLit(_) | TETemplateLit(_, _):

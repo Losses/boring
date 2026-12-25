@@ -6,6 +6,7 @@ import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
 import brbr.pipeline.EmitSink;
+import brbr.pipeline.ModulePathResolver;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
@@ -211,17 +212,51 @@ class TsCompiler {
 
 		var modules = view.program.modules;
 		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTTypeScript);
-		var pb = new EmitPlanBuilder(TTTypeScript, ctx.target.outDir, null, false);
+		var testOutput = ctx.definedValue("ts-test-output");
+		var hasTestOutput = testOutput != null && testOutput != "";
+		var testRel:Null<String> = null;
+		if (hasTestOutput) {
+			var testAbs = ModulePathResolver.canonicalize(ctx.target.outDir, testOutput);
+			testRel = ModulePathResolver.relativeFromTo(ctx.target.outDir, testAbs);
+		}
+		var pb = new EmitPlanBuilder(TTTypeScript, ctx.target.outDir, hasTestOutput ? testOutput : null, hasTestOutput);
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
 			if (mod.name != "__extern__") {
-				pb.addModule(mod.name, false, modulePath(mod.name));
+				var modRel = modulePath(mod.name);
+				var isTest = moduleHasTest(mod);
+				var outRel = (isTest && testRel != null)
+					? ModulePathResolver.normalizePath(testRel + "/" + modRel)
+					: modRel;
+				pb.addModule(mod.name, isTest, outRel);
 			}
 			mi = mi + 1;
 		}
 		var plan = pb.build();
 		emitProgramViaTast(view, ownership, plan, sink, ctx);
+	}
+
+	static function moduleHasTest(mod:IrModule):Bool {
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls):
+					if (IrView.findMeta(cls.meta, ":test") != null) {
+						return true;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						if (IrView.findMeta(cls.statics[si].meta, ":test") != null) {
+							return true;
+						}
+						si = si + 1;
+					}
+				case _:
+			}
+			di = di + 1;
+		}
+		return false;
 	}
 
 	static function assembleModule(imports:String, helpers:String, body:String):String {
