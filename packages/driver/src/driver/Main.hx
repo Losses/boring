@@ -892,7 +892,7 @@ class Main {
                 final typerTool = resolveBrbrInvocation("BORING_TYPER_BIN", "boring-typer", true);
                 final brbrTool = resolveBrbrInvocation("BORING_BRBR_BIN", "brbr", false);
                 final typerFailure = step(project, bundle, pack ? "pack" : "gen", "typer", typerTool.command,
-                    typerTool.prefixArgs.concat(Plan.brbrTyperArgs(project, bundle, birPath)), [], null);
+                    typerTool.prefixArgs.concat(Plan.brbrTyperArgs(project, bundle, birPath, discoverSourceTypes(project, bundle.sourceSet))), [], null);
                 if (typerFailure != null) exit(1);
                 final extraDefs = dependencyDefines(project, bundle, pack);
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));

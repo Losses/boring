@@ -232,3 +232,35 @@ test("ts pack forwards package-name using npmName override or fallback package.n
   expect(collectDefines(calls[0])).toContain("package-name=@scope/engine");
   expect(collectDefines(calls[1])).toContain("package-name=demo-shared");
 });
+
+test("forwards discovered sourceSet types alongside explicit types to typer", () => {
+  const { dir, file } = fixture({
+    sourceSets: {
+      eng: {
+        types: ["demo.Core"],
+        discover: [{ root: "src", packages: ["demo.sub"], suffix: "Test" }],
+      },
+    },
+    bundles: [{ id: "ts-disc", target: "ts", sourceSet: "eng" }],
+  });
+  const subDir = join(dir, "src", "demo", "sub");
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(join(subDir, "AlphaTest.hx"), "package demo.sub; class AlphaTest {}\n");
+  writeFileSync(join(subDir, "Helper.hx"), "package demo.sub; class Helper {}\n");
+  writeFileSync(join(subDir, "BetaTest.hx"), "package demo.sub; class BetaTest {}\n");
+  const typerLog = join(dir, "typer.log");
+  const brbrLog = join(dir, "brbr.log");
+  const typerBin = writeMockTool(dir, "mock-typer", typerLog);
+  const brbrBin = writeMockTool(dir, "mock-brbr", brbrLog);
+
+  const result = run(file, ["gen", "ts-disc"], {
+    BORING_TYPER_BIN: typerBin,
+    BORING_BRBR_BIN: brbrBin,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const typerArgs = readArgLines(typerLog)[0];
+  const typesIdx = typerArgs.indexOf("--types");
+  expect(typesIdx).toBeGreaterThanOrEqual(0);
+  expect(typerArgs[typesIdx + 1]).toBe("demo.Core,demo.sub.AlphaTest,demo.sub.BetaTest");
+});

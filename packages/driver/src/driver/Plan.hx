@@ -389,7 +389,7 @@ class Plan {
     }
 
     /** Arguments for the typer stage of the default brbr pipeline. */
-    public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String):Array<String> {
+    public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, ?discoveredTypes:Array<String>):Array<String> {
         final args:Array<String> = [];
         final seenCps:Array<String> = [];
         for (root in project.sourceRoots) {
@@ -403,8 +403,12 @@ class Plan {
             args.push(selected.packages.join(","));
         }
         final explicitTypes:Array<String> = [];
-        if (selected != null && selected.types.length > 0) {
+        final hasDiscovered = discoveredTypes != null && discoveredTypes.length > 0;
+        if (selected != null && (selected.types.length > 0 || hasDiscovered)) {
             for (t in selected.types) explicitTypes.push(t);
+            if (discoveredTypes != null) {
+                for (t in discoveredTypes) explicitTypes.push(t);
+            }
         } else {
             for (t in extractExplicitRootTypes(bundle.haxeArgs)) explicitTypes.push(t);
         }
