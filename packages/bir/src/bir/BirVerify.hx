@@ -532,14 +532,69 @@ class BirVerify {
 		};
 	}
 
-	static function exprAlwaysTerminates(e:IrExpr):Bool {
+	static function exprAlwaysTerminates(e:IrExpr, ?symtab:IrSymtab):Bool {
 		return switch (e.kind) {
 			case EReturn(_), EThrow(_), EBreak, EContinue:
 				true;
 			case EBlock(stmts):
-				if (stmts.length == 0) false else exprAlwaysTerminates(stmts[stmts.length - 1]);
+				for (s in stmts) {
+					if (exprAlwaysTerminates(s, symtab)) {
+						return true;
+					}
+				}
+				false;
 			case EIf(_, thenBranch, elseBranch):
-				elseBranch != null && exprAlwaysTerminates(thenBranch) && exprAlwaysTerminates(elseBranch);
+				elseBranch != null && exprAlwaysTerminates(thenBranch, symtab) && exprAlwaysTerminates(elseBranch, symtab);
+			case ESwitch(subject, cases, defaultBody, _):
+				if (cases.length == 0 && defaultBody == null) {
+					return false;
+				}
+				for (c in cases) {
+					if (!exprAlwaysTerminates(c.body, symtab)) {
+						return false;
+					}
+				}
+				if (defaultBody != null) {
+					exprAlwaysTerminates(defaultBody, symtab);
+				} else if (symtab != null) {
+					var matchedEnum = IrQueries.resolveEnumDecl(subject.ty, symtab);
+					if (matchedEnum == null || matchedEnum.ctors.length == 0) {
+						false;
+					} else {
+						var coveredIndices:Array<Int> = [];
+						for (c in cases) {
+							for (val in c.values) {
+								switch (val.kind) {
+									case EConst(ICInt(idx)):
+										if (IrQueries.findEnumCtorByIndex(matchedEnum, idx) != null && !containsInt(coveredIndices, idx)) {
+											coveredIndices.push(idx);
+										}
+									case EConst(ICString(ctorName)):
+										var ctor = IrQueries.findEnumCtor(matchedEnum, ctorName);
+										if (ctor != null && !containsInt(coveredIndices, ctor.index)) {
+											coveredIndices.push(ctor.index);
+										}
+									case _:
+								}
+							}
+						}
+						coveredIndices.length >= matchedEnum.ctors.length;
+					}
+				} else {
+					false;
+				}
+			case ETry(body, catches):
+				if (!exprAlwaysTerminates(body, symtab)) {
+					return false;
+				}
+				for (c in catches) {
+					if (!exprAlwaysTerminates(c.body, symtab)) {
+						return false;
+					}
+				}
+				true;
+			case EMeta(_, inner), ECast(inner, _, _):
+				exprAlwaysTerminates(inner, symtab);
 			case _:
 				false;
 		};
@@ -865,18 +920,18 @@ class BirVerify {
 						case Err(msg): return Err(msg);
 						case Ok(_):
 					}
-					if (!exprAlwaysTerminates(thenBranch)) {
+					if (!exprAlwaysTerminates(thenBranch, symtab)) {
 						mergeIntSet(scope.movedVarIds, thenScope.movedVarIds);
 						mergeIntSet(scope.droppedVarIds, thenScope.droppedVarIds);
 						mergeIntSet(scope.flowFrameLiveVarIds, thenScope.flowFrameLiveVarIds);
 					}
-					if (!exprAlwaysTerminates(elseBranch)) {
+					if (!exprAlwaysTerminates(elseBranch, symtab)) {
 						mergeIntSet(scope.movedVarIds, elseScope.movedVarIds);
 						mergeIntSet(scope.droppedVarIds, elseScope.droppedVarIds);
 						mergeIntSet(scope.flowFrameLiveVarIds, elseScope.flowFrameLiveVarIds);
 					}
 				} else {
-					if (!exprAlwaysTerminates(thenBranch)) {
+					if (!exprAlwaysTerminates(thenBranch, symtab)) {
 						mergeIntSet(scope.movedVarIds, thenScope.movedVarIds);
 						mergeIntSet(scope.droppedVarIds, thenScope.droppedVarIds);
 						mergeIntSet(scope.flowFrameLiveVarIds, thenScope.flowFrameLiveVarIds);
@@ -980,7 +1035,7 @@ class BirVerify {
 						case Err(msg): return Err(msg);
 						case Ok(_):
 					}
-					if (!exprAlwaysTerminates(c.body)) {
+					if (!exprAlwaysTerminates(c.body, symtab)) {
 						mergeIntSet(mergedMoved, caseScope.movedVarIds);
 						mergeIntSet(mergedDropped, caseScope.droppedVarIds);
 						mergeIntSet(mergedFlowLive, caseScope.flowFrameLiveVarIds);
@@ -999,7 +1054,7 @@ class BirVerify {
 						case Err(msg): return Err(msg);
 						case Ok(_):
 					}
-					if (!exprAlwaysTerminates(defaultBody)) {
+					if (!exprAlwaysTerminates(defaultBody, symtab)) {
 						mergeIntSet(mergedMoved, defScope.movedVarIds);
 						mergeIntSet(mergedDropped, defScope.droppedVarIds);
 						mergeIntSet(mergedFlowLive, defScope.flowFrameLiveVarIds);
@@ -1018,7 +1073,7 @@ class BirVerify {
 					case Err(msg): return Err(msg);
 					case Ok(_):
 				}
-				if (!exprAlwaysTerminates(body)) {
+				if (!exprAlwaysTerminates(body, symtab)) {
 					mergeIntSet(mergedMoved, bodyScope.movedVarIds);
 					mergeIntSet(mergedDropped, bodyScope.droppedVarIds);
 					mergeIntSet(mergedFlowLive, bodyScope.flowFrameLiveVarIds);
@@ -1049,7 +1104,7 @@ class BirVerify {
 						case Err(msg): return Err(msg);
 						case Ok(_):
 					}
-					if (!exprAlwaysTerminates(catches[ci].body)) {
+					if (!exprAlwaysTerminates(catches[ci].body, symtab)) {
 						mergeIntSet(mergedMoved, catchScope.movedVarIds);
 						mergeIntSet(mergedDropped, catchScope.droppedVarIds);
 						mergeIntSet(mergedFlowLive, catchScope.flowFrameLiveVarIds);

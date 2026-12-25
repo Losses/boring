@@ -2,6 +2,9 @@ package bir;
 
 import bir.BirCodec;
 import bir.BirVerify;
+import bir.analysis.LivenessMove;
+import bir.analysis.LivenessMove.IntIntEntry;
+import bir.analysis.LivenessMove.LivenessMovePredicates;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
@@ -73,6 +76,7 @@ class BirTests {
 		testWu02BeepMetadataRoundTrip();
 		testWu03DataTableChunkingAndDigest();
 		testWu04VerifyRulesAndLifecycle();
+		testWu05LivenessMove();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1680,6 +1684,349 @@ class BirTests {
 			], 0, sp(125)))],
 			dataTables: [], span: sp(1)
 		}), "LIFECYCLE_INVALID_FLOW_FRAME:", "WU-04 P2-4 rejects invalid FlowFrame liveVarIdsByState length mismatch");
+
+		// Regression: EBlock early-exit followed by dead code does not poison successor return x
+		var vDead = mkVar(25, "x", TInt(32), 130, FRNone, UMRead);
+		var deadAfterRetBody = ex(EBlock([
+			ex(EVar(vDead, ex(EConst(ICInt(5)), TInt(32), 130, FRNone, UMNone)), TVoid, 130, FRNone, UMWrite),
+			ex(EIf(
+				ex(EConst(ICBool(false)), TBool, 131, FRNone, UMNone),
+				ex(EBlock([
+					ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vDead), TInt(32), 132, FRNone, UMRead)), TVoid, 132, FRNone, UMNone),
+					ex(EReturn(ex(EConst(ICInt(0)), TInt(32), 133, FRNone, UMNone)), TVoid, 133, FRNone, UMNone),
+					ex(EConst(ICInt(999)), TInt(32), 134, FRNone, UMNone)
+				]), TVoid, 131, FRNone, UMNone),
+				null
+			), TVoid, 131, FRNone, UMNone),
+			ex(EReturn(ex(ELocal(vDead), TInt(32), 135, FRNone, UMRead)), TVoid, 135, FRNone, UMNone)
+		]), TVoid, 130, FRNone, UMNone);
+		assertTrue(!isErr(BirVerify.verifyModule({
+			name: "beep.DeadAfterRetOk", fileIdx: 0, filePath: "beep/DeadAfterRetOk.beep", imports: [],
+			decls: [IDClass(makeWu04Class(526, "beep.RDead", "RDead", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], deadAfterRetBody, 0, 130, null, null)
+			], 0, sp(130)))],
+			dataTables: [], span: sp(1)
+		})), "WU-04 allows EBlock early-exit followed by dead statement and outer return x");
+
+		// Regression: ESwitch where all cases + defaultBody return does not poison outer return x
+		var vSwDef = mkVar(26, "x", TInt(32), 140, FRNone, UMRead);
+		var swDefBody = ex(EBlock([
+			ex(EVar(vSwDef, ex(EConst(ICInt(7)), TInt(32), 140, FRNone, UMNone)), TVoid, 140, FRNone, UMWrite),
+			ex(EIf(
+				ex(EConst(ICBool(true)), TBool, 141, FRNone, UMNone),
+				ex(ESwitch(
+					ex(ELocal(vSwDef), TInt(32), 142, FRNone, UMRead),
+					[
+						{
+							values: [ex(EConst(ICInt(1)), TInt(32), 143, FRNone, UMNone)],
+							body: ex(EBlock([
+								ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vSwDef), TInt(32), 143, FRNone, UMRead)), TVoid, 143, FRNone, UMNone),
+								ex(EReturn(ex(EConst(ICInt(1)), TInt(32), 143, FRNone, UMNone)), TVoid, 143, FRNone, UMNone)
+							]), TVoid, 143, FRNone, UMNone),
+							span: sp(143)
+						}
+					],
+					ex(EReturn(ex(EConst(ICInt(2)), TInt(32), 144, FRNone, UMNone)), TVoid, 144, FRNone, UMNone),
+					false
+				), TVoid, 142, FRNone, UMNone),
+				null
+			), TVoid, 141, FRNone, UMNone),
+			ex(EReturn(ex(ELocal(vSwDef), TInt(32), 145, FRNone, UMRead)), TVoid, 145, FRNone, UMNone)
+		]), TVoid, 140, FRNone, UMNone);
+		assertTrue(!isErr(BirVerify.verifyModule({
+			name: "beep.SwitchDefaultTermOk", fileIdx: 0, filePath: "beep/SwitchDefaultTermOk.beep", imports: [],
+			decls: [IDClass(makeWu04Class(527, "beep.RSwDef", "RSwDef", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], swDefBody, 0, 140, null, null)
+			], 0, sp(140)))],
+			dataTables: [], span: sp(1)
+		})), "WU-04 allows ESwitch all-returning with defaultBody in if branch followed by outer return x");
+
+		// Regression: exhaustive enum ESwitch (no defaultBody) where all ctors return does not poison outer return x
+		var vSwEnum = mkVar(27, "x", TInt(32), 150, FRNone, UMRead);
+		var vSwShape = mkVar(28, "s", TEnum("beep.Shape", []), 150, FRNone, UMBorrow);
+		var swEnumBody = ex(EBlock([
+			ex(EVar(vSwEnum, ex(EConst(ICInt(9)), TInt(32), 150, FRNone, UMNone)), TVoid, 150, FRNone, UMWrite),
+			ex(EIf(
+				ex(EConst(ICBool(true)), TBool, 151, FRNone, UMNone),
+				ex(ESwitch(
+					ex(ELocal(vSwShape), TEnum("beep.Shape", []), 152, FRNone, UMBorrow),
+					[
+						{
+							values: [ex(EConst(ICString("Circle")), TString, 153, FRNone, UMNone)],
+							body: ex(EBlock([
+								ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vSwEnum), TInt(32), 153, FRNone, UMRead)), TVoid, 153, FRNone, UMNone),
+								ex(EReturn(ex(EConst(ICInt(1)), TInt(32), 153, FRNone, UMNone)), TVoid, 153, FRNone, UMNone)
+							]), TVoid, 153, FRNone, UMNone),
+							span: sp(153)
+						},
+						{
+							values: [ex(EConst(ICString("Empty")), TString, 154, FRNone, UMNone)],
+							body: ex(EReturn(ex(EConst(ICInt(0)), TInt(32), 154, FRNone, UMNone)), TVoid, 154, FRNone, UMNone),
+							span: sp(154)
+						}
+					],
+					null,
+					true
+				), TVoid, 152, FRNone, UMNone),
+				null
+			), TVoid, 151, FRNone, UMNone),
+			ex(EReturn(ex(ELocal(vSwEnum), TInt(32), 155, FRNone, UMRead)), TVoid, 155, FRNone, UMNone)
+		]), TVoid, 150, FRNone, UMNone);
+		assertTrue(!isErr(BirVerify.verifyModule({
+			name: "beep.SwitchEnumTermOk", fileIdx: 0, filePath: "beep/SwitchEnumTermOk.beep", imports: [],
+			decls: [
+				IDEnum(shapeEnum),
+				IDClass(makeWu04Class(528, "beep.RSwEnum", "RSwEnum", RRTopLevel, DeclMetaFlags.NONE, [
+					makeMethodField("f", [vSwShape], swEnumBody, 0, 150, null, null)
+				], 1, sp(150)))
+			],
+			dataTables: [], span: sp(1)
+		})), "WU-04 allows exhaustive enum ESwitch (no defaultBody) all-returning in if branch followed by outer return x");
+	}
+
+	static function testWu05LivenessMove():Void {
+		var sp = function(line:Int):IrSpan {
+			return {fileIdx: 0, start: line * 10, end: line * 10 + 9, line: line, col: 1};
+		};
+		var ex = function(kind:IrExprKind, ty:IrType, line:Int):IrExpr {
+			return {kind: kind, ty: ty, span: sp(line), floatRole: FRNone, useMode: UMRead};
+		};
+		var mkVar = function(id:Int, name:String, ty:IrType, line:Int):IrVar {
+			return {
+				id: id,
+				name: name,
+				ty: ty,
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp(line)
+			};
+		};
+		var idStrip = function(e:IrExpr):IrExpr {
+			return e;
+		};
+		var isCopy = function(ty:IrType):Bool {
+			return switch (ty) {
+				case TInt(_) | TFloat(_) | TBool | TVoid: true;
+				case _: false;
+			};
+		};
+		var strTy = TString;
+		var arrTy = TClass("Array", [strTy]);
+		var emptySymtab = IrSymtab.fromProgram({
+			formatVersion: 1,
+			modules: [],
+			mainModule: null,
+			mainType: null
+		});
+
+		var makePreds = function():LivenessMovePredicates {
+			return {
+				symtab: emptySymtab,
+				sharedClosureArrays: [],
+				sharedClosureScalars: [],
+				mutatedIds: [],
+				paramVarIds: [],
+				ownedNonCopyParamIds: [],
+				borrowedLoopVarIds: [],
+				borrowedVecAliasIds: [],
+				borrowedArrayElemIds: [],
+				lastUseMoveIds: [],
+				deadOptionLocalIds: [],
+				stripWrap: idStrip,
+				isNullType: function(ty:IrType):Bool {
+					return switch (ty) {
+						case TNull(_): true;
+						case _: false;
+					};
+				},
+				isTypeCopy: isCopy,
+				isOwnedVecType: function(ty:IrType):Bool {
+					return switch (ty) {
+						case TClass(name, _): name == "Array";
+						case _: false;
+					};
+				},
+				usesHandleIdentity: function(_cls:IrClassDecl):Bool {
+					return false;
+				},
+				isBorrowedLocal: function(_v:IrVar):Bool {
+					return false;
+				},
+				isBorrowedOptVecParamLocal: function(_v:IrVar):Bool {
+					return false;
+				},
+				isMapBackingReceiver: function(_arr:IrExpr):Bool {
+					return false;
+				},
+				hasStaticGuardOfNullable: function(_arr:IrExpr):Bool {
+					return false;
+				},
+				getNullInnerType: function(ty:IrType):IrType {
+					return switch (ty) {
+						case TNull(inner): inner;
+						case _: ty;
+					};
+				}
+			};
+		};
+
+		// Positive 1: Linear chain move-on-last-use & dropLocalIds
+		var vA = mkVar(1, "a", strTy, 1);
+		var vB = mkVar(2, "b", strTy, 2);
+		var linearStmts:Array<IrExpr> = [
+			ex(EVar(vA, ex(EConst(ICString("hi")), strTy, 1)), TVoid, 1),
+			ex(EVar(vB, ex(ELocal(vA), strTy, 2)), TVoid, 2),
+			ex(EReturn(ex(ELocal(vB), strTy, 3)), TVoid, 3)
+		];
+		var lastMention = LivenessMove.computeLastMentionIndices(linearStmts, idStrip);
+		assertTrue(LivenessMove.lookupInt(lastMention, 1, -1) == 1, "WU-05 linear lastMention for a is stmt 1");
+		assertTrue(LivenessMove.lookupInt(lastMention, 2, -1) == 2, "WU-05 linear lastMention for b is stmt 2");
+
+		var act1 = LivenessMove.computeLastUseActions(linearStmts, 1, [vA, vB], [], [], isCopy, idStrip);
+		assertTrue(act1.lastUseMoveIds.indexOf(1) >= 0, "WU-05 linear stmt 1 moves a on last use");
+		assertTrue(act1.dropLocalIds.indexOf(1) < 0, "WU-05 linear stmt 1 does not double-drop moved a");
+		assertTrue(act1.lastUseMoveIds.indexOf(2) < 0, "WU-05 linear stmt 1 keeps b live for stmt 2");
+
+		var act2 = LivenessMove.computeLastUseActions(linearStmts, 2, [vA, vB], [], [], isCopy, idStrip);
+		assertTrue(act2.lastUseMoveIds.indexOf(2) >= 0, "WU-05 linear stmt 2 moves b on last use");
+		assertTrue(act2.dropLocalIds.indexOf(1) < 0, "WU-05 stmt 2 does not re-drop earlier-dead moved a");
+
+		// Regression P1-4 / P2-7: precomputedLastMention yields identical result
+		var act1Pre = LivenessMove.computeLastUseActions(linearStmts, 1, [vA, vB], [], [], isCopy, idStrip, null, lastMention);
+		assertTrue(act1Pre.lastUseMoveIds.indexOf(1) >= 0 && act1Pre.dropLocalIds.indexOf(1) < 0 && act1Pre.lastUseMoveIds.length == act1.lastUseMoveIds.length && act1Pre.dropLocalIds.length == act1.dropLocalIds.length, "WU-05 precomputedLastMention matches default computeLastUseActions");
+
+		// Regression P1-1 / P1-2: unused non-copy local drops once at declaration; copy local (Int) never drops
+		var vUnusedStr = mkVar(8, "unusedStr", strTy, 4);
+		var vCopyInt = mkVar(9, "copyInt", TInt(32), 4);
+		var dropFilterStmts:Array<IrExpr> = [
+			ex(EVar(vUnusedStr, ex(EConst(ICString("tmp")), strTy, 4)), TVoid, 4),
+			ex(EVar(vCopyInt, ex(EConst(ICInt(42)), TInt(32), 5)), TVoid, 5),
+			ex(EReturn(ex(ELocal(vCopyInt), TInt(32), 6)), TVoid, 6)
+		];
+		var dropAct0 = LivenessMove.computeLastUseActions(dropFilterStmts, 0, [vUnusedStr, vCopyInt], [], [], isCopy, idStrip);
+		assertTrue(dropAct0.dropLocalIds.indexOf(8) >= 0, "WU-05 unused non-copy local drops at declaration stmt");
+		assertTrue(dropAct0.dropLocalIds.indexOf(9) < 0, "WU-05 copy-type local (Int) never appears in dropLocalIds");
+		var dropAct2 = LivenessMove.computeLastUseActions(dropFilterStmts, 2, [vUnusedStr, vCopyInt], [], [], isCopy, idStrip);
+		assertTrue(dropAct2.dropLocalIds.indexOf(8) < 0, "WU-05 unused non-copy local not re-dropped on later stmt");
+		assertTrue(dropAct2.dropLocalIds.indexOf(9) < 0, "WU-05 copy-type local (Int) never appears in dropLocalIds at last use");
+
+		// Positive 2: Adapter-compatible populateLastUseMoveIds on shared predicates
+		var preds = makePreds();
+		LivenessMove.populateLastUseMoveIds(preds, linearStmts[1], 1, lastMention, [1, 2]);
+		assertTrue(preds.lastUseMoveIds.indexOf(1) >= 0, "WU-05 populateLastUseMoveIds marks a as movable");
+
+		// Positive 3: Branching if / switch keeps variable live until branch statement
+		var vCond = mkVar(3, "c", TBool, 10);
+		var vBranch = mkVar(4, "s", strTy, 10);
+		var branchStmts:Array<IrExpr> = [
+			ex(EVar(vBranch, ex(EConst(ICString("x")), strTy, 10)), TVoid, 10),
+			ex(EIf(
+				ex(ELocal(vCond), TBool, 11),
+				ex(EReturn(ex(ELocal(vBranch), strTy, 11)), TVoid, 11),
+				ex(EReturn(ex(EConst(ICString("y")), strTy, 12)), TVoid, 12)
+			), TVoid, 11)
+		];
+		var branchLast = LivenessMove.computeLastMentionIndices(branchStmts, idStrip);
+		assertTrue(LivenessMove.lookupInt(branchLast, 4, -1) == 1, "WU-05 branching if keeps s live through stmt 1");
+
+		var switchStmts:Array<IrExpr> = [
+			ex(EVar(vBranch, ex(EConst(ICString("x")), strTy, 13)), TVoid, 13),
+			ex(ESwitch(
+				ex(ELocal(vCond), TBool, 14),
+				[{values: [ex(EConst(ICBool(true)), TBool, 14)], body: ex(ELocal(vBranch), strTy, 14), span: sp(14)}],
+				ex(EConst(ICString("z")), strTy, 15),
+				false
+			), strTy, 14)
+		];
+		var switchLast = LivenessMove.computeLastMentionIndices(switchStmts, idStrip);
+		assertTrue(LivenessMove.lookupInt(switchLast, 4, -1) == 1, "WU-05 switch keeps s live through stmt 1");
+
+		// Positive 4: Loop-carried variable is NOT moved inside EWhile
+		var vLoop = mkVar(5, "buf", arrTy, 20);
+		var loopStmts:Array<IrExpr> = [
+			ex(EVar(vLoop, ex(EArrayDecl([]), arrTy, 20)), TVoid, 20),
+			ex(EWhile(
+				ex(EConst(ICBool(true)), TBool, 21),
+				ex(ECall(ex(EField(ex(ELocal(vLoop), arrTy, 21), "push", false), TVoid, 21), [ex(EConst(ICString("a")), strTy, 21)]), TVoid, 21),
+				true
+			), TVoid, 21)
+		];
+		var loopAct = LivenessMove.computeLastUseActions(loopStmts, 1, [vLoop], [], [], isCopy, idStrip);
+		assertTrue(loopAct.lastUseMoveIds.indexOf(5) < 0, "WU-05 loop-carried var is excluded from move_local");
+
+		// Positive 5: canBorrowVecAlias & placeRootLocalId on read-only alias
+		var vSrc = mkVar(6, "src", arrTy, 30);
+		var vAlias = mkVar(7, "alias", arrTy, 31);
+		var readAliasRest:Array<IrExpr> = [
+			ex(EField(ex(ELocal(vAlias), arrTy, 32), "length", false), TInt(32), 32)
+		];
+		assertTrue(LivenessMove.placeRootLocalId(preds, ex(ELocal(vSrc), arrTy, 30)) == 6, "WU-05 placeRootLocalId returns root id");
+		assertTrue(LivenessMove.isNonRefCellPlaceChain(preds, ex(ELocal(vSrc), arrTy, 30)), "WU-05 isNonRefCellPlaceChain accepts non-null local");
+		assertTrue(LivenessMove.canBorrowVecAlias(preds, vAlias, ex(ELocal(vSrc), arrTy, 31), readAliasRest), "WU-05 canBorrowVecAlias accepts read-only vec alias");
+
+		// Negative 1: mutating root in rest rejects canBorrowVecAlias
+		var mutRootRest:Array<IrExpr> = [
+			ex(ECall(ex(EField(ex(ELocal(vSrc), arrTy, 33), "push", false), TVoid, 33), [ex(EConst(ICString("z")), strTy, 33)]), TVoid, 33),
+			ex(EField(ex(ELocal(vAlias), arrTy, 34), "length", false), TInt(32), 34)
+		];
+		assertTrue(!LivenessMove.canBorrowVecAlias(preds, vAlias, ex(ELocal(vSrc), arrTy, 31), mutRootRest), "WU-05 canBorrowVecAlias rejects when root is mutated in rest");
+
+		// Negative 2: use-after-move flagged by computeLastUseActions and detectUseAfterMove
+		var uamAct = LivenessMove.computeLastUseActions(linearStmts, 1, [vA, vB], [], [], isCopy, idStrip, [1]);
+		assertTrue(uamAct.useAfterMoveIds.indexOf(1) >= 0, "WU-05 computeLastUseActions flags use-after-move for priorMovedIds");
+
+		var uamStmts:Array<IrExpr> = [
+			ex(EMeta({name: "move_local", params: []}, ex(ELocal(vA), strTy, 40)), strTy, 40),
+			ex(EReturn(ex(ELocal(vA), strTy, 41)), TVoid, 41)
+		];
+		var uamViolations = LivenessMove.detectUseAfterMove(uamStmts, [], idStrip);
+		assertTrue(uamViolations.indexOf(1) >= 0, "WU-05 detectUseAfterMove flags read after move_local");
+
+		// Regression P1-3 / P2-7: mutually exclusive EIf branches do not false-positive
+		var mutexIfStmts:Array<IrExpr> = [
+			ex(EIf(
+				ex(ELocal(vCond), TBool, 42),
+				ex(EMeta({name: "move_local", params: []}, ex(ELocal(vA), strTy, 42)), strTy, 42),
+				ex(ELocal(vA), strTy, 43)
+			), strTy, 42)
+		];
+		assertTrue(LivenessMove.detectUseAfterMove(mutexIfStmts, [], idStrip).length == 0, "WU-05 detectUseAfterMove does not false-positive on mutually exclusive EIf branches");
+
+		// Regression P1-3 / P2-7: reassignment clears moved state
+		var reassignStmts:Array<IrExpr> = [
+			ex(EMeta({name: "move_local", params: []}, ex(ELocal(vA), strTy, 44)), strTy, 44),
+			ex(EBinOp(BOAssign, ex(ELocal(vA), strTy, 45), ex(EConst(ICString("reinit")), strTy, 45)), strTy, 45),
+			ex(EReturn(ex(ELocal(vA), strTy, 46)), TVoid, 46)
+		];
+		assertTrue(LivenessMove.detectUseAfterMove(reassignStmts, [], idStrip).length == 0, "WU-05 detectUseAfterMove clears moved after BOAssign");
+
+		// Regression P1-3 / P2-7: loop move_local detects cross-iteration use-after-move
+		var loopUamStmts:Array<IrExpr> = [
+			ex(EWhile(
+				ex(ELocal(vCond), TBool, 47),
+				ex(EBlock([
+					ex(ELocal(vA), strTy, 48),
+					ex(EMeta({name: "move_local", params: []}, ex(ELocal(vA), strTy, 49)), strTy, 49)
+				]), strTy, 48),
+				false
+			), TVoid, 47)
+		];
+		assertTrue(LivenessMove.detectUseAfterMove(loopUamStmts, [], idStrip).indexOf(1) >= 0, "WU-05 detectUseAfterMove flags cross-iteration use-after-move in EWhile");
+
+		// Negative 3: DeferStack-captured variable excluded from premature drop_local / move_local
+		var deferAct = LivenessMove.computeLastUseActions(linearStmts, 1, [vA, vB], [1], [], isCopy, idStrip);
+		assertTrue(deferAct.lastUseMoveIds.indexOf(1) < 0, "WU-05 DeferStack-captured var excluded from move_local");
+		assertTrue(deferAct.dropLocalIds.indexOf(1) < 0, "WU-05 DeferStack-captured var excluded from premature drop_local");
+		assertTrue(deferAct.preservedDeferIds.indexOf(1) >= 0, "WU-05 DeferStack-captured var recorded in preservedDeferIds");
+
+		// Negative 4: FlowFrame-live variable across await/checkpoint excluded from premature drop_local / move_local
+		var flowAct = LivenessMove.computeLastUseActions(linearStmts, 1, [vA, vB], [], [1], isCopy, idStrip);
+		assertTrue(flowAct.lastUseMoveIds.indexOf(1) < 0, "WU-05 FlowFrame-live var excluded from move_local");
+		assertTrue(flowAct.dropLocalIds.indexOf(1) < 0, "WU-05 FlowFrame-live var excluded from premature drop_local");
+		assertTrue(flowAct.preservedFlowIds.indexOf(1) >= 0, "WU-05 FlowFrame-live var recorded in preservedFlowIds");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {
