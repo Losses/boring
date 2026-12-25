@@ -83,6 +83,7 @@ class TsAstPipeline {
 		"StringBuf",
 		"BytesBuffer",
 		"dictKey",
+		"__boring_array_remove",
 		"setBoringCaptureStack",
 		"getBoringCaptureStack",
 		"_BoringErr",
@@ -1192,7 +1193,10 @@ class TsAstPipeline {
 						for (f in fields) {
 							collectExprRefs(f.value, tparams, ictx);
 						}
-					case TERuntimeHelperCall(_, args):
+					case TERuntimeHelperCall(helperKey, args):
+						if (isRuntimeValue(helperKey)) {
+							addRef(ictx, "__runtime__", ictx.runtimeSpec, helperKey, true);
+						}
 						for (a in args) {
 							collectExprRefs(a, tparams, ictx);
 						}

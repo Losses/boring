@@ -265,12 +265,13 @@ class TsPrinterExpr {
 		body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt>,
 		writer:Null<SourceWriter>
 	):String {
+		var names = TsPrinterType.uniqueParamNames([for (p in params) p.name]);
 		var pParts:Array<String> = [];
 		var i = 0;
 		while (i < params.length) {
 			var p = params[i];
 			var opt = p.isOptional ? "?" : "";
-			pParts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+			pParts.push(names[i] + opt + ": " + TsPrinterType.printType(p.ty));
 			i = i + 1;
 		}
 		var header = "(" + pParts.join(", ") + "): " + TsPrinterType.printType(retType) + " => ";

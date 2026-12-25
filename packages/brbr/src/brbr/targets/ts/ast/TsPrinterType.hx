@@ -38,11 +38,12 @@ class TsPrinterType {
 			case TTyTuple(elems):
 				"[" + joinTypes(elems) + "]";
 			case TTyFn(params, ret):
+				var names = uniqueParamNames([for (p in params) p.name]);
 				var parts:Array<String> = [];
 				var i = 0;
 				while (i < params.length) {
 					var p = params[i];
-					var paramName = p.name != null && p.name != "" ? p.name : "a" + Std.string(i);
+					var paramName = names[i] != "" ? names[i] : "a" + Std.string(i);
 					var opt = p.isOptional ? "?" : "";
 					parts.push(paramName + opt + ": " + printType(p.ty));
 					i = i + 1;
@@ -53,6 +54,39 @@ class TsPrinterType {
 			case TTyExt(ext):
 				printExt(ext);
 		};
+	}
+
+	/**
+	 * Deduplicates repeated wildcard `_` parameter names so emitted TypeScript
+	 * signatures and lambdas do not trigger TS2300 ("Duplicate identifier '_'").
+	 */
+	public static function uniqueParamNames(rawNames:Array<Null<String>>):Array<String> {
+		var out:Array<String> = [];
+		var used:Array<String> = [];
+		var i = 0;
+		while (i < rawNames.length) {
+			var name = rawNames[i] != null ? rawNames[i] : "";
+			if (name == "_") {
+				if (used.indexOf("_") < 0) {
+					used.push("_");
+					out.push("_");
+				} else {
+					var suffix = 1;
+					var candidate = "_" + Std.string(suffix);
+					while (used.indexOf(candidate) >= 0) {
+						suffix = suffix + 1;
+						candidate = "_" + Std.string(suffix);
+					}
+					used.push(candidate);
+					out.push(candidate);
+				}
+			} else {
+				used.push(name);
+				out.push(name);
+			}
+			i = i + 1;
+		}
+		return out;
 	}
 
 	public static function printTypeParams(params:Array<TTypeParam<TsTyExt>>):String {

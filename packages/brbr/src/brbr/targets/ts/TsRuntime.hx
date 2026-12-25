@@ -214,6 +214,13 @@ export class BytesBuffer {
   }
 }
 
+export function __boring_array_remove<T>(arr: T[], value: T): boolean {
+  const idx = arr.indexOf(value);
+  if (idx < 0) return false;
+  arr.splice(idx, 1);
+  return true;
+}
+
 export function dictKey(k: any): any {
   if (k !== null && typeof k === "object") {
     return canonicalDictKey(k);

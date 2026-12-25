@@ -673,25 +673,27 @@ class TsPrinterDecl {
 				}
 			}
 		}
+		var names = TsPrinterType.uniqueParamNames([for (p in params) p.name]);
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < params.length) {
 			var p = params[i];
+			var pname = names[i];
 			var defVal = (defaults != null && i < defaults.length) ? defaults[i] : null;
 			if (defVal != null) {
-				parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
+				parts.push(pname + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
 			} else if (allowDefaults && i >= trailingNullableFrom) {
 				switch (p.ty) {
 					case TTyNullable(_):
-						parts.push(p.name + ": " + TsPrinterType.printType(p.ty) + " = null");
+						parts.push(pname + ": " + TsPrinterType.printType(p.ty) + " = null");
 					case _:
 						var opt = p.isOptional ? "?" : "";
-						parts.push(p.name + opt + ": " + TsPrinterType.printType(p.ty));
+						parts.push(pname + opt + ": " + TsPrinterType.printType(p.ty));
 				}
 			} else if (p.isOptional) {
-				parts.push(p.name + "?: " + TsPrinterType.printType(p.ty));
+				parts.push(pname + "?: " + TsPrinterType.printType(p.ty));
 			} else {
-				parts.push(p.name + ": " + TsPrinterType.printType(p.ty));
+				parts.push(pname + ": " + TsPrinterType.printType(p.ty));
 			}
 			i = i + 1;
 		}
