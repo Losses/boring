@@ -3680,6 +3680,21 @@ class Typer implements TypeHierarchy {
 		var ts = inferExpr(subject, null);
 		var enumCheckTy = unwrapNullTy(ts.ty);
 		var subjEnum = lookupEnumByTy(enumCheckTy);
+		var subjBind:Null<TypedExpr> = null;
+		if (subjEnum != null) {
+			var subjIsLocal = switch (ts.kind) {
+				case TLocal(_): true;
+				case _: false;
+			};
+			if (!subjIsLocal) {
+				var subjId = this.nextResultTempId;
+				this.nextResultTempId = subjId + 1;
+				var subjTy = TyUtil.followMono(ts.ty);
+				var subjVar = this.scope.allocVar("__boring_subj_" + subjId, subjTy, false, FloatRole.FRNone, ts.span);
+				subjBind = mkExpr(TypedExprKind.TVar(subjVar, ts), subjTy, ts.span);
+				ts = mkExpr(TypedExprKind.TLocal(subjVar), subjTy, ts.span);
+			}
+		}
 		var enumSubst = subjEnum != null ? PatternChecker.buildEnumSubst(subjEnum, enumCheckTy) : new HashMap<String, Ty>();
 		var covered = new HashMap<String, Bool>();
 		var hasWildcard:Array<Bool> = [defaultBody != null];
@@ -3739,7 +3754,8 @@ class Typer implements TypeHierarchy {
 		if (subjEnum != null) {
 			switchSubj = mkExpr(TypedExprKind.TEnumIndex(ts), Ty.TyInt, ts.span);
 		}
-		return mkExpr(TypedExprKind.TSwitch(switchSubj, typedCases, typedDef), resTy != null ? resTy : Ty.TyVoid, sp);
+		var switchExpr = mkExpr(TypedExprKind.TSwitch(switchSubj, typedCases, typedDef), resTy != null ? resTy : Ty.TyVoid, sp);
+		return subjBind != null ? mkExpr(TypedExprKind.TBlock([subjBind, switchExpr]), switchExpr.ty, sp) : switchExpr;
 	}
 
 	static function unwrapArrayLiteral(e:Expr):Null<Array<Expr>> {
@@ -5401,10 +5417,20 @@ class Typer implements TypeHierarchy {
 
 		var id = this.nextResultTempId;
 		this.nextResultTempId = id + 1;
+		var resLocal = tExpr;
+		var resBind:Null<TypedExpr> = null;
+		switch (tExpr.kind) {
+			case TLocal(_):
+			case _:
+				var resTy = TyUtil.followMono(resultTy);
+				var resVar = this.scope.allocVar("__boring_res_" + id, resTy, false, FloatRole.FRNone, tExpr.span);
+				resBind = mkExpr(TypedExprKind.TVar(resVar, tExpr), resTy, tExpr.span);
+				resLocal = mkExpr(TypedExprKind.TLocal(resVar), resTy, tExpr.span);
+		}
 		var okVar = this.scope.allocVar("__boring_ok_" + id, resolvedOk, false, FloatRole.FRNone, sp);
 		var errVar = this.scope.allocVar("__boring_err_" + id, resolvedErr, false, FloatRole.FRNone, sp);
 
-		var okExtract = mkExpr(TypedExprKind.TEnumParameter(tExpr, "std.Result", "Ok", 0), resolvedOk, sp);
+		var okExtract = mkExpr(TypedExprKind.TEnumParameter(resLocal, "std.Result", "Ok", 0), resolvedOk, sp);
 		var okBind = mkExpr(TypedExprKind.TVar(okVar, okExtract), resolvedOk, sp);
 		var okLocal = mkExpr(TypedExprKind.TLocal(okVar), resolvedOk, sp);
 		var okCase:TypedSwitchCase = {
@@ -5413,7 +5439,7 @@ class Typer implements TypeHierarchy {
 			span: sp
 		};
 
-		var errExtract = mkExpr(TypedExprKind.TEnumParameter(tExpr, "std.Result", "Err", 0), resolvedErr, sp);
+		var errExtract = mkExpr(TypedExprKind.TEnumParameter(resLocal, "std.Result", "Err", 0), resolvedErr, sp);
 		var errBind = mkExpr(TypedExprKind.TVar(errVar, errExtract), resolvedErr, sp);
 		var errLocal = mkExpr(TypedExprKind.TLocal(errVar), resolvedErr, sp);
 		var errOutTy:Ty = resolvedErr;
@@ -5447,8 +5473,9 @@ class Typer implements TypeHierarchy {
 		if (expected != null && !isVoidTy(expected)) {
 			this.unifyOrReportMismatch(expected, okTy, sp, "ResultTools.propagate result");
 		}
-		var switchSubj = mkExpr(TypedExprKind.TEnumIndex(tExpr), Ty.TyInt, tExpr.span);
-		return mkExpr(TypedExprKind.TSwitch(switchSubj, [okCase, errCase], null), TyUtil.followMono(okTy), sp);
+		var switchSubj = mkExpr(TypedExprKind.TEnumIndex(resLocal), Ty.TyInt, tExpr.span);
+		var switchExpr = mkExpr(TypedExprKind.TSwitch(switchSubj, [okCase, errCase], null), TyUtil.followMono(okTy), sp);
+		return resBind != null ? mkExpr(TypedExprKind.TBlock([resBind, switchExpr]), TyUtil.followMono(okTy), sp) : switchExpr;
 	}
 
 	function parseRecordCopyOverrides(overrideAsts:Array<Expr>):HashMap<String, Expr> {
@@ -5508,7 +5535,15 @@ class Typer implements TypeHierarchy {
 		var recvForFields = tReceiver;
 		var recvVar:Null<TypedVar> = null;
 		var recvBind:Null<TypedExpr> = null;
-		if (isNullable) {
+		var needsHoist = isNullable;
+		if (!needsHoist) {
+			switch (tReceiver.kind) {
+				case TLocal(_):
+				case _:
+					needsHoist = true;
+			}
+		}
+		if (needsHoist) {
 			var id = this.nextResultTempId;
 			this.nextResultTempId = id + 1;
 			var allocated = this.scope.allocVar("__boring_copy_" + id, followed, false, FloatRole.FRNone, tReceiver.span);
@@ -5577,6 +5612,9 @@ class Typer implements TypeHierarchy {
 					this.unifyOrReportMismatch(expected, followed, sp, "RecordCopy.copy");
 				}
 				return mkExpr(TypedExprKind.TBlock([recvBind, copyIf]), followed, sp);
+			}
+			if (recvBind != null) {
+				return mkExpr(TypedExprKind.TBlock([recvBind, res]), res.ty, sp);
 			}
 			return res;
 		}
