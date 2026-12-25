@@ -392,7 +392,8 @@ class TsPrinterDecl {
 		writer.writeln("// test suite: " + name);
 		var shi = 0;
 		while (shi < staticHelpers.length) {
-			printFunc(staticHelpers[shi], "", false, writer);
+			var shPrefix = staticHelpers[shi].visibility == TVPublic ? "export " : "";
+			printFunc(staticHelpers[shi], shPrefix, false, writer);
 			shi = shi + 1;
 		}
 		var hi = 0;

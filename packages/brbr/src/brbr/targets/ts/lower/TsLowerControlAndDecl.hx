@@ -426,7 +426,14 @@ class TsLowerControlAndDecl {
 				var idx = "_i" + aux.n;
 				var len = "_l" + aux.n;
 				aux.n = aux.n + 1;
-				var elemLines = comparatorLinesForField(aF + "[" + idx + "]", bF + "[" + idx + "]", params[0], view, nanCounter, visited, aux);
+				var elemTy = params[0];
+				var elemIsNull = switch (elemTy) {
+					case TNull(_): true;
+					case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
+					case _: false;
+				};
+				var bang = elemIsNull ? "" : "!";
+				var elemLines = comparatorLinesForField(aF + "[" + idx + "]" + bang, bF + "[" + idx + "]" + bang, elemTy, view, nanCounter, visited, aux);
 				var out:Array<String> = [
 					"const " + len + " = Math.min(" + aF + ".length, " + bF + ".length);",
 					"for (let " + idx + " = 0; " + idx + " < " + len + "; " + idx + " += 1) {"
@@ -861,7 +868,8 @@ class TsLowerControlAndDecl {
 									span: f.span
 								});
 							case TMRStaticHelper:
-								staticHelpers.push(lowerFunc(f.name, func, TVPrivate, true, false, ctx));
+								var helperVis = (fromStatics && f.isPublic && f.name == "flushTestTrace") ? TVPublic : TVPrivate;
+								staticHelpers.push(lowerFunc(f.name, func, helperVis, true, false, ctx));
 							case TMRPrivateHelper:
 								helpers.push(lowerFunc(f.name, func, TVPrivate, false, false, ctx));
 							case TMRInvalidPublicMember(_):
@@ -1645,7 +1653,12 @@ class TsLowerControlAndDecl {
 			}
 		}
 		if (loweredTy != null && loweredInit != null) {
-			switch (loweredInit.kind) {
+			var unwrappedInit = switch (loweredInit.kind) {
+				case EExt(TENonNullAssert(inner)): inner;
+				case EExt(TENullishCoalesce(inner, {kind: ELit(TLNull)})): inner;
+				case _: loweredInit;
+			};
+			switch (unwrappedInit.kind) {
 				case EIndex(recv, _):
 					switch (recv.kind) {
 						case EIdent(an) if (widenedArrayLocals.exists(an)):

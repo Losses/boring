@@ -36,13 +36,26 @@ class TsPrinterStmt {
 				var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
 				var initText = init != null ? " = " + TsPrinterExpr.printExpr(init, writer) : "";
 				writer.writeln(kw + " " + name + bangText + tyText + initText + ";");
-			case SAssign(target, op, value, _):
-				var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
-				writer.writeln(
-					TsPrinterExpr.printExpr(target, writer)
-					+ " " + opStr + " "
-					+ TsPrinterExpr.printExpr(value, writer) + ";"
-				);
+			case SAssign(target, op, value, sp):
+				var bareTarget = unwrapIndexRead(target);
+				if (op != null && (bareTarget != target || isBareIndex(target))) {
+					var readLhs = bareTarget != target
+						? target
+						: CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, sp);
+					var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
+					writer.writeln(
+						TsPrinterExpr.printExpr(bareTarget, writer)
+						+ " = "
+						+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
+					);
+				} else {
+					var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
+					writer.writeln(
+						TsPrinterExpr.printExpr(bareTarget, writer)
+						+ " " + opStr + " "
+						+ TsPrinterExpr.printExpr(value, writer) + ";"
+					);
+				}
 			case SExpr(expr, _):
 				writer.writeln(TsPrinterExpr.printExprStmtStart(expr, writer) + ";");
 			case SIf(cond, thenBranch, elseBranch, _):
@@ -208,6 +221,29 @@ class TsPrinterStmt {
 			case TSLabeledBreak(label):
 				writer.writeln("break " + label + ";");
 		}
+	}
+
+	static function isBareIndex(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (expr.kind) {
+			case EIndex(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function unwrapIndexRead(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (expr.kind) {
+			case EExt(TENonNullAssert(inner)):
+				switch (inner.kind) {
+					case EIndex(_, _): inner;
+					case _: expr;
+				}
+			case EExt(TENullishCoalesce(inner, {kind: ELit(TLNull)})):
+				switch (inner.kind) {
+					case EIndex(_, _): inner;
+					case _: expr;
+				}
+			case _: expr;
+		};
 	}
 
 	static function endsWithTerminator(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {

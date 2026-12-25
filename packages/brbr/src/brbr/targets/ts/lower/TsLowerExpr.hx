@@ -1282,7 +1282,12 @@ class TsLowerExpr {
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
-		return CoreAst.mkExpr(EIndex(lowerExpr(target), lowerExpr(index)), lowerType(elemTy), span);
+		var outTy = lowerType(elemTy);
+		var idxExpr = CoreAst.mkExpr(EIndex(lowerExpr(target), lowerExpr(index)), outTy, span);
+		if (isNullableIrType(elemTy)) {
+			return CoreAst.mkExpr(EExt(TENullishCoalesce(idxExpr, CoreAst.mkExpr(ELit(TLNull), outTy, span))), outTy, span);
+		}
+		return CoreAst.mkExpr(EExt(TENonNullAssert(idxExpr)), outTy, span);
 	}
 
 	/**
@@ -1341,8 +1346,16 @@ class TsLowerExpr {
 			if (coalesced != null) {
 				return lowerNullCoalesce(coalesced.left, coalesced.right, ty, span, lowerExpr, lowerType);
 			}
+			var tsThen = lowerExpr(thenBranch);
+			var tsElse = lowerExpr(elseBranch);
+			if (isGuaranteedNonNullInCond(cond, thenBranch, true)) {
+				tsThen = narrowNullableIndexRead(tsThen);
+			}
+			if (isGuaranteedNonNullInCond(cond, elseBranch, false)) {
+				tsElse = narrowNullableIndexRead(tsElse);
+			}
 			return CoreAst.mkExpr(
-				ECond(lowerExpr(cond), lowerExpr(thenBranch), lowerExpr(elseBranch)),
+				ECond(lowerExpr(cond), tsThen, tsElse),
 				outTy,
 				span
 			);
@@ -1565,6 +1578,9 @@ class TsLowerExpr {
 					var cpCall = CoreAst.mkExpr(ECall(TCTMethod(args[0], "codePointAt"), [args[1]]), TTyNullable(CoreAst.int32Type()), span);
 					return CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), outTy, span);
 				}
+			}
+			if ((ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") && fieldName == "fromCodePoint" && args.length == 1) {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), outTy, span);
 			}
 			if (ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") {
 				return CoreAst.mkExpr(ECall(TCTStaticMethod("UString", fieldName), args), outTy, span);
@@ -2063,6 +2079,70 @@ class TsLowerExpr {
 				}
 			case _:
 				false;
+		};
+	}
+
+	static function sameIndexExpr(a:IrExpr, b:IrExpr):Bool {
+		return switch ([a.kind, b.kind]) {
+			case [EArray(ta, ia), EArray(tb, ib)]:
+				sameLocalExpr(ta, tb) && samePureIndexKey(ia, ib);
+			case _:
+				false;
+		};
+	}
+
+	static function samePureIndexKey(a:IrExpr, b:IrExpr):Bool {
+		return switch ([a.kind, b.kind]) {
+			case [ELocal(va), ELocal(vb)]: va.id == vb.id;
+			case [EConst(ICInt(va)), EConst(ICInt(vb))]: va == vb;
+			case _: false;
+		};
+	}
+
+	static function isGuaranteedNonNullInCond(cond:IrExpr, target:IrExpr, positive:Bool):Bool {
+		return switch (cond.kind) {
+			case EBinOp(op, lhs, rhs):
+				if (positive && op == BOBoolAnd) {
+					isGuaranteedNonNullInCond(lhs, target, true) || isGuaranteedNonNullInCond(rhs, target, true);
+				} else if (!positive && op == BOBoolOr) {
+					isGuaranteedNonNullInCond(lhs, target, false) || isGuaranteedNonNullInCond(rhs, target, false);
+				} else {
+					var checked:Null<IrExpr> = null;
+					if (isNullConst(rhs)) {
+						checked = lhs;
+					} else if (isNullConst(lhs)) {
+						checked = rhs;
+					}
+					if (checked == null) {
+						false;
+					} else if (positive && op == BONotEq) {
+						sameIndexExpr(checked, target);
+					} else if (!positive && op == BOEq) {
+						sameIndexExpr(checked, target);
+					} else {
+						false;
+					}
+				}
+			case EUnOp(UONot, _, inner):
+				isGuaranteedNonNullInCond(inner, target, !positive);
+			case _:
+				false;
+		};
+	}
+
+	static function narrowNullableIndexRead(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (expr.kind) {
+			case EExt(TENullishCoalesce(inner, {kind: ELit(TLNull)})):
+				switch (inner.kind) {
+					case EIndex(_, _):
+						CoreAst.mkExpr(EExt(TENonNullAssert(inner)), expr.ty, expr.span);
+					case _:
+						expr;
+				}
+			case _:
+				expr;
 		};
 	}
 

@@ -15,6 +15,7 @@ import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
 import brbr.tast.CoreAst.TTarget;
+import brbr.targets.ts.TsTestHelper.TsTestFlushEntry;
 import brbr.targets.ts.TsTestHelper.TsTestMainEntry;
 import brbr.targets.ts.ast.TsPrinterDecl;
 import brbr.targets.ts.lower.TsAstPipeline;
@@ -277,6 +278,8 @@ class TsCompiler {
 		var rtImport = ModulePathResolver.relativeFromTo(testDirAbs, rtAbs);
 
 		var entries:Array<TsTestMainEntry> = [];
+		var flushEntries:Array<TsTestFlushEntry> = [];
+		var seenFlushClasses:Array<String> = [];
 		var anyReturnsResult = false;
 		var i = 0;
 		while (i < collectedTests.length) {
@@ -302,6 +305,14 @@ class TsCompiler {
 				returnsResult: returnsResult,
 				excluded: ct.excluded
 			});
+			var classKey = ct.moduleName + "." + ct.className;
+			if (!isTopLevel && seenFlushClasses.indexOf(classKey) < 0) {
+				seenFlushClasses.push(classKey);
+				var flushEntry = collectTestClassFlushEntry(ct.moduleName, ct.className, importPath, isTestSuite, view, ctx);
+				if (flushEntry != null) {
+					flushEntries.push(flushEntry);
+				}
+			}
 			i = i + 1;
 		}
 
@@ -318,7 +329,7 @@ class TsCompiler {
 			sink.write(rtRel, rtBody);
 		}
 
-		sink.write(testMainRel, TsTestHelper.testMainSource(entries, testRtImport, rtImport));
+		sink.write(testMainRel, TsTestHelper.testMainSource(entries, testRtImport, rtImport, flushEntries));
 	}
 
 	static function findRouteAbsPath(plan:EmitPlan, moduleName:String):Null<String> {
@@ -409,6 +420,69 @@ class TsCompiler {
 			mi = mi + 1;
 		}
 		return false;
+	}
+
+	static function collectTestClassFlushEntry(
+		moduleName:String,
+		className:String,
+		importPath:String,
+		isTestSuite:Bool,
+		view:IrView,
+		ctx:CompileContext
+	):Null<TsTestFlushEntry> {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == className):
+							var si = 0;
+							while (si < cls.statics.length) {
+								var field = cls.statics[si];
+								// Feature spec 27 ruling 7: conventional per-class flush entry.
+								// A function carrying @:test stays an ordinary test even when
+								// it shares the name.
+								if (field.name == "flushTestTrace" && !IrView.hasMeta(field.meta, ":test")) {
+									var id = "flush entry " + className + ".flushTestTrace";
+									if (!field.isPublic) {
+										ctx.error(id + " must be public", field.span);
+										return null;
+									}
+									switch (field.kind) {
+										case IFKMethod(func):
+											var isVoid = switch (IrQueries.follow(func.retTy, view.symtab)) {
+												case TVoid: true;
+												case _: false;
+											};
+											if (func.args.length != 0 || !isVoid) {
+												ctx.error(id + " must take no arguments and return Void", field.span);
+												return null;
+											}
+											return {
+												importPath: importPath,
+												className: className,
+												fieldName: field.name,
+												isTestSuite: isTestSuite
+											};
+										case IFKVar(_, _):
+											ctx.error(id + " must be a function", field.span);
+											return null;
+									}
+								}
+								si = si + 1;
+							}
+							return null;
+						case _:
+					}
+					di = di + 1;
+				}
+				return null;
+			}
+			mi = mi + 1;
+		}
+		return null;
 	}
 
 	static function moduleHasTest(mod:IrModule):Bool {

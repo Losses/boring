@@ -375,6 +375,14 @@ export const UString = {
     }
     return { ok: true, value: String.fromCodePoint(code) };
   },
+  fromCodePoints(codes: number[]): string {
+    let out = "";
+    for (let i = 0; i < codes.length; i += 1) {
+      const code = codes[i];
+      if (code !== undefined) out += String.fromCodePoint(code);
+    }
+    return out;
+  },
   at(s: string, index: number): BoringResult<number, { readonly kind: "InvalidCodePoint"; readonly code: number } | { readonly kind: "UnpairedSurrogate"; readonly unit: number }> {
     const unit = s.charCodeAt(index);
     if (Number.isNaN(unit)) {
