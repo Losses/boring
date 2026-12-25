@@ -260,7 +260,17 @@ class RustPrinterStmt {
 
 			case SForRange(itemName, start, end, inclusive, body, _span):
 				var dots = inclusive ? "..=" : "..";
-				w.write("for " + itemName + " in " + RustPrinterExpr.printRootExpr(start) + dots + RustPrinterExpr.printRootExpr(end) + " ");
+				var startStr = RustPrinterExpr.printRootExpr(start);
+				var endStr = RustPrinterExpr.printRootExpr(end);
+				switch (start.kind) {
+					case EBlockExpr(_, _): startStr = "(" + startStr + ")";
+					case _:
+				}
+				switch (end.kind) {
+					case EBlockExpr(_, _): endStr = "(" + endStr + ")";
+					case _:
+				}
+				w.write("for " + itemName + " in " + startStr + dots + endStr + " ");
 				printBlock(w, body);
 				w.newline();
 

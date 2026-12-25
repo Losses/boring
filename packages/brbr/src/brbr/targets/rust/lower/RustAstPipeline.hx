@@ -306,8 +306,22 @@ class RustAstPipeline {
 					}
 					CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
 				case EBlock(stmts):
-					var bStmts = RustLowerControl.lowerBlock(stmts, controlCb);
-					CoreAst.mkExpr(EBlockExpr(bStmts, null), lowerTypeFn(e.ty), e.span);
+					var isVoidBlock = e.ty == null || switch (e.ty) {
+						case TVoid: true;
+						case _: false;
+					};
+					if (!isVoidBlock && stmts.length > 0) {
+						var prefixStmts:Array<IrExpr> = [];
+						for (bi in 0...(stmts.length - 1)) {
+							prefixStmts.push(stmts[bi]);
+						}
+						var bStmts = RustLowerControl.lowerBlock(prefixStmts, controlCb);
+						var tailExpr = lowerExprFn(stmts[stmts.length - 1]);
+						CoreAst.mkExpr(EBlockExpr(bStmts, tailExpr), lowerTypeFn(e.ty), e.span);
+					} else {
+						var bStmts = RustLowerControl.lowerBlock(stmts, controlCb);
+						CoreAst.mkExpr(EBlockExpr(bStmts, null), lowerTypeFn(e.ty), e.span);
+					}
 				case EIf(cond, thenBranch, elseBranch):
 					RustLowerControl.lowerIfExpr(cond, thenBranch, elseBranch, e.ty, e.span, controlCb);
 				case ERangeFor(_, _, _, _):
@@ -529,8 +543,16 @@ class RustAstPipeline {
 		return switch (ty) {
 			case TInt(_) | TBool | TString: true;
 			case TNull(inner): isOrdIrType(inner, view, visiting);
-			case TAbstract(_, _, underlying): isOrdIrType(underlying, view, visiting);
-			case TTypedef(_, _, _, target): isOrdIrType(target, view, visiting);
+			case TAbstract(fullName, params, underlying):
+				if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
+					isOrdIrType(params[0], view, visiting);
+				} else if (params.length == 0) {
+					isOrdIrType(underlying, view, visiting);
+				} else {
+					false;
+				}
+			case TTypedef(_, _, params, target):
+				params.length == 0 && isOrdIrType(target, view, visiting);
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);
@@ -589,8 +611,24 @@ class RustAstPipeline {
 		return switch (ty) {
 			case TInt(_) | TFloat(_) | TBool | TString: true;
 			case TNull(inner): isHashWithFloatBitsIrType(inner, view, visiting);
-			case TAbstract(_, _, underlying): isHashWithFloatBitsIrType(underlying, view, visiting);
-			case TTypedef(_, _, _, target): isHashWithFloatBitsIrType(target, view, visiting);
+			case TAbstract(fullName, params, underlying):
+				if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
+					isHashWithFloatBitsIrType(params[0], view, visiting);
+				} else if ((fullName == "std.SortedMap" || fullName == "SortedMap" || fullName == "runtime.SortedMapTable" || fullName == "org.tiqian.runtime.SortedMapTable" || fullName == "SortedMapTable") && params.length == 2) {
+					isOrdIrType(params[0], view, visiting) && (isOrdIrType(params[1], view, visiting) || switch (params[1]) {
+						case TClass(vName, vParams) if ((vName == "std.SortedSet" || vName == "SortedSet" || vName == "runtime.SortedSetTable" || vName == "org.tiqian.runtime.SortedSetTable" || vName == "SortedSetTable") && vParams.length == 1):
+							isOrdIrType(vParams[0], view, visiting);
+						case _: false;
+					});
+				} else if ((fullName == "std.SortedSet" || fullName == "SortedSet" || fullName == "runtime.SortedSetTable" || fullName == "org.tiqian.runtime.SortedSetTable" || fullName == "SortedSetTable") && params.length == 1) {
+					isOrdIrType(params[0], view, visiting);
+				} else if (params.length == 0) {
+					isHashWithFloatBitsIrType(underlying, view, visiting);
+				} else {
+					false;
+				}
+			case TTypedef(_, _, params, target):
+				params.length == 0 && isHashWithFloatBitsIrType(target, view, visiting);
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isHashWithFloatBitsIrType(params[0], view, visiting);
@@ -657,8 +695,16 @@ class RustAstPipeline {
 		return switch (ty) {
 			case TFloat(bits): lowerTypeFn(TFloat(bits));
 			case TNull(inner): TTyNullable(resolveHashFieldIrType(inner, lowerTypeFn));
-			case TAbstract(_, _, underlying): resolveHashFieldIrType(underlying, lowerTypeFn);
-			case TTypedef(_, _, _, target): resolveHashFieldIrType(target, lowerTypeFn);
+			case TAbstract(fullName, params, underlying):
+				if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
+					TTyArray(resolveHashFieldIrType(params[0], lowerTypeFn), true);
+				} else if (params.length == 0) {
+					resolveHashFieldIrType(underlying, lowerTypeFn);
+				} else {
+					lowerTypeFn(ty);
+				}
+			case TTypedef(_, _, params, target):
+				params.length == 0 ? resolveHashFieldIrType(target, lowerTypeFn) : lowerTypeFn(ty);
 			case TClass(fullName, params) if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1):
 				TTyArray(resolveHashFieldIrType(params[0], lowerTypeFn), fullName != "Array" && fullName != "std.Array");
 			case _: lowerTypeFn(ty);

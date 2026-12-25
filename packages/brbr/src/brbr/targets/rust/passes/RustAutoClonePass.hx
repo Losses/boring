@@ -163,7 +163,18 @@ class RustAutoClonePass {
 				case SIf(_, tb, eb, _):
 					collectNonCopyLocals(tb, nonCopy);
 					if (eb != null) collectNonCopyLocals(eb, nonCopy);
-				case SWhile(_, b, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+				case SForIter(itN, it, b, _):
+					if (it.ty != null) {
+						switch (it.ty) {
+							case TTyArray(elemTy, _):
+								if (!isCopyOrRefType(elemTy)) {
+									nonCopy.set(itN, true);
+								}
+							case _:
+						}
+					}
+					collectNonCopyLocals(b, nonCopy);
+				case SWhile(_, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
 					collectNonCopyLocals(b, nonCopy);
 				case SSwitch(_, cases, def, _):
 					for (cs in cases) collectNonCopyLocals(cs.body, nonCopy);
@@ -337,8 +348,10 @@ class RustAutoClonePass {
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (s) {
 			case SLocal(n, ty, m, init, sp):
-				var rInit = init == null ? null : rewriteExpr(init, nonCopy, live, true, inLoop);
+				// In backward liveness, reads of `n` after this binding refer to the new
+				// binding, whereas reads of `n` inside `init` refer to any outer binding.
 				live.remove(n);
+				var rInit = init == null ? null : rewriteExpr(init, nonCopy, live, true, inLoop);
 				SLocal(n, ty, m, rInit, sp);
 			case SAssign(t, op, v, sp):
 				var rv = rewriteExpr(v, nonCopy, live, true, inLoop);

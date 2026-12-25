@@ -478,7 +478,21 @@ class RustPrinterExpr {
 								}
 								joined = fsArgs.join(", ");
 							}
-							qual + "::" + mappedName + "(" + joined + ")";
+							if (typeName == "UStringRT") {
+								var usArg = argStrs.length > 0 ? "crate::runtime::u_string::UString::from(&(" + argStrs[0] + ")).as_ustr()" : "";
+								switch (name) {
+									case "count" if (argStrs.length == 1):
+										"crate::runtime::u_string::count(" + usArg + ") as i32";
+									case "at" if (argStrs.length == 2):
+										"crate::runtime::u_string::at(" + usArg + ", (" + argStrs[1] + ") as u32).map(|__c| __c as i32)";
+									case "slice" if (argStrs.length == 3):
+										"crate::runtime::u_string::slice(" + usArg + ", " + argStrs[1] + ", " + argStrs[2] + ").to_utf8_lossy()";
+									case _:
+										qual + "::" + mappedName + "(" + joined + ")";
+								}
+							} else {
+								qual + "::" + mappedName + "(" + joined + ")";
+							}
 						}
 					case TCTClosure(callee):
 						var cStr = printExpr(callee, PSCallee, POPostfix, null);
@@ -872,8 +886,17 @@ class RustPrinterExpr {
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
 					var armValStr = printRootExpr(arm.value);
-					if (isUnitMatch && (armValStr == "None" || armValStr == "Option::None")) {
-						armValStr = "{}";
+					if (isUnitMatch) {
+						var stripped = StringTools.trim(armValStr);
+						if (StringTools.startsWith(stripped, "{") && StringTools.endsWith(stripped, "}")) {
+							stripped = StringTools.trim(stripped.substr(1, stripped.length - 2));
+						}
+						if (StringTools.endsWith(stripped, ";")) {
+							stripped = StringTools.trim(stripped.substr(0, stripped.length - 1));
+						}
+						if (stripped == "None" || stripped == "Option::None") {
+							armValStr = "{}";
+						}
 					}
 					parts.push(patStr + " => " + armValStr);
 				}

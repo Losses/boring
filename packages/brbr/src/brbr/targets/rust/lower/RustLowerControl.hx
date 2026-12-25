@@ -257,6 +257,25 @@ class RustLowerControl {
 		switch (cond.kind) {
 			case EConst(ICBool(true)):
 				return SExt(RSLoop(bodyStmts));
+			case ECall(callee, args) if (args.length == 0):
+				switch (callee.kind) {
+					case EField(target, "iterator", false):
+						if (bodyStmts.length >= 1) {
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var rest = bodyStmts.slice(1);
+									var iterExpr = cb.lowerExpr(target);
+									var iterCall = CoreAst.mkExpr(
+										ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(iterExpr, "iter"), []), iterExpr.ty, span), "cloned"), []),
+										iterExpr.ty,
+										span
+									);
+									return SForIter(itemName, iterCall, rest, span);
+								case _:
+							}
+						}
+					case _:
+				}
 			case _:
 		}
 		return SWhile(cb.lowerExpr(cond), bodyStmts, span);
@@ -425,6 +444,19 @@ class RustLowerControl {
 			}
 			// If no EEnumParameter was present, resolve variant name(s) by constructor index.
 			var mkValExpr = function():TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+				if (resultTy == null) {
+					if (remaining.length == 0 && derefStmts.length == 0) {
+						return CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
+					}
+					var stmtList = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+					for (ds in derefStmts) {
+						stmtList.push(ds);
+					}
+					for (st in remaining) {
+						stmtList.push(lowerStmt(st, cb));
+					}
+					return CoreAst.mkExpr(EBlockExpr(stmtList, null), CoreAst.unitType(), c.body.span);
+				}
 				return if (remaining.length == 0) {
 					CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
 				} else if (remaining.length == 1 && derefStmts.length == 0) {
@@ -482,12 +514,17 @@ class RustLowerControl {
 			return null;
 		}
 		if (defaultBody != null) {
+			var defVal = if (resultTy == null) {
+				CoreAst.mkExpr(EBlockExpr(lowerBlockStmts(defaultBody, cb), null), CoreAst.unitType(), defaultBody.span);
+			} else {
+				branchToExpr(defaultBody, cb);
+			};
 			arms.push({
 				enumName: "",
 				variantName: "",
 				fields: [],
 				isWildcard: true,
-				value: branchToExpr(defaultBody, cb)
+				value: defVal
 			});
 		}
 		var outTy = resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType();

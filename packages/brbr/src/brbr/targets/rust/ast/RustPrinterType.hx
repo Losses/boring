@@ -21,7 +21,7 @@ class RustPrinterType {
 					case "SortedSetTable": "crate::runtime::sorted_table::SortedSetTable";
 					case "SortedSetTableBuilder": "crate::runtime::sorted_table::SortedSetTableBuilder";
 					case "UString": "crate::runtime::u_string::UString";
-					case "UStringFault": "crate::runtime::u_string::UStringFault";
+					case "UStringFault": "crate::std::u_string_fault::UStringFault";
 					case _: localName;
 				};
 				if (typeArgs.length == 0) {

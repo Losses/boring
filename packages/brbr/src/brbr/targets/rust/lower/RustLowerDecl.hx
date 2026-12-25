@@ -1500,12 +1500,16 @@ class RustLowerDecl {
 				for (p in params) {
 					collectTypeParamsInType(p, enclosing, found, out, ctx);
 				}
-				collectTypeParamsInType(underlying, enclosing, found, out, ctx);
+				if (params.length == 0) {
+					collectTypeParamsInType(underlying, enclosing, found, out, ctx);
+				}
 			case TTypedef(_, _, params, target):
 				for (p in params) {
 					collectTypeParamsInType(p, enclosing, found, out, ctx);
 				}
-				collectTypeParamsInType(target, enclosing, found, out, ctx);
+				if (params.length == 0) {
+					collectTypeParamsInType(target, enclosing, found, out, ctx);
+				}
 			case TFn(args, ret):
 				for (a in args) {
 					collectTypeParamsInType(a.ty, enclosing, found, out, ctx);
