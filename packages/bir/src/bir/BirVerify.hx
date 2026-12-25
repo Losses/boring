@@ -532,6 +532,75 @@ class BirVerify {
 		};
 	}
 
+	static function resolveSwitchEnum(subject:IrExpr, symtab:IrSymtab):Null<IrEnumDecl> {
+		var cur = subject;
+		var depth = 0;
+		while (depth < 32) {
+			var found = IrQueries.resolveEnumDecl(cur.ty, symtab);
+			if (found != null) {
+				return found;
+			}
+			switch (cur.kind) {
+				case EEnumIndex(inner), EMeta(_, inner), ECast(inner, _, _):
+					cur = inner;
+				case _:
+					return null;
+			}
+			depth = depth + 1;
+		}
+		return null;
+	}
+
+	static function unwrapCaseValue(val:IrExpr):IrExpr {
+		var cur = val;
+		var depth = 0;
+		while (depth < 32) {
+			switch (cur.kind) {
+				case EMeta(_, inner), ECast(inner, _, _), EEnumIndex(inner):
+					cur = inner;
+				case _:
+					return cur;
+			}
+			depth = depth + 1;
+		}
+		return cur;
+	}
+
+	static function extractEnumCtorName(expr:IrExpr, enumFullName:String):Null<String> {
+		var cur = unwrapCaseValue(expr);
+		return switch (cur.kind) {
+			case EField(target, ctorName, _):
+				switch (unwrapCaseValue(target).kind) {
+					case ETypeExpr(targetName) if (targetName == enumFullName): ctorName;
+					case _: null;
+				}
+			case ECall(callee, _):
+				extractEnumCtorName(callee, enumFullName);
+			case _:
+				null;
+		};
+	}
+
+	static function resolveEnumCaseIndex(val:IrExpr, matchedEnum:IrEnumDecl):Null<Int> {
+		var unwrapped = unwrapCaseValue(val);
+		return switch (unwrapped.kind) {
+			case EConst(ICInt(idx)):
+				var ctor = IrQueries.findEnumCtorByIndex(matchedEnum, idx);
+				ctor != null ? ctor.index : null;
+			case EConst(ICString(ctorName)):
+				var ctor = IrQueries.findEnumCtor(matchedEnum, ctorName);
+				ctor != null ? ctor.index : null;
+			case _:
+				var ctorName = extractEnumCtorName(unwrapped, matchedEnum.fullName);
+				if (ctorName != null) {
+					var ctor = IrQueries.findEnumCtor(matchedEnum, ctorName);
+					ctor != null ? ctor.index : null;
+				} else {
+					null;
+				}
+		};
+	}
+
 	static function exprAlwaysTerminates(e:IrExpr, ?symtab:IrSymtab):Bool {
 		return switch (e.kind) {
 			case EReturn(_), EThrow(_), EBreak, EContinue:
@@ -557,24 +626,16 @@ class BirVerify {
 				if (defaultBody != null) {
 					exprAlwaysTerminates(defaultBody, symtab);
 				} else if (symtab != null) {
-					var matchedEnum = IrQueries.resolveEnumDecl(subject.ty, symtab);
+					var matchedEnum = resolveSwitchEnum(subject, symtab);
 					if (matchedEnum == null || matchedEnum.ctors.length == 0) {
 						false;
 					} else {
 						var coveredIndices:Array<Int> = [];
 						for (c in cases) {
 							for (val in c.values) {
-								switch (val.kind) {
-									case EConst(ICInt(idx)):
-										if (IrQueries.findEnumCtorByIndex(matchedEnum, idx) != null && !containsInt(coveredIndices, idx)) {
-											coveredIndices.push(idx);
-										}
-									case EConst(ICString(ctorName)):
-										var ctor = IrQueries.findEnumCtor(matchedEnum, ctorName);
-										if (ctor != null && !containsInt(coveredIndices, ctor.index)) {
-											coveredIndices.push(ctor.index);
-										}
-									case _:
+								var matchedCtorIdx = resolveEnumCaseIndex(val, matchedEnum);
+								if (matchedCtorIdx != null && !containsInt(coveredIndices, matchedCtorIdx)) {
+									coveredIndices.push(matchedCtorIdx);
 								}
 							}
 						}
@@ -985,9 +1046,8 @@ class BirVerify {
 					case Err(msg): return Err(msg);
 					case Ok(_):
 				}
-				var matchedEnum = IrQueries.resolveEnumDecl(subject.ty, symtab);
+				var matchedEnum = resolveSwitchEnum(subject, symtab);
 				var coveredIndices:Array<Int> = [];
-				var coveredNames:Array<String> = [];
 				var sawMatchVariantMeta = false;
 				var mergedMoved:Array<Int> = scope.movedVarIds.copy();
 				var mergedDropped:Array<Int> = scope.droppedVarIds.copy();
@@ -1009,23 +1069,36 @@ class BirVerify {
 							case Ok(_):
 						}
 						if (matchedEnum != null && (matchedEnum.ctors.length > 0 || scope.strictSpans)) {
-							switch (val.kind) {
+							var unwrappedVal = unwrapCaseValue(val);
+							switch (unwrappedVal.kind) {
 								case EConst(ICInt(idx)):
-									if (IrQueries.findEnumCtorByIndex(matchedEnum, idx) == null) {
+									var ctorByIdx = IrQueries.findEnumCtorByIndex(matchedEnum, idx);
+									if (ctorByIdx == null) {
 										return Err("RB02: enum discriminant " + Std.string(idx) + " does not belong to enum " + matchedEnum.fullName);
 									}
-									if (!containsInt(coveredIndices, idx)) {
-										coveredIndices.push(idx);
+									if (!containsInt(coveredIndices, ctorByIdx.index)) {
+										coveredIndices.push(ctorByIdx.index);
 									}
 								case EConst(ICString(ctorName)):
 									sawMatchVariantMeta = true;
-									if (IrQueries.findEnumCtor(matchedEnum, ctorName) == null) {
+									var ctorByName = IrQueries.findEnumCtor(matchedEnum, ctorName);
+									if (ctorByName == null) {
 										return Err("RB02: unknown enum variant '" + ctorName + "' on enum " + matchedEnum.fullName);
 									}
-									if (!containsStr(coveredNames, ctorName)) {
-										coveredNames.push(ctorName);
+									if (!containsInt(coveredIndices, ctorByName.index)) {
+										coveredIndices.push(ctorByName.index);
 									}
 								case _:
+									var refCtorName = extractEnumCtorName(unwrappedVal, matchedEnum.fullName);
+									if (refCtorName != null) {
+										var ctorByRef = IrQueries.findEnumCtor(matchedEnum, refCtorName);
+										if (ctorByRef == null) {
+											return Err("RB02: unknown enum variant '" + refCtorName + "' on enum " + matchedEnum.fullName);
+										}
+										if (!containsInt(coveredIndices, ctorByRef.index)) {
+											coveredIndices.push(ctorByRef.index);
+										}
+									}
 							}
 						}
 						vi = vi + 1;
@@ -1043,9 +1116,8 @@ class BirVerify {
 					ci = ci + 1;
 				}
 				if (matchedEnum != null && (matchedEnum.ctors.length > 0 || scope.strictSpans) && defaultBody == null && (isExhaustive || sawMatchVariantMeta)) {
-					var covered = sawMatchVariantMeta ? coveredNames.length : coveredIndices.length;
-					if (covered < matchedEnum.ctors.length) {
-						return Err("RB02: non-exhaustive match_variant on enum " + matchedEnum.fullName + ": covered " + Std.string(covered) + " of " + Std.string(matchedEnum.ctors.length));
+					if (coveredIndices.length < matchedEnum.ctors.length) {
+						return Err("RB02: non-exhaustive match_variant on enum " + matchedEnum.fullName + ": covered " + Std.string(coveredIndices.length) + " of " + Std.string(matchedEnum.ctors.length));
 					}
 				}
 				if (defaultBody != null) {
