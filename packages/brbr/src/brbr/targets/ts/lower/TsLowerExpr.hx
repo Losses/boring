@@ -1666,12 +1666,22 @@ class TsLowerExpr {
 				);
 			}
 		}
-		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Sys" || ownerFullName == "haxe.Log" || ownerFullName == "Log") {
+		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Console" || ownerFullName == "std.Console" || ownerFullName == "Sys" || ownerFullName == "haxe.Log" || ownerFullName == "Log") {
 			return switch (fieldName) {
-				case "println" | "print" | "trace":
+				case "log" | "println" | "print" | "trace":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "log"), args), outTy, span);
 				case "eprintln":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "error"), args), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (ownerFullName == "Process" || ownerFullName == "std.Process" || ownerFullName == "Sys") {
+			return switch (fieldName) {
+				case "args":
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringArgs", null), []), outTy, span);
+				case "exit":
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringExit", null), args), outTy, span);
 				case _:
 					null;
 			};
