@@ -154,6 +154,7 @@ class RustBorrowRewritePass {
 				| DExt(RDConstDecl(_, _, _, _))
 				| DExt(RDStaticLazyLock(_, _, _, _, _))
 				| DExt(RDModDecl(_, _))
+				| DExt(RDManualEqHash(_, _, _))
 				| DInterface(_)
 				| DEnum(_)
 				| DConst(_)
@@ -953,7 +954,7 @@ class RustBorrowRewritePass {
 						DExt(RDConstDecl(name, ty, rewriteExpr(value, moduleName, entries), vis));
 					case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
 						DExt(RDStaticLazyLock(name, ty, rewriteExpr(init, moduleName, entries), mode, harnessTestThreads));
-					case RDModDecl(_, _):
+					case RDModDecl(_, _) | RDManualEqHash(_, _, _):
 						decl;
 				};
 			case DInterface(_) | DEnum(_) | DTypeAlias(_, _, _, _, _):
@@ -1840,20 +1841,21 @@ class RustBorrowRewritePass {
 	static function applyMutRefDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
-		entries:Array<RewriteEntry>
+		entries:Array<RewriteEntry>,
+		rewriteParams:Bool = true
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
 			case DFunc(fn):
-				var e = findEntry(entries, moduleName, null, true, fn.name);
+				var e = rewriteParams ? findEntry(entries, moduleName, null, true, fn.name) : null;
 				DFunc(applyMutRefFunc(fn, e, moduleName, entries));
 			case DClass(c):
 				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (m in c.methods) {
-					outMethods.push(applyMutRefFunc(m, findEntry(entries, moduleName, c.name, false, m.name), moduleName, entries));
+					outMethods.push(applyMutRefFunc(m, rewriteParams ? findEntry(entries, moduleName, c.name, false, m.name) : null, moduleName, entries));
 				}
 				var outStatic:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (sm in c.staticMethods) {
-					outStatic.push(applyMutRefFunc(sm, findEntry(entries, moduleName, c.name, true, sm.name), moduleName, entries));
+					outStatic.push(applyMutRefFunc(sm, rewriteParams ? findEntry(entries, moduleName, c.name, true, sm.name) : null, moduleName, entries));
 				}
 				DClass({
 					fullName: c.fullName,
@@ -1875,11 +1877,11 @@ class RustBorrowRewritePass {
 			case DExt(RDImplBlock(typeName, typeParams, methods, consts)):
 				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (m in methods) {
-					outMethods.push(applyMutRefFunc(m, findEntry(entries, moduleName, typeName, m.isStatic, m.name), moduleName, entries));
+					outMethods.push(applyMutRefFunc(m, rewriteParams ? findEntry(entries, moduleName, typeName, m.isStatic, m.name) : null, moduleName, entries));
 				}
 				DExt(RDImplBlock(typeName, typeParams, outMethods, consts));
 			case DExt(RDAttr(attr, inner)):
-				DExt(RDAttr(attr, applyMutRefDecl(moduleName, inner, entries)));
+				DExt(RDAttr(attr, applyMutRefDecl(moduleName, inner, entries, rewriteParams)));
 			case _:
 				decl;
 		};
@@ -1898,17 +1900,29 @@ class RustBorrowRewritePass {
 			var p = fn.params[i];
 			if (entry != null && containsInt(entry.rewrittenParams, i)) {
 				mutRefNames.push(p.name);
-				outParams.push({
-					name: p.name,
-					label: p.label,
-					ty: TTyExt(RTRef(true, null, p.ty)),
-					isMutable: false,
-					isOptional: p.isOptional,
-					isInout: p.isInout,
-					defaultExpr: p.defaultExpr,
-					span: p.span
-				});
+				var alreadyMutRef = switch (p.ty) {
+					case TTyExt(RTRef(true, _, _)): true;
+					case _: false;
+				};
+				if (alreadyMutRef) {
+					outParams.push(p);
+				} else {
+					outParams.push({
+						name: p.name,
+						label: p.label,
+						ty: TTyExt(RTRef(true, null, p.ty)),
+						isMutable: false,
+						isOptional: p.isOptional,
+						isInout: p.isInout,
+						defaultExpr: p.defaultExpr,
+						span: p.span
+					});
+				}
 			} else {
+				switch (p.ty) {
+					case TTyExt(RTRef(true, _, _)): mutRefNames.push(p.name);
+					case _:
+				}
 				outParams.push(p);
 			}
 			i = i + 1;
@@ -1977,8 +1991,8 @@ class RustBorrowRewritePass {
 							REStructLit(tn, [for (f in fs) {name: f.name, value: rwExpr(f.value)}], sp != null ? rwExpr(sp) : null);
 						case REPathCall(segs, args):
 							var ce:Null<RewriteEntry> = null;
-							if (segs.length == 2) {
-								ce = findEntry(entries, null, segs[0], true, segs[1]);
+							if (segs.length >= 2) {
+								ce = findEntry(entries, null, segs[segs.length - 2], true, segs[segs.length - 1]);
 							} else if (segs.length == 1) {
 								ce = findEntry(entries, moduleName, null, true, segs[0]);
 							}
@@ -2050,6 +2064,88 @@ class RustBorrowRewritePass {
 		};
 	}
 
+	public static function syncMutRefCallArgs(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var entries:Array<RewriteEntry> = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectExistingMutRefDecl(file.moduleName, decl, entries);
+			}
+		}
+		if (entries.length == 0) {
+			return prog;
+		}
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (file in prog.files) {
+			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (decl in file.decls) {
+				outDecls.push(applyMutRefDecl(file.moduleName, decl, entries, false));
+			}
+			outFiles.push({
+				moduleName: file.moduleName,
+				outputPath: file.outputPath,
+				isTest: file.isTest,
+				headerComments: file.headerComments,
+				imports: file.imports,
+				requiredHelpers: file.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	static function collectExistingMutRefDecl(
+		moduleName:String,
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<RewriteEntry>
+	):Void {
+		var recordFn = function(ownerName:Null<String>, isStatic:Bool, fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Void {
+			var idxs:Array<Int> = [];
+			var start = (!isStatic && fn.params.length > 0 && fn.params[0].name == "self") ? 1 : 0;
+			var pi = start;
+			while (pi < fn.params.length) {
+				var isMutRef = switch (fn.params[pi].ty) {
+					case TTyExt(RTRef(isMut, _, _)): isMut || fn.params[pi].isMutable;
+					case _: false;
+				};
+				if (isMutRef) {
+					idxs.push(pi - start);
+				}
+				pi = pi + 1;
+			}
+			if (idxs.length > 0) {
+				entries.push({
+					moduleName: moduleName,
+					ownerName: ownerName,
+					isStatic: isStatic,
+					name: fn.name,
+					rewrittenParams: idxs
+				});
+			}
+		};
+		switch (decl) {
+			case DFunc(fn):
+				recordFn(null, true, fn);
+			case DClass(c):
+				for (m in c.methods) recordFn(c.name, false, m);
+				for (sm in c.staticMethods) recordFn(c.name, true, sm);
+			case DExt(RDImplBlock(typeName, _, methods, _)):
+				for (m in methods) recordFn(typeName, m.isStatic, m);
+			case DExt(RDAttr(_, inner)):
+				collectExistingMutRefDecl(moduleName, inner, entries);
+			case _:
+		}
+	}
+
 	static function wrapMutRefArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		mutRefNames:Array<String>
@@ -2057,6 +2153,12 @@ class RustBorrowRewritePass {
 		return switch (arg.kind) {
 			case EExt(RERef(true, _)):
 				arg;
+			case EExt(RERef(false, inner)):
+				{
+					kind: EExt(RERef(true, inner)),
+					ty: TTyExt(RTRef(true, null, inner.ty)),
+					span: arg.span
+				};
 			case EIdent(n) if (mutRefNames.indexOf(n) >= 0):
 				arg;
 			case EExt(REClone(inner)):

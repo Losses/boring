@@ -125,13 +125,15 @@ class RustPrinterStmt {
 							switch (closureExpr.kind) {
 								case EExt(REMoveClosure(ps, _, cBody)):
 									var captured:Array<String> = [];
+									var localNames:Array<String> = [];
+									for (p in ps) localNames.push(p.name);
 									for (cs in cBody) {
-										collectIndexedIdents(cs, ps, captured);
+										collectIndexedIdents(cs, localNames, captured);
 									}
 									if (captured.length > 0) {
 										var clones:Array<String> = [];
 										for (cn in captured) {
-											clones.push("let " + cn + " = " + cn + ".clone();");
+											clones.push("let mut " + cn + " = " + cn + ".clone();");
 										}
 										initStr = " = { " + clones.join(" ") + " " + RustPrinterExpr.printRootExpr(init) + " }";
 									}
@@ -172,7 +174,28 @@ class RustPrinterStmt {
 						valStr = valIsStr ? "&(" + valStr + ")" : "&((" + valStr + ").to_string())";
 					}
 				}
-				w.writeln(lhsStr + " " + opStr + " " + valStr + ";");
+				var hoistedIdx = false;
+				switch (target.kind) {
+					case EIndex(recv, _):
+						switch (recv.kind) {
+							case EIdent(arrName):
+								var brk = lhsStr.indexOf("[");
+								var endBrk = lhsStr.lastIndexOf("]");
+								if (brk > 0 && endBrk > brk) {
+									var idxPart = lhsStr.substring(brk + 1, endBrk);
+									if (idxPart.indexOf(arrName + ".len()") >= 0) {
+										w.writeln("let __assign_idx = " + idxPart + ";");
+										w.writeln(lhsStr.substring(0, brk) + "[__assign_idx] " + opStr + " " + valStr + ";");
+										hoistedIdx = true;
+									}
+								}
+							case _:
+						}
+					case _:
+				}
+				if (!hoistedIdx) {
+					w.writeln(lhsStr + " " + opStr + " " + valStr + ";");
+				}
 
 			case SExpr(expr, _span):
 				var handledSort = false;
@@ -258,16 +281,37 @@ class RustPrinterStmt {
 					var hasOkOrSome = false;
 					var hasErrOrNone = false;
 					var hasWild = false;
+					var hasLitInt = false;
 					for (arm in arms) {
 						switch (arm.pattern) {
 							case PWildcard | PBind(_, _): hasWild = true;
 							case PEnum(_, "Ok" | "Some", _): hasOkOrSome = true;
 							case PEnum(_, "Err" | "None", _): hasErrOrNone = true;
+							case PLit({kind: ELit(TLInt(_))}): hasLitInt = true;
 							case _:
 						}
 					}
-					if (!hasWild && ((hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
-						w.writeln("_ => {}");
+					if (!hasWild && (hasLitInt || (hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
+						var allArmsReturn = arms.length > 0 && hasLitInt;
+						if (allArmsReturn) {
+							for (arm in arms) {
+								if (arm.body.length == 0) {
+									allArmsReturn = false;
+									break;
+								}
+								var last = arm.body[arm.body.length - 1];
+								switch (last) {
+									case SReturn(_, _) | SThrow(_, _):
+									case _:
+										allArmsReturn = false;
+								}
+							}
+						}
+						if (allArmsReturn) {
+							w.writeln('_ => panic!("unexpected match arm")');
+						} else {
+							w.writeln("_ => {}");
+						}
 					}
 				}
 				w.dedent();
@@ -399,7 +443,7 @@ class RustPrinterStmt {
 		}
 	}
 
-	static function extractOptionCheckIdent(cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
+	public static function extractOptionCheckIdent(cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
 		if (cond == null) {
 			return null;
 		}
@@ -415,57 +459,94 @@ class RustPrinterStmt {
 
 	static function collectIndexedIdents(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
-		params:Array<TParam<RustTyExt>>,
+		locals:Array<String>,
 		out:Array<String>
 	):Void {
 		switch (stmt) {
-			case SReturn(e, _) if (e != null): collectIndexedIdentsInExpr(e, params, out);
-			case SExpr(e, _): collectIndexedIdentsInExpr(e, params, out);
-			case SLocal(_, _, _, init, _) if (init != null): collectIndexedIdentsInExpr(init, params, out);
-			case SAssign(_, _, rhs, _): collectIndexedIdentsInExpr(rhs, params, out);
+			case SReturn(e, _) if (e != null): collectIndexedIdentsInExpr(e, locals, out);
+			case SExpr(e, _): collectIndexedIdentsInExpr(e, locals, out);
+			case SLocal(n, _, _, init, _):
+				if (init != null) collectIndexedIdentsInExpr(init, locals, out);
+				if (locals.indexOf(n) < 0) locals.push(n);
+			case SAssign(lhs, _, rhs, _):
+				collectIndexedIdentsInExpr(lhs, locals, out);
+				collectIndexedIdentsInExpr(rhs, locals, out);
 			case SIf(c, th, el, _):
-				collectIndexedIdentsInExpr(c, params, out);
-				for (s in th) collectIndexedIdents(s, params, out);
-				if (el != null) for (s in el) collectIndexedIdents(s, params, out);
+				collectIndexedIdentsInExpr(c, locals, out);
+				for (s in th) collectIndexedIdents(s, locals, out);
+				if (el != null) for (s in el) collectIndexedIdents(s, locals, out);
 			case SBlock(ss, _):
-				for (s in ss) collectIndexedIdents(s, params, out);
+				var subLocals = locals.copy();
+				for (s in ss) collectIndexedIdents(s, subLocals, out);
+			case SForRange(item, st, en, _, body, _):
+				collectIndexedIdentsInExpr(st, locals, out);
+				collectIndexedIdentsInExpr(en, locals, out);
+				var subLocals = locals.copy();
+				subLocals.push(item);
+				for (s in body) collectIndexedIdents(s, subLocals, out);
+			case SForIter(item, it, body, _):
+				collectIndexedIdentsInExpr(it, locals, out);
+				var subLocals = locals.copy();
+				subLocals.push(item);
+				for (s in body) collectIndexedIdents(s, subLocals, out);
+			case SWhile(c, body, _):
+				collectIndexedIdentsInExpr(c, locals, out);
+				var subLocals = locals.copy();
+				for (s in body) collectIndexedIdents(s, subLocals, out);
+			case SDoWhile(body, c, _):
+				var subLocals = locals.copy();
+				for (s in body) collectIndexedIdents(s, subLocals, out);
+				collectIndexedIdentsInExpr(c, subLocals, out);
+			case SExt(RSMutAssign(lhs, rhs)):
+				collectIndexedIdentsInExpr(lhs, locals, out);
+				collectIndexedIdentsInExpr(rhs, locals, out);
 			case _:
 		}
 	}
 
 	static function collectIndexedIdentsInExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
-		params:Array<TParam<RustTyExt>>,
+		locals:Array<String>,
 		out:Array<String>
 	):Void {
 		switch (expr.kind) {
 			case EIndex(recv, idx):
 				switch (recv.kind) {
 					case EIdent(name):
-						var isParam = false;
-						for (p in params) if (p.name == name) isParam = true;
-						if (!isParam && out.indexOf(name) < 0) out.push(name);
+						if (locals.indexOf(name) < 0 && out.indexOf(name) < 0) out.push(name);
 					case _:
-						collectIndexedIdentsInExpr(recv, params, out);
+						collectIndexedIdentsInExpr(recv, locals, out);
 				}
-				collectIndexedIdentsInExpr(idx, params, out);
+				collectIndexedIdentsInExpr(idx, locals, out);
 			case ECond(c, t, e):
-				collectIndexedIdentsInExpr(c, params, out);
-				collectIndexedIdentsInExpr(t, params, out);
-				collectIndexedIdentsInExpr(e, params, out);
-			case ECall(_, args):
-				for (a in args) collectIndexedIdentsInExpr(a, params, out);
+				collectIndexedIdentsInExpr(c, locals, out);
+				collectIndexedIdentsInExpr(t, locals, out);
+				collectIndexedIdentsInExpr(e, locals, out);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, m) if (m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "clear" || m == "extend" || m == "push_str" || m == "set"):
+						switch (recv.kind) {
+							case EIdent(name):
+								if (locals.indexOf(name) < 0 && out.indexOf(name) < 0) out.push(name);
+							case _:
+								collectIndexedIdentsInExpr(recv, locals, out);
+						}
+					case TCTMethod(recv, _):
+						collectIndexedIdentsInExpr(recv, locals, out);
+					case _:
+				}
+				for (a in args) collectIndexedIdentsInExpr(a, locals, out);
 			case EBinary(_, l, r):
-				collectIndexedIdentsInExpr(l, params, out);
-				collectIndexedIdentsInExpr(r, params, out);
+				collectIndexedIdentsInExpr(l, locals, out);
+				collectIndexedIdentsInExpr(r, locals, out);
 			case EExt(REIfExpr(c, t, e)):
-				collectIndexedIdentsInExpr(c, params, out);
-				collectIndexedIdentsInExpr(t, params, out);
-				collectIndexedIdentsInExpr(e, params, out);
+				collectIndexedIdentsInExpr(c, locals, out);
+				collectIndexedIdentsInExpr(t, locals, out);
+				collectIndexedIdentsInExpr(e, locals, out);
 			case EExt(REClone(inner)):
-				collectIndexedIdentsInExpr(inner, params, out);
+				collectIndexedIdentsInExpr(inner, locals, out);
 			case EExt(RERef(_, inner)):
-				collectIndexedIdentsInExpr(inner, params, out);
+				collectIndexedIdentsInExpr(inner, locals, out);
 			case _:
 		}
 	}

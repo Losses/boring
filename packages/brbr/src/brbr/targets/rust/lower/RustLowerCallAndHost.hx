@@ -79,9 +79,9 @@ class RustLowerCallAndHost {
 			boundArgs.push(CoreAst.mkExpr(EIdent(argName), args[i].ty, span));
 			i = i + 1;
 		}
-		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(calleeExpr, true)), outTy, span);
+		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(calleeExpr, true)), calleeExpr.ty, span);
 		stmts.push(SLocal("__fn_guard", null, TMVar, borrowExpr, span));
-		var guardIdent = CoreAst.mkExpr(EIdent("__fn_guard"), outTy, span);
+		var guardIdent = CoreAst.mkExpr(EIdent("__fn_guard"), calleeExpr.ty, span);
 		var callExpr = CoreAst.mkExpr(ECall(TCTClosure(guardIdent), boundArgs), outTy, span);
 		return CoreAst.mkExpr(EBlockExpr(stmts, callExpr), outTy, span);
 	}
@@ -131,12 +131,10 @@ class RustLowerCallAndHost {
 		ownership:SymbolOwnershipTable
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var outTy = lowerType(fieldTy);
-		if (isStatic) {
-			var ownerFullName = staticOwnerOf(target);
-			if (ownerFullName != null) {
-				var resolvedOwner = resolveTypeName(ownerFullName, ownership);
-				return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, fieldName), outTy, span);
-			}
+		var ownerFullName = staticOwnerOf(target);
+		if (ownerFullName != null) {
+			var resolvedOwner = resolveTypeName(ownerFullName, ownership);
+			return CoreAst.mkExpr(EQualifiedIdent(resolvedOwner, fieldName), outTy, span);
 		}
 		var recvExpr = lowerExpr(target);
 		if (fieldName == "length" && isLengthMethodReceiver(target.ty)) {
@@ -364,7 +362,23 @@ class RustLowerCallAndHost {
 			case _: null;
 		};
 		if (binaryMethod != null && args.length == 2) {
-			return CoreAst.mkExpr(ECall(TCTMethod(args[0], binaryMethod), [args[1]]), outTy, span);
+			var a0 = args[0];
+			var a1 = args[1];
+			if (binaryMethod == "powf" || binaryMethod == "atan2") {
+				var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+				var isIntExpr = function(ex:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+					return switch (ex.kind) {
+						case ELit(TLInt(_, _, _)): true;
+						case _: ex.ty != null && switch (ex.ty) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: false;
+						};
+					};
+				};
+				if (isIntExpr(a0)) a0 = CoreAst.mkExpr(ECast(a0, f64Ty, TCNumeric), f64Ty, a0.span);
+				if (isIntExpr(a1)) a1 = CoreAst.mkExpr(ECast(a1, f64Ty, TCNumeric), f64Ty, a1.span);
+			}
+			return CoreAst.mkExpr(ECall(TCTMethod(a0, binaryMethod), [a1]), outTy, span);
 		}
 		return null;
 	}
@@ -502,7 +516,16 @@ class RustLowerCallAndHost {
 		if (isClassNamed(recvTy, "StringBuf") || isClassNamed(recvTy, "std.StringBuf")) {
 			return switch (methodName) {
 				case "add": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push_str"), args), outTy, span);
-				case "addChar": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push"), args), outTy, span);
+				case "addChar" if (args.length == 1):
+					var u32Ty:TType<RustTyExt> = TTyNamed("u32", "u32", []);
+					var codeU32 = CoreAst.mkExpr(ECast(args[0], u32Ty, TCNumeric), u32Ty, span);
+					var fromU32 = CoreAst.mkExpr(EExt(REPathCall(["char", "from_u32"], [codeU32])), TTyNullable(TTyNamed("char", "char", [])), span);
+					var chIdent = CoreAst.mkExpr(EIdent("__ch"), TTyNamed("char", "char", []), span);
+					var pushCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push"), [chIdent]), CoreAst.unitType(), span);
+					CoreAst.mkExpr(EExt(REMatchArm(fromU32, [
+						{pat: PEnum("Option", "Some", [PBind("__ch", false)]), guard: null, value: pushCall},
+						{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EBlockExpr([], CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), span)), CoreAst.unitType(), span)}
+					])), outTy, span);
 				case "toString": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "to_string"), []), outTy, span);
 				case _: null;
 			};
@@ -530,6 +553,13 @@ class RustLowerCallAndHost {
 					var idx = CoreAst.mkExpr(ECast(args[0], usizeTy, TCNumeric), usizeTy, span);
 					var elem = CoreAst.mkExpr(EIndex(recvExpr, idx), TTyNamed("u8", "u8", []), span);
 					CoreAst.mkExpr(ECast(elem, CoreAst.int32Type(), TCNumeric), CoreAst.int32Type(), span);
+				case "set" if (args.length == 2):
+					var usizeTy:TType<RustTyExt> = TTyNamed("usize", "usize", []);
+					var u8Ty:TType<RustTyExt> = TTyNamed("u8", "u8", []);
+					var idx = CoreAst.mkExpr(ECast(args[0], usizeTy, TCNumeric), usizeTy, span);
+					var val = CoreAst.mkExpr(ECast(args[1], u8Ty, TCNumeric), u8Ty, span);
+					var slot = CoreAst.mkExpr(EIndex(recvExpr, idx), u8Ty, span);
+					CoreAst.mkExpr(EBlockExpr([SAssign(slot, null, val, span)], CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), span)), outTy, span);
 				case "getString" if (args.length == 2):
 					var refRecv = CoreAst.mkExpr(EExt(RERef(false, recvExpr)), recvExpr.ty, span);
 					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "bytes_get_string"], [refRecv, args[0], args[1]])), outTy, span);
@@ -584,6 +614,13 @@ class RustLowerCallAndHost {
 	static function staticOwnerOf(target:IrExpr):Null<String> {
 		return switch (target.kind) {
 			case ETypeExpr(fullName): fullName;
+			case ELocal(v):
+				switch (v.ty) {
+					case TTypeRef(TClass(fullName, _)): fullName;
+					case TTypeRef(TEnum(fullName, _)): fullName;
+					case TTypeRef(TAbstract(fullName, _)): fullName;
+					case _: null;
+				}
 			case _: null;
 		};
 	}

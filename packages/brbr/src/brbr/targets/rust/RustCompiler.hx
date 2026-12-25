@@ -184,6 +184,7 @@ class RustCompiler {
 
 		// Populate sibling `use crate::...::*;` imports and print each module file.
 		sanitizeTransitiveDerives(tastProg.files);
+		RustPrinterDecl.computePartialEqTypes(tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
 		while (fi < tastProg.files.length) {
@@ -323,6 +324,7 @@ class RustCompiler {
 			libLines.push("        pub fn equals_float_msg(expected: f64, actual: f64, tolerance: f64, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
 			libLines.push("        pub fn ok(cond: bool, msg: String) { assert!(cond, \"{}\", msg); }");
 			libLines.push("        pub fn expect_err<T, E>(res: Result<T, E>) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"expected Err, got Ok\") } }");
+			libLines.push("        pub fn expect_err_msg<T, E>(res: Result<T, E>, msg: String) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"{}\", msg) } }");
 			libLines.push("        pub fn fail(msg: String) { panic!(\"{}\", msg); }");
 			libLines.push("    }");
 			libLines.push("    pub struct Int64;");
@@ -643,6 +645,9 @@ class RustCompiler {
 		if (defined == null || defined.length == 0) {
 			defined = ctx.definedValue("rust-package-name");
 		}
+		if (defined == null || defined.length == 0) {
+			defined = ctx.definedValue("package-name");
+		}
 		if (defined != null && defined.length > 0) {
 			return RustImports.toSnakeCase(StringTools.replace(defined, "-", "_"));
 		}
@@ -667,6 +672,10 @@ class RustCompiler {
 		if (defined != null && defined.length > 0) {
 			return defined;
 		}
+		defined = ctx.definedValue("package-name");
+		if (defined != null && defined.length > 0) {
+			return defined;
+		}
 		return resolveCrateName(ctx);
 	}
 
@@ -681,17 +690,21 @@ class RustCompiler {
 			"[package]",
 			'name = "' + packageName + '"',
 			'version = "0.1.0"',
-			'edition = "2021"',
-			"",
-			"[features]",
-			isF32 ? 'default = ["f32"]' : "default = []",
-			"f32 = []",
-			"",
-			"[lib]",
-			'name = "' + crateName + '"',
-			'path = "src/lib.rs"',
-			""
+			'edition = "2021"'
 		];
+		var license = ctx.definedValue("package-license");
+		if (license != null && license.length > 0) {
+			lines.push('license = "' + license + '"');
+		}
+		lines.push("");
+		lines.push("[features]");
+		lines.push(isF32 ? 'default = ["f32"]' : "default = []");
+		lines.push("f32 = []");
+		lines.push("");
+		lines.push("[lib]");
+		lines.push('name = "' + crateName + '"');
+		lines.push('path = "src/lib.rs"');
+		lines.push("");
 		if (hasBin) {
 			lines.push("[[bin]]");
 			lines.push('name = "' + packageName + '"');

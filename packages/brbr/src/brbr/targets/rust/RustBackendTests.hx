@@ -895,5 +895,13 @@ class RustBackendTests {
 		assert(cargo != null && contains(cargo, 'name = "demo_app"'), "Cargo.toml has demo_app package name");
 		assert(cargo != null && contains(cargo, "[[bin]]"), "Cargo.toml declares [[bin]]");
 		assert(!sink.contains("__extern__.rs"), "does not emit __extern__.rs");
+
+		var pkgSink = emitCrate(
+			[mkMod("demo.Lib", [IDClass(mkClass(951, ["demo"], "Lib", [], []))])],
+			[{key: "package-name", value: "custom_pkg"}, {key: "package-license", value: "Apache-2.0"}]
+		);
+		var pkgCargo = pkgSink.get("Cargo.toml");
+		assert(pkgCargo != null && contains(pkgCargo, 'name = "custom_pkg"'), "Cargo.toml honors -D package-name");
+		assert(pkgCargo != null && contains(pkgCargo, 'license = "Apache-2.0"'), "Cargo.toml honors -D package-license");
 	}
 }

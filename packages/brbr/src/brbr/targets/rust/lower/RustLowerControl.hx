@@ -423,48 +423,59 @@ class RustLowerControl {
 				}
 				i++;
 			}
-			// If no EEnumParameter was present, resolve variant name by constructor index.
+			// If no EEnumParameter was present, resolve variant name(s) by constructor index.
+			var mkValExpr = function():TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+				return if (remaining.length == 0) {
+					CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
+				} else if (remaining.length == 1 && derefStmts.length == 0) {
+					branchToExpr(remaining[0], cb);
+				} else {
+					var prefix = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+					for (ds in derefStmts) {
+						prefix.push(ds);
+					}
+					for (j in 0...(remaining.length - 1)) {
+						prefix.push(lowerStmt(remaining[j], cb));
+					}
+					var tail = branchToExpr(remaining[remaining.length - 1], cb);
+					CoreAst.mkExpr(EBlockExpr(prefix, tail), resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType(), c.body.span);
+				};
+			};
 			if (ctorName.length == 0) {
 				var enumFullFromSubj = switch (enumSubject.ty) {
 					case TEnum(fn, _): fn;
 					case _: "";
 				};
-				var ctorIdx = extractEnumIndexValue(c.values);
-				if (enumFullFromSubj.length > 0 && ctorIdx != null && cb.resolveEnumCtorByIndex != null) {
+				var ctorIndices = extractEnumIndexValues(c.values);
+				if (enumFullFromSubj.length == 0 || ctorIndices == null || cb.resolveEnumCtorByIndex == null) {
+					return null;
+				}
+				var shortEnum = RustLowerType.shortNameOf(enumFullFromSubj);
+				for (ctorIdx in ctorIndices) {
 					var info = cb.resolveEnumCtorByIndex(enumFullFromSubj, ctorIdx);
-					if (info != null) {
-						enumName = RustLowerType.shortNameOf(enumFullFromSubj);
-						ctorName = info.name;
-						if (info.hasFields) {
-							fields.push({name: "..", bind: ".."});
-						}
+					if (info == null) {
+						return null;
 					}
+					var armFields:Array<{name:String, bind:String}> = [];
+					if (info.hasFields) {
+						armFields.push({name: "..", bind: ".."});
+					}
+					arms.push({
+						enumName: shortEnum,
+						variantName: info.name,
+						fields: armFields,
+						isWildcard: false,
+						value: mkValExpr()
+					});
 				}
-				if (ctorName.length == 0) {
-					continue;
-				}
+				continue;
 			}
-			var valExpr = if (remaining.length == 0) {
-				CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), c.body.span);
-			} else if (remaining.length == 1 && derefStmts.length == 0) {
-				branchToExpr(remaining[0], cb);
-			} else {
-				var prefix = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
-				for (ds in derefStmts) {
-					prefix.push(ds);
-				}
-				for (j in 0...(remaining.length - 1)) {
-					prefix.push(lowerStmt(remaining[j], cb));
-				}
-				var tail = branchToExpr(remaining[remaining.length - 1], cb);
-				CoreAst.mkExpr(EBlockExpr(prefix, tail), resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType(), c.body.span);
-			};
 			arms.push({
 				enumName: enumName,
 				variantName: ctorName,
 				fields: fields,
 				isWildcard: false,
-				value: valExpr
+				value: mkValExpr()
 			});
 		}
 		if (arms.length == 0) {
@@ -597,11 +608,22 @@ class RustLowerControl {
 		};
 	}
 
-	static function extractEnumIndexValue(values:Array<IrExpr>):Null<Int> {
-		if (values.length != 1) {
+	static function extractEnumIndexValues(values:Array<IrExpr>):Null<Array<Int>> {
+		if (values.length == 0) {
 			return null;
 		}
-		var v = values[0];
+		var out = new Array<Int>();
+		for (v in values) {
+			var idx = extractSingleEnumIndexValue(v);
+			if (idx == null) {
+				return null;
+			}
+			out.push(idx);
+		}
+		return out;
+	}
+
+	static function extractSingleEnumIndexValue(v:IrExpr):Null<Int> {
 		return switch (v.kind) {
 			case EConst(ICInt(n)): n;
 			case EEnumIndex(inner):
@@ -610,7 +632,7 @@ class RustLowerControl {
 					case _: null;
 				}
 			case EMeta(_, inner):
-				extractEnumIndexValue([inner]);
+				extractSingleEnumIndexValue(inner);
 			case _: null;
 		};
 	}

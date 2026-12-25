@@ -22,6 +22,7 @@ import brbr.targets.rust.passes.RustCallNormalizePass;
 import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustMutInferPass;
+import brbr.targets.rust.passes.RustNullableParamPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
 /**
@@ -69,7 +70,12 @@ class RustAstPipeline {
 		p = RustMutInferPass.run(p);
 		p = RustBorrowRewritePass.run(p);
 		p = RustMutInferPass.run(p);
+		p = RustNullableParamPass.run(p);
 		p = RustCallNormalizePass.run(p);
+		p = RustBorrowRewritePass.syncMutRefCallArgs(p);
+		RustMutInferPass.localsOnly = true;
+		p = RustMutInferPass.run(p);
+		RustMutInferPass.localsOnly = false;
 		p = RustCloneElidePass.run(p);
 		p = RustAutoClonePass.run(p);
 		p = RustVecOptPass.run(p);
@@ -406,6 +412,12 @@ class RustAstPipeline {
 		var isOrdTypeFn:IrType->Bool = function(ty:IrType):Bool {
 			return isOrdIrType(ty, view, []);
 		};
+		var isHashWithFloatBitsFn:IrType->Bool = function(ty:IrType):Bool {
+			return isHashWithFloatBitsIrType(ty, view, []);
+		};
+		var resolveHashFieldTyFn:IrType->TType<RustTyExt> = function(ty:IrType):TType<RustTyExt> {
+			return resolveHashFieldIrType(ty, lowerTypeFn);
+		};
 		return {
 			lowerType: lowerTypeFn,
 			lowerExpr: lowerExprFn,
@@ -417,7 +429,9 @@ class RustAstPipeline {
 			isMutatingTraitMethod: function(ifaceFull:String, methodName:String):Bool {
 				return mutatingTraitMethods.indexOf(ifaceFull + "::" + methodName) >= 0;
 			},
-			isOrdType: isOrdTypeFn
+			isOrdType: isOrdTypeFn,
+			isHashWithFloatBits: isHashWithFloatBitsFn,
+			resolveHashFieldTy: resolveHashFieldTyFn
 		};
 	}
 
@@ -568,6 +582,86 @@ class RustAstPipeline {
 					}
 				}
 			case _: false;
+		};
+	}
+
+	static function isHashWithFloatBitsIrType(ty:IrType, view:IrView, visiting:Array<String>):Bool {
+		return switch (ty) {
+			case TInt(_) | TFloat(_) | TBool | TString: true;
+			case TNull(inner): isHashWithFloatBitsIrType(inner, view, visiting);
+			case TAbstract(_, _, underlying): isHashWithFloatBitsIrType(underlying, view, visiting);
+			case TTypedef(_, _, _, target): isHashWithFloatBitsIrType(target, view, visiting);
+			case TClass(fullName, params):
+				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
+					isHashWithFloatBitsIrType(params[0], view, visiting);
+				} else if ((fullName == "std.SortedMap" || fullName == "SortedMap" || fullName == "runtime.SortedMapTable" || fullName == "org.tiqian.runtime.SortedMapTable" || fullName == "SortedMapTable") && params.length == 2) {
+					isOrdIrType(params[0], view, visiting) && (isOrdIrType(params[1], view, visiting) || switch (params[1]) {
+						case TClass(vName, vParams) if ((vName == "std.SortedSet" || vName == "SortedSet" || vName == "runtime.SortedSetTable" || vName == "org.tiqian.runtime.SortedSetTable" || vName == "SortedSetTable") && vParams.length == 1):
+							isOrdIrType(vParams[0], view, visiting);
+						case _: false;
+					});
+				} else if ((fullName == "std.SortedSet" || fullName == "SortedSet" || fullName == "runtime.SortedSetTable" || fullName == "org.tiqian.runtime.SortedSetTable" || fullName == "SortedSetTable") && params.length == 1) {
+					isOrdIrType(params[0], view, visiting);
+				} else if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
+					false;
+				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString") {
+					true;
+				} else {
+					var cls = view.getClass(fullName);
+					if (cls == null || cls.typeParams.length > 0 || (cls.metaFlags & bir.IrTypes.DeclMetaFlags.INTERFACE) != 0 || (cls.metaFlags & bir.IrTypes.DeclMetaFlags.EXTERN) != 0 || cls.superClass != null) {
+						false;
+					} else {
+						var nextVisiting = visiting.copy();
+						nextVisiting.push(fullName);
+						var allHash = cls.fields.length > 0;
+						var hasVar = false;
+						for (f in cls.fields) {
+							if (!f.isExtern) {
+								switch (f.kind) {
+									case IFKVar(_, _):
+										hasVar = true;
+										if (!isHashWithFloatBitsIrType(f.ty, view, nextVisiting)) {
+											allHash = false;
+											break;
+										}
+									case IFKMethod(_):
+								}
+							}
+						}
+						hasVar && allHash;
+					}
+				}
+			case TEnum(fullName, params):
+				if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
+					false;
+				} else {
+					var en = view.getEnum(fullName);
+					if (en == null || en.ctors.length == 0 || en.typeParams.length > 0) {
+						false;
+					} else {
+						var plain = true;
+						for (c in en.ctors) {
+							if (c.args.length > 0) {
+								plain = false;
+								break;
+							}
+						}
+						plain;
+					}
+				}
+			case _: false;
+		};
+	}
+
+	static function resolveHashFieldIrType(ty:IrType, lowerTypeFn:IrType->TType<RustTyExt>):TType<RustTyExt> {
+		return switch (ty) {
+			case TFloat(bits): lowerTypeFn(TFloat(bits));
+			case TNull(inner): TTyNullable(resolveHashFieldIrType(inner, lowerTypeFn));
+			case TAbstract(_, _, underlying): resolveHashFieldIrType(underlying, lowerTypeFn);
+			case TTypedef(_, _, _, target): resolveHashFieldIrType(target, lowerTypeFn);
+			case TClass(fullName, params) if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1):
+				TTyArray(resolveHashFieldIrType(params[0], lowerTypeFn), fullName != "Array" && fullName != "std.Array");
+			case _: lowerTypeFn(ty);
 		};
 	}
 

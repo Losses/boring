@@ -20,6 +20,7 @@ private typedef RewriteStmtEntry = {
 
 private enum RewriteStmtKind {
 	RSKLocal(name:String, ty:Null<TType<RustTyExt>>, mutability:TMutability, init:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, span:bir.IrAst.IrSpan);
+	RSKLetElse(pattern:TPattern<RustStmtExt, RustExprExt, RustTyExt>, init:TExpr<RustStmtExt, RustExprExt, RustTyExt>, elseBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, cells:Array<BindingCell>);
 	RSKOther;
 }
 
@@ -34,6 +35,7 @@ private enum RewriteStmtKind {
  */
 class RustMutInferPass {
 	static var mutSelfMethods:Map<String, Bool> = new Map();
+	public static var localsOnly:Bool = false;
 
 	public static function run(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
@@ -50,9 +52,11 @@ class RustMutInferPass {
 		}
 		var definedTraits = new Map<String, Bool>();
 		var traitMethodMut = new Map<String, Bool>();
-		for (f in files) {
-			for (d in f.decls) {
-				collectTraitInfo(d, definedTraits, traitMethodMut);
+		if (!localsOnly) {
+			for (f in files) {
+				for (d in f.decls) {
+					collectTraitInfo(d, definedTraits, traitMethodMut);
+				}
 			}
 		}
 		if (Lambda.count(definedTraits) > 0) {
@@ -345,7 +349,7 @@ class RustMutInferPass {
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
 				| "write_bytes" | "u8" | "u16" | "u32" | "f64" | "str"
 				| "tag" | "bool" | "emit_bits" | "bytes_str_list" | "raw"
-				| "intern":
+				| "intern" | "unshift":
 				true;
 			case _:
 				false;
@@ -382,7 +386,7 @@ class RustMutInferPass {
 				for (m in sdecl.methods) {
 					methods.push(rewriteFunc(m));
 				}
-				propagateMutSelfMethods(methods);
+				if (!localsOnly) propagateMutSelfMethods(methods);
 				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (sm in sdecl.staticMethods) {
 					staticMethods.push(rewriteFunc(sm));
@@ -476,6 +480,8 @@ class RustMutInferPass {
 				RDStaticLazyLock(name, ty, rewriteExpr(init, scope), mode, harnessTestThreads);
 			case RDModDecl(name, isPublic):
 				RDModDecl(name, isPublic);
+			case RDManualEqHash(typeName, typeParams, fields):
+				RDManualEqHash(typeName, typeParams, fields);
 		};
 	}
 
@@ -649,7 +655,7 @@ class RustMutInferPass {
 				name: p.name,
 				label: p.label,
 				ty: p.ty,
-				isMutable: paramCells[i].mutated,
+				isMutable: localsOnly ? p.isMutable : paramCells[i].mutated,
 				isOptional: p.isOptional,
 				isInout: p.isInout,
 				defaultExpr: p.defaultExpr,
@@ -689,6 +695,16 @@ class RustMutInferPass {
 						stmt: stmt,
 						cell: cell
 					});
+				case SExt(RSLetElse(pattern, init, elseBody)):
+					var rInit = rewriteExpr(init, scope);
+					var rElse = rewriteStmtList(elseBody, scope);
+					var patCells:Array<BindingCell> = [];
+					collectPatternBindings(pattern, frame, patCells);
+					entries.push({
+						kind: RSKLetElse(pattern, rInit, rElse, patCells),
+						stmt: stmt,
+						cell: null
+					});
 				case _:
 					entries.push({
 						kind: RSKOther,
@@ -697,7 +713,6 @@ class RustMutInferPass {
 					});
 			}
 		}
-		popFrame(scope);
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (entry in entries) {
 			switch (entry.kind) {
@@ -709,10 +724,15 @@ class RustMutInferPass {
 						case TMLet | TMVar: (cell != null && cell.mutated) ? TMVar : TMLet;
 					};
 					out.push(SLocal(name, ty, newMut, init, span));
+				case RSKLetElse(pattern, init, elseBody, cells):
+					var cursor = {idx: 0};
+					var rPat = applyPatternBindings(pattern, cells, cursor, scope);
+					out.push(SExt(RSLetElse(rPat, init, elseBody)));
 				case RSKOther:
 					out.push(entry.stmt);
 			}
 		}
+		popFrame(scope);
 		return out;
 	}
 
@@ -1001,6 +1021,16 @@ class RustMutInferPass {
 								stmt: s,
 								cell: cell
 							});
+						case SExt(RSLetElse(pattern, init, elseBody)):
+							var rInit = rewriteExpr(init, scope);
+							var rElse = rewriteStmtList(elseBody, scope);
+							var patCells:Array<BindingCell> = [];
+							collectPatternBindings(pattern, frame, patCells);
+							rEntries.push({
+								kind: RSKLetElse(pattern, rInit, rElse, patCells),
+								stmt: s,
+								cell: null
+							});
 						case _:
 							rEntries.push({
 								kind: RSKOther,
@@ -1010,7 +1040,6 @@ class RustMutInferPass {
 					}
 				}
 				var rTail = tail == null ? null : rewriteExpr(tail, scope);
-				popFrame(scope);
 				var rStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (entry in rEntries) {
 					switch (entry.kind) {
@@ -1022,10 +1051,15 @@ class RustMutInferPass {
 								case TMLet | TMVar: (cell != null && cell.mutated) ? TMVar : TMLet;
 							};
 							rStmts.push(SLocal(name, ty, newMut, init, span));
+						case RSKLetElse(pattern, init, elseBody, cells):
+							var cursor = {idx: 0};
+							var rPat = applyPatternBindings(pattern, cells, cursor, scope);
+							rStmts.push(SExt(RSLetElse(rPat, init, elseBody)));
 						case RSKOther:
 							rStmts.push(entry.stmt);
 					}
 				}
+				popFrame(scope);
 				EBlockExpr(rStmts, rTail);
 			case EExt(ext):
 				EExt(rewriteExprExt(ext, scope));

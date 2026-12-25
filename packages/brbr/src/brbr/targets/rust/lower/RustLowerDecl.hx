@@ -43,7 +43,9 @@ typedef RustLowerDeclCtx = {
 	staticMode:Null<RustStaticMode>,
 	getInterfaceMethodNames:Null<String->Array<String>>,
 	?isMutatingTraitMethod:Null<String->String->Bool>,
-	?isOrdType:Null<IrType->Bool>
+	?isOrdType:Null<IrType->Bool>,
+	?isHashWithFloatBits:Null<IrType->Bool>,
+	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>
 }
 
 /**
@@ -266,8 +268,8 @@ class RustLowerDecl {
 			}
 		}
 
-		var allFieldsOrd = fields.length > 0 && ctx.isOrdType != null;
-		if (allFieldsOrd) {
+		var allFieldsOrd = fields.length == 0 || (fields.length > 0 && ctx.isOrdType != null);
+		if (allFieldsOrd && fields.length > 0) {
 			var oi = 0;
 			while (oi < cls.fields.length) {
 				var of = cls.fields[oi];
@@ -284,6 +286,24 @@ class RustLowerDecl {
 			}
 		}
 
+		var allFieldsHashWithFloatBits = !allFieldsOrd && fields.length > 0 && ctx.isHashWithFloatBits != null;
+		if (allFieldsHashWithFloatBits) {
+			var hi = 0;
+			while (hi < cls.fields.length) {
+				var hf = cls.fields[hi];
+				if (!hf.isExtern) {
+					switch (hf.kind) {
+						case IFKVar(_, _):
+							if (!ctx.isHashWithFloatBits(hf.ty)) {
+								allFieldsHashWithFloatBits = false;
+							}
+						case IFKMethod(_):
+					}
+				}
+				hi = hi + 1;
+			}
+		}
+
 		var allFieldsDebug = true;
 		for (f in fields) {
 			if (containsDynType(f.ty)) {
@@ -292,7 +312,7 @@ class RustLowerDecl {
 			}
 		}
 		var derives:Array<String> = allFieldsDebug ? ["Clone", "Debug"] : ["Clone"];
-		if (isValueType || isDataClass || allFieldsOrd) {
+		if (isValueType || isDataClass || allFieldsOrd || allFieldsHashWithFloatBits) {
 			derives.push("PartialEq");
 		}
 		if (allFieldsOrd) {
@@ -302,6 +322,20 @@ class RustLowerDecl {
 			derives.push("Hash");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
+		if (allFieldsHashWithFloatBits) {
+			var hashFields:Array<{name:String, ty:TType<RustTyExt>}> = [];
+			for (cf in cls.fields) {
+				if (!cf.isExtern) {
+					switch (cf.kind) {
+						case IFKVar(_, _):
+							var hTy = ctx.resolveHashFieldTy != null ? ctx.resolveHashFieldTy(cf.ty) : ctx.lowerType(cf.ty);
+							hashFields.push({name: RustImports.toSnakeCase(cf.name), ty: hTy});
+						case IFKMethod(_):
+					}
+				}
+			}
+			out.push(DExt(RDManualEqHash(cls.name, typeParams, hashFields)));
+		}
 
 		// Emit impl Trait for Struct blocks for implemented interfaces.
 		var ti = 0;
@@ -1010,6 +1044,27 @@ class RustLowerDecl {
 								wasHoisted = true;
 							}
 						case _:
+					}
+				case EIf(cond, thenB, elseB) if (elseB != null):
+					var extractThisAssign = function(b:IrExpr):Null<{name:String, expr:IrExpr}> {
+						var inner = switch (b.kind) {
+							case EBlock([s]): s;
+							case _: b;
+						};
+						return switch (inner.kind) {
+							case EBinOp(BOAssign, lhs, rhs):
+								switch (lhs.kind) {
+									case EField(t, fn, false) if (isThisExpr(t)): {name: fn, expr: rhs};
+									case _: null;
+								}
+							case _: null;
+						};
+					};
+					var ta = extractThisAssign(thenB);
+					var ea = extractThisAssign(elseB);
+					if (ta != null && ea != null && ta.name == ea.name) {
+						hoisted.push({name: ta.name, expr: {kind: EIf(cond, ta.expr, ea.expr), ty: ta.expr.ty, span: s.span, useMode: s.useMode, floatRole: s.floatRole}});
+						wasHoisted = true;
 					}
 				case EMeta(_, inner):
 					partitionCtorBody(inner, hoisted, extras);

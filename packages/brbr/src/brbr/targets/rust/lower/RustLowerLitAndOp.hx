@@ -85,7 +85,12 @@ class RustLowerLitAndOp {
 		var lowered = lowerExpr(operand);
 		return switch (op) {
 			case UONeg:
-				CoreAst.mkExpr(EUnary(TUNeg, lowered), rTy, span);
+				switch (lowered.kind) {
+					case ELit(TLInt("-2147483648", 32, true)):
+						lowered;
+					case _:
+						CoreAst.mkExpr(EUnary(TUNeg, lowered), rTy, span);
+				}
 			case UONot:
 				CoreAst.mkExpr(EUnary(TUNot, lowered), rTy, span);
 			case UONegBits:
@@ -186,14 +191,27 @@ class RustLowerLitAndOp {
 			};
 		}
 		if (!isNullableIrType(targetTy) && isNullableIrType(expr.ty)) {
+			var isAlreadyNonNull = switch (lowered.kind) {
+				case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _))
+					| EExt(REPathCall(["crate", "runtime", "u_string", "UString", "at"], _))
+					| ECall(TCTStaticMethod("UString", "at"), _): true;
+				case _: false;
+			};
+			if (isAlreadyNonNull) {
+				return lowered;
+			}
 			var innerIr = unwrapNullableIrType(expr.ty);
 			var valIdent:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(EIdent("v"), rTarget, span);
 			var someVal:TExpr<RustStmtExt, RustExprExt, RustTyExt> = (innerIr != null && !sameIrType(innerIr, targetTy))
 				? CoreAst.mkExpr(ECast(valIdent, rTarget, TCNumeric), rTarget, span)
 				: valIdent;
 			var unreachableExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(ECall(TCTFreeFunc("unreachable!", null), []), rTarget, span);
+			var clonedSubj = switch (lowered.kind) {
+				case EExt(REClone(_)): lowered;
+				case _: CoreAst.mkExpr(EExt(REClone(lowered)), lowered.ty, span);
+			};
 			return CoreAst.mkExpr(
-				EExt(REMatchArm(lowered, [
+				EExt(REMatchArm(clonedSubj, [
 					{pat: PEnum("", "Some", [PBind("v", false)]), guard: null, value: someVal},
 					{pat: PEnum("", "None", []), guard: null, value: unreachableExpr}
 				])),
@@ -212,7 +230,12 @@ class RustLowerLitAndOp {
 			case CKDowncast:
 				CoreAst.mkExpr(ECast(lowered, rTarget, TCDowncast), rTarget, span);
 			case CKArrayBoundary:
-				CoreAst.mkExpr(ECast(lowered, rTarget, TCSafeCast), rTarget, span);
+				switch (rTarget) {
+					case TTyArray(_, true):
+						CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [lowered])), rTarget, span);
+					case _:
+						CoreAst.mkExpr(ECast(lowered, rTarget, TCSafeCast), rTarget, span);
+				}
 		};
 	}
 

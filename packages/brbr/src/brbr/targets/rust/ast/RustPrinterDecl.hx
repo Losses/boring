@@ -7,9 +7,110 @@ import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterDecl {
 	static var emptyStructs:Map<String, Bool> = new Map();
+	static var partialEqTypes:Map<String, Bool> = new Map();
+	static var partialEqTypesInitialized:Bool = false;
+
+	public static function resetPartialEqTypes():Void {
+		partialEqTypes = new Map();
+		partialEqTypesInitialized = false;
+	}
+
+	public static function isPartialEqType(name:String):Bool {
+		return partialEqTypes.exists(name);
+	}
+
+	static function isFieldTypePartialEq(ty:TType<RustTyExt>, eqSet:Map<String, Bool>):Bool {
+		return switch (ty) {
+			case TTyScalar(_): true;
+			case TTyFloat(_, _): true;
+			case TTyExt(RTRcRefCell(_)): true;
+			case TTyNullable(inner): isFieldTypePartialEq(inner, eqSet);
+			case TTyNamed(_, tn, args):
+				args.length == 0 && eqSet.exists(tn);
+			case TTyArray(_, _): false;
+			case _: false;
+		};
+	}
+
+	static function collectFallbackStructDecl(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		eqSet:Map<String, Bool>,
+		candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>
+	):Void {
+		switch (d) {
+			case DExt(RDAttr(RADerive(derives), DClass(sdecl))):
+				if (derives.indexOf("PartialEq") >= 0) {
+					eqSet.set(sdecl.name, true);
+				} else if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
+					candidates.push(sdecl);
+				}
+			case DExt(RDAttr(RADerive(derives), DEnum(edecl))):
+				if (derives.indexOf("PartialEq") >= 0) {
+					eqSet.set(edecl.name, true);
+				}
+			case _:
+		}
+	}
+
+	public static function computePartialEqTypes(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Void {
+		var eqSet = new Map<String, Bool>();
+		var candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				collectFallbackStructDecl(d, eqSet, candidates);
+			}
+		}
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (sdecl in candidates) {
+				if (eqSet.exists(sdecl.name)) continue;
+				var allOk = true;
+				for (fld in sdecl.fields) {
+					if (!isFieldTypePartialEq(fld.ty, eqSet)) {
+						allOk = false;
+						break;
+					}
+				}
+				if (allOk) {
+					eqSet.set(sdecl.name, true);
+					changed = true;
+				}
+			}
+		}
+		partialEqTypes = eqSet;
+		partialEqTypesInitialized = true;
+	}
+
+	static function collectBoxedSelfFields(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (d) {
+			case DClass(sdecl):
+				for (f in sdecl.fields) {
+					switch (f.ty) {
+						case TTyNullable(TTyNamed(_, fName, [])) if (fName == sdecl.name):
+							RustPrinterExpr.boxedSelfFields.push(sdecl.name + "." + f.name);
+						case _:
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				collectBoxedSelfFields(inner);
+			case _:
+		}
+	}
 
 	public static function printFile(file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):String {
 		emptyStructs = new Map();
+		if (!partialEqTypesInitialized) {
+			computePartialEqTypes([file]);
+			partialEqTypesInitialized = false;
+		}
+		RustPrinterExpr.boxedSelfFields = [];
+		RustPrinterExpr.currentStructName = "";
+		for (d in file.decls) {
+			collectBoxedSelfFields(d);
+		}
 		var w = new SourceWriter("    ");
 		for (comment in file.headerComments) {
 			w.writeln("// " + comment);
@@ -79,7 +180,136 @@ class RustPrinterDecl {
 	public static function printFunc(w:SourceWriter, fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>, isTraitMethod:Bool):Void {
 		var visStr = isTraitMethod ? "" : printVisibility(fn.visibility);
 		var asyncStr = fn.isAsync ? "async " : "";
-		var tpStr = RustPrinterType.printTypeParams(fn.typeParams);
+		var effectiveTypeParams = fn.typeParams;
+		if (fn.typeParams.length > 0 && fn.body != null) {
+			var tpNeedsDisplay = new Map<String, Bool>();
+			var tpNeedsClone = new Map<String, Bool>();
+			var paramElemTp = new Map<String, String>();
+			var paramDirectTp = new Map<String, String>();
+			var tpNames = new Map<String, Bool>();
+			for (tp in fn.typeParams) tpNames.set(tp.name, true);
+			for (p in fn.params) {
+				var inner = switch (p.ty) {
+					case TTyExt(RTRef(_, _, t)): t;
+					case t: t;
+				};
+				switch (inner) {
+					case TTyParam(n) if (tpNames.exists(n)):
+						paramDirectTp.set(p.name, n);
+					case TTyNamed(_, n, _) if (tpNames.exists(n)):
+						paramDirectTp.set(p.name, n);
+					case TTyArray(TTyParam(n), _) if (tpNames.exists(n)):
+						paramElemTp.set(p.name, n);
+					case TTyArray(TTyNamed(_, n, _), _) if (tpNames.exists(n)):
+						paramElemTp.set(p.name, n);
+					case _:
+				}
+			}
+			var scanExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>->Void = null;
+			var scanStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>->Void = null;
+			scanExpr = function(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+				if (e == null) return;
+				switch (e.kind) {
+					case ECall(TCTMethod(recv, "to_string"), []):
+						switch (recv.kind) {
+							case EIdent(n) if (paramDirectTp.exists(n)):
+								tpNeedsDisplay.set(paramDirectTp.get(n), true);
+							case EIndex(arr, _):
+								switch (arr.kind) {
+									case EIdent(n) if (paramElemTp.exists(n)):
+										tpNeedsDisplay.set(paramElemTp.get(n), true);
+									case _:
+								}
+							case _:
+						}
+					case ECall(tgt, args):
+						switch (tgt) {
+							case TCTMethod(r, _): scanExpr(r);
+							case TCTClosure(c): scanExpr(c);
+							case _:
+						}
+						for (a in args) scanExpr(a);
+					case EBinary(_, l, r): scanExpr(l); scanExpr(r);
+					case EUnary(_, x): scanExpr(x);
+					case ECond(c, t, f): scanExpr(c); scanExpr(t); scanExpr(f);
+					case EIndex(r, i):
+						switch (r.kind) {
+							case EIdent(n) if (paramElemTp.exists(n)):
+								tpNeedsClone.set(paramElemTp.get(n), true);
+							case _:
+						}
+						scanExpr(r);
+						scanExpr(i);
+					case EField(r, _): scanExpr(r);
+					case ECast(x, _, _): scanExpr(x);
+					case EArrayLit(es) | ETupleLit(es): for (x in es) scanExpr(x);
+					case EBlockExpr(ss, tl): scanStmts(ss); scanExpr(tl);
+					case EExt(REClone(x) | RERef(_, x) | REDeref(x) | REBoxNew(x) | RERcRefCellNew(x) | RETryOp(x)): scanExpr(x);
+					case EExt(REFormatMacro(_, args) | REVecMacro(args) | REPathCall(_, args)): for (x in args) scanExpr(x);
+					case EExt(REIfExpr(c, t, f)): scanExpr(c); scanExpr(t); scanExpr(f);
+					case _:
+				}
+			};
+			scanStmts = function(ss:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+				for (st in ss) {
+					switch (st) {
+						case SExpr(e, _): scanExpr(e);
+						case SReturn(e, _): scanExpr(e);
+						case SLocal(_, _, _, init, _): scanExpr(init);
+						case SAssign(t, _, v, _): scanExpr(t); scanExpr(v);
+						case SIf(c, tb, eb, _): scanExpr(c); scanStmts(tb); if (eb != null) scanStmts(eb);
+						case SForRange(_, st1, en, _, b, _): scanExpr(st1); scanExpr(en); scanStmts(b);
+						case SForIter(_, it, b, _): scanExpr(it); scanStmts(b);
+						case SWhile(c, b, _) | SDoWhile(b, c, _): scanExpr(c); scanStmts(b);
+						case SBlock(b, _): scanStmts(b);
+						case _:
+					}
+				}
+			};
+			scanStmts(fn.body);
+			var anyAdded = false;
+			for (k in tpNeedsDisplay.keys()) anyAdded = true;
+			for (k in tpNeedsClone.keys()) anyAdded = true;
+			if (anyAdded) {
+				effectiveTypeParams = [];
+				for (tp in fn.typeParams) {
+					var nb = tp.bounds.copy();
+					var changed = false;
+					if (tpNeedsDisplay.exists(tp.name)) {
+						var hasDisp = false;
+						for (b in nb) {
+							switch (b) {
+								case TTyNamed(_, bn, _) if (bn == "Display" || bn == "std::fmt::Display"): hasDisp = true;
+								case _:
+							}
+						}
+						if (!hasDisp) {
+							nb.push(TTyNamed("", "std::fmt::Display", []));
+							changed = true;
+						}
+					}
+					if (tpNeedsClone.exists(tp.name)) {
+						var hasClone = false;
+						for (b in nb) {
+							switch (b) {
+								case TTyNamed(_, bn, _) if (bn == "Clone" || bn == "std::clone::Clone"): hasClone = true;
+								case _:
+							}
+						}
+						if (!hasClone) {
+							nb.push(TTyNamed("", "Clone", []));
+							changed = true;
+						}
+					}
+					if (changed) {
+						effectiveTypeParams.push({name: tp.name, bounds: nb});
+					} else {
+						effectiveTypeParams.push(tp);
+					}
+				}
+			}
+		}
+		var tpStr = RustPrinterType.printTypeParams(effectiveTypeParams);
 		var paramParts:Array<String> = [];
 		for (p in fn.params) {
 			var isSelfReceiver = !fn.isStatic && p.name == "self" && switch (p.ty) {
@@ -191,7 +421,10 @@ class RustPrinterDecl {
 		}
 		if (methods.length > 0 || sdecl.statics.length > 0) {
 			w.newline();
+			var prevStruct = RustPrinterExpr.currentStructName;
+			RustPrinterExpr.currentStructName = sdecl.name;
 			printImplBlock(w, sdecl.name, sdecl.typeParams, methods, sdecl.statics);
+			RustPrinterExpr.currentStructName = prevStruct;
 		}
 		var hasToString = false;
 		for (m in sdecl.methods) {
@@ -218,6 +451,18 @@ class RustPrinterDecl {
 			w.dedent();
 			w.writeln("}");
 		}
+	}
+
+	static function structHasToString(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		for (m in sdecl.methods) {
+			if (m.name == "to_string" && m.params.length == 0) {
+				switch (m.retType) {
+					case TTyScalar(TSString): return true;
+					case _:
+				}
+			}
+		}
+		return false;
 	}
 
 	static function isStdTrait(name:String):Bool {
@@ -314,6 +559,19 @@ class RustPrinterDecl {
 				w.writeln("pub fn __all_enums() -> Vec<Self> {");
 				w.indent();
 				w.writeln("vec![" + listParts.join(", ") + "]");
+				w.dedent();
+				w.writeln("}");
+				w.newline();
+				w.writeln("pub fn __create_enum(name: String) -> Self {");
+				w.indent();
+				w.writeln("match name.as_str() {");
+				w.indent();
+				for (v in edecl.variants) {
+					w.writeln("\"" + v.name + "\" => " + edecl.name + "::" + v.name + ",");
+				}
+				w.writeln("_ => panic!(\"unknown enum constructor: {}\", name),");
+				w.dedent();
+				w.writeln("}");
 				w.dedent();
 				w.writeln("}");
 			}
@@ -460,6 +718,61 @@ class RustPrinterDecl {
 			case RDAttr(attr, inner):
 				w.writeln(RustPrinterType.printAttr(attr));
 				printDecl(w, inner);
+				switch (attr) {
+					case RADerive(derives):
+						switch (inner) {
+							case DClass(sdecl) if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && sdecl.interfaces.length == 0 && !structHasToString(sdecl)):
+								w.newline();
+								w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+								w.indent();
+								w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+								w.indent();
+								w.writeln("write!(f, \"{:?}\", self)");
+								w.dedent();
+								w.writeln("}");
+								w.dedent();
+								w.writeln("}");
+							case DClass(sdecl) if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0):
+								w.newline();
+								w.writeln("impl std::fmt::Debug for " + sdecl.name + " {");
+								w.indent();
+								w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+								w.indent();
+								w.writeln("write!(f, \"" + sdecl.name + " {{ .. }}\")");
+								w.dedent();
+								w.writeln("}");
+								w.dedent();
+								w.writeln("}");
+								if (derives.indexOf("PartialEq") < 0 && partialEqTypes.exists(sdecl.name)) {
+									var eqParts:Array<String> = [];
+									for (f in sdecl.fields) {
+										var fnName = RustImports.escapeFieldName(f.name);
+										switch (f.ty) {
+											case TTyExt(RTRcRefCell(_)):
+												eqParts.push("std::rc::Rc::ptr_eq(&self." + fnName + ", &other." + fnName + ")");
+											case TTyNullable(TTyExt(RTRcRefCell(_))):
+												eqParts.push("match (&self." + fnName + ", &other." + fnName + ") { (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), (Option::None, Option::None) => true, _ => false }");
+											case _:
+												eqParts.push("self." + fnName + " == other." + fnName);
+										}
+									}
+									if (eqParts.length > 0) {
+										w.newline();
+										w.writeln("impl PartialEq for " + sdecl.name + " {");
+										w.indent();
+										w.writeln("fn eq(&self, other: &Self) -> bool {");
+										w.indent();
+										w.writeln(eqParts.join(" && "));
+										w.dedent();
+										w.writeln("}");
+										w.dedent();
+										w.writeln("}");
+									}
+								}
+							case _:
+						}
+					case _:
+				}
 			case RDImplBlock(typeName, typeParams, methods, consts):
 				printImplBlock(w, typeName, typeParams, methods, consts);
 			case RDTraitImpl(traitName, typeName, typeParams, methods):
@@ -520,7 +833,77 @@ class RustPrinterDecl {
 			case RDModDecl(name, isPublic):
 				var prefix = isPublic ? "pub " : "";
 				w.writeln(prefix + "mod " + name + ";");
+			case RDManualEqHash(typeName, typeParams, fields):
+				var tpDecl = formatTypeParamNames(typeParams);
+				w.writeln("impl" + tpDecl + " Eq for " + typeName + tpDecl + " {}");
+				w.writeln("impl" + tpDecl + " std::hash::Hash for " + typeName + tpDecl + " {");
+				w.indent();
+				w.writeln("fn hash<H: std::hash::Hasher>(&self, state: &mut H) {");
+				w.indent();
+				for (f in fields) {
+					var fname = RustImports.escapeFieldName(f.name);
+					printHashStmtForExpr(w, "self." + fname, f.ty);
+				}
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
 		}
+	}
+
+	static function printHashStmtForExpr(w:SourceWriter, exprStr:String, ty:TType<RustTyExt>):Void {
+		switch (ty) {
+			case TTyFloat(_, _):
+				w.writeln("(" + exprStr + ").to_bits().hash(state);");
+			case TTyNullable(inner):
+				w.writeln("match &" + exprStr + " {");
+				w.indent();
+				w.writeln("Some(__v) => { 1u8.hash(state);");
+				w.indent();
+				printHashStmtForExpr(w, "__v", inner);
+				w.dedent();
+				w.writeln("}");
+				w.writeln("None => 0u8.hash(state),");
+				w.dedent();
+				w.writeln("}");
+			case TTyArray(inner, _):
+				if (typeHasFloat(inner)) {
+					w.writeln(exprStr + ".len().hash(state);");
+					w.writeln("for __item in " + exprStr + ".iter() {");
+					w.indent();
+					printHashStmtForExpr(w, "__item", inner);
+					w.dedent();
+					w.writeln("}");
+				} else {
+					w.writeln(exprStr + ".hash(state);");
+				}
+			case TTyNamed(_, name, args) if ((name == "Vec" || name == "Arc" || name == "std::sync::Arc" || name == "std::vec::Vec") && args.length == 1 && typeHasFloat(args[0])):
+				w.writeln(exprStr + ".len().hash(state);");
+				w.writeln("for __item in " + exprStr + ".iter() {");
+				w.indent();
+				printHashStmtForExpr(w, "__item", args[0]);
+				w.dedent();
+				w.writeln("}");
+			case TTyExt(RTBox(inner)) | TTyExt(RTRef(_, _, inner)):
+				printHashStmtForExpr(w, "*(" + exprStr + ")", inner);
+			case _:
+				w.writeln(exprStr + ".hash(state);");
+		}
+	}
+
+	static function typeHasFloat(ty:TType<RustTyExt>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyFloat(_, _): true;
+			case TTyNullable(inner): typeHasFloat(inner);
+			case TTyArray(inner, _): typeHasFloat(inner);
+			case TTyNamed(_, _, args):
+				var found = false;
+				for (a in args) if (typeHasFloat(a)) { found = true; break; }
+				found;
+			case TTyExt(RTBox(inner)) | TTyExt(RTRef(_, _, inner)): typeHasFloat(inner);
+			case _: false;
+		};
 	}
 
 	static function formatTypeParamNames(typeParams:Array<TTypeParam<RustTyExt>>):String {
