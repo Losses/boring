@@ -15,6 +15,7 @@ import bir.IrAst.IrExprKind;
 import bir.IrAst.IrField;
 import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrFlowFrameDesc;
+import bir.IrAst.IrFunc;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrTypedefDecl;
@@ -71,6 +72,7 @@ class BirTests {
 		testOptionalVarMetadataRoundTrip();
 		testWu02BeepMetadataRoundTrip();
 		testWu03DataTableChunkingAndDigest();
+		testWu04VerifyRulesAndLifecycle();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1231,6 +1233,453 @@ class BirTests {
 				assertTrue(false, "WU-03 hexToBytes uppercase failed: " + msg);
 		}
 		assertTrue(isErr(IrDataTableUtil.hexToBytes("zz")), "WU-03 hexToBytes rejects invalid hex chars 'zz'");
+	}
+
+	static function assertErrContains<T>(res:BirResult<T, String>, needle:String, label:String):Void {
+		switch (res) {
+			case Ok(_):
+				failed = readFailed() + 1;
+				log("FAIL: " + label + " (expected Err containing '" + needle + "', got Ok)");
+			case Err(msg):
+				if (msg.indexOf(needle) >= 0) {
+					passed = readPassed() + 1;
+				} else {
+					failed = readFailed() + 1;
+					log("FAIL: " + label + " (expected Err containing '" + needle + "', got '" + msg + "')");
+				}
+		}
+	}
+
+	static function makeWu04Enum():IrEnumDecl {
+		return {
+			typeId: 500,
+			fullName: "beep.Shape",
+			pack: ["beep"],
+			name: "Shape",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.CAP_SEALED,
+			typeParams: [],
+			ctors: [
+				{
+					name: "Circle",
+					index: 0,
+					args: [mkVar(1, "radius", TFloat(FRValue), 10, FRValue, UMRead)],
+					ty: TFn([{name: "radius", ty: TFloat(FRValue), isOptional: false}], TEnum("beep.Shape", [])),
+					declOrder: 0,
+					span: sp(10)
+				},
+				{
+					name: "Empty",
+					index: 1,
+					args: [],
+					ty: TEnum("beep.Shape", []),
+					declOrder: 1,
+					span: sp(11)
+				}
+			],
+			declOrder: 0,
+			span: sp(9)
+		};
+	}
+
+	static function makeWu04Class(typeId:Int, fullName:String, name:String, role:ReprRole, metaFlags:Int, fields:Array<IrField>, declOrder:Int, span:IrSpan):IrClassDecl {
+		return {
+			typeId: typeId,
+			fullName: fullName,
+			pack: ["beep"],
+			name: name,
+			meta: [],
+			metaFlags: metaFlags,
+			reprRole: role,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: fields,
+			statics: [],
+			declOrder: declOrder,
+			span: span
+		};
+	}
+
+	static function makeDataField(name:String, ty:IrType, declOrder:Int, line:Int):IrField {
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: true,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: ty,
+			kind: IFKVar(true, false),
+			init: null,
+			declOrder: declOrder,
+			span: sp(line)
+		};
+	}
+
+	static function makeMethodField(name:String, args:Array<IrVar>, body:IrExpr, declOrder:Int, line:Int, deferStack:Null<IrDeferStackDesc>, flowFrame:Null<IrFlowFrameDesc>):IrField {
+		var fnObj:IrFunc = {
+			args: args,
+			retTy: TInt(32),
+			body: body,
+			span: sp(line),
+			resultEscape: REValueResult
+		};
+		if (deferStack != null) {
+			fnObj.deferStack = deferStack;
+		}
+		if (flowFrame != null) {
+			fnObj.flowFrame = flowFrame;
+		}
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			kind: IFKMethod(fnObj),
+			init: null,
+			declOrder: declOrder,
+			span: sp(line)
+		};
+	}
+
+	static function testWu04VerifyRulesAndLifecycle():Void {
+		var shapeEnum = makeWu04Enum();
+		// Single-field @:valueType newtype (valid RB01)
+		var newtypeCls = makeWu04Class(501, "beep.UserId", "UserId", RRValueType, DeclMetaFlags.VALUE_TYPE, [
+			makeDataField("raw", TInt(32), 0, 15)
+		], 1, sp(14));
+		// Multi-field named record as plain class (valid RB01)
+		var recordCls = makeWu04Class(502, "beep.Point", "Point", RRPlainClass, DeclMetaFlags.NONE, [
+			makeDataField("x", TFloat(FRValue), 0, 20),
+			makeDataField("y", TFloat(FRValue), 1, 21)
+		], 2, sp(19));
+
+		// Positive: exhaustive match_variant + unique IrVar.id + DeferStack live capture + FlowFrame handoff + valid branch drops
+		var vShape = mkVar(1, "s", TEnum("beep.Shape", []), 30, FRNone, UMBorrow);
+		var vDef = mkVar(2, "d", TInt(32), 31, FRNone, UMRead);
+		var vTmp = mkVar(3, "tmp", TInt(32), 32, FRNone, UMRead);
+		var vFlow = mkVar(4, "f", TInt(32), 33, FRNone, UMRead);
+		var vBranch = mkVar(5, "b", TInt(32), 34, FRNone, UMRead);
+
+		var validBody = ex(EBlock([
+			ex(EVar(vDef, ex(EConst(ICInt(10)), TInt(32), 31, FRNone, UMNone)), TVoid, 31, FRNone, UMWrite),
+			ex(EVar(vTmp, ex(EConst(ICInt(20)), TInt(32), 32, FRNone, UMNone)), TVoid, 32, FRNone, UMWrite),
+			ex(EVar(vFlow, ex(EConst(ICInt(30)), TInt(32), 33, FRNone, UMNone)), TVoid, 33, FRNone, UMWrite),
+			ex(EVar(vBranch, ex(EConst(ICInt(40)), TInt(32), 34, FRNone, UMNone)), TVoid, 34, FRNone, UMWrite),
+			ex(EIf(
+				ex(EConst(ICBool(true)), TBool, 35, FRNone, UMNone),
+				ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vBranch), TInt(32), 36, FRNone, UMRead)), TVoid, 36, FRNone, UMNone),
+				ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vBranch), TInt(32), 37, FRNone, UMRead)), TVoid, 37, FRNone, UMNone)
+			), TVoid, 35, FRNone, UMNone),
+			// Move then reassign then read (valid)
+			ex(EMeta({name: "move_local", params: []}, ex(ELocal(vTmp), TInt(32), 38, FRNone, UMMove)), TVoid, 38, FRNone, UMNone),
+			ex(EBinOp(BOAssign, ex(ELocal(vTmp), TInt(32), 39, FRNone, UMWrite), ex(EConst(ICInt(99)), TInt(32), 39, FRNone, UMNone)), TInt(32), 39, FRNone, UMWrite),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vTmp), TInt(32), 40, FRNone, UMRead)), TVoid, 40, FRNone, UMNone),
+			// Suspend handoff keeps vFlow live without drop_local
+			ex(EMeta({name: "await", params: ["0"]}, ex(EConst(ICInt(0)), TInt(32), 41, FRNone, UMNone)), TInt(32), 41, FRNone, UMNone),
+			// Exhaustive match_variant switch with verified arity
+			ex(ESwitch(
+				ex(ELocal(vShape), TEnum("beep.Shape", []), 42, FRNone, UMBorrow),
+				[
+					{
+						values: [ex(EConst(ICString("Circle")), TString, 43, FRNone, UMNone)],
+						body: ex(EMeta({name: "match_variant", params: ["beep.Shape", "Circle", "1"]}, ex(EEnumParameter(ex(ELocal(vShape), TEnum("beep.Shape", []), 43, FRNone, UMBorrow), "beep.Shape", "Circle", 0), TFloat(FRValue), 43, FRValue, UMRead)), TFloat(FRValue), 43, FRValue, UMRead),
+						span: sp(43)
+					},
+					{
+						values: [ex(EConst(ICString("Empty")), TString, 44, FRNone, UMNone)],
+						body: ex(EMeta({name: "match_variant", params: ["beep.Shape", "Empty", "0"]}, ex(EConst(ICInt(0)), TInt(32), 44, FRNone, UMNone)), TInt(32), 44, FRNone, UMNone),
+						span: sp(44)
+					}
+				],
+				null,
+				true
+			), TInt(32), 42, FRNone, UMNone),
+			// Return reads defer-captured vDef without dropping it
+			ex(EReturn(ex(ELocal(vDef), TInt(32), 45, FRNone, UMRead)), TVoid, 45, FRNone, UMNone)
+		]), TVoid, 30, FRNone, UMNone);
+
+		var validDefer:IrDeferStackDesc = {
+			entries: [{id: 0, scopeDepth: 1, capturedVarIds: [2], span: sp(31)}]
+		};
+		var validFlow:IrFlowFrameDesc = {
+			stateCount: 1,
+			liveVarIdsByState: [[4]],
+			suspendSpanLines: [41]
+		};
+		var runnerCls = makeWu04Class(503, "beep.Runner", "Runner", RRTopLevel, DeclMetaFlags.NONE, [
+			makeMethodField("run", [vShape], validBody, 0, 30, validDefer, validFlow)
+		], 3, sp(29));
+
+		var validProg:IrProgram = {
+			formatVersion: 1,
+			modules: [{
+				name: "beep.Wu04Valid",
+				fileIdx: 0,
+				filePath: "beep/Wu04Valid.beep",
+				imports: [],
+				decls: [IDEnum(shapeEnum), IDClass(newtypeCls), IDClass(recordCls), IDClass(runnerCls)],
+				dataTables: [],
+				span: sp(1)
+			}],
+			mainModule: null,
+			mainType: null,
+			ownership: OKOwned,
+			resultEscape: REValueResult
+		};
+		assertTrue(!isErr(BirVerify.verifyProgram(validProg)), "WU-04 valid program passes BirVerify");
+		assertTrue(!isErr(BirVerify.verifyMatchVariant(shapeEnum, [{ctorName: "Circle", bindCount: 1, span: sp(43)}], true)), "WU-04 verifyMatchVariant with default arm passes");
+
+		// Negative 1: RB01 - multi-field @:valueType class rejected
+		var badValueTypeCls = makeWu04Class(510, "beep.BadPair", "BadPair", RRValueType, DeclMetaFlags.VALUE_TYPE, [
+			makeDataField("a", TInt(32), 0, 50),
+			makeDataField("b", TInt(32), 1, 51)
+		], 4, sp(49));
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadRb01", fileIdx: 0, filePath: "beep/BadRb01.beep", imports: [],
+			decls: [IDClass(badValueTypeCls)], dataTables: [], span: sp(1)
+		}), "RB01:", "WU-04 RB01 rejects multi-field @:valueType class");
+
+		// Negative 2: RB02 - mismatched arity in match_variant rejected
+		assertErrContains(BirVerify.verifyMatchVariant(shapeEnum, [
+			{ctorName: "Circle", bindCount: 2, span: sp(52)},
+			{ctorName: "Empty", bindCount: 0, span: sp(53)}
+		], false), "RB02:", "WU-04 RB02 rejects mismatched match_variant arity");
+
+		var badMvBody = ex(EMeta({name: "match_variant", params: ["beep.Shape", "Circle", "2"]}, ex(EConst(ICInt(0)), TInt(32), 54, FRNone, UMNone)), TInt(32), 54, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyProgram({
+			formatVersion: 1,
+			modules: [{name: "beep.BadRb02", fileIdx: 0, filePath: "beep/BadRb02.beep", imports: [], decls: [
+				IDEnum(shapeEnum),
+				IDClass(makeWu04Class(511, "beep.R2", "R2", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [], badMvBody, 0, 54, null, null)], 1, sp(54)))
+			], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null, resultEscape: REValueResult
+		}), "RB02:", "WU-04 RB02 rejects EMeta match_variant arity mismatch");
+
+		// Negative 3: RB02 - EEnumParameter out-of-range paramIndex rejected
+		var badParamBody = ex(EEnumParameter(ex(ELocal(vShape), TEnum("beep.Shape", []), 55, FRNone, UMBorrow), "beep.Shape", "Circle", 1), TFloat(FRValue), 55, FRValue, UMRead);
+		assertErrContains(BirVerify.verifyProgram({
+			formatVersion: 1,
+			modules: [{name: "beep.BadRb02b", fileIdx: 0, filePath: "beep/BadRb02b.beep", imports: [], decls: [
+				IDEnum(shapeEnum),
+				IDClass(makeWu04Class(512, "beep.R2b", "R2b", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [vShape], badParamBody, 0, 55, null, null)], 1, sp(55)))
+			], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null, resultEscape: REValueResult
+		}), "RB02:", "WU-04 RB02 rejects EEnumParameter out-of-range paramIndex");
+
+		// Negative 4: RB03 - duplicate IrVar.id within function rejected
+		var dupArg = mkVar(1, "other", TInt(32), 60, FRNone, UMRead);
+		var dupLocal = mkVar(1, "shadow", TInt(32), 61, FRNone, UMRead);
+		var badRb03Body = ex(EVar(dupLocal, ex(EConst(ICInt(0)), TInt(32), 61, FRNone, UMNone)), TVoid, 61, FRNone, UMWrite);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadRb03", fileIdx: 0, filePath: "beep/BadRb03.beep", imports: [],
+			decls: [IDClass(makeWu04Class(513, "beep.R3", "R3", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [dupArg], badRb03Body, 0, 60, null, null)], 0, sp(60)))],
+			dataTables: [], span: sp(1)
+		}), "RB03:", "WU-04 RB03 rejects duplicate IrVar.id");
+
+		// Negative 5: RB04 - missing/invalid SourceMapOriginSpan rejected
+		var zeroSpan:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 0, col: 0};
+		var badRb04Body:IrExpr = {kind: EConst(ICInt(1)), ty: TInt(32), span: zeroSpan, floatRole: FRNone, useMode: UMNone};
+		assertErrContains(BirVerify.verifyProgram({
+			formatVersion: 1,
+			modules: [{name: "beep.BadRb04", fileIdx: 0, filePath: "beep/BadRb04.beep", imports: [], decls: [
+				IDClass(makeWu04Class(514, "beep.R4", "R4", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [], badRb04Body, 0, 65, null, null)], 0, sp(65)))
+			], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null, resultEscape: REValueResult
+		}), "RB04:", "WU-04 RB04 rejects zero SourceMapOriginSpan in Beep-strict program");
+
+		// Negative 6: Double-drop rejected
+		var vx = mkVar(10, "x", TInt(32), 70, FRNone, UMRead);
+		var doubleDropBody = ex(EBlock([
+			ex(EVar(vx, ex(EConst(ICInt(1)), TInt(32), 70, FRNone, UMNone)), TVoid, 70, FRNone, UMWrite),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vx), TInt(32), 71, FRNone, UMRead)), TVoid, 71, FRNone, UMNone),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vx), TInt(32), 72, FRNone, UMRead)), TVoid, 72, FRNone, UMNone)
+		]), TVoid, 70, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.DoubleDrop", fileIdx: 0, filePath: "beep/DoubleDrop.beep", imports: [],
+			decls: [IDClass(makeWu04Class(515, "beep.RD", "RD", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [], doubleDropBody, 0, 70, null, null)], 0, sp(70)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_DOUBLE_DROP:", "WU-04 rejects double drop_local");
+
+		// Negative 7: Use-after-move rejected
+		var vm = mkVar(11, "m", TInt(32), 75, FRNone, UMRead);
+		var useAfterMoveBody = ex(EBlock([
+			ex(EVar(vm, ex(EConst(ICInt(5)), TInt(32), 75, FRNone, UMNone)), TVoid, 75, FRNone, UMWrite),
+			ex(ELocal(vm), TInt(32), 76, FRNone, UMMove),
+			ex(EReturn(ex(ELocal(vm), TInt(32), 77, FRNone, UMRead)), TVoid, 77, FRNone, UMNone)
+		]), TVoid, 75, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.UseAfterMove", fileIdx: 0, filePath: "beep/UseAfterMove.beep", imports: [],
+			decls: [IDClass(makeWu04Class(516, "beep.RM", "RM", RRTopLevel, DeclMetaFlags.NONE, [makeMethodField("f", [], useAfterMoveBody, 0, 75, null, null)], 0, sp(75)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_USE_AFTER_MOVE:", "WU-04 rejects use-after-move");
+
+		// Negative 8: Premature drop_local of DeferStack-captured var rejected
+		var vd = mkVar(12, "dc", TInt(32), 80, FRNone, UMRead);
+		var badDeferBody = ex(EBlock([
+			ex(EVar(vd, ex(EConst(ICInt(7)), TInt(32), 80, FRNone, UMNone)), TVoid, 80, FRNone, UMWrite),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vd), TInt(32), 81, FRNone, UMRead)), TVoid, 81, FRNone, UMNone),
+			ex(EReturn(ex(EConst(ICInt(0)), TInt(32), 82, FRNone, UMNone)), TVoid, 82, FRNone, UMNone)
+		]), TVoid, 80, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadDefer", fileIdx: 0, filePath: "beep/BadDefer.beep", imports: [],
+			decls: [IDClass(makeWu04Class(517, "beep.RDef", "RDef", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], badDeferBody, 0, 80, {entries: [{id: 0, scopeDepth: 1, capturedVarIds: [12], span: sp(80)}]}, null)
+			], 0, sp(80)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_PREMATURE_DROP_DEFER:", "WU-04 rejects premature drop_local of defer-captured var");
+
+		// Negative 9: drop_local on FlowFrame live handed-off slot at suspend point rejected
+		var vf = mkVar(13, "fl", TInt(32), 85, FRNone, UMRead);
+		var badFlowBody = ex(EBlock([
+			ex(EVar(vf, ex(EConst(ICInt(8)), TInt(32), 85, FRNone, UMNone)), TVoid, 85, FRNone, UMWrite),
+			ex(EMeta({name: "await", params: ["0"]}, ex(EConst(ICInt(0)), TInt(32), 86, FRNone, UMNone)), TInt(32), 86, FRNone, UMNone),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vf), TInt(32), 87, FRNone, UMNone)), TVoid, 87, FRNone, UMNone)
+		]), TVoid, 85, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadFlow", fileIdx: 0, filePath: "beep/BadFlow.beep", imports: [],
+			decls: [IDClass(makeWu04Class(518, "beep.RF", "RF", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], badFlowBody, 0, 85, null, {stateCount: 1, liveVarIdsByState: [[13]], suspendSpanLines: [86]})
+			], 0, sp(85)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_DROP_FLOW_FRAME_LIVE:", "WU-04 rejects drop_local on FlowFrame handed-off slot");
+
+		// Regression P1-1: sibling if/else branches reusing same IrVar.id trigger RB03
+		var vSibA = mkVar(20, "a", TInt(32), 90, FRNone, UMRead);
+		var vSibB = mkVar(20, "b", TInt(32), 91, FRNone, UMRead);
+		var badSiblingRb03Body = ex(EIf(
+			ex(EConst(ICBool(true)), TBool, 89, FRNone, UMNone),
+			ex(EVar(vSibA, ex(EConst(ICInt(1)), TInt(32), 90, FRNone, UMNone)), TVoid, 90, FRNone, UMWrite),
+			ex(EVar(vSibB, ex(EConst(ICInt(2)), TInt(32), 91, FRNone, UMNone)), TVoid, 91, FRNone, UMWrite)
+		), TVoid, 89, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadSiblingRb03", fileIdx: 0, filePath: "beep/BadSiblingRb03.beep", imports: [],
+			decls: [IDClass(makeWu04Class(519, "beep.RSib", "RSib", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], badSiblingRb03Body, 0, 89, null, null)
+			], 0, sp(89)))],
+			dataTables: [], span: sp(1)
+		}), "RB03:", "WU-04 P1-1 rejects duplicate IrVar.id across sibling if/else branches");
+
+		// Regression P1-2: ETry catch dropping local then outer drop_local triggers LIFECYCLE_DOUBLE_DROP
+		var vTry = mkVar(21, "tx", TInt(32), 95, FRNone, UMRead);
+		var vErr = mkVar(22, "err", TString, 97, FRNone, UMRead);
+		var badTryDropBody = ex(EBlock([
+			ex(EVar(vTry, ex(EConst(ICInt(1)), TInt(32), 95, FRNone, UMNone)), TVoid, 95, FRNone, UMWrite),
+			ex(ETry(
+				ex(EBlock([]), TVoid, 96, FRNone, UMNone),
+				[{
+					local: vErr,
+					body: ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vTry), TInt(32), 97, FRNone, UMRead)), TVoid, 97, FRNone, UMNone),
+					span: sp(97)
+				}]
+			), TVoid, 96, FRNone, UMNone),
+			ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vTry), TInt(32), 98, FRNone, UMRead)), TVoid, 98, FRNone, UMNone)
+		]), TVoid, 95, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadTryDrop", fileIdx: 0, filePath: "beep/BadTryDrop.beep", imports: [],
+			decls: [IDClass(makeWu04Class(520, "beep.RTry", "RTry", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], badTryDropBody, 0, 95, null, null)
+			], 0, sp(95)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_DOUBLE_DROP:", "WU-04 P1-2 rejects outer drop_local after ETry catch drop_local");
+
+		// Regression P1-3: BOAssign left-hand ELocal with invalid span triggers RB04
+		var vAssignBad:IrVar = {
+			id: 23, name: "badLhs", ty: TInt(32), isMutable: true, isInout: false, isCaptured: false,
+			floatRole: FRNone, useMode: UMWrite, span: zeroSpan
+		};
+		var badAssignBody = ex(EBinOp(
+			BOAssign,
+			{kind: ELocal(vAssignBad), ty: TInt(32), span: zeroSpan, floatRole: FRNone, useMode: UMWrite},
+			ex(EConst(ICInt(42)), TInt(32), 101, FRNone, UMNone)
+		), TInt(32), 100, FRNone, UMWrite);
+		assertErrContains(BirVerify.verifyProgram({
+			formatVersion: 1,
+			modules: [{name: "beep.BadAssignRb04", fileIdx: 0, filePath: "beep/BadAssignRb04.beep", imports: [], decls: [
+				IDClass(makeWu04Class(521, "beep.RAsn", "RAsn", RRTopLevel, DeclMetaFlags.NONE, [
+					makeMethodField("f", [], badAssignBody, 0, 100, null, null)
+				], 0, sp(100)))
+			], dataTables: [], span: sp(1)}],
+			mainModule: null, mainType: null, resultEscape: REValueResult
+		}), "RB04:", "WU-04 P1-3 rejects BOAssign LHS with invalid span");
+
+		// Regression P2-1: multi-field IDAbstract with VALUE_TYPE metaFlag triggers RB01
+		var badAbsDecl:IrAbstractDecl = {
+			typeId: 522,
+			fullName: "beep.BadValueAbs",
+			implFullName: "beep._BadValueAbs.BadValueAbs_Impl_",
+			pack: ["beep"],
+			name: "BadValueAbs",
+			meta: [{name: ":valueType", params: []}],
+			metaFlags: DeclMetaFlags.ABSTRACT | DeclMetaFlags.VALUE_TYPE,
+			reprRole: RRAbstract,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			underlying: TAnon(523, [
+				{name: "x", ty: TInt(32), isOptional: false, isFinal: true},
+				{name: "y", ty: TInt(32), isOptional: false, isFinal: true}
+			]),
+			fromTypes: [],
+			toTypes: [],
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp(105)
+		};
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadAbsRb01", fileIdx: 0, filePath: "beep/BadAbsRb01.beep", imports: [],
+			decls: [IDAbstract(badAbsDecl)], dataTables: [], span: sp(1)
+		}), "RB01:", "WU-04 P2-1 rejects multi-field IDAbstract with VALUE_TYPE metaFlag");
+
+		// Regression P2-2: early-exit branch dropping local does not poison successor return
+		var vEarly = mkVar(24, "x", TInt(32), 110, FRNone, UMRead);
+		var earlyExitBody = ex(EBlock([
+			ex(EVar(vEarly, ex(EConst(ICInt(5)), TInt(32), 110, FRNone, UMNone)), TVoid, 110, FRNone, UMWrite),
+			ex(EIf(
+				ex(EConst(ICBool(false)), TBool, 111, FRNone, UMNone),
+				ex(EBlock([
+					ex(EMeta({name: "drop_local", params: []}, ex(ELocal(vEarly), TInt(32), 112, FRNone, UMRead)), TVoid, 112, FRNone, UMNone),
+					ex(EReturn(ex(EConst(ICInt(0)), TInt(32), 113, FRNone, UMNone)), TVoid, 113, FRNone, UMNone)
+				]), TVoid, 111, FRNone, UMNone),
+				null
+			), TVoid, 111, FRNone, UMNone),
+			ex(EReturn(ex(ELocal(vEarly), TInt(32), 114, FRNone, UMRead)), TVoid, 114, FRNone, UMNone)
+		]), TVoid, 110, FRNone, UMNone);
+		assertTrue(!isErr(BirVerify.verifyModule({
+			name: "beep.EarlyExitOk", fileIdx: 0, filePath: "beep/EarlyExitOk.beep", imports: [],
+			decls: [IDClass(makeWu04Class(524, "beep.REarly", "REarly", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], earlyExitBody, 0, 110, null, null)
+			], 0, sp(110)))],
+			dataTables: [], span: sp(1)
+		})), "WU-04 P2-2 allows early-exit branch drop_local followed by return x");
+
+		// Regression P2-4a: non-exhaustive match_variant triggers RB02
+		assertErrContains(BirVerify.verifyMatchVariant(shapeEnum, [
+			{ctorName: "Circle", bindCount: 1, span: sp(120)}
+		], false), "RB02:", "WU-04 P2-4 rejects non-exhaustive match_variant");
+
+		// Regression P2-4b: invalid FlowFrame stateCount / liveVarIdsByState triggers LIFECYCLE_INVALID_FLOW_FRAME
+		var badFlowMetaBody = ex(EConst(ICInt(0)), TInt(32), 125, FRNone, UMNone);
+		assertErrContains(BirVerify.verifyModule({
+			name: "beep.BadFlowFrame", fileIdx: 0, filePath: "beep/BadFlowFrame.beep", imports: [],
+			decls: [IDClass(makeWu04Class(525, "beep.RBadFF", "RBadFF", RRTopLevel, DeclMetaFlags.NONE, [
+				makeMethodField("f", [], badFlowMetaBody, 0, 125, null, {stateCount: 2, liveVarIdsByState: [[1]], suspendSpanLines: [125]})
+			], 0, sp(125)))],
+			dataTables: [], span: sp(1)
+		}), "LIFECYCLE_INVALID_FLOW_FRAME:", "WU-04 P2-4 rejects invalid FlowFrame liveVarIdsByState length mismatch");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

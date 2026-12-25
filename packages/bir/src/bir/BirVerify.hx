@@ -4,6 +4,9 @@ import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrEnumDecl;
 import bir.IrAst.IrExpr;
 import bir.IrAst.IrField;
+import bir.IrAst.IrFlowFrameDesc;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrSpan;
 import bir.IrAst.IrTypeDecl;
 import bir.IrAst.IrVar;
 import bir.IrModule.IrDataTable;
@@ -11,10 +14,36 @@ import bir.IrModule.IrDataTableUtil;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrModule.IrSymtab;
+import bir.IrQueries;
 import bir.IrTypes.BirResult;
+import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
 import bir.IrTypes.OwnershipKind;
 import bir.IrTypes.RecordOriginTag;
+import bir.IrTypes.ReprRole;
+
+/**
+ * ADT match_variant arm descriptor for explicit RB02 verification.
+ */
+typedef BirMatchArm = {
+	ctorName:String,
+	bindCount:Int,
+	span:IrSpan
+}
+
+/**
+ * Per-function verification state for RB03/RB04 and lifecycle invariants.
+ */
+private typedef VerifyScope = {
+	symtab:IrSymtab,
+	strictSpans:Bool,
+	seenVarIds:Array<Int>,
+	movedVarIds:Array<Int>,
+	droppedVarIds:Array<Int>,
+	deferCapturedVarIds:Array<Int>,
+	flowFrame:Null<IrFlowFrameDesc>,
+	flowFrameLiveVarIds:Array<Int>
+}
 
 /**
  * Summary returned when a .bir module or program passes verification.
@@ -60,6 +89,8 @@ class BirVerify {
 		var fieldCount = 0;
 		var dataTableCount = 0;
 
+		var isBeepStrict = (prog.ownership != null || prog.resultEscape != null || prog.nonEscapingMut != null || prog.containsCowContainer != null || prog.originTag != null);
+
 		var mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
@@ -71,7 +102,7 @@ class BirVerify {
 			var di = 0;
 			while (di < mod.decls.length) {
 				var decl = mod.decls[di];
-				var res = verifyDecl(decl, symtab, seenTypeIds, seenNames, seenDeclOrders);
+				var res = verifyDecl(decl, symtab, seenTypeIds, seenNames, seenDeclOrders, isBeepStrict);
 				switch (res) {
 					case Err(msg):
 						return Err("Module " + mod.name + ": " + msg);
@@ -113,21 +144,61 @@ class BirVerify {
 		});
 	}
 
+	/**
+	 * Public RB02 verifier for ADT match_variant arms: ensures every arm belongs
+	 * to the matched enum, bind arity equals ctor.args.length, and coverage is
+	 * exhaustive unless a default arm is present.
+	 */
+	public static function verifyMatchVariant(enumDecl:IrEnumDecl, arms:Array<BirMatchArm>, hasDefault:Bool):BirResult<Bool, String> {
+		var coveredCtors:Array<String> = [];
+		var i = 0;
+		while (i < arms.length) {
+			var arm = arms[i];
+			var ctor = IrQueries.findEnumCtor(enumDecl, arm.ctorName);
+			if (ctor == null) {
+				return Err("RB02: unknown enum variant '" + arm.ctorName + "' on enum " + enumDecl.fullName);
+			}
+			if (arm.bindCount != ctor.args.length) {
+				return Err("RB02: variant '" + arm.ctorName + "' on enum " + enumDecl.fullName + " expects " + Std.string(ctor.args.length) + " bindings, got " + Std.string(arm.bindCount));
+			}
+			if (!containsStr(coveredCtors, arm.ctorName)) {
+				coveredCtors.push(arm.ctorName);
+			}
+			i = i + 1;
+		}
+		if (!hasDefault && coveredCtors.length < enumDecl.ctors.length) {
+			return Err("RB02: non-exhaustive match_variant on enum " + enumDecl.fullName + ": covered " + Std.string(coveredCtors.length) + " of " + Std.string(enumDecl.ctors.length));
+		}
+		return Ok(true);
+	}
+
 	static function verifyDecl(
 		decl:IrTypeDecl,
 		symtab:IrSymtab,
 		seenTypeIds:Array<Int>,
 		seenNames:Array<String>,
-		seenDeclOrders:Array<Int>
+		seenDeclOrders:Array<Int>,
+		strictSpans:Bool
 	):BirResult<Int, String> {
 		return switch (decl) {
 			case IDClass(d):
-				verifyClassLike(d, symtab, seenTypeIds, seenNames, seenDeclOrders, false);
+				verifyClassLike(d, symtab, seenTypeIds, seenNames, seenDeclOrders, false, strictSpans);
 			case IDInterface(d):
-				verifyClassLike(d, symtab, seenTypeIds, seenNames, seenDeclOrders, true);
+				verifyClassLike(d, symtab, seenTypeIds, seenNames, seenDeclOrders, true, strictSpans);
 			case IDEnum(d):
-				verifyEnum(d, symtab, seenTypeIds, seenNames, seenDeclOrders);
+				verifyEnum(d, symtab, seenTypeIds, seenNames, seenDeclOrders, strictSpans);
 			case IDAbstract(d):
+				if (!IrQueries.isValidOriginSpan(d.span, strictSpans)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on abstract " + d.fullName);
+				}
+				// RB01: RRValueType abstract must not wrap multi-field TAnon
+				if (d.reprRole == RRValueType || (d.metaFlags & DeclMetaFlags.VALUE_TYPE) != 0) {
+					switch (IrQueries.follow(d.underlying, symtab)) {
+						case TAnon(_, afs) if (afs.length > 1):
+							return Err("RB01: @:valueType abstract " + d.fullName + " must wrap a single field, got " + Std.string(afs.length));
+						case _:
+					}
+				}
 				var idRes = registerDeclIdentity(d.typeId, d.fullName, d.declOrder, seenTypeIds, seenNames, seenDeclOrders);
 				switch (idRes) {
 					case Err(msg): Err(msg);
@@ -136,11 +207,11 @@ class BirVerify {
 						switch (uRes) {
 							case Err(msg): Err(msg);
 							case Ok(_):
-								var f1 = verifyFieldList(d.fields, symtab);
+								var f1 = verifyFieldList(d.fields, symtab, strictSpans);
 								switch (f1) {
 									case Err(msg): Err(msg);
 									case Ok(c1):
-										var f2 = verifyFieldList(d.statics, symtab);
+										var f2 = verifyFieldList(d.statics, symtab, strictSpans);
 										switch (f2) {
 											case Err(msg): Err(msg);
 											case Ok(c2): Ok(c1 + c2);
@@ -149,6 +220,9 @@ class BirVerify {
 						}
 				}
 			case IDTypedef(d):
+				if (!IrQueries.isValidOriginSpan(d.span, strictSpans)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on typedef " + d.fullName);
+				}
 				var idRes = registerDeclIdentity(d.typeId, d.fullName, d.declOrder, seenTypeIds, seenNames, seenDeclOrders);
 				switch (idRes) {
 					case Err(msg): Err(msg);
@@ -200,13 +274,24 @@ class BirVerify {
 		seenTypeIds:Array<Int>,
 		seenNames:Array<String>,
 		seenDeclOrders:Array<Int>,
-		isInterface:Bool
+		isInterface:Bool,
+		strictSpans:Bool
 	):BirResult<Int, String> {
+		if (!IrQueries.isValidOriginSpan(d.span, strictSpans)) {
+			return Err("RB04: missing or invalid SourceMapOriginSpan on " + d.fullName);
+		}
 		var idRes = registerDeclIdentity(d.typeId, d.fullName, d.declOrder, seenTypeIds, seenNames, seenDeclOrders);
 		switch (idRes) {
 			case Err(msg):
 				return Err(msg);
 			case Ok(_):
+		}
+		// RB01: Only single-field newtypes carry @:valueType (RRValueType / VALUE_TYPE).
+		if (!isInterface && (d.reprRole == RRValueType || (d.metaFlags & DeclMetaFlags.VALUE_TYPE) != 0)) {
+			var instVarCount = IrQueries.countInstanceVarFields(d);
+			if (instVarCount > 1) {
+				return Err("RB01: @:valueType class " + d.fullName + " must have at most 1 instance field, got " + Std.string(instVarCount));
+			}
 		}
 		if (isInterface && d.superClass != null) {
 			return Err("interface " + d.fullName + " must not declare superClass");
@@ -227,16 +312,16 @@ class BirVerify {
 		}
 		var count = 0;
 		if (d.ctor != null) {
-			switch (verifyField(d.ctor, symtab)) {
+			switch (verifyField(d.ctor, symtab, strictSpans)) {
 				case Err(msg): return Err(msg);
 				case Ok(_): count = count + 1;
 			}
 		}
-		switch (verifyFieldList(d.fields, symtab)) {
+		switch (verifyFieldList(d.fields, symtab, strictSpans)) {
 			case Err(msg): return Err(msg);
 			case Ok(c1): count = count + c1;
 		}
-		switch (verifyFieldList(d.statics, symtab)) {
+		switch (verifyFieldList(d.statics, symtab, strictSpans)) {
 			case Err(msg): return Err(msg);
 			case Ok(c2): count = count + c2;
 		}
@@ -248,8 +333,12 @@ class BirVerify {
 		symtab:IrSymtab,
 		seenTypeIds:Array<Int>,
 		seenNames:Array<String>,
-		seenDeclOrders:Array<Int>
+		seenDeclOrders:Array<Int>,
+		strictSpans:Bool
 	):BirResult<Int, String> {
+		if (!IrQueries.isValidOriginSpan(d.span, strictSpans)) {
+			return Err("RB04: missing or invalid SourceMapOriginSpan on enum " + d.fullName);
+		}
 		var idRes = registerDeclIdentity(d.typeId, d.fullName, d.declOrder, seenTypeIds, seenNames, seenDeclOrders);
 		switch (idRes) {
 			case Err(msg):
@@ -260,6 +349,9 @@ class BirVerify {
 		var i = 0;
 		while (i < d.ctors.length) {
 			var c = d.ctors[i];
+			if (!IrQueries.isValidOriginSpan(c.span, strictSpans)) {
+				return Err("RB04: missing or invalid SourceMapOriginSpan on enum ctor " + d.fullName + "." + c.name);
+			}
 			if (c.name.length == 0) {
 				return Err("enum " + d.fullName + " has empty constructor name");
 			}
@@ -291,7 +383,7 @@ class BirVerify {
 		return Ok(d.ctors.length);
 	}
 
-	static function verifyFieldList(fields:Array<IrField>, symtab:IrSymtab):BirResult<Int, String> {
+	static function verifyFieldList(fields:Array<IrField>, symtab:IrSymtab, strictSpans:Bool):BirResult<Int, String> {
 		var seenNames:Array<String> = [];
 		var i = 0;
 		while (i < fields.length) {
@@ -303,7 +395,7 @@ class BirVerify {
 				return Err("duplicate field name: " + f.name);
 			}
 			seenNames.push(f.name);
-			switch (verifyField(f, symtab)) {
+			switch (verifyField(f, symtab, strictSpans)) {
 				case Err(msg): return Err(msg);
 				case Ok(_):
 			}
@@ -312,7 +404,10 @@ class BirVerify {
 		return Ok(fields.length);
 	}
 
-	static function verifyField(f:IrField, symtab:IrSymtab):BirResult<Bool, String> {
+	static function verifyField(f:IrField, symtab:IrSymtab, strictSpans:Bool):BirResult<Bool, String> {
+		if (!IrQueries.isValidOriginSpan(f.span, strictSpans)) {
+			return Err("RB04: missing or invalid SourceMapOriginSpan on field " + f.name);
+		}
 		if (f.declOrder < 0) {
 			return Err("negative field declOrder on " + f.name);
 		}
@@ -321,7 +416,8 @@ class BirVerify {
 			case Ok(_):
 		}
 		if (f.init != null) {
-			switch (verifyExpr(f.init, symtab)) {
+			var initScope = makeVerifyScope(symtab, strictSpans, null, []);
+			switch (verifyExpr(f.init, initScope)) {
 				case Err(msg): return Err(msg);
 				case Ok(_):
 			}
@@ -329,33 +425,145 @@ class BirVerify {
 		switch (f.kind) {
 			case IFKVar(_, _):
 			case IFKMethod(func):
-				var ai = 0;
-				while (ai < func.args.length) {
-					if (func.args[ai].id < 0) {
-						return Err("negative param id on method " + f.name);
-					}
-					switch (verifyVarOwnership(func.args[ai])) {
-						case Err(msg): return Err(msg);
-						case Ok(_):
-					}
-					switch (verifyTypeRefs(func.args[ai].ty, symtab)) {
-						case Err(msg): return Err(msg);
-						case Ok(_):
-					}
-					ai = ai + 1;
-				}
-				switch (verifyTypeRefs(func.retTy, symtab)) {
+				switch (verifyFunc(func, f.name, symtab, strictSpans)) {
 					case Err(msg): return Err(msg);
 					case Ok(_):
 				}
-				if (func.body != null) {
-					switch (verifyExpr(func.body, symtab)) {
-						case Err(msg): return Err(msg);
-						case Ok(_):
-					}
-				}
 		}
 		return Ok(true);
+	}
+
+	static function verifyFunc(func:IrFunc, label:String, symtab:IrSymtab, strictSpans:Bool):BirResult<Bool, String> {
+		var funcStrict = strictSpans || func.deferStack != null || func.flowFrame != null || func.resultEscape != null;
+		if (!IrQueries.isValidOriginSpan(func.span, funcStrict)) {
+			return Err("RB04: missing or invalid SourceMapOriginSpan on function " + label);
+		}
+		var deferCaptured:Array<Int> = [];
+		if (func.deferStack != null) {
+			var ei = 0;
+			while (ei < func.deferStack.entries.length) {
+				var entry = func.deferStack.entries[ei];
+				if (!IrQueries.isValidOriginSpan(entry.span, funcStrict)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on defer entry in " + label);
+				}
+				var ci = 0;
+				while (ci < entry.capturedVarIds.length) {
+					var cid = entry.capturedVarIds[ci];
+					if (!containsInt(deferCaptured, cid)) {
+						deferCaptured.push(cid);
+					}
+					ci = ci + 1;
+				}
+				ei = ei + 1;
+			}
+		}
+		if (func.flowFrame != null) {
+			if (func.flowFrame.stateCount < 0) {
+				return Err("LIFECYCLE_INVALID_FLOW_FRAME: negative stateCount on " + label);
+			}
+			if (func.flowFrame.liveVarIdsByState.length != func.flowFrame.stateCount) {
+				return Err("LIFECYCLE_INVALID_FLOW_FRAME: liveVarIdsByState length mismatch on " + label);
+			}
+		}
+		var ffVal:Null<IrFlowFrameDesc> = null;
+		if (func.flowFrame != null) {
+			ffVal = func.flowFrame;
+		}
+		var scope = makeVerifyScope(symtab, funcStrict, ffVal, deferCaptured);
+		var ai = 0;
+		while (ai < func.args.length) {
+			var arg = func.args[ai];
+			if (arg.id < 0) {
+				return Err("negative param id on method " + label);
+			}
+			if (!IrQueries.isValidOriginSpan(arg.span, funcStrict)) {
+				return Err("RB04: missing or invalid SourceMapOriginSpan on param " + arg.name);
+			}
+			if (containsInt(scope.seenVarIds, arg.id)) {
+				return Err("RB03: duplicate IrVar.id " + Std.string(arg.id) + " on param " + arg.name);
+			}
+			scope.seenVarIds.push(arg.id);
+			switch (verifyVarOwnership(arg)) {
+				case Err(msg): return Err(msg);
+				case Ok(_):
+			}
+			switch (verifyTypeRefs(arg.ty, symtab)) {
+				case Err(msg): return Err(msg);
+				case Ok(_):
+			}
+			ai = ai + 1;
+		}
+		switch (verifyTypeRefs(func.retTy, symtab)) {
+			case Err(msg): return Err(msg);
+			case Ok(_):
+		}
+		if (func.body != null) {
+			switch (verifyExpr(func.body, scope)) {
+				case Err(msg): return Err(msg);
+				case Ok(_):
+			}
+		}
+		return Ok(true);
+	}
+
+	static function makeVerifyScope(symtab:IrSymtab, strictSpans:Bool, flowFrame:Null<IrFlowFrameDesc>, deferCaptured:Array<Int>):VerifyScope {
+		return {
+			symtab: symtab,
+			strictSpans: strictSpans,
+			seenVarIds: [],
+			movedVarIds: [],
+			droppedVarIds: [],
+			deferCapturedVarIds: deferCaptured,
+			flowFrame: flowFrame,
+			flowFrameLiveVarIds: []
+		};
+	}
+
+	static function cloneVerifyScope(src:VerifyScope):VerifyScope {
+		return {
+			symtab: src.symtab,
+			strictSpans: src.strictSpans,
+			seenVarIds: src.seenVarIds,
+			movedVarIds: src.movedVarIds.copy(),
+			droppedVarIds: src.droppedVarIds.copy(),
+			deferCapturedVarIds: src.deferCapturedVarIds,
+			flowFrame: src.flowFrame,
+			flowFrameLiveVarIds: src.flowFrameLiveVarIds.copy()
+		};
+	}
+
+	static function exprAlwaysTerminates(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EReturn(_), EThrow(_), EBreak, EContinue:
+				true;
+			case EBlock(stmts):
+				if (stmts.length == 0) false else exprAlwaysTerminates(stmts[stmts.length - 1]);
+			case EIf(_, thenBranch, elseBranch):
+				elseBranch != null && exprAlwaysTerminates(thenBranch) && exprAlwaysTerminates(elseBranch);
+			case _:
+				false;
+		};
+	}
+
+	static function mergeIntSet(dst:Array<Int>, src:Array<Int>):Void {
+		var i = 0;
+		while (i < src.length) {
+			if (!containsInt(dst, src[i])) {
+				dst.push(src[i]);
+			}
+			i = i + 1;
+		}
+	}
+
+	static function removeInt(items:Array<Int>, value:Int):Void {
+		var i = 0;
+		while (i < items.length) {
+			if (items[i] == value) {
+				items.splice(i, 1);
+				return;
+			}
+			i = i + 1;
+		}
 	}
 
 	static function verifyDataTable(dt:IrDataTable, seenDataNames:Array<String>, seenTableIds:Array<Int>):BirResult<Bool, String> {
@@ -518,7 +726,11 @@ class BirVerify {
 		return Ok(true);
 	}
 
-	static function verifyExpr(e:IrExpr, symtab:IrSymtab):BirResult<Bool, String> {
+	static function verifyExpr(e:IrExpr, scope:VerifyScope):BirResult<Bool, String> {
+		var symtab = scope.symtab;
+		if (!IrQueries.isValidOriginSpan(e.span, scope.strictSpans)) {
+			return Err("RB04: missing or invalid SourceMapOriginSpan on expression");
+		}
 		switch (verifyTypeRefs(e.ty, symtab)) {
 			case Err(msg): return Err(msg);
 			case Ok(_):
@@ -528,27 +740,81 @@ class BirVerify {
 				Ok(true);
 			case ELocal(v):
 				if (v.id < 0) {
-					Err("negative local id on " + v.name);
-				} else {
-					switch (verifyVarOwnership(v)) {
-						case Err(msg): Err(msg);
-						case Ok(_): verifyTypeRefs(v.ty, symtab);
+					return Err("negative local id on " + v.name);
+				}
+				if (!IrQueries.isValidOriginSpan(v.span, scope.strictSpans)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on local " + v.name);
+				}
+				switch (verifyVarOwnership(v)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				switch (verifyTypeRefs(v.ty, symtab)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				if (containsInt(scope.movedVarIds, v.id)) {
+					return Err("LIFECYCLE_USE_AFTER_MOVE: var " + v.name + " (id=" + Std.string(v.id) + ") used after move");
+				}
+				if (containsInt(scope.droppedVarIds, v.id)) {
+					return Err("LIFECYCLE_USE_AFTER_DROP: var " + v.name + " (id=" + Std.string(v.id) + ") used after drop_local");
+				}
+				if (e.useMode == UMMove && scope.strictSpans) {
+					if (containsInt(scope.deferCapturedVarIds, v.id)) {
+						return Err("LIFECYCLE_PREMATURE_DROP_DEFER: var " + v.name + " (id=" + Std.string(v.id) + ") moved while live in active DeferStack");
+					}
+					if (!containsInt(scope.movedVarIds, v.id)) {
+						scope.movedVarIds.push(v.id);
 					}
 				}
+				Ok(true);
 			case EArray(target, index):
-				verifyPair(target, index, symtab);
-			case EBinOp(_, lhs, rhs):
-				verifyPair(lhs, rhs, symtab);
+				verifyPair(target, index, scope);
+			case EBinOp(op, lhs, rhs):
+				switch (op) {
+					case BOAssign:
+						switch (lhs.kind) {
+							case ELocal(lv):
+								if (!IrQueries.isValidOriginSpan(lhs.span, scope.strictSpans)) {
+									return Err("RB04: missing or invalid SourceMapOriginSpan on assign target");
+								}
+								if (lv.id < 0) {
+									return Err("negative local id on " + lv.name);
+								}
+								if (!IrQueries.isValidOriginSpan(lv.span, scope.strictSpans)) {
+									return Err("RB04: missing or invalid SourceMapOriginSpan on local " + lv.name);
+								}
+								switch (verifyVarOwnership(lv)) {
+									case Err(msg): return Err(msg);
+									case Ok(_):
+								}
+								switch (verifyTypeRefs(lv.ty, symtab)) {
+									case Err(msg): return Err(msg);
+									case Ok(_):
+								}
+								switch (verifyExpr(rhs, scope)) {
+									case Err(msg): return Err(msg);
+									case Ok(_):
+								}
+								removeInt(scope.movedVarIds, lv.id);
+								removeInt(scope.droppedVarIds, lv.id);
+								Ok(true);
+							case _:
+								verifyPair(lhs, rhs, scope);
+						}
+					case _:
+						verifyPair(lhs, rhs, scope);
+				}
 			case EUnOp(_, _, operand):
-				verifyExpr(operand, symtab);
+				verifyExpr(operand, scope);
 			case EField(target, fieldName, _):
-				if (fieldName.length == 0) Err("empty field access name") else verifyExpr(target, symtab);
+				if (fieldName.length == 0) Err("empty field access name") else verifyExpr(target, scope);
 			case ETypeExpr(fullName):
 				if (!symtab.hasByName(fullName)) Err("unresolved type expression: " + fullName) else Ok(true);
 			case ECall(callee, args):
-				switch (verifyExpr(callee, symtab)) {
+				switch (verifyExpr(callee, scope)) {
 					case Err(msg): Err(msg);
-					case Ok(_): verifyExprArray(args, symtab);
+					case Ok(_): verifyExprArray(args, scope);
 				}
 			case ENew(clsName, typeParams, args):
 				if (symtab.findClass(clsName) == null) {
@@ -556,129 +822,257 @@ class BirVerify {
 				} else {
 					switch (verifyTypeArray(typeParams, symtab)) {
 						case Err(msg): Err(msg);
-						case Ok(_): verifyExprArray(args, symtab);
+						case Ok(_): verifyExprArray(args, scope);
 					}
 				}
 			case EFunction(func):
-				var ai = 0;
-				while (ai < func.args.length) {
-					var arg = func.args[ai];
-					if (arg.id < 0) {
-						return Err("negative function arg id on " + arg.name);
-					}
-					switch (verifyVarOwnership(arg)) {
-						case Err(msg): return Err(msg);
-						case Ok(_):
-					}
-					switch (verifyTypeRefs(arg.ty, symtab)) {
-						case Err(msg): return Err(msg);
-						case Ok(_):
-					}
-					ai = ai + 1;
-				}
-				switch (verifyTypeRefs(func.retTy, symtab)) {
-					case Err(msg): Err(msg);
-					case Ok(_):
-						if (func.body != null) verifyExpr(func.body, symtab) else Ok(true);
-				}
+				verifyFunc(func, "<lambda>", symtab, scope.strictSpans);
 			case EVar(v, init):
 				if (v.id < 0) {
-					Err("negative var id on " + v.name);
-				} else {
-					switch (verifyVarOwnership(v)) {
-						case Err(msg): Err(msg);
+					return Err("negative var id on " + v.name);
+				}
+				if (!IrQueries.isValidOriginSpan(v.span, scope.strictSpans)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on var " + v.name);
+				}
+				if (containsInt(scope.seenVarIds, v.id)) {
+					return Err("RB03: duplicate IrVar.id " + Std.string(v.id) + " on var " + v.name);
+				}
+				scope.seenVarIds.push(v.id);
+				switch (verifyVarOwnership(v)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				switch (verifyTypeRefs(v.ty, symtab)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				if (init != null) verifyExpr(init, scope) else Ok(true);
+			case EBlock(stmts):
+				verifyExprArray(stmts, scope);
+			case EIf(cond, thenBranch, elseBranch):
+				switch (verifyExpr(cond, scope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				var thenScope = cloneVerifyScope(scope);
+				switch (verifyExpr(thenBranch, thenScope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				if (elseBranch != null) {
+					var elseScope = cloneVerifyScope(scope);
+					switch (verifyExpr(elseBranch, elseScope)) {
+						case Err(msg): return Err(msg);
 						case Ok(_):
-							switch (verifyTypeRefs(v.ty, symtab)) {
-								case Err(msg): Err(msg);
-								case Ok(_):
-									if (init != null) verifyExpr(init, symtab) else Ok(true);
-							}
+					}
+					if (!exprAlwaysTerminates(thenBranch)) {
+						mergeIntSet(scope.movedVarIds, thenScope.movedVarIds);
+						mergeIntSet(scope.droppedVarIds, thenScope.droppedVarIds);
+						mergeIntSet(scope.flowFrameLiveVarIds, thenScope.flowFrameLiveVarIds);
+					}
+					if (!exprAlwaysTerminates(elseBranch)) {
+						mergeIntSet(scope.movedVarIds, elseScope.movedVarIds);
+						mergeIntSet(scope.droppedVarIds, elseScope.droppedVarIds);
+						mergeIntSet(scope.flowFrameLiveVarIds, elseScope.flowFrameLiveVarIds);
+					}
+				} else {
+					if (!exprAlwaysTerminates(thenBranch)) {
+						mergeIntSet(scope.movedVarIds, thenScope.movedVarIds);
+						mergeIntSet(scope.droppedVarIds, thenScope.droppedVarIds);
+						mergeIntSet(scope.flowFrameLiveVarIds, thenScope.flowFrameLiveVarIds);
 					}
 				}
-			case EBlock(stmts):
-				verifyExprArray(stmts, symtab);
-			case EIf(cond, thenBranch, elseBranch):
-				switch (verifyPair(cond, thenBranch, symtab)) {
-					case Err(msg): Err(msg);
-					case Ok(_):
-						if (elseBranch != null) verifyExpr(elseBranch, symtab) else Ok(true);
-				}
+				Ok(true);
 			case ERangeFor(iterVar, startExpr, endExpr, body):
 				if (iterVar.id < 0) {
-					Err("negative range-for iterator id");
-				} else {
-					switch (verifyVarOwnership(iterVar)) {
-						case Err(msg): Err(msg);
-						case Ok(_):
-							switch (verifyPair(startExpr, endExpr, symtab)) {
-								case Err(msg): Err(msg);
-								case Ok(_): verifyExpr(body, symtab);
+					return Err("negative range-for iterator id");
+				}
+				if (!IrQueries.isValidOriginSpan(iterVar.span, scope.strictSpans)) {
+					return Err("RB04: missing or invalid SourceMapOriginSpan on range-for var " + iterVar.name);
+				}
+				if (containsInt(scope.seenVarIds, iterVar.id)) {
+					return Err("RB03: duplicate IrVar.id " + Std.string(iterVar.id) + " on range-for var " + iterVar.name);
+				}
+				scope.seenVarIds.push(iterVar.id);
+				switch (verifyVarOwnership(iterVar)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				switch (verifyPair(startExpr, endExpr, scope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				var loopScope = cloneVerifyScope(scope);
+				switch (verifyExpr(body, loopScope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				mergeIntSet(scope.movedVarIds, loopScope.movedVarIds);
+				mergeIntSet(scope.droppedVarIds, loopScope.droppedVarIds);
+				mergeIntSet(scope.flowFrameLiveVarIds, loopScope.flowFrameLiveVarIds);
+				Ok(true);
+			case EWhile(cond, body, _):
+				switch (verifyExpr(cond, scope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				var whileScope = cloneVerifyScope(scope);
+				switch (verifyExpr(body, whileScope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				mergeIntSet(scope.movedVarIds, whileScope.movedVarIds);
+				mergeIntSet(scope.droppedVarIds, whileScope.droppedVarIds);
+				mergeIntSet(scope.flowFrameLiveVarIds, whileScope.flowFrameLiveVarIds);
+				Ok(true);
+			case ESwitch(subject, cases, defaultBody, isExhaustive):
+				switch (verifyExpr(subject, scope)) {
+					case Err(msg): return Err(msg);
+					case Ok(_):
+				}
+				var matchedEnum = IrQueries.resolveEnumDecl(subject.ty, symtab);
+				var coveredIndices:Array<Int> = [];
+				var coveredNames:Array<String> = [];
+				var sawMatchVariantMeta = false;
+				var mergedMoved:Array<Int> = scope.movedVarIds.copy();
+				var mergedDropped:Array<Int> = scope.droppedVarIds.copy();
+				var mergedFlowLive:Array<Int> = scope.flowFrameLiveVarIds.copy();
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					if (c.values.length == 0) {
+						return Err("switch case has empty values list");
+					}
+					if (!IrQueries.isValidOriginSpan(c.span, scope.strictSpans)) {
+						return Err("RB04: missing or invalid SourceMapOriginSpan on switch case");
+					}
+					var vi = 0;
+					while (vi < c.values.length) {
+						var val = c.values[vi];
+						switch (verifyExpr(val, scope)) {
+							case Err(msg): return Err(msg);
+							case Ok(_):
+						}
+						if (matchedEnum != null && (matchedEnum.ctors.length > 0 || scope.strictSpans)) {
+							switch (val.kind) {
+								case EConst(ICInt(idx)):
+									if (IrQueries.findEnumCtorByIndex(matchedEnum, idx) == null) {
+										return Err("RB02: enum discriminant " + Std.string(idx) + " does not belong to enum " + matchedEnum.fullName);
+									}
+									if (!containsInt(coveredIndices, idx)) {
+										coveredIndices.push(idx);
+									}
+								case EConst(ICString(ctorName)):
+									sawMatchVariantMeta = true;
+									if (IrQueries.findEnumCtor(matchedEnum, ctorName) == null) {
+										return Err("RB02: unknown enum variant '" + ctorName + "' on enum " + matchedEnum.fullName);
+									}
+									if (!containsStr(coveredNames, ctorName)) {
+										coveredNames.push(ctorName);
+									}
+								case _:
 							}
+						}
+						vi = vi + 1;
+					}
+					var caseScope = cloneVerifyScope(scope);
+					switch (verifyExpr(c.body, caseScope)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
+					if (!exprAlwaysTerminates(c.body)) {
+						mergeIntSet(mergedMoved, caseScope.movedVarIds);
+						mergeIntSet(mergedDropped, caseScope.droppedVarIds);
+						mergeIntSet(mergedFlowLive, caseScope.flowFrameLiveVarIds);
+					}
+					ci = ci + 1;
+				}
+				if (matchedEnum != null && (matchedEnum.ctors.length > 0 || scope.strictSpans) && defaultBody == null && (isExhaustive || sawMatchVariantMeta)) {
+					var covered = sawMatchVariantMeta ? coveredNames.length : coveredIndices.length;
+					if (covered < matchedEnum.ctors.length) {
+						return Err("RB02: non-exhaustive match_variant on enum " + matchedEnum.fullName + ": covered " + Std.string(covered) + " of " + Std.string(matchedEnum.ctors.length));
 					}
 				}
-			case EWhile(cond, body, _):
-				verifyPair(cond, body, symtab);
-			case ESwitch(subject, cases, defaultBody, _):
-				switch (verifyExpr(subject, symtab)) {
-					case Err(msg): Err(msg);
-					case Ok(_):
-						var ci = 0;
-						while (ci < cases.length) {
-							var c = cases[ci];
-							if (c.values.length == 0) {
-								return Err("switch case has empty values list");
-							}
-							switch (verifyExprArray(c.values, symtab)) {
-								case Err(msg): return Err(msg);
-								case Ok(_):
-							}
-							switch (verifyExpr(c.body, symtab)) {
-								case Err(msg): return Err(msg);
-								case Ok(_):
-							}
-							ci = ci + 1;
-						}
-						if (defaultBody != null) verifyExpr(defaultBody, symtab) else Ok(true);
+				if (defaultBody != null) {
+					var defScope = cloneVerifyScope(scope);
+					switch (verifyExpr(defaultBody, defScope)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
+					if (!exprAlwaysTerminates(defaultBody)) {
+						mergeIntSet(mergedMoved, defScope.movedVarIds);
+						mergeIntSet(mergedDropped, defScope.droppedVarIds);
+						mergeIntSet(mergedFlowLive, defScope.flowFrameLiveVarIds);
+					}
 				}
+				scope.movedVarIds = mergedMoved;
+				scope.droppedVarIds = mergedDropped;
+				scope.flowFrameLiveVarIds = mergedFlowLive;
+				Ok(true);
 			case ETry(body, catches):
-				switch (verifyExpr(body, symtab)) {
-					case Err(msg): Err(msg);
+				var mergedMoved:Array<Int> = scope.movedVarIds.copy();
+				var mergedDropped:Array<Int> = scope.droppedVarIds.copy();
+				var mergedFlowLive:Array<Int> = scope.flowFrameLiveVarIds.copy();
+				var bodyScope = cloneVerifyScope(scope);
+				switch (verifyExpr(body, bodyScope)) {
+					case Err(msg): return Err(msg);
 					case Ok(_):
-						var ci = 0;
-						while (ci < catches.length) {
-							var catchLocal = catches[ci].local;
-							if (catchLocal.id < 0) {
-								return Err("negative catch local id on " + catchLocal.name);
-							}
-							switch (verifyVarOwnership(catchLocal)) {
-								case Err(msg): return Err(msg);
-								case Ok(_):
-							}
-							switch (verifyTypeRefs(catchLocal.ty, symtab)) {
-								case Err(msg): return Err(msg);
-								case Ok(_):
-							}
-							switch (verifyExpr(catches[ci].body, symtab)) {
-								case Err(msg): return Err(msg);
-								case Ok(_):
-							}
-							ci = ci + 1;
-						}
-						Ok(true);
 				}
+				if (!exprAlwaysTerminates(body)) {
+					mergeIntSet(mergedMoved, bodyScope.movedVarIds);
+					mergeIntSet(mergedDropped, bodyScope.droppedVarIds);
+					mergeIntSet(mergedFlowLive, bodyScope.flowFrameLiveVarIds);
+				}
+				var ci = 0;
+				while (ci < catches.length) {
+					var catchLocal = catches[ci].local;
+					if (catchLocal.id < 0) {
+						return Err("negative catch local id on " + catchLocal.name);
+					}
+					if (!IrQueries.isValidOriginSpan(catchLocal.span, scope.strictSpans)) {
+						return Err("RB04: missing or invalid SourceMapOriginSpan on catch local " + catchLocal.name);
+					}
+					if (containsInt(scope.seenVarIds, catchLocal.id)) {
+						return Err("RB03: duplicate IrVar.id " + Std.string(catchLocal.id) + " on catch local " + catchLocal.name);
+					}
+					var catchScope = cloneVerifyScope(scope);
+					catchScope.seenVarIds.push(catchLocal.id);
+					switch (verifyVarOwnership(catchLocal)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
+					switch (verifyTypeRefs(catchLocal.ty, symtab)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
+					switch (verifyExpr(catches[ci].body, catchScope)) {
+						case Err(msg): return Err(msg);
+						case Ok(_):
+					}
+					if (!exprAlwaysTerminates(catches[ci].body)) {
+						mergeIntSet(mergedMoved, catchScope.movedVarIds);
+						mergeIntSet(mergedDropped, catchScope.droppedVarIds);
+						mergeIntSet(mergedFlowLive, catchScope.flowFrameLiveVarIds);
+					}
+					ci = ci + 1;
+				}
+				scope.movedVarIds = mergedMoved;
+				scope.droppedVarIds = mergedDropped;
+				scope.flowFrameLiveVarIds = mergedFlowLive;
+				Ok(true);
 			case EReturn(value):
-				if (value != null) verifyExpr(value, symtab) else Ok(true);
+				if (value != null) verifyExpr(value, scope) else Ok(true);
 			case EBreak, EContinue:
 				Ok(true);
 			case EThrow(value):
-				verifyExpr(value, symtab);
+				verifyExpr(value, scope);
 			case ECast(inner, targetTy, _):
 				switch (verifyTypeRefs(targetTy, symtab)) {
 					case Err(msg): Err(msg);
-					case Ok(_): verifyExpr(inner, symtab);
+					case Ok(_): verifyExpr(inner, scope);
 				}
 			case EArrayDecl(elements):
-				verifyExprArray(elements, symtab);
+				verifyExprArray(elements, scope);
 			case EObjectDecl(typeId, fields):
 				if (typeId <= 0) {
 					Err("invalid non-positive object decl typeId");
@@ -688,7 +1082,10 @@ class BirVerify {
 						if (fields[i].name.length == 0) {
 							return Err("empty object literal field name");
 						}
-						switch (verifyExpr(fields[i].expr, symtab)) {
+						if (!IrQueries.isValidOriginSpan(fields[i].span, scope.strictSpans)) {
+							return Err("RB04: missing or invalid SourceMapOriginSpan on object field " + fields[i].name);
+						}
+						switch (verifyExpr(fields[i].expr, scope)) {
 							case Err(msg): return Err(msg);
 							case Ok(_):
 						}
@@ -696,33 +1093,126 @@ class BirVerify {
 					}
 					Ok(true);
 				}
-			case EMeta(_, inner):
-				verifyExpr(inner, symtab);
+			case EMeta(meta, inner):
+				verifyMetaExpr(meta.name, meta.params, inner, scope);
 			case EEnumIndex(inner):
-				verifyExpr(inner, symtab);
+				verifyExpr(inner, scope);
 			case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
-				if (symtab.findEnum(enumFullName) == null) {
-					Err("unresolved enum parameter target: " + enumFullName);
+				var en = symtab.findEnum(enumFullName);
+				if (en == null) {
+					Err("RB02: unresolved enum parameter target: " + enumFullName);
 				} else if (ctorName.length == 0 || paramIndex < 0) {
-					Err("invalid enum parameter metadata on " + enumFullName);
+					Err("RB02: invalid enum parameter metadata on " + enumFullName);
+				} else if (en.ctors.length == 0 && !scope.strictSpans) {
+					verifyExpr(inner, scope);
 				} else {
-					verifyExpr(inner, symtab);
+					var ctor = IrQueries.findEnumCtor(en, ctorName);
+					if (ctor == null) {
+						Err("RB02: unknown enum variant '" + ctorName + "' on enum " + enumFullName);
+					} else if (paramIndex >= ctor.args.length) {
+						Err("RB02: variant '" + ctorName + "' on enum " + enumFullName + " paramIndex " + Std.string(paramIndex) + " out of range (arity=" + Std.string(ctor.args.length) + ")");
+					} else {
+						verifyExpr(inner, scope);
+					}
 				}
 		};
 	}
 
-	static function verifyPair(a:IrExpr, b:IrExpr, symtab:IrSymtab):BirResult<Bool, String> {
-		switch (verifyExpr(a, symtab)) {
+	static function verifyMetaExpr(name:String, params:Array<String>, inner:IrExpr, scope:VerifyScope):BirResult<Bool, String> {
+		if (name == "drop_local") {
+			switch (inner.kind) {
+				case ELocal(v):
+					if (containsInt(scope.movedVarIds, v.id)) {
+						return Err("LIFECYCLE_USE_AFTER_MOVE: drop_local on moved var " + v.name + " (id=" + Std.string(v.id) + ")");
+					}
+					if (containsInt(scope.droppedVarIds, v.id)) {
+						return Err("LIFECYCLE_DOUBLE_DROP: var " + v.name + " (id=" + Std.string(v.id) + ") dropped twice");
+					}
+					if (containsInt(scope.deferCapturedVarIds, v.id)) {
+						return Err("LIFECYCLE_PREMATURE_DROP_DEFER: var " + v.name + " (id=" + Std.string(v.id) + ") dropped while live in active DeferStack");
+					}
+					if (containsInt(scope.flowFrameLiveVarIds, v.id)) {
+						return Err("LIFECYCLE_DROP_FLOW_FRAME_LIVE: var " + v.name + " (id=" + Std.string(v.id) + ") dropped while handed off to FlowFrame");
+					}
+					scope.droppedVarIds.push(v.id);
+					return Ok(true);
+				case _:
+					return verifyExpr(inner, scope);
+			}
+		} else if (name == "move_local") {
+			switch (inner.kind) {
+				case ELocal(v):
+					if (containsInt(scope.movedVarIds, v.id)) {
+						return Err("LIFECYCLE_USE_AFTER_MOVE: move_local on already moved var " + v.name + " (id=" + Std.string(v.id) + ")");
+					}
+					if (containsInt(scope.droppedVarIds, v.id)) {
+						return Err("LIFECYCLE_USE_AFTER_DROP: move_local on dropped var " + v.name + " (id=" + Std.string(v.id) + ")");
+					}
+					if (containsInt(scope.deferCapturedVarIds, v.id)) {
+						return Err("LIFECYCLE_PREMATURE_DROP_DEFER: var " + v.name + " (id=" + Std.string(v.id) + ") moved while live in active DeferStack");
+					}
+					scope.movedVarIds.push(v.id);
+					return Ok(true);
+				case _:
+					return verifyExpr(inner, scope);
+			}
+		} else if (name == "match_variant") {
+			// params: [enumFullName, ctorName, bindCount]
+			if (params.length < 3) {
+				return Err("RB02: match_variant metadata requires [enumFullName, ctorName, bindCount]");
+			}
+			var en = scope.symtab.findEnum(params[0]);
+			if (en == null) {
+				return Err("RB02: unresolved enum '" + params[0] + "' in match_variant");
+			}
+			var ctor = IrQueries.findEnumCtor(en, params[1]);
+			if (ctor == null) {
+				return Err("RB02: unknown enum variant '" + params[1] + "' on enum " + params[0]);
+			}
+			var bindCount = Std.parseInt(params[2]);
+			if (bindCount == null || bindCount < 0) {
+				return Err("RB02: invalid bindCount '" + params[2] + "' on match_variant");
+			}
+			if (bindCount != ctor.args.length) {
+				return Err("RB02: variant '" + params[1] + "' on enum " + params[0] + " expects " + Std.string(ctor.args.length) + " bindings, got " + Std.string(bindCount));
+			}
+			return verifyExpr(inner, scope);
+		} else if (name == "suspend" || name == "await" || name == "checkpoint") {
+			if (scope.flowFrame != null && params.length >= 1) {
+				var stateIdx = Std.parseInt(params[0]);
+				if (stateIdx == null || stateIdx < 0 || stateIdx >= scope.flowFrame.stateCount) {
+					return Err("LIFECYCLE_INVALID_FLOW_FRAME: invalid suspend state index '" + params[0] + "'");
+				}
+				var liveVars = scope.flowFrame.liveVarIdsByState[stateIdx];
+				var li = 0;
+				while (li < liveVars.length) {
+					var lid = liveVars[li];
+					if (containsInt(scope.droppedVarIds, lid)) {
+						return Err("LIFECYCLE_DROP_FLOW_FRAME_LIVE: var id=" + Std.string(lid) + " dropped before FlowFrame handoff at state " + Std.string(stateIdx));
+					}
+					if (!containsInt(scope.flowFrameLiveVarIds, lid)) {
+						scope.flowFrameLiveVarIds.push(lid);
+					}
+					li = li + 1;
+				}
+			}
+			return verifyExpr(inner, scope);
+		}
+		return verifyExpr(inner, scope);
+	}
+
+	static function verifyPair(a:IrExpr, b:IrExpr, scope:VerifyScope):BirResult<Bool, String> {
+		switch (verifyExpr(a, scope)) {
 			case Err(msg): return Err(msg);
 			case Ok(_):
 		}
-		return verifyExpr(b, symtab);
+		return verifyExpr(b, scope);
 	}
 
-	static function verifyExprArray(items:Array<IrExpr>, symtab:IrSymtab):BirResult<Bool, String> {
+	static function verifyExprArray(items:Array<IrExpr>, scope:VerifyScope):BirResult<Bool, String> {
 		var i = 0;
 		while (i < items.length) {
-			switch (verifyExpr(items[i], symtab)) {
+			switch (verifyExpr(items[i], scope)) {
 				case Err(msg): return Err(msg);
 				case Ok(_):
 			}

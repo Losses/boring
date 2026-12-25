@@ -1,5 +1,9 @@
 package bir;
 
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrEnumCtor;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrFieldKind;
 import bir.IrAst.IrSpan;
 import bir.IrModule.IrSymbolEntry;
 import bir.IrModule.IrSymtab;
@@ -423,5 +427,79 @@ class IrQueries {
 	public static function sourcePosOf(symtab:IrSymtab, fullName:String):Null<IrSpan> {
 		var entry = symtab.findByName(fullName);
 		return entry != null ? entry.span : null;
+	}
+
+	/**
+	 * Resolves an IrType (following typedef aliases) to its IrEnumDecl if it is an enum.
+	 */
+	public static function resolveEnumDecl(ty:IrType, symtab:IrSymtab):Null<IrEnumDecl> {
+		var resolved = follow(ty, symtab);
+		return switch (resolved) {
+			case TEnum(fullName, _): symtab.findEnum(fullName);
+			case _: null;
+		};
+	}
+
+	/**
+	 * Finds an enum constructor by name.
+	 */
+	public static function findEnumCtor(en:IrEnumDecl, name:String):Null<IrEnumCtor> {
+		var i = 0;
+		while (i < en.ctors.length) {
+			if (en.ctors[i].name == name) {
+				return en.ctors[i];
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	/**
+	 * Finds an enum constructor by its numeric discriminant index.
+	 */
+	public static function findEnumCtorByIndex(en:IrEnumDecl, index:Int):Null<IrEnumCtor> {
+		var i = 0;
+		while (i < en.ctors.length) {
+			if (en.ctors[i].index == index) {
+				return en.ctors[i];
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	/**
+	 * Checks whether an IrSpan is a valid SourceMapOriginSpan compatible with EmitOriginMap v3.
+	 */
+	public static function isValidOriginSpan(span:Null<IrSpan>, requirePositiveLineCol:Bool):Bool {
+		if (span == null) {
+			return false;
+		}
+		if (span.fileIdx < 0 || span.start < 0 || span.end < span.start) {
+			return false;
+		}
+		if (requirePositiveLineCol) {
+			return span.line >= 1 && span.col >= 1;
+		}
+		return span.line >= 0 && span.col >= 0;
+	}
+
+	/**
+	 * Counts non-static value fields (IFKVar) on a class declaration (used by RB01).
+	 */
+	public static function countInstanceVarFields(d:IrClassDecl):Int {
+		var count = 0;
+		var i = 0;
+		while (i < d.fields.length) {
+			var f = d.fields[i];
+			if (!f.isStatic) {
+				switch (f.kind) {
+					case IFKVar(_, _): count = count + 1;
+					case IFKMethod(_):
+				}
+			}
+			i = i + 1;
+		}
+		return count;
 	}
 }
