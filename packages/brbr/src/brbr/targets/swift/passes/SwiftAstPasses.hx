@@ -192,6 +192,8 @@ class SwiftAstPasses {
 	static var inImplStaticThis:Bool = false;
 	static var currentFnRetNullable:Bool = true;
 	static var currentFnRetType:Null<TType<SwiftTyExt>> = null;
+	static var fnHasPropagateThrow:Bool = false;
+	static var inTryDepth:Int = 0;
 
 	static function extractFloatTy(ty:Null<TType<SwiftTyExt>>):Null<TType<SwiftTyExt>> {
 		if (ty == null) return null;
@@ -2266,6 +2268,58 @@ class SwiftAstPasses {
 		return out;
 	}
 
+	static function extractResultErrType(ty:TType<SwiftTyExt>):Null<TType<SwiftTyExt>> {
+		return switch (ty) {
+			case TTyResult(_, errTy): errTy;
+			case TTyNamed(_, name, args) if ((name == "Result" || name == "std.Result" || StringTools.endsWith(name, ".Result")) && args.length >= 2):
+				args[1];
+			case _: null;
+		};
+	}
+
+	static function rewriteFailureReturnsToThrow(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SReturn(val, sp) if (val != null && isFailureReturnExpr(val)):
+					var errExpr = switch (val.kind) {
+						case ECall(_, args) if (args.length > 0): args[0];
+						case _: val;
+					};
+					var propErr = CoreAst.mkExpr(
+						ECall(TCTFreeFunc("BoringPropagateErr", null), [errExpr]),
+						CoreAst.voidType(),
+						sp
+					);
+					SThrow(propErr, sp);
+				case SIf(cond, tBody, eBody, sp):
+					SIf(cond, rewriteFailureReturnsToThrow(tBody), eBody != null ? rewriteFailureReturnsToThrow(eBody) : null, sp);
+				case SWhile(cond, body, sp):
+					SWhile(cond, rewriteFailureReturnsToThrow(body), sp);
+				case SDoWhile(body, cond, sp):
+					SDoWhile(rewriteFailureReturnsToThrow(body), cond, sp);
+				case SForIter(it, iter, body, sp):
+					SForIter(it, iter, rewriteFailureReturnsToThrow(body), sp);
+				case SForRange(it, st, en, inc, body, sp):
+					SForRange(it, st, en, inc, rewriteFailureReturnsToThrow(body), sp);
+				case SSwitch(subj, arms, defArm, sp):
+					var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (a in arms) {
+						outArms.push({pattern: a.pattern, guard: a.guard, body: rewriteFailureReturnsToThrow(a.body)});
+					}
+					SSwitch(subj, outArms, defArm != null ? rewriteFailureReturnsToThrow(defArm) : null, sp);
+				case SBlock(inner, sp):
+					SBlock(rewriteFailureReturnsToThrow(inner), sp);
+				case STryCatch(tb, en, ct, cb, fb, sp):
+					STryCatch(rewriteFailureReturnsToThrow(tb), en, ct, rewriteFailureReturnsToThrow(cb), fb != null ? rewriteFailureReturnsToThrow(fb) : null, sp);
+				case other: other;
+			});
+		}
+		return out;
+	}
+
 	static function rewriteNonResultReturnsInBlock(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		isVoid:Bool
@@ -2312,6 +2366,39 @@ class SwiftAstPasses {
 		return out;
 	}
 
+	static function wrapWithPropagateCatch(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		outRetType:TType<SwiftTyExt>,
+		span:IrSpan
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var errTy = extractResultErrType(outRetType);
+		var anyTy:TType<SwiftTyExt> = TTyNamed("Any", "Any", []);
+		var errIdent = CoreAst.mkExpr(EIdent("__boring_prop_err"), TTyNamed("BoringPropagateErr", "BoringPropagateErr", []), span);
+		var payloadExpr = CoreAst.mkExpr(EField(errIdent, "payload"), anyTy, span);
+		var castPayload = errTy != null ? CoreAst.mkExpr(ECast(payloadExpr, errTy, TCForceCast), errTy, span) : payloadExpr;
+		var failCall = CoreAst.mkExpr(
+			ECall(TCTClosure(CoreAst.mkExpr(EQualifiedIdent("", "failure"), CoreAst.voidType(), span)), [castPayload]),
+			outRetType,
+			span
+		);
+		var unexpectedErr = CoreAst.mkExpr(
+			EExt(SELabeledCall(TCTFreeFunc("fatalError", ""), [{
+				label: null,
+				value: CoreAst.mkExpr(
+					EExt(SELabeledCall(TCTFreeFunc("String", ""), [{label: "describing", value: CoreAst.mkExpr(EIdent("error"), anyTy, span)}])),
+					CoreAst.stringType(),
+					span
+				)
+			}])),
+			CoreAst.voidType(),
+			span
+		);
+		return [SExt(SSDoCatchTyped(stmts, [
+			SCCType("__boring_prop_err", TTyNamed("BoringPropagateErr", "BoringPropagateErr", []), [SReturn(failCall, span)]),
+			SCCWildcard([SExpr(unexpectedErr, span)])
+		]))];
+	}
+
 	static function transformFunc(
 		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
@@ -2332,8 +2419,12 @@ class SwiftAstPasses {
 			var savedNarrowed = narrowedNames.length;
 			var savedFnRetNull = currentFnRetNullable;
 			var savedFnRetTy = currentFnRetType;
+			var savedFnHasProp = fnHasPropagateThrow;
+			var savedTryDepth = inTryDepth;
 			currentFnRetNullable = isNullableTy(outRetType) || isResultType(outRetType);
 			currentFnRetType = outRetType;
+			fnHasPropagateThrow = false;
+			inTryDepth = 0;
 			outParams = new Array<TParam<SwiftTyExt>>();
 			for (param in fn.params) {
 				var pTy = param.ty;
@@ -2358,8 +2449,11 @@ class SwiftAstPasses {
 				});
 			}
 			outBody = transformBlock(fn.body, scope);
+			var didPropagateThrow = fnHasPropagateThrow;
 			currentFnRetNullable = savedFnRetNull;
 			currentFnRetType = savedFnRetTy;
+			fnHasPropagateThrow = savedFnHasProp;
+			inTryDepth = savedTryDepth;
 			while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
 			while (nullableLocals.length > savedNulls) nullableLocals.pop();
 			while (classAliases.length > savedAliases) classAliases.pop();
@@ -2369,6 +2463,8 @@ class SwiftAstPasses {
 					case _: false;
 				};
 				outBody = rewriteNonResultReturnsInBlock(outBody, isVoid);
+			} else if (didPropagateThrow) {
+				outBody = wrapWithPropagateCatch(outBody, outRetType, fn.span);
 			}
 		}
 		return {
@@ -2927,7 +3023,9 @@ class SwiftAstPasses {
 						SSwitch(outSubject, outArms, outDefault, span);
 					}
 				case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+					inTryDepth++;
 					var outTry = transformBlock(tryBody, scope);
+					inTryDepth--;
 					var catchSaved = scope.length;
 					scope.push({name: errName, mutated: false});
 					var outCatch = transformBlock(catchBody, scope);
@@ -3039,7 +3137,9 @@ class SwiftAstPasses {
 				var outElse = elseBody != null ? transformBlock(elseBody, scope) : null;
 				SSIfLet(outBindings, outThen, outElse);
 			case SSDoCatchTyped(doBody, clauses):
+				inTryDepth++;
 				var outDo = transformBlock(doBody, scope);
+				inTryDepth--;
 				var outClauses = new Array<SwiftCatchClause>();
 				for (clause in clauses) {
 					outClauses.push(switch (clause) {
@@ -3516,9 +3616,15 @@ class SwiftAstPasses {
 			case ELambda(params, retType, body):
 				var saved = scope.length;
 				var savedFnRetNull = currentFnRetNullable;
+				var savedFnRetTy = currentFnRetType;
+				var savedFnHasProp = fnHasPropagateThrow;
+				var savedTryDepth = inTryDepth;
 				if (retType != null) {
 					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
 				}
+				currentFnRetType = retType;
+				fnHasPropagateThrow = false;
+				inTryDepth = 0;
 				for (param in params) {
 					scope.push({name: param.name, mutated: false});
 				}
@@ -3526,9 +3632,16 @@ class SwiftAstPasses {
 					case TLBExpr(bodyExpr):
 						TLBExpr(transformExpr(bodyExpr, scope));
 					case TLBBlock(stmts):
-						TLBBlock(transformBlock(stmts, scope));
+						var tb = transformBlock(stmts, scope);
+						if (fnHasPropagateThrow && retType != null && isResultType(retType)) {
+							tb = wrapWithPropagateCatch(tb, retType, expr.span);
+						}
+						TLBBlock(tb);
 				};
 				currentFnRetNullable = savedFnRetNull;
+				currentFnRetType = savedFnRetTy;
+				fnHasPropagateThrow = savedFnHasProp;
+				inTryDepth = savedTryDepth;
 				popScopeTo(scope, saved);
 				ELambda(params, retType, outBody);
 			case EBlockExpr(stmts, tail):
@@ -3536,7 +3649,12 @@ class SwiftAstPasses {
 				var outStmts = transformBlock(stmts, scope);
 				var outTail = tail != null ? transformExpr(tail, scope) : null;
 				if (!isResultType(expr.ty)) {
-					outStmts = rewriteNonResultReturnsInBlock(outStmts, false);
+					if (currentFnRetType != null && isResultType(currentFnRetType) && inTryDepth == 0 && blockContainsFailureReturn(outStmts)) {
+						outStmts = rewriteFailureReturnsToThrow(outStmts);
+						fnHasPropagateThrow = true;
+					} else {
+						outStmts = rewriteNonResultReturnsInBlock(outStmts, false);
+					}
 				}
 				var blockFloat = extractFloatTy(expr.ty);
 				if (blockFloat != null) {
@@ -3580,7 +3698,7 @@ class SwiftAstPasses {
 						EExt(SEForceUnwrap(outInner));
 				}
 			case EExt(ext):
-				EExt(transformExprExt(ext, scope));
+				EExt(transformExprExt(ext, scope, expr.span));
 		};
 		return {
 			kind: nextKind,
@@ -3589,7 +3707,7 @@ class SwiftAstPasses {
 		};
 	}
 
-	static function transformExprExt(ext:SwiftExprExt, scope:Array<LocalBinding>):SwiftExprExt {
+	static function transformExprExt(ext:SwiftExprExt, scope:Array<LocalBinding>, span:IrSpan):SwiftExprExt {
 		return switch (ext) {
 			case SELabeledCall(callee, args):
 				var outCallee = transformCallTarget(callee, scope);
@@ -3624,14 +3742,26 @@ class SwiftAstPasses {
 			case SESwiftClosure(params, retType, isEscaping, body):
 				var saved = scope.length;
 				var savedFnRetNull = currentFnRetNullable;
+				var savedFnRetTy = currentFnRetType;
+				var savedFnHasProp = fnHasPropagateThrow;
+				var savedTryDepth = inTryDepth;
 				if (retType != null) {
 					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
 				}
+				currentFnRetType = retType;
+				fnHasPropagateThrow = false;
+				inTryDepth = 0;
 				for (param in params) {
 					scope.push({name: param.name, mutated: false});
 				}
 				var outBody = transformBlock(body, scope);
+				if (fnHasPropagateThrow && retType != null && isResultType(retType)) {
+					outBody = wrapWithPropagateCatch(outBody, retType, span);
+				}
 				currentFnRetNullable = savedFnRetNull;
+				currentFnRetType = savedFnRetTy;
+				fnHasPropagateThrow = savedFnHasProp;
+				inTryDepth = savedTryDepth;
 				popScopeTo(scope, saved);
 				SESwiftClosure(params, retType, isEscaping, outBody);
 			case SEStringInterp(parts, exprs):

@@ -185,12 +185,19 @@ class SwiftPrinterExpr {
 				} else {
 					opStr + innerStr;
 				}
+			case EBinary(TBUShr, left, right):
+				"boringUShr(" + printRootExpr(left) + ", " + printRootExpr(right) + ")";
 			case EBinary(op, left, right):
-				printExpr(left, selfPrec, selfOp, PSLeft, null)
+				var printedBin = printExpr(left, selfPrec, selfOp, PSLeft, null)
 					+ " "
 					+ printBinOp(op)
 					+ " "
 					+ printExpr(right, selfPrec, selfOp, PSRight, null);
+				if ((op == TBBoolAnd || op == TBBoolOr) && exprHasDirectThrow(right)) {
+					"(try (" + printedBin + "))";
+				} else {
+					printedBin;
+				}
 			case EArrayLit(elems):
 				"[" + joinArgs(elems) + "]";
 			case ETupleLit(elems):
@@ -263,9 +270,14 @@ class SwiftPrinterExpr {
 			case SEOptionalChain(recv, member):
 				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "?." + member;
 			case SENilCoalesce(left, right):
-				printExpr(left, selfPrec, selfOp, PSLeft, null)
+				var printedNil = printExpr(left, selfPrec, selfOp, PSLeft, null)
 					+ " ?? "
 					+ printExpr(right, selfPrec, selfOp, PSRight, null);
+				if (exprHasDirectThrow(right)) {
+					"(try (" + printedNil + "))";
+				} else {
+					printedNil;
+				}
 			case SEIsCheck(inner, target):
 				printExpr(inner, selfPrec, selfOp, PSLeft, null)
 					+ " is "
@@ -403,6 +415,101 @@ class SwiftPrinterExpr {
 		};
 	}
 
+	static function exprHasDirectThrow(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case EBlockExpr(stmts, tail): blockHasDirectThrow(stmts) || (tail != null && exprHasDirectThrow(tail));
+			case EUnary(_, operand): exprHasDirectThrow(operand);
+			case EBinary(_, left, right): exprHasDirectThrow(left) || exprHasDirectThrow(right);
+			case ECond(c, t, f): exprHasDirectThrow(c) || exprHasDirectThrow(t) || exprHasDirectThrow(f);
+			case ECast(inner, _, _): exprHasDirectThrow(inner);
+			case EField(recv, _): exprHasDirectThrow(recv);
+			case EIndex(recv, idx): exprHasDirectThrow(recv) || exprHasDirectThrow(idx);
+			case ECall(target, args):
+				var tThrows = switch (target) {
+					case TCTMethod(recv, _): exprHasDirectThrow(recv);
+					case TCTClosure(callee): exprHasDirectThrow(callee);
+					case _: false;
+				};
+				if (tThrows) return true;
+				for (a in args) if (exprHasDirectThrow(a)) return true;
+				false;
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprHasDirectThrow(el)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprHasDirectThrow(f.value)) return true;
+				false;
+			case EExt(SELabeledCall(callee, args)):
+				var tThrows = switch (callee) {
+					case TCTMethod(recv, _): exprHasDirectThrow(recv);
+					case TCTClosure(c): exprHasDirectThrow(c);
+					case _: false;
+				};
+				if (tThrows) return true;
+				for (a in args) if (exprHasDirectThrow(a.value)) return true;
+				false;
+			case EExt(SEForceUnwrap(inner) | SEOptionalChain(inner, _) | SEIsCheck(inner, _) | SEInOut(inner)):
+				exprHasDirectThrow(inner);
+			case EExt(SENilCoalesce(l, r)): exprHasDirectThrow(l) || exprHasDirectThrow(r);
+			case EExt(SEStringInterp(_, exprs)):
+				for (ex in exprs) if (exprHasDirectThrow(ex)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	static function blockHasDirectThrow(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SThrow(_, _): return true;
+				case SExpr(e, _):
+					if (exprHasDirectThrow(e)) return true;
+				case SLocal(_, _, _, init, _):
+					if (init != null && exprHasDirectThrow(init)) return true;
+				case SAssign(target, _, value, _):
+					if (exprHasDirectThrow(target) || exprHasDirectThrow(value)) return true;
+				case SReturn(value, _):
+					if (value != null && exprHasDirectThrow(value)) return true;
+				case SIf(cond, tBody, eBody, _):
+					if (exprHasDirectThrow(cond)) return true;
+					if (blockHasDirectThrow(tBody)) return true;
+					if (eBody != null && blockHasDirectThrow(eBody)) return true;
+				case SWhile(cond, body, _):
+					if (exprHasDirectThrow(cond)) return true;
+					if (blockHasDirectThrow(body)) return true;
+				case SDoWhile(body, cond, _):
+					if (blockHasDirectThrow(body)) return true;
+					if (exprHasDirectThrow(cond)) return true;
+				case SForIter(_, iter, body, _):
+					if (exprHasDirectThrow(iter)) return true;
+					if (blockHasDirectThrow(body)) return true;
+				case SForRange(_, start, end, _, body, _):
+					if (exprHasDirectThrow(start) || exprHasDirectThrow(end)) return true;
+					if (blockHasDirectThrow(body)) return true;
+				case SBlock(body, _):
+					if (blockHasDirectThrow(body)) return true;
+				case SSwitch(subject, arms, defArm, _):
+					if (exprHasDirectThrow(subject)) return true;
+					for (a in arms) {
+						if (a.guard != null && exprHasDirectThrow(a.guard)) return true;
+						if (blockHasDirectThrow(a.body)) return true;
+					}
+					if (defArm != null && blockHasDirectThrow(defArm)) return true;
+				case SExt(SSGuardLet(bindings, elseBody)):
+					for (b in bindings) if (exprHasDirectThrow(b.value)) return true;
+					if (blockHasDirectThrow(elseBody)) return true;
+				case SExt(SSIfLet(bindings, thenBody, elseBody)):
+					for (b in bindings) if (exprHasDirectThrow(b.value)) return true;
+					if (blockHasDirectThrow(thenBody)) return true;
+					if (elseBody != null && blockHasDirectThrow(elseBody)) return true;
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
 	static function printBlockExpr(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		tail:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
@@ -412,9 +519,14 @@ class SwiftPrinterExpr {
 			case SExpr(_, _): true;
 			case _: false;
 		};
+		var throwsBlock = blockHasDirectThrow(stmts) || (tail != null && exprHasDirectThrow(tail));
 		var w = new SourceWriter("  ");
+		if (throwsBlock) {
+			w.write("(try ");
+		}
 		if (!isSingleExprBlock && isConcreteBlockRetType(retTy)) {
-			w.writeln("{ () -> " + SwiftPrinterType.printType(retTy) + " in");
+			var throwsKw = throwsBlock ? "throws " : "";
+			w.writeln("{ () " + throwsKw + "-> " + SwiftPrinterType.printType(retTy) + " in");
 		} else {
 			w.writeln("{");
 		}
@@ -450,7 +562,7 @@ class SwiftPrinterExpr {
 				SwiftPrinterStmt.printStmts(w, stmts);
 			}
 		});
-		w.write("}()");
+		w.write(throwsBlock ? "}())" : "}()");
 		return w.finish();
 	}
 

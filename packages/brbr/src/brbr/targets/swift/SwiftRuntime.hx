@@ -199,6 +199,13 @@ public final class BoringThrownErr: Error, @unchecked Sendable {
     }
 }
 
+public struct BoringPropagateErr: Error {
+    public let payload: Any
+    public init(_ payload: Any) {
+        self.payload = payload
+    }
+}
+
 public enum BoringResult<T, E> {
     case ok(T)
     case err(E)
@@ -1230,6 +1237,8 @@ public func boringMathMax(_ a: Double, _ b: Double) -> Double {
 @_disfavoredOverload @inline(__always) public func boringSub(_ a: Double, _ b: Double) -> Double { return a - b }
 @inline(__always) public func boringMul(_ a: Int32, _ b: Int32) -> Int32 { return a &* b }
 @_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }
+@inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
+@_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
 
 public func boringFormatFloat(_ value: Double) -> String {
     if value.isNaN { return "NaN" }

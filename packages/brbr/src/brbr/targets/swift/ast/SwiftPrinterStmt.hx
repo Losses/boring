@@ -59,6 +59,17 @@ class SwiftPrinterStmt {
 						case _:
 					}
 				}
+				if (!handledArraySet && op == TBUShr) {
+					var targetText = SwiftPrinterExpr.printRootExpr(target);
+					var valueText = SwiftPrinterExpr.printRootExpr(value);
+					w.write(targetText);
+					w.write(" = boringUShr(");
+					w.write(targetText);
+					w.write(", ");
+					w.write(valueText);
+					w.writeln(")");
+					handledArraySet = true;
+				}
 				if (!handledArraySet) {
 					w.write(SwiftPrinterExpr.printRootExpr(target));
 					w.write(" ");
