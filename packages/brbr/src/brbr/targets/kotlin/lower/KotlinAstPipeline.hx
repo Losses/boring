@@ -115,6 +115,7 @@ class KotlinAstPipeline {
 			"SortedTable",
 			"mapBuilder",
 			"setBuilder",
+			"compareInts",
 			"compareStrings"
 		];
 		var extra:Array<String> = [];
@@ -316,7 +317,7 @@ class KotlinAstPipeline {
 		return switch (name) {
 			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
-				| "SortedSet" | "SortedSetBuilder" | "SortedMapTable" | "SortedMapTableBuilder"
+				| "SortedSet" | "SortedSetBuilder" | "SortedTable" | "SortedMapTable" | "SortedMapTableBuilder"
 				| "SortedSetTable" | "SortedSetTableBuilder"
 				| "Test" | "TestTraceRecorder" | "UStringRT" | "UString" | "ListFill":
 				true;

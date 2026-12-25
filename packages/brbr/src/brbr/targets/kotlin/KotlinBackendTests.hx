@@ -92,11 +92,15 @@ class KotlinBackendTests {
 		testNullableListIndexedAssignAutoGrows();
 		testBitwiseCompoundAssignUsesKotlinInfix();
 		testSortedSetTableOverridesToString();
+		testSortedTableRuntimeSupport();
 		testComputedGetterOnlyFieldEmitsPropertyFacade();
 		testComparableDataClassSkipsComputedGetterAndImplementsComparable();
 		testExpectErrEqualsFloatAndResultGating();
 		testParityPerfCodegenFixes();
 		testWaveBKotlinFixes();
+		testLargeStaticChunking();
+		testArrayComprehensionAndFromCharCode();
+		testOptionalDefaultCtorArgsAndHexParseInt();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1127,6 +1131,33 @@ class KotlinBackendTests {
 		);
 	}
 
+	static function testSortedTableRuntimeSupport():Void {
+		var rt = KotlinRuntime.SORTED_TABLE_SOURCE;
+		assert(contains(rt, "fun compareInts(a: Int, b: Int): Int = a.compareTo(b)"), "SortedTable exposes compareInts");
+		assert(contains(rt, "fun compareStrings(a: String, b: String): Int = a.compareTo(b)"), "SortedTable exposes compareStrings");
+		assert(contains(rt, "fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V>"), "SortedTable.mapBuilder has default comparator");
+		assert(contains(rt, "fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K>"), "SortedTable.setBuilder has default comparator");
+		assert(contains(rt, "override fun toString(): String = keysList.indices.joinToString(\", \", \"{\", \"}\")"), "SortedMapTable overrides toString with braced key=value format");
+
+		var cmpIntsCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ETypeExpr("runtime.SortedTable"), TVoid), "compareInts", true), TVoid), [
+				mkExpr(EConst(ICInt(1)), TInt(32)),
+				mkExpr(EConst(ICInt(2)), TInt(32))
+			]),
+			TInt(32)
+		);
+		var cls = mkSimpleClass("app.SortedOnly", "SortedOnly", [], [
+			mkMethod("cmp", true, [], TInt(32), mkExpr(EReturn(cmpIntsCall), TVoid))
+		]);
+		var res = emitToSink([
+			{name: "app.SortedOnly", fileIdx: 0, filePath: "src/app/SortedOnly.hx", imports: [], decls: [IDClass(cls)], dataTables: [], span: span(0, 1)}
+		]);
+		assert(res.sink.get("rt/SortedTable.kt") != null, "SortedTable.kt emitted on demand for runtime.SortedTable reference");
+		var code = res.sink.get("app/SortedOnly.kt");
+		assert(code != null && contains(code, "import brbr.rt.SortedTable"), "SortedOnly.kt imports brbr.rt.SortedTable");
+		assert(code != null && contains(code, "SortedTable.compareInts(1, 2)"), "SortedOnly.kt emits SortedTable.compareInts(1, 2)");
+	}
+
 	static function testComputedGetterOnlyFieldEmitsPropertyFacade():Void {
 		var startVar = mkVar(390, "start", TInt(32));
 		var endVar = mkVar(391, "end", TInt(32));
@@ -1757,6 +1788,205 @@ class KotlinBackendTests {
 			assert(contains(kt, "items.size") && !contains(kt, "items.length"), "ReadOnlyArray.length lowers to .size: " + kt);
 			assert(contains(kt, "IllegalStateException(\"exhaustive\")"), "expression when without default emits exhaustive throw: " + kt);
 			assert(contains(kt, "BoringResult.Ok<*>") && !contains(kt, "component1"), "BoringResult EEnumParameter casts to Ok.value instead of component1: " + kt);
+		}
+	}
+
+	static function testLargeStaticChunking():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var arrTy = TClass("Array", [intTy]);
+		var elems:Array<IrExpr> = [];
+		var i = 0;
+		while (i < 1200) {
+			elems.push(mkExpr(EConst(ICInt(i)), intTy));
+			i = i + 1;
+		}
+		var sb = new StringBuf();
+		var j = 0;
+		while (j < 20000) {
+			sb.add("a");
+			j = j + 1;
+		}
+		var bigStr = sb.toString();
+
+		var arrField:IrField = {
+			name: "BIG_UNITS",
+			kind: IFKVar(true, true),
+			ty: arrTy,
+			isStatic: true,
+			isPublic: true,
+			isExtern: false,
+			isOverride: false,
+			isInline: false,
+			isFinal: true,
+			meta: [],
+			init: mkExpr(EArrayDecl(elems), arrTy),
+			declOrder: 0,
+			span: sp
+		};
+		var strField:IrField = {
+			name: "BIG_TEXT",
+			kind: IFKVar(true, true),
+			ty: TString,
+			isStatic: true,
+			isPublic: true,
+			isExtern: false,
+			isOverride: false,
+			isInline: false,
+			isFinal: true,
+			meta: [],
+			init: mkExpr(EConst(ICString(bigStr)), TString),
+			declOrder: 1,
+			span: sp
+		};
+		var cls = mkSimpleClass("pkg.big.BigStatic", "BigStatic", [arrField, strField], []);
+		var res = emitToSink([
+			{
+				name: "pkg.big.BigStatic",
+				filePath: "src/pkg/big/BigStatic.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "large static chunking emits without errors");
+		var kt = res.sink.get("pkg/big/BigStatic.kt");
+		assert(kt != null, "emits pkg/big/BigStatic.kt");
+		if (kt != null) {
+			assert(contains(kt, "val BIG_UNITS: MutableList<Int> = __init_BIG_UNITS()"), "BIG_UNITS uses __init_BIG_UNITS()");
+			assert(contains(kt, "val _out = ArrayList<Int>(1200)"), "BIG_UNITS pre-sizes ArrayList<Int>(1200)");
+			assert(contains(kt, "__fill_BIG_UNITS_0(_out)"), "BIG_UNITS emits chunk 0 call");
+			assert(contains(kt, "__fill_BIG_UNITS_1(_out)"), "BIG_UNITS emits chunk 1 call");
+			assert(contains(kt, "__fill_BIG_UNITS_2(_out)"), "BIG_UNITS emits chunk 2 call");
+			assert(contains(kt, "private fun __fill_BIG_UNITS_0(_out: MutableList<Int>)"), "BIG_UNITS defines chunk 0 helper");
+			assert(contains(kt, "val BIG_TEXT: String = __init_BIG_TEXT()"), "BIG_TEXT uses __init_BIG_TEXT() instead of const val");
+			assert(!contains(kt, "const val BIG_TEXT"), "BIG_TEXT is not emitted as const val");
+			assert(contains(kt, "val _sb = StringBuilder(20000)"), "BIG_TEXT pre-sizes StringBuilder(20000)");
+			assert(contains(kt, "_sb.append(\""), "BIG_TEXT emits chunked _sb.append calls");
+		}
+	}
+
+	static function testArrayComprehensionAndFromCharCode():Void {
+		var sp = span(0, 1);
+		var nVar = mkVar(1, "n", TInt(32));
+		var iterVar = mkVar(2, "_", TInt(32));
+		var intArrTy = TClass("Array", [TInt(32)]);
+		var levelsVar = mkVar(3, "levels", intArrTy);
+		var compExpr = mkExpr(
+			EArrayDecl([
+				mkExpr(
+					ERangeFor(
+						iterVar,
+						mkExpr(EConst(ICInt(0)), TInt(32)),
+						mkExpr(ELocal(nVar), TInt(32)),
+						mkExpr(EConst(ICInt(0)), TInt(32))
+					),
+					TVoid
+				)
+			]),
+			intArrTy
+		);
+		var makeZeros = mkMethod("makeZeros", true, [nVar], intArrTy, mkExpr(EBlock([
+			mkExpr(EVar(levelsVar, compExpr), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(levelsVar), intArrTy)), TVoid)
+		]), intArrTy));
+		var codeVar = mkVar(4, "code", TInt(32));
+		var fromCode = mkMethod("fromCode", true, [codeVar], TString, mkExpr(EReturn(mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("String"), TTypeRef(TString)), "fromCharCode", true), TFn([{name: "c", ty: TInt(32), isOptional: false}], TString)),
+				[mkExpr(ELocal(codeVar), TInt(32))]
+			),
+			TString
+		)), TString));
+		var cls = mkSimpleClass("pkg.comp.CompTest", "CompTest", [], [makeZeros, fromCode]);
+		var res = emitToSink([
+			{
+				name: "pkg.comp.CompTest",
+				filePath: "src/pkg/comp/CompTest.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "array comprehension and fromCharCode emit without errors");
+		var kt = res.sink.get("pkg/comp/CompTest.kt");
+		assert(kt != null, "emits pkg/comp/CompTest.kt");
+		if (kt != null) {
+			assert(contains(kt, "run {"), "array comprehension emits run block");
+			assert(contains(kt, "until n"), "array comprehension emits range loop");
+			assert(contains(kt, ".add(0)"), "array comprehension appends element value");
+			assert(!contains(kt, "for (_ in"), "wildcard loop variable is renamed for Kotlin");
+			assert(contains(kt, "UString.fromCharCode(code)"), "String.fromCharCode routes through UString.fromCharCode");
+			assert(!contains(kt, "code.toChar().toString()"), "String.fromCharCode no longer truncates to 16-bit Char");
+		}
+		assert(contains(KotlinRuntime.USTRING_SOURCE, "fun fromCharCode("), "UString.kt exposes fromCharCode helper");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun equals(other: Any?): Boolean") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun hashCode(): Int"), "SortedTable shims override equals and hashCode");
+	}
+
+	static function testOptionalDefaultCtorArgsAndHexParseInt():Void {
+		var sp = span(0, 1);
+		// 1. Non-data class with nullable ctor param and non-null field initialized via default
+		var optParam = mkVar(10, "mode", TNull(TString));
+		var nonDataCls = mkSimpleClass("pkg.opt.Engine", "Engine", [mkVarField("mode", TString, false, true)], []);
+		nonDataCls.ctor = mkMethod("new", false, [optParam], TVoid, mkExpr(EBlock([
+			mkExpr(EBinOp(
+				BOAssign,
+				mkExpr(EField(mkExpr(ELocal(mkVar(0, "this", TClass("pkg.opt.Engine", []))), TClass("pkg.opt.Engine", [])), "mode", false), TString),
+				mkExpr(EIf(
+					mkExpr(EBinOp(BONotEq, mkExpr(ELocal(optParam), TNull(TString)), mkExpr(EConst(ICNull), TNull(TString))), TBool),
+					mkExpr(ELocal(optParam), TString),
+					mkExpr(EConst(ICString("default")), TString)
+				), TString)
+			), TVoid)
+		]), TVoid));
+		// 2. Data class with non-null defaulted field and nullable ctor param
+		var dcText = mkVar(20, "text", TString);
+		var dcDisplay = mkVar(21, "displayText", TNull(TString));
+		var displayField = mkVarField("displayText", TString, false, true);
+		displayField.init = mkExpr(ELocal(dcText), TString);
+		var dataCls = mkSimpleClass("pkg.opt.Item", "Item", [mkVarField("text", TString, false, true), displayField], []);
+		dataCls.meta = [{name: "dataClass", params: []}];
+		dataCls.ctor = mkMethod("new", false, [dcText, dcDisplay], TVoid, null);
+		var mVar = mkVar(30, "m", TNull(TString));
+		var dVar = mkVar(31, "d", TNull(TString));
+		var hVar = mkVar(32, "h", TString);
+		var mkEngine = mkMethod("mkEngine", true, [mVar], TClass("pkg.opt.Engine", []), mkExpr(EReturn(
+			mkExpr(ENew("pkg.opt.Engine", [], [mkExpr(ELocal(mVar), TNull(TString))]), TClass("pkg.opt.Engine", []))
+		), TVoid));
+		var mkItem = mkMethod("mkItem", true, [dcText, dVar], TClass("pkg.opt.Item", []), mkExpr(EReturn(
+			mkExpr(ENew("pkg.opt.Item", [], [mkExpr(ELocal(dcText), TString), mkExpr(ELocal(dVar), TNull(TString))]), TClass("pkg.opt.Item", []))
+		), TVoid));
+		var parseHex = mkMethod("parseHex", true, [hVar], TNull(TInt(32)), mkExpr(EReturn(
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("Std"), TTypeRef(TClass("Std", []))), "parseInt", true), TFn([{name: "x", ty: TString, isOptional: false}], TNull(TInt(32)))),
+				[mkExpr(ELocal(hVar), TString)]
+			), TNull(TInt(32)))
+		), TVoid));
+		var callerCls = mkSimpleClass("pkg.opt.Caller", "Caller", [], [mkEngine, mkItem, parseHex]);
+		var res = emitToSink([
+			{
+				name: "pkg.opt.Engine",
+				filePath: "src/pkg/opt/Engine.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(nonDataCls), IDClass(dataCls), IDClass(callerCls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "optional default ctor args and hex parseInt emit without errors");
+		var kt = res.sink.get("pkg/opt/Engine.kt");
+		assert(kt != null, "emits pkg/opt/Engine.kt");
+		if (kt != null) {
+			assert(contains(kt, "return Engine(m)"), "non-data class passes nullable arg without !! or elvis");
+			assert(!contains(kt, "Engine(m!!)") && !contains(kt, "Engine(m ?: "), "non-data class does not force-unwrap or elvis-coerce nullable ctor arg");
+			assert(!contains(kt, "d ?: \"\"") && !contains(kt, "d!!"), "data class does not coerce runtime nullable arg to empty string or !!");
+			assert(contains(kt, "if (__opt_arg_1 == null)"), "data class branches on nullability of defaulted arg");
+			assert(contains(kt, "startsWith(\"0x\", true)") && contains(kt, "toIntOrNull(16)"), "Std.parseInt handles 0x hex strings");
 		}
 	}
 }

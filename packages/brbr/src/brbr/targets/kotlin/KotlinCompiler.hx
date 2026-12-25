@@ -561,7 +561,10 @@ class KotlinCompiler {
 				case "std.Result" | "Result": state.markShimUsed("std.Result");
 				case "std.Test" | "Test": state.markShimUsed("std.Test");
 				case "std.UStringRT" | "UStringRT" | "std.UString" | "UString": state.markShimUsed("std.UStringRT");
-				case "std.SortedMap" | "SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder":
+				case "std.SortedMap" | "SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder"
+					| "runtime.SortedTable" | "SortedTable" | "runtime.SortedMapTable" | "SortedMapTable"
+					| "runtime.SortedSetTable" | "SortedSetTable" | "runtime.SortedMapTableBuilder"
+					| "SortedMapTableBuilder" | "runtime.SortedSetTableBuilder" | "SortedSetTableBuilder":
 					state.markShimUsed("std.SortedMap");
 				case "haxe.io.FPHelper" | "FPHelper": state.markShimUsed("haxe.io.FPHelper");
 				case "haxe.io.BytesBuffer" | "BytesBuffer": state.markShimUsed("haxe.io.BytesBuffer");
@@ -674,7 +677,14 @@ class KotlinCompiler {
 					collectExprShimRefs(args[i], out);
 					i = i + 1;
 				}
-			case EField(target, _, _):
+			case EField(target, fieldName, isStatic):
+				if (isStatic && fieldName == "fromCharCode") {
+					switch (target.kind) {
+						case ETypeExpr("String") | ETypeExpr("std.String"):
+							if (out.indexOf("UString") < 0) out.push("UString");
+						case _:
+					}
+				}
 				collectExprShimRefs(target, out);
 			case EArray(target, index):
 				collectExprShimRefs(target, out);

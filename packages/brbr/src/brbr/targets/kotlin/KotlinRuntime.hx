@@ -101,6 +101,10 @@ class KotlinRuntime {
         val v = codePoint - 0x10000
         return (0xD800 + (v shr 10)).toChar().toString() + (0xDC00 + (v and 0x3FF)).toChar().toString()
     }
+    fun fromCharCode(codePoint: Int): String {
+        if (codePoint in 0x10000..0x10FFFF) return encodeCodePoint(codePoint)
+        return codePoint.toChar().toString()
+    }
     fun fromCodePoint(codePoint: Int): BoringResult<String, UStringFault> {
         if (codePoint < 0 || codePoint > 0x10FFFF || codePoint in 0xD800..0xDFFF) {
             return BoringResult.Err(UStringFault.InvalidCodePoint(codePoint))
@@ -760,6 +764,8 @@ private fun <K> defaultSortedCompare(a: K, b: K): Int {
     return a.toString().compareTo(b.toString())
 }
 
+fun compareInts(a: Int, b: Int): Int = a.compareTo(b)
+
 fun compareStrings(a: String, b: String): Int = a.compareTo(b)
 
 class SortedMapTable<K, V>(
@@ -819,6 +825,20 @@ class SortedMapTable<K, V>(
         }
         return true
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SortedMapTable<*, *>) return false
+        if (keysList.size != other.keysList.size) return false
+        for (i in keysList.indices) {
+            if (keysList[i] != other.keysList[i] || valuesList[i] != other.valuesList[i]) return false
+        }
+        return true
+    }
+
+    override fun hashCode(): Int = 31 * keysList.hashCode() + valuesList.hashCode()
+
+    override fun toString(): String = keysList.indices.joinToString(\", \", \"{\", \"}\") { \"${keysList[it]}=${valuesList[it]}\" }
 }
 
 class SortedMapTableBuilder<K, V>(
@@ -911,6 +931,18 @@ class SortedSetTable<K>(
         return true
     }
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SortedSetTable<*>) return false
+        if (items.size != other.items.size) return false
+        for (i in items.indices) {
+            if (items[i] != other.items[i]) return false
+        }
+        return true
+    }
+
+    override fun hashCode(): Int = items.hashCode()
+
     override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")
 }
 
@@ -957,12 +989,13 @@ object SortedSet {
 }
 
 object SortedTable {
+    fun compareInts(a: Int, b: Int): Int = a.compareTo(b)
     fun compareStrings(a: String, b: String): Int = a.compareTo(b)
-    fun <K, V> mapBuilder(compare: (K, K) -> Int): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
-    fun <K> setBuilder(compare: (K, K) -> Int): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
+    fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
+    fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 }
 
-fun <K, V> mapBuilder(compare: (K, K) -> Int): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
-fun <K> setBuilder(compare: (K, K) -> Int): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
+fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
+fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 ";
 }

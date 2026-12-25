@@ -533,6 +533,169 @@ class KotlinPrinterDecl {
 		return KotlinPrinterExpr.printExprRoot(init);
 	}
 
+	static inline var LARGE_ARRAY_CHUNK_SIZE:Int = 512;
+	static inline var LARGE_ARRAY_CHUNK_MAX_CHARS:Int = 16000;
+	static inline var LARGE_STRING_CHUNK_THRESHOLD:Int = 16000;
+	static inline var LARGE_STRING_CHUNK_SIZE:Int = 8000;
+
+	static function sanitizeHelperSuffix(name:String):String {
+		var buf = new StringBuf();
+		var i = 0;
+		var len = name.length;
+		while (i < len) {
+			var c = name.charCodeAt(i);
+			if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95) {
+				buf.addChar(c);
+			}
+			i++;
+		}
+		var out = buf.toString();
+		return out.length > 0 ? out : "field";
+	}
+
+	static function formatChunkArrayElem(
+		el:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		elemTy:String
+	):String {
+		var raw = KotlinPrinterExpr.printExprRoot(el);
+		if (elemTy == "Double" || elemTy == "Float") {
+			var suffix = elemTy == "Double" ? ".0" : ".0f";
+			return switch (el.kind) {
+				case ELit(TLInt(intRaw, _, _)): intRaw + suffix;
+				case EUnary(TUNeg, inner):
+					switch (inner.kind) {
+						case ELit(TLInt(intRaw, _, _)): "-" + intRaw + suffix;
+						case _: raw;
+					}
+				case _: raw;
+			};
+		}
+		return raw;
+	}
+
+	static function tryPrintChunkedArrayField(
+		w:SourceWriter,
+		mods:Array<String>,
+		field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		tyStr:String
+	):Bool {
+		if (field.init == null) {
+			return false;
+		}
+		var elems = switch (field.init.kind) {
+			case EArrayLit(es): es;
+			case _: null;
+		};
+		if (elems == null || elems.length <= LARGE_ARRAY_CHUNK_SIZE) {
+			return false;
+		}
+		var elemInfo:Null<{elemTy:String, isReadOnly:Bool}> = switch (field.init.ty) {
+			case TTyArray(et, ro): {elemTy: KotlinPrinterType.printType(et), isReadOnly: ro};
+			case _:
+				switch (field.ty) {
+					case TTyArray(et, ro): {elemTy: KotlinPrinterType.printType(et), isReadOnly: ro};
+					case _: null;
+				};
+		};
+		if (elemInfo == null) {
+			return false;
+		}
+		var safeName = sanitizeHelperSuffix(field.name);
+		var initFn = "__init_" + safeName;
+		var elemTy = elemInfo.elemTy;
+		var retTy = (elemInfo.isReadOnly ? "List<" : "MutableList<") + elemTy + ">";
+
+		var chunks:Array<Array<String>> = [];
+		var current:Array<String> = [];
+		var currentChars = 0;
+		for (el in elems) {
+			var printed = formatChunkArrayElem(el, elemTy);
+			if (current.length > 0 && (current.length >= LARGE_ARRAY_CHUNK_SIZE || currentChars + printed.length + 2 > LARGE_ARRAY_CHUNK_MAX_CHARS)) {
+				chunks.push(current);
+				current = [];
+				currentChars = 0;
+			}
+			current.push(printed);
+			currentChars += printed.length + 2;
+		}
+		if (current.length > 0) {
+			chunks.push(current);
+		}
+
+		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " = " + initFn + "()");
+		w.writeln("private fun " + initFn + "(): " + retTy + " {");
+		w.withIndent(function() {
+			w.writeln("val _out = ArrayList<" + elemTy + ">(" + Std.string(elems.length) + ")");
+			var ci = 0;
+			while (ci < chunks.length) {
+				w.writeln("__fill_" + safeName + "_" + Std.string(ci) + "(_out)");
+				ci++;
+			}
+			w.writeln("return _out");
+		});
+		w.writeln("}");
+		var ci = 0;
+		while (ci < chunks.length) {
+			var chunk = chunks[ci];
+			w.writeln("private fun __fill_" + safeName + "_" + Std.string(ci) + "(_out: MutableList<" + elemTy + ">) {");
+			w.withIndent(function() {
+				w.writeln("_out.addAll(listOf(" + chunk.join(", ") + "))");
+			});
+			w.writeln("}");
+			ci++;
+		}
+		return true;
+	}
+
+	static function tryPrintChunkedStringField(
+		w:SourceWriter,
+		vis:String,
+		field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		tyStr:String
+	):Bool {
+		if (field.init == null) {
+			return false;
+		}
+		var strVal = switch (field.init.kind) {
+			case ELit(TLString(s)): s;
+			case _: null;
+		};
+		if (strVal == null || strVal.length <= LARGE_STRING_CHUNK_THRESHOLD) {
+			return false;
+		}
+		var mods:Array<String> = [];
+		if (vis.length > 0) {
+			mods.push(vis);
+		}
+		mods.push(field.mutability == TMVar ? "var" : "val");
+		var safeName = sanitizeHelperSuffix(field.name);
+		var initFn = "__init_" + safeName;
+		var len = strVal.length;
+		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " = " + initFn + "()");
+		w.writeln("private fun " + initFn + "(): String {");
+		w.withIndent(function() {
+			w.writeln("val _sb = StringBuilder(" + Std.string(len) + ")");
+			var pos = 0;
+			while (pos < len) {
+				var end = pos + LARGE_STRING_CHUNK_SIZE;
+				if (end > len) {
+					end = len;
+				} else if (end > pos + 1) {
+					var lastCode = strVal.charCodeAt(end - 1);
+					if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+						end--;
+					}
+				}
+				var slice = strVal.substr(pos, end - pos);
+				w.writeln("_sb.append(\"" + KotlinPrinterExpr.escapeString(slice) + "\")");
+				pos = end;
+			}
+			w.writeln("return _sb.toString()");
+		});
+		w.writeln("}");
+		return true;
+	}
+
 	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {
 		var vis = printVisibility(field.visibility);
 		var mods:Array<String> = [];
@@ -555,6 +718,12 @@ class KotlinPrinterDecl {
 		};
 		mods.push(kw);
 		var tyStr = KotlinPrinterType.printType(field.ty);
+		if (tryPrintChunkedArrayField(w, mods, field, tyStr)) {
+			return;
+		}
+		if (tryPrintChunkedStringField(w, vis, field, tyStr)) {
+			return;
+		}
 		var initPart = field.init != null ? " = " + printFieldInit(tyStr, field.init) : "";
 		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + initPart);
 	}
