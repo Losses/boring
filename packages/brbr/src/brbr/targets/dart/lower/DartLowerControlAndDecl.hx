@@ -497,7 +497,19 @@ class DartLowerControlAndDecl {
 						rhs.span
 					);
 				}
-				SAssign(loweredLhs, null, loweredRhs, expr.span);
+				switch (loweredLhs.kind) {
+					case EIndex(recv, idx) if (switch (recv.ty) {
+						case TTyArray(TTyNullable(_), _): true;
+						case _: false;
+					}):
+						SExpr(CoreAst.mkExpr(
+							ECall(TCTStaticMethod("runtime", "listSetGrow"), [recv, idx, loweredRhs]),
+							loweredRhs.ty,
+							expr.span
+						), expr.span);
+					case _:
+						SAssign(loweredLhs, null, loweredRhs, expr.span);
+				}
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				var loweredLhs = ctx.lowerExpr(lhs);
 				var loweredRhs = ctx.lowerExpr(rhs);
@@ -737,12 +749,8 @@ class DartLowerControlAndDecl {
 								}
 							}
 							if (hasOk && hasErrThrow) {
-								switch (ty) {
-									case TTyNullable(inner):
-										ty = inner;
-										loweredInit = CoreAst.mkExpr(EExt(DENullAssert(loweredInit)), inner, loweredInit.span);
-									case _:
-								}
+								// Keep nullable BoringResult<T?, E> payload type intact:
+								// Ok(null) is valid and must not crash with `!`.
 							}
 						}
 					case _:
@@ -1596,6 +1604,8 @@ class DartLowerControlAndDecl {
 		}
 		if (body != null && stmtsUseBoringThrownErr(body)) {
 			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
+				case TTyResult(_, e):
+					e;
 				case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
 					args[1];
 				case _: null;
@@ -2119,6 +2129,35 @@ class DartLowerControlAndDecl {
 			case EField(recv, _): exprUsesBoringThrownErr(recv);
 			case EIndex(recv, idx): exprUsesBoringThrownErr(recv) || exprUsesBoringThrownErr(idx);
 			case ECond(c, t, el): exprUsesBoringThrownErr(c) || exprUsesBoringThrownErr(t) || exprUsesBoringThrownErr(el);
+			case ELambda(_, _, lbody):
+				switch (lbody) {
+					case TLBBlock(stmts): stmtsUseBoringThrownErr(stmts);
+					case TLBExpr(inner): exprUsesBoringThrownErr(inner);
+				}
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner) | DEIsCheck(inner, _, _) | DEConditionalAccess(inner, _) | DEConstLit(inner):
+						exprUsesBoringThrownErr(inner);
+					case DEIfNull(l, r):
+						exprUsesBoringThrownErr(l) || exprUsesBoringThrownErr(r);
+					case DECascade(recv, ops):
+						var hit = exprUsesBoringThrownErr(recv);
+						var oi = 0;
+						while (oi < ops.length && !hit) {
+							if (exprUsesBoringThrownErr(ops[oi])) hit = true;
+							oi = oi + 1;
+						}
+						hit;
+					case DESwitchExpr(subj, arms):
+						var hit = exprUsesBoringThrownErr(subj);
+						var ai = 0;
+						while (ai < arms.length && !hit) {
+							if (exprUsesBoringThrownErr(arms[ai].value)) hit = true;
+							ai = ai + 1;
+						}
+						hit;
+					case _: false;
+				}
 			case _: false;
 		};
 	}
@@ -2135,6 +2174,11 @@ class DartLowerControlAndDecl {
 				case SIf(cond, thenB, elseB, _):
 					exprUsesBoringThrownErr(cond) || stmtsUseBoringThrownErr(thenB) || (elseB != null && stmtsUseBoringThrownErr(elseB));
 				case SWhile(cond, body, _): exprUsesBoringThrownErr(cond) || stmtsUseBoringThrownErr(body);
+				case SBlock(b, _): stmtsUseBoringThrownErr(b);
+				case SForRange(_, st, en, _, b, _):
+					exprUsesBoringThrownErr(st) || exprUsesBoringThrownErr(en) || stmtsUseBoringThrownErr(b);
+				case SForIter(_, it, b, _):
+					exprUsesBoringThrownErr(it) || stmtsUseBoringThrownErr(b);
 				case STryCatch(t, _, _, c, f, _):
 					stmtsUseBoringThrownErr(t) || stmtsUseBoringThrownErr(c) || (f != null && stmtsUseBoringThrownErr(f));
 				case SExt(DSSwitchPattern(subj, arms, def)):

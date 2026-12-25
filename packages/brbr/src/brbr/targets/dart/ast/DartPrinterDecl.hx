@@ -102,20 +102,54 @@ class DartPrinterDecl {
 		if (decl.superType != null) {
 			header = header + " extends " + DartPrinterType.printType(decl.superType);
 		}
-		if (decl.interfaces.length > 0) {
-			var ifaceParts = new Array<String>();
-			for (iface in decl.interfaces) {
-				ifaceParts.push(DartPrinterType.printType(iface));
+		var hasEq = false;
+		var hasHash = false;
+		for (m in decl.methods) {
+			if (m.name == "==" || m.name == "operator ==") hasEq = true;
+			if (m.name == "hashCode") hasHash = true;
+		}
+		var dataClassEqFields = new Array<String>();
+		if (decl.isDataClass && !isSealedVariant) {
+			for (f in decl.fields) {
+				if (!f.isStatic) {
+					dataClassEqFields.push(f.name);
+				}
 			}
+		}
+		var emitDataClassValueOps = decl.isDataClass && !isSealedVariant && dataClassEqFields.length > 0 && !hasEq && !hasHash;
+		var ifaceParts = new Array<String>();
+		for (iface in decl.interfaces) {
+			ifaceParts.push(DartPrinterType.printType(iface));
+		}
+		if (emitDataClassValueOps) {
+			ifaceParts.push("runtime.BoringComparable");
+		}
+		if (ifaceParts.length > 0) {
 			header = header + " implements " + joinStrings(ifaceParts, ", ");
 		}
 		w.writeln(header + " {");
 		w.indent();
+		var getterFields = new Array<String>();
+		var setterFields = new Array<String>();
+		for (f in decl.fields) {
+			if (!f.isStatic && f.init == null) {
+				var getName = "get_" + f.name;
+				var setName = "set_" + f.name;
+				for (m in decl.methods) {
+					if (m.name == getName && m.params.length == 0 && getterFields.indexOf(f.name) < 0) {
+						getterFields.push(f.name);
+					}
+					if (m.name == setName && m.params.length == 1 && setterFields.indexOf(f.name) < 0) {
+						setterFields.push(f.name);
+					}
+				}
+			}
+		}
 		var lateFields = new Array<String>();
 		if (decl.ctor != null) {
 			var ctorUninit = new Array<String>();
 			for (f in decl.fields) {
-				if (!f.isStatic && f.init == null) {
+				if (!f.isStatic && f.init == null && getterFields.indexOf(f.name) < 0) {
 					var isNullTy = switch (f.ty) {
 						case TTyNullable(_): true;
 						case _: false;
@@ -140,14 +174,22 @@ class DartPrinterDecl {
 			printField(w, s, false, sIsLate);
 		}
 		for (f in decl.fields) {
-			printField(w, f, false, lateFields.indexOf(f.name) >= 0);
+			if (getterFields.indexOf(f.name) >= 0) {
+				var tyStr = DartPrinterType.printType(f.ty);
+				w.writeln(tyStr + " get " + f.name + " => get_" + f.name + "();");
+				if (setterFields.indexOf(f.name) >= 0) {
+					w.writeln("set " + f.name + "(" + tyStr + " value) => set_" + f.name + "(value);");
+				}
+			} else {
+				printField(w, f, false, lateFields.indexOf(f.name) >= 0);
+			}
 		}
 		if (decl.ctor != null) {
 			printConstructor(w, decl.name, decl.ctor, decl.fields);
 		} else {
 			var uninitParams = new Array<String>();
 			for (f in decl.fields) {
-				if (!f.isStatic && f.init == null) {
+				if (!f.isStatic && f.init == null && getterFields.indexOf(f.name) < 0) {
 					if (decl.isDataClass) {
 						var isOpt = switch (f.ty) {
 							case TTyNullable(_): true;
@@ -178,6 +220,46 @@ class DartPrinterDecl {
 			w.writeln("bool operator ==(Object other) => other is " + decl.name + DartPrinterType.printTypeParams(decl.typeParams) + ";");
 			w.writeln("@override");
 			w.writeln("int get hashCode => runtimeType.hashCode;");
+		} else if (emitDataClassValueOps) {
+			var tp = DartPrinterType.printTypeParams(decl.typeParams);
+			var clsRef = decl.name + tp;
+			w.writeln("@override");
+			w.writeln("bool operator ==(Object other) {");
+			w.indent();
+			w.writeln("if (identical(this, other)) return true;");
+			var checks = new Array<String>();
+			for (fn in dataClassEqFields) {
+				checks.push("runtime.boringValueEquals(this." + fn + ", other." + fn + ")");
+			}
+			w.writeln("return other is " + clsRef + " && " + joinStrings(checks, " && ") + ";");
+			w.dedent();
+			w.writeln("}");
+			w.writeln("@override");
+			var hashParts = new Array<String>();
+			for (fn in dataClassEqFields) {
+				hashParts.push("runtime.boringValueHash(this." + fn + ")");
+			}
+			if (hashParts.length == 1) {
+				w.writeln("int get hashCode => " + hashParts[0] + ";");
+			} else if (hashParts.length <= 20) {
+				w.writeln("int get hashCode => Object.hash(" + joinStrings(hashParts, ", ") + ");");
+			} else {
+				w.writeln("int get hashCode => Object.hashAll([" + joinStrings(hashParts, ", ") + "]);");
+			}
+			w.writeln("@override");
+			w.writeln("int boringCompareTo(Object? other) {");
+			w.indent();
+			w.writeln("if (identical(this, other)) return 0;");
+			w.writeln("if (other is! " + clsRef + ") return runtimeType.toString().compareTo(other.runtimeType.toString());");
+			for (i in 0...dataClassEqFields.length) {
+				var fn = dataClassEqFields[i];
+				var declKw = i == 0 ? "var " : "";
+				w.writeln(declKw + "__cmp = runtime.boringValueCompare(this." + fn + ", other." + fn + ");");
+				w.writeln("if (__cmp != 0) return __cmp;");
+			}
+			w.writeln("return 0;");
+			w.dedent();
+			w.writeln("}");
 		}
 		w.dedent();
 		w.writeln("}");
@@ -199,7 +281,15 @@ class DartPrinterDecl {
 		w.indent();
 		for (field in iface.fields) {
 			w.writeln(DartPrinterType.printType(field.ty) + " get " + field.name + ";");
-			if (!field.isReadOnly) {
+			var hasGetterMethod = false;
+			var hasSetterMethod = false;
+			var getName = "get_" + field.name;
+			var setName = "set_" + field.name;
+			for (m in iface.methods) {
+				if (m.name == getName && m.params.length == 0) hasGetterMethod = true;
+				if (m.name == setName && m.params.length == 1) hasSetterMethod = true;
+			}
+			if (!field.isReadOnly && !(hasGetterMethod && !hasSetterMethod)) {
 				w.writeln("set " + field.name + "(" + DartPrinterType.printType(field.ty) + " value);");
 			}
 		}
@@ -260,6 +350,8 @@ class DartPrinterDecl {
 				w.writeln(variant.name + "(" + joinStrings(fieldNames, ", ") + ")" + suffix);
 			}
 		}
+		w.writeln("@override");
+		w.writeln("String toString() => name;");
 		w.dedent();
 		w.writeln("}");
 	}

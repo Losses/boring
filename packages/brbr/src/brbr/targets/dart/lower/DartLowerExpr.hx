@@ -4,6 +4,7 @@ import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassKind;
 import bir.IrAst.IrConst;
 import bir.IrAst.IrExpr;
+import bir.IrAst.IrFunc;
 import bir.IrAst.IrObjectField;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrUnOp;
@@ -941,7 +942,12 @@ class DartLowerExpr {
 										CoreAst.mkExpr(ECall(TCTMethod(dArgs[ai], "toDouble"), []), CoreAst.floatType(64, FRValue), args[ai].span);
 								};
 							} else if (!isNullableIrType(paramTy) && ai < args.length && isNullableIrType(args[ai].ty)) {
-								dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
+								var defExpr = ctorFunc.args[ai].defaultExpr;
+								if (defExpr != null) {
+									dArgs[ai] = CoreAst.mkExpr(EExt(DEIfNull(dArgs[ai], lowerExpr(defExpr))), lowerType(paramTy), args[ai].span);
+								} else {
+									dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
+								}
 							}
 							ai = ai + 1;
 						}
@@ -995,6 +1001,45 @@ class DartLowerExpr {
 				}
 			case _: false;
 		};
+		var calleeFunc:Null<IrFunc> = null;
+		if (view != null) {
+			switch (callee.kind) {
+				case EField(target, fieldName, isStatic):
+					var ownerName:Null<String> = null;
+					if (isStatic) {
+						switch (target.kind) {
+							case ETypeExpr(fullName): ownerName = fullName;
+							case _:
+						}
+					} else {
+						var recvTy = target.ty;
+						switch (recvTy) {
+							case TNull(inner): recvTy = inner;
+							case _:
+						}
+						switch (recvTy) {
+							case TClass(fullName, _): ownerName = fullName;
+							case _:
+						}
+					}
+					if (ownerName != null) {
+						var cls = view.getClass(ownerName);
+						if (cls != null) {
+							var list = isStatic ? cls.statics : cls.fields;
+							for (f in list) {
+								if (f.name == fieldName) {
+									switch (f.kind) {
+										case IFKMethod(fn): calleeFunc = fn;
+										case _:
+									}
+									break;
+								}
+							}
+						}
+					}
+				case _:
+			}
+		}
 		switch (callee.ty) {
 			case TFn(fnArgs, _):
 				var ai = 0;
@@ -1008,7 +1053,12 @@ class DartLowerExpr {
 								CoreAst.mkExpr(ECall(TCTMethod(dArgs[ai], "toDouble"), []), CoreAst.floatType(64, FRValue), args[ai].span);
 						};
 					} else if (!isTestEquals && !isNullableIrType(paramTy) && ai < args.length && isNullableIrType(args[ai].ty)) {
-						dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
+						var defExpr = (calleeFunc != null && ai < calleeFunc.args.length) ? calleeFunc.args[ai].defaultExpr : null;
+						if (defExpr != null) {
+							dArgs[ai] = CoreAst.mkExpr(EExt(DEIfNull(dArgs[ai], lowerExpr(defExpr))), lowerType(paramTy), args[ai].span);
+						} else {
+							dArgs[ai] = wrapNullAssertIfNeeded(dArgs[ai], args[ai].span);
+						}
 					}
 					ai = ai + 1;
 				}
@@ -1257,7 +1307,13 @@ class DartLowerExpr {
 				case "pop":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeLast"), dArgs), dTy, span);
 				case "slice":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);
+					if (dArgs.length >= 2) {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listSlice"), [recv, dArgs[0], dArgs[1]]), dTy, span);
+					} else if (dArgs.length == 1) {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listSlice"), [recv, dArgs[0]]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("List", "of"), [recv]), dTy, span);
+					}
 				case "copy":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("List", "of"), [recv]), dTy, span);
 				case "filter":
@@ -1267,8 +1323,7 @@ class DartLowerExpr {
 					var mapCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "map"), dArgs), dTy, span);
 					CoreAst.mkExpr(ECall(TCTMethod(mapCall, "toList"), []), dTy, span);
 				case "reverse":
-					var revField = CoreAst.mkExpr(EField(recv, "reversed"), dTy, span);
-					CoreAst.mkExpr(ECall(TCTMethod(revField, "toList"), []), dTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listReverse"), [recv]), dTy, span);
 				case "concat":
 					if (dArgs.length > 0) {
 						CoreAst.mkExpr(EBinary(TBAdd, recv, dArgs[0]), dTy, span);

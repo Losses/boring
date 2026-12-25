@@ -163,6 +163,19 @@ List<T> listSlice<T>(List<T> list, int pos, [int? end]) {
   return list.sublist(s, e);
 }
 
+/// In-place reverse matching Haxe Array.reverse semantics.
+void listReverse<T>(List<T> list) {
+  var i = 0;
+  var j = list.length - 1;
+  while (i < j) {
+    final tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+    i++;
+    j--;
+  }
+}
+
 /// Clamping substring matching Haxe String.substring semantics.
 String stringSubstring(String s, int startIndex, [int? endIndex]) {
   final len = s.length;
@@ -694,16 +707,57 @@ class Test {
   }
 }
 
+abstract interface class BoringComparable {
+  int boringCompareTo(Object? other);
+}
+
+int boringValueCompare(Object? a, Object? b) {
+  if (identical(a, b)) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  if (a is bool && b is bool) {
+    return a == b ? 0 : (a ? 1 : -1);
+  }
+  if (a is num && b is num) {
+    return a.compareTo(b);
+  }
+  if (a is String && b is String) {
+    return a.compareTo(b);
+  }
+  if (a is Enum && b is Enum && a.runtimeType == b.runtimeType) {
+    return a.index.compareTo(b.index);
+  }
+  if (a is List && b is List) {
+    final len = a.length < b.length ? a.length : b.length;
+    for (var i = 0; i < len; i++) {
+      final c = boringValueCompare(a[i], b[i]);
+      if (c != 0) return c;
+    }
+    return a.length.compareTo(b.length);
+  }
+  if (a is BoringComparable && b is BoringComparable && a.runtimeType == b.runtimeType) {
+    return a.boringCompareTo(b);
+  }
+  if (a is Comparable && b is Comparable && a.runtimeType == b.runtimeType) {
+    return a.compareTo(b);
+  }
+  return a.toString().compareTo(b.toString());
+}
+
+int _compareSortedKeys<K>(K a, K b) {
+  return boringValueCompare(a, b);
+}
+
 class SortedMap {
   static SortedMapTableBuilder<K, V> builder<K, V>([SortedTableCompare<K>? compare]) {
-    final cmp = compare ?? ((K a, K b) => (a as Comparable<Object?>).compareTo(b));
+    final cmp = compare ?? _compareSortedKeys<K>;
     return SortedMapTableBuilder<K, V>(<K>[], <V>[], cmp);
   }
 }
 
 class SortedSet {
   static SortedSetTableBuilder<K> builder<K>([SortedTableCompare<K>? compare]) {
-    final cmp = compare ?? ((K a, K b) => (a as Comparable<Object?>).compareTo(b));
+    final cmp = compare ?? _compareSortedKeys<K>;
     return SortedSetTableBuilder<K>(<K>[], cmp);
   }
 }
@@ -825,6 +879,47 @@ List<T> boringSplice<T>(List<T> list, int pos, int len) {
   final removed = list.sublist(start, end);
   list.removeRange(start, end);
   return removed;
+}
+
+bool boringValueEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!boringValueEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (!b.containsKey(entry.key) || !boringValueEquals(entry.value, b[entry.key])) return false;
+    }
+    return true;
+  }
+  if (a is Set && b is Set) {
+    if (a.length != b.length) return false;
+    for (final elem in a) {
+      if (!b.contains(elem)) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+int boringValueHash(Object? v) {
+  if (v == null) return 0;
+  if (v is List) {
+    return Object.hashAll(v.map(boringValueHash));
+  }
+  if (v is Map) {
+    return Object.hashAllUnordered(v.entries.map((e) => Object.hash(boringValueHash(e.key), boringValueHash(e.value))));
+  }
+  if (v is Set) {
+    return Object.hashAllUnordered(v.map(boringValueHash));
+  }
+  return v.hashCode;
 }
 
 class UString {

@@ -61,6 +61,8 @@ class DartBackendTests {
 		testMultiModuleTiqianFixes();
 		testExternSkippedAndUnusedCatchOmitted();
 		testWaveBDartFixes();
+		testWaveCRuntimeFixes();
+		testWaveDZeroFailures();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1468,6 +1470,292 @@ class DartBackendTests {
 			assert(contains(emitted, "case 0:") && !contains(emitted, "0.index"), "enum index switch emits case 0: not 0.index, got:\n" + emitted);
 			assert(contains(emitted, "Cfg([int? limit])"), "trailing nullable ctor param is optional positional [int? limit], got:\n" + emitted);
 			assert(!contains(emitted, "final int limit;"), "final field assigned in ctor body becomes mutable, got:\n" + emitted);
+		}
+	}
+
+	static function testWaveCRuntimeFixes():Void {
+		// 1. Runtime SortedMap / SortedSet default comparator uses _compareSortedKeys (no unsafe Comparable cast).
+		var rt = DartRuntime.SOURCE;
+		assert(contains(rt, "int _compareSortedKeys<K>(K a, K b)"), "runtime defines _compareSortedKeys");
+		assert(contains(rt, "compare ?? _compareSortedKeys<K>"), "SortedMap/SortedSet default to _compareSortedKeys");
+		assert(!contains(rt, "(a as Comparable<Object?>).compareTo(b)"), "runtime avoids unconditional Comparable cast");
+
+		// 2. DartPrinterDecl overrides enum toString() => name and emits Dart getters for Haxe get_<field>() accessors.
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 0, col: 0};
+		var intTy = TInt(32);
+		var roleTy = TEnum("pkg.c.FontRole", []);
+		var roleEnum:IrEnumDecl = {
+			typeId: 200,
+			name: "FontRole",
+			fullName: "pkg.c.FontRole",
+			pack: ["pkg", "c"],
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "WesternText", index: 0, args: [], ty: roleTy, declOrder: 0, span: sp},
+				{name: "CjkText", index: 1, args: [], ty: roleTy, declOrder: 1, span: sp}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var rangeCls:IrClassDecl = {
+			typeId: 201,
+			name: "SpanRange",
+			fullName: "pkg.c.SpanRange",
+			pack: ["pkg", "c"],
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "start",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "length",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(false, false),
+					init: null,
+					declOrder: 1,
+					span: sp
+				},
+				{
+					name: "get_length",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], intTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: intTy,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), intTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 2,
+					span: sp
+				}
+			],
+			statics: [],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.c.SpanRange",
+			filePath: "src/pkg/c/SpanRange.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDEnum(roleEnum), IDClass(rangeCls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/pkg/c/span_range.dart");
+		assert(emitted != null, "emits lib/pkg/c/span_range.dart");
+		if (emitted != null) {
+			assert(contains(emitted, "String toString() => name;"), "unit enum overrides toString() => name, got:\n" + emitted);
+			assert(contains(emitted, "int get length => get_length();"), "property with get_<field>() emits Dart getter, got:\n" + emitted);
+			assert(!contains(emitted, "late int length;"), "property with get_<field>() does not emit late field, got:\n" + emitted);
+		}
+	}
+
+	static function testWaveDZeroFailures():Void {
+		// 1. Runtime helpers for in-place listReverse, value equality/hashing, and BoringComparable sorting.
+		var rt = DartRuntime.SOURCE;
+		assert(contains(rt, "void listReverse<T>(List<T> list)"), "runtime defines in-place listReverse");
+		assert(contains(rt, "bool boringValueEquals(Object? a, Object? b)"), "runtime defines boringValueEquals");
+		assert(contains(rt, "int boringValueHash(Object? v)"), "runtime defines boringValueHash");
+		assert(contains(rt, "abstract interface class BoringComparable"), "runtime defines BoringComparable");
+		assert(contains(rt, "int boringValueCompare(Object? a, Object? b)"), "runtime defines boringValueCompare");
+		assert(contains(rt, "return boringValueCompare(a, b);"), "_compareSortedKeys delegates to boringValueCompare");
+
+		// 2. @:dataClass emits operator ==, hashCode, implements runtime.BoringComparable, and boringCompareTo.
+		// 3. Array.slice -> runtime.listSlice, Array.reverse -> runtime.listReverse.
+		// 4. Calling a method with an optional non-null param with defaultExpr using a nullable arg emits ?? not !.
+		var sp:IrSpan = {fileIdx: 0, start: 0, end: 0, line: 0, col: 0};
+		var intTy = TInt(32);
+		var boolTy = TBool;
+		var arrIntTy = TClass("Array", [intTy]);
+		var optBoolTy = TNull(boolTy);
+		var dataTy = TClass("pkg.d.Pair", []);
+
+		var vArr = mkVar(300, "xs", arrIntTy);
+		var vOpt = mkVar(301, "flag", optBoolTy);
+		var vFlagParam = mkVar(302, "push", boolTy);
+		vFlagParam.defaultExpr = mkExpr(EConst(ICBool(false)), boolTy);
+
+		var sliceCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(vArr), arrIntTy), "slice", false), TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "end", ty: intTy, isOptional: true}], arrIntTy)),
+				[mkExpr(EConst(ICInt(0)), intTy), mkExpr(EConst(ICInt(20)), intTy)]
+			),
+			arrIntTy
+		);
+		var reverseCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(vArr), arrIntTy), "reverse", false), TFn([], arrIntTy)),
+				[]
+			),
+			arrIntTy
+		);
+		var helperCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ETypeExpr("pkg.d.Pair"), dataTy), "helper", true), TFn([{name: "push", ty: boolTy, isOptional: true}], boolTy)),
+				[mkExpr(ELocal(vOpt), optBoolTy)]
+			),
+			boolTy
+		);
+
+		var pairCls:IrClassDecl = {
+			typeId: 300,
+			name: "Pair",
+			fullName: "pkg.d.Pair",
+			pack: ["pkg", "d"],
+			meta: [],
+			metaFlags: DeclMetaFlags.DATA_CLASS,
+			reprRole: RRDataClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{
+					name: "start",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "end",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: intTy,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			statics: [
+				{
+					name: "helper",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "push", ty: boolTy, isOptional: true}], boolTy),
+					kind: IFKMethod({
+						args: [vFlagParam],
+						retTy: boolTy,
+						body: mkExpr(EReturn(mkExpr(ELocal(vFlagParam), boolTy)), boolTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "exercise",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "xs", ty: arrIntTy, isOptional: false}, {name: "flag", ty: optBoolTy, isOptional: false}], boolTy),
+					kind: IFKMethod({
+						args: [vArr, vOpt],
+						retTy: boolTy,
+						body: mkExpr(EBlock([
+							reverseCall,
+							mkExpr(EVar(mkVar(303, "sub", arrIntTy), sliceCall), TVoid),
+							mkExpr(EReturn(helperCall), boolTy)
+						]), boolTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.d.Pair",
+			filePath: "src/pkg/d/Pair.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(pairCls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/pkg/d/pair.dart");
+		assert(emitted != null, "emits lib/pkg/d/pair.dart");
+		if (emitted != null) {
+			assert(contains(emitted, "implements runtime.BoringComparable"), "dataClass implements runtime.BoringComparable, got:\n" + emitted);
+			assert(contains(emitted, "bool operator ==(Object other)"), "dataClass emits operator ==, got:\n" + emitted);
+			assert(contains(emitted, "int get hashCode => Object.hash("), "dataClass emits Object.hash hashCode, got:\n" + emitted);
+			assert(contains(emitted, "int boringCompareTo(Object? other)"), "dataClass emits boringCompareTo, got:\n" + emitted);
+			assert(contains(emitted, "runtime.boringValueCompare(this.start, other.start)"), "boringCompareTo compares start field, got:\n" + emitted);
+			assert(contains(emitted, "runtime.listSlice("), "Array.slice lowers to runtime.listSlice, got:\n" + emitted);
+			assert(contains(emitted, "runtime.listReverse("), "Array.reverse lowers to runtime.listReverse, got:\n" + emitted);
+			assert(contains(emitted, "flag ?? false"), "nullable arg for optional non-null param with default uses ??, got:\n" + emitted);
+			assert(!contains(emitted, "flag!"), "nullable arg for optional non-null param with default does not emit !, got:\n" + emitted);
 		}
 	}
 }

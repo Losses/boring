@@ -608,7 +608,13 @@ class DartAstPasses {
 						DENullAssert(outInner);
 				}
 			case DEIsCheck(inner, target, negated):
-				DEIsCheck(transformExpr(inner, scope, nonNullVars), target, negated);
+				var outInner = transformExpr(inner, scope, nonNullVars);
+				switch (outInner.kind) {
+					case EExt(DENullAssert(unwrapped)):
+						DEIsCheck(unwrapped, target, negated);
+					case _:
+						DEIsCheck(outInner, target, negated);
+				}
 			case DEIfNull(left, right):
 				DEIfNull(transformExpr(left, scope, nonNullVars), transformExpr(right, scope, nonNullVars));
 			case DEConditionalAccess(recv, member):
