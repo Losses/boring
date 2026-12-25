@@ -292,6 +292,14 @@ class TsLowerExpr {
 		return null;
 	}
 
+	static function unwrapResultEnumIndexTarget(expr:IrExpr):Null<IrExpr> {
+		return switch (expr.kind) {
+			case EEnumIndex(inner) if (isResultType(inner.ty)): inner;
+			case EMeta(_, inner): unwrapResultEnumIndexTarget(inner);
+			case _: null;
+		};
+	}
+
 	static function resolveEnumIndexComparison(
 		enumIdxExpr:IrExpr,
 		intExpr:IrExpr,
@@ -613,12 +621,26 @@ class TsLowerExpr {
 		if (op == BOEq || op == BONotEq) {
 			var resolvedRhs = resolveEnumIndexComparison(lhs, rhs, view);
 			if (resolvedRhs != null) {
+				var resInnerL = unwrapResultEnumIndexTarget(lhs);
+				if (resInnerL != null) {
+					var okFieldL = CoreAst.mkExpr(EField(lowerExpr(resInnerL), "ok"), CoreAst.boolType(), lhs.span);
+					var wantOkL = resolvedRhs == "Ok";
+					var bLitL = CoreAst.mkExpr(ELit(TLBool(wantOkL)), CoreAst.boolType(), rhs.span);
+					return CoreAst.mkExpr(EExt(TEStrictEq(okFieldL, bLitL, op == BONotEq)), tsTy, span);
+				}
 				var lExprEq = lowerExpr(lhs);
 				var rLit = CoreAst.mkExpr(ELit(TLString(resolvedRhs)), CoreAst.stringType(), rhs.span);
 				return CoreAst.mkExpr(EExt(TEStrictEq(lExprEq, rLit, op == BONotEq)), tsTy, span);
 			}
 			var resolvedLhs = resolveEnumIndexComparison(rhs, lhs, view);
 			if (resolvedLhs != null) {
+				var resInnerR = unwrapResultEnumIndexTarget(rhs);
+				if (resInnerR != null) {
+					var okFieldR = CoreAst.mkExpr(EField(lowerExpr(resInnerR), "ok"), CoreAst.boolType(), rhs.span);
+					var wantOkR = resolvedLhs == "Ok";
+					var bLitR = CoreAst.mkExpr(ELit(TLBool(wantOkR)), CoreAst.boolType(), lhs.span);
+					return CoreAst.mkExpr(EExt(TEStrictEq(bLitR, okFieldR, op == BONotEq)), tsTy, span);
+				}
 				var rExprEq = lowerExpr(rhs);
 				var lLit = CoreAst.mkExpr(ELit(TLString(resolvedLhs)), CoreAst.stringType(), lhs.span);
 				return CoreAst.mkExpr(EExt(TEStrictEq(lLit, rExprEq, op == BONotEq)), tsTy, span);
@@ -642,9 +664,9 @@ class TsLowerExpr {
 		var rExpr = lowerExpr(rhs);
 		if (op == BOEq || op == BONotEq) {
 			var uL = tryLowerUStringAtAsInt(lhs, lowerExpr, span);
-			if (uL != null) lExpr = uL;
+			if (uL != null) lExpr = uL else lExpr = rewriteUStringAtAsInt(lExpr, span);
 			var uR = tryLowerUStringAtAsInt(rhs, lowerExpr, span);
-			if (uR != null) rExpr = uR;
+			if (uR != null) rExpr = uR else rExpr = rewriteUStringAtAsInt(rExpr, span);
 		}
 		return switch (op) {
 			case BOEq:
@@ -1529,7 +1551,7 @@ class TsLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), outTy, span);
 			}
 		}
-		if (ownerFullName == "std.UString" || ownerFullName == "UString") {
+		if (ownerFullName == "std.UString" || ownerFullName == "UString" || ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") {
 			if (fieldName == "count" && args.length == 1) {
 				var arrFrom = CoreAst.mkExpr(ECall(TCTStaticMethod("Array", "from"), args), TTyArray(CoreAst.stringType(), false), span);
 				return CoreAst.mkExpr(EField(arrFrom, "length"), outTy, span);
@@ -1543,6 +1565,9 @@ class TsLowerExpr {
 					var cpCall = CoreAst.mkExpr(ECall(TCTMethod(args[0], "codePointAt"), [args[1]]), TTyNullable(CoreAst.int32Type()), span);
 					return CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), outTy, span);
 				}
+			}
+			if (ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("UString", fieldName), args), outTy, span);
 			}
 		}
 		if (ownerFullName == "std.SortedMap" || ownerFullName == "SortedMap") {
@@ -1853,7 +1878,7 @@ class TsLowerExpr {
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
 		return switch (e.kind) {
 			case ECall({kind: EField({kind: ETypeExpr(owner)}, "at", _)}, args)
-				if ((owner == "UString" || owner == "std.UString") && args.length == 2):
+				if ((owner == "UString" || owner == "std.UString" || owner == "UStringRT" || owner == "std.UStringRT") && args.length == 2):
 				var cpCall = CoreAst.mkExpr(
 					ECall(TCTMethod(lowerExpr(args[0]), "codePointAt"), [lowerExpr(args[1])]),
 					TTyNullable(CoreAst.int32Type()),
@@ -1861,6 +1886,43 @@ class TsLowerExpr {
 				);
 				CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), CoreAst.int32Type(), span);
 			case _: null;
+		};
+	}
+
+	static function rewriteUStringAtAsInt(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		span:IrSpan
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (e.kind) {
+			case ECall(TCTStaticMethod("UString", "at"), args) if (args.length == 2):
+				var cpCall = CoreAst.mkExpr(
+					ECall(TCTMethod(args[0], "codePointAt"), [args[1]]),
+					TTyNullable(CoreAst.int32Type()),
+					span
+				);
+				CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), CoreAst.int32Type(), span);
+			case EBlockExpr(stmts, tail) if (tail != null):
+				var newTail = rewriteUStringAtAsInt(tail, span);
+				if (newTail != tail) {
+					CoreAst.mkExpr(EBlockExpr(stmts, newTail), CoreAst.int32Type(), e.span);
+				} else {
+					e;
+				}
+			case EBlockExpr(stmts, null) if (stmts.length > 0):
+				var lastIdx = stmts.length - 1;
+				switch (stmts[lastIdx]) {
+					case SReturn(val, sp) if (val != null):
+						var newVal = rewriteUStringAtAsInt(val, span);
+						if (newVal != val) {
+							var copy = stmts.copy();
+							copy[lastIdx] = SReturn(newVal, sp);
+							CoreAst.mkExpr(EBlockExpr(copy, null), CoreAst.int32Type(), e.span);
+						} else {
+							e;
+						}
+					case _: e;
+				}
+			case _: e;
 		};
 	}
 

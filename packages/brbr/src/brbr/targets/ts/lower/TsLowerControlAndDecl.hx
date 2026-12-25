@@ -1766,6 +1766,34 @@ class TsLowerControlAndDecl {
 		span:IrSpan,
 		ctx:TsLowerCtx
 	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		if (!isDoWhile) {
+			var iterTarget:Null<IrExpr> = unwrapIteratorCallTarget(cond);
+			if (iterTarget != null) {
+				var forOfParts = unwrapIteratorForOfBody(body);
+				if (forOfParts != null) {
+					var loweredIter = ctx.lowerExpr(iterTarget);
+					var restStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var ri = 0;
+					while (ri < forOfParts.rest.length) {
+						if (ri == 0 && forOfParts.rest.length == 1) {
+							for (s in lowerBlockStmts(forOfParts.rest[ri], ctx)) {
+								restStmts.push(s);
+							}
+						} else {
+							restStmts.push(lowerStmt(forOfParts.rest[ri], ctx));
+						}
+						ri = ri + 1;
+					}
+					if (hasSwitchBreak(restStmts, false)) {
+						var label = "_loop_" + Std.string(loopLabelCounter);
+						loopLabelCounter = loopLabelCounter + 1;
+						var rewritten = rewriteSwitchBreaks(restStmts, label, false);
+						return SExt(TSLabeledLoop(label, SExt(TSForOf(forOfParts.varName, loweredIter, rewritten))));
+					}
+					return SExt(TSForOf(forOfParts.varName, loweredIter, restStmts));
+				}
+			}
+		}
 		var loweredCond = ctx.lowerExpr(cond);
 		var bodyStmts = lowerBlockStmts(body, ctx);
 		if (hasSwitchBreak(bodyStmts, false)) {
@@ -1779,6 +1807,46 @@ class TsLowerControlAndDecl {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
 		return SWhile(loweredCond, bodyStmts, span);
+	}
+
+	static function unwrapIteratorCallTarget(expr:IrExpr):Null<IrExpr> {
+		return switch (expr.kind) {
+			case EMeta(_, inner):
+				unwrapIteratorCallTarget(inner);
+			case ECall(callee, args) if (args.length == 0):
+				var innerCallee = callee;
+				while (true) {
+					switch (innerCallee.kind) {
+						case EMeta(_, inner): innerCallee = inner;
+						case _: break;
+					}
+				}
+				switch (innerCallee.kind) {
+					case EField(target, "iterator", false): target;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function unwrapIteratorForOfBody(body:IrExpr):Null<{varName:String, rest:Array<IrExpr>}> {
+		return switch (body.kind) {
+			case EMeta(_, inner):
+				unwrapIteratorForOfBody(inner);
+			case EBlock(stmts) if (stmts.length >= 2):
+				switch (stmts[0].kind) {
+					case EVar(v, null):
+						var rest:Array<IrExpr> = [];
+						var i = 1;
+						while (i < stmts.length) {
+							rest.push(stmts[i]);
+							i = i + 1;
+						}
+						{varName: v.name, rest: rest};
+					case _: null;
+				}
+			case _: null;
+		};
 	}
 
 	public static function lowerRangeFor(
