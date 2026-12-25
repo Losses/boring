@@ -483,6 +483,7 @@ class TsLowerExpr {
 					if (isNullWildcard) {
 						defaultStmts = bodyStmts;
 					} else {
+						var armTag:Null<String> = null;
 						var patExpr:TExpr<TsStmtExt, TsExprExt, TsTyExt> = if (isEnumIndexSubj && enumTargetTy != null) {
 							var innerVal = switch (v.kind) {
 								case EEnumIndex(ev): ev;
@@ -492,6 +493,7 @@ class TsLowerExpr {
 								case EConst(ICInt(idx)):
 									var ctorName = resolveEnumCtorNameByIndex(view, enumTargetTy, idx);
 									if (ctorName != null) {
+										armTag = ctorName;
 										CoreAst.mkExpr(ELit(TLString(ctorName)), CoreAst.stringType(), v.span);
 									} else {
 										lowerExpr(innerVal);
@@ -502,7 +504,10 @@ class TsLowerExpr {
 						} else {
 							lowerExpr(v);
 						};
-						arms.push({pattern: PLit(patExpr), guard: null, body: bodyStmts});
+						var armBody = (armTag != null && c.values.length > 1)
+							? makeRetBody(TsLowerControlAndDecl.rewriteOrCaseBodyForTag(c.body, armTag))
+							: bodyStmts;
+						arms.push({pattern: PLit(patExpr), guard: null, body: armBody});
 					}
 					vi = vi + 1;
 				}

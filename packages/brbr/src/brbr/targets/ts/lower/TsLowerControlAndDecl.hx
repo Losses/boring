@@ -1162,13 +1162,41 @@ class TsLowerControlAndDecl {
 			case _:
 				return null;
 		}
+		var prefixStmts:Array<IrExpr> = [];
 		var cur = init;
 		while (true) {
 			switch (cur.kind) {
-				case EMeta(_, inner): cur = inner;
-				case _: break;
+				case EMeta(_, inner):
+					cur = inner;
+				case EBlock(items) if (items.length > 0):
+					var pi = 0;
+					while (pi < items.length - 1) {
+						prefixStmts.push(items[pi]);
+						pi = pi + 1;
+					}
+					cur = items[items.length - 1];
+				case _:
+					break;
 			}
 		}
+		var withPrefix = function(result:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>>):Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> {
+			if (result == null || prefixStmts.length == 0) {
+				return result;
+			}
+			var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+			var pi = 0;
+			while (pi < prefixStmts.length) {
+				var psub = lowerBlockStmts(prefixStmts[pi], ctx);
+				for (ps in psub) {
+					out.push(ps);
+				}
+				pi = pi + 1;
+			}
+			for (rs in result) {
+				out.push(rs);
+			}
+			return out;
+		};
 		var isRangeForComp = switch (cur.kind) {
 			case EArrayDecl(elems) if (elems.length == 1):
 				switch (elems[0].kind) {
@@ -1186,10 +1214,10 @@ class TsLowerControlAndDecl {
 							var arrIdent = CoreAst.mkExpr(EIdent(vDecl.name), arrTy, expr.span);
 							var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
 							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);
-							return [
+							return withPrefix([
 								SLocal(vDecl.name, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, cur.span), expr.span),
 								forLoop
-							];
+							]);
 						case _:
 					}
 				case _:
@@ -1200,6 +1228,7 @@ class TsLowerControlAndDecl {
 			while (true) {
 				switch (u.kind) {
 					case EMeta(_, inner): u = inner;
+					case EBlock(items) if (items.length > 0): u = items[items.length - 1];
 					case _: break;
 				}
 			}
@@ -1233,9 +1262,9 @@ class TsLowerControlAndDecl {
 					return [lowerStmt(assignExpr, ctx)];
 				};
 				var ifStmt = SIf(ctx.lowerExpr(cond), mkBranch(thenB), mkBranch(elseB), cur.span);
-				return vDecl != null
+				return withPrefix(vDecl != null
 					? [SLocal(vDecl.name, vTy, TMVar, null, expr.span), ifStmt]
-					: [ifStmt];
+					: [ifStmt]);
 			case _:
 		}
 		return switch (cur.kind) {
@@ -1244,7 +1273,8 @@ class TsLowerControlAndDecl {
 				var targetExpr = vDecl != null
 					? CoreAst.mkExpr(EIdent(vDecl.name), vTy, expr.span)
 					: lhsExpr;
-				var assignBody = function(body:IrExpr):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+				var assignBody:IrExpr->Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = null;
+				assignBody = function(body:IrExpr):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
 					var b = body;
 					while (true) {
 						switch (b.kind) {
@@ -1262,69 +1292,38 @@ class TsLowerControlAndDecl {
 								k = k + 1;
 							}
 							var last = items[items.length - 1];
-							var lastUnwrap = last;
-							while (true) {
-								switch (lastUnwrap.kind) {
-									case EMeta(_, inner): lastUnwrap = inner;
-									case _: break;
-								}
-							}
-							switch (lastUnwrap.kind) {
-								case EReturn(_) | EThrow(_) | EBreak | EContinue:
-									stmts.push(lowerStmt(lastUnwrap, ctx));
-								case ESwitch(_, _, _, _):
-									var nestedLhs:IrExpr = origLhs != null ? origLhs : {
-										kind: ELocal(vDecl),
-										ty: lastUnwrap.ty,
-										floatRole: FRNone,
-										useMode: UMNone,
-										span: lastUnwrap.span
-									};
-									var nestedAssign:IrExpr = {
-										kind: EBinOp(BOAssign, nestedLhs, lastUnwrap),
-										ty: lastUnwrap.ty,
-										floatRole: FRNone,
-										useMode: UMNone,
-										span: lastUnwrap.span
-									};
-									var nested = tryLowerVarSwitch(nestedAssign, ctx);
-									if (nested != null) {
-										var ni = 0;
-										while (ni < nested.length) {
-											switch (nested[ni]) {
-												case SLocal(_, _, _, _, _):
-												case _: stmts.push(nested[ni]);
-											}
-											ni = ni + 1;
-										}
-									} else {
-										stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(lastUnwrap), last.span));
-									}
-								case EBlock(innerItems) if (innerItems.length > 0):
-									var ik = 0;
-									while (ik < innerItems.length - 1) {
-										var isub = lowerBlockStmts(innerItems[ik], ctx);
-										for (ss in isub) stmts.push(ss);
-										ik = ik + 1;
-									}
-									var innerLast = innerItems[innerItems.length - 1];
-									while (true) {
-										switch (innerLast.kind) {
-											case EMeta(_, inner): innerLast = inner;
-											case _: break;
-										}
-									}
-									switch (innerLast.kind) {
-										case EReturn(_) | EThrow(_) | EBreak | EContinue:
-											stmts.push(lowerStmt(innerLast, ctx));
-										case _:
-											stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(innerLast), innerLast.span));
-									}
-								case _:
-									stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(lastUnwrap), last.span));
-							}
+							var tailStmts = assignBody(last);
+							for (ts in tailStmts) stmts.push(ts);
 						case EReturn(_) | EThrow(_) | EBreak | EContinue:
 							stmts.push(lowerStmt(b, ctx));
+						case ESwitch(_, _, _, _):
+							var nestedLhs:IrExpr = origLhs != null ? origLhs : {
+								kind: ELocal(vDecl),
+								ty: b.ty,
+								floatRole: FRNone,
+								useMode: UMNone,
+								span: b.span
+							};
+							var nestedAssign:IrExpr = {
+								kind: EBinOp(BOAssign, nestedLhs, b),
+								ty: b.ty,
+								floatRole: FRNone,
+								useMode: UMNone,
+								span: b.span
+							};
+							var nested = tryLowerVarSwitch(nestedAssign, ctx);
+							if (nested != null) {
+								var ni = 0;
+								while (ni < nested.length) {
+									switch (nested[ni]) {
+										case SLocal(name, _, _, _, _) if (vDecl != null && name == vDecl.name):
+										case _: stmts.push(nested[ni]);
+									}
+									ni = ni + 1;
+								}
+							} else {
+								stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(b), b.span));
+							}
 						case _:
 							stmts.push(SAssign(targetExpr, null, ctx.lowerExpr(b), b.span));
 					}
@@ -1481,9 +1480,9 @@ class TsLowerControlAndDecl {
 					SSwitch(loweredSubj, arms, defaultStmts, cur.span);
 				};
 				if (vDecl != null) {
-					[SLocal(vDecl.name, vTy, TMVar, null, expr.span), swStmt];
+					withPrefix([SLocal(vDecl.name, vTy, TMVar, null, expr.span), swStmt]);
 				} else {
-					[swStmt];
+					withPrefix([swStmt]);
 				}
 			case _:
 				null;
@@ -2674,9 +2673,54 @@ class TsLowerControlAndDecl {
 		return name;
 	}
 
-	static function rewriteOrCaseBodyForTag(expr:IrExpr, activeTag:String):IrExpr {
+	static function irTypeShapeKey(ty:IrType):String {
+		return switch (ty) {
+			case TVoid: "V";
+			case TBool: "B";
+			case TInt(w): "I:" + Std.string(w);
+			case TFloat(r): "F:" + Std.string(r);
+			case TString: "S";
+			case TNull(inner): "N:" + irTypeShapeKey(inner);
+			case TClass(n, p): "C:" + n + "<" + [for (x in p) irTypeShapeKey(x)].join(",") + ">";
+			case TInterface(n, p): "IF:" + n + "<" + [for (x in p) irTypeShapeKey(x)].join(",") + ">";
+			case TEnum(n, p): "E:" + n + "<" + [for (x in p) irTypeShapeKey(x)].join(",") + ">";
+			case TAbstract(n, p, _): "A:" + n + "<" + [for (x in p) irTypeShapeKey(x)].join(",") + ">";
+			case TTypedef(_, n, p, _): "TD:" + n + "<" + [for (x in p) irTypeShapeKey(x)].join(",") + ">";
+			case TAnon(_, fields): "AN:{" + [for (f in fields) f.name + ":" + irTypeShapeKey(f.ty)].join(",") + "}";
+			case TFn(args, ret): "FN:(" + [for (a in args) irTypeShapeKey(a.ty)].join(",") + ")->" + irTypeShapeKey(ret);
+			case TParam(info): "TP:" + info.name;
+			case TTypeRef(target): "TR:" + irTypeShapeKey(target);
+			case TError: "ERR";
+		};
+	}
+
+	public static function rewriteOrCaseBodyForTag(
+		expr:IrExpr,
+		activeTag:String,
+		?preferredParams:Array<{enumFullName:String, paramIndex:Int, tyKey:String}>
+	):IrExpr {
 		var newKind:IrExprKind = switch (expr.kind) {
 			case EBlock(stmts):
+				var localPreferred:Array<{enumFullName:String, paramIndex:Int, tyKey:String}> = preferredParams != null ? preferredParams.copy() : [];
+				var pi = 0;
+				while (pi < stmts.length) {
+					switch (stmts[pi].kind) {
+						case EEnumParameter(_, enumFullName, ctorName, paramIndex) if (ctorName == activeTag):
+							var tk = irTypeShapeKey(stmts[pi].ty);
+							var exists = false;
+							for (pp in localPreferred) {
+								if (pp.enumFullName == enumFullName && pp.tyKey == tk) {
+									exists = true;
+									break;
+								}
+							}
+							if (!exists) {
+								localPreferred.push({enumFullName: enumFullName, paramIndex: paramIndex, tyKey: tk});
+							}
+						case _:
+					}
+					pi = pi + 1;
+				}
 				var out:Array<IrExpr> = [];
 				var i = 0;
 				while (i < stmts.length) {
@@ -2686,16 +2730,26 @@ class TsLowerControlAndDecl {
 						case _: false;
 					};
 					if (!isDeadEnumParam || i == stmts.length - 1) {
-						out.push(rewriteOrCaseBodyForTag(s, activeTag));
+						out.push(rewriteOrCaseBodyForTag(s, activeTag, localPreferred));
 					}
 					i = i + 1;
 				}
 				EBlock(out);
 			case EVar(v, init):
-				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag));
+				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag, preferredParams));
 			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				if (ctorName != "" && ctorName != activeTag) {
-					EEnumParameter(target, enumFullName, activeTag, paramIndex);
+					var targetParamIdx = paramIndex;
+					if (preferredParams != null) {
+						var tk = irTypeShapeKey(expr.ty);
+						for (pp in preferredParams) {
+							if (pp.enumFullName == enumFullName && pp.tyKey == tk) {
+								targetParamIdx = pp.paramIndex;
+								break;
+							}
+						}
+					}
+					EEnumParameter(target, enumFullName, activeTag, targetParamIdx);
 				} else {
 					expr.kind;
 				}
