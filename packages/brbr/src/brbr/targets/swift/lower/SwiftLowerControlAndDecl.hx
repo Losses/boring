@@ -129,7 +129,7 @@ class SwiftLowerControlAndDecl {
 			return lowerTopLevelClass(cls, ctx);
 		}
 		var isImplClass = cls.name.length > 6 && cls.name.substr(cls.name.length - 6) == "_Impl_";
-		var vis:TVisibility = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
+		var vis:TVisibility = (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE) && !classHasTestMethod(cls) && !(isImplClass && classHasPublicMember(cls))) ? TVInternal : TVPublic;
 		var isValueType = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE) || hasMeta(cls.meta, ":valueType");
 		var isDataClass = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
 		var isFinal = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.FINAL);
@@ -351,7 +351,43 @@ class SwiftLowerControlAndDecl {
 			}
 			fi = fi + 1;
 		}
-		return DTestSuite(cls.name, helpers, staticHelpers, cases, cls.span);
+		return DExt(SDAccessControl(SALPublic, DTestSuite(cls.name, helpers, staticHelpers, cases, cls.span)));
+	}
+
+	static function classHasTestMethod(cls:IrClassDecl):Bool {
+		var si = 0;
+		while (si < cls.statics.length) {
+			if (hasMeta(cls.statics[si].meta, ":test")) {
+				return true;
+			}
+			si = si + 1;
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			if (hasMeta(cls.fields[fi].meta, ":test")) {
+				return true;
+			}
+			fi = fi + 1;
+		}
+		return false;
+	}
+
+	static function classHasPublicMember(cls:IrClassDecl):Bool {
+		var si = 0;
+		while (si < cls.statics.length) {
+			if (cls.statics[si].isPublic) {
+				return true;
+			}
+			si = si + 1;
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			if (cls.fields[fi].isPublic) {
+				return true;
+			}
+			fi = fi + 1;
+		}
+		return false;
 	}
 
 	public static function lowerStmt(
@@ -758,7 +794,7 @@ class SwiftLowerControlAndDecl {
 		);
 		return {
 			name: f.name,
-			visibility: f.isPublic ? TVPublic : TVInternal,
+			visibility: (f.isPublic || hasMeta(f.meta, ":test")) ? TVPublic : TVInternal,
 			typeParams: methodTypeParams,
 			params: loweredParams,
 			retType: loweredRet,

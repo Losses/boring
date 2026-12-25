@@ -272,7 +272,7 @@ class SwiftPrinterDecl {
 			}
 			if (decl.ctor != null) {
 				printInit(w, decl.ctor);
-			} else if (!decl.isValueType) {
+			} else if (!decl.isValueType || access == "public") {
 				var uninitFields:Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
 				var ufi = 0;
 				while (ufi < decl.fields.length) {
@@ -686,6 +686,9 @@ class SwiftPrinterDecl {
 			var ci = 0;
 			while (ci < cases.length) {
 				var tc = cases[ci];
+				if (overrideAccess == SALPublic) {
+					w.write("public ");
+				}
 				w.write("static func ");
 				w.write(tc.name);
 				w.write("()");

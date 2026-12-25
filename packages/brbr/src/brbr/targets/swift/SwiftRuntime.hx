@@ -502,7 +502,7 @@ public final class EReg {
 ';
 
 	public static final USTRING_PRELUDE = '/// Code-point-addressed access behind std.UStringRT (stdlib/10).
-public enum UStringFault: Error, Equatable {
+public enum BoringUStringFault: Error, Equatable {
     case invalidCodePoint(Int32)
 }
 
@@ -603,7 +603,7 @@ public enum UString {
         return String(scalars[start..<end])
     }
 
-    public static func fromCodePoint(_ code: Int32) -> Result<String, UStringFault> {
+    public static func fromCodePoint(_ code: Int32) -> Result<String, BoringUStringFault> {
         if code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) {
             return .failure(.invalidCodePoint(code))
         }
@@ -611,6 +611,23 @@ public enum UString {
             return .success(String(scalar))
         }
         return .failure(.invalidCodePoint(code))
+    }
+
+    public static func fromCodePoint(_ code: Int32) -> String {
+        if let scalar = Unicode.Scalar(UInt32(code)) {
+            return String(scalar)
+        }
+        return ""
+    }
+
+    public static func fromCodePoints(_ codes: [Int32]) -> String {
+        var result = ""
+        for code in codes {
+            if let scalar = Unicode.Scalar(UInt32(code)) {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 }
 ';
@@ -721,23 +738,11 @@ func decodeUnits(_ units: [UInt16]) -> String {
     return String(decoding: units, as: UTF16.self)
 }
 
-public enum Test {
-    private static var currentTestId: [UInt16] = []
+private var boringCurrentTestId: [UInt16] = []
 
+extension Test {
     public static func currentTestIdState() -> [UInt16] {
-        return Test.currentTestId
-    }
-
-    public static func ok(_ condition: Bool, _ message: [UInt16] = []) -> Void {
-        if !condition {
-            let text = message.isEmpty ? "assertion failed" : String(decoding: message, as: UTF16.self)
-            boringTestAppendResult(Array(text.utf16))
-        }
-    }
-
-    public static func fail(_ message: [UInt16] = []) -> Void {
-        let text = message.isEmpty ? "Test failed" : String(decoding: message, as: UTF16.self)
-        boringTestAppendResult(Array(text.utf16))
+        return boringCurrentTestId
     }
 
     public static func expectErr<T, E>(_ res: BoringResult<T, E>) throws -> E? {
@@ -765,7 +770,7 @@ public enum Test {
     public static func run(_ id: String, _ name: String, _ body: () throws -> Void) -> Bool {
         let idUnits = Array(id.utf16)
         let nameUnits = Array(name.utf16)
-        Test.currentTestId = idUnits
+        boringCurrentTestId = idUnits
         let budgetMs = boringTestTimeoutBudgetMs()
         let startedAt = ContinuousClock().now
         do {
@@ -775,20 +780,20 @@ public enum Test {
                 throw TestFailure(message: Array(text.utf16))
             }
             boringTestAppendResult(TestCore.resultLine(idUnits, nameUnits, false, []))
-            Test.currentTestId = []
+            boringCurrentTestId = []
             return false
         } catch let error as TestFailure {
             boringTestAppendResult(TestCore.resultLine(idUnits, nameUnits, true, error.message))
-            Test.currentTestId = []
+            boringCurrentTestId = []
             return true
         } catch let error as BoringException {
             boringTestAppendResult(TestCore.resultLine(idUnits, nameUnits, true, Array(error.message.utf16)))
-            Test.currentTestId = []
+            boringCurrentTestId = []
             return true
         } catch {
             let fallback = String(describing: error)
             boringTestAppendResult(TestCore.resultLine(idUnits, nameUnits, true, Array(fallback.utf16)))
-            Test.currentTestId = []
+            boringCurrentTestId = []
             return true
         }
     }

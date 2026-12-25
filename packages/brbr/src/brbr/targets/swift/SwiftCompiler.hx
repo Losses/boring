@@ -15,6 +15,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.TestCollectorPass.CollectedTest;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
@@ -177,6 +178,25 @@ class SwiftCompiler {
 		var residentParts:Array<String> = [];
 		var testResidentParts:Array<String> = [];
 		var testEntries:Array<SwiftTestMainEntry> = [];
+		var tei = 0;
+		while (tei < collectedTests.length) {
+			var ct = collectedTests[tei];
+			var returnsResult = testReturnsResult(ct, view);
+			var isSuite = testClassIsSuite(ct, view);
+			var callPrefix = returnsResult ? "try " : "";
+			var receiver = SwiftLowerType.shortNameOf(ct.className);
+			var callExpr = "{ " + callPrefix + receiver + "." + ct.fieldName + "() }";
+			if (!isSuite && returnsResult) {
+				callExpr = "{ switch " + receiver + "." + ct.fieldName + "() { case .success: break; case .failure(let err): throw TestFailure(message: Array(String(describing: err).utf16)) } }";
+			}
+			testEntries.push({
+				id: ct.id,
+				runnerName: ct.name,
+				call: callExpr,
+				notApplicable: ct.excluded
+			});
+			tei = tei + 1;
+		}
 		var anyRuntime = false;
 		var anyRuntimeTest = false;
 		var hasUStringResident = false;
@@ -304,9 +324,23 @@ class SwiftCompiler {
 			ri = ri + 1;
 		}
 
-		var tastHelpers = SwiftAstPipeline.emitTastHelpers(view.program);
+		var splitTestHelpers = testOutput != null && testOutput != "";
+		var tastHelpers = splitTestHelpers
+			? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
+				return !isTestModuleFn(modName);
+			})
+			: SwiftAstPipeline.emitTastHelpers(view.program);
 		if (tastHelpers.length > 0) {
 			sink.write("TastHelpers.swift", tastHelpers + "\n");
+		}
+		if (splitTestHelpers) {
+			var testTastHelpers = SwiftAstPipeline.emitScopedTastHelpers(view.program, isTestModuleFn);
+			if (testTastHelpers.length > 0) {
+				var testHelperRoot = OutputPaths.relativeFromTo(swiftOutput, testOutput);
+				var testHelperImport = ctx.definedValue("swift-test-import");
+				var testHelperPrefix = (testHelperImport != null && testHelperImport != "") ? "import " + testHelperImport + "\n\n" : "";
+				sink.write(testHelperRoot + "/TestTastHelpers.swift", testHelperPrefix + testTastHelpers + "\n");
+			}
 		}
 
 		if (anyFsHostEdge) {
@@ -328,6 +362,27 @@ class SwiftCompiler {
 				].join("\n"));
 			}
 			if (!emittedFsException) {
+				var fsDescribeCases = emittedFsError
+					? [
+						'        case let .NotFound(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path) not found: \\(nativeDetail)".utf16)',
+						'        case let .PermissionDenied(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path): permission denied: \\(nativeDetail)".utf16)',
+						'        case let .NotDirectory(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path): not a directory: \\(nativeDetail)".utf16)',
+						'        case let .AlreadyExists(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path) already exists: \\(nativeDetail)".utf16)',
+						'        case let .InvalidInput(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path): invalid input: \\(nativeDetail)".utf16)',
+						'        case let .IsDirectory(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path): is a directory: \\(nativeDetail)".utf16)',
+						'        case let .Unavailable(operation, _): return Array("std.Fs.\\(operation): std.Fs is not available on this host".utf16)',
+						'        case let .Other(operation, path, nativeDetail): return Array("std.Fs.\\(operation): \\(path): \\(nativeDetail)".utf16)'
+					]
+					: [
+						'        case let .notFound(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(" not found: ".utf16) + nativeDetail',
+						'        case let .permissionDenied(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": permission denied: ".utf16) + nativeDetail',
+						'        case let .notDirectory(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": not a directory: ".utf16) + nativeDetail',
+						'        case let .alreadyExists(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(" already exists: ".utf16) + nativeDetail',
+						'        case let .invalidInput(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": invalid input: ".utf16) + nativeDetail',
+						'        case let .isDirectory(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": is a directory: ".utf16) + nativeDetail',
+						'        case let .unavailable(operation, _): return Array("std.Fs.".utf16) + operation + Array(": std.Fs is not available on this host".utf16)',
+						'        case let .other(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": ".utf16) + nativeDetail'
+					];
 				sink.write("std/FsException.swift", [
 					GENERATED_HEADER,
 					"",
@@ -338,20 +393,13 @@ class SwiftCompiler {
 					"        super.init(FsException.describe(error))",
 					"    }",
 					"    public static func describe(_ error: FsError) -> [UInt16] {",
-					"        switch error {",
-					'        case let .notFound(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(" not found: ".utf16) + nativeDetail',
-					'        case let .permissionDenied(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": permission denied: ".utf16) + nativeDetail',
-					'        case let .notDirectory(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": not a directory: ".utf16) + nativeDetail',
-					'        case let .alreadyExists(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(" already exists: ".utf16) + nativeDetail',
-					'        case let .invalidInput(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": invalid input: ".utf16) + nativeDetail',
-					'        case let .isDirectory(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": is a directory: ".utf16) + nativeDetail',
-					'        case let .unavailable(operation, _): return Array("std.Fs.".utf16) + operation + Array(": std.Fs is not available on this host".utf16)',
-					'        case let .other(operation, path, nativeDetail): return Array("std.Fs.".utf16) + operation + Array(": ".utf16) + path + Array(": ".utf16) + nativeDetail',
+					"        switch error {"
+				].concat(fsDescribeCases).concat([
 					"        }",
 					"    }",
 					"}",
 					""
-				].join("\n"));
+				]).join("\n"));
 			}
 		}
 
@@ -455,16 +503,25 @@ class SwiftCompiler {
 
 		// Demand-driven Runtime.swift (and Test.swift when test runtime is referenced).
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
+			var emittedStdUStringFault = emittedUStringFault;
 			if (!emittedUStringFault) {
 				sink.write("std/UStringFault.swift", [
 					GENERATED_HEADER,
 					"",
-					"// UStringFault is provided by Runtime.swift",
+					"public typealias UStringFault = BoringUStringFault",
 					""
 				].join("\n"));
 				emittedUStringFault = true;
 			}
 			if (!emittedUStringException) {
+				var ustringDescribeCases = emittedStdUStringFault
+					? [
+						'        case let .InvalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)',
+						'        case let .UnpairedSurrogate(unit): return Array("unpaired surrogate: \\(unit)".utf16)'
+					]
+					: [
+						'        case let .invalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)'
+					];
 				sink.write("std/UStringException.swift", [
 					GENERATED_HEADER,
 					"",
@@ -475,13 +532,13 @@ class SwiftCompiler {
 					"        super.init(UStringException.describe(fault))",
 					"    }",
 					"    public static func describe(_ fault: UStringFault) -> [UInt16] {",
-					"        switch fault {",
-					'        case let .invalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)',
+					"        switch fault {"
+				].concat(ustringDescribeCases).concat([
 					"        }",
 					"    }",
 					"}",
 					""
-				].join("\n"));
+				]).join("\n"));
 				emittedUStringException = true;
 			}
 			var ustringPrelude = "";
@@ -575,43 +632,89 @@ class SwiftCompiler {
 			"        throw TestFailure(message: message)",
 			"    }",
 			"    static func notApplicableLine(_ id: [UInt16], _ name: [UInt16]) -> [UInt16] {",
-			"        return id + Array(\"\\t\".utf16) + name + Array(\"\\tN/A\".utf16)",
+			"        return id + Array(\"\\t\".utf16) + name + Array(\"\\tN/A\\n\".utf16)",
 			"    }",
 			"    static func resultLine(_ id: [UInt16], _ name: [UInt16], _ failed: Bool, _ message: [UInt16]) -> [UInt16] {",
 			"        let status = failed ? \"FAIL\" : \"PASS\"",
 			"        let base = id + Array(\"\\t\".utf16) + name + Array((\"\\t\" + status).utf16)",
-			"        return message.isEmpty ? base : base + Array(\"\\t\".utf16) + message",
-			"    }",
-			"}",
-			"extension Test {",
-			"    public static func equals<T: Equatable>(_ expected: T, _ actual: T, _ message: [UInt16] = []) -> Void {",
-			"        if expected != actual {",
-			"            let text = message.isEmpty ? \"expected \\(expected), got \\(actual)\" : String(decoding: message, as: UTF16.self)",
-			"            boringTestAppendResult(Array(text.utf16))",
-			"        }",
-			"    }",
-			"    public static func equals<E: Equatable>(_ expected: BoringArray<E>, _ actual: ReadOnlyArray<E>, _ message: [UInt16] = []) -> Void {",
-			"        equals(ReadOnlyArray(expected), actual, message)",
-			"    }",
-			"    public static func equals<E: Equatable>(_ expected: ReadOnlyArray<E>, _ actual: BoringArray<E>, _ message: [UInt16] = []) -> Void {",
-			"        equals(expected, ReadOnlyArray(actual), message)",
-			"    }",
-			"    public static func equals(_ expected: Double, _ actual: Int32, _ message: [UInt16] = []) -> Void {",
-			"        equals(expected, Double(actual), message)",
-			"    }",
-			"    public static func equals(_ expected: Int32, _ actual: Double, _ message: [UInt16] = []) -> Void {",
-			"        equals(Double(expected), actual, message)",
-			"    }",
-			"    public static func equalsFloat(_ expected: Double, _ actual: Double, _ tolerance: Double, _ message: [UInt16] = []) -> Void {",
-			"        let ok = (expected == actual && !expected.isNaN) || (!expected.isNaN && !actual.isNaN && abs(expected - actual) <= tolerance)",
-			"        if !ok {",
-			"            let text = message.isEmpty ? \"expected \\(expected), got \\(actual) (tolerance \\(tolerance))\" : String(decoding: message, as: UTF16.self)",
-			"            boringTestAppendResult(Array(text.utf16))",
-			"        }",
+			"        let line = message.isEmpty ? base : base + Array(\"\\t\".utf16) + message",
+			"        return line + Array(\"\\n\".utf16)",
 			"    }",
 			"}",
 			""
 		].join("\n");
+	}
+
+	static function testClassIsSuite(ct:CollectedTest, view:IrView):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == ct.moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == ct.className):
+							return IrView.hasMeta(cls.meta, ":test");
+						case _:
+					}
+					di = di + 1;
+				}
+				return false;
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
+	static function testReturnsResult(ct:CollectedTest, view:IrView):Bool {
+		var mi = 0;
+		while (mi < view.program.modules.length) {
+			var mod = view.program.modules[mi];
+			if (mod.name == ct.moduleName) {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls) if (cls.name == ct.className):
+							var si = 0;
+							while (si < cls.statics.length) {
+								var field = cls.statics[si];
+								if (field.name == ct.fieldName) {
+									return fieldReturnsResult(field, view);
+								}
+								si = si + 1;
+							}
+							var fi = 0;
+							while (fi < cls.fields.length) {
+								var instField = cls.fields[fi];
+								if (instField.name == ct.fieldName) {
+									return fieldReturnsResult(instField, view);
+								}
+								fi = fi + 1;
+							}
+							return false;
+						case _:
+					}
+					di = di + 1;
+				}
+				return false;
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
+	static function fieldReturnsResult(field:IrField, view:IrView):Bool {
+		return switch (field.kind) {
+			case IFKMethod(func):
+				switch (IrQueries.follow(func.retTy, view.symtab)) {
+					case TEnum(fullName, _):
+						fullName == "std.Result" || fullName == "Result";
+					case _:
+						false;
+				}
+			case _:
+				false;
+		};
 	}
 
 	function fileContent(rec:SwiftModuleEmitRecord, body:String, ctx:CompileContext):String {
