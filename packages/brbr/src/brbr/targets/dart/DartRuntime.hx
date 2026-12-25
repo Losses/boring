@@ -241,16 +241,18 @@ String uStringSlice(String s, int from, int? to) {
 
 List<int> uStringToCodePoints(String s) => s.runes.toList(growable: true);
 
-class UStringFault {
-  const UStringFault();
+class BoringUStringFault {
+  const BoringUStringFault();
 }
 
-BoringResult<String, UStringFault> uStringFromCodePoint(int code) {
+BoringResult<String, BoringUStringFault> uStringFromCodePoint(int code) {
   if (code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
-    return BoringErr<String, UStringFault>(const UStringFault());
+    return BoringErr<String, BoringUStringFault>(const BoringUStringFault());
   }
-  return BoringOk<String, UStringFault>(String.fromCharCode(code));
+  return BoringOk<String, BoringUStringFault>(String.fromCharCode(code));
 }
+
+String uStringFromCodePointUnchecked(int code) => String.fromCharCode(code);
 
 String uStringFromCodePoints(List<int> codes) => String.fromCharCodes(codes);
 
@@ -928,7 +930,7 @@ class UString {
   static String slice(String s, int from, [int? to]) => uStringSlice(s, from, to);
   static List<int> toCodePoints(String s) => uStringToCodePoints(s);
   static String fromCodePoints(List<int> codes) => uStringFromCodePoints(codes);
-  static BoringResult<String, UStringFault> fromCodePoint(int code) => uStringFromCodePoint(code);
+  static BoringResult<String, BoringUStringFault> fromCodePoint(int code) => uStringFromCodePoint(code);
 }
 
 class Fs {

@@ -1291,7 +1291,7 @@ class DartLowerExpr {
 				case "at": "uStringAt";
 				case "slice": "uStringSlice";
 				case "toCodePoints": "uStringToCodePoints";
-				case "fromCodePoint": "uStringFromCodePoint";
+				case "fromCodePoint": "uStringFromCodePointUnchecked";
 				case "fromCodePoints": "uStringFromCodePoints";
 				case _: null;
 			};
