@@ -151,6 +151,10 @@ class BbcReader {
 			| (bytes.get(pos + 3) << 24);
 	}
 
+	static function isU32HighBitSet(bytes:Bytes, pos:Int):Bool {
+		return bytes.get(pos + 3) >= 0x80;
+	}
+
 	public static function read(bytes:Bytes):Result<BbcModule, BbcError> {
 		var res = decode(bytes);
 		var dm:Null<BbcDecodedModule> = null;
@@ -276,7 +280,7 @@ class BbcReader {
 			}
 			seenIds.set(secId, true);
 
-			if (secOffset < 0 || secLength < 0) {
+			if (secOffset < 0 || secLength < 0 || isU32HighBitSet(bytes, ePos + 4) || isU32HighBitSet(bytes, ePos + 8)) {
 				return mkErr("SECTION_OOB", "section offset/length out of range", ePos + 4);
 			}
 			if (secOffset < dirEnd) {
@@ -436,6 +440,9 @@ class BbcReader {
 			var namePoolIdx = readU32LE(metaBytes, mCur + 5);
 			var capFlags = readU16LE(metaBytes, mCur + 9);
 			var isPubByte = metaBytes.get(mCur + 11);
+			if (declOrder < 0 || isU32HighBitSet(metaBytes, mCur)) {
+				return mkErr("META_BAD_DECL_ORDER", "META declOrder out of range (bit 31 set)", metaEntry.offset + mCur);
+			}
 			mCur = mCur + 12;
 			if (namePoolIdx < 0 || namePoolIdx >= poolStrings.length) {
 				return mkErr("META_INDEX_OOB", "META namePoolIdx out of bounds", metaEntry.offset + mCur);
@@ -516,6 +523,15 @@ class BbcReader {
 			var localCount = readU32LE(bodyBytes, bCur + 4);
 			var inoutMask = readU32LE(bodyBytes, bCur + 8);
 			var codeLen = readU32LE(bodyBytes, bCur + 12);
+			if (fnIdx < 0 || isU32HighBitSet(bodyBytes, bCur)) {
+				return mkErr("BODY_BAD_FN_INDEX", "BODY fnIdx out of range (bit 31 set)", bodyEntry.offset + bCur);
+			}
+			if (localCount < 0 || isU32HighBitSet(bodyBytes, bCur + 4)) {
+				return mkErr("BODY_BAD_LOCAL_COUNT", "BODY localCount out of range (bit 31 set)", bodyEntry.offset + bCur + 4);
+			}
+			if (inoutMask < 0 || isU32HighBitSet(bodyBytes, bCur + 8)) {
+				return mkErr("BODY_BAD_INOUT_MASK", "BODY inoutMask out of range (bit 31 set)", bodyEntry.offset + bCur + 8);
+			}
 			bCur = bCur + 16;
 			if (codeLen < 0 || codeLen > bodyBytes.length - bCur) {
 				return mkErr("BODY_OOB", "BODY fn code exceeds section bounds", bodyEntry.offset + bCur);
