@@ -608,7 +608,18 @@ class KotlinLowerControlAndDecl {
 		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
-			out.push(lowerStmt(stmts[i], ctx));
+			var s = stmts[i];
+			switch (s.kind) {
+				case ESwitch(subject, cases, defaultBody, _):
+					var swStmts = lowerSwitchStmts(subject, cases, defaultBody, s.span, ctx);
+					var si = 0;
+					while (si < swStmts.length) {
+						out.push(swStmts[si]);
+						si = si + 1;
+					}
+				case _:
+					out.push(lowerStmt(s, ctx));
+			}
 			i = i + 1;
 		}
 		return out;
@@ -644,11 +655,31 @@ class KotlinLowerControlAndDecl {
 							? CoreAst.nullableType(loweredCommon)
 							: loweredCommon;
 					}
-				case ECall(callee, _) if (loweredInit != null && !isNullableIrType(v.ty)):
-					if (callTargetsWidenedNullableMethod(callee, ctx.view)) {
+				case ECall(callee, _) if (loweredInit != null):
+					if (!isNullableIrType(v.ty) && callTargetsWidenedNullableMethod(callee, ctx.view)) {
 						loweredInit = CoreAst.mkExpr(EExt(KENotNull(loweredInit)), ty, init.span);
 					}
+					switch (v.ty) {
+						case TError:
+							switch (callee.kind) {
+								case EField(targetExpr, _, true):
+									switch (targetExpr.ty) {
+										case TTypeRef(innerTy):
+											switch (innerTy) {
+												case TEnum(_, _):
+													ty = ctx.lowerType(innerTy);
+												case _:
+											}
+										case _:
+									}
+								case _:
+							}
+						case _:
+					}
 				case _:
+			}
+			if (loweredInit != null) {
+				loweredInit = KotlinLowerExpr.coerceRecordLitToTargetType(loweredInit, v.ty, ty, ctx.lowerType, ctx.view);
 			}
 		}
 		return SLocal(KotlinNameEscape.escape(v.name), ty, mutability, loweredInit, span);
@@ -758,7 +789,56 @@ class KotlinLowerControlAndDecl {
 		);
 	}
 
+	public static function lowerSwitchStmts(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		span:IrSpan,
+		ctx:KotlinLowerCtx
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var enumInner:Null<IrExpr> = KotlinLowerExpr.unwrapEnumIndexInner(subject);
+		if (enumInner != null && !KotlinLowerExpr.isSimpleEnumScrutinee(enumInner)) {
+			var tmpVar = KotlinLowerExpr.freshSwitchTempVar(enumInner);
+			var tmpLocal:IrExpr = {
+				kind: ELocal(tmpVar),
+				ty: enumInner.ty,
+				span: enumInner.span,
+				floatRole: enumInner.floatRole,
+				useMode: enumInner.useMode
+			};
+			var rwCases = KotlinLowerExpr.rewriteEnumParamInCases(cases, enumInner, tmpLocal);
+			var rwDefault = defaultBody != null ? KotlinLowerExpr.rewriteEnumParamExpr(defaultBody, enumInner, tmpLocal) : null;
+			var newSubject:IrExpr = {
+				kind: EEnumIndex(tmpLocal),
+				ty: subject.ty,
+				span: subject.span,
+				floatRole: subject.floatRole,
+				useMode: subject.useMode
+			};
+			var tmpDecl:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = SLocal(
+				tmpVar.name,
+				null,
+				TMFinal,
+				ctx.lowerExpr(enumInner),
+				enumInner.span
+			);
+			return [tmpDecl, lowerSwitchCore(newSubject, rwCases, rwDefault, span, ctx)];
+		}
+		return [lowerSwitchCore(subject, cases, defaultBody, span, ctx)];
+	}
+
 	public static function lowerSwitch(
+		subject:IrExpr,
+		cases:Array<IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		span:IrSpan,
+		ctx:KotlinLowerCtx
+	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var stmts = lowerSwitchStmts(subject, cases, defaultBody, span, ctx);
+		return stmts.length == 1 ? stmts[0] : SBlock(stmts, span);
+	}
+
+	static function lowerSwitchCore(
 		subject:IrExpr,
 		cases:Array<IrSwitchCase>,
 		defaultBody:Null<IrExpr>,

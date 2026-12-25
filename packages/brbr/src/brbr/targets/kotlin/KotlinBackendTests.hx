@@ -101,6 +101,7 @@ class KotlinBackendTests {
 		testLargeStaticChunking();
 		testArrayComprehensionAndFromCharCode();
 		testOptionalDefaultCtorArgsAndHexParseInt();
+		testResultSwitchSingleEval();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1987,6 +1988,112 @@ class KotlinBackendTests {
 			assert(!contains(kt, "d ?: \"\"") && !contains(kt, "d!!"), "data class does not coerce runtime nullable arg to empty string or !!");
 			assert(contains(kt, "if (__opt_arg_1 == null)"), "data class branches on nullability of defaulted arg");
 			assert(contains(kt, "startsWith(\"0x\", true)") && contains(kt, "toIntOrNull(16)"), "Std.parseInt handles 0x hex strings");
+		}
+	}
+
+	static function countSubstr(s:String, needle:String):Int {
+		var count = 0;
+		var pos = 0;
+		while (pos <= s.length - needle.length) {
+			var found = s.indexOf(needle, pos);
+			if (found < 0) break;
+			count = count + 1;
+			pos = found + needle.length;
+		}
+		return count;
+	}
+
+	static function testResultSwitchSingleEval():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var strTy = TString;
+		var resTy = TEnum("std.Result", [intTy, strTy]);
+		var clsTy = TClass("pkg.res.SingleEval", []);
+		var makeCall = function():IrExpr {
+			return mkExpr(
+				ECall(
+					mkExpr(EField(mkExpr(ETypeExpr("pkg.res.SingleEval"), TTypeRef(clsTy)), "compute", true), TFn([], resTy)),
+					[]
+				),
+				resTy
+			);
+		};
+		var okVal = mkVar(1, "v", intTy);
+		var errVal = mkVar(2, "e", strTy);
+		// 1. Expression-position switch on std.Result call with EEnumParameter in Ok branch
+		var exprSwitch = mkMethod("asExpr", true, [], intTy, mkExpr(EReturn(mkExpr(
+			ESwitch(
+				mkExpr(EEnumIndex(makeCall()), intTy),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(0)), intTy)],
+						body: mkExpr(EBlock([
+							mkExpr(EVar(okVal, mkExpr(EEnumParameter(makeCall(), "std.Result", "Ok", 0), intTy)), TVoid),
+							mkExpr(ELocal(okVal), intTy)
+						]), intTy),
+						span: sp
+					},
+					{
+						values: [mkExpr(EConst(ICInt(1)), intTy)],
+						body: mkExpr(EBlock([
+							mkExpr(EVar(errVal, mkExpr(EEnumParameter(makeCall(), "std.Result", "Err", 0), strTy)), TVoid),
+							mkExpr(EConst(ICInt(-1)), intTy)
+						]), intTy),
+						span: sp
+					}
+				],
+				null,
+				true
+			),
+			intTy
+		)), TVoid));
+		// 2. Statement-position switch on std.Result call with EEnumParameter in Ok branch
+		var outVar = mkVar(3, "out", intTy);
+		var stmtSwitch = mkMethod("asStmt", true, [], intTy, mkExpr(EBlock([
+			mkExpr(EVar(outVar, mkExpr(EConst(ICInt(0)), intTy)), TVoid),
+			mkExpr(ESwitch(
+				mkExpr(EEnumIndex(makeCall()), intTy),
+				[
+					{
+						values: [mkExpr(EConst(ICInt(0)), intTy)],
+						body: mkExpr(EBlock([
+							mkExpr(EVar(okVal, mkExpr(EEnumParameter(makeCall(), "std.Result", "Ok", 0), intTy)), TVoid),
+							mkExpr(EBinOp(BOAssign, mkExpr(ELocal(outVar), intTy), mkExpr(ELocal(okVal), intTy)), TVoid)
+						]), TVoid),
+						span: sp
+					},
+					{
+						values: [mkExpr(EConst(ICInt(1)), intTy)],
+						body: mkExpr(EBinOp(BOAssign, mkExpr(ELocal(outVar), intTy), mkExpr(EConst(ICInt(-1)), intTy)), TVoid),
+						span: sp
+					}
+				],
+				null,
+				true
+			), TVoid),
+			mkExpr(EReturn(mkExpr(ELocal(outVar), intTy)), TVoid)
+		]), TVoid));
+		var computeMethod = mkMethod("compute", true, [], resTy, mkExpr(EReturn(mkExpr(EConst(ICNull), resTy)), TVoid));
+		var cls = mkSimpleClass("pkg.res.SingleEval", "SingleEval", [], [computeMethod, exprSwitch, stmtSwitch]);
+		var res = emitToSink([
+			{
+				name: "pkg.res.SingleEval",
+				filePath: "src/pkg/res/SingleEval.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "Result switch single-eval fixture emits without errors");
+		var kt = res.sink.get("pkg/res/SingleEval.kt");
+		assert(kt != null, "emits pkg/res/SingleEval.kt");
+		if (kt != null) {
+			var callCount = countSubstr(kt, "SingleEval.compute()");
+			assert(callCount == 2, "expected exactly 2 SingleEval.compute() call sites (1 per switch), got " + Std.string(callCount) + " in:\n" + kt);
+			assert(contains(kt, "val _subj_"), "switch hoists non-local scrutinee into _subj_ temp");
+			assert(!contains(kt, "when (SingleEval.compute().ordinal)"), "when scrutinee does not call SingleEval.compute() directly");
 		}
 	}
 }

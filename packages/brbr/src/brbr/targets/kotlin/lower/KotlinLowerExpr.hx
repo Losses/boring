@@ -1,12 +1,15 @@
 package brbr.targets.kotlin.lower;
 
 import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
 import bir.IrAst.IrConst;
 import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
 import bir.IrAst.IrObjectField;
 import bir.IrAst.IrSpan;
 import bir.IrAst.IrSwitchCase;
 import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
 import bir.IrTypes.CastKind;
 import bir.IrTypes.FloatRole;
 import bir.IrTypes.IrAnonField;
@@ -662,6 +665,48 @@ class KotlinLowerExpr {
 		};
 	}
 
+	public static function coerceRecordLitToTargetType(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetIrTy:Null<IrType>,
+		targetTy:Null<TType<KotlinTyExt>>,
+		lowerType:Null<IrType>->TType<KotlinTyExt>,
+		?view:IrView
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (targetIrTy == null || targetTy == null) return expr;
+		var targetName:Null<String> = switch (targetTy) {
+			case TTyNamed(_, localName, _) if (!StringTools.startsWith(localName, "AnonStruct_")): localName;
+			case _: null;
+		};
+		if (targetName == null) return expr;
+		var targetFields = resolveAnonFieldsForIrType(targetIrTy, view);
+		return switch (expr.kind) {
+			case ERecordLit(rn, rfields) if (rn == targetName || (rn != null && StringTools.startsWith(rn, "AnonStruct_"))):
+				var nextFields = rfields;
+				var changed = rn != targetName;
+				if (targetFields != null) {
+					nextFields = [];
+					for (rf in rfields) {
+						var matchedTy:Null<IrType> = null;
+						for (tf in targetFields) {
+							if (KotlinNameEscape.escape(tf.name) == rf.name) {
+								matchedTy = tf.ty;
+								break;
+							}
+						}
+						var val = rf.value;
+						if (matchedTy != null && !isNullLitExpr(val) && isConcreteNonNullIrType(matchedTy) && isNullableTType(val.ty)) {
+							val = coerceNullableArgToNonNull(val, lowerType(matchedTy), val.span);
+							changed = true;
+						}
+						nextFields.push({name: rf.name, value: val});
+					}
+				}
+				changed ? CoreAst.mkExpr(ERecordLit(targetName, nextFields), targetTy, expr.span) : expr;
+			case _:
+				expr;
+		};
+	}
+
 	static var nextArrayCompId:Int = 0;
 
 	static function isArrayCompElem(el:IrExpr):Bool {
@@ -1249,7 +1294,7 @@ class KotlinLowerExpr {
 					if (isNullableIrType(target.ty)) {
 						recv = lowerNotNull(recv, recv.ty, target.span);
 					}
-					lowerInstanceCall(target.ty, recv, fieldName, kArgs, args, kTy, span);
+					lowerInstanceCall(target.ty, recv, fieldName, kArgs, args, kTy, span, lowerType, view);
 				}
 			case ETypeExpr(fullName):
 				var resolved = resolveCallSymbol(fullName, ownership);
@@ -1463,6 +1508,259 @@ class KotlinLowerExpr {
 		};
 	}
 
+	static var nextSwitchTempId:Int = 0;
+
+	public static function unwrapEnumIndexInner(subject:IrExpr):Null<IrExpr> {
+		return switch (subject.kind) {
+			case EEnumIndex(inner): inner;
+			case EMeta(_, mInner): unwrapEnumIndexInner(mInner);
+			case _: null;
+		};
+	}
+
+	public static function isSimpleEnumScrutinee(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case ELocal(_): true;
+			case EMeta(_, inner): isSimpleEnumScrutinee(inner);
+			case _: false;
+		};
+	}
+
+	public static function freshSwitchTempVar(template:IrExpr):IrVar {
+		var idx = nextSwitchTempId;
+		nextSwitchTempId = nextSwitchTempId + 1;
+		return {
+			id: -1000000 - idx,
+			name: "_subj_" + Std.string(idx),
+			ty: template.ty,
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: template.floatRole,
+			useMode: template.useMode,
+			span: template.span
+		};
+	}
+
+	static function sameIrBinOp(a:IrBinOp, b:IrBinOp):Bool {
+		return switch ([a, b]) {
+			case [BOAdd, BOAdd]: true;
+			case [BOSub, BOSub]: true;
+			case [BOMul, BOMul]: true;
+			case [BODiv, BODiv]: true;
+			case [BOMod, BOMod]: true;
+			case [BOAssign, BOAssign]: true;
+			case [BOEq, BOEq]: true;
+			case [BONotEq, BONotEq]: true;
+			case [BOLt, BOLt]: true;
+			case [BOLtEq, BOLtEq]: true;
+			case [BOGt, BOGt]: true;
+			case [BOGtEq, BOGtEq]: true;
+			case [BOAnd, BOAnd]: true;
+			case [BOOr, BOOr]: true;
+			case [BOXor, BOXor]: true;
+			case [BOBoolAnd, BOBoolAnd]: true;
+			case [BOBoolOr, BOBoolOr]: true;
+			case [BOShl, BOShl]: true;
+			case [BOShr, BOShr]: true;
+			case [BOUShr, BOUShr]: true;
+			case [BOAssignOp(ia), BOAssignOp(ib)]: sameIrBinOp(ia, ib);
+			case [BOInterval, BOInterval]: true;
+			case [BOArrow, BOArrow]: true;
+			case _: false;
+		};
+	}
+
+	public static function sameIrExpr(a:IrExpr, b:IrExpr):Bool {
+		return switch ([a.kind, b.kind]) {
+			case [EMeta(_, ia), _]: sameIrExpr(ia, b);
+			case [_, EMeta(_, ib)]: sameIrExpr(a, ib);
+			case [ELocal(va), ELocal(vb)]: va.id == vb.id && va.name == vb.name;
+			case [EConst(ca), EConst(cb)]:
+				switch ([ca, cb]) {
+					case [ICInt(x), ICInt(y)]: x == y;
+					case [ICFloat(x), ICFloat(y)]: x == y;
+					case [ICString(x), ICString(y)]: x == y;
+					case [ICBool(x), ICBool(y)]: x == y;
+					case [ICNull, ICNull]: true;
+					case [ICThis, ICThis]: true;
+					case [ICSuper, ICSuper]: true;
+					case _: false;
+				};
+			case [ETypeExpr(na), ETypeExpr(nb)]: na == nb;
+			case [EField(ta, fa, sa), EField(tb, fb, sb)]: fa == fb && sa == sb && sameIrExpr(ta, tb);
+			case [EArray(ta, ia), EArray(tb, ib)]: sameIrExpr(ta, tb) && sameIrExpr(ia, ib);
+			case [EUnOp(opa, pa, xa), EUnOp(opb, pb, xb)]: opa == opb && pa == pb && sameIrExpr(xa, xb);
+			case [EBinOp(opa, la, ra), EBinOp(opb, lb, rb)]:
+				sameIrBinOp(opa, opb) && sameIrExpr(la, lb) && sameIrExpr(ra, rb);
+			case [ECall(ca, argsA), ECall(cb, argsB)]:
+				if (argsA.length != argsB.length || !sameIrExpr(ca, cb)) {
+					false;
+				} else {
+					var i = 0;
+					var ok = true;
+					while (i < argsA.length && ok) {
+						if (!sameIrExpr(argsA[i], argsB[i])) ok = false;
+						i = i + 1;
+					}
+					ok;
+				};
+			case [ENew(ca, _, argsA), ENew(cb, _, argsB)]:
+				if (ca != cb || argsA.length != argsB.length) {
+					false;
+				} else {
+					var i = 0;
+					var ok = true;
+					while (i < argsA.length && ok) {
+						if (!sameIrExpr(argsA[i], argsB[i])) ok = false;
+						i = i + 1;
+					}
+					ok;
+				};
+			case [ECast(ea, _, ka), ECast(eb, _, kb)]: ka == kb && sameIrExpr(ea, eb);
+			case [EArrayDecl(ea), EArrayDecl(eb)]:
+				if (ea.length != eb.length) {
+					false;
+				} else {
+					var i = 0;
+					var ok = true;
+					while (i < ea.length && ok) {
+						if (!sameIrExpr(ea[i], eb[i])) ok = false;
+						i = i + 1;
+					}
+					ok;
+				};
+			case [EEnumIndex(ea), EEnumIndex(eb)]: sameIrExpr(ea, eb);
+			case [EEnumParameter(ea, enA, ctA, idxA), EEnumParameter(eb, enB, ctB, idxB)]:
+				enA == enB && ctA == ctB && idxA == idxB && sameIrExpr(ea, eb);
+			case _: false;
+		};
+	}
+
+	public static function rewriteEnumParamInCases(
+		cases:Array<IrSwitchCase>,
+		targetInner:IrExpr,
+		replacement:IrExpr
+	):Array<IrSwitchCase> {
+		var out:Array<IrSwitchCase> = [];
+		var i = 0;
+		while (i < cases.length) {
+			var c = cases[i];
+			out.push({
+				values: c.values,
+				body: rewriteEnumParamExpr(c.body, targetInner, replacement),
+				span: c.span
+			});
+			i = i + 1;
+		}
+		return out;
+	}
+
+	public static function rewriteEnumParamExpr(
+		expr:IrExpr,
+		targetInner:IrExpr,
+		replacement:IrExpr
+	):IrExpr {
+		var mk = function(k:IrExprKind):IrExpr {
+			return {kind: k, ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode};
+		};
+		var mapArr = function(arr:Array<IrExpr>):Array<IrExpr> {
+			var res:Array<IrExpr> = [];
+			var i = 0;
+			while (i < arr.length) {
+				res.push(rewriteEnumParamExpr(arr[i], targetInner, replacement));
+				i = i + 1;
+			}
+			return res;
+		};
+		return switch (expr.kind) {
+			case EEnumParameter(inner, enFull, ctorName, idx):
+				if (sameIrExpr(inner, targetInner)) {
+					mk(EEnumParameter(replacement, enFull, ctorName, idx));
+				} else {
+					var rw = rewriteEnumParamExpr(inner, targetInner, replacement);
+					if (rw != inner) mk(EEnumParameter(rw, enFull, ctorName, idx)) else expr;
+				};
+			case EEnumIndex(inner):
+				var rw = rewriteEnumParamExpr(inner, targetInner, replacement);
+				if (rw != inner) mk(EEnumIndex(rw)) else expr;
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+				expr;
+			case EArray(t, i):
+				mk(EArray(rewriteEnumParamExpr(t, targetInner, replacement), rewriteEnumParamExpr(i, targetInner, replacement)));
+			case EBinOp(op, l, r):
+				mk(EBinOp(op, rewriteEnumParamExpr(l, targetInner, replacement), rewriteEnumParamExpr(r, targetInner, replacement)));
+			case EUnOp(op, p, o):
+				mk(EUnOp(op, p, rewriteEnumParamExpr(o, targetInner, replacement)));
+			case EField(t, f, s):
+				mk(EField(rewriteEnumParamExpr(t, targetInner, replacement), f, s));
+			case ECall(callee, args):
+				mk(ECall(rewriteEnumParamExpr(callee, targetInner, replacement), mapArr(args)));
+			case ENew(c, tps, args):
+				mk(ENew(c, tps, mapArr(args)));
+			case EFunction(func):
+				expr;
+			case EVar(v, init):
+				mk(EVar(v, init != null ? rewriteEnumParamExpr(init, targetInner, replacement) : null));
+			case EBlock(stmts):
+				mk(EBlock(mapArr(stmts)));
+			case EIf(cond, tb, eb):
+				mk(EIf(
+					rewriteEnumParamExpr(cond, targetInner, replacement),
+					rewriteEnumParamExpr(tb, targetInner, replacement),
+					eb != null ? rewriteEnumParamExpr(eb, targetInner, replacement) : null
+				));
+			case ERangeFor(iv, s, e, b):
+				mk(ERangeFor(
+					iv,
+					rewriteEnumParamExpr(s, targetInner, replacement),
+					rewriteEnumParamExpr(e, targetInner, replacement),
+					rewriteEnumParamExpr(b, targetInner, replacement)
+				));
+			case EWhile(cond, b, isDo):
+				mk(EWhile(
+					rewriteEnumParamExpr(cond, targetInner, replacement),
+					rewriteEnumParamExpr(b, targetInner, replacement),
+					isDo
+				));
+			case ESwitch(subj, swCases, def, exh):
+				mk(ESwitch(
+					rewriteEnumParamExpr(subj, targetInner, replacement),
+					rewriteEnumParamInCases(swCases, targetInner, replacement),
+					def != null ? rewriteEnumParamExpr(def, targetInner, replacement) : null,
+					exh
+				));
+			case ETry(b, catches):
+				var rwCatches:Array<IrCatch> = [];
+				var ci = 0;
+				while (ci < catches.length) {
+					var c = catches[ci];
+					rwCatches.push({local: c.local, body: rewriteEnumParamExpr(c.body, targetInner, replacement), span: c.span});
+					ci = ci + 1;
+				}
+				mk(ETry(rewriteEnumParamExpr(b, targetInner, replacement), rwCatches));
+			case EReturn(v):
+				mk(EReturn(v != null ? rewriteEnumParamExpr(v, targetInner, replacement) : null));
+			case EThrow(v):
+				mk(EThrow(rewriteEnumParamExpr(v, targetInner, replacement)));
+			case ECast(e, tTy, ck):
+				mk(ECast(rewriteEnumParamExpr(e, targetInner, replacement), tTy, ck));
+			case EArrayDecl(elems):
+				mk(EArrayDecl(mapArr(elems)));
+			case EObjectDecl(tid, fields):
+				var rwFields:Array<IrObjectField> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					rwFields.push({name: f.name, expr: rewriteEnumParamExpr(f.expr, targetInner, replacement), span: f.span});
+					fi = fi + 1;
+				}
+				mk(EObjectDecl(tid, rwFields));
+			case EMeta(m, inner):
+				mk(EMeta(m, rewriteEnumParamExpr(inner, targetInner, replacement)));
+		};
+	}
+
 	static function lowerSwitchExpr(
 		subject:IrExpr,
 		cases:Array<IrSwitchCase>,
@@ -1475,10 +1773,35 @@ class KotlinLowerExpr {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
 		// Detect enum_index switch: when (w.ordinal) { 0 -> ... } -> when (w) { FloatWidth.F64 -> ... }
-		var enumInner:Null<IrExpr> = switch (subject.kind) {
-			case EEnumIndex(inner): inner;
-			case _: null;
-		};
+		var enumInner:Null<IrExpr> = unwrapEnumIndexInner(subject);
+		if (enumInner != null && !isSimpleEnumScrutinee(enumInner)) {
+			var tmpVar = freshSwitchTempVar(enumInner);
+			var tmpLocal:IrExpr = {
+				kind: ELocal(tmpVar),
+				ty: enumInner.ty,
+				span: enumInner.span,
+				floatRole: enumInner.floatRole,
+				useMode: enumInner.useMode
+			};
+			var rwCases = rewriteEnumParamInCases(cases, enumInner, tmpLocal);
+			var rwDefault = defaultBody != null ? rewriteEnumParamExpr(defaultBody, enumInner, tmpLocal) : null;
+			var newSubject:IrExpr = {
+				kind: EEnumIndex(tmpLocal),
+				ty: subject.ty,
+				span: subject.span,
+				floatRole: subject.floatRole,
+				useMode: subject.useMode
+			};
+			var tmpDecl:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = SLocal(
+				tmpVar.name,
+				null,
+				TMFinal,
+				lowerExpr(enumInner),
+				enumInner.span
+			);
+			var innerWhen = lowerSwitchExpr(newSubject, rwCases, rwDefault, ty, span, lowerExpr, lowerType, view);
+			return CoreAst.mkExpr(EBlockExpr([tmpDecl], innerWhen), kTy, span);
+		}
 		if (enumInner != null && view != null) {
 			var enumFull = extractEnumFullNameFromIr(enumInner.ty);
 			var en = enumFull != null ? view.getEnum(enumFull) : null;
@@ -1893,23 +2216,35 @@ class KotlinLowerExpr {
 		kArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
 		rawArgs:Array<IrExpr>,
 		kTy:TType<KotlinTyExt>,
-		span:IrSpan
+		span:IrSpan,
+		?lowerType:Null<IrType>->TType<KotlinTyExt>,
+		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		if (isArrayIrType(recvTy)) {
 			return switch (methodName) {
 				case "push":
 					var pushArgs = kArgs;
 					if (kArgs.length == 1) {
+						var elemIrTy:Null<IrType> = switch (unwrapTypeRef(recvTy)) {
+							case TClass("Array", params) if (params.length == 1): params[0];
+							case TClass("List", params) if (params.length == 1): params[0];
+							case TClass("MutableList", params) if (params.length == 1): params[0];
+							case _: null;
+						};
 						switch (recv.ty) {
 							case TTyArray(elemTy, _):
-								switch (elemTy) {
-									case TTyNamed(_, elemName, _) if (!StringTools.startsWith(elemName, "AnonStruct_")):
-										switch (kArgs[0].kind) {
-											case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
-												pushArgs = [CoreAst.mkExpr(ERecordLit(elemName, rfields), elemTy, kArgs[0].span)];
-											case _:
-										}
-									case _:
+								if (lowerType != null && elemIrTy != null) {
+									pushArgs = [coerceRecordLitToTargetType(kArgs[0], elemIrTy, elemTy, lowerType, view)];
+								} else {
+									switch (elemTy) {
+										case TTyNamed(_, elemName, _) if (!StringTools.startsWith(elemName, "AnonStruct_")):
+											switch (kArgs[0].kind) {
+												case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+													pushArgs = [CoreAst.mkExpr(ERecordLit(elemName, rfields), elemTy, kArgs[0].span)];
+												case _:
+											}
+										case _:
+									}
 								}
 							case _:
 						}
