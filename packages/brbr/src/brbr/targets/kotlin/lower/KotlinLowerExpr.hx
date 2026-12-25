@@ -1446,7 +1446,9 @@ class KotlinLowerExpr {
 			var enumFull = extractEnumFullNameFromIr(enumInner.ty);
 			var en = enumFull != null ? view.getEnum(enumFull) : null;
 			if (en != null) {
-				var enumLocal = KotlinNameEscape.escape(en.name);
+				var enumLocal = (en.fullName == "BoringResult" || en.fullName == "std.Result" || en.fullName == "std.Result.Result" || en.fullName == "Result" || en.fullName == "bir.IrTypes.BirResult")
+					? "BoringResult"
+					: KotlinNameEscape.escape(en.name);
 				var isSealed = false;
 				var sci = 0;
 				while (sci < en.ctors.length) {

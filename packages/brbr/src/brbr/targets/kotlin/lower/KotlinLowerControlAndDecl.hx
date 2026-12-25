@@ -674,6 +674,47 @@ class KotlinLowerControlAndDecl {
 		span:IrSpan,
 		ctx:KotlinLowerCtx
 	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (!isDoWhile) {
+			var condIsIterator = switch (cond.ty) {
+				case TClass("Iterator", _) | TInterface("Iterator", _) | TClass("std.Iterator", _) | TInterface("std.Iterator", _): true;
+				case _: false;
+			};
+			if (condIsIterator) {
+				switch (cond.kind) {
+					case ECall(callee, args) if (args.length == 0):
+						switch (callee.kind) {
+							case EField(iterableExpr, "iterator", false):
+								switch (body.kind) {
+									case EBlock(stmts) if (stmts.length >= 1):
+										switch (stmts[0].kind) {
+											case EVar(iterVar, null):
+												var loopBody:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+												var si = 1;
+												while (si < stmts.length) {
+													var inner = lowerBlockStmts(stmts[si], ctx);
+													var ii = 0;
+													while (ii < inner.length) {
+														loopBody.push(inner[ii]);
+														ii = ii + 1;
+													}
+													si = si + 1;
+												}
+												return SForIter(
+													KotlinNameEscape.escape(iterVar.name),
+													ctx.lowerExpr(iterableExpr),
+													loopBody,
+													span
+												);
+											case _:
+										}
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			}
+		}
 		var loweredCond = ctx.lowerExpr(cond);
 		var bodyStmts = lowerBlockStmts(body, ctx);
 		if (isDoWhile) {
@@ -1222,6 +1263,9 @@ class KotlinLowerControlAndDecl {
 		var full = extractEnumFullName(ty);
 		if (full == null) {
 			return "";
+		}
+		if (KotlinLowerType.isStdResultEnum(full) || full == "BoringResult" || full == "bir.IrTypes.BirResult") {
+			return "BoringResult";
 		}
 		var dot = full.lastIndexOf(".");
 		return dot >= 0 ? KotlinNameEscape.escape(full.substr(dot + 1)) : KotlinNameEscape.escape(full);

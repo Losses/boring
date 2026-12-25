@@ -1198,7 +1198,13 @@ class KotlinCompiler {
 	static function collectFieldDeps(selfMod:String, field:IrField, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
 		collectTypeDeps(selfMod, field.ty, typeNames, typeMods, out);
 		if (field.init != null) {
-			collectExprShimRefs(field.init, out);
+			var initRefs:Array<String> = [];
+			collectExprShimRefs(field.init, initRefs);
+			var iri = 0;
+			while (iri < initRefs.length) {
+				addTypeDep(selfMod, initRefs[iri], typeNames, typeMods, out);
+				iri = iri + 1;
+			}
 		}
 		switch (field.kind) {
 			case IFKMethod(func):
@@ -1209,7 +1215,13 @@ class KotlinCompiler {
 					i = i + 1;
 				}
 				if (func.body != null) {
-					collectExprShimRefs(func.body, out);
+					var bodyRefs:Array<String> = [];
+					collectExprShimRefs(func.body, bodyRefs);
+					var bri = 0;
+					while (bri < bodyRefs.length) {
+						addTypeDep(selfMod, bodyRefs[bri], typeNames, typeMods, out);
+						bri = bri + 1;
+					}
 				}
 			case IFKVar(_, _):
 		}
