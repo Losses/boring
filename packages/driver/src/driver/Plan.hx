@@ -111,8 +111,8 @@ class Plan {
             if (testFiles.length == 0) throw new DriverException(InvalidConfig('bundle "${bundle.id}": no .kt sources under $genTests; run gen first'));
             final libraryJar = build + "/library.jar";
             final testsJar = build + "/tests.jar";
-            addStep(steps, "build library jar", "kotlinc", genFiles.concat(bundle.build.args).concat(["-include-runtime", "-d", libraryJar]), project.root, bundle.build.env);
-            addStep(steps, "build tests jar", "kotlinc", ["-cp", libraryJar].concat(testFiles).concat(bundle.build.args).concat(["-d", testsJar]), project.root, bundle.build.env);
+            addStep(steps, "build library jar", "kotlinc", ["-J-Xmx4g"].concat(genFiles).concat(bundle.build.args).concat(["-include-runtime", "-d", libraryJar]), project.root, bundle.build.env);
+            addStep(steps, "build tests jar", "kotlinc", ["-J-Xmx4g", "-cp", libraryJar].concat(testFiles).concat(bundle.build.args).concat(["-d", testsJar]), project.root, bundle.build.env);
             addStep(steps, "run", "java", ["-cp", libraryJar + ":" + testsJar + ":" + generatedDir + "/resources"].concat(bundle.run.args).concat(["TestMainKt"]), project.root, runEnv);
         } else if (bundle.target == "rust") {
             addStep(steps, "build", "cargo", ["test", "--release", "--no-run"].concat(bundle.build.args), generatedDir, bundle.build.env);
@@ -130,18 +130,20 @@ class Plan {
         } else if (bundle.target == "swift") {
             if (swiftModule == null) throw new DriverException(InvalidConfig('bundle "${bundle.id}": missing swift-test-import'));
             final module = swiftModule + "";
-            if (genFiles.length == 0) throw new DriverException(InvalidConfig('bundle "${bundle.id}": no .swift sources under $generatedDir; run gen first'));
-            if (testFiles.length == 0) throw new DriverException(InvalidConfig('bundle "${bundle.id}": no .swift sources under $genTests; run gen first'));
+            final swiftGenFiles = filterSwiftSources(genFiles);
+            final swiftTestFiles = filterSwiftSources(testFiles);
+            if (swiftGenFiles.length == 0) throw new DriverException(InvalidConfig('bundle "${bundle.id}": no .swift sources under $generatedDir; run gen first'));
+            if (swiftTestFiles.length == 0) throw new DriverException(InvalidConfig('bundle "${bundle.id}": no .swift sources under $genTests; run gen first'));
             final packagePath = systemPackage == null ? "" : systemPackage + "";
             final importArgs = systemPackage == null ? [] : ["-I", packagePath];
             final linkArgs = systemPackage == null ? [] : ["-L", packagePath, "-lSystemPackage"];
             // Swift is compiled ahead of time with no runtime JIT, so the default
             // optimization level is -O; a bundle that wants a debug build passes
             // -Onone in build.args (swiftc keeps the last optimization flag).
-            addStep(steps, "build library", "swiftc", ["-emit-library", "-emit-module", "-O", "-wmo"].concat(importArgs).concat(genFiles)
+            addStep(steps, "build library", "swiftc", ["-emit-library", "-emit-module", "-O", "-wmo"].concat(importArgs).concat(swiftGenFiles)
                 .concat(bundle.build.args).concat(["-module-name", module, "-o", build + "/" + swiftLibraryName(module, host)]), project.root, bundle.build.env);
             final interpreterArgs = swiftInterpreterArgs(host, swiftLoader);
-            addStep(steps, "build test executable", "swiftc", ["-O", "-wmo"].concat(importArgs).concat(testFiles).concat(bundle.build.args)
+            addStep(steps, "build test executable", "swiftc", ["-O", "-wmo"].concat(importArgs).concat(swiftTestFiles).concat(bundle.build.args)
                 .concat(["-I", build, "-L", build, "-l" + module]).concat(linkArgs).concat(interpreterArgs)
                 .concat(["-o", build + "/test-runner"]), project.root, bundle.build.env);
             addStep(steps, "stage resources", "sh", ["-c", "if [ -d " + generatedDir + "/Resources ]; then mkdir -p " + build + "/Contents/Resources && cp -r " + generatedDir + "/Resources/. " + build + "/Contents/Resources/; fi"], project.root, bundle.build.env);
@@ -160,6 +162,16 @@ class Plan {
 
     public static function swiftLibraryName(module:String, host:String):String {
         return "lib" + module + (host == "darwin" ? ".dylib" : ".so");
+    }
+
+    /** Excludes SwiftPM manifest files (`Package.swift`) from direct `swiftc` inputs. */
+    public static function filterSwiftSources(files:Array<String>):Array<String> {
+        final out:Array<String> = [];
+        for (file in files) {
+            if (haxe.io.Path.withoutDirectory(file) == "Package.swift") continue;
+            out.push(file);
+        }
+        return out;
     }
 
     public static function swiftLibraryPathVariable(host:String):String {
@@ -389,7 +401,7 @@ class Plan {
     }
 
     /** Arguments for the typer stage of the default brbr pipeline. */
-    public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, ?discoveredTypes:Array<String>):Array<String> {
+    public static function brbrTyperArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, ?discoveredTypes:Array<String>, ?genDir:String):Array<String> {
         final args:Array<String> = [];
         final seenCps:Array<String> = [];
         for (root in project.sourceRoots) {
@@ -422,6 +434,10 @@ class Plan {
         }
         forwardHaxeDefines(project.haxeArgs, defines);
         forwardHaxeDefines(bundle.haxeArgs, defines);
+        final outputKey = bundle.target + "-output";
+        if (bundle.target != "haxe" && genDir != null && genDir != "" && !hasDefineKey(defines, outputKey)) {
+            setDefine(defines, outputKey + "=" + genDir);
+        }
         if (bundle.precision == "f32") {
             setDefine(defines, "float-precision=f32");
         }
@@ -453,6 +469,10 @@ class Plan {
         }
         forwardHaxeDefines(project.haxeArgs, defines);
         forwardHaxeDefines(bundle.haxeArgs, defines);
+        final outputKey = bundle.target + "-output";
+        if (bundle.target != "haxe" && genDir != "" && !hasDefineKey(defines, outputKey)) {
+            setDefine(defines, outputKey + "=" + genDir);
+        }
         final testOutputKey = testOutputDefineKey(bundle.target);
         if (bundle.hasTests && testOutputKey != null && genTestsDir != null && genTestsDir != ""
             && !hasDefineKey(defines, testOutputKey)) {

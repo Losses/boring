@@ -113,6 +113,7 @@ test("forwards project and bundle -D defines to typer and brbr with bundle overr
   });
   expect(result.code, result.output).toBe(0);
 
+  const genDir = join(dir, "out", "ts-app", "gen");
   const typerDefines = collectDefines(readArgLines(typerLog)[0]);
   expect(typerDefines).toEqual([
     "ts-test-runner=custom-bun",
@@ -121,6 +122,7 @@ test("forwards project and bundle -D defines to typer and brbr with bundle overr
     "extra=1",
     "bundle_flag",
     "float-precision=f32",
+    `ts-output=${genDir}`,
   ]);
 
   const genTests = join(dir, "out", "ts-app", "gen-tests");
@@ -133,6 +135,7 @@ test("forwards project and bundle -D defines to typer and brbr with bundle overr
     "extra=1",
     "bundle_flag",
     "float-precision=f32",
+    `ts-output=${genDir}`,
     `ts-test-output=${genTests}`,
     `package-modules-file=${modulesFile}`,
   ]);
@@ -263,4 +266,67 @@ test("forwards discovered sourceSet types alongside explicit types to typer", ()
   const typesIdx = typerArgs.indexOf("--types");
   expect(typesIdx).toBeGreaterThanOrEqual(0);
   expect(typerArgs[typesIdx + 1]).toBe("demo.Core,demo.sub.AlphaTest,demo.sub.BetaTest");
+});
+
+test("excludes Package.swift from swiftc library and test inputs", () => {
+  const { dir, file } = fixture({
+    bundles: [
+      {
+        id: "swift-app",
+        target: "swift",
+        sourceSet: "demo",
+        haxeArgs: ["-D", "swift-test-import=DemoEngine"],
+      },
+    ],
+  });
+  const genDir = join(dir, "out", "swift-app", "gen");
+  const genTests = join(dir, "out", "swift-app", "gen-tests");
+  mkdirSync(genDir, { recursive: true });
+  mkdirSync(genTests, { recursive: true });
+  const fooSwift = join(genDir, "Foo.swift");
+  const pkgSwift = join(genDir, "Package.swift");
+  const testMain = join(genTests, "TestMain.swift");
+  const testPkg = join(genTests, "Package.swift");
+  writeFileSync(fooSwift, "public struct Foo {}\n");
+  writeFileSync(pkgSwift, "import PackageDescription\n");
+  writeFileSync(testMain, "import DemoEngine\n");
+  writeFileSync(testPkg, "import PackageDescription\n");
+
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const swiftcLog = join(dir, "swiftc.log");
+  const swiftc = join(binDir, "swiftc");
+  writeFileSync(
+    swiftc,
+    `#!/usr/bin/env bun
+import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(swiftcLog)}, JSON.stringify(args) + "\\n");
+const outIdx = args.indexOf("-o");
+if (outIdx >= 0 && outIdx + 1 < args.length) {
+  const out = args[outIdx + 1];
+  mkdirSync(dirname(out), { recursive: true });
+  if (out.endsWith("/test-runner")) {
+    writeFileSync(out, "#!/bin/sh\\nexit 0\\n");
+    chmodSync(out, 0o755);
+  } else {
+    writeFileSync(out, "");
+  }
+}
+`,
+  );
+  chmodSync(swiftc, 0o755);
+
+  const result = run(file, ["test", "swift-app"], {
+    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+  });
+  expect(result.code, result.output).toBe(0);
+
+  const calls = readArgLines(swiftcLog);
+  expect(calls.length).toBe(2);
+  expect(calls[0]).toContain(fooSwift);
+  expect(calls[0].some((arg) => arg.endsWith("/Package.swift"))).toBe(false);
+  expect(calls[1]).toContain(testMain);
+  expect(calls[1].some((arg) => arg.endsWith("/Package.swift"))).toBe(false);
 });
