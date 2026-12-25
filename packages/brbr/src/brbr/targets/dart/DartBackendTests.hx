@@ -1227,6 +1227,21 @@ class DartBackendTests {
 					init: null,
 					declOrder: 0,
 					span: sp
+				},
+				{
+					name: "checksDesc",
+					meta: [{name: ":test", params: ["with description"]}],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], TVoid),
+					kind: IFKMethod({args: [], retTy: TVoid, body: mkExpr(EBlock([]), TVoid), span: sp}),
+					init: null,
+					declOrder: 1,
+					span: sp
 				}
 			],
 			declOrder: 0,
@@ -1251,6 +1266,8 @@ class DartBackendTests {
 		assert(mainDart != null, "emits test/main.dart");
 		if (mainDart != null) {
 			assert(contains(mainDart, "user_test.UserTest.checksCount()"), "test/main.dart calls class-qualified static test method, got:\n" + mainDart);
+			assert(contains(mainDart, "test_host.run('pkg.b.UserTest.checksCount', 'pkg.b.UserTest.checksCount'"), "test/main.dart emits bare id as runnerName when @:test has no description, got:\n" + mainDart);
+			assert(contains(mainDart, "test_host.run('pkg.b.UserTest.checksDesc', 'pkg.b.UserTest.checksDesc: with description'"), "test/main.dart emits id + ': ' + desc as runnerName when @:test has a description, got:\n" + mainDart);
 		}
 	}
 

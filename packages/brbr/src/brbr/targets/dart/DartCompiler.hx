@@ -330,9 +330,18 @@ class DartCompiler {
 						while (tmi < tms.length) {
 							var pair = tms[tmi];
 							var tid = mod.name + "." + pair.field.name;
+							var runnerName = tid;
+							var rci = 0;
+							while (rci < collectedTests.length) {
+								if (collectedTests[rci].id == tid) {
+									runnerName = collectedTests[rci].name;
+									break;
+								}
+								rci = rci + 1;
+							}
 							testEntries.push({
 								id: tid,
-								runnerName: tid,
+								runnerName: runnerName,
 								module: mod.name,
 								fn: cls.name + "." + pair.field.name,
 								notApplicable: false
