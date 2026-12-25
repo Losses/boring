@@ -8,7 +8,7 @@ Beep is a statically typed, value-semantic-first general-purpose language organi
 The Core layer is Beep's primary identity (directly serving `tiqian` and five-target cross-compiled libraries), while Islands & Flows serves as the optional structured concurrency and sandboxing layer. The runtime target boundary divides into two tiers:
 
 1. **Core Pure Value Computation & Codec Layer (6-target strict equivalence)**: BeepVM and the five native `boring` transpilation targets (TypeScript, Kotlin, Rust, Swift, Dart) are strictly equivalent across value types, ADTs, numeric semantics, `std.decimal`, `Result<T, E>`, `@codec` serialization, and the Core conformance test suite.
-2. **Read-Only `boring.ir.*` Shared IR & BeepVM-Specific Runtime Layer**: The standalone `Boring Typer` (Haxe frontend) and standalone `Beep Typer` (Beep frontend and lowering) emit compatible **read-only `boring.ir.*` Typed IR** serialized in the single-version Sectioned Binary `.bbc` format (see [`bbc-binary.md`](bbc-binary.md)). A standalone `BbcReader` process exposes only a read-only IR view (excluding live Haxe macro state-machine methods such as `makeExpr`, `onAfterTyping`, and `unify`) for the five rewritten Reflaxe backends with zero `.bbc -> .hx` round-tripping. The BeepVM bytecode interpreter (implemented in Boring) additionally provides deterministic `vmFuel` instruction counting, per-island L3 Generational Arenas, and sandboxed isolation for untrusted `.bbc` plugins.
+2. **Unified `bir.IrProgram` (`packages/bir/`) & BeepVM-Specific Runtime Layer**: `packages/typer/` (Boring Typer) and the standalone `Beep Typer` (Beep frontend and lowering) emit unified **`bir.IrProgram` (`packages/bir/`)** (extended with Beep VM lifecycle, memory, and flow metadata). **Consumer A (`packages/brbr/`)** compiles `bir.IrProgram` directly to TypeScript, Kotlin, Rust, Swift, and Dart (stripping/ignoring VM-only lifecycle annotations where GC or native ownership applies). **Consumer B (BeepVM Runtime)** uses `BirToBbc` to emit single-version Sectioned Binary `.bbc` (`BBBC` v1, see [`bbc-binary.md`](bbc-binary.md)), validated and loaded by `BbcReader` and lowered to flat VM bytecode executing on L1/L2/L3 paged linear memory with deterministic `vmFuel` instruction counting and sandboxed isolation for untrusted `.bbc` plugins.
 
 ---
 
@@ -453,14 +453,14 @@ Every static cycle edge inside `graph { ... }` must declare an explicit **`limit
 - Pushing to `in` ports is always non-blocking and exception-free across `@host`, returning `SendOutcome` (`Sent | EvictedOldest | DroppedNewest | Full`) or `Err(QueueErr)` when `bounded(n)` is full.
 - Unsubscription and release on `out` ports are idempotent and immediately drop callback references to prevent listener leaks.
 
-### 5.2 Single-Version Sectioned Binary `.bbc` and Reflaxe Interface Boundary
+### 5.2 Single-Version Sectioned Binary `.bbc` and `bir.IrProgram` Interface Boundary
 
-- The standalone frontend Typer emits one **Sectioned Binary `.bbc`** file per module (`formatVersion = 1`, Little-Endian; full wire specification in [`bbc-binary.md`](bbc-binary.md)) plus a `LinkManifest`. `.bbc.json` is retained only for `--emit-debug-ir` inspection.
+- The standalone frontend Typer emits unified **`bir.IrProgram` (`packages/bir/`)** (extended with Beep VM lifecycle, memory, and flow metadata). `BirToBbc` serializes `bir.IrProgram` into one **Sectioned Binary `.bbc`** file per module (`formatVersion = 1`, Little-Endian; full wire specification in [`bbc-binary.md`](bbc-binary.md)) plus a `LinkManifest`. `.bbc.json` is retained only for `--emit-debug-ir` inspection.
 - **Section layout**: 12-byte header (`Magic "BBBC"`, `formatVersion = 1`, `flags = 0` with unknown bits rejected) + 16-byte/entry Section Directory (`META = 0x0001`, `POOL = 0x0002`, `BODY = 0x0003`, `SMAP = 0x0004`, `DATA = 0x0005`, `EXT_* = 0x0100+` with UTF-8 name headers; duplicate `sectionId` and `u32` offset overflows are rejected).
 - **Incremental cache and constant-pool isolation**: `POOL (0x0002)` stores only interface strings, canonical types, and public spans. Function-body strings and byte constants reside in `BODY.ConstPool`. Downstream type checking reads only `META + POOL` and skips `BODY` and `SMAP` with zero parsing. `signatureHash = sha256First16Pair(metaView, poolView)` excludes `SMAP` and `BODY.ConstPool`, so editing comments, blank lines, or body literals preserves cache hits.
 - **46 native opcodes (`0x01`-`0x2E`)**: Covers Beep IR operations with zero Haxe-specific `null`/`try`/`throw`/`enumIndex`/`enumParameter` nodes. `0x08 const_string` indexes `BODY.ConstPool`, `0x0E field_set` forbids mutating immutable `record` values, `0x15 call` carries `callKind`, and `BODY` local tables include `inout` slots plus `FlowFrame`/`DeferStack` metadata. BeepVM ignores and never executes `META.typeFns` on untrusted plugins.
 - **Large static tables and JVM `<clinit>` guard**: On Kotlin/JVM targets, large static constant tables use chunked initializer functions or runtime decoding from `const_bytes` to stay within the JVM 64 KB `<clinit>` bytecode limit.
-- **Shared read-only `boring.ir.*` facade**: The standalone `Boring Typer` and `Beep Typer` share the read-only `boring.ir.*` Typed IR. `BbcReader` loads `.bbc` plus Beep metadata extensions (`ownership`, `floatRole`, `nonEscapingMut`) to instantiate read-only `boring.ir.*` views (omitting live macro methods) consumed by the five Reflaxe backends with zero `.bbc -> .hx` round-tripping.
+- **Unified `bir.IrProgram` (`packages/bir/`) boundary**: `packages/typer/` (Boring Typer) and the standalone `Beep Typer` emit unified `bir.IrProgram`. **Consumer A (`packages/brbr/src/brbr/targets/{ts,kotlin,rust,swift,dart}/`)** consumes `bir.IrProgram` directly (stripping/ignoring VM-only lifecycle annotations where GC or native ownership applies). **Consumer B (BeepVM Runtime)** uses `BirToBbc` to emit `.bbc`, validated and loaded by `BbcReader` for execution on L1/L2/L3 paged linear memory.
 
 ### 5.3 Dual Execution Targets and Security Boundaries
 
@@ -485,7 +485,7 @@ The verification suite covers **application and library writeups (`01-29`)**, **
 | `35-38` | Multi-producer fan-in per-channel backpressure, orphan rule & `newtype` adapters, `TypeVmEvaluator` + `RecordType +/-` + 3-tier Pre-Bake, `std.decimal` decoupling + numeric suffixes + `v1 mixed` floating-point |
 | `39-42` | Trailing-closure middleware layers, generic enum dropdown + open-generic grid + `@structuralDerive` + `CanonicalKey`, slice-committing `checkpoint` + `@on($cancel)` + `defer` + island-boundary `emits`, `tiqian` zero-copy `ReadOnlySlice` + `@pureHost` + `Iso.new` |
 | `43-48` | Production-scale writeups (`tiqian` CJK paragraph layout, system calls, plugin `.bbc` loader `47-plugin-host-bbc-loader.beep`, type-computed router/ORM `48-type-level-router-and-orm.beep`) |
-| `90-100` | Dual-target standards, CoW semantics, Reflaxe bridge (RB01-RB04), error lowering, cross-Enclave diamond, `@open enum` & monomorphization, `TypeVmEvaluator`, two-tier undo log + slice `checkpoint` + `EdgeQueue` deadlock, interface coherence & capability isolation, single-version Sectioned Binary `.bbc` (TLV + `SMAP` + 46 opcodes), grammar conformance G01-G14 |
+| `90-100` | Dual-target standards, CoW semantics, backend bridge (RB01-RB04), error lowering, cross-Enclave diamond, `@open enum` & monomorphization, `TypeVmEvaluator`, two-tier undo log + slice `checkpoint` + `EdgeQueue` deadlock, interface coherence & capability isolation, single-version Sectioned Binary `.bbc` (TLV + `SMAP` + 46 opcodes), grammar conformance G01-G14 |
 
 ---
 
@@ -499,7 +499,7 @@ Settled Beep 1.0 semantics:
 
 Open engineering items:
 1. **Heterogeneous multi-port binding syntax**: Finalize syntax and lowering for `@on(add(sku), setQty(l))`.
-2. **Standalone Typer and `boring.ir.*` shadow shim integration**: Complete connection to the five rewritten Reflaxe backends (`import boring.ir.*`), complete the TS / Kotlin / Swift / Dart columns of `target-semantic-policy.md`, and ship the pure-Beep BID128 `std.decimal` implementation.
+2. **Standalone Typer and unified `bir.IrProgram` integration**: Complete connection from the Beep Standalone Typer into `bir.IrProgram` (`packages/bir/`) for `packages/brbr/` (`ts`, `kotlin`, `rust`, `swift`, `dart`) and `BirToBbc -> .bbc -> BbcReader -> BeepVM`, complete the TS / Kotlin / Swift / Dart columns of `target-semantic-policy.md`, and ship the pure-Beep BID128 `std.decimal` implementation.
 
 ---
 

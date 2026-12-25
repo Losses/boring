@@ -1,6 +1,6 @@
 # BeepVM Memory Management and Sandbox Specification
 
-> **Status**: Normative specification (paired with [`bbc-binary.md`](bbc-binary.md) and [`README.md`](README.md)).
+> **Status**: Normative specification (paired with [`bbc-binary.md`](bbc-binary.md) and [`index.md`](index.md)).
 > **Scope**: BeepVM is written in **Boring** and compiles to five targets: TypeScript, Kotlin, Rust, Swift, and Dart. It manages a paged linear memory layout directly, without relying on a host garbage collector, without a tracing or mark-sweep collector, and with zero `unsafe`. **Untrusted `.bbc` plugins must execute inside the BeepVM sandbox (all `panic` paths converge to a VM Trap); five-target native compilation targets trusted application code.**
 
 ---
@@ -148,7 +148,7 @@ Each backing page is modeled in Boring as a unified byte/typed-buffer carrier th
 
 ### 5.3 `.bbc` Bytecode Coordination Requirements
 
-To support deterministic L2 RC/CoW and L3 generational handle safety, `.bbc` output produced by the standalone Typer (the `BODY` segment, see [`bbc-binary.md`](bbc-binary.md)) cooperates through the following runtime instructions and scope metadata:
+To support deterministic L2 RC/CoW and L3 generational handle safety, `.bbc` output emitted from unified `bir.IrProgram` (`packages/bir/`) via `BirToBbc` and loaded by `BbcReader` (the `BODY` segment, see [`bbc-binary.md`](bbc-binary.md)) cooperates through the following runtime instructions and scope metadata:
 
 1. **Deterministic Scope `DROP`**: Every local scope and branch exit (including early `return`, error propagation `?`, and `flow` cancellation cleanup paths) emits an exact `DROP <local_slot>` (`0x25 drop_local`) instruction. Slots whose ownership was already moved out on the tail path omit `DROP`.
 2. **`flow fn` Suspension Ownership Handoff and `Frame Liveness Map`**:

@@ -9,17 +9,15 @@
 
 ## 1. Architecture Boundaries
 
-This format is the canonical serialized Typed IR shared by both the **independent Boring Typer** (Haxe frontend) and the **independent Beep frontend Typer** (`typerHost: "independent-beep-typer"`), and consumed by **two Tier-1 consumers** (`irTransport: "sectioned-binary-bbc"`):
+This format is the canonical serialized bytecode container emitted from the unified **`bir.IrProgram`** (`packages/bir/`) IR shared by **`packages/typer/`** (Boring Typer) and the **Beep Standalone Typer** (`typerHost: "independent-beep-typer"`). The unified `bir.IrProgram` pipeline serves **two downstream consumers**:
 
-1. **Consumer A: Boring Reflaxe five backends (`ts`, `kotlin`, `rust`, `swift`, `dart`) via read-only `boring.ir.*` Shadow Shim Facade**
-   - In a standalone process, `BbcReader` reads `.bbc` and materializes a **read-only `boring.ir.*` Typed IR facade** (`TypedExpr`, `ClassType`, `EnumType`, constructible `Ref<T> = { get, toString }`, and read-only `Context` helpers).
-   - Required `Context` facade API: read-only queries (`getLocalType`, `getLocalModule`, `getType`, `getExpectedType`, `follow`, `followWithAbstracts`, `unify`, `currentPos`), diagnostics (`error`, `warning`), and static pipeline hooks (`onAfterTyping`, `onAfterGenerate`).
-   - Live OCaml Haxe macro state-machine methods (such as `makeExpr` and `typeof`) are excluded so `BbcReader` does not embed a live Haxe Typer.
-   - Rewritten Reflaxe 5 backends (including `reflaxe` base classes, `import haxe.macro.*` rewritten to `import boring.ir.*`) consume this read-only facade decoupled from the OCaml Haxe `#if macro` runtime with **zero `.bbc -> .hx` roundtrip**.
-   - Unicode `GraphemeData` tables are consumed from `DATA (0x0005)`; they are never emitted inline inside `<clinit>` or generated source arrays.
-2. **Consumer B: Beep Bytecode VM**
+1. **Consumer A: Native Five-Target Codegen (`packages/brbr/`)**
+   - `packages/brbr/src/brbr/targets/{ts,kotlin,rust,swift,dart}/` consumes `bir.IrProgram` directly (stripping/ignoring BeepVM-only lifecycle annotations such as `drop_local` / `move_local` where GC or native ownership applies).
+   - Unicode `GraphemeData` tables are represented as `IrDataTable` entries (and stored in `.bbc` `DATA (0x0005)` for BeepVM/chunked loading); they are never emitted inline inside `<clinit>` or generated source arrays.
+2. **Consumer B: Beep Bytecode VM (`.bbc`, `BBBC` v1)**
+   - `BirToBbc` emits single-version `.bbc` (`META + POOL + BODY`, plus optional `SMAP`/`DATA`) from `bir.IrProgram` (`irTransport: "sectioned-binary-bbc"`).
    - Implemented in **Boring** (`implementationLang: "boring"`, `memoryModel: "self-managed-paged-linear-memory"`, see `vm-memory.md`).
-   - Loads the same `.bbc` (`META + POOL + BODY`, plus optional `DATA`) through Boring `BytesInput`, runs a deterministic `.bbc -> Flat VM Bytecode` lowering pass, and executes plugins inside the BeepVM sandbox under `vmFuel` and paged memory quotas.
+   - `BbcReader` validates and loads `.bbc` through Boring `BytesInput`; BeepVM runs a deterministic `.bbc -> Flat VM Bytecode` lowering pass and executes plugins inside the BeepVM sandbox on L1/L2/L3 paged linear memory under `vmFuel` and memory quotas.
    - Untrusted plugins (`flags & 0x0002` or host `untrusted: true`) follow strict load-time verification rules defined in Section 8.2.
 
 ---
@@ -107,6 +105,7 @@ Contains:
   - `CAP_WRITES = 0x0004`
   - `CAP_SENDABLE = 0x0008`
   - `CAP_SEALED = 0x0010`
+  - `CAP_ASYNC = 0x0020`
 - Exported `const` value digests and exported `DATA (0x0005)` table digests (included in `signatureHash`).
 - **`typeFns` table**: Exported compile-time `TypeVmEvaluator` IR and its transitive pure helper functions (included in `signatureHash`) so cross-package compile-time type functions execute during compilation without loading `BODY`. **Security rule**: The BeepVM runtime loader **ignores, strips, and NEVER executes `META.typeFns`** on untrusted `.bbc` plugins (`executeTypeFns = false`).
 - Named type and interface declarations (including `@:valueType` single-field newtype flags, `@open enum` markers, `CanonicalKey`, `@structuralDerive`, and `where disjoint` / `where allFields` rule summaries).
@@ -134,7 +133,7 @@ All `island`, `@on`, `flow fn`, `defer`, and `graph` constructs are **already lo
 1. **`BODY.ConstPool` (Body-Private Constant Pool)**: Deduplicated UTF-8 string literals, canonical decimal strings, and `Bytes` blobs used inside function bodies (indexed by ULEB128 `bodyConstIdx`). Because `BODY.ConstPool` lives inside `BODY`, editing a log message or UI string literal inside a function updates `bodyHash` only and never invalidates `signatureHash`.
 2. **Function Offset Index Table**: `fnCount: u32 LE`, followed by entries `(fnId: u32 LE, bodyOffset: u32 LE, bodyLength: u32 LE)` relative to the start of the `BODY` payload.
 3. **Per-function Local Scope and Lowering Header**:
-   - Pre-resolved local and parameter table carrying unique monotonic **`TVar.id` (ULEB128)**, `typeIdx` (`POOL` index), `ownership`/`floatRole` flags, mutability bit, and **`isInout` parameter slot flag** (`bit 1`, guaranteeing Rust `&mut T` / Swift `inout` / GC single-element mutable box lowering).
+   - Pre-resolved local and parameter table carrying unique monotonic **`IrVar.id` (ULEB128)**, `typeIdx` (`POOL` index), `ownership`/`floatRole` flags, mutability bit, and **`isInout` parameter slot flag** (`bit 1`, guaranteeing Rust `&mut T` / Swift `inout` / GC single-element mutable box lowering).
    - Optional **`FlowFrame` and `DeferStack` descriptor**: For lowered `flow fn` state machines, carries state count, per-state `Frame Liveness Map` bitsets (which `FlowFrame` fields are live at each suspend point for deterministic `Done`/`Err`/`Cancel` cleanup), and lexical block `DeferStack` unwind table.
    - Variable resolution never relies on name matching downstream.
 4. **Typed Expression Instruction Stream**: Prefix-encoded `Expr` nodes using the 46 native opcodes below (`0x01` to `0x2E`), with `SourceSpan` indices (referencing optional `SMAP` `0x0004`) and `typeIdx` attached to each node.
@@ -189,9 +188,9 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 | `0x07` | `const_decimal128` | Literal | `1B` tag (`0x01` = 16B BID128 LE, `0x02` = canonical `BODY.ConstPool` string idx) |
 | `0x08` | `const_string` | Literal | ULEB128 **`BODY.ConstPool`** string idx (never `POOL`) |
 | `0x09` | `const_bytes` | Literal | ULEB128 len + raw bytes (or chunked `DATA (0x0005)` reference when flagged) |
-| `0x0A` | `local_get` | Binding | ULEB128 pre-resolved `TVar.id` |
-| `0x0B` | `local_let` | Binding | ULEB128 `TVar.id`, `typeIdx`, initializer expr |
-| `0x0C` | `local_set` | Binding | ULEB128 `TVar.id`, value expr |
+| `0x0A` | `local_get` | Binding | ULEB128 pre-resolved `IrVar.id` |
+| `0x0B` | `local_let` | Binding | ULEB128 `IrVar.id`, `typeIdx`, initializer expr |
+| `0x0C` | `local_set` | Binding | ULEB128 `IrVar.id`, value expr |
 | `0x0D` | `field_get` | Aggregate | receiver expr, ULEB128 field idx |
 | `0x0E` | `field_set` | Aggregate | receiver expr, ULEB128 field idx, value expr (**valid ONLY on mutable `class` / `inout` local slot; rejected on immutable `record`**) |
 | `0x0F` | `record_new` | Aggregate | `typeIdx`, field count + ordered value exprs (matching `declOrder` for named records) |
@@ -229,31 +228,26 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 
 > Note: Optional `SMAP` (`0x0004`) stores line/column `SourceMapTable` mappings and source paths outside `POOL` so `signatureHash` stays stable across comment, whitespace, and workspace relocation edits. Recognized extension sections `EXT_*` (`0x0100+`) carry a UTF-8 name header (`u16 len` + `nameBytes`) to prevent ID collisions across tools; unknown optional sections (`sectionFlags & 0x0001 != 0`) are skipped purely by directory `offset + length` without parsing this header.
 
-> **Clarification on `match_variant` and `fault_boundary`**: When serialized inside `BODY` function streams or debug views, `match_variant` enforces exhaustive variant checking directly (V15) and `fault_boundary` marks explicit `Result` / `budget` escape boundaries (V19). When feeding the read-only `boring.ir.*` facade for Reflaxe, `BbcReader` deterministically expands `match_variant` into `boring.ir.TypedExpr` nodes (RB02).
+> **Clarification on `match_variant` and `fault_boundary`**: When serialized inside `BODY` function streams or debug views, `match_variant` enforces exhaustive variant checking directly (V15) and `fault_boundary` marks explicit `Result` / `budget` escape boundaries (V19). For Consumer A, `packages/brbr/` lowers structured `bir.IrProgram` nodes directly (RB02).
 
 ---
 
 ## 8. Dual-Consumer Bridge Protocol (`RB01` to `RB04`)
 
-### 8.1 Consumer A: Read-Only `boring.ir.*` Shadow Shim -> Rewritten Reflaxe Five Backends
+### 8.1 Consumer A: Unified `bir.IrProgram` (`packages/bir/`) -> Native Five-Target Codegen (`packages/brbr/`)
 
-In a standalone process, `BbcReader` reads `.bbc` (`bigEndian = false`) and materializes the **read-only `boring.ir.*` Typed IR facade** (`TypedExpr`, `ClassType`, `EnumType`, constructible `Ref<T> = { get, toString }`, and read-only `Context` helpers). The required `Context` facade API provides:
-- Read-only queries: `getLocalType`, `getLocalModule`, `getType`, `getExpectedType`, `follow`, `followWithAbstracts`, `unify`, `currentPos`.
-- Diagnostics: `error`, `warning`.
-- Static pipeline hooks: `onAfterTyping`, `onAfterGenerate`.
-
-Both the independent Boring Typer and the independent Beep Typer emit compatible `boring.ir.*` graphs consumed by the rewritten Reflaxe 5 backends (`import haxe.macro.*` rewritten to `import boring.ir.*`) with **zero `.bbc -> .hx` roundtrip**. Unicode `GraphemeData` tables are loaded from `DATA (0x0005)`. The bridge obeys four hard rules (validated by `validateReflaxeBridge`):
+Both `packages/typer/` (Boring Typer) and the Beep Standalone Typer emit unified **`bir.IrProgram`** (`packages/bir/src/bir/IrModule.hx`, `IrTypes.hx`, `IrAst.hx`). `packages/brbr/src/brbr/targets/{ts,kotlin,rust,swift,dart}/` consumes `bir.IrProgram` directly (stripping/ignoring VM-only lifecycle annotations such as `drop_local` / `move_local` where GC or native ownership applies). Unicode `GraphemeData` tables are represented as `IrDataTable` entries (and serialized in `DATA (0x0005)` for BeepVM / chunked loaders). The lowering boundary obeys four hard rules (validated by `validateBackendBridge`):
 
 | Rule | Requirement |
 | --- | --- |
-| **RB01** | **Single-field `@:valueType` newtypes only**: Single-field newtypes preserve Haxe Typer `KAbstractImpl` / `_Impl_` mapping so `ValueTypeSupport.hx` recognizes them without changes. Multi-field named `record` types map to plain `final class` / struct (never tagged `@:valueType`), avoiding conflicts with `impl` and static factories. Named declarations preserve explicit `declOrder: u32` metadata. |
-| **RB02** | **ADT `match_variant` lowering and arity check**: `match_variant` deterministically lowers to `TEnumIndex` / `TEnumParameter` shapes expected by Reflaxe. `validateReflaxeBridge` enforces `binds.length === case.args.length` and verifies every arm's `case` belongs to the matched enum. |
-| **RB03** | **Unique local identity (`TVar.id`)**: Every parameter and local variable inside a function carries a unique pre-resolved integer `TVar.id` from the `BODY` scope header. |
+| **RB01** | **Single-field `@:valueType` newtypes only**: Single-field newtypes preserve `RRValueType` / `_Impl_` mapping so `packages/brbr/` backends recognize them without changes. Multi-field named `record` types map to plain `final class` / struct (never tagged `@:valueType`), avoiding conflicts with `impl` and static factories. Named declarations preserve explicit `declOrder: u32` metadata. |
+| **RB02** | **ADT `match_variant` lowering and arity check**: `match_variant` deterministically lowers to the target enum tag/payload extraction shapes expected by `packages/brbr/`. Verification enforces `binds.length === case.args.length` and ensures every arm's `case` belongs to the matched enum. |
+| **RB03** | **Unique local identity (`IrVar.id`)**: Every parameter and local variable inside a function carries a unique pre-resolved integer `IrVar.id` from `bir.IrProgram` / the `BODY` scope header. |
 | **RB04** | **Source provenance (`Position` / `EmitOriginMap v3`)**: Every emitted node attaches a `SourceMapOriginSpan` referencing the original `.beep` file and byte offset via `SMAP (0x0004)`, compatible with `tiqian`'s `trace-emit-origin.mjs`. |
 
-### 8.2 Consumer B: Boring-Written Beep Bytecode VM and Untrusted Plugin Rules
+### 8.2 Consumer B: `BirToBbc` -> `BbcReader` -> Boring-Written Beep Bytecode VM
 
-On module load, BeepVM executes an explicit deterministic **`.bbc -> Flat VM Bytecode`** lowering pass (resolving structured AST nodes into linear register/slot instructions, jump tables, `FlowFrame` state IDs, `DeferStack` unwind tables, and per-instruction `vmFuel` metering). `BbcReader` strips VM-only lifecycle annotations (`drop_local` / `move_local`) before feeding `boring.ir.TypedExpr` to Consumer A.
+`BirToBbc` emits single-version `.bbc` (`BBBC` v1) from `bir.IrProgram`. On module load, `BbcReader` validates `.bbc` and BeepVM executes an explicit deterministic **`.bbc -> Flat VM Bytecode`** lowering pass (resolving structured AST nodes into linear register/slot instructions, jump tables, `FlowFrame` state IDs, `DeferStack` unwind tables, and per-instruction `vmFuel` metering). Consumer A (`packages/brbr/`) strips/ignores VM-only lifecycle annotations (`drop_local` / `move_local`) when targeting GC or native ownership backends.
 
 - Reads the exact same `.bbc` container via Boring's `BytesInput`.
 - Validates Header (`magic`, `formatVersion = 1`, `flags`, `sectionCount >= 3`, `reserved = 0`), Section Directory bounds/alignment/ordering/padding, hashes, `BODY.ConstPool` bounds, `DATA (0x0005)` chunk bounds, and `META` rules before lowering `BODY` into VM bytecode.
