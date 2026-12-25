@@ -233,6 +233,7 @@ class DartLowerExpr {
 					CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 				}
 			case BOAssign:
+				rExpr = specializeEmptyArrayFromPeer(rExpr, lExpr.ty);
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), dTy, span);
 			case BOAssignOp(innerOp):
 				var mapped = mapBinOp(innerOp);
@@ -307,6 +308,43 @@ class DartLowerExpr {
 		};
 	}
 
+	static function specializeArrayTypeFromPeer(
+		targetTy:TType<DartTyExt>,
+		peerTy:TType<DartTyExt>
+	):TType<DartTyExt> {
+		return switch [targetTy, peerTy] {
+			case [TTyArray(TTyParam(_), readOnly), TTyArray(peerElem, _)]:
+				switch (peerElem) {
+					case TTyParam(_): targetTy;
+					case _: CoreAst.arrayType(peerElem, readOnly);
+				}
+			case _:
+				targetTy;
+		};
+	}
+
+	public static function specializeEmptyArrayFromPeer(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		peerTy:TType<DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EArrayLit(elements) if (elements.length == 0):
+				var newTy = specializeArrayTypeFromPeer(expr.ty, peerTy);
+				if (newTy != expr.ty) CoreAst.mkExpr(EArrayLit([]), newTy, expr.span) else expr;
+			case ECond(c, t, e):
+				var nt = specializeEmptyArrayFromPeer(t, peerTy);
+				var ne = specializeEmptyArrayFromPeer(e, peerTy);
+				var nty = specializeArrayTypeFromPeer(expr.ty, peerTy);
+				if (nt != t || ne != e || nty != expr.ty) {
+					CoreAst.mkExpr(ECond(c, nt, ne), nty, expr.span);
+				} else {
+					expr;
+				}
+			case _:
+				expr;
+		};
+	}
+
 	public static function lowerTernary(
 		cond:IrExpr,
 		thenExpr:IrExpr,
@@ -320,6 +358,10 @@ class DartLowerExpr {
 		var cExpr = lowerExpr(cond);
 		var tExpr = lowerExpr(thenExpr);
 		var eExpr = lowerExpr(elseExpr);
+		tExpr = specializeEmptyArrayFromPeer(tExpr, eExpr.ty);
+		eExpr = specializeEmptyArrayFromPeer(eExpr, tExpr.ty);
+		dTy = specializeArrayTypeFromPeer(dTy, tExpr.ty);
+		dTy = specializeArrayTypeFromPeer(dTy, eExpr.ty);
 		// Dart does not type-promote field reads after `recv.field != null` / `== null` in a ternary.
 		switch (cExpr.kind) {
 			case EBinary(op, lhs, rhs) if (op == TBNotEq || op == TBEq):
@@ -1242,6 +1284,20 @@ class DartLowerExpr {
 		}
 		if (typeName == "HostIo" || typeName == "std.HostIo") {
 			return lowerHostIoCall(methodName, dArgs, dTy, span);
+		}
+		if (typeName == "UStringRT" || typeName == "std.UStringRT") {
+			var rtFn = switch (methodName) {
+				case "count": "uStringCount";
+				case "at": "uStringAt";
+				case "slice": "uStringSlice";
+				case "toCodePoints": "uStringToCodePoints";
+				case "fromCodePoint": "uStringFromCodePoint";
+				case "fromCodePoints": "uStringFromCodePoints";
+				case _: null;
+			};
+			if (rtFn != null) {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", rtFn), dArgs), dTy, span);
+			}
 		}
 		if (methodName == "toString") {
 			methodName = "toString_";

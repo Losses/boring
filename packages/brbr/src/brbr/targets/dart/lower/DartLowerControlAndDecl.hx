@@ -508,6 +508,7 @@ class DartLowerControlAndDecl {
 							expr.span
 						), expr.span);
 					case _:
+						loweredRhs = DartLowerExpr.specializeEmptyArrayFromPeer(loweredRhs, loweredLhs.ty);
 						SAssign(loweredLhs, null, loweredRhs, expr.span);
 				}
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
@@ -566,7 +567,18 @@ class DartLowerControlAndDecl {
 		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
-			out.push(lowerStmt(stmts[i], ctx));
+			var s = lowerStmt(stmts[i], ctx);
+			var isRedundantSelfBind = switch (s) {
+				case SLocal(n, _, TMFinal, initExpr, _) if (initExpr != null):
+					switch (initExpr.kind) {
+						case EIdent(initName): initName == n;
+						case _: false;
+					}
+				case _: false;
+			};
+			if (!isRedundantSelfBind) {
+				out.push(s);
+			}
 			i = i + 1;
 		}
 		return out;
@@ -1010,8 +1022,24 @@ class DartLowerControlAndDecl {
 		span:IrSpan,
 		ctx:DartLowerCtx
 	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
-		var loweredCond = ctx.lowerExpr(cond);
 		var bodyStmts = lowerBlockStmts(body, ctx);
+		if (!isDoWhile) {
+			switch (cond.kind) {
+				case ECall(callee, callArgs) if (callArgs.length == 0):
+					switch (callee.kind) {
+						case EField(iterTarget, "iterator", false) if (bodyStmts.length >= 1):
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var loweredIter = ctx.lowerExpr(iterTarget);
+									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		var loweredCond = ctx.lowerExpr(cond);
 		if (isDoWhile) {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
