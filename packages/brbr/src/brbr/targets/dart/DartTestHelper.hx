@@ -94,12 +94,14 @@ class DartTestHelper {
 			lines.push("void main() {");
 		}
 		lines.push("  var failures = 0;");
+		var runnableCount = 0;
 		var ei = 0;
 		while (ei < sorted.length) {
 			var e = sorted[ei];
 			if (e.notApplicable) {
 				lines.push("  test_host.recordNotApplicable('" + escapeDartString(e.id) + "', '" + escapeDartString(e.runnerName) + "');");
 			} else {
+				runnableCount = runnableCount + 1;
 				var modPrefix = DartImports.importPrefixOf(e.module);
 				var pi = 0;
 				while (pi < modulePrefixes.length) {
@@ -116,6 +118,12 @@ class DartTestHelper {
 			}
 			ei = ei + 1;
 		}
+		lines.push("  final total = " + Std.string(runnableCount) + ";");
+		lines.push("  if (failures > 0) {");
+		lines.push("    stderr.writeln('FAILED: $failures/$total test(s) failed');");
+		lines.push("  } else {");
+		lines.push("    stdout.writeln('PASS: $total/$total test(s) passed');");
+		lines.push("  }");
 		lines.push("  exitCode = failures > 0 ? 1 : 0;");
 		lines.push("}");
 		return lines.join("\n") + "\n";

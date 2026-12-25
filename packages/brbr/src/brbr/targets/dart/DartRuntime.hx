@@ -1150,12 +1150,15 @@ bool run(String id, String name, void Function() body) {
     _writeResultLine(TestCore.resultLine(id, name, false, ''));
   } on TestFailure catch (e) {
     failed = true;
+    stderr.writeln('FAIL $id: ${e.message}');
     _writeResultLine(TestCore.resultLine(id, name, true, e.message));
   } on runtime.BoringException catch (e) {
     failed = true;
+    stderr.writeln('FAIL $id: ${e.message}');
     _writeResultLine(TestCore.resultLine(id, name, true, e.message));
   } catch (e) {
     failed = true;
+    stderr.writeln('FAIL $id: $e');
     _writeResultLine(TestCore.resultLine(id, name, true, e.toString()));
   }
   _currentTestId = '';

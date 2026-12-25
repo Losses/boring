@@ -345,9 +345,9 @@ class DartBackendTests {
 		var a = mkExpr(ELocal(mkVar(1, "a", intTy)), intTy);
 		var b = mkExpr(ELocal(mkVar(2, "b", intTy)), intTy);
 
-		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOShl, a, b), intTy))) == "a << b", "BOShl -> a << b");
-		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOShr, a, b), intTy))) == "a >> b", "BOShr -> a >> b");
-		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOUShr, a, b), intTy))) == "a >>> b", "BOUShr -> a >>> b");
+		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOShl, a, b), intTy))) == "(a << b).toSigned(32)", "BOShl -> (a << b).toSigned(32)");
+		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOShr, a, b), intTy))) == "a.toSigned(32) >> b", "BOShr -> a.toSigned(32) >> b");
+		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOUShr, a, b), intTy))) == "((a & 4294967295) >>> b).toSigned(32)", "BOUShr -> ((a & 4294967295) >>> b).toSigned(32)");
 		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOMod, a, b), intTy))) == "a.remainder(b)", "BOMod int -> a.remainder(b)");
 		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOMul, a, b), intTy))) == "a * b", "BOMul -> a * b");
 		assert(DartPrinterExpr.printExpr(lExpr(mkExpr(EBinOp(BOSub, a, b), intTy))) == "a - b", "BOSub -> a - b");

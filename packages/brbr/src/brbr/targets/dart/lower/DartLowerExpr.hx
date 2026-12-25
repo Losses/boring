@@ -261,9 +261,43 @@ class DartLowerExpr {
 					);
 				}
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
-			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor | BOShl | BOShr | BOUShr:
+			case BOShl:
+				var raw = CoreAst.mkExpr(EBinary(TBShl, lExpr, rExpr), dTy, span);
+				isInt32Signed(ty) ? wrapToSigned32(raw, span) : raw;
+			case BOShr:
+				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lExpr, lhs.span) : lExpr;
+				CoreAst.mkExpr(EBinary(TBShr, lhsShr, rExpr), dTy, span);
+			case BOUShr:
+				if (isInt32Signed(ty)) {
+					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.int32Type(), lhs.span);
+					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lExpr, mask), dTy, lhs.span);
+					var raw = CoreAst.mkExpr(EBinary(TBUShr, masked, rExpr), dTy, span);
+					wrapToSigned32(raw, span);
+				} else {
+					CoreAst.mkExpr(EBinary(TBUShr, lExpr, rExpr), dTy, span);
+				}
+			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor:
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
+	}
+
+	static function isInt32Signed(ty:Null<IrType>):Bool {
+		if (!isIntIrType(ty)) {
+			return false;
+		}
+		var spec = intSpecForType(ty);
+		return spec.bits == 32 && spec.isSigned;
+	}
+
+	static function wrapToSigned32(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		span:IrSpan
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return CoreAst.mkExpr(
+			ECall(TCTMethod(expr, "toSigned"), [CoreAst.mkExpr(ELit(TLInt("32", 32, true)), CoreAst.int32Type(), span)]),
+			expr.ty,
+			span
+		);
 	}
 
 	public static function lowerCast(
