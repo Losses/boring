@@ -209,21 +209,31 @@
               unzip -q "${haxelibFormatter}" -d "$TMPDIR/libs/formatter"
               haxelib dev format "$(dirname "$(find "$TMPDIR/libs/format" -name haxelib.json -print -quit)")" >/dev/null
               haxelib dev formatter "$(dirname "$(find "$TMPDIR/libs/formatter" -name haxelib.json -print -quit)")" >/dev/null
-              mkdir -p out/driver
+              mkdir -p out/driver out/typer out/brbr
               haxe packages/driver/driver.hxml
+              haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js
+              haxe -cp packages/brbr/src -cp packages/bir/src -main brbr.BrbrCli -js out/brbr/brbr.js
               runHook postBuild
             '';
             installPhase = ''
               runHook preInstall
-              mkdir -p "$out/bin" "$out/share/boring"
+              mkdir -p "$out/bin" "$out/share/boring/typer" "$out/share/boring/brbr"
               cp out/driver/driver.js "$out/share/boring/driver.js"
+              cp packages/typer/run_cli.ts out/typer/typer-cli.js "$out/share/boring/typer/"
+              cp out/brbr/brbr.js "$out/share/boring/brbr/"
               # The Kotlin publication project ships with the driver: the
               # driver's kmpPublication step runs it from this read-only store
               # copy and redirects build and project-cache output elsewhere.
               cp -a tools/kotlin-publication "$out/share/boring/kotlin-publication"
+              makeWrapper "${pkgs.bun}/bin/bun" "$out/bin/boring-typer" \
+                --add-flags "$out/share/boring/typer/run_cli.ts"
+              makeWrapper "${pkgs.bun}/bin/bun" "$out/bin/brbr" \
+                --add-flags "$out/share/boring/brbr/brbr.js"
               makeWrapper "${pkgs.bun}/bin/bun" "$out/bin/boring" \
                 --add-flags "$out/share/boring/driver.js" \
-                --set BORING_PUBLICATION_PROJECT "$out/share/boring/kotlin-publication"
+                --set BORING_PUBLICATION_PROJECT "$out/share/boring/kotlin-publication" \
+                --set-default BORING_TYPER_BIN "$out/bin/boring-typer" \
+                --set-default BORING_BRBR_BIN "$out/bin/brbr"
               runHook postInstall
             '';
           };
