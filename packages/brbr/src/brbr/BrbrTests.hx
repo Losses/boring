@@ -43,6 +43,8 @@ import brbr.policy.PolicyQueries;
 import brbr.policy.SemanticPolicy;
 import brbr.policy.ValueTypePlan;
 import brbr.policy.VarFusionPlan;
+import brbr.targets.rust.RustStaticRealization;
+import brbr.targets.rust.passes.RustMutInferPass;
 
 /**
  * Self-contained test suite for `packages/brbr` covering:
@@ -80,6 +82,7 @@ class BrbrTests {
 		testFusionAndVarFusionPlans();
 		testValueTypeLoweredDestination();
 		testStreamDecoder();
+		testWu08RustClassificationAndMutInfer();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -730,5 +733,34 @@ class BrbrTests {
 			case Err(_): assert(true, "HostIo.forEachLine reports error for missing file");
 			case Ok(_): assert(false, "HostIo.forEachLine should fail for missing file");
 		}
+	}
+
+	static function testWu08RustClassificationAndMutInfer():Void {
+		// Positive: pureReadOnly && allFieldsSendable always maps to ImmutableLazy
+		// (even when lazyBacked=false or directArray=true, never falling back to ThreadSafeShared)
+		assert(RustStaticRealization.classifyHostClass(true, true, true, false) == ImmutableLazy, "classifyHostClass(true, true, true, false) == ImmutableLazy");
+		assert(RustStaticRealization.classifyHostClass(true, true, false, false) == ImmutableLazy, "classifyHostClass(true, true, false, false) == ImmutableLazy");
+		assert(RustStaticRealization.classifyHostClass(true, true, false, true) == ImmutableLazy, "classifyHostClass(true, true, false, true) == ImmutableLazy");
+		assert(RustStaticRealization.classifyHostClass(true, true) == ImmutableLazy, "classifyHostClass(true, true) default == ImmutableLazy");
+
+		// Negative: mutable or non-Sendable host classes always map to ThreadAffine
+		assert(RustStaticRealization.classifyHostClass(false, true, true, false) == ThreadAffine, "classifyHostClass(false, true, true, false) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(true, false, true, false) == ThreadAffine, "classifyHostClass(true, false, true, false) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(false, false, false, false) == ThreadAffine, "classifyHostClass(false, false, false, false) == ThreadAffine");
+		assert(RustStaticRealization.classifyHostClass(false, true, false, true) == ThreadAffine, "classifyHostClass(false, true, false, true) == ThreadAffine");
+
+		// Positive: mutating methods return true
+		assert(RustMutInferPass.isMutatingMethod("push"), "isMutatingMethod(push) == true");
+		assert(RustMutInferPass.isMutatingMethod("pop"), "isMutatingMethod(pop) == true");
+		assert(RustMutInferPass.isMutatingMethod("clear"), "isMutatingMethod(clear) == true");
+		assert(RustMutInferPass.isMutatingMethod("insert"), "isMutatingMethod(insert) == true");
+		assert(RustMutInferPass.isMutatingMethod("remove"), "isMutatingMethod(remove) == true");
+
+		// Negative: read-only root methods return false
+		assert(!RustMutInferPass.isMutatingMethod("len"), "isMutatingMethod(len) == false");
+		assert(!RustMutInferPass.isMutatingMethod("get"), "isMutatingMethod(get) == false");
+		assert(!RustMutInferPass.isMutatingMethod("contains"), "isMutatingMethod(contains) == false");
+		assert(!RustMutInferPass.isMutatingMethod("size"), "isMutatingMethod(size) == false");
+		assert(!RustMutInferPass.isMutatingMethod("unknown_query"), "isMutatingMethod(unknown_query) == false");
 	}
 }

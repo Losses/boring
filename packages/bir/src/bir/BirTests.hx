@@ -84,6 +84,7 @@ class BirTests {
 		testWu05LivenessMove();
 		testWu06PlaceBorrow();
 		testWu07OwnershipSummary();
+		testWu08AnalysisAlignment();
 
 		log("BirTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2533,6 +2534,60 @@ class BirTests {
 		final unconv = summary.summarizeFunctionsFixedPoint(targets, 1);
 		final sUnconvRo = unconv[1];
 		assertTrue(!sUnconvRo.converged && sUnconvRo.params[0].escapes && !sUnconvRo.params[0].nonEscapingMut && sUnconvRo.params[0].ownership == OKOwned, "WU-07 maxIterations=1 unconverged falls back conservatively to OKOwned");
+	}
+
+	static function testWu08AnalysisAlignment():Void {
+		// Positive: shared read-only method classification matches RustMutInferPass / RustCloneElidePass rule
+		assertTrue(LivenessMove.isReadOnlyRootMethod("len"), "WU-08 len is read-only root method");
+		assertTrue(LivenessMove.isReadOnlyRootMethod("get"), "WU-08 get is read-only root method");
+		assertTrue(LivenessMove.isReadOnlyRootMethod("contains"), "WU-08 contains is read-only root method");
+		assertTrue(LivenessMove.isReadOnlyRootMethod("size"), "WU-08 size is read-only root method");
+
+		// Negative: mutating methods are never classified as read-only
+		assertTrue(!LivenessMove.isReadOnlyRootMethod("push"), "WU-08 push is not read-only");
+		assertTrue(!LivenessMove.isReadOnlyRootMethod("pop"), "WU-08 pop is not read-only");
+		assertTrue(!LivenessMove.isReadOnlyRootMethod("clear"), "WU-08 clear is not read-only");
+		assertTrue(!LivenessMove.isReadOnlyRootMethod("remove"), "WU-08 remove is not read-only");
+		assertTrue(!LivenessMove.isReadOnlyRootMethod("insert"), "WU-08 insert is not read-only");
+
+		// Positive/Negative: PlaceBorrow disjoint sibling fields vs overlapping parent/child
+		final intTy = TInt(32);
+		final sp = function(line:Int):IrSpan {
+			return {fileIdx: 0, start: line * 10, end: line * 10 + 9, line: line, col: 1};
+		};
+		final ex = function(kind:IrExprKind, ty:IrType, line:Int):IrExpr {
+			return {kind: kind, ty: ty, span: sp(line), floatRole: FRNone, useMode: UMRead};
+		};
+		final mkVar = function(id:Int, name:String, ty:IrType, line:Int):IrVar {
+			return {
+				id: id,
+				name: name,
+				ty: ty,
+				isMutable: true,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp(line)
+			};
+		};
+		final idStrip = function(e:IrExpr):IrExpr { return e; };
+		final vA = mkVar(801, "a", TClass("demo.Pair", []), 1);
+		final vB = mkVar(802, "b", TClass("demo.Pair", []), 1);
+		final pathAx = PlaceBorrow.extractPlacePath(ex(EField(ex(ELocal(vA), vA.ty, 2), "x", false), intTy, 2), idStrip);
+		final pathAy = PlaceBorrow.extractPlacePath(ex(EField(ex(ELocal(vA), vA.ty, 3), "y", false), intTy, 3), idStrip);
+		final pathA = PlaceBorrow.extractPlacePath(ex(ELocal(vA), vA.ty, 4), idStrip);
+		final pathB = PlaceBorrow.extractPlacePath(ex(ELocal(vB), vB.ty, 5), idStrip);
+		assertTrue(pathAx != null && pathAy != null && !PlaceBorrow.placePathsOverlap(pathAx, pathAy), "WU-08 disjoint sibling fields a.x and a.y do not overlap");
+		assertTrue(pathA != null && pathB != null && !PlaceBorrow.placePathsOverlap(pathA, pathB), "WU-08 disjoint locals a and b do not overlap");
+		assertTrue(pathA != null && pathAx != null && PlaceBorrow.placePathsOverlap(pathA, pathAx), "WU-08 parent a and child a.x overlap");
+
+		final vArr = mkVar(803, "arr", TClass("Array", [intTy]), 6);
+		final vI = mkVar(804, "i", intTy, 6);
+		final vJ = mkVar(805, "j", intTy, 6);
+		final pathArrI = PlaceBorrow.extractPlacePath(ex(EArray(ex(ELocal(vArr), vArr.ty, 7), ex(ELocal(vI), intTy, 7)), intTy, 7), idStrip);
+		final pathArrJ = PlaceBorrow.extractPlacePath(ex(EArray(ex(ELocal(vArr), vArr.ty, 8), ex(ELocal(vJ), intTy, 8)), intTy, 8), idStrip);
+		assertTrue(pathArrI != null && pathArrJ != null && PlaceBorrow.placePathsOverlap(pathArrI, pathArrJ), "WU-08 dual array index borrows arr[i] and arr[j] conservatively overlap");
 	}
 
 	static function isErr<T, E>(res:BirResult<T, E>):Bool {

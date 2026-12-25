@@ -55,6 +55,18 @@ Target configuration and test harness must select the same mode; parallel tests 
 	}
 
 	/**
+	 * Classifies a `@host` class binding for static realization:
+	 * - pure read-only with Sendable fields maps to `ImmutableLazy` (Send + Sync).
+	 * - mutable or non-Sendable host classes map to `ThreadAffine` (`Rc<RefCell<T>>`, !Send + !Sync).
+	 */
+	public static function classifyHostClass(pureReadOnly:Bool, allFieldsSendable:Bool, lazyBacked:Bool = true, directArray:Bool = false):StaticRealizationMode {
+		if (!pureReadOnly || !allFieldsSendable) {
+			return ThreadAffine;
+		}
+		return ImmutableLazy;
+	}
+
+	/**
 	 * Checks the test harness configuration (`-D rust-test-threads`).
 	 * Accepts only `serial` (default) and `parallel`.
 	 * Rejects `parallel` when a ThreadAffine static is present.

@@ -1,6 +1,7 @@
 package brbr.targets.rust.passes;
 
 import brbr.tast.CoreAst;
+import brbr.targets.rust.RustLivenessMove;
 import brbr.targets.rust.ast.RustExt;
 
 private typedef BindingCell = {
@@ -340,7 +341,10 @@ class RustMutInferPass {
 		}
 	}
 
-	static function isMutatingMethod(name:String):Bool {
+	public static function isMutatingMethod(name:String):Bool {
+		if (RustLivenessMove.isReadOnlyRootMethod(name)) {
+			return false;
+		}
 		return switch (name) {
 			case "push" | "pop" | "clear" | "truncate" | "insert" | "remove"
 				| "swap_remove" | "extend" | "extend_from_slice" | "append" | "retain" | "sort"
