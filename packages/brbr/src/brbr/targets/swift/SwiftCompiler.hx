@@ -225,7 +225,8 @@ class SwiftCompiler {
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
-			var isResident = SwiftImports.isResidentModule(mod.name);
+			var isResident = SwiftImports.isResidentModule(mod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestResident = SwiftImports.isTestResidentModule(mod.name);
 			var hasTestsInMod = testModules.indexOf(mod.name) >= 0;
 

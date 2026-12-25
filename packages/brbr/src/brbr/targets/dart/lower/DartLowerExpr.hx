@@ -1200,6 +1200,16 @@ class DartLowerExpr {
 			var valuesExpr = CoreAst.mkExpr(EField(dArgs[0], "values"), CoreAst.arrayType(dTy, true), span);
 			return CoreAst.mkExpr(ECall(TCTMethod(valuesExpr, "byName"), [dArgs[1]]), dTy, span);
 		}
+		if (typeName == "Result" || typeName == "std.Result") {
+			return switch (methodName) {
+				case "Ok" | "ok":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringOk"), dArgs), dTy, span);
+				case "Err" | "err":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), dArgs), dTy, span);
+				case _:
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime.BoringResult", methodName), dArgs), dTy, span);
+			};
+		}
 		if (isSealedEnum != null && isSealedEnum(typeName)) {
 			return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(methodName), []), dArgs), dTy, span);
 		}
@@ -1213,16 +1223,6 @@ class DartLowerExpr {
 			if (methodName == "fromCharCode") {
 				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCharCode"), dArgs), CoreAst.stringType(), span);
 			}
-		}
-		if (typeName == "Result" || typeName == "std.Result") {
-			return switch (methodName) {
-				case "Ok" | "ok":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringOk"), dArgs), dTy, span);
-				case "Err" | "err":
-					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), dArgs), dTy, span);
-				case _:
-					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime.BoringResult", methodName), dArgs), dTy, span);
-			};
 		}
 		if (typeName == "Test" || typeName == "std.Test") {
 			if (methodName == "fail") {

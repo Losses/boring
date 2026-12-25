@@ -223,7 +223,7 @@ class TsCompiler {
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
-			if (mod.name != "__extern__") {
+			if (mod.name != "__extern__" && !SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name)) {
 				var modRel = modulePath(mod.name);
 				var isTest = moduleHasTest(mod);
 				var outRel = (isTest && testRel != null)

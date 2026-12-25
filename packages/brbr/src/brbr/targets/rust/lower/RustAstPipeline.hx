@@ -732,6 +732,9 @@ class RustAstPipeline {
 			case _:
 				return null;
 		}
+		if (RustLowerType.isStdResultEnum(enumFull)) {
+			return null;
+		}
 		var en = view.getEnum(enumFull);
 		if (en == null) {
 			return null;

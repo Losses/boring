@@ -109,6 +109,36 @@ class SymbolOwnershipTable {
 		"swift.RawPointer"
 	];
 
+	/**
+	 * Standard-library modules whose types and functions are lowered directly
+	 * to each backend's native or runtime representation. They are excluded
+	 * from standalone module emission and sibling user imports.
+	 *
+	 * Data-type modules (`std.FsError`, `std.FsException`,
+	 * `std.UStringException`, `std.UStringFault`) are intentionally excluded
+	 * because backends emit or guarantee them separately.
+	 */
+	static final RUNTIME_PROVIDED_STD_MODULES:Array<String> = [
+		"std.Console",
+		"std.Env",
+		"std.Fs",
+		"std.Functional",
+		"std.Graphemes",
+		"std.HashMap",
+		"std.Process",
+		"std.ReadOnlyArray",
+		"std.Result",
+		"std.ResultTools",
+		"std.SortedMap",
+		"std.SortedMapBuilder",
+		"std.SortedSet",
+		"std.SortedSetBuilder",
+		"std.StringBuf",
+		"std.Test",
+		"std.UString",
+		"std.UStringRT"
+	];
+
 	final entries:Array<SymbolOwnershipEntry>;
 
 	public function new() {
@@ -543,6 +573,14 @@ class SymbolOwnershipTable {
 	/** Returns true if `moduleName` is a test-resident runtime module. */
 	public static function isTestResidentModule(moduleName:String):Bool {
 		return RESIDENT_TEST_MODULES.indexOf(moduleName) >= 0;
+	}
+
+	/**
+	 * Returns true if `moduleName` is a runtime-provided stdlib module that
+	 * backends must not emit as a standalone file or import as a sibling module.
+	 */
+	public static function isRuntimeProvidedStdModule(moduleName:String):Bool {
+		return RUNTIME_PROVIDED_STD_MODULES.indexOf(moduleName) >= 0;
 	}
 
 	/** Returns true if `moduleName` is a guaranteed stdlib module for `target`. */

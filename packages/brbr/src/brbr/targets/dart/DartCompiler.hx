@@ -134,7 +134,9 @@ class DartCompiler {
 		var si = 0;
 		while (si < sortedMods.length) {
 			var mod = sortedMods[si];
-			var isRes = DartImports.isResidentModule(mod.name) || DartImports.isTestResidentModule(mod.name);
+			var isRes = DartImports.isResidentModule(mod.name)
+				|| DartImports.isTestResidentModule(mod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestMod = testModules.indexOf(mod.name) >= 0 || moduleHasTestClass(mod);
 			if (isTestMod && testModules.indexOf(mod.name) < 0) {
 				testModules.push(mod.name);
@@ -157,7 +159,8 @@ class DartCompiler {
 		var emi = 0;
 		while (emi < sortedMods.length) {
 			var mod = sortedMods[emi];
-			var isRes = DartImports.isResidentModule(mod.name);
+			var isRes = DartImports.isResidentModule(mod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestRes = DartImports.isTestResidentModule(mod.name);
 			if (isRes || isTestRes || packageDeps.packageOf(mod.name) != null) {
 				emi = emi + 1;

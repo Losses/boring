@@ -114,7 +114,7 @@ class RustCompiler {
 
 		var sortedMods:Array<IrModule> = [];
 		for (m in view.program.modules) {
-			if (m.name != "__extern__") {
+			if (m.name != "__extern__" && !SymbolOwnershipTable.isRuntimeProvidedStdModule(m.name)) {
 				sortedMods.push(m);
 			}
 		}

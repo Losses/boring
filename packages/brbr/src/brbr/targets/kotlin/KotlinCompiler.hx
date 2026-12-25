@@ -211,8 +211,10 @@ class KotlinCompiler {
 		var pbi = 0;
 		while (pbi < modules.length) {
 			var pbMod = modules[pbi];
-			var pbIsTest = testModules.indexOf(pbMod.name) >= 0 || isTestSupportModule(pbMod.name);
-			planBuilder.addModule(pbMod.name, pbIsTest, modulePath(pbMod.name));
+			if (!SymbolOwnershipTable.isRuntimeProvidedStdModule(pbMod.name)) {
+				var pbIsTest = testModules.indexOf(pbMod.name) >= 0 || isTestSupportModule(pbMod.name);
+				planBuilder.addModule(pbMod.name, pbIsTest, modulePath(pbMod.name));
+			}
 			pbi = pbi + 1;
 		}
 		var plan = planBuilder.build();
@@ -224,7 +226,8 @@ class KotlinCompiler {
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
-			var isResident = KotlinImports.isResidentModule(mod.name);
+			var isResident = KotlinImports.isResidentModule(mod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
 			var isTestResident = KotlinImports.isTestResidentModule(mod.name);
 			var hasTestsInMod = false;
 			var hasEmittableDecl = false;
