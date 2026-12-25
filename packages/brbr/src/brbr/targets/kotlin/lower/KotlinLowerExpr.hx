@@ -319,6 +319,27 @@ class KotlinLowerExpr {
 		};
 	}
 
+	static function isSameIntScalarTy(a:TType<KotlinTyExt>, b:TType<KotlinTyExt>):Bool {
+		return switch ([a, b]) {
+			case [TTyScalar(TSInt32), TTyScalar(TSInt32)]: true;
+			case [TTyScalar(TSInt64), TTyScalar(TSInt64)]: true;
+			case [TTyScalar(TSInt16), TTyScalar(TSInt16)]: true;
+			case [TTyScalar(TSInt8), TTyScalar(TSInt8)]: true;
+			case _: false;
+		};
+	}
+
+	static function unwrapIntFromFloatCast(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		return switch (e.kind) {
+			case ECall(TCTMethod(inner, fn), args) if ((fn == "toFloat" || fn == "toDouble") && args.length == 0):
+				isIntScalarTy(inner.ty) ? inner : null;
+			case _:
+				isIntScalarTy(e.ty) ? e : null;
+		};
+	}
+
 	static function coerceIntExprToFloat(
 		rExpr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		bits:Int,
@@ -2242,6 +2263,27 @@ class KotlinLowerExpr {
 				}
 			case "int":
 				if (kArgs.length > 0) {
+					switch (kArgs[0].kind) {
+						case EBinary(TBDiv, dL, dR):
+							var iL = unwrapIntFromFloatCast(dL);
+							var iR = unwrapIntFromFloatCast(dR);
+							if (iL != null && iR != null && isSameIntScalarTy(iL.ty, iR.ty)) {
+								var intDiv = CoreAst.mkExpr(EBinary(TBDiv, iL, iR), iL.ty, span);
+								var isInt64 = switch (iL.ty) {
+									case TTyScalar(TSInt64): true;
+									case _: false;
+								};
+								var kIsInt32 = switch (kTy) {
+									case TTyScalar(TSInt32): true;
+									case _: false;
+								};
+								if (isInt64 && kIsInt32) {
+									return CoreAst.mkExpr(ECall(TCTMethod(intDiv, "toInt"), []), kTy, span);
+								}
+								return intDiv;
+							}
+						case _:
+					}
 					CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toInt"), []), kTy, span);
 				} else {
 					CoreAst.mkExpr(ELit(TLInt("0", 32, true)), kTy, span);

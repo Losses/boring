@@ -72,49 +72,91 @@ class KotlinTestHelper {
 			}
 		}
 		lines.push("");
-		lines.push("fun main() {");
-		lines.push("    var failures = 0");
+		var testBlocks:Array<Array<String>> = [];
 
 		var i = 0;
 		while (i < sorted.length) {
 			var e = sorted[i];
 			var idEsc = escapeKotlinString(e.id);
 			var nameEsc = escapeKotlinString(e.runnerName);
+			var block:Array<String> = [];
 			if (e.excluded) {
-				lines.push('    Test.recordNotApplicable("$idEsc", "$nameEsc")');
+				block.push('    Test.recordNotApplicable("$idEsc", "$nameEsc")');
 			} else if (e.returnsResult) {
-				lines.push("    try {");
-				lines.push('        Test.run("$idEsc", "$nameEsc") {');
-				lines.push("            when (val __res = " + e.call + ") {");
-				lines.push("                is BoringResult.Err<*> -> throw AssertionError(__res.error.toString())");
-				lines.push("                is BoringResult.Ok<*> -> Unit");
-				lines.push("            }");
-				lines.push("        }");
-				lines.push("    } catch (_: Throwable) {");
-				lines.push("        failures += 1");
-				lines.push("    }");
+				block.push("    try {");
+				block.push('        Test.run("$idEsc", "$nameEsc") {');
+				block.push("            when (val __res = " + e.call + ") {");
+				block.push("                is BoringResult.Err<*> -> throw AssertionError(__res.error.toString())");
+				block.push("                is BoringResult.Ok<*> -> Unit");
+				block.push("            }");
+				block.push("        }");
+				block.push("        counts[0] += 1");
+				block.push("    } catch (e: Throwable) {");
+				block.push("        counts[1] += 1");
+				block.push('        System.err.println("FAIL: $idEsc (" + e.javaClass.name + "): " + (e.message ?: ""))');
+				block.push("    }");
 			} else {
-				lines.push("    try {");
-				lines.push('        Test.run("$idEsc", "$nameEsc") { ' + e.call + " }");
-				lines.push("    } catch (_: Throwable) {");
-				lines.push("        failures += 1");
-				lines.push("    }");
+				block.push("    try {");
+				block.push('        Test.run("$idEsc", "$nameEsc") { ' + e.call + " }");
+				block.push("        counts[0] += 1");
+				block.push("    } catch (e: Throwable) {");
+				block.push("        counts[1] += 1");
+				block.push('        System.err.println("FAIL: $idEsc (" + e.javaClass.name + "): " + (e.message ?: ""))');
+				block.push("    }");
 			}
+			testBlocks.push(block);
 			var ck = e.classKey;
 			if (ck != null && ck != "" && lastIndexByClass.get(ck) == i) {
 				var flushCall = flushByClass.get(ck);
 				if (flushCall != null && flushCall != "") {
-					lines.push("    try {");
-					lines.push("        " + flushCall);
-					lines.push("    } catch (_: Throwable) {");
-					lines.push("        failures += 1");
-					lines.push("    }");
+					var flushEsc = escapeKotlinString(ck + ".flushTestTrace");
+					testBlocks.push([
+						"    try {",
+						"        " + flushCall,
+						"    } catch (e: Throwable) {",
+						"        counts[1] += 1",
+						'        System.err.println("FAIL: $flushEsc (" + e.javaClass.name + "): " + (e.message ?: ""))',
+						"    }"
+					]);
 				}
 			}
 			i = i + 1;
 		}
 
-		lines.push("    if (failures > 0) {");
+		var chunkSize = 50;
+		var chunkCount = 0;
+		var bi = 0;
+		while (bi < testBlocks.length) {
+			var end = bi + chunkSize;
+			if (end > testBlocks.length) {
+				end = testBlocks.length;
+			}
+			lines.push("private fun runChunk" + chunkCount + "(counts: IntArray) {");
+			var j = bi;
+			while (j < end) {
+				var blk = testBlocks[j];
+				var k = 0;
+				while (k < blk.length) {
+					lines.push(blk[k]);
+					k = k + 1;
+				}
+				j = j + 1;
+			}
+			lines.push("}");
+			lines.push("");
+			chunkCount = chunkCount + 1;
+			bi = end;
+		}
+
+		lines.push("fun main() {");
+		lines.push("    val counts = IntArray(2)");
+		var ci = 0;
+		while (ci < chunkCount) {
+			lines.push("    runChunk" + ci + "(counts)");
+			ci = ci + 1;
+		}
+		lines.push("    println(\"Kotlin tests: $" + "{counts[0]} passed, $" + "{counts[1]} failed\")");
+		lines.push("    if (counts[1] > 0) {");
 		lines.push("        exitProcess(1)");
 		lines.push("    }");
 		lines.push("}");
