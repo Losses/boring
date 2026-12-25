@@ -52,6 +52,20 @@ class Preprocessor {
 		return pp.run(source);
 	}
 
+	/** Replaces hyphens with underscores in a define key. */
+	public static function normalizeDefineKey(key:String):String {
+		return StringTools.replace(key, "-", "_");
+	}
+
+	/** Stores a define entry under both its raw and normalized keys. */
+	public static function setDefine(defines:HashMap<String, String>, rawKey:String, value:String):Void {
+		defines.set(rawKey, value);
+		var normKey = normalizeDefineKey(rawKey);
+		if (normKey != rawKey) {
+			defines.set(normKey, value);
+		}
+	}
+
 	public function run(source:String):String {
 		var len = source.length;
 		var out = new StringBuf();
@@ -567,15 +581,25 @@ class Preprocessor {
 			if (name == "true") return CVBool(true);
 			if (name == "false") return CVBool(false);
 			if (name == "null") return CVNull;
-			if (defines.exists(name)) {
-				var val = defines.get(name);
-				if (val == null) return CVNull;
+			var val = lookupDefine(name);
+			if (val != null) {
 				return CVStr(val);
 			}
 			return CVNull;
 		}
 		condPos = condPos + 1;
 		return CVBool(false);
+	}
+
+	function lookupDefine(name:String):Null<String> {
+		if (defines.exists(name)) {
+			return defines.get(name);
+		}
+		var norm = normalizeDefineKey(name);
+		if (norm != name && defines.exists(norm)) {
+			return defines.get(norm);
+		}
+		return null;
 	}
 
 	function isTruthy(v:CondVal):Bool {

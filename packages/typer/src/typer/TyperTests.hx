@@ -212,6 +212,32 @@ class TyperTests {
 		assertEqInt(diagsJsOn.length, 0, "pp js on no diags");
 		assertTrue(outJsOn.indexOf("\"js\"") >= 0, "pp js active when defined");
 		assertTrue(outJsOn.indexOf("\"cross\"") < 0, "pp cross branch stripped when js defined");
+
+		// Hyphenated -D keys normalize to underscores for #if conditions
+		var hyphenDefs = new HashMap<String, String>();
+		Preprocessor.setDefine(hyphenDefs, "foo-bar", "1");
+		var hyphenSrc = "#if foo_bar\nvar h = \"yes\";\n#else\nvar h = \"no\";\n#end";
+		var diagsHyphen:Array<Diagnostic> = [];
+		var outHyphen = Preprocessor.process(hyphenSrc, hyphenDefs, new LineIndex(0, "t5.hx", hyphenSrc), diagsHyphen);
+		assertEqInt(diagsHyphen.length, 0, "pp hyphen define no diags");
+		assertTrue(outHyphen.indexOf("\"yes\"") >= 0, "pp foo-bar satisfies #if foo_bar");
+		assertTrue(outHyphen.indexOf("\"no\"") < 0, "pp foo-bar strips #else branch");
+
+		var hyphenExprSrc = "#if foo-bar\nvar h = \"raw\";\n#else\nvar h = \"miss\";\n#end";
+		var diagsHyphenExpr:Array<Diagnostic> = [];
+		var outHyphenExpr = Preprocessor.process(hyphenExprSrc, hyphenDefs, new LineIndex(0, "t6.hx", hyphenExprSrc), diagsHyphenExpr);
+		assertEqInt(diagsHyphenExpr.length, 0, "pp hyphen expr no diags");
+		assertTrue(outHyphenExpr.indexOf("\"raw\"") >= 0, "pp foo-bar satisfies #if foo-bar");
+		assertTrue(outHyphenExpr.indexOf("\"miss\"") < 0, "pp hyphen expr strips #else branch");
+
+		var underDefs = new HashMap<String, String>();
+		Preprocessor.setDefine(underDefs, "alpha_beta", "1");
+		var underExprSrc = "#if alpha-beta\nvar u = \"norm\";\n#else\nvar u = \"miss\";\n#end";
+		var diagsUnder:Array<Diagnostic> = [];
+		var outUnder = Preprocessor.process(underExprSrc, underDefs, new LineIndex(0, "t7.hx", underExprSrc), diagsUnder);
+		assertEqInt(diagsUnder.length, 0, "pp underscore-to-hyphen no diags");
+		assertTrue(outUnder.indexOf("\"norm\"") >= 0, "pp alpha_beta satisfies #if alpha-beta");
+		assertTrue(outUnder.indexOf("\"miss\"") < 0, "pp underscore-to-hyphen strips #else branch");
 	}
 
 	static function testLexer():Void {

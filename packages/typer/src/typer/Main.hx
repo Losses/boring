@@ -107,9 +107,9 @@ class Main {
 				var kv = args[i];
 				var eqIdx = kv.indexOf("=");
 				if (eqIdx >= 0) {
-					defines.set(kv.substr(0, eqIdx), kv.substr(eqIdx + 1));
+					Preprocessor.setDefine(defines, kv.substr(0, eqIdx), kv.substr(eqIdx + 1));
 				} else {
-					defines.set(kv, "1");
+					Preprocessor.setDefine(defines, kv, "1");
 				}
 			} else if (a == "--dump-jsonl" && i + 1 < args.length) {
 				i = i + 1;
