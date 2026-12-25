@@ -357,6 +357,12 @@ class TsPrinterExpr {
 				if (isBitwiseBinOp(left)) leftText = "(" + leftText + ")";
 				if (isBitwiseBinOp(right)) rightText = "(" + rightText + ")";
 				leftText + opStr + rightText;
+			case TERelNullEq(inner, negated):
+				var parent = PrecedenceTable.lookup(TTTypeScript, POEquality);
+				var opStr = negated ? " != null" : " == null";
+				var innerText = printExprWithParent(inner, parent, POEquality, PSLeft, null, writer);
+				if (isBitwiseBinOp(inner)) innerText = "(" + innerText + ")";
+				innerText + opStr;
 			case TETemplateLit(parts, exprs):
 				var out = "`";
 				var i = 0;
@@ -439,7 +445,7 @@ class TsPrinterExpr {
 						POAtomic;
 					case TENullishCoalesce(_, _):
 						PONullCoalesce;
-					case TEStrictEq(_, _, _):
+					case TEStrictEq(_, _, _) | TERelNullEq(_, _):
 						POEquality;
 				};
 		};

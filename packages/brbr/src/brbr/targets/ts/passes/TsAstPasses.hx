@@ -494,7 +494,7 @@ class TsAstPasses {
 				popScope(a);
 			case EExt(ext):
 				switch (ext) {
-					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner):
+					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner), TERelNullEq(inner, _):
 						analyzeExpr(inner, a);
 					case TEIncDec(inner, _, _):
 						analyzeExpr(inner, a);
@@ -751,6 +751,8 @@ class TsAstPasses {
 						EExt(TENullishCoalesce(rewriteExpr(left, c), rewriteExpr(right, c)));
 					case TEStrictEq(left, right, negated):
 						EExt(TEStrictEq(rewriteExpr(left, c), rewriteExpr(right, c), negated));
+					case TERelNullEq(inner, negated):
+						EExt(TERelNullEq(rewriteExpr(inner, c), negated));
 					case TETemplateLit(parts, exprs):
 						var out:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
 						for (e in exprs) out.push(rewriteExpr(e, c));
@@ -920,7 +922,8 @@ class TsAstPasses {
 				collectNonNullGuards(left, out);
 				collectNonNullGuards(right, out);
 			case EBinary(TBNotEq, left, {kind: ELit(TLNull)}),
-				EExt(TEStrictEq(left, {kind: ELit(TLNull)}, true)):
+				EExt(TEStrictEq(left, {kind: ELit(TLNull)}, true)),
+				EExt(TERelNullEq(left, true)):
 				out.push(left);
 			case _:
 		}
@@ -959,6 +962,8 @@ class TsAstPasses {
 				return {kind: EExt(TENullishCoalesce(narrowFieldInExpr(l, varName, fieldName), narrowFieldInExpr(r, varName, fieldName))), ty: e.ty, span: e.span};
 			case EExt(TEStrictEq(l, r, neg)):
 				return {kind: EExt(TEStrictEq(narrowFieldInExpr(l, varName, fieldName), narrowFieldInExpr(r, varName, fieldName), neg)), ty: e.ty, span: e.span};
+			case EExt(TERelNullEq(inner, neg)):
+				return {kind: EExt(TERelNullEq(narrowFieldInExpr(inner, varName, fieldName), neg)), ty: e.ty, span: e.span};
 			case _:
 				return e;
 		}
@@ -1577,6 +1582,8 @@ class TsAstPasses {
 						EExt(TERuntimeHelperCall(k, na));
 					case TEStrictEq(l, r, neg):
 						EExt(TEStrictEq(hoistResultPropFromExpr(l, hoisted), hoistResultPropFromExpr(r, hoisted), neg));
+					case TERelNullEq(inner, neg):
+						EExt(TERelNullEq(hoistResultPropFromExpr(inner, hoisted), neg));
 					case TEMathFround(inner):
 						EExt(TEMathFround(hoistResultPropFromExpr(inner, hoisted)));
 					case TEIncDec(operand, isInc, isPostfix):
@@ -2036,6 +2043,8 @@ class TsAstPasses {
 						EExt(TENullishCoalesce(optExpr(left), optExpr(right)));
 					case TEStrictEq(left, right, negated):
 						EExt(TEStrictEq(optExpr(left), optExpr(right), negated));
+					case TERelNullEq(inner, negated):
+						EExt(TERelNullEq(optExpr(inner), negated));
 					case TETemplateLit(parts, exprs):
 						var out:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
 						for (e in exprs) out.push(optExpr(e));
@@ -2372,7 +2381,7 @@ class TsAstPasses {
 				if (tail != null) collectFromExpr(tail, keys);
 			case EExt(ext):
 				switch (ext) {
-					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner), TEIncDec(inner, _, _):
+					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner), TEIncDec(inner, _, _), TERelNullEq(inner, _):
 						collectFromExpr(inner, keys);
 					case TEInstanceOf(left, right):
 						collectFromExpr(left, keys);

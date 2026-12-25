@@ -670,9 +670,29 @@ class TsLowerExpr {
 		}
 		return switch (op) {
 			case BOEq:
-				CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
+				switch (rhs.kind) {
+					case EConst(ICNull):
+						CoreAst.mkExpr(EExt(TERelNullEq(lExpr, false)), tsTy, span);
+					case _:
+						switch (lhs.kind) {
+							case EConst(ICNull):
+								CoreAst.mkExpr(EExt(TERelNullEq(rExpr, false)), tsTy, span);
+							case _:
+								CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
+						}
+				}
 			case BONotEq:
-				CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
+				switch (rhs.kind) {
+					case EConst(ICNull):
+						CoreAst.mkExpr(EExt(TERelNullEq(lExpr, true)), tsTy, span);
+					case _:
+						switch (lhs.kind) {
+							case EConst(ICNull):
+								CoreAst.mkExpr(EExt(TERelNullEq(rExpr, true)), tsTy, span);
+							case _:
+								CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
+						}
+				}
 			case BOAdd | BOSub | BOMul | BODiv | BOMod:
 				var mapped = mapBinOp(op);
 				var binExpr = CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, lExpr, rExpr), tsTy, span);

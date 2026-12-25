@@ -1183,7 +1183,7 @@ class TsAstPipeline {
 				}
 			case EExt(ext):
 				switch (ext) {
-					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner) | TEIncDec(inner, _, _):
+					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner) | TEIncDec(inner, _, _) | TERelNullEq(inner, _):
 						collectExprRefs(inner, tparams, ictx);
 					case TEInstanceOf(left, right):
 						collectExprRefs(left, tparams, ictx);
@@ -1898,6 +1898,8 @@ class TsAstPipeline {
 						EExt(TERuntimeHelperCall(hName, na));
 					case TEOptionalChain(recv, path):
 						EExt(TEOptionalChain(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), path));
+					case TERelNullEq(inner, negated):
+						EExt(TERelNullEq(qualifyExpr(inner, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), negated));
 					case TENullishCoalesce(left, right):
 						EExt(TENullishCoalesce(
 							qualifyExpr(left, selfModule, selfPkg, localDecls, scope, staticOwners, symbols),

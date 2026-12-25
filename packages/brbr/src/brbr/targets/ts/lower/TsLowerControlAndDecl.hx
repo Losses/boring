@@ -790,8 +790,18 @@ class TsLowerControlAndDecl {
 					while (fi < fields.length) {
 						var fl = fields[fi];
 						var cmpLines = comparatorLinesForField("a." + fl.name, "b." + fl.name, fl.ty, ctx.view, nanCounter, []);
-						for (l in cmpLines) {
-							lines.push("  " + l);
+						if (fl.isOptional) {
+							lines.push("  if (a." + fl.name + " != null && b." + fl.name + " != null) {");
+							for (l in cmpLines) {
+								lines.push("    " + l);
+							}
+							lines.push("  } else if (a." + fl.name + " != b." + fl.name + ") {");
+							lines.push("    return a." + fl.name + " == null ? -1 : 1;");
+							lines.push("  }");
+						} else {
+							for (l in cmpLines) {
+								lines.push("  " + l);
+							}
 						}
 						fi = fi + 1;
 					}
