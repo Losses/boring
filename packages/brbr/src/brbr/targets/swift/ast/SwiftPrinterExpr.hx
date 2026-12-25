@@ -433,6 +433,16 @@ class SwiftPrinterExpr {
 						SwiftPrinterStmt.printStmts(w, head);
 						w.write("return ");
 						w.writeln(printRootExpr(e));
+					case SExpr({kind: EBlockExpr(innerStmts, innerTail)}, _) if (isConcreteBlockRetType(retTy)):
+						var head = stmts.slice(0, stmts.length - 1);
+						SwiftPrinterStmt.printStmts(w, head);
+						w.write("return ");
+						w.writeln(printBlockExpr(innerStmts, innerTail, retTy));
+					case SBlock(innerStmts, _) if (isConcreteBlockRetType(retTy)):
+						var head = stmts.slice(0, stmts.length - 1);
+						SwiftPrinterStmt.printStmts(w, head);
+						w.write("return ");
+						w.writeln(printBlockExpr(innerStmts, null, retTy));
 					case _:
 						SwiftPrinterStmt.printStmts(w, stmts);
 				}

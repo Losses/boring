@@ -40,12 +40,33 @@ class SwiftPrinterStmt {
 				}
 				w.newline();
 			case SAssign(target, op, value, _):
-				w.write(SwiftPrinterExpr.printRootExpr(target));
-				w.write(" ");
-				w.write(printAssignOp(op));
-				w.write(" ");
-				w.write(SwiftPrinterExpr.printRootExpr(value));
-				w.newline();
+				var handledArraySet = false;
+				if (op == null) {
+					switch (target.kind) {
+						case EIndex(recv, idx):
+							switch (recv.ty) {
+								case TTyArray(_, _):
+									w.write("boringArraySet(&");
+									w.write(SwiftPrinterExpr.printRootExpr(recv));
+									w.write(", ");
+									w.write(SwiftPrinterExpr.printRootExpr(idx));
+									w.write(", ");
+									w.write(SwiftPrinterExpr.printRootExpr(value));
+									w.writeln(")");
+									handledArraySet = true;
+								case _:
+							}
+						case _:
+					}
+				}
+				if (!handledArraySet) {
+					w.write(SwiftPrinterExpr.printRootExpr(target));
+					w.write(" ");
+					w.write(printAssignOp(op));
+					w.write(" ");
+					w.write(SwiftPrinterExpr.printRootExpr(value));
+					w.newline();
+				}
 			case SExpr(expr, _):
 				switch (expr.kind) {
 					case EBlockExpr(stmts, tail):
@@ -125,11 +146,19 @@ class SwiftPrinterStmt {
 			case SForRange(itemName, start, end, inclusive, body, _):
 				w.write("for ");
 				w.write(itemName);
-				w.write(": Int32 in ");
-				w.write(SwiftPrinterExpr.printRootExpr(start));
-				w.write(inclusive ? "..." : "..<");
-				w.write(SwiftPrinterExpr.printRootExpr(end));
-				w.writeln(" {");
+				if (inclusive) {
+					w.write(": Int32 in stride(from: ");
+					w.write(SwiftPrinterExpr.printRootExpr(start));
+					w.write(", through: ");
+					w.write(SwiftPrinterExpr.printRootExpr(end));
+					w.writeln(", by: 1) {");
+				} else {
+					w.write(": Int32 in boringRange(");
+					w.write(SwiftPrinterExpr.printRootExpr(start));
+					w.write(", ");
+					w.write(SwiftPrinterExpr.printRootExpr(end));
+					w.writeln(") {");
+				}
 				w.withIndent(function() {
 					printStmts(w, body);
 				});
@@ -167,9 +196,17 @@ class SwiftPrinterStmt {
 						}
 					});
 				} else {
+					var isEnumSwitch = switch (subject.kind) {
+						case ECall(TCTFreeFunc("boringEnumIndex", _), _): true;
+						case _: false;
+					};
 					w.writeln("default:");
 					w.withIndent(function() {
-						w.writeln("break");
+						if (isEnumSwitch) {
+							w.writeln("fatalError(\"Unreachable enum index\")");
+						} else {
+							w.writeln("break");
+						}
 					});
 				}
 				w.writeln("}");

@@ -55,6 +55,11 @@ class SwiftBackendTests {
 		testSwiftTastHelpersAndOptimization();
 		testMultiModuleTiqianFixes();
 		testWaveBSwiftCutoverFixes();
+		testSpec28EnumQueries();
+		testSortedTableRuntime();
+		testNoRedundantForceUnwrap();
+		testSilDefiniteInitAndBlockReturn();
+		testRuntimeSafetyClusters();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -609,5 +614,512 @@ class SwiftBackendTests {
 			assert(!contains(policySwift, "private enum PrivKind"), "private enum does not emit as private enum");
 			assert(contains(policySwift, "public init(_ `init`: Int32? = nil)"), "init escapes keyword param and adds = nil for optional TNull param");
 		}
+	}
+
+	static function testSpec28EnumQueries():Void {
+		var simpleTy = TEnum("demo.Color", []);
+		var simpleArrTy = TClass("Array", [simpleTy]);
+		var simpleEnum:IrEnumDecl = {
+			typeId: 5001,
+			fullName: "demo.Color",
+			pack: ["demo"],
+			name: "Color",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Red", index: 0, args: [], ty: simpleTy, declOrder: 0, span: sp()},
+				{name: "default", index: 1, args: [], ty: simpleTy, declOrder: 1, span: sp()}
+			],
+			declOrder: 0,
+			span: sp()
+		};
+		var payloadTy = TEnum("demo.Value", []);
+		var payloadEnum:IrEnumDecl = {
+			typeId: 5002,
+			fullName: "demo.Value",
+			pack: ["demo"],
+			name: "Value",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Num", index: 0, args: [mkVar(5101, "n", TInt(32))], ty: payloadTy, declOrder: 0, span: sp()}
+			],
+			declOrder: 1,
+			span: sp()
+		};
+		var tParamInfo = {name: "T", ownerId: 5003, constraints: []};
+		var genericTy = TEnum("demo.Wrap", [TParam(tParamInfo)]);
+		var genericEnum:IrEnumDecl = {
+			typeId: 5003,
+			fullName: "demo.Wrap",
+			pack: ["demo"],
+			name: "Wrap",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [tParamInfo],
+			ctors: [
+				{name: "Empty", index: 0, args: [], ty: genericTy, declOrder: 0, span: sp()}
+			],
+			declOrder: 2,
+			span: sp()
+		};
+		var typeExpr:IrExpr = {kind: ETypeExpr("Type"), ty: TTypeRef(TClass("Type", [])), span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		var colorTypeExpr:IrExpr = {kind: ETypeExpr("demo.Color"), ty: TTypeRef(simpleTy), span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		var allEnumsCall:IrExpr = {
+			kind: ECall(
+				{kind: EField(typeExpr, "allEnums", true), ty: TFn([{name: "e", ty: TTypeRef(simpleTy), isOptional: false}], simpleArrTy), span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+				[colorTypeExpr]
+			),
+			ty: simpleArrTy,
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		};
+		var createEnumCall:IrExpr = {
+			kind: ECall(
+				{kind: EField(typeExpr, "createEnum", true), ty: TFn([{name: "e", ty: TTypeRef(simpleTy), isOptional: false}, {name: "constr", ty: TString, isOptional: false}], TNull(simpleTy)), span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+				[colorTypeExpr, {kind: EConst(ICString("Red")), ty: TString, span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead}]
+			),
+			ty: TNull(simpleTy),
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		};
+		var helperCls = mkClass("demo.ColorUtil", "ColorUtil", [], []);
+		helperCls.typeId = 5004;
+		var allFn:IrFunc = {
+			args: [],
+			retTy: simpleArrTy,
+			body: {kind: EReturn(allEnumsCall), ty: simpleArrTy, span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+			span: sp()
+		};
+		var createFn:IrFunc = {
+			args: [],
+			retTy: TNull(simpleTy),
+			body: {kind: EReturn(createEnumCall), ty: TNull(simpleTy), span: sp(), floatRole: FloatRole.FRNone, useMode: UseMode.UMRead},
+			span: sp()
+		};
+		helperCls.statics.push(mkField("allColors", TFn([], simpleArrTy), IFKMethod(allFn), true, true, {
+			kind: EFunction(allFn),
+			ty: TFn([], simpleArrTy),
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		}));
+		helperCls.statics.push(mkField("parseColor", TFn([], TNull(simpleTy)), IFKMethod(createFn), true, true, {
+			kind: EFunction(createFn),
+			ty: TFn([], TNull(simpleTy)),
+			span: sp(),
+			floatRole: FloatRole.FRNone,
+			useMode: UseMode.UMRead
+		}));
+		var prog = mkProgram([mkMod("demo.Color", [IDEnum(simpleEnum), IDEnum(payloadEnum), IDEnum(genericEnum), IDClass(helperCls)])]);
+		var helpers = SwiftAstPipeline.emitTastHelpers(prog);
+		assert(contains(helpers, "public static func enumConstructor<T>(_ e: T?) -> String"), "TastHelpers emits Optional overload of Type.enumConstructor");
+		assert(contains(helpers, "guard let unwrapped = e else { return \"\" }"), "Optional enumConstructor unwraps before describing");
+
+		var emitted = SwiftAstPipeline.emitProgram(prog);
+		var colorSwift = findFile(emitted, "demo/Color.swift");
+		assert(colorSwift != null, "emits demo/Color.swift");
+		if (colorSwift != null) {
+			assert(contains(colorSwift, "public enum Color: String, CaseIterable, BoringSortedComparable {"), "parameterless enum conforms to String, CaseIterable, BoringSortedComparable");
+			assert(contains(colorSwift, "public func boringCompareTo(_ other: Any) -> Int32"), "parameterless enum emits boringCompareTo");
+			assert(contains(colorSwift, "case `default`"), "enum case escapes Swift keyword");
+			assert(contains(colorSwift, "public enum Value {"), "payload enum does not conform to String, CaseIterable");
+			assert(contains(colorSwift, "public enum Wrap<T> {"), "generic enum does not conform to String, CaseIterable");
+			assert(contains(colorSwift, "Color.allCases"), "Type.allEnums lowers to E.allCases");
+			assert(contains(colorSwift, "Color(rawValue: \"Red\")"), "Type.createEnum lowers to E(rawValue: name)");
+		}
+	}
+
+	static function testSortedTableRuntime():Void {
+		var rt = SwiftRuntime.arraySource();
+		assert(contains(rt, "public enum SortedTable {"), "runtime emits SortedTable enum");
+		assert(contains(rt, "public static func compareInts(_ a: Int32, _ b: Int32) -> Int32"), "SortedTable emits compareInts");
+		assert(contains(rt, "public static func compareStrings(_ a: String, _ b: String) -> Int32"), "SortedTable emits compareStrings");
+		assert(contains(rt, "public static func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V>"), "SortedTable emits mapBuilder");
+		assert(contains(rt, "public static func setBuilder<K: Equatable>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K>"), "SortedTable emits setBuilder");
+	}
+
+	static function testNoRedundantForceUnwrap():Void {
+		var i32 = TInt(32);
+		var nullInt = TNull(i32);
+		var xVar = mkVar(910, "x", nullInt, false);
+		var sVar = mkVar(911, "s", TString, false);
+		var eX = mkExpr(ELocal(xVar), nullInt);
+		var eS = mkExpr(ELocal(sVar), TString);
+		var eZero = mkExpr(EConst(ICInt(0)), i32);
+		var eNull = mkExpr(EConst(ICNull), nullInt);
+		// (a) Genuine Null<Int> -> Int downcast emits `!`
+		var fnUnnarrowed:IrFunc = {
+			args: [xVar],
+			retTy: i32,
+			body: mkExpr(EReturn(mkExpr(ECast(eX, i32, CKDowncast), i32)), i32),
+			span: sp()
+		};
+		// (b) Narrowed `if (x != null)` local cast to Int does NOT emit redundant `x!` inside body
+		var fnNarrowed:IrFunc = {
+			args: [xVar],
+			retTy: i32,
+			body: mkExpr(EBlock([
+				mkExpr(EIf(
+					mkExpr(EBinOp(BONotEq, eX, eNull), TBool),
+					mkExpr(EReturn(mkExpr(ECast(eX, i32, CKDowncast), i32)), i32),
+					null
+				), TVoid),
+				mkExpr(EReturn(eZero), i32)
+			]), i32),
+			span: sp()
+		};
+		// (c) `s.charCodeAt(0)` lowered to non-optional `boringCharCodeAt(s, 0)` does NOT emit `!`
+		var charCodeCall = mkExpr(ECall(
+			mkExpr(EField(eS, "charCodeAt", null), TFn([{name: "index", ty: i32, isOptional: false}], nullInt)),
+			[eZero]
+		), nullInt);
+		var fnCharCode:IrFunc = {
+			args: [sVar],
+			retTy: i32,
+			body: mkExpr(EReturn(mkExpr(ECast(charCodeCall, i32, CKDowncast), i32)), i32),
+			span: sp()
+		};
+		var cls = mkClass("demo.UnwrapTest", "UnwrapTest", [], [
+			mkField("rawUnwrap", TFn([{name: "x", ty: nullInt, isOptional: false}], i32), IFKMethod(fnUnnarrowed), true, true, mkExpr(EFunction(fnUnnarrowed), TFn([{name: "x", ty: nullInt, isOptional: false}], i32))),
+			mkField("narrowedUnwrap", TFn([{name: "x", ty: nullInt, isOptional: false}], i32), IFKMethod(fnNarrowed), true, true, mkExpr(EFunction(fnNarrowed), TFn([{name: "x", ty: nullInt, isOptional: false}], i32))),
+			mkField("charCodeUnwrap", TFn([{name: "s", ty: TString, isOptional: false}], i32), IFKMethod(fnCharCode), true, true, mkExpr(EFunction(fnCharCode), TFn([{name: "s", ty: TString, isOptional: false}], i32)))
+		]);
+		var prog = mkProgram([mkMod("demo.UnwrapTest", [IDClass(cls)])]);
+		var emitted = SwiftAstPipeline.emitProgram(prog);
+		var swift = findFile(emitted, "demo/UnwrapTest.swift");
+		assert(swift != null, "emits demo/UnwrapTest.swift");
+		if (swift != null) {
+			assert(contains(swift, "rawUnwrap(_ x: Int32? = nil) -> Int32 {\n    return x!"), "genuine Null<Int> -> Int downcast preserves !");
+			assert(contains(swift, "let x: Int32 = x!\n      return x\n"), "narrowed local drops redundant !");
+			assert(contains(swift, "return boringCharCodeAt(s, 0)\n"), "non-optional boringCharCodeAt drops redundant !");
+			assert(!contains(swift, "boringCharCodeAt(s, 0)!"), "boringCharCodeAt never emits force unwrap");
+		}
+	}
+
+	static function testSilDefiniteInitAndBlockReturn():Void {
+		var tF64:TType<SwiftTyExt> = TTyFloat(64, FloatRole.FRNone);
+		var tI32:TType<SwiftTyExt> = CoreAst.int32Type();
+		// Pattern A: value-returning EBlockExpr ending with SExpr(EBlockExpr(..., tail)) with TSVoid wrapper ty
+		var innerBlock = CoreAst.mkExpr(
+			EBlockExpr(
+				[
+					SLocal("this", tF64, TMVar, null, sp()),
+					SAssign(
+						CoreAst.mkExpr(EIdent("this"), tF64, sp()),
+						null,
+						CoreAst.mkExpr(ELit(TLFloat("3.0", 64)), tF64, sp()),
+						sp()
+					)
+				],
+				CoreAst.mkExpr(EIdent("this"), tF64, sp())
+			),
+			CoreAst.voidType(),
+			sp()
+		);
+		var outerBlock = CoreAst.mkExpr(
+			EBlockExpr(
+				[
+					SLocal("a", tF64, TMLet, CoreAst.mkExpr(ELit(TLFloat("1.0", 64)), tF64, sp()), sp()),
+					SExpr(innerBlock, sp())
+				],
+				null
+			),
+			tF64,
+			sp()
+		);
+		var printedBlock = SwiftPrinterExpr.printRootExpr(outerBlock);
+		assert(contains(printedBlock, "return { () -> Double in"), "Pattern A emits return on nested EBlockExpr inside value-returning closure");
+		assert(!contains(printedBlock, "do {"), "Pattern A does not fall back to do block");
+
+		// Pattern A2: trailing SBlock inside value-returning EBlockExpr
+		var outerSBlock = CoreAst.mkExpr(
+			EBlockExpr(
+				[
+					SLocal("a", tF64, TMLet, CoreAst.mkExpr(ELit(TLFloat("1.0", 64)), tF64, sp()), sp()),
+					SBlock([
+						SLocal("this", tF64, TMVar, null, sp()),
+						SAssign(CoreAst.mkExpr(EIdent("this"), tF64, sp()), null, CoreAst.mkExpr(ELit(TLFloat("2.0", 64)), tF64, sp()), sp()),
+						SExpr(CoreAst.mkExpr(EIdent("this"), tF64, sp()), sp())
+					], sp())
+				],
+				null
+			),
+			tF64,
+			sp()
+		);
+		var printedSBlock = SwiftPrinterExpr.printRootExpr(outerSBlock);
+		assert(contains(printedSBlock, "return { () -> Double in"), "Pattern A2 emits return on trailing SBlock inside value-returning closure");
+		assert(!contains(printedSBlock, "do {"), "Pattern A2 does not fall back to do block");
+
+		// Pattern B: SSwitch on boringEnumIndex(...) with no explicit defaultArm emits fatalError
+		var swW = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(swW, SSwitch(
+			CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumIndex", null), [CoreAst.mkExpr(EIdent("role"), tI32, sp())]), tI32, sp()),
+			[
+				{pattern: PLit(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), tI32, sp())), guard: null, body: [SAssign(CoreAst.mkExpr(EIdent("result"), tI32, sp()), null, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), tI32, sp()), sp())]}
+			],
+			null,
+			sp()
+		));
+		var printedEnumSwitch = swW.finish();
+		assert(contains(printedEnumSwitch, "fatalError(\"Unreachable enum index\")"), "Pattern B emits fatalError on exhaustive enum switch default");
+		assert(!contains(printedEnumSwitch, "default:\n  break"), "Pattern B does not emit default: break");
+		// Non-enum switch with no defaultArm keeps default: break
+		var swW2 = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(swW2, SSwitch(
+			CoreAst.mkExpr(EIdent("x"), tI32, sp()),
+			[
+				{pattern: PLit(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), tI32, sp())), guard: null, body: [SBreak(sp())]}
+			],
+			null,
+			sp()
+		));
+		var printedPlainSwitch = swW2.finish();
+		assert(contains(printedPlainSwitch, "default:\n  break"), "non-enum switch without defaultArm preserves default: break");
+
+		// Wrapping Int32 unary negation: -(-2147483648) lowers to boringSub(0, -2147483648)
+		var negMinExpr = brbr.targets.swift.lower.SwiftLowerExpr.lowerUnOp(
+			UONeg,
+			false,
+			{kind: EConst(ICInt(-2147483648)), ty: TInt(32), span: sp(), floatRole: FRNone, useMode: UMNone},
+			TInt(32),
+			FRNone,
+			sp(),
+			function(e) return CoreAst.mkExpr(ELit(TLInt("-2147483648", 32, true)), tI32, sp()),
+			function(_) return tI32
+		);
+		var printedNegMin = SwiftPrinterExpr.printRootExpr(negMinExpr);
+		assert(contains(printedNegMin, "boringSub(0, -2147483648)"), "Int32 UONeg emits wrapping boringSub(0, x): " + printedNegMin);
+
+		// Early self method call in init before all stored properties are initialized
+		var initSelfFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "InitSelfMod",
+			outputPath: "InitSelfMod.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DClass({
+					fullName: "InitSelfMod.Resolver",
+					name: "Resolver",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: false,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					fields: [
+						{name: "items", ty: tI32, visibility: TVInternal, mutability: TMVar, isStatic: false, init: null, span: sp()},
+						{name: "cached", ty: tI32, visibility: TVInternal, mutability: TMLet, isStatic: false, init: null, span: sp()}
+					],
+					ctor: {
+						name: "init",
+						visibility: TVPublic,
+						typeParams: [],
+						params: [{name: "items", label: null, ty: tI32, isOptional: false, isMutable: false, isInout: false, span: sp()}],
+						retType: CoreAst.voidType(),
+						body: [
+							SAssign(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("InitSelfMod.Resolver", "Resolver", []), sp()), "items"), tI32, sp()), null, CoreAst.mkExpr(EIdent("items"), tI32, sp()), sp()),
+							SAssign(
+								CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("InitSelfMod.Resolver", "Resolver", []), sp()), "cached"), tI32, sp()),
+								null,
+								CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("self"), TTyNamed("InitSelfMod.Resolver", "Resolver", []), sp()), "compute"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), tI32, sp())]), tI32, sp()),
+								sp()
+							)
+						],
+						isStatic: false,
+						isAsync: false,
+						isOverride: false,
+						span: sp()
+					},
+					methods: [
+						{
+							name: "compute",
+							visibility: TVInternal,
+							typeParams: [],
+							params: [{name: "delta", label: null, ty: tI32, isOptional: false, isMutable: false, isInout: false, span: sp()}],
+							retType: tI32,
+							body: [
+								SReturn(CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("InitSelfMod.Resolver", "Resolver", []), sp()), "items"), tI32, sp()), CoreAst.mkExpr(EIdent("delta"), tI32, sp())), tI32, sp()), sp())
+							],
+							isStatic: false,
+							isAsync: false,
+							isOverride: false,
+							span: sp()
+						}
+					],
+					statics: [],
+					staticMethods: [],
+					span: sp()
+				})
+			]
+		};
+		var initSelfOut = SwiftPrinterDecl.printFile(SwiftAstPasses.runFile(initSelfFile));
+		assert(contains(initSelfOut, "private static func __init_compute("), "hoistInitSelfMethodCalls emits private static helper: " + initSelfOut);
+		assert(contains(initSelfOut, "Resolver.__init_compute(self.items, 1)"), "hoistInitSelfMethodCalls rewrites early self call in init: " + initSelfOut);
+	}
+
+	static function testRuntimeSafetyClusters():Void {
+		var tI32:TType<SwiftTyExt> = CoreAst.int32Type();
+		var tStr:TType<SwiftTyExt> = TTyScalar(TSString);
+		var tArrOptI32:TType<SwiftTyExt> = TTyArray(TTyNullable(tI32), false);
+
+		// 1. SForRange emits boringRange / stride to avoid trapping ..< / ...
+		var frW = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(frW, SForRange(
+			"i",
+			CoreAst.mkExpr(ELit(TLInt("5", 32, true)), tI32, sp()),
+			CoreAst.mkExpr(ELit(TLInt("2", 32, true)), tI32, sp()),
+			false,
+			[],
+			sp()
+		));
+		var printedRange = frW.finish();
+		assert(contains(printedRange, "for i: Int32 in boringRange(5, 2)"), "half-open SForRange uses boringRange: " + printedRange);
+
+		var frW2 = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(frW2, SForRange(
+			"j",
+			CoreAst.mkExpr(ELit(TLInt("5", 32, true)), tI32, sp()),
+			CoreAst.mkExpr(ELit(TLInt("2", 32, true)), tI32, sp()),
+			true,
+			[],
+			sp()
+		));
+		var printedIncRange = frW2.finish();
+		assert(contains(printedIncRange, "for j: Int32 in stride(from: 5, through: 2, by: 1)"), "inclusive SForRange uses stride: " + printedIncRange);
+
+		// 2. String.fromCharCode lowers to boringFromCharCode (no UnicodeScalar force unwrap)
+		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
+		assert(contains(helpers, "public func boringFromCharCode("), "TastHelpers emits boringFromCharCode");
+		assert(contains(helpers, "public func boringRange("), "TastHelpers emits boringRange");
+		assert(contains(helpers, "public func boringArraySet<T>("), "TastHelpers emits boringArraySet");
+
+		// 3. Array assignment lowers to boringArraySet(&arr, idx, val)
+		var arrAssignW = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(arrAssignW, SAssign(
+			CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), tArrOptI32, sp()), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), tI32, sp())), TTyNullable(tI32), sp()),
+			null,
+			CoreAst.mkExpr(ELit(TLNull), TTyNullable(tI32), sp()),
+			sp()
+		));
+		var printedArrAssign = arrAssignW.finish();
+		assert(contains(printedArrAssign, "boringArraySet(&arr, 0, nil)"), "array SAssign uses boringArraySet: " + printedArrAssign);
+
+		// 4. Class with instance 0-arg toString() -> String conforms to CustomStringConvertible
+		var toStrFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "ToStrMod",
+			outputPath: "ToStrMod.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DClass({
+					fullName: "ToStrMod.RangeBox",
+					name: "RangeBox",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: false,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					fields: [{name: "start", ty: tI32, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: sp()}],
+					ctor: null,
+					methods: [
+						{
+							name: "toString",
+							visibility: TVPublic,
+							typeParams: [],
+							params: [],
+							retType: tStr,
+							body: [SReturn(CoreAst.mkExpr(ELit(TLString("RangeBox")), tStr, sp()), sp())],
+							isStatic: false,
+							isAsync: false,
+							isOverride: false,
+							span: sp()
+						}
+					],
+					statics: [],
+					staticMethods: [],
+					span: sp()
+				})
+			]
+		};
+		var toStrOut = SwiftPrinterDecl.printFile(toStrFile);
+		assert(contains(toStrOut, "CustomStringConvertible"), "class with toString() conforms to CustomStringConvertible: " + toStrOut);
+		assert(contains(toStrOut, "public var description: String { return self.toString() }"), "class with toString() emits description property: " + toStrOut);
+
+		// 5. Data class conforms to BoringSortedComparable and emits field comparisons
+		var dataClsFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "RangeBox",
+			outputPath: "RangeBox.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DClass({
+					fullName: "RangeBox.RangeBox",
+					name: "RangeBox",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: true,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					ctor: null,
+					fields: [
+						{name: "start", ty: tI32, mutability: TMLet, isStatic: false, init: null, visibility: TVPublic, span: sp()},
+						{name: "end", ty: tI32, mutability: TMLet, isStatic: false, init: null, visibility: TVPublic, span: sp()},
+						{name: "length", ty: tI32, mutability: TMVar, isStatic: false, init: null, visibility: TVPublic, span: sp()}
+					],
+					methods: [
+						{
+							name: "get_length",
+							visibility: TVPublic,
+							typeParams: [],
+							params: [],
+							retType: tI32,
+							body: [],
+							isStatic: false,
+							isAsync: false,
+							isOverride: false,
+							span: sp()
+						}
+					],
+					statics: [],
+					staticMethods: [],
+					span: sp()
+				})
+			]
+		};
+		var dataClsOut = SwiftPrinterDecl.printFile(dataClsFile);
+		assert(contains(dataClsOut, "BoringSortedComparable"), "data class conforms to BoringSortedComparable: " + dataClsOut);
+		assert(contains(dataClsOut, "public func boringCompareTo(_ other: Any) -> Int32"), "data class emits boringCompareTo: " + dataClsOut);
+		assert(contains(dataClsOut, "boringSortedCompare(self.start, rhs.start)"), "data class compares stored field start: " + dataClsOut);
+		assert(!contains(dataClsOut, "boringSortedCompare(self.length, rhs.length)"), "data class skips computed getter length: " + dataClsOut);
+
+		// 6. Runtime defines BoringSortedComparable and dispatches in boringSortedCompare
+		var rtCmp = SwiftRuntime.arraySource();
+		assert(contains(rtCmp, "public protocol BoringSortedComparable"), "runtime defines BoringSortedComparable");
+		assert(contains(rtCmp, "if let x = a as? BoringSortedComparable"), "boringSortedCompare dispatches to BoringSortedComparable");
+		assert(contains(rtCmp, "public func boringSortedCompare<T>(_ a: [T], _ b: [T]) -> Int32"), "runtime defines array boringSortedCompare overload");
+		assert(contains(rtCmp, "public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32"), "runtime defines optional boringSortedCompare overload");
 	}
 }

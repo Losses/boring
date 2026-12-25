@@ -141,6 +141,63 @@ class SwiftPrinterDecl {
 		if (decl.isValueType && decl.name == "WireField") {
 			inherit.push("Equatable");
 		}
+		var hasDescription = false;
+		var dmi = 0;
+		while (dmi < decl.fields.length) {
+			if (!decl.fields[dmi].isStatic && decl.fields[dmi].name == "description") {
+				hasDescription = true;
+			}
+			dmi = dmi + 1;
+		}
+		var hasToString = false;
+		var tsmi = 0;
+		while (tsmi < decl.methods.length) {
+			var m = decl.methods[tsmi];
+			if (!m.isStatic && m.name == "toString" && m.params.length == 0) {
+				var returnsString = switch (m.retType) {
+					case TTyScalar(TSString): true;
+					case _: false;
+				};
+				var canThrow = m.body != null && stmtsCanThrow(m.body);
+				if (returnsString && !canThrow) {
+					hasToString = true;
+					break;
+				}
+			}
+			tsmi = tsmi + 1;
+		}
+		var addCustomString = decl.superType == null && hasToString && !hasDescription;
+		if (addCustomString) {
+			inherit.push("CustomStringConvertible");
+		}
+		var sortedCompareFields:Array<String> = [];
+		var addSortedComparable = decl.isDataClass
+			&& decl.superType == null
+			&& decl.typeParams.length == 0
+			&& !decl.isValueType;
+		if (addSortedComparable) {
+			var sfi = 0;
+			while (sfi < decl.fields.length) {
+				var sf = decl.fields[sfi];
+				if (!sf.isStatic) {
+					var sfHasGetter = false;
+					var sgmi = 0;
+					var sgName = "get_" + sf.name;
+					while (sgmi < decl.methods.length) {
+						if (decl.methods[sgmi].name == sgName) {
+							sfHasGetter = true;
+							break;
+						}
+						sgmi = sgmi + 1;
+					}
+					if (!sfHasGetter) {
+						sortedCompareFields.push(SwiftNameEscape.escape(sf.name));
+					}
+				}
+				sfi = sfi + 1;
+			}
+			inherit.push("BoringSortedComparable");
+		}
 		var i = 0;
 		while (i < decl.interfaces.length) {
 			inherit.push(printInheritanceType(decl.interfaces[i]));
@@ -154,7 +211,32 @@ class SwiftPrinterDecl {
 		w.withIndent(function() {
 			if (addRefEquatable) {
 				var eqAccess = decl.visibility == TVPublic ? "public " : "";
-				w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs }");
+				if (addSortedComparable) {
+					w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs || lhs.boringCompareTo(rhs) == 0 }");
+				} else {
+					w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs }");
+				}
+			}
+			if (addCustomString) {
+				var descAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(descAccess + "var description: String { return self.toString() }");
+			}
+			if (addSortedComparable) {
+				var cmpAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(cmpAccess + "func boringCompareTo(_ other: Any) -> Int32 {");
+				w.withIndent(function() {
+					w.writeln("guard let rhs = other as? " + decl.name + " else { return 0 }");
+					var cfi = 0;
+					while (cfi < sortedCompareFields.length) {
+						var fname = sortedCompareFields[cfi];
+						var cname = "__c" + Std.string(cfi);
+						w.writeln("let " + cname + ": Int32 = boringSortedCompare(self." + fname + ", rhs." + fname + ")");
+						w.writeln("if " + cname + " != 0 { return " + cname + " }");
+						cfi = cfi + 1;
+					}
+					w.writeln("return 0");
+				});
+				w.writeln("}");
 			}
 			var si = 0;
 			while (si < decl.statics.length) {
@@ -301,8 +383,23 @@ class SwiftPrinterDecl {
 		w.write("enum ");
 		w.write(decl.name);
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
+		var isParameterless = decl.typeParams.length == 0
+			&& !(decl.isIndirect || forceIndirect == true)
+			&& decl.variants.length > 0;
+		if (isParameterless) {
+			var vi = 0;
+			while (vi < decl.variants.length) {
+				if (decl.variants[vi].fields.length > 0) {
+					isParameterless = false;
+					break;
+				}
+				vi = vi + 1;
+			}
+		}
 		if (decl.name == "WireValue") {
 			w.write(": Equatable");
+		} else if (isParameterless) {
+			w.write(": String, CaseIterable, BoringSortedComparable");
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
@@ -310,7 +407,7 @@ class SwiftPrinterDecl {
 			while (i < decl.variants.length) {
 				var v = decl.variants[i];
 				w.write("case ");
-				w.write(v.name);
+				w.write(SwiftNameEscape.escape(v.name));
 				if (v.fields.length > 0) {
 					w.write("(");
 					var j = 0;
@@ -326,6 +423,17 @@ class SwiftPrinterDecl {
 				}
 				w.newline();
 				i = i + 1;
+			}
+			if (isParameterless) {
+				var cmpAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(cmpAccess + "func boringCompareTo(_ other: Any) -> Int32 {");
+				w.withIndent(function() {
+					w.writeln("guard let rhs = other as? " + decl.name + " else { return 0 }");
+					w.writeln("let a = Self.allCases.firstIndex(of: self) ?? 0");
+					w.writeln("let b = Self.allCases.firstIndex(of: rhs) ?? 0");
+					w.writeln("return a < b ? -1 : (a > b ? 1 : 0)");
+				});
+				w.writeln("}");
 			}
 		});
 		w.writeln("}");

@@ -946,8 +946,15 @@ extension Array {
     public func toMutableArray() -> BoringArray<Element> { return BoringArray(self) }
 }
 
+public protocol BoringSortedComparable {
+    func boringCompareTo(_ other: Any) -> Int32
+}
+
 public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
     if let x = a as? Int32, let y = b as? Int32 {
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? Int64, let y = b as? Int64 {
         return x < y ? -1 : (x > y ? 1 : 0)
     }
     if let x = a as? [UInt16], let y = b as? [UInt16] {
@@ -957,12 +964,42 @@ public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
         return compareStrings(x, y)
     }
     if let x = a as? Double, let y = b as? Double {
+        if x.isNaN && y.isNaN { return 0 }
+        if x.isNaN { return 1 }
+        if y.isNaN { return -1 }
         return x < y ? -1 : (x > y ? 1 : 0)
     }
     if let x = a as? Bool, let y = b as? Bool {
         return x == y ? 0 : (x ? 1 : -1)
     }
+    if let x = a as? BoringSortedComparable {
+        return x.boringCompareTo(b)
+    }
     return 0
+}
+
+public func boringSortedCompare(_ a: [UInt16], _ b: [UInt16]) -> Int32 {
+    return boringSortedCompareStrings(a, b)
+}
+
+public func boringSortedCompare<T>(_ a: [T], _ b: [T]) -> Int32 {
+    let limit = Swift.min(a.count, b.count)
+    var i = 0
+    while i < limit {
+        let c = boringSortedCompare(a[i], b[i])
+        if c != 0 { return c }
+        i += 1
+    }
+    return a.count < b.count ? -1 : (a.count > b.count ? 1 : 0)
+}
+
+public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32 {
+    switch (a, b) {
+    case (nil, nil): return 0
+    case (nil, _): return -1
+    case (_, nil): return 1
+    case (let x?, let y?): return boringSortedCompare(x, y)
+    }
 }
 
 public func compareStrings(_ a: String, _ b: String) -> Int32 {
@@ -1240,6 +1277,24 @@ public final class SortedSetTableBuilder<K: Equatable> {
 
 public enum SortedSet {
     public static func builder<K: Equatable>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K> {
+        return SortedSetTableBuilder<K>(compare)
+    }
+}
+
+public enum SortedTable {
+    public static func compareInts(_ a: Int32, _ b: Int32) -> Int32 {
+        return a < b ? -1 : (a > b ? 1 : 0)
+    }
+
+    public static func compareStrings(_ a: String, _ b: String) -> Int32 {
+        return compareUnitOrder(a, b)
+    }
+
+    public static func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V> {
+        return SortedMapTableBuilder<K, V>(compare)
+    }
+
+    public static func setBuilder<K: Equatable>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K> {
         return SortedSetTableBuilder<K>(compare)
     }
 }

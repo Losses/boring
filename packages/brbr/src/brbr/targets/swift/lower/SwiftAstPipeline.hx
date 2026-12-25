@@ -328,6 +328,38 @@ class SwiftAstPipeline {
 			"  return Int32(units[i])",
 			"}",
 			"",
+			"@inline(__always) public func boringFromCharCode(_ code: Int32) -> String {",
+			"  let u = UInt32(bitPattern: code)",
+			"  if u <= 0xFFFF {",
+			"    return String(decoding: [UInt16(u)], as: UTF16.self)",
+			"  }",
+			"  if let scalar = UnicodeScalar(u) {",
+			"    return String(scalar)",
+			"  }",
+			"  return \"\"",
+			"}",
+			"",
+			"@inline(__always) public func boringRange(_ start: Int32, _ end: Int32) -> Range<Int32> {",
+			"  return start < end ? start..<end : 0..<0",
+			"}",
+			"",
+			"@inline(__always) public func boringArraySet<T>(_ arr: inout [T], _ idx: Int, _ val: T) {",
+			"  if idx == arr.count {",
+			"    arr.append(val)",
+			"  } else {",
+			"    arr[idx] = val",
+			"  }",
+			"}",
+			"",
+			"@inline(__always) public func boringArraySet<T>(_ arr: inout [T?], _ idx: Int, _ val: T?) {",
+			"  if idx >= arr.count {",
+			"    arr.append(contentsOf: repeatElement(nil, count: idx - arr.count))",
+			"    arr.append(val)",
+			"  } else {",
+			"    arr[idx] = val",
+			"  }",
+			"}",
+			"",
 			"@inline(__always) public func boringArrayRemove<T: Equatable>(_ arr: inout [T], _ val: T) -> Bool {",
 			"  if let idx = arr.firstIndex(of: val) {",
 			"    arr.remove(at: idx)",
@@ -385,12 +417,29 @@ class SwiftAstPipeline {
 			"    if let idx = s.firstIndex(of: \"(\") { return String(s[..<idx]) }",
 			"    return s",
 			"  }",
+			"  @inline(__always) public static func enumConstructor<T>(_ e: T?) -> String {",
+			"    guard let unwrapped = e else { return \"\" }",
+			"    return enumConstructor(unwrapped)",
+			"  }",
 			"}",
 			"",
 			"public enum Std {",
 			"  @inline(__always) public static func isOfType<T, U>(_ value: T, _ type: U.Type) -> Bool { return value is U }",
 			"  @inline(__always) public static func int(_ x: Double) -> Int32 { return x.isFinite ? Int32(x) : 0 }",
+			"  @inline(__always) public static func string(_ x: Double) -> String {",
+			"    if x.isNaN { return \"NaN\" }",
+			"    if x.isInfinite { return x < 0 ? \"-Infinity\" : \"Infinity\" }",
+			"    return String(describing: x)",
+			"  }",
+			"  @inline(__always) public static func string(_ x: Float) -> String {",
+			"    if x.isNaN { return \"NaN\" }",
+			"    if x.isInfinite { return x < 0 ? \"-Infinity\" : \"Infinity\" }",
+			"    return String(describing: x)",
+			"  }",
+			"  @inline(__always) public static func string(_ x: Double?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
+			"  @inline(__always) public static func string(_ x: Float?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
 			"  @inline(__always) public static func string<T>(_ x: T) -> String { return String(describing: x) }",
+			"  @inline(__always) public static func string<T>(_ x: T?) -> String { guard let v = x else { return \"null\" }; return String(describing: v) }",
 			"  @inline(__always) public static func parseInt(_ s: String) -> Int32? {",
 			"    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)",
 			"    if t.hasPrefix(\"0x\") || t.hasPrefix(\"0X\") { return Int32(t.dropFirst(2), radix: 16) }",
@@ -625,10 +674,10 @@ class SwiftAstPipeline {
 			"  public static func encode(_ s: String) -> String { return make(Array(s.utf8)).toHex() }",
 			"}",
 			"",
-			"@inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
+			"@_disfavoredOverload @inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
 			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
 			"@inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
-			"@inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
+			"@_disfavoredOverload @inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
 			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
 			""
 		];
@@ -898,10 +947,23 @@ class SwiftAstPipeline {
 								+ "}\n"
 							);
 						} else if (!allOk) {
+							var hasToStringMethod = false;
+							var tfi = 0;
+							while (tfi < cls.fields.length) {
+								if (cls.fields[tfi].name == "toString") {
+									hasToStringMethod = true;
+									break;
+								}
+								tfi = tfi + 1;
+							}
+							var isDataCls = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS);
+							var hashExpr = (isDataCls && cls.superClass == null && cls.typeParams.length == 0 && hasToStringMethod)
+								? "self.toString()"
+								: "ObjectIdentifier(self)";
 							out.push(
 								"extension " + cls.name + ": Hashable {\n"
 								+ "  public func hash(into hasher: inout Hasher) {\n"
-								+ "    hasher.combine(ObjectIdentifier(self))\n"
+								+ "    hasher.combine(" + hashExpr + ")\n"
 								+ "  }\n"
 								+ "}\n"
 							);

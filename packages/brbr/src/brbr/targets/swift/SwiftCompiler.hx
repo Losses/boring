@@ -62,7 +62,8 @@ class SwiftCompiler {
 		"SortedMap",
 		"SortedSetTable",
 		"SortedSetTableBuilder",
-		"SortedSet"
+		"SortedSet",
+		"SortedTable"
 	];
 
 	public final fallibility:SwiftFallibility;
