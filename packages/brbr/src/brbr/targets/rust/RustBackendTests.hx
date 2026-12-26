@@ -2860,5 +2860,31 @@ class RustBackendTests {
 		])), r38VecTy, null);
 		var r38ConcatStr = RustPrinterExpr.printExpr(r38ConcatExpr);
 		assert(contains(r38ConcatStr, "Vec::with_capacity(1 + __ac_rest.len())") && contains(r38ConcatStr, "__ac_out.extend(__ac_rest)"), "array_concat(vec![first], rest) avoids temp Vec alloc: " + r38ConcatStr);
+
+		// R39: empty enumName Option unwrap borrow in RERef and EField
+		var r39F64Ty = CoreAst.floatType(64, bir.FloatRole.FRValue);
+		var r39UnwrapEmptyEnum = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),
+			[
+				{pat: PEnum("", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), r38StrTy, null)},
+				{pat: PEnum("", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), r38StrTy, null)}
+			]
+		)), r38StrTy, null);
+		var r39RefEmptyEnum = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(RERef(false, r39UnwrapEmptyEnum)), TTyExt(RTRef(false, null, r38StrTy)), null));
+		assert(contains(r39RefEmptyEnum, "match &opt") && !contains(r39RefEmptyEnum, ".clone()"), "RERef over empty-enumName Option unwrap match borrows without clone: " + r39RefEmptyEnum);
+
+		var r39FieldUnwrap = CoreAst.mkExpr(EField(r39UnwrapEmptyEnum, "leading_natural"), r39F64Ty, null);
+		var r39FieldUnwrapStr = RustPrinterExpr.printExpr(r39FieldUnwrap);
+		assert(contains(r39FieldUnwrapStr, "(match &opt") && contains(r39FieldUnwrapStr, ").leading_natural") && !contains(r39FieldUnwrapStr, ".clone()"), "EField over Option unwrap match borrows without clone: " + r39FieldUnwrapStr);
+
+		var r39BorrowEmptyMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),
+			[
+				{pat: PEnum("", "Some", [PBind("r", false)]), guard: null, value: CoreAst.mkExpr(ECall(TCTStaticMethod("Helper", "score"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("r"), r38StrTy, null))), TTyExt(RTRef(false, null, r38StrTy)), null)]), r38I32Ty, null)},
+				{pat: PWildcard, guard: null, value: r38Zero}
+			]
+		)), r38I32Ty, null);
+		var r39BorrowEmptyMatchStr = RustPrinterExpr.printExpr(r39BorrowEmptyMatch);
+		assert(contains(r39BorrowEmptyMatchStr, "match &opt") && contains(r39BorrowEmptyMatchStr, "Helper::score(r)") && !contains(r39BorrowEmptyMatchStr, ".clone()"), "REMatchArm borrows empty-enumName Option when Some binding only used by ref: " + r39BorrowEmptyMatchStr);
 	}
 }

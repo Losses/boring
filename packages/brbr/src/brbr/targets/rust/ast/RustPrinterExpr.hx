@@ -369,7 +369,27 @@ class RustPrinterExpr {
 							printExpr(effRecv, PSReceiver, POPostfix, null) + ".len() as i32";
 					}
 				} else {
-					printExpr(effRecv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+					switch (effRecv.kind) {
+						case EExt(REMatchArm(subj, arms)):
+							var optInner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subj.kind) {
+								case EExt(REClone(ci)) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ci)): ci;
+								case _: null;
+							};
+							if (optInner != null && isOptionUnwrapMatch(arms)) {
+								inLValue = true;
+								var subjStr = printExpr(optInner, PSOperand, POUnary, null);
+								inLValue = false;
+								var armParts:Array<String> = [];
+								for (arm in arms) {
+									armParts.push(printPattern(arm.pat) + " => " + printRootExpr(arm.value));
+								}
+								"(match &" + subjStr + " { " + armParts.join(", ") + " })." + RustImports.escapeFieldName(name);
+							} else {
+								printExpr(effRecv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+							}
+						case _:
+							printExpr(effRecv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+					}
 				}
 				inLValue = prevLV;
 				if (!inLValue && !isArrLen && isBoxedSelfField(structNameOfType(effRecv.ty), name)) {
@@ -1904,12 +1924,12 @@ class RustPrinterExpr {
 		for (arm in arms) {
 			if (arm.guard != null) return false;
 			switch (arm.pat) {
-				case PEnum("Option", "Some", [PBind(b, false)]):
+				case PEnum("Option" | "", "Some", [PBind(b, false)]):
 					switch (arm.value.kind) {
 						case EIdent(v) if (v == b): sawSome = true;
 						case _: return false;
 					}
-				case PEnum("Option", "None", []) | PWildcard:
+				case PEnum("Option" | "", "None", []) | PWildcard:
 					switch (arm.value.kind) {
 						case EExt(REPathCall(segs, _)) if (segs.length == 1 && segs[0] == "unreachable!"):
 							sawNone = true;
@@ -1931,10 +1951,10 @@ class RustPrinterExpr {
 		for (arm in arms) {
 			if (arm.guard != null) return false;
 			switch (arm.pat) {
-				case PEnum("Option", "Some", [PBind(b, false)]):
+				case PEnum("Option" | "", "Some", [PBind(b, false)]):
 					if (!exprOnlyUsesIdentByImmutRef(arm.value, b)) return false;
 					sawSome = true;
-				case PEnum("Option", "None", []) | PWildcard:
+				case PEnum("Option" | "", "None", []) | PWildcard:
 				case _: return false;
 			}
 		}
