@@ -144,7 +144,14 @@ class RustPrinterType {
 				if (isMut) {
 					buf.add("mut ");
 				}
-				buf.add(printType(inner));
+				if (!isMut && (switch (inner) {
+					case TTyScalar(TSString): true;
+					case _: false;
+				})) {
+					buf.add("str");
+				} else {
+					buf.add(printType(inner));
+				}
 				buf.toString();
 			case RTBox(inner):
 				"std::boxed::Box<" + printType(inner) + ">";

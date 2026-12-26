@@ -10,6 +10,7 @@ class RustPrinterExpr {
 	public static var boxedSelfFields:Array<String> = [];
 	public static var currentStructName:String = "";
 	public static var borrowedImmutParams:Map<String, Bool> = new Map();
+	public static var borrowedStrParams:Map<String, Bool> = new Map();
 	public static var borrowedMutParams:Map<String, Bool> = new Map();
 	public static var refLocals:Map<String, Bool> = new Map();
 
@@ -520,9 +521,32 @@ class RustPrinterExpr {
 								case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
 									var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 									printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a0.ty);
+								case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+									"(" + printRootExpr(e0) + ").__enum_constructor_str()";
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
+						} else if (name == "as_str" && args.length == 0 && (switch (recv.kind) {
+							case EIdent(id) if (borrowedStrParams.exists(id)): true;
+							case _: recv.ty != null && switch (recv.ty) {
+								case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+								case _: false;
+							};
+						})) {
+							recvStr;
+						} else if (name == "clone" && args.length == 0 && (switch (recv.kind) {
+							case EIdent(id) if (borrowedStrParams.exists(id)): true;
+							case EExt(REDeref({kind: EIdent(id)})) if (borrowedStrParams.exists(id)): true;
+							case _: recv.ty != null && switch (recv.ty) {
+								case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+								case _: false;
+							};
+						})) {
+							var derefBase = switch (recv.kind) {
+								case EExt(REDeref(dInner)): printExpr(dInner, PSReceiver, POPostfix, null);
+								case _: recvStr;
+							};
+							derefBase + ".to_string()";
 						} else if (name == "floor" && args.length == 0 && recv.ty != null && switch (recv.ty) {
 							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
 							case _: false;
@@ -546,12 +570,39 @@ class RustPrinterExpr {
 							case _: false;
 						}) {
 							var a0 = args[0];
+							var isSortedTable = switch (recv.ty) {
+								case TTyNamed(_, rn, _) if (rn != "HashMap"): true;
+								case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn != "HashMap"): true;
+								case _: false;
+							};
 							var isRef = switch (a0.kind) {
 								case EExt(RERef(_, _)): true;
 								case _: false;
 							};
 							var newArgs = argStrs.copy();
-							if (!isRef) {
+							if (isSortedTable) {
+								var innerA0 = switch (a0.kind) {
+									case EExt(RERef(false, inner)): inner;
+									case _: a0;
+								};
+								var isStrLit = switch (innerA0.kind) {
+									case ELit(TLString(_)): true;
+									case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): true;
+									case _: false;
+								};
+								var isBorrowedStr = switch (innerA0.kind) {
+									case EIdent(id) if (borrowedStrParams.exists(id)): true;
+									case _: innerA0.ty != null && switch (innerA0.ty) {
+										case TTyExt(RTRef(false, _, TTyScalar(TSString))): true;
+										case _: false;
+									};
+								};
+								if (isStrLit || isBorrowedStr) {
+									newArgs[0] = "&(" + argStrs[0] + ".to_string())";
+								} else if (!isRef) {
+									newArgs[0] = "&(" + argStrs[0] + ")";
+								}
+							} else if (!isRef) {
 								newArgs[0] = "&(" + argStrs[0] + ")";
 							}
 							recvStr + "." + name + "(" + newArgs.join(", ") + ")";
@@ -753,17 +804,27 @@ class RustPrinterExpr {
 								var fsArgs:Array<String> = [];
 								for (ai in 0...args.length) {
 									var aTy = args[ai].ty;
-									var isStrArg = aTy != null && switch (aTy) {
+									var isOwnedStrArg = aTy != null && switch (aTy) {
 										case TTyScalar(TSString): true;
+										case _: false;
+									};
+									var isRefStrArg = aTy != null && switch (aTy) {
 										case TTyExt(RTRef(_, _, TTyScalar(TSString))): true;
 										case _: false;
 									};
-									fsArgs.push(isStrArg ? "crate::runtime::u_string::UString::from((" + argStrs[ai] + ").as_str()).as_ustr()" : argStrs[ai]);
+									fsArgs.push(isOwnedStrArg ? "crate::runtime::u_string::UString::from((" + argStrs[ai] + ").as_str()).as_ustr()" : (isRefStrArg ? "crate::runtime::u_string::UString::from(" + argStrs[ai] + ").as_ustr()" : argStrs[ai]));
 								}
 								joined = fsArgs.join(", ");
 							}
 							if (typeName == "UStringRT") {
-								var usArg = argStrs.length > 0 ? "crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()).as_ustr()" : "";
+								var usArg0Ref = args.length > 0 && (switch (args[0].kind) {
+									case EIdent(id) if (borrowedStrParams.exists(id)): true;
+									case _: args[0].ty != null && switch (args[0].ty) {
+										case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+										case _: false;
+									};
+								});
+								var usArg = argStrs.length > 0 ? (usArg0Ref ? "crate::runtime::u_string::UString::from(" + argStrs[0] + ").as_ustr()" : "crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()).as_ustr()") : "";
 								switch (name) {
 									case "count" if (argStrs.length == 1):
 										"crate::runtime::u_string::count(" + usArg + ") as i32";
@@ -909,7 +970,12 @@ class RustPrinterExpr {
 									case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
 										var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 										return printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), expr.ty);
+									case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+										return "(" + printRootExpr(e0) + ").__enum_constructor_str()";
 									case _:
+								}
+								if (StringTools.endsWith(s, ".__enum_constructor()")) {
+									return s.substr(0, s.length - ".__enum_constructor()".length) + ".__enum_constructor_str()";
 								}
 								if (expr.ty != null) {
 									switch (expr.ty) {
@@ -1053,6 +1119,15 @@ class RustPrinterExpr {
 			case RERef(isMut, inner):
 				if (!isMut) {
 					switch (inner.kind) {
+						case ELit(TLString(v)):
+							return escapeRustString(v);
+						case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
+							return printRootExpr(r);
+						case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+							var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+							return printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), inner.ty);
+						case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+							return "(" + printRootExpr(e0) + ").__enum_constructor_str()";
 						case ECall(TCTMethod(tsRecv, "to_string"), []) if (!(switch (tsRecv.kind) { case ELit(TLString(_)): true; case _: false; }) && tsRecv.ty != null && switch (tsRecv.ty) {
 							case TTyScalar(TSString) | TTyNamed("String", _, []): true;
 							case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("String", _, []))): true;
@@ -1127,8 +1202,23 @@ class RustPrinterExpr {
 					case EIdent(id): borrowedImmutParams.exists(id);
 					case _: false;
 				};
+				var isBorrowedStrIdent = switch (cloneTarget.kind) {
+					case EIdent(id): borrowedStrParams.exists(id);
+					case EExt(REDeref({kind: EIdent(id)})): borrowedStrParams.exists(id);
+					case _: false;
+				};
+				var isBorrowedStrTy = cloneTarget.ty != null && switch (cloneTarget.ty) {
+					case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+					case _: false;
+				};
 				var innerStr = printExpr(cloneTarget, PSReceiver, POPostfix, null);
-				var cloneStr = if (isBorrowedIdent) {
+				var cloneStr = if (isBorrowedStrIdent || isBorrowedStrTy) {
+					var derefBase = switch (cloneTarget.kind) {
+						case EExt(REDeref(dInner)): printExpr(dInner, PSReceiver, POPostfix, null);
+						case _: innerStr;
+					};
+					derefBase + ".to_string()";
+				} else if (isBorrowedIdent) {
 					"(*" + innerStr + ").clone()";
 				} else if (StringTools.endsWith(innerStr, ".clone()")) {
 					innerStr;
@@ -1212,6 +1302,8 @@ class RustPrinterExpr {
 							case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
 								var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 								printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a.ty);
+							case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+								"(" + printRootExpr(e0) + ").__enum_constructor_str()";
 							case _:
 								printRootExpr(a);
 						};
@@ -1256,8 +1348,12 @@ class RustPrinterExpr {
 					return "match " + bSubjStr + " { " + bParts.join(", ") + " }";
 				}
 				var subjStr = switch (subject.kind) {
+					case EIdent(id) if (borrowedStrParams.exists(id)):
+						id + ".to_string()";
 					case EIdent(id) if (borrowedImmutParams.exists(id)):
 						"(*" + id + ").clone()";
+					case EExt(REClone({kind: EIdent(id)})) if (borrowedStrParams.exists(id)):
+						id + ".to_string()";
 					case EExt(REClone({kind: EIdent(id)})) if (borrowedImmutParams.exists(id)):
 						"(*" + id + ").clone()";
 					case EExt(REClone({kind: EIdent(id), ty: innerTy})) if (StringTools.startsWith(id, "_boring_res_") || (innerTy != null && switch (innerTy) {

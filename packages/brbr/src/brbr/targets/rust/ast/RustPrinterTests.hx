@@ -89,7 +89,7 @@ class RustPrinterTests {
 			"fn(i32) -> bool",
 			"fn type"
 		);
-		eq(c, RustPrinterType.printType(TTyExt(RTRef(false, null, CoreAst.stringType()))), "&String", "ref");
+		eq(c, RustPrinterType.printType(TTyExt(RTRef(false, null, CoreAst.stringType()))), "&str", "ref");
 		eq(c, RustPrinterType.printType(TTyExt(RTRef(true, "a", CoreAst.int32Type()))), "&'a mut i32", "ref mut lifetime");
 		eq(c, RustPrinterType.printType(TTyExt(RTBox(CoreAst.int64Type()))), "std::boxed::Box<i64>", "box");
 		eq(c, RustPrinterType.printType(TTyExt(RTRcRefCell(CoreAst.boolType()))), "std::rc::Rc<std::cell::RefCell<bool>>", "rc refcell");

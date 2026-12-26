@@ -193,6 +193,18 @@ class RustPrinterStmt {
 				} else {
 					": " + RustPrinterType.printType(effectiveTy);
 				};
+				var isBorrowedStrLocal = (effectiveTy != null && switch (effectiveTy) {
+					case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+					case _: false;
+				}) || (init != null && StringTools.startsWith(initStr, " = &"));
+				if (isBorrowedStrLocal && effectiveTy != null && switch (effectiveTy) {
+					case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+					case _: false;
+				}) {
+					RustPrinterExpr.borrowedStrParams.set(name, true);
+				} else if (RustPrinterExpr.borrowedStrParams.exists(name)) {
+					RustPrinterExpr.borrowedStrParams.remove(name);
+				}
 				w.writeln(kw + name + tyStr + initStr + ";");
 
 			case SAssign(target, op, value, _span):
@@ -210,6 +222,8 @@ class RustPrinterStmt {
 						case EExt(RERef(false, {kind: EExt(REPathCall(segs, innerArgs))})) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
 							var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 							CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", viewName], innerArgs)), value.ty, value.span);
+						case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+							CoreAst.mkExpr(ECall(TCTMethod(e0, "__enum_constructor_str"), []), TTyExt(RTRef(false, null, TTyNamed("str", "str", []))), value.span);
 						case _: null;
 					};
 					if (viewCallExpr != null) {

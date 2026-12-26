@@ -460,7 +460,7 @@ class RustBackendTests {
 		assert(contains(rustSrc, "let acc: i32 = 0;"), "RustMutInferPass keeps read-only acc immutable");
 		assert(contains(rustSrc, "let ro: i32 = 42;"), "RustMutInferPass clears spurious mut on ro");
 		assert(contains(rustSrc, "let mut items: Vec<i32> = Vec::with_capacity(3);"), "RustMutInferPass + RustVecOptPass emit Vec::with_capacity(3): " + rustSrc);
-		assert(contains(rustSrc, "pub fn build_vec(s: &String)") && contains(rustSrc, "let owned: String = s.clone();"), "RustBorrowRewritePass borrows pub static s: &String and keeps required clone: " + rustSrc);
+		assert(contains(rustSrc, "pub fn build_vec(s: &str)") && contains(rustSrc, "let owned: String = s.to_string();"), "RustBorrowRewritePass borrows pub static s: &str and converts clone to to_string: " + rustSrc);
 		assert(contains(rustSrc, "pub const CALC_MAX_ITEMS: i32 = 64;"), "RustConstPromotePass emits pub const CALC_MAX_ITEMS: " + rustSrc);
 		var directSrc = RustCompiler.emitModuleViaTast(mod, view, ownership, plan);
 		assert(directSrc == rustSrc, "emitModuleViaTast matches full pipeline output");
@@ -3066,5 +3066,43 @@ class RustBackendTests {
 			[CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyArray(r38I32Ty, false), null)]
 		)), TTyArray(r38I32Ty, true), null));
 		assert(r48ArcPath == "std::sync::Arc::from([1])", "REPathCall Arc::from(vec![...]) emits Arc::from([...]): " + r48ArcPath);
+
+		// Round 49: &String -> &str, zero-alloc literal/view/enum_constructor_str, and &str clone -> to_string().
+		var r49RefStrTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
+		assert(RustPrinterType.printType(r49RefStrTy) == "&str", "RTRef(false, TSString) prints as &str");
+
+		var r49RefLit = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null))), r49RefStrTy, null));
+		assert(r49RefLit == "\"abc\"", "RERef on string literal emits literal directly: " + r49RefLit);
+
+		var r49SubCall = CoreAst.mkExpr(EExt(REPathCall(
+			["crate", "boring_rt", "str_substring"],
+			[
+				CoreAst.mkExpr(EIdent("src"), TTyScalar(TSString), null),
+				CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null),
+				CoreAst.mkExpr(ELit(TLInt("2", 32, true)), r38I32Ty, null)
+			]
+		)), TTyScalar(TSString), null);
+		var r49RefSub = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, r49SubCall)), r49RefStrTy, null));
+		assert(contains(r49RefSub, "str_substring_view(") && !contains(r49RefSub, "str_substring("), "RERef on str_substring emits str_substring_view: " + r49RefSub);
+
+		var r49EnumCtor = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [CoreAst.mkExpr(EIdent("ev"), TTyNamed("Ev", "Ev", []), null)]), TTyScalar(TSString), null);
+		var r49RefCtor = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, r49EnumCtor)), r49RefStrTy, null));
+		assert(r49RefCtor == "(ev).__enum_constructor_str()", "RERef on enum_constructor emits __enum_constructor_str: " + r49RefCtor);
+
+		var r49FmtCtor = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [r49EnumCtor])), TTyScalar(TSString), null));
+		assert(contains(r49FmtCtor, ".__enum_constructor_str()"), "REFormatMacro on enum_constructor emits __enum_constructor_str: " + r49FmtCtor);
+
+		var r49W = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmt(r49W, SAssign(r44BufRef, TBAdd, r49EnumCtor, null));
+		var r49AddCtor = StringTools.trim(r49W.finish());
+		assert(r49AddCtor == "buf.push_str(ev.__enum_constructor_str());", "String += enum_constructor emits push_str(__enum_constructor_str): " + r49AddCtor);
+
+		var r49PrevBorrowedStr = RustPrinterExpr.borrowedStrParams;
+		RustPrinterExpr.borrowedStrParams = ["s" => true];
+		var r49CloneStr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null));
+		var r49CloneDerefStr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null))), TTyScalar(TSString), null));
+		RustPrinterExpr.borrowedStrParams = r49PrevBorrowedStr;
+		assert(r49CloneStr == "s.to_string()", "REClone on borrowed &str emits to_string(): " + r49CloneStr);
+		assert(r49CloneDerefStr == "s.to_string()", "REClone on deref of borrowed &str emits to_string(): " + r49CloneDerefStr);
 	}
 }

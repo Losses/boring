@@ -3864,7 +3864,12 @@ class RustBorrowRewritePass {
 				return { kind: EExt(REPathCall(segs, [borrowed])), ty: arg.ty, span: arg.span };
 			case _:
 				var rArg = orRewriteExpr(unwrapped, moduleName, entries, optRefParams, borrowedBindings);
-				return { kind: ECall(TCTMethod(rArg, "as_ref"), []), ty: arg.ty, span: arg.span };
+				var isOptStr = rArg.ty != null && switch (rArg.ty) {
+					case TTyNullable(TTyScalar(TSString)): true;
+					case _: false;
+				};
+				var refMethod = isOptStr ? "as_deref" : "as_ref";
+				return { kind: ECall(TCTMethod(rArg, refMethod), []), ty: arg.ty, span: arg.span };
 		}
 	}
 
