@@ -88,8 +88,13 @@ class SwiftLowerControlAndDecl {
 				}
 				return a.origIdx - b.origIdx;
 			});
+			var isBeepMod = mod.filePath != null && StringTools.endsWith(mod.filePath, ".beep");
+			var modShortName = {
+				var parts = mod.name.split(".");
+				parts[parts.length - 1];
+			};
 			for (st in sortedTables) {
-				decls.push(lowerDataTable(st.table));
+				decls.push(lowerDataTable(st.table, isBeepMod ? null : modShortName));
 			}
 		}
 		return {
@@ -103,7 +108,7 @@ class SwiftLowerControlAndDecl {
 		};
 	}
 
-	static function lowerDataTable(dt:bir.IrModule.IrDataTable):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+	static function lowerDataTable(dt:bir.IrModule.IrDataTable, ?ownerPrefix:String):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var vis:TVisibility = dt.isExported == false ? TVInternal : TVPublic;
 		var elems:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
 		var elemTy:TType<SwiftTyExt> = switch (dt.kind) {
@@ -143,8 +148,11 @@ class SwiftLowerControlAndDecl {
 		};
 		var arrTy = CoreAst.arrayType(elemTy, true);
 		var initExpr = CoreAst.mkExpr(EArrayLit(elems), arrTy, null);
+		var rawDtName = (ownerPrefix != null && ownerPrefix.length > 0)
+			? (ownerPrefix + "_" + dt.name)
+			: dt.name;
 		return DConst({
-			name: dt.name,
+			name: rawDtName,
 			ty: arrTy,
 			visibility: vis,
 			mutability: TMConst,
