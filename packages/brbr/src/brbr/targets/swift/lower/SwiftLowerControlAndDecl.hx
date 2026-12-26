@@ -935,11 +935,17 @@ class SwiftLowerControlAndDecl {
 			case TTyNamed(_, "Dictionary", _): true;
 			case _: false;
 		};
+		var isSwiftValueCollection = switch (loweredFieldTy) {
+			case TTyArray(_, _) | TTyNullable(TTyArray(_, _)): true;
+			case TTyScalar(TSString): !isStatic;
+			case TTyNamed(name, _, _) if (name == "StringBuf" || name == "haxe.io.Bytes" || name == "Bytes"): true;
+			case _: false;
+		};
 		var mutability:TMutability = if (isSwiftDictValue) {
 			TMVar;
-		} else if (isConstField) {
+		} else if (isConstField && !isSwiftValueCollection) {
 			TMConst;
-		} else if (isFinalField || f.isFinal) {
+		} else if (isFinalField || f.isFinal || isConstField) {
 			TMLet;
 		} else {
 			TMVar;
