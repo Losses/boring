@@ -1481,7 +1481,8 @@ class RustCallNormalizePass {
 						a;
 				};
 				if (isArc) {
-					var isVecOrSlice = switch (coercedArr.ty) {
+					var cTy = effectiveTypeOfExpr(coercedArr);
+					var isVecOrSlice = switch (cTy) {
 						case TTyArray(_, false) | TTyExt(RTSlice(_, _)): true;
 						case _: switch (coercedArr.kind) {
 							case EArrayLit(_) | EExt(REVecMacro(_)) | EExt(RESliceLit(_)): true;
@@ -1494,7 +1495,8 @@ class RustCallNormalizePass {
 						coercedArr;
 					}
 				} else {
-					var isSlice = switch (coercedArr.ty) {
+					var cTy = effectiveTypeOfExpr(coercedArr);
+					var isSlice = switch (cTy) {
 						case TTyExt(RTSlice(_, _)): true;
 						case _: switch (coercedArr.kind) {
 							case EExt(RESliceLit(_)): true;
