@@ -1249,7 +1249,16 @@ class KotlinAstPasses {
 						case KSSmartCastGuard(localName, targetType, body):
 							KSSmartCastGuard(localName, targetType, narrowNullSafetyStmts(body, narrowed, localNullInits, localForced));
 						case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
-							KSDeclStorage(name, ty, init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits, localForced), nullInitialized, extractsAtDecl, nullInitExtract);
+							var nextInit = init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits, localForced);
+							var fIdx = localForced.indexOf(name);
+							if (fIdx >= 0) localForced.splice(fIdx, 1);
+							if (nullInitialized) {
+								if (localNullInits.indexOf(name) < 0) localNullInits.push(name);
+							} else {
+								var nIdx = localNullInits.indexOf(name);
+								if (nIdx >= 0) localNullInits.splice(nIdx, 1);
+							}
+							KSDeclStorage(name, ty, nextInit, nullInitialized, extractsAtDecl, nullInitExtract);
 					}));
 			}
 		}
