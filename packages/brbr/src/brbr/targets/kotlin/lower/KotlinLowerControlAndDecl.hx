@@ -91,9 +91,14 @@ class KotlinLowerControlAndDecl {
 		if (packName != null) {
 			decls.push(DExt(KDPackageHeader(packName)));
 		}
+		var isBeepMod = mod.filePath != null && StringTools.endsWith(mod.filePath, ".beep");
+		var modShortName = {
+			var parts = mod.name.split(".");
+			parts[parts.length - 1];
+		};
 		var tIdx = 0;
 		while (tIdx < mod.dataTables.length) {
-			var dtDecl = lowerDataTable(mod.dataTables[tIdx], mod.span);
+			var dtDecl = lowerDataTable(mod.dataTables[tIdx], mod.span, isBeepMod ? null : modShortName);
 			if (dtDecl != null) {
 				decls.push(dtDecl);
 			}
@@ -2478,9 +2483,13 @@ class KotlinLowerControlAndDecl {
 
 	static function lowerDataTable(
 		dt:IrDataTable,
-		span:IrSpan
+		span:IrSpan,
+		?ownerPrefix:String
 	):Null<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
-		var escName = KotlinNameEscape.escape(dt.name);
+		var rawDtName = (ownerPrefix != null && ownerPrefix.length > 0)
+			? (ownerPrefix + "_" + dt.name)
+			: dt.name;
+		var escName = KotlinNameEscape.escape(rawDtName);
 		var fields = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var methods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		switch (dt.kind) {
