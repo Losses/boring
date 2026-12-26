@@ -3000,5 +3000,25 @@ class RustBackendTests {
 			{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)}
 		])), r38I32Ty, null));
 		assert(r45ResMatch == "match _boring_res_0 { _ => 0 }", "REMatchArm moves single-use _boring_res_ without clone: " + r45ResMatch);
+
+		var r46CharAtCall = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_char_at"], [r44SrcRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)])), r38StrTy, null);
+		var r46PushChar = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r46CharAtCall]), r37VoidTy, null));
+		assert(contains(r46PushChar, "str_char_at_view") && !contains(r46PushChar, "str_char_at("), "push_str lowers str_char_at to str_char_at_view: " + r46PushChar);
+
+		var r46EqChar = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBEq, r46CharAtCall, CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)), r37BoolTy, null));
+		assert(contains(r46EqChar, "str_char_at_view") && !contains(r46EqChar, "str_char_at("), "string == lowers str_char_at to str_char_at_view: " + r46EqChar);
+
+		var r46SubFind = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44SubCall, "find"), [CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)]), r38I32Ty, null));
+		assert(contains(r46SubFind, "str_substring_view") && !contains(r46SubFind, "str_substring("), "read-only method receiver lowers str_substring to str_substring_view: " + r46SubFind);
+
+		var r46FmtField = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [r45PolicyRef])), r38StrTy, null));
+		assert(r46FmtField == "format!(\"{}\", self.policy)", "format! borrows EField directly without clone: " + r46FmtField);
+
+		var r46OptRef = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(r38StrTy), null))), TTyNullable(r38StrTy), null);
+		var r46OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructEnumMatch(r46OptRef, [
+			{isWildcard: false, enumName: "Option", variantName: "Some", fields: [{name: "0", bind: "ch"}], value: CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("ch"), r38StrTy, null))), r38StrTy, null)},
+			{isWildcard: true, enumName: "", variantName: "", fields: [], value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
+		])), r37BoolTy, null));
+		assert(contains(r46OptMatch, "match &ch { Option::Some(ch) =>") && !contains(r46OptMatch, ".clone()"), "REStructEnumMatch borrows Option subject without clone: " + r46OptMatch);
 	}
 }

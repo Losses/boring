@@ -454,7 +454,20 @@ class RustPrinterExpr {
 						};
 						var prevLV = inLValue;
 						inLValue = prevLV || (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(effRecv));
-						var recvStr = printExpr(effRecv, PSReceiver, POPostfix, null);
+						var recvStr = switch (effRecv.kind) {
+							case EExt(REPathCall(segs, innerArgs)) if (
+								segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt"
+								&& (segs[2] == "str_substring" || segs[2] == "str_char_at")
+								&& (name == "find" || name == "rfind" || name == "contains" || name == "starts_with" || name == "ends_with"
+									|| name == "trim" || name == "trim_start" || name == "trim_end" || name == "to_lowercase" || name == "to_uppercase"
+									|| name == "is_empty" || name == "len" || name == "bytes" || name == "chars" || name == "encode_utf16"
+									|| name == "as_str" || name == "as_bytes")
+							):
+								var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+								printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), effRecv.ty);
+							case _:
+								printExpr(effRecv, PSReceiver, POPostfix, null);
+						};
 						inLValue = prevLV;
 						recv = effRecv;
 						if (name == "is_some" && args.length == 0 && i32CharCodeLocals.exists(recvStr)) {
@@ -504,8 +517,9 @@ class RustPrinterExpr {
 								case EExt(RERef(_, _)): argStrs[0];
 								case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
 									printRootExpr(r);
-								case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_substring"):
-									printExprExt(REPathCall(["crate", "boring_rt", "str_substring_view"], innerArgs), a0.ty);
+								case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+									var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+									printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a0.ty);
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
@@ -892,6 +906,9 @@ class RustPrinterExpr {
 								switch (expr.kind) {
 									case ELit(TLString(v)):
 										return RustPrinterExpr.escapeRustString(v);
+									case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+										var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+										return printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), expr.ty);
 									case _:
 								}
 								if (expr.ty != null) {
@@ -1186,8 +1203,11 @@ class RustPrinterExpr {
 								printRootExpr(r);
 							case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _): true; case _: false; })):
 								printLValueExpr(inner);
-							case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_substring"):
-								printExprExt(REPathCall(["crate", "boring_rt", "str_substring_view"], innerArgs), a.ty);
+							case _ if (isDirectPlaceExpr(a) && !hasBoxedSelfField(a) && (switch (a.kind) { case EField(_, _) | EIndex(_, _): true; case _: false; })):
+								printLValueExpr(a);
+							case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+								var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+								printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a.ty);
 							case _:
 								printRootExpr(a);
 						};
@@ -1351,7 +1371,7 @@ class RustPrinterExpr {
 					&& segments[1] == "boring_rt"
 					&& switch (segments[2]) {
 						case "bytes_of_string" | "parse_int" | "parse_float"
-							| "str_char_at" | "str_char_code_at" | "str_substring" | "str_substring_view"
+							| "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_substring" | "str_substring_view"
 							| "str_last_index_of": true;
 						case _: false;
 					};
@@ -1439,6 +1459,51 @@ class RustPrinterExpr {
 					var bName = RustImports.escapeFieldName(arms[0].fields[0].bind);
 					var bodyStr = printRootExpr(arms[0].value);
 					return "if " + ccSubjName + " >= 0 { let " + bName + " = " + ccSubjName + "; " + bodyStr + " }";
+				}
+				var borrowOptStructSubj:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subject.kind) {
+					case EExt(REClone(ci)) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ci)): ci;
+					case EIdent(id) if (borrowedImmutParams.exists(id)): subject;
+					case _: null;
+				};
+				if (borrowOptStructSubj != null && arms.length >= 1) {
+					var canBorrowOpt = false;
+					var allOk = true;
+					for (arm in arms) {
+						if (arm.isWildcard || (arm.enumName == "Option" && arm.variantName == "None" && arm.fields.length == 0)) {
+						} else if (arm.enumName == "Option" && arm.variantName == "Some" && arm.fields.length == 1 && arm.fields[0].name != ".." && arm.fields[0].bind != "_") {
+							if (!exprOnlyUsesIdentByImmutRef(arm.value, arm.fields[0].bind)) {
+								allOk = false;
+								break;
+							}
+							canBorrowOpt = true;
+						} else {
+							allOk = false;
+							break;
+						}
+					}
+					if (canBorrowOpt && allOk) {
+						var bSubjStr = switch (borrowOptStructSubj.kind) {
+							case EIdent(id) if (borrowedImmutParams.exists(id)): id;
+							case _: "&" + printLValueExpr(borrowOptStructSubj);
+						};
+						var bParts:Array<String> = [];
+						for (arm in arms) {
+							if (arm.isWildcard) {
+								bParts.push("_ => " + printRootExpr(arm.value));
+							} else if (arm.variantName == "None") {
+								bParts.push("Option::None => " + printRootExpr(arm.value));
+							} else {
+								var bn = arm.fields[0].bind;
+								var escBn = RustImports.escapeFieldName(bn);
+								var added = !borrowedImmutParams.exists(bn);
+								if (added) borrowedImmutParams.set(bn, true);
+								var valStr = printRootExpr(arm.value);
+								if (added) borrowedImmutParams.remove(bn);
+								bParts.push("Option::Some(" + escBn + ") => " + valStr);
+							}
+						}
+						return "match " + bSubjStr + " { " + bParts.join(", ") + " }";
+					}
 				}
 				var parts:Array<String> = [];
 				var hasBindings = false;
