@@ -60,10 +60,14 @@ class RustPrinterStmt {
 					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
 					if (isOwnedStringType(effTy)) {
 						switch (clonedInit.kind) {
-							case ECall(TCTMethod(recv, "to_string"), []) if (recv.kind.match(EIdent(_))):
-								switch (recv.kind) {
-									case EIdent(srcId) if (isOwnedStringType(recv.ty) && isDeclaredLocalBefore(stmts, i, srcId) && !RustPrinterExpr.borrowedImmutParams.exists(srcId) && !stmtsMayMentionIdent(stmts, i + 1, srcId)):
-										clonedInit = recv;
+							case ECall(TCTMethod(recv, "to_string"), []):
+								var srcRecv = switch (recv.kind) {
+									case EExt(RERef(false, inner)) | EExt(REClone(inner)): inner;
+									case _: recv;
+								};
+								switch (srcRecv.kind) {
+									case EIdent(srcId) if ((isOwnedStringType(srcRecv.ty) || isOwnedStringType(recv.ty)) && isDeclaredLocalBefore(stmts, i, srcId) && !RustPrinterExpr.borrowedImmutParams.exists(srcId) && !stmtsMayMentionIdent(stmts, i + 1, srcId)):
+										clonedInit = srcRecv;
 									case _:
 								}
 							case _:
@@ -292,7 +296,15 @@ class RustPrinterStmt {
 					var valIsStr = value.ty != null && switch (value.ty) { case TTyScalar(TSString): true; case _: false; };
 					var alreadyRef = switch (value.kind) { case EExt(RERef(_, _)): true; case _: false; };
 					if (!alreadyRef) {
-						valStr = valIsStr ? "&(" + valStr + ")" : "&((" + valStr + ").to_string())";
+						var unwrappedClone:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (value.kind) {
+							case EExt(REClone(inner)) if (switch (inner.kind) { case EField(_, _) | EIndex(_, _) | EIdent(_): true; case _: false; }): inner;
+							case _: null;
+						};
+						if (unwrappedClone != null) {
+							valStr = "&(" + RustPrinterExpr.printLValueExpr(unwrappedClone) + ")";
+						} else {
+							valStr = valIsStr ? "&(" + valStr + ")" : "&((" + valStr + ").to_string())";
+						}
 					}
 				}
 				var hoistedIdx = false;

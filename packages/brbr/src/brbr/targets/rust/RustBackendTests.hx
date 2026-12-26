@@ -3603,5 +3603,44 @@ class RustBackendTests {
 		brbr.targets.rust.passes.RustImmutableRcPass.run(r71Prog);
 		assert(brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.indexOf("AnnBox") >= 0, "R71 RustImmutableRcPass wraps AnnBox despite Rc<RefCell> borrow_mut: " + brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.join(","));
 
+		// R72A: String push_str unwraps REClone on EField/EIndex/EIdent
+		var r72ClusterField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cluster"), TTyNamed("", "Cluster", []), null), "display_text"), TTyScalar(TSString), null);
+		var r72aOut = RustPrinterStmt.printBlockToString([
+			SAssign(CoreAst.mkExpr(EIdent("text_buf"), TTyScalar(TSString), null), TBAdd, CoreAst.mkExpr(EExt(REClone(r72ClusterField)), TTyScalar(TSString), null), null)
+		]);
+		assert(contains(r72aOut, "text_buf += &(cluster.display_text);") && !contains(r72aOut, ".clone()"), "R72A String += unwraps REClone on EField: " + r72aOut);
+
+		// R72B: Dead owned String local (&text_buf).to_string() becomes move
+		var r72StrTy = TTyScalar(TSString);
+		var r72EmptyStr = CoreAst.mkExpr(ECall(TCTStaticMethod("String", "new"), []), r72StrTy, null);
+		var r72RefToStr = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("text_buf"), r72StrTy, null))), r72StrTy, null), "to_string"), []), r72StrTy, null);
+		var r72bOut = RustPrinterStmt.printBlockToString([
+			SLocal("text_buf", r72StrTy, TMVar, r72EmptyStr, null),
+			SLocal("buf_str", r72StrTy, TMLet, r72RefToStr, null),
+			SReturn(CoreAst.mkExpr(EIdent("buf_str"), r72StrTy, null), null)
+		]);
+		assert(contains(r72bOut, "let buf_str: String = text_buf;") && !contains(r72bOut, ".to_string()"), "R72B dead owned String local moves instead of to_string: " + r72bOut);
+
+		// R72C: RustVecOptPass promotes nested flatten loop to Vec::with_capacity
+		var r72ItemTy = TTyNamed("", "Item", []);
+		var r72RowTy = TTyNamed("", "Row", []);
+		var r72VecTy = TTyArray(r72ItemTy, false);
+		var r72OuterVecTy = TTyArray(r72RowTy, false);
+		var r72Zero = CoreAst.mkExpr(ELit(TLInt("0", 64, false)), CoreAst.uint64Type(), null);
+		var r72OuterLen = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("outer"), r72OuterVecTy, null), "len"), []), CoreAst.uint64Type(), null);
+		var r72RowInit = CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("outer"), r72OuterVecTy, null), CoreAst.mkExpr(EIdent("i"), CoreAst.int32Type(), null)), r72RowTy, null))), r72RowTy, null);
+		var r72InnerLen = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("r"), r72RowTy, null), "items"), r72VecTy, null), "len"), []), CoreAst.uint64Type(), null);
+		var r72Push = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), r72VecTy, null), "push"), [CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("r"), r72RowTy, null), "items"), r72VecTy, null), CoreAst.mkExpr(EIdent("c"), CoreAst.int32Type(), null)), r72ItemTy, null)]), TTyScalar(TSUnit), null), null);
+		var r72Stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("out", r72VecTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r72VecTy, null), null),
+			SForRange("i", r72Zero, r72OuterLen, false, [
+				SLocal("r", r72RowTy, TMLet, r72RowInit, null),
+				SForRange("c", r72Zero, r72InnerLen, false, [r72Push], null)
+			], null)
+		];
+		var r72OptStmts = brbr.targets.rust.passes.RustVecOptPass.runStmts(r72Stmts);
+		var r72cOut = RustPrinterStmt.printBlockToString(r72OptStmts);
+		assert(contains(r72cOut, "with_capacity") && contains(r72cOut, "__brbr_cap_out"), "R72C nested flatten loop promoted to Vec::with_capacity: " + r72cOut);
+
 	}
 }

@@ -584,7 +584,7 @@ class RustVecOptPass {
 						spanLen;
 					}
 				} else {
-					null;
+					tryPromoteNestedFlattenCapacity(vecName, start, end, body, span);
 				}
 			case SForIter(_, src, body, _):
 				if (!exprMentionsIdent(src, vecName) && bodyUnconditionallyPushesTo(body, vecName)) {
@@ -595,6 +595,75 @@ class RustVecOptPass {
 			case _:
 				null;
 		};
+	}
+
+	static function tryPromoteNestedFlattenCapacity(
+		vecName:String,
+		outerStart:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		outerEnd:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		span:bir.IrAst.IrSpan
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (!isZeroIntLit(outerStart) || body.length != 2) return null;
+		var outerSrc:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		var elemName:Null<String> = null;
+		switch (body[0]) {
+			case SLocal(n, _, _, init, _) if (n != vecName && init != null):
+				elemName = n;
+				var unwrappedInit = switch (init.kind) {
+					case EExt(RERef(_, inner)) | EExt(REClone(inner)): inner;
+					case _: init;
+				};
+				switch (unwrappedInit.kind) {
+					case EIndex(src, _) if (!exprMentionsIdent(src, vecName)):
+						outerSrc = src;
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		if (outerSrc == null || elemName == null) return null;
+		var innerFieldName:Null<String> = null;
+		switch (body[1]) {
+			case SForRange(_, innerStart, innerEnd, false, innerBody, _) if (isZeroIntLit(innerStart) && bodyUnconditionallyPushesTo(innerBody, vecName)):
+				var unwrappedEnd = switch (innerEnd.kind) {
+					case ECast(inner, _, _): inner;
+					case _: innerEnd;
+				};
+				switch (unwrappedEnd.kind) {
+					case ECall(TCTMethod(recv, "len"), []):
+						switch (recv.kind) {
+							case EField(base, fn) if (isIdentExpr(base, elemName)):
+								innerFieldName = fn;
+							case _:
+								return null;
+						}
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		if (innerFieldName == null) return null;
+		var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
+		var u64Ty = CoreAst.uint64Type();
+		var capName = "__brbr_cap_" + vecName;
+		var idxName = "__brbr_i_" + vecName;
+		var zeroLit = CoreAst.mkExpr(ELit(TLInt("0", 64, false)), u64Ty, span);
+		var idxExpr = CoreAst.mkExpr(EIdent(idxName), CoreAst.int32Type(), span);
+		var idxUsize = CoreAst.mkExpr(ECast(idxExpr, usizeTy, TCNumeric), usizeTy, span);
+		var elemExpr = CoreAst.mkExpr(EIndex(outerSrc, idxUsize), null, span);
+		var fieldExpr = CoreAst.mkExpr(EField(elemExpr, innerFieldName), null, span);
+		var innerLenExpr = CoreAst.mkExpr(ECall(TCTMethod(fieldExpr, "len"), []), usizeTy, span);
+		var innerLenU64 = CoreAst.mkExpr(ECast(innerLenExpr, u64Ty, TCNumeric), u64Ty, span);
+		var capIdent = CoreAst.mkExpr(EIdent(capName), u64Ty, span);
+		return CoreAst.mkExpr(EBlockExpr([
+			SLocal(capName, u64Ty, TMVar, zeroLit, span),
+			SForRange(idxName, outerStart, outerEnd, false, [
+				SAssign(capIdent, TBAdd, innerLenU64, span)
+			], span)
+		], capIdent), u64Ty, span);
 	}
 
 	static function tryPromoteWhileCapacity(
