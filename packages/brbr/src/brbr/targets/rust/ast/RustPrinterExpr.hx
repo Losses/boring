@@ -2314,6 +2314,18 @@ class RustPrinterExpr {
 		};
 	}
 
+	static function isImmutRefInner(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(id): id == name;
+			case EExt(REClone(inner)) | EExt(REDeref(inner)): isImmutRefInner(inner, name);
+			case ECall(TCTMethod(recv, "as_str"), []): isImmutRefInner(recv, name);
+			case _: exprOnlyUsesIdentByImmutRef(expr, name);
+		};
+	}
+
 	static function exprOnlyUsesIdentByImmutRef(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
@@ -2323,8 +2335,8 @@ class RustPrinterExpr {
 			case ELit(_) | EQualifiedIdent(_, _): true;
 			case EField(inner, _):
 				isCopyScalarOrOptTy(expr.ty) && isReadOnlyBorrowReceiver(inner, name);
-			case EExt(RERef(false, {kind: EIdent(id)})) if (id == name): true;
-			case EExt(RERef(false, {kind: EExt(REClone({kind: EIdent(id)}))})) if (id == name): true;
+			case EExt(RERef(false, inner)): isImmutRefInner(inner, name);
+			case EExt(REBorrowCall(inner, false)): isImmutRefInner(inner, name);
 			case EExt(RERef(_, inner)): exprOnlyUsesIdentByImmutRef(inner, name);
 			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | REVecWithCapacity(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REBorrowCall(inner, _)):
 				exprOnlyUsesIdentByImmutRef(inner, name);

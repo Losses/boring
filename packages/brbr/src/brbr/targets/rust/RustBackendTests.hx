@@ -3288,5 +3288,44 @@ class RustBackendTests {
 		RustPrinterExpr.borrowedImmutParams = r58PrevImmut;
 		var r58Out = r58W.finish();
 		assert(contains(r58Out, "let text: &str = self.text.as_str();"), "R58 immutable &self allows local &str alias across self method calls: " + r58Out);
+
+		// Round 59: EQualifiedIdent (enum variant) inside local &str alias check
+		var r59W = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(r59W, [
+			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
+			SLocal("is_w", TTyScalar(TSBool), TMLet, CoreAst.mkExpr(EBinary(TBEq,
+				CoreAst.mkExpr(EIdent("role"), TTyNamed("FontRole", "FontRole", []), null),
+				CoreAst.mkExpr(EQualifiedIdent("FontRole", "WesternText"), TTyNamed("FontRole", "FontRole", []), null)
+			), TTyScalar(TSBool), null), null),
+			SLocal("w", TTyScalar(TSString), TMLet, r56SubCall, null)
+		]);
+		var r59AliasOut = r59W.finish();
+		assert(contains(r59AliasOut, "let text: &str = self.text.as_str();"), "R59 EQualifiedIdent does not block local &str alias: " + r59AliasOut);
+
+		// Round 59: borrowed &Option<String> match arm calling static fn with &*ch / REBorrowCall(ch, false)
+		var r59PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r59Immut = new Map<String, Bool>();
+		r59Immut.set("ch", true);
+		RustPrinterExpr.borrowedImmutParams = r59Immut;
+		var r59OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
+			[
+				{
+					pat: PEnum("Option", "Some", [PBind("ch", false)]),
+					guard: null,
+					value: CoreAst.mkExpr(ECall(TCTStaticMethod("Policies", "is_mark"), [
+						CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("ch"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), r49RefStrTy, null)
+					]), TTyScalar(TSBool), null)
+				},
+				{
+					pat: PWildcard,
+					guard: null,
+					value: CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null)
+				}
+			]
+		)), TTyScalar(TSBool), null);
+		var r59OptOut = RustPrinterExpr.printRootExpr(r59OptMatch);
+		RustPrinterExpr.borrowedImmutParams = r59PrevImmut;
+		assert(contains(r59OptOut, "match ch {") && !contains(r59OptOut, ".clone()"), "R59 borrowed Option<String> match avoids clone: " + r59OptOut);
 	}
 }

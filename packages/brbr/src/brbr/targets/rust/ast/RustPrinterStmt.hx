@@ -862,7 +862,7 @@ class RustPrinterStmt {
 				if (id == name) {
 					return underRef ? {safe: true, used: true} : {safe: false, used: true};
 				}
-			case ELit(_):
+			case ELit(_) | EQualifiedIdent(_, _):
 			case EField(recv, _):
 				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(RERef(isMut, inner)):
@@ -916,7 +916,7 @@ class RustPrinterStmt {
 			case EIndex(arr, idx):
 				if (!merge(checkExprForLocalStrAlias(arr, name, rootBase, false))) return {safe: false, used: used};
 				if (!merge(checkExprForLocalStrAlias(idx, name, rootBase, false))) return {safe: false, used: used};
-			case EArrayLit(items):
+			case EArrayLit(items) | ETupleLit(items):
 				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
 			case ECond(c, t, e):
 				if (!merge(checkExprForLocalStrAlias(c, name, rootBase, false))) return {safe: false, used: used};
@@ -947,6 +947,11 @@ class RustPrinterStmt {
 				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
 			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
 				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): if (!merge(checkExprForLocalStrAlias(be, name, rootBase, false))) return {safe: false, used: used};
+					case TLBBlock(bs): for (s in bs) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				}
 			case EExt(REStructEnumMatch(subj, arms)):
 				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
 				for (a in arms) {
