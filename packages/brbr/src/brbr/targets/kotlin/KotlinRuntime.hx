@@ -827,6 +827,19 @@ private val EMPTY_SORTED_MAP_TABLE: SortedMapTable<Any?, Any?> =
 private val EMPTY_SORTED_SET_TABLE: SortedSetTable<Any?> =
     SortedSetTable(emptyList(), DEFAULT_SORTED_COMPARE)
 
+private val EMPTY_MUTABLE_KEYS: MutableList<Any?> = ArrayList(0)
+private val EMPTY_MUTABLE_VALUES: MutableList<Any?> = ArrayList(0)
+
+private fun cmpKeys(a: Any?, b: Any?, cmp: (Any?, Any?) -> Int): Int {
+    if (a is Int && b is Int && isStandardIntCompare(cmp)) {
+        return if (a < b) -1 else if (a > b) 1 else 0
+    }
+    if (a is String && b is String && isStandardStringCompare(cmp)) {
+        return a.compareTo(b)
+    }
+    return cmp(a, b)
+}
+
 @Suppress(\"UNCHECKED_CAST\")
 class SortedMapTable<K, V>(
     private val keysList: List<K>,
@@ -877,6 +890,7 @@ class SortedMapTable<K, V>(
         if (sz == 0) return -1
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys!!
+            if (sz == 1) return if (arr[0] == key) 0 else -1
             var lo = 0
             var hi = sz - 1
             while (lo <= hi) {
@@ -969,11 +983,18 @@ class SortedMapTable<K, V>(
 class SortedMapTableBuilder<K, V>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
-    private var keysList: MutableList<K> = mutableListOf()
-    private var valuesList: MutableList<V> = mutableListOf()
+    private var keysList: MutableList<K> = EMPTY_MUTABLE_KEYS as MutableList<K>
+    private var valuesList: MutableList<V> = EMPTY_MUTABLE_VALUES as MutableList<V>
     private var shared: Boolean = false
 
     fun put(key: K, value: V) {
+        if (keysList === EMPTY_MUTABLE_KEYS) {
+            keysList = ArrayList(4)
+            valuesList = ArrayList(4)
+            keysList.add(key)
+            valuesList.add(value)
+            return
+        }
         if (shared) {
             keysList = keysList.toMutableList()
             valuesList = valuesList.toMutableList()
@@ -985,7 +1006,8 @@ class SortedMapTableBuilder<K, V>(
             valuesList.add(value)
             return
         }
-        val lastCmp = compare(keysList[sz - 1], key)
+        val rawCmp = compare as (Any?, Any?) -> Int
+        val lastCmp = cmpKeys(keysList[sz - 1], key, rawCmp)
         if (lastCmp < 0) {
             keysList.add(key)
             valuesList.add(value)
@@ -999,7 +1021,7 @@ class SortedMapTableBuilder<K, V>(
         var hi = sz - 2
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(keysList[mid], key)
+            val cmp = cmpKeys(keysList[mid], key, rawCmp)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else {
@@ -1012,11 +1034,14 @@ class SortedMapTableBuilder<K, V>(
     }
 
     fun has(key: K): Boolean {
+        val sz = keysList.size
+        if (sz == 0) return false
+        val rawCmp = compare as (Any?, Any?) -> Int
         var lo = 0
-        var hi = keysList.size - 1
+        var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(keysList[mid], key)
+            val cmp = cmpKeys(keysList[mid], key, rawCmp)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return true
@@ -1025,11 +1050,14 @@ class SortedMapTableBuilder<K, V>(
     }
 
     fun get(key: K): V? {
+        val sz = keysList.size
+        if (sz == 0) return null
+        val rawCmp = compare as (Any?, Any?) -> Int
         var lo = 0
-        var hi = keysList.size - 1
+        var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(keysList[mid], key)
+            val cmp = cmpKeys(keysList[mid], key, rawCmp)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return valuesList[mid]
@@ -1103,6 +1131,7 @@ class SortedSetTable<K>(
         if (sz == 0) return false
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys!!
+            if (sz == 1) return arr[0] == key
             var lo = 0
             var hi = sz - 1
             while (lo <= hi) {
@@ -1166,10 +1195,15 @@ class SortedSetTable<K>(
 class SortedSetTableBuilder<K>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
-    private var items: MutableList<K> = mutableListOf()
+    private var items: MutableList<K> = EMPTY_MUTABLE_KEYS as MutableList<K>
     private var shared: Boolean = false
 
     fun put(key: K) {
+        if (items === EMPTY_MUTABLE_KEYS) {
+            items = ArrayList(4)
+            items.add(key)
+            return
+        }
         if (shared) {
             items = items.toMutableList()
             shared = false
@@ -1179,7 +1213,8 @@ class SortedSetTableBuilder<K>(
             items.add(key)
             return
         }
-        val lastCmp = compare(items[sz - 1], key)
+        val rawCmp = compare as (Any?, Any?) -> Int
+        val lastCmp = cmpKeys(items[sz - 1], key, rawCmp)
         if (lastCmp < 0) {
             items.add(key)
             return
@@ -1189,7 +1224,7 @@ class SortedSetTableBuilder<K>(
         var hi = sz - 2
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(items[mid], key)
+            val cmp = cmpKeys(items[mid], key, rawCmp)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return
@@ -1198,11 +1233,14 @@ class SortedSetTableBuilder<K>(
     }
 
     fun has(key: K): Boolean {
+        val sz = items.size
+        if (sz == 0) return false
+        val rawCmp = compare as (Any?, Any?) -> Int
         var lo = 0
-        var hi = items.size - 1
+        var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(items[mid], key)
+            val cmp = cmpKeys(items[mid], key, rawCmp)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return true

@@ -1928,6 +1928,8 @@ class KotlinBackendTests {
 		assert(contains(KotlinRuntime.USTRING_SOURCE, "val out = ArrayList<Int>(len)"), "UString.toCodePoints pre-allocates capacity");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "private var shared: Boolean = false") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "return SortedMapTable(keysList, valuesList, compare)"), "SortedMapTableBuilder uses copy-on-write build()");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "return SortedSetTable(items, compare)"), "SortedSetTableBuilder uses copy-on-write build()");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "EMPTY_MUTABLE_KEYS"), "SortedTable builders lazily allocate backing lists");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "private fun cmpKeys("), "SortedTable builders use primitive cmpKeys fast path");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun equals(other: Any?): Boolean") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun hashCode(): Int"), "SortedTable shims override equals and hashCode");
 	}
 
