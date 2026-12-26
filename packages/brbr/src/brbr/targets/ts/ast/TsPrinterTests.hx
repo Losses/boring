@@ -477,6 +477,56 @@ class TsPrinterTests {
 		assertContains(c, retBlockOut, "let acc: number = 0.0;", "R75D flattened block stmt");
 		assertContains(c, retBlockOut, "return acc;", "R75D flattened block tail return");
 		assertEq(c, retBlockOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R75D no IIFE wrapper");
+
+		// R76B: SLocal and SAssign(EIdent, EBlockExpr) flatten without IIFE
+		var localBlock = SLocal(
+			"pe",
+			numTy,
+			TMConst,
+			mkExpr(EBlockExpr(
+				[SLocal("tmp", numTy, TMVar, mkExpr(ELit(TLFloat("1.0", 64))), sp)],
+				mkExpr(EIdent("tmp"))
+			)),
+			sp
+		);
+		var localBlockWriter = new SourceWriter();
+		TsPrinterStmt.printStmt(localBlock, localBlockWriter);
+		var localBlockOut = localBlockWriter.finish();
+		assertContains(c, localBlockOut, "let pe: number;", "R76B SLocal decl");
+		assertContains(c, localBlockOut, "let tmp: number = 1.0;", "R76B SLocal inner stmt");
+		assertContains(c, localBlockOut, "pe = tmp;", "R76B SLocal tail assign");
+		assertEq(c, localBlockOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R76B SLocal no IIFE");
+
+		var assignBlock = SAssign(
+			ident("out"),
+			null,
+			mkExpr(EBlockExpr(
+				[SLocal("tmp", numTy, TMVar, mkExpr(ELit(TLFloat("2.0", 64))), sp)],
+				mkExpr(EIdent("tmp"))
+			)),
+			sp
+		);
+		var assignBlockWriter = new SourceWriter();
+		TsPrinterStmt.printStmt(assignBlock, assignBlockWriter);
+		var assignBlockOut = assignBlockWriter.finish();
+		assertContains(c, assignBlockOut, "let tmp: number = 2.0;", "R76B SAssign inner stmt");
+		assertContains(c, assignBlockOut, "out = tmp;", "R76B SAssign tail assign");
+		assertEq(c, assignBlockOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R76B SAssign no IIFE");
+
+		var shadowBlock = SLocal(
+			"s",
+			CoreAst.stringType(),
+			TMConst,
+			mkExpr(EBlockExpr(
+				[SLocal("s", CoreAst.stringType(), TMConst, mkExpr(ELit(TLString("x"))), sp)],
+				mkExpr(EIdent("s"))
+			)),
+			sp
+		);
+		var shadowBlockWriter = new SourceWriter();
+		TsPrinterStmt.printStmt(shadowBlock, shadowBlockWriter);
+		var shadowBlockOut = shadowBlockWriter.finish();
+		assertContains(c, shadowBlockOut, "(() => {", "R76B shadowed local keeps IIFE");
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
 	}
 }

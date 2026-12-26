@@ -1112,6 +1112,8 @@ class TsAstPasses {
 						case [TCTFreeFunc(n1, _), TCTFreeFunc(n2, _)]: n1 == n2;
 						case [TCTStaticMethod(o1, m1), TCTStaticMethod(o2, m2)]: o1 == o2 && m1 == m2;
 						case [TCTMethod(r1, m1), TCTMethod(r2, m2)]: m1 == m2 && exprEq(r1, r2);
+						case [TCTNew(t1, _), TCTNew(t2, _)]: t1 == t2;
+						case [TCTClosure(r1), TCTClosure(r2)]: exprEq(r1, r2);
 						case _: false;
 					};
 					if (!targetOk) {
@@ -1126,6 +1128,12 @@ class TsAstPasses {
 						ok;
 					}
 				}
+			case [EUnary(op1, e1), EUnary(op2, e2)]:
+				op1 == op2 && exprEq(e1, e2);
+			case [EBinary(op1, l1, r1), EBinary(op2, l2, r2)]:
+				op1 == op2 && exprEq(l1, l2) && exprEq(r1, r2);
+			case [EExt(TENonNullAssert(i1)), EExt(TENonNullAssert(i2))]:
+				exprEq(i1, i2);
 			case _: false;
 		};
 	}

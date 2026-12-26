@@ -1104,6 +1104,14 @@ export class SortedMapTableBuilder<K, V> {
     if (total === 1) {
       return new SortedMapTable<K, V>([keys[0] as K], [values[0] as V], cmp);
     }
+    if (total === 2) {
+      const k0 = keys[0] as K;
+      const k1 = keys[1] as K;
+      const c = cmp(k0, k1);
+      if (c < 0) return new SortedMapTable<K, V>([k0, k1], [values[0] as V, values[1] as V], cmp);
+      if (c > 0) return new SortedMapTable<K, V>([k1, k0], [values[1] as V, values[0] as V], cmp);
+      return new SortedMapTable<K, V>([k1], [values[1] as V], cmp);
+    }
     let strictlySorted = true;
     if (cmp === compareSortedInts) {
       for (let i = 1; i < total; i += 1) {
@@ -1130,8 +1138,8 @@ export class SortedMapTableBuilder<K, V> {
     if (strictlySorted) {
       return new SortedMapTable<K, V>(keys.slice(), values.slice(), cmp);
     }
-    const order = new Int32Array(total);
-    const tmp = new Int32Array(total);
+    let order = new Int32Array(total);
+    let tmp = new Int32Array(total);
     for (let i = 0; i < total; i += 1) {
       order[i] = i;
     }
@@ -1167,11 +1175,11 @@ export class SortedMapTableBuilder<K, V> {
           right += 1;
           k += 1;
         }
-        for (let m = start; m < end; m += 1) {
-          order[m] = tmp[m] as number;
-        }
         start += step;
       }
+      const swap = order;
+      order = tmp;
+      tmp = swap;
       width = step;
     }
     const outKeys: K[] = [];
@@ -1326,6 +1334,14 @@ export class SortedSetTableBuilder<K> {
     if (total === 1) {
       return new SortedSetTable<K>([keys[0] as K], cmp);
     }
+    if (total === 2) {
+      const k0 = keys[0] as K;
+      const k1 = keys[1] as K;
+      const c = cmp(k0, k1);
+      if (c < 0) return new SortedSetTable<K>([k0, k1], cmp);
+      if (c > 0) return new SortedSetTable<K>([k1, k0], cmp);
+      return new SortedSetTable<K>([k1], cmp);
+    }
     let strictlySorted = true;
     if (cmp === compareSortedInts) {
       for (let i = 1; i < total; i += 1) {
@@ -1352,8 +1368,8 @@ export class SortedSetTableBuilder<K> {
     if (strictlySorted) {
       return new SortedSetTable<K>(keys.slice(), cmp);
     }
-    const order = new Int32Array(total);
-    const tmp = new Int32Array(total);
+    let order = new Int32Array(total);
+    let tmp = new Int32Array(total);
     for (let i = 0; i < total; i += 1) {
       order[i] = i;
     }
@@ -1389,11 +1405,11 @@ export class SortedSetTableBuilder<K> {
           right += 1;
           k += 1;
         }
-        for (let m = start; m < end; m += 1) {
-          order[m] = tmp[m] as number;
-        }
         start += step;
       }
+      const swap = order;
+      order = tmp;
+      tmp = swap;
       width = step;
     }
     const outKeys: K[] = [];

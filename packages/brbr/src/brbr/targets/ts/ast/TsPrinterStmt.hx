@@ -27,34 +27,67 @@ class TsPrinterStmt {
 	):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
-				var kw = mutabilityKeyword(mutability);
-				var needsBang = init == null && mutability == TMVar && ty != null && switch (ty) {
-					case TTyNullable(_) | TTyScalar(TSVoid) | TTyExt(TTVoid) | TTyExt(TTUnknown): false;
-					case _: true;
-				};
-				var bangText = needsBang ? "!" : "";
-				var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
-				var initText = init != null ? " = " + TsPrinterExpr.printExpr(init, writer) : "";
-				writer.writeln(kw + " " + name + bangText + tyText + initText + ";");
+				var flattened = false;
+				if (init != null && ty != null) {
+					switch (init.kind) {
+						case EBlockExpr(stmts, tail) if (tail != null && !stmtsDeclareLocal(stmts, name)):
+							writer.writeln("let " + name + ": " + TsPrinterType.printType(ty) + ";");
+							writer.writeln("{");
+							writer.indent();
+							printStmts(stmts, writer);
+							writer.writeln(name + " = " + TsPrinterExpr.printExpr(tail, writer) + ";");
+							writer.dedent();
+							writer.writeln("}");
+							flattened = true;
+						case _:
+					}
+				}
+				if (!flattened) {
+					var kw = mutabilityKeyword(mutability);
+					var needsBang = init == null && mutability == TMVar && ty != null && switch (ty) {
+						case TTyNullable(_) | TTyScalar(TSVoid) | TTyExt(TTVoid) | TTyExt(TTUnknown): false;
+						case _: true;
+					};
+					var bangText = needsBang ? "!" : "";
+					var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
+					var initText = init != null ? " = " + TsPrinterExpr.printExpr(init, writer) : "";
+					writer.writeln(kw + " " + name + bangText + tyText + initText + ";");
+				}
 			case SAssign(target, op, value, sp):
 				var bareTarget = unwrapIndexRead(target);
-				if (op != null && (bareTarget != target || isBareIndex(target))) {
-					var readLhs = bareTarget != target
-						? target
-						: CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, sp);
-					var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
-					writer.writeln(
-						TsPrinterExpr.printExpr(bareTarget, writer)
-						+ " = "
-						+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
-					);
-				} else {
-					var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
-					writer.writeln(
-						TsPrinterExpr.printExpr(bareTarget, writer)
-						+ " " + opStr + " "
-						+ TsPrinterExpr.printExpr(value, writer) + ";"
-					);
+				var flattenedAssign = false;
+				if (op == null) {
+					switch ([bareTarget.kind, value.kind]) {
+						case [EIdent(lhsName), EBlockExpr(stmts, tail)] if (tail != null && !stmtsDeclareLocal(stmts, lhsName)):
+							writer.writeln("{");
+							writer.indent();
+							printStmts(stmts, writer);
+							writer.writeln(lhsName + " = " + TsPrinterExpr.printExpr(tail, writer) + ";");
+							writer.dedent();
+							writer.writeln("}");
+							flattenedAssign = true;
+						case _:
+					}
+				}
+				if (!flattenedAssign) {
+					if (op != null && (bareTarget != target || isBareIndex(target))) {
+						var readLhs = bareTarget != target
+							? target
+							: CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, sp);
+						var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
+						writer.writeln(
+							TsPrinterExpr.printExpr(bareTarget, writer)
+							+ " = "
+							+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
+						);
+					} else {
+						var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
+						writer.writeln(
+							TsPrinterExpr.printExpr(bareTarget, writer)
+							+ " " + opStr + " "
+							+ TsPrinterExpr.printExpr(value, writer) + ";"
+						);
+					}
 				}
 			case SExpr(expr, _):
 				writer.writeln(TsPrinterExpr.printExprStmtStart(expr, writer) + ";");
@@ -258,6 +291,24 @@ class TsPrinterStmt {
 				}
 			case _: expr;
 		};
+	}
+
+	static function stmtsDeclareLocal(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		targetName:String
+	):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			var found = switch (stmts[i]) {
+				case SLocal(n, _, _, _, _): n == targetName;
+				case SBlock(inner, _): stmtsDeclareLocal(inner, targetName);
+				case SIf(_, t, e, _): stmtsDeclareLocal(t, targetName) || (e != null && stmtsDeclareLocal(e, targetName));
+				case _: false;
+			};
+			if (found) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function endsWithTerminator(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
