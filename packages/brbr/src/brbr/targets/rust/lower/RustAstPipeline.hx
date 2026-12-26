@@ -59,8 +59,55 @@ class RustAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var prevBeepMode = RustLowerType.activeBeepFloatRoleMode;
+		RustLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
 		var ctx = buildDeclCtx(view, ownership);
-		return RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var file = RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
+		RustLowerType.activeBeepFloatRoleMode = prevBeepMode;
+		return file;
+	}
+
+	static function hasBeepMeta(meta:Null<Array<IrMetaEntry>>):Bool {
+		if (meta == null) return false;
+		for (m in meta) {
+			if (m.name == "beep" || m.name == ":beep" || m.name == "beep_module" || m.name == ":beep_module" || m.name == "host" || m.name == ":host") {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function isBeepModule(mod:IrModule, ?prog:bir.IrModule.IrProgram):Bool {
+		if (mod == null) {
+			return false;
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".beep")) {
+			return true;
+		}
+		if (mod.name == "__beep_builtins__") {
+			return true;
+		}
+		if (mod.decls != null) {
+			for (d in mod.decls) {
+				var matched = switch (d) {
+					case IDClass(cls): hasBeepMeta(cls.meta);
+					case IDInterface(iface): hasBeepMeta(iface.meta);
+					case IDEnum(en): hasBeepMeta(en.meta);
+					case IDAbstract(abs): hasBeepMeta(abs.meta);
+					case IDTypedef(td): hasBeepMeta(td.meta);
+				};
+				if (matched) {
+					return true;
+				}
+			}
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".hx")) {
+			return false;
+		}
+		if (prog != null && (prog.resultEscape == bir.IrTypes.ResultEscapeKind.REValueResult || prog.ownership != null)) {
+			return true;
+		}
+		return false;
 	}
 
 	public static function optimizeProgram(
@@ -148,6 +195,9 @@ class RustAstPipeline {
 		var lowerTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
 			return typeLowerer.lowerType(t, false);
 		};
+		var lowerParamTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
+			return typeLowerer.lowerType(t, true);
+		};
 		var lowerExprFn:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt> = null;
 		var lowerPatternFn:IrExpr->TPattern<RustStmtExt, RustExprExt, RustTyExt> = null;
 
@@ -176,6 +226,8 @@ class RustAstPipeline {
 		};
 
 		var localThisIds = new Map<Int, Bool>();
+		var localClosureInoutMasks = new Map<Int, Int>();
+		var topLevelInoutMasks = collectTopLevelInoutMasks(view);
 		var controlCb:RustControlCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerExprFn(e);
@@ -238,7 +290,8 @@ class RustAstPipeline {
 					var name = v.name == "this"
 						? (localThisIds.exists(v.id) ? "this_val" : "self")
 						: RustImports.toSnakeCase(v.name);
-					CoreAst.mkExpr(EIdent(name), lowerTypeFn(e.ty), e.span);
+					var ident = CoreAst.mkExpr(EIdent(name), lowerTypeFn(e.ty), e.span);
+					(v.isInout && v.name != "this") ? CoreAst.mkExpr(EExt(REDeref(ident)), lowerTypeFn(e.ty), e.span) : ident;
 				case EArray(target, index):
 					RustLowerCallAndHost.lowerArrayAccess(target, index, e.ty, e.span, lowerExprFn, lowerTypeFn);
 				case EBinOp(op, lhs, rhs):
@@ -248,7 +301,12 @@ class RustAstPipeline {
 							if (staticKey != null) {
 								CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, lowerExprFn(rhs))), CoreAst.unitType(), e.span);
 							} else {
-								RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
+								var cowAssign = tryLowerSendableFieldAssign(lhs, rhs, e.span, lowerExprFn, lowerTypeFn);
+								if (cowAssign != null) {
+									cowAssign;
+								} else {
+									RustLowerLitAndOp.lowerBinOp(op, lhs, rhs, e.ty, e.span, lowerExprFn, lowerTypeFn);
+								}
 							}
 						case BOEq | BONotEq:
 							var enumIdxMatch:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
@@ -312,22 +370,46 @@ class RustAstPipeline {
 				case ETypeExpr(fullName):
 					CoreAst.mkExpr(EIdent(RustLowerType.shortNameOf(fullName)), lowerTypeFn(e.ty), e.span);
 				case ECall(callee, args):
-					var enumCtor = tryLowerEnumCtorCall(callee, args, e.ty, e.span, view, typeLowerer, lowerExprFn, lowerTypeFn);
-					if (enumCtor != null) {
-						enumCtor;
+					if (RustLowerControl.isVmDropOrMoveExpr(e)) {
+						CoreAst.mkExpr(EBlockExpr([], null), CoreAst.unitType(), e.span);
 					} else {
-						RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+						var enumCtor = tryLowerEnumCtorCall(callee, args, e.ty, e.span, view, typeLowerer, lowerExprFn, lowerTypeFn);
+						if (enumCtor != null) {
+							enumCtor;
+						} else {
+							var sendableWrite = tryLowerSendableWriteCall(callee, args, e.span, lowerExprFn, lowerTypeFn);
+							if (sendableWrite != null) {
+								sendableWrite;
+							} else {
+								var loweredCall = RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+								var inoutMask = resolveCallInoutMask(callee, view, localClosureInoutMasks, topLevelInoutMasks);
+								if (inoutMask != 0) {
+									loweredCall = applyInoutCallMask(loweredCall, inoutMask);
+								}
+								loweredCall;
+							}
+						}
 					}
 				case ENew(classFullName, typeParams, args):
 					RustLowerCallAndHost.lowerNew(classFullName, typeParams, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
 				case EFunction(func):
 					var params:Array<TParam<RustTyExt>> = [];
 					for (a in func.args) {
+						var pTy = lowerParamTypeFn(a.ty);
+						if (a.isInout) {
+							var alreadyMutRef = switch (pTy) {
+								case TTyExt(RTRef(true, _, _)): true;
+								case _: false;
+							};
+							if (!alreadyMutRef) {
+								pTy = TTyExt(RTRef(true, null, pTy));
+							}
+						}
 						params.push({
 							name: RustImports.toSnakeCase(a.name),
 							label: null,
-							ty: lowerTypeFn(a.ty),
-							isMutable: a.isMutable,
+							ty: pTy,
+							isMutable: a.isInout ? false : a.isMutable,
 							isOptional: false,
 							isInout: a.isInout,
 							span: a.span
@@ -337,9 +419,24 @@ class RustAstPipeline {
 					var bodyStmts = func.body == null ? [] : RustLowerControl.lowerBlockStmts(func.body, controlCb);
 					var closureExpr = CoreAst.mkExpr(EExt(REMoveClosure(params, retTy, bodyStmts)), lowerTypeFn(e.ty), e.span);
 					CoreAst.mkExpr(EExt(RERcRefCellNew(closureExpr)), lowerTypeFn(e.ty), e.span);
-				case EVar(v, _):
+				case EVar(v, init):
 					if (v.name == "this") {
 						localThisIds.set(v.id, true);
+					}
+					if (init != null) {
+						switch (init.kind) {
+							case EFunction(func):
+								var m = buildInoutMaskFromVars(func.args);
+								if (m != 0) localClosureInoutMasks.set(v.id, m);
+							case ELocal(src) if (localClosureInoutMasks.exists(src.id)):
+								localClosureInoutMasks.set(v.id, localClosureInoutMasks.get(src.id));
+							case _:
+								var fnMask = resolveInoutMaskFromType(v.ty);
+								if (fnMask != 0) localClosureInoutMasks.set(v.id, fnMask);
+						}
+					} else {
+						var fnMask = resolveInoutMaskFromType(v.ty);
+						if (fnMask != 0) localClosureInoutMasks.set(v.id, fnMask);
 					}
 					CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
 				case EBlock(stmts):
@@ -377,8 +474,12 @@ class RustAstPipeline {
 					RustLowerCallAndHost.lowerArrayDecl(elements, e.ty, e.span, lowerExprFn, lowerTypeFn);
 				case EObjectDecl(typeId, fields):
 					RustLowerCallAndHost.lowerObjectDecl(typeId, fields, e.ty, e.span, lowerExprFn, lowerTypeFn);
-				case EMeta(_meta, inner):
-					lowerExprFn(inner);
+				case EMeta(meta, inner):
+					if (meta != null && (meta.name == "drop_local" || meta.name == ":drop_local" || meta.name == "move_local" || meta.name == ":move_local")) {
+						CoreAst.mkExpr(EBlockExpr([], null), CoreAst.unitType(), e.span);
+					} else {
+						lowerExprFn(inner);
+					}
 				case EEnumIndex(inner):
 					var loweredInner = lowerExprFn(inner);
 					var innerTy = lowerTypeFn(inner.ty);
@@ -505,6 +606,7 @@ class RustAstPipeline {
 		};
 		return {
 			lowerType: lowerTypeFn,
+			lowerParamType: lowerParamTypeFn,
 			lowerExpr: lowerExprFn,
 			lowerStmts: lowerStmtsFn,
 			ownership: ownership,
@@ -516,7 +618,326 @@ class RustAstPipeline {
 			},
 			isOrdType: isOrdTypeFn,
 			isHashWithFloatBits: isHashWithFloatBitsFn,
-			resolveHashFieldTy: resolveHashFieldTyFn
+			resolveHashFieldTy: resolveHashFieldTyFn,
+			getSuperMethods: function(classFullName:String):Array<bir.IrAst.IrField> {
+				var out:Array<bir.IrAst.IrField> = [];
+				var seen = new Map<String, Bool>();
+				var selfCls = view.getClass(classFullName);
+				if (selfCls == null) {
+					return out;
+				}
+				for (f in selfCls.fields) {
+					seen.set(f.name, true);
+				}
+				var curSuper:Null<String> = switch (selfCls.superClass) {
+					case TClass(sfn, _): sfn;
+					case _: null;
+				};
+				var depth = 0;
+				while (curSuper != null && depth < 16) {
+					var sc = view.getClass(curSuper);
+					if (sc == null) {
+						break;
+					}
+					for (sf in sc.fields) {
+						if (!sf.isExtern && !seen.exists(sf.name)) {
+							switch (sf.kind) {
+								case IFKMethod(_):
+									seen.set(sf.name, true);
+									out.push(sf);
+								case IFKVar(_, _):
+							}
+						}
+					}
+					curSuper = switch (sc.superClass) {
+						case TClass(sfn, _): sfn;
+						case _: null;
+					};
+					depth = depth + 1;
+				}
+				return out;
+			}
+		};
+	}
+
+	static function isSendableType(t:Null<IrType>):Bool {
+		if (t == null) return false;
+		return switch (t) {
+			case TAbstract(fn, _, _):
+				fn == "std.Sendable" || fn == "Sendable" || fn == "std.CowValue" || fn == "CowValue";
+			case TClass(fn, _):
+				fn == "std.Sendable" || fn == "Sendable" || fn == "std.CowValue" || fn == "CowValue";
+			case _: false;
+		};
+	}
+
+	static function tryLowerSendableFieldAssign(
+		lhs:IrExpr,
+		rhs:IrExpr,
+		span:IrSpan,
+		lowerExprFn:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		lowerTypeFn:Null<IrType>->TType<RustTyExt>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (lhs.kind) {
+			case EField(target, fieldName, false) if (isSendableType(target.ty)):
+				var loweredTarget = lowerExprFn(target);
+				var mutRefTarget = CoreAst.mkExpr(EExt(RERef(true, loweredTarget)), TTyExt(RTRef(true, null, loweredTarget.ty)), target.span);
+				var makeMutCall = CoreAst.mkExpr(
+					EExt(REPathCall(["std", "sync", "Arc", "make_mut"], [mutRefTarget])),
+					loweredTarget.ty,
+					target.span
+				);
+				var fieldLhs = CoreAst.mkExpr(EField(makeMutCall, RustImports.toSnakeCase(fieldName)), lowerTypeFn(lhs.ty), lhs.span);
+				var loweredRhs = lowerExprFn(rhs);
+				CoreAst.mkExpr(EBlockExpr([SAssign(fieldLhs, null, loweredRhs, span)], null), CoreAst.unitType(), span);
+			case _: null;
+		};
+	}
+
+	static function tryLowerSendableWriteCall(
+		callee:IrExpr,
+		args:Array<IrExpr>,
+		span:IrSpan,
+		lowerExprFn:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		lowerTypeFn:Null<IrType>->TType<RustTyExt>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (args.length != 1) return null;
+		return switch (callee.kind) {
+			case EField(target, methodName, false)
+				if (isSendableType(target.ty) && (methodName == "writeMut" || methodName == "write_mut" || methodName == "setValue" || methodName == "set")):
+				var loweredTarget = lowerExprFn(target);
+				var mutRefTarget = CoreAst.mkExpr(EExt(RERef(true, loweredTarget)), TTyExt(RTRef(true, null, loweredTarget.ty)), target.span);
+				var makeMutCall = CoreAst.mkExpr(
+					EExt(REPathCall(["std", "sync", "Arc", "make_mut"], [mutRefTarget])),
+					loweredTarget.ty,
+					target.span
+				);
+				var derefLhs = CoreAst.mkExpr(EExt(REDeref(makeMutCall)), lowerTypeFn(args[0].ty), callee.span);
+				var loweredVal = lowerExprFn(args[0]);
+				CoreAst.mkExpr(EBlockExpr([SAssign(derefLhs, null, loweredVal, span)], null), CoreAst.unitType(), span);
+			case _: null;
+		};
+	}
+
+	static function buildInoutMaskFromVars(args:Array<bir.IrAst.IrVar>):Int {
+		var mask = 0;
+		var ai = 0;
+		while (ai < args.length && ai < 31) {
+			if (args[ai].isInout || args[ai].ownership == bir.IrTypes.OwnershipKind.OKInout) {
+				mask = mask | (1 << ai);
+			}
+			ai = ai + 1;
+		}
+		return mask;
+	}
+
+	static function resolveInoutMaskFromType(ty:Null<IrType>):Int {
+		if (ty == null) return 0;
+		return switch (ty) {
+			case TFn(args, _):
+				var mask = 0;
+				var ai = 0;
+				while (ai < args.length && ai < 31) {
+					var a:Dynamic = args[ai];
+					var isInoutArg = (Reflect.field(a, "isInout") == true)
+						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					if (isInoutArg) {
+						mask = mask | (1 << ai);
+					}
+					ai = ai + 1;
+				}
+				mask;
+			case TNull(inner):
+				resolveInoutMaskFromType(inner);
+			case _: 0;
+		};
+	}
+
+	static function collectTopLevelInoutMasks(view:IrView):Map<String, Int> {
+		var out = new Map<String, Int>();
+		if (view == null || view.program == null) return out;
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.classKind == CKTopLevel) {
+							for (f in cls.fields) {
+								switch (f.kind) {
+									case IFKMethod(fn):
+										var m = buildInoutMaskFromVars(fn.args);
+										if (m != 0) {
+											out.set(f.name, m);
+											out.set(RustImports.toSnakeCase(f.name), m);
+										}
+									case _:
+								}
+							}
+						}
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn):
+									var m = buildInoutMaskFromVars(fn.args);
+									if (m != 0) {
+										if (!out.exists(sf.name)) out.set(sf.name, m);
+										var sn = RustImports.toSnakeCase(sf.name);
+										if (!out.exists(sn)) out.set(sn, m);
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return out;
+	}
+
+	static function resolveCallInoutMask(
+		callee:IrExpr,
+		view:IrView,
+		?localClosureMasks:Map<Int, Int>,
+		?topLevelMasks:Map<String, Int>
+	):Int {
+		if (callee == null) {
+			return 0;
+		}
+		var typeMask = resolveInoutMaskFromType(callee.ty);
+		if (typeMask != 0) {
+			return typeMask;
+		}
+		var ownerFull:Null<String> = null;
+		var methodName:Null<String> = null;
+		var isStaticCall = false;
+		switch (callee.kind) {
+			case ELocal(v):
+				if (localClosureMasks != null && localClosureMasks.exists(v.id)) {
+					return localClosureMasks.get(v.id);
+				}
+				var vMask = resolveInoutMaskFromType(v.ty);
+				if (vMask != 0) {
+					return vMask;
+				}
+				if (topLevelMasks != null) {
+					if (topLevelMasks.exists(v.name)) {
+						return topLevelMasks.get(v.name);
+					}
+					var sn = RustImports.toSnakeCase(v.name);
+					if (topLevelMasks.exists(sn)) {
+						return topLevelMasks.get(sn);
+					}
+				}
+				return 0;
+			case EField(target, fName, isStatic):
+				methodName = fName;
+				isStaticCall = isStatic;
+				if (isStatic) {
+					ownerFull = switch (target.kind) {
+						case ETypeExpr(fn): fn;
+						case _: null;
+					};
+				} else {
+					ownerFull = switch (target.ty) {
+						case TClass(fn, _): fn;
+						case TInterface(fn, _): fn;
+						case TNull(TClass(fn, _)): fn;
+						case TNull(TInterface(fn, _)): fn;
+						case _: null;
+					};
+				}
+			case _:
+				return 0;
+		}
+		if (view == null || ownerFull == null || methodName == null) {
+			return 0;
+		}
+		var curOwner:Null<String> = ownerFull;
+		var depth = 0;
+		while (curOwner != null && depth < 16) {
+			var cls = view.getClass(curOwner);
+			if (cls == null) {
+				break;
+			}
+			var searchFields = isStaticCall ? cls.statics : cls.fields;
+			for (f in searchFields) {
+				if (f.name == methodName) {
+					switch (f.kind) {
+						case IFKMethod(fn):
+							return buildInoutMaskFromVars(fn.args);
+						case _:
+					}
+				}
+			}
+			if (isStaticCall) {
+				break;
+			}
+			curOwner = switch (cls.superClass) {
+				case TClass(sfn, _): sfn;
+				case _: null;
+			};
+			depth = depth + 1;
+		}
+		return 0;
+	}
+
+	static function applyInoutCallMask(
+		callExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		inoutMask:Int
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (callExpr.kind) {
+			case EBlockExpr(stmts, tail) if (tail != null):
+				var newStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (st in stmts) {
+					switch (st) {
+						case SLocal(lName, lTy, lMut, lInit, lSp)
+							if (lInit != null && StringTools.startsWith(lName, "__arg")):
+							var idxStr = lName.substr("__arg".length);
+							var idx = Std.parseInt(idxStr);
+							if (idx != null && idx >= 0 && idx < 31 && ((inoutMask & (1 << idx)) != 0)) {
+								var wrapped = switch (lInit.kind) {
+									case EExt(REDeref(inner)): inner;
+									case EExt(RERef(true, _)): lInit;
+									case _:
+										var alreadyMutRef = switch (lInit.ty) {
+											case TTyExt(RTRef(true, _, _)): true;
+											case _: false;
+										};
+										alreadyMutRef ? lInit : CoreAst.mkExpr(EExt(RERef(true, lInit)), TTyExt(RTRef(true, null, lInit.ty)), lInit.span);
+								};
+								newStmts.push(SLocal(lName, wrapped.ty, lMut, wrapped, lSp));
+							} else {
+								newStmts.push(st);
+							}
+						case _:
+							newStmts.push(st);
+					}
+				}
+				CoreAst.mkExpr(EBlockExpr(newStmts, tail), callExpr.ty, callExpr.span);
+			case ECall(target, args):
+				var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var i = 0;
+				while (i < args.length) {
+					var a = args[i];
+					if (i < 31 && ((inoutMask & (1 << i)) != 0)) {
+						switch (a.kind) {
+							case EExt(REDeref(inner)):
+								newArgs.push(inner);
+							case EExt(RERef(true, _)):
+								newArgs.push(a);
+							case _:
+								var alreadyMutRef = switch (a.ty) {
+									case TTyExt(RTRef(true, _, _)): true;
+									case _: false;
+								};
+								newArgs.push(alreadyMutRef ? a : CoreAst.mkExpr(EExt(RERef(true, a)), TTyExt(RTRef(true, null, a.ty)), a.span));
+						}
+					} else {
+						newArgs.push(a);
+					}
+					i = i + 1;
+				}
+				CoreAst.mkExpr(ECall(target, newArgs), callExpr.ty, callExpr.span);
+			case _:
+				callExpr;
 		};
 	}
 

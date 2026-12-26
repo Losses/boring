@@ -60,13 +60,41 @@ class RustLowerControl {
 			case EContinue:
 				SContinue(expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
-				var lExpr = cb.lowerExpr(lhs);
-				var rExpr = cb.lowerExpr(rhs);
-				switch (lExpr.kind) {
-					case EExt(REStaticMutexGet(staticKey)):
-						SExpr(CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, rExpr)), CoreAst.unitType(), expr.span), expr.span);
-					case _:
-						SAssign(lExpr, null, rExpr, expr.span);
+				var cowAssign = switch (lhs.kind) {
+					case EField(target, fieldName, false):
+						var isSendable = target.ty != null && switch (target.ty) {
+							case TAbstract(fn, _, _):
+								fn == "std.Sendable" || fn == "Sendable" || fn == "std.CowValue" || fn == "CowValue";
+							case TClass(fn, _):
+								fn == "std.Sendable" || fn == "Sendable" || fn == "std.CowValue" || fn == "CowValue";
+							case _: false;
+						};
+						if (isSendable) {
+							var loweredTarget = cb.lowerExpr(target);
+							var mutRefTarget = CoreAst.mkExpr(EExt(RERef(true, loweredTarget)), TTyExt(RTRef(true, null, loweredTarget.ty)), target.span);
+							var makeMutCall = CoreAst.mkExpr(
+								EExt(REPathCall(["std", "sync", "Arc", "make_mut"], [mutRefTarget])),
+								loweredTarget.ty,
+								target.span
+							);
+							var fieldLhs = CoreAst.mkExpr(EField(makeMutCall, RustImports.toSnakeCase(fieldName)), cb.lowerType(lhs.ty), lhs.span);
+							SAssign(fieldLhs, null, cb.lowerExpr(rhs), expr.span);
+						} else {
+							null;
+						}
+					case _: null;
+				};
+				if (cowAssign != null) {
+					cowAssign;
+				} else {
+					var lExpr = cb.lowerExpr(lhs);
+					var rExpr = cb.lowerExpr(rhs);
+					switch (lExpr.kind) {
+						case EExt(REStaticMutexGet(staticKey)):
+							SExpr(CoreAst.mkExpr(EExt(REStaticMutexSet(staticKey, rExpr)), CoreAst.unitType(), expr.span), expr.span);
+						case _:
+							SAssign(lExpr, null, rExpr, expr.span);
+					}
 				}
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				var lExpr = cb.lowerExpr(lhs);
@@ -99,12 +127,31 @@ class RustLowerControl {
 		};
 	}
 
+	public static function isVmDropOrMoveExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EMeta(meta, _):
+				meta != null && (meta.name == "drop_local" || meta.name == ":drop_local" || meta.name == "move_local" || meta.name == ":move_local");
+			case ECall(callee, _):
+				switch (callee.kind) {
+					case ELocal(v):
+						v.name == "drop_local" || v.name == "move_local" || v.name == "__drop_local" || v.name == "__move_local";
+					case EField(_, fieldName, _):
+						fieldName == "drop_local" || fieldName == "move_local" || fieldName == "__drop_local" || fieldName == "__move_local";
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
 	public static function lowerBlock(
 		stmts:Array<IrExpr>,
 		cb:RustControlCallbacks
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
 		for (stmt in stmts) {
+			if (isVmDropOrMoveExpr(stmt)) {
+				continue;
+			}
 			out.push(lowerStmt(stmt, cb));
 		}
 		return out;

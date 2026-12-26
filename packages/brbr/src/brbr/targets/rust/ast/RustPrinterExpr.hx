@@ -8,6 +8,8 @@ import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterExpr {
 	public static var boxedSelfFields:Array<String> = [];
+	public static var boxedFieldNullable:Map<String, Bool> = new Map();
+	public static var enumBoxedFieldNullable:Map<String, Map<String, Bool>> = new Map();
 	public static var currentStructName:String = "";
 	public static var borrowedImmutParams:Map<String, Bool> = new Map();
 	public static var inImmutSelfMethod:Bool = false;
@@ -396,7 +398,11 @@ class RustPrinterExpr {
 				}
 				inLValue = prevLV;
 				if (!inLValue && !isArrLen && isBoxedSelfField(structNameOfType(effRecv.ty), name)) {
-					fieldBase + ".as_deref().cloned()";
+					var sName = structNameOfType(effRecv.ty);
+					var resolved = sName == "Self" ? currentStructName : sName;
+					var key = resolved + "." + name;
+					var isOpt = !boxedFieldNullable.exists(key) || boxedFieldNullable.get(key);
+					isOpt ? (fieldBase + ".as_deref().cloned()") : ("(*" + fieldBase + ").clone()");
 				} else {
 					(!inLValue && isKnownNonCopyType(expr.ty)) ? fieldBase + ".clone()" : fieldBase;
 				}
@@ -1561,8 +1567,24 @@ class RustPrinterExpr {
 					if (hoistedMap.exists(fi)) {
 						vStr = "__sf_" + fi;
 					}
+					var alreadyBoxed = (switch (f.value.kind) {
+						case EExt(REBoxNew(_)): true;
+						case _: false;
+					}) || StringTools.startsWith(vStr, "Box::new(") || StringTools.startsWith(vStr, "std::boxed::Box::new(") || StringTools.endsWith(vStr, ".map(Box::new)");
 					if (isBoxedSelfField(typeName, f.name)) {
-						vStr = vStr + ".map(Box::new)";
+						if (!alreadyBoxed) {
+							var bKey = (typeName == "Self" ? currentStructName : typeName) + "." + f.name;
+							var isOpt = !boxedFieldNullable.exists(bKey) || boxedFieldNullable.get(bKey);
+							vStr = isOpt ? (vStr + ".map(Box::new)") : ("Box::new(" + vStr + ")");
+						}
+					} else if (enumBoxedFields.exists(typeName) && !alreadyBoxed) {
+						var ebm = enumBoxedFields.get(typeName);
+						var escF = RustImports.escapeFieldName(f.name);
+						if (ebm.exists(f.name) || ebm.exists(escF)) {
+							var eNullMap = enumBoxedFieldNullable.exists(typeName) ? enumBoxedFieldNullable.get(typeName) : null;
+							var isOpt = eNullMap != null && ((eNullMap.exists(f.name) && eNullMap.get(f.name)) || (eNullMap.exists(escF) && eNullMap.get(escF)));
+							vStr = isOpt ? (vStr + ".map(Box::new)") : ("Box::new(" + vStr + ")");
+						}
 					} else if (structFieldTypes.exists(typeName)) {
 						var sfMap = structFieldTypes.get(typeName);
 						var escF = RustImports.escapeFieldName(f.name);

@@ -26,6 +26,8 @@ private typedef LowerTypeParamBinding = {
  * without emitting target source strings.
  */
 class RustLowerType {
+	public static var activeBeepFloatRoleMode:Bool = false;
+
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
 	final plainClassHandles:Array<String>;
@@ -62,7 +64,8 @@ class RustLowerType {
 			case TInt(width):
 				lowerIntWidth(width, true);
 			case TFloat(role):
-				CoreAst.floatType(64, role);
+				var bits = (activeBeepFloatRoleMode && role == FRValue) ? 32 : 64;
+				CoreAst.floatType(bits, role);
 			case TString:
 				CoreAst.stringType();
 			case TNull(inner):
@@ -86,7 +89,20 @@ class RustLowerType {
 			case TFn(args, ret):
 				var argTyStrs:Array<String> = [];
 				for (a in args) {
-					argTyStrs.push(brbr.targets.rust.ast.RustPrinterType.printType(lowerType(a.ty, false)));
+					var aTy = lowerType(a.ty, false);
+					var aDyn:Dynamic = a;
+					var isInoutArg = (Reflect.field(aDyn, "isInout") == true)
+						|| (Reflect.field(aDyn, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					if (isInoutArg) {
+						var alreadyMutRef = switch (aTy) {
+							case TTyExt(RTRef(true, _, _)): true;
+							case _: false;
+						};
+						if (!alreadyMutRef) {
+							aTy = TTyExt(RTRef(true, null, aTy));
+						}
+					}
+					argTyStrs.push(brbr.targets.rust.ast.RustPrinterType.printType(aTy));
 				}
 				var retStr = brbr.targets.rust.ast.RustPrinterType.printType(lowerReturnType(ret));
 				var dynFn = "dyn FnMut(" + argTyStrs.join(", ") + ") -> " + retStr;
@@ -269,6 +285,15 @@ class RustLowerType {
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				var elemTy = lowerType(params[0], false);
 				isParam ? TTyExt(RTSlice(false, elemTy)) : CoreAst.arrayType(elemTy, true);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				var elemTy = lowerType(params[0], false);
+				isParam ? TTyExt(RTSlice(false, elemTy)) : CoreAst.arrayType(elemTy, true);
+			case "std.Bytes", "Bytes", "haxe.io.Bytes":
+				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : CoreAst.bytesType();
+			case "std.BytesView", "BytesView":
+				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : TTyNamed("std.sync.Arc", "std::sync::Arc", [TTyNamed("[u8]", "[u8]", [])]);
+			case "std.Sendable", "Sendable" if (params.length == 1):
+				TTyNamed("std.sync.Arc", "std::sync::Arc", [lowerType(params[0], false)]);
 			case "haxe.ds.Map", "Map" if (params.length == 2):
 				TTyNamed("std.collections.HashMap", "HashMap", [lowerType(params[0], false), lowerType(params[1], false)]);
 			case _:
@@ -307,8 +332,13 @@ class RustLowerType {
 				isParam ? TTyExt(RTSlice(false, elemTy)) : CoreAst.arrayType(elemTy, true);
 			case "haxe.Int64", "Int64":
 				CoreAst.int64Type();
-			case "haxe.io.Bytes":
+			case "haxe.io.Bytes", "std.Bytes", "Bytes":
 				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : CoreAst.bytesType();
+			case "std.BytesView", "BytesView":
+				isParam ? TTyExt(RTSlice(false, CoreAst.uint8Type())) : TTyNamed("std.sync.Arc", "std::sync::Arc", [TTyNamed("[u8]", "[u8]", [])]);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				var elemTy = lowerType(params[0], false);
+				isParam ? TTyExt(RTSlice(false, elemTy)) : CoreAst.arrayType(elemTy, true);
 			case "haxe.io.BytesBuffer":
 				TTyNamed("Vec", "Vec", [TTyNamed("u8", "u8", [])]);
 			case "haxe.ds.StringMap" if (params.length == 1):

@@ -131,7 +131,10 @@ run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
 echo "=== [4/5] Verifying Beep -> TS lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-ts.sh"
 
-echo "=== [5/5] Verifying Beep -> Kotlin/JVM lowering gate ==="
+echo "=== [5/6] Verifying Beep -> Kotlin/JVM lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-kotlin.sh"
+
+echo "=== [6/6] Verifying Beep -> Rust lowering gate ==="
+bash "$REPO_ROOT/tools/brbr-verify/verify-beep-rust.sh"
 
 echo "=== VERIFY SELFHOST OK ==="

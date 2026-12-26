@@ -36,6 +36,7 @@ import brbr.targets.rust.ast.RustExt.RustTyExt;
  */
 typedef RustLowerDeclCtx = {
 	lowerType:IrType->TType<RustTyExt>,
+	?lowerParamType:Null<IrType->TType<RustTyExt>>,
 	lowerExpr:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 	lowerStmts:IrExpr->Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 	ownership:SymbolOwnershipTable,
@@ -45,7 +46,8 @@ typedef RustLowerDeclCtx = {
 	?isMutatingTraitMethod:Null<String->String->Bool>,
 	?isOrdType:Null<IrType->Bool>,
 	?isHashWithFloatBits:Null<IrType->Bool>,
-	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>
+	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>,
+	?getSuperMethods:Null<String->Array<IrField>>
 }
 
 /**
@@ -70,6 +72,23 @@ class RustLowerDecl {
 			}
 			i = i + 1;
 		}
+		if (mod.dataTables != null && mod.dataTables.length > 0) {
+			var sortedTables:Array<{table:bir.IrModule.IrDataTable, origIdx:Int}> = [];
+			var ti = 0;
+			while (ti < mod.dataTables.length) {
+				sortedTables.push({table: mod.dataTables[ti], origIdx: ti});
+				ti = ti + 1;
+			}
+			sortedTables.sort(function(a, b) {
+				if (a.table.declOrder != b.table.declOrder) {
+					return a.table.declOrder < b.table.declOrder ? -1 : 1;
+				}
+				return a.origIdx - b.origIdx;
+			});
+			for (st in sortedTables) {
+				decls.push(lowerDataTable(st.table));
+			}
+		}
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -79,6 +98,58 @@ class RustLowerDecl {
 			requiredHelpers: [],
 			decls: decls
 		};
+	}
+
+	static function lowerDataTable(dt:bir.IrModule.IrDataTable):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var constName = RustImports.toScreamingSnakeCase(dt.name);
+		var vis:TVisibility = dt.isExported == false ? TVPrivate : TVPublic;
+		var elems:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var elemTy:TType<RustTyExt> = switch (dt.kind) {
+			case DKBytes:
+				var u8Ty = CoreAst.uint8Type();
+				for (b in dt.byteValues) {
+					var clamped = b & 0xFF;
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(clamped), 8, false)), u8Ty, null));
+				}
+				u8Ty;
+			case DKInts:
+				var i32Ty = CoreAst.int32Type();
+				for (v in dt.intValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(v), 32, true)), i32Ty, null));
+				}
+				i32Ty;
+			case DKFloats:
+				var f64Ty = CoreAst.floatType(64, FRNone);
+				for (fv in dt.floatValues) {
+					if (fv == "NaN") {
+						elems.push(CoreAst.mkExpr(EQualifiedIdent("f64", "NAN"), f64Ty, null));
+					} else if (fv == "Infinity" || fv == "+Infinity") {
+						elems.push(CoreAst.mkExpr(EQualifiedIdent("f64", "INFINITY"), f64Ty, null));
+					} else if (fv == "-Infinity") {
+						elems.push(CoreAst.mkExpr(EQualifiedIdent("f64", "NEG_INFINITY"), f64Ty, null));
+					} else {
+						elems.push(CoreAst.mkExpr(ELit(TLFloat(fv, 64)), f64Ty, null));
+					}
+				}
+				f64Ty;
+			case DKStrings:
+				var strRefTy = TTyNamed("&'static str", "&'static str", []);
+				for (sv in dt.stringValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLString(sv)), strRefTy, null));
+				}
+				strRefTy;
+		};
+		var sliceTy:TType<RustTyExt> = TTyExt(RTSlice(false, elemTy));
+		var initExpr = CoreAst.mkExpr(EExt(RESliceLit(elems)), sliceTy, null);
+		return DConst({
+			name: constName,
+			ty: sliceTy,
+			visibility: vis,
+			mutability: TMConst,
+			isStatic: true,
+			init: initExpr,
+			span: null
+		});
 	}
 
 	public static function lowerModuleWithPlan(
@@ -136,6 +207,7 @@ class RustLowerDecl {
 
 		var fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var varFields:Array<{field:IrField, origIdx:Int}> = [];
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var f = cls.fields[fi];
@@ -143,7 +215,7 @@ class RustLowerDecl {
 				switch (f.kind) {
 					case IFKVar(_, _):
 						if (!isPureComputedProperty(cls, f)) {
-							fields.push(lowerField(f, false, ctx));
+							varFields.push({field: f, origIdx: fi});
 						}
 					case IFKMethod(func):
 						if (ifaceMethodNames.indexOf(f.name) < 0) {
@@ -154,6 +226,58 @@ class RustLowerDecl {
 				}
 			}
 			fi = fi + 1;
+		}
+		varFields.sort(function(a, b) {
+			if (a.field.declOrder != b.field.declOrder) {
+				return a.field.declOrder < b.field.declOrder ? -1 : 1;
+			}
+			return a.origIdx - b.origIdx;
+		});
+		for (vf in varFields) {
+			fields.push(lowerField(vf.field, false, ctx));
+		}
+		var isHostClass = hasMeta(cls.meta, "host") || hasMeta(cls.meta, ":host");
+		var hasWritesCap = (cls.capFlags & bir.IrTypes.CapFlags.CAP_WRITES) != 0;
+		var hasMutMeta = hasMeta(cls.meta, "mutable") || hasMeta(cls.meta, ":mutable") || hasMeta(cls.meta, "mut") || hasMeta(cls.meta, ":mut");
+		var hasMutableVar = false;
+		for (vf in varFields) {
+			var fvConst = vf.field.isFinal || switch (vf.field.kind) {
+				case IFKVar(isF, isC): isF || isC;
+				case IFKMethod(_): true;
+			};
+			if (!fvConst) {
+				hasMutableVar = true;
+				break;
+			}
+		}
+		var needsBorrowLock = !isValueType
+			&& !isDataClass
+			&& !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)
+			&& ((isHostClass && (hasWritesCap || hasMutMeta || hasMutableVar))
+				|| (RustLowerType.activeBeepFloatRoleMode && (hasWritesCap || hasMutMeta)));
+		if (needsBorrowLock) {
+			fields.push({
+				name: "borrow_lock",
+				ty: TTyNamed("crate.boring_rt.BorrowLock", "crate::boring_rt::BorrowLock", []),
+				visibility: TVPublic,
+				mutability: TMFinal,
+				isStatic: false,
+				init: null,
+				span: cls.span
+			});
+		}
+		if (cls.superClass != null && ctx.getSuperMethods != null) {
+			for (sm in ctx.getSuperMethods(cls.fullName)) {
+				if (ifaceMethodNames.indexOf(sm.name) < 0) {
+					switch (sm.kind) {
+						case IFKMethod(func):
+							var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+							var fn = lowerFunc(sm.name, func, fieldVisibility(sm), false, false, mTps, ctx, sm.meta);
+							methods.push(fn);
+						case IFKVar(_, _):
+					}
+				}
+			}
 		}
 
 		var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -270,7 +394,7 @@ class RustLowerDecl {
 			}
 		}
 
-		var allFieldsOrd = fields.length == 0 || (fields.length > 0 && ctx.isOrdType != null);
+		var allFieldsOrd = !needsBorrowLock && (fields.length == 0 || (fields.length > 0 && ctx.isOrdType != null));
 		if (allFieldsOrd && fields.length > 0) {
 			var oi = 0;
 			while (oi < cls.fields.length) {
@@ -771,6 +895,25 @@ class RustLowerDecl {
 					body = wrapOptionReturns(body, true);
 				case _:
 			}
+			var isUnitRet = switch (retType) {
+				case TTyScalar(TSVoid | TSUnit | TSNever): true;
+				case _: false;
+			};
+			if (!isUnitRet && body.length > 0) {
+				var lastIdx = body.length - 1;
+				switch (body[lastIdx]) {
+					case SExpr(expr, sp):
+						switch (retType) {
+							case TTyNullable(_):
+								body[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
+							case _:
+								body[lastIdx] = SReturn(expr, sp);
+						}
+					case SIf(cond, thenB, elseB, sp) if (elseB != null):
+						body[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
+					case _:
+				}
+			}
 		}
 		var fnName = name == "new" ? "new" : RustImports.toSnakeCase(name);
 		return {
@@ -805,6 +948,30 @@ class RustLowerDecl {
 						CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [expr]), TTyNullable(expr.ty), expr.span);
 				}
 		};
+	}
+
+	static function convertTailExprToReturn(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		retType:TType<RustTyExt>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(expr, sp):
+				switch (retType) {
+					case TTyNullable(_):
+						out[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
+					case _:
+						out[lastIdx] = SReturn(expr, sp);
+				}
+			case SIf(cond, thenB, elseB, sp) if (elseB != null):
+				out[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
+			case _:
+		}
+		return out;
 	}
 
 	static function wrapOptionReturns(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, wrapResultOk:Bool):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -1449,11 +1616,21 @@ class RustLowerDecl {
 		arg:IrVar,
 		ctx:RustLowerDeclCtx
 	):TParam<RustTyExt> {
+		var pTy = ctx.lowerParamType != null ? ctx.lowerParamType(arg.ty) : ctx.lowerType(arg.ty);
+		if (arg.isInout) {
+			var alreadyMutRef = switch (pTy) {
+				case TTyExt(RTRef(true, _, _)): true;
+				case _: false;
+			};
+			if (!alreadyMutRef) {
+				pTy = TTyExt(RTRef(true, null, pTy));
+			}
+		}
 		return {
 			name: RustImports.toSnakeCase(arg.name),
 			label: null,
-			ty: ctx.lowerType(arg.ty),
-			isMutable: arg.isMutable,
+			ty: pTy,
+			isMutable: arg.isInout ? false : arg.isMutable,
 			isOptional: arg.isOptional == true || arg.defaultExpr != null,
 			isInout: arg.isInout,
 			defaultExpr: arg.defaultExpr,

@@ -15,6 +15,9 @@ class RustPrinterDecl {
 		partialEqTypesInitialized = false;
 		RustPrinterExpr.structFieldTypes = new Map();
 		RustPrinterExpr.enumBoxedFields = new Map();
+		RustPrinterExpr.enumBoxedFieldNullable = new Map();
+		RustPrinterExpr.boxedSelfFields = [];
+		RustPrinterExpr.boxedFieldNullable = new Map();
 	}
 
 	public static function isPartialEqType(name:String):Bool {
@@ -89,11 +92,199 @@ class RustPrinterDecl {
 		}
 	}
 
+	static function collectDirectTypeRefs(ty:TType<RustTyExt>, out:Array<String>):Void {
+		if (ty == null) return;
+		switch (ty) {
+			case TTyNullable(inner):
+				collectDirectTypeRefs(inner, out);
+			case TTyResult(okTy, errTy):
+				collectDirectTypeRefs(okTy, out);
+				collectDirectTypeRefs(errTy, out);
+			case TTyTuple(elems):
+				for (el in elems) collectDirectTypeRefs(el, out);
+			case TTyNamed(_, name, args):
+				switch (name) {
+					case "Vec" | "std::vec::Vec" | "Box" | "std::boxed::Box"
+						| "Rc" | "std::rc::Rc" | "Arc" | "std::sync::Arc"
+						| "HashMap" | "std::collections::HashMap"
+						| "BTreeMap" | "std::collections::BTreeMap"
+						| "HashSet" | "std::collections::HashSet"
+						| "BTreeSet" | "std::collections::BTreeSet"
+						| "String" | "str" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat":
+					case _:
+						if (out.indexOf(name) < 0) out.push(name);
+						for (a in args) collectDirectTypeRefs(a, out);
+				}
+			case TTyArray(_, _):
+			case TTyExt(_):
+			case _:
+		}
+	}
+
+	static function isAlreadyBoxedType(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyExt(RTBox(_)): true;
+			case TTyNullable(TTyExt(RTBox(_))): true;
+			case TTyNamed(_, "Box" | "std::boxed::Box", _): true;
+			case TTyNullable(TTyNamed(_, "Box" | "std::boxed::Box", _)): true;
+			case _: false;
+		};
+	}
+
+	static function addEdge(graph:Map<String, Map<String, Int>>, from:String, to:String):Void {
+		var edges = graph.get(from);
+		if (edges == null) {
+			edges = new Map<String, Int>();
+			graph.set(from, edges);
+		}
+		var count = edges.exists(to) ? edges.get(to) : 0;
+		edges.set(to, count + 1);
+	}
+
+	static function canReachType(
+		start:String,
+		target:String,
+		graph:Map<String, Map<String, Int>>,
+		visited:Map<String, Bool>
+	):Bool {
+		if (start == target) return true;
+		if (visited.exists(start)) return false;
+		visited.set(start, true);
+		var neighbors = graph.get(start);
+		if (neighbors != null) {
+			for (n in neighbors.keys()) {
+				if (neighbors.get(n) > 0 && canReachType(n, target, graph, visited)) return true;
+			}
+		}
+		return false;
+	}
+
+	static function removeEdge(graph:Map<String, Map<String, Int>>, from:String, to:String):Void {
+		var edges = graph.get(from);
+		if (edges == null) return;
+		var count = edges.exists(to) ? edges.get(to) : 0;
+		if (count <= 1) {
+			edges.remove(to);
+		} else {
+			edges.set(to, count - 1);
+		}
+	}
+
+	static function computeRecursiveBoxedFields(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Void {
+		var structs:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var enums:Array<TEnumDecl<RustTyExt>> = [];
+		var collectDecls:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>->Void = null;
+		collectDecls = function(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+			switch (d) {
+				case DClass(sdecl): structs.push(sdecl);
+				case DEnum(edecl): enums.push(edecl);
+				case DExt(RDAttr(_, inner)): collectDecls(inner);
+				case _:
+			}
+		};
+		for (f in files) {
+			for (d in f.decls) collectDecls(d);
+		}
+		// Build initial value-layout type reference graph with edge multiplicities
+		var graph = new Map<String, Map<String, Int>>();
+		for (s in structs) {
+			for (fld in s.fields) {
+				if (!isAlreadyBoxedType(fld.ty)) {
+					var fRefs:Array<String> = [];
+					collectDirectTypeRefs(fld.ty, fRefs);
+					for (r in fRefs) addEdge(graph, s.name, r);
+				}
+			}
+		}
+		for (e in enums) {
+			for (v in e.variants) {
+				for (fld in v.fields) {
+					if (!isAlreadyBoxedType(fld.ty)) {
+						var fRefs:Array<String> = [];
+						collectDirectTypeRefs(fld.ty, fRefs);
+						for (r in fRefs) addEdge(graph, e.name, r);
+					}
+				}
+			}
+		}
+		// Detect cycles on struct fields (direct, indirect, mutual, struct<->enum)
+		for (s in structs) {
+			for (fld in s.fields) {
+				if (isAlreadyBoxedType(fld.ty)) continue;
+				var fRefs:Array<String> = [];
+				collectDirectTypeRefs(fld.ty, fRefs);
+				var needsBox = false;
+				for (r in fRefs) {
+					if (canReachType(r, s.name, graph, new Map<String, Bool>())) {
+						needsBox = true;
+						break;
+					}
+				}
+				if (needsBox) {
+					var key = s.name + "." + fld.name;
+					if (RustPrinterExpr.boxedSelfFields.indexOf(key) < 0) {
+						RustPrinterExpr.boxedSelfFields.push(key);
+					}
+					var isOpt = switch (fld.ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					RustPrinterExpr.boxedFieldNullable.set(key, isOpt);
+					for (r in fRefs) removeEdge(graph, s.name, r);
+				}
+			}
+		}
+		// Detect cycles on enum variant fields (direct, indirect, mutual, enum<->struct)
+		for (e in enums) {
+			for (v in e.variants) {
+				for (fld in v.fields) {
+					if (isAlreadyBoxedType(fld.ty)) continue;
+					var fRefs:Array<String> = [];
+					collectDirectTypeRefs(fld.ty, fRefs);
+					var needsBox = false;
+					for (r in fRefs) {
+						if (canReachType(r, e.name, graph, new Map<String, Bool>())) {
+							needsBox = true;
+							break;
+						}
+					}
+					if (needsBox) {
+						var boxKey = e.name + "::" + v.name;
+						var bm = RustPrinterExpr.enumBoxedFields.exists(boxKey)
+							? RustPrinterExpr.enumBoxedFields.get(boxKey)
+							: new Map<String, Bool>();
+						bm.set(fld.name, true);
+						bm.set(RustImports.escapeFieldName(fld.name), true);
+						RustPrinterExpr.enumBoxedFields.set(boxKey, bm);
+						var nm = RustPrinterExpr.enumBoxedFieldNullable.exists(boxKey)
+							? RustPrinterExpr.enumBoxedFieldNullable.get(boxKey)
+							: new Map<String, Bool>();
+						var isOpt = switch (fld.ty) {
+							case TTyNullable(_): true;
+							case _: false;
+						};
+						nm.set(fld.name, isOpt);
+						nm.set(RustImports.escapeFieldName(fld.name), isOpt);
+						RustPrinterExpr.enumBoxedFieldNullable.set(boxKey, nm);
+						for (r in fRefs) removeEdge(graph, e.name, r);
+					}
+				}
+			}
+		}
+	}
+
 	public static function computePartialEqTypes(
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
 		RustPrinterExpr.structFieldTypes = new Map();
 		RustPrinterExpr.enumBoxedFields = new Map();
+		RustPrinterExpr.enumBoxedFieldNullable = new Map();
+		RustPrinterExpr.boxedSelfFields = [];
+		RustPrinterExpr.boxedFieldNullable = new Map();
 		var eqSet = new Map<String, Bool>();
 		var candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (f in files) {
@@ -101,6 +292,7 @@ class RustPrinterDecl {
 				collectFallbackStructDecl(d, eqSet, candidates);
 			}
 		}
+		computeRecursiveBoxedFields(files);
 		var changed = true;
 		while (changed) {
 			changed = false;
@@ -128,7 +320,9 @@ class RustPrinterDecl {
 			case DClass(sdecl):
 				for (f in sdecl.fields) {
 					switch (f.ty) {
-						case TTyNullable(TTyNamed(_, fName, [])) if (fName == sdecl.name):
+						case TTyNullable(TTyNamed(_, fName, _)) if (fName == sdecl.name):
+							RustPrinterExpr.boxedSelfFields.push(sdecl.name + "." + f.name);
+						case TTyNamed(_, fName, _) if (fName == sdecl.name):
 							RustPrinterExpr.boxedSelfFields.push(sdecl.name + "." + f.name);
 						case _:
 					}
@@ -145,11 +339,7 @@ class RustPrinterDecl {
 			computePartialEqTypes([file]);
 			partialEqTypesInitialized = false;
 		}
-		RustPrinterExpr.boxedSelfFields = [];
 		RustPrinterExpr.currentStructName = "";
-		for (d in file.decls) {
-			collectBoxedSelfFields(d);
-		}
 		var w = new SourceWriter("    ");
 		for (comment in file.headerComments) {
 			w.writeln("// " + comment);
@@ -470,6 +660,7 @@ class RustPrinterDecl {
 	static function printStructDecl(w:SourceWriter, sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		var visStr = StringTools.endsWith(sdecl.name, "_Impl_") ? "pub " : printVisibility(sdecl.visibility);
 		var tpStr = RustPrinterType.printTypeParams(sdecl.typeParams);
+		var hasBorrowLock = false;
 		if (sdecl.fields.length == 0) {
 			emptyStructs.set(sdecl.name, true);
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {}");
@@ -477,11 +668,27 @@ class RustPrinterDecl {
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {");
 			w.indent();
 			for (f in sdecl.fields) {
-				var fTyStr = switch (f.ty) {
-					case TTyNullable(TTyNamed(_, fName, [])) if (fName == sdecl.name):
-						"Option<Box<" + fName + ">>";
-					case _:
-						RustPrinterType.printType(f.ty);
+				if (f.name == "borrow_lock") {
+					hasBorrowLock = true;
+				}
+				var bKey = sdecl.name + "." + f.name;
+				var isCycleBoxed = RustPrinterExpr.boxedSelfFields.indexOf(bKey) >= 0;
+				var fTyStr = if (isCycleBoxed && !isAlreadyBoxedType(f.ty)) {
+					switch (f.ty) {
+						case TTyNullable(inner):
+							"Option<Box<" + RustPrinterType.printType(inner) + ">>";
+						case _:
+							"Box<" + RustPrinterType.printType(f.ty) + ">";
+					}
+				} else {
+					switch (f.ty) {
+						case TTyNullable(inner = TTyNamed(_, fName, _)) if (fName == sdecl.name):
+							"Option<Box<" + RustPrinterType.printType(inner) + ">>";
+						case TTyNamed(_, fName, _) if (fName == sdecl.name):
+							"Box<" + RustPrinterType.printType(f.ty) + ">";
+						case _:
+							RustPrinterType.printType(f.ty);
+					}
 				};
 				w.writeln(printVisibility(f.visibility) + RustImports.escapeFieldName(f.name) + ": " + fTyStr + ",");
 			}
@@ -498,11 +705,72 @@ class RustPrinterDecl {
 		for (m in sdecl.methods) {
 			methods.push(m);
 		}
-		if (methods.length > 0 || sdecl.statics.length > 0) {
+		if (methods.length > 0 || sdecl.statics.length > 0 || hasBorrowLock) {
 			w.newline();
 			var prevStruct = RustPrinterExpr.currentStructName;
 			RustPrinterExpr.currentStructName = sdecl.name;
 			printImplBlock(w, sdecl.name, sdecl.typeParams, methods, sdecl.statics);
+			if (hasBorrowLock) {
+				var tpDecl = RustPrinterType.printTypeParams(sdecl.typeParams);
+				var tpArgs = formatTypeParamNames(sdecl.typeParams);
+				w.newline();
+				w.writeln("impl" + tpDecl + " " + sdecl.name + tpArgs + " {");
+				w.indent();
+				w.writeln("pub fn try_read_lock(&self) -> Result<crate::boring_rt::BorrowReadGuard<'_>, &'static str> {");
+				w.indent();
+				w.writeln("self.borrow_lock.try_read()");
+				w.dedent();
+				w.writeln("}");
+				w.writeln("pub fn try_write_lock(&self) -> Result<crate::boring_rt::BorrowWriteGuard<'_>, &'static str> {");
+				w.indent();
+				w.writeln("self.borrow_lock.try_write()");
+				w.dedent();
+				w.writeln("}");
+				for (f in sdecl.fields) {
+					if (f.name == "borrow_lock") continue;
+					var escF = RustImports.escapeFieldName(f.name);
+					var bKey = sdecl.name + "." + f.name;
+					var isSelfRec = switch (f.ty) {
+						case TTyNullable(TTyNamed(_, fName, _)) if (fName == sdecl.name): true;
+						case TTyNamed(_, fName, _) if (fName == sdecl.name): true;
+						case _: false;
+					};
+					var isBoxedField = (RustPrinterExpr.boxedSelfFields.indexOf(bKey) >= 0 || isSelfRec) && !isAlreadyBoxedType(f.ty);
+					var isNullableBox = isBoxedField && switch (f.ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
+					var fTyStr = RustPrinterType.printType(f.ty);
+					var rawName = f.name;
+					w.writeln("pub fn try_get_" + rawName + "(&self) -> Result<" + fTyStr + ", &'static str> {");
+					w.indent();
+					w.writeln("let _guard = self.borrow_lock.try_read()?;");
+					if (isNullableBox) {
+						w.writeln("Ok(self." + escF + ".as_deref().cloned())");
+					} else if (isBoxedField) {
+						w.writeln("Ok((*self." + escF + ").clone())");
+					} else {
+						w.writeln("Ok(self." + escF + ".clone())");
+					}
+					w.dedent();
+					w.writeln("}");
+					w.writeln("pub fn try_set_" + rawName + "(&mut self, value: " + fTyStr + ") -> Result<(), &'static str> {");
+					w.indent();
+					w.writeln("let _guard = self.borrow_lock.try_write()?;");
+					if (isNullableBox) {
+						w.writeln("self." + escF + " = value.map(Box::new);");
+					} else if (isBoxedField) {
+						w.writeln("self." + escF + " = Box::new(value);");
+					} else {
+						w.writeln("self." + escF + " = value;");
+					}
+					w.writeln("Ok(())");
+					w.dedent();
+					w.writeln("}");
+				}
+				w.dedent();
+				w.writeln("}");
+			}
 			RustPrinterExpr.currentStructName = prevStruct;
 		}
 		var hasToString = false;
@@ -594,9 +862,23 @@ class RustPrinterDecl {
 			if (v.fields.length == 0) {
 				w.writeln(v.name + ",");
 			} else {
+				var boxKey = edecl.name + "::" + v.name;
+				var bm = RustPrinterExpr.enumBoxedFields.exists(boxKey) ? RustPrinterExpr.enumBoxedFields.get(boxKey) : null;
 				var parts:Array<String> = [];
 				for (f in v.fields) {
-					parts.push(RustImports.escapeFieldName(f.name) + ": " + RustPrinterType.printType(f.ty));
+					var escName = RustImports.escapeFieldName(f.name);
+					var isBoxed = bm != null && (bm.exists(f.name) || bm.exists(escName));
+					var fTyStr = if (isBoxed && !isAlreadyBoxedType(f.ty)) {
+						switch (f.ty) {
+							case TTyNullable(inner):
+								"Option<Box<" + RustPrinterType.printType(inner) + ">>";
+							case _:
+								"Box<" + RustPrinterType.printType(f.ty) + ">";
+						}
+					} else {
+						RustPrinterType.printType(f.ty);
+					};
+					parts.push(escName + ": " + fTyStr);
 				}
 				w.writeln(v.name + " { " + parts.join(", ") + " },");
 			}

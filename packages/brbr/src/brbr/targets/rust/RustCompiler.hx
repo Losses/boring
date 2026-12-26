@@ -288,8 +288,17 @@ class RustCompiler {
 			"#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, unused_parens)]",
 			""
 		];
-		if (emittedRuntimeMods.length > 0) {
-			libLines.push("pub mod runtime;");
+		var hasBeepModule = false;
+		for (m in sortedMods) {
+			if (RustAstPipeline.isBeepModule(m, view.program)) {
+				hasBeepModule = true;
+				break;
+			}
+		}
+		if (emittedRuntimeMods.length > 0 || hasBeepModule) {
+			if (emittedRuntimeMods.length > 0) {
+				libLines.push("pub mod runtime;");
+			}
 			libLines.push("#[cfg(feature = \"f32\")]");
 			libLines.push("pub type TiqianFloat = f32;");
 			libLines.push("#[cfg(not(feature = \"f32\"))]");
@@ -336,6 +345,39 @@ class RustCompiler {
 			libLines.push("        pub fn expect_err_msg<T, E>(res: Result<T, E>, msg: String) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"{}\", msg) } }");
 			libLines.push("        pub fn fail(msg: String) { panic!(\"{}\", msg); }");
 			libLines.push("    }");
+			libLines.push("    pub struct Utf16Cursor<'a> { s: &'a str, byte_pos: usize, utf16_pos: usize, pending_low: Option<u16> }");
+			libLines.push("    impl<'a> Utf16Cursor<'a> {");
+			libLines.push("        pub fn new(s: &'a str) -> Self { Self { s, byte_pos: 0, utf16_pos: 0, pending_low: None } }");
+			libLines.push("        pub fn utf16_offset(&self) -> usize { self.utf16_pos }");
+			libLines.push("        pub fn next_unit(&mut self) -> Option<u16> { if let Some(low) = self.pending_low.take() { self.utf16_pos += 1; return Some(low); } let ch = self.s[self.byte_pos..].chars().next()?; self.byte_pos += ch.len_utf8(); let mut buf = [0u16; 2]; let enc = ch.encode_utf16(&mut buf); if enc.len() == 2 { self.pending_low = Some(enc[1]); } self.utf16_pos += 1; Some(enc[0]) }");
+			libLines.push("        pub fn code_unit_at(s: &'a str, target: usize) -> Option<u16> { let mut c = Self::new(s); let mut i = 0usize; while let Some(u) = c.next_unit() { if i == target { return Some(u); } i += 1; } None }");
+			libLines.push("        pub fn utf16_len(s: &'a str) -> usize { s.encode_utf16().count() }");
+			libLines.push("    }");
+			libLines.push("    #[derive(Clone, Debug, PartialEq)]");
+			libLines.push("    pub struct CowValue<T: Clone>(pub std::sync::Arc<T>);");
+			libLines.push("    impl<T: Clone> CowValue<T> {");
+			libLines.push("        pub fn new(value: T) -> Self { Self(std::sync::Arc::new(value)) }");
+			libLines.push("        pub fn get(&self) -> &T { &self.0 }");
+			libLines.push("        pub fn make_mut(&mut self) -> &mut T { std::sync::Arc::make_mut(&mut self.0) }");
+			libLines.push("        pub fn write_mut(&mut self, value: T) { *std::sync::Arc::make_mut(&mut self.0) = value; }");
+			libLines.push("        pub fn strong_count(&self) -> usize { std::sync::Arc::strong_count(&self.0) }");
+			libLines.push("    }");
+			libLines.push("    pub struct BorrowLock { read_depth: std::cell::Cell<usize>, writing: std::cell::Cell<bool> }");
+			libLines.push("    impl Default for BorrowLock { fn default() -> Self { Self::new() } }");
+			libLines.push("    impl Clone for BorrowLock { fn clone(&self) -> Self { Self::new() } }");
+			libLines.push("    impl std::fmt::Debug for BorrowLock { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct(\"BorrowLock\").field(\"read_depth\", &self.read_depth.get()).field(\"writing\", &self.writing.get()).finish() } }");
+			libLines.push("    impl PartialEq for BorrowLock { fn eq(&self, other: &Self) -> bool { self.read_depth.get() == other.read_depth.get() && self.writing.get() == other.writing.get() } }");
+			libLines.push("    impl BorrowLock {");
+			libLines.push("        pub fn new() -> Self { Self { read_depth: std::cell::Cell::new(0), writing: std::cell::Cell::new(false) } }");
+			libLines.push("        pub fn read_depth(&self) -> usize { self.read_depth.get() }");
+			libLines.push("        pub fn is_writing(&self) -> bool { self.writing.get() }");
+			libLines.push("        pub fn try_read(&self) -> Result<BorrowReadGuard<'_>, &'static str> { if self.writing.get() { return Err(\"borrow_conflict_write_active\"); } self.read_depth.set(self.read_depth.get().saturating_add(1)); Ok(BorrowReadGuard { lock: self }) }");
+			libLines.push("        pub fn try_write(&self) -> Result<BorrowWriteGuard<'_>, &'static str> { if self.writing.get() || self.read_depth.get() > 0 { return Err(\"borrow_conflict_active\"); } self.writing.set(true); Ok(BorrowWriteGuard { lock: self }) }");
+			libLines.push("    }");
+			libLines.push("    pub struct BorrowReadGuard<'a> { lock: &'a BorrowLock }");
+			libLines.push("    impl<'a> Drop for BorrowReadGuard<'a> { fn drop(&mut self) { self.lock.read_depth.set(self.lock.read_depth.get().saturating_sub(1)); } }");
+			libLines.push("    pub struct BorrowWriteGuard<'a> { lock: &'a BorrowLock }");
+			libLines.push("    impl<'a> Drop for BorrowWriteGuard<'a> { fn drop(&mut self) { self.lock.writing.set(false); } }");
 			libLines.push("    pub struct Int64;");
 			libLines.push("    impl Int64 {");
 			libLines.push("        pub fn get_low(v: i64) -> i32 { v as i32 }");
