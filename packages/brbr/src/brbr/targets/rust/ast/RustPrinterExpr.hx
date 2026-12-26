@@ -873,10 +873,21 @@ class RustPrinterExpr {
 							}
 						}
 					case TCTClosure(callee):
+						var closureArgStrs = [
+							for (i in 0...args.length) {
+								var s = argStrs[i];
+								switch (args[i].kind) {
+									case EExt(REClone({kind: EIdent(id)})) if (StringTools.startsWith(id, "__arg") && !borrowedImmutParams.exists(id) && !borrowedStrParams.exists(id)):
+										id;
+									case _: s;
+								}
+							}
+						];
+						var closureJoined = closureArgStrs.join(", ");
 						var cStr = printExpr(callee, PSCallee, POPostfix, null);
 						switch (callee.kind) {
-							case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + joined + ")";
-							case _: cStr + "(" + joined + ")";
+							case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + closureJoined + ")";
+							case _: cStr + "(" + closureJoined + ")";
 						}
 					case TCTNew(typeName, typeArgs):
 						var qualNew = switch (typeName) {
@@ -970,10 +981,12 @@ class RustPrinterExpr {
 				if (op == TBEq || op == TBNotEq) {
 					var leftIsStr = left.ty != null && switch (left.ty) {
 						case TTyScalar(TSString): true;
+						case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
 						case _: false;
 					};
 					var rightIsStr = right.ty != null && switch (right.ty) {
 						case TTyScalar(TSString): true;
+						case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
 						case _: false;
 					};
 					if (leftIsStr && rightIsStr) {
@@ -1342,6 +1355,7 @@ class RustPrinterExpr {
 				if (borrowOptSubj != null) {
 					var bSubjStr = switch (borrowOptSubj.kind) {
 						case EIdent(id) if (borrowedImmutParams.exists(id)): id;
+						case EExt(REDeref({kind: EIdent(id)})) if (borrowedImmutParams.exists(id)): id;
 						case _:
 							var prevLV = inLValue;
 							inLValue = true;

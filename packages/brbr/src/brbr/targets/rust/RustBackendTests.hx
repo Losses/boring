@@ -3181,5 +3181,20 @@ class RustBackendTests {
 			CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null)
 		), r37BoolTy, null));
 		assert(r52StrCmp == "src == \"abc\"", "R52 borrowed &str equality skips .as_str(): " + r52StrCmp);
+
+		// Round 53: borrowed &str == literal skips .to_string()/.as_str() and TCTClosure strips __argN clone.
+		var r53RefStrNamedTy = TTyExt(RTRef(false, null, TTyNamed("str", "str", [])));
+		var r53EdgeCmp = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(
+			TBEq,
+			CoreAst.mkExpr(EIdent("edge"), r53RefStrNamedTy, null),
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("End")), TTyScalar(TSString), null), "to_string"), []), TTyScalar(TSString), null)
+		), r37BoolTy, null));
+		assert(r53EdgeCmp == "edge == \"End\"", "R53 &str local equality skips .to_string(): " + r53EdgeCmp);
+
+		var r53ClosureCall = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+			TCTClosure(CoreAst.mkExpr(EIdent("__fn_guard"), r15DynFnTy, null)),
+			[CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("__arg0"), TTyScalar(TSString), null))), TTyScalar(TSString), null)]
+		), r38I32Ty, null));
+		assert(r53ClosureCall == "__fn_guard(__arg0)", "R53 TCTClosure strips .clone() on __arg0: " + r53ClosureCall);
 	}
 }
