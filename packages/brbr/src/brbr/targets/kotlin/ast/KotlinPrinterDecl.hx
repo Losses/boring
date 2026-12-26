@@ -751,7 +751,7 @@ class KotlinPrinterDecl {
 			case EArrayLit(es): es;
 			case _: null;
 		};
-		if (elems == null || elems.length <= LARGE_ARRAY_CHUNK_SIZE) {
+		if (elems == null || elems.length == 0) {
 			return false;
 		}
 		var elemTy:Null<String> = switch (field.init.ty) {
@@ -797,7 +797,7 @@ class KotlinPrinterDecl {
 			case EArrayLit(es): es;
 			case _: null;
 		};
-		if (elems == null || elems.length <= LARGE_ARRAY_CHUNK_SIZE) {
+		if (elems == null || elems.length == 0) {
 			return false;
 		}
 		var elemInfo:Null<{elemTy:String, isReadOnly:Bool}> = switch (field.init.ty) {
@@ -834,6 +834,17 @@ class KotlinPrinterDecl {
 		}
 
 		var useRawIntArray = elemTy == "Int" && field.mutability != TMVar && rawIntArrayFields != null && rawIntArrayFields.exists(field.name);
+		if (elems.length <= LARGE_ARRAY_CHUNK_SIZE) {
+			if (!useRawIntArray) {
+				return false;
+			}
+			var rawField = "__raw_" + field.name;
+			var formatted = [for (el in elems) formatChunkArrayElem(el, elemTy)];
+			w.writeln("private val " + rawField + ": IntArray = intArrayOf(" + formatted.join(", ") + ")");
+			var lazyExpr = elemInfo.isReadOnly ? "java.util.Collections.unmodifiableList(" + rawField + ".toMutableList())" : rawField + ".toMutableList()";
+			w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " by lazy { " + lazyExpr + " }");
+			return true;
+		}
 		if (useRawIntArray) {
 			var rawField = "__raw_" + field.name;
 			var rawInitFn = "__init_raw_" + safeName;

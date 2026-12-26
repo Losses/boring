@@ -100,6 +100,7 @@ class KotlinBackendTests {
 		testWaveBKotlinFixes();
 		testLargeStaticChunking();
 		testRawIntArrayObjectLookupAndSingleKeyTables();
+		testSmallRawIntArrayAndBuilderCmpCache();
 		testArrayComprehensionAndFromCharCode();
 		testOptionalDefaultCtorArgsAndHexParseInt();
 		testResultSwitchSingleEval();
@@ -1849,6 +1850,64 @@ class KotlinBackendTests {
 			assert(contains(kt, "System.arraycopy(_chunk, 0, _out, 0, _chunk.size)"), "LookupData fills IntArray with System.arraycopy");
 			assert(contains(kt, "__raw_RANGES.size"), "LookupData rewrites .size reads to __raw_RANGES");
 			assert(contains(kt, "__raw_RANGES[idx]"), "LookupData rewrites index reads to __raw_RANGES");
+		}
+	}
+
+	static function testSmallRawIntArrayAndBuilderCmpCache():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var arrTy = TClass("Array", [intTy]);
+		var elems:Array<IrExpr> = [];
+		var i = 0;
+		while (i < 6) {
+			elems.push(mkExpr(EConst(ICInt(i * 10)), intTy));
+			i = i + 1;
+		}
+		var rangesField:IrField = {
+			name: "SMALL_RANGES",
+			kind: IFKVar(true, false),
+			ty: arrTy,
+			isStatic: true,
+			isPublic: true,
+			isExtern: false,
+			isOverride: false,
+			isInline: false,
+			isFinal: true,
+			meta: [],
+			init: mkExpr(EArrayDecl(elems), arrTy),
+			declOrder: 0,
+			span: sp
+		};
+		var idxParam = mkVar(1, "idx", intTy);
+		var ownerRef = mkExpr(ETypeExpr("pkg.raw.SmallData"), TClass("pkg.raw.SmallData", []));
+		var rangesRef = mkExpr(EField(ownerRef, "SMALL_RANGES", true), arrTy);
+		var lookupMethod = mkMethod("lookup", true, [idxParam], intTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EArray(rangesRef, mkExpr(ELocal(idxParam), intTy)), intTy)), TVoid)
+		]), TVoid));
+		var cls = mkSimpleClass("pkg.raw.SmallData", "SmallData", [], [rangesField, lookupMethod]);
+		var res = emitToSink([
+			{
+				name: "pkg.raw.SmallData",
+				filePath: "src/pkg/raw/SmallData.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "SmallData emits without errors");
+		var kt = res.sink.get("pkg/raw/SmallData.kt");
+		assert(kt != null, "emits pkg/raw/SmallData.kt");
+		if (kt != null) {
+			assert(contains(kt, "private val __raw_SMALL_RANGES: IntArray = intArrayOf("), "SmallData emits direct intArrayOf backing field");
+			assert(contains(kt, "by lazy { __raw_SMALL_RANGES.toMutableList() }"), "SmallData keeps lazy MutableList API compatibility");
+			assert(contains(kt, "__raw_SMALL_RANGES[idx]"), "SmallData rewrites index reads to __raw_SMALL_RANGES");
+		}
+		var st = res.sink.get("runtime/SortedTable.kt");
+		if (st != null) {
+			assert(contains(st, "private val stdIntCmp: Boolean = isStandardIntCompare(compare)"), "SortedTable builders cache stdIntCmp");
+			assert(contains(st, "private fun cmpKey(a: K, b: K): Int"), "SortedTable builders use cached cmpKey");
 		}
 	}
 
