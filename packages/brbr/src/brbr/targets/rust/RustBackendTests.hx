@@ -2987,5 +2987,18 @@ class RustBackendTests {
 			})]
 		});
 		assert(contains(r44EnumStr, "pub fn __enum_constructor_str(&self) -> &'static str") && contains(r44EnumStr, "f.write_str(self.__enum_constructor_str())"), "Enum Display::fmt uses zero-alloc __enum_constructor_str: " + r44EnumStr);
+
+		var r45PushSub = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44SubCall]), r37VoidTy, null));
+		assert(contains(r45PushSub, "str_substring_view") && !contains(r45PushSub, "str_substring("), "push_str lowers str_substring to str_substring_view: " + r45PushSub);
+
+		var r45PolicyRef = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r38StrTy, null), "policy"), r38StrTy, null);
+		var r45FmtClone = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REClone(r45PolicyRef)), r38StrTy, null)])), r38StrTy, null));
+		assert(r45FmtClone == "format!(\"{}\", self.policy)", "format! strips redundant clone on non-borrowed arg: " + r45FmtClone);
+
+		var r45ResIdent = CoreAst.mkExpr(EIdent("_boring_res_0"), r38StrTy, null);
+		var r45ResMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(CoreAst.mkExpr(EExt(REClone(r45ResIdent)), r38StrTy, null), [
+			{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)}
+		])), r38I32Ty, null));
+		assert(r45ResMatch == "match _boring_res_0 { _ => 0 }", "REMatchArm moves single-use _boring_res_ without clone: " + r45ResMatch);
 	}
 }

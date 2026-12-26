@@ -504,6 +504,8 @@ class RustPrinterExpr {
 								case EExt(RERef(_, _)): argStrs[0];
 								case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
 									printRootExpr(r);
+								case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_substring"):
+									printExprExt(REPathCall(["crate", "boring_rt", "str_substring_view"], innerArgs), a0.ty);
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
@@ -1182,6 +1184,8 @@ class RustPrinterExpr {
 						var fmtArgStr = switch (a.kind) {
 							case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
 								printRootExpr(r);
+							case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _): true; case _: false; })):
+								printLValueExpr(inner);
 							case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_substring"):
 								printExprExt(REPathCall(["crate", "boring_rt", "str_substring_view"], innerArgs), a.ty);
 							case _:
@@ -1226,12 +1230,12 @@ class RustPrinterExpr {
 						"(*" + id + ").clone()";
 					case EExt(REClone({kind: EIdent(id)})) if (borrowedImmutParams.exists(id)):
 						"(*" + id + ").clone()";
-					case EExt(REClone({kind: EIdent(id), ty: innerTy})) if (innerTy != null && switch (innerTy) {
+					case EExt(REClone({kind: EIdent(id), ty: innerTy})) if (StringTools.startsWith(id, "_boring_res_") || (innerTy != null && switch (innerTy) {
 						case TTyResult(okTy, errTy):
 							(switch (okTy) { case TTyParam(_): true; case _: false; })
 							|| (switch (errTy) { case TTyParam(_): true; case _: false; });
 						case _: false;
-					}):
+					})):
 						id;
 					case _:
 						printCondExpr(subject);
@@ -1534,7 +1538,7 @@ class RustPrinterExpr {
 				var isOwnedMatchSubj = switch (subject.kind) {
 					case ECall(_, _) | EBlockExpr(_, _) | ELit(_): true;
 					case EExt(REPathCall(_, _) | REStructLit(_, _, _) | REVecMacro(_) | REFormatMacro(_, _) | REStructEnumMatch(_, _) | REMatchArm(_, _) | REStaticMutexGet(_)): true;
-					case EIdent(id) if (StringTools.startsWith(id, "_boring_subj_") && !borrowedImmutParams.exists(id)):
+					case EIdent(id) if ((StringTools.startsWith(id, "_boring_subj_") || StringTools.startsWith(id, "_boring_res_")) && !borrowedImmutParams.exists(id)):
 						var usedInArms = false;
 						for (p in parts) {
 							if (p.indexOf(id) >= 0) {
