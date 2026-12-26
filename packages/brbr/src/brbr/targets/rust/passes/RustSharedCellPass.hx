@@ -721,7 +721,12 @@ class RustSharedCellPass {
 			case ECond(c, t, f):
 				CoreAst.mkExpr(ECond(rewriteExpr(c, cells), rewriteExpr(t, cells), rewriteExpr(f, cells)), ty, span);
 			case EBlockExpr(st, tail):
-				CoreAst.mkExpr(EBlockExpr(rewriteStmts(st, cells), tail != null ? rewriteExpr(tail, cells) : null), ty, span);
+				var rSt = rewriteStmts(st, cells);
+				var rTail = tail != null ? rewriteExpr(tail, cells) : null;
+				if (rTail != null) {
+					rTail = tryElideBlockTailMatchSubjClone(rSt, rTail);
+				}
+				CoreAst.mkExpr(EBlockExpr(rSt, rTail), ty, span);
 			case EArrayLit(elems):
 				var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (e in elems) ne.push(rewriteExpr(e, cells));
@@ -878,6 +883,7 @@ class RustSharedCellPass {
 		}
 		out = rewriteDeadVecLoopMoves(out);
 		out = rewriteDeadOptionCloneMatches(out);
+		out = elideSingleUseMatchSubjClones(out);
 		return out;
 	}
 
@@ -1596,13 +1602,188 @@ class RustSharedCellPass {
 	):Bool {
 		for (a in arms) {
 			switch (a.pattern) {
-				case PEnum("Option", "Some", [PBind(bn, false)]):
+				case PEnum(_, "Some", [PBind(bn, false)]):
 					if (!stmtsOnlyBorrowOrReadFields(a.body, bn)) return false;
-				case PEnum("Option", "None", []) | PWildcard:
+				case PEnum(_, "None", []) | PWildcard:
 				case _: return false;
 			}
 		}
 		return true;
+	}
+
+	// ---- Round 23: elide single-use match subject clones ----
+
+	static function elideSingleUseMatchSubjClones(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [for (s in stmts) s];
+		var i = 0;
+		while (i < out.length) {
+			switch (out[i]) {
+				case SLocal(tmp, _, TMLet, _, _):
+					var j = i + 1;
+					while (j < out.length) {
+						var rewritten = tryStripMatchSubjClone(out[j], tmp);
+						if (rewritten != null) {
+							var deadAfter = true;
+							var k = j + 1;
+							while (k < out.length) {
+								if (stmtMentionsIdent(out[k], tmp)) {
+									deadAfter = false;
+									break;
+								}
+								k = k + 1;
+							}
+							if (deadAfter) {
+								out[j] = rewritten;
+							}
+							break;
+						}
+						if (stmtMentionsIdent(out[j], tmp)) {
+							break;
+						}
+						j = j + 1;
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function tryStripMatchSubjClone(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		tmp:String
+	):Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (s) {
+			case SSwitch({kind: EExt(REClone(inner))}, arms, def, sp) if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				// Only if arms don't reference `tmp` outside shadowed pattern bindings.
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pattern, binds);
+					if (binds.indexOf(tmp) < 0 && stmtsMentionIdent(a.body, tmp)) return null;
+				}
+				if (def != null && stmtsMentionIdent(def, tmp)) return null;
+				SSwitch(inner, arms, def, sp);
+			case SExpr({kind: EExt(REMatchArm({kind: EExt(REClone(inner))}, arms)), ty: ety, span: esp}, sp) if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return null;
+				}
+				SExpr(CoreAst.mkExpr(EExt(REMatchArm(inner, arms)), ety, esp), sp);
+			case SIf(cond, [SAssign(lhs, null, {kind: EExt(REMatchArm({kind: EExt(REClone(inner))}, arms)), ty: ety, span: esp}, sp2)], eb, sp1)
+				if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				var isSomeCheck = switch (cond.kind) {
+					case ECall(TCTMethod({kind: EIdent(cn)}, "is_some"), []) if (cn == tmp): true;
+					case ECall(TCTStaticMethod("Std", "is_of_type"), [a0, _]):
+						var innerA0 = switch (a0.kind) {
+							case EExt(REClone(x)): x;
+							case _: a0;
+						};
+						switch (innerA0.kind) {
+							case EIdent(cn) if (cn == tmp): true;
+							case _: false;
+						};
+					case _: false;
+				};
+				if (!isSomeCheck) return null;
+				if (exprMentionsIdent(lhs, tmp)) return null;
+				if (eb != null && stmtsMentionIdent(eb, tmp)) return null;
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return null;
+				}
+				SIf(cond, [SAssign(lhs, null, CoreAst.mkExpr(EExt(REMatchArm(inner, arms)), ety, esp), sp2)], eb, sp1);
+			case SExpr({kind: EExt(REStructEnumMatch({kind: EExt(REClone(inner))}, arms)), ty: ety, span: esp}, sp) if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				for (a in arms) {
+					var binds:Array<String> = [for (f in a.fields) if (f.bind != null) f.bind];
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return null;
+				}
+				SExpr(CoreAst.mkExpr(EExt(REStructEnumMatch(inner, arms)), ety, esp), sp);
+			case SLocal(lhs, ty, m, {kind: EExt(REMatchArm({kind: EExt(REClone(inner))}, arms)), ty: ety, span: esp}, sp)
+				if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return null;
+				}
+				SLocal(lhs, ty, m, CoreAst.mkExpr(EExt(REMatchArm(inner, arms)), ety, esp), sp);
+			case SLocal(lhs, ty, m, {kind: EExt(REStructEnumMatch({kind: EExt(REClone(inner))}, arms)), ty: ety, span: esp}, sp)
+				if (switch (inner.kind) { case EIdent(n): n == tmp; case _: false; }):
+				for (a in arms) {
+					var binds:Array<String> = [for (f in a.fields) if (f.bind != null) f.bind];
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return null;
+				}
+				SLocal(lhs, ty, m, CoreAst.mkExpr(EExt(REStructEnumMatch(inner, arms)), ety, esp), sp);
+			case _: null;
+		};
+	}
+
+	static function tryElideBlockTailMatchSubjClone(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		tail:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		switch (tail.kind) {
+			case EExt(REStructEnumMatch({kind: EExt(REClone(inner))}, arms)):
+				var tmp = switch (inner.kind) {
+					case EIdent(n): n;
+					case _: return tail;
+				};
+				var declaredIdx = -1;
+				var i = stmts.length - 1;
+				while (i >= 0) {
+					switch (stmts[i]) {
+						case SLocal(n, _, TMLet, _, _) if (n == tmp):
+							declaredIdx = i;
+							break;
+						case _:
+					}
+					i = i - 1;
+				}
+				if (declaredIdx < 0) return tail;
+				var k = declaredIdx + 1;
+				while (k < stmts.length) {
+					if (stmtMentionsIdent(stmts[k], tmp)) return tail;
+					k = k + 1;
+				}
+				for (a in arms) {
+					var binds:Array<String> = [for (f in a.fields) if (f.bind != null) f.bind];
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return tail;
+				}
+				return CoreAst.mkExpr(EExt(REStructEnumMatch(inner, arms)), tail.ty, tail.span);
+			case EExt(REMatchArm({kind: EExt(REClone(inner))}, arms)):
+				var tmp = switch (inner.kind) {
+					case EIdent(n): n;
+					case _: return tail;
+				};
+				var declaredIdx = -1;
+				var i = stmts.length - 1;
+				while (i >= 0) {
+					switch (stmts[i]) {
+						case SLocal(n, _, TMLet, _, _) if (n == tmp):
+							declaredIdx = i;
+							break;
+						case _:
+					}
+					i = i - 1;
+				}
+				if (declaredIdx < 0) return tail;
+				var k = declaredIdx + 1;
+				while (k < stmts.length) {
+					if (stmtMentionsIdent(stmts[k], tmp)) return tail;
+					k = k + 1;
+				}
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(tmp) < 0 && exprMentionsIdent(a.value, tmp)) return tail;
+				}
+				return CoreAst.mkExpr(EExt(REMatchArm(inner, arms)), tail.ty, tail.span);
+			case _:
+				return tail;
+		}
 	}
 
 	static function stmtMentionsPlaceKey(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {

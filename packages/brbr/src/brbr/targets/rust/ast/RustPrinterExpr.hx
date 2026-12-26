@@ -1385,6 +1385,15 @@ class RustPrinterExpr {
 				var isOwnedMatchSubj = switch (subject.kind) {
 					case ECall(_, _) | EBlockExpr(_, _) | ELit(_): true;
 					case EExt(REPathCall(_, _) | REStructLit(_, _, _) | REVecMacro(_) | REFormatMacro(_, _) | REStructEnumMatch(_, _) | REMatchArm(_, _) | REStaticMutexGet(_)): true;
+					case EIdent(id) if (StringTools.startsWith(id, "_boring_subj_") && !borrowedImmutParams.exists(id)):
+						var usedInArms = false;
+						for (p in parts) {
+							if (p.indexOf(id) >= 0) {
+								usedInArms = true;
+								break;
+							}
+						}
+						!usedInArms;
 					case _: false;
 				};
 				var isGenericOwnedResult = subject.ty != null && switch (subject.ty) {
