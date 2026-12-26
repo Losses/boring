@@ -3688,5 +3688,21 @@ class RustBackendTests {
 		]);
 		assert(contains(r74bOut, "Vec::with_capacity(4);") && contains(r74bOut, "out.push(0);"), "R74B seed Vec preallocates capacity 4: " + r74bOut);
 
+		// R82A: SortedMapTableBuilder::reserve emitted when put is in both if/else branches
+		var r82Cond = CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), null);
+		var r82aOut = RustPrinterStmt.printBlockToString([
+			SLocal("b", r74BuilderTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("SortedMapTable", "builder"), []), r74BuilderTy, null), null),
+			SForRange("i", r74Zero, r74Len, false, [SIf(r82Cond, [r74Put], [r74Put], null)], null)
+		]);
+		assert(contains(r82aOut, "b.reserve((") && contains(r82aOut, ") as usize);"), "R82A SortedMapTableBuilder reserve for if/else put loop: " + r82aOut);
+
+		// R82B: filtered Vec::push loop reserves lazily on first match
+		var r82Push = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), r74KeysTy, null), "push"), [r74Zero]), TTyScalar(TSUnit), null), null);
+		var r82bOut = RustPrinterStmt.printBlockToString([
+			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
+			SForRange("i", r74Zero, r74Len, false, [SIf(r82Cond, [r82Push], null, null)], null)
+		]);
+		assert(contains(r82bOut, "let __brbr_len_i: i32 =") && contains(r82bOut, "if out.capacity() == 0 {") && contains(r82bOut, "out.reserve((__brbr_len_i - i) as usize);"), "R82B lazy reserve for filtered Vec push loop: " + r82bOut);
+
 	}
 }

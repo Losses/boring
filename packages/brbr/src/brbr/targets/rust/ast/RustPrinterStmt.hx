@@ -33,13 +33,17 @@ class RustPrinterStmt {
 							continue;
 						case _:
 					}
-				case SForRange(_, start, end, false, body, _span) if (isZeroIntLit(start)):
+				case SForRange(itemName, start, end, false, body, _span) if (isZeroIntLit(start)):
 					var builders = collectMutableSortedBuildersUsedInBody(stmts, i, end, body);
 					if (builders.length > 0) {
 						var endStr = RustPrinterExpr.printRootExpr(end);
 						for (b in builders) {
 							w.writeln(b + ".reserve((" + endStr + ") as usize);");
 						}
+					}
+					if (tryPrintLazyFilteredVecPushLoop(w, stmts, i, itemName, end, body)) {
+						i = i + 1;
+						continue;
 					}
 				case SLocal(optName, optTy, TMLet, optInit, _span) if (optInit != null && i + 1 < stmts.length):
 					var mapGet = extractSortedMapVecGet(optName, optTy, optInit, stmts[i + 1]);
@@ -2535,6 +2539,25 @@ class RustPrinterStmt {
 					if (exprDirectlyCallsPutOnIdent(e, name)) return true;
 				case SBlock(inner, _):
 					if (stmtsAlwaysCallPutOnIdent(inner, name)) return true;
+				case SBreak(_) | SContinue(_) | SReturn(_, _) | SThrow(_, _):
+					return false;
+				case SIf(_, thenBranch, elseBranch, _):
+					if (elseBranch != null
+						&& stmtsAlwaysCallPutOnIdent(thenBranch, name)
+						&& stmtsAlwaysCallPutOnIdent(elseBranch, name)) {
+						return true;
+					}
+				case SSwitch(_, arms, defaultArm, _):
+					if (defaultArm != null && stmtsAlwaysCallPutOnIdent(defaultArm, name)) {
+						var allPut = true;
+						for (a in arms) {
+							if (!stmtsAlwaysCallPutOnIdent(a.body, name)) {
+								allPut = false;
+								break;
+							}
+						}
+						if (allPut) return true;
+					}
 				case _:
 			}
 		}
@@ -2549,6 +2572,68 @@ class RustPrinterStmt {
 			case ECall(TCTMethod({kind: EIdent(id)}, "put"), _): id == name;
 			case _: false;
 		};
+	}
+
+	static function tryPrintLazyFilteredVecPushLoop(
+		w:SourceWriter,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		loopIdx:Int,
+		itemName:String,
+		endExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Bool {
+		if (loopIdx <= 0 || body.length != 1) return false;
+		var prevEmptyVec = switch (stmts[loopIdx - 1]) {
+			case SLocal(vName, vTy, TMVar, init, _) if (init != null && vecElementType(vTy) != null && isEmptyVecInitExpr(init)): vName;
+			case _: null;
+		};
+		if (prevEmptyVec == null) return false;
+		switch (body[0]) {
+			case SIf(cond, [SExpr(pushExpr, _)], null, _):
+				var pushArg:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (pushExpr.kind) {
+					case ECall(TCTMethod({kind: EIdent(id)}, "push"), [arg]) if (id == prevEmptyVec): arg;
+					case _: null;
+				};
+				if (pushArg == null) return false;
+				if (exprMayMentionIdent(endExpr, prevEmptyVec)
+					|| exprMayMentionIdent(cond, prevEmptyVec)
+					|| exprMayMentionIdent(pushArg, prevEmptyVec)) {
+					return false;
+				}
+				var endStr = RustPrinterExpr.printRootExpr(endExpr);
+				var lenName = "__brbr_len_" + itemName;
+				var condStr = RustPrinterExpr.printCondExpr(cond);
+				var argStr = RustPrinterExpr.printRootExpr(pushArg);
+				w.writeln("let " + lenName + ": i32 = " + endStr + ";");
+				w.writeln("for " + itemName + " in 0.." + lenName + " {");
+				w.indent();
+				w.writeln("if " + condStr + " {");
+				w.indent();
+				w.writeln("if " + prevEmptyVec + ".capacity() == 0 {");
+				w.indent();
+				w.writeln(prevEmptyVec + ".reserve((" + lenName + " - " + itemName + ") as usize);");
+				w.dedent();
+				w.writeln("}");
+				w.writeln(prevEmptyVec + ".push(" + argStr + ");");
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+				return true;
+			case _:
+				return false;
+		}
+	}
+
+	static function isEmptyVecInitExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		switch (e.kind) {
+			case EArrayLit(items): if (items.length == 0) return true;
+			case EExt(REPathCall(segs, args)) if (args.length == 0 && segs.length >= 2 && segs[segs.length - 1] == "new" && StringTools.startsWith(segs[0], "Vec")): return true;
+			case ECall(TCTStaticMethod(cls, "new"), args) if (args.length == 0 && StringTools.startsWith(cls, "Vec")): return true;
+			case _:
+		}
+		var s = StringTools.trim(RustPrinterExpr.printRootExpr(e));
+		return s == "vec![]" || s == "Vec::new()" || (StringTools.startsWith(s, "Vec::<") && StringTools.endsWith(s, ">::new()"));
 	}
 
 	static function stmtsMayPushVec(
