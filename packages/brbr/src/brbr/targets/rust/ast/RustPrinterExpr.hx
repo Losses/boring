@@ -664,10 +664,10 @@ class RustPrinterExpr {
 							}
 							var isArc0 = a0.ty != null && switch (a0.ty) { case TTyArray(_, true): true; case _: false; };
 							var isArc1 = a1.ty != null && switch (a1.ty) { case TTyArray(_, true): true; case _: false; };
-							if (isArc1 && !isArc0 && StringTools.startsWith(s0, "vec![")) {
-								s0 = "std::sync::Arc::from(" + s0 + ")";
-							} else if (isArc0 && !isArc1 && StringTools.startsWith(s1, "vec![")) {
-								s1 = "std::sync::Arc::from(" + s1 + ")";
+							if (isArc1 && !isArc0 && StringTools.startsWith(s0, "vec![") && StringTools.endsWith(s0, "]")) {
+								s0 = "std::sync::Arc::from([" + s0.substr(5, s0.length - 6) + "])";
+							} else if (isArc0 && !isArc1 && StringTools.startsWith(s1, "vec![") && StringTools.endsWith(s1, "]")) {
+								s1 = "std::sync::Arc::from([" + s1.substr(5, s1.length - 6) + "])";
 							}
 							var isFloat0 = (a0.ty != null && switch (a0.ty) { case TTyFloat(_, _): true; case _: false; }) || StringTools.endsWith(s0, "f64");
 							var isFloat1 = (a1.ty != null && switch (a1.ty) { case TTyFloat(_, _): true; case _: false; }) || StringTools.endsWith(s1, "f64");
@@ -991,7 +991,11 @@ class RustPrinterExpr {
 			case ECast(inner, targetType, _castKind):
 				switch (targetType) {
 					case TTyArray(_, true):
-						return "std::sync::Arc::from(" + printRootExpr(inner) + ")";
+						var arcInnerStr = printRootExpr(inner);
+						if (StringTools.startsWith(arcInnerStr, "vec![") && StringTools.endsWith(arcInnerStr, "]")) {
+							return "std::sync::Arc::from([" + arcInnerStr.substr(5, arcInnerStr.length - 6) + "])";
+						}
+						return "std::sync::Arc::from(" + arcInnerStr + ")";
 					case _:
 				}
 				var isUsizeTarget = switch (targetType) {
@@ -1414,6 +1418,9 @@ class RustPrinterExpr {
 					} else {
 						parts.push(printRootExpr(a));
 					}
+				}
+				if (segments.length == 4 && segments[0] == "std" && segments[1] == "sync" && segments[2] == "Arc" && segments[3] == "from" && parts.length == 1 && StringTools.startsWith(parts[0], "vec![") && StringTools.endsWith(parts[0], "]")) {
+					parts[0] = "[" + parts[0].substr(5, parts[0].length - 6) + "]";
 				}
 				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && (segments[2] == "str_substring" || segments[2] == "str_substring_view") && parts.length == 2) {
 					parts.push("i32::MAX");

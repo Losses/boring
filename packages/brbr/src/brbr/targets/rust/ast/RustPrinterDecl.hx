@@ -866,8 +866,8 @@ class RustPrinterDecl {
 					case TTyArray(_, true): true;
 					case _: false;
 				};
-				if (isReadOnlyArr && StringTools.startsWith(initStr, "vec![")) {
-					initStr = "std::sync::Arc::from(" + initStr + ")";
+				if (isReadOnlyArr && StringTools.startsWith(initStr, "vec![") && StringTools.endsWith(initStr, "]")) {
+					initStr = "std::sync::Arc::from([" + initStr.substr(5, initStr.length - 6) + "])";
 				}
 				switch (mode) {
 					case RSMImmutableLazy:

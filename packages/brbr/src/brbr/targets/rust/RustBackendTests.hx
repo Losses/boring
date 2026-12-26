@@ -3046,5 +3046,25 @@ class RustBackendTests {
 		RustPrinterStmt.printStmt(r47W, SAssign(r44BufRef, TBAdd, r46CharAtCall, null));
 		var r47AddStr = StringTools.trim(r47W.finish());
 		assert(contains(r47AddStr, "buf.push_str(crate::boring_rt::str_char_at_view(") && !contains(r47AddStr, "str_char_at("), "String += str_char_at lowers to push_str view: " + r47AddStr);
+
+		var r48ArcExpr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECast(
+			CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyArray(r38I32Ty, false), null),
+			TTyArray(r38I32Ty, true),
+			null
+		), TTyArray(r38I32Ty, true), null));
+		assert(r48ArcExpr == "std::sync::Arc::from([1])", "ECast to Arc<[T]> emits Arc::from([...]) without vec!: " + r48ArcExpr);
+
+		var r48ArcEmpty = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECast(
+			CoreAst.mkExpr(EExt(REVecMacro([])), TTyArray(r38I32Ty, false), null),
+			TTyArray(r38I32Ty, true),
+			null
+		), TTyArray(r38I32Ty, true), null));
+		assert(r48ArcEmpty == "std::sync::Arc::from([])", "ECast empty vec to Arc<[T]> emits Arc::from([]): " + r48ArcEmpty);
+
+		var r48ArcPath = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REPathCall(
+			["std", "sync", "Arc", "from"],
+			[CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyArray(r38I32Ty, false), null)]
+		)), TTyArray(r38I32Ty, true), null));
+		assert(r48ArcPath == "std::sync::Arc::from([1])", "REPathCall Arc::from(vec![...]) emits Arc::from([...]): " + r48ArcPath);
 	}
 }
