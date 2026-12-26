@@ -4061,4 +4061,540 @@ class RustBorrowRewritePass {
 		};
 		return { kind: nk, ty: e.ty, span: e.span };
 	}
+
+	// ---- Closed-world trait method Vec<T> parameter borrowing ----
+
+	public static var lastTraitVecBorrowCount:Int = 0;
+
+	public static function rewriteTraitVecParams(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		lastTraitVecBorrowCount = 0;
+		var traitDefs:Map<String, TInterfaceDecl<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
+		var traitImpls:Map<String, Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>> = new Map();
+		var traitMethodNameCount:Map<String, Int> = new Map();
+		var nonTraitMethodCounts:Map<String, Int> = new Map();
+
+		for (f in prog.files) {
+			for (d in f.decls) {
+				tvCollectDecl(d, traitDefs, traitImpls, traitMethodNameCount, nonTraitMethodCounts);
+			}
+		}
+
+		// Map methodName -> {traitName, rewrittenParams (indices including self=0), origTys (index -> orig Vec<T>)}
+		var entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}> = new Map();
+
+		for (traitName => idecl in traitDefs) {
+			var implList = traitImpls.get(traitName);
+			if (implList == null || implList.length == 0) continue;
+			for (tm in idecl.methods) {
+				var tmCount = traitMethodNameCount.exists(tm.name) ? traitMethodNameCount.get(tm.name) : 0;
+				var ntCount = nonTraitMethodCounts.exists(tm.name) ? nonTraitMethodCounts.get(tm.name) : 0;
+				if (tmCount != 1 || ntCount > 0) continue;
+				if (tm.params.length == 0 || tm.params[0].name != "self") continue;
+
+				var matchedImpls:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var allHaveBody = true;
+				for (im in implList) {
+					if (im.name == tm.name && im.params.length == tm.params.length) {
+						if (im.body == null) {
+							allHaveBody = false;
+						} else {
+							matchedImpls.push(im);
+						}
+					}
+				}
+				if (!allHaveBody || matchedImpls.length == 0) continue;
+
+				var rewritten:Array<Int> = [];
+				var origTys:Map<Int, TType<RustTyExt>> = new Map();
+				var pi = 1;
+				while (pi < tm.params.length) {
+					var p = tm.params[pi];
+					var isNonCopyVec = switch (p.ty) {
+						case TTyArray(elemTy, _): isNonCopyCandidateType(elemTy);
+						case _: false;
+					};
+					if (isNonCopyVec && !p.isMutable && !p.isInout) {
+						var anyReadOnly = false;
+						var anyMutatesBinding = false;
+						for (im in matchedImpls) {
+							var ip = im.params[pi];
+							if (ip.isMutable || ip.isInout) {
+								anyMutatesBinding = true;
+							} else if (!isParamDisqualified(ip.name, im.body)) {
+								anyReadOnly = true;
+							}
+						}
+						if (anyReadOnly && !anyMutatesBinding) {
+							rewritten.push(pi);
+							origTys.set(pi, p.ty);
+						}
+					}
+					pi = pi + 1;
+				}
+				if (rewritten.length > 0) {
+					entries.set(tm.name, {
+						traitName: traitName,
+						paramOffset: 1,
+						rewrittenParams: rewritten,
+						origTys: origTys
+					});
+					lastTraitVecBorrowCount = lastTraitVecBorrowCount + rewritten.length;
+				}
+			}
+		}
+
+		if (lastTraitVecBorrowCount == 0) {
+			return prog;
+		}
+
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in prog.files) {
+			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (d in f.decls) {
+				outDecls.push(tvRewriteDecl(d, entries));
+			}
+			outFiles.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	static function tvCollectDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		traitDefs:Map<String, TInterfaceDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		traitImpls:Map<String, Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>>,
+		traitMethodNameCount:Map<String, Int>,
+		nonTraitMethodCounts:Map<String, Int>
+	):Void {
+		switch (decl) {
+			case DInterface(idecl):
+				traitDefs.set(idecl.name, idecl);
+				for (m in idecl.methods) {
+					traitMethodNameCount.set(m.name, (traitMethodNameCount.exists(m.name) ? traitMethodNameCount.get(m.name) : 0) + 1);
+				}
+			case DExt(RDTraitImpl(traitName, _, _, methods)):
+				var list = traitImpls.get(traitName);
+				if (list == null) {
+					list = [];
+					traitImpls.set(traitName, list);
+				}
+				for (m in methods) {
+					list.push(m);
+				}
+			case DClass(c):
+				for (m in c.methods) {
+					nonTraitMethodCounts.set(m.name, (nonTraitMethodCounts.exists(m.name) ? nonTraitMethodCounts.get(m.name) : 0) + 1);
+				}
+			case DExt(RDImplBlock(_, _, methods, _)):
+				for (m in methods) {
+					if (!m.isStatic) {
+						nonTraitMethodCounts.set(m.name, (nonTraitMethodCounts.exists(m.name) ? nonTraitMethodCounts.get(m.name) : 0) + 1);
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				tvCollectDecl(inner, traitDefs, traitImpls, traitMethodNameCount, nonTraitMethodCounts);
+			case _:
+		}
+	}
+
+	static function tvRewriteDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DInterface(idecl):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in idecl.methods) {
+					var entry = entries.get(m.name);
+					if (entry != null && entry.traitName == idecl.name) {
+						outMethods.push(tvRewriteTraitSig(m, entry.rewrittenParams));
+					} else {
+						outMethods.push(m);
+					}
+				}
+				DInterface({
+					fullName: idecl.fullName,
+					name: idecl.name,
+					visibility: idecl.visibility,
+					typeParams: idecl.typeParams,
+					superInterfaces: idecl.superInterfaces,
+					fields: idecl.fields,
+					methods: outMethods,
+					span: idecl.span
+				});
+			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) {
+					var entry = entries.get(m.name);
+					if (entry != null && entry.traitName == traitName) {
+						var nm = tvRewriteTraitImplMethod(m, entry.rewrittenParams, entry.origTys, entries);
+						outMethods.push(nm);
+					} else {
+						outMethods.push(tvRewriteFuncCalls(m, entries));
+					}
+				}
+				DExt(RDTraitImpl(traitName, typeName, typeParams, outMethods));
+			case DExt(RDImplBlock(typeName, typeParams, methods, consts)):
+				DExt(RDImplBlock(typeName, typeParams, [for (m in methods) tvRewriteFuncCalls(m, entries)], consts));
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, tvRewriteDecl(inner, entries)));
+			case DFunc(fn):
+				DFunc(tvRewriteFuncCalls(fn, entries));
+			case DClass(c):
+				DClass({
+					fullName: c.fullName,
+					name: c.name,
+					visibility: c.visibility,
+					isValueType: c.isValueType,
+					isDataClass: c.isDataClass,
+					isFinal: c.isFinal,
+					typeParams: c.typeParams,
+					superType: c.superType,
+					interfaces: c.interfaces,
+					ctor: c.ctor != null ? tvRewriteFuncCalls(c.ctor, entries) : null,
+					fields: c.fields,
+					methods: [for (m in c.methods) tvRewriteFuncCalls(m, entries)],
+					statics: c.statics,
+					staticMethods: [for (sm in c.staticMethods) tvRewriteFuncCalls(sm, entries)],
+					span: c.span
+				});
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var nc:Array<TTestCase<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (tc in cases) {
+					nc.push({
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: tvRewriteStmts(tc.body, entries, []),
+						span: tc.span
+					});
+				}
+				DTestSuite(name, [for (h in helpers) tvRewriteFuncCalls(h, entries)], [for (sh in staticHelpers) tvRewriteFuncCalls(sh, entries)], nc, span);
+			case _: decl;
+		};
+	}
+
+	static function tvRewriteTraitSig(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		rewrittenParams:Array<Int>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var outParams:Array<TParam<RustTyExt>> = [];
+		var i = 0;
+		while (i < fn.params.length) {
+			var p = fn.params[i];
+			if (containsInt(rewrittenParams, i)) {
+				outParams.push({
+					name: p.name,
+					label: p.label,
+					ty: TTyExt(RTRef(false, null, p.ty)),
+					isMutable: p.isMutable,
+					isOptional: p.isOptional,
+					isInout: p.isInout,
+					span: p.span,
+					defaultExpr: p.defaultExpr
+				});
+			} else {
+				outParams.push(p);
+			}
+			i = i + 1;
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: outParams,
+			retType: fn.retType,
+			body: fn.body,
+			span: fn.span
+		};
+	}
+
+	static function tvRewriteTraitImplMethod(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		rewrittenParams:Array<Int>,
+		origTys:Map<Int, TType<RustTyExt>>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var outParams:Array<TParam<RustTyExt>> = [];
+		var prelude:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var borrowedNames:Array<String> = [];
+		var i = 0;
+		while (i < fn.params.length) {
+			var p = fn.params[i];
+			if (containsInt(rewrittenParams, i)) {
+				var origTy = origTys.get(i);
+				outParams.push({
+					name: p.name,
+					label: p.label,
+					ty: TTyExt(RTRef(false, null, p.ty)),
+					isMutable: p.isMutable,
+					isOptional: p.isOptional,
+					isInout: p.isInout,
+					span: p.span,
+					defaultExpr: p.defaultExpr
+				});
+				if (fn.body != null && isParamDisqualified(p.name, fn.body)) {
+					var idExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EIdent(p.name), ty: TTyExt(RTRef(false, null, origTy)), span: fn.span};
+					var cloneExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EExt(REClone(idExpr)), ty: origTy, span: fn.span};
+					prelude.push(SLocal(p.name, origTy, TMLet, cloneExpr, fn.span));
+				} else {
+					borrowedNames.push(p.name);
+				}
+			} else {
+				outParams.push(p);
+			}
+			i = i + 1;
+		}
+		var newBody:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+		if (fn.body != null) {
+			var rewrittenBody = tvRewriteStmts(fn.body, entries, borrowedNames);
+			newBody = prelude.length > 0 ? prelude.concat(rewrittenBody) : rewrittenBody;
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: outParams,
+			retType: fn.retType,
+			body: newBody,
+			span: fn.span
+		};
+	}
+
+	static function tvRewriteFuncCalls(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null) return fn;
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: tvRewriteStmts(fn.body, entries, []),
+			span: fn.span
+		};
+	}
+
+	static function tvRewriteStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>,
+		borrowedNames:Array<String>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return [for (s in stmts) tvRewriteStmt(s, entries, borrowedNames)];
+	}
+
+	static function tvRewriteStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>,
+		borrowedNames:Array<String>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? tvRewriteExpr(init, entries, borrowedNames) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(tvRewriteExpr(t, entries, borrowedNames), op, tvRewriteExpr(v, entries, borrowedNames), sp);
+			case SExpr(e, sp):
+				SExpr(tvRewriteExpr(e, entries, borrowedNames), sp);
+			case SReturn(e, sp):
+				SReturn(e != null ? tvRewriteExpr(e, entries, borrowedNames) : null, sp);
+			case SThrow(e, sp):
+				SThrow(tvRewriteExpr(e, entries, borrowedNames), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(tvRewriteExpr(c, entries, borrowedNames), tvRewriteStmts(tb, entries, borrowedNames), eb != null ? tvRewriteStmts(eb, entries, borrowedNames) : null, sp);
+			case SWhile(c, body, sp):
+				SWhile(tvRewriteExpr(c, entries, borrowedNames), tvRewriteStmts(body, entries, borrowedNames), sp);
+			case SDoWhile(body, c, sp):
+				SDoWhile(tvRewriteStmts(body, entries, borrowedNames), tvRewriteExpr(c, entries, borrowedNames), sp);
+			case SForIter(n, it, body, sp):
+				SForIter(n, tvRewriteExpr(it, entries, borrowedNames), tvRewriteStmts(body, entries, borrowedNames), sp);
+			case SForRange(n, st, en, inc, body, sp):
+				SForRange(n, tvRewriteExpr(st, entries, borrowedNames), tvRewriteExpr(en, entries, borrowedNames), inc, tvRewriteStmts(body, entries, borrowedNames), sp);
+			case SSwitch(subj, cases, def, sp):
+				var oc:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (c in cases) {
+					oc.push({
+						pattern: c.pattern,
+						guard: c.guard != null ? tvRewriteExpr(c.guard, entries, borrowedNames) : null,
+						body: tvRewriteStmts(c.body, entries, borrowedNames)
+					});
+				}
+				SSwitch(tvRewriteExpr(subj, entries, borrowedNames), oc, def != null ? tvRewriteStmts(def, entries, borrowedNames) : null, sp);
+			case SBlock(body, sp):
+				SBlock(tvRewriteStmts(body, entries, borrowedNames), sp);
+			case SExt(RSLetElse(pat, init, eb)):
+				SExt(RSLetElse(pat, tvRewriteExpr(init, entries, borrowedNames), tvRewriteStmts(eb, entries, borrowedNames)));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				SExt(RSMatchArmBlock(pat, g != null ? tvRewriteExpr(g, entries, borrowedNames) : null, tvRewriteStmts(b, entries, borrowedNames)));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(tvRewriteExpr(t, entries, borrowedNames), tvRewriteExpr(v, entries, borrowedNames)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(tvRewriteStmts(b, entries, borrowedNames)));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(tvRewriteExpr(e, entries, borrowedNames)));
+			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+				SExt(RSTryCatchPanic(tvRewriteStmts(tb, entries, borrowedNames), en, ct, tvRewriteStmts(cb, entries, borrowedNames)));
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				var nc:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> = [];
+				for (c in catches) {
+					nc.push({errName: c.errName, catchType: c.catchType, body: tvRewriteStmts(c.body, entries, borrowedNames)});
+				}
+				SExt(RSTryCatchMultiPanic(tvRewriteStmts(tb, entries, borrowedNames), nc));
+			case STryCatch(tb, en, et, cb, fin, sp):
+				STryCatch(tvRewriteStmts(tb, entries, borrowedNames), en, et, tvRewriteStmts(cb, entries, borrowedNames), fin != null ? tvRewriteStmts(fin, entries, borrowedNames) : null, sp);
+			case _: s;
+		};
+	}
+
+	static function tvRewriteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Map<String, {
+			traitName:String,
+			paramOffset:Int,
+			rewrittenParams:Array<Int>,
+			origTys:Map<Int, TType<RustTyExt>>
+		}>,
+		borrowedNames:Array<String>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var nk:TExprKind<RustStmtExt, RustExprExt, RustTyExt> = switch (e.kind) {
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(r, m): TCTMethod(tvRewriteExpr(r, entries, borrowedNames), m);
+					case TCTClosure(c): TCTClosure(tvRewriteExpr(c, entries, borrowedNames));
+					case _: target;
+				};
+				var callEntry = switch (target) {
+					case TCTMethod(_, m): entries.get(m);
+					case _: null;
+				};
+				var outArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var i = 0;
+				while (i < args.length) {
+					var a = tvRewriteExpr(args[i], entries, borrowedNames);
+					if (callEntry != null && containsInt(callEntry.rewrittenParams, i + callEntry.paramOffset)) {
+						outArgs.push(switch (a.kind) {
+							case EExt(REClone(inner)):
+								switch (inner.kind) {
+									case EIdent(n) if (borrowedNames.indexOf(n) >= 0): inner;
+									case _: {kind: EExt(RERef(false, inner)), ty: TTyExt(RTRef(false, null, inner.ty)), span: a.span};
+								}
+							case EExt(RERef(false, _)): a;
+							case EIdent(n) if (borrowedNames.indexOf(n) >= 0): a;
+							case _: {kind: EExt(RERef(false, a)), ty: TTyExt(RTRef(false, null, a.ty)), span: a.span};
+						});
+					} else {
+						outArgs.push(a);
+					}
+					i = i + 1;
+				}
+				ECall(nt, outArgs);
+			case EExt(RERef(false, inner)):
+				switch (inner.kind) {
+					case EIdent(n) if (borrowedNames.indexOf(n) >= 0):
+						return inner;
+					case _:
+						EExt(RERef(false, tvRewriteExpr(inner, entries, borrowedNames)));
+				};
+			case EExt(RERef(m, inner)): EExt(RERef(m, tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(REDeref(inner)): EExt(REDeref(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(REClone(inner)): EExt(REClone(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(RETryOp(inner)): EExt(RETryOp(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(RERcRefCellNew(inner)): EExt(RERcRefCellNew(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(REBoxNew(inner)): EExt(REBoxNew(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(REVecWithCapacity(inner)): EExt(REVecWithCapacity(tvRewriteExpr(inner, entries, borrowedNames)));
+			case EExt(REBorrowCall(r, m)): EExt(REBorrowCall(tvRewriteExpr(r, entries, borrowedNames), m));
+			case EExt(REStaticMutexSet(n, v)): EExt(REStaticMutexSet(n, tvRewriteExpr(v, entries, borrowedNames)));
+			case EExt(REBlockUnit(st)): EExt(REBlockUnit(tvRewriteStmts(st, entries, borrowedNames)));
+			case EExt(REUnsafe(st)): EExt(REUnsafe(tvRewriteStmts(st, entries, borrowedNames)));
+			case EExt(REMoveClosure(ps, rt, st)): EExt(REMoveClosure(ps, rt, tvRewriteStmts(st, entries, borrowedNames)));
+			case EExt(REBorrowClosure(ps, rt, st)): EExt(REBorrowClosure(ps, rt, tvRewriteStmts(st, entries, borrowedNames)));
+			case EExt(REPathCall(segs, args)): EExt(REPathCall(segs, [for (a in args) tvRewriteExpr(a, entries, borrowedNames)]));
+			case EExt(REVecMacro(elems)): EExt(REVecMacro([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]));
+			case EExt(RESliceLit(elems)): EExt(RESliceLit([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]));
+			case EExt(REFormatMacro(fmt, args)): EExt(REFormatMacro(fmt, [for (a in args) tvRewriteExpr(a, entries, borrowedNames)]));
+			case EExt(REStructLit(sn, fields, spread)):
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: tvRewriteExpr(f.value, entries, borrowedNames)});
+				EExt(REStructLit(sn, nf, spread != null ? tvRewriteExpr(spread, entries, borrowedNames) : null));
+			case EExt(REMatchArm(subj, arms)):
+				var na:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (a in arms) na.push({pat: a.pat, guard: a.guard != null ? tvRewriteExpr(a.guard, entries, borrowedNames) : null, value: tvRewriteExpr(a.value, entries, borrowedNames)});
+				EExt(REMatchArm(tvRewriteExpr(subj, entries, borrowedNames), na));
+			case EExt(REIfExpr(c, t, f)):
+				EExt(REIfExpr(tvRewriteExpr(c, entries, borrowedNames), tvRewriteExpr(t, entries, borrowedNames), tvRewriteExpr(f, entries, borrowedNames)));
+			case EExt(REStructEnumMatch(subj, arms)):
+				var na:Array<brbr.targets.rust.ast.RustExt.RustStructEnumArm> = [];
+				for (a in arms) na.push({enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: tvRewriteExpr(a.value, entries, borrowedNames)});
+				EExt(REStructEnumMatch(tvRewriteExpr(subj, entries, borrowedNames), na));
+			case EBinary(op, l, r): EBinary(op, tvRewriteExpr(l, entries, borrowedNames), tvRewriteExpr(r, entries, borrowedNames));
+			case EUnary(op, o): EUnary(op, tvRewriteExpr(o, entries, borrowedNames));
+			case EField(o, f): EField(tvRewriteExpr(o, entries, borrowedNames), f);
+			case EIndex(a, idx): EIndex(tvRewriteExpr(a, entries, borrowedNames), tvRewriteExpr(idx, entries, borrowedNames));
+			case ECast(o, ty, k): ECast(tvRewriteExpr(o, entries, borrowedNames), ty, k);
+			case ECond(c, t, f): ECond(tvRewriteExpr(c, entries, borrowedNames), tvRewriteExpr(t, entries, borrowedNames), tvRewriteExpr(f, entries, borrowedNames));
+			case EBlockExpr(st, tail):
+				EBlockExpr(tvRewriteStmts(st, entries, borrowedNames), tail != null ? tvRewriteExpr(tail, entries, borrowedNames) : null);
+			case EArrayLit(elems): EArrayLit([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]);
+			case _: e.kind;
+		};
+		return {kind: nk, ty: e.ty, span: e.span};
+	}
 }

@@ -97,6 +97,7 @@ class RustAstPipeline {
 		p = RustAutoClonePass.run(p);
 		p = RustBorrowRewritePass.rewriteOptionRefParams(p);
 		p = RustBorrowRewritePass.rewriteLocalBorrows(p);
+		p = RustBorrowRewritePass.rewriteTraitVecParams(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
 		p = RustSharedCellPass.run(p);

@@ -876,6 +876,8 @@ class RustSharedCellPass {
 			out.push(stmts[i]);
 			i = i + 1;
 		}
+		out = rewriteDeadVecLoopMoves(out);
+		out = rewriteDeadOptionCloneMatches(out);
 		return out;
 	}
 
@@ -1264,6 +1266,343 @@ class RustSharedCellPass {
 		}
 		var letElseStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SExt(RSLetElse(letPat, mapGetExpr, elseBody));
 		return {letElseStmt: letElseStmt, retStmt: retStmt};
+	}
+
+	// ---- Fix A: single-use owned Vec<T> loop move via into_iter().enumerate() ----
+
+	static function rewriteDeadVecLoopMoves(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var ownedVecs:Map<String, Bool> = new Map();
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			switch (s) {
+				case SLocal(n, TTyArray(_, _), TMLet, _, _):
+					ownedVecs.set(n, true);
+				case SForRange(idxName, {kind: ELit(TLInt("0", _, _))}, endExpr, false, body, sp):
+					var vecName = unwrapVecLenCastI32(endExpr);
+					if (vecName != null && ownedVecs.exists(vecName)) {
+						var deadAfter = true;
+						var k = i + 1;
+						while (k < stmts.length) {
+							if (stmtMentionsIdent(stmts[k], vecName)) {
+								deadAfter = false;
+								break;
+							}
+							k = k + 1;
+						}
+						if (deadAfter) {
+							var rewrittenLoop = tryRewriteDeadVecLoop(idxName, vecName, body, sp);
+							if (rewrittenLoop != null) {
+								out.push(rewrittenLoop);
+								ownedVecs.remove(vecName);
+								i = i + 1;
+								continue;
+							}
+						}
+					}
+				case _:
+			}
+			out.push(s);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function unwrapVecLenCastI32(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case ECast({kind: ECall(TCTMethod({kind: EIdent(v)}, "len"), [])}, _, _): v;
+			case ECall(TCTMethod({kind: EIdent(v)}, "len"), []): v;
+			case _: null;
+		};
+	}
+
+	static function isIndexOfVecByIdx(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecName:String, idxName:String):Bool {
+		var inner = switch (e.kind) {
+			case EExt(RERef(false, x)): x;
+			case _: return false;
+		};
+		return switch (inner.kind) {
+			case EIndex({kind: EIdent(v)}, idxExpr) if (v == vecName):
+				switch (idxExpr.kind) {
+					case EIdent(ix): ix == idxName;
+					case ECast({kind: EIdent(ix)}, _, _): ix == idxName;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function isCloneDerefOfIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, refName:String):Bool {
+		return switch (e.kind) {
+			case EExt(REClone({kind: EExt(REDeref({kind: EIdent(r)}))})) if (r == refName): true;
+			case EExt(REClone({kind: EIdent(r)})) if (r == refName): true;
+			case _: false;
+		};
+	}
+
+	static function tryRewriteDeadVecLoop(
+		idxName:String,
+		vecName:String,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		sp:bir.IrAst.IrSpan
+	):Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (body.length < 2) return null;
+		// body[0]: let refName: &T = &vecName[idxName as usize];
+		var refName:String;
+		switch (body[0]) {
+			case SLocal(rn, _, TMLet, init, _) if (init != null && isIndexOfVecByIdx(init, vecName, idxName)):
+				refName = rn;
+			case _:
+				return null;
+		}
+		// Find `let mut shiftedName: T = (*refName).clone();`
+		var cloneIdx = -1;
+		var shiftedName:String = "";
+		var bi = 1;
+		while (bi < body.length) {
+			if (stmtMentionsIdent(body[bi], vecName)) return null;
+			if (cloneIdx < 0) {
+				switch (body[bi]) {
+					case SLocal(sn, _, TMVar, init, _) if (init != null && isCloneDerefOfIdent(init, refName)):
+						cloneIdx = bi;
+						shiftedName = sn;
+					case _:
+				}
+			}
+			bi = bi + 1;
+		}
+		if (cloneIdx < 0) return null;
+		// Ensure refName is only field-read / cloned and never mutated or moved.
+		var ri = 1;
+		while (ri < body.length) {
+			if (ri != cloneIdx && !stmtOnlyBorrowsOrReadsFields(body[ri], refName)) {
+				// Allow `c.field.clone()` inside expressions by checking no assignment to `c` itself.
+				if (stmtMutatesOrMovesIdent(body[ri], refName)) return null;
+			}
+			ri = ri + 1;
+		}
+		// Build new body: let idxName: i32 = __boring_idx as i32; + body without body[0] and body[cloneIdx], with refName -> shiftedName
+		var i32Ty:TType<RustTyExt> = TTyScalar(TSInt32);
+		var usizeTy:TType<RustTyExt> = TTyNamed("usize", "usize", []);
+		var idxLocal:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+			idxName,
+			i32Ty,
+			TMLet,
+			CoreAst.mkExpr(ECast(CoreAst.mkExpr(EIdent("__boring_idx"), usizeTy, sp), i32Ty, TCNumeric), i32Ty, sp),
+			sp
+		);
+		var newBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [idxLocal];
+		var wi = 1;
+		while (wi < body.length) {
+			if (wi != cloneIdx) {
+				newBody.push(replaceIdentInStmt(body[wi], refName, shiftedName));
+			}
+			wi = wi + 1;
+		}
+		var intoIterExpr = CoreAst.mkExpr(
+			ECall(TCTMethod(CoreAst.mkExpr(EIdent(vecName), TTyNamed("Vec", "Vec", []), sp), "into_iter"), []),
+			TTyNamed("IntoIter", "IntoIter", []),
+			sp
+		);
+		var enumExpr = CoreAst.mkExpr(
+			ECall(TCTMethod(intoIterExpr, "enumerate"), []),
+			TTyNamed("Enumerate", "Enumerate", []),
+			sp
+		);
+		return SForIter("(__boring_idx, mut " + shiftedName + ")", enumExpr, newBody, sp);
+	}
+
+	static function stmtMutatesOrMovesIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SAssign(t, _, v, _):
+				exprRootIdent(t) == name || (switch (v.kind) { case EIdent(n): n == name; case _: false; });
+			case SExt(RSMutAssign(t, v)):
+				exprRootIdent(t) == name || (switch (v.kind) { case EIdent(n): n == name; case _: false; });
+			case SLocal(_, _, _, init, _):
+				init != null && (switch (init.kind) { case EIdent(n): n == name; case _: false; });
+			case SIf(_, tb, eb, _):
+				for (x in tb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				if (eb != null) for (x in eb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SSwitch(_, arms, def, _):
+				for (a in arms) for (x in a.body) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				if (def != null) for (x in def) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	static function replaceIdentInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? replaceIdentInExpr(init, oldN, newN) : null, sp);
+			case SAssign(t, op, v, sp): SAssign(replaceIdentInExpr(t, oldN, newN), op, replaceIdentInExpr(v, oldN, newN), sp);
+			case SExpr(e, sp): SExpr(replaceIdentInExpr(e, oldN, newN), sp);
+			case SReturn(e, sp): SReturn(e != null ? replaceIdentInExpr(e, oldN, newN) : null, sp);
+			case SIf(c, tb, eb, sp):
+				SIf(replaceIdentInExpr(c, oldN, newN), [for (x in tb) replaceIdentInStmt(x, oldN, newN)], eb != null ? [for (x in eb) replaceIdentInStmt(x, oldN, newN)] : null, sp);
+			case SWhile(c, b, sp): SWhile(replaceIdentInExpr(c, oldN, newN), [for (x in b) replaceIdentInStmt(x, oldN, newN)], sp);
+			case SForRange(it, st, en, inc, b, sp): SForRange(it, replaceIdentInExpr(st, oldN, newN), replaceIdentInExpr(en, oldN, newN), inc, [for (x in b) replaceIdentInStmt(x, oldN, newN)], sp);
+			case SForIter(it, iter, b, sp): SForIter(it, replaceIdentInExpr(iter, oldN, newN), [for (x in b) replaceIdentInStmt(x, oldN, newN)], sp);
+			case SBlock(b, sp): SBlock([for (x in b) replaceIdentInStmt(x, oldN, newN)], sp);
+			case SSwitch(subj, arms, def, sp):
+				var na:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in arms) na.push({pattern: a.pattern, guard: a.guard != null ? replaceIdentInExpr(a.guard, oldN, newN) : null, body: [for (x in a.body) replaceIdentInStmt(x, oldN, newN)]});
+				SSwitch(replaceIdentInExpr(subj, oldN, newN), na, def != null ? [for (x in def) replaceIdentInStmt(x, oldN, newN)] : null, sp);
+			case SExt(RSMutAssign(t, v)): SExt(RSMutAssign(replaceIdentInExpr(t, oldN, newN), replaceIdentInExpr(v, oldN, newN)));
+			case SExt(RSLoop(b)): SExt(RSLoop([for (x in b) replaceIdentInStmt(x, oldN, newN)]));
+			case SExt(RSExprTail(e)): SExt(RSExprTail(replaceIdentInExpr(e, oldN, newN)));
+			case SExt(RSLetElse(p, init, eb)): SExt(RSLetElse(p, replaceIdentInExpr(init, oldN, newN), [for (x in eb) replaceIdentInStmt(x, oldN, newN)]));
+			case SExt(RSMatchArmBlock(p, g, b)): SExt(RSMatchArmBlock(p, g != null ? replaceIdentInExpr(g, oldN, newN) : null, [for (x in b) replaceIdentInStmt(x, oldN, newN)]));
+			case other: other;
+		};
+	}
+
+	static function replaceIdentInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var nk:TExprKind<RustStmtExt, RustExprExt, RustTyExt> = switch (e.kind) {
+			case EIdent(n) if (n == oldN): EIdent(newN);
+			case EField(r, f): EField(replaceIdentInExpr(r, oldN, newN), f);
+			case EIndex(r, idx): EIndex(replaceIdentInExpr(r, oldN, newN), replaceIdentInExpr(idx, oldN, newN));
+			case ECall(t, args):
+				var nt = switch (t) {
+					case TCTMethod(r, m): TCTMethod(replaceIdentInExpr(r, oldN, newN), m);
+					case TCTClosure(c): TCTClosure(replaceIdentInExpr(c, oldN, newN));
+					case other: other;
+				};
+				ECall(nt, [for (a in args) replaceIdentInExpr(a, oldN, newN)]);
+			case EBinary(op, l, r): EBinary(op, replaceIdentInExpr(l, oldN, newN), replaceIdentInExpr(r, oldN, newN));
+			case EUnary(op, x): EUnary(op, replaceIdentInExpr(x, oldN, newN));
+			case ECast(x, ty, k): ECast(replaceIdentInExpr(x, oldN, newN), ty, k);
+			case ECond(c, t, f): ECond(replaceIdentInExpr(c, oldN, newN), replaceIdentInExpr(t, oldN, newN), replaceIdentInExpr(f, oldN, newN));
+			case EArrayLit(els): EArrayLit([for (el in els) replaceIdentInExpr(el, oldN, newN)]);
+			case ETupleLit(els): ETupleLit([for (el in els) replaceIdentInExpr(el, oldN, newN)]);
+			case EBlockExpr(st, tail): EBlockExpr([for (x in st) replaceIdentInStmt(x, oldN, newN)], tail != null ? replaceIdentInExpr(tail, oldN, newN) : null);
+			case EExt(ext):
+				EExt(switch (ext) {
+					case RERef(m, x): RERef(m, replaceIdentInExpr(x, oldN, newN));
+					case REDeref(x): REDeref(replaceIdentInExpr(x, oldN, newN));
+					case REClone(x): REClone(replaceIdentInExpr(x, oldN, newN));
+					case REBorrowCall(x, m): REBorrowCall(replaceIdentInExpr(x, oldN, newN), m);
+					case RERcRefCellNew(x): RERcRefCellNew(replaceIdentInExpr(x, oldN, newN));
+					case REBoxNew(x): REBoxNew(replaceIdentInExpr(x, oldN, newN));
+					case RETryOp(x): RETryOp(replaceIdentInExpr(x, oldN, newN));
+					case REPathCall(segs, args): REPathCall(segs, [for (a in args) replaceIdentInExpr(a, oldN, newN)]);
+					case REVecMacro(args): REVecMacro([for (a in args) replaceIdentInExpr(a, oldN, newN)]);
+					case RESliceLit(args): RESliceLit([for (a in args) replaceIdentInExpr(a, oldN, newN)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) replaceIdentInExpr(a, oldN, newN)]);
+					case REIfExpr(c, t, f): REIfExpr(replaceIdentInExpr(c, oldN, newN), replaceIdentInExpr(t, oldN, newN), replaceIdentInExpr(f, oldN, newN));
+					case REMatchArm(subj, arms):
+						REMatchArm(replaceIdentInExpr(subj, oldN, newN), [for (a in arms) {pat: a.pat, guard: a.guard != null ? replaceIdentInExpr(a.guard, oldN, newN) : null, value: replaceIdentInExpr(a.value, oldN, newN)}]);
+					case REStructLit(sn, fields, spread):
+						REStructLit(sn, [for (f in fields) {name: f.name, value: replaceIdentInExpr(f.value, oldN, newN)}], spread != null ? replaceIdentInExpr(spread, oldN, newN) : null);
+					case REBlockUnit(b): REBlockUnit([for (x in b) replaceIdentInStmt(x, oldN, newN)]);
+					case other: other;
+				});
+			case _: e.kind;
+		};
+		return CoreAst.mkExpr(nk, e.ty, e.span);
+	}
+
+	// ---- Fix B: dead Option<T> local double-clone match -> match &<place> ----
+
+	static function rewriteDeadOptionCloneMatches(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var skipIdx:Map<Int, Bool> = new Map();
+		var i = 0;
+		while (i < stmts.length) {
+			if (skipIdx.exists(i)) {
+				i = i + 1;
+				continue;
+			}
+			var s = stmts[i];
+			var replaced:Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = null;
+			var matchedAt = -1;
+			switch (s) {
+				case SLocal(optName, TTyNullable(_), TMLet, {kind: EExt(REClone(placeExpr))}, _):
+					var rootName = exprPlaceRoot(placeExpr);
+					if (rootName != null) {
+						var j = i + 1;
+						var canMatch = true;
+						while (j < stmts.length && canMatch) {
+							switch (stmts[j]) {
+								case SSwitch(subj, arms, def, sp) if (isOptCloneOrIdent(subj, optName)):
+									// Ensure optName is dead after j
+									var deadAfter = true;
+									var k = j + 1;
+									while (k < stmts.length) {
+										if (stmtMentionsIdent(stmts[k], optName)) {
+											deadAfter = false;
+											break;
+										}
+										k = k + 1;
+									}
+									if (deadAfter && switchArmsOnlyBorrowOptionBind(arms, def)) {
+										var refPlace = CoreAst.mkExpr(EExt(RERef(false, placeExpr)), TTyExt(RTRef(false, null, placeExpr.ty)), placeExpr.span);
+										replaced = SSwitch(refPlace, arms, def, sp);
+										matchedAt = j;
+									}
+									canMatch = false;
+								case _:
+									if (stmtMentionsIdent(stmts[j], optName)) canMatch = false;
+									if (stmtMutatesOrMovesIdent(stmts[j], rootName)) canMatch = false;
+							}
+							j = j + 1;
+						}
+					}
+				case _:
+			}
+			if (replaced != null && matchedAt > i) {
+				var m = i + 1;
+				while (m < matchedAt) {
+					out.push(stmts[m]);
+					m = m + 1;
+				}
+				out.push(replaced);
+				skipIdx.set(matchedAt, true);
+				i = matchedAt + 1;
+				continue;
+			}
+			out.push(s);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function exprPlaceRoot(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(n): n;
+			case EField(r, _): exprPlaceRoot(r);
+			case EIndex(r, _): exprPlaceRoot(r);
+			case _: null;
+		};
+	}
+
+	static function isOptCloneOrIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case EExt(REClone({kind: EIdent(n)})): n == name;
+			case ECall(TCTMethod({kind: EIdent(n)}, "clone"), []): n == name;
+			case _: false;
+		};
+	}
+
+	static function switchArmsOnlyBorrowOptionBind(
+		arms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>,
+		def:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>>
+	):Bool {
+		for (a in arms) {
+			switch (a.pattern) {
+				case PEnum("Option", "Some", [PBind(bn, false)]):
+					if (!stmtsOnlyBorrowOrReadFields(a.body, bn)) return false;
+				case PEnum("Option", "None", []) | PWildcard:
+				case _: return false;
+			}
+		}
+		return true;
 	}
 
 	static function stmtMentionsPlaceKey(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
