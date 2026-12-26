@@ -8,6 +8,8 @@ import beep.VmLower.FlatModule;
 import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmMemoryLimitError;
+import beep.VmSandbox.ExternalBufHandle;
+import beep.VmSandbox.ExternalBufTable;
 import beep.VmSandbox.SandboxError;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -26,6 +28,44 @@ enum VmExecErrorCode {
 	VM_EXEC_CONST_ERROR;
 	VM_EXEC_HEAP_REQUIRED;
 	VM_EXEC_HEAP_ERROR;
+	VM_EXEC_LOCAL_SLOT_OOB;
+	VM_EXEC_FRAME_TOO_LARGE;
+	VM_EXEC_SLICE_OOB;
+	VM_EXEC_SLICE_INVALID;
+}
+
+typedef VmSliceView = {
+	kind:Int,
+	backingId:Int,
+	backingGen:Int,
+	start:Int,
+	len:Int,
+	readOnly:Bool
+}
+
+class VmSliceTable {
+	public var views:Array<VmSliceView>;
+
+	public function new() {
+		this.views = [];
+	}
+
+	public function add(view:VmSliceView):Int {
+		var idx = this.views.length;
+		this.views.push(view);
+		return idx;
+	}
+
+	public function get(idx:Int):Null<VmSliceView> {
+		if (idx < 0 || idx >= this.views.length) {
+			return null;
+		}
+		return this.views[idx];
+	}
+
+	public function count():Int {
+		return this.views.length;
+	}
 }
 
 typedef VmExecError = {
@@ -78,6 +118,10 @@ class VmExec {
 			case VM_EXEC_CONST_ERROR: "VM_EXEC_CONST_ERROR";
 			case VM_EXEC_HEAP_REQUIRED: "VM_EXEC_HEAP_REQUIRED";
 			case VM_EXEC_HEAP_ERROR: "VM_EXEC_HEAP_ERROR";
+			case VM_EXEC_LOCAL_SLOT_OOB: "VM_EXEC_LOCAL_SLOT_OOB";
+			case VM_EXEC_FRAME_TOO_LARGE: "VM_EXEC_FRAME_TOO_LARGE";
+			case VM_EXEC_SLICE_OOB: "VM_EXEC_SLICE_OOB";
+			case VM_EXEC_SLICE_INVALID: "VM_EXEC_SLICE_INVALID";
 		};
 	}
 
@@ -1071,12 +1115,377 @@ class VmExec {
 		return Err(makeErr(VM_EXEC_INVALID_OPCODE, "invalid cast_numeric kind: " + castKind, fnIdx, pc, op));
 	}
 
+	public static function readSliceBytes(
+		sliceIdx:Int,
+		slices:VmSliceTable,
+		heap:Null<VmSlabHeap> = null,
+		extTable:Null<ExternalBufTable> = null,
+		dataTables:Null<Array<Bytes>> = null
+	):Result<Bytes, VmExecError> {
+		var view = slices.get(sliceIdx);
+		if (view == null) {
+			return Err(makeErr(VM_EXEC_SLICE_INVALID, "slice view index out of bounds: " + sliceIdx, 0, 0, BbcWriter.OP_SLICE_VIEW));
+		}
+		if (view.start < 0 || view.len < 0) {
+			return Err(makeErr(VM_EXEC_SLICE_OOB, "slice view has negative range", 0, 0, BbcWriter.OP_SLICE_VIEW));
+		}
+		if (view.kind == VmLower.SLICE_KIND_HEAP_BYTES) {
+			if (heap == null) {
+				return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 Slab heap required to read heap bytes slice", 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			var tagRes = heap.getObjTag(view.backingId);
+			var objTag = switch (tagRes) {
+				case Err(e): return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, BbcWriter.OP_SLICE_VIEW));
+				case Ok(t): t;
+			};
+			if (objTag != VmSlabHeap.OBJ_STRING && objTag != VmSlabHeap.OBJ_BYTES) {
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "heap bytes slice requires OBJ_STRING or OBJ_BYTES, got tag " + objTag, 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			var hdrRes = heap.readPayloadBytes(view.backingId, 0, 4);
+			var hdr = switch (hdrRes) {
+				case Err(e): return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, BbcWriter.OP_SLICE_VIEW));
+				case Ok(b): b;
+			};
+			var pLen = ((hdr.get(0) & 0xFF) | ((hdr.get(1) & 0xFF) << 8) | ((hdr.get(2) & 0xFF) << 16) | ((hdr.get(3) & 0xFF) << 24)) | 0;
+			if (pLen < 0 || view.start > pLen || view.len > pLen - view.start) {
+				return Err(makeErr(VM_EXEC_SLICE_OOB, "heap bytes slice out of backing bounds", 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			return switch (heap.readPayloadBytes(view.backingId, 4 + view.start, view.len)) {
+				case Err(e): Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, BbcWriter.OP_SLICE_VIEW));
+				case Ok(b): Ok(b);
+			};
+		} else if (view.kind == VmLower.SLICE_KIND_EXTERNAL_BUF) {
+			if (extTable == null) {
+				return Err(makeErr(VM_EXEC_SLICE_INVALID, "ExternalBufTable required to read external slice", 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			var handle:ExternalBufHandle = {
+				index: view.backingId,
+				gen: view.backingGen,
+				byteLength: 0,
+				readOnly: view.readOnly
+			};
+			switch (extTable.readSlice(handle, view.start, view.len)) {
+				case Err(se):
+					var code = se.code == VM_EXT_BUF_OOB ? VM_EXEC_SLICE_OOB : VM_EXEC_SLICE_INVALID;
+					return Err(makeErr(code, se.message, 0, 0, BbcWriter.OP_SLICE_VIEW));
+				case Ok(_):
+			}
+			var out = Bytes.alloc(view.len);
+			var i = 0;
+			while (i < view.len) {
+				var bRes = extTable.readByte(handle, view.start + i);
+				switch (bRes) {
+					case Err(se):
+						var code = se.code == VM_EXT_BUF_OOB ? VM_EXEC_SLICE_OOB : VM_EXEC_SLICE_INVALID;
+						return Err(makeErr(code, se.message, 0, 0, BbcWriter.OP_SLICE_VIEW));
+					case Ok(byteVal):
+						out.set(i, byteVal);
+				}
+				i = i + 1;
+			}
+			return Ok(out);
+		} else if (view.kind == VmLower.SLICE_KIND_DATA_TABLE) {
+			if (dataTables == null || view.backingId < 0 || view.backingId >= dataTables.length) {
+				return Err(makeErr(VM_EXEC_SLICE_INVALID, "DATA table index out of bounds: " + view.backingId, 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			var tbl = dataTables[view.backingId];
+			if (view.start > tbl.length || view.len > tbl.length - view.start) {
+				return Err(makeErr(VM_EXEC_SLICE_OOB, "DATA table slice out of bounds", 0, 0, BbcWriter.OP_SLICE_VIEW));
+			}
+			var out = Bytes.alloc(view.len);
+			if (view.len > 0) {
+				out.blit(0, tbl, view.start, view.len);
+			}
+			return Ok(out);
+		}
+		return Err(makeErr(VM_EXEC_SLICE_INVALID, "invalid slice view kind: " + view.kind, 0, 0, BbcWriter.OP_SLICE_VIEW));
+	}
+
+	static function resolveOwnedHeapRef(
+		tag:Int,
+		loVal:Int,
+		slices:VmSliceTable
+	):Int {
+		if (tag == VmMemory.TAG_HEAP_REF) {
+			return loVal;
+		}
+		if (tag == VmMemory.TAG_SLICE_VIEW) {
+			var view = slices.get(loVal);
+			if (view != null && view.kind == VmLower.SLICE_KIND_HEAP_BYTES) {
+				return view.backingId;
+			}
+		}
+		return VmSlabHeap.NULL_HEAP_REF;
+	}
+
+	static function retainSlotOwnership(
+		tag:Int,
+		loVal:Int,
+		slices:VmSliceTable,
+		heap:Null<VmSlabHeap>,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Int, VmExecError> {
+		var hRef = resolveOwnedHeapRef(tag, loVal, slices);
+		if (hRef == VmSlabHeap.NULL_HEAP_REF) {
+			return Ok(VmSlabHeap.NULL_HEAP_REF);
+		}
+		if (heap == null) {
+			return Err(makeErr(
+				VM_EXEC_HEAP_REQUIRED,
+				"L2 Slab heap required to incRef local slot in " + BbcWriter.opcodeName(op),
+				fnIdx,
+				pc,
+				op
+			));
+		}
+		return switch (heap.incRef(hRef)) {
+			case Err(e): Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+			case Ok(_): Ok(hRef);
+		};
+	}
+
+	static function releaseSlotOwnership(
+		tag:Int,
+		loVal:Int,
+		slices:VmSliceTable,
+		heap:Null<VmSlabHeap>,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		var hRef = resolveOwnedHeapRef(tag, loVal, slices);
+		if (hRef == VmSlabHeap.NULL_HEAP_REF) {
+			return Ok(true);
+		}
+		if (heap == null) {
+			return Err(makeErr(
+				VM_EXEC_HEAP_REQUIRED,
+				"L2 Slab heap required to decRef local slot in " + BbcWriter.opcodeName(op),
+				fnIdx,
+				pc,
+				op
+			));
+		}
+		return switch (heap.decRef(hRef)) {
+			case Err(e): Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+			case Ok(_): Ok(true);
+		};
+	}
+
+	static function execSliceView(
+		sliceKind:Int,
+		slots:VmL1Slots,
+		heap:Null<VmSlabHeap>,
+		extTable:Null<ExternalBufTable>,
+		dataTables:Null<Array<Bytes>>,
+		slices:VmSliceTable,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (slots.top < 3) {
+			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "slice_view requires 3 operands (base, start, len)", fnIdx, pc, op));
+		}
+		var lenIdx = slots.top - 1;
+		var startIdx = slots.top - 2;
+		var baseIdx = slots.top - 3;
+
+		var lenTag = slots.tags[lenIdx];
+		var startTag = slots.tags[startIdx];
+		var baseTag = slots.tags[baseIdx];
+		var sliceLen = slots.lo[lenIdx];
+		var sliceStart = slots.lo[startIdx];
+		var baseLo = slots.lo[baseIdx];
+		var baseHi = slots.hi[baseIdx];
+
+		// Clear top two operands and base slot
+		slots.tags[lenIdx] = VmMemory.TAG_UNIT;
+		slots.lo[lenIdx] = 0;
+		slots.hi[lenIdx] = 0;
+		slots.f64[lenIdx] = 0.0;
+		slots.tags[startIdx] = VmMemory.TAG_UNIT;
+		slots.lo[startIdx] = 0;
+		slots.hi[startIdx] = 0;
+		slots.f64[startIdx] = 0.0;
+		slots.tags[baseIdx] = VmMemory.TAG_UNIT;
+		slots.lo[baseIdx] = 0;
+		slots.hi[baseIdx] = 0;
+		slots.f64[baseIdx] = 0.0;
+		slots.top = baseIdx;
+
+		if (startTag != VmMemory.TAG_I32 || lenTag != VmMemory.TAG_I32) {
+			releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "slice_view start and len must be i32", fnIdx, pc, op));
+		}
+		if (sliceStart < 0 || sliceLen < 0) {
+			releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+			return Err(makeErr(VM_EXEC_SLICE_OOB, "slice_view start and len must be >= 0", fnIdx, pc, op));
+		}
+
+		var view:VmSliceView;
+		if (sliceKind == VmLower.SLICE_KIND_HEAP_BYTES) {
+			if (baseTag != VmMemory.TAG_HEAP_REF) {
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "slice_view(heap_bytes) base must be HeapRef", fnIdx, pc, op));
+			}
+			if (heap == null) {
+				return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 Slab heap required for heap bytes slice_view", fnIdx, pc, op));
+			}
+			var tagRes = heap.getObjTag(baseLo);
+			var objTag = switch (tagRes) {
+				case Err(e):
+					releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+					return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+				case Ok(t): t;
+			};
+			if (objTag != VmSlabHeap.OBJ_STRING && objTag != VmSlabHeap.OBJ_BYTES) {
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "slice_view(heap_bytes) requires OBJ_STRING or OBJ_BYTES, got tag " + objTag, fnIdx, pc, op));
+			}
+			var hdrRes = heap.readPayloadBytes(baseLo, 0, 4);
+			var hdr = switch (hdrRes) {
+				case Err(e):
+					releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+					return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+				case Ok(b): b;
+			};
+			var pLen = ((hdr.get(0) & 0xFF) | ((hdr.get(1) & 0xFF) << 8) | ((hdr.get(2) & 0xFF) << 16) | ((hdr.get(3) & 0xFF) << 24)) | 0;
+			if (pLen < 0 || sliceStart > pLen || sliceLen > pLen - sliceStart) {
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				return Err(makeErr(VM_EXEC_SLICE_OOB, "slice_view exceeds L2 bytes backing length " + pLen, fnIdx, pc, op));
+			}
+			// Ownership of baseLo transfers from popped stack slot to the new TAG_SLICE_VIEW.
+			view = {
+				kind: VmLower.SLICE_KIND_HEAP_BYTES,
+				backingId: baseLo,
+				backingGen: 0,
+				start: sliceStart,
+				len: sliceLen,
+				readOnly: true
+			};
+		} else if (sliceKind == VmLower.SLICE_KIND_EXTERNAL_BUF) {
+			if (baseTag != VmMemory.TAG_EXTERNAL_BUF) {
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "slice_view(external_buf) base must be TAG_EXTERNAL_BUF", fnIdx, pc, op));
+			}
+			if (extTable == null) {
+				return Err(makeErr(VM_EXEC_SLICE_INVALID, "ExternalBufTable required for external slice_view", fnIdx, pc, op));
+			}
+			var handle:ExternalBufHandle = {
+				index: baseLo,
+				gen: baseHi,
+				byteLength: 0,
+				readOnly: true
+			};
+			switch (extTable.readSlice(handle, sliceStart, sliceLen)) {
+				case Err(se):
+					var code = se.code == VM_EXT_BUF_OOB ? VM_EXEC_SLICE_OOB : VM_EXEC_SLICE_INVALID;
+					return Err(makeErr(code, se.message, fnIdx, pc, op));
+				case Ok(s):
+					view = {
+						kind: VmLower.SLICE_KIND_EXTERNAL_BUF,
+						backingId: baseLo,
+						backingGen: baseHi,
+						start: sliceStart,
+						len: sliceLen,
+						readOnly: s.readOnly
+					};
+			}
+		} else if (sliceKind == VmLower.SLICE_KIND_DATA_TABLE) {
+			if (baseTag != VmMemory.TAG_I32) {
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "slice_view(data_table) base must be i32 table index", fnIdx, pc, op));
+			}
+			if (dataTables == null || baseLo < 0 || baseLo >= dataTables.length) {
+				return Err(makeErr(VM_EXEC_SLICE_INVALID, "DATA table index out of bounds: " + baseLo, fnIdx, pc, op));
+			}
+			var tbl = dataTables[baseLo];
+			if (sliceStart > tbl.length || sliceLen > tbl.length - sliceStart) {
+				return Err(makeErr(VM_EXEC_SLICE_OOB, "slice_view exceeds DATA table length " + tbl.length, fnIdx, pc, op));
+			}
+			view = {
+				kind: VmLower.SLICE_KIND_DATA_TABLE,
+				backingId: baseLo,
+				backingGen: 0,
+				start: sliceStart,
+				len: sliceLen,
+				readOnly: true
+			};
+		} else {
+			releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+			return Err(makeErr(VM_EXEC_SLICE_INVALID, "invalid slice_view kind: " + sliceKind, fnIdx, pc, op));
+		}
+
+		var sliceIdx = slices.add(view);
+		return switch (slots.pushSliceView(sliceIdx, view.kind)) {
+			case Err(me):
+				releaseSlotOwnership(baseTag, baseLo, slices, heap, fnIdx, pc, op);
+				Err(mapMemoryErr(me, fnIdx, pc, op));
+			case Ok(_): Ok(true);
+		};
+	}
+
 	public static function execFunction(
 		fn:FlatFunction,
 		slots:VmL1Slots,
 		meter:VmSandboxMeter,
 		heap:Null<VmSlabHeap> = null
 	):Result<VmExecStats, VmExecError> {
+		return execFunctionEx(fn, slots, meter, heap, null, null, null, null, VmMemory.MAX_FRAME_BYTES);
+	}
+
+	public static function execFunctionEx(
+		fn:FlatFunction,
+		slots:VmL1Slots,
+		meter:VmSandboxMeter,
+		heap:Null<VmSlabHeap>,
+		locals:Null<VmL1Slots>,
+		extTable:Null<ExternalBufTable>,
+		dataTables:Null<Array<Bytes>>,
+		slices:Null<VmSliceTable>,
+		maxFrameBytes:Int
+	):Result<VmExecStats, VmExecError> {
+		if (maxFrameBytes <= 0) {
+			return Err(makeErr(VM_EXEC_FRAME_TOO_LARGE, "maxFrameBytes must be > 0", fn.fnIdx, 0, 0));
+		}
+		var maxLocalSlots = Std.int(maxFrameBytes / VmMemory.LOCAL_SLOT_BYTES);
+		if (fn.localCount < 0 || fn.localCount > maxLocalSlots) {
+			return Err(makeErr(
+				VM_EXEC_FRAME_TOO_LARGE,
+				"frame localCount " + fn.localCount + " exceeds maxFrameBytes " + maxFrameBytes,
+				fn.fnIdx,
+				0,
+				0
+			));
+		}
+		var frameLocals:VmL1Slots;
+		if (locals != null) {
+			if (locals.top < fn.localCount) {
+				var fill = locals.top;
+				while (fill < fn.localCount) {
+					switch (locals.pushUnit()) {
+						case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, 0, 0));
+						case Ok(_):
+					}
+					fill = fill + 1;
+				}
+			}
+			frameLocals = locals;
+		} else {
+			frameLocals = new VmL1Slots(fn.localCount, slots.pageSize);
+			var li = 0;
+			while (li < fn.localCount) {
+				switch (frameLocals.pushUnit()) {
+					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, 0, 0));
+					case Ok(_):
+				}
+				li = li + 1;
+			}
+		}
+		var frameSlices:VmSliceTable = slices != null ? slices : new VmSliceTable();
+
 		var ops = fn.ops;
 		var arg0 = fn.arg0;
 		var arg1 = fn.arg1;
@@ -1210,6 +1619,142 @@ class VmExec {
 					case Err(e): return Err(e);
 					case Ok(_):
 				}
+			} else if (op == BbcWriter.OP_LOCAL_GET) {
+				if (a0 < 0 || a0 >= frameLocals.top) {
+					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "local_get slot out of bounds: " + a0, fn.fnIdx, pc, op));
+				}
+				var lTag = frameLocals.tags[a0];
+				var lLo = frameLocals.lo[a0];
+				var lHi = frameLocals.hi[a0];
+				var lF64 = frameLocals.f64[a0];
+				var retainedRef = switch (retainSlotOwnership(lTag, lLo, frameSlices, heap, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(r): r;
+				};
+				var pushRes = if (lTag == VmMemory.TAG_UNIT) {
+					slots.pushUnit();
+				} else if (lTag == VmMemory.TAG_BOOL) {
+					slots.pushBool(lLo != 0);
+				} else if (lTag == VmMemory.TAG_I32) {
+					slots.pushI32(lLo);
+				} else if (lTag == VmMemory.TAG_I64) {
+					slots.pushI64(lLo, lHi);
+				} else if (lTag == VmMemory.TAG_U64) {
+					slots.pushU64(lLo, lHi);
+				} else if (lTag == VmMemory.TAG_F32) {
+					slots.pushF32(FPHelper.i32ToFloat(lLo));
+				} else if (lTag == VmMemory.TAG_F64) {
+					slots.pushF64(lF64);
+				} else if (lTag == VmMemory.TAG_HEAP_REF) {
+					slots.pushHeapRef(lLo);
+				} else if (lTag == VmMemory.TAG_ARENA_HANDLE) {
+					slots.pushArenaHandle(lLo, lHi);
+				} else if (lTag == VmMemory.TAG_SLICE_VIEW) {
+					slots.pushSliceView(lLo, lHi);
+				} else if (lTag == VmMemory.TAG_EXTERNAL_BUF) {
+					slots.pushExternalBuf(lLo, lHi);
+				} else {
+					slots.pushUnit();
+				};
+				switch (pushRes) {
+					case Err(me):
+						if (retainedRef != VmSlabHeap.NULL_HEAP_REF && heap != null) {
+							heap.decRef(retainedRef);
+						}
+						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET) {
+				if (a0 < 0 || a0 >= frameLocals.top) {
+					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, BbcWriter.opcodeName(op) + " slot out of bounds: " + a0, fn.fnIdx, pc, op));
+				}
+				if (slots.top < 1) {
+					return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, BbcWriter.opcodeName(op) + " requires 1 value on stack", fn.fnIdx, pc, op));
+				}
+				var vIdx = slots.top - 1;
+				var vTag = slots.tags[vIdx];
+				var vLo = slots.lo[vIdx];
+				var vHi = slots.hi[vIdx];
+				var vF64 = slots.f64[vIdx];
+				slots.tags[vIdx] = VmMemory.TAG_UNIT;
+				slots.lo[vIdx] = 0;
+				slots.hi[vIdx] = 0;
+				slots.f64[vIdx] = 0.0;
+				slots.top = vIdx;
+
+				var prevTag = frameLocals.tags[a0];
+				var prevLo = frameLocals.lo[a0];
+				frameLocals.tags[a0] = vTag;
+				frameLocals.lo[a0] = vLo;
+				frameLocals.hi[a0] = vHi;
+				frameLocals.f64[a0] = vF64;
+
+				switch (releaseSlotOwnership(prevTag, prevLo, frameSlices, heap, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_DROP_LOCAL) {
+				if (a0 < 0 || a0 >= frameLocals.top) {
+					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "drop_local slot out of bounds: " + a0, fn.fnIdx, pc, op));
+				}
+				var dTag = frameLocals.tags[a0];
+				var dLo = frameLocals.lo[a0];
+				frameLocals.tags[a0] = VmMemory.TAG_UNIT;
+				frameLocals.lo[a0] = 0;
+				frameLocals.hi[a0] = 0;
+				frameLocals.f64[a0] = 0.0;
+				switch (releaseSlotOwnership(dTag, dLo, frameSlices, heap, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_MOVE_LOCAL) {
+				if (a0 < 0 || a0 >= frameLocals.top) {
+					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "move_local slot out of bounds: " + a0, fn.fnIdx, pc, op));
+				}
+				var mTag = frameLocals.tags[a0];
+				var mLo = frameLocals.lo[a0];
+				var mHi = frameLocals.hi[a0];
+				var mF64 = frameLocals.f64[a0];
+				var pushRes = if (mTag == VmMemory.TAG_UNIT) {
+					slots.pushUnit();
+				} else if (mTag == VmMemory.TAG_BOOL) {
+					slots.pushBool(mLo != 0);
+				} else if (mTag == VmMemory.TAG_I32) {
+					slots.pushI32(mLo);
+				} else if (mTag == VmMemory.TAG_I64) {
+					slots.pushI64(mLo, mHi);
+				} else if (mTag == VmMemory.TAG_U64) {
+					slots.pushU64(mLo, mHi);
+				} else if (mTag == VmMemory.TAG_F32) {
+					slots.pushF32(FPHelper.i32ToFloat(mLo));
+				} else if (mTag == VmMemory.TAG_F64) {
+					slots.pushF64(mF64);
+				} else if (mTag == VmMemory.TAG_HEAP_REF) {
+					slots.pushHeapRef(mLo);
+				} else if (mTag == VmMemory.TAG_ARENA_HANDLE) {
+					slots.pushArenaHandle(mLo, mHi);
+				} else if (mTag == VmMemory.TAG_SLICE_VIEW) {
+					slots.pushSliceView(mLo, mHi);
+				} else if (mTag == VmMemory.TAG_EXTERNAL_BUF) {
+					slots.pushExternalBuf(mLo, mHi);
+				} else {
+					slots.pushUnit();
+				};
+				switch (pushRes) {
+					case Err(me):
+						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+				// Ownership transferred: clear source slot so subsequent drop_local is a no-op
+				frameLocals.tags[a0] = VmMemory.TAG_UNIT;
+				frameLocals.lo[a0] = 0;
+				frameLocals.hi[a0] = 0;
+				frameLocals.f64[a0] = 0.0;
+			} else if (op == BbcWriter.OP_SLICE_VIEW) {
+				switch (execSliceView(a0, slots, heap, extTable, dataTables, frameSlices, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
 			} else {
 				return Err(makeErr(
 					VM_EXEC_INVALID_OPCODE,
@@ -1239,6 +1784,21 @@ class VmExec {
 		meter:VmSandboxMeter,
 		heap:Null<VmSlabHeap> = null
 	):Result<VmExecResult, VmExecError> {
+		return execModuleEx(mod, fnIdx, cfg, meter, heap, null, null, null, null, VmMemory.MAX_FRAME_BYTES);
+	}
+
+	public static function execModuleEx(
+		mod:FlatModule,
+		fnIdx:Int,
+		cfg:ValidatedVmMemoryConfig,
+		meter:VmSandboxMeter,
+		heap:Null<VmSlabHeap>,
+		locals:Null<VmL1Slots>,
+		extTable:Null<ExternalBufTable>,
+		dataTables:Null<Array<Bytes>>,
+		slices:Null<VmSliceTable>,
+		maxFrameBytes:Int
+	):Result<VmExecResult, VmExecError> {
 		var target:Null<FlatFunction> = null;
 		var i = 0;
 		while (i < mod.functions.length) {
@@ -1258,7 +1818,7 @@ class VmExec {
 			));
 		}
 		var slots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		var statsRes = execFunction(target, slots, meter, heap);
+		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes);
 		return switch (statsRes) {
 			case Err(e): Err(e);
 			case Ok(stats): Ok({ slots: slots, stats: stats });

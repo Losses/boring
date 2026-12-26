@@ -11,12 +11,14 @@ import beep.BbcWriter.BbcBodyConst;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmExecStats;
+import beep.VmExec.VmSliceTable;
 import beep.VmLower.FlatFunction;
 import beep.VmLower.VmLowerError;
 import beep.VmLower.VmLowerErrorCode;
 import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
+import beep.VmSandbox.ExternalBufTable;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
 
@@ -434,8 +436,8 @@ class VmExecTest {
 		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, bad2f, maxBytes), LOWER_INVALID_OPCODE, "opcode 0x2F");
 
 		var unsupportedOp = Bytes.alloc(5);
-		unsupportedOp.set(0, BbcWriter.OP_LOCAL_GET);
-		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x0A unsupported");
+		unsupportedOp.set(0, BbcWriter.OP_FIELD_GET);
+		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x0D unsupported");
 
 		var bool2 = Bytes.alloc(2);
 		bool2.set(0, BbcWriter.OP_CONST_BOOL);
@@ -1419,6 +1421,738 @@ class VmExecTest {
 		}
 	}
 
+	static function emitOpU32(buf:BytesBuffer, op:Int, val:Int):Void {
+		buf.addByte(op);
+		writeU32LE(buf, val);
+	}
+
+	static function testLocalBindingsAndOwnership():Void {
+		var heap = makeHeap();
+		var consts:Array<BbcBodyConst> = [
+			{ kind: BbcWriter.CONST_STRING, data: Bytes.ofString("hello_wu31") },
+			{ kind: BbcWriter.CONST_STRING, data: Bytes.ofString("second_wu31") }
+		];
+
+		// 1. Scalar local_let / local_get / local_set
+		var scalarBuf = new BytesBuffer();
+		scalarBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(scalarBuf, 42);
+		emitOpU32(scalarBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(scalarBuf, BbcWriter.OP_LOCAL_GET, 0);
+		scalarBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(scalarBuf, 100);
+		emitOpU32(scalarBuf, BbcWriter.OP_LOCAL_SET, 0);
+		emitOpU32(scalarBuf, BbcWriter.OP_LOCAL_GET, 0);
+		emitOpU32(scalarBuf, BbcWriter.OP_DROP_LOCAL, 0);
+
+		switch (VmLower.lowerCode("scalar_locals", 1, 0, 2, 0, scalarBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, "scalar_locals lower failed: " + e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(100);
+				switch (VmExec.execFunction(fn, slots, meter, heap)) {
+					case Err(e): check(false, "scalar_locals exec failed: " + e.message);
+					case Ok(st):
+						checkEqInt(st.stackTop, 2, "scalar_locals stackTop");
+						switch (slots.getI32(0)) {
+							case Ok(v): checkEqInt(v, 42, "scalar local_get initial value");
+							case Err(e): check(false, e.message);
+						}
+						switch (slots.getI32(1)) {
+							case Ok(v): checkEqInt(v, 100, "scalar local_get updated value");
+							case Err(e): check(false, e.message);
+						}
+				}
+		}
+
+		// 2. Heap string: local_let -> move_local -> drop_local (suppressed) -> local_let -> drop_local (freed)
+		var moveBuf = new BytesBuffer();
+		emitOpU32(moveBuf, BbcWriter.OP_CONST_STRING, 0);
+		emitOpU32(moveBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(moveBuf, BbcWriter.OP_MOVE_LOCAL, 0);
+		emitOpU32(moveBuf, BbcWriter.OP_DROP_LOCAL, 0);
+		emitOpU32(moveBuf, BbcWriter.OP_LOCAL_LET, 1);
+		emitOpU32(moveBuf, BbcWriter.OP_DROP_LOCAL, 1);
+
+		switch (VmLower.lowerCode("move_drop", 2, 0, 2, 0, moveBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, "move_drop lower failed: " + e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(100);
+				switch (VmExec.execFunction(fn, slots, meter, heap)) {
+					case Err(e): check(false, "move_drop exec failed: " + e.message);
+					case Ok(st):
+						checkEqInt(st.stackTop, 0, "move_drop stackTop");
+						checkEqInt(heap.liveObjects, 0, "move_drop liveObjects == 0");
+				}
+		}
+
+		// 3. local_get incRef keeps value alive after drop_local
+		var getDropBuf = new BytesBuffer();
+		emitOpU32(getDropBuf, BbcWriter.OP_CONST_STRING, 0);
+		emitOpU32(getDropBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(getDropBuf, BbcWriter.OP_LOCAL_GET, 0);
+		emitOpU32(getDropBuf, BbcWriter.OP_DROP_LOCAL, 0);
+
+		switch (VmLower.lowerCode("get_drop", 3, 0, 1, 0, getDropBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, "get_drop lower failed: " + e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(100);
+				switch (VmExec.execFunction(fn, slots, meter, heap)) {
+					case Err(e): check(false, "get_drop exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 1, "local_get keeps L2 object alive after drop_local");
+						switch (slots.getHeapRef(0)) {
+							case Err(e): check(false, e.message);
+							case Ok(hRef):
+								switch (VmExec.readLengthPrefixed(heap, hRef)) {
+									case Err(e): check(false, e.message);
+									case Ok(b): check(bytesEq(b, Bytes.ofString("hello_wu31")), "live L2 string readable after drop_local");
+								}
+								switch (heap.decRef(hRef)) {
+									case Err(e): check(false, e.message);
+									case Ok(_): checkEqInt(heap.liveObjects, 0, "decRef frees remaining ref to 0");
+								}
+						}
+				}
+		}
+
+		// 4. local_set overwrites live L2 ref and releases old one immediately
+		var overwriteBuf = new BytesBuffer();
+		emitOpU32(overwriteBuf, BbcWriter.OP_CONST_STRING, 0);
+		emitOpU32(overwriteBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(overwriteBuf, BbcWriter.OP_CONST_STRING, 1);
+		emitOpU32(overwriteBuf, BbcWriter.OP_LOCAL_SET, 0);
+		emitOpU32(overwriteBuf, BbcWriter.OP_LOCAL_GET, 0);
+		emitOpU32(overwriteBuf, BbcWriter.OP_DROP_LOCAL, 0);
+
+		switch (VmLower.lowerCode("overwrite", 4, 0, 1, 0, overwriteBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, "overwrite lower failed: " + e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(100);
+				switch (VmExec.execFunction(fn, slots, meter, heap)) {
+					case Err(e): check(false, "overwrite exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 1, "local_set freed overwritten object");
+						switch (slots.getHeapRef(0)) {
+							case Err(e): check(false, e.message);
+							case Ok(hRef):
+								switch (VmExec.readLengthPrefixed(heap, hRef)) {
+									case Err(e): check(false, e.message);
+									case Ok(b): check(bytesEq(b, Bytes.ofString("second_wu31")), "overwrite kept second string");
+								}
+								heap.decRef(hRef);
+								checkEqInt(heap.liveObjects, 0, "overwrite cleanup liveObjects == 0");
+						}
+				}
+		}
+
+		// 5. drop_local on immortal ref (0xFFFFFFFF) is a safe no-op
+		switch (heap.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
+			case Err(e): check(false, "immortal alloc failed: " + e.message);
+			case Ok(immRef):
+				heap.markImmortal(immRef);
+				var locals = new VmL1Slots(1, 65536);
+				locals.pushHeapRef(immRef);
+				var dropBuf = new BytesBuffer();
+				emitOpU32(dropBuf, BbcWriter.OP_DROP_LOCAL, 0);
+				switch (VmLower.lowerCode("drop_immortal", 5, 0, 1, 0, dropBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+					case Err(e): check(false, e.message);
+					case Ok(fn):
+						var slots = new VmL1Slots(16, 65536);
+						var meter = makeMeter(10);
+						switch (VmExec.execFunctionEx(fn, slots, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
+							case Err(e): check(false, "drop_immortal exec failed: " + e.message);
+							case Ok(_):
+								checkEqInt(heap.liveObjects, 1, "immortal object not freed by drop_local");
+						}
+				}
+				heap.free(immRef);
+				checkEqInt(heap.liveObjects, 0, "explicit free cleared immortal object");
+		}
+
+		// 6. Iterative worklist decRef via drop_local on a deep chain (depth 100)
+		var prevRef = VmSlabHeap.NULL_HEAP_REF;
+		var depth = 0;
+		while (depth < 100) {
+			var flags = prevRef != VmSlabHeap.NULL_HEAP_REF ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0;
+			var meta16 = prevRef != VmSlabHeap.NULL_HEAP_REF ? 1 : 0;
+			switch (heap.alloc(VmSlabHeap.OBJ_RECORD, 4, flags, meta16)) {
+				case Err(e): check(false, "chain alloc failed: " + e.message);
+				case Ok(curRef):
+					heap.writePayloadI32LE(curRef, 0, prevRef);
+					prevRef = curRef;
+			}
+			depth = depth + 1;
+		}
+		checkEqInt(heap.liveObjects, 100, "deep chain allocated 100 objects");
+		var chainLocals = new VmL1Slots(1, 65536);
+		chainLocals.pushHeapRef(prevRef);
+		var chainDropBuf = new BytesBuffer();
+		emitOpU32(chainDropBuf, BbcWriter.OP_DROP_LOCAL, 0);
+		switch (VmLower.lowerCode("drop_chain", 6, 0, 1, 0, chainDropBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(10);
+				switch (VmExec.execFunctionEx(fn, slots, meter, heap, chainLocals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
+					case Err(e): check(false, "drop_chain exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 0, "iterative decRef freed all 100 chained objects");
+				}
+		}
+
+		// 7. Negative: out-of-bounds local slot rejected by VmLower
+		var localOps = [
+			BbcWriter.OP_LOCAL_GET,
+			BbcWriter.OP_LOCAL_LET,
+			BbcWriter.OP_LOCAL_SET,
+			BbcWriter.OP_DROP_LOCAL,
+			BbcWriter.OP_MOVE_LOCAL
+		];
+		var oi = 0;
+		while (oi < localOps.length) {
+			var badBuf = new BytesBuffer();
+			emitOpU32(badBuf, localOps[oi], 2);
+			assertLowerErr(
+				VmLower.lowerCode("oob_slot_" + oi, 7, 0, 2, 0, badBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+				LOWER_LOCAL_SLOT_OOB,
+				"lower rejects OOB local slot for " + BbcWriter.opcodeName(localOps[oi])
+			);
+			oi = oi + 1;
+		}
+
+		// 8. Negative: frame exceeding maxFrameBytes (256 KiB) rejected by VmLower and VmExec
+		var emptyBuf = new BytesBuffer();
+		var tooManyLocals = Std.int(VmMemory.MAX_FRAME_BYTES / VmMemory.LOCAL_SLOT_BYTES) + 1;
+		assertLowerErr(
+			VmLower.lowerCode("big_frame", 8, 0, tooManyLocals, 0, emptyBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+			LOWER_FRAME_TOO_LARGE,
+			"lower rejects frame exceeding maxFrameBytes"
+		);
+		switch (VmLower.lowerCode("ok_frame", 9, 0, 16, 0, emptyBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var meter = makeMeter(10);
+				assertExecErr(
+					VmExec.execFunctionEx(fn, slots, meter, heap, null, null, null, null, 64),
+					VM_EXEC_FRAME_TOO_LARGE,
+					"exec traps when localCount exceeds maxFrameBytes"
+				);
+		}
+
+		// 9. Negative: out-of-bounds local slot trapped at runtime in VmExec
+		var craftedFn:FlatFunction = {
+			name: "crafted_oob",
+			fnIdx: 10,
+			paramCount: 0,
+			localCount: 1,
+			inoutMask: 0,
+			ops: [BbcWriter.OP_LOCAL_GET],
+			arg0: [5],
+			arg1: [0],
+			fuelCost: [1],
+			pcMap: [0],
+			bodyConsts: [],
+			decPool: [],
+			compiledBytes: 16
+		};
+		assertExecErr(
+			VmExec.execFunction(craftedFn, new VmL1Slots(4, 65536), makeMeter(10), heap),
+			VM_EXEC_LOCAL_SLOT_OOB,
+			"exec traps OOB local_get slot"
+		);
+
+		// 10. Negative: local_get stack overflow rolls back incRef; move_local overflow keeps slot
+		switch (heap.alloc(VmSlabHeap.OBJ_STRING, 4, 0, 0)) {
+			case Err(e): check(false, e.message);
+			case Ok(hRef):
+				var locals = new VmL1Slots(1, 65536);
+				locals.pushHeapRef(hRef);
+				var gBuf = new BytesBuffer();
+				emitOpU32(gBuf, BbcWriter.OP_LOCAL_GET, 0);
+				switch (VmLower.lowerCode("get_ovf", 11, 0, 1, 0, gBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+					case Err(e): check(false, e.message);
+					case Ok(fn):
+						assertExecErr(
+							VmExec.execFunctionEx(fn, new VmL1Slots(0, 65536), makeMeter(10), heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES),
+							VM_EXEC_STACK_OVERFLOW,
+							"local_get stack overflow"
+						);
+						switch (heap.getRefCount(hRef)) {
+							case Ok(rc): checkEqInt(rc, 1, "local_get overflow rolled back incRef");
+							case Err(e): check(false, e.message);
+						}
+				}
+				var mBuf = new BytesBuffer();
+				emitOpU32(mBuf, BbcWriter.OP_MOVE_LOCAL, 0);
+				switch (VmLower.lowerCode("move_ovf", 12, 0, 1, 0, mBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+					case Err(e): check(false, e.message);
+					case Ok(fn):
+						assertExecErr(
+							VmExec.execFunctionEx(fn, new VmL1Slots(0, 65536), makeMeter(10), heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES),
+							VM_EXEC_STACK_OVERFLOW,
+							"move_local stack overflow"
+						);
+						switch (locals.getHeapRef(0)) {
+							case Ok(kept): checkEqInt(kept, hRef, "move_local overflow kept source local slot");
+							case Err(e): check(false, e.message);
+						}
+				}
+				heap.decRef(hRef);
+				checkEqInt(heap.liveObjects, 0, "overflow tests left zero live L2 objects");
+		}
+	}
+
+	static function bytesEq(a:Bytes, b:Bytes):Bool {
+		if (a.length != b.length) return false;
+		var i = 0;
+		while (i < a.length) {
+			if (a.get(i) != b.get(i)) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function testSliceViewPositiveAndNegative():Void {
+		var heap = makeHeap();
+		var dataTbl:Array<Bytes> = [Bytes.ofString("0123456789ABCDEF")];
+		var slices = new VmSliceTable();
+
+		// 1. Zero-copy DATA (0x0005) slice_view with ZERO L2 heap allocation
+		var dataBuf = new BytesBuffer();
+		dataBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(dataBuf, 0);
+		dataBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(dataBuf, 4);
+		dataBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(dataBuf, 6);
+		emitOpU32(dataBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_DATA_TABLE);
+		emitOpU32(dataBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(dataBuf, BbcWriter.OP_MOVE_LOCAL, 0);
+		emitOpU32(dataBuf, BbcWriter.OP_DROP_LOCAL, 0);
+
+		switch (VmLower.lowerCode("data_slice", 20, 0, 1, 0, dataBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, "data_slice lower failed: " + e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				switch (VmExec.execFunctionEx(fn, slots, makeMeter(100), heap, null, null, dataTbl, slices, VmMemory.MAX_FRAME_BYTES)) {
+					case Err(e): check(false, "data_slice exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 0, "DATA slice_view allocates zero L2 objects");
+						switch (slots.getSliceView(0)) {
+							case Err(e): check(false, e.message);
+							case Ok(sv):
+								checkEqInt(sv.hi, VmLower.SLICE_KIND_DATA_TABLE, "slice view kind is DATA_TABLE");
+								switch (VmExec.readSliceBytes(sv.lo, slices, heap, null, dataTbl)) {
+									case Err(e): check(false, e.message);
+									case Ok(b): check(bytesEq(b, Bytes.ofString("456789")), "DATA slice_view bytes match");
+								}
+						}
+				}
+		}
+
+		// 2. Zero-copy ExternalBufHandle slice_view
+		var extTable = switch (ExternalBufTable.create(1024)) {
+			case Err(e):
+				check(false, e.message);
+				return;
+			case Ok(t): t;
+		};
+		var extHandle = switch (extTable.register(Bytes.ofString("hello_external_buf"), true)) {
+			case Err(e):
+				check(false, e.message);
+				return;
+			case Ok(h): h;
+		};
+		var extSlots = new VmL1Slots(16, 65536);
+		extSlots.pushExternalBuf(extHandle.index, extHandle.gen);
+		var extBuf = new BytesBuffer();
+		extBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(extBuf, 6);
+		extBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(extBuf, 8);
+		emitOpU32(extBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_EXTERNAL_BUF);
+		switch (VmLower.lowerCode("ext_slice", 21, 0, 0, 0, extBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				switch (VmExec.execFunctionEx(fn, extSlots, makeMeter(100), heap, null, extTable, dataTbl, slices, VmMemory.MAX_FRAME_BYTES)) {
+					case Err(e): check(false, "ext_slice exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 0, "ExternalBufHandle slice_view allocates zero L2 objects");
+						switch (extSlots.getSliceView(0)) {
+							case Err(e): check(false, e.message);
+							case Ok(sv):
+								switch (VmExec.readSliceBytes(sv.lo, slices, heap, extTable, dataTbl)) {
+									case Err(e): check(false, e.message);
+									case Ok(b): check(bytesEq(b, Bytes.ofString("external")), "ExternalBufHandle slice_view bytes match");
+								}
+						}
+				}
+		}
+
+		// 2b. Negative: TAG_ARENA_HANDLE rejected by slice_view(SLICE_KIND_EXTERNAL_BUF)
+		var arenaSlots = new VmL1Slots(16, 65536);
+		arenaSlots.pushArenaHandle(extHandle.index, extHandle.gen);
+		switch (VmLower.lowerCode("ext_reject_arena", 21, 0, 0, 0, extBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, arenaSlots, makeMeter(100), heap, null, extTable, dataTbl, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_TYPE_ERROR,
+					"TAG_ARENA_HANDLE rejected by slice_view(external_buf)"
+				);
+		}
+
+		// 3. Stale ExternalBufHandle rejected
+		extTable.unregister(extHandle);
+		var staleSlots = new VmL1Slots(16, 65536);
+		staleSlots.pushExternalBuf(extHandle.index, extHandle.gen);
+		switch (VmLower.lowerCode("ext_stale", 22, 0, 0, 0, extBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, staleSlots, makeMeter(100), heap, null, extTable, dataTbl, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_INVALID,
+					"stale ExternalBufHandle rejected by slice_view"
+				);
+		}
+
+		// 4. L2 heap bytes slice_view with zero extra L2 allocation
+		var consts:Array<BbcBodyConst> = [{ kind: BbcWriter.CONST_BYTES, data: Bytes.ofString("abcdefg") }];
+		var hBuf = new BytesBuffer();
+		emitOpU32(hBuf, BbcWriter.OP_CONST_BYTES, 0);
+		emitOpU32(hBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(hBuf, BbcWriter.OP_LOCAL_GET, 0);
+		hBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(hBuf, 2);
+		hBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(hBuf, 3);
+		emitOpU32(hBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_HEAP_BYTES);
+		switch (VmLower.lowerCode("heap_slice", 23, 0, 1, 0, hBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				var locals = new VmL1Slots(1, 65536);
+				switch (VmExec.execFunctionEx(fn, slots, makeMeter(100), heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES)) {
+					case Err(e): check(false, "heap_slice exec failed: " + e.message);
+					case Ok(_):
+						checkEqInt(heap.liveObjects, 1, "heap slice_view performs zero extra L2 allocation");
+						switch (slots.getSliceView(0)) {
+							case Err(e): check(false, e.message);
+							case Ok(sv):
+								switch (VmExec.readSliceBytes(sv.lo, slices, heap, null, null)) {
+									case Err(e): check(false, e.message);
+									case Ok(b): check(bytesEq(b, Bytes.ofString("cde")), "heap slice_view bytes match");
+								}
+						}
+						switch (locals.getHeapRef(0)) {
+							case Ok(hr):
+								switch (heap.getRefCount(hr)) {
+									case Ok(rc): checkEqInt(rc, 2, "heap slice backing rc is 2 (local + borrowed ref)");
+									case Err(e): check(false, e.message);
+								}
+								heap.decRef(hr);
+								heap.decRef(hr);
+								checkEqInt(heap.liveObjects, 0, "heap slice backing freed to 0");
+							case Err(e): check(false, e.message);
+						}
+				}
+		}
+
+		// 5. Negative: DATA slice_view exceeding backing length traps VM_EXEC_SLICE_OOB
+		var oobBuf = new BytesBuffer();
+		oobBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(oobBuf, 0);
+		oobBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(oobBuf, 10);
+		oobBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(oobBuf, 10);
+		emitOpU32(oobBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_DATA_TABLE);
+		switch (VmLower.lowerCode("oob_slice", 24, 0, 0, 0, oobBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, new VmL1Slots(16, 65536), makeMeter(100), heap, null, null, dataTbl, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_OOB,
+					"DATA slice_view exceeding backing length traps VM_EXEC_SLICE_OOB"
+				);
+		}
+
+		// 6. Negative: negative start traps VM_EXEC_SLICE_OOB
+		var negBuf = new BytesBuffer();
+		negBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(negBuf, 0);
+		negBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(negBuf, -1);
+		negBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(negBuf, 2);
+		emitOpU32(negBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_DATA_TABLE);
+		switch (VmLower.lowerCode("neg_slice", 25, 0, 0, 0, negBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, new VmL1Slots(16, 65536), makeMeter(100), heap, null, null, dataTbl, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_OOB,
+					"negative start traps VM_EXEC_SLICE_OOB"
+				);
+		}
+
+		// 7. Negative: out-of-bounds DATA table index traps VM_EXEC_SLICE_INVALID
+		var badTblBuf = new BytesBuffer();
+		badTblBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(badTblBuf, 9);
+		badTblBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(badTblBuf, 0);
+		badTblBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(badTblBuf, 1);
+		emitOpU32(badTblBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_DATA_TABLE);
+		switch (VmLower.lowerCode("bad_tbl", 26, 0, 0, 0, badTblBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, new VmL1Slots(16, 65536), makeMeter(100), heap, null, null, dataTbl, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_INVALID,
+					"OOB dataIdx traps VM_EXEC_SLICE_INVALID"
+				);
+		}
+
+		// 8. Negative: invalid sliceKind rejected by VmLower
+		var badKindBuf = new BytesBuffer();
+		emitOpU32(badKindBuf, BbcWriter.OP_SLICE_VIEW, 3);
+		assertLowerErr(
+			VmLower.lowerCode("bad_kind", 27, 0, 0, 0, badKindBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+			LOWER_INVALID_SLICE_KIND,
+			"invalid sliceKind > 2 rejected by VmLower"
+		);
+
+		// 9. RC retain/release for TAG_SLICE_VIEW backed by SLICE_KIND_HEAP_BYTES (ZERO manual decRef)
+		var rcSliceBuf = new BytesBuffer();
+		emitOpU32(rcSliceBuf, BbcWriter.OP_CONST_BYTES, 0);
+		rcSliceBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(rcSliceBuf, 1);
+		rcSliceBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(rcSliceBuf, 4);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_HEAP_BYTES);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_LOCAL_GET, 0);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_DROP_LOCAL, 0);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_LOCAL_LET, 1);
+		emitOpU32(rcSliceBuf, BbcWriter.OP_DROP_LOCAL, 1);
+		switch (VmLower.lowerCode("heap_slice_rc", 28, 0, 2, 0, rcSliceBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				var slots = new VmL1Slots(16, 65536);
+				switch (VmExec.execFunctionEx(fn, slots, makeMeter(100), heap, null, null, null, slices, VmMemory.MAX_FRAME_BYTES)) {
+					case Err(e): check(false, "heap_slice_rc exec failed: " + e.message);
+					case Ok(st):
+						checkEqInt(st.stackTop, 0, "heap_slice_rc stackTop == 0");
+						checkEqInt(heap.liveObjects, 0, "heap_slice_rc leaves liveObjects == 0 with zero manual decRef");
+				}
+		}
+
+		// 10. Negative: failing slice_view(HEAP_BYTES) OOB range frees baseLo (liveObjects == 0)
+		var heapOobBuf = new BytesBuffer();
+		emitOpU32(heapOobBuf, BbcWriter.OP_CONST_BYTES, 0);
+		heapOobBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(heapOobBuf, 4);
+		heapOobBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(heapOobBuf, 10);
+		emitOpU32(heapOobBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_HEAP_BYTES);
+		switch (VmLower.lowerCode("heap_slice_oob", 29, 0, 0, 0, heapOobBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, new VmL1Slots(16, 65536), makeMeter(100), heap, null, null, null, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_OOB,
+					"heap slice_view OOB traps VM_EXEC_SLICE_OOB"
+				);
+				checkEqInt(heap.liveObjects, 0, "heap slice_view OOB frees baseLo");
+		}
+
+		// 11. Negative: failing slice_view(HEAP_BYTES) negative length frees baseLo (liveObjects == 0)
+		var heapNegBuf = new BytesBuffer();
+		emitOpU32(heapNegBuf, BbcWriter.OP_CONST_BYTES, 0);
+		heapNegBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(heapNegBuf, 0);
+		heapNegBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(heapNegBuf, -2);
+		emitOpU32(heapNegBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_HEAP_BYTES);
+		switch (VmLower.lowerCode("heap_slice_neg", 30, 0, 0, 0, heapNegBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts)) {
+			case Err(e): check(false, e.message);
+			case Ok(fn):
+				assertExecErr(
+					VmExec.execFunctionEx(fn, new VmL1Slots(16, 65536), makeMeter(100), heap, null, null, null, slices, VmMemory.MAX_FRAME_BYTES),
+					VM_EXEC_SLICE_OOB,
+					"heap slice_view negative len traps VM_EXEC_SLICE_OOB"
+				);
+				checkEqInt(heap.liveObjects, 0, "heap slice_view negative len frees baseLo");
+		}
+
+		// 12. Negative: OBJ_RECORD rejected by slice_view(HEAP_BYTES) and freed (liveObjects == 0)
+		switch (heap.alloc(VmSlabHeap.OBJ_RECORD, 8, 0, 0)) {
+			case Err(e): check(false, "OBJ_RECORD alloc failed: " + e.message);
+			case Ok(recRef):
+				var recSlots = new VmL1Slots(16, 65536);
+				recSlots.pushHeapRef(recRef);
+				var recBuf = new BytesBuffer();
+				recBuf.addByte(BbcWriter.OP_CONST_I32);
+				writeU32LE(recBuf, 0);
+				recBuf.addByte(BbcWriter.OP_CONST_I32);
+				writeU32LE(recBuf, 2);
+				emitOpU32(recBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_HEAP_BYTES);
+				switch (VmLower.lowerCode("rec_slice", 31, 0, 0, 0, recBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
+					case Err(e): check(false, e.message);
+					case Ok(fn):
+						assertExecErr(
+							VmExec.execFunctionEx(fn, recSlots, makeMeter(100), heap, null, null, null, slices, VmMemory.MAX_FRAME_BYTES),
+							VM_EXEC_TYPE_ERROR,
+							"OBJ_RECORD rejected by slice_view(heap_bytes)"
+						);
+						checkEqInt(heap.liveObjects, 0, "OBJ_RECORD freed on slice_view(heap_bytes) type error");
+				}
+		}
+	}
+
+	static function buildBbcWithLocals(modName:String, fnName:String, localCount:Int, code:Bytes, consts:Array<BbcBodyConst>):Bytes {
+		var metaBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(metaBuf, 0);
+		BbcWriter.writeU32LE(metaBuf, 1);
+		BbcWriter.writeU32LE(metaBuf, 0);
+		metaBuf.addByte(BbcWriter.DK_FN & 0xFF);
+		BbcWriter.writeU32LE(metaBuf, 1);
+		BbcWriter.writeU16LE(metaBuf, 0);
+		metaBuf.addByte(1);
+		BbcWriter.writeMetaTrailer(
+			metaBuf,
+			BbcWriter.computeCompilerSemanticsDigest(BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION),
+			BbcWriter.computeTypeVmConfigDigest(
+				BbcWriter.DEFAULT_TVM_MAX_DEPTH,
+				BbcWriter.DEFAULT_TVM_MAX_FUEL,
+				BbcWriter.DEFAULT_TVM_MAX_CACHE,
+				BbcWriter.DEFAULT_TVM_MAX_KEY_LEN
+			),
+			[],
+			[]
+		);
+		var metaBytes = metaBuf.getBytes();
+
+		var poolBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(poolBuf, 2);
+		BbcWriter.writeLengthPrefixedString(poolBuf, modName);
+		BbcWriter.writeLengthPrefixedString(poolBuf, fnName);
+		BbcWriter.writeU32LE(poolBuf, 0);
+		var poolBytes = poolBuf.getBytes();
+
+		var bodyBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(bodyBuf, consts.length);
+		var ci = 0;
+		while (ci < consts.length) {
+			bodyBuf.addByte(consts[ci].kind & 0xFF);
+			BbcWriter.writeLengthPrefixedBytes(bodyBuf, consts[ci].data);
+			ci = ci + 1;
+		}
+		BbcWriter.writeU32LE(bodyBuf, 1);
+		BbcWriter.writeU32LE(bodyBuf, 0);
+		BbcWriter.writeU32LE(bodyBuf, localCount);
+		BbcWriter.writeU32LE(bodyBuf, 0);
+		BbcWriter.writeLengthPrefixedBytes(bodyBuf, code);
+		var bodyBytes = bodyBuf.getBytes();
+
+		var secIds = [BbcWriter.SEC_META, BbcWriter.SEC_POOL, BbcWriter.SEC_BODY];
+		var secPayloads = [metaBytes, poolBytes, bodyBytes];
+
+		var dirEnd = BbcWriter.HEADER_SIZE + BbcWriter.DIR_ENTRY_SIZE * 3;
+		var cursor = dirEnd;
+		var offsets:Array<Int> = [];
+		var i = 0;
+		while (i < 3) {
+			offsets.push(cursor);
+			cursor = BbcWriter.align4(cursor + secPayloads[i].length);
+			i = i + 1;
+		}
+
+		var out = new BytesBuffer();
+		out.addByte(BbcWriter.MAGIC_0);
+		out.addByte(BbcWriter.MAGIC_1);
+		out.addByte(BbcWriter.MAGIC_2);
+		out.addByte(BbcWriter.MAGIC_3);
+		BbcWriter.writeU16LE(out, BbcWriter.FORMAT_VERSION);
+		BbcWriter.writeU16LE(out, 0);
+		BbcWriter.writeU32LE(out, 3);
+
+		i = 0;
+		while (i < 3) {
+			BbcWriter.writeU16LE(out, secIds[i]);
+			BbcWriter.writeU16LE(out, 0);
+			BbcWriter.writeU32LE(out, offsets[i]);
+			BbcWriter.writeU32LE(out, secPayloads[i].length);
+			BbcWriter.writeU32LE(out, 0);
+			i = i + 1;
+		}
+
+		i = 0;
+		while (i < 3) {
+			out.add(secPayloads[i]);
+			var padded = BbcWriter.align4(secPayloads[i].length) - secPayloads[i].length;
+			var p = 0;
+			while (p < padded) {
+				out.addByte(0);
+				p = p + 1;
+			}
+			i = i + 1;
+		}
+		return out.getBytes();
+	}
+
+	static function testWu31BbcReaderRoundTrip():Void {
+		var codeBuf = new BytesBuffer();
+		emitOpU32(codeBuf, BbcWriter.OP_CONST_STRING, 0);
+		emitOpU32(codeBuf, BbcWriter.OP_LOCAL_LET, 0);
+		emitOpU32(codeBuf, BbcWriter.OP_MOVE_LOCAL, 0);
+		emitOpU32(codeBuf, BbcWriter.OP_DROP_LOCAL, 0);
+		emitOpU32(codeBuf, BbcWriter.OP_LOCAL_LET, 1);
+		emitOpU32(codeBuf, BbcWriter.OP_DROP_LOCAL, 1);
+		codeBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(codeBuf, 0);
+		codeBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(codeBuf, 1);
+		codeBuf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(codeBuf, 3);
+		emitOpU32(codeBuf, BbcWriter.OP_SLICE_VIEW, VmLower.SLICE_KIND_DATA_TABLE);
+		var code = codeBuf.getBytes();
+
+		var bbcBytes = buildBbcWithLocals("wu31_rt", "main", 2, code, [{ kind: BbcWriter.CONST_STRING, data: Bytes.ofString("rt_str") }]);
+		var decRes = BbcReader.decode(bbcBytes);
+		switch (decRes) {
+			case Err(e): check(false, "wu31 BbcReader.decode failed: " + e.code + ": " + e.message);
+			case Ok(dec):
+				switch (VmLower.lowerModule(dec, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+					case Err(e): check(false, "wu31 lowerModule failed: " + e.message);
+					case Ok(mod):
+						var heap = makeHeap();
+						var dataTbl:Array<Bytes> = [Bytes.ofString("XYZ123")];
+						var slices = new VmSliceTable();
+						switch (VmExec.execModuleEx(mod, 0, heap.cfg, makeMeter(100), heap, null, null, dataTbl, slices, VmMemory.MAX_FRAME_BYTES)) {
+							case Err(e): check(false, "wu31 execModule failed: " + e.message);
+							case Ok(res):
+								checkEqInt(heap.liveObjects, 0, "wu31 round-trip zero L2 leaks");
+								switch (res.slots.getSliceView(0)) {
+									case Err(e): check(false, e.message);
+									case Ok(sv):
+										switch (VmExec.readSliceBytes(sv.lo, slices, heap, null, dataTbl)) {
+											case Err(e): check(false, e.message);
+											case Ok(b): check(bytesEq(b, Bytes.ofString("YZ1")), "wu31 round-trip DATA slice matches");
+										}
+								}
+						}
+				}
+		}
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failed = 0;
@@ -1434,6 +2168,9 @@ class VmExecTest {
 		testI32LargeMulAndRemOverflow();
 		testFloatNaNComparisonsAndSpaceship();
 		testHeapRefOverflowCleanupAndNullConsts();
+		testLocalBindingsAndOwnership();
+		testSliceViewPositiveAndNegative();
+		testWu31BbcReaderRoundTrip();
 
 		var total = passed + failed;
 		Console.log("VmExecTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");

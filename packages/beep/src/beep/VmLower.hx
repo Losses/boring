@@ -19,6 +19,9 @@ enum VmLowerErrorCode {
 	LOWER_INVALID_UNOP_KIND;
 	LOWER_INVALID_BINOP_KIND;
 	LOWER_INVALID_CAST_KIND;
+	LOWER_LOCAL_SLOT_OOB;
+	LOWER_FRAME_TOO_LARGE;
+	LOWER_INVALID_SLICE_KIND;
 }
 
 typedef VmLowerError = {
@@ -64,6 +67,10 @@ class VmLower {
 	public static inline var DEFAULT_MAX_COMPILED_BYTES:Int = 16777216;
 	public static inline var BYTES_PER_INSN:Int = 16;
 
+	public static inline var SLICE_KIND_HEAP_BYTES:Int = 0;
+	public static inline var SLICE_KIND_EXTERNAL_BUF:Int = 1;
+	public static inline var SLICE_KIND_DATA_TABLE:Int = 2;
+
 	public static function errorCodeName(code:VmLowerErrorCode):String {
 		return switch (code) {
 			case LOWER_INVALID_LIMIT: "LOWER_INVALID_LIMIT";
@@ -78,6 +85,9 @@ class VmLower {
 			case LOWER_INVALID_UNOP_KIND: "LOWER_INVALID_UNOP_KIND";
 			case LOWER_INVALID_BINOP_KIND: "LOWER_INVALID_BINOP_KIND";
 			case LOWER_INVALID_CAST_KIND: "LOWER_INVALID_CAST_KIND";
+			case LOWER_LOCAL_SLOT_OOB: "LOWER_LOCAL_SLOT_OOB";
+			case LOWER_FRAME_TOO_LARGE: "LOWER_FRAME_TOO_LARGE";
+			case LOWER_INVALID_SLICE_KIND: "LOWER_INVALID_SLICE_KIND";
 		};
 	}
 
@@ -136,10 +146,53 @@ class VmLower {
 		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES,
 		bodyConsts:Null<Array<BbcBodyConst>> = null
 	):Result<FlatFunction, VmLowerError> {
+		return lowerCodeWithFrame(
+			name,
+			fnIdx,
+			paramCount,
+			localCount,
+			inoutMask,
+			code,
+			maxCompiledBytes,
+			bodyConsts,
+			VmMemory.MAX_FRAME_BYTES
+		);
+	}
+
+	public static function lowerCodeWithFrame(
+		name:String,
+		fnIdx:Int,
+		paramCount:Int,
+		localCount:Int,
+		inoutMask:Int,
+		code:Bytes,
+		maxCompiledBytes:Int,
+		bodyConsts:Null<Array<BbcBodyConst>>,
+		maxFrameBytes:Int
+	):Result<FlatFunction, VmLowerError> {
 		if (maxCompiledBytes <= 0) {
 			return Err(makeErr(
 				LOWER_INVALID_LIMIT,
 				"maxCompiledBytes must be > 0",
+				fnIdx,
+				0,
+				0
+			));
+		}
+		if (maxFrameBytes <= 0) {
+			return Err(makeErr(
+				LOWER_INVALID_LIMIT,
+				"maxFrameBytes must be > 0",
+				fnIdx,
+				0,
+				0
+			));
+		}
+		var maxLocalSlots = Std.int(maxFrameBytes / VmMemory.LOCAL_SLOT_BYTES);
+		if (localCount < 0 || localCount > maxLocalSlots) {
+			return Err(makeErr(
+				LOWER_FRAME_TOO_LARGE,
+				"localCount " + localCount + " exceeds maxFrameBytes " + maxFrameBytes + " (max " + maxLocalSlots + " slots)",
 				fnIdx,
 				0,
 				0
@@ -447,6 +500,63 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 1;
+			} else if (op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
+				|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_MOVE_LOCAL) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						BbcWriter.opcodeName(op) + " operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var highBitSet = (code.get(pc + 3) & 0x80) != 0;
+				var slot = readI32LE(code, pc);
+				if (highBitSet || slot < 0 || slot >= localCount) {
+					return Err(makeErr(
+						LOWER_LOCAL_SLOT_OOB,
+						BbcWriter.opcodeName(op) + " local slot out of bounds: " + slot + " (localCount=" + localCount + ")",
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(slot);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_SLICE_VIEW) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"slice_view operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var highBitSet = (code.get(pc + 3) & 0x80) != 0;
+				var sliceKind = readI32LE(code, pc);
+				if (highBitSet || sliceKind < 0 || sliceKind > SLICE_KIND_DATA_TABLE) {
+					return Err(makeErr(
+						LOWER_INVALID_SLICE_KIND,
+						"slice_view kind must be 0..2, got " + sliceKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(sliceKind);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,

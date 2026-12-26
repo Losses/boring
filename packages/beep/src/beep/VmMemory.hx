@@ -96,6 +96,7 @@ class VmMemory {
 	public static inline var DEFAULT_MIN_RETAINED_PAGES:Int = 2;
 
 	public static inline var MAX_FRAME_BYTES:Int = 262144;
+	public static inline var LOCAL_SLOT_BYTES:Int = 24;
 	public static inline var DEFAULT_MAX_QUEUE_BYTES:Int = 4194304;
 
 	public static inline var TWO_POW_32:Float = 4294967296.0;
@@ -109,6 +110,8 @@ class VmMemory {
 	public static inline var TAG_F64:Int = 6;
 	public static inline var TAG_HEAP_REF:Int = 7;
 	public static inline var TAG_ARENA_HANDLE:Int = 8;
+	public static inline var TAG_SLICE_VIEW:Int = 9;
+	public static inline var TAG_EXTERNAL_BUF:Int = 10;
 
 	public static function errorCodeName(code:VmMemoryErrorCode):String {
 		return switch (code) {
@@ -789,6 +792,14 @@ class VmL1Slots {
 		return this.pushRaw(VmMemory.TAG_ARENA_HANDLE, index, gen, 0.0);
 	}
 
+	public function pushSliceView(sliceIdx:Int, sliceKind:Int):Result<Bool, VmMemoryLimitError> {
+		return this.pushRaw(VmMemory.TAG_SLICE_VIEW, sliceIdx, sliceKind, 0.0);
+	}
+
+	public function pushExternalBuf(index:Int, gen:Int):Result<Bool, VmMemoryLimitError> {
+		return this.pushRaw(VmMemory.TAG_EXTERNAL_BUF, index, gen, 0.0);
+	}
+
 	public function pop():Result<Int, VmMemoryLimitError> {
 		if (this.top <= 0) {
 			return Err(VmMemory.makeError(
@@ -923,6 +934,30 @@ class VmL1Slots {
 			case Ok(_):
 				if (this.tags[idx] != VmMemory.TAG_ARENA_HANDLE) {
 					Err(VmMemory.makeError(VM_MEM_TYPE_MISMATCH, "expected TAG_ARENA_HANDLE", 0.0, 0.0, 0.0, this.pageSize, REGION_L1_STACK));
+				} else {
+					Ok({ lo: this.lo[idx], hi: this.hi[idx] });
+				}
+		};
+	}
+
+	public function getSliceView(idx:Int):Result<I64Pair, VmMemoryLimitError> {
+		return switch (this.checkSlot(idx)) {
+			case Err(e): Err(e);
+			case Ok(_):
+				if (this.tags[idx] != VmMemory.TAG_SLICE_VIEW) {
+					Err(VmMemory.makeError(VM_MEM_TYPE_MISMATCH, "expected TAG_SLICE_VIEW", 0.0, 0.0, 0.0, this.pageSize, REGION_L1_STACK));
+				} else {
+					Ok({ lo: this.lo[idx], hi: this.hi[idx] });
+				}
+		};
+	}
+
+	public function getExternalBuf(idx:Int):Result<I64Pair, VmMemoryLimitError> {
+		return switch (this.checkSlot(idx)) {
+			case Err(e): Err(e);
+			case Ok(_):
+				if (this.tags[idx] != VmMemory.TAG_EXTERNAL_BUF) {
+					Err(VmMemory.makeError(VM_MEM_TYPE_MISMATCH, "expected TAG_EXTERNAL_BUF", 0.0, 0.0, 0.0, this.pageSize, REGION_L1_STACK));
 				} else {
 					Ok({ lo: this.lo[idx], hi: this.hi[idx] });
 				}
