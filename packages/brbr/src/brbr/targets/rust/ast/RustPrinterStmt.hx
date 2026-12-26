@@ -946,6 +946,9 @@ class RustPrinterStmt {
 				} else {
 					null;
 				}
+			case EField(_, _):
+				var root = fieldChainRootIdent(expr);
+				root != null ? {src: expr, rootBase: root} : null;
 			case _: null;
 		};
 	}
@@ -1420,6 +1423,22 @@ class RustPrinterStmt {
 				spread != null && exprMayMentionIdent(spread, id);
 			case EExt(REIfExpr(c, t, e)):
 				exprMayMentionIdent(c, id) || exprMayMentionIdent(t, id) || exprMayMentionIdent(e, id);
+			case EExt(REBlockUnit(stmts)):
+				for (s in stmts) if (stmtMayMentionIdent(s, id)) return true;
+				false;
+			case EExt(REMoveClosure(_, _, body) | REBorrowClosure(_, _, body)):
+				for (s in body) if (stmtMayMentionIdent(s, id)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprMayMentionIdent(f.value, id)) return true;
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): exprMayMentionIdent(e, id);
+					case TLBBlock(stmts):
+						for (s in stmts) if (stmtMayMentionIdent(s, id)) return true;
+						false;
+				}
 			case EBlockExpr(stmts, tail):
 				for (s in stmts) if (stmtMayMentionIdent(s, id)) return true;
 				tail != null && exprMayMentionIdent(tail, id);
@@ -2112,10 +2131,24 @@ class RustPrinterStmt {
 
 	static function printStmtsWithLazyInit(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String):Void {
 		var savedBorrowed:Array<String> = [];
-		for (s in stmts) {
+		var idx = 0;
+		while (idx < stmts.length) {
+			var s = stmts[idx];
 			if (!stmtMayMentionIdent(s, name)) {
 				switch (s) {
-					case SLocal(n, _, _, init, _) if (init != null):
+					case SLocal(n, ty, mut, init, span) if (init != null):
+						if (mut == TMLet && isOwnedStringType(ty)) {
+							var aliasSrc = extractFieldCloneSource(init);
+							if (aliasSrc != null && isLocalStringFieldAliasSafe(n, aliasSrc.rootBase, stmts, idx + 1)) {
+								var effTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
+								var effInit = CoreAst.mkExpr(ECall(TCTMethod(aliasSrc.src, "as_str"), []), effTy, init.span);
+								printStmt(w, SLocal(n, effTy, mut, effInit, span));
+								var sh = RustPrinterExpr.shadowBorrowedParams([n]);
+								for (x in sh) savedBorrowed.push(x);
+								idx = idx + 1;
+								continue;
+							}
+						}
 						printStmt(w, s);
 						var sh = RustPrinterExpr.shadowBorrowedParams([n]);
 						for (x in sh) savedBorrowed.push(x);
@@ -2128,6 +2161,7 @@ class RustPrinterStmt {
 					case _:
 						printStmt(w, s);
 				}
+				idx = idx + 1;
 				continue;
 			}
 			switch (s) {
@@ -2181,12 +2215,30 @@ class RustPrinterStmt {
 						printStmts(w, def);
 						w.dedent();
 						w.writeln("}");
+					} else {
+						var hasOkOrSome = false;
+						var hasErrOrNone = false;
+						var hasWild = false;
+						var hasLitInt = false;
+						for (a in arms) {
+							switch (a.pattern) {
+								case PWildcard | PBind(_, _): hasWild = true;
+								case PEnum(_, "Ok" | "Some", _): hasOkOrSome = true;
+								case PEnum(_, "Err" | "None", _): hasErrOrNone = true;
+								case PLit({kind: ELit(TLInt(_))}): hasLitInt = true;
+								case _:
+							}
+						}
+						if (!hasWild && (hasLitInt || (hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
+							w.writeln("_ => {}");
+						}
 					}
 					w.dedent();
 					w.writeln("}");
 				case _:
 					printStmt(w, s);
 			}
+			idx = idx + 1;
 		}
 		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 	}

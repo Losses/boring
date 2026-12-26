@@ -3429,5 +3429,30 @@ class RustBackendTests {
 		];
 		var r63Out = RustPrinterStmt.printBlockToString(r63Stmts);
 		assert(contains(r63Out, "let mut __lazy_sess: Option<Sess> = None;") && contains(r63Out, "__lazy_sess.get_or_insert_with(|| self.session.clone())"), "R63 branch-only mutable field clone uses lazy Option init: " + r63Out);
+
+		// Round 64A: bare EField(self, "text") owned String local also triggers read-only &str alias/inlining
+		var r64StrTy = TTyScalar(TSString);
+		var r64SessTy = TTyNamed("", "Sess", []);
+		var r64Stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("text", r64StrTy, TMLet, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r64SessTy, null), "text"), r64StrTy, null), null),
+			SLocal("n", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r64StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
+			SReturn(CoreAst.mkExpr(EIdent("n"), TTyScalar(TSInt32), null), null)
+		];
+		var r64Out = RustPrinterStmt.printBlockToString(r64Stmts);
+		assert(contains(r64Out, "let text: &str = self.text.as_str();") && !contains(r64Out, "self.text.clone()"), "R64A bare EField owned String local aliases to &str: " + r64Out);
+
+		// Round 64B: lazy field clone init skips unrelated ELambda inside branch condition
+		var r64bStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("sess", r64SessTy, TMVar, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r64SessTy, null), "session"), r64SessTy, null))), r64SessTy, null), null),
+			SIf(
+				CoreAst.mkExpr(ELambda([{name: "x", label: null, ty: TTyScalar(TSInt32), isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}], TTyScalar(TSBool), TLBExpr(CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), null))), TTyScalar(TSBool), null),
+				[SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("sess"), r64SessTy, null), "run"), []), TTyScalar(TSUnit), null), null)],
+				null,
+				null
+			),
+			SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null), null)
+		];
+		var r64bOut = RustPrinterStmt.printBlockToString(r64bStmts);
+		assert(contains(r64bOut, "let mut __lazy_sess: Option<Sess> = None;"), "R64B lazy field clone handles ELambda in branch condition: " + r64bOut);
 	}
 }
