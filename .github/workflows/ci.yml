@@ -351,9 +351,15 @@ jobs:
       # then exactly the commit under test.
       - name: Build the boring driver
         run: |
-          mkdir -p out/driver
+          mkdir -p out/driver out/typer out/brbr
           haxe packages/driver/driver.hxml
+          haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js
+          cp packages/typer/run_cli.ts out/typer/run_cli.ts
+          haxe -cp packages/brbr/src -cp packages/bir/src -main brbr.BrbrCli -js out/brbr/brbr.js
           test -s out/driver/driver.js
+          test -s out/typer/typer-cli.js
+          test -s out/typer/run_cli.ts
+          test -s out/brbr/brbr.js
       # Install the built bundle as the `boring` command the package scripts
       # call. On Windows the package-script shell resolves command names
       # through PATHEXT: the green run 44135072552 executed
@@ -902,8 +908,8 @@ jobs:
     timeout-minutes: 240
     env:
       TIQIAN_REPOSITORY: Losses/tiqian
-      # tiqian main (PR #78, Result/V04 BannedThrow migration); carries tools/compile-bundles.py.
-      TIQIAN_REF: da4532ea4a701b70899826c0340d5a4bc879eb37
+      # tiqian main (includes flake.nix fix dropping removed boring.inputs.reflaxe); carries tools/compile-bundles.py.
+      TIQIAN_REF: 3fe739af587f491d01d93c5ff23d713dc927d073
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v17

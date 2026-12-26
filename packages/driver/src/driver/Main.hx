@@ -775,13 +775,25 @@ class Main {
 
     static function findOnPath(name:String):Null<String> {
         final pathValue = Host.env("PATH");
-        for (dir in (pathValue == null ? "" : pathValue).split(":")) {
+        #if js
+        final sep:String = Syntax.code("require('node:path').delimiter");
+        final isWin:Bool = Syntax.code("process.platform === 'win32'");
+        #else
+        final isWin = Sys.systemName() == "Windows";
+        final sep = isWin ? ";" : ":";
+        #end
+        final suffixes:Array<String> = isWin && name.indexOf(".") < 0
+            ? ["", ".exe", ".cmd", ".bat"]
+            : [""];
+        for (dir in (pathValue == null ? "" : pathValue).split(sep)) {
             if (dir.length == 0) {
                 continue;
             }
-            final candidate = joinPath(dir, name);
-            if (exists(candidate) && !Host.isDirectory(candidate)) {
-                return candidate;
+            for (ext in suffixes) {
+                final candidate = joinPath(dir, name + ext);
+                if (exists(candidate) && !Host.isDirectory(candidate)) {
+                    return candidate;
+                }
             }
         }
         return null;
