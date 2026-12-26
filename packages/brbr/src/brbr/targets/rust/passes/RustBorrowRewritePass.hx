@@ -4157,8 +4157,9 @@ class RustBorrowRewritePass {
 			var implList = traitImpls.get(traitName);
 			if (implList == null || implList.length == 0) continue;
 			for (tm in idecl.methods) {
-				var tmCount = traitMethodNameCount.exists(tm.name) ? traitMethodNameCount.get(tm.name) : 0;
-				var ntCount = nonTraitMethodCounts.exists(tm.name) ? nonTraitMethodCounts.get(tm.name) : 0;
+				var sigKey = tm.name + "/" + tm.params.length;
+				var tmCount = traitMethodNameCount.exists(sigKey) ? traitMethodNameCount.get(sigKey) : 0;
+				var ntCount = nonTraitMethodCounts.exists(sigKey) ? nonTraitMethodCounts.get(sigKey) : 0;
 				if (tmCount != 1 || ntCount > 0) continue;
 				if (tm.params.length == 0 || tm.params[0].name != "self") continue;
 
@@ -4180,11 +4181,12 @@ class RustBorrowRewritePass {
 				var pi = 1;
 				while (pi < tm.params.length) {
 					var p = tm.params[pi];
-					var isNonCopyVec = switch (p.ty) {
+					var isNonCopyVecOrStr = switch (p.ty) {
 						case TTyArray(elemTy, _): isNonCopyCandidateType(elemTy);
+						case TTyScalar(TSString): true;
 						case _: false;
 					};
-					if (isNonCopyVec && !p.isMutable && !p.isInout) {
+					if (isNonCopyVecOrStr && !p.isMutable && !p.isInout) {
 						var anyReadOnly = false;
 						var anyMutatesBinding = false;
 						for (im in matchedImpls) {
@@ -4203,7 +4205,7 @@ class RustBorrowRewritePass {
 					pi = pi + 1;
 				}
 				if (rewritten.length > 0) {
-					entries.set(tm.name, {
+					entries.set(sigKey, {
 						traitName: traitName,
 						paramOffset: 1,
 						rewrittenParams: rewritten,
@@ -4256,7 +4258,8 @@ class RustBorrowRewritePass {
 			case DInterface(idecl):
 				traitDefs.set(idecl.name, idecl);
 				for (m in idecl.methods) {
-					traitMethodNameCount.set(m.name, (traitMethodNameCount.exists(m.name) ? traitMethodNameCount.get(m.name) : 0) + 1);
+					var sk = m.name + "/" + m.params.length;
+					traitMethodNameCount.set(sk, (traitMethodNameCount.exists(sk) ? traitMethodNameCount.get(sk) : 0) + 1);
 				}
 			case DExt(RDTraitImpl(traitName, _, _, methods)):
 				var list = traitImpls.get(traitName);
@@ -4269,12 +4272,14 @@ class RustBorrowRewritePass {
 				}
 			case DClass(c):
 				for (m in c.methods) {
-					nonTraitMethodCounts.set(m.name, (nonTraitMethodCounts.exists(m.name) ? nonTraitMethodCounts.get(m.name) : 0) + 1);
+					var sk = m.name + "/" + m.params.length;
+					nonTraitMethodCounts.set(sk, (nonTraitMethodCounts.exists(sk) ? nonTraitMethodCounts.get(sk) : 0) + 1);
 				}
 			case DExt(RDImplBlock(_, _, methods, _)):
 				for (m in methods) {
 					if (!m.isStatic) {
-						nonTraitMethodCounts.set(m.name, (nonTraitMethodCounts.exists(m.name) ? nonTraitMethodCounts.get(m.name) : 0) + 1);
+						var sk = m.name + "/" + m.params.length;
+						nonTraitMethodCounts.set(sk, (nonTraitMethodCounts.exists(sk) ? nonTraitMethodCounts.get(sk) : 0) + 1);
 					}
 				}
 			case DExt(RDAttr(_, inner)):
@@ -4296,7 +4301,7 @@ class RustBorrowRewritePass {
 			case DInterface(idecl):
 				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (m in idecl.methods) {
-					var entry = entries.get(m.name);
+					var entry = entries.get(m.name + "/" + m.params.length);
 					if (entry != null && entry.traitName == idecl.name) {
 						outMethods.push(tvRewriteTraitSig(m, entry.rewrittenParams));
 					} else {
@@ -4316,7 +4321,7 @@ class RustBorrowRewritePass {
 			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
 				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (m in methods) {
-					var entry = entries.get(m.name);
+					var entry = entries.get(m.name + "/" + m.params.length);
 					if (entry != null && entry.traitName == traitName) {
 						var nm = tvRewriteTraitImplMethod(m, entry.rewrittenParams, entry.origTys, entries);
 						outMethods.push(nm);
@@ -4434,8 +4439,11 @@ class RustBorrowRewritePass {
 				});
 				if (fn.body != null && isParamDisqualified(p.name, fn.body)) {
 					var idExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EIdent(p.name), ty: TTyExt(RTRef(false, null, origTy)), span: fn.span};
-					var cloneExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EExt(REClone(idExpr)), ty: origTy, span: fn.span};
-					prelude.push(SLocal(p.name, origTy, TMLet, cloneExpr, fn.span));
+					var isStr = switch (origTy) { case TTyScalar(TSString): true; case _: false; };
+					var ownedExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = isStr
+						? {kind: ECall(TCTMethod(idExpr, "to_string"), []), ty: origTy, span: fn.span}
+						: {kind: EExt(REClone(idExpr)), ty: origTy, span: fn.span};
+					prelude.push(SLocal(p.name, origTy, TMLet, ownedExpr, fn.span));
 				} else {
 					borrowedNames.push(p.name);
 				}
@@ -4585,7 +4593,7 @@ class RustBorrowRewritePass {
 					case _: target;
 				};
 				var callEntry = switch (target) {
-					case TCTMethod(_, m): entries.get(m);
+					case TCTMethod(_, m): entries.get(m + "/" + (args.length + 1));
 					case _: null;
 				};
 				var outArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
