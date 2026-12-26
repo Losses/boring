@@ -4,6 +4,10 @@ import std.HashMap;
 import std.Result;
 import beep.Ast;
 import beep.TyperSymbols;
+import beep.TyperRecords;
+import beep.TyperTraits;
+import beep.TyperEffects;
+import beep.TyperNumerics;
 
 /**
  * Deterministic error kinds for Beep bidirectional type inference,
@@ -29,6 +33,31 @@ enum BeepTypeErrorKind {
 	TEInfiniteType;
 	TEInvalidTraitBound;
 	TEPrivateAccess;
+	TEDuplicateField;
+	TEMissingField;
+	TEDuplicateVariant;
+	TEUnknownVariant;
+	TENonExhaustiveMatch;
+	TEUnreachableMatchArm;
+	TEHostAnonymousRecord;
+	TERecordOriginBypass;
+	TERecordNotComparable;
+	TEInvalidProjection;
+	TERecursiveRecord;
+	TEOrphanImpl;
+	TEOverlappingImpl;
+	TENotObjectSafe;
+	TEInvalidStructuralDerive;
+	TEForbiddenUnwrap;
+	TEForbiddenCheckedBlock;
+	TEInvalidPropagationOperand;
+	TEInvalidPropagationContext;
+	TEMissingDisplayForEntrypoint;
+	TEInvalidArithMethod;
+	TEImplicitFloatNarrowing;
+	TELossyIntNarrowing;
+	TEConflictingNumericSuffix;
+	TEForbiddenFma;
 }
 
 typedef BeepTypeError = {
@@ -41,6 +70,25 @@ typedef BeepRecordField = {
 	name:String,
 	ty:BeepType,
 	declOrder:Int
+}
+
+typedef RecordOrigin = {
+	sourceModule:String,
+	sourceName:String,
+	isProjection:Bool
+}
+
+enum BeepVariantPayload {
+	BVPUnit;
+	BVPTuple(types:Array<BeepType>);
+	BVPNamed(fields:Array<BeepRecordField>);
+}
+
+typedef BeepEnumVariant = {
+	name:String,
+	payload:BeepVariantPayload,
+	declOrder:Int,
+	span:Span
 }
 
 /**
@@ -105,6 +153,7 @@ typedef FnScheme = {
 	params:Array<ParamScheme>,
 	retType:BeepType,
 	isFlow:Bool,
+	isHostBoundary:Bool,
 	span:Span
 }
 
@@ -116,8 +165,13 @@ typedef TypeDeclScheme = {
 	isEnum:Bool,
 	isInterface:Bool,
 	isAlias:Bool,
+	isHostClass:Bool,
+	hasCustomImpl:Bool,
 	aliasTarget:Null<BeepType>,
 	fields:Array<BeepRecordField>,
+	fieldVis:Array<Visibility>,
+	variants:Array<BeepEnumVariant>,
+	ifaceMethods:Array<InterfaceMethodInfo>,
 	span:Span
 }
 
@@ -128,6 +182,7 @@ typedef ImplEntry = {
 	ifaceArgs:Array<BeepType>,
 	target:BeepType,
 	typeParams:Array<GenericParamInfo>,
+	isStructuralDerive:Bool,
 	span:Span
 }
 
@@ -156,18 +211,48 @@ typedef TypedModule = {
 	fnOrder:Array<String>,
 	fnSchemes:HashMap<String, FnScheme>,
 	typeSchemes:HashMap<String, TypeDeclScheme>,
+	typeOrder:Array<String>,
 	constTypes:HashMap<String, BeepType>
+}
+
+typedef PendingDynCheck = {
+	moduleName:String,
+	ifaceName:String,
+	span:Span
+}
+
+typedef ArithSemanticsEntry = {
+	span:Span,
+	op:String,
+	semantics:ArithSemantics
 }
 
 typedef TypedProgram = {
 	modules:HashMap<String, TypedModule>,
 	moduleOrder:Array<String>,
-	impls:Array<ImplEntry>
+	impls:Array<ImplEntry>,
+	vtables:HashMap<String, VTableLayout>,
+	vtableOrder:Array<String>,
+	originByCanonical:HashMap<String, RecordOrigin>,
+	originCanonicalOrder:Array<String>,
+	arithSemantics:Array<ArithSemanticsEntry>,
+	numericPolicy:NumericPolicySummary,
+	floatRoles:Array<FloatRoleEntry>,
+	mathCalls:Array<MathCallEntry>,
+	canonicalFloatKeys:Array<CanonicalFloatKeyEntry>,
+	hostInt64Abis:Array<HostInt64AbiEntry>
 }
 
 typedef PendingBound = {
 	ty:BeepType,
 	bound:TraitBound,
+	span:Span
+}
+
+typedef PendingPropagationCheck = {
+	operandTy:BeepType,
+	retTy:BeepType,
+	expectedResultTy:BeepType,
 	span:Span
 }
 
@@ -190,6 +275,8 @@ typedef TypeCtx = {
 	nextTypeParamId:Int,
 	pendingVars:Array<PendingVar>,
 	pendingBounds:Array<PendingBound>,
+	pendingDynChecks:Array<PendingDynCheck>,
+	pendingPropagationChecks:Array<PendingPropagationCheck>,
 	typeParamBounds:HashMap<Int, Array<TraitBound>>,
 	activeTypeParams:HashMap<String, GenericParamInfo>,
 	activeTypeParamNames:Array<String>,
@@ -198,6 +285,8 @@ typedef TypeCtx = {
 	fnNextLocalId:Int,
 	currentRetType:BeepType,
 	deferAliasExpansion:Bool,
+	varOrigins:HashMap<Int, RecordOrigin>,
+	lastExprOrigin:Null<RecordOrigin>,
 	errors:Array<BeepTypeError>
 }
 
@@ -234,6 +323,31 @@ class Typer {
 			case TEInfiniteType: "TEInfiniteType";
 			case TEInvalidTraitBound: "TEInvalidTraitBound";
 			case TEPrivateAccess: "TEPrivateAccess";
+			case TEDuplicateField: "TEDuplicateField";
+			case TEMissingField: "TEMissingField";
+			case TEDuplicateVariant: "TEDuplicateVariant";
+			case TEUnknownVariant: "TEUnknownVariant";
+			case TENonExhaustiveMatch: "TENonExhaustiveMatch";
+			case TEUnreachableMatchArm: "TEUnreachableMatchArm";
+			case TEHostAnonymousRecord: "TEHostAnonymousRecord";
+			case TERecordOriginBypass: "TERecordOriginBypass";
+			case TERecordNotComparable: "TERecordNotComparable";
+			case TEInvalidProjection: "TEInvalidProjection";
+			case TERecursiveRecord: "TERecursiveRecord";
+			case TEOrphanImpl: "TEOrphanImpl";
+			case TEOverlappingImpl: "TEOverlappingImpl";
+			case TENotObjectSafe: "TENotObjectSafe";
+			case TEInvalidStructuralDerive: "TEInvalidStructuralDerive";
+			case TEForbiddenUnwrap: "TEForbiddenUnwrap";
+			case TEForbiddenCheckedBlock: "TEForbiddenCheckedBlock";
+			case TEInvalidPropagationOperand: "TEInvalidPropagationOperand";
+			case TEInvalidPropagationContext: "TEInvalidPropagationContext";
+			case TEMissingDisplayForEntrypoint: "TEMissingDisplayForEntrypoint";
+			case TEInvalidArithMethod: "TEInvalidArithMethod";
+			case TEImplicitFloatNarrowing: "TEImplicitFloatNarrowing";
+			case TELossyIntNarrowing: "TELossyIntNarrowing";
+			case TEConflictingNumericSuffix: "TEConflictingNumericSuffix";
+			case TEForbiddenFma: "TEForbiddenFma";
 		};
 	}
 
@@ -969,6 +1083,9 @@ class Typer {
 			default:
 		}
 
+		if (TyperNumerics.checkImplicitNumericConversion(a, b, ctx.subst, span, ctx.errors)) {
+			return false;
+		}
 		pushErr(
 			ctx,
 			TETypeMismatch,
@@ -1003,6 +1120,7 @@ class Typer {
 
 	static function builtinGenericArity(name:String):Int {
 		return switch (name) {
+			case "ArithErr": 0;
 			case "Array", "MutArray", "Set", "Option", "ReadOnlySlice", "Slice": 1;
 			case "Map", "MutMap", "Result": 2;
 			default: -1;
@@ -1127,6 +1245,9 @@ class Typer {
 							span
 						);
 					}
+					if ((info.name == "Map" || info.name == "MutMap" || info.name == "Set") && resolvedArgs.length >= 1) {
+						TyperNumerics.recordCanonicalFloatKeyIfNeeded(resolvedArgs[0], ctx.subst, span, ctx.program.canonicalFloatKeys);
+					}
 					return BTNamed("", info.name, resolvedArgs);
 				}
 				var scheme = lookupTypeScheme(ctx, info.moduleName, info.name);
@@ -1192,6 +1313,11 @@ class Typer {
 				var resolvedIface = resolveTypeExpr(ctx, iface);
 				switch (resolvedIface) {
 					case BTNamed(m, n, args):
+						ctx.pendingDynChecks.push({
+							moduleName: m,
+							ifaceName: n,
+							span: span
+						});
 						BTDyn(m, n, args);
 					default:
 						pushErr(ctx, TEInvalidTraitBound, "dyn requires an interface type", span);
@@ -1199,16 +1325,23 @@ class Typer {
 				}
 			case TyRecord(fields, _):
 				var rfs:Array<BeepRecordField> = [];
+				var seen = new HashMap<String, Bool>();
 				var i = 0;
 				while (i < fields.length) {
+					var f = fields[i];
+					if (seen.exists(f.name)) {
+						pushErr(ctx, TEDuplicateField, "duplicate field '" + f.name + "' in anonymous record type", f.span);
+					} else {
+						seen.set(f.name, true);
+					}
 					rfs.push({
-						name: fields[i].name,
-						ty: resolveTypeExpr(ctx, fields[i].ty),
-						declOrder: fields[i].declOrder
+						name: f.name,
+						ty: resolveTypeExpr(ctx, f.ty),
+						declOrder: f.declOrder
 					});
 					i = i + 1;
 				}
-				BTRecord(rfs);
+				BTRecord(TyperRecords.canonicalizeFields(rfs));
 			case TyUnion(_, _, span), TyPlus(_, _, span), TyMinus(_, _, span),
 				TyLiteral(_, span), TyCall(_, _, span), TyArrayLit(_, span), TyMatch(_, _, span):
 				pushErr(ctx, TEInvalidAnnotation, "type expression requires TypeVm evaluation (handled outside WU-10 core)", span);
@@ -1388,9 +1521,25 @@ class Typer {
 		};
 	}
 
+	static function isBuiltinDisplayType(ty:BeepType):Bool {
+		return switch (ty) {
+			case BTUnit, BTBool, BTInt, BTInt8, BTInt16, BTInt64,
+				BTUInt8, BTUInt16, BTUInt32, BTUInt64,
+				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes:
+				true;
+			case BTNamed(_, name, args) if (name == "ArithErr" && args.length == 0):
+				true;
+			default:
+				false;
+		};
+	}
+
 	static function satisfiesBound(ctx:TypeCtx, ty:BeepType, bound:TraitBound, depth:Int):Bool {
 		if (depth > MAX_BOUND_DEPTH) return false;
 		var resolved = resolve(ty, ctx.subst);
+		if (bound.ifaceName == "Display" && bound.args.length == 0 && isBuiltinDisplayType(resolved)) {
+			return true;
+		}
 		switch (resolved) {
 			case BTTypeParam(tpId, _):
 				if (ctx.typeParamBounds.exists(tpId)) {
@@ -1448,6 +1597,37 @@ class Typer {
 				if (ok) return true;
 			}
 			i = i + 1;
+		}
+		// @structuralDerive applies strictly to anonymous structural records and never overrides nominal impls.
+		switch (resolved) {
+			case BTRecord(fields):
+				if (TyperTraits.isCanonicalStructuralTrait(bound.ifaceName)) {
+					var hasDerive = false;
+					var dIdx = 0;
+					while (dIdx < impls.length) {
+						var imp = impls[dIdx];
+						if (imp.isStructuralDerive
+							&& imp.ifaceModule == bound.moduleName
+							&& imp.ifaceName == bound.ifaceName) {
+							hasDerive = true;
+							break;
+						}
+						dIdx = dIdx + 1;
+					}
+					if (hasDerive) {
+						return TyperTraits.recordSatisfiesStructuralTrait(
+							fields,
+							null,
+							ctx.currentModule.moduleName,
+							ctx.currentModule.moduleName,
+							bound.ifaceName,
+							ctx.subst,
+							function(m, n) return lookupTypeScheme(ctx, m, n),
+							depth + 1
+						);
+					}
+				}
+			default:
 		}
 		return false;
 	}
@@ -1587,6 +1767,127 @@ class Typer {
 		expected:Null<BeepType>,
 		span:Span
 	):BeepType {
+		if (TyperEffects.isForbiddenCheckedBlockCall(callee, args)) {
+			TyperEffects.rejectForbiddenCheckedBlock(span, ctx.errors);
+			var blkIdx = 0;
+			while (blkIdx < args.length) {
+				synthExpr(ctx, args[blkIdx].value);
+				blkIdx = blkIdx + 1;
+			}
+			return expected != null ? expected : freshTypeVar(ctx, span);
+		}
+		var mathCall = TyperNumerics.classifyMathCall(callee);
+		if (mathCall != null) {
+			if (mathCall.isForbiddenFma) {
+				TyperNumerics.rejectForbiddenFma(mathCall.fnName, span, ctx.errors);
+				var fIdx = 0;
+				while (fIdx < args.length) {
+					synthExpr(ctx, args[fIdx].value);
+					fIdx = fIdx + 1;
+				}
+				return expected != null ? expected : BTFloat;
+			}
+			var wantArity = TyperNumerics.mathFnArity(mathCall.fnName);
+			if (args.length != wantArity) {
+				pushErr(
+					ctx,
+					TEArgArityMismatch,
+					"call to '" + mathCall.modulePath + "." + mathCall.fnName + "' expects " + wantArity + " argument(s), got " + args.length,
+					span
+				);
+			}
+			var mIdx = 0;
+			while (mIdx < args.length) {
+				checkExpr(ctx, args[mIdx].value, BTFloat);
+				mIdx = mIdx + 1;
+			}
+			ctx.program.mathCalls.push({
+				span: span,
+				modulePath: mathCall.modulePath,
+				fnName: mathCall.fnName,
+				tier: mathCall.tier,
+				maxUlpLabel: TyperNumerics.mathTierUlpLabel(mathCall.tier)
+			});
+			if (expected != null) {
+				unify(ctx, BTFloat, expected, span);
+			}
+			return BTFloat;
+		}
+		if (TyperEffects.isPanicCall(callee)) {
+			var pIdx = 0;
+			while (pIdx < args.length) {
+				if (pIdx == 0) {
+					checkExpr(ctx, args[pIdx].value, BTString);
+				} else {
+					synthExpr(ctx, args[pIdx].value);
+				}
+				pIdx = pIdx + 1;
+			}
+			return TyperEffects.checkPanicCall(args, span, ctx.errors);
+		}
+		switch (callee) {
+			case EIdent(name, iSpan) if (TyperEffects.isForbiddenUnwrapMethod(name)):
+				var uIdx = 0;
+				while (uIdx < args.length) {
+					synthExpr(ctx, args[uIdx].value);
+					uIdx = uIdx + 1;
+				}
+				TyperEffects.rejectForbiddenUnwrap(name, iSpan, ctx.errors);
+				return expected != null ? expected : freshTypeVar(ctx, span);
+			case EField(obj, field, fSpan):
+				if (TyperEffects.isForbiddenUnwrapMethod(field)) {
+					synthExpr(ctx, obj);
+					var uIdx = 0;
+					while (uIdx < args.length) {
+						synthExpr(ctx, args[uIdx].value);
+						uIdx = uIdx + 1;
+					}
+					TyperEffects.rejectForbiddenUnwrap(field, fSpan, ctx.errors);
+					return expected != null ? expected : freshTypeVar(ctx, span);
+				}
+				if (TyperNumerics.isNumericConversionMethod(field)) {
+					var convObjTy = resolve(synthExpr(ctx, obj), ctx.subst);
+					var convArgIdx = 0;
+					while (convArgIdx < args.length) {
+						synthExpr(ctx, args[convArgIdx].value);
+						convArgIdx = convArgIdx + 1;
+					}
+					var convRet = TyperNumerics.checkConversionMethod(
+						field,
+						convObjTy,
+						args.length,
+						ctx.subst,
+						span,
+						ctx.errors,
+						ctx.program.floatRoles
+					);
+					if (convRet != null) {
+						if (expected != null) {
+							unify(ctx, convRet, expected, span);
+						}
+						return convRet;
+					}
+				}
+				var arithSpec = TyperEffects.lookupArithMethod(field);
+				if (arithSpec != null) {
+					var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+					var retTy = TyperEffects.checkArithMethod(arithSpec, objTy, args.length, ctx.subst, span, ctx.errors);
+					var aIdx = 0;
+					while (aIdx < args.length) {
+						if (!arithSpec.unary && aIdx == 0) {
+							checkExpr(ctx, args[aIdx].value, objTy);
+						} else {
+							synthExpr(ctx, args[aIdx].value);
+						}
+						aIdx = aIdx + 1;
+					}
+					if (expected != null) {
+						unify(ctx, retTy, expected, span);
+					}
+					return retTy;
+				}
+			default:
+		}
 		var lookup = lookupFnSchemeByExpr(ctx, callee);
 		if (lookup.accessDenied) {
 			var aIdx = 0;
@@ -1610,16 +1911,29 @@ class Typer {
 			var i = 0;
 			while (i < args.length) {
 				var a = args[i];
+				ctx.lastExprOrigin = null;
+				var actualArgTy:BeepType;
 				if (i < inst.paramTypes.length) {
 					var paramTy = inst.paramTypes[i];
 					var expectedArgTy = switch (resolve(paramTy, ctx.subst)) {
 						case BTInout(inner): inner;
 						default: paramTy;
 					};
-					checkExpr(ctx, a.value, expectedArgTy);
+					actualArgTy = checkExpr(ctx, a.value, expectedArgTy);
 				} else {
-					synthExpr(ctx, a.value);
+					actualArgTy = synthExpr(ctx, a.value);
 				}
+				if (scheme.isHostBoundary) {
+					TyperRecords.checkHostBoundaryArg(
+						actualArgTy,
+						ctx.lastExprOrigin,
+						ctx.subst,
+						scheme.name,
+						a.span,
+						ctx.errors
+					);
+				}
+				ctx.lastExprOrigin = null;
 				i = i + 1;
 			}
 			if (expected != null) {
@@ -1781,7 +2095,28 @@ class Typer {
 				return;
 			case PIdent(name, span):
 				if (name != "_") {
-					allocLocalVar(ctx, name, ty, isMut, false, span);
+					var isZeroArgVariant = false;
+					switch (resolve(ty, ctx.subst)) {
+						case BTNamed(mn, enName, _):
+							var enTs = lookupTypeScheme(ctx, mn, enName);
+							if (enTs != null && enTs.isEnum) {
+								var vi = 0;
+								while (vi < enTs.variants.length) {
+									if (enTs.variants[vi].name == name) {
+										switch (enTs.variants[vi].payload) {
+											case BVPUnit: isZeroArgVariant = true;
+											default:
+										}
+										break;
+									}
+									vi = vi + 1;
+								}
+							}
+						default:
+					}
+					if (!isZeroArgVariant) {
+						allocLocalVar(ctx, name, ty, isMut, false, span);
+					}
 				}
 			case PTuple(items, span):
 				var itemTys:Array<BeepType> = [];
@@ -1796,21 +2131,112 @@ class Typer {
 					bindPattern(ctx, items[j], itemTys[j], isMut);
 					j = j + 1;
 				}
-			case PVariant(_, args, named, _):
-				var i = 0;
-				while (i < args.length) {
-					bindPattern(ctx, args[i], freshTypeVar(ctx, args[i] != null ? spanOfPattern(args[i]) : emptySpan(ctx.currentModule.file)), isMut);
-					i = i + 1;
+			case PVariant(path, args, named, span):
+				var vName = path.length > 0 ? path[path.length - 1] : "";
+				var resolvedTy = resolve(ty, ctx.subst);
+				var handled = false;
+				switch (resolvedTy) {
+					case BTNamed(mn, enName, typeArgs):
+						var enTs = lookupTypeScheme(ctx, mn, enName);
+						if (enTs != null && enTs.isEnum) {
+							handled = true;
+							var matchedVariant:Null<BeepEnumVariant> = null;
+							var vi = 0;
+							while (vi < enTs.variants.length) {
+								if (enTs.variants[vi].name == vName) {
+									matchedVariant = enTs.variants[vi];
+									break;
+								}
+								vi = vi + 1;
+							}
+							if (matchedVariant == null) {
+								// Unknown variant error is already reported by checkEnumMatchExhaustiveness for match arms.
+								var i = 0;
+								while (i < args.length) {
+									bindPattern(ctx, args[i], freshTypeVar(ctx, args[i] != null ? spanOfPattern(args[i]) : span), isMut);
+									i = i + 1;
+								}
+								var j = 0;
+								while (j < named.length) {
+									var nf = named[j];
+									if (nf.pat != null) {
+										bindPattern(ctx, nf.pat, freshTypeVar(ctx, nf.span), isMut);
+									} else {
+										allocLocalVar(ctx, nf.name, freshTypeVar(ctx, nf.span), isMut, false, nf.span);
+									}
+									j = j + 1;
+								}
+							} else {
+								var mapping = new HashMap<Int, BeepType>();
+								var mIdx = 0;
+								while (mIdx < enTs.typeParams.length) {
+									var argTy = mIdx < typeArgs.length ? typeArgs[mIdx] : freshTypeVar(ctx, span);
+									mapping.set(enTs.typeParams[mIdx].id, argTy);
+									mIdx = mIdx + 1;
+								}
+								switch (matchedVariant.payload) {
+									case BVPUnit:
+										if (args.length > 0 || named.length > 0) {
+											pushErr(ctx, TEArgArityMismatch, "variant '" + enName + "." + vName + "' expects 0 payload arguments, got " + (args.length + named.length), span);
+										}
+									case BVPTuple(types):
+										if (named.length > 0 || args.length != types.length) {
+											pushErr(ctx, TEArgArityMismatch, "variant '" + enName + "." + vName + "' expects " + types.length + " positional payload argument(s), got " + args.length, span);
+										}
+										var i = 0;
+										while (i < args.length) {
+											var pTy = i < types.length ? substituteType(types[i], mapping) : freshTypeVar(ctx, spanOfPattern(args[i]));
+											bindPattern(ctx, args[i], pTy, isMut);
+											i = i + 1;
+										}
+									case BVPNamed(fields):
+										if (args.length > 0) {
+											pushErr(ctx, TEArgArityMismatch, "variant '" + enName + "." + vName + "' expects named fields, got " + args.length + " positional argument(s)", span);
+										}
+										var j = 0;
+										while (j < named.length) {
+											var nf = named[j];
+											var fTy:Null<BeepType> = null;
+											var fi = 0;
+											while (fi < fields.length) {
+												if (fields[fi].name == nf.name) {
+													fTy = substituteType(fields[fi].ty, mapping);
+													break;
+												}
+												fi = fi + 1;
+											}
+											if (fTy == null) {
+												pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + nf.name + "' on variant '" + enName + "." + vName + "'", nf.span);
+												fTy = freshTypeVar(ctx, nf.span);
+											}
+											if (nf.pat != null) {
+												bindPattern(ctx, nf.pat, fTy, isMut);
+											} else {
+												allocLocalVar(ctx, nf.name, fTy, isMut, false, nf.span);
+											}
+											j = j + 1;
+										}
+								}
+							}
+						}
+					default:
 				}
-				var j = 0;
-				while (j < named.length) {
-					var nf = named[j];
-					if (nf.pat != null) {
-						bindPattern(ctx, nf.pat, freshTypeVar(ctx, nf.span), isMut);
-					} else {
-						allocLocalVar(ctx, nf.name, freshTypeVar(ctx, nf.span), isMut, false, nf.span);
+				if (!handled) {
+					var i = 0;
+					while (i < args.length) {
+						bindPattern(ctx, args[i], freshTypeVar(ctx, args[i] != null ? spanOfPattern(args[i]) : emptySpan(ctx.currentModule.file)), isMut);
+						i = i + 1;
 					}
-					j = j + 1;
+					var j = 0;
+					while (j < named.length) {
+						var nf = named[j];
+						if (nf.pat != null) {
+							bindPattern(ctx, nf.pat, freshTypeVar(ctx, nf.span), isMut);
+						} else {
+							allocLocalVar(ctx, nf.name, freshTypeVar(ctx, nf.span), isMut, false, nf.span);
+						}
+						j = j + 1;
+					}
 				}
 			case PRecord(_, fields, _, _):
 				var i = 0;
@@ -1843,6 +2269,7 @@ class Typer {
 	static function checkStmt(ctx:TypeCtx, stmt:Stmt):Void {
 		switch (stmt) {
 			case SLet(pat, tyAnn, init, elseBlock, span):
+				ctx.lastExprOrigin = null;
 				var varTy:BeepType;
 				if (tyAnn != null) {
 					varTy = resolveTypeExpr(ctx, tyAnn);
@@ -1850,13 +2277,25 @@ class Typer {
 				} else {
 					varTy = synthExpr(ctx, init);
 				}
+				TyperNumerics.recordFloatStorageRole(varTy, ctx.subst, span, "let", ctx.program.floatRoles);
+				var initOrigin = ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
 				if (elseBlock != null) {
 					pushScope(ctx);
 					checkStmtListTail(ctx, elseBlock, null, span);
 					popScope(ctx);
 				}
+				var beforeCount = ctx.fnVars.length;
 				bindPattern(ctx, pat, varTy, false);
+				if (initOrigin != null && ctx.fnVars.length > beforeCount) {
+					var bIdx = beforeCount;
+					while (bIdx < ctx.fnVars.length) {
+						ctx.varOrigins.set(ctx.fnVars[bIdx].id, initOrigin);
+						bIdx = bIdx + 1;
+					}
+				}
 			case SVar(name, tyAnn, init, span):
+				ctx.lastExprOrigin = null;
 				var varTy:BeepType;
 				if (tyAnn != null) {
 					varTy = resolveTypeExpr(ctx, tyAnn);
@@ -1864,10 +2303,31 @@ class Typer {
 				} else {
 					varTy = synthExpr(ctx, init);
 				}
-				allocLocalVar(ctx, name, varTy, true, false, span);
+				TyperNumerics.recordFloatStorageRole(varTy, ctx.subst, span, "var", ctx.program.floatRoles);
+				var initOrigin = ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
+				var sv = allocLocalVar(ctx, name, varTy, true, false, span);
+				if (initOrigin != null) {
+					ctx.varOrigins.set(sv.id, initOrigin);
+				}
 			case SAssign(target, _, value, span):
 				var tTy = synthExpr(ctx, target);
+				ctx.lastExprOrigin = null;
 				checkExpr(ctx, value, tTy);
+				var valOrigin = ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
+				switch (target) {
+					case EIdent(name, _):
+						var lv = lookupLocal(ctx, name);
+						if (lv != null) {
+							if (valOrigin != null) {
+								ctx.varOrigins.set(lv.id, valOrigin);
+							} else {
+								ctx.varOrigins.remove(lv.id);
+							}
+						}
+					default:
+				}
 			case SExpr(ex, _):
 				synthExpr(ctx, ex);
 			case SReturn(value, _):
@@ -1912,6 +2372,14 @@ class Typer {
 
 	static function checkExpr(ctx:TypeCtx, expr:Expr, expected:BeepType):BeepType {
 		return switch (expr) {
+			case EInt(_, _, _), EFloat(_, _, _):
+				if (TyperNumerics.checkNumericSuffix(expr, expected, ctx.subst, ctx.errors)) {
+					synthExpr(ctx, expr);
+				} else {
+					var actual = synthExpr(ctx, expr);
+					unify(ctx, actual, expected, spanOfExpr(expr));
+					actual;
+				}
 			case EClosure(params, retAnn, isFlow, body, span):
 				checkClosure(ctx, params, retAnn, isFlow, body, expected, span);
 			case ECall(callee, typeArgs, args, span):
@@ -2054,6 +2522,9 @@ class Typer {
 			case EIdent(name, span):
 				var lv = lookupLocal(ctx, name);
 				if (lv != null) {
+					if (ctx.varOrigins.exists(lv.id)) {
+						ctx.lastExprOrigin = ctx.varOrigins.get(lv.id);
+					}
 					lv.ty;
 				} else {
 					var mod = ctx.currentModule;
@@ -2180,6 +2651,14 @@ class Typer {
 									pushErr(ctx, TEInvalidOperator, "unary '-' requires numeric type, got " + typeToString(r, ctx.subst), span);
 							}
 						}
+						var unSem = TyperEffects.classifyUnaryArithSemantics(op, r, ctx.subst);
+						if (unSem != null) {
+							ctx.program.arithSemantics.push({
+								span: span,
+								op: "UNeg",
+								semantics: unSem
+							});
+						}
 						opTy;
 					case UBitNot:
 						var r = resolve(opTy, ctx.subst);
@@ -2193,21 +2672,125 @@ class Typer {
 						opTy;
 				}
 			case EBinary(op, left, right, span):
+				ctx.lastExprOrigin = null;
 				var lt = synthExpr(ctx, left);
-				var rt = synthExpr(ctx, right);
+				var leftOrigin = ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
+				var subKeysPre = op == OpSub ? TyperRecords.extractSubKeys(right) : null;
+				var rt = subKeysPre != null ? BTString : synthExpr(ctx, right);
+				var rightOrigin = subKeysPre != null ? null : ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
 				switch (op) {
 					case OpAnd, OpOr:
 						unify(ctx, lt, BTBool, span);
 						unify(ctx, rt, BTBool, span);
 						BTBool;
-					case OpEq, OpNotEq, OpLt, OpLtEq, OpGt, OpGtEq:
+					case OpEq, OpNotEq:
+						unify(ctx, lt, rt, span);
+						var resL = resolve(lt, ctx.subst);
+						var isRecCheck = switch (resL) {
+							case BTRecord(_), BTTypeParam(_, _): true;
+							case BTNamed(mn, rn, _):
+								var tsEq = lookupTypeScheme(ctx, mn, rn);
+								tsEq != null && (tsEq.isRecord || tsEq.isHostClass);
+							default: false;
+						};
+						if (isRecCheck && !TyperRecords.typeSupportsEq(resL, ctx.program, ctx.subst, new HashMap<String, Bool>(), ctx.typeParamBounds)) {
+							var eqMsg = switch (resL) {
+								case BTTypeParam(_, tpName):
+									"type parameter '" + tpName + "' does not declare an Eq bound and does not support '==' or '!='";
+								default:
+									"record type " + typeToString(resL, ctx.subst) + " contains non-Eq field(s) and does not support '==' or '!='";
+							};
+							pushErr(
+								ctx,
+								TERecordNotComparable,
+								eqMsg,
+								span
+							);
+						}
+						BTBool;
+					case OpLt, OpLtEq, OpGt, OpGtEq:
 						unify(ctx, lt, rt, span);
 						BTBool;
 					case OpAdd:
+						var lRec = extractRecordFieldsAndOrigin(ctx, lt, leftOrigin, span, true);
+						var rRec = extractRecordFieldsAndOrigin(ctx, rt, rightOrigin, span, true);
+						if (lRec != null && rRec != null) {
+							var hi = 0;
+							while (hi < lRec.hidden.length) {
+								pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(lRec.hidden[hi].err), span);
+								hi = hi + 1;
+							}
+							var hj = 0;
+							while (hj < rRec.hidden.length) {
+								pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(rRec.hidden[hj].err), span);
+								hj = hj + 1;
+							}
+							var merged = TyperRecords.mergeFields(lRec.fields, rRec.fields);
+							var combinedOrigin:Null<RecordOrigin> = mergeOrigins(lRec.origin, rRec.origin);
+							if (combinedOrigin != null) {
+								ctx.lastExprOrigin = combinedOrigin;
+								var cName = TyperRecords.canonicalRecordName(merged, ctx.subst);
+								if (!ctx.program.originByCanonical.exists(cName)) ctx.program.originCanonicalOrder.push(cName);
+								ctx.program.originByCanonical.set(cName, combinedOrigin);
+							}
+							BTRecord(merged);
+						} else {
+							unify(ctx, lt, rt, span);
+							recordBinaryArith(ctx, op, lt, span);
+							lt;
+						}
+					case OpSub:
+						var subKeys = TyperRecords.extractSubKeys(right);
+						var lRecSub = subKeys != null ? extractRecordFieldsAndOrigin(ctx, lt, leftOrigin, span, true) : null;
+						if (subKeys != null && lRecSub != null) {
+							var hiddenMap = new HashMap<String, TyperSymbols.SymbolError>();
+							var hi = 0;
+							while (hi < lRecSub.hidden.length) {
+								hiddenMap.set(lRecSub.hidden[hi].name, lRecSub.hidden[hi].err);
+								hi = hi + 1;
+							}
+							var visibleKeysToSub:Array<String> = [];
+							var subKeySet = new HashMap<String, Bool>();
+							var ki = 0;
+							while (ki < subKeys.length) {
+								var sk = subKeys[ki];
+								subKeySet.set(sk, true);
+								if (hiddenMap.exists(sk)) {
+									var he = hiddenMap.get(sk);
+									if (he != null) {
+										pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(he), span);
+									}
+								} else {
+									visibleKeysToSub.push(sk);
+								}
+								ki = ki + 1;
+							}
+							var hj = 0;
+							while (hj < lRecSub.hidden.length) {
+								if (!subKeySet.exists(lRecSub.hidden[hj].name)) {
+									pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(lRecSub.hidden[hj].err), span);
+								}
+								hj = hj + 1;
+							}
+							var remaining = TyperRecords.subtractFields(lRecSub.fields, visibleKeysToSub, span, ctx.errors);
+							var projOrigin = lRecSub.origin != null ? lRecSub.origin : null;
+							if (projOrigin != null) {
+								ctx.lastExprOrigin = projOrigin;
+								var cName = TyperRecords.canonicalRecordName(remaining, ctx.subst);
+								if (!ctx.program.originByCanonical.exists(cName)) ctx.program.originCanonicalOrder.push(cName);
+								ctx.program.originByCanonical.set(cName, projOrigin);
+							}
+							BTRecord(remaining);
+						} else {
+							unify(ctx, lt, rt, span);
+							recordBinaryArith(ctx, op, lt, span);
+							lt;
+						}
+					case OpMul, OpDiv, OpMod:
 						unify(ctx, lt, rt, span);
-						lt;
-					case OpSub, OpMul, OpDiv, OpMod:
-						unify(ctx, lt, rt, span);
+						recordBinaryArith(ctx, op, lt, span);
 						lt;
 					case OpBitAnd, OpBitOr, OpBitXor, OpShl, OpShr, OpUShr:
 						unify(ctx, lt, rt, span);
@@ -2260,18 +2843,35 @@ class Typer {
 				res;
 			case EIf(cond, thenBranch, elseBranch, span):
 				checkExpr(ctx, cond, BTBool);
+				ctx.lastExprOrigin = null;
 				pushScope(ctx);
 				var thenTy = checkStmtListTail(ctx, thenBranch, null, span);
+				var thenOrigin = ctx.lastExprOrigin;
 				popScope(ctx);
 				if (elseBranch != null) {
+					ctx.lastExprOrigin = null;
 					var elseTy = synthExpr(ctx, elseBranch);
+					var elseOrigin = ctx.lastExprOrigin;
+					ctx.lastExprOrigin = mergeOrigins(thenOrigin, elseOrigin);
 					joinBranchTypes(ctx, thenTy, elseTy, span);
 				} else {
+					ctx.lastExprOrigin = null;
 					BTUnit;
 				}
 			case EMatch(scrutinee, arms, span):
 				var scTy = synthExpr(ctx, scrutinee);
+				ctx.lastExprOrigin = null;
+				var resolvedSc = resolve(scTy, ctx.subst);
+				switch (resolvedSc) {
+					case BTNamed(mn, enName, _):
+						var enTs = lookupTypeScheme(ctx, mn, enName);
+						if (enTs != null && enTs.isEnum) {
+							TyperRecords.checkEnumMatchExhaustiveness(enTs, arms, span, ctx.errors);
+						}
+					default:
+				}
 				var armTy:BeepType = BTNever;
+				var matchOrigin:Null<RecordOrigin> = null;
 				var i = 0;
 				while (i < arms.length) {
 					var arm = arms[i];
@@ -2283,34 +2883,17 @@ class Typer {
 						case BTNever: true;
 						default: false;
 					};
+					ctx.lastExprOrigin = null;
 					var bt = accIsNever ? synthExpr(ctx, arm.body) : checkExpr(ctx, arm.body, resolvedAcc);
+					matchOrigin = mergeOrigins(matchOrigin, ctx.lastExprOrigin);
 					armTy = joinBranchTypes(ctx, armTy, bt, span);
 					popScope(ctx);
 					i = i + 1;
 				}
+				ctx.lastExprOrigin = matchOrigin;
 				arms.length == 0 ? freshTypeVar(ctx, span) : armTy;
 			case ERecordInit(path, fields, span):
-				if (path != null && path.length > 0) {
-					var info = resolveNamedPath(ctx, path, span);
-					var i = 0;
-					while (i < fields.length) {
-						synthExpr(ctx, fields[i].value);
-						i = i + 1;
-					}
-					info != null ? BTNamed(info.moduleName, info.name, []) : freshTypeVar(ctx, span);
-				} else {
-					var rfs:Array<BeepRecordField> = [];
-					var i = 0;
-					while (i < fields.length) {
-						rfs.push({
-							name: fields[i].name,
-							ty: synthExpr(ctx, fields[i].value),
-							declOrder: i
-						});
-						i = i + 1;
-					}
-					BTRecord(rfs);
-				}
+				synthRecordInit(ctx, path, fields, span);
 			case EMap(entries, span):
 				if (entries.length == 0) {
 					BTNamed("", "Map", [freshTypeVar(ctx, span), freshTypeVar(ctx, span)]);
@@ -2323,14 +2906,38 @@ class Typer {
 						checkExpr(ctx, entries[i].value, vt);
 						i = i + 1;
 					}
+					TyperNumerics.recordCanonicalFloatKeyIfNeeded(kt, ctx.subst, span, ctx.program.canonicalFloatKeys);
 					BTNamed("", "Map", [kt, vt]);
 				}
 			case EAs(inner, tyAnn, _):
 				synthExpr(ctx, inner);
 				resolveTypeExpr(ctx, tyAnn);
 			case ETry(operand, span):
-				synthExpr(ctx, operand);
-				freshTypeVar(ctx, span);
+				var opTy = synthExpr(ctx, operand);
+				var propTy = TyperEffects.checkPropagation(
+					opTy,
+					ctx.currentRetType,
+					ctx.subst,
+					span,
+					ctx.errors,
+					function(a, b, s) return unify(ctx, a, b, s)
+				);
+				if (propTy != null) {
+					propTy;
+				} else {
+					var resTy = freshTypeVar(ctx, span);
+					switch (resolve(opTy, ctx.subst)) {
+						case BTVar(_):
+							ctx.pendingPropagationChecks.push({
+								operandTy: opTy,
+								retTy: ctx.currentRetType,
+								expectedResultTy: resTy,
+								span: span
+							});
+						default:
+					}
+					resTy;
+				}
 			case EAwait(operand, span):
 				synthExpr(ctx, operand);
 				freshTypeVar(ctx, span);
@@ -2590,12 +3197,189 @@ class Typer {
 		ctx.pendingVars = [];
 	}
 
+	static function mergeOrigins(a:Null<RecordOrigin>, b:Null<RecordOrigin>):Null<RecordOrigin> {
+		if (a != null && a.isProjection) return a;
+		if (b != null && b.isProjection) return b;
+		if (a != null) return a;
+		return b;
+	}
+
+	static function extractRecordFieldsAndOrigin(
+		ctx:TypeCtx,
+		ty:BeepType,
+		existingOrigin:Null<RecordOrigin>,
+		span:Span,
+		checkVisibility:Bool
+	):Null<{ fields:Array<BeepRecordField>, hidden:Array<{ name:String, err:TyperSymbols.SymbolError }>, origin:Null<RecordOrigin> }> {
+		var r = resolve(ty, ctx.subst);
+		return switch (r) {
+			case BTRecord(fields):
+				{ fields: fields, hidden: [], origin: existingOrigin };
+			case BTNamed(modName, name, _):
+				var ts = lookupTypeScheme(ctx, modName, name);
+				if (ts != null && (ts.isRecord || ts.isHostClass)) {
+					var ordered = TyperRecords.sortByDeclOrder(ts.fields);
+					var visible:Array<BeepRecordField> = [];
+					var hidden:Array<{ name:String, err:TyperSymbols.SymbolError }> = [];
+					var i = 0;
+					while (i < ordered.length) {
+						var f = ordered[i];
+						if (checkVisibility) {
+							switch (TyperSymbols.checkFieldAccess(ctx.symbols, ctx.currentModule.moduleName, modName, name, f.name, span)) {
+								case Ok(_): visible.push(f);
+								case Err(e): hidden.push({ name: f.name, err: e });
+							}
+						} else {
+							visible.push(f);
+						}
+						i = i + 1;
+					}
+					var orig:RecordOrigin = existingOrigin != null
+						? existingOrigin
+						: { sourceModule: modName, sourceName: name, isProjection: true };
+					{ fields: visible, hidden: hidden, origin: orig };
+				} else {
+					null;
+				}
+			default:
+				null;
+		};
+	}
+
+	static function synthRecordInit(
+		ctx:TypeCtx,
+		path:Null<Array<String>>,
+		fields:Array<FieldInit>,
+		span:Span
+	):BeepType {
+		var seenExplicit = new HashMap<String, Bool>();
+		var spreadFields:Array<BeepRecordField> = [];
+		var spreadOrigin:Null<RecordOrigin> = null;
+		var explicitFields:Array<BeepRecordField> = [];
+		var hasSpread = false;
+
+		var i = 0;
+		while (i < fields.length) {
+			var fi = fields[i];
+			if (fi.name == "..") {
+				hasSpread = true;
+				ctx.lastExprOrigin = null;
+				var srcTy = synthExpr(ctx, fi.value);
+				var srcOrig = ctx.lastExprOrigin;
+				ctx.lastExprOrigin = null;
+				var extracted = extractRecordFieldsAndOrigin(ctx, srcTy, srcOrig, fi.span, true);
+				if (extracted == null) {
+					pushErr(ctx, TEInvalidProjection, "record spread '..' requires a record value, got " + typeToString(srcTy, ctx.subst), fi.span);
+				} else {
+					var hi = 0;
+					while (hi < extracted.hidden.length) {
+						pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(extracted.hidden[hi].err), fi.span);
+						hi = hi + 1;
+					}
+					var j = 0;
+					while (j < extracted.fields.length) {
+						spreadFields.push(extracted.fields[j]);
+						j = j + 1;
+					}
+					if (extracted.origin != null) {
+						spreadOrigin = {
+							sourceModule: extracted.origin.sourceModule,
+							sourceName: extracted.origin.sourceName,
+							isProjection: true
+						};
+					}
+				}
+			} else {
+				if (seenExplicit.exists(fi.name)) {
+					pushErr(ctx, TEDuplicateField, "duplicate field '" + fi.name + "' in record literal", fi.span);
+				} else {
+					seenExplicit.set(fi.name, true);
+				}
+				var valTy = synthExpr(ctx, fi.value);
+				explicitFields.push({
+					name: fi.name,
+					ty: valTy,
+					declOrder: explicitFields.length
+				});
+			}
+			i = i + 1;
+		}
+
+		if (path != null && path.length > 0) {
+			var info = resolveNamedPath(ctx, path, span);
+			if (info == null) {
+				return freshTypeVar(ctx, span);
+			}
+			var ts = lookupTypeScheme(ctx, info.moduleName, info.name);
+			if (ts != null && (ts.isRecord || ts.isHostClass)) {
+				var provided = new HashMap<String, BeepType>();
+				var sIdx = 0;
+				while (sIdx < spreadFields.length) {
+					provided.set(spreadFields[sIdx].name, spreadFields[sIdx].ty);
+					sIdx = sIdx + 1;
+				}
+				var eIdx = 0;
+				while (eIdx < explicitFields.length) {
+					var ef = explicitFields[eIdx];
+					switch (TyperSymbols.checkFieldAccess(ctx.symbols, ctx.currentModule.moduleName, info.moduleName, info.name, ef.name, span)) {
+						case Ok(_):
+						case Err(e):
+							pushErr(ctx, TEPrivateAccess, TyperSymbols.formatError(e), span);
+					}
+					var declaredField:Null<BeepRecordField> = null;
+					var dIdx = 0;
+					while (dIdx < ts.fields.length) {
+						if (ts.fields[dIdx].name == ef.name) {
+							declaredField = ts.fields[dIdx];
+							break;
+						}
+						dIdx = dIdx + 1;
+					}
+					if (declaredField == null) {
+						pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + ef.name + "' on record '" + info.name + "'", span);
+					} else {
+						unify(ctx, ef.ty, declaredField.ty, span);
+					}
+					provided.set(ef.name, ef.ty);
+					eIdx = eIdx + 1;
+				}
+				var fIdx = 0;
+				while (fIdx < ts.fields.length) {
+					var df = ts.fields[fIdx];
+					if (!provided.exists(df.name)) {
+						pushErr(ctx, TEMissingField, "missing field '" + df.name + "' in record '" + info.name + "'", span);
+					}
+					fIdx = fIdx + 1;
+				}
+				if (hasSpread && spreadOrigin != null) {
+					ctx.lastExprOrigin = spreadOrigin;
+				} else {
+					ctx.lastExprOrigin = null;
+				}
+			}
+			return BTNamed(info.moduleName, info.name, []);
+		}
+
+		// Anonymous structural record: canonicalize alphabetically.
+		var merged = hasSpread ? TyperRecords.mergeFields(spreadFields, explicitFields) : TyperRecords.canonicalizeFields(explicitFields);
+		if (hasSpread && spreadOrigin != null) {
+			ctx.lastExprOrigin = spreadOrigin;
+			var cName = TyperRecords.canonicalRecordName(merged, ctx.subst);
+			if (!ctx.program.originByCanonical.exists(cName)) ctx.program.originCanonicalOrder.push(cName);
+			ctx.program.originByCanonical.set(cName, spreadOrigin);
+		} else {
+			ctx.lastExprOrigin = null;
+		}
+		return BTRecord(merged);
+	}
+
 	static function registerTypeDecls(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule):Void {
 		var i = 0;
 		while (i < mod.ast.decls.length) {
 			var d = mod.ast.decls[i];
 			switch (d) {
 				case DRecord(r):
+					TyperRecords.validateRecordDecl(r, ctx.errors);
 					var saved = saveActiveTypeParams(ctx);
 					var tps = registerGenericParams(ctx, r.typeParams, "record '" + r.name + "'");
 					tm.typeSchemes.set(r.name, {
@@ -2606,12 +3390,41 @@ class Typer {
 						isEnum: false,
 						isInterface: false,
 						isAlias: false,
+						isHostClass: TyperRecords.hasAttr(r.attrs, "host"),
+						hasCustomImpl: false,
 						aliasTarget: null,
 						fields: [],
+						fieldVis: [],
+						variants: [],
+						ifaceMethods: [],
 						span: r.span
+					});
+					tm.typeOrder.push(r.name);
+					restoreActiveTypeParams(ctx, saved);
+				case DHostClass(hc):
+					TyperRecords.validateRecordDecl(hc, ctx.errors);
+					var saved = saveActiveTypeParams(ctx);
+					var tps = registerGenericParams(ctx, hc.typeParams, "host class '" + hc.name + "'");
+					tm.typeSchemes.set(hc.name, {
+						moduleName: mod.moduleName,
+						name: hc.name,
+						typeParams: tps,
+						isRecord: false,
+						isEnum: false,
+						isInterface: false,
+						isAlias: false,
+						isHostClass: true,
+						hasCustomImpl: false,
+						aliasTarget: null,
+						fields: [],
+						fieldVis: [],
+						variants: [],
+						ifaceMethods: [],
+						span: hc.span
 					});
 					restoreActiveTypeParams(ctx, saved);
 				case DEnum(e):
+					TyperRecords.validateEnumDecl(e, ctx.errors);
 					var saved = saveActiveTypeParams(ctx);
 					var tps = registerGenericParams(ctx, e.typeParams, "enum '" + e.name + "'");
 					tm.typeSchemes.set(e.name, {
@@ -2622,8 +3435,13 @@ class Typer {
 						isEnum: true,
 						isInterface: false,
 						isAlias: false,
+						isHostClass: false,
+						hasCustomImpl: false,
 						aliasTarget: null,
 						fields: [],
+						fieldVis: [],
+						variants: [],
+						ifaceMethods: [],
 						span: e.span
 					});
 					restoreActiveTypeParams(ctx, saved);
@@ -2638,8 +3456,13 @@ class Typer {
 						isEnum: false,
 						isInterface: true,
 						isAlias: false,
+						isHostClass: false,
+						hasCustomImpl: false,
 						aliasTarget: null,
 						fields: [],
+						fieldVis: [],
+						variants: [],
+						ifaceMethods: [],
 						span: iface.span
 					});
 					restoreActiveTypeParams(ctx, saved);
@@ -2654,8 +3477,13 @@ class Typer {
 						isEnum: false,
 						isInterface: false,
 						isAlias: true,
+						isHostClass: false,
+						hasCustomImpl: false,
 						aliasTarget: null,
 						fields: [],
+						fieldVis: [],
+						variants: [],
+						ifaceMethods: [],
 						span: ta.span
 					});
 					restoreActiveTypeParams(ctx, saved);
@@ -2687,7 +3515,75 @@ class Typer {
 								ty: resolveTypeExpr(ctx, f.ty),
 								declOrder: f.declOrder
 							});
+							ts.fieldVis.push(f.vis);
 							fIdx = fIdx + 1;
+						}
+						restoreActiveTypeParams(ctx, saved);
+					}
+				case DHostClass(hc):
+					var ts = tm.typeSchemes.get(hc.name);
+					if (ts != null) {
+						var saved = saveActiveTypeParams(ctx);
+						var pIdx = 0;
+						while (pIdx < ts.typeParams.length) {
+							putActiveTypeParam(ctx, ts.typeParams[pIdx].name, ts.typeParams[pIdx]);
+							pIdx = pIdx + 1;
+						}
+						var fIdx = 0;
+						while (fIdx < hc.fields.length) {
+							var f = hc.fields[fIdx];
+							ts.fields.push({
+								name: f.name,
+								ty: resolveTypeExpr(ctx, f.ty),
+								declOrder: f.declOrder
+							});
+							ts.fieldVis.push(f.vis);
+							fIdx = fIdx + 1;
+						}
+						restoreActiveTypeParams(ctx, saved);
+					}
+				case DEnum(e):
+					var ts = tm.typeSchemes.get(e.name);
+					if (ts != null) {
+						var saved = saveActiveTypeParams(ctx);
+						var pIdx = 0;
+						while (pIdx < ts.typeParams.length) {
+							putActiveTypeParam(ctx, ts.typeParams[pIdx].name, ts.typeParams[pIdx]);
+							pIdx = pIdx + 1;
+						}
+						var vIdx = 0;
+						while (vIdx < e.variants.length) {
+							var v = e.variants[vIdx];
+							var payload:BeepVariantPayload = switch (v.payload) {
+								case PVUnit: BVPUnit;
+								case PVTuple(tys):
+									var rTys:Array<BeepType> = [];
+									var tIdx = 0;
+									while (tIdx < tys.length) {
+										rTys.push(resolveTypeExpr(ctx, tys[tIdx]));
+										tIdx = tIdx + 1;
+									}
+									BVPTuple(rTys);
+								case PVNamed(fs):
+									var rFs:Array<BeepRecordField> = [];
+									var fIdx = 0;
+									while (fIdx < fs.length) {
+										rFs.push({
+											name: fs[fIdx].name,
+											ty: resolveTypeExpr(ctx, fs[fIdx].ty),
+											declOrder: fs[fIdx].declOrder
+										});
+										fIdx = fIdx + 1;
+									}
+									BVPNamed(rFs);
+							};
+							ts.variants.push({
+								name: v.name,
+								payload: payload,
+								declOrder: v.declOrder,
+								span: v.span
+							});
+							vIdx = vIdx + 1;
 						}
 						restoreActiveTypeParams(ctx, saved);
 					}
@@ -2712,16 +3608,77 @@ class Typer {
 						pIdx = pIdx + 1;
 					}
 					var retTy = fn.retType != null ? resolveTypeExpr(ctx, fn.retType) : BTUnit;
-					tm.fnSchemes.set(fn.name, {
+					var isHostFn = fn.isExtern || TyperRecords.hasAttr(fn.attrs, "host");
+					if (isHostFn) {
+						var hpIdx = 0;
+						while (hpIdx < paramSchemes.length) {
+							TyperRecords.checkHostBoundaryType(paramSchemes[hpIdx].ty, ctx.subst, fn.name, paramSchemes[hpIdx].span, ctx.errors);
+							hpIdx = hpIdx + 1;
+						}
+						TyperRecords.checkHostBoundaryType(retTy, ctx.subst, fn.name, fn.span, ctx.errors);
+					}
+					var fnSch:FnScheme = {
 						moduleName: mod.moduleName,
 						name: fn.name,
 						typeParams: tps,
 						params: paramSchemes,
 						retType: retTy,
 						isFlow: fn.isFlow,
+						isHostBoundary: isHostFn,
 						span: fn.span
-					});
+					};
+					tm.fnSchemes.set(fn.name, fnSch);
 					restoreActiveTypeParams(ctx, saved);
+				case DExtern(ext):
+					switch (ext.inner) {
+						case DFn(fn):
+							var saved = saveActiveTypeParams(ctx);
+							var tps = registerGenericParams(ctx, fn.typeParams, "extern fn '" + fn.name + "'");
+							applyWhereBounds(ctx, tps, fn.whereBounds, "extern fn '" + fn.name + "'");
+							var paramSchemes:Array<ParamScheme> = [];
+							var pIdx = 0;
+							while (pIdx < fn.params.length) {
+								var p = fn.params[pIdx];
+								var pTy = p.ty != null ? resolveTypeExpr(ctx, p.ty) : freshTypeVar(ctx, p.span);
+								paramSchemes.push({
+									name: p.name,
+									ty: pTy,
+									isInout: p.isInout,
+									isMut: p.isMut,
+									span: p.span
+								});
+								pIdx = pIdx + 1;
+							}
+							var retTy = fn.retType != null ? resolveTypeExpr(ctx, fn.retType) : BTUnit;
+							var hpIdx = 0;
+							while (hpIdx < paramSchemes.length) {
+								TyperRecords.checkHostBoundaryType(paramSchemes[hpIdx].ty, ctx.subst, fn.name, paramSchemes[hpIdx].span, ctx.errors);
+								hpIdx = hpIdx + 1;
+							}
+							TyperRecords.checkHostBoundaryType(retTy, ctx.subst, fn.name, fn.span, ctx.errors);
+							var extSch:FnScheme = {
+								moduleName: mod.moduleName,
+								name: fn.name,
+								typeParams: tps,
+								params: paramSchemes,
+								retType: retTy,
+								isFlow: fn.isFlow,
+								isHostBoundary: true,
+								span: fn.span
+							};
+							tm.fnSchemes.set(fn.name, extSch);
+							restoreActiveTypeParams(ctx, saved);
+						default:
+					}
+				case DInterface(iface):
+					var ts = tm.typeSchemes.get(iface.name);
+					if (ts != null) {
+						var mIdx = 0;
+						while (mIdx < iface.methods.length) {
+							ts.ifaceMethods.push(TyperTraits.buildInterfaceMethodInfo(iface.methods[mIdx], mIdx));
+							mIdx = mIdx + 1;
+						}
+					}
 				case DImpl(imp):
 					var saved = saveActiveTypeParams(ctx);
 					var tps = registerGenericParams(ctx, imp.typeParams, "impl");
@@ -2730,15 +3687,44 @@ class Typer {
 						var tb = resolveTraitBound(ctx, imp.iface);
 						if (tb != null) {
 							var targetTy = resolveTypeExpr(ctx, imp.target);
-							ctx.program.impls.push({
+							var isSD = TyperTraits.hasStructuralDeriveAttr(imp.attrs);
+							var entry:ImplEntry = {
 								moduleName: mod.moduleName,
 								ifaceModule: tb.moduleName,
 								ifaceName: tb.ifaceName,
 								ifaceArgs: tb.args,
 								target: targetTy,
 								typeParams: tps,
+								isStructuralDerive: isSD,
 								span: imp.span
-							});
+							};
+							var orphanOk = TyperTraits.checkOrphanRule(
+								mod.moduleName,
+								tb.moduleName,
+								tb.ifaceName,
+								targetTy,
+								isSD,
+								ctx.subst,
+								imp.span,
+								ctx.errors
+							);
+							var overlapOk = TyperTraits.checkImplOverlap(
+								entry,
+								ctx.program.impls,
+								ctx.subst,
+								ctx.errors
+							);
+							if (orphanOk && overlapOk) {
+								if (!isSD) {
+									switch (targetTy) {
+										case BTNamed(tmName, tnName, _):
+											var tTs = lookupTypeScheme(ctx, tmName, tnName);
+											if (tTs != null) tTs.hasCustomImpl = true;
+										default:
+									}
+								}
+								ctx.program.impls.push(entry);
+							}
 						}
 					}
 					restoreActiveTypeParams(ctx, saved);
@@ -2746,6 +3732,58 @@ class Typer {
 			}
 			i = i + 1;
 		}
+	}
+
+	static function recordBinaryArith(ctx:TypeCtx, op:BinOp, operandTy:BeepType, span:Span):Void {
+		var sem = TyperEffects.classifyBinaryArithSemantics(op, operandTy, ctx.subst);
+		if (sem != null) {
+			var opName = switch (op) {
+				case OpAdd: "OpAdd";
+				case OpSub: "OpSub";
+				case OpMul: "OpMul";
+				case OpDiv: "OpDiv";
+				case OpMod: "OpMod";
+				default: "";
+			};
+			ctx.program.arithSemantics.push({
+				span: span,
+				op: opName,
+				semantics: sem
+			});
+		}
+	}
+
+	static function hasDisplayImpl(ctx:TypeCtx, ty:BeepType):Bool {
+		var resolved = resolve(ty, ctx.subst);
+		if (isBuiltinDisplayType(resolved)) return true;
+		switch (resolved) {
+			case BTTypeParam(tpId, _):
+				if (ctx.typeParamBounds.exists(tpId)) {
+					var declared = ctx.typeParamBounds.get(tpId);
+					if (declared != null) {
+						var bIdx = 0;
+						while (bIdx < declared.length) {
+							if (declared[bIdx].ifaceName == "Display") return true;
+							bIdx = bIdx + 1;
+						}
+					}
+				}
+			default:
+		}
+		var impls = ctx.program.impls;
+		var seenMods = new HashMap<String, Bool>();
+		var i = 0;
+		while (i < impls.length) {
+			var imp = impls[i];
+			if (imp.ifaceName == "Display" && imp.ifaceArgs.length == 0 && !seenMods.exists(imp.ifaceModule)) {
+				seenMods.set(imp.ifaceModule, true);
+				if (satisfiesBound(ctx, resolved, { moduleName: imp.ifaceModule, ifaceName: "Display", args: [], span: imp.span }, 0)) {
+					return true;
+				}
+			}
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function checkFnDecl(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule, fn:FnDecl):Void {
@@ -2758,12 +3796,23 @@ class Typer {
 			tpIdx = tpIdx + 1;
 		}
 
+		TyperEffects.checkEntrypointReturn(
+			fn,
+			scheme.retType,
+			ctx.subst,
+			function(errTy) return hasDisplayImpl(ctx, errTy),
+			ctx.errors
+		);
+
 		ctx.fnVars = [];
 		ctx.fnNextLocalId = 0;
 		ctx.pendingVars = [];
 		ctx.pendingBounds = [];
+		ctx.pendingPropagationChecks = [];
 		ctx.subst = new HashMap<Int, BeepType>();
 		ctx.scopes = [];
+		ctx.varOrigins = new HashMap<Int, RecordOrigin>();
+		ctx.lastExprOrigin = null;
 		ctx.currentRetType = scheme.retType;
 		pushScope(ctx);
 
@@ -2786,6 +3835,7 @@ class Typer {
 		}
 
 		popScope(ctx);
+		flushPendingPropagationChecks(ctx);
 		finalizePendingBounds(ctx);
 		finalizePendingVars(ctx, scheme);
 
@@ -2817,6 +3867,68 @@ class Typer {
 		restoreActiveTypeParams(ctx, saved);
 	}
 
+	static function flushPendingPropagationChecks(ctx:TypeCtx):Void {
+		var queue = ctx.pendingPropagationChecks;
+		ctx.pendingPropagationChecks = [];
+		var i = 0;
+		while (i < queue.length) {
+			var p = queue[i];
+			var propTy = TyperEffects.checkPropagation(
+				p.operandTy,
+				p.retTy,
+				ctx.subst,
+				p.span,
+				ctx.errors,
+				function(a, b, s) return unify(ctx, a, b, s)
+			);
+			if (propTy != null) {
+				unify(ctx, propTy, p.expectedResultTy, p.span);
+			} else {
+				switch (resolve(p.operandTy, ctx.subst)) {
+					case BTVar(_):
+						pushErr(
+							ctx,
+							TEInvalidPropagationOperand,
+							"operator '?' requires Result<T, E> or Option<T>, got unresolved type " + typeToString(p.operandTy, ctx.subst),
+							p.span
+						);
+					default:
+				}
+			}
+			i = i + 1;
+		}
+	}
+
+	static function flushPendingDynChecks(ctx:TypeCtx, checkedDyn:HashMap<String, Bool>):Void {
+		var queue = ctx.pendingDynChecks;
+		ctx.pendingDynChecks = [];
+		var dIdx = 0;
+		while (dIdx < queue.length) {
+			var dc = queue[dIdx];
+			var key = dc.moduleName + "." + dc.ifaceName;
+			if (!checkedDyn.exists(key)) {
+				checkedDyn.set(key, true);
+				var ts = lookupTypeScheme(ctx, dc.moduleName, dc.ifaceName);
+				if (ts == null || !ts.isInterface) {
+					pushErr(ctx, TEInvalidTraitBound, "dyn requires an interface type, got '" + key + "'", dc.span);
+				} else if (!ctx.program.vtables.exists(key)) {
+					var layout = TyperTraits.checkDynObjectSafety(
+						dc.moduleName,
+						dc.ifaceName,
+						ts.ifaceMethods,
+						dc.span,
+						ctx.errors
+					);
+					if (layout != null) {
+						ctx.program.vtables.set(key, layout);
+						ctx.program.vtableOrder.push(key);
+					}
+				}
+			}
+			dIdx = dIdx + 1;
+		}
+	}
+
 	/**
 	 * Type-check all modules in a validated SymbolTable.
 	 */
@@ -2824,7 +3936,17 @@ class Typer {
 		var program:TypedProgram = {
 			modules: new HashMap<String, TypedModule>(),
 			moduleOrder: symbols.moduleOrder.copy(),
-			impls: []
+			impls: [],
+			vtables: new HashMap<String, VTableLayout>(),
+			vtableOrder: [],
+			originByCanonical: new HashMap<String, RecordOrigin>(),
+			originCanonicalOrder: [],
+			arithSemantics: [],
+			numericPolicy: TyperNumerics.defaultPolicy(),
+			floatRoles: [],
+			mathCalls: [],
+			canonicalFloatKeys: [],
+			hostInt64Abis: []
 		};
 		var dummyMod = symbols.moduleOrder.length > 0 ? symbols.modules.get(symbols.moduleOrder[0]) : null;
 		if (dummyMod == null) {
@@ -2839,6 +3961,8 @@ class Typer {
 			nextTypeParamId: 1,
 			pendingVars: [],
 			pendingBounds: [],
+			pendingDynChecks: [],
+			pendingPropagationChecks: [],
 			typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
 			activeTypeParams: new HashMap<String, GenericParamInfo>(),
 			activeTypeParamNames: [],
@@ -2847,6 +3971,8 @@ class Typer {
 			fnNextLocalId: 0,
 			currentRetType: BTUnit,
 			deferAliasExpansion: false,
+			varOrigins: new HashMap<Int, RecordOrigin>(),
+			lastExprOrigin: null,
 			errors: []
 		};
 
@@ -2862,6 +3988,7 @@ class Typer {
 					fnOrder: [],
 					fnSchemes: new HashMap<String, FnScheme>(),
 					typeSchemes: new HashMap<String, TypeDeclScheme>(),
+					typeOrder: [],
 					constTypes: new HashMap<String, BeepType>()
 				};
 				program.modules.set(modName, tm);
@@ -2942,6 +4069,44 @@ class Typer {
 			j = j + 1;
 		}
 
+		// Record Dart @host / extern Int64/UInt64 ABI entries after all modules'
+		// record/host class/enum fields and type aliases are fully populated.
+		var abiModIdx = 0;
+		while (abiModIdx < symbols.moduleOrder.length) {
+			var modName = symbols.moduleOrder[abiModIdx];
+			var mod = symbols.modules.get(modName);
+			var tm = program.modules.get(modName);
+			if (mod != null && tm != null) {
+				var dIdx = 0;
+				while (dIdx < mod.ast.decls.length) {
+					var fnName:Null<String> = switch (mod.ast.decls[dIdx]) {
+						case DFn(fn): fn.name;
+						case DExtern(ext):
+							switch (ext.inner) {
+								case DFn(fn): fn.name;
+								default: null;
+							}
+						default: null;
+					};
+					if (fnName != null) {
+						var fnSch = tm.fnSchemes.get(fnName);
+						if (fnSch != null) {
+							TyperNumerics.recordHostInt64Abis(fnSch, ctx.subst, ctx.program.hostInt64Abis, ctx.program.modules);
+						}
+					}
+					dIdx = dIdx + 1;
+				}
+			}
+			abiModIdx = abiModIdx + 1;
+		}
+
+		// Detect direct value-record recursion cycles after all record fields are registered.
+		TyperRecords.checkRecordCycles(program, ctx.errors);
+
+		// Validate dyn object-safety checks queued during signature registration.
+		var checkedDyn = new HashMap<String, Bool>();
+		flushPendingDynChecks(ctx, checkedDyn);
+
 		// Type-check const initializers.
 		var cIdx = 0;
 		while (cIdx < symbols.constOrder.length) {
@@ -2993,6 +4158,9 @@ class Typer {
 			}
 			k = k + 1;
 		}
+
+		// Flush any dyn object-safety checks discovered inside function bodies or const initializers.
+		flushPendingDynChecks(ctx, checkedDyn);
 
 		if (ctx.errors.length > 0) {
 			return Err(ctx.errors);

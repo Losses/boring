@@ -16,7 +16,11 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-08` | Align Rust backend passes & adapters with `bir.analysis.*` | DONE (QC PASS) | `BirTests`: `302/302`; `BrbrTests`: `82/82`; `doc-style`: `hits: 0.`; `BrbrCli` compile `0` errors; reverse import `0` matches; Track B `4/4` closed; 2 rounds independent QC (`VERDICT: PASS`, `P0: 0, P1: 0`) |
 | `WU-09` | Frontend Symbol Table, Intra-Package Cycles & Cross-Package DAG Gate | DONE (QC PASS) | `TyperSymbolsAssertTest`: `38 passed, 0 failed`; `verify-selfhost.sh`: PASS (`beep: 48/48`, `typer tsc --strict: 0 errors`); `doc-style`: `hits: 0.`; zero `Vm`/`BbcWriter` reverse imports; 2 rounds independent QC (`VERDICT: PASS`, `P0: 0, P1: 0, P2: 0`) |
 | `WU-10` | Core Bidirectional Type Inference, Generics & Turbofish (`::<>`) | DONE (QC PASS) | `TyperAssertTest`: `51 passed, 0 failed`; `verify-selfhost.sh`: `EXIT_CODE=0` (`beep: 48/48`, `typer tsc --strict: 0 errors across 35 files`); `doc-style`: `hits: 0.`; zero `Vm`/`BbcWriter`/`VmExec` reverse imports; 3 rounds independent QC (`P0=0, P1=0, P2=0`) |
-| `WU-11` | Record Structural Typing, Row Operations & Visibility | IN PROGRESS | Active implementation in progress |
+| `WU-11` | Record Structural Typing, Row Operations & Visibility | DONE (QC PASS) | `TyperRecordsAssertTest`: `39 passed, 0 failed`; `verify-selfhost.sh`: `VERIFY SELFHOST OK` (`typer tsc --strict: 0 errors across 35 files`, `TyperTests: 326/326`, `beep tsc --strict: 0 errors across 22 files`, `beep: 48/48`); `doc-style`: `hits: 0.`; 3 rounds independent QC (`P0=0, P1=0, P2=0`) |
+| `WU-12` | `impl` Coherence, Orphan Rule, `dyn` Object Safety & `@structuralDerive` | DONE (QC PASS) | `TyperTraitsAssertTest`: `36/36`; `verify-selfhost.sh`: `EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`) |
+| `WU-13` | Error Model (`Result<T, E>`, `Option<T>`, `?`, `panic`) & `.checked*` Arithmetic | DONE (QC PASS) | `TyperEffectsAssertTest`: `88/88`; `verify-selfhost.sh`: `EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`) |
+| `WU-14` | Numeric Policy (`v1 mixed` `Float32`/`Float`, `CORE-MATH`, No-FMA, Suffixes & Dart `fixnum.Int64`) | DONE (QC PASS) | `TyperNumericsAssertTest`: `46/46`; `verify-selfhost.sh`: `EXIT=0`; 3 rounds independent QC (`P0=0, P1=0, P2=0`) |
+| `WU-15` | `inout` 5-Rule Exclusivity Checker | IN PROGRESS | Active implementation in progress |
 
 ## Notes
 
