@@ -489,6 +489,8 @@ class DartBackendTests {
 		assert(contains(rt, "class SortedSetTableBuilder<K> {"), "runtime emits SortedSetTableBuilder");
 		assert(contains(rt, "V? get_(K key) => get(key);"), "SortedMapTable provides get_ alias");
 		assert(contains(rt, "void put(K key) => add(key);"), "SortedSetTableBuilder provides put alias");
+		assert(contains(rt, "identical(_compare, SortedTable.compareInts)"), "SortedTable specializes int compare lookup");
+		assert(contains(rt, "if (strictlySorted)"), "SortedTable builders fast-path already-sorted input");
 		assert(!contains(rt, "_sortedTableCompareInts"), "runtime omits unused comparator helper");
 	}
 

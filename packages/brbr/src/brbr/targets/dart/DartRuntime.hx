@@ -523,8 +523,24 @@ class SortedMapTable<K, V> {
   }
 
   int _lowerBound(K key) {
+    final len = _keys.length;
+    if (len == 0) return 0;
+    if (identical(_compare, SortedTable.compareInts) && key is int) {
+      var lo = 0;
+      var hi = len;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final cur = _keys[mid] as int;
+        if (cur < key) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return lo;
+    }
     var lo = 0;
-    var hi = _keys.length;
+    var hi = len;
     while (lo < hi) {
       final mid = (lo + hi) >> 1;
       final ord = _compare(_keys[mid], key);
@@ -538,8 +554,42 @@ class SortedMapTable<K, V> {
   }
 
   int _locate(K key) {
+    final len = _keys.length;
+    if (len == 0) return -1;
+    if (identical(_compare, SortedTable.compareInts) && key is int) {
+      if (len == 1) return (_keys[0] as int) == key ? 0 : -1;
+      var lo = 0;
+      var hi = len;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final cur = _keys[mid] as int;
+        if (cur == key) return mid;
+        if (cur < key) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return -1;
+    }
+    if (identical(_compare, SortedTable.compareStrings) && key is String) {
+      if (len == 1) return (_keys[0] as String) == key ? 0 : -1;
+      var lo = 0;
+      var hi = len;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final ord = (_keys[mid] as String).compareTo(key);
+        if (ord == 0) return mid;
+        if (ord < 0) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return -1;
+    }
     var lo = 0;
-    var hi = _keys.length;
+    var hi = len;
     while (lo < hi) {
       final mid = (lo + hi) >> 1;
       final ord = _compare(_keys[mid], key);
@@ -582,7 +632,24 @@ class SortedMapTableBuilder<K, V> {
   int size() => _keys.length;
 
   SortedMapTable<K, V> build() {
-    final order = List<int>.generate(_keys.length, (i) => i);
+    final len = _keys.length;
+    if (len == 0) {
+      return SortedMapTable<K, V>(<K>[], <V>[], _compare);
+    }
+    if (len == 1) {
+      return SortedMapTable<K, V>(<K>[_keys[0]], <V>[_values[0]], _compare);
+    }
+    var strictlySorted = true;
+    for (var i = 1; i < len; i++) {
+      if (_compare(_keys[i - 1], _keys[i]) >= 0) {
+        strictlySorted = false;
+        break;
+      }
+    }
+    if (strictlySorted) {
+      return SortedMapTable<K, V>(List<K>.of(_keys), List<V>.of(_values), _compare);
+    }
+    final order = List<int>.generate(len, (i) => i);
     order.sort((a, b) {
       final cmp = _compare(_keys[a], _keys[b]);
       return cmp != 0 ? cmp : a.compareTo(b);
@@ -649,8 +716,42 @@ class SortedSetTable<K> {
   }
 
   int _locate(K key) {
+    final len = _keys.length;
+    if (len == 0) return -1;
+    if (identical(_compare, SortedTable.compareInts) && key is int) {
+      if (len == 1) return (_keys[0] as int) == key ? 0 : -1;
+      var lo = 0;
+      var hi = len;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final cur = _keys[mid] as int;
+        if (cur == key) return mid;
+        if (cur < key) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return -1;
+    }
+    if (identical(_compare, SortedTable.compareStrings) && key is String) {
+      if (len == 1) return (_keys[0] as String) == key ? 0 : -1;
+      var lo = 0;
+      var hi = len;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final ord = (_keys[mid] as String).compareTo(key);
+        if (ord == 0) return mid;
+        if (ord < 0) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return -1;
+    }
     var lo = 0;
-    var hi = _keys.length;
+    var hi = len;
     while (lo < hi) {
       final mid = (lo + hi) >> 1;
       final ord = _compare(_keys[mid], key);
@@ -680,7 +781,24 @@ class SortedSetTableBuilder<K> {
   int size() => _keys.length;
 
   SortedSetTable<K> build() {
-    final order = List<int>.generate(_keys.length, (i) => i);
+    final len = _keys.length;
+    if (len == 0) {
+      return SortedSetTable<K>(const [], _compare);
+    }
+    if (len == 1) {
+      return SortedSetTable<K>(<K>[_keys[0]], _compare);
+    }
+    var strictlySorted = true;
+    for (var i = 1; i < len; i++) {
+      if (_compare(_keys[i - 1], _keys[i]) >= 0) {
+        strictlySorted = false;
+        break;
+      }
+    }
+    if (strictlySorted) {
+      return SortedSetTable<K>(List<K>.of(_keys), _compare);
+    }
+    final order = List<int>.generate(len, (i) => i);
     order.sort((a, b) {
       final cmp = _compare(_keys[a], _keys[b]);
       return cmp != 0 ? cmp : a.compareTo(b);
