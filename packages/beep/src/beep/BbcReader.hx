@@ -155,6 +155,136 @@ class BbcReader {
 		return bytes.get(pos + 3) >= 0x80;
 	}
 
+	public static function validateCodeStream(code:Bytes, baseOffset:Int):Null<BbcError> {
+		var pc = 0;
+		var len = code.length;
+		while (pc < len) {
+			var opPc = pc;
+			var op = code.get(pc);
+			if (!BbcWriter.isCanonicalOpcode(op)) {
+				return {
+					code: "INVALID_OPCODE",
+					message: "non-canonical opcode 0x" + StringTools.hex(op, 2) + " (allowed 0x01..0x2E)",
+					offset: baseOffset + opPc
+				};
+			}
+			pc = pc + 1;
+			if (op == BbcWriter.OP_CONST_UNIT || op == BbcWriter.OP_INDEX_GET || op == BbcWriter.OP_INDEX_SET
+				|| op == BbcWriter.OP_RETURN_EXPR || op == BbcWriter.OP_PANIC) {
+				// 0 operand bytes
+			} else if (op == BbcWriter.OP_CONST_BOOL) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "const_bool operand truncated", offset: baseOffset + opPc};
+				var bv = code.get(pc);
+				if (bv > 1) {
+					return {code: "INVALID_BOOL_CONST", message: "const_bool byte must be 0 or 1, got " + bv, offset: baseOffset + pc};
+				}
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 tag truncated", offset: baseOffset + opPc};
+				var tag = code.get(pc);
+				pc = pc + 1;
+				if (tag == BbcWriter.DEC128_TAG_BID128) {
+					if (pc + 16 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 BID128 truncated", offset: baseOffset + opPc};
+					pc = pc + 16;
+				} else if (tag == BbcWriter.DEC128_TAG_POOL_STR) {
+					if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 pool idx truncated", offset: baseOffset + opPc};
+					pc = pc + 4;
+				} else {
+					return {code: "INVALID_DECIMAL_TAG", message: "const_decimal128 tag must be 1 or 2, got " + tag, offset: baseOffset + opPc + 1};
+				}
+			} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64) {
+				if (pc + 8 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				pc = pc + 8;
+			} else if (op == BbcWriter.OP_UNOP) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "unop operand truncated", offset: baseOffset + opPc};
+				var uKind = code.get(pc);
+				if (uKind > BbcWriter.UNOP_BIT_NOT) {
+					return {code: "INVALID_UNOP_KIND", message: "unop kind must be 0..2, got " + uKind, offset: baseOffset + pc};
+				}
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_BINOP) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "binop operand truncated", offset: baseOffset + opPc};
+				var bOpKind = code.get(pc);
+				if (bOpKind > BbcWriter.BINOP_IS) {
+					return {code: "INVALID_BINOP_KIND", message: "binop kind must be 0..22, got " + bOpKind, offset: baseOffset + pc};
+				}
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "cast_numeric operand truncated", offset: baseOffset + opPc};
+				var cKind = code.get(pc);
+				if (cKind > BbcWriter.CAST_TO_I32_WRAPPING) {
+					return {code: "INVALID_CAST_KIND", message: "cast_numeric kind must be 0..4, got " + cKind, offset: baseOffset + pc};
+				}
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_FAULT_BOUNDARY) {
+				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "fault_boundary operand truncated", offset: baseOffset + opPc};
+				var fKind = code.get(pc);
+				if (fKind > BbcWriter.FAULT_EXIT) {
+					return {code: "INVALID_FAULT_BOUNDARY", message: "fault_boundary flag must be 0..1, got " + fKind, offset: baseOffset + pc};
+				}
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
+				|| op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES
+				|| op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
+				|| op == BbcWriter.OP_BLOCK || op == BbcWriter.OP_WHILE_LOOP || op == BbcWriter.OP_SWITCH_SCALAR
+				|| op == BbcWriter.OP_OPTION_NONE || op == BbcWriter.OP_OPTION_SOME
+				|| op == BbcWriter.OP_RESULT_OK || op == BbcWriter.OP_RESULT_ERR
+				|| op == BbcWriter.OP_MATCH_VARIANT || op == BbcWriter.OP_BREAK || op == BbcWriter.OP_CONTINUE
+				|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_ENUM_NEW
+				|| op == BbcWriter.OP_TUPLE_GET || op == BbcWriter.OP_MAP_NEW
+				|| op == BbcWriter.OP_DYN_BOX || op == BbcWriter.OP_SLICE_VIEW
+				|| op == BbcWriter.OP_MOVE_LOCAL) {
+				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_ARRAY_NEW) {
+				if (pc + 5 > len) return {code: "TRUNCATED_OPCODE", message: "array_new operand truncated", offset: baseOffset + opPc};
+				var collKind = code.get(pc);
+				if (collKind > BbcWriter.COLL_SET) {
+					return {code: "INVALID_COLL_KIND", message: "array_new collKind must be 0..2, got " + collKind, offset: baseOffset + pc};
+				}
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_IF_EXPR) {
+				if (pc + 5 > len) return {code: "TRUNCATED_OPCODE", message: "if_expr operand truncated", offset: baseOffset + opPc};
+				var bKind = code.get(pc);
+				if (bKind > BbcWriter.IF_JUMP) {
+					return {code: "INVALID_BRANCH_KIND", message: "if_expr branchKind must be 0..2, got " + bKind, offset: baseOffset + pc};
+				}
+				var target = readU32LE(code, pc + 1);
+				if (isU32HighBitSet(code, pc + 1) || target < 0 || target > len) {
+					return {code: "INVALID_JUMP_TARGET", message: "if_expr jump target out of bounds: " + target + " (len=" + len + ")", offset: baseOffset + pc + 1};
+				}
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_LAMBDA) {
+				if (pc + 5 > len) return {code: "TRUNCATED_OPCODE", message: "lambda operand truncated", offset: baseOffset + opPc};
+				var lKind = code.get(pc);
+				if (lKind > BbcWriter.LAMBDA_CLOSURE) {
+					return {code: "INVALID_LAMBDA_KIND", message: "lambda kind must be 0 or 1, got " + lKind, offset: baseOffset + pc};
+				}
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
+				if (pc + 8 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				pc = pc + 8;
+			} else if (op == BbcWriter.OP_CALL) {
+				if (pc + 9 > len) return {code: "TRUNCATED_OPCODE", message: "call operand truncated", offset: baseOffset + opPc};
+				var callKind = code.get(pc);
+				if (callKind > BbcWriter.CALL_TAIL) {
+					return {code: "INVALID_CALL_KIND", message: "call callKind must be 0..3, got " + callKind, offset: baseOffset + pc};
+				}
+				pc = pc + 9;
+			} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
+				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " count truncated", offset: baseOffset + opPc};
+				var fCount = readU32LE(code, pc);
+				pc = pc + 4;
+				var maxFields = (len - pc) >>> 2;
+				if (fCount < 0 || fCount > maxFields) {
+					return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " field indices truncated", offset: baseOffset + opPc};
+				}
+				pc = pc + fCount * 4;
+			}
+		}
+		return null;
+	}
+
 	public static function read(bytes:Bytes):Result<BbcModule, BbcError> {
 		var res = decode(bytes);
 		var dm:Null<BbcDecodedModule> = null;
@@ -537,6 +667,10 @@ class BbcReader {
 				return mkErr("BODY_OOB", "BODY fn code exceeds section bounds", bodyEntry.offset + bCur);
 			}
 			var codeBytes = bodyBytes.sub(bCur, codeLen);
+			var opErr = validateCodeStream(codeBytes, bodyEntry.offset + bCur);
+			if (opErr != null) {
+				return Err(opErr);
+			}
 			bCur = bCur + codeLen;
 			var fnName = (fnIdx >= 0 && fnIdx < fnSigNames.length) ? fnSigNames[fnIdx] : ("fn_" + fnIdx);
 			var paramCount = (fnIdx >= 0 && fnIdx < fnSigParams.length) ? fnSigParams[fnIdx] : 0;

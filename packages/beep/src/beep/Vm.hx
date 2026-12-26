@@ -1,6 +1,7 @@
 package beep;
 
 import haxe.io.Bytes;
+import haxe.io.FPHelper;
 import std.Result;
 import beep.BbcReader;
 import beep.BbcWriter;
@@ -9,6 +10,7 @@ enum VmValue {
 	VUnit;
 	VBool(v:Bool);
 	VI32(v:Int);
+	VI64(lo:Int, hi:Int);
 	VF64(v:Float);
 	VString(v:String);
 	VRecord(keys:Array<String>, vals:Array<VmValue>);
@@ -90,28 +92,28 @@ class Vm {
 	static function asBoolVal(v:VmValue):Null<Bool> {
 		return switch (v) {
 			case VBool(b): b;
-			case VUnit | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+			case VUnit | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 		};
 	}
 
 	static function asI32Val(v:VmValue):Null<Int> {
 		return switch (v) {
 			case VI32(n): n;
-			case VUnit | VBool(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+			case VUnit | VBool(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 		};
 	}
 
 	static function asF64Val(v:VmValue):Null<Float> {
 		return switch (v) {
 			case VF64(f): f;
-			case VUnit | VBool(_) | VI32(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 		};
 	}
 
 	static function asFnIdx(v:VmValue):Int {
 		return switch (v) {
 			case VFn(idx): idx;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): -1;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): -1;
 		};
 	}
 
@@ -121,7 +123,7 @@ class Vm {
 			case VRecord(ks, vs):
 				var p:RecordPair = {keys: ks, vals: vs};
 				out = p;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _):
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _):
 				out = null;
 		}
 		return out;
@@ -130,7 +132,7 @@ class Vm {
 	static function asArrayItems(v:VmValue):Null<Array<VmValue>> {
 		return switch (v) {
 			case VArray(items): items;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 		};
 	}
 
@@ -171,6 +173,7 @@ class Vm {
 			case VUnit: "()";
 			case VBool(b): b ? "true" : "false";
 			case VI32(n): "" + n;
+			case VI64(lo, hi): "<i64:" + StringTools.hex(hi, 8) + StringTools.hex(lo, 8) + ">";
 			case VF64(f): "" + f;
 			case VString(s): s;
 			case VRecord(keys, _): "<record:" + keys.length + ">";
@@ -207,14 +210,14 @@ class Vm {
 	static function isUnit(v:VmValue):Bool {
 		return switch (v) {
 			case VUnit: true;
-			case VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
 	static function eqBool(av:Bool, b:VmValue):Bool {
 		return switch (b) {
 			case VBool(bv): av == bv;
-			case VUnit | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VUnit | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
@@ -222,7 +225,14 @@ class Vm {
 		return switch (b) {
 			case VI32(bv): av == bv;
 			case VF64(bf): av == bf;
-			case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+		};
+	}
+
+	static function eqI64(alo:Int, ahi:Int, b:VmValue):Bool {
+		return switch (b) {
+			case VI64(blo, bhi): alo == blo && ahi == bhi;
+			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
@@ -230,28 +240,28 @@ class Vm {
 		return switch (b) {
 			case VF64(bv): av == bv;
 			case VI32(bi): av == bi;
-			case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
 	static function eqString(av:String, b:VmValue):Bool {
 		return switch (b) {
 			case VString(bv): av == bv;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
 	static function eqFn(av:Int, b:VmValue):Bool {
 		return switch (b) {
 			case VFn(bv): av == bv;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 		};
 	}
 
 	static function eqArena(ai:Int, ag:Int, b:VmValue):Bool {
 		return switch (b) {
 			case VArenaHandle(bi, bg): ai == bi && ag == bg;
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_): false;
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_): false;
 		};
 	}
 
@@ -260,6 +270,7 @@ class Vm {
 			case VUnit: isUnit(b);
 			case VBool(av): eqBool(av, b);
 			case VI32(av): eqI32(av, b);
+			case VI64(alo, ahi): eqI64(alo, ahi, b);
 			case VF64(av): eqF64(av, b);
 			case VString(av): eqString(av, b);
 			case VFn(av): eqFn(av, b);
@@ -282,14 +293,14 @@ class Vm {
 				noop();
 			case VF64(av): aNum = av;
 				noop();
-			case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
+			case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
 		}
 		switch (b) {
 			case VI32(bv): bNum = bv;
 				noop();
 			case VF64(bv): bNum = bv;
 				noop();
-			case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
+			case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
 		}
 		if (aNum == null || bNum == null) {
 			return mkErr(VM_TYPE_ERROR, "ordered comparison requires numeric operands", fnIdx, pc);
@@ -333,7 +344,7 @@ class Vm {
 				hIdx = i;
 				hGen = g;
 				noop();
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_):
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_):
 			noop();
 		}
 		if (hIdx < 0) {
@@ -360,7 +371,7 @@ class Vm {
 				hIdx = i;
 				hGen = g;
 				noop();
-			case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_):
+			case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_):
 			noop();
 		}
 		if (hIdx < 0) {
@@ -476,30 +487,54 @@ class Vm {
 			var op = code.get(pc);
 			pc = pc + 1;
 
-			if (op == BbcWriter.OP_NOP) {
-				// no-op
-			} else if (op == BbcWriter.OP_CONST_UNIT) {
+			if (op == BbcWriter.OP_CONST_UNIT) {
 				stack.push(VUnit);
 			} else if (op == BbcWriter.OP_CONST_BOOL) {
 				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_BOOL truncated", curFnIdx, opPc);
 				var bv = code.get(pc) != 0;
 				pc = pc + 1;
 				stack.push(VBool(bv));
-			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_U64) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_INT truncated", curFnIdx, opPc);
+			} else if (op == BbcWriter.OP_CONST_I32) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_I32 truncated", curFnIdx, opPc);
 				var iv = readU32LE(code, pc);
 				pc = pc + 4;
 				stack.push(VI32(iv));
-			} else if (op == BbcWriter.OP_CONST_F64 || op == BbcWriter.OP_CONST_F32) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_FLOAT truncated", curFnIdx, opPc);
-				var cIdx = readU32LE(code, pc);
+			} else if (op == BbcWriter.OP_CONST_I64) {
+				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_I64 truncated", curFnIdx, opPc);
+				var lo64 = readU32LE(code, pc);
+				var hi64 = readU32LE(code, pc + 4);
+				pc = pc + 8;
+				stack.push(VI64(lo64, hi64));
+			} else if (op == BbcWriter.OP_CONST_F32) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_F32 truncated", curFnIdx, opPc);
+				var bits32 = readU32LE(code, pc);
 				pc = pc + 4;
-				if (cIdx < 0 || cIdx >= dm.bodyConsts.length) return mkErr(VM_INDEX_OOB, "float const index OOB", curFnIdx, opPc);
-				var rawFBytes = dm.bodyConsts[cIdx].data;
-				var rawF = rawFBytes.getString(0, rawFBytes.length);
-				var parsedF = Std.parseFloat(rawF);
-				stack.push(VF64(parsedF));
-			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_DECIMAL128 || op == BbcWriter.OP_CONST_BYTES) {
+				stack.push(VF64(FPHelper.i32ToFloat(bits32)));
+			} else if (op == BbcWriter.OP_CONST_F64) {
+				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_F64 truncated", curFnIdx, opPc);
+				var fLo = readU32LE(code, pc);
+				var fHi = readU32LE(code, pc + 4);
+				pc = pc + 8;
+				stack.push(VF64(FPHelper.i64ToDouble(fLo, fHi)));
+			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_DECIMAL128 tag truncated", curFnIdx, opPc);
+				var decTag = code.get(pc);
+				pc = pc + 1;
+				if (decTag == BbcWriter.DEC128_TAG_BID128) {
+					if (pc + 16 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_DECIMAL128 BID128 truncated", curFnIdx, opPc);
+					pc = pc + 16;
+					stack.push(VString("bid128"));
+				} else if (decTag == BbcWriter.DEC128_TAG_POOL_STR) {
+					if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_DECIMAL128 idx truncated", curFnIdx, opPc);
+					var dIdx = readU32LE(code, pc);
+					pc = pc + 4;
+					if (dIdx < 0 || dIdx >= dm.bodyConsts.length) return mkErr(VM_INDEX_OOB, "decimal const index OOB", curFnIdx, opPc);
+					var dvBytes = dm.bodyConsts[dIdx].data;
+					stack.push(VString(dvBytes.getString(0, dvBytes.length)));
+				} else {
+					return mkErr(VM_INVALID_OPCODE, "invalid OP_CONST_DECIMAL128 tag " + decTag, curFnIdx, opPc);
+				}
+			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_STRING truncated", curFnIdx, opPc);
 				var sIdx = readU32LE(code, pc);
 				pc = pc + 4;
@@ -509,12 +544,19 @@ class Vm {
 				memUsed = memUsed + sv.length;
 				if (memUsed > effCfg.maxMemoryBytes) return mkErr(VM_MEMORY_LIMIT, "memory limit exceeded", curFnIdx, opPc);
 				stack.push(VString(sv));
-			} else if (op == BbcWriter.OP_CONST_FN) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CONST_FN truncated", curFnIdx, opPc);
-				var targetFnIdx = readU32LE(code, pc);
-				pc = pc + 4;
-				if (targetFnIdx < 0 || targetFnIdx >= dm.functions.length) return mkErr(VM_INDEX_OOB, "fn index OOB", curFnIdx, opPc);
-				stack.push(VFn(targetFnIdx));
+			} else if (op == BbcWriter.OP_LAMBDA) {
+				if (pc + 5 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_LAMBDA truncated", curFnIdx, opPc);
+				var lKind = code.get(pc);
+				var lArg = readU32LE(code, pc + 1);
+				pc = pc + 5;
+				if (lKind == BbcWriter.LAMBDA_FN_REF) {
+					if (lArg < 0 || lArg >= dm.functions.length) return mkErr(VM_INDEX_OOB, "fn index OOB", curFnIdx, opPc);
+					stack.push(VFn(lArg));
+				} else if (lKind == BbcWriter.LAMBDA_CLOSURE) {
+					stack.push(VFn(lArg));
+				} else {
+					return mkErr(VM_INVALID_OPCODE, "invalid OP_LAMBDA kind " + lKind, curFnIdx, opPc);
+				}
 			} else if (op == BbcWriter.OP_LOCAL_GET) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_LOCAL_GET truncated", curFnIdx, opPc);
 				var slot = readU32LE(code, pc);
@@ -530,131 +572,164 @@ class Vm {
 				ensureLocal(locals, slot);
 				locals[slot] = val;
 			} else if (op == BbcWriter.OP_DROP_LOCAL) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_DROP_LOCAL truncated", curFnIdx, opPc);
+				pc = pc + 4;
 				if (stack.length > 0) stack.pop();
 			} else if (op == BbcWriter.OP_MOVE_LOCAL) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MOVE_LOCAL truncated", curFnIdx, opPc);
+				pc = pc + 4;
 				if (stack.length == 0) return mkErr(VM_TYPE_ERROR, "stack underflow on move", curFnIdx, opPc);
-			} else if (op == BbcWriter.OP_ADD || op == BbcWriter.OP_SUB || op == BbcWriter.OP_MUL || op == BbcWriter.OP_DIV || op == BbcWriter.OP_REM) {
-				if (stack.length < 2) return mkErr(VM_TYPE_ERROR, "stack underflow on arithmetic op", curFnIdx, opPc);
+			} else if (op == BbcWriter.OP_UNOP) {
+				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_UNOP missing kind byte", curFnIdx, opPc);
+				var uKind = code.get(pc);
+				pc = pc + 1;
+				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_UNOP", curFnIdx, opPc);
+				var uv = stack.pop();
+				if (uKind == BbcWriter.UNOP_NEG) {
+					var negI = asI32Val(uv);
+					var negF = asF64Val(uv);
+					if (negI != null) {
+						stack.push(VI32(-negI));
+					} else if (negF != null) {
+						stack.push(VF64(-negF));
+					} else {
+						return mkErr(VM_TYPE_ERROR, "UNOP_NEG requires numeric operand", curFnIdx, opPc);
+					}
+				} else if (uKind == BbcWriter.UNOP_NOT) {
+					var nb = asBoolVal(uv);
+					if (nb == null) {
+						return mkErr(VM_TYPE_ERROR, "UNOP_NOT requires Bool", curFnIdx, opPc);
+					}
+					stack.push(VBool(!nb));
+				} else if (uKind == BbcWriter.UNOP_BIT_NOT) {
+					var bi = asI32Val(uv);
+					if (bi == null) {
+						return mkErr(VM_TYPE_ERROR, "UNOP_BIT_NOT requires Int", curFnIdx, opPc);
+					}
+					stack.push(VI32(~bi));
+				} else {
+					return mkErr(VM_INVALID_OPCODE, "unknown OP_UNOP kind " + uKind, curFnIdx, opPc);
+				}
+			} else if (op == BbcWriter.OP_BINOP) {
+				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_BINOP missing kind byte", curFnIdx, opPc);
+				var bKind = code.get(pc);
+				pc = pc + 1;
+				if (stack.length < 2) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_BINOP", curFnIdx, opPc);
 				var rhs = stack.pop();
 				var lhs = stack.pop();
 				if (lhs == null || rhs == null) {
-					return mkErr(VM_TYPE_ERROR, "stack underflow on arithmetic op", curFnIdx, opPc);
+					return mkErr(VM_TYPE_ERROR, "stack underflow on OP_BINOP", curFnIdx, opPc);
 				}
 				var lhsVal:VmValue = lhs;
 				var rhsVal:VmValue = rhs;
-				var isIntPair = false;
-				var li32 = 0;
-				var ri32 = 0;
-				var lf64 = 0.0;
-				var rf64 = 0.0;
-				var lhsOk = false;
-				var rhsOk = false;
-				switch (lhsVal) {
-					case VI32(v): li32 = v; lf64 = v; lhsOk = true; isIntPair = true;
-						noop();
-					case VF64(v): lf64 = v; lhsOk = true;
-						noop();
-					case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
-				}
-				switch (rhsVal) {
-					case VI32(v): ri32 = v; rf64 = v; rhsOk = true;
-						noop();
-					case VF64(v): rf64 = v; rhsOk = true; isIntPair = false;
-						noop();
-					case VUnit | VBool(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
-				}
-				if (!lhsOk || !rhsOk) {
-					return mkErr(VM_TYPE_ERROR, "arithmetic requires numeric operands", curFnIdx, opPc);
-				}
-				if (op == BbcWriter.OP_ADD) {
-					stack.push(isIntPair ? VI32(li32 + ri32) : VF64(lf64 + rf64));
-				} else if (op == BbcWriter.OP_SUB) {
-					stack.push(isIntPair ? VI32(li32 - ri32) : VF64(lf64 - rf64));
-				} else if (op == BbcWriter.OP_MUL) {
-					stack.push(isIntPair ? VI32(li32 * ri32) : VF64(lf64 * rf64));
-				} else if (op == BbcWriter.OP_DIV) {
-					if (isIntPair) {
-						if (ri32 == 0) return mkErr(VM_DIV_BY_ZERO, "integer division by zero", curFnIdx, opPc);
-						stack.push(VI32(Std.int(li32 / ri32)));
-					} else {
-						if (rf64 == 0.0) return mkErr(VM_DIV_BY_ZERO, "float division by zero", curFnIdx, opPc);
-						stack.push(VF64(lf64 / rf64));
-					}
+				if (bKind >= BbcWriter.BINOP_EQ && bKind <= BbcWriter.BINOP_GE) {
+					var cmpKind = bKind - BbcWriter.BINOP_EQ;
+					var cmpRes = evalCmp(cmpKind, lhsVal, rhsVal, curFnIdx, opPc);
+					var cmpErr = errOf(cmpRes);
+					if (cmpErr != null) return Err(cmpErr);
+					stack.push(okOf(cmpRes, VUnit));
 				} else {
-					if (isIntPair) {
-						if (ri32 == 0) return mkErr(VM_DIV_BY_ZERO, "integer remainder by zero", curFnIdx, opPc);
-						stack.push(VI32(li32 % ri32));
+					var isIntPair = false;
+					var li32 = 0;
+					var ri32 = 0;
+					var lf64 = 0.0;
+					var rf64 = 0.0;
+					var lhsOk = false;
+					var rhsOk = false;
+					switch (lhsVal) {
+						case VI32(v): li32 = v; lf64 = v; lhsOk = true; isIntPair = true;
+							noop();
+						case VF64(v): lf64 = v; lhsOk = true;
+							noop();
+						case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
+					}
+					switch (rhsVal) {
+						case VI32(v): ri32 = v; rf64 = v; rhsOk = true;
+							noop();
+						case VF64(v): rf64 = v; rhsOk = true; isIntPair = false;
+							noop();
+						case VUnit | VBool(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): noop();
+					}
+					if (!lhsOk || !rhsOk) {
+						return mkErr(VM_TYPE_ERROR, "arithmetic requires numeric operands", curFnIdx, opPc);
+					}
+					if (bKind == BbcWriter.BINOP_ADD) {
+						stack.push(isIntPair ? VI32(li32 + ri32) : VF64(lf64 + rf64));
+					} else if (bKind == BbcWriter.BINOP_SUB) {
+						stack.push(isIntPair ? VI32(li32 - ri32) : VF64(lf64 - rf64));
+					} else if (bKind == BbcWriter.BINOP_MUL) {
+						stack.push(isIntPair ? VI32(li32 * ri32) : VF64(lf64 * rf64));
+					} else if (bKind == BbcWriter.BINOP_DIV) {
+						if (isIntPair) {
+							if (ri32 == 0) return mkErr(VM_DIV_BY_ZERO, "integer division by zero", curFnIdx, opPc);
+							stack.push(VI32(Std.int(li32 / ri32)));
+						} else {
+							if (rf64 == 0.0) return mkErr(VM_DIV_BY_ZERO, "float division by zero", curFnIdx, opPc);
+							stack.push(VF64(lf64 / rf64));
+						}
+					} else if (bKind == BbcWriter.BINOP_REM) {
+						if (isIntPair) {
+							if (ri32 == 0) return mkErr(VM_DIV_BY_ZERO, "integer remainder by zero", curFnIdx, opPc);
+							stack.push(VI32(li32 % ri32));
+						} else {
+							if (rf64 == 0.0) return mkErr(VM_DIV_BY_ZERO, "float remainder by zero", curFnIdx, opPc);
+							stack.push(VF64(lf64 % rf64));
+						}
+					} else if (bKind == BbcWriter.BINOP_BIT_AND) {
+						stack.push(VI32(li32 & ri32));
+					} else if (bKind == BbcWriter.BINOP_BIT_OR) {
+						stack.push(VI32(li32 | ri32));
+					} else if (bKind == BbcWriter.BINOP_BIT_XOR) {
+						stack.push(VI32(li32 ^ ri32));
+					} else if (bKind == BbcWriter.BINOP_SHL) {
+						stack.push(VI32(li32 << ri32));
+					} else if (bKind == BbcWriter.BINOP_SHR) {
+						stack.push(VI32(li32 >> ri32));
+					} else if (bKind == BbcWriter.BINOP_USHR) {
+						stack.push(VI32(li32 >>> ri32));
 					} else {
-						if (rf64 == 0.0) return mkErr(VM_DIV_BY_ZERO, "float remainder by zero", curFnIdx, opPc);
-						stack.push(VF64(lf64 % rf64));
+						return mkErr(VM_INVALID_OPCODE, "unknown OP_BINOP kind " + bKind, curFnIdx, opPc);
 					}
 				}
-			} else if (op == BbcWriter.OP_NEG) {
-				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_NEG", curFnIdx, opPc);
-				var uv = stack.pop();
-				var negI = asI32Val(uv);
-				var negF = asF64Val(uv);
-				if (negI != null) {
-					stack.push(VI32(-negI));
-				} else if (negF != null) {
-					stack.push(VF64(-negF));
-				} else {
-					return mkErr(VM_TYPE_ERROR, "OP_NEG requires numeric operand", curFnIdx, opPc);
-				}
-			} else if (op == BbcWriter.OP_LOGIC_NOT) {
-				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_LOGIC_NOT", curFnIdx, opPc);
-				var nv = stack.pop();
-				var nb = asBoolVal(nv);
-				if (nb == null) {
-					return mkErr(VM_TYPE_ERROR, "OP_LOGIC_NOT requires Bool", curFnIdx, opPc);
-				}
-				stack.push(VBool(!nb));
-			} else if (op == BbcWriter.OP_CMP) {
-				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CMP missing kind byte", curFnIdx, opPc);
-				var cmpKind = code.get(pc);
-				pc = pc + 1;
-				if (stack.length < 2) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_CMP", curFnIdx, opPc);
-				var crhs = stack.pop();
-				var clhs = stack.pop();
-				var cmpRes = evalCmp(cmpKind, clhs, crhs, curFnIdx, opPc);
-				var cmpErr = errOf(cmpRes);
-				if (cmpErr != null) return Err(cmpErr);
-				stack.push(okOf(cmpRes, VUnit));
-			} else if (op == BbcWriter.OP_JUMP) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_JUMP truncated", curFnIdx, opPc);
-				var target = readU32LE(code, pc);
-				pc = pc + 4;
-				if (target < 0 || target > code.length) return mkErr(VM_INDEX_OOB, "OP_JUMP target OOB", curFnIdx, opPc);
-				if (target <= opPc) {
-					fuel = fuel - 1;
-					if (fuel <= 0) return mkErr(VM_FUEL_EXHAUSTED, "fuel exhausted on backward jump", curFnIdx, opPc);
-				}
-				pc = target;
-			} else if (op == BbcWriter.OP_BRANCH_TRUE || op == BbcWriter.OP_BRANCH_FALSE) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_BRANCH truncated", curFnIdx, opPc);
-				var target = readU32LE(code, pc);
-				pc = pc + 4;
-				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on branch", curFnIdx, opPc);
-				var condVal = stack.pop();
-				var condB = asBoolVal(condVal);
-				if (condB == null) {
-					return mkErr(VM_TYPE_ERROR, "branch condition must be Bool", curFnIdx, opPc);
-				}
-				var condBool:Bool = condB;
-				var shouldJump = (op == BbcWriter.OP_BRANCH_TRUE) ? condBool : !condBool;
-				if (shouldJump) {
-					if (target < 0 || target > code.length) return mkErr(VM_INDEX_OOB, "branch target OOB", curFnIdx, opPc);
+			} else if (op == BbcWriter.OP_IF_EXPR) {
+				if (pc + 5 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_IF_EXPR truncated", curFnIdx, opPc);
+				var brKind = code.get(pc);
+				var target = readU32LE(code, pc + 1);
+				pc = pc + 5;
+				if (brKind == BbcWriter.IF_JUMP) {
+					if (target < 0 || target > code.length) return mkErr(VM_INDEX_OOB, "jump target OOB", curFnIdx, opPc);
 					if (target <= opPc) {
 						fuel = fuel - 1;
-						if (fuel <= 0) return mkErr(VM_FUEL_EXHAUSTED, "fuel exhausted on branch", curFnIdx, opPc);
+						if (fuel <= 0) return mkErr(VM_FUEL_EXHAUSTED, "fuel exhausted on backward jump", curFnIdx, opPc);
 					}
 					pc = target;
+				} else if (brKind == BbcWriter.IF_BRANCH_TRUE || brKind == BbcWriter.IF_BRANCH_FALSE) {
+					if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on branch", curFnIdx, opPc);
+					var condVal = stack.pop();
+					var condB = asBoolVal(condVal);
+					if (condB == null) {
+						return mkErr(VM_TYPE_ERROR, "branch condition must be Bool", curFnIdx, opPc);
+					}
+					var condBool:Bool = condB;
+					var shouldJump = (brKind == BbcWriter.IF_BRANCH_TRUE) ? condBool : !condBool;
+					if (shouldJump) {
+						if (target < 0 || target > code.length) return mkErr(VM_INDEX_OOB, "branch target OOB", curFnIdx, opPc);
+						if (target <= opPc) {
+							fuel = fuel - 1;
+							if (fuel <= 0) return mkErr(VM_FUEL_EXHAUSTED, "fuel exhausted on branch", curFnIdx, opPc);
+						}
+						pc = target;
+					}
+				} else {
+					return mkErr(VM_INVALID_OPCODE, "invalid OP_IF_EXPR branchKind " + brKind, curFnIdx, opPc);
 				}
 			} else if (op == BbcWriter.OP_CALL) {
-				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CALL truncated", curFnIdx, opPc);
-				var argCount = readU32LE(code, pc);
+				if (pc + 9 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_CALL truncated", curFnIdx, opPc);
+				var callKind = code.get(pc);
+				var argCount = readU32LE(code, pc + 1);
 				// typeArgCount skipped (erased at runtime)
-				pc = pc + 8;
+				pc = pc + 9;
+				if (callKind > BbcWriter.CALL_TAIL) return mkErr(VM_INVALID_OPCODE, "invalid OP_CALL kind " + callKind, curFnIdx, opPc);
 				if (stack.length < argCount + 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_CALL", curFnIdx, opPc);
 				var callee = stack.pop();
 				var targetIdx = asFnIdx(callee);
@@ -703,7 +778,7 @@ class Vm {
 				code = curFn.code;
 				pc = 0;
 				locals = newLocals;
-			} else if (op == BbcWriter.OP_RETURN) {
+			} else if (op == BbcWriter.OP_RETURN_EXPR) {
 				var retVal = stack.length > 0 ? stack.pop() : VUnit;
 				if (frames.length == 0) {
 					return Ok(retVal);
@@ -715,12 +790,12 @@ class Vm {
 				pc = callerFrame.pc;
 				locals = callerFrame.locals;
 				stack.push(retVal);
-			} else if (op == BbcWriter.OP_MAKE_RECORD) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MAKE_RECORD truncated", curFnIdx, opPc);
+			} else if (op == BbcWriter.OP_RECORD_NEW) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_RECORD_NEW truncated", curFnIdx, opPc);
 				var fCount = readU32LE(code, pc);
 				pc = pc + 4;
-				if (pc + fCount * 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MAKE_RECORD field pool indices truncated", curFnIdx, opPc);
-				if (stack.length < fCount) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_MAKE_RECORD", curFnIdx, opPc);
+				if (pc + fCount * 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_RECORD_NEW field pool indices truncated", curFnIdx, opPc);
+				if (stack.length < fCount) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_RECORD_NEW", curFnIdx, opPc);
 				var keys:Array<String> = [];
 				var fi = 0;
 				while (fi < fCount) {
@@ -796,11 +871,13 @@ class Vm {
 				if (!updated) {
 					return mkErr(VM_FIELD_NOT_FOUND, "field not found for set: " + fieldName, curFnIdx, opPc);
 				}
-			} else if (op == BbcWriter.OP_MAKE_ARRAY) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_MAKE_ARRAY truncated", curFnIdx, opPc);
-				var count = readU32LE(code, pc);
-				pc = pc + 4;
-				if (stack.length < count) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_MAKE_ARRAY", curFnIdx, opPc);
+			} else if (op == BbcWriter.OP_ARRAY_NEW) {
+				if (pc + 5 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_ARRAY_NEW truncated", curFnIdx, opPc);
+				var collKind = code.get(pc);
+				var count = readU32LE(code, pc + 1);
+				pc = pc + 5;
+				if (collKind > BbcWriter.COLL_SET) return mkErr(VM_INVALID_OPCODE, "invalid OP_ARRAY_NEW collKind " + collKind, curFnIdx, opPc);
+				if (stack.length < count) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_ARRAY_NEW", curFnIdx, opPc);
 				var items:Array<VmValue> = [];
 				var ii = 0;
 				while (ii < count) {
@@ -844,22 +921,13 @@ class Vm {
 				}
 				if (idx < 0 || idx >= items.length) return mkErr(VM_INDEX_OOB, "array index OOB: " + idx, curFnIdx, opPc);
 				items[idx] = newVal;
+			} else if (op == BbcWriter.OP_BLOCK) {
+				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_BLOCK truncated", curFnIdx, opPc);
+				pc = pc + 4;
+				flowDepth = flowDepth + 1;
 			} else if (op == BbcWriter.OP_PANIC) {
 				var msg = stack.length > 0 ? valueToString(stack.pop()) : "panic";
 				return mkErr(VM_PANIC, msg, curFnIdx, opPc);
-			} else if (op == BbcWriter.OP_FLOW_BEGIN) {
-				if (pc + 8 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FLOW_BEGIN truncated", curFnIdx, opPc);
-				pc = pc + 8;
-				flowDepth = flowDepth + 1;
-			} else if (op == BbcWriter.OP_FLOW_END) {
-				if (flowDepth > 0) flowDepth = flowDepth - 1;
-			} else if (op == BbcWriter.OP_FLOW_SPAWN) {
-				// Cooperative stub: target remains on stack as handle
-			} else if (op == BbcWriter.OP_FLOW_CANCEL) {
-				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_FLOW_CANCEL truncated", curFnIdx, opPc);
-				pc = pc + 4;
-			} else if (op == BbcWriter.OP_FLOW_JOIN) {
-				// Cooperative stub: handle resolves to itself on stack
 			} else {
 				return mkErr(VM_INVALID_OPCODE, "invalid/unsupported opcode 0x" + StringTools.hex(op, 2), curFnIdx, opPc);
 			}

@@ -2,6 +2,7 @@ package beep;
 
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
+import haxe.io.FPHelper;
 import std.Console;
 import std.Fs;
 import std.Process;
@@ -11,6 +12,7 @@ import beep.BbcReader;
 import beep.BbcWriter;
 import beep.Lexer;
 import beep.Parser;
+import beep.Vm;
 
 /**
  * Positive and negative assertion suite for Beep .bbc binary writer/reader (pure Boring).
@@ -297,10 +299,11 @@ class BbcAssertTest {
 		var i = 0;
 		while (i < code.length) {
 			var op = code.get(i);
-			if (op == BbcWriter.OP_BRANCH_TRUE || op == BbcWriter.OP_BRANCH_FALSE || op == BbcWriter.OP_JUMP) {
-				if (i + 4 < code.length) {
-					var target = readU32LE(code, i + 1);
-					if (op == BbcWriter.OP_JUMP) {
+			if (op == BbcWriter.OP_IF_EXPR) {
+				if (i + 5 < code.length) {
+					var bKind = code.get(i + 1);
+					var target = readU32LE(code, i + 2);
+					if (bKind == BbcWriter.IF_JUMP) {
 						assertTrue(target >= 0 && target <= code.length,
 							label + " jump op=" + op + " at " + i + " has valid offset " + target + " (len=" + code.length + ")");
 					} else {
@@ -310,34 +313,110 @@ class BbcAssertTest {
 					if (target > 0) {
 						nonZero = nonZero + 1;
 					}
-					i = i + 5;
+					i = i + 6;
 				} else {
 					i = i + 1;
 				}
-			} else if (op == BbcWriter.OP_MAKE_RECORD) {
+			} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
 				if (i + 4 < code.length) {
 					var fCount = readU32LE(code, i + 1);
 					i = i + 5 + fCount * 4;
 				} else {
 					i = i + 1;
 				}
-			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_U64
-				|| op == BbcWriter.OP_CONST_F32 || op == BbcWriter.OP_CONST_F64 || op == BbcWriter.OP_CONST_STRING
-				|| op == BbcWriter.OP_CONST_DECIMAL128 || op == BbcWriter.OP_CONST_FN || op == BbcWriter.OP_LOCAL_GET
-				|| op == BbcWriter.OP_LOCAL_SET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_MATCH_VARIANT
-				|| op == BbcWriter.OP_MAKE_CLOSURE || op == BbcWriter.OP_MAKE_ARRAY || op == BbcWriter.OP_MAKE_MAP
-				|| op == BbcWriter.OP_FLOW_CANCEL) {
-				i = i + 5;
-			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_CALL
-				|| op == BbcWriter.OP_FLOW_BEGIN) {
+			} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64) {
 				i = i + 9;
-			} else if (op == BbcWriter.OP_CONST_BOOL || op == BbcWriter.OP_CMP) {
+			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+				if (i + 1 < code.length && code.get(i + 1) == BbcWriter.DEC128_TAG_BID128) {
+					i = i + 18;
+				} else {
+					i = i + 6;
+				}
+			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
+				|| op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES
+				|| op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
+				|| op == BbcWriter.OP_BLOCK || op == BbcWriter.OP_WHILE_LOOP || op == BbcWriter.OP_SWITCH_SCALAR
+				|| op == BbcWriter.OP_OPTION_NONE || op == BbcWriter.OP_OPTION_SOME
+				|| op == BbcWriter.OP_RESULT_OK || op == BbcWriter.OP_RESULT_ERR
+				|| op == BbcWriter.OP_MATCH_VARIANT || op == BbcWriter.OP_BREAK || op == BbcWriter.OP_CONTINUE
+				|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_ENUM_NEW
+				|| op == BbcWriter.OP_TUPLE_GET || op == BbcWriter.OP_MAP_NEW
+				|| op == BbcWriter.OP_DYN_BOX || op == BbcWriter.OP_SLICE_VIEW
+				|| op == BbcWriter.OP_MOVE_LOCAL) {
+				i = i + 5;
+			} else if (op == BbcWriter.OP_ARRAY_NEW || op == BbcWriter.OP_LAMBDA) {
+				i = i + 6;
+			} else if (op == BbcWriter.OP_CALL) {
+				i = i + 10;
+			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
+				i = i + 9;
+			} else if (op == BbcWriter.OP_CONST_BOOL || op == BbcWriter.OP_UNOP || op == BbcWriter.OP_BINOP
+				|| op == BbcWriter.OP_FAULT_BOUNDARY || op == BbcWriter.OP_CAST_NUMERIC) {
 				i = i + 2;
 			} else {
 				i = i + 1;
 			}
 		}
 		return nonZero;
+	}
+
+	static function appendCanonicalSample(buf:BytesBuffer, op:Int):Void {
+		buf.addByte(op);
+		if (op == BbcWriter.OP_CONST_UNIT || op == BbcWriter.OP_INDEX_GET || op == BbcWriter.OP_INDEX_SET
+			|| op == BbcWriter.OP_RETURN_EXPR || op == BbcWriter.OP_PANIC) {
+			// 0 operand bytes
+		} else if (op == BbcWriter.OP_CONST_BOOL) {
+			buf.addByte(1);
+		} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+			buf.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+			var z = Bytes.alloc(4);
+			buf.add(z);
+		} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64) {
+			buf.add(Bytes.alloc(8));
+		} else if (op == BbcWriter.OP_UNOP || op == BbcWriter.OP_BINOP || op == BbcWriter.OP_FAULT_BOUNDARY
+			|| op == BbcWriter.OP_CAST_NUMERIC) {
+			buf.addByte(0);
+		} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
+			|| op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES
+			|| op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
+			|| op == BbcWriter.OP_BLOCK || op == BbcWriter.OP_WHILE_LOOP || op == BbcWriter.OP_SWITCH_SCALAR
+			|| op == BbcWriter.OP_OPTION_NONE || op == BbcWriter.OP_OPTION_SOME
+			|| op == BbcWriter.OP_RESULT_OK || op == BbcWriter.OP_RESULT_ERR
+			|| op == BbcWriter.OP_MATCH_VARIANT || op == BbcWriter.OP_BREAK || op == BbcWriter.OP_CONTINUE
+			|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_ENUM_NEW
+			|| op == BbcWriter.OP_TUPLE_GET || op == BbcWriter.OP_MAP_NEW
+			|| op == BbcWriter.OP_DYN_BOX || op == BbcWriter.OP_SLICE_VIEW
+			|| op == BbcWriter.OP_MOVE_LOCAL) {
+			buf.add(Bytes.alloc(4));
+		} else if (op == BbcWriter.OP_ARRAY_NEW || op == BbcWriter.OP_LAMBDA) {
+			buf.addByte(0);
+			buf.add(Bytes.alloc(4));
+		} else if (op == BbcWriter.OP_IF_EXPR) {
+			buf.addByte(BbcWriter.IF_BRANCH_FALSE);
+			buf.add(Bytes.alloc(4));
+		} else if (op == BbcWriter.OP_CALL) {
+			buf.addByte(BbcWriter.CALL_DIRECT);
+			buf.add(Bytes.alloc(8));
+		} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
+			buf.add(Bytes.alloc(8));
+		} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
+			buf.add(Bytes.alloc(4));
+		}
+	}
+
+	static function checkCodeErr(code:Bytes, expectedCode:String, label:String):Bool {
+		var err = BbcReader.validateCodeStream(code, 0);
+		if (err != null && err.code == expectedCode) {
+			Console.log("WU20 NEG OK [ERR " + err.code + "] " + label);
+			return true;
+		}
+		failures = failures + 1;
+		if (err == null) {
+			Console.log("WU20 NEG FAIL [UNEXPECTED OK] " + label + " (expected " + expectedCode + ")");
+		} else {
+			Console.log("WU20 NEG FAIL [WRONG CODE " + err.code + ", expected " + expectedCode + "] " + label);
+		}
+		return false;
 	}
 
 	static function checkReaderOk(bytes:Bytes, label:String):Null<BbcModule> {
@@ -677,7 +756,195 @@ class BbcAssertTest {
 		assertTrue(wu01PosPassed == 3, "WU-01 positive header suite passed 3/3 (got " + wu01PosPassed + ")");
 		assertTrue(wu01NegPassed == 14, "WU-01 negative suite passed 14/14 (got " + wu01NegPassed + ")");
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 failures=" + failures);
+		// 7. WU-20 Canonical 46-opcode positive & negative suite
+		var wu20OpsPassed = 0;
+		var allOpsBuf = new BytesBuffer();
+		var opVal = 0x01;
+		while (opVal <= 0x2E) {
+			var singleBuf = new BytesBuffer();
+			appendCanonicalSample(singleBuf, opVal);
+			appendCanonicalSample(allOpsBuf, opVal);
+			var singleErr = BbcReader.validateCodeStream(singleBuf.getBytes(), 0);
+			if (BbcWriter.isCanonicalOpcode(opVal) && BbcWriter.opcodeName(opVal) != "invalid" && singleErr == null) {
+				wu20OpsPassed = wu20OpsPassed + 1;
+			} else {
+				failures = failures + 1;
+				Console.log("WU20 POS FAIL opcode 0x" + StringTools.hex(opVal, 2)
+					+ (singleErr == null ? "" : (" -> " + singleErr.code + ": " + singleErr.message)));
+			}
+			opVal = opVal + 1;
+		}
+		assertTrue(wu20OpsPassed == 46, "WU-20 all 46/46 canonical opcodes validated (got " + wu20OpsPassed + ")");
+		var combinedErr = BbcReader.validateCodeStream(allOpsBuf.getBytes(), 0);
+		assertTrue(combinedErr == null, "WU-20 combined 46-opcode stream valid");
+
+		// Verify OP_CONST_DECIMAL128 BID128 tag 0x01 (16B payload) passes
+		var decBidBuf = new BytesBuffer();
+		decBidBuf.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		decBidBuf.addByte(BbcWriter.DEC128_TAG_BID128);
+		decBidBuf.add(Bytes.alloc(16));
+		assertTrue(BbcReader.validateCodeStream(decBidBuf.getBytes(), 0) == null, "WU-20 decimal128 tag 0x01 (16B BID128) valid");
+
+		// Verify OP_ARRAY_NEW collKind 0..2, OP_CALL callKind 0..3, OP_IF_EXPR branchKind 0..2, OP_LAMBDA kind 0..1
+		var wu20SubOk = true;
+		var ck = 0;
+		while (ck <= 2) {
+			var b = new BytesBuffer();
+			b.addByte(BbcWriter.OP_ARRAY_NEW);
+			b.addByte(ck);
+			b.add(Bytes.alloc(4));
+			if (BbcReader.validateCodeStream(b.getBytes(), 0) != null) wu20SubOk = false;
+			ck = ck + 1;
+		}
+		var callk = 0;
+		while (callk <= 3) {
+			var b = new BytesBuffer();
+			b.addByte(BbcWriter.OP_CALL);
+			b.addByte(callk);
+			b.add(Bytes.alloc(8));
+			if (BbcReader.validateCodeStream(b.getBytes(), 0) != null) wu20SubOk = false;
+			callk = callk + 1;
+		}
+		var bk = 0;
+		while (bk <= 2) {
+			var b = new BytesBuffer();
+			b.addByte(BbcWriter.OP_IF_EXPR);
+			b.addByte(bk);
+			b.add(Bytes.alloc(4));
+			if (BbcReader.validateCodeStream(b.getBytes(), 0) != null) wu20SubOk = false;
+			bk = bk + 1;
+		}
+		var lk = 0;
+		while (lk <= 1) {
+			var b = new BytesBuffer();
+			b.addByte(BbcWriter.OP_LAMBDA);
+			b.addByte(lk);
+			b.add(Bytes.alloc(4));
+			if (BbcReader.validateCodeStream(b.getBytes(), 0) != null) wu20SubOk = false;
+			lk = lk + 1;
+		}
+		assertTrue(wu20SubOk, "WU-20 sub-op kind tags (collKind/callKind/branchKind/lambdaKind) valid");
+
+		// Negative WU-20 validation cases (18)
+		var wu20NegPassed = 0;
+		var b00 = Bytes.alloc(1); b00.set(0, 0x00);
+		if (checkCodeErr(b00, "INVALID_OPCODE", "01_opcode_0x00")) wu20NegPassed = wu20NegPassed + 1;
+		var b2f = Bytes.alloc(1); b2f.set(0, 0x2F);
+		if (checkCodeErr(b2f, "INVALID_OPCODE", "02_opcode_0x2F")) wu20NegPassed = wu20NegPassed + 1;
+		var b3a = Bytes.alloc(1); b3a.set(0, 0x3A);
+		if (checkCodeErr(b3a, "INVALID_OPCODE", "03_opcode_0x3A")) wu20NegPassed = wu20NegPassed + 1;
+		var bff = Bytes.alloc(1); bff.set(0, 0xFF);
+		if (checkCodeErr(bff, "INVALID_OPCODE", "04_opcode_0xFF")) wu20NegPassed = wu20NegPassed + 1;
+		var badBool = Bytes.alloc(2); badBool.set(0, BbcWriter.OP_CONST_BOOL); badBool.set(1, 2);
+		if (checkCodeErr(badBool, "INVALID_BOOL_CONST", "05_const_bool_gt_1")) wu20NegPassed = wu20NegPassed + 1;
+		var badDec0 = Bytes.alloc(2); badDec0.set(0, BbcWriter.OP_CONST_DECIMAL128); badDec0.set(1, 0);
+		if (checkCodeErr(badDec0, "INVALID_DECIMAL_TAG", "06_decimal128_tag_0")) wu20NegPassed = wu20NegPassed + 1;
+		var badDec3 = Bytes.alloc(2); badDec3.set(0, BbcWriter.OP_CONST_DECIMAL128); badDec3.set(1, 3);
+		if (checkCodeErr(badDec3, "INVALID_DECIMAL_TAG", "07_decimal128_tag_3")) wu20NegPassed = wu20NegPassed + 1;
+		var badColl = Bytes.alloc(6); badColl.set(0, BbcWriter.OP_ARRAY_NEW); badColl.set(1, 3);
+		if (checkCodeErr(badColl, "INVALID_COLL_KIND", "08_array_new_collKind_3")) wu20NegPassed = wu20NegPassed + 1;
+		var badCall = Bytes.alloc(10); badCall.set(0, BbcWriter.OP_CALL); badCall.set(1, 4);
+		if (checkCodeErr(badCall, "INVALID_CALL_KIND", "09_call_callKind_4")) wu20NegPassed = wu20NegPassed + 1;
+		var badBr = Bytes.alloc(6); badBr.set(0, BbcWriter.OP_IF_EXPR); badBr.set(1, 3);
+		if (checkCodeErr(badBr, "INVALID_BRANCH_KIND", "10_if_expr_branchKind_3")) wu20NegPassed = wu20NegPassed + 1;
+		var badLam = Bytes.alloc(6); badLam.set(0, BbcWriter.OP_LAMBDA); badLam.set(1, 2);
+		if (checkCodeErr(badLam, "INVALID_LAMBDA_KIND", "11_lambda_kind_2")) wu20NegPassed = wu20NegPassed + 1;
+		var truncI32 = Bytes.alloc(3); truncI32.set(0, BbcWriter.OP_CONST_I32);
+		if (checkCodeErr(truncI32, "TRUNCATED_OPCODE", "12_truncated_const_i32")) wu20NegPassed = wu20NegPassed + 1;
+		var badUnop = Bytes.alloc(2); badUnop.set(0, BbcWriter.OP_UNOP); badUnop.set(1, BbcWriter.UNOP_BIT_NOT + 1);
+		if (checkCodeErr(badUnop, "INVALID_UNOP_KIND", "13_unop_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
+		var badBinop = Bytes.alloc(2); badBinop.set(0, BbcWriter.OP_BINOP); badBinop.set(1, BbcWriter.BINOP_IS + 1);
+		if (checkCodeErr(badBinop, "INVALID_BINOP_KIND", "14_binop_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
+		var badCast = Bytes.alloc(2); badCast.set(0, BbcWriter.OP_CAST_NUMERIC); badCast.set(1, BbcWriter.CAST_TO_I32_WRAPPING + 1);
+		if (checkCodeErr(badCast, "INVALID_CAST_KIND", "15_cast_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
+		var badFault = Bytes.alloc(2); badFault.set(0, BbcWriter.OP_FAULT_BOUNDARY); badFault.set(1, 0xFF);
+		if (checkCodeErr(badFault, "INVALID_FAULT_BOUNDARY", "16_fault_boundary_0xFF")) wu20NegPassed = wu20NegPassed + 1;
+		var badJmpOob = Bytes.alloc(6); badJmpOob.set(0, BbcWriter.OP_IF_EXPR); badJmpOob.set(1, BbcWriter.IF_JUMP); writeU32LE(badJmpOob, 2, 7);
+		if (checkCodeErr(badJmpOob, "INVALID_JUMP_TARGET", "17_if_expr_jump_oob")) wu20NegPassed = wu20NegPassed + 1;
+		var badJmpHi = Bytes.alloc(6); badJmpHi.set(0, BbcWriter.OP_IF_EXPR); badJmpHi.set(1, BbcWriter.IF_BRANCH_FALSE); writeU32LE(badJmpHi, 2, 0xFFFFFFFF);
+		if (checkCodeErr(badJmpHi, "INVALID_JUMP_TARGET", "18_if_expr_jump_bit31")) wu20NegPassed = wu20NegPassed + 1;
+		assertTrue(wu20NegPassed == 18, "WU-20 negative suite passed 18/18 (got " + wu20NegPassed + ")");
+
+		// 8. End-to-end BbcWriter -> BbcReader.decode -> Vm round-trip for IEEE-754 f64/f32, i64, decimal128, and jumps
+		var rtSrc = "fn f64Zero() -> Float { 0.0 }\n"
+			+ "fn f64Neg() -> Float { -1.5 }\n"
+			+ "fn f64Pi() -> Float { 3.141592653589793 }\n"
+			+ "fn f32Pos() -> Float32 { 1.5f32 }\n"
+			+ "fn f32Neg() -> Float32 { -0.25f32 }\n"
+			+ "fn brTest(c: Bool) -> Int { if c { 7 } else { 9 } }\n"
+			+ "fn decTest() -> Decimal { 12.34d }\n"
+			+ "fn i64Test() -> Int64 { 42i64 }";
+		var rtEmit = parseAndEmit("wu20_rt.beep", rtSrc, false);
+		assertTrue(rtEmit != null, "WU-20 round-trip emit succeeded");
+		if (rtEmit != null) {
+			var rtModRes = BbcReader.decode(rtEmit.bytes);
+			var rtDecoded = false;
+			switch (rtModRes) {
+				case Ok(dm):
+					rtDecoded = true;
+					assertTrue(dm.functions.length == 8, "WU-20 round-trip decoded 8 functions (got " + dm.functions.length + ")");
+					// Check brTest jump targets are non-zero & in bounds
+					var brIdx = -1;
+					var fi = 0;
+					while (fi < dm.functions.length) {
+						if (dm.functions[fi].name == "brTest") brIdx = fi;
+						fi = fi + 1;
+					}
+					assertTrue(brIdx >= 0, "WU-20 round-trip found brTest");
+					if (brIdx >= 0) {
+						var jCnt = checkCodeJumpTargetsNonZero(dm.functions[brIdx].code, "wu20_rt.brTest");
+						assertTrue(jCnt >= 2, "WU-20 round-trip brTest has >= 2 non-zero jumps (got " + jCnt + ")");
+					}
+					// Check f64Pi binary64 bytes exact match
+					var piCode:Null<Bytes> = null;
+					var f32Code:Null<Bytes> = null;
+					fi = 0;
+					while (fi < dm.functions.length) {
+						if (dm.functions[fi].name == "f64Pi") piCode = dm.functions[fi].code;
+						if (dm.functions[fi].name == "f32Pos") f32Code = dm.functions[fi].code;
+						fi = fi + 1;
+					}
+					if (piCode != null) {
+						assertTrue(piCode.length >= 9 && piCode.get(0) == BbcWriter.OP_CONST_F64, "f64Pi starts with OP_CONST_F64 (9B)");
+						var expPi = FPHelper.doubleToI64(3.141592653589793);
+						var gotLo = readU32LE(piCode, 1);
+						var gotHi = readU32LE(piCode, 5);
+						assertTrue(gotLo == expPi.low && gotHi == expPi.high, "f64Pi exact IEEE-754 binary64 LE bytes match");
+					}
+					if (f32Code != null) {
+						assertTrue(f32Code.length >= 5 && f32Code.get(0) == BbcWriter.OP_CONST_F32, "f32Pos starts with OP_CONST_F32 (5B)");
+						var expF32 = FPHelper.floatToI32(1.5);
+						var gotF32 = readU32LE(f32Code, 1);
+						assertTrue(gotF32 == expF32, "f32Pos exact IEEE-754 binary32 LE bytes match");
+					}
+					// Verify VM executes f64Zero, f64Neg, f64Pi, f32Pos, f32Neg, decTest, i64Test
+					var checkF64 = function(fnName:String, expected:Float) {
+						var vr = Vm.runFunction(rtEmit.bytes, fnName, [], null);
+						switch (vr) {
+							case Ok(val):
+								var gotF:Null<Float> = switch (val) {
+									case VF64(f): f;
+									case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+								};
+								assertTrue(gotF != null && gotF == expected, "VM " + fnName + " == " + expected + " (got " + Vm.valueToString(val) + ")");
+							case Err(e):
+								failures = failures + 1;
+								Console.log("FAIL VM " + fnName + ": " + e.message);
+						}
+					};
+					checkF64("f64Zero", 0.0);
+					checkF64("f64Neg", -1.5);
+					checkF64("f64Pi", 3.141592653589793);
+					checkF64("f32Pos", 1.5);
+					checkF64("f32Neg", -0.25);
+				case Err(e):
+					failures = failures + 1;
+					Console.log("WU20 RT DECODE FAIL: " + e.code + " @ " + e.offset + " - " + e.message);
+			}
+			assertTrue(rtDecoded, "WU-20 round-trip BbcReader.decode returned Ok");
+		}
+
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 failures=" + failures);
 		if (failures > 0) {
 			Process.exit(1);
 		}

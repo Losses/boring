@@ -2,6 +2,7 @@ package beep;
 
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
+import haxe.io.FPHelper;
 import haxe.crypto.Sha256;
 import std.HashMap;
 import beep.Ast.AssignOp;
@@ -162,73 +163,182 @@ class BbcWriter {
 	public static inline var SMAP_DECL:Int = 1;
 	public static inline var SMAP_STMT:Int = 2;
 
-	// Native 1-byte opcodes (0x01 - 0x32) from docs/bbc-binary.md
-	public static inline var OP_NOP:Int = 0x01;
-	public static inline var OP_CONST_UNIT:Int = 0x02;
-	public static inline var OP_CONST_BOOL:Int = 0x03;
-	public static inline var OP_CONST_I32:Int = 0x04;
-	public static inline var OP_CONST_I64:Int = 0x05;
-	public static inline var OP_CONST_U64:Int = 0x06;
-	public static inline var OP_CONST_F64:Int = 0x07;
-	public static inline var OP_CONST_F32:Int = 0x08;
-	public static inline var OP_CONST_STRING:Int = 0x09;
-	public static inline var OP_CONST_DECIMAL128:Int = 0x0A;
-	public static inline var OP_CONST_BYTES:Int = 0x0B;
-	public static inline var OP_DATA_REF:Int = 0x0C;
-	public static inline var OP_LOCAL_GET:Int = 0x0D;
-	public static inline var OP_LOCAL_SET:Int = 0x0E;
-	public static inline var OP_LOCAL_LET:Int = 0x0F;
-	public static inline var OP_DROP_LOCAL:Int = 0x10;
-	public static inline var OP_MOVE_LOCAL:Int = 0x11;
-	public static inline var OP_FIELD_GET:Int = 0x12;
-	public static inline var OP_FIELD_SET:Int = 0x13;
-	public static inline var OP_INDEX_GET:Int = 0x14;
-	public static inline var OP_INDEX_SET:Int = 0x15;
-	public static inline var OP_MAKE_RECORD:Int = 0x16;
-	public static inline var OP_MAKE_ENUM:Int = 0x17;
-	public static inline var OP_MATCH_VARIANT:Int = 0x18;
-	public static inline var OP_MAKE_ARRAY:Int = 0x19;
-	public static inline var OP_MAKE_MAP:Int = 0x1A;
-	public static inline var OP_MAKE_CLOSURE:Int = 0x1B;
-	public static inline var OP_CALL:Int = 0x1C;
-	public static inline var OP_ADD:Int = 0x1D;
-	public static inline var OP_SUB:Int = 0x1E;
-	public static inline var OP_MUL:Int = 0x1F;
-	public static inline var OP_DIV:Int = 0x20;
-	public static inline var OP_REM:Int = 0x21;
-	public static inline var OP_NEG:Int = 0x22;
-	public static inline var OP_CHECKED_ARITH:Int = 0x23;
-	public static inline var OP_WRAPPING_SATURATING_ARITH:Int = 0x24;
-	public static inline var OP_FMA:Int = 0x25;
-	public static inline var OP_BITCAST:Int = 0x26;
-	public static inline var OP_CMP:Int = 0x27;
-	public static inline var OP_LOGIC_NOT:Int = 0x28;
-	public static inline var OP_BRANCH:Int = 0x29;
-	public static inline var OP_JUMP:Int = 0x2A;
-	public static inline var OP_RETURN:Int = 0x2B;
-	public static inline var OP_RESULT_TRY:Int = 0x2C;
-	public static inline var OP_DEFER_PUSH:Int = 0x2D;
-	public static inline var OP_FLOW_AWAIT:Int = 0x2E;
-	public static inline var OP_FLOW_CHECKPOINT:Int = 0x2F;
-	public static inline var OP_PORT_EMIT:Int = 0x30;
-	public static inline var OP_PANIC:Int = 0x31;
-	public static inline var OP_HOST_CALL:Int = 0x32;
-	public static inline var OP_BRANCH_TRUE:Int = 0x33;
-	public static inline var OP_BRANCH_FALSE:Int = 0x34;
-	public static inline var OP_FLOW_BEGIN:Int = 0x35;
-	public static inline var OP_FLOW_END:Int = 0x36;
-	public static inline var OP_FLOW_SPAWN:Int = 0x37;
-	public static inline var OP_FLOW_CANCEL:Int = 0x38;
-	public static inline var OP_FLOW_JOIN:Int = 0x39;
-	public static inline var OP_CONST_FN:Int = 0x3A;
+	// Canonical 46 native 1-byte opcodes (0x01 - 0x2E) from docs/bbc-binary.md §7
+	public static inline var OP_CONST_UNIT:Int = 0x01;
+	public static inline var OP_CONST_BOOL:Int = 0x02;
+	public static inline var OP_CONST_I32:Int = 0x03;
+	public static inline var OP_CONST_I64:Int = 0x04;
+	public static inline var OP_CONST_F32:Int = 0x05;
+	public static inline var OP_CONST_F64:Int = 0x06;
+	public static inline var OP_CONST_DECIMAL128:Int = 0x07;
+	public static inline var OP_CONST_STRING:Int = 0x08;
+	public static inline var OP_CONST_BYTES:Int = 0x09;
+	public static inline var OP_LOCAL_GET:Int = 0x0A;
+	public static inline var OP_LOCAL_LET:Int = 0x0B;
+	public static inline var OP_LOCAL_SET:Int = 0x0C;
+	public static inline var OP_FIELD_GET:Int = 0x0D;
+	public static inline var OP_FIELD_SET:Int = 0x0E;
+	public static inline var OP_RECORD_NEW:Int = 0x0F;
+	public static inline var OP_ARRAY_NEW:Int = 0x10;
+	public static inline var OP_INDEX_GET:Int = 0x11;
+	public static inline var OP_INDEX_SET:Int = 0x12;
+	public static inline var OP_UNOP:Int = 0x13;
+	public static inline var OP_BINOP:Int = 0x14;
+	public static inline var OP_CALL:Int = 0x15;
+	public static inline var OP_BLOCK:Int = 0x16;
+	public static inline var OP_IF_EXPR:Int = 0x17;
+	public static inline var OP_WHILE_LOOP:Int = 0x18;
+	public static inline var OP_SWITCH_SCALAR:Int = 0x19;
+	public static inline var OP_RETURN_EXPR:Int = 0x1A;
+	public static inline var OP_OPTION_NONE:Int = 0x1B;
+	public static inline var OP_OPTION_SOME:Int = 0x1C;
+	public static inline var OP_RESULT_OK:Int = 0x1D;
+	public static inline var OP_RESULT_ERR:Int = 0x1E;
+	public static inline var OP_MATCH_VARIANT:Int = 0x1F;
+	public static inline var OP_FAULT_BOUNDARY:Int = 0x20;
+	public static inline var OP_LAMBDA:Int = 0x21;
+	public static inline var OP_CAST_NUMERIC:Int = 0x22;
+	public static inline var OP_BREAK:Int = 0x23;
+	public static inline var OP_CONTINUE:Int = 0x24;
+	public static inline var OP_DROP_LOCAL:Int = 0x25;
+	public static inline var OP_ENUM_NEW:Int = 0x26;
+	public static inline var OP_TUPLE_NEW:Int = 0x27;
+	public static inline var OP_TUPLE_GET:Int = 0x28;
+	public static inline var OP_MAP_NEW:Int = 0x29;
+	public static inline var OP_DYN_BOX:Int = 0x2A;
+	public static inline var OP_INTERFACE_CALL:Int = 0x2B;
+	public static inline var OP_PANIC:Int = 0x2C;
+	public static inline var OP_SLICE_VIEW:Int = 0x2D;
+	public static inline var OP_MOVE_LOCAL:Int = 0x2E;
 
-	// OP_CMP 1-byte comparison kind tags
+	// OP_CONST_DECIMAL128 (0x07) 1-byte payload tags
+	public static inline var DEC128_TAG_BID128:Int = 0x01;
+	public static inline var DEC128_TAG_POOL_STR:Int = 0x02;
+
+	// OP_ARRAY_NEW (0x10) 1-byte collKind tags
+	public static inline var COLL_ARRAY:Int = 0;
+	public static inline var COLL_MUT_ARRAY:Int = 1;
+	public static inline var COLL_SET:Int = 2;
+
+	// OP_CALL (0x15) 1-byte callKind tags
+	public static inline var CALL_DIRECT:Int = 0;
+	public static inline var CALL_INDIRECT:Int = 1;
+	public static inline var CALL_HOST:Int = 2;
+	public static inline var CALL_TAIL:Int = 3;
+
+	// OP_IF_EXPR (0x17) 1-byte branchKind tags
+	public static inline var IF_BRANCH_FALSE:Int = 0;
+	public static inline var IF_BRANCH_TRUE:Int = 1;
+	public static inline var IF_JUMP:Int = 2;
+
+	// OP_LAMBDA (0x21) 1-byte lambdaKind tags
+	public static inline var LAMBDA_FN_REF:Int = 0;
+	public static inline var LAMBDA_CLOSURE:Int = 1;
+
+	// OP_UNOP (0x13) 1-byte unary operator kind tags
+	public static inline var UNOP_NEG:Int = 0;
+	public static inline var UNOP_NOT:Int = 1;
+	public static inline var UNOP_BIT_NOT:Int = 2;
+
+	// OP_BINOP (0x14) 1-byte binary operator kind tags
+	public static inline var BINOP_ADD:Int = 0;
+	public static inline var BINOP_SUB:Int = 1;
+	public static inline var BINOP_MUL:Int = 2;
+	public static inline var BINOP_DIV:Int = 3;
+	public static inline var BINOP_REM:Int = 4;
+	public static inline var BINOP_EQ:Int = 5;
+	public static inline var BINOP_NE:Int = 6;
+	public static inline var BINOP_LT:Int = 7;
+	public static inline var BINOP_LE:Int = 8;
+	public static inline var BINOP_GT:Int = 9;
+	public static inline var BINOP_GE:Int = 10;
+	public static inline var BINOP_BIT_AND:Int = 11;
+	public static inline var BINOP_BIT_OR:Int = 12;
+	public static inline var BINOP_BIT_XOR:Int = 13;
+	public static inline var BINOP_SHL:Int = 14;
+	public static inline var BINOP_SHR:Int = 15;
+	public static inline var BINOP_USHR:Int = 16;
+	public static inline var BINOP_PIPE:Int = 17;
+	public static inline var BINOP_RANGE:Int = 18;
+	public static inline var BINOP_RANGE_EQ:Int = 19;
+	public static inline var BINOP_SPACESHIP:Int = 20;
+	public static inline var BINOP_COALESCE:Int = 21;
+	public static inline var BINOP_IS:Int = 22;
+
+	// OP_CAST_NUMERIC (0x22) 1-byte castKind tags
+	public static inline var CAST_FROM:Int = 0;
+	public static inline var CAST_TO_F32:Int = 1;
+	public static inline var CAST_TO_F64:Int = 2;
+	public static inline var CAST_TO_I32_CHECKED:Int = 3;
+	public static inline var CAST_TO_I32_WRAPPING:Int = 4;
+
+	// OP_FAULT_BOUNDARY (0x20) 1-byte boundaryFlags tags
+	public static inline var FAULT_ENTER:Int = 0;
+	public static inline var FAULT_EXIT:Int = 1;
+
+	// Comparison kind tags (retained for Vm.evalCmp compatibility)
 	public static inline var CMP_EQ:Int = 0;
 	public static inline var CMP_NE:Int = 1;
 	public static inline var CMP_LT:Int = 2;
 	public static inline var CMP_LE:Int = 3;
 	public static inline var CMP_GT:Int = 4;
 	public static inline var CMP_GE:Int = 5;
+
+	public static inline var MAX_OPCODE:Int = 0x2E;
+
+	public static function isCanonicalOpcode(op:Int):Bool {
+		return op >= OP_CONST_UNIT && op <= OP_MOVE_LOCAL;
+	}
+
+	public static function opcodeName(op:Int):String {
+		if (op == OP_CONST_UNIT) return "const_unit";
+		if (op == OP_CONST_BOOL) return "const_bool";
+		if (op == OP_CONST_I32) return "const_i32";
+		if (op == OP_CONST_I64) return "const_i64";
+		if (op == OP_CONST_F32) return "const_f32";
+		if (op == OP_CONST_F64) return "const_f64";
+		if (op == OP_CONST_DECIMAL128) return "const_decimal128";
+		if (op == OP_CONST_STRING) return "const_string";
+		if (op == OP_CONST_BYTES) return "const_bytes";
+		if (op == OP_LOCAL_GET) return "local_get";
+		if (op == OP_LOCAL_LET) return "local_let";
+		if (op == OP_LOCAL_SET) return "local_set";
+		if (op == OP_FIELD_GET) return "field_get";
+		if (op == OP_FIELD_SET) return "field_set";
+		if (op == OP_RECORD_NEW) return "record_new";
+		if (op == OP_ARRAY_NEW) return "array_new";
+		if (op == OP_INDEX_GET) return "index_get";
+		if (op == OP_INDEX_SET) return "index_set";
+		if (op == OP_UNOP) return "unop";
+		if (op == OP_BINOP) return "binop";
+		if (op == OP_CALL) return "call";
+		if (op == OP_BLOCK) return "block";
+		if (op == OP_IF_EXPR) return "if_expr";
+		if (op == OP_WHILE_LOOP) return "while_loop";
+		if (op == OP_SWITCH_SCALAR) return "switch_scalar";
+		if (op == OP_RETURN_EXPR) return "return_expr";
+		if (op == OP_OPTION_NONE) return "option_none";
+		if (op == OP_OPTION_SOME) return "option_some";
+		if (op == OP_RESULT_OK) return "result_ok";
+		if (op == OP_RESULT_ERR) return "result_err";
+		if (op == OP_MATCH_VARIANT) return "match_variant";
+		if (op == OP_FAULT_BOUNDARY) return "fault_boundary";
+		if (op == OP_LAMBDA) return "lambda";
+		if (op == OP_CAST_NUMERIC) return "cast_numeric";
+		if (op == OP_BREAK) return "break";
+		if (op == OP_CONTINUE) return "continue";
+		if (op == OP_DROP_LOCAL) return "drop_local";
+		if (op == OP_ENUM_NEW) return "enum_new";
+		if (op == OP_TUPLE_NEW) return "tuple_new";
+		if (op == OP_TUPLE_GET) return "tuple_get";
+		if (op == OP_MAP_NEW) return "map_new";
+		if (op == OP_DYN_BOX) return "dyn_box";
+		if (op == OP_INTERFACE_CALL) return "interface_call";
+		if (op == OP_PANIC) return "panic";
+		if (op == OP_SLICE_VIEW) return "slice_view";
+		if (op == OP_MOVE_LOCAL) return "move_local";
+		return "invalid";
+	}
 
 	static function cbCreate():CodeBuf {
 		return {bytes: []};
@@ -310,8 +420,9 @@ class BbcWriter {
 		cb.bytes.push((v >>> 24) & 0xFF);
 	}
 
-	static function cbEmitJump(cb:CodeBuf, op:Int):Int {
-		cbByte(cb, op);
+	static function cbEmitJump(cb:CodeBuf, branchKind:Int):Int {
+		cbByte(cb, OP_IF_EXPR);
+		cbByte(cb, branchKind & 0xFF);
 		var patchPos = cb.bytes.length;
 		cbU32LE(cb, 0);
 		return patchPos;
@@ -531,15 +642,15 @@ class BbcWriter {
 							sIdx = sIdx + 1;
 						}
 					}
-					cbByte(code, OP_RETURN);
+					cbByte(code, OP_RETURN_EXPR);
 				} else if (retExpr != null) {
 					var exprNN:Expr = retExpr;
 					lowerExpr(exprNN, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-					cbByte(code, OP_RETURN);
+					cbByte(code, OP_RETURN_EXPR);
 				}
 			} else {
 				cbByte(code, OP_CONST_UNIT);
-				cbByte(code, OP_RETURN);
+				cbByte(code, OP_RETURN_EXPR);
 			}
 
 			fnBodies.push({
@@ -578,7 +689,7 @@ class BbcWriter {
 				sIdx = sIdx + 1;
 			}
 			cbByte(code, OP_CONST_UNIT);
-			cbByte(code, OP_RETURN);
+			cbByte(code, OP_RETURN_EXPR);
 			addSig(SIG_FN, islName + ".on_" + port, "handler");
 			fnBodies.push({
 				fnIdx: fnIdx,
@@ -930,7 +1041,8 @@ class BbcWriter {
 
 	static function emitAssignOpIfNotEq(code:CodeBuf, op:AssignOp):Void {
 		if (op != AEq) {
-			cbByte(code, assignOpOpcode(op));
+			cbByte(code, OP_BINOP);
+			cbByte(code, assignBinopKind(op));
 		}
 	}
 
@@ -966,26 +1078,29 @@ class BbcWriter {
 			case SReturn(value, span):
 				recordStmtSmap(span.line, span.col);
 				lowerMaybeExpr(value, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_RETURN);
+				cbByte(code, OP_RETURN_EXPR);
 			case SBreak(value, span):
 				recordStmtSmap(span.line, span.col);
 				lowerMaybeExpr(value, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbEmitJump(code, OP_JUMP);
+				cbByte(code, OP_BREAK);
+				cbU32LE(code, 0);
 			case SContinue(span):
 				recordStmtSmap(span.line, span.col);
-				cbEmitJump(code, OP_JUMP);
+				cbByte(code, OP_CONTINUE);
+				cbU32LE(code, 0);
 			case SDefer(inner, span):
 				recordStmtSmap(span.line, span.col);
-				cbByte(code, OP_DEFER_PUSH);
+				cbByte(code, OP_BLOCK);
+				cbU32LE(code, 1);
 				lowerStmt(inner, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			case SFor(pat, iter, body, span):
 				recordStmtSmap(span.line, span.col);
 				lowerExpr(iter, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 				allocPatternLocal(pat, allocLocal);
 				var loopStart = cbPos(code);
-				var exitJumpPos = cbEmitJump(code, OP_BRANCH_FALSE);
+				var exitJumpPos = cbEmitJump(code, IF_BRANCH_FALSE);
 				lowerStmtList(body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				var backJumpPos = cbEmitJump(code, OP_JUMP);
+				var backJumpPos = cbEmitJump(code, IF_JUMP);
 				cbPatchJump(code, backJumpPos, loopStart);
 				var loopEnd = cbPos(code);
 				cbPatchJump(code, exitJumpPos, loopEnd);
@@ -993,9 +1108,9 @@ class BbcWriter {
 				recordStmtSmap(span.line, span.col);
 				var loopStart = cbPos(code);
 				lowerExpr(cond, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				var exitJumpPos = cbEmitJump(code, OP_BRANCH_FALSE);
+				var exitJumpPos = cbEmitJump(code, IF_BRANCH_FALSE);
 				lowerStmtList(body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				var backJumpPos = cbEmitJump(code, OP_JUMP);
+				var backJumpPos = cbEmitJump(code, IF_JUMP);
 				cbPatchJump(code, backJumpPos, loopStart);
 				var loopEnd = cbPos(code);
 				cbPatchJump(code, exitJumpPos, loopEnd);
@@ -1003,17 +1118,23 @@ class BbcWriter {
 				recordStmtSmap(span.line, span.col);
 				var loopStart = cbPos(code);
 				lowerStmtList(body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				var backJumpPos = cbEmitJump(code, OP_JUMP);
+				var backJumpPos = cbEmitJump(code, IF_JUMP);
 				cbPatchJump(code, backJumpPos, loopStart);
 			case SCheckpoint(label, span):
 				recordStmtSmap(span.line, span.col);
 				lowerExpr(label, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_FLOW_CHECKPOINT);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 1);
+				cbU32LE(code, 0);
 			case SEmit(port, value, span):
 				recordStmtSmap(span.line, span.col);
 				lowerExpr(port, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 				lowerExpr(value, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_PORT_EMIT);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 2);
+				cbU32LE(code, 0);
 		}
 	}
 
@@ -1084,9 +1205,9 @@ class BbcWriter {
 		var endJumps:Array<Int> = [];
 		var i = 0;
 		while (i < arms.length) {
-			var nextArmJump = cbEmitJump(code, OP_BRANCH_FALSE);
+			var nextArmJump = cbEmitJump(code, IF_BRANCH_FALSE);
 			lowerExpr(arms[i].body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var ej = cbEmitJump(code, OP_JUMP);
+			var ej = cbEmitJump(code, IF_JUMP);
 			endJumps.push(ej);
 			var nextStart = cbPos(code);
 			cbPatchJump(code, nextArmJump, nextStart);
@@ -1161,10 +1282,10 @@ class BbcWriter {
 		resolveFn:String->Null<Int>
 	):Void {
 		lowerExpr(cond, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-		var elseJumpPos = cbEmitJump(code, OP_BRANCH_FALSE);
+		var elseJumpPos = cbEmitJump(code, IF_BRANCH_FALSE);
 		lowerStmtList(thenBranch, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 		if (elseBranch != null) {
-			var endJumpPos = cbEmitJump(code, OP_JUMP);
+			var endJumpPos = cbEmitJump(code, IF_JUMP);
 			var elseStart = cbPos(code);
 			cbPatchJump(code, elseJumpPos, elseStart);
 			var elseNN:Expr = elseBranch;
@@ -1179,15 +1300,14 @@ class BbcWriter {
 
 	static function lowerIntSuffix(raw:String, val:Int, suffix:NumSuffix, code:CodeBuf, internBodyConst:Int->String->Int):Void {
 		switch (suffix) {
-			case SI64:
+			case SI64 | SU64:
 				cbByte(code, OP_CONST_I64);
 				cbI32LE(code, val);
-			case SU64:
-				cbByte(code, OP_CONST_U64);
-				cbI32LE(code, val);
+				cbI32LE(code, val < 0 ? -1 : 0);
 			case SDecimal:
 				var cIdx = internBodyConst(CONST_DECIMAL128, raw);
 				cbByte(code, OP_CONST_DECIMAL128);
+				cbByte(code, DEC128_TAG_POOL_STR);
 				cbU32LE(code, cIdx);
 			case SNone | SMs | SSec | STick | STicks | SF32 | SF64:
 				cbByte(code, OP_CONST_I32);
@@ -1200,26 +1320,31 @@ class BbcWriter {
 			case SDecimal:
 				var cIdx = internBodyConst(CONST_DECIMAL128, raw);
 				cbByte(code, OP_CONST_DECIMAL128);
+				cbByte(code, DEC128_TAG_POOL_STR);
 				cbU32LE(code, cIdx);
 			case SF32:
+				var fv32 = Std.parseFloat(raw);
+				var bits32 = FPHelper.floatToI32(fv32);
 				cbByte(code, OP_CONST_F32);
-				var cIdx = internBodyConst(CONST_STRING, raw);
-				cbU32LE(code, cIdx);
+				cbI32LE(code, bits32);
 			case SNone | SMs | SSec | STick | STicks | SI64 | SU64 | SF64:
+				var fv64 = Std.parseFloat(raw);
+				var bits64 = FPHelper.doubleToI64(fv64);
 				cbByte(code, OP_CONST_F64);
-				var cIdx = internBodyConst(CONST_STRING, raw);
-				cbU32LE(code, cIdx);
+				cbI32LE(code, bits64.low);
+				cbI32LE(code, bits64.high);
 		}
 	}
 
 	static function lowerUnaryOp(op:UnOp, code:CodeBuf):Void {
+		cbByte(code, OP_UNOP);
 		switch (op) {
 			case UNeg:
-				cbByte(code, OP_NEG);
+				cbByte(code, UNOP_NEG);
 			case UNot:
-				cbByte(code, OP_LOGIC_NOT);
+				cbByte(code, UNOP_NOT);
 			case UBitNot:
-				cbByte(code, OP_BITCAST);
+				cbByte(code, UNOP_BIT_NOT);
 		}
 	}
 
@@ -1236,9 +1361,9 @@ class BbcWriter {
 	):Void {
 		if (op == OpAnd) {
 			lowerExpr(left, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var shortPos = cbEmitJump(code, OP_BRANCH_FALSE);
+			var shortPos = cbEmitJump(code, IF_BRANCH_FALSE);
 			lowerExpr(right, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var endPos = cbEmitJump(code, OP_JUMP);
+			var endPos = cbEmitJump(code, IF_JUMP);
 			var falseTarget = cbPos(code);
 			cbPatchJump(code, shortPos, falseTarget);
 			cbByte(code, OP_CONST_BOOL);
@@ -1247,9 +1372,9 @@ class BbcWriter {
 			cbPatchJump(code, endPos, endTarget);
 		} else if (op == OpOr) {
 			lowerExpr(left, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var shortPos = cbEmitJump(code, OP_BRANCH_TRUE);
+			var shortPos = cbEmitJump(code, IF_BRANCH_TRUE);
 			lowerExpr(right, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var endPos = cbEmitJump(code, OP_JUMP);
+			var endPos = cbEmitJump(code, IF_JUMP);
 			var trueTarget = cbPos(code);
 			cbPatchJump(code, shortPos, trueTarget);
 			cbByte(code, OP_CONST_BOOL);
@@ -1259,11 +1384,8 @@ class BbcWriter {
 		} else {
 			lowerExpr(left, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			lowerExpr(right, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			var opc = binOpOpcode(op);
-			cbByte(code, opc);
-			if (opc == OP_CMP) {
-				cbByte(code, cmpOpKind(op));
-			}
+			cbByte(code, OP_BINOP);
+			cbByte(code, binopKind(op));
 		}
 	}
 
@@ -1300,6 +1422,7 @@ class BbcWriter {
 				cbByte(code, OP_INDEX_SET);
 			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | ESpecial(_, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
 				cbByte(code, OP_DROP_LOCAL);
+				cbU32LE(code, 0);
 		}
 	}
 
@@ -1312,7 +1435,8 @@ class BbcWriter {
 		var fnIdx = resolveFn(name);
 		if (fnIdx != null) {
 			var fnIdxNN:Int = fnIdx;
-			cbByte(code, OP_CONST_FN);
+			cbByte(code, OP_LAMBDA);
+			cbByte(code, LAMBDA_FN_REF);
 			cbU32LE(code, fnIdxNN);
 		} else {
 			var slot = allocLocal(name);
@@ -1354,6 +1478,7 @@ class BbcWriter {
 			lowerCallArgs(args, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			lowerExpr(callee, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			cbByte(code, OP_CALL);
+			cbByte(code, CALL_DIRECT);
 			cbU32LE(code, args.length);
 			cbU32LE(code, typeArgs.length);
 		}
@@ -1425,10 +1550,14 @@ class BbcWriter {
 				lowerBinaryExpr(op, left, right, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			case ETry(operand, _):
 				lowerExpr(operand, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_RESULT_TRY);
+				cbByte(code, OP_RESULT_ERR);
+				cbU32LE(code, 0);
 			case EAwait(operand, _):
 				lowerExpr(operand, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_FLOW_AWAIT);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 1);
+				cbU32LE(code, 0);
 			case EBlock(stmts, tail, _):
 				lowerStmtList(stmts, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 				lowerMaybeExpr(tail, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
@@ -1440,59 +1569,77 @@ class BbcWriter {
 				cbU32LE(code, arms.length);
 				lowerMatchArms(arms, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			case ERace(arms, _):
-				cbByte(code, OP_FLOW_AWAIT);
+				cbByte(code, OP_FAULT_BOUNDARY);
+				cbByte(code, 0);
 				lowerRaceArms(arms, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			case EClosure(params, _, _, _, _):
-				cbByte(code, OP_MAKE_CLOSURE);
+				cbByte(code, OP_LAMBDA);
+				cbByte(code, LAMBDA_CLOSURE);
 				cbU32LE(code, params.length);
 			case ERecordInit(_, fields, _):
 				lowerFieldInits(fields, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_MAKE_RECORD);
+				cbByte(code, OP_RECORD_NEW);
 				cbU32LE(code, fields.length);
 				emitRecordFieldNames(fields, code, internPool);
 			case EArray(items, _):
 				lowerExprList(items, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_MAKE_ARRAY);
+				cbByte(code, OP_ARRAY_NEW);
+				cbByte(code, COLL_ARRAY);
 				cbU32LE(code, items.length);
 			case ETuple(items, _):
 				lowerExprList(items, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_MAKE_RECORD);
+				cbByte(code, OP_TUPLE_NEW);
 				cbU32LE(code, items.length);
 				emitTupleFieldNames(items.length, code, internPool);
 			case EMap(entries, _):
 				lowerMapEntries(entries, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_MAKE_MAP);
+				cbByte(code, OP_MAP_NEW);
 				cbU32LE(code, entries.length);
 			case EReturn(value, _):
 				lowerMaybeExpr(value, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_RETURN);
+				cbByte(code, OP_RETURN_EXPR);
 			case EBreak(value, _):
 				lowerMaybeExpr(value, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbEmitJump(code, OP_JUMP);
+				cbByte(code, OP_BREAK);
+				cbU32LE(code, 0);
 			case EContinue(_):
-				cbEmitJump(code, OP_JUMP);
+				cbByte(code, OP_CONTINUE);
+				cbU32LE(code, 0);
 			case EAs(inner, _, _):
 				lowerExpr(inner, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_BITCAST);
+				cbByte(code, OP_CAST_NUMERIC);
+				cbByte(code, CAST_FROM);
 			case EFlowBlock(name, mode, body, _):
 				var nameIdx = internBodyConst(CONST_STRING, name);
 				var modeStr = mode == null ? "" : mode;
 				var modeIdx = internBodyConst(CONST_STRING, modeStr);
-				cbByte(code, OP_FLOW_BEGIN);
+				cbByte(code, OP_CONST_STRING);
 				cbU32LE(code, nameIdx);
+				cbByte(code, OP_CONST_STRING);
 				cbU32LE(code, modeIdx);
+				cbByte(code, OP_BLOCK);
+				cbU32LE(code, body.length);
 				lowerStmtList(body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_FLOW_END);
 			case ESpawn(target, _):
 				lowerExpr(target, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_FLOW_SPAWN);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 1);
+				cbU32LE(code, 0);
 			case ECancelFlow(name, _):
 				var nameIdx = internBodyConst(CONST_STRING, name);
-				cbByte(code, OP_FLOW_CANCEL);
+				cbByte(code, OP_CONST_STRING);
 				cbU32LE(code, nameIdx);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 1);
+				cbU32LE(code, 0);
 			case EJoin(handle, _):
 				lowerExpr(handle, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-				cbByte(code, OP_FLOW_JOIN);
+				cbByte(code, OP_CALL);
+				cbByte(code, CALL_HOST);
+				cbU32LE(code, 1);
+				cbU32LE(code, 0);
 		}
 	}
 
@@ -1531,26 +1678,43 @@ class BbcWriter {
 		};
 	}
 
-	static function assignOpOpcode(op:AssignOp):Int {
+	static function assignBinopKind(op:AssignOp):Int {
 		return switch (op) {
-			case AEq: OP_NOP;
-			case APlusEq: OP_ADD;
-			case AMinusEq: OP_SUB;
-			case AStarEq: OP_MUL;
-			case ASlashEq: OP_DIV;
-			case APercentEq: OP_REM;
+			case AEq: BINOP_ADD;
+			case APlusEq: BINOP_ADD;
+			case AMinusEq: BINOP_SUB;
+			case AStarEq: BINOP_MUL;
+			case ASlashEq: BINOP_DIV;
+			case APercentEq: BINOP_REM;
 		};
 	}
 
-	static function binOpOpcode(op:BinOp):Int {
+	static function binopKind(op:BinOp):Int {
 		return switch (op) {
-			case OpAdd: OP_ADD;
-			case OpSub: OP_SUB;
-			case OpMul: OP_MUL;
-			case OpDiv: OP_DIV;
-			case OpMod: OP_REM;
-			case OpEq | OpNotEq | OpLt | OpLtEq | OpGt | OpGtEq | OpIs | OpSpaceship: OP_CMP;
-			case OpPipe | OpRange | OpRangeEq | OpOr | OpAnd | OpBitOr | OpBitXor | OpBitAnd | OpShl | OpShr | OpUShr | OpNullCoalesce: OP_NOP;
+			case OpAdd: BINOP_ADD;
+			case OpSub: BINOP_SUB;
+			case OpMul: BINOP_MUL;
+			case OpDiv: BINOP_DIV;
+			case OpMod: BINOP_REM;
+			case OpEq: BINOP_EQ;
+			case OpNotEq: BINOP_NE;
+			case OpLt: BINOP_LT;
+			case OpLtEq: BINOP_LE;
+			case OpGt: BINOP_GT;
+			case OpGtEq: BINOP_GE;
+			case OpBitAnd: BINOP_BIT_AND;
+			case OpBitOr: BINOP_BIT_OR;
+			case OpBitXor: BINOP_BIT_XOR;
+			case OpShl: BINOP_SHL;
+			case OpShr: BINOP_SHR;
+			case OpUShr: BINOP_USHR;
+			case OpPipe: BINOP_PIPE;
+			case OpRange: BINOP_RANGE;
+			case OpRangeEq: BINOP_RANGE_EQ;
+			case OpSpaceship: BINOP_SPACESHIP;
+			case OpNullCoalesce: BINOP_COALESCE;
+			case OpIs: BINOP_IS;
+			case OpOr | OpAnd: BINOP_EQ;
 		};
 	}
 

@@ -73,7 +73,7 @@ class VmAssertTest {
 			case Ok(val):
 				var got:Null<Int> = switch (val) {
 					case VI32(n): n;
-					case VUnit | VBool(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+					case VUnit | VBool(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 				};
 				assertTrue(got != null && got == expected, label + " (expected VI32(" + expected + "), got " + Vm.valueToString(val) + ")");
 				if (got != null && got == expected) {
@@ -104,7 +104,7 @@ class VmAssertTest {
 			case Ok(val):
 				var got:Null<Bool> = switch (val) {
 					case VBool(b): b;
-					case VUnit | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
+					case VUnit | VI32(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
 				};
 				assertTrue(got != null && got == expected, label + " (expected VBool(" + expected + "), got " + Vm.valueToString(val) + ")");
 				if (got != null && got == expected) {
@@ -184,7 +184,7 @@ class VmAssertTest {
 			case Ok(v):
 				var got99:Bool = switch (v) {
 					case VI32(n): n == 99;
-					case VUnit | VBool(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+					case VUnit | VBool(_) | VI64(_, _) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
 				};
 				assertTrue(got99, "arenaGet before free returns VI32(99)");
 				if (got99) Console.log("POS OK arenaGet before free == 99");
@@ -244,6 +244,52 @@ class VmAssertTest {
 		// 11. Negative: explicit panic -> VM_PANIC
 		var bbcBoom = compile("boom.beep", "fn boom() -> Int { panic(\"boom\"); 0 }");
 		expectErr(bbcBoom, "boom", [], null, VM_PANIC, "boom() panic(\"boom\")");
+
+		// 12. Positive: OP_CONST_I64 preserves full 64-bit (lo, hi) with hi != 0
+		var bbcI64 = compile("i64hi.beep", "fn i64hi() -> Int64 { 1i64 }");
+		if (bbcI64 != null) {
+			var patched = Bytes.alloc(bbcI64.length);
+			patched.blit(0, bbcI64, 0, bbcI64.length);
+			// Locate OP_CONST_I64 in BODY section and patch hi word to 0x12345678, lo to 0x0000002A
+			var secCount = patched.get(8) | (patched.get(9) << 8);
+			var si = 0;
+			while (si < secCount) {
+				var ePos = BbcWriter.HEADER_SIZE + si * BbcWriter.DIR_ENTRY_SIZE;
+				var secId = patched.get(ePos) | (patched.get(ePos + 1) << 8);
+				if (secId == BbcWriter.SEC_BODY) {
+					var bOff = patched.get(ePos + 4) | (patched.get(ePos + 5) << 8) | (patched.get(ePos + 6) << 16) | (patched.get(ePos + 7) << 24);
+					var bLen = patched.get(ePos + 8) | (patched.get(ePos + 9) << 8) | (patched.get(ePos + 10) << 16) | (patched.get(ePos + 11) << 24);
+					// In BODY (0 consts): constCount(4)+fnCount(4)+fnIdx(4)+localCount(4)+inoutMask(4)+codeLen(4) = 24
+					var cStart = bOff + 24;
+					if (cStart + 9 <= bOff + bLen && patched.get(cStart) == BbcWriter.OP_CONST_I64) {
+						patched.set(cStart + 1, 0x2A);
+						patched.set(cStart + 2, 0x00);
+						patched.set(cStart + 3, 0x00);
+						patched.set(cStart + 4, 0x00);
+						patched.set(cStart + 5, 0x78);
+						patched.set(cStart + 6, 0x56);
+						patched.set(cStart + 7, 0x34);
+						patched.set(cStart + 8, 0x12);
+					}
+				}
+				si = si + 1;
+			}
+			var r64 = Vm.runFunction(patched, "i64hi", [], null);
+			var _r64:Int = switch (r64) {
+				case Ok(val):
+					var i64Ok = switch (val) {
+						case VI64(lo, hi): lo == 0x2A && hi == 0x12345678;
+						case VUnit | VBool(_) | VI32(_) | VF64(_) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): false;
+					};
+					assertTrue(i64Ok, "i64hi() preserves lo=0x2A and hi=0x12345678 (got " + Vm.valueToString(val) + ")");
+					if (i64Ok) Console.log("POS OK i64hi() == " + Vm.valueToString(val));
+					0;
+				case Err(err):
+					failures = failures + 1;
+					Console.log("FAIL [ERR " + Vm.errorCodeName(err.code) + "] i64hi() -> " + err.message);
+					0;
+			};
+		}
 
 		Console.log("SUMMARY: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {
