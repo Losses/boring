@@ -26,6 +26,9 @@ enum VmLowerErrorCode {
 	LOWER_INVALID_FIELD_INDEX;
 	LOWER_INVALID_COUNT;
 	LOWER_INVALID_ENUM_TAG;
+	LOWER_INVALID_CALL_KIND;
+	LOWER_INVALID_BRANCH_KIND;
+	LOWER_INVALID_JUMP_TARGET;
 }
 
 typedef VmLowerError = {
@@ -98,6 +101,9 @@ class VmLower {
 			case LOWER_INVALID_FIELD_INDEX: "LOWER_INVALID_FIELD_INDEX";
 			case LOWER_INVALID_COUNT: "LOWER_INVALID_COUNT";
 			case LOWER_INVALID_ENUM_TAG: "LOWER_INVALID_ENUM_TAG";
+			case LOWER_INVALID_CALL_KIND: "LOWER_INVALID_CALL_KIND";
+			case LOWER_INVALID_BRANCH_KIND: "LOWER_INVALID_BRANCH_KIND";
+			case LOWER_INVALID_JUMP_TARGET: "LOWER_INVALID_JUMP_TARGET";
 		};
 	}
 
@@ -915,6 +921,185 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 4;
+			} else if (op == BbcWriter.OP_CALL) {
+				if (pc + 9 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"call operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var callKind = code.get(pc) & 0xFF;
+				if (callKind > BbcWriter.CALL_TAIL) {
+					return Err(makeErr(
+						LOWER_INVALID_CALL_KIND,
+						"call callKind must be 0..3, got " + callKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var argcHighBit = (code.get(pc + 4) & 0x80) != 0;
+				var argCount = readI32LE(code, pc + 1);
+				if (argcHighBit || argCount < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"call argCount invalid: " + argCount,
+						fnIdx,
+						pc + 1,
+						op
+					));
+				}
+				var auxHighBit = (code.get(pc + 8) & 0x80) != 0;
+				var aux = readI32LE(code, pc + 5);
+				if (auxHighBit || aux < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"call aux operand invalid: " + aux,
+						fnIdx,
+						pc + 5,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(callKind);
+				arg1.push(argCount);
+				fuelCost.push(1 + argCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 9;
+			} else if (op == BbcWriter.OP_BLOCK) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"block operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var blkHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var stmtCount = readI32LE(code, pc);
+				if (blkHighBit || stmtCount < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"block stmtCount invalid: " + stmtCount,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(stmtCount);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_IF_EXPR) {
+				if (pc + 5 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"if_expr operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var brKind = code.get(pc) & 0xFF;
+				if (brKind > BbcWriter.IF_JUMP) {
+					return Err(makeErr(
+						LOWER_INVALID_BRANCH_KIND,
+						"if_expr branchKind must be 0..2, got " + brKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var jtHighBit = (code.get(pc + 4) & 0x80) != 0;
+				var targetOff = readI32LE(code, pc + 1);
+				if (jtHighBit || targetOff < 0 || targetOff > len) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"if_expr jump target out of bounds: " + targetOff + " (len=" + len + ")",
+						fnIdx,
+						pc + 1,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(brKind);
+				// Raw byte offset resolved to flat instruction index in pass 2 below.
+				arg1.push(targetOff);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_WHILE_LOOP) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"while_loop operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var wtHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var wTargetOff = readI32LE(code, pc);
+				if (wtHighBit || wTargetOff < 0 || wTargetOff > len) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"while_loop jump target out of bounds: " + wTargetOff + " (len=" + len + ")",
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(wTargetOff);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_SWITCH_SCALAR) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"switch_scalar operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var stHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var sTargetOff = readI32LE(code, pc);
+				if (stHighBit || sTargetOff < 0 || sTargetOff > len) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"switch_scalar jump target out of bounds: " + sTargetOff + " (len=" + len + ")",
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(sTargetOff);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_RETURN_EXPR) {
+				ops.push(op);
+				arg0.push(0);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
@@ -926,7 +1111,7 @@ class VmLower {
 			}
 		}
 
-		return Ok({
+		var flatFn:FlatFunction = {
 			name: name,
 			fnIdx: fnIdx,
 			paramCount: paramCount,
@@ -942,7 +1127,57 @@ class VmLower {
 			recordLayouts: recordLayouts,
 			poolStrings: resolvedPool,
 			compiledBytes: compiledBytes
-		});
+		};
+
+		// Pass 2: patch all jump targets from raw .bbc byte offsets to flat instruction indices.
+		var insnIdx = 0;
+		var insnCount = ops.length;
+		while (insnIdx < insnCount) {
+			var curOp = ops[insnIdx];
+			if (curOp == BbcWriter.OP_IF_EXPR) {
+				var rawIfTarget = arg1[insnIdx];
+				var patchedIf = rawIfTarget == len ? insnCount : resolveJumpTarget(flatFn, rawIfTarget);
+				if (patchedIf < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"if_expr jump target does not align to instruction boundary: " + rawIfTarget,
+						fnIdx,
+						pcMap[insnIdx],
+						curOp
+					));
+				}
+				arg1[insnIdx] = patchedIf;
+			} else if (curOp == BbcWriter.OP_WHILE_LOOP) {
+				var rawWhileTarget = arg0[insnIdx];
+				var patchedWhile = rawWhileTarget == len ? insnCount : resolveJumpTarget(flatFn, rawWhileTarget);
+				if (patchedWhile < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"while_loop jump target does not align to instruction boundary: " + rawWhileTarget,
+						fnIdx,
+						pcMap[insnIdx],
+						curOp
+					));
+				}
+				arg0[insnIdx] = patchedWhile;
+			} else if (curOp == BbcWriter.OP_SWITCH_SCALAR) {
+				var rawSwTarget = arg0[insnIdx];
+				var patchedSw = rawSwTarget == len ? insnCount : resolveJumpTarget(flatFn, rawSwTarget);
+				if (patchedSw < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"switch_scalar jump target does not align to instruction boundary: " + rawSwTarget,
+						fnIdx,
+						pcMap[insnIdx],
+						curOp
+					));
+				}
+				arg0[insnIdx] = patchedSw;
+			}
+			insnIdx = insnIdx + 1;
+		}
+
+		return Ok(flatFn);
 	}
 
 	public static function lowerFunction(

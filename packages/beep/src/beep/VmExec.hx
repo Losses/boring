@@ -8,6 +8,11 @@ import beep.VmExecAgg.VmAggError;
 import beep.VmExecAgg.VmClassFieldTable;
 import beep.VmExecAgg;
 import beep.VmExecAgg2;
+import beep.VmExecCtrl;
+import beep.VmExecCtrl.VmCallFrame;
+import beep.VmExecCtrl.VmHostTable;
+import beep.VmExecCtrl.VmInoutBinding;
+import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmLower.FlatFunction;
 import beep.VmLower.FlatModule;
 import beep.VmMemory.ValidatedVmMemoryConfig;
@@ -44,6 +49,10 @@ enum VmExecErrorCode {
 	VM_EXEC_FIELD_NOT_FOUND;
 	VM_EXEC_ARENA_IN_L2;
 	VM_EXEC_INVALID_ENUM_TAG;
+	VM_EXEC_INVALID_CALL_KIND;
+	VM_EXEC_INVALID_BRANCH_KIND;
+	VM_EXEC_INVALID_JUMP_TARGET;
+	VM_EXEC_HOST_UNMAPPED;
 }
 
 typedef VmSliceView = {
@@ -140,6 +149,10 @@ class VmExec {
 			case VM_EXEC_FIELD_NOT_FOUND: "VM_EXEC_FIELD_NOT_FOUND";
 			case VM_EXEC_ARENA_IN_L2: "VM_EXEC_ARENA_IN_L2";
 			case VM_EXEC_INVALID_ENUM_TAG: "VM_EXEC_INVALID_ENUM_TAG";
+			case VM_EXEC_INVALID_CALL_KIND: "VM_EXEC_INVALID_CALL_KIND";
+			case VM_EXEC_INVALID_BRANCH_KIND: "VM_EXEC_INVALID_BRANCH_KIND";
+			case VM_EXEC_INVALID_JUMP_TARGET: "VM_EXEC_INVALID_JUMP_TARGET";
+			case VM_EXEC_HOST_UNMAPPED: "VM_EXEC_HOST_UNMAPPED";
 		};
 	}
 
@@ -1476,6 +1489,25 @@ class VmExec {
 		};
 	}
 
+	static function unwindAndFail(
+		err:VmExecError,
+		curFn:FlatFunction,
+		frameLocals:VmL1Slots,
+		curBindings:Array<VmInoutBinding>,
+		callStack:Array<VmCallFrame>,
+		frameSlices:VmSliceTable,
+		heap:Null<VmSlabHeap>,
+		slots:VmL1Slots,
+		entryStackBase:Int
+	):Result<VmExecStats, VmExecError> {
+		var inCallee = callStack.length > 0;
+		VmExecCtrl.unwindAll(curFn, frameLocals, curBindings, callStack, frameSlices, heap);
+		if (inCallee || (err.code != VM_EXEC_FUEL_EXHAUSTED && err.code != VM_EXEC_STACK_OVERFLOW)) {
+			VmExecCtrl.sweepOperandStack(slots, entryStackBase, frameSlices, heap);
+		}
+		return Err(err);
+	}
+
 	public static function execFunction(
 		fn:FlatFunction,
 		slots:VmL1Slots,
@@ -1498,11 +1530,17 @@ class VmExec {
 		arena:Null<VmArenaTable> = null,
 		arenaId:Int = 0,
 		classTable:Null<VmClassFieldTable> = null,
-		sipKey:Null<SipHashKey> = null
+		sipKey:Null<SipHashKey> = null,
+		mod:Null<FlatModule> = null,
+		hostTable:Null<VmHostTable> = null,
+		maxCallDepth:Int = 1024
 	):Result<VmExecStats, VmExecError> {
 		var resolvedSipKey = sipKey != null ? sipKey : VmExecAgg2.defaultSipKey();
 		if (maxFrameBytes <= 0) {
 			return Err(makeErr(VM_EXEC_FRAME_TOO_LARGE, "maxFrameBytes must be > 0", fn.fnIdx, 0, 0));
+		}
+		if (maxCallDepth <= 0) {
+			return Err(makeErr(VM_EXEC_STACK_OVERFLOW, "maxCallDepth must be > 0", fn.fnIdx, 0, 0));
 		}
 		var maxLocalSlots = Std.int(maxFrameBytes / VmMemory.LOCAL_SLOT_BYTES);
 		if (fn.localCount < 0 || fn.localCount > maxLocalSlots) {
@@ -1539,16 +1577,44 @@ class VmExec {
 			}
 		}
 		var frameSlices:VmSliceTable = slices != null ? slices : new VmSliceTable();
+		var curFn = fn;
+		var curBindings:Array<VmInoutBinding> = [];
+		var callStack:Array<VmCallFrame> = [];
+		var entryStackBase:Int = 0;
+		var curStackBase:Int = 0;
 
-		var ops = fn.ops;
-		var arg0 = fn.arg0;
-		var arg1 = fn.arg1;
-		var fuelCost = fn.fuelCost;
+		var ops = curFn.ops;
+		var arg0 = curFn.arg0;
+		var arg1 = curFn.arg1;
+		var fuelCost = curFn.fuelCost;
 		var count = ops.length;
 		var pc = 0;
 		var executed = 0;
 
-		while (pc < count) {
+		while (true) {
+			if (pc >= count) {
+				if (callStack.length == 0) {
+					break;
+				}
+				VmExecCtrl.returnFromCallee(slots, curStackBase, frameSlices, heap);
+				VmExecCtrl.writeBackInout(curBindings, frameLocals, frameSlices, heap);
+				VmExecCtrl.releaseFrameLocals(frameLocals, curFn.localCount, frameSlices, heap);
+				var impFrame = callStack.pop();
+				if (impFrame == null) {
+					break;
+				}
+				curFn = impFrame.fn;
+				frameLocals = impFrame.locals;
+				curBindings = impFrame.inoutBindings;
+				curStackBase = impFrame.stackBase;
+				ops = curFn.ops;
+				arg0 = curFn.arg0;
+				arg1 = curFn.arg1;
+				fuelCost = curFn.fuelCost;
+				count = ops.length;
+				pc = impFrame.returnPc;
+				continue;
+			}
 			var op = ops[pc];
 			var a0 = arg0[pc];
 			var a1 = arg1[pc];
@@ -1557,73 +1623,73 @@ class VmExec {
 			var fuelRes = meter.chargeFuel(cost);
 			switch (fuelRes) {
 				case Err(se):
-					return Err(mapFuelErr(se, fn.fnIdx, pc, op));
+					return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				case Ok(_):
 			}
 
 			if (op == BbcWriter.OP_CONST_UNIT) {
 				switch (slots.pushUnit()) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_BOOL) {
 				if (a0 != 0 && a0 != 1) {
-					return Err(makeErr(
+					return unwindAndFail(makeErr(
 						VM_EXEC_INVALID_BOOL,
 						"const_bool operand must be 0 or 1, got " + a0,
-						fn.fnIdx,
+						curFn.fnIdx,
 						pc,
 						op
-					));
+					), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				switch (slots.pushBool(a0 == 1)) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_I32) {
 				switch (slots.pushI32(a0)) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_I64) {
 				switch (slots.pushI64(a0, a1)) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_F32) {
 				var f32Val = FPHelper.i32ToFloat(a0);
 				switch (slots.pushF32(f32Val)) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_F64) {
 				var f64Val = FPHelper.i64ToDouble(a0, a1);
 				switch (slots.pushF64(f64Val)) {
-					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Err(me): return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
 				var payload:Null<Bytes> = null;
 				if (a0 == BbcWriter.DEC128_TAG_BID128) {
-					if (a1 < 0 || a1 >= fn.decPool.length) {
-						return Err(makeErr(VM_EXEC_CONST_ERROR, "decPool index out of bounds: " + a1, fn.fnIdx, pc, op));
+					if (a1 < 0 || a1 >= curFn.decPool.length) {
+						return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "decPool index out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					}
-					payload = fn.decPool[a1];
+					payload = curFn.decPool[a1];
 				} else if (a0 == BbcWriter.DEC128_TAG_POOL_STR) {
-					if (a1 < 0 || a1 >= fn.bodyConsts.length) {
-						return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a1, fn.fnIdx, pc, op));
+					if (a1 < 0 || a1 >= curFn.bodyConsts.length) {
+						return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					}
-					var dc = fn.bodyConsts[a1];
+					var dc = curFn.bodyConsts[a1];
 					if (dc.kind != BbcWriter.CONST_DECIMAL128) {
-						return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool entry is not CONST_DECIMAL128", fn.fnIdx, pc, op));
+						return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool entry is not CONST_DECIMAL128", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					}
 					payload = dc.data;
 				} else {
-					return Err(makeErr(VM_EXEC_CONST_ERROR, "invalid const_decimal128 tag: " + a0, fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "invalid const_decimal128 tag: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
-				var refRes = allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_BYTES, payload, fn.fnIdx, pc, op);
+				var refRes = allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_BYTES, payload, curFn.fnIdx, pc, op);
 				var hRef = switch (refRes) {
-					case Err(e): return Err(e);
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(r): r;
 				};
 				switch (slots.pushHeapRef(hRef)) {
@@ -1631,23 +1697,23 @@ class VmExec {
 						if (heap != null) {
 							heap.free(hRef);
 						}
-						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+						return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
-				if (a0 < 0 || a0 >= fn.bodyConsts.length) {
-					return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a0, fn.fnIdx, pc, op));
+				if (a0 < 0 || a0 >= curFn.bodyConsts.length) {
+					return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
-				var entry = fn.bodyConsts[a0];
+				var entry = curFn.bodyConsts[a0];
 				var isStr = op == BbcWriter.OP_CONST_STRING;
 				var expectedKind = isStr ? BbcWriter.CONST_STRING : BbcWriter.CONST_BYTES;
 				if (entry.kind != expectedKind) {
-					return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool kind mismatch for " + BbcWriter.opcodeName(op), fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool kind mismatch for " + BbcWriter.opcodeName(op), curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				var objTag = isStr ? VmSlabHeap.OBJ_STRING : VmSlabHeap.OBJ_BYTES;
-				var refRes = allocLengthPrefixed(heap, meter, objTag, entry.data, fn.fnIdx, pc, op);
+				var refRes = allocLengthPrefixed(heap, meter, objTag, entry.data, curFn.fnIdx, pc, op);
 				var hRef = switch (refRes) {
-					case Err(e): return Err(e);
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(r): r;
 				};
 				switch (slots.pushHeapRef(hRef)) {
@@ -1655,34 +1721,43 @@ class VmExec {
 						if (heap != null) {
 							heap.free(hRef);
 						}
-						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+						return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_UNOP) {
-				switch (execUnop(a0, slots, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "unop requires 1 operand", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (execUnop(a0, slots, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_BINOP) {
-				switch (execBinop(a0, slots, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				if (slots.top - curStackBase < 2) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (execBinop(a0, slots, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
-				switch (execCastNumeric(a0, slots, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "cast_numeric requires 1 operand", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (execCastNumeric(a0, slots, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_LOCAL_GET) {
 				if (a0 < 0 || a0 >= frameLocals.top) {
-					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "local_get slot out of bounds: " + a0, fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "local_get slot out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				var lTag = frameLocals.tags[a0];
 				var lLo = frameLocals.lo[a0];
 				var lHi = frameLocals.hi[a0];
 				var lF64 = frameLocals.f64[a0];
-				var retainedRef = switch (retainSlotOwnership(lTag, lLo, frameSlices, heap, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				var retainedRef = switch (retainSlotOwnership(lTag, lLo, frameSlices, heap, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(r): r;
 				};
 				var pushRes = if (lTag == VmMemory.TAG_UNIT) {
@@ -1715,15 +1790,15 @@ class VmExec {
 						if (retainedRef != VmSlabHeap.NULL_HEAP_REF && heap != null) {
 							heap.decRef(retainedRef);
 						}
-						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+						return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET) {
 				if (a0 < 0 || a0 >= frameLocals.top) {
-					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, BbcWriter.opcodeName(op) + " slot out of bounds: " + a0, fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, BbcWriter.opcodeName(op) + " slot out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
-				if (slots.top < 1) {
-					return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, BbcWriter.opcodeName(op) + " requires 1 value on stack", fn.fnIdx, pc, op));
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, BbcWriter.opcodeName(op) + " requires 1 value on stack", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				var vIdx = slots.top - 1;
 				var vTag = slots.tags[vIdx];
@@ -1743,13 +1818,13 @@ class VmExec {
 				frameLocals.hi[a0] = vHi;
 				frameLocals.f64[a0] = vF64;
 
-				switch (releaseSlotOwnership(prevTag, prevLo, frameSlices, heap, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				switch (releaseSlotOwnership(prevTag, prevLo, frameSlices, heap, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_DROP_LOCAL) {
 				if (a0 < 0 || a0 >= frameLocals.top) {
-					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "drop_local slot out of bounds: " + a0, fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "drop_local slot out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				var dTag = frameLocals.tags[a0];
 				var dLo = frameLocals.lo[a0];
@@ -1757,13 +1832,13 @@ class VmExec {
 				frameLocals.lo[a0] = 0;
 				frameLocals.hi[a0] = 0;
 				frameLocals.f64[a0] = 0.0;
-				switch (releaseSlotOwnership(dTag, dLo, frameSlices, heap, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				switch (releaseSlotOwnership(dTag, dLo, frameSlices, heap, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_MOVE_LOCAL) {
 				if (a0 < 0 || a0 >= frameLocals.top) {
-					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "move_local slot out of bounds: " + a0, fn.fnIdx, pc, op));
+					return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "move_local slot out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
 				var mTag = frameLocals.tags[a0];
 				var mLo = frameLocals.lo[a0];
@@ -1796,7 +1871,7 @@ class VmExec {
 				};
 				switch (pushRes) {
 					case Err(me):
-						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+						return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 				// Ownership transferred: clear source slot so subsequent drop_local is a no-op
@@ -1805,74 +1880,430 @@ class VmExec {
 				frameLocals.hi[a0] = 0;
 				frameLocals.f64[a0] = 0.0;
 			} else if (op == BbcWriter.OP_SLICE_VIEW) {
-				switch (execSliceView(a0, slots, heap, extTable, dataTables, frameSlices, fn.fnIdx, pc, op)) {
-					case Err(e): return Err(e);
+				if (slots.top - curStackBase < 3) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "slice_view requires 3 operands (base, start, len)", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (execSliceView(a0, slots, heap, extTable, dataTables, frameSlices, curFn.fnIdx, pc, op)) {
+					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_FIELD_GET) {
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "field_get requires 1 operand", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg.execFieldGet(a0, slots, heap, frameSlices, arena, arenaId, classTable)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_FIELD_SET) {
+				if (slots.top - curStackBase < 2) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "field_set requires 2 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg.execFieldSet(a0, slots, heap, frameSlices, arena, arenaId, classTable)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_RECORD_NEW) {
-				if (a1 < 0 || a1 >= fn.recordLayouts.length) {
-					return Err(makeErr(VM_EXEC_INVALID_OPCODE, "record_new layout index out of bounds: " + a1, fn.fnIdx, pc, op));
+				if (a1 < 0 || a1 >= curFn.recordLayouts.length) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_OPCODE, "record_new layout index out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
-				switch (VmExecAgg.execRecordNew(a0, fn.recordLayouts[a1], slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+				if (a0 < 0 || slots.top - curStackBase < a0) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "record_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (VmExecAgg.execRecordNew(a0, curFn.recordLayouts[a1], slots, meter, heap, frameSlices)) {
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_ARRAY_NEW) {
+				if (a0 < 0 || slots.top - curStackBase < a0) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "array_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg.execArrayNew(a0, a1, slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_INDEX_GET) {
+				if (slots.top - curStackBase < 2) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "index_get requires 2 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg.execIndexGet(slots, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_INDEX_SET) {
+				if (slots.top - curStackBase < 3) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "index_set requires 3 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg.execIndexSet(slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_ENUM_NEW) {
+				if (a1 < 0 || slots.top - curStackBase < a1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "enum_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg2.execEnumNew(a0, a1, slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_TUPLE_NEW) {
-				if (a1 < 0 || a1 >= fn.recordLayouts.length) {
-					return Err(makeErr(VM_EXEC_INVALID_OPCODE, "tuple_new layout index out of bounds: " + a1, fn.fnIdx, pc, op));
+				if (a1 < 0 || a1 >= curFn.recordLayouts.length) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_OPCODE, "tuple_new layout index out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 				}
-				switch (VmExecAgg2.execTupleNew(a0, fn.recordLayouts[a1], slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+				if (a0 < 0 || slots.top - curStackBase < a0) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "tuple_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				switch (VmExecAgg2.execTupleNew(a0, curFn.recordLayouts[a1], slots, meter, heap, frameSlices)) {
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_TUPLE_GET) {
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "tuple_get requires 1 operand", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg2.execTupleGet(a0, slots, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e): return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
 			} else if (op == BbcWriter.OP_MAP_NEW) {
+				if (a0 < 0 || slots.top - curStackBase < a0 * 2) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "map_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
 				switch (VmExecAgg2.execMapNew(a0, resolvedSipKey, slots, meter, heap, frameSlices)) {
-					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Err(e):
+						return unwindAndFail(mapAggErr(e, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 					case Ok(_):
 				}
+			} else if (op == BbcWriter.OP_BLOCK) {
+				// Block scope marker; metered by fuelCost[pc].
+			} else if (op == BbcWriter.OP_IF_EXPR) {
+				if (a1 < 0 || a1 > count) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_JUMP_TARGET, "if_expr target out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var doJump = false;
+				if (a0 == BbcWriter.IF_JUMP) {
+					doJump = true;
+				} else if (a0 == BbcWriter.IF_BRANCH_FALSE || a0 == BbcWriter.IF_BRANCH_TRUE) {
+					if (slots.top - curStackBase < 1) {
+						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "if_expr requires boolean condition", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					var cond = VmExecCtrl.popSaved(slots);
+					if (cond == null) {
+						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "if_expr requires boolean condition", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					if (cond.tag != VmMemory.TAG_BOOL) {
+						VmExecCtrl.releaseSlotRaw(cond.tag, cond.lo, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "if_expr condition must be bool", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					doJump = (a0 == BbcWriter.IF_BRANCH_FALSE && cond.lo == 0)
+						|| (a0 == BbcWriter.IF_BRANCH_TRUE && cond.lo != 0);
+				} else {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_BRANCH_KIND, "invalid if_expr branchKind: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (doJump) {
+					if (a1 <= pc) {
+						switch (meter.chargeFuel(1)) {
+							case Err(se):
+								return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+							case Ok(_):
+						}
+					}
+					executed = executed + 1;
+					pc = a1;
+					continue;
+				}
+			} else if (op == BbcWriter.OP_WHILE_LOOP) {
+				if (a0 < 0 || a0 > count) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_JUMP_TARGET, "while_loop target out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (slots.top - curStackBase < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "while_loop requires boolean condition", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var wCond = VmExecCtrl.popSaved(slots);
+				if (wCond == null) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "while_loop requires boolean condition", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (wCond.tag != VmMemory.TAG_BOOL) {
+					VmExecCtrl.releaseSlotRaw(wCond.tag, wCond.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "while_loop condition must be bool", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var isBackEdge = a0 <= pc;
+				var takeWhile = isBackEdge ? (wCond.lo != 0) : (wCond.lo == 0);
+				if (takeWhile) {
+					if (isBackEdge) {
+						switch (meter.chargeFuel(1)) {
+							case Err(se):
+								return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+							case Ok(_):
+						}
+					}
+					executed = executed + 1;
+					pc = a0;
+					continue;
+				}
+			} else if (op == BbcWriter.OP_SWITCH_SCALAR) {
+				if (a0 < 0 || a0 > count) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_JUMP_TARGET, "switch_scalar target out of bounds: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (slots.top - curStackBase < 2) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "switch_scalar requires scrutinee and case literal", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var caseVal = VmExecCtrl.readSlot(slots, slots.top - 1);
+				var scrutVal = VmExecCtrl.readSlot(slots, slots.top - 2);
+				VmExecCtrl.popSaved(slots);
+				if (!VmExecCtrl.isScalarTag(scrutVal.tag) || !VmExecCtrl.isScalarTag(caseVal.tag)) {
+					VmExecCtrl.releaseSlotRaw(caseVal.tag, caseVal.lo, frameSlices, heap);
+					VmExecCtrl.popSaved(slots);
+					VmExecCtrl.releaseSlotRaw(scrutVal.tag, scrutVal.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "switch_scalar requires scalar operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (VmExecCtrl.scalarsEqual(scrutVal, caseVal)) {
+					VmExecCtrl.popSaved(slots);
+					if (a0 <= pc) {
+						switch (meter.chargeFuel(1)) {
+							case Err(se):
+								return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+							case Ok(_):
+						}
+					}
+					executed = executed + 1;
+					pc = a0;
+					continue;
+				}
+			} else if (op == BbcWriter.OP_RETURN_EXPR) {
+				executed = executed + 1;
+				if (callStack.length == 0) {
+					return Ok({
+						executedOps: executed,
+						finalPc: pc + 1,
+						remainingFuel: meter.remainingFuel(),
+						stackTop: slots.top
+					});
+				}
+				VmExecCtrl.returnFromCallee(slots, curStackBase, frameSlices, heap);
+				VmExecCtrl.writeBackInout(curBindings, frameLocals, frameSlices, heap);
+				VmExecCtrl.releaseFrameLocals(frameLocals, curFn.localCount, frameSlices, heap);
+				var retFrame = callStack.pop();
+				if (retFrame == null) {
+					return Ok({
+						executedOps: executed,
+						finalPc: pc + 1,
+						remainingFuel: meter.remainingFuel(),
+						stackTop: slots.top
+					});
+				}
+				curFn = retFrame.fn;
+				frameLocals = retFrame.locals;
+				curBindings = retFrame.inoutBindings;
+				curStackBase = retFrame.stackBase;
+				ops = curFn.ops;
+				arg0 = curFn.arg0;
+				arg1 = curFn.arg1;
+				fuelCost = curFn.fuelCost;
+				count = ops.length;
+				pc = retFrame.returnPc;
+				continue;
+			} else if (op == BbcWriter.OP_CALL) {
+				if (a0 != BbcWriter.CALL_DIRECT
+					&& a0 != BbcWriter.CALL_INDIRECT
+					&& a0 != BbcWriter.CALL_HOST
+					&& a0 != BbcWriter.CALL_TAIL) {
+					return unwindAndFail(makeErr(VM_EXEC_INVALID_CALL_KIND, "invalid callKind: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (a1 < 0 || slots.top - curStackBase < a1 + 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "call requires " + (a1 + 1) + " stack slots", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var calleeSlot = VmExecCtrl.popSaved(slots);
+				if (calleeSlot == null) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "call missing callee", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				if (calleeSlot.tag != VmMemory.TAG_I32) {
+					VmExecCtrl.releaseSlotRaw(calleeSlot.tag, calleeSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "call callee must be i32 index", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+				}
+				var rawArgs:Array<VmSavedSlot> = [];
+				var ai = 0;
+				while (ai < a1) {
+					rawArgs.push({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+					ai = ai + 1;
+				}
+				var pi = a1 - 1;
+				while (pi >= 0) {
+					var poppedArg = VmExecCtrl.popSaved(slots);
+					if (poppedArg == null) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "call argument underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					rawArgs[pi] = poppedArg;
+					pi = pi - 1;
+				}
+				if (a0 == BbcWriter.CALL_HOST) {
+					var hostFn = hostTable != null ? hostTable.get(calleeSlot.lo) : null;
+					if (hostFn == null) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_HOST_UNMAPPED, "unmapped host function id: " + calleeSlot.lo, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					var hRes = hostFn(rawArgs, heap, meter);
+					VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+					switch (hRes) {
+						case Err(he):
+							return unwindAndFail(he, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+						case Ok(retVal):
+							switch (VmExecCtrl.pushSaved(slots, retVal)) {
+								case Err(me):
+									VmExecCtrl.releaseSlotRaw(retVal.tag, retVal.lo, frameSlices, heap);
+									return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+								case Ok(_):
+							}
+					}
+				} else {
+					if (mod == null) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "module required for call opcode", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					var calleeFn = VmExecCtrl.findFunction(mod, calleeSlot.lo);
+					if (calleeFn == null) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "callee function index not found: " + calleeSlot.lo, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					if (calleeFn.localCount < 0 || calleeFn.localCount > maxLocalSlots) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_FRAME_TOO_LARGE, "callee localCount exceeds maxFrameBytes", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					if (a1 > calleeFn.localCount) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "call argCount exceeds callee localCount", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					var isTail = a0 == BbcWriter.CALL_TAIL;
+					if (!isTail && callStack.length + 1 >= maxCallDepth) {
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "call stack overflow (maxCallDepth=" + maxCallDepth + ")", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+					}
+					var newLocalsRes = VmExecCtrl.allocFrameLocals(calleeFn.localCount, slots.pageSize);
+					var newLocals = switch (newLocalsRes) {
+						case Err(me):
+							VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+							return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
+						case Ok(nl): nl;
+					};
+					var newBindings:Array<VmInoutBinding> = [];
+					var forwarded:Array<Bool> = [];
+					var seenInoutSlots:Array<Int> = [];
+					var bi = 0;
+					while (bi < curBindings.length) {
+						forwarded.push(false);
+						bi = bi + 1;
+					}
+					var argI = 0;
+					while (argI < a1) {
+						var isInout = argI < 31 && ((calleeFn.inoutMask >>> argI) & 1) != 0;
+						if (isInout) {
+							if (rawArgs[argI].tag != VmMemory.TAG_I32) {
+								VmExecCtrl.writeBackInout(newBindings, newLocals, frameSlices, heap);
+								VmExecCtrl.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
+								var rem = argI;
+								while (rem < a1) {
+									VmExecCtrl.releaseSlotRaw(rawArgs[rem].tag, rawArgs[rem].lo, frameSlices, heap);
+									rem = rem + 1;
+								}
+								var unwBindingsType = VmExecCtrl.remainingBindingsForUnwind(isTail, curBindings, forwarded);
+								return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "inout argument must be i32 slot index", curFn.fnIdx, pc, op), curFn, frameLocals, unwBindingsType, callStack, frameSlices, heap, slots, entryStackBase);
+							}
+							var cSlot = rawArgs[argI].lo;
+							if (cSlot < 0 || cSlot >= frameLocals.top) {
+								VmExecCtrl.writeBackInout(newBindings, newLocals, frameSlices, heap);
+								VmExecCtrl.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
+								var rem2 = argI + 1;
+								while (rem2 < a1) {
+									VmExecCtrl.releaseSlotRaw(rawArgs[rem2].tag, rawArgs[rem2].lo, frameSlices, heap);
+									rem2 = rem2 + 1;
+								}
+								var unwBindingsOob = VmExecCtrl.remainingBindingsForUnwind(isTail, curBindings, forwarded);
+								return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "inout caller slot out of bounds: " + cSlot, curFn.fnIdx, pc, op), curFn, frameLocals, unwBindingsOob, callStack, frameSlices, heap, slots, entryStackBase);
+							}
+							var seenDup = false;
+							var si = 0;
+							while (si < seenInoutSlots.length) {
+								if (seenInoutSlots[si] == cSlot) {
+									seenDup = true;
+									break;
+								}
+								si = si + 1;
+							}
+							if (seenDup) {
+								VmExecCtrl.writeBackInout(newBindings, newLocals, frameSlices, heap);
+								VmExecCtrl.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
+								var remDup = argI + 1;
+								while (remDup < a1) {
+									VmExecCtrl.releaseSlotRaw(rawArgs[remDup].tag, rawArgs[remDup].lo, frameSlices, heap);
+									remDup = remDup + 1;
+								}
+								var unwBindingsDup = VmExecCtrl.remainingBindingsForUnwind(isTail, curBindings, forwarded);
+								return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "duplicate inout slot aliasing in call: " + cSlot, curFn.fnIdx, pc, op), curFn, frameLocals, unwBindingsDup, callStack, frameSlices, heap, slots, entryStackBase);
+							}
+							seenInoutSlots.push(cSlot);
+							var moved = VmExecCtrl.readSlot(frameLocals, cSlot);
+							VmExecCtrl.clearSlot(frameLocals, cSlot);
+							VmExecCtrl.writeSlot(newLocals, argI, moved);
+							if (isTail) {
+								var bIdx = VmExecCtrl.findInoutBinding(curBindings, cSlot);
+								if (bIdx >= 0) {
+									forwarded[bIdx] = true;
+									var outer = curBindings[bIdx];
+									newBindings.push({ calleeParam: argI, callerLocals: outer.callerLocals, callerSlot: outer.callerSlot });
+								} else {
+									newBindings.push({ calleeParam: argI, callerLocals: frameLocals, callerSlot: cSlot });
+								}
+							} else {
+								newBindings.push({ calleeParam: argI, callerLocals: frameLocals, callerSlot: cSlot });
+							}
+						} else {
+							VmExecCtrl.writeSlot(newLocals, argI, rawArgs[argI]);
+						}
+						argI = argI + 1;
+					}
+					if (isTail) {
+						var keptBindings = VmExecCtrl.remainingBindingsForUnwind(true, curBindings, forwarded);
+						switch (meter.chargeFuel(1)) {
+							case Err(se):
+								VmExecCtrl.writeBackInout(newBindings, newLocals, frameSlices, heap);
+								VmExecCtrl.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
+								return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, keptBindings, callStack, frameSlices, heap, slots, entryStackBase);
+							case Ok(_):
+						}
+						VmExecCtrl.sweepOperandStack(slots, curStackBase, frameSlices, heap);
+						VmExecCtrl.writeBackInout(keptBindings, frameLocals, frameSlices, heap);
+						VmExecCtrl.releaseFrameLocals(frameLocals, curFn.localCount, frameSlices, heap);
+					} else {
+						callStack.push({
+							fn: curFn,
+							locals: frameLocals,
+							returnPc: pc + 1,
+							stackBase: curStackBase,
+							inoutBindings: curBindings
+						});
+						curStackBase = slots.top;
+					}
+					curFn = calleeFn;
+					frameLocals = newLocals;
+					curBindings = newBindings;
+					ops = curFn.ops;
+					arg0 = curFn.arg0;
+					arg1 = curFn.arg1;
+					fuelCost = curFn.fuelCost;
+					count = ops.length;
+					executed = executed + 1;
+					pc = 0;
+					continue;
+				}
 			} else {
-				return Err(makeErr(
+				return unwindAndFail(makeErr(
 					VM_EXEC_INVALID_OPCODE,
 					"invalid or unsupported flat opcode 0x" + StringTools.hex(op, 2),
-					fn.fnIdx,
+					curFn.fnIdx,
 					pc,
 					op
-				));
+				), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase);
 			}
 
 			executed = executed + 1;
@@ -1911,17 +2342,11 @@ class VmExec {
 		arena:Null<VmArenaTable> = null,
 		arenaId:Int = 0,
 		classTable:Null<VmClassFieldTable> = null,
-		sipKey:Null<SipHashKey> = null
+		sipKey:Null<SipHashKey> = null,
+		hostTable:Null<VmHostTable> = null,
+		maxCallDepth:Int = 1024
 	):Result<VmExecResult, VmExecError> {
-		var target:Null<FlatFunction> = null;
-		var i = 0;
-		while (i < mod.functions.length) {
-			if (mod.functions[i].fnIdx == fnIdx) {
-				target = mod.functions[i];
-				break;
-			}
-			i = i + 1;
-		}
+		var target = VmExecCtrl.findFunction(mod, fnIdx);
 		if (target == null) {
 			return Err(makeErr(
 				VM_EXEC_FN_NOT_FOUND,
@@ -1932,7 +2357,7 @@ class VmExec {
 			));
 		}
 		var slots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes, arena, arenaId, classTable, sipKey);
+		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes, arena, arenaId, classTable, sipKey, mod, hostTable, maxCallDepth);
 		return switch (statsRes) {
 			case Err(e): Err(e);
 			case Ok(stats): Ok({ slots: slots, stats: stats });
