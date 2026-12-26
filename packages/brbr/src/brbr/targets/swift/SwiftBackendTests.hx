@@ -293,7 +293,7 @@ class SwiftBackendTests {
 		SwiftCompiler.backend().emit(view, ctx, sink);
 
 		var mainMod = findFile(sink.files, "app/Main.swift");
-		assert(mainMod != null && contains(mainMod, "public class Main"), "emitProgram emits app/Main.swift via TAST");
+		assert(mainMod != null && contains(mainMod, "public final class Main"), "emitProgram emits app/Main.swift as final class via TAST");
 		var helpers = findFile(sink.files, "TastHelpers.swift");
 		assert(helpers != null && contains(helpers, "boringIndexOf"), "emitProgram emits TastHelpers.swift");
 		var entry = findFile(sink.files, "main.swift");
@@ -1121,5 +1121,7 @@ class SwiftBackendTests {
 		assert(contains(rtCmp, "if let x = a as? BoringSortedComparable"), "boringSortedCompare dispatches to BoringSortedComparable");
 		assert(contains(rtCmp, "public func boringSortedCompare<T>(_ a: [T], _ b: [T]) -> Int32"), "runtime defines array boringSortedCompare overload");
 		assert(contains(rtCmp, "public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32"), "runtime defines optional boringSortedCompare overload");
+		assert(contains(rtCmp, "private func resolveSortedCompare<K>"), "runtime defines specialized resolveSortedCompare");
+		assert(contains(rtCmp, "private func binarySearch(_ key: K) -> (index: Int, found: Bool)"), "SortedMapTable/Builder use O(log N) binarySearch");
 	}
 }

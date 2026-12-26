@@ -1045,53 +1045,97 @@ extension Int64 {
     public static func gte(_ a: Int64, _ b: Int64) -> Bool { return a >= b }
 }
 
+private func resolveSortedCompare<K>(_ custom: ((K, K) -> Int32)?) -> (K, K) -> Int32 {
+    if let custom = custom { return custom }
+    if K.self == Int32.self {
+        return {
+            let x = $0 as! Int32
+            let y = $1 as! Int32
+            return x < y ? -1 : (x > y ? 1 : 0)
+        }
+    }
+    if K.self == Int64.self {
+        return {
+            let x = $0 as! Int64
+            let y = $1 as! Int64
+            return x < y ? -1 : (x > y ? 1 : 0)
+        }
+    }
+    if K.self == [UInt16].self {
+        return { boringSortedCompareStrings($0 as! [UInt16], $1 as! [UInt16]) }
+    }
+    if K.self == String.self {
+        return { compareStrings($0 as! String, $1 as! String) }
+    }
+    if K.self == Double.self {
+        return {
+            let x = $0 as! Double
+            let y = $1 as! Double
+            if x.isNaN && y.isNaN { return 0 }
+            if x.isNaN { return 1 }
+            if y.isNaN { return -1 }
+            return x < y ? -1 : (x > y ? 1 : 0)
+        }
+    }
+    if K.self == Bool.self {
+        return {
+            let x = $0 as! Bool
+            let y = $1 as! Bool
+            return x == y ? 0 : (x ? 1 : -1)
+        }
+    }
+    return boringSortedCompare
+}
+
 public final class SortedMapTable<K, V> {
     public private(set) var keys: [K]
     public private(set) var values: [V]
     private let compare: ((K, K) -> Int32)?
+    private let cmp: (K, K) -> Int32
 
     public init(_ keys: [K] = [], _ values: [V] = [], _ compare: ((K, K) -> Int32)? = nil) {
         self.keys = keys
         self.values = values
         self.compare = compare
+        self.cmp = resolveSortedCompare(compare)
     }
 
-    private func indexOfKey(_ key: K) -> Int? {
-        let cmp = compare ?? boringSortedCompare
-        var i = 0
-        while i < keys.count {
-            if cmp(keys[i], key) == 0 { return i }
-            i += 1
-        }
-        return nil
-    }
-
-    public func set(_ key: K, _ value: V) {
-        let cmp = compare ?? boringSortedCompare
-        if let idx = indexOfKey(key) {
-            values[idx] = value
-            return
-        }
+    private func binarySearch(_ key: K) -> (index: Int, found: Bool) {
         var lo = 0
         var hi = keys.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo &+ ((hi &- lo) >> 1)
             let c = cmp(keys[mid], key)
+            if c == 0 { return (mid, true) }
             if c < 0 {
-                lo = mid + 1
+                lo = mid &+ 1
             } else {
                 hi = mid
             }
         }
-        keys.insert(key, at: lo)
-        values.insert(value, at: lo)
+        return (lo, false)
+    }
+
+    private func indexOfKey(_ key: K) -> Int? {
+        let res = binarySearch(key)
+        return res.found ? res.index : nil
+    }
+
+    public func set(_ key: K, _ value: V) {
+        let res = binarySearch(key)
+        if res.found {
+            values[res.index] = value
+            return
+        }
+        keys.insert(key, at: res.index)
+        values.insert(value, at: res.index)
     }
 
     public func size() -> Int32 { return Int32(keys.count) }
-    public func has(_ key: K) -> Bool { return indexOfKey(key) != nil }
+    public func has(_ key: K) -> Bool { return binarySearch(key).found }
     public func get(_ key: K) -> V? {
-        if let idx = indexOfKey(key) { return values[idx] }
-        return nil
+        let res = binarySearch(key)
+        return res.found ? values[res.index] : nil
     }
     public func keyAt(_ index: Int32) -> K { return keys[Int(index)] }
     public func valueAt(_ index: Int32) -> V { return values[Int(index)] }
@@ -1114,40 +1158,42 @@ public final class SortedMapTableBuilder<K, V> {
     private var keys: [K] = []
     private var values: [V] = []
     private let compare: ((K, K) -> Int32)?
+    private let cmp: (K, K) -> Int32
 
     public init(_ compare: ((K, K) -> Int32)? = nil) {
         self.compare = compare
+        self.cmp = resolveSortedCompare(compare)
     }
 
-    private func indexOfKey(_ key: K) -> Int? {
-        let cmp = compare ?? boringSortedCompare
-        var i = 0
-        while i < keys.count {
-            if cmp(keys[i], key) == 0 { return i }
-            i += 1
-        }
-        return nil
-    }
-
-    public func put(_ key: K, _ value: V) {
-        let cmp = compare ?? boringSortedCompare
-        if let idx = indexOfKey(key) {
-            values[idx] = value
-            return
-        }
+    private func binarySearch(_ key: K) -> (index: Int, found: Bool) {
         var lo = 0
         var hi = keys.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo &+ ((hi &- lo) >> 1)
             let c = cmp(keys[mid], key)
+            if c == 0 { return (mid, true) }
             if c < 0 {
-                lo = mid + 1
+                lo = mid &+ 1
             } else {
                 hi = mid
             }
         }
-        keys.insert(key, at: lo)
-        values.insert(value, at: lo)
+        return (lo, false)
+    }
+
+    private func indexOfKey(_ key: K) -> Int? {
+        let res = binarySearch(key)
+        return res.found ? res.index : nil
+    }
+
+    public func put(_ key: K, _ value: V) {
+        let res = binarySearch(key)
+        if res.found {
+            values[res.index] = value
+            return
+        }
+        keys.insert(key, at: res.index)
+        values.insert(value, at: res.index)
     }
 
     public func set(_ key: K, _ value: V) {
@@ -1155,8 +1201,8 @@ public final class SortedMapTableBuilder<K, V> {
     }
 
     public func get(_ key: K) -> V? {
-        if let idx = indexOfKey(key) { return values[idx] }
-        return nil
+        let res = binarySearch(key)
+        return res.found ? values[res.index] : nil
     }
 
     public func build() -> SortedMapTable<K, V> {
@@ -1173,22 +1219,23 @@ public enum SortedMap {
 public final class SortedSetTable<K> {
     public let keys: [K]
     private let compare: ((K, K) -> Int32)?
+    private let cmp: (K, K) -> Int32
 
     public init(_ keys: [K] = [], _ compare: ((K, K) -> Int32)? = nil) {
         self.keys = keys
         self.compare = compare
+        self.cmp = resolveSortedCompare(compare)
     }
 
     public func size() -> Int32 { return Int32(keys.count) }
     public func has(_ key: K) -> Bool {
-        let cmp = compare ?? boringSortedCompare
         var lo = 0
         var hi = keys.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo &+ ((hi &- lo) >> 1)
             let c = cmp(keys[mid], key)
             if c == 0 { return true }
-            if c < 0 { lo = mid + 1 } else { hi = mid }
+            if c < 0 { lo = mid &+ 1 } else { hi = mid }
         }
         return false
     }

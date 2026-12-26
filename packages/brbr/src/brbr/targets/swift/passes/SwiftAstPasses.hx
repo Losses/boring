@@ -1366,6 +1366,37 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function inferFinalClasses(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		var subclassed:Array<String> = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						if (c.superType != null) {
+							var baseName = extractNamedType(c.superType);
+							if (baseName != null && subclassed.indexOf(baseName) < 0) {
+								subclassed.push(baseName);
+							}
+						}
+					case _:
+				}
+			}
+		}
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						if (!c.isValueType && !c.isFinal && c.name != "BoringException" && subclassed.indexOf(c.name) < 0) {
+							c.isFinal = true;
+						}
+					case _:
+				}
+			}
+		}
+	}
+
 	public static function run(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
@@ -1376,6 +1407,7 @@ class SwiftAstPasses {
 		collectEnumCaseOwners(prog);
 		disambiguateDuplicateClasses(prog);
 		fixProtocolConformancesAndVisibility(prog);
+		inferFinalClasses(prog);
 		collectStructFieldOrders(prog);
 		var outFiles = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (file in prog.files) {
