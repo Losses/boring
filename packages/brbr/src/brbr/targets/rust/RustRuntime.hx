@@ -2448,17 +2448,35 @@ fn sorted_table_ord_compare<K: Ord>(a: &K, b: &K) -> i32 {
 }
 
 pub struct SortedMapTable<K, V> {
-    pub keys: Rc<[K]>,
-    pub values: Rc<[V]>,
+    pub keys: Option<Rc<[K]>>,
+    pub values: Option<Rc<[V]>>,
     pub compare: SortedCompare<K>,
+}
+
+impl<K, V> SortedMapTable<K, V> {
+    #[inline]
+    pub fn keys_slice(&self) -> &[K] {
+        match &self.keys {
+            Some(k) => k,
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn values_slice(&self) -> &[V] {
+        match &self.values {
+            Some(v) => v,
+            None => &[],
+        }
+    }
 }
 
 impl<K, V> Clone for SortedMapTable<K, V> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::clone(&self.keys),
-            values: Rc::clone(&self.values),
+            keys: self.keys.as_ref().map(Rc::clone),
+            values: self.values.as_ref().map(Rc::clone),
             compare: self.compare.clone(),
         }
     }
@@ -2466,37 +2484,39 @@ impl<K, V> Clone for SortedMapTable<K, V> {
 
 impl<K: PartialEq, V: PartialEq> PartialEq for SortedMapTable<K, V> {
     fn eq(&self, other: &Self) -> bool {
-        self.keys == other.keys && self.values == other.values
+        self.keys_slice() == other.keys_slice() && self.values_slice() == other.values_slice()
     }
 }
 impl<K: Eq, V: Eq> Eq for SortedMapTable<K, V> {}
 impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for SortedMapTable<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
-        f.debug_map().entries(self.keys.iter().zip(self.values.iter())).finish()
+        f.debug_map().entries(self.keys_slice().iter().zip(self.values_slice().iter())).finish()
     }
 }
 impl<K: std::fmt::Display, V: std::fmt::Display> std::fmt::Display for SortedMapTable<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        let keys = self.keys_slice();
+        let values = self.values_slice();
         f.write_str("{")?;
-        for i in 0..self.keys.len() {
+        for i in 0..keys.len() {
             if i > 0 { f.write_str(", ")?; }
-            write!(f, "{}={}", self.keys[i], self.values[i])?;
+            write!(f, "{}={}", keys[i], values[i])?;
         }
         f.write_str("}")
     }
 }
 impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTable<K, V> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.keys.hash(state);
-        self.values.hash(state);
+        self.keys_slice().hash(state);
+        self.values_slice().hash(state);
     }
 }
 
 impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
     pub fn builder() -> SortedMapTableBuilder<K, V> {
         SortedMapTableBuilder {
-            keys: Rc::new(RefCell::new(Vec::new())),
-            values: Rc::new(RefCell::new(Vec::new())),
+            keys: RefCell::new(Vec::new()),
+            values: RefCell::new(Vec::new()),
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2505,8 +2525,8 @@ impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
 impl<K: Clone + Ord + \'static, V: Clone> Default for SortedMapTable<K, V> {
     fn default() -> Self {
         Self {
-            keys: Rc::from([]),
-            values: Rc::from([]),
+            keys: None,
+            values: None,
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2514,9 +2534,16 @@ impl<K: Clone + Ord + \'static, V: Clone> Default for SortedMapTable<K, V> {
 
 impl<K: Clone, V: Clone> SortedMapTable<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        if keys.is_empty() {
+            return Self {
+                keys: None,
+                values: None,
+                compare: SortedCompare::Dyn(compare),
+            };
+        }
         Self {
-            keys: Rc::from(keys),
-            values: Rc::from(values),
+            keys: Some(Rc::from(keys)),
+            values: Some(Rc::from(values)),
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -2527,7 +2554,7 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
         if index < 0 {
             return None;
         }
-        Some(self.values[usize::try_from(index).unwrap_or(0)].clone())
+        Some(self.values_slice()[usize::try_from(index).unwrap_or(0)].clone())
     }
 
     #[inline]
@@ -2537,28 +2564,32 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
 
     #[inline]
     pub fn size(&self) -> i32 {
-        i32::from_ne_bytes(u32::try_from(self.keys.len() & 4294967295).unwrap_or(0).to_ne_bytes())
+        i32::from_ne_bytes(u32::try_from(self.keys_slice().len() & 4294967295).unwrap_or(0).to_ne_bytes())
     }
 
     #[inline]
     pub fn key_at(&self, index: i32) -> K {
-        self.keys[usize::try_from(index).unwrap_or(0)].clone()
+        self.keys_slice()[usize::try_from(index).unwrap_or(0)].clone()
     }
 
     #[inline]
     pub fn value_at(&self, index: i32) -> V {
-        self.values[usize::try_from(index).unwrap_or(0)].clone()
+        self.values_slice()[usize::try_from(index).unwrap_or(0)].clone()
     }
 
     #[inline]
     fn locate(&self, key: &K) -> i32 {
+        let keys = self.keys_slice();
         let mut low = 0usize;
-        let mut high = self.keys.len();
+        let mut high = keys.len();
+        if high == 0 {
+            return -1;
+        }
         match &self.compare {
             SortedCompare::Fn(f) => {
                 while low < high {
                     let mid = low + ((high - low) >> 1);
-                    let order = f(&self.keys[mid], key);
+                    let order = f(&keys[mid], key);
                     if order < 0 {
                         low = mid + 1;
                     } else if order > 0 {
@@ -2572,7 +2603,7 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
                 let mut cmp = c.borrow_mut();
                 while low < high {
                     let mid = low + ((high - low) >> 1);
-                    let order = cmp(&self.keys[mid], key);
+                    let order = cmp(&keys[mid], key);
                     if order < 0 {
                         low = mid + 1;
                     } else if order > 0 {
@@ -2589,13 +2620,15 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
 
 impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V> {
     pub fn to_string(&self) -> UString {
+        let keys = self.keys_slice();
+        let values = self.values_slice();
         let mut out = UString::from("{");
         let mut i = 0usize;
-        while i < self.keys.len() {
+        while i < keys.len() {
             if i > 0 {
                 out += ", ";
             }
-            out += format!("{:?}={:?}", &self.keys[i], &self.values[i]).as_str();
+            out += format!("{:?}={:?}", &keys[i], &values[i]).as_str();
             i += 1;
         }
         out += "}";
@@ -2605,24 +2638,26 @@ impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V
 
 impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
     pub fn content_equals(&self, other: SortedMapTable<K, V>) -> bool {
-        if self.keys.len() != other.keys.len() {
+        let lk = self.keys_slice();
+        let rk = other.keys_slice();
+        if lk.len() != rk.len() {
             return false;
         }
-        self.keys == other.keys && self.values == other.values
+        lk == rk && self.values_slice() == other.values_slice()
     }
 }
 
 pub struct SortedMapTableBuilder<K, V> {
-    pub keys: Rc<RefCell<Vec<K>>>,
-    pub values: Rc<RefCell<Vec<V>>>,
+    pub keys: RefCell<Vec<K>>,
+    pub values: RefCell<Vec<V>>,
     pub compare: SortedCompare<K>,
 }
 
 impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
-            values: Rc::new(RefCell::new(self.values.borrow().clone())),
+            keys: RefCell::new(self.keys.borrow().clone()),
+            values: RefCell::new(self.values.borrow().clone()),
             compare: self.compare.clone(),
         }
     }
@@ -2631,8 +2666,8 @@ impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
 impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys: Rc::new(RefCell::new(keys)),
-            values: Rc::new(RefCell::new(values)),
+            keys: RefCell::new(keys),
+            values: RefCell::new(values),
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -2674,8 +2709,8 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         let total = keys.len();
         if total == 0 {
             return SortedMapTable {
-                keys: Rc::from([]),
-                values: Rc::from([]),
+                keys: None,
+                values: None,
                 compare: self.compare.clone(),
             };
         }
@@ -2706,8 +2741,8 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         };
         if strictly_sorted {
             return SortedMapTable {
-                keys: Rc::from(keys.as_slice()),
-                values: Rc::from(values.as_slice()),
+                keys: Some(Rc::from(keys.as_slice())),
+                values: Some(Rc::from(values.as_slice())),
                 compare: self.compare.clone(),
             };
         }
@@ -2772,23 +2807,33 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
             }
         }
         SortedMapTable {
-            keys: Rc::from(out_keys),
-            values: Rc::from(out_values),
+            keys: Some(Rc::from(out_keys)),
+            values: Some(Rc::from(out_values)),
             compare: self.compare.clone(),
         }
     }
 }
 
 pub struct SortedSetTable<K> {
-    pub keys: Rc<[K]>,
+    pub keys: Option<Rc<[K]>>,
     pub compare: SortedCompare<K>,
+}
+
+impl<K> SortedSetTable<K> {
+    #[inline]
+    pub fn keys_slice(&self) -> &[K] {
+        match &self.keys {
+            Some(k) => k,
+            None => &[],
+        }
+    }
 }
 
 impl<K> Clone for SortedSetTable<K> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::clone(&self.keys),
+            keys: self.keys.as_ref().map(Rc::clone),
             compare: self.compare.clone(),
         }
     }
@@ -2796,35 +2841,36 @@ impl<K> Clone for SortedSetTable<K> {
 
 impl<K: PartialEq> PartialEq for SortedSetTable<K> {
     fn eq(&self, other: &Self) -> bool {
-        self.keys == other.keys
+        self.keys_slice() == other.keys_slice()
     }
 }
 impl<K: Eq> Eq for SortedSetTable<K> {}
 impl<K: std::fmt::Debug> std::fmt::Debug for SortedSetTable<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.keys.iter()).finish()
+        f.debug_list().entries(self.keys_slice().iter()).finish()
     }
 }
 impl<K: std::fmt::Display> std::fmt::Display for SortedSetTable<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {
+        let keys = self.keys_slice();
         f.write_str("[")?;
-        for i in 0..self.keys.len() {
+        for i in 0..keys.len() {
             if i > 0 { f.write_str(", ")?; }
-            write!(f, "{}", self.keys[i])?;
+            write!(f, "{}", keys[i])?;
         }
         f.write_str("]")
     }
 }
 impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.keys.hash(state);
+        self.keys_slice().hash(state);
     }
 }
 
 impl<K: Clone + Ord + \'static> SortedSetTable<K> {
     pub fn builder() -> SortedSetTableBuilder<K> {
         SortedSetTableBuilder {
-            keys: Rc::new(RefCell::new(Vec::new())),
+            keys: RefCell::new(Vec::new()),
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2833,7 +2879,7 @@ impl<K: Clone + Ord + \'static> SortedSetTable<K> {
 impl<K: Clone + Ord + \'static> Default for SortedSetTable<K> {
     fn default() -> Self {
         Self {
-            keys: Rc::from([]),
+            keys: None,
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2841,8 +2887,9 @@ impl<K: Clone + Ord + \'static> Default for SortedSetTable<K> {
 
 impl<K: Clone> SortedSetTable<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
+        let keys = if keys.is_empty() { None } else { Some(Rc::from(keys)) };
         Self {
-            keys: Rc::from(keys),
+            keys,
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -2854,23 +2901,24 @@ impl<K: Clone> SortedSetTable<K> {
 
     #[inline]
     pub fn size(&self) -> i32 {
-        i32::from_ne_bytes(u32::try_from(self.keys.len() & 4294967295).unwrap_or(0).to_ne_bytes())
+        i32::from_ne_bytes(u32::try_from(self.keys_slice().len() & 4294967295).unwrap_or(0).to_ne_bytes())
     }
 
     #[inline]
     pub fn at(&self, index: i32) -> K {
-        self.keys[usize::try_from(index).unwrap_or(0)].clone()
+        self.keys_slice()[usize::try_from(index).unwrap_or(0)].clone()
     }
 
     #[inline]
     fn locate(&self, key: &K) -> i32 {
+        let keys = self.keys_slice();
         let mut low = 0usize;
-        let mut high = self.keys.len();
+        let mut high = keys.len();
         match &self.compare {
             SortedCompare::Fn(f) => {
                 while low < high {
                     let mid = low + ((high - low) >> 1);
-                    let order = f(&self.keys[mid], key);
+                    let order = f(&keys[mid], key);
                     if order < 0 {
                         low = mid + 1;
                     } else if order > 0 {
@@ -2884,7 +2932,7 @@ impl<K: Clone> SortedSetTable<K> {
                 let mut cmp = c.borrow_mut();
                 while low < high {
                     let mid = low + ((high - low) >> 1);
-                    let order = cmp(&self.keys[mid], key);
+                    let order = cmp(&keys[mid], key);
                     if order < 0 {
                         low = mid + 1;
                     } else if order > 0 {
@@ -2901,13 +2949,14 @@ impl<K: Clone> SortedSetTable<K> {
 
 impl<K: Clone + std::fmt::Debug> SortedSetTable<K> {
     pub fn to_string(&self) -> UString {
+        let keys = self.keys_slice();
         let mut out = UString::from("[");
         let mut i = 0usize;
-        while i < self.keys.len() {
+        while i < keys.len() {
             if i > 0 {
                 out += ", ";
             }
-            out += format!("{:?}", &self.keys[i]).as_str();
+            out += format!("{:?}", &keys[i]).as_str();
             i += 1;
         }
         out += "]";
@@ -2917,19 +2966,19 @@ impl<K: Clone + std::fmt::Debug> SortedSetTable<K> {
 
 impl<K: Clone + PartialEq> SortedSetTable<K> {
     pub fn content_equals(&self, other: SortedSetTable<K>) -> bool {
-        self.keys == other.keys
+        self.keys_slice() == other.keys_slice()
     }
 }
 
 pub struct SortedSetTableBuilder<K> {
-    pub keys: Rc<RefCell<Vec<K>>>,
+    pub keys: RefCell<Vec<K>>,
     pub compare: SortedCompare<K>,
 }
 
 impl<K: Clone> Clone for SortedSetTableBuilder<K> {
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
+            keys: RefCell::new(self.keys.borrow().clone()),
             compare: self.compare.clone(),
         }
     }
@@ -2938,7 +2987,7 @@ impl<K: Clone> Clone for SortedSetTableBuilder<K> {
 impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys: Rc::new(RefCell::new(keys)),
+            keys: RefCell::new(keys),
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -2952,7 +3001,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         let total = keys.len();
         if total == 0 {
             return SortedSetTable {
-                keys: Rc::from([]),
+                keys: None,
                 compare: self.compare.clone(),
             };
         }
@@ -2983,7 +3032,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         };
         if strictly_sorted {
             return SortedSetTable {
-                keys: Rc::from(keys.as_slice()),
+                keys: Some(Rc::from(keys.as_slice())),
                 compare: self.compare.clone(),
             };
         }
@@ -3045,7 +3094,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
             }
         }
         SortedSetTable {
-            keys: Rc::from(out_keys),
+            keys: Some(Rc::from(out_keys)),
             compare: self.compare.clone(),
         }
     }
@@ -3102,8 +3151,14 @@ mod sorted_table_sharing_tests {
         let t2 = t1.clone();
         let t_branch = b_branch.build();
 
-        assert!(Rc::ptr_eq(&t1.keys, &t2.keys));
-        assert!(Rc::ptr_eq(&t1.values, &t2.values));
+        assert!(match (&t1.keys, &t2.keys) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        });
+        assert!(match (&t1.values, &t2.values) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        });
         assert!(match (&t1.compare, &t2.compare) {
             (SortedCompare::Dyn(a), SortedCompare::Dyn(b)) => Rc::ptr_eq(a, b),
             (SortedCompare::Fn(a), SortedCompare::Fn(b)) => std::ptr::fn_addr_eq(*a, *b),
@@ -3171,7 +3226,10 @@ mod sorted_table_sharing_tests {
         let s2 = s1.clone();
         let s_branch = b_branch.build();
 
-        assert!(Rc::ptr_eq(&s1.keys, &s2.keys));
+        assert!(match (&s1.keys, &s2.keys) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        });
         assert!(match (&s1.compare, &s2.compare) {
             (SortedCompare::Dyn(a), SortedCompare::Dyn(b)) => Rc::ptr_eq(a, b),
             (SortedCompare::Fn(a), SortedCompare::Fn(b)) => std::ptr::fn_addr_eq(*a, *b),
