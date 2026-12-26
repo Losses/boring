@@ -77,6 +77,7 @@ class TsAstPipeline {
 		"FPHelper",
 		"Int64",
 		"boringParseInt",
+		"boringParseFloat",
 		"boringToString",
 		"formatFloatRuntime",
 		"readUnit",

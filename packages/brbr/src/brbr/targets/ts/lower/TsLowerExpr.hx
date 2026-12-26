@@ -1777,7 +1777,7 @@ class TsLowerExpr {
 						CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
 					}
 				case "parseFloat":
-					CoreAst.mkExpr(ECall(TCTFreeFunc("parseFloat", null), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
 				case "isOfType":
 					if (args.length == 2) {
 						CoreAst.mkExpr(EExt(TEInstanceOf(args[0], args[1])), outTy, span);

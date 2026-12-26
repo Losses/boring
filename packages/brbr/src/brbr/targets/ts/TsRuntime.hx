@@ -59,16 +59,16 @@ export function boringToString(v: unknown): string {
       if (payloadKeys.length === 0) return tag;
       let out = tag + "(";
       for (let i = 0; i < payloadKeys.length; i += 1) {
-        if (i > 0) out += ",";
+        if (i > 0) out += ", ";
         const pk = payloadKeys[i];
-        out += boringToString(pk !== undefined ? obj[pk] : undefined);
+        out += pk !== undefined ? pk + "=" + boringToString(obj[pk]) : "undefined";
       }
       return out + ")";
     }
     if (Array.isArray(v)) {
       let out = "[";
       for (let i = 0; i < v.length; i += 1) {
-        if (i > 0) out += ",";
+        if (i > 0) out += ", ";
         out += boringToString(v[i]);
       }
       return out + "]";
@@ -394,25 +394,53 @@ export const UString = {
     }
     return out;
   },
-  at(s: string, index: number): BoringResult<number, { readonly tag: "InvalidCodePoint"; readonly code: number } | { readonly tag: "UnpairedSurrogate"; readonly unit: number }> {
-    const unit = s.charCodeAt(index);
-    if (Number.isNaN(unit)) {
-      return { ok: false, error: { tag: "InvalidCodePoint", code: -1 } };
+  count(s: string): number {
+    let n = 0;
+    let cursor = 0;
+    const stop = s.length;
+    while (cursor < stop) {
+      const cp = s.codePointAt(cursor) ?? 0;
+      n += 1;
+      cursor += cp > 0xffff ? 2 : 1;
     }
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = s.charCodeAt(index + 1);
-      if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) {
-        return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
-      }
-      return { ok: true, value: ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000 };
+    return n;
+  },
+  at(s: string, index: number): number | null {
+    if (index < 0) return null;
+    let cursor = 0;
+    let cpIdx = 0;
+    const stop = s.length;
+    while (cursor < stop) {
+      const cp = s.codePointAt(cursor) ?? 0;
+      if (cpIdx === index) return cp;
+      cursor += cp > 0xffff ? 2 : 1;
+      cpIdx += 1;
     }
-    if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
-    }
-    return { ok: true, value: unit };
+    return null;
   },
   slice(s: string, start: number, end?: number): string {
-    return end === undefined ? s.slice(start) : s.slice(start, end);
+    const s0 = start < 0 ? 0 : start;
+    const e0 = end === undefined ? Number.MAX_SAFE_INTEGER : end;
+    if (e0 <= s0) return "";
+    let cursor = 0;
+    let cpIdx = 0;
+    let utf16Start = s.length;
+    let utf16End = s.length;
+    let started = false;
+    while (cursor < s.length) {
+      if (!started && cpIdx === s0) {
+        utf16Start = cursor;
+        started = true;
+      }
+      if (cpIdx === e0) {
+        utf16End = cursor;
+        break;
+      }
+      const cp = s.codePointAt(cursor) ?? 0;
+      cursor += cp > 0xffff ? 2 : 1;
+      cpIdx += 1;
+    }
+    return started ? s.slice(utf16Start, utf16End) : "";
   },
   toCodePoints(s: string): number[] {
     const out: number[] = [];
@@ -974,11 +1002,56 @@ export class SortedMap<K, V> extends SortedMapTable<K, V> {
   }
 }
 
+function boringTrimAscii(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end) {
+    const c = s.charCodeAt(start);
+    if (c === 32 || c === 9 || c === 10 || c === 11 || c === 12 || c === 13) start += 1;
+    else break;
+  }
+  while (end > start) {
+    const c = s.charCodeAt(end - 1);
+    if (c === 32 || c === 9 || c === 10 || c === 11 || c === 12 || c === 13) end -= 1;
+    else break;
+  }
+  return s.slice(start, end);
+}
+
 export function boringParseInt(s: string, base?: number): number | null {
-  const trimmed = s.trim();
-  const effectiveBase = base !== undefined ? base : (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.startsWith("-0x") || trimmed.startsWith("-0X") || trimmed.startsWith("+0x") || trimmed.startsWith("+0X") ? 16 : 10);
-  const v = Number.parseInt(trimmed, effectiveBase);
-  return Number.isNaN(v) ? null : v;
+  const trimmed = boringTrimAscii(s);
+  if (trimmed.length === 0) return null;
+  let idx = 0;
+  let sign = 1;
+  const first = trimmed.charCodeAt(0);
+  if (first === 45) { sign = -1; idx = 1; }
+  else if (first === 43) { idx = 1; }
+  if (idx >= trimmed.length) return null;
+  const isHexPrefix = idx + 1 < trimmed.length && trimmed.charCodeAt(idx) === 48 && (trimmed.charCodeAt(idx + 1) === 120 || trimmed.charCodeAt(idx + 1) === 88);
+  const effectiveBase = base !== undefined ? base : (isHexPrefix ? 16 : 10);
+  if (isHexPrefix && effectiveBase === 16) idx += 2;
+  if (idx >= trimmed.length) return null;
+  let acc = 0;
+  for (let i = idx; i < trimmed.length; i += 1) {
+    const c = trimmed.charCodeAt(i);
+    let digit = -1;
+    if (c >= 48 && c <= 57) digit = c - 48;
+    else if (c >= 65 && c <= 70) digit = c - 55;
+    else if (c >= 97 && c <= 102) digit = c - 87;
+    if (digit < 0 || digit >= effectiveBase) return null;
+    acc = acc * effectiveBase + digit;
+  }
+  const signed = sign < 0 ? -acc : acc;
+  if (!Number.isSafeInteger(signed) || signed < -2147483648 || signed > 2147483647) return null;
+  return signed | 0;
+}
+
+export function boringParseFloat(s: string): number {
+  const trimmed = boringTrimAscii(s);
+  if (trimmed.length === 0) return Number.NaN;
+  if (!/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(trimmed)) return Number.NaN;
+  const v = Number(trimmed);
+  return Number.isFinite(v) ? v : Number.NaN;
 }
 
 export function compareStrings(a: string, b: string): number {
