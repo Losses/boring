@@ -2886,5 +2886,56 @@ class RustBackendTests {
 		)), r38I32Ty, null);
 		var r39BorrowEmptyMatchStr = RustPrinterExpr.printExpr(r39BorrowEmptyMatch);
 		assert(contains(r39BorrowEmptyMatchStr, "match &opt") && contains(r39BorrowEmptyMatchStr, "Helper::score(r)") && !contains(r39BorrowEmptyMatchStr, ".clone()"), "REMatchArm borrows empty-enumName Option when Some binding only used by ref: " + r39BorrowEmptyMatchStr);
+
+		// R40: REClone over non-lvalue field access does not double-clone (.clone().clone())
+		var r40CallExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("Helper", "make"), []), TTyNamed("demo", "Boxed", []), null);
+		var r40FieldExpr = CoreAst.mkExpr(EField(r40CallExpr, "lines"), r38VecTy, null);
+		var r40DoubleCloneStr = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(REClone(r40FieldExpr)), r38VecTy, null));
+		assert(contains(r40DoubleCloneStr, "Helper::make().lines.clone()") && !contains(r40DoubleCloneStr, ".clone().clone()"), "REClone over non-lvalue EField does not emit .clone().clone(): " + r40DoubleCloneStr);
+
+		// R40: SReturn inside a loop moves outer owned non-ref local without cloning
+		var r40LoopRet = SWhile(
+			CoreAst.mkExpr(ELit(TLBool(true)), r37BoolTy, null),
+			[SIf(
+				CoreAst.mkExpr(EBinary(TBGt, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("lines"), r38VecTy, null), "len"), []), r38I32Ty, null), r38One), r37BoolTy, null),
+				[SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Ok", null), [CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("lines"), r38VecTy, null))), r38VecTy, null)]), TTyNamed("", "Result", [r38VecTy, r38StrTy]), null), null)],
+				null,
+				null
+			)],
+			null
+		);
+		var r40LoopOut = brbr.targets.rust.passes.RustCloneElidePass.runStmts([
+			SLocal("lines", r38VecTy, TMVar, r38EmptyVec, null),
+			r40LoopRet
+		]);
+		var r40LoopStr = RustPrinterStmt.printBlockToString(r40LoopOut);
+		assert(contains(r40LoopStr, "return Ok(lines)") && !contains(r40LoopStr, "lines.clone()"), "SReturn inside SWhile moves outer owned local: " + r40LoopStr);
+
+		var r40AutoFile = brbr.targets.rust.passes.RustAutoClonePass.runFile({
+			moduleName: "r40_test",
+			outputPath: "r40_test.rs",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DFunc({
+				name: "f",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [],
+				retType: TTyNamed("", "Result", [r38VecTy, r38StrTy]),
+				body: r40LoopOut,
+				isStatic: false,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			})]
+		});
+		var r40AutoBody = switch (r40AutoFile.decls[0]) {
+			case DFunc(fn): fn.body;
+			case _: [];
+		};
+		var r40AutoLoopStr = RustPrinterStmt.printBlockToString(r40AutoBody);
+		assert(contains(r40AutoLoopStr, "return Ok(lines)") && !contains(r40AutoLoopStr, "lines.clone()"), "RustAutoClonePass does not re-clone local in SReturn inside SWhile: " + r40AutoLoopStr);
 	}
 }

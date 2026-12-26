@@ -232,24 +232,31 @@ class RustCloneElidePass {
 	static function transformStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		liveAfter:Array<String>,
-		ownedInScope:Array<String>
+		ownedInScope:Array<String>,
+		?returnOwnedScope:Array<String>
 	):StmtsResult {
 		var n = stmts.length;
 		if (n == 0) {
 			return {stmts: [], live: setCopy(liveAfter)};
 		}
+		var effectiveRetOwned = returnOwnedScope != null ? returnOwnedScope : ownedInScope;
 		// Compute owned local sets forward so each statement sees only locals
 		// declared strictly before it in the current scope.
 		var ownedBefore = new Array<Array<String>>();
+		var retOwnedBefore = new Array<Array<String>>();
 		var curOwned = setCopy(ownedInScope);
+		var curRetOwned = setCopy(effectiveRetOwned);
 		for (i in 0...n) {
 			ownedBefore.push(setCopy(curOwned));
+			retOwnedBefore.push(setCopy(curRetOwned));
 			switch (stmts[i]) {
 				case SLocal(name, ty, _, init, _):
 					if (isOwnedLocal(ty, init)) {
 						curOwned = setAdd(curOwned, name);
+						curRetOwned = setAdd(curRetOwned, name);
 					} else {
 						curOwned = setRemove(curOwned, name);
+						curRetOwned = setRemove(curRetOwned, name);
 					}
 				case _:
 			}
@@ -263,16 +270,16 @@ class RustCloneElidePass {
 			var hoisted = tryHoistOptionCheck(stmts[idx], reversed, prevLiveAfter, ownedBefore[idx]);
 			if (hoisted != null) {
 				reversed[reversed.length - 1] = hoisted.updatedIf;
-				var matchRes = transformStmt(hoisted.matchStmt, hoisted.liveBeforeIf, ownedBefore[idx]);
+				var matchRes = transformStmt(hoisted.matchStmt, hoisted.liveBeforeIf, ownedBefore[idx], retOwnedBefore[idx]);
 				reversed.push(matchRes.stmt);
-				var checkRes = transformStmt(hoisted.checkStmt, matchRes.live, ownedBefore[idx]);
+				var checkRes = transformStmt(hoisted.checkStmt, matchRes.live, ownedBefore[idx], retOwnedBefore[idx]);
 				reversed.push(checkRes.stmt);
 				prevLiveAfter = curLiveAfter;
 				live = checkRes.live;
 				idx--;
 				continue;
 			}
-			var res = transformStmt(stmts[idx], live, ownedBefore[idx]);
+			var res = transformStmt(stmts[idx], live, ownedBefore[idx], retOwnedBefore[idx]);
 			reversed.push(res.stmt);
 			prevLiveAfter = curLiveAfter;
 			live = res.live;
@@ -363,8 +370,10 @@ class RustCloneElidePass {
 	static function transformStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		liveAfter:Array<String>,
-		ownedScope:Array<String>
+		ownedScope:Array<String>,
+		?returnOwnedScope:Array<String>
 	):StmtResult {
+		var effectiveRetOwned = returnOwnedScope != null ? returnOwnedScope : ownedScope;
 		return switch (stmt) {
 			case SLocal(name, ty, mutability, init, span):
 				var liveWithoutLocal = setRemove(liveAfter, name);
@@ -390,11 +399,11 @@ class RustCloneElidePass {
 				var res = transformExpr(expr, liveAfter, ownedScope);
 				{stmt: SExpr(res.expr, span), live: res.live};
 			case SIf(cond, thenBranch, elseBranch, span):
-				var thenRes = transformStmts(thenBranch, liveAfter, ownedScope);
+				var thenRes = transformStmts(thenBranch, liveAfter, ownedScope, effectiveRetOwned);
 				var newElse:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 				var liveElse = setCopy(liveAfter);
 				if (elseBranch != null) {
-					var elseRes = transformStmts(elseBranch, liveAfter, ownedScope);
+					var elseRes = transformStmts(elseBranch, liveAfter, ownedScope, effectiveRetOwned);
 					newElse = elseRes.stmts;
 					liveElse = elseRes.live;
 				}
@@ -405,7 +414,7 @@ class RustCloneElidePass {
 				var loopReads = collectExprReads(cond);
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
-				var bodyRes = transformStmts(body, liveInside, []);
+				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
 				var condRes = transformExpr(cond, setUnion(liveInside, bodyRes.live), []);
 				{stmt: SWhile(condRes.expr, bodyRes.stmts, span), live: setUnion(liveInside, condRes.live)};
 			case SDoWhile(body, cond, span):
@@ -413,18 +422,18 @@ class RustCloneElidePass {
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
 				var condRes = transformExpr(cond, liveInside, []);
-				var bodyRes = transformStmts(body, setUnion(liveInside, condRes.live), []);
+				var bodyRes = transformStmts(body, setUnion(liveInside, condRes.live), [], effectiveRetOwned);
 				{stmt: SDoWhile(bodyRes.stmts, condRes.expr, span), live: setUnion(liveInside, bodyRes.live)};
 			case SForIter(itemName, iter, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var bodyRes = transformStmts(body, liveInside, []);
+				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
 				var iterRes = transformExpr(iter, setUnion(liveInside, bodyRes.live), ownedScope);
 				{stmt: SForIter(itemName, iterRes.expr, bodyRes.stmts, span), live: iterRes.live};
 			case SForRange(itemName, start, end, inclusive, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var bodyRes = transformStmts(body, liveInside, []);
+				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
 				var endRes = transformExpr(end, setUnion(liveInside, bodyRes.live), ownedScope);
 				var startRes = transformExpr(start, endRes.live, ownedScope);
 				{stmt: SForRange(itemName, startRes.expr, endRes.expr, inclusive, bodyRes.stmts, span), live: startRes.live};
@@ -433,7 +442,8 @@ class RustCloneElidePass {
 				var newArms = new Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>();
 				for (arm in arms) {
 					var armOwned = addPatternBindings(ownedScope, arm.pattern);
-					var bodyRes = transformStmts(arm.body, liveAfter, armOwned);
+					var armRetOwned = addPatternBindings(effectiveRetOwned, arm.pattern);
+					var bodyRes = transformStmts(arm.body, liveAfter, armOwned, armRetOwned);
 					var curLive = bodyRes.live;
 					var newGuard = arm.guard;
 					if (newGuard != null) {
@@ -447,7 +457,7 @@ class RustCloneElidePass {
 				}
 				var newDefault:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 				if (defaultArm != null) {
-					var defRes = transformStmts(defaultArm, liveAfter, ownedScope);
+					var defRes = transformStmts(defaultArm, liveAfter, ownedScope, effectiveRetOwned);
 					newDefault = defRes.stmts;
 					branchLive = setUnion(branchLive, defRes.live);
 				} else {
@@ -459,12 +469,12 @@ class RustCloneElidePass {
 				var finLive = setCopy(liveAfter);
 				var newFinally:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 				if (finallyBody != null) {
-					var fRes = transformStmts(finallyBody, liveAfter, ownedScope);
+					var fRes = transformStmts(finallyBody, liveAfter, ownedScope, effectiveRetOwned);
 					newFinally = fRes.stmts;
 					finLive = fRes.live;
 				}
-				var catchRes = transformStmts(catchBody, finLive, ownedScope);
-				var tryRes = transformStmts(tryBody, setUnion(finLive, catchRes.live), ownedScope);
+				var catchRes = transformStmts(catchBody, finLive, ownedScope, effectiveRetOwned);
+				var tryRes = transformStmts(tryBody, setUnion(finLive, catchRes.live), ownedScope, effectiveRetOwned);
 				{
 					stmt: STryCatch(tryRes.stmts, errName, catchType, catchRes.stmts, newFinally, span),
 					live: tryRes.live
@@ -473,36 +483,39 @@ class RustCloneElidePass {
 				if (value == null) {
 					{stmt: stmt, live: []};
 				} else {
-					var res = transformExpr(value, [], ownedScope);
+					var res = transformExpr(value, [], effectiveRetOwned);
 					{stmt: SReturn(res.expr, span), live: res.live};
 				}
 			case SThrow(value, span):
-				var res = transformExpr(value, [], ownedScope);
+				var res = transformExpr(value, [], effectiveRetOwned);
 				{stmt: SThrow(res.expr, span), live: res.live};
 			case SBreak(_) | SContinue(_) | SComment(_):
 				{stmt: stmt, live: setCopy(liveAfter)};
 			case SBlock(stmts, span):
-				var res = transformStmts(stmts, liveAfter, ownedScope);
+				var res = transformStmts(stmts, liveAfter, ownedScope, effectiveRetOwned);
 				{stmt: SBlock(res.stmts, span), live: res.live};
 			case SExt(ext):
-				transformStmtExt(ext, liveAfter, ownedScope);
+				transformStmtExt(ext, liveAfter, ownedScope, effectiveRetOwned);
 		};
 	}
 
 	static function transformStmtExt(
 		ext:RustStmtExt,
 		liveAfter:Array<String>,
-		ownedScope:Array<String>
+		ownedScope:Array<String>,
+		?returnOwnedScope:Array<String>
 	):StmtResult {
+		var effectiveRetOwned = returnOwnedScope != null ? returnOwnedScope : ownedScope;
 		return switch (ext) {
 			case RSLetElse(pattern, init, elseBody):
 				var liveWithoutBinds = removePatternBindings(liveAfter, pattern);
-				var elseRes = transformStmts(elseBody, [], ownedScope);
+				var elseRes = transformStmts(elseBody, [], ownedScope, effectiveRetOwned);
 				var initRes = transformExpr(init, setUnion(liveWithoutBinds, elseRes.live), ownedScope);
 				{stmt: SExt(RSLetElse(pattern, initRes.expr, elseRes.stmts)), live: initRes.live};
 			case RSMatchArmBlock(pattern, guard, body):
 				var armOwned = addPatternBindings(ownedScope, pattern);
-				var bodyRes = transformStmts(body, liveAfter, armOwned);
+				var armRetOwned = addPatternBindings(effectiveRetOwned, pattern);
+				var bodyRes = transformStmts(body, liveAfter, armOwned, armRetOwned);
 				var curLive = bodyRes.live;
 				var newGuard = guard;
 				if (newGuard != null) {
@@ -519,7 +532,7 @@ class RustCloneElidePass {
 			case RSLoop(body):
 				var loopReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, loopReads);
-				var bodyRes = transformStmts(body, liveInside, []);
+				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
 				{stmt: SExt(RSLoop(bodyRes.stmts)), live: setUnion(liveInside, bodyRes.live)};
 			case RSExprTail(expr):
 				var res = transformExpr(expr, liveAfter, ownedScope);

@@ -1087,9 +1087,14 @@ class RustPrinterExpr {
 					case EIdent(id): borrowedImmutParams.exists(id);
 					case _: false;
 				};
-				var cloneStr = isBorrowedIdent
-					? "(*" + printExpr(cloneTarget, PSReceiver, POPostfix, null) + ").clone()"
-					: printExpr(cloneTarget, PSReceiver, POPostfix, null) + ".clone()";
+				var innerStr = printExpr(cloneTarget, PSReceiver, POPostfix, null);
+				var cloneStr = if (isBorrowedIdent) {
+					"(*" + innerStr + ").clone()";
+				} else if (StringTools.endsWith(innerStr, ".clone()")) {
+					innerStr;
+				} else {
+					innerStr + ".clone()";
+				};
 				inLValue = prevLV;
 				cloneStr;
 			case REMoveClosure(params, retType, body):

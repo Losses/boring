@@ -10,6 +10,7 @@ import brbr.targets.rust.ast.RustExt;
  */
 class RustAutoClonePass {
 	static var curLoopLocal:Map<String, Bool> = new Map();
+	static var closureDepth:Int = 0;
 	static var fnDeclCounts:Map<String, Int> = new Map();
 	static var fnParamNames:Map<String, Bool> = new Map();
 
@@ -671,9 +672,19 @@ class RustAutoClonePass {
 			case SExpr(e, sp):
 				SExpr(rewriteExpr(e, nonCopy, live, false, inLoop), sp);
 			case SReturn(v, sp):
-				SReturn(v == null ? null : rewriteExpr(v, nonCopy, live, true, inLoop), sp);
+				var canMoveOnReturn = (closureDepth == 0);
+				if (canMoveOnReturn) {
+					var retKeys = [for (k in live.keys()) k];
+					for (k in retKeys) live.remove(k);
+				}
+				SReturn(v == null ? null : rewriteExpr(v, nonCopy, live, true, canMoveOnReturn ? false : inLoop), sp);
 			case SThrow(v, sp):
-				SThrow(rewriteExpr(v, nonCopy, live, true, inLoop), sp);
+				var canMoveOnThrow = (closureDepth == 0);
+				if (canMoveOnThrow) {
+					var thrKeys = [for (k in live.keys()) k];
+					for (k in thrKeys) live.remove(k);
+				}
+				SThrow(rewriteExpr(v, nonCopy, live, true, canMoveOnThrow ? false : inLoop), sp);
 			case SIf(c, tb, eb, sp):
 				var lThen = cloneMap(live);
 				var lElse = cloneMap(live);
@@ -1005,7 +1016,9 @@ class RustAutoClonePass {
 						var innerLive = new Map<String, Bool>();
 						var prevClLoop = curLoopLocal;
 						curLoopLocal = new Map<String, Bool>();
+						closureDepth++;
 						var rBody = rewriteStmts(body, innerNonCopy, innerLive, true);
+						closureDepth--;
 						curLoopLocal = prevClLoop;
 						var captured = new Map<String, Bool>();
 						for (st in rBody) markStmtReads(st, captured);
@@ -1042,7 +1055,9 @@ class RustAutoClonePass {
 						var innerLive = new Map<String, Bool>();
 						var prevClLoop = curLoopLocal;
 						curLoopLocal = new Map<String, Bool>();
+						closureDepth++;
 						var rBody = rewriteStmts(body, innerNonCopy, innerLive, true);
+						closureDepth--;
 						curLoopLocal = prevClLoop;
 						var captured = new Map<String, Bool>();
 						for (st in rBody) markStmtReads(st, captured);
