@@ -551,6 +551,17 @@ class TsPrinterTests {
 		assertEq(c, nestedRetOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R77 nested SReturn EBlockExpr no IIFE");
 		assertContains(c, nestedRetOut, "return okVal;", "R77 nested SReturn inner return");
 
+		// R91A: TDZ-shadowing SLocal in EBlockExpr (e.g. hexByte inlined into hexU32(v))
+		var tdzBlockExpr = mkExpr(EBlockExpr(
+			[
+				SLocal("b", numTy, TMConst, mkExpr(EIdent("v")), sp),
+				SLocal("v", numTy, TMConst, mkExpr(EIdent("b")), sp)
+			],
+			mkExpr(EIdent("v"))
+		));
+		var tdzOut = TsPrinterExpr.printExpr(tdzBlockExpr);
+		assertContains(c, tdzOut, "const b: number = v;\n  {\n    const v: number = b;\n    return v;\n  }", "R91A TDZ local wrapped in nested block");
+
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
 	}
 }

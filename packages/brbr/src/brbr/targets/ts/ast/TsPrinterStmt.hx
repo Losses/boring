@@ -346,6 +346,21 @@ class TsPrinterStmt {
 			writer.writeln("}");
 			return;
 		}
+		var tdzIdx = findTdzLocalIndex(stmts);
+		if (tdzIdx >= 0) {
+			var prefix = stmts.slice(0, tdzIdx);
+			var suffix = stmts.slice(tdzIdx);
+			recordDirectLocals(prefix, seen);
+			printStmts(prefix, writer);
+			writer.writeln("{");
+			writer.indent();
+			var innerSeen:Map<String, Bool> = new Map();
+			for (k in seen.keys()) innerSeen.set(k, true);
+			printReturnBlockBody(suffix, tail, writer, innerSeen);
+			writer.dedent();
+			writer.writeln("}");
+			return;
+		}
 		recordDirectLocals(stmts, seen);
 		printStmts(stmts, writer);
 		if (tail != null) {
@@ -356,6 +371,198 @@ class TsPrinterStmt {
 					writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
 			}
 		}
+	}
+
+	static function findTdzLocalIndex(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):Int {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SLocal(name, _, _, init, _):
+					if (init != null && exprUsesIdent(init, name)) {
+						return i;
+					}
+					var j = 0;
+					while (j < i) {
+						if (stmtUsesIdent(stmts[j], name)) {
+							return i;
+						}
+						j = j + 1;
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		return -1;
+	}
+
+	static function stmtsUseIdent(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		target:String
+	):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtUsesIdent(stmts[i], target)) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtUsesIdent(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		target:String
+	):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _):
+				init != null && exprUsesIdent(init, target);
+			case SAssign(lhs, _, rhs, _):
+				exprUsesIdent(lhs, target) || exprUsesIdent(rhs, target);
+			case SExpr(expr, _):
+				exprUsesIdent(expr, target);
+			case SIf(cond, t, e, _):
+				exprUsesIdent(cond, target) || stmtsUseIdent(t, target) || (e != null && stmtsUseIdent(e, target));
+			case SWhile(cond, body, _):
+				exprUsesIdent(cond, target) || stmtsUseIdent(body, target);
+			case SDoWhile(body, cond, _):
+				stmtsUseIdent(body, target) || exprUsesIdent(cond, target);
+			case SForIter(itemName, iter, body, _):
+				exprUsesIdent(iter, target) || (itemName != target && stmtsUseIdent(body, target));
+			case SForRange(itemName, start, end, _, body, _):
+				exprUsesIdent(start, target) || exprUsesIdent(end, target) || (itemName != target && stmtsUseIdent(body, target));
+			case SSwitch(subject, arms, defaultArm, _):
+				exprUsesIdent(subject, target)
+				|| (function() {
+					var i = 0;
+					while (i < arms.length) {
+						var arm = arms[i];
+						if ((arm.guard != null && exprUsesIdent(arm.guard, target)) || stmtsUseIdent(arm.body, target)) return true;
+						i = i + 1;
+					}
+					return defaultArm != null && stmtsUseIdent(defaultArm, target);
+				})();
+			case STryCatch(tryBody, catchVar, _, catchBody, finallyBody, _):
+				stmtsUseIdent(tryBody, target)
+				|| (catchVar != target && stmtsUseIdent(catchBody, target))
+				|| (finallyBody != null && stmtsUseIdent(finallyBody, target));
+			case SReturn(value, _):
+				value != null && exprUsesIdent(value, target);
+			case SThrow(value, _):
+				exprUsesIdent(value, target);
+			case SBlock(body, _):
+				stmtsUseIdent(body, target);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				false;
+			case SExt(ext):
+				switch (ext) {
+					case TSConstDestruct(_, init):
+						exprUsesIdent(init, target);
+					case TSTaggedUnionSwitch(subject, _, cases, defaultBody):
+						exprUsesIdent(subject, target)
+						|| (function() {
+							var i = 0;
+							while (i < cases.length) {
+								if (stmtsUseIdent(cases[i].body, target)) return true;
+								i = i + 1;
+							}
+							return defaultBody != null && stmtsUseIdent(defaultBody, target);
+						})();
+					case TSForOf(itemName, iter, body):
+						exprUsesIdent(iter, target) || (itemName != target && stmtsUseIdent(body, target));
+					case TSStringBufReturnThread(_, callExpr):
+						exprUsesIdent(callExpr, target);
+					case TSLabeledLoop(_, loop):
+						stmtUsesIdent(loop, target);
+					case TSLabeledBreak(_):
+						false;
+				}
+		};
+	}
+
+	static function exprsUseIdent(
+		exprs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		target:String
+	):Bool {
+		var i = 0;
+		while (i < exprs.length) {
+			if (exprUsesIdent(exprs[i], target)) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function exprUsesIdent(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		target:String
+	):Bool {
+		return switch (expr.kind) {
+			case ELit(_):
+				false;
+			case EIdent(name):
+				name == target;
+			case EQualifiedIdent(q, _):
+				q == target;
+			case EField(recv, _):
+				exprUsesIdent(recv, target);
+			case EIndex(recv, idx):
+				exprUsesIdent(recv, target) || exprUsesIdent(idx, target);
+			case ECall(t, args):
+				(switch (t) {
+					case TCTMethod(recv, _): exprUsesIdent(recv, target);
+					case TCTFreeFunc(name, _): name == target;
+					case TCTStaticMethod(typeName, _): typeName == target;
+					case TCTClosure(callee): exprUsesIdent(callee, target);
+					case TCTNew(_, _): false;
+				}) || exprsUseIdent(args, target);
+			case EUnary(_, operand):
+				exprUsesIdent(operand, target);
+			case EBinary(_, left, right):
+				exprUsesIdent(left, target) || exprUsesIdent(right, target);
+			case EArrayLit(elems) | ETupleLit(elems):
+				exprsUseIdent(elems, target);
+			case ERecordLit(_, fields):
+				var i = 0;
+				var found = false;
+				while (i < fields.length) {
+					if (exprUsesIdent(fields[i].value, target)) { found = true; break; }
+					i = i + 1;
+				}
+				found;
+			case ECond(cond, t, e):
+				exprUsesIdent(cond, target) || exprUsesIdent(t, target) || exprUsesIdent(e, target);
+			case ECast(inner, _, _):
+				exprUsesIdent(inner, target);
+			case ELambda(params, _, body):
+				var shadowed = false;
+				var i = 0;
+				while (i < params.length) {
+					if (params[i].name == target) { shadowed = true; break; }
+					i = i + 1;
+				}
+				if (shadowed) false else switch (body) {
+					case TLBExpr(e): exprUsesIdent(e, target);
+					case TLBBlock(ss): stmtsUseIdent(ss, target);
+				};
+			case EBlockExpr(innerStmts, innerTail):
+				stmtsUseIdent(innerStmts, target) || (innerTail != null && exprUsesIdent(innerTail, target));
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner) | TERelNullEq(inner, _) | TEOptionalChain(inner, _) | TEIncDec(inner, _, _):
+						exprUsesIdent(inner, target);
+					case TEInlineObjectLit(fields):
+						var i = 0;
+						var found = false;
+						while (i < fields.length) {
+							if (exprUsesIdent(fields[i].value, target)) { found = true; break; }
+							i = i + 1;
+						}
+						found;
+					case TERuntimeHelperCall(_, args) | TETemplateLit(_, args):
+						exprsUseIdent(args, target);
+					case TENullishCoalesce(l, r) | TEStrictEq(l, r, _) | TEInstanceOf(l, r):
+						exprUsesIdent(l, target) || exprUsesIdent(r, target);
+				}
+		};
 	}
 
 	static function recordDirectLocals(
