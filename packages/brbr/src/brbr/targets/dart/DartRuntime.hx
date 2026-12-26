@@ -221,19 +221,27 @@ String formatFloat(double? v) {
 }
 
 /// Pure-Dart Unicode code-point helpers behind std.UStringRT.
-bool _uStringIsBmp(String s) {
+int uStringCount(String s) {
   final len = s.length;
   for (var i = 0; i < len; i++) {
-    if ((s.codeUnitAt(i) & 0xF800) == 0xD800) return false;
+    if ((s.codeUnitAt(i) & 0xF800) == 0xD800) return s.runes.length;
   }
-  return true;
+  return len;
 }
-
-int uStringCount(String s) => _uStringIsBmp(s) ? s.length : s.runes.length;
 
 int uStringAt(String s, int index) {
   if (index < 0) return -1;
-  if (_uStringIsBmp(s)) return index < s.length ? s.codeUnitAt(index) : -1;
+  final len = s.length;
+  if (index < len) {
+    var hasSurrogate = false;
+    for (var i = 0; i <= index; i++) {
+      if ((s.codeUnitAt(i) & 0xF800) == 0xD800) {
+        hasSurrogate = true;
+        break;
+      }
+    }
+    if (!hasSurrogate) return s.codeUnitAt(index);
+  }
   var i = 0;
   for (final rune in s.runes) {
     if (i == index) return rune;
@@ -243,16 +251,25 @@ int uStringAt(String s, int index) {
 }
 
 String uStringSlice(String s, int from, int? to) {
-  if (_uStringIsBmp(s)) {
-    final len = s.length;
-    final start = from < 0 ? 0 : (from > len ? len : from);
-    final end = to == null ? len : (to < start ? start : (to > len ? len : to));
-    return s.substring(start, end);
+  final len = s.length;
+  final start = from < 0 ? 0 : from;
+  final limit = to == null ? len : (to < len ? to : len);
+  var hasSurrogate = false;
+  for (var i = 0; i < limit; i++) {
+    if ((s.codeUnitAt(i) & 0xF800) == 0xD800) {
+      hasSurrogate = true;
+      break;
+    }
+  }
+  if (!hasSurrogate) {
+    final sStart = start > len ? len : start;
+    final sEnd = to == null ? len : (to < sStart ? sStart : (to > len ? len : to));
+    return s.substring(sStart, sEnd);
   }
   final runes = s.runes.toList(growable: false);
-  final start = from < 0 ? 0 : (from > runes.length ? runes.length : from);
-  final end = to == null ? runes.length : (to < start ? start : (to > runes.length ? runes.length : to));
-  return String.fromCharCodes(runes.sublist(start, end));
+  final rStart = from < 0 ? 0 : (from > runes.length ? runes.length : from);
+  final rEnd = to == null ? runes.length : (to < rStart ? rStart : (to > runes.length ? runes.length : to));
+  return String.fromCharCodes(runes.sublist(rStart, rEnd));
 }
 
 List<int> uStringToCodePoints(String s) => s.runes.toList(growable: true);
