@@ -163,7 +163,7 @@ class PipelineExpandPass {
 
 	static function isFusableOuterOp(name:String):Bool {
 		return switch (name) {
-			case "map" | "filter" | "sumOf" | "sumOfFloat" | "sumOfInt": true;
+			case "map" | "filter" | "sumOf" | "sumOfFloat" | "sumOfInt" | "groupBy": true;
 			case _: false;
 		};
 	}
@@ -181,7 +181,7 @@ class PipelineExpandPass {
 			case ECall(innerCallee, innerArgs) if (innerArgs.length == 1):
 				switch (ExprNorm.stripWrap(innerCallee).kind) {
 					case EField(innerArr, innerOp, false):
-						if (!((innerOp == "filter" && (outerOp == "map" || outerOp == "filter" || outerOp == "sumOf" || outerOp == "sumOfFloat" || outerOp == "sumOfInt"))
+						if (!((innerOp == "filter" && (outerOp == "map" || outerOp == "filter" || outerOp == "groupBy" || outerOp == "sumOf" || outerOp == "sumOfFloat" || outerOp == "sumOfInt"))
 							|| (innerOp == "map" && outerOp == "map"))) {
 							return null;
 						}
@@ -241,6 +241,51 @@ class PipelineExpandPass {
 								mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
 								loop,
 								mkLocal(out, span)
+							], resTy, span);
+						} else if (innerOp == "filter" && outerOp == "groupBy") {
+							var builderTy = sortedMapBuilderType(resTy);
+							var useBuilder = builderTy != null;
+							var outTy = useBuilder ? builderTy : resTy;
+							var out = freshVar("_pipe_groups", outTy, true, span);
+							var item = freshVar("_pipe_item", innerElemTy, false, span);
+							var cond = substituteLocal(innerBody, inParam.id, mkLocal(item, span));
+							var pairBody = extractKeyValuePair(outerBody);
+							var rawKeyExpr = pairBody != null ? pairBody.keyExpr : outerBody;
+							var rawValExpr = pairBody != null ? pairBody.valExpr : null;
+							var valTy = rawValExpr != null ? rawValExpr.ty : innerElemTy;
+							var key = freshVar("_pipe_key", rawKeyExpr.ty, false, span);
+							var bucketTy = TClass("Array", [valTy]);
+							var bucket = freshVar("_pipe_bucket", TNull(bucketTy), false, span);
+							var nextBucket = freshVar("_pipe_next", bucketTy, true, span);
+							var keyInit = substituteLocal(rawKeyExpr, outParam.id, mkLocal(item, span));
+							var pushVal = rawValExpr != null ? substituteLocal(rawValExpr, outParam.id, mkLocal(item, span)) : mkLocal(item, span);
+							var isPresent = mkExpr(EBinOp(BONotEq, mkLocal(bucket, span), mkExpr(EConst(ICNull), TNull(bucketTy), span)), TBool, span);
+							var unwrapBucket = mkExpr(
+								EIf(isPresent, mkExpr(ELocal(bucket), bucketTy, span), mkExpr(EArrayDecl([]), bucketTy, span)),
+								bucketTy,
+								span
+							);
+							var pushStmt = mkMethodCall(mkLocal(nextBucket, span), "push", [pushVal], TVoid, span);
+							var putStmt = mkMethodCall(mkLocal(out, span), useBuilder ? "put" : "set", [mkLocal(key, span), mkLocal(nextBucket, span)], TVoid, span);
+							var insertBlock = mkBlock([
+								mkVarDecl(key, keyInit, span),
+								mkVarDecl(bucket, mkMethodCall(mkLocal(out, span), "get", [mkLocal(key, span)], TNull(bucketTy), span), span),
+								mkVarDecl(nextBucket, unwrapBucket, span),
+								pushStmt,
+								putStmt
+							], TVoid, span);
+							var loopBody = mkBlock([
+								mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), innerElemTy, span), span),
+								mkExpr(EIf(cond, insertBlock, null), TVoid, span)
+							], TVoid, span);
+							var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+							var mapInit = useBuilder ? mkMapBuilderInit(builderTy, span) : mkMapInit(resTy, span);
+							var resultExpr = useBuilder ? mkMethodCall(mkLocal(out, span), "build", [], resTy, span) : mkLocal(out, span);
+							mkBlock([
+								mkVarDecl(src, arr, span),
+								mkVarDecl(out, mapInit, span),
+								loop,
+								resultExpr
 							], resTy, span);
 						} else if (innerOp == "map" && outerOp == "map") {
 							var out = freshVar("_pipe_out", resTy, false, span);

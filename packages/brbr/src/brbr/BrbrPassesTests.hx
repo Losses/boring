@@ -63,6 +63,7 @@ class BrbrPassesTests {
 		testDefaultArgPass();
 		testPipelineExpandPassAllOps();
 		testPipelineExpandUnwrapsReturnBody();
+		testPipelineExpandFuseFilterGroupBy();
 		testTestCollectorPass();
 		testAnonStructPass();
 		testResultBoundary();
@@ -1426,5 +1427,66 @@ class BrbrPassesTests {
 			case _: false;
 		};
 		assert(propOk, "classifyResultReturn -> RPropagate without mapFn");
+	}
+
+	static function testPipelineExpandFuseFilterGroupBy():Void {
+		var arrTy = TClass("Array", [TInt(32)]);
+		var mapTy = TClass("std.SortedMap", [TInt(32), arrTy]);
+		var arrVar = mkVar(700, "nums", arrTy, false);
+		var p1 = mkVar(701, "x", TInt(32), false);
+		var p2 = mkVar(702, "y", TInt(32), false);
+		var filterLambda = mkExpr(
+			EFunction({
+				args: [p1],
+				retTy: TBool,
+				body: mkExpr(EBinOp(BOGt, mkExpr(ELocal(p1), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool),
+				span: span(2)
+			}),
+			TFn([{name: "x", ty: TInt(32), isOptional: false}], TBool)
+		);
+		var groupLambda = mkExpr(
+			EFunction({
+				args: [p2],
+				retTy: TInt(32),
+				body: mkExpr(ELocal(p2), TInt(32)),
+				span: span(3)
+			}),
+			TFn([{name: "y", ty: TInt(32), isOptional: false}], TInt(32))
+		);
+		var filterCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(arrVar), arrTy), "filter", false), TFn([], arrTy)), [filterLambda]),
+			arrTy
+		);
+		var chainCall = mkExpr(
+			ECall(mkExpr(EField(filterCall, "groupBy", false), TFn([], mapTy)), [groupLambda]),
+			mapTy
+		);
+		var pass = new PipelineExpandPass();
+		var view = new IrView({formatVersion: 1, mainModule: null, mainType: null, modules: []});
+		var fused = pass.expandExpr(chainCall, view.symtab);
+		assert(pass.expandedCount == 1, "filter->groupBy fuses into a single expansion (got " + Std.string(pass.expandedCount) + ")");
+		switch (fused.kind) {
+			case EBlock(stmts) if (stmts.length == 4):
+				var isArrSrc = switch (stmts[0].kind) {
+					case EVar(v, init): v.name == "_pipe_src" && switch (init.kind) { case ELocal(iv): iv.id == 700; case _: false; };
+					case _: false;
+				};
+				var hasGroups = switch (stmts[1].kind) {
+					case EVar(v, _): v.name == "_pipe_groups";
+					case _: false;
+				};
+				var hasIfInsideFor = switch (stmts[2].kind) {
+					case ERangeFor(_, _, _, body):
+						switch (body.kind) {
+							case EBlock(bs) if (bs.length == 2):
+								switch (bs[1].kind) { case EIf(_, _, null): true; case _: false; };
+							case _: false;
+						};
+					case _: false;
+				};
+				assert(isArrSrc && hasGroups && hasIfInsideFor, "filter->groupBy emits single loop with EIf guarding group insertion");
+			case _:
+				assert(false, "filter->groupBy expected 4-stmt EBlock");
+		}
 	}
 }

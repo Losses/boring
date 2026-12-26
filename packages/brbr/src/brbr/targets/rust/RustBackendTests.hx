@@ -2937,5 +2937,22 @@ class RustBackendTests {
 		};
 		var r40AutoLoopStr = RustPrinterStmt.printBlockToString(r40AutoBody);
 		assert(contains(r40AutoLoopStr, "return Ok(lines)") && !contains(r40AutoLoopStr, "lines.clone()"), "RustAutoClonePass does not re-clone local in SReturn inside SWhile: " + r40AutoLoopStr);
+
+		var r43StrVecTy = TTyArray(r38StrTy, false);
+		var r43EdgesRef = CoreAst.mkExpr(EIdent("edges"), r43StrVecTy, null);
+		var r43EdgeRef = CoreAst.mkExpr(EIdent("edge"), r38StrTy, null);
+		var r43EndLit = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("End")), r38StrTy, null), "to_string"), []), r38StrTy, null);
+		var r43StartLit = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("Start")), r38StrTy, null), "to_string"), []), r38StrTy, null);
+		var r43VecOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([
+			SLocal("edges", r43StrVecTy, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), r43StrVecTy, null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(r43EdgesRef, "push"), [r43EndLit]), r37VoidTy, null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(r43EdgesRef, "push"), [r43StartLit]), r37VoidTy, null), null),
+			SLocal("edge", r38StrTy, TMConst, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIndex(r43EdgesRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r38StrTy, null))), r38StrTy, null), null),
+			SLocal("is_end", r37BoolTy, TMConst, CoreAst.mkExpr(EBinary(TBEq, r43EdgeRef, r43EndLit), r37BoolTy, null), null)
+		]);
+		var r43VecStr = RustPrinterStmt.printBlockToString(r43VecOut);
+		assert(contains(r43VecStr, "Vec<&'static str>"), "RustVecOptPass lowers literal-only Vec<String> to Vec<&'static str>: " + r43VecStr);
+		assert(contains(r43VecStr, "edges.push(\"End\")") && contains(r43VecStr, "edge == \"End\""), "RustVecOptPass strips to_string on push and compare: " + r43VecStr);
+		assert(!contains(r43VecStr, ".clone()") && !contains(r43VecStr, ".as_str()"), "RustVecOptPass avoids clone and as_str on &'static str: " + r43VecStr);
 	}
 }
