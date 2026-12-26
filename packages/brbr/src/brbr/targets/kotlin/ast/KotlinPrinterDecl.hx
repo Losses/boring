@@ -573,11 +573,222 @@ class KotlinPrinterDecl {
 		return raw;
 	}
 
+	static function isTargetRawIntArrayRef(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		owner:String,
+		fieldName:String
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(n): n == fieldName;
+			case EQualifiedIdent(o, n): o == owner && n == fieldName;
+			case EField(recv, n) if (n == fieldName):
+				switch (recv.kind) {
+					case EIdent(o): o == owner;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function exprOnlyReadsRawIntArray(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		owner:String,
+		fieldName:String
+	):Bool {
+		if (isTargetRawIntArrayRef(e, owner, fieldName)) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EIndex(recv, index) if (isTargetRawIntArrayRef(recv, owner, fieldName)):
+				exprOnlyReadsRawIntArray(index, owner, fieldName);
+			case EField(recv, fname) if ((fname == "size" || fname == "length") && isTargetRawIntArrayRef(recv, owner, fieldName)):
+				true;
+			case ELit(_) | EIdent(_):
+				true;
+			case EBinary(_, left, right):
+				exprOnlyReadsRawIntArray(left, owner, fieldName) && exprOnlyReadsRawIntArray(right, owner, fieldName);
+			case EUnary(_, operand):
+				exprOnlyReadsRawIntArray(operand, owner, fieldName);
+			case EField(recv, _):
+				exprOnlyReadsRawIntArray(recv, owner, fieldName);
+			case EIndex(recv, index):
+				exprOnlyReadsRawIntArray(recv, owner, fieldName) && exprOnlyReadsRawIntArray(index, owner, fieldName);
+			case ECast(inner, _, _):
+				exprOnlyReadsRawIntArray(inner, owner, fieldName);
+			case ECond(cond, thenExpr, elseExpr):
+				exprOnlyReadsRawIntArray(cond, owner, fieldName) && exprOnlyReadsRawIntArray(thenExpr, owner, fieldName) && exprOnlyReadsRawIntArray(elseExpr, owner, fieldName);
+			case ECall(target, args):
+				var ok = switch (target) {
+					case TCTMethod(recv, _): exprOnlyReadsRawIntArray(recv, owner, fieldName);
+					case TCTClosure(callee): exprOnlyReadsRawIntArray(callee, owner, fieldName);
+					case _: true;
+				};
+				if (ok) {
+					for (a in args) {
+						if (!exprOnlyReadsRawIntArray(a, owner, fieldName)) {
+							ok = false;
+							break;
+						}
+					}
+				}
+				ok;
+			case EArrayLit(elems) | ETupleLit(elems):
+				var ok = true;
+				for (el in elems) {
+					if (!exprOnlyReadsRawIntArray(el, owner, fieldName)) {
+						ok = false;
+						break;
+					}
+				}
+				ok;
+			case EBlockExpr(stmts, tail):
+				stmtsOnlyReadRawIntArray(stmts, owner, fieldName) && (tail == null || exprOnlyReadsRawIntArray(tail, owner, fieldName));
+			case ERecordLit(_, fields):
+				var ok = true;
+				for (rf in fields) {
+					if (!exprOnlyReadsRawIntArray(rf.value, owner, fieldName)) {
+						ok = false;
+						break;
+					}
+				}
+				ok;
+			case EExt(ext):
+				switch (ext) {
+					case KEArrayGet(recv, index) if (isTargetRawIntArrayRef(recv, owner, fieldName)):
+						exprOnlyReadsRawIntArray(index, owner, fieldName);
+					case KEArrayGet(recv, index):
+						exprOnlyReadsRawIntArray(recv, owner, fieldName) && exprOnlyReadsRawIntArray(index, owner, fieldName);
+					case KENotNull(inner):
+						exprOnlyReadsRawIntArray(inner, owner, fieldName);
+					case KEElvis(left, right):
+						exprOnlyReadsRawIntArray(left, owner, fieldName) && exprOnlyReadsRawIntArray(right, owner, fieldName);
+					case _:
+						false;
+				};
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprOnlyReadsRawIntArray(be, owner, fieldName);
+					case TLBBlock(bs): stmtsOnlyReadRawIntArray(bs, owner, fieldName);
+				};
+			case _:
+				false;
+		};
+	}
+
+	static function stmtsOnlyReadRawIntArray(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		owner:String,
+		fieldName:String
+	):Bool {
+		for (st in stmts) {
+			var ok = switch (st) {
+				case SLocal(name, _, _, init, _):
+					name != fieldName && (init == null || exprOnlyReadsRawIntArray(init, owner, fieldName));
+				case SExpr(e, _):
+					exprOnlyReadsRawIntArray(e, owner, fieldName);
+				case SReturn(e, _):
+					e == null || exprOnlyReadsRawIntArray(e, owner, fieldName);
+				case SThrow(e, _):
+					exprOnlyReadsRawIntArray(e, owner, fieldName);
+				case SAssign(target, _, value, _):
+					var targetOk = switch (target.kind) {
+						case EIndex(recv, idx) if (isTargetRawIntArrayRef(recv, owner, fieldName)):
+							false;
+						case _:
+							exprOnlyReadsRawIntArray(target, owner, fieldName);
+					};
+					targetOk && exprOnlyReadsRawIntArray(value, owner, fieldName);
+				case SIf(cond, thenBody, elseBody, _):
+					exprOnlyReadsRawIntArray(cond, owner, fieldName)
+					&& stmtsOnlyReadRawIntArray(thenBody, owner, fieldName)
+					&& (elseBody == null || stmtsOnlyReadRawIntArray(elseBody, owner, fieldName));
+				case SWhile(cond, body, _):
+					exprOnlyReadsRawIntArray(cond, owner, fieldName) && stmtsOnlyReadRawIntArray(body, owner, fieldName);
+				case SForRange(iterName, start, end, _, body, _):
+					iterName != fieldName
+					&& exprOnlyReadsRawIntArray(start, owner, fieldName)
+					&& exprOnlyReadsRawIntArray(end, owner, fieldName)
+					&& stmtsOnlyReadRawIntArray(body, owner, fieldName);
+				case SForIter(iterName, iter, body, _):
+					iterName != fieldName
+					&& exprOnlyReadsRawIntArray(iter, owner, fieldName)
+					&& stmtsOnlyReadRawIntArray(body, owner, fieldName);
+				case SBlock(body, _):
+					stmtsOnlyReadRawIntArray(body, owner, fieldName);
+				case SSwitch(subj, arms, defaultArm, _):
+					var okSw = exprOnlyReadsRawIntArray(subj, owner, fieldName);
+					if (okSw) {
+						for (arm in arms) {
+							if ((arm.guard != null && !exprOnlyReadsRawIntArray(arm.guard, owner, fieldName)) || !stmtsOnlyReadRawIntArray(arm.body, owner, fieldName)) {
+								okSw = false;
+								break;
+							}
+						}
+					}
+					okSw && (defaultArm == null || stmtsOnlyReadRawIntArray(defaultArm, owner, fieldName));
+				case SBreak(_) | SContinue(_):
+					true;
+				case _:
+					false;
+			};
+			if (!ok) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static function isRawIntArrayFieldSafe(
+		owner:String,
+		field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		otherFields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		methods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Bool {
+		if (field.mutability == TMVar || field.init == null) {
+			return false;
+		}
+		var elems = switch (field.init.kind) {
+			case EArrayLit(es): es;
+			case _: null;
+		};
+		if (elems == null || elems.length <= LARGE_ARRAY_CHUNK_SIZE) {
+			return false;
+		}
+		var elemTy:Null<String> = switch (field.init.ty) {
+			case TTyArray(et, _): KotlinPrinterType.printType(et);
+			case _:
+				switch (field.ty) {
+					case TTyArray(et, _): KotlinPrinterType.printType(et);
+					case _: null;
+				};
+		};
+		if (elemTy != "Int") {
+			return false;
+		}
+		for (of in otherFields) {
+			if (of.name != field.name && of.init != null && !exprOnlyReadsRawIntArray(of.init, owner, field.name)) {
+				return false;
+			}
+		}
+		for (m in methods) {
+			for (p in m.params) {
+				if (p.name == field.name) {
+					return false;
+				}
+			}
+			if (m.body != null && !stmtsOnlyReadRawIntArray(m.body, owner, field.name)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	static function tryPrintChunkedArrayField(
 		w:SourceWriter,
 		mods:Array<String>,
 		field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
-		tyStr:String
+		tyStr:String,
+		?rawIntArrayFields:Map<String, Bool>
 	):Bool {
 		if (field.init == null) {
 			return false;
@@ -622,6 +833,39 @@ class KotlinPrinterDecl {
 			chunks.push(current);
 		}
 
+		var useRawIntArray = elemTy == "Int" && field.mutability != TMVar && rawIntArrayFields != null && rawIntArrayFields.exists(field.name);
+		if (useRawIntArray) {
+			var rawField = "__raw_" + field.name;
+			var rawInitFn = "__init_raw_" + safeName;
+			w.writeln("private val " + rawField + ": IntArray = " + rawInitFn + "()");
+			var lazyExpr = elemInfo.isReadOnly ? "java.util.Collections.unmodifiableList(" + rawField + ".toMutableList())" : rawField + ".toMutableList()";
+			w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " by lazy { " + lazyExpr + " }");
+			w.writeln("private fun " + rawInitFn + "(): IntArray {");
+			w.withIndent(function() {
+				w.writeln("val _out = IntArray(" + Std.string(elems.length) + ")");
+				var ci = 0;
+				while (ci < chunks.length) {
+					w.writeln("__fill_raw_" + safeName + "_" + Std.string(ci) + "(_out)");
+					ci++;
+				}
+				w.writeln("return _out");
+			});
+			w.writeln("}");
+			var offset = 0;
+			var ci = 0;
+			while (ci < chunks.length) {
+				var chunk = chunks[ci];
+				w.writeln("private fun __fill_raw_" + safeName + "_" + Std.string(ci) + "(_out: IntArray) {");
+				w.withIndent(function() {
+					w.writeln("val _chunk = intArrayOf(" + chunk.join(", ") + ")");
+					w.writeln("System.arraycopy(_chunk, 0, _out, " + Std.string(offset) + ", _chunk.size)");
+				});
+				w.writeln("}");
+				offset += chunk.length;
+				ci++;
+			}
+			return true;
+		}
 		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " = " + initFn + "()");
 		w.writeln("private fun " + initFn + "(): " + retTy + " {");
 		w.withIndent(function() {
@@ -700,7 +944,7 @@ class KotlinPrinterDecl {
 		return true;
 	}
 
-	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {
+	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool, ?rawIntArrayFields:Map<String, Bool>):Void {
 		var vis = printVisibility(field.visibility);
 		var mods:Array<String> = [];
 		if (vis.length > 0) {
@@ -722,7 +966,7 @@ class KotlinPrinterDecl {
 		};
 		mods.push(kw);
 		var tyStr = KotlinPrinterType.printType(field.ty);
-		if (tryPrintChunkedArrayField(w, mods, field, tyStr)) {
+		if (tryPrintChunkedArrayField(w, mods, field, tyStr, rawIntArrayFields)) {
 			return;
 		}
 		if (tryPrintChunkedStringField(w, vis, field, tyStr)) {
@@ -1006,13 +1250,29 @@ class KotlinPrinterDecl {
 				printCompanionObject(w, fields, methods);
 			case KDObjectDecl(name, fields, methods):
 				var isImplObj = StringTools.endsWith(name, "_Impl_");
+				var rawIntArrayFields:Map<String, Bool> = new Map();
+				var hasRawIntArray = false;
+				if (!isImplObj) {
+					for (f in fields) {
+						if (isRawIntArrayFieldSafe(name, f, fields, methods)) {
+							rawIntArrayFields.set(f.name, true);
+							hasRawIntArray = true;
+						}
+					}
+				}
 				w.writeln("object " + name + " {");
 				w.withIndent(function() {
 					for (f in fields) {
 						if (isImplObj && f.init == null) {
 							continue;
 						}
-						printField(w, f, f.mutability == TMConst);
+						printField(w, f, f.mutability == TMConst, hasRawIntArray ? rawIntArrayFields : null);
+					}
+					var prevOwner = KotlinPrinterExpr.activeRawIntArrayOwner;
+					var prevFields = KotlinPrinterExpr.activeRawIntArrayFields;
+					if (hasRawIntArray) {
+						KotlinPrinterExpr.activeRawIntArrayOwner = name;
+						KotlinPrinterExpr.activeRawIntArrayFields = rawIntArrayFields;
 					}
 					for (m in methods) {
 						if (isImplObj) {
@@ -1021,6 +1281,8 @@ class KotlinPrinterDecl {
 							printFunc(w, m, false);
 						}
 					}
+					KotlinPrinterExpr.activeRawIntArrayOwner = prevOwner;
+					KotlinPrinterExpr.activeRawIntArrayFields = prevFields;
 				});
 				w.writeln("}");
 			case KDAnnotation(name, args, inner):

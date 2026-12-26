@@ -99,6 +99,7 @@ class KotlinBackendTests {
 		testParityPerfCodegenFixes();
 		testWaveBKotlinFixes();
 		testLargeStaticChunking();
+		testRawIntArrayObjectLookupAndSingleKeyTables();
 		testArrayComprehensionAndFromCharCode();
 		testOptionalDefaultCtorArgsAndHexParseInt();
 		testResultSwitchSingleEval();
@@ -1792,6 +1793,65 @@ class KotlinBackendTests {
 		}
 	}
 
+	static function testRawIntArrayObjectLookupAndSingleKeyTables():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var arrTy = TClass("Array", [intTy]);
+		var elems:Array<IrExpr> = [];
+		var i = 0;
+		while (i < 600) {
+			elems.push(mkExpr(EConst(ICInt(i)), intTy));
+			i = i + 1;
+		}
+		var rangesField:IrField = {
+			name: "RANGES",
+			kind: IFKVar(true, false),
+			ty: arrTy,
+			isStatic: true,
+			isPublic: true,
+			isExtern: false,
+			isOverride: false,
+			isInline: false,
+			isFinal: true,
+			meta: [],
+			init: mkExpr(EArrayDecl(elems), arrTy),
+			declOrder: 0,
+			span: sp
+		};
+		var idxParam = mkVar(1, "idx", intTy);
+		var ownerRef = mkExpr(ETypeExpr("pkg.raw.LookupData"), TClass("pkg.raw.LookupData", []));
+		var rangesRef = mkExpr(EField(ownerRef, "RANGES", true), arrTy);
+		var lookupMethod = mkMethod("lookup", true, [idxParam], intTy, mkExpr(EBlock([
+			mkExpr(EReturn(mkExpr(EBinOp(
+				BOAdd,
+				mkExpr(EField(rangesRef, "length", false), intTy),
+				mkExpr(EArray(rangesRef, mkExpr(ELocal(idxParam), intTy)), intTy)
+			), intTy)), TVoid)
+		]), TVoid));
+		var cls = mkSimpleClass("pkg.raw.LookupData", "LookupData", [], [rangesField, lookupMethod]);
+		var res = emitToSink([
+			{
+				name: "pkg.raw.LookupData",
+				filePath: "src/pkg/raw/LookupData.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		assert(!res.ctx.hasErrors(), "raw IntArray object emits without errors");
+		var kt = res.sink.get("pkg/raw/LookupData.kt");
+		assert(kt != null, "emits pkg/raw/LookupData.kt");
+		if (kt != null) {
+			assert(contains(kt, "private val __raw_RANGES: IntArray = __init_raw_RANGES()"), "LookupData emits primitive IntArray backing field");
+			assert(contains(kt, "by lazy { __raw_RANGES.toMutableList() }"), "LookupData keeps lazy MutableList API compatibility");
+			assert(contains(kt, "System.arraycopy(_chunk, 0, _out, 0, _chunk.size)"), "LookupData fills IntArray with System.arraycopy");
+			assert(contains(kt, "__raw_RANGES.size"), "LookupData rewrites .size reads to __raw_RANGES");
+			assert(contains(kt, "__raw_RANGES[idx]"), "LookupData rewrites index reads to __raw_RANGES");
+		}
+	}
+
 	static function testLargeStaticChunking():Void {
 		var sp = span(0, 1);
 		var intTy = TInt(32);
@@ -1930,6 +1990,7 @@ class KotlinBackendTests {
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "return SortedSetTable(items, compare)"), "SortedSetTableBuilder uses copy-on-write build()");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "EMPTY_MUTABLE_KEYS"), "SortedTable builders lazily allocate backing lists");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "private fun cmpKeys("), "SortedTable builders use primitive cmpKeys fast path");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "private var singleIntKey: Int = 0") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "fastKind = 3"), "SortedTable avoids array alloc for single-element Int tables");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun equals(other: Any?): Boolean") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun hashCode(): Int"), "SortedTable shims override equals and hashCode");
 	}
 

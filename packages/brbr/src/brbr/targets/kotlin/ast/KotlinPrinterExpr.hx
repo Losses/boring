@@ -9,6 +9,29 @@ import brbr.targets.kotlin.ast.KotlinPrinterStmt;
 import brbr.targets.kotlin.ast.KotlinPrinterType;
 
 class KotlinPrinterExpr {
+	public static var activeRawIntArrayOwner:Null<String> = null;
+	public static var activeRawIntArrayFields:Null<Map<String, Bool>> = null;
+
+	static function tryRewriteRawIntArrayRef(expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<String> {
+		var fields = activeRawIntArrayFields;
+		if (fields == null) {
+			return null;
+		}
+		return switch (expr.kind) {
+			case EIdent(name) if (fields.exists(name)):
+				"__raw_" + name;
+			case EQualifiedIdent(owner, name) if (activeRawIntArrayOwner != null && owner == activeRawIntArrayOwner && fields.exists(name)):
+				owner + ".__raw_" + name;
+			case EField(recv, name) if (activeRawIntArrayOwner != null && fields.exists(name)):
+				switch (recv.kind) {
+					case EIdent(owner) if (owner == activeRawIntArrayOwner):
+						owner + ".__raw_" + name;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
 	public static function printExprRoot(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):String {
 		var rootPrec = PrecedenceTable.lookup(TTKotlin, POClosureOrBlock);
 		return printExpr(e, rootPrec, POClosureOrBlock, PSRoot, null);
@@ -252,9 +275,23 @@ class KotlinPrinterExpr {
 				} else {
 					".";
 				};
-				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + sep + name;
+				if (name == "size" || name == "length") {
+					var rawRef = tryRewriteRawIntArrayRef(recv);
+					if (rawRef != null) {
+						rawRef + "." + name;
+					} else {
+						printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + sep + name;
+					}
+				} else {
+					printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + sep + name;
+				}
 			case EIndex(recv, index):
-				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+				var rawIdxRef = tryRewriteRawIntArrayRef(recv);
+				if (rawIdxRef != null) {
+					rawIdxRef + "[" + printExprRoot(index) + "]";
+				} else {
+					printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+				}
 			case ECall(target, args):
 				var argStrs = printArgList(args);
 				switch (target) {
@@ -763,7 +800,12 @@ class KotlinPrinterExpr {
 			case KEClassRef(typeName):
 				typeName + "::class";
 			case KEArrayGet(recv, index):
-				printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+				var rawGetRef = tryRewriteRawIntArrayRef(recv);
+				if (rawGetRef != null) {
+					rawGetRef + "[" + printExprRoot(index) + "]";
+				} else {
+					printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+				}
 		};
 	}
 

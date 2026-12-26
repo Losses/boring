@@ -848,32 +848,43 @@ class SortedMapTable<K, V>(
 ) {
     private var intKeys: IntArray? = null
     private var strKeys: Array<String>? = null
-    private var fastKind: Byte = 0 // 0=generic, 1=int, 2=string
+    private var singleIntKey: Int = 0
+    private var fastKind: Byte = 0 // 0=generic, 1=int[], 2=str[], 3=single int, 4=single str
 
     init {
-        if (keysList.isNotEmpty()) {
+        val sz = keysList.size
+        if (sz > 0) {
             val first = keysList[0]
             if (first is Int && isStandardIntCompare(compare)) {
-                val arr = IntArray(keysList.size)
-                var ok = true
-                for (i in keysList.indices) {
-                    val item = keysList[i]
-                    if (item is Int) arr[i] = item else { ok = false; break }
-                }
-                if (ok) {
-                    intKeys = arr
-                    fastKind = 1
+                if (sz == 1) {
+                    singleIntKey = first
+                    fastKind = 3
+                } else {
+                    val arr = IntArray(sz)
+                    var ok = true
+                    for (i in keysList.indices) {
+                        val item = keysList[i]
+                        if (item is Int) arr[i] = item else { ok = false; break }
+                    }
+                    if (ok) {
+                        intKeys = arr
+                        fastKind = 1
+                    }
                 }
             } else if (first is String && isStandardStringCompare(compare)) {
-                val arr = Array<String>(keysList.size) { \"\" }
-                var ok = true
-                for (i in keysList.indices) {
-                    val item = keysList[i]
-                    if (item is String) arr[i] = item else { ok = false; break }
-                }
-                if (ok) {
-                    strKeys = arr
-                    fastKind = 2
+                if (sz == 1) {
+                    fastKind = 4
+                } else {
+                    val arr = Array<String>(sz) { \"\" }
+                    var ok = true
+                    for (i in keysList.indices) {
+                        val item = keysList[i]
+                        if (item is String) arr[i] = item else { ok = false; break }
+                    }
+                    if (ok) {
+                        strKeys = arr
+                        fastKind = 2
+                    }
                 }
             }
         }
@@ -888,6 +899,8 @@ class SortedMapTable<K, V>(
     fun indexOf(key: K): Int {
         val sz = keysList.size
         if (sz == 0) return -1
+        if (fastKind == 3.toByte() && key is Int) return if (singleIntKey == key) 0 else -1
+        if (fastKind == 4.toByte() && key is String) return if (keysList[0] == key) 0 else -1
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys!!
             if (sz == 1) return if (arr[0] == key) 0 else -1
@@ -1090,32 +1103,43 @@ class SortedSetTable<K>(
 ) {
     private var intKeys: IntArray? = null
     private var strKeys: Array<String>? = null
-    private var fastKind: Byte = 0 // 0=generic, 1=int, 2=string
+    private var singleIntKey: Int = 0
+    private var fastKind: Byte = 0 // 0=generic, 1=int[], 2=str[], 3=single int, 4=single str
 
     init {
-        if (items.isNotEmpty()) {
+        val sz = items.size
+        if (sz > 0) {
             val first = items[0]
             if (first is Int && isStandardIntCompare(compare)) {
-                val arr = IntArray(items.size)
-                var ok = true
-                for (i in items.indices) {
-                    val item = items[i]
-                    if (item is Int) arr[i] = item else { ok = false; break }
-                }
-                if (ok) {
-                    intKeys = arr
-                    fastKind = 1
+                if (sz == 1) {
+                    singleIntKey = first
+                    fastKind = 3
+                } else {
+                    val arr = IntArray(sz)
+                    var ok = true
+                    for (i in items.indices) {
+                        val item = items[i]
+                        if (item is Int) arr[i] = item else { ok = false; break }
+                    }
+                    if (ok) {
+                        intKeys = arr
+                        fastKind = 1
+                    }
                 }
             } else if (first is String && isStandardStringCompare(compare)) {
-                val arr = Array<String>(items.size) { \"\" }
-                var ok = true
-                for (i in items.indices) {
-                    val item = items[i]
-                    if (item is String) arr[i] = item else { ok = false; break }
-                }
-                if (ok) {
-                    strKeys = arr
-                    fastKind = 2
+                if (sz == 1) {
+                    fastKind = 4
+                } else {
+                    val arr = Array<String>(sz) { \"\" }
+                    var ok = true
+                    for (i in items.indices) {
+                        val item = items[i]
+                        if (item is String) arr[i] = item else { ok = false; break }
+                    }
+                    if (ok) {
+                        strKeys = arr
+                        fastKind = 2
+                    }
                 }
             }
         }
@@ -1129,6 +1153,8 @@ class SortedSetTable<K>(
     fun has(key: K): Boolean {
         val sz = items.size
         if (sz == 0) return false
+        if (fastKind == 3.toByte() && key is Int) return singleIntKey == key
+        if (fastKind == 4.toByte() && key is String) return items[0] == key
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys!!
             if (sz == 1) return arr[0] == key
