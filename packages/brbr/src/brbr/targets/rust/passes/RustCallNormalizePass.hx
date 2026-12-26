@@ -1509,6 +1509,23 @@ class RustCallNormalizePass {
 						coercedArr;
 					}
 				}
+			case TTyScalar(TSBytes):
+				if (isDivergingExpr(a)) {
+					return a;
+				}
+				var cTy = effectiveTypeOfExpr(a);
+				var isSlice = switch (cTy) {
+					case TTyExt(RTSlice(_, _)): true;
+					case _: switch (a.kind) {
+						case EExt(RESliceLit(_)): true;
+						case _: false;
+					};
+				};
+				if (isSlice) {
+					CoreAst.mkExpr(ECall(TCTMethod(a, "to_vec"), []), targetTy, a.span);
+				} else {
+					a;
+				}
 			case TTyExt(RTSlice(false, sliceElemTy)):
 				if (isDivergingExpr(a)) {
 					return a;
