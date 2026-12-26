@@ -20,12 +20,37 @@ class SwiftAstPasses {
 	static var valueTypeNames:Array<String> = [];
 	static var floatMethodParams:Array<{cls:String, method:String, isStatic:Bool, params:Array<TType<SwiftTyExt>>, defaults:Array<Null<IrExpr>>}> = [];
 	static var nullReturnMethods:Array<{cls:String, method:String, isStatic:Bool}> = [];
+	static var nullableStaticFields:Array<{cls:String, field:String}> = [];
 	static var staticMethodOwners:Array<{name:String, owner:String}> = [];
 	static var implStaticMethods:Array<{cls:String, method:String}> = [];
 	static var classStaticMethods:Array<{cls:String, method:String}> = [];
 	static var enumCaseOwners:Array<{name:String, owner:String}> = [];
 	static var enumVariantTable:Array<{owner:String, variant:String}> = [];
 	static var nextEnumScrutId:Int = 0;
+
+	static function isNullableStaticField(cls:String, field:String):Bool {
+		for (e in nullableStaticFields) {
+			if (e.cls == cls && e.field == field) return true;
+		}
+		return false;
+	}
+
+	static function collectNullableStaticFields(prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Void {
+		nullableStaticFields = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(cls):
+						for (f in cls.fields) {
+							if (f.isStatic && isNullableTy(f.ty)) {
+								nullableStaticFields.push({cls: cls.name, field: f.name});
+							}
+						}
+					case _:
+				}
+			}
+		}
+	}
 
 	static function isNullReturnMethod(cls:String, method:String, isStatic:Bool):Bool {
 		for (e in nullReturnMethods) {
@@ -447,6 +472,7 @@ class SwiftAstPasses {
 				}
 			case EIdent(nm) if (isNarrowed(nm)): false;
 			case EIdent(nm) if (lookupNullableInner(nm) != null): true;
+			case EQualifiedIdent(cls, nm) if (isNullableStaticField(cls, nm)): true;
 			case _: isNullableTy(expr.ty);
 		};
 	}
@@ -1462,6 +1488,7 @@ class SwiftAstPasses {
 		collectArrayInoutParams(prog);
 		collectFloatMethodParams(prog);
 		collectNullReturnMethods(prog);
+		collectNullableStaticFields(prog);
 		collectStaticMethodOwners(prog);
 		collectEnumCaseOwners(prog);
 		disambiguateDuplicateClasses(prog);
@@ -2730,6 +2757,20 @@ class SwiftAstPasses {
 				} else {
 					false;
 				}
+			case SBlock(stmts, _):
+				stmts.length > 0 && lastStmtIsOpenIfChain(stmts[stmts.length - 1]);
+			case SSwitch(_, cases, defBody, _):
+				var open = false;
+				for (c in cases) {
+					if (c.body.length > 0 && lastStmtIsOpenIfChain(c.body[c.body.length - 1])) {
+						open = true;
+						break;
+					}
+				}
+				if (!open && defBody != null && defBody.length > 0 && lastStmtIsOpenIfChain(defBody[defBody.length - 1])) {
+					open = true;
+				}
+				open;
 			case _: false;
 		};
 	}

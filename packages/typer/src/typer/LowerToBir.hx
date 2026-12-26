@@ -1404,6 +1404,9 @@ class LowerToBir {
 			case EFloat(v): v;
 			case EBool(b): b ? "true" : "false";
 			case EIdent(name): name;
+			case EField(target, field, _):
+				var prefix = metaParamSummary(target);
+				prefix != "<expr>" ? prefix + "." + field : "<expr>";
 			case ENull: "null";
 			case _: "<expr>";
 		};

@@ -55,7 +55,7 @@ TYPER_OUT="$(
     --cp packages/beep/bir-src \
     --cp samples \
     --cp samples/haxe \
-    --packages beep \
+    --packages beep,bir \
     --stats 2>&1
 )"
 echo "$TYPER_OUT"
