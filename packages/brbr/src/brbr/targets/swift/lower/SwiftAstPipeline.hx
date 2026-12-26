@@ -454,6 +454,48 @@ class SwiftAstPipeline {
 			"  return -1",
 			"}",
 			"",
+			"@inline(__always) public func boringToUtf16(_ s: String) -> [UInt16] {",
+			"  if let units = s.utf8.withContiguousStorageIfAvailable({ buf -> [UInt16] in",
+			"    let byteLen = buf.count",
+			"    var out: [UInt16] = []",
+			"    out.reserveCapacity(byteLen)",
+			"    var i = 0",
+			"    while i < byteLen {",
+			"      let b0 = buf[i]",
+			"      if b0 < 0x80 {",
+			"        out.append(UInt16(b0))",
+			"        i += 1",
+			"      } else if b0 < 0xE0 {",
+			"        let b1 = buf[i + 1]",
+			"        out.append(UInt16((UInt32(b0 & 0x1F) << 6) | UInt32(b1 & 0x3F)))",
+			"        i += 2",
+			"      } else if b0 < 0xF0 {",
+			"        let b1 = buf[i + 1]",
+			"        let b2 = buf[i + 2]",
+			"        let unit = (UInt32(b0 & 0x0F) << 12) | (UInt32(b1 & 0x3F) << 6) | UInt32(b2 & 0x3F)",
+			"        if unit >= 0xF000 && unit <= 0xF7FF { out.append(UInt16(0xD800 + (unit - 0xF000))) }",
+			"        else { out.append(UInt16(unit)) }",
+			"        i += 3",
+			"      } else {",
+			"        let b1 = buf[i + 1]",
+			"        let b2 = buf[i + 2]",
+			"        let b3 = buf[i + 3]",
+			"        let cp = ((UInt32(b0 & 0x07) << 18) | (UInt32(b1 & 0x3F) << 12) | (UInt32(b2 & 0x3F) << 6) | UInt32(b3 & 0x3F)) - 0x10000",
+			"        out.append(UInt16(0xD800 + (cp >> 10)))",
+			"        out.append(UInt16(0xDC00 + (cp & 0x3FF)))",
+			"        i += 4",
+			"      }",
+			"    }",
+			"    return out",
+			"  }) { return units }",
+			"  return Array(s.utf16)",
+			"}",
+			"",
+			"@inline(__always) public func boringUtf16At(_ units: [UInt16], _ idx: Int32) -> Int32 {",
+			"  let i = Int(idx)",
+			"  return (i >= 0 && i < units.count) ? Int32(units[i]) : -1",
+			"}",
+			"",
 			"@inline(__always) public func boringFromCharCode(_ code: Int32) -> String {",
 			"  let u = UInt32(bitPattern: code)",
 			"  if u >= 0xD800 && u <= 0xDFFF {",
@@ -731,34 +773,93 @@ class SwiftAstPipeline {
 			"    var isDir: ObjCBool = false",
 			"    return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue",
 			"  }",
-			"  public static func readDir(_ path: String) -> Result<[String], BoringException> {",
+			hasModule(prog, "std.FsError")
+				? "  private static func fsErr(_ op: String, _ path: String, _ error: Error) -> FsError {"
+				: "  private static func fsErr(_ op: String, _ path: String, _ error: Error) -> BoringException {",
+			hasModule(prog, "std.FsError")
+				? "    let ns = error as NSError"
+				: "    return BoringException(String(describing: error))",
+			hasModule(prog, "std.FsError")
+				? "    let detail = ns.localizedDescription"
+				: "  }",
+			hasModule(prog, "std.FsError")
+				? "    if ns.domain == NSCocoaErrorDomain {"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError { return FsError.NotFound(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == NSFileReadNoPermissionError || ns.code == NSFileWriteNoPermissionError { return FsError.PermissionDenied(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == NSFileWriteFileExistsError { return FsError.AlreadyExists(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "    } else if ns.domain == NSPOSIXErrorDomain {"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(ENOENT) { return FsError.NotFound(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(ENOTDIR) { return FsError.NotDirectory(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(EACCES) || ns.code == Int(EPERM) { return FsError.PermissionDenied(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(EEXIST) { return FsError.AlreadyExists(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(EINVAL) { return FsError.InvalidInput(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "      if ns.code == Int(EISDIR) { return FsError.IsDirectory(op, path, detail) }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "    }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "    return FsError.Other(op, path, detail)"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "  }"
+				: "",
+			hasModule(prog, "std.FsError")
+				? "  public static func readDir(_ path: String) -> Result<[String], FsError> {"
+				: "  public static func readDir(_ path: String) -> Result<[String], BoringException> {",
 			"    do {",
 			"      return .success(try FileManager.default.contentsOfDirectory(atPath: path).sorted())",
 			"    } catch {",
-			"      return .failure(BoringException(String(describing: error)))",
+			"      return .failure(fsErr(\"readDir\", path, error))",
 			"    }",
 			"  }",
-			"  public static func readText(_ path: String) -> Result<String, BoringException> {",
+			hasModule(prog, "std.FsError")
+				? "  public static func readText(_ path: String) -> Result<String, FsError> {"
+				: "  public static func readText(_ path: String) -> Result<String, BoringException> {",
 			"    do {",
 			"      return .success(try String(contentsOfFile: path, encoding: .utf8))",
 			"    } catch {",
-			"      return .failure(BoringException(String(describing: error)))",
+			"      return .failure(fsErr(\"readText\", path, error))",
 			"    }",
 			"  }",
-			"  public static func makeDirs(_ path: String) -> Result<Bool, BoringException> {",
+			hasModule(prog, "std.FsError")
+				? "  public static func makeDirs(_ path: String) -> Result<Bool, FsError> {"
+				: "  public static func makeDirs(_ path: String) -> Result<Bool, BoringException> {",
 			"    do {",
 			"      try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)",
 			"      return .success(true)",
 			"    } catch {",
-			"      return .failure(BoringException(String(describing: error)))",
+			"      return .failure(fsErr(\"makeDirs\", path, error))",
 			"    }",
 			"  }",
-			"  public static func writeText(_ path: String, _ content: String) -> Result<Bool, BoringException> {",
+			hasModule(prog, "std.FsError")
+				? "  public static func writeText(_ path: String, _ content: String) -> Result<Bool, FsError> {"
+				: "  public static func writeText(_ path: String, _ content: String) -> Result<Bool, BoringException> {",
 			"    do {",
 			"      try content.write(toFile: path, atomically: true, encoding: .utf8)",
 			"      return .success(true)",
 			"    } catch {",
-			"      return .failure(BoringException(String(describing: error)))",
+			"      return .failure(fsErr(\"writeText\", path, error))",
 			"    }",
 			"  }",
 			"}",

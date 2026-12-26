@@ -1433,7 +1433,7 @@ class SwiftAstPasses {
 		lowerMethodsUsingPrivateTypes(file);
 		var outDecls = new Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (decl in file.decls) {
-			outDecls.push(transformDecl(decl));
+			outDecls.push(hoistUtf16InDecl(transformDecl(decl)));
 		}
 		return {
 			moduleName: file.moduleName,
@@ -4636,6 +4636,450 @@ class SwiftAstPasses {
 				EBlockExpr(replaceEnumParamScrutStmts(stmts, scrut, tmpIdent), tail != null ? replaceEnumParamScrutExpr(tail, scrut, tmpIdent) : null);
 			case other:
 				other;
+		};
+		return CoreAst.mkExpr(kind, expr.ty, expr.span);
+	}
+
+	static function hoistUtf16InDecl(
+		decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return switch (decl) {
+			case DClass(cls):
+				DClass({
+					fullName: cls.fullName,
+					name: cls.name,
+					visibility: cls.visibility,
+					isValueType: cls.isValueType,
+					isDataClass: cls.isDataClass,
+					isFinal: cls.isFinal,
+					typeParams: cls.typeParams,
+					superType: cls.superType,
+					interfaces: cls.interfaces,
+					ctor: cls.ctor != null ? hoistUtf16InFunc(cls.ctor) : null,
+					fields: cls.fields,
+					methods: [for (m in cls.methods) hoistUtf16InFunc(m)],
+					statics: cls.statics,
+					staticMethods: [for (m in cls.staticMethods) hoistUtf16InFunc(m)],
+					span: cls.span
+				});
+			case DFunc(fn):
+				DFunc(hoistUtf16InFunc(fn));
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				DTestSuite(
+					name,
+					[for (h in helpers) hoistUtf16InFunc(h)],
+					[for (sh in staticHelpers) hoistUtf16InFunc(sh)],
+					[for (tc in cases) {
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: hoistUtf16InStmts(tc.body),
+						span: tc.span
+					}],
+					span
+				);
+			case other:
+				other;
+		};
+	}
+
+	static function hoistUtf16InFunc(
+		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: fn.body != null ? hoistUtf16InStmts(fn.body) : null,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	public static function hoistUtf16InStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in stmts) {
+			switch (s) {
+				case SWhile(cond, body, sp):
+					var outBody = hoistUtf16InStmts(body);
+					var cands = new Array<String>();
+					collectUtf16LenIdents(cond, cands);
+					var map = new Array<{src:String, tmp:String}>();
+					var prefix = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (name in cands) {
+						if (!stmtsMutateOrShadowIdent(outBody, name)
+							&& !exprMutatesIdent(cond, name)
+							&& (exprUsesCharCodeAt(cond, name) || stmtsUseCharCodeAt(outBody, name))) {
+							hoistCounter = hoistCounter + 1;
+							var tmp = "__u16_" + hoistCounter;
+							map.push({src: name, tmp: tmp});
+							prefix.push(SLocal(
+								tmp,
+								TTyArray(TTyScalar(TSUInt16), false),
+								TMLet,
+								CoreAst.mkExpr(
+									ECall(TCTFreeFunc("boringToUtf16", null), [CoreAst.mkExpr(EIdent(name), CoreAst.stringType(), sp)]),
+									TTyArray(TTyScalar(TSUInt16), false),
+									sp
+								),
+								sp
+							));
+						}
+					}
+					if (map.length > 0) {
+						for (p in prefix) out.push(p);
+						out.push(SWhile(rewriteUtf16Expr(cond, map), rewriteUtf16Stmts(outBody, map), sp));
+					} else {
+						out.push(SWhile(cond, outBody, sp));
+					}
+				case SForRange(iter, st, en, inc, body, sp):
+					var outBody = hoistUtf16InStmts(body);
+					var cands = new Array<String>();
+					collectUtf16LenIdents(st, cands);
+					collectUtf16LenIdents(en, cands);
+					var map = new Array<{src:String, tmp:String}>();
+					var prefix = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (name in cands) {
+						if (name != iter
+							&& !stmtsMutateOrShadowIdent(outBody, name)
+							&& !exprMutatesIdent(st, name)
+							&& !exprMutatesIdent(en, name)
+							&& stmtsUseCharCodeAt(outBody, name)) {
+							hoistCounter = hoistCounter + 1;
+							var tmp = "__u16_" + hoistCounter;
+							map.push({src: name, tmp: tmp});
+							prefix.push(SLocal(
+								tmp,
+								TTyArray(TTyScalar(TSUInt16), false),
+								TMLet,
+								CoreAst.mkExpr(
+									ECall(TCTFreeFunc("boringToUtf16", null), [CoreAst.mkExpr(EIdent(name), CoreAst.stringType(), sp)]),
+									TTyArray(TTyScalar(TSUInt16), false),
+									sp
+								),
+								sp
+							));
+						}
+					}
+					if (map.length > 0) {
+						for (p in prefix) out.push(p);
+						out.push(SForRange(iter, rewriteUtf16Expr(st, map), rewriteUtf16Expr(en, map), inc, rewriteUtf16Stmts(outBody, map), sp));
+					} else {
+						out.push(SForRange(iter, st, en, inc, outBody, sp));
+					}
+				case SIf(c, t, e, sp):
+					out.push(SIf(c, hoistUtf16InStmts(t), e != null ? hoistUtf16InStmts(e) : null, sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(hoistUtf16InStmts(b), c, sp));
+				case SForIter(name, it, b, sp):
+					out.push(SForIter(name, it, hoistUtf16InStmts(b), sp));
+				case SSwitch(subj, arms, def, sp):
+					out.push(SSwitch(
+						subj,
+						[for (a in arms) {pattern: a.pattern, guard: a.guard, body: hoistUtf16InStmts(a.body)}],
+						def != null ? hoistUtf16InStmts(def) : null,
+						sp
+					));
+				case STryCatch(tb, errName, catchType, cb, fb, sp):
+					out.push(STryCatch(hoistUtf16InStmts(tb), errName, catchType, hoistUtf16InStmts(cb), fb != null ? hoistUtf16InStmts(fb) : null, sp));
+				case SBlock(inner, sp):
+					out.push(SBlock(hoistUtf16InStmts(inner), sp));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	static function collectUtf16LenIdents(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, out:Array<String>):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(TCTFreeFunc("boringStrLen", _), args) if (args.length == 1):
+				switch (args[0].kind) {
+					case EIdent(name) if (out.indexOf(name) < 0): out.push(name);
+					case _: collectUtf16LenIdents(args[0], out);
+				}
+			case ECall(callee, args):
+				switch (callee) {
+					case TCTMethod(r, _): collectUtf16LenIdents(r, out);
+					case TCTClosure(c): collectUtf16LenIdents(c, out);
+					case _:
+				}
+				for (a in args) collectUtf16LenIdents(a, out);
+			case EUnary(_, inner): collectUtf16LenIdents(inner, out);
+			case EBinary(_, l, r): collectUtf16LenIdents(l, out); collectUtf16LenIdents(r, out);
+			case ECast(inner, _, _): collectUtf16LenIdents(inner, out);
+			case ECond(c, t, f): collectUtf16LenIdents(c, out); collectUtf16LenIdents(t, out); collectUtf16LenIdents(f, out);
+			case EExt(SEForceUnwrap(inner)): collectUtf16LenIdents(inner, out);
+			case _:
+		}
+	}
+
+	static function isCharCodeAtCallOn(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc("boringCharCodeAt", _), args) if (args.length == 2):
+				switch (args[0].kind) { case EIdent(n): n == name; case _: false; }
+			case ECall(TCTStaticMethod("StringTools", "fastCodeAt"), args) if (args.length == 2):
+				switch (args[0].kind) { case EIdent(n): n == name; case _: false; }
+			case _: false;
+		};
+	}
+
+	static function exprUsesCharCodeAt(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
+		if (e == null) return false;
+		if (isCharCodeAtCallOn(e, name)) return true;
+		return switch (e.kind) {
+			case ECall(callee, args):
+				var found = switch (callee) {
+					case TCTMethod(r, _): exprUsesCharCodeAt(r, name);
+					case TCTClosure(c): exprUsesCharCodeAt(c, name);
+					case _: false;
+				};
+				if (!found) for (a in args) if (exprUsesCharCodeAt(a, name)) { found = true; break; }
+				found;
+			case EUnary(_, inner) | ECast(inner, _, _) | EField(inner, _): exprUsesCharCodeAt(inner, name);
+			case EBinary(_, l, r) | EIndex(l, r): exprUsesCharCodeAt(l, name) || exprUsesCharCodeAt(r, name);
+			case ECond(c, t, f): exprUsesCharCodeAt(c, name) || exprUsesCharCodeAt(t, name) || exprUsesCharCodeAt(f, name);
+			case EArrayLit(elems) | ETupleLit(elems):
+				var f = false;
+				for (el in elems) if (exprUsesCharCodeAt(el, name)) { f = true; break; }
+				f;
+			case ERecordLit(_, fields):
+				var f = false;
+				for (fld in fields) if (exprUsesCharCodeAt(fld.value, name)) { f = true; break; }
+				f;
+			case EBlockExpr(stmts, tail): stmtsUseCharCodeAt(stmts, name) || (tail != null && exprUsesCharCodeAt(tail, name));
+			case ELambda(params, _, body):
+				for (p in params) if (p.name == name) return false;
+				switch (body) {
+					case TLBExpr(be): exprUsesCharCodeAt(be, name);
+					case TLBBlock(bs): stmtsUseCharCodeAt(bs, name);
+				}
+			case EExt(SEForceUnwrap(inner)) | EExt(SEInOut(inner)) | EExt(SETryExpr(_, inner)) | EExt(SEOptionalChain(inner, _)):
+				exprUsesCharCodeAt(inner, name);
+			case EExt(SENilCoalesce(l, r)): exprUsesCharCodeAt(l, name) || exprUsesCharCodeAt(r, name);
+			case EExt(SELabeledCall(target, args)):
+				var f = switch (target) {
+					case TCTMethod(r, _): exprUsesCharCodeAt(r, name);
+					case TCTClosure(c): exprUsesCharCodeAt(c, name);
+					case _: false;
+				};
+				if (!f) for (a in args) if (exprUsesCharCodeAt(a.value, name)) { f = true; break; }
+				f;
+			case _: false;
+		};
+	}
+
+	static function stmtsUseCharCodeAt(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SLocal(n, _, _, init, _):
+					if (init != null && exprUsesCharCodeAt(init, name)) true else if (n == name) return false else false;
+				case SExpr(e, _): exprUsesCharCodeAt(e, name);
+				case SReturn(e, _) | SThrow(e, _): e != null && exprUsesCharCodeAt(e, name);
+				case SAssign(lhs, _, rhs, _): exprUsesCharCodeAt(lhs, name) || exprUsesCharCodeAt(rhs, name);
+				case SIf(c, t, e, _): exprUsesCharCodeAt(c, name) || stmtsUseCharCodeAt(t, name) || (e != null && stmtsUseCharCodeAt(e, name));
+				case SWhile(c, b, _) | SDoWhile(b, c, _): exprUsesCharCodeAt(c, name) || stmtsUseCharCodeAt(b, name);
+				case SForIter(_, it, b, _): exprUsesCharCodeAt(it, name) || stmtsUseCharCodeAt(b, name);
+				case SForRange(_, st, en, _, b, _): exprUsesCharCodeAt(st, name) || exprUsesCharCodeAt(en, name) || stmtsUseCharCodeAt(b, name);
+				case SSwitch(subj, arms, def, _):
+					var f = exprUsesCharCodeAt(subj, name);
+					if (!f) for (a in arms) if ((a.guard != null && exprUsesCharCodeAt(a.guard, name)) || stmtsUseCharCodeAt(a.body, name)) { f = true; break; }
+					if (!f && def != null) f = stmtsUseCharCodeAt(def, name);
+					f;
+				case STryCatch(tb, _, _, cb, fb, _): stmtsUseCharCodeAt(tb, name) || stmtsUseCharCodeAt(cb, name) || (fb != null && stmtsUseCharCodeAt(fb, name));
+				case SBlock(inner, _): stmtsUseCharCodeAt(inner, name);
+				case _: false;
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
+	static function exprMutatesIdent(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EExt(SEInOut(inner)):
+				switch (inner.kind) { case EIdent(n): n == name; case _: exprMutatesIdent(inner, name); }
+			case ECall(callee, args):
+				var f = switch (callee) {
+					case TCTMethod(r, _): exprMutatesIdent(r, name);
+					case TCTClosure(c): exprMutatesIdent(c, name);
+					case _: false;
+				};
+				if (!f) for (a in args) if (exprMutatesIdent(a, name)) { f = true; break; }
+				f;
+			case EBlockExpr(stmts, tail): stmtsMutateOrShadowIdent(stmts, name) || (tail != null && exprMutatesIdent(tail, name));
+			case EUnary(_, inner) | ECast(inner, _, _): exprMutatesIdent(inner, name);
+			case EBinary(_, l, r): exprMutatesIdent(l, name) || exprMutatesIdent(r, name);
+			case ECond(c, t, f): exprMutatesIdent(c, name) || exprMutatesIdent(t, name) || exprMutatesIdent(f, name);
+			case _: false;
+		};
+	}
+
+	static function stmtsMutateOrShadowIdent(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SLocal(n, _, _, init, _): n == name || (init != null && exprMutatesIdent(init, name));
+				case SAssign(lhs, _, rhs, _):
+					(switch (lhs.kind) { case EIdent(n): n == name; case _: false; }) || exprMutatesIdent(rhs, name);
+				case SExpr(e, _): exprMutatesIdent(e, name);
+				case SIf(c, t, e, _): exprMutatesIdent(c, name) || stmtsMutateOrShadowIdent(t, name) || (e != null && stmtsMutateOrShadowIdent(e, name));
+				case SWhile(c, b, _) | SDoWhile(b, c, _): exprMutatesIdent(c, name) || stmtsMutateOrShadowIdent(b, name);
+				case SForIter(it, ex, b, _): it == name || exprMutatesIdent(ex, name) || stmtsMutateOrShadowIdent(b, name);
+				case SForRange(it, st, en, _, b, _): it == name || exprMutatesIdent(st, name) || exprMutatesIdent(en, name) || stmtsMutateOrShadowIdent(b, name);
+				case SSwitch(subj, arms, def, _):
+					var f = exprMutatesIdent(subj, name);
+					if (!f) for (a in arms) if ((a.guard != null && exprMutatesIdent(a.guard, name)) || stmtsMutateOrShadowIdent(a.body, name)) { f = true; break; }
+					if (!f && def != null) f = stmtsMutateOrShadowIdent(def, name);
+					f;
+				case STryCatch(tb, _, _, cb, fb, _): stmtsMutateOrShadowIdent(tb, name) || stmtsMutateOrShadowIdent(cb, name) || (fb != null && stmtsMutateOrShadowIdent(fb, name));
+				case SBlock(inner, _): stmtsMutateOrShadowIdent(inner, name);
+				case _: false;
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
+	static function lookupUtf16Tmp(map:Array<{src:String, tmp:String}>, name:String):Null<String> {
+		for (entry in map) if (entry.src == name) return entry.tmp;
+		return null;
+	}
+
+	static function rewriteUtf16Stmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		map:Array<{src:String, tmp:String}>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, ty, mut, init, sp):
+					SLocal(n, ty, mut, init != null ? rewriteUtf16Expr(init, map) : null, sp);
+				case SExpr(e, sp): SExpr(rewriteUtf16Expr(e, map), sp);
+				case SReturn(e, sp): SReturn(e != null ? rewriteUtf16Expr(e, map) : null, sp);
+				case SThrow(e, sp): SThrow(rewriteUtf16Expr(e, map), sp);
+				case SAssign(lhs, op, rhs, sp): SAssign(rewriteUtf16Expr(lhs, map), op, rewriteUtf16Expr(rhs, map), sp);
+				case SIf(c, t, e, sp): SIf(rewriteUtf16Expr(c, map), rewriteUtf16Stmts(t, map), e != null ? rewriteUtf16Stmts(e, map) : null, sp);
+				case SWhile(c, b, sp): SWhile(rewriteUtf16Expr(c, map), rewriteUtf16Stmts(b, map), sp);
+				case SDoWhile(b, c, sp): SDoWhile(rewriteUtf16Stmts(b, map), rewriteUtf16Expr(c, map), sp);
+				case SForIter(n, it, b, sp): SForIter(n, rewriteUtf16Expr(it, map), rewriteUtf16Stmts(b, map), sp);
+				case SForRange(n, st, en, inc, b, sp): SForRange(n, rewriteUtf16Expr(st, map), rewriteUtf16Expr(en, map), inc, rewriteUtf16Stmts(b, map), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(
+						rewriteUtf16Expr(subj, map),
+						[for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rewriteUtf16Expr(a.guard, map) : null, body: rewriteUtf16Stmts(a.body, map)}],
+						def != null ? rewriteUtf16Stmts(def, map) : null,
+						sp
+					);
+				case STryCatch(tb, errName, catchType, cb, fb, sp):
+					STryCatch(rewriteUtf16Stmts(tb, map), errName, catchType, rewriteUtf16Stmts(cb, map), fb != null ? rewriteUtf16Stmts(fb, map) : null, sp);
+				case SBlock(inner, sp): SBlock(rewriteUtf16Stmts(inner, map), sp);
+				case other: other;
+			});
+		}
+		return out;
+	}
+
+	static function rewriteUtf16Expr(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		map:Array<{src:String, tmp:String}>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var tI32 = TTyScalar(TSInt32);
+		var tU16Arr = TTyArray(TTyScalar(TSUInt16), false);
+		var kind = switch (expr.kind) {
+			case ECall(TCTFreeFunc("boringStrLen", _), args) if (args.length == 1):
+				switch (args[0].kind) {
+					case EIdent(n):
+						var tmp = lookupUtf16Tmp(map, n);
+						if (tmp != null) {
+							ECall(TCTFreeFunc("Int32", null), [
+								CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent(tmp), tU16Arr, expr.span), "count"), TTyScalar(TSInt64), expr.span)
+							]);
+						} else {
+							expr.kind;
+						}
+					case _:
+						ECall(TCTFreeFunc("boringStrLen", null), [rewriteUtf16Expr(args[0], map)]);
+				}
+			case ECall(TCTFreeFunc("boringCharCodeAt", _), args) if (args.length == 2):
+				switch (args[0].kind) {
+					case EIdent(n):
+						var tmp = lookupUtf16Tmp(map, n);
+						if (tmp != null) {
+							ECall(TCTFreeFunc("boringUtf16At", null), [
+								CoreAst.mkExpr(EIdent(tmp), tU16Arr, expr.span),
+								rewriteUtf16Expr(args[1], map)
+							]);
+						} else {
+							ECall(TCTFreeFunc("boringCharCodeAt", null), [args[0], rewriteUtf16Expr(args[1], map)]);
+						}
+					case _:
+						ECall(TCTFreeFunc("boringCharCodeAt", null), [rewriteUtf16Expr(args[0], map), rewriteUtf16Expr(args[1], map)]);
+				}
+			case ECall(TCTStaticMethod("StringTools", "fastCodeAt"), args) if (args.length == 2):
+				switch (args[0].kind) {
+					case EIdent(n):
+						var tmp = lookupUtf16Tmp(map, n);
+						if (tmp != null) {
+							ECall(TCTFreeFunc("boringUtf16At", null), [
+								CoreAst.mkExpr(EIdent(tmp), tU16Arr, expr.span),
+								rewriteUtf16Expr(args[1], map)
+							]);
+						} else {
+							ECall(TCTStaticMethod("StringTools", "fastCodeAt"), [args[0], rewriteUtf16Expr(args[1], map)]);
+						}
+					case _:
+						ECall(TCTStaticMethod("StringTools", "fastCodeAt"), [rewriteUtf16Expr(args[0], map), rewriteUtf16Expr(args[1], map)]);
+				}
+			case ECall(callee, args):
+				var outCallee = switch (callee) {
+					case TCTMethod(r, n): TCTMethod(rewriteUtf16Expr(r, map), n);
+					case TCTClosure(c): TCTClosure(rewriteUtf16Expr(c, map));
+					case other: other;
+				};
+				ECall(outCallee, [for (a in args) rewriteUtf16Expr(a, map)]);
+			case EUnary(op, inner): EUnary(op, rewriteUtf16Expr(inner, map));
+			case EBinary(op, l, r): EBinary(op, rewriteUtf16Expr(l, map), rewriteUtf16Expr(r, map));
+			case ECast(inner, ty, ck): ECast(rewriteUtf16Expr(inner, map), ty, ck);
+			case ECond(c, t, f): ECond(rewriteUtf16Expr(c, map), rewriteUtf16Expr(t, map), rewriteUtf16Expr(f, map));
+			case EField(r, n): EField(rewriteUtf16Expr(r, map), n);
+			case EIndex(a, i): EIndex(rewriteUtf16Expr(a, map), rewriteUtf16Expr(i, map));
+			case EArrayLit(elems): EArrayLit([for (el in elems) rewriteUtf16Expr(el, map)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) rewriteUtf16Expr(el, map)]);
+			case ERecordLit(tn, fields): ERecordLit(tn, [for (fld in fields) {name: fld.name, value: rewriteUtf16Expr(fld.value, map)}]);
+			case EBlockExpr(stmts, tail): EBlockExpr(rewriteUtf16Stmts(stmts, map), tail != null ? rewriteUtf16Expr(tail, map) : null);
+			case ELambda(params, retTy, body):
+				var filtered = new Array<{src:String, tmp:String}>();
+				for (entry in map) {
+					var shadowed = false;
+					for (p in params) if (p.name == entry.src) { shadowed = true; break; }
+					if (!shadowed) filtered.push(entry);
+				}
+				if (filtered.length == 0) expr.kind
+				else ELambda(params, retTy, switch (body) {
+					case TLBExpr(be): TLBExpr(rewriteUtf16Expr(be, filtered));
+					case TLBBlock(bs): TLBBlock(rewriteUtf16Stmts(bs, filtered));
+				});
+			case EExt(SEForceUnwrap(inner)): EExt(SEForceUnwrap(rewriteUtf16Expr(inner, map)));
+			case EExt(SEInOut(inner)): EExt(SEInOut(rewriteUtf16Expr(inner, map)));
+			case EExt(SENilCoalesce(l, r)): EExt(SENilCoalesce(rewriteUtf16Expr(l, map), rewriteUtf16Expr(r, map)));
+			case EExt(SEOptionalChain(r, n)): EExt(SEOptionalChain(rewriteUtf16Expr(r, map), n));
+			case EExt(SETryExpr(k, inner)): EExt(SETryExpr(k, rewriteUtf16Expr(inner, map)));
+			case EExt(SELabeledCall(target, args)):
+				var outT = switch (target) {
+					case TCTMethod(r, n): TCTMethod(rewriteUtf16Expr(r, map), n);
+					case TCTClosure(c): TCTClosure(rewriteUtf16Expr(c, map));
+					case other: other;
+				};
+				EExt(SELabeledCall(outT, [for (a in args) {label: a.label, value: rewriteUtf16Expr(a.value, map)}]));
+			case other: other;
 		};
 		return CoreAst.mkExpr(kind, expr.ty, expr.span);
 	}

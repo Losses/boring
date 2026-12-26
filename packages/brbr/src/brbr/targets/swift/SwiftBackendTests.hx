@@ -1173,5 +1173,40 @@ class SwiftBackendTests {
 		var swText = swW3.finish();
 		assert(contains(swText, "return ok"), "wrapTailWithReturn wraps SSwitch arm tail with return: " + swText);
 		assert(!contains(swText, "return fatalError"), "wrapTailWithReturn does not wrap fatalError: " + swText);
+
+		// 9. boringToUtf16 / boringUtf16At prelude helpers and FsError-typed Fs methods
+		assert(contains(prelude, "public func boringToUtf16(_ s: String) -> [UInt16]"), "prelude defines boringToUtf16");
+		assert(contains(prelude, "public func boringUtf16At(_ units: [UInt16], _ idx: Int32) -> Int32"), "prelude defines boringUtf16At");
+		var fsPrelude = SwiftAstPipeline.emitTastHelpers(mkProgram([mkMod("std.FsError", [])]));
+		assert(contains(fsPrelude, "public static func writeText(_ path: String, _ content: String) -> Result<Bool, FsError>"), "Fs.writeText returns Result<Bool, FsError> when std.FsError is present");
+		assert(contains(fsPrelude, "public static func makeDirs(_ path: String) -> Result<Bool, FsError>"), "Fs.makeDirs returns Result<Bool, FsError> when std.FsError is present");
+		assert(contains(fsPrelude, "public static func readText(_ path: String) -> Result<String, FsError>"), "Fs.readText returns Result<String, FsError> when std.FsError is present");
+		assert(contains(fsPrelude, "public static func readDir(_ path: String) -> Result<[String], FsError>"), "Fs.readDir returns Result<[String], FsError> when std.FsError is present");
+
+		// 10. hoistUtf16InStmts hoists immutable string loops and skips mutated strings
+		var strIdent = CoreAst.mkExpr(EIdent("text"), tStr, sp());
+		var idxIdent = CoreAst.mkExpr(EIdent("i"), tI32, sp());
+		var lenCall = CoreAst.mkExpr(ECall(TCTFreeFunc("boringStrLen", null), [strIdent]), tI32, sp());
+		var codeCall = CoreAst.mkExpr(ECall(TCTFreeFunc("boringCharCodeAt", null), [strIdent, idxIdent]), tI32, sp());
+		var whileCond = CoreAst.mkExpr(EBinary(TBLt, idxIdent, lenCall), CoreAst.boolType(), sp());
+		var hoisted = brbr.targets.swift.passes.SwiftAstPasses.hoistUtf16InStmts([
+			SWhile(whileCond, [SLocal("c", tI32, TMLet, codeCall, sp())], sp())
+		]);
+		var hW = new brbr.printer.SourceWriter("  ");
+		for (hs in hoisted) brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(hW, hs);
+		var hText = hW.finish();
+		assert(contains(hText, "boringToUtf16(text)"), "hoistUtf16InStmts hoists boringToUtf16(text): " + hText);
+		assert(contains(hText, "Int32(__u16_"), "hoistUtf16InStmts rewrites boringStrLen bound: " + hText);
+		assert(contains(hText, "boringUtf16At(__u16_"), "hoistUtf16InStmts rewrites boringCharCodeAt lookup: " + hText);
+		var notHoisted = brbr.targets.swift.passes.SwiftAstPasses.hoistUtf16InStmts([
+			SWhile(whileCond, [
+				SLocal("c", tI32, TMLet, codeCall, sp()),
+				SAssign(strIdent, null, CoreAst.mkExpr(ELit(TLString("")), tStr, sp()), sp())
+			], sp())
+		]);
+		var nhW = new brbr.printer.SourceWriter("  ");
+		for (nhs in notHoisted) brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(nhW, nhs);
+		var nhText = nhW.finish();
+		assert(!contains(nhText, "boringToUtf16"), "hoistUtf16InStmts skips loop that reassigns text: " + nhText);
 	}
 }
