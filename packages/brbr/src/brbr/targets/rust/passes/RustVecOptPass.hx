@@ -498,6 +498,9 @@ class RustVecOptPass {
 		return switch (e.kind) {
 			case EArrayLit(elems): elems.length == 0;
 			case EExt(REVecMacro(elems)): elems.length == 0;
+			case EExt(REPathCall(segs, args)) if (args.length == 0):
+				(segs.length == 2 && segs[0] == "Vec" && segs[1] == "new")
+				|| (segs.length == 4 && segs[0] == "std" && segs[1] == "vec" && segs[2] == "Vec" && segs[3] == "new");
 			case _: false;
 		};
 	}
@@ -581,25 +584,44 @@ class RustVecOptPass {
 						return false;
 					}
 				case SIf(_, thenBranch, elseBranch, _):
-					var muts = collectMutatedVecs(thenBranch);
-					if (containsStr(muts, vecName)) {
-						return false;
-					}
-					if (elseBranch != null && containsStr(collectMutatedVecs(elseBranch), vecName)) {
-						return false;
+					if (elseBranch != null
+						&& bodyUnconditionallyPushesTo(thenBranch, vecName)
+						&& bodyUnconditionallyPushesTo(elseBranch, vecName)) {
+						sawPush = true;
+					} else {
+						var muts = collectMutatedVecs(thenBranch);
+						if (containsStr(muts, vecName)) {
+							return false;
+						}
+						if (elseBranch != null && containsStr(collectMutatedVecs(elseBranch), vecName)) {
+							return false;
+						}
 					}
 				case SWhile(_, inner, _) | SDoWhile(inner, _, _) | SForIter(_, _, inner, _) | SForRange(_, _, _, _, inner, _) | SBlock(inner, _):
 					if (containsStr(collectMutatedVecs(inner), vecName)) {
 						return false;
 					}
 				case SSwitch(_, arms, defaultArm, _):
-					for (a in arms) {
-						if (containsStr(collectMutatedVecs(a.body), vecName)) {
-							return false;
+					var allPush = defaultArm != null && bodyUnconditionallyPushesTo(defaultArm, vecName);
+					if (allPush) {
+						for (a in arms) {
+							if (!bodyUnconditionallyPushesTo(a.body, vecName)) {
+								allPush = false;
+								break;
+							}
 						}
 					}
-					if (defaultArm != null && containsStr(collectMutatedVecs(defaultArm), vecName)) {
-						return false;
+					if (allPush) {
+						sawPush = true;
+					} else {
+						for (a in arms) {
+							if (containsStr(collectMutatedVecs(a.body), vecName)) {
+								return false;
+							}
+						}
+						if (defaultArm != null && containsStr(collectMutatedVecs(defaultArm), vecName)) {
+							return false;
+						}
 					}
 				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
 					if (containsStr(collectMutatedVecs(tryBody), vecName)

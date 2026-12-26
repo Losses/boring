@@ -713,12 +713,12 @@ class RustPrinterExpr {
 										case TTyExt(RTRef(_, _, TTyScalar(TSString))): true;
 										case _: false;
 									};
-									fsArgs.push(isStrArg ? "crate::runtime::u_string::UString::from(&(" + argStrs[ai] + ")).as_ustr()" : argStrs[ai]);
+									fsArgs.push(isStrArg ? "crate::runtime::u_string::UString::from((" + argStrs[ai] + ").as_str()).as_ustr()" : argStrs[ai]);
 								}
 								joined = fsArgs.join(", ");
 							}
 							if (typeName == "UStringRT") {
-								var usArg = argStrs.length > 0 ? "crate::runtime::u_string::UString::from(&(" + argStrs[0] + ")).as_ustr()" : "";
+								var usArg = argStrs.length > 0 ? "crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()).as_ustr()" : "";
 								switch (name) {
 									case "count" if (argStrs.length == 1):
 										"crate::runtime::u_string::count(" + usArg + ") as i32";

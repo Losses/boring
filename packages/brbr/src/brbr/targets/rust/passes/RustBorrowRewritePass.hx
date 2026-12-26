@@ -2767,27 +2767,31 @@ class RustBorrowRewritePass {
 							}
 						}
 					}
-					out.push(s);
+					out.push(SLocal(name, ty, mutability, lbRewriteExpr(init, curScope), sp));
 					curScope.set(name, true);
-				case SLocal(name, _, _, _, _):
-					out.push(s);
+				case SLocal(name, ty, mutability, init, sp):
+					out.push(SLocal(name, ty, mutability, init == null ? null : lbRewriteExpr(init, curScope), sp));
 					curScope.set(name, true);
+				case SExpr(e, sp):
+					out.push(SExpr(lbRewriteExpr(e, curScope), sp));
+				case SReturn(v, sp):
+					out.push(SReturn(v == null ? null : lbRewriteExpr(v, curScope), sp));
 				case SIf(c, tb, eb, sp):
-					out.push(SIf(c, lbRewriteStmts(tb, curScope), eb == null ? null : lbRewriteStmts(eb, curScope), sp));
+					out.push(SIf(lbRewriteExpr(c, curScope), lbRewriteStmts(tb, curScope), eb == null ? null : lbRewriteStmts(eb, curScope), sp));
 				case SWhile(c, b, sp):
-					out.push(SWhile(c, lbRewriteStmts(b, curScope), sp));
+					out.push(SWhile(lbRewriteExpr(c, curScope), lbRewriteStmts(b, curScope), sp));
 				case SDoWhile(b, c, sp):
-					out.push(SDoWhile(lbRewriteStmts(b, curScope), c, sp));
+					out.push(SDoWhile(lbRewriteStmts(b, curScope), lbRewriteExpr(c, curScope), sp));
 				case SForIter(itN, it, b, sp):
 					var bs = new Map<String, Bool>();
 					for (k in curScope.keys()) bs.set(k, curScope.get(k));
 					bs.set(itN, true);
-					out.push(SForIter(itN, it, lbRewriteStmts(b, bs), sp));
+					out.push(SForIter(itN, lbRewriteExpr(it, curScope), lbRewriteStmts(b, bs), sp));
 				case SForRange(itN, st, en, inc, b, sp):
 					var bs = new Map<String, Bool>();
 					for (k in curScope.keys()) bs.set(k, curScope.get(k));
 					bs.set(itN, true);
-					out.push(SForRange(itN, st, en, inc, lbRewriteStmts(b, bs), sp));
+					out.push(SForRange(itN, lbRewriteExpr(st, curScope), lbRewriteExpr(en, curScope), inc, lbRewriteStmts(b, bs), sp));
 				case SBlock(b, sp):
 					out.push(SBlock(lbRewriteStmts(b, curScope), sp));
 				case SSwitch(subj, arms, def, sp):
@@ -2795,19 +2799,67 @@ class RustBorrowRewritePass {
 					for (a in arms) {
 						nArms.push({ pattern: a.pattern, guard: a.guard, body: lbRewriteStmts(a.body, curScope) });
 					}
-					out.push(SSwitch(subj, nArms, def == null ? null : lbRewriteStmts(def, curScope), sp));
+					out.push(SSwitch(lbRewriteExpr(subj, curScope), nArms, def == null ? null : lbRewriteStmts(def, curScope), sp));
 				case SExt(RSLoop(b)):
 					out.push(SExt(RSLoop(lbRewriteStmts(b, curScope))));
 				case SExt(RSLetElse(pat, init, eb)):
-					out.push(SExt(RSLetElse(pat, init, lbRewriteStmts(eb, curScope))));
+					out.push(SExt(RSLetElse(pat, lbRewriteExpr(init, curScope), lbRewriteStmts(eb, curScope))));
 				case SExt(RSMatchArmBlock(pat, g, b)):
 					out.push(SExt(RSMatchArmBlock(pat, g, lbRewriteStmts(b, curScope))));
+				case SExt(RSExprTail(e)):
+					out.push(SExt(RSExprTail(lbRewriteExpr(e, curScope))));
 				case _:
 					out.push(s);
 			}
 			i = i + 1;
 		}
 		return out;
+	}
+
+	static function lbRewriteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		inScope:Map<String, Bool>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var kind = switch (e.kind) {
+			case EBlockExpr(stmts, tail):
+				var bs = new Map<String, Bool>();
+				for (k in inScope.keys()) bs.set(k, inScope.get(k));
+				var newStmts = lbRewriteStmts(stmts, bs);
+				var newTail = tail == null ? null : lbRewriteExpr(tail, bs);
+				EBlockExpr(newStmts, newTail);
+			case ELambda(params, retType, body):
+				var bs = new Map<String, Bool>();
+				for (k in inScope.keys()) bs.set(k, inScope.get(k));
+				for (p in params) bs.set(p.name, true);
+				var newBody = switch (body) {
+					case TLBExpr(b): TLBExpr(lbRewriteExpr(b, bs));
+					case TLBBlock(stmts): TLBBlock(lbRewriteStmts(stmts, bs));
+				};
+				ELambda(params, retType, newBody);
+			case EExt(REBorrowClosure(params, retType, body)):
+				var bs = new Map<String, Bool>();
+				for (k in inScope.keys()) bs.set(k, inScope.get(k));
+				for (p in params) bs.set(p.name, true);
+				EExt(REBorrowClosure(params, retType, lbRewriteStmts(body, bs)));
+			case EExt(REMoveClosure(params, retType, body)):
+				var bs = new Map<String, Bool>();
+				for (k in inScope.keys()) bs.set(k, inScope.get(k));
+				for (p in params) bs.set(p.name, true);
+				EExt(REMoveClosure(params, retType, lbRewriteStmts(body, bs)));
+			case EExt(REIfExpr(c, te, ee)):
+				EExt(REIfExpr(lbRewriteExpr(c, inScope), lbRewriteExpr(te, inScope), lbRewriteExpr(ee, inScope)));
+			case EExt(REBlockUnit(stmts)):
+				EExt(REBlockUnit(lbRewriteStmts(stmts, inScope)));
+			case EExt(REMatchArm(subj, arms)):
+				var newArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (a in arms) {
+					newArms.push({ pat: a.pat, guard: a.guard, value: lbRewriteExpr(a.value, inScope) });
+				}
+				EExt(REMatchArm(lbRewriteExpr(subj, inScope), newArms));
+			case _:
+				return e;
+		};
+		return { kind: kind, ty: e.ty, span: e.span };
 	}
 
 	static function lbRewriteBorrowUsesInStmts(
