@@ -8,6 +8,7 @@ import beep.TyperRecords;
 import beep.TyperTraits;
 import beep.TyperEffects;
 import beep.TyperNumerics;
+import beep.TyperInout;
 
 /**
  * Deterministic error kinds for Beep bidirectional type inference,
@@ -58,6 +59,11 @@ enum BeepTypeErrorKind {
 	TELossyIntNarrowing;
 	TEConflictingNumericSuffix;
 	TEForbiddenFma;
+	TEInoutOverlap;
+	TEInoutEscapeCapture;
+	TEInoutAcrossSuspension;
+	TEInoutArrayIndexConflict;
+	TEInoutImmutableBinding;
 }
 
 typedef BeepTypeError = {
@@ -348,6 +354,11 @@ class Typer {
 			case TELossyIntNarrowing: "TELossyIntNarrowing";
 			case TEConflictingNumericSuffix: "TEConflictingNumericSuffix";
 			case TEForbiddenFma: "TEForbiddenFma";
+			case TEInoutOverlap: "TEInoutOverlap";
+			case TEInoutEscapeCapture: "TEInoutEscapeCapture";
+			case TEInoutAcrossSuspension: "TEInoutAcrossSuspension";
+			case TEInoutArrayIndexConflict: "TEInoutArrayIndexConflict";
+			case TEInoutImmutableBinding: "TEInoutImmutableBinding";
 		};
 	}
 
@@ -3786,7 +3797,14 @@ class Typer {
 		return false;
 	}
 
-	static function checkFnDecl(ctx:TypeCtx, mod:ModuleTable, tm:TypedModule, fn:FnDecl):Void {
+	static function checkFnDecl(
+		ctx:TypeCtx,
+		mod:ModuleTable,
+		tm:TypedModule,
+		fn:FnDecl,
+		hostTypes:HashMap<String, Bool>,
+		valueTypes:HashMap<String, Bool>
+	):Void {
 		var scheme = tm.fnSchemes.get(fn.name);
 		if (scheme == null) return;
 		var saved = saveActiveTypeParams(ctx);
@@ -3803,6 +3821,8 @@ class Typer {
 			function(errTy) return hasDisplayImpl(ctx, errTy),
 			ctx.errors
 		);
+
+		TyperInout.checkFnDecl(fn, hostTypes, ctx.errors, valueTypes);
 
 		ctx.fnVars = [];
 		ctx.fnNextLocalId = 0;
@@ -4146,11 +4166,13 @@ class Typer {
 			var tm = program.modules.get(modName);
 			if (mod != null && tm != null) {
 				ctx.currentModule = mod;
+				var hostTypes = TyperInout.collectModuleHostTypeNames(ctx.symbols, mod);
+				var valueTypes = TyperInout.collectModuleValueTypeNames(ctx.symbols, mod);
 				var dIdx = 0;
 				while (dIdx < mod.ast.decls.length) {
 					switch (mod.ast.decls[dIdx]) {
 						case DFn(fn):
-							checkFnDecl(ctx, mod, tm, fn);
+							checkFnDecl(ctx, mod, tm, fn, hostTypes, valueTypes);
 						default:
 					}
 					dIdx = dIdx + 1;

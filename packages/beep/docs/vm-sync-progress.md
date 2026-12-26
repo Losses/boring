@@ -20,7 +20,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-12` | `impl` Coherence, Orphan Rule, `dyn` Object Safety & `@structuralDerive` | DONE (QC PASS) | `TyperTraitsAssertTest`: `36/36`; `verify-selfhost.sh`: `EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`) |
 | `WU-13` | Error Model (`Result<T, E>`, `Option<T>`, `?`, `panic`) & `.checked*` Arithmetic | DONE (QC PASS) | `TyperEffectsAssertTest`: `88/88`; `verify-selfhost.sh`: `EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`) |
 | `WU-14` | Numeric Policy (`v1 mixed` `Float32`/`Float`, `CORE-MATH`, No-FMA, Suffixes & Dart `fixnum.Int64`) | DONE (QC PASS) | `TyperNumericsAssertTest`: `46/46`; `verify-selfhost.sh`: `EXIT=0`; 3 rounds independent QC (`P0=0, P1=0, P2=0`) |
-| `WU-15` | `inout` 5-Rule Exclusivity Checker | IN PROGRESS | Active implementation in progress |
+| `WU-15` | `inout` 5-Rule Exclusivity Checker | DONE (QC PASS) | `TyperInoutAssertTest: 77 passed, 0 failed`; `beep tsc --strict: 0 errors across 30 files`; 3 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
+| `WU-16` | L3-in-L2 Ban, Static Closure-Cycle Ban, `containsCowContainer`, `nonEscapingMut` & `@host class` `Send + Sync` | IN PROGRESS | Active implementation in progress |
 
 ## Notes
 
