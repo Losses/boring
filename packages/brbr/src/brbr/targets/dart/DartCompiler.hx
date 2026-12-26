@@ -258,22 +258,24 @@ class DartCompiler {
 			var usesIoAlias = body.indexOf("io.stdin") >= 0 || body.indexOf("io.stdout") >= 0;
 			var usesConvert = body.indexOf("utf8.") >= 0;
 			var usesRtAlias = body.indexOf("runtime.") >= 0;
-			var usesRtBare = body.indexOf("BoringResult") >= 0
-				|| body.indexOf("BoringOk") >= 0
-				|| body.indexOf("BoringErr") >= 0
-				|| body.indexOf("BoringException") >= 0
-				|| body.indexOf("BoringThrownErr") >= 0
-				|| (body.indexOf("SortedSet") >= 0 && rtHideNames.indexOf("SortedSet") < 0)
-				|| (body.indexOf("SortedMap") >= 0 && rtHideNames.indexOf("SortedMap") < 0)
-				|| (body.indexOf("SortedTable") >= 0 && rtHideNames.indexOf("SortedTable") < 0)
-				|| (body.indexOf("StringTools") >= 0 && rtHideNames.indexOf("StringTools") < 0)
-				|| (body.indexOf("UString.") >= 0 && rtHideNames.indexOf("UString") < 0)
-				|| (body.indexOf("FPHelper") >= 0 && rtHideNames.indexOf("FPHelper") < 0)
-				|| (body.indexOf("Int64") >= 0 && rtHideNames.indexOf("Int64") < 0)
-				|| (body.indexOf("Sha256") >= 0 && rtHideNames.indexOf("Sha256") < 0)
-				|| (body.indexOf("BytesBuffer") >= 0 && rtHideNames.indexOf("BytesBuffer") < 0)
-				|| (body.indexOf("Fs.") >= 0 && rtHideNames.indexOf("Fs") < 0)
-				|| (body.indexOf("Test.") >= 0 && rtHideNames.indexOf("Test") < 0);
+			var usesRtBare = containsWord(body, "BoringResult")
+				|| containsWord(body, "BoringOk")
+				|| containsWord(body, "BoringErr")
+				|| containsWord(body, "BoringException")
+				|| containsWord(body, "BoringThrownErr")
+				|| (containsWord(body, "SortedSet") && rtHideNames.indexOf("SortedSet") < 0)
+				|| (containsWord(body, "SortedMap") && rtHideNames.indexOf("SortedMap") < 0)
+				|| (containsWord(body, "SortedTable") && rtHideNames.indexOf("SortedTable") < 0)
+				|| containsWord(body, "SortedSetTable")
+				|| containsWord(body, "SortedMapTable")
+				|| (containsWord(body, "StringTools") && rtHideNames.indexOf("StringTools") < 0)
+				|| (containsWord(body, "UString") && rtHideNames.indexOf("UString") < 0)
+				|| (containsWord(body, "FPHelper") && rtHideNames.indexOf("FPHelper") < 0)
+				|| (containsWord(body, "Int64") && rtHideNames.indexOf("Int64") < 0)
+				|| (containsWord(body, "Sha256") && rtHideNames.indexOf("Sha256") < 0)
+				|| (containsWord(body, "BytesBuffer") && rtHideNames.indexOf("BytesBuffer") < 0)
+				|| (containsWord(body, "Fs") && rtHideNames.indexOf("Fs") < 0)
+				|| (containsWord(body, "Test") && rtHideNames.indexOf("Test") < 0);
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
 			var usesTh = body.indexOf("test_host.") >= 0;
@@ -902,6 +904,24 @@ class DartCompiler {
 			outKeys[b + 1] = curKey;
 			outVals[b + 1] = curVal;
 			a = a + 1;
+		}
+	}
+
+	static function isIdentChar(c:Int):Bool {
+		return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+	}
+
+	static function containsWord(haystack:String, needle:String):Bool {
+		if (needle.length == 0) return false;
+		var pos = 0;
+		while (true) {
+			var idx = haystack.indexOf(needle, pos);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + needle.length;
+			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) return true;
+			pos = idx + 1;
 		}
 	}
 }
