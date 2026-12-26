@@ -101,6 +101,7 @@ run_beep_test "ParserTest" "ParserTest" "./beep-ts/beep/ParserTest.ts" "packages
 run_beep_test "ParserAssertTest" "ParserAssertTest" "./beep-ts/beep/ParserAssertTest.ts"
 run_beep_test "BbcAssertTest" "BbcAssertTest" "./beep-ts/beep/BbcAssertTest.ts"
 run_beep_test "VmAssertTest" "VmAssertTest" "./beep-ts/beep/VmAssertTest.ts"
+run_beep_test "VmMemoryTest" "VmMemoryTest" "./beep-ts/beep/VmMemoryTest.ts"
 run_beep_test "TypeVmAssertTest" "TypeVmAssertTest" "./beep-ts/beep/TypeVmAssertTest.ts"
 run_beep_test "TyperSymbolsAssertTest" "TyperSymbolsAssertTest" "./beep-ts/beep/TyperSymbolsAssertTest.ts"
 run_beep_test "TyperAssertTest" "TyperAssertTest" "./beep-ts/beep/TyperAssertTest.ts"
