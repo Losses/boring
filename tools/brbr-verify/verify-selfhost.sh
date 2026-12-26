@@ -113,6 +113,7 @@ run_beep_test "VmExecCtrl2Test" "VmExecCtrl2Test" "./beep-ts/beep/VmExecCtrl2Tes
 run_beep_test "VmExecErrTest" "VmExecErrTest" "./beep-ts/beep/VmExecErrTest.ts"
 run_beep_test "VmExecDynTest" "VmExecDynTest" "./beep-ts/beep/VmExecDynTest.ts"
 run_beep_test "TypeVmAssertTest" "TypeVmAssertTest" "./beep-ts/beep/TypeVmAssertTest.ts"
+run_beep_test "TypeVmBridgeTest" "TypeVmBridgeTest" "./beep-ts/beep/TypeVmBridgeTest.ts"
 run_beep_test "TyperSymbolsAssertTest" "TyperSymbolsAssertTest" "./beep-ts/beep/TyperSymbolsAssertTest.ts"
 run_beep_test "TyperAssertTest" "TyperAssertTest" "./beep-ts/beep/TyperAssertTest.ts"
 run_beep_test "TyperRecordsAssertTest" "TyperRecordsAssertTest" "./beep-ts/beep/TyperRecordsAssertTest.ts"
