@@ -184,6 +184,52 @@ class DartAstPipeline {
 								if (changed) {
 									loweredStmts[loweredStmts.length - 1] = SIf(cond, newTb, newEb, sp);
 								}
+							case SExt(DSSwitchPattern(swSubj, swArms, swDef)) if (!isVoid):
+								var newArms = [];
+								var changedSw = false;
+								for (arm in swArms) {
+									var ab = arm.body.copy();
+									var isErrArm = switch (arm.pattern) {
+										case DPObject(_, "BoringErr", _): true;
+										case _: false;
+									};
+									if (ab.length > 0) {
+										switch (ab[ab.length - 1]) {
+											case SExpr(aLast, aSp):
+												ab[ab.length - 1] = SReturn(aLast, aSp);
+												changedSw = true;
+											case SReturn(val, rsp) if (isErrArm && val != null):
+												switch (val.kind) {
+													case ECall(TCTStaticMethod("runtime", "BoringErr"), rargs) if (rargs.length > 0):
+														var thrown = CoreAst.mkExpr(
+															ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+																rargs[0],
+																CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+															]),
+															CoreAst.voidType(),
+															rsp
+														);
+														ab[ab.length - 1] = SThrow(thrown, rsp);
+														changedSw = true;
+													case _:
+												}
+											case _:
+										}
+									}
+									newArms.push({pattern: arm.pattern, guard: arm.guard, body: ab});
+								}
+								var newDef = swDef != null ? swDef.copy() : null;
+								if (newDef != null && newDef.length > 0) {
+									switch (newDef[newDef.length - 1]) {
+										case SExpr(dLast, dSp):
+											newDef[newDef.length - 1] = SReturn(dLast, dSp);
+											changedSw = true;
+										case _:
+									}
+								}
+								if (changedSw) {
+									loweredStmts[loweredStmts.length - 1] = SExt(DSSwitchPattern(swSubj, newArms, newDef));
+								}
 							case _:
 						}
 					}
