@@ -727,9 +727,19 @@ class RustPrinterExpr {
 							"crate::runtime::sha256::Sha256::make(" + argStr + ")";
 						} else if (typeName == "FPHelper" && (name == "i64_to_double" || name == "i64_to_f32") && args.length == 2) {
 							"crate::runtime::fp_helper::FPHelper::" + name + "((" + argStrs[0] + ") as u32, (" + argStrs[1] + ") as u32)";
-						} else if (typeName == "Test" && name == "ok" && args.length == 1) {
-							"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
-						} else if (typeName == "Test" && name == "equals" && (args.length == 2 || args.length == 3)) {
+						} else if (typeName == "Test" && name == "ok" && (args.length == 1 || args.length == 2)) {
+							if (args.length == 1 || argStrs[1] == "None") {
+								"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
+							} else {
+								"crate::boring_rt::Test::ok(" + argStrs[0] + ", " + argStrs[1] + ")";
+							}
+						} else if (typeName == "Test" && (name == "equals_float_msg" || name == "equals_float") && args.length == 4) {
+							if (argStrs[3] == "None") {
+								"crate::boring_rt::Test::equals_float(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ")";
+							} else {
+								"crate::boring_rt::Test::equals_float_msg(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ", " + argStrs[3] + ")";
+							}
+						} else if (typeName == "Test" && (name == "equals" || name == "equals_msg") && (args.length == 2 || args.length == 3)) {
 							var a0 = args[0];
 							var a1 = args[1];
 							var s0 = argStrs[0];
@@ -757,18 +767,18 @@ class RustPrinterExpr {
 							} else if (isFloat1 && isInt0) {
 								s0 = "(" + s0 + ") as f64";
 							}
-							if (args.length == 3) {
+							if (args.length == 3 && argStrs[2] != "None") {
 								"crate::boring_rt::Test::equals_msg(" + s0 + ", " + s1 + ", " + argStrs[2] + ")";
 							} else {
 								"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
 							}
-						} else if (name == "expect_err" && (args.length == 1 || args.length == 2)) {
+						} else if (typeName == "Test" && (name == "expect_err" || name == "expect_err_msg") && (args.length == 1 || args.length == 2)) {
 							var a0Expr = switch (args[0].kind) {
 								case EBlockExpr([SExpr(inner, _)], null): inner;
 								case _: args[0];
 							};
 							var a0Str = printRootExpr(a0Expr);
-							if (args.length == 2) {
+							if (args.length == 2 && argStrs[1] != "None") {
 								"crate::boring_rt::Test::expect_err_msg(" + a0Str + ", " + argStrs[1] + ")";
 							} else {
 								"crate::boring_rt::Test::expect_err(" + a0Str + ")";

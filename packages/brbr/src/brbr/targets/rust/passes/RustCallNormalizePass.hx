@@ -1496,6 +1496,27 @@ class RustCallNormalizePass {
 				} else {
 					coercedArr;
 				}
+			case TTyExt(RTSlice(false, _)):
+				if (isDivergingExpr(a)) {
+					return a;
+				}
+				var aTySlice = effectiveTypeOfExpr(a);
+				var alreadySliceOrRef = switch (aTySlice) {
+					case TTyExt(RTSlice(_, _)) | TTyExt(RTRef(_, _, _)): true;
+					case _: switch (a.kind) {
+						case EExt(RERef(_, _)) | EExt(RESliceLit(_)): true;
+						case _: false;
+					};
+				};
+				if (alreadySliceOrRef) {
+					a;
+				} else {
+					var unwrapped = switch (a.kind) {
+						case EExt(REClone(inner)): inner;
+						case _: a;
+					};
+					CoreAst.mkExpr(EExt(RERef(false, unwrapped)), targetTy, a.span);
+				}
 			case TTyExt(RTRcRefCell(_)):
 				if (isDivergingExpr(a)) {
 					return a;
