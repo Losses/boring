@@ -137,8 +137,26 @@ class KotlinRuntime {
         }
         return BoringResult.Ok(encodeCodePoint(codePoint))
     }
-    fun fromCodePoints(codePoints: Array<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
-    fun fromCodePoints(codePoints: List<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
+    fun fromCodePoints(codePoints: Array<Int>): BoringResult<String, UStringFault> {
+        val sb = StringBuilder(codePoints.size)
+        for (c in codePoints) {
+            if (c < 0 || c > 0x10FFFF || c in 0xD800..0xDFFF) {
+                return BoringResult.Err(UStringFault.InvalidCodePoint(c))
+            }
+            sb.append(encodeCodePoint(c))
+        }
+        return BoringResult.Ok(sb.toString())
+    }
+    fun fromCodePoints(codePoints: List<Int>): BoringResult<String, UStringFault> {
+        val sb = StringBuilder(codePoints.size)
+        for (c in codePoints) {
+            if (c < 0 || c > 0x10FFFF || c in 0xD800..0xDFFF) {
+                return BoringResult.Err(UStringFault.InvalidCodePoint(c))
+            }
+            sb.append(encodeCodePoint(c))
+        }
+        return BoringResult.Ok(sb.toString())
+    }
     fun toCodePoints(s: String): MutableList<Int> {
         val len = s.length
         val out = ArrayList<Int>(len)
@@ -319,16 +337,111 @@ object Fs {
             BoringResult.Err(FsError.Other(\"makeDirs\", path, e.message ?: \"IO error\"))
         }
     }
+    fun appendText(path: String, content: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            file.parentFile?.mkdirs()
+            file.appendText(content, Charsets.UTF_8)
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"appendText\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(FsError.Other(\"appendText\", path, e.message ?: \"IO error\"))
+        }
+    }
+    fun deleteFile(path: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                return BoringResult.Err(FsError.NotFound(\"deleteFile\", path, \"File does not exist\"))
+            }
+            if (file.isDirectory) {
+                return BoringResult.Err(FsError.IsDirectory(\"deleteFile\", path, \"Is a directory\"))
+            }
+            if (!file.delete()) {
+                return BoringResult.Err(FsError.Other(\"deleteFile\", path, \"Failed to delete file: \" + path))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(FsError.Other(\"deleteFile\", path, e.message ?: \"IO error\"))
+        }
+    }
+    fun deleteTree(path: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                return BoringResult.Ok(true)
+            }
+            if (!file.deleteRecursively()) {
+                return BoringResult.Err(FsError.Other(\"deleteTree\", path, \"Failed to delete tree: \" + path))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(FsError.Other(\"deleteTree\", path, e.message ?: \"IO error\"))
+        }
+    }
+    fun rename(src: String, dst: String): BoringResult<Boolean, FsError> {
+        return try {
+            val from = File(src)
+            if (!from.exists()) {
+                return BoringResult.Err(FsError.NotFound(\"rename\", src, \"File does not exist\"))
+            }
+            val to = File(dst)
+            to.parentFile?.mkdirs()
+            if (!from.renameTo(to)) {
+                return BoringResult.Err(FsError.Other(\"rename\", src, \"Failed to rename to: \" + dst))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"rename\", src, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(FsError.Other(\"rename\", src, e.message ?: \"IO error\"))
+        }
+    }
 }
 ";
 
-	public static final SHA256_SOURCE = "object Sha256 {
-    fun make(bytes: ByteArray): ByteArray {
-        return java.security.MessageDigest.getInstance(\"SHA-256\").digest(bytes)
+	public static final FS_ERROR_SOURCE = "sealed interface FsError {
+    val ordinal: Int
+        get() = when (this) {
+            is NotFound -> 0
+            is PermissionDenied -> 1
+            is NotDirectory -> 2
+            is AlreadyExists -> 3
+            is InvalidInput -> 4
+            is IsDirectory -> 5
+            is Unavailable -> 6
+            is Other -> 7
+        }
+    data class NotFound(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class PermissionDenied(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class NotDirectory(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class AlreadyExists(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class InvalidInput(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class IsDirectory(val operation: String, val path: String, val nativeDetail: String) : FsError
+    data class Unavailable(val operation: String, val path: String) : FsError
+    data class Other(val operation: String, val path: String, val nativeDetail: String) : FsError
+}
+";
+
+	public static final SHA256_SOURCE = "class Sha256() {
+    private val md = java.security.MessageDigest.getInstance(\"SHA-256\")
+    fun update(bytes: ByteArray) {
+        md.update(bytes)
     }
-    fun encode(s: String): String {
-        val digest = make(s.encodeToByteArray())
-        return digest.joinToString(\"\") { \"%02x\".format(it) }
+    fun digest(): ByteArray = md.digest()
+    companion object {
+        fun make(bytes: ByteArray): ByteArray {
+            return java.security.MessageDigest.getInstance(\"SHA-256\").digest(bytes)
+        }
+        fun encode(s: String): String {
+            val digest = make(s.encodeToByteArray())
+            return digest.joinToString(\"\") { \"%02x\".format(it) }
+        }
     }
 }
 ";

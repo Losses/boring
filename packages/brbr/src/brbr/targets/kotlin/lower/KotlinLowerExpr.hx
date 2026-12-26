@@ -1375,6 +1375,15 @@ class KotlinLowerExpr {
 					lowerInstanceCall(target.ty, recv, fieldName, kArgs, args, kTy, span, lowerType, view);
 				}
 			case ETypeExpr(fullName):
+				if ((fullName == "haxe.io.Path.withoutDirectory" || fullName == "Path.withoutDirectory") && kArgs.length == 1) {
+					var normArg = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "replace"), [
+						CoreAst.mkExpr(ELit(TLChar(92)), CoreAst.charType(), span),
+						CoreAst.mkExpr(ELit(TLChar(47)), CoreAst.charType(), span)
+					]), CoreAst.stringType(), span);
+					return CoreAst.mkExpr(ECall(TCTMethod(normArg, "substringAfterLast"), [
+						CoreAst.mkExpr(ELit(TLChar(47)), CoreAst.charType(), span)
+					]), CoreAst.stringType(), span);
+				}
 				var resolved = resolveCallSymbol(fullName, ownership);
 				if (resolved.name == "mapBuilder" || resolved.name == "setBuilder") {
 					var bi = 0;
@@ -2148,10 +2157,29 @@ class KotlinLowerExpr {
 			if (methodName == "gte" && kArgs.length >= 2) {
 				return CoreAst.mkExpr(EBinary(TBGtEq, kArgs[0], kArgs[1]), CoreAst.boolType(), span);
 			}
-			if (methodName == "get_low" && kArgs.length >= 1) {
+			if (methodName == "make" && kArgs.length >= 2) {
+				var hiLong = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toLong"), []), CoreAst.int64Type(), span);
+				var hiShifted = CoreAst.mkExpr(EBinary(TBShl, hiLong, CoreAst.mkExpr(ELit(TLInt("32", 32, true)), CoreAst.int32Type(), span)), CoreAst.int64Type(), span);
+				var loLong = CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "toLong"), []), CoreAst.int64Type(), span);
+				var loMasked = CoreAst.mkExpr(EBinary(TBBitAnd, loLong, CoreAst.mkExpr(ELit(TLInt("0xFFFFFFFF", 64, true)), CoreAst.int64Type(), span)), CoreAst.int64Type(), span);
+				return CoreAst.mkExpr(EBinary(TBBitOr, hiShifted, loMasked), CoreAst.int64Type(), span);
+			}
+			if (methodName == "and" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBBitAnd, kArgs[0], kArgs[1]), CoreAst.int64Type(), span);
+			}
+			if (methodName == "or" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBBitOr, kArgs[0], kArgs[1]), CoreAst.int64Type(), span);
+			}
+			if (methodName == "xor" && kArgs.length >= 2) {
+				return CoreAst.mkExpr(EBinary(TBBitXor, kArgs[0], kArgs[1]), CoreAst.int64Type(), span);
+			}
+			if (methodName == "complement" && kArgs.length >= 1) {
+				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "inv"), []), CoreAst.int64Type(), span);
+			}
+			if ((methodName == "get_low" || methodName == "getLow") && kArgs.length >= 1) {
 				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toInt"), []), CoreAst.int32Type(), span);
 			}
-			if (methodName == "get_high" && kArgs.length >= 1) {
+			if ((methodName == "get_high" || methodName == "getHigh") && kArgs.length >= 1) {
 				var shifted = CoreAst.mkExpr(
 					EBinary(TBUShr, kArgs[0], CoreAst.mkExpr(ELit(TLInt("32", 32, true)), CoreAst.int32Type(), span)),
 					CoreAst.int64Type(),
@@ -2196,6 +2224,15 @@ class KotlinLowerExpr {
 				};
 				return CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "forEach"), [fnArg]), kTy, span);
 			}
+		}
+		if ((typeName == "haxe.io.Path" || typeName == "Path") && methodName == "withoutDirectory" && kArgs.length == 1) {
+			var normArg = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "replace"), [
+				CoreAst.mkExpr(ELit(TLChar(92)), CoreAst.charType(), span),
+				CoreAst.mkExpr(ELit(TLChar(47)), CoreAst.charType(), span)
+			]), CoreAst.stringType(), span);
+			return CoreAst.mkExpr(ECall(TCTMethod(normArg, "substringAfterLast"), [
+				CoreAst.mkExpr(ELit(TLChar(47)), CoreAst.charType(), span)
+			]), CoreAst.stringType(), span);
 		}
 		if ((typeName == "haxe.io.FPHelper" || typeName == "FPHelper") && methodName == "doubleToI64" && kArgs.length == 1) {
 			var arg = kArgs[0];
@@ -2251,6 +2288,12 @@ class KotlinLowerExpr {
 					} else {
 						CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", "ofString"), kArgs), CoreAst.bytesType(), span);
 					}
+				case "concat":
+					if (kArgs.length >= 2) {
+						CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.bytesType(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("BytesBuffer", "concat"), kArgs), kTy, span);
+					}
 				case _:
 					CoreAst.mkExpr(ECall(TCTStaticMethod("BytesBuffer", KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 			};
@@ -2272,6 +2315,9 @@ class KotlinLowerExpr {
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinNameEscape.escape(methodName), null), kArgs), kTy, span);
 		}
 		if (resolvedOwner == "UStringRT" || resolvedOwner == "UStringCodec") {
+			if (resolvedOwner == "UStringRT" && methodName == "fromCodePoint") {
+				methodName = "fromCharCode";
+			}
 			resolvedOwner = "UString";
 		}
 		if (view != null && typeName != "" && view.getAbstract(typeName) != null && !StringTools.endsWith(resolvedOwner, "_Impl_")) {
@@ -2438,6 +2484,55 @@ class KotlinLowerExpr {
 					}
 				case "join":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "joinToString"), kArgs), kTy, span);
+				case "indexOf":
+					if (kArgs.length == 2) {
+						var listVar = CoreAst.mkExpr(EIdent("__idx_list"), recv.ty, span);
+						var fromVar = CoreAst.mkExpr(EIdent("__idx_from"), CoreAst.int32Type(), span);
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						var negOne = CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span);
+						var relVar = CoreAst.mkExpr(EIdent("__idx_rel"), CoreAst.int32Type(), span);
+						var sub = CoreAst.mkExpr(ECall(TCTMethod(listVar, "subList"), [fromVar, CoreAst.mkExpr(EField(listVar, "size"), CoreAst.int32Type(), span)]), recv.ty, span);
+						var foundBlock = CoreAst.mkExpr(EBlockExpr([
+							SLocal("__idx_rel", CoreAst.int32Type(), TMFinal, CoreAst.mkExpr(ECall(TCTMethod(sub, "indexOf"), [kArgs[0]]), CoreAst.int32Type(), span), span)
+						], CoreAst.mkExpr(ECond(
+							CoreAst.mkExpr(EBinary(TBLt, relVar, zero), CoreAst.boolType(), span),
+							negOne,
+							CoreAst.mkExpr(EBinary(TBAdd, fromVar, relVar), CoreAst.int32Type(), span)
+						), CoreAst.int32Type(), span)), CoreAst.int32Type(), span);
+						var condGe = CoreAst.mkExpr(EBinary(TBGtEq, fromVar, CoreAst.mkExpr(EField(listVar, "size"), CoreAst.int32Type(), span)), CoreAst.boolType(), span);
+						var branchPos = CoreAst.mkExpr(ECond(condGe, negOne, foundBlock), CoreAst.int32Type(), span);
+						var condLe = CoreAst.mkExpr(EBinary(TBLtEq, fromVar, zero), CoreAst.boolType(), span);
+						var bodyExpr = CoreAst.mkExpr(ECond(condLe, CoreAst.mkExpr(ECall(TCTMethod(listVar, "indexOf"), [kArgs[0]]), CoreAst.int32Type(), span), branchPos), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(EBlockExpr([
+							SLocal("__idx_list", recv.ty, TMFinal, recv, span),
+							SLocal("__idx_from", CoreAst.int32Type(), TMFinal, kArgs[1], span)
+						], bodyExpr), CoreAst.int32Type(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "indexOf"), kArgs), kTy, span);
+					}
+				case "lastIndexOf":
+					if (kArgs.length == 2) {
+						var listVar = CoreAst.mkExpr(EIdent("__idx_list"), recv.ty, span);
+						var fromVar = CoreAst.mkExpr(EIdent("__idx_from"), CoreAst.int32Type(), span);
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), span);
+						var negOne = CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span);
+						var sizeExpr = CoreAst.mkExpr(EField(listVar, "size"), CoreAst.int32Type(), span);
+						var endCand = CoreAst.mkExpr(EBinary(TBAdd, fromVar, one), CoreAst.int32Type(), span);
+						var endExpr = CoreAst.mkExpr(ECond(CoreAst.mkExpr(EBinary(TBLt, endCand, sizeExpr), CoreAst.boolType(), span), endCand, sizeExpr), CoreAst.int32Type(), span);
+						var sub = CoreAst.mkExpr(ECall(TCTMethod(listVar, "subList"), [zero, endExpr]), recv.ty, span);
+						var bodyExpr = CoreAst.mkExpr(ECond(
+							CoreAst.mkExpr(EBinary(TBLt, fromVar, zero), CoreAst.boolType(), span),
+							negOne,
+							CoreAst.mkExpr(ECall(TCTMethod(sub, "lastIndexOf"), [kArgs[0]]), CoreAst.int32Type(), span)
+						), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(EBlockExpr([
+							SLocal("__idx_list", recv.ty, TMFinal, recv, span),
+							SLocal("__idx_from", CoreAst.int32Type(), TMFinal, kArgs[1], span)
+						], bodyExpr), CoreAst.int32Type(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "lastIndexOf"), kArgs), kTy, span);
+					}
 				case "contains" | "remove" | "filter" | "map":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, methodName), kArgs), kTy, span);
 				case _:
@@ -2495,6 +2590,8 @@ class KotlinLowerExpr {
 		}
 		if (isStringBufIrType(recvTy)) {
 			return switch (methodName) {
+				case "get_length":
+					CoreAst.mkExpr(EField(recv, "length"), CoreAst.int32Type(), span);
 				case "add" | "addSub":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "append"), kArgs), kTy, span);
 				case "addChar":
@@ -2520,7 +2617,10 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "put"), kArgs), kTy, span);
 				case "exists":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "containsKey"), kArgs), CoreAst.boolType(), span);
-				case "remove" | "clear" | "keys" | "values":
+				case "remove":
+					var removed = CoreAst.mkExpr(ECall(TCTMethod(recv, "remove"), kArgs), CoreAst.nullableType(kTy), span);
+					CoreAst.mkExpr(EBinary(TBNotEq, removed, CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(kTy), span)), CoreAst.boolType(), span);
+				case "clear" | "keys" | "values":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, methodName), kArgs), kTy, span);
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
@@ -2547,6 +2647,20 @@ class KotlinLowerExpr {
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "get"), kArgs), kTy, span);
 					}
+				case "set":
+					if (kArgs.length >= 2) {
+						var byteVal = CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "toByte"), []), kArgs[1].ty, span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "set"), [kArgs[0], byteVal]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "set"), kArgs), kTy, span);
+					}
+				case "blit":
+					if (kArgs.length >= 4) {
+						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[2], kArgs[3]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "copyInto"), [recv, kArgs[0], kArgs[2], endIdx]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "blit"), kArgs), kTy, span);
+					}
 				case "sub":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), kArgs), kTy, span);
 				case "getString":
@@ -2559,6 +2673,10 @@ class KotlinLowerExpr {
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 			};
+		}
+		if (methodName == "get_message" && kArgs.length == 0) {
+			var msgExpr = CoreAst.mkExpr(EField(recv, "message"), CoreAst.nullableType(CoreAst.stringType()), span);
+			return CoreAst.mkExpr(EExt(KEElvis(msgExpr, CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), span))), CoreAst.stringType(), span);
 		}
 		return CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 	}
@@ -2598,6 +2716,22 @@ class KotlinLowerExpr {
 			case _: 64;
 		};
 		return switch (methodName) {
+			case "floor" | "ceil":
+				if (kArgs.length > 0) {
+					var argBits = switch (kArgs[0].ty) {
+						case TTyFloat(w, _) | TTyNullable(TTyFloat(w, _)): w;
+						case _: 64;
+					};
+					var rTy = CoreAst.floatType(argBits, FRValue);
+					var fArg = switch (kArgs[0].ty) {
+						case TTyFloat(_, _): kArgs[0];
+						case _: CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toDouble"), []), CoreAst.floatType(64, FRValue), span);
+					};
+					var callExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), [fArg]), rTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toInt"), []), CoreAst.int32Type(), span);
+				} else {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), kArgs), kTy, span);
+				}
 			case "round":
 				if (kArgs.length > 0) {
 					var argBits = switch (kArgs[0].ty) {
@@ -3122,9 +3256,10 @@ class KotlinLowerExpr {
 		}
 		return switch (ty) {
 			case TClass("haxe.ds.HashMap", _) | TClass("HashMap", _) | TClass("std.HashMap", _)
-				| TClass("haxe.ds.StringMap", _) | TClass("haxe.ds.IntMap", _) | TClass("StringMap", _):
+				| TClass("haxe.ds.StringMap", _) | TClass("haxe.ds.IntMap", _) | TClass("StringMap", _)
+				| TClass("Map", _) | TClass("haxe.ds.Map", _) | TClass("IMap", _) | TClass("haxe.Constraints.IMap", _):
 				true;
-			case TAbstract("haxe.ds.HashMap" | "HashMap" | "std.HashMap" | "haxe.ds.StringMap" | "haxe.ds.IntMap" | "StringMap", _, _):
+			case TAbstract("haxe.ds.HashMap" | "HashMap" | "std.HashMap" | "haxe.ds.StringMap" | "haxe.ds.IntMap" | "StringMap" | "Map" | "haxe.ds.Map", _, _):
 				true;
 			case TNull(inner): isHashMapIrType(inner);
 			case TTypeRef(target): isHashMapIrType(target);

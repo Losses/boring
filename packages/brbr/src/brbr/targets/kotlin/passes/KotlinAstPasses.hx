@@ -251,12 +251,9 @@ class KotlinAstPasses {
 	private static function optimizeBody(
 		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
 	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
-		var collapsed = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
-		for (stmt in stmts) {
-			collapsed.push(collapseStmt(stmt));
-		}
-		var narrowed = narrowNullSafetyStmts(collapsed, [], []);
-		return inferValStmts(narrowed);
+		var narrowed = narrowNullSafetyStmts(stmts, [], []);
+		var inferred = inferValStmts(narrowed);
+		return collapseStmts(inferred);
 	}
 
 	// ---- Pass 1: Lexical val inference ----
@@ -898,14 +895,226 @@ class KotlinAstPasses {
 		};
 	}
 
-	private static function collapseStmts(
-		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	private static function isNonNullableLocalType(ty:Null<TType<KotlinTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyScalar(_) | TTyFloat(_, _) | TTyArray(_, _) | TTyTuple(_) | TTyResult(_, _):
+				true;
+			case _:
+				false;
+		};
+	}
+
+	private static function stmtsAlwaysExit(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Bool {
+		if (stmts.length == 0) {
+			return false;
+		}
+		return switch (stmts[stmts.length - 1]) {
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case SBlock(inner, _): stmtsAlwaysExit(inner);
+			case _: false;
+		};
+	}
+
+	private static function nullGuardIdent(cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<String> {
+		return switch (cond.kind) {
+			case EBinary(TBEq, left, right):
+				switch [left.kind, right.kind] {
+					case [EIdent(n), ELit(TLNull)] | [ELit(TLNull), EIdent(n)]: n;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	private static function stripRedundantNullOps(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		nonNullVars:haxe.ds.StringMap<Bool>,
+		finalVars:haxe.ds.StringMap<Bool>,
+		okSmartCast:haxe.ds.StringMap<Bool>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var nextKind:TExprKind<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = switch (expr.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+				expr.kind;
+			case EUnary(op, operand):
+				EUnary(op, stripRedundantNullOps(operand, nonNullVars, finalVars, okSmartCast));
+			case EBinary(op, left, right):
+				EBinary(op, stripRedundantNullOps(left, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(right, nonNullVars, finalVars, okSmartCast));
+			case EArrayLit(elems):
+				EArrayLit([for (e in elems) stripRedundantNullOps(e, nonNullVars, finalVars, okSmartCast)]);
+			case ETupleLit(elems):
+				ETupleLit([for (e in elems) stripRedundantNullOps(e, nonNullVars, finalVars, okSmartCast)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {name: f.name, value: stripRedundantNullOps(f.value, nonNullVars, finalVars, okSmartCast)}]);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast), m);
+					case TCTClosure(callee): TCTClosure(stripRedundantNullOps(callee, nonNullVars, finalVars, okSmartCast));
+					case _: target;
+				};
+				ECall(nextTarget, [for (a in args) stripRedundantNullOps(a, nonNullVars, finalVars, okSmartCast)]);
+			case EField(recv, field):
+				EField(stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast), field);
+			case EIndex(recv, index):
+				EIndex(stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(index, nonNullVars, finalVars, okSmartCast));
+			case ECast(inner, ty, kind):
+				// Smart-casted BoringResult.Ok: (subj as BoringResult.Ok<*>).value as T -> subj.value
+				var simplified = switch (inner.kind) {
+					case EField(fRecv, "value"):
+						switch (fRecv.kind) {
+							case ECast(subExpr, TTyNamed(nm, localNm, _), _) if (nm == "BoringResult.Ok" || localNm == "BoringResult.Ok" || StringTools.endsWith(nm, ".BoringResult.Ok")):
+								switch (subExpr.kind) {
+									case EIdent(sn) if (okSmartCast.exists(sn)):
+										CoreAst.mkExpr(EField(subExpr, "value"), expr.ty, expr.span);
+									case _: null;
+								}
+							case _: null;
+						}
+					case _: null;
+				};
+				if (simplified != null) {
+					return simplified;
+				}
+				ECast(stripRedundantNullOps(inner, nonNullVars, finalVars, okSmartCast), ty, kind);
+			case ECond(cond, thenExpr, elseExpr):
+				ECond(
+					stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast),
+					stripRedundantNullOps(thenExpr, nonNullVars, finalVars, okSmartCast),
+					stripRedundantNullOps(elseExpr, nonNullVars, finalVars, okSmartCast)
+				);
+			case EBlockExpr(innerStmts, tail):
+				var nextNN = nonNullVars.copy();
+				var nextF = finalVars.copy();
+				var nextOk = okSmartCast.copy();
+				var outStmts = stripStmtsWithState(innerStmts, nextNN, nextF, nextOk);
+				EBlockExpr(outStmts, tail == null ? null : stripRedundantNullOps(tail, nextNN, nextF, nextOk));
+			case ELambda(params, retType, body):
+				var nextBody = switch (body) {
+					case TLBExpr(be): TLBExpr(stripRedundantNullOps(be, new haxe.ds.StringMap(), new haxe.ds.StringMap(), new haxe.ds.StringMap()));
+					case TLBBlock(bs): TLBBlock(collapseStmts(bs));
+				};
+				ELambda(params, retType, nextBody);
+			case EExt(ext):
+				switch (ext) {
+					case KENotNull(inner):
+						var nextInner = stripRedundantNullOps(inner, nonNullVars, finalVars, okSmartCast);
+						switch (nextInner.kind) {
+							case EExt(KENotNull(_)):
+								return nextInner;
+							case EIdent(n) if (nonNullVars.exists(n)):
+								return nextInner;
+							case _:
+								EExt(KENotNull(nextInner));
+						}
+					case KEElvis(left, right):
+						var nextLeft = stripRedundantNullOps(left, nonNullVars, finalVars, okSmartCast);
+						switch (nextLeft.kind) {
+							case EIdent(n) if (nonNullVars.exists(n)):
+								return nextLeft;
+							case _:
+								EExt(KEElvis(nextLeft, stripRedundantNullOps(right, nonNullVars, finalVars, okSmartCast)));
+						}
+					case KESafeCall(recv, member):
+						EExt(KESafeCall(stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast), member));
+					case KEIsCheck(inner, target, negated):
+						EExt(KEIsCheck(stripRedundantNullOps(inner, nonNullVars, finalVars, okSmartCast), target, negated));
+					case KEWhenExpr(subject, branches, elseExpr):
+						var nextSub = subject == null ? null : stripRedundantNullOps(subject, nonNullVars, finalVars, okSmartCast);
+						var subName = nextSub != null ? switch (nextSub.kind) { case EIdent(n): n; case _: null; } : null;
+						var nextBranches = new Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+						for (b in branches) {
+							var nextCond = switch (b.cond) {
+								case KWCExpr(ce): KWCExpr(stripRedundantNullOps(ce, nonNullVars, finalVars, okSmartCast));
+								case KWCIs(_, _): b.cond;
+								case KWCIn(rc, neg): KWCIn(stripRedundantNullOps(rc, nonNullVars, finalVars, okSmartCast), neg);
+							};
+							var branchOk = okSmartCast.copy();
+							if (subName != null) {
+								switch (b.cond) {
+									case KWCIs(TTyNamed(nm, localNm, _), false) if (nm == "BoringResult.Ok" || localNm == "BoringResult.Ok" || StringTools.endsWith(nm, ".BoringResult.Ok")):
+										branchOk.set(subName, true);
+									case _:
+								}
+							}
+							nextBranches.push({cond: nextCond, value: stripRedundantNullOps(b.value, nonNullVars, finalVars, branchOk)});
+						}
+						var nextElse = elseExpr == null ? null : stripRedundantNullOps(elseExpr, nonNullVars, finalVars, okSmartCast);
+						EExt(KEWhenExpr(nextSub, nextBranches, nextElse));
+					case KELabeledCall(recv, name, args):
+						var nextRecv = recv == null ? null : stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast);
+						var nextArgs = [for (a in args) {label: a.label, value: stripRedundantNullOps(a.value, nonNullVars, finalVars, okSmartCast)}];
+						EExt(KELabeledCall(nextRecv, name, nextArgs));
+					case KEClassRef(_):
+						expr.kind;
+					case KEArrayGet(recv, index):
+						EExt(KEArrayGet(stripRedundantNullOps(recv, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(index, nonNullVars, finalVars, okSmartCast)));
+				};
+		};
+		return CoreAst.mkExpr(nextKind, expr.ty, expr.span);
+	}
+
+	private static function stripStmtsWithState(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		nonNullVars:haxe.ds.StringMap<Bool>,
+		finalVars:haxe.ds.StringMap<Bool>,
+		okSmartCast:haxe.ds.StringMap<Bool>
 	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
 		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		for (s in stmts) {
-			out.push(collapseStmt(s));
+			var next = switch (s) {
+				case SLocal(name, ty, mutability, init, span):
+					var nextInit = init == null ? null : stripRedundantNullOps(init, nonNullVars, finalVars, okSmartCast);
+					var isFinal = mutability == TMFinal || mutability == TMLet || mutability == TMConst;
+					var initNonNull = nextInit != null && isNonNullableLocalType(nextInit.ty);
+					if (isFinal) finalVars.set(name, true) else finalVars.remove(name);
+					if (isFinal && (isNonNullableLocalType(ty) || initNonNull)) nonNullVars.set(name, true) else nonNullVars.remove(name);
+					SLocal(name, ty, mutability, nextInit, span);
+				case SAssign(target, op, value, span):
+					var nextVal = stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast);
+					SAssign(stripRedundantNullOps(target, nonNullVars, finalVars, okSmartCast), op, nextVal, span);
+				case SExpr(expr, span):
+					SExpr(stripRedundantNullOps(expr, nonNullVars, finalVars, okSmartCast), span);
+				case SIf(cond, thenBranch, elseBranch, span):
+					var nextCond = stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast);
+					var nextThen = stripStmtsWithState(thenBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy());
+					var nextElse = elseBranch == null ? null : stripStmtsWithState(elseBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy());
+					var guarded = nullGuardIdent(nextCond);
+					if (guarded != null && finalVars.exists(guarded) && stmtsAlwaysExit(nextThen)) {
+						nonNullVars.set(guarded, true);
+					}
+					SIf(nextCond, nextThen, nextElse, span);
+				case SWhile(cond, body, span):
+					SWhile(stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), span);
+				case SDoWhile(body, cond, span):
+					SDoWhile(stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), span);
+				case SForIter(itemName, iter, body, span):
+					var bNN = nonNullVars.copy(); bNN.remove(itemName);
+					var bF = finalVars.copy(); bF.remove(itemName);
+					SForIter(itemName, stripRedundantNullOps(iter, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, bNN, bF, okSmartCast.copy()), span);
+				case SForRange(itemName, start, end, inclusive, body, span):
+					var bNN = nonNullVars.copy(); bNN.set(itemName, true);
+					var bF = finalVars.copy(); bF.set(itemName, true);
+					SForRange(itemName, stripRedundantNullOps(start, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(end, nonNullVars, finalVars, okSmartCast), inclusive, stripStmtsWithState(body, bNN, bF, okSmartCast.copy()), span);
+				case SReturn(value, span):
+					SReturn(value == null ? null : stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast), span);
+				case SThrow(value, span):
+					SThrow(stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast), span);
+				case SBlock(inner, span):
+					SBlock(stripStmtsWithState(inner, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), span);
+				case _:
+					collapseStmt(s);
+			};
+			out.push(next);
 		}
 		return out;
+	}
+
+	private static function collapseStmts(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		return stripStmtsWithState(stmts, new haxe.ds.StringMap(), new haxe.ds.StringMap(), new haxe.ds.StringMap());
 	}
 
 	private static function collapsePattern(

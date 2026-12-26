@@ -62,14 +62,20 @@ if (hasGeneratedFs) {
             """
             package $fsPkg
 
+            import std.FsError
+
             expect object Fs {
                 fun exists(path: String): Boolean
                 fun isDirectory(path: String): Boolean
-                fun readDir(path: String): BoringResult<MutableList<String>, String>
-                fun readText(path: String): BoringResult<String, String>
-                fun writeText(path: String, content: String): BoringResult<Unit, String>
+                fun readDir(path: String): BoringResult<MutableList<String>, FsError>
+                fun readText(path: String): BoringResult<String, FsError>
+                fun writeText(path: String, content: String): BoringResult<Boolean, FsError>
                 fun createDirectory(path: String)
-                fun makeDirs(path: String): BoringResult<Unit, String>
+                fun makeDirs(path: String): BoringResult<Boolean, FsError>
+                fun appendText(path: String, content: String): BoringResult<Boolean, FsError>
+                fun deleteFile(path: String): BoringResult<Boolean, FsError>
+                fun deleteTree(path: String): BoringResult<Boolean, FsError>
+                fun rename(src: String, dst: String): BoringResult<Boolean, FsError>
             }
             """.trimIndent() + "\n",
             Charsets.UTF_8,
@@ -84,7 +90,11 @@ if (hasGeneratedFs) {
                 .replaceFirst(Regex("""(?m)^\s*fun readText\("""), "    actual fun readText(")
                 .replaceFirst(Regex("""(?m)^\s*fun writeText\("""), "    actual fun writeText(")
                 .replaceFirst(Regex("""(?m)^\s*fun createDirectory\("""), "    actual fun createDirectory(")
-                .replaceFirst(Regex("""(?m)^\s*fun makeDirs\("""), "    actual fun makeDirs("),
+                .replaceFirst(Regex("""(?m)^\s*fun makeDirs\("""), "    actual fun makeDirs(")
+                .replaceFirst(Regex("""(?m)^\s*fun appendText\("""), "    actual fun appendText(")
+                .replaceFirst(Regex("""(?m)^\s*fun deleteFile\("""), "    actual fun deleteFile(")
+                .replaceFirst(Regex("""(?m)^\s*fun deleteTree\("""), "    actual fun deleteTree(")
+                .replaceFirst(Regex("""(?m)^\s*fun rename\("""), "    actual fun rename("),
             Charsets.UTF_8,
         )
         val nativeDir = kmpFsRoot.resolve("nativeMain/runtime").apply { mkdirs() }
@@ -92,18 +102,28 @@ if (hasGeneratedFs) {
             """
             package $fsPkg
 
+            import std.FsError
+
             actual object Fs {
                 actual fun exists(path: String): Boolean = false
                 actual fun isDirectory(path: String): Boolean = false
-                actual fun readDir(path: String): BoringResult<MutableList<String>, String> =
-                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
-                actual fun readText(path: String): BoringResult<String, String> =
-                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
-                actual fun writeText(path: String, content: String): BoringResult<Unit, String> =
-                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+                actual fun readDir(path: String): BoringResult<MutableList<String>, FsError> =
+                    BoringResult.Err(FsError.Unavailable("readDir", path))
+                actual fun readText(path: String): BoringResult<String, FsError> =
+                    BoringResult.Err(FsError.Unavailable("readText", path))
+                actual fun writeText(path: String, content: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("writeText", path))
                 actual fun createDirectory(path: String) {}
-                actual fun makeDirs(path: String): BoringResult<Unit, String> =
-                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+                actual fun makeDirs(path: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("makeDirs", path))
+                actual fun appendText(path: String, content: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("appendText", path))
+                actual fun deleteFile(path: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("deleteFile", path))
+                actual fun deleteTree(path: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("deleteTree", path))
+                actual fun rename(src: String, dst: String): BoringResult<Boolean, FsError> =
+                    BoringResult.Err(FsError.Unavailable("rename", src))
             }
             """.trimIndent() + "\n",
             Charsets.UTF_8,

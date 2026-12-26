@@ -244,7 +244,14 @@ class KotlinCompiler {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
 						if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-							if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName))) {
+							var hasNonInlineStatic = false;
+							for (st in cls.statics) {
+								if (!st.isInline && !st.isExtern) {
+									hasNonInlineStatic = true;
+									break;
+								}
+							}
+							if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName) && !hasNonInlineStatic)) {
 								hasEmittableDecl = true;
 								if (hasTestMethods(cls)) {
 									hasTestsInMod = true;
@@ -495,6 +502,16 @@ class KotlinCompiler {
 		}
 		if (state.isShimUsed("std.Fs")) {
 			state.markShimUsed("std.Result");
+			var hasEmittedFsError = false;
+			for (rec in records) {
+				if (rec.moduleName == "std.FsError" && rec.hasContent && !packageDeps.provides(rec.moduleName, ctx) && !(state.isOutOfScopeGuaranteedStd(rec.moduleName) && !state.isShimUsed(rec.moduleName))) {
+					hasEmittedFsError = true;
+					break;
+				}
+			}
+			if (!hasEmittedFsError && !packageDeps.provides("std.FsError", ctx)) {
+				sink.write("std/FsError.kt", HEADER + "package std\n\n" + StringTools.trim(KotlinRuntime.FS_ERROR_SOURCE) + "\n");
+			}
 		}
 		emitShim(ctx, sink, "std.Fs", "Fs.kt", KotlinRuntime.FS_SOURCE, "", false);
 		emitShim(ctx, sink, "haxe.crypto.Sha256", "Sha256.kt", KotlinRuntime.SHA256_SOURCE, "", false);
