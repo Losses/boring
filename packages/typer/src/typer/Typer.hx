@@ -1875,6 +1875,7 @@ class Typer implements TypeHierarchy {
 		resolveTypeParamConstraints(mTypeParams, mtpInfos);
 		var args:Array<TypedVar> = [];
 		var fnArgs:Array<FnArg> = [];
+		var defaultArgParams:Array<Expr> = [];
 		var ai = 0;
 		while (ai < params.length) {
 			var prm = params[ai];
@@ -1890,9 +1891,33 @@ class Typer implements TypeHierarchy {
 			if (isOpt) {
 				v.isOptional = true;
 			}
+			if (!f.isMacro && prm.defaultExpr != null) {
+				var isBodyless = switch (f.kind) {
+					case FKFunc(_, _, _, body): body == null;
+					case _: false;
+				};
+				if (isBodyless) {
+					var defTyped = inferExpr(prm.defaultExpr, prmTy);
+					v.defaultExpr = defTyped;
+					var defSpec = defaultArgSpecOfExpr(defTyped);
+					if (defSpec != null) {
+						defaultArgParams.push({kind: ExprKind.EString(Std.string(ai) + "=" + defSpec), span: defTyped.span});
+					}
+				}
+			}
 			args.push(v);
 			fnArgs.push({name: prm.name, ty: prmTy, isOptional: isOpt});
 			ai = ai + 1;
+		}
+		var fieldMeta = f.meta;
+		if (defaultArgParams.length > 0 && !hasFieldMetaName(fieldMeta, ":defaultArgs")) {
+			fieldMeta = fieldMeta.copy();
+			fieldMeta.push({
+				name: ":defaultArgs",
+				isColon: true,
+				params: defaultArgParams,
+				span: f.span
+			});
 		}
 		var retTy:Ty;
 		if (f.isMacro) {
@@ -1910,7 +1935,7 @@ class Typer implements TypeHierarchy {
 		var fnTy = Ty.TyFn(fnArgs, retTy);
 		return {
 			name: overrideName,
-			meta: f.meta,
+			meta: fieldMeta,
 			isPublic: isPublic,
 			isStatic: isStatic,
 			isFinal: f.isFinal,

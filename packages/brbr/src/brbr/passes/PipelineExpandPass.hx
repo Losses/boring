@@ -586,13 +586,70 @@ class PipelineExpandPass {
 		], resTy, span);
 	}
 
+	function isUnknownOrDynTy(ty:IrType):Bool {
+		return switch (ty) {
+			case TVoid | TError: true;
+			case TClass("Dynamic", _): true;
+			case _: false;
+		};
+	}
+
+	function inferBodyReturnTy(body:IrExpr):Null<IrType> {
+		if (!isUnknownOrDynTy(body.ty)) {
+			return body.ty;
+		}
+		var found:Null<IrType> = null;
+		function walk(e:IrExpr):Void {
+			if (found != null) return;
+			switch (e.kind) {
+				case EReturn(v) if (v != null):
+					if (!isUnknownOrDynTy(v.ty)) {
+						found = v.ty;
+					}
+				case EBlock(stmts):
+					var i = 0;
+					while (i < stmts.length) {
+						walk(stmts[i]);
+						i = i + 1;
+					}
+				case EIf(_, t, f):
+					walk(t);
+					if (f != null) walk(f);
+				case ESwitch(_, cases, def, _):
+					var ci = 0;
+					while (ci < cases.length) {
+						walk(cases[ci].body);
+						ci = ci + 1;
+					}
+					if (def != null) walk(def);
+				case EMeta(_, inner) | ECast(inner, _):
+					walk(inner);
+				case _:
+			}
+		}
+		walk(body);
+		return found;
+	}
+
 	function expandMapNotNull(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, symtab:IrSymtab, span:IrSpan):IrExpr {
 		var src = freshVar("_pipe_src", arr.ty, false, span);
 		var out = freshVar("_pipe_out", resTy, false, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
-		var cand = freshVar("_pipe_cand", body.ty, false, span);
+		var resElemTy = ExprNorm.arrayElementType(resTy, symtab);
+		var inferredBodyTy = inferBodyReturnTy(body);
+		var candTy = if (inferredBodyTy != null) {
+			switch (inferredBodyTy) {
+				case TNull(_): inferredBodyTy;
+				case t: TNull(t);
+			}
+		} else if (resElemTy != null) {
+			TNull(resElemTy);
+		} else {
+			body.ty;
+		};
+		var cand = freshVar("_pipe_cand", candTy, false, span);
 		var mapped = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
-		var notNull = mkExpr(EBinOp(BONotEq, mkLocal(cand, span), mkExpr(EConst(ICNull), TNull(IrQueries.unwrapNull(body.ty, symtab)), span)), TBool, span);
+		var notNull = mkExpr(EBinOp(BONotEq, mkLocal(cand, span), mkExpr(EConst(ICNull), TNull(IrQueries.unwrapNull(candTy, symtab)), span)), TBool, span);
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkLocal(cand, span)], TVoid, span);
 		var loopBody = mkBlock([
 			mkVarDecl(cand, mapped, span),
@@ -609,11 +666,14 @@ class PipelineExpandPass {
 
 	function expandFlatMap(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, symtab:IrSymtab, span:IrSpan):IrExpr {
 		var src = freshVar("_pipe_src", arr.ty, false, span);
-		var out = freshVar("_pipe_out", resTy, false, span);
+		var inferredBodyTy = inferBodyReturnTy(body);
+		var subTy = inferredBodyTy != null ? inferredBodyTy : body.ty;
+		var actualResTy = isUnknownOrDynTy(resTy) ? subTy : resTy;
+		var out = freshVar("_pipe_out", actualResTy, false, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
 		var innerIdx = freshVar("_pipe_j", TInt(32), false, span);
-		var sub = freshVar("_pipe_sub", body.ty, false, span);
-		var innerElemTy = ExprNorm.arrayElementType(body.ty, symtab);
+		var sub = freshVar("_pipe_sub", subTy, false, span);
+		var innerElemTy = ExprNorm.arrayElementType(subTy, symtab);
 		var elemReadTy = innerElemTy != null ? innerElemTy : TError;
 		var subInit = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkArrayRead(mkLocal(sub, span), mkLocal(innerIdx, span), elemReadTy, span)], TVoid, span);
@@ -625,10 +685,10 @@ class PipelineExpandPass {
 		var outerLoop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), outerBody, span);
 		return mkBlock([
 			mkVarDecl(src, arr, span),
-			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), actualResTy, span), span),
 			outerLoop,
 			mkLocal(out, span)
-		], resTy, span);
+		], actualResTy, span);
 	}
 
 	function expandAssociate(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
@@ -639,9 +699,13 @@ class PipelineExpandPass {
 		var out = freshVar("_pipe_map", outTy, true, span);
 		var idx = freshVar("_pipe_i", TInt(32), false, span);
 		var item = freshVar("_pipe_item", elemTy, false, span);
-		var key = freshVar("_pipe_key", body.ty, false, span);
-		var keyInit = substituteLocal(body, p.id, mkLocal(item, span));
-		var setStmt = mkMethodCall(mkLocal(out, span), useBuilder ? "put" : "set", [mkLocal(key, span), mkLocal(item, span)], TVoid, span);
+		var pairBody = extractKeyValuePair(body);
+		var rawKeyExpr = pairBody != null ? pairBody.keyExpr : body;
+		var rawValExpr = pairBody != null ? pairBody.valExpr : null;
+		var key = freshVar("_pipe_key", rawKeyExpr.ty, false, span);
+		var keyInit = substituteLocal(rawKeyExpr, p.id, mkLocal(item, span));
+		var valInit = rawValExpr != null ? substituteLocal(rawValExpr, p.id, mkLocal(item, span)) : mkLocal(item, span);
+		var setStmt = mkMethodCall(mkLocal(out, span), useBuilder ? "put" : "set", [mkLocal(key, span), valInit], TVoid, span);
 		var loopBody = mkBlock([
 			mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span), span),
 			mkVarDecl(key, keyInit, span),

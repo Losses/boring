@@ -333,8 +333,17 @@ class SwiftPrinterStmt {
 				if (value == null) {
 					w.writeln("return");
 				} else {
-					w.write("return ");
-					w.writeln(SwiftPrinterExpr.printRootExpr(value));
+					var isFatal = switch (value.kind) {
+						case ECall(TCTFreeFunc("fatalError", _), _): true;
+						case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+						case _: false;
+					};
+					if (isFatal) {
+						w.writeln(SwiftPrinterExpr.printRootExpr(value));
+					} else {
+						w.write("return ");
+						w.writeln(SwiftPrinterExpr.printRootExpr(value));
+					}
 				}
 			case SThrow(value, _):
 				w.write("throw ");

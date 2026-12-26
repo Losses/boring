@@ -1288,7 +1288,7 @@ public func boringMathMax(_ a: Double, _ b: Double) -> Double {
 
 public func withoutDirectory(_ path: String) -> String {
     let slash = path.lastIndex(of: "/")
-    let backslash = path.lastIndex(of: "\\")
+    let backslash = path.lastIndex(of: "\\\\")
     if let s = slash, let b = backslash {
         let idx = max(s, b)
         return String(path[path.index(after: idx)...])

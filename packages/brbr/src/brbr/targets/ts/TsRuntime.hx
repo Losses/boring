@@ -306,6 +306,10 @@ export function getBoringCaptureStack(): boolean {
   return __boringCaptureStack;
 }
 
+export function getCaptureStack(): boolean {
+  return __boringCaptureStack;
+}
+
 export class _BoringErr {
   public readonly payload: unknown;
   public readonly origin: string;
@@ -409,6 +413,17 @@ export const UString = {
   },
   slice(s: string, start: number, end?: number): string {
     return end === undefined ? s.slice(start) : s.slice(start, end);
+  },
+  toCodePoints(s: string): number[] {
+    const out: number[] = [];
+    let cursor = 0;
+    const stop = s.length;
+    while (cursor < stop) {
+      const cp = s.codePointAt(cursor) ?? 0;
+      out.push(cp);
+      cursor += cp > 0xffff ? 2 : 1;
+    }
+    return out;
   }
 };
 
@@ -488,6 +503,8 @@ interface _NodeFsLike {
   existsSync(p: string): boolean;
   mkdirSync(p: string, opts: { recursive: boolean }): void;
   statSync(p: string): { isDirectory(): boolean };
+  lstatSync(p: string): { isDirectory(): boolean };
+  rmSync(p: string, opts: { recursive: boolean }): void;
 }
 
 function _getNodeFs(): _NodeFsLike {
@@ -500,14 +517,23 @@ function _getNodeFs(): _NodeFsLike {
 }
 
 type _FsErr = {
-  readonly tag: "Other";
+  readonly tag: "NotFound" | "NotDirectory" | "PermissionDenied" | "AlreadyExists" | "InvalidInput" | "IsDirectory" | "Other";
   readonly operation: string;
   readonly path: string;
   readonly nativeDetail: string;
 };
 
 function _fsErr(operation: string, path: string, ex: unknown): _FsErr {
-  return { tag: "Other", operation, path, nativeDetail: String(ex) };
+  const code = (ex as { code?: string } | null)?.code;
+  const tag =
+    code === "ENOENT" ? "NotFound" :
+    code === "ENOTDIR" ? "NotDirectory" :
+    code === "EACCES" || code === "EPERM" ? "PermissionDenied" :
+    code === "EEXIST" ? "AlreadyExists" :
+    code === "EINVAL" || code === "ENAMETOOLONG" ? "InvalidInput" :
+    code === "EISDIR" ? "IsDirectory" :
+    "Other";
+  return { tag, operation, path, nativeDetail: String(ex) };
 }
 
 export const Fs = {
@@ -550,8 +576,99 @@ export const Fs = {
     } catch {
       return false;
     }
+  },
+  deleteTree(path: string): BoringResult<boolean, _FsErr> {
+    let st: { isDirectory(): boolean };
+    try {
+      st = _getNodeFs().lstatSync(path);
+    } catch (ex) {
+      return { ok: false, error: _fsErr("deleteTree", path, ex) };
+    }
+    if (!st.isDirectory()) {
+      return { ok: false, error: { tag: "NotDirectory", operation: "deleteTree", path, nativeDetail: "ENOTDIR" } };
+    }
+    try {
+      _getNodeFs().rmSync(path, { recursive: true });
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("deleteTree", path, ex) };
+    }
   }
 };
+
+export const Env = {
+  get(key: string): string | null {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    const val = g.process?.env?.[key];
+    return val === undefined ? null : val;
+  }
+};
+
+export const Process = {
+  args(): string[] {
+    return boringArgs();
+  },
+  exit(code: number): never {
+    return boringExit(code);
+  }
+};
+
+export const Lambda = {
+  array<T>(it: Iterable<T>): T[] {
+    return Array.from(it);
+  },
+  count<T>(it: Iterable<T>, pred?: (item: T) => boolean): number {
+    let n = 0;
+    for (const item of it) {
+      if (pred === undefined || pred(item)) n += 1;
+    }
+    return n;
+  },
+  exists<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
+    for (const item of it) {
+      if (pred(item)) return true;
+    }
+    return false;
+  },
+  foreach<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
+    for (const item of it) {
+      if (!pred(item)) return false;
+    }
+    return true;
+  },
+  has<T>(it: Iterable<T>, value: T): boolean {
+    for (const item of it) {
+      if (item === value) return true;
+    }
+    return false;
+  },
+  filter<T>(it: Iterable<T>, pred: (item: T) => boolean): T[] {
+    const out: T[] = [];
+    for (const item of it) {
+      if (pred(item)) out.push(item);
+    }
+    return out;
+  },
+  map<T, R>(it: Iterable<T>, fn: (item: T) => R): R[] {
+    const out: R[] = [];
+    for (const item of it) {
+      out.push(fn(item));
+    }
+    return out;
+  },
+  iter<T>(it: Iterable<T>, fn: (item: T) => void): void {
+    for (const item of it) {
+      fn(item);
+    }
+  }
+};
+
+export function withoutDirectory(path: string): string {
+  const slash = path.lastIndexOf("/");
+  const backslash = path.lastIndexOf("\\\\");
+  const idx = slash > backslash ? slash : backslash;
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
 
 export function boringArgs(): string[] {
   const g = globalThis as { process?: { argv?: string[] } };

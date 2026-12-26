@@ -548,7 +548,12 @@ class SwiftPrinterExpr {
 		w.withIndent(function() {
 			if (tail != null) {
 				SwiftPrinterStmt.printStmts(w, stmts);
-				if (stmts.length > 0) {
+				var tailIsFatal = switch (tail.kind) {
+					case ECall(TCTFreeFunc("fatalError", _), _): true;
+					case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+					case _: false;
+				};
+				if (stmts.length > 0 && !tailIsFatal) {
 					w.write("return ");
 				}
 				w.writeln(printRootExpr(tail));
@@ -558,7 +563,14 @@ class SwiftPrinterExpr {
 					case SExpr(e, _) if (!isVoidExpr(e)):
 						var head = stmts.slice(0, stmts.length - 1);
 						SwiftPrinterStmt.printStmts(w, head);
-						w.write("return ");
+						var isFatal = switch (e.kind) {
+							case ECall(TCTFreeFunc("fatalError", _), _): true;
+							case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+							case _: false;
+						};
+						if (!isFatal) {
+							w.write("return ");
+						}
 						w.writeln(printRootExpr(e));
 					case SExpr({kind: EBlockExpr(innerStmts, innerTail)}, _) if (isConcreteBlockRetType(retTy)):
 						var head = stmts.slice(0, stmts.length - 1);

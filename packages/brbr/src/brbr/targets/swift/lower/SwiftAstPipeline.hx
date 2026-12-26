@@ -40,13 +40,38 @@ class SwiftAstPipeline {
 			files.push(lowerModule(view.program.modules[i], view, ownership, plan));
 			i = i + 1;
 		}
+		var grants = new Array<TAccessGrant>();
+		var gmi = 0;
+		while (gmi < view.program.modules.length) {
+			var gmod = view.program.modules[gmi];
+			var gdi = 0;
+			while (gdi < gmod.decls.length) {
+				switch (gmod.decls[gdi]) {
+					case IDClass(gcls) | IDInterface(gcls):
+						var mei = 0;
+						while (mei < gcls.meta.length) {
+							var entry = gcls.meta[mei];
+							if (entry.name == ":access" && entry.params.length > 0) {
+								var raw = StringTools.trim(entry.params[0]);
+								if (raw.length > 0) {
+									grants.push({moduleName: gmod.name, targetSymbol: raw, kind: "access"});
+								}
+							}
+							mei = mei + 1;
+						}
+					case _:
+				}
+				gdi = gdi + 1;
+			}
+			gmi = gmi + 1;
+		}
 		return {
 			target: TTSwift,
 			files: files,
 			entryPoint: null,
 			testEntries: [],
 			packageDeps: [],
-			accessGrants: [],
+			accessGrants: grants,
 			externBindings: []
 		};
 	}

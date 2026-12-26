@@ -280,10 +280,61 @@ class DefaultArgPass {
 	}
 
 	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
+		var localDefaults:Array<{varId:Int, defaults:Array<Null<IrExpr>>}> = [];
+		function findLocalDefaults(varId:Int):Null<Array<Null<IrExpr>>> {
+			var i = localDefaults.length - 1;
+			while (i >= 0) {
+				if (localDefaults[i].varId == varId) {
+					return localDefaults[i].defaults;
+				}
+				i = i - 1;
+			}
+			return null;
+		}
 		function rewrite(node:IrExpr):IrExpr {
+			switch (node.kind) {
+				case EVar(v, init) if (init != null):
+					switch (ExprNorm.stripWrap(init).kind) {
+						case EFunction(fn):
+							var defs:Array<Null<IrExpr>> = [];
+							var anyDef = false;
+							var ai = 0;
+							while (ai < fn.args.length) {
+								var d = fn.args[ai].defaultExpr;
+								defs.push(d);
+								if (d != null) anyDef = true;
+								ai = ai + 1;
+							}
+							if (anyDef) {
+								localDefaults.push({varId: v.id, defaults: defs});
+							}
+						case _:
+					}
+				case _:
+			}
 			var mapped = ExprNorm.mapChildren(node, rewrite);
 			return switch (mapped.kind) {
 				case ECall(callee, args):
+					var localDefs:Null<Array<Null<IrExpr>>> = switch (ExprNorm.stripWrap(callee).kind) {
+						case ELocal(v): findLocalDefaults(v.id);
+						case _: null;
+					};
+					if (localDefs != null && args.length < localDefs.length) {
+						var filled = args.copy();
+						var added = false;
+						var i = args.length;
+						while (i < localDefs.length) {
+							var d = localDefs[i];
+							if (d == null) break;
+							filled.push(d);
+							added = true;
+							i = i + 1;
+						}
+						if (added) {
+							expandedCount = expandedCount + 1;
+							return ExprNorm.cloneExpr(mapped, ECall(callee, filled));
+						}
+					}
 					var defaults = resolveCalleeDefaults(callee, symtab);
 					if (defaults == null || args.length >= defaults.length) {
 						mapped;

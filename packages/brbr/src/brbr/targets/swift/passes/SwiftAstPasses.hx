@@ -760,6 +760,23 @@ class SwiftAstPasses {
 				stmtsMutateParam(stmts, name) || (tail != null && exprMutatesParam(tail, name));
 			case EExt(SEInOut(inner)): exprRootIdent(inner) == name || exprMutatesParam(inner, name);
 			case EExt(SEForceUnwrap(inner)): exprMutatesParam(inner, name);
+			case EExt(SELabeledCall(target, lArgs)):
+				switch (target) {
+					case TCTMethod(recv, mName):
+						if (isMutatingMethod(mName) && exprRootIdent(recv) == name) return true;
+						if (exprMutatesParam(recv, name)) return true;
+					case TCTStaticMethod(clsName, mName):
+						var ai = 0;
+						while (ai < lArgs.length) {
+							if (exprRootIdent(lArgs[ai].value) == name && isInoutTarget(clsName, mName, ai)) return true;
+							ai++;
+						}
+					case TCTClosure(c):
+						if (exprMutatesParam(c, name)) return true;
+					case _:
+				}
+				for (a in lArgs) if (exprMutatesParam(a.value, name)) return true;
+				false;
 			case _: false;
 		};
 	}
@@ -1100,6 +1117,28 @@ class SwiftAstPasses {
 				}
 			}
 		}
+		if (prog.accessGrants.length > 0) {
+			for (file in prog.files) {
+				for (decl in file.decls) {
+					switch (decl) {
+						case DClass(c):
+							var granted = false;
+							for (g in prog.accessGrants) {
+								if (g.targetSymbol == c.fullName || g.targetSymbol == c.name) {
+									granted = true;
+									break;
+								}
+							}
+							if (granted) {
+								for (f in c.fields) if (f.visibility == TVInternal) f.visibility = TVPublic;
+								for (m in c.methods) if (m.visibility == TVInternal) m.visibility = TVPublic;
+								for (sm in c.staticMethods) if (sm.visibility == TVInternal) sm.visibility = TVPublic;
+							}
+						case _:
+					}
+				}
+			}
+		}
 		if (publicProtoMethods.length == 0) return;
 		for (file in prog.files) {
 			for (decl in file.decls) {
@@ -1264,6 +1303,12 @@ class SwiftAstPasses {
 							case _: false;
 						};
 						var dTy = lookupStructFieldType(targetName, rf.name);
+						if (dTy != null) {
+							var nestedTarget = extractNamedType(dTy);
+							if (nestedTarget != null) {
+								rval = retargetRecordLit(rval, nestedTarget);
+							}
+						}
 						if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
 							var isNullLit = switch (rval.kind) {
 								case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
@@ -2554,6 +2599,7 @@ class SwiftAstPasses {
 		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var outParams = fn.params;
+		var outTypeParams = fn.typeParams;
 		var outRetType = fn.retType;
 		var outBody:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = null;
 		if (fn.body != null) {
@@ -2604,7 +2650,7 @@ class SwiftAstPasses {
 			for (op in outParams) {
 				if (!op.isInout) {
 					switch (op.ty) {
-						case TTyNullable(TTyArray(_, _)) if (stmtsMutateParam(outBody, op.name)):
+						case TTyArray(_, _) | TTyNullable(TTyArray(_, _)) if (stmtsMutateParam(outBody, op.name)):
 							shadows.push(SLocal(
 								op.name,
 								op.ty,
@@ -2618,6 +2664,19 @@ class SwiftAstPasses {
 			}
 			if (shadows.length > 0) {
 				outBody = shadows.concat(outBody);
+			}
+			if (outTypeParams.length > 0) {
+				var eqParams = new Array<TTypeParam<SwiftTyExt>>();
+				var tpChanged = false;
+				for (tp in outTypeParams) {
+					if (tp.bounds.length == 0 && stmtsCompareTypeParam(outBody, outParams, tp.name)) {
+						eqParams.push({name: tp.name, bounds: [TTyNamed("Equatable", "Equatable", [])]});
+						tpChanged = true;
+					} else {
+						eqParams.push(tp);
+					}
+				}
+				if (tpChanged) outTypeParams = eqParams;
 			}
 			var didPropagateThrow = fnHasPropagateThrow;
 			currentFnRetNullable = savedFnRetNull;
@@ -2633,6 +2692,16 @@ class SwiftAstPasses {
 					case _: false;
 				};
 				outBody = rewriteNonResultReturnsInBlock(outBody, isVoid);
+				if (!isVoid && outBody.length > 0 && lastStmtIsOpenIfChain(outBody[outBody.length - 1])) {
+					outBody.push(SExpr(
+						CoreAst.mkExpr(
+							ECall(TCTFreeFunc("fatalError", null), [CoreAst.mkExpr(ELit(TLString("unreachable switch")), CoreAst.stringType(), fn.span)]),
+							CoreAst.neverType(),
+							fn.span
+						),
+						fn.span
+					));
+				}
 			} else if (didPropagateThrow) {
 				outBody = wrapWithPropagateCatch(outBody, outRetType, fn.span);
 			}
@@ -2640,7 +2709,7 @@ class SwiftAstPasses {
 		return {
 			name: fn.name,
 			visibility: fn.visibility,
-			typeParams: fn.typeParams,
+			typeParams: outTypeParams,
 			params: outParams,
 			retType: outRetType,
 			body: outBody,
@@ -2648,6 +2717,73 @@ class SwiftAstPasses {
 			isAsync: fn.isAsync,
 			isOverride: fn.isOverride,
 			span: fn.span
+		};
+	}
+
+	static function lastStmtIsOpenIfChain(stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (stmt) {
+			case SIf(_, _, elseBranch, _):
+				if (elseBranch == null) {
+					true;
+				} else if (elseBranch.length == 1) {
+					lastStmtIsOpenIfChain(elseBranch[0]);
+				} else {
+					false;
+				}
+			case _: false;
+		};
+	}
+
+	static function stmtsCompareTypeParam(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		params:Array<TParam<SwiftTyExt>>,
+		tpName:String
+	):Bool {
+		var varNames = new Array<String>();
+		for (p in params) {
+			switch (p.ty) {
+				case TTyParam(n) if (n == tpName): varNames.push(p.name);
+				case TTyNamed(_, n, _) if (n == tpName): varNames.push(p.name);
+				case _:
+			}
+		}
+		if (varNames.length == 0) return false;
+		for (s in stmts) {
+			if (stmtComparesAnyIdent(s, varNames)) return true;
+		}
+		return false;
+	}
+
+	static function stmtsCompareAnyIdent(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, names:Array<String>):Bool {
+		for (x in stmts) if (stmtComparesAnyIdent(x, names)) return true;
+		return false;
+	}
+
+	static function stmtComparesAnyIdent(s:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, names:Array<String>):Bool {
+		return switch (s) {
+			case SReturn(e, _) if (e != null): exprComparesAnyIdent(e, names);
+			case SExpr(e, _): exprComparesAnyIdent(e, names);
+			case SLocal(_, _, _, init, _) if (init != null): exprComparesAnyIdent(init, names);
+			case SIf(c, tb, eb, _):
+				exprComparesAnyIdent(c, names)
+				|| stmtsCompareAnyIdent(tb, names)
+				|| (eb != null && stmtsCompareAnyIdent(eb, names));
+			case SBlock(inner, _):
+				stmtsCompareAnyIdent(inner, names);
+			case _: false;
+		};
+	}
+
+	static function exprComparesAnyIdent(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, names:Array<String>):Bool {
+		return switch (e.kind) {
+			case EBinary(TBEq | TBNotEq, l, r):
+				var lHit = switch (l.kind) { case EIdent(n): names.indexOf(n) >= 0; case _: false; };
+				var rHit = switch (r.kind) { case EIdent(n): names.indexOf(n) >= 0; case _: false; };
+				lHit || rHit || exprComparesAnyIdent(l, names) || exprComparesAnyIdent(r, names);
+			case EBinary(_, l, r): exprComparesAnyIdent(l, names) || exprComparesAnyIdent(r, names);
+			case EUnary(_, o): exprComparesAnyIdent(o, names);
+			case ECond(c, t, f): exprComparesAnyIdent(c, names) || exprComparesAnyIdent(t, names) || exprComparesAnyIdent(f, names);
+			case _: false;
 		};
 	}
 
@@ -3412,6 +3548,9 @@ class SwiftAstPasses {
 				if (isMutatingMethod(name)) {
 					markMutatedTarget(outRecv, scope);
 				}
+				if (isSwiftOptionalExpr(outRecv)) {
+					outRecv = ensureUnwrapped(outRecv);
+				}
 				TCTMethod(outRecv, name);
 			case TCTStaticMethod(typeName, name):
 				if (!hasClassStaticMethod(typeName, name) && hasImplStaticMethod(typeName, name)) {
@@ -3536,6 +3675,10 @@ class SwiftAstPasses {
 						ECall(outTarget, outArgs);
 					case TCTFreeFunc(fName, _) if ((fName == "Int" || fName == "Int32" || fName == "UInt32" || fName == "Double" || fName == "Float") && outArgs.length == 1 && isSwiftOptionalExpr(outArgs[0])):
 						outArgs[0] = ensureUnwrapped(outArgs[0]);
+						ECall(outTarget, outArgs);
+					case TCTFreeFunc(fName, _) if ((fName == "boringAdd" || fName == "boringSub" || fName == "boringMul" || fName == "boringUShr") && outArgs.length == 2):
+						if (isSwiftOptionalExpr(outArgs[0])) outArgs[0] = ensureUnwrapped(outArgs[0]);
+						if (isSwiftOptionalExpr(outArgs[1])) outArgs[1] = ensureUnwrapped(outArgs[1]);
 						ECall(outTarget, outArgs);
 					case TCTStaticMethod("Test", "equals") if (outArgs.length >= 2):
 						var a0Opt = switch (outArgs[0].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
@@ -3748,6 +3891,9 @@ class SwiftAstPasses {
 					var val = transformExpr(field.value, scope);
 					if (typeName != null) {
 						var declaredTy = lookupStructFieldType(typeName, field.name);
+						if (declaredTy != null) {
+							val = retargetExprToType(val, declaredTy);
+						}
 						if (declaredTy != null && !isNullableTy(declaredTy) && (isNullableTy(val.ty) || isSwiftOptionalExpr(val))) {
 							var isNullLit = switch (val.kind) {
 								case ELit(TLNull): true;
@@ -3819,6 +3965,22 @@ class SwiftAstPasses {
 				if (!isNullableTy(expr.ty)) {
 					if (isSwiftOptionalExpr(outThen)) outThen = ensureUnwrapped(outThen);
 					if (isSwiftOptionalExpr(outElse)) outElse = ensureUnwrapped(outElse);
+				} else {
+					var thenIsMapGet = switch (outThen.kind) {
+						case ECall(TCTMethod(_, "get"), _): true;
+						case _: false;
+					};
+					var condIsMapHas = switch (outCond.kind) {
+						case ECall(TCTMethod(_, "has"), _): true;
+						case _: false;
+					};
+					var elseIsNull = switch (outElse.kind) {
+						case ELit(TLNull): true;
+						case _: false;
+					};
+					if (condIsMapHas && thenIsMapGet && !elseIsNull && !isSwiftOptionalExpr(outElse)) {
+						outThen = ensureUnwrapped(outThen);
+					}
 				}
 				ECond(outCond, outThen, outElse);
 			case ECast(inner, targetType, castKind):
@@ -3880,6 +4042,16 @@ class SwiftAstPasses {
 					};
 					if (outTail == null && outStmts.length > 0 && !isVoidBlock) {
 						outStmts = brbr.targets.swift.lower.SwiftLowerControlAndDecl.wrapTailWithReturn(outStmts, expr.span);
+						if (lastStmtIsOpenIfChain(outStmts[outStmts.length - 1])) {
+							outStmts.push(SExpr(
+								CoreAst.mkExpr(
+									ECall(TCTFreeFunc("fatalError", null), [CoreAst.mkExpr(ELit(TLString("unreachable switch")), CoreAst.stringType(), expr.span)]),
+									CoreAst.neverType(),
+									expr.span
+								),
+								expr.span
+							));
+						}
 					}
 				}
 				var blockFloat = extractFloatTy(expr.ty);
@@ -4221,10 +4393,20 @@ class SwiftAstPasses {
 				ECast(hoistExpr(inner, prefix), kind, ty);
 			case EExt(SEForceUnwrap(inner)):
 				EExt(SEForceUnwrap(hoistExpr(inner, prefix)));
+			case EExt(SETryExpr(kind, inner)):
+				EExt(SETryExpr(kind, hoistExpr(inner, prefix)));
 			case EExt(SEOptionalChain(recv, name)):
 				EExt(SEOptionalChain(hoistExpr(recv, prefix), name));
 			case EExt(SEInOut(inner)):
-				EExt(SEInOut(hoistExpr(inner, prefix)));
+				var hInner = hoistExpr(inner, prefix);
+				switch (hInner.kind) {
+					case EArrayLit(_):
+						var tmp = "__inout_tmp_" + hoistCounter++;
+						prefix.push(SLocal(tmp, hInner.ty, TMVar, hInner, hInner.span));
+						EExt(SEInOut(CoreAst.mkExpr(EIdent(tmp), hInner.ty, hInner.span)));
+					case _:
+						EExt(SEInOut(hInner));
+				}
 			case EExt(SELabeledCall(callee, args)):
 				var hCallee = switch (callee) {
 					case TCTMethod(recv, name): TCTMethod(hoistExpr(recv, prefix), name);
