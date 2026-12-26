@@ -2429,10 +2429,162 @@ class RustBackendTests {
 		};
 		var r17After = brbr.targets.rust.passes.RustSharedCellPass.run(r17Prog);
 		var r17Printed = RustPrinterDecl.printFile(r17After.files[0]);
-		assert(contains(r17Printed, "let mut __memo_guard = slot.value.borrow();"), "memo-slot creates RefCell borrow guard: " + r17Printed);
+		assert(contains(r17Printed, "let __memo_cell = slot.value.clone();"), "memo-slot clones Rc cell handle: " + r17Printed);
+		assert(contains(r17Printed, "let mut __memo_guard = __memo_cell.borrow();"), "memo-slot creates RefCell borrow guard: " + r17Printed);
 		assert(contains(r17Printed, "drop(__memo_guard);"), "memo-slot drops borrow guard before borrow_mut: " + r17Printed);
 		assert(contains(r17Printed, "let memo: &Item = match &*__memo_guard"), "memo-slot binds shared ref from guard: " + r17Printed);
 		assert(contains(r17Printed, "score(memo, memo.count)"), "memo-slot unwraps &memo to memo: " + r17Printed);
 		assert(!contains(r17Printed, ".borrow().clone()"), "memo-slot must not clone cached value: " + r17Printed);
+
+		// Round 18: predicate memo-slot borrow avoids deep-cloning Option<T> on cache hit.
+		var r18SlotExpr = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("holder"), r17ItemTy, null), "slot"), r17ItemTy, null);
+		var r18PredCached = CoreAst.mkExpr(EIdent("cached_p"), r17OptItemTy, null);
+		var r18PredFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "read_pred_memo",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r15I32Ty,
+			body: [
+				SLocal("cached_p", r17OptItemTy, TMLet,
+					CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REBorrowCall(r18SlotExpr, false)), r17OptItemTy, null))), r17OptItemTy, null), null),
+				SLocal("pred_val", r17ItemTy, TMVar, null, null),
+				SIf(
+					CoreAst.mkExpr(EExt(REMatchArm(
+						CoreAst.mkExpr(EExt(REClone(r18PredCached)), r17OptItemTy, null),
+						[
+							{
+								pat: PEnum("Option", "Some", [PBind("cached_p", false)]),
+								guard: null,
+								value: CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cached_p"), r17ItemTy, null), "ok"), TTyScalar(TSBool), null)
+							},
+							{
+								pat: PWildcard,
+								guard: null,
+								value: CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null)
+							}
+						]
+					)), TTyScalar(TSBool), null),
+					[
+						SAssign(CoreAst.mkExpr(EIdent("pred_val"), r17ItemTy, null), null,
+							CoreAst.mkExpr(EExt(REMatchArm(
+								r18PredCached,
+								[
+									{pat: PEnum("Option", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), r17ItemTy, null)},
+									{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), null, null)}
+								]
+							)), r17ItemTy, null), null)
+					],
+					[
+						SAssign(CoreAst.mkExpr(EIdent("pred_val"), r17ItemTy, null), null,
+							CoreAst.mkExpr(EExt(REPathCall(["Item", "build"], [])), r17ItemTy, null), null),
+						SAssign(
+							CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(r18SlotExpr, true)), null, null))), null, null),
+							null,
+							CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("pred_val"), r17ItemTy, null))), r17ItemTy, null)]), r17OptItemTy, null),
+							null
+						)
+					],
+					null
+				),
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("score", null), [
+					CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("pred_val"), r17ItemTy, null))), null, null),
+					CoreAst.mkExpr(EIdent("holder"), r17ItemTy, null)
+				]), r15I32Ty, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r18Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.PredMemo", outputPath: "demo/pred_memo.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r18PredFn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r18After = brbr.targets.rust.passes.RustSharedCellPass.run(r18Prog);
+		var r18Printed = RustPrinterDecl.printFile(r18After.files[0]);
+		assert(contains(r18Printed, "let __pred_val_cell = holder.slot.clone();"), "pred memo-slot clones Rc cell handle: " + r18Printed);
+		assert(contains(r18Printed, "let mut __pred_val_guard = __pred_val_cell.borrow();"), "pred memo-slot creates borrow guard: " + r18Printed);
+		assert(contains(r18Printed, "let pred_val: &Item = match &*__pred_val_guard"), "pred memo-slot binds shared ref: " + r18Printed);
+		assert(!contains(r18Printed, ".borrow().clone()"), "pred memo-slot must not clone cached value: " + r18Printed);
+
+		// Round 19: unrelated &mut borrow must not block memo-slot RefCell borrow.
+		var r19Fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "read_memo_with_other_mut",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r15I32Ty,
+			body: r17Fn.body.concat([
+				SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("touch", null), [
+					CoreAst.mkExpr(EExt(RERef(true, CoreAst.mkExpr(EIdent("other"), r15I32Ty, null))), null, null)
+				]), TTyScalar(TSVoid), null), null)
+			]),
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		// Move final return to end
+		r19Fn.body = [
+			r17Fn.body[0], r17Fn.body[1], r17Fn.body[2], r17Fn.body[3],
+			SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("touch", null), [
+				CoreAst.mkExpr(EExt(RERef(true, CoreAst.mkExpr(EIdent("other"), r15I32Ty, null))), null, null)
+			]), TTyScalar(TSVoid), null), null),
+			r17Fn.body[4]
+		];
+		var r19Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.MemoMut", outputPath: "demo/memo_mut.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r19Fn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r19After = brbr.targets.rust.passes.RustSharedCellPass.run(r19Prog);
+		var r19Printed = RustPrinterDecl.printFile(r19After.files[0]);
+		assert(contains(r19Printed, "let __memo_cell = slot.value.clone();"), "unrelated &mut must not block memo-slot borrow: " + r19Printed);
+		assert(!contains(r19Printed, ".borrow().clone()"), "unrelated &mut must not leave borrow().clone(): " + r19Printed);
+
+		// Round 20: map.get(&k).cloned() + let Some(e) = e else { return None; } borrows entry.
+		var r20MapExpr = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r17ItemTy, null), "map"), r17ItemTy, null);
+		var r20GetExpr = CoreAst.mkExpr(ECall(TCTMethod(r20MapExpr, "get"), [
+			CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("key"), r17ItemTy, null))), null, null)
+		]), r17OptItemTy, null);
+		var r20ClonedExpr = CoreAst.mkExpr(ECall(TCTMethod(r20GetExpr, "cloned"), []), r17OptItemTy, null);
+		var r20Fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "get_entry",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r17OptItemTy,
+			body: [
+				SLocal("entry", r17OptItemTy, TMLet, r20ClonedExpr, null),
+				SExt(RSLetElse(
+					PEnum("Option", "Some", [PBind("entry", false)]),
+					CoreAst.mkExpr(EIdent("entry"), r17OptItemTy, null),
+					[SReturn(CoreAst.mkExpr(EIdent("None"), r17OptItemTy, null), null)]
+				)),
+				SLocal("s", r15I32Ty, TMLet, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("entry"), r17ItemTy, null), "slot"), r15I32Ty, null), null),
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("entry"), r17ItemTy, null), "val"), r17ItemTy, null)
+				]), r17OptItemTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r20Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.MapGet", outputPath: "demo/map_get.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r20Fn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r20After = brbr.targets.rust.passes.RustSharedCellPass.run(r20Prog);
+		var r20Printed = RustPrinterDecl.printFile(r20After.files[0]);
+		assert(contains(r20Printed, "let Option::Some(entry) = self.map.get(&key) else"), "map.get borrow rewrites let-else: " + r20Printed);
+		assert(!contains(r20Printed, ".cloned()"), "map.get borrow removes .cloned(): " + r20Printed);
+		assert(contains(r20Printed, "return Some(entry.val.clone());"), "map.get borrow clones only returned field: " + r20Printed);
 	}
 }

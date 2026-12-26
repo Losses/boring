@@ -830,6 +830,7 @@ class RustSharedCellPass {
 			if (i + 3 < stmts.length) {
 				var matched = tryMatchMemoSlotBorrow(stmts, i);
 				if (matched != null) {
+					out.push(matched.cellStmt);
 					out.push(matched.guardStmt);
 					out.push(matched.ifStmt);
 					out.push(matched.bindStmt);
@@ -843,6 +844,35 @@ class RustSharedCellPass {
 					continue;
 				}
 			}
+			if (i + 2 < stmts.length) {
+				var predMatched = tryMatchMemoSlotPredicateBorrow(stmts, i);
+				if (predMatched != null) {
+					out.push(predMatched.cellStmt);
+					out.push(predMatched.guardStmt);
+					out.push(predMatched.ifStmt);
+					out.push(predMatched.bindStmt);
+					var j = i + 3;
+					while (j < stmts.length) {
+						stmts[j] = unwrapRefOfIdentInStmt(stmts[j], predMatched.valName);
+						j = j + 1;
+					}
+					i = i + 3;
+					continue;
+				}
+			}
+			if (i + 1 < stmts.length) {
+				var mgMatched = tryMatchMapGetBorrow(stmts, i);
+				if (mgMatched != null) {
+					out.push(mgMatched.letElseStmt);
+					var k = i + 2;
+					while (k < stmts.length - 1) {
+						out.push(stmts[k]);
+						k = k + 1;
+					}
+					out.push(mgMatched.retStmt);
+					return out;
+				}
+			}
 			out.push(stmts[i]);
 			i = i + 1;
 		}
@@ -853,6 +883,7 @@ class RustSharedCellPass {
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		i:Int
 	):Null<{
+		cellStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		guardStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		ifStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		bindStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
@@ -922,7 +953,8 @@ class RustSharedCellPass {
 		// 1. cachedName and isNoneName must not be referenced after statement 3.
 		// 2. cellKey must never be borrow_mut'd again in the remainder.
 		// 3. valName must only be used via field reads (val.field) or shared borrow (&val).
-		var rootName = exprRootIdent(cellExpr);
+		// Note: we clone the Rc cell handle into a local so moving the owning struct later
+		// (e.g., layout_memo) does not trigger E0505.
 		var k = i + 4;
 		while (k < stmts.length) {
 			if (stmtMentionsIdent(stmts[k], cachedName) || stmtMentionsIdent(stmts[k], isNoneName)) {
@@ -934,19 +966,25 @@ class RustSharedCellPass {
 			if (!stmtOnlyBorrowsOrReadsFields(stmts[k], valName)) {
 				return null;
 			}
-			if (rootName != null && !stmtOnlyBorrowsOrReadsFields(stmts[k], rootName)) {
-				return null;
-			}
 			k = k + 1;
 		}
 
+		var cellName = "__" + valName + "_cell";
 		var guardName = "__" + valName + "_guard";
 		var builtName = "__" + valName + "_built";
+		var cellRefExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(EIdent(cellName), cellExpr.ty, span);
+		var cellStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+			cellName,
+			null,
+			TMLet,
+			CoreAst.mkExpr(EExt(REClone(cellExpr)), cellExpr.ty, span),
+			span
+		);
 		var guardStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
 			guardName,
 			null,
 			TMVar,
-			CoreAst.mkExpr(EExt(REBorrowCall(cellExpr, false)), null, span),
+			CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, false)), null, span),
 			span
 		);
 		var ifStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SIf(
@@ -955,7 +993,7 @@ class RustSharedCellPass {
 				SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("drop", null), [CoreAst.mkExpr(EIdent(guardName), null, span)]), TTyScalar(TSVoid), span), span),
 				SLocal(builtName, valTy, TMLet, computeExpr, span),
 				SAssign(
-					CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(cellExpr2, true)), null, span))), null, span),
+					CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, true)), null, span))), null, span),
 					null,
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [CoreAst.mkExpr(EIdent(builtName), valTy, span)]), TTyNullable(valTy), span),
 					span
@@ -963,7 +1001,7 @@ class RustSharedCellPass {
 				SAssign(
 					CoreAst.mkExpr(EIdent(guardName), null, span),
 					null,
-					CoreAst.mkExpr(EExt(REBorrowCall(cellExpr, false)), null, span),
+					CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, false)), null, span),
 					span
 				)
 			],
@@ -992,7 +1030,286 @@ class RustSharedCellPass {
 			)), refValTy, span),
 			span
 		);
-		return {guardStmt: guardStmt, ifStmt: ifStmt, bindStmt: bindStmt, valName: valName};
+		return {cellStmt: cellStmt, guardStmt: guardStmt, ifStmt: ifStmt, bindStmt: bindStmt, valName: valName};
+	}
+
+	static function tryMatchMemoSlotPredicateBorrow(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		i:Int
+	):Null<{
+		cellStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		guardStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		ifStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		bindStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		valName:String
+	}> {
+		// Statement 0: let cached: Option<T> = <cell>.borrow().clone();
+		var cachedName:String;
+		var valTy:TType<RustTyExt>;
+		var cellExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var span;
+		switch (stmts[i]) {
+			case SLocal(n, TTyNullable(innerTy), TMLet, {kind: EExt(REClone({kind: EExt(REBorrowCall(ce, false))}))}, sp):
+				if (isSkipMemoInnerTy(innerTy)) return null;
+				cachedName = n;
+				valTy = innerTy;
+				cellExpr = ce;
+				span = sp;
+			case _:
+				return null;
+		}
+		var cellKey = exprPlaceKey(cellExpr);
+		if (cellKey == null) return null;
+
+		// Statement 1: let mut val: T;
+		var valName:String;
+		switch (stmts[i + 1]) {
+			case SLocal(vn, _, TMVar, null, _):
+				valName = vn;
+			case _:
+				return null;
+		}
+
+		// Statement 2: if match cached[.clone()] { Some(b) => pred, _ => false } { val = match cached { Some(v) => v, None => unreachable!() }; } else { val = compute; *<cell>.borrow_mut() = Some(val.clone()); }
+		var condSubjExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var condArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>;
+		var computeExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var cellExpr2:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		switch (stmts[i + 2]) {
+			case SIf(
+				{kind: EExt(REMatchArm(subj, arms))},
+				[SAssign({kind: EIdent(tvn)}, null, {kind: EExt(REMatchArm({kind: EIdent(tsn)}, tarms))}, _)],
+				[
+					SAssign({kind: EIdent(evn)}, null, comp, _),
+					SAssign({kind: EExt(REDeref({kind: EExt(REBorrowCall(ce2, true))}))}, null, rhs, _)
+				],
+				_
+			) if (tvn == valName && tsn == cachedName && evn == valName && unwrapSomeValIdent(rhs, valName) && arms.length == 2 && tarms.length == 2):
+				var isCachedSubj = switch (subj.kind) {
+					case EIdent(sn): sn == cachedName;
+					case EExt(REClone({kind: EIdent(sn)})): sn == cachedName;
+					case _: false;
+				};
+				if (!isCachedSubj) return null;
+				var isWildFalse = switch ([arms[1].pat, arms[1].guard, arms[1].value.kind]) {
+					case [PWildcard, null, ELit(TLBool(false))]: true;
+					case _: false;
+				};
+				if (!isWildFalse) return null;
+				condSubjExpr = subj;
+				condArms = arms;
+				computeExpr = comp;
+				cellExpr2 = ce2;
+			case _:
+				return null;
+		}
+		if (exprPlaceKey(cellExpr2) != cellKey) return null;
+
+		// Safety check on remainder of block:
+		var k = i + 3;
+		while (k < stmts.length) {
+			if (stmtMentionsIdent(stmts[k], cachedName)) {
+				return null;
+			}
+			if (stmtBorrowMutsCell(stmts[k], cellKey)) {
+				return null;
+			}
+			if (!stmtOnlyBorrowsOrReadsFields(stmts[k], valName)) {
+				return null;
+			}
+			k = k + 1;
+		}
+
+		var cellName = "__" + valName + "_cell";
+		var guardName = "__" + valName + "_guard";
+		var builtName = "__" + valName + "_built";
+		var cellRefExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(EIdent(cellName), cellExpr.ty, span);
+		var cellStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+			cellName,
+			null,
+			TMLet,
+			CoreAst.mkExpr(EExt(REClone(cellExpr)), cellExpr.ty, span),
+			span
+		);
+		var guardStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+			guardName,
+			null,
+			TMVar,
+			CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, false)), null, span),
+			span
+		);
+		var predMatchExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(
+			EExt(REMatchArm(
+				CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(guardName), null, span))), null, span))), null, span),
+				condArms
+			)),
+			TTyScalar(TSBool),
+			span
+		);
+		var ifStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SIf(
+			CoreAst.mkExpr(EUnary(TUNot, predMatchExpr), TTyScalar(TSBool), span),
+			[
+				SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("drop", null), [CoreAst.mkExpr(EIdent(guardName), null, span)]), TTyScalar(TSVoid), span), span),
+				SLocal(builtName, valTy, TMLet, computeExpr, span),
+				SAssign(
+					CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, true)), null, span))), null, span),
+					null,
+					CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [CoreAst.mkExpr(EIdent(builtName), valTy, span)]), TTyNullable(valTy), span),
+					span
+				),
+				SAssign(
+					CoreAst.mkExpr(EIdent(guardName), null, span),
+					null,
+					CoreAst.mkExpr(EExt(REBorrowCall(cellRefExpr, false)), null, span),
+					span
+				)
+			],
+			null,
+			span
+		);
+		var refValTy:TType<RustTyExt> = TTyExt(RTRef(false, null, valTy));
+		var bindStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal(
+			valName,
+			refValTy,
+			TMLet,
+			CoreAst.mkExpr(EExt(REMatchArm(
+				CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(guardName), null, span))), null, span))), null, span),
+				[
+					{
+						pat: PEnum("Option", "Some", [PBind("__memo_v", false)]),
+						guard: null,
+						value: CoreAst.mkExpr(EIdent("__memo_v"), refValTy, span)
+					},
+					{
+						pat: PWildcard,
+						guard: null,
+						value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), null, span)
+					}
+				]
+			)), refValTy, span),
+			span
+		);
+		return {cellStmt: cellStmt, guardStmt: guardStmt, ifStmt: ifStmt, bindStmt: bindStmt, valName: valName};
+	}
+
+	/**
+	 * Eliminates full-entry clones on `map.get(&key).cloned()` followed by
+	 * `let Option::Some(x) = x else { ... };` when `map` is untouched in the
+	 * remainder, `x` is only read via field projections, and the block ends
+	 * with `return Some(x.<field>);`. Clones only `<field>`.
+	 */
+	static function tryMatchMapGetBorrow(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		i:Int
+	):Null<{
+		letElseStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		retStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	}> {
+		if (i + 2 >= stmts.length) return null;
+		var entryName:String;
+		var mapGetExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var mapKey:Null<String>;
+		switch (stmts[i]) {
+			case SLocal(n, TTyNullable(_), TMLet, {kind: ECall(TCTMethod(mg, "cloned"), [])}, _):
+				switch (mg.kind) {
+					case ECall(TCTMethod(mapExpr, "get"), [_]):
+						mapKey = exprPlaceKey(mapExpr);
+						if (mapKey == null) return null;
+						entryName = n;
+						mapGetExpr = mg;
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		var letPat:TPattern<RustStmtExt, RustExprExt, RustTyExt>;
+		var elseBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>;
+		switch (stmts[i + 1]) {
+			case SExt(RSLetElse(pat, {kind: EIdent(sn)}, eb)) if (sn == entryName):
+				switch (pat) {
+					case PEnum("Option", "Some", [PBind(bn, false)]) if (bn == entryName):
+						letPat = pat;
+						elseBody = eb;
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		// Require final statement to be `return Some(entry.<field>);`
+		var lastIdx = stmts.length - 1;
+		var retStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>;
+		switch (stmts[lastIdx]) {
+			case SReturn({kind: ECall(TCTFreeFunc("Some", someTy), [fieldExpr])}, rsp):
+				switch (fieldExpr.kind) {
+					case EField({kind: EIdent(fn)}, _) if (fn == entryName):
+						var clonedField = CoreAst.mkExpr(EExt(REClone(fieldExpr)), fieldExpr.ty, fieldExpr.span);
+						var newSome = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", someTy), [clonedField]), TTyNullable(fieldExpr.ty), rsp);
+						retStmt = SReturn(newSome, rsp);
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		// Safety check: between i+2 and lastIdx-1, `mapKey` must not be mentioned
+		// (prevents aliasing `&self.map` with `&mut self.map` or `self`), and `entryName`
+		// must only be accessed via field reads or shared borrows.
+		var k = i + 2;
+		while (k < lastIdx) {
+			if (stmtMentionsPlaceKey(stmts[k], mapKey)) return null;
+			if (!stmtOnlyBorrowsOrReadsFields(stmts[k], entryName)) return null;
+			k = k + 1;
+		}
+		var letElseStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SExt(RSLetElse(letPat, mapGetExpr, elseBody));
+		return {letElseStmt: letElseStmt, retStmt: retStmt};
+	}
+
+	static function stmtMentionsPlaceKey(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprMentionsPlaceKey(init, key);
+			case SAssign(t, _, v, _): exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(v, key);
+			case SExpr(e, _) | SThrow(e, _): exprMentionsPlaceKey(e, key);
+			case SReturn(e, _): e != null && exprMentionsPlaceKey(e, key);
+			case SIf(c, tb, eb, _):
+				exprMentionsPlaceKey(c, key) || stmtsMentionPlaceKey(tb, key) || (eb != null && stmtsMentionPlaceKey(eb, key));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprMentionsPlaceKey(c, key) || stmtsMentionPlaceKey(b, key);
+			case SForRange(_, st, en, _, b, _): exprMentionsPlaceKey(st, key) || exprMentionsPlaceKey(en, key) || stmtsMentionPlaceKey(b, key);
+			case SForIter(_, it, b, _): exprMentionsPlaceKey(it, key) || stmtsMentionPlaceKey(b, key);
+			case SBlock(b, _): stmtsMentionPlaceKey(b, key);
+			case _: false;
+		};
+	}
+
+	static function stmtsMentionPlaceKey(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, key:String):Bool {
+		for (s in stmts) if (stmtMentionsPlaceKey(s, key)) return true;
+		return false;
+	}
+
+	static function exprMentionsPlaceKey(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
+		var ek = exprPlaceKey(e);
+		if (ek == key) return true;
+		return switch (e.kind) {
+			case EField(r, _): exprMentionsPlaceKey(r, key);
+			case EIndex(r, idx): exprMentionsPlaceKey(r, key) || exprMentionsPlaceKey(idx, key);
+			case ECall(t, args):
+				var hit = switch (t) {
+					case TCTMethod(r, _): exprMentionsPlaceKey(r, key);
+					case TCTClosure(c): exprMentionsPlaceKey(c, key);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (exprMentionsPlaceKey(a, key)) return true;
+				false;
+			case EBinary(_, l, r): exprMentionsPlaceKey(l, key) || exprMentionsPlaceKey(r, key);
+			case EUnary(_, x) | ECast(x, _, _): exprMentionsPlaceKey(x, key);
+			case ECond(c, t, f): exprMentionsPlaceKey(c, key) || exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(f, key);
+			case EBlockExpr(st, tail): stmtsMentionPlaceKey(st, key) || (tail != null && exprMentionsPlaceKey(tail, key));
+			case EExt(RERef(_, x) | REDeref(x) | REClone(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x)):
+				exprMentionsPlaceKey(x, key);
+			case _: false;
+		};
 	}
 
 	static function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
@@ -1215,7 +1532,7 @@ class RustSharedCellPass {
 			case EBlockExpr(st, tail): stmtsOnlyBorrowOrReadFields(st, valName) && (tail == null || exprOnlyBorrowsOrReadsFields(tail, valName));
 			case EExt(ext):
 				switch (ext) {
-					case RERef(isMut, x): !isMut && exprOnlyBorrowsOrReadsFields(x, valName);
+					case RERef(isMut, x): isMut ? !exprMentionsIdent(x, valName) : exprOnlyBorrowsOrReadsFields(x, valName);
 					case REDeref(x) | REClone(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x) | REStaticMutexSet(_, x):
 						exprOnlyBorrowsOrReadsFields(x, valName);
 					case REPathCall(_, args) | REVecMacro(args) | REFormatMacro(_, args) | RESliceLit(args):
