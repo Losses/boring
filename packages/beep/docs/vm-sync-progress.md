@@ -31,7 +31,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-24` | `VmMemoryConfig` Validation & Compact 32-Bit `HeapRef` Hot Path | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmMemoryTest: 99/99`; `verify-selfhost.sh: EXIT=0`; `check:docs: hits: 0.` |
 | `WU-25` | L2 Slab Heap Allocator (`mimalloc`-inspired dual-list, 32-bit `>>>` bitmap, 8B header, `LargePage`, hysteresis shrink, iterative `decRef`) | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmSlabHeapTest: 511/511`; `verify-selfhost.sh: EXIT=0`; `doc-style`: `hits: 0.` |
 | `WU-26` | L3 Generational `(index, gen)` Arena + Hard No-L3-in-L2 Enforcement | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmArenaTest: 134/134`; `verify-selfhost.sh: EXIT=0`; `doc-style`: `hits: 0.` |
-| `WU-27` | SipHash-2-4, `VmSandboxMeter` & `ExternalBufHandle` (`implementation-plan.md` §`WU-28`) | IN PROGRESS | Track E active implementation in progress |
+| `WU-27` | SipHash-2-4, `VmSandboxMeter` & `ExternalBufHandle` (`implementation-plan.md` §`WU-28`) | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmSandboxTest: 218/218`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
+| `WU-28` | `.bbc -> Flat VM Bytecode` Lowering & Literal Opcodes Part 1 (`0x01`–`0x06`) (`implementation-plan.md` §`WU-29`) | IN PROGRESS | Track E active implementation in progress |
 
 ## Notes
 
