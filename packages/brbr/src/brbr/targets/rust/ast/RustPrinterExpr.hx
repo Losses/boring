@@ -500,11 +500,12 @@ class RustPrinterExpr {
 							recvStr + ".push(char::from_u32((" + argStrs[0] + ") as u32).unwrap_or('\\u{FFFD}'))";
 						} else if (name == "push_str" && args.length == 1) {
 							var a0 = args[0];
-							var isRef = switch (a0.kind) {
-								case EExt(RERef(_, _)): true;
-								case _: false;
+							var argStr = switch (a0.kind) {
+								case EExt(RERef(_, _)): argStrs[0];
+								case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
+									printRootExpr(r);
+								case _: "&(" + argStrs[0] + ")";
 							};
-							var argStr = isRef ? argStrs[0] : "&(" + argStrs[0] + ")";
 							recvStr + ".push_str(" + argStr + ")";
 						} else if (name == "floor" && args.length == 0 && recv.ty != null && switch (recv.ty) {
 							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
@@ -1028,6 +1029,15 @@ class RustPrinterExpr {
 		return switch (ext) {
 			case RERef(isMut, inner):
 				if (!isMut) {
+					switch (inner.kind) {
+						case ECall(TCTMethod(tsRecv, "to_string"), []) if (!(switch (tsRecv.kind) { case ELit(TLString(_)): true; case _: false; }) && tsRecv.ty != null && switch (tsRecv.ty) {
+							case TTyScalar(TSString) | TTyNamed("String", _, []): true;
+							case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("String", _, []))): true;
+							case _: false;
+						}):
+							return printExpr(CoreAst.mkExpr(EExt(RERef(false, tsRecv)), exprTy, inner.span), PSOperand, POUnary, null);
+						case _:
+					}
 					var innerIsImmutRef = (inner.ty != null && switch (inner.ty) {
 						case TTyExt(RTRef(false, _, _)): true;
 						case _: false;
@@ -1166,7 +1176,19 @@ class RustPrinterExpr {
 						case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
 						case _: false;
 					};
-					parts.push(needsDebug ? "format!(\"{:?}\", " + printRootExpr(a) + ")" : printRootExpr(a));
+					if (needsDebug) {
+						parts.push("format!(\"{:?}\", " + printRootExpr(a) + ")");
+					} else {
+						var fmtArgStr = switch (a.kind) {
+							case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
+								printRootExpr(r);
+							case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_substring"):
+								printExprExt(REPathCall(["crate", "boring_rt", "str_substring_view"], innerArgs), a.ty);
+							case _:
+								printRootExpr(a);
+						};
+						parts.push(fmtArgStr);
+					}
 				}
 				"format!(" + parts.join(", ") + ")";
 			case REMatchArm(subject, arms):
@@ -1325,7 +1347,7 @@ class RustPrinterExpr {
 					&& segments[1] == "boring_rt"
 					&& switch (segments[2]) {
 						case "bytes_of_string" | "parse_int" | "parse_float"
-							| "str_char_at" | "str_char_code_at" | "str_substring"
+							| "str_char_at" | "str_char_code_at" | "str_substring" | "str_substring_view"
 							| "str_last_index_of": true;
 						case _: false;
 					};
@@ -1363,7 +1385,7 @@ class RustPrinterExpr {
 						parts.push(printRootExpr(a));
 					}
 				}
-				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && segments[2] == "str_substring" && parts.length == 2) {
+				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && (segments[2] == "str_substring" || segments[2] == "str_substring_view") && parts.length == 2) {
 					parts.push("i32::MAX");
 				}
 				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && segments[2] == "array_splice" && parts.length == 3 && StringTools.startsWith(parts[0], "&mut ")) {

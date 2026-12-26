@@ -2954,5 +2954,38 @@ class RustBackendTests {
 		assert(contains(r43VecStr, "Vec<&'static str>"), "RustVecOptPass lowers literal-only Vec<String> to Vec<&'static str>: " + r43VecStr);
 		assert(contains(r43VecStr, "edges.push(\"End\")") && contains(r43VecStr, "edge == \"End\""), "RustVecOptPass strips to_string on push and compare: " + r43VecStr);
 		assert(!contains(r43VecStr, ".clone()") && !contains(r43VecStr, ".as_str()"), "RustVecOptPass avoids clone and as_str on &'static str: " + r43VecStr);
+
+		var r44BufRef = CoreAst.mkExpr(EIdent("buf"), r38StrTy, null);
+		var r44LitToStr = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("U+")), r38StrTy, null), "to_string"), []), r38StrTy, null);
+		var r44PushLit = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44LitToStr]), r37VoidTy, null));
+		assert(r44PushLit == "buf.push_str(\"U+\")", "push_str strips literal to_string: " + r44PushLit);
+
+		var r44SrcRef = CoreAst.mkExpr(EIdent("src"), r38StrTy, null);
+		var r44RedundRef = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTMethod(r44SrcRef, "to_string"), []), r38StrTy, null))), TTyExt(RTRef(false, null, r38StrTy)), null));
+		assert(r44RedundRef == "&src", "RERef strips redundant to_string on String: " + r44RedundRef);
+
+		var r44SubCall = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_substring"], [r44SrcRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null), CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), r38StrTy, null);
+		var r44Fmt = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}{}", [r44LitToStr, r44SubCall])), r38StrTy, null));
+		assert(contains(r44Fmt, "\"U+\"") && !contains(r44Fmt, ".to_string()") && contains(r44Fmt, "str_substring_view"), "format! strips literal to_string and uses str_substring_view: " + r44Fmt);
+
+		var r44EnumStr = RustPrinterDecl.printFile({
+			moduleName: "r44_enum",
+			outputPath: "r44_enum.rs",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DEnum({
+				name: "R44Role",
+				fullName: "R44Role",
+				visibility: TVPublic,
+				typeParams: [],
+				variants: [{name: "A", fields: [], index: 0, span: null}, {name: "B", fields: [], index: 1, span: null}],
+				isSealed: false,
+				isIndirect: false,
+				span: null
+			})]
+		});
+		assert(contains(r44EnumStr, "pub fn __enum_constructor_str(&self) -> &'static str") && contains(r44EnumStr, "f.write_str(self.__enum_constructor_str())"), "Enum Display::fmt uses zero-alloc __enum_constructor_str: " + r44EnumStr);
 	}
 }

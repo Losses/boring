@@ -597,19 +597,25 @@ class RustPrinterDecl {
 			w.newline();
 			w.writeln("impl " + edecl.name + " {");
 			w.indent();
-			w.writeln("pub fn __enum_constructor(&self) -> String {");
+			w.writeln("pub fn __enum_constructor_str(&self) -> &'static str {");
 			w.indent();
 			w.writeln("match self {");
 			w.indent();
 			for (v in edecl.variants) {
 				if (v.fields.length == 0) {
-					w.writeln(edecl.name + "::" + v.name + " => \"" + v.name + "\".to_string(),");
+					w.writeln(edecl.name + "::" + v.name + " => \"" + v.name + "\",");
 				} else {
-					w.writeln(edecl.name + "::" + v.name + " { .. } => \"" + v.name + "\".to_string(),");
+					w.writeln(edecl.name + "::" + v.name + " { .. } => \"" + v.name + "\",");
 				}
 			}
 			w.dedent();
 			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+			w.newline();
+			w.writeln("pub fn __enum_constructor(&self) -> String {");
+			w.indent();
+			w.writeln("self.__enum_constructor_str().to_string()");
 			w.dedent();
 			w.writeln("}");
 			if (allUnit) {
@@ -644,7 +650,7 @@ class RustPrinterDecl {
 			w.indent();
 			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
 			w.indent();
-			w.writeln("write!(f, \"{}\", self.__enum_constructor())");
+			w.writeln("f.write_str(self.__enum_constructor_str())");
 			w.dedent();
 			w.writeln("}");
 			w.dedent();
