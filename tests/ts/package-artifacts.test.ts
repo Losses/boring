@@ -64,7 +64,10 @@ function runBrbrBundle(
     outDir,
     defines,
   });
-  return { exitCode: result.exitCode, stderr: result.stdout + result.stderr };
+  return {
+    exitCode: result.exitCode,
+    stderr: result.exitCode === 0 ? result.stderr : result.stdout + result.stderr,
+  };
 }
 
 function tempRoot(label: string): string {
