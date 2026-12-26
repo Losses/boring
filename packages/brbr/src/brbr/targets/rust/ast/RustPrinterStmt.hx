@@ -361,9 +361,67 @@ class RustPrinterStmt {
 				}
 
 			case SWhile(cond, body, _span):
-				w.write("while " + RustPrinterExpr.printCondExpr(cond) + " ");
-				printBlock(w, body);
-				w.newline();
+				var condStr = RustPrinterExpr.printCondExpr(cond);
+				var hoistIdents = findUtf16CountIdents(condStr);
+				if (hoistIdents.length == 0) {
+					w.write("while " + condStr + " ");
+					printBlock(w, body);
+					w.newline();
+					return;
+				}
+				var bw = new SourceWriter("    ");
+				printBlock(bw, body);
+				var bodyStr = bw.finish();
+				var safeHoists:Array<{name:String, useView:Bool}> = [];
+				for (id in hoistIdents) {
+					if (id == "self") continue;
+					if (isStringIdentMutatedOrShadowed(condStr, id)) continue;
+					if (isStringIdentMutatedOrShadowed(bodyStr, id)) continue;
+					var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + id + "), ";
+					var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + id + ", ";
+					var useView = condStr.indexOf(ccNeedleParen) >= 0 || bodyStr.indexOf(ccNeedleParen) >= 0
+						|| condStr.indexOf(ccNeedleBare) >= 0 || bodyStr.indexOf(ccNeedleBare) >= 0;
+					safeHoists.push({name: id, useView: useView});
+				}
+				if (safeHoists.length == 0) {
+					w.write("while " + condStr + " ");
+					printBlock(w, body);
+					w.newline();
+				} else {
+					w.writeln("{");
+					w.indent();
+					for (h in safeHoists) {
+						var lenNeedle = h.name + ".encode_utf16().count() as i32";
+						if (h.useView) {
+							var viewVar = "__utf16_" + h.name;
+							var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + h.name + "), ";
+							var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + h.name + ", ";
+							w.writeln("let " + viewVar + " = crate::boring_rt::Utf16View::new(&(" + h.name + "));");
+							condStr = replaceExactUtf16Needle(condStr, lenNeedle, viewVar + ".len()");
+							bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, viewVar + ".len()");
+							condStr = condStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
+							bodyStr = bodyStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
+							condStr = condStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
+							bodyStr = bodyStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
+						} else {
+							var lenVar = "__utf16_len_" + h.name;
+							w.writeln("let " + lenVar + ": i32 = " + lenNeedle + ";");
+							condStr = replaceExactUtf16Needle(condStr, lenNeedle, lenVar);
+							bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, lenVar);
+						}
+					}
+					w.write("while " + condStr + " ");
+					var bodyLines = bodyStr.split("\n");
+					for (li in 0...bodyLines.length) {
+						if (li == 0) {
+							w.writeln(bodyLines[li]);
+						} else if (li < bodyLines.length - 1 || bodyLines[li].length > 0) {
+							w.writeln(bodyLines[li]);
+						}
+					}
+					w.dedent();
+					w.writeln("}");
+				}
 
 			case SDoWhile(body, cond, _span):
 				w.writeln("loop {");
@@ -729,6 +787,104 @@ class RustPrinterStmt {
 			case TTyNamed(_, "Vec", [elem]): elem;
 			case _: null;
 		};
+	}
+
+	static function isIdentCharCode(c:Int):Bool {
+		return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+	}
+
+	static function findUtf16CountIdents(condStr:String):Array<String> {
+		var suffix = ".encode_utf16().count() as i32";
+		var out:Array<String> = [];
+		var seen = new Map<String, Bool>();
+		var pos = 0;
+		while (true) {
+			var idx = condStr.indexOf(suffix, pos);
+			if (idx < 0) break;
+			var end = idx;
+			var start = end;
+			while (start > 0 && isIdentCharCode(condStr.charCodeAt(start - 1))) {
+				start--;
+			}
+			if (start < end) {
+				var precededByDot = start > 0 && condStr.charCodeAt(start - 1) == 46;
+				var first = condStr.charCodeAt(start);
+				var validStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95;
+				if (!precededByDot && validStart) {
+					var id = condStr.substr(start, end - start);
+					if (!seen.exists(id)) {
+						seen.set(id, true);
+						out.push(id);
+					}
+				}
+			}
+			pos = idx + suffix.length;
+		}
+		return out;
+	}
+
+	static function replaceExactUtf16Needle(src:String, needle:String, repl:String):String {
+		var out = new StringBuf();
+		var pos = 0;
+		while (true) {
+			var idx = src.indexOf(needle, pos);
+			if (idx < 0) {
+				out.add(src.substr(pos));
+				break;
+			}
+			var leftOk = idx == 0 || (!isIdentCharCode(src.charCodeAt(idx - 1)) && src.charCodeAt(idx - 1) != 46);
+			if (leftOk) {
+				out.add(src.substr(pos, idx - pos));
+				out.add(repl);
+				pos = idx + needle.length;
+			} else {
+				out.add(src.substr(pos, idx + 1 - pos));
+				pos = idx + 1;
+			}
+		}
+		return out.toString();
+	}
+
+	static function isStringIdentMutatedOrShadowed(code:String, name:String):Bool {
+		var n = name.length;
+		var len = code.length;
+		var pos = 0;
+		while (true) {
+			var idx = code.indexOf(name, pos);
+			if (idx < 0) break;
+			var leftOk = idx == 0 || (!isIdentCharCode(code.charCodeAt(idx - 1)) && code.charCodeAt(idx - 1) != 46);
+			var rightPos = idx + n;
+			var rightOk = rightPos >= len || !isIdentCharCode(code.charCodeAt(rightPos));
+			if (leftOk && rightOk) {
+				// Check for shadowing: `let <name>` or `let mut <name>`
+				var before = code.substr(0, idx);
+				var bEnd = before.length;
+				while (bEnd > 0 && (before.charCodeAt(bEnd - 1) == 32 || before.charCodeAt(bEnd - 1) == 9 || before.charCodeAt(bEnd - 1) == 10)) bEnd--;
+				var bTrim = before.substr(0, bEnd);
+				if (StringTools.endsWith(bTrim, "let") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
+				if (StringTools.endsWith(bTrim, "mut") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
+				if (StringTools.endsWith(bTrim, "&mut")) return true;
+				if (StringTools.endsWith(bTrim, "& mut")) return true;
+				if (StringTools.endsWith(bTrim, "for") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
+				// Check for assignment or mutating method call after <name>
+				var aPos = rightPos;
+				while (aPos < len && (code.charCodeAt(aPos) == 32 || code.charCodeAt(aPos) == 9)) aPos++;
+				if (aPos < len) {
+					var ch = code.charCodeAt(aPos);
+					if (ch == 61 && (aPos + 1 >= len || code.charCodeAt(aPos + 1) != 61)) return true; // `=` not `==`
+					if ((ch == 43 || ch == 45 || ch == 42 || ch == 47 || ch == 37) && aPos + 1 < len && code.charCodeAt(aPos + 1) == 61) return true; // +=, -=, etc.
+					if (ch == 46) {
+						var rest = code.substr(aPos + 1);
+						var mutMethods = ["push(", "push_str(", "clear(", "truncate(", "insert(", "insert_str(", "pop(", "remove(", "retain(", "drain(", "replace_range(", "split_off("];
+						for (m in mutMethods) {
+							if (StringTools.startsWith(rest, m)) return true;
+						}
+					}
+				}
+			}
+			pos = idx + 1;
+		}
+		return false;
 	}
 
 	static function isKnownDefaultType(ty:Null<TType<RustTyExt>>):Bool {

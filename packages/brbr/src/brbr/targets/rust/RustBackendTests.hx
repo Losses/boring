@@ -3207,5 +3207,29 @@ class RustBackendTests {
 		assert(r54GtZero == "!s.is_empty()", "R54 encode_utf16().count() > 0 folds to !s.is_empty(): " + r54GtZero);
 		var r54EqZero = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBEq, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
 		assert(r54EqZero == "s.is_empty()", "R54 encode_utf16().count() == 0 folds to s.is_empty(): " + r54EqZero);
+
+		// Round 55: SWhile hoists Utf16View when loop uses str_char_code_at, and __utf16_len_ otherwise.
+		var r55SourceUtf16 = CoreAst.mkExpr(ECast(
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("source"), TTyScalar(TSString), null), "encode_utf16"), []), r38I32Ty, null), "count"), []), r38I32Ty, null),
+			r38I32Ty,
+			null
+		), r38I32Ty, null);
+		var r55Cond = CoreAst.mkExpr(EBinary(TBLt, CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), r55SourceUtf16), r37BoolTy, null);
+		var r55CcCall = CoreAst.mkExpr(EExt(REPathCall(
+			["crate", "boring_rt", "str_char_code_at"],
+			[
+				CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("source"), TTyScalar(TSString), null))), r49RefStrTy, null),
+				CoreAst.mkExpr(EIdent("i"), r38I32Ty, null)
+			]
+		)), r38I32Ty, null);
+		var r55W1 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmt(r55W1, SWhile(r55Cond, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
+		var r55Out1 = r55W1.finish();
+		assert(contains(r55Out1, "let __utf16_source = crate::boring_rt::Utf16View::new(&(source));") && contains(r55Out1, "while i < __utf16_source.len()") && contains(r55Out1, "__utf16_source.char_code_at(i)"), "R55 SWhile hoists Utf16View: " + r55Out1);
+
+		var r55W2 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmt(r55W2, SWhile(r55Cond, [SExpr(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), null)], null));
+		var r55Out2 = r55W2.finish();
+		assert(contains(r55Out2, "let __utf16_len_source: i32 = source.encode_utf16().count() as i32;") && contains(r55Out2, "while i < __utf16_len_source"), "R55 SWhile hoists __utf16_len_: " + r55Out2);
 	}
 }
