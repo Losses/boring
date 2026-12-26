@@ -353,9 +353,13 @@ class SwiftPrinterStmt {
 					printStmts(w, tryBody);
 				});
 				if (catchType != null) {
-					w.write("} catch let ");
-					w.write(errName);
-					w.write(" as ");
+					if (errName == "_") {
+						w.write("} catch is ");
+					} else {
+						w.write("} catch let ");
+						w.write(errName);
+						w.write(" as ");
+					}
 					w.write(SwiftPrinterType.printType(catchType));
 					w.writeln(" {");
 				} else {
@@ -532,9 +536,13 @@ class SwiftPrinterStmt {
 					printStmts(w, body);
 				});
 			case SCCType(errName, errType, body):
-				w.write("} catch let ");
-				w.write(errName);
-				w.write(" as ");
+				if (errName == "_") {
+					w.write("} catch is ");
+				} else {
+					w.write("} catch let ");
+					w.write(errName);
+					w.write(" as ");
+				}
 				w.write(SwiftPrinterType.printType(errType));
 				w.writeln(" {");
 				w.withIndent(function() {
