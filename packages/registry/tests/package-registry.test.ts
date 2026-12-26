@@ -3,6 +3,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { compileWithBrbr } from "../../../tests/support/brbr-compile";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const BASE = "https://registry.example.test/root";
@@ -114,7 +115,16 @@ function createFixture(label: string, options: FixtureOptions = {}): string {
 
 let compilation: Promise<CommandResult> | undefined;
 function compileRegistry(): Promise<CommandResult> {
-  compilation ??= run(["haxe", "packages/registry/compile.hxml"]);
+  compilation ??= Promise.resolve().then(() => {
+    const result = compileWithBrbr({
+      sourceRoots: ["samples", "packages/registry/src"],
+      packages: ["registry", "std", "runtime", "haxe"],
+      target: "ts",
+      outDir: path.join(ROOT, "packages/registry/gen"),
+      defines: ["package-shell=none", "runtime-import=./runtime.ts", "runtime-emit=."],
+    });
+    return { code: result.exitCode, output: `${result.stdout}${result.stderr}` };
+  });
   return compilation;
 }
 

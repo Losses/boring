@@ -4,6 +4,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { compileWithBrbr } from "../support/brbr-compile";
 
 /**
  * The pack action runs the bundle's publication command, then labels every file
@@ -87,7 +88,14 @@ let registryBuild: RunResult | null = null;
 function generateRegistry(tree: string, output: string): RunResult {
   if (!existsSync(join(ROOT, "packages/registry/gen/registry/Main.ts"))) {
     if (registryBuild === null) {
-      registryBuild = run(["haxe", "packages/registry/compile.hxml"]);
+      const result = compileWithBrbr({
+        sourceRoots: ["samples", "packages/registry/src"],
+        packages: ["registry", "std", "runtime", "haxe"],
+        target: "ts",
+        outDir: join(ROOT, "packages/registry/gen"),
+        defines: ["package-shell=none", "runtime-import=./runtime.ts", "runtime-emit=."],
+      });
+      registryBuild = { code: result.exitCode, output: `${result.stdout}${result.stderr}` };
     }
     if (registryBuild.code !== 0) throw new Error("registry compile failed: " + registryBuild.output);
   }

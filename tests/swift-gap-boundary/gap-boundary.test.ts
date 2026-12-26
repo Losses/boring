@@ -73,7 +73,7 @@ test("archived gap.Gap counterexample generates and its Swift typechecks", async
   // `-c` step below now asserts ZERO build-phase diagnostics; this header keeps the prior
   // wording only as the history of what this fixture recorded and when.
   const typecheck = Bun.spawnSync(
-    ["swiftc", "-typecheck", `${generated}/gap/Gap.swift`, `${generated}/Runtime.swift`, `${generated}/std/UStringException.swift`, `${generated}/std/UStringFault.swift`],
+    ["swiftc", "-typecheck", `${generated}/gap/Gap.swift`, `${generated}/Runtime.swift`, `${generated}/TastHelpers.swift`, `${generated}/std/UStringException.swift`, `${generated}/std/UStringFault.swift`],
     { cwd: root, stdout: "pipe", stderr: "pipe" },
   );
   await Bun.write(`${out}/typecheck.stdout.log`, typecheck.stdout.toString());
@@ -98,7 +98,7 @@ test("archived gap.Gap counterexample generates and its Swift typechecks", async
   // exactly what the previous run's build.stderr.log captured). WMO still runs SILGen,
   // so the build-phase warning stays visible.
   const build = Bun.spawnSync(
-    ["swiftc", "-c", "-whole-module-optimization", `${generated}/gap/Gap.swift`, `${generated}/Runtime.swift`, `${generated}/std/UStringException.swift`, `${generated}/std/UStringFault.swift`, "-o", `${out}/gap.o`],
+    ["swiftc", "-c", "-whole-module-optimization", `${generated}/gap/Gap.swift`, `${generated}/Runtime.swift`, `${generated}/TastHelpers.swift`, `${generated}/std/UStringException.swift`, `${generated}/std/UStringFault.swift`, "-o", `${out}/gap.o`],
     { cwd: root, stdout: "pipe", stderr: "pipe" },
   );
   await Bun.write(`${out}/build.stderr.log`, build.stderr.toString());

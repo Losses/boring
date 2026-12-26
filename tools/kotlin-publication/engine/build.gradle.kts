@@ -143,8 +143,17 @@ kotlin {
             getByName("androidMain") {
                 kotlin.srcDir(kmpFsRoot.resolve("jvmAndroidMain"))
             }
-            getByName("nativeMain") {
-                kotlin.srcDir(kmpFsRoot.resolve("nativeMain"))
+            listOf(
+                "macosArm64Main",
+                "iosArm64Main",
+                "iosSimulatorArm64Main",
+                "linuxX64Main",
+                "linuxArm64Main",
+                "mingwX64Main",
+            ).forEach { targetSourceSet ->
+                getByName(targetSourceSet) {
+                    kotlin.srcDir(kmpFsRoot.resolve("nativeMain"))
+                }
             }
         }
     }

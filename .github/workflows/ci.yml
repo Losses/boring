@@ -83,7 +83,7 @@ jobs:
       - name: Documentation style check (independent of the generation chain)
         run: nix develop -c bash -c 'bun run check:docs'
       - name: Brbr driver and self-host verification gates
-        run: nix develop -c bash -c 'haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
+        run: nix develop -c bash -c 'mkdir -p out/typer && haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js && cp packages/typer/run_cli.ts out/typer/run_cli.ts && haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
       - name: Generate all targets
         run: nix develop -c bash -c 'bun install && bun run gen:all && bun run warning:gate'
       - name: Emit invariants
