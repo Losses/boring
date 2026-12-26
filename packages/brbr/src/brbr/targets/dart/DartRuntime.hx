@@ -221,9 +221,19 @@ String formatFloat(double? v) {
 }
 
 /// Pure-Dart Unicode code-point helpers behind std.UStringRT.
-int uStringCount(String s) => s.runes.length;
+bool _uStringIsBmp(String s) {
+  final len = s.length;
+  for (var i = 0; i < len; i++) {
+    if ((s.codeUnitAt(i) & 0xF800) == 0xD800) return false;
+  }
+  return true;
+}
+
+int uStringCount(String s) => _uStringIsBmp(s) ? s.length : s.runes.length;
 
 int uStringAt(String s, int index) {
+  if (index < 0) return -1;
+  if (_uStringIsBmp(s)) return index < s.length ? s.codeUnitAt(index) : -1;
   var i = 0;
   for (final rune in s.runes) {
     if (i == index) return rune;
@@ -233,6 +243,12 @@ int uStringAt(String s, int index) {
 }
 
 String uStringSlice(String s, int from, int? to) {
+  if (_uStringIsBmp(s)) {
+    final len = s.length;
+    final start = from < 0 ? 0 : (from > len ? len : from);
+    final end = to == null ? len : (to < start ? start : (to > len ? len : to));
+    return s.substring(start, end);
+  }
   final runes = s.runes.toList(growable: false);
   final start = from < 0 ? 0 : (from > runes.length ? runes.length : from);
   final end = to == null ? runes.length : (to < start ? start : (to > runes.length ? runes.length : to));
