@@ -47,9 +47,9 @@ func expectedRecords() -> ReadOnlyArray<GlyphMetrics> {
 
 let records = expectedRecords()
 let widths: [(FloatWidth, String)] = [
-    (FloatWidth.f64, "tests/vectors/roundtrip.bin"),
-    (FloatWidth.f32, "tests/vectors/roundtrip-f32.bin"),
-    (FloatWidth.f16, "tests/vectors/roundtrip-f16.bin"),
+    (FloatWidth.F64, "tests/vectors/roundtrip.bin"),
+    (FloatWidth.F32, "tests/vectors/roundtrip-f32.bin"),
+    (FloatWidth.F16, "tests/vectors/roundtrip-f16.bin"),
 ]
 
 for (width, path) in widths {

@@ -45,9 +45,9 @@ func expectedRecords() -> ReadOnlyArray<GlyphMetrics> {
 
 let records = expectedRecords()
 let widths: [(FloatWidth, String)] = [
-    (FloatWidth.f64, "tests/vectors/roundtrip.bin"),
-    (FloatWidth.f32, "tests/vectors/roundtrip-f32.bin"),
-    (FloatWidth.f16, "tests/vectors/roundtrip-f16.bin"),
+    (FloatWidth.F64, "tests/vectors/roundtrip.bin"),
+    (FloatWidth.F32, "tests/vectors/roundtrip-f32.bin"),
+    (FloatWidth.F16, "tests/vectors/roundtrip-f16.bin"),
 ]
 
 for (width, path) in widths {
@@ -88,8 +88,8 @@ func rbStr(_ units: [UInt16]) -> String {
 let rbVal: Int32 = try! ResultBasics.validatePositive(5)
 check(rbVal == 5, "ResultBasics.validatePositive(5) returns raw Int32 5")
 check(rbStr(ResultBasics.describeLeafResult(BoringResult.ok(5))) == "ok:5", "ResultBasics.describeLeafResult(ok:5)")
-check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.negativeInput(value: -3)))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
-check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.tooLarge(value: 200)))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
+check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.NegativeInput(-3)))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
+check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.TooLarge(200)))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
 
 // Same-domain propagation (propagate)
 check((try! ResultBasics.doublePositive(7)) == 14, "ResultBasics.doublePositive(7) == 14")
@@ -102,8 +102,8 @@ check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPip
 check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
 
 // Error origin, trail, and stack toggle
-setCaptureStack(false)
-check(!getCaptureStack(), "captureStack starts false")
+setBoringCaptureStack(false)
+check(!getBoringCaptureStack(), "boringCaptureStack starts false")
 do {
     _ = try ResultBasics.outerPipeline(-2)
     check(false, "ResultBasics.outerPipeline(-2) should throw")
@@ -111,8 +111,8 @@ do {
     check(ex.origin.hasPrefix("ResultBasics.hx:"), "BoringThrownErr.origin recorded (\(ex.origin))")
     check(ex.trail.count >= 1, "BoringThrownErr.trail recorded (\(ex.trail))")
     check(ex.stack == nil, "BoringThrownErr.stack is nil when capture disabled")
-    if case let OuterError.leaf(LeafError.negativeInput(value)) = ex.payload {
-        check(value == -2, "BoringThrownErr.payload carries wrapped OuterError.leaf(negativeInput(-2))")
+    if case let OuterError.Leaf(LeafError.NegativeInput(value)) = ex.payload {
+        check(value == -2, "BoringThrownErr.payload carries wrapped OuterError.Leaf(NegativeInput(-2))")
     } else {
         check(false, "BoringThrownErr.payload unexpected: \(ex.payload)")
     }
@@ -120,8 +120,8 @@ do {
     check(false, "ResultBasics.outerPipeline(-2) threw non-BoringThrownErr: \(error)")
 }
 
-setCaptureStack(true)
-check(getCaptureStack(), "captureStack toggles true")
+setBoringCaptureStack(true)
+check(getBoringCaptureStack(), "boringCaptureStack toggles true")
 do {
     _ = try ResultBasics.validatePositive(-9)
     check(false, "ResultBasics.validatePositive(-9) should throw")
@@ -130,11 +130,11 @@ do {
 } catch {
     check(false, "ResultBasics.validatePositive(-9) threw unexpected: \(error)")
 }
-setCaptureStack(false)
-check(!getCaptureStack(), "captureStack reset to false")
+setBoringCaptureStack(false)
+check(!getBoringCaptureStack(), "boringCaptureStack reset to false")
 
 // Zero error
-check(rbStr(ResultBasics.describeOuterResult(captureResult { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
+check(rbStr(ResultBasics.describeOuterResult(boringCapture { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
 
 // Single-evaluation propagate side effect
 let evalOk = ResultBasics.countEvalTry_(4)

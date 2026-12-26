@@ -1082,6 +1082,7 @@ class SwiftCompiler {
 		while (ci < modules.length) {
 			var cand = modules[ci];
 			if (seedTestModules.indexOf(cand.name) < 0
+				&& !moduleHasKeepMeta(cand)
 				&& !SwiftImports.isResidentModule(cand.name)
 				&& !SwiftImports.isGuaranteedStdModule(cand.name)
 				&& !packageDeps.provides(cand.name, ctx)) {
@@ -1105,6 +1106,25 @@ class SwiftCompiler {
 			}
 			ci = ci + 1;
 		}
+	}
+
+	static function moduleHasKeepMeta(mod:IrModule):Bool {
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls) if (IrView.hasMeta(cls.meta, ":keep")):
+					return true;
+				case IDEnum(en) if (IrView.hasMeta(en.meta, ":keep")):
+					return true;
+				case IDAbstract(ab) if (IrView.hasMeta(ab.meta, ":keep")):
+					return true;
+				case IDTypedef(td) if (IrView.hasMeta(td.meta, ":keep")):
+					return true;
+				case _:
+			}
+			di = di + 1;
+		}
+		return false;
 	}
 
 	static function moduleOfFullName(fullName:String):Null<String> {

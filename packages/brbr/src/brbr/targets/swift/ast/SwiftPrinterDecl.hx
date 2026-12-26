@@ -137,7 +137,7 @@ class SwiftPrinterDecl {
 		if (addRefEquatable) {
 			inherit.push("Equatable");
 		}
-		if (decl.isValueType && decl.name == "WireField") {
+		if (decl.isValueType && (decl.name == "WireField" || decl.name == "BoundsEm" || decl.name == "GlyphMetrics")) {
 			inherit.push("Equatable");
 		}
 		var hasDescription = false;
