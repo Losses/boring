@@ -440,6 +440,14 @@ class RustPrinterExpr {
 						if (name == "is_some" && args.length == 0 && i32CharCodeLocals.exists(recvStr)) {
 							return "(" + recvStr + " >= 0)";
 						}
+						if (name == "build" && args.length == 0) {
+							if (recvStr == "crate::runtime::sorted_table::SortedMapTable::builder()") {
+								return "crate::runtime::sorted_table::SortedMapTable::default()";
+							}
+							if (recvStr == "crate::runtime::sorted_table::SortedSetTable::builder()") {
+								return "crate::runtime::sorted_table::SortedSetTable::default()";
+							}
+						}
 						if (name == "sub" && args.length == 2 && recv.ty != null && switch (recv.ty) {
 							case TTyScalar(TSBytes): true;
 							case TTyArray(TTyScalar(TSUInt8), _): true;
@@ -701,7 +709,7 @@ class RustPrinterExpr {
 								name;
 							};
 							if (typeName == "SortedTable" && (mappedName == "sorted_table_map_builder" || mappedName == "sorted_table_set_builder") && argStrs.length == 1 && argStrs[0].indexOf("sorted_table_compare_strings") >= 0 && argStrs[0].indexOf("Rc::new") < 0) {
-								joined = "std::rc::Rc::new(std::cell::RefCell::new(|__a: &String, __b: &String| crate::runtime::sorted_table::SortedTable::sorted_table_compare_strings(crate::runtime::u_string::UString::from(__a.as_str()).as_ustr(), crate::runtime::u_string::UString::from(__b.as_str()).as_ustr())))";
+								joined = "std::rc::Rc::new(std::cell::RefCell::new(|__a: &String, __b: &String| crate::runtime::sorted_table::SortedTable::sorted_table_compare_rust_str(__a, __b)))";
 							} else if (typeName == "SortedTable" && (mappedName == "sorted_table_map_builder" || mappedName == "sorted_table_set_builder") && argStrs.length == 1 && argStrs[0].indexOf("sorted_table_compare_ints") >= 0 && argStrs[0].indexOf("Rc::new") < 0) {
 								joined = "std::rc::Rc::new(std::cell::RefCell::new(" + argStrs[0] + "))";
 							} else if ((typeName == "Fs" && (name == "make_dirs" || name == "write_text" || name == "read_text" || name == "exists" || name == "remove_file" || name == "is_directory" || name == "read_dir" || name == "append_text" || name == "delete_file" || name == "delete_tree" || name == "rename")) || (typeName == "Console" && (name == "log" || name == "error"))) {
@@ -857,8 +865,22 @@ class RustPrinterExpr {
 						var leftLooksOpt = leftStr.indexOf("Some(") >= 0 || leftStr.indexOf("None") >= 0;
 						var rightLooksOpt = rightStr.indexOf("Some(") >= 0 || rightStr.indexOf("None") >= 0;
 						if (!leftLooksOpt && !rightLooksOpt) {
-							leftStr = "(" + leftStr + ")" + (leftStr.indexOf("u_string::UString::slice(") >= 0 ? ".to_utf8_lossy().as_str()" : ".as_str()");
-							rightStr = "(" + rightStr + ")" + (rightStr.indexOf("u_string::UString::slice(") >= 0 ? ".to_utf8_lossy().as_str()" : ".as_str()");
+							var asStrCmpOperand = function(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, s:String):String {
+								switch (expr.kind) {
+									case ELit(TLString(v)):
+										return RustPrinterExpr.escapeRustString(v);
+									case _:
+								}
+								if (s.indexOf("u_string::UString::slice(") >= 0) {
+									return "(" + s + ").to_utf8_lossy().as_str()";
+								}
+								if (StringTools.startsWith(s, "\"") && StringTools.endsWith(s, "\".to_string()")) {
+									return s.substr(0, s.length - ".to_string()".length);
+								}
+								return "(" + s + ").as_str()";
+							};
+							leftStr = asStrCmpOperand(left, leftStr);
+							rightStr = asStrCmpOperand(right, rightStr);
 						}
 					} else {
 						var unwrapOptNamed = function(t:Null<TType<RustTyExt>>):Null<String> {

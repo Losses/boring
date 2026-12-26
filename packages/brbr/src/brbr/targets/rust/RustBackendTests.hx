@@ -2783,5 +2783,30 @@ class RustBackendTests {
 		assert(!contains(r27Printed, "pub struct StaticRcRec(std::rc::Rc<"), "static-reachable non-Send+Sync struct must not use Rc: " + r27Printed);
 		assert(!contains(r27Printed, "pub struct StaticRcRec(std::sync::Arc<"), "static-reachable non-Send+Sync struct must not use Arc: " + r27Printed);
 		assert(contains(r27Printed, "pub struct StaticRcRec {"), "static-reachable non-Send+Sync struct stays flat: " + r27Printed);
+
+		// R37: zero-alloc string literal equality, zero-alloc SortedCompare::Fn, rust_str compare, empty builder().build() folding
+		var r37StrTy = TTyScalar(TSString);
+		var r37BoolTy = TTyScalar(TSBool);
+		var r37VoidTy = TTyScalar(TSUnit);
+		var r37EqExpr = CoreAst.mkExpr(EBinary(TBEq,
+			CoreAst.mkExpr(EIdent("edge"), r37StrTy, null),
+			CoreAst.mkExpr(ELit(TLString("End")), r37StrTy, null)
+		), r37BoolTy, null);
+		var r37EqPrinted = RustPrinterExpr.printExpr(r37EqExpr);
+		assert(contains(r37EqPrinted, "== \"End\""), "string literal equality must avoid .to_string().as_str(): " + r37EqPrinted);
+		assert(!contains(r37EqPrinted, "to_string()"), "string literal equality must not allocate via to_string(): " + r37EqPrinted);
+
+		var r37CmpArg = CoreAst.mkExpr(EIdent("SortedTable::sorted_table_compare_strings"), r37VoidTy, null);
+		var r37MapBuilderCall = CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", "map_builder"), [r37CmpArg]), r37VoidTy, null);
+		var r37MapBuilderPrinted = RustPrinterExpr.printExpr(r37MapBuilderCall);
+		assert(contains(r37MapBuilderPrinted, "sorted_table_compare_rust_str(__a, __b)"), "string table builder must use zero-alloc sorted_table_compare_rust_str: " + r37MapBuilderPrinted);
+		assert(!contains(r37MapBuilderPrinted, "UString::from("), "string table builder must not allocate UString per compare: " + r37MapBuilderPrinted);
+
+		var r37RuntimeSrc = RustRuntime.SORTED_TABLE_SOURCE;
+		assert(contains(r37RuntimeSrc, "pub enum SortedCompare<K>"), "SortedTable runtime must define SortedCompare<K>");
+		assert(contains(r37RuntimeSrc, "SortedCompare::Fn(sorted_table_ord_compare::<K>)"), "ord builders/defaults must avoid Rc<RefCell<dyn FnMut>>");
+		assert(contains(r37RuntimeSrc, "pub fn sorted_table_compare_rust_str"), "SortedTable must provide sorted_table_compare_rust_str");
+		assert(contains(r37RuntimeSrc, "if total == 0 {"), "SortedTable builders must fast-path empty tables");
+		assert(contains(r37RuntimeSrc, "let strictly_sorted ="), "SortedTable builders must fast-path strictly sorted tables");
 	}
 }

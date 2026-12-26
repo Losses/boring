@@ -2401,6 +2401,15 @@ impl SortedTable {
     }
 
     #[inline]
+    pub fn sorted_table_compare_rust_str(a: &String, b: &String) -> i32 {
+        match a.encode_utf16().cmp(b.encode_utf16()) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        }
+    }
+
+    #[inline]
     pub fn compare_strings(a: &UStr, b: &UStr) -> i32 {
         Self::sorted_table_compare_strings(a, b)
     }
@@ -2414,10 +2423,34 @@ impl SortedTable {
     }
 }
 
+pub enum SortedCompare<K> {
+    Fn(fn(&K, &K) -> i32),
+    Dyn(Rc<RefCell<dyn FnMut(&K, &K) -> i32>>),
+}
+
+impl<K> Clone for SortedCompare<K> {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Fn(f) => Self::Fn(*f),
+            Self::Dyn(c) => Self::Dyn(Rc::clone(c)),
+        }
+    }
+}
+
+#[inline]
+fn sorted_table_ord_compare<K: Ord>(a: &K, b: &K) -> i32 {
+    match a.cmp(b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
 pub struct SortedMapTable<K, V> {
     pub keys: Rc<[K]>,
     pub values: Rc<[V]>,
-    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+    pub compare: SortedCompare<K>,
 }
 
 impl<K, V> Clone for SortedMapTable<K, V> {
@@ -2426,7 +2459,7 @@ impl<K, V> Clone for SortedMapTable<K, V> {
         Self {
             keys: Rc::clone(&self.keys),
             values: Rc::clone(&self.values),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
@@ -2461,29 +2494,21 @@ impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTab
 
 impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
     pub fn builder() -> SortedMapTableBuilder<K, V> {
-        SortedMapTableBuilder::new(
-            Vec::new(),
-            Vec::new(),
-            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            })),
-        )
+        SortedMapTableBuilder {
+            keys: Rc::new(RefCell::new(Vec::new())),
+            values: Rc::new(RefCell::new(Vec::new())),
+            compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
+        }
     }
 }
 
 impl<K: Clone + Ord + \'static, V: Clone> Default for SortedMapTable<K, V> {
     fn default() -> Self {
-        Self::new(
-            Vec::new(),
-            Vec::new(),
-            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            })),
-        )
+        Self {
+            keys: Rc::from([]),
+            values: Rc::from([]),
+            compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
+        }
     }
 }
 
@@ -2492,7 +2517,7 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
         Self {
             keys: Rc::from(keys),
             values: Rc::from(values),
-            compare,
+            compare: SortedCompare::Dyn(compare),
         }
     }
 
@@ -2529,16 +2554,33 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
     fn locate(&self, key: &K) -> i32 {
         let mut low = 0usize;
         let mut high = self.keys.len();
-        let mut cmp = self.compare.borrow_mut();
-        while low < high {
-            let mid = low + ((high - low) >> 1);
-            let order = cmp(&self.keys[mid], key);
-            if order < 0 {
-                low = mid + 1;
-            } else if order > 0 {
-                high = mid;
-            } else {
-                return i32::try_from(mid).unwrap_or(-1);
+        match &self.compare {
+            SortedCompare::Fn(f) => {
+                while low < high {
+                    let mid = low + ((high - low) >> 1);
+                    let order = f(&self.keys[mid], key);
+                    if order < 0 {
+                        low = mid + 1;
+                    } else if order > 0 {
+                        high = mid;
+                    } else {
+                        return i32::try_from(mid).unwrap_or(-1);
+                    }
+                }
+            }
+            SortedCompare::Dyn(c) => {
+                let mut cmp = c.borrow_mut();
+                while low < high {
+                    let mid = low + ((high - low) >> 1);
+                    let order = cmp(&self.keys[mid], key);
+                    if order < 0 {
+                        low = mid + 1;
+                    } else if order > 0 {
+                        high = mid;
+                    } else {
+                        return i32::try_from(mid).unwrap_or(-1);
+                    }
+                }
             }
         }
         -1
@@ -2573,7 +2615,7 @@ impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
 pub struct SortedMapTableBuilder<K, V> {
     pub keys: Rc<RefCell<Vec<K>>>,
     pub values: Rc<RefCell<Vec<V>>>,
-    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+    pub compare: SortedCompare<K>,
 }
 
 impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
@@ -2581,7 +2623,7 @@ impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
         Self {
             keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
             values: Rc::new(RefCell::new(self.values.borrow().clone())),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
@@ -2591,7 +2633,7 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         Self {
             keys: Rc::new(RefCell::new(keys)),
             values: Rc::new(RefCell::new(values)),
-            compare,
+            compare: SortedCompare::Dyn(compare),
         }
     }
 
@@ -2604,11 +2646,23 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         let keys = self.keys.borrow();
         let values = self.values.borrow();
         let mut index = keys.len();
-        let mut cmp = self.compare.borrow_mut();
-        while index > 0 {
-            index -= 1;
-            if cmp(&keys[index], key) == 0 {
-                return Some(values[index].clone());
+        match &self.compare {
+            SortedCompare::Fn(f) => {
+                while index > 0 {
+                    index -= 1;
+                    if f(&keys[index], key) == 0 {
+                        return Some(values[index].clone());
+                    }
+                }
+            }
+            SortedCompare::Dyn(c) => {
+                let mut cmp = c.borrow_mut();
+                while index > 0 {
+                    index -= 1;
+                    if cmp(&keys[index], key) == 0 {
+                        return Some(values[index].clone());
+                    }
+                }
             }
         }
         None
@@ -2618,10 +2672,54 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         let keys = self.keys.borrow();
         let values = self.values.borrow();
         let total = keys.len();
+        if total == 0 {
+            return SortedMapTable {
+                keys: Rc::from([]),
+                values: Rc::from([]),
+                compare: self.compare.clone(),
+            };
+        }
+        let strictly_sorted = if total == 1 {
+            true
+        } else {
+            let mut ok = true;
+            match &self.compare {
+                SortedCompare::Fn(f) => {
+                    for i in 1..total {
+                        if f(&keys[i - 1], &keys[i]) >= 0 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                SortedCompare::Dyn(c) => {
+                    let mut cmp = c.borrow_mut();
+                    for i in 1..total {
+                        if cmp(&keys[i - 1], &keys[i]) >= 0 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            ok
+        };
+        if strictly_sorted {
+            return SortedMapTable {
+                keys: Rc::from(keys.as_slice()),
+                values: Rc::from(values.as_slice()),
+                compare: self.compare.clone(),
+            };
+        }
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
+        let mut call_cmp = |a: &K, b: &K| -> i32 {
+            match &self.compare {
+                SortedCompare::Fn(f) => f(a, b),
+                SortedCompare::Dyn(c) => (c.borrow_mut())(a, b),
+            }
+        };
         {
-            let mut cmp = self.compare.borrow_mut();
             let mut width = 1usize;
             while width < total {
                 let step = width.saturating_mul(2);
@@ -2633,7 +2731,7 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
                     let mut right = mid;
                     let mut k = start;
                     while left < mid && right < end {
-                        if cmp(&keys[order[left]], &keys[order[right]]) > 0 {
+                        if call_cmp(&keys[order[left]], &keys[order[right]]) > 0 {
                             tmp[k] = order[right];
                             right += 1;
                         } else {
@@ -2661,11 +2759,10 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         let mut out_keys: Vec<K> = Vec::with_capacity(total);
         let mut out_values: Vec<V> = Vec::with_capacity(total);
         {
-            let mut cmp = self.compare.borrow_mut();
             let mut i = 0usize;
             while i < total {
                 let mut run = i;
-                while run + 1 < total && cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
+                while run + 1 < total && call_cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
                     run += 1;
                 }
                 let idx = order[run];
@@ -2677,14 +2774,14 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         SortedMapTable {
             keys: Rc::from(out_keys),
             values: Rc::from(out_values),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
 
 pub struct SortedSetTable<K> {
     pub keys: Rc<[K]>,
-    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+    pub compare: SortedCompare<K>,
 }
 
 impl<K> Clone for SortedSetTable<K> {
@@ -2692,7 +2789,7 @@ impl<K> Clone for SortedSetTable<K> {
     fn clone(&self) -> Self {
         Self {
             keys: Rc::clone(&self.keys),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
@@ -2726,27 +2823,19 @@ impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
 
 impl<K: Clone + Ord + \'static> SortedSetTable<K> {
     pub fn builder() -> SortedSetTableBuilder<K> {
-        SortedSetTableBuilder::new(
-            Vec::new(),
-            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            })),
-        )
+        SortedSetTableBuilder {
+            keys: Rc::new(RefCell::new(Vec::new())),
+            compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
+        }
     }
 }
 
 impl<K: Clone + Ord + \'static> Default for SortedSetTable<K> {
     fn default() -> Self {
-        Self::new(
-            Vec::new(),
-            Rc::new(RefCell::new(|a: &K, b: &K| match a.cmp(b) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            })),
-        )
+        Self {
+            keys: Rc::from([]),
+            compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
+        }
     }
 }
 
@@ -2754,7 +2843,7 @@ impl<K: Clone> SortedSetTable<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
             keys: Rc::from(keys),
-            compare,
+            compare: SortedCompare::Dyn(compare),
         }
     }
 
@@ -2777,16 +2866,33 @@ impl<K: Clone> SortedSetTable<K> {
     fn locate(&self, key: &K) -> i32 {
         let mut low = 0usize;
         let mut high = self.keys.len();
-        let mut cmp = self.compare.borrow_mut();
-        while low < high {
-            let mid = low + ((high - low) >> 1);
-            let order = cmp(&self.keys[mid], key);
-            if order < 0 {
-                low = mid + 1;
-            } else if order > 0 {
-                high = mid;
-            } else {
-                return i32::try_from(mid).unwrap_or(-1);
+        match &self.compare {
+            SortedCompare::Fn(f) => {
+                while low < high {
+                    let mid = low + ((high - low) >> 1);
+                    let order = f(&self.keys[mid], key);
+                    if order < 0 {
+                        low = mid + 1;
+                    } else if order > 0 {
+                        high = mid;
+                    } else {
+                        return i32::try_from(mid).unwrap_or(-1);
+                    }
+                }
+            }
+            SortedCompare::Dyn(c) => {
+                let mut cmp = c.borrow_mut();
+                while low < high {
+                    let mid = low + ((high - low) >> 1);
+                    let order = cmp(&self.keys[mid], key);
+                    if order < 0 {
+                        low = mid + 1;
+                    } else if order > 0 {
+                        high = mid;
+                    } else {
+                        return i32::try_from(mid).unwrap_or(-1);
+                    }
+                }
             }
         }
         -1
@@ -2817,14 +2923,14 @@ impl<K: Clone + PartialEq> SortedSetTable<K> {
 
 pub struct SortedSetTableBuilder<K> {
     pub keys: Rc<RefCell<Vec<K>>>,
-    pub compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>,
+    pub compare: SortedCompare<K>,
 }
 
 impl<K: Clone> Clone for SortedSetTableBuilder<K> {
     fn clone(&self) -> Self {
         Self {
             keys: Rc::new(RefCell::new(self.keys.borrow().clone())),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
@@ -2833,7 +2939,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
             keys: Rc::new(RefCell::new(keys)),
-            compare,
+            compare: SortedCompare::Dyn(compare),
         }
     }
 
@@ -2844,10 +2950,52 @@ impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn build(&self) -> SortedSetTable<K> {
         let keys = self.keys.borrow();
         let total = keys.len();
+        if total == 0 {
+            return SortedSetTable {
+                keys: Rc::from([]),
+                compare: self.compare.clone(),
+            };
+        }
+        let strictly_sorted = if total == 1 {
+            true
+        } else {
+            let mut ok = true;
+            match &self.compare {
+                SortedCompare::Fn(f) => {
+                    for i in 1..total {
+                        if f(&keys[i - 1], &keys[i]) >= 0 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                SortedCompare::Dyn(c) => {
+                    let mut cmp = c.borrow_mut();
+                    for i in 1..total {
+                        if cmp(&keys[i - 1], &keys[i]) >= 0 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            ok
+        };
+        if strictly_sorted {
+            return SortedSetTable {
+                keys: Rc::from(keys.as_slice()),
+                compare: self.compare.clone(),
+            };
+        }
         let mut order: Vec<usize> = (0..total).collect();
         let mut tmp: Vec<usize> = vec![0; total];
+        let mut call_cmp = |a: &K, b: &K| -> i32 {
+            match &self.compare {
+                SortedCompare::Fn(f) => f(a, b),
+                SortedCompare::Dyn(c) => (c.borrow_mut())(a, b),
+            }
+        };
         {
-            let mut cmp = self.compare.borrow_mut();
             let mut width = 1usize;
             while width < total {
                 let step = width.saturating_mul(2);
@@ -2859,7 +3007,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
                     let mut right = mid;
                     let mut k = start;
                     while left < mid && right < end {
-                        if cmp(&keys[order[left]], &keys[order[right]]) > 0 {
+                        if call_cmp(&keys[order[left]], &keys[order[right]]) > 0 {
                             tmp[k] = order[right];
                             right += 1;
                         } else {
@@ -2886,11 +3034,10 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         }
         let mut out_keys: Vec<K> = Vec::with_capacity(total);
         {
-            let mut cmp = self.compare.borrow_mut();
             let mut i = 0usize;
             while i < total {
                 let mut run = i;
-                while run + 1 < total && cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
+                while run + 1 < total && call_cmp(&keys[order[run + 1]], &keys[order[i]]) == 0 {
                     run += 1;
                 }
                 out_keys.push(keys[order[run]].clone());
@@ -2899,7 +3046,7 @@ impl<K: Clone> SortedSetTableBuilder<K> {
         }
         SortedSetTable {
             keys: Rc::from(out_keys),
-            compare: Rc::clone(&self.compare),
+            compare: self.compare.clone(),
         }
     }
 }
@@ -2957,7 +3104,11 @@ mod sorted_table_sharing_tests {
 
         assert!(Rc::ptr_eq(&t1.keys, &t2.keys));
         assert!(Rc::ptr_eq(&t1.values, &t2.values));
-        assert!(Rc::ptr_eq(&t1.compare, &t2.compare));
+        assert!(match (&t1.compare, &t2.compare) {
+            (SortedCompare::Dyn(a), SortedCompare::Dyn(b)) => Rc::ptr_eq(a, b),
+            (SortedCompare::Fn(a), SortedCompare::Fn(b)) => std::ptr::fn_addr_eq(*a, *b),
+            _ => false,
+        });
         assert_eq!(t1.size(), 2);
         assert_eq!(t1.key_at(0), UString::from("a"));
         assert_eq!(t1.value_at(0), 2);
@@ -3021,7 +3172,11 @@ mod sorted_table_sharing_tests {
         let s_branch = b_branch.build();
 
         assert!(Rc::ptr_eq(&s1.keys, &s2.keys));
-        assert!(Rc::ptr_eq(&s1.compare, &s2.compare));
+        assert!(match (&s1.compare, &s2.compare) {
+            (SortedCompare::Dyn(a), SortedCompare::Dyn(b)) => Rc::ptr_eq(a, b),
+            (SortedCompare::Fn(a), SortedCompare::Fn(b)) => std::ptr::fn_addr_eq(*a, *b),
+            _ => false,
+        });
         assert_eq!(s1.size(), 3);
         assert_eq!(s1.at(0), -1);
         assert_eq!(s1.at(1), 2);
