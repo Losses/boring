@@ -10,6 +10,8 @@ import beep.VmExecAgg;
 import beep.VmExecAgg2;
 import beep.VmExecCtrl;
 import beep.VmExecCtrl2;
+import beep.VmExecDyn;
+import beep.VmExecDyn.VmDynVtableTable;
 import beep.VmExecErr;
 import beep.VmExecErr.VmFaultFrame;
 import beep.VmExecCtrl.VmCallFrame;
@@ -60,6 +62,8 @@ enum VmExecErrorCode {
 	VM_EXEC_INVALID_LOOP_DEPTH;
 	VM_EXEC_MATCH_ARITY_MISMATCH;
 	VM_EXEC_INVALID_FAULT_BOUNDARY;
+	VM_EXEC_DYN_IFACE_MISMATCH;
+	VM_EXEC_DYN_METHOD_NOT_FOUND;
 }
 
 typedef VmSliceView = {
@@ -164,6 +168,8 @@ class VmExec {
 			case VM_EXEC_INVALID_LOOP_DEPTH: "VM_EXEC_INVALID_LOOP_DEPTH";
 			case VM_EXEC_MATCH_ARITY_MISMATCH: "VM_EXEC_MATCH_ARITY_MISMATCH";
 			case VM_EXEC_INVALID_FAULT_BOUNDARY: "VM_EXEC_INVALID_FAULT_BOUNDARY";
+			case VM_EXEC_DYN_IFACE_MISMATCH: "VM_EXEC_DYN_IFACE_MISMATCH";
+			case VM_EXEC_DYN_METHOD_NOT_FOUND: "VM_EXEC_DYN_METHOD_NOT_FOUND";
 		};
 	}
 
@@ -1640,7 +1646,8 @@ class VmExec {
 		sipKey:Null<SipHashKey> = null,
 		mod:Null<FlatModule> = null,
 		hostTable:Null<VmHostTable> = null,
-		maxCallDepth:Int = 1024
+		maxCallDepth:Int = 1024,
+		vtable:Null<VmDynVtableTable> = null
 	):Result<VmExecStats, VmExecError> {
 		var resolvedSipKey = sipKey != null ? sipKey : VmExecAgg2.defaultSipKey();
 		if (maxFrameBytes <= 0) {
@@ -2677,6 +2684,142 @@ class VmExec {
 					pc = 0;
 					continue;
 				}
+			} else if (op == BbcWriter.OP_DYN_BOX) {
+				switch (VmExecDyn.execDynBox(a0, slots, frameSlices, heap, curFn.fnIdx, pc, op)) {
+					case Err(de):
+						return unwindAndFail(de, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_INTERFACE_CALL) {
+				if (slots.top < 1) {
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "interface_call requires dyn receiver", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				var dynSlot = VmExecCtrl.readSlot(slots, slots.top - 1);
+				slots.top = slots.top - 1;
+				if (dynSlot.tag != VmMemory.TAG_HEAP_REF || dynSlot.lo == VmSlabHeap.NULL_HEAP_REF) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "interface_call receiver must be a HeapRef to OBJ_DYN", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (heap == null) {
+					return unwindAndFail(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 slab heap required for interface_call", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				var dynObj = switch (VmExecDyn.readDynObject(dynSlot.lo, heap, curFn.fnIdx, pc, op)) {
+					case Err(de):
+						VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+						return unwindAndFail(de, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+					case Ok(o): o;
+				};
+				if (dynObj.ifaceTypeIdx != a0) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_DYN_IFACE_MISMATCH, "interface_call iface mismatch: expected " + a0 + ", got " + dynObj.ifaceTypeIdx, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (vtable == null) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_DYN_METHOD_NOT_FOUND, "vtable required for interface_call", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				var mEntry = vtable.lookup(a0, dynObj.concreteTypeIdx, a1);
+				if (mEntry == null) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_DYN_METHOD_NOT_FOUND, "dyn method not found: iface=" + a0 + " concrete=" + dynObj.concreteTypeIdx + " method=" + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (mod == null) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "module required for interface_call", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				var icCalleeFn = VmExecCtrl.findFunction(mod, mEntry.fnIdx);
+				if (icCalleeFn == null) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "interface_call target function index not found: " + mEntry.fnIdx, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (icCalleeFn.inoutMask != 0) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "interface_call does not support inout parameters (inoutMask=" + icCalleeFn.inoutMask + ")", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (mEntry.argCount < 0 || slots.top < mEntry.argCount) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "interface_call argument underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (icCalleeFn.localCount < 0 || icCalleeFn.localCount > maxLocalSlots) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_FRAME_TOO_LARGE, "interface_call callee localCount exceeds maxFrameBytes", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (1 + mEntry.argCount > icCalleeFn.localCount) {
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "interface_call self + argCount exceeds callee localCount", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				if (callStack.length + 1 >= maxCallDepth) {
+					var ovfAi = 0;
+					while (ovfAi < mEntry.argCount && slots.top > curStackBase) {
+						var ovfArg = VmExecCtrl.readSlot(slots, slots.top - 1);
+						slots.top = slots.top - 1;
+						VmExecCtrl.releaseSlotRaw(ovfArg.tag, ovfArg.lo, frameSlices, heap);
+						ovfAi = ovfAi + 1;
+					}
+					VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+					return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "call stack overflow (maxCallDepth=" + maxCallDepth + ")", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+				}
+				var icArgs:Array<VmSavedSlot> = [];
+				var icAi = 0;
+				while (icAi < mEntry.argCount) {
+					icArgs.push({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+					icAi = icAi + 1;
+				}
+				var icRi = mEntry.argCount - 1;
+				while (icRi >= 0) {
+					icArgs[icRi] = VmExecCtrl.readSlot(slots, slots.top - 1);
+					slots.top = slots.top - 1;
+					icRi = icRi - 1;
+				}
+				switch (VmExecDyn.retainSlotRaw(dynObj.inner.tag, dynObj.inner.lo, frameSlices, heap)) {
+					case Err(re):
+						VmExecCtrl.releaseArgs(icArgs, frameSlices, heap);
+						VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+						return unwindAndFail(makeErr(VM_EXEC_HEAP_ERROR, re, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+					case Ok(_):
+				}
+				VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
+				var icNewLocals = switch (VmExecCtrl.allocFrameLocals(icCalleeFn.localCount, slots.pageSize)) {
+					case Err(me):
+						VmExecCtrl.releaseSlotRaw(dynObj.inner.tag, dynObj.inner.lo, frameSlices, heap);
+						VmExecCtrl.releaseArgs(icArgs, frameSlices, heap);
+						return unwindAndFail(mapMemoryErr(me, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
+					case Ok(nl): nl;
+				};
+				VmExecCtrl.writeSlot(icNewLocals, 0, dynObj.inner);
+				var icWi = 0;
+				while (icWi < mEntry.argCount) {
+					VmExecCtrl.writeSlot(icNewLocals, 1 + icWi, icArgs[icWi]);
+					icWi = icWi + 1;
+				}
+				callStack.push({
+					fn: curFn,
+					locals: frameLocals,
+					returnPc: pc + 1,
+					stackBase: curStackBase,
+					inoutBindings: curBindings
+				});
+				curStackBase = slots.top;
+				curFn = icCalleeFn;
+				frameLocals = icNewLocals;
+				curBindings = [];
+				ops = curFn.ops;
+				arg0 = curFn.arg0;
+				arg1 = curFn.arg1;
+				fuelCost = curFn.fuelCost;
+				count = ops.length;
+				executed = executed + 1;
+				pc = 0;
+				continue;
+			} else if (op == BbcWriter.OP_PANIC) {
+				var panicMsg = "panic";
+				if (slots.top > 0) {
+					var reasonSlot = VmExecCtrl.readSlot(slots, slots.top - 1);
+					slots.top = slots.top - 1;
+					panicMsg = VmExecDyn.readPanicReason(reasonSlot, heap);
+					VmExecCtrl.releaseSlotRaw(reasonSlot.tag, reasonSlot.lo, frameSlices, heap);
+				}
+				// Unrecoverable VM Trap: ALWAYS bypass fault_boundary and unwind all frames.
+				return unwindAndFail(makeErr(VM_EXEC_PANIC, panicMsg, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals);
 			} else {
 				return unwindAndFail(makeErr(
 					VM_EXEC_INVALID_OPCODE,
@@ -2728,7 +2871,8 @@ class VmExec {
 		classTable:Null<VmClassFieldTable> = null,
 		sipKey:Null<SipHashKey> = null,
 		hostTable:Null<VmHostTable> = null,
-		maxCallDepth:Int = 1024
+		maxCallDepth:Int = 1024,
+		vtable:Null<VmDynVtableTable> = null
 	):Result<VmExecResult, VmExecError> {
 		var target = VmExecCtrl.findFunction(mod, fnIdx);
 		if (target == null) {
@@ -2741,7 +2885,7 @@ class VmExec {
 			));
 		}
 		var slots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes, arena, arenaId, classTable, sipKey, mod, hostTable, maxCallDepth);
+		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes, arena, arenaId, classTable, sipKey, mod, hostTable, maxCallDepth, vtable);
 		return switch (statsRes) {
 			case Err(e): Err(e);
 			case Ok(stats): Ok({ slots: slots, stats: stats });

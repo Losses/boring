@@ -220,8 +220,8 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 | `0x27` | `tuple_new` | Aggregate | `tupleTypeIdx`, `elemCount` (`uleb128`) + ordered element exprs |
 | `0x28` | `tuple_get` | Aggregate | receiver expr, `elemIdx` (`uleb128`) |
 | `0x29` | `map_new` | Aggregate | `mapTypeIdx`, `entryCount` (`uleb128`) + ordered `(keyExpr, valExpr)` pairs |
-| `0x2A` | `dyn_box` | Interface | `ifaceTypeIdx`, `concreteTypeIdx`, value expr |
-| `0x2B` | `interface_call` | Interface | `ifaceTypeIdx`, `methodIdx` (`uleb128`), receiver expr, `argCount` + arg exprs |
+| `0x2A` | `dyn_box` | Interface | `u32 ifaceTypeIdx` (flat stack `[value, concreteTypeIdx:i32]`; boxes value into L2 `OBJ_DYN` with `FLAG_HAS_CHILD_REFS` when inner owns a `HeapRef`, enforcing No-L3-in-L2) |
+| `0x2B` | `interface_call` | Interface | `u32 ifaceTypeIdx`, `u32 methodIdx` (flat stack `[args..., dynReceiver]`; vtable dispatch resolves `fnIdx` and `argCount`, validates interface match, releases `dyn` wrapper cleanly) |
 | `0x2C` | `panic` | Control Flow | `reasonExpr` (`String`): BeepVM Trap; Rust/Swift abort; TS/Kotlin/Dart unrecoverable exception (never routed to `$fault`) |
 | `0x2D` | `slice_view` | Memory / View | `baseExpr`, `startExpr`, `lenExpr`: non-escaping `ReadOnlySlice<T>` / `BytesView` (supports zero-copy slices over `DATA (0x0005)`) |
 | `0x2E` | `move_local` | Memory / Scope | `localSlot` (`uleb128`): explicit ownership move (suppresses subsequent `drop_local`) |

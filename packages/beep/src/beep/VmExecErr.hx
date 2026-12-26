@@ -592,6 +592,8 @@ class VmExecErr {
 			case VM_EXEC_INVALID_LOOP_DEPTH: false;
 			case VM_EXEC_MATCH_ARITY_MISMATCH: false;
 			case VM_EXEC_INVALID_FAULT_BOUNDARY: false;
+			case VM_EXEC_DYN_IFACE_MISMATCH: false;
+			case VM_EXEC_DYN_METHOD_NOT_FOUND: false;
 		};
 	}
 
@@ -628,6 +630,8 @@ class VmExecErr {
 			case VM_EXEC_INVALID_LOOP_DEPTH: 0;
 			case VM_EXEC_MATCH_ARITY_MISMATCH: 0;
 			case VM_EXEC_INVALID_FAULT_BOUNDARY: 0;
+			case VM_EXEC_DYN_IFACE_MISMATCH: 0;
+			case VM_EXEC_DYN_METHOD_NOT_FOUND: 0;
 		};
 	}
 }

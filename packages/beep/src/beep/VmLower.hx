@@ -1248,6 +1248,80 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 1;
+			} else if (op == BbcWriter.OP_DYN_BOX) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"dyn_box operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var ifaceHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var ifaceIdx = readI32LE(code, pc);
+				if (ifaceHighBit || ifaceIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"dyn_box ifaceTypeIdx invalid: " + ifaceIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(ifaceIdx);
+				arg1.push(0);
+				fuelCost.push(2);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_INTERFACE_CALL) {
+				if (pc + 8 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"interface_call operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var icIfaceHigh = (code.get(pc + 3) & 0x80) != 0;
+				var icIfaceIdx = readI32LE(code, pc);
+				if (icIfaceHigh || icIfaceIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"interface_call ifaceTypeIdx invalid: " + icIfaceIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var icMethodHigh = (code.get(pc + 7) & 0x80) != 0;
+				var icMethodIdx = readI32LE(code, pc + 4);
+				if (icMethodHigh || icMethodIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"interface_call methodIdx invalid: " + icMethodIdx,
+						fnIdx,
+						pc + 4,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(icIfaceIdx);
+				arg1.push(icMethodIdx);
+				fuelCost.push(2);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 8;
+			} else if (op == BbcWriter.OP_PANIC) {
+				ops.push(op);
+				arg0.push(0);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
