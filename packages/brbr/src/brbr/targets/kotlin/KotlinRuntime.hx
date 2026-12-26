@@ -793,6 +793,8 @@ private fun <K> defaultSortedCompare(a: K, b: K): Int {
     if (a == null && b == null) return 0
     if (a == null) return -1
     if (b == null) return 1
+    if (a is Int && b is Int) return if (a < b) -1 else if (a > b) 1 else 0
+    if (a is String && b is String) return a.compareTo(b)
     if (a is Comparable<*> && b is Comparable<*>) {
         return try {
             (a as Comparable<Any?>).compareTo(b)
@@ -803,15 +805,67 @@ private fun <K> defaultSortedCompare(a: K, b: K): Int {
     return a.toString().compareTo(b.toString())
 }
 
+private val DEFAULT_SORTED_COMPARE: (Any?, Any?) -> Int = ::defaultSortedCompare
+private val INT_SORTED_COMPARE: (Int, Int) -> Int = ::compareInts
+private val STR_SORTED_COMPARE: (String, String) -> Int = ::compareStrings
+
 fun compareInts(a: Int, b: Int): Int = a.compareTo(b)
 
 fun compareStrings(a: String, b: String): Int = a.compareTo(b)
 
+@Suppress(\"UNCHECKED_CAST\")
+private fun isStandardIntCompare(cmp: Function2<*, *, Int>): Boolean =
+    cmp === DEFAULT_SORTED_COMPARE || cmp === INT_SORTED_COMPARE || cmp == DEFAULT_SORTED_COMPARE || cmp == INT_SORTED_COMPARE
+
+@Suppress(\"UNCHECKED_CAST\")
+private fun isStandardStringCompare(cmp: Function2<*, *, Int>): Boolean =
+    cmp === DEFAULT_SORTED_COMPARE || cmp === STR_SORTED_COMPARE || cmp == DEFAULT_SORTED_COMPARE || cmp == STR_SORTED_COMPARE
+
+private val EMPTY_SORTED_MAP_TABLE: SortedMapTable<Any?, Any?> =
+    SortedMapTable(emptyList(), emptyList(), DEFAULT_SORTED_COMPARE)
+
+private val EMPTY_SORTED_SET_TABLE: SortedSetTable<Any?> =
+    SortedSetTable(emptyList(), DEFAULT_SORTED_COMPARE)
+
+@Suppress(\"UNCHECKED_CAST\")
 class SortedMapTable<K, V>(
     private val keysList: List<K>,
     private val valuesList: List<V>,
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
+    private var intKeys: IntArray? = null
+    private var strKeys: Array<String>? = null
+    private var fastKind: Byte = 0 // 0=generic, 1=int, 2=string
+
+    init {
+        if (keysList.isNotEmpty()) {
+            val first = keysList[0]
+            if (first is Int && isStandardIntCompare(compare)) {
+                val arr = IntArray(keysList.size)
+                var ok = true
+                for (i in keysList.indices) {
+                    val item = keysList[i]
+                    if (item is Int) arr[i] = item else { ok = false; break }
+                }
+                if (ok) {
+                    intKeys = arr
+                    fastKind = 1
+                }
+            } else if (first is String && isStandardStringCompare(compare)) {
+                val arr = Array<String>(keysList.size) { \"\" }
+                var ok = true
+                for (i in keysList.indices) {
+                    val item = keysList[i]
+                    if (item is String) arr[i] = item else { ok = false; break }
+                }
+                if (ok) {
+                    strKeys = arr
+                    fastKind = 2
+                }
+            }
+        }
+    }
+
     fun size(): Int = keysList.size
     val size: Int get() = keysList.size
 
@@ -819,8 +873,36 @@ class SortedMapTable<K, V>(
     fun valueAt(index: Int): V = valuesList[index]
 
     fun indexOf(key: K): Int {
+        val sz = keysList.size
+        if (sz == 0) return -1
+        if (fastKind == 1.toByte() && key is Int) {
+            val arr = intKeys!!
+            var lo = 0
+            var hi = sz - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cur = arr[mid]
+                if (cur < key) lo = mid + 1
+                else if (cur > key) hi = mid - 1
+                else return mid
+            }
+            return -1
+        }
+        if (fastKind == 2.toByte() && key is String) {
+            val arr = strKeys!!
+            var lo = 0
+            var hi = sz - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cmp = arr[mid].compareTo(key)
+                if (cmp < 0) lo = mid + 1
+                else if (cmp > 0) hi = mid - 1
+                else return mid
+            }
+            return -1
+        }
         var lo = 0
-        var hi = keysList.size - 1
+        var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
             val cmp = compare(keysList[mid], key)
@@ -855,6 +937,9 @@ class SortedMapTable<K, V>(
         }
         mk.add(lo, key)
         mv.add(lo, value)
+        intKeys = null
+        strKeys = null
+        fastKind = 0
     }
 
     fun contentEquals(other: SortedMapTable<K, V>): Boolean {
@@ -880,6 +965,7 @@ class SortedMapTable<K, V>(
     override fun toString(): String = keysList.indices.joinToString(\", \", \"{\", \"}\") { \"${keysList[it]}=${valuesList[it]}\" }
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 class SortedMapTableBuilder<K, V>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
@@ -893,8 +979,24 @@ class SortedMapTableBuilder<K, V>(
             valuesList = valuesList.toMutableList()
             shared = false
         }
+        val sz = keysList.size
+        if (sz == 0) {
+            keysList.add(key)
+            valuesList.add(value)
+            return
+        }
+        val lastCmp = compare(keysList[sz - 1], key)
+        if (lastCmp < 0) {
+            keysList.add(key)
+            valuesList.add(value)
+            return
+        }
+        if (lastCmp == 0) {
+            valuesList[sz - 1] = value
+            return
+        }
         var lo = 0
-        var hi = keysList.size - 1
+        var hi = sz - 2
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
             val cmp = compare(keysList[mid], key)
@@ -939,28 +1041,94 @@ class SortedMapTableBuilder<K, V>(
     val size: Int get() = keysList.size
 
     fun build(): SortedMapTable<K, V> {
+        if (keysList.isEmpty() && (compare === DEFAULT_SORTED_COMPARE || compare === INT_SORTED_COMPARE || compare === STR_SORTED_COMPARE)) {
+            return EMPTY_SORTED_MAP_TABLE as SortedMapTable<K, V>
+        }
         shared = true
         return SortedMapTable(keysList, valuesList, compare)
     }
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 object SortedMap {
     fun <K, V> builder(compare: ((K, K) -> Int)? = null): SortedMapTableBuilder<K, V> =
-        if (compare != null) SortedMapTableBuilder(compare) else SortedMapTableBuilder(::defaultSortedCompare)
+        if (compare != null) SortedMapTableBuilder(compare) else SortedMapTableBuilder(DEFAULT_SORTED_COMPARE as (K, K) -> Int)
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 class SortedSetTable<K>(
     private val items: List<K>,
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
+    private var intKeys: IntArray? = null
+    private var strKeys: Array<String>? = null
+    private var fastKind: Byte = 0 // 0=generic, 1=int, 2=string
+
+    init {
+        if (items.isNotEmpty()) {
+            val first = items[0]
+            if (first is Int && isStandardIntCompare(compare)) {
+                val arr = IntArray(items.size)
+                var ok = true
+                for (i in items.indices) {
+                    val item = items[i]
+                    if (item is Int) arr[i] = item else { ok = false; break }
+                }
+                if (ok) {
+                    intKeys = arr
+                    fastKind = 1
+                }
+            } else if (first is String && isStandardStringCompare(compare)) {
+                val arr = Array<String>(items.size) { \"\" }
+                var ok = true
+                for (i in items.indices) {
+                    val item = items[i]
+                    if (item is String) arr[i] = item else { ok = false; break }
+                }
+                if (ok) {
+                    strKeys = arr
+                    fastKind = 2
+                }
+            }
+        }
+    }
+
     fun size(): Int = items.size
     val size: Int get() = items.size
 
     fun at(index: Int): K = items[index]
 
     fun has(key: K): Boolean {
+        val sz = items.size
+        if (sz == 0) return false
+        if (fastKind == 1.toByte() && key is Int) {
+            val arr = intKeys!!
+            var lo = 0
+            var hi = sz - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cur = arr[mid]
+                if (cur < key) lo = mid + 1
+                else if (cur > key) hi = mid - 1
+                else return true
+            }
+            return false
+        }
+        if (fastKind == 2.toByte() && key is String) {
+            val arr = strKeys!!
+            var lo = 0
+            var hi = sz - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cmp = arr[mid].compareTo(key)
+                if (cmp < 0) lo = mid + 1
+                else if (cmp > 0) hi = mid - 1
+                else return true
+            }
+            return false
+        }
         var lo = 0
-        var hi = items.size - 1
+        var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
             val cmp = compare(items[mid], key)
@@ -994,6 +1162,7 @@ class SortedSetTable<K>(
     override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 class SortedSetTableBuilder<K>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
@@ -1005,8 +1174,19 @@ class SortedSetTableBuilder<K>(
             items = items.toMutableList()
             shared = false
         }
+        val sz = items.size
+        if (sz == 0) {
+            items.add(key)
+            return
+        }
+        val lastCmp = compare(items[sz - 1], key)
+        if (lastCmp < 0) {
+            items.add(key)
+            return
+        }
+        if (lastCmp == 0) return
         var lo = 0
-        var hi = items.size - 1
+        var hi = sz - 2
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
             val cmp = compare(items[mid], key)
@@ -1034,16 +1214,21 @@ class SortedSetTableBuilder<K>(
     val size: Int get() = items.size
 
     fun build(): SortedSetTable<K> {
+        if (items.isEmpty() && (compare === DEFAULT_SORTED_COMPARE || compare === INT_SORTED_COMPARE || compare === STR_SORTED_COMPARE)) {
+            return EMPTY_SORTED_SET_TABLE as SortedSetTable<K>
+        }
         shared = true
         return SortedSetTable(items, compare)
     }
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 object SortedSet {
     fun <K> builder(compare: ((K, K) -> Int)? = null): SortedSetTableBuilder<K> =
-        if (compare != null) SortedSetTableBuilder(compare) else SortedSetTableBuilder(::defaultSortedCompare)
+        if (compare != null) SortedSetTableBuilder(compare) else SortedSetTableBuilder(DEFAULT_SORTED_COMPARE as (K, K) -> Int)
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 object SortedTable {
     fun compareInts(a: Int, b: Int): Int = a.compareTo(b)
     fun compareStrings(a: String, b: String): Int = a.compareTo(b)
@@ -1051,7 +1236,9 @@ object SortedTable {
     fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 }
 
+@Suppress(\"UNCHECKED_CAST\")
 fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
+@Suppress(\"UNCHECKED_CAST\")
 fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 ";
 }
