@@ -3704,5 +3704,25 @@ class RustBackendTests {
 		]);
 		assert(contains(r82bOut, "let __brbr_len_i: i32 =") && contains(r82bOut, "if out.capacity() == 0 {") && contains(r82bOut, "out.reserve((__brbr_len_i - i) as usize);"), "R82B lazy reserve for filtered Vec push loop: " + r82bOut);
 
+		// R84A: empty mutable Vec reserves before 0..len loop even with intervening local
+		var r84Count = CoreAst.mkExpr(ELit(TLInt("4", 32, false)), CoreAst.int32Type(), null);
+		var r84aOut = RustPrinterStmt.printBlockToString([
+			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
+			SLocal("count", CoreAst.int32Type(), TMLet, r84Count, null),
+			SForRange("i", r74Zero, CoreAst.mkExpr(EIdent("count"), CoreAst.int32Type(), null), false, [r82Push], null)
+		]);
+		assert(contains(r84aOut, "out.reserve((count) as usize);"), "R84A Vec reserve before 0..count push loop: " + r84aOut);
+
+		// R84B: empty mutable Vec reserves slice.len() inside SBlock([let _g1 = &src, for item in _g1 { out.push(...) }])
+		var r84SliceRef = CoreAst.mkExpr(EIdent("src"), r74KeysTy, null);
+		var r84bOut = RustPrinterStmt.printBlockToString([
+			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
+			SBlock([
+				SLocal("_g1", r74KeysTy, TMLet, r84SliceRef, null),
+				SForIter("item", CoreAst.mkExpr(EIdent("_g1"), r74KeysTy, null), [r82Push], null)
+			], null)
+		]);
+		assert(contains(r84bOut, "out.reserve(_g1.len());"), "R84B Vec reserve before SForIter block push loop: " + r84bOut);
+
 	}
 }

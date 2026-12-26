@@ -41,10 +41,20 @@ class RustPrinterStmt {
 							w.writeln(b + ".reserve((" + endStr + ") as usize);");
 						}
 					}
+					var vecReserves = collectUnreservedVecsPushedEveryIter(stmts, i, end, body);
+					if (vecReserves.length > 0) {
+						var endStr = RustPrinterExpr.printRootExpr(end);
+						for (v in vecReserves) {
+							w.writeln(v + ".reserve((" + endStr + ") as usize);");
+						}
+					}
 					if (tryPrintLazyFilteredVecPushLoop(w, stmts, i, itemName, end, body)) {
 						i = i + 1;
 						continue;
 					}
+				case SBlock(inner, _span) if (tryPrintReservedForIterBlock(w, stmts, i, inner)):
+					i = i + 1;
+					continue;
 				case SLocal(optName, optTy, TMLet, optInit, _span) if (optInit != null && i + 1 < stmts.length):
 					var mapGet = extractSortedMapVecGet(optName, optTy, optInit, stmts[i + 1]);
 					if (mapGet != null
@@ -2570,6 +2580,200 @@ class RustPrinterStmt {
 	):Bool {
 		return switch (e.kind) {
 			case ECall(TCTMethod({kind: EIdent(id)}, "put"), _): id == name;
+			case _: false;
+		};
+	}
+
+	static function collectUnreservedVecsPushedEveryIter(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		loopIdx:Int,
+		endExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<String> {
+		var result:Array<String> = [];
+		for (j in 0...loopIdx) {
+			switch (stmts[j]) {
+				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(init)):
+					if (!exprMayMentionIdent(endExpr, name)
+						&& result.indexOf(name) < 0
+						&& !stmtsMayPushVecRange(stmts, j + 1, loopIdx, name)
+						&& stmtsAlwaysPushOnIdent(body, name)) {
+						result.push(name);
+					}
+				case _:
+			}
+		}
+		return result;
+	}
+
+	static function stmtsMayPushVecRange(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int,
+		endIdx:Int,
+		name:String
+	):Bool {
+		for (k in startIdx...endIdx) {
+			if (stmtMayPushVec(stmts[k], name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtsAlwaysPushOnIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SExpr(e, _):
+					if (exprDirectlyCallsPushOnIdent(e, name)) return true;
+				case SBlock(inner, _):
+					if (stmtsAlwaysPushOnIdent(inner, name)) return true;
+				case SBreak(_) | SContinue(_) | SReturn(_, _) | SThrow(_, _):
+					return false;
+				case SIf(_, thenBranch, elseBranch, _):
+					if (elseBranch != null
+						&& stmtsAlwaysPushOnIdent(thenBranch, name)
+						&& stmtsAlwaysPushOnIdent(elseBranch, name)) {
+						return true;
+					}
+				case SSwitch(_, arms, defaultArm, _):
+					if (defaultArm != null && stmtsAlwaysPushOnIdent(defaultArm, name)) {
+						var allPush = true;
+						for (a in arms) {
+							if (!stmtsAlwaysPushOnIdent(a.body, name)) {
+								allPush = false;
+								break;
+							}
+						}
+						if (allPush) return true;
+					}
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function exprDirectlyCallsPushOnIdent(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod({kind: EIdent(id)}, "push"), _): id == name;
+			case _: false;
+		};
+	}
+
+	static function extractSliceLenWhileInfo(
+		inner:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Null<{idxStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, sliceStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, loopStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, sliceName:String, sliceInit:TExpr<RustStmtExt, RustExprExt, RustTyExt>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> {
+		if (inner.length != 3) return null;
+		var idxName:Null<String> = switch (inner[0]) {
+			case SLocal(n, _, TMVar, {kind: ELit(TLInt("0", _, _))}, _): n;
+			case _: null;
+		};
+		if (idxName == null) return null;
+		var sliceInfo = switch (inner[1]) {
+			case SLocal(sName, sTy, TMLet, sInit, _) if (sInit != null && isSliceOrVecBorrowType(sTy)):
+				{name: sName, init: sInit};
+			case _: null;
+		};
+		if (sliceInfo == null) return null;
+		var body:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = switch (inner[2]) {
+			case SWhile({kind: EBinary(TBLt, {kind: EIdent(lhs)}, rhsExpr)}, b, _) if (lhs == idxName):
+				var targetRhs = switch (rhsExpr.kind) {
+					case ECast(innerRhs, _, _): innerRhs;
+					case _: rhsExpr;
+				};
+				switch (targetRhs.kind) {
+					case ECall(TCTMethod({kind: EIdent(rhs)}, "len"), []) if (rhs == sliceInfo.name): b;
+					case EField({kind: EIdent(rhs)}, "length") if (rhs == sliceInfo.name): b;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (body == null) return null;
+		return {
+			idxStmt: inner[0],
+			sliceStmt: inner[1],
+			loopStmt: inner[2],
+			sliceName: sliceInfo.name,
+			sliceInit: sliceInfo.init,
+			body: body
+		};
+	}
+
+	static function tryPrintReservedForIterBlock(
+		w:SourceWriter,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		blockIdx:Int,
+		inner:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Bool {
+		var prefixStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>;
+		var loopStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>;
+		var sliceName:String;
+		var sliceInit:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var iterBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>;
+		if (inner.length == 2) {
+			var sliceInfo = switch (inner[0]) {
+				case SLocal(sName, sTy, TMLet, sInit, _) if (sInit != null && isSliceOrVecBorrowType(sTy)):
+					{name: sName, init: sInit};
+				case _: null;
+			};
+			if (sliceInfo == null) return false;
+			var body = switch (inner[1]) {
+				case SForIter(_, {kind: EIdent(iterId)}, b, _) if (iterId == sliceInfo.name): b;
+				case _: null;
+			};
+			if (body == null) return false;
+			prefixStmts = [inner[0]];
+			loopStmt = inner[1];
+			sliceName = sliceInfo.name;
+			sliceInit = sliceInfo.init;
+			iterBody = body;
+		} else {
+			var whileInfo = extractSliceLenWhileInfo(inner);
+			if (whileInfo == null) return false;
+			prefixStmts = [whileInfo.idxStmt, whileInfo.sliceStmt];
+			loopStmt = whileInfo.loopStmt;
+			sliceName = whileInfo.sliceName;
+			sliceInit = whileInfo.sliceInit;
+			iterBody = whileInfo.body;
+		}
+		var targets:Array<String> = [];
+		for (j in 0...blockIdx) {
+			switch (stmts[j]) {
+				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(init)):
+					if (!exprMayMentionIdent(sliceInit, name)
+						&& targets.indexOf(name) < 0
+						&& !stmtsMayPushVecRange(stmts, j + 1, blockIdx, name)
+						&& stmtsAlwaysPushOnIdent(iterBody, name)) {
+						targets.push(name);
+					}
+				case _:
+			}
+		}
+		if (targets.length == 0) return false;
+		w.writeln("{");
+		w.indent();
+		for (p in prefixStmts) {
+			printStmt(w, p);
+		}
+		for (t in targets) {
+			w.writeln(t + ".reserve(" + sliceName + ".len());");
+		}
+		printStmt(w, loopStmt);
+		w.dedent();
+		w.writeln("}");
+		return true;
+	}
+
+	static function isSliceOrVecBorrowType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyNamed(_, "Vec", _): true;
+			case TTyExt(RTRef(_, _, inner)): isSliceOrVecBorrowType(inner);
+			case TTyExt(RTSlice(_, _)): true;
 			case _: false;
 		};
 	}
