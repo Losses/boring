@@ -2920,14 +2920,17 @@ class Typer {
 				}
 			case EBlock(stmts, tail, span):
 				pushScope(ctx);
-				var i = 0;
-				while (i < stmts.length) {
-					checkStmt(ctx, stmts[i]);
-					i = i + 1;
+				var res:BeepType;
+				if (tail != null) {
+					var i = 0;
+					while (i < stmts.length) {
+						checkStmt(ctx, stmts[i]);
+						i = i + 1;
+					}
+					res = checkExpr(ctx, tail, expected);
+				} else {
+					res = checkStmtListTail(ctx, stmts, expected, span);
 				}
-				var res = tail != null
-					? checkExpr(ctx, tail, expected)
-					: { unify(ctx, BTUnit, expected, span); BTUnit; };
 				popScope(ctx);
 				res;
 			case EIf(cond, thenBranch, elseBranch, span):
@@ -3381,12 +3384,17 @@ class Typer {
 				BTTuple(ts);
 			case EBlock(stmts, tail, span):
 				pushScope(ctx);
-				var i = 0;
-				while (i < stmts.length) {
-					checkStmt(ctx, stmts[i]);
-					i = i + 1;
+				var res:BeepType;
+				if (tail != null) {
+					var i = 0;
+					while (i < stmts.length) {
+						checkStmt(ctx, stmts[i]);
+						i = i + 1;
+					}
+					res = synthExpr(ctx, tail);
+				} else {
+					res = checkStmtListTail(ctx, stmts, null, span);
 				}
-				var res = tail != null ? synthExpr(ctx, tail) : BTUnit;
 				popScope(ctx);
 				res;
 			case EIf(cond, thenBranch, elseBranch, span):

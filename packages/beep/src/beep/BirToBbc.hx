@@ -1324,16 +1324,19 @@ class BirToBbc {
 					return;
 				}
 				if (isStdlibHostMethod(fieldName) && !fnIndexByName.exists(qualName)) {
+					var hostId = internPool(qualName);
+					lowerExpr(recv, code, allocSlot, loopDepth);
 					var bai = 0;
 					while (bai < args.length) {
 						lowerExpr(args[bai], code, allocSlot, loopDepth);
 						bai = bai + 1;
 					}
-					lowerExpr(recv, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, hostId);
 					cbByte(code, BbcWriter.OP_CALL);
 					cbByte(code, BbcWriter.CALL_HOST);
-					cbU32LE(code, args.length);
-					cbU32LE(code, internPool(qualName));
+					cbU32LE(code, args.length + 1);
+					cbU32LE(code, hostId);
 					return;
 				}
 			case _:
@@ -1625,6 +1628,10 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
+		} else if (metaName == "beep.defer") {
+			// Defer body is already emitted in LIFO order at every exit site by TyperLowerSync.
+			// Emit unit at the registration point so the body does not execute early.
+			cbByte(code, BbcWriter.OP_CONST_UNIT);
 		} else {
 			lowerExpr(inner, code, allocSlot, loopDepth);
 		}

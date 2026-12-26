@@ -42,6 +42,7 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-35` | Error, Pattern & Sync Remaining Opcodes (`0x1B`–`0x20`, `implementation-plan.md` §`WU-36`) | DONE (QC PASS) | `0x1B option_none`, `0x1C option_some`, `0x1D result_ok`, `0x1E result_err`, `0x1F match_variant`, `0x20 fault_boundary`; `VmExecErrTest: 80/80`; Independent Read-Only QC Round 2 `PASS (P0=0, P1=0, P2=0)`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
 | `WU-36` | Dynamic Dispatch & Panic Opcodes (`0x2A`–`0x2C`, `implementation-plan.md` §`WU-37`, 46/46 sync opcodes closed) | DONE (QC PASS) | `0x2A dyn_box`, `0x2B interface_call`, `0x2C panic`; `VmExecDynTest: 65/65`; Independent Read-Only QC Round 2 `PASS (P0=0, P1=0, P2=0)`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
 | `WU-37` | `vm0` `evalComptimeFnToLiteral` Pure Sandbox Bridge (`implementation-plan.md` §`WU-38`) | DONE (QC PASS) | `TypeVmBridgeTest: 108/108`; `verify-selfhost.sh: EXIT=0`; `TypeVm.hx` zero reverse imports verified; Independent Read-Only QC Round 2 `PASS (P0=0, P1=0, P2=0)`; `doc-style: hits: 0.` |
+| `WU-38` | Sync Lexical LIFO `defer` + Trap Unwind (`implementation-plan.md` §`WU-39`) | DONE (QC PASS) | `VmExecDeferTest: 119/119`; `TyperLowerSyncAssertTest: 90/90`; `BirToBbcAssertTest: 150/150`; `verify-selfhost.sh: EXIT=0`; incidental fixes in `Typer.hx` (`EBlock` tail expression type inference) and `BirToBbc.hx` (`CALL_HOST` calling convention); Independent Read-Only QC Round 3 `PASS (P0=0, P1=0, P2=0)`; `doc-style: hits: 0.` |
 
 ## Notes
 

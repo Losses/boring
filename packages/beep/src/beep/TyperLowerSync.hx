@@ -2650,17 +2650,52 @@ class TyperLowerSync {
 					out.push(lowerStmt(stmts[i]));
 					i = i + 1;
 				}
+				var tailExpr:Null<IrExpr> = null;
 				var tailTy:IrType = TVoid;
 				if (tail != null) {
-					var lt = lowerExpr(tail);
-					tailTy = lt.ty;
-					out.push(lt);
+					tailExpr = lowerExpr(tail);
+					tailTy = tailExpr.ty;
 				}
 				var ds = popScopeDefers();
-				var di = 0;
-				while (di < ds.length) {
-					out.push(ds[di]);
-					di = di + 1;
+				if (tailExpr != null) {
+					if (ds.length > 0 && !isVoidType(tailTy)) {
+						var blkTmp = allocVar("__blk_ret_" + Std.string(nextVarId), tailTy, false, false, span);
+						out.push(makeExpr(EVar(blkTmp, tailExpr), TVoid, span));
+						var di = 0;
+						while (di < ds.length) {
+							out.push(ds[di]);
+							di = di + 1;
+						}
+						out.push(makeExpr(ELocal(blkTmp), tailTy, span));
+					} else {
+						out.push(tailExpr);
+						var di = 0;
+						while (di < ds.length) {
+							out.push(ds[di]);
+							di = di + 1;
+						}
+					}
+				} else if (ds.length > 0 && out.length > 0 && !isVoidType(out[out.length - 1].ty)) {
+					var lastIdx = out.length - 1;
+					var lastExpr = out[lastIdx];
+					tailTy = lastExpr.ty;
+					var blkTmp = allocVar("__blk_ret_" + Std.string(nextVarId), tailTy, false, false, span);
+					out[lastIdx] = makeExpr(EVar(blkTmp, lastExpr), TVoid, span);
+					var di = 0;
+					while (di < ds.length) {
+						out.push(ds[di]);
+						di = di + 1;
+					}
+					out.push(makeExpr(ELocal(blkTmp), tailTy, span));
+				} else {
+					if (out.length > 0) {
+						tailTy = out[out.length - 1].ty;
+					}
+					var di = 0;
+					while (di < ds.length) {
+						out.push(ds[di]);
+						di = di + 1;
+					}
 				}
 				popScope();
 				makeExpr(EBlock(out), tailTy, span);
@@ -2679,10 +2714,23 @@ class TyperLowerSync {
 					i = i + 1;
 				}
 				var tds = popScopeDefers();
-				var tdi = 0;
-				while (tdi < tds.length) {
-					tb.push(tds[tdi]);
-					tdi = tdi + 1;
+				if (tds.length > 0 && tb.length > 0 && !isVoidType(thenTy)) {
+					var lastIdx = tb.length - 1;
+					var lastExpr = tb[lastIdx];
+					var ifTmp = allocVar("__blk_ret_" + Std.string(nextVarId), thenTy, false, false, span);
+					tb[lastIdx] = makeExpr(EVar(ifTmp, lastExpr), TVoid, span);
+					var tdi = 0;
+					while (tdi < tds.length) {
+						tb.push(tds[tdi]);
+						tdi = tdi + 1;
+					}
+					tb.push(makeExpr(ELocal(ifTmp), thenTy, span));
+				} else {
+					var tdi = 0;
+					while (tdi < tds.length) {
+						tb.push(tds[tdi]);
+						tdi = tdi + 1;
+					}
 				}
 				popScope();
 				var eb:Null<IrExpr> = elseBranch != null ? lowerExpr(elseBranch) : null;
