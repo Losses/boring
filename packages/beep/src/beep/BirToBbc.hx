@@ -1,0 +1,1678 @@
+package beep;
+
+import bir.BirVerify;
+import bir.IrAst.IrBinOp;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrConst;
+import bir.IrAst.IrEnumDecl;
+import bir.IrAst.IrExpr;
+import bir.IrAst.IrExprKind;
+import bir.IrAst.IrField;
+import bir.IrAst.IrFieldKind;
+import bir.IrAst.IrFunc;
+import bir.IrAst.IrSpan;
+import bir.IrAst.IrTypeDecl;
+import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
+import bir.IrModule.IrDataTable;
+import bir.IrModule.IrDataTableUtil;
+import bir.IrModule.IrModule;
+import bir.IrModule.IrProgram;
+import bir.IrTypes.BirResult;
+import bir.IrTypes.CapFlags;
+import bir.IrTypes.CastKind;
+import bir.IrTypes.FloatRole;
+import bir.IrTypes.IrType;
+import bir.IrTypes.ReprRole;
+import haxe.io.Bytes;
+import haxe.io.BytesBuffer;
+import haxe.io.FPHelper;
+import std.HashMap;
+import std.Result;
+import beep.BbcWriter;
+
+typedef BirToBbcError = {
+	code:String,
+	message:String,
+	line:Int,
+	col:Int
+}
+
+typedef BirToBbcOptions = {
+	?includeSmap:Bool,
+	?untrustedPlugin:Bool,
+	?skipVerify:Bool,
+	?moduleName:Null<String>,
+	?headerFlagsOverride:Null<Int>
+}
+
+private typedef BbMetaDecl = {
+	declOrder:Int,
+	declKind:Int,
+	namePoolIdx:Int,
+	capFlags:Int,
+	isPub:Int
+}
+
+private typedef BbFnBody = {
+	fnIdx:Int,
+	localCount:Int,
+	inoutMask:Int,
+	code:Bytes
+}
+
+private typedef BbSmapEntry = {
+	kind:Int,
+	itemIdx:Int,
+	line:Int,
+	col:Int
+}
+
+private typedef BbSection = {
+	id:Int,
+	flags:Int,
+	payload:Bytes
+}
+
+private typedef BbCodeBuf = {
+	bytes:Array<Int>
+}
+
+private typedef BbLoopCtx = {
+	breakPatchOffsets:Array<Int>,
+	continuePatchOffsets:Array<Int>
+}
+
+/**
+ * Lowers a verified unified bir.IrProgram into a canonical BBBC (.bbc) container
+ * using the 46 canonical opcodes (0x01-0x2E) defined in docs/bbc-binary.md.
+ *
+ * Pure Boring: zero raw AST bypass, zero VM execution imports.
+ */
+class BirToBbc {
+	public static function emit(
+		prog:IrProgram,
+		?options:BirToBbcOptions
+	):Result<BbcEmitResult, BirToBbcError> {
+		var includeSmap = (options != null && options.includeSmap != null) ? options.includeSmap : true;
+		var untrusted = (options != null && options.untrustedPlugin != null) ? options.untrustedPlugin : false;
+		var skipVerify = (options != null && options.skipVerify != null) ? options.skipVerify : false;
+
+		if (options != null && options.headerFlagsOverride != null) {
+			var ov:Int = options.headerFlagsOverride;
+			var flagHasSmap = (ov & BbcWriter.FLAG_HAS_DEBUG_SMAP) != 0;
+			if (flagHasSmap != includeSmap) {
+				return Err({
+					code: "SMAP_FLAG_MISMATCH",
+					message: "header FLAG_HAS_DEBUG_SMAP does not match includeSmap option",
+					line: 1,
+					col: 1
+				});
+			}
+		}
+
+		if (prog.modules.length == 0) {
+			return Err({
+				code: "EMPTY_PROGRAM",
+				message: "IrProgram has no modules to emit",
+				line: 1,
+				col: 1
+			});
+		}
+
+		if (!skipVerify) {
+			var verRes = BirVerify.verifyProgram(prog);
+			switch (verRes) {
+				case Ok(_):
+				case Err(verErrs):
+					var firstMsg = verErrs.length > 0 ? verErrs[0] : "BIR verification failed";
+					return Err({
+						code: "BIR_VERIFY_FAILED",
+						message: firstMsg,
+						line: 1,
+						col: 1
+					});
+			}
+		}
+
+		var emitter = new BirToBbc(includeSmap, untrusted);
+		var targetModName = (options != null && options.moduleName != null) ? options.moduleName : null;
+		return emitter.emitProgram(prog, targetModName);
+	}
+
+	var includeSmap:Bool;
+	var untrustedPlugin:Bool;
+	var poolStrings:Array<String>;
+	var poolMap:HashMap<String, Int>;
+	var sigDescs:Array<BbcSigDesc>;
+	var metaDecls:Array<BbMetaDecl>;
+	var bodyConsts:Array<BbcBodyConst>;
+	var bodyConstMap:HashMap<String, Int>;
+	var fnBodies:Array<BbFnBody>;
+	var smapEntries:Array<BbSmapEntry>;
+	var smapStmtCounter:Int;
+	var smapFiles:Array<String>;
+	var currentFilePath:String;
+	var dataTables:Array<IrDataTable>;
+	var fnIndexByName:HashMap<String, Int>;
+	var classByName:HashMap<String, IrClassDecl>;
+	var enumCtorTagByName:HashMap<String, Int>;
+	var nextFnPreIdx:Int;
+	var nextTempVarId:Int;
+	var loopStack:Array<BbLoopCtx>;
+	var emitErr:Null<BirToBbcError>;
+
+	function new(includeSmap:Bool, untrustedPlugin:Bool) {
+		this.includeSmap = includeSmap;
+		this.untrustedPlugin = untrustedPlugin;
+		this.poolStrings = [];
+		this.poolMap = new HashMap<String, Int>();
+		this.sigDescs = [];
+		this.metaDecls = [];
+		this.bodyConsts = [];
+		this.bodyConstMap = new HashMap<String, Int>();
+		this.fnBodies = [];
+		this.smapEntries = [];
+		this.smapStmtCounter = 0;
+		this.smapFiles = [];
+		this.currentFilePath = "";
+		this.dataTables = [];
+		this.fnIndexByName = new HashMap<String, Int>();
+		this.classByName = new HashMap<String, IrClassDecl>();
+		this.enumCtorTagByName = new HashMap<String, Int>();
+		this.nextFnPreIdx = 0;
+		this.nextTempVarId = -100000;
+		this.loopStack = [];
+		this.emitErr = null;
+	}
+
+	function allocTempVarId():Int {
+		var id = nextTempVarId;
+		nextTempVarId = nextTempVarId - 1;
+		return id;
+	}
+
+	function recordSmapFile(filePath:String):Void {
+		var i = 0;
+		while (i < smapFiles.length) {
+			if (smapFiles[i] == filePath) return;
+			i = i + 1;
+		}
+		smapFiles.push(filePath);
+	}
+
+	function setError(code:String, message:String, span:IrSpan):Void {
+		if (emitErr == null) {
+			emitErr = {
+				code: code,
+				message: message,
+				line: span.line >= 1 ? span.line : 1,
+				col: span.col >= 1 ? span.col : 1
+			};
+		}
+	}
+
+	function internPool(s:String):Int {
+		var existing = poolMap.get(s);
+		if (existing != null) {
+			return existing;
+		}
+		var idx = poolStrings.length;
+		poolStrings.push(s);
+		poolMap.set(s, idx);
+		return idx;
+	}
+
+	function addSig(kind:Int, name:String, detail:String):Void {
+		sigDescs.push({
+			kind: kind,
+			nameIdx: internPool(name),
+			detailIdx: internPool(detail)
+		});
+	}
+
+	function internBodyString(kind:Int, s:String):Int {
+		var key = kind + ":" + s;
+		var existing = bodyConstMap.get(key);
+		if (existing != null) {
+			return existing;
+		}
+		var idx = bodyConsts.length;
+		bodyConsts.push({
+			kind: kind,
+			data: Bytes.ofString(s)
+		});
+		bodyConstMap.set(key, idx);
+		return idx;
+	}
+
+	function internBodyBytes(b:Bytes):Int {
+		var idx = bodyConsts.length;
+		bodyConsts.push({
+			kind: BbcWriter.CONST_BYTES,
+			data: b
+		});
+		return idx;
+	}
+
+	function recordSmap(kind:Int, itemIdx:Int, span:IrSpan):Void {
+		if (includeSmap) {
+			smapEntries.push({
+				kind: kind,
+				itemIdx: itemIdx,
+				line: span.line >= 1 ? span.line : 1,
+				col: span.col >= 1 ? span.col : 1
+			});
+		}
+	}
+
+	function preIndexModuleFunctions(mod:IrModule):Void {
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(cls):
+					if (!classByName.exists(cls.fullName)) {
+						classByName.set(cls.fullName, cls);
+					}
+					if (!classByName.exists(cls.name)) {
+						classByName.set(cls.name, cls);
+					}
+					var fi = 0;
+					while (fi < cls.fields.length) {
+						var f = cls.fields[fi];
+						switch (f.kind) {
+							case IFKMethod(_):
+								var full = cls.fullName + "." + f.name;
+								if (!fnIndexByName.exists(full)) {
+									fnIndexByName.set(full, nextFnPreIdx);
+									nextFnPreIdx = nextFnPreIdx + 1;
+								}
+							case IFKVar(_, _):
+						}
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < cls.statics.length) {
+						var sf = cls.statics[si];
+						switch (sf.kind) {
+							case IFKMethod(_):
+								var full = cls.fullName + "." + sf.name;
+								if (!fnIndexByName.exists(full)) {
+									fnIndexByName.set(full, nextFnPreIdx);
+									nextFnPreIdx = nextFnPreIdx + 1;
+								}
+							case IFKVar(_, _):
+						}
+						si = si + 1;
+					}
+				case IDInterface(iface):
+					var fi = 0;
+					while (fi < iface.fields.length) {
+						var f = iface.fields[fi];
+						switch (f.kind) {
+							case IFKMethod(_):
+								var full = iface.fullName + "." + f.name;
+								if (!fnIndexByName.exists(full)) {
+									fnIndexByName.set(full, nextFnPreIdx);
+									nextFnPreIdx = nextFnPreIdx + 1;
+								}
+							case IFKVar(_, _):
+						}
+						fi = fi + 1;
+					}
+				case IDEnum(en):
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						var ctor = en.ctors[ci];
+						enumCtorTagByName.set(en.fullName + "." + ctor.name, ctor.index);
+						ci = ci + 1;
+					}
+				case IDAbstract(_) | IDTypedef(_):
+			}
+			di = di + 1;
+		}
+	}
+
+	function emitProgram(prog:IrProgram, targetModName:Null<String>):Result<BbcEmitResult, BirToBbcError> {
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			preIndexModuleFunctions(prog.modules[mi]);
+			mi = mi + 1;
+		}
+
+		var primaryModName = targetModName != null ? targetModName : (prog.mainModule != null ? prog.mainModule : prog.modules[0].name);
+		var moduleNameIdx = internPool(primaryModName);
+
+		mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			currentFilePath = mod.filePath;
+			recordSmapFile(mod.filePath);
+			emitModuleDecls(mod);
+			if (emitErr != null) {
+				var err:BirToBbcError = emitErr;
+				return Err(err);
+			}
+			var ti = 0;
+			while (ti < mod.dataTables.length) {
+				dataTables.push(mod.dataTables[ti]);
+				ti = ti + 1;
+			}
+			mi = mi + 1;
+		}
+
+		var smapPath = smapFiles.length > 0 ? smapFiles.join("|") : "";
+		return Ok(assembleContainer(moduleNameIdx, smapPath));
+	}
+
+	function emitModuleDecls(mod:IrModule):Void {
+		var di = 0;
+		while (di < mod.decls.length) {
+			var decl = mod.decls[di];
+			if (emitErr != null) return;
+			switch (decl) {
+				case IDClass(cls):
+					emitClassDecl(cls);
+				case IDInterface(iface):
+					emitInterfaceDecl(iface);
+				case IDEnum(en):
+					emitEnumDecl(en);
+				case IDAbstract(ab):
+					var isPub = (ab.capFlags & CapFlags.CAP_EXTERN) != 0 ? 1 : 0;
+					var dIdx = metaDecls.length;
+					metaDecls.push({
+						declOrder: ab.declOrder >= 0 ? ab.declOrder : dIdx,
+						declKind: BbcWriter.DK_TYPE_ALIAS,
+						namePoolIdx: internPool(ab.fullName),
+						capFlags: sanitizeCapFlags(ab.capFlags),
+						isPub: isPub
+					});
+					recordSmap(BbcWriter.SMAP_DECL, dIdx, ab.span);
+					addSig(BbcWriter.SIG_TYPE, ab.fullName, "abstract");
+				case IDTypedef(td):
+					var dIdx = metaDecls.length;
+					metaDecls.push({
+						declOrder: td.declOrder >= 0 ? td.declOrder : dIdx,
+						declKind: BbcWriter.DK_TYPE_ALIAS,
+						namePoolIdx: internPool(td.fullName),
+						capFlags: 0,
+						isPub: 1
+					});
+					recordSmap(BbcWriter.SMAP_DECL, dIdx, td.span);
+					addSig(BbcWriter.SIG_TYPE, td.fullName, "typedef");
+			}
+			di = di + 1;
+		}
+	}
+
+	function sanitizeCapFlags(raw:Int):Int {
+		// BbcWriter caps exported flags at 16-bit mask covering CAP_EXTERN..CAP_ASYNC
+		return raw & 0x003F;
+	}
+
+	function emitClassDecl(cls:IrClassDecl):Void {
+		var dIdx = metaDecls.length;
+		var dk = cls.reprRole == RRTopLevel ? BbcWriter.DK_FN : BbcWriter.DK_RECORD;
+		if (cls.reprRole == RRSharedHandle) dk = BbcWriter.DK_HOST_CLASS;
+		metaDecls.push({
+			declOrder: cls.declOrder >= 0 ? cls.declOrder : dIdx,
+			declKind: dk,
+			namePoolIdx: internPool(cls.fullName),
+			capFlags: sanitizeCapFlags(cls.capFlags),
+			isPub: 1
+		});
+		recordSmap(BbcWriter.SMAP_DECL, dIdx, cls.span);
+		addSig(BbcWriter.SIG_TYPE, cls.fullName, cls.reprRole == RRTopLevel ? "module" : "record");
+
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			switch (f.kind) {
+				case IFKVar(_, _):
+					addSig(BbcWriter.SIG_FIELD, cls.fullName + "." + f.name, formatIrType(f.ty));
+				case IFKMethod(fn):
+					emitIrFunc(cls.fullName + "." + f.name, fn, f.isPublic);
+			}
+			if (emitErr != null) return;
+			fi = fi + 1;
+		}
+
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			switch (sf.kind) {
+				case IFKVar(_, isConst):
+					addSig(BbcWriter.SIG_FIELD, cls.fullName + "." + sf.name, isConst ? "const" : "var");
+				case IFKMethod(fn):
+					emitIrFunc(cls.fullName + "." + sf.name, fn, sf.isPublic);
+			}
+			if (emitErr != null) return;
+			si = si + 1;
+		}
+	}
+
+	function emitInterfaceDecl(iface:IrClassDecl):Void {
+		var dIdx = metaDecls.length;
+		metaDecls.push({
+			declOrder: iface.declOrder >= 0 ? iface.declOrder : dIdx,
+			declKind: BbcWriter.DK_INTERFACE,
+			namePoolIdx: internPool(iface.fullName),
+			capFlags: sanitizeCapFlags(iface.capFlags),
+			isPub: 1
+		});
+		recordSmap(BbcWriter.SMAP_DECL, dIdx, iface.span);
+		addSig(BbcWriter.SIG_TYPE, iface.fullName, "interface");
+		var fi = 0;
+		while (fi < iface.fields.length) {
+			var f = iface.fields[fi];
+			switch (f.kind) {
+				case IFKMethod(fn):
+					addSig(BbcWriter.SIG_FN, iface.fullName + "." + f.name, formatFnSig(fn));
+				case IFKVar(_, _):
+					addSig(BbcWriter.SIG_FIELD, iface.fullName + "." + f.name, formatIrType(f.ty));
+			}
+			fi = fi + 1;
+		}
+	}
+
+	function emitEnumDecl(en:IrEnumDecl):Void {
+		var dIdx = metaDecls.length;
+		metaDecls.push({
+			declOrder: en.declOrder >= 0 ? en.declOrder : dIdx,
+			declKind: BbcWriter.DK_ENUM,
+			namePoolIdx: internPool(en.fullName),
+			capFlags: sanitizeCapFlags(en.capFlags),
+			isPub: 1
+		});
+		recordSmap(BbcWriter.SMAP_DECL, dIdx, en.span);
+		addSig(BbcWriter.SIG_TYPE, en.fullName, "enum");
+		var ci = 0;
+		while (ci < en.ctors.length) {
+			var c = en.ctors[ci];
+			addSig(BbcWriter.SIG_FIELD, en.fullName + "." + c.name, "variant:" + c.declOrder);
+			ci = ci + 1;
+		}
+	}
+
+	function emitIrFunc(fullName:String, fn:IrFunc, isPub:Bool):Void {
+		if (fn.flowFrame != null) {
+			setError("UNSUPPORTED_ASYNC_FLOW", "async FlowFrame function cannot be emitted in sync BirToBbc: " + fullName, fn.span);
+			return;
+		}
+		var fnIdx = fnBodies.length;
+		addSig(BbcWriter.SIG_FN, fullName, formatFnSig(fn));
+
+		var code:BbCodeBuf = {bytes: []};
+		var slotByVarId = new HashMap<Int, Int>();
+		var nextSlot = 0;
+		var inoutMask = 0;
+
+		var ai = 0;
+		while (ai < fn.args.length) {
+			var arg = fn.args[ai];
+			var slot = nextSlot;
+			nextSlot = nextSlot + 1;
+			slotByVarId.set(arg.id, slot);
+			if (arg.isInout && ai < 31) {
+				inoutMask = inoutMask | (1 << ai);
+			}
+			ai = ai + 1;
+		}
+
+		var allocSlot = function(varId:Int):Int {
+			var ex = slotByVarId.get(varId);
+			if (ex != null) return ex;
+			var s = nextSlot;
+			nextSlot = nextSlot + 1;
+			slotByVarId.set(varId, s);
+			return s;
+		};
+
+		var body = fn.body;
+		if (body != null) {
+			var bodyNN:IrExpr = body;
+			lowerExpr(bodyNN, code, allocSlot, 0);
+			if (!endsWithReturn(bodyNN)) {
+				cbByte(code, BbcWriter.OP_RETURN_EXPR);
+			}
+		} else {
+			cbByte(code, BbcWriter.OP_CONST_UNIT);
+			cbByte(code, BbcWriter.OP_RETURN_EXPR);
+		}
+
+		if (emitErr != null) return;
+
+		fnBodies.push({
+			fnIdx: fnIdx,
+			localCount: nextSlot,
+			inoutMask: inoutMask,
+			code: cbToBytes(code)
+		});
+		if (isPub) {
+			recordSmap(BbcWriter.SMAP_STMT, smapStmtCounter, fn.span);
+			smapStmtCounter = smapStmtCounter + 1;
+		}
+	}
+
+	function endsWithReturn(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EReturn(_): true;
+			case EBlock(stmts):
+				stmts.length > 0 && endsWithReturn(stmts[stmts.length - 1]);
+			case EIf(_, thenB, elseB):
+				if (elseB == null) {
+					false;
+				} else {
+					var elseNN:IrExpr = elseB;
+					endsWithReturn(thenB) && endsWithReturn(elseNN);
+				}
+			case _: false;
+		};
+	}
+
+	function lowerExpr(expr:IrExpr, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		if (emitErr != null) return;
+		recordSmap(BbcWriter.SMAP_STMT, smapStmtCounter, expr.span);
+		smapStmtCounter = smapStmtCounter + 1;
+		switch (expr.kind) {
+			case EConst(c):
+				lowerConst(c, expr.floatRole, code);
+			case ELocal(v):
+				var slot = allocSlot(v.id);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, slot);
+			case EVar(v, init):
+				var slot = allocSlot(v.id);
+				if (init != null) {
+					var initNN:IrExpr = init;
+					lowerExpr(initNN, code, allocSlot, loopDepth);
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_UNIT);
+				}
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, slot);
+			case EBinOp(op, lhs, rhs):
+				lowerBinOp(op, lhs, rhs, expr.span, code, allocSlot, loopDepth);
+			case EUnOp(op, _, operand):
+				switch (op) {
+					case UONeg:
+						lowerExpr(operand, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_UNOP);
+						cbByte(code, BbcWriter.UNOP_NEG);
+					case UONot:
+						lowerExpr(operand, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_UNOP);
+						cbByte(code, BbcWriter.UNOP_NOT);
+					case UONegBits:
+						lowerExpr(operand, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_UNOP);
+						cbByte(code, BbcWriter.UNOP_BIT_NOT);
+					case UOIncrement:
+						switch (operand.kind) {
+							case ELocal(v):
+								var slot = allocSlot(v.id);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, slot);
+								cbByte(code, BbcWriter.OP_CONST_I32);
+								cbU32LE(code, 1);
+								cbByte(code, BbcWriter.OP_BINOP);
+								cbByte(code, BbcWriter.BINOP_ADD);
+								cbByte(code, BbcWriter.OP_LOCAL_SET);
+								cbU32LE(code, slot);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, slot);
+							case _:
+								setError("UNSUPPORTED_UNOP", "increment only supported on local variables", expr.span);
+						}
+					case UODecrement:
+						switch (operand.kind) {
+							case ELocal(v):
+								var slot = allocSlot(v.id);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, slot);
+								cbByte(code, BbcWriter.OP_CONST_I32);
+								cbU32LE(code, 1);
+								cbByte(code, BbcWriter.OP_BINOP);
+								cbByte(code, BbcWriter.BINOP_SUB);
+								cbByte(code, BbcWriter.OP_LOCAL_SET);
+								cbU32LE(code, slot);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, slot);
+							case _:
+								setError("UNSUPPORTED_UNOP", "decrement only supported on local variables", expr.span);
+						}
+					case UOSpread:
+						setError("UNSUPPORTED_UNOP", "spread unary operator is not supported in BirToBbc", expr.span);
+				}
+			case EField(target, fieldName, _):
+				lowerExpr(target, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_FIELD_GET);
+				cbU32LE(code, internPool(fieldName));
+				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+			case ETypeExpr(fullName):
+				cbByte(code, BbcWriter.OP_CONST_STRING);
+				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fullName));
+			case EArray(target, index):
+				lowerExpr(target, code, allocSlot, loopDepth);
+				lowerExpr(index, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_INDEX_GET);
+			case EArrayDecl(elements):
+				var ei = 0;
+				while (ei < elements.length) {
+					lowerExpr(elements[ei], code, allocSlot, loopDepth);
+					ei = ei + 1;
+				}
+				cbByte(code, BbcWriter.OP_ARRAY_NEW);
+				cbByte(code, BbcWriter.COLL_ARRAY);
+				cbU32LE(code, elements.length);
+			case EObjectDecl(_, fields):
+				var fieldNameIndices:Array<Int> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					lowerExpr(fields[fi].expr, code, allocSlot, loopDepth);
+					fieldNameIndices.push(internPool(fields[fi].name));
+					fi = fi + 1;
+				}
+				cbByte(code, BbcWriter.OP_RECORD_NEW);
+				cbU32LE(code, fieldNameIndices.length);
+				fi = 0;
+				while (fi < fieldNameIndices.length) {
+					cbU32LE(code, fieldNameIndices[fi]);
+					fi = fi + 1;
+				}
+			case ECall(callee, args):
+				lowerCall(callee, args, expr.span, code, allocSlot, loopDepth);
+			case ENew(className, _, args):
+				var cls = classByName.get(className);
+				if (cls == null) {
+					setError("UNRESOLVED_CONSTRUCTOR", "cannot resolve class layout for ENew: " + className, expr.span);
+					return;
+				}
+				var clsNN:IrClassDecl = cls;
+				var ctorKey = clsNN.fullName + ".new";
+				var ctorIdx = fnIndexByName.get(ctorKey);
+				if (ctorIdx != null) {
+					var ai = 0;
+					while (ai < args.length) {
+						lowerExpr(args[ai], code, allocSlot, loopDepth);
+						ai = ai + 1;
+					}
+					var ctorIdxNN:Int = ctorIdx;
+					cbByte(code, BbcWriter.OP_LAMBDA);
+					cbByte(code, BbcWriter.LAMBDA_FN_REF);
+					cbU32LE(code, ctorIdxNN);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_DIRECT);
+					cbU32LE(code, args.length);
+					cbU32LE(code, 0);
+				} else {
+					var fieldNames:Array<String> = [];
+					var fi = 0;
+					while (fi < clsNN.fields.length) {
+						var f = clsNN.fields[fi];
+						switch (f.kind) {
+							case IFKVar(_, _):
+								fieldNames.push(f.name);
+							case IFKMethod(_):
+						}
+						fi = fi + 1;
+					}
+					if (fieldNames.length != args.length) {
+						setError("UNRESOLVED_CONSTRUCTOR", "ENew arg count " + args.length + " does not match field count " + fieldNames.length + " for " + className, expr.span);
+						return;
+					}
+					var ai = 0;
+					while (ai < args.length) {
+						lowerExpr(args[ai], code, allocSlot, loopDepth);
+						ai = ai + 1;
+					}
+					cbByte(code, BbcWriter.OP_RECORD_NEW);
+					cbU32LE(code, fieldNames.length);
+					ai = 0;
+					while (ai < fieldNames.length) {
+						cbU32LE(code, internPool(fieldNames[ai]));
+						ai = ai + 1;
+					}
+				}
+			case EFunction(fn):
+				if (fn.flowFrame != null) {
+					setError("UNSUPPORTED_ASYNC_FLOW", "async lambda FlowFrame not supported in sync BirToBbc", expr.span);
+					return;
+				}
+				var nestedIdx = fnBodies.length;
+				emitIrFunc("<lambda_" + nestedIdx + ">", fn, false);
+				cbByte(code, BbcWriter.OP_LAMBDA);
+				cbByte(code, BbcWriter.LAMBDA_CLOSURE);
+				cbU32LE(code, nestedIdx);
+			case EBlock(stmts):
+				if (stmts.length == 0) {
+					cbByte(code, BbcWriter.OP_CONST_UNIT);
+				} else {
+					cbByte(code, BbcWriter.OP_BLOCK);
+					cbU32LE(code, stmts.length);
+					var si = 0;
+					while (si < stmts.length) {
+						lowerExpr(stmts[si], code, allocSlot, loopDepth);
+						si = si + 1;
+					}
+				}
+			case EIf(cond, thenBranch, elseBranch):
+				lowerIf(cond, thenBranch, elseBranch, code, allocSlot, loopDepth);
+			case EWhile(cond, body, isDoWhile):
+				lowerWhile(cond, body, isDoWhile, code, allocSlot, loopDepth + 1);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				lowerRangeFor(iterVar, startExpr, endExpr, body, code, allocSlot, loopDepth + 1);
+			case ESwitch(subject, cases, defaultBody, _):
+				lowerSwitch(subject, cases, defaultBody, code, allocSlot, loopDepth);
+			case EReturn(value):
+				if (value != null) {
+					var valNN:IrExpr = value;
+					lowerExpr(valNN, code, allocSlot, loopDepth);
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_UNIT);
+				}
+				cbByte(code, BbcWriter.OP_RETURN_EXPR);
+			case EBreak:
+				if (loopStack.length == 0) {
+					setError("BREAK_OUTSIDE_LOOP", "break statement outside of loop", expr.span);
+					return;
+				}
+				var bPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+				loopStack[loopStack.length - 1].breakPatchOffsets.push(bPos);
+			case EContinue:
+				if (loopStack.length == 0) {
+					setError("CONTINUE_OUTSIDE_LOOP", "continue statement outside of loop", expr.span);
+					return;
+				}
+				var cPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+				loopStack[loopStack.length - 1].continuePatchOffsets.push(cPos);
+			case ECast(inner, targetTy, castKind):
+				lowerExpr(inner, code, allocSlot, loopDepth);
+				var cTag = resolveCastKindTag(castKind, targetTy, expr.span);
+				if (cTag < 0 || emitErr != null) return;
+				cbByte(code, BbcWriter.OP_CAST_NUMERIC);
+				cbByte(code, cTag);
+			case EMeta(meta, inner):
+				lowerMetaExpr(meta.name, inner, code, allocSlot, loopDepth);
+			case EEnumIndex(_):
+				setError("UNSUPPORTED_HAXE_ENUM_NODE", "EEnumIndex is not supported in Beep .bbc output", expr.span);
+			case EEnumParameter(_, _, _, _):
+				setError("UNSUPPORTED_HAXE_ENUM_NODE", "EEnumParameter is not supported in Beep .bbc output", expr.span);
+			case ETry(_, _):
+				setError("UNSUPPORTED_EXCEPTION_NODE", "exception block node is forbidden in Beep .bbc output", expr.span);
+			case EThrow(_):
+				setError("UNSUPPORTED_RAISE_NODE", "exception raise node is forbidden in Beep .bbc output", expr.span);
+		}
+	}
+
+	function lowerConst(c:IrConst, floatRole:FloatRole, code:BbCodeBuf):Void {
+		switch (c) {
+			case ICInt(v):
+				cbByte(code, BbcWriter.OP_CONST_I32);
+				cbU32LE(code, v);
+			case ICFloat(raw):
+				var parsed = Std.parseFloat(raw);
+				if (Math.isNaN(parsed)) parsed = 0.0;
+				if (floatRole == FRValue) {
+					cbByte(code, BbcWriter.OP_CONST_F32);
+					cbF32LE(code, parsed);
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_F64);
+					cbF64LE(code, parsed);
+				}
+			case ICString(s):
+				cbByte(code, BbcWriter.OP_CONST_STRING);
+				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, s));
+			case ICBool(b):
+				cbByte(code, BbcWriter.OP_CONST_BOOL);
+				cbByte(code, b ? 1 : 0);
+			case ICNull | ICThis | ICSuper:
+				cbByte(code, BbcWriter.OP_CONST_UNIT);
+		}
+	}
+
+	function lowerBinOp(op:IrBinOp, lhs:IrExpr, rhs:IrExpr, span:IrSpan, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		switch (op) {
+			case BOAssign:
+				switch (lhs.kind) {
+					case ELocal(v):
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_LOCAL_SET);
+						cbU32LE(code, allocSlot(v.id));
+					case EField(target, fieldName, _):
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						lowerExpr(target, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_FIELD_SET);
+						cbU32LE(code, internPool(fieldName));
+						cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+					case EArray(target, index):
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						lowerExpr(target, code, allocSlot, loopDepth);
+						lowerExpr(index, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_INDEX_SET);
+					case _:
+						setError("UNSUPPORTED_ASSIGN_TARGET", "assignment target is not assignable", span);
+				}
+			case BOAssignOp(innerOp):
+				var opTag = resolveBinopTag(innerOp, span);
+				if (emitErr != null) return;
+				switch (lhs.kind) {
+					case ELocal(v):
+						var slot = allocSlot(v.id);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, slot);
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_BINOP);
+						cbByte(code, opTag);
+						cbByte(code, BbcWriter.OP_LOCAL_SET);
+						cbU32LE(code, slot);
+					case EField(target, fieldName, _):
+						var tmpTarget = allocSlot(allocTempVarId());
+						lowerExpr(target, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_LOCAL_LET);
+						cbU32LE(code, tmpTarget);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpTarget);
+						cbByte(code, BbcWriter.OP_FIELD_GET);
+						cbU32LE(code, internPool(fieldName));
+						cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_BINOP);
+						cbByte(code, opTag);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpTarget);
+						cbByte(code, BbcWriter.OP_FIELD_SET);
+						cbU32LE(code, internPool(fieldName));
+						cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+					case EArray(target, index):
+						var tmpArr = allocSlot(allocTempVarId());
+						var tmpIdx = allocSlot(allocTempVarId());
+						lowerExpr(target, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_LOCAL_LET);
+						cbU32LE(code, tmpArr);
+						lowerExpr(index, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_LOCAL_LET);
+						cbU32LE(code, tmpIdx);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpArr);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpIdx);
+						cbByte(code, BbcWriter.OP_INDEX_GET);
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_BINOP);
+						cbByte(code, opTag);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpArr);
+						cbByte(code, BbcWriter.OP_LOCAL_GET);
+						cbU32LE(code, tmpIdx);
+						cbByte(code, BbcWriter.OP_INDEX_SET);
+					case _:
+						setError("UNSUPPORTED_ASSIGN_TARGET", "compound assignment target is not assignable", span);
+				}
+			case BOBoolAnd:
+				lowerExpr(lhs, code, allocSlot, loopDepth);
+				var brPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+				lowerExpr(rhs, code, allocSlot, loopDepth);
+				var endPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+				var falseStart = code.bytes.length;
+				cbByte(code, BbcWriter.OP_CONST_BOOL);
+				cbByte(code, 0);
+				var done = code.bytes.length;
+				cbPatchU32LE(code, brPos, falseStart);
+				cbPatchU32LE(code, endPos, done);
+			case BOBoolOr:
+				lowerExpr(lhs, code, allocSlot, loopDepth);
+				var brPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_TRUE);
+				lowerExpr(rhs, code, allocSlot, loopDepth);
+				var endPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+				var trueStart = code.bytes.length;
+				cbByte(code, BbcWriter.OP_CONST_BOOL);
+				cbByte(code, 1);
+				var done = code.bytes.length;
+				cbPatchU32LE(code, brPos, trueStart);
+				cbPatchU32LE(code, endPos, done);
+			case _:
+				var opTag = resolveBinopTag(op, span);
+				if (emitErr != null) return;
+				lowerExpr(lhs, code, allocSlot, loopDepth);
+				lowerExpr(rhs, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_BINOP);
+				cbByte(code, opTag);
+		}
+	}
+
+	function resolveReceiverTypeName(recv:IrExpr):Null<String> {
+		switch (recv.kind) {
+			case ETypeExpr(fullName):
+				return fullName;
+			case _:
+		}
+		return switch (recv.ty) {
+			case TClass(n, _): n;
+			case TInterface(n, _): n;
+			case TEnum(n, _): n;
+			case TAbstract(n, _, _): n;
+			case TTypeRef(inner):
+				switch (inner) {
+					case TClass(n, _): n;
+					case TInterface(n, _): n;
+					case TEnum(n, _): n;
+					case TAbstract(n, _, _): n;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function isStdlibHostMethod(name:String):Bool {
+		return name == "push"
+			|| name == "freeze"
+			|| name == "length"
+			|| name == "fromInt"
+			|| name == "from"
+			|| name == "setScale"
+			|| name == "parse"
+			|| name == "okOr"
+			|| name == "mapErr"
+			|| name == "toF32"
+			|| name == "unwrapOr"
+			|| name == "map"
+			|| name == "andThen";
+	}
+
+	function lowerCall(callee:IrExpr, args:Array<IrExpr>, span:IrSpan, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		// Handle builtin Result/Option/Enum/Collection constructors before general OP_CALL lowering
+		switch (callee.kind) {
+			case EField(recv, fieldName, _):
+				var recvName = resolveReceiverTypeName(recv);
+				var qualName = recvName != null ? (recvName + "." + fieldName) : fieldName;
+				// Result/Option constructors
+				if (fieldName == "Ok" && args.length == 1 && !fnIndexByName.exists(qualName)) {
+					lowerExpr(args[0], code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_RESULT_OK);
+					cbU32LE(code, 0);
+					return;
+				}
+				if (fieldName == "Err" && args.length == 1 && !fnIndexByName.exists(qualName)) {
+					lowerExpr(args[0], code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_RESULT_ERR);
+					cbU32LE(code, 0);
+					return;
+				}
+				if (fieldName == "Some" && args.length == 1 && !fnIndexByName.exists(qualName)) {
+					lowerExpr(args[0], code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_OPTION_SOME);
+					cbU32LE(code, 0);
+					return;
+				}
+				if (fieldName == "None" && args.length == 0 && !fnIndexByName.exists(qualName)) {
+					cbByte(code, BbcWriter.OP_OPTION_NONE);
+					cbU32LE(code, 0);
+					return;
+				}
+				// Declared enum variant constructor
+				if (recvName != null) {
+					var eTag = enumCtorTagByName.get(qualName);
+					if (eTag != null) {
+						var eai = 0;
+						while (eai < args.length) {
+							lowerExpr(args[eai], code, allocSlot, loopDepth);
+							eai = eai + 1;
+						}
+						var eTagNN:Int = eTag;
+						cbByte(code, BbcWriter.OP_ENUM_NEW);
+						cbU32LE(code, eTagNN);
+						return;
+					}
+				}
+				// Builtin collection constructor/methods (MutArray/Array)
+				if (fieldName == "new" && args.length == 0 && !fnIndexByName.exists(qualName)) {
+					cbByte(code, BbcWriter.OP_ARRAY_NEW);
+					cbByte(code, (recvName == "MutArray") ? BbcWriter.COLL_MUT_ARRAY : BbcWriter.COLL_ARRAY);
+					cbU32LE(code, 0);
+					return;
+				}
+				if (isStdlibHostMethod(fieldName) && !fnIndexByName.exists(qualName)) {
+					var bai = 0;
+					while (bai < args.length) {
+						lowerExpr(args[bai], code, allocSlot, loopDepth);
+						bai = bai + 1;
+					}
+					lowerExpr(recv, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_HOST);
+					cbU32LE(code, args.length);
+					cbU32LE(code, internPool(qualName));
+					return;
+				}
+			case _:
+		}
+
+		var ai = 0;
+		while (ai < args.length) {
+			lowerExpr(args[ai], code, allocSlot, loopDepth);
+			ai = ai + 1;
+		}
+		var callKind = BbcWriter.CALL_DIRECT;
+		switch (callee.kind) {
+			case EField(recv, fieldName, _):
+				var recvName = resolveReceiverTypeName(recv);
+				var resolvedIdx:Null<Int> = null;
+				if (recvName != null) {
+					var rn:String = recvName;
+					resolvedIdx = fnIndexByName.get(rn + "." + fieldName);
+				}
+				if (resolvedIdx == null) {
+					setError("UNRESOLVED_CALLEE", "unresolved qualified callee: " + (recvName != null ? recvName + "." : "") + fieldName, span);
+					return;
+				}
+				var fnIdx:Int = resolvedIdx;
+				cbByte(code, BbcWriter.OP_LAMBDA);
+				cbByte(code, BbcWriter.LAMBDA_FN_REF);
+				cbU32LE(code, fnIdx);
+			case ELocal(v):
+				callKind = BbcWriter.CALL_INDIRECT;
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, allocSlot(v.id));
+			case ETypeExpr(fullName):
+				var looked = fnIndexByName.get(fullName);
+				if (looked == null) {
+					setError("UNRESOLVED_CALLEE", "unresolved callee: " + fullName, span);
+					return;
+				}
+				var fnIdx:Int = looked;
+				cbByte(code, BbcWriter.OP_LAMBDA);
+				cbByte(code, BbcWriter.LAMBDA_FN_REF);
+				cbU32LE(code, fnIdx);
+			case _:
+				callKind = BbcWriter.CALL_INDIRECT;
+				lowerExpr(callee, code, allocSlot, loopDepth);
+		}
+		cbByte(code, BbcWriter.OP_CALL);
+		cbByte(code, callKind);
+		cbU32LE(code, args.length);
+		cbU32LE(code, 0);
+	}
+
+	function lowerIf(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		lowerExpr(cond, code, allocSlot, loopDepth);
+		var brFalsePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+		lowerExpr(thenBranch, code, allocSlot, loopDepth);
+		var jmpEndPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+		var elseStart = code.bytes.length;
+		if (elseBranch != null) {
+			var elseNN:IrExpr = elseBranch;
+			lowerExpr(elseNN, code, allocSlot, loopDepth);
+		} else {
+			cbByte(code, BbcWriter.OP_CONST_UNIT);
+		}
+		var endPos = code.bytes.length;
+		cbPatchU32LE(code, brFalsePos, elseStart);
+		cbPatchU32LE(code, jmpEndPos, endPos);
+	}
+
+	function lowerWhile(cond:IrExpr, body:IrExpr, isDoWhile:Bool, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		var ctx:BbLoopCtx = {
+			breakPatchOffsets: [],
+			continuePatchOffsets: []
+		};
+		loopStack.push(ctx);
+		var loopStart = code.bytes.length;
+		if (isDoWhile) {
+			lowerExpr(body, code, allocSlot, loopDepth);
+			var condStart = code.bytes.length;
+			lowerExpr(cond, code, allocSlot, loopDepth);
+			var brTruePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_TRUE);
+			var loopEnd = code.bytes.length;
+			cbPatchU32LE(code, brTruePos, loopStart);
+			var bi = 0;
+			while (bi < ctx.breakPatchOffsets.length) {
+				cbPatchU32LE(code, ctx.breakPatchOffsets[bi], loopEnd);
+				bi = bi + 1;
+			}
+			var ci = 0;
+			while (ci < ctx.continuePatchOffsets.length) {
+				cbPatchU32LE(code, ctx.continuePatchOffsets[ci], condStart);
+				ci = ci + 1;
+			}
+		} else {
+			lowerExpr(cond, code, allocSlot, loopDepth);
+			var brFalsePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+			lowerExpr(body, code, allocSlot, loopDepth);
+			var jmpBackPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+			var loopEnd = code.bytes.length;
+			cbPatchU32LE(code, brFalsePos, loopEnd);
+			cbPatchU32LE(code, jmpBackPos, loopStart);
+			var bi = 0;
+			while (bi < ctx.breakPatchOffsets.length) {
+				cbPatchU32LE(code, ctx.breakPatchOffsets[bi], loopEnd);
+				bi = bi + 1;
+			}
+			var ci = 0;
+			while (ci < ctx.continuePatchOffsets.length) {
+				cbPatchU32LE(code, ctx.continuePatchOffsets[ci], loopStart);
+				ci = ci + 1;
+			}
+		}
+		loopStack.pop();
+	}
+
+	function lowerRangeFor(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		var iterSlot = allocSlot(iterVar.id);
+		lowerExpr(startExpr, code, allocSlot, loopDepth - 1);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, iterSlot);
+
+		var ctx:BbLoopCtx = {
+			breakPatchOffsets: [],
+			continuePatchOffsets: []
+		};
+		loopStack.push(ctx);
+
+		var loopStart = code.bytes.length;
+		cbByte(code, BbcWriter.OP_LOCAL_GET);
+		cbU32LE(code, iterSlot);
+		lowerExpr(endExpr, code, allocSlot, loopDepth);
+		cbByte(code, BbcWriter.OP_BINOP);
+		cbByte(code, BbcWriter.BINOP_LT);
+		var brFalsePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+
+		lowerExpr(body, code, allocSlot, loopDepth);
+		var stepStart = code.bytes.length;
+		cbByte(code, BbcWriter.OP_LOCAL_GET);
+		cbU32LE(code, iterSlot);
+		cbByte(code, BbcWriter.OP_CONST_I32);
+		cbU32LE(code, 1);
+		cbByte(code, BbcWriter.OP_BINOP);
+		cbByte(code, BbcWriter.BINOP_ADD);
+		cbByte(code, BbcWriter.OP_LOCAL_SET);
+		cbU32LE(code, iterSlot);
+
+		var jmpBackPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+		var loopEnd = code.bytes.length;
+		cbPatchU32LE(code, brFalsePos, loopEnd);
+		cbPatchU32LE(code, jmpBackPos, loopStart);
+		var bi = 0;
+		while (bi < ctx.breakPatchOffsets.length) {
+			cbPatchU32LE(code, ctx.breakPatchOffsets[bi], loopEnd);
+			bi = bi + 1;
+		}
+		var ci = 0;
+		while (ci < ctx.continuePatchOffsets.length) {
+			cbPatchU32LE(code, ctx.continuePatchOffsets[ci], stepStart);
+			ci = ci + 1;
+		}
+		loopStack.pop();
+	}
+
+	function lowerSwitch(
+		subject:IrExpr,
+		cases:Array<bir.IrAst.IrSwitchCase>,
+		defaultBody:Null<IrExpr>,
+		code:BbCodeBuf,
+		allocSlot:Int->Int,
+		loopDepth:Int
+	):Void {
+		var scrutSlot = allocSlot(allocTempVarId());
+		lowerExpr(subject, code, allocSlot, loopDepth);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, scrutSlot);
+
+		var endJumps:Array<Int> = [];
+		var ci = 0;
+		while (ci < cases.length) {
+			var c = cases[ci];
+			var matchJumps:Array<Int> = [];
+			var vi = 0;
+			while (vi < c.values.length) {
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, scrutSlot);
+				lowerExpr(c.values[vi], code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_BINOP);
+				cbByte(code, BbcWriter.BINOP_EQ);
+				matchJumps.push(cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_TRUE));
+				vi = vi + 1;
+			}
+			var nextCaseJmp = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+			var caseBodyStart = code.bytes.length;
+			var mi = 0;
+			while (mi < matchJumps.length) {
+				cbPatchU32LE(code, matchJumps[mi], caseBodyStart);
+				mi = mi + 1;
+			}
+			lowerExpr(c.body, code, allocSlot, loopDepth);
+			endJumps.push(cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP));
+			cbPatchU32LE(code, nextCaseJmp, code.bytes.length);
+			ci = ci + 1;
+		}
+		if (defaultBody != null) {
+			var defNN:IrExpr = defaultBody;
+			lowerExpr(defNN, code, allocSlot, loopDepth);
+		} else {
+			cbByte(code, BbcWriter.OP_CONST_UNIT);
+		}
+		var endPos = code.bytes.length;
+		var ei = 0;
+		while (ei < endJumps.length) {
+			cbPatchU32LE(code, endJumps[ei], endPos);
+			ei = ei + 1;
+		}
+	}
+
+	function lowerMetaExpr(metaName:String, inner:IrExpr, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		if (metaName == "beep.panic") {
+			lowerExpr(inner, code, allocSlot, loopDepth);
+			cbByte(code, BbcWriter.OP_PANIC);
+		} else if (metaName == "beep.dropLocal") {
+			switch (inner.kind) {
+				case ELocal(v):
+					cbByte(code, BbcWriter.OP_DROP_LOCAL);
+					cbU32LE(code, allocSlot(v.id));
+				case _:
+					lowerExpr(inner, code, allocSlot, loopDepth);
+			}
+		} else if (metaName == "beep.moveLocal") {
+			switch (inner.kind) {
+				case ELocal(v):
+					cbByte(code, BbcWriter.OP_MOVE_LOCAL);
+					cbU32LE(code, allocSlot(v.id));
+				case _:
+					lowerExpr(inner, code, allocSlot, loopDepth);
+			}
+		} else if (metaName == "beep.faultBoundary") {
+			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+			cbByte(code, BbcWriter.FAULT_ENTER);
+			lowerExpr(inner, code, allocSlot, loopDepth);
+			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+			cbByte(code, BbcWriter.FAULT_EXIT);
+		} else if (metaName == "beep.decimal128") {
+			switch (inner.kind) {
+				case EConst(ICString(s)):
+					cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
+					cbByte(code, BbcWriter.DEC128_TAG_POOL_STR);
+					cbU32LE(code, internBodyString(BbcWriter.CONST_DECIMAL128, s));
+				case _:
+					lowerExpr(inner, code, allocSlot, loopDepth);
+			}
+		} else if (metaName == "beep.matchVariant") {
+			switch (inner.kind) {
+				case EEnumIndex(valExpr):
+					lowerExpr(valExpr, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_MATCH_VARIANT);
+					cbU32LE(code, 0);
+				case EEnumParameter(valExpr, _, _, paramIdx):
+					lowerExpr(valExpr, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_TUPLE_GET);
+					cbU32LE(code, paramIdx);
+				case _:
+					lowerExpr(inner, code, allocSlot, loopDepth);
+			}
+		} else if (metaName == "beep.propagate") {
+			switch (inner.kind) {
+				case EIf(cond, thenB, elseB):
+					lowerPropagateCond(cond, code, allocSlot, loopDepth);
+					var falseJmp = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+					lowerExpr(thenB, code, allocSlot, loopDepth);
+					var endJmp = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+					cbPatchU32LE(code, falseJmp, code.bytes.length);
+					if (elseB != null) {
+						var elseNN:IrExpr = elseB;
+						switch (elseNN.kind) {
+							case EEnumParameter(valExpr, _, _, paramIdx):
+								lowerExpr(valExpr, code, allocSlot, loopDepth);
+								cbByte(code, BbcWriter.OP_TUPLE_GET);
+								cbU32LE(code, paramIdx);
+							case _:
+								lowerExpr(elseNN, code, allocSlot, loopDepth);
+						}
+					} else {
+						cbByte(code, BbcWriter.OP_CONST_UNIT);
+					}
+					cbPatchU32LE(code, endJmp, code.bytes.length);
+				case _:
+					lowerExpr(inner, code, allocSlot, loopDepth);
+			}
+		} else {
+			lowerExpr(inner, code, allocSlot, loopDepth);
+		}
+	}
+
+	function lowerPropagateCond(cond:IrExpr, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		switch (cond.kind) {
+			case EBinOp(op, lhs, rhs):
+				switch (lhs.kind) {
+					case EEnumIndex(valExpr):
+						var opTag = resolveBinopTag(op, cond.span);
+						if (emitErr != null) return;
+						lowerExpr(valExpr, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_MATCH_VARIANT);
+						cbU32LE(code, 0);
+						lowerExpr(rhs, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_BINOP);
+						cbByte(code, opTag);
+					case _:
+						lowerExpr(cond, code, allocSlot, loopDepth);
+				}
+			case _:
+				lowerExpr(cond, code, allocSlot, loopDepth);
+		}
+	}
+
+	function encodeDataSection():Bytes {
+		var buf = new BytesBuffer();
+		BbcWriter.writeU32LE(buf, dataTables.length);
+		var i = 0;
+		while (i < dataTables.length) {
+			var dt = dataTables[i];
+			var nameBytes = Bytes.ofString(dt.name);
+			BbcWriter.writeU32LE(buf, nameBytes.length);
+			buf.add(nameBytes);
+			var kindTag = switch (dt.kind) {
+				case DKInts: 1;
+				case DKStrings: 2;
+				case DKFloats: 3;
+				case DKBytes: 4;
+			};
+			buf.addByte(kindTag);
+			BbcWriter.writeU32LE(buf, dt.declOrder >= 0 ? dt.declOrder : i);
+			var payload = IrDataTableUtil.payloadBytes(dt);
+			BbcWriter.writeU32LE(buf, payload.length);
+			buf.add(payload);
+			i = i + 1;
+		}
+		return buf.getBytes();
+	}
+
+	function assembleContainer(moduleNameIdx:Int, smapFile:String):BbcEmitResult {
+		// Encode META (0x0001)
+		var metaBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(metaBuf, moduleNameIdx);
+		BbcWriter.writeU32LE(metaBuf, metaDecls.length);
+		var i = 0;
+		while (i < metaDecls.length) {
+			var md = metaDecls[i];
+			BbcWriter.writeU32LE(metaBuf, md.declOrder);
+			metaBuf.addByte(md.declKind & 0xFF);
+			BbcWriter.writeU32LE(metaBuf, md.namePoolIdx);
+			BbcWriter.writeU16LE(metaBuf, md.capFlags);
+			metaBuf.addByte(md.isPub & 0xFF);
+			i = i + 1;
+		}
+		var metaBytes = metaBuf.getBytes();
+
+		// Encode POOL (0x0002)
+		var poolBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(poolBuf, poolStrings.length);
+		i = 0;
+		while (i < poolStrings.length) {
+			var sb = Bytes.ofString(poolStrings[i]);
+			BbcWriter.writeU32LE(poolBuf, sb.length);
+			poolBuf.add(sb);
+			i = i + 1;
+		}
+		BbcWriter.writeU32LE(poolBuf, sigDescs.length);
+		i = 0;
+		while (i < sigDescs.length) {
+			var sd = sigDescs[i];
+			poolBuf.addByte(sd.kind & 0xFF);
+			BbcWriter.writeU32LE(poolBuf, sd.nameIdx);
+			BbcWriter.writeU32LE(poolBuf, sd.detailIdx);
+			i = i + 1;
+		}
+		var poolBytes = poolBuf.getBytes();
+
+		// Encode BODY (0x0003)
+		var bodyBuf = new BytesBuffer();
+		BbcWriter.writeU32LE(bodyBuf, bodyConsts.length);
+		i = 0;
+		while (i < bodyConsts.length) {
+			var bc = bodyConsts[i];
+			bodyBuf.addByte(bc.kind & 0xFF);
+			BbcWriter.writeU32LE(bodyBuf, bc.data.length);
+			bodyBuf.add(bc.data);
+			i = i + 1;
+		}
+		BbcWriter.writeU32LE(bodyBuf, fnBodies.length);
+		i = 0;
+		while (i < fnBodies.length) {
+			var fb = fnBodies[i];
+			BbcWriter.writeU32LE(bodyBuf, fb.fnIdx);
+			BbcWriter.writeU32LE(bodyBuf, fb.localCount);
+			BbcWriter.writeU32LE(bodyBuf, fb.inoutMask);
+			BbcWriter.writeU32LE(bodyBuf, fb.code.length);
+			bodyBuf.add(fb.code);
+			i = i + 1;
+		}
+		var bodyBytes = bodyBuf.getBytes();
+
+		// Build section list in strict order
+		var sections:Array<BbSection> = [
+			{id: BbcWriter.SEC_META, flags: 0, payload: metaBytes},
+			{id: BbcWriter.SEC_POOL, flags: 0, payload: poolBytes},
+			{id: BbcWriter.SEC_BODY, flags: 0, payload: bodyBytes}
+		];
+
+		var headerFlags = 0;
+		if (untrustedPlugin) {
+			headerFlags = headerFlags | BbcWriter.FLAG_UNTRUSTED_PLUGIN;
+		}
+		if (includeSmap) {
+			headerFlags = headerFlags | BbcWriter.FLAG_HAS_DEBUG_SMAP;
+			var smapBuf = new BytesBuffer();
+			var fBytes = Bytes.ofString(smapFile);
+			BbcWriter.writeU32LE(smapBuf, fBytes.length);
+			smapBuf.add(fBytes);
+			BbcWriter.writeU32LE(smapBuf, smapEntries.length);
+			i = 0;
+			while (i < smapEntries.length) {
+				var se = smapEntries[i];
+				smapBuf.addByte(se.kind & 0xFF);
+				BbcWriter.writeU32LE(smapBuf, se.itemIdx);
+				BbcWriter.writeU32LE(smapBuf, se.line);
+				BbcWriter.writeU32LE(smapBuf, se.col);
+				i = i + 1;
+			}
+			sections.push({id: BbcWriter.SEC_SMAP, flags: BbcWriter.SEC_FLAG_OPTIONAL, payload: smapBuf.getBytes()});
+		}
+
+		if (dataTables.length > 0) {
+			sections.push({id: BbcWriter.SEC_DATA, flags: BbcWriter.SEC_FLAG_OPTIONAL, payload: encodeDataSection()});
+		}
+
+		var dirEnd = BbcWriter.HEADER_SIZE + BbcWriter.DIR_ENTRY_SIZE * sections.length;
+		var cursor = dirEnd;
+		var offsets:Array<Int> = [];
+		i = 0;
+		while (i < sections.length) {
+			offsets.push(cursor);
+			cursor = BbcWriter.align4(cursor + sections[i].payload.length);
+			i = i + 1;
+		}
+
+		var out = new BytesBuffer();
+		out.addByte(BbcWriter.MAGIC_0);
+		out.addByte(BbcWriter.MAGIC_1);
+		out.addByte(BbcWriter.MAGIC_2);
+		out.addByte(BbcWriter.MAGIC_3);
+		BbcWriter.writeU16LE(out, BbcWriter.FORMAT_VERSION);
+		BbcWriter.writeU16LE(out, headerFlags);
+		BbcWriter.writeU16LE(out, sections.length);
+		BbcWriter.writeU16LE(out, 0);
+
+		i = 0;
+		while (i < sections.length) {
+			var sec = sections[i];
+			BbcWriter.writeU16LE(out, sec.id);
+			BbcWriter.writeU16LE(out, sec.flags);
+			BbcWriter.writeU32LE(out, offsets[i]);
+			BbcWriter.writeU32LE(out, sec.payload.length);
+			BbcWriter.writeU32LE(out, 0);
+			i = i + 1;
+		}
+
+		var written = dirEnd;
+		i = 0;
+		while (i < sections.length) {
+			var sec = sections[i];
+			out.add(sec.payload);
+			written = written + sec.payload.length;
+			var isLast = (i == sections.length - 1);
+			if (!isLast) {
+				var target = offsets[i + 1];
+				while (written < target) {
+					out.addByte(0);
+					written = written + 1;
+				}
+			} else {
+				var finalTarget = BbcWriter.align4(written);
+				while (written < finalTarget) {
+					out.addByte(0);
+					written = written + 1;
+				}
+			}
+			i = i + 1;
+		}
+
+		var signatureHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes]);
+		var bodyHash = BbcWriter.sha256Prefix16Hex([bodyBytes]);
+		var contentHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes, bodyBytes]);
+
+		return {
+			bytes: out.getBytes(),
+			signatureHash: signatureHash,
+			bodyHash: bodyHash,
+			contentHash: contentHash,
+			declCount: metaDecls.length,
+			fnCount: fnBodies.length,
+			poolStringCount: poolStrings.length,
+			bodyConstCount: bodyConsts.length,
+			smapEntryCount: smapEntries.length,
+			hasSmap: includeSmap
+		};
+	}
+
+	static function cbByte(code:BbCodeBuf, b:Int):Void {
+		code.bytes.push(b & 0xFF);
+	}
+
+	static function cbU32LE(code:BbCodeBuf, v:Int):Void {
+		code.bytes.push(v & 0xFF);
+		code.bytes.push((v >>> 8) & 0xFF);
+		code.bytes.push((v >>> 16) & 0xFF);
+		code.bytes.push((v >>> 24) & 0xFF);
+	}
+
+	static function cbF32LE(code:BbCodeBuf, v:Float):Void {
+		var bits = FPHelper.floatToI32(v);
+		cbU32LE(code, bits);
+	}
+
+	static function cbF64LE(code:BbCodeBuf, v:Float):Void {
+		var i64 = FPHelper.doubleToI64(v);
+		cbU32LE(code, i64.low);
+		cbU32LE(code, i64.high);
+	}
+
+	static function cbEmitJumpPlaceholder(code:BbCodeBuf, op:Int, branchKind:Int):Int {
+		cbByte(code, op);
+		cbByte(code, branchKind);
+		var pos = code.bytes.length;
+		cbU32LE(code, 0);
+		return pos;
+	}
+
+	static function cbPatchU32LE(code:BbCodeBuf, pos:Int, v:Int):Void {
+		code.bytes[pos] = v & 0xFF;
+		code.bytes[pos + 1] = (v >>> 8) & 0xFF;
+		code.bytes[pos + 2] = (v >>> 16) & 0xFF;
+		code.bytes[pos + 3] = (v >>> 24) & 0xFF;
+	}
+
+	static function cbToBytes(code:BbCodeBuf):Bytes {
+		var buf = new BytesBuffer();
+		var i = 0;
+		while (i < code.bytes.length) {
+			buf.addByte(code.bytes[i]);
+			i = i + 1;
+		}
+		return buf.getBytes();
+	}
+
+	function resolveBinopTag(op:IrBinOp, span:IrSpan):Int {
+		switch (op) {
+			case BOAdd: return BbcWriter.BINOP_ADD;
+			case BOSub: return BbcWriter.BINOP_SUB;
+			case BOMul: return BbcWriter.BINOP_MUL;
+			case BODiv: return BbcWriter.BINOP_DIV;
+			case BOMod: return BbcWriter.BINOP_REM;
+			case BOEq: return BbcWriter.BINOP_EQ;
+			case BONotEq: return BbcWriter.BINOP_NE;
+			case BOLt: return BbcWriter.BINOP_LT;
+			case BOLtEq: return BbcWriter.BINOP_LE;
+			case BOGt: return BbcWriter.BINOP_GT;
+			case BOGtEq: return BbcWriter.BINOP_GE;
+			case BOAnd: return BbcWriter.BINOP_BIT_AND;
+			case BOOr: return BbcWriter.BINOP_BIT_OR;
+			case BOXor: return BbcWriter.BINOP_BIT_XOR;
+			case BOShl: return BbcWriter.BINOP_SHL;
+			case BOShr: return BbcWriter.BINOP_SHR;
+			case BOUShr: return BbcWriter.BINOP_USHR;
+			case BOInterval: return BbcWriter.BINOP_RANGE;
+			case BOAssign | BOAssignOp(_) | BOBoolAnd | BOBoolOr | BOArrow:
+				setError("UNSUPPORTED_BINOP", "unsupported binary operator for OP_BINOP", span);
+				return 0;
+		}
+	}
+
+	function resolveCastKindTag(k:CastKind, targetTy:IrType, span:IrSpan):Int {
+		switch (k) {
+			case CKTransparent | CKArrayBoundary:
+				return BbcWriter.CAST_FROM;
+			case CKNumericConvert | CKDowncast:
+				switch (targetTy) {
+					case TInt(w):
+						if (w == 64) {
+							setError("UNSUPPORTED_CAST_TARGET", "Int64 numeric cast tag not defined in BbcWriter", span);
+							return 0;
+						}
+						return BbcWriter.CAST_TO_I32_CHECKED;
+					case TFloat(r):
+						return r == FRValue ? BbcWriter.CAST_TO_F32 : BbcWriter.CAST_TO_F64;
+					case _:
+						setError("UNSUPPORTED_CAST_TARGET", "unsupported numeric cast target: " + formatIrType(targetTy), span);
+						return -1;
+				}
+		}
+	}
+
+	static function formatFnSig(fn:IrFunc):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < fn.args.length) {
+			parts.push(formatIrType(fn.args[i].ty));
+			i = i + 1;
+		}
+		return "fn(" + parts.join(",") + ")->" + formatIrType(fn.retTy);
+	}
+
+	static function formatIrType(ty:IrType):String {
+		return switch (ty) {
+			case TVoid: "Unit";
+			case TBool: "Bool";
+			case TInt(w): w == 64 ? "Int64" : "Int";
+			case TFloat(r): r == FRValue ? "Float32" : "Float";
+			case TString: "String";
+			case TClass(n, _): n;
+			case TInterface(n, _): n;
+			case TEnum(n, _): n;
+			case TAbstract(n, _, _): n;
+			case TTypedef(_, n, _, _): n;
+			case TAnon(_, _): "Record";
+			case TFn(_, _): "Fn";
+			case TParam(info): info.name;
+			case TNull(inner): "Option<" + formatIrType(inner) + ">";
+			case TTypeRef(inner): formatIrType(inner);
+			case TError: "Error";
+		};
+	}
+}

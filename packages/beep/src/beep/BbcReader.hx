@@ -63,6 +63,7 @@ typedef BbcDecodedModule = {
 	hasSmap:Bool,
 	smapFile:Null<String>,
 	smapEntryCount:Int,
+	dataTableCount:Int,
 	signatureHash:String,
 	bodyHash:String,
 	contentHash:String
@@ -83,6 +84,7 @@ typedef BbcModule = {
 	hasSmap:Bool,
 	smapFile:Null<String>,
 	smapEntryCount:Int,
+	dataTableCount:Int,
 	signatureHash:String,
 	bodyHash:String,
 	contentHash:String
@@ -333,6 +335,7 @@ class BbcReader {
 			hasSmap: dm.hasSmap,
 			smapFile: dm.smapFile,
 			smapEntryCount: dm.smapEntryCount,
+			dataTableCount: dm.dataTableCount,
 			signatureHash: dm.signatureHash,
 			bodyHash: dm.bodyHash,
 			contentHash: dm.contentHash
@@ -389,6 +392,7 @@ class BbcReader {
 		var poolEntry:Null<BbcSectionEntry> = null;
 		var bodyEntry:Null<BbcSectionEntry> = null;
 		var smapEntry:Null<BbcSectionEntry> = null;
+		var dataEntry:Null<BbcSectionEntry> = null;
 
 		var i = 0;
 		while (i < sectionCount) {
@@ -456,7 +460,7 @@ class BbcReader {
 			} else if (secId == BbcWriter.SEC_SMAP) {
 				smapEntry = entry;
 			} else if (secId == BbcWriter.SEC_DATA) {
-				// Optional known section
+				dataEntry = entry;
 			} else {
 				if ((secFlags & BbcWriter.SEC_FLAG_OPTIONAL) == 0) {
 					return mkErr("UNKNOWN_REQUIRED_SECTION", "unknown required sectionId " + secId, ePos);
@@ -715,6 +719,54 @@ class BbcReader {
 			}
 		}
 
+		// 6b. Decode and validate optional DATA (0x0005)
+		var dataTableCount = 0;
+		if (dataEntry != null) {
+			var dataBytes = bytes.sub(dataEntry.offset, dataEntry.length);
+			var dCur = 0;
+			if (dataBytes.length < 4) {
+				return mkErr("DATA_TRUNCATED", "DATA missing tableCount", dataEntry.offset);
+			}
+			var tblCount = readU32LE(dataBytes, dCur);
+			if (tblCount < 0 || isU32HighBitSet(dataBytes, dCur)) {
+				return mkErr("DATA_BAD_COUNT", "DATA tableCount out of range", dataEntry.offset);
+			}
+			dCur = dCur + 4;
+			var ti = 0;
+			while (ti < tblCount) {
+				if (dCur + 4 > dataBytes.length) {
+					return mkErr("DATA_TRUNCATED", "DATA table name length truncated", dataEntry.offset + dCur);
+				}
+				var nLen = readU32LE(dataBytes, dCur);
+				if (nLen < 0 || isU32HighBitSet(dataBytes, dCur) || nLen > dataBytes.length - (dCur + 4)) {
+					return mkErr("DATA_OOB", "DATA table name exceeds section bounds", dataEntry.offset + dCur);
+				}
+				dCur = dCur + 4 + nLen;
+				if (dCur + 9 > dataBytes.length) {
+					return mkErr("DATA_TRUNCATED", "DATA table header truncated", dataEntry.offset + dCur);
+				}
+				var dKind = dataBytes.get(dCur);
+				if (dKind < 1 || dKind > 4) {
+					return mkErr("DATA_BAD_KIND", "DATA kind tag must be 1..4, got " + dKind, dataEntry.offset + dCur);
+				}
+				var dOrder = readU32LE(dataBytes, dCur + 1);
+				if (dOrder < 0 || isU32HighBitSet(dataBytes, dCur + 1)) {
+					return mkErr("DATA_BAD_DECL_ORDER", "DATA declOrder out of range", dataEntry.offset + dCur + 1);
+				}
+				var dPayloadLen = readU32LE(dataBytes, dCur + 5);
+				dCur = dCur + 9;
+				if (dPayloadLen < 0 || isU32HighBitSet(dataBytes, dCur - 4) || dPayloadLen > dataBytes.length - dCur) {
+					return mkErr("DATA_OOB", "DATA table payload exceeds section bounds", dataEntry.offset + dCur);
+				}
+				dCur = dCur + dPayloadLen;
+				ti = ti + 1;
+			}
+			if (dCur != dataBytes.length) {
+				return mkErr("DATA_TRAILING", "unexpected trailing bytes in DATA", dataEntry.offset + dCur);
+			}
+			dataTableCount = tblCount;
+		}
+
 		// 7. Compute incremental SHA-256 hashes (first 16 bytes / 32 hex chars)
 		var signatureHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes]);
 		var bodyHash = BbcWriter.sha256Prefix16Hex([bodyBytes]);
@@ -735,6 +787,7 @@ class BbcReader {
 			hasSmap: smapEntry != null,
 			smapFile: smapFile,
 			smapEntryCount: smapEntryCount,
+			dataTableCount: dataTableCount,
 			signatureHash: signatureHash,
 			bodyHash: bodyHash,
 			contentHash: contentHash

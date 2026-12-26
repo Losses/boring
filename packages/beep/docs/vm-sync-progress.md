@@ -25,7 +25,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-17` | `vm0` Compile-Time Type Computation VM (`TypeVmEvaluator`) Isolation & Tests | DONE (QC PASS) | `TypeVmAssertTest: passed=51 failures=0`; full `verify-selfhost.sh: EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`); zero `Vm`/`BbcWriter`/`VmExec`/`BbcReader` imports; `doc-style: hits: 0.` |
 | `WU-18` | Sync Lowering to Unified `bir.IrProgram` & Tests | DONE (QC PASS) | `TyperLowerSyncAssertTest: 90 passed, 0 failed` (including 4 sync trywrites `30-dual-target-core.beep`, `31-cow-gc-hotloop.beep`, `32-result-escape-lowering.beep`, `38-decimal-and-float-policy.beep` verified end-to-end through `BirVerify.verifyProgram`); `verify-selfhost.sh: EXIT=0`; Track C Sync (`WU-09`–`WU-18`, `10/10`) COMPLETE (`WU-19` async excluded per scope); 3 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
 | `WU-20` | Realign `BbcWriter.hx`, `BbcReader.hx`, and `Vm.hx` to Exact 46 Canonical Opcodes (`0x01`–`0x2E`) | DONE (QC PASS) | `BbcAssertTest`: 46/46 canonical opcodes round-trip + negative checks; `VmAssertTest`: PASS; IEEE-754 LE float encoding, sub-op/jump validation in `BbcReader`, full 64-bit `VI64` preservation in `Vm`; independent QC verdict `PASS` |
-| `WU-21` | Implement `BirToBbc.hx` (`bir.IrProgram` -> `.bbc`) | IN PROGRESS | Track D active implementation in progress |
+| `WU-21` | Implement `BirToBbc.hx` (`bir.IrProgram` -> `.bbc`) | DONE (QC PASS) | `BirToBbcAssertTest: 93/93`; `TyperLowerSyncAssertTest: 90/90`; `Main: 48/48`; `verify-selfhost.sh: EXIT=0` |
+| `WU-22` | Enforce `POOL (0x0002)` vs `BODY.ConstPool` Isolation & `SHA-256` Digests | IN PROGRESS | Track D active implementation in progress |
 
 ## Notes
 

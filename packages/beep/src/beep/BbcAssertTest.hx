@@ -664,17 +664,20 @@ class BbcAssertTest {
 				failures = failures + 1;
 				Console.log("WU01 POS FAIL [4-section META/POOL/BODY/SMAP]");
 			}
-			var dataPayload = Bytes.alloc(6);
-			dataPayload.set(0, 0x42);
-			dataPayload.set(1, 0x45);
-			dataPayload.set(2, 0x45);
-			dataPayload.set(3, 0x50);
-			dataPayload.set(4, 0x01);
-			dataPayload.set(5, 0x00);
+			// Valid SEC_DATA: tableCount=1, name="T"(len=1), kind=DKBytes(4), declOrder=0, payloadLen=2, [0x01, 0x02]
+			var dataPayload = Bytes.alloc(20);
+			dataPayload.set(0, 1); // tableCount = 1 (u32 LE)
+			dataPayload.set(4, 1); // nameLen = 1 (u32 LE)
+			dataPayload.set(8, 0x54); // "T"
+			dataPayload.set(9, 4); // kind = DKBytes (4)
+			// declOrder = 0 (bytes 10..13)
+			dataPayload.set(14, 2); // payloadLen = 2 (u32 LE, bytes 14..17)
+			dataPayload.set(18, 0x01);
+			dataPayload.set(19, 0x02);
 			var bytes5 = buildWithAddedDataSection(res4.bytes, dataPayload);
 			checkTrailingPadding(bytes5, "wu01_5sec");
 			var m5 = checkReaderOk(bytes5, "wu01_5sec");
-			if (m5 != null && m5.sectionCount == 5 && m5.hasSmap) {
+			if (m5 != null && m5.sectionCount == 5 && m5.hasSmap && m5.dataTableCount == 1) {
 				wu01PosPassed = wu01PosPassed + 1;
 				Console.log("WU01 POS OK [5-section META/POOL/BODY/SMAP/DATA]");
 			} else {

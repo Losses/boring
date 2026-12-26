@@ -1978,7 +1978,8 @@ class TyperLowerSync {
 				if (enumFull != null) {
 					var idx = resolveEnumCtorIndex(enumFull, ctorName);
 					if (idx >= 0) {
-						var tagExpr = makeExpr(EEnumIndex(valExpr), TInt(32), pSpan);
+						var rawTag = makeExpr(EEnumIndex(valExpr), TInt(32), pSpan);
+						var tagExpr = makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName] }, rawTag), TInt(32), pSpan);
 						cond = makeExpr(EBinOp(BOEq, tagExpr, makeExpr(EConst(ICInt(idx)), TInt(32), pSpan)), TBool, pSpan);
 					}
 					var canEmitEnumParam = knownEnumDecls.exists(enumFull) || (enumFull == "Result" || enumFull == "Option");
@@ -1986,7 +1987,7 @@ class TyperLowerSync {
 					while (pi < posPats.length) {
 						var pTy = resolveEnumPayloadType(enumFull, ctorName, pi, valExpr.ty);
 						var extExpr:IrExpr = canEmitEnumParam && resolveEnumCtorIndex(enumFull, ctorName) >= 0
-							? makeExpr(EEnumParameter(valExpr, enumFull, ctorName, pi), pTy, pSpan)
+							? makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName, Std.string(pi)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, pi), pTy, pSpan)), pTy, pSpan)
 							: makeExpr(EField(valExpr, "_" + Std.string(pi), false), pTy, pSpan);
 						var subCond = bindPatternIntoScope(posPats[pi], extExpr, pSpan, bindings);
 						if (subCond != null) {
@@ -1999,7 +2000,7 @@ class TyperLowerSync {
 						var nf = namedPats[ni];
 						var nTy = resolveEnumPayloadType(enumFull, ctorName, ni, valExpr.ty);
 						var extExpr:IrExpr = canEmitEnumParam && resolveEnumCtorIndex(enumFull, ctorName) >= 0
-							? makeExpr(EEnumParameter(valExpr, enumFull, ctorName, ni), nTy, nf.span)
+							? makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName, Std.string(ni)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, ni), nTy, nf.span)), nTy, nf.span)
 							: makeExpr(EField(valExpr, nf.name, false), nTy, nf.span);
 						if (nf.pat != null) {
 							var subCond = bindPatternIntoScope(nf.pat, extExpr, nf.span, bindings);
@@ -2551,7 +2552,9 @@ class TyperLowerSync {
 							};
 							var idx = resolveEnumCtorIndex(enFull, ctorName);
 							if (idx >= 0) {
-								makeExpr(EBinOp(BOEq, makeExpr(EEnumIndex(ll), TInt(32), span), makeExpr(EConst(ICInt(idx)), TInt(32), span)), TBool, span);
+								var rawIdx = makeExpr(EEnumIndex(ll), TInt(32), span);
+								var tagIdx = makeExpr(EMeta({ name: "beep.matchVariant", params: [enFull, ctorName] }, rawIdx), TInt(32), span);
+								makeExpr(EBinOp(BOEq, tagIdx, makeExpr(EConst(ICInt(idx)), TInt(32), span)), TBool, span);
 							} else {
 								makeExpr(EMeta({ name: "beep.is", params: [ctorName] }, makeExpr(EBlock([ll, lr]), TBool, span)), TBool, span);
 							}

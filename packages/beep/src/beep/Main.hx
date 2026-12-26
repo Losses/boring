@@ -7,12 +7,18 @@ import std.Result;
 import beep.Ast.ModuleDecl;
 import beep.BbcReader;
 import beep.BbcWriter;
+import beep.BirToBbc;
 import beep.Lexer;
 import beep.Parser;
+import beep.Typer;
+import beep.TyperLowerSync;
+import beep.TyperSymbols;
 
 /**
- * CLI driver for Beep 1.0 verification (pure Boring):
- * Lexer.tokenize -> Parser.parse -> BbcWriter.emit (with & without SMAP) -> BbcReader.read round-trip.
+ * CLI driver for Beep verification (pure Boring):
+ * Lexer.tokenize -> Parser.parse -> (TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc
+ * for pure-sync self-contained modules, BbcWriter.emitDefault fallback for async/external)
+ * -> BbcReader.read round-trip.
  */
 class Main {
 	public static function main():Void {
@@ -137,22 +143,67 @@ class Main {
 		}
 		if (mod == null) return false;
 
-		// Emit with SMAP and stripped without SMAP
-		var withSmap = BbcWriter.emitDefault(mod, true);
-		var stripped = BbcWriter.emitDefault(mod, false);
+		// Route pure-sync self-contained modules through TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc.
+		// Fall back to BbcWriter.emitDefault for modules with async syntax (flow/spawn/join/cancel)
+		// or external imports not loaded in single-file parse mode.
+		var withSmap:Null<BbcEmitResult> = null;
+		var stripped:Null<BbcEmitResult> = null;
+		var usedBir = false;
+
+		if (!hasAsyncDecls(mod) && !hasTypeLevelCalls(mod) && mod.imports.length == 0) {
+			var modName = deriveModuleName(path);
+			var inputs:Array<ModuleInput> = [{
+				file: path,
+				packageName: modName,
+				moduleName: modName,
+				ast: mod
+			}];
+			switch (TyperSymbols.build(inputs)) {
+				case Ok(syms):
+					switch (Typer.typeCheck(syms)) {
+						case Ok(typed):
+							switch (TyperLowerSync.lowerProgram(syms, typed)) {
+								case Ok(birProg):
+									var wRes = BirToBbc.emit(birProg, {includeSmap: true});
+									var sRes = BirToBbc.emit(birProg, {includeSmap: false});
+									switch (wRes) {
+										case Ok(wOut):
+											switch (sRes) {
+												case Ok(sOut):
+													withSmap = wOut;
+													stripped = sOut;
+													usedBir = true;
+												case Err(_):
+											}
+										case Err(_):
+									}
+								case Err(_):
+							}
+						case Err(_):
+					}
+				case Err(_):
+			}
+		}
+
+		if (withSmap == null || stripped == null) {
+			withSmap = BbcWriter.emitDefault(mod, true);
+			stripped = BbcWriter.emitDefault(mod, false);
+		}
+		var withSmapNN:BbcEmitResult = withSmap;
+		var strippedNN:BbcEmitResult = stripped;
 
 		// Verify SMAP stripping invariant
-		if (withSmap.signatureHash != stripped.signatureHash) {
+		if (withSmapNN.signatureHash != strippedNN.signatureHash) {
 			Console.log("FAIL " + path + ": signatureHash changed when SMAP stripped");
 			return false;
 		}
-		if (withSmap.bodyHash != stripped.bodyHash) {
+		if (withSmapNN.bodyHash != strippedNN.bodyHash) {
 			Console.log("FAIL " + path + ": bodyHash changed when SMAP stripped");
 			return false;
 		}
 
 		// Round-trip validation with BbcReader
-		var readWithRes = BbcReader.read(withSmap.bytes);
+		var readWithRes = BbcReader.read(withSmapNN.bytes);
 		var modWith:Null<beep.BbcReader.BbcModule> = null;
 		var readWithErr:Null<beep.BbcReader.BbcError> = null;
 		switch (readWithRes) {
@@ -165,7 +216,7 @@ class Main {
 		}
 		if (modWith == null) return false;
 
-		var readStrippedRes = BbcReader.read(stripped.bytes);
+		var readStrippedRes = BbcReader.read(strippedNN.bytes);
 		var modStripped:Null<beep.BbcReader.BbcModule> = null;
 		var readStrippedErr:Null<beep.BbcReader.BbcError> = null;
 		switch (readStrippedRes) {
@@ -185,7 +236,219 @@ class Main {
 
 		var sig8 = modWith.signatureHash.substr(0, 8);
 		var body8 = modWith.bodyHash.substr(0, 8);
-		Console.log("PASS " + path + ": decls=" + modWith.decls.length + " fns=" + modWith.functions.length + " bytes=" + withSmap.bytes.length + " sig=" + sig8 + " body=" + body8);
+		var route = usedBir ? "bir" : "ast";
+		Console.log("PASS " + path + " [" + route + "]: decls=" + modWith.decls.length + " fns=" + modWith.functions.length + " bytes=" + withSmapNN.bytes.length + " sig=" + sig8 + " body=" + body8);
 		return true;
+	}
+
+	static function hasTypeLevelCalls(mod:Ast.ModuleDecl):Bool {
+		var i = 0;
+		while (i < mod.decls.length) {
+			switch (mod.decls[i]) {
+				case DTypeAlias(ta):
+					if (typeExprHasCall(ta.target)) return true;
+				case _:
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function typeExprHasCall(te:Ast.TypeExpr):Bool {
+		return switch (te) {
+			case TyCall(_, _, _): true;
+			case TyNamed(_, args, _):
+				var i = 0;
+				while (i < args.length) {
+					if (typeExprHasCall(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TyFn(params, ret, _, _):
+				var i = 0;
+				while (i < params.length) {
+					if (typeExprHasCall(params[i])) return true;
+					i = i + 1;
+				}
+				typeExprHasCall(ret);
+			case TyTuple(items, _) | TyArrayLit(items, _):
+				var i = 0;
+				while (i < items.length) {
+					if (typeExprHasCall(items[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TyUnion(l, r, _) | TyPlus(l, r, _):
+				typeExprHasCall(l) || typeExprHasCall(r);
+			case TyMinus(l, _, _) | TyInout(l, _) | TyDyn(l, _):
+				typeExprHasCall(l);
+			case TyMatch(s, arms, _):
+				if (typeExprHasCall(s)) return true;
+				var i = 0;
+				while (i < arms.length) {
+					if (typeExprHasCall(arms[i].pattern) || typeExprHasCall(arms[i].body)) return true;
+					i = i + 1;
+				}
+				false;
+			case TyRecord(_) | TyLiteral(_, _) | TySelf(_) | TyUnit(_):
+				false;
+		};
+	}
+
+	static function hasAsyncDecls(mod:Ast.ModuleDecl):Bool {
+		var i = 0;
+		while (i < mod.decls.length) {
+			if (topDeclHasAsync(mod.decls[i])) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function topDeclHasAsync(d:Ast.TopDecl):Bool {
+		return switch (d) {
+			case DIsland(_) | DGraph(_): true;
+			case DFn(fn): fnDeclHasAsync(fn);
+			case DRecord(r): fnListHasAsync(r.methods);
+			case DEnum(e): fnListHasAsync(e.methods);
+			case DInterface(iface): fnListHasAsync(iface.methods);
+			case DImpl(imp): fnListHasAsync(imp.methods);
+			case DExtern(ex): topDeclHasAsync(ex.inner);
+			case DConst(c): exprHasAsync(c.value);
+			case DLet(l): exprHasAsync(l.value);
+			case DHost(h): stmtListHasAsync(h.body);
+			case DHostClass(hc): fnListHasAsync(hc.methods);
+			case DTypeAlias(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_): false;
+		};
+	}
+
+	static function fnListHasAsync(fns:Array<Ast.FnDecl>):Bool {
+		var i = 0;
+		while (i < fns.length) {
+			if (fnDeclHasAsync(fns[i])) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function fnDeclHasAsync(fn:Ast.FnDecl):Bool {
+		if (fn.isFlow) return true;
+		var body = fn.body;
+		if (body == null) return false;
+		return fnBodyHasAsync(body);
+	}
+
+	static function fnBodyHasAsync(body:Ast.FnBody):Bool {
+		return switch (body) {
+			case FBlock(stmts): stmtListHasAsync(stmts);
+			case FExpr(expr): exprHasAsync(expr);
+		};
+	}
+
+	static function stmtListHasAsync(stmts:Array<Ast.Stmt>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtHasAsync(stmts[i])) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtHasAsync(s:Ast.Stmt):Bool {
+		return switch (s) {
+			case SEmit(_, _): true;
+			case SLet(_, _, init, elseBlock, _):
+				exprHasAsync(init) || (elseBlock != null && stmtListHasAsync(elseBlock));
+			case SVar(_, _, init, _): exprHasAsync(init);
+			case SAssign(target, _, value, _): exprHasAsync(target) || exprHasAsync(value);
+			case SExpr(expr, _): exprHasAsync(expr);
+			case SReturn(value, _): value != null && exprHasAsync(value);
+			case SBreak(value, _): value != null && exprHasAsync(value);
+			case SContinue(_): false;
+			case SDefer(inner, _): stmtHasAsync(inner);
+			case SFor(_, iter, body, _): exprHasAsync(iter) || stmtListHasAsync(body);
+			case SWhile(cond, body, _): exprHasAsync(cond) || stmtListHasAsync(body);
+			case SLoop(body, _): stmtListHasAsync(body);
+			case SCheckpoint(label, _): exprHasAsync(label);
+		};
+	}
+
+	static function exprHasAsync(e:Ast.Expr):Bool {
+		return switch (e) {
+			case EFlowBlock(_, _, _, _) | ESpawn(_, _) | EJoin(_, _) | ECancelFlow(_, _) | EAwait(_, _) | ERace(_, _): true;
+			case EClosure(_, _, isFlow, body, _): isFlow || fnBodyHasAsync(body);
+			case EBlock(stmts, tail, _):
+				stmtListHasAsync(stmts) || (tail != null && exprHasAsync(tail));
+			case EIf(cond, thenB, elseB, _):
+				exprHasAsync(cond) || stmtListHasAsync(thenB) || (elseB != null && exprHasAsync(elseB));
+			case EMatch(scrut, arms, _):
+				if (exprHasAsync(scrut)) return true;
+				var i = 0;
+				while (i < arms.length) {
+					var g = arms[i].guard;
+					if (g != null && exprHasAsync(g)) return true;
+					if (exprHasAsync(arms[i].body)) return true;
+					i = i + 1;
+				}
+				false;
+			case ECall(callee, _, args, _):
+				if (exprHasAsync(callee)) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (exprHasAsync(args[i].value)) return true;
+					i = i + 1;
+				}
+				false;
+			case EField(obj, _, _): exprHasAsync(obj);
+			case EIndex(obj, idx, _): exprHasAsync(obj) || exprHasAsync(idx);
+			case EUnary(_, operand, _): exprHasAsync(operand);
+			case EBinary(_, left, right, _): exprHasAsync(left) || exprHasAsync(right);
+			case ETry(operand, _): exprHasAsync(operand);
+			case EAs(inner, _, _): exprHasAsync(inner);
+			case EReturn(value, _): value != null && exprHasAsync(value);
+			case EBreak(value, _): value != null && exprHasAsync(value);
+			case ERecordInit(_, fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprHasAsync(fields[i].value)) return true;
+					i = i + 1;
+				}
+				false;
+			case EArray(items, _) | ETuple(items, _):
+				var i = 0;
+				while (i < items.length) {
+					if (exprHasAsync(items[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EMap(entries, _):
+				var i = 0;
+				while (i < entries.length) {
+					if (exprHasAsync(entries[i].key) || exprHasAsync(entries[i].value)) return true;
+					i = i + 1;
+				}
+				false;
+			case EInterpString(parts, _):
+				var i = 0;
+				while (i < parts.length) {
+					switch (parts[i]) {
+						case SPExpr(sub):
+							if (exprHasAsync(sub)) return true;
+						case SPLit(_):
+					}
+					i = i + 1;
+				}
+				false;
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EContinue(_):
+				false;
+		};
+	}
+
+	static function deriveModuleName(path:String):String {
+		var slash = path.lastIndexOf("/");
+		var base = slash >= 0 ? path.substring(slash + 1, path.length) : path;
+		if (endsWith(base, ".beep")) {
+			base = base.substring(0, base.length - 5);
+		}
+		return base.length > 0 ? base : "mod";
 	}
 }

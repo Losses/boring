@@ -111,6 +111,7 @@ run_beep_test "TyperNumericsAssertTest" "TyperNumericsAssertTest" "./beep-ts/bee
 run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/TyperInoutAssertTest.ts"
 run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
 run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
+run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts"
 run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
 
 echo "=== VERIFY SELFHOST OK ==="

@@ -921,6 +921,52 @@ class Vm {
 				}
 				if (idx < 0 || idx >= items.length) return mkErr(VM_INDEX_OOB, "array index OOB: " + idx, curFnIdx, opPc);
 				items[idx] = newVal;
+			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
+				if (pc >= code.length) return mkErr(VM_INVALID_OPCODE, "OP_CAST_NUMERIC missing kind byte", curFnIdx, opPc);
+				var castKind = code.get(pc);
+				pc = pc + 1;
+				if (stack.length < 1) return mkErr(VM_TYPE_ERROR, "stack underflow on OP_CAST_NUMERIC", curFnIdx, opPc);
+				var cv = stack.pop();
+				if (castKind == BbcWriter.CAST_FROM) {
+					stack.push(cv);
+				} else if (castKind == BbcWriter.CAST_TO_F32) {
+					var fi = asI32Val(cv);
+					var ff = asF64Val(cv);
+					if (fi != null) {
+						stack.push(VF64(FPHelper.i32ToFloat(FPHelper.floatToI32(fi * 1.0))));
+					} else if (ff != null) {
+						stack.push(VF64(FPHelper.i32ToFloat(FPHelper.floatToI32(ff))));
+					} else {
+						return mkErr(VM_TYPE_ERROR, "CAST_TO_F32 requires numeric operand", curFnIdx, opPc);
+					}
+				} else if (castKind == BbcWriter.CAST_TO_F64) {
+					var di = asI32Val(cv);
+					var df = asF64Val(cv);
+					if (di != null) {
+						stack.push(VF64(di * 1.0));
+					} else if (df != null) {
+						stack.push(VF64(df));
+					} else {
+						return mkErr(VM_TYPE_ERROR, "CAST_TO_F64 requires numeric operand", curFnIdx, opPc);
+					}
+				} else if (castKind == BbcWriter.CAST_TO_I32_CHECKED || castKind == BbcWriter.CAST_TO_I32_WRAPPING) {
+					var ii = asI32Val(cv);
+					var iff = asF64Val(cv);
+					if (ii != null) {
+						stack.push(VI32(ii));
+					} else if (iff != null) {
+						if (castKind == BbcWriter.CAST_TO_I32_CHECKED) {
+							if (Math.isNaN(iff) || !Math.isFinite(iff) || iff > 2147483647.0 || iff < -2147483648.0) {
+								return mkErr(VM_TYPE_ERROR, "CAST_TO_I32_CHECKED out of range", curFnIdx, opPc);
+							}
+						}
+						stack.push(VI32(Std.int(iff)));
+					} else {
+						return mkErr(VM_TYPE_ERROR, "CAST_TO_I32 requires numeric operand", curFnIdx, opPc);
+					}
+				} else {
+					return mkErr(VM_INVALID_OPCODE, "invalid OP_CAST_NUMERIC kind " + castKind, curFnIdx, opPc);
+				}
 			} else if (op == BbcWriter.OP_BLOCK) {
 				if (pc + 4 > code.length) return mkErr(VM_INVALID_OPCODE, "OP_BLOCK truncated", curFnIdx, opPc);
 				pc = pc + 4;
