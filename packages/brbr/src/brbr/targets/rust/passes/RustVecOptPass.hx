@@ -322,7 +322,7 @@ class RustVecOptPass {
 			}
 			i++;
 		}
-		return out;
+		return RustStaticStrVecOpt.promoteStmts(out);
 	}
 
 	static function runStmtExt(ext:RustStmtExt, minLen:MinLenMap):RustStmtExt {
@@ -1236,5 +1236,636 @@ private class MinLenMap {
 			i = i + 1;
 		}
 		return out;
+	}
+}
+
+class RustStaticStrVecOpt {
+	public static function staticStrType():TType<RustTyExt> {
+		return TTyExt(RTRef(false, "static", TTyNamed("str", "str", [])));
+	}
+
+	public static function isStringType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case TTyNamed("String", _, args) if (args.length == 0): true;
+			case _: false;
+		};
+	}
+
+	public static function isVecStringType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(elem, _): isStringType(elem);
+			case TTyNamed("Vec", _, args) if (args.length == 1): isStringType(args[0]);
+			case _: false;
+		};
+	}
+
+	static function isRefToVecStringType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(false, _, inner)): isVecStringType(inner);
+			case _: false;
+		};
+	}
+
+	static function unwrapLitToString(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, "to_string"), args) if (args.length == 0):
+				switch (recv.kind) {
+					case ELit(TLString(_)): recv;
+					case _: null;
+				}
+			case ELit(TLString(_)):
+				e;
+			case _:
+				null;
+		};
+	}
+
+	static function isInitEligible(init:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (init.kind) {
+			case EArrayLit(elems) if (elems.length == 0): true;
+			case EExt(REVecMacro(elems)):
+				for (el in elems) {
+					if (unwrapLitToString(el) == null) return false;
+				}
+				true;
+			case EExt(REVecWithCapacity(_)):
+				true;
+			case _:
+				false;
+		};
+	}
+
+	static function vecStaticStrType(origTy:TType<RustTyExt>):TType<RustTyExt> {
+		return switch (origTy) {
+			case TTyArray(_, isMut): TTyArray(staticStrType(), isMut);
+			case TTyNamed("Vec", local, _): TTyNamed("Vec", local, [staticStrType()]);
+			case _: TTyArray(staticStrType(), true);
+		};
+	}
+
+	static function isIdentNamed(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case _: false;
+		};
+	}
+
+	static function isAnyIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, names:Array<String>):Bool {
+		return switch (e.kind) {
+			case EIdent(n): names.indexOf(n) >= 0;
+			case _: false;
+		};
+	}
+
+	static function exprMentionsAny(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, names:Array<String>):Bool {
+		var found = false;
+		function check(node:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+			if (found || node == null) return;
+			switch (node.kind) {
+				case EIdent(n):
+					if (names.indexOf(n) >= 0) found = true;
+				case EField(recv, _):
+					check(recv);
+				case EIndex(recv, idx):
+					check(recv);
+					check(idx);
+				case ECall(target, args):
+					switch (target) {
+						case TCTMethod(recv, _): check(recv);
+						case TCTClosure(callee): check(callee);
+						case _:
+					}
+					for (a in args) check(a);
+				case EUnary(_, op): check(op);
+				case EBinary(_, l, r): check(l); check(r);
+				case ECast(inner, _, _): check(inner);
+				case ECond(c, t, f): check(c); check(t); check(f);
+				case EArrayLit(es) | ETupleLit(es): for (x in es) check(x);
+				case ERecordLit(_, fs): for (f in fs) check(f.value);
+				case EExt(ext):
+					switch (ext) {
+						case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
+							| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REBoxNew(inner):
+							check(inner);
+						case REVecMacro(es) | RESliceLit(es) | REPathCall(_, es):
+							for (x in es) check(x);
+						case REVecWithCapacity(cap): check(cap);
+						case REFormatMacro(_, args): for (a in args) check(a);
+						case REIfExpr(c, t, f): check(c); check(t); check(f);
+						case REStructLit(_, fs, sp):
+							for (f in fs) check(f.value);
+							if (sp != null) check(sp);
+						case REStaticMutexSet(_, v): check(v);
+						case REStaticMutexGet(_):
+						case REBlockUnit(ss) | REUnsafe(ss) | REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss):
+							for (s in ss) if (stmtMentionsAny(s, names)) found = true;
+						case REMatchArm(subj, arms):
+							check(subj);
+							for (a in arms) {
+								if (a.guard != null) check(a.guard);
+								check(a.value);
+							}
+						case REStructEnumMatch(subj, arms):
+							check(subj);
+							for (a in arms) check(a.value);
+					}
+				case ELit(_) | EQualifiedIdent(_, _):
+				case EBlockExpr(ss, tail):
+					for (s in ss) if (stmtMentionsAny(s, names)) found = true;
+					if (tail != null) check(tail);
+				case ELambda(_, _, body):
+					switch (body) {
+						case TLBExpr(be): check(be);
+						case TLBBlock(ss): for (s in ss) if (stmtMentionsAny(s, names)) found = true;
+					}
+			}
+		}
+		check(e);
+		return found;
+	}
+
+	static function stmtMentionsAny(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, names:Array<String>):Bool {
+		var found = false;
+		function chkE(e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+			if (!found && e != null && exprMentionsAny(e, names)) found = true;
+		}
+		function chkS(ss:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>>):Void {
+			if (!found && ss != null) {
+				for (x in ss) {
+					if (stmtMentionsAny(x, names)) {
+						found = true;
+						return;
+					}
+				}
+			}
+		}
+		switch (s) {
+			case SLocal(_, _, _, init, _): chkE(init);
+			case SAssign(t, _, v, _): chkE(t); chkE(v);
+			case SExpr(e, _): chkE(e);
+			case SIf(c, t, f, _): chkE(c); chkS(t); chkS(f);
+			case SWhile(c, b, _): chkE(c); chkS(b);
+			case SDoWhile(b, c, _): chkS(b); chkE(c);
+			case SForIter(_, it, b, _): chkE(it); chkS(b);
+			case SForRange(_, a, b, _, body, _): chkE(a); chkE(b); chkS(body);
+			case SSwitch(subj, arms, def, _):
+				chkE(subj);
+				for (a in arms) { chkE(a.guard); chkS(a.body); }
+				chkS(def);
+			case STryCatch(t, _, _, c, f, _): chkS(t); chkS(c); chkS(f);
+			case SReturn(v, _): chkE(v);
+			case SThrow(v, _): chkE(v);
+			case SBlock(ss, _): chkS(ss);
+			case SBreak(_) | SContinue(_) | SComment(_):
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb): chkE(init); chkS(eb);
+					case RSMatchArmBlock(_, g, b): chkE(g); chkS(b);
+					case RSMutAssign(t, v): chkE(t); chkE(v);
+					case RSLoop(b): chkS(b);
+					case RSExprTail(e) | RSThrowPanic(e): chkE(e);
+					case RSTryCatchPanic(t, _, _, c): chkS(t); chkS(c);
+					case RSTryCatchMultiPanic(t, cs):
+						chkS(t);
+						for (c in cs) chkS(c.body);
+				}
+		}
+		return found;
+	}
+
+	static function isStrElemRead(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecAliases:Array<String>):Bool {
+		return switch (e.kind) {
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case EIndex(recv, _): isAnyIdent(recv, vecAliases);
+					case _: false;
+				}
+			case EIndex(recv, _): isAnyIdent(recv, vecAliases);
+			case _: false;
+		};
+	}
+
+	static function isSafeStrElemUse(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		elemAliases:Array<String>
+	):Bool {
+		var ok = true;
+		function check(node:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+			if (!ok || node == null) return;
+			switch (node.kind) {
+				case EIdent(n):
+					if (elemAliases.indexOf(n) >= 0) ok = false;
+				case ECall(TCTMethod(recv, m), args):
+					if (isAnyIdent(recv, elemAliases) && (m == "as_str" || m == "len" || m == "is_empty") && args.length == 0) {
+						return;
+					}
+					switch (recv.kind) {
+						case EIdent(n) if (elemAliases.indexOf(n) >= 0):
+							ok = false;
+							return;
+						case _:
+							check(recv);
+					}
+					for (a in args) check(a);
+				case EBinary(op, l, r) if (op == TBEq || op == TBNotEq):
+					var lIsElem = isElemOrAsStr(l, elemAliases);
+					var rIsElem = isElemOrAsStr(r, elemAliases);
+					var lIsLit = isStrLit(l);
+					var rIsLit = isStrLit(r);
+					if ((lIsElem && rIsLit) || (rIsElem && lIsLit) || (lIsElem && rIsElem)) {
+						return;
+					}
+					check(l);
+					check(r);
+				case EField(recv, _): check(recv);
+				case EIndex(recv, idx): check(recv); check(idx);
+				case EUnary(_, op): check(op);
+				case EBinary(_, l, r): check(l); check(r);
+				case ECast(inner, _, _): check(inner);
+				case ECond(c, t, f): check(c); check(t); check(f);
+				case EArrayLit(es) | ETupleLit(es): for (x in es) check(x);
+				case ERecordLit(_, fs): for (f in fs) check(f.value);
+				case ECall(target, args):
+					switch (target) {
+						case TCTClosure(callee): check(callee);
+						case TCTMethod(recv, _): check(recv);
+						case _:
+					}
+					for (a in args) check(a);
+				case EExt(ext):
+					switch (ext) {
+						case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
+							| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REBoxNew(inner):
+							check(inner);
+						case REVecMacro(es) | RESliceLit(es) | REPathCall(_, es):
+							for (x in es) check(x);
+						case REVecWithCapacity(cap): check(cap);
+						case REFormatMacro(_, args): for (a in args) check(a);
+						case REIfExpr(c, t, f): check(c); check(t); check(f);
+						case REStructLit(_, fs, sp):
+							for (f in fs) check(f.value);
+							if (sp != null) check(sp);
+						case REStaticMutexSet(_, v): check(v);
+						case REStaticMutexGet(_):
+						case REBlockUnit(_) | REUnsafe(_) | REMoveClosure(_, _, _) | REBorrowClosure(_, _, _)
+							| REMatchArm(_, _) | REStructEnumMatch(_, _):
+							if (exprMentionsAny(node, elemAliases)) ok = false;
+					}
+				case ELit(_) | EQualifiedIdent(_, _):
+				case ELambda(_, _, _) | EBlockExpr(_, _):
+					if (exprMentionsAny(node, elemAliases)) ok = false;
+			}
+		}
+		check(e);
+		return ok;
+	}
+
+	static function isStrLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return unwrapLitToString(e) != null;
+	}
+
+	static function isElemOrAsStr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, elemAliases:Array<String>):Bool {
+		return switch (e.kind) {
+			case EIdent(n): elemAliases.indexOf(n) >= 0;
+			case ECall(TCTMethod(recv, "as_str"), args) if (args.length == 0):
+				isAnyIdent(recv, elemAliases);
+			case _: false;
+		};
+	}
+
+	public static function promoteStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out = stmts;
+		var i = 0;
+		while (i < out.length) {
+			switch (out[i]) {
+				case SLocal(vecName, ty, mutability, init, span)
+					if (init != null && isVecStringType(ty) && isInitEligible(init) && i + 1 < out.length):
+					var vecAliases:Array<String> = [vecName];
+					var elemAliases:Array<String> = [];
+					var tail = out.slice(i + 1);
+					if (canPromoteStmts(tail, vecName, vecAliases, elemAliases)) {
+						var nextInit = rewriteInit(init);
+						var newOut:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = out.slice(0, i);
+						newOut.push(SLocal(vecName, vecStaticStrType(ty), mutability, nextInit, span));
+						for (ts in tail) {
+							newOut.push(rewriteStmt(ts, vecName, vecAliases, elemAliases));
+						}
+						out = newOut;
+					}
+				case _:
+			}
+			i++;
+		}
+		return out;
+	}
+
+	static function canPromoteStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		vecName:String,
+		vecAliases:Array<String>,
+		elemAliases:Array<String>
+	):Bool {
+		for (s in stmts) {
+			if (!canPromoteStmt(s, vecName, vecAliases, elemAliases)) return false;
+		}
+		return true;
+	}
+
+	static function canPromoteStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		vecName:String,
+		vecAliases:Array<String>,
+		elemAliases:Array<String>
+	):Bool {
+		return switch (s) {
+			case SLocal(name, ty, _, init, _):
+				if (init == null) return true;
+				if (ty == null || isRefToVecStringType(ty)) {
+					switch (init.kind) {
+						case EExt(RERef(false, inner)) if (isAnyIdent(inner, vecAliases)):
+							if (vecAliases.indexOf(name) < 0) vecAliases.push(name);
+							return true;
+						case _:
+					}
+				}
+				if ((ty == null || isStringType(ty)) && isStrElemRead(init, vecAliases)) {
+					if (elemAliases.indexOf(name) < 0) elemAliases.push(name);
+					return true;
+				}
+				canPromoteExpr(init, vecName, vecAliases, elemAliases);
+			case SExpr(e, _):
+				canPromoteExpr(e, vecName, vecAliases, elemAliases);
+			case SAssign(t, _, v, _):
+				!exprMentionsAny(t, vecAliases) && !exprMentionsAny(t, elemAliases)
+					&& canPromoteExpr(v, vecName, vecAliases, elemAliases);
+			case SIf(c, t, f, _):
+				canPromoteExpr(c, vecName, vecAliases, elemAliases)
+					&& canPromoteStmts(t, vecName, vecAliases, elemAliases)
+					&& (f == null || canPromoteStmts(f, vecName, vecAliases, elemAliases));
+			case SWhile(c, b, _):
+				canPromoteExpr(c, vecName, vecAliases, elemAliases)
+					&& canPromoteStmts(b, vecName, vecAliases, elemAliases);
+			case SDoWhile(b, c, _):
+				canPromoteStmts(b, vecName, vecAliases, elemAliases)
+					&& canPromoteExpr(c, vecName, vecAliases, elemAliases);
+			case SForRange(_, a, b, _, body, _):
+				canPromoteExpr(a, vecName, vecAliases, elemAliases)
+					&& canPromoteExpr(b, vecName, vecAliases, elemAliases)
+					&& canPromoteStmts(body, vecName, vecAliases, elemAliases);
+			case SBlock(ss, _):
+				canPromoteStmts(ss, vecName, vecAliases, elemAliases);
+			case SReturn(v, _):
+				v == null || canPromoteExpr(v, vecName, vecAliases, elemAliases);
+			case SThrow(v, _):
+				canPromoteExpr(v, vecName, vecAliases, elemAliases);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				true;
+			case SSwitch(subj, arms, def, _):
+				if (!canPromoteExpr(subj, vecName, vecAliases, elemAliases)) return false;
+				for (a in arms) {
+					if (a.guard != null && !canPromoteExpr(a.guard, vecName, vecAliases, elemAliases)) return false;
+					if (!canPromoteStmts(a.body, vecName, vecAliases, elemAliases)) return false;
+				}
+				def == null || canPromoteStmts(def, vecName, vecAliases, elemAliases);
+			case SExt(RSLetElse(_, init, eb)):
+				canPromoteExpr(init, vecName, vecAliases, elemAliases)
+					&& canPromoteStmts(eb, vecName, vecAliases, elemAliases);
+			case SExt(RSMutAssign(t, v)):
+				!exprMentionsAny(t, vecAliases) && !exprMentionsAny(t, elemAliases)
+					&& canPromoteExpr(v, vecName, vecAliases, elemAliases);
+			case SExt(RSLoop(b)):
+				canPromoteStmts(b, vecName, vecAliases, elemAliases);
+			case SExt(RSExprTail(e)):
+				canPromoteExpr(e, vecName, vecAliases, elemAliases);
+			case _:
+				!stmtMentionsAny(s, vecAliases) && !stmtMentionsAny(s, elemAliases);
+		};
+	}
+
+	static function canPromoteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		vecName:String,
+		vecAliases:Array<String>,
+		elemAliases:Array<String>
+	):Bool {
+		if (!exprMentionsAny(e, vecAliases) && !exprMentionsAny(e, elemAliases)) return true;
+		if (exprMentionsAny(e, elemAliases) && !isSafeStrElemUse(e, elemAliases)) return false;
+		var ok = true;
+		function check(node:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+			if (!ok || node == null) return;
+			switch (node.kind) {
+				case EIdent(n):
+					if (vecAliases.indexOf(n) >= 0) ok = false;
+				case ECall(TCTMethod(recv, "push"), args) if (isIdentNamed(recv, vecName) && args.length == 1):
+					if (unwrapLitToString(args[0]) == null) ok = false;
+				case ECall(TCTMethod(recv, m), args) if (isAnyIdent(recv, vecAliases) && (m == "len" || m == "is_empty") && args.length == 0):
+				case ECall(TCTMethod(recv, _), args):
+					check(recv);
+					for (a in args) check(a);
+				case ECall(target, args):
+					switch (target) {
+						case TCTClosure(callee): check(callee);
+						case _:
+					}
+					for (a in args) check(a);
+				case EField(recv, _): check(recv);
+				case EIndex(recv, idx): check(recv); check(idx);
+				case EUnary(_, op): check(op);
+				case EBinary(_, l, r): check(l); check(r);
+				case ECast(inner, _, _): check(inner);
+				case ECond(c, t, f): check(c); check(t); check(f);
+				case EArrayLit(es) | ETupleLit(es): for (x in es) check(x);
+				case ERecordLit(_, fs): for (f in fs) check(f.value);
+				case EExt(ext):
+					switch (ext) {
+						case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
+							| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REBoxNew(inner):
+							check(inner);
+						case REVecMacro(es) | RESliceLit(es) | REPathCall(_, es):
+							for (x in es) check(x);
+						case REVecWithCapacity(cap): check(cap);
+						case REFormatMacro(_, args): for (a in args) check(a);
+						case REIfExpr(c, t, f): check(c); check(t); check(f);
+						case REStructLit(_, fs, sp):
+							for (f in fs) check(f.value);
+							if (sp != null) check(sp);
+						case REStaticMutexSet(_, v): check(v);
+						case REStaticMutexGet(_):
+						case REBlockUnit(_) | REUnsafe(_) | REMoveClosure(_, _, _) | REBorrowClosure(_, _, _)
+							| REMatchArm(_, _) | REStructEnumMatch(_, _):
+							if (exprMentionsAny(node, vecAliases)) ok = false;
+					}
+				case ELit(_) | EQualifiedIdent(_, _):
+				case ELambda(_, _, _) | EBlockExpr(_, _):
+					if (exprMentionsAny(node, vecAliases)) ok = false;
+			}
+		}
+		check(e);
+		return ok;
+	}
+
+	static function rewriteInit(init:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (init.kind) {
+			case EExt(REVecMacro(elems)):
+				var nextElems:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (el in elems) {
+					var lit = unwrapLitToString(el);
+					nextElems.push(lit != null ? lit : el);
+				}
+				CoreAst.mkExpr(EExt(REVecMacro(nextElems)), vecStaticStrType(init.ty), init.span);
+			case _:
+				CoreAst.mkExpr(init.kind, vecStaticStrType(init.ty), init.span);
+		};
+	}
+
+	static function rewriteStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		vecName:String,
+		vecAliases:Array<String>,
+		elemAliases:Array<String>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(name, ty, mutability, init, span):
+				if (init != null && vecAliases.indexOf(name) >= 0 && (ty == null || isRefToVecStringType(ty))) {
+					var newRefTy = TTyExt(RTRef(false, null, vecStaticStrType(switch (ty) {
+						case TTyExt(RTRef(_, _, inner)): inner;
+						case _: ty != null ? ty : TTyArray(TTyScalar(TSString), true);
+					})));
+					return SLocal(name, newRefTy, mutability, init, span);
+				}
+				if (init != null && elemAliases.indexOf(name) >= 0 && (ty == null || isStringType(ty))) {
+					var unwrapped = switch (init.kind) {
+						case EExt(REClone(inner)): inner;
+						case _: init;
+					};
+					return SLocal(name, staticStrType(), mutability, CoreAst.mkExpr(unwrapped.kind, staticStrType(), unwrapped.span), span);
+				}
+				SLocal(name, ty, mutability, init != null ? rewriteExpr(init, vecName, elemAliases) : null, span);
+			case SExpr(e, span):
+				SExpr(rewriteExpr(e, vecName, elemAliases), span);
+			case SAssign(t, op, v, span):
+				SAssign(t, op, rewriteExpr(v, vecName, elemAliases), span);
+			case SIf(c, t, f, span):
+				SIf(
+					rewriteExpr(c, vecName, elemAliases),
+					[for (x in t) rewriteStmt(x, vecName, vecAliases, elemAliases)],
+					f != null ? [for (x in f) rewriteStmt(x, vecName, vecAliases, elemAliases)] : null,
+					span
+				);
+			case SWhile(c, b, span):
+				SWhile(
+					rewriteExpr(c, vecName, elemAliases),
+					[for (x in b) rewriteStmt(x, vecName, vecAliases, elemAliases)],
+					span
+				);
+			case SDoWhile(b, c, span):
+				SDoWhile(
+					[for (x in b) rewriteStmt(x, vecName, vecAliases, elemAliases)],
+					rewriteExpr(c, vecName, elemAliases),
+					span
+				);
+			case SForRange(it, a, b, inc, body, span):
+				SForRange(
+					it,
+					rewriteExpr(a, vecName, elemAliases),
+					rewriteExpr(b, vecName, elemAliases),
+					inc,
+					[for (x in body) rewriteStmt(x, vecName, vecAliases, elemAliases)],
+					span
+				);
+			case SBlock(ss, span):
+				SBlock([for (x in ss) rewriteStmt(x, vecName, vecAliases, elemAliases)], span);
+			case SReturn(v, span):
+				SReturn(v != null ? rewriteExpr(v, vecName, elemAliases) : null, span);
+			case SThrow(v, span):
+				SThrow(rewriteExpr(v, vecName, elemAliases), span);
+			case SSwitch(subj, arms, def, span):
+				var nextArms = [];
+				for (a in arms) {
+					nextArms.push({
+						pattern: a.pattern,
+						guard: a.guard != null ? rewriteExpr(a.guard, vecName, elemAliases) : null,
+						body: [for (x in a.body) rewriteStmt(x, vecName, vecAliases, elemAliases)]
+					});
+				}
+				SSwitch(
+					rewriteExpr(subj, vecName, elemAliases),
+					nextArms,
+					def != null ? [for (x in def) rewriteStmt(x, vecName, vecAliases, elemAliases)] : null,
+					span
+				);
+			case SExt(RSLetElse(pat, init, eb)):
+				SExt(RSLetElse(pat, rewriteExpr(init, vecName, elemAliases), [for (x in eb) rewriteStmt(x, vecName, vecAliases, elemAliases)]));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(t, rewriteExpr(v, vecName, elemAliases)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop([for (x in b) rewriteStmt(x, vecName, vecAliases, elemAliases)]));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(rewriteExpr(e, vecName, elemAliases)));
+			case _:
+				s;
+		};
+	}
+
+	static function rewriteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		vecName:String,
+		elemAliases:Array<String>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(n) if (elemAliases.indexOf(n) >= 0):
+				CoreAst.mkExpr(e.kind, staticStrType(), e.span);
+			case ECall(TCTMethod(recv, "push"), args) if (isIdentNamed(recv, vecName) && args.length == 1):
+				var lit = unwrapLitToString(args[0]);
+				if (lit != null) {
+					CoreAst.mkExpr(ECall(TCTMethod(recv, "push"), [lit]), e.ty, e.span);
+				} else {
+					e;
+				}
+			case ECall(TCTMethod(recv, "as_str"), args) if (isAnyIdent(recv, elemAliases) && args.length == 0):
+				CoreAst.mkExpr(recv.kind, staticStrType(), e.span);
+			case ECall(TCTMethod(recv, m), args):
+				CoreAst.mkExpr(ECall(TCTMethod(rewriteExpr(recv, vecName, elemAliases), m), [for (a in args) rewriteExpr(a, vecName, elemAliases)]), e.ty, e.span);
+			case ECall(target, args):
+				CoreAst.mkExpr(ECall(target, [for (a in args) rewriteExpr(a, vecName, elemAliases)]), e.ty, e.span);
+			case EField(recv, name):
+				CoreAst.mkExpr(EField(rewriteExpr(recv, vecName, elemAliases), name), e.ty, e.span);
+			case EIndex(recv, idx):
+				CoreAst.mkExpr(EIndex(rewriteExpr(recv, vecName, elemAliases), rewriteExpr(idx, vecName, elemAliases)), e.ty, e.span);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, rewriteExpr(inner, vecName, elemAliases)), e.ty, e.span);
+			case EBinary(op, l, r) if (op == TBEq || op == TBNotEq):
+				var lIsElem = isElemOrAsStr(l, elemAliases);
+				var rIsElem = isElemOrAsStr(r, elemAliases);
+				var lLit = unwrapLitToString(l);
+				var rLit = unwrapLitToString(r);
+				if (lIsElem && rLit != null) {
+					CoreAst.mkExpr(EBinary(op, rewriteExpr(l, vecName, elemAliases), rLit), e.ty, e.span);
+				} else if (rIsElem && lLit != null) {
+					CoreAst.mkExpr(EBinary(op, lLit, rewriteExpr(r, vecName, elemAliases)), e.ty, e.span);
+				} else {
+					CoreAst.mkExpr(EBinary(op, rewriteExpr(l, vecName, elemAliases), rewriteExpr(r, vecName, elemAliases)), e.ty, e.span);
+				}
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rewriteExpr(l, vecName, elemAliases), rewriteExpr(r, vecName, elemAliases)), e.ty, e.span);
+			case ECast(inner, t, k):
+				CoreAst.mkExpr(ECast(rewriteExpr(inner, vecName, elemAliases), t, k), e.ty, e.span);
+			case ECond(c, t, f):
+				CoreAst.mkExpr(ECond(rewriteExpr(c, vecName, elemAliases), rewriteExpr(t, vecName, elemAliases), rewriteExpr(f, vecName, elemAliases)), e.ty, e.span);
+			case EExt(REIfExpr(c, t, f)):
+				CoreAst.mkExpr(EExt(REIfExpr(rewriteExpr(c, vecName, elemAliases), rewriteExpr(t, vecName, elemAliases), rewriteExpr(f, vecName, elemAliases))), e.ty, e.span);
+			case EExt(REClone(inner)):
+				CoreAst.mkExpr(EExt(REClone(rewriteExpr(inner, vecName, elemAliases))), e.ty, e.span);
+			case EExt(RERef(isMut, inner)):
+				CoreAst.mkExpr(EExt(RERef(isMut, rewriteExpr(inner, vecName, elemAliases))), e.ty, e.span);
+			case _:
+				e;
+		};
 	}
 }

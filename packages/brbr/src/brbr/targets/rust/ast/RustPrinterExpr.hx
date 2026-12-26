@@ -891,6 +891,13 @@ class RustPrinterExpr {
 										return RustPrinterExpr.escapeRustString(v);
 									case _:
 								}
+								if (expr.ty != null) {
+									switch (expr.ty) {
+										case TTyExt(RTRef(_, _, TTyNamed("str", _, []))):
+											return s;
+										case _:
+									}
+								}
 								if (s.indexOf("u_string::UString::slice(") >= 0) {
 									return "(" + s + ").to_utf8_lossy().as_str()";
 								}

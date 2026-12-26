@@ -120,6 +120,19 @@ class PipelineExpandPass {
 
 	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
 		function rewrite(node:IrExpr):IrExpr {
+			switch (node.kind) {
+				case ECall(callee, args) if (args.length == 1):
+					switch (ExprNorm.stripWrap(callee).kind) {
+						case EField(target, outerOp, false) if (isFusableOuterOp(outerOp)):
+							var fused = tryFuseChain(node, outerOp, args[0], target, symtab, rewrite);
+							if (fused != null) {
+								expandedCount = expandedCount + 1;
+								return fused;
+							}
+						case _:
+					}
+				case _:
+			}
 			var mapped = ExprNorm.mapChildren(node, rewrite);
 			return switch (mapped.kind) {
 				case ECall(callee, args) if (args.length == 1):
@@ -146,6 +159,199 @@ class PipelineExpandPass {
 			};
 		}
 		return rewrite(e);
+	}
+
+	static function isFusableOuterOp(name:String):Bool {
+		return switch (name) {
+			case "map" | "filter" | "sumOf" | "sumOfFloat" | "sumOfInt": true;
+			case _: false;
+		};
+	}
+
+	function tryFuseChain(
+		outerCall:IrExpr,
+		outerOp:String,
+		outerArg:IrExpr,
+		target:IrExpr,
+		symtab:IrSymtab,
+		rewrite:IrExpr->IrExpr
+	):Null<IrExpr> {
+		var innerNode = ExprNorm.stripWrap(target);
+		return switch (innerNode.kind) {
+			case ECall(innerCallee, innerArgs) if (innerArgs.length == 1):
+				switch (ExprNorm.stripWrap(innerCallee).kind) {
+					case EField(innerArr, innerOp, false):
+						if (!((innerOp == "filter" && (outerOp == "map" || outerOp == "filter" || outerOp == "sumOf" || outerOp == "sumOfFloat" || outerOp == "sumOfInt"))
+							|| (innerOp == "map" && outerOp == "map"))) {
+							return null;
+						}
+						var innerElemTy = ExprNorm.arrayElementType(innerArr.ty, symtab);
+						var midElemTy = ExprNorm.arrayElementType(innerNode.ty, symtab);
+						var innerLambda = extractSingleArgLambda(innerArgs[0]);
+						var outerLambda = extractSingleArgLambda(outerArg);
+						if (innerElemTy == null || midElemTy == null || innerLambda == null || outerLambda == null
+							|| innerLambda.body == null || outerLambda.body == null) {
+							return null;
+						}
+						var innerBody = unwrapTailReturns(unwrapSingleReturnBody(innerLambda.body));
+						var outerBody = unwrapTailReturns(unwrapSingleReturnBody(outerLambda.body));
+						if (!isFusionSafeExpr(innerBody) || !isFusionSafeExpr(outerBody)) {
+							return null;
+						}
+						var arr = rewrite(innerArr);
+						innerBody = rewrite(innerBody);
+						outerBody = rewrite(outerBody);
+						var span = outerCall.span;
+						var resTy = outerCall.ty;
+						var src = freshVar("_pipe_src", arr.ty, false, span);
+						var idx = freshVar("_pipe_i", TInt(32), false, span);
+						var inParam = innerLambda.args[0];
+						var outParam = outerLambda.args[0];
+						if (innerOp == "filter" && outerOp == "map") {
+							var out = freshVar("_pipe_out", resTy, false, span);
+							var item = freshVar("_pipe_item", innerElemTy, false, span);
+							var cond = substituteLocal(innerBody, inParam.id, mkLocal(item, span));
+							var mapped = substituteLocal(outerBody, outParam.id, mkLocal(item, span));
+							var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mapped], TVoid, span);
+							var loopBody = mkBlock([
+								mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), innerElemTy, span), span),
+								mkExpr(EIf(cond, pushStmt, null), TVoid, span)
+							], TVoid, span);
+							var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+							mkBlock([
+								mkVarDecl(src, arr, span),
+								mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+								loop,
+								mkLocal(out, span)
+							], resTy, span);
+						} else if (innerOp == "filter" && outerOp == "filter") {
+							var out = freshVar("_pipe_out", resTy, false, span);
+							var item = freshVar("_pipe_item", innerElemTy, false, span);
+							var cond1 = substituteLocal(innerBody, inParam.id, mkLocal(item, span));
+							var cond2 = substituteLocal(outerBody, outParam.id, mkLocal(item, span));
+							var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkLocal(item, span)], TVoid, span);
+							var innerIf = mkExpr(EIf(cond2, pushStmt, null), TVoid, span);
+							var loopBody = mkBlock([
+								mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), innerElemTy, span), span),
+								mkExpr(EIf(cond1, innerIf, null), TVoid, span)
+							], TVoid, span);
+							var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+							mkBlock([
+								mkVarDecl(src, arr, span),
+								mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+								loop,
+								mkLocal(out, span)
+							], resTy, span);
+						} else if (innerOp == "map" && outerOp == "map") {
+							var out = freshVar("_pipe_out", resTy, false, span);
+							var mid = freshVar("_pipe_mid", midElemTy, false, span);
+							var midInit = substituteLocal(innerBody, inParam.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), innerElemTy, span));
+							var mapped = substituteLocal(outerBody, outParam.id, mkLocal(mid, span));
+							var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mapped], TVoid, span);
+							var loopBody = mkBlock([
+								mkVarDecl(mid, midInit, span),
+								pushStmt
+							], TVoid, span);
+							var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+							mkBlock([
+								mkVarDecl(src, arr, span),
+								mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+								loop,
+								mkLocal(out, span)
+							], resTy, span);
+						} else {
+							var isFloat = switch (resTy) {
+								case TFloat(_): true;
+								case _: false;
+							};
+							var acc = freshVar("_pipe_sum", resTy, true, span);
+							if (isFloat) {
+								acc.floatRole = FRAccumulator;
+							}
+							var item = freshVar("_pipe_item", innerElemTy, false, span);
+							var cond = substituteLocal(innerBody, inParam.id, mkLocal(item, span));
+							var val = substituteLocal(outerBody, outParam.id, mkLocal(item, span));
+							var addStmt = mkExpr(EBinOp(BOAssignOp(BOAdd), mkLocal(acc, span), val), resTy, span);
+							var initZero = isFloat ? mkExpr(EConst(ICFloat("0.0")), resTy, span) : mkInt(0, span);
+							var loopBody = mkBlock([
+								mkVarDecl(item, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), innerElemTy, span), span),
+								mkExpr(EIf(cond, addStmt, null), TVoid, span)
+							], TVoid, span);
+							var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), loopBody, span);
+							mkBlock([
+								mkVarDecl(src, arr, span),
+								mkVarDecl(acc, initZero, span),
+								loop,
+								mkLocal(acc, span)
+							], resTy, span);
+						}
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function unwrapTailReturns(e:IrExpr):IrExpr {
+		var cur = ExprNorm.stripWrap(e);
+		return switch (cur.kind) {
+			case EReturn(v) if (v != null):
+				unwrapTailReturns(v);
+			case EIf(cond, thenE, elseE) if (elseE != null):
+				mkExpr(EIf(cond, unwrapTailReturns(thenE), unwrapTailReturns(elseE)), cur.ty, cur.span);
+			case EBlock(stmts) if (stmts.length > 0):
+				if (stmts.length >= 2) {
+					var last = ExprNorm.stripWrap(stmts[stmts.length - 1]);
+					var prev = ExprNorm.stripWrap(stmts[stmts.length - 2]);
+					switch (prev.kind) {
+						case EIf(cond, thenE, null) if (hasReturnTail(thenE)):
+							var folded = mkExpr(EIf(cond, unwrapTailReturns(thenE), unwrapTailReturns(last)), cur.ty, cur.span);
+							if (stmts.length == 2) {
+								return folded;
+							}
+							var prefix = stmts.slice(0, stmts.length - 2);
+							prefix.push(folded);
+							return unwrapTailReturns(mkBlock(prefix, cur.ty, cur.span));
+						case _:
+					}
+				}
+				var next = stmts.copy();
+				next[next.length - 1] = unwrapTailReturns(next[next.length - 1]);
+				mkBlock(next, cur.ty, cur.span);
+			case _:
+				cur;
+		};
+	}
+
+	static function hasReturnTail(e:IrExpr):Bool {
+		var cur = ExprNorm.stripWrap(e);
+		return switch (cur.kind) {
+			case EReturn(v): v != null;
+			case EBlock(stmts) if (stmts.length > 0): hasReturnTail(stmts[stmts.length - 1]);
+			case _: false;
+		};
+	}
+
+	static function isFusionSafeExpr(e:IrExpr):Bool {
+		var safe = true;
+		function check(node:IrExpr):IrExpr {
+			if (!safe) return node;
+			switch (node.kind) {
+				case EBinOp(BOAssign, _, _) | EBinOp(BOAssignOp(_), _, _)
+					| EReturn(_) | EThrow(_) | EBreak | EContinue
+					| EWhile(_, _, _) | ERangeFor(_, _, _, _):
+					safe = false;
+					return node;
+				case ECall(_, _):
+					safe = false;
+					return node;
+				case _:
+					return ExprNorm.mapChildren(node, check);
+			}
+		}
+		check(e);
+		return safe;
 	}
 
 	function expandOp(
