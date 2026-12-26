@@ -2220,5 +2220,11 @@ class KotlinBackendTests {
 			assert(contains(kt, "val _subj_"), "switch hoists non-local scrutinee into _subj_ temp");
 			assert(!contains(kt, "when (SingleEval.compute().ordinal)"), "when scrutinee does not call SingleEval.compute() directly");
 		}
+		// R91C: fsSource(true) uses BoringResult<Boolean, FsError>
+		var fsWithErr = KotlinRuntime.fsSource(true);
+		assert(contains(fsWithErr, "fun makeDirs(path: String): BoringResult<Boolean, FsError>"), "fsSource(true) makeDirs returns BoringResult<Boolean, FsError>");
+		assert(contains(fsWithErr, "fun writeText(path: String, content: String): BoringResult<Boolean, FsError>"), "fsSource(true) writeText returns BoringResult<Boolean, FsError>");
+		var fsNoErr = KotlinRuntime.fsSource(false);
+		assert(contains(fsNoErr, "fun makeDirs(path: String): BoringResult<Unit, String>"), "fsSource(false) preserves Unit/String signature");
 	}
 }

@@ -491,7 +491,18 @@ class KotlinCompiler {
 		if (state.isShimUsed("std.Fs")) {
 			state.markShimUsed("std.Result");
 		}
-		emitShim(ctx, sink, "std.Fs", "Fs.kt", KotlinRuntime.FS_SOURCE, "", false);
+		var hasFsError = false;
+		var fsErrorInTestRoot = false;
+		var fi = 0;
+		while (fi < records.length) {
+			if (records[fi].moduleName == "std.FsError") {
+				hasFsError = true;
+				fsErrorInTestRoot = records[fi].isTest && testOutput != null && testOutput != "";
+				break;
+			}
+			fi = fi + 1;
+		}
+		emitShim(ctx, sink, "std.Fs", "Fs.kt", KotlinRuntime.fsSource(hasFsError), "", fsErrorInTestRoot);
 		emitShim(ctx, sink, "haxe.crypto.Sha256", "Sha256.kt", KotlinRuntime.SHA256_SOURCE, "", false);
 		emitShim(ctx, sink, "EReg", "EReg.kt", KotlinRuntime.EREG_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Result", "BoringResult.kt", KotlinRuntime.RESULT_SOURCE, "", false);

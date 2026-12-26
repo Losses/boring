@@ -300,6 +300,63 @@ object Fs {
 }
 ";
 
+	public static function fsSource(hasFsError:Bool):String {
+		if (!hasFsError) {
+			return FS_SOURCE;
+		}
+		return "import java.io.File
+import std.FsError
+
+object Fs {
+    private fun fsErr(op: String, path: String, e: Exception): FsError {
+        return FsError.Other(op, path, e.message ?: \"IO error\")
+    }
+    fun exists(path: String): Boolean = File(path).exists()
+    fun isDirectory(path: String): Boolean = File(path).isDirectory
+    fun readDir(path: String): BoringResult<MutableList<String>, FsError> {
+        return try {
+            val file = File(path)
+            val names = file.list() ?: return BoringResult.Err(FsError.Other(\"readDir\", path, \"Cannot read directory\"))
+            BoringResult.Ok(names.sorted().toMutableList())
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"readDir\", path, e))
+        }
+    }
+    fun readText(path: String): BoringResult<String, FsError> {
+        return try {
+            BoringResult.Ok(File(path).readText(Charsets.UTF_8))
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"readText\", path, e))
+        }
+    }
+    fun writeText(path: String, content: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            file.parentFile?.mkdirs()
+            file.writeText(content, Charsets.UTF_8)
+            BoringResult.Ok(true)
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"writeText\", path, e))
+        }
+    }
+    fun createDirectory(path: String) {
+        File(path).mkdirs()
+    }
+    fun makeDirs(path: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                file.mkdirs()
+            }
+            BoringResult.Ok(true)
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"makeDirs\", path, e))
+        }
+    }
+}
+";
+	}
+
 	public static final SHA256_SOURCE = "object Sha256 {
     fun make(bytes: ByteArray): ByteArray {
         return java.security.MessageDigest.getInstance(\"SHA-256\").digest(bytes)
