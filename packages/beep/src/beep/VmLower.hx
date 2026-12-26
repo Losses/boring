@@ -31,6 +31,7 @@ enum VmLowerErrorCode {
 	LOWER_INVALID_JUMP_TARGET;
 	LOWER_INVALID_LAMBDA_KIND;
 	LOWER_INVALID_LOOP_DEPTH;
+	LOWER_INVALID_FAULT_BOUNDARY;
 }
 
 typedef VmLoopRange = {
@@ -114,6 +115,7 @@ class VmLower {
 			case LOWER_INVALID_JUMP_TARGET: "LOWER_INVALID_JUMP_TARGET";
 			case LOWER_INVALID_LAMBDA_KIND: "LOWER_INVALID_LAMBDA_KIND";
 			case LOWER_INVALID_LOOP_DEPTH: "LOWER_INVALID_LOOP_DEPTH";
+			case LOWER_INVALID_FAULT_BOUNDARY: "LOWER_INVALID_FAULT_BOUNDARY";
 		};
 	}
 
@@ -1186,6 +1188,66 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 4;
+			} else if (op == BbcWriter.OP_OPTION_NONE
+				|| op == BbcWriter.OP_OPTION_SOME
+				|| op == BbcWriter.OP_RESULT_OK
+				|| op == BbcWriter.OP_RESULT_ERR
+				|| op == BbcWriter.OP_MATCH_VARIANT) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						BbcWriter.opcodeName(op) + " operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var adtHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var adtVal = readI32LE(code, pc);
+				if (adtHighBit || adtVal < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						BbcWriter.opcodeName(op) + " operand invalid: " + adtVal,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(adtVal);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_FAULT_BOUNDARY) {
+				if (pc + 1 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"fault_boundary operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var fFlag = code.get(pc) & 0xFF;
+				if (fFlag > BbcWriter.FAULT_EXIT) {
+					return Err(makeErr(
+						LOWER_INVALID_FAULT_BOUNDARY,
+						"fault_boundary flag must be 0 or 1, got " + fFlag,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(fFlag);
+				// For FAULT_ENTER, patched to matching FAULT_EXIT pc in pass 4 below.
+				arg1.push(-1);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 1;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
@@ -1332,6 +1394,42 @@ class VmLower {
 				arg1[bcIdx] = bcOp == BbcWriter.OP_BREAK ? targetLoop.endPc : targetLoop.continuePc;
 			}
 			bcIdx = bcIdx + 1;
+		}
+
+		// Pass 4: validate and pair OP_FAULT_BOUNDARY FAULT_ENTER / FAULT_EXIT.
+		var faultOpen:Array<Int> = [];
+		var fbIdx = 0;
+		while (fbIdx < insnCount) {
+			if (ops[fbIdx] == BbcWriter.OP_FAULT_BOUNDARY) {
+				if (arg0[fbIdx] == BbcWriter.FAULT_ENTER) {
+					faultOpen.push(fbIdx);
+				} else {
+					if (faultOpen.length == 0) {
+						return Err(makeErr(
+							LOWER_INVALID_FAULT_BOUNDARY,
+							"unmatched fault_boundary FAULT_EXIT",
+							fnIdx,
+							pcMap[fbIdx],
+							BbcWriter.OP_FAULT_BOUNDARY
+						));
+					}
+					var enterPc = faultOpen.pop();
+					if (enterPc != null) {
+						arg1[enterPc] = fbIdx;
+					}
+				}
+			}
+			fbIdx = fbIdx + 1;
+		}
+		if (faultOpen.length > 0) {
+			var openPc = faultOpen[faultOpen.length - 1];
+			return Err(makeErr(
+				LOWER_INVALID_FAULT_BOUNDARY,
+				"unclosed fault_boundary FAULT_ENTER",
+				fnIdx,
+				pcMap[openPc],
+				BbcWriter.OP_FAULT_BOUNDARY
+			));
 		}
 
 		return Ok(flatFn);

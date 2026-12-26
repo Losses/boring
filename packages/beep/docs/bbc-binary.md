@@ -209,8 +209,8 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 | `0x1C` | `option_some` | Beep Native | `typeIdx`, payload expr |
 | `0x1D` | `result_ok` | Beep Native | `typeIdx` (`Result<T, E>`), payload expr |
 | `0x1E` | `result_err` | Beep Native | `typeIdx` (`Result<T, E>`), payload expr + static origin `SourceMapOriginSpan` idx |
-| `0x1F` | `match_variant` | Beep Native (RB02) | `subjectExpr`, `enumTypeIdx`, `caseCount` (`uleb128`), `cases[]` (`variantIdx`, `bindCount (uleb128) + bindLocalIds[] (uleb128[])`, `bodyExpr`), optional `defaultExpr` |
-| `0x20` | `fault_boundary` | Beep Native | `boundaryFlags` (`u8`), `bodyExpr`, `handlerExpr` |
+| `0x1F` | `match_variant` | Beep Native (RB02) | `u32 arg LE` (`0` = tag-only mode pushing variant tag as `i32`; non-zero = `(expectedTag << 8 \| expectedArity) + 1`, checking tag/arity and pushing extracted payloads); structured AST view encodes `subjectExpr`, `enumTypeIdx`, `caseCount`, `cases[]`, optional `defaultExpr` |
+| `0x20` | `fault_boundary` | Beep Native | `u8 boundaryFlags` (`0 = FAULT_ENTER`, `1 = FAULT_EXIT`; catches recoverable faults only, unwinds to `callDepth`/`stackBase`, pushes `i32` fault code, and jumps to `exitPc + 1`; never catches `panic`); structured AST view encodes `boundaryFlags`, `bodyExpr`, `handlerExpr` |
 | `0x21` | `lambda` | Beep Native | `lKind` (`u8`: `0 = LAMBDA_FN_REF`, `1 = LAMBDA_CLOSURE`), `operand` (`i32` LE): `LAMBDA_FN_REF` carries static `fnIdx` (`>= 0`, pushes `TAG_I32(fnIdx)` without allocation); `LAMBDA_CLOSURE` carries `captureCount` (`0..65535`), pops `fnIdx` (`TAG_I32`) then `captureCount` captures from stack `[cap_0, ..., cap_{captureCount-1}, fnIdx]`, allocates `OBJ_CLOSURE` on L2 slab heap, and pushes `TAG_HEAP_REF` |
 | `0x22` | `cast_numeric` | Beep Native | `castKind` (`u8`: `from`/`toF32`/`toF64`/`toI32Checked`/`toI32Wrapping`), `targetTypeIdx`, `operandExpr` |
 | `0x23` | `break` | Control Flow | `loopDepth` (`uleb128`), optional `valueExpr` |

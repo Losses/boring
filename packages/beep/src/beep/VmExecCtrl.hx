@@ -137,6 +137,10 @@ class VmExecCtrl {
 			slots.pushSliceView(val.lo, val.hi);
 		} else if (val.tag == VmMemory.TAG_EXTERNAL_BUF) {
 			slots.pushExternalBuf(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_OPTION_NONE) {
+			slots.pushOptionNone();
+		} else if (val.tag == VmMemory.TAG_OPTION_SOME) {
+			slots.pushOptionSome(val.hi, val.lo, val.f64);
 		} else {
 			slots.pushUnit();
 		};

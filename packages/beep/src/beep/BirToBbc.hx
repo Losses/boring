@@ -1571,6 +1571,8 @@ class BirToBbc {
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
 		} else if (metaName == "beep.faultBoundary") {
+			// Flat .bbc wire protocol: u8 FAULT_ENTER, body, u8 FAULT_EXIT.
+			// On recoverable fault, VM pushes i32 fault code and jumps to exitPc + 1.
 			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
 			cbByte(code, BbcWriter.FAULT_ENTER);
 			lowerExpr(inner, code, allocSlot, loopDepth);

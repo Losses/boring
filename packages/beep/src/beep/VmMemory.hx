@@ -112,6 +112,8 @@ class VmMemory {
 	public static inline var TAG_ARENA_HANDLE:Int = 8;
 	public static inline var TAG_SLICE_VIEW:Int = 9;
 	public static inline var TAG_EXTERNAL_BUF:Int = 10;
+	public static inline var TAG_OPTION_NONE:Int = 11;
+	public static inline var TAG_OPTION_SOME:Int = 12;
 
 	public static function errorCodeName(code:VmMemoryErrorCode):String {
 		return switch (code) {
@@ -798,6 +800,14 @@ class VmL1Slots {
 
 	public function pushExternalBuf(index:Int, gen:Int):Result<Bool, VmMemoryLimitError> {
 		return this.pushRaw(VmMemory.TAG_EXTERNAL_BUF, index, gen, 0.0);
+	}
+
+	public function pushOptionNone():Result<Bool, VmMemoryLimitError> {
+		return this.pushRaw(VmMemory.TAG_OPTION_NONE, 0, 0, 0.0);
+	}
+
+	public function pushOptionSome(payloadTag:Int, payloadLo:Int, payloadF64:Float):Result<Bool, VmMemoryLimitError> {
+		return this.pushRaw(VmMemory.TAG_OPTION_SOME, payloadLo, payloadTag, payloadF64);
 	}
 
 	public function pop():Result<Int, VmMemoryLimitError> {

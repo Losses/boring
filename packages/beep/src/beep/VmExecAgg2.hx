@@ -85,6 +85,8 @@ class VmExecAgg2 {
 			&& val.tag != VmMemory.TAG_ARENA_HANDLE
 			&& val.tag != VmMemory.TAG_SLICE_VIEW
 			&& val.tag != VmMemory.TAG_EXTERNAL_BUF
+			&& val.tag != VmMemory.TAG_OPTION_NONE
+			&& val.tag != VmMemory.TAG_OPTION_SOME
 		) {
 			return Err(makeErr("TYPE_ERROR", "unknown slot tag"));
 		}
@@ -108,6 +110,10 @@ class VmExecAgg2 {
 			slots.pushArenaHandle(val.lo, val.hi);
 		} else if (val.tag == VmMemory.TAG_SLICE_VIEW) {
 			slots.pushSliceView(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_OPTION_NONE) {
+			slots.pushOptionNone();
+		} else if (val.tag == VmMemory.TAG_OPTION_SOME) {
+			slots.pushOptionSome(val.hi, val.lo, val.f64);
 		} else {
 			slots.pushExternalBuf(val.lo, val.hi);
 		};
@@ -307,6 +313,52 @@ class VmExecAgg2 {
 			writeI32LE(out, 1, fLo);
 			writeI32LE(out, 5, fHi);
 			return Ok(out);
+		}
+		if (keyVal.tag == VmMemory.TAG_OPTION_NONE) {
+			var out = Bytes.alloc(1);
+			out.set(0, 0x09);
+			return Ok(out);
+		}
+		if (keyVal.tag == VmMemory.TAG_OPTION_SOME) {
+			var payloadTag = keyVal.hi;
+			if (payloadTag == VmMemory.TAG_UNIT) {
+				var out = Bytes.alloc(2);
+				out.set(0, 0x0A);
+				out.set(1, 0x00);
+				return Ok(out);
+			}
+			if (payloadTag == VmMemory.TAG_BOOL) {
+				var out = Bytes.alloc(3);
+				out.set(0, 0x0A);
+				out.set(1, 0x01);
+				out.set(2, keyVal.lo != 0 ? 1 : 0);
+				return Ok(out);
+			}
+			if (payloadTag == VmMemory.TAG_I32) {
+				var out = Bytes.alloc(6);
+				out.set(0, 0x0A);
+				out.set(1, 0x02);
+				writeI32LE(out, 2, keyVal.lo);
+				return Ok(out);
+			}
+			if (payloadTag == VmMemory.TAG_F32) {
+				var bits = keyVal.lo;
+				var exp = (bits >>> 23) & 0xFF;
+				var mant = bits & 0x7FFFFF;
+				if (exp == 0xFF && mant != 0) {
+					// Canonical quiet NaN (f32)
+					bits = 0x7FC00000;
+				} else if ((bits & 0x7FFFFFFF) == 0) {
+					// Normalize -0.0 and +0.0 to +0.0
+					bits = 0;
+				}
+				var out = Bytes.alloc(6);
+				out.set(0, 0x0A);
+				out.set(1, 0x05);
+				writeI32LE(out, 2, bits);
+				return Ok(out);
+			}
+			return Err(makeErr("TYPE_ERROR", "unsupported inline option_some payload tag: " + payloadTag));
 		}
 		if (keyVal.tag == VmMemory.TAG_HEAP_REF) {
 			if (heap == null) {

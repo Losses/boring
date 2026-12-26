@@ -115,6 +115,8 @@ class VmExecAgg {
 			&& val.tag != VmMemory.TAG_ARENA_HANDLE
 			&& val.tag != VmMemory.TAG_SLICE_VIEW
 			&& val.tag != VmMemory.TAG_EXTERNAL_BUF
+			&& val.tag != VmMemory.TAG_OPTION_NONE
+			&& val.tag != VmMemory.TAG_OPTION_SOME
 		) {
 			return Err(makeErr("TYPE_ERROR", "unknown slot tag"));
 		}
@@ -138,6 +140,10 @@ class VmExecAgg {
 			slots.pushArenaHandle(val.lo, val.hi);
 		} else if (val.tag == VmMemory.TAG_SLICE_VIEW) {
 			slots.pushSliceView(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_OPTION_NONE) {
+			slots.pushOptionNone();
+		} else if (val.tag == VmMemory.TAG_OPTION_SOME) {
+			slots.pushOptionSome(val.hi, val.lo, val.f64);
 		} else {
 			slots.pushExternalBuf(val.lo, val.hi);
 		};
