@@ -772,10 +772,382 @@ pub fn mix(x: Float32, y: Float) -> Float {
 		}
 	}
 
+	static function hasString(arr:Array<String>, needle:String):Bool {
+		var i = 0;
+		while (i < arr.length) {
+			if (arr[i] == needle) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function isLowerHex32(s:String):Bool {
+		if (s.length != 32) return false;
+		var i = 0;
+		while (i < 32) {
+			var ch = s.charCodeAt(i);
+			var isDigit = ch >= 48 && ch <= 57;
+			var isLowerHex = ch >= 97 && ch <= 102;
+			if (!isDigit && !isLowerHex) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function writeU32At(b:Bytes, off:Int, v:Int):Void {
+		b.set(off, v & 0xFF);
+		b.set(off + 1, (v >>> 8) & 0xFF);
+		b.set(off + 2, (v >>> 16) & 0xFF);
+		b.set(off + 3, (v >>> 24) & 0xFF);
+	}
+
+	static function readU32At(b:Bytes, off:Int):Int {
+		return b.get(off) | (b.get(off + 1) << 8) | (b.get(off + 2) << 16) | (b.get(off + 3) << 24);
+	}
+
+	static function testWu22IsolationAndDigests():Void {
+		// 1. Body string literal isolation: changing body string changes bodyHash & contentHash while keeping signatureHash unchanged
+		var sA:IrExpr = {kind: EConst(ICString("hello_wu22_alpha")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var sB:IrExpr = {kind: EConst(ICString("hello_wu22_beta")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var pA = BirToBbc.emit(makeMinimalProg(sA));
+		var pB = BirToBbc.emit(makeMinimalProg(sB));
+		switch (pA) {
+			case Err(e): assertTrue("wu22 str A emit", false, e.code);
+			case Ok(rA):
+				switch (pB) {
+					case Err(e): assertTrue("wu22 str B emit", false, e.code);
+					case Ok(rB):
+						assertTrue("wu22 sigHash is 32 lower hex", isLowerHex32(rA.signatureHash), rA.signatureHash);
+						assertTrue("wu22 bodyHash is 32 lower hex", isLowerHex32(rA.bodyHash), rA.bodyHash);
+						assertTrue("wu22 contentHash is 32 lower hex", isLowerHex32(rA.contentHash), rA.contentHash);
+						assertTrue("wu22 body string edit keeps signatureHash identical", rA.signatureHash == rB.signatureHash, rA.signatureHash + " vs " + rB.signatureHash);
+						assertTrue("wu22 body string edit changes bodyHash", rA.bodyHash != rB.bodyHash, "expected diff");
+						assertTrue("wu22 body string edit changes contentHash", rA.contentHash != rB.contentHash, "expected diff");
+						switch (BbcReader.decode(rA.bytes)) {
+							case Err(e): assertTrue("wu22 str A decode", false, e.code);
+							case Ok(dmA):
+								assertTrue("wu22 POOL excludes body string literal", !hasString(dmA.poolStrings, "hello_wu22_alpha"), "found in POOL");
+								assertTrue("wu22 BODY.ConstPool has body string literal", dmA.bodyConsts.length == 1 && dmA.bodyConsts[0].kind == BbcWriter.CONST_STRING, "missing in BODY.ConstPool");
+								assertTrue("wu22 executeTypeFns is always false", dmA.executeTypeFns == false, "expected false");
+						}
+				}
+		}
+
+		// 2. Decimal128 literal isolation: body decimal stays in BODY.ConstPool, never POOL
+		var dLitA:IrExpr = {kind: EConst(ICString("123.45")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var dLitB:IrExpr = {kind: EConst(ICString("678.90")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var decA:IrExpr = {kind: EMeta({name: "beep.decimal128", params: []}, dLitA), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var decB:IrExpr = {kind: EMeta({name: "beep.decimal128", params: []}, dLitB), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		switch (BirToBbc.emit(makeMinimalProg(decA))) {
+			case Err(e): assertTrue("wu22 dec A emit", false, e.code);
+			case Ok(rDA):
+				switch (BirToBbc.emit(makeMinimalProg(decB))) {
+					case Err(e): assertTrue("wu22 dec B emit", false, e.code);
+					case Ok(rDB):
+						assertTrue("wu22 decimal edit keeps signatureHash identical", rDA.signatureHash == rDB.signatureHash, rDA.signatureHash + " vs " + rDB.signatureHash);
+						assertTrue("wu22 decimal edit changes bodyHash", rDA.bodyHash != rDB.bodyHash, "expected diff");
+						switch (BbcReader.decode(rDA.bytes)) {
+							case Err(e): assertTrue("wu22 dec A decode", false, e.code);
+							case Ok(dmDA):
+								assertTrue("wu22 POOL excludes decimal literal", !hasString(dmDA.poolStrings, "123.45"), "found in POOL");
+								assertTrue("wu22 BODY.ConstPool has CONST_DECIMAL128", dmDA.bodyConsts.length == 1 && dmDA.bodyConsts[0].kind == BbcWriter.CONST_DECIMAL128, "wrong kind");
+						}
+				}
+		}
+
+		// 3. SMAP toggle leaves signatureHash, bodyHash, and contentHash 100% identical
+		var smapBase:IrExpr = {kind: EConst(ICInt(42)), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		switch (BirToBbc.emit(makeMinimalProg(smapBase), {includeSmap: true})) {
+			case Err(e): assertTrue("wu22 smap true emit", false, e.code);
+			case Ok(rOn):
+				switch (BirToBbc.emit(makeMinimalProg(smapBase), {includeSmap: false})) {
+					case Err(e): assertTrue("wu22 smap false emit", false, e.code);
+					case Ok(rOff):
+						assertTrue("wu22 smap toggle sigHash invariant", rOn.signatureHash == rOff.signatureHash, "sig mismatch");
+						assertTrue("wu22 smap toggle bodyHash invariant", rOn.bodyHash == rOff.bodyHash, "body mismatch");
+						assertTrue("wu22 smap toggle contentHash invariant", rOn.contentHash == rOff.contentHash, "content mismatch");
+				}
+		}
+
+		// 4. META.typeFns encoding, signatureHash folding, and untrusted stripping
+		var tf1:Array<BirToBbcTypeFnSpec> = [{name: "PickFields", paramCount: 2, irCanonical: "filterFields(R,K)", isExported: true}];
+		var tf2:Array<BirToBbcTypeFnSpec> = [{name: "PickFields", paramCount: 2, irCanonical: "exclude(R,K)", isExported: true}];
+		switch (BirToBbc.emit(makeMinimalProg(smapBase), {typeFns: tf1})) {
+			case Err(e): assertTrue("wu22 tf1 emit", false, e.code);
+			case Ok(rTf1):
+				switch (BirToBbc.emit(makeMinimalProg(smapBase), {typeFns: tf2})) {
+					case Err(e): assertTrue("wu22 tf2 emit", false, e.code);
+					case Ok(rTf2):
+						assertTrue("wu22 typeFns change updates signatureHash", rTf1.signatureHash != rTf2.signatureHash, "expected diff");
+						assertTrue("wu22 typeFns change updates contentHash", rTf1.contentHash != rTf2.contentHash, "expected diff");
+						assertTrue("wu22 typeFns change keeps bodyHash", rTf1.bodyHash == rTf2.bodyHash, "expected same");
+						switch (BbcReader.decode(rTf1.bytes)) {
+							case Err(e): assertTrue("wu22 tf1 decode", false, e.code);
+							case Ok(dmTf):
+								assertTrue("wu22 decoded typeFns len 1", dmTf.typeFns.length == 1, "len=" + dmTf.typeFns.length);
+								assertTrue("wu22 decoded typeFns name", dmTf.typeFns[0].name == "PickFields", dmTf.typeFns[0].name);
+								assertTrue("wu22 decoded typeFns isExported", dmTf.typeFns[0].isExported, "expected true");
+								assertTrue("wu22 decoded typeFns paramCount", dmTf.typeFns[0].paramCount == 2, "got " + dmTf.typeFns[0].paramCount);
+								assertTrue("wu22 decoded typeFns irDigest 32 hex", isLowerHex32(dmTf.typeFns[0].irDigest), dmTf.typeFns[0].irDigest);
+								assertTrue("wu22 decoded executeTypeFns false", dmTf.executeTypeFns == false, "expected false");
+								// Verify digest helper positive + negative cases
+								switch (BbcReader.verifyDigests(dmTf, rTf1.signatureHash, rTf1.bodyHash, rTf1.contentHash)) {
+									case Ok(_): assertTrue("wu22 verifyDigests ok", true, "");
+									case Err(e): assertTrue("wu22 verifyDigests ok", false, e.code);
+								}
+								switch (BbcReader.verifyDigests(dmTf, "00000000000000000000000000000000", rTf1.bodyHash, rTf1.contentHash)) {
+									case Ok(_): assertTrue("wu22 verifyDigests neg sig", false, "expected Err");
+									case Err(e): assertTrue("wu22 verifyDigests neg sig", e.code == "SIGNATURE_HASH_MISMATCH", e.code);
+								}
+								switch (BbcReader.verifyDigests(dmTf, rTf1.signatureHash, "00000000000000000000000000000000", rTf1.contentHash)) {
+									case Ok(_): assertTrue("wu22 verifyDigests neg body", false, "expected Err");
+									case Err(e): assertTrue("wu22 verifyDigests neg body", e.code == "BODY_HASH_MISMATCH", e.code);
+								}
+								switch (BbcReader.verifyDigests(dmTf, rTf1.signatureHash, rTf1.bodyHash, "00000000000000000000000000000000")) {
+									case Ok(_): assertTrue("wu22 verifyDigests neg content", false, "expected Err");
+									case Err(e): assertTrue("wu22 verifyDigests neg content", e.code == "CONTENT_HASH_MISMATCH", e.code);
+								}
+						}
+						// Untrusted plugin strips META.typeFns
+						switch (BirToBbc.emit(makeMinimalProg(smapBase), {typeFns: tf1, untrustedPlugin: true})) {
+							case Err(e): assertTrue("wu22 untrusted emit", false, e.code);
+							case Ok(rUnt):
+								switch (BbcReader.decode(rUnt.bytes)) {
+									case Err(e): assertTrue("wu22 untrusted decode", false, e.code);
+									case Ok(dmUnt):
+										assertTrue("wu22 untrusted strips typeFns", dmUnt.typeFns.length == 0, "len=" + dmUnt.typeFns.length);
+										assertTrue("wu22 untrusted executeTypeFns false", dmUnt.executeTypeFns == false, "expected false");
+								}
+						}
+				}
+		}
+
+		// 5. compilerSemanticsVersion and TypeVmConfig budgets fold into signatureHash
+		switch (BirToBbc.emit(makeMinimalProg(smapBase))) {
+			case Err(e): assertTrue("wu22 cfg base emit", false, e.code);
+			case Ok(rBase):
+				var variants:Array<BirToBbcOptions> = [
+					{compilerSemanticsVersion: "beep-typevm-v2"},
+					{typeVmMaxRecursionDepth: 128},
+					{typeVmMaxFuel: 50000},
+					{typeVmMaxCacheEntries: 1024},
+					{typeVmMaxKeyLength: 2048}
+				];
+				var vi = 0;
+				while (vi < variants.length) {
+					switch (BirToBbc.emit(makeMinimalProg(smapBase), variants[vi])) {
+						case Err(e): assertTrue("wu22 cfg var " + vi, false, e.code);
+						case Ok(rVar):
+							assertTrue("wu22 cfg var " + vi + " updates signatureHash", rVar.signatureHash != rBase.signatureHash, "expected diff");
+							assertTrue("wu22 cfg var " + vi + " keeps bodyHash", rVar.bodyHash == rBase.bodyHash, "expected same");
+					}
+					vi = vi + 1;
+				}
+				switch (BirToBbc.verifyLinkSignature(rBase.signatureHash, rBase.signatureHash)) {
+					case Ok(_): assertTrue("wu22 verifyLinkSignature ok", true, "");
+					case Err(e): assertTrue("wu22 verifyLinkSignature ok", false, e.code);
+				}
+				switch (BirToBbc.verifyLinkSignature(rBase.signatureHash, "deadbeefdeadbeefdeadbeefdeadbeef")) {
+					case Ok(_): assertTrue("wu22 verifyLinkSignature mismatch", false, "expected Err");
+					case Err(e): assertTrue("wu22 verifyLinkSignature mismatch", e.code == "SIGNATURE_HASH_MISMATCH", e.code);
+				}
+		}
+
+		// 6. Exported DATA table digest folds into signatureHash
+		var dt1:IrDataTable = {name: "ExpTbl", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 3], declOrder: 0, tableId: 1, chunkSize: 3, isExported: true};
+		var dt2:IrDataTable = {name: "ExpTbl", kind: DKBytes, intValues: [], stringValues: [], floatValues: [], byteValues: [1, 2, 4], declOrder: 0, tableId: 1, chunkSize: 3, isExported: true};
+		var dp1 = makeMinimalProg(smapBase);
+		dp1.modules[0].dataTables.push(dt1);
+		var dp2 = makeMinimalProg(smapBase);
+		dp2.modules[0].dataTables.push(dt2);
+		switch (BirToBbc.emit(dp1)) {
+			case Err(e): assertTrue("wu22 dt1 emit", false, e.code);
+			case Ok(rD1):
+				switch (BirToBbc.emit(dp2)) {
+					case Err(e): assertTrue("wu22 dt2 emit", false, e.code);
+					case Ok(rD2):
+						assertTrue("wu22 exported DATA edit updates signatureHash", rD1.signatureHash != rD2.signatureHash, "expected diff");
+						assertTrue("wu22 exported DATA edit keeps bodyHash", rD1.bodyHash == rD2.bodyHash, "expected same");
+						switch (BbcReader.decode(rD1.bytes)) {
+							case Err(e): assertTrue("wu22 dt1 decode", false, e.code);
+							case Ok(dmD1):
+								assertTrue("wu22 exportedDataDigests len 1", dmD1.exportedDataDigests.length == 1, "len=" + dmD1.exportedDataDigests.length);
+						}
+				}
+		}
+
+		// 7. Negative: corrupted META.typeFns count / namePoolIdx / isExported flag
+		switch (BirToBbc.emit(makeMinimalProg(smapBase), {typeFns: tf1})) {
+			case Err(e): assertTrue("wu22 neg meta emit", false, e.code);
+			case Ok(rNeg):
+				switch (BbcReader.decode(rNeg.bytes)) {
+					case Err(e): assertTrue("wu22 neg meta base decode", false, e.code);
+					case Ok(dmNeg):
+						var metaOff = dmNeg.sections[0].offset;
+						var metaLen = dmNeg.sections[0].length;
+						// Trailer layout from end of META: exportedDataCount(4) + typeFnEntry(23) + typeFnCount(4)
+						var tfEntryOff = metaOff + metaLen - 4 - 23;
+						var tfCountOff = tfEntryOff - 4;
+						// 7a. Bad typeFnCount
+						var mBadCount = rNeg.bytes.sub(0, rNeg.bytes.length);
+						mBadCount.set(tfCountOff, 99);
+						switch (BbcReader.decode(mBadCount)) {
+							case Ok(_): assertTrue("wu22 neg bad typeFnCount", false, "expected Err");
+							case Err(e): assertTrue("wu22 neg bad typeFnCount", e.code == "META_TYPEFN_TRUNCATED", e.code);
+						}
+						// 7b. Bad namePoolIdx
+						var mBadIdx = rNeg.bytes.sub(0, rNeg.bytes.length);
+						mBadIdx.set(tfEntryOff, 0xFF);
+						mBadIdx.set(tfEntryOff + 1, 0x0F);
+						switch (BbcReader.decode(mBadIdx)) {
+							case Ok(_): assertTrue("wu22 neg bad typeFn namePoolIdx", false, "expected Err");
+							case Err(e): assertTrue("wu22 neg bad typeFn namePoolIdx", e.code == "META_TYPEFN_INDEX_OOB", e.code);
+						}
+						// 7c. Bad isExported flag (> 1)
+						var mBadFlag = rNeg.bytes.sub(0, rNeg.bytes.length);
+						mBadFlag.set(tfEntryOff + 20, 2);
+						switch (BbcReader.decode(mBadFlag)) {
+							case Ok(_): assertTrue("wu22 neg bad typeFn isExported", false, "expected Err");
+							case Err(e): assertTrue("wu22 neg bad typeFn isExported", e.code == "META_TYPEFN_BAD_FLAG", e.code);
+						}
+				}
+		}
+
+		// 8. Negative: invalid BODY.ConstPool index & kind mismatch
+		var badStrCode = new haxe.io.BytesBuffer();
+		badStrCode.addByte(BbcWriter.OP_CONST_STRING);
+		BbcWriter.writeU32LE(badStrCode, 99);
+		badStrCode.addByte(BbcWriter.OP_RETURN_EXPR);
+		var oobErr = BbcReader.validateCodeStreamWithPools(badStrCode.getBytes(), 0, [], [{kind: BbcWriter.CONST_STRING, data: haxe.io.Bytes.ofString("x")}]);
+		assertTrue("wu22 neg BODY_CONST_INDEX_OOB", oobErr != null && oobErr.code == "BODY_CONST_INDEX_OOB", oobErr == null ? "null" : oobErr.code);
+
+		var kindCode = new haxe.io.BytesBuffer();
+		kindCode.addByte(BbcWriter.OP_CONST_STRING);
+		BbcWriter.writeU32LE(kindCode, 0);
+		kindCode.addByte(BbcWriter.OP_RETURN_EXPR);
+		var kindErr = BbcReader.validateCodeStreamWithPools(kindCode.getBytes(), 0, [], [{kind: BbcWriter.CONST_DECIMAL128, data: haxe.io.Bytes.ofString("1.0")}]);
+		assertTrue("wu22 neg BODY_CONST_KIND_MISMATCH", kindErr != null && kindErr.code == "BODY_CONST_KIND_MISMATCH", kindErr == null ? "null" : kindErr.code);
+
+		// 8b. Negative: OP_CONST_BYTES referencing a CONST_STRING entry -> BODY_CONST_KIND_MISMATCH
+		var bytesKindCode = new haxe.io.BytesBuffer();
+		bytesKindCode.addByte(BbcWriter.OP_CONST_BYTES);
+		BbcWriter.writeU32LE(bytesKindCode, 0);
+		bytesKindCode.addByte(BbcWriter.OP_RETURN_EXPR);
+		var bytesKindErr = BbcReader.validateCodeStreamWithPools(bytesKindCode.getBytes(), 0, [], [{kind: BbcWriter.CONST_STRING, data: haxe.io.Bytes.ofString("not_bytes")}]);
+		assertTrue("wu22 neg OP_CONST_BYTES BODY_CONST_KIND_MISMATCH", bytesKindErr != null && bytesKindErr.code == "BODY_CONST_KIND_MISMATCH", bytesKindErr == null ? "null" : bytesKindErr.code);
+
+		// 9. Negative via BbcReader.decode: OP_FIELD_GET POOL_INDEX_OOB, OP_FIELD_SET BODY_CONST_INDEX_OOB / BODY_CONST_KIND_MISMATCH, OP_RECORD_NEW POOL_INDEX_OOB
+		var decFieldSrc = "
+record Wu22Box {
+  val: Int
+}
+pub fn mutate(start: Int) -> Int {
+  var b = Wu22Box { val: start }
+  b.val = b.val + 1
+  return b.val
+}
+";
+		var decFieldProg = compileSourceToBir(decFieldSrc, "wu22_field_bounds");
+		if (decFieldProg != null) {
+			var decFieldEmit = BirToBbc.emit(decFieldProg);
+			switch (decFieldEmit) {
+				case Err(e): assertTrue("wu22 field bounds emit", false, e.code);
+				case Ok(rFb):
+					switch (BbcReader.decode(rFb.bytes)) {
+						case Err(e): assertTrue("wu22 field bounds base decode", false, e.code);
+						case Ok(dmFb):
+							var bodyOff = -1;
+							var si = 0;
+							while (si < dmFb.sections.length) {
+								if (dmFb.sections[si].sectionId == BbcWriter.SEC_BODY) bodyOff = dmFb.sections[si].offset;
+								si = si + 1;
+							}
+							var bCur = bodyOff + 4;
+							var ci = 0;
+							while (ci < dmFb.bodyConsts.length) {
+								bCur = bCur + 5 + dmFb.bodyConsts[ci].data.length;
+								ci = ci + 1;
+							}
+							// Skip fnCount(4) + fn header(16)
+							var codeOff = bCur + 4 + 16;
+							var codeLen = dmFb.functions[0].code.length;
+							var fGetOff = -1;
+							var fSetOff = -1;
+							var rNewOff = -1;
+							var pc = 0;
+							while (pc < codeLen) {
+								var op = rFb.bytes.get(codeOff + pc);
+								if (op == BbcWriter.OP_FIELD_GET && fGetOff < 0) fGetOff = codeOff + pc;
+								if (op == BbcWriter.OP_FIELD_SET && fSetOff < 0) fSetOff = codeOff + pc;
+								if (op == BbcWriter.OP_RECORD_NEW && rNewOff < 0) rNewOff = codeOff + pc;
+								pc = pc + 1;
+								if (op == BbcWriter.OP_CONST_UNIT || op == BbcWriter.OP_INDEX_GET || op == BbcWriter.OP_INDEX_SET || op == BbcWriter.OP_RETURN_EXPR || op == BbcWriter.OP_PANIC) {
+								} else if (op == BbcWriter.OP_CONST_BOOL || op == BbcWriter.OP_UNOP || op == BbcWriter.OP_BINOP || op == BbcWriter.OP_CAST_NUMERIC || op == BbcWriter.OP_FAULT_BOUNDARY) {
+									pc = pc + 1;
+								} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64 || op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
+									pc = pc + 8;
+								} else if (op == BbcWriter.OP_ARRAY_NEW || op == BbcWriter.OP_IF_EXPR || op == BbcWriter.OP_LAMBDA) {
+									pc = pc + 5;
+								} else if (op == BbcWriter.OP_CALL) {
+									pc = pc + 9;
+								} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
+									var fc = readU32At(rFb.bytes, codeOff + pc);
+									pc = pc + 4 + fc * 4;
+								} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+									var dtag = rFb.bytes.get(codeOff + pc);
+									pc = pc + 1 + (dtag == BbcWriter.DEC128_TAG_BID128 ? 16 : 4);
+								} else {
+									pc = pc + 4;
+								}
+							}
+							assertTrue("wu22 found OP_FIELD_GET/SET/RECORD_NEW offsets", fGetOff >= 0 && fSetOff >= 0 && rNewOff >= 0, "fGet=" + fGetOff + " fSet=" + fSetOff + " rNew=" + rNewOff);
+							if (fGetOff >= 0) {
+								var mGet = rFb.bytes.sub(0, rFb.bytes.length);
+								writeU32At(mGet, fGetOff + 1, 999);
+								switch (BbcReader.decode(mGet)) {
+									case Ok(_): assertTrue("wu22 decode OP_FIELD_GET POOL_INDEX_OOB", false, "expected Err");
+									case Err(e): assertTrue("wu22 decode OP_FIELD_GET POOL_INDEX_OOB", e.code == "POOL_INDEX_OOB", e.code);
+								}
+							}
+							if (fSetOff >= 0) {
+								var mSetOob = rFb.bytes.sub(0, rFb.bytes.length);
+								writeU32At(mSetOob, fSetOff + 5, 999);
+								switch (BbcReader.decode(mSetOob)) {
+									case Ok(_): assertTrue("wu22 decode OP_FIELD_SET BODY_CONST_INDEX_OOB", false, "expected Err");
+									case Err(e): assertTrue("wu22 decode OP_FIELD_SET BODY_CONST_INDEX_OOB", e.code == "BODY_CONST_INDEX_OOB", e.code);
+								}
+								var cIdxRef = readU32At(rFb.bytes, fSetOff + 5);
+								var cOff = bodyOff + 4;
+								var cj = 0;
+								while (cj < cIdxRef) {
+									cOff = cOff + 5 + dmFb.bodyConsts[cj].data.length;
+									cj = cj + 1;
+								}
+								var mSetKind = rFb.bytes.sub(0, rFb.bytes.length);
+								mSetKind.set(cOff, BbcWriter.CONST_BYTES);
+								switch (BbcReader.decode(mSetKind)) {
+									case Ok(_): assertTrue("wu22 decode OP_FIELD_SET BODY_CONST_KIND_MISMATCH", false, "expected Err");
+									case Err(e): assertTrue("wu22 decode OP_FIELD_SET BODY_CONST_KIND_MISMATCH", e.code == "BODY_CONST_KIND_MISMATCH", e.code);
+								}
+							}
+							if (rNewOff >= 0) {
+								var mRec = rFb.bytes.sub(0, rFb.bytes.length);
+								writeU32At(mRec, rNewOff + 5, 999);
+								switch (BbcReader.decode(mRec)) {
+									case Ok(_): assertTrue("wu22 decode OP_RECORD_NEW POOL_INDEX_OOB", false, "expected Err");
+									case Err(e): assertTrue("wu22 decode OP_RECORD_NEW POOL_INDEX_OOB", e.code == "POOL_INDEX_OOB", e.code);
+								}
+							}
+					}
+			}
+		}
+	}
+
 	public static function main():Void {
 		testPositiveCases();
 		testVmExecution();
 		testNegativeCases();
+		testWu22IsolationAndDigests();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");
 		if (failed > 0) {
 			Process.exit(1);

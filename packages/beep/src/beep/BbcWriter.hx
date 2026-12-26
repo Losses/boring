@@ -53,6 +53,18 @@ typedef BbcSigDesc = {
 	detailIdx:Int
 }
 
+typedef BbcMetaTypeFnEntry = {
+	namePoolIdx:Int,
+	irDigest:Bytes,
+	isExported:Int,
+	paramCount:Int
+}
+
+typedef BbcMetaDataDigestEntry = {
+	namePoolIdx:Int,
+	digest:Bytes
+}
+
 private typedef BbcMetaDecl = {
 	declOrder:Int,
 	declKind:Int,
@@ -479,7 +491,14 @@ class BbcWriter {
 		return rem == 0 ? n : n + (4 - rem);
 	}
 
-	public static function sha256Prefix16Hex(parts:Array<Bytes>):String {
+	public static inline var DEFAULT_COMPILER_SEMANTICS_VERSION:String = "beep-typevm-v1";
+	public static inline var DEFAULT_TVM_MAX_DEPTH:Int = 64;
+	public static inline var DEFAULT_TVM_MAX_FUEL:Int = 100000;
+	public static inline var DEFAULT_TVM_MAX_CACHE:Int = 4096;
+	public static inline var DEFAULT_TVM_MAX_KEY_LEN:Int = 1024;
+	public static inline var DIGEST_BYTES:Int = 16;
+
+	public static function sha256Prefix16Bytes(parts:Array<Bytes>):Bytes {
 		var combined = new BytesBuffer();
 		var i = 0;
 		while (i < parts.length) {
@@ -487,7 +506,54 @@ class BbcWriter {
 			i = i + 1;
 		}
 		var digest = Sha256.make(combined.getBytes());
-		return bytesToHex(digest, 16);
+		return digest.sub(0, DIGEST_BYTES);
+	}
+
+	public static function sha256Prefix16Hex(parts:Array<Bytes>):String {
+		return bytesToHex(sha256Prefix16Bytes(parts), DIGEST_BYTES);
+	}
+
+	public static function computeCompilerSemanticsDigest(version:String):Bytes {
+		return sha256Prefix16Bytes([Bytes.ofString(version)]);
+	}
+
+	public static function computeTypeVmConfigDigest(
+		maxDepth:Int,
+		maxFuel:Int,
+		maxCache:Int,
+		maxKeyLen:Int
+	):Bytes {
+		var spec = maxDepth + ":" + maxFuel + ":" + maxCache + ":" + maxKeyLen;
+		return sha256Prefix16Bytes([Bytes.ofString(spec)]);
+	}
+
+	public static function writeMetaTrailer(
+		buf:BytesBuffer,
+		compilerSemDigest:Bytes,
+		typeVmCfgDigest:Bytes,
+		typeFns:Array<BbcMetaTypeFnEntry>,
+		dataDigests:Array<BbcMetaDataDigestEntry>
+	):Void {
+		buf.add(compilerSemDigest);
+		buf.add(typeVmCfgDigest);
+		writeU32LE(buf, typeFns.length);
+		var i = 0;
+		while (i < typeFns.length) {
+			var tf = typeFns[i];
+			writeU32LE(buf, tf.namePoolIdx);
+			buf.add(tf.irDigest);
+			buf.addByte(tf.isExported & 0xFF);
+			writeU16LE(buf, tf.paramCount);
+			i = i + 1;
+		}
+		writeU32LE(buf, dataDigests.length);
+		i = 0;
+		while (i < dataDigests.length) {
+			var dd = dataDigests[i];
+			writeU32LE(buf, dd.namePoolIdx);
+			buf.add(dd.digest);
+			i = i + 1;
+		}
 	}
 
 	public static function bytesToHex(bytes:Bytes, maxBytes:Int):String {
@@ -848,6 +914,13 @@ class BbcWriter {
 			metaBuf.addByte(md.isPub & 0xFF);
 			i = i + 1;
 		}
+		writeMetaTrailer(
+			metaBuf,
+			computeCompilerSemanticsDigest(DEFAULT_COMPILER_SEMANTICS_VERSION),
+			computeTypeVmConfigDigest(DEFAULT_TVM_MAX_DEPTH, DEFAULT_TVM_MAX_FUEL, DEFAULT_TVM_MAX_CACHE, DEFAULT_TVM_MAX_KEY_LEN),
+			[],
+			[]
+		);
 		var metaBytes = metaBuf.getBytes();
 
 		// Encode POOL (0x0002)

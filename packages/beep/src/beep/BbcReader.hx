@@ -48,6 +48,20 @@ typedef BbcDecodedFn = {
 	code:Bytes
 }
 
+typedef BbcMetaTypeFnInfo = {
+	namePoolIdx:Int,
+	name:String,
+	irDigest:String,
+	isExported:Bool,
+	paramCount:Int
+}
+
+typedef BbcMetaDataDigestInfo = {
+	namePoolIdx:Int,
+	name:String,
+	digest:String
+}
+
 typedef BbcDecodedModule = {
 	formatVersion:Int,
 	flags:Int,
@@ -56,6 +70,11 @@ typedef BbcDecodedModule = {
 	moduleNameIdx:Int,
 	moduleName:String,
 	metaDecls:Array<BbcMetaDeclInfo>,
+	compilerSemanticsHash:String,
+	typeVmConfigDigest:String,
+	typeFns:Array<BbcMetaTypeFnInfo>,
+	executeTypeFns:Bool,
+	exportedDataDigests:Array<BbcMetaDataDigestInfo>,
 	poolStrings:Array<String>,
 	poolSigs:Array<BbcSigInfo>,
 	bodyConsts:Array<BbcDecodedConst>,
@@ -157,7 +176,46 @@ class BbcReader {
 		return bytes.get(pos + 3) >= 0x80;
 	}
 
+	public static function verifyDigests(
+		dm:BbcDecodedModule,
+		expectedSig:String,
+		expectedBody:String,
+		expectedContent:String
+	):Result<Bool, BbcError> {
+		if (dm.signatureHash != expectedSig) {
+			return Err({
+				code: "SIGNATURE_HASH_MISMATCH",
+				message: "signatureHash mismatch: expected " + expectedSig + ", got " + dm.signatureHash,
+				offset: 0
+			});
+		}
+		if (dm.bodyHash != expectedBody) {
+			return Err({
+				code: "BODY_HASH_MISMATCH",
+				message: "bodyHash mismatch: expected " + expectedBody + ", got " + dm.bodyHash,
+				offset: 0
+			});
+		}
+		if (dm.contentHash != expectedContent) {
+			return Err({
+				code: "CONTENT_HASH_MISMATCH",
+				message: "contentHash mismatch: expected " + expectedContent + ", got " + dm.contentHash,
+				offset: 0
+			});
+		}
+		return Ok(true);
+	}
+
 	public static function validateCodeStream(code:Bytes, baseOffset:Int):Null<BbcError> {
+		return validateCodeStreamWithPools(code, baseOffset, null, null);
+	}
+
+	public static function validateCodeStreamWithPools(
+		code:Bytes,
+		baseOffset:Int,
+		poolStrings:Null<Array<String>>,
+		bodyConsts:Null<Array<BbcDecodedConst>>
+	):Null<BbcError> {
 		var pc = 0;
 		var len = code.length;
 		while (pc < len) {
@@ -190,6 +248,15 @@ class BbcReader {
 					pc = pc + 16;
 				} else if (tag == BbcWriter.DEC128_TAG_POOL_STR) {
 					if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 pool idx truncated", offset: baseOffset + opPc};
+					if (bodyConsts != null) {
+						var dIdx = readU32LE(code, pc);
+						if (isU32HighBitSet(code, pc) || dIdx < 0 || dIdx >= bodyConsts.length) {
+							return {code: "BODY_CONST_INDEX_OOB", message: "const_decimal128 index out of BODY.ConstPool bounds: " + dIdx, offset: baseOffset + pc};
+						}
+						if (bodyConsts[dIdx].kind != BbcWriter.CONST_DECIMAL128) {
+							return {code: "BODY_CONST_KIND_MISMATCH", message: "const_decimal128 index points to non-decimal BODY.ConstPool entry", offset: baseOffset + pc};
+						}
+					}
 					pc = pc + 4;
 				} else {
 					return {code: "INVALID_DECIMAL_TAG", message: "const_decimal128 tag must be 1 or 2, got " + tag, offset: baseOffset + opPc + 1};
@@ -225,8 +292,22 @@ class BbcReader {
 					return {code: "INVALID_FAULT_BOUNDARY", message: "fault_boundary flag must be 0..1, got " + fKind, offset: baseOffset + pc};
 				}
 				pc = pc + 1;
+			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
+				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				if (bodyConsts != null) {
+					var cIdx = readU32LE(code, pc);
+					if (isU32HighBitSet(code, pc) || cIdx < 0 || cIdx >= bodyConsts.length) {
+						return {code: "BODY_CONST_INDEX_OOB", message: BbcWriter.opcodeName(op) + " index out of BODY.ConstPool bounds: " + cIdx, offset: baseOffset + pc};
+					}
+					if (op == BbcWriter.OP_CONST_STRING && bodyConsts[cIdx].kind != BbcWriter.CONST_STRING) {
+						return {code: "BODY_CONST_KIND_MISMATCH", message: "const_string index points to non-string BODY.ConstPool entry", offset: baseOffset + pc};
+					}
+					if (op == BbcWriter.OP_CONST_BYTES && bodyConsts[cIdx].kind != BbcWriter.CONST_BYTES) {
+						return {code: "BODY_CONST_KIND_MISMATCH", message: "const_bytes index points to non-bytes BODY.ConstPool entry", offset: baseOffset + pc};
+					}
+				}
+				pc = pc + 4;
 			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
-				|| op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES
 				|| op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
 				|| op == BbcWriter.OP_BLOCK || op == BbcWriter.OP_WHILE_LOOP || op == BbcWriter.OP_SWITCH_SCALAR
 				|| op == BbcWriter.OP_OPTION_NONE || op == BbcWriter.OP_OPTION_SOME
@@ -265,6 +346,23 @@ class BbcReader {
 				pc = pc + 5;
 			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
 				if (pc + 8 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET) {
+					if (poolStrings != null) {
+						var fieldPoolIdx = readU32LE(code, pc);
+						if (isU32HighBitSet(code, pc) || fieldPoolIdx < 0 || fieldPoolIdx >= poolStrings.length) {
+							return {code: "POOL_INDEX_OOB", message: BbcWriter.opcodeName(op) + " field name index out of POOL bounds: " + fieldPoolIdx, offset: baseOffset + pc};
+						}
+					}
+					if (bodyConsts != null) {
+						var fieldBodyConstIdx = readU32LE(code, pc + 4);
+						if (isU32HighBitSet(code, pc + 4) || fieldBodyConstIdx < 0 || fieldBodyConstIdx >= bodyConsts.length) {
+							return {code: "BODY_CONST_INDEX_OOB", message: BbcWriter.opcodeName(op) + " field name index out of BODY.ConstPool bounds: " + fieldBodyConstIdx, offset: baseOffset + pc + 4};
+						}
+						if (bodyConsts[fieldBodyConstIdx].kind != BbcWriter.CONST_STRING) {
+							return {code: "BODY_CONST_KIND_MISMATCH", message: BbcWriter.opcodeName(op) + " field name index points to non-string BODY.ConstPool entry", offset: baseOffset + pc + 4};
+						}
+					}
+				}
 				pc = pc + 8;
 			} else if (op == BbcWriter.OP_CALL) {
 				if (pc + 9 > len) return {code: "TRUNCATED_OPCODE", message: "call operand truncated", offset: baseOffset + opPc};
@@ -280,6 +378,17 @@ class BbcReader {
 				var maxFields = (len - pc) >>> 2;
 				if (fCount < 0 || fCount > maxFields) {
 					return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " field indices truncated", offset: baseOffset + opPc};
+				}
+				if (poolStrings != null) {
+					var fi = 0;
+					while (fi < fCount) {
+						var fPos = pc + fi * 4;
+						var fPoolIdx = readU32LE(code, fPos);
+						if (isU32HighBitSet(code, fPos) || fPoolIdx < 0 || fPoolIdx >= poolStrings.length) {
+							return {code: "POOL_INDEX_OOB", message: BbcWriter.opcodeName(op) + " field name index out of POOL bounds: " + fPoolIdx, offset: baseOffset + fPos};
+						}
+						fi = fi + 1;
+					}
 				}
 				pc = pc + fCount * 4;
 			}
@@ -593,6 +702,89 @@ class BbcReader {
 			});
 			i = i + 1;
 		}
+		// Decode canonical META trailer: compilerSemanticsHash (16B), typeVmConfigDigest (16B),
+		// typeFns table, exportedDataDigests table
+		if (mCur + BbcWriter.DIGEST_BYTES * 2 > metaBytes.length) {
+			return mkErr("META_TRUNCATED", "META missing compilerSemanticsHash or typeVmConfigDigest", metaEntry.offset + mCur);
+		}
+		var compilerSemanticsHash = BbcWriter.bytesToHex(metaBytes.sub(mCur, BbcWriter.DIGEST_BYTES), BbcWriter.DIGEST_BYTES);
+		mCur = mCur + BbcWriter.DIGEST_BYTES;
+		var typeVmConfigDigest = BbcWriter.bytesToHex(metaBytes.sub(mCur, BbcWriter.DIGEST_BYTES), BbcWriter.DIGEST_BYTES);
+		mCur = mCur + BbcWriter.DIGEST_BYTES;
+
+		if (mCur + 4 > metaBytes.length) {
+			return mkErr("META_TYPEFN_TRUNCATED", "META missing typeFnCount", metaEntry.offset + mCur);
+		}
+		var typeFnCount = readU32LE(metaBytes, mCur);
+		if (typeFnCount < 0 || isU32HighBitSet(metaBytes, mCur)) {
+			return mkErr("META_TYPEFN_BAD_COUNT", "META typeFnCount out of range", metaEntry.offset + mCur);
+		}
+		mCur = mCur + 4;
+		var maxTypeFns = (metaBytes.length - mCur) < 23 ? 0 : Std.int((metaBytes.length - mCur) / 23);
+		if (typeFnCount > maxTypeFns) {
+			return mkErr("META_TYPEFN_TRUNCATED", "META typeFnCount exceeds remaining META bytes", metaEntry.offset + mCur);
+		}
+		var typeFns:Array<BbcMetaTypeFnInfo> = [];
+		i = 0;
+		while (i < typeFnCount) {
+			if (mCur + 23 > metaBytes.length) {
+				return mkErr("META_TYPEFN_TRUNCATED", "META typeFn entry truncated", metaEntry.offset + mCur);
+			}
+			var tfNameIdx = readU32LE(metaBytes, mCur);
+			if (tfNameIdx < 0 || isU32HighBitSet(metaBytes, mCur) || tfNameIdx >= poolStrings.length) {
+				return mkErr("META_TYPEFN_INDEX_OOB", "META typeFn namePoolIdx out of bounds", metaEntry.offset + mCur);
+			}
+			var tfDigest = BbcWriter.bytesToHex(metaBytes.sub(mCur + 4, BbcWriter.DIGEST_BYTES), BbcWriter.DIGEST_BYTES);
+			var tfExportedByte = metaBytes.get(mCur + 20);
+			if (tfExportedByte > 1) {
+				return mkErr("META_TYPEFN_BAD_FLAG", "META typeFn isExported must be 0 or 1, got " + tfExportedByte, metaEntry.offset + mCur + 20);
+			}
+			var tfParamCount = readU16LE(metaBytes, mCur + 21);
+			mCur = mCur + 23;
+			// Untrusted plugin rule: strip META.typeFns; runtime never executes type functions.
+			if ((flags & BbcWriter.FLAG_UNTRUSTED_PLUGIN) == 0) {
+				typeFns.push({
+					namePoolIdx: tfNameIdx,
+					name: poolStrings[tfNameIdx],
+					irDigest: tfDigest,
+					isExported: tfExportedByte != 0,
+					paramCount: tfParamCount
+				});
+			}
+			i = i + 1;
+		}
+
+		if (mCur + 4 > metaBytes.length) {
+			return mkErr("META_DATA_DIGEST_TRUNCATED", "META missing exportedDataCount", metaEntry.offset + mCur);
+		}
+		var exportedDataCount = readU32LE(metaBytes, mCur);
+		if (exportedDataCount < 0 || isU32HighBitSet(metaBytes, mCur)) {
+			return mkErr("META_DATA_DIGEST_BAD_COUNT", "META exportedDataCount out of range", metaEntry.offset + mCur);
+		}
+		mCur = mCur + 4;
+		var maxDataDigests = (metaBytes.length - mCur) < 20 ? 0 : Std.int((metaBytes.length - mCur) / 20);
+		if (exportedDataCount > maxDataDigests) {
+			return mkErr("META_DATA_DIGEST_TRUNCATED", "META exportedDataCount exceeds remaining META bytes", metaEntry.offset + mCur);
+		}
+		var exportedDataDigests:Array<BbcMetaDataDigestInfo> = [];
+		i = 0;
+		while (i < exportedDataCount) {
+			if (mCur + 20 > metaBytes.length) {
+				return mkErr("META_DATA_DIGEST_TRUNCATED", "META data digest entry truncated", metaEntry.offset + mCur);
+			}
+			var ddNameIdx = readU32LE(metaBytes, mCur);
+			if (ddNameIdx < 0 || isU32HighBitSet(metaBytes, mCur) || ddNameIdx >= poolStrings.length) {
+				return mkErr("META_DATA_DIGEST_INDEX_OOB", "META data digest namePoolIdx out of bounds", metaEntry.offset + mCur);
+			}
+			var ddDigest = BbcWriter.bytesToHex(metaBytes.sub(mCur + 4, BbcWriter.DIGEST_BYTES), BbcWriter.DIGEST_BYTES);
+			mCur = mCur + 20;
+			exportedDataDigests.push({
+				namePoolIdx: ddNameIdx,
+				name: poolStrings[ddNameIdx],
+				digest: ddDigest
+			});
+			i = i + 1;
+		}
 		if (mCur != metaBytes.length) {
 			return mkErr("META_TRAILING", "unexpected trailing bytes in META", metaEntry.offset + mCur);
 		}
@@ -671,7 +863,7 @@ class BbcReader {
 				return mkErr("BODY_OOB", "BODY fn code exceeds section bounds", bodyEntry.offset + bCur);
 			}
 			var codeBytes = bodyBytes.sub(bCur, codeLen);
-			var opErr = validateCodeStream(codeBytes, bodyEntry.offset + bCur);
+			var opErr = validateCodeStreamWithPools(codeBytes, bodyEntry.offset + bCur, poolStrings, bodyConsts);
 			if (opErr != null) {
 				return Err(opErr);
 			}
@@ -780,6 +972,11 @@ class BbcReader {
 			moduleNameIdx: moduleNameIdx,
 			moduleName: poolStrings[moduleNameIdx],
 			metaDecls: decls,
+			compilerSemanticsHash: compilerSemanticsHash,
+			typeVmConfigDigest: typeVmConfigDigest,
+			typeFns: typeFns,
+			executeTypeFns: false,
+			exportedDataDigests: exportedDataDigests,
 			poolStrings: poolStrings,
 			poolSigs: poolSigs,
 			bodyConsts: bodyConsts,

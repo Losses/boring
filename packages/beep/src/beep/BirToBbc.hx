@@ -38,12 +38,25 @@ typedef BirToBbcError = {
 	col:Int
 }
 
+typedef BirToBbcTypeFnSpec = {
+	name:String,
+	paramCount:Int,
+	irCanonical:String,
+	isExported:Bool
+}
+
 typedef BirToBbcOptions = {
 	?includeSmap:Bool,
 	?untrustedPlugin:Bool,
 	?skipVerify:Bool,
 	?moduleName:Null<String>,
-	?headerFlagsOverride:Null<Int>
+	?headerFlagsOverride:Null<Int>,
+	?compilerSemanticsVersion:Null<String>,
+	?typeVmMaxRecursionDepth:Null<Int>,
+	?typeVmMaxFuel:Null<Int>,
+	?typeVmMaxCacheEntries:Null<Int>,
+	?typeVmMaxKeyLength:Null<Int>,
+	?typeFns:Null<Array<BirToBbcTypeFnSpec>>
 }
 
 private typedef BbMetaDecl = {
@@ -135,13 +148,50 @@ class BirToBbc {
 			}
 		}
 
-		var emitter = new BirToBbc(includeSmap, untrusted);
+		var compilerSemVer = (options != null && options.compilerSemanticsVersion != null)
+			? options.compilerSemanticsVersion
+			: BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION;
+		var tvmDepth = (options != null && options.typeVmMaxRecursionDepth != null)
+			? options.typeVmMaxRecursionDepth
+			: BbcWriter.DEFAULT_TVM_MAX_DEPTH;
+		var tvmFuel = (options != null && options.typeVmMaxFuel != null)
+			? options.typeVmMaxFuel
+			: BbcWriter.DEFAULT_TVM_MAX_FUEL;
+		var tvmCache = (options != null && options.typeVmMaxCacheEntries != null)
+			? options.typeVmMaxCacheEntries
+			: BbcWriter.DEFAULT_TVM_MAX_CACHE;
+		var tvmKeyLen = (options != null && options.typeVmMaxKeyLength != null)
+			? options.typeVmMaxKeyLength
+			: BbcWriter.DEFAULT_TVM_MAX_KEY_LEN;
+		var typeFnSpecs:Array<BirToBbcTypeFnSpec> = (options != null && options.typeFns != null)
+			? options.typeFns
+			: [];
+
+		var emitter = new BirToBbc(includeSmap, untrusted, compilerSemVer, tvmDepth, tvmFuel, tvmCache, tvmKeyLen, typeFnSpecs);
 		var targetModName = (options != null && options.moduleName != null) ? options.moduleName : null;
 		return emitter.emitProgram(prog, targetModName);
 	}
 
+	public static function verifyLinkSignature(expectedSigHash:String, actualSigHash:String):Result<Bool, BirToBbcError> {
+		if (expectedSigHash != actualSigHash) {
+			return Err({
+				code: "SIGNATURE_HASH_MISMATCH",
+				message: "upstream signatureHash mismatch: expected " + expectedSigHash + ", got " + actualSigHash,
+				line: 1,
+				col: 1
+			});
+		}
+		return Ok(true);
+	}
+
 	var includeSmap:Bool;
 	var untrustedPlugin:Bool;
+	var compilerSemanticsVersion:String;
+	var typeVmMaxRecursionDepth:Int;
+	var typeVmMaxFuel:Int;
+	var typeVmMaxCacheEntries:Int;
+	var typeVmMaxKeyLength:Int;
+	var typeFnSpecs:Array<BirToBbcTypeFnSpec>;
 	var poolStrings:Array<String>;
 	var poolMap:HashMap<String, Int>;
 	var sigDescs:Array<BbcSigDesc>;
@@ -162,9 +212,24 @@ class BirToBbc {
 	var loopStack:Array<BbLoopCtx>;
 	var emitErr:Null<BirToBbcError>;
 
-	function new(includeSmap:Bool, untrustedPlugin:Bool) {
+	function new(
+		includeSmap:Bool,
+		untrustedPlugin:Bool,
+		compilerSemanticsVersion:String,
+		typeVmMaxRecursionDepth:Int,
+		typeVmMaxFuel:Int,
+		typeVmMaxCacheEntries:Int,
+		typeVmMaxKeyLength:Int,
+		typeFnSpecs:Array<BirToBbcTypeFnSpec>
+	) {
 		this.includeSmap = includeSmap;
 		this.untrustedPlugin = untrustedPlugin;
+		this.compilerSemanticsVersion = compilerSemanticsVersion;
+		this.typeVmMaxRecursionDepth = typeVmMaxRecursionDepth;
+		this.typeVmMaxFuel = typeVmMaxFuel;
+		this.typeVmMaxCacheEntries = typeVmMaxCacheEntries;
+		this.typeVmMaxKeyLength = typeVmMaxKeyLength;
+		this.typeFnSpecs = typeFnSpecs;
 		this.poolStrings = [];
 		this.poolMap = new HashMap<String, Int>();
 		this.sigDescs = [];
@@ -1398,6 +1463,37 @@ class BirToBbc {
 			metaBuf.addByte(md.isPub & 0xFF);
 			i = i + 1;
 		}
+		var typeFnEntries:Array<BbcMetaTypeFnEntry> = [];
+		i = 0;
+		while (i < typeFnSpecs.length) {
+			var tf = typeFnSpecs[i];
+			typeFnEntries.push({
+				namePoolIdx: internPool(tf.name),
+				irDigest: BbcWriter.sha256Prefix16Bytes([Bytes.ofString(tf.name + ":" + tf.paramCount + ":" + tf.irCanonical)]),
+				isExported: tf.isExported ? 1 : 0,
+				paramCount: tf.paramCount
+			});
+			i = i + 1;
+		}
+		var dataDigestEntries:Array<BbcMetaDataDigestEntry> = [];
+		i = 0;
+		while (i < dataTables.length) {
+			var dt = dataTables[i];
+			if (dt.isExported) {
+				dataDigestEntries.push({
+					namePoolIdx: internPool(dt.name),
+					digest: BbcWriter.sha256Prefix16Bytes([IrDataTableUtil.payloadBytes(dt)])
+				});
+			}
+			i = i + 1;
+		}
+		BbcWriter.writeMetaTrailer(
+			metaBuf,
+			BbcWriter.computeCompilerSemanticsDigest(compilerSemanticsVersion),
+			BbcWriter.computeTypeVmConfigDigest(typeVmMaxRecursionDepth, typeVmMaxFuel, typeVmMaxCacheEntries, typeVmMaxKeyLength),
+			typeFnEntries,
+			dataDigestEntries
+		);
 		var metaBytes = metaBuf.getBytes();
 
 		// Encode POOL (0x0002)
