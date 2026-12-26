@@ -1220,7 +1220,7 @@ class KotlinAstPasses {
 						});
 					}
 					var nextDef = defaultArm == null ? null : narrowNullSafetyStmts(defaultArm, narrowed, localNullInits, localForced);
-					var assignedInSwitch = collectSwitchDefAssignedNonNull(arms, defaultArm, localNullInits);
+					var assignedInSwitch = collectSwitchDefAssignedNonNull(subject, arms, defaultArm, localNullInits);
 					out.push(SSwitch(nextSubj, nextArms, nextDef, span));
 					for (aname in assignedInSwitch) {
 						var aIdx = localNullInits.indexOf(aname);
@@ -1285,8 +1285,8 @@ class KotlinAstPasses {
 					for (n in collectBlockDefAssignedNonNull(inner, candidates)) {
 						if (assigned.indexOf(n) < 0) assigned.push(n);
 					}
-				case SSwitch(_, arms, defArm, _):
-					for (n in collectSwitchDefAssignedNonNull(arms, defArm, candidates)) {
+				case SSwitch(subj, arms, defArm, _):
+					for (n in collectSwitchDefAssignedNonNull(subj, arms, defArm, candidates)) {
 						if (assigned.indexOf(n) < 0) assigned.push(n);
 					}
 				case _:
@@ -1296,15 +1296,20 @@ class KotlinAstPasses {
 	}
 
 	private static function collectSwitchDefAssignedNonNull(
+		subject:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		arms:Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
 		defaultArm:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>,
 		candidates:Array<String>
 	):Array<String> {
-		if (candidates.length == 0 || defaultArm == null) return [];
+		var hasExhaustiveThrow = switch (subject.kind) {
+			case EField(_, "ordinal"): arms.length > 0;
+			case _: false;
+		};
+		if (candidates.length == 0 || (defaultArm == null && !hasExhaustiveThrow)) return [];
 		var common:Null<Array<String>> = null;
 		var bodies = new Array<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>();
 		for (arm in arms) bodies.push(arm.body);
-		bodies.push(defaultArm);
+		if (defaultArm != null) bodies.push(defaultArm);
 		for (body in bodies) {
 			if (stmtsDefinitelyExit(body)) continue;
 			var armAssigned = collectArmDefAssignedNonNull(body, candidates);
@@ -1330,8 +1335,8 @@ class KotlinAstPasses {
 		var assigned = new Array<String>();
 		for (s in stmts) {
 			switch (s) {
-				case SSwitch(_, arms, defArm, _):
-					for (n in collectSwitchDefAssignedNonNull(arms, defArm, candidates)) {
+				case SSwitch(subj, arms, defArm, _):
+					for (n in collectSwitchDefAssignedNonNull(subj, arms, defArm, candidates)) {
 						if (assigned.indexOf(n) < 0) assigned.push(n);
 					}
 				case SBlock(inner, _):
