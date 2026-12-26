@@ -12,6 +12,14 @@ typedef BbcError = {
 	offset:Int
 }
 
+typedef BbcLoadOptions = {
+	untrusted:Bool,
+	maxSections:Int,
+	maxTlvNodes:Int,
+	maxTlvDepth:Int,
+	maxCodeBytes:Int
+}
+
 typedef BbcSectionEntry = {
 	sectionId:Int,
 	sectionFlags:Int,
@@ -114,6 +122,121 @@ typedef BbcModule = {
  * Uses Boring's official haxe.io.Bytes, std.HashMap, and std.Result.
  */
 class BbcReader {
+	public static inline var DEFAULT_MAX_SECTIONS:Int = 64;
+	public static inline var DEFAULT_MAX_TLV_NODES:Int = 65536;
+	public static inline var DEFAULT_MAX_TLV_DEPTH:Int = 128;
+	public static inline var DEFAULT_MAX_CODE_BYTES:Int = 16777216;
+
+	public static function defaultLoadOptions():BbcLoadOptions {
+		return {
+			untrusted: false,
+			maxSections: DEFAULT_MAX_SECTIONS,
+			maxTlvNodes: DEFAULT_MAX_TLV_NODES,
+			maxTlvDepth: DEFAULT_MAX_TLV_DEPTH,
+			maxCodeBytes: DEFAULT_MAX_CODE_BYTES
+		};
+	}
+
+	/**
+	 * Strict RFC 3629 UTF-8 validator (fatal: true, zero U+FFFD replacement).
+	 * Returns -1 when valid, or the exact offending byte offset relative to `start`.
+	 */
+	public static function validateUtf8(bytes:Bytes, start:Int, len:Int):Int {
+		if (len < 0 || start < 0 || start > bytes.length || len > bytes.length - start) {
+			return 0;
+		}
+		var end = start + len;
+		var i = start;
+		while (i < end) {
+			var b0 = bytes.get(i);
+			if (b0 <= 0x7F) {
+				i = i + 1;
+			} else if (b0 <= 0xBF) {
+				// Isolated continuation byte (0x80..0xBF)
+				return i - start;
+			} else if (b0 <= 0xC1) {
+				// Overlong 2-byte lead (0xC0, 0xC1)
+				return i - start;
+			} else if (b0 <= 0xDF) {
+				// 2-byte sequence: U+0080..U+07FF
+				if (i + 1 >= end) {
+					return i - start;
+				}
+				var b1 = bytes.get(i + 1);
+				if ((b1 & 0xC0) != 0x80) {
+					return (i + 1) - start;
+				}
+				i = i + 2;
+			} else if (b0 <= 0xEF) {
+				// 3-byte sequence: U+0800..U+FFFF excluding surrogates U+D800..U+DFFF
+				if (i + 2 >= end) {
+					return i - start;
+				}
+				var b1 = bytes.get(i + 1);
+				var b2 = bytes.get(i + 2);
+				if (b0 == 0xE0) {
+					if (b1 < 0xA0 || b1 > 0xBF) {
+						return i - start;
+					}
+				} else if (b0 == 0xED) {
+					if (b1 < 0x80 || b1 > 0x9F) {
+						return i - start;
+					}
+				} else {
+					if ((b1 & 0xC0) != 0x80) {
+						return (i + 1) - start;
+					}
+				}
+				if ((b2 & 0xC0) != 0x80) {
+					return (i + 2) - start;
+				}
+				i = i + 3;
+			} else if (b0 <= 0xF4) {
+				// 4-byte sequence: U+10000..U+10FFFF
+				if (i + 3 >= end) {
+					return i - start;
+				}
+				var b1 = bytes.get(i + 1);
+				var b2 = bytes.get(i + 2);
+				var b3 = bytes.get(i + 3);
+				if (b0 == 0xF0) {
+					if (b1 < 0x90 || b1 > 0xBF) {
+						return i - start;
+					}
+				} else if (b0 == 0xF4) {
+					if (b1 < 0x80 || b1 > 0x8F) {
+						return i - start;
+					}
+				} else {
+					if ((b1 & 0xC0) != 0x80) {
+						return (i + 1) - start;
+					}
+				}
+				if ((b2 & 0xC0) != 0x80) {
+					return (i + 2) - start;
+				}
+				if ((b3 & 0xC0) != 0x80) {
+					return (i + 3) - start;
+				}
+				i = i + 4;
+			} else {
+				// Invalid leading byte (0xF5..0xFF)
+				return i - start;
+			}
+		}
+		return -1;
+	}
+
+	public static function isForbiddenIdentifier(s:String):Bool {
+		return s == "__proto__"
+			|| s == "constructor"
+			|| s == "prototype"
+			|| s == "__defineGetter__"
+			|| s == "__defineSetter__"
+			|| s == "__lookupGetter__"
+			|| s == "__lookupSetter__";
+	}
+
 	static function mkErr(code:String, message:String, offset:Int):Result<BbcDecodedModule, BbcError> {
 		return Err({
 			code: code,
@@ -216,8 +339,38 @@ class BbcReader {
 		poolStrings:Null<Array<String>>,
 		bodyConsts:Null<Array<BbcDecodedConst>>
 	):Null<BbcError> {
+		return validateCodeStreamWithBounds(code, baseOffset, poolStrings, bodyConsts, -1);
+	}
+
+	public static function validateCodeStreamWithBounds(
+		code:Bytes,
+		baseOffset:Int,
+		poolStrings:Null<Array<String>>,
+		bodyConsts:Null<Array<BbcDecodedConst>>,
+		localCount:Int
+	):Null<BbcError> {
+		return validateCodeStreamWithLimits(code, baseOffset, poolStrings, bodyConsts, localCount, DEFAULT_MAX_TLV_DEPTH, 0);
+	}
+
+	public static function validateCodeStreamWithLimits(
+		code:Bytes,
+		baseOffset:Int,
+		poolStrings:Null<Array<String>>,
+		bodyConsts:Null<Array<BbcDecodedConst>>,
+		localCount:Int,
+		maxDepth:Int,
+		baseDepth:Int
+	):Null<BbcError> {
 		var pc = 0;
 		var len = code.length;
+		var faultDepth = 0;
+		if (maxDepth >= 0 && baseDepth > maxDepth) {
+			return {
+				code: "MAX_TLV_DEPTH_EXCEEDED",
+				message: "code nesting depth " + baseDepth + " exceeds maxTlvDepth " + maxDepth,
+				offset: baseOffset
+			};
+		}
 		while (pc < len) {
 			var opPc = pc;
 			var op = code.get(pc);
@@ -291,6 +444,19 @@ class BbcReader {
 				if (fKind > BbcWriter.FAULT_EXIT) {
 					return {code: "INVALID_FAULT_BOUNDARY", message: "fault_boundary flag must be 0..1, got " + fKind, offset: baseOffset + pc};
 				}
+				if (fKind == BbcWriter.FAULT_ENTER) {
+					faultDepth = faultDepth + 1;
+					var curDepth = baseDepth + faultDepth;
+					if (maxDepth >= 0 && curDepth > maxDepth) {
+						return {
+							code: "MAX_TLV_DEPTH_EXCEEDED",
+							message: "fault_boundary nesting depth " + curDepth + " exceeds maxTlvDepth " + maxDepth,
+							offset: baseOffset + opPc
+						};
+					}
+				} else if (faultDepth > 0) {
+					faultDepth = faultDepth - 1;
+				}
 				pc = pc + 1;
 			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
 				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
@@ -307,16 +473,24 @@ class BbcReader {
 					}
 				}
 				pc = pc + 4;
+			} else if (op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
+				|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_MOVE_LOCAL) {
+				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
+				if (localCount >= 0) {
+					var slot = readU32LE(code, pc);
+					if (isU32HighBitSet(code, pc) || slot < 0 || slot >= localCount) {
+						return {code: "LOCAL_SLOT_OOB", message: BbcWriter.opcodeName(op) + " local slot out of bounds: " + slot + " (localCount=" + localCount + ")", offset: baseOffset + pc};
+					}
+				}
+				pc = pc + 4;
 			} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
-				|| op == BbcWriter.OP_LOCAL_GET || op == BbcWriter.OP_LOCAL_LET || op == BbcWriter.OP_LOCAL_SET
 				|| op == BbcWriter.OP_BLOCK || op == BbcWriter.OP_WHILE_LOOP || op == BbcWriter.OP_SWITCH_SCALAR
 				|| op == BbcWriter.OP_OPTION_NONE || op == BbcWriter.OP_OPTION_SOME
 				|| op == BbcWriter.OP_RESULT_OK || op == BbcWriter.OP_RESULT_ERR
 				|| op == BbcWriter.OP_MATCH_VARIANT || op == BbcWriter.OP_BREAK || op == BbcWriter.OP_CONTINUE
-				|| op == BbcWriter.OP_DROP_LOCAL || op == BbcWriter.OP_ENUM_NEW
+				|| op == BbcWriter.OP_ENUM_NEW
 				|| op == BbcWriter.OP_TUPLE_GET || op == BbcWriter.OP_MAP_NEW
-				|| op == BbcWriter.OP_DYN_BOX || op == BbcWriter.OP_SLICE_VIEW
-				|| op == BbcWriter.OP_MOVE_LOCAL) {
+				|| op == BbcWriter.OP_DYN_BOX || op == BbcWriter.OP_SLICE_VIEW) {
 				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " operand truncated", offset: baseOffset + opPc};
 				pc = pc + 4;
 			} else if (op == BbcWriter.OP_ARRAY_NEW) {
@@ -397,7 +571,11 @@ class BbcReader {
 	}
 
 	public static function read(bytes:Bytes):Result<BbcModule, BbcError> {
-		var res = decode(bytes);
+		return readWithOptions(bytes, defaultLoadOptions());
+	}
+
+	public static function readWithOptions(bytes:Bytes, opts:BbcLoadOptions):Result<BbcModule, BbcError> {
+		var res = decodeWithOptions(bytes, opts);
 		var dm:Null<BbcDecodedModule> = null;
 		var err:Null<BbcError> = null;
 		switch (res) {
@@ -453,12 +631,33 @@ class BbcReader {
 	}
 
 	public static function decode(bytes:Bytes):Result<BbcDecodedModule, BbcError> {
+		return decodeWithOptions(bytes, defaultLoadOptions());
+	}
+
+	public static function decodeWithOptions(bytes:Bytes, opts:BbcLoadOptions):Result<BbcDecodedModule, BbcError> {
 		if (bytes == null || bytes.length < BbcWriter.HEADER_SIZE) {
 			return mkErr("TRUNCATED_HEADER", "file shorter than 12-byte BBBC header", 0);
 		}
 		if ((bytes.length & 3) != 0) {
 			return mkErr("FILE_UNALIGNED", "file length must be a multiple of 4 bytes", bytes.length);
 		}
+		var maxSections = opts.maxSections;
+		var maxTlvNodes = opts.maxTlvNodes;
+		var maxTlvDepth = opts.maxTlvDepth;
+		var maxCodeBytes = opts.maxCodeBytes;
+		if (maxSections < 1) {
+			return mkErr("INVALID_LOAD_OPTIONS", "maxSections must be >= 1", 0);
+		}
+		if (maxTlvNodes < 1) {
+			return mkErr("INVALID_LOAD_OPTIONS", "maxTlvNodes must be >= 1", 0);
+		}
+		if (maxTlvDepth < 1) {
+			return mkErr("INVALID_LOAD_OPTIONS", "maxTlvDepth must be >= 1", 0);
+		}
+		if (maxCodeBytes < 1) {
+			return mkErr("INVALID_LOAD_OPTIONS", "maxCodeBytes must be >= 1", 0);
+		}
+		var tlvNodeCount = 0;
 
 		// 1. Header validation
 		if (bytes.get(0) != BbcWriter.MAGIC_0
@@ -477,10 +676,14 @@ class BbcReader {
 		if ((flags & ~0x0003) != 0) {
 			return mkErr("BAD_HEADER_FLAGS", "reserved header flag bits 2..15 must be 0", 6);
 		}
+		var isUntrusted = ((flags & BbcWriter.FLAG_UNTRUSTED_PLUGIN) != 0) || opts.untrusted;
 
 		var sectionCount = readU16LE(bytes, 8);
 		if (sectionCount < 3) {
 			return mkErr("TOO_FEW_SECTIONS", "sectionCount must be >= 3, got " + sectionCount, 8);
+		}
+		if (sectionCount > maxSections) {
+			return mkErr("TOO_MANY_SECTIONS", "sectionCount " + sectionCount + " exceeds maxSections " + maxSections, 8);
 		}
 
 		var headerReserved = readU16LE(bytes, 10);
@@ -604,10 +807,14 @@ class BbcReader {
 			return mkErr("POOL_TRUNCATED", "POOL missing stringCount", poolEntry.offset);
 		}
 		var strCount = readU32LE(poolBytes, pCur);
-		pCur = pCur + 4;
-		if (strCount < 0) {
+		if (strCount < 0 || isU32HighBitSet(poolBytes, pCur)) {
 			return mkErr("POOL_BAD_COUNT", "POOL stringCount out of range", poolEntry.offset);
 		}
+		pCur = pCur + 4;
+		if (strCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "POOL stringCount exceeds maxTlvNodes " + maxTlvNodes, poolEntry.offset);
+		}
+		tlvNodeCount = tlvNodeCount + strCount;
 		var poolStrings:Array<String> = [];
 		i = 0;
 		while (i < strCount) {
@@ -615,11 +822,19 @@ class BbcReader {
 				return mkErr("POOL_TRUNCATED", "POOL string length truncated", poolEntry.offset + pCur);
 			}
 			var sLen = readU32LE(poolBytes, pCur);
-			pCur = pCur + 4;
-			if (sLen < 0 || sLen > poolBytes.length - pCur) {
+			if (sLen < 0 || isU32HighBitSet(poolBytes, pCur) || sLen > poolBytes.length - (pCur + 4)) {
 				return mkErr("POOL_OOB", "POOL string exceeds section bounds", poolEntry.offset + pCur);
 			}
-			poolStrings.push(poolBytes.getString(pCur, sLen));
+			pCur = pCur + 4;
+			var badPoolUtf8 = validateUtf8(poolBytes, pCur, sLen);
+			if (badPoolUtf8 >= 0) {
+				return mkErr("INVALID_UTF8", "invalid UTF-8 byte sequence in POOL string", poolEntry.offset + pCur + badPoolUtf8);
+			}
+			var ps = poolBytes.getString(pCur, sLen);
+			if (isForbiddenIdentifier(ps)) {
+				return mkErr("FORBIDDEN_IDENTIFIER", "forbidden prototype-pollution identifier in POOL: " + ps, poolEntry.offset + pCur);
+			}
+			poolStrings.push(ps);
 			pCur = pCur + sLen;
 			i = i + 1;
 		}
@@ -627,10 +842,14 @@ class BbcReader {
 			return mkErr("POOL_TRUNCATED", "POOL missing sigCount", poolEntry.offset + pCur);
 		}
 		var sigCount = readU32LE(poolBytes, pCur);
-		pCur = pCur + 4;
-		if (sigCount < 0) {
+		if (sigCount < 0 || isU32HighBitSet(poolBytes, pCur)) {
 			return mkErr("POOL_BAD_COUNT", "POOL sigCount out of range", poolEntry.offset + pCur);
 		}
+		pCur = pCur + 4;
+		if (sigCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "POOL sigCount exceeds maxTlvNodes " + maxTlvNodes, poolEntry.offset + pCur);
+		}
+		tlvNodeCount = tlvNodeCount + sigCount;
 		var poolSigs:Array<BbcSigInfo> = [];
 		i = 0;
 		while (i < sigCount) {
@@ -640,11 +859,13 @@ class BbcReader {
 			var sKind = poolBytes.get(pCur);
 			var sNameIdx = readU32LE(poolBytes, pCur + 1);
 			var sDetailIdx = readU32LE(poolBytes, pCur + 5);
+			var nameHigh = isU32HighBitSet(poolBytes, pCur + 1);
+			var detailHigh = isU32HighBitSet(poolBytes, pCur + 5);
 			pCur = pCur + 9;
-			if (sNameIdx < 0 || sNameIdx >= poolStrings.length) {
+			if (sNameIdx < 0 || nameHigh || sNameIdx >= poolStrings.length) {
 				return mkErr("POOL_INDEX_OOB", "POOL sig nameIdx out of bounds", poolEntry.offset + pCur);
 			}
-			if (sDetailIdx < 0 || sDetailIdx >= poolStrings.length) {
+			if (sDetailIdx < 0 || detailHigh || sDetailIdx >= poolStrings.length) {
 				return mkErr("POOL_INDEX_OOB", "POOL sig detailIdx out of bounds", poolEntry.offset + pCur);
 			}
 			poolSigs.push({
@@ -665,13 +886,19 @@ class BbcReader {
 		}
 		var moduleNameIdx = readU32LE(metaBytes, mCur);
 		var declCount = readU32LE(metaBytes, mCur + 4);
+		var modNameHigh = isU32HighBitSet(metaBytes, mCur);
+		var declCountHigh = isU32HighBitSet(metaBytes, mCur + 4);
 		mCur = mCur + 8;
-		if (moduleNameIdx < 0 || moduleNameIdx >= poolStrings.length) {
+		if (moduleNameIdx < 0 || modNameHigh || moduleNameIdx >= poolStrings.length) {
 			return mkErr("META_INDEX_OOB", "META moduleNameIdx out of bounds", metaEntry.offset);
 		}
-		if (declCount < 0) {
+		if (declCount < 0 || declCountHigh) {
 			return mkErr("META_BAD_COUNT", "META declCount out of range", metaEntry.offset + 4);
 		}
+		if (declCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "META declCount exceeds maxTlvNodes " + maxTlvNodes, metaEntry.offset + 4);
+		}
+		tlvNodeCount = tlvNodeCount + declCount;
 		var decls:Array<BbcMetaDeclInfo> = [];
 		i = 0;
 		while (i < declCount) {
@@ -681,16 +908,17 @@ class BbcReader {
 			var declOrder = readU32LE(metaBytes, mCur);
 			var declKind = metaBytes.get(mCur + 4);
 			var namePoolIdx = readU32LE(metaBytes, mCur + 5);
+			var nameIdxHigh = isU32HighBitSet(metaBytes, mCur + 5);
 			var capFlags = readU16LE(metaBytes, mCur + 9);
 			var isPubByte = metaBytes.get(mCur + 11);
 			if (declOrder < 0 || isU32HighBitSet(metaBytes, mCur)) {
 				return mkErr("META_BAD_DECL_ORDER", "META declOrder out of range (bit 31 set)", metaEntry.offset + mCur);
 			}
 			mCur = mCur + 12;
-			if (namePoolIdx < 0 || namePoolIdx >= poolStrings.length) {
+			if (namePoolIdx < 0 || nameIdxHigh || namePoolIdx >= poolStrings.length) {
 				return mkErr("META_INDEX_OOB", "META namePoolIdx out of bounds", metaEntry.offset + mCur);
 			}
-			if ((flags & BbcWriter.FLAG_UNTRUSTED_PLUGIN) != 0 && (capFlags & BbcWriter.CAP_PURE_HOST) != 0) {
+			if (isUntrusted && (capFlags & BbcWriter.CAP_PURE_HOST) != 0) {
 				return mkErr("UNTRUSTED_PURE_HOST", "untrusted plugin declaration carries CAP_PURE_HOST", metaEntry.offset + mCur);
 			}
 			decls.push({
@@ -720,6 +948,10 @@ class BbcReader {
 			return mkErr("META_TYPEFN_BAD_COUNT", "META typeFnCount out of range", metaEntry.offset + mCur);
 		}
 		mCur = mCur + 4;
+		if (typeFnCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "META typeFnCount exceeds maxTlvNodes " + maxTlvNodes, metaEntry.offset + mCur - 4);
+		}
+		tlvNodeCount = tlvNodeCount + typeFnCount;
 		var maxTypeFns = (metaBytes.length - mCur) < 23 ? 0 : Std.int((metaBytes.length - mCur) / 23);
 		if (typeFnCount > maxTypeFns) {
 			return mkErr("META_TYPEFN_TRUNCATED", "META typeFnCount exceeds remaining META bytes", metaEntry.offset + mCur);
@@ -742,7 +974,7 @@ class BbcReader {
 			var tfParamCount = readU16LE(metaBytes, mCur + 21);
 			mCur = mCur + 23;
 			// Untrusted plugin rule: strip META.typeFns; runtime never executes type functions.
-			if ((flags & BbcWriter.FLAG_UNTRUSTED_PLUGIN) == 0) {
+			if (!isUntrusted) {
 				typeFns.push({
 					namePoolIdx: tfNameIdx,
 					name: poolStrings[tfNameIdx],
@@ -762,6 +994,10 @@ class BbcReader {
 			return mkErr("META_DATA_DIGEST_BAD_COUNT", "META exportedDataCount out of range", metaEntry.offset + mCur);
 		}
 		mCur = mCur + 4;
+		if (exportedDataCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "META exportedDataCount exceeds maxTlvNodes " + maxTlvNodes, metaEntry.offset + mCur - 4);
+		}
+		tlvNodeCount = tlvNodeCount + exportedDataCount;
 		var maxDataDigests = (metaBytes.length - mCur) < 20 ? 0 : Std.int((metaBytes.length - mCur) / 20);
 		if (exportedDataCount > maxDataDigests) {
 			return mkErr("META_DATA_DIGEST_TRUNCATED", "META exportedDataCount exceeds remaining META bytes", metaEntry.offset + mCur);
@@ -808,10 +1044,14 @@ class BbcReader {
 			return mkErr("BODY_TRUNCATED", "BODY missing constCount", bodyEntry.offset);
 		}
 		var bodyConstCount = readU32LE(bodyBytes, bCur);
-		bCur = bCur + 4;
-		if (bodyConstCount < 0) {
+		if (bodyConstCount < 0 || isU32HighBitSet(bodyBytes, bCur)) {
 			return mkErr("BODY_BAD_COUNT", "BODY constCount out of range", bodyEntry.offset);
 		}
+		bCur = bCur + 4;
+		if (bodyConstCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "BODY constCount exceeds maxTlvNodes " + maxTlvNodes, bodyEntry.offset);
+		}
+		tlvNodeCount = tlvNodeCount + bodyConstCount;
 		var bodyConsts:Array<BbcDecodedConst> = [];
 		i = 0;
 		while (i < bodyConstCount) {
@@ -820,9 +1060,15 @@ class BbcReader {
 			}
 			var cKind = bodyBytes.get(bCur);
 			var cLen = readU32LE(bodyBytes, bCur + 1);
-			bCur = bCur + 5;
-			if (cLen < 0 || cLen > bodyBytes.length - bCur) {
+			if (cLen < 0 || isU32HighBitSet(bodyBytes, bCur + 1) || cLen > bodyBytes.length - (bCur + 5)) {
 				return mkErr("BODY_OOB", "BODY const exceeds section bounds", bodyEntry.offset + bCur);
+			}
+			bCur = bCur + 5;
+			if (cKind == BbcWriter.CONST_STRING || cKind == BbcWriter.CONST_DECIMAL128) {
+				var badConstUtf8 = validateUtf8(bodyBytes, bCur, cLen);
+				if (badConstUtf8 >= 0) {
+					return mkErr("INVALID_UTF8", "invalid UTF-8 byte sequence in BODY.ConstPool entry", bodyEntry.offset + bCur + badConstUtf8);
+				}
 			}
 			bodyConsts.push({
 				kind: cKind,
@@ -835,10 +1081,15 @@ class BbcReader {
 			return mkErr("BODY_TRUNCATED", "BODY missing fnCount", bodyEntry.offset + bCur);
 		}
 		var fnCount = readU32LE(bodyBytes, bCur);
-		bCur = bCur + 4;
-		if (fnCount < 0) {
+		if (fnCount < 0 || isU32HighBitSet(bodyBytes, bCur)) {
 			return mkErr("BODY_BAD_COUNT", "BODY fnCount out of range", bodyEntry.offset + bCur);
 		}
+		bCur = bCur + 4;
+		if (fnCount > maxTlvNodes - tlvNodeCount) {
+			return mkErr("MAX_TLV_NODES_EXCEEDED", "BODY fnCount exceeds maxTlvNodes " + maxTlvNodes, bodyEntry.offset + bCur);
+		}
+		tlvNodeCount = tlvNodeCount + fnCount;
+		var totalCodeBytes = 0;
 		var functions:Array<BbcDecodedFn> = [];
 		i = 0;
 		while (i < fnCount) {
@@ -858,12 +1109,16 @@ class BbcReader {
 			if (inoutMask < 0 || isU32HighBitSet(bodyBytes, bCur + 8)) {
 				return mkErr("BODY_BAD_INOUT_MASK", "BODY inoutMask out of range (bit 31 set)", bodyEntry.offset + bCur + 8);
 			}
-			bCur = bCur + 16;
-			if (codeLen < 0 || codeLen > bodyBytes.length - bCur) {
-				return mkErr("BODY_OOB", "BODY fn code exceeds section bounds", bodyEntry.offset + bCur);
+			if (codeLen < 0 || isU32HighBitSet(bodyBytes, bCur + 12) || codeLen > bodyBytes.length - (bCur + 16)) {
+				return mkErr("BODY_OOB", "BODY fn code exceeds section bounds", bodyEntry.offset + bCur + 16);
 			}
+			bCur = bCur + 16;
+			if (codeLen > maxCodeBytes - totalCodeBytes) {
+				return mkErr("MAX_CODE_BYTES_EXCEEDED", "BODY total code bytes exceeds maxCodeBytes " + maxCodeBytes, bodyEntry.offset + bCur);
+			}
+			totalCodeBytes = totalCodeBytes + codeLen;
 			var codeBytes = bodyBytes.sub(bCur, codeLen);
-			var opErr = validateCodeStreamWithPools(codeBytes, bodyEntry.offset + bCur, poolStrings, bodyConsts);
+			var opErr = validateCodeStreamWithLimits(codeBytes, bodyEntry.offset + bCur, poolStrings, bodyConsts, localCount, maxTlvDepth, 2);
 			if (opErr != null) {
 				return Err(opErr);
 			}
@@ -894,9 +1149,13 @@ class BbcReader {
 				return mkErr("SMAP_TRUNCATED", "SMAP missing file path length", smapEntry.offset);
 			}
 			var fLen = readU32LE(smapBytes, sCur);
-			sCur = sCur + 4;
-			if (fLen < 0 || fLen > smapBytes.length - sCur) {
+			if (fLen < 0 || isU32HighBitSet(smapBytes, sCur) || fLen > smapBytes.length - (sCur + 4)) {
 				return mkErr("SMAP_OOB", "SMAP file path exceeds section bounds", smapEntry.offset + sCur);
+			}
+			sCur = sCur + 4;
+			var badSmapUtf8 = validateUtf8(smapBytes, sCur, fLen);
+			if (badSmapUtf8 >= 0) {
+				return mkErr("INVALID_UTF8", "invalid UTF-8 byte sequence in SMAP file path", smapEntry.offset + sCur + badSmapUtf8);
 			}
 			smapFile = smapBytes.getString(sCur, fLen);
 			sCur = sCur + fLen;
@@ -904,9 +1163,16 @@ class BbcReader {
 				return mkErr("SMAP_TRUNCATED", "SMAP missing entryCount", smapEntry.offset + sCur);
 			}
 			smapEntryCount = readU32LE(smapBytes, sCur);
+			if (smapEntryCount < 0 || isU32HighBitSet(smapBytes, sCur)) {
+				return mkErr("SMAP_BAD_SIZE", "SMAP entryCount out of range", smapEntry.offset + sCur);
+			}
 			sCur = sCur + 4;
+			if (smapEntryCount > maxTlvNodes - tlvNodeCount) {
+				return mkErr("MAX_TLV_NODES_EXCEEDED", "SMAP entryCount exceeds maxTlvNodes " + maxTlvNodes, smapEntry.offset + sCur - 4);
+			}
+			tlvNodeCount = tlvNodeCount + smapEntryCount;
 			var smapRem = smapBytes.length - sCur;
-			if (smapEntryCount < 0 || smapRem % 13 != 0 || Std.int(smapRem / 13) != smapEntryCount) {
+			if (smapRem % 13 != 0 || Std.int(smapRem / 13) != smapEntryCount) {
 				return mkErr("SMAP_BAD_SIZE", "SMAP entry array length mismatch", smapEntry.offset + sCur);
 			}
 		}
@@ -924,6 +1190,10 @@ class BbcReader {
 				return mkErr("DATA_BAD_COUNT", "DATA tableCount out of range", dataEntry.offset);
 			}
 			dCur = dCur + 4;
+			if (tblCount > maxTlvNodes - tlvNodeCount) {
+				return mkErr("MAX_TLV_NODES_EXCEEDED", "DATA tableCount exceeds maxTlvNodes " + maxTlvNodes, dataEntry.offset);
+			}
+			tlvNodeCount = tlvNodeCount + tblCount;
 			var ti = 0;
 			while (ti < tblCount) {
 				if (dCur + 4 > dataBytes.length) {
@@ -933,7 +1203,16 @@ class BbcReader {
 				if (nLen < 0 || isU32HighBitSet(dataBytes, dCur) || nLen > dataBytes.length - (dCur + 4)) {
 					return mkErr("DATA_OOB", "DATA table name exceeds section bounds", dataEntry.offset + dCur);
 				}
-				dCur = dCur + 4 + nLen;
+				dCur = dCur + 4;
+				var badDataNameUtf8 = validateUtf8(dataBytes, dCur, nLen);
+				if (badDataNameUtf8 >= 0) {
+					return mkErr("INVALID_UTF8", "invalid UTF-8 byte sequence in DATA table name", dataEntry.offset + dCur + badDataNameUtf8);
+				}
+				var dtName = dataBytes.getString(dCur, nLen);
+				if (isForbiddenIdentifier(dtName)) {
+					return mkErr("FORBIDDEN_IDENTIFIER", "forbidden prototype-pollution identifier in DATA table name: " + dtName, dataEntry.offset + dCur);
+				}
+				dCur = dCur + nLen;
 				if (dCur + 9 > dataBytes.length) {
 					return mkErr("DATA_TRUNCATED", "DATA table header truncated", dataEntry.offset + dCur);
 				}
@@ -949,6 +1228,32 @@ class BbcReader {
 				dCur = dCur + 9;
 				if (dPayloadLen < 0 || isU32HighBitSet(dataBytes, dCur - 4) || dPayloadLen > dataBytes.length - dCur) {
 					return mkErr("DATA_OOB", "DATA table payload exceeds section bounds", dataEntry.offset + dCur);
+				}
+				if (dKind == 2 || dKind == 3) {
+					if (2 > maxTlvDepth) {
+						return mkErr("MAX_TLV_DEPTH_EXCEEDED", "DATA nested string table exceeds maxTlvDepth " + maxTlvDepth, dataEntry.offset + dCur);
+					}
+					var pEnd = dCur + dPayloadLen;
+					var dp = dCur;
+					while (dp < pEnd) {
+						if (tlvNodeCount >= maxTlvNodes) {
+							return mkErr("MAX_TLV_NODES_EXCEEDED", "DATA string element count exceeds maxTlvNodes " + maxTlvNodes, dataEntry.offset + dp);
+						}
+						tlvNodeCount = tlvNodeCount + 1;
+						if (dp + 4 > pEnd) {
+							return mkErr("DATA_TRUNCATED", "DATA string entry length truncated", dataEntry.offset + dp);
+						}
+						var elemLen = readU32LE(dataBytes, dp);
+						if (elemLen < 0 || isU32HighBitSet(dataBytes, dp) || elemLen > pEnd - (dp + 4)) {
+							return mkErr("DATA_OOB", "DATA string entry exceeds payload bounds", dataEntry.offset + dp);
+						}
+						dp = dp + 4;
+						var badElemUtf8 = validateUtf8(dataBytes, dp, elemLen);
+						if (badElemUtf8 >= 0) {
+							return mkErr("INVALID_UTF8", "invalid UTF-8 byte sequence in DATA string payload", dataEntry.offset + dp + badElemUtf8);
+						}
+						dp = dp + elemLen;
+					}
 				}
 				dCur = dCur + dPayloadLen;
 				ti = ti + 1;

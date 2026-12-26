@@ -97,53 +97,54 @@ class BbcAssertTest {
 		return -1;
 	}
 
-	static function buildWithAddedDataSection(src:Bytes, dataPayload:Bytes):Bytes {
+	static function bytesFromInts(vals:Array<Int>):Bytes {
+		var out = Bytes.alloc(vals.length);
+		var i = 0;
+		while (i < vals.length) {
+			out.set(i, vals[i] & 0xFF);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function buildWithAddedSection(src:Bytes, secId:Int, secFlags:Int, payload:Bytes):Bytes {
 		var oldCount = readU16LE(src, 8);
 		var newCount = oldCount + 1;
 		var oldDirEnd = BbcWriter.HEADER_SIZE + oldCount * BbcWriter.DIR_ENTRY_SIZE;
-		var newDirEnd = BbcWriter.HEADER_SIZE + newCount * BbcWriter.DIR_ENTRY_SIZE;
 		var shift = BbcWriter.DIR_ENTRY_SIZE;
 		var buf = new BytesBuffer();
-		// Copy header and update sectionCount
 		var hdr = Bytes.alloc(BbcWriter.HEADER_SIZE);
 		hdr.blit(0, src, 0, BbcWriter.HEADER_SIZE);
 		writeU16LE(hdr, 8, newCount);
 		buf.add(hdr);
-		// Copy existing directory entries, shifting offsets by 16 bytes
-		var maxEnd = newDirEnd;
 		var i = 0;
 		while (i < oldCount) {
 			var ePos = BbcWriter.HEADER_SIZE + i * BbcWriter.DIR_ENTRY_SIZE;
-			var secId = readU16LE(src, ePos);
-			var secFlags = readU16LE(src, ePos + 2);
-			var secOff = readU32LE(src, ePos + 4) + shift;
-			var secLen = readU32LE(src, ePos + 8);
-			var secRes = readU32LE(src, ePos + 12);
+			var sId = readU16LE(src, ePos);
+			var sFl = readU16LE(src, ePos + 2);
+			var sOff = readU32LE(src, ePos + 4) + shift;
+			var sLen = readU32LE(src, ePos + 8);
+			var sRes = readU32LE(src, ePos + 12);
 			var ent = Bytes.alloc(BbcWriter.DIR_ENTRY_SIZE);
-			writeU16LE(ent, 0, secId);
-			writeU16LE(ent, 2, secFlags);
-			writeU32LE(ent, 4, secOff);
-			writeU32LE(ent, 8, secLen);
-			writeU32LE(ent, 12, secRes);
+			writeU16LE(ent, 0, sId);
+			writeU16LE(ent, 2, sFl);
+			writeU32LE(ent, 4, sOff);
+			writeU32LE(ent, 8, sLen);
+			writeU32LE(ent, 12, sRes);
 			buf.add(ent);
-			var end = secOff + secLen;
-			if (end > maxEnd) maxEnd = end;
 			i = i + 1;
 		}
-		// New DATA (0x0005) entry aligned after existing sections (which already end at aligned src.length)
-		var dataOff = src.length + shift;
-		var dataEnt = Bytes.alloc(BbcWriter.DIR_ENTRY_SIZE);
-		writeU16LE(dataEnt, 0, BbcWriter.SEC_DATA);
-		writeU16LE(dataEnt, 2, BbcWriter.SEC_FLAG_OPTIONAL);
-		writeU32LE(dataEnt, 4, dataOff);
-		writeU32LE(dataEnt, 8, dataPayload.length);
-		writeU32LE(dataEnt, 12, 0);
-		buf.add(dataEnt);
-		// Existing section payloads + original trailing zero padding
+		var newOff = src.length + shift;
+		var newEnt = Bytes.alloc(BbcWriter.DIR_ENTRY_SIZE);
+		writeU16LE(newEnt, 0, secId);
+		writeU16LE(newEnt, 2, secFlags);
+		writeU32LE(newEnt, 4, newOff);
+		writeU32LE(newEnt, 8, payload.length);
+		writeU32LE(newEnt, 12, 0);
+		buf.add(newEnt);
 		buf.add(src.sub(oldDirEnd, src.length - oldDirEnd));
-		// DATA payload + zero padding to 4-byte alignment
-		buf.add(dataPayload);
-		var totalRaw = dataOff + dataPayload.length;
+		buf.add(payload);
+		var totalRaw = newOff + payload.length;
 		var totalAligned = BbcWriter.align4(totalRaw);
 		var p = totalRaw;
 		while (p < totalAligned) {
@@ -151,6 +152,91 @@ class BbcAssertTest {
 			p = p + 1;
 		}
 		return buf.getBytes();
+	}
+
+	static function buildWithReplacedSection(src:Bytes, targetId:Int, newPayload:Bytes):Bytes {
+		var count = readU16LE(src, 8);
+		var payloads:Array<Bytes> = [];
+		var ids:Array<Int> = [];
+		var flagsList:Array<Int> = [];
+		var i = 0;
+		while (i < count) {
+			var ePos = BbcWriter.HEADER_SIZE + i * BbcWriter.DIR_ENTRY_SIZE;
+			var sId = readU16LE(src, ePos);
+			var sFl = readU16LE(src, ePos + 2);
+			var sOff = readU32LE(src, ePos + 4);
+			var sLen = readU32LE(src, ePos + 8);
+			ids.push(sId);
+			flagsList.push(sFl);
+			if (sId == targetId) {
+				payloads.push(newPayload);
+			} else {
+				payloads.push(src.sub(sOff, sLen));
+			}
+			i = i + 1;
+		}
+		var buf = new BytesBuffer();
+		var hdr = Bytes.alloc(BbcWriter.HEADER_SIZE);
+		hdr.blit(0, src, 0, BbcWriter.HEADER_SIZE);
+		buf.add(hdr);
+		var dirEnd = BbcWriter.HEADER_SIZE + count * BbcWriter.DIR_ENTRY_SIZE;
+		var cur = dirEnd;
+		var offsets:Array<Int> = [];
+		i = 0;
+		while (i < count) {
+			offsets.push(cur);
+			var ent = Bytes.alloc(BbcWriter.DIR_ENTRY_SIZE);
+			writeU16LE(ent, 0, ids[i]);
+			writeU16LE(ent, 2, flagsList[i]);
+			writeU32LE(ent, 4, cur);
+			writeU32LE(ent, 8, payloads[i].length);
+			writeU32LE(ent, 12, 0);
+			buf.add(ent);
+			cur = BbcWriter.align4(cur + payloads[i].length);
+			i = i + 1;
+		}
+		i = 0;
+		while (i < count) {
+			buf.add(payloads[i]);
+			var rawEnd = offsets[i] + payloads[i].length;
+			var alignedEnd = BbcWriter.align4(rawEnd);
+			var p = rawEnd;
+			while (p < alignedEnd) {
+				buf.addByte(0);
+				p = p + 1;
+			}
+			i = i + 1;
+		}
+		return buf.getBytes();
+	}
+
+	static function checkDecodeErrWithOpts(bytes:Bytes, opts:BbcLoadOptions, expectedCode:String, label:String):Bool {
+		var res = BbcReader.decodeWithOptions(bytes, opts);
+		var ok = false;
+		var _r:Int = switch (res) {
+			case Ok(_):
+				failures = failures + 1;
+				Console.log("WU23 NEG FAIL [UNEXPECTED OK] " + label + " (expected " + expectedCode + ")");
+				0;
+			case Err(err):
+				if (err.code == expectedCode) {
+					Console.log("WU23 NEG OK [ERR " + err.code + "] " + label);
+					ok = true;
+				} else {
+					failures = failures + 1;
+					Console.log("WU23 NEG FAIL [WRONG CODE " + err.code + ", expected " + expectedCode + "] " + label + " -> " + err.message);
+				}
+				0;
+		};
+		return ok;
+	}
+
+	static function checkDecodeErr(bytes:Bytes, expectedCode:String, label:String):Bool {
+		return checkDecodeErrWithOpts(bytes, BbcReader.defaultLoadOptions(), expectedCode, label);
+	}
+
+	static function buildWithAddedDataSection(src:Bytes, dataPayload:Bytes):Bytes {
+		return buildWithAddedSection(src, BbcWriter.SEC_DATA, BbcWriter.SEC_FLAG_OPTIONAL, dataPayload);
 	}
 
 	static function checkReaderErrCode(bytes:Bytes, expectedCode:String, label:String):Bool {
@@ -947,7 +1033,317 @@ class BbcAssertTest {
 			assertTrue(rtDecoded, "WU-20 round-trip BbcReader.decode returned Ok");
 		}
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 failures=" + failures);
+		// 9. WU-23 Strict RFC 3629 UTF-8, EXT_* safe-skip, forbidden identifiers, limits, and untrusted gate
+		var wu23PosPassed = 0;
+		var wu23NegPassed = 0;
+
+		// 9a. Valid RFC 3629 UTF-8 boundary cases
+		var validUtf8Samples:Array<Array<Int>> = [
+			[], // empty
+			[0x00, 0x41, 0x7F], // ASCII boundaries
+			[0xC2, 0x80], // U+0080
+			[0xC3, 0xA9], // Latin e-acute
+			[0xCE, 0xB1], // Greek alpha
+			[0xD0, 0x9F], // Cyrillic Pe
+			[0xDF, 0xBF], // U+07FF
+			[0xE0, 0xA0, 0x80], // U+0800
+			[0xE4, 0xB8, 0xAD], // CJK Zhong
+			[0xED, 0x9F, 0xBF], // U+D7FF
+			[0xEE, 0x80, 0x80], // U+E000
+			[0xEF, 0xBF, 0xBF], // U+FFFF
+			[0xF0, 0x90, 0x80, 0x80], // U+10000
+			[0xF0, 0x9F, 0x98, 0x80], // U+1F600 emoji
+			[0xF4, 0x8F, 0xBF, 0xBF] // U+10FFFF
+		];
+		var ui = 0;
+		while (ui < validUtf8Samples.length) {
+			var vb = bytesFromInts(validUtf8Samples[ui]);
+			if (BbcReader.validateUtf8(vb, 0, vb.length) == -1) {
+				wu23PosPassed = wu23PosPassed + 1;
+			} else {
+				failures = failures + 1;
+				Console.log("WU23 POS FAIL valid UTF-8 sample #" + ui);
+			}
+			ui = ui + 1;
+		}
+
+		// 9b. Invalid RFC 3629 UTF-8 cases (all 6 classes)
+		var invalidUtf8Samples:Array<Array<Int>> = [
+			[0x80], // isolated continuation low
+			[0xBF], // isolated continuation high
+			[0xC0, 0x80], // invalid lead 0xC0
+			[0xC1, 0xBF], // invalid lead 0xC1
+			[0xF5, 0x80, 0x80, 0x80], // invalid lead 0xF5
+			[0xFF], // invalid lead 0xFF
+			[0xC0, 0xAF], // overlong 2-byte '/'
+			[0xE0, 0x80, 0xAF], // overlong 3-byte '/'
+			[0xF0, 0x80, 0x80, 0xAF], // overlong 4-byte '/'
+			[0xED, 0xA0, 0x80], // surrogate U+D800
+			[0xED, 0xBF, 0xBF], // surrogate U+DFFF
+			[0xF4, 0x90, 0x80, 0x80], // > U+10FFFF
+			[0xC2], // truncated 2-byte
+			[0xE2, 0x82], // truncated 3-byte
+			[0xF0, 0x9F, 0x98] // truncated 4-byte
+		];
+		ui = 0;
+		while (ui < invalidUtf8Samples.length) {
+			var ib = bytesFromInts(invalidUtf8Samples[ui]);
+			if (BbcReader.validateUtf8(ib, 0, ib.length) >= 0) {
+				wu23NegPassed = wu23NegPassed + 1;
+			} else {
+				failures = failures + 1;
+				Console.log("WU23 NEG FAIL invalid UTF-8 sample #" + ui + " accepted");
+			}
+			ui = ui + 1;
+		}
+
+		if (res3 != null && res4 != null) {
+			// 9c. EXT_* safe-skip (optional=1) with garbage bytes
+			var extGarbage = bytesFromInts([0xFF, 0xFE, 0xED, 0xA0, 0x80, 0xC0, 0xAF]);
+			var withOptExt = buildWithAddedSection(res3.bytes, 0x0100, BbcWriter.SEC_FLAG_OPTIONAL, extGarbage);
+			switch (BbcReader.decode(withOptExt)) {
+				case Ok(dm):
+					if (dm.sectionCount == 4 && !dm.executeTypeFns) {
+						wu23PosPassed = wu23PosPassed + 1;
+						Console.log("WU23 POS OK [optional EXT_0x0100 skipped safely]");
+					} else {
+						failures = failures + 1;
+						Console.log("WU23 POS FAIL [optional EXT_0x0100 unexpected state]");
+					}
+				case Err(e):
+					failures = failures + 1;
+					Console.log("WU23 POS FAIL [optional EXT_0x0100] " + e.code + ": " + e.message);
+			}
+
+			// 9d. EXT_* required (optional=0) must fail closed
+			var withReqExt = buildWithAddedSection(res3.bytes, 0x0100, 0, extGarbage);
+			if (checkDecodeErr(withReqExt, "UNKNOWN_REQUIRED_SECTION", "ext_required_0x0100")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9e. Invalid UTF-8 in POOL string
+			var poolOff = findSectionOffset(res3.bytes, BbcWriter.SEC_POOL);
+			var badPoolUtf8 = copyBytes(res3.bytes);
+			// POOL: strCount(4) + first strLen(4) + first string bytes
+			var pStrLen = readU32LE(badPoolUtf8, poolOff + 4);
+			if (pStrLen >= 1) {
+				badPoolUtf8.set(poolOff + 8, 0xFF);
+			}
+			if (checkDecodeErr(badPoolUtf8, "INVALID_UTF8", "pool_invalid_utf8_0xFF")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9f. Invalid UTF-8 in POOL (overlong C0 AF)
+			if (pStrLen >= 2) {
+				var badPoolOverlong = copyBytes(res3.bytes);
+				badPoolOverlong.set(poolOff + 8, 0xC0);
+				badPoolOverlong.set(poolOff + 9, 0xAF);
+				if (checkDecodeErr(badPoolOverlong, "INVALID_UTF8", "pool_invalid_utf8_overlong")) wu23NegPassed = wu23NegPassed + 1;
+			}
+
+			// 9g. Invalid UTF-8 in POOL (surrogate ED A0 80)
+			if (pStrLen >= 3) {
+				var badPoolSurr = copyBytes(res3.bytes);
+				badPoolSurr.set(poolOff + 8, 0xED);
+				badPoolSurr.set(poolOff + 9, 0xA0);
+				badPoolSurr.set(poolOff + 10, 0x80);
+				if (checkDecodeErr(badPoolSurr, "INVALID_UTF8", "pool_invalid_utf8_surrogate")) wu23NegPassed = wu23NegPassed + 1;
+			}
+
+			// 9h. Invalid UTF-8 in BODY.ConstPool (CONST_STRING and CONST_DECIMAL128)
+			var strBodyBuf = new BytesBuffer();
+			// constCount = 1, kind = CONST_STRING (1), len = 2, bytes = [0xC0, 0xAF], fnCount = 0
+			strBodyBuf.add(bytesFromInts([1, 0, 0, 0, BbcWriter.CONST_STRING, 2, 0, 0, 0, 0xC0, 0xAF, 0, 0, 0, 0]));
+			var badBodyStr = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_BODY, strBodyBuf.getBytes());
+			if (checkDecodeErr(badBodyStr, "INVALID_UTF8", "body_const_string_invalid_utf8")) wu23NegPassed = wu23NegPassed + 1;
+
+			var decBodyBuf = new BytesBuffer();
+			decBodyBuf.add(bytesFromInts([1, 0, 0, 0, BbcWriter.CONST_DECIMAL128, 3, 0, 0, 0, 0xED, 0xA0, 0x80, 0, 0, 0, 0]));
+			var badBodyDec = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_BODY, decBodyBuf.getBytes());
+			if (checkDecodeErr(badBodyDec, "INVALID_UTF8", "body_const_decimal128_invalid_utf8")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9i. Invalid UTF-8 in SMAP file path
+			var smapOff = findSectionOffset(res4.bytes, BbcWriter.SEC_SMAP);
+			var badSmap = copyBytes(res4.bytes);
+			if (smapOff >= 0 && readU32LE(badSmap, smapOff) >= 1) {
+				badSmap.set(smapOff + 4, 0xFF);
+			}
+			if (checkDecodeErr(badSmap, "INVALID_UTF8", "smap_path_invalid_utf8")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9j. Invalid UTF-8 in DATA table name & DKStrings payload
+			var badDataName = bytesFromInts([1, 0, 0, 0, 1, 0, 0, 0, 0xFF, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+			var withBadDataName = buildWithAddedDataSection(res3.bytes, badDataName);
+			if (checkDecodeErr(withBadDataName, "INVALID_UTF8", "data_table_name_invalid_utf8")) wu23NegPassed = wu23NegPassed + 1;
+
+			// DKStrings (kind = 2), name = "S", payload = [len=2, 0xC0, 0xAF]
+			var badDataStrPayload = bytesFromInts([1, 0, 0, 0, 1, 0, 0, 0, 0x53, 2, 0, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0, 0xC0, 0xAF]);
+			var withBadDataStr = buildWithAddedDataSection(res3.bytes, badDataStrPayload);
+			if (checkDecodeErr(withBadDataStr, "INVALID_UTF8", "data_strings_payload_invalid_utf8")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9k. Forbidden prototype-pollution identifiers (__proto__ in POOL, constructor in DATA)
+			var protoName = "__proto__";
+			var protoBytes = Bytes.ofString(protoName);
+			var protoPoolBuf = new BytesBuffer();
+			var protoPoolHdr = Bytes.alloc(8);
+			writeU32LE(protoPoolHdr, 0, 1);
+			writeU32LE(protoPoolHdr, 4, protoBytes.length);
+			protoPoolBuf.add(protoPoolHdr);
+			protoPoolBuf.add(protoBytes);
+			protoPoolBuf.add(Bytes.alloc(4)); // sigCount = 0
+			var withProtoPool = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_POOL, protoPoolBuf.getBytes());
+			if (checkDecodeErr(withProtoPool, "FORBIDDEN_IDENTIFIER", "pool_forbidden_proto")) wu23NegPassed = wu23NegPassed + 1;
+
+			var ctorBytes = Bytes.ofString("constructor");
+			var ctorDataBuf = new BytesBuffer();
+			var ctorHdr = Bytes.alloc(8);
+			writeU32LE(ctorHdr, 0, 1);
+			writeU32LE(ctorHdr, 4, ctorBytes.length);
+			ctorDataBuf.add(ctorHdr);
+			ctorDataBuf.add(ctorBytes);
+			ctorDataBuf.addByte(4); // DKBytes
+			ctorDataBuf.add(Bytes.alloc(8)); // declOrder=0, payloadLen=0
+			var withCtorData = buildWithAddedDataSection(res3.bytes, ctorDataBuf.getBytes());
+			if (checkDecodeErr(withCtorData, "FORBIDDEN_IDENTIFIER", "data_forbidden_constructor")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9l. Hardening limits: maxSections = 65, maxTlvNodes, maxCodeBytes, drop_local OOB
+			var tooManyHdr = Bytes.alloc(12);
+			tooManyHdr.set(0, BbcWriter.MAGIC_0);
+			tooManyHdr.set(1, BbcWriter.MAGIC_1);
+			tooManyHdr.set(2, BbcWriter.MAGIC_2);
+			tooManyHdr.set(3, BbcWriter.MAGIC_3);
+			writeU16LE(tooManyHdr, 4, 1);
+			writeU16LE(tooManyHdr, 6, 0);
+			writeU16LE(tooManyHdr, 8, 65);
+			writeU16LE(tooManyHdr, 10, 0);
+			if (checkDecodeErr(tooManyHdr, "TOO_MANY_SECTIONS", "max_sections_65")) wu23NegPassed = wu23NegPassed + 1;
+
+			var lowNodesOpts = BbcReader.defaultLoadOptions();
+			lowNodesOpts.maxTlvNodes = 1;
+			if (checkDecodeErrWithOpts(res3.bytes, lowNodesOpts, "MAX_TLV_NODES_EXCEEDED", "max_tlv_nodes_exceeded")) wu23NegPassed = wu23NegPassed + 1;
+
+			var lowCodeOpts = BbcReader.defaultLoadOptions();
+			lowCodeOpts.maxCodeBytes = 1;
+			if (checkDecodeErrWithOpts(res3.bytes, lowCodeOpts, "MAX_CODE_BYTES_EXCEEDED", "max_code_bytes_exceeded")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9l-bis. P2-1: explicit <= 0 load options rejected with INVALID_LOAD_OPTIONS (no dead ternary guard)
+			var zeroDepthOpts = BbcReader.defaultLoadOptions();
+			zeroDepthOpts.maxTlvDepth = 0;
+			if (checkDecodeErrWithOpts(res3.bytes, zeroDepthOpts, "INVALID_LOAD_OPTIONS", "invalid_opts_max_tlv_depth_0")) wu23NegPassed = wu23NegPassed + 1;
+
+			var negDepthOpts = BbcReader.defaultLoadOptions();
+			negDepthOpts.maxTlvDepth = -1;
+			if (checkDecodeErrWithOpts(res3.bytes, negDepthOpts, "INVALID_LOAD_OPTIONS", "invalid_opts_max_tlv_depth_neg")) wu23NegPassed = wu23NegPassed + 1;
+
+			var zeroSecOpts = BbcReader.defaultLoadOptions();
+			zeroSecOpts.maxSections = 0;
+			if (checkDecodeErrWithOpts(res3.bytes, zeroSecOpts, "INVALID_LOAD_OPTIONS", "invalid_opts_max_sections_0")) wu23NegPassed = wu23NegPassed + 1;
+
+			var zeroNodesOpts = BbcReader.defaultLoadOptions();
+			zeroNodesOpts.maxTlvNodes = 0;
+			if (checkDecodeErrWithOpts(res3.bytes, zeroNodesOpts, "INVALID_LOAD_OPTIONS", "invalid_opts_max_tlv_nodes_0")) wu23NegPassed = wu23NegPassed + 1;
+
+			var zeroCodeOpts = BbcReader.defaultLoadOptions();
+			zeroCodeOpts.maxCodeBytes = 0;
+			if (checkDecodeErrWithOpts(res3.bytes, zeroCodeOpts, "INVALID_LOAD_OPTIONS", "invalid_opts_max_code_bytes_0")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9l-ter. P2-1: active maxTlvDepth enforcement (BODY fn depth=2 > 1, nested OP_FAULT_BOUNDARY depth=4 > 3)
+			var depth1Opts = BbcReader.defaultLoadOptions();
+			depth1Opts.maxTlvDepth = 1;
+			if (checkDecodeErrWithOpts(res3.bytes, depth1Opts, "MAX_TLV_DEPTH_EXCEEDED", "max_tlv_depth_1_body_fn")) wu23NegPassed = wu23NegPassed + 1;
+
+			var nestedFaultBody = new BytesBuffer();
+			// constCount=0, fnCount=1, fnIdx=0, localCount=0, inoutMask=0, codeLen=9
+			// code: FAULT_ENTER, FAULT_ENTER, FAULT_EXIT, FAULT_EXIT, OP_CONST_UNIT
+			nestedFaultBody.add(bytesFromInts([
+				0, 0, 0, 0,
+				1, 0, 0, 0,
+				0, 0, 0, 0,
+				0, 0, 0, 0,
+				0, 0, 0, 0,
+				9, 0, 0, 0,
+				BbcWriter.OP_FAULT_BOUNDARY, BbcWriter.FAULT_ENTER,
+				BbcWriter.OP_FAULT_BOUNDARY, BbcWriter.FAULT_ENTER,
+				BbcWriter.OP_FAULT_BOUNDARY, BbcWriter.FAULT_EXIT,
+				BbcWriter.OP_FAULT_BOUNDARY, BbcWriter.FAULT_EXIT,
+				BbcWriter.OP_CONST_UNIT
+			]));
+			var nestedFaultBbc = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_BODY, nestedFaultBody.getBytes());
+			var depth3Opts = BbcReader.defaultLoadOptions();
+			depth3Opts.maxTlvDepth = 3;
+			if (checkDecodeErrWithOpts(nestedFaultBbc, depth3Opts, "MAX_TLV_DEPTH_EXCEEDED", "max_tlv_depth_3_nested_fault_boundary")) wu23NegPassed = wu23NegPassed + 1;
+
+			// 9l-quater. P2-2: META.typeFnCount and META.exportedDataCount accounted in maxTlvNodes
+			var baseNodes = 0;
+			switch (BbcReader.decode(res3.bytes)) {
+				case Ok(bm):
+					baseNodes = bm.poolStrings.length + bm.poolSigs.length + bm.metaDecls.length;
+				case Err(_):
+					failures = failures + 1;
+			}
+			var origMetaOff = findSectionOffset(res3.bytes, BbcWriter.SEC_META);
+			var origMetaLen = 0;
+			var msIdx = 0;
+			var msCount = readU16LE(res3.bytes, 8);
+			while (msIdx < msCount) {
+				var mep = BbcWriter.HEADER_SIZE + msIdx * BbcWriter.DIR_ENTRY_SIZE;
+				if (readU16LE(res3.bytes, mep) == BbcWriter.SEC_META) {
+					origMetaLen = readU32LE(res3.bytes, mep + 8);
+				}
+				msIdx = msIdx + 1;
+			}
+			var origMeta = res3.bytes.sub(origMetaOff, origMetaLen);
+			var metaTypeFnBypass = copyBytes(origMeta);
+			// In META: trailer is typeFnCount(4) + exportedDataCount(4) when both are 0
+			writeU32LE(metaTypeFnBypass, metaTypeFnBypass.length - 8, 10);
+			var typeFnBypassBbc = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_META, metaTypeFnBypass);
+			var tightMetaOpts = BbcReader.defaultLoadOptions();
+			tightMetaOpts.maxTlvNodes = baseNodes + 2;
+			if (checkDecodeErrWithOpts(typeFnBypassBbc, tightMetaOpts, "MAX_TLV_NODES_EXCEEDED", "meta_typefn_count_exceeds_max_tlv_nodes")) wu23NegPassed = wu23NegPassed + 1;
+
+			var metaDataDigestBypass = copyBytes(origMeta);
+			writeU32LE(metaDataDigestBypass, metaDataDigestBypass.length - 4, 10);
+			var dataDigestBypassBbc = buildWithReplacedSection(res3.bytes, BbcWriter.SEC_META, metaDataDigestBypass);
+			if (checkDecodeErrWithOpts(dataDigestBypassBbc, tightMetaOpts, "MAX_TLV_NODES_EXCEEDED", "meta_exported_data_count_exceeds_max_tlv_nodes")) wu23NegPassed = wu23NegPassed + 1;
+
+			// drop_local (0x25) slot 5 when localCount = 1
+			var oobDropCode = bytesFromInts([BbcWriter.OP_DROP_LOCAL, 5, 0, 0, 0]);
+			var oobDropErr = BbcReader.validateCodeStreamWithBounds(oobDropCode, 0, null, null, 1);
+			if (oobDropErr != null && oobDropErr.code == "LOCAL_SLOT_OOB") {
+				wu23NegPassed = wu23NegPassed + 1;
+				Console.log("WU23 NEG OK [ERR LOCAL_SLOT_OOB] drop_local_oob");
+			} else {
+				failures = failures + 1;
+				Console.log("WU23 NEG FAIL drop_local_oob");
+			}
+
+			// 9m. Untrusted plugin gate: CAP_PURE_HOST rejected under both header flag & host option; typeFns stripped
+			var pureHostBytes = copyBytes(res3.bytes);
+			var metaOff2 = findSectionOffset(pureHostBytes, BbcWriter.SEC_META);
+			// META: moduleNameIdx(4) + declCount(4) + declOrder(4) + declKind(1) + namePoolIdx(4) + capFlags(2)
+			writeU16LE(pureHostBytes, metaOff2 + 17, BbcWriter.CAP_PURE_HOST);
+			var untrustedOpts = BbcReader.defaultLoadOptions();
+			untrustedOpts.untrusted = true;
+			if (checkDecodeErrWithOpts(pureHostBytes, untrustedOpts, "UNTRUSTED_PURE_HOST", "untrusted_opt_rejects_cap_pure_host")) wu23NegPassed = wu23NegPassed + 1;
+
+			var flaggedPureHost = copyBytes(pureHostBytes);
+			writeU16LE(flaggedPureHost, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+			if (checkDecodeErr(flaggedPureHost, "UNTRUSTED_PURE_HOST", "untrusted_flag_rejects_cap_pure_host")) wu23NegPassed = wu23NegPassed + 1;
+
+			// Clean untrusted module decodes Ok with executeTypeFns == false and typeFns.length == 0
+			switch (BbcReader.decodeWithOptions(res3.bytes, untrustedOpts)) {
+				case Ok(dm):
+					if (!dm.executeTypeFns && dm.typeFns.length == 0) {
+						wu23PosPassed = wu23PosPassed + 1;
+						Console.log("WU23 POS OK [untrusted plugin loads with executeTypeFns=false & typeFns stripped]");
+					} else {
+						failures = failures + 1;
+						Console.log("WU23 POS FAIL [untrusted plugin typeFns/executeTypeFns]");
+					}
+				case Err(e):
+					failures = failures + 1;
+					Console.log("WU23 POS FAIL [untrusted clean load] " + e.code + ": " + e.message);
+			}
+		}
+		assertTrue(wu23PosPassed == 17, "WU-23 positive suite passed 17/17 (got " + wu23PosPassed + ")");
+		assertTrue(wu23NegPassed == 41, "WU-23 negative suite passed 41/41 (got " + wu23NegPassed + ")");
+
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 failures=" + failures);
 		if (failures > 0) {
 			Process.exit(1);
 		}

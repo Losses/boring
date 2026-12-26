@@ -27,7 +27,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-20` | Realign `BbcWriter.hx`, `BbcReader.hx`, and `Vm.hx` to Exact 46 Canonical Opcodes (`0x01`–`0x2E`) | DONE (QC PASS) | `BbcAssertTest`: 46/46 canonical opcodes round-trip + negative checks; `VmAssertTest`: PASS; IEEE-754 LE float encoding, sub-op/jump validation in `BbcReader`, full 64-bit `VI64` preservation in `Vm`; independent QC verdict `PASS` |
 | `WU-21` | Implement `BirToBbc.hx` (`bir.IrProgram` -> `.bbc`) | DONE (QC PASS) | `BirToBbcAssertTest: 93/93`; `TyperLowerSyncAssertTest: 90/90`; `Main: 48/48`; `verify-selfhost.sh: EXIT=0` |
 | `WU-22` | Enforce `POOL (0x0002)` vs `BODY.ConstPool` Isolation & `SHA-256` Digests | DONE (QC PASS) | `BirToBbcAssertTest: 150/150`; `BbcAssertTest: 48/48 + 46/46 + 18/18`; `VmAssertTest: 16/16`; `Main: 48/48`; `verify-selfhost.sh: EXIT=0` |
-| `WU-23` | Strict RFC 3629 UTF-8 Validator, Untrusted Plugin Gate & Malformed Container Hardening | IN PROGRESS | Track D active implementation in progress |
+| `WU-23` | Strict RFC 3629 UTF-8 Validator, Untrusted Plugin Gate & Malformed Container Hardening | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `BbcAssertTest: trywrites=48/48 wu01Pos=3/3 wu01Neg=14/14 wu20Ops=46/46 wu20Neg=18/18 wu23Pos=17/17 wu23Neg=41/41 failures=0`; `BirToBbcAssertTest: 150/150`; `TyperTests: 326/326`; `VmAssertTest: 16/16`; `TypeVmAssertTest: 51/51`; `Main: 48/48`; `verify-selfhost.sh: EXIT=0`; `check:docs: hits: 0.`; Track D `4/4` COMPLETE |
+| `WU-24` | `VmMemoryConfig` Validation & Compact 32-Bit `HeapRef` Hot Path | IN PROGRESS | Track E active implementation in progress |
 
 ## Notes
 
