@@ -39,6 +39,312 @@ typedef KotlinLowerExprCallbacks = {
  * Std, Result, Bytes, StringBuf, HashMap, and HostIo.
  */
 class KotlinLowerExpr {
+	static var beepFloatRoleMode:Bool = false;
+	static var inoutLocals:Array<String> = [];
+	static var inoutIds:Array<Int> = [];
+	static var shadowedInoutNames:Array<String> = [];
+	static var inoutCallSeq:Int = 0;
+
+	public static function setBeepFloatRoleMode(enabled:Bool):Bool {
+		var prev = beepFloatRoleMode;
+		beepFloatRoleMode = enabled;
+		return prev;
+	}
+
+	public static function getBeepFloatRoleMode():Bool {
+		return beepFloatRoleMode;
+	}
+
+	public static function getInoutLocals():Array<String> {
+		return inoutLocals;
+	}
+
+	public static function setInoutLocals(names:Array<String>):Void {
+		inoutLocals = names;
+	}
+
+	public static function getInoutIds():Array<Int> {
+		return inoutIds;
+	}
+
+	public static function setInoutIds(ids:Array<Int>):Void {
+		inoutIds = ids;
+	}
+
+	public static function getShadowedInoutNames():Array<String> {
+		return shadowedInoutNames;
+	}
+
+	public static function setShadowedInoutNames(names:Array<String>):Void {
+		shadowedInoutNames = names;
+	}
+
+	public static function isInoutLocal(name:String):Bool {
+		return inoutLocals.indexOf(name) >= 0 && shadowedInoutNames.indexOf(name) < 0;
+	}
+
+	public static function isInoutVar(v:IrVar):Bool {
+		if (v.isInout || inoutIds.indexOf(v.id) >= 0) {
+			return true;
+		}
+		return isInoutLocal(v.name);
+	}
+
+	public static function shadowInoutName(name:String):Void {
+		if (shadowedInoutNames.indexOf(name) < 0) {
+			shadowedInoutNames.push(name);
+		}
+	}
+
+	public static function isVmOnlyIntrinsicCall(callee:IrExpr):Null<String> {
+		var c = callee;
+		while (true) {
+			switch (c.kind) {
+				case EMeta(_, inner): c = inner;
+				case _: break;
+			}
+		}
+		return switch (c.kind) {
+			case ELocal(v) if (v.name == "drop_local" || v.name == "move_local"): v.name;
+			case ETypeExpr(name) if (name == "drop_local" || name == "move_local"): name;
+			case EField(_, fieldName, _) if (fieldName == "drop_local" || fieldName == "move_local"): fieldName;
+			case _: null;
+		};
+	}
+
+	public static function isPanicCall(callee:IrExpr):Bool {
+		var c = callee;
+		while (true) {
+			switch (c.kind) {
+				case EMeta(_, inner): c = inner;
+				case _: break;
+			}
+		}
+		return switch (c.kind) {
+			case ELocal(v): v.name == "panic" || v.name == "std.panic";
+			case ETypeExpr(name): name == "panic" || name == "std.panic";
+			case EField(target, fieldName, true):
+				fieldName == "panic" && switch (target.kind) {
+					case ETypeExpr(tn): tn == "Std" || tn == "std" || tn == "Panic" || tn == "std.Panic";
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
+	public static function isFloat32(ty:Null<IrType>, ?role:FloatRole):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (unwrapTypeRef(ty)) {
+			case TAbstract("Float32" | "std.Float32", _, _): true;
+			case TFloat(FRValue):
+				beepFloatRoleMode || activeFloatBits == 32;
+			case TFloat(FRNone):
+				(beepFloatRoleMode && role == FRValue) || activeFloatBits == 32;
+			case TNull(inner): isFloat32(inner, role);
+			case _: false;
+		};
+	}
+
+	public static function maybeWrapToFloat(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetTy:TType<KotlinTyExt>,
+		span:IrSpan
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var alreadyF32 = switch (expr.kind) {
+			case ELit(TLFloat(_, 32)): true;
+			case ECall(TCTMethod(_, "toFloat"), args) if (args.length == 0): true;
+			case _:
+				switch (expr.ty) {
+					case TTyFloat(32, _): true;
+					case _: false;
+				};
+		};
+		if (alreadyF32) {
+			return expr;
+		}
+		return CoreAst.mkExpr(ECall(TCTMethod(expr, "toFloat"), []), targetTy, span);
+	}
+
+	public static function inoutSlotType(elemTy:TType<KotlinTyExt>):TType<KotlinTyExt> {
+		return TTyNamed("kotlin.Array", "Array", [elemTy]);
+	}
+
+	public static function inoutSlotRead(
+		varName:String,
+		elemTy:TType<KotlinTyExt>,
+		span:IrSpan
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var slotIdent = CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(varName)), inoutSlotType(elemTy), span);
+		var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+		return CoreAst.mkExpr(EExt(KEArrayGet(slotIdent, zero)), elemTy, span);
+	}
+
+	static function unwrapIrMeta(e:IrExpr):IrExpr {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: return cur;
+			}
+		}
+	}
+
+	static function isInoutPassThrough(arg:IrExpr):Bool {
+		return switch (unwrapIrMeta(arg).kind) {
+			case ELocal(v): isInoutVar(v);
+			case _: false;
+		};
+	}
+
+	static function typeFullNameForInout(ty:IrType):Null<String> {
+		return switch (unwrapTypeRef(ty)) {
+			case TClass(n, _): n;
+			case TInterface(n, _): n;
+			case TAbstract(n, _, _): n;
+			case _: null;
+		};
+	}
+
+	static function findMethodInHierarchy(
+		view:IrView,
+		typeName:String,
+		fieldName:String,
+		isStatic:Bool,
+		visited:Array<String>
+	):Null<bir.IrAst.IrFunc> {
+		var vi = 0;
+		while (vi < visited.length) {
+			if (visited[vi] == typeName) {
+				return null;
+			}
+			vi = vi + 1;
+		}
+		visited.push(typeName);
+
+		var cls = view.getClass(typeName);
+		if (cls != null) {
+			var members = isStatic ? cls.statics : cls.fields;
+			var mi = 0;
+			while (mi < members.length) {
+				var m = members[mi];
+				if (m.name == fieldName) {
+					switch (m.kind) {
+						case IFKMethod(fn): return fn;
+						case _: return null;
+					}
+				}
+				mi = mi + 1;
+			}
+			if (!isStatic && cls.superClass != null) {
+				var superName = typeFullNameForInout(cls.superClass);
+				if (superName != null) {
+					var found = findMethodInHierarchy(view, superName, fieldName, false, visited);
+					if (found != null) {
+						return found;
+					}
+				}
+			}
+			if (!isStatic) {
+				var ii = 0;
+				while (ii < cls.interfaces.length) {
+					var ifaceName = typeFullNameForInout(cls.interfaces[ii]);
+					if (ifaceName != null) {
+						var found = findMethodInHierarchy(view, ifaceName, fieldName, false, visited);
+						if (found != null) {
+							return found;
+						}
+					}
+					ii = ii + 1;
+				}
+			}
+		}
+
+		var abs = view.getAbstract(typeName);
+		if (abs != null) {
+			var absMembers = isStatic ? abs.statics : abs.fields;
+			var ai = 0;
+			while (ai < absMembers.length) {
+				var am = absMembers[ai];
+				if (am.name == fieldName) {
+					switch (am.kind) {
+						case IFKMethod(fn): return fn;
+						case _: return null;
+					}
+				}
+				ai = ai + 1;
+			}
+			if (abs.implFullName != null && abs.implFullName.length > 0) {
+				var implFound = findMethodInHierarchy(view, abs.implFullName, fieldName, isStatic, visited);
+				if (implFound != null) {
+					return implFound;
+				}
+			}
+		}
+
+		var mod = view.getModule(typeName);
+		if (mod != null) {
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(mcls):
+						var mMembers = isStatic ? mcls.statics : mcls.fields;
+						var mm = 0;
+						while (mm < mMembers.length) {
+							var mf = mMembers[mm];
+							if (mf.name == fieldName) {
+								switch (mf.kind) {
+									case IFKMethod(fn): return fn;
+									case _:
+								}
+							}
+							mm = mm + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+		}
+		return null;
+	}
+
+	static function resolveInoutMask(callee:IrExpr, args:Array<IrExpr>, view:Null<IrView>):Array<Bool> {
+		var mask = new Array<Bool>();
+		var i = 0;
+		while (i < args.length) {
+			mask.push(args[i].useMode == UMMutBorrow);
+			i = i + 1;
+		}
+		if (view != null) {
+			var unwrapped = unwrapIrMeta(callee);
+			switch (unwrapped.kind) {
+				case EField(target, fieldName, isStatic):
+					var typeName:Null<String> = typeFullNameForInout(target.ty);
+					if (typeName == null) {
+						switch (unwrapIrMeta(target).kind) {
+							case ETypeExpr(tn): typeName = tn;
+							case _:
+						}
+					}
+					if (typeName != null) {
+						var fn = findMethodInHierarchy(view, typeName, fieldName, isStatic, []);
+						if (fn != null) {
+							var ai = 0;
+							while (ai < fn.args.length && ai < mask.length) {
+								if (fn.args[ai].isInout) {
+									mask[ai] = true;
+								}
+								ai = ai + 1;
+							}
+						}
+					}
+				case _:
+			}
+		}
+		return mask;
+	}
+
 	public static function lowerConst(
 		c:IrConst,
 		ty:IrType,
@@ -1258,29 +1564,157 @@ class KotlinLowerExpr {
 		?view:IrView
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var kTy = lowerType(ty);
-		var kArgs = lowerArgList(args, lowerExpr);
-		// Coerce Int arguments to Double/Float when callee signature expects floating point.
-		switch (unwrapTypeRef(callee.ty)) {
-			case TFn(fnArgs, _):
-				var ai = 0;
-				while (ai < kArgs.length && ai < fnArgs.length) {
-					var paramTy = fnArgs[ai].ty;
-					if (isFloatIrType(paramTy) && ai < args.length && isIntIrType(args[ai].ty)) {
-						var bits = floatBitsForType(paramTy, FRNone);
-						kArgs[ai] = switch (kArgs[ai].kind) {
-							case ELit(TLInt(raw, _, _)):
-								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", bits)), CoreAst.floatType(bits, FRValue), args[ai].span);
-							case _:
-								var fn = bits == 32 ? "toFloat" : "toDouble";
-								CoreAst.mkExpr(ECall(TCTMethod(kArgs[ai], fn), []), CoreAst.floatType(bits, FRValue), args[ai].span);
-						};
-					} else if (ai < args.length && !isNullLitExpr(kArgs[ai]) && isConcreteNonNullIrType(paramTy) && isNullableTType(kArgs[ai].ty)) {
-						kArgs[ai] = coerceNullableArgToNonNull(kArgs[ai], lowerType(paramTy), args[ai].span);
-					}
-					ai = ai + 1;
-				}
-			case _:
+		if (isVmOnlyIntrinsicCall(callee) != null) {
+			return CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), span);
 		}
+		if (isPanicCall(callee)) {
+			var msgExpr = args.length > 0
+				? lowerExpr(args[0])
+				: CoreAst.mkExpr(ELit(TLString("panic")), CoreAst.stringType(), span);
+			var exExpr = CoreAst.mkExpr(
+				ECall(TCTNew("RuntimeException", []), [msgExpr]),
+				CoreAst.namedType("haxe.Exception", "RuntimeException", []),
+				span
+			);
+			return CoreAst.mkExpr(EBlockExpr([SThrow(exExpr, span)], CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), span)), kTy, span);
+		}
+		var inoutMask = resolveInoutMask(callee, args, view);
+		var hasInoutArg = false;
+		var ci = 0;
+		while (ci < args.length && ci < inoutMask.length) {
+			if (inoutMask[ci]) {
+				hasInoutArg = true;
+			}
+			ci = ci + 1;
+		}
+		if (hasInoutArg) {
+			var callId = inoutCallSeq;
+			inoutCallSeq = inoutCallSeq + 1;
+			var preamble:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+			var writebacks:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+			var boxedArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+			var ai = 0;
+			while (ai < args.length) {
+				var a = args[ai];
+				var isInoutParam = ai < inoutMask.length && inoutMask[ai];
+				if (isInoutParam) {
+					var unwrapped = unwrapIrMeta(a);
+					if (isInoutPassThrough(unwrapped)) {
+						switch (unwrapped.kind) {
+							case ELocal(v):
+								var elemTy = lowerType(v.ty);
+								boxedArgs.push(CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(v.name)), inoutSlotType(elemTy), a.span));
+							case _:
+								boxedArgs.push(lowerExpr(a));
+						}
+					} else {
+						var slotName = "_io_" + Std.string(callId) + "_" + Std.string(ai);
+						var elemTy = lowerType(a.ty);
+						var slotTy = inoutSlotType(elemTy);
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), a.span);
+						var initExpr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>;
+						var wbLhs:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = null;
+						switch (unwrapped.kind) {
+							case EArray(arrExpr, idxExpr):
+								var arrTmp = "_io_arr_" + Std.string(callId) + "_" + Std.string(ai);
+								var idxTmp = "_io_idx_" + Std.string(callId) + "_" + Std.string(ai);
+								var arrTy = lowerType(arrExpr.ty);
+								var idxTy = lowerType(idxExpr.ty);
+								var arrIdent = CoreAst.mkExpr(EIdent(arrTmp), arrTy, arrExpr.span);
+								var idxIdent = CoreAst.mkExpr(EIdent(idxTmp), idxTy, idxExpr.span);
+								preamble.push(SLocal(arrTmp, arrTy, TMFinal, lowerExpr(arrExpr), arrExpr.span));
+								preamble.push(SLocal(idxTmp, idxTy, TMFinal, lowerExpr(idxExpr), idxExpr.span));
+								initExpr = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), elemTy, a.span);
+								wbLhs = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), elemTy, a.span);
+							case EField(objExpr, fieldName, false):
+								var objTmp = "_io_obj_" + Std.string(callId) + "_" + Std.string(ai);
+								var objTy = lowerType(objExpr.ty);
+								var objIdent = CoreAst.mkExpr(EIdent(objTmp), objTy, objExpr.span);
+								var escField = KotlinNameEscape.escape(fieldName);
+								preamble.push(SLocal(objTmp, objTy, TMFinal, lowerExpr(objExpr), objExpr.span));
+								initExpr = CoreAst.mkExpr(EField(objIdent, escField), elemTy, a.span);
+								wbLhs = CoreAst.mkExpr(EField(objIdent, escField), elemTy, a.span);
+							case ELocal(lv):
+								initExpr = lowerExpr(unwrapped);
+								wbLhs = CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(lv.name)), elemTy, a.span);
+							case _:
+								initExpr = lowerExpr(unwrapped);
+						}
+						var boxExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("arrayOf", null), [initExpr]), slotTy, a.span);
+						preamble.push(SLocal(slotName, slotTy, TMFinal, boxExpr, a.span));
+						var slotIdent = CoreAst.mkExpr(EIdent(slotName), slotTy, a.span);
+						boxedArgs.push(slotIdent);
+						if (wbLhs != null) {
+							var slotRead = CoreAst.mkExpr(EExt(KEArrayGet(slotIdent, zero)), elemTy, a.span);
+							writebacks.push(SAssign(wbLhs, null, slotRead, a.span));
+						}
+					}
+				} else {
+					boxedArgs.push(lowerExpr(a));
+				}
+				ai = ai + 1;
+			}
+			var rawCall = dispatchLowerCall(callee, boxedArgs, args, kTy, span, lowerExpr, lowerType, ownership, view);
+			if (preamble.length == 0 && writebacks.length == 0) {
+				return rawCall;
+			}
+			var isUnitRet = switch (kTy) {
+				case TTyScalar(TSVoid) | TTyScalar(TSUnit): true;
+				case _: false;
+			};
+			if (isUnitRet) {
+				preamble.push(SExpr(rawCall, span));
+				for (wb in writebacks) {
+					preamble.push(wb);
+				}
+				return CoreAst.mkExpr(EBlockExpr(preamble, CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), span)), kTy, span);
+			}
+			var resTmp = "_io_res_" + Std.string(callId);
+			preamble.push(SLocal(resTmp, kTy, TMFinal, rawCall, span));
+			for (wb in writebacks) {
+				preamble.push(wb);
+			}
+			return CoreAst.mkExpr(EBlockExpr(preamble, CoreAst.mkExpr(EIdent(resTmp), kTy, span)), kTy, span);
+		}
+		var kArgs = lowerArgList(args, lowerExpr);
+		var fnArgsMeta:Null<Array<bir.IrTypes.IrFnArg>> = switch (unwrapTypeRef(callee.ty)) {
+			case TFn(fnArgs, _): fnArgs;
+			case _: null;
+		};
+		// Coerce Int arguments to Double/Float when callee signature expects floating point.
+		if (fnArgsMeta != null) {
+			var ai = 0;
+			while (ai < kArgs.length && ai < fnArgsMeta.length) {
+				var paramTy = fnArgsMeta[ai].ty;
+				if (isFloatIrType(paramTy) && ai < args.length && isIntIrType(args[ai].ty)) {
+					var bits = floatBitsForType(paramTy, FRNone);
+					kArgs[ai] = switch (kArgs[ai].kind) {
+						case ELit(TLInt(raw, _, _)):
+							CoreAst.mkExpr(ELit(TLFloat(raw + ".0", bits)), CoreAst.floatType(bits, FRValue), args[ai].span);
+						case _:
+							var fn = bits == 32 ? "toFloat" : "toDouble";
+							CoreAst.mkExpr(ECall(TCTMethod(kArgs[ai], fn), []), CoreAst.floatType(bits, FRValue), args[ai].span);
+					};
+				} else if (ai < args.length && !isNullLitExpr(kArgs[ai]) && isConcreteNonNullIrType(paramTy) && isNullableTType(kArgs[ai].ty)) {
+					kArgs[ai] = coerceNullableArgToNonNull(kArgs[ai], lowerType(paramTy), args[ai].span);
+				}
+				ai = ai + 1;
+			}
+		}
+		return dispatchLowerCall(callee, kArgs, args, kTy, span, lowerExpr, lowerType, ownership, view);
+	}
+
+	static function dispatchLowerCall(
+		callee:IrExpr,
+		kArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		args:Array<IrExpr>,
+		kTy:TType<KotlinTyExt>,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		lowerType:Null<IrType>->TType<KotlinTyExt>,
+		ownership:SymbolOwnershipTable,
+		?view:IrView
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		return switch (callee.kind) {
 			case EField(target, fieldName, isStatic):
 				if (isStatic) {
@@ -1332,7 +1766,11 @@ class KotlinLowerExpr {
 			case EConst(c):
 				lowerConst(c, expr.ty, expr.floatRole, expr.span, lType);
 			case ELocal(v):
-				lowerIdent(v.name, expr.ty, expr.span, lType);
+				if (isInoutVar(v)) {
+					inoutSlotRead(v.name, lType(expr.ty), expr.span);
+				} else {
+					lowerIdent(v.name, expr.ty, expr.span, lType);
+				}
 			case ETypeExpr(fullName):
 				var resolved = resolveTypeSymbol(fullName, ownership);
 				CoreAst.mkExpr(EIdent(resolved), lType(expr.ty), expr.span);
@@ -1358,8 +1796,12 @@ class KotlinLowerExpr {
 				lowerCond(cond, thenBranch, elseBranch, expr.ty, expr.span, lExpr, lType);
 			case ESwitch(subject, cases, defaultBody, _):
 				lowerSwitchExpr(subject, cases, defaultBody, expr.ty, expr.span, lExpr, lType, view);
-			case EMeta(_, inner):
-				lExpr(inner);
+			case EMeta(meta, inner):
+				if (meta.name == "drop_local" || meta.name == "move_local") {
+					CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), expr.span);
+				} else {
+					lExpr(inner);
+				}
 			case EEnumIndex(inner):
 				var constIdx = extractEnumIndexInt(inner);
 				if (constIdx != null) {

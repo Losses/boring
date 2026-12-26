@@ -404,6 +404,12 @@ class KotlinAstPipeline {
 		}
 
 		function recordFullName(fullName:String):Void {
+			switch (fullName) {
+				case "Array" | "std.Array" | "Float32" | "std.Float32" | "BytesView" | "std.BytesView"
+					| "ReadOnlyInt32View" | "std.ReadOnlyInt32View" | "ReadOnlySlice" | "std.ReadOnlySlice":
+					return;
+				case _:
+			}
 			var shortSym = shortNameOf(fullName);
 			if (shortSym == "Test") {
 				usedTestRuntime = true;

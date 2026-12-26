@@ -68,7 +68,8 @@ class KotlinLowerType {
 			case TInt(width):
 				lowerIntWidth(width, true);
 			case TFloat(role):
-				CoreAst.floatType(float32 ? 32 : 64, role);
+				var bits = (float32 || (KotlinLowerExpr.getBeepFloatRoleMode() && role == FRValue)) ? 32 : 64;
+				CoreAst.floatType(bits, role);
 			case TString:
 				CoreAst.stringType();
 			case TNull(inner):
@@ -190,6 +191,12 @@ class KotlinLowerType {
 				CoreAst.arrayType(lowerType(params[0]), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
+				TTyNamed(fullName, "java.nio.IntBuffer", []);
+			case "std.BytesView", "BytesView":
+				TTyNamed(fullName, "java.nio.ByteBuffer", []);
 			case "haxe.io.Bytes":
 				CoreAst.bytesType();
 			case "haxe.io.BytesBuffer":
@@ -271,6 +278,12 @@ class KotlinLowerType {
 				CoreAst.arrayType(lowerType(params[0]), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
+				TTyNamed(fullName, "java.nio.IntBuffer", []);
+			case "std.BytesView", "BytesView":
+				TTyNamed(fullName, "java.nio.ByteBuffer", []);
 			case "haxe.ds.Map", "Map" if (params.length == 2):
 				TTyNamed(fullName, "MutableMap", lowerTypeList(params));
 			case _:

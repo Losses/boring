@@ -277,6 +277,9 @@ class KotlinCompiler {
 				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
 				content = emitted.content;
 				coerceEvents = emitted.coerceEvents;
+				if (content.indexOf("BoringResult") >= 0) {
+					state.markShimUsed("std.Result");
+				}
 			}
 
 			// Demand-driven runtime shim detection from emitted/referenced module symbols.

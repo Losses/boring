@@ -49,6 +49,14 @@ typedef KotlinLowerCtx = {
  * `TStmt` / `ELambda`). Performs zero string emission.
  */
 class KotlinLowerControlAndDecl {
+	static var activeRetIrType:Null<IrType> = null;
+
+	public static function setActiveRetIrType(ty:Null<IrType>):Null<IrType> {
+		var prev = activeRetIrType;
+		activeRetIrType = ty;
+		return prev;
+	}
+
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -75,10 +83,21 @@ class KotlinLowerControlAndDecl {
 				view: ctx.view
 			};
 		}
+		// lowerModule is a pure, exception-free conversion with a single exit point:
+		// setBeepFloatRoleMode is explicitly configured on entry and restored before return.
+		var prevBeepF32 = KotlinLowerExpr.setBeepFloatRoleMode(mod.filePath != null && StringTools.endsWith(mod.filePath, ".beep"));
 		var decls = new Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var packName = extractPackageName(mod.name);
 		if (packName != null) {
 			decls.push(DExt(KDPackageHeader(packName)));
+		}
+		var tIdx = 0;
+		while (tIdx < mod.dataTables.length) {
+			var dtDecl = lowerDataTable(mod.dataTables[tIdx], mod.span);
+			if (dtDecl != null) {
+				decls.push(dtDecl);
+			}
+			tIdx = tIdx + 1;
 		}
 		var i = 0;
 		while (i < mod.decls.length) {
@@ -90,6 +109,7 @@ class KotlinLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		KotlinLowerExpr.setBeepFloatRoleMode(prevBeepF32);
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -525,11 +545,21 @@ class KotlinLowerControlAndDecl {
 					SThrow(loweredVal, expr.span);
 				}
 			case EReturn(value):
-				SReturn(value != null ? ctx.lowerExpr(value) : null, expr.span);
+				if (value != null) {
+					var loweredRet = ctx.lowerExpr(value);
+					if (activeRetIrType != null && KotlinLowerExpr.isFloat32(activeRetIrType, FRNone)) {
+						loweredRet = KotlinLowerExpr.maybeWrapToFloat(loweredRet, loweredRet.ty, value.span);
+					}
+					SReturn(loweredRet, expr.span);
+				} else {
+					SReturn(null, expr.span);
+				}
 			case EBreak:
 				SBreak(expr.span);
 			case EContinue:
 				SContinue(expr.span);
+			case ECall(callee, _) if (KotlinLowerExpr.isVmOnlyIntrinsicCall(callee) != null):
+				SBlock([], expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
 				switch (lhs.kind) {
 					case EArray(arrExpr, idxExpr) if (isNullableElemArrayType(arrExpr.ty)):
@@ -566,22 +596,53 @@ class KotlinLowerControlAndDecl {
 						if (!isNullLit && rhsIsNullable && KotlinLowerExpr.isConcreteNonNullIrType(lhs.ty)) {
 							kRhs = KotlinLowerExpr.coerceNullableArgToNonNull(kRhs, kLhs.ty, rhs.span);
 						}
+						if (KotlinLowerExpr.isFloat32(lhs.ty, expr.floatRole)) {
+							kRhs = KotlinLowerExpr.maybeWrapToFloat(kRhs, kLhs.ty, expr.span);
+						}
 						SAssign(kLhs, null, kRhs, expr.span);
 				}
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
-				SAssign(ctx.lowerExpr(lhs), KotlinLowerExpr.mapBinOp(innerOp), ctx.lowerExpr(rhs), expr.span);
+				var lExpr = ctx.lowerExpr(lhs);
+				var rExpr = ctx.lowerExpr(rhs);
+				var mapped = KotlinLowerExpr.mapBinOp(innerOp);
+				var isArith = switch (innerOp) {
+					case BOAdd | BOSub | BOMul | BODiv | BOMod: true;
+					case _: false;
+				};
+				if (isArith && mapped != null && (KotlinLowerExpr.isFloat32(lhs.ty, expr.floatRole) || KotlinLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
+					var wrapped = KotlinLowerExpr.maybeWrapToFloat(CoreAst.mkExpr(EBinary(mapped, lExpr, rExpr), lExpr.ty, expr.span), lExpr.ty, expr.span);
+					SAssign(lExpr, null, wrapped, expr.span);
+				} else {
+					SAssign(lExpr, mapped, rExpr, expr.span);
+				}
 			case EUnOp(UOIncrement, _, operand):
-				var spec = KotlinLowerExpr.intSpecForType(operand.ty);
-				var one = CoreAst.mkExpr(ELit(brbr.passes.IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), ctx.lowerType(operand.ty), expr.span);
-				SAssign(ctx.lowerExpr(operand), TBAdd, one, expr.span);
+				var opExpr = ctx.lowerExpr(operand);
+				if (KotlinLowerExpr.isFloat32(expr.ty, expr.floatRole) || KotlinLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
+					var oneF = CoreAst.mkExpr(ELit(TLFloat("1.0", 32)), opExpr.ty, expr.span);
+					SAssign(opExpr, TBAdd, oneF, expr.span);
+				} else {
+					var spec = KotlinLowerExpr.intSpecForType(operand.ty);
+					var one = CoreAst.mkExpr(ELit(brbr.passes.IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), ctx.lowerType(operand.ty), expr.span);
+					SAssign(opExpr, TBAdd, one, expr.span);
+				}
 			case EUnOp(UODecrement, _, operand):
-				var spec = KotlinLowerExpr.intSpecForType(operand.ty);
-				var one = CoreAst.mkExpr(ELit(brbr.passes.IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), ctx.lowerType(operand.ty), expr.span);
-				SAssign(ctx.lowerExpr(operand), TBSub, one, expr.span);
+				var opExpr = ctx.lowerExpr(operand);
+				if (KotlinLowerExpr.isFloat32(expr.ty, expr.floatRole) || KotlinLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
+					var oneF = CoreAst.mkExpr(ELit(TLFloat("1.0", 32)), opExpr.ty, expr.span);
+					SAssign(opExpr, TBSub, oneF, expr.span);
+				} else {
+					var spec = KotlinLowerExpr.intSpecForType(operand.ty);
+					var one = CoreAst.mkExpr(ELit(brbr.passes.IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), ctx.lowerType(operand.ty), expr.span);
+					SAssign(opExpr, TBSub, one, expr.span);
+				}
 			case EFunction(func):
 				SExpr(lowerFunctionExpr(func, expr.ty, expr.span, ctx), expr.span);
-			case EMeta(_, inner):
-				lowerStmt(inner, ctx);
+			case EMeta(meta, inner):
+				if (meta.name == "drop_local" || meta.name == "move_local") {
+					SBlock([], expr.span);
+				} else {
+					lowerStmt(inner, ctx);
+				}
 			case _:
 				SExpr(ctx.lowerExpr(expr), expr.span);
 		};
@@ -605,10 +666,32 @@ class KotlinLowerControlAndDecl {
 		stmts:Array<IrExpr>,
 		ctx:KotlinLowerCtx
 	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var prevShadowed = KotlinLowerExpr.getShadowedInoutNames().copy();
 		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
 			var s = stmts[i];
+			var unwrapped = s;
+			var isVmMeta = false;
+			while (true) {
+				switch (unwrapped.kind) {
+					case EMeta(meta, inner):
+						if (meta.name == "drop_local" || meta.name == "move_local") {
+							isVmMeta = true;
+							break;
+						}
+						unwrapped = inner;
+					case _: break;
+				}
+			}
+			var isVmCall = switch (unwrapped.kind) {
+				case ECall(callee, _): KotlinLowerExpr.isVmOnlyIntrinsicCall(callee) != null;
+				case _: false;
+			};
+			if (isVmMeta || isVmCall) {
+				i = i + 1;
+				continue;
+			}
 			switch (s.kind) {
 				case ESwitch(subject, cases, defaultBody, _):
 					var swStmts = lowerSwitchStmts(subject, cases, defaultBody, s.span, ctx);
@@ -622,6 +705,7 @@ class KotlinLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		KotlinLowerExpr.setShadowedInoutNames(prevShadowed);
 		return out;
 	}
 
@@ -681,6 +765,12 @@ class KotlinLowerControlAndDecl {
 			if (loweredInit != null) {
 				loweredInit = KotlinLowerExpr.coerceRecordLitToTargetType(loweredInit, v.ty, ty, ctx.lowerType, ctx.view);
 			}
+		}
+		if (loweredInit != null && KotlinLowerExpr.isFloat32(v.ty, v.floatRole)) {
+			loweredInit = KotlinLowerExpr.maybeWrapToFloat(loweredInit, ty, span);
+		}
+		if (!v.isInout && KotlinLowerExpr.isInoutLocal(v.name)) {
+			KotlinLowerExpr.shadowInoutName(v.name);
 		}
 		return SLocal(KotlinNameEscape.escape(v.name), ty, mutability, loweredInit, span);
 	}
@@ -991,9 +1081,32 @@ class KotlinLowerControlAndDecl {
 		span:IrSpan,
 		ctx:KotlinLowerCtx
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var prevRet = activeRetIrType;
+		var prevInout = KotlinLowerExpr.getInoutLocals().copy();
+		var prevInoutIds = KotlinLowerExpr.getInoutIds().copy();
+		var prevShadowed = KotlinLowerExpr.getShadowedInoutNames().copy();
+		activeRetIrType = func.retTy;
+		var nextInout:Array<String> = [];
+		var nextInoutIds:Array<Int> = [];
+		var ai = 0;
+		while (ai < func.args.length) {
+			if (func.args[ai].isInout) {
+				nextInout.push(func.args[ai].name);
+				nextInoutIds.push(func.args[ai].id);
+			}
+			ai = ai + 1;
+		}
+		KotlinLowerExpr.setInoutLocals(nextInout);
+		KotlinLowerExpr.setInoutIds(nextInoutIds);
+		KotlinLowerExpr.setShadowedInoutNames([]);
 		var params = lowerParams(func.args, ctx);
 		var retTy = ctx.lowerType(func.retTy);
 		var bodyStmts = func.body != null ? lowerBlockStmts(func.body, ctx) : [];
+		bodyStmts = ensureTailReturn(bodyStmts, func.retTy, retTy);
+		activeRetIrType = prevRet;
+		KotlinLowerExpr.setInoutLocals(prevInout);
+		KotlinLowerExpr.setInoutIds(prevInoutIds);
+		KotlinLowerExpr.setShadowedInoutNames(prevShadowed);
 		return CoreAst.mkExpr(
 			ELambda(params, retTy, TLBBlock(bodyStmts)),
 			ctx.lowerType(exprTy),
@@ -1170,7 +1283,33 @@ class KotlinLowerControlAndDecl {
 			retTy = CoreAst.nullableType(retTy);
 		}
 		var typeParams = collectMethodTypeParams(func, ctx, excludeTypeParams);
+		var prevRet = activeRetIrType;
+		var prevInout = KotlinLowerExpr.getInoutLocals().copy();
+		var prevInoutIds = KotlinLowerExpr.getInoutIds().copy();
+		var prevShadowed = KotlinLowerExpr.getShadowedInoutNames().copy();
+		activeRetIrType = func.retTy;
+		var nextInout:Array<String> = [];
+		var nextInoutIds:Array<Int> = [];
+		var ai = 0;
+		while (ai < func.args.length) {
+			if (func.args[ai].isInout) {
+				nextInout.push(func.args[ai].name);
+				nextInoutIds.push(func.args[ai].id);
+			}
+			ai = ai + 1;
+		}
+		KotlinLowerExpr.setInoutLocals(nextInout);
+		KotlinLowerExpr.setInoutIds(nextInoutIds);
+		KotlinLowerExpr.setShadowedInoutNames([]);
 		var params = lowerParamsWithNullChecks(func.args, func.body, ctx);
+		var bodyStmts = func.body != null ? lowerBlockStmts(func.body, ctx) : null;
+		if (bodyStmts != null) {
+			bodyStmts = ensureTailReturn(bodyStmts, func.retTy, retTy);
+		}
+		activeRetIrType = prevRet;
+		KotlinLowerExpr.setInoutLocals(prevInout);
+		KotlinLowerExpr.setInoutIds(prevInoutIds);
+		KotlinLowerExpr.setShadowedInoutNames(prevShadowed);
 		var isAnyOverride = !isStatic && (
 			(f.name == "toString" && func.args.length == 0)
 			|| (f.name == "hashCode" && func.args.length == 0)
@@ -1182,7 +1321,7 @@ class KotlinLowerControlAndDecl {
 			typeParams: typeParams,
 			params: params,
 			retType: retTy,
-			body: func.body != null ? lowerBlockStmts(func.body, ctx) : null,
+			body: bodyStmts,
 			isStatic: isStatic,
 			isAsync: false,
 			isOverride: f.isOverride || forceOverride || isAnyOverride,
@@ -1202,7 +1341,9 @@ class KotlinLowerControlAndDecl {
 			var ty = ctx.lowerType(a.ty);
 			var isNullable = isNullableIrType(a.ty);
 			var isOpt = isNullable || a.isOptional == true;
-			if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name) && !exprPassesVarToNonNullCtorArg(body, a.id, a.name, ctx.view)) {
+			if (a.isInout) {
+				ty = KotlinLowerExpr.inoutSlotType(ty);
+			} else if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name) && !exprPassesVarToNonNullCtorArg(body, a.id, a.name, ctx.view)) {
 				ty = CoreAst.nullableType(ty);
 				isOpt = true;
 			}
@@ -1229,10 +1370,14 @@ class KotlinLowerControlAndDecl {
 		var i = 0;
 		while (i < args.length) {
 			var a = args[i];
+			var ty = ctx.lowerType(a.ty);
+			if (a.isInout) {
+				ty = KotlinLowerExpr.inoutSlotType(ty);
+			}
 			out.push({
 				name: KotlinNameEscape.escape(a.name),
 				label: null,
-				ty: ctx.lowerType(a.ty),
+				ty: ty,
 				isMutable: a.isMutable,
 				isOptional: isNullableIrType(a.ty) || a.isOptional == true,
 				isInout: a.isInout,
@@ -2290,5 +2435,359 @@ class KotlinLowerControlAndDecl {
 			si = si + 1;
 		}
 		return iface.superClass != null && interfaceTypeDeclaresField(iface.superClass, fieldName, view);
+	}
+
+	static function isVoidOrUnitIrType(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return true;
+		}
+		return switch (ty) {
+			case TVoid: true;
+			case TClass("Void", _) | TClass("Unit", _) | TClass("kotlin.Unit", _): true;
+			case TAbstract("Void", _, _) | TAbstract("Unit", _, _): true;
+			case TTypeRef(inner): isVoidOrUnitIrType(inner);
+			case _: false;
+		};
+	}
+
+	static function ensureTailReturn(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		irRetTy:IrType,
+		tRetTy:TType<KotlinTyExt>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (stmts.length == 0 || isVoidOrUnitIrType(irRetTy)) {
+			return stmts;
+		}
+		var lastIdx = stmts.length - 1;
+		switch (stmts[lastIdx]) {
+			case SExpr(expr, sp):
+				var retExpr = expr;
+				if (KotlinLowerExpr.isFloat32(irRetTy, FRNone)) {
+					retExpr = KotlinLowerExpr.maybeWrapToFloat(retExpr, tRetTy, sp);
+				}
+				var out = stmts.copy();
+				out[lastIdx] = SReturn(retExpr, sp);
+				return out;
+			case _:
+				return stmts;
+		}
+	}
+
+	static inline var DATA_BYTES_CHUNK_SIZE:Int = 4096;
+	static inline var DATA_BYTES_BATCH_CHUNKS:Int = 256;
+
+	static function lowerDataTable(
+		dt:IrDataTable,
+		span:IrSpan
+	):Null<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var escName = KotlinNameEscape.escape(dt.name);
+		var fields = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		var methods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		switch (dt.kind) {
+			case DKBytes:
+				var raw = dt.byteValues != null ? dt.byteValues : [];
+				var totalLen = raw.length;
+				var chunkSize = (dt.chunkSize != null && dt.chunkSize > 0 && dt.chunkSize <= DATA_BYTES_CHUNK_SIZE)
+					? dt.chunkSize
+					: DATA_BYTES_CHUNK_SIZE;
+				var byteArrayTy = CoreAst.namedType("kotlin.ByteArray", "ByteArray", []);
+				var byteBufTy = CoreAst.namedType("java.nio.ByteBuffer", "java.nio.ByteBuffer", []);
+				var intTy = CoreAst.int32Type();
+				var decoderTy = CoreAst.namedType("java.util.Base64.Decoder", "java.util.Base64.Decoder", []);
+				var chunkCount = 0;
+				var offset = 0;
+				var allChunkStmts = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				while (offset < totalLen) {
+					var len = totalLen - offset;
+					if (len > chunkSize) {
+						len = chunkSize;
+					}
+					var chunkBytes = haxe.io.Bytes.alloc(len);
+					var bi = 0;
+					while (bi < len) {
+						chunkBytes.set(bi, raw[offset + bi] & 0xFF);
+						bi = bi + 1;
+					}
+					var b64 = haxe.crypto.Base64.encode(chunkBytes);
+					var chunkFnName = "__chunk_" + Std.string(chunkCount);
+					var decoderCall = CoreAst.mkExpr(ECall(TCTFreeFunc("java.util.Base64.getDecoder", null), []), decoderTy, span);
+					var decodeCall = CoreAst.mkExpr(
+						ECall(TCTMethod(decoderCall, "decode"), [CoreAst.mkExpr(ELit(TLString(b64)), CoreAst.stringType(), span)]),
+						byteArrayTy,
+						span
+					);
+					methods.push({
+						name: chunkFnName,
+						visibility: TVPrivate,
+						typeParams: [],
+						params: [],
+						retType: byteArrayTy,
+						body: [SReturn(decodeCall, span)],
+						isStatic: false,
+						isAsync: false,
+						isOverride: false,
+						span: span
+					});
+					var tmpName = "_c" + Std.string(chunkCount);
+					allChunkStmts.push(SLocal(
+						tmpName,
+						byteArrayTy,
+						TMLet,
+						CoreAst.mkExpr(ECall(TCTFreeFunc(chunkFnName, null), []), byteArrayTy, span),
+						span
+					));
+					var tmpRef = CoreAst.mkExpr(EIdent(tmpName), byteArrayTy, span);
+					var outRef = CoreAst.mkExpr(EIdent("_out"), byteArrayTy, span);
+					allChunkStmts.push(SExpr(
+						CoreAst.mkExpr(
+							ECall(TCTFreeFunc("System.arraycopy", null), [
+								tmpRef,
+								CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, span),
+								outRef,
+								CoreAst.mkExpr(ELit(TLInt(Std.string(offset), 32, true)), intTy, span),
+								CoreAst.mkExpr(EField(tmpRef, "size"), intTy, span)
+							]),
+							CoreAst.unitType(),
+							span
+						),
+						span
+					));
+					offset = offset + len;
+					chunkCount = chunkCount + 1;
+				}
+				var initBody = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				initBody.push(SLocal(
+					"_out",
+					byteArrayTy,
+					TMLet,
+					CoreAst.mkExpr(ECall(TCTFreeFunc("ByteArray", null), [CoreAst.mkExpr(ELit(TLInt(Std.string(totalLen), 32, true)), intTy, span)]), byteArrayTy, span),
+					span
+				));
+				if (chunkCount <= DATA_BYTES_BATCH_CHUNKS) {
+					var si = 0;
+					while (si < allChunkStmts.length) {
+						initBody.push(allChunkStmts[si]);
+						si = si + 1;
+					}
+				} else {
+					var stmtsPerBatch = DATA_BYTES_BATCH_CHUNKS * 2;
+					var batchIdx = 0;
+					var stmtPos = 0;
+					while (stmtPos < allChunkStmts.length) {
+						var batchBody = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+						var endPos = stmtPos + stmtsPerBatch;
+						if (endPos > allChunkStmts.length) {
+							endPos = allChunkStmts.length;
+						}
+						while (stmtPos < endPos) {
+							batchBody.push(allChunkStmts[stmtPos]);
+							stmtPos = stmtPos + 1;
+						}
+						var batchFnName = "__init_batch_" + Std.string(batchIdx);
+						methods.push({
+							name: batchFnName,
+							visibility: TVPrivate,
+							typeParams: [],
+							params: [{name: "_out", label: null, ty: byteArrayTy, isMutable: false, isOptional: false, isInout: false, span: span}],
+							retType: CoreAst.unitType(),
+							body: batchBody,
+							isStatic: false,
+							isAsync: false,
+							isOverride: false,
+							span: span
+						});
+						initBody.push(SExpr(
+							CoreAst.mkExpr(
+								ECall(TCTFreeFunc(batchFnName, null), [CoreAst.mkExpr(EIdent("_out"), byteArrayTy, span)]),
+								CoreAst.unitType(),
+								span
+							),
+							span
+						));
+						batchIdx = batchIdx + 1;
+					}
+				}
+				initBody.push(SReturn(CoreAst.mkExpr(EIdent("_out"), byteArrayTy, span), span));
+				methods.push({
+					name: "__init_data",
+					visibility: TVPrivate,
+					typeParams: [],
+					params: [],
+					retType: byteArrayTy,
+					body: initBody,
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: span
+				});
+				fields.push({
+					name: "data",
+					ty: byteArrayTy,
+					visibility: TVPrivate,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_data", null), []), byteArrayTy, span),
+					span: span
+				});
+				fields.push({
+					name: "length",
+					ty: intTy,
+					visibility: TVPublic,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(ELit(TLInt(Std.string(totalLen), 32, true)), intTy, span),
+					span: span
+				});
+				var wrapCall = CoreAst.mkExpr(
+					ECall(TCTFreeFunc("java.nio.ByteBuffer.wrap", null), [CoreAst.mkExpr(EIdent("data"), byteArrayTy, span)]),
+					byteBufTy,
+					span
+				);
+				var roCall = CoreAst.mkExpr(ECall(TCTMethod(wrapCall, "asReadOnlyBuffer"), []), byteBufTy, span);
+				methods.push({
+					name: "readOnlyView",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [],
+					retType: byteBufTy,
+					body: [SReturn(roCall, span)],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: span
+				});
+				return DExt(KDObjectDecl(escName, fields, methods));
+
+			case DKInts:
+				var intValues = dt.intValues != null ? dt.intValues : [];
+				var intTy = CoreAst.int32Type();
+				var elems = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				var ii = 0;
+				while (ii < intValues.length) {
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(intValues[ii]), 32, true)), intTy, span));
+					ii = ii + 1;
+				}
+				var listTy = CoreAst.arrayType(intTy, true);
+				fields.push({
+					name: "data",
+					ty: listTy,
+					visibility: TVPublic,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(EArrayLit(elems), listTy, span),
+					span: span
+				});
+				var byteBufTy = CoreAst.namedType("java.nio.ByteBuffer", "java.nio.ByteBuffer", []);
+				var intBufTy = CoreAst.namedType("java.nio.IntBuffer", "java.nio.IntBuffer", []);
+				var dataRef = CoreAst.mkExpr(EIdent("data"), listTy, span);
+				var byteCount = CoreAst.mkExpr(EBinary(TBMul, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span), CoreAst.mkExpr(ELit(TLInt("4", 32, true)), intTy, span)), intTy, span);
+				var allocCall = CoreAst.mkExpr(ECall(TCTFreeFunc("java.nio.ByteBuffer.allocate", null), [byteCount]), byteBufTy, span);
+				var bbRef = CoreAst.mkExpr(EIdent("_bb"), byteBufTy, span);
+				var iRef = CoreAst.mkExpr(EIdent("_i"), intTy, span);
+				var loopCond = CoreAst.mkExpr(EBinary(TBLt, iRef, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span)), CoreAst.boolType(), span);
+				var elemAt = CoreAst.mkExpr(EExt(KEArrayGet(dataRef, iRef)), intTy, span);
+				var putCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "putInt"), [elemAt]), byteBufTy, span);
+				var incI = SAssign(iRef, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), intTy, span), span);
+				var flipCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "flip"), []), byteBufTy, span);
+				methods.push({
+					name: "__init_backing",
+					visibility: TVPrivate,
+					typeParams: [],
+					params: [],
+					retType: byteBufTy,
+					body: [
+						SLocal("_bb", byteBufTy, TMLet, allocCall, span),
+						SLocal("_i", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, span), span),
+						SWhile(loopCond, [SExpr(putCall, span), incI], span),
+						SExpr(flipCall, span),
+						SReturn(bbRef, span)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: span
+				});
+				fields.push({
+					name: "_backing",
+					ty: byteBufTy,
+					visibility: TVPrivate,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_backing", null), []), byteBufTy, span),
+					span: span
+				});
+				var backingRef = CoreAst.mkExpr(EIdent("_backing"), byteBufTy, span);
+				var roView = CoreAst.mkExpr(
+					ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(backingRef, "asReadOnlyBuffer"), []), byteBufTy, span), "asIntBuffer"), []),
+					intBufTy,
+					span
+				);
+				methods.push({
+					name: "readOnlyInt32View",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [],
+					retType: intBufTy,
+					body: [SReturn(roView, span)],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: span
+				});
+				return DExt(KDObjectDecl(escName, fields, methods));
+
+			case DKStrings:
+				var strValues = dt.stringValues != null ? dt.stringValues : [];
+				var strTy = CoreAst.stringType();
+				var elems = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				var si = 0;
+				while (si < strValues.length) {
+					elems.push(CoreAst.mkExpr(ELit(TLString(strValues[si])), strTy, span));
+					si = si + 1;
+				}
+				var listTy = CoreAst.arrayType(strTy, true);
+				fields.push({
+					name: "data",
+					ty: listTy,
+					visibility: TVPublic,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(EArrayLit(elems), listTy, span),
+					span: span
+				});
+				return DExt(KDObjectDecl(escName, fields, methods));
+
+			case DKFloats:
+				var fltValues = dt.floatValues != null ? dt.floatValues : [];
+				var fltTy = CoreAst.floatType(64, FRNone);
+				var elems = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				var fi = 0;
+				while (fi < fltValues.length) {
+					var rawF = StringTools.trim(fltValues[fi]);
+					var lowerF = rawF.toLowerCase();
+					var canonF = if (lowerF == "nan") {
+						"NaN";
+					} else if (lowerF == "inf" || lowerF == "+inf" || lowerF == "infinity" || lowerF == "+infinity") {
+						"Infinity";
+					} else if (lowerF == "-inf" || lowerF == "-infinity") {
+						"-Infinity";
+					} else {
+						rawF;
+					};
+					elems.push(CoreAst.mkExpr(ELit(TLFloat(canonF, 64)), fltTy, span));
+					fi = fi + 1;
+				}
+				var listTy = CoreAst.arrayType(fltTy, true);
+				fields.push({
+					name: "data",
+					ty: listTy,
+					visibility: TVPublic,
+					mutability: TMLet,
+					isStatic: true,
+					init: CoreAst.mkExpr(EArrayLit(elems), listTy, span),
+					span: span
+				});
+				return DExt(KDObjectDecl(escName, fields, methods));
+		}
 	}
 }

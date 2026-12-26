@@ -631,7 +631,11 @@ class KotlinPrinterDecl {
 				w.writeln("__fill_" + safeName + "_" + Std.string(ci) + "(_out)");
 				ci++;
 			}
-			w.writeln("return _out");
+			if (elemInfo.isReadOnly) {
+				w.writeln("return java.util.Collections.unmodifiableList(_out)");
+			} else {
+				w.writeln("return _out");
+			}
 		});
 		w.writeln("}");
 		var ci = 0;
