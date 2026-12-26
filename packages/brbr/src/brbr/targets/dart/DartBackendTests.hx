@@ -355,6 +355,7 @@ class DartBackendTests {
 
 	static function testStringEscapingAndConcat():Void {
 		assert(DartPrinterExpr.escapeDartString("hi \"dart\" $x\n") == "hi \\\"dart\\\" \\$x\\n", "escapeDartString handles quote, dollar, newline");
+		assert(DartPrinterExpr.escapeDartString("a\x00b\x08c\x1fd\n\r\t") == "a\\u0000b\\u0008c\\u001fd\\n\\r\\t", "escapeDartString escapes control chars below 0x20");
 		var view = mkEmptyView([]);
 		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTDart);
 		var types = new DartLowerType(view, ownership);

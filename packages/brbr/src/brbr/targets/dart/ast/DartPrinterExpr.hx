@@ -110,6 +110,11 @@ class DartPrinterExpr {
 				buf.add("\\r");
 			} else if (code == 9) {
 				buf.add("\\t");
+			} else if (code < 0x20) {
+				var hex = "0123456789abcdef";
+				buf.add("\\u00");
+				buf.addChar(hex.charCodeAt((code >> 4) & 0x0f));
+				buf.addChar(hex.charCodeAt(code & 0x0f));
 			} else {
 				buf.addChar(code);
 			}
