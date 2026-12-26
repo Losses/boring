@@ -83,7 +83,7 @@ jobs:
       - name: Documentation style check (independent of the generation chain)
         run: nix develop -c bash -c 'bun run check:docs'
       - name: Brbr driver and self-host verification gates
-        run: nix develop -c bash -c 'mkdir -p out/typer && haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js && cp packages/typer/run_cli.ts out/typer/run_cli.ts && haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
+        run: nix develop -c bash -c 'bun install && mkdir -p out/typer && haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js && cp packages/typer/run_cli.ts out/typer/run_cli.ts && haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
       - name: Generate all targets
         run: nix develop -c bash -c 'bun install && bun run gen:all && bun run warning:gate'
       - name: Emit invariants
@@ -909,7 +909,7 @@ jobs:
     env:
       TIQIAN_REPOSITORY: Losses/tiqian
       # tiqian main (includes flake.nix fix dropping removed boring.inputs.reflaxe); carries tools/compile-bundles.py.
-      TIQIAN_REF: 3fe739af587f491d01d93c5ff23d713dc927d073
+      TIQIAN_REF: 9c1786965ed9cf8a4102cac6017925f9adf33c34
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v17

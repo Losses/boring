@@ -164,6 +164,10 @@ open class BoringException: Error, @unchecked Sendable {
         self.message = String(decoding: message, as: UTF16.self)
         self.cause = cause
     }
+
+    public func get_message() -> String {
+        return self.message
+    }
 }
 
 nonisolated(unsafe) public var boringCaptureStack: Bool = false
@@ -635,6 +639,10 @@ public enum UString {
             }
         }
         return result
+    }
+
+    public static func toCodePoints(_ text: String) -> [Int32] {
+        return text.unicodeScalars.map { Int32(bitPattern: $0.value) }
     }
 }
 ';

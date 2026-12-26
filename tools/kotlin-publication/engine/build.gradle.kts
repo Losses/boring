@@ -131,7 +131,7 @@ kotlin {
         commonMain {
             if (hasGeneratedFs) {
                 kotlin.setSrcDirs(listOf(genDir, kmpFsRoot.resolve("commonMain")))
-                kotlin.exclude("runtime/Fs.kt")
+                kotlin.exclude { it.file.canonicalFile == generatedFsFile.canonicalFile }
             } else {
                 kotlin.setSrcDirs(listOf(genDir))
             }
