@@ -1925,6 +1925,9 @@ class KotlinBackendTests {
 			assert(!contains(kt, "code.toChar().toString()"), "String.fromCharCode no longer truncates to 16-bit Char");
 		}
 		assert(contains(KotlinRuntime.USTRING_SOURCE, "fun fromCharCode("), "UString.kt exposes fromCharCode helper");
+		assert(contains(KotlinRuntime.USTRING_SOURCE, "val out = ArrayList<Int>(len)"), "UString.toCodePoints pre-allocates capacity");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "private var shared: Boolean = false") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "return SortedMapTable(keysList, valuesList, compare)"), "SortedMapTableBuilder uses copy-on-write build()");
+		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "return SortedSetTable(items, compare)"), "SortedSetTableBuilder uses copy-on-write build()");
 		assert(contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun equals(other: Any?): Boolean") && contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun hashCode(): Int"), "SortedTable shims override equals and hashCode");
 	}
 

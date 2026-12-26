@@ -62,38 +62,64 @@ class KotlinRuntime {
     }
     private fun advance(s: String, cursor: Int): Int {
         val c = s[cursor].code
-        return cursor + (if (c >= 0xD800 && c <= 0xDBFF && cursor + 1 < s.length && s[cursor + 1].code >= 0xDC00 && s[cursor + 1].code <= 0xDFFF) 2 else 1)
+        if (c < 0xD800 || c > 0xDBFF) return cursor + 1
+        if (cursor + 1 < s.length) {
+            val n = s[cursor + 1].code
+            if (n >= 0xDC00 && n <= 0xDFFF) return cursor + 2
+        }
+        return cursor + 1
     }
     fun count(s: String): Int {
+        val len = s.length
         var total = 0
         var cursor = 0
-        while (cursor < s.length) { total += 1; cursor = advance(s, cursor) }
+        while (cursor < len) {
+            total += 1
+            val c = s[cursor].code
+            if (c >= 0xD800 && c <= 0xDBFF && cursor + 1 < len) {
+                val n = s[cursor + 1].code
+                if (n >= 0xDC00 && n <= 0xDFFF) { cursor += 2; continue }
+            }
+            cursor += 1
+        }
         return total
     }
     fun at(s: String, index: Int): Int? {
         if (index < 0) return null
+        val len = s.length
+        if (index >= len) return null
         var remaining = index
         var cursor = 0
-        while (cursor < s.length) {
-            if (remaining == 0) return codeAt(s, cursor)
+        while (cursor < len) {
+            val c = s[cursor].code
+            val isPair = c >= 0xD800 && c <= 0xDBFF && cursor + 1 < len && s[cursor + 1].code >= 0xDC00 && s[cursor + 1].code <= 0xDFFF
+            if (remaining == 0) {
+                return if (isPair) 0x10000 + ((c - 0xD800) shl 10) + (s[cursor + 1].code - 0xDC00) else c
+            }
             remaining -= 1
-            cursor = advance(s, cursor)
+            cursor += if (isPair) 2 else 1
         }
         return null
     }
     fun slice(s: String, start: Int, end: Int? = null): String {
-        val length = count(s)
-        val from = start.coerceIn(0, length)
-        val until = (end ?: length).coerceIn(0, length)
-        if (until <= from) return \"\"
+        val len = s.length
+        val from = if (start < 0) 0 else start
+        val rawEnd = end ?: len
+        if (rawEnd <= from) return \"\"
         var ordinal = 0
-        var startCursor = 0
+        var startCursor = -1
         var cursor = 0
-        while (ordinal < until) {
+        while (cursor < len && ordinal < rawEnd) {
             if (ordinal == from) startCursor = cursor
-            cursor = advance(s, cursor)
+            val c = s[cursor].code
+            if (c >= 0xD800 && c <= 0xDBFF && cursor + 1 < len) {
+                val n = s[cursor + 1].code
+                if (n >= 0xDC00 && n <= 0xDFFF) { cursor += 2; ordinal += 1; continue }
+            }
+            cursor += 1
             ordinal += 1
         }
+        if (startCursor < 0) return \"\"
         return s.substring(startCursor, cursor)
     }
     private fun encodeCodePoint(codePoint: Int): String {
@@ -114,9 +140,22 @@ class KotlinRuntime {
     fun fromCodePoints(codePoints: Array<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
     fun fromCodePoints(codePoints: List<Int>): String = codePoints.joinToString(\"\") { encodeCodePoint(it) }
     fun toCodePoints(s: String): MutableList<Int> {
-        val out = mutableListOf<Int>()
+        val len = s.length
+        val out = ArrayList<Int>(len)
         var cursor = 0
-        while (cursor < s.length) { out.add(codeAt(s, cursor)); cursor = advance(s, cursor) }
+        while (cursor < len) {
+            val c = s[cursor].code
+            if (c >= 0xD800 && c <= 0xDBFF && cursor + 1 < len) {
+                val n = s[cursor + 1].code
+                if (n >= 0xDC00 && n <= 0xDFFF) {
+                    out.add(0x10000 + ((c - 0xD800) shl 10) + (n - 0xDC00))
+                    cursor += 2
+                    continue
+                }
+            }
+            out.add(c)
+            cursor += 1
+        }
         return out
     }
     fun compareTo(a: String, b: String): Int = a.compareTo(b)
@@ -844,10 +883,16 @@ class SortedMapTable<K, V>(
 class SortedMapTableBuilder<K, V>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
-    private val keysList: MutableList<K> = mutableListOf()
-    private val valuesList: MutableList<V> = mutableListOf()
+    private var keysList: MutableList<K> = mutableListOf()
+    private var valuesList: MutableList<V> = mutableListOf()
+    private var shared: Boolean = false
 
     fun put(key: K, value: V) {
+        if (shared) {
+            keysList = keysList.toMutableList()
+            valuesList = valuesList.toMutableList()
+            shared = false
+        }
         var lo = 0
         var hi = keysList.size - 1
         while (lo <= hi) {
@@ -893,7 +938,10 @@ class SortedMapTableBuilder<K, V>(
     fun size(): Int = keysList.size
     val size: Int get() = keysList.size
 
-    fun build(): SortedMapTable<K, V> = SortedMapTable(keysList.toList(), valuesList.toList(), compare)
+    fun build(): SortedMapTable<K, V> {
+        shared = true
+        return SortedMapTable(keysList, valuesList, compare)
+    }
 }
 
 object SortedMap {
@@ -949,9 +997,14 @@ class SortedSetTable<K>(
 class SortedSetTableBuilder<K>(
     private val compare: (K, K) -> Int = ::defaultSortedCompare
 ) {
-    private val items: MutableList<K> = mutableListOf()
+    private var items: MutableList<K> = mutableListOf()
+    private var shared: Boolean = false
 
     fun put(key: K) {
+        if (shared) {
+            items = items.toMutableList()
+            shared = false
+        }
         var lo = 0
         var hi = items.size - 1
         while (lo <= hi) {
@@ -980,7 +1033,10 @@ class SortedSetTableBuilder<K>(
     fun size(): Int = items.size
     val size: Int get() = items.size
 
-    fun build(): SortedSetTable<K> = SortedSetTable(items.toList(), compare)
+    fun build(): SortedSetTable<K> {
+        shared = true
+        return SortedSetTable(items, compare)
+    }
 }
 
 object SortedSet {
