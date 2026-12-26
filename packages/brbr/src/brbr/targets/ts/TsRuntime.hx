@@ -65,6 +65,7 @@ export function boringToString(v: unknown): string {
       }
       return out + ")";
     }
+    if (v instanceof Map) return "{}";
     if (Array.isArray(v)) {
       let out = "[";
       for (let i = 0; i < v.length; i += 1) {
@@ -742,6 +743,15 @@ export function boringPathDirname(p: string): string {
 
 export function boringPathJoin(...parts: string[]): string {
   return boringPathNormalize(parts.filter((s) => s.length > 0).join("/"));
+}
+
+export function boringCharCodeAt(s: string, index: number): number | null {
+  const c = s.charCodeAt(index);
+  return Number.isNaN(c) ? null : c;
+}
+
+export function boringCreateEnum<T>(enumObj: Record<string, T>, name: string): T | null {
+  return Object.prototype.hasOwnProperty.call(enumObj, name) ? (enumObj[name] ?? null) : null;
 }
 
 export function compareSortedKeys(a: unknown, b: unknown): number {

@@ -1848,7 +1848,7 @@ class TsLowerExpr {
 			}
 			if (fieldName == "createEnum" && args.length == 2) {
 				return CoreAst.mkExpr(
-					EExt(TEInlineObjectLit([{name: "tag", value: args[1], isShorthand: false}])),
+					ECall(TCTFreeFunc("boringCreateEnum", null), [args[0], args[1]]),
 					outTy,
 					span
 				);
@@ -1969,7 +1969,13 @@ class TsLowerExpr {
 			return switch (fieldName) {
 				case "substr":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "substr"), args), outTy, span);
-				case "toLowerCase" | "toUpperCase" | "indexOf" | "lastIndexOf" | "split" | "charAt" | "charCodeAt" | "startsWith" | "endsWith" | "trim" | "replace":
+				case "charCodeAt":
+					if (args.length == 1) {
+						CoreAst.mkExpr(ECall(TCTFreeFunc("boringCharCodeAt", null), [recvExpr, args[0]]), outTy, span);
+					} else {
+						null;
+					}
+				case "toLowerCase" | "toUpperCase" | "indexOf" | "lastIndexOf" | "split" | "charAt" | "startsWith" | "endsWith" | "trim" | "replace":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
 					null;
@@ -2064,6 +2070,13 @@ class TsLowerExpr {
 						var srcEnd = CoreAst.mkExpr(EBinary(TBAdd, args[2], args[3]), CoreAst.int32Type(), span);
 						var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(args[1], "subarray"), [args[2], srcEnd]), outTy, span);
 						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), [srcSlice, args[0]]), outTy, span);
+					} else {
+						null;
+					}
+				case "fill":
+					if (args.length == 3) {
+						var fillEnd = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "fill"), [args[2], args[0], fillEnd]), outTy, span);
 					} else {
 						null;
 					}
@@ -2587,6 +2600,14 @@ class TsLowerExpr {
 					var en = view.getEnum(fullName);
 					if (en != null) {
 						return "compare" + localName;
+					}
+					var td = view.getTypedef(fullName);
+					if (td != null) {
+						switch (td.target) {
+							case TAnon(_, fields) if (fields.length > 0):
+								return "compare" + localName;
+							case _:
+						}
 					}
 				}
 				"compareSortedKeys";

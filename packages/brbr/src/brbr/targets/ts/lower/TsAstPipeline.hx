@@ -79,6 +79,8 @@ class TsAstPipeline {
 		"boringParseInt",
 		"boringParseFloat",
 		"boringToString",
+		"boringCharCodeAt",
+		"boringCreateEnum",
 		"formatFloatRuntime",
 		"readUnit",
 		"StringBuf",

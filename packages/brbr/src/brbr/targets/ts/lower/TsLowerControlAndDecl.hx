@@ -367,6 +367,90 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+
+	static function rewriteChainedCoalescingParams(
+		bodyStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		paramNames:Array<String>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var resolvedMap:Map<String, TExpr<TsStmtExt, TsExprExt, TsTyExt>> = new Map();
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		var inPrologue = true;
+		while (i < bodyStmts.length) {
+			var st = bodyStmts[i];
+			if (inPrologue) {
+				switch (st) {
+					case SLocal(localName, localTy, mut, init, sp):
+						switch (init.kind) {
+							case EExt(TENullishCoalesce({kind: EIdent(pName)}, rhs)) if (paramNames.indexOf(pName) >= 0):
+								var rewrittenRhs = switch (rhs.kind) {
+									case EIdent(rName) if (resolvedMap.exists(rName)):
+										resolvedMap.get(rName);
+									case _:
+										rhs;
+								};
+								var newInit = if (rewrittenRhs != rhs) {
+									CoreAst.mkExpr(EExt(TENullishCoalesce(CoreAst.mkExpr(EIdent(pName), init.ty, init.span), rewrittenRhs)), init.ty, init.span);
+								} else {
+									init;
+								};
+								var newTy = if (rewrittenRhs != rhs) {
+									switch (rewrittenRhs.ty) {
+										case TTyNullable(_): localTy;
+										case _: rewrittenRhs.ty;
+									}
+								} else {
+									localTy;
+								};
+								resolvedMap.set(pName, CoreAst.mkExpr(EIdent(localName), newTy, sp));
+								out.push(SLocal(localName, newTy, mut, newInit, sp));
+							case _:
+								inPrologue = false;
+								out.push(st);
+						}
+					case SAssign(lhs, null, rhs, sp):
+						var isNonNullWrapped = false;
+						var coreRhs = switch (rhs.kind) {
+							case EExt(TENonNullAssert(inner)):
+								isNonNullWrapped = true;
+								inner;
+							case _:
+								rhs;
+						};
+						switch (coreRhs.kind) {
+							case EExt(TENullishCoalesce({kind: EIdent(pName)}, fb)) if (paramNames.indexOf(pName) >= 0):
+								var rewrittenFb = switch (fb.kind) {
+									case EIdent(rName) if (resolvedMap.exists(rName)):
+										resolvedMap.get(rName);
+									case _:
+										fb;
+								};
+								var newCore = if (rewrittenFb != fb) {
+									CoreAst.mkExpr(EExt(TENullishCoalesce(CoreAst.mkExpr(EIdent(pName), coreRhs.ty, coreRhs.span), rewrittenFb)), coreRhs.ty, coreRhs.span);
+								} else {
+									coreRhs;
+								};
+								var newRhs = isNonNullWrapped
+									? CoreAst.mkExpr(EExt(TENonNullAssert(newCore)), rhs.ty, rhs.span)
+									: newCore;
+								resolvedMap.set(pName, lhs);
+								out.push(SAssign(lhs, null, newRhs, sp));
+							case _:
+								inPrologue = false;
+								out.push(st);
+						}
+					case _:
+						inPrologue = false;
+						out.push(st);
+				}
+			} else {
+				out.push(st);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
 	static function buildDataClassComparator(
 		className:String,
 		fields:Array<IrField>,
@@ -426,8 +510,26 @@ class TsLowerControlAndDecl {
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TClass(fn, _) if (fn == "String" || fn == "std.String"):
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
-			case TEnum(_, _):
-				["if (" + aF + ".tag !== " + bF + ".tag) return " + aF + ".tag < " + bF + ".tag ? -1 : 1;"];
+			case TEnum(fn, _):
+				var en = view.getEnum(fn);
+				if (en != null && en.ctors.length > 0) {
+					var ordName = "_eo" + aux.n;
+					aux.n = aux.n + 1;
+					var entries:Array<String> = [];
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						entries.push('"' + en.ctors[ci].name + '": ' + ci);
+						ci = ci + 1;
+					}
+					[
+						"if (" + aF + ".tag !== " + bF + ".tag) {",
+						"  const " + ordName + ": Record<string, number> = { " + entries.join(", ") + " };",
+						"  return (" + ordName + "[" + aF + ".tag] ?? 0) - (" + ordName + "[" + bF + ".tag] ?? 0);",
+						"}"
+					];
+				} else {
+					["if (" + aF + ".tag !== " + bF + ".tag) return " + aF + ".tag < " + bF + ".tag ? -1 : 1;"];
+				}
 			case TClass(fn, params) if ((fn == "Array" || fn == "std.Array" || fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1):
 				var idx = "_i" + aux.n;
 				var len = "_l" + aux.n;
@@ -475,8 +577,22 @@ class TsLowerControlAndDecl {
 				} else {
 					["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 				}
+			case TAbstract(afn, aparams, _) if ((afn == "Array" || afn == "std.Array" || afn == "haxe.ds.ReadOnlyArray" || afn == "std.ReadOnlyArray" || afn == "ReadOnlyArray") && aparams.length == 1):
+				comparatorLinesForField(aF, bF, TClass("Array", [aparams[0]]), view, nanCounter, visited, aux);
 			case TAbstract(_, _, underlying):
 				comparatorLinesForField(aF, bF, underlying, view, nanCounter, visited, aux);
+			case TAnon(_, anonFields):
+				var out:Array<String> = [];
+				var ai = 0;
+				while (ai < anonFields.length) {
+					var af = anonFields[ai];
+					var afLines = comparatorLinesForField(aF + "." + af.name, bF + "." + af.name, af.ty, view, nanCounter, visited, aux);
+					for (l in afLines) {
+						out.push(l);
+					}
+					ai = ai + 1;
+				}
+				out;
 			case TNull(inner):
 				var isScalarInner = switch (inner) {
 					case TInt(_) | TFloat(_) | TBool | TString: true;
@@ -1273,6 +1389,25 @@ class TsLowerControlAndDecl {
 							return withPrefix([
 								SLocal(vDecl.name, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, cur.span), expr.span),
 								forLoop
+							]);
+						case _:
+					}
+				case _:
+			}
+		} else if (isRangeForComp && lhsExpr != null) {
+			switch (cur.kind) {
+				case EArrayDecl(elems):
+					switch (elems[0].kind) {
+						case ERangeFor(iterVar, startExpr, endExpr, body):
+							var arrTy = ctx.lowerType(cur.ty);
+							var tmpName = "_comp";
+							var arrIdent = CoreAst.mkExpr(EIdent(tmpName), arrTy, cur.span);
+							var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
+							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);
+							return withPrefix([
+								SLocal(tmpName, arrTy, TMConst, CoreAst.mkExpr(EArrayLit([]), arrTy, cur.span), cur.span),
+								forLoop,
+								SAssign(lhsExpr, null, arrIdent, expr.span)
 							]);
 						case _:
 					}
@@ -2240,6 +2375,10 @@ class TsLowerControlAndDecl {
 		var bodyStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = func.body != null
 			? lowerBlockStmts(func.body, ctx)
 			: [];
+		if (bodyStmts.length >= 2 && func.args.length > 0) {
+			var pNames:Array<String> = [for (fa in func.args) fa.name];
+			bodyStmts = rewriteChainedCoalescingParams(bodyStmts, pNames);
+		}
 		activeRetType = prevRetType;
 		activeRetIrType = prevRetIrType;
 		TsLowerExpr.setInoutLocals(prevInoutNames);
