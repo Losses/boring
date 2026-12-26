@@ -406,6 +406,7 @@ class VmExecTest {
 			compilerSemanticsHash: "",
 			typeVmConfigDigest: "",
 			typeFns: [],
+			strippedTypeFnCount: 0,
 			executeTypeFns: false,
 			exportedDataDigests: [],
 			poolStrings: ["cap_mod"],

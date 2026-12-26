@@ -81,6 +81,7 @@ typedef BbcDecodedModule = {
 	compilerSemanticsHash:String,
 	typeVmConfigDigest:String,
 	typeFns:Array<BbcMetaTypeFnInfo>,
+	strippedTypeFnCount:Int,
 	executeTypeFns:Bool,
 	exportedDataDigests:Array<BbcMetaDataDigestInfo>,
 	poolStrings:Array<String>,
@@ -957,6 +958,7 @@ class BbcReader {
 			return mkErr("META_TYPEFN_TRUNCATED", "META typeFnCount exceeds remaining META bytes", metaEntry.offset + mCur);
 		}
 		var typeFns:Array<BbcMetaTypeFnInfo> = [];
+		var strippedTypeFnCount = 0;
 		i = 0;
 		while (i < typeFnCount) {
 			if (mCur + 23 > metaBytes.length) {
@@ -982,6 +984,8 @@ class BbcReader {
 					isExported: tfExportedByte != 0,
 					paramCount: tfParamCount
 				});
+			} else {
+				strippedTypeFnCount = strippedTypeFnCount + 1;
 			}
 			i = i + 1;
 		}
@@ -1280,6 +1284,7 @@ class BbcReader {
 			compilerSemanticsHash: compilerSemanticsHash,
 			typeVmConfigDigest: typeVmConfigDigest,
 			typeFns: typeFns,
+			strippedTypeFnCount: strippedTypeFnCount,
 			executeTypeFns: false,
 			exportedDataDigests: exportedDataDigests,
 			poolStrings: poolStrings,
