@@ -1227,13 +1227,27 @@ class SwiftLowerControlAndDecl {
 		var lastIdx = out.length - 1;
 		switch (out[lastIdx]) {
 			case SExpr(e, sp):
-				out[lastIdx] = SReturn(e, sp);
+				var isFatal = switch (e.kind) {
+					case ECall(TCTFreeFunc("fatalError", _), _): true;
+					case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+					case _: false;
+				};
+				if (!isFatal) {
+					out[lastIdx] = SReturn(e, sp);
+				}
 			case SBlock(inner, sp):
 				out[lastIdx] = SBlock(wrapTailWithReturn(inner, sp), sp);
 			case SIf(cond, thenB, elseB, sp):
 				var wt = wrapTailWithReturn(thenB, sp);
 				var we = elseB != null ? wrapTailWithReturn(elseB, sp) : null;
 				out[lastIdx] = SIf(cond, wt, we, sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (a in arms) {
+					outArms.push({pattern: a.pattern, guard: a.guard, body: wrapTailWithReturn(a.body, sp)});
+				}
+				var outDef = defArm != null ? wrapTailWithReturn(defArm, sp) : null;
+				out[lastIdx] = SSwitch(subj, outArms, outDef, sp);
 			case SReturn(_, _) | SThrow(_, _):
 			case _:
 		}

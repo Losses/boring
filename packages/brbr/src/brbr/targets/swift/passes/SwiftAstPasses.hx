@@ -2335,6 +2335,40 @@ class SwiftAstPasses {
 		return false;
 	}
 
+	static function isFatalErrorExpr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECall(TCTFreeFunc("fatalError", _), _): true;
+			case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+			case _: false;
+		};
+	}
+
+	static function rewriteTailExprToAssign(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		targetName:String,
+		targetTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (stmts.length == 0) return stmts;
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		out[lastIdx] = switch (out[lastIdx]) {
+			case SExpr(val, sp) if (!isResultType(val.ty) && !isFatalErrorExpr(val)):
+				SAssign(CoreAst.mkExpr(EIdent(targetName), targetTy, sp), null, val, sp);
+			case SBlock(inner, sp):
+				SBlock(rewriteTailExprToAssign(inner, targetName, targetTy), sp);
+			case SIf(cond, tBody, eBody, sp):
+				SIf(cond, rewriteTailExprToAssign(tBody, targetName, targetTy), eBody != null ? rewriteTailExprToAssign(eBody, targetName, targetTy) : null, sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (a in arms) {
+					outArms.push({pattern: a.pattern, guard: a.guard, body: rewriteTailExprToAssign(a.body, targetName, targetTy)});
+				}
+				SSwitch(subj, outArms, defArm != null ? rewriteTailExprToAssign(defArm, targetName, targetTy) : null, sp);
+			case other: other;
+		};
+		return out;
+	}
+
 	static function rewriteBlockReturnsToAssign(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		targetName:String,
@@ -2658,6 +2692,8 @@ class SwiftAstPasses {
 								if (bTail != null) {
 									var outBTail = transformExpr(bTail, scope);
 									outElseStmts.push(SAssign(CoreAst.mkExpr(EIdent(name), ty, span), null, outBTail, span));
+								} else {
+									outElseStmts = rewriteTailExprToAssign(outElseStmts, name, ty);
 								}
 								popScopeTo(scope, savedB);
 								var nameBinding:LocalBinding = {name: name, mutated: true};
@@ -2690,6 +2726,8 @@ class SwiftAstPasses {
 										if (bTail != null) {
 											var outBTail = transformExpr(bTail, scope);
 											outElseStmts.push(SAssign(CoreAst.mkExpr(EIdent(name), ty, span), null, outBTail, span));
+										} else {
+											outElseStmts = rewriteTailExprToAssign(outElseStmts, name, ty);
 										}
 										popScopeTo(scope, savedB);
 										var tmpBinding:LocalBinding = {name: tmpName, mutated: false};
@@ -3798,6 +3836,13 @@ class SwiftAstPasses {
 						fnHasPropagateThrow = true;
 					} else {
 						outStmts = rewriteNonResultReturnsInBlock(outStmts, false);
+					}
+					var isVoidBlock = switch (expr.ty) {
+						case TTyScalar(TSVoid): true;
+						case _: false;
+					};
+					if (outTail == null && outStmts.length > 0 && !isVoidBlock) {
+						outStmts = brbr.targets.swift.lower.SwiftLowerControlAndDecl.wrapTailWithReturn(outStmts, expr.span);
 					}
 				}
 				var blockFloat = extractFloatTy(expr.ty);

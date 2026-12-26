@@ -1147,5 +1147,31 @@ class SwiftBackendTests {
 		assert(contains(prelude, "0xDC00 + (cp & 0x3FF)"), "boringCharCodeAt decodes 4-byte UTF-8 low surrogate");
 		assert(contains(prelude, "0xF000 && unit <= 0xF7FF"), "boringCharCodeAt preserves unpaired surrogate mapping");
 		assert(contains(prelude, "while Int(boringStrLen(out)) < target"), "StringTools lpad/rpad use boringStrLen");
+
+		// 8. wrapTailWithReturn recurses into SSwitch arms and skips fatalError
+		var swRes = brbr.targets.swift.lower.SwiftLowerControlAndDecl.wrapTailWithReturn([
+			SSwitch(
+				CoreAst.mkExpr(EIdent("idx"), tI32, sp()),
+				[
+					{
+						pattern: PLit(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), tI32, sp())),
+						guard: null,
+						body: [
+							SLocal("ok", CoreAst.boolType(), TMLet, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), sp()), sp()),
+							SExpr(CoreAst.mkExpr(EIdent("ok"), CoreAst.boolType(), sp()), sp())
+						]
+					}
+				],
+				[
+					SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("fatalError", null), [CoreAst.mkExpr(ELit(TLString("boom")), tStr, sp())]), CoreAst.voidType(), sp()), sp())
+				],
+				sp()
+			)
+		], sp());
+		var swW3 = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(swW3, swRes[0]);
+		var swText = swW3.finish();
+		assert(contains(swText, "return ok"), "wrapTailWithReturn wraps SSwitch arm tail with return: " + swText);
+		assert(!contains(swText, "return fatalError"), "wrapTailWithReturn does not wrap fatalError: " + swText);
 	}
 }
