@@ -432,6 +432,16 @@ class SwiftAstPasses {
 		return null;
 	}
 
+	static function isTernaryWithNullBranch(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECond(_, t, e):
+				var tNull = switch (t.kind) { case ELit(TLNull): true; case _: false; };
+				var eNull = switch (e.kind) { case ELit(TLNull): true; case _: false; };
+				tNull || eNull;
+			case _: false;
+		};
+	}
+
 	static function isNullableTy(ty:TType<SwiftTyExt>):Bool {
 		return switch (ty) {
 			case TTyNullable(_): true;
@@ -1341,7 +1351,7 @@ class SwiftAstPasses {
 								case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
 								case _: false;
 							};
-							if (!isNullLit) {
+							if (!isNullLit && !isTernaryWithNullBranch(rval)) {
 								rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
 							}
 						}
@@ -3941,7 +3951,7 @@ class SwiftAstPasses {
 								case ELit(TLNull): true;
 								case _: false;
 							};
-							if (!isNullLit) {
+							if (!isNullLit && !isTernaryWithNullBranch(val)) {
 								val = CoreAst.mkExpr(EExt(SEForceUnwrap(val)), declaredTy, val.span);
 							}
 						}
@@ -4133,6 +4143,8 @@ class SwiftAstPasses {
 					case ECall(TCTFreeFunc("boringCharCodeAt", _), _):
 						outInner.kind;
 					case EIdent(nm) if (isNarrowed(nm)):
+						outInner.kind;
+					case ECond(_, _, _) if (isTernaryWithNullBranch(outInner)):
 						outInner.kind;
 					case _:
 						EExt(SEForceUnwrap(outInner));

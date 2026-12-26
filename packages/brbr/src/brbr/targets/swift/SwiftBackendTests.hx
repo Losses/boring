@@ -1224,5 +1224,40 @@ class SwiftBackendTests {
 		for (nhs in notHoisted) brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(nhW, nhs);
 		var nhText = nhW.finish();
 		assert(!contains(nhText, "boringToUtf16"), "hoistUtf16InStmts skips loop that reassigns text: " + nhText);
+
+		// 11. R96B: SEForceUnwrap around ECond with a literal nil branch is stripped
+		var f64 = CoreAst.floatType(64, FloatRole.FRNone);
+		var condE = CoreAst.mkExpr(EIdent("changed"), CoreAst.boolType(), sp());
+		var valE = CoreAst.mkExpr(EIdent("fontSize"), f64, sp());
+		var nullE = CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(f64), sp());
+		var optTern = CoreAst.mkExpr(ECond(condE, valE, nullE), CoreAst.nullableType(f64), sp());
+		var forcedTern = CoreAst.mkExpr(EExt(SEForceUnwrap(optTern)), f64, sp());
+		var r96File:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "demo.R96B",
+			outputPath: "demo/R96B.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [
+						{name: "changed", label: null, ty: CoreAst.boolType(), isMutable: false, isOptional: false, isInout: false, span: sp()},
+						{name: "fontSize", label: null, ty: f64, isMutable: false, isOptional: false, isInout: false, span: sp()}
+					],
+					retType: CoreAst.nullableType(f64),
+					body: [SReturn(forcedTern, sp())],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp()
+				})
+			]
+		};
+		var swText = SwiftPrinterDecl.printFile(SwiftAstPasses.runFile(r96File));
+		assert(contains(swText, "changed ? fontSize : nil") && !contains(swText, "nil)!"), "SwiftAstPasses strips SEForceUnwrap on nil-branch ternary: " + swText);
 	}
 }
