@@ -42,7 +42,7 @@ typedef ArithMethodSpec = {
  * entrypoint Display check, and panicking / checked / wrapping / saturating
  * arithmetic method rules.
  *
- * Strictly isolated from beep.Vm / beep.BbcWriter / beep.VmExec / beep.TypeVm.
+ * Strictly isolated from runtime execution, bytecode serialization, and TypeVm.
  */
 class TyperEffects {
 	public static function isFixedWidthInt(ty:BeepType, subst:HashMap<Int, BeepType>):Bool {
@@ -347,5 +347,23 @@ class TyperEffects {
 			});
 		}
 		return BTNever;
+	}
+
+	/**
+	 * True when a binary operator on fixed-width integers or Decimal lowers
+	 * with panicking overflow/div-by-zero semantics (never entering $fault).
+	 */
+	public static function isPanicArithBinOp(op:BinOp):Bool {
+		return switch (op) {
+			case OpAdd, OpSub, OpMul, OpDiv, OpMod: true;
+			default: false;
+		};
+	}
+
+	/**
+	 * True when a declaration carries an @on async port handler attribute.
+	 */
+	public static function isAsyncOnHandler(attrs:Array<Attr>):Bool {
+		return TyperRecords.hasAttr(attrs, "on");
 	}
 }

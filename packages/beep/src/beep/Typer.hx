@@ -740,6 +740,15 @@ class Typer {
 		};
 	}
 
+	static function isDecimalType(ty:BeepType):Bool {
+		return switch (ty) {
+			case BTDecimal: true;
+			case BTNamed(modName, name, args):
+				name == "Decimal" && args.length == 0 && (modName == "std.decimal" || modName == "");
+			default: false;
+		};
+	}
+
 	/**
 	 * Structural type equality (zero string comparisons).
 	 */
@@ -772,7 +781,7 @@ class Typer {
 			case BTFloat32:
 				switch (rb) { case BTFloat32: true; default: false; };
 			case BTDecimal:
-				switch (rb) { case BTDecimal: true; default: false; };
+				isDecimalType(rb);
 			case BTString:
 				switch (rb) { case BTString: true; default: false; };
 			case BTChar:
@@ -786,7 +795,9 @@ class Typer {
 			case BTVar(idA):
 				switch (rb) { case BTVar(idB): idA == idB; default: false; };
 			case BTNamed(modA, nameA, argsA):
-				switch (rb) {
+				if (isDecimalType(ra) && isDecimalType(rb)) {
+					true;
+				} else switch (rb) {
 					case BTNamed(modB, nameB, argsB):
 						if (modA != modB || nameA != nameB || argsA.length != argsB.length) {
 							false;
@@ -1887,6 +1898,337 @@ class Typer {
 		};
 	}
 
+	static function isUnshadowedPreludeName(ctx:TypeCtx, name:String):Bool {
+		if (lookupLocal(ctx, name) != null) return false;
+		var mod = ctx.currentModule;
+		return !mod.symbols.exists(name) && !mod.importedSymbols.exists(name);
+	}
+
+	static function lookupEnumVariantExprType(
+		ctx:TypeCtx,
+		ownerName:String,
+		variantName:String,
+		span:Span
+	):Null<BeepType> {
+		if (lookupLocal(ctx, ownerName) != null) return null;
+		var mod = ctx.currentModule;
+		var targetMod:Null<String> = null;
+		var targetName:Null<String> = null;
+		if (mod.symbols.exists(ownerName)) {
+			targetMod = mod.moduleName;
+			targetName = ownerName;
+		} else if (mod.importedSymbols.exists(ownerName)) {
+			var entry = mod.importedSymbols.get(ownerName);
+			if (entry != null) {
+				targetMod = entry.moduleName;
+				targetName = entry.name;
+			}
+		}
+		if (targetMod == null || targetName == null) return null;
+		var ts = lookupTypeScheme(ctx, targetMod, targetName);
+		if (ts == null || !ts.isEnum) return null;
+		var matched:Null<BeepEnumVariant> = null;
+		var vi = 0;
+		while (vi < ts.variants.length) {
+			if (ts.variants[vi].name == variantName) {
+				matched = ts.variants[vi];
+				break;
+			}
+			vi = vi + 1;
+		}
+		if (matched == null) return null;
+		var mapping = new HashMap<Int, BeepType>();
+		var instArgs:Array<BeepType> = [];
+		var ti = 0;
+		while (ti < ts.typeParams.length) {
+			var tv = freshTypeVar(ctx, span);
+			mapping.set(ts.typeParams[ti].id, tv);
+			instArgs.push(tv);
+			ti = ti + 1;
+		}
+		var retEnumTy = BTNamed(targetMod, targetName, instArgs);
+		return switch (matched.payload) {
+			case BVPUnit:
+				retEnumTy;
+			case BVPTuple(types):
+				var pTys:Array<BeepType> = [];
+				var i = 0;
+				while (i < types.length) {
+					pTys.push(substituteType(types[i], mapping));
+					i = i + 1;
+				}
+				BTFn(pTys, retEnumTy, false);
+			case BVPNamed(_):
+				retEnumTy;
+		};
+	}
+
+	static function tryCheckBuiltinOrPreludeCall(
+		ctx:TypeCtx,
+		callee:Expr,
+		typeArgs:Array<TypeExpr>,
+		args:Array<NamedOrPosArg>,
+		expected:Null<BeepType>,
+		span:Span
+	):Null<BeepType> {
+		switch (callee) {
+			case EIdent(name, _):
+				if (!isUnshadowedPreludeName(ctx, name)) return null;
+				// Generic container type turbofish receiver: e.g. MutArray::<Int> in MutArray::<Int>.new()
+				var genArity = builtinGenericArity(name);
+				if (typeArgs.length > 0 && args.length == 0 && genArity >= 0) {
+					if (typeArgs.length != genArity) {
+						pushErr(
+							ctx,
+							TETurbofishArityMismatch,
+							"turbofish on '" + name + "' expects " + genArity + " type argument(s), got " + typeArgs.length,
+							span
+						);
+					}
+					var instArgs:Array<BeepType> = [];
+					var ti = 0;
+					while (ti < genArity) {
+						instArgs.push(ti < typeArgs.length ? resolveTypeExpr(ctx, typeArgs[ti]) : freshTypeVar(ctx, span));
+						ti = ti + 1;
+					}
+					return BTNamed("", name, instArgs);
+				}
+				// Prelude Result/Option constructors: Ok(v), Err(e), Some(v)
+				if (typeArgs.length == 0) {
+					if (name == "Ok") {
+						if (args.length != 1) {
+							pushErr(ctx, TEArgArityMismatch, "call to 'Ok' expects 1 argument(s), got " + args.length, span);
+						}
+						var okTy = freshTypeVar(ctx, span);
+						var errTy = freshTypeVar(ctx, span);
+						var resTy = BTNamed("", "Result", [okTy, errTy]);
+						if (expected != null) {
+							switch (resolve(expected, ctx.subst)) {
+								case BTNamed(_, "Result", eArgs) if (eArgs.length == 2):
+									unify(ctx, okTy, eArgs[0], span);
+									unify(ctx, errTy, eArgs[1], span);
+								default:
+							}
+						}
+						var i = 0;
+						while (i < args.length) {
+							if (i == 0) checkExpr(ctx, args[i].value, okTy) else synthExpr(ctx, args[i].value);
+							i = i + 1;
+						}
+						if (expected != null) unify(ctx, resTy, expected, span);
+						return resTy;
+					}
+					if (name == "Err") {
+						if (args.length != 1) {
+							pushErr(ctx, TEArgArityMismatch, "call to 'Err' expects 1 argument(s), got " + args.length, span);
+						}
+						var okTy = freshTypeVar(ctx, span);
+						var errTy = freshTypeVar(ctx, span);
+						var resTy = BTNamed("", "Result", [okTy, errTy]);
+						if (expected != null) {
+							switch (resolve(expected, ctx.subst)) {
+								case BTNamed(_, "Result", eArgs) if (eArgs.length == 2):
+									unify(ctx, okTy, eArgs[0], span);
+									unify(ctx, errTy, eArgs[1], span);
+								default:
+							}
+						}
+						var i = 0;
+						while (i < args.length) {
+							if (i == 0) checkExpr(ctx, args[i].value, errTy) else synthExpr(ctx, args[i].value);
+							i = i + 1;
+						}
+						if (expected != null) unify(ctx, resTy, expected, span);
+						return resTy;
+					}
+					if (name == "Some") {
+						if (args.length != 1) {
+							pushErr(ctx, TEArgArityMismatch, "call to 'Some' expects 1 argument(s), got " + args.length, span);
+						}
+						var innerTy = freshTypeVar(ctx, span);
+						var optTy = BTNamed("", "Option", [innerTy]);
+						if (expected != null) {
+							switch (resolve(expected, ctx.subst)) {
+								case BTNamed(_, "Option", eArgs) if (eArgs.length == 1):
+									unify(ctx, innerTy, eArgs[0], span);
+								default:
+							}
+						}
+						var i = 0;
+						while (i < args.length) {
+							if (i == 0) checkExpr(ctx, args[i].value, innerTy) else synthExpr(ctx, args[i].value);
+							i = i + 1;
+						}
+						if (expected != null) unify(ctx, optTy, expected, span);
+						return optTy;
+					}
+				}
+			case EField(obj, field, _):
+				// Static associated calls on primitive/builtin type receivers
+				switch (obj) {
+					case EIdent(typeName, _):
+						if (isUnshadowedPreludeName(ctx, typeName) && (resolveBuiltinType(typeName) != null || builtinGenericArity(typeName) >= 0)) {
+							if (field == "new") {
+								var aIdx = 0;
+								while (aIdx < args.length) {
+									synthExpr(ctx, args[aIdx].value);
+									aIdx = aIdx + 1;
+								}
+								var genArity = builtinGenericArity(typeName);
+								var retTy:BeepType = if (genArity >= 0) {
+									var tArgs:Array<BeepType> = [];
+									var ti = 0;
+									while (ti < genArity) {
+										tArgs.push(ti < typeArgs.length ? resolveTypeExpr(ctx, typeArgs[ti]) : freshTypeVar(ctx, span));
+										ti = ti + 1;
+									}
+									BTNamed("", typeName, tArgs);
+								} else {
+									var bt = resolveBuiltinType(typeName);
+									bt != null ? bt : freshTypeVar(ctx, span);
+								};
+								if (expected != null) unify(ctx, retTy, expected, span);
+								return retTy;
+							}
+							if (typeName == "Int" && field == "parse" && args.length == 1) {
+								checkExpr(ctx, args[0].value, BTString);
+								var r:BeepType = BTNamed("", "Option", [BTInt]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Float" && field == "parse" && args.length == 1) {
+								checkExpr(ctx, args[0].value, BTString);
+								var r:BeepType = BTNamed("", "Option", [BTFloat]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Float" && field == "from" && args.length == 1) {
+								synthExpr(ctx, args[0].value);
+								var r:BeepType = BTFloat;
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Decimal" && field == "fromInt" && args.length == 1) {
+								checkExpr(ctx, args[0].value, BTInt);
+								var r:BeepType = BTDecimal;
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Decimal" && field == "fromString" && args.length == 1) {
+								checkExpr(ctx, args[0].value, BTString);
+								var r:BeepType = BTNamed("", "Option", [BTDecimal]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "String" && field == "fromBytes" && args.length == 1) {
+								checkExpr(ctx, args[0].value, BTBytes);
+								var r:BeepType = BTNamed("", "Option", [BTString]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+						}
+					case ECall(EIdent(typeName, _), recvTypeArgs, recvArgs, _):
+						// MutArray::<Int>.new() parses as EField(ECall(EIdent("MutArray"), [Int], []), "new")
+						if (recvArgs.length == 0 && recvTypeArgs.length > 0 && isUnshadowedPreludeName(ctx, typeName) && builtinGenericArity(typeName) >= 0) {
+							var recvTy = tryCheckBuiltinOrPreludeCall(ctx, EIdent(typeName, span), recvTypeArgs, [], null, span);
+							if (recvTy != null && field == "new") {
+								var aIdx = 0;
+								while (aIdx < args.length) {
+									synthExpr(ctx, args[aIdx].value);
+									aIdx = aIdx + 1;
+								}
+								if (expected != null) unify(ctx, recvTy, expected, span);
+								return recvTy;
+							}
+						}
+					default:
+				}
+				// User-defined enum variant constructor calls (e.g. ParseErr.BadInt(s))
+				switch (obj) {
+					case EIdent(ownerName, _):
+						if (lookupEnumVariantExprType(ctx, ownerName, field, span) != null) {
+							return null;
+						}
+					default:
+				}
+				// Builtin instance methods on Decimal, MutArray, Array, Option, Result
+				var recvTy = resolve(synthExpr(ctx, obj), ctx.subst);
+				if (isDecimalType(recvTy) && field == "setScale" && args.length == 2) {
+					checkExpr(ctx, args[0].value, BTInt);
+					switch (args[1].value) {
+						case EIdent(sh, _) if (sh.length > 1 && sh.charAt(0) == "."):
+						default:
+							synthExpr(ctx, args[1].value);
+					}
+					var r:BeepType = BTDecimal;
+					if (expected != null) unify(ctx, r, expected, span);
+					return r;
+				}
+				switch (recvTy) {
+					case BTNamed(_, "MutArray", mArgs) if (mArgs.length == 1):
+						if (field == "push" && args.length == 1) {
+							checkExpr(ctx, args[0].value, mArgs[0]);
+							if (expected != null) unify(ctx, BTUnit, expected, span);
+							return BTUnit;
+						}
+						if (field == "freeze" && args.length == 0) {
+							var r:BeepType = BTNamed("", "Array", [mArgs[0]]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTNamed(_, "Array", aArgs) if (aArgs.length == 1):
+						if (field == "map" && args.length == 1) {
+							var outElemTy = freshTypeVar(ctx, span);
+							if (expected != null) {
+								switch (resolve(expected, ctx.subst)) {
+									case BTNamed(_, "Array", eArgs) if (eArgs.length == 1):
+										unify(ctx, outElemTy, eArgs[0], span);
+									default:
+								}
+							}
+							checkExpr(ctx, args[0].value, BTFn([aArgs[0]], outElemTy, false));
+							var r:BeepType = BTNamed("", "Array", [outElemTy]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTNamed(_, "Option", oArgs) if (oArgs.length == 1):
+						if (field == "okOr" && args.length == 1) {
+							var errTy = freshTypeVar(ctx, span);
+							if (expected != null) {
+								switch (resolve(expected, ctx.subst)) {
+									case BTNamed(_, "Result", eArgs) if (eArgs.length == 2):
+										unify(ctx, oArgs[0], eArgs[0], span);
+										unify(ctx, errTy, eArgs[1], span);
+									default:
+								}
+							}
+							checkExpr(ctx, args[0].value, errTy);
+							var r:BeepType = BTNamed("", "Result", [oArgs[0], errTy]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTNamed(_, "Result", rArgs) if (rArgs.length == 2):
+						if (field == "mapErr" && args.length == 1) {
+							var newErrTy = freshTypeVar(ctx, span);
+							checkExpr(ctx, args[0].value, BTFn([rArgs[1]], newErrTy, false));
+							var r:BeepType = BTNamed("", "Result", [rArgs[0], newErrTy]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "map" && args.length == 1) {
+							var newOkTy = freshTypeVar(ctx, span);
+							checkExpr(ctx, args[0].value, BTFn([rArgs[0]], newOkTy, false));
+							var r:BeepType = BTNamed("", "Result", [newOkTy, rArgs[1]]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					default:
+				}
+			default:
+		}
+		return null;
+	}
+
 	static function checkCall(
 		ctx:TypeCtx,
 		callee:Expr,
@@ -2068,6 +2410,11 @@ class Typer {
 				unify(ctx, inst.retType, expected, span);
 			}
 			return inst.retType;
+		}
+
+		var builtinCallTy = tryCheckBuiltinOrPreludeCall(ctx, callee, typeArgs, args, expected, span);
+		if (builtinCallTy != null) {
+			return builtinCallTy;
 		}
 
 		if (typeArgs.length > 0) {
@@ -2318,7 +2665,9 @@ class Typer {
 											i = i + 1;
 										}
 									case BVPNamed(fields):
-										if (args.length > 0) {
+										if (fields.length == 1 && args.length == 1 && named.length == 0) {
+											bindPattern(ctx, args[0], substituteType(fields[0].ty, mapping), isMut);
+										} else if (args.length > 0) {
 											pushErr(ctx, TEArgArityMismatch, "variant '" + enName + "." + vName + "' expects named fields, got " + args.length + " positional argument(s)", span);
 										}
 										var j = 0;
@@ -2344,6 +2693,33 @@ class Typer {
 											}
 											j = j + 1;
 										}
+								}
+							}
+						} else if (enName == "Result" && typeArgs.length == 2 && (vName == "Ok" || vName == "Err")) {
+							handled = true;
+							var payloadTy = vName == "Ok" ? typeArgs[0] : typeArgs[1];
+							if (named.length > 0 || args.length != 1) {
+								pushErr(ctx, TEArgArityMismatch, "variant 'Result." + vName + "' expects 1 positional payload argument(s), got " + args.length, span);
+							}
+							var i = 0;
+							while (i < args.length) {
+								bindPattern(ctx, args[i], i == 0 ? payloadTy : freshTypeVar(ctx, spanOfPattern(args[i])), isMut);
+								i = i + 1;
+							}
+						} else if (enName == "Option" && typeArgs.length == 1 && (vName == "Some" || vName == "None")) {
+							handled = true;
+							if (vName == "None") {
+								if (args.length > 0 || named.length > 0) {
+									pushErr(ctx, TEArgArityMismatch, "variant 'Option.None' expects 0 payload arguments, got " + (args.length + named.length), span);
+								}
+							} else {
+								if (named.length > 0 || args.length != 1) {
+									pushErr(ctx, TEArgArityMismatch, "variant 'Option.Some' expects 1 positional payload argument(s), got " + args.length, span);
+								}
+								var i = 0;
+								while (i < args.length) {
+									bindPattern(ctx, args[i], i == 0 ? typeArgs[0] : freshTypeVar(ctx, spanOfPattern(args[i])), isMut);
+									i = i + 1;
 								}
 							}
 						}
@@ -2475,6 +2851,7 @@ class Typer {
 				var elemTy:BeepType = switch (iterTy) {
 					case BTNamed(_, "Array", args) if (args.length == 1): args[0];
 					case BTNamed(_, "MutArray", args) if (args.length == 1): args[0];
+					case BTNamed(_, "Range", args) if (args.length == 1): args[0];
 					default: freshTypeVar(ctx, span);
 				};
 				pushScope(ctx);
@@ -2625,6 +3002,7 @@ class Typer {
 					case SI64: BTInt64;
 					case SU64: BTUInt64;
 					case SDecimal: BTDecimal;
+					case SMs, SSec, STick, STicks: BTNamed("std.time", "Duration", []);
 					case SF32: BTFloat32;
 					case SF64: BTFloat;
 					default: BTInt;
@@ -2690,6 +3068,31 @@ class Typer {
 							pushErr(ctx, TEUnknownIdentifier, "unknown identifier '" + name + "'", span);
 							freshTypeVar(ctx, span);
 						}
+					} else if (name == "Ok") {
+						var okT = freshTypeVar(ctx, span);
+						var errT = freshTypeVar(ctx, span);
+						BTFn([okT], BTNamed("", "Result", [okT, errT]), false);
+					} else if (name == "Err") {
+						var okT = freshTypeVar(ctx, span);
+						var errT = freshTypeVar(ctx, span);
+						BTFn([errT], BTNamed("", "Result", [okT, errT]), false);
+					} else if (name == "Some") {
+						var innerT = freshTypeVar(ctx, span);
+						BTFn([innerT], BTNamed("", "Option", [innerT]), false);
+					} else if (name == "None") {
+						BTNamed("", "Option", [freshTypeVar(ctx, span)]);
+					} else if (resolveBuiltinType(name) != null) {
+						var bt = resolveBuiltinType(name);
+						bt != null ? bt : freshTypeVar(ctx, span);
+					} else if (builtinGenericArity(name) >= 0) {
+						var gArity = builtinGenericArity(name);
+						var gArgs:Array<BeepType> = [];
+						var gi = 0;
+						while (gi < gArity) {
+							gArgs.push(freshTypeVar(ctx, span));
+							gi = gi + 1;
+						}
+						BTNamed("", name, gArgs);
 					} else {
 						pushErr(ctx, TEUnknownIdentifier, "unknown identifier '" + name + "' in module '" + mod.moduleName + "'", span);
 						freshTypeVar(ctx, span);
@@ -2722,9 +3125,20 @@ class Typer {
 								}
 							}
 						}
+						var variantTy = lookupEnumVariantExprType(ctx, alias, field, span);
+						if (variantTy != null) {
+							return variantTy;
+						}
 					default:
 				}
 				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+				switch (objTy) {
+					case BTString, BTBytes:
+						if (field == "length") return BTInt;
+					case BTNamed(_, kind, _) if (kind == "Array" || kind == "MutArray" || kind == "ReadOnlySlice" || kind == "Slice" || kind == "Map" || kind == "MutMap" || kind == "Set"):
+						if (field == "length") return BTInt;
+					default:
+				}
 				switch (objTy) {
 					case BTRecord(fields):
 						var i = 0;
@@ -2759,6 +3173,12 @@ class Typer {
 				switch (objTy) {
 					case BTNamed(_, kind, args) if ((kind == "Array" || kind == "MutArray" || kind == "ReadOnlySlice") && args.length == 1):
 						args[0];
+					case BTNamed(_, "Float32Array", _): BTFloat32;
+					case BTNamed(_, "Float64Array", _): BTFloat;
+					case BTNamed(_, "Int32Array", _): BTInt;
+					case BTNamed(_, "Int64Array", _): BTInt64;
+					case BTNamed(_, "UInt8Array", _): BTUInt8;
+					case BTBytes: BTUInt8;
 					default:
 						freshTypeVar(ctx, span);
 				}

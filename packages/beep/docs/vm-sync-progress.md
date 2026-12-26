@@ -23,7 +23,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-15` | `inout` 5-Rule Exclusivity Checker | DONE (QC PASS) | `TyperInoutAssertTest: 77 passed, 0 failed`; `beep tsc --strict: 0 errors across 30 files`; 3 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
 | `WU-16` | L3-in-L2 Ban, Static Closure-Cycle Ban, `containsCowContainer`, `nonEscapingMut` & `@host class` `Send + Sync` | DONE (QC PASS) | `TyperOwnershipAssertTest: 46 passed, 0 failed`; full `verify-selfhost.sh: EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
 | `WU-17` | `vm0` Compile-Time Type Computation VM (`TypeVmEvaluator`) Isolation & Tests | DONE (QC PASS) | `TypeVmAssertTest: passed=51 failures=0`; full `verify-selfhost.sh: EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`); zero `Vm`/`BbcWriter`/`VmExec`/`BbcReader` imports; `doc-style: hits: 0.` |
-| `WU-18` | Sync Lowering to Unified `bir.IrProgram` & Tests | IN PROGRESS | Active implementation in progress |
+| `WU-18` | Sync Lowering to Unified `bir.IrProgram` & Tests | DONE (QC PASS) | `TyperLowerSyncAssertTest: 90 passed, 0 failed` (including 4 sync trywrites `30-dual-target-core.beep`, `31-cow-gc-hotloop.beep`, `32-result-escape-lowering.beep`, `38-decimal-and-float-policy.beep` verified end-to-end through `BirVerify.verifyProgram`); `verify-selfhost.sh: EXIT=0`; Track C Sync (`WU-09`–`WU-18`, `10/10`) COMPLETE (`WU-19` async excluded per scope); 3 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
+| `WU-20` | Realign `BbcWriter.hx`, `BbcReader.hx`, and `Vm.hx` to Exact 46 Canonical Opcodes (`0x01`–`0x2E`) | IN PROGRESS | Track D active implementation in progress |
 
 ## Notes
 

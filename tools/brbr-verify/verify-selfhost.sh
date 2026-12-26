@@ -57,9 +57,10 @@ echo "$TYPER_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
 echo "=== [3/3] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
 bun out/typer/run_cli.ts \
+  --cp packages/bir/src \
   --cp packages/beep/src \
   --include-dir samples \
-  --packages beep \
+  --packages bir,beep \
   --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
   --stats
 
@@ -109,6 +110,7 @@ run_beep_test "TyperEffectsAssertTest" "TyperEffectsAssertTest" "./beep-ts/beep/
 run_beep_test "TyperNumericsAssertTest" "TyperNumericsAssertTest" "./beep-ts/beep/TyperNumericsAssertTest.ts"
 run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/TyperInoutAssertTest.ts"
 run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
+run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
 run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
 
 echo "=== VERIFY SELFHOST OK ==="
