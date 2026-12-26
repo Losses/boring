@@ -4800,5 +4800,58 @@ class BrbrTsTests {
 			case _:
 				assert(false, "rewritten deep block should remain EBlock");
 		}
+
+		// 4. Outer parameterless enum or-pattern with nested switch(resL) must not rewrite inner EEnumParameter.
+		var vOuter = mkVar(988, "outerE", shapeTy, false);
+		var vResL = mkVar(989, "resL", shapeTy, false);
+		var resLSubj = mkExpr(ELocal(vResL), shapeTy, 1);
+		var innerErrParam = mkExpr(EEnumParameter(resLSubj, "sample.Shape", "Pair", 0), intTy, 1);
+		var outerZeroArg = mkExpr(ESwitch(resLSubj, [{values: [], body: innerErrParam, span: sp}], null, true), intTy, 1);
+		var rewrittenZeroArg = brbr.targets.ts.lower.TsLowerControlAndDecl.rewriteOrCaseBodyForTag(outerZeroArg, "Empty", null, null, vOuter.id);
+		switch (rewrittenZeroArg.kind) {
+			case ESwitch(_, cases, _, _):
+				switch (cases[0].body.kind) {
+					case EEnumParameter(_, _, ctor, idx):
+						assert(ctor == "Pair" && idx == 0, "outer parameterless or-pattern isolates nested resL EEnumParameter: got " + ctor + "(" + idx + ")");
+					case _:
+						assert(false, "nested resL body should remain EEnumParameter");
+				}
+			case _:
+				assert(false, "outerZeroArg should remain ESwitch");
+		}
+
+		// 5. Non-nested EBlock with only return/if-nested EEnumParameter of another ctor is still rewritten to activeTag.
+		var nestedOnlyBlock = mkExpr(EBlock([
+			mkExpr(EIf(
+				mkExpr(EConst(ICBool(true)), TBool, 1),
+				mkExpr(EReturn(mkExpr(EEnumParameter(subjExpr, "sample.Shape", "Pair", 0), intTy, 1)), TVoid, 1),
+				mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy, 1)), TVoid, 1)
+			), TVoid, 1)
+		]), TVoid, 1);
+		var rewrittenNestedOnly = brbr.targets.ts.lower.TsLowerControlAndDecl.rewriteOrCaseBodyForTag(nestedOnlyBlock, "Triple", null, null, vSubj.id);
+		switch (rewrittenNestedOnly.kind) {
+			case EBlock(stmts):
+				switch (stmts[0].kind) {
+					case EIf(_, thenBr, _):
+						switch (thenBr.kind) {
+							case EReturn(inner):
+								assert(inner != null, "EReturn inner non-null");
+								if (inner != null) {
+									switch (inner.kind) {
+										case EEnumParameter(_, _, ctor, idx):
+											assert(ctor == "Triple" && idx == 0, "non-nested if/return EEnumParameter rewritten to Triple(0): got " + ctor + "(" + idx + ")");
+										case _:
+											assert(false, "return inner should remain EEnumParameter");
+									}
+								}
+							case _:
+								assert(false, "thenBr should be EReturn");
+						}
+					case _:
+						assert(false, "stmts[0] should be EIf");
+				}
+			case _:
+				assert(false, "rewrittenNestedOnly should remain EBlock");
+		}
 	}
 }

@@ -1435,7 +1435,7 @@ class TsLowerControlAndDecl {
 										defaultStmts = bs;
 									} else {
 										var armBs = c.values.length > 1
-											? assignBody(rewriteOrCaseBodyForTag(c.body, tag))
+											? assignBody(rewriteOrCaseBodyForTag(c.body, tag, null, null, extractSwitchSubjectId(subj)))
 											: bs;
 										tagCases.push({tag: tag, body: armBs});
 									}
@@ -2028,7 +2028,7 @@ class TsLowerControlAndDecl {
 								defaultStmts = bodyStmts;
 							} else {
 								var armStmts = c.values.length > 1
-									? lowerBlockStmts(rewriteOrCaseBodyForTag(c.body, tag), ctx)
+									? lowerBlockStmts(rewriteOrCaseBodyForTag(c.body, tag, null, null, extractSwitchSubjectId(subject)), ctx)
 									: bodyStmts;
 								tagCases.push({tag: tag, body: armStmts});
 							}
@@ -2711,11 +2711,29 @@ class TsLowerControlAndDecl {
 		return -1;
 	}
 
+	public static function extractSwitchSubjectId(subject:IrExpr):Int {
+		var cur = subject;
+		var depth = 0;
+		while (depth < 16) {
+			switch (cur.kind) {
+				case ELocal(v):
+					return v.id;
+				case EEnumIndex(inner) | EMeta(_, inner) | ECast(inner, _, _):
+					cur = inner;
+				case _:
+					return -1;
+			}
+			depth = depth + 1;
+		}
+		return -1;
+	}
+
 	public static function rewriteOrCaseBodyForTag(
 		expr:IrExpr,
 		activeTag:String,
 		?preferredParams:Array<{targetId:Int, enumFullName:String, paramIndex:Int, tyKey:String, ordinal:Int}>,
-		?seenOtherOrdinals:Array<{targetId:Int, enumFullName:String, ctorName:String, tyKey:String, paramIndex:Int, ordinal:Int}>
+		?seenOtherOrdinals:Array<{targetId:Int, enumFullName:String, ctorName:String, tyKey:String, paramIndex:Int, ordinal:Int}>,
+		?outerSubjectId:Int = -1
 	):IrExpr {
 		var newKind:IrExprKind = switch (expr.kind) {
 			case EBlock(stmts):
@@ -2770,168 +2788,175 @@ class TsLowerControlAndDecl {
 						case _: false;
 					};
 					if (!isDeadEnumParam || i == stmts.length - 1) {
-						out.push(rewriteOrCaseBodyForTag(s, activeTag, localPreferred, localSeenOther));
+						out.push(rewriteOrCaseBodyForTag(s, activeTag, localPreferred, localSeenOther, outerSubjectId));
 					}
 					i = i + 1;
 				}
 				EBlock(out);
 			case EVar(v, init):
-				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag, preferredParams, seenOtherOrdinals));
+				EVar(v, init == null ? null : rewriteOrCaseBodyForTag(init, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case EMeta(m, inner):
-				EMeta(m, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+				EMeta(m, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case ECast(inner, t, isSafe):
-				ECast(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals), t, isSafe);
+				ECast(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId), t, isSafe);
 			case EReturn(inner):
-				EReturn(inner == null ? null : rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+				EReturn(inner == null ? null : rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case EThrow(inner):
-				EThrow(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+				EThrow(rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case ECall(fn, args):
 				ECall(
-					rewriteOrCaseBodyForTag(fn, activeTag, preferredParams, seenOtherOrdinals),
-					args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals))
+					rewriteOrCaseBodyForTag(fn, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId))
 				);
 			case EIf(cond, thenBranch, elseBranch):
 				EIf(
-					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(thenBranch, activeTag, preferredParams, seenOtherOrdinals),
-					elseBranch == null ? null : rewriteOrCaseBodyForTag(elseBranch, activeTag, preferredParams, seenOtherOrdinals)
+					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(thenBranch, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					elseBranch == null ? null : rewriteOrCaseBodyForTag(elseBranch, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)
 				);
 			case EBinOp(op, lhs, rhs):
 				EBinOp(
 					op,
-					rewriteOrCaseBodyForTag(lhs, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(rhs, activeTag, preferredParams, seenOtherOrdinals)
+					rewriteOrCaseBodyForTag(lhs, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(rhs, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)
 				);
 			case EUnOp(op, postFix, inner):
-				EUnOp(op, postFix, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals));
+				EUnOp(op, postFix, rewriteOrCaseBodyForTag(inner, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case ESwitch(subj, cases, def, isExhaustive):
-				var nextSubj = rewriteOrCaseBodyForTag(subj, activeTag, preferredParams, seenOtherOrdinals);
+				var nextSubj = rewriteOrCaseBodyForTag(subj, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId);
+				var innerSubjId = extractSwitchSubjectId(subj);
+				var isDifferentNestedSwitch = innerSubjId >= 0 && innerSubjId != outerSubjectId;
 				var nextCases:Array<IrSwitchCase> = [];
 				for (c in cases) {
 					nextCases.push({
-						values: c.values.map(v -> rewriteOrCaseBodyForTag(v, activeTag, preferredParams, seenOtherOrdinals)),
-						body: rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals),
+						values: c.values.map(v -> rewriteOrCaseBodyForTag(v, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)),
+						body: isDifferentNestedSwitch ? c.body : rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 						span: c.span
 					});
 				}
-				var nextDef = def == null ? null : rewriteOrCaseBodyForTag(def, activeTag, preferredParams, seenOtherOrdinals);
+				var nextDef = (def == null || isDifferentNestedSwitch) ? def : rewriteOrCaseBodyForTag(def, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId);
 				ESwitch(nextSubj, nextCases, nextDef, isExhaustive);
 			case EField(target, fieldName, isStatic):
-				EField(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals), fieldName, isStatic);
+				EField(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId), fieldName, isStatic);
 			case EArray(arr, idx):
 				EArray(
-					rewriteOrCaseBodyForTag(arr, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(idx, activeTag, preferredParams, seenOtherOrdinals)
+					rewriteOrCaseBodyForTag(arr, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(idx, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)
 				);
 			case EArrayDecl(elems):
-				EArrayDecl(elems.map(el -> rewriteOrCaseBodyForTag(el, activeTag, preferredParams, seenOtherOrdinals)));
+				EArrayDecl(elems.map(el -> rewriteOrCaseBodyForTag(el, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)));
 			case EObjectDecl(objTy, fields):
 				EObjectDecl(objTy, fields.map(f -> {
 					name: f.name,
-					expr: rewriteOrCaseBodyForTag(f.expr, activeTag, preferredParams, seenOtherOrdinals),
+					expr: rewriteOrCaseBodyForTag(f.expr, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 					span: f.span
 				}));
 			case ENew(fullName, tyArgs, args):
-				ENew(fullName, tyArgs, args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals)));
+				ENew(fullName, tyArgs, args.map(a -> rewriteOrCaseBodyForTag(a, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)));
 			case EWhile(cond, body, normalWhile):
 				EWhile(
-					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(cond, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 					normalWhile
 				);
 			case ERangeFor(iterVar, startExpr, endExpr, body):
 				ERangeFor(
 					iterVar,
-					rewriteOrCaseBodyForTag(startExpr, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(endExpr, activeTag, preferredParams, seenOtherOrdinals),
-					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals)
+					rewriteOrCaseBodyForTag(startExpr, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(endExpr, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId)
 				);
 			case ETry(body, catches):
 				var nextCatches:Array<IrCatch> = [];
 				for (c in catches) {
 					nextCatches.push({
 						local: c.local,
-						body: rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals),
+						body: rewriteOrCaseBodyForTag(c.body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 						span: c.span
 					});
 				}
 				ETry(
-					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals),
+					rewriteOrCaseBodyForTag(body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 					nextCatches
 				);
 			case EFunction(fn):
 				EFunction({
 					args: fn.args,
 					retTy: fn.retTy,
-					body: fn.body == null ? null : rewriteOrCaseBodyForTag(fn.body, activeTag, preferredParams, seenOtherOrdinals),
+					body: fn.body == null ? null : rewriteOrCaseBodyForTag(fn.body, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId),
 					span: fn.span,
 					resultEscape: fn.resultEscape,
 					flowFrame: fn.flowFrame,
 					deferStack: fn.deferStack
 				});
 			case EEnumIndex(target):
-				EEnumIndex(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals));
+				EEnumIndex(rewriteOrCaseBodyForTag(target, activeTag, preferredParams, seenOtherOrdinals, outerSubjectId));
 			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				if (ctorName != "" && ctorName != activeTag) {
 					var tId = enumParamTargetId(target);
-					var targetParamIdx = paramIndex;
-					if (preferredParams != null) {
-						var tk = irTypeShapeKey(expr.ty);
-						var ord = -1;
-						if (seenOtherOrdinals != null) {
-							for (so in seenOtherOrdinals) {
-								if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk && so.paramIndex == paramIndex) {
-									ord = so.ordinal;
-									break;
-								}
-							}
-							if (ord < 0) {
-								var nextOrd = 0;
-								for (so in seenOtherOrdinals) {
-									if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk) {
-										nextOrd = nextOrd + 1;
-									}
-								}
-								ord = nextOrd;
-								seenOtherOrdinals.push({
-									targetId: tId,
-									enumFullName: enumFullName,
-									ctorName: ctorName,
-									tyKey: tk,
-									paramIndex: paramIndex,
-									ordinal: ord
-								});
-							}
-						} else {
-							ord = 0;
-						}
-						var matched = false;
-						for (pp in preferredParams) {
-							if (pp.targetId == tId && pp.enumFullName == enumFullName && pp.tyKey == tk && pp.ordinal == ord) {
-								targetParamIdx = pp.paramIndex;
-								matched = true;
-								break;
-							}
-						}
-						if (!matched) {
-							// Keep original paramIndex if this target/enum has no preferred mapping for this ordinal.
-							targetParamIdx = paramIndex;
-						}
-					}
-					var hasTargetMatch = false;
-					if (preferredParams != null) {
-						for (pp in preferredParams) {
-							if (pp.targetId == tId && pp.enumFullName == enumFullName) {
-								hasTargetMatch = true;
-								break;
-							}
-						}
-					}
-					if (preferredParams != null && preferredParams.length > 0 && !hasTargetMatch) {
+					if (outerSubjectId >= 0 && tId != outerSubjectId) {
 						// Belongs to a different nested switch scrutinee; leave untouched.
 						expr.kind;
 					} else {
-						EEnumParameter(target, enumFullName, activeTag, targetParamIdx);
+						var targetParamIdx = paramIndex;
+						if (preferredParams != null) {
+							var tk = irTypeShapeKey(expr.ty);
+							var ord = -1;
+							if (seenOtherOrdinals != null) {
+								for (so in seenOtherOrdinals) {
+									if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk && so.paramIndex == paramIndex) {
+										ord = so.ordinal;
+										break;
+									}
+								}
+								if (ord < 0) {
+									var nextOrd = 0;
+									for (so in seenOtherOrdinals) {
+										if (so.targetId == tId && so.enumFullName == enumFullName && so.ctorName == ctorName && so.tyKey == tk) {
+											nextOrd = nextOrd + 1;
+										}
+									}
+									ord = nextOrd;
+									seenOtherOrdinals.push({
+										targetId: tId,
+										enumFullName: enumFullName,
+										ctorName: ctorName,
+										tyKey: tk,
+										paramIndex: paramIndex,
+										ordinal: ord
+									});
+								}
+							} else {
+								ord = 0;
+							}
+							var matched = false;
+							for (pp in preferredParams) {
+								if (pp.targetId == tId && pp.enumFullName == enumFullName && pp.tyKey == tk && pp.ordinal == ord) {
+									targetParamIdx = pp.paramIndex;
+									matched = true;
+									break;
+								}
+							}
+							if (!matched) {
+								// Keep original paramIndex if this target/enum has no preferred mapping for this ordinal.
+								targetParamIdx = paramIndex;
+							}
+						}
+						var hasTargetMatch = false;
+						if (preferredParams != null) {
+							for (pp in preferredParams) {
+								if (pp.targetId == tId && pp.enumFullName == enumFullName) {
+									hasTargetMatch = true;
+									break;
+								}
+							}
+						}
+						if (preferredParams != null && preferredParams.length > 0 && !hasTargetMatch) {
+							// Belongs to a different nested switch scrutinee; leave untouched.
+							expr.kind;
+						} else {
+							EEnumParameter(target, enumFullName, activeTag, targetParamIdx);
+						}
 					}
 				} else {
 					expr.kind;

@@ -505,7 +505,7 @@ class TsLowerExpr {
 							lowerExpr(v);
 						};
 						var armBody = (armTag != null && c.values.length > 1)
-							? makeRetBody(TsLowerControlAndDecl.rewriteOrCaseBodyForTag(c.body, armTag))
+							? makeRetBody(TsLowerControlAndDecl.rewriteOrCaseBodyForTag(c.body, armTag, null, null, TsLowerControlAndDecl.extractSwitchSubjectId(subject)))
 							: bodyStmts;
 						arms.push({pattern: PLit(patExpr), guard: null, body: armBody});
 					}
