@@ -22,7 +22,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-14` | Numeric Policy (`v1 mixed` `Float32`/`Float`, `CORE-MATH`, No-FMA, Suffixes & Dart `fixnum.Int64`) | DONE (QC PASS) | `TyperNumericsAssertTest`: `46/46`; `verify-selfhost.sh`: `EXIT=0`; 3 rounds independent QC (`P0=0, P1=0, P2=0`) |
 | `WU-15` | `inout` 5-Rule Exclusivity Checker | DONE (QC PASS) | `TyperInoutAssertTest: 77 passed, 0 failed`; `beep tsc --strict: 0 errors across 30 files`; 3 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
 | `WU-16` | L3-in-L2 Ban, Static Closure-Cycle Ban, `containsCowContainer`, `nonEscapingMut` & `@host class` `Send + Sync` | DONE (QC PASS) | `TyperOwnershipAssertTest: 46 passed, 0 failed`; full `verify-selfhost.sh: EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`); `doc-style: hits: 0.` |
-| `WU-17` | `vm0` Compile-Time Type Computation VM (`TypeVmEvaluator`) Isolation & Tests | IN PROGRESS | Active implementation in progress |
+| `WU-17` | `vm0` Compile-Time Type Computation VM (`TypeVmEvaluator`) Isolation & Tests | DONE (QC PASS) | `TypeVmAssertTest: passed=51 failures=0`; full `verify-selfhost.sh: EXIT=0`; 2 rounds independent QC (`P0=0, P1=0, P2=0`); zero `Vm`/`BbcWriter`/`VmExec`/`BbcReader` imports; `doc-style: hits: 0.` |
+| `WU-18` | Sync Lowering to Unified `bir.IrProgram` & Tests | IN PROGRESS | Active implementation in progress |
 
 ## Notes
 

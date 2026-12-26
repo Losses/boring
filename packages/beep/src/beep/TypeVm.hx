@@ -13,19 +13,20 @@ import beep.Ast.TypeAliasDecl;
 import beep.Ast.TypeExpr;
 import beep.Ast.TypeMatchArm;
 import beep.Ast.Visibility;
-import beep.BbcWriter;
-import beep.Vm;
 
 typedef TypeVmConfig = {
 	maxRecursionDepth:Int,
-	maxFuel:Int
+	maxFuel:Int,
+	maxCacheEntries:Int,
+	maxKeyLength:Int
 }
 
 typedef TypeFieldInfo = {
 	name:String,
 	ty:TypeVal,
 	isPrivate:Bool,
-	declOrder:Int
+	declOrder:Int,
+	originModule:String
 }
 
 enum TypeVal {
@@ -44,6 +45,10 @@ enum TypeVal {
 enum TypeVmErrorCode {
 	TYPE_VM_DEPTH_EXCEEDED;
 	TYPE_VM_FUEL_EXCEEDED;
+	TYPE_VM_CACHE_EXCEEDED;
+	TYPE_VM_KEY_TOO_LONG;
+	TYPE_VM_FIELD_TABLE_ESCAPE;
+	TYPE_VM_FORBIDDEN_CAP;
 	PRIVATE_FIELD_VIOLATION;
 	PREBAKE_DIRECT_CYCLE;
 	PREBAKE_REJECTED;
@@ -86,7 +91,12 @@ typedef TypeVmContext = {
 	aliasModule:HashMap<String, String>,
 	recordModule:HashMap<String, String>,
 	currentModule:String,
+	visibilityContext:String,
 	memo:HashMap<String, TypeVal>,
+	memoCount:Int,
+	preBakeMemo:HashMap<String, PreBakeTier>,
+	preBakeMemoCount:Int,
+	preBakeHits:Int,
 	fuelLeft:Int,
 	depth:Int
 }
@@ -158,14 +168,89 @@ class TypeVm {
 	public static function defaultConfig():TypeVmConfig {
 		return {
 			maxRecursionDepth: 64,
-			maxFuel: 100000
+			maxFuel: 100000,
+			maxCacheEntries: 4096,
+			maxKeyLength: 1024
 		};
+	}
+
+	public static var COMPILER_SEMANTICS_VERSION:String = "beep-typevm-v1";
+
+	static function hexDigit(n:Int):String {
+		if (n == 0) return "0";
+		if (n == 1) return "1";
+		if (n == 2) return "2";
+		if (n == 3) return "3";
+		if (n == 4) return "4";
+		if (n == 5) return "5";
+		if (n == 6) return "6";
+		if (n == 7) return "7";
+		if (n == 8) return "8";
+		if (n == 9) return "9";
+		if (n == 10) return "a";
+		if (n == 11) return "b";
+		if (n == 12) return "c";
+		if (n == 13) return "d";
+		if (n == 14) return "e";
+		return "f";
+	}
+
+	public static function bytesToHex(b:Bytes, count:Int):String {
+		var limit = count < b.length ? count : b.length;
+		var out = "";
+		var i = 0;
+		while (i < limit) {
+			var v = b.get(i);
+			out = out + hexDigit((v >> 4) & 15) + hexDigit(v & 15);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	public static function sha256Hex16(s:String):String {
+		var digest = Sha256.make(Bytes.ofString(s));
+		return bytesToHex(digest, 8);
+	}
+
+	public static function sha256Hex32(s:String):String {
+		var digest = Sha256.make(Bytes.ofString(s));
+		return bytesToHex(digest, 16);
+	}
+
+	public static function configDigest(cfg:Null<TypeVmConfig>):String {
+		var eff = cfg == null ? defaultConfig() : cfg;
+		var raw = "TypeVmConfig|"
+			+ eff.maxRecursionDepth
+			+ "|"
+			+ eff.maxFuel
+			+ "|"
+			+ eff.maxCacheEntries
+			+ "|"
+			+ eff.maxKeyLength;
+		return sha256Hex32(raw);
+	}
+
+	public static function compilerSemanticsHash():String {
+		return sha256Hex32(COMPILER_SEMANTICS_VERSION);
+	}
+
+	public static function signatureHashHex(
+		semanticsHash:String,
+		cfg:Null<TypeVmConfig>,
+		typeFnsDigest:String
+	):String {
+		var payload = semanticsHash + "|" + configDigest(cfg) + "|" + typeFnsDigest;
+		return sha256Hex32(payload);
 	}
 
 	public static function errorCodeName(c:TypeVmErrorCode):String {
 		return switch (c) {
 			case TYPE_VM_DEPTH_EXCEEDED: "TYPE_VM_DEPTH_EXCEEDED";
 			case TYPE_VM_FUEL_EXCEEDED: "TYPE_VM_FUEL_EXCEEDED";
+			case TYPE_VM_CACHE_EXCEEDED: "TYPE_VM_CACHE_EXCEEDED";
+			case TYPE_VM_KEY_TOO_LONG: "TYPE_VM_KEY_TOO_LONG";
+			case TYPE_VM_FIELD_TABLE_ESCAPE: "TYPE_VM_FIELD_TABLE_ESCAPE";
+			case TYPE_VM_FORBIDDEN_CAP: "TYPE_VM_FORBIDDEN_CAP";
 			case PRIVATE_FIELD_VIOLATION: "PRIVATE_FIELD_VIOLATION";
 			case PREBAKE_DIRECT_CYCLE: "PREBAKE_DIRECT_CYCLE";
 			case PREBAKE_REJECTED: "PREBAKE_REJECTED";
@@ -191,12 +276,22 @@ class TypeVm {
 			aliasModule: new HashMap<String, String>(),
 			recordModule: new HashMap<String, String>(),
 			currentModule: modName,
+			visibilityContext: modName,
 			memo: new HashMap<String, TypeVal>(),
+			memoCount: 0,
+			preBakeMemo: new HashMap<String, PreBakeTier>(),
+			preBakeMemoCount: 0,
+			preBakeHits: 0,
 			fuelLeft: eff.maxFuel,
 			depth: 0
 		};
 		registerModule(ctx, mod, modName);
 		return ctx;
+	}
+
+	public static function setActiveModule(ctx:TypeVmContext, modName:String):Void {
+		ctx.currentModule = modName;
+		ctx.visibilityContext = modName;
 	}
 
 	public static function registerModule(ctx:TypeVmContext, mod:ModuleDecl, modName:String):Void {
@@ -483,6 +578,100 @@ class TypeVm {
 		return out;
 	}
 
+	static function hasExternalPrivateFields(ctx:TypeVmContext, fields:Array<TypeFieldInfo>):Bool {
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			if (f.isPrivate && f.originModule != "" && f.originModule != ctx.visibilityContext) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function isExternalPrivateField(ctx:TypeVmContext, f:TypeFieldInfo):Bool {
+		return f.isPrivate && f.originModule != "" && f.originModule != ctx.visibilityContext;
+	}
+
+	static function checkKeyLength(ctx:TypeVmContext, key:String):Null<TypeVmError> {
+		if (key.length > ctx.cfg.maxKeyLength) {
+			return {
+				code: TYPE_VM_KEY_TOO_LONG,
+				message: "type VM cache key length " + key.length + " exceeds maxKeyLength " + ctx.cfg.maxKeyLength
+			};
+		}
+		return null;
+	}
+
+	static function memoPut(ctx:TypeVmContext, key:String, val:TypeVal):Null<TypeVmError> {
+		var keyErr = checkKeyLength(ctx, key);
+		if (keyErr != null) return keyErr;
+		if (!ctx.memo.exists(key)) {
+			if (ctx.memoCount >= ctx.cfg.maxCacheEntries) {
+				return {
+					code: TYPE_VM_CACHE_EXCEEDED,
+					message: "type VM memo cache exceeded maxCacheEntries " + ctx.cfg.maxCacheEntries
+				};
+			}
+			ctx.memoCount = ctx.memoCount + 1;
+		}
+		ctx.memo.set(key, val);
+		return null;
+	}
+
+	public static function validateNonEscaping(val:TypeVal):Result<Bool, TypeVmError> {
+		var err:Null<TypeVmError> = null;
+		switch (val) {
+			case TVFieldTable(_):
+				err = {
+					code: TYPE_VM_FIELD_TABLE_ESCAPE,
+					message: "compile-time fields(R) heterogeneous table cannot escape to runtime value"
+				};
+				noop();
+			case TVKeyList(_):
+				err = {
+					code: TYPE_VM_FIELD_TABLE_ESCAPE,
+					message: "compile-time key list cannot escape to runtime value"
+				};
+				noop();
+			case TVRecord(fields):
+				var i = 0;
+				while (i < fields.length && err == null) {
+					err = errOf(validateNonEscaping(fields[i].ty));
+					i = i + 1;
+				}
+				noop();
+			case TVUnion(members):
+				var j = 0;
+				while (j < members.length && err == null) {
+					err = errOf(validateNonEscaping(members[j]));
+					j = j + 1;
+				}
+				noop();
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever:
+				noop();
+		}
+		if (err != null) return Err(err);
+		return Ok(true);
+	}
+
+	static function isForbiddenHostCall(name:String):Bool {
+		return name == "pureHost"
+			|| name == "hostCall"
+			|| name == "hostIo"
+			|| name == "CAP_PURE_HOST"
+			|| name == "ioRead"
+			|| name == "ioWrite"
+			|| name == "fsRead"
+			|| name == "fsWrite"
+			|| name == "netFetch"
+			|| name == "spawn"
+			|| name == "await"
+			|| name == "race"
+			|| name == "island";
+	}
+
 	static function lookupEnv(env:HashMap<String, TypeVal>, name:String):Null<TypeVal> {
 		if (env.exists(name)) return env.get(name);
 		return null;
@@ -597,6 +786,8 @@ class TypeVm {
 
 	public static function evalRecordDecl(ctx:TypeVmContext, r:RecordDecl):Result<TypeVal, TypeVmError> {
 		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "fuel exceeded evaluating record " + r.name);
+		var recMod = ctx.recordModule.exists(r.name) ? ctx.recordModule.get(r.name) : ctx.currentModule;
+		var origin = recMod == null ? ctx.currentModule : recMod;
 		var env = new HashMap<String, TypeVal>();
 		var fields:Array<TypeFieldInfo> = [];
 		var i = 0;
@@ -623,11 +814,24 @@ class TypeVm {
 				name: f.name,
 				ty: fty,
 				isPrivate: isPriv,
-				declOrder: f.declOrder
+				declOrder: f.declOrder,
+				originModule: origin
 			});
 			i = i + 1;
 		}
 		return Ok(TVRecord(fields));
+	}
+
+	public static function buildMemoKey(ctx:TypeVmContext, name:String, args:Array<TypeVal>):String {
+		var argKeys:Array<String> = [];
+		var ai = 0;
+		while (ai < args.length) {
+			argKeys.push(valToKey(args[ai]));
+			ai = ai + 1;
+		}
+		var defMod = ctx.aliasModule.exists(name) ? ctx.aliasModule.get(name) : ctx.currentModule;
+		var defStr = defMod == null ? ctx.currentModule : defMod;
+		return name + "(" + argKeys.join(",") + ")@caller=" + ctx.visibilityContext + "|def=" + defStr;
 	}
 
 	public static function evalAlias(ctx:TypeVmContext, name:String, args:Array<TypeVal>):Result<TypeVal, TypeVmError> {
@@ -638,13 +842,9 @@ class TypeVm {
 		if (!ctx.aliases.exists(name)) {
 			return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown type alias: " + name);
 		}
-		var argKeys:Array<String> = [];
-		var ai = 0;
-		while (ai < args.length) {
-			argKeys.push(valToKey(args[ai]));
-			ai = ai + 1;
-		}
-		var memoKey = name + "(" + argKeys.join(",") + ")@" + ctx.currentModule;
+		var memoKey = buildMemoKey(ctx, name, args);
+		var keyErr = checkKeyLength(ctx, memoKey);
+		if (keyErr != null) return Err(keyErr);
 		if (ctx.memo.exists(memoKey)) {
 			var cached = ctx.memo.get(memoKey);
 			if (cached != null) return Ok(cached);
@@ -663,15 +863,23 @@ class TypeVm {
 		}
 		ctx.depth = ctx.depth + 1;
 		var prevMod = ctx.currentModule;
+		var prevVis = ctx.visibilityContext;
 		var aliasMod = ctx.aliasModule.exists(name) ? ctx.aliasModule.get(name) : null;
-		// Evaluate alias body in its defining module only if non-external
+		// Switch name-resolution module to the alias's defining module while
+		// keeping caller visibilityContext unchanged so cross-module callers
+		// cannot elevate privileges via an alias.
+		if (aliasMod != null) {
+			ctx.currentModule = aliasMod;
+		}
 		var outRes = evalExpr(ctx, decl.target, localEnv);
 		ctx.depth = ctx.depth - 1;
 		ctx.currentModule = prevMod;
+		ctx.visibilityContext = prevVis;
 		var outErr = errOf(outRes);
 		if (outErr != null) return Err(outErr);
 		var outVal = okOf(outRes, TVNever);
-		ctx.memo.set(memoKey, outVal);
+		var putErr = memoPut(ctx, memoKey, outVal);
+		if (putErr != null) return Err(putErr);
 		return Ok(outVal);
 	}
 
@@ -691,7 +899,7 @@ class TypeVm {
 				case VPackage | VPublic:
 					noop();
 			}
-			out.push({name: f.name, ty: fty, isPrivate: isPriv, declOrder: f.declOrder});
+			out.push({name: f.name, ty: fty, isPrivate: isPriv, declOrder: f.declOrder, originModule: ctx.currentModule});
 			i = i + 1;
 		}
 		return Ok(TVRecord(out));
@@ -724,7 +932,7 @@ class TypeVm {
 		var lRes = evalExpr(ctx, left, env);
 		var le = errOf(lRes);
 		if (le != null) return Err(le);
-		return evalRecordMinus(okOf(lRes, TVNever), keys, isExternalRecordAccess(ctx, lOrig));
+		return evalRecordMinus(ctx, okOf(lRes, TVNever), keys, isExternalRecordAccess(ctx, lOrig));
 	}
 
 	static function evalArrayLitExpr(ctx:TypeVmContext, items:Array<TypeExpr>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
@@ -789,6 +997,13 @@ class TypeVm {
 		if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
 			return mkErr(TYPE_VM_DEPTH_EXCEEDED, "type VM recursion depth exceeded");
 		}
+		ctx.depth = ctx.depth + 1;
+		var out = evalExprInner(ctx, ty, env);
+		ctx.depth = ctx.depth - 1;
+		return out;
+	}
+
+	static function evalExprInner(ctx:TypeVmContext, ty:TypeExpr, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		return switch (ty) {
 			case TyUnit(_): Ok(TVPrim("Unit"));
 			case TySelf(_): evalSelfExpr(env);
@@ -860,10 +1075,10 @@ class TypeVm {
 		if (rFields == null) {
 			return mkErr(TYPE_VM_INVALID_OP, "record merge (+) requires record on right, got " + valToString(right));
 		}
-		if (leftExternal && hasPrivateFields(lFields)) {
+		if ((leftExternal && hasPrivateFields(lFields)) || hasExternalPrivateFields(ctx, lFields)) {
 			return mkErr(PRIVATE_FIELD_VIOLATION, "cannot merge external record containing private fields");
 		}
-		if (rightExternal && hasPrivateFields(rFields)) {
+		if ((rightExternal && hasPrivateFields(rFields)) || hasExternalPrivateFields(ctx, rFields)) {
 			return mkErr(PRIVATE_FIELD_VIOLATION, "cannot merge external record containing private fields");
 		}
 		var out:Array<TypeFieldInfo> = [];
@@ -872,7 +1087,7 @@ class TypeVm {
 		var i = 0;
 		while (i < lFields.length) {
 			var f = lFields[i];
-			out.push({name: f.name, ty: f.ty, isPrivate: f.isPrivate, declOrder: order});
+			out.push({name: f.name, ty: f.ty, isPrivate: f.isPrivate, declOrder: order, originModule: f.originModule});
 			seen.set(f.name, f.ty);
 			order = order + 1;
 			i = i + 1;
@@ -886,7 +1101,7 @@ class TypeVm {
 					return mkErr(TYPE_VM_DUPLICATE_KEY, "duplicate incompatible key in record merge: " + rf.name);
 				}
 			} else {
-				out.push({name: rf.name, ty: rf.ty, isPrivate: rf.isPrivate, declOrder: order});
+				out.push({name: rf.name, ty: rf.ty, isPrivate: rf.isPrivate, declOrder: order, originModule: rf.originModule});
 				seen.set(rf.name, rf.ty);
 				order = order + 1;
 			}
@@ -895,7 +1110,7 @@ class TypeVm {
 		return Ok(TVRecord(out));
 	}
 
-	static function evalRecordMinus(left:TypeVal, keys:Array<String>, isExternal:Bool):Result<TypeVal, TypeVmError> {
+	static function evalRecordMinus(ctx:TypeVmContext, left:TypeVal, keys:Array<String>, isExternal:Bool):Result<TypeVal, TypeVmError> {
 		var lFields = asRecordFields(left);
 		if (lFields == null) {
 			return mkErr(TYPE_VM_INVALID_OP, "record projection (-) requires record, got " + valToString(left));
@@ -911,12 +1126,11 @@ class TypeVm {
 		var i = 0;
 		while (i < lFields.length) {
 			var f = lFields[i];
-			if (dropSet.exists(f.name)) {
-				if (isExternal && isPrivateField(f)) {
-					return mkErr(PRIVATE_FIELD_VIOLATION, "cannot project private field from external module: " + f.name);
+			if (!dropSet.exists(f.name)) {
+				if ((isExternal && isPrivateField(f)) || isExternalPrivateField(ctx, f)) {
+					return mkErr(PRIVATE_FIELD_VIOLATION, "cannot retain private field from external module after projection: " + f.name);
 				}
-			} else {
-				out.push({name: f.name, ty: f.ty, isPrivate: f.isPrivate, declOrder: order});
+				out.push({name: f.name, ty: f.ty, isPrivate: f.isPrivate, declOrder: order, originModule: f.originModule});
 				order = order + 1;
 			}
 			i = i + 1;
@@ -933,6 +1147,16 @@ class TypeVm {
 
 	static function evalMatch(ctx:TypeVmContext, scrutinee:TypeVal, arms:Array<TypeMatchArm>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "fuel exceeded in type match");
+		if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
+			return mkErr(TYPE_VM_DEPTH_EXCEEDED, "type VM recursion depth exceeded in type match");
+		}
+		ctx.depth = ctx.depth + 1;
+		var out = evalMatchInner(ctx, scrutinee, arms, env);
+		ctx.depth = ctx.depth - 1;
+		return out;
+	}
+
+	static function evalMatchInner(ctx:TypeVmContext, scrutinee:TypeVal, arms:Array<TypeMatchArm>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		// Distribute over unions
 		var uMembers = asUnionMembers(scrutinee);
 		if (uMembers != null) {
@@ -994,6 +1218,9 @@ class TypeVm {
 
 	static function evalCall(ctx:TypeVmContext, name:String, args:Array<TypeExpr>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "fuel exceeded in type call " + name);
+		if (isForbiddenHostCall(name)) {
+			return mkErr(TYPE_VM_FORBIDDEN_CAP, "forbidden host/IO/concurrency capability in TypeVm: " + name);
+		}
 
 		// Special case: compileError("...")
 		if (name == "compileError") {
@@ -1033,12 +1260,15 @@ class TypeVm {
 			if (!fnRes.isFn) return mkErr(TYPE_VM_INVALID_OP, "mapFieldTypes second argument must be From -> To");
 			var fs = asRecordFields(rVal);
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "mapFieldTypes expects a record");
+			if (hasExternalPrivateFields(ctx, fs)) {
+				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot mapFieldTypes on external record with private fields");
+			}
 			var out:Array<TypeFieldInfo> = [];
 			var i = 0;
 			while (i < fs.length) {
 				var f = fs[i];
 				var newTy = valsEqual(f.ty, fnRes.fromTy) ? fnRes.toTy : f.ty;
-				out.push({name: f.name, ty: newTy, isPrivate: f.isPrivate, declOrder: f.declOrder});
+				out.push({name: f.name, ty: newTy, isPrivate: f.isPrivate, declOrder: f.declOrder, originModule: f.originModule});
 				i = i + 1;
 			}
 			return Ok(TVRecord(out));
@@ -1060,6 +1290,9 @@ class TypeVm {
 			if (re != null) return Err(re);
 			var fields = asRecordFields(okOf(rRes, TVNever));
 			if (fields == null) return mkErr(TYPE_VM_INVALID_OP, "keys expects a record");
+			if (hasExternalPrivateFields(ctx, fields)) {
+				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot inspect keys() on external record with private fields");
+			}
 			var out:Array<TypeVal> = [];
 			var i = 0;
 			while (i < fields.length) {
@@ -1087,7 +1320,7 @@ class TypeVm {
 			if (re != null) return Err(re);
 			var fs = asRecordFields(okOf(rRes, TVNever));
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "fields expects a record");
-			if (isExternalRecordAccess(ctx, origin) && hasPrivateFields(fs)) {
+			if ((isExternalRecordAccess(ctx, origin) && hasPrivateFields(fs)) || hasExternalPrivateFields(ctx, fs)) {
 				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot reflect fields() on external record with private fields");
 			}
 			return Ok(TVFieldTable(fs));
@@ -1099,9 +1332,19 @@ class TypeVm {
 			if (ae != null) return Err(ae);
 			var av = okOf(a0, TVNever);
 			var ft = asFieldTable(av);
-			if (ft != null) return Ok(TVRecord(ft));
+			if (ft != null) {
+				if (hasExternalPrivateFields(ctx, ft)) {
+					return mkErr(PRIVATE_FIELD_VIOLATION, "cannot recordOf() external record with private fields");
+				}
+				return Ok(TVRecord(ft));
+			}
 			var rf = asRecordFields(av);
-			if (rf != null) return Ok(TVRecord(rf));
+			if (rf != null) {
+				if (hasExternalPrivateFields(ctx, rf)) {
+					return mkErr(PRIVATE_FIELD_VIOLATION, "cannot recordOf() external record with private fields");
+				}
+				return Ok(TVRecord(rf));
+			}
 			var ks = asKeyList(av);
 			if (ks != null) {
 				var vt:TypeVal = TVPrim("String");
@@ -1114,7 +1357,7 @@ class TypeVm {
 				var out:Array<TypeFieldInfo> = [];
 				var i = 0;
 				while (i < ks.length) {
-					out.push({name: ks[i], ty: vt, isPrivate: false, declOrder: i});
+					out.push({name: ks[i], ty: vt, isPrivate: false, declOrder: i, originModule: ctx.currentModule});
 					i = i + 1;
 				}
 				return Ok(TVRecord(out));
@@ -1133,12 +1376,15 @@ class TypeVm {
 			var fVal = okOf(vRes, TVNever);
 			var fs = asRecordFields(rVal);
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "filterFields expects a record");
+			if (hasExternalPrivateFields(ctx, fs)) {
+				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot filterFields on external record with private fields");
+			}
 			var out:Array<TypeFieldInfo> = [];
 			var order = 0;
 			var i = 0;
 			while (i < fs.length) {
 				if (valsEqual(fs[i].ty, fVal)) {
-					out.push({name: fs[i].name, ty: fs[i].ty, isPrivate: fs[i].isPrivate, declOrder: order});
+					out.push({name: fs[i].name, ty: fs[i].ty, isPrivate: fs[i].isPrivate, declOrder: order, originModule: fs[i].originModule});
 					order = order + 1;
 				}
 				i = i + 1;
@@ -1165,11 +1411,14 @@ class TypeVm {
 			}
 			var fs = asRecordFields(rVal);
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "renameKeys expects a record");
+			if (hasExternalPrivateFields(ctx, fs)) {
+				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot renameKeys on external record with private fields");
+			}
 			var out:Array<TypeFieldInfo> = [];
 			var i = 0;
 			while (i < fs.length) {
 				var newName = convertCase(fs[i].name, style);
-				out.push({name: newName, ty: fs[i].ty, isPrivate: fs[i].isPrivate, declOrder: fs[i].declOrder});
+				out.push({name: newName, ty: fs[i].ty, isPrivate: fs[i].isPrivate, declOrder: fs[i].declOrder, originModule: fs[i].originModule});
 				i = i + 1;
 			}
 			return Ok(TVRecord(out));
@@ -1243,7 +1492,7 @@ class TypeVm {
 			var mkFields:Array<TypeFieldInfo> = [];
 			var i = 0;
 			while (i < keys.length) {
-				mkFields.push({name: keys[i], ty: valTy, isPrivate: false, declOrder: i});
+				mkFields.push({name: keys[i], ty: valTy, isPrivate: false, declOrder: i, originModule: ctx.currentModule});
 				i = i + 1;
 			}
 			return Ok(TVRecord(mkFields));
@@ -1298,102 +1547,61 @@ class TypeVm {
 		return Ok(flattenUnion(out));
 	}
 
-	/**
-	 * VM Bootstrap Bridge: compiles a pure Beep module via BbcWriter and executes `fnName`
-	 * on Stage-0 Vm.runFunction in a fuel-metered sandbox, lifting VmValue -> TypeVal.
-	 */
-	public static function evalComptimeFnToLiteral(
-		mod:ModuleDecl,
-		fnName:String,
-		args:Array<VmValue>,
-		cfg:Null<TypeVmConfig>
-	):Result<TypeVal, TypeVmError> {
-		var eff = cfg == null ? defaultConfig() : cfg;
-		var emitted = BbcWriter.emitDefault(mod, false);
-		var vmCfg:VmConfig = {
-			maxFuel: eff.maxFuel,
-			maxCallDepth: eff.maxRecursionDepth,
-			maxMemoryBytes: 67108864,
-			untrustedPlugin: false
-		};
-		var runRes = Vm.runFunction(emitted.bytes, fnName, args, vmCfg);
-		return switch (runRes) {
-			case Ok(v):
-				liftVmValue(v);
-			case Err(e):
-				var code = TYPE_VM_INVALID_OP;
-				switch (e.code) {
-					case VM_FUEL_EXHAUSTED:
-						code = TYPE_VM_FUEL_EXCEEDED;
-						noop();
-					case VM_STACK_OVERFLOW:
-						code = TYPE_VM_DEPTH_EXCEEDED;
-						noop();
-					case VM_MEMORY_LIMIT | VM_DIV_BY_ZERO | VM_STALE_ARENA_HANDLE | VM_PANIC | VM_INVALID_OPCODE | VM_TYPE_ERROR | VM_INDEX_OOB | VM_FIELD_NOT_FOUND | VM_LOAD_ERROR | VM_UNTRUSTED_CAP:
-					noop();
-				}
-				mkErr(code, "VM comptime error in " + fnName + ": " + e.message);
-		};
-	}
-
-	static function liftVmRecord(keys:Array<String>, vals:Array<VmValue>):Result<TypeVal, TypeVmError> {
-		var fields:Array<TypeFieldInfo> = [];
-		var i = 0;
-		while (i < keys.length && i < vals.length) {
-			var lr = liftVmValue(vals[i]);
-			var e = errOf(lr);
-			if (e != null) return Err(e);
-			var fty = okOf(lr, TVNever);
-			fields.push({name: keys[i], ty: fty, isPrivate: false, declOrder: i});
-			i = i + 1;
+	static function preBakeMemoPut(ctx:TypeVmContext, key:String, tier:PreBakeTier):Null<TypeVmError> {
+		var keyErr = checkKeyLength(ctx, key);
+		if (keyErr != null) return keyErr;
+		if (!ctx.preBakeMemo.exists(key)) {
+			if (ctx.preBakeMemoCount >= ctx.cfg.maxCacheEntries) {
+				return {
+					code: TYPE_VM_CACHE_EXCEEDED,
+					message: "type VM preBake cache exceeded maxCacheEntries " + ctx.cfg.maxCacheEntries
+				};
+			}
+			ctx.preBakeMemoCount = ctx.preBakeMemoCount + 1;
 		}
-		return Ok(TVRecord(fields));
-	}
-
-	static function liftVmValue(v:VmValue):Result<TypeVal, TypeVmError> {
-		var out:Result<TypeVal, TypeVmError> = Err({code: TYPE_VM_INVALID_OP, message: "unhandled value"});
-		switch (v) {
-			case VI32(n):
-				out = Ok(TVLitInt(n));
-				noop();
-			case VBool(b):
-				out = Ok(TVLitBool(b));
-				noop();
-			case VString(s):
-				out = Ok(TVLitStr(s));
-				noop();
-			case VRecord(keys, vals):
-				out = liftVmRecord(keys, vals);
-				noop();
-			case VUnit | VF64(_) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _):
-				out = mkErr(TYPE_VM_INVALID_OP, "cannot lift VmValue to TypeVal: " + Vm.valueToString(v));
-				noop();
-		}
-		return out;
-	}
-
-	static function sha256Hex16(s:String):String {
-		var digest = Sha256.make(Bytes.ofString(s));
-		return BbcWriter.bytesToHex(digest, 8);
+		ctx.preBakeMemo.set(key, tier);
+		return null;
 	}
 
 	static function preBakeRecord(val:TypeVal, fields:Array<TypeFieldInfo>, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {
-		if (ctx != null && modName != ctx.currentModule && hasPrivateFields(fields)) {
+		if (ctx != null && ((modName != ctx.visibilityContext && hasPrivateFields(fields)) || hasExternalPrivateFields(ctx, fields))) {
 			return PBRejected(PRIVATE_FIELD_VIOLATION, "cannot pre-bake external record with private fields");
 		}
-		var canon = valToKey(val);
+		// Recursively pre-bake nested field types so DAG diamonds memoize linearly.
+		var i = 0;
+		while (i < fields.length) {
+			var fTier = preBake(fields[i].ty, modName, ctx);
+			switch (fTier) {
+				case PBRejected(code, msg):
+					return PBRejected(code, msg);
+				case PBNative | PBSynthesized(_):
+					noop();
+			}
+			i = i + 1;
+		}
+		var visTag = ctx == null ? modName : ctx.visibilityContext;
+		var canon = hasPrivateFields(fields) ? (valToKey(val) + "|vis=" + visTag) : valToKey(val);
 		return PBSynthesized("SynRecord_" + sha256Hex16(canon));
 	}
 
-	static function preBakeUnion(val:TypeVal, members:Array<TypeVal>):PreBakeTier {
+	static function preBakeUnion(val:TypeVal, members:Array<TypeVal>, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {
 		var allLit = true;
 		var i = 0;
 		while (i < members.length) {
 			switch (members[i]) {
 				case TVLitStr(_) | TVLitInt(_) | TVLitBool(_):
 					noop();
-				case TVPrim(_) | TVNamed(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_):
+				case TVFieldTable(_) | TVKeyList(_):
+					return PBRejected(TYPE_VM_FIELD_TABLE_ESCAPE, "compile-time fields(R) or key list cannot escape into union");
+				case TVPrim(_) | TVNamed(_) | TVNever | TVRecord(_) | TVUnion(_):
 					allLit = false;
+					var mTier = preBake(members[i], modName, ctx);
+					switch (mTier) {
+						case PBRejected(code, msg):
+							return PBRejected(code, msg);
+						case PBNative | PBSynthesized(_):
+							noop();
+					}
 					noop();
 			}
 			i = i + 1;
@@ -1406,12 +1614,38 @@ class TypeVm {
 	}
 
 	/**
-	 * 3-Tier Pre-Bake Gate:
+	 * 3-Tier Pre-Bake Gate with DAG memoization:
 	 * - Tier 1 (PBNative): primitives, nominal records/types.
 	 * - Tier 2 (PBSynthesized): canonical structural records -> SynRecord_<16-hex>, literal unions -> SynEnum_<16-hex>.
-	 * - Tier 3 (PBRejected): private leaks, direct cycles, open rows.
+	 * - Tier 3 (PBRejected): private leaks, direct cycles, open rows, escaping meta tables.
 	 */
+	public static function prebakeType(val:TypeVal, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {
+		return preBake(val, modName, ctx);
+	}
+
 	public static function preBake(val:TypeVal, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {
+		var memoKey = "";
+		if (ctx != null) {
+			if (!consumeFuel(ctx, 1)) {
+				return PBRejected(TYPE_VM_FUEL_EXCEEDED, "type VM fuel exhausted in preBake");
+			}
+			if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
+				return PBRejected(TYPE_VM_DEPTH_EXCEEDED, "type VM recursion depth exceeded in preBake");
+			}
+			memoKey = modName + "|" + ctx.visibilityContext + "|" + valToKey(val);
+			var keyErr = checkKeyLength(ctx, memoKey);
+			if (keyErr != null) {
+				return PBRejected(keyErr.code, keyErr.message);
+			}
+			if (ctx.preBakeMemo.exists(memoKey)) {
+				var cached = ctx.preBakeMemo.get(memoKey);
+				if (cached != null) {
+					ctx.preBakeHits = ctx.preBakeHits + 1;
+					return cached;
+				}
+			}
+			ctx.depth = ctx.depth + 1;
+		}
 		var out:PreBakeTier = PBNative;
 		switch (val) {
 			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever:
@@ -1421,17 +1655,25 @@ class TypeVm {
 				out = preBakeRecord(val, fields, modName, ctx);
 				noop();
 			case TVUnion(members):
-				out = preBakeUnion(val, members);
+				out = preBakeUnion(val, members, modName, ctx);
 				noop();
 			case TVKeyList(_) | TVFieldTable(_):
-				out = PBRejected(PREBAKE_REJECTED, "meta type value cannot be pre-baked");
+				out = PBRejected(TYPE_VM_FIELD_TABLE_ESCAPE, "compile-time fields(R) or key list cannot be pre-baked or escape to runtime");
 				noop();
+		}
+		if (ctx != null) {
+			ctx.depth = ctx.depth - 1;
+			var putErr = preBakeMemoPut(ctx, memoKey, out);
+			if (putErr != null) {
+				return PBRejected(putErr.code, putErr.message);
+			}
 		}
 		return out;
 	}
 
 	/**
-	 * Detects direct record -> record value cycles (Tier-3 PREBAKE_DIRECT_CYCLE).
+	 * Detects direct record -> record value cycles, including parameterized/generic records
+	 * (Tier-3 PREBAKE_DIRECT_CYCLE).
 	 */
 	public static function checkRecordCycles(records:Array<RecordDecl>):Result<Bool, TypeVmError> {
 		var byName = new HashMap<String, RecordDecl>();
@@ -1452,41 +1694,59 @@ class TypeVm {
 		return Ok(true);
 	}
 
-	static function addDirectRefIfNullary(path:Array<String>, args:Array<TypeExpr>, out:Array<String>):Void {
-		if (args.length == 0) {
-			out.push(path.join("."));
-		}
-	}
-
-	static function collectDirectRecordFields(fields:Array<FieldDecl>, out:Array<String>):Void {
+	static function collectDirectRecordFields(fields:Array<FieldDecl>, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
 		var i = 0;
 		while (i < fields.length) {
-			collectDirectRecordRefs(fields[i].ty, out);
+			collectDirectRecordRefs(fields[i].ty, byName, out);
 			i = i + 1;
 		}
 	}
 
-	static function collectDirectRecordRefs(ty:TypeExpr, out:Array<String>):Void {
+	static function collectDirectRecordExprs(items:Array<TypeExpr>, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
+		var i = 0;
+		while (i < items.length) {
+			collectDirectRecordRefs(items[i], byName, out);
+			i = i + 1;
+		}
+	}
+
+	static function collectDirectRecordRefs(ty:TypeExpr, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
 		switch (ty) {
 			case TyNamed(path, args, _):
-				addDirectRefIfNullary(path, args, out);
+				var nm = path.join(".");
+				out.push(nm);
+				// Only recurse into type arguments when the outer type is itself a direct
+				// value-inline record. Indirect containers (Array, Option, Map, Set,
+				// MutArray, MutMap, Result, etc.) break direct value-type cycles.
+				if (byName.exists(nm)) {
+					collectDirectRecordExprs(args, byName, out);
+				}
 				noop();
 			case TyRecord(fields, _):
-				collectDirectRecordFields(fields, out);
+				collectDirectRecordFields(fields, byName, out);
 				noop();
 			case TyUnion(l, r, _):
-				collectDirectRecordRefs(l, out);
-				collectDirectRecordRefs(r, out);
+				collectDirectRecordRefs(l, byName, out);
+				collectDirectRecordRefs(r, byName, out);
 				noop();
 			case TyPlus(l, r, _):
-				collectDirectRecordRefs(l, out);
-				collectDirectRecordRefs(r, out);
+				collectDirectRecordRefs(l, byName, out);
+				collectDirectRecordRefs(r, byName, out);
 				noop();
 			case TyMinus(l, _, _):
-				collectDirectRecordRefs(l, out);
+				collectDirectRecordRefs(l, byName, out);
 				noop();
-			case TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
-			noop();
+			case TyTuple(items, _):
+				collectDirectRecordExprs(items, byName, out);
+				noop();
+			case TyArrayLit(items, _):
+				collectDirectRecordExprs(items, byName, out);
+				noop();
+			case TyInout(inner, _):
+				collectDirectRecordRefs(inner, byName, out);
+				noop();
+			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+				noop();
 		}
 	}
 
@@ -1507,7 +1767,7 @@ class TypeVm {
 			var i = 0;
 			while (i < decl.fields.length) {
 				var refs:Array<String> = [];
-				collectDirectRecordRefs(decl.fields[i].ty, refs);
+				collectDirectRecordRefs(decl.fields[i].ty, byName, refs);
 				var ri = 0;
 				while (ri < refs.length) {
 					var target = refs[ri];

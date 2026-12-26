@@ -10,6 +10,7 @@ import beep.TyperEffects;
 import beep.TyperNumerics;
 import beep.TyperInout;
 import beep.TyperOwnership;
+import beep.TypeVm;
 
 /**
  * Deterministic error kinds for Beep bidirectional type inference,
@@ -1365,8 +1366,114 @@ class Typer {
 				BTRecord(TyperRecords.canonicalizeFields(rfs));
 			case TyUnion(_, _, span), TyPlus(_, _, span), TyMinus(_, _, span),
 				TyLiteral(_, span), TyCall(_, _, span), TyArrayLit(_, span), TyMatch(_, _, span):
-				pushErr(ctx, TEInvalidAnnotation, "type expression requires TypeVm evaluation (handled outside WU-10 core)", span);
+				evalTypeExprWithVm(ctx, tyExpr, span);
+		};
+	}
+
+	static function typeVmPrimToBeepType(ctx:TypeCtx, name:String):BeepType {
+		if (name == "Unit") return BTUnit;
+		if (name == "Bool") return BTBool;
+		if (name == "Int" || name == "Int32") return BTInt;
+		if (name == "Int8") return BTInt8;
+		if (name == "Int16") return BTInt16;
+		if (name == "Int64") return BTInt64;
+		if (name == "UInt8") return BTUInt8;
+		if (name == "UInt16") return BTUInt16;
+		if (name == "UInt32" || name == "UInt") return BTUInt32;
+		if (name == "UInt64") return BTUInt64;
+		if (name == "Float" || name == "Float64") return BTFloat;
+		if (name == "Float32") return BTFloat32;
+		if (name == "Decimal") return BTDecimal;
+		if (name == "String") return BTString;
+		if (name == "Char") return BTChar;
+		if (name == "Bytes") return BTBytes;
+		return BTNamed(ctx.currentModule.moduleName, name, []);
+	}
+
+	static function mapTypeVmErrKind(code:TypeVmErrorCode):BeepTypeErrorKind {
+		return switch (code) {
+			case PRIVATE_FIELD_VIOLATION: TEPrivateAccess;
+			case PREBAKE_DIRECT_CYCLE: TERecursiveRecord;
+			case TYPE_VM_DEPTH_EXCEEDED
+				| TYPE_VM_FUEL_EXCEEDED
+				| TYPE_VM_CACHE_EXCEEDED
+				| TYPE_VM_KEY_TOO_LONG
+				| TYPE_VM_FIELD_TABLE_ESCAPE
+				| TYPE_VM_FORBIDDEN_CAP
+				| PREBAKE_REJECTED
+				| COMPILE_ERROR
+				| TYPE_VM_INVALID_OP
+				| TYPE_VM_UNKNOWN_SYMBOL
+				| TYPE_VM_ARITY_MISMATCH
+				| TYPE_VM_DUPLICATE_KEY:
+				TEInvalidAnnotation;
+		};
+	}
+
+	static function typeValToBeepType(ctx:TypeCtx, vmCtx:TypeVmContext, tv:TypeVal, span:Span):BeepType {
+		return switch (tv) {
+			case TVPrim(name): typeVmPrimToBeepType(ctx, name);
+			case TVNamed(name): BTNamed(ctx.currentModule.moduleName, name, []);
+			case TVLitStr(_): BTString;
+			case TVLitInt(_): BTInt;
+			case TVLitBool(_): BTBool;
+			case TVNever: BTNever;
+			case TVRecord(fields):
+				var rfs:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					rfs.push({
+						name: f.name,
+						ty: typeValToBeepType(ctx, vmCtx, f.ty, span),
+						declOrder: f.declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(TyperRecords.canonicalizeFields(rfs));
+			case TVUnion(members):
+				var pb = TypeVm.prebakeType(tv, ctx.currentModule.moduleName, vmCtx);
+				switch (pb) {
+					case PBSynthesized(synName):
+						BTNamed(ctx.currentModule.moduleName, synName, []);
+					case PBNative:
+						if (members.length == 1) typeValToBeepType(ctx, vmCtx, members[0], span) else BTNamed(ctx.currentModule.moduleName, "Union", []);
+					case PBRejected(code, msg):
+						pushErr(ctx, mapTypeVmErrKind(code), TypeVm.errorCodeName(code) + ": " + msg, span);
+						freshTypeVar(ctx, span);
+				}
+			case TVFieldTable(_) | TVKeyList(_):
+				pushErr(ctx, TEInvalidAnnotation, "compile-time fields(R) table cannot escape to runtime value", span);
 				freshTypeVar(ctx, span);
+		};
+	}
+
+	static function evalTypeExprWithVm(ctx:TypeCtx, tyExpr:TypeExpr, span:Span):BeepType {
+		var vmCtx = TypeVm.newContext(ctx.currentModule.ast, null);
+		var mIdx = 0;
+		while (mIdx < ctx.symbols.moduleOrder.length) {
+			var mName = ctx.symbols.moduleOrder[mIdx];
+			var mTab = ctx.symbols.modules.get(mName);
+			if (mTab != null && mName != ctx.currentModule.moduleName) {
+				TypeVm.registerModule(vmCtx, mTab.ast, mName);
+			}
+			mIdx = mIdx + 1;
+		}
+		TypeVm.setActiveModule(vmCtx, ctx.currentModule.moduleName);
+		var res = TypeVm.evalExpr(vmCtx, tyExpr, new HashMap<String, TypeVal>());
+		return switch (res) {
+			case Err(e):
+				pushErr(ctx, mapTypeVmErrKind(e.code), TypeVm.errorCodeName(e.code) + ": " + e.message, span);
+				freshTypeVar(ctx, span);
+			case Ok(tv):
+				var esc = TypeVm.validateNonEscaping(tv);
+				switch (esc) {
+					case Err(e):
+						pushErr(ctx, mapTypeVmErrKind(e.code), TypeVm.errorCodeName(e.code) + ": " + e.message, span);
+						freshTypeVar(ctx, span);
+					case Ok(_):
+						typeValToBeepType(ctx, vmCtx, tv, span);
+				}
 		};
 	}
 

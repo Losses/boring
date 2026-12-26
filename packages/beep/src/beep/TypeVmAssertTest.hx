@@ -10,10 +10,10 @@ import beep.Ast.TopDecl;
 import beep.Lexer;
 import beep.Parser;
 import beep.TypeVm;
-import beep.Vm;
 
 /**
- * Pure Boring assertion suite for TypeVm (positive + negative + VM bootstrap + pre-bake gate).
+ * Pure Boring assertion suite for isolated vm0 TypeVm evaluator
+ * (positive + negative + visibility isolation + DAG memoization + hash distinction).
  */
 class TypeVmAssertTest {
 	static var failures:Int = 0;
@@ -55,8 +55,8 @@ class TypeVmAssertTest {
 		return mod;
 	}
 
-	static function isHex16(s:String):Bool {
-		if (s.length != 16) return false;
+	static function isHexN(s:String, n:Int):Bool {
+		if (s.length != n) return false;
 		var i = 0;
 		while (i < s.length) {
 			var c = s.charCodeAt(i);
@@ -66,6 +66,22 @@ class TypeVmAssertTest {
 			i = i + 1;
 		}
 		return true;
+	}
+
+	static function collectRecords(mod:ModuleDecl):Array<RecordDecl> {
+		var recs:Array<RecordDecl> = [];
+		var i = 0;
+		while (i < mod.decls.length) {
+			var _sd:Int = switch (mod.decls[i]) {
+				case DRecord(r):
+					recs.push(r);
+					0;
+				case DFn(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+					0;
+			};
+			i = i + 1;
+		}
+		return recs;
 	}
 
 	static function expectAliasEq(
@@ -127,7 +143,6 @@ class TypeVmAssertTest {
 		expectAliasEq(out, "SafeMethod", safeMethod, "trywrite48 SafeMethod");
 		expectAliasEq(out, "ReadOnlyMethod", readOnlyMethod, "trywrite48 ReadOnlyMethod");
 
-		// Test Exclude<HttpMethod, "DELETE"> == SafeMethod
 		var ctx = TypeVm.newContext(mod, null);
 		var exclRes = TypeVm.evalAlias(ctx, "Exclude", [httpMethod, TVLitStr("DELETE")]);
 		var _sx:Int = switch (exclRes) {
@@ -139,33 +154,29 @@ class TypeVmAssertTest {
 				0;
 		};
 
-		// UserOrderParams == { userId: String, orderId: String }
 		var userOrderParams = TVRecord([
-			{name: "userId", ty: strPrim, isPrivate: false, declOrder: 0},
-			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 1}
+			{name: "userId", ty: strPrim, isPrivate: false, declOrder: 0, originModule: "trywrite48"},
+			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 1, originModule: "trywrite48"}
 		]);
 		expectAliasEq(out, "UserOrderParams", userOrderParams, "trywrite48 UserOrderParams");
 
-		// CamelOrderDto
 		var camelOrderDto = TVRecord([
-			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0},
-			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1},
-			{name: "totalCents", ty: i64Prim, isPrivate: false, declOrder: 2},
-			{name: "createdAtMs", ty: i64Prim, isPrivate: false, declOrder: 3},
-			{name: "internalAuditNote", ty: strPrim, isPrivate: false, declOrder: 4}
+			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0, originModule: "trywrite48"},
+			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1, originModule: "trywrite48"},
+			{name: "totalCents", ty: i64Prim, isPrivate: false, declOrder: 2, originModule: "trywrite48"},
+			{name: "createdAtMs", ty: i64Prim, isPrivate: false, declOrder: 3, originModule: "trywrite48"},
+			{name: "internalAuditNote", ty: strPrim, isPrivate: false, declOrder: 4, originModule: "trywrite48"}
 		]);
 		expectAliasEq(out, "CamelOrderDto", camelOrderDto, "trywrite48 CamelOrderDto");
 
-		// PublicOrderDto
 		var publicOrderDto = TVRecord([
-			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0},
-			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1},
-			{name: "totalCents", ty: i64Prim, isPrivate: false, declOrder: 2},
-			{name: "createdAtMs", ty: i64Prim, isPrivate: false, declOrder: 3}
+			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0, originModule: "trywrite48"},
+			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1, originModule: "trywrite48"},
+			{name: "totalCents", ty: i64Prim, isPrivate: false, declOrder: 2, originModule: "trywrite48"},
+			{name: "createdAtMs", ty: i64Prim, isPrivate: false, declOrder: 3, originModule: "trywrite48"}
 		]);
 		expectAliasEq(out, "PublicOrderDto", publicOrderDto, "trywrite48 PublicOrderDto");
 
-		// PublicOrderKey
 		var publicOrderKey = TVUnion([
 			TVLitStr("orderId"),
 			TVLitStr("customerEmail"),
@@ -174,19 +185,17 @@ class TypeVmAssertTest {
 		]);
 		expectAliasEq(out, "PublicOrderKey", publicOrderKey, "trywrite48 PublicOrderKey");
 
-		// OrderSearchFields
 		var orderSearchFields = TVRecord([
-			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0},
-			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1}
+			{name: "orderId", ty: strPrim, isPrivate: false, declOrder: 0, originModule: "trywrite48"},
+			{name: "customerEmail", ty: strPrim, isPrivate: false, declOrder: 1, originModule: "trywrite48"}
 		]);
 		expectAliasEq(out, "OrderSearchFields", orderSearchFields, "trywrite48 OrderSearchFields");
 
-		// Pre-Bake Gate checks
-		var pbRec = TypeVm.preBake(userOrderParams, "trywrite48", ctx);
+		var pbRec = TypeVm.prebakeType(userOrderParams, "trywrite48", ctx);
 		var _sp1:Int = switch (pbRec) {
 			case PBSynthesized(nm):
 				var okPfx = nm.length == 26 && nm.substr(0, 10) == "SynRecord_";
-				var okHex = okPfx && isHex16(nm.substr(10));
+				var okHex = okPfx && isHexN(nm.substr(10), 16);
 				assertTrue(okHex, "PreBake UserOrderParams -> SynRecord_<16-hex> (got " + nm + ")");
 				0;
 			case PBNative:
@@ -197,11 +206,11 @@ class TypeVmAssertTest {
 				0;
 		};
 
-		var pbEnum = TypeVm.preBake(safeMethod, "trywrite48", ctx);
+		var pbEnum = TypeVm.prebakeType(safeMethod, "trywrite48", ctx);
 		var _sp2:Int = switch (pbEnum) {
 			case PBSynthesized(nm):
 				var okPfx = nm.length == 24 && nm.substr(0, 8) == "SynEnum_";
-				var okHex = okPfx && isHex16(nm.substr(8));
+				var okHex = okPfx && isHexN(nm.substr(8), 16);
 				assertTrue(okHex, "PreBake SafeMethod -> SynEnum_<16-hex> (got " + nm + ")");
 				0;
 			case PBNative:
@@ -213,29 +222,82 @@ class TypeVmAssertTest {
 		};
 	}
 
-	static function testVmBootstrap():Void {
-		var src = "pub fn doubleVal(n: Int) -> Int { return n * 2 }\n";
-		var mod = parseSource("bootstrap_test.beep", src);
-		if (mod == null) return;
-		var res = TypeVm.evalComptimeFnToLiteral(mod, "doubleVal", [VI32(21)], null);
-		var _sr:Int = switch (res) {
-			case Ok(tv):
-				assertTrue(TypeVm.valsEqual(tv, TVLitInt(42)), "evalComptimeFnToLiteral doubleVal(21) == TVLitInt(42) (got " + TypeVm.valToString(tv) + ")");
-				0;
-			case Err(e):
-				assertTrue(false, "evalComptimeFnToLiteral failed: " + TypeVm.errorCodeName(e.code) + ": " + e.message);
-				0;
-		};
+	static function testSameModulePrivateAndDagMemoAndHashes():Void {
+		// 1. Same-module private field access via fields(R) and recordOf() and projection
+		var modASrc = "module modA\npub record Secret { secret: String, pubField: Int }\npub type PublicView = Secret - { secret }\npub type RoundTrip = recordOf(fields(Secret))\n";
+		var modA = parseSource("same_mod_priv.beep", modASrc);
+		if (modA != null) {
+			var evalRes = TypeVm.evalModule(modA, null);
+			var _se:Int = switch (evalRes) {
+				case Ok(r):
+					assertTrue(r.aliases.exists("PublicView"), "same-module PublicView succeeds");
+					assertTrue(r.aliases.exists("RoundTrip"), "same-module recordOf(fields(Secret)) succeeds");
+					0;
+				case Err(e):
+					assertTrue(false, "same-module private access should succeed, got " + TypeVm.errorCodeName(e.code) + ": " + e.message);
+					0;
+			};
+
+			// 2. Memo key includes visibilityContext + defining module
+			var ctx = TypeVm.newContext(modA, null);
+			TypeVm.setActiveModule(ctx, "modA");
+			var keyA = TypeVm.buildMemoKey(ctx, "PublicView", []);
+			TypeVm.setActiveModule(ctx, "modB");
+			var keyB = TypeVm.buildMemoKey(ctx, "PublicView", []);
+			assertTrue(keyA != keyB, "cross-module memoKey differs by visibilityContext (" + keyA + " vs " + keyB + ")");
+
+			// 3. DAG diamond memoization in prebakeType
+			var leaf = TVRecord([{name: "v", ty: TVPrim("Int"), isPrivate: false, declOrder: 0, originModule: "modA"}]);
+			var lvl1 = TVRecord([
+				{name: "l", ty: leaf, isPrivate: false, declOrder: 0, originModule: "modA"},
+				{name: "r", ty: leaf, isPrivate: false, declOrder: 1, originModule: "modA"}
+			]);
+			var lvl2 = TVRecord([
+				{name: "l", ty: lvl1, isPrivate: false, declOrder: 0, originModule: "modA"},
+				{name: "r", ty: lvl1, isPrivate: false, declOrder: 1, originModule: "modA"}
+			]);
+			var lvl3 = TVRecord([
+				{name: "l", ty: lvl2, isPrivate: false, declOrder: 0, originModule: "modA"},
+				{name: "r", ty: lvl2, isPrivate: false, declOrder: 1, originModule: "modA"}
+			]);
+			var dagCtx = TypeVm.newContext(modA, null);
+			var t1 = TypeVm.prebakeType(lvl3, "modA", dagCtx);
+			var t2 = TypeVm.prebakeType(lvl3, "modA", dagCtx);
+			var name1 = "";
+			var name2 = "";
+			var _st1:Int = switch (t1) {
+				case PBSynthesized(n): name1 = n; 0;
+				case PBNative | PBRejected(_, _): 0;
+			};
+			var _st2:Int = switch (t2) {
+				case PBSynthesized(n): name2 = n; 0;
+				case PBNative | PBRejected(_, _): 0;
+			};
+			assertTrue(name1 != "" && name1 == name2, "prebakeType DAG diamond deterministic SynRecord");
+			assertTrue(dagCtx.preBakeHits >= 4, "prebakeType DAG diamond hits memo cache (hits=" + dagCtx.preBakeHits + ")");
+		}
+
+		// 4. signatureHash (32-hex / 16B) distinct from SynRecord_<16-hex> (8B) and binds config + semantics + typeFns
+		var cfg1 = TypeVm.defaultConfig();
+		var cfg2:TypeVmConfig = {maxRecursionDepth: 32, maxFuel: 100000, maxCacheEntries: 4096, maxKeyLength: 1024};
+		var sem = TypeVm.compilerSemanticsHash();
+		var sig1 = TypeVm.signatureHashHex(sem, cfg1, "tf_v1");
+		var sig2 = TypeVm.signatureHashHex(sem, cfg2, "tf_v1");
+		var sig3 = TypeVm.signatureHashHex(sem, cfg1, "tf_v2");
+		assertTrue(isHexN(sem, 32), "compilerSemanticsHash is 32-hex (16B)");
+		assertTrue(isHexN(sig1, 32), "signatureHashHex is 32-hex (16B)");
+		assertTrue(sig1 != sig2, "signatureHashHex changes when TypeVmConfig changes");
+		assertTrue(sig1 != sig3, "signatureHashHex changes when typeFns digest changes");
 	}
 
 	static function testNegatives():Void {
-		// 1. Infinite recursive type alias
+		// 1. Infinite recursive type alias -> depth/fuel error
 		var loopSrc = "pub type Loop<T> = Loop<T>\npub type Boom = Loop<Int>\n";
 		var loopMod = parseSource("neg_loop.beep", loopSrc);
 		if (loopMod != null) {
-			var res = TypeVm.evalModule(loopMod, {maxRecursionDepth: 16, maxFuel: 500});
+			var res = TypeVm.evalModule(loopMod, {maxRecursionDepth: 16, maxFuel: 500, maxCacheEntries: 64, maxKeyLength: 512});
 			var _sr:Int = switch (res) {
-				case Ok(v):
+				case Ok(_):
 					assertTrue(false, "Loop<Int> should fail, got Ok");
 					0;
 				case Err(e):
@@ -243,25 +305,60 @@ class TypeVmAssertTest {
 					assertTrue(ok, "Loop<Int> returns depth/fuel error (got " + TypeVm.errorCodeName(e.code) + ")");
 					0;
 			};
+
+			// 1b. Strict maxFuel exceeded
+			var fuelRes = TypeVm.evalModule(loopMod, {maxRecursionDepth: 1000, maxFuel: 5, maxCacheEntries: 64, maxKeyLength: 512});
+			var _sf:Int = switch (fuelRes) {
+				case Ok(_):
+					assertTrue(false, "strict fuel limit should fail, got Ok");
+					0;
+				case Err(e):
+					assertTrue(e.code == TYPE_VM_FUEL_EXCEEDED, "strict fuel returns TYPE_VM_FUEL_EXCEEDED (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
+
+			// 1c. Strict maxRecursionDepth exceeded
+			var depthRes = TypeVm.evalModule(loopMod, {maxRecursionDepth: 3, maxFuel: 100000, maxCacheEntries: 64, maxKeyLength: 512});
+			var _sd:Int = switch (depthRes) {
+				case Ok(_):
+					assertTrue(false, "strict depth limit should fail, got Ok");
+					0;
+				case Err(e):
+					assertTrue(e.code == TYPE_VM_DEPTH_EXCEEDED, "strict depth returns TYPE_VM_DEPTH_EXCEEDED (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
 		}
 
-		// 2. Direct record cycle
+		// 2. Cache entry limit & key length limit
+		var cacheSrc = "module cacheMod\npub type A = String\npub type B = Int\npub type C = Bool\n";
+		var cacheMod = parseSource("neg_cache.beep", cacheSrc);
+		if (cacheMod != null) {
+			var cacheRes = TypeVm.evalModule(cacheMod, {maxRecursionDepth: 64, maxFuel: 100000, maxCacheEntries: 1, maxKeyLength: 512});
+			var _sc:Int = switch (cacheRes) {
+				case Ok(_):
+					assertTrue(false, "maxCacheEntries=1 should fail on 2nd alias");
+					0;
+				case Err(e):
+					assertTrue(e.code == TYPE_VM_CACHE_EXCEEDED, "maxCacheEntries=1 returns TYPE_VM_CACHE_EXCEEDED (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
+
+			var keyRes = TypeVm.evalModule(cacheMod, {maxRecursionDepth: 64, maxFuel: 100000, maxCacheEntries: 64, maxKeyLength: 8});
+			var _sk:Int = switch (keyRes) {
+				case Ok(_):
+					assertTrue(false, "maxKeyLength=8 should fail");
+					0;
+				case Err(e):
+					assertTrue(e.code == TYPE_VM_KEY_TOO_LONG, "maxKeyLength=8 returns TYPE_VM_KEY_TOO_LONG (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
+		}
+
+		// 3. Direct record cycle (non-generic)
 		var cycSrc = "pub record A { b: B }\npub record B { a: A }\n";
 		var cycMod = parseSource("neg_cycle.beep", cycSrc);
 		if (cycMod != null) {
-			var recs:Array<RecordDecl> = [];
-			var i = 0;
-			while (i < cycMod.decls.length) {
-				var _sd:Int = switch (cycMod.decls[i]) {
-					case DRecord(r):
-						recs.push(r);
-						0;
-					case DFn(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
-						0;
-				};
-				i = i + 1;
-			}
-			var cycRes = TypeVm.checkRecordCycles(recs);
+			var cycRes = TypeVm.checkRecordCycles(collectRecords(cycMod));
 			var _sc:Int = switch (cycRes) {
 				case Ok(_):
 					assertTrue(false, "direct record cycle A<->B should fail");
@@ -272,45 +369,233 @@ class TypeVmAssertTest {
 			};
 		}
 
-		// 3. Cross-module private field projection leak
-		var modASrc = "module modA\npub record Secret { secret: String, pubField: Int }\n";
-		var modBSrc = "module modB\npub type Leak = Secret - { secret }\n";
+		// 3b. Generic/parameterized record direct self-cycle
+		var gCycSrc = "pub record BadNode<T> { next: BadNode<T> }\n";
+		var gCycMod = parseSource("neg_gen_cycle.beep", gCycSrc);
+		if (gCycMod != null) {
+			var gcRes = TypeVm.checkRecordCycles(collectRecords(gCycMod));
+			var _sgc:Int = switch (gcRes) {
+				case Ok(_):
+					assertTrue(false, "generic record cycle BadNode<T> should fail");
+					0;
+				case Err(e):
+					assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "generic record cycle returns PREBAKE_DIRECT_CYCLE (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
+		}
+
+		// 3c. Generic/parameterized record mutual cycle
+		var gmCycSrc = "pub record GA<T> { b: GB<T> }\npub record GB<T> { a: GA<T> }\n";
+		var gmCycMod = parseSource("neg_gen_mutual_cycle.beep", gmCycSrc);
+		if (gmCycMod != null) {
+			var gmcRes = TypeVm.checkRecordCycles(collectRecords(gmCycMod));
+			var _sgmc:Int = switch (gmcRes) {
+				case Ok(_):
+					assertTrue(false, "generic mutual record cycle GA<T><->GB<T> should fail");
+					0;
+				case Err(e):
+					assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "generic mutual record cycle returns PREBAKE_DIRECT_CYCLE (got " + TypeVm.errorCodeName(e.code) + ")");
+					0;
+			};
+		}
+
+		// 3d. Indirect container generic recursion (allowed per spec)
+		var indArrMod = parseSource("pos_ind_array.beep", "pub record Node<T> { value: T, children: Array<Node<T>> }\n");
+		if (indArrMod != null) {
+			var rArr = TypeVm.checkRecordCycles(collectRecords(indArrMod));
+			var _sia:Int = switch (rArr) {
+				case Ok(_): assertTrue(true, "indirect Array<Node<T>> cycle check passes"); 0;
+				case Err(e): assertTrue(false, "indirect Array<Node<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+		var indOptMod = parseSource("pos_ind_option.beep", "pub record List<T> { head: T, next: Option<List<T>> }\n");
+		if (indOptMod != null) {
+			var rOpt = TypeVm.checkRecordCycles(collectRecords(indOptMod));
+			var _sio:Int = switch (rOpt) {
+				case Ok(_): assertTrue(true, "indirect Option<List<T>> cycle check passes"); 0;
+				case Err(e): assertTrue(false, "indirect Option<List<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+		var indMapMod = parseSource("pos_ind_map.beep", "pub record Graph<T> { edges: Map<String, Graph<T>> }\n");
+		if (indMapMod != null) {
+			var rMap = TypeVm.checkRecordCycles(collectRecords(indMapMod));
+			var _sim:Int = switch (rMap) {
+				case Ok(_): assertTrue(true, "indirect Map<String, Graph<T>> cycle check passes"); 0;
+				case Err(e): assertTrue(false, "indirect Map<String, Graph<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+
+		// 4. Cross-module private field violations (projection, alias, fields(), merge, combinators)
+		var modASrc = "module modA\npub record Secret { secret: String, pub pubField: Int }\npub type SecretAlias = Secret\n";
+		var modBSrc = "module modB\npub type LeakDirect = Secret - { pubField }\npub type LeakAlias = SecretAlias - { pubField }\npub type SafeStripDirect = Secret - { secret }\npub type SafeStripAlias = SecretAlias - { secret }\npub type LeakFields = fields(SecretAlias)\npub type LeakMerge = SecretAlias + { extra: Int }\npub type LeakKeys = keys(SecretAlias)\npub type LeakFilter = filterFields(SecretAlias, String)\npub type LeakRename = renameKeys(SecretAlias, PascalCase)\npub type LeakMapTypes = mapFieldTypes(SecretAlias, String -> Int)\npub type LeakRecordOf = recordOf(SecretAlias)\n";
 		var modA = parseSource("modA.beep", modASrc);
 		var modB = parseSource("modB.beep", modBSrc);
 		if (modA != null && modB != null) {
 			var ctx = TypeVm.newContext(modA, null);
 			TypeVm.registerModule(ctx, modB, "modB");
-			ctx.currentModule = "modB";
-			var leakRes = TypeVm.evalAlias(ctx, "Leak", []);
-			var _sl:Int = switch (leakRes) {
-				case Ok(v):
-					assertTrue(false, "cross-module private projection should fail, got " + TypeVm.valToString(v));
-					0;
-				case Err(e):
-					assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "cross-module private projection returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")");
-					0;
+			TypeVm.setActiveModule(ctx, "modB");
+
+			var leak1 = TypeVm.evalAlias(ctx, "LeakDirect", []);
+			var _sl1:Int = switch (leak1) {
+				case Ok(v): assertTrue(false, "cross-module Secret - { pubField } should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakDirect returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak2 = TypeVm.evalAlias(ctx, "LeakAlias", []);
+			var _sl2:Int = switch (leak2) {
+				case Ok(v): assertTrue(false, "cross-module SecretAlias - { pubField } should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakAlias returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var expectedPubOnly = TVRecord([{name: "pubField", ty: TVPrim("Int"), isPrivate: false, declOrder: 0, originModule: "modA"}]);
+			var safe1 = TypeVm.evalAlias(ctx, "SafeStripDirect", []);
+			var _ss1:Int = switch (safe1) {
+				case Ok(v): assertTrue(TypeVm.valsEqual(v, expectedPubOnly), "SafeStripDirect Secret - { secret } yields public fields only (got " + TypeVm.valToString(v) + ")"); 0;
+				case Err(e): assertTrue(false, "SafeStripDirect should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+
+			var safe2 = TypeVm.evalAlias(ctx, "SafeStripAlias", []);
+			var _ss2:Int = switch (safe2) {
+				case Ok(v): assertTrue(TypeVm.valsEqual(v, expectedPubOnly), "SafeStripAlias SecretAlias - { secret } yields public fields only (got " + TypeVm.valToString(v) + ")"); 0;
+				case Err(e): assertTrue(false, "SafeStripAlias should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+
+			var leak3 = TypeVm.evalAlias(ctx, "LeakFields", []);
+			var _sl3:Int = switch (leak3) {
+				case Ok(v): assertTrue(false, "cross-module fields(SecretAlias) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakFields returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak4 = TypeVm.evalAlias(ctx, "LeakMerge", []);
+			var _sl4:Int = switch (leak4) {
+				case Ok(v): assertTrue(false, "cross-module merge(SecretAlias) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakMerge returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak5 = TypeVm.evalAlias(ctx, "LeakKeys", []);
+			var _sl5:Int = switch (leak5) {
+				case Ok(v): assertTrue(false, "cross-module keys(SecretAlias) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakKeys returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak6 = TypeVm.evalAlias(ctx, "LeakFilter", []);
+			var _sl6:Int = switch (leak6) {
+				case Ok(v): assertTrue(false, "cross-module filterFields(SecretAlias, String) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakFilter returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak7 = TypeVm.evalAlias(ctx, "LeakRename", []);
+			var _sl7:Int = switch (leak7) {
+				case Ok(v): assertTrue(false, "cross-module renameKeys(SecretAlias, PascalCase) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakRename returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak8 = TypeVm.evalAlias(ctx, "LeakMapTypes", []);
+			var _sl8:Int = switch (leak8) {
+				case Ok(v): assertTrue(false, "cross-module mapFieldTypes(SecretAlias, String -> Int) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakMapTypes returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+
+			var leak9 = TypeVm.evalAlias(ctx, "LeakRecordOf", []);
+			var _sl9:Int = switch (leak9) {
+				case Ok(v): assertTrue(false, "cross-module recordOf(SecretAlias) should fail, got " + TypeVm.valToString(v)); 0;
+				case Err(e): assertTrue(e.code == PRIVATE_FIELD_VIOLATION, "LeakRecordOf returns PRIVATE_FIELD_VIOLATION (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
 			};
 		}
 
-		// 4. compileError("bad route")
+		// 4b. prebakeType fuel & depth limits (P2-1)
+		var pbMod = parseSource("neg_pb_limits.beep", "module pbMod\n");
+		if (pbMod != null) {
+			var deepVal:TypeVal = TVPrim("Int");
+			var di = 0;
+			while (di < 6) {
+				deepVal = TVRecord([{name: "n", ty: deepVal, isPrivate: false, declOrder: 0, originModule: "pbMod"}]);
+				di = di + 1;
+			}
+			var pbFuelCtx = TypeVm.newContext(pbMod, {maxRecursionDepth: 64, maxFuel: 2, maxCacheEntries: 64, maxKeyLength: 512});
+			var pbFuelRes = TypeVm.prebakeType(deepVal, "pbMod", pbFuelCtx);
+			var _spbf:Int = switch (pbFuelRes) {
+				case PBRejected(code, _): assertTrue(code == TYPE_VM_FUEL_EXCEEDED, "prebakeType fuel limit returns TYPE_VM_FUEL_EXCEEDED (got " + TypeVm.errorCodeName(code) + ")"); 0;
+				case PBNative | PBSynthesized(_): assertTrue(false, "prebakeType fuel limit should fail"); 0;
+			};
+			var pbDepthCtx = TypeVm.newContext(pbMod, {maxRecursionDepth: 3, maxFuel: 100000, maxCacheEntries: 64, maxKeyLength: 512});
+			var pbDepthRes = TypeVm.prebakeType(deepVal, "pbMod", pbDepthCtx);
+			var _spbd:Int = switch (pbDepthRes) {
+				case PBRejected(code, _): assertTrue(code == TYPE_VM_DEPTH_EXCEEDED, "prebakeType depth limit returns TYPE_VM_DEPTH_EXCEEDED (got " + TypeVm.errorCodeName(code) + ")"); 0;
+				case PBNative | PBSynthesized(_): assertTrue(false, "prebakeType depth limit should fail"); 0;
+			};
+		}
+
+		// 4c. Deep nested TyPlus expression without evalAlias hits TYPE_VM_DEPTH_EXCEEDED (P2-2)
+		var deepExprSrc = "module deepExprMod\npub type DeepPlus = { a0: Int } + { a1: Int } + { a2: Int } + { a3: Int } + { a4: Int } + { a5: Int } + { a6: Int }\n";
+		var deepExprMod = parseSource("neg_deep_expr.beep", deepExprSrc);
+		if (deepExprMod != null) {
+			var deRes = TypeVm.evalModule(deepExprMod, {maxRecursionDepth: 4, maxFuel: 100000, maxCacheEntries: 64, maxKeyLength: 512});
+			var _sde:Int = switch (deRes) {
+				case Ok(_): assertTrue(false, "deep nested TyPlus should fail with depth exceeded"); 0;
+				case Err(e): assertTrue(e.code == TYPE_VM_DEPTH_EXCEEDED, "deep nested TyPlus returns TYPE_VM_DEPTH_EXCEEDED (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+		}
+
+		// 5. fields(R) non-escape at runtime boundary
+		var ft = TVFieldTable([{name: "x", ty: TVPrim("Int"), isPrivate: false, declOrder: 0, originModule: "modA"}]);
+		var escRes = TypeVm.validateNonEscaping(ft);
+		var _se:Int = switch (escRes) {
+			case Ok(_): assertTrue(false, "fields(R) validateNonEscaping should reject escape"); 0;
+			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "validateNonEscaping returns TYPE_VM_FIELD_TABLE_ESCAPE"); 0;
+		};
+		var pbFt = TypeVm.prebakeType(ft, "modA", null);
+		var _spft:Int = switch (pbFt) {
+			case PBRejected(code, _): assertTrue(code == TYPE_VM_FIELD_TABLE_ESCAPE, "prebakeType rejects escaping TVFieldTable"); 0;
+			case PBNative | PBSynthesized(_): assertTrue(false, "prebakeType should reject TVFieldTable"); 0;
+		};
+
+		// 6. Forbidden host/IO/concurrency capability
+		var hostSrc = "pub type BadHost = pureHost(\"read\")\n";
+		var hostMod = parseSource("neg_host.beep", hostSrc);
+		if (hostMod != null) {
+			var hRes = TypeVm.evalModule(hostMod, null);
+			var _sh:Int = switch (hRes) {
+				case Ok(_): assertTrue(false, "pureHost should fail in TypeVm"); 0;
+				case Err(e): assertTrue(e.code == TYPE_VM_FORBIDDEN_CAP, "pureHost returns TYPE_VM_FORBIDDEN_CAP (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+		}
+
+		// 7. compileError("bad route")
 		var ceSrc = 'pub type Bad = compileError("bad route")\n';
 		var ceMod = parseSource("neg_ce.beep", ceSrc);
 		if (ceMod != null) {
 			var ceRes = TypeVm.evalModule(ceMod, null);
 			var _sce:Int = switch (ceRes) {
-				case Ok(_):
-					assertTrue(false, "compileError should fail, got Ok");
-					0;
-				case Err(e):
-					assertTrue(e.code == COMPILE_ERROR, "compileError returns COMPILE_ERROR (got " + TypeVm.errorCodeName(e.code) + ")");
-					0;
+				case Ok(_): assertTrue(false, "compileError should fail, got Ok"); 0;
+				case Err(e): assertTrue(e.code == COMPILE_ERROR, "compileError returns COMPILE_ERROR (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+		}
+
+		// 8. Duplicate incompatible key & arity mismatch
+		var dupSrc = "pub type Dup = { a: String } + { a: Int }\n";
+		var dupMod = parseSource("neg_dup.beep", dupSrc);
+		if (dupMod != null) {
+			var dRes = TypeVm.evalModule(dupMod, null);
+			var _sdup:Int = switch (dRes) {
+				case Ok(_): assertTrue(false, "incompatible merge should fail"); 0;
+				case Err(e): assertTrue(e.code == TYPE_VM_DUPLICATE_KEY, "incompatible merge returns TYPE_VM_DUPLICATE_KEY (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+		}
+		var aritySrc = "pub type Arity = keys({ a: Int }, Int)\n";
+		var arityMod = parseSource("neg_arity.beep", aritySrc);
+		if (arityMod != null) {
+			var aRes = TypeVm.evalModule(arityMod, null);
+			var _sa:Int = switch (aRes) {
+				case Ok(_): assertTrue(false, "keys arity mismatch should fail"); 0;
+				case Err(e): assertTrue(e.code == TYPE_VM_ARITY_MISMATCH, "keys arity mismatch returns TYPE_VM_ARITY_MISMATCH (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
 			};
 		}
 	}
 
 	public static function main():Void {
 		testTrywrite48();
-		testVmBootstrap();
+		testSameModulePrivateAndDagMemoAndHashes();
 		testNegatives();
 		Console.log("TypeVmAssertTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {
