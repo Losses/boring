@@ -655,7 +655,9 @@ class DartAstPasses {
 					case DENullAssert(inner):
 						var outInner = transformExpr(inner, scope, promoted);
 						switch (outInner.kind) {
-							case EIdent(name) if (promoted.indexOf(name) >= 0):
+							case EIdent(name) if (promoted.indexOf(name) >= 0 || isKnownNonNullLocal(name, scope)):
+								outInner.kind;
+							case ECall(TCTMethod(_, "codeUnitAt"), _):
 								outInner.kind;
 							case EExt(DENullAssert(unwrapped)):
 								EExt(DENullAssert(unwrapped));
@@ -679,6 +681,17 @@ class DartAstPasses {
 			ty: expr.ty,
 			span: expr.span
 		};
+	}
+
+	static function isKnownNonNullLocal(name:String, scope:Array<LocalBinding>):Bool {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			if (scope[i].name == name) {
+				return scope[i].nullable == false;
+			}
+			i--;
+		}
+		return false;
 	}
 
 	static function transformExprExt(ext:DartExprExt, scope:Array<LocalBinding>, nonNullVars:Array<String>):DartExprExt {

@@ -78,20 +78,48 @@ if case .failure = VectorCodec.decode(badMagic) {
 check(badMagicRejected, "an unknown magic rejects the block")
 
 // std.Result<T, E> lowering verification
-check(ResultBasics.validatePositive(5) == .success(5), "ResultBasics.validatePositive(5) returns .success(5)")
+if case .success(let v) = ResultBasics.validatePositive(5) {
+    check(v == 5, "ResultBasics.validatePositive(5) returns .success(5)")
+} else {
+    check(false, "ResultBasics.validatePositive(5) returns .success(5)")
+}
 check(ResultBasics.describeLeafResult(.success(5)) == "ok:5", "ResultBasics.describeLeafResult(ok:5)")
 check(ResultBasics.describeLeafResult(.failure(LeafError.NegativeInput(-3))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
 check(ResultBasics.describeLeafResult(.failure(LeafError.TooLarge(200))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
 
 // Same-domain propagation (propagate)
-check(ResultBasics.doublePositive(7) == .success(14), "ResultBasics.doublePositive(7) == .success(14)")
-check(ResultBasics.chainSameDomain(7) == .success(15), "ResultBasics.chainSameDomain(7) == .success(15)")
-check(ResultBasics.sumNested(3, 4) == .success(11), "ResultBasics.sumNested(3, 4) == .success(11)")
+if case .success(let v) = ResultBasics.doublePositive(7) {
+    check(v == 14, "ResultBasics.doublePositive(7) == .success(14)")
+} else {
+    check(false, "ResultBasics.doublePositive(7) == .success(14)")
+}
+if case .success(let v) = ResultBasics.chainSameDomain(7) {
+    check(v == 15, "ResultBasics.chainSameDomain(7) == .success(15)")
+} else {
+    check(false, "ResultBasics.chainSameDomain(7) == .success(15)")
+}
+if case .success(let v) = ResultBasics.sumNested(3, 4) {
+    check(v == 11, "ResultBasics.sumNested(3, 4) == .success(11)")
+} else {
+    check(false, "ResultBasics.sumNested(3, 4) == .success(11)")
+}
 
 // Cross-domain propagation (propagateWith): static fn, closure, enum ctor
-check(ResultBasics.outerPipeline(5) == .success(110), "ResultBasics.outerPipeline(5) == .success(110)")
-check(ResultBasics.outerPipelineClosure(5) == .success(110), "ResultBasics.outerPipelineClosure(5) == .success(110)")
-check(ResultBasics.outerPipelineCtor(5) == .success(110), "ResultBasics.outerPipelineCtor(5) == .success(110)")
+if case .success(let v) = ResultBasics.outerPipeline(5) {
+    check(v == 110, "ResultBasics.outerPipeline(5) == .success(110)")
+} else {
+    check(false, "ResultBasics.outerPipeline(5) == .success(110)")
+}
+if case .success(let v) = ResultBasics.outerPipelineClosure(5) {
+    check(v == 110, "ResultBasics.outerPipelineClosure(5) == .success(110)")
+} else {
+    check(false, "ResultBasics.outerPipelineClosure(5) == .success(110)")
+}
+if case .success(let v) = ResultBasics.outerPipelineCtor(5) {
+    check(v == 110, "ResultBasics.outerPipelineCtor(5) == .success(110)")
+} else {
+    check(false, "ResultBasics.outerPipelineCtor(5) == .success(110)")
+}
 
 // Error propagation checks
 if case .failure(let err) = ResultBasics.outerPipeline(-2) {

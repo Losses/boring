@@ -127,7 +127,11 @@ class SwiftPrinterDecl {
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
 		var inherit:Array<String> = [];
 		if (decl.superType != null) {
-			inherit.push(printInheritanceType(decl.superType));
+			var superName = printInheritanceType(decl.superType);
+			inherit.push(superName);
+			if (superName == "BoringException") {
+				inherit.push("@unchecked Sendable");
+			}
 		}
 		var addRefEquatable = !decl.isValueType
 			&& decl.superType == null
