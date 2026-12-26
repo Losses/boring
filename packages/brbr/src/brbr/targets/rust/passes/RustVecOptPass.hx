@@ -205,6 +205,9 @@ class RustVecOptPass {
 									}
 								}
 							}
+							if (cap == null) {
+								cap = tryPromoteWhileCapacity(name, stmts, i + 1, span);
+							}
 							if (cap != null) {
 								nextInit = CoreAst.mkExpr(EExt(REVecWithCapacity(cap)), nextInit.ty, nextInit.span);
 							}
@@ -566,14 +569,19 @@ class RustVecOptPass {
 	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
 		return switch (nextStmt) {
 			case SForRange(_, start, end, inclusive, body, _):
-				if (!inclusive
-					&& !exprMentionsIdent(start, vecName)
+				if (!exprMentionsIdent(start, vecName)
 					&& !exprMentionsIdent(end, vecName)
 					&& bodyUnconditionallyPushesTo(body, vecName)) {
-					if (isZeroIntLit(start)) {
+					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(start)) {
 						end;
 					} else {
 						CoreAst.mkExpr(EBinary(TBSub, end, start), end.ty, span);
+					};
+					if (inclusive) {
+						var oneLit = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(EBinary(TBAdd, spanLen, oneLit), end.ty, span);
+					} else {
+						spanLen;
 					}
 				} else {
 					null;
@@ -587,6 +595,135 @@ class RustVecOptPass {
 			case _:
 				null;
 		};
+	}
+
+	static function tryPromoteWhileCapacity(
+		vecName:String,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int,
+		span:bir.IrAst.IrSpan
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (startIdx + 1 >= stmts.length) {
+			return null;
+		}
+		var counterName:Null<String> = null;
+		var startExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (stmts[startIdx]) {
+			case SLocal(n, _, _, init, _) if (n != vecName && init != null && !exprMentionsIdent(init, vecName)):
+				counterName = n;
+				startExpr = init;
+			case _:
+				return null;
+		}
+		return switch (stmts[startIdx + 1]) {
+			case SWhile(cond, body, _):
+				var bound = matchWhileCounterBound(cond, counterName);
+				if (bound == null
+					|| exprMentionsIdent(bound.end, vecName)
+					|| exprMentionsIdent(bound.end, counterName)
+					|| !bodyUnconditionallyPushesTo(body, vecName)
+					|| !bodyIncrementsCounterByOne(body, counterName)) {
+					null;
+				} else {
+					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(startExpr)) {
+						bound.end;
+					} else {
+						CoreAst.mkExpr(EBinary(TBSub, bound.end, startExpr), bound.end.ty, span);
+					};
+					if (bound.inclusive) {
+						var oneLit = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(EBinary(TBAdd, spanLen, oneLit), bound.end.ty, span);
+					} else {
+						spanLen;
+					}
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function matchWhileCounterBound(
+		cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		counterName:String
+	):Null<{end:TExpr<RustStmtExt, RustExprExt, RustTyExt>, inclusive:Bool}> {
+		return switch (cond.kind) {
+			case EBinary(TBLt, left, right) if (isIdentExpr(left, counterName)):
+				{end: right, inclusive: false};
+			case EBinary(TBLtEq, left, right) if (isIdentExpr(left, counterName)):
+				{end: right, inclusive: true};
+			case _:
+				null;
+		};
+	}
+
+	static function bodyIncrementsCounterByOne(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		counterName:String
+	):Bool {
+		if (body.length == 0) {
+			return false;
+		}
+		var sawInc = false;
+		for (s in body) {
+			switch (s) {
+				case SAssign(target, op, value, _) if (isIdentExpr(target, counterName)):
+					var isAddOne = (op == TBAdd && isOneIntLit(value))
+						|| (op == null && switch (value.kind) {
+							case EBinary(TBAdd, l, r): (isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
+							case _: false;
+						});
+					if (!isAddOne) return false;
+					sawInc = true;
+				case SExt(RSMutAssign(target, value)) if (isIdentExpr(target, counterName)):
+					var isAddOne = switch (value.kind) {
+						case EBinary(TBAdd, l, r): (isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
+						case _: false;
+					};
+					if (!isAddOne) return false;
+					sawInc = true;
+				case SExpr(e, _):
+					switch (e.kind) {
+						case EBlockExpr(inner, _) if (bodyIncrementsCounterByOne(inner, counterName)):
+							sawInc = true;
+						case _:
+					}
+				case SIf(_, thenB, elseB, _):
+					if (bodyMentionsAssignTo(thenB, counterName) || (elseB != null && bodyMentionsAssignTo(elseB, counterName))) {
+						return false;
+					}
+				case SWhile(_, inner, _) | SDoWhile(inner, _, _) | SForIter(_, _, inner, _) | SForRange(_, _, _, _, inner, _) | SBlock(inner, _):
+					if (bodyMentionsAssignTo(inner, counterName)) {
+						return false;
+					}
+				case _:
+			}
+		}
+		return sawInc;
+	}
+
+	static function isOneIntLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLInt(v, _, _)): v == "1";
+			case _: false;
+		};
+	}
+
+	static function bodyMentionsAssignTo(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SAssign(t, _, _, _) if (isIdentExpr(t, name)): return true;
+				case SExt(RSMutAssign(t, _)) if (isIdentExpr(t, name)): return true;
+				case SIf(_, th, el, _):
+					if (bodyMentionsAssignTo(th, name) || (el != null && bodyMentionsAssignTo(el, name))) return true;
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+					if (bodyMentionsAssignTo(b, name)) return true;
+				case _:
+			}
+		}
+		return false;
 	}
 
 	static function bodyUnconditionallyPushesTo(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, vecName:String):Bool {

@@ -2808,5 +2808,57 @@ class RustBackendTests {
 		assert(contains(r37RuntimeSrc, "pub fn sorted_table_compare_rust_str"), "SortedTable must provide sorted_table_compare_rust_str");
 		assert(contains(r37RuntimeSrc, "if total == 0 {"), "SortedTable builders must fast-path empty tables");
 		assert(contains(r37RuntimeSrc, "let strictly_sorted ="), "SortedTable builders must fast-path strictly sorted tables");
+
+		// R38: inclusive SForRange & while counter capacity promotion, Option match borrow, array_concat(vec![...], rest)
+		var r38StrTy = CoreAst.stringType();
+		var r38I32Ty = CoreAst.int32Type();
+		var r38VecTy = TTyArray(r38I32Ty, false);
+		var r38OptTy = TTyNullable(r38StrTy);
+		var r38EmptyVec = CoreAst.mkExpr(EExt(REVecMacro([])), r38VecTy, null);
+		var r38One = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null);
+		var r38Zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null);
+		var r38End = CoreAst.mkExpr(EIdent("end"), r38I32Ty, null);
+		var r38Push = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), r38VecTy, null), "push"), [CoreAst.mkExpr(EIdent("i"), r38I32Ty, null)]), r37VoidTy, null), null);
+		var r38IncFor = SForRange("i", r38Zero, r38End, true, [r38Push], null);
+		var r38VecForOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([SLocal("v", r38VecTy, TMVar, r38EmptyVec, null), r38IncFor]);
+		var r38VecForStr = RustPrinterStmt.printBlockToString(r38VecForOut);
+		assert(contains(r38VecForStr, "Vec::with_capacity(") && contains(r38VecForStr, "+ 1"), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
+
+		var r38WhileCond = CoreAst.mkExpr(EBinary(TBLtEq, CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), r38End), r37BoolTy, null);
+		var r38WhileInc = SAssign(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), TBAdd, r38One, null);
+		var r38WhileOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([
+			SLocal("v", r38VecTy, TMVar, r38EmptyVec, null),
+			SLocal("i", r38I32Ty, TMVar, r38Zero, null),
+			SWhile(r38WhileCond, [r38Push, r38WhileInc], null)
+		]);
+		var r38WhileStr = RustPrinterStmt.printBlockToString(r38WhileOut);
+		assert(contains(r38WhileStr, "Vec::with_capacity(") && contains(r38WhileStr, "+ 1"), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
+
+		var r38UnwrapMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),
+			[
+				{pat: PEnum("Option", "Some", [PBind("val", false)]), guard: null, value: CoreAst.mkExpr(EIdent("val"), r38StrTy, null)},
+				{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), r38StrTy, null)}
+			]
+		)), r38StrTy, null);
+		var r38RefUnwrap = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(RERef(false, r38UnwrapMatch)), TTyExt(RTRef(false, null, r38StrTy)), null));
+		assert(contains(r38RefUnwrap, "match &opt") && !contains(r38RefUnwrap, ".clone()"), "RERef over Option unwrap match borrows without clone: " + r38RefUnwrap);
+
+		var r38BorrowMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),
+			[
+				{pat: PEnum("Option", "Some", [PBind("r", false)]), guard: null, value: CoreAst.mkExpr(ECall(TCTStaticMethod("Helper", "score"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("r"), r38StrTy, null))), TTyExt(RTRef(false, null, r38StrTy)), null)]), r38I32Ty, null)},
+				{pat: PWildcard, guard: null, value: r38Zero}
+			]
+		)), r38I32Ty, null);
+		var r38BorrowMatchStr = RustPrinterExpr.printExpr(r38BorrowMatch);
+		assert(contains(r38BorrowMatchStr, "match &opt") && contains(r38BorrowMatchStr, "Helper::score(r)") && !contains(r38BorrowMatchStr, ".clone()"), "REMatchArm borrows Option when Some binding only used by ref: " + r38BorrowMatchStr);
+
+		var r38ConcatExpr = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_concat"], [
+			CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(EIdent("first"), r38I32Ty, null)])), r38VecTy, null),
+			CoreAst.mkExpr(EIdent("future"), r38VecTy, null)
+		])), r38VecTy, null);
+		var r38ConcatStr = RustPrinterExpr.printExpr(r38ConcatExpr);
+		assert(contains(r38ConcatStr, "Vec::with_capacity(1 + __ac_rest.len())") && contains(r38ConcatStr, "__ac_out.extend(__ac_rest)"), "array_concat(vec![first], rest) avoids temp Vec alloc: " + r38ConcatStr);
 	}
 }

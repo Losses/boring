@@ -98,6 +98,17 @@ class RustAstPipeline {
 		p = RustAutoClonePass.run(p);
 		p = RustBorrowRewritePass.rewriteOptionRefParams(p);
 		p = RustBorrowRewritePass.rewriteLocalBorrows(p);
+		var postLocalBorrowIter = 0;
+		while (postLocalBorrowIter < 6) {
+			p = RustBorrowRewritePass.run(p);
+			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+				break;
+			}
+			postLocalBorrowIter = postLocalBorrowIter + 1;
+		}
+		if (postLocalBorrowIter > 0) {
+			p = RustAutoClonePass.run(p);
+		}
 		p = RustBorrowRewritePass.rewriteTraitVecParams(p);
 		p = RustVecOptPass.run(p);
 		p = RustConstPromotePass.run(p);
