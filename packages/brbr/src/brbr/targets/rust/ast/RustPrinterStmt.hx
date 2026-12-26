@@ -21,6 +21,54 @@ class RustPrinterStmt {
 						i = i + 3;
 						continue;
 					}
+				case SLocal(optName, optTy, TMLet, optInit, _span) if (optInit != null && i + 1 < stmts.length):
+					var mapGet = extractSortedMapVecGet(optName, optTy, optInit, stmts[i + 1]);
+					if (mapGet != null
+						&& !stmtsMayMentionIdent(stmts, i + 2, optName)
+						&& isVecIdentReadOnlyBorrowedInStmts(mapGet.valName, stmts, i + 2)) {
+						var valTyStr = RustPrinterType.printType(mapGet.vecTy);
+						var emptyName = "__brbr_empty_" + mapGet.valName;
+						var recvStr = RustPrinterExpr.printRootExpr(mapGet.mapRecv);
+						var keyStr = RustPrinterExpr.printRootExpr(mapGet.keyArg);
+						w.writeln("let " + emptyName + ": " + valTyStr + " = Vec::new();");
+						w.writeln("let " + mapGet.valName + ": &" + valTyStr + " = match " + recvStr + ".get_ref(" + keyStr + ") { Option::Some(__v) => __v, _ => &" + emptyName + " };");
+						var s = RustPrinterExpr.shadowBorrowedParams([optName, mapGet.valName]);
+						for (n in s) savedBorrowed.push(n);
+						i = i + 2;
+						continue;
+					}
+				case SIf(cond, thenBranch, elseBranch, _span):
+					var isSomeIdent = extractOptionCheckIdent(cond, "is_some");
+					var isNoneIdent = extractOptionCheckIdent(cond, "is_none");
+					if (isSomeIdent != null) {
+						var canMove = isOwnedLocalDeclaredBefore(stmts, i, isSomeIdent)
+							&& !RustPrinterExpr.borrowedImmutParams.exists(isSomeIdent)
+							&& !stmtsMayMentionIdent(stmts, i + 1, isSomeIdent)
+							&& (elseBranch == null || !stmtsMayMentionIdent(elseBranch, 0, isSomeIdent));
+						var rhs = canMove ? isSomeIdent : (isSomeIdent + ".clone()");
+						w.write("if let Some(" + isSomeIdent + ") = " + rhs + " ");
+						printBlock(w, thenBranch);
+						if (elseBranch != null) {
+							w.write(" else ");
+							printBlock(w, elseBranch);
+						}
+						w.newline();
+						i = i + 1;
+						continue;
+					} else if (isNoneIdent != null && elseBranch != null) {
+						var canMove = isOwnedLocalDeclaredBefore(stmts, i, isNoneIdent)
+							&& !RustPrinterExpr.borrowedImmutParams.exists(isNoneIdent)
+							&& !stmtsMayMentionIdent(stmts, i + 1, isNoneIdent)
+							&& !stmtsMayMentionIdent(thenBranch, 0, isNoneIdent);
+						var rhs = canMove ? isNoneIdent : (isNoneIdent + ".clone()");
+						w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
+						printBlock(w, thenBranch);
+						w.write(" else if let Some(" + isNoneIdent + ") = " + rhs + " ");
+						printBlock(w, elseBranch);
+						w.newline();
+						i = i + 1;
+						continue;
+					}
 				case _:
 			}
 			switch (stmt) {
@@ -2419,6 +2467,174 @@ class RustPrinterStmt {
 			}
 		}
 		return false;
+	}
+
+	static function isOwnedLocalDeclaredBefore(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, endIdx:Int, id:String):Bool {
+		for (j in 0...endIdx) {
+			switch (stmts[j]) {
+				case SLocal(n, ty, _, _, _) if (n == id):
+					return switch (ty) {
+						case TTyExt(RTRef(_, _, _)): false;
+						case _: true;
+					};
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function isSortedMapTableTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, inner)): isSortedMapTableTy(inner);
+			case TTyNamed(mod, name, _):
+				(name == "SortedMapTable" || name == "SortedMap")
+					|| (mod == "std.SortedMap" || mod == "runtime.SortedMapTable" || mod == "crate::runtime::sorted_table");
+			case _: false;
+		};
+	}
+
+	static function isEmptyVecExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case EArrayLit(es): es.length == 0;
+			case EExt(REVecMacro(es)): es.length == 0;
+			case ECall(TCTStaticMethod("Vec", "new"), args): args.length == 0;
+			case _: false;
+		};
+	}
+
+	static function extractSortedMapVecGet(
+		optName:String,
+		optTy:Null<TType<RustTyExt>>,
+		optInit:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		nextStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	):Null<{valName:String, vecTy:TType<RustTyExt>, mapRecv:TExpr<RustStmtExt, RustExprExt, RustTyExt>, keyArg:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> {
+		if (optTy == null) return null;
+		var mapRecv:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		var keyArg:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (optInit.kind) {
+			case ECall(TCTMethod(recv, "get"), args) if (args.length == 1 && isSortedMapTableTy(recv.ty)):
+				mapRecv = recv;
+				keyArg = args[0];
+			case _:
+				return null;
+		}
+		return switch (nextStmt) {
+			case SLocal(valName, vecTy, TMLet, matchInit, _) if (matchInit != null && valName != optName && vecElementType(vecTy) != null):
+				switch (matchInit.kind) {
+					case EExt(REMatchArm({kind: EIdent(subjName)}, arms)) if (subjName == optName && arms.length == 2):
+						var someOk = false;
+						var wildOk = false;
+						for (arm in arms) {
+							if (arm.guard != null) return null;
+							switch (arm.pat) {
+								case PEnum(t, "Some", [PBind(bind, _)]) if (t == "Option" || t == "" || StringTools.endsWith(t, "::Option")):
+									switch (arm.value.kind) {
+										case EIdent(v) if (v == bind): someOk = true;
+										case _:
+									}
+								case PWildcard:
+									if (isEmptyVecExpr(arm.value)) wildOk = true;
+								case _:
+							}
+						}
+						if (someOk && wildOk) {
+							{valName: valName, vecTy: vecTy, mapRecv: mapRecv, keyArg: keyArg};
+						} else {
+							null;
+						}
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function isVecIdentReadOnlyBorrowedInStmts(
+		valName:String,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int
+	):Bool {
+		for (j in startIdx...stmts.length) {
+			if (!isVecIdentReadOnlyBorrowedInStmt(valName, stmts[j])) return false;
+		}
+		return true;
+	}
+
+	static function isVecIdentReadOnlyBorrowedInStmt(
+		valName:String,
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _):
+				init == null || isVecIdentReadOnlyBorrowedInExpr(valName, init);
+			case SExpr(e, _):
+				isVecIdentReadOnlyBorrowedInExpr(valName, e);
+			case SReturn(e, _):
+				e == null || isVecIdentReadOnlyBorrowedInExpr(valName, e);
+			case SAssign(t, _, v, _):
+				!exprMayMentionIdent(t, valName) && isVecIdentReadOnlyBorrowedInExpr(valName, v);
+			case SIf(cond, thenB, elseB, _):
+				isVecIdentReadOnlyBorrowedInExpr(valName, cond)
+					&& isVecIdentReadOnlyBorrowedInStmts(valName, thenB, 0)
+					&& (elseB == null || isVecIdentReadOnlyBorrowedInStmts(valName, elseB, 0));
+			case SForRange(_, s, e, _, body, _):
+				isVecIdentReadOnlyBorrowedInExpr(valName, s)
+					&& isVecIdentReadOnlyBorrowedInExpr(valName, e)
+					&& isVecIdentReadOnlyBorrowedInStmts(valName, body, 0);
+			case SBlock(body, _):
+				isVecIdentReadOnlyBorrowedInStmts(valName, body, 0);
+			case _:
+				!stmtMayMentionIdent(stmt, valName);
+		};
+	}
+
+	static function isVecIdentReadOnlyBorrowedInExpr(
+		valName:String,
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(id): id != valName;
+			case ELit(_) | EQualifiedIdent(_, _): true;
+			case EExt(RERef(false, {kind: EIdent(id)})) if (id == valName): true;
+			case EExt(RERef(false, inner)): isVecIdentReadOnlyBorrowedInExpr(valName, inner);
+			case EExt(RERef(true, inner)): !exprMayMentionIdent(inner, valName);
+			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | REVecWithCapacity(inner) | RERcRefCellNew(inner) | REBoxNew(inner)):
+				isVecIdentReadOnlyBorrowedInExpr(valName, inner);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) {
+					if (!isVecIdentReadOnlyBorrowedInExpr(valName, a)) return false;
+				}
+				true;
+			case ECall(target, args):
+				var targetOk = switch (target) {
+					case TCTMethod({kind: EIdent(id)}, mName) if (id == valName):
+						mName == "len" || mName == "is_empty" || mName == "get";
+					case TCTMethod(recv, _): isVecIdentReadOnlyBorrowedInExpr(valName, recv);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): true;
+					case TCTClosure(callee): isVecIdentReadOnlyBorrowedInExpr(valName, callee);
+				};
+				if (!targetOk) return false;
+				for (a in args) {
+					if (!isVecIdentReadOnlyBorrowedInExpr(valName, a)) return false;
+				}
+				true;
+			case EIndex({kind: EIdent(id)}, idx) if (id == valName):
+				isVecIdentReadOnlyBorrowedInExpr(valName, idx);
+			case EIndex(a, idx):
+				isVecIdentReadOnlyBorrowedInExpr(valName, a) && isVecIdentReadOnlyBorrowedInExpr(valName, idx);
+			case EBinary(_, l, r):
+				isVecIdentReadOnlyBorrowedInExpr(valName, l) && isVecIdentReadOnlyBorrowedInExpr(valName, r);
+			case EUnary(_, inner) | ECast(inner, _, _):
+				isVecIdentReadOnlyBorrowedInExpr(valName, inner);
+			case ECond(c, t, e):
+				isVecIdentReadOnlyBorrowedInExpr(valName, c)
+					&& isVecIdentReadOnlyBorrowedInExpr(valName, t)
+					&& isVecIdentReadOnlyBorrowedInExpr(valName, e);
+			case _:
+				!exprMayMentionIdent(expr, valName);
+		};
 	}
 
 	static function stmtsMayMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, startIdx:Int, id:String):Bool {

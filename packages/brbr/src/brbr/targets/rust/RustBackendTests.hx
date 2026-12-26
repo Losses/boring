@@ -3642,5 +3642,32 @@ class RustBackendTests {
 		var r72cOut = RustPrinterStmt.printBlockToString(r72OptStmts);
 		assert(contains(r72cOut, "with_capacity") && contains(r72cOut, "__brbr_cap_out"), "R72C nested flatten loop promoted to Vec::with_capacity: " + r72cOut);
 
+		// R73A: if let Some(x) = x avoids .clone() when x is dead after the if and unused in else
+		var r73GlyphTy = TTyNamed("", "Glyph", []);
+		var r73OptGlyphTy = TTyNullable(r73GlyphTy);
+		var r73IsSome = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("shaped"), r73OptGlyphTy, null), "is_some"), []), TTyScalar(TSBool), null);
+		var r73aOut = RustPrinterStmt.printBlockToString([
+			SLocal("shaped", r73OptGlyphTy, TMLet, CoreAst.mkExpr(EIdent("src"), r73OptGlyphTy, null), null),
+			SIf(r73IsSome, [SExpr(CoreAst.mkExpr(EIdent("shaped"), r73GlyphTy, null), null)], [SExpr(CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null), null)], null)
+		]);
+		assert(contains(r73aOut, "if let Some(shaped) = shaped {") && !contains(r73aOut, "shaped.clone()"), "R73A dead Option local moves in if let Some: " + r73aOut);
+
+		// R73B: SortedMapTable::get -> Vec<T> read-only fallback uses get_ref + stack Vec::new()
+		var r73VecGlyphTy = TTyArray(r73GlyphTy, false);
+		var r73OptVecTy = TTyNullable(r73VecGlyphTy);
+		var r73MapTy = TTyNamed("runtime.SortedMapTable", "SortedMapTable", [CoreAst.int32Type(), r73VecGlyphTy]);
+		var r73GetCall = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("glyph_map"), r73MapTy, null), "get"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("k"), CoreAst.int32Type(), null))), CoreAst.int32Type(), null)]), r73OptVecTy, null);
+		var r73Match = CoreAst.mkExpr(EExt(REMatchArm(CoreAst.mkExpr(EIdent("entry"), r73OptVecTy, null), [
+			{pat: PEnum("Option", "Some", [PBind("entry", false)]), guard: null, value: CoreAst.mkExpr(EIdent("entry"), r73VecGlyphTy, null)},
+			{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EArrayLit([]), r73VecGlyphTy, null)}
+		])), r73VecGlyphTy, null);
+		var r73UseCall = SExpr(CoreAst.mkExpr(ECall(TCTStaticMethod("Stage", "use_glyphs"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("glyphs"), r73VecGlyphTy, null))), r73VecGlyphTy, null)]), TTyScalar(TSUnit), null), null);
+		var r73bOut = RustPrinterStmt.printBlockToString([
+			SLocal("entry", r73OptVecTy, TMLet, r73GetCall, null),
+			SLocal("glyphs", r73VecGlyphTy, TMLet, r73Match, null),
+			r73UseCall
+		]);
+		assert(contains(r73bOut, ".get_ref(&k)") && contains(r73bOut, "let __brbr_empty_glyphs: Vec<Glyph> = Vec::new();"), "R73B SortedMapTable get_ref + zero-alloc empty Vec fallback: " + r73bOut);
+
 	}
 }

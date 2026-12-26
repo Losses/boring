@@ -2558,6 +2558,15 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
     }
 
     #[inline]
+    pub fn get_ref(&self, key: &K) -> Option<&V> {
+        let index = self.locate(key);
+        if index < 0 {
+            return None;
+        }
+        Some(&self.values_slice()[usize::try_from(index).unwrap_or(0)])
+    }
+
+    #[inline]
     pub fn has(&self, key: &K) -> bool {
         self.locate(key) >= 0
     }
