@@ -909,6 +909,14 @@ public final class BoringArray<Element>: Sequence, Collection {
     public func compactMap<U>(_ transform: (Element) -> U?) -> BoringArray<U> { return BoringArray<U>(items.compactMap(transform)) }
 }
 
+extension BoringArray where Element == Double {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
+extension BoringArray where Element == Float {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
 extension BoringArray where Element: Comparable {
     public func sorted() -> BoringArray<Element> { return BoringArray<Element>(items.sorted()) }
 }

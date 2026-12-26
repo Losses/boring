@@ -34,13 +34,13 @@ func readBytes(_ path: String) -> [UInt8] {
     return buffer
 }
 
-func expectedRecords() -> ReadOnlyArray<GlyphMetrics> {
-    return ReadOnlyArray(BoringArray<GlyphMetrics>([
+func expectedRecords() -> [GlyphMetrics] {
+    return [
         GlyphMetrics(codePoint: 65, advanceEm: 0.5, bounds: BoundsEm(xMin: 0.03125, yMin: -0.21875, xMax: 0.46875, yMax: 0.03125)),
         GlyphMetrics(codePoint: 19969, advanceEm: 1.0, bounds: BoundsEm(xMin: 0.03125, yMin: -0.875, xMax: 0.96875, yMax: 0.03125)),
         GlyphMetrics(codePoint: 65292, advanceEm: 0.5, bounds: BoundsEm(xMin: 0.03125, yMin: -0.21875, xMax: 0.46875, yMax: 0.03125)),
         GlyphMetrics(codePoint: 65311, advanceEm: 0.75, bounds: BoundsEm(xMin: 0.0625, yMin: -0.15625, xMax: 0.6875, yMax: 0.0625)),
-    ]))
+    ]
 }
 
 let records = expectedRecords()
@@ -54,18 +54,16 @@ for (width, path) in widths {
     let committed = readBytes(path)
     check(committed.count > 0, "\(path) loads")
 
-    var decoded: ReadOnlyArray<GlyphMetrics>? = nil
-    var decodeFailure: String? = nil
-    do {
-        decoded = try VectorCodec.decode(committed)
-    } catch {
-        decodeFailure = "\(error)"
-    }
-    check(decodeFailure == nil && decoded == records, "\(path) decodes to the shared records")
-
-    if decoded != nil {
+    let decodedResult = VectorCodec.decode(committed)
+    var decodedOk = false
+    switch decodedResult {
+    case .success(let decoded):
+        decodedOk = (decoded == records)
+        check(decodedOk, "\(path) decodes to the shared records")
         let reencoded = VectorCodec.encode(records, width)
         check(reencoded == committed, "re-encoding \(path) reproduces the committed bytes")
+    case .failure(let err):
+        check(false, "\(path) decode failed: \(err)")
     }
 }
 
@@ -74,80 +72,63 @@ for (width, path) in widths {
 var badMagic = readBytes("tests/vectors/roundtrip.bin")
 badMagic[3] = UInt8(ascii: "4")
 var badMagicRejected = false
-do {
-    _ = try VectorCodec.decode(badMagic)
-} catch {
+if case .failure = VectorCodec.decode(badMagic) {
     badMagicRejected = true
 }
 check(badMagicRejected, "an unknown magic rejects the block")
 
-// std.Result<T, E> zero-allocation lowering verification (Task B6)
-func rbStr(_ units: [UInt16]) -> String {
-    return String(decoding: units, as: UTF16.self)
-}
-let rbVal: Int32 = try! ResultBasics.validatePositive(5)
-check(rbVal == 5, "ResultBasics.validatePositive(5) returns raw Int32 5")
-check(rbStr(ResultBasics.describeLeafResult(BoringResult.ok(5))) == "ok:5", "ResultBasics.describeLeafResult(ok:5)")
-check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.NegativeInput(-3)))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
-check(rbStr(ResultBasics.describeLeafResult(BoringResult.err(LeafError.TooLarge(200)))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
+// std.Result<T, E> lowering verification
+check(ResultBasics.validatePositive(5) == .success(5), "ResultBasics.validatePositive(5) returns .success(5)")
+check(ResultBasics.describeLeafResult(.success(5)) == "ok:5", "ResultBasics.describeLeafResult(ok:5)")
+check(ResultBasics.describeLeafResult(.failure(LeafError.NegativeInput(-3))) == "neg:-3", "ResultBasics.describeLeafResult(neg:-3)")
+check(ResultBasics.describeLeafResult(.failure(LeafError.TooLarge(200))) == "big:200", "ResultBasics.describeLeafResult(big:200)")
 
 // Same-domain propagation (propagate)
-check((try! ResultBasics.doublePositive(7)) == 14, "ResultBasics.doublePositive(7) == 14")
-check((try! ResultBasics.chainSameDomain(7)) == 15, "ResultBasics.chainSameDomain(7) == 15")
-check((try! ResultBasics.sumNested(3, 4)) == 11, "ResultBasics.sumNested(3, 4) == 11")
+check(ResultBasics.doublePositive(7) == .success(14), "ResultBasics.doublePositive(7) == .success(14)")
+check(ResultBasics.chainSameDomain(7) == .success(15), "ResultBasics.chainSameDomain(7) == .success(15)")
+check(ResultBasics.sumNested(3, 4) == .success(11), "ResultBasics.sumNested(3, 4) == .success(11)")
 
 // Cross-domain propagation (propagateWith): static fn, closure, enum ctor
-check((try! ResultBasics.outerPipeline(5)) == 110, "ResultBasics.outerPipeline(5) == 110")
-check((try! ResultBasics.outerPipelineClosure(5)) == 110, "ResultBasics.outerPipelineClosure(5) == 110")
-check((try! ResultBasics.outerPipelineCtor(5)) == 110, "ResultBasics.outerPipelineCtor(5) == 110")
+check(ResultBasics.outerPipeline(5) == .success(110), "ResultBasics.outerPipeline(5) == .success(110)")
+check(ResultBasics.outerPipelineClosure(5) == .success(110), "ResultBasics.outerPipelineClosure(5) == .success(110)")
+check(ResultBasics.outerPipelineCtor(5) == .success(110), "ResultBasics.outerPipelineCtor(5) == .success(110)")
 
-// Error origin, trail, and stack toggle
-setBoringCaptureStack(false)
-check(!getBoringCaptureStack(), "boringCaptureStack starts false")
-do {
-    _ = try ResultBasics.outerPipeline(-2)
-    check(false, "ResultBasics.outerPipeline(-2) should throw")
-} catch let ex as BoringThrownErr {
-    check(ex.origin.hasPrefix("ResultBasics.hx:"), "BoringThrownErr.origin recorded (\(ex.origin))")
-    check(ex.trail.count >= 1, "BoringThrownErr.trail recorded (\(ex.trail))")
-    check(ex.stack == nil, "BoringThrownErr.stack is nil when capture disabled")
-    if case let OuterError.Leaf(LeafError.NegativeInput(value)) = ex.payload {
-        check(value == -2, "BoringThrownErr.payload carries wrapped OuterError.Leaf(NegativeInput(-2))")
+// Error propagation checks
+if case .failure(let err) = ResultBasics.outerPipeline(-2) {
+    if case let OuterError.Leaf(LeafError.NegativeInput(value)) = err {
+        check(value == -2, "ResultBasics.outerPipeline(-2) carries wrapped OuterError.Leaf(NegativeInput(-2))")
     } else {
-        check(false, "BoringThrownErr.payload unexpected: \(ex.payload)")
+        check(false, "ResultBasics.outerPipeline(-2) unexpected error: \(err)")
     }
-} catch {
-    check(false, "ResultBasics.outerPipeline(-2) threw non-BoringThrownErr: \(error)")
+} else {
+    check(false, "ResultBasics.outerPipeline(-2) should fail")
 }
 
-setBoringCaptureStack(true)
-check(getBoringCaptureStack(), "boringCaptureStack toggles true")
-do {
-    _ = try ResultBasics.validatePositive(-9)
-    check(false, "ResultBasics.validatePositive(-9) should throw")
-} catch let ex as BoringThrownErr {
-    check(ex.origin.hasPrefix("ResultBasics.hx:"), "stack-enabled throw keeps origin")
-} catch {
-    check(false, "ResultBasics.validatePositive(-9) threw unexpected: \(error)")
+if case .failure(let err) = ResultBasics.validatePositive(-9) {
+    if case let LeafError.NegativeInput(value) = err {
+        check(value == -9, "ResultBasics.validatePositive(-9) returns NegativeInput(-9)")
+    } else {
+        check(false, "ResultBasics.validatePositive(-9) unexpected error: \(err)")
+    }
+} else {
+    check(false, "ResultBasics.validatePositive(-9) should fail")
 }
-setBoringCaptureStack(false)
-check(!getBoringCaptureStack(), "boringCaptureStack reset to false")
 
 // Zero error
-check(rbStr(ResultBasics.describeOuterResult(boringCapture { return try ResultBasics.outerPipeline(0) })) == "zero", "ResultBasics.outerPipeline(0) -> zero")
+check(ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero", "ResultBasics.outerPipeline(0) -> zero")
 
 // Single-evaluation propagate side effect
 let evalOk = ResultBasics.countEvalTry_(4)
-check(evalOk.count == 1 && rbStr(ResultBasics.describeLeafResult(evalOk.result)) == "ok:5", "ResultBasics.countEvalTry_(4) evaluates once")
+check(evalOk.count == 1 && ResultBasics.describeLeafResult(evalOk.result) == "ok:5", "ResultBasics.countEvalTry_(4) evaluates once")
 let evalErr = ResultBasics.countEvalTry_(-1)
-check(evalErr.count == 1 && rbStr(ResultBasics.describeLeafResult(evalErr.result)) == "neg:-1", "ResultBasics.countEvalTry_(-1) evaluates once")
+check(evalErr.count == 1 && ResultBasics.describeLeafResult(evalErr.result) == "neg:-1", "ResultBasics.countEvalTry_(-1) evaluates once")
 
 // Escaping / stored Result
-let batch = ResultBasics.collectBatch(BoringArray<Int32>([3, -4, 150]))
+let batch = ResultBasics.collectBatch([3, -4, 150])
 check(batch.count == 3, "ResultBasics.collectBatch count == 3")
-check(rbStr(ResultBasics.describeLeafResult(batch[0])) == "ok:3", "ResultBasics.collectBatch[0] == ok:3")
-check(rbStr(ResultBasics.describeLeafResult(batch[1])) == "neg:-4", "ResultBasics.collectBatch[1] == neg:-4")
-check(rbStr(ResultBasics.describeLeafResult(batch[2])) == "big:150", "ResultBasics.collectBatch[2] == big:150")
+check(ResultBasics.describeLeafResult(batch[0]) == "ok:3", "ResultBasics.collectBatch[0] == ok:3")
+check(ResultBasics.describeLeafResult(batch[1]) == "neg:-4", "ResultBasics.collectBatch[1] == neg:-4")
+check(ResultBasics.describeLeafResult(batch[2]) == "big:150", "ResultBasics.collectBatch[2] == big:150")
 
 check(ResultBasics.localStoredResult(12) == 12, "ResultBasics.localStoredResult(12) == 12")
 check(ResultBasics.localStoredResult(-5) == -1, "ResultBasics.localStoredResult(-5) == -1")

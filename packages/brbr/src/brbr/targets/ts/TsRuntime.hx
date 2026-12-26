@@ -105,6 +105,12 @@ export const Int64 = {
   get_high(x: bigint): number {
     return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
+  getLow(x: bigint): number {
+    return Number(x & BigInt(0xffffffff)) | 0;
+  },
+  getHigh(x: bigint): number {
+    return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  },
   make(high: number, low: number): bigint {
     return (BigInt(high | 0) << BigInt(32)) | BigInt(low >>> 0);
   },
@@ -119,6 +125,18 @@ export const Int64 = {
   },
   sub(a: bigint, b: bigint): bigint {
     return BigInt.asIntN(64, a - b);
+  },
+  mul(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a * b);
+  },
+  and(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a & b);
+  },
+  or(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a | b);
+  },
+  xor(a: bigint, b: bigint): bigint {
+    return BigInt.asIntN(64, a ^ b);
   },
   shl(a: bigint, b: number): bigint {
     return BigInt.asIntN(64, a << BigInt(b & 63));
@@ -516,14 +534,40 @@ export const Bytes = {
   },
   getString(b: Uint8Array, pos: number, len: number): string {
     return new TextDecoder().decode(b.subarray(pos, pos + len));
+  },
+  concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
   }
 };
 
-export const Sha256 = {
-  make(data: Uint8Array): Uint8Array {
+export class Sha256 {
+  private chunks: Uint8Array[] = [];
+  private totalLen = 0;
+
+  constructor() {}
+
+  update(data: Uint8Array): void {
+    this.chunks.push(data);
+    this.totalLen += data.length;
+  }
+
+  digest(): Uint8Array {
+    const out = new Uint8Array(this.totalLen);
+    let offset = 0;
+    for (let i = 0; i < this.chunks.length; i += 1) {
+      out.set(this.chunks[i], offset);
+      offset += this.chunks[i].length;
+    }
+    return boringSha256(out);
+  }
+
+  static make(data: Uint8Array): Uint8Array {
     return boringSha256(data);
   }
-};
+}
 
 interface _NodeFsLike {
   readFileSync(p: string, enc: string): string;
@@ -533,6 +577,9 @@ interface _NodeFsLike {
   mkdirSync(p: string, opts: { recursive: boolean }): void;
   statSync(p: string): { isDirectory(): boolean };
   lstatSync(p: string): { isDirectory(): boolean };
+  appendFileSync(p: string, data: string, enc: string): void;
+  unlinkSync(p: string): void;
+  renameSync(oldPath: string, newPath: string): void;
   rmSync(p: string, opts: { recursive: boolean }): void;
 }
 
@@ -606,6 +653,30 @@ export const Fs = {
       return false;
     }
   },
+  appendText(path: string, content: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().appendFileSync(path, content, "utf8");
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("appendText", path, ex) };
+    }
+  },
+  deleteFile(path: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().unlinkSync(path);
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("deleteFile", path, ex) };
+    }
+  },
+  rename(oldPath: string, newPath: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().renameSync(oldPath, newPath);
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("rename", oldPath, ex) };
+    }
+  },
   deleteTree(path: string): BoringResult<boolean, _FsErr> {
     let st: { isDirectory(): boolean };
     try {
@@ -630,12 +701,57 @@ export const Env = {
     const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
     const val = g.process?.env?.[key];
     return val === undefined ? null : val;
+  },
+  set(key: string, value: string): void {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    if (g.process?.env !== undefined) {
+      g.process.env[key] = value;
+    }
+  },
+  remove(key: string): void {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    if (g.process?.env !== undefined) {
+      delete g.process.env[key];
+    }
   }
 };
 
 export const Process = {
   args(): string[] {
     return boringArgs();
+  },
+  cwd(): string {
+    const g = globalThis as { process?: { cwd?: () => string } };
+    return typeof g.process?.cwd === "function" ? g.process.cwd() : "";
+  },
+  platform(): string {
+    const g = globalThis as { process?: { platform?: string } };
+    const p = g.process?.platform;
+    return p === "win32" ? "windows" : (p ?? "linux");
+  },
+  run(
+    command: string,
+    args: string[],
+    cwd: string,
+    env: Array<{ name: string; value: string }>
+  ): { code: number; stdout: string; stderr: string } {
+    const g = globalThis as { process?: { getBuiltinModule?: (m: string) => unknown; env?: Record<string, string | undefined> } };
+    const cp = g.process?.getBuiltinModule?.("node:child_process") as {
+      spawnSync?: (cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string | undefined>; encoding: string }) => { status: number | null; stdout: string | null; stderr: string | null };
+    } | undefined;
+    if (cp?.spawnSync === undefined) {
+      throw new Error("node:child_process is not available in this runtime");
+    }
+    const merged: Record<string, string | undefined> = { ...(g.process?.env ?? {}) };
+    for (let i = 0; i < env.length; i += 1) {
+      merged[env[i].name] = env[i].value;
+    }
+    const res = cp.spawnSync(command, args, { cwd: cwd === "" ? undefined : cwd, env: merged, encoding: "utf8" });
+    return {
+      code: res.status ?? -1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? ""
+    };
   },
   exit(code: number): never {
     return boringExit(code);

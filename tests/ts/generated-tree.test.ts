@@ -21,7 +21,16 @@ import { _BoringErr } from "../../reference/ts/gen/runtime.ts";
 
 const FIXTURE = import.meta.dir + "/../vectors/roundtrip.bin";
 
-type GeneratedRecord = ReturnType<typeof VectorCodec.decode>[number];
+type DecodeResult = ReturnType<typeof VectorCodec.decode>;
+type GeneratedRecord = Extract<DecodeResult, { ok: true }>["value"][number];
+
+function unwrapDecoded(bytes: Uint8Array): readonly GeneratedRecord[] {
+  const res = VectorCodec.decode(bytes) as { ok: true; value: readonly GeneratedRecord[] } | { ok: false; error: VectorError };
+  if (!res.ok) {
+    throw new Error("expected ok decode result, got " + res.error.kind);
+  }
+  return res.value;
+}
 type Action = () => unknown;
 interface KindHolder {
   readonly kind: string;
@@ -75,7 +84,7 @@ describe("generated tree behavior", () => {
   test("decode matches the oracle field by field", async () => {
     const bytes = await loadFixture();
     const oracle = decodeVector(bytes);
-    const generated = VectorCodec.decode(bytes);
+    const generated = unwrapDecoded(bytes);
     expect(generated.length).toBe(oracle.length);
     for(let i = 0; i < oracle.length; i += 1) {
       const a = oracle[i]!;
@@ -93,7 +102,7 @@ describe("generated tree behavior", () => {
     const bytes = await loadFixture();
     // The default-argument pass completes calls inside the compiled trees
   // only; hand-written callers pass the width explicitly.
-  const encoded = VectorCodec.encode(VectorCodec.decode(bytes), { kind: "F64" });
+  const encoded = VectorCodec.encode(unwrapDecoded(bytes) as GeneratedRecord[], { kind: "F64" });
     expect(encoded.length).toBe(bytes.length);
     for(let i = 0; i < bytes.length; i += 1) {
       expect(encoded[i]).toBe(bytes[i]);
@@ -112,7 +121,9 @@ describe("generated tree behavior", () => {
           return (error as ErrorHolder).error.kind;
         }
       })();
-      expect(thrownKind(() => VectorCodec.decode(input))).toBe(oracleKind);
+      const res = VectorCodec.decode(input) as { ok: true } | { ok: false; error: VectorError };
+      const generatedKind = res.ok ? "no-throw" : res.error.kind;
+      expect(generatedKind).toBe(oracleKind);
     }
   });
 
@@ -120,24 +131,16 @@ describe("generated tree behavior", () => {
     const bytes = await loadFixture();
     for(const kind of ["huge-count", "boundary-count"] as const) {
       const input = variantBytes(bytes, kind);
-      try {
-        VectorCodec.decode(input);
-        expect.unreachable();
-      } catch(error) {
-        expect(error).toBeInstanceOf(_BoringErr);
-        const exception = error as _BoringErr;
-        // The generated reader holds the count in a signed Int32, so the
-        // guard compares against the negative half; the hand-written tree
-        // reads the count unsigned and compares against 0x7fffffff. Both
-        // reject the same domain, ruled in docs/specs/binary/01-binary-record-layout.md.
-        expect((exception.payload as VectorError).kind).toBe("CountOverflow");
-        expect(exception.origin).toContain("VectorCodec.hx:");
+      const res = VectorCodec.decode(input) as { ok: true } | { ok: false; error: VectorError };
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.kind).toBe("CountOverflow");
       }
     }
   });
 
   test("sort orders by code point and is idempotent", async () => {
-    const records = VectorCodec.decode(await loadFixture()) as GeneratedRecord[];
+    const records = unwrapDecoded(await loadFixture()) as GeneratedRecord[];
     const permutation = [3, 1, 0, 2];
     const shuffled: GeneratedRecord[] = [];
     for(const index of permutation) {
@@ -155,28 +158,28 @@ describe("generated tree behavior", () => {
   });
 
   test("decoded records and their array are frozen", async () => {
-    const decoded = VectorCodec.decode(await loadFixture());
+    const decoded = unwrapDecoded(await loadFixture());
     expect(Object.isFrozen(decoded)).toBe(true);
     expect(Object.isFrozen(decoded[0])).toBe(true);
     expect(Object.isFrozen(decoded[0]!.bounds)).toBe(true);
   });
 
   test("slot assignment through a mutable view throws TypeError", async () => {
-    const mutableView = VectorCodec.decode(await loadFixture()) as GeneratedRecord[];
+    const mutableView = unwrapDecoded(await loadFixture()) as GeneratedRecord[];
     expect(() => {
       mutableView[0] = mutableView[0]!;
     }).toThrow(TypeError);
   });
 
   test("array growth through a mutable view throws TypeError", async () => {
-    const mutableView = VectorCodec.decode(await loadFixture()) as GeneratedRecord[];
+    const mutableView = unwrapDecoded(await loadFixture()) as GeneratedRecord[];
     expect(() => {
       mutableView.push(mutableView[0]!);
     }).toThrow(TypeError);
   });
 
   test("record field assignment through a mutable view throws TypeError", async () => {
-    const first = VectorCodec.decode(await loadFixture())[0] as CodePointHolder;
+    const first = unwrapDecoded(await loadFixture())[0] as CodePointHolder;
     expect(() => {
       first.codePoint = 66;
     }).toThrow(TypeError);
