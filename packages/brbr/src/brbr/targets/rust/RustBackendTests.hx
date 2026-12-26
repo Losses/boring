@@ -3255,5 +3255,15 @@ class RustBackendTests {
 		]);
 		var r56Out2 = r56W2.finish();
 		assert(contains(r56Out2, "let text: &str = self.text.as_str();"), "R56 read-only local String field clone aliases to &str: " + r56Out2);
+
+		// Round 57: local &str field alias works across REIfExpr and REFormatMacro.
+		var r57W = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(r57W, [
+			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
+			SLocal("w", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REIfExpr(CoreAst.mkExpr(ELit(TLBool(true)), r37BoolTy, null), r56SubCall, CoreAst.mkExpr(ELit(TLString("")), TTyScalar(TSString), null))), TTyScalar(TSString), null), null),
+			SLocal("msg", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyScalar(TSString), null), null)
+		]);
+		var r57Out = r57W.finish();
+		assert(contains(r57Out, "let text: &str = self.text.as_str();"), "R57 local &str alias crosses REIfExpr and REFormatMacro: " + r57Out);
 	}
 }

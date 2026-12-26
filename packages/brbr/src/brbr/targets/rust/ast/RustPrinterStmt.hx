@@ -867,7 +867,13 @@ class RustPrinterStmt {
 					if (!merge(checkExprForLocalStrAlias(a, name, rootBase, isSafeStrRt))) return {safe: false, used: used};
 				}
 			case ECall(TCTMethod(recv, m), args):
-				if (fieldChainRootIdent(recv) == rootBase) return {safe: false, used: used};
+				var safeReadOnlyOnRoot = switch (m) {
+					case "clone" | "len" | "is_empty" | "as_str" | "encode_utf16" | "is_finite" | "is_nan" | "is_some" | "is_none"
+						| "to_string" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "trim" | "contains"
+						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
+					case _: false;
+				};
+				if (fieldChainRootIdent(recv) == rootBase && !safeReadOnlyOnRoot) return {safe: false, used: used};
 				var safeStrMethod = switch (m) {
 					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
 					case _: false;
@@ -903,10 +909,27 @@ class RustPrinterStmt {
 					if (a.guard != null && !merge(checkExprForLocalStrAlias(a.guard, name, rootBase, false))) return {safe: false, used: used};
 					if (!merge(checkExprForLocalStrAlias(a.value, name, rootBase, underRef))) return {safe: false, used: used};
 				}
-			case EExt(REVecMacro(items)):
+			case EExt(REVecMacro(items)) | EExt(RESliceLit(items)) | EExt(REFormatMacro(_, items)):
 				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
-			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)):
+			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)):
 				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+			case EExt(REBorrowCall(recv, isMut)):
+				if (isMut && fieldChainRootIdent(recv) == rootBase) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(recv) == name) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, !isMut))) return {safe: false, used: used};
+			case EExt(REIfExpr(c, t, e)):
+				if (!merge(checkExprForLocalStrAlias(c, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(t, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, underRef))) return {safe: false, used: used};
+			case EExt(REBlockUnit(stmts)):
+				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				for (a in arms) {
+					if (!merge(checkExprForLocalStrAlias(a.value, name, rootBase, underRef))) return {safe: false, used: used};
+				}
 			case EBlockExpr(stmts, tail):
 				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
 				if (tail != null && !merge(checkExprForLocalStrAlias(tail, name, rootBase, underRef))) return {safe: false, used: used};
