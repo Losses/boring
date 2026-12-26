@@ -1286,6 +1286,20 @@ public func boringMathMax(_ a: Double, _ b: Double) -> Double {
     return a > b ? a : b
 }
 
+public func withoutDirectory(_ path: String) -> String {
+    let slash = path.lastIndex(of: "/")
+    let backslash = path.lastIndex(of: "\\")
+    if let s = slash, let b = backslash {
+        let idx = max(s, b)
+        return String(path[path.index(after: idx)...])
+    } else if let s = slash {
+        return String(path[path.index(after: s)...])
+    } else if let b = backslash {
+        return String(path[path.index(after: b)...])
+    }
+    return path
+}
+
 @inline(__always) public func boringAdd(_ a: Int32, _ b: Int32) -> Int32 { return a &+ b }
 @_disfavoredOverload @inline(__always) public func boringAdd(_ a: Double, _ b: Double) -> Double { return a + b }
 @inline(__always) public func boringSub(_ a: Int32, _ b: Int32) -> Int32 { return a &- b }

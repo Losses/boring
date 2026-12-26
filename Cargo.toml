@@ -20,5 +20,5 @@ default-members = ["reference/rust"]
 # workspace roots for one tree. Their suites run by manifest path:
 #   cargo test --manifest-path reference/rust/gen/Cargo.toml
 #   cargo test --features f32 --manifest-path reference/rust-f32/gen/Cargo.toml
-exclude = ["out", "reference/rust/gen", "reference/rust-f32/gen"]
+exclude = ["out", "reference/rust/gen", "reference/rust-f32/gen", "tiqian"]
 resolver = "3"

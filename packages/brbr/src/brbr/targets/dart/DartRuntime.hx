@@ -967,23 +967,23 @@ class UString {
 }
 
 class Fs {
-  static BoringResult<Object?, String> makeDirs(String path) {
+  static BoringResult<bool, String> makeDirs(String path) {
     try {
       Directory(path).createSync(recursive: true);
-      return const BoringOk<Object?, String>(null);
+      return const BoringOk<bool, String>(true);
     } catch (e) {
-      return BoringErr<Object?, String>(e.toString());
+      return BoringErr<bool, String>(e.toString());
     }
   }
 
-  static BoringResult<Object?, String> writeText(String path, String text) {
+  static BoringResult<bool, String> writeText(String path, String text) {
     try {
       final f = File(path);
       f.parent.createSync(recursive: true);
       f.writeAsStringSync(text);
-      return const BoringOk<Object?, String>(null);
+      return const BoringOk<bool, String>(true);
     } catch (e) {
-      return BoringErr<Object?, String>(e.toString());
+      return BoringErr<bool, String>(e.toString());
     }
   }
 

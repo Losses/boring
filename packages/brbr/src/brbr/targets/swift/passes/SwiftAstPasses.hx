@@ -179,6 +179,16 @@ class SwiftAstPasses {
 		return null;
 	}
 
+	static function isReservedSwiftFreeFunc(name:String):Bool {
+		return switch (name) {
+			case "abs" | "min" | "max" | "floor" | "ceil" | "round" | "sqrt" | "sin" | "cos" | "tan"
+				| "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "pow" | "fround"
+				| "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+				| "Double" | "Float" | "String" | "Bool": true;
+			case _: false;
+		};
+	}
+
 	static function lookupStaticMethodOwner(name:String):Null<String> {
 		var i = 0;
 		while (i < staticMethodOwners.length) {
@@ -416,9 +426,13 @@ class SwiftAstPasses {
 				tNull || eNull || isSwiftOptionalExpr(t) || isSwiftOptionalExpr(e);
 			case ECall(TCTClosure(callee), _): isSwiftOptionalExpr(callee);
 			case ECall(TCTStaticMethod(cls, m), _) if (isNullReturnMethod(cls, m, true)): true;
-			case ECall(TCTMethod(recv, m), _):
+			case ECall(TCTMethod(recv, m), args):
 				var rCls = extractNamedType(recv.ty);
-				rCls != null && isNullReturnMethod(rCls, m, false);
+				if (m == "get" && args.length == 1 && (rCls == "SortedMapTable" || rCls == "SortedMapTableBuilder" || rCls == "Map" || rCls == "IntMap" || rCls == "StringMap" || rCls == "ObjectMap")) {
+					true;
+				} else {
+					rCls != null && isNullReturnMethod(rCls, m, false);
+				}
 			case EField(recv, _) if (isSwiftOptionalExpr(recv)): true;
 			case EBlockExpr(stmts, tail):
 				if (tail != null) {
@@ -3375,7 +3389,7 @@ class SwiftAstPasses {
 	):TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		return switch (target) {
 			case TCTFreeFunc(name, moduleName):
-				if ((moduleName == null || moduleName == "") && lookupBinding(scope, name) == null) {
+				if ((moduleName == null || moduleName == "") && lookupBinding(scope, name) == null && !isReservedSwiftFreeFunc(name)) {
 					var owner = lookupStaticMethodOwner(name);
 					if (owner != null) {
 						TCTStaticMethod(owner, name);

@@ -927,7 +927,13 @@ class TsLowerExpr {
 				while (ai < loweredArgs.length && ai < fnParams.length) {
 					var p = fnParams[ai];
 					if (p.isOptional && !isNullableIrType(p.ty)) {
-						if (isNullableIrType(args[ai].ty)) {
+						var isNullLit = switch (args[ai].kind) {
+							case EConst(ICNull): true;
+							case _: false;
+						};
+						if (isNullLit) {
+							loweredArgs[ai] = CoreAst.mkExpr(EIdent("undefined"), lowerType(p.ty), args[ai].span);
+						} else if (isNullableIrType(args[ai].ty)) {
 							var undefExpr = CoreAst.mkExpr(EIdent("undefined"), lowerType(p.ty), args[ai].span);
 							loweredArgs[ai] = CoreAst.mkExpr(EExt(TENullishCoalesce(loweredArgs[ai], undefExpr)), lowerType(p.ty), args[ai].span);
 						}
