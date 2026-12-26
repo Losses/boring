@@ -139,5 +139,6 @@ bash "$REPO_ROOT/tools/brbr-verify/verify-beep-rust.sh"
 
 echo "=== [7/7] Verifying Beep -> Swift lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-swift.sh"
+bash "$REPO_ROOT/tools/brbr-verify/verify-beep-dart.sh"
 
 echo "=== VERIFY SELFHOST OK ==="

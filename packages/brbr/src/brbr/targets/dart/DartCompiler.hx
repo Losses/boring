@@ -39,6 +39,7 @@ class DartCompiler {
 		"BoringResult",
 		"BoringOk",
 		"BoringErr",
+		"BoringSlot",
 		"BoringException",
 		"BoringThrownErr",
 		"SortedSet",
@@ -172,6 +173,7 @@ class DartCompiler {
 		var anyRuntimeTest = false;
 		var anyPlatformHost = false;
 		var anyProcessArgs = false;
+		var anyFixnum = false;
 		var testEntries:Array<DartTestMainEntry> = [];
 
 		var loweredEntries:Array<{mod:IrModule, route:brbr.pipeline.EmitPlan.ModuleRoute, lowered:brbr.tast.CoreAst.TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>}> = [];
@@ -253,7 +255,13 @@ class DartCompiler {
 				rni = rni + 1;
 			}
 
-			var usesTyped = body.indexOf("Uint8List") >= 0 || body.indexOf("ByteData") >= 0;
+			var usesTyped = body.indexOf("Uint8List") >= 0
+				|| body.indexOf("Int32List") >= 0
+				|| body.indexOf("ByteData") >= 0
+				|| body.indexOf("Float32List") >= 0
+				|| body.indexOf("UnmodifiableInt32ListView") >= 0
+				|| body.indexOf("UnmodifiableUint8ListView") >= 0;
+			var usesFixnum = body.indexOf("fixnum.") >= 0;
 			var usesMath = body.indexOf("math.") >= 0;
 			var usesIoAlias = body.indexOf("io.stdin") >= 0 || body.indexOf("io.stdout") >= 0;
 			var usesConvert = body.indexOf("utf8.") >= 0;
@@ -261,6 +269,7 @@ class DartCompiler {
 			var usesRtBare = body.indexOf("BoringResult") >= 0
 				|| body.indexOf("BoringOk") >= 0
 				|| body.indexOf("BoringErr") >= 0
+				|| body.indexOf("BoringSlot") >= 0
 				|| body.indexOf("BoringException") >= 0
 				|| body.indexOf("BoringThrownErr") >= 0
 				|| (body.indexOf("SortedSet") >= 0 && rtHideNames.indexOf("SortedSet") < 0)
@@ -269,7 +278,7 @@ class DartCompiler {
 				|| (body.indexOf("StringTools") >= 0 && rtHideNames.indexOf("StringTools") < 0)
 				|| (body.indexOf("UString.") >= 0 && rtHideNames.indexOf("UString") < 0)
 				|| (body.indexOf("FPHelper") >= 0 && rtHideNames.indexOf("FPHelper") < 0)
-				|| (body.indexOf("Int64") >= 0 && rtHideNames.indexOf("Int64") < 0)
+				|| (body.indexOf("Int64") >= 0 && body.indexOf("fixnum.Int64") < 0 && rtHideNames.indexOf("Int64") < 0)
 				|| (body.indexOf("Sha256") >= 0 && rtHideNames.indexOf("Sha256") < 0)
 				|| (body.indexOf("BytesBuffer") >= 0 && rtHideNames.indexOf("BytesBuffer") < 0)
 				|| (body.indexOf("Fs.") >= 0 && rtHideNames.indexOf("Fs") < 0)
@@ -279,6 +288,9 @@ class DartCompiler {
 			var usesTh = body.indexOf("test_host.") >= 0;
 			var usesHelper = body.indexOf("test_helper.") >= 0;
 
+			if (usesFixnum) {
+				anyFixnum = true;
+			}
 			if (usesRt) {
 				anyRuntime = true;
 			}
@@ -292,6 +304,9 @@ class DartCompiler {
 			var importLines:Array<String> = [];
 			if (usesTyped) {
 				importLines.push("import 'dart:typed_data';");
+			}
+			if (usesFixnum) {
+				importLines.push("import 'package:fixnum/fixnum.dart' as fixnum;");
 			}
 			if (usesMath) {
 				importLines.push("import 'dart:math' as math;");
@@ -372,6 +387,10 @@ class DartCompiler {
 		var depKeys:Array<String> = [];
 		var depVals:Array<String> = [];
 		collectManifestDependencies(ctx, depKeys, depVals);
+		if (anyFixnum && depKeys.indexOf("fixnum") < 0) {
+			depKeys.push("fixnum");
+			depVals.push("1.1.0");
+		}
 		var shellVal = ctx.definedValue("package-shell");
 		if (shellVal != "none") {
 			sink.write("pubspec.yaml", renderPubspecYaml(ctx, depKeys, depVals));
@@ -846,7 +865,7 @@ class DartCompiler {
 			"name: " + pkgName,
 			"version: " + pkgVersion,
 			"environment:",
-			"  sdk: '>=3.0.0 <4.0.0'"
+			"  sdk: '>=3.3.0 <4.0.0'"
 		];
 		if (depKeys.length > 0) {
 			lines.push("dependencies:");

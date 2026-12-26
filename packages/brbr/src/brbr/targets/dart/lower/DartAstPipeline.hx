@@ -47,8 +47,75 @@ class DartAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		var prevBeepMode = DartLowerType.activeBeepFloatRoleMode;
+		DartLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
 		var ctx = buildCtx(view, ownership);
-		return DartLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var file = DartLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		DartLowerType.activeBeepFloatRoleMode = prevBeepMode;
+		return file;
+	}
+
+	static function hasBeepMeta(meta:Null<Array<bir.IrAst.IrMetaEntry>>):Bool {
+		if (meta == null) return false;
+		for (m in meta) {
+			if (m.name == "beep" || m.name == ":beep" || m.name == "beep_module" || m.name == ":beep_module" || m.name == "host" || m.name == ":host") {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function isBeepModule(mod:IrModule, ?prog:bir.IrModule.IrProgram):Bool {
+		if (mod == null) {
+			return false;
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".beep")) {
+			return true;
+		}
+		if (mod.name == "__beep_builtins__") {
+			return true;
+		}
+		if (mod.decls != null) {
+			for (d in mod.decls) {
+				var matched = switch (d) {
+					case IDClass(cls): hasBeepMeta(cls.meta);
+					case IDInterface(iface): hasBeepMeta(iface.meta);
+					case IDEnum(en): hasBeepMeta(en.meta);
+					case IDAbstract(abs): hasBeepMeta(abs.meta);
+					case IDTypedef(td): hasBeepMeta(td.meta);
+				};
+				if (matched) {
+					return true;
+				}
+			}
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".hx")) {
+			return false;
+		}
+		if (prog != null && (prog.resultEscape == bir.IrTypes.ResultEscapeKind.REValueResult || prog.ownership != null)) {
+			return true;
+		}
+		return false;
+	}
+
+	public static function programHasBeepModules(prog:Null<bir.IrModule.IrProgram>):Bool {
+		if (prog == null || prog.modules == null) return false;
+		for (m in prog.modules) {
+			if (isBeepModule(m, prog)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function programHasNonBeepModules(prog:Null<bir.IrModule.IrProgram>):Bool {
+		if (prog == null || prog.modules == null) return false;
+		for (m in prog.modules) {
+			if (!isBeepModule(m, prog)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static function optimizeProgram(
@@ -250,8 +317,12 @@ class DartAstPipeline {
 						lowerTypeNonNull(e.ty),
 						e.span
 					);
-				case EMeta(_, inner):
-					lowerExprFn(inner);
+				case EMeta(meta, inner):
+					if (DartLowerExpr.isVmOnlyMeta(meta.name)) {
+						CoreAst.mkExpr(EBlockExpr([], null), CoreAst.voidType(), e.span);
+					} else {
+						lowerExprFn(inner);
+					}
 				case _:
 					DartLowerExpr.lowerExpr(e, exprCb);
 			};

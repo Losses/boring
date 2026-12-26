@@ -129,6 +129,22 @@ BoringResult<T, E> boringCapture<T, E>(T Function() fn) {
   }
 }
 
+/// Mutable slot wrapper for lowered `inout` parameters across top-level
+/// functions, methods, inheritance overrides, and closures.
+class BoringSlot<T> {
+  T value;
+  BoringSlot(this.value);
+}
+
+/// Single isolate-local buffer reused for v1 mixed Float32 narrowing.
+final Float32List _f32Buf = Float32List(1);
+
+/// Narrows an IEEE-754 binary64 value to binary32 precision without allocation.
+double narrowF32(double value) {
+  _f32Buf[0] = value;
+  return _f32Buf[0];
+}
+
 /// UTF-16 code-unit ordering of two strings, the order stdlib/07 rules
 /// for sorted keys. Native order on this lane already compares by code
 /// units, so the helper only provides the tear-off shape the sorted

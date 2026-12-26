@@ -32,6 +32,8 @@ import brbr.targets.dart.ast.DartPrinterType;
  *   - TAnon -> `DartTyExt.DTRecord`
  */
 class DartLowerType {
+	public static var activeBeepFloatRoleMode:Bool = false;
+
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
 
@@ -56,7 +58,8 @@ class DartLowerType {
 			case TInt(width):
 				lowerIntWidth(width);
 			case TFloat(role):
-				CoreAst.floatType(64, role);
+				var bits = (activeBeepFloatRoleMode && role == FRValue) ? 32 : 64;
+				CoreAst.floatType(bits, role);
 			case TString:
 				CoreAst.stringType();
 			case TNull(inner):
@@ -186,6 +189,12 @@ class DartLowerType {
 				CoreAst.arrayType(lowerType(params[0]), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
+			case "ReadOnlySlice", "beep.ReadOnlySlice", "std.ReadOnlySlice":
+				TTyNamed(fullName, "Int32List", []);
+			case "BytesView", "beep.BytesView", "std.BytesView":
+				TTyNamed(fullName, "Uint8List", []);
+			case "haxe.Int64", "Int64", "beep.Int64", "std.Int64", "UInt64", "beep.UInt64", "std.UInt64" if (activeBeepFloatRoleMode):
+				TTyNamed("fixnum.Int64", "fixnum.Int64", []);
 			case "haxe.io.Bytes":
 				CoreAst.bytesType();
 			case "haxe.io.BytesBuffer":
@@ -243,8 +252,14 @@ class DartLowerType {
 				TTyNamed(fullName, "Map", [lowerType(params[0]), lowerType(params[1])]);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
-			case "haxe.Int64", "Int64":
-				CoreAst.int64Type();
+			case "ReadOnlySlice", "beep.ReadOnlySlice", "std.ReadOnlySlice":
+				TTyNamed(fullName, "Int32List", []);
+			case "BytesView", "beep.BytesView", "std.BytesView":
+				TTyNamed(fullName, "Uint8List", []);
+			case "haxe.Int64", "Int64", "beep.Int64", "std.Int64", "UInt64", "beep.UInt64", "std.UInt64":
+				activeBeepFloatRoleMode
+					? TTyNamed("fixnum.Int64", "fixnum.Int64", [])
+					: CoreAst.int64Type();
 			case _:
 				lowerType(underlying);
 		};
@@ -279,7 +294,9 @@ class DartLowerType {
 		return switch (width) {
 			case 8: CoreAst.int8Type();
 			case 16: CoreAst.int16Type();
-			case 64: CoreAst.int64Type();
+			case 64: activeBeepFloatRoleMode
+				? TTyNamed("fixnum.Int64", "fixnum.Int64", [])
+				: CoreAst.int64Type();
 			case _: CoreAst.int32Type();
 		};
 	}

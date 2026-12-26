@@ -85,6 +85,23 @@ class DartLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		if (mod.dataTables != null && mod.dataTables.length > 0) {
+			var sortedTables:Array<{table:bir.IrModule.IrDataTable, origIdx:Int}> = [];
+			var ti = 0;
+			while (ti < mod.dataTables.length) {
+				sortedTables.push({table: mod.dataTables[ti], origIdx: ti});
+				ti = ti + 1;
+			}
+			sortedTables.sort(function(a, b) {
+				if (a.table.declOrder != b.table.declOrder) {
+					return a.table.declOrder < b.table.declOrder ? -1 : 1;
+				}
+				return a.origIdx - b.origIdx;
+			});
+			for (st in sortedTables) {
+				decls.push(lowerDataTable(st.table));
+			}
+		}
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -94,6 +111,73 @@ class DartLowerControlAndDecl {
 			requiredHelpers: [],
 			decls: decls
 		};
+	}
+
+	static function lowerDataTable(dt:bir.IrModule.IrDataTable):TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		var vis:TVisibility = dt.isExported == false ? TVPrivate : TVPublic;
+		var elems:Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = [];
+		var elemTy:TType<DartTyExt> = switch (dt.kind) {
+			case DKBytes:
+				var u8Ty = CoreAst.uint8Type();
+				for (b in dt.byteValues) {
+					var clamped = b & 0xFF;
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(clamped), 8, false)), u8Ty, null));
+				}
+				u8Ty;
+			case DKInts:
+				var i32Ty = CoreAst.int32Type();
+				for (v in dt.intValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(v), 32, true)), i32Ty, null));
+				}
+				i32Ty;
+			case DKFloats:
+				var f64Ty = CoreAst.floatType(64, FRNone);
+				for (fv in dt.floatValues) {
+					if (fv == "NaN") {
+						elems.push(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("double"), f64Ty, null), "nan"), f64Ty, null));
+					} else if (fv == "Infinity" || fv == "+Infinity") {
+						elems.push(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("double"), f64Ty, null), "infinity"), f64Ty, null));
+					} else if (fv == "-Infinity") {
+						elems.push(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("double"), f64Ty, null), "infinity"), f64Ty, null)), f64Ty, null));
+					} else {
+						elems.push(CoreAst.mkExpr(ELit(TLFloat(fv, 64)), f64Ty, null));
+					}
+				}
+				f64Ty;
+			case DKStrings:
+				var strTy = CoreAst.stringType();
+				for (sv in dt.stringValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLString(sv)), strTy, null));
+				}
+				strTy;
+		};
+		var arrLit = CoreAst.mkExpr(EArrayLit(elems), CoreAst.arrayType(elemTy, true), null);
+		var declTy:TType<DartTyExt> = CoreAst.arrayType(elemTy, true);
+		var initExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt> = switch (dt.kind) {
+			case DKBytes:
+				declTy = CoreAst.bytesType();
+				var u8List = CoreAst.mkExpr(
+					ECall(TCTStaticMethod("Uint8List", "fromList"), [arrLit]),
+					CoreAst.bytesType(),
+					null
+				);
+				CoreAst.mkExpr(ECall(TCTMethod(u8List, "asUnmodifiableView"), []), declTy, null);
+			case _:
+				CoreAst.mkExpr(
+					ECall(TCTStaticMethod("List", "unmodifiable"), [arrLit]),
+					declTy,
+					null
+				);
+		};
+		return DConst({
+			name: dt.name,
+			ty: declTy,
+			visibility: vis,
+			mutability: TMConst,
+			isStatic: false,
+			init: initExpr,
+			span: null
+		});
 	}
 
 	public static function lowerModuleWithPlan(
@@ -158,9 +242,21 @@ class DartLowerControlAndDecl {
 		}
 		var fields = new Array<TField<DartStmtExt, DartExprExt, DartTyExt>>();
 		var methods = new Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>();
+		var sortedFields:Array<{field:IrField, origIdx:Int}> = [];
+		var sfi = 0;
+		while (sfi < cls.fields.length) {
+			sortedFields.push({field: cls.fields[sfi], origIdx: sfi});
+			sfi = sfi + 1;
+		}
+		sortedFields.sort(function(a, b) {
+			if (a.field.declOrder != b.field.declOrder) {
+				return a.field.declOrder < b.field.declOrder ? -1 : 1;
+			}
+			return a.origIdx - b.origIdx;
+		});
 		var fi = 0;
-		while (fi < cls.fields.length) {
-			var f = cls.fields[fi];
+		while (fi < sortedFields.length) {
+			var f = sortedFields[fi].field;
 			if (!f.isExtern) {
 				switch (f.kind) {
 					case IFKVar(isFinalField, isConstField):
@@ -539,8 +635,24 @@ class DartLowerControlAndDecl {
 			case EUnOp(UODecrement, _, operand):
 				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), ctx.lowerType(operand.ty), expr.span);
 				SAssign(ctx.lowerExpr(operand), TBSub, one, expr.span);
-			case EMeta(_, inner):
-				lowerStmt(inner, ctx);
+			case EMeta(meta, inner):
+				if (DartLowerExpr.isVmOnlyMeta(meta.name)) {
+					SBlock([], expr.span);
+				} else {
+					lowerStmt(inner, ctx);
+				}
+			case ECall(callee, _):
+				var isVmDropMove = switch (callee.kind) {
+					case ELocal(v): DartLowerExpr.isVmOnlyCallName(v.name);
+					case ETypeExpr(fullName): DartLowerExpr.isVmOnlyCallName(DartLowerType.shortNameOf(fullName));
+					case EField(_, fieldName, _): DartLowerExpr.isVmOnlyCallName(fieldName);
+					case _: false;
+				};
+				if (isVmDropMove) {
+					SBlock([], expr.span);
+				} else {
+					SExpr(ctx.lowerExpr(expr), expr.span);
+				}
 			case _:
 				SExpr(ctx.lowerExpr(expr), expr.span);
 		};
@@ -553,8 +665,8 @@ class DartLowerControlAndDecl {
 		return switch (expr.kind) {
 			case EBlock(stmts):
 				lowerBlock(stmts, ctx);
-			case EMeta(_, inner):
-				lowerBlockStmts(inner, ctx);
+			case EMeta(meta, inner):
+				DartLowerExpr.isVmOnlyMeta(meta.name) ? [] : lowerBlockStmts(inner, ctx);
 			case _:
 				[lowerStmt(expr, ctx)];
 		};
@@ -568,6 +680,15 @@ class DartLowerControlAndDecl {
 		var i = 0;
 		while (i < stmts.length) {
 			var s = lowerStmt(stmts[i], ctx);
+			var isEmptyVmStrip = switch (s) {
+				case SBlock(inner, _) if (inner.length == 0): true;
+				case SExpr(e, _):
+					switch (e.kind) {
+						case EBlockExpr(bStmts, tail) if (bStmts.length == 0 && tail == null): true;
+						case _: false;
+					}
+				case _: false;
+			};
 			var isRedundantSelfBind = switch (s) {
 				case SLocal(n, _, TMFinal, initExpr, _) if (initExpr != null):
 					switch (initExpr.kind) {
@@ -576,7 +697,7 @@ class DartLowerControlAndDecl {
 					}
 				case _: false;
 			};
-			if (!isRedundantSelfBind) {
+			if (!isEmptyVmStrip && !isRedundantSelfBind) {
 				out.push(s);
 			}
 			i = i + 1;
@@ -1448,6 +1569,10 @@ class DartLowerControlAndDecl {
 		var params = lowerParams(func.args, ctx);
 		var retTy = ctx.lowerType(func.retTy);
 		var bodyStmts = func.body != null ? lowerBlockStmts(func.body, ctx) : [];
+		var inoutNames = collectInoutParamNames(func.args);
+		if (inoutNames.length > 0) {
+			bodyStmts = rewriteInoutParamsInStmts(bodyStmts, inoutNames);
+		}
 		switch (retTy) {
 			case TTyScalar(TSBool):
 				var bi = 0;
@@ -1637,6 +1762,9 @@ class DartLowerControlAndDecl {
 			if (isStatic) {
 				body = rewriteStaticThisInStmts(body);
 			}
+			if (DartLowerType.activeBeepFloatRoleMode && retTy != null && !isVoidRetType(retTy)) {
+				body = promoteTailReturn(body);
+			}
 			if (retTy != null) {
 				body = coerceReturnsInStmts(body, retTy);
 			}
@@ -1652,6 +1780,11 @@ class DartLowerControlAndDecl {
 			var widenedArrayElems = new Array<{name:String, ty:TType<DartTyExt>}>();
 			body = waveUCleanupStmts(body, ctx.view, widenedArrayElems, retTy);
 			body = rewriteListAddAnonStructs(body, []);
+			var inoutNames = collectInoutParamNames(func.args);
+			if (inoutNames.length > 0) {
+				body = rewriteInoutParamsInStmts(body, inoutNames);
+			}
+			retTy = alignReturnedInoutFnType(retTy, body);
 		}
 		if (body != null && stmtsUseBoringThrownErr(body)) {
 			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
@@ -2356,7 +2489,9 @@ class DartLowerControlAndDecl {
 				case _: false;
 			};
 			var hasDefaultExpr = arg.defaultExpr != null;
-			if (optionalFlags[i] && !isNullableIrType(arg.ty) && !hasDefaultExpr && !(arg.isOptional == true && hasScalarDefault)) {
+			if (arg.isInout) {
+				ty = TTyNamed("runtime.BoringSlot", "BoringSlot", [ty]);
+			} else if (optionalFlags[i] && !isNullableIrType(arg.ty) && !hasDefaultExpr && !(arg.isOptional == true && hasScalarDefault)) {
 				ty = CoreAst.nullableType(ty);
 			}
 			params.push({
@@ -2364,7 +2499,7 @@ class DartLowerControlAndDecl {
 				label: null,
 				ty: ty,
 				isMutable: arg.isMutable,
-				isOptional: optionalFlags[i],
+				isOptional: arg.isInout ? false : optionalFlags[i],
 				isInout: arg.isInout,
 				span: arg.span,
 				defaultExpr: arg.defaultExpr
@@ -2372,6 +2507,206 @@ class DartLowerControlAndDecl {
 			i = i + 1;
 		}
 		return params;
+	}
+
+	static function isVoidRetType(ty:TType<DartTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSUnit): true;
+			case TTyNamed(_, name, _) if (name == "Void" || name == "void" || name == "Unit"): true;
+			case _: false;
+		};
+	}
+
+	static function promoteTailReturn(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (stmts == null || stmts.length == 0) {
+			return stmts;
+		}
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(e, sp):
+				out[lastIdx] = SReturn(e, sp);
+			case SIf(c, tb, eb, sp) if (eb != null && eb.length > 0):
+				out[lastIdx] = SIf(c, promoteTailReturn(tb), promoteTailReturn(eb), sp);
+			case SBlock(inner, sp) if (inner.length > 0):
+				out[lastIdx] = SBlock(promoteTailReturn(inner), sp);
+			case _:
+		}
+		return out;
+	}
+
+	static function alignReturnedInoutFnType(
+		retTy:TType<DartTyExt>,
+		body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):TType<DartTyExt> {
+		if (body == null || body.length == 0) {
+			return retTy;
+		}
+		var lastParams:Null<Array<TParam<DartTyExt>>> = switch (body[body.length - 1]) {
+			case SReturn(val, _) if (val != null):
+				switch (val.kind) {
+					case ELambda(params, _, _): params;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (lastParams == null) {
+			return retTy;
+		}
+		var hasInout = false;
+		for (p in lastParams) {
+			if (p.isInout) hasInout = true;
+		}
+		if (!hasInout) {
+			return retTy;
+		}
+		return switch (retTy) {
+			case TTyExt(DTFunction(pos, named, r)):
+				var nextPos = pos.copy();
+				var i = 0;
+				while (i < nextPos.length && i < lastParams.length) {
+					if (lastParams[i].isInout) {
+						nextPos[i] = lastParams[i].ty;
+					}
+					i = i + 1;
+				}
+				TTyExt(DTFunction(nextPos, named, r));
+			case TTyFn(fnParams, r):
+				var nextFn = fnParams.copy();
+				var i = 0;
+				while (i < nextFn.length && i < lastParams.length) {
+					if (lastParams[i].isInout) {
+						nextFn[i] = {name: nextFn[i].name, ty: lastParams[i].ty, isOptional: false};
+					}
+					i = i + 1;
+				}
+				TTyFn(nextFn, r);
+			case _: retTy;
+		};
+	}
+
+	static function collectInoutParamNames(args:Array<IrVar>):Array<String> {
+		var out = new Array<String>();
+		for (arg in args) {
+			if (arg.isInout) {
+				out.push(escapeDartIdent(arg.name));
+			}
+		}
+		return out;
+	}
+
+	static function rewriteInoutParamsInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		inoutNames:Array<String>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			out.push(rewriteInoutParamsInStmt(s, inoutNames));
+		}
+		return out;
+	}
+
+	static function rewriteInoutParamsInStmt(
+		s:TStmt<DartStmtExt, DartExprExt, DartTyExt>,
+		inoutNames:Array<String>
+	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (s) {
+			case SLocal(name, ty, mut, init, sp):
+				SLocal(name, ty, mut, init != null ? rewriteInoutParamsInExpr(init, inoutNames) : null, sp);
+			case SAssign(lhs, op, rhs, sp):
+				SAssign(rewriteInoutParamsInExpr(lhs, inoutNames), op, rewriteInoutParamsInExpr(rhs, inoutNames), sp);
+			case SExpr(e, sp):
+				SExpr(rewriteInoutParamsInExpr(e, inoutNames), sp);
+			case SReturn(val, sp):
+				SReturn(val != null ? rewriteInoutParamsInExpr(val, inoutNames) : null, sp);
+			case SThrow(val, sp):
+				SThrow(rewriteInoutParamsInExpr(val, inoutNames), sp);
+			case SIf(cond, tb, eb, sp):
+				SIf(
+					rewriteInoutParamsInExpr(cond, inoutNames),
+					rewriteInoutParamsInStmts(tb, inoutNames),
+					eb != null ? rewriteInoutParamsInStmts(eb, inoutNames) : null,
+					sp
+				);
+			case SWhile(cond, body, sp):
+				SWhile(rewriteInoutParamsInExpr(cond, inoutNames), rewriteInoutParamsInStmts(body, inoutNames), sp);
+			case SDoWhile(body, cond, sp):
+				SDoWhile(rewriteInoutParamsInStmts(body, inoutNames), rewriteInoutParamsInExpr(cond, inoutNames), sp);
+			case SBlock(inner, sp):
+				SBlock(rewriteInoutParamsInStmts(inner, inoutNames), sp);
+			case STryCatch(tb, catchName, catchTy, cb, fb, sp):
+				STryCatch(
+					rewriteInoutParamsInStmts(tb, inoutNames),
+					catchName,
+					catchTy,
+					rewriteInoutParamsInStmts(cb, inoutNames),
+					fb != null ? rewriteInoutParamsInStmts(fb, inoutNames) : null,
+					sp
+				);
+			case _: s;
+		};
+	}
+
+	static function rewriteInoutParamsInExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		inoutNames:Array<String>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var kind = switch (e.kind) {
+			case EIdent(name) if (inoutNames.indexOf(name) >= 0):
+				EField(e, "value");
+			case EBinary(op, l, r):
+				EBinary(op, rewriteInoutParamsInExpr(l, inoutNames), rewriteInoutParamsInExpr(r, inoutNames));
+			case EUnary(op, inner):
+				EUnary(op, rewriteInoutParamsInExpr(inner, inoutNames));
+			case EField(recv, fname):
+				EField(rewriteInoutParamsInExpr(recv, inoutNames), fname);
+			case EIndex(recv, idx):
+				EIndex(rewriteInoutParamsInExpr(recv, inoutNames), rewriteInoutParamsInExpr(idx, inoutNames));
+			case ECast(inner, ty, ck):
+				ECast(rewriteInoutParamsInExpr(inner, inoutNames), ty, ck);
+			case ECond(c, t, el):
+				ECond(
+					rewriteInoutParamsInExpr(c, inoutNames),
+					rewriteInoutParamsInExpr(t, inoutNames),
+					rewriteInoutParamsInExpr(el, inoutNames)
+				);
+			case EArrayLit(elems):
+				var next = [];
+				for (el in elems) next.push(rewriteInoutParamsInExpr(el, inoutNames));
+				EArrayLit(next);
+			case ECall(target, args):
+				var nextArgs = [];
+				for (a in args) nextArgs.push(rewriteInoutParamsInExpr(a, inoutNames));
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(rewriteInoutParamsInExpr(recv, inoutNames), m);
+					case TCTClosure(cl): TCTClosure(rewriteInoutParamsInExpr(cl, inoutNames));
+					case _: target;
+				};
+				ECall(nextTarget, nextArgs);
+			case EBlockExpr(stmts, tail):
+				EBlockExpr(
+					rewriteInoutParamsInStmts(stmts, inoutNames),
+					tail != null ? rewriteInoutParamsInExpr(tail, inoutNames) : null
+				);
+			case ELambda(params, ret, body):
+				var filtered = [];
+				for (n in inoutNames) {
+					var shadowed = false;
+					for (p in params) {
+						if (p.name == n) shadowed = true;
+					}
+					if (!shadowed) filtered.push(n);
+				}
+				var nextBody = switch (body) {
+					case TLBExpr(be): TLBExpr(rewriteInoutParamsInExpr(be, filtered));
+					case TLBBlock(bs): TLBBlock(rewriteInoutParamsInStmts(bs, filtered));
+				};
+				ELambda(params, ret, nextBody);
+			case _: e.kind;
+		};
+		return {kind: kind, ty: e.ty, span: e.span};
 	}
 
 	static function collectBodyAssignedFields(

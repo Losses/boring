@@ -36,6 +36,35 @@ typedef DartLowerExprCallbacks = {
  * Result, Bytes, StringBuf, HashMap, and HostIo.
  */
 class DartLowerExpr {
+	public static function isVmOnlyMeta(name:String):Bool {
+		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
+	}
+
+	public static function isVmOnlyCallName(name:String):Bool {
+		return name == "drop_local" || name == "move_local" || name == "__drop_local" || name == "__move_local";
+	}
+
+	public static function isBeepF32Type(ty:Null<IrType>):Bool {
+		if (!DartLowerType.activeBeepFloatRoleMode || ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TFloat(FRValue): true;
+			case _: false;
+		};
+	}
+
+	public static function wrapNarrowF32(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		span:IrSpan
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return CoreAst.mkExpr(
+			ECall(TCTStaticMethod("runtime", "narrowF32"), [expr]),
+			expr.ty,
+			span
+		);
+	}
+
 	public static function lowerConst(
 		c:IrConst,
 		ty:IrType,
@@ -203,20 +232,22 @@ class DartLowerExpr {
 							dTy,
 							span
 						)
-						: addExpr;
+						: (isBeepF32Type(ty) ? wrapNarrowF32(addExpr, span) : addExpr);
 				}
 			case BODiv:
 				if (isIntIrType(ty) && isIntIrType(lhs.ty) && isIntIrType(rhs.ty)) {
 					var rawDiv = CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), CoreAst.floatType(64, FRValue), span);
 					CoreAst.mkExpr(ECall(TCTMethod(rawDiv, "truncate"), []), dTy, span);
 				} else {
-					CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), dTy, span);
+					var divExpr = CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), dTy, span);
+					isBeepF32Type(ty) ? wrapNarrowF32(divExpr, span) : divExpr;
 				}
 			case BOMod:
 				if (isIntIrType(lhs.ty) && isIntIrType(rhs.ty)) {
 					CoreAst.mkExpr(ECall(TCTMethod(lExpr, "remainder"), [rExpr]), dTy, span);
 				} else {
-					CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
+					var modExpr = CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
+					isBeepF32Type(ty) ? wrapNarrowF32(modExpr, span) : modExpr;
 				}
 			case BOLt | BOLtEq | BOGt | BOGtEq:
 				if (isNullableIrType(lhs.ty)) {
@@ -276,7 +307,10 @@ class DartLowerExpr {
 				} else {
 					CoreAst.mkExpr(EBinary(TBUShr, lExpr, rExpr), dTy, span);
 				}
-			case BOSub | BOMul | BOEq | BONotEq | BOAnd | BOOr | BOXor:
+			case BOSub | BOMul:
+				var arithExpr = CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
+				isBeepF32Type(ty) ? wrapNarrowF32(arithExpr, span) : arithExpr;
+			case BOEq | BONotEq | BOAnd | BOOr | BOXor:
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
 	}
@@ -1067,6 +1101,15 @@ class DartLowerExpr {
 		?isSealedEnum:String->Bool,
 		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var isVmDropMove = switch (callee.kind) {
+			case ELocal(v): isVmOnlyCallName(v.name);
+			case ETypeExpr(fullName): isVmOnlyCallName(DartLowerType.shortNameOf(fullName));
+			case EField(_, fieldName, _): isVmOnlyCallName(fieldName);
+			case _: false;
+		};
+		if (isVmDropMove) {
+			return CoreAst.mkExpr(EBlockExpr([], null), CoreAst.voidType(), span);
+		}
 		var dTy = lowerType(ty);
 		var dArgs = lowerArgList(args, lowerExpr);
 		var isTestEquals = switch (callee.kind) {
@@ -1221,8 +1264,12 @@ class DartLowerExpr {
 						SIf(lExpr(cond), [SExpr(lExpr(thenBranch), thenBranch.span)], null, expr.span)
 					], CoreAst.mkExpr(ELit(TLNull), lType(expr.ty), expr.span)), lType(expr.ty), expr.span);
 				}
-			case EMeta(_, inner):
-				lExpr(inner);
+			case EMeta(meta, inner):
+				if (isVmOnlyMeta(meta.name)) {
+					CoreAst.mkExpr(EBlockExpr([], null), CoreAst.voidType(), expr.span);
+				} else {
+					lExpr(inner);
+				}
 			case EEnumIndex(inner):
 				var cur = inner;
 				var constIdx:Null<Int> = null;
