@@ -379,11 +379,13 @@ class RustPrinterDecl {
 		} else {
 			var prevBorrowed = RustPrinterExpr.borrowedImmutParams;
 			var prevBorrowedStr = RustPrinterExpr.borrowedStrParams;
+			var prevBorrowedOptStr = RustPrinterExpr.borrowedOptStrParams;
 			var prevBorrowedMut = RustPrinterExpr.borrowedMutParams;
 			var prevRefLocals = RustPrinterExpr.refLocals;
 			var prevCharCodes = RustPrinterExpr.i32CharCodeLocals;
 			var nextBorrowed = new Map<String, Bool>();
 			var nextBorrowedStr = new Map<String, Bool>();
+			var nextBorrowedOptStr = new Map<String, Bool>();
 			var nextBorrowedMut = new Map<String, Bool>();
 			for (p in fn.params) {
 				switch (p.ty) {
@@ -393,6 +395,8 @@ class RustPrinterDecl {
 							case TTyScalar(TSString): nextBorrowedStr.set(p.name, true);
 							case _:
 						}
+					case TTyNullable(TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, [])))) if (!p.isMutable):
+						nextBorrowedOptStr.set(p.name, true);
 					case TTyExt(RTRef(true, _, _)):
 						nextBorrowedMut.set(p.name, true);
 					case _:
@@ -400,6 +404,7 @@ class RustPrinterDecl {
 			}
 			RustPrinterExpr.borrowedImmutParams = nextBorrowed;
 			RustPrinterExpr.borrowedStrParams = nextBorrowedStr;
+			RustPrinterExpr.borrowedOptStrParams = nextBorrowedOptStr;
 			RustPrinterExpr.borrowedMutParams = nextBorrowedMut;
 			RustPrinterExpr.refLocals = new Map<String, Bool>();
 			RustPrinterExpr.i32CharCodeLocals = new Map<String, Bool>();
@@ -407,6 +412,7 @@ class RustPrinterDecl {
 			RustPrinterStmt.printBlock(w, body);
 			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
 			RustPrinterExpr.borrowedStrParams = prevBorrowedStr;
+			RustPrinterExpr.borrowedOptStrParams = prevBorrowedOptStr;
 			RustPrinterExpr.borrowedMutParams = prevBorrowedMut;
 			RustPrinterExpr.refLocals = prevRefLocals;
 			RustPrinterExpr.i32CharCodeLocals = prevCharCodes;

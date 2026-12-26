@@ -525,6 +525,17 @@ class RustPrinterStmt {
 				w.write("let " + RustPrinterExpr.printPattern(pattern) + " = " + RustPrinterExpr.printRootExpr(init) + " else ");
 				printBlock(w, elseBody);
 				w.writeln(";");
+				switch (pattern) {
+					case PEnum("Option" | "", "Some", [PBind(b, _)]) if ((init.ty != null && switch (init.ty) {
+						case TTyNullable(TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, [])))): true;
+						case _: false;
+					}) || (switch (init.kind) {
+						case EIdent(id): RustPrinterExpr.borrowedOptStrParams.exists(id);
+						case _: false;
+					})):
+						RustPrinterExpr.borrowedStrParams.set(b, true);
+					case _:
+				}
 
 			case RSMatchArmBlock(pattern, guard, body):
 				var binds:Array<String> = [];

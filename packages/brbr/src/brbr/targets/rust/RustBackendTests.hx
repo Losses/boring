@@ -3173,5 +3173,13 @@ class RustBackendTests {
 			]
 		)), r37BoolTy, null));
 		assert(contains(r51OptMatch, "match &opt_ch {") && !contains(r51OptMatch, ".clone()"), "R51 REMatchArm borrows Option with null isMut bind and ref-of-clone: " + r51OptMatch);
+
+		// Round 52: asStrCmpOperand skips .as_str() on borrowed &str (RTRef(_, _, TSString)).
+		var r52StrCmp = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(
+			TBEq,
+			CoreAst.mkExpr(EIdent("src"), r49RefStrTy, null),
+			CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null)
+		), r37BoolTy, null));
+		assert(r52StrCmp == "src == \"abc\"", "R52 borrowed &str equality skips .as_str(): " + r52StrCmp);
 	}
 }

@@ -11,6 +11,7 @@ class RustPrinterExpr {
 	public static var currentStructName:String = "";
 	public static var borrowedImmutParams:Map<String, Bool> = new Map();
 	public static var borrowedStrParams:Map<String, Bool> = new Map();
+	public static var borrowedOptStrParams:Map<String, Bool> = new Map();
 	public static var borrowedMutParams:Map<String, Bool> = new Map();
 	public static var refLocals:Map<String, Bool> = new Map();
 
@@ -995,10 +996,15 @@ class RustPrinterExpr {
 								}
 								if (expr.ty != null) {
 									switch (expr.ty) {
-										case TTyExt(RTRef(_, _, TTyNamed("str", _, []))):
+										case TTyExt(RTRef(_, _, TTyNamed("str", _, []) | TTyScalar(TSString))):
 											return s;
 										case _:
 									}
+								}
+								switch (expr.kind) {
+									case EIdent(id) if (borrowedStrParams.exists(id)):
+										return s;
+									case _:
 								}
 								if (s.indexOf("u_string::UString::slice(") >= 0) {
 									return "(" + s + ").to_utf8_lossy().as_str()";

@@ -477,7 +477,9 @@ class RustBorrowRewritePass {
 				checkExpr(operand, state);
 			case EBinary(op, left, right):
 				if (op == TBEq || op == TBNotEq) {
-					if (isDirectParamIdent(left, state.paramName) || isDirectParamIdent(right, state.paramName)) {
+					var leftIsStr = left.ty != null && switch (left.ty) { case TTyScalar(TSString): true; case _: false; };
+					var rightIsStr = right.ty != null && switch (right.ty) { case TTyScalar(TSString): true; case _: false; };
+					if ((isDirectParamIdent(left, state.paramName) && !leftIsStr) || (isDirectParamIdent(right, state.paramName) && !rightIsStr)) {
 						state.disqualified = true;
 						return;
 					}
@@ -589,7 +591,7 @@ class RustBorrowRewritePass {
 						}
 					case REPathCall(segments, args):
 						var lastSeg = segments.length > 0 ? segments[segments.length - 1] : "";
-						var borrowsFirstArg = lastSeg == "str_char_code_at" || lastSeg == "str_char_at" || lastSeg == "parse_float" || lastSeg == "parse_int";
+						var borrowsFirstArg = lastSeg == "str_char_code_at" || lastSeg == "str_char_at" || lastSeg == "str_char_at_view" || lastSeg == "str_substring" || lastSeg == "str_substring_view" || lastSeg == "str_index_of" || lastSeg == "str_last_index_of" || lastSeg == "str_starts_with" || lastSeg == "str_ends_with" || lastSeg == "parse_float" || lastSeg == "parse_int";
 						var i = 0;
 						while (i < args.length && !state.disqualified) {
 							if (!(i == 0 && borrowsFirstArg)) {
