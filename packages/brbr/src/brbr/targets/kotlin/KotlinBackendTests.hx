@@ -24,6 +24,8 @@ import brbr.pipeline.Pipeline;
 import brbr.policy.Destination.DestinationRole;
 import brbr.policy.LoweredValue.Presence;
 import brbr.targets.kotlin.KotlinComparisonPlan.KotlinCmpOp;
+import brbr.targets.kotlin.ast.KotlinExt;
+import brbr.tast.CoreAst;
 
 /**
  * Comprehensive unit and end-to-end test suite for the pure Boring Kotlin
@@ -2226,5 +2228,55 @@ class KotlinBackendTests {
 		assert(contains(fsWithErr, "fun writeText(path: String, content: String): BoringResult<Boolean, FsError>"), "fsSource(true) writeText returns BoringResult<Boolean, FsError>");
 		var fsNoErr = KotlinRuntime.fsSource(false);
 		assert(contains(fsNoErr, "fun makeDirs(path: String): BoringResult<Unit, String>"), "fsSource(false) preserves Unit/String signature");
+
+		// R96A: forcedNotNull propagates through KELabeledCall into EArrayLit (mutableListOf)
+		var gTy = TTyNamed("pkg.Glyph", "Glyph", []);
+		var gNullTy = CoreAst.nullableType(gTy);
+		var g1Ident = CoreAst.mkExpr(EIdent("g1"), gNullTy, sp);
+		var arrLit = CoreAst.mkExpr(EArrayLit([g1Ident]), CoreAst.arrayType(gTy, false), sp);
+		var lblCall = CoreAst.mkExpr(EExt(KELabeledCall(null, "GlyphRun", [{label: "glyphs", value: arrLit}])), gTy, sp);
+		var okArm:TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			pattern: PLit(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), sp)),
+			guard: null,
+			body: [SAssign(g1Ident, null, CoreAst.mkExpr(EIdent("v"), gTy, sp), sp)]
+		};
+		var errArm:TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			pattern: PLit(CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), sp)),
+			guard: null,
+			body: [SReturn(CoreAst.mkExpr(ELit(TLNull), gNullTy, sp), sp)]
+		};
+		var ordSubj = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("res"), gTy, sp), "ordinal"), CoreAst.int32Type(), sp);
+		var r96File:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "pkg.R96A",
+			outputPath: "pkg/R96A.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [
+						{name: "res", label: null, ty: gTy, isMutable: false, isOptional: false, isInout: false, span: sp},
+						{name: "v", label: null, ty: gTy, isMutable: false, isOptional: false, isInout: false, span: sp}
+					],
+					retType: gNullTy,
+					body: [
+						SExt(KSDeclStorage("g1", gNullTy, CoreAst.mkExpr(ELit(TLNull), gNullTy, sp), true, false, false)),
+						SSwitch(ordSubj, [okArm, errArm], null, sp),
+						SExpr(lblCall, sp),
+						SReturn(CoreAst.mkExpr(ELit(TLNull), gNullTy, sp), sp)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var kOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(r96File));
+		assert(contains(kOut, "glyphs = mutableListOf(g1!!)"), "KELabeledCall propagates forcedNotNull into EArrayLit: " + kOut);
 	}
 }

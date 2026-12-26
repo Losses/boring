@@ -1450,7 +1450,7 @@ class KotlinAstPasses {
 			case EExt(ext):
 				switch (ext) {
 					case KESafeCall(recv, member):
-						var nextRecv = narrowNullSafetyExpr(recv, narrowed, nullInits);
+						var nextRecv = narrowNullSafetyExpr(recv, narrowed, nullInits, forcedNotNull);
 						switch (nextRecv.kind) {
 							case EIdent(vname) if (narrowed.indexOf(vname) >= 0):
 								CoreAst.mkExpr(EField(nextRecv, member), expr.ty, expr.span);
@@ -1458,7 +1458,7 @@ class KotlinAstPasses {
 								CoreAst.mkExpr(EExt(KESafeCall(nextRecv, member)), expr.ty, expr.span);
 						}
 					case KENotNull(inner):
-						var nextInner = narrowNullSafetyExpr(inner, narrowed, nullInits);
+						var nextInner = narrowNullSafetyExpr(inner, narrowed, nullInits, forcedNotNull);
 						switch (nextInner.kind) {
 							case EIdent(vname) if (narrowed.indexOf(vname) >= 0):
 								nextInner;
@@ -1466,33 +1466,33 @@ class KotlinAstPasses {
 								CoreAst.mkExpr(EExt(KENotNull(nextInner)), expr.ty, expr.span);
 						}
 					case KEElvis(left, right):
-						CoreAst.mkExpr(EExt(KEElvis(narrowNullSafetyExpr(left, narrowed, nullInits), narrowNullSafetyExpr(right, narrowed, nullInits))), expr.ty, expr.span);
+						CoreAst.mkExpr(EExt(KEElvis(narrowNullSafetyExpr(left, narrowed, nullInits, forcedNotNull), narrowNullSafetyExpr(right, narrowed, nullInits, forcedNotNull))), expr.ty, expr.span);
 					case KEIsCheck(inner, target, negated):
-						CoreAst.mkExpr(EExt(KEIsCheck(narrowNullSafetyExpr(inner, narrowed, nullInits), target, negated)), expr.ty, expr.span);
+						CoreAst.mkExpr(EExt(KEIsCheck(narrowNullSafetyExpr(inner, narrowed, nullInits, forcedNotNull), target, negated)), expr.ty, expr.span);
 					case KEWhenExpr(subject, branches, elseExpr):
-						var nextSub = subject == null ? null : narrowNullSafetyExpr(subject, narrowed, nullInits);
+						var nextSub = subject == null ? null : narrowNullSafetyExpr(subject, narrowed, nullInits, forcedNotNull);
 						var nextBranches = new Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
 						for (b in branches) {
 							var nextCond = switch (b.cond) {
-								case KWCExpr(ce): KWCExpr(narrowNullSafetyExpr(ce, narrowed, nullInits));
+								case KWCExpr(ce): KWCExpr(narrowNullSafetyExpr(ce, narrowed, nullInits, forcedNotNull));
 								case KWCIs(_, _): b.cond;
-								case KWCIn(rc, neg): KWCIn(narrowNullSafetyExpr(rc, narrowed, nullInits), neg);
+								case KWCIn(rc, neg): KWCIn(narrowNullSafetyExpr(rc, narrowed, nullInits, forcedNotNull), neg);
 							};
-							nextBranches.push({cond: nextCond, value: narrowNullSafetyExpr(b.value, narrowed, nullInits)});
+							nextBranches.push({cond: nextCond, value: narrowNullSafetyExpr(b.value, narrowed, nullInits, forcedNotNull)});
 						}
-						var nextElse = elseExpr == null ? null : narrowNullSafetyExpr(elseExpr, narrowed, nullInits);
+						var nextElse = elseExpr == null ? null : narrowNullSafetyExpr(elseExpr, narrowed, nullInits, forcedNotNull);
 						CoreAst.mkExpr(EExt(KEWhenExpr(nextSub, nextBranches, nextElse)), expr.ty, expr.span);
 					case KELabeledCall(recv, name, args):
-						var nextRecv = recv == null ? null : narrowNullSafetyExpr(recv, narrowed, nullInits);
+						var nextRecv = recv == null ? null : narrowNullSafetyExpr(recv, narrowed, nullInits, forcedNotNull);
 						var nextArgs = new Array<{label:Null<String>, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
 						for (a in args) {
-							nextArgs.push({label: a.label, value: narrowNullSafetyExpr(a.value, narrowed, nullInits)});
+							nextArgs.push({label: a.label, value: narrowNullSafetyExpr(a.value, narrowed, nullInits, forcedNotNull)});
 						}
 						CoreAst.mkExpr(EExt(KELabeledCall(nextRecv, name, nextArgs)), expr.ty, expr.span);
 					case KEClassRef(_):
 						expr;
 					case KEArrayGet(recv, index):
-						CoreAst.mkExpr(EExt(KEArrayGet(narrowNullSafetyExpr(recv, narrowed, nullInits), narrowNullSafetyExpr(index, narrowed, nullInits))), expr.ty, expr.span);
+						CoreAst.mkExpr(EExt(KEArrayGet(narrowNullSafetyExpr(recv, narrowed, nullInits, forcedNotNull), narrowNullSafetyExpr(index, narrowed, nullInits, forcedNotNull))), expr.ty, expr.span);
 				}
 		};
 	}
