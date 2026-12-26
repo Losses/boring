@@ -527,6 +527,8 @@ class RustPrinterExpr {
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
+						} else if (name == "as_str" && args.length == 0 && StringTools.startsWith(recvStr, "\"") && StringTools.endsWith(recvStr, "\".to_string()")) {
+							recvStr.substr(0, recvStr.length - ".to_string()".length);
 						} else if (name == "as_str" && args.length == 0 && (switch (recv.kind) {
 							case EIdent(id) if (borrowedStrParams.exists(id)): true;
 							case _: recv.ty != null && switch (recv.ty) {

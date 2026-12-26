@@ -3265,5 +3265,28 @@ class RustBackendTests {
 		]);
 		var r57Out = r57W.finish();
 		assert(contains(r57Out, "let text: &str = self.text.as_str();"), "R57 local &str alias crosses REIfExpr and REFormatMacro: " + r57Out);
+
+		// Round 58: literal .to_string().as_str() folds to bare literal, and immutable
+		// borrowed rootBase allows local &str field alias across method calls on rootBase.
+		var r58LitAsStr = CoreAst.mkExpr(ECall(TCTMethod(
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("-")), TTyScalar(TSString), null), "to_string"), []), TTyScalar(TSString), null),
+			"as_str"
+		), []), r49RefStrTy, null);
+		var r58AsStrOut = RustPrinterExpr.printRootExpr(r58LitAsStr);
+		assert(r58AsStrOut == "\"-\"", "R58 literal to_string().as_str() folds to bare literal: " + r58AsStrOut);
+
+		var r58PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r58Immut = new Map<String, Bool>();
+		r58Immut.set("self", true);
+		RustPrinterExpr.borrowedImmutParams = r58Immut;
+		var r58W = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(r58W, [
+			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
+			SLocal("w", TTyScalar(TSString), TMLet, r56SubCall, null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("self"), TTyNamed("Planner", "Planner", []), null), "helper_cuts"), []), TTyScalar(TSVoid), null), null)
+		]);
+		RustPrinterExpr.borrowedImmutParams = r58PrevImmut;
+		var r58Out = r58W.finish();
+		assert(contains(r58Out, "let text: &str = self.text.as_str();"), "R58 immutable &self allows local &str alias across self method calls: " + r58Out);
 	}
 }

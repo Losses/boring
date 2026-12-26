@@ -822,6 +822,28 @@ class RustPrinterStmt {
 				}
 				if (def != null) for (s in def) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
 			case SBreak(_) | SContinue(_):
+			case SBlock(body, _):
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SExt(RSLetElse(pat, init, elseBody)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(init, name, rootBase, false))) return {safe: false, used: used};
+				for (s in elseBody) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SExt(RSMatchArmBlock(pat, guard, body)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
+				if (guard != null && !merge(checkExprForLocalStrAlias(guard, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SExt(RSMutAssign(target, value)):
+				if (fieldChainRootIdent(target) == rootBase || fieldChainRootIdent(target) == name) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(target, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(value, name, rootBase, false))) return {safe: false, used: used};
+			case SExt(RSLoop(body)):
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
 			case _:
 				return {safe: false, used: used};
 		}
@@ -844,7 +866,7 @@ class RustPrinterStmt {
 			case EField(recv, _):
 				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(RERef(isMut, inner)):
-				if (isMut && fieldChainRootIdent(inner) == rootBase) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(inner) == rootBase && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(inner) == name) return {safe: false, used: used};
 				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, !isMut))) return {safe: false, used: used};
 			case EExt(REClone(inner)):
@@ -873,7 +895,7 @@ class RustPrinterStmt {
 						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
 					case _: false;
 				};
-				if (fieldChainRootIdent(recv) == rootBase && !safeReadOnlyOnRoot) return {safe: false, used: used};
+				if (fieldChainRootIdent(recv) == rootBase && !safeReadOnlyOnRoot && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				var safeStrMethod = switch (m) {
 					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
 					case _: false;
@@ -914,7 +936,7 @@ class RustPrinterStmt {
 			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)):
 				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(REBorrowCall(recv, isMut)):
-				if (isMut && fieldChainRootIdent(recv) == rootBase) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(recv) == rootBase && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(recv) == name) return {safe: false, used: used};
 				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, !isMut))) return {safe: false, used: used};
 			case EExt(REIfExpr(c, t, e)):
