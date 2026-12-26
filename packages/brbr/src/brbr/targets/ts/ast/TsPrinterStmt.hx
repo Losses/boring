@@ -310,15 +310,16 @@ class TsPrinterStmt {
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
 		tail:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:SourceWriter,
-		seen:Map<String, Bool>
+		seen:Map<String, Bool>,
+		?priorStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Void {
 		var collides = false;
-		if (seen.keys().hasNext()) {
+		if (seen.keys().hasNext() || (priorStmts != null && priorStmts.length > 0)) {
 			var i = 0;
 			while (i < stmts.length) {
 				switch (stmts[i]) {
 					case SLocal(name, _, _, _, _):
-						if (seen.exists(name)) {
+						if (seen.exists(name) || (priorStmts != null && stmtsUseIdent(priorStmts, name))) {
 							collides = true;
 							break;
 						}
@@ -330,18 +331,7 @@ class TsPrinterStmt {
 		if (collides) {
 			writer.writeln("{");
 			writer.indent();
-			var innerSeen:Map<String, Bool> = new Map();
-			for (k in seen.keys()) innerSeen.set(k, true);
-			recordDirectLocals(stmts, innerSeen);
-			printStmts(stmts, writer);
-			if (tail != null) {
-				switch (tail.kind) {
-					case EBlockExpr(innerStmts, innerTail):
-						printReturnBlockBody(innerStmts, innerTail, writer, innerSeen);
-					case _:
-						writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
-				}
-			}
+			printReturnBlockBody(stmts, tail, writer, new Map());
 			writer.dedent();
 			writer.writeln("}");
 			return;
@@ -359,7 +349,7 @@ class TsPrinterStmt {
 			for (k in seen.keys()) innerSeen.set(k, true);
 			recordDirectLocals([tdzStmt], innerSeen);
 			printStmt(tdzStmt, writer);
-			printReturnBlockBody(rest, tail, writer, innerSeen);
+			printReturnBlockBody(rest, tail, writer, innerSeen, [tdzStmt]);
 			writer.dedent();
 			writer.writeln("}");
 			return;
@@ -369,7 +359,8 @@ class TsPrinterStmt {
 		if (tail != null) {
 			switch (tail.kind) {
 				case EBlockExpr(innerStmts, innerTail):
-					printReturnBlockBody(innerStmts, innerTail, writer, seen);
+					var nextPrior = priorStmts != null ? priorStmts.concat(stmts) : stmts.copy();
+					printReturnBlockBody(innerStmts, innerTail, writer, seen, nextPrior);
 				case _:
 					writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
 			}
