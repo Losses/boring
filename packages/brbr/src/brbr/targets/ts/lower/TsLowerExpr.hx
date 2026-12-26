@@ -1205,6 +1205,20 @@ class TsLowerExpr {
 						return CoreAst.mkExpr(EField(recvExpr, propName), outTy, span);
 					}
 				}
+				// Rewrite haxe.Exception / Error get_message() -> .message
+				if (args.length == 0 && fieldName == "get_message") {
+					var isErr = switch (lowerType(target.ty)) {
+						case TTyNamed(_, "Error", _): true;
+						case _: switch (target.ty) {
+							case TClass(fullName, _):
+								fullName == "haxe.Exception" || fullName == "Exception" || StringTools.endsWith(fullName, "Exception");
+							case _: false;
+						};
+					};
+					if (isErr) {
+						return CoreAst.mkExpr(EField(recvExpr, "message"), outTy, span);
+					}
+				}
 				var stdInst = lowerInstanceStdCall(target.ty, recvExpr, fieldName, loweredArgs, outTy, span);
 				if (stdInst != null) {
 					return stdInst;

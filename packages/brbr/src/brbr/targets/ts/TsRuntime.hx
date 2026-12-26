@@ -99,17 +99,21 @@ export const FPHelper = {
 };
 
 export const Int64 = {
-  get_low(x: bigint): number {
-    return Number(x & BigInt(0xffffffff)) | 0;
+  get_low(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
   },
-  get_high(x: bigint): number {
-    return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  get_high(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
-  getLow(x: bigint): number {
-    return Number(x & BigInt(0xffffffff)) | 0;
+  getLow(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
   },
-  getHigh(x: bigint): number {
-    return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  getHigh(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
   make(high: number, low: number): bigint {
     return (BigInt(high | 0) << BigInt(32)) | BigInt(low >>> 0);
@@ -117,35 +121,99 @@ export const Int64 = {
   ofInt(x: number): bigint {
     return BigInt(x | 0);
   },
-  toInt(x: bigint): number {
-    return Number(x & BigInt(0xffffffff)) | 0;
+  toInt(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
   },
-  add(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a + b);
+  add(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba + bb);
   },
-  sub(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a - b);
+  sub(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba - bb);
   },
-  mul(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a * b);
+  mul(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba * bb);
   },
-  and(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a & b);
+  neg(a: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, -ba);
   },
-  or(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a | b);
+  complement(a: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ~ba);
   },
-  xor(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a ^ b);
+  and(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba & bb);
   },
-  shl(a: bigint, b: number): bigint {
-    return BigInt.asIntN(64, a << BigInt(b & 63));
+  or(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba | bb);
   },
-  ushr(a: bigint, b: number): bigint {
-    return BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(b & 63));
+  xor(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba ^ bb);
   },
-  gte(a: bigint, b: bigint): boolean {
-    return a >= b;
+  shl(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ba << BigInt(b & 63));
+  },
+  shr(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ba >> BigInt(b & 63));
+  },
+  ushr(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, BigInt.asUintN(64, ba) >> BigInt(b & 63));
+  },
+  eq(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba === bb;
+  },
+  neq(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba !== bb;
+  },
+  lt(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba < bb;
+  },
+  lte(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba <= bb;
+  },
+  gt(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba > bb;
+  },
+  gte(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba >= bb;
+  },
+  compare(a: bigint | number, b: bigint | number): number {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba < bb ? -1 : ba > bb ? 1 : 0;
+  },
+  ucompare(a: bigint | number, b: bigint | number): number {
+    const ua = BigInt.asUintN(64, typeof a === "bigint" ? a : BigInt(a | 0));
+    const ub = BigInt.asUintN(64, typeof b === "bigint" ? b : BigInt(b | 0));
+    return ua < ub ? -1 : ua > ub ? 1 : 0;
   }
 };
 
