@@ -9,6 +9,174 @@ import brbr.targets.rust.ast.RustExt;
  * SLocal inits, SAssign rhs, SReturn values) while still live afterward.
  */
 class RustAutoClonePass {
+	static var curLoopLocal:Map<String, Bool> = new Map();
+	static var fnDeclCounts:Map<String, Int> = new Map();
+	static var fnParamNames:Map<String, Bool> = new Map();
+
+	static function incDeclCount(name:String, counts:Map<String, Int>):Void {
+		if (name == "_") return;
+		var prev = counts.get(name);
+		counts.set(name, prev == null ? 1 : prev + 1);
+	}
+
+	static function collectDeclCountsInExpr(
+		e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		counts:Map<String, Int>
+	):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(t, args):
+				switch (t) {
+					case TCTMethod(r, _): collectDeclCountsInExpr(r, counts);
+					case TCTClosure(c): collectDeclCountsInExpr(c, counts);
+					case _:
+				}
+				for (a in args) collectDeclCountsInExpr(a, counts);
+			case EBinary(_, l, r):
+				collectDeclCountsInExpr(l, counts);
+				collectDeclCountsInExpr(r, counts);
+			case EUnary(_, x) | ECast(x, _, _):
+				collectDeclCountsInExpr(x, counts);
+			case ECond(c, t, f):
+				collectDeclCountsInExpr(c, counts);
+				collectDeclCountsInExpr(t, counts);
+				collectDeclCountsInExpr(f, counts);
+			case EField(r, _):
+				collectDeclCountsInExpr(r, counts);
+			case EIndex(r, i):
+				collectDeclCountsInExpr(r, counts);
+				collectDeclCountsInExpr(i, counts);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) collectDeclCountsInExpr(el, counts);
+			case EBlockExpr(stmts, tail):
+				collectDeclCounts(stmts, counts);
+				collectDeclCountsInExpr(tail, counts);
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, inner) | REDeref(inner) | REClone(inner) | REBorrowCall(inner, _)
+						| RERcRefCellNew(inner) | REBoxNew(inner) | RETryOp(inner) | REStaticMutexSet(_, inner):
+						collectDeclCountsInExpr(inner, counts);
+					case REPathCall(_, args) | REVecMacro(args) | REFormatMacro(_, args) | RESliceLit(args):
+						for (a in args) collectDeclCountsInExpr(a, counts);
+					case REStructLit(_, fields, spread):
+						for (f in fields) collectDeclCountsInExpr(f.value, counts);
+						collectDeclCountsInExpr(spread, counts);
+					case REIfExpr(c, t, f):
+						collectDeclCountsInExpr(c, counts);
+						collectDeclCountsInExpr(t, counts);
+						collectDeclCountsInExpr(f, counts);
+					case REStructEnumMatch(subj, arms):
+						collectDeclCountsInExpr(subj, counts);
+						for (a in arms) collectDeclCountsInExpr(a.value, counts);
+					case REMatchArm(subj, arms):
+						collectDeclCountsInExpr(subj, counts);
+						for (a in arms) {
+							collectDeclCountsInExpr(a.guard, counts);
+							collectDeclCountsInExpr(a.value, counts);
+						}
+					case REBlockUnit(stmts) | REUnsafe(stmts) | REMoveClosure(_, _, stmts) | REBorrowClosure(_, _, stmts):
+						collectDeclCounts(stmts, counts);
+					case _:
+				}
+			case _:
+		}
+	}
+
+	static function collectDeclCounts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		counts:Map<String, Int>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, init, _):
+					incDeclCount(n, counts);
+					collectDeclCountsInExpr(init, counts);
+				case SAssign(t, _, v, _):
+					collectDeclCountsInExpr(t, counts);
+					collectDeclCountsInExpr(v, counts);
+				case SExpr(e, _) | SThrow(e, _):
+					collectDeclCountsInExpr(e, counts);
+				case SReturn(e, _):
+					collectDeclCountsInExpr(e, counts);
+				case SIf(c, tb, eb, _):
+					collectDeclCountsInExpr(c, counts);
+					collectDeclCounts(tb, counts);
+					if (eb != null) collectDeclCounts(eb, counts);
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					collectDeclCountsInExpr(c, counts);
+					collectDeclCounts(b, counts);
+				case SBlock(b, _):
+					collectDeclCounts(b, counts);
+				case SForIter(it, iter, b, _):
+					incDeclCount(it, counts);
+					collectDeclCountsInExpr(iter, counts);
+					collectDeclCounts(b, counts);
+				case SForRange(it, st, en, _, b, _):
+					incDeclCount(it, counts);
+					collectDeclCountsInExpr(st, counts);
+					collectDeclCountsInExpr(en, counts);
+					collectDeclCounts(b, counts);
+				case SSwitch(subj, cases, def, _):
+					collectDeclCountsInExpr(subj, counts);
+					for (cs in cases) {
+						collectDeclCountsInExpr(cs.guard, counts);
+						collectDeclCounts(cs.body, counts);
+					}
+					if (def != null) collectDeclCounts(def, counts);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectDeclCounts(tb, counts);
+					collectDeclCounts(cb, counts);
+					if (fb != null) collectDeclCounts(fb, counts);
+				case SExt(RSLetElse(_, init, eb)):
+					collectDeclCountsInExpr(init, counts);
+					collectDeclCounts(eb, counts);
+				case SExt(RSMatchArmBlock(_, g, b)):
+					collectDeclCountsInExpr(g, counts);
+					collectDeclCounts(b, counts);
+				case SExt(RSLoop(b)):
+					collectDeclCounts(b, counts);
+				case SExt(RSMutAssign(t, v)):
+					collectDeclCountsInExpr(t, counts);
+					collectDeclCountsInExpr(v, counts);
+				case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+					collectDeclCountsInExpr(e, counts);
+				case SExt(RSTryCatchPanic(tb, _, _, cb)):
+					collectDeclCounts(tb, counts);
+					collectDeclCounts(cb, counts);
+				case SExt(RSTryCatchMultiPanic(tb, catches)):
+					collectDeclCounts(tb, counts);
+					for (c in catches) collectDeclCounts(c.body, counts);
+				case _:
+			}
+		}
+	}
+
+	static function isUniqueFnLocal(name:String):Bool {
+		if (name == "_" || fnParamNames.exists(name)) return false;
+		var c = fnDeclCounts.get(name);
+		return c != null && c == 1;
+	}
+
+	static function enterLoopScope(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		extraName:Null<String>
+	):Map<String, Bool> {
+		var prev = curLoopLocal;
+		var next = new Map<String, Bool>();
+		var declared = new Map<String, Bool>();
+		collectDeclaredLocals(body, declared);
+		if (extraName != null && isUniqueFnLocal(extraName)) {
+			next.set(extraName, true);
+		}
+		for (dn in declared.keys()) {
+			if (isUniqueFnLocal(dn)) {
+				next.set(dn, true);
+			}
+		}
+		curLoopLocal = next;
+		return prev;
+	}
+
 	public static function run(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -225,6 +393,10 @@ class RustAutoClonePass {
 				for (tc in cases) {
 					var nonCopy = new Map<String, Bool>();
 					collectNonCopyLocals(tc.body, nonCopy);
+					fnParamNames = new Map<String, Bool>();
+					fnDeclCounts = new Map<String, Int>();
+					collectDeclCounts(tc.body, fnDeclCounts);
+					curLoopLocal = new Map<String, Bool>();
 					var live = new Map<String, Bool>();
 					rc.push({
 						suiteName: tc.suiteName,
@@ -257,12 +429,17 @@ class RustAutoClonePass {
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) return fn;
 		var nonCopy = new Map<String, Bool>();
+		fnParamNames = new Map<String, Bool>();
 		for (p in fn.params) {
+			fnParamNames.set(p.name, true);
 			if (p.name != "self" && !isCopyOrRefType(p.ty)) {
 				nonCopy.set(p.name, true);
 			}
 		}
 		collectNonCopyLocals(fn.body, nonCopy);
+		fnDeclCounts = new Map<String, Int>();
+		collectDeclCounts(fn.body, fnDeclCounts);
+		curLoopLocal = new Map<String, Bool>();
 		var live = new Map<String, Bool>();
 		var newBody = rewriteStmts(fn.body, nonCopy, live, false);
 		return {
@@ -510,14 +687,24 @@ class RustAutoClonePass {
 				var lLoop = cloneMap(live);
 				markReads(c, lLoop);
 				for (st in b) markStmtReads(st, lLoop);
-				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
-				var rC = rewriteExpr(c, nonCopy, cloneMap(lLoop), false, true);
+				var prevLoop = enterLoopScope(b, null);
+				var bodyLive = cloneMap(lLoop);
+				for (ln in curLoopLocal.keys()) bodyLive.remove(ln);
+				var rB = rewriteStmts(b, nonCopy, bodyLive, true);
+				var condLive = cloneMap(lLoop);
+				for (ln in curLoopLocal.keys()) condLive.remove(ln);
+				var rC = rewriteExpr(c, nonCopy, condLive, false, true);
+				curLoopLocal = prevLoop;
 				unionInto(live, lLoop);
 				SWhile(rC, rB, sp);
 			case SForIter(itN, it, b, sp):
 				var lLoop = cloneMap(live);
 				for (st in b) markStmtReads(st, lLoop);
-				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				var prevLoop = enterLoopScope(b, itN);
+				var bodyLive = cloneMap(lLoop);
+				for (ln in curLoopLocal.keys()) bodyLive.remove(ln);
+				var rB = rewriteStmts(b, nonCopy, bodyLive, true);
+				curLoopLocal = prevLoop;
 				unionInto(live, lLoop);
 				live.remove(itN);
 				var rIt = rewriteExpr(it, nonCopy, live, true, inLoop);
@@ -525,7 +712,11 @@ class RustAutoClonePass {
 			case SForRange(itN, st, en, inc, b, sp):
 				var lLoop = cloneMap(live);
 				for (sx in b) markStmtReads(sx, lLoop);
-				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				var prevLoop = enterLoopScope(b, itN);
+				var bodyLive = cloneMap(lLoop);
+				for (ln in curLoopLocal.keys()) bodyLive.remove(ln);
+				var rB = rewriteStmts(b, nonCopy, bodyLive, true);
+				curLoopLocal = prevLoop;
 				unionInto(live, lLoop);
 				live.remove(itN);
 				var rEn = rewriteExpr(en, nonCopy, live, false, inLoop);
@@ -571,7 +762,11 @@ class RustAutoClonePass {
 			case SExt(RSLoop(b)):
 				var lLoop = cloneMap(live);
 				for (st in b) markStmtReads(st, lLoop);
-				var rB = rewriteStmts(b, nonCopy, cloneMap(lLoop), true);
+				var prevLoop = enterLoopScope(b, null);
+				var bodyLive = cloneMap(lLoop);
+				for (ln in curLoopLocal.keys()) bodyLive.remove(ln);
+				var rB = rewriteStmts(b, nonCopy, bodyLive, true);
+				curLoopLocal = prevLoop;
 				unionInto(live, lLoop);
 				SExt(RSLoop(rB));
 			case SExt(RSMutAssign(t, v)):
@@ -625,7 +820,7 @@ class RustAutoClonePass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
 			case EIdent(n):
-				var shouldClone = inMovePos && nonCopy.exists(n) && (inLoop || live.exists(n));
+				var shouldClone = inMovePos && nonCopy.exists(n) && ((inLoop && !curLoopLocal.exists(n)) || live.exists(n));
 				live.set(n, true);
 				if (shouldClone) {
 					CoreAst.mkExpr(EExt(REClone(e)), e.ty, e.span);
@@ -758,7 +953,10 @@ class RustAutoClonePass {
 							}
 							var la = cloneMap(live);
 							for (b in binds) la.remove(b);
+							var prevArmLoop = cloneMap(curLoopLocal);
+							for (b in binds) curLoopLocal.set(b, true);
 							var rv = rewriteExpr(a.value, armNonCopy, la, inMovePos, inLoop);
+							curLoopLocal = prevArmLoop;
 							for (b in binds) la.remove(b);
 							unionInto(merged, la);
 							ra.push({enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rv});
@@ -773,8 +971,11 @@ class RustAutoClonePass {
 							var binds:Array<String> = [];
 							brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
 							for (b in binds) la.remove(b);
+							var prevArmLoop = cloneMap(curLoopLocal);
+							for (b in binds) curLoopLocal.set(b, true);
 							var rv = rewriteExpr(a.value, nonCopy, la, inMovePos, inLoop);
 							var rg = a.guard == null ? null : rewriteExpr(a.guard, nonCopy, la, false, inLoop);
+							curLoopLocal = prevArmLoop;
 							for (b in binds) la.remove(b);
 							unionInto(merged, la);
 							ra.push({pat: a.pat, guard: rg, value: rv});
@@ -802,7 +1003,10 @@ class RustAutoClonePass {
 						}
 						collectNonCopyLocals(body, innerNonCopy);
 						var innerLive = new Map<String, Bool>();
+						var prevClLoop = curLoopLocal;
+						curLoopLocal = new Map<String, Bool>();
 						var rBody = rewriteStmts(body, innerNonCopy, innerLive, true);
+						curLoopLocal = prevClLoop;
 						var captured = new Map<String, Bool>();
 						for (st in rBody) markStmtReads(st, captured);
 						for (p in params) captured.remove(p.name);
@@ -836,7 +1040,10 @@ class RustAutoClonePass {
 						}
 						collectNonCopyLocals(body, innerNonCopy);
 						var innerLive = new Map<String, Bool>();
+						var prevClLoop = curLoopLocal;
+						curLoopLocal = new Map<String, Bool>();
 						var rBody = rewriteStmts(body, innerNonCopy, innerLive, true);
+						curLoopLocal = prevClLoop;
 						var captured = new Map<String, Bool>();
 						for (st in rBody) markStmtReads(st, captured);
 						for (p in params) captured.remove(p.name);

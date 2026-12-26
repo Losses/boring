@@ -1111,6 +1111,31 @@ class RustMutInferPass {
 				}
 				popFrame(scope);
 				REMoveClosure(rParams, retType, rBody);
+			case REBorrowClosure(params, retType, body):
+				var frame = pushFrame(scope);
+				var pCells:Array<BindingCell> = [];
+				for (p in params) {
+					pCells.push(bind(frame, p.name));
+				}
+				var rBody = rewriteStmtList(body, scope);
+				var rParams:Array<TParam<RustTyExt>> = [];
+				var i = 0;
+				while (i < params.length) {
+					var p = params[i];
+					rParams.push({
+						name: p.name,
+						label: p.label,
+						ty: p.ty,
+						isMutable: pCells[i].mutated,
+						isOptional: p.isOptional,
+						isInout: p.isInout,
+						defaultExpr: p.defaultExpr,
+						span: p.span
+					});
+					i++;
+				}
+				popFrame(scope);
+				REBorrowClosure(rParams, retType, rBody);
 			case RETryOp(inner):
 				RETryOp(rewriteExpr(inner, scope));
 			case RERcRefCellNew(inner):

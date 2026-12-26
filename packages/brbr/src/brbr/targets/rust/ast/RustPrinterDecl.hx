@@ -378,20 +378,29 @@ class RustPrinterDecl {
 			w.writeln(sig + ";");
 		} else {
 			var prevBorrowed = RustPrinterExpr.borrowedImmutParams;
+			var prevBorrowedMut = RustPrinterExpr.borrowedMutParams;
+			var prevRefLocals = RustPrinterExpr.refLocals;
 			var prevCharCodes = RustPrinterExpr.i32CharCodeLocals;
 			var nextBorrowed = new Map<String, Bool>();
+			var nextBorrowedMut = new Map<String, Bool>();
 			for (p in fn.params) {
 				switch (p.ty) {
 					case TTyExt(RTRef(false, _, _)) if (!p.isMutable):
 						nextBorrowed.set(p.name, true);
+					case TTyExt(RTRef(true, _, _)):
+						nextBorrowedMut.set(p.name, true);
 					case _:
 				}
 			}
 			RustPrinterExpr.borrowedImmutParams = nextBorrowed;
+			RustPrinterExpr.borrowedMutParams = nextBorrowedMut;
+			RustPrinterExpr.refLocals = new Map<String, Bool>();
 			RustPrinterExpr.i32CharCodeLocals = new Map<String, Bool>();
 			w.write(sig + " ");
 			RustPrinterStmt.printBlock(w, body);
 			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
+			RustPrinterExpr.borrowedMutParams = prevBorrowedMut;
+			RustPrinterExpr.refLocals = prevRefLocals;
 			RustPrinterExpr.i32CharCodeLocals = prevCharCodes;
 			w.newline();
 		}

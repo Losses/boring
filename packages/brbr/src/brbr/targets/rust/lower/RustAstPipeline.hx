@@ -19,6 +19,7 @@ import brbr.targets.rust.lower.RustLowerDecl.RustLowerDeclCtx;
 import brbr.targets.rust.passes.RustAutoClonePass;
 import brbr.targets.rust.passes.RustBorrowRewritePass;
 import brbr.targets.rust.passes.RustCallNormalizePass;
+import brbr.targets.rust.passes.RustClosureBorrowPass;
 import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustMutInferPass;
@@ -79,6 +80,7 @@ class RustAstPipeline {
 		}
 		p = RustNullableParamPass.run(p);
 		p = RustCallNormalizePass.run(p);
+		p = RustClosureBorrowPass.run(p);
 		var postNormIter = 0;
 		while (postNormIter < 4) {
 			p = RustBorrowRewritePass.run(p);

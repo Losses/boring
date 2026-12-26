@@ -10,6 +10,37 @@ class RustPrinterExpr {
 	public static var boxedSelfFields:Array<String> = [];
 	public static var currentStructName:String = "";
 	public static var borrowedImmutParams:Map<String, Bool> = new Map();
+	public static var borrowedMutParams:Map<String, Bool> = new Map();
+	public static var refLocals:Map<String, Bool> = new Map();
+
+	static function isOwnedLocalStructField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EField(recv, name):
+				switch (recv.kind) {
+					case EIdent(id) if (id != "self" && name != "length" && !borrowedImmutParams.exists(id) && !borrowedMutParams.exists(id) && !refLocals.exists(id)):
+						var isOwnedNamed = recv.ty != null && switch (recv.ty) {
+							case TTyNamed(_, _, _): true;
+							case _: false;
+						};
+						if (!isOwnedNamed) return false;
+						!isBoxedSelfField(structNameOfType(recv.ty), name);
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	public static function printReturnExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+		if (isOwnedLocalStructField(expr)) {
+			return printLValueExpr(expr);
+		}
+		switch (expr.kind) {
+			case ECall(TCTFreeFunc(fnName, _), args) if (args.length == 1 && (fnName == "Some" || fnName == "Ok" || fnName == "Err") && isOwnedLocalStructField(args[0])):
+				return fnName + "(" + printLValueExpr(args[0]) + ")";
+			case _:
+		}
+		return printRootExpr(expr);
+	}
 	public static var narrowedOptionNames:Map<String, Bool> = new Map();
 
 	public static function collectNarrowedOptionBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {

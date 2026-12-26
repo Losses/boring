@@ -3530,6 +3530,12 @@ class RustCallNormalizePass {
 						var rBody = rewriteStmts(body, staticSigs, methodSigs);
 						currentRetTy = prevRet;
 						REMoveClosure(ps, rt, rBody);
+					case REBorrowClosure(ps, rt, body):
+						var prevRet = currentRetTy;
+						if (rt != null) currentRetTy = rt;
+						var rBody = rewriteStmts(body, staticSigs, methodSigs);
+						currentRetTy = prevRet;
+						REBorrowClosure(ps, rt, rBody);
 					case other: other;
 				});
 			case other: other;
@@ -3722,6 +3728,7 @@ class RustCallNormalizePass {
 					case REBlockUnit(stmts): REBlockUnit(substReadIdentInStmts(stmts, fromName, toName));
 					case REUnsafe(stmts): REUnsafe(substReadIdentInStmts(stmts, fromName, toName));
 					case REMoveClosure(ps, rt, body): REMoveClosure(ps, rt, substReadIdentInStmts(body, fromName, toName));
+					case REBorrowClosure(ps, rt, body): REBorrowClosure(ps, rt, substReadIdentInStmts(body, fromName, toName));
 					case other: other;
 				});
 			case other: other;

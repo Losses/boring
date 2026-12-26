@@ -468,7 +468,7 @@ class RustPrinterStmt {
 				if (value == null) {
 					w.writeln("return;");
 				} else {
-					w.writeln("return " + RustPrinterExpr.printRootExpr(value) + ";");
+					w.writeln("return " + RustPrinterExpr.printReturnExpr(value) + ";");
 				}
 
 			case SThrow(value, _span):

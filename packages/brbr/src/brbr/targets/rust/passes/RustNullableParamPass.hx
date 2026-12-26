@@ -263,7 +263,7 @@ class RustNullableParamPass {
 			case EBlockExpr(stmts, tail):
 				scanStmts(stmts, staticNullArgs, methodNullArgs);
 				if (tail != null) scanExpr(tail, staticNullArgs, methodNullArgs);
-			case EExt(REMoveClosure(_, _, body)):
+			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
 				scanStmts(body, staticNullArgs, methodNullArgs);
 			case EExt(REBlockUnit(stmts)):
 				scanStmts(stmts, staticNullArgs, methodNullArgs);

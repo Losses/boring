@@ -421,6 +421,8 @@ class RustVecOptPass {
 				REClone(rewriteExpr(inner, minLen));
 			case REMoveClosure(params, retType, body):
 				REMoveClosure(params, retType, runStmtsWithState(body, cloneMap(minLen)));
+			case REBorrowClosure(params, retType, body):
+				REBorrowClosure(params, retType, runStmtsWithState(body, cloneMap(minLen)));
 			case RETryOp(inner):
 				RETryOp(rewriteExpr(inner, minLen));
 			case RERcRefCellNew(inner):
@@ -910,7 +912,7 @@ class RustVecOptPass {
 							}
 						}
 						found;
-					case REMoveClosure(_, _, _) | REUnsafe(_) | REBlockUnit(_):
+					case REMoveClosure(_, _, _) | REBorrowClosure(_, _, _) | REUnsafe(_) | REBlockUnit(_):
 						true;
 					case REBoxNew(inner) | REStaticMutexSet(_, inner):
 						exprMentionsIdent(inner, name);

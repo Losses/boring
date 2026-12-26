@@ -84,6 +84,7 @@ class RustBackendTests {
 		testArrayIndexAssignAutoGrows();
 		testStaticArrayBorrowNoClone();
 		testPerfCloneElision();
+		testClosureBorrowPass();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -972,6 +973,118 @@ class RustBackendTests {
 		assert(!contains(src, ".clone()["), "static Array index read emits no .clone()[: " + src);
 		assert(contains(src, "STATICARRDEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
 		assert(contains(src, "STATICARRDEMO_UNITS[idx as usize]"), "static Array index read borrows static directly: " + src);
+	}
+
+	static function testClosureBorrowPass():Void {
+		// 1. REBorrowClosure prints without `move ` prefix
+		var i32Ty = TTyScalar(TSInt32);
+		var boolTy = TTyScalar(TSBool);
+		var vecTy = TTyArray(i32Ty, false);
+		var borrowClosure = CoreAst.mkExpr(
+			EExt(REBorrowClosure(
+				[{name: "x", label: null, ty: i32Ty, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+				boolTy,
+				[SReturn(CoreAst.mkExpr(EBinary(TBEq, CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("xs"), vecTy, null), CoreAst.mkExpr(EIdent("x"), i32Ty, null)), i32Ty, null), CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32Ty, null)), boolTy, null), null)]
+			)),
+			TTyNamed("", "dyn FnMut(i32) -> bool", []),
+			null
+		);
+		var bcOut = RustPrinterExpr.printRootExpr(borrowClosure);
+		assert(!contains(bcOut, "move |") && contains(bcOut, "|x: i32| -> bool"), "REBorrowClosure omits move keyword: " + bcOut);
+
+		// 2. Non-escaping local closure + &mut dyn FnMut param + inline predicate rewritten without Rc<RefCell>
+		var fnTy = TTyNamed("", "dyn FnMut(i32) -> bool", []);
+		var rcFnTy = TTyExt(RTRcRefCell(fnTy));
+		var predInit = CoreAst.mkExpr(
+			EExt(RERcRefCellNew(CoreAst.mkExpr(
+				EExt(REMoveClosure(
+					[{name: "i", label: null, ty: i32Ty, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+					boolTy,
+					[SReturn(CoreAst.mkExpr(EBinary(TBGt, CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("xs"), vecTy, null), CoreAst.mkExpr(EIdent("i"), i32Ty, null)), i32Ty, null), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, null)), boolTy, null), null)]
+				)),
+				fnTy,
+				null
+			))),
+			rcFnTy,
+			null
+		);
+		var helperInit = CoreAst.mkExpr(
+			EExt(RERcRefCellNew(CoreAst.mkExpr(
+				EExt(REMoveClosure(
+					[{name: "p", label: null, ty: rcFnTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+					boolTy,
+					[SReturn(CoreAst.mkExpr(ECall(TCTClosure(CoreAst.mkExpr(EIdent("p"), rcFnTy, null)), [CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, null)]), boolTy, null), null)]
+				)),
+				TTyNamed("", "dyn FnMut(i32) -> bool", []),
+				null
+			))),
+			TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut(i32) -> bool", []))),
+			null
+		);
+		var callHelper = CoreAst.mkExpr(
+			ECall(TCTClosure(CoreAst.mkExpr(EIdent("helper"), rcFnTy, null)), [
+				CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(
+					EExt(REMoveClosure(
+						[{name: "j", label: null, ty: i32Ty, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+						boolTy,
+						[SReturn(CoreAst.mkExpr(ECall(TCTClosure(CoreAst.mkExpr(EIdent("pred"), rcFnTy, null)), [CoreAst.mkExpr(EIdent("j"), i32Ty, null)]), boolTy, null), null)]
+					)),
+					fnTy,
+					null
+				))), rcFnTy, null)
+			]),
+			boolTy,
+			null
+		);
+		var prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "cb_demo",
+				outputPath: "cb_demo.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc({
+					name: "check",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "xs", label: null, ty: vecTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+					retType: boolTy,
+					body: [
+						SLocal("pred", rcFnTy, TMLet, predInit, null),
+						SLocal("helper", rcFnTy, TMLet, helperInit, null),
+						SReturn(callHelper, null)
+					],
+					isStatic: true,
+					isAsync: false,
+					isOverride: false,
+					span: null
+				})]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var afterClosures = brbr.targets.rust.passes.RustClosureBorrowPass.run(prog);
+		assert(brbr.targets.rust.passes.RustClosureBorrowPass.lastRewrittenCount >= 2, "RustClosureBorrowPass rewrites pred and helper (including nested call to pred): " + brbr.targets.rust.passes.RustClosureBorrowPass.lastRewrittenCount);
+		var afterBorrow = brbr.targets.rust.passes.RustBorrowRewritePass.run(afterClosures);
+		var fnBody = "";
+		var paramIsRef = false;
+		switch (afterBorrow.files[0].decls[0]) {
+			case DFunc(fd):
+				paramIsRef = switch (fd.params[0].ty) {
+					case TTyExt(RTRef(false, _, _)): true;
+					case _: false;
+				};
+				fnBody = RustPrinterStmt.printBlockToString(fd.body);
+			case _:
+		}
+		assert(paramIsRef, "Read-only Vec param borrowed across REBorrowClosure");
+		assert(!contains(fnBody, "Rc::new(RefCell::new("), "No Rc::new(RefCell::new( left in rewritten closures: " + fnBody);
+		assert(contains(fnBody, "p: &mut dyn FnMut(i32) -> bool"), "Closure fn param rewritten to &mut dyn FnMut: " + fnBody);
 	}
 
 	static function testPerfCloneElision():Void {
@@ -2119,5 +2232,207 @@ class RustBackendTests {
 		assert(contains(r13Printed, "let __cached_is_none: bool = cached.is_none();"), "hoists is_none() check before match: " + r13Printed);
 		assert(contains(r13Printed, "match cached {"), "moves cached in match after hoisting is_none(): " + r13Printed);
 		assert(!contains(r13Printed, "match cached.clone()"), "must not clone cached in match after hoisting is_none(): " + r13Printed);
+
+		// Round 15: crate-internal static helper taking Rc<RefCell<dyn FnMut(i32) -> i32>>
+		// rewrites to &mut dyn FnMut(i32) -> i32 and unwraps inline read-only closures.
+		var r15DynFnTy = TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut(i32) -> i32", [])));
+		var r15I32Ty = CoreAst.int32Type();
+		var r15HelperFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "apply_at",
+			visibility: TVPrivate,
+			typeParams: [],
+			params: [
+				{ name: "f", label: null, ty: r15DynFnTy, isMutable: true, isOptional: false, isInout: false, defaultExpr: null, span: null }
+			],
+			retType: r15I32Ty,
+			body: [
+				SReturn(CoreAst.mkExpr(EBlockExpr([
+					SLocal("__fn_guard", null, TMVar, CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EIdent("f"), r15DynFnTy, null), true)), null, null), null)
+				], CoreAst.mkExpr(ECall(TCTClosure(CoreAst.mkExpr(EIdent("__fn_guard"), null, null)), [CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r15I32Ty, null)]), r15I32Ty, null)), r15I32Ty, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r15CallerFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "caller",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r15I32Ty,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(TCTStaticMethod("Helper", "apply_at"), [
+					CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(EExt(REMoveClosure(
+						[{ name: "i", label: null, ty: r15I32Ty, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null }],
+						r15I32Ty,
+						[SReturn(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), null, null), "val"), r15I32Ty, null), null)]
+					)), null, null))), r15DynFnTy, null)
+				]), r15I32Ty, null), null)
+			],
+			isStatic: false, isAsync: false, isOverride: false, span: null
+		};
+		var r15Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.Helper", outputPath: "demo/helper.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DClass({
+					fullName: "demo.Helper", name: "Helper", visibility: TVPublic,
+					isValueType: false, isDataClass: false, isFinal: false,
+					typeParams: [], superType: null, interfaces: [], ctor: null,
+					fields: [], methods: [r15CallerFn], statics: [], staticMethods: [r15HelperFn], span: null
+				})]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r15After = brbr.targets.rust.passes.RustAutoClonePass.run(
+			brbr.targets.rust.passes.RustClosureBorrowPass.run(r15Prog)
+		);
+		var r15Printed = RustPrinterDecl.printFile(r15After.files[0]);
+		assert(contains(r15Printed, "&mut dyn FnMut(i32) -> i32"), "static helper rewrites Rc<RefCell<dyn FnMut>> to &mut dyn FnMut: " + r15Printed);
+		assert(contains(r15Printed, "&mut (|i: i32| -> i32"), "call site rewrites move closure to &mut borrow closure: " + r15Printed);
+		assert(!contains(r15Printed, "__self_cap"), "borrow closure must not clone self: " + r15Printed);
+		assert(!contains(r15Printed, "borrow_mut"), "rewritten helper calls closure directly without borrow_mut: " + r15Printed);
+
+		// Round 16a: RustAutoClonePass moves unique loop-local non-Copy locals at their
+		// last use inside a loop iteration while still cloning outer locals.
+		var r16VecTy = TTyArray(r15I32Ty, false);
+		var r16LoopFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "loop_move",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{ name: "outer", label: null, ty: r16VecTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null }
+			],
+			retType: TTyScalar(TSVoid),
+			body: [
+				SLocal("dst", TTyArray(r16VecTy, false), TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), TTyArray(r16VecTy, false), null), null),
+				SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r15I32Ty, null), CoreAst.mkExpr(ELit(TLInt("2", 32, true)), r15I32Ty, null), false, [
+					SLocal("item", r16VecTy, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), r16VecTy, null), null),
+					SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("dst"), TTyArray(r16VecTy, false), null), "push"), [
+						CoreAst.mkExpr(EIdent("item"), r16VecTy, null)
+					]), TTyScalar(TSVoid), null), null),
+					SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("dst"), TTyArray(r16VecTy, false), null), "push"), [
+						CoreAst.mkExpr(EIdent("outer"), r16VecTy, null)
+					]), TTyScalar(TSVoid), null), null)
+				], null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r16LoopProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.LoopMove", outputPath: "demo/loop_move.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r16LoopFn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r16LoopAfter = brbr.targets.rust.passes.RustAutoClonePass.run(r16LoopProg);
+		var r16LoopPrinted = RustPrinterDecl.printFile(r16LoopAfter.files[0]);
+		assert(contains(r16LoopPrinted, "dst.push(item);"), "loop-local item moves on last use: " + r16LoopPrinted);
+		assert(!contains(r16LoopPrinted, "dst.push(item.clone());"), "loop-local item must not clone on last use: " + r16LoopPrinted);
+		assert(contains(r16LoopPrinted, "dst.push(outer.clone());"), "outer local must still clone inside loop: " + r16LoopPrinted);
+
+		// Round 16b: SReturn moves owned local struct field out of Some(entry.data) without clone,
+		// while preserving .clone() when entry is a borrowed &Entry parameter.
+		var r16EntryTy = TTyNamed("demo.Entry", "Entry", []);
+		var r16RefEntryTy = TTyExt(RTRef(false, null, r16EntryTy));
+		var r16OptVecTy = TTyNullable(r16VecTy);
+		var r16RetOwnedFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "ret_owned_field",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r16OptVecTy,
+			body: [
+				SLocal("entry", r16EntryTy, TMLet, CoreAst.mkExpr(ECall(TCTStaticMethod("Entry", "new"), []), r16EntryTy, null), null),
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("entry"), r16EntryTy, null), "data"), r16VecTy, null)
+				]), r16OptVecTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r16RetRefFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "ret_ref_field",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{ name: "entry", label: null, ty: r16RefEntryTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null }
+			],
+			retType: r16OptVecTy,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("entry"), r16RefEntryTy, null), "data"), r16VecTy, null)
+				]), r16OptVecTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r16RetFile:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			moduleName: "demo.RetField", outputPath: "demo/ret_field.rs", isTest: false,
+			headerComments: [], imports: [], requiredHelpers: [],
+			decls: [DFunc(r16RetOwnedFn), DFunc(r16RetRefFn)]
+		};
+		var r16RetPrinted = RustPrinterDecl.printFile(r16RetFile);
+		assert(contains(r16RetPrinted, "return Some(entry.data);"), "SReturn moves owned local struct field without clone: " + r16RetPrinted);
+		assert(contains(r16RetPrinted, "return Some(entry.data.clone());"), "SReturn clones field on borrowed &Entry param: " + r16RetPrinted);
+
+		// Round 17: RustSharedCellPass rewrites read-only 4-statement memo-slot
+		// cache hits to borrow through RefCell guard without deep-cloning.
+		var r17ItemTy = TTyNamed("demo.Item", "Item", []);
+		var r17OptItemTy = TTyNullable(r17ItemTy);
+		var r17CellExpr = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("slot"), null, null), "value"), null, null);
+		var r17Fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "read_memo",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: r15I32Ty,
+			body: [
+				SLocal("cached", r17OptItemTy, TMLet, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REBorrowCall(r17CellExpr, false)), r17OptItemTy, null))), r17OptItemTy, null), null),
+				SLocal("is_none", TTyScalar(TSBool), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("cached"), r17OptItemTy, null), "is_none"), []), TTyScalar(TSBool), null), null),
+				SLocal("memo", r17ItemTy, TMLet, CoreAst.mkExpr(EExt(REMatchArm(
+					CoreAst.mkExpr(EIdent("cached"), r17OptItemTy, null),
+					[
+						{ pat: PEnum("Option", "Some", [PBind("b", false)]), guard: null, value: CoreAst.mkExpr(EIdent("b"), r17ItemTy, null) },
+						{ pat: PWildcard, guard: null, value: CoreAst.mkExpr(ECall(TCTStaticMethod("Item", "build"), []), r17ItemTy, null) }
+					]
+				)), r17ItemTy, null), null),
+				SIf(
+					CoreAst.mkExpr(EIdent("is_none"), TTyScalar(TSBool), null),
+					[
+						SAssign(
+							CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(r17CellExpr, true)), null, null))), null, null),
+							null,
+							CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+								CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("memo"), r17ItemTy, null))), r17ItemTy, null)
+							]), r17OptItemTy, null),
+							null
+						)
+					],
+					null,
+					null
+				),
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("score", null), [
+					CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("memo"), r17ItemTy, null))), TTyExt(RTRef(false, null, r17ItemTy)), null),
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("memo"), r17ItemTy, null), "count"), r15I32Ty, null)
+				]), r15I32Ty, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r17Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.Memo", outputPath: "demo/memo.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [DFunc(r17Fn)]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r17After = brbr.targets.rust.passes.RustSharedCellPass.run(r17Prog);
+		var r17Printed = RustPrinterDecl.printFile(r17After.files[0]);
+		assert(contains(r17Printed, "let mut __memo_guard = slot.value.borrow();"), "memo-slot creates RefCell borrow guard: " + r17Printed);
+		assert(contains(r17Printed, "drop(__memo_guard);"), "memo-slot drops borrow guard before borrow_mut: " + r17Printed);
+		assert(contains(r17Printed, "let memo: &Item = match &*__memo_guard"), "memo-slot binds shared ref from guard: " + r17Printed);
+		assert(contains(r17Printed, "score(memo, memo.count)"), "memo-slot unwraps &memo to memo: " + r17Printed);
+		assert(!contains(r17Printed, ".borrow().clone()"), "memo-slot must not clone cached value: " + r17Printed);
 	}
 }

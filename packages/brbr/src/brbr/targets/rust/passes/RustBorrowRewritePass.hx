@@ -539,6 +539,8 @@ class RustBorrowRewritePass {
 							state.disqualified = true;
 							return;
 						}
+					case REBorrowClosure(_, _, body):
+						checkStmts(body, state);
 					case REVecMacro(elems):
 						var i = 0;
 						while (i < elems.length && !state.disqualified) {
@@ -839,7 +841,7 @@ class RustBorrowRewritePass {
 					case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
 						| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REVecWithCapacity(inner):
 						exprMentionsIdent(inner, name);
-					case REMoveClosure(_, _, body) | REUnsafe(body) | REBlockUnit(body):
+					case REMoveClosure(_, _, body) | REBorrowClosure(_, _, body) | REUnsafe(body) | REBlockUnit(body):
 						stmtsMentionIdent(body, name);
 					case REBoxNew(inner) | REStaticMutexSet(_, inner):
 						exprMentionsIdent(inner, name);
@@ -1376,6 +1378,8 @@ class RustBorrowRewritePass {
 				EExt(REClone(rewriteExpr(inner, moduleName, entries)));
 			case REMoveClosure(params, retType, body):
 				EExt(REMoveClosure(params, retType, rewriteStmts(body, moduleName, entries)));
+			case REBorrowClosure(params, retType, body):
+				EExt(REBorrowClosure(params, retType, rewriteStmts(body, moduleName, entries)));
 			case RETryOp(inner):
 				EExt(RETryOp(rewriteExpr(inner, moduleName, entries)));
 			case RERcRefCellNew(inner):
@@ -1816,7 +1820,7 @@ class RustBorrowRewritePass {
 						case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
 							| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REBoxNew(inner):
 							visitExpr(inner);
-						case REMoveClosure(_, _, ss) | REUnsafe(ss) | REBlockUnit(ss):
+						case REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss) | REUnsafe(ss) | REBlockUnit(ss):
 							for (s in ss) visitStmt(s);
 						case REVecMacro(elems) | RESliceLit(elems):
 							for (e in elems) {
@@ -2108,6 +2112,7 @@ class RustBorrowRewritePass {
 						case REDeref(x): REDeref(rwExpr(x));
 						case REClone(x): REClone(rwExpr(x));
 						case REMoveClosure(ps, rt, ss): REMoveClosure(ps, rt, [for (s in ss) rwStmt(s)]);
+						case REBorrowClosure(ps, rt, ss): REBorrowClosure(ps, rt, [for (s in ss) rwStmt(s)]);
 						case RETryOp(x): RETryOp(rwExpr(x));
 						case RERcRefCellNew(x): RERcRefCellNew(rwExpr(x));
 						case REBorrowCall(x, m): REBorrowCall(rwExpr(x), m);
@@ -2587,7 +2592,7 @@ class RustBorrowRewritePass {
 						if (lbIsRootMutatedInExpr(subj, root)) return true;
 						for (a in arms) if (lbIsRootMutatedInExpr(a.value, root)) return true;
 						false;
-					case REMoveClosure(_, _, body): lbIsRootMutatedInStmts(body, root);
+					case REMoveClosure(_, _, body) | REBorrowClosure(_, _, body): lbIsRootMutatedInStmts(body, root);
 					case REStaticMutexSet(_, v): lbIsRootMutatedInExpr(v, root);
 					case REStaticMutexGet(_): false;
 				}
@@ -3278,7 +3283,7 @@ class RustBorrowRewritePass {
 				true;
 			case EExt(REStaticMutexSet(_, v)):
 				orExprAllowsBorrowedBinding(v, bound);
-			case EExt(REMoveClosure(_, _, st)):
+			case EExt(REMoveClosure(_, _, st)) | EExt(REBorrowClosure(_, _, st)):
 				orStmtsAllowBorrowedBinding(st, bound);
 			case EBlockExpr(st, tail):
 				orStmtsAllowBorrowedBinding(st, bound) && (tail == null || orExprAllowsBorrowedBinding(tail, bound));
@@ -3606,7 +3611,7 @@ class RustBorrowRewritePass {
 				orExprAllowsOptionRef(recv, name, moduleName, entries, false);
 			case EExt(REStaticMutexSet(_, v)):
 				orExprAllowsOptionRef(v, name, moduleName, entries, false);
-			case EExt(REBlockUnit(st)) | EExt(REUnsafe(st)) | EExt(REMoveClosure(_, _, st)):
+			case EExt(REBlockUnit(st)) | EExt(REUnsafe(st)) | EExt(REMoveClosure(_, _, st)) | EExt(REBorrowClosure(_, _, st)):
 				orStmtsAllowOptionRef(st, name, moduleName, entries);
 			case EExt(REStructEnumMatch(subj, arms)):
 				if (!orExprAllowsOptionRef(subj, name, moduleName, entries, false)) return false;
@@ -4015,6 +4020,7 @@ class RustBorrowRewritePass {
 			case EExt(REBlockUnit(st)): EExt(REBlockUnit(orRewriteStmts(st, moduleName, entries, optRefParams, borrowedBindings)));
 			case EExt(REUnsafe(st)): EExt(REUnsafe(orRewriteStmts(st, moduleName, entries, optRefParams, borrowedBindings)));
 			case EExt(REMoveClosure(ps, rt, st)): EExt(REMoveClosure(ps, rt, orRewriteStmts(st, moduleName, entries, optRefParams, borrowedBindings)));
+			case EExt(REBorrowClosure(ps, rt, st)): EExt(REBorrowClosure(ps, rt, orRewriteStmts(st, moduleName, entries, optRefParams, borrowedBindings)));
 			case EExt(REVecMacro(elems)):
 				var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (el in elems) ne.push(orRewriteExpr(el, moduleName, entries, optRefParams, borrowedBindings));

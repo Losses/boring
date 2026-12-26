@@ -1285,6 +1285,7 @@ class RustLowerDecl {
 					case REDeref(i): REDeref(renameSelfIdentInExpr(i, targetName));
 					case REClone(i): REClone(renameSelfIdentInExpr(i, targetName));
 					case REMoveClosure(ps, rt, ss): REMoveClosure(ps, rt, [for (s in ss) renameSelfIdentInStmt(s, targetName)]);
+					case REBorrowClosure(ps, rt, ss): REBorrowClosure(ps, rt, [for (s in ss) renameSelfIdentInStmt(s, targetName)]);
 					case RETryOp(i): RETryOp(renameSelfIdentInExpr(i, targetName));
 					case RERcRefCellNew(i): RERcRefCellNew(renameSelfIdentInExpr(i, targetName));
 					case REBorrowCall(r, m): REBorrowCall(renameSelfIdentInExpr(r, targetName), m);
