@@ -1481,39 +1481,107 @@ class RustCallNormalizePass {
 						a;
 				};
 				if (isArc) {
-					var isVec = switch (coercedArr.ty) {
-						case TTyArray(_, false): true;
+					var isVecOrSlice = switch (coercedArr.ty) {
+						case TTyArray(_, false) | TTyExt(RTSlice(_, _)): true;
 						case _: switch (coercedArr.kind) {
-							case EArrayLit(_) | EExt(REVecMacro(_)): true;
+							case EArrayLit(_) | EExt(REVecMacro(_)) | EExt(RESliceLit(_)): true;
 							case _: false;
 						};
 					};
-					if (isVec) {
+					if (isVecOrSlice) {
 						CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [coercedArr])), targetTy, a.span);
 					} else {
 						coercedArr;
 					}
 				} else {
-					coercedArr;
+					var isSlice = switch (coercedArr.ty) {
+						case TTyExt(RTSlice(_, _)): true;
+						case _: switch (coercedArr.kind) {
+							case EExt(RESliceLit(_)): true;
+							case _: false;
+						};
+					};
+					if (isSlice) {
+						CoreAst.mkExpr(ECall(TCTMethod(coercedArr, "to_vec"), []), targetTy, a.span);
+					} else {
+						coercedArr;
+					}
 				}
-			case TTyExt(RTSlice(false, _)):
+			case TTyExt(RTSlice(false, sliceElemTy)):
 				if (isDivergingExpr(a)) {
 					return a;
 				}
-				var aTySlice = effectiveTypeOfExpr(a);
+				var sliceElemIsOpt = switch (unwrapRefType(sliceElemTy).inner) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				var sliceArr = switch (a.kind) {
+					case EExt(REVecMacro(elems)):
+						var ce:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (el in elems) {
+							var cel = coerceElemToTarget(el, sliceElemTy);
+							if (!sliceElemIsOpt && !isNarrowedIdent(cel)) {
+								var elTy = effectiveTypeOfExpr(cel);
+								if (elTy != null) switch (unwrapRefType(elTy).inner) {
+									case TTyNullable(optIn): cel = unwrapOptionExpr(cel, optIn, cel.span);
+									case _:
+								}
+							}
+							ce.push(cel);
+						}
+						CoreAst.mkExpr(EExt(REVecMacro(ce)), TTyArray(sliceElemTy, false), a.span);
+					case EArrayLit(elems):
+						var ce:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (el in elems) {
+							var cel = coerceElemToTarget(el, sliceElemTy);
+							if (!sliceElemIsOpt && !isNarrowedIdent(cel)) {
+								var elTy = effectiveTypeOfExpr(cel);
+								if (elTy != null) switch (unwrapRefType(elTy).inner) {
+									case TTyNullable(optIn): cel = unwrapOptionExpr(cel, optIn, cel.span);
+									case _:
+								}
+							}
+							ce.push(cel);
+						}
+						CoreAst.mkExpr(EArrayLit(ce), TTyArray(sliceElemTy, false), a.span);
+					case EExt(RERef(false, inner)):
+						switch (inner.kind) {
+							case EExt(REVecMacro(elems)):
+								var ce:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+								var changed = false;
+								for (el in elems) {
+									var cel = coerceElemToTarget(el, sliceElemTy);
+									if (!sliceElemIsOpt && !isNarrowedIdent(cel)) {
+										var elTy = effectiveTypeOfExpr(cel);
+										if (elTy != null) switch (unwrapRefType(elTy).inner) {
+											case TTyNullable(optIn): cel = unwrapOptionExpr(cel, optIn, cel.span);
+											case _:
+										}
+									}
+									if (cel != el) changed = true;
+									ce.push(cel);
+								}
+								changed ? CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REVecMacro(ce)), TTyArray(sliceElemTy, false), inner.span))), targetTy, a.span) : a;
+							case _:
+								a;
+						}
+					case _:
+						a;
+				};
+				var aTySlice = effectiveTypeOfExpr(sliceArr);
 				var alreadySliceOrRef = switch (aTySlice) {
 					case TTyExt(RTSlice(_, _)) | TTyExt(RTRef(_, _, _)): true;
-					case _: switch (a.kind) {
+					case _: switch (sliceArr.kind) {
 						case EExt(RERef(_, _)) | EExt(RESliceLit(_)): true;
 						case _: false;
 					};
 				};
 				if (alreadySliceOrRef) {
-					a;
+					sliceArr;
 				} else {
-					var unwrapped = switch (a.kind) {
+					var unwrapped = switch (sliceArr.kind) {
 						case EExt(REClone(inner)): inner;
-						case _: a;
+						case _: sliceArr;
 					};
 					CoreAst.mkExpr(EExt(RERef(false, unwrapped)), targetTy, a.span);
 				}
@@ -2645,22 +2713,24 @@ class RustCallNormalizePass {
 								normArgs[i] = coerceValueToTarget(normArgs[i], fTy);
 							}
 						}
-					case TCTStaticMethod(cls, "equals") if ((cls == "Test" || StringTools.endsWith(cls, "::Test")) && normArgs.length == 2):
-						var isF0 = normArgs[0].ty != null && switch (normArgs[0].ty) { case TTyFloat(_, _): true; case _: false; };
-						var isF1 = normArgs[1].ty != null && switch (normArgs[1].ty) { case TTyFloat(_, _): true; case _: false; };
+					case TCTStaticMethod(cls, "equals" | "equals_msg") if ((cls == "Test" || StringTools.endsWith(cls, "::Test")) && (normArgs.length == 2 || normArgs.length == 3)):
+						var t0 = effectiveTypeOfExpr(normArgs[0]);
+						var t1 = effectiveTypeOfExpr(normArgs[1]);
+						var isF0 = t0 != null && switch (t0) { case TTyFloat(_, _): true; case _: false; };
+						var isF1 = t1 != null && switch (t1) { case TTyFloat(_, _): true; case _: false; };
 						if (isF0 && !isF1) {
-							normArgs[1] = coerceValueToTarget(normArgs[1], normArgs[0].ty);
+							normArgs[1] = coerceValueToTarget(normArgs[1], t0);
 						} else if (isF1 && !isF0) {
-							normArgs[0] = coerceValueToTarget(normArgs[0], normArgs[1].ty);
+							normArgs[0] = coerceValueToTarget(normArgs[0], t1);
 						}
-						var isArc0 = normArgs[0].ty != null && switch (unwrapRefType(normArgs[0].ty).inner) { case TTyArray(_, true): true; case _: false; };
-						var isArc1 = normArgs[1].ty != null && switch (unwrapRefType(normArgs[1].ty).inner) { case TTyArray(_, true): true; case _: false; };
-						var isVec0 = (normArgs[0].ty != null && switch (unwrapRefType(normArgs[0].ty).inner) { case TTyArray(_, false): true; case _: false; }) || switch (normArgs[0].kind) { case EArrayLit(_) | EExt(REVecMacro(_)): true; case _: false; };
-						var isVec1 = (normArgs[1].ty != null && switch (unwrapRefType(normArgs[1].ty).inner) { case TTyArray(_, false): true; case _: false; }) || switch (normArgs[1].kind) { case EArrayLit(_) | EExt(REVecMacro(_)): true; case _: false; };
+						var isArc0 = t0 != null && switch (unwrapRefType(t0).inner) { case TTyArray(_, true): true; case _: false; };
+						var isArc1 = t1 != null && switch (unwrapRefType(t1).inner) { case TTyArray(_, true): true; case _: false; };
+						var isVec0 = (t0 != null && switch (unwrapRefType(t0).inner) { case TTyArray(_, false): true; case _: false; }) || switch (normArgs[0].kind) { case EArrayLit(_) | EExt(REVecMacro(_)): true; case _: false; };
+						var isVec1 = (t1 != null && switch (unwrapRefType(t1).inner) { case TTyArray(_, false): true; case _: false; }) || switch (normArgs[1].kind) { case EArrayLit(_) | EExt(REVecMacro(_)): true; case _: false; };
 						if (isArc1 && isVec0) {
-							normArgs[0] = CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [normArgs[0]])), normArgs[1].ty, normArgs[0].span);
+							normArgs[0] = CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [normArgs[0]])), t1, normArgs[0].span);
 						} else if (isArc0 && isVec1) {
-							normArgs[1] = CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [normArgs[1]])), normArgs[0].ty, normArgs[1].span);
+							normArgs[1] = CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [normArgs[1]])), t0, normArgs[1].span);
 						}
 					case _:
 				}

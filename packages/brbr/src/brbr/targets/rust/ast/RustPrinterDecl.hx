@@ -431,6 +431,10 @@ class RustPrinterDecl {
 						paramElemTp.set(p.name, n);
 					case TTyArray(TTyNamed(_, n, _), _) if (tpNames.exists(n)):
 						paramElemTp.set(p.name, n);
+					case TTyExt(RTSlice(_, TTyParam(n))) if (tpNames.exists(n)):
+						paramElemTp.set(p.name, n);
+					case TTyExt(RTSlice(_, TTyNamed(_, n, _))) if (tpNames.exists(n)):
+						paramElemTp.set(p.name, n);
 					case _:
 				}
 			}
