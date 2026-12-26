@@ -349,14 +349,17 @@ class TsPrinterStmt {
 		var tdzIdx = findTdzLocalIndex(stmts);
 		if (tdzIdx >= 0) {
 			var prefix = stmts.slice(0, tdzIdx);
-			var suffix = stmts.slice(tdzIdx);
+			var tdzStmt = stmts[tdzIdx];
+			var rest = stmts.slice(tdzIdx + 1);
 			recordDirectLocals(prefix, seen);
 			printStmts(prefix, writer);
 			writer.writeln("{");
 			writer.indent();
 			var innerSeen:Map<String, Bool> = new Map();
 			for (k in seen.keys()) innerSeen.set(k, true);
-			printReturnBlockBody(suffix, tail, writer, innerSeen);
+			recordDirectLocals([tdzStmt], innerSeen);
+			printStmt(tdzStmt, writer);
+			printReturnBlockBody(rest, tail, writer, innerSeen);
 			writer.dedent();
 			writer.writeln("}");
 			return;

@@ -562,6 +562,13 @@ class TsPrinterTests {
 		var tdzOut = TsPrinterExpr.printExpr(tdzBlockExpr);
 		assertContains(c, tdzOut, "const b: number = v;\n  {\n    const v: number = b;\n    return v;\n  }", "R91A TDZ local wrapped in nested block");
 
+		var tdzSelfBlockExpr = mkExpr(EBlockExpr(
+			[SLocal("v", numTy, TMConst, mkExpr(EIdent("v")), sp)],
+			mkExpr(EIdent("v"))
+		));
+		var tdzSelfOut = TsPrinterExpr.printExpr(tdzSelfBlockExpr);
+		assertContains(c, tdzSelfOut, "{\n    const v: number = v;\n    return v;\n  }", "R91A tdzIdx==0 terminates without recursion");
+
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
 	}
 }
