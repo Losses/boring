@@ -586,7 +586,11 @@ class TsLowerControlAndDecl {
 				var ai = 0;
 				while (ai < anonFields.length) {
 					var af = anonFields[ai];
-					var afLines = comparatorLinesForField(aF + "." + af.name, bF + "." + af.name, af.ty, view, nanCounter, visited, aux);
+					var afTy = af.isOptional ? (switch (af.ty) {
+						case TNull(_): af.ty;
+						case _: TNull(af.ty);
+					}) : af.ty;
+					var afLines = comparatorLinesForField(aF + "." + af.name, bF + "." + af.name, afTy, view, nanCounter, visited, aux);
 					for (l in afLines) {
 						out.push(l);
 					}
@@ -2431,6 +2435,108 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static function unwrapNonNullAssert(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (e.kind) {
+			case EExt(TENonNullAssert(inner)): unwrapNonNullAssert(inner);
+			case _: e;
+		};
+	}
+
+	static function rewrapNonNullAssert(
+		orig:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		updated:TExpr<TsStmtExt, TsExprExt, TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (orig.kind) {
+			case EExt(TENonNullAssert(inner)):
+				CoreAst.mkExpr(EExt(TENonNullAssert(rewrapNonNullAssert(inner, updated))), orig.ty, orig.span);
+			case _: updated;
+		};
+	}
+
+	static function propagateCoalescedParams(
+		body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		params:Array<TParam<TsTyExt>>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (body.length < 2 || params.length == 0) {
+			return body;
+		}
+		var paramSet = new Map<String, Bool>();
+		for (p in params) {
+			switch (p.ty) {
+				case TTyNullable(_): paramSet.set(p.name, true);
+				case _:
+			}
+		}
+		if (!paramSet.keys().hasNext()) {
+			return body;
+		}
+		var resolved = new Map<String, TExpr<TsStmtExt, TsExprExt, TsTyExt>>();
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var i = 0;
+		while (i < body.length) {
+			var st = body[i];
+			switch (st) {
+				case SLocal(lName, lTy, lMut, lInit, lSpan) if (lInit != null):
+					var core = unwrapNonNullAssert(lInit);
+					switch (core.kind) {
+						case EExt(TENullishCoalesce(left, right)):
+							var newRight = switch (right.kind) {
+								case EIdent(rn) if (resolved.exists(rn)): resolved.get(rn);
+								case _: right;
+							};
+							var updatedCore = newRight != right
+								? CoreAst.mkExpr(EExt(TENullishCoalesce(left, newRight)), core.ty, core.span)
+								: core;
+							var newInit = newRight != right ? rewrapNonNullAssert(lInit, updatedCore) : lInit;
+							var newTy = (newRight != right && newRight.ty != null) ? (switch (lTy) {
+								case TTyNullable(inner): inner;
+								case _: lTy;
+							}) : lTy;
+							out.push(SLocal(lName, newTy, lMut, newInit, lSpan));
+							switch (left.kind) {
+								case EIdent(ln) if (paramSet.exists(ln) && !resolved.exists(ln)):
+									var refTy = newTy != null ? newTy : lInit.ty;
+									resolved.set(ln, CoreAst.mkExpr(EIdent(lName), refTy, lSpan));
+								case _:
+							}
+						case _:
+							out.push(st);
+					}
+				case SAssign(lhs, null, rhs, aSpan):
+					var core = unwrapNonNullAssert(rhs);
+					switch (core.kind) {
+						case EExt(TENullishCoalesce(left, right)):
+							var newRight = switch (right.kind) {
+								case EIdent(rn) if (resolved.exists(rn)): resolved.get(rn);
+								case _: right;
+							};
+							var updatedCore = newRight != right
+								? CoreAst.mkExpr(EExt(TENullishCoalesce(left, newRight)), core.ty, core.span)
+								: core;
+							var newRhs = newRight != right ? rewrapNonNullAssert(rhs, updatedCore) : rhs;
+							out.push(SAssign(lhs, null, newRhs, aSpan));
+							switch (left.kind) {
+								case EIdent(ln) if (paramSet.exists(ln) && !resolved.exists(ln)):
+									switch (lhs.kind) {
+										case EField({kind: EIdent("this")}, _):
+											resolved.set(ln, lhs);
+										case _:
+									}
+								case _:
+							}
+						case _:
+							out.push(st);
+					}
+				case _:
+					out.push(st);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
 	static function lowerFunc(
 		name:String,
 		func:IrFunc,
@@ -2479,7 +2585,7 @@ class TsLowerControlAndDecl {
 		TsLowerExpr.setInoutIds(nextInoutIds);
 		TsLowerExpr.setShadowedInoutNames([]);
 		var body:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = func.body != null
-			? lowerBlockStmts(func.body, ctx)
+			? propagateCoalescedParams(lowerBlockStmts(func.body, ctx), params)
 			: null;
 		if (body != null && body.length > 0 && func.retTy != null && func.retTy != TVoid) {
 			var isVoidRet = switch (retType) {

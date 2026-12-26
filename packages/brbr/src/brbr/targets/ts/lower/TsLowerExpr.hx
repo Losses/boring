@@ -705,8 +705,18 @@ class TsLowerExpr {
 		var lowered = lowerExpr(operand);
 		return switch (op) {
 			case UONeg:
-				var negExpr = CoreAst.mkExpr(EUnary(TUNeg, lowered), tsTy, span);
-				isFloat32(ty, floatRole) ? wrapFround(negExpr, tsTy, span) : negExpr;
+				switch (operand.kind) {
+					case EConst(ICInt(value)):
+						var raw = Std.string(value);
+						var negRaw = (raw.length > 0 && raw.charCodeAt(0) == 45) ? raw.substr(1) : "-" + raw;
+						var spec = intSpecForType(ty);
+						var lit = IntLitNormPass.normalizeIntLit(negRaw, spec.bits, spec.isSigned);
+						var litExpr = CoreAst.mkExpr(ELit(lit), tsTy, span);
+						isFloat32(ty, floatRole) ? wrapFround(litExpr, tsTy, span) : litExpr;
+					case _:
+						var negExpr = CoreAst.mkExpr(EUnary(TUNeg, lowered), tsTy, span);
+						isFloat32(ty, floatRole) ? wrapFround(negExpr, tsTy, span) : negExpr;
+				}
 			case UONot:
 				CoreAst.mkExpr(EUnary(TUNot, lowered), tsTy, span);
 			case UONegBits:

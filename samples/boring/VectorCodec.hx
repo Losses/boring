@@ -22,6 +22,7 @@ import haxe.io.Bytes;
  * wire bytes across targets, so the codec must stay in gen.
  */
 @:mainOnly
+@:keep
 class VectorCodec {
     public static inline var MAGIC_F64:String = "BRG1";
     public static inline var MAGIC_F32:String = "BRG2";
