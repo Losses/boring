@@ -3138,5 +3138,40 @@ class RustBackendTests {
 			[CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("k")), TTyScalar(TSString), null))), r49RefStrTy, null)]
 		), r37BoolTy, null));
 		assert(r50SetHas == "st.has_str(\"k\")", "SortedSetTable::has on &str emits has_str: " + r50SetHas);
+
+		// Round 51: REStructLit hoists borrowing field even when earlier field was wrapped in REClone,
+		// and ignores shadowed Option::Some(id) => id arms; REMatchArm borrows Option with null isMut bind.
+		var r51Struct = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructLit(
+			"ShapingInputData",
+			[
+				{name: "text", value: CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null))), TTyScalar(TSString), null)},
+				{name: "range", value: CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("range"), r50RangeTy, null))), r50RangeTy, null)},
+				{name: "display_text", value: CoreAst.mkExpr(EExt(REMatchArm(
+					CoreAst.mkExpr(EIdent("display_text"), TTyNullable(TTyScalar(TSString)), null),
+					[
+						{pat: PEnum("Option", "Some", [PBind("display_text", false)]), guard: null, value: CoreAst.mkExpr(EIdent("display_text"), TTyScalar(TSString), null)},
+						{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EExt(REPathCall(
+							["crate", "boring_rt", "str_substring"],
+							[
+								CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null),
+								CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("range"), r50RangeTy, null), "start"), r38I32Ty, null),
+								CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("range"), r50RangeTy, null), "end"), r38I32Ty, null)
+							]
+						)), TTyScalar(TSString), null)}
+					]
+				)), TTyScalar(TSString), null)}
+			],
+			null
+		)), TTyNamed("ShapingInputData", "ShapingInputData", []), null));
+		assert(contains(r51Struct, "let __sf_2 =") && contains(r51Struct, "text: text,") && contains(r51Struct, "range: range,") && !contains(r51Struct, ".clone()"), "R51 REStructLit strips REClone when hoisting later field: " + r51Struct);
+
+		var r51OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt_ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
+			[
+				{pat: PEnum("Option", "Some", [PBind("ch", null)]), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["ClreqPunctuationPolicies", "is_ascii_point_mark"], [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), r49RefStrTy, null)])), r37BoolTy, null)},
+				{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
+			]
+		)), r37BoolTy, null));
+		assert(contains(r51OptMatch, "match &opt_ch {") && !contains(r51OptMatch, ".clone()"), "R51 REMatchArm borrows Option with null isMut bind and ref-of-clone: " + r51OptMatch);
 	}
 }

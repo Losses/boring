@@ -1405,45 +1405,59 @@ class RustPrinterExpr {
 				while (fi < fields.length) {
 					var f = fields[fi];
 					var vStr = fieldStrs[fi];
-					switch (f.value.kind) {
-						case EIdent(id) if (!isKnownCopyScalar(f.value.ty)):
-							var usedLater = false;
-							var canHoistAll = spread == null;
-							var hoistCandidates:Array<Int> = [];
-							var fj = fi + 1;
-							while (fj < fields.length) {
-								var laterStr = fieldStrs[fj];
-								var mentions = laterStr.indexOf(id + ".") >= 0 || laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ",") >= 0 || laterStr == id;
-								if (mentions) {
-									usedLater = true;
-									if (canHoistAll) {
-										var laterKindSafe = !(switch (fields[fj].value.kind) {
-											case EExt(REMoveClosure(_, _, _)): true;
-											case _: false;
-										});
-										var onlyBorrowed = laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf(id + ".") >= 0;
-										var hasBareMove = laterStr == id || laterStr.indexOf("=> " + id + " ") >= 0 || laterStr.indexOf("=> " + id + "}") >= 0 || laterStr.indexOf("=> " + id + ",") >= 0;
-										if (laterKindSafe && onlyBorrowed && !hasBareMove) {
-											hoistCandidates.push(fj);
-										} else {
-											canHoistAll = false;
-										}
+					var movedIdent:Null<String> = switch (f.value.kind) {
+						case EIdent(id) if (!isKnownCopyScalar(f.value.ty)): id;
+						case EExt(REClone({kind: EIdent(id)})) if (!isKnownCopyScalar(f.value.ty) && !borrowedImmutParams.exists(id) && !borrowedStrParams.exists(id)): id;
+						case _: null;
+					};
+					var wasClonedIdent = switch (f.value.kind) {
+						case EExt(REClone({kind: EIdent(_)})): true;
+						case _: false;
+					};
+					if (movedIdent != null) {
+						var id = movedIdent;
+						var usedLater = false;
+						var canHoistAll = spread == null;
+						var hoistCandidates:Array<Int> = [];
+						var fj = fi + 1;
+						while (fj < fields.length) {
+							var laterStr = fieldStrs[fj];
+							var mentions = laterStr.indexOf(id + ".") >= 0 || laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ",") >= 0 || laterStr == id;
+							if (mentions) {
+								usedLater = true;
+								if (canHoistAll) {
+									var laterKindSafe = !(switch (fields[fj].value.kind) {
+										case EExt(REMoveClosure(_, _, _)): true;
+										case _: false;
+									});
+									var onlyBorrowed = laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf(id + ".") >= 0;
+									var shadowedArmMove = laterStr.indexOf("Option::Some(" + id + ") => " + id) >= 0;
+									var hasBareMove = !shadowedArmMove && (laterStr == id || laterStr.indexOf("=> " + id + " ") >= 0 || laterStr.indexOf("=> " + id + "}") >= 0 || laterStr.indexOf("=> " + id + ",") >= 0);
+									if (laterKindSafe && onlyBorrowed && !hasBareMove) {
+										hoistCandidates.push(fj);
+									} else {
+										canHoistAll = false;
 									}
 								}
-								fj = fj + 1;
 							}
-							if (usedLater) {
-								if (canHoistAll && hoistCandidates.length > 0) {
-									for (hi in hoistCandidates) {
-										if (!hoistedMap.exists(hi)) {
-											hoistedMap.set(hi, true);
-											hoistOrder.push(hi);
-										}
+							fj = fj + 1;
+						}
+						if (usedLater) {
+							if (canHoistAll && hoistCandidates.length > 0) {
+								for (hi in hoistCandidates) {
+									if (!hoistedMap.exists(hi)) {
+										hoistedMap.set(hi, true);
+										hoistOrder.push(hi);
 									}
-								} else {
-									vStr = vStr + ".clone()";
 								}
+								if (wasClonedIdent) {
+									vStr = id;
+								}
+							} else if (!wasClonedIdent) {
+								vStr = vStr + ".clone()";
 							}
+						}
+					} else switch (f.value.kind) {
 						case EExt(REVecMacro([elem])):
 							var usedLaterIds:Array<String> = [];
 							var elemIdents = collectSimpleIdents(elem);
@@ -2217,7 +2231,7 @@ class RustPrinterExpr {
 		for (arm in arms) {
 			if (arm.guard != null) return false;
 			switch (arm.pat) {
-				case PEnum("Option" | "", "Some", [PBind(b, false)]):
+				case PEnum("Option" | "", "Some", [PBind(b, isMut)]) if (isMut != true):
 					if (!exprOnlyUsesIdentByImmutRef(arm.value, b)) return false;
 					sawSome = true;
 				case PEnum("Option" | "", "None", []) | PWildcard:
@@ -2258,6 +2272,7 @@ class RustPrinterExpr {
 			case EField(inner, _):
 				isCopyScalarOrOptTy(expr.ty) && isReadOnlyBorrowReceiver(inner, name);
 			case EExt(RERef(false, {kind: EIdent(id)})) if (id == name): true;
+			case EExt(RERef(false, {kind: EExt(REClone({kind: EIdent(id)}))})) if (id == name): true;
 			case EExt(RERef(_, inner)): exprOnlyUsesIdentByImmutRef(inner, name);
 			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | REVecWithCapacity(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REBorrowCall(inner, _)):
 				exprOnlyUsesIdentByImmutRef(inner, name);
