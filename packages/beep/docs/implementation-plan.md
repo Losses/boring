@@ -582,6 +582,7 @@ Every Work Unit below is organized by **Subsystem Track** (strict topological de
   - Implement **saturating `refCount` semantics**: once `refCount == 0xFFFFFFFF`, both `incRef` and `decRef` are no-ops (immortal sticky object, never wraps to `0`).
   - Implement **iterative worklist `decRef`** (explicit heap-backed stack/worklist, **never** host-stack recursion) for nested L2 records/arrays so arbitrarily deep acyclic graphs cannot overflow the host call stack.
   - Implement Fixed-Slot Size-Class Slab allocator (`totalSize <= pageSize / 2`) with O(1) free list + occupancy bitmap (`allocBitmap`) using **unsigned right-shift (`>>>`)** for all 32-bit signed `Int` bitmap word indexing/shifting + `liveObjects: u32`.
+  - Follow the `mimalloc` (MIT)-inspired L2 slab design documented in [`vm-memory.md`](vm-memory.md) §2.2.1: page-sharded single-size-class intrusive 4-byte `free` / `local_free` dual lists with O(1) swap-and-collect on empty `free`, direct `pageIdx = heapRef >>> 16` O(1) page-header lookup (generalized via `>>> pageShift`), and geometric size-class progression with `LargePage` fast path.
   - Validate `freeSlotInPage(pageId, offset)`: verify `offset % slotSize == 0` and `allocBitmap[slotIdx] == 1`; reject misaligned or double-free immediately.
 - **Forbidden Shortcuts**: Do NOT use heap-boxed `Array<VmValue>` enums for L1 slots or L2 storage. Do NOT use recursive `decRef`. Do NOT use signed `>>` on 32-bit `Int` bitmaps. Do NOT let `refCount` wrap past `0xFFFFFFFF`.
 - **Required Positive & Negative Tests**:
