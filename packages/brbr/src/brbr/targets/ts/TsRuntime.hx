@@ -542,6 +542,64 @@ export const UString = {
   }
 };
 
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export const Graphemes = {
+  count(s: string): number {
+    let total = 0;
+    for (const _ of GRAPHEME_SEGMENTER.segment(s)) {
+      total += 1;
+    }
+    return total;
+  },
+  parts(s: string): string[] {
+    const out: string[] = [];
+    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+      out.push(seg.segment);
+    }
+    return out;
+  },
+  at(s: string, index: number): string | null {
+    if (index < 0) return null;
+    let ordinal = 0;
+    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+      if (ordinal === index) return seg.segment;
+      ordinal += 1;
+    }
+    return null;
+  },
+  slice(s: string, from: number, to: number): string {
+    const total = Graphemes.count(s);
+    const start = from < 0 ? 0 : from > total ? total : from;
+    const end = to > total ? total : to < 0 ? 0 : to;
+    if (end <= start) return "";
+    let ordinal = 0;
+    let utf16Start = s.length;
+    let utf16End = s.length;
+    let started = false;
+    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+      if (!started && ordinal === start) {
+        utf16Start = seg.index;
+        started = true;
+      }
+      if (ordinal === end) {
+        utf16End = seg.index;
+        break;
+      }
+      ordinal += 1;
+    }
+    return started ? s.slice(utf16Start, utf16End) : "";
+  },
+  boundaries(s: string): number[] {
+    const out: number[] = [0];
+    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+      const end = seg.index + seg.segment.length;
+      out.push(end);
+    }
+    return out;
+  }
+};
+
 export const StringTools = {
   startsWith(s: string, start: string): boolean {
     return s.startsWith(start);

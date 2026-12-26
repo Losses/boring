@@ -110,6 +110,7 @@ class TsAstPipeline {
 		"StringTools",
 		"Lambda",
 		"UString",
+		"Graphemes",
 		"Bytes",
 		"Sha256",
 		"Fs",
@@ -234,7 +235,7 @@ class TsAstPipeline {
 		var ctx = buildCtx(view, ownership);
 		var i = 0;
 		while (i < modules.length) {
-			if (modules[i].name != "__extern__") {
+			if (modules[i].name != "__extern__" && modules[i].name != "runtime.Graphemes") {
 				files.push(lowerModuleWithIndex(modules[i], symbols, ctx, plan));
 			}
 			i = i + 1;
@@ -244,9 +245,11 @@ class TsAstPipeline {
 			symbols = indexSymbols(helperSyms);
 		}
 		var staticOwners = collectStaticMethodOwners(files);
+		var ifaceImpls = buildInterfaceImplMap(view);
 		var fi = 0;
 		while (fi < files.length) {
-			var qualified = qualifyStaticCallsInFile(files[fi], staticOwners, symbols);
+			var rewritten = rewriteInterfaceInstanceOfFile(files[fi], ifaceImpls);
+			var qualified = qualifyStaticCallsInFile(rewritten, staticOwners, symbols);
 			files[fi] = attachImportsWithIndex(qualified, symbols, plan, runtimeRelPath);
 			fi = fi + 1;
 		}
@@ -356,7 +359,8 @@ class TsAstPipeline {
 		var ctx = buildCtx(view, ownership);
 		var lowered = lowerModuleWithIndex(mod, symbols, ctx, plan);
 		var optimized = optimizeFile(lowered);
-		var withImports = attachImportsWithIndex(optimized, symbols, plan, "runtime.ts");
+		var rewritten = rewriteInterfaceInstanceOfFile(optimized, buildInterfaceImplMap(view));
+		var withImports = attachImportsWithIndex(rewritten, symbols, plan, "runtime.ts");
 		return TsPrinterDecl.printFile(withImports);
 	}
 
@@ -627,7 +631,7 @@ class TsAstPipeline {
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
-			if (mod.name == "__extern__") {
+			if (mod.name == "__extern__" || mod.name == "runtime.Graphemes") {
 				mi = mi + 1;
 				continue;
 			}
@@ -1931,5 +1935,208 @@ class TsAstPipeline {
 				}
 		};
 		return {kind: newKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function buildInterfaceImplMap(view:IrView):StringMap<Array<String>> {
+		var out = new StringMap<Array<String>>();
+		var ifaceNames = new StringMap<Bool>();
+		var modules = view.program.modules;
+		for (mod in modules) {
+			if (mod.name == "__extern__") continue;
+			for (d in mod.decls) {
+				switch (d) {
+					case IDInterface(iface):
+						if (!IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.EXTERN)) {
+							ifaceNames.set(iface.fullName, true);
+							ifaceNames.set(iface.name, true);
+						}
+					case _:
+				}
+			}
+		}
+		for (mod in modules) {
+			if (mod.name == "__extern__") continue;
+			for (d in mod.decls) {
+				switch (d) {
+					case IDClass(cls):
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) continue;
+						if (cls.classKind == CKTopLevel) continue;
+						for (it in cls.interfaces) {
+							switch (it) {
+								case TInterface(fullName, _) | TClass(fullName, _):
+									if (ifaceNames.exists(fullName)) {
+										var list = out.get(fullName);
+										if (list == null) { list = []; out.set(fullName, list); }
+										if (list.indexOf(cls.name) < 0) list.push(cls.name);
+										var dot = fullName.lastIndexOf(".");
+										var shortName = dot >= 0 ? fullName.substr(dot + 1) : fullName;
+										var slist = out.get(shortName);
+										if (slist == null) { slist = []; out.set(shortName, slist); }
+										if (slist.indexOf(cls.name) < 0) slist.push(cls.name);
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return out;
+	}
+
+	static function rewriteInterfaceInstanceOfFile(
+		file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		ifaceImpls:StringMap<Array<String>>
+	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		var outDecls:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
+		for (d in file.decls) {
+			outDecls.push(rewriteIfaceDecl(d, ifaceImpls));
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: outDecls
+		};
+	}
+
+	static function rewriteIfaceDecl(
+		decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
+		ifaceImpls:StringMap<Array<String>>
+	):TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (decl) {
+			case DExt(TDExportModifier(isDef, inner)):
+				DExt(TDExportModifier(isDef, rewriteIfaceDecl(inner, ifaceImpls)));
+			case DClass(s):
+				var nc = s.ctor != null ? rewriteIfaceFunc(s.ctor, ifaceImpls) : null;
+				var nf = [for (f in s.fields) {name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: f.init != null ? rewriteIfaceExpr(f.init, ifaceImpls) : null, span: f.span}];
+				var nm = [for (m in s.methods) rewriteIfaceFunc(m, ifaceImpls)];
+				var ns = [for (f in s.statics) {name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: f.init != null ? rewriteIfaceExpr(f.init, ifaceImpls) : null, span: f.span}];
+				var nsm = [for (m in s.staticMethods) rewriteIfaceFunc(m, ifaceImpls)];
+				DClass({
+					fullName: s.fullName, name: s.name, visibility: s.visibility,
+					isValueType: s.isValueType, isDataClass: s.isDataClass, isFinal: s.isFinal,
+					typeParams: s.typeParams, superType: s.superType, interfaces: s.interfaces,
+					ctor: nc, fields: nf, methods: nm, statics: ns, staticMethods: nsm, span: s.span
+				});
+			case DFunc(fn):
+				DFunc(rewriteIfaceFunc(fn, ifaceImpls));
+			case _:
+				decl;
+		};
+	}
+
+	static function rewriteIfaceFunc(
+		fn:TFunc<TsStmtExt, TsExprExt, TsTyExt>,
+		ifaceImpls:StringMap<Array<String>>
+	):TFunc<TsStmtExt, TsExprExt, TsTyExt> {
+		if (fn.body == null) return fn;
+		return {
+			name: fn.name, visibility: fn.visibility, typeParams: fn.typeParams,
+			params: fn.params, retType: fn.retType,
+			body: rewriteIfaceStmts(fn.body, ifaceImpls),
+			isStatic: fn.isStatic, isAsync: fn.isAsync, isOverride: fn.isOverride, span: fn.span
+		};
+	}
+
+	static function rewriteIfaceStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		ifaceImpls:StringMap<Array<String>>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		return [for (st in stmts) rewriteIfaceStmt(st, ifaceImpls)];
+	}
+
+	static function rewriteIfaceStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		ifaceImpls:StringMap<Array<String>>
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (stmt) {
+			case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? rewriteIfaceExpr(init, ifaceImpls) : null, sp);
+			case SAssign(t, op, v, sp): SAssign(rewriteIfaceExpr(t, ifaceImpls), op, rewriteIfaceExpr(v, ifaceImpls), sp);
+			case SExpr(e, sp): SExpr(rewriteIfaceExpr(e, ifaceImpls), sp);
+			case SReturn(e, sp): SReturn(e != null ? rewriteIfaceExpr(e, ifaceImpls) : null, sp);
+			case SThrow(e, sp): SThrow(rewriteIfaceExpr(e, ifaceImpls), sp);
+			case SIf(c, tb, eb, sp): SIf(rewriteIfaceExpr(c, ifaceImpls), rewriteIfaceStmts(tb, ifaceImpls), eb != null ? rewriteIfaceStmts(eb, ifaceImpls) : null, sp);
+			case SWhile(c, b, sp): SWhile(rewriteIfaceExpr(c, ifaceImpls), rewriteIfaceStmts(b, ifaceImpls), sp);
+			case SDoWhile(b, c, sp): SDoWhile(rewriteIfaceStmts(b, ifaceImpls), rewriteIfaceExpr(c, ifaceImpls), sp);
+			case SForIter(n, it, b, sp): SForIter(n, rewriteIfaceExpr(it, ifaceImpls), rewriteIfaceStmts(b, ifaceImpls), sp);
+			case SForRange(n, st, en, inc, b, sp): SForRange(n, rewriteIfaceExpr(st, ifaceImpls), rewriteIfaceExpr(en, ifaceImpls), inc, rewriteIfaceStmts(b, ifaceImpls), sp);
+			case SBlock(b, sp): SBlock(rewriteIfaceStmts(b, ifaceImpls), sp);
+			case STryCatch(tb, en, et, cb, fb, sp): STryCatch(rewriteIfaceStmts(tb, ifaceImpls), en, et, rewriteIfaceStmts(cb, ifaceImpls), fb != null ? rewriteIfaceStmts(fb, ifaceImpls) : null, sp);
+			case SSwitch(subj, arms, def, sp):
+				var na = [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rewriteIfaceExpr(a.guard, ifaceImpls) : null, body: rewriteIfaceStmts(a.body, ifaceImpls)}];
+				SSwitch(rewriteIfaceExpr(subj, ifaceImpls), na, def != null ? rewriteIfaceStmts(def, ifaceImpls) : null, sp);
+			case _: stmt;
+		};
+	}
+
+	static function rewriteIfaceExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		ifaceImpls:StringMap<Array<String>>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var kind = switch (expr.kind) {
+			case EBinary(op, l, r): EBinary(op, rewriteIfaceExpr(l, ifaceImpls), rewriteIfaceExpr(r, ifaceImpls));
+			case EUnary(op, inner): EUnary(op, rewriteIfaceExpr(inner, ifaceImpls));
+			case ECast(inner, ty, k): ECast(rewriteIfaceExpr(inner, ifaceImpls), ty, k);
+			case EField(recv, f): EField(rewriteIfaceExpr(recv, ifaceImpls), f);
+			case EIndex(recv, idx): EIndex(rewriteIfaceExpr(recv, ifaceImpls), rewriteIfaceExpr(idx, ifaceImpls));
+			case ECond(c, t, e): ECond(rewriteIfaceExpr(c, ifaceImpls), rewriteIfaceExpr(t, ifaceImpls), rewriteIfaceExpr(e, ifaceImpls));
+			case EArrayLit(elems): EArrayLit([for (el in elems) rewriteIfaceExpr(el, ifaceImpls)]);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(rewriteIfaceExpr(recv, ifaceImpls), m);
+					case TCTClosure(callee): TCTClosure(rewriteIfaceExpr(callee, ifaceImpls));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) rewriteIfaceExpr(a, ifaceImpls)]);
+			case EBlockExpr(stmts, tail):
+				EBlockExpr(rewriteIfaceStmts(stmts, ifaceImpls), tail != null ? rewriteIfaceExpr(tail, ifaceImpls) : null);
+			case EExt(ext):
+				switch (ext) {
+					case TEInstanceOf(left, right):
+						var nl = rewriteIfaceExpr(left, ifaceImpls);
+						var nr = rewriteIfaceExpr(right, ifaceImpls);
+						var impls:Null<Array<String>> = switch (nr.kind) {
+							case EIdent(n): ifaceImpls.get(n);
+							case _: null;
+						};
+						if (impls != null && impls.length > 0) {
+							if (impls.length == 1) {
+								EExt(TEInstanceOf(nl, CoreAst.mkExpr(EIdent(impls[0]), nr.ty, nr.span)));
+							} else {
+								var tmpName = "__ifaceVal";
+								var tmpTy = TTyExt(TTUnknown);
+								var tmpRef = CoreAst.mkExpr(EIdent(tmpName), tmpTy, nl.span);
+								var check = CoreAst.mkExpr(EExt(TEInstanceOf(tmpRef, CoreAst.mkExpr(EIdent(impls[0]), nr.ty, nr.span))), CoreAst.boolType(), expr.span);
+								var ci = 1;
+								while (ci < impls.length) {
+									var nextCheck = CoreAst.mkExpr(EExt(TEInstanceOf(tmpRef, CoreAst.mkExpr(EIdent(impls[ci]), nr.ty, nr.span))), CoreAst.boolType(), expr.span);
+									check = CoreAst.mkExpr(EBinary(TBBoolOr, check, nextCheck), CoreAst.boolType(), expr.span);
+									ci = ci + 1;
+								}
+								var lam = CoreAst.mkExpr(ELambda([{name: tmpName, label: null, ty: tmpTy, isOptional: false, isInout: false, isMutable: false, span: nl.span}], CoreAst.boolType(), TLBExpr(check)), TTyExt(TTUnknown), expr.span);
+								ECall(TCTClosure(lam), [nl]);
+							}
+						} else {
+							EExt(TEInstanceOf(nl, nr));
+						}
+					case TENonNullAssert(inner): EExt(TENonNullAssert(rewriteIfaceExpr(inner, ifaceImpls)));
+					case TETypeof(inner): EExt(TETypeof(rewriteIfaceExpr(inner, ifaceImpls)));
+					case TEMathFround(inner): EExt(TEMathFround(rewriteIfaceExpr(inner, ifaceImpls)));
+					case TEIncDec(inner, a, b): EExt(TEIncDec(rewriteIfaceExpr(inner, ifaceImpls), a, b));
+					case TERelNullEq(inner, neg): EExt(TERelNullEq(rewriteIfaceExpr(inner, ifaceImpls), neg));
+					case TENullishCoalesce(l, r): EExt(TENullishCoalesce(rewriteIfaceExpr(l, ifaceImpls), rewriteIfaceExpr(r, ifaceImpls)));
+					case TEStrictEq(l, r, neg): EExt(TEStrictEq(rewriteIfaceExpr(l, ifaceImpls), rewriteIfaceExpr(r, ifaceImpls), neg));
+					case TEOptionalChain(recv, path): EExt(TEOptionalChain(rewriteIfaceExpr(recv, ifaceImpls), path));
+					case TEInlineObjectLit(fields): EExt(TEInlineObjectLit([for (f in fields) {name: f.name, value: rewriteIfaceExpr(f.value, ifaceImpls), isShorthand: f.isShorthand}]));
+					case TERuntimeHelperCall(k, args): EExt(TERuntimeHelperCall(k, [for (a in args) rewriteIfaceExpr(a, ifaceImpls)]));
+					case TETemplateLit(parts, args): EExt(TETemplateLit(parts, [for (a in args) rewriteIfaceExpr(a, ifaceImpls)]));
+				};
+			case _: expr.kind;
+		};
+		return {kind: kind, ty: expr.ty, span: expr.span};
 	}
 }

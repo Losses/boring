@@ -1548,6 +1548,134 @@ class TsLowerExpr {
 	/**
 	 * Lowers array literal declarations (`[a, b, c]`).
 	 */
+	static function stmtContainsLoop(s:TStmt<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (s) {
+			case SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _) | SWhile(_, _, _): true;
+			case SIf(_, thenBody, elseBody, _):
+				var found = false;
+				for (t in thenBody) {
+					if (stmtContainsLoop(t)) {
+						found = true;
+						break;
+					}
+				}
+				if (!found && elseBody != null) {
+					for (e in elseBody) {
+						if (stmtContainsLoop(e)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case SBlock(body, _):
+				var found = false;
+				for (b in body) {
+					if (stmtContainsLoop(b)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	static function collectTailExprToArray(
+		s:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		accIdent:String,
+		elemTy:TType<TsTyExt>
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		var accTy = CoreAst.arrayType(elemTy, false);
+		return switch (s) {
+			case SSwitch(subj, arms, defaultArm, sp):
+				var newArms = [];
+				for (arm in arms) {
+					var newBody = [];
+					for (i in 0...arm.body.length) {
+						newBody.push(i == arm.body.length - 1 ? collectTailExprToArray(arm.body[i], accIdent, elemTy) : arm.body[i]);
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: newBody});
+				}
+				var newDef:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				if (defaultArm != null) {
+					var db = [];
+					for (i in 0...defaultArm.length) {
+						db.push(i == defaultArm.length - 1 ? collectTailExprToArray(defaultArm[i], accIdent, elemTy) : defaultArm[i]);
+					}
+					newDef = db;
+				}
+				SSwitch(subj, newArms, newDef, sp);
+			case SExpr(e, sp):
+				switch (e.kind) {
+					case EBlockExpr(bstmts, btail):
+						if (btail != null) {
+							var newB = bstmts.copy();
+							newB.push(SExpr(CoreAst.mkExpr(
+								ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "push"), [btail]),
+								CoreAst.voidType(),
+								btail.span
+							), btail.span));
+							SBlock(newB, sp);
+						} else if (bstmts.length > 0) {
+							var newB = [];
+							for (i in 0...bstmts.length) {
+								newB.push(i == bstmts.length - 1 ? collectTailExprToArray(bstmts[i], accIdent, elemTy) : bstmts[i]);
+							}
+							SBlock(newB, sp);
+						} else {
+							s;
+						}
+					case _:
+						var pushCall = CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "push"), [e]),
+							CoreAst.voidType(),
+							sp
+						);
+						SExpr(pushCall, sp);
+				}
+			case SIf(cond, thenBody, elseBody, sp):
+				var nt = [];
+				for (i in 0...thenBody.length) {
+					nt.push(i == thenBody.length - 1 ? collectTailExprToArray(thenBody[i], accIdent, elemTy) : thenBody[i]);
+				}
+				var ne:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				if (elseBody != null) {
+					var arr = [];
+					for (i in 0...elseBody.length) {
+						arr.push(i == elseBody.length - 1 ? collectTailExprToArray(elseBody[i], accIdent, elemTy) : elseBody[i]);
+					}
+					ne = arr;
+				}
+				SIf(cond, nt, ne, sp);
+			case SForIter(name, iter, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForIter(name, iter, nb, sp);
+			case SForRange(name, start, end, inc, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForRange(name, start, end, inc, nb, sp);
+			case SWhile(cond, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SWhile(cond, nb, sp);
+			case SBlock(body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SBlock(nb, sp);
+			case _: s;
+		};
+	}
+
 	public static function lowerArrayDecl(
 		elements:Array<IrExpr>,
 		arrTy:IrType,
@@ -1555,7 +1683,52 @@ class TsLowerExpr {
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
-		return CoreAst.mkExpr(EArrayLit(lowerExprList(elements, lowerExpr)), lowerType(arrTy), span);
+		var tTy = lowerType(arrTy);
+		var out = lowerExprList(elements, lowerExpr);
+		if (out.length == 1) {
+			var flatStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var cur:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = out[0];
+			var collected:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+			var ok = true;
+			while (cur != null) {
+				switch (cur.kind) {
+					case EBlockExpr(stmts, tail):
+						for (st in stmts) collected.push(st);
+						cur = tail;
+					case _:
+						ok = false;
+						break;
+				}
+			}
+			if (ok && collected.length > 0) {
+				flatStmts = collected;
+			}
+			if (flatStmts != null) {
+				var hasLoop = false;
+				for (st in flatStmts) {
+					if (stmtContainsLoop(st)) {
+						hasLoop = true;
+						break;
+					}
+				}
+				if (hasLoop) {
+					var elemTy = switch (tTy) {
+						case TTyArray(et, _): et;
+						case _: out[0].ty;
+					};
+					var accName = "__comp";
+					var accTy = CoreAst.arrayType(elemTy, false);
+					var newStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [
+						SLocal(accName, accTy, TMConst, CoreAst.mkExpr(EArrayLit([]), accTy, span), span)
+					];
+					for (st in flatStmts) {
+						newStmts.push(stmtContainsLoop(st) ? collectTailExprToArray(st, accName, elemTy) : st);
+					}
+					return CoreAst.mkExpr(EBlockExpr(newStmts, CoreAst.mkExpr(EIdent(accName), accTy, span)), tTy, span);
+				}
+			}
+		}
+		return CoreAst.mkExpr(EArrayLit(out), tTy, span);
 	}
 
 	/**
