@@ -32,6 +32,14 @@ class RustPrinterStmt {
 						if (aliasSrc != null && isLocalStringFieldAliasSafe(name, aliasSrc.rootBase, stmts, i + 1)) {
 							effTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
 							effInit = CoreAst.mkExpr(ECall(TCTMethod(aliasSrc.src, "as_str"), []), effTy, init.span);
+						} else if (aliasSrc != null && canInlineReadOnlyFieldClone(name, aliasSrc.src, aliasSrc.rootBase, stmts, i + 1)) {
+							var newRest:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+							for (j in (i + 1)...stmts.length) {
+								newRest.push(substIdentWithExprInStmt(stmts[j], name, aliasSrc.src));
+							}
+							printStmts(w, newRest);
+							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+							return;
 						}
 					}
 					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
@@ -932,6 +940,354 @@ class RustPrinterStmt {
 			case EIdent(id): id;
 			case EField(recv, _): fieldChainRootIdent(recv);
 			case _: null;
+		};
+	}
+
+	static function canInlineReadOnlyFieldClone(
+		name:String,
+		src:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		rootBase:String,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int
+	):Bool {
+		var srcFieldName = switch (src.kind) {
+			case EField(_, fn): fn;
+			case _: return false;
+		};
+		var sawUse = false;
+		for (j in startIdx...stmts.length) {
+			var r = checkStmtForInlineFieldClone(stmts[j], name, rootBase, srcFieldName);
+			if (!r.safe) return false;
+			if (r.used) sawUse = true;
+		}
+		return sawUse;
+	}
+
+	static function exprMutablyBorrowsRoot(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
+		return switch (expr.kind) {
+			case EExt(RERef(true, inner)): fieldChainRootIdent(inner) == rootBase;
+			case EExt(REBorrowCall(recv, true)): fieldChainRootIdent(recv) == rootBase;
+			case ECall(TCTMethod(recv, m), args):
+				var safeRO = switch (m) {
+					case "clone" | "len" | "is_empty" | "as_str" | "encode_utf16" | "is_finite" | "is_nan" | "is_some" | "is_none"
+						| "to_string" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "trim" | "contains"
+						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
+					case _: false;
+				};
+				if (fieldChainRootIdent(recv) == rootBase && !safeRO && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return true;
+				if (exprMutablyBorrowsRoot(recv, rootBase)) return true;
+				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				false;
+			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				false;
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				false;
+			case EExt(REClone(inner) | RERef(false, inner) | REDeref(inner) | RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REBorrowCall(inner, false)):
+				exprMutablyBorrowsRoot(inner, rootBase);
+			case EField(recv, _): exprMutablyBorrowsRoot(recv, rootBase);
+			case EBinary(_, l, r): exprMutablyBorrowsRoot(l, rootBase) || exprMutablyBorrowsRoot(r, rootBase);
+			case ECond(c, t, e): exprMutablyBorrowsRoot(c, rootBase) || exprMutablyBorrowsRoot(t, rootBase) || exprMutablyBorrowsRoot(e, rootBase);
+			case EExt(REIfExpr(c, t, e)): exprMutablyBorrowsRoot(c, rootBase) || exprMutablyBorrowsRoot(t, rootBase) || exprMutablyBorrowsRoot(e, rootBase);
+			case EIndex(a, i): exprMutablyBorrowsRoot(a, rootBase) || exprMutablyBorrowsRoot(i, rootBase);
+			case _: false;
+		};
+	}
+
+	static function isDirectFieldMatch(lhs:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String, srcFieldName:String):Bool {
+		return switch (lhs.kind) {
+			case EField({kind: EIdent(id)}, fn): id == rootBase && fn == srcFieldName;
+			case _: false;
+		};
+	}
+
+	static function isDirectAssignToFieldOrRoot(lhs:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String, srcFieldName:String):Bool {
+		return switch (lhs.kind) {
+			case EIdent(id): id == rootBase;
+			case EField({kind: EIdent(id)}, fn): id == rootBase && fn == srcFieldName;
+			case _: false;
+		};
+	}
+
+	static function checkStmtForInlineFieldClone(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				if (n == name || n == rootBase) return {safe: false, used: used};
+				if (init != null && !merge(checkExprForInlineFieldClone(init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case SAssign(lhs, _, rhs, _):
+				if (isDirectAssignToFieldOrRoot(lhs, rootBase, srcFieldName) || fieldChainRootIdent(lhs) == name) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(lhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(rhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case SReturn(e, _):
+				if (e != null && !merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case SExpr(e, _):
+				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case SIf(cond, thenB, elseB, _):
+				if (!merge(checkExprForInlineFieldClone(cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in thenB) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (elseB != null) for (s in elseB) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SWhile(cond, body, _):
+				if (!merge(checkExprForInlineFieldClone(cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SForRange(_, start, end, _, body, _):
+				if (!merge(checkExprForInlineFieldClone(start, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(end, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SForIter(_, iter, body, _):
+				if (!merge(checkExprForInlineFieldClone(iter, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SSwitch(subj, arms, def, _):
+				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprForInlineFieldClone(a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+					for (s in a.body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				}
+				if (def != null) for (s in def) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SBreak(_) | SContinue(_):
+			case SBlock(body, _):
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SExt(RSLetElse(pat, init, elseBody)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in elseBody) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SExt(RSMatchArmBlock(pat, guard, body)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
+				if (guard != null && !merge(checkExprForInlineFieldClone(guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SExt(RSMutAssign(target, value)):
+				if (isDirectAssignToFieldOrRoot(target, rootBase, srcFieldName) || fieldChainRootIdent(target) == name) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(target, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case SExt(RSLoop(body)):
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
+	static function checkExprForInlineFieldClone(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String, underRef:Bool):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (expr.kind) {
+			case EIdent(id):
+				if (id == name) {
+					return underRef ? {safe: true, used: true} : {safe: false, used: true};
+				}
+			case ELit(_) | EQualifiedIdent(_, _):
+			case EField(recv, _):
+				if (!merge(checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EExt(RERef(isMut, inner)):
+				if (isMut && isDirectFieldMatch(inner, rootBase, srcFieldName)) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(inner) == name) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
+			case EExt(REClone(inner)):
+				if (underRef) {
+					if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, true))) return {safe: false, used: used};
+				} else {
+					switch (inner.kind) {
+						case EIdent(id) if (id == name): return {safe: false, used: true};
+						case _: if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+					}
+				}
+			case EExt(REPathCall(segs, args)):
+				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
+					case "str_substring" | "str_substring_view" | "str_char_at" | "str_char_at_view" | "str_char_code_at"
+						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
+						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
+					case _: false;
+				};
+				var callMutRoot = false;
+				for (a in args) {
+					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
+					if (!merge(checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, isSafeStrRt))) return {safe: false, used: used};
+				}
+				if (used && callMutRoot) return {safe: false, used: used};
+			case ECall(TCTMethod(recv, m), args):
+				var safeStrMethod = switch (m) {
+					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
+					case _: false;
+				};
+				var recvRes = checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, safeStrMethod);
+				if (!merge(recvRes)) return {safe: false, used: used};
+				var callUsesAlias = recvRes.used;
+				var callMutRoot = exprMutablyBorrowsRoot(recv, rootBase);
+				for (a in args) {
+					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (!merge(ar)) return {safe: false, used: used};
+					if (ar.used) callUsesAlias = true;
+				}
+				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
+			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				var callUsesAlias = false;
+				var callMutRoot = false;
+				for (a in args) {
+					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (!merge(ar)) return {safe: false, used: used};
+					if (ar.used) callUsesAlias = true;
+				}
+				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
+			case EBinary(op, l, r):
+				var isCmp = op == TBEq || op == TBNotEq;
+				if (!merge(checkExprForInlineFieldClone(l, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(r, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
+			case EUnary(_, inner) | ECast(inner, _, _):
+				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EIndex(arr, idx):
+				if (!merge(checkExprForInlineFieldClone(arr, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(idx, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EArrayLit(items) | ETupleLit(items):
+				for (it in items) if (!merge(checkExprForInlineFieldClone(it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case ECond(c, t, e):
+				if (!merge(checkExprForInlineFieldClone(c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (!merge(checkExprForInlineFieldClone(f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (spread != null && !merge(checkExprForInlineFieldClone(spread, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EExt(REMatchArm(subj, arms)):
+				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprForInlineFieldClone(a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+					if (!merge(checkExprForInlineFieldClone(a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				}
+			case EExt(REVecMacro(items)) | EExt(RESliceLit(items)) | EExt(REFormatMacro(_, items)):
+				for (it in items) if (!merge(checkExprForInlineFieldClone(it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)):
+				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+			case EExt(REBorrowCall(recv, isMut)):
+				if (isMut && isDirectFieldMatch(recv, rootBase, srcFieldName)) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(recv) == name) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
+			case EExt(REIfExpr(c, t, e)):
+				if (!merge(checkExprForInlineFieldClone(c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+			case EExt(REBlockUnit(stmts)):
+				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (a in arms) if (!merge(checkExprForInlineFieldClone(a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (tail != null && !merge(checkExprForInlineFieldClone(tail, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
+	static function substIdentWithExprInStmt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rep:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (stmt) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init == null ? null : substIdentWithExprInExpr(init, name, rep), sp);
+			case SAssign(lhs, op, rhs, sp):
+				SAssign(substIdentWithExprInExpr(lhs, name, rep), op, substIdentWithExprInExpr(rhs, name, rep), sp);
+			case SReturn(e, sp):
+				SReturn(e == null ? null : substIdentWithExprInExpr(e, name, rep), sp);
+			case SExpr(e, sp):
+				SExpr(substIdentWithExprInExpr(e, name, rep), sp);
+			case SIf(c, t, e, sp):
+				SIf(
+					substIdentWithExprInExpr(c, name, rep),
+					[for (s in t) substIdentWithExprInStmt(s, name, rep)],
+					e == null ? null : [for (s in e) substIdentWithExprInStmt(s, name, rep)],
+					sp
+				);
+			case SWhile(c, b, sp):
+				SWhile(substIdentWithExprInExpr(c, name, rep), [for (s in b) substIdentWithExprInStmt(s, name, rep)], sp);
+			case SForRange(v, st, en, inc, b, sp):
+				SForRange(v, substIdentWithExprInExpr(st, name, rep), substIdentWithExprInExpr(en, name, rep), inc, [for (s in b) substIdentWithExprInStmt(s, name, rep)], sp);
+			case SForIter(v, it, b, sp):
+				SForIter(v, substIdentWithExprInExpr(it, name, rep), [for (s in b) substIdentWithExprInStmt(s, name, rep)], sp);
+			case SSwitch(subj, arms, def, sp):
+				SSwitch(
+					substIdentWithExprInExpr(subj, name, rep),
+					[for (a in arms) {pattern: a.pattern, guard: a.guard == null ? null : substIdentWithExprInExpr(a.guard, name, rep), body: [for (s in a.body) substIdentWithExprInStmt(s, name, rep)]}],
+					def == null ? null : [for (s in def) substIdentWithExprInStmt(s, name, rep)],
+					sp
+				);
+			case SBlock(b, sp):
+				SBlock([for (s in b) substIdentWithExprInStmt(s, name, rep)], sp);
+			case SExt(RSLetElse(pat, init, elseB)):
+				SExt(RSLetElse(pat, substIdentWithExprInExpr(init, name, rep), [for (s in elseB) substIdentWithExprInStmt(s, name, rep)]));
+			case SExt(RSMatchArmBlock(pat, guard, body)):
+				SExt(RSMatchArmBlock(pat, guard == null ? null : substIdentWithExprInExpr(guard, name, rep), [for (s in body) substIdentWithExprInStmt(s, name, rep)]));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(substIdentWithExprInExpr(t, name, rep), substIdentWithExprInExpr(v, name, rep)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop([for (s in b) substIdentWithExprInStmt(s, name, rep)]));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(substIdentWithExprInExpr(e, name, rep)));
+			case SExt(RSThrowPanic(e)):
+				SExt(RSThrowPanic(substIdentWithExprInExpr(e, name, rep)));
+			case _: stmt;
+		};
+	}
+
+	static function substIdentWithExprInExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rep:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		inline function sub(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>) return substIdentWithExprInExpr(e, name, rep);
+		return switch (expr.kind) {
+			case EIdent(id) if (id == name): rep;
+			case EField(r, fn): CoreAst.mkExpr(EField(sub(r), fn), expr.ty, expr.span);
+			case EIndex(a, i): CoreAst.mkExpr(EIndex(sub(a), sub(i)), expr.ty, expr.span);
+			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, sub(l), sub(r)), expr.ty, expr.span);
+			case EUnary(op, inner): CoreAst.mkExpr(EUnary(op, sub(inner)), expr.ty, expr.span);
+			case ECast(inner, t, m): CoreAst.mkExpr(ECast(sub(inner), t, m), expr.ty, expr.span);
+			case ECond(c, t, e): CoreAst.mkExpr(ECond(sub(c), sub(t), sub(e)), expr.ty, expr.span);
+			case EArrayLit(es): CoreAst.mkExpr(EArrayLit([for (el in es) sub(el)]), expr.ty, expr.span);
+			case ETupleLit(es): CoreAst.mkExpr(ETupleLit([for (el in es) sub(el)]), expr.ty, expr.span);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(r, m): TCTMethod(sub(r), m);
+					case TCTClosure(f): TCTClosure(sub(f));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nt, [for (a in args) sub(a)]), expr.ty, expr.span);
+			case EExt(ext):
+				var ne = switch (ext) {
+					case RERef(isMut, inner): RERef(isMut, sub(inner));
+					case REDeref(inner): REDeref(sub(inner));
+					case REClone(inner): REClone(sub(inner));
+					case RETryOp(inner): RETryOp(sub(inner));
+					case REBoxNew(inner): REBoxNew(sub(inner));
+					case RERcRefCellNew(inner): RERcRefCellNew(sub(inner));
+					case REVecWithCapacity(inner): REVecWithCapacity(sub(inner));
+					case REBorrowCall(inner, isMut): REBorrowCall(sub(inner), isMut);
+					case REPathCall(segs, args): REPathCall(segs, [for (a in args) sub(a)]);
+					case REVecMacro(args): REVecMacro([for (a in args) sub(a)]);
+					case RESliceLit(args): RESliceLit([for (a in args) sub(a)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) sub(a)]);
+					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {name: f.name, value: sub(f.value)}], sp == null ? null : sub(sp));
+					case REMatchArm(subj, arms): REMatchArm(sub(subj), [for (a in arms) {pat: a.pat, guard: a.guard == null ? null : sub(a.guard), value: sub(a.value)}]);
+					case REStructEnumMatch(subj, arms): REStructEnumMatch(sub(subj), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: sub(a.value)}]);
+					case REIfExpr(c, t, e): REIfExpr(sub(c), sub(t), sub(e));
+					case REBlockUnit(bs): REBlockUnit([for (s in bs) substIdentWithExprInStmt(s, name, rep)]);
+					case _: ext;
+				};
+				CoreAst.mkExpr(EExt(ne), expr.ty, expr.span);
+			case EBlockExpr(bs, tail):
+				CoreAst.mkExpr(EBlockExpr([for (s in bs) substIdentWithExprInStmt(s, name, rep)], tail == null ? null : sub(tail)), expr.ty, expr.span);
+			case _: expr;
 		};
 	}
 

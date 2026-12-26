@@ -3401,5 +3401,18 @@ class RustBackendTests {
 		];
 		var r61AliasOut = RustPrinterStmt.printBlockToString(r61AliasStmts);
 		assert(contains(r61AliasOut, "let text: &str = self.text.as_str();") && !contains(r61AliasOut, "self.text.clone()"), "R61C local &str alias succeeds when &mut self is after last use: " + r61AliasOut);
+
+		// Round 62: read-only local String field clone is inlined when &mut self happens between reads
+		var r62StrTy = TTyScalar(TSString);
+		var r62SessTy = TTyNamed("", "Sess", []);
+		var r62Stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("text", r62StrTy, TMLet, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r62SessTy, null), "text"), r62StrTy, null))), r62StrTy, null), null),
+			SLocal("n1", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r62StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EIdent("self"), r62SessTy, null), true)), r62SessTy, null), "mutate"), []), TTyScalar(TSUnit), null), null),
+			SLocal("n2", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r62StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
+			SReturn(CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("n1"), TTyScalar(TSInt32), null), CoreAst.mkExpr(EIdent("n2"), TTyScalar(TSInt32), null)), TTyScalar(TSInt32), null), null)
+		];
+		var r62Out = RustPrinterStmt.printBlockToString(r62Stmts);
+		assert(!contains(r62Out, "let text") && !contains(r62Out, ".clone()") && contains(r62Out, "self.text.len()"), "R62 read-only String field clone inlined across &mut self: " + r62Out);
 	}
 }
