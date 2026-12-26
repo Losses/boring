@@ -33,7 +33,8 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-26` | L3 Generational `(index, gen)` Arena + Hard No-L3-in-L2 Enforcement | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmArenaTest: 134/134`; `verify-selfhost.sh: EXIT=0`; `doc-style`: `hits: 0.` |
 | `WU-27` | SipHash-2-4, `VmSandboxMeter` & `ExternalBufHandle` (`implementation-plan.md` §`WU-28`) | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmSandboxTest: 218/218`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
 | `WU-28` | `.bbc -> Flat VM Bytecode` Lowering & Literal Opcodes Part 1 (`0x01`–`0x06`) (`implementation-plan.md` §`WU-29`) | DONE (QC PASS R1: P0=0, P1=0, P2=0) | `VmExecTest: 131/131`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
-| `WU-29` | Literal & Numeric Opcodes Part 2 (`0x07`–`0x09`, `0x13`–`0x14`, `0x22`, 6 opcodes) (`implementation-plan.md` §`WU-30`) | IN PROGRESS | Track E active implementation in progress |
+| `WU-29` | Literal & Numeric Opcodes Part 2 (`const_decimal128`, `const_string`, `const_bytes`, `unop`, `binop`, `cast_numeric`; `0x07`–`0x09`, `0x13`–`0x14`, `0x22`) (`implementation-plan.md` §`WU-30`) | DONE (QC PASS R2: P0=0, P1=0, P2=0) | `VmExecTest: 330/330`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
+| `WU-30` | Binding, Memory/Scope & View Opcodes (`0x0A`–`0x0C`, `0x25`, `0x2D`, `0x2E`, 6 opcodes) (`implementation-plan.md` §`WU-31`) | IN PROGRESS | Track F active implementation in progress |
 
 ## Notes
 

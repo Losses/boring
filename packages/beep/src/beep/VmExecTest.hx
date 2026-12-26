@@ -7,6 +7,7 @@ import std.Console;
 import std.Process;
 import std.Result;
 import beep.BbcReader.BbcDecodedModule;
+import beep.BbcWriter.BbcBodyConst;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmExecStats;
@@ -15,13 +16,17 @@ import beep.VmLower.VmLowerError;
 import beep.VmLower.VmLowerErrorCode;
 import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmL1Slots;
+import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
+import beep.VmSlabHeap;
 
 /**
  * Positive and negative tests for VmLower.hx and VmExec.hx covering
- * deterministic .bbc -> flat integer bytecode lowering, maxCompiledBytes
- * enforcement, pcMap jump target resolution, vmFuel metering, and exact
- * execution of all 6 literal opcodes (0x01..0x06) into unboxed L1 slots.
+ * WU-29 and WU-30: deterministic .bbc -> flat integer bytecode lowering,
+ * maxCompiledBytes enforcement, pcMap jump target resolution, vmFuel
+ * metering, unboxed L1 literal opcodes (0x01..0x06), L2 BODY.ConstPool &
+ * decimal128 opcodes (0x07..0x09), unop (0x1F), binop (0x20) across
+ * i32/i64/f32/f64/bool, and cast_numeric (0x22).
  * Zero throw/try/catch/unwrap/expect, zero EReg, zero default:, zero StringBuf.
  */
 class VmExecTest {
@@ -428,9 +433,9 @@ class VmExecTest {
 		bad2f.set(0, 0x2F);
 		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, bad2f, maxBytes), LOWER_INVALID_OPCODE, "opcode 0x2F");
 
-		var strOp = Bytes.alloc(5);
-		strOp.set(0, BbcWriter.OP_CONST_STRING);
-		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, strOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x08 unsupported");
+		var unsupportedOp = Bytes.alloc(5);
+		unsupportedOp.set(0, BbcWriter.OP_LOCAL_GET);
+		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x0A unsupported");
 
 		var bool2 = Bytes.alloc(2);
 		bool2.set(0, BbcWriter.OP_CONST_BOOL);
@@ -470,6 +475,8 @@ class VmExecTest {
 			arg1: [0],
 			fuelCost: [1],
 			pcMap: [0],
+			bodyConsts: [],
+			decPool: [],
 			compiledBytes: VmLower.BYTES_PER_INSN
 		};
 		assertExecErr(
@@ -489,6 +496,8 @@ class VmExecTest {
 			arg1: [0],
 			fuelCost: [1],
 			pcMap: [0],
+			bodyConsts: [],
+			decPool: [],
 			compiledBytes: VmLower.BYTES_PER_INSN
 		};
 		assertExecErr(
@@ -508,6 +517,8 @@ class VmExecTest {
 			arg1: [0, 0, 0],
 			fuelCost: [1, 1, 1],
 			pcMap: [0, 5, 10],
+			bodyConsts: [],
+			decPool: [],
 			compiledBytes: 3 * VmLower.BYTES_PER_INSN
 		};
 		var slots = new VmL1Slots(8, 65536);
@@ -522,6 +533,892 @@ class VmExecTest {
 		checkEqInt(smallSlots.top, 2, "stack top capped at maxStackDepth");
 	}
 
+	static function makeHeap():VmSlabHeap {
+		var cfg = makeValidMemConfig();
+		var mem = new VmPagedMemory(cfg);
+		return new VmSlabHeap(mem);
+	}
+
+	static function runLowerAndExec(
+		code:Bytes,
+		consts:Null<Array<BbcBodyConst>>,
+		heap:Null<VmSlabHeap>,
+		fuel:Int = 100
+	):Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError> {
+		var lRes = VmLower.lowerCode("test", 0, 0, 0, 0, code, VmLower.DEFAULT_MAX_COMPILED_BYTES, consts);
+		var fn = switch (lRes) {
+			case Ok(f): f;
+			case Err(e):
+				check(false, "unexpected lower error: " + VmLower.errorCodeName(e.code) + " " + e.message);
+				return Err({ code: VM_EXEC_INVALID_OPCODE, message: e.message, fnIdx: 0, pc: 0, opcode: e.opcode });
+		};
+		var slots = new VmL1Slots(16, 65536);
+		var meter = makeMeter(fuel);
+		return switch (VmExec.execFunction(fn, slots, meter, heap)) {
+			case Ok(st): Ok({ slots: slots, stats: st });
+			case Err(e): Err(e);
+		};
+	}
+
+	static function emitI32(buf:BytesBuffer, v:Int):Void {
+		buf.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(buf, v);
+	}
+
+	static function emitI64(buf:BytesBuffer, lo:Int, hi:Int):Void {
+		buf.addByte(BbcWriter.OP_CONST_I64);
+		writeU32LE(buf, lo);
+		writeU32LE(buf, hi);
+	}
+
+	static function emitF32(buf:BytesBuffer, v:Float):Void {
+		buf.addByte(BbcWriter.OP_CONST_F32);
+		writeF32LE(buf, v);
+	}
+
+	static function emitF64(buf:BytesBuffer, v:Float):Void {
+		buf.addByte(BbcWriter.OP_CONST_F64);
+		writeF64LE(buf, v);
+	}
+
+	static function emitBool(buf:BytesBuffer, v:Bool):Void {
+		buf.addByte(BbcWriter.OP_CONST_BOOL);
+		buf.addByte(v ? 1 : 0);
+	}
+
+	static function checkTopI32(res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>, expected:Int, label:String):Void {
+		switch (res) {
+			case Err(e): check(false, label + " err: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 1, label + " top=1");
+				switch (o.slots.getI32(0)) {
+					case Ok(v): checkEqInt(v, expected, label);
+					case Err(me): check(false, label + " tag: " + me.message);
+				}
+		}
+	}
+
+	static function checkTopBool(res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>, expected:Bool, label:String):Void {
+		switch (res) {
+			case Err(e): check(false, label + " err: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 1, label + " top=1");
+				switch (o.slots.getBool(0)) {
+					case Ok(v): check(v == expected, label);
+					case Err(me): check(false, label + " tag: " + me.message);
+				}
+		}
+	}
+
+	static function checkTopI64(res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>, expLo:Int, expHi:Int, label:String):Void {
+		switch (res) {
+			case Err(e): check(false, label + " err: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 1, label + " top=1");
+				switch (o.slots.getI64(0)) {
+					case Ok(p):
+						checkEqInt(p.lo, expLo, label + " lo");
+						checkEqInt(p.hi, expHi, label + " hi");
+					case Err(me): check(false, label + " tag: " + me.message);
+				}
+		}
+	}
+
+	static function checkTopF32Bits(res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>, expBits:Int, label:String):Void {
+		switch (res) {
+			case Err(e): check(false, label + " err: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 1, label + " top=1");
+				switch (o.slots.getF32(0)) {
+					case Ok(v): checkEqInt(FPHelper.floatToI32(v), expBits, label);
+					case Err(me): check(false, label + " tag: " + me.message);
+				}
+		}
+	}
+
+	static function checkTopF64(res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>, expected:Float, label:String):Void {
+		switch (res) {
+			case Err(e): check(false, label + " err: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 1, label + " top=1");
+				switch (o.slots.getF64(0)) {
+					case Ok(v):
+						var a = FPHelper.doubleToI64(v);
+						var b = FPHelper.doubleToI64(expected);
+						checkEqInt(a.low, b.low, label + " f64 lo");
+						checkEqInt(a.high, b.high, label + " f64 hi");
+					case Err(me): check(false, label + " tag: " + me.message);
+				}
+		}
+	}
+
+	static function checkResErr(
+		res:Result<{ slots:VmL1Slots, stats:VmExecStats }, VmExecError>,
+		expected:VmExecErrorCode,
+		label:String
+	):Void {
+		switch (res) {
+			case Ok(_): check(false, label + " expected error " + VmExec.errorCodeName(expected));
+			case Err(e): check(e.code == expected, label + " (got " + VmExec.errorCodeName(e.code) + ")");
+		}
+	}
+
+	static function testConstPoolAndDecimal128():Void {
+		var strBytes = Bytes.ofString("hello beep");
+		var rawBytes = Bytes.alloc(4);
+		rawBytes.set(0, 0xDE);
+		rawBytes.set(1, 0xAD);
+		rawBytes.set(2, 0xBE);
+		rawBytes.set(3, 0xEF);
+		var decStrBytes = Bytes.ofString("123.456789");
+
+		var consts:Array<BbcBodyConst> = [
+			{ kind: BbcWriter.CONST_STRING, data: strBytes },
+			{ kind: BbcWriter.CONST_BYTES, data: rawBytes },
+			{ kind: BbcWriter.CONST_DECIMAL128, data: decStrBytes }
+		];
+
+		var buf = new BytesBuffer();
+		buf.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		buf.addByte(BbcWriter.DEC128_TAG_BID128);
+		var bi = 0;
+		while (bi < 16) {
+			buf.addByte((bi + 0x10) & 0xFF);
+			bi = bi + 1;
+		}
+		buf.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		buf.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		writeU32LE(buf, 2);
+		buf.addByte(BbcWriter.OP_CONST_STRING);
+		writeU32LE(buf, 0);
+		buf.addByte(BbcWriter.OP_CONST_BYTES);
+		writeU32LE(buf, 1);
+
+		var heap = makeHeap();
+		var res = runLowerAndExec(buf.getBytes(), consts, heap);
+		switch (res) {
+			case Err(e): check(false, "const pool exec failed: " + VmExec.errorCodeName(e.code) + " " + e.message);
+			case Ok(o):
+				checkEqInt(o.slots.top, 4, "const pool pushed 4 HeapRefs");
+				checkEqInt(heap.liveObjects, 4, "heap liveObjects=4");
+
+				var r0 = switch (o.slots.getHeapRef(0)) { case Ok(r): r; case Err(_): 0; };
+				switch (VmExec.readLengthPrefixed(heap, r0)) {
+					case Ok(b):
+						checkEqInt(b.length, 16, "bid128 length=16");
+						checkEqInt(b.get(0), 0x10, "bid128 byte 0");
+						checkEqInt(b.get(15), 0x1F, "bid128 byte 15");
+					case Err(_): check(false, "read bid128");
+				}
+				var r1 = switch (o.slots.getHeapRef(1)) { case Ok(r): r; case Err(_): 0; };
+				switch (VmExec.readLengthPrefixed(heap, r1)) {
+					case Ok(b):
+						checkEqInt(b.length, decStrBytes.length, "dec128 pool string length");
+						var dm = true;
+						var di = 0;
+						while (di < decStrBytes.length && di < b.length) {
+							if (b.get(di) != decStrBytes.get(di)) dm = false;
+							di = di + 1;
+						}
+						check(dm, "dec128 pool string exact");
+					case Err(_): check(false, "read dec128 pool string");
+				}
+				var r2 = switch (o.slots.getHeapRef(2)) { case Ok(r): r; case Err(_): 0; };
+				switch (heap.getObjTag(r2)) {
+					case Ok(t): checkEqInt(t, VmSlabHeap.OBJ_STRING, "const_string OBJ_STRING tag");
+					case Err(_): check(false, "const_string objTag");
+				}
+				switch (VmExec.readLengthPrefixed(heap, r2)) {
+					case Ok(b):
+						checkEqInt(b.length, strBytes.length, "const_string length");
+						var sm = true;
+						var si = 0;
+						while (si < strBytes.length && si < b.length) {
+							if (b.get(si) != strBytes.get(si)) sm = false;
+							si = si + 1;
+						}
+						check(sm, "const_string UTF-8 exact");
+					case Err(_): check(false, "read const_string");
+				}
+				var r3 = switch (o.slots.getHeapRef(3)) { case Ok(r): r; case Err(_): 0; };
+				switch (VmExec.readLengthPrefixed(heap, r3)) {
+					case Ok(b):
+						checkEqInt(b.length, 4, "const_bytes length=4");
+						checkEqInt(b.get(0), 0xDE, "const_bytes[0]");
+						checkEqInt(b.get(3), 0xEF, "const_bytes[3]");
+					case Err(_): check(false, "read const_bytes");
+				}
+				heap.decRef(r0);
+				heap.decRef(r1);
+				heap.decRef(r2);
+				heap.decRef(r3);
+				checkEqInt(heap.liveObjects, 0, "all const pool objects freed cleanly");
+		}
+
+		var strOnly = new BytesBuffer();
+		strOnly.addByte(BbcWriter.OP_CONST_STRING);
+		writeU32LE(strOnly, 0);
+		checkResErr(runLowerAndExec(strOnly.getBytes(), consts, null), VM_EXEC_HEAP_REQUIRED, "const_string without heap trapped");
+
+		var badDecTag = new BytesBuffer();
+		badDecTag.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		badDecTag.addByte(0x03);
+		assertLowerErr(VmLower.lowerCode("bad_dec", 0, 0, 0, 0, badDecTag.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_DECIMAL_TAG, "decimal128 tag 3 rejected");
+
+		var badStrIdx = new BytesBuffer();
+		badStrIdx.addByte(BbcWriter.OP_CONST_STRING);
+		writeU32LE(badStrIdx, 9);
+		assertLowerErr(VmLower.lowerCode("oob_str", 0, 0, 0, 0, badStrIdx.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts), LOWER_BODY_CONST_OOB, "const_string OOB rejected");
+
+		var badStrKind = new BytesBuffer();
+		badStrKind.addByte(BbcWriter.OP_CONST_STRING);
+		writeU32LE(badStrKind, 1);
+		assertLowerErr(VmLower.lowerCode("kind_str", 0, 0, 0, 0, badStrKind.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts), LOWER_BODY_CONST_KIND_MISMATCH, "const_string kind mismatch rejected");
+
+		var badDecKind = new BytesBuffer();
+		badDecKind.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		badDecKind.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		writeU32LE(badDecKind, 0);
+		assertLowerErr(VmLower.lowerCode("kind_dec", 0, 0, 0, 0, badDecKind.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, consts), LOWER_BODY_CONST_KIND_MISMATCH, "const_decimal128 kind mismatch rejected");
+
+		var truncBid = new BytesBuffer();
+		truncBid.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		truncBid.addByte(BbcWriter.DEC128_TAG_BID128);
+		truncBid.addByte(1);
+		assertLowerErr(VmLower.lowerCode("trunc_bid", 0, 0, 0, 0, truncBid.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_TRUNCATED_OPCODE, "truncated BID128 rejected");
+	}
+
+	static function testUnopPositiveAndNegative():Void {
+		var b = new BytesBuffer();
+		emitI32(b, 42);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), -42, "unop neg i32");
+
+		b = new BytesBuffer();
+		emitF32(b, 0.0);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkTopF32Bits(runLowerAndExec(b.getBytes(), null, null), -2147483647 - 1, "unop neg f32 +0.0 -> -0.0");
+
+		b = new BytesBuffer();
+		emitF64(b, 3.5);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkTopF64(runLowerAndExec(b.getBytes(), null, null), -3.5, "unop neg f64");
+
+		b = new BytesBuffer();
+		emitI64(b, 5, 0);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), -5, -1, "unop neg i64");
+
+		b = new BytesBuffer();
+		emitBool(b, true);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NOT);
+		checkTopBool(runLowerAndExec(b.getBytes(), null, null), false, "unop not bool");
+
+		b = new BytesBuffer();
+		emitI32(b, 0);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_BIT_NOT);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), -1, "unop bit_not i32");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MIN);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "-Int32.min traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NEG);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "-Int64.min traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI32(b, 1);
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(BbcWriter.UNOP_NOT);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_TYPE_ERROR, "unop not on i32 type error");
+
+		b = new BytesBuffer();
+		b.addByte(BbcWriter.OP_UNOP);
+		b.addByte(3);
+		assertLowerErr(VmLower.lowerCode("bad_unop", 0, 0, 0, 0, b.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_UNOP_KIND, "unop kind 3 rejected");
+	}
+
+	static function testBinopPositiveAndNegative():Void {
+		var b = new BytesBuffer();
+		emitI32(b, 17);
+		emitI32(b, 25);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 42, "i32 add");
+
+		b = new BytesBuffer();
+		emitI32(b, 20);
+		emitI32(b, 6);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 3, "i32 div");
+
+		b = new BytesBuffer();
+		emitI32(b, 20);
+		emitI32(b, 6);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 2, "i32 rem");
+
+		b = new BytesBuffer();
+		emitI32(b, 6);
+		emitI32(b, 7);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 42, "i32 mul");
+
+		b = new BytesBuffer();
+		emitI32(b, 10);
+		emitI32(b, 20);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SPACESHIP);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), -1, "i32 spaceship");
+
+		b = new BytesBuffer();
+		emitI32(b, 1);
+		emitI32(b, 4);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 16, "i32 shl");
+
+		b = new BytesBuffer();
+		emitI64(b, -1, 0);
+		emitI64(b, 1, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, 1, "i64 add carry");
+
+		b = new BytesBuffer();
+		emitF32(b, -0.0);
+		emitF32(b, 0.0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_EQ);
+		checkTopBool(runLowerAndExec(b.getBytes(), null, null), true, "f32 -0.0 == +0.0");
+
+		var zBits = VmExec.canonicalF64Bits(-0.0);
+		checkEqInt(zBits.lo, 0, "canonical -0.0 lo=0");
+		checkEqInt(zBits.hi, 0, "canonical -0.0 hi=0");
+		var nanBits = VmExec.canonicalF64Bits(Math.NaN);
+		checkEqInt(nanBits.lo, 0, "canonical NaN lo=0");
+		checkEqInt(nanBits.hi, 0x7FF80000, "canonical NaN hi=0x7FF80000");
+
+		b = new BytesBuffer();
+		emitF32(b, 0.1);
+		emitF32(b, 0.2);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		var expF32Bits = FPHelper.floatToI32(VmExec.toF32(0.1) + VmExec.toF32(0.2));
+		checkTopF32Bits(runLowerAndExec(b.getBytes(), null, null), expF32Bits, "f32 add single narrowing");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MAX);
+		emitI32(b, 1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.max + 1 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MIN);
+		emitI32(b, 1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SUB);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.min - 1 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MAX);
+		emitI32(b, 2);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.max * 2 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI32(b, 1);
+		emitI32(b, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_DIV_BY_ZERO, "1 / 0 traps VM_EXEC_DIV_BY_ZERO");
+
+		b = new BytesBuffer();
+		emitI32(b, 1);
+		emitI32(b, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_DIV_BY_ZERO, "1 % 0 traps VM_EXEC_DIV_BY_ZERO");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MIN);
+		emitI32(b, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.min / -1 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI64(b, -1, VmExec.INT32_MAX);
+		emitI64(b, 1, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.max + 1 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI32(b, 1);
+		emitF64(b, 1.0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_ADD);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_TYPE_ERROR, "i32 + f64 type error");
+
+		b = new BytesBuffer();
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(23);
+		assertLowerErr(VmLower.lowerCode("bad_binop", 0, 0, 0, 0, b.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_BINOP_KIND, "binop kind 23 rejected");
+	}
+
+	static function testCastNumericPositiveAndNegative():Void {
+		var b = new BytesBuffer();
+		emitI32(b, 7);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_F64);
+		checkTopF64(runLowerAndExec(b.getBytes(), null, null), 7.0, "cast i32 -> f64");
+
+		b = new BytesBuffer();
+		emitF64(b, 3.141592653589793);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_F32);
+		checkTopF32Bits(runLowerAndExec(b.getBytes(), null, null), FPHelper.floatToI32(3.141592653589793), "cast f64 -> f32");
+
+		b = new BytesBuffer();
+		emitF64(b, 42.9);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_I32_CHECKED);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 42, "cast f64 -> i32 checked");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, 1);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_I32_WRAPPING);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 0, "cast i64 -> i32 wrapping");
+
+		b = new BytesBuffer();
+		emitF64(b, Math.NaN);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_I32_CHECKED);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "NaN -> i32 checked traps");
+
+		b = new BytesBuffer();
+		emitF64(b, 2147483648.0);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_I32_CHECKED);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "2147483648.0 -> i32 checked traps");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, 1);
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(BbcWriter.CAST_TO_I32_CHECKED);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "i64 OOR -> i32 checked traps");
+
+		b = new BytesBuffer();
+		b.addByte(BbcWriter.OP_CAST_NUMERIC);
+		b.addByte(5);
+		assertLowerErr(VmLower.lowerCode("bad_cast", 0, 0, 0, 0, b.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_CAST_KIND, "castKind 5 rejected");
+	}
+
+	static function testI64ArithmeticAndShifts():Void {
+		// i64 SUB overflow: Int64.min - 1 -> VM_EXEC_PANIC
+		var b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 1, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SUB);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.min - 1 traps VM_EXEC_PANIC");
+
+		// i64 MUL positive
+		b = new BytesBuffer();
+		emitI64(b, 6, 0);
+		emitI64(b, 7, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 42, 0, "i64 mul 6*7");
+
+		// i64 MUL negative * positive
+		b = new BytesBuffer();
+		emitI64(b, -6, -1);
+		emitI64(b, 7, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), -42, -1, "i64 mul -6*7");
+
+		// i64 MUL negative * negative
+		b = new BytesBuffer();
+		emitI64(b, -6, -1);
+		emitI64(b, -7, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 42, 0, "i64 mul -6*-7");
+
+		// i64 MUL large 64-bit: 0x100000000 * 0x12345 = 0x12345_00000000
+		b = new BytesBuffer();
+		emitI64(b, 0, 1);
+		emitI64(b, 0x12345, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, 0x12345, "i64 mul 2^32 * 0x12345");
+
+		// i64 MUL exact Int64.min boundary: -2^62 * 2 = Int64.min
+		b = new BytesBuffer();
+		emitI64(b, 0, 0xC0000000 | 0);
+		emitI64(b, 2, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, VmExec.INT32_MIN, "i64 mul -2^62 * 2 == Int64.min");
+
+		// i64 MUL overflow: Int64.max * 2 -> VM_EXEC_PANIC
+		b = new BytesBuffer();
+		emitI64(b, -1, VmExec.INT32_MAX);
+		emitI64(b, 2, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.max * 2 traps VM_EXEC_PANIC");
+
+		// i64 MUL overflow: Int64.min * -1 -> VM_EXEC_PANIC
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, -1, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.min * -1 traps VM_EXEC_PANIC");
+
+		// i64 DIV positive
+		b = new BytesBuffer();
+		emitI64(b, 43, 0);
+		emitI64(b, 6, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 7, 0, "i64 div 43/6");
+
+		// i64 DIV negative dividend (trunc toward zero)
+		b = new BytesBuffer();
+		emitI64(b, -43, -1);
+		emitI64(b, 6, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), -7, -1, "i64 div -43/6");
+
+		// i64 REM negative dividend (sign matches dividend)
+		b = new BytesBuffer();
+		emitI64(b, -43, -1);
+		emitI64(b, 6, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), -1, -1, "i64 rem -43%6");
+
+		// i64 REM negative divisor (sign matches dividend)
+		b = new BytesBuffer();
+		emitI64(b, 43, 0);
+		emitI64(b, -6, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 1, 0, "i64 rem 43%-6");
+
+		// i64 DIV large 64-bit: 0x0000000A_00000005 / 0x00000002_00000001 = 5
+		b = new BytesBuffer();
+		emitI64(b, 5, 10);
+		emitI64(b, 1, 2);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 5, 0, "i64 div large");
+
+		// i64 DIV/REM by zero
+		b = new BytesBuffer();
+		emitI64(b, 42, 0);
+		emitI64(b, 0, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_DIV_BY_ZERO, "i64 div by zero");
+
+		b = new BytesBuffer();
+		emitI64(b, 42, 0);
+		emitI64(b, 0, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_DIV_BY_ZERO, "i64 rem by zero");
+
+		// i64 Int64.min / -1 and Int64.min % -1
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, -1, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_DIV);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.min / -1 traps VM_EXEC_PANIC");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, -1, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int64.min % -1 traps VM_EXEC_PANIC");
+
+		// i64 SHL: 0, 31, 32, 63, 64 (& 63 == 0)
+		b = new BytesBuffer();
+		emitI64(b, 0x12345678, 0x9ABCDEF0 | 0);
+		emitI64(b, 0, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0x12345678, 0x9ABCDEF0 | 0, "i64 shl 0");
+
+		b = new BytesBuffer();
+		emitI64(b, 1, 0);
+		emitI64(b, 31, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), VmExec.INT32_MIN, 0, "i64 shl 31");
+
+		b = new BytesBuffer();
+		emitI64(b, 0x12345678, 0);
+		emitI64(b, 32, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, 0x12345678, "i64 shl 32");
+
+		b = new BytesBuffer();
+		emitI64(b, 1, 0);
+		emitI64(b, 63, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, VmExec.INT32_MIN, "i64 shl 63");
+
+		b = new BytesBuffer();
+		emitI64(b, 0x12345678, 0x01020304);
+		emitI64(b, 64, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHL);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0x12345678, 0x01020304, "i64 shl 64 masks to 0");
+
+		// i64 SHR (arithmetic sign-extending): 31, 32, 63
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 31, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, -1, "i64 shr 31 sign-extend");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 32, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), VmExec.INT32_MIN, -1, "i64 shr 32 sign-extend");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 63, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), -1, -1, "i64 shr 63 sign-extend");
+
+		// i64 USHR (logical zero-filling): 31, 32, 63
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 31, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_USHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 0, 1, "i64 ushr 31 zero-fill");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 32, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_USHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), VmExec.INT32_MIN, 0, "i64 ushr 32 zero-fill");
+
+		b = new BytesBuffer();
+		emitI64(b, 0, VmExec.INT32_MIN);
+		emitI64(b, 63, 0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_USHR);
+		checkTopI64(runLowerAndExec(b.getBytes(), null, null), 1, 0, "i64 ushr 63 zero-fill");
+	}
+
+	static function testI32LargeMulAndRemOverflow():Void {
+		var b = new BytesBuffer();
+		emitI32(b, 0x7FFFFFFF);
+		emitI32(b, 0x7FFFFFFF);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "0x7FFFFFFF * 0x7FFFFFFF traps");
+
+		b = new BytesBuffer();
+		emitI32(b, 65536);
+		emitI32(b, 32768);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "65536 * 32768 traps");
+
+		b = new BytesBuffer();
+		emitI32(b, -65536);
+		emitI32(b, 32768);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), VmExec.INT32_MIN, "-65536 * 32768 == Int32.min");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MIN);
+		emitI32(b, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_MUL);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.min * -1 traps");
+
+		b = new BytesBuffer();
+		emitI32(b, VmExec.INT32_MIN);
+		emitI32(b, -1);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_REM);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "Int32.min % -1 traps");
+	}
+
+	static function testFloatNaNComparisonsAndSpaceship():Void {
+		// f64 -0.0 == +0.0
+		var b = new BytesBuffer();
+		emitF64(b, -0.0);
+		emitF64(b, 0.0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_EQ);
+		checkTopBool(runLowerAndExec(b.getBytes(), null, null), true, "f64 -0.0 == +0.0");
+
+		// f64 NaN comparisons
+		var ops = [
+			BbcWriter.BINOP_EQ,
+			BbcWriter.BINOP_NE,
+			BbcWriter.BINOP_LT,
+			BbcWriter.BINOP_LE,
+			BbcWriter.BINOP_GT,
+			BbcWriter.BINOP_GE
+		];
+		var expected = [false, true, false, false, false, false];
+		var names = ["EQ", "NE", "LT", "LE", "GT", "GE"];
+		var i = 0;
+		while (i < ops.length) {
+			b = new BytesBuffer();
+			emitF64(b, Math.NaN);
+			emitF64(b, 1.0);
+			b.addByte(BbcWriter.OP_BINOP);
+			b.addByte(ops[i]);
+			checkTopBool(runLowerAndExec(b.getBytes(), null, null), expected[i], "f64 NaN " + names[i] + " 1.0");
+
+			b = new BytesBuffer();
+			emitF32(b, Math.NaN);
+			emitF32(b, 1.0);
+			b.addByte(BbcWriter.OP_BINOP);
+			b.addByte(ops[i]);
+			checkTopBool(runLowerAndExec(b.getBytes(), null, null), expected[i], "f32 NaN " + names[i] + " 1.0");
+			i = i + 1;
+		}
+
+		// f64 & f32 NaN <=> traps VM_EXEC_PANIC (never returns 0)
+		b = new BytesBuffer();
+		emitF64(b, Math.NaN);
+		emitF64(b, 1.0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SPACESHIP);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "f64 NaN <=> 1.0 traps");
+
+		b = new BytesBuffer();
+		emitF64(b, 1.0);
+		emitF64(b, Math.NaN);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SPACESHIP);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "f64 1.0 <=> NaN traps");
+
+		b = new BytesBuffer();
+		emitF32(b, Math.NaN);
+		emitF32(b, Math.NaN);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SPACESHIP);
+		checkResErr(runLowerAndExec(b.getBytes(), null, null), VM_EXEC_PANIC, "f32 NaN <=> NaN traps");
+
+		// Valid f64 spaceship
+		b = new BytesBuffer();
+		emitF64(b, -0.0);
+		emitF64(b, 0.0);
+		b.addByte(BbcWriter.OP_BINOP);
+		b.addByte(BbcWriter.BINOP_SPACESHIP);
+		checkTopI32(runLowerAndExec(b.getBytes(), null, null), 0, "f64 -0.0 <=> +0.0 == 0");
+	}
+
+	static function testHeapRefOverflowCleanupAndNullConsts():Void {
+		// Lowering with bodyConsts = null must reject pool consts unconditionally
+		var sBuf = new BytesBuffer();
+		sBuf.addByte(BbcWriter.OP_CONST_STRING);
+		writeU32LE(sBuf, 0);
+		assertLowerErr(
+			VmLower.lowerCode("null_str", 0, 0, 0, 0, sBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+			LOWER_BODY_CONST_OOB,
+			"const_string rejected when bodyConsts=null"
+		);
+
+		var byBuf = new BytesBuffer();
+		byBuf.addByte(BbcWriter.OP_CONST_BYTES);
+		writeU32LE(byBuf, 0);
+		assertLowerErr(
+			VmLower.lowerCode("null_bytes", 0, 0, 0, 0, byBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+			LOWER_BODY_CONST_OOB,
+			"const_bytes rejected when bodyConsts=null"
+		);
+
+		var dBuf = new BytesBuffer();
+		dBuf.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		dBuf.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		writeU32LE(dBuf, 0);
+		assertLowerErr(
+			VmLower.lowerCode("null_dec", 0, 0, 0, 0, dBuf.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES, null),
+			LOWER_BODY_CONST_OOB,
+			"const_decimal128(pool) rejected when bodyConsts=null"
+		);
+
+		// pushHeapRef stack overflow must free L2 object so heap.liveObjects == 0
+		var consts:Array<BbcBodyConst> = [
+			{ kind: BbcWriter.CONST_STRING, data: Bytes.ofString("leak_check") },
+			{ kind: BbcWriter.CONST_BYTES, data: Bytes.ofString("bytes_check") },
+			{ kind: BbcWriter.CONST_DECIMAL128, data: Bytes.ofString("1.23") }
+		];
+		var ovfByBuf = new BytesBuffer();
+		ovfByBuf.addByte(BbcWriter.OP_CONST_BYTES);
+		writeU32LE(ovfByBuf, 1);
+		var ovfDBuf = new BytesBuffer();
+		ovfDBuf.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		ovfDBuf.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		writeU32LE(ovfDBuf, 2);
+		var cases = [sBuf.getBytes(), ovfByBuf.getBytes(), ovfDBuf.getBytes()];
+		var labels = ["string", "bytes", "decimal128"];
+		var i = 0;
+		while (i < cases.length) {
+			var heap = makeHeap();
+			var lRes = VmLower.lowerCode("ovf_" + labels[i], 0, 0, 0, 0, cases[i], VmLower.DEFAULT_MAX_COMPILED_BYTES, consts);
+			switch (lRes) {
+				case Err(e): check(false, "lower ovf_" + labels[i] + " failed: " + e.message);
+				case Ok(fn):
+					var zeroDepthSlots = new VmL1Slots(0, 65536);
+					var meter = makeMeter(10);
+					assertExecErr(
+						VmExec.execFunction(fn, zeroDepthSlots, meter, heap),
+						VM_EXEC_STACK_OVERFLOW,
+						"pushHeapRef overflow " + labels[i]
+					);
+					checkEqInt(heap.liveObjects, 0, "no L2 leak on overflow for " + labels[i]);
+			}
+			i = i + 1;
+		}
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failed = 0;
@@ -529,6 +1426,14 @@ class VmExecTest {
 		testRoundTripBbcAndLiterals();
 		testLowerNegativeAndBounds();
 		testExecNegativeAndFuel();
+		testConstPoolAndDecimal128();
+		testUnopPositiveAndNegative();
+		testBinopPositiveAndNegative();
+		testCastNumericPositiveAndNegative();
+		testI64ArithmeticAndShifts();
+		testI32LargeMulAndRemOverflow();
+		testFloatNaNComparisonsAndSpaceship();
+		testHeapRefOverflowCleanupAndNullConsts();
 
 		var total = passed + failed;
 		Console.log("VmExecTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");

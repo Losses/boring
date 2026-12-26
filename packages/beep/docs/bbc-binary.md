@@ -187,7 +187,7 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 | `0x06` | `const_f64` | Literal | `8B` LE IEEE 754 binary64 |
 | `0x07` | `const_decimal128` | Literal | `1B` tag (`0x01` = 16B BID128 LE, `0x02` = canonical `BODY.ConstPool` string idx) |
 | `0x08` | `const_string` | Literal | ULEB128 **`BODY.ConstPool`** string idx (never `POOL`) |
-| `0x09` | `const_bytes` | Literal | ULEB128 len + raw bytes (or chunked `DATA (0x0005)` reference when flagged) |
+| `0x09` | `const_bytes` | Literal | `4B` LE `BODY.ConstPool` bytes idx (`DATA (0x0005)` reserved for chunked static data) |
 | `0x0A` | `local_get` | Binding | ULEB128 pre-resolved `IrVar.id` |
 | `0x0B` | `local_let` | Binding | ULEB128 `IrVar.id`, `typeIdx`, initializer expr |
 | `0x0C` | `local_set` | Binding | ULEB128 `IrVar.id`, value expr |

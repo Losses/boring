@@ -4,6 +4,7 @@ import haxe.io.Bytes;
 import std.Result;
 import beep.BbcReader.BbcDecodedFn;
 import beep.BbcReader.BbcDecodedModule;
+import beep.BbcWriter.BbcBodyConst;
 
 enum VmLowerErrorCode {
 	LOWER_INVALID_LIMIT;
@@ -12,6 +13,12 @@ enum VmLowerErrorCode {
 	LOWER_UNSUPPORTED_OPCODE;
 	LOWER_TRUNCATED_OPCODE;
 	LOWER_INVALID_BOOL;
+	LOWER_INVALID_DECIMAL_TAG;
+	LOWER_BODY_CONST_OOB;
+	LOWER_BODY_CONST_KIND_MISMATCH;
+	LOWER_INVALID_UNOP_KIND;
+	LOWER_INVALID_BINOP_KIND;
+	LOWER_INVALID_CAST_KIND;
 }
 
 typedef VmLowerError = {
@@ -33,6 +40,8 @@ typedef FlatFunction = {
 	arg1:Array<Int>,
 	fuelCost:Array<Int>,
 	pcMap:Array<Int>,
+	bodyConsts:Array<BbcBodyConst>,
+	decPool:Array<Bytes>,
 	compiledBytes:Int
 }
 
@@ -46,7 +55,8 @@ typedef FlatModule = {
 /**
  * Deterministic .bbc -> flat integer VM bytecode lowering pass.
  * Enforces maxCompiledBytes (default 16 MiB), records exact pcMap for jump
- * resolution, and rejects invalid/truncated/unsupported opcodes without stubs.
+ * resolution, validates BODY.ConstPool and operator/cast tags, and rejects
+ * invalid/truncated/unsupported opcodes without stubs.
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
@@ -62,6 +72,12 @@ class VmLower {
 			case LOWER_UNSUPPORTED_OPCODE: "LOWER_UNSUPPORTED_OPCODE";
 			case LOWER_TRUNCATED_OPCODE: "LOWER_TRUNCATED_OPCODE";
 			case LOWER_INVALID_BOOL: "LOWER_INVALID_BOOL";
+			case LOWER_INVALID_DECIMAL_TAG: "LOWER_INVALID_DECIMAL_TAG";
+			case LOWER_BODY_CONST_OOB: "LOWER_BODY_CONST_OOB";
+			case LOWER_BODY_CONST_KIND_MISMATCH: "LOWER_BODY_CONST_KIND_MISMATCH";
+			case LOWER_INVALID_UNOP_KIND: "LOWER_INVALID_UNOP_KIND";
+			case LOWER_INVALID_BINOP_KIND: "LOWER_INVALID_BINOP_KIND";
+			case LOWER_INVALID_CAST_KIND: "LOWER_INVALID_CAST_KIND";
 		};
 	}
 
@@ -117,7 +133,8 @@ class VmLower {
 		localCount:Int,
 		inoutMask:Int,
 		code:Bytes,
-		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES
+		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES,
+		bodyConsts:Null<Array<BbcBodyConst>> = null
 	):Result<FlatFunction, VmLowerError> {
 		if (maxCompiledBytes <= 0) {
 			return Err(makeErr(
@@ -129,6 +146,8 @@ class VmLower {
 			));
 		}
 
+		var resolvedConsts:Array<BbcBodyConst> = bodyConsts != null ? bodyConsts : [];
+		var decPool:Array<Bytes> = [];
 		var ops:Array<Int> = [];
 		var arg0:Array<Int> = [];
 		var arg1:Array<Int> = [];
@@ -232,6 +251,202 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 8;
+			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+				if (pc + 1 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"const_decimal128 tag truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var tag = code.get(pc) & 0xFF;
+				pc = pc + 1;
+				if (tag == BbcWriter.DEC128_TAG_BID128) {
+					if (pc + 16 > len) {
+						return Err(makeErr(
+							LOWER_TRUNCATED_OPCODE,
+							"const_decimal128 BID128 payload truncated",
+							fnIdx,
+							opPc,
+							op
+						));
+					}
+					var bid = Bytes.alloc(16);
+					bid.blit(0, code, pc, 16);
+					var dPoolIdx = decPool.length;
+					decPool.push(bid);
+					ops.push(op);
+					arg0.push(tag);
+					arg1.push(dPoolIdx);
+					fuelCost.push(1);
+					pcMap.push(opPc);
+					compiledBytes = compiledBytes + BYTES_PER_INSN;
+					pc = pc + 16;
+				} else if (tag == BbcWriter.DEC128_TAG_POOL_STR) {
+					if (pc + 4 > len) {
+						return Err(makeErr(
+							LOWER_TRUNCATED_OPCODE,
+							"const_decimal128 BODY.ConstPool index truncated",
+							fnIdx,
+							opPc,
+							op
+						));
+					}
+					var dIdx = readI32LE(code, pc);
+					if (dIdx < 0 || dIdx >= resolvedConsts.length) {
+						return Err(makeErr(
+							LOWER_BODY_CONST_OOB,
+							"const_decimal128 index out of BODY.ConstPool bounds: " + dIdx,
+							fnIdx,
+							pc,
+							op
+						));
+					}
+					if (resolvedConsts[dIdx].kind != BbcWriter.CONST_DECIMAL128) {
+						return Err(makeErr(
+							LOWER_BODY_CONST_KIND_MISMATCH,
+							"const_decimal128 index points to non-decimal BODY.ConstPool entry",
+							fnIdx,
+							pc,
+							op
+						));
+					}
+					ops.push(op);
+					arg0.push(tag);
+					arg1.push(dIdx);
+					fuelCost.push(1);
+					pcMap.push(opPc);
+					compiledBytes = compiledBytes + BYTES_PER_INSN;
+					pc = pc + 4;
+				} else {
+					return Err(makeErr(
+						LOWER_INVALID_DECIMAL_TAG,
+						"const_decimal128 tag must be 1 or 2, got " + tag,
+						fnIdx,
+						pc - 1,
+						op
+					));
+				}
+			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						BbcWriter.opcodeName(op) + " operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var cIdx = readI32LE(code, pc);
+				if (cIdx < 0 || cIdx >= resolvedConsts.length) {
+					return Err(makeErr(
+						LOWER_BODY_CONST_OOB,
+						BbcWriter.opcodeName(op) + " index out of BODY.ConstPool bounds: " + cIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var expectedKind = op == BbcWriter.OP_CONST_STRING ? BbcWriter.CONST_STRING : BbcWriter.CONST_BYTES;
+				if (resolvedConsts[cIdx].kind != expectedKind) {
+					return Err(makeErr(
+						LOWER_BODY_CONST_KIND_MISMATCH,
+						BbcWriter.opcodeName(op) + " index points to wrong BODY.ConstPool kind",
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(cIdx);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_UNOP) {
+				if (pc + 1 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"unop operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var uKind = code.get(pc) & 0xFF;
+				if (uKind > BbcWriter.UNOP_BIT_NOT) {
+					return Err(makeErr(
+						LOWER_INVALID_UNOP_KIND,
+						"unop kind must be 0..2, got " + uKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(uKind);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_BINOP) {
+				if (pc + 1 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"binop operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var bKind = code.get(pc) & 0xFF;
+				if (bKind > BbcWriter.BINOP_IS) {
+					return Err(makeErr(
+						LOWER_INVALID_BINOP_KIND,
+						"binop kind must be 0..22, got " + bKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(bKind);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 1;
+			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
+				if (pc + 1 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"cast_numeric operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var castKind = code.get(pc) & 0xFF;
+				if (castKind > BbcWriter.CAST_TO_I32_WRAPPING) {
+					return Err(makeErr(
+						LOWER_INVALID_CAST_KIND,
+						"cast_numeric kind must be 0..4, got " + castKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(castKind);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 1;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
@@ -254,13 +469,16 @@ class VmLower {
 			arg1: arg1,
 			fuelCost: fuelCost,
 			pcMap: pcMap,
+			bodyConsts: resolvedConsts,
+			decPool: decPool,
 			compiledBytes: compiledBytes
 		});
 	}
 
 	public static function lowerFunction(
 		fn:BbcDecodedFn,
-		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES
+		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES,
+		bodyConsts:Null<Array<BbcBodyConst>> = null
 	):Result<FlatFunction, VmLowerError> {
 		return lowerCode(
 			fn.name,
@@ -269,7 +487,8 @@ class VmLower {
 			fn.localCount,
 			fn.inoutMask,
 			fn.code,
-			maxCompiledBytes
+			maxCompiledBytes,
+			bodyConsts
 		);
 	}
 
@@ -301,7 +520,7 @@ class VmLower {
 					0
 				));
 			}
-			var res = lowerFunction(mod.functions[i], remaining);
+			var res = lowerFunction(mod.functions[i], remaining, mod.bodyConsts);
 			switch (res) {
 				case Err(e):
 					return Err(e);

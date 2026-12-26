@@ -1,5 +1,6 @@
 package beep;
 
+import haxe.io.Bytes;
 import haxe.io.FPHelper;
 import std.Result;
 import beep.VmLower.FlatFunction;
@@ -9,6 +10,7 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmMemoryLimitError;
 import beep.VmSandbox.SandboxError;
 import beep.VmSandbox.VmSandboxMeter;
+import beep.VmSlabHeap;
 
 enum VmExecErrorCode {
 	VM_EXEC_INVALID_OPCODE;
@@ -18,6 +20,12 @@ enum VmExecErrorCode {
 	VM_EXEC_STACK_UNDERFLOW;
 	VM_EXEC_MEMORY_ERROR;
 	VM_EXEC_FN_NOT_FOUND;
+	VM_EXEC_PANIC;
+	VM_EXEC_DIV_BY_ZERO;
+	VM_EXEC_TYPE_ERROR;
+	VM_EXEC_CONST_ERROR;
+	VM_EXEC_HEAP_REQUIRED;
+	VM_EXEC_HEAP_ERROR;
 }
 
 typedef VmExecError = {
@@ -42,12 +50,19 @@ typedef VmExecResult = {
 
 /**
  * Flat integer dispatch loop for BeepVM writing directly into unboxed L1
- * parallel-array frame slots (tags, lo, hi, f64) with zero per-instruction
- * closure allocation and strict vmFuel metering.
+ * parallel-array frame slots (tags, lo, hi, f64) and L2 Slab heap with zero
+ * per-instruction closure allocation and strict vmFuel metering.
  * Zero std.StringBuf, zero Int/String switch, zero default:,
- * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
+ * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports,
+ * zero OP_NOP, zero OP_FMA.
  */
 class VmExec {
+	public static inline var INT32_MIN:Int = -2147483647 - 1;
+	public static inline var INT32_MAX:Int = 2147483647;
+	static inline var INT32_MIN_F:Float = -2147483648.0;
+	static inline var INT32_MAX_F:Float = 2147483647.0;
+	static inline var TWO_POW_32:Float = 4294967296.0;
+
 	public static function errorCodeName(code:VmExecErrorCode):String {
 		return switch (code) {
 			case VM_EXEC_INVALID_OPCODE: "VM_EXEC_INVALID_OPCODE";
@@ -57,6 +72,12 @@ class VmExec {
 			case VM_EXEC_STACK_UNDERFLOW: "VM_EXEC_STACK_UNDERFLOW";
 			case VM_EXEC_MEMORY_ERROR: "VM_EXEC_MEMORY_ERROR";
 			case VM_EXEC_FN_NOT_FOUND: "VM_EXEC_FN_NOT_FOUND";
+			case VM_EXEC_PANIC: "VM_EXEC_PANIC";
+			case VM_EXEC_DIV_BY_ZERO: "VM_EXEC_DIV_BY_ZERO";
+			case VM_EXEC_TYPE_ERROR: "VM_EXEC_TYPE_ERROR";
+			case VM_EXEC_CONST_ERROR: "VM_EXEC_CONST_ERROR";
+			case VM_EXEC_HEAP_REQUIRED: "VM_EXEC_HEAP_REQUIRED";
+			case VM_EXEC_HEAP_ERROR: "VM_EXEC_HEAP_ERROR";
 		};
 	}
 
@@ -92,13 +113,969 @@ class VmExec {
 	}
 
 	static function mapFuelErr(err:SandboxError, fnIdx:Int, pc:Int, opcode:Int):VmExecError {
-		return makeErr(VM_EXEC_FUEL_EXHAUSTED, err.message, fnIdx, pc, opcode);
+		var code = switch (err.code) {
+			case VM_FUEL_EXHAUSTED: VM_EXEC_FUEL_EXHAUSTED;
+			case VM_INVALID_CONFIG: VM_EXEC_MEMORY_ERROR;
+			case VM_NATIVE_EPOCH_CANCELLED: VM_EXEC_PANIC;
+			case VM_ALLOC_LIMIT_EXCEEDED: VM_EXEC_MEMORY_ERROR;
+			case VM_ALLOC_DEPTH_EXCEEDED: VM_EXEC_MEMORY_ERROR;
+			case VM_ALLOC_NODE_LIMIT_EXCEEDED: VM_EXEC_MEMORY_ERROR;
+			case VM_EXT_BUF_INVALID_HANDLE: VM_EXEC_MEMORY_ERROR;
+			case VM_EXT_BUF_STALE_HANDLE: VM_EXEC_MEMORY_ERROR;
+			case VM_EXT_BUF_READ_ONLY: VM_EXEC_MEMORY_ERROR;
+			case VM_EXT_BUF_OOB: VM_EXEC_MEMORY_ERROR;
+			case VM_EXT_BUF_QUOTA_EXCEEDED: VM_EXEC_MEMORY_ERROR;
+		};
+		return makeErr(code, err.message, fnIdx, pc, opcode);
+	}
+
+	public static function toF32(v:Float):Float {
+		return FPHelper.i32ToFloat(FPHelper.floatToI32(v));
+	}
+
+	public static function normalizeZero(v:Float):Float {
+		return v == 0.0 ? 0.0 : v;
+	}
+
+	/**
+	 * Canonical IEEE-754 binary64 bit pair for equality/hashing:
+	 * -0.0 -> +0.0 (lo=0, hi=0), all NaNs -> quiet NaN (lo=0, hi=0x7FF80000).
+	 */
+	public static function canonicalF64Bits(v:Float):{ lo:Int, hi:Int } {
+		if (Math.isNaN(v)) {
+			return { lo: 0, hi: 0x7FF80000 };
+		}
+		if (v == 0.0) {
+			return { lo: 0, hi: 0 };
+		}
+		var bits = FPHelper.doubleToI64(v);
+		return { lo: bits.low, hi: bits.high };
+	}
+
+	static function i64ToFloat(lo:Int, hi:Int):Float {
+		var loU:Float = VmMemory.u32ToFloat(lo);
+		var hiS:Float = hi * 1.0;
+		return hiS * TWO_POW_32 + loU;
+	}
+
+	static function i64Add(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+		var rLo = (aLo + bLo) | 0;
+		var aLoU = VmMemory.u32ToFloat(aLo);
+		var bLoU = VmMemory.u32ToFloat(bLo);
+		var carry = (aLoU + bLoU) >= TWO_POW_32 ? 1 : 0;
+		var rHi = (aHi + bHi + carry) | 0;
+		var sameSign = ((aHi ^ bHi) & INT32_MIN) == 0;
+		var diffResult = ((aHi ^ rHi) & INT32_MIN) != 0;
+		if (sameSign && diffResult) {
+			return Err("i64 addition overflow");
+		}
+		return Ok({ lo: rLo, hi: rHi });
+	}
+
+	static function i64Sub(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+		var rLo = (aLo - bLo) | 0;
+		var aLoU = VmMemory.u32ToFloat(aLo);
+		var bLoU = VmMemory.u32ToFloat(bLo);
+		var borrow = aLoU < bLoU ? 1 : 0;
+		var rHi = (aHi - bHi - borrow) | 0;
+		var diffSign = ((aHi ^ bHi) & INT32_MIN) != 0;
+		var diffResult = ((aHi ^ rHi) & INT32_MIN) != 0;
+		if (diffSign && diffResult) {
+			return Err("i64 subtraction overflow");
+		}
+		return Ok({ lo: rLo, hi: rHi });
+	}
+
+	static function i64CmpSigned(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Int {
+		if (aHi < bHi) return -1;
+		if (aHi > bHi) return 1;
+		var aLoU = VmMemory.u32ToFloat(aLo);
+		var bLoU = VmMemory.u32ToFloat(bLo);
+		if (aLoU < bLoU) return -1;
+		if (aLoU > bLoU) return 1;
+		return 0;
+	}
+
+	static function i64Neg(lo:Int, hi:Int):Result<{ lo:Int, hi:Int }, String> {
+		if (lo == 0 && hi == INT32_MIN) {
+			return Err("i64 negation overflow: -Int64.min");
+		}
+		var invLo = ~lo;
+		var invHi = ~hi;
+		var rLo = (invLo + 1) | 0;
+		var carry = invLo == -1 ? 1 : 0;
+		var rHi = (invHi + carry) | 0;
+		return Ok({ lo: rLo, hi: rHi });
+	}
+
+	static function u32Lt(x:Int, y:Int):Bool {
+		var mask = INT32_MIN;
+		var ux = (x ^ mask) | 0;
+		var uy = (y ^ mask) | 0;
+		return ux < uy;
+	}
+
+	static function u64AddCarry(aLo:Int, aHi:Int, bLo:Int, bHi:Int):{ lo:Int, hi:Int, carry:Bool } {
+		var rLo = (aLo + bLo) | 0;
+		var cLo = u32Lt(rLo, aLo) ? 1 : 0;
+		var tHi = (aHi + bHi) | 0;
+		var cHi1 = u32Lt(tHi, aHi) ? 1 : 0;
+		var rHi = (tHi + cLo) | 0;
+		var cHi2 = (cLo != 0 && rHi == 0) ? 1 : 0;
+		return { lo: rLo, hi: rHi, carry: (cHi1 + cHi2) != 0 };
+	}
+
+	static function u64SubUnchecked(aLo:Int, aHi:Int, bLo:Int, bHi:Int):{ lo:Int, hi:Int } {
+		var rLo = (aLo - bLo) | 0;
+		var borrow = u32Lt(aLo, bLo) ? 1 : 0;
+		var rHi = (aHi - bHi - borrow) | 0;
+		return { lo: rLo, hi: rHi };
+	}
+
+	static function u64Cmp(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Int {
+		if (aHi != bHi) {
+			return u32Lt(aHi, bHi) ? -1 : 1;
+		}
+		if (aLo != bLo) {
+			return u32Lt(aLo, bLo) ? -1 : 1;
+		}
+		return 0;
+	}
+
+	static function i64AbsUnsigned(lo:Int, hi:Int):{ lo:Int, hi:Int } {
+		if (hi < 0) {
+			var invLo = ~lo;
+			var invHi = ~hi;
+			var rLo = (invLo + 1) | 0;
+			var carry = invLo == -1 ? 1 : 0;
+			var rHi = (invHi + carry) | 0;
+			return { lo: rLo, hi: rHi };
+		}
+		return { lo: lo, hi: hi };
+	}
+
+	static function i64NegateUnchecked(lo:Int, hi:Int):{ lo:Int, hi:Int } {
+		var invLo = ~lo;
+		var invHi = ~hi;
+		var rLo = (invLo + 1) | 0;
+		var carry = invLo == -1 ? 1 : 0;
+		var rHi = (invHi + carry) | 0;
+		return { lo: rLo, hi: rHi };
+	}
+
+	static function i64Mul(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+		if ((aLo == 0 && aHi == 0) || (bLo == 0 && bHi == 0)) {
+			return Ok({ lo: 0, hi: 0 });
+		}
+		var negRes = (aHi < 0) != (bHi < 0);
+		var ua = i64AbsUnsigned(aLo, aHi);
+		var ub = i64AbsUnsigned(bLo, bHi);
+
+		var resLo = 0;
+		var resHi = 0;
+		var curLo = ua.lo;
+		var curHi = ua.hi;
+		var mLo = ub.lo;
+		var mHi = ub.hi;
+		var curOverflowed = false;
+
+		while (mLo != 0 || mHi != 0) {
+			if ((mLo & 1) != 0) {
+				if (curOverflowed) {
+					return Err("i64 multiplication overflow");
+				}
+				var sum = u64AddCarry(resLo, resHi, curLo, curHi);
+				if (sum.carry) {
+					return Err("i64 multiplication overflow");
+				}
+				resLo = sum.lo;
+				resHi = sum.hi;
+			}
+			mLo = ((mLo >>> 1) | ((mHi & 1) << 31)) | 0;
+			mHi = (mHi >>> 1) | 0;
+			if (mLo != 0 || mHi != 0) {
+				if ((curHi & INT32_MIN) != 0) {
+					curOverflowed = true;
+				}
+				curHi = ((curHi << 1) | (curLo >>> 31)) | 0;
+				curLo = (curLo << 1) | 0;
+			}
+		}
+
+		if (negRes) {
+			if ((resHi & INT32_MIN) != 0 && !(resHi == INT32_MIN && resLo == 0)) {
+				return Err("i64 multiplication overflow");
+			}
+			if (resHi == INT32_MIN && resLo == 0) {
+				return Ok({ lo: 0, hi: INT32_MIN });
+			}
+			return Ok(i64NegateUnchecked(resLo, resHi));
+		}
+		if ((resHi & INT32_MIN) != 0) {
+			return Err("i64 multiplication overflow");
+		}
+		return Ok({ lo: resLo, hi: resHi });
+	}
+
+	static function u64DivRem(nLo:Int, nHi:Int, dLo:Int, dHi:Int):{ qLo:Int, qHi:Int, rLo:Int, rHi:Int } {
+		var qLo = 0;
+		var qHi = 0;
+		var rLo = 0;
+		var rHi = 0;
+		var bit = 63;
+		while (bit >= 0) {
+			rHi = ((rHi << 1) | (rLo >>> 31)) | 0;
+			rLo = (rLo << 1) | 0;
+			var nBit = bit >= 32 ? ((nHi >>> (bit - 32)) & 1) : ((nLo >>> bit) & 1);
+			rLo = (rLo | nBit) | 0;
+			if (u64Cmp(rLo, rHi, dLo, dHi) >= 0) {
+				var sub = u64SubUnchecked(rLo, rHi, dLo, dHi);
+				rLo = sub.lo;
+				rHi = sub.hi;
+				if (bit >= 32) {
+					qHi = (qHi | (1 << (bit - 32))) | 0;
+				} else {
+					qLo = (qLo | (1 << bit)) | 0;
+				}
+			}
+			bit = bit - 1;
+		}
+		return { qLo: qLo, qHi: qHi, rLo: rLo, rHi: rHi };
+	}
+
+	static function i64Shl(lo:Int, hi:Int, count:Int):{ lo:Int, hi:Int } {
+		var s = count & 63;
+		if (s == 0) return { lo: lo, hi: hi };
+		if (s < 32) {
+			return {
+				lo: (lo << s) | 0,
+				hi: ((hi << s) | (lo >>> (32 - s))) | 0
+			};
+		}
+		if (s == 32) return { lo: 0, hi: lo };
+		return { lo: 0, hi: (lo << (s - 32)) | 0 };
+	}
+
+	static function i64Shr(lo:Int, hi:Int, count:Int):{ lo:Int, hi:Int } {
+		var s = count & 63;
+		if (s == 0) return { lo: lo, hi: hi };
+		if (s < 32) {
+			return {
+				lo: ((lo >>> s) | (hi << (32 - s))) | 0,
+				hi: (hi >> s) | 0
+			};
+		}
+		var signFill = (hi >> 31) | 0;
+		if (s == 32) return { lo: hi, hi: signFill };
+		return { lo: (hi >> (s - 32)) | 0, hi: signFill };
+	}
+
+	static function i64Ushr(lo:Int, hi:Int, count:Int):{ lo:Int, hi:Int } {
+		var s = count & 63;
+		if (s == 0) return { lo: lo, hi: hi };
+		if (s < 32) {
+			return {
+				lo: ((lo >>> s) | (hi << (32 - s))) | 0,
+				hi: (hi >>> s) | 0
+			};
+		}
+		if (s == 32) return { lo: hi, hi: 0 };
+		return { lo: (hi >>> (s - 32)) | 0, hi: 0 };
+	}
+
+	static function allocLengthPrefixed(
+		heap:Null<VmSlabHeap>,
+		meter:VmSandboxMeter,
+		objTag:Int,
+		payload:Bytes,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Int, VmExecError> {
+		if (heap == null) {
+			return Err(makeErr(
+				VM_EXEC_HEAP_REQUIRED,
+				"L2 Slab heap required for " + BbcWriter.opcodeName(op),
+				fnIdx,
+				pc,
+				op
+			));
+		}
+		var totalLen = 4 + payload.length;
+		switch (meter.chargeAlloc(totalLen, 1, 1)) {
+			case Err(se):
+				return Err(mapFuelErr(se, fnIdx, pc, op));
+			case Ok(_):
+		}
+		var refRes = heap.alloc(objTag, totalLen, 0, 0);
+		var heapRef = switch (refRes) {
+			case Err(e):
+				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+			case Ok(r): r;
+		};
+		var buf = Bytes.alloc(totalLen);
+		var pLen = payload.length;
+		buf.set(0, pLen & 0xFF);
+		buf.set(1, (pLen >>> 8) & 0xFF);
+		buf.set(2, (pLen >>> 16) & 0xFF);
+		buf.set(3, (pLen >>> 24) & 0xFF);
+		if (pLen > 0) {
+			buf.blit(4, payload, 0, pLen);
+		}
+		switch (heap.writePayloadBytes(heapRef, 0, buf, 0, totalLen)) {
+			case Err(e):
+				heap.free(heapRef);
+				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
+			case Ok(_):
+		}
+		return Ok(heapRef);
+	}
+
+	public static function readLengthPrefixed(heap:VmSlabHeap, heapRef:Int):Result<Bytes, VmExecError> {
+		var hdrRes = heap.readPayloadBytes(heapRef, 0, 4);
+		var hdr = switch (hdrRes) {
+			case Err(e):
+				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, 0));
+			case Ok(b): b;
+		};
+		var b0 = hdr.get(0) & 0xFF;
+		var b1 = hdr.get(1) & 0xFF;
+		var b2 = hdr.get(2) & 0xFF;
+		var b3 = hdr.get(3) & 0xFF;
+		var pLen = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) | 0;
+		if (pLen < 0) {
+			return Err(makeErr(VM_EXEC_HEAP_ERROR, "negative length prefix in L2 object", 0, 0, 0));
+		}
+		return switch (heap.readPayloadBytes(heapRef, 4, pLen)) {
+			case Err(e): Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, 0));
+			case Ok(b): Ok(b);
+		};
+	}
+
+	static function i32AddChecked(a:Int, b:Int):Result<Int, String> {
+		if ((b > 0 && a > INT32_MAX - b) || (b < 0 && a < INT32_MIN - b)) {
+			return Err("i32 addition overflow");
+		}
+		return Ok((a + b) | 0);
+	}
+
+	static function i32SubChecked(a:Int, b:Int):Result<Int, String> {
+		if ((b < 0 && a > INT32_MAX + b) || (b > 0 && a < INT32_MIN + b)) {
+			return Err("i32 subtraction overflow");
+		}
+		return Ok((a - b) | 0);
+	}
+
+	static function i32MulExact(a:Int, b:Int):Int {
+		var aLo = a & 0xFFFF;
+		var aHi = (a >>> 16) & 0xFFFF;
+		return (((aLo * b) | 0) + (((aHi * b) << 16) | 0)) | 0;
+	}
+
+	static function i32MulChecked(a:Int, b:Int):Result<Int, String> {
+		if (a == 0 || b == 0) {
+			return Ok(0);
+		}
+		if ((a == -1 && b == INT32_MIN) || (b == -1 && a == INT32_MIN)) {
+			return Err("i32 multiplication overflow");
+		}
+		if (a > 0) {
+			if (b > 0) {
+				if (a > Std.int(INT32_MAX / b)) {
+					return Err("i32 multiplication overflow");
+				}
+			} else {
+				if (b < Std.int(INT32_MIN / a)) {
+					return Err("i32 multiplication overflow");
+				}
+			}
+		} else {
+			if (b > 0) {
+				if (a < Std.int(INT32_MIN / b)) {
+					return Err("i32 multiplication overflow");
+				}
+			} else {
+				if (a < Std.int(INT32_MAX / b)) {
+					return Err("i32 multiplication overflow");
+				}
+			}
+		}
+		return Ok(i32MulExact(a, b));
+	}
+
+	static function floatToI32Wrapping(v:Float):Int {
+		if (Math.isNaN(v) || !Math.isFinite(v)) {
+			return 0;
+		}
+		var trunc = v >= 0.0 ? Math.floor(v) : Math.ceil(v);
+		var m = trunc % TWO_POW_32;
+		if (m < 0.0) {
+			m = m + TWO_POW_32;
+		}
+		if (m >= 2147483648.0) {
+			m = m - TWO_POW_32;
+		}
+		return Std.int(m);
+	}
+
+	static function execUnop(
+		uKind:Int,
+		slots:VmL1Slots,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (slots.top < 1) {
+			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "unop requires 1 operand", fnIdx, pc, op));
+		}
+		var idx = slots.top - 1;
+		var tag = slots.tags[idx];
+		var lo = slots.lo[idx];
+		var hi = slots.hi[idx];
+		var f64 = slots.f64[idx];
+
+		if (uKind == BbcWriter.UNOP_NEG) {
+			if (tag == VmMemory.TAG_I32) {
+				if (lo == INT32_MIN) {
+					return Err(makeErr(VM_EXEC_PANIC, "integer negation overflow: -Int32.min", fnIdx, pc, op));
+				}
+				slots.lo[idx] = (-lo) | 0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				return switch (i64Neg(lo, hi)) {
+					case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+					case Ok(res):
+						slots.lo[idx] = res.lo;
+						slots.hi[idx] = res.hi;
+						Ok(true);
+				};
+			} else if (tag == VmMemory.TAG_F32) {
+				slots.lo[idx] = (lo ^ INT32_MIN) | 0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F64) {
+				slots.f64[idx] = -f64;
+				return Ok(true);
+			} else {
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "unop neg requires numeric operand", fnIdx, pc, op));
+			}
+		} else if (uKind == BbcWriter.UNOP_NOT) {
+			if (tag == VmMemory.TAG_BOOL) {
+				slots.lo[idx] = lo == 0 ? 1 : 0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "unop not requires Bool operand", fnIdx, pc, op));
+		} else if (uKind == BbcWriter.UNOP_BIT_NOT) {
+			if (tag == VmMemory.TAG_I32) {
+				slots.lo[idx] = ~lo;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				slots.lo[idx] = ~lo;
+				slots.hi[idx] = ~hi;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "unop bit_not requires integer operand", fnIdx, pc, op));
+		}
+		return Err(makeErr(VM_EXEC_INVALID_OPCODE, "invalid unop kind: " + uKind, fnIdx, pc, op));
+	}
+
+	static function cmpToInt(lhs:Float, rhs:Float):Int {
+		var a = normalizeZero(lhs);
+		var b = normalizeZero(rhs);
+		if (a < b) return -1;
+		if (a > b) return 1;
+		return 0;
+	}
+
+	static function execBinopI32(
+		bKind:Int,
+		a:Int,
+		b:Int,
+		slots:VmL1Slots,
+		lIdx:Int,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (bKind == BbcWriter.BINOP_ADD) {
+			return switch (i32AddChecked(a, b)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_SUB) {
+			return switch (i32SubChecked(a, b)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_MUL) {
+			return switch (i32MulChecked(a, b)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_DIV) {
+			if (b == 0) {
+				return Err(makeErr(VM_EXEC_DIV_BY_ZERO, "i32 division by zero", fnIdx, pc, op));
+			}
+			if (a == INT32_MIN && b == -1) {
+				return Err(makeErr(VM_EXEC_PANIC, "i32 division overflow: Int32.min / -1", fnIdx, pc, op));
+			}
+			slots.lo[lIdx] = Std.int(a / b);
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_REM) {
+			if (b == 0) {
+				return Err(makeErr(VM_EXEC_DIV_BY_ZERO, "i32 remainder by zero", fnIdx, pc, op));
+			}
+			if (a == INT32_MIN && b == -1) {
+				return Err(makeErr(VM_EXEC_PANIC, "i32 remainder overflow: Int32.min % -1", fnIdx, pc, op));
+			}
+			slots.lo[lIdx] = a % b;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_EQ) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a == b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_NE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a != b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a < b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a <= b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a > b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = a >= b ? 1 : 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SPACESHIP) {
+			slots.lo[lIdx] = a < b ? -1 : (a > b ? 1 : 0);
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_AND) {
+			slots.lo[lIdx] = a & b;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_OR) {
+			slots.lo[lIdx] = a | b;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_XOR) {
+			slots.lo[lIdx] = a ^ b;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SHL) {
+			slots.lo[lIdx] = a << (b & 31);
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SHR) {
+			slots.lo[lIdx] = a >> (b & 31);
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_USHR) {
+			slots.lo[lIdx] = a >>> (b & 31);
+			return Ok(true);
+		}
+		return Err(makeErr(VM_EXEC_TYPE_ERROR, "unsupported i32 binop kind: " + bKind, fnIdx, pc, op));
+	}
+
+	static function execBinopI64(
+		bKind:Int,
+		aLo:Int,
+		aHi:Int,
+		bLo:Int,
+		bHi:Int,
+		slots:VmL1Slots,
+		lIdx:Int,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (bKind == BbcWriter.BINOP_ADD) {
+			return switch (i64Add(aLo, aHi, bLo, bHi)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r.lo;
+					slots.hi[lIdx] = r.hi;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_SUB) {
+			return switch (i64Sub(aLo, aHi, bLo, bHi)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r.lo;
+					slots.hi[lIdx] = r.hi;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_MUL) {
+			return switch (i64Mul(aLo, aHi, bLo, bHi)) {
+				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+				case Ok(r):
+					slots.lo[lIdx] = r.lo;
+					slots.hi[lIdx] = r.hi;
+					Ok(true);
+			};
+		} else if (bKind == BbcWriter.BINOP_DIV) {
+			if (bLo == 0 && bHi == 0) {
+				return Err(makeErr(VM_EXEC_DIV_BY_ZERO, "i64 division by zero", fnIdx, pc, op));
+			}
+			if (aLo == 0 && aHi == INT32_MIN && bLo == -1 && bHi == -1) {
+				return Err(makeErr(VM_EXEC_PANIC, "i64 division overflow: Int64.min / -1", fnIdx, pc, op));
+			}
+			var ua = i64AbsUnsigned(aLo, aHi);
+			var ub = i64AbsUnsigned(bLo, bHi);
+			var dr = u64DivRem(ua.lo, ua.hi, ub.lo, ub.hi);
+			var negQ = (aHi < 0) != (bHi < 0);
+			var q = negQ ? i64NegateUnchecked(dr.qLo, dr.qHi) : { lo: dr.qLo, hi: dr.qHi };
+			slots.lo[lIdx] = q.lo;
+			slots.hi[lIdx] = q.hi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_REM) {
+			if (bLo == 0 && bHi == 0) {
+				return Err(makeErr(VM_EXEC_DIV_BY_ZERO, "i64 remainder by zero", fnIdx, pc, op));
+			}
+			if (aLo == 0 && aHi == INT32_MIN && bLo == -1 && bHi == -1) {
+				return Err(makeErr(VM_EXEC_PANIC, "i64 remainder overflow: Int64.min % -1", fnIdx, pc, op));
+			}
+			var ua = i64AbsUnsigned(aLo, aHi);
+			var ub = i64AbsUnsigned(bLo, bHi);
+			var dr = u64DivRem(ua.lo, ua.hi, ub.lo, ub.hi);
+			var rem = aHi < 0 ? i64NegateUnchecked(dr.rLo, dr.rHi) : { lo: dr.rLo, hi: dr.rHi };
+			slots.lo[lIdx] = rem.lo;
+			slots.hi[lIdx] = rem.hi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_EQ) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = (aLo == bLo && aHi == bHi) ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_NE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = (aLo != bLo || aHi != bHi) ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = i64CmpSigned(aLo, aHi, bLo, bHi) < 0 ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = i64CmpSigned(aLo, aHi, bLo, bHi) <= 0 ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = i64CmpSigned(aLo, aHi, bLo, bHi) > 0 ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = i64CmpSigned(aLo, aHi, bLo, bHi) >= 0 ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SPACESHIP) {
+			slots.tags[lIdx] = VmMemory.TAG_I32;
+			slots.lo[lIdx] = i64CmpSigned(aLo, aHi, bLo, bHi);
+			slots.hi[lIdx] = 0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_AND) {
+			slots.lo[lIdx] = aLo & bLo;
+			slots.hi[lIdx] = aHi & bHi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_OR) {
+			slots.lo[lIdx] = aLo | bLo;
+			slots.hi[lIdx] = aHi | bHi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_BIT_XOR) {
+			slots.lo[lIdx] = aLo ^ bLo;
+			slots.hi[lIdx] = aHi ^ bHi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SHL) {
+			var r = i64Shl(aLo, aHi, bLo);
+			slots.lo[lIdx] = r.lo;
+			slots.hi[lIdx] = r.hi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SHR) {
+			var r = i64Shr(aLo, aHi, bLo);
+			slots.lo[lIdx] = r.lo;
+			slots.hi[lIdx] = r.hi;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_USHR) {
+			var r = i64Ushr(aLo, aHi, bLo);
+			slots.lo[lIdx] = r.lo;
+			slots.hi[lIdx] = r.hi;
+			return Ok(true);
+		}
+		return Err(makeErr(VM_EXEC_TYPE_ERROR, "unsupported i64 binop kind: " + bKind, fnIdx, pc, op));
+	}
+
+	static function execBinopFloat(
+		bKind:Int,
+		a:Float,
+		b:Float,
+		isF32:Bool,
+		slots:VmL1Slots,
+		lIdx:Int,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (bKind == BbcWriter.BINOP_ADD || bKind == BbcWriter.BINOP_SUB || bKind == BbcWriter.BINOP_MUL
+			|| bKind == BbcWriter.BINOP_DIV || bKind == BbcWriter.BINOP_REM) {
+			var res:Float = 0.0;
+			if (bKind == BbcWriter.BINOP_ADD) {
+				res = a + b;
+			} else if (bKind == BbcWriter.BINOP_SUB) {
+				res = a - b;
+			} else if (bKind == BbcWriter.BINOP_MUL) {
+				res = a * b;
+			} else if (bKind == BbcWriter.BINOP_DIV) {
+				res = a / b;
+			} else {
+				res = a % b;
+			}
+			if (isF32) {
+				slots.tags[lIdx] = VmMemory.TAG_F32;
+				slots.lo[lIdx] = FPHelper.floatToI32(res);
+				slots.hi[lIdx] = 0;
+				slots.f64[lIdx] = 0.0;
+			} else {
+				slots.tags[lIdx] = VmMemory.TAG_F64;
+				slots.lo[lIdx] = 0;
+				slots.hi[lIdx] = 0;
+				slots.f64[lIdx] = res;
+			}
+			return Ok(true);
+		}
+		var na = normalizeZero(a);
+		var nb = normalizeZero(b);
+		if (bKind == BbcWriter.BINOP_EQ) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na == nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_NE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na != nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na < nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_LE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na <= nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GT) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na > nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_GE) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = na >= nb ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		} else if (bKind == BbcWriter.BINOP_SPACESHIP) {
+			if (Math.isNaN(na) || Math.isNaN(nb)) {
+				return Err(makeErr(
+					VM_EXEC_PANIC,
+					"unordered NaN operand in float spaceship (<=>)",
+					fnIdx,
+					pc,
+					op
+				));
+			}
+			slots.tags[lIdx] = VmMemory.TAG_I32;
+			slots.lo[lIdx] = cmpToInt(na, nb);
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
+		}
+		return Err(makeErr(VM_EXEC_TYPE_ERROR, "unsupported float binop kind: " + bKind, fnIdx, pc, op));
+	}
+
+	static function execBinop(
+		bKind:Int,
+		slots:VmL1Slots,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (slots.top < 2) {
+			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", fnIdx, pc, op));
+		}
+		var rIdx = slots.top - 1;
+		var lIdx = slots.top - 2;
+		var lTag = slots.tags[lIdx];
+		var rTag = slots.tags[rIdx];
+		var lLo = slots.lo[lIdx];
+		var lHi = slots.hi[lIdx];
+		var lF64 = slots.f64[lIdx];
+		var rLo = slots.lo[rIdx];
+		var rHi = slots.hi[rIdx];
+		var rF64 = slots.f64[rIdx];
+
+		// Clear top slot before returning result in lIdx
+		slots.tags[rIdx] = VmMemory.TAG_UNIT;
+		slots.lo[rIdx] = 0;
+		slots.hi[rIdx] = 0;
+		slots.f64[rIdx] = 0.0;
+		slots.top = rIdx;
+
+		if (lTag == VmMemory.TAG_I32 && rTag == VmMemory.TAG_I32) {
+			return execBinopI32(bKind, lLo, rLo, slots, lIdx, fnIdx, pc, op);
+		}
+		if (lTag == VmMemory.TAG_I64 && rTag == VmMemory.TAG_I64) {
+			return execBinopI64(bKind, lLo, lHi, rLo, rHi, slots, lIdx, fnIdx, pc, op);
+		}
+		if (lTag == VmMemory.TAG_F32 && rTag == VmMemory.TAG_F32) {
+			var af = FPHelper.i32ToFloat(lLo);
+			var bf = FPHelper.i32ToFloat(rLo);
+			return execBinopFloat(bKind, af, bf, true, slots, lIdx, fnIdx, pc, op);
+		}
+		if (lTag == VmMemory.TAG_F64 && rTag == VmMemory.TAG_F64) {
+			return execBinopFloat(bKind, lF64, rF64, false, slots, lIdx, fnIdx, pc, op);
+		}
+		if (lTag == VmMemory.TAG_BOOL && rTag == VmMemory.TAG_BOOL) {
+			if (bKind == BbcWriter.BINOP_EQ) {
+				slots.lo[lIdx] = lLo == rLo ? 1 : 0;
+				return Ok(true);
+			} else if (bKind == BbcWriter.BINOP_NE) {
+				slots.lo[lIdx] = lLo != rLo ? 1 : 0;
+				return Ok(true);
+			}
+		}
+		return Err(makeErr(
+			VM_EXEC_TYPE_ERROR,
+			"binop operand type mismatch (lTag=" + lTag + ", rTag=" + rTag + ")",
+			fnIdx,
+			pc,
+			op
+		));
+	}
+
+	static function execCastNumeric(
+		castKind:Int,
+		slots:VmL1Slots,
+		fnIdx:Int,
+		pc:Int,
+		op:Int
+	):Result<Bool, VmExecError> {
+		if (slots.top < 1) {
+			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "cast_numeric requires 1 operand", fnIdx, pc, op));
+		}
+		var idx = slots.top - 1;
+		var tag = slots.tags[idx];
+		var lo = slots.lo[idx];
+		var hi = slots.hi[idx];
+		var f64 = slots.f64[idx];
+
+		if (castKind == BbcWriter.CAST_FROM) {
+			if (tag == VmMemory.TAG_I32 || tag == VmMemory.TAG_I64 || tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric from requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_F32) {
+			var fv:Float = 0.0;
+			if (tag == VmMemory.TAG_I32) {
+				fv = lo * 1.0;
+			} else if (tag == VmMemory.TAG_I64) {
+				fv = i64ToFloat(lo, hi);
+			} else if (tag == VmMemory.TAG_F32) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F64) {
+				fv = f64;
+			} else {
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toF32 requires numeric operand", fnIdx, pc, op));
+			}
+			slots.tags[idx] = VmMemory.TAG_F32;
+			slots.lo[idx] = FPHelper.floatToI32(fv);
+			slots.hi[idx] = 0;
+			slots.f64[idx] = 0.0;
+			return Ok(true);
+		} else if (castKind == BbcWriter.CAST_TO_F64) {
+			var fv:Float = 0.0;
+			if (tag == VmMemory.TAG_I32) {
+				fv = lo * 1.0;
+			} else if (tag == VmMemory.TAG_I64) {
+				fv = i64ToFloat(lo, hi);
+			} else if (tag == VmMemory.TAG_F32) {
+				fv = FPHelper.i32ToFloat(lo);
+			} else if (tag == VmMemory.TAG_F64) {
+				return Ok(true);
+			} else {
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toF64 requires numeric operand", fnIdx, pc, op));
+			}
+			slots.tags[idx] = VmMemory.TAG_F64;
+			slots.lo[idx] = 0;
+			slots.hi[idx] = 0;
+			slots.f64[idx] = fv;
+			return Ok(true);
+		} else if (castKind == BbcWriter.CAST_TO_I32_CHECKED) {
+			if (tag == VmMemory.TAG_I32) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				var expectedHi = lo >> 31;
+				if (hi != expectedHi) {
+					return Err(makeErr(VM_EXEC_PANIC, "i64 to i32 checked overflow", fnIdx, pc, op));
+				}
+				slots.tags[idx] = VmMemory.TAG_I32;
+				slots.hi[idx] = 0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				if (Math.isNaN(fv) || !Math.isFinite(fv) || fv < INT32_MIN_F || fv > INT32_MAX_F) {
+					return Err(makeErr(VM_EXEC_PANIC, "float to i32 checked overflow or non-finite", fnIdx, pc, op));
+				}
+				var trunc = fv >= 0.0 ? Math.floor(fv) : Math.ceil(fv);
+				slots.tags[idx] = VmMemory.TAG_I32;
+				slots.lo[idx] = Std.int(trunc);
+				slots.hi[idx] = 0;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toI32Checked requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_I32_WRAPPING) {
+			if (tag == VmMemory.TAG_I32) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				slots.tags[idx] = VmMemory.TAG_I32;
+				slots.hi[idx] = 0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				slots.tags[idx] = VmMemory.TAG_I32;
+				slots.lo[idx] = floatToI32Wrapping(fv);
+				slots.hi[idx] = 0;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toI32Wrapping requires numeric operand", fnIdx, pc, op));
+		}
+		return Err(makeErr(VM_EXEC_INVALID_OPCODE, "invalid cast_numeric kind: " + castKind, fnIdx, pc, op));
 	}
 
 	public static function execFunction(
 		fn:FlatFunction,
 		slots:VmL1Slots,
-		meter:VmSandboxMeter
+		meter:VmSandboxMeter,
+		heap:Null<VmSlabHeap> = null
 	):Result<VmExecStats, VmExecError> {
 		var ops = fn.ops;
 		var arg0 = fn.arg0;
@@ -162,6 +1139,77 @@ class VmExec {
 					case Err(me): return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
 					case Ok(_):
 				}
+			} else if (op == BbcWriter.OP_CONST_DECIMAL128) {
+				var payload:Null<Bytes> = null;
+				if (a0 == BbcWriter.DEC128_TAG_BID128) {
+					if (a1 < 0 || a1 >= fn.decPool.length) {
+						return Err(makeErr(VM_EXEC_CONST_ERROR, "decPool index out of bounds: " + a1, fn.fnIdx, pc, op));
+					}
+					payload = fn.decPool[a1];
+				} else if (a0 == BbcWriter.DEC128_TAG_POOL_STR) {
+					if (a1 < 0 || a1 >= fn.bodyConsts.length) {
+						return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a1, fn.fnIdx, pc, op));
+					}
+					var dc = fn.bodyConsts[a1];
+					if (dc.kind != BbcWriter.CONST_DECIMAL128) {
+						return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool entry is not CONST_DECIMAL128", fn.fnIdx, pc, op));
+					}
+					payload = dc.data;
+				} else {
+					return Err(makeErr(VM_EXEC_CONST_ERROR, "invalid const_decimal128 tag: " + a0, fn.fnIdx, pc, op));
+				}
+				var refRes = allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_BYTES, payload, fn.fnIdx, pc, op);
+				var hRef = switch (refRes) {
+					case Err(e): return Err(e);
+					case Ok(r): r;
+				};
+				switch (slots.pushHeapRef(hRef)) {
+					case Err(me):
+						if (heap != null) {
+							heap.free(hRef);
+						}
+						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES) {
+				if (a0 < 0 || a0 >= fn.bodyConsts.length) {
+					return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool index out of bounds: " + a0, fn.fnIdx, pc, op));
+				}
+				var entry = fn.bodyConsts[a0];
+				var isStr = op == BbcWriter.OP_CONST_STRING;
+				var expectedKind = isStr ? BbcWriter.CONST_STRING : BbcWriter.CONST_BYTES;
+				if (entry.kind != expectedKind) {
+					return Err(makeErr(VM_EXEC_CONST_ERROR, "BODY.ConstPool kind mismatch for " + BbcWriter.opcodeName(op), fn.fnIdx, pc, op));
+				}
+				var objTag = isStr ? VmSlabHeap.OBJ_STRING : VmSlabHeap.OBJ_BYTES;
+				var refRes = allocLengthPrefixed(heap, meter, objTag, entry.data, fn.fnIdx, pc, op);
+				var hRef = switch (refRes) {
+					case Err(e): return Err(e);
+					case Ok(r): r;
+				};
+				switch (slots.pushHeapRef(hRef)) {
+					case Err(me):
+						if (heap != null) {
+							heap.free(hRef);
+						}
+						return Err(mapMemoryErr(me, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_UNOP) {
+				switch (execUnop(a0, slots, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_BINOP) {
+				switch (execBinop(a0, slots, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
+				switch (execCastNumeric(a0, slots, fn.fnIdx, pc, op)) {
+					case Err(e): return Err(e);
+					case Ok(_):
+				}
 			} else {
 				return Err(makeErr(
 					VM_EXEC_INVALID_OPCODE,
@@ -188,7 +1236,8 @@ class VmExec {
 		mod:FlatModule,
 		fnIdx:Int,
 		cfg:ValidatedVmMemoryConfig,
-		meter:VmSandboxMeter
+		meter:VmSandboxMeter,
+		heap:Null<VmSlabHeap> = null
 	):Result<VmExecResult, VmExecError> {
 		var target:Null<FlatFunction> = null;
 		var i = 0;
@@ -209,7 +1258,7 @@ class VmExec {
 			));
 		}
 		var slots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		var statsRes = execFunction(target, slots, meter);
+		var statsRes = execFunction(target, slots, meter, heap);
 		return switch (statsRes) {
 			case Err(e): Err(e);
 			case Ok(stats): Ok({ slots: slots, stats: stats });
