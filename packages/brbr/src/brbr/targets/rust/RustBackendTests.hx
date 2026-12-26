@@ -3231,5 +3231,29 @@ class RustBackendTests {
 		RustPrinterStmt.printStmt(r55W2, SWhile(r55Cond, [SExpr(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), null)], null));
 		var r55Out2 = r55W2.finish();
 		assert(contains(r55Out2, "let __utf16_len_source: i32 = source.encode_utf16().count() as i32;") && contains(r55Out2, "while i < __utf16_len_source"), "R55 SWhile hoists __utf16_len_: " + r55Out2);
+
+		// Round 56: SForRange hoists Utf16View even without encode_utf16 in range end,
+		// and read-only local String field clone aliases to &str.
+		var r56W1 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmt(r56W1, SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null), CoreAst.mkExpr(EIdent("n"), r38I32Ty, null), false, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
+		var r56Out1 = r56W1.finish();
+		assert(contains(r56Out1, "let __utf16_source = crate::boring_rt::Utf16View::new(&(source));") && contains(r56Out1, "__utf16_source.char_code_at(i)"), "R56 SForRange hoists Utf16View from body char_code_at: " + r56Out1);
+
+		var r56W2 = new brbr.printer.SourceWriter("    ");
+		var r56SelfText = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("Planner", "Planner", []), null), "text"), TTyScalar(TSString), null);
+		var r56SubCall = CoreAst.mkExpr(EExt(REPathCall(
+			["crate", "boring_rt", "str_substring"],
+			[
+				CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null))), r49RefStrTy, null),
+				CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null),
+				CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)
+			]
+		)), TTyScalar(TSString), null);
+		RustPrinterStmt.printStmts(r56W2, [
+			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
+			SLocal("w", TTyScalar(TSString), TMLet, r56SubCall, null)
+		]);
+		var r56Out2 = r56W2.finish();
+		assert(contains(r56Out2, "let text: &str = self.text.as_str();"), "R56 read-only local String field clone aliases to &str: " + r56Out2);
 	}
 }

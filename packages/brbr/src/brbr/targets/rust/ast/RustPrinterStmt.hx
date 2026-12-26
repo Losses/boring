@@ -12,8 +12,17 @@ class RustPrinterStmt {
 			var stmt = stmts[i];
 			switch (stmt) {
 				case SLocal(name, ty, mut, init, span) if (init != null):
-					var clonedInit = cloneReusedStringArgsInInit(init, stmts, i + 1);
-					printStmt(w, SLocal(name, ty, mut, clonedInit, span));
+					var effTy = ty;
+					var effInit = init;
+					if (mut == TMLet && isOwnedStringType(ty)) {
+						var aliasSrc = extractFieldCloneSource(init);
+						if (aliasSrc != null && isLocalStringFieldAliasSafe(name, aliasSrc.rootBase, stmts, i + 1)) {
+							effTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
+							effInit = CoreAst.mkExpr(ECall(TCTMethod(aliasSrc.src, "as_str"), []), effTy, init.span);
+						}
+					}
+					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
+					printStmt(w, SLocal(name, effTy, mut, clonedInit, span));
 					var s = RustPrinterExpr.shadowBorrowedParams([name]);
 					for (n in s) savedBorrowed.push(n);
 				case SExt(RSLetElse(pattern, _, _)):
@@ -362,66 +371,7 @@ class RustPrinterStmt {
 
 			case SWhile(cond, body, _span):
 				var condStr = RustPrinterExpr.printCondExpr(cond);
-				var hoistIdents = findUtf16CountIdents(condStr);
-				if (hoistIdents.length == 0) {
-					w.write("while " + condStr + " ");
-					printBlock(w, body);
-					w.newline();
-					return;
-				}
-				var bw = new SourceWriter("    ");
-				printBlock(bw, body);
-				var bodyStr = bw.finish();
-				var safeHoists:Array<{name:String, useView:Bool}> = [];
-				for (id in hoistIdents) {
-					if (id == "self") continue;
-					if (isStringIdentMutatedOrShadowed(condStr, id)) continue;
-					if (isStringIdentMutatedOrShadowed(bodyStr, id)) continue;
-					var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + id + "), ";
-					var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + id + ", ";
-					var useView = condStr.indexOf(ccNeedleParen) >= 0 || bodyStr.indexOf(ccNeedleParen) >= 0
-						|| condStr.indexOf(ccNeedleBare) >= 0 || bodyStr.indexOf(ccNeedleBare) >= 0;
-					safeHoists.push({name: id, useView: useView});
-				}
-				if (safeHoists.length == 0) {
-					w.write("while " + condStr + " ");
-					printBlock(w, body);
-					w.newline();
-				} else {
-					w.writeln("{");
-					w.indent();
-					for (h in safeHoists) {
-						var lenNeedle = h.name + ".encode_utf16().count() as i32";
-						if (h.useView) {
-							var viewVar = "__utf16_" + h.name;
-							var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + h.name + "), ";
-							var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + h.name + ", ";
-							w.writeln("let " + viewVar + " = crate::boring_rt::Utf16View::new(&(" + h.name + "));");
-							condStr = replaceExactUtf16Needle(condStr, lenNeedle, viewVar + ".len()");
-							bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, viewVar + ".len()");
-							condStr = condStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
-							bodyStr = bodyStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
-							condStr = condStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
-							bodyStr = bodyStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
-						} else {
-							var lenVar = "__utf16_len_" + h.name;
-							w.writeln("let " + lenVar + ": i32 = " + lenNeedle + ";");
-							condStr = replaceExactUtf16Needle(condStr, lenNeedle, lenVar);
-							bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, lenVar);
-						}
-					}
-					w.write("while " + condStr + " ");
-					var bodyLines = bodyStr.split("\n");
-					for (li in 0...bodyLines.length) {
-						if (li == 0) {
-							w.writeln(bodyLines[li]);
-						} else if (li < bodyLines.length - 1 || bodyLines[li].length > 0) {
-							w.writeln(bodyLines[li]);
-						}
-					}
-					w.dedent();
-					w.writeln("}");
-				}
+				printLoopWithUtf16Hoists(w, "while " + condStr + " ", condStr, body);
 
 			case SDoWhile(body, cond, _span):
 				w.writeln("loop {");
@@ -448,9 +398,8 @@ class RustPrinterStmt {
 					case EBlockExpr(_, _): endStr = "(" + endStr + ")";
 					case _:
 				}
-				w.write("for " + itemName + " in " + startStr + dots + endStr + " ");
-				printBlock(w, body);
-				w.newline();
+				var hdrExprs = startStr + dots + endStr;
+				printLoopWithUtf16Hoists(w, "for " + itemName + " in " + hdrExprs + " ", hdrExprs, body);
 
 			case SSwitch(subject, arms, defaultArm, _span):
 				var ccSubjName:Null<String> = switch (subject.kind) {
@@ -789,6 +738,356 @@ class RustPrinterStmt {
 		};
 	}
 
+	static function isOwnedStringType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case TTyNamed(_, "String", []): true;
+			case _: false;
+		};
+	}
+
+	static function extractFieldCloneSource(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<{src:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String}> {
+		return switch (expr.kind) {
+			case EExt(REClone(src)):
+				var root = fieldChainRootIdent(src);
+				if (root != null) {
+					switch (src.kind) {
+						case EField(_, _): {src: src, rootBase: root};
+						case _: null;
+					}
+				} else {
+					null;
+				}
+			case _: null;
+		};
+	}
+
+	static function fieldChainRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (expr.kind) {
+			case EIdent(id): id;
+			case EField(recv, _): fieldChainRootIdent(recv);
+			case _: null;
+		};
+	}
+
+	static function isLocalStringFieldAliasSafe(name:String, rootBase:String, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, startIdx:Int):Bool {
+		var sawUse = false;
+		for (j in startIdx...stmts.length) {
+			var res = checkStmtForLocalStrAlias(stmts[j], name, rootBase);
+			if (!res.safe) return false;
+			if (res.used) sawUse = true;
+		}
+		return sawUse;
+	}
+
+	static function checkStmtForLocalStrAlias(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				if (n == name || n == rootBase) return {safe: false, used: used};
+				if (init != null && !merge(checkExprForLocalStrAlias(init, name, rootBase, false))) return {safe: false, used: used};
+			case SAssign(lhs, _, rhs, _):
+				if (fieldChainRootIdent(lhs) == rootBase || fieldChainRootIdent(lhs) == name) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(lhs, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(rhs, name, rootBase, false))) return {safe: false, used: used};
+			case SReturn(e, _):
+				if (e != null && !merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
+			case SExpr(e, _):
+				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
+			case SIf(cond, thenB, elseB, _):
+				if (!merge(checkExprForLocalStrAlias(cond, name, rootBase, false))) return {safe: false, used: used};
+				for (s in thenB) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (elseB != null) for (s in elseB) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SWhile(cond, body, _):
+				if (!merge(checkExprForLocalStrAlias(cond, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SForRange(_, start, end, _, body, _):
+				if (!merge(checkExprForLocalStrAlias(start, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(end, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SForIter(_, iter, body, _):
+				if (!merge(checkExprForLocalStrAlias(iter, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SSwitch(subj, arms, def, _):
+				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprForLocalStrAlias(a.guard, name, rootBase, false))) return {safe: false, used: used};
+					for (s in a.body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				}
+				if (def != null) for (s in def) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+			case SBreak(_) | SContinue(_):
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
+	static function checkExprForLocalStrAlias(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, underRef:Bool):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (expr.kind) {
+			case EIdent(id):
+				if (id == name) {
+					return underRef ? {safe: true, used: true} : {safe: false, used: true};
+				}
+			case ELit(_):
+			case EField(recv, _):
+				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, false))) return {safe: false, used: used};
+			case EExt(RERef(isMut, inner)):
+				if (isMut && fieldChainRootIdent(inner) == rootBase) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(inner) == name) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, !isMut))) return {safe: false, used: used};
+			case EExt(REClone(inner)):
+				if (underRef) {
+					if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, true))) return {safe: false, used: used};
+				} else {
+					switch (inner.kind) {
+						case EIdent(id) if (id == name): return {safe: false, used: true};
+						case _: if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+					}
+				}
+			case EExt(REPathCall(segs, args)):
+				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
+					case "str_substring" | "str_substring_view" | "str_char_at" | "str_char_at_view" | "str_char_code_at"
+						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
+						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
+					case _: false;
+				};
+				for (a in args) {
+					if (!merge(checkExprForLocalStrAlias(a, name, rootBase, isSafeStrRt))) return {safe: false, used: used};
+				}
+			case ECall(TCTMethod(recv, m), args):
+				if (fieldChainRootIdent(recv) == rootBase) return {safe: false, used: used};
+				var safeStrMethod = switch (m) {
+					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
+					case _: false;
+				};
+				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, safeStrMethod))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+			case ECall(TCTClosure(fn), args):
+				if (!merge(checkExprForLocalStrAlias(fn, name, rootBase, false))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+			case EBinary(op, l, r):
+				var isCmp = op == TBEq || op == TBNotEq;
+				if (!merge(checkExprForLocalStrAlias(l, name, rootBase, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(r, name, rootBase, isCmp))) return {safe: false, used: used};
+			case EUnary(_, inner) | ECast(inner, _, _):
+				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+			case EIndex(arr, idx):
+				if (!merge(checkExprForLocalStrAlias(arr, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(idx, name, rootBase, false))) return {safe: false, used: used};
+			case EArrayLit(items):
+				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
+			case ECond(c, t, e):
+				if (!merge(checkExprForLocalStrAlias(c, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(t, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, underRef))) return {safe: false, used: used};
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (!merge(checkExprForLocalStrAlias(f.value, name, rootBase, false))) return {safe: false, used: used};
+				if (spread != null && !merge(checkExprForLocalStrAlias(spread, name, rootBase, false))) return {safe: false, used: used};
+			case EExt(REMatchArm(subj, arms)):
+				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprForLocalStrAlias(a.guard, name, rootBase, false))) return {safe: false, used: used};
+					if (!merge(checkExprForLocalStrAlias(a.value, name, rootBase, underRef))) return {safe: false, used: used};
+				}
+			case EExt(REVecMacro(items)):
+				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
+			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)):
+				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (tail != null && !merge(checkExprForLocalStrAlias(tail, name, rootBase, underRef))) return {safe: false, used: used};
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
+	static function stmtsHaveCharCodeAt(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (s in stmts) if (stmtHasCharCodeAt(s)) return true;
+		return false;
+	}
+
+	static function stmtHasCharCodeAt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init != null && exprHasCharCodeAt(init);
+			case SAssign(lhs, _, rhs, _): exprHasCharCodeAt(lhs) || exprHasCharCodeAt(rhs);
+			case SReturn(e, _): e != null && exprHasCharCodeAt(e);
+			case SExpr(e, _): exprHasCharCodeAt(e);
+			case SIf(c, t, e, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(t) || (e != null && stmtsHaveCharCodeAt(e));
+			case SWhile(c, b, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(b);
+			case SDoWhile(b, c, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(b);
+			case SForRange(_, st, en, _, b, _): exprHasCharCodeAt(st) || exprHasCharCodeAt(en) || stmtsHaveCharCodeAt(b);
+			case SForIter(_, it, b, _): exprHasCharCodeAt(it) || stmtsHaveCharCodeAt(b);
+			case SSwitch(subj, arms, def, _):
+				if (exprHasCharCodeAt(subj)) return true;
+				for (a in arms) if ((a.guard != null && exprHasCharCodeAt(a.guard)) || stmtsHaveCharCodeAt(a.body)) return true;
+				def != null && stmtsHaveCharCodeAt(def);
+			case _: false;
+		};
+	}
+
+	static function exprHasCharCodeAt(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case EExt(REPathCall(segs, args)):
+				if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_char_code_at") return true;
+				for (a in args) if (exprHasCharCodeAt(a)) return true;
+				false;
+			case ECall(t, args):
+				var tHit = switch (t) {
+					case TCTMethod(r, _): exprHasCharCodeAt(r);
+					case TCTClosure(f): exprHasCharCodeAt(f);
+					case _: false;
+				};
+				if (tHit) return true;
+				for (a in args) if (exprHasCharCodeAt(a)) return true;
+				false;
+			case EBinary(_, l, r): exprHasCharCodeAt(l) || exprHasCharCodeAt(r);
+			case EUnary(_, inner) | ECast(inner, _, _) | EField(inner, _) | EExt(REClone(inner)) | EExt(RERef(_, inner)):
+				exprHasCharCodeAt(inner);
+			case ECond(c, t, e): exprHasCharCodeAt(c) || exprHasCharCodeAt(t) || exprHasCharCodeAt(e);
+			case EIndex(a, i): exprHasCharCodeAt(a) || exprHasCharCodeAt(i);
+			case EBlockExpr(stmts, tail): stmtsHaveCharCodeAt(stmts) || (tail != null && exprHasCharCodeAt(tail));
+			case EExt(REMatchArm(subj, arms)):
+				if (exprHasCharCodeAt(subj)) return true;
+				for (a in arms) if ((a.guard != null && exprHasCharCodeAt(a.guard)) || exprHasCharCodeAt(a.value)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	static function findCharCodeAtIdents(code:String):Array<String> {
+		var prefix = "crate::boring_rt::str_char_code_at(&";
+		var out:Array<String> = [];
+		var seen = new Map<String, Bool>();
+		var pos = 0;
+		while (true) {
+			var idx = code.indexOf(prefix, pos);
+			if (idx < 0) break;
+			var p = idx + prefix.length;
+			var paren = p < code.length && code.charCodeAt(p) == 40;
+			if (paren) p++;
+			var start = p;
+			while (p < code.length && isIdentCharCode(code.charCodeAt(p))) p++;
+			if (p > start) {
+				var endOk = paren
+					? (p + 2 < code.length && code.charCodeAt(p) == 41 && code.charCodeAt(p + 1) == 44)
+					: (p < code.length && code.charCodeAt(p) == 44);
+				if (endOk) {
+					var id = code.substr(start, p - start);
+					if (id != "self" && !seen.exists(id)) {
+						seen.set(id, true);
+						out.push(id);
+					}
+				}
+			}
+			pos = idx + prefix.length;
+		}
+		return out;
+	}
+
+	static function printLoopWithUtf16Hoists(
+		w:SourceWriter,
+		headerPrefix:String,
+		headerScan:String,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Void {
+		var lenIdents = findUtf16CountIdents(headerScan);
+		if (lenIdents.length == 0 && !stmtsHaveCharCodeAt(body)) {
+			w.write(headerPrefix);
+			printBlock(w, body);
+			w.newline();
+			return;
+		}
+		var bw = new SourceWriter("    ");
+		printBlock(bw, body);
+		var bodyStr = bw.finish();
+		var seen = new Map<String, Bool>();
+		var candidates:Array<String> = [];
+		for (id in lenIdents) {
+			if (!seen.exists(id)) {
+				seen.set(id, true);
+				candidates.push(id);
+			}
+		}
+		for (id in findCharCodeAtIdents(headerScan)) {
+			if (!seen.exists(id)) {
+				seen.set(id, true);
+				candidates.push(id);
+			}
+		}
+		for (id in findCharCodeAtIdents(bodyStr)) {
+			if (!seen.exists(id)) {
+				seen.set(id, true);
+				candidates.push(id);
+			}
+		}
+		var safeHoists:Array<{name:String, useView:Bool}> = [];
+		for (id in candidates) {
+			if (id == "self") continue;
+			if (isStringIdentMutatedOrShadowed(headerScan, id)) continue;
+			if (isStringIdentMutatedOrShadowed(bodyStr, id)) continue;
+			var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + id + "), ";
+			var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + id + ", ";
+			var useView = headerScan.indexOf(ccNeedleParen) >= 0 || bodyStr.indexOf(ccNeedleParen) >= 0
+				|| headerScan.indexOf(ccNeedleBare) >= 0 || bodyStr.indexOf(ccNeedleBare) >= 0;
+			safeHoists.push({name: id, useView: useView});
+		}
+		if (safeHoists.length == 0) {
+			w.write(headerPrefix);
+			printBlock(w, body);
+			w.newline();
+			return;
+		}
+		var hdrOut = headerPrefix;
+		w.writeln("{");
+		w.indent();
+		for (h in safeHoists) {
+			var lenNeedle = h.name + ".encode_utf16().count() as i32";
+			if (h.useView) {
+				var viewVar = "__utf16_" + h.name;
+				var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + h.name + "), ";
+				var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + h.name + ", ";
+				w.writeln("let " + viewVar + " = crate::boring_rt::Utf16View::new(&(" + h.name + "));");
+				hdrOut = replaceExactUtf16Needle(hdrOut, lenNeedle, viewVar + ".len()");
+				bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, viewVar + ".len()");
+				hdrOut = hdrOut.split(ccNeedleParen).join(viewVar + ".char_code_at(");
+				bodyStr = bodyStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
+				hdrOut = hdrOut.split(ccNeedleBare).join(viewVar + ".char_code_at(");
+				bodyStr = bodyStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
+			} else {
+				var lenVar = "__utf16_len_" + h.name;
+				w.writeln("let " + lenVar + ": i32 = " + lenNeedle + ";");
+				hdrOut = replaceExactUtf16Needle(hdrOut, lenNeedle, lenVar);
+				bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, lenVar);
+			}
+		}
+		w.write(hdrOut);
+		var bodyLines = bodyStr.split("\n");
+		for (li in 0...bodyLines.length) {
+			if (li == 0) {
+				w.writeln(bodyLines[li]);
+			} else if (li < bodyLines.length - 1 || bodyLines[li].length > 0) {
+				w.writeln(bodyLines[li]);
+			}
+		}
+		w.dedent();
+		w.writeln("}");
+	}
+
 	static function isIdentCharCode(c:Int):Bool {
 		return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 	}
@@ -807,10 +1106,10 @@ class RustPrinterStmt {
 				start--;
 			}
 			if (start < end) {
-				var precededByDot = start > 0 && condStr.charCodeAt(start - 1) == 46;
+				var precededBySingleDot = start > 0 && condStr.charCodeAt(start - 1) == 46 && !(start > 1 && condStr.charCodeAt(start - 2) == 46);
 				var first = condStr.charCodeAt(start);
 				var validStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95;
-				if (!precededByDot && validStart) {
+				if (!precededBySingleDot && validStart) {
 					var id = condStr.substr(start, end - start);
 					if (!seen.exists(id)) {
 						seen.set(id, true);
@@ -832,7 +1131,7 @@ class RustPrinterStmt {
 				out.add(src.substr(pos));
 				break;
 			}
-			var leftOk = idx == 0 || (!isIdentCharCode(src.charCodeAt(idx - 1)) && src.charCodeAt(idx - 1) != 46);
+			var leftOk = idx == 0 || (!isIdentCharCode(src.charCodeAt(idx - 1)) && (src.charCodeAt(idx - 1) != 46 || (idx > 1 && src.charCodeAt(idx - 2) == 46)));
 			if (leftOk) {
 				out.add(src.substr(pos, idx - pos));
 				out.add(repl);
