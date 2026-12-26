@@ -175,7 +175,7 @@ class SymbolOwnershipTable {
 						if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
 							table.registerUserDecl(cls.fullName, cls.name, mod.name);
 						}
-						registerTopLevelStatics(table, cls.fullName, mod.name, cls.statics);
+						registerTopLevelStatics(table, cls.fullName, mod.name, cls.statics, cls.classKind == CKTopLevel);
 					case IDInterface(iface):
 						if (!IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.EXTERN)) {
 							table.registerUserDecl(iface.fullName, iface.name, mod.name);
@@ -240,14 +240,15 @@ class SymbolOwnershipTable {
 		table:SymbolOwnershipTable,
 		ownerFullName:String,
 		moduleName:String,
-		statics:Array<IrField>
+		statics:Array<IrField>,
+		allMethodsAreTopLevel:Bool = false
 	):Void {
 		var i = 0;
 		while (i < statics.length) {
 			var sf = statics[i];
 			switch (sf.kind) {
 				case IFKMethod(_):
-					if (IrView.hasMeta(sf.meta, ":topLevel") || IrView.hasMeta(sf.meta, ":free")) {
+					if (allMethodsAreTopLevel || IrView.hasMeta(sf.meta, ":topLevel") || IrView.hasMeta(sf.meta, ":free")) {
 						table.registerTopLevelFunc(ownerFullName + "." + sf.name, moduleName, sf.name);
 					}
 				case IFKVar(_, _):

@@ -41,6 +41,11 @@ class SwiftAstPasses {
 			for (decl in file.decls) {
 				switch (decl) {
 					case DClass(cls):
+						for (f in cls.statics) {
+							if (isNullableTy(f.ty)) {
+								nullableStaticFields.push({cls: cls.name, field: f.name});
+							}
+						}
 						for (f in cls.fields) {
 							if (f.isStatic && isNullableTy(f.ty)) {
 								nullableStaticFields.push({cls: cls.name, field: f.name});

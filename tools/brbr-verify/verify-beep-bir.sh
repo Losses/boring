@@ -128,8 +128,8 @@ mapfile -t DEMO_TS_FILES < <(find "$TMPDIR/out-ts" -name '*.ts' | sort)
 echo "ts tsc --strict: OK (0 errors across ${#DEMO_TS_FILES[@]} files)"
 
 cat > "$TMPDIR/run_demo.ts" << EOF
-import { BeepDemo } from "$TMPDIR/out-ts/BeepDemo.ts";
-console.log(BeepDemo.runProgram());
+import { runProgram } from "$TMPDIR/out-ts/BeepDemo.ts";
+console.log(runProgram());
 EOF
 TS_RESULT="$(bun "$TMPDIR/run_demo.ts")"
 echo "ts bun output: $TS_RESULT"

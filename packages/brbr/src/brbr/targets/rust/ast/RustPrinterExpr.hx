@@ -752,7 +752,14 @@ class RustPrinterExpr {
 								s0 = "(" + s0 + ") as f64";
 							}
 							if (args.length == 3) {
-								"crate::boring_rt::Test::equals_msg(" + s0 + ", " + s1 + ", " + argStrs[2] + ")";
+								var msgStr = argStrs[2];
+								if (msgStr == "None") {
+									"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
+								} else if (StringTools.startsWith(msgStr, "Some(") && StringTools.endsWith(msgStr, ")")) {
+									"crate::boring_rt::Test::equals_msg(" + s0 + ", " + s1 + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
+								} else {
+									"crate::boring_rt::Test::equals_msg(" + s0 + ", " + s1 + ", " + msgStr + ")";
+								}
 							} else {
 								"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
 							}
