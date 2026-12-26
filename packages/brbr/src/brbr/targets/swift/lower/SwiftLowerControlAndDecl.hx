@@ -632,12 +632,21 @@ class SwiftLowerControlAndDecl {
 			if (isNullDefaultCase(c.values)) {
 				loweredDefault = lowerBlockStmts(c.body, ctx);
 			} else {
-				var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
-				arms.push({
-					pattern: pat,
-					guard: null,
-					body: lowerBlockStmts(c.body, ctx)
-				});
+				var splitArms = trySplitMultiPatternEnumCase(c, subjectIsEnum, false, span, ctx);
+				if (splitArms != null) {
+					var si = 0;
+					while (si < splitArms.length) {
+						arms.push(splitArms[si]);
+						si = si + 1;
+					}
+				} else {
+					var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
+					arms.push({
+						pattern: pat,
+						guard: null,
+						body: lowerBlockStmts(c.body, ctx)
+					});
+				}
 			}
 			ci = ci + 1;
 		}
@@ -913,6 +922,168 @@ class SwiftLowerControlAndDecl {
 				bounds: bounds
 			});
 			i = i + 1;
+		}
+		return out;
+	}
+
+	static function extractEnumParamInfo(expr:Null<IrExpr>):Null<{enumFullName:String, ctorName:String, paramIndex:Int, expr:IrExpr}> {
+		if (expr == null) {
+			return null;
+		}
+		return switch (expr.kind) {
+			case EMeta(_, inner): extractEnumParamInfo(inner);
+			case EEnumParameter(_, enumFullName, ctorName, paramIndex):
+				{enumFullName: enumFullName, ctorName: ctorName, paramIndex: paramIndex, expr: expr};
+			case _: null;
+		};
+	}
+
+	/**
+	 * Splits a multi-pattern enum switch arm (e.g. `case Left(v) | Right(v): v`)
+	 * whose body starts with per-constructor `EEnumParameter` bindings (or bare
+	 * `EEnumParameter` expressions left when an earlier pass stripped an unused
+	 * duplicate binding) into one arm per constructor so Swift does not invoke
+	 * non-matching `boringEnumParam_*` accessors (which trap with `fatalError`).
+	 */
+	static function trySplitMultiPatternEnumCase(
+		c:IrSwitchCase,
+		subjectIsEnum:Bool,
+		wrapReturn:Bool,
+		span:IrSpan,
+		ctx:SwiftLowerCtx
+	):Null<Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> {
+		if (c.values.length <= 1) {
+			return null;
+		}
+		var stmts = switch (c.body.kind) {
+			case EBlock(items): items;
+			case _: return null;
+		};
+		var ctorOrder = new Array<String>();
+		var ctorBindings = new Array<Array<{stmt:IrExpr, boundVar:Null<IrVar>, paramIndex:Int, epExpr:IrExpr}>>();
+		var varByParamIdx = new Array<{paramIndex:Int, v:IrVar}>();
+		var enumName:Null<String> = null;
+		var i = 0;
+		while (i < stmts.length) {
+			var matched = false;
+			var boundVar:Null<IrVar> = null;
+			var ep:Null<{enumFullName:String, ctorName:String, paramIndex:Int, expr:IrExpr}> = null;
+			switch (stmts[i].kind) {
+				case EVar(v, init):
+					ep = extractEnumParamInfo(init);
+					if (ep != null) {
+						boundVar = v;
+						matched = true;
+					}
+				case EEnumParameter(_, enumFullName, ctorName, paramIndex):
+					ep = {enumFullName: enumFullName, ctorName: ctorName, paramIndex: paramIndex, expr: stmts[i]};
+					matched = true;
+				case EMeta(_, _):
+					ep = extractEnumParamInfo(stmts[i]);
+					if (ep != null) {
+						matched = true;
+					}
+				case _:
+			}
+			if (!matched || ep == null) {
+				break;
+			}
+			if (enumName == null) {
+				enumName = ep.enumFullName;
+			} else if (enumName != ep.enumFullName) {
+				return null;
+			}
+			if (boundVar != null) {
+				varByParamIdx.push({paramIndex: ep.paramIndex, v: boundVar});
+			}
+			var groupIdx = -1;
+			var gi = 0;
+			while (gi < ctorOrder.length) {
+				if (ctorOrder[gi] == ep.ctorName) {
+					groupIdx = gi;
+					break;
+				}
+				gi = gi + 1;
+			}
+			if (groupIdx < 0) {
+				groupIdx = ctorOrder.length;
+				ctorOrder.push(ep.ctorName);
+				ctorBindings.push([]);
+			}
+			ctorBindings[groupIdx].push({
+				stmt: stmts[i],
+				boundVar: boundVar,
+				paramIndex: ep.paramIndex,
+				epExpr: ep.expr
+			});
+			i = i + 1;
+		}
+		if (ctorOrder.length <= 1 || ctorOrder.length != c.values.length) {
+			return null;
+		}
+		var rest = new Array<IrExpr>();
+		while (i < stmts.length) {
+			rest.push(stmts[i]);
+			i = i + 1;
+		}
+		var out = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var k = 0;
+		while (k < c.values.length) {
+			var armExprs = new Array<IrExpr>();
+			var entries = ctorBindings[k];
+			var ei = 0;
+			while (ei < entries.length) {
+				var entry = entries[ei];
+				if (entry.boundVar != null) {
+					armExprs.push(entry.stmt);
+				} else {
+					// Earlier pass stripped the duplicate unused EVar binding;
+					// re-bind using the surviving sibling EVar for this paramIndex.
+					var siblingVar:Null<IrVar> = null;
+					var vi = varByParamIdx.length - 1;
+					while (vi >= 0) {
+						if (varByParamIdx[vi].paramIndex == entry.paramIndex) {
+							siblingVar = varByParamIdx[vi].v;
+							break;
+						}
+						vi = vi - 1;
+					}
+					if (siblingVar != null) {
+						armExprs.push({
+							kind: EVar(siblingVar, entry.epExpr),
+							ty: entry.epExpr.ty,
+							span: entry.stmt.span,
+							floatRole: entry.epExpr.floatRole,
+							useMode: entry.epExpr.useMode
+						});
+					} else {
+						armExprs.push(entry.stmt);
+					}
+				}
+				ei = ei + 1;
+			}
+			var ri = 0;
+			while (ri < rest.length) {
+				armExprs.push(rest[ri]);
+				ri = ri + 1;
+			}
+			var armBlock:IrExpr = {
+				kind: EBlock(armExprs),
+				ty: c.body.ty,
+				span: c.body.span,
+				floatRole: c.body.floatRole,
+				useMode: c.body.useMode
+			};
+			var bodyStmts = lowerBlockStmts(armBlock, ctx);
+			if (wrapReturn) {
+				bodyStmts = wrapTailWithReturn(bodyStmts, span);
+			}
+			out.push({
+				pattern: lowerPattern(c.values[k], subjectIsEnum, ctx),
+				guard: null,
+				body: bodyStmts
+			});
+			k = k + 1;
 		}
 		return out;
 	}
@@ -1206,12 +1377,21 @@ class SwiftLowerControlAndDecl {
 			if (isNullDefaultCase(c.values)) {
 				loweredDefault = wrapTailWithReturn(lowerBlockStmts(c.body, ctx), span);
 			} else {
-				var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
-				arms.push({
-					pattern: pat,
-					guard: null,
-					body: wrapTailWithReturn(lowerBlockStmts(c.body, ctx), span)
-				});
+				var splitArms = trySplitMultiPatternEnumCase(c, subjectIsEnum, true, span, ctx);
+				if (splitArms != null) {
+					var si = 0;
+					while (si < splitArms.length) {
+						arms.push(splitArms[si]);
+						si = si + 1;
+					}
+				} else {
+					var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
+					arms.push({
+						pattern: pat,
+						guard: null,
+						body: wrapTailWithReturn(lowerBlockStmts(c.body, ctx), span)
+					});
+				}
 			}
 			ci = ci + 1;
 		}
