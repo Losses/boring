@@ -3104,5 +3104,39 @@ class RustBackendTests {
 		RustPrinterExpr.borrowedStrParams = r49PrevBorrowedStr;
 		assert(r49CloneStr == "s.to_string()", "REClone on borrowed &str emits to_string(): " + r49CloneStr);
 		assert(r49CloneDerefStr == "s.to_string()", "REClone on deref of borrowed &str emits to_string(): " + r49CloneDerefStr);
+
+		// Round 50: REStructLit hoist-before-move & zero-alloc SortedMap/SortedSet &str lookups.
+		var r50RangeTy = TTyNamed("TextRange", "TextRange", []);
+		var r50Struct = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructLit(
+			"ShapingInputData",
+			[
+				{name: "text", value: CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null)},
+				{name: "range", value: CoreAst.mkExpr(EIdent("range"), r50RangeTy, null)},
+				{name: "display_text", value: CoreAst.mkExpr(EExt(REPathCall(
+					["crate", "boring_rt", "str_substring"],
+					[
+						CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null),
+						CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("range"), r50RangeTy, null), "start"), r38I32Ty, null),
+						CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("range"), r50RangeTy, null), "end"), r38I32Ty, null)
+					]
+				)), TTyScalar(TSString), null)}
+			],
+			null
+		)), TTyNamed("ShapingInputData", "ShapingInputData", []), null));
+		assert(contains(r50Struct, "let __sf_2 =") && contains(r50Struct, "text: text,") && contains(r50Struct, "range: range,") && !contains(r50Struct, ".clone()"), "REStructLit hoists borrowing field to avoid cloning moved idents: " + r50Struct);
+
+		var r50MapTy = TTyNamed("SortedMap", "SortedMapTable", [TTyScalar(TSString), r38I32Ty]);
+		var r50MapGet = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+			TCTMethod(CoreAst.mkExpr(EIdent("m"), r50MapTy, null), "get"),
+			[CoreAst.mkExpr(ELit(TLString("key")), TTyScalar(TSString), null)]
+		), TTyNullable(r38I32Ty), null));
+		assert(r50MapGet == "m.get_str(\"key\")", "SortedMapTable::get on string lit emits get_str: " + r50MapGet);
+
+		var r50SetTy = TTyNamed("SortedSet", "SortedSetTable", [TTyScalar(TSString)]);
+		var r50SetHas = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+			TCTMethod(CoreAst.mkExpr(EIdent("st"), r50SetTy, null), "has"),
+			[CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("k")), TTyScalar(TSString), null))), r49RefStrTy, null)]
+		), r37BoolTy, null));
+		assert(r50SetHas == "st.has_str(\"k\")", "SortedSetTable::has on &str emits has_str: " + r50SetHas);
 	}
 }

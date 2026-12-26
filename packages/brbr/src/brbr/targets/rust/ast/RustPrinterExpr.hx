@@ -598,6 +598,22 @@ class RustPrinterExpr {
 									};
 								};
 								if (isStrLit || isBorrowedStr) {
+									var isSortedImmTable = switch (recv.ty) {
+										case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMap" || rn == "SortedSet"): true;
+										case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMap" || rn == "SortedSet"): true;
+										case _: false;
+									};
+									if (isSortedImmTable && (name == "get" || name == "has")) {
+										var strKeyArg = switch (innerA0.kind) {
+											case ELit(TLString(_)): printRootExpr(innerA0);
+											case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): printRootExpr(r);
+											case _: switch (a0.kind) {
+												case EExt(RERef(false, inner)): printRootExpr(inner);
+												case _: argStrs[0];
+											};
+										};
+										return recvStr + "." + name + "_str(" + strKeyArg + ")";
+									}
 									newArgs[0] = "&(" + argStrs[0] + ".to_string())";
 								} else if (!isRef) {
 									newArgs[0] = "&(" + argStrs[0] + ")";
@@ -1383,6 +1399,8 @@ class RustPrinterExpr {
 			case REStructLit(typeName, fields, spread):
 				var fieldStrs:Array<String> = [for (f in fields) printRootExpr(f.value)];
 				var parts:Array<String> = [];
+				var hoistOrder:Array<Int> = [];
+				var hoistedMap = new Map<Int, Bool>();
 				var fi = 0;
 				while (fi < fields.length) {
 					var f = fields[fi];
@@ -1390,17 +1408,41 @@ class RustPrinterExpr {
 					switch (f.value.kind) {
 						case EIdent(id) if (!isKnownCopyScalar(f.value.ty)):
 							var usedLater = false;
+							var canHoistAll = spread == null;
+							var hoistCandidates:Array<Int> = [];
 							var fj = fi + 1;
 							while (fj < fields.length) {
 								var laterStr = fieldStrs[fj];
-								if (laterStr.indexOf(id + ".") >= 0 || laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ",") >= 0 || laterStr == id) {
+								var mentions = laterStr.indexOf(id + ".") >= 0 || laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ")") >= 0 || laterStr.indexOf("(" + id + ",") >= 0 || laterStr == id;
+								if (mentions) {
 									usedLater = true;
-									break;
+									if (canHoistAll) {
+										var laterKindSafe = !(switch (fields[fj].value.kind) {
+											case EExt(REMoveClosure(_, _, _)): true;
+											case _: false;
+										});
+										var onlyBorrowed = laterStr.indexOf("&" + id) >= 0 || laterStr.indexOf("&(" + id + ")") >= 0 || laterStr.indexOf(id + ".") >= 0;
+										var hasBareMove = laterStr == id || laterStr.indexOf("=> " + id + " ") >= 0 || laterStr.indexOf("=> " + id + "}") >= 0 || laterStr.indexOf("=> " + id + ",") >= 0;
+										if (laterKindSafe && onlyBorrowed && !hasBareMove) {
+											hoistCandidates.push(fj);
+										} else {
+											canHoistAll = false;
+										}
+									}
 								}
 								fj = fj + 1;
 							}
 							if (usedLater) {
-								vStr = vStr + ".clone()";
+								if (canHoistAll && hoistCandidates.length > 0) {
+									for (hi in hoistCandidates) {
+										if (!hoistedMap.exists(hi)) {
+											hoistedMap.set(hi, true);
+											hoistOrder.push(hi);
+										}
+									}
+								} else {
+									vStr = vStr + ".clone()";
+								}
 							}
 						case EExt(REVecMacro([elem])):
 							var usedLaterIds:Array<String> = [];
@@ -1437,6 +1479,9 @@ class RustPrinterExpr {
 							}
 						case _:
 					}
+					if (hoistedMap.exists(fi)) {
+						vStr = "__sf_" + fi;
+					}
 					if (isBoxedSelfField(typeName, f.name)) {
 						vStr = vStr + ".map(Box::new)";
 					} else if (structFieldTypes.exists(typeName)) {
@@ -1466,10 +1511,19 @@ class RustPrinterExpr {
 				if (spread != null) {
 					parts.push(".." + printRootExpr(spread));
 				}
-				if (parts.length == 0) {
+				var structLitStr = if (parts.length == 0) {
 					typeName + " {}";
 				} else {
 					typeName + " { " + parts.join(", ") + " }";
+				};
+				if (hoistOrder.length > 0) {
+					var letParts:Array<String> = [];
+					for (hi in hoistOrder) {
+						letParts.push("let __sf_" + hi + " = " + fieldStrs[hi] + ";");
+					}
+					"{ " + letParts.join(" ") + " " + structLitStr + " }";
+				} else {
+					structLitStr;
 				}
 			case REPathCall(segments, args):
 				var isStrRtFirst = segments.length == 3

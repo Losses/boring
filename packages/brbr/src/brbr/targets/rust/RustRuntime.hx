@@ -2618,6 +2618,30 @@ impl<K: Clone, V: Clone> SortedMapTable<K, V> {
     }
 }
 
+impl<V: Clone> SortedMapTable<String, V> {
+    #[inline]
+    pub fn get_str(&self, key: &str) -> Option<V> {
+        let index = self.locate_str(key);
+        if index < 0 {
+            return None;
+        }
+        Some(self.values_slice()[usize::try_from(index).unwrap_or(0)].clone())
+    }
+
+    #[inline]
+    pub fn has_str(&self, key: &str) -> bool {
+        self.locate_str(key) >= 0
+    }
+
+    #[inline]
+    fn locate_str(&self, key: &str) -> i32 {
+        match self.keys_slice().binary_search_by(|k| k.as_str().cmp(key)) {
+            Ok(i) => i32::try_from(i).unwrap_or(-1),
+            Err(_) => -1,
+        }
+    }
+}
+
 impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V> {
     pub fn to_string(&self) -> UString {
         let keys = self.keys_slice();
@@ -2944,6 +2968,13 @@ impl<K: Clone> SortedSetTable<K> {
             }
         }
         -1
+    }
+}
+
+impl SortedSetTable<String> {
+    #[inline]
+    pub fn has_str(&self, key: &str) -> bool {
+        self.keys_slice().binary_search_by(|k| k.as_str().cmp(key)).is_ok()
     }
 }
 
