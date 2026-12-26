@@ -344,7 +344,15 @@ class KotlinPrinterDecl {
 		w.writeln(header + " {");
 		w.withIndent(function() {
 			for (f in bodyFields) {
-				printField(w, f, false);
+				var fTyStr = KotlinPrinterType.printType(f.ty);
+				var isPrimOrNull = fTyStr == "Int" || fTyStr == "Long" || fTyStr == "Short" || fTyStr == "Byte" || fTyStr == "Double" || fTyStr == "Float" || fTyStr == "Boolean" || fTyStr == "Char" || fTyStr == "Unit" || (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63);
+				if (f.init == null && !f.isStatic && f.mutability == TMVar && !isPrimOrNull && extractGetterFacadeName(f) == null && !isFieldAssignedInStmts(effectiveCtorBody, f.name)) {
+					var vis = printVisibility(f.visibility);
+					var prefix = vis.length > 0 ? vis + " " : "";
+					w.writeln(prefix + "lateinit var " + f.name + ": " + fTyStr);
+				} else {
+					printField(w, f, false);
+				}
 			}
 			if (hasCtorBody && effectiveCtorBody != null) {
 				w.writeln("init {");
@@ -694,6 +702,26 @@ class KotlinPrinterDecl {
 		});
 		w.writeln("}");
 		return true;
+	}
+
+	static function isFieldAssignedInStmts(stmts:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>, fieldName:String):Bool {
+		if (stmts == null) return false;
+		for (st in stmts) {
+			switch (st) {
+				case SAssign(lhs, _, _, _):
+					switch (lhs.kind) {
+						case EField(_, n) if (n == fieldName): return true;
+						case EIdent(n) if (n == fieldName): return true;
+						case _:
+					}
+				case SBlock(inner, _):
+					if (isFieldAssignedInStmts(inner, fieldName)) return true;
+				case SIf(_, t, e, _):
+					if (isFieldAssignedInStmts(t, fieldName) && isFieldAssignedInStmts(e, fieldName)) return true;
+				case _:
+			}
+		}
+		return false;
 	}
 
 	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool):Void {

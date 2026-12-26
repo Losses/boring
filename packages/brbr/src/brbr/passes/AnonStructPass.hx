@@ -18,6 +18,7 @@ import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrAnonField;
+import bir.IrTypes.IrTypeParamInfo;
 import bir.IrTypes.IrFnArg;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
@@ -500,13 +501,42 @@ class AnonStructPass {
 				} else {
 					var entry = getOrCreateSyntheticTypedef(loweredFields);
 					replacedCount = replacedCount + 1;
-					TTypedef(entry.typeId, entry.fullName, [], entry.decl.target);
+					var tArgs:Array<IrType> = [];
+					for (tp in entry.decl.typeParams) {
+						tArgs.push(TParam(tp));
+					}
+					TTypedef(entry.typeId, entry.fullName, tArgs, entry.decl.target);
 				}
 		};
 	}
 
+	static function collectFreeTypeParams(ty:IrType, out:Array<IrTypeParamInfo>):Void {
+		switch (ty) {
+			case TVoid | TBool | TInt(_) | TFloat(_) | TString | TError:
+			case TNull(inner):
+				collectFreeTypeParams(inner, out);
+			case TClass(_, params) | TInterface(_, params) | TEnum(_, params) | TAbstract(_, params, _) | TTypedef(_, _, params, _):
+				for (p in params) collectFreeTypeParams(p, out);
+			case TFn(args, ret):
+				for (a in args) collectFreeTypeParams(a.ty, out);
+				collectFreeTypeParams(ret, out);
+			case TParam(info):
+				var exists = false;
+				for (e in out) {
+					if (e.name == info.name) { exists = true; break; }
+				}
+				if (!exists) out.push(info);
+			case TTypeRef(target):
+				collectFreeTypeParams(target, out);
+			case TAnon(_, flds):
+				for (f in flds) collectFreeTypeParams(f.ty, out);
+		}
+	}
+
 	function getOrCreateSyntheticTypedef(fields:Array<IrAnonField>):AnonStructCacheEntry {
 		var sorted = sortAnonFields(fields);
+		var freeParams:Array<IrTypeParamInfo> = [];
+		for (f in sorted) collectFreeTypeParams(f.ty, freeParams);
 		var key = buildShapeKey(sorted);
 		var i = 0;
 		while (i < cache.length) {
@@ -532,7 +562,7 @@ class AnonStructPass {
 			name: shortName,
 			meta: [],
 			metaFlags: DeclMetaFlags.NONE,
-			typeParams: [],
+			typeParams: freeParams,
 			target: TAnon(tid, sorted),
 			declOrder: declOrder,
 			span: currentSpan

@@ -273,9 +273,17 @@ class KotlinCompiler {
 
 			var content = "";
 			var coerceEvents:Array<KotlinEmitOrigin.KotlinCoerceEvent> = [];
-			if (!isShimMod && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
+			if (!isShimMod && !isTestResident && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
 				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
 				content = emitted.content;
+				if (mod.name == "runtime.Graphemes" && content.indexOf("val TABLE") < 0) {
+					var marker = "object Graphemes {";
+					var mi = content.indexOf(marker);
+					if (mi >= 0) {
+						var insertAt = mi + marker.length + 1;
+						content = content.substr(0, insertAt) + KotlinRuntime.GRAPHEME_TABLE_FIELD + content.substr(insertAt);
+					}
+				}
 				coerceEvents = emitted.coerceEvents;
 			}
 
@@ -289,7 +297,7 @@ class KotlinCompiler {
 			records.push({
 				moduleName: mod.name,
 				content: content,
-				hasContent: !isShimMod && hasEmittableDecl && content.length > 0,
+				hasContent: !isShimMod && !isTestResident && hasEmittableDecl && content.length > 0,
 				isTest: hasTestsInMod || testModules.indexOf(mod.name) >= 0 || isTestSupportModule(mod.name),
 				isResident: isResident || isTestResident,
 				coerceEvents: coerceEvents
