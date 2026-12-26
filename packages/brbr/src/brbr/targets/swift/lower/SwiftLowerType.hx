@@ -34,6 +34,8 @@ import brbr.targets.swift.ast.SwiftExt;
  *   - TFn -> Swift closure (`TTyFn`)
  */
 class SwiftLowerType {
+	public static var activeBeepFloatRoleMode:Bool = false;
+
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
 	final useF32:Bool;
@@ -56,7 +58,8 @@ class SwiftLowerType {
 			case TInt(width):
 				lowerIntWidth(width, true);
 			case TFloat(role):
-				CoreAst.floatType(useF32 ? 32 : 64, role);
+				var bits = (useF32 || (activeBeepFloatRoleMode && role == FRValue)) ? 32 : 64;
+				CoreAst.floatType(bits, role);
 			case TString:
 				CoreAst.stringType();
 			case TNull(inner):
@@ -167,7 +170,11 @@ class SwiftLowerType {
 		}
 		return switch (fullName) {
 			case "swift.RawPointer":
-				TTyNamed(fullName, "UnsafeRawPointer", []);
+				activeBeepFloatRoleMode
+					? TTyNamed(fullName, "Page", [])
+					: TTyNamed(fullName, "UnsafeRawPointer", []);
+			case "beep.Page", "Page":
+				TTyNamed(fullName, "Page", []);
 			case "String", "std.StringBuf", "StringBuf":
 				CoreAst.stringType();
 			case "haxe.Exception", "Exception":
@@ -207,6 +214,9 @@ class SwiftLowerType {
 
 	function lowerEnum(fullName:String, params:Array<IrType>):TType<SwiftTyExt> {
 		if (isStdResultEnum(fullName) && params.length == 2) {
+			if (activeBeepFloatRoleMode) {
+				return TTyNamed(fullName, "BeepResult", [lowerType(params[0]), lowerType(params[1])]);
+			}
 			return CoreAst.resultType(lowerType(params[0]), lowerType(params[1]));
 		}
 		if (fullName == "std.UStringFault" || fullName == "UStringFault") {
@@ -300,9 +310,16 @@ class SwiftLowerType {
 		var i = 0;
 		while (i < args.length) {
 			var a = args[i];
+			var aDyn:Dynamic = a;
+			var isInoutArg = (Reflect.field(aDyn, "isInout") == true)
+				|| (Reflect.field(aDyn, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+			var paramTy = lowerType(a.ty);
+			if (isInoutArg) {
+				paramTy = TTyExt(STInOut(paramTy));
+			}
 			fnParams.push({
 				name: a.name != "" ? a.name : null,
-				ty: lowerType(a.ty),
+				ty: paramTy,
 				isOptional: a.isOptional
 			});
 			i = i + 1;

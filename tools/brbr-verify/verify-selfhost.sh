@@ -134,7 +134,10 @@ bash "$REPO_ROOT/tools/brbr-verify/verify-beep-ts.sh"
 echo "=== [5/6] Verifying Beep -> Kotlin/JVM lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-kotlin.sh"
 
-echo "=== [6/6] Verifying Beep -> Rust lowering gate ==="
+echo "=== [6/7] Verifying Beep -> Rust lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-rust.sh"
+
+echo "=== [7/7] Verifying Beep -> Swift lowering gate ==="
+bash "$REPO_ROOT/tools/brbr-verify/verify-beep-swift.sh"
 
 echo "=== VERIFY SELFHOST OK ==="

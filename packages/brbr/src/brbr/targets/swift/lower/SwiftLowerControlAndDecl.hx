@@ -75,6 +75,23 @@ class SwiftLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		if (mod.dataTables != null && mod.dataTables.length > 0) {
+			var sortedTables:Array<{table:bir.IrModule.IrDataTable, origIdx:Int}> = [];
+			var ti = 0;
+			while (ti < mod.dataTables.length) {
+				sortedTables.push({table: mod.dataTables[ti], origIdx: ti});
+				ti = ti + 1;
+			}
+			sortedTables.sort(function(a, b) {
+				if (a.table.declOrder != b.table.declOrder) {
+					return a.table.declOrder < b.table.declOrder ? -1 : 1;
+				}
+				return a.origIdx - b.origIdx;
+			});
+			for (st in sortedTables) {
+				decls.push(lowerDataTable(st.table));
+			}
+		}
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -84,6 +101,57 @@ class SwiftLowerControlAndDecl {
 			requiredHelpers: [],
 			decls: decls
 		};
+	}
+
+	static function lowerDataTable(dt:bir.IrModule.IrDataTable):TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var vis:TVisibility = dt.isExported == false ? TVInternal : TVPublic;
+		var elems:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		var elemTy:TType<SwiftTyExt> = switch (dt.kind) {
+			case DKBytes:
+				var u8Ty = CoreAst.uint8Type();
+				for (b in dt.byteValues) {
+					var clamped = b & 0xFF;
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(clamped), 8, false)), u8Ty, null));
+				}
+				u8Ty;
+			case DKInts:
+				var i32Ty = CoreAst.int32Type();
+				for (v in dt.intValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLInt(Std.string(v), 32, true)), i32Ty, null));
+				}
+				i32Ty;
+			case DKFloats:
+				var f64Ty = CoreAst.floatType(64, FRNone);
+				for (fv in dt.floatValues) {
+					if (fv == "NaN") {
+						elems.push(CoreAst.mkExpr(EQualifiedIdent("Double", "nan"), f64Ty, null));
+					} else if (fv == "Infinity" || fv == "+Infinity") {
+						elems.push(CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), f64Ty, null));
+					} else if (fv == "-Infinity") {
+						elems.push(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), f64Ty, null)), f64Ty, null));
+					} else {
+						elems.push(CoreAst.mkExpr(ELit(TLFloat(fv, 64)), f64Ty, null));
+					}
+				}
+				f64Ty;
+			case DKStrings:
+				var strTy = CoreAst.stringType();
+				for (sv in dt.stringValues) {
+					elems.push(CoreAst.mkExpr(ELit(TLString(sv)), strTy, null));
+				}
+				strTy;
+		};
+		var arrTy = CoreAst.arrayType(elemTy, true);
+		var initExpr = CoreAst.mkExpr(EArrayLit(elems), arrTy, null);
+		return DConst({
+			name: dt.name,
+			ty: arrTy,
+			visibility: vis,
+			mutability: TMConst,
+			isStatic: false,
+			init: initExpr,
+			span: null
+		});
 	}
 
 	public static function lowerModuleWithPlan(
@@ -143,11 +211,12 @@ class SwiftLowerControlAndDecl {
 			interfaces.push(ctx.lowerType(cls.interfaces[ii]));
 			ii = ii + 1;
 		}
+		var sortedFields = sortIrFieldsByDeclOrder(cls.fields);
 		var fields = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var methods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var fi = 0;
-		while (fi < cls.fields.length) {
-			var f = cls.fields[fi];
+		while (fi < sortedFields.length) {
+			var f = sortedFields[fi];
 			if (!f.isExtern) {
 				switch (f.kind) {
 					case IFKVar(isFinalField, isConstField):
@@ -158,11 +227,12 @@ class SwiftLowerControlAndDecl {
 			}
 			fi = fi + 1;
 		}
+		var sortedStatics = sortIrFieldsByDeclOrder(cls.statics);
 		var statics = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var staticMethods = new Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var si = 0;
-		while (si < cls.statics.length) {
-			var sf = cls.statics[si];
+		while (si < sortedStatics.length) {
+			var sf = sortedStatics[si];
 			if (!sf.isExtern) {
 				switch (sf.kind) {
 					case IFKVar(isFinalStatic, isConstStatic):
@@ -394,6 +464,9 @@ class SwiftLowerControlAndDecl {
 		expr:IrExpr,
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		if (SwiftLowerExpr.isVmOnlyOpExpr(expr)) {
+			return SBlock([], expr.span);
+		}
 		return switch (expr.kind) {
 			case EBlock(stmts):
 				SBlock(lowerBlock(stmts, ctx), expr.span);
@@ -467,8 +540,30 @@ class SwiftLowerControlAndDecl {
 		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
-			out.push(lowerStmt(stmts[i], ctx));
+			if (!SwiftLowerExpr.isVmOnlyOpExpr(stmts[i])) {
+				out.push(lowerStmt(stmts[i], ctx));
+			}
 			i = i + 1;
+		}
+		return out;
+	}
+
+	static function sortIrFieldsByDeclOrder(fields:Array<IrField>):Array<IrField> {
+		var indexed:Array<{field:IrField, origIdx:Int}> = [];
+		var i = 0;
+		while (i < fields.length) {
+			indexed.push({field: fields[i], origIdx: i});
+			i = i + 1;
+		}
+		indexed.sort(function(a, b) {
+			if (a.field.declOrder != b.field.declOrder) {
+				return a.field.declOrder < b.field.declOrder ? -1 : 1;
+			}
+			return a.origIdx - b.origIdx;
+		});
+		var out:Array<IrField> = [];
+		for (item in indexed) {
+			out.push(item.field);
 		}
 		return out;
 	}
@@ -480,6 +575,39 @@ class SwiftLowerControlAndDecl {
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var ty:Null<TType<SwiftTyExt>> = ctx.lowerType(v.ty);
+		if (init != null) {
+			switch (init.kind) {
+				case EFunction(fn):
+					var hasInout = false;
+					var ai = 0;
+					while (ai < fn.args.length) {
+						if (fn.args[ai].isInout) {
+							hasInout = true;
+							break;
+						}
+						ai = ai + 1;
+					}
+					if (hasInout) {
+						var fnParams:Array<TFnParamType<SwiftTyExt>> = [];
+						ai = 0;
+						while (ai < fn.args.length) {
+							var arg = fn.args[ai];
+							var pTy = ctx.lowerType(arg.ty);
+							if (arg.isInout) {
+								pTy = TTyExt(STInOut(pTy));
+							}
+							fnParams.push({
+								name: arg.name != "" ? arg.name : null,
+								ty: pTy,
+								isOptional: arg.isOptional == true
+							});
+							ai = ai + 1;
+						}
+						ty = TTyFn(fnParams, ctx.lowerType(fn.retTy));
+					}
+				case _:
+			}
+		}
 		var mutability:TMutability = v.isMutable ? TMVar : TMLet;
 		var loweredInit:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = init != null ? ctx.lowerExpr(init) : null;
 		if (init != null && loweredInit != null) {

@@ -325,13 +325,17 @@ class SwiftCompiler {
 		}
 
 		var splitTestHelpers = testOutput != null && testOutput != "";
-		var tastHelpers = splitTestHelpers
-			? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
-				return !isTestModuleFn(modName);
-			})
-			: SwiftAstPipeline.emitTastHelpers(view.program);
-		if (tastHelpers.length > 0) {
-			sink.write("TastHelpers.swift", tastHelpers + "\n");
+		var hasBeepProgForHelpers = SwiftAstPipeline.programHasBeepModules(view.program);
+		var hasNonBeepProgForHelpers = SwiftAstPipeline.programHasNonBeepModules(view.program);
+		if (!(hasBeepProgForHelpers && !hasNonBeepProgForHelpers)) {
+			var tastHelpers = splitTestHelpers
+				? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
+					return !isTestModuleFn(modName);
+				})
+				: SwiftAstPipeline.emitTastHelpers(view.program);
+			if (tastHelpers.length > 0) {
+				sink.write("TastHelpers.swift", tastHelpers + "\n");
+			}
 		}
 		if (splitTestHelpers) {
 			var testTastHelpers = SwiftAstPipeline.emitScopedTastHelpers(view.program, isTestModuleFn);
@@ -502,64 +506,74 @@ class SwiftCompiler {
 		}
 
 		// Demand-driven Runtime.swift (and Test.swift when test runtime is referenced).
+		var hasBeepProgram = SwiftAstPipeline.programHasBeepModules(view.program);
+		var hasNonBeepProgram = SwiftAstPipeline.programHasNonBeepModules(view.program);
+		var onlyBeepProgram = hasBeepProgram && !hasNonBeepProgram;
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
-			var emittedStdUStringFault = emittedUStringFault;
-			if (!emittedUStringFault) {
-				sink.write("std/UStringFault.swift", [
-					GENERATED_HEADER,
-					"",
-					"public typealias UStringFault = BoringUStringFault",
-					""
-				].join("\n"));
-				emittedUStringFault = true;
-			}
-			if (!emittedUStringException) {
-				var ustringDescribeCases = emittedStdUStringFault
-					? [
-						'        case let .InvalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)',
-						'        case let .UnpairedSurrogate(unit): return Array("unpaired surrogate: \\(unit)".utf16)'
-					]
-					: [
-						'        case let .invalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)'
-					];
-				sink.write("std/UStringException.swift", [
-					GENERATED_HEADER,
-					"",
-					"public final class UStringException: BoringException, @unchecked Sendable {",
-					"    public let fault: UStringFault",
-					"    public init(_ fault: UStringFault) {",
-					"        self.fault = fault",
-					"        super.init(UStringException.describe(fault))",
-					"    }",
-					"    public static func describe(_ fault: UStringFault) -> [UInt16] {",
-					"        switch fault {"
-				].concat(ustringDescribeCases).concat([
-					"        }",
-					"    }",
-					"}",
-					""
-				]).join("\n"));
-				emittedUStringException = true;
-			}
-			var ustringPrelude = "";
-			if (!hasUStringResident) {
-				ustringPrelude = "\n" + StringTools.trim(SwiftRuntime.USTRING_PRELUDE) + "\n";
-			}
-			var residentBody = residentParts.length > 0 ? "\n" + residentParts.join("\n\n") + "\n" : "";
-			var rtContent = StringTools.trim(SwiftRuntime.SOURCE)
-				+ "\n\n"
-				+ StringTools.trim(SwiftRuntime.arraySource())
-				+ ustringPrelude
-				+ residentBody
-				+ "\n";
-			sink.write(emitPath(emitDir, "Runtime.swift"), rtContent);
+			if (onlyBeepProgram) {
+				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true));
+			} else {
+				if (hasBeepProgram) {
+					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false));
+				}
+				var emittedStdUStringFault = emittedUStringFault;
+				if (!emittedUStringFault) {
+					sink.write("std/UStringFault.swift", [
+						GENERATED_HEADER,
+						"",
+						"public typealias UStringFault = BoringUStringFault",
+						""
+					].join("\n"));
+					emittedUStringFault = true;
+				}
+				if (!emittedUStringException) {
+					var ustringDescribeCases = emittedStdUStringFault
+						? [
+							'        case let .InvalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)',
+							'        case let .UnpairedSurrogate(unit): return Array("unpaired surrogate: \\(unit)".utf16)'
+						]
+						: [
+							'        case let .invalidCodePoint(code): return Array("invalid code point: \\(code)".utf16)'
+						];
+					sink.write("std/UStringException.swift", [
+						GENERATED_HEADER,
+						"",
+						"public final class UStringException: BoringException, @unchecked Sendable {",
+						"    public let fault: UStringFault",
+						"    public init(_ fault: UStringFault) {",
+						"        self.fault = fault",
+						"        super.init(UStringException.describe(fault))",
+						"    }",
+						"    public static func describe(_ fault: UStringFault) -> [UInt16] {",
+						"        switch fault {"
+					].concat(ustringDescribeCases).concat([
+						"        }",
+						"    }",
+						"}",
+						""
+					]).join("\n"));
+					emittedUStringException = true;
+				}
+				var ustringPrelude = "";
+				if (!hasUStringResident) {
+					ustringPrelude = "\n" + StringTools.trim(SwiftRuntime.USTRING_PRELUDE) + "\n";
+				}
+				var residentBody = residentParts.length > 0 ? "\n" + residentParts.join("\n\n") + "\n" : "";
+				var rtContent = StringTools.trim(SwiftRuntime.SOURCE)
+					+ "\n\n"
+					+ StringTools.trim(SwiftRuntime.arraySource())
+					+ ustringPrelude
+					+ residentBody
+					+ "\n";
+				sink.write(emitPath(emitDir, "Runtime.swift"), rtContent);
 
-			var testImportForRuntime = ctx.definedValue("swift-test-import");
-			var separateTestRuntime = testImportForRuntime != null && testImportForRuntime != "" && testOutput != null && testOutput != "" && testEntries.length > 0;
-			if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0)) {
-				var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : defaultTestRuntimeBody();
-				var testRtContent = StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
-				sink.write(emitPath(emitDir, "Test.swift"), testRtContent);
+				var testImportForRuntime = ctx.definedValue("swift-test-import");
+				var separateTestRuntime = testImportForRuntime != null && testImportForRuntime != "" && testOutput != null && testOutput != "" && testEntries.length > 0;
+				if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0)) {
+					var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : defaultTestRuntimeBody();
+					var testRtContent = StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
+					sink.write(emitPath(emitDir, "Test.swift"), testRtContent);
+				}
 			}
 		}
 

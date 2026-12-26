@@ -574,7 +574,8 @@ class SwiftPrinterDecl {
 			case _: false;
 		};
 		var kw = switch (field.mutability) {
-			case TMLet | TMConst | TMFinal: isValueCollection ? "var" : "let";
+			case TMConst: "let";
+			case TMLet | TMFinal: isValueCollection ? "var" : "let";
 			case TMVar: "var";
 		};
 		w.write(kw);

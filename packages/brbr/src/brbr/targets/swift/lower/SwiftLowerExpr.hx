@@ -33,6 +33,36 @@ typedef SwiftLowerExprCallbacks = {
  * Bytes, StringBuf, HashMap, and HostIo.
  */
 class SwiftLowerExpr {
+	public static function isVmOnlyMetaName(name:String):Bool {
+		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
+	}
+
+	public static function isVmOnlyOpName(name:String):Bool {
+		return name == "drop_local" || name == "move_local" || name == "__drop_local" || name == "__move_local";
+	}
+
+	public static function isVmOnlyOpExpr(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case EMeta(meta, _):
+				meta != null && isVmOnlyMetaName(meta.name);
+			case ECall(callee, _):
+				switch (callee.kind) {
+					case ELocal(v):
+						isVmOnlyOpName(v.name);
+					case EField(_, fieldName, _):
+						isVmOnlyOpName(fieldName);
+					case ETypeExpr(fullName):
+						var dot = fullName.lastIndexOf(".");
+						var shortName = dot < 0 ? fullName : fullName.substr(dot + 1);
+						isVmOnlyOpName(shortName);
+					case _:
+						false;
+				}
+			case _:
+				false;
+		};
+	}
+
 	/**
 	 * Dispatches a BIR expression node to its corresponding Swift Core AST
 	 * lowering helper.
@@ -41,7 +71,8 @@ class SwiftLowerExpr {
 		expr:IrExpr,
 		lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		lowerType:Null<IrType>->TType<SwiftTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?calleeInoutMask:IrExpr->Int
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		return switch (expr.kind) {
 			case EConst(c):
@@ -57,7 +88,11 @@ class SwiftLowerExpr {
 			case ECast(inner, targetTy, castKind):
 				lowerCast(inner, targetTy, castKind, expr.span, lowerExpr, lowerType);
 			case ECall(callee, args):
-				lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
+				if (isVmOnlyOpExpr(expr)) {
+					CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), expr.span);
+				} else {
+					lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, calleeInoutMask);
+				}
 			case ENew(classFullName, typeParams, args):
 				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership);
 			case EField(target, fieldName, isStatic):
@@ -617,10 +652,12 @@ class SwiftLowerExpr {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		lowerType:Null<IrType>->TType<SwiftTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?calleeInoutMask:IrExpr->Int
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var outTy = lowerType(retTy);
-		var loweredArgs = lowerCallArgs(args, lowerExpr);
+		var inoutMask = calleeInoutMask != null ? calleeInoutMask(callee) : 0;
+		var loweredArgs = lowerCallArgs(args, lowerExpr, inoutMask);
 		if (callee.ty != null) {
 			var calleeSwiftTy = lowerType(callee.ty);
 			switch (calleeSwiftTy) {
@@ -961,12 +998,14 @@ class SwiftLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTFreeFunc("boringFromCharCode", null), args), outTy, span);
 			}
 		}
-		if (ownerFullName == "Result" || ownerFullName == "std.Result" || ownerFullName == "bir.IrTypes.BirResult") {
+		if (ownerFullName == "Result" || ownerFullName == "std.Result" || ownerFullName == "std.Result.Result" || ownerFullName == "bir.IrTypes.BirResult") {
 			if (fieldName == "Ok" && args.length == 1) {
-				return CoreAst.mkExpr(ECall(TCTClosure(lowerLeadingDot("success", outTy, span)), args), outTy, span);
+				var okCtor = SwiftLowerType.activeBeepFloatRoleMode ? "ok" : "success";
+				return CoreAst.mkExpr(ECall(TCTClosure(lowerLeadingDot(okCtor, outTy, span)), args), outTy, span);
 			}
 			if (fieldName == "Err" && args.length == 1) {
-				return CoreAst.mkExpr(ECall(TCTClosure(lowerLeadingDot("failure", outTy, span)), args), outTy, span);
+				var errCtor = SwiftLowerType.activeBeepFloatRoleMode ? "err" : "failure";
+				return CoreAst.mkExpr(ECall(TCTClosure(lowerLeadingDot(errCtor, outTy, span)), args), outTy, span);
 			}
 		}
 		if (ownerFullName == "HostIo" || ownerFullName == "std.HostIo" || ownerFullName == "Sys" || ownerFullName == "haxe.Log" || ownerFullName == "Log") {
@@ -1171,6 +1210,16 @@ class SwiftLowerExpr {
 			};
 		}
 		if (isResultType(recvTy)) {
+			if (SwiftLowerType.activeBeepFloatRoleMode) {
+				return switch (fieldName) {
+					case "isOk" | "isErr" | "okValue" | "errValue" | "toSwiftResult":
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
+					case "get":
+						lowerTry(STKTrying, CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "get"), args), outTy, span), outTy, span);
+					case _:
+						null;
+				};
+			}
 			return switch (fieldName) {
 				case "isOk":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("boringResultIsOk", null), [recvExpr]), CoreAst.boolType(), span);
@@ -1372,18 +1421,24 @@ class SwiftLowerExpr {
 
 	static function lowerCallArgs(
 		args:Array<IrExpr>,
-		lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+		lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		inoutMask:Int = 0
 	):Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
 		var out:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
 		var i = 0;
 		while (i < args.length) {
 			var a = args[i];
 			var lowered = lowerExpr(a);
-			var isInoutArg = switch (a.kind) {
+			var alreadyInout = switch (lowered.kind) {
+				case EExt(SEInOut(_)): true;
+				case _: false;
+			};
+			var isMaskInout = (i < 31) && ((inoutMask & (1 << i)) != 0);
+			var isInoutArg = isMaskInout || switch (a.kind) {
 				case ELocal(v): v.isInout;
 				case _: false;
 			};
-			out.push(isInoutArg ? lowerInOutArg(lowered, lowered.ty, a.span) : lowered);
+			out.push((isInoutArg && !alreadyInout) ? lowerInOutArg(lowered, lowered.ty, a.span) : lowered);
 			i = i + 1;
 		}
 		return out;
@@ -1429,12 +1484,12 @@ class SwiftLowerExpr {
 	}
 
 	static function isFloat32(ty:IrType, floatRole:FloatRole):Bool {
-		if (floatRole == FRValue || floatRole == FRBits || floatRole == FRWire) {
+		if (floatRole == FRBits || floatRole == FRWire || (SwiftLowerType.activeBeepFloatRoleMode && floatRole == FRValue)) {
 			return true;
 		}
 		return switch (ty) {
 			case TFloat(role):
-				role == FRValue || role == FRBits || role == FRWire;
+				role == FRBits || role == FRWire || (SwiftLowerType.activeBeepFloatRoleMode && role == FRValue);
 			case TNull(inner):
 				isFloat32(inner, FRNone);
 			case TTypedef(_, _, _, target):
@@ -1562,7 +1617,7 @@ class SwiftLowerExpr {
 			case TNull(inner): isResultType(inner);
 			case TTypedef(_, _, _, target): isResultType(target);
 			case TEnum(fullName, _):
-				fullName == "Result" || fullName == "std.Result" || fullName == "bir.IrTypes.BirResult";
+				fullName == "Result" || fullName == "std.Result" || fullName == "std.Result.Result" || fullName == "bir.IrTypes.BirResult";
 			case _: false;
 		};
 	}

@@ -82,8 +82,75 @@ class SwiftAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var prevBeepMode = SwiftLowerType.activeBeepFloatRoleMode;
+		SwiftLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
 		var ctx = buildCtx(view, ownership);
-		return SwiftLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		var file = SwiftLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
+		SwiftLowerType.activeBeepFloatRoleMode = prevBeepMode;
+		return file;
+	}
+
+	static function hasBeepMeta(meta:Null<Array<bir.IrAst.IrMetaEntry>>):Bool {
+		if (meta == null) return false;
+		for (m in meta) {
+			if (m.name == "beep" || m.name == ":beep" || m.name == "beep_module" || m.name == ":beep_module" || m.name == "host" || m.name == ":host") {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function isBeepModule(mod:IrModule, ?prog:IrProgram):Bool {
+		if (mod == null) {
+			return false;
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".beep")) {
+			return true;
+		}
+		if (mod.name == "__beep_builtins__") {
+			return true;
+		}
+		if (mod.decls != null) {
+			for (d in mod.decls) {
+				var matched = switch (d) {
+					case IDClass(cls): hasBeepMeta(cls.meta);
+					case IDInterface(iface): hasBeepMeta(iface.meta);
+					case IDEnum(en): hasBeepMeta(en.meta);
+					case IDAbstract(abs): hasBeepMeta(abs.meta);
+					case IDTypedef(td): hasBeepMeta(td.meta);
+				};
+				if (matched) {
+					return true;
+				}
+			}
+		}
+		if (mod.filePath != null && StringTools.endsWith(mod.filePath.toLowerCase(), ".hx")) {
+			return false;
+		}
+		if (prog != null && (prog.resultEscape == bir.IrTypes.ResultEscapeKind.REValueResult || prog.ownership != null)) {
+			return true;
+		}
+		return false;
+	}
+
+	public static function programHasBeepModules(prog:Null<IrProgram>):Bool {
+		if (prog == null || prog.modules == null) return false;
+		for (m in prog.modules) {
+			if (isBeepModule(m, prog)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function programHasNonBeepModules(prog:Null<IrProgram>):Bool {
+		if (prog == null || prog.modules == null) return false;
+		for (m in prog.modules) {
+			if (!isBeepModule(m, prog)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static function optimizeProgram(
@@ -177,6 +244,44 @@ class SwiftAstPipeline {
 		};
 
 		var throwingNames = collectThrowingMethods(view);
+		var inoutMasks = collectCalleeInoutMasks(view);
+		var localClosureInoutMasks = new Map<Int, Int>();
+		var localVarTypes = new Map<Int, IrType>();
+		collectLocalInoutAndVarTypes(view, localClosureInoutMasks, localVarTypes);
+
+		var resolveCalleeInoutMask:IrExpr->Int = function(callee:IrExpr):Int {
+			return switch (callee.kind) {
+				case ELocal(v):
+					var localMask = localClosureInoutMasks.get(v.id);
+					if (localMask != null && localMask != 0) {
+						return localMask;
+					}
+					var fnMask = fnTypeInoutMask(v.ty);
+					if (fnMask != 0) {
+						return fnMask;
+					}
+					var topMask = inoutMasks.get(v.name);
+					topMask != null ? topMask : 0;
+				case EField(target, fieldName, isStatic):
+					var ownerName = switch (target.kind) {
+						case ETypeExpr(fullName): fullName;
+						case ELocal(v):
+							var vt = localVarTypes.get(v.id);
+							typeClassFullName(vt != null ? vt : target.ty);
+						case _:
+							typeClassFullName(target.ty);
+					};
+					if (ownerName != null) {
+						var m = lookupInoutMaskInHierarchy(view, inoutMasks, ownerName, fieldName, isStatic);
+						if (m != 0) return m;
+					}
+					var ftMask = fnTypeInoutMask(callee.ty);
+					if (ftMask != 0) return ftMask;
+					0;
+				case _:
+					fnTypeInoutMask(callee.ty);
+			};
+		};
 
 		var lowerExprFn:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = null;
 		var ctx:SwiftLowerCtx = {
@@ -211,17 +316,25 @@ class SwiftAstPipeline {
 						e.span
 					);
 				case ECall(callee, _):
-					var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership);
-					var key = callKey(callee);
-					if (key != null && containsStr(throwingNames, key)) {
-						SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
+						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
 					} else {
-						callExpr;
+						var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
+						var key = callKey(callee);
+						if (key != null && containsStr(throwingNames, key)) {
+							SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+						} else {
+							callExpr;
+						}
 					}
 				case EMeta(_, inner):
-					lowerExprFn(inner);
+					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
+						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
+					} else {
+						lowerExprFn(inner);
+					}
 				case _:
-					SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership);
+					SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
 			};
 		};
 
@@ -2043,6 +2156,422 @@ class SwiftAstPipeline {
 			case _:
 				false;
 		};
+	}
+
+	public static function emitBeepRuntimeSource(standalone:Bool = true):String {
+		var lines:Array<String> = [
+			"// Generated by the brbr Swift target (Beep runtime). Do not edit.",
+			"",
+			"public enum BeepResult<T, E> {",
+			"  case ok(T)",
+			"  case err(E)",
+			"",
+			"  public func isOk() -> Bool {",
+			"    switch self {",
+			"    case .ok: return true",
+			"    case .err: return false",
+			"    }",
+			"  }",
+			"",
+			"  public func isErr() -> Bool {",
+			"    switch self {",
+			"    case .ok: return false",
+			"    case .err: return true",
+			"    }",
+			"  }",
+			"",
+			"  public func okValue() -> T? {",
+			"    switch self {",
+			"    case .ok(let v): return v",
+			"    case .err: return nil",
+			"    }",
+			"  }",
+			"",
+			"  public func errValue() -> E? {",
+			"    switch self {",
+			"    case .ok: return nil",
+			"    case .err(let e): return e",
+			"    }",
+			"  }",
+			"}",
+			"",
+			"extension BeepResult where E: Error {",
+			"  public func toSwiftResult() -> Swift.Result<T, E> {",
+			"    switch self {",
+			"    case .ok(let v): return .success(v)",
+			"    case .err(let e): return .failure(e)",
+			"    }",
+			"  }",
+			"",
+			"  public func get() throws(E) -> T {",
+			"    switch self {",
+			"    case .ok(let v): return v",
+			"    case .err(let e): throw e",
+			"    }",
+			"  }",
+			"}",
+			""
+		];
+		if (standalone) {
+			lines.push("extension String: @retroactive Error {}");
+			lines.push("");
+		}
+		var pageAndOps:Array<String> = [
+			"public final class Page {",
+			"  public static let pageSize: Int = 65536",
+			"  public var bytes: [UInt8]",
+			"",
+			"  public init(size: Int = Page.pageSize) {",
+			"    let clamped = size < 0 ? 0 : size",
+			"    self.bytes = [UInt8](repeating: 0, count: clamped)",
+			"  }",
+			"",
+			"  public init(bytes: [UInt8]) {",
+			"    self.bytes = bytes",
+			"  }",
+			"",
+			"  public var count: Int32 {",
+			"    return Int32(self.bytes.count)",
+			"  }",
+			"",
+			"  public func readU8(_ offset: Int) -> UInt8? {",
+			"    if offset < 0 || offset >= self.bytes.count { return nil }",
+			"    return self.bytes[offset]",
+			"  }",
+			"",
+			"  public func writeU8(_ offset: Int, _ value: UInt8) -> Bool {",
+			"    if offset < 0 || offset >= self.bytes.count { return false }",
+			"    self.bytes[offset] = value",
+			"    return true",
+			"  }",
+			"",
+			"  public func readU32LE(_ offset: Int) -> UInt32? {",
+			"    if offset < 0 || offset > self.bytes.count - 4 { return nil }",
+			"    let b0 = UInt32(self.bytes[offset])",
+			"    let b1 = UInt32(self.bytes[offset + 1]) << 8",
+			"    let b2 = UInt32(self.bytes[offset + 2]) << 16",
+			"    let b3 = UInt32(self.bytes[offset + 3]) << 24",
+			"    return b0 | b1 | b2 | b3",
+			"  }",
+			"",
+			"  public func writeU32LE(_ offset: Int, _ value: UInt32) -> Bool {",
+			"    if offset < 0 || offset > self.bytes.count - 4 { return false }",
+			"    self.bytes[offset] = UInt8(value & 0xFF)",
+			"    self.bytes[offset + 1] = UInt8((value >> 8) & 0xFF)",
+			"    self.bytes[offset + 2] = UInt8((value >> 16) & 0xFF)",
+			"    self.bytes[offset + 3] = UInt8((value >> 24) & 0xFF)",
+			"    return true",
+			"  }",
+			"",
+			"  public func readBytes(_ offset: Int, _ length: Int) -> [UInt8]? {",
+			"    if offset < 0 || length < 0 || offset > self.bytes.count - length { return nil }",
+			"    return Array(self.bytes[offset..<(offset + length)])",
+			"  }",
+			"",
+			"  public func writeBytes(_ offset: Int, _ data: [UInt8]) -> Bool {",
+			"    if offset < 0 || offset > self.bytes.count - data.count { return false }",
+			"    var i = 0",
+			"    while i < data.count {",
+			"      self.bytes[offset + i] = data[i]",
+			"      i += 1",
+			"    }",
+			"    return true",
+			"  }",
+			"}",
+			""
+		];
+		for (line in pageAndOps) {
+			lines.push(line);
+		}
+		if (standalone) {
+			lines.push("@inline(__always) public func boringAdd(_ a: Int32, _ b: Int32) -> Int32 { return a &+ b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringAdd(_ a: Float, _ b: Float) -> Float { return a + b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringAdd(_ a: Double, _ b: Double) -> Double { return a + b }");
+			lines.push("@inline(__always) public func boringSub(_ a: Int32, _ b: Int32) -> Int32 { return a &- b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringSub(_ a: Float, _ b: Float) -> Float { return a - b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringSub(_ a: Double, _ b: Double) -> Double { return a - b }");
+			lines.push("@inline(__always) public func boringMul(_ a: Int32, _ b: Int32) -> Int32 { return a &* b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Float, _ b: Float) -> Float { return a * b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }");
+			lines.push("@inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }");
+		} else {
+			// Runtime.swift already declares Int32/Double/Int64 overloads; only supply Float overloads for Beep.
+			lines.push("@_disfavoredOverload @inline(__always) public func boringAdd(_ a: Float, _ b: Float) -> Float { return a + b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringSub(_ a: Float, _ b: Float) -> Float { return a - b }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Float, _ b: Float) -> Float { return a * b }");
+		}
+		lines.push("");
+		return lines.join("\n");
+	}
+
+	static function fnArgsInoutMask(args:Array<bir.IrAst.IrVar>):Int {
+		var mask = 0;
+		var i = 0;
+		while (i < args.length && i < 31) {
+			if (args[i].isInout || args[i].ownership == bir.IrTypes.OwnershipKind.OKInout) {
+				mask = mask | (1 << i);
+			}
+			i = i + 1;
+		}
+		return mask;
+	}
+
+	static function fnTypeInoutMask(ty:Null<IrType>):Int {
+		if (ty == null) return 0;
+		return switch (ty) {
+			case TFn(args, _):
+				var mask = 0;
+				var i = 0;
+				while (i < args.length && i < 31) {
+					var a:Dynamic = args[i];
+					var isInoutArg = (Reflect.field(a, "isInout") == true)
+						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					if (isInoutArg) {
+						mask = mask | (1 << i);
+					}
+					i = i + 1;
+				}
+				mask;
+			case TNull(inner):
+				fnTypeInoutMask(inner);
+			case _: 0;
+		};
+	}
+
+	static function typeClassFullName(ty:Null<IrType>):Null<String> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TClass(fullName, _) | TInterface(fullName, _): fullName;
+			case TNull(inner) | TTypeRef(inner) | TTypedef(_, _, _, inner): typeClassFullName(inner);
+			case _: null;
+		};
+	}
+
+	static function collectCalleeInoutMasks(view:IrView):Map<String, Int> {
+		var masks = new Map<String, Int>();
+		if (view == null || view.program == null) return masks;
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						var isTop = cls.classKind == CKTopLevel;
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn):
+									var m = fnArgsInoutMask(fn.args);
+									if (m != 0) {
+										masks.set(cls.fullName + "." + sf.name, m);
+										masks.set(cls.name + "." + sf.name, m);
+										if (isTop) {
+											masks.set(sf.name, m);
+										}
+									}
+								case _:
+							}
+						}
+						for (f in cls.fields) {
+							switch (f.kind) {
+								case IFKMethod(fn):
+									var m = fnArgsInoutMask(fn.args);
+									if (m != 0) {
+										masks.set(cls.fullName + "#" + f.name, m);
+										masks.set(cls.name + "#" + f.name, m);
+									}
+								case _:
+							}
+						}
+					case IDInterface(iface):
+						for (f in iface.fields) {
+							switch (f.kind) {
+								case IFKMethod(fn):
+									var m = fnArgsInoutMask(fn.args);
+									if (m != 0) {
+										masks.set(iface.fullName + "#" + f.name, m);
+										masks.set(iface.name + "#" + f.name, m);
+									}
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return masks;
+	}
+
+	static function lookupInoutMaskInHierarchy(
+		view:IrView,
+		masks:Map<String, Int>,
+		ownerFullName:String,
+		methodName:String,
+		isStatic:Bool
+	):Int {
+		if (isStatic) {
+			var sm = masks.get(ownerFullName + "." + methodName);
+			return sm != null ? sm : 0;
+		}
+		var cur:Null<String> = ownerFullName;
+		var depth = 0;
+		while (cur != null && depth < 16) {
+			var m = masks.get(cur + "#" + methodName);
+			if (m != null && m != 0) {
+				return m;
+			}
+			var cls = view != null ? view.getClass(cur) : null;
+			if (cls == null) {
+				break;
+			}
+			var nextCur:Null<String> = null;
+			if (cls.superClass != null) {
+				nextCur = typeClassFullName(cls.superClass);
+			}
+			if (nextCur == null && cls.interfaces != null) {
+				for (ifaceTy in cls.interfaces) {
+					var iName = typeClassFullName(ifaceTy);
+					if (iName != null) {
+						var im = masks.get(iName + "#" + methodName);
+						if (im != null && im != 0) {
+							return im;
+						}
+					}
+				}
+			}
+			cur = nextCur;
+			depth = depth + 1;
+		}
+		return 0;
+	}
+
+	static function collectLocalInoutAndVarTypes(
+		view:IrView,
+		closureMasks:Map<Int, Int>,
+		varTypes:Map<Int, IrType>
+	):Void {
+		if (view == null || view.program == null) return;
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.ctor != null) {
+							switch (cls.ctor.kind) {
+								case IFKMethod(fn): walkFuncInoutLocals(fn, closureMasks, varTypes);
+								case _:
+							}
+						}
+						for (f in cls.fields) {
+							switch (f.kind) {
+								case IFKMethod(fn): walkFuncInoutLocals(fn, closureMasks, varTypes);
+								case _:
+							}
+						}
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn): walkFuncInoutLocals(fn, closureMasks, varTypes);
+								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+	}
+
+	static function walkFuncInoutLocals(
+		fn:bir.IrAst.IrFunc,
+		closureMasks:Map<Int, Int>,
+		varTypes:Map<Int, IrType>
+	):Void {
+		if (fn == null) return;
+		for (a in fn.args) {
+			if (a.ty != null) {
+				varTypes.set(a.id, a.ty);
+				var fm = fnTypeInoutMask(a.ty);
+				if (fm != 0) {
+					closureMasks.set(a.id, fm);
+				}
+			}
+		}
+		if (fn.body != null) {
+			walkExprInoutLocals(fn.body, closureMasks, varTypes);
+		}
+	}
+
+	static function walkExprInoutLocals(
+		e:Null<IrExpr>,
+		closureMasks:Map<Int, Int>,
+		varTypes:Map<Int, IrType>
+	):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case EVar(v, init):
+				if (v.ty != null) {
+					varTypes.set(v.id, v.ty);
+					var fm = fnTypeInoutMask(v.ty);
+					if (fm != 0) {
+						closureMasks.set(v.id, fm);
+					}
+				}
+				if (init != null) {
+					switch (init.kind) {
+						case EFunction(fn):
+							var im = fnArgsInoutMask(fn.args);
+							if (im != 0) {
+								closureMasks.set(v.id, im);
+							}
+						case _:
+					}
+					walkExprInoutLocals(init, closureMasks, varTypes);
+				}
+			case EBlock(stmts):
+				for (s in stmts) walkExprInoutLocals(s, closureMasks, varTypes);
+			case EIf(cond, thenE, elseE):
+				walkExprInoutLocals(cond, closureMasks, varTypes);
+				walkExprInoutLocals(thenE, closureMasks, varTypes);
+				walkExprInoutLocals(elseE, closureMasks, varTypes);
+			case EWhile(cond, body, _):
+				walkExprInoutLocals(cond, closureMasks, varTypes);
+				walkExprInoutLocals(body, closureMasks, varTypes);
+			case ERangeFor(v, startE, endE, body):
+				if (v.ty != null) varTypes.set(v.id, v.ty);
+				walkExprInoutLocals(startE, closureMasks, varTypes);
+				walkExprInoutLocals(endE, closureMasks, varTypes);
+				walkExprInoutLocals(body, closureMasks, varTypes);
+			case ECall(callee, args):
+				walkExprInoutLocals(callee, closureMasks, varTypes);
+				for (a in args) walkExprInoutLocals(a, closureMasks, varTypes);
+			case EBinOp(_, l, r):
+				walkExprInoutLocals(l, closureMasks, varTypes);
+				walkExprInoutLocals(r, closureMasks, varTypes);
+			case EUnOp(_, _, inner) | ECast(inner, _, _) | EMeta(_, inner) | EThrow(inner) | EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				walkExprInoutLocals(inner, closureMasks, varTypes);
+			case EReturn(inner):
+				walkExprInoutLocals(inner, closureMasks, varTypes);
+			case EField(t, _, _):
+				walkExprInoutLocals(t, closureMasks, varTypes);
+			case EArray(t, idx):
+				walkExprInoutLocals(t, closureMasks, varTypes);
+				walkExprInoutLocals(idx, closureMasks, varTypes);
+			case EArrayDecl(elems):
+				for (el in elems) walkExprInoutLocals(el, closureMasks, varTypes);
+			case ENew(_, _, args):
+				for (a in args) walkExprInoutLocals(a, closureMasks, varTypes);
+			case EObjectDecl(_, fields):
+				for (f in fields) walkExprInoutLocals(f.expr, closureMasks, varTypes);
+			case ESwitch(subj, cases, defBody, _):
+				walkExprInoutLocals(subj, closureMasks, varTypes);
+				for (c in cases) {
+					for (val in c.values) walkExprInoutLocals(val, closureMasks, varTypes);
+					walkExprInoutLocals(c.body, closureMasks, varTypes);
+				}
+				walkExprInoutLocals(defBody, closureMasks, varTypes);
+			case ETry(body, catches):
+				walkExprInoutLocals(body, closureMasks, varTypes);
+				for (c in catches) walkExprInoutLocals(c.body, closureMasks, varTypes);
+			case EFunction(fn):
+				walkFuncInoutLocals(fn, closureMasks, varTypes);
+			case _:
+		}
 	}
 
 	static function hasModule(prog:IrProgram, moduleName:String):Bool {
