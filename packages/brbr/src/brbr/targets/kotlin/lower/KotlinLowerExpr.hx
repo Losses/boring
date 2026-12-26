@@ -2252,6 +2252,8 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "add"), pushArgs), kTy, span);
 				case "pop":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeLast"), kArgs), kTy, span);
+				case "shift":
+					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeFirstOrNull"), kArgs), kTy, span);
 				case "slice":
 					if (kArgs.length >= 1) {
 						var intTy = CoreAst.int32Type();

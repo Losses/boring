@@ -1396,6 +1396,8 @@ class DartLowerExpr {
 					}
 				case "pop":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeLast"), dArgs), dTy, span);
+				case "shift":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listShift"), [recv]), dTy, span);
 				case "slice":
 					if (dArgs.length >= 2) {
 						CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listSlice"), [recv, dArgs[0], dArgs[1]]), dTy, span);

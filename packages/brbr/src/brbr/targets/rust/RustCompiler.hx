@@ -728,6 +728,10 @@ class RustCompiler {
 			}
 			lines.push("");
 		}
+		// Standalone workspace root so cargo check/test works even when the
+		// generated crate sits under a parent workspace tree.
+		lines.push("[workspace]");
+		lines.push("");
 		return lines.join("\n");
 	}
 

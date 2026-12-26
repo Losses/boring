@@ -163,6 +163,12 @@ List<T> listSlice<T>(List<T> list, int pos, [int? end]) {
   return list.sublist(s, e);
 }
 
+/// Removes and returns the first element, or null if empty (Haxe Array.shift).
+T? listShift<T>(List<T> list) {
+  if (list.isEmpty) return null;
+  return list.removeAt(0);
+}
+
 /// In-place reverse matching Haxe Array.reverse semantics.
 void listReverse<T>(List<T> list) {
   var i = 0;
