@@ -473,6 +473,7 @@ class SwiftAstPasses {
 			case EIdent(nm) if (isNarrowed(nm)): false;
 			case EIdent(nm) if (lookupNullableInner(nm) != null): true;
 			case EQualifiedIdent(cls, nm) if (isNullableStaticField(cls, nm)): true;
+			case EField({kind: EIdent(cls)}, nm) if (isNullableStaticField(cls, nm)): true;
 			case _: isNullableTy(expr.ty);
 		};
 	}
