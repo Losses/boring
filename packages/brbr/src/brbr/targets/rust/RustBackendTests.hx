@@ -3524,5 +3524,26 @@ class RustBackendTests {
 			SReturn(CoreAst.mkExpr(EIdent("buf_str"), r67StrTy, null), null)
 		]);
 		assert(contains(r67cOut, "let buf_str: String = text_buf;") && !contains(r67cOut, "text_buf.to_string()"), "R67C dead owned String local moves instead of to_string: " + r67cOut);
+
+		// R68A: Dead mutable init dropped before REStructEnumMatch Result match
+		var r68Sem:TExpr<RustStmtExt, RustExprExt, RustTyExt> = CoreAst.mkExpr(EExt(REStructEnumMatch(CoreAst.mkExpr(EIdent("_subj"), r66ResTy, null), [
+			{enumName: "Result", variantName: "Ok", fields: [{name: "0", bind: "s"}], isWildcard: false, value: CoreAst.mkExpr(EExt(REBlockUnit([r66OkAssign])), TTyScalar(TSUnit), null)},
+			{enumName: "Result", variantName: "Err", fields: [], isWildcard: true, value: CoreAst.mkExpr(EExt(REBlockUnit([r66ErrAssign])), TTyScalar(TSUnit), null)}
+		])), TTyScalar(TSUnit), null);
+		var r68aOut = RustPrinterStmt.printBlockToString([
+			SLocal("shaped", r66ResTy, TMVar, r66DeadInit, null),
+			SBlock([
+				SLocal("_subj", TTyNamed("", "Result", [r66ResTy, TTyScalar(TSInt32)]), TMLet, r66Subj, null),
+				SExpr(r68Sem, null)
+			], null),
+			SReturn(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null)
+		]);
+		assert(contains(r68aOut, "let mut shaped: ShapingResult;") && !contains(r68aOut, "ShapingResult::empty()"), "R68A dead mutable init dropped before REStructEnumMatch Result match: " + r68aOut);
+
+		// R68B: Type.enum_constructor strips .clone() on direct EField place
+		var r68EcDirect = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [r67RoleField]), TTyScalar(TSString), null);
+		var r68bOut = RustPrinterExpr.printRootExpr(r68EcDirect);
+		assert(r68bOut == "(d.role).__enum_constructor()", "R68B Type.enum_constructor strips .clone() on direct EField: " + r68bOut);
+
 	}
 }

@@ -2301,6 +2301,21 @@ class RustPrinterStmt {
 					if (!exprUnconditionallyAssignsLocal(arm.value, name)) return false;
 				}
 				hasWildcard || (hasOk && hasErr);
+			case SExpr({kind: EExt(REStructEnumMatch(subj, arms))}, _):
+				if (exprMayMentionIdent(subj, name) || arms.length == 0) return false;
+				var hasWildcard = false;
+				var hasOk = false;
+				var hasErr = false;
+				for (arm in arms) {
+					if (arm.isWildcard) {
+						hasWildcard = true;
+					} else if (arm.enumName == "Result" || arm.enumName == "" || StringTools.endsWith(arm.enumName, "::Result")) {
+						if (arm.variantName == "Ok") hasOk = true;
+						else if (arm.variantName == "Err") hasErr = true;
+					}
+					if (!exprUnconditionallyAssignsLocal(arm.value, name)) return false;
+				}
+				hasWildcard || (hasOk && hasErr);
 			case SSwitch(subj, arms, defaultArm, _):
 				if (exprMayMentionIdent(subj, name) || (arms.length == 0 && defaultArm == null)) return false;
 				var hasWildcard = defaultArm != null;
@@ -2339,7 +2354,7 @@ class RustPrinterStmt {
 						if (tail != null) unwrapTrailingStmt(SExpr(tail, sp), name)
 						else if (inner.length > 0) unwrapTrailingStmt(inner[inner.length - 1], name)
 						else null;
-					case EExt(REMatchArm(_, _)):
+					case EExt(REMatchArm(_, _)) | EExt(REStructEnumMatch(_, _)):
 						stmt;
 					case _: null;
 				}

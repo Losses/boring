@@ -787,6 +787,8 @@ class RustPrinterExpr {
 							var ecArg = switch (args[0].kind) {
 								case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(inner)):
 									printLValueExpr(inner);
+								case _ if (isDirectPlaceExpr(args[0]) && !hasBoxedSelfField(args[0]) && StringTools.endsWith(argStrs[0], ".clone()")):
+									argStrs[0].substr(0, argStrs[0].length - ".clone()".length);
 								case _:
 									argStrs[0];
 							};
