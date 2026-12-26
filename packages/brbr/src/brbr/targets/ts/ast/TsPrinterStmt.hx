@@ -182,12 +182,7 @@ class TsPrinterStmt {
 						case EBlockExpr(stmts, tail):
 							writer.writeln("{");
 							writer.indent();
-							printStmts(stmts, writer);
-							if (tail != null) {
-								writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
-							} else {
-								writer.writeln("return;");
-							}
+							printReturnBlockBody(stmts, tail, writer, new Map());
 							writer.dedent();
 							writer.writeln("}");
 						case _:
@@ -309,6 +304,73 @@ class TsPrinterStmt {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	public static function printReturnBlockBody(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		tail:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:SourceWriter,
+		seen:Map<String, Bool>
+	):Void {
+		var collides = false;
+		if (seen.keys().hasNext()) {
+			var i = 0;
+			while (i < stmts.length) {
+				switch (stmts[i]) {
+					case SLocal(name, _, _, _, _):
+						if (seen.exists(name)) {
+							collides = true;
+							break;
+						}
+					case _:
+				}
+				i = i + 1;
+			}
+		}
+		if (collides) {
+			writer.writeln("{");
+			writer.indent();
+			var innerSeen:Map<String, Bool> = new Map();
+			for (k in seen.keys()) innerSeen.set(k, true);
+			recordDirectLocals(stmts, innerSeen);
+			printStmts(stmts, writer);
+			if (tail != null) {
+				switch (tail.kind) {
+					case EBlockExpr(innerStmts, innerTail):
+						printReturnBlockBody(innerStmts, innerTail, writer, innerSeen);
+					case _:
+						writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
+				}
+			}
+			writer.dedent();
+			writer.writeln("}");
+			return;
+		}
+		recordDirectLocals(stmts, seen);
+		printStmts(stmts, writer);
+		if (tail != null) {
+			switch (tail.kind) {
+				case EBlockExpr(innerStmts, innerTail):
+					printReturnBlockBody(innerStmts, innerTail, writer, seen);
+				case _:
+					writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
+			}
+		}
+	}
+
+	static function recordDirectLocals(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		seen:Map<String, Bool>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SLocal(name, _, _, _, _):
+					seen.set(name, true);
+				case _:
+			}
+			i = i + 1;
+		}
 	}
 
 	static function endsWithTerminator(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {

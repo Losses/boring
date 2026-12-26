@@ -527,6 +527,30 @@ class TsPrinterTests {
 		TsPrinterStmt.printStmt(shadowBlock, shadowBlockWriter);
 		var shadowBlockOut = shadowBlockWriter.finish();
 		assertContains(c, shadowBlockOut, "(() => {", "R76B shadowed local keeps IIFE");
+
+		var emptyBlockExpr = mkExpr(EBlockExpr([], mkExpr(ELit(TLFloat("3.0", 64)))));
+		var emptyBlockOut = TsPrinterExpr.printExpr(emptyBlockExpr);
+		assertEq(c, emptyBlockOut, "3.0", "R77 empty EBlockExpr unwraps tail");
+
+		var nestedBlockExpr = mkExpr(EBlockExpr(
+			[SLocal("res", numTy, TMConst, mkExpr(ELit(TLFloat("1.0", 64))), sp)],
+			mkExpr(EBlockExpr(
+				[SLocal("okVal", numTy, TMConst, mkExpr(EIdent("res")), sp)],
+				mkExpr(EIdent("okVal"))
+			))
+		));
+		var nestedBlockOut = TsPrinterExpr.printExpr(nestedBlockExpr);
+		assertEq(c, Std.string(nestedBlockOut.split("(() => {").length - 1), "1", "R77 nested EBlockExpr single IIFE");
+		assertEq(c, nestedBlockOut.indexOf("return (() => {") < 0 ? "ok" : "bad", "ok", "R77 nested EBlockExpr no return IIFE");
+		assertContains(c, nestedBlockOut, "return okVal;", "R77 nested EBlockExpr inner return");
+
+		var nestedReturnStmt = SReturn(nestedBlockExpr, sp);
+		var nestedRetWriter = new SourceWriter();
+		TsPrinterStmt.printStmt(nestedReturnStmt, nestedRetWriter);
+		var nestedRetOut = nestedRetWriter.finish();
+		assertEq(c, nestedRetOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R77 nested SReturn EBlockExpr no IIFE");
+		assertContains(c, nestedRetOut, "return okVal;", "R77 nested SReturn inner return");
+
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
 	}
 }

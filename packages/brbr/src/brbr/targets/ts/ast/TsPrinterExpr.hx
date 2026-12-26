@@ -346,13 +346,13 @@ class TsPrinterExpr {
 		tail:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:Null<SourceWriter>
 	):String {
+		if (stmts.length == 0 && tail != null) {
+			return printExprInner(tail, writer);
+		}
 		var blockWriter = new SourceWriter();
 		blockWriter.writeln("(() => {");
 		blockWriter.indent();
-		TsPrinterStmt.printStmts(stmts, blockWriter);
-		if (tail != null) {
-			blockWriter.writeln("return " + printExprInner(tail, blockWriter) + ";");
-		}
+		TsPrinterStmt.printReturnBlockBody(stmts, tail, blockWriter, new Map());
 		blockWriter.dedent();
 		blockWriter.write("})()");
 		propagateHelpers(blockWriter, writer);
