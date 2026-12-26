@@ -22,6 +22,9 @@ enum VmLowerErrorCode {
 	LOWER_LOCAL_SLOT_OOB;
 	LOWER_FRAME_TOO_LARGE;
 	LOWER_INVALID_SLICE_KIND;
+	LOWER_INVALID_COLL_KIND;
+	LOWER_INVALID_FIELD_INDEX;
+	LOWER_INVALID_COUNT;
 }
 
 typedef VmLowerError = {
@@ -45,6 +48,8 @@ typedef FlatFunction = {
 	pcMap:Array<Int>,
 	bodyConsts:Array<BbcBodyConst>,
 	decPool:Array<Bytes>,
+	recordLayouts:Array<Array<Int>>,
+	poolStrings:Array<String>,
 	compiledBytes:Int
 }
 
@@ -88,6 +93,9 @@ class VmLower {
 			case LOWER_LOCAL_SLOT_OOB: "LOWER_LOCAL_SLOT_OOB";
 			case LOWER_FRAME_TOO_LARGE: "LOWER_FRAME_TOO_LARGE";
 			case LOWER_INVALID_SLICE_KIND: "LOWER_INVALID_SLICE_KIND";
+			case LOWER_INVALID_COLL_KIND: "LOWER_INVALID_COLL_KIND";
+			case LOWER_INVALID_FIELD_INDEX: "LOWER_INVALID_FIELD_INDEX";
+			case LOWER_INVALID_COUNT: "LOWER_INVALID_COUNT";
 		};
 	}
 
@@ -144,7 +152,8 @@ class VmLower {
 		inoutMask:Int,
 		code:Bytes,
 		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES,
-		bodyConsts:Null<Array<BbcBodyConst>> = null
+		bodyConsts:Null<Array<BbcBodyConst>> = null,
+		poolStrings:Null<Array<String>> = null
 	):Result<FlatFunction, VmLowerError> {
 		return lowerCodeWithFrame(
 			name,
@@ -155,7 +164,8 @@ class VmLower {
 			code,
 			maxCompiledBytes,
 			bodyConsts,
-			VmMemory.MAX_FRAME_BYTES
+			VmMemory.MAX_FRAME_BYTES,
+			poolStrings
 		);
 	}
 
@@ -168,7 +178,8 @@ class VmLower {
 		code:Bytes,
 		maxCompiledBytes:Int,
 		bodyConsts:Null<Array<BbcBodyConst>>,
-		maxFrameBytes:Int
+		maxFrameBytes:Int,
+		poolStrings:Null<Array<String>> = null
 	):Result<FlatFunction, VmLowerError> {
 		if (maxCompiledBytes <= 0) {
 			return Err(makeErr(
@@ -200,7 +211,9 @@ class VmLower {
 		}
 
 		var resolvedConsts:Array<BbcBodyConst> = bodyConsts != null ? bodyConsts : [];
+		var resolvedPool:Array<String> = poolStrings != null ? poolStrings : [];
 		var decPool:Array<Bytes> = [];
+		var recordLayouts:Array<Array<Int>> = [];
 		var ops:Array<Int> = [];
 		var arg0:Array<Int> = [];
 		var arg1:Array<Int> = [];
@@ -557,6 +570,187 @@ class VmLower {
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
 				pc = pc + 4;
+			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET) {
+				if (pc + 8 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						BbcWriter.opcodeName(op) + " operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var pHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var fieldPoolIdx = readI32LE(code, pc);
+				if (pHighBit || fieldPoolIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_FIELD_INDEX,
+						BbcWriter.opcodeName(op) + " field pool index invalid: " + fieldPoolIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				if (poolStrings != null && fieldPoolIdx >= resolvedPool.length) {
+					return Err(makeErr(
+						LOWER_INVALID_FIELD_INDEX,
+						BbcWriter.opcodeName(op) + " field pool index out of bounds: " + fieldPoolIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var cHighBit = (code.get(pc + 7) & 0x80) != 0;
+				var fieldConstIdx = readI32LE(code, pc + 4);
+				if (cHighBit || fieldConstIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_FIELD_INDEX,
+						BbcWriter.opcodeName(op) + " field body const index invalid: " + fieldConstIdx,
+						fnIdx,
+						pc + 4,
+						op
+					));
+				}
+				if (bodyConsts != null) {
+					if (fieldConstIdx >= resolvedConsts.length) {
+						return Err(makeErr(
+							LOWER_BODY_CONST_OOB,
+							BbcWriter.opcodeName(op) + " field const index out of BODY.ConstPool bounds: " + fieldConstIdx,
+							fnIdx,
+							pc + 4,
+							op
+						));
+					}
+					if (resolvedConsts[fieldConstIdx].kind != BbcWriter.CONST_STRING) {
+						return Err(makeErr(
+							LOWER_BODY_CONST_KIND_MISMATCH,
+							BbcWriter.opcodeName(op) + " field const index points to non-string BODY.ConstPool entry",
+							fnIdx,
+							pc + 4,
+							op
+						));
+					}
+				}
+				ops.push(op);
+				arg0.push(fieldPoolIdx);
+				arg1.push(fieldConstIdx);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 8;
+			} else if (op == BbcWriter.OP_RECORD_NEW) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"record_new field count truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var fcHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var fCount = readI32LE(code, pc);
+				pc = pc + 4;
+				if (fcHighBit || fCount < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"record_new field count invalid: " + fCount,
+						fnIdx,
+						opPc + 1,
+						op
+					));
+				}
+				var maxFields = (len - pc) >>> 2;
+				if (fCount > maxFields) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"record_new field indices truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var layout:Array<Int> = [];
+				var fi = 0;
+				while (fi < fCount) {
+					var fPos = pc + fi * 4;
+					var fHighBit = (code.get(fPos + 3) & 0x80) != 0;
+					var fPoolIdx = readI32LE(code, fPos);
+					if (fHighBit || fPoolIdx < 0) {
+						return Err(makeErr(
+							LOWER_INVALID_FIELD_INDEX,
+							"record_new field pool index invalid: " + fPoolIdx,
+							fnIdx,
+							fPos,
+							op
+						));
+					}
+					if (poolStrings != null && fPoolIdx >= resolvedPool.length) {
+						return Err(makeErr(
+							LOWER_INVALID_FIELD_INDEX,
+							"record_new field pool index out of bounds: " + fPoolIdx,
+							fnIdx,
+							fPos,
+							op
+						));
+					}
+					layout.push(fPoolIdx);
+					fi = fi + 1;
+				}
+				var layoutIdx = recordLayouts.length;
+				recordLayouts.push(layout);
+				ops.push(op);
+				arg0.push(fCount);
+				arg1.push(layoutIdx);
+				fuelCost.push(1 + fCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + fCount * 4;
+			} else if (op == BbcWriter.OP_ARRAY_NEW) {
+				if (pc + 5 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"array_new operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var collKind = code.get(pc) & 0xFF;
+				if (collKind > BbcWriter.COLL_SET) {
+					return Err(makeErr(
+						LOWER_INVALID_COLL_KIND,
+						"array_new collKind must be 0..2, got " + collKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var acHighBit = (code.get(pc + 4) & 0x80) != 0;
+				var aCount = readI32LE(code, pc + 1);
+				if (acHighBit || aCount < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"array_new count invalid: " + aCount,
+						fnIdx,
+						pc + 1,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(collKind);
+				arg1.push(aCount);
+				fuelCost.push(1 + aCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_INDEX_GET || op == BbcWriter.OP_INDEX_SET) {
+				ops.push(op);
+				arg0.push(0);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
@@ -581,6 +775,8 @@ class VmLower {
 			pcMap: pcMap,
 			bodyConsts: resolvedConsts,
 			decPool: decPool,
+			recordLayouts: recordLayouts,
+			poolStrings: resolvedPool,
 			compiledBytes: compiledBytes
 		});
 	}
@@ -588,7 +784,8 @@ class VmLower {
 	public static function lowerFunction(
 		fn:BbcDecodedFn,
 		maxCompiledBytes:Int = DEFAULT_MAX_COMPILED_BYTES,
-		bodyConsts:Null<Array<BbcBodyConst>> = null
+		bodyConsts:Null<Array<BbcBodyConst>> = null,
+		poolStrings:Null<Array<String>> = null
 	):Result<FlatFunction, VmLowerError> {
 		return lowerCode(
 			fn.name,
@@ -598,7 +795,8 @@ class VmLower {
 			fn.inoutMask,
 			fn.code,
 			maxCompiledBytes,
-			bodyConsts
+			bodyConsts,
+			poolStrings
 		);
 	}
 
@@ -630,7 +828,7 @@ class VmLower {
 					0
 				));
 			}
-			var res = lowerFunction(mod.functions[i], remaining, mod.bodyConsts);
+			var res = lowerFunction(mod.functions[i], remaining, mod.bodyConsts, mod.poolStrings);
 			switch (res) {
 				case Err(e):
 					return Err(e);

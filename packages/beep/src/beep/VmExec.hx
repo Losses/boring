@@ -3,6 +3,10 @@ package beep;
 import haxe.io.Bytes;
 import haxe.io.FPHelper;
 import std.Result;
+import beep.VmArena.VmArenaTable;
+import beep.VmExecAgg.VmAggError;
+import beep.VmExecAgg.VmClassFieldTable;
+import beep.VmExecAgg;
 import beep.VmLower.FlatFunction;
 import beep.VmLower.FlatModule;
 import beep.VmMemory.ValidatedVmMemoryConfig;
@@ -32,6 +36,11 @@ enum VmExecErrorCode {
 	VM_EXEC_FRAME_TOO_LARGE;
 	VM_EXEC_SLICE_OOB;
 	VM_EXEC_SLICE_INVALID;
+	VM_INDEX_OOB;
+	VM_STALE_ARENA_HANDLE;
+	VM_EXEC_IMMUTABLE_RECORD;
+	VM_EXEC_FIELD_NOT_FOUND;
+	VM_EXEC_ARENA_IN_L2;
 }
 
 typedef VmSliceView = {
@@ -122,7 +131,41 @@ class VmExec {
 			case VM_EXEC_FRAME_TOO_LARGE: "VM_EXEC_FRAME_TOO_LARGE";
 			case VM_EXEC_SLICE_OOB: "VM_EXEC_SLICE_OOB";
 			case VM_EXEC_SLICE_INVALID: "VM_EXEC_SLICE_INVALID";
+			case VM_INDEX_OOB: "VM_INDEX_OOB";
+			case VM_STALE_ARENA_HANDLE: "VM_STALE_ARENA_HANDLE";
+			case VM_EXEC_IMMUTABLE_RECORD: "VM_EXEC_IMMUTABLE_RECORD";
+			case VM_EXEC_FIELD_NOT_FOUND: "VM_EXEC_FIELD_NOT_FOUND";
+			case VM_EXEC_ARENA_IN_L2: "VM_EXEC_ARENA_IN_L2";
 		};
+	}
+
+	static function mapAggErr(err:VmAggError, fnIdx:Int, pc:Int, opcode:Int):VmExecError {
+		var code = if (err.kind == "VM_INDEX_OOB") {
+			VM_INDEX_OOB;
+		} else if (err.kind == "VM_STALE_ARENA_HANDLE") {
+			VM_STALE_ARENA_HANDLE;
+		} else if (err.kind == "IMMUTABLE_RECORD") {
+			VM_EXEC_IMMUTABLE_RECORD;
+		} else if (err.kind == "FIELD_NOT_FOUND") {
+			VM_EXEC_FIELD_NOT_FOUND;
+		} else if (err.kind == "VM_EXEC_ARENA_IN_L2") {
+			VM_EXEC_ARENA_IN_L2;
+		} else if (err.kind == "STACK_UNDERFLOW") {
+			VM_EXEC_STACK_UNDERFLOW;
+		} else if (err.kind == "STACK_OVERFLOW") {
+			VM_EXEC_STACK_OVERFLOW;
+		} else if (err.kind == "HEAP_REQUIRED") {
+			VM_EXEC_HEAP_REQUIRED;
+		} else if (err.kind == "TYPE_ERROR") {
+			VM_EXEC_TYPE_ERROR;
+		} else if (err.kind == "FUEL_OR_ALLOC") {
+			VM_EXEC_MEMORY_ERROR;
+		} else if (err.kind == "INVALID_OPCODE") {
+			VM_EXEC_INVALID_OPCODE;
+		} else {
+			VM_EXEC_HEAP_ERROR;
+		};
+		return makeErr(code, err.message, fnIdx, pc, opcode);
 	}
 
 	static function makeErr(
@@ -1445,7 +1488,10 @@ class VmExec {
 		extTable:Null<ExternalBufTable>,
 		dataTables:Null<Array<Bytes>>,
 		slices:Null<VmSliceTable>,
-		maxFrameBytes:Int
+		maxFrameBytes:Int,
+		arena:Null<VmArenaTable> = null,
+		arenaId:Int = 0,
+		classTable:Null<VmClassFieldTable> = null
 	):Result<VmExecStats, VmExecError> {
 		if (maxFrameBytes <= 0) {
 			return Err(makeErr(VM_EXEC_FRAME_TOO_LARGE, "maxFrameBytes must be > 0", fn.fnIdx, 0, 0));
@@ -1755,6 +1801,39 @@ class VmExec {
 					case Err(e): return Err(e);
 					case Ok(_):
 				}
+			} else if (op == BbcWriter.OP_FIELD_GET) {
+				switch (VmExecAgg.execFieldGet(a0, slots, heap, frameSlices, arena, arenaId, classTable)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_FIELD_SET) {
+				switch (VmExecAgg.execFieldSet(a0, slots, heap, frameSlices, arena, arenaId, classTable)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_RECORD_NEW) {
+				if (a1 < 0 || a1 >= fn.recordLayouts.length) {
+					return Err(makeErr(VM_EXEC_INVALID_OPCODE, "record_new layout index out of bounds: " + a1, fn.fnIdx, pc, op));
+				}
+				switch (VmExecAgg.execRecordNew(a0, fn.recordLayouts[a1], slots, meter, heap, frameSlices)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_ARRAY_NEW) {
+				switch (VmExecAgg.execArrayNew(a0, a1, slots, meter, heap, frameSlices)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_INDEX_GET) {
+				switch (VmExecAgg.execIndexGet(slots, heap, frameSlices)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
+			} else if (op == BbcWriter.OP_INDEX_SET) {
+				switch (VmExecAgg.execIndexSet(slots, meter, heap, frameSlices)) {
+					case Err(e): return Err(mapAggErr(e, fn.fnIdx, pc, op));
+					case Ok(_):
+				}
 			} else {
 				return Err(makeErr(
 					VM_EXEC_INVALID_OPCODE,
@@ -1784,7 +1863,7 @@ class VmExec {
 		meter:VmSandboxMeter,
 		heap:Null<VmSlabHeap> = null
 	):Result<VmExecResult, VmExecError> {
-		return execModuleEx(mod, fnIdx, cfg, meter, heap, null, null, null, null, VmMemory.MAX_FRAME_BYTES);
+		return execModuleEx(mod, fnIdx, cfg, meter, heap, null, null, null, null, VmMemory.MAX_FRAME_BYTES, null, 0, null);
 	}
 
 	public static function execModuleEx(
@@ -1797,7 +1876,10 @@ class VmExec {
 		extTable:Null<ExternalBufTable>,
 		dataTables:Null<Array<Bytes>>,
 		slices:Null<VmSliceTable>,
-		maxFrameBytes:Int
+		maxFrameBytes:Int,
+		arena:Null<VmArenaTable> = null,
+		arenaId:Int = 0,
+		classTable:Null<VmClassFieldTable> = null
 	):Result<VmExecResult, VmExecError> {
 		var target:Null<FlatFunction> = null;
 		var i = 0;
@@ -1818,7 +1900,7 @@ class VmExec {
 			));
 		}
 		var slots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes);
+		var statsRes = execFunctionEx(target, slots, meter, heap, locals, extTable, dataTables, slices, maxFrameBytes, arena, arenaId, classTable);
 		return switch (statsRes) {
 			case Err(e): Err(e);
 			case Ok(stats): Ok({ slots: slots, stats: stats });

@@ -436,8 +436,8 @@ class VmExecTest {
 		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, bad2f, maxBytes), LOWER_INVALID_OPCODE, "opcode 0x2F");
 
 		var unsupportedOp = Bytes.alloc(5);
-		unsupportedOp.set(0, BbcWriter.OP_FIELD_GET);
-		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x0D unsupported");
+		unsupportedOp.set(0, BbcWriter.OP_ENUM_NEW);
+		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x26 unsupported");
 
 		var bool2 = Bytes.alloc(2);
 		bool2.set(0, BbcWriter.OP_CONST_BOOL);
@@ -479,6 +479,8 @@ class VmExecTest {
 			pcMap: [0],
 			bodyConsts: [],
 			decPool: [],
+			recordLayouts: [],
+			poolStrings: [],
 			compiledBytes: VmLower.BYTES_PER_INSN
 		};
 		assertExecErr(
@@ -500,6 +502,8 @@ class VmExecTest {
 			pcMap: [0],
 			bodyConsts: [],
 			decPool: [],
+			recordLayouts: [],
+			poolStrings: [],
 			compiledBytes: VmLower.BYTES_PER_INSN
 		};
 		assertExecErr(
@@ -521,6 +525,8 @@ class VmExecTest {
 			pcMap: [0, 5, 10],
 			bodyConsts: [],
 			decPool: [],
+			recordLayouts: [],
+			poolStrings: [],
 			compiledBytes: 3 * VmLower.BYTES_PER_INSN
 		};
 		var slots = new VmL1Slots(8, 65536);
@@ -1658,6 +1664,8 @@ class VmExecTest {
 			pcMap: [0],
 			bodyConsts: [],
 			decPool: [],
+			recordLayouts: [],
+			poolStrings: [],
 			compiledBytes: 16
 		};
 		assertExecErr(

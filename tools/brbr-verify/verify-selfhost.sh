@@ -106,6 +106,7 @@ run_beep_test "VmSlabHeapTest" "VmSlabHeapTest" "./beep-ts/beep/VmSlabHeapTest.t
 run_beep_test "VmArenaTest" "VmArenaTest" "./beep-ts/beep/VmArenaTest.ts"
 run_beep_test "VmSandboxTest" "VmSandboxTest" "./beep-ts/beep/VmSandboxTest.ts"
 run_beep_test "VmExecTest" "VmExecTest" "./beep-ts/beep/VmExecTest.ts"
+run_beep_test "VmExecAggTest" "VmExecAggTest" "./beep-ts/beep/VmExecAggTest.ts"
 run_beep_test "TypeVmAssertTest" "TypeVmAssertTest" "./beep-ts/beep/TypeVmAssertTest.ts"
 run_beep_test "TyperSymbolsAssertTest" "TyperSymbolsAssertTest" "./beep-ts/beep/TyperSymbolsAssertTest.ts"
 run_beep_test "TyperAssertTest" "TyperAssertTest" "./beep-ts/beep/TyperAssertTest.ts"
