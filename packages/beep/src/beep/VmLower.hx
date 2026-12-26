@@ -29,6 +29,14 @@ enum VmLowerErrorCode {
 	LOWER_INVALID_CALL_KIND;
 	LOWER_INVALID_BRANCH_KIND;
 	LOWER_INVALID_JUMP_TARGET;
+	LOWER_INVALID_LAMBDA_KIND;
+	LOWER_INVALID_LOOP_DEPTH;
+}
+
+typedef VmLoopRange = {
+	condPc:Int,
+	continuePc:Int,
+	endPc:Int
 }
 
 typedef VmLowerError = {
@@ -104,6 +112,8 @@ class VmLower {
 			case LOWER_INVALID_CALL_KIND: "LOWER_INVALID_CALL_KIND";
 			case LOWER_INVALID_BRANCH_KIND: "LOWER_INVALID_BRANCH_KIND";
 			case LOWER_INVALID_JUMP_TARGET: "LOWER_INVALID_JUMP_TARGET";
+			case LOWER_INVALID_LAMBDA_KIND: "LOWER_INVALID_LAMBDA_KIND";
+			case LOWER_INVALID_LOOP_DEPTH: "LOWER_INVALID_LOOP_DEPTH";
 		};
 	}
 
@@ -1100,6 +1110,82 @@ class VmLower {
 				fuelCost.push(1);
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
+			} else if (op == BbcWriter.OP_LAMBDA) {
+				if (pc + 5 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"lambda operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var lKind = code.get(pc) & 0xFF;
+				if (lKind > BbcWriter.LAMBDA_CLOSURE) {
+					return Err(makeErr(
+						LOWER_INVALID_LAMBDA_KIND,
+						"lambda kind must be 0 or 1, got " + lKind,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				var lvHighBit = (code.get(pc + 4) & 0x80) != 0;
+				var lVal = readI32LE(code, pc + 1);
+				if (lvHighBit || lVal < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"lambda operand invalid: " + lVal,
+						fnIdx,
+						pc + 1,
+						op
+					));
+				}
+				if (lKind == BbcWriter.LAMBDA_CLOSURE && lVal > VmSlabHeap.MAX_CHILD_REFS_U16) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"lambda closure captureCount exceeds u16 cap: " + lVal,
+						fnIdx,
+						pc + 1,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(lKind);
+				arg1.push(lVal);
+				fuelCost.push(lKind == BbcWriter.LAMBDA_CLOSURE ? 1 + lVal : 1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 5;
+			} else if (op == BbcWriter.OP_BREAK || op == BbcWriter.OP_CONTINUE) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						BbcWriter.opcodeName(op) + " operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var ldHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var loopDepth = readI32LE(code, pc);
+				if (ldHighBit || loopDepth < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_LOOP_DEPTH,
+						BbcWriter.opcodeName(op) + " loopDepth invalid: " + loopDepth,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(loopDepth);
+				// Patched to target instruction index in pass 2 below.
+				arg1.push(-1);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,
@@ -1129,7 +1215,9 @@ class VmLower {
 			compiledBytes: compiledBytes
 		};
 
-		// Pass 2: patch all jump targets from raw .bbc byte offsets to flat instruction indices.
+		// Pass 2: patch all jump targets from raw .bbc byte offsets to flat instruction indices
+		// and collect OP_WHILE_LOOP ranges for OP_BREAK / OP_CONTINUE loopDepth validation.
+		var loops:Array<VmLoopRange> = [];
 		var insnIdx = 0;
 		var insnCount = ops.length;
 		while (insnIdx < insnCount) {
@@ -1160,6 +1248,13 @@ class VmLower {
 					));
 				}
 				arg0[insnIdx] = patchedWhile;
+				if (patchedWhile > insnIdx) {
+					loops.push({
+						condPc: insnIdx,
+						continuePc: insnIdx,
+						endPc: patchedWhile
+					});
+				}
 			} else if (curOp == BbcWriter.OP_SWITCH_SCALAR) {
 				var rawSwTarget = arg0[insnIdx];
 				var patchedSw = rawSwTarget == len ? insnCount : resolveJumpTarget(flatFn, rawSwTarget);
@@ -1175,6 +1270,68 @@ class VmLower {
 				arg0[insnIdx] = patchedSw;
 			}
 			insnIdx = insnIdx + 1;
+		}
+
+		// Resolve true condition re-evaluation header for each while_loop from its trailing backward IF_JUMP.
+		var li = 0;
+		while (li < loops.length) {
+			var lr = loops[li];
+			var tailPc = lr.endPc - 1;
+			if (tailPc > lr.condPc
+				&& ops[tailPc] == BbcWriter.OP_IF_EXPR
+				&& arg0[tailPc] == BbcWriter.IF_JUMP
+				&& arg1[tailPc] <= lr.condPc) {
+				loops[li] = {
+					condPc: lr.condPc,
+					continuePc: arg1[tailPc],
+					endPc: lr.endPc
+				};
+			}
+			li = li + 1;
+		}
+
+		// Pass 3: validate loopDepth and patch OP_BREAK / OP_CONTINUE target instruction indices.
+		var bcIdx = 0;
+		while (bcIdx < insnCount) {
+			var bcOp = ops[bcIdx];
+			if (bcOp == BbcWriter.OP_BREAK || bcOp == BbcWriter.OP_CONTINUE) {
+				var reqDepth = arg0[bcIdx];
+				var enclosing:Array<VmLoopRange> = [];
+				var lj = 0;
+				while (lj < loops.length) {
+					var cand = loops[lj];
+					if (cand.condPc < bcIdx && bcIdx < cand.endPc) {
+						enclosing.push(cand);
+					}
+					lj = lj + 1;
+				}
+				// Sort enclosing loops innermost-first (largest condPc first).
+				var sa = 0;
+				while (sa < enclosing.length) {
+					var sb = sa + 1;
+					while (sb < enclosing.length) {
+						if (enclosing[sb].condPc > enclosing[sa].condPc) {
+							var tmp = enclosing[sa];
+							enclosing[sa] = enclosing[sb];
+							enclosing[sb] = tmp;
+						}
+						sb = sb + 1;
+					}
+					sa = sa + 1;
+				}
+				if (reqDepth < 0 || reqDepth >= enclosing.length) {
+					return Err(makeErr(
+						LOWER_INVALID_LOOP_DEPTH,
+						BbcWriter.opcodeName(bcOp) + " loopDepth " + reqDepth + " exceeds enclosing loop count " + enclosing.length,
+						fnIdx,
+						pcMap[bcIdx],
+						bcOp
+					));
+				}
+				var targetLoop = enclosing[reqDepth];
+				arg1[bcIdx] = bcOp == BbcWriter.OP_BREAK ? targetLoop.endPc : targetLoop.continuePc;
+			}
+			bcIdx = bcIdx + 1;
 		}
 
 		return Ok(flatFn);

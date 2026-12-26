@@ -4,6 +4,7 @@ import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
 import haxe.io.FPHelper;
 import haxe.crypto.Sha256;
+import std.Console;
 import std.HashMap;
 import beep.Ast.AssignOp;
 import beep.Ast.Attr;
@@ -99,7 +100,10 @@ private typedef BbcSection = {
 }
 
 private typedef CodeBuf = {
-	bytes:Array<Int>
+	bytes:Array<Int>,
+	closureBodies:Null<Array<BbcFnBody>>,
+	closureBaseIdx:Int,
+	errors:Null<Array<String>>
 }
 
 /**
@@ -243,7 +247,10 @@ class BbcWriter {
 	public static inline var IF_BRANCH_TRUE:Int = 1;
 	public static inline var IF_JUMP:Int = 2;
 
-	// OP_LAMBDA (0x21) 1-byte lambdaKind tags
+	// OP_LAMBDA (0x21) fixed 5-byte operand: [lKind:u8, operand:i32 LE]
+	//   LAMBDA_FN_REF (0): operand = static fnIdx (>= 0); pushes TAG_I32(fnIdx).
+	//   LAMBDA_CLOSURE (1): operand = captureCount (0..65535); stack before op
+	//     is [cap_0, ..., cap_{captureCount-1}, fnIdx(TAG_I32)]; pushes TAG_HEAP_REF.
 	public static inline var LAMBDA_FN_REF:Int = 0;
 	public static inline var LAMBDA_CLOSURE:Int = 1;
 
@@ -353,7 +360,7 @@ class BbcWriter {
 	}
 
 	static function cbCreate():CodeBuf {
-		return {bytes: []};
+		return {bytes: [], closureBodies: null, closureBaseIdx: 0, errors: null};
 	}
 
 	static function countIslandFns(pisl:IslandDecl):Int {
@@ -585,6 +592,8 @@ class BbcWriter {
 		var bodyConsts:Array<BbcBodyConst> = [];
 		var bodyConstMap = new HashMap<String, Int>();
 		var fnBodies:Array<BbcFnBody> = [];
+		var closureBodies:Array<BbcFnBody> = [];
+		var errors:Array<String> = [];
 		var smapEntries:Array<BbcSmapEntry> = [];
 		var stmtCounter:Int = 0;
 
@@ -662,13 +671,20 @@ class BbcWriter {
 				var slot = nextLocal;
 				nextLocal = nextLocal + 1;
 				locals.set(p.name, slot);
-				if (p.isInout && pIdx < 32) {
-					inoutMask = inoutMask | (1 << pIdx);
+				if (p.isInout) {
+					if (slot >= 31) {
+						errors.push("INOUT_SLOT_OVERFLOW: inout parameter slot exceeds 31-bit mask: " + Std.string(slot));
+						return;
+					}
+					inoutMask = inoutMask | (1 << slot);
 				}
 				pIdx = pIdx + 1;
 			}
 
 			var code = cbCreate();
+			code.closureBodies = closureBodies;
+			code.closureBaseIdx = preFnIdx;
+			code.errors = errors;
 			var allocLocal = function(name:String):Int {
 				var existing = locals.get(name);
 				if (existing != null) {
@@ -730,6 +746,9 @@ class BbcWriter {
 		var lowerHandler = function(islName:String, port:String, param:Null<Param>, body:Array<Stmt>):Void {
 			var fnIdx = fnBodies.length;
 			var code = cbCreate();
+			code.closureBodies = closureBodies;
+			code.closureBaseIdx = preFnIdx;
+			code.errors = errors;
 			var hLocals = new HashMap<String, Int>();
 			var hNext = 0;
 			var hAlloc = function(n:String):Int {
@@ -898,6 +917,32 @@ class BbcWriter {
 					0;
 			}
 			declIdx = declIdx + 1;
+		}
+
+		var cbi = 0;
+		while (cbi < closureBodies.length) {
+			fnBodies.push(closureBodies[cbi]);
+			cbi = cbi + 1;
+		}
+
+		if (errors.length > 0) {
+			var ei = 0;
+			while (ei < errors.length) {
+				Console.log("BbcWriter ERROR: " + errors[ei]);
+				ei = ei + 1;
+			}
+			return {
+				bytes: Bytes.alloc(0),
+				signatureHash: "",
+				bodyHash: "",
+				contentHash: "",
+				declCount: 0,
+				fnCount: 0,
+				poolStringCount: 0,
+				bodyConstCount: 0,
+				smapEntryCount: 0,
+				hasSmap: options.includeSmap
+			};
 		}
 
 		// Encode META (0x0001)
@@ -1645,10 +1690,8 @@ class BbcWriter {
 				cbByte(code, OP_FAULT_BOUNDARY);
 				cbByte(code, 0);
 				lowerRaceArms(arms, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
-			case EClosure(params, _, _, _, _):
-				cbByte(code, OP_LAMBDA);
-				cbByte(code, LAMBDA_CLOSURE);
-				cbU32LE(code, params.length);
+			case EClosure(params, _, _, body, _):
+				lowerClosureExpr(params, body, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 			case ERecordInit(_, fields, _):
 				lowerFieldInits(fields, code, allocLocal, internBodyConst, recordStmtSmap, internPool, resolveFn);
 				cbByte(code, OP_RECORD_NEW);
@@ -1713,6 +1756,384 @@ class BbcWriter {
 				cbByte(code, CALL_HOST);
 				cbU32LE(code, 1);
 				cbU32LE(code, 0);
+		}
+	}
+
+	static function cloneStrBound(src:HashMap<String, Bool>, keys:Array<String>):{map:HashMap<String, Bool>, keys:Array<String>} {
+		var dst = new HashMap<String, Bool>();
+		var dstKeys:Array<String> = [];
+		var i = 0;
+		while (i < keys.length) {
+			var k = keys[i];
+			if (src.exists(k)) {
+				dst.set(k, true);
+				dstKeys.push(k);
+			}
+			i = i + 1;
+		}
+		return {map: dst, keys: dstKeys};
+	}
+
+	static function addStrBound(map:HashMap<String, Bool>, keys:Array<String>, name:String):Void {
+		if (!map.exists(name)) {
+			map.set(name, true);
+			keys.push(name);
+		}
+	}
+
+	static function collectPatBindings(pat:Pattern, map:HashMap<String, Bool>, keys:Array<String>):Void {
+		switch (pat) {
+			case PWildcard(_) | PLit(_, _):
+			case PIdent(name, _):
+				addStrBound(map, keys, name);
+			case PTuple(items, _):
+				var i = 0;
+				while (i < items.length) {
+					collectPatBindings(items[i], map, keys);
+					i = i + 1;
+				}
+			case PVariant(_, args, named, _):
+				var i = 0;
+				while (i < args.length) {
+					collectPatBindings(args[i], map, keys);
+					i = i + 1;
+				}
+				i = 0;
+				while (i < named.length) {
+					var p = named[i].pat;
+					if (p != null) {
+						var pNN:Pattern = p;
+						collectPatBindings(pNN, map, keys);
+					} else {
+						addStrBound(map, keys, named[i].name);
+					}
+					i = i + 1;
+				}
+			case PRecord(_, fields, _, _):
+				var i = 0;
+				while (i < fields.length) {
+					var p = fields[i].pat;
+					if (p != null) {
+						var pNN:Pattern = p;
+						collectPatBindings(pNN, map, keys);
+					} else {
+						addStrBound(map, keys, fields[i].name);
+					}
+					i = i + 1;
+				}
+			case POr(left, right, _):
+				collectPatBindings(left, map, keys);
+				collectPatBindings(right, map, keys);
+		}
+	}
+
+	static function collectStmtFreeVars(
+		stmts:Array<Stmt>,
+		bound:HashMap<String, Bool>,
+		boundKeys:Array<String>,
+		seen:HashMap<String, Bool>,
+		captures:Array<String>,
+		resolveFn:String->Null<Int>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			switch (stmts[i]) {
+				case SLet(pat, _, init, elseBlock, _):
+					collectExprFreeVars(init, bound, boundKeys, seen, captures, resolveFn);
+					if (elseBlock != null) {
+						var elseNN:Array<Stmt> = elseBlock;
+						var elseScope = cloneStrBound(bound, boundKeys);
+						collectStmtFreeVars(elseNN, elseScope.map, elseScope.keys, seen, captures, resolveFn);
+					}
+					collectPatBindings(pat, bound, boundKeys);
+				case SVar(name, _, init, _):
+					collectExprFreeVars(init, bound, boundKeys, seen, captures, resolveFn);
+					addStrBound(bound, boundKeys, name);
+				case SAssign(target, _, value, _):
+					collectExprFreeVars(target, bound, boundKeys, seen, captures, resolveFn);
+					collectExprFreeVars(value, bound, boundKeys, seen, captures, resolveFn);
+				case SExpr(expr, _):
+					collectExprFreeVars(expr, bound, boundKeys, seen, captures, resolveFn);
+				case SReturn(value, _):
+					if (value != null) {
+						var valNN:Expr = value;
+						collectExprFreeVars(valNN, bound, boundKeys, seen, captures, resolveFn);
+					}
+				case SBreak(value, _):
+					if (value != null) {
+						var valNN:Expr = value;
+						collectExprFreeVars(valNN, bound, boundKeys, seen, captures, resolveFn);
+					}
+				case SContinue(_):
+				case SDefer(inner, _):
+					var one:Array<Stmt> = [inner];
+					var deferScope = cloneStrBound(bound, boundKeys);
+					collectStmtFreeVars(one, deferScope.map, deferScope.keys, seen, captures, resolveFn);
+				case SFor(pat, iter, body, _):
+					collectExprFreeVars(iter, bound, boundKeys, seen, captures, resolveFn);
+					var forScope = cloneStrBound(bound, boundKeys);
+					collectPatBindings(pat, forScope.map, forScope.keys);
+					collectStmtFreeVars(body, forScope.map, forScope.keys, seen, captures, resolveFn);
+				case SWhile(cond, body, _):
+					collectExprFreeVars(cond, bound, boundKeys, seen, captures, resolveFn);
+					var whileScope = cloneStrBound(bound, boundKeys);
+					collectStmtFreeVars(body, whileScope.map, whileScope.keys, seen, captures, resolveFn);
+				case SLoop(body, _):
+					var loopScope = cloneStrBound(bound, boundKeys);
+					collectStmtFreeVars(body, loopScope.map, loopScope.keys, seen, captures, resolveFn);
+				case SCheckpoint(label, _):
+					collectExprFreeVars(label, bound, boundKeys, seen, captures, resolveFn);
+				case SEmit(port, value, _):
+					collectExprFreeVars(port, bound, boundKeys, seen, captures, resolveFn);
+					collectExprFreeVars(value, bound, boundKeys, seen, captures, resolveFn);
+			}
+			i = i + 1;
+		}
+	}
+
+	static function collectExprFreeVars(
+		expr:Expr,
+		bound:HashMap<String, Bool>,
+		boundKeys:Array<String>,
+		seen:HashMap<String, Bool>,
+		captures:Array<String>,
+		resolveFn:String->Null<Int>
+	):Void {
+		switch (expr) {
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EChar(_, _) | EUnit(_) | ESpecial(_, _) | EContinue(_):
+			case EIdent(name, _):
+				if (!bound.exists(name) && !seen.exists(name) && resolveFn(name) == null) {
+					seen.set(name, true);
+					captures.push(name);
+				}
+			case EInterpString(parts, _):
+				var i = 0;
+				while (i < parts.length) {
+					switch (parts[i]) {
+						case SPLit(_):
+						case SPExpr(sub):
+							collectExprFreeVars(sub, bound, boundKeys, seen, captures, resolveFn);
+					}
+					i = i + 1;
+				}
+			case EField(obj, _, _):
+				collectExprFreeVars(obj, bound, boundKeys, seen, captures, resolveFn);
+			case EIndex(obj, idx, _):
+				collectExprFreeVars(obj, bound, boundKeys, seen, captures, resolveFn);
+				collectExprFreeVars(idx, bound, boundKeys, seen, captures, resolveFn);
+			case ECall(callee, _, args, _):
+				collectExprFreeVars(callee, bound, boundKeys, seen, captures, resolveFn);
+				var i = 0;
+				while (i < args.length) {
+					collectExprFreeVars(args[i].value, bound, boundKeys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case EUnary(_, operand, _):
+				collectExprFreeVars(operand, bound, boundKeys, seen, captures, resolveFn);
+			case EBinary(_, left, right, _):
+				collectExprFreeVars(left, bound, boundKeys, seen, captures, resolveFn);
+				collectExprFreeVars(right, bound, boundKeys, seen, captures, resolveFn);
+			case ETry(operand, _) | EAwait(operand, _) | EAs(operand, _, _) | ESpawn(operand, _) | EJoin(operand, _):
+				collectExprFreeVars(operand, bound, boundKeys, seen, captures, resolveFn);
+			case ECancelFlow(_, _):
+			case EBlock(stmts, tail, _):
+				var blockScope = cloneStrBound(bound, boundKeys);
+				collectStmtFreeVars(stmts, blockScope.map, blockScope.keys, seen, captures, resolveFn);
+				if (tail != null) {
+					var tailNN:Expr = tail;
+					collectExprFreeVars(tailNN, blockScope.map, blockScope.keys, seen, captures, resolveFn);
+				}
+			case EIf(cond, thenBranch, elseBranch, _):
+				collectExprFreeVars(cond, bound, boundKeys, seen, captures, resolveFn);
+				var thenScope = cloneStrBound(bound, boundKeys);
+				collectStmtFreeVars(thenBranch, thenScope.map, thenScope.keys, seen, captures, resolveFn);
+				if (elseBranch != null) {
+					var elseNN:Expr = elseBranch;
+					var elseScope = cloneStrBound(bound, boundKeys);
+					collectExprFreeVars(elseNN, elseScope.map, elseScope.keys, seen, captures, resolveFn);
+				}
+			case EMatch(scrutinee, arms, _):
+				collectExprFreeVars(scrutinee, bound, boundKeys, seen, captures, resolveFn);
+				var i = 0;
+				while (i < arms.length) {
+					var armScope = cloneStrBound(bound, boundKeys);
+					collectPatBindings(arms[i].pattern, armScope.map, armScope.keys);
+					var g = arms[i].guard;
+					if (g != null) {
+						var gNN:Expr = g;
+						collectExprFreeVars(gNN, armScope.map, armScope.keys, seen, captures, resolveFn);
+					}
+					collectExprFreeVars(arms[i].body, armScope.map, armScope.keys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case ERace(arms, _):
+				var i = 0;
+				while (i < arms.length) {
+					var armScope = cloneStrBound(bound, boundKeys);
+					collectPatBindings(arms[i].pattern, armScope.map, armScope.keys);
+					collectExprFreeVars(arms[i].body, armScope.map, armScope.keys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case EClosure(innerParams, _, _, innerBody, _):
+				var innerScope = cloneStrBound(bound, boundKeys);
+				var i = 0;
+				while (i < innerParams.length) {
+					addStrBound(innerScope.map, innerScope.keys, innerParams[i].name);
+					i = i + 1;
+				}
+				switch (innerBody) {
+					case FBlock(stmts):
+						collectStmtFreeVars(stmts, innerScope.map, innerScope.keys, seen, captures, resolveFn);
+					case FExpr(e):
+						collectExprFreeVars(e, innerScope.map, innerScope.keys, seen, captures, resolveFn);
+				}
+			case ERecordInit(_, fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					collectExprFreeVars(fields[i].value, bound, boundKeys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case EArray(items, _) | ETuple(items, _):
+				var i = 0;
+				while (i < items.length) {
+					collectExprFreeVars(items[i], bound, boundKeys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case EMap(entries, _):
+				var i = 0;
+				while (i < entries.length) {
+					collectExprFreeVars(entries[i].key, bound, boundKeys, seen, captures, resolveFn);
+					collectExprFreeVars(entries[i].value, bound, boundKeys, seen, captures, resolveFn);
+					i = i + 1;
+				}
+			case EReturn(value, _) | EBreak(value, _):
+				if (value != null) {
+					var valNN:Expr = value;
+					collectExprFreeVars(valNN, bound, boundKeys, seen, captures, resolveFn);
+				}
+			case EFlowBlock(_, _, body, _):
+				var flowScope = cloneStrBound(bound, boundKeys);
+				collectStmtFreeVars(body, flowScope.map, flowScope.keys, seen, captures, resolveFn);
+		}
+	}
+
+	static function lowerClosureExpr(
+		params:Array<Param>,
+		body:FnBody,
+		code:CodeBuf,
+		allocLocal:String->Int,
+		internBodyConst:Int->String->Int,
+		recordStmtSmap:Int->Int->Void,
+		internPool:String->Int,
+		resolveFn:String->Null<Int>
+	):Void {
+		var cBodies = code.closureBodies;
+		if (cBodies == null) {
+			cbByte(code, OP_CONST_UNIT);
+			return;
+		}
+		var bound = new HashMap<String, Bool>();
+		var boundKeys:Array<String> = [];
+		var pi = 0;
+		while (pi < params.length) {
+			addStrBound(bound, boundKeys, params[pi].name);
+			pi = pi + 1;
+		}
+		var seen = new HashMap<String, Bool>();
+		var captures:Array<String> = [];
+		switch (body) {
+			case FBlock(stmts):
+				collectStmtFreeVars(stmts, bound, boundKeys, seen, captures, resolveFn);
+			case FExpr(expr):
+				collectExprFreeVars(expr, bound, boundKeys, seen, captures, resolveFn);
+		}
+
+		var closureFnIdx = code.closureBaseIdx + cBodies.length;
+		var placeholder:BbcFnBody = {
+			fnIdx: closureFnIdx,
+			localCount: 0,
+			inoutMask: 0,
+			code: Bytes.alloc(0)
+		};
+		cBodies.push(placeholder);
+
+		var cLocals = new HashMap<String, Int>();
+		var cNext = 0;
+		var cInoutMask = 0;
+		var ci = 0;
+		while (ci < captures.length) {
+			cLocals.set(captures[ci], cNext);
+			cNext = cNext + 1;
+			ci = ci + 1;
+		}
+		pi = 0;
+		while (pi < params.length) {
+			var p = params[pi];
+			var slot = cNext;
+			cNext = cNext + 1;
+			cLocals.set(p.name, slot);
+			if (p.isInout) {
+				if (slot >= 31) {
+					var errs = code.errors;
+					if (errs != null) {
+						errs.push("INOUT_SLOT_OVERFLOW: inout parameter slot exceeds 31-bit mask: " + Std.string(slot));
+					}
+					return;
+				}
+				cInoutMask = cInoutMask | (1 << slot);
+			}
+			pi = pi + 1;
+		}
+
+		var cCode = cbCreate();
+		cCode.closureBodies = cBodies;
+		cCode.closureBaseIdx = code.closureBaseIdx;
+		cCode.errors = code.errors;
+		var cAlloc = function(n:String):Int {
+			var ex = cLocals.get(n);
+			if (ex != null) return ex;
+			var s = cNext;
+			cNext = cNext + 1;
+			cLocals.set(n, s);
+			return s;
+		};
+		var cResolveFn = function(n:String):Null<Int> {
+			if (cLocals.get(n) != null) return null;
+			return resolveFn(n);
+		};
+		switch (body) {
+			case FBlock(stmts):
+				if (stmts.length == 0) {
+					cbByte(cCode, OP_CONST_UNIT);
+				} else {
+					lowerStmtList(stmts, cCode, cAlloc, internBodyConst, recordStmtSmap, internPool, cResolveFn);
+				}
+				cbByte(cCode, OP_RETURN_EXPR);
+			case FExpr(expr):
+				lowerExpr(expr, cCode, cAlloc, internBodyConst, recordStmtSmap, internPool, cResolveFn);
+				cbByte(cCode, OP_RETURN_EXPR);
+		}
+
+		placeholder.localCount = cNext;
+		placeholder.inoutMask = cInoutMask;
+		placeholder.code = cbToBytes(cCode);
+
+		if (captures.length == 0) {
+			cbByte(code, OP_LAMBDA);
+			cbByte(code, LAMBDA_FN_REF);
+			cbU32LE(code, closureFnIdx);
+		} else {
+			ci = 0;
+			while (ci < captures.length) {
+				cbByte(code, OP_LOCAL_GET);
+				cbU32LE(code, allocLocal(captures[ci]));
+				ci = ci + 1;
+			}
+			cbByte(code, OP_CONST_I32);
+			cbU32LE(code, closureFnIdx);
+			cbByte(code, OP_LAMBDA);
+			cbByte(code, LAMBDA_CLOSURE);
+			cbU32LE(code, captures.length);
 		}
 	}
 

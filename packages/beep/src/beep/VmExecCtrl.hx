@@ -365,8 +365,8 @@ class VmExecCtrl {
 
 	/**
 	 * Unwinds the current frame and all caller frames on error so zero L2 refs leak
-	 * and zero double-decRefs occur. Caller's original locals frame (at callStack[0])
-	 * receives its inout write-backs and is NOT destroyed by unwind.
+	 * and zero double-decRefs occur. Caller's original locals frame (at callStack[0],
+	 * or curLocals when callStack is empty) is only released when ownsEntryLocals is true.
 	 */
 	public static function unwindAll(
 		curFn:FlatFunction,
@@ -374,10 +374,13 @@ class VmExecCtrl {
 		curBindings:Array<VmInoutBinding>,
 		callStack:Array<VmCallFrame>,
 		slices:VmSliceTable,
-		heap:Null<VmSlabHeap>
+		heap:Null<VmSlabHeap>,
+		ownsEntryLocals:Bool = false
 	):Void {
 		if (callStack.length > 0) {
 			writeBackInout(curBindings, curLocals, slices, heap);
+			releaseFrameLocals(curLocals, curFn.localCount, slices, heap);
+		} else if (ownsEntryLocals) {
 			releaseFrameLocals(curLocals, curFn.localCount, slices, heap);
 		}
 		var idx = callStack.length - 1;
@@ -385,6 +388,8 @@ class VmExecCtrl {
 			var frame = callStack[idx];
 			if (idx > 0) {
 				writeBackInout(frame.inoutBindings, frame.locals, slices, heap);
+				releaseFrameLocals(frame.locals, frame.fn.localCount, slices, heap);
+			} else if (ownsEntryLocals) {
 				releaseFrameLocals(frame.locals, frame.fn.localCount, slices, heap);
 			}
 			idx = idx - 1;

@@ -211,7 +211,7 @@ Every opcode is encoded as **1 byte** (`u8`). Counts, IDs, and pool indices use 
 | `0x1E` | `result_err` | Beep Native | `typeIdx` (`Result<T, E>`), payload expr + static origin `SourceMapOriginSpan` idx |
 | `0x1F` | `match_variant` | Beep Native (RB02) | `subjectExpr`, `enumTypeIdx`, `caseCount` (`uleb128`), `cases[]` (`variantIdx`, `bindCount (uleb128) + bindLocalIds[] (uleb128[])`, `bodyExpr`), optional `defaultExpr` |
 | `0x20` | `fault_boundary` | Beep Native | `boundaryFlags` (`u8`), `bodyExpr`, `handlerExpr` |
-| `0x21` | `lambda` | Beep Native | `paramCount` (`uleb128`), `params[]` (`nameIdx`, `typeIdx`), `retTypeIdx`, `captureCount` (`uleb128`), `captures[]`, `bodyExpr` |
+| `0x21` | `lambda` | Beep Native | `lKind` (`u8`: `0 = LAMBDA_FN_REF`, `1 = LAMBDA_CLOSURE`), `operand` (`i32` LE): `LAMBDA_FN_REF` carries static `fnIdx` (`>= 0`, pushes `TAG_I32(fnIdx)` without allocation); `LAMBDA_CLOSURE` carries `captureCount` (`0..65535`), pops `fnIdx` (`TAG_I32`) then `captureCount` captures from stack `[cap_0, ..., cap_{captureCount-1}, fnIdx]`, allocates `OBJ_CLOSURE` on L2 slab heap, and pushes `TAG_HEAP_REF` |
 | `0x22` | `cast_numeric` | Beep Native | `castKind` (`u8`: `from`/`toF32`/`toF64`/`toI32Checked`/`toI32Wrapping`), `targetTypeIdx`, `operandExpr` |
 | `0x23` | `break` | Control Flow | `loopDepth` (`uleb128`), optional `valueExpr` |
 | `0x24` | `continue` | Control Flow | `loopDepth` (`uleb128`) |

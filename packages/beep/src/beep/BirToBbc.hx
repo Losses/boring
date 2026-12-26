@@ -559,12 +559,18 @@ class BirToBbc {
 		}
 	}
 
-	function emitIrFunc(fullName:String, fn:IrFunc, isPub:Bool):Void {
+	function emitIrFunc(fullName:String, fn:IrFunc, isPub:Bool, capturedVars:Null<Array<IrVar>> = null):Int {
 		if (fn.flowFrame != null) {
 			setError("UNSUPPORTED_ASYNC_FLOW", "async FlowFrame function cannot be emitted in sync BirToBbc: " + fullName, fn.span);
-			return;
+			return -1;
 		}
 		var fnIdx = fnBodies.length;
+		fnBodies.push({
+			fnIdx: fnIdx,
+			localCount: 0,
+			inoutMask: 0,
+			code: Bytes.alloc(0)
+		});
 		addSig(BbcWriter.SIG_FN, fullName, formatFnSig(fn));
 
 		var code:BbCodeBuf = {bytes: []};
@@ -572,14 +578,30 @@ class BirToBbc {
 		var nextSlot = 0;
 		var inoutMask = 0;
 
+		if (capturedVars != null) {
+			var capList:Array<IrVar> = capturedVars;
+			var ci = 0;
+			while (ci < capList.length) {
+				var cv = capList[ci];
+				var cSlot = nextSlot;
+				nextSlot = nextSlot + 1;
+				slotByVarId.set(cv.id, cSlot);
+				ci = ci + 1;
+			}
+		}
+
 		var ai = 0;
 		while (ai < fn.args.length) {
 			var arg = fn.args[ai];
 			var slot = nextSlot;
 			nextSlot = nextSlot + 1;
 			slotByVarId.set(arg.id, slot);
-			if (arg.isInout && ai < 31) {
-				inoutMask = inoutMask | (1 << ai);
+			if (arg.isInout) {
+				if (slot >= 31) {
+					setError("INOUT_SLOT_OVERFLOW", "inout parameter slot exceeds 31-bit mask: " + Std.string(slot), fn.span);
+					return -1;
+				}
+				inoutMask = inoutMask | (1 << slot);
 			}
 			ai = ai + 1;
 		}
@@ -605,18 +627,19 @@ class BirToBbc {
 			cbByte(code, BbcWriter.OP_RETURN_EXPR);
 		}
 
-		if (emitErr != null) return;
+		if (emitErr != null) return -1;
 
-		fnBodies.push({
+		fnBodies[fnIdx] = {
 			fnIdx: fnIdx,
 			localCount: nextSlot,
 			inoutMask: inoutMask,
 			code: cbToBytes(code)
-		});
+		};
 		if (isPub) {
 			recordSmap(BbcWriter.SMAP_STMT, smapStmtCounter, fn.span);
 			smapStmtCounter = smapStmtCounter + 1;
 		}
+		return fnIdx;
 	}
 
 	function endsWithReturn(expr:IrExpr):Bool {
@@ -804,11 +827,20 @@ class BirToBbc {
 					setError("UNSUPPORTED_ASYNC_FLOW", "async lambda FlowFrame not supported in sync BirToBbc", expr.span);
 					return;
 				}
-				var nestedIdx = fnBodies.length;
-				emitIrFunc("<lambda_" + nestedIdx + ">", fn, false);
+				var captures = collectClosureCaptures(fn);
+				var ci = 0;
+				while (ci < captures.length) {
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, allocSlot(captures[ci].id));
+					ci = ci + 1;
+				}
+				var nestedIdx = emitIrFunc("<lambda_" + fnBodies.length + ">", fn, false, captures);
+				if (nestedIdx < 0 || emitErr != null) return;
+				cbByte(code, BbcWriter.OP_CONST_I32);
+				cbU32LE(code, nestedIdx);
 				cbByte(code, BbcWriter.OP_LAMBDA);
 				cbByte(code, BbcWriter.LAMBDA_CLOSURE);
-				cbU32LE(code, nestedIdx);
+				cbU32LE(code, captures.length);
 			case EBlock(stmts):
 				if (stmts.length == 0) {
 					cbByte(code, BbcWriter.OP_CONST_UNIT);
@@ -867,6 +899,200 @@ class BirToBbc {
 				setError("UNSUPPORTED_EXCEPTION_NODE", "exception block node is forbidden in Beep .bbc output", expr.span);
 			case EThrow(_):
 				setError("UNSUPPORTED_RAISE_NODE", "exception raise node is forbidden in Beep .bbc output", expr.span);
+		}
+	}
+
+	static function cloneBound(src:HashMap<Int, Bool>, keys:Array<Int>):{map:HashMap<Int, Bool>, keys:Array<Int>} {
+		var dst = new HashMap<Int, Bool>();
+		var dstKeys:Array<Int> = [];
+		var i = 0;
+		while (i < keys.length) {
+			var k = keys[i];
+			if (src.exists(k)) {
+				dst.set(k, true);
+				dstKeys.push(k);
+			}
+			i = i + 1;
+		}
+		return {map: dst, keys: dstKeys};
+	}
+
+	function collectClosureCaptures(fn:IrFunc):Array<IrVar> {
+		var bound = new HashMap<Int, Bool>();
+		var boundKeys:Array<Int> = [];
+		var seen = new HashMap<Int, Bool>();
+		var captures:Array<IrVar> = [];
+		var ai = 0;
+		while (ai < fn.args.length) {
+			var id = fn.args[ai].id;
+			if (!bound.exists(id)) {
+				bound.set(id, true);
+				boundKeys.push(id);
+			}
+			ai = ai + 1;
+		}
+		var body = fn.body;
+		if (body != null) {
+			var bodyNN:IrExpr = body;
+			scanExprForCaptures(bodyNN, bound, boundKeys, seen, captures);
+		}
+		return captures;
+	}
+
+	function scanExprForCaptures(
+		expr:IrExpr,
+		bound:HashMap<Int, Bool>,
+		boundKeys:Array<Int>,
+		seen:HashMap<Int, Bool>,
+		captures:Array<IrVar>
+	):Void {
+		switch (expr.kind) {
+			case EConst(_):
+			case ETypeExpr(_):
+			case EBreak:
+			case EContinue:
+			case ELocal(v):
+				if (!bound.exists(v.id) && !seen.exists(v.id)) {
+					seen.set(v.id, true);
+					captures.push(v);
+				}
+			case EVar(v, init):
+				if (init != null) {
+					var initNN:IrExpr = init;
+					scanExprForCaptures(initNN, bound, boundKeys, seen, captures);
+				}
+				if (!bound.exists(v.id)) {
+					bound.set(v.id, true);
+					boundKeys.push(v.id);
+				}
+			case EArray(target, index):
+				scanExprForCaptures(target, bound, boundKeys, seen, captures);
+				scanExprForCaptures(index, bound, boundKeys, seen, captures);
+			case EBinOp(_, lhs, rhs):
+				scanExprForCaptures(lhs, bound, boundKeys, seen, captures);
+				scanExprForCaptures(rhs, bound, boundKeys, seen, captures);
+			case EUnOp(_, _, operand):
+				scanExprForCaptures(operand, bound, boundKeys, seen, captures);
+			case EField(target, _, _):
+				scanExprForCaptures(target, bound, boundKeys, seen, captures);
+			case ECall(callee, args):
+				scanExprForCaptures(callee, bound, boundKeys, seen, captures);
+				var ai = 0;
+				while (ai < args.length) {
+					scanExprForCaptures(args[ai], bound, boundKeys, seen, captures);
+					ai = ai + 1;
+				}
+			case ENew(_, _, args):
+				var ai = 0;
+				while (ai < args.length) {
+					scanExprForCaptures(args[ai], bound, boundKeys, seen, captures);
+					ai = ai + 1;
+				}
+			case EFunction(innerFn):
+				var innerScope = cloneBound(bound, boundKeys);
+				var ai = 0;
+				while (ai < innerFn.args.length) {
+					var aid = innerFn.args[ai].id;
+					if (!innerScope.map.exists(aid)) {
+						innerScope.map.set(aid, true);
+						innerScope.keys.push(aid);
+					}
+					ai = ai + 1;
+				}
+				var innerBody = innerFn.body;
+				if (innerBody != null) {
+					var innerNN:IrExpr = innerBody;
+					scanExprForCaptures(innerNN, innerScope.map, innerScope.keys, seen, captures);
+				}
+			case EBlock(stmts):
+				var blockScope = cloneBound(bound, boundKeys);
+				var si = 0;
+				while (si < stmts.length) {
+					scanExprForCaptures(stmts[si], blockScope.map, blockScope.keys, seen, captures);
+					si = si + 1;
+				}
+			case EIf(cond, thenBranch, elseBranch):
+				scanExprForCaptures(cond, bound, boundKeys, seen, captures);
+				var thenScope = cloneBound(bound, boundKeys);
+				scanExprForCaptures(thenBranch, thenScope.map, thenScope.keys, seen, captures);
+				if (elseBranch != null) {
+					var elseNN:IrExpr = elseBranch;
+					var elseScope = cloneBound(bound, boundKeys);
+					scanExprForCaptures(elseNN, elseScope.map, elseScope.keys, seen, captures);
+				}
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				scanExprForCaptures(startExpr, bound, boundKeys, seen, captures);
+				scanExprForCaptures(endExpr, bound, boundKeys, seen, captures);
+				var forScope = cloneBound(bound, boundKeys);
+				if (!forScope.map.exists(iterVar.id)) {
+					forScope.map.set(iterVar.id, true);
+					forScope.keys.push(iterVar.id);
+				}
+				scanExprForCaptures(body, forScope.map, forScope.keys, seen, captures);
+			case EWhile(cond, body, _):
+				scanExprForCaptures(cond, bound, boundKeys, seen, captures);
+				var whileScope = cloneBound(bound, boundKeys);
+				scanExprForCaptures(body, whileScope.map, whileScope.keys, seen, captures);
+			case ESwitch(subject, cases, defaultBody, _):
+				scanExprForCaptures(subject, bound, boundKeys, seen, captures);
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					var vi = 0;
+					while (vi < c.values.length) {
+						scanExprForCaptures(c.values[vi], bound, boundKeys, seen, captures);
+						vi = vi + 1;
+					}
+					var caseScope = cloneBound(bound, boundKeys);
+					scanExprForCaptures(c.body, caseScope.map, caseScope.keys, seen, captures);
+					ci = ci + 1;
+				}
+				if (defaultBody != null) {
+					var defNN:IrExpr = defaultBody;
+					var defScope = cloneBound(bound, boundKeys);
+					scanExprForCaptures(defNN, defScope.map, defScope.keys, seen, captures);
+				}
+			case ETry(body, catches):
+				var tryScope = cloneBound(bound, boundKeys);
+				scanExprForCaptures(body, tryScope.map, tryScope.keys, seen, captures);
+				var ci = 0;
+				while (ci < catches.length) {
+					var catchScope = cloneBound(bound, boundKeys);
+					var cid = catches[ci].local.id;
+					if (!catchScope.map.exists(cid)) {
+						catchScope.map.set(cid, true);
+						catchScope.keys.push(cid);
+					}
+					scanExprForCaptures(catches[ci].body, catchScope.map, catchScope.keys, seen, captures);
+					ci = ci + 1;
+				}
+			case EReturn(value):
+				if (value != null) {
+					var valNN:IrExpr = value;
+					scanExprForCaptures(valNN, bound, boundKeys, seen, captures);
+				}
+			case EThrow(value):
+				scanExprForCaptures(value, bound, boundKeys, seen, captures);
+			case ECast(inner, _, _):
+				scanExprForCaptures(inner, bound, boundKeys, seen, captures);
+			case EArrayDecl(elements):
+				var ei = 0;
+				while (ei < elements.length) {
+					scanExprForCaptures(elements[ei], bound, boundKeys, seen, captures);
+					ei = ei + 1;
+				}
+			case EObjectDecl(_, fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					scanExprForCaptures(fields[fi].expr, bound, boundKeys, seen, captures);
+					fi = fi + 1;
+				}
+			case EMeta(_, inner):
+				scanExprForCaptures(inner, bound, boundKeys, seen, captures);
+			case EEnumIndex(inner):
+				scanExprForCaptures(inner, bound, boundKeys, seen, captures);
+			case EEnumParameter(inner, _, _, _):
+				scanExprForCaptures(inner, bound, boundKeys, seen, captures);
 		}
 	}
 
