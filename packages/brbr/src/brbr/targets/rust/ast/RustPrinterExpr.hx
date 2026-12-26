@@ -525,6 +525,8 @@ class RustPrinterExpr {
 									printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a0.ty);
 								case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
 									"(" + printRootExpr(e0) + ").__enum_constructor_str()";
+								case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _) | EIdent(_): true; case _: false; })):
+									"&(" + printLValueExpr(inner) + ")";
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
@@ -1372,6 +1374,8 @@ class RustPrinterExpr {
 								printExprExt(REPathCall(["crate", "boring_rt", viewName], innerArgs), a.ty);
 							case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
 								"(" + printRootExpr(e0) + ").__enum_constructor_str()";
+							case EExt(REIfExpr(cond, thenExpr, elseExpr)) if (elseExpr != null && isStringLitOrToString(thenExpr) && isStringLitOrToString(elseExpr)):
+								"if " + printRootExpr(cond) + " { " + printStrippedStringLit(thenExpr) + " } else { " + printStrippedStringLit(elseExpr) + " }";
 							case _:
 								printRootExpr(a);
 						};
@@ -2372,6 +2376,21 @@ class RustPrinterExpr {
 				true;
 			case EIndex(a, idx): exprOnlyUsesIdentByImmutRef(a, name) && exprOnlyUsesIdentByImmutRef(idx, name);
 			case _: false;
+		};
+	}
+
+	static function isStringLitOrToString(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLString(_)): true;
+			case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): true;
+			case _: false;
+		};
+	}
+
+	static function printStrippedStringLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+		return switch (e.kind) {
+			case ECall(TCTMethod(r, "to_string"), []): printRootExpr(r);
+			case _: printRootExpr(e);
 		};
 	}
 }

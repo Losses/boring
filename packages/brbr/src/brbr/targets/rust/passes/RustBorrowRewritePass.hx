@@ -4421,12 +4421,11 @@ class RustBorrowRewritePass {
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var outParams:Array<TParam<RustTyExt>> = [];
 		var prelude:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
-		var borrowedNames:Array<String> = [];
+		var candidateBorrowed:Array<String> = [];
 		var i = 0;
 		while (i < fn.params.length) {
 			var p = fn.params[i];
 			if (containsInt(rewrittenParams, i)) {
-				var origTy = origTys.get(i);
 				outParams.push({
 					name: p.name,
 					label: p.label,
@@ -4437,16 +4436,7 @@ class RustBorrowRewritePass {
 					span: p.span,
 					defaultExpr: p.defaultExpr
 				});
-				if (fn.body != null && isParamDisqualified(p.name, fn.body)) {
-					var idExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EIdent(p.name), ty: TTyExt(RTRef(false, null, origTy)), span: fn.span};
-					var isStr = switch (origTy) { case TTyScalar(TSString): true; case _: false; };
-					var ownedExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = isStr
-						? {kind: ECall(TCTMethod(idExpr, "to_string"), []), ty: origTy, span: fn.span}
-						: {kind: EExt(REClone(idExpr)), ty: origTy, span: fn.span};
-					prelude.push(SLocal(p.name, origTy, TMLet, ownedExpr, fn.span));
-				} else {
-					borrowedNames.push(p.name);
-				}
+				candidateBorrowed.push(p.name);
 			} else {
 				outParams.push(p);
 			}
@@ -4454,7 +4444,27 @@ class RustBorrowRewritePass {
 		}
 		var newBody:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 		if (fn.body != null) {
-			var rewrittenBody = tvRewriteStmts(fn.body, entries, borrowedNames);
+			var candidateBody = tvRewriteStmts(fn.body, entries, []);
+			var borrowedNames:Array<String> = [];
+			var j = 0;
+			while (j < fn.params.length) {
+				var p = fn.params[j];
+				if (containsInt(rewrittenParams, j)) {
+					var origTy = origTys.get(j);
+					if (isParamDisqualified(p.name, candidateBody)) {
+						var idExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EIdent(p.name), ty: TTyExt(RTRef(false, null, origTy)), span: fn.span};
+						var isStr = switch (origTy) { case TTyScalar(TSString): true; case _: false; };
+						var ownedExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = isStr
+							? {kind: ECall(TCTMethod(idExpr, "to_string"), []), ty: origTy, span: fn.span}
+							: {kind: EExt(REClone(idExpr)), ty: origTy, span: fn.span};
+						prelude.push(SLocal(p.name, origTy, TMLet, ownedExpr, fn.span));
+					} else {
+						borrowedNames.push(p.name);
+					}
+				}
+				j = j + 1;
+			}
+			var rewrittenBody = borrowedNames.length > 0 ? tvRewriteStmts(fn.body, entries, borrowedNames) : candidateBody;
 			newBody = prelude.length > 0 ? prelude.concat(rewrittenBody) : rewrittenBody;
 		}
 		return {

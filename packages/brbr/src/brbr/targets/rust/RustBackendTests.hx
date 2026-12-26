@@ -3454,5 +3454,39 @@ class RustBackendTests {
 		];
 		var r64bOut = RustPrinterStmt.printBlockToString(r64bStmts);
 		assert(contains(r64bOut, "let mut __lazy_sess: Option<Sess> = None;"), "R64B lazy field clone handles ELambda in branch condition: " + r64bOut);
+
+		// Round 66A: push_str unwraps REClone on direct field place
+		var r66Buf = CoreAst.mkExpr(EIdent("buf"), r64StrTy, null);
+		var r66Field = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("c"), r64SessTy, null), "display_text"), r64StrTy, null);
+		var r66Push = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r66Buf, "push_str"), [CoreAst.mkExpr(EExt(REClone(r66Field)), r64StrTy, null)]), TTyScalar(TSUnit), null));
+		assert(r66Push == "buf.push_str(&(c.display_text))", "R66A push_str unwraps REClone on field: " + r66Push);
+
+		// Round 66B: format! strips literal .to_string() inside REIfExpr branches
+		var r66Cond = CoreAst.mkExpr(EIdent("t"), TTyScalar(TSBool), null);
+		var r66LitA = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("a")), r64StrTy, null), "to_string"), []), r64StrTy, null);
+		var r66LitB = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("b")), r64StrTy, null), "to_string"), []), r64StrTy, null);
+		var r66Fmt = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REIfExpr(r66Cond, r66LitA, r66LitB)), r64StrTy, null)])), r64StrTy, null));
+		assert(r66Fmt == "format!(\"{}\", if t { \"a\" } else { \"b\" })", "R66B format! strips literal to_string inside REIfExpr: " + r66Fmt);
+
+		// Round 66C: dead mutable local initializer dropped when immediately overwritten by exhaustive Result match
+		var r66ResTy = TTyNamed("", "ShapingResult", []);
+		var r66DeadInit = CoreAst.mkExpr(ECall(TCTStaticMethod("ShapingResult", "empty"), []), r66ResTy, null);
+		var r66Subj = CoreAst.mkExpr(EIdent("_subj"), TTyNamed("", "Result", [r66ResTy, TTyScalar(TSInt32)]), null);
+		var r66OkAssign:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SAssign(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null, CoreAst.mkExpr(EIdent("s"), r66ResTy, null), null);
+		var r66ErrAssign:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SAssign(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null, CoreAst.mkExpr(EIdent("d"), r66ResTy, null), null);
+		var r66Match:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SExpr(CoreAst.mkExpr(EExt(REBlockUnit([
+			SLocal("_subj", TTyNamed("", "Result", [r66ResTy, TTyScalar(TSInt32)]), TMLet, r66Subj, null),
+			SExpr(CoreAst.mkExpr(EExt(REMatchArm(CoreAst.mkExpr(EIdent("_subj"), r66ResTy, null), [
+				{pat: PEnum("Result", "Ok", [PBind("s", false)]), guard: null, value: CoreAst.mkExpr(EExt(REBlockUnit([r66OkAssign])), TTyScalar(TSUnit), null)},
+				{pat: PEnum("Result", "Err", [PWildcard]), guard: null, value: CoreAst.mkExpr(EExt(REBlockUnit([r66ErrAssign])), TTyScalar(TSUnit), null)}
+			])), TTyScalar(TSUnit), null), null)
+		])), TTyScalar(TSUnit), null), null);
+		var r66cStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("shaped", r66ResTy, TMVar, r66DeadInit, null),
+			r66Match,
+			SReturn(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null)
+		];
+		var r66cOut = RustPrinterStmt.printBlockToString(r66cStmts);
+		assert(contains(r66cOut, "let mut shaped: ShapingResult;") && !contains(r66cOut, "ShapingResult::empty()"), "R66C dead mutable init dropped before exhaustive Result match: " + r66cOut);
 	}
 }

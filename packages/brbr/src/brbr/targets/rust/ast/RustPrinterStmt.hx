@@ -58,6 +58,9 @@ class RustPrinterStmt {
 						}
 					}
 					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
+					if (mut == TMVar && i + 1 < stmts.length && isDeadInitOverwrittenByNextStmt(name, stmts[i + 1])) {
+						clonedInit = null;
+					}
 					printStmt(w, SLocal(name, effTy, mut, clonedInit, span));
 					var s = RustPrinterExpr.shadowBorrowedParams([name]);
 					for (n in s) savedBorrowed.push(n);
@@ -2262,6 +2265,100 @@ class RustPrinterStmt {
 						| "f32" | "f64" | "bool" | "char" | "String" | "Vec" | "TiqianFloat": true;
 					case _: false;
 				}
+			case _: false;
+		};
+	}
+
+	static function isDeadInitOverwrittenByNextStmt(name:String, nextStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		var matchExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (nextStmt) {
+			case SExpr(e, _):
+				switch (e.kind) {
+					case EExt(REBlockUnit(inner)) | EBlockExpr(inner, null) if (inner.length > 0):
+						for (k in 0...(inner.length - 1)) {
+							if (stmtMayMentionIdent(inner[k], name)) return false;
+						}
+						switch (inner[inner.length - 1]) {
+							case SExpr(lastE, _):
+								switch (lastE.kind) {
+									case EExt(REMatchArm(_, _)): matchExpr = lastE;
+									case _: return false;
+								}
+							case _: return false;
+						}
+					case EExt(REMatchArm(_, _)):
+						matchExpr = e;
+					case _: return false;
+				}
+			case SBlock(inner, _) if (inner.length > 0):
+				for (k in 0...(inner.length - 1)) {
+					if (stmtMayMentionIdent(inner[k], name)) return false;
+				}
+				switch (inner[inner.length - 1]) {
+					case SExpr(lastE, _):
+						switch (lastE.kind) {
+							case EExt(REMatchArm(_, _)): matchExpr = lastE;
+							case _: return false;
+						}
+					case _: return false;
+				}
+			case _: return false;
+		}
+		if (matchExpr == null) return false;
+		return switch (matchExpr.kind) {
+			case EExt(REMatchArm(subj, arms)):
+				if (exprMayMentionIdent(subj, name) || arms.length == 0) return false;
+				var hasWildcard = false;
+				var hasOk = false;
+				var hasErr = false;
+				for (arm in arms) {
+					if (arm.guard != null) return false;
+					switch (arm.pat) {
+						case PWildcard: hasWildcard = true;
+						case PEnum(t, c, _) if (t == "Result"):
+							if (c == "Ok") hasOk = true;
+							else if (c == "Err") hasErr = true;
+						case _:
+					}
+					if (!exprUnconditionallyAssignsLocal(arm.value, name)) return false;
+				}
+				hasWildcard || (hasOk && hasErr);
+			case _: false;
+		};
+	}
+
+	static function exprUnconditionallyAssignsLocal(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EExt(REBlockUnit(stmts)) if (stmts.length > 0):
+				for (k in 0...stmts.length) {
+					switch (stmts[k]) {
+						case SAssign(t, null, v, _):
+							switch (t.kind) {
+								case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
+									return true;
+								case _:
+									if (stmtMayMentionIdent(stmts[k], name)) return false;
+							}
+						case _:
+							if (stmtMayMentionIdent(stmts[k], name)) return false;
+					}
+				}
+				false;
+			case EBlockExpr(stmts, tail):
+				for (k in 0...stmts.length) {
+					switch (stmts[k]) {
+						case SAssign(t, null, v, _):
+							switch (t.kind) {
+								case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
+									return true;
+								case _:
+									if (stmtMayMentionIdent(stmts[k], name)) return false;
+							}
+						case _:
+							if (stmtMayMentionIdent(stmts[k], name)) return false;
+					}
+				}
+				tail != null && exprUnconditionallyAssignsLocal(tail, name);
 			case _: false;
 		};
 	}
