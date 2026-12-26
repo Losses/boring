@@ -44,7 +44,7 @@ class RustPrinterDecl {
 				recordStructFieldTypes(sdecl);
 			case DEnum(edecl):
 				recordEnumBoxedFields(edecl);
-			case DExt(RDAttr(RADerive(derives), DClass(sdecl))) | DExt(RDImmutableRcStruct(sdecl, derives)):
+			case DExt(RDAttr(RADerive(derives), DClass(sdecl))) | DExt(RDImmutableRcStruct(sdecl, derives, _)):
 				recordStructFieldTypes(sdecl);
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
@@ -910,18 +910,20 @@ class RustPrinterDecl {
 				w.writeln("}");
 				w.dedent();
 				w.writeln("}");
-			case RDImmutableRcStruct(sdecl, derives):
-				printImmutableRcStruct(w, sdecl, derives);
+			case RDImmutableRcStruct(sdecl, derives, useArc):
+				printImmutableRcStruct(w, sdecl, derives, useArc);
 		}
 	}
 
 	static function printImmutableRcStruct(
 		w:SourceWriter,
 		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
-		derives:Array<String>
+		derives:Array<String>,
+		useArc:Bool
 	):Void {
 		var visStr = printVisibility(sdecl.visibility);
 		var dataName = sdecl.name + "Data";
+		var ptrType = useArc ? "std::sync::Arc" : "std::rc::Rc";
 		var hasRcRefCell = false;
 		for (f in sdecl.fields) {
 			switch (f.ty) {
@@ -951,7 +953,7 @@ class RustPrinterDecl {
 		if (deriveLine != "") {
 			w.writeln(deriveLine);
 		}
-		w.writeln(visStr + "struct " + sdecl.name + "(std::rc::Rc<" + dataName + ">);");
+		w.writeln(visStr + "struct " + sdecl.name + "(" + ptrType + "<" + dataName + ">);");
 		w.newline();
 		w.writeln("impl std::ops::Deref for " + sdecl.name + " {");
 		w.indent();
@@ -960,6 +962,17 @@ class RustPrinterDecl {
 		w.writeln("fn deref(&self) -> &" + dataName + " {");
 		w.indent();
 		w.writeln("&self.0");
+		w.dedent();
+		w.writeln("}");
+		w.dedent();
+		w.writeln("}");
+		w.newline();
+		w.writeln("impl " + sdecl.name + " {");
+		w.indent();
+		w.writeln("#[inline]");
+		w.writeln(visStr + "fn __from_data(data: " + dataName + ") -> Self {");
+		w.indent();
+		w.writeln("Self(" + ptrType + "::new(data))");
 		w.dedent();
 		w.writeln("}");
 		w.dedent();

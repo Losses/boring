@@ -134,7 +134,7 @@ class RustVecOptPass {
 					newMethods.push(runFunc(m));
 				}
 				RDTraitImpl(traitName, typeName, typeParams, newMethods);
-			case RDConstDecl(_, _, _, _) | RDStaticLazyLock(_, _, _, _, _) | RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _):
+			case RDConstDecl(_, _, _, _) | RDStaticLazyLock(_, _, _, _, _) | RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _, _):
 				ext;
 		};
 	}

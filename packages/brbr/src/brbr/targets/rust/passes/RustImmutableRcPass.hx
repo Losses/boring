@@ -6,7 +6,8 @@ import brbr.targets.rust.ast.RustExt;
 private typedef RcCandidateInfo = {
 	sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
 	derives:Array<String>,
-	fieldMap:Map<String, TType<RustTyExt>>
+	fieldMap:Map<String, TType<RustTyExt>>,
+	useArc:Bool
 }
 
 /**
@@ -83,9 +84,6 @@ class RustImmutableRcPass {
 
 		var staticReachable = collectStaticReachableTypes(prog, allStructs);
 		var disqualified = new Map<String, Bool>();
-		for (name in staticReachable.keys()) {
-			disqualified.set(name, true);
-		}
 
 		for (file in prog.files) {
 			for (decl in file.decls) {
@@ -104,6 +102,8 @@ class RustImmutableRcPass {
 			if (derives == null) derives = [];
 			if (derives.indexOf("Clone") < 0) continue;
 			if (!structHasHeapField(sdecl, allStructs, new Map())) continue;
+			var useArc = staticReachable.exists(name);
+			if (useArc && !structIsDefinitelySendSync(sdecl, allStructs, unitEnumNames, new Map())) continue;
 			var fm = new Map<String, TType<RustTyExt>>();
 			for (f in sdecl.fields) {
 				fm.set(f.name, f.ty);
@@ -111,7 +111,8 @@ class RustImmutableRcPass {
 			var info:RcCandidateInfo = {
 				sdecl: sdecl,
 				derives: derives,
-				fieldMap: fm
+				fieldMap: fm,
+				useArc: useArc
 			};
 			candidates.push(info);
 			wrappedSet.set(name, info);
@@ -310,6 +311,124 @@ class RustImmutableRcPass {
 		}
 		visiting.remove(sdecl.name);
 		return false;
+	}
+
+	static function isDefinitelySendSync(
+		ty:Null<TType<RustTyExt>>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		unitEnumNames:Map<String, Bool>,
+		visiting:Map<String, Bool>
+	):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(_): true;
+			case TTyFloat(_, _): true;
+			case TTyArray(elem, _): isDefinitelySendSync(elem, allStructs, unitEnumNames, visiting);
+			case TTyNullable(inner): isDefinitelySendSync(inner, allStructs, unitEnumNames, visiting);
+			case TTyTuple(elems):
+				for (e in elems) {
+					if (!isDefinitelySendSync(e, allStructs, unitEnumNames, visiting)) return false;
+				}
+				true;
+			case TTyResult(ok, err):
+				isDefinitelySendSync(ok, allStructs, unitEnumNames, visiting)
+				&& isDefinitelySendSync(err, allStructs, unitEnumNames, visiting);
+			case TTyExt(RTRef(_, _, inner) | RTBox(inner) | RTArcMutex(inner) | RTSlice(_, inner)):
+				isDefinitelySendSync(inner, allStructs, unitEnumNames, visiting);
+			case TTyExt(RTRcRefCell(_)): false;
+			case TTyNamed(_, name, args):
+				if (
+					name == "Rc"
+					|| name == "std::rc::Rc"
+					|| name == "RefCell"
+					|| name == "std::cell::RefCell"
+					|| name == "Cell"
+					|| name == "std::cell::Cell"
+					|| name == "SortedMapTable"
+					|| name == "SortedSetTable"
+					|| StringTools.endsWith(name, "::SortedMapTable")
+					|| StringTools.endsWith(name, "::SortedSetTable")
+					|| name.indexOf("FnMut") >= 0
+					|| name.indexOf("dyn ") >= 0
+				) {
+					return false;
+				}
+				if (
+					name == "String"
+					|| name == "std::string::String"
+					|| name == "bool"
+					|| name == "i8"
+					|| name == "i16"
+					|| name == "i32"
+					|| name == "i64"
+					|| name == "i128"
+					|| name == "isize"
+					|| name == "u8"
+					|| name == "u16"
+					|| name == "u32"
+					|| name == "u64"
+					|| name == "u128"
+					|| name == "usize"
+					|| name == "f32"
+					|| name == "f64"
+					|| name == "char"
+					|| name == "()"
+				) {
+					return args.length == 0;
+				}
+				if (
+					name == "Vec"
+					|| name == "std::vec::Vec"
+					|| name == "Option"
+					|| name == "std::option::Option"
+					|| name == "Result"
+					|| name == "std::result::Result"
+					|| name == "Box"
+					|| name == "std::boxed::Box"
+					|| name == "Arc"
+					|| name == "std::sync::Arc"
+					|| name == "HashMap"
+					|| name == "std::collections::HashMap"
+					|| name == "BTreeMap"
+					|| name == "std::collections::BTreeMap"
+					|| name == "HashSet"
+					|| name == "std::collections::HashSet"
+					|| name == "BTreeSet"
+					|| name == "std::collections::BTreeSet"
+				) {
+					for (a in args) {
+						if (!isDefinitelySendSync(a, allStructs, unitEnumNames, visiting)) return false;
+					}
+					return true;
+				}
+				if (args.length == 0 && unitEnumNames.exists(name)) return true;
+				if (allStructs.exists(name)) {
+					var s = allStructs.get(name);
+					if (s != null) {
+						return structIsDefinitelySendSync(s, allStructs, unitEnumNames, visiting);
+					}
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function structIsDefinitelySendSync(
+		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		unitEnumNames:Map<String, Bool>,
+		visiting:Map<String, Bool>
+	):Bool {
+		if (visiting.exists(sdecl.name)) return true;
+		visiting.set(sdecl.name, true);
+		for (f in sdecl.fields) {
+			if (!isDefinitelySendSync(f.ty, allStructs, unitEnumNames, visiting)) {
+				visiting.remove(sdecl.name);
+				return false;
+			}
+		}
+		visiting.remove(sdecl.name);
+		return true;
 	}
 
 	static function typeMentionsStruct(ty:Null<TType<RustTyExt>>, name:String):Bool {
@@ -608,10 +727,6 @@ class RustImmutableRcPass {
 			case EArrayLit(elems) | ETupleLit(elems):
 				for (e in elems) scanExprDisq(e, disqualified, currentStruct);
 			case ERecordLit(typeName, fields):
-				if (typeName != null) {
-					var resolved = typeName == "Self" ? currentStruct : typeName;
-					if (resolved != currentStruct) disqualified.set(resolved, true);
-				}
 				for (f in fields) scanExprDisq(f.value, disqualified, currentStruct);
 			case ELambda(_, _, body):
 				switch (body) {
@@ -665,7 +780,7 @@ class RustImmutableRcPass {
 				scanExprDisq(e, disqualified, currentStruct);
 			case EExt(REStructLit(typeName, fields, spread)):
 				var resolved = typeName == "Self" ? currentStruct : typeName;
-				if (spread != null || resolved != currentStruct) {
+				if (spread != null) {
 					disqualified.set(resolved, true);
 				}
 				for (f in fields) scanExprDisq(f.value, disqualified, currentStruct);
@@ -706,14 +821,16 @@ class RustImmutableRcPass {
 			case DClass(sdecl):
 				var rewritten = rewriteStructDecl(sdecl, wrappedSet, unitEnumNames);
 				if (wrappedSet.exists(sdecl.name)) {
-					DExt(RDImmutableRcStruct(rewritten, []));
+					var info = wrappedSet.get(sdecl.name);
+					DExt(RDImmutableRcStruct(rewritten, [], info != null && info.useArc));
 				} else {
 					DClass(rewritten);
 				}
 			case DExt(RDAttr(RADerive(derives), DClass(sdecl))):
 				var rewritten = rewriteStructDecl(sdecl, wrappedSet, unitEnumNames);
 				if (wrappedSet.exists(sdecl.name)) {
-					DExt(RDImmutableRcStruct(rewritten, derives));
+					var info = wrappedSet.get(sdecl.name);
+					DExt(RDImmutableRcStruct(rewritten, derives, info != null && info.useArc));
 				} else {
 					DExt(RDAttr(RADerive(derives), DClass(rewritten)));
 				}
@@ -1010,6 +1127,35 @@ class RustImmutableRcPass {
 						value: rewriteExpr(f.value, wrappedSet, unitEnumNames, currentStruct, false)
 					}
 				];
+				if (typeName != null) {
+					var resolved = typeName == "Self" ? currentStruct : typeName;
+					if (wrappedSet.exists(resolved)) {
+						var info = wrappedSet.get(resolved);
+						var dataLit:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
+							kind: EExt(REStructLit(resolved + "Data", nf, null)),
+							ty: expr.ty,
+							span: expr.span
+						};
+						if (resolved == currentStruct) {
+							var ptrPath = (info != null && info.useArc) ? ["std", "sync", "Arc", "new"] : ["std", "rc", "Rc", "new"];
+							var ptrNew:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
+								kind: EExt(REPathCall(ptrPath, [dataLit])),
+								ty: expr.ty,
+								span: expr.span
+							};
+							return {
+								kind: EExt(REPathCall(["Self"], [ptrNew])),
+								ty: expr.ty,
+								span: expr.span
+							};
+						}
+						return {
+							kind: EExt(REPathCall([resolved, "__from_data"], [dataLit])),
+							ty: expr.ty,
+							span: expr.span
+						};
+					}
+				}
 				ERecordLit(typeName, nf);
 			case ELambda(params, retTy, body):
 				var nb = switch (body) {
@@ -1093,18 +1239,27 @@ class RustImmutableRcPass {
 				];
 				var resolved = typeName == "Self" ? currentStruct : typeName;
 				if (spread == null && wrappedSet.exists(resolved)) {
+					var info = wrappedSet.get(resolved);
 					var dataLit:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
 						kind: EExt(REStructLit(resolved + "Data", nf, null)),
 						ty: expr.ty,
 						span: expr.span
 					};
-					var rcNew:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
-						kind: EExt(REPathCall(["std", "rc", "Rc", "new"], [dataLit])),
-						ty: expr.ty,
-						span: expr.span
-					};
+					if (resolved == currentStruct) {
+						var ptrPath = (info != null && info.useArc) ? ["std", "sync", "Arc", "new"] : ["std", "rc", "Rc", "new"];
+						var ptrNew:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
+							kind: EExt(REPathCall(ptrPath, [dataLit])),
+							ty: expr.ty,
+							span: expr.span
+						};
+						return {
+							kind: EExt(REPathCall(["Self"], [ptrNew])),
+							ty: expr.ty,
+							span: expr.span
+						};
+					}
 					return {
-						kind: EExt(REPathCall(["Self"], [rcNew])),
+						kind: EExt(REPathCall([resolved, "__from_data"], [dataLit])),
 						ty: expr.ty,
 						span: expr.span
 					};

@@ -32,7 +32,7 @@ enum RustDeclExt {
 	RDStaticLazyLock(name:String, ty:TType<RustTyExt>, init:TExpr<RustStmtExt, RustExprExt, RustTyExt>, mode:RustStaticMode, harnessTestThreads:Null<Int>);
 	RDModDecl(name:String, isPublic:Bool);
 	RDManualEqHash(typeName:String, typeParams:Array<TTypeParam<RustTyExt>>, fields:Array<{name:String, ty:TType<RustTyExt>}>);
-	RDImmutableRcStruct(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>, derives:Array<String>);
+	RDImmutableRcStruct(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>, derives:Array<String>, useArc:Bool);
 }
 
 enum RustStmtExt {

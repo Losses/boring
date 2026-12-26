@@ -2686,5 +2686,102 @@ class RustBackendTests {
 		assert(contains(r24Printed, "return a.label.clone();"), "non-Copy field move through Deref clones: " + r24Printed);
 		assert(!contains(r24Printed, "pub struct MutRec(std::rc::Rc<MutRecData>);"), "mutable struct must not be wrapped in Rc: " + r24Printed);
 		assert(contains(r24Printed, "pub struct MutRec {"), "mutable struct stays flat: " + r24Printed);
+
+		// Round 27: static-reachable Send+Sync immutable struct uses Arc<SData>;
+		// static-reachable non-Send+Sync struct stays flat; external REStructLit uses S::__from_data.
+		var r27StaticTy:TType<RustTyExt> = TTyNamed("demo.StaticImmRec", "StaticImmRec", []);
+		var r27StaticRcTy:TType<RustTyExt> = TTyNamed("demo.StaticRcRec", "StaticRcRec", []);
+		var r27CellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(r24StrTy));
+		var r27StaticStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.StaticImmRec",
+			name: "StaticImmRec",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "label", label: null, ty: r24StrTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+				retType: r27StaticTy,
+				body: [SReturn(CoreAst.mkExpr(EExt(REStructLit("Self", [
+					{name: "label", value: CoreAst.mkExpr(EIdent("label"), r24StrTy, null)}
+				], null)), r27StaticTy, null), null)],
+				isStatic: true, isAsync: false, isOverride: false, span: null
+			},
+			fields: [{name: "label", ty: r24StrTy, visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: null}],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var r27StaticRcStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.StaticRcRec",
+			name: "StaticRcRec",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "cell", label: null, ty: r27CellTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+				retType: r27StaticRcTy,
+				body: [SReturn(CoreAst.mkExpr(EExt(REStructLit("Self", [
+					{name: "cell", value: CoreAst.mkExpr(EIdent("cell"), r27CellTy, null)}
+				], null)), r27StaticRcTy, null), null)],
+				isStatic: true, isAsync: false, isOverride: false, span: null
+			},
+			fields: [{name: "cell", ty: r27CellTy, visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: null}],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var r27ExtHelperFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "copy_static_imm",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "label", label: null, ty: r24StrTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+			retType: r27StaticTy,
+			body: [
+				SReturn(CoreAst.mkExpr(EExt(REStructLit("StaticImmRec", [
+					{name: "label", value: CoreAst.mkExpr(EIdent("label"), r24StrTy, null)}
+				], null)), r27StaticTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r27Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.ArcWrap", outputPath: "demo/arc_wrap.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [
+					DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(r27StaticStruct))),
+					DExt(RDAttr(RADerive(["Clone", "Debug"]), DClass(r27StaticRcStruct))),
+					DExt(RDStaticLazyLock("STATIC_IMM_DEFAULT", r27StaticTy, CoreAst.mkExpr(EIdent("todo"), r27StaticTy, null), RSMImmutableLazy, null)),
+					DExt(RDStaticLazyLock("STATIC_RC_DEFAULT", r27StaticRcTy, CoreAst.mkExpr(EIdent("todo"), r27StaticRcTy, null), RSMImmutableLazy, null)),
+					DFunc(r27ExtHelperFn)
+				]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r27After = brbr.targets.rust.passes.RustImmutableRcPass.run(r27Prog);
+		var r27Printed = RustPrinterDecl.printFile(r27After.files[0]);
+		assert(contains(r27Printed, "pub struct StaticImmRec(std::sync::Arc<StaticImmRecData>);"), "static-reachable Send+Sync struct wrapped in Arc<SData>: " + r27Printed);
+		assert(contains(r27Printed, "Self(std::sync::Arc::new(StaticImmRecData {"), "Arc struct ctor constructs Arc<SData>: " + r27Printed);
+		assert(contains(r27Printed, "pub fn __from_data(data: StaticImmRecData) -> Self"), "wrapped struct emits __from_data: " + r27Printed);
+		assert(contains(r27Printed, "StaticImmRec::__from_data(StaticImmRecData {"), "external REStructLit rewrites to __from_data: " + r27Printed);
+		assert(!contains(r27Printed, "pub struct StaticRcRec(std::rc::Rc<"), "static-reachable non-Send+Sync struct must not use Rc: " + r27Printed);
+		assert(!contains(r27Printed, "pub struct StaticRcRec(std::sync::Arc<"), "static-reachable non-Send+Sync struct must not use Arc: " + r27Printed);
+		assert(contains(r27Printed, "pub struct StaticRcRec {"), "static-reachable non-Send+Sync struct stays flat: " + r27Printed);
 	}
 }

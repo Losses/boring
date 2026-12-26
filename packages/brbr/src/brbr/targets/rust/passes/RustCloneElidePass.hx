@@ -180,7 +180,7 @@ class RustCloneElidePass {
 				RDConstDecl(name, ty, transformExpr(value, [], []).expr, visibility);
 			case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
 				RDStaticLazyLock(name, ty, transformExpr(init, [], []).expr, mode, harnessTestThreads);
-			case RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _):
+			case RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _, _):
 				ext;
 		};
 	}
