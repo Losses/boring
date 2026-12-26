@@ -132,7 +132,7 @@ class TsPrinterStmt {
 				writer.indent();
 				printStmts(tryBody, writer);
 				writer.dedent();
-				writer.writeln("} catch (" + errName + ") {");
+				writer.writeln("} catch (" + errName + ": any) {");
 				writer.indent();
 				printStmts(catchBody, writer);
 				writer.dedent();

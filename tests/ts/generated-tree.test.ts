@@ -27,7 +27,7 @@ type GeneratedRecord = Extract<DecodeResult, { ok: true }>["value"][number];
 function unwrapDecoded(bytes: Uint8Array): readonly GeneratedRecord[] {
   const res = VectorCodec.decode(bytes) as { ok: true; value: readonly GeneratedRecord[] } | { ok: false; error: VectorError };
   if (!res.ok) {
-    throw new Error("expected ok decode result, got " + res.error.kind);
+    throw new Error("expected ok decode result, got " + res.error.tag);
   }
   return res.value;
 }
@@ -76,7 +76,7 @@ function thrownKind(action: Action): string {
     return "no-throw";
   } catch(error) {
     expect(error).toBeInstanceOf(_BoringErr);
-    return ((error as _BoringErr).payload as VectorError).kind;
+    return ((error as _BoringErr).payload as VectorError).tag;
   }
 }
 
@@ -102,7 +102,7 @@ describe("generated tree behavior", () => {
     const bytes = await loadFixture();
     // The default-argument pass completes calls inside the compiled trees
   // only; hand-written callers pass the width explicitly.
-  const encoded = VectorCodec.encode(unwrapDecoded(bytes) as GeneratedRecord[], { kind: "F64" });
+  const encoded = VectorCodec.encode(unwrapDecoded(bytes) as GeneratedRecord[], { tag: "F64" });
     expect(encoded.length).toBe(bytes.length);
     for(let i = 0; i < bytes.length; i += 1) {
       expect(encoded[i]).toBe(bytes[i]);
@@ -122,7 +122,7 @@ describe("generated tree behavior", () => {
         }
       })();
       const res = VectorCodec.decode(input) as { ok: true } | { ok: false; error: VectorError };
-      const generatedKind = res.ok ? "no-throw" : res.error.kind;
+      const generatedKind = res.ok ? "no-throw" : res.error.tag;
       expect(generatedKind).toBe(oracleKind);
     }
   });
@@ -134,7 +134,7 @@ describe("generated tree behavior", () => {
       const res = VectorCodec.decode(input) as { ok: true } | { ok: false; error: VectorError };
       expect(res.ok).toBe(false);
       if (!res.ok) {
-        expect(res.error.kind).toBe("CountOverflow");
+        expect(res.error.tag).toBe("CountOverflow");
       }
     }
   });

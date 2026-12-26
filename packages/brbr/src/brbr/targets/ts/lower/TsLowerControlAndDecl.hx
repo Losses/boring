@@ -510,6 +510,8 @@ class TsLowerControlAndDecl {
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TClass(fn, _) if (fn == "String" || fn == "std.String"):
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
+			case TEnum(fn, _) if (fn == "std.Result" || fn == "Result"):
+				["if (" + aF + ".ok !== " + bF + ".ok) return " + aF + ".ok ? -1 : 1;"];
 			case TEnum(fn, _):
 				var en = view.getEnum(fn);
 				if (en != null && en.ctors.length > 0) {

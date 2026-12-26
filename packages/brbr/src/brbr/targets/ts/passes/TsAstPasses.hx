@@ -1256,7 +1256,19 @@ class TsAstPasses {
 		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
-		return switch (e.kind) {
+		var kind = switch (e.kind) {
+			case EBlockExpr(outerStmts, tail) if (tail != null):
+				switch (tail.kind) {
+					case EBlockExpr(tailStmts, null):
+						var combined:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (os in outerStmts) combined.push(os);
+						for (ts in tailStmts) combined.push(ts);
+						EBlockExpr(combined, null);
+					case _: e.kind;
+				}
+			case _: e.kind;
+		};
+		return switch (kind) {
 			case EBlockExpr(stmts, resultExpr) if (resultExpr != null && stmts.length >= 2):
 				var sLen = stmts.length;
 				switch (stmts[sLen - 1]) {

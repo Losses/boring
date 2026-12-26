@@ -254,12 +254,17 @@ class TsLowerExpr {
 					var a = func.args[i];
 					paramNames.push(a.name);
 					var aTy = lowerType(a.ty);
+					var argIsNullable = switch (a.ty) {
+						case TNull(_): true;
+						case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
+						case _: false;
+					};
 					params.push({
 						name: a.name,
 						label: null,
 						ty: a.isInout ? TTyTuple([aTy]) : aTy,
 						isMutable: a.isMutable,
-						isOptional: a.isOptional == true,
+						isOptional: a.isOptional == true && argIsNullable,
 						isInout: a.isInout,
 						span: a.span
 					});
@@ -1788,7 +1793,7 @@ class TsLowerExpr {
 				span
 			);
 		}
-		var undef = CoreAst.mkExpr(EIdent("undefined"), outTy, span);
+		var undef = CoreAst.mkExpr(EIdent("(undefined as never)"), outTy, span);
 		return CoreAst.mkExpr(ECond(lowerExpr(cond), lowerExpr(thenBranch), undef), outTy, span);
 	}
 
@@ -2041,7 +2046,22 @@ class TsLowerExpr {
 		}
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			if (fieldName == "enumConstructor" && args.length == 1) {
-				return CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
+				var target = args[0];
+				var isNullArg = (switch (target.ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				}) || (switch (target.kind) {
+					case ECall(TCTFreeFunc("boringCreateEnum", _), _): true;
+					case _: false;
+				}) || (rawArgs.length == 1 && switch (rawArgs[0].ty) {
+					case TNull(_): true;
+					case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
+					case _: false;
+				});
+				if (isNullArg) {
+					target = CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, span);
+				}
+				return CoreAst.mkExpr(EField(target, "tag"), outTy, span);
 			}
 			if (fieldName == "createEnum" && args.length == 2) {
 				return CoreAst.mkExpr(
@@ -2098,7 +2118,7 @@ class TsLowerExpr {
 			return switch (fieldName) {
 				case "log" | "println" | "print" | "trace":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "log"), args), outTy, span);
-				case "eprintln":
+				case "eprintln" | "error":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "error"), args), outTy, span);
 				case _:
 					null;

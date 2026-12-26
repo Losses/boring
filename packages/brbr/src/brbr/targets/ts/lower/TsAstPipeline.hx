@@ -122,13 +122,17 @@ class TsAstPipeline {
 		"boringExit",
 		"boringPathNormalize",
 		"boringPathDirname",
-		"boringPathJoin"
+		"boringPathJoin",
+		"UStringPlatform",
+		"TestPlatform"
 	];
 
 	static final RUNTIME_TYPE_SYMBOLS:Array<String> = [
 		"Int64Halves",
 		"BoringResult",
-		"SortedTableCompare"
+		"SortedTableCompare",
+		"ProcessEnv",
+		"ProcessResult"
 	];
 
 	static final TS_BUILTIN_NAMES:Array<String> = [

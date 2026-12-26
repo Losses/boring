@@ -684,8 +684,11 @@ export class Sha256 {
     const out = new Uint8Array(this.totalLen);
     let offset = 0;
     for (let i = 0; i < this.chunks.length; i += 1) {
-      out.set(this.chunks[i], offset);
-      offset += this.chunks[i].length;
+      const chunk = this.chunks[i];
+      if (chunk !== undefined) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+      }
     }
     return boringSha256(out);
   }
@@ -870,7 +873,10 @@ export const Process = {
     }
     const merged: Record<string, string | undefined> = { ...(g.process?.env ?? {}) };
     for (let i = 0; i < env.length; i += 1) {
-      merged[env[i].name] = env[i].value;
+      const entry = env[i];
+      if (entry !== undefined) {
+        merged[entry.name] = entry.value;
+      }
     }
     const res = cp.spawnSync(command, args, { cwd: cwd === "" ? undefined : cwd, env: merged, encoding: "utf8" });
     return {
@@ -991,6 +997,51 @@ export function boringCharCodeAt(s: string, index: number): number | null {
   const c = s.charCodeAt(index);
   return Number.isNaN(c) ? null : c;
 }
+
+export interface ProcessEnv {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface ProcessResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export const UStringPlatform = {
+  end(s: string): number {
+    return s.length;
+  },
+  codeAt(s: string, cursor: number): number {
+    return s.codePointAt(cursor) ?? 0;
+  },
+  advance(s: string, cursor: number): number {
+    const cp = s.codePointAt(cursor) ?? 0;
+    return cp > 0xffff ? cursor + 2 : cursor + 1;
+  },
+  substringBetween(s: string, startCursor: number, stopCursor: number): string {
+    return s.slice(startCursor, stopCursor);
+  },
+  fromCodePoint(code: number): string {
+    return String.fromCodePoint(code);
+  }
+};
+
+export const TestPlatform = {
+  raise(canonical: string): never {
+    throw new Error(canonical);
+  },
+  currentTestId(): string {
+    return "";
+  },
+  intToString(v: number): string {
+    return String(v | 0);
+  },
+  floatToString(v: number): string {
+    return String(v);
+  }
+};
 
 export function boringCreateEnum<T>(enumObj: Record<string, T>, name: string): T | null {
   return Object.prototype.hasOwnProperty.call(enumObj, name) ? (enumObj[name] ?? null) : null;
