@@ -111,10 +111,12 @@ for (const { target, defaultDefine, hasTestOutput } of brbrTargets) {
 
     const expectedTyperArgs = ["--cp", "src", "--packages", "demo"];
     if (defaultDefine !== null) expectedTyperArgs.push("-D", defaultDefine);
+    expectedTyperArgs.push("-D", `${target}-output=${genDir}`);
     expectedTyperArgs.push("--emit-bir-jsonl", birPath);
 
     const expectedBrbrArgs = ["--bir", birPath, "--target", target, "--out-dir", genDir, "--source-root", "src"];
     if (defaultDefine !== null) expectedBrbrArgs.push("-D", defaultDefine);
+    expectedBrbrArgs.push("-D", `${target}-output=${genDir}`);
     if (hasTestOutput) expectedBrbrArgs.push("-D", `${target}-test-output=${genTestsDir}`);
     expectedBrbrArgs.push("-D", `package-modules-file=${modulesFile}`);
 
@@ -145,10 +147,10 @@ test("BORING_BACKEND=brbr forwards precision f32 to typer and brbr", () => {
   const modulesFile = join(dir, "out", "ts-f32", "modules.txt");
 
   expect(readArgLines(typerLog)).toEqual([
-    ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "-D", "float-precision=f32", "--emit-bir-jsonl", birPath],
+    ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "-D", `ts-output=${genDir}`, "-D", "float-precision=f32", "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-test-output=${genTestsDir}`, "-D", "float-precision=f32", "-D", `package-modules-file=${modulesFile}`],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-output=${genDir}`, "-D", `ts-test-output=${genTestsDir}`, "-D", "float-precision=f32", "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 
@@ -173,10 +175,10 @@ test("unset BORING_BACKEND defaults to brbr two-stage pipeline", () => {
   const genTestsDir = join(dir, "out", "ts", "gen-tests");
   const modulesFile = join(dir, "out", "ts", "modules.txt");
   expect(readArgLines(typerLog)).toEqual([
-    ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "--emit-bir-jsonl", birPath],
+    ["--cp", "src", "--packages", "demo", "-D", "ts-test-runner=bun", "-D", `ts-output=${genDir}`, "--emit-bir-jsonl", birPath],
   ]);
   expect(readArgLines(brbrLog)).toEqual([
-    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-test-output=${genTestsDir}`, "-D", `package-modules-file=${modulesFile}`],
+    ["--bir", birPath, "--target", "ts", "--out-dir", genDir, "--source-root", "src", "-D", "ts-test-runner=bun", "-D", `ts-output=${genDir}`, "-D", `ts-test-output=${genTestsDir}`, "-D", `package-modules-file=${modulesFile}`],
   ]);
 });
 

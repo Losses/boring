@@ -307,7 +307,7 @@ class PrecedenceTable {
 			case POBitXor: {prec: 13, assoc: ALeft};
 			case POMulDivMod: {prec: 14, assoc: ALeft};
 			case POBitAnd: {prec: 14, assoc: ALeft};
-			case POShift: {prec: 15, assoc: ALeft};
+			case POShift: {prec: 15, assoc: ANone};
 			case POUnary: {prec: 16, assoc: ARight};
 			case POPostfix: {prec: 17, assoc: ALeft};
 			case POAtomic: {prec: 100, assoc: ANone};

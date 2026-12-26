@@ -186,7 +186,7 @@ class SwiftAstPipeline {
 					);
 				case ECall(callee, _):
 					var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership);
-					var key = staticCallKey(callee);
+					var key = callKey(callee);
 					if (key != null && containsStr(throwingNames, key)) {
 						SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
 					} else {
@@ -537,6 +537,56 @@ class SwiftAstPipeline {
 			"    return true",
 			"  }",
 			"  return false",
+			"}",
+			"",
+			"@inline(__always) public func boringArrayJoin(_ arr: [String], _ sep: String) -> String {",
+			"  return arr.joined(separator: sep)",
+			"}",
+			"",
+			"@inline(__always) public func boringArrayJoin<T>(_ arr: [T], _ sep: String) -> String {",
+			"  return arr.map { String(describing: $0) }.joined(separator: sep)",
+			"}",
+			"",
+			"@inline(__always) public func boringEnvGet(_ key: String) -> String? {",
+			"  #if canImport(Glibc) || canImport(Darwin)",
+			"  return key.withCString { k in",
+			"    guard let value = getenv(k) else { return nil }",
+			"    return String(cString: value)",
+			"  }",
+			"  #elseif canImport(CRT)",
+			"  return key.withCString { k in",
+			"    var buffer: UnsafeMutablePointer<CChar>? = nil",
+			"    var count: Int = 0",
+			"    if _dupenv_s(&buffer, &count, k) == 0, let buffer {",
+			"      defer { free(buffer) }",
+			"      return String(cString: buffer)",
+			"    }",
+			"    return nil",
+			"  }",
+			"  #else",
+			"  return nil",
+			"  #endif",
+			"}",
+			"",
+			"@inline(__always) public func boringEnvSet(_ key: String, _ value: String) {",
+			"  #if canImport(Glibc) || canImport(Darwin)",
+			"  _ = key.withCString { k in",
+			"    value.withCString { v in setenv(k, v, 1) }",
+			"  }",
+			"  #elseif canImport(CRT)",
+			"  _ = key.withCString { k in",
+			"    value.withCString { v in _putenv_s(k, v) }",
+			"  }",
+			"  #endif",
+			"}",
+			"",
+			"@inline(__always) public func boringEnvRemove(_ key: String) {",
+			"  #if canImport(Glibc) || canImport(Darwin)",
+			"  _ = key.withCString { k in unsetenv(k) }",
+			"  #elseif canImport(CRT)",
+			"  let pair = key + \"=\"",
+			"  _ = pair.withCString { k in _putenv(k) }",
+			"  #endif",
 			"}",
 			"",
 			"extension Array where Element: Equatable {",
@@ -1437,14 +1487,19 @@ class SwiftAstPipeline {
 		return false;
 	}
 
-	static function staticCallKey(callee:IrExpr):Null<String> {
+	static function callKey(callee:IrExpr):Null<String> {
 		return switch (callee.kind) {
 			case EField(target, fieldName, true):
 				switch (target.kind) {
 					case ETypeExpr(fullName): fullName + "." + fieldName;
 					case _: null;
 				}
-			case EMeta(_, inner): staticCallKey(inner);
+			case EField(target, fieldName, false):
+				switch (target.ty) {
+					case TClass(fullName, _): fullName + "." + fieldName;
+					case _: null;
+				}
+			case EMeta(_, inner): callKey(inner);
 			case _: null;
 		};
 	}
@@ -1499,7 +1554,7 @@ class SwiftAstPipeline {
 	static function exprCallsAny(e:IrExpr, targets:Array<String>):Bool {
 		return switch (e.kind) {
 			case ECall(callee, args):
-				var k = staticCallKey(callee);
+				var k = callKey(callee);
 				if (k != null && containsStr(targets, k)) return true;
 				if (exprCallsAny(callee, targets)) return true;
 				var i = 0;
@@ -1563,6 +1618,17 @@ class SwiftAstPipeline {
 							}
 							si = si + 1;
 						}
+						var fi = 0;
+						while (fi < cls.fields.length) {
+							var mf = cls.fields[fi];
+							switch (mf.kind) {
+								case IFKMethod(func) if (func.body != null && exprHasDirectThrow(func.body)):
+									var key = cls.fullName + "." + mf.name;
+									if (!containsStr(out, key)) out.push(key);
+								case _:
+							}
+							fi = fi + 1;
+						}
 					case _:
 				}
 				di = di + 1;
@@ -1592,6 +1658,20 @@ class SwiftAstPipeline {
 									case _:
 								}
 								si = si + 1;
+							}
+							var fi = 0;
+							while (fi < cls.fields.length) {
+								var mf = cls.fields[fi];
+								switch (mf.kind) {
+									case IFKMethod(func) if (func.body != null):
+										var key = cls.fullName + "." + mf.name;
+										if (!containsStr(out, key) && exprCallsAny(func.body, out)) {
+											out.push(key);
+											changed = true;
+										}
+									case _:
+								}
+								fi = fi + 1;
 							}
 						case _:
 					}

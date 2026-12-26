@@ -24,7 +24,8 @@
   "sourceRoots": [
     "samples",
     "packages/registry/src",
-    "packages/driver/src"
+    "packages/driver/src",
+    "packages/test/build-stubs"
   ],
   "sourceSets": {
     "haxe": {

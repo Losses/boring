@@ -40,6 +40,71 @@ fun publicationSuffix(publicationName: String): String = when (publicationName) 
 val genDir = generatedTree("kotlinGenDir", rootProject.projectDir.parentFile.parentFile.resolve("reference/kotlin-f32/gen"))
 val genTestsDir = generatedTree("kotlinGenTestsDir", rootProject.projectDir.parentFile.parentFile.resolve("reference/kotlin-f32/gen-tests"))
 
+// brbr's Kotlin backend emits runtime/Fs.kt with java.io.File for standalone JVM
+// builds. When a consumer tree reaches std.Fs (e.g. via test-trace helpers), KMP
+// native targets (iosArm64, etc.) cannot compile java.io.File in commonMain.
+// Split it cleanly into expect/actual when present.
+val generatedFsFile = genDir.resolve("runtime/Fs.kt")
+val hasGeneratedFs = generatedFsFile.isFile
+val kmpFsRoot = layout.buildDirectory.dir("generated/kmp-fs").get().asFile
+if (hasGeneratedFs) {
+    val rawFs = generatedFsFile.readText(Charsets.UTF_8)
+    val fsPkg = Regex("""(?m)^package\s+([^\s]+)""").find(rawFs)?.groupValues?.get(1)
+    if (fsPkg != null) {
+        val commonDir = kmpFsRoot.resolve("commonMain/runtime").apply { mkdirs() }
+        commonDir.resolve("Fs.kt").writeText(
+            """
+            package $fsPkg
+
+            expect object Fs {
+                fun exists(path: String): Boolean
+                fun isDirectory(path: String): Boolean
+                fun readDir(path: String): BoringResult<MutableList<String>, String>
+                fun readText(path: String): BoringResult<String, String>
+                fun writeText(path: String, content: String): BoringResult<Unit, String>
+                fun createDirectory(path: String)
+                fun makeDirs(path: String): BoringResult<Unit, String>
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+        val jvmDir = kmpFsRoot.resolve("jvmAndroidMain/runtime").apply { mkdirs() }
+        jvmDir.resolve("Fs.kt").writeText(
+            rawFs
+                .replaceFirst(Regex("""(?m)^object Fs\b"""), "actual object Fs")
+                .replaceFirst(Regex("""(?m)^\s*fun exists\("""), "    actual fun exists(")
+                .replaceFirst(Regex("""(?m)^\s*fun isDirectory\("""), "    actual fun isDirectory(")
+                .replaceFirst(Regex("""(?m)^\s*fun readDir\("""), "    actual fun readDir(")
+                .replaceFirst(Regex("""(?m)^\s*fun readText\("""), "    actual fun readText(")
+                .replaceFirst(Regex("""(?m)^\s*fun writeText\("""), "    actual fun writeText(")
+                .replaceFirst(Regex("""(?m)^\s*fun createDirectory\("""), "    actual fun createDirectory(")
+                .replaceFirst(Regex("""(?m)^\s*fun makeDirs\("""), "    actual fun makeDirs("),
+            Charsets.UTF_8,
+        )
+        val nativeDir = kmpFsRoot.resolve("nativeMain/runtime").apply { mkdirs() }
+        nativeDir.resolve("Fs.kt").writeText(
+            """
+            package $fsPkg
+
+            actual object Fs {
+                actual fun exists(path: String): Boolean = false
+                actual fun isDirectory(path: String): Boolean = false
+                actual fun readDir(path: String): BoringResult<MutableList<String>, String> =
+                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+                actual fun readText(path: String): BoringResult<String, String> =
+                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+                actual fun writeText(path: String, content: String): BoringResult<Unit, String> =
+                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+                actual fun createDirectory(path: String) {}
+                actual fun makeDirs(path: String): BoringResult<Unit, String> =
+                    BoringResult.Err("Filesystem unavailable on Kotlin/Native")
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
 kotlin {
     // The generated tree carries no expect/actual classes, but the compiler
     // option keeps a future emission with one from turning into a build error.
@@ -64,7 +129,23 @@ kotlin {
 
     sourceSets {
         commonMain {
-            kotlin.setSrcDirs(listOf(genDir))
+            if (hasGeneratedFs) {
+                kotlin.setSrcDirs(listOf(genDir, kmpFsRoot.resolve("commonMain")))
+                kotlin.exclude("runtime/Fs.kt")
+            } else {
+                kotlin.setSrcDirs(listOf(genDir))
+            }
+        }
+        if (hasGeneratedFs) {
+            getByName("jvmMain") {
+                kotlin.srcDir(kmpFsRoot.resolve("jvmAndroidMain"))
+            }
+            getByName("androidMain") {
+                kotlin.srcDir(kmpFsRoot.resolve("jvmAndroidMain"))
+            }
+            getByName("nativeMain") {
+                kotlin.srcDir(kmpFsRoot.resolve("nativeMain"))
+            }
         }
     }
 }

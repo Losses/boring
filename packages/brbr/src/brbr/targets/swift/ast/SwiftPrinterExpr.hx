@@ -461,6 +461,8 @@ class SwiftPrinterExpr {
 				if (tThrows) return true;
 				for (a in args) if (exprHasDirectThrow(a.value)) return true;
 				false;
+			case EExt(SETryExpr(_, _)):
+				true;
 			case EExt(SEForceUnwrap(inner) | SEOptionalChain(inner, _) | SEIsCheck(inner, _) | SEInOut(inner)):
 				exprHasDirectThrow(inner);
 			case EExt(SENilCoalesce(l, r)): exprHasDirectThrow(l) || exprHasDirectThrow(r);

@@ -987,6 +987,28 @@ class SwiftLowerExpr {
 					null;
 			};
 		}
+		if (ownerFullName == "Lambda" || ownerFullName == "std.Lambda") {
+			return switch (fieldName) {
+				case "has" if (args.length == 2):
+					CoreAst.mkExpr(ECall(TCTMethod(args[0], "contains"), [args[1]]), outTy, span);
+				case "iter" if (args.length == 2):
+					CoreAst.mkExpr(ECall(TCTMethod(args[0], "forEach"), [args[1]]), outTy, span);
+				case _:
+					null;
+			};
+		}
+		if (ownerFullName == "Env" || ownerFullName == "std.Env") {
+			return switch (fieldName) {
+				case "get" if (args.length == 1):
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnvGet", null), args), outTy, span);
+				case "set" if (args.length == 2):
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnvSet", null), args), outTy, span);
+				case "remove" if (args.length == 1):
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnvRemove", null), args), outTy, span);
+				case _:
+					null;
+			};
+		}
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			return switch (fieldName) {
 				case "allEnums" if (args.length == 1):
@@ -1045,9 +1067,8 @@ class SwiftLowerExpr {
 						span
 					);
 				case "join" if (args.length == 1):
-					lowerLabeledCall(
-						TCTMethod(recvExpr, "joined"),
-						[{label: "separator", value: args[0]}],
+					CoreAst.mkExpr(
+						ECall(TCTFreeFunc("boringArrayJoin", null), [recvExpr, args[0]]),
 						outTy,
 						span
 					);
