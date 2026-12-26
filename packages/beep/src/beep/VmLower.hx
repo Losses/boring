@@ -25,6 +25,7 @@ enum VmLowerErrorCode {
 	LOWER_INVALID_COLL_KIND;
 	LOWER_INVALID_FIELD_INDEX;
 	LOWER_INVALID_COUNT;
+	LOWER_INVALID_ENUM_TAG;
 }
 
 typedef VmLowerError = {
@@ -96,6 +97,7 @@ class VmLower {
 			case LOWER_INVALID_COLL_KIND: "LOWER_INVALID_COLL_KIND";
 			case LOWER_INVALID_FIELD_INDEX: "LOWER_INVALID_FIELD_INDEX";
 			case LOWER_INVALID_COUNT: "LOWER_INVALID_COUNT";
+			case LOWER_INVALID_ENUM_TAG: "LOWER_INVALID_ENUM_TAG";
 		};
 	}
 
@@ -751,6 +753,168 @@ class VmLower {
 				fuelCost.push(1);
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
+			} else if (op == BbcWriter.OP_ENUM_NEW) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"enum_new operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var packed = readI32LE(code, pc);
+				var variantIdx = packed & 0xFFFF;
+				var argCount = (packed >>> 16) & 0xFFFF;
+				if (variantIdx > VmExecAgg2.MAX_VALID_ENUM_TAG) {
+					return Err(makeErr(
+						LOWER_INVALID_ENUM_TAG,
+						"enum_new invalid variant tag: " + variantIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				if (argCount > VmExecAgg2.MAX_ENUM_ARGS) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"enum_new argCount out of bounds: " + argCount,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(variantIdx);
+				arg1.push(argCount);
+				fuelCost.push(1 + argCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_TUPLE_NEW) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"tuple_new element count truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var tcHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var tCount = readI32LE(code, pc);
+				pc = pc + 4;
+				if (tcHighBit || tCount < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"tuple_new element count invalid: " + tCount,
+						fnIdx,
+						opPc + 1,
+						op
+					));
+				}
+				var maxElems = (len - pc) >>> 2;
+				if (tCount > maxElems) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"tuple_new field indices truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var tLayout:Array<Int> = [];
+				var ti = 0;
+				while (ti < tCount) {
+					var tPos = pc + ti * 4;
+					var tHighBit = (code.get(tPos + 3) & 0x80) != 0;
+					var tPoolIdx = readI32LE(code, tPos);
+					if (tHighBit || tPoolIdx < 0) {
+						return Err(makeErr(
+							LOWER_INVALID_FIELD_INDEX,
+							"tuple_new field pool index invalid: " + tPoolIdx,
+							fnIdx,
+							tPos,
+							op
+						));
+					}
+					if (poolStrings != null && tPoolIdx >= resolvedPool.length) {
+						return Err(makeErr(
+							LOWER_INVALID_FIELD_INDEX,
+							"tuple_new field pool index out of bounds: " + tPoolIdx,
+							fnIdx,
+							tPos,
+							op
+						));
+					}
+					tLayout.push(tPoolIdx);
+					ti = ti + 1;
+				}
+				var tLayoutIdx = recordLayouts.length;
+				recordLayouts.push(tLayout);
+				ops.push(op);
+				arg0.push(tCount);
+				arg1.push(tLayoutIdx);
+				fuelCost.push(1 + tCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + tCount * 4;
+			} else if (op == BbcWriter.OP_TUPLE_GET) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"tuple_get operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var tgHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var elemIdx = readI32LE(code, pc);
+				if (tgHighBit || elemIdx < 0) {
+					return Err(makeErr(
+						LOWER_INVALID_FIELD_INDEX,
+						"tuple_get element index invalid: " + elemIdx,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(elemIdx);
+				arg1.push(0);
+				fuelCost.push(1);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
+			} else if (op == BbcWriter.OP_MAP_NEW) {
+				if (pc + 4 > len) {
+					return Err(makeErr(
+						LOWER_TRUNCATED_OPCODE,
+						"map_new operand truncated",
+						fnIdx,
+						opPc,
+						op
+					));
+				}
+				var mcHighBit = (code.get(pc + 3) & 0x80) != 0;
+				var entryCount = readI32LE(code, pc);
+				if (mcHighBit || entryCount < 0 || entryCount > (VmSlabHeap.MAX_CHILD_REFS_U16 >>> 1)) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"map_new entry count invalid: " + entryCount,
+						fnIdx,
+						pc,
+						op
+					));
+				}
+				ops.push(op);
+				arg0.push(entryCount);
+				arg1.push(0);
+				fuelCost.push(1 + entryCount);
+				pcMap.push(opPc);
+				compiledBytes = compiledBytes + BYTES_PER_INSN;
+				pc = pc + 4;
 			} else {
 				return Err(makeErr(
 					LOWER_UNSUPPORTED_OPCODE,

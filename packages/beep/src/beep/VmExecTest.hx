@@ -436,8 +436,8 @@ class VmExecTest {
 		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, bad2f, maxBytes), LOWER_INVALID_OPCODE, "opcode 0x2F");
 
 		var unsupportedOp = Bytes.alloc(5);
-		unsupportedOp.set(0, BbcWriter.OP_ENUM_NEW);
-		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x26 unsupported");
+		unsupportedOp.set(0, BbcWriter.OP_DYN_BOX);
+		assertLowerErr(VmLower.lowerCode("f", 0, 0, 0, 0, unsupportedOp, maxBytes), LOWER_UNSUPPORTED_OPCODE, "opcode 0x2A unsupported");
 
 		var bool2 = Bytes.alloc(2);
 		bool2.set(0, BbcWriter.OP_CONST_BOOL);

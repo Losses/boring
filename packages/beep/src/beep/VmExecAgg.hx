@@ -456,6 +456,16 @@ class VmExecAgg {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(m): m;
 		};
+		var aggKind = switch (heap.readPayloadI32LE(recv.lo, count * 4 + 4)) {
+			case Err(e):
+				releaseSaved(recv, slices, heap);
+				return Err(makeErr("HEAP_ERROR", e.message));
+			case Ok(v): v;
+		};
+		if (aggKind != AGG_KIND_RECORD) {
+			releaseSaved(recv, slices, heap);
+			return Err(makeErr("TYPE_ERROR", "field_get requires a named record, not a tuple"));
+		}
 		var entriesBase = count * 4 + META_BYTES;
 		var i = 0;
 		while (i < count) {
