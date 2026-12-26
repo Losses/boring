@@ -58,6 +58,17 @@ class RustPrinterStmt {
 						}
 					}
 					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
+					if (isOwnedStringType(effTy)) {
+						switch (clonedInit.kind) {
+							case ECall(TCTMethod(recv, "to_string"), []) if (recv.kind.match(EIdent(_))):
+								switch (recv.kind) {
+									case EIdent(srcId) if (isOwnedStringType(recv.ty) && isDeclaredLocalBefore(stmts, i, srcId) && !RustPrinterExpr.borrowedImmutParams.exists(srcId) && !stmtsMayMentionIdent(stmts, i + 1, srcId)):
+										clonedInit = recv;
+									case _:
+								}
+							case _:
+						}
+					}
 					if (mut == TMVar && i + 1 < stmts.length && isDeadInitOverwrittenByNextStmt(name, stmts[i + 1])) {
 						clonedInit = null;
 					}
@@ -2270,43 +2281,10 @@ class RustPrinterStmt {
 	}
 
 	static function isDeadInitOverwrittenByNextStmt(name:String, nextStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
-		var matchExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
-		switch (nextStmt) {
-			case SExpr(e, _):
-				switch (e.kind) {
-					case EExt(REBlockUnit(inner)) | EBlockExpr(inner, null) if (inner.length > 0):
-						for (k in 0...(inner.length - 1)) {
-							if (stmtMayMentionIdent(inner[k], name)) return false;
-						}
-						switch (inner[inner.length - 1]) {
-							case SExpr(lastE, _):
-								switch (lastE.kind) {
-									case EExt(REMatchArm(_, _)): matchExpr = lastE;
-									case _: return false;
-								}
-							case _: return false;
-						}
-					case EExt(REMatchArm(_, _)):
-						matchExpr = e;
-					case _: return false;
-				}
-			case SBlock(inner, _) if (inner.length > 0):
-				for (k in 0...(inner.length - 1)) {
-					if (stmtMayMentionIdent(inner[k], name)) return false;
-				}
-				switch (inner[inner.length - 1]) {
-					case SExpr(lastE, _):
-						switch (lastE.kind) {
-							case EExt(REMatchArm(_, _)): matchExpr = lastE;
-							case _: return false;
-						}
-					case _: return false;
-				}
-			case _: return false;
-		}
-		if (matchExpr == null) return false;
-		return switch (matchExpr.kind) {
-			case EExt(REMatchArm(subj, arms)):
+		var tailStmt:Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = unwrapTrailingStmt(nextStmt, name);
+		if (tailStmt == null) return false;
+		return switch (tailStmt) {
+			case SExpr({kind: EExt(REMatchArm(subj, arms))}, _):
 				if (exprMayMentionIdent(subj, name) || arms.length == 0) return false;
 				var hasWildcard = false;
 				var hasOk = false;
@@ -2315,7 +2293,7 @@ class RustPrinterStmt {
 					if (arm.guard != null) return false;
 					switch (arm.pat) {
 						case PWildcard: hasWildcard = true;
-						case PEnum(t, c, _) if (t == "Result"):
+						case PEnum(t, c, _) if (t == "Result" || t == "" || StringTools.endsWith(t, "::Result")):
 							if (c == "Ok") hasOk = true;
 							else if (c == "Err") hasErr = true;
 						case _:
@@ -2323,42 +2301,112 @@ class RustPrinterStmt {
 					if (!exprUnconditionallyAssignsLocal(arm.value, name)) return false;
 				}
 				hasWildcard || (hasOk && hasErr);
+			case SSwitch(subj, arms, defaultArm, _):
+				if (exprMayMentionIdent(subj, name) || (arms.length == 0 && defaultArm == null)) return false;
+				var hasWildcard = defaultArm != null;
+				var hasOk = false;
+				var hasErr = false;
+				for (arm in arms) {
+					if (arm.guard != null) return false;
+					switch (arm.pattern) {
+						case PWildcard: hasWildcard = true;
+						case PEnum(t, c, _) if (t == "Result" || t == "" || StringTools.endsWith(t, "::Result")):
+							if (c == "Ok") hasOk = true;
+							else if (c == "Err") hasErr = true;
+						case _:
+					}
+					if (!stmtsUnconditionallyAssignLocal(arm.body, name)) return false;
+				}
+				if (defaultArm != null && !stmtsUnconditionallyAssignLocal(defaultArm, name)) return false;
+				hasWildcard || (hasOk && hasErr);
 			case _: false;
 		};
+	}
+
+	static function unwrapTrailingStmt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (stmt) {
+			case SExpr(e, sp):
+				switch (e.kind) {
+					case EExt(REBlockUnit(inner)) if (inner.length > 0):
+						for (k in 0...(inner.length - 1)) {
+							if (stmtMayMentionIdent(inner[k], name)) return null;
+						}
+						unwrapTrailingStmt(inner[inner.length - 1], name);
+					case EBlockExpr(inner, tail):
+						for (k in 0...(tail == null ? inner.length - 1 : inner.length)) {
+							if (k >= 0 && stmtMayMentionIdent(inner[k], name)) return null;
+						}
+						if (tail != null) unwrapTrailingStmt(SExpr(tail, sp), name)
+						else if (inner.length > 0) unwrapTrailingStmt(inner[inner.length - 1], name)
+						else null;
+					case EExt(REMatchArm(_, _)):
+						stmt;
+					case _: null;
+				}
+			case SBlock(inner, _) if (inner.length > 0):
+				for (k in 0...(inner.length - 1)) {
+					if (stmtMayMentionIdent(inner[k], name)) return null;
+				}
+				unwrapTrailingStmt(inner[inner.length - 1], name);
+			case SSwitch(_, _, _, _):
+				stmt;
+			case _: null;
+		};
+	}
+
+	static function stmtsUnconditionallyAssignLocal(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (k in 0...stmts.length) {
+			switch (stmts[k]) {
+				case SAssign(t, null, v, _):
+					switch (t.kind) {
+						case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
+							return true;
+						case _:
+							if (stmtMayMentionIdent(stmts[k], name)) return false;
+					}
+				case SExt(RSMutAssign(t, v)):
+					switch (t.kind) {
+						case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
+							return true;
+						case _:
+							if (stmtMayMentionIdent(stmts[k], name)) return false;
+					}
+				case SBlock(inner, _):
+					if (stmtsUnconditionallyAssignLocal(inner, name)) return true;
+					if (stmtMayMentionIdent(stmts[k], name)) return false;
+				case SExpr(e, _):
+					if (exprUnconditionallyAssignsLocal(e, name)) return true;
+					if (stmtMayMentionIdent(stmts[k], name)) return false;
+				case _:
+					if (stmtMayMentionIdent(stmts[k], name)) return false;
+			}
+		}
+		return false;
+	}
+
+	static function isDeclaredLocalBefore(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, endIdx:Int, id:String):Bool {
+		for (j in 0...endIdx) {
+			switch (stmts[j]) {
+				case SLocal(n, _, _, _, _) if (n == id): return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function stmtsMayMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, startIdx:Int, id:String):Bool {
+		for (j in startIdx...stmts.length) {
+			if (stmtMayMentionIdent(stmts[j], id)) return true;
+		}
+		return false;
 	}
 
 	static function exprUnconditionallyAssignsLocal(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EExt(REBlockUnit(stmts)) if (stmts.length > 0):
-				for (k in 0...stmts.length) {
-					switch (stmts[k]) {
-						case SAssign(t, null, v, _):
-							switch (t.kind) {
-								case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
-									return true;
-								case _:
-									if (stmtMayMentionIdent(stmts[k], name)) return false;
-							}
-						case _:
-							if (stmtMayMentionIdent(stmts[k], name)) return false;
-					}
-				}
-				false;
+				stmtsUnconditionallyAssignLocal(stmts, name);
 			case EBlockExpr(stmts, tail):
-				for (k in 0...stmts.length) {
-					switch (stmts[k]) {
-						case SAssign(t, null, v, _):
-							switch (t.kind) {
-								case EIdent(n) if (n == name && !exprMayMentionIdent(v, name)):
-									return true;
-								case _:
-									if (stmtMayMentionIdent(stmts[k], name)) return false;
-							}
-						case _:
-							if (stmtMayMentionIdent(stmts[k], name)) return false;
-					}
-				}
-				tail != null && exprUnconditionallyAssignsLocal(tail, name);
+				stmtsUnconditionallyAssignLocal(stmts, name) || (tail != null && exprUnconditionallyAssignsLocal(tail, name));
 			case _: false;
 		};
 	}

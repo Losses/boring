@@ -3488,5 +3488,41 @@ class RustBackendTests {
 		];
 		var r66cOut = RustPrinterStmt.printBlockToString(r66cStmts);
 		assert(contains(r66cOut, "let mut shaped: ShapingResult;") && !contains(r66cOut, "ShapingResult::empty()"), "R66C dead mutable init dropped before exhaustive Result match: " + r66cOut);
+
+		// R67A: Dead mutable init dropped before SSwitch Result match with RSMutAssign
+		var r67OkMut:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SExt(RSMutAssign(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), CoreAst.mkExpr(EIdent("s"), r66ResTy, null)));
+		var r67ErrMut:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SExt(RSMutAssign(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), CoreAst.mkExpr(EIdent("d"), r66ResTy, null)));
+		var r67Switch:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SBlock([
+			SLocal("_subj", TTyNamed("", "Result", [r66ResTy, TTyScalar(TSInt32)]), TMLet, r66Subj, null),
+			SSwitch(CoreAst.mkExpr(EIdent("_subj"), r66ResTy, null), [
+				{pattern: PEnum("", "Ok", [PBind("s", false)]), guard: null, body: [r67OkMut]},
+				{pattern: PEnum("", "Err", [PWildcard]), guard: null, body: [r67ErrMut]}
+			], null, null)
+		], null);
+		var r67aOut = RustPrinterStmt.printBlockToString([
+			SLocal("shaped", r66ResTy, TMVar, r66DeadInit, null),
+			r67Switch,
+			SReturn(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null)
+		]);
+		assert(contains(r67aOut, "let mut shaped: ShapingResult;") && !contains(r67aOut, "ShapingResult::empty()"), "R67A dead mutable init dropped before SSwitch Result match with RSMutAssign: " + r67aOut);
+
+		// R67B: Type.enum_constructor unwraps REClone on direct field place
+		var r67RoleTy = TTyNamed("", "FontRole", []);
+		var r67RoleField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("d"), r66ResTy, null), "role"), r67RoleTy, null);
+		var r67RoleClone = CoreAst.mkExpr(EExt(REClone(r67RoleField)), r67RoleTy, null);
+		var r67EcCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [r67RoleClone]), TTyScalar(TSString), null);
+		var r67bOut = RustPrinterExpr.printRootExpr(r67EcCall);
+		assert(r67bOut == "(d.role).__enum_constructor()", "R67B Type.enum_constructor unwraps REClone on direct field: " + r67bOut);
+
+		// R67C: Dead owned String local .to_string() becomes move
+		var r67StrTy = TTyScalar(TSString);
+		var r67BufIdent = CoreAst.mkExpr(EIdent("text_buf"), r67StrTy, null);
+		var r67ToStr = CoreAst.mkExpr(ECall(TCTMethod(r67BufIdent, "to_string"), []), r67StrTy, null);
+		var r67cOut = RustPrinterStmt.printBlockToString([
+			SLocal("text_buf", r67StrTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("String", "new"), []), r67StrTy, null), null),
+			SLocal("buf_str", r67StrTy, TMLet, r67ToStr, null),
+			SReturn(CoreAst.mkExpr(EIdent("buf_str"), r67StrTy, null), null)
+		]);
+		assert(contains(r67cOut, "let buf_str: String = text_buf;") && !contains(r67cOut, "text_buf.to_string()"), "R67C dead owned String local moves instead of to_string: " + r67cOut);
 	}
 }

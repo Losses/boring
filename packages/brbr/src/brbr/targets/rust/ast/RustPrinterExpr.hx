@@ -784,7 +784,13 @@ class RustPrinterExpr {
 								"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
 							}
 						} else if (typeName == "Type" && name == "enum_constructor" && args.length == 1) {
-							"(" + argStrs[0] + ").__enum_constructor()";
+							var ecArg = switch (args[0].kind) {
+								case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(inner)):
+									printLValueExpr(inner);
+								case _:
+									argStrs[0];
+							};
+							"(" + ecArg + ").__enum_constructor()";
 						} else if (typeName == "Type" && name == "all_enums" && args.length == 1) {
 							argStrs[0] + "::__all_enums()";
 						} else if (typeName == "Type" && name == "create_enum" && args.length == 2) {
