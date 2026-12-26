@@ -205,11 +205,70 @@ class TsPrinterExpr {
 		};
 	}
 
+	static function printEmptySortedTableBuild(
+		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
+		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:Null<SourceWriter>
+	):Null<String> {
+		if (args.length != 0) {
+			return null;
+		}
+		return switch (target) {
+			case TCTMethod(recv, "build"):
+				switch (recv.kind) {
+					case ECall(TCTNew(typeName, typeArgs), newArgs):
+						var isEmptySet = typeName == "SortedSetTableBuilder"
+							&& (newArgs.length == 1 || newArgs.length == 2)
+							&& isEmptyArrayLit(newArgs[0]);
+						var isEmptyMap = typeName == "SortedMapTableBuilder"
+							&& (newArgs.length == 2 || newArgs.length == 3)
+							&& isEmptyArrayLit(newArgs[0])
+							&& isEmptyArrayLit(newArgs[1]);
+						if (!isEmptySet && !isEmptyMap) {
+							null;
+						} else {
+							var tArgs = formatTypeArgs(typeArgs);
+							var cmpIdx = isEmptySet ? 1 : 2;
+							var cmpArg = cmpIdx < newArgs.length ? printExprInner(newArgs[cmpIdx], writer) : "";
+							typeName + ".empty" + tArgs + "(" + cmpArg + ")";
+						}
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function isEmptyArrayLit(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (expr.kind) {
+			case EArrayLit(elems): elems.length == 0;
+			case _: false;
+		};
+	}
+
+	static function formatTypeArgs(typeArgs:Array<TType<TsTyExt>>):String {
+		if (typeArgs.length == 0) {
+			return "";
+		}
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < typeArgs.length) {
+			parts.push(TsPrinterType.printType(typeArgs[i]));
+			i = i + 1;
+		}
+		return "<" + parts.join(", ") + ">";
+	}
+
 	static function printCall(
 		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
 		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:Null<SourceWriter>
 	):String {
+		var foldedEmpty = printEmptySortedTableBuild(target, args, writer);
+		if (foldedEmpty != null) {
+			return foldedEmpty;
+		}
 		var argsText = joinExprs(args, writer);
 		var postParent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
 		return switch (target) {
@@ -228,16 +287,7 @@ class TsPrinterExpr {
 				printExprWithParent(callee, postParent, POPostfix, PSCallee, null, writer)
 					+ "(" + argsText + ")";
 			case TCTNew(typeName, typeArgs):
-				var tArgs = "";
-				if (typeArgs.length > 0) {
-					var parts:Array<String> = [];
-					var i = 0;
-					while (i < typeArgs.length) {
-						parts.push(TsPrinterType.printType(typeArgs[i]));
-						i = i + 1;
-					}
-					tArgs = "<" + parts.join(", ") + ">";
-				}
+				var tArgs = formatTypeArgs(typeArgs);
 				"new " + typeName + tArgs + "(" + argsText + ")";
 		};
 	}

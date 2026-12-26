@@ -428,6 +428,55 @@ class TsPrinterTests {
 		var pointOut = TsPrinterDecl.printFile(pointFile);
 		assertContains(c, pointOut, "constructor(x: number, y: number) {", "TS auto-ctor signature");
 		assertContains(c, pointOut, "this.x = x;", "TS auto-ctor init x");
+
+		// R75A: empty SortedTableBuilder.build() folds to .empty() singleton
+		var emptySetBuild = mkExpr(ECall(
+			TCTMethod(
+				mkExpr(ECall(
+					TCTNew("SortedSetTableBuilder", [numTy]),
+					[mkExpr(EArrayLit([])), mkExpr(EIdent("compareSortedInts"))]
+				)),
+				"build"
+			),
+			[]
+		));
+		assertEq(
+			c,
+			TsPrinterExpr.printExpr(emptySetBuild),
+			"SortedSetTableBuilder.empty<number>(compareSortedInts)",
+			"R75A empty SortedSetTableBuilder.build()"
+		);
+		var emptyMapBuild = mkExpr(ECall(
+			TCTMethod(
+				mkExpr(ECall(
+					TCTNew("SortedMapTableBuilder", [numTy, CoreAst.stringType()]),
+					[mkExpr(EArrayLit([])), mkExpr(EArrayLit([])), mkExpr(EIdent("compareSortedInts"))]
+				)),
+				"build"
+			),
+			[]
+		));
+		assertEq(
+			c,
+			TsPrinterExpr.printExpr(emptyMapBuild),
+			"SortedMapTableBuilder.empty<number, string>(compareSortedInts)",
+			"R75A empty SortedMapTableBuilder.build()"
+		);
+
+		// R75D: SReturn(EBlockExpr(...)) emits block directly without IIFE closure
+		var retBlock = SReturn(
+			mkExpr(EBlockExpr(
+				[SLocal("acc", numTy, TMVar, mkExpr(ELit(TLFloat("0.0", 64))), sp)],
+				mkExpr(EIdent("acc"))
+			)),
+			sp
+		);
+		var retBlockWriter = new SourceWriter();
+		TsPrinterStmt.printStmt(retBlock, retBlockWriter);
+		var retBlockOut = retBlockWriter.finish();
+		assertContains(c, retBlockOut, "let acc: number = 0.0;", "R75D flattened block stmt");
+		assertContains(c, retBlockOut, "return acc;", "R75D flattened block tail return");
+		assertEq(c, retBlockOut.indexOf("(() => {") < 0 ? "ok" : "bad", "ok", "R75D no IIFE wrapper");
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
 	}
 }

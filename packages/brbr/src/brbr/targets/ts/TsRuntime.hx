@@ -248,52 +248,67 @@ function canonicalDictKey(k: any): string {
       entries.push(canonicalDictKey(pairs[index][0]) + "=" + canonicalDictKey(pairs[index][1]));
     }
     entries.sort();
-    return "m{" + entries.join(",") + "}";
+    let out = "m{";
+    const entryCount = entries.length;
+    for (let index = 0; index < entryCount; index++) {
+      if (index > 0) out += ",";
+      out += entries[index];
+    }
+    return out + "}";
   }
   if (Array.isArray(k)) {
     const itemCount: number = k.length;
     if (itemCount === 0) return "a[]";
-    const items: string[] = [];
+    let out = "a[";
     for (let index = 0; index < itemCount; index++) {
-      items.push(canonicalDictKey(k[index]));
+      if (index > 0) out += ",";
+      out += canonicalDictKey(k[index]);
     }
-    return "a[" + items.join(",") + "]";
+    return out + "]";
   }
   if (k instanceof Uint8Array) {
     const unitCount: number = k.length;
     if (unitCount === 0) return "u[]";
-    const items: string[] = [];
+    let out = "u[";
     for (let index = 0; index < unitCount; index++) {
-      items.push(String(k[index]));
+      if (index > 0) out += ",";
+      out += k[index];
     }
-    return "u[" + items.join(",") + "]";
+    return out + "]";
   }
   if (typeof SortedMapTable !== "undefined" && k instanceof SortedMapTable) {
-    const entries: string[] = [];
     const mapSize: number = k.size();
+    if (mapSize === 0) return "sm{}";
+    let out = "sm{";
     for (let index = 0; index < mapSize; index++) {
-      entries.push(canonicalDictKey(k.keyAt(index)) + "=" + canonicalDictKey(k.valueAt(index)));
+      if (index > 0) out += ",";
+      out += canonicalDictKey(k.keyAt(index)) + "=" + canonicalDictKey(k.valueAt(index));
     }
-    return "sm{" + entries.join(",") + "}";
+    return out + "}";
   }
   if (typeof SortedSetTable !== "undefined" && k instanceof SortedSetTable) {
-    const items: string[] = [];
     const setSize: number = k.size();
+    if (setSize === 0) return "ss[]";
+    let out = "ss[";
     for (let index = 0; index < setSize; index++) {
-      items.push(canonicalDictKey(k.at(index)));
+      if (index > 0) out += ",";
+      out += canonicalDictKey(k.at(index));
     }
-    return "ss[" + items.join(",") + "]";
+    return out + "]";
   }
   const fieldNames: string[] = Object.keys(k).sort();
-  const fields: string[] = [];
   const fieldCount: number = fieldNames.length;
+  let out = "o{";
+  let wrote = false;
   for (let index = 0; index < fieldCount; index++) {
     const name: string = fieldNames[index] as string;
     const value: any = k[name];
     if (typeof value === "function") continue;
-    fields.push(name.length + ":" + name + ":" + canonicalDictKey(value));
+    if (wrote) out += ",";
+    wrote = true;
+    out += name.length + ":" + name + ":" + canonicalDictKey(value);
   }
-  return "o{" + fields.join(",") + "}";
+  return out + "}";
 }
 
 let __boringCaptureStack = false;
@@ -934,6 +949,36 @@ export class SortedMapTable<K, V> {
     const cmp = this.compare;
     let low = 0;
     let high = keys.length;
+    if (cmp === compareSortedInts) {
+      const target = key as unknown as number;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        const current = keys[mid] as unknown as number;
+        if (current < target) {
+          low = mid + 1;
+        } else if (current > target) {
+          high = mid;
+        } else {
+          return mid;
+        }
+      }
+      return -1;
+    }
+    if (cmp === compareSortedStrings) {
+      const target = key as unknown as string;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        const current = keys[mid] as unknown as string;
+        if (current < target) {
+          low = mid + 1;
+        } else if (current > target) {
+          high = mid;
+        } else {
+          return mid;
+        }
+      }
+      return -1;
+    }
     while (low < high) {
       const mid = (low + high) >> 1;
       const order = cmp(keys[mid] as K, key);
@@ -1001,6 +1046,26 @@ export const SortedTable = {
 };
 
 export class SortedMapTableBuilder<K, V> {
+  private static readonly EMPTY_INT = new SortedMapTable<number, unknown>([], [], compareSortedInts);
+  private static readonly EMPTY_STR = new SortedMapTable<string, unknown>([], [], compareSortedStrings);
+  private static readonly EMPTY_CACHE = new WeakMap<Function, SortedMapTable<unknown, unknown>>();
+
+  public static empty<K, V>(compare: SortedTableCompare<K> = compareSortedKeys): SortedMapTable<K, V> {
+    if (compare === (compareSortedInts as unknown as SortedTableCompare<K>)) {
+      return SortedMapTableBuilder.EMPTY_INT as unknown as SortedMapTable<K, V>;
+    }
+    if (compare === (compareSortedStrings as unknown as SortedTableCompare<K>)) {
+      return SortedMapTableBuilder.EMPTY_STR as unknown as SortedMapTable<K, V>;
+    }
+    const cached = SortedMapTableBuilder.EMPTY_CACHE.get(compare);
+    if (cached !== undefined) {
+      return cached as unknown as SortedMapTable<K, V>;
+    }
+    const created = new SortedMapTable<K, V>([], [], compare);
+    SortedMapTableBuilder.EMPTY_CACHE.set(compare, created as unknown as SortedMapTable<unknown, unknown>);
+    return created;
+  }
+
   private readonly keys: K[];
   private readonly values: V[];
   private readonly compare: SortedTableCompare<K>;
@@ -1034,16 +1099,32 @@ export class SortedMapTableBuilder<K, V> {
     const cmp = this.compare;
     const total = keys.length;
     if (total === 0) {
-      return new SortedMapTable<K, V>([], [], cmp);
+      return SortedMapTableBuilder.empty<K, V>(cmp);
     }
     if (total === 1) {
       return new SortedMapTable<K, V>([keys[0] as K], [values[0] as V], cmp);
     }
     let strictlySorted = true;
-    for (let i = 1; i < total; i += 1) {
-      if (cmp(keys[i - 1] as K, keys[i] as K) >= 0) {
-        strictlySorted = false;
-        break;
+    if (cmp === compareSortedInts) {
+      for (let i = 1; i < total; i += 1) {
+        if ((keys[i - 1] as unknown as number) >= (keys[i] as unknown as number)) {
+          strictlySorted = false;
+          break;
+        }
+      }
+    } else if (cmp === compareSortedStrings) {
+      for (let i = 1; i < total; i += 1) {
+        if ((keys[i - 1] as unknown as string) >= (keys[i] as unknown as string)) {
+          strictlySorted = false;
+          break;
+        }
+      }
+    } else {
+      for (let i = 1; i < total; i += 1) {
+        if (cmp(keys[i - 1] as K, keys[i] as K) >= 0) {
+          strictlySorted = false;
+          break;
+        }
       }
     }
     if (strictlySorted) {
@@ -1157,6 +1238,36 @@ export class SortedSetTable<K> {
     const cmp = this.compare;
     let low = 0;
     let high = keys.length;
+    if (cmp === compareSortedInts) {
+      const target = key as unknown as number;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        const current = keys[mid] as unknown as number;
+        if (current < target) {
+          low = mid + 1;
+        } else if (current > target) {
+          high = mid;
+        } else {
+          return mid;
+        }
+      }
+      return -1;
+    }
+    if (cmp === compareSortedStrings) {
+      const target = key as unknown as string;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        const current = keys[mid] as unknown as string;
+        if (current < target) {
+          low = mid + 1;
+        } else if (current > target) {
+          high = mid;
+        } else {
+          return mid;
+        }
+      }
+      return -1;
+    }
     while (low < high) {
       const mid = (low + high) >> 1;
       const order = cmp(keys[mid] as K, key);
@@ -1173,6 +1284,26 @@ export class SortedSetTable<K> {
 }
 
 export class SortedSetTableBuilder<K> {
+  private static readonly EMPTY_INT = new SortedSetTable<number>([], compareSortedInts);
+  private static readonly EMPTY_STR = new SortedSetTable<string>([], compareSortedStrings);
+  private static readonly EMPTY_CACHE = new WeakMap<Function, SortedSetTable<unknown>>();
+
+  public static empty<K>(compare: SortedTableCompare<K> = compareSortedKeys): SortedSetTable<K> {
+    if (compare === (compareSortedInts as unknown as SortedTableCompare<K>)) {
+      return SortedSetTableBuilder.EMPTY_INT as unknown as SortedSetTable<K>;
+    }
+    if (compare === (compareSortedStrings as unknown as SortedTableCompare<K>)) {
+      return SortedSetTableBuilder.EMPTY_STR as unknown as SortedSetTable<K>;
+    }
+    const cached = SortedSetTableBuilder.EMPTY_CACHE.get(compare);
+    if (cached !== undefined) {
+      return cached as unknown as SortedSetTable<K>;
+    }
+    const created = new SortedSetTable<K>([], compare);
+    SortedSetTableBuilder.EMPTY_CACHE.set(compare, created as unknown as SortedSetTable<unknown>);
+    return created;
+  }
+
   private readonly keys: K[];
   private readonly compare: SortedTableCompare<K>;
 
@@ -1190,16 +1321,32 @@ export class SortedSetTableBuilder<K> {
     const cmp = this.compare;
     const total = keys.length;
     if (total === 0) {
-      return new SortedSetTable<K>([], cmp);
+      return SortedSetTableBuilder.empty<K>(cmp);
     }
     if (total === 1) {
       return new SortedSetTable<K>([keys[0] as K], cmp);
     }
     let strictlySorted = true;
-    for (let i = 1; i < total; i += 1) {
-      if (cmp(keys[i - 1] as K, keys[i] as K) >= 0) {
-        strictlySorted = false;
-        break;
+    if (cmp === compareSortedInts) {
+      for (let i = 1; i < total; i += 1) {
+        if ((keys[i - 1] as unknown as number) >= (keys[i] as unknown as number)) {
+          strictlySorted = false;
+          break;
+        }
+      }
+    } else if (cmp === compareSortedStrings) {
+      for (let i = 1; i < total; i += 1) {
+        if ((keys[i - 1] as unknown as string) >= (keys[i] as unknown as string)) {
+          strictlySorted = false;
+          break;
+        }
+      }
+    } else {
+      for (let i = 1; i < total; i += 1) {
+        if (cmp(keys[i - 1] as K, keys[i] as K) >= 0) {
+          strictlySorted = false;
+          break;
+        }
       }
     }
     if (strictlySorted) {

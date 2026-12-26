@@ -145,7 +145,21 @@ class TsPrinterStmt {
 				writer.writeln("}");
 			case SReturn(value, _):
 				if (value != null) {
-					writer.writeln("return " + TsPrinterExpr.printExpr(value, writer) + ";");
+					switch (value.kind) {
+						case EBlockExpr(stmts, tail):
+							writer.writeln("{");
+							writer.indent();
+							printStmts(stmts, writer);
+							if (tail != null) {
+								writer.writeln("return " + TsPrinterExpr.printExpr(tail, writer) + ";");
+							} else {
+								writer.writeln("return;");
+							}
+							writer.dedent();
+							writer.writeln("}");
+						case _:
+							writer.writeln("return " + TsPrinterExpr.printExpr(value, writer) + ";");
+					}
 				} else {
 					writer.writeln("return;");
 				}
