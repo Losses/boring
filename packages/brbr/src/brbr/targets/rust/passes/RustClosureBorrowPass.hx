@@ -126,7 +126,7 @@ class RustClosureBorrowPass {
 						var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (m in methods) outMethods.push(rewriteFunc(m));
 						DExt(RDTraitImpl(traitName, typeName, typeParams, outMethods));
-					case RDConstDecl(_, _, _, _) | RDStaticLazyLock(_, _, _, _, _) | RDModDecl(_, _) | RDManualEqHash(_, _, _):
+					case RDConstDecl(_, _, _, _) | RDStaticLazyLock(_, _, _, _, _) | RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _):
 						decl;
 				};
 			case DInterface(_) | DEnum(_) | DConst(_) | DTypeAlias(_, _, _, _, _):

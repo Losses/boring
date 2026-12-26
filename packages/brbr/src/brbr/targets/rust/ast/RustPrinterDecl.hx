@@ -44,7 +44,7 @@ class RustPrinterDecl {
 				recordStructFieldTypes(sdecl);
 			case DEnum(edecl):
 				recordEnumBoxedFields(edecl);
-			case DExt(RDAttr(RADerive(derives), DClass(sdecl))):
+			case DExt(RDAttr(RADerive(derives), DClass(sdecl))) | DExt(RDImmutableRcStruct(sdecl, derives)):
 				recordStructFieldTypes(sdecl);
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
@@ -910,6 +910,162 @@ class RustPrinterDecl {
 				w.writeln("}");
 				w.dedent();
 				w.writeln("}");
+			case RDImmutableRcStruct(sdecl, derives):
+				printImmutableRcStruct(w, sdecl, derives);
+		}
+	}
+
+	static function printImmutableRcStruct(
+		w:SourceWriter,
+		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
+		derives:Array<String>
+	):Void {
+		var visStr = printVisibility(sdecl.visibility);
+		var dataName = sdecl.name + "Data";
+		var hasRcRefCell = false;
+		for (f in sdecl.fields) {
+			switch (f.ty) {
+				case TTyExt(RTRcRefCell(_)) | TTyNullable(TTyExt(RTRcRefCell(_))):
+					hasRcRefCell = true;
+				case _:
+			}
+		}
+		var effectiveDerives = derives;
+		var emitManualRcPartialEq = false;
+		if (hasRcRefCell && derives.indexOf("PartialEq") >= 0) {
+			effectiveDerives = [for (d in derives) if (d != "PartialEq") d];
+			emitManualRcPartialEq = true;
+		}
+		var deriveLine = effectiveDerives.length > 0 ? RustPrinterType.printAttr(RADerive(effectiveDerives)) : "";
+		if (deriveLine != "") {
+			w.writeln(deriveLine);
+		}
+		w.writeln(visStr + "struct " + dataName + " {");
+		w.indent();
+		for (f in sdecl.fields) {
+			w.writeln(printVisibility(f.visibility) + RustImports.escapeFieldName(f.name) + ": " + RustPrinterType.printType(f.ty) + ",");
+		}
+		w.dedent();
+		w.writeln("}");
+		w.newline();
+		if (deriveLine != "") {
+			w.writeln(deriveLine);
+		}
+		w.writeln(visStr + "struct " + sdecl.name + "(std::rc::Rc<" + dataName + ">);");
+		w.newline();
+		w.writeln("impl std::ops::Deref for " + sdecl.name + " {");
+		w.indent();
+		w.writeln("type Target = " + dataName + ";");
+		w.writeln("#[inline]");
+		w.writeln("fn deref(&self) -> &" + dataName + " {");
+		w.indent();
+		w.writeln("&self.0");
+		w.dedent();
+		w.writeln("}");
+		w.dedent();
+		w.writeln("}");
+		var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		if (sdecl.ctor != null) {
+			methods.push(sdecl.ctor);
+		}
+		for (m in sdecl.staticMethods) {
+			methods.push(m);
+		}
+		for (m in sdecl.methods) {
+			methods.push(m);
+		}
+		if (methods.length > 0 || sdecl.statics.length > 0) {
+			w.newline();
+			var prevStruct = RustPrinterExpr.currentStructName;
+			RustPrinterExpr.currentStructName = sdecl.name;
+			printImplBlock(w, sdecl.name, sdecl.typeParams, methods, sdecl.statics);
+			RustPrinterExpr.currentStructName = prevStruct;
+		}
+		if (emitManualRcPartialEq && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
+			var eqParts:Array<String> = [];
+			for (f in sdecl.fields) {
+				var fnName = RustImports.escapeFieldName(f.name);
+				switch (f.ty) {
+					case TTyExt(RTRcRefCell(_)):
+						eqParts.push("std::rc::Rc::ptr_eq(&self." + fnName + ", &other." + fnName + ")");
+					case TTyNullable(TTyExt(RTRcRefCell(_))):
+						eqParts.push("match (&self." + fnName + ", &other." + fnName + ") { (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), (Option::None, Option::None) => true, _ => false }");
+					case _:
+						eqParts.push("self." + fnName + " == other." + fnName);
+				}
+			}
+			if (eqParts.length > 0) {
+				w.newline();
+				w.writeln("impl PartialEq for " + sdecl.name + " {");
+				w.indent();
+				w.writeln("fn eq(&self, other: &Self) -> bool {");
+				w.indent();
+				w.writeln(eqParts.join(" && "));
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+			}
+		}
+		if (structHasToString(sdecl) && sdecl.typeParams.length == 0) {
+			w.newline();
+			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+			w.indent();
+			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+			w.indent();
+			w.writeln("write!(f, \"{}\", self.to_string())");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+		} else if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && sdecl.interfaces.length == 0) {
+			w.newline();
+			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+			w.indent();
+			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+			w.indent();
+			w.writeln("write!(f, \"{:?}\", self)");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+		} else if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
+			w.newline();
+			w.writeln("impl std::fmt::Debug for " + sdecl.name + " {");
+			w.indent();
+			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+			w.indent();
+			w.writeln("write!(f, \"" + sdecl.name + " {{ .. }}\")");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+			if (derives.indexOf("PartialEq") < 0 && partialEqTypes.exists(sdecl.name)) {
+				var eqParts:Array<String> = [];
+				for (f in sdecl.fields) {
+					var fnName = RustImports.escapeFieldName(f.name);
+					switch (f.ty) {
+						case TTyExt(RTRcRefCell(_)):
+							eqParts.push("std::rc::Rc::ptr_eq(&self." + fnName + ", &other." + fnName + ")");
+						case TTyNullable(TTyExt(RTRcRefCell(_))):
+							eqParts.push("match (&self." + fnName + ", &other." + fnName + ") { (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), (Option::None, Option::None) => true, _ => false }");
+						case _:
+							eqParts.push("self." + fnName + " == other." + fnName);
+					}
+				}
+				if (eqParts.length > 0) {
+					w.newline();
+					w.writeln("impl PartialEq for " + sdecl.name + " {");
+					w.indent();
+					w.writeln("fn eq(&self, other: &Self) -> bool {");
+					w.indent();
+					w.writeln(eqParts.join(" && "));
+					w.dedent();
+					w.writeln("}");
+					w.dedent();
+					w.writeln("}");
+				}
+			}
 		}
 	}
 

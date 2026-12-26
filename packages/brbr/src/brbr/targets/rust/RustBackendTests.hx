@@ -2586,5 +2586,105 @@ class RustBackendTests {
 		assert(contains(r20Printed, "let Option::Some(entry) = self.map.get(&key) else"), "map.get borrow rewrites let-else: " + r20Printed);
 		assert(!contains(r20Printed, ".cloned()"), "map.get borrow removes .cloned(): " + r20Printed);
 		assert(contains(r20Printed, "return Some(entry.val.clone());"), "map.get borrow clones only returned field: " + r20Printed);
+
+		// Round 24: immutable heavy struct gets wrapped in Rc<SData> + Deref; mutable struct stays flat.
+		var r24ImmTy:TType<RustTyExt> = TTyNamed("demo.ImmRec", "ImmRec", []);
+		var r24MutTy:TType<RustTyExt> = TTyNamed("demo.MutRec", "MutRec", []);
+		var r24StrTy:TType<RustTyExt> = TTyScalar(TSString);
+		var r24ImmStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.ImmRec",
+			name: "ImmRec",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "label", label: null, ty: r24StrTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+				retType: r24ImmTy,
+				body: [SReturn(CoreAst.mkExpr(EExt(REStructLit("Self", [
+					{name: "label", value: CoreAst.mkExpr(EIdent("label"), r24StrTy, null)}
+				], null)), r24ImmTy, null), null)],
+				isStatic: true, isAsync: false, isOverride: false, span: null
+			},
+			fields: [{name: "label", ty: r24StrTy, visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: null}],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var r24MutStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.MutRec",
+			name: "MutRec",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "label", label: null, ty: r24StrTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+				retType: r24MutTy,
+				body: [SReturn(CoreAst.mkExpr(EExt(REStructLit("Self", [
+					{name: "label", value: CoreAst.mkExpr(EIdent("label"), r24StrTy, null)}
+				], null)), r24MutTy, null), null)],
+				isStatic: true, isAsync: false, isOverride: false, span: null
+			},
+			fields: [{name: "label", ty: r24StrTy, visibility: TVPublic, mutability: TMVar, isStatic: false, init: null, span: null}],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var r24ReaderFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "read_and_mutate",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "a", label: null, ty: r24ImmTy, isMutable: false, isOptional: false, isInout: false, span: null},
+				{name: "b", label: null, ty: r24MutTy, isMutable: true, isOptional: false, isInout: false, span: null}
+			],
+			retType: r24StrTy,
+			body: [
+				SAssign(
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("b"), r24MutTy, null), "label"), r24StrTy, null),
+					null,
+					CoreAst.mkExpr(ELit(TLString("x")), r24StrTy, null),
+					null
+				),
+				SReturn(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("a"), r24ImmTy, null), "label"), r24StrTy, null), null)
+			],
+			isStatic: true, isAsync: false, isOverride: false, span: null
+		};
+		var r24Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RcWrap", outputPath: "demo/rc_wrap.rs", isTest: false,
+				headerComments: [], imports: [], requiredHelpers: [],
+				decls: [
+					DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(r24ImmStruct))),
+					DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(r24MutStruct))),
+					DFunc(r24ReaderFn)
+				]
+			}],
+			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		var r24After = brbr.targets.rust.passes.RustImmutableRcPass.run(r24Prog);
+		var r24Printed = RustPrinterDecl.printFile(r24After.files[0]);
+		assert(contains(r24Printed, "pub struct ImmRec(std::rc::Rc<ImmRecData>);"), "immutable heavy struct wrapped in Rc<SData>: " + r24Printed);
+		assert(contains(r24Printed, "impl std::ops::Deref for ImmRec"), "immutable heavy struct implements Deref: " + r24Printed);
+		assert(contains(r24Printed, "Self(std::rc::Rc::new(ImmRecData {"), "immutable ctor constructs Rc<SData>: " + r24Printed);
+		assert(contains(r24Printed, "return a.label.clone();"), "non-Copy field move through Deref clones: " + r24Printed);
+		assert(!contains(r24Printed, "pub struct MutRec(std::rc::Rc<MutRecData>);"), "mutable struct must not be wrapped in Rc: " + r24Printed);
+		assert(contains(r24Printed, "pub struct MutRec {"), "mutable struct stays flat: " + r24Printed);
 	}
 }

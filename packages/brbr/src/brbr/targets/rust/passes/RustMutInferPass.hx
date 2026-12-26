@@ -486,6 +486,8 @@ class RustMutInferPass {
 				RDModDecl(name, isPublic);
 			case RDManualEqHash(typeName, typeParams, fields):
 				RDManualEqHash(typeName, typeParams, fields);
+			case RDImmutableRcStruct(sdecl, derives):
+				RDImmutableRcStruct(sdecl, derives);
 		};
 	}
 

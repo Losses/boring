@@ -168,6 +168,7 @@ class RustBorrowRewritePass {
 				| DExt(RDStaticLazyLock(_, _, _, _, _))
 				| DExt(RDModDecl(_, _))
 				| DExt(RDManualEqHash(_, _, _))
+				| DExt(RDImmutableRcStruct(_, _))
 				| DInterface(_)
 				| DEnum(_)
 				| DConst(_)
@@ -1090,7 +1091,7 @@ class RustBorrowRewritePass {
 						DExt(RDConstDecl(name, ty, rewriteExpr(value, moduleName, entries), vis));
 					case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
 						DExt(RDStaticLazyLock(name, ty, rewriteExpr(init, moduleName, entries), mode, harnessTestThreads));
-					case RDModDecl(_, _) | RDManualEqHash(_, _, _):
+					case RDModDecl(_, _) | RDManualEqHash(_, _, _) | RDImmutableRcStruct(_, _):
 						decl;
 				};
 			case DInterface(_) | DEnum(_) | DTypeAlias(_, _, _, _, _):
