@@ -1218,13 +1218,19 @@ class RustPrinterExpr {
 			case REMatchArm(subject, arms):
 				var borrowOptSubj:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subject.kind) {
 					case EExt(REClone(ci)) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ci) && canBorrowOptionMatchArms(arms)): ci;
+					case EIdent(id) if (borrowedImmutParams.exists(id) && canBorrowOptionMatchArms(arms)): subject;
 					case _: null;
 				};
 				if (borrowOptSubj != null) {
-					var prevLV = inLValue;
-					inLValue = true;
-					var bSubjStr = printExpr(borrowOptSubj, PSOperand, POUnary, null);
-					inLValue = prevLV;
+					var bSubjStr = switch (borrowOptSubj.kind) {
+						case EIdent(id) if (borrowedImmutParams.exists(id)): id;
+						case _:
+							var prevLV = inLValue;
+							inLValue = true;
+							var s = "&" + printExpr(borrowOptSubj, PSOperand, POUnary, null);
+							inLValue = prevLV;
+							s;
+					};
 					var bParts:Array<String> = [];
 					for (arm in arms) {
 						var patStr = printPattern(arm.pat);
@@ -1243,7 +1249,7 @@ class RustPrinterExpr {
 						}
 						bParts.push(patStr + " => " + valStr);
 					}
-					return "match &" + bSubjStr + " { " + bParts.join(", ") + " }";
+					return "match " + bSubjStr + " { " + bParts.join(", ") + " }";
 				}
 				var subjStr = switch (subject.kind) {
 					case EIdent(id) if (borrowedImmutParams.exists(id)):
@@ -2064,6 +2070,27 @@ class RustPrinterExpr {
 		return sawSome;
 	}
 
+	static function isCopyScalarOrOptTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): false;
+			case TTyScalar(_): true;
+			case TTyNullable(inner): isCopyScalarOrOptTy(inner);
+			case _: false;
+		};
+	}
+
+	static function isReadOnlyBorrowReceiver(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(id) if (id == name): true;
+			case EField(inner, _): isReadOnlyBorrowReceiver(inner, name);
+			case _: exprOnlyUsesIdentByImmutRef(expr, name);
+		};
+	}
+
 	static function exprOnlyUsesIdentByImmutRef(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
@@ -2071,6 +2098,8 @@ class RustPrinterExpr {
 		return switch (expr.kind) {
 			case EIdent(id): id != name;
 			case ELit(_) | EQualifiedIdent(_, _): true;
+			case EField(inner, _):
+				isCopyScalarOrOptTy(expr.ty) && isReadOnlyBorrowReceiver(inner, name);
 			case EExt(RERef(false, {kind: EIdent(id)})) if (id == name): true;
 			case EExt(RERef(_, inner)): exprOnlyUsesIdentByImmutRef(inner, name);
 			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | REVecWithCapacity(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REBorrowCall(inner, _)):
@@ -2082,6 +2111,8 @@ class RustPrinterExpr {
 				true;
 			case ECall(target, args):
 				var targetOk = switch (target) {
+					case TCTMethod(recv, mName) if (mName == "is_none" || mName == "is_some" || mName == "len" || mName == "is_empty" || mName == "get_width" || mName == "has" || mName == "get"):
+						isReadOnlyBorrowReceiver(recv, name);
 					case TCTMethod(recv, _): exprOnlyUsesIdentByImmutRef(recv, name);
 					case TCTFreeFunc(_, _): true;
 					case TCTStaticMethod(_, _): true;

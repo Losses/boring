@@ -203,6 +203,19 @@ class RustPrinterStmt {
 					valStr = "Some(" + valStr + ")";
 				}
 				if (op == TBAdd && target.ty != null && switch (target.ty) { case TTyScalar(TSString): true; case _: false; }) {
+					var viewCallExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (value.kind) {
+						case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+							var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+							CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", viewName], innerArgs)), value.ty, value.span);
+						case EExt(RERef(false, {kind: EExt(REPathCall(segs, innerArgs))})) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+							var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+							CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", viewName], innerArgs)), value.ty, value.span);
+						case _: null;
+					};
+					if (viewCallExpr != null) {
+						w.writeln(lhsStr + ".push_str(" + RustPrinterExpr.printRootExpr(viewCallExpr) + ");");
+						return;
+					}
 					var valIsStr = value.ty != null && switch (value.ty) { case TTyScalar(TSString): true; case _: false; };
 					var alreadyRef = switch (value.kind) { case EExt(RERef(_, _)): true; case _: false; };
 					if (!alreadyRef) {

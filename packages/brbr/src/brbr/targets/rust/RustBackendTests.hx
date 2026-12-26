@@ -1385,7 +1385,7 @@ class RustBackendTests {
 		);
 		var matchShadowOut = RustPrinterExpr.printRootExpr(matchShadow);
 		RustPrinterExpr.borrowedImmutParams.remove("val");
-		assert(contains(matchShadowOut, "render(&val)"), "REMatchArm keeps & on shadowed borrowed param: " + matchShadowOut);
+		assert(contains(matchShadowOut, "match val { Option::Some(val) => render(val)") && !contains(matchShadowOut, ".clone()"), "REMatchArm borrows Option param directly without clone: " + matchShadowOut);
 
 		// 15. RustBorrowRewritePass disqualifies params compared with == / !=
 		var eqFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
@@ -3020,5 +3020,31 @@ class RustBackendTests {
 			{isWildcard: true, enumName: "", variantName: "", fields: [], value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
 		])), r37BoolTy, null));
 		assert(contains(r46OptMatch, "match &ch { Option::Some(ch) =>") && !contains(r46OptMatch, ".clone()"), "REStructEnumMatch borrows Option subject without clone: " + r46OptMatch);
+
+		var r47PrevBorrowed = RustPrinterExpr.borrowedImmutParams;
+		RustPrinterExpr.borrowedImmutParams = ["ch" => true];
+		var r47OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EIdent("ch"), TTyNullable(r38StrTy), null),
+			[
+				{pat: PEnum("Option", "Some", [PBind("ch", false)]), guard: null, value: CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("ch"), r38StrTy, null))), r38StrTy, null)},
+				{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
+			]
+		)), r37BoolTy, null));
+		RustPrinterExpr.borrowedImmutParams = r47PrevBorrowed;
+		assert(contains(r47OptMatch, "match ch { Option::Some(ch) =>") && !contains(r47OptMatch, ".clone()"), "REMatchArm borrows Option from borrowedImmutParams without clone: " + r47OptMatch);
+
+		var r47FieldMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ink"), TTyNullable(TTyNamed("Ink", "Ink", [])), null))), TTyNullable(TTyNamed("Ink", "Ink", [])), null),
+			[
+				{pat: PEnum("Option", "Some", [PBind("ink", false)]), guard: null, value: CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("ink"), TTyNamed("Ink", "Ink", []), null), "advance"), r38I32Ty, null)},
+				{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)}
+			]
+		)), r38I32Ty, null));
+		assert(contains(r47FieldMatch, "match &ink { Option::Some(ink) => ink.advance") && !contains(r47FieldMatch, ".clone()"), "REMatchArm borrows Option when accessing Copy scalar field: " + r47FieldMatch);
+
+		var r47W = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmt(r47W, SAssign(r44BufRef, TBAdd, r46CharAtCall, null));
+		var r47AddStr = StringTools.trim(r47W.finish());
+		assert(contains(r47AddStr, "buf.push_str(crate::boring_rt::str_char_at_view(") && !contains(r47AddStr, "str_char_at("), "String += str_char_at lowers to push_str view: " + r47AddStr);
 	}
 }
