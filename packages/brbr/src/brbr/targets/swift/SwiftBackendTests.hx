@@ -32,6 +32,7 @@ import brbr.targets.swift.ast.SwiftPrinterDecl;
 import brbr.targets.swift.ast.SwiftPrinterExpr;
 import brbr.targets.swift.ast.SwiftPrinterType;
 import brbr.targets.swift.lower.SwiftAstPipeline;
+import brbr.targets.swift.lower.SwiftLowerExpr;
 import brbr.targets.swift.lower.SwiftLowerType;
 import brbr.targets.swift.passes.SwiftAstPasses;
 
@@ -1123,5 +1124,28 @@ class SwiftBackendTests {
 		assert(contains(rtCmp, "public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32"), "runtime defines optional boringSortedCompare overload");
 		assert(contains(rtCmp, "private func resolveSortedCompare<K>"), "runtime defines specialized resolveSortedCompare");
 		assert(contains(rtCmp, "private func binarySearch(_ key: K) -> (index: Int, found: Bool)"), "SortedMapTable/Builder use O(log N) binarySearch");
+
+		// 7. Non-nullable String.length lowers to boringStrLen; runtime helpers use contiguous UTF-8
+		var sVarLen = mkVar(912, "s", TString, false);
+		var eStr = mkExpr(ELocal(sVarLen), TString);
+		var loweredLen = SwiftLowerExpr.lowerField(
+			eStr,
+			"length",
+			false,
+			TInt(32),
+			sp(),
+			function(e) return CoreAst.mkExpr(EIdent("s"), tStr, sp()),
+			function(ty) return tI32,
+			null
+		);
+		var printedLen = SwiftPrinterExpr.printExpr(loweredLen);
+		assert(printedLen == "boringStrLen(s)", "non-null String.length lowers to boringStrLen(s): " + printedLen);
+		var prelude = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
+		assert(contains(prelude, "public func boringStrLen(_ s: String) -> Int32"), "prelude defines boringStrLen");
+		assert(contains(prelude, "withContiguousStorageIfAvailable"), "prelude uses contiguous UTF-8 fast path");
+		assert(contains(prelude, "0xD800 + (cp >> 10)"), "boringCharCodeAt decodes 4-byte UTF-8 high surrogate");
+		assert(contains(prelude, "0xDC00 + (cp & 0x3FF)"), "boringCharCodeAt decodes 4-byte UTF-8 low surrogate");
+		assert(contains(prelude, "0xF000 && unit <= 0xF7FF"), "boringCharCodeAt preserves unpaired surrogate mapping");
+		assert(contains(prelude, "while Int(boringStrLen(out)) < target"), "StringTools lpad/rpad use boringStrLen");
 	}
 }

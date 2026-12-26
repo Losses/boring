@@ -779,6 +779,9 @@ class SwiftLowerExpr {
 		}
 		var recvExpr = lowerExpr(target);
 		if (fieldName == "length" && (isArrayType(target.ty) || isStringType(target.ty) || isHashMapType(target.ty) || isBytesType(target.ty))) {
+			if (isStringType(target.ty) && !isNullableType(target.ty)) {
+				return CoreAst.mkExpr(ECall(TCTFreeFunc("boringStrLen", null), [recvExpr]), outTy, span);
+			}
 			var lenProp = isStringType(target.ty) ? "utf16.count" : "count";
 			var countExpr = isNullableType(target.ty)
 				? lowerOptionalChain(recvExpr, lenProp, outTy, span)
