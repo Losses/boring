@@ -9,6 +9,7 @@ import beep.TyperTraits;
 import beep.TyperEffects;
 import beep.TyperNumerics;
 import beep.TyperInout;
+import beep.TyperOwnership;
 
 /**
  * Deterministic error kinds for Beep bidirectional type inference,
@@ -64,6 +65,10 @@ enum BeepTypeErrorKind {
 	TEInoutAcrossSuspension;
 	TEInoutArrayIndexConflict;
 	TEInoutImmutableBinding;
+	TEL3InL2;
+	TEClosureCycle;
+	TEClosureInMutContainer;
+	TENonSendableAcrossIsland;
 }
 
 typedef BeepTypeError = {
@@ -246,7 +251,8 @@ typedef TypedProgram = {
 	floatRoles:Array<FloatRoleEntry>,
 	mathCalls:Array<MathCallEntry>,
 	canonicalFloatKeys:Array<CanonicalFloatKeyEntry>,
-	hostInt64Abis:Array<HostInt64AbiEntry>
+	hostInt64Abis:Array<HostInt64AbiEntry>,
+	ownershipReport:Null<OwnershipReport>
 }
 
 typedef PendingBound = {
@@ -359,6 +365,10 @@ class Typer {
 			case TEInoutAcrossSuspension: "TEInoutAcrossSuspension";
 			case TEInoutArrayIndexConflict: "TEInoutArrayIndexConflict";
 			case TEInoutImmutableBinding: "TEInoutImmutableBinding";
+			case TEL3InL2: "TEL3InL2";
+			case TEClosureCycle: "TEClosureCycle";
+			case TEClosureInMutContainer: "TEClosureInMutContainer";
+			case TENonSendableAcrossIsland: "TENonSendableAcrossIsland";
 		};
 	}
 
@@ -3966,7 +3976,8 @@ class Typer {
 			floatRoles: [],
 			mathCalls: [],
 			canonicalFloatKeys: [],
-			hostInt64Abis: []
+			hostInt64Abis: [],
+			ownershipReport: null
 		};
 		var dummyMod = symbols.moduleOrder.length > 0 ? symbols.modules.get(symbols.moduleOrder[0]) : null;
 		if (dummyMod == null) {
@@ -4183,6 +4194,10 @@ class Typer {
 
 		// Flush any dyn object-safety checks discovered inside function bodies or const initializers.
 		flushPendingDynChecks(ctx, checkedDyn);
+
+		// Run ownership, L3-in-L2, static closure-cycle, CoW container, nonEscapingMut,
+		// and @host class Send + Sync checks across all modules.
+		program.ownershipReport = TyperOwnership.checkProgram(symbols, program, ctx.errors);
 
 		if (ctx.errors.length > 0) {
 			return Err(ctx.errors);

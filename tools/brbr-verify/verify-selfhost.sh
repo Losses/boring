@@ -108,6 +108,7 @@ run_beep_test "TyperTraitsAssertTest" "TyperTraitsAssertTest" "./beep-ts/beep/Ty
 run_beep_test "TyperEffectsAssertTest" "TyperEffectsAssertTest" "./beep-ts/beep/TyperEffectsAssertTest.ts"
 run_beep_test "TyperNumericsAssertTest" "TyperNumericsAssertTest" "./beep-ts/beep/TyperNumericsAssertTest.ts"
 run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/TyperInoutAssertTest.ts"
+run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
 run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
 
 echo "=== VERIFY SELFHOST OK ==="
