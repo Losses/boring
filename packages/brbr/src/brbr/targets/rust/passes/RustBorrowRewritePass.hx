@@ -2846,6 +2846,10 @@ class RustBorrowRewritePass {
 				for (k in inScope.keys()) bs.set(k, inScope.get(k));
 				for (p in params) bs.set(p.name, true);
 				EExt(REMoveClosure(params, retType, lbRewriteStmts(body, bs)));
+			case EExt(RERcRefCellNew(inner)):
+				EExt(RERcRefCellNew(lbRewriteExpr(inner, inScope)));
+			case EExt(REBoxNew(inner)):
+				EExt(REBoxNew(lbRewriteExpr(inner, inScope)));
 			case EExt(REIfExpr(c, te, ee)):
 				EExt(REIfExpr(lbRewriteExpr(c, inScope), lbRewriteExpr(te, inScope), lbRewriteExpr(ee, inScope)));
 			case EExt(REBlockUnit(stmts)):

@@ -177,6 +177,34 @@ class RustVecOptPass {
 							nextInit = CoreAst.mkExpr(EExt(REVecWithCapacity(capLit)), nextInit.ty, nextInit.span);
 						} else {
 							var cap = tryPromoteCapacity(name, stmts[i + 1], span);
+							if (cap == null) {
+								var skipped:Array<String> = [];
+								var j = i + 1;
+								while (j < stmts.length) {
+									switch (stmts[j]) {
+										case SLocal(other, _, _, oInit, _) if (other != name && (oInit == null || !exprMentionsIdent(oInit, name))):
+											skipped.push(other);
+											j++;
+										case _:
+											break;
+									}
+								}
+								if (j > i + 1 && j < stmts.length) {
+									var cand = tryPromoteCapacity(name, stmts[j], span);
+									if (cand != null) {
+										var usesSkipped = false;
+										for (sn in skipped) {
+											if (exprMentionsIdent(cand, sn)) {
+												usesSkipped = true;
+												break;
+											}
+										}
+										if (!usesSkipped) {
+											cap = cand;
+										}
+									}
+								}
+							}
 							if (cap != null) {
 								nextInit = CoreAst.mkExpr(EExt(REVecWithCapacity(cap)), nextInit.ty, nextInit.span);
 							}
@@ -498,6 +526,8 @@ class RustVecOptPass {
 		return switch (e.kind) {
 			case EArrayLit(elems): elems.length == 0;
 			case EExt(REVecMacro(elems)): elems.length == 0;
+			case ECall(TCTNew(typeName, _), args) if (args.length == 0):
+				typeName == "Vec" || typeName == "std::vec::Vec";
 			case EExt(REPathCall(segs, args)) if (args.length == 0):
 				(segs.length == 2 && segs[0] == "Vec" && segs[1] == "new")
 				|| (segs.length == 4 && segs[0] == "std" && segs[1] == "vec" && segs[2] == "Vec" && segs[3] == "new");
