@@ -3327,5 +3327,31 @@ class RustBackendTests {
 		var r59OptOut = RustPrinterExpr.printRootExpr(r59OptMatch);
 		RustPrinterExpr.borrowedImmutParams = r59PrevImmut;
 		assert(contains(r59OptOut, "match ch {") && !contains(r59OptOut, ".clone()"), "R59 borrowed Option<String> match avoids clone: " + r59OptOut);
+
+		// Round 60: borrowed &Option<String> match arm calling static fn with &ch.clone() (TCTMethod "clone")
+		var r60PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r60Immut = new Map<String, Bool>();
+		r60Immut.set("ch", true);
+		RustPrinterExpr.borrowedImmutParams = r60Immut;
+		var r60OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
+			[
+				{
+					pat: PEnum("Option", "Some", [PBind("ch", false)]),
+					guard: null,
+					value: CoreAst.mkExpr(ECall(TCTStaticMethod("Policies", "is_mark"), [
+						CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("ch"), TTyScalar(TSString), null), "clone"), []), TTyScalar(TSString), null))), r49RefStrTy, null)
+					]), TTyScalar(TSBool), null)
+				},
+				{
+					pat: PWildcard,
+					guard: null,
+					value: CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null)
+				}
+			]
+		)), TTyScalar(TSBool), null);
+		var r60OptOut = RustPrinterExpr.printRootExpr(r60OptMatch);
+		RustPrinterExpr.borrowedImmutParams = r60PrevImmut;
+		assert(contains(r60OptOut, "match ch {") && !contains(r60OptOut, "(*ch).clone()"), "R60 borrowed Option<String> match with TCTMethod clone avoids Option clone: " + r60OptOut);
 	}
 }
