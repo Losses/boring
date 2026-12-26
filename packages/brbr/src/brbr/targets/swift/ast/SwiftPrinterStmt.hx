@@ -159,6 +159,7 @@ class SwiftPrinterStmt {
 					case _:
 						var isFatal = switch (expr.kind) {
 							case ECall(TCTFreeFunc("fatalError", _), _): true;
+							case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
 							case _: false;
 						};
 						if (returnTail && !isFatal) {

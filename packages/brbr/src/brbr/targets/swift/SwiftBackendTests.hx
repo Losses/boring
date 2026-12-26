@@ -1176,6 +1176,20 @@ class SwiftBackendTests {
 		assert(contains(swText, "return ok"), "wrapTailWithReturn wraps SSwitch arm tail with return: " + swText);
 		assert(!contains(swText, "return fatalError"), "wrapTailWithReturn does not wrap fatalError: " + swText);
 
+		var labeledFatalStmt:TStmt<brbr.targets.swift.ast.SwiftExt.SwiftStmtExt, brbr.targets.swift.ast.SwiftExt.SwiftExprExt, brbr.targets.swift.ast.SwiftExt.SwiftTyExt> = SExpr(
+			CoreAst.mkExpr(
+				EExt(SELabeledCall(TCTFreeFunc("fatalError", ""), [{label: null, value: CoreAst.mkExpr(ELit(TLString("boom")), tStr, sp())}])),
+				CoreAst.voidType(),
+				sp()
+			),
+			sp()
+		);
+		var lfW = new brbr.printer.SourceWriter("  ");
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(lfW, labeledFatalStmt, true);
+		var lfText = lfW.finish();
+		assert(!contains(lfText, "return fatalError"), "returnTail skips labeled fatalError: " + lfText);
+		assert(contains(lfText, "fatalError(\"boom\")"), "returnTail emits labeled fatalError call: " + lfText);
+
 		// 9. boringToUtf16 / boringUtf16At prelude helpers and FsError-typed Fs methods
 		assert(contains(prelude, "public func boringToUtf16(_ s: String) -> [UInt16]"), "prelude defines boringToUtf16");
 		assert(contains(prelude, "public func boringUtf16At(_ units: [UInt16], _ idx: Int32) -> Int32"), "prelude defines boringUtf16At");
