@@ -748,6 +748,8 @@ class SwiftBackendTests {
 		assert(contains(rt, "public static func compareStrings(_ a: String, _ b: String) -> Int32"), "SortedTable emits compareStrings");
 		assert(contains(rt, "public static func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V>"), "SortedTable emits mapBuilder");
 		assert(contains(rt, "public static func setBuilder<K>(_ compare: ((K, K) -> Int32)? = nil) -> SortedSetTableBuilder<K>"), "SortedTable emits setBuilder");
+		assert(contains(rt, "if let last = keys.last {"), "Swift SortedTable builders fast-path sorted append");
+		assert(contains(rt, "@inline(__always)\n    public static func compareInts"), "Swift SortedTable compareInts is @inline(__always)");
 	}
 
 	static function testNoRedundantForceUnwrap():Void {
