@@ -4,22 +4,26 @@ import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.swift.SwiftNameEscape;
 import brbr.targets.swift.ast.SwiftExt;
+import brbr.targets.swift.ast.SwiftPrinterType;
 
 class SwiftPrinterStmt {
 	public static function printStmts(
 		w:SourceWriter,
-		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		returnTail:Bool = false
 	):Void {
 		var i = 0;
 		while (i < stmts.length) {
-			printStmt(w, stmts[i]);
+			var isLast = i == stmts.length - 1;
+			printStmt(w, stmts[i], returnTail && isLast);
 			i = i + 1;
 		}
 	}
 
 	public static function printStmt(
 		w:SourceWriter,
-		stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+		stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		returnTail:Bool = false
 	):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
@@ -122,29 +126,50 @@ class SwiftPrinterStmt {
 			case SExpr(expr, _):
 				switch (expr.kind) {
 					case ELit(TLNull):
-						w.writeln("_ = nil as Any?");
+						if (returnTail) {
+							w.writeln("return nil");
+						} else {
+							w.writeln("_ = nil as Any?");
+						}
 					case EBlockExpr(stmts, tail):
-						w.writeln("do {");
+						if (returnTail) {
+							w.writeln("return {");
+						} else {
+							w.writeln("do {");
+						}
 						w.withIndent(function() {
-							printStmts(w, stmts);
+							printStmts(w, stmts, returnTail && tail == null);
 							if (tail != null) {
-								var isBareIdent = switch (tail.kind) {
-									case EIdent(_): true;
-									case _: false;
-								};
-								if (!isBareIdent) {
-									w.write("_ = ");
+								if (returnTail) {
+									w.write("return ");
 									w.writeln(SwiftPrinterExpr.printRootExpr(tail));
+								} else {
+									var isBareIdent = switch (tail.kind) {
+										case EIdent(_): true;
+										case _: false;
+									};
+									if (!isBareIdent) {
+										w.write("_ = ");
+										w.writeln(SwiftPrinterExpr.printRootExpr(tail));
+									}
 								}
 							}
 						});
-						w.writeln("}");
+						w.writeln(returnTail ? "}()" : "}");
 					case _:
+						var isFatal = switch (expr.kind) {
+							case ECall(TCTFreeFunc("fatalError", _), _): true;
+							case _: false;
+						};
+						if (returnTail && !isFatal) {
+							w.write("return ");
+						}
 						w.writeln(SwiftPrinterExpr.printRootExpr(expr));
 				}
 			case SIf(cond, thenBranch, elseBranch, _):
 				w.write("if ");
 				var condText = SwiftPrinterExpr.printRootExpr(cond);
+				var isNullableBool = SwiftPrinterType.printType(cond.ty) == "Bool?";
 				switch (cond.kind) {
 					case EBlockExpr(_, _):
 						w.write("(");
@@ -153,20 +178,24 @@ class SwiftPrinterStmt {
 					case _:
 						w.write(condText);
 				}
+				if (isNullableBool) {
+					w.write(" == true");
+				}
 				w.writeln(" {");
 				w.withIndent(function() {
-					printStmts(w, thenBranch);
+					printStmts(w, thenBranch, returnTail);
 				});
 				if (elseBranch != null) {
 					w.writeln("} else {");
 					w.withIndent(function() {
-						printStmts(w, elseBranch);
+						printStmts(w, elseBranch, returnTail);
 					});
 				}
 				w.writeln("}");
 			case SWhile(cond, body, _):
 				w.write("while ");
 				var condText = SwiftPrinterExpr.printRootExpr(cond);
+				var isNullableBool = SwiftPrinterType.printType(cond.ty) == "Bool?";
 				switch (cond.kind) {
 					case EBlockExpr(_, _):
 						w.write("(");
@@ -174,6 +203,9 @@ class SwiftPrinterStmt {
 						w.write(")");
 					case _:
 						w.write(condText);
+				}
+				if (isNullableBool) {
+					w.write(" == true");
 				}
 				w.writeln(" {");
 				w.withIndent(function() {
@@ -235,7 +267,7 @@ class SwiftPrinterStmt {
 						if (arm.body.length == 0) {
 							w.writeln("break");
 						} else {
-							printStmts(w, arm.body);
+							printStmts(w, arm.body, returnTail);
 						}
 					});
 					i = i + 1;
@@ -246,7 +278,7 @@ class SwiftPrinterStmt {
 						if (defaultArm.length == 0) {
 							w.writeln("break");
 						} else {
-							printStmts(w, defaultArm);
+							printStmts(w, defaultArm, returnTail);
 						}
 					});
 				} else {

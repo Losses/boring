@@ -16,6 +16,7 @@ class SourceWriter {
 	final buf:StringBuf;
 	var indentLevel:Int;
 	var atLineStart:Bool;
+	var lineNum:Int;
 	final indentUnit:String;
 	final requiredHelpers:Array<String>;
 	final collectedImports:Array<TImport>;
@@ -24,9 +25,15 @@ class SourceWriter {
 		this.buf = new StringBuf();
 		this.indentLevel = 0;
 		this.atLineStart = true;
+		this.lineNum = 1;
 		this.indentUnit = indentUnit == null ? "  " : indentUnit;
 		this.requiredHelpers = [];
 		this.collectedImports = [];
+	}
+
+	/** 1-based line number of the next character to be written. */
+	public function currentLine():Int {
+		return lineNum;
 	}
 
 	public function write(s:String):Void {
@@ -43,6 +50,7 @@ class SourceWriter {
 					buf.add(s.substr(start, i - start));
 				}
 				buf.add("\n");
+				lineNum++;
 				atLineStart = true;
 				start = i + 1;
 			}
@@ -62,6 +70,7 @@ class SourceWriter {
 
 	public function newline():Void {
 		buf.add("\n");
+		lineNum++;
 		atLineStart = true;
 	}
 

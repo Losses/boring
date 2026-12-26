@@ -1,6 +1,7 @@
 package brbr.targets.swift.lower;
 
 import bir.IrAst.IrExpr;
+import bir.IrAst.IrField;
 import bir.IrModule.IrModule;
 import bir.IrModule.IrProgram;
 import bir.IrTypes.DeclMetaFlags;
@@ -1409,6 +1410,92 @@ class SwiftAstPipeline {
 				case _:
 			}
 		}
+		function visitExpr(expr:Null<IrExpr>):Void {
+			if (expr == null) return;
+			visitType(expr.ty);
+			switch (expr.kind) {
+				case EVar(v, init):
+					visitType(v.ty);
+					visitExpr(init);
+				case ELocal(v):
+					visitType(v.ty);
+				case EBlock(exprs):
+					for (e in exprs) visitExpr(e);
+				case ECall(callee, args):
+					visitExpr(callee);
+					for (a in args) visitExpr(a);
+				case ENew(_, tparams, args):
+					for (tp in tparams) visitType(tp);
+					for (a in args) visitExpr(a);
+				case EField(target, _, _):
+					visitExpr(target);
+				case EArray(target, idx):
+					visitExpr(target);
+					visitExpr(idx);
+				case EBinOp(_, l, r):
+					visitExpr(l);
+					visitExpr(r);
+				case EUnOp(_, _, e):
+					visitExpr(e);
+				case EIf(c, t, e):
+					visitExpr(c);
+					visitExpr(t);
+					visitExpr(e);
+				case EWhile(c, b, _):
+					visitExpr(c);
+					visitExpr(b);
+				case ERangeFor(iterVar, s, e, b):
+					visitType(iterVar.ty);
+					visitExpr(s);
+					visitExpr(e);
+					visitExpr(b);
+				case ESwitch(subj, cases, def, _):
+					visitExpr(subj);
+					for (c in cases) {
+						for (cv in c.values) visitExpr(cv);
+						visitExpr(c.body);
+					}
+					visitExpr(def);
+				case EReturn(v):
+					visitExpr(v);
+				case EThrow(v):
+					visitExpr(v);
+				case ETry(b, catches):
+					visitExpr(b);
+					for (ct in catches) {
+						visitType(ct.local.ty);
+						visitExpr(ct.body);
+					}
+				case EFunction(fn):
+					visitType(fn.retTy);
+					for (a in fn.args) visitType(a.ty);
+					visitExpr(fn.body);
+				case EArrayDecl(elems):
+					for (e in elems) visitExpr(e);
+				case ECast(e, ty, _):
+					visitType(ty);
+					visitExpr(e);
+				case EObjectDecl(_, fields):
+					for (f in fields) visitExpr(f.expr);
+				case EMeta(_, inner):
+					visitExpr(inner);
+				case EEnumIndex(e) | EEnumParameter(e, _, _, _):
+					visitExpr(e);
+				case _:
+			}
+		}
+		function visitField(f:IrField):Void {
+			visitType(f.ty);
+			switch (f.kind) {
+				case IFKMethod(fn):
+					visitType(fn.retTy);
+					for (a in fn.args) visitType(a.ty);
+					visitExpr(fn.body);
+				case IFKVar(_, _):
+					visitExpr(f.init);
+				case _:
+			}
+		}
 		var mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
@@ -1418,15 +1505,15 @@ class SwiftAstPipeline {
 					case IDClass(cls):
 						var fi = 0;
 						while (fi < cls.fields.length) {
-							visitType(cls.fields[fi].ty);
+							visitField(cls.fields[fi]);
 							fi = fi + 1;
 						}
 						fi = 0;
 						while (fi < cls.statics.length) {
-							visitType(cls.statics[fi].ty);
+							visitField(cls.statics[fi]);
 							fi = fi + 1;
 						}
-						if (cls.ctor != null) visitType(cls.ctor.ty);
+						if (cls.ctor != null) visitField(cls.ctor);
 					case IDTypedef(def):
 						visitType(def.target);
 					case _:
@@ -1475,9 +1562,6 @@ class SwiftAstPipeline {
 							}
 							out.push(
 								"extension " + cls.name + ": Hashable {\n"
-								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
-								+ "    return " + eqParts.join(" && ") + "\n"
-								+ "  }\n"
 								+ "  public func hash(into hasher: inout Hasher) {\n"
 								+ hashLines.join("\n") + "\n"
 								+ "  }\n"

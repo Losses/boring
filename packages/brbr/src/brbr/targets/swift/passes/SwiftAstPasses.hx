@@ -3629,6 +3629,11 @@ class SwiftAstPasses {
 						outRight = CoreAst.mkExpr(ECast(outRight, outLeft.ty, TCSafeCast), CoreAst.nullableType(outLeft.ty), outRight.span);
 					} else if (lExist && rNamed) {
 						outLeft = CoreAst.mkExpr(ECast(outLeft, outRight.ty, TCSafeCast), CoreAst.nullableType(outRight.ty), outLeft.span);
+					} else if (lExist && rExist) {
+						var anyObj = TTyNamed("AnyObject", "AnyObject", []);
+						var objId = TTyNamed("ObjectIdentifier", "ObjectIdentifier", []);
+						outLeft = CoreAst.mkExpr(ECall(TCTFreeFunc("ObjectIdentifier", null), [CoreAst.mkExpr(ECast(outLeft, anyObj, TCUpcast), anyObj, outLeft.span)]), objId, outLeft.span);
+						outRight = CoreAst.mkExpr(ECall(TCTFreeFunc("ObjectIdentifier", null), [CoreAst.mkExpr(ECast(outRight, anyObj, TCUpcast), anyObj, outRight.span)]), objId, outRight.span);
 					}
 				}
 				switch (op) {
@@ -4017,6 +4022,7 @@ class SwiftAstPasses {
 				| "removeAt"
 				| "removeSubrange"
 				| "insert"
+				| "shift"
 				| "unshift"
 				| "splice"
 				| "pop"

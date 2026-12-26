@@ -1138,10 +1138,18 @@ class SwiftLowerExpr {
 						span
 					);
 				case "remove" if (args.length == 1):
-					lowerLabeledCall(
-						TCTMethod(recvExpr, "removeValue"),
-						[{label: "forKey", value: args[0]}],
-						outTy,
+					CoreAst.mkExpr(
+						EBinary(
+							TBNotEq,
+							lowerLabeledCall(
+								TCTMethod(recvExpr, "removeValue"),
+								[{label: "forKey", value: args[0]}],
+								outTy,
+								span
+							),
+							CoreAst.mkExpr(ELit(TLNull), outTy, span)
+						),
+						CoreAst.boolType(),
 						span
 					);
 				case "clear":

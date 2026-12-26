@@ -2,6 +2,7 @@ package brbr.targets.kotlin.ast;
 
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinEmitOrigin;
 import brbr.targets.kotlin.ast.KotlinExt;
 import brbr.targets.kotlin.ast.KotlinPrinterExpr;
 import brbr.targets.kotlin.ast.KotlinPrinterType;
@@ -134,12 +135,14 @@ class KotlinPrinterStmt {
 							switch (init.kind) {
 								case ECall(_, _):
 									initStr = "(" + initStr + ")!!";
+									KotlinEmitOrigin.recordPending("!!", "Assignment", "MaybeAbsent", false);
 								case _:
 							}
 						}
 					}
 					initPart = " = " + initStr;
 				}
+				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 				w.writeln(kw + " " + name + tyPart + initPart);
 			case SAssign(target, op, value, _):
 				var lhs = KotlinPrinterExpr.printExprRoot(target);
@@ -175,10 +178,12 @@ class KotlinPrinterStmt {
 								}
 						}
 					}
+					KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 					w.writeln(lhs + " = " + rhs);
 				} else {
 					var rhs = KotlinPrinterExpr.printExprRoot(value);
 					var opStr = KotlinPrinterExpr.printBinOp(op);
+					KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 					if (isCompoundAssignOp(op)) {
 						w.writeln(lhs + " " + opStr + "= " + rhs);
 					} else if (isBitwiseInfixOp(op)) {
@@ -188,12 +193,16 @@ class KotlinPrinterStmt {
 					}
 				}
 			case SExpr(expr, _):
-				w.writeln(KotlinPrinterExpr.printExprRoot(expr));
+				var exprStr = KotlinPrinterExpr.printExprRoot(expr);
+				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
+				w.writeln(exprStr);
 			case SIf(cond, thenBranch, elseBranch, _):
 				var ifCondStr = KotlinPrinterExpr.printExprRoot(cond);
 				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
 					ifCondStr = "(" + ifCondStr + ") == true";
+					KotlinEmitOrigin.recordPending("== true", "Condition", "MaybeAbsent", false);
 				}
+				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 				w.writeln("if (" + ifCondStr + ") {");
 				w.withIndent(function() {
 					printStmts(w, thenBranch);
@@ -209,7 +218,9 @@ class KotlinPrinterStmt {
 				var condStr = KotlinPrinterExpr.printExprRoot(cond);
 				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
 					condStr = "(" + condStr + ") == true";
+					KotlinEmitOrigin.recordPending("== true", "Condition", "MaybeAbsent", false);
 				}
+				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 				if (body.length == 1) {
 					switch (body[0]) {
 						case SExpr(bodyExpr, _):
@@ -346,11 +357,13 @@ class KotlinPrinterStmt {
 								switch (value.kind) {
 									case EIdent(_) | EField(_, _) | EQualifiedIdent(_, _):
 										valStr = valStr + "!!";
+										KotlinEmitOrigin.recordPending("!!", "Return", "MaybeAbsent", false);
 									case _:
 								}
 							}
 						}
 					}
+					KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 					w.writeln(kw + " " + valStr);
 				} else {
 					w.writeln(kw);

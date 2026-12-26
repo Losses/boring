@@ -816,13 +816,27 @@ class SwiftLowerControlAndDecl {
 		} else {
 			TMVar;
 		};
+		var loweredInit = f.init != null ? ctx.lowerExpr(f.init) : null;
+		if (loweredInit != null) {
+			var isNilInit = switch (loweredInit.kind) {
+				case ELit(TLNull): true;
+				case _: false;
+			};
+			var isAlreadyNullable = switch (loweredFieldTy) {
+				case TTyNullable(_): true;
+				case _: false;
+			};
+			if (isNilInit && !isAlreadyNullable) {
+				loweredFieldTy = CoreAst.nullableType(loweredFieldTy);
+			}
+		}
 		return {
 			name: f.name,
 			ty: loweredFieldTy,
-			visibility: f.isPublic ? TVPublic : TVInternal,
+			visibility: (f.isPublic || hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal,
 			mutability: mutability,
 			isStatic: isStatic,
-			init: f.init != null ? ctx.lowerExpr(f.init) : null,
+			init: loweredInit,
 			span: f.span
 		};
 	}
@@ -843,7 +857,7 @@ class SwiftLowerControlAndDecl {
 		);
 		return {
 			name: f.name,
-			visibility: (f.isPublic || hasMeta(f.meta, ":test")) ? TVPublic : TVInternal,
+			visibility: (f.isPublic || hasMeta(f.meta, ":test") || hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal,
 			typeParams: methodTypeParams,
 			params: loweredParams,
 			retType: loweredRet,

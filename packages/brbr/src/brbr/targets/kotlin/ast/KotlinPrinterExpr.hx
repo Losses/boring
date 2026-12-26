@@ -3,6 +3,7 @@ package brbr.targets.kotlin.ast;
 import brbr.printer.PrecedenceTable;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinEmitOrigin;
 import brbr.targets.kotlin.ast.KotlinExt;
 import brbr.targets.kotlin.ast.KotlinPrinterStmt;
 import brbr.targets.kotlin.ast.KotlinPrinterType;
@@ -242,7 +243,12 @@ class KotlinPrinterExpr {
 				var sep = if (isSafeCallChain(recv) || (name == "ordinal" && isNullableRecv)) {
 					"?.";
 				} else if (isNullableCallRecv) {
-					isNullableOuter ? "?." : "!!.";
+					if (isNullableOuter) {
+						"?.";
+					} else {
+						KotlinEmitOrigin.recordPending("!!", "Receiver", "MaybeAbsent", false);
+						"!!.";
+					}
 				} else {
 					".";
 				};
@@ -679,7 +685,9 @@ class KotlinPrinterExpr {
 				}
 				lStr + " ?: " + rStr;
 			case KENotNull(inner):
-				printExpr(inner, postfixPrec, POPostfix, PSReceiver, null) + "!!";
+				var innerStr = printExpr(inner, postfixPrec, POPostfix, PSReceiver, null);
+				KotlinEmitOrigin.recordPending("!!", "NotNull", "MaybeAbsent", false);
+				innerStr + "!!";
 			case KEIsCheck(inner, target, negated):
 				var op = negated ? " !is " : " is ";
 				printExpr(inner, checkPrec, POTypeCheck, PSLeft, null) + op + KotlinPrinterType.printType(target);

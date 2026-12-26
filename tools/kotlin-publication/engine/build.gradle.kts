@@ -47,7 +47,13 @@ val genTestsDir = generatedTree("kotlinGenTestsDir", rootProject.projectDir.pare
 val generatedFsFile = genDir.resolve("runtime/Fs.kt")
 val hasGeneratedFs = generatedFsFile.isFile
 val kmpFsRoot = layout.buildDirectory.dir("generated/kmp-fs").get().asFile
+val filteredGenDir = layout.buildDirectory.dir("generated/kmp-gen").get().asFile
 if (hasGeneratedFs) {
+    project.sync {
+        from(genDir)
+        exclude("runtime/Fs.kt")
+        into(filteredGenDir)
+    }
     val rawFs = generatedFsFile.readText(Charsets.UTF_8)
     val fsPkg = Regex("""(?m)^package\s+([^\s]+)""").find(rawFs)?.groupValues?.get(1)
     if (fsPkg != null) {
@@ -128,11 +134,13 @@ kotlin {
     mingwX64()
 
     sourceSets {
-        commonMain {
-            if (hasGeneratedFs) {
-                kotlin.setSrcDirs(listOf(genDir, kmpFsRoot.resolve("commonMain")))
-                kotlin.exclude { it.file.canonicalFile == generatedFsFile.canonicalFile }
-            } else {
+        if (hasGeneratedFs) {
+            commonMain {
+                val filteredGenDir = layout.buildDirectory.dir("generated/kmp-gen").get().asFile
+                kotlin.setSrcDirs(listOf(filteredGenDir, kmpFsRoot.resolve("commonMain")))
+            }
+        } else {
+            commonMain {
                 kotlin.setSrcDirs(listOf(genDir))
             }
         }

@@ -9,6 +9,8 @@ import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink.EmittedFile;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
+import brbr.targets.kotlin.KotlinEmitOrigin;
+import brbr.targets.kotlin.KotlinEmitOrigin.KotlinCoerceEvent;
 import brbr.targets.kotlin.ast.KotlinExt.KotlinDeclExt;
 import brbr.targets.kotlin.ast.KotlinExt.KotlinExprExt;
 import brbr.targets.kotlin.ast.KotlinExt.KotlinStmtExt;
@@ -93,20 +95,34 @@ class KotlinAstPipeline {
 		?runtimePackage:String,
 		float32:Bool = false
 	):String {
+		return emitModuleWithOrigin(mod, view, ownership, plan, runtimePackage, float32).content;
+	}
+
+	public static function emitModuleWithOrigin(
+		mod:IrModule,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		plan:EmitPlan,
+		?runtimePackage:String,
+		float32:Bool = false
+	):{content:String, coerceEvents:Array<KotlinCoerceEvent>} {
 		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage, float32);
 		var optimized = optimizeFile(lowered);
+		KotlinEmitOrigin.begin();
 		var printed = KotlinPrinterDecl.printFile(optimized);
+		var events = KotlinEmitOrigin.end();
 		if (runtimePackage != null && runtimePackage.length > 0 && printed.length > 0) {
-			printed = ensureRuntimeImports(printed, runtimePackage, view, mod);
+			printed = ensureRuntimeImports(printed, runtimePackage, view, mod, events);
 		}
-		return printed;
+		return {content: printed, coerceEvents: events};
 	}
 
 	static function ensureRuntimeImports(
 		source:String,
 		runtimePackage:String,
 		view:IrView,
-		selfMod:IrModule
+		selfMod:IrModule,
+		?events:Array<KotlinCoerceEvent>
 	):String {
 		var symbols = [
 			"BoringResult",
@@ -166,6 +182,9 @@ class KotlinAstPipeline {
 			if (StringTools.startsWith(source, "package ")) {
 				pkgIdx = 0;
 			} else {
+				if (events != null) {
+					KotlinEmitOrigin.shiftAfterLine(events, 0, extra.length);
+				}
 				return extra.join("\n") + "\n" + source;
 			}
 		} else {
@@ -174,6 +193,17 @@ class KotlinAstPipeline {
 		var lineEnd = source.indexOf("\n", pkgIdx);
 		if (lineEnd < 0) {
 			return source + "\n" + extra.join("\n") + "\n";
+		}
+		if (events != null) {
+			var headerLine = 1;
+			var li = 0;
+			while (li < lineEnd) {
+				if (source.charCodeAt(li) == 10) {
+					headerLine = headerLine + 1;
+				}
+				li = li + 1;
+			}
+			KotlinEmitOrigin.shiftAfterLine(events, headerLine, extra.length + 1);
 		}
 		return source.substr(0, lineEnd + 1) + "\n" + extra.join("\n") + "\n" + source.substr(lineEnd + 1);
 	}

@@ -573,6 +573,30 @@ class SwiftCompiler {
 				var testRtContent = prefix + StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 				sink.write(testRoot + "/Test.swift", testRtContent);
 			}
+			var ti = 0;
+			while (ti < testEntries.length) {
+				var te = testEntries[ti];
+				var ct = collectedTests[ti];
+				if (te.call.indexOf("{ try ") != 0 && te.call.indexOf("{ switch ") != 0) {
+					var targetRel = SwiftAstPipeline.moduleRelPath(ct.moduleName);
+					var needle = "static func " + ct.fieldName + "() throws";
+					var tfi = 0;
+					while (tfi < tastFiles.length) {
+						if (tastFiles[tfi].path == targetRel && tastFiles[tfi].content.indexOf(needle) >= 0) {
+							var receiver = SwiftLowerType.shortNameOf(ct.className);
+							testEntries[ti] = {
+								id: te.id,
+								runnerName: te.runnerName,
+								call: "{ try " + receiver + "." + ct.fieldName + "() }",
+								notApplicable: te.notApplicable
+							};
+							break;
+						}
+						tfi = tfi + 1;
+					}
+				}
+				ti = ti + 1;
+			}
 			sink.write(testRoot + "/TestMain.swift", prefix + SwiftTestHelper.testMainSource(testEntries));
 			if (testTypes.registered.length > 0) {
 				sink.write(

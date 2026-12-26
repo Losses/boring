@@ -33,7 +33,8 @@ typedef KotlinModuleEmitRecord = {
 	content:String,
 	hasContent:Bool,
 	isTest:Bool,
-	isResident:Bool
+	isResident:Bool,
+	coerceEvents:Array<KotlinEmitOrigin.KotlinCoerceEvent>
 }
 
 /**
@@ -271,8 +272,11 @@ class KotlinCompiler {
 			}
 
 			var content = "";
+			var coerceEvents:Array<KotlinEmitOrigin.KotlinCoerceEvent> = [];
 			if (!isShimMod && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
-				content = KotlinAstPipeline.emitModuleToString(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
+				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
+				content = emitted.content;
+				coerceEvents = emitted.coerceEvents;
 			}
 
 			// Demand-driven runtime shim detection from emitted/referenced module symbols.
@@ -287,7 +291,8 @@ class KotlinCompiler {
 				content: content,
 				hasContent: !isShimMod && hasEmittableDecl && content.length > 0,
 				isTest: hasTestsInMod || testModules.indexOf(mod.name) >= 0 || isTestSupportModule(mod.name),
-				isResident: isResident || isTestResident
+				isResident: isResident || isTestResident,
+				coerceEvents: coerceEvents
 			});
 			mi = mi + 1;
 		}
@@ -362,12 +367,19 @@ class KotlinCompiler {
 			}
 
 			var modRelPath = modulePath(rec.moduleName);
+			var emitOrigins = ctx.definedValue("kotlin_emit_origins") != null;
 			if (rec.isTest && testOutput != null && testOutput != "") {
 				var rel = computeRelativePath(mainOutput, testOutput + "/" + modRelPath);
 				sink.write(rel, outContent);
+				if (emitOrigins) {
+					sink.write(rel + ".emit-origin.json", KotlinEmitOrigin.toJson(rec.coerceEvents, modRelPath));
+				}
 				deleteIfExists(mainOutput + "/" + modRelPath);
 			} else {
 				sink.write(modRelPath, outContent);
+				if (emitOrigins) {
+					sink.write(modRelPath + ".emit-origin.json", KotlinEmitOrigin.toJson(rec.coerceEvents, modRelPath));
+				}
 				if (testOutput != null && testOutput != "") {
 					deleteIfExists(testOutput + "/" + modRelPath);
 				}
