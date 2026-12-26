@@ -185,8 +185,22 @@ class SwiftPrinterStmt {
 							case _: false;
 						};
 						var isDiscardableScalar = expr.ty != null && switch (expr.ty) {
-							case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSChar | TSBytes): true;
-							case _: false;
+							case TTyScalar(TSVoid): false;
+							case _:
+								switch (expr.kind) {
+									case ECall(TCTMethod(_, "popLast" | "parse" | "parseArgs" | "writeText"), _): true;
+									case ECall(TCTStaticMethod(_, "writeText"), _): true;
+									case EExt(SETryExpr(_, inner)):
+										switch (inner.kind) {
+											case ECall(_, _): true;
+											case _: false;
+										}
+									case _:
+										switch (expr.ty) {
+											case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSChar | TSBytes): true;
+											case _: false;
+										}
+								}
 						};
 						if (returnTail && !isFatal) {
 							w.write("return ");
@@ -259,8 +273,9 @@ class SwiftPrinterStmt {
 				});
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var bodyUsed = itemName == "_" || body.length == 0 || bodyMentionsIdent(body, itemName);
 				w.write("for ");
-				w.write(itemName);
+				w.write(bodyUsed ? itemName : "_");
 				if (inclusive) {
 					w.write(": Int32 in stride(from: ");
 					w.write(SwiftPrinterExpr.printRootExpr(start));
@@ -569,5 +584,32 @@ class SwiftPrinterStmt {
 			i = i + 1;
 		}
 		return buf.toString();
+	}
+
+	static function bodyMentionsIdent(body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		var tmp = new SourceWriter();
+		printStmts(tmp, body, false);
+		var text = tmp.finish();
+		var idLen = name.length;
+		if (idLen == 0) return false;
+		var pos = 0;
+		while (pos <= text.length - idLen) {
+			var idx = text.indexOf(name, pos);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentChar(text.charCodeAt(idx - 1));
+			var afterIdx = idx + idLen;
+			var afterOk = afterIdx >= text.length || !isIdentChar(text.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) return true;
+			pos = idx + 1;
+		}
+		return false;
+	}
+
+	static function isIdentChar(code:Int):Bool {
+		return (code >= 48 && code <= 57)
+			|| (code >= 65 && code <= 90)
+			|| (code >= 97 && code <= 122)
+			|| code == 95
+			|| code == 36;
 	}
 }

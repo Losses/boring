@@ -230,14 +230,39 @@ class DartCompiler {
 				if (impMod != mod.name && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
 					if (impRoute != null) {
-						var targetPath = impRoute.isTest
-							? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
-							: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
-						var impLine = "import '" + importSpecifier(filePath, targetPath) + "';";
-						if (moduleImportLines.indexOf(impLine) < 0) {
-							moduleImportLines.push(impLine);
+						var impNames:Array<String> = [];
+						collectModuleTopLevelNames(impMod, view, impNames);
+						var impModDecl = impMod == "std.FsError" ? null : view.getModule(impMod);
+						if (impModDecl != null) {
+							for (md in impModDecl.decls) {
+								switch (md) {
+									case IDEnum(en):
+										for (ct in en.ctors) {
+											if (impNames.indexOf(ct.name) < 0) {
+												impNames.push(ct.name);
+											}
+										}
+									case _:
+								}
+							}
 						}
-						collectModuleTopLevelNames(impMod, view, importedDeclNames);
+						var isImpUsed = impNames.length == 0;
+						for (iname in impNames) {
+							if (containsWord(body, iname)) {
+								isImpUsed = true;
+								break;
+							}
+						}
+						if (isImpUsed) {
+							var targetPath = impRoute.isTest
+								? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
+								: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
+							var impLine = "import '" + importSpecifier(filePath, targetPath) + "';";
+							if (moduleImportLines.indexOf(impLine) < 0) {
+								moduleImportLines.push(impLine);
+							}
+							collectModuleTopLevelNames(impMod, view, importedDeclNames);
+						}
 					}
 				}
 				impIdx = impIdx + 1;

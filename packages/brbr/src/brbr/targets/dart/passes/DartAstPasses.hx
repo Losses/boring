@@ -326,15 +326,31 @@ class DartAstPasses {
 		var savedLen = scope.length;
 		var transformed = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
 		var localBindings = new Array<Null<LocalBinding>>();
-		for (stmt in stmts) {
+		var workStmts = stmts.copy();
+		var si = 0;
+		while (si < workStmts.length) {
+			var stmt = workStmts[si];
 			var binding:Null<LocalBinding> = null;
 			var nextStmt = switch (stmt) {
 				case SLocal(name, ty, mutability, init, span):
 					var outInit = init != null ? transformExpr(init, scope, promoted) : null;
-					removeName(promoted, name);
-					binding = {name: name, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
+					var effName = name;
+					if (outInit != null && nameInScope(name, scope) && exprUsesIdent(outInit, name)) {
+						var suffix = 1;
+						while (nameInScope(name + "__" + suffix, scope)) suffix++;
+						effName = name + "__" + suffix;
+						var rj = si + 1;
+						while (rj < workStmts.length) {
+							var rw = renameIdentInStmt(workStmts[rj], name, effName);
+							workStmts[rj] = rw.stmt;
+							if (rw.shadowed) break;
+							rj++;
+						}
+					}
+					removeName(promoted, effName);
+					binding = {name: effName, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
 					scope.push(binding);
-					SLocal(name, ty, mutability, outInit, span);
+					SLocal(effName, ty, mutability, outInit, span);
 				case SAssign(target, op, value, span):
 					var outTarget = transformExpr(target, scope, promoted);
 					var outValue = transformExpr(value, scope, promoted);
@@ -444,6 +460,7 @@ class DartAstPasses {
 			};
 			transformed.push(nextStmt);
 			localBindings.push(binding);
+			si++;
 		}
 		popScopeTo(scope, savedLen);
 		var result = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
@@ -736,6 +753,103 @@ class DartAstPasses {
 		};
 	}
 
+	static function nameInScope(name:String, scope:Array<LocalBinding>):Bool {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			if (scope[i].name == name) return true;
+			i--;
+		}
+		return false;
+	}
+
+	static function exprUsesIdent(expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>, name:String):Bool {
+		return switch (expr.kind) {
+			case EIdent(n): n == name;
+			case EBinary(_, l, r): exprUsesIdent(l, name) || exprUsesIdent(r, name);
+			case EUnary(_, inner): exprUsesIdent(inner, name);
+			case ECast(inner, _, _): exprUsesIdent(inner, name);
+			case EField(recv, _): exprUsesIdent(recv, name);
+			case EIndex(recv, idx): exprUsesIdent(recv, name) || exprUsesIdent(idx, name);
+			case ECond(c, t, e): exprUsesIdent(c, name) || exprUsesIdent(t, name) || exprUsesIdent(e, name);
+			case ECall(target, args):
+				var hit = switch (target) {
+					case TCTMethod(recv, _): exprUsesIdent(recv, name);
+					case TCTClosure(callee): exprUsesIdent(callee, name);
+					case _: false;
+				};
+				if (!hit) { for (a in args) if (exprUsesIdent(a, name)) { hit = true; break; } }
+				hit;
+			case EExt(DENullAssert(inner)): exprUsesIdent(inner, name);
+			case _: false;
+		};
+	}
+
+	static function renameIdentInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		oldName:String,
+		newName:String
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var kind = switch (expr.kind) {
+			case EIdent(n): EIdent(n == oldName ? newName : n);
+			case EBinary(op, l, r): EBinary(op, renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName));
+			case EUnary(op, inner): EUnary(op, renameIdentInExpr(inner, oldName, newName));
+			case ECast(inner, ty, kind): ECast(renameIdentInExpr(inner, oldName, newName), ty, kind);
+			case EField(recv, field): EField(renameIdentInExpr(recv, oldName, newName), field);
+			case EIndex(recv, idx): EIndex(renameIdentInExpr(recv, oldName, newName), renameIdentInExpr(idx, oldName, newName));
+			case ECond(c, t, e): ECond(renameIdentInExpr(c, oldName, newName), renameIdentInExpr(t, oldName, newName), renameIdentInExpr(e, oldName, newName));
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(renameIdentInExpr(recv, oldName, newName), m);
+					case TCTClosure(callee): TCTClosure(renameIdentInExpr(callee, oldName, newName));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) renameIdentInExpr(a, oldName, newName)]);
+			case EExt(DENullAssert(inner)): EExt(DENullAssert(renameIdentInExpr(inner, oldName, newName)));
+			case _: expr.kind;
+		};
+		return {kind: kind, ty: expr.ty, span: expr.span};
+	}
+
+	static function renameIdentInStmt(
+		stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>,
+		oldName:String,
+		newName:String
+	):{stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>, shadowed:Bool} {
+		return switch (stmt) {
+			case SLocal(n, ty, m, init, sp):
+				var ni = init != null ? renameIdentInExpr(init, oldName, newName) : null;
+				{stmt: SLocal(n, ty, m, ni, sp), shadowed: n == oldName};
+			case SReturn(e, sp):
+				{stmt: SReturn(e != null ? renameIdentInExpr(e, oldName, newName) : null, sp), shadowed: false};
+			case SAssign(t, op, v, sp):
+				{stmt: SAssign(renameIdentInExpr(t, oldName, newName), op, renameIdentInExpr(v, oldName, newName), sp), shadowed: false};
+			case SExpr(e, sp):
+				{stmt: SExpr(renameIdentInExpr(e, oldName, newName), sp), shadowed: false};
+			case SIf(c, tb, eb, sp):
+				{stmt: SIf(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(tb, oldName, newName), eb != null ? renameIdentInStmts(eb, oldName, newName) : null, sp), shadowed: false};
+			case SBlock(b, sp):
+				{stmt: SBlock(renameIdentInStmts(b, oldName, newName), sp), shadowed: false};
+			case _:
+				{stmt: stmt, shadowed: false};
+		};
+	}
+
+	static function renameIdentInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		oldName:String,
+		newName:String
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = [];
+		var stopped = false;
+		for (st in stmts) {
+			if (stopped) { out.push(st); continue; }
+			var r = renameIdentInStmt(st, oldName, newName);
+			out.push(r.stmt);
+			if (r.shadowed) stopped = true;
+		}
+		return out;
+	}
+
 	static function isKnownNonNullLocal(name:String, scope:Array<LocalBinding>):Bool {
 		var i = scope.length - 1;
 		while (i >= 0) {
@@ -760,6 +874,7 @@ class DartAstPasses {
 				}
 			case EArrayLit(_) | ERecordLit(_, _): true;
 			case ECall(TCTNew(_, _), _): true;
+			case ECall(_, _) | EIndex(_, _): expr.ty != null && !isNullableDartTy(expr.ty);
 			case EExt(DENullAssert(_)): true;
 			case EIdent(name): promoted.indexOf(name) >= 0 || isKnownNonNullLocal(name, scope);
 			case _: false;

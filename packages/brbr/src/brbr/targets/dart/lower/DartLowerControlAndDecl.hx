@@ -1133,6 +1133,8 @@ class DartLowerControlAndDecl {
 				var enumName = enumFullNameOf(enumExpr.ty);
 				var isResultEnum = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				if (enumName != null && (isResultEnum || (ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)))) {
+					var isStringFsError = enumName == "std.FsError";
+					var coveredCtorIndices = new Array<Int>();
 					var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 					var i = 0;
 					while (i < cases.length) {
@@ -1186,8 +1188,13 @@ class DartLowerControlAndDecl {
 						} else {
 							"_";
 						};
+						if (ctorIdx != null && coveredCtorIndices.indexOf(ctorIdx) < 0) {
+							coveredCtorIndices.push(ctorIdx);
+						}
 						var pattern:TDartPattern = if (ctorName == "_") {
 							DPWildcard;
+						} else if (isStringFsError) {
+							DPLit(TLString(ctorName));
 						} else {
 							DPObject(null, ctorName, fieldBindings);
 						};
@@ -1230,8 +1237,11 @@ class DartLowerControlAndDecl {
 								null;
 							};
 							if (extraName != null) {
+								if (extraIdx != null && coveredCtorIndices.indexOf(extraIdx) < 0) {
+									coveredCtorIndices.push(extraIdx);
+								}
 								dartArms.push({
-									pattern: DPObject(null, extraName, []),
+									pattern: isStringFsError ? DPLit(TLString(extraName)) : DPObject(null, extraName, []),
 									guard: null,
 									body: armBody
 								});
@@ -1240,7 +1250,21 @@ class DartLowerControlAndDecl {
 						}
 						i = i + 1;
 					}
-					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, loweredDefault));
+					var effectiveDefault = loweredDefault;
+					if (!isResultEnum && !isStringFsError && ctx.lookupEnumCtor != null) {
+						var totalCtors = 0;
+						while (ctx.lookupEnumCtor(enumName, totalCtors) != null) {
+							totalCtors = totalCtors + 1;
+						}
+						if (totalCtors > 0 && coveredCtorIndices.length >= totalCtors) {
+							effectiveDefault = null;
+							dartArms = dartArms.filter(function(a) return !a.pattern.match(DPWildcard));
+						}
+					}
+					if (isStringFsError && effectiveDefault == null && returnLast) {
+						effectiveDefault = [SReturn(CoreAst.mkExpr(ELit(TLString("Other")), CoreAst.stringType(), subject.span), subject.span)];
+					}
+					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, effectiveDefault));
 				}
 			case _:
 		}
