@@ -3353,5 +3353,53 @@ class RustBackendTests {
 		var r60OptOut = RustPrinterExpr.printRootExpr(r60OptMatch);
 		RustPrinterExpr.borrowedImmutParams = r60PrevImmut;
 		assert(contains(r60OptOut, "match ch {") && !contains(r60OptOut, "(*ch).clone()"), "R60 borrowed Option<String> match with TCTMethod clone avoids Option clone: " + r60OptOut);
+
+		// Round 61A: borrowed &Option<String> match arm calling static fn with &ch.to_string()
+		var r61PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r61Immut = new Map<String, Bool>();
+		r61Immut.set("ch", true);
+		RustPrinterExpr.borrowedImmutParams = r61Immut;
+		var r61OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
+			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
+			[
+				{
+					pat: PEnum("Option", "Some", [PBind("ch", false)]),
+					guard: null,
+					value: CoreAst.mkExpr(ECall(TCTStaticMethod("Policies", "is_mark"), [
+						CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("ch"), TTyScalar(TSString), null), "to_string"), []), TTyScalar(TSString), null))), r49RefStrTy, null)
+					]), TTyScalar(TSBool), null)
+				},
+				{
+					pat: PWildcard,
+					guard: null,
+					value: CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null)
+				}
+			]
+		)), TTyScalar(TSBool), null);
+		var r61OptOut = RustPrinterExpr.printRootExpr(r61OptMatch);
+		RustPrinterExpr.borrowedImmutParams = r61PrevImmut;
+		assert(contains(r61OptOut, "match ch {") && !contains(r61OptOut, "(*ch).clone()"), "R61A borrowed Option<String> match with TCTMethod to_string avoids Option clone: " + r61OptOut);
+
+		// Round 61B: single-push temporary Vec<i32> lowered to stack array [i32; 1]
+		var r61VecTy = TTyNamed("", "Vec", [TTyScalar(TSInt32)]);
+		var r61SwStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("_sw", r61VecTy, TMVar, null, null),
+			SAssign(CoreAst.mkExpr(EIdent("_sw"), r61VecTy, null), null, CoreAst.mkExpr(EExt(REVecMacro([])), r61VecTy, null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("_sw"), r61VecTy, null), "push"), [CoreAst.mkExpr(ELit(TLInt("42", 32, true)), TTyScalar(TSInt32), null)]), TTyScalar(TSUnit), null), null),
+			SReturn(CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("_sw"), r61VecTy, null), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null)), TTyScalar(TSInt32), null), null)
+		];
+		var r61SwOut = RustPrinterStmt.printBlockToString(r61SwStmts);
+		assert(contains(r61SwOut, "let _sw: [i32; 1] = [42];") && !contains(r61SwOut, "vec![]"), "R61B single-push temp Vec lowers to stack array: " + r61SwOut);
+
+		// Round 61C: local &str field alias is NLL-safe when &mut self happens after last use of alias
+		var r61StrTy = TTyScalar(TSString);
+		var r61AliasStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("text", r61StrTy, TMLet, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("", "Sess", []), null), "text"), r61StrTy, null))), r61StrTy, null), null),
+			SLocal("n", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r61StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EIdent("self"), TTyNamed("", "Sess", []), null), true)), TTyNamed("", "Sess", []), null), "mutate"), []), TTyScalar(TSUnit), null), null),
+			SReturn(CoreAst.mkExpr(EIdent("n"), TTyScalar(TSInt32), null), null)
+		];
+		var r61AliasOut = RustPrinterStmt.printBlockToString(r61AliasStmts);
+		assert(contains(r61AliasOut, "let text: &str = self.text.as_str();") && !contains(r61AliasOut, "self.text.clone()"), "R61C local &str alias succeeds when &mut self is after last use: " + r61AliasOut);
 	}
 }

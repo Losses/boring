@@ -2321,7 +2321,7 @@ class RustPrinterExpr {
 		return switch (expr.kind) {
 			case EIdent(id): id == name;
 			case EExt(REClone(inner)) | EExt(REDeref(inner)): isImmutRefInner(inner, name);
-			case ECall(TCTMethod(recv, "as_str" | "clone"), []): isImmutRefInner(recv, name);
+			case ECall(TCTMethod(recv, "as_str" | "clone" | "to_string"), []): isImmutRefInner(recv, name);
 			case _: exprOnlyUsesIdentByImmutRef(expr, name);
 		};
 	}
