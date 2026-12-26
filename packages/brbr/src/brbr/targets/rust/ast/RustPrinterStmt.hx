@@ -41,6 +41,21 @@ class RustPrinterStmt {
 							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 							return;
 						}
+					} else if (mut == TMVar && !isOwnedStringType(ty)) {
+						var lazySrc = extractFieldCloneSource(init);
+						if (lazySrc != null && isDirectRootField(lazySrc.src) && canLazyInitFieldClone(name, lazySrc.rootBase, stmts, i + 1)) {
+							var lazyName = "__lazy_" + name;
+							var lazyTyStr = RustPrinterType.printType(ty);
+							var srcExprStr = RustPrinterExpr.printRootExpr(lazySrc.src);
+							var cloneExprStr = StringTools.endsWith(srcExprStr, ".clone()") ? srcExprStr : srcExprStr + ".clone()";
+							w.writeln("let mut " + lazyName + ": Option<" + lazyTyStr + "> = None;");
+							var lazyInitLine = "let " + name + ": &mut " + lazyTyStr + " = " + lazyName + ".get_or_insert_with(|| " + cloneExprStr + ");";
+							var restLazy:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+							for (j in (i + 1)...stmts.length) restLazy.push(stmts[j]);
+							printStmtsWithLazyInit(w, restLazy, name, lazyInitLine);
+							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+							return;
+						}
 					}
 					var clonedInit = effInit == init ? cloneReusedStringArgsInInit(effInit, stmts, i + 1) : effInit;
 					printStmt(w, SLocal(name, effTy, mut, clonedInit, span));
@@ -974,7 +989,7 @@ class RustPrinterStmt {
 						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
 					case _: false;
 				};
-				if (fieldChainRootIdent(recv) == rootBase && !safeRO && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return true;
+				if (fieldChainRootIdent(recv) == rootBase && !safeRO && !RustPrinterExpr.borrowedImmutParams.exists(rootBase) && !(rootBase == "self" && RustPrinterExpr.inImmutSelfMethod)) return true;
 				if (exprMutablyBorrowsRoot(recv, rootBase)) return true;
 				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
 				false;
@@ -1146,6 +1161,20 @@ class RustPrinterStmt {
 					if (ar.used) callUsesAlias = true;
 				}
 				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
+			case ECall(TCTClosure(callee), args):
+				var cr = checkExprForInlineFieldClone(callee, name, rootBase, srcFieldName, false);
+				if (!merge(cr)) return {safe: false, used: used};
+				var callUsesAlias = cr.used;
+				var callMutRoot = exprMutablyBorrowsRoot(callee, rootBase);
+				for (a in args) {
+					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (!merge(ar)) return {safe: false, used: used};
+					if (ar.used) callUsesAlias = true;
+				}
+				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
+			case ERecordLit(_, fields):
+				for (f in fields) if (!merge(checkExprForInlineFieldClone(f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EBinary(op, l, r):
 				var isCmp = op == TBEq || op == TBNotEq;
 				if (!merge(checkExprForInlineFieldClone(l, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
@@ -1850,6 +1879,320 @@ class RustPrinterStmt {
 			}
 			pos = idx + 1;
 		}
+		return false;
+	}
+
+	static function isDirectRootField(src:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (src.kind) {
+			case EField({kind: EIdent(_)}, _): true;
+			case _: false;
+		};
+	}
+
+	static function canLazyInitFieldClone(
+		name:String,
+		rootBase:String,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int
+	):Bool {
+		var sawBranchUse = false;
+		for (j in startIdx...stmts.length) {
+			var s = stmts[j];
+			if (stmtMutatesOrRebindsRoot(s, rootBase)) return false;
+			if (!stmtMayMentionIdent(s, name)) continue;
+			switch (s) {
+				case SIf(cond, thenB, elseB, _):
+					if (exprMayMentionIdent(cond, name)) return false;
+					for (ts in thenB) if (!stmtSafeForLazyRef(ts, name)) return false;
+					if (elseB != null) for (es in elseB) if (!stmtSafeForLazyRef(es, name)) return false;
+					sawBranchUse = true;
+				case SSwitch(subj, arms, def, _):
+					if (exprMayMentionIdent(subj, name)) return false;
+					for (a in arms) {
+						if (a.guard != null && exprMayMentionIdent(a.guard, name)) return false;
+						for (bs in a.body) if (!stmtSafeForLazyRef(bs, name)) return false;
+					}
+					if (def != null) for (ds in def) if (!stmtSafeForLazyRef(ds, name)) return false;
+					sawBranchUse = true;
+				case _:
+					return false;
+			}
+		}
+		return sawBranchUse;
+	}
+
+	static function stmtMutatesOrRebindsRoot(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
+		return switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				n == rootBase || (init != null && exprMutablyBorrowsRoot(init, rootBase));
+			case SAssign(lhs, _, rhs, _):
+				fieldChainRootIdent(lhs) == rootBase || exprMutablyBorrowsRoot(lhs, rootBase) || exprMutablyBorrowsRoot(rhs, rootBase);
+			case SExt(RSMutAssign(target, value)):
+				fieldChainRootIdent(target) == rootBase || exprMutablyBorrowsRoot(target, rootBase) || exprMutablyBorrowsRoot(value, rootBase);
+			case SReturn(e, _): e != null && exprMutablyBorrowsRoot(e, rootBase);
+			case SExpr(e, _): exprMutablyBorrowsRoot(e, rootBase);
+			case SIf(c, t, e, _):
+				if (exprMutablyBorrowsRoot(c, rootBase)) return true;
+				for (s in t) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (e != null) for (s in e) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SWhile(c, b, _):
+				if (exprMutablyBorrowsRoot(c, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SForRange(_, st, en, _, b, _):
+				if (exprMutablyBorrowsRoot(st, rootBase) || exprMutablyBorrowsRoot(en, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SForIter(_, it, b, _):
+				if (exprMutablyBorrowsRoot(it, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprMutablyBorrowsRoot(subj, rootBase)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMutablyBorrowsRoot(a.guard, rootBase)) return true;
+					for (s in a.body) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				}
+				if (def != null) for (s in def) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SBlock(b, _):
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SExt(RSLetElse(pat, init, elseB)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				if (binds.indexOf(rootBase) >= 0) return true;
+				if (exprMutablyBorrowsRoot(init, rootBase)) return true;
+				for (s in elseB) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SExt(RSMatchArmBlock(pat, guard, b)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				if (binds.indexOf(rootBase) >= 0) return true;
+				if (guard != null && exprMutablyBorrowsRoot(guard, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SExt(RSLoop(b)):
+				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				false;
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				exprMutablyBorrowsRoot(e, rootBase);
+			case SBreak(_) | SContinue(_): false;
+			case _: true;
+		};
+	}
+
+	static function stmtSafeForLazyRef(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		if (!stmtMayMentionIdent(stmt, name)) return true;
+		return switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				n != name && (init == null || exprSafeForLazyRef(init, name, false));
+			case SAssign(lhs, _, rhs, _):
+				switch (lhs.kind) {
+					case EIdent(id) if (id == name): false;
+					case _: exprSafeForLazyRef(lhs, name, false) && exprSafeForLazyRef(rhs, name, false);
+				}
+			case SExt(RSMutAssign(target, value)):
+				switch (target.kind) {
+					case EIdent(id) if (id == name): false;
+					case _: exprSafeForLazyRef(target, name, false) && exprSafeForLazyRef(value, name, false);
+				}
+			case SReturn(e, _): e == null || exprSafeForLazyRef(e, name, false);
+			case SExpr(e, _): exprSafeForLazyRef(e, name, false);
+			case SIf(c, t, e, _):
+				if (!exprSafeForLazyRef(c, name, false)) return false;
+				for (s in t) if (!stmtSafeForLazyRef(s, name)) return false;
+				if (e != null) for (s in e) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SWhile(c, b, _):
+				if (!exprSafeForLazyRef(c, name, false)) return false;
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SForRange(_, st, en, _, b, _):
+				if (!exprSafeForLazyRef(st, name, false) || !exprSafeForLazyRef(en, name, false)) return false;
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SForIter(_, it, b, _):
+				if (!exprSafeForLazyRef(it, name, false)) return false;
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SSwitch(subj, arms, def, _):
+				if (!exprSafeForLazyRef(subj, name, false)) return false;
+				for (a in arms) {
+					if (a.guard != null && !exprSafeForLazyRef(a.guard, name, false)) return false;
+					for (s in a.body) if (!stmtSafeForLazyRef(s, name)) return false;
+				}
+				if (def != null) for (s in def) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SBlock(b, _):
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SExt(RSLetElse(pat, init, elseB)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				if (binds.indexOf(name) >= 0) return false;
+				if (!exprSafeForLazyRef(init, name, false)) return false;
+				for (s in elseB) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SExt(RSMatchArmBlock(pat, guard, b)):
+				var binds:Array<String> = [];
+				RustPrinterExpr.collectPatternBindings(pat, binds);
+				if (binds.indexOf(name) >= 0) return false;
+				if (guard != null && !exprSafeForLazyRef(guard, name, false)) return false;
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SExt(RSLoop(b)):
+				for (s in b) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				exprSafeForLazyRef(e, name, false);
+			case SBreak(_) | SContinue(_): true;
+			case _: false;
+		};
+	}
+
+	static function exprSafeForLazyRef(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, allowRefPos:Bool):Bool {
+		if (!exprMayMentionIdent(expr, name)) return true;
+		return switch (expr.kind) {
+			case EIdent(id): id != name || allowRefPos;
+			case ELit(_) | EQualifiedIdent(_, _): true;
+			case EField(recv, _): exprSafeForLazyRef(recv, name, true);
+			case EExt(RERef(_, inner) | REBorrowCall(inner, _)): exprSafeForLazyRef(inner, name, true);
+			case ECall(TCTMethod(recv, _), args):
+				if (!exprSafeForLazyRef(recv, name, true)) return false;
+				for (a in args) if (!exprSafeForLazyRef(a, name, false)) return false;
+				true;
+			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				for (a in args) if (!exprSafeForLazyRef(a, name, false)) return false;
+				true;
+			case ECall(TCTClosure(callee), args):
+				if (!exprSafeForLazyRef(callee, name, false)) return false;
+				for (a in args) if (!exprSafeForLazyRef(a, name, false)) return false;
+				true;
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) if (!exprSafeForLazyRef(a, name, false)) return false;
+				true;
+			case EExt(REClone(inner) | REDeref(inner) | RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REVecWithCapacity(inner)):
+				exprSafeForLazyRef(inner, name, false);
+			case EBinary(_, l, r): exprSafeForLazyRef(l, name, false) && exprSafeForLazyRef(r, name, false);
+			case EUnary(_, inner) | ECast(inner, _, _): exprSafeForLazyRef(inner, name, false);
+			case EIndex(a, idx): exprSafeForLazyRef(a, name, false) && exprSafeForLazyRef(idx, name, false);
+			case EArrayLit(es) | ETupleLit(es):
+				for (el in es) if (!exprSafeForLazyRef(el, name, false)) return false;
+				true;
+			case ERecordLit(_, fs):
+				for (f in fs) if (!exprSafeForLazyRef(f.value, name, false)) return false;
+				true;
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) if (!exprSafeForLazyRef(f.value, name, false)) return false;
+				sp == null || exprSafeForLazyRef(sp, name, false);
+			case ECond(c, t, e): exprSafeForLazyRef(c, name, false) && exprSafeForLazyRef(t, name, allowRefPos) && exprSafeForLazyRef(e, name, allowRefPos);
+			case EExt(REIfExpr(c, t, e)): exprSafeForLazyRef(c, name, false) && exprSafeForLazyRef(t, name, allowRefPos) && exprSafeForLazyRef(e, name, allowRefPos);
+			case EExt(REMatchArm(subj, arms)):
+				if (!exprSafeForLazyRef(subj, name, false)) return false;
+				for (a in arms) {
+					if (a.guard != null && !exprSafeForLazyRef(a.guard, name, false)) return false;
+					if (!exprSafeForLazyRef(a.value, name, allowRefPos)) return false;
+				}
+				true;
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (!exprSafeForLazyRef(subj, name, false)) return false;
+				for (a in arms) if (!exprSafeForLazyRef(a.value, name, allowRefPos)) return false;
+				true;
+			case EExt(REBlockUnit(bs)):
+				for (s in bs) if (!stmtSafeForLazyRef(s, name)) return false;
+				true;
+			case EBlockExpr(bs, tail):
+				for (s in bs) if (!stmtSafeForLazyRef(s, name)) return false;
+				tail == null || exprSafeForLazyRef(tail, name, allowRefPos);
+			case _: false;
+		};
+	}
+
+	static function printStmtsWithLazyInit(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String):Void {
+		var savedBorrowed:Array<String> = [];
+		for (s in stmts) {
+			if (!stmtMayMentionIdent(s, name)) {
+				switch (s) {
+					case SLocal(n, _, _, init, _) if (init != null):
+						printStmt(w, s);
+						var sh = RustPrinterExpr.shadowBorrowedParams([n]);
+						for (x in sh) savedBorrowed.push(x);
+					case SExt(RSLetElse(pattern, _, _)):
+						printStmt(w, s);
+						var binds:Array<String> = [];
+						RustPrinterExpr.collectPatternBindings(pattern, binds);
+						var sh = RustPrinterExpr.shadowBorrowedParams(binds);
+						for (x in sh) savedBorrowed.push(x);
+					case _:
+						printStmt(w, s);
+				}
+				continue;
+			}
+			switch (s) {
+				case SIf(cond, thenB, elseB, _):
+					w.writeln("if " + RustPrinterExpr.printCondExpr(cond) + " {");
+					w.indent();
+					if (stmtsListMayMentionIdent(thenB, name)) {
+						w.writeln(lazyInitLine);
+					}
+					printStmts(w, thenB);
+					w.dedent();
+					if (elseB != null) {
+						w.writeln("} else {");
+						w.indent();
+						if (stmtsListMayMentionIdent(elseB, name)) {
+							w.writeln(lazyInitLine);
+						}
+						printStmts(w, elseB);
+						w.dedent();
+					}
+					w.writeln("}");
+				case SSwitch(subj, arms, def, _):
+					w.writeln("match " + RustPrinterExpr.printCondExpr(subj) + " {");
+					w.indent();
+					for (a in arms) {
+						var binds:Array<String> = [];
+						RustPrinterExpr.collectPatternBindings(a.pattern, binds);
+						var optBinds:Array<String> = [];
+						RustPrinterExpr.collectNarrowedOptionBindings(a.pattern, optBinds);
+						var saved = RustPrinterExpr.shadowBorrowedParams(binds);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions(optBinds);
+						var patStr = RustPrinterExpr.printPattern(a.pattern);
+						var guardStr = a.guard != null ? " if " + RustPrinterExpr.printCondExpr(a.guard) : "";
+						w.writeln(patStr + guardStr + " => {");
+						w.indent();
+						if (stmtsListMayMentionIdent(a.body, name)) {
+							w.writeln(lazyInitLine);
+						}
+						printStmts(w, a.body);
+						w.dedent();
+						w.writeln("}");
+						RustPrinterExpr.popNarrowedOptions(addedOpt);
+						RustPrinterExpr.restoreBorrowedParams(saved);
+					}
+					if (def != null) {
+						w.writeln("_ => {");
+						w.indent();
+						if (stmtsListMayMentionIdent(def, name)) {
+							w.writeln(lazyInitLine);
+						}
+						printStmts(w, def);
+						w.dedent();
+						w.writeln("}");
+					}
+					w.dedent();
+					w.writeln("}");
+				case _:
+					printStmt(w, s);
+			}
+		}
+		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+	}
+
+	static function stmtsListMayMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) if (stmtMayMentionIdent(s, name)) return true;
 		return false;
 	}
 

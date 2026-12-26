@@ -10,6 +10,7 @@ class RustPrinterExpr {
 	public static var boxedSelfFields:Array<String> = [];
 	public static var currentStructName:String = "";
 	public static var borrowedImmutParams:Map<String, Bool> = new Map();
+	public static var inImmutSelfMethod:Bool = false;
 	public static var borrowedStrParams:Map<String, Bool> = new Map();
 	public static var borrowedOptStrParams:Map<String, Bool> = new Map();
 	public static var borrowedMutParams:Map<String, Bool> = new Map();

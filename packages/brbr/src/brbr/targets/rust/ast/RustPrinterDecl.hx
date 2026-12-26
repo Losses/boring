@@ -378,6 +378,7 @@ class RustPrinterDecl {
 			w.writeln(sig + ";");
 		} else {
 			var prevBorrowed = RustPrinterExpr.borrowedImmutParams;
+			var prevInImmutSelf = RustPrinterExpr.inImmutSelfMethod;
 			var prevBorrowedStr = RustPrinterExpr.borrowedStrParams;
 			var prevBorrowedOptStr = RustPrinterExpr.borrowedOptStrParams;
 			var prevBorrowedMut = RustPrinterExpr.borrowedMutParams;
@@ -403,6 +404,7 @@ class RustPrinterDecl {
 				}
 			}
 			RustPrinterExpr.borrowedImmutParams = nextBorrowed;
+			RustPrinterExpr.inImmutSelfMethod = sig.indexOf("(&self)") >= 0 || sig.indexOf("(&self,") >= 0;
 			RustPrinterExpr.borrowedStrParams = nextBorrowedStr;
 			RustPrinterExpr.borrowedOptStrParams = nextBorrowedOptStr;
 			RustPrinterExpr.borrowedMutParams = nextBorrowedMut;
@@ -411,6 +413,7 @@ class RustPrinterDecl {
 			w.write(sig + " ");
 			RustPrinterStmt.printBlock(w, body);
 			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
+			RustPrinterExpr.inImmutSelfMethod = prevInImmutSelf;
 			RustPrinterExpr.borrowedStrParams = prevBorrowedStr;
 			RustPrinterExpr.borrowedOptStrParams = prevBorrowedOptStr;
 			RustPrinterExpr.borrowedMutParams = prevBorrowedMut;

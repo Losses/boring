@@ -3414,5 +3414,20 @@ class RustBackendTests {
 		];
 		var r62Out = RustPrinterStmt.printBlockToString(r62Stmts);
 		assert(!contains(r62Out, "let text") && !contains(r62Out, ".clone()") && contains(r62Out, "self.text.len()"), "R62 read-only String field clone inlined across &mut self: " + r62Out);
+
+		// Round 63: branch-only mutable field clone is lazily initialized with Option::get_or_insert_with
+		var r63SessTy = TTyNamed("", "Sess", []);
+		var r63Stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+			SLocal("sess", r63SessTy, TMVar, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r63SessTy, null), "session"), r63SessTy, null))), r63SessTy, null), null),
+			SIf(
+				CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), null),
+				[SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("sess"), r63SessTy, null), "run"), []), TTyScalar(TSUnit), null), null)],
+				null,
+				null
+			),
+			SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null), null)
+		];
+		var r63Out = RustPrinterStmt.printBlockToString(r63Stmts);
+		assert(contains(r63Out, "let mut __lazy_sess: Option<Sess> = None;") && contains(r63Out, "__lazy_sess.get_or_insert_with(|| self.session.clone())"), "R63 branch-only mutable field clone uses lazy Option init: " + r63Out);
 	}
 }
