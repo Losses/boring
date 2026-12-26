@@ -3196,5 +3196,16 @@ class RustBackendTests {
 			[CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("__arg0"), TTyScalar(TSString), null))), TTyScalar(TSString), null)]
 		), r38I32Ty, null));
 		assert(r53ClosureCall == "__fn_guard(__arg0)", "R53 TCTClosure strips .clone() on __arg0: " + r53ClosureCall);
+
+		// Round 54: fold encode_utf16().count() zero checks to O(1) is_empty().
+		var r54Utf16Count = CoreAst.mkExpr(ECast(
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("s"), TTyScalar(TSString), null), "encode_utf16"), []), r38I32Ty, null), "count"), []), r38I32Ty, null),
+			r38I32Ty,
+			null
+		), r38I32Ty, null);
+		var r54GtZero = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBGt, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
+		assert(r54GtZero == "!s.is_empty()", "R54 encode_utf16().count() > 0 folds to !s.is_empty(): " + r54GtZero);
+		var r54EqZero = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBEq, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
+		assert(r54EqZero == "s.is_empty()", "R54 encode_utf16().count() == 0 folds to s.is_empty(): " + r54EqZero);
 	}
 }

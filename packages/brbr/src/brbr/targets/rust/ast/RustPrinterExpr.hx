@@ -978,6 +978,36 @@ class RustPrinterExpr {
 						leftStr = "(" + leftStr + " as f64)";
 					}
 				}
+				if (op == TBEq || op == TBNotEq || op == TBGt || op == TBLt || op == TBGtEq || op == TBLtEq) {
+					var extractUtf16CountRecv = function(s:String):Null<String> {
+						var t = StringTools.trim(s);
+						if (StringTools.startsWith(t, "(") && StringTools.endsWith(t, ")")) {
+							t = StringTools.trim(t.substr(1, t.length - 2));
+						}
+						if (StringTools.endsWith(t, ".encode_utf16().count() as i32")) {
+							return t.substr(0, t.length - ".encode_utf16().count() as i32".length);
+						}
+						if (StringTools.endsWith(t, ".encode_utf16().count()")) {
+							return t.substr(0, t.length - ".encode_utf16().count()".length);
+						}
+						return null;
+					};
+					var rTrim = StringTools.trim(rightStr);
+					var lTrim = StringTools.trim(leftStr);
+					if (rTrim == "0" || rTrim == "0i32" || rTrim == "0usize") {
+						var recv = extractUtf16CountRecv(leftStr);
+						if (recv != null) {
+							if (op == TBEq || op == TBLtEq) return recv + ".is_empty()";
+							if (op == TBNotEq || op == TBGt) return "!" + recv + ".is_empty()";
+						}
+					} else if (lTrim == "0" || lTrim == "0i32" || lTrim == "0usize") {
+						var recv = extractUtf16CountRecv(rightStr);
+						if (recv != null) {
+							if (op == TBEq || op == TBGtEq) return recv + ".is_empty()";
+							if (op == TBNotEq || op == TBLt) return "!" + recv + ".is_empty()";
+						}
+					}
+				}
 				if (op == TBEq || op == TBNotEq) {
 					var leftIsStr = left.ty != null && switch (left.ty) {
 						case TTyScalar(TSString): true;
