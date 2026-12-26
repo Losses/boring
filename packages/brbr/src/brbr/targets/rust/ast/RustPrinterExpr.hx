@@ -723,6 +723,15 @@ class RustPrinterExpr {
 							"crate::runtime::fp_helper::FPHelper::" + name + "((" + argStrs[0] + ") as u32, (" + argStrs[1] + ") as u32)";
 						} else if (typeName == "Test" && name == "ok" && args.length == 1) {
 							"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
+						} else if (typeName == "Test" && name == "ok" && args.length == 2) {
+							var msgStr = argStrs[1];
+							if (msgStr == "None") {
+								"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
+							} else if (StringTools.startsWith(msgStr, "Some(") && StringTools.endsWith(msgStr, ")")) {
+								"crate::boring_rt::Test::ok(" + argStrs[0] + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
+							} else {
+								"crate::boring_rt::Test::ok(" + argStrs[0] + ", " + msgStr + ")";
+							}
 						} else if (typeName == "Test" && name == "equals" && (args.length == 2 || args.length == 3)) {
 							var a0 = args[0];
 							var a1 = args[1];
@@ -737,9 +746,11 @@ class RustPrinterExpr {
 							}
 							var isArc0 = a0.ty != null && switch (a0.ty) { case TTyArray(_, true): true; case _: false; };
 							var isArc1 = a1.ty != null && switch (a1.ty) { case TTyArray(_, true): true; case _: false; };
-							if (isArc1 && !isArc0 && StringTools.startsWith(s0, "vec![") && StringTools.endsWith(s0, "]")) {
+							var isVecLit0 = StringTools.startsWith(s0, "vec![") && StringTools.endsWith(s0, "]");
+							var isVecLit1 = StringTools.startsWith(s1, "vec![") && StringTools.endsWith(s1, "]");
+							if (isArc1 && isVecLit0 && !isVecLit1) {
 								s0 = "std::sync::Arc::from([" + s0.substr(5, s0.length - 6) + "])";
-							} else if (isArc0 && !isArc1 && StringTools.startsWith(s1, "vec![") && StringTools.endsWith(s1, "]")) {
+							} else if (isArc0 && isVecLit1 && !isVecLit0) {
 								s1 = "std::sync::Arc::from([" + s1.substr(5, s1.length - 6) + "])";
 							}
 							var isFloat0 = (a0.ty != null && switch (a0.ty) { case TTyFloat(_, _): true; case _: false; }) || StringTools.endsWith(s0, "f64");
@@ -763,6 +774,15 @@ class RustPrinterExpr {
 							} else {
 								"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
 							}
+						} else if (typeName == "Test" && name == "equals_float_msg" && args.length == 4) {
+							var msgStr = argStrs[3];
+							if (msgStr == "None") {
+								"crate::boring_rt::Test::equals_float(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ")";
+							} else if (StringTools.startsWith(msgStr, "Some(") && StringTools.endsWith(msgStr, ")")) {
+								"crate::boring_rt::Test::equals_float_msg(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
+							} else {
+								"crate::boring_rt::Test::equals_float_msg(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ", " + msgStr + ")";
+							}
 						} else if (name == "expect_err" && (args.length == 1 || args.length == 2)) {
 							var a0Expr = switch (args[0].kind) {
 								case EBlockExpr([SExpr(inner, _)], null): inner;
@@ -770,7 +790,14 @@ class RustPrinterExpr {
 							};
 							var a0Str = printRootExpr(a0Expr);
 							if (args.length == 2) {
-								"crate::boring_rt::Test::expect_err_msg(" + a0Str + ", " + argStrs[1] + ")";
+								var msgStr = argStrs[1];
+								if (msgStr == "None") {
+									"crate::boring_rt::Test::expect_err(" + a0Str + ")";
+								} else if (StringTools.startsWith(msgStr, "Some(") && StringTools.endsWith(msgStr, ")")) {
+									"crate::boring_rt::Test::expect_err_msg(" + a0Str + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
+								} else {
+									"crate::boring_rt::Test::expect_err_msg(" + a0Str + ", " + msgStr + ")";
+								}
 							} else {
 								"crate::boring_rt::Test::expect_err(" + a0Str + ")";
 							}
