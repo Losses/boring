@@ -3647,6 +3647,13 @@ class SwiftAstPasses {
 					case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBLt | TBLtEq | TBGt | TBGtEq:
 						if (isSwiftOptionalExpr(outLeft)) outLeft = ensureUnwrapped(outLeft);
 						if (isSwiftOptionalExpr(outRight)) outRight = ensureUnwrapped(outRight);
+						if (op == TBDiv) {
+							var divFloat = extractFloatTy(expr.ty);
+							if (divFloat != null) {
+								outLeft = widenIntExprToFloat(outLeft, divFloat);
+								outRight = widenIntExprToFloat(outRight, divFloat);
+							}
+						}
 					case TBEq | TBNotEq:
 						switch (outLeft.kind) {
 							case EIdent(nm) | EQualifiedIdent("", nm) if (lookupBinding(scope, nm) == null):
@@ -3680,11 +3687,18 @@ class SwiftAstPasses {
 					case TTyArray(et, _): !isNullableTy(et);
 					case _: false;
 				};
+				var arrElemFloat = switch (expr.ty) {
+					case TTyArray(et, _): extractFloatTy(et);
+					case _: null;
+				};
 				var outElems = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 				for (elem in elems) {
 					var oe = transformExpr(elem, scope);
 					if (arrElemNonNull && isSwiftOptionalExpr(oe)) {
 						oe = ensureUnwrapped(oe);
+					}
+					if (arrElemFloat != null) {
+						oe = widenIntExprToFloat(oe, arrElemFloat);
 					}
 					outElems.push(oe);
 				}
@@ -3787,6 +3801,10 @@ class SwiftAstPasses {
 					outElse = widenIntExprToFloat(outElse, thenFloat);
 				} else if (elseFloat != null && isIntScalarTy(outThen.ty)) {
 					outThen = widenIntExprToFloat(outThen, elseFloat);
+				}
+				if (!isNullableTy(expr.ty)) {
+					if (isSwiftOptionalExpr(outThen)) outThen = ensureUnwrapped(outThen);
+					if (isSwiftOptionalExpr(outElse)) outElse = ensureUnwrapped(outElse);
 				}
 				ECond(outCond, outThen, outElse);
 			case ECast(inner, targetType, castKind):

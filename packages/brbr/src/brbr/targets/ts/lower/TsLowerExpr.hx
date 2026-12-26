@@ -163,7 +163,7 @@ class TsLowerExpr {
 						label: null,
 						ty: lowerType(a.ty),
 						isMutable: a.isMutable,
-						isOptional: false,
+						isOptional: a.isOptional == true,
 						isInout: a.isInout,
 						span: a.span
 					});
