@@ -3545,5 +3545,63 @@ class RustBackendTests {
 		var r68bOut = RustPrinterExpr.printRootExpr(r68EcDirect);
 		assert(r68bOut == "(d.role).__enum_constructor()", "R68B Type.enum_constructor strips .clone() on direct EField: " + r68bOut);
 
+		// R71: RustImmutableRcPass wraps immutable struct when REBorrowCall(..., true) targets an Rc<RefCell<...>> field
+		var r71CellTy = TTyExt(RTRcRefCell(TTyScalar(TSInt32)));
+		var r71StructTy = TTyNamed("", "AnnBox", []);
+		var r71Sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "AnnBox",
+			fullName: "AnnBox",
+			visibility: TVPublic,
+			typeParams: [],
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			superType: null,
+			interfaces: [],
+			fields: [
+				{name: "text", ty: TTyScalar(TSString), visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null},
+				{name: "cb", ty: r71CellTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null}
+			],
+			ctor: {name: "new", visibility: TVPublic, typeParams: [], params: [], retType: r71StructTy, body: [], isStatic: true, isAsync: false, isOverride: false, span: null},
+			methods: [],
+			staticMethods: [],
+			statics: [],
+			span: null
+		};
+		var r71UseFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "use_ann",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "ann", label: null, ty: r71StructTy, isMutable: false, isOptional: false, isInout: false, span: null}],
+			retType: TTyScalar(TSUnit),
+			body: [SExpr(CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("ann"), r71StructTy, null), "cb"), r71CellTy, null), true)), r71CellTy, null), null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var r71Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "ann_mod",
+				outputPath: "ann_mod.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DExt(RDAttr(RADerive(["Clone"]), DClass(r71Sdecl))),
+					DFunc(r71UseFn)
+				]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		brbr.targets.rust.passes.RustImmutableRcPass.run(r71Prog);
+		assert(brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.indexOf("AnnBox") >= 0, "R71 RustImmutableRcPass wraps AnnBox despite Rc<RefCell> borrow_mut: " + brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.join(","));
+
 	}
 }

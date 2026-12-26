@@ -684,6 +684,39 @@ class RustImmutableRcPass {
 		}
 	}
 
+	static function disqualifyFieldChain(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		disqualified:Map<String, Bool>
+	):Void {
+		var cur = expr;
+		while (cur != null) {
+			switch (cur.kind) {
+				case EField(obj, _):
+					var tn = unwrapStructName(obj.ty);
+					if (tn != null) disqualified.set(tn, true);
+					cur = obj;
+				case EExt(REDeref(inner) | REClone(inner)):
+					cur = inner;
+				case _:
+					cur = null;
+			}
+		}
+	}
+
+	static function isInteriorMutableBorrowRecv(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRcRefCell(_)): true;
+			case TTyFn(_, _): true;
+			case TTyNamed(_, name, _):
+				name == "RefCell"
+				|| name == "std::cell::RefCell"
+				|| name == "Rc"
+				|| name == "std::rc::Rc";
+			case _: false;
+		};
+	}
+
 	static function scanExprDisq(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>,
@@ -738,18 +771,13 @@ class RustImmutableRcPass {
 				if (tail != null) scanExprDisq(tail, disqualified, currentStruct);
 			case EExt(RERef(isMut, inner)):
 				if (isMut) {
-					switch (inner.kind) {
-						case EField(obj, _):
-							var tn = unwrapStructName(obj.ty);
-							if (tn != null) disqualified.set(tn, true);
-						case _:
-					}
+					disqualifyFieldChain(inner, disqualified);
 				}
 				scanExprDisq(inner, disqualified, currentStruct);
 			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REVecWithCapacity(inner)):
 				scanExprDisq(inner, disqualified, currentStruct);
 			case EExt(REBorrowCall(recv, isMut)):
-				if (isMut) {
+				if (isMut && !isInteriorMutableBorrowRecv(recv.ty)) {
 					switch (recv.kind) {
 						case EField(obj, _):
 							var tn = unwrapStructName(obj.ty);
