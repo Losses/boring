@@ -21,6 +21,26 @@ class RustPrinterStmt {
 						i = i + 3;
 						continue;
 					}
+				case SLocal(name, ty, TMVar, init, _span) if (init != null && vecElementType(ty) != null):
+					switch (init.kind) {
+						case EArrayLit([elem]) if (stmtsMayPushVec(stmts, i + 1, name)):
+							var tyStr = RustPrinterType.printType(ty);
+							w.writeln("let mut " + name + ": " + tyStr + " = Vec::with_capacity(4);");
+							w.writeln(name + ".push(" + RustPrinterExpr.printRootExpr(elem) + ");");
+							var s = RustPrinterExpr.shadowBorrowedParams([name]);
+							for (n in s) savedBorrowed.push(n);
+							i = i + 1;
+							continue;
+						case _:
+					}
+				case SForRange(_, start, end, false, body, _span) if (isZeroIntLit(start)):
+					var builders = collectMutableSortedBuildersUsedInBody(stmts, i, end, body);
+					if (builders.length > 0) {
+						var endStr = RustPrinterExpr.printRootExpr(end);
+						for (b in builders) {
+							w.writeln(b + ".reserve((" + endStr + ") as usize);");
+						}
+					}
 				case SLocal(optName, optTy, TMLet, optInit, _span) if (optInit != null && i + 1 < stmts.length):
 					var mapGet = extractSortedMapVecGet(optName, optTy, optInit, stmts[i + 1]);
 					if (mapGet != null
@@ -2457,6 +2477,118 @@ class RustPrinterStmt {
 			}
 		}
 		return false;
+	}
+
+	static function isZeroIntLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLInt("0", _, _)): true;
+			case ECast(inner, _, _): isZeroIntLit(inner);
+			case _: false;
+		};
+	}
+
+	static function isSortedBuilderTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, inner)): isSortedBuilderTy(inner);
+			case TTyNamed(mod, name, _):
+				name == "SortedMapTableBuilder"
+					|| name == "SortedSetTableBuilder"
+					|| name == "SortedMapBuilder"
+					|| name == "SortedSetBuilder"
+					|| mod == "runtime.SortedMapTableBuilder"
+					|| mod == "runtime.SortedSetTableBuilder"
+					|| mod == "std.SortedMapBuilder"
+					|| mod == "std.SortedSetBuilder";
+			case _: false;
+		};
+	}
+
+	static function collectMutableSortedBuildersUsedInBody(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		endIdx:Int,
+		endExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<String> {
+		var result:Array<String> = [];
+		for (j in 0...endIdx) {
+			switch (stmts[j]) {
+				case SLocal(name, ty, TMVar, _, _) if (isSortedBuilderTy(ty)):
+					if (!exprMayMentionIdent(endExpr, name)
+						&& result.indexOf(name) < 0
+						&& stmtsAlwaysCallPutOnIdent(body, name)) {
+						result.push(name);
+					}
+				case _:
+			}
+		}
+		return result;
+	}
+
+	static function stmtsAlwaysCallPutOnIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SExpr(e, _):
+					if (exprDirectlyCallsPutOnIdent(e, name)) return true;
+				case SBlock(inner, _):
+					if (stmtsAlwaysCallPutOnIdent(inner, name)) return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function exprDirectlyCallsPutOnIdent(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod({kind: EIdent(id)}, "put"), _): id == name;
+			case _: false;
+		};
+	}
+
+	static function stmtsMayPushVec(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int,
+		name:String
+	):Bool {
+		for (j in startIdx...stmts.length) {
+			if (stmtMayPushVec(stmts[j], name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtMayPushVec(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (stmt) {
+			case SExpr(e, _): exprMayPushVec(e, name);
+			case SLocal(_, _, _, init, _): init != null && exprMayPushVec(init, name);
+			case SIf(_, thenB, elseB, _):
+				stmtsMayPushVec(thenB, 0, name) || (elseB != null && stmtsMayPushVec(elseB, 0, name));
+			case SWhile(_, body, _) | SDoWhile(body, _, _) | SForIter(_, _, body, _) | SForRange(_, _, _, _, body, _) | SBlock(body, _):
+				stmtsMayPushVec(body, 0, name);
+			case _: false;
+		};
+	}
+
+	static function exprMayPushVec(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod({kind: EIdent(id)}, "push"), _): id == name;
+			case EBlockExpr(stmts, tail):
+				stmtsMayPushVec(stmts, 0, name) || (tail != null && exprMayPushVec(tail, name));
+			case EExt(REBlockUnit(stmts)):
+				stmtsMayPushVec(stmts, 0, name);
+			case _: false;
+		};
 	}
 
 	static function isDeclaredLocalBefore(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, endIdx:Int, id:String):Bool {

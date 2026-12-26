@@ -3669,5 +3669,24 @@ class RustBackendTests {
 		]);
 		assert(contains(r73bOut, ".get_ref(&k)") && contains(r73bOut, "let __brbr_empty_glyphs: Vec<Glyph> = Vec::new();"), "R73B SortedMapTable get_ref + zero-alloc empty Vec fallback: " + r73bOut);
 
+		// R74A: SortedMapTableBuilder::reserve emitted before unconditional 0..len put loop
+		var r74BuilderTy = TTyNamed("runtime.SortedMapTableBuilder", "SortedMapTableBuilder", [CoreAst.int32Type(), CoreAst.int32Type()]);
+		var r74KeysTy = TTyArray(CoreAst.int32Type(), false);
+		var r74Zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), null);
+		var r74Len = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("keys"), r74KeysTy, null), "len"), []), CoreAst.int32Type(), null);
+		var r74Put = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("b"), r74BuilderTy, null), "put"), [r74Zero, r74Zero]), TTyScalar(TSUnit), null), null);
+		var r74aOut = RustPrinterStmt.printBlockToString([
+			SLocal("b", r74BuilderTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("SortedMapTable", "builder"), []), r74BuilderTy, null), null),
+			SForRange("i", r74Zero, r74Len, false, [r74Put], null)
+		]);
+		assert(contains(r74aOut, "b.reserve((") && contains(r74aOut, ") as usize);"), "R74A SortedMapTableBuilder reserve before 0..len put loop: " + r74aOut);
+
+		// R74B: single-element mutable Vec seed followed by push uses Vec::with_capacity(4)
+		var r74bOut = RustPrinterStmt.printBlockToString([
+			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([r74Zero]), r74KeysTy, null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), r74KeysTy, null), "push"), [r74Zero]), TTyScalar(TSUnit), null), null)
+		]);
+		assert(contains(r74bOut, "Vec::with_capacity(4);") && contains(r74bOut, "out.push(0);"), "R74B seed Vec preallocates capacity 4: " + r74bOut);
+
 	}
 }

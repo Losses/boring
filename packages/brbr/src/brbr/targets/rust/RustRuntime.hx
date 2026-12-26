@@ -2710,6 +2710,12 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
         self.values.borrow_mut().push((*value).clone());
     }
 
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        self.keys.borrow_mut().reserve(additional);
+        self.values.borrow_mut().reserve(additional);
+    }
+
     pub fn get(&self, key: &K) -> Option<V> {
         let keys = self.keys.borrow();
         let values = self.values.borrow();
@@ -3034,6 +3040,11 @@ impl<K: Clone> SortedSetTableBuilder<K> {
 
     pub fn put(&mut self, key: &K) {
         self.keys.borrow_mut().push((*key).clone());
+    }
+
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        self.keys.borrow_mut().reserve(additional);
     }
 
     pub fn build(&self) -> SortedSetTable<K> {
