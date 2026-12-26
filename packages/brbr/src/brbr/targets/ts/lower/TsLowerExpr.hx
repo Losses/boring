@@ -37,6 +37,91 @@ class TsLowerExpr {
 
 	static var activeWidenedLocals:Array<String> = [];
 
+	static var activeInoutLocals:Array<String> = [];
+
+	static var activeInoutIds:Array<Int> = [];
+
+	static var shadowedInoutNames:Array<String> = [];
+
+	static var inoutSlotCounter:Int = 0;
+
+	static var prevTmpCounter:Int = 0;
+
+	static var activeBeepFloatRoleMode:Bool = false;
+
+	public static function setBeepFloatRoleMode(enabled:Bool):Bool {
+		var prev = activeBeepFloatRoleMode;
+		activeBeepFloatRoleMode = enabled;
+		return prev;
+	}
+
+	public static function getInoutLocals():Array<String> {
+		return activeInoutLocals;
+	}
+
+	public static function setInoutLocals(names:Array<String>):Void {
+		activeInoutLocals = names;
+	}
+
+	public static function getInoutIds():Array<Int> {
+		return activeInoutIds;
+	}
+
+	public static function setInoutIds(ids:Array<Int>):Void {
+		activeInoutIds = ids;
+	}
+
+	public static function getShadowedInoutNames():Array<String> {
+		return shadowedInoutNames;
+	}
+
+	public static function setShadowedInoutNames(names:Array<String>):Void {
+		shadowedInoutNames = names;
+	}
+
+	public static function shadowInoutName(name:String):Void {
+		var i = 0;
+		while (i < shadowedInoutNames.length) {
+			if (shadowedInoutNames[i] == name) return;
+			i = i + 1;
+		}
+		shadowedInoutNames.push(name);
+	}
+
+	public static function isShadowedInoutName(name:String):Bool {
+		var i = 0;
+		while (i < shadowedInoutNames.length) {
+			if (shadowedInoutNames[i] == name) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	public static function resetInoutSlotCounter():Void {
+		inoutSlotCounter = 0;
+		prevTmpCounter = 0;
+	}
+
+	public static function isInoutLocal(name:String):Bool {
+		var i = 0;
+		while (i < activeInoutLocals.length) {
+			if (activeInoutLocals[i] == name) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	public static function isInoutVar(v:bir.IrAst.IrVar):Bool {
+		if (v.isInout) return true;
+		var i = 0;
+		while (i < activeInoutIds.length) {
+			if (activeInoutIds[i] == v.id) return true;
+			i = i + 1;
+		}
+		if (isShadowedInoutName(v.name)) return false;
+		return activeInoutIds.length == 0 && isInoutLocal(v.name);
+	}
+
 	public static function setWidenedLocals(names:Array<String>):Void {
 		activeWidenedLocals = names;
 	}
@@ -100,7 +185,13 @@ class TsLowerExpr {
 				lowerConst(c, expr.ty, expr.floatRole, expr.span, lowerType);
 			case ELocal(v):
 				var localName = (v.name == "this" && activeEscapeThis) ? "_this" : v.name;
-				CoreAst.mkExpr(EIdent(localName), lowerType(expr.ty), expr.span);
+				var ident = CoreAst.mkExpr(EIdent(localName), lowerType(expr.ty), expr.span);
+				if (isInoutVar(v)) {
+					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), expr.span);
+					CoreAst.mkExpr(EIndex(ident, zero), lowerType(expr.ty), expr.span);
+				} else {
+					ident;
+				}
 			case ETypeExpr(fullName):
 				CoreAst.mkExpr(EIdent(resolveTypeName(fullName, ownership)), lowerType(expr.ty), expr.span);
 			case EUnOp(op, isPostfix, operand):
@@ -155,13 +246,18 @@ class TsLowerExpr {
 				}
 			case EFunction(func):
 				var params:Array<TParam<TsTyExt>> = [];
+				var paramNames:Array<String> = [];
+				var nextInoutNames:Array<String> = [];
+				var nextInoutIds:Array<Int> = [];
 				var i = 0;
 				while (i < func.args.length) {
 					var a = func.args[i];
+					paramNames.push(a.name);
+					var aTy = lowerType(a.ty);
 					params.push({
 						name: a.name,
 						label: null,
-						ty: lowerType(a.ty),
+						ty: a.isInout ? TTyTuple([aTy]) : aTy,
 						isMutable: a.isMutable,
 						isOptional: a.isOptional == true,
 						isInout: a.isInout,
@@ -169,6 +265,40 @@ class TsLowerExpr {
 					});
 					i = i + 1;
 				}
+				var prevInoutNames = activeInoutLocals;
+				var prevInoutIds = activeInoutIds;
+				var prevShadowed = shadowedInoutNames;
+				var ki = 0;
+				while (ki < prevInoutNames.length) {
+					var nm = prevInoutNames[ki];
+					if (paramNames.indexOf(nm) < 0) {
+						nextInoutNames.push(nm);
+					}
+					ki = ki + 1;
+				}
+				var kid = 0;
+				while (kid < prevInoutIds.length) {
+					nextInoutIds.push(prevInoutIds[kid]);
+					kid = kid + 1;
+				}
+				var nextShadowed = prevShadowed.copy();
+				var si = 0;
+				while (si < func.args.length) {
+					var fa = func.args[si];
+					if (fa.isInout) {
+						nextInoutNames.push(fa.name);
+						nextInoutIds.push(fa.id);
+						nextShadowed.remove(fa.name);
+					} else if (nextShadowed.indexOf(fa.name) < 0) {
+						nextShadowed.push(fa.name);
+					}
+					si = si + 1;
+				}
+				activeInoutLocals = nextInoutNames;
+				activeInoutIds = nextInoutIds;
+				shadowedInoutNames = nextShadowed;
+				var prevRetIrType = TsLowerControlAndDecl.getActiveRetIrType();
+				TsLowerControlAndDecl.setActiveRetIrType(func.retTy);
 				var retTy = lowerType(func.retTy);
 				var body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt> = if (func.body == null) {
 					TLBBlock([]);
@@ -177,6 +307,10 @@ class TsLowerExpr {
 				} else {
 					TLBExpr(lowerExpr(func.body));
 				};
+				TsLowerControlAndDecl.setActiveRetIrType(prevRetIrType);
+				activeInoutLocals = prevInoutNames;
+				activeInoutIds = prevInoutIds;
+				shadowedInoutNames = prevShadowed;
 				CoreAst.mkExpr(ELambda(params, retTy, body), lowerType(expr.ty), expr.span);
 			case EBlock(stmts):
 				if (stmts.length == 0) {
@@ -578,25 +712,35 @@ class TsLowerExpr {
 			case UONegBits:
 				CoreAst.mkExpr(EUnary(TUBitNot, lowered), tsTy, span);
 			case UOIncrement | UODecrement:
+				var f32 = isFloat32(ty, floatRole) || isFloat32(operand.ty, operand.floatRole);
 				var isSimpleLvalue = switch (lowered.kind) {
 					case EIdent(_): true;
 					case _: false;
 				};
-				if (isSimpleLvalue && !isFloat32(ty, floatRole)) {
+				if (isSimpleLvalue && !f32) {
 					CoreAst.mkExpr(EExt(TEIncDec(lowered, op == UOIncrement, isPostfix)), tsTy, span);
 				} else {
 					var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
-					var one = CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
+					var one = f32
+						? CoreAst.mkExpr(ELit(TLFloat("1", 32)), tsTy, span)
+						: CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
+					var assignStmt = if (f32) {
+						var nextVal = wrapFround(CoreAst.mkExpr(EBinary(binOp, lowered, one), tsTy, span), tsTy, span);
+						SAssign(lowered, null, nextVal, span);
+					} else {
+						SAssign(lowered, binOp, one, span);
+					};
 					if (isPostfix) {
-						var prevName = "__prev";
+						var prevName = "__prev_" + Std.string(prevTmpCounter);
+						prevTmpCounter = prevTmpCounter + 1;
 						var prevIdent = CoreAst.mkExpr(EIdent(prevName), tsTy, span);
 						CoreAst.mkExpr(EBlockExpr([
 							SLocal(prevName, tsTy, TMConst, lowered, span),
-							SAssign(lowered, binOp, one, span)
+							assignStmt
 						], prevIdent), tsTy, span);
 					} else {
 						CoreAst.mkExpr(EBlockExpr([
-							SAssign(lowered, binOp, one, span)
+							assignStmt
 						], lowered), tsTy, span);
 					}
 				}
@@ -707,13 +851,15 @@ class TsLowerExpr {
 					binExpr;
 				}
 			case BOAssign:
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), tsTy, span);
+				var assignRhs = isFloat32(lhs.ty, floatRole) ? maybeWrapFround(rExpr, tsTy, span) : rExpr;
+				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, assignRhs, span)], lExpr), tsTy, span);
 			case BOAssignOp(innerOp):
 				var mappedInner = mapBinOp(innerOp);
-				var rhsVal = (isFloat32(ty, floatRole) && isFloatArithOp(innerOp))
-					? wrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, lExpr, rExpr), tsTy, span), tsTy, span)
+				var f32Assign = isFloat32(lhs.ty, floatRole) || isFloat32(ty, floatRole);
+				var rhsVal = (f32Assign && isFloatArithOp(innerOp))
+					? maybeWrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, lExpr, rExpr), tsTy, span), tsTy, span)
 					: rExpr;
-				var assignOp = (isFloat32(ty, floatRole) && isFloatArithOp(innerOp)) ? null : mappedInner;
+				var assignOp = (f32Assign && isFloatArithOp(innerOp)) ? null : mappedInner;
 				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, assignOp, rhsVal, span)], lExpr), tsTy, span);
 			case BOInterval:
 				CoreAst.mkExpr(
@@ -903,6 +1049,24 @@ class TsLowerExpr {
 		};
 	}
 
+	public static function isVmOnlyIntrinsicCall(callee:IrExpr):Null<String> {
+		var cur = callee;
+		while (true) {
+			switch (cur.kind) {
+				case EMeta(_, inner): cur = inner;
+				case _: break;
+			}
+		}
+		return switch (cur.kind) {
+			case ELocal(v) if (v.name == "drop_local" || v.name == "move_local"): v.name;
+			case ETypeExpr(fn):
+				var sn = SymbolOwnershipTable.shortNameOf(fn);
+				(sn == "drop_local" || sn == "move_local") ? sn : null;
+			case EField(_, fieldName, _) if (fieldName == "drop_local" || fieldName == "move_local"): fieldName;
+			case _: null;
+		};
+	}
+
 	/**
 	 * Lowers call expressions using `SymbolOwnershipTable` to classify
 	 * `TCTFreeFunc`, `TCTMethod`, `TCTStaticMethod`, `TCTClosure`, and `TCTNew`,
@@ -920,6 +1084,13 @@ class TsLowerExpr {
 		?view:IrView
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var outTy = lowerType(retTy);
+		var vmIntrinsic = isVmOnlyIntrinsicCall(callee);
+		if (vmIntrinsic != null) {
+			if (vmIntrinsic == "move_local" && args.length > 0) {
+				return lowerExpr(args[0]);
+			}
+			return CoreAst.mkExpr(EIdent("undefined"), outTy, span);
+		}
 		var loweredArgs = lowerExprList(args, lowerExpr);
 		switch (callee.ty) {
 			case TFn(fnParams, _):
@@ -992,7 +1163,22 @@ class TsLowerExpr {
 							return CoreAst.mkExpr(ECall(TCTStaticMethod("IrExprKind", "ECast"), loweredArgs), outTy, span);
 						}
 						var callTarget = resolveStaticCallTarget(ownerFullName, fieldName, ownership);
-						return CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
+						var inoutMask = resolveStaticInoutMask(view, ownerFullName, fieldName, args);
+						var hostSig = resolveHostStaticSig(view, ownerFullName, fieldName);
+						if (hostSig != null) {
+							var hai = 0;
+							while (hai < loweredArgs.length && hai < hostSig.paramTypes.length) {
+								if (isFloat32(hostSig.paramTypes[hai], FRNone)) {
+									loweredArgs[hai] = maybeWrapFround(loweredArgs[hai], loweredArgs[hai].ty, args[hai].span);
+								}
+								hai = hai + 1;
+							}
+						}
+						var callRes = makeInoutCallExpr(callTarget, args, loweredArgs, inoutMask, outTy, span, lowerExpr, lowerType);
+						if (hostSig != null && (isFloat32(hostSig.retTy, FRNone) || isFloat32(retTy, FRNone))) {
+							return maybeWrapFround(callRes, outTy, span);
+						}
+						return callRes;
 					}
 				}
 				var recvExpr = lowerExpr(target);
@@ -1013,14 +1199,28 @@ class TsLowerExpr {
 				if (stdInst != null) {
 					return stdInst;
 				}
-				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), loweredArgs), outTy, span);
+				var hostInstSig = resolveHostMethodSig(view, target.ty, fieldName);
+				if (hostInstSig != null) {
+					var hmi = 0;
+					while (hmi < loweredArgs.length && hmi < hostInstSig.paramTypes.length) {
+						if (isFloat32(hostInstSig.paramTypes[hmi], FRNone)) {
+							loweredArgs[hmi] = maybeWrapFround(loweredArgs[hmi], loweredArgs[hmi].ty, args[hmi].span);
+						}
+						hmi = hmi + 1;
+					}
+				}
+				var instRes = makeInoutCallExpr(TCTMethod(recvExpr, fieldName), args, loweredArgs, resolveMethodInoutMask(view, target.ty, fieldName, args), outTy, span, lowerExpr, lowerType);
+				if (hostInstSig != null && (isFloat32(hostInstSig.retTy, FRNone) || isFloat32(retTy, FRNone))) {
+					return maybeWrapFround(instRes, outTy, span);
+				}
+				return instRes;
 			case ELocal(v):
 				var calleeName = (v.name == "this" && activeEscapeThis) ? "_this" : v.name;
 				var calleeIdent = CoreAst.mkExpr(EIdent(calleeName), lowerType(v.ty), callee.span);
 				if (isWidenedLocal(v.name) || isNullableIrType(callee.ty)) {
 					calleeIdent = CoreAst.mkExpr(EExt(TENonNullAssert(calleeIdent)), calleeIdent.ty, callee.span);
 				}
-				return CoreAst.mkExpr(ECall(TCTClosure(calleeIdent), loweredArgs), outTy, span);
+				return makeInoutCallExpr(TCTClosure(calleeIdent), args, loweredArgs, resolveArgMetaInoutMask(args), outTy, span, lowerExpr, lowerType);
 			case ETypeExpr(fullName):
 				var stdDirect = lowerDirectStdFunc(fullName, loweredArgs, outTy, span);
 				if (stdDirect != null) {
@@ -1028,7 +1228,7 @@ class TsLowerExpr {
 				}
 				var topLevel = ownership.resolveTopLevelFunc(fullName);
 				if (topLevel != null) {
-					return CoreAst.mkExpr(ECall(TCTFreeFunc(topLevel.fnName, null), loweredArgs), outTy, span);
+					return makeInoutCallExpr(TCTFreeFunc(topLevel.fnName, null), args, loweredArgs, resolveArgMetaInoutMask(args), outTy, span, lowerExpr, lowerType);
 				}
 				var lastDot = fullName.lastIndexOf(".");
 				if (lastDot > 0) {
@@ -1039,7 +1239,7 @@ class TsLowerExpr {
 						return stdStatic;
 					}
 					if (memberPart.length > 0 && memberPart.charAt(0) == memberPart.charAt(0).toLowerCase()) {
-						return CoreAst.mkExpr(ECall(TCTFreeFunc(memberPart, null), loweredArgs), outTy, span);
+						return makeInoutCallExpr(TCTFreeFunc(memberPart, null), args, loweredArgs, resolveArgMetaInoutMask(args), outTy, span, lowerExpr, lowerType);
 					}
 				}
 				var resolved = resolveTypeName(fullName, ownership);
@@ -2068,12 +2268,23 @@ class TsLowerExpr {
 		};
 	}
 
-	static function wrapFround(
+	public static function wrapFround(
 		inner:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		ty:TType<TsTyExt>,
 		span:IrSpan
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		return CoreAst.mkExpr(EExt(TEMathFround(inner)), ty, span);
+	}
+
+	public static function maybeWrapFround(
+		inner:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		ty:TType<TsTyExt>,
+		span:IrSpan
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (inner.kind) {
+			case EExt(TEMathFround(_)): inner;
+			case _: wrapFround(inner, ty, span);
+		};
 	}
 
 	static function tryExtractNullCoalesce(
@@ -2258,16 +2469,28 @@ class TsLowerExpr {
 		return 64;
 	}
 
-	static function isFloat32(ty:IrType, floatRole:FloatRole):Bool {
+	public static function isFloat32(ty:IrType, floatRole:FloatRole):Bool {
 		return switch (ty) {
-			case TFloat(_):
-				false;
+			case TFloat(role):
+				if (!activeBeepFloatRoleMode) {
+					false;
+				} else if (role == FRAccumulator) {
+					false;
+				} else if (role == FRValue) {
+					true;
+				} else {
+					floatRole == FRValue;
+				}
 			case TNull(inner):
-				isFloat32(inner, FRNone);
+				isFloat32(inner, floatRole);
 			case TTypedef(_, _, _, target):
-				isFloat32(target, FRNone);
-			case TAbstract(fullName, _, _):
-				fullName == "Float32" || fullName == "std.Float32" || fullName == "Single";
+				isFloat32(target, floatRole);
+			case TAbstract(fullName, _, underlying):
+				if (fullName == "Float32" || fullName == "std.Float32" || fullName == "Single") {
+					true;
+				} else {
+					isFloat32(underlying, floatRole);
+				}
 			case _:
 				false;
 		};
@@ -2287,7 +2510,15 @@ class TsLowerExpr {
 		return switch (ty) {
 			case TNull(inner): isArrayType(inner);
 			case TTypedef(_, _, _, target): isArrayType(target);
-			case TClass(fullName, _): fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray";
+			case TClass(fullName, _) | TAbstract(fullName, _, _):
+				fullName == "Array"
+					|| fullName == "std.Array"
+					|| fullName == "ReadOnlyArray"
+					|| fullName == "std.ReadOnlyArray"
+					|| fullName == "ReadOnlySlice"
+					|| fullName == "std.ReadOnlySlice"
+					|| fullName == "ReadOnlyInt32View"
+					|| fullName == "std.ReadOnlyInt32View";
 			case _: false;
 		};
 	}
@@ -2392,5 +2623,423 @@ class TsLowerExpr {
 			case _:
 				return false;
 		}
+	}
+
+	static function resolveArgMetaInoutMask(args:Array<IrExpr>):Array<Bool> {
+		var mask:Array<Bool> = [];
+		var i = 0;
+		while (i < args.length) {
+			var isIo = switch (args[i].kind) {
+				case EMeta(m, _): m.name == "inout" || m.name == "beep.inout";
+				case _: false;
+			};
+			mask.push(isIo);
+			i = i + 1;
+		}
+		return mask;
+	}
+
+	static function hasHostMeta(meta:Array<bir.IrAst.IrMetaEntry>):Bool {
+		var i = 0;
+		while (i < meta.length) {
+			if (meta[i].name == "host" || meta[i].name == ":host") {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function resolveHostStaticSig(
+		view:Null<IrView>,
+		ownerFullName:String,
+		fieldName:String
+	):Null<{paramTypes:Array<IrType>, retTy:IrType}> {
+		if (view == null) {
+			return null;
+		}
+		var cls = view.getClass(ownerFullName);
+		if (cls != null) {
+			var clsIsHost = hasHostMeta(cls.meta);
+			var i = 0;
+			while (i < cls.statics.length) {
+				var sf = cls.statics[i];
+				if (sf.name == fieldName && (clsIsHost || hasHostMeta(sf.meta))) {
+					return switch (sf.kind) {
+						case IFKMethod(fn):
+							{paramTypes: [for (a in fn.args) a.ty], retTy: fn.retTy};
+						case _: null;
+					};
+				}
+				i = i + 1;
+			}
+		}
+		var abs = view.getAbstract(ownerFullName);
+		if (abs != null && abs.implFullName != null) {
+			return resolveHostStaticSig(view, abs.implFullName, fieldName);
+		}
+		return null;
+	}
+
+	static function resolveHostMethodSig(
+		view:Null<IrView>,
+		recvTy:IrType,
+		fieldName:String
+	):Null<{paramTypes:Array<IrType>, retTy:IrType}> {
+		if (view == null) {
+			return null;
+		}
+		var curTy = recvTy;
+		while (true) {
+			switch (curTy) {
+				case TNull(inner) | TTypedef(_, _, _, inner) | TTypeRef(inner): curTy = inner;
+				case _: break;
+			}
+		}
+		var clsName:Null<String> = switch (curTy) {
+			case TClass(fn, _) | TInterface(fn, _): fn;
+			case _: null;
+		};
+		if (clsName != null) {
+			var cls = view.getClass(clsName);
+			if (cls != null) {
+				var clsIsHost = hasHostMeta(cls.meta);
+				var i = 0;
+				while (i < cls.fields.length) {
+					var cf = cls.fields[i];
+					if (cf.name == fieldName && (clsIsHost || hasHostMeta(cf.meta))) {
+						return switch (cf.kind) {
+							case IFKMethod(fn):
+								{paramTypes: [for (a in fn.args) a.ty], retTy: fn.retTy};
+							case _: null;
+						};
+					}
+					i = i + 1;
+				}
+				if (cls.superClass != null) {
+					return resolveHostMethodSig(view, cls.superClass, fieldName);
+				}
+			}
+		}
+		return null;
+	}
+
+	static function applyMethodInoutMask(fn:bir.IrAst.IrFunc, mask:Array<Bool>):Void {
+		var ai = 0;
+		while (ai < fn.args.length && ai < mask.length) {
+			if (fn.args[ai].isInout) {
+				mask[ai] = true;
+			}
+			ai = ai + 1;
+		}
+	}
+
+	static function resolveStaticInoutMask(
+		view:Null<IrView>,
+		ownerFullName:String,
+		fieldName:String,
+		args:Array<IrExpr>
+	):Array<Bool> {
+		var mask = resolveArgMetaInoutMask(args);
+		if (view == null) {
+			return mask;
+		}
+		var cls = view.getClass(ownerFullName);
+		if (cls != null) {
+			var i = 0;
+			while (i < cls.statics.length) {
+				var sf = cls.statics[i];
+				if (sf.name == fieldName) {
+					switch (sf.kind) {
+						case IFKMethod(fn): applyMethodInoutMask(fn, mask);
+						case _:
+					}
+					return mask;
+				}
+				i = i + 1;
+			}
+		}
+		var abs = view.getAbstract(ownerFullName);
+		if (abs != null) {
+			var si = 0;
+			while (si < abs.statics.length) {
+				var asf = abs.statics[si];
+				if (asf.name == fieldName) {
+					switch (asf.kind) {
+						case IFKMethod(fn): applyMethodInoutMask(fn, mask);
+						case _:
+					}
+					return mask;
+				}
+				si = si + 1;
+			}
+			if (abs.implFullName != null) {
+				return resolveStaticInoutMask(view, abs.implFullName, fieldName, args);
+			}
+		}
+		// Top-level function lookup across module classes when ownerFullName is a module name.
+		var mod = view.getModule(ownerFullName);
+		if (mod != null) {
+			var di = 0;
+			while (di < mod.decls.length) {
+				switch (mod.decls[di]) {
+					case IDClass(mcls):
+						var mi = 0;
+						while (mi < mcls.statics.length) {
+							var msf = mcls.statics[mi];
+							if (msf.name == fieldName) {
+								switch (msf.kind) {
+									case IFKMethod(fn): applyMethodInoutMask(fn, mask);
+									case _:
+								}
+								return mask;
+							}
+							mi = mi + 1;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+		}
+		return mask;
+	}
+
+	static function resolveMethodInoutMask(
+		view:Null<IrView>,
+		recvTy:IrType,
+		fieldName:String,
+		args:Array<IrExpr>
+	):Array<Bool> {
+		var mask = resolveArgMetaInoutMask(args);
+		if (view == null) {
+			return mask;
+		}
+		var visited:Array<String> = [];
+		resolveMethodInoutMaskRec(view, recvTy, fieldName, mask, visited);
+		return mask;
+	}
+
+	static function resolveMethodInoutMaskRec(
+		view:IrView,
+		recvTy:IrType,
+		fieldName:String,
+		mask:Array<Bool>,
+		visited:Array<String>
+	):Bool {
+		var curTy = recvTy;
+		while (true) {
+			switch (curTy) {
+				case TNull(inner) | TTypedef(_, _, _, inner) | TTypeRef(inner): curTy = inner;
+				case _: break;
+			}
+		}
+		switch (curTy) {
+			case TClass(fn, _) | TInterface(fn, _):
+				if (visited.indexOf(fn) >= 0) {
+					return false;
+				}
+				visited.push(fn);
+				var cls = view.getClass(fn);
+				if (cls != null) {
+					var i = 0;
+					while (i < cls.fields.length) {
+						var cf = cls.fields[i];
+						if (cf.name == fieldName) {
+							switch (cf.kind) {
+								case IFKMethod(mfn): applyMethodInoutMask(mfn, mask);
+								case _:
+							}
+							return true;
+						}
+						i = i + 1;
+					}
+					if (cls.superClass != null && resolveMethodInoutMaskRec(view, cls.superClass, fieldName, mask, visited)) {
+						return true;
+					}
+					var ii = 0;
+					while (ii < cls.interfaces.length) {
+						if (resolveMethodInoutMaskRec(view, cls.interfaces[ii], fieldName, mask, visited)) {
+							return true;
+						}
+						ii = ii + 1;
+					}
+				}
+				return false;
+			case TAbstract(fn, _, underlying):
+				if (visited.indexOf(fn) >= 0) {
+					return false;
+				}
+				visited.push(fn);
+				var abs = view.getAbstract(fn);
+				if (abs != null) {
+					var ai = 0;
+					while (ai < abs.fields.length) {
+						var af = abs.fields[ai];
+						if (af.name == fieldName) {
+							switch (af.kind) {
+								case IFKMethod(mfn): applyMethodInoutMask(mfn, mask);
+								case _:
+							}
+							return true;
+						}
+						ai = ai + 1;
+					}
+					if (abs.implFullName != null) {
+						var implCls = view.getClass(abs.implFullName);
+						if (implCls != null) {
+							var si = 0;
+							while (si < implCls.statics.length) {
+								var sf = implCls.statics[si];
+								if (sf.name == fieldName) {
+									switch (sf.kind) {
+										case IFKMethod(mfn):
+											var off = mfn.args.length > 0 ? 1 : 0;
+											var k = 0;
+											while (k + off < mfn.args.length && k < mask.length) {
+												if (mfn.args[k + off].isInout) {
+													mask[k] = true;
+												}
+												k = k + 1;
+											}
+										case _:
+									}
+									return true;
+								}
+								si = si + 1;
+							}
+						}
+					}
+				}
+				return resolveMethodInoutMaskRec(view, underlying, fieldName, mask, visited);
+			case _:
+				return false;
+		}
+	}
+
+	static function makeInoutCallExpr(
+		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
+		args:Array<IrExpr>,
+		loweredArgs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		inoutMask:Array<Bool>,
+		outTy:TType<TsTyExt>,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		lowerType:IrType->TType<TsTyExt>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var anyInout = false;
+		var i = 0;
+		while (i < inoutMask.length) {
+			if (inoutMask[i]) {
+				anyInout = true;
+				break;
+			}
+			i = i + 1;
+		}
+		if (!anyInout) {
+			return CoreAst.mkExpr(ECall(target, loweredArgs), outTy, span);
+		}
+		var preStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var postStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var callArgs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), span);
+		i = 0;
+		while (i < loweredArgs.length) {
+			var isIo = i < inoutMask.length && inoutMask[i];
+			if (!isIo) {
+				callArgs.push(loweredArgs[i]);
+			} else {
+				var rawArg = args[i];
+				while (true) {
+					switch (rawArg.kind) {
+						case EMeta(_, inner): rawArg = inner;
+						case _: break;
+					}
+				}
+				var forwardedName:Null<String> = switch (rawArg.kind) {
+					case ELocal(v) if (isInoutVar(v)):
+						(v.name == "this" && activeEscapeThis) ? "_this" : v.name;
+					case _:
+						null;
+				};
+				if (forwardedName != null) {
+					var slotTy = TTyTuple([lowerType(rawArg.ty)]);
+					callArgs.push(CoreAst.mkExpr(EIdent(forwardedName), slotTy, rawArg.span));
+				} else {
+					var slotName = "__inout_" + Std.string(inoutSlotCounter);
+					var slotId = inoutSlotCounter;
+					inoutSlotCounter = inoutSlotCounter + 1;
+					var elemTy = lowerType(rawArg.ty);
+					var slotTy = TTyTuple([elemTy]);
+					var f32 = isFloat32(rawArg.ty, rawArg.floatRole);
+					var initElem:TExpr<TsStmtExt, TsExprExt, TsTyExt>;
+					var writebackTarget:TExpr<TsStmtExt, TsExprExt, TsTyExt>;
+					switch (rawArg.kind) {
+						case EArray(arrTarget, arrIdx):
+							var baseName = "__inout_base_" + Std.string(slotId);
+							var idxName = "__inout_idx_" + Std.string(slotId);
+							var baseTy = lowerType(arrTarget.ty);
+							var idxTy = lowerType(arrIdx.ty);
+							preStmts.push(SLocal(baseName, baseTy, TMConst, lowerExpr(arrTarget), arrTarget.span));
+							preStmts.push(SLocal(idxName, idxTy, TMConst, lowerExpr(arrIdx), arrIdx.span));
+							var baseIdent = CoreAst.mkExpr(EIdent(baseName), baseTy, arrTarget.span);
+							var idxIdent = CoreAst.mkExpr(EIdent(idxName), idxTy, arrIdx.span);
+							var access = CoreAst.mkExpr(EIndex(baseIdent, idxIdent), elemTy, rawArg.span);
+							initElem = access;
+							writebackTarget = access;
+						case EField(fldTarget, fldName, isStatic) if (!isStatic):
+							var baseName = "__inout_base_" + Std.string(slotId);
+							var baseTy = lowerType(fldTarget.ty);
+							preStmts.push(SLocal(baseName, baseTy, TMConst, lowerExpr(fldTarget), fldTarget.span));
+							var baseIdent = CoreAst.mkExpr(EIdent(baseName), baseTy, fldTarget.span);
+							var access = CoreAst.mkExpr(EField(baseIdent, fldName), elemTy, rawArg.span);
+							initElem = access;
+							writebackTarget = access;
+						case _:
+							initElem = loweredArgs[i];
+							writebackTarget = lowerExpr(rawArg);
+					}
+					if (f32) {
+						initElem = maybeWrapFround(initElem, elemTy, rawArg.span);
+					}
+					var slotInit = CoreAst.mkExpr(ETupleLit([initElem]), slotTy, rawArg.span);
+					preStmts.push(SLocal(slotName, slotTy, TMConst, slotInit, rawArg.span));
+					var slotIdent = CoreAst.mkExpr(EIdent(slotName), slotTy, rawArg.span);
+					callArgs.push(slotIdent);
+					var slotRead = CoreAst.mkExpr(EIndex(slotIdent, zero), elemTy, rawArg.span);
+					if (f32) {
+						slotRead = maybeWrapFround(slotRead, elemTy, rawArg.span);
+					}
+					postStmts.push(SAssign(writebackTarget, null, slotRead, rawArg.span));
+				}
+			}
+			i = i + 1;
+		}
+		var callExpr = CoreAst.mkExpr(ECall(target, callArgs), outTy, span);
+		if (preStmts.length == 0 && postStmts.length == 0) {
+			return callExpr;
+		}
+		var isVoid = switch (outTy) {
+			case TTyScalar(TSVoid): true;
+			case _: false;
+		};
+		if (isVoid) {
+			preStmts.push(SExpr(callExpr, span));
+			var pi = 0;
+			while (pi < postStmts.length) {
+				preStmts.push(postStmts[pi]);
+				pi = pi + 1;
+			}
+			return CoreAst.mkExpr(EBlockExpr(preStmts, null), outTy, span);
+		}
+		var resName = "__inout_res_" + Std.string(inoutSlotCounter);
+		inoutSlotCounter = inoutSlotCounter + 1;
+		preStmts.push(SLocal(resName, outTy, TMConst, callExpr, span));
+		var pi = 0;
+		while (pi < postStmts.length) {
+			preStmts.push(postStmts[pi]);
+			pi = pi + 1;
+		}
+		var resIdent = CoreAst.mkExpr(EIdent(resName), outTy, span);
+		return CoreAst.mkExpr(EBlockExpr(preStmts, resIdent), outTy, span);
 	}
 }

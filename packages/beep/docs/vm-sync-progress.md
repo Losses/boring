@@ -44,6 +44,7 @@ This file tracks completed and pending work units from `packages/beep/docs/imple
 | `WU-37` | `vm0` `evalComptimeFnToLiteral` Pure Sandbox Bridge (`implementation-plan.md` §`WU-38`) | DONE (QC PASS) | `TypeVmBridgeTest: 108/108`; `verify-selfhost.sh: EXIT=0`; `TypeVm.hx` zero reverse imports verified; Independent Read-Only QC Round 2 `PASS (P0=0, P1=0, P2=0)`; `doc-style: hits: 0.` |
 | `WU-38` | Sync Lexical LIFO `defer` + Trap Unwind (`implementation-plan.md` §`WU-39`) | DONE (QC PASS) | `VmExecDeferTest: 119/119`; `TyperLowerSyncAssertTest: 90/90`; `BirToBbcAssertTest: 150/150`; `verify-selfhost.sh: EXIT=0`; incidental fixes in `Typer.hx` (`EBlock` tail expression type inference) and `BirToBbc.hx` (`CALL_HOST` calling convention); Independent Read-Only QC Round 3 `PASS (P0=0, P1=0, P2=0)`; `doc-style: hits: 0.` |
 | `WU-40` | Sync Plugin Sandbox Isolation (`flags & 0x0002`, `CAP_PURE_HOST` Reject, `META.typeFns` Strip) (`implementation-plan.md` §`WU-40`) | DONE (QC PASS) | `VmPlugin.hx`, `VmPluginSandboxTest.hx`, `BbcReader.hx`, `VmExecTest.hx`, `verify-selfhost.sh`; Independent Read-Only QC Round 3 `PASS (P0=0, P1=0, P2=0)`; `doc-style: hits: 0.` |
+| `WU-44` | Track G TS Target: Beep Lowering, `inout` Slots, `Result` Sealed Sum & Node Execution Gate | DONE (QC PASS) | `TsLowerControlAndDecl.hx`, `TsLowerExpr.hx`, `TsLowerType.hx`, `TsBeepLowerTests.hx`, `verify-beep-ts.sh`, `verify-selfhost.sh`; QC Round 3 `PASS (P0=0, P1=0, P2=0)`; `verify-selfhost.sh: EXIT=0`; `doc-style: hits: 0.` |
 
 ## Notes
 

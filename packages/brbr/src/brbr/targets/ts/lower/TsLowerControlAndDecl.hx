@@ -65,6 +65,7 @@ class TsLowerControlAndDecl {
 		isTest:Bool,
 		ctx:TsLowerCtx
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
+		var prevBeepF32 = TsLowerExpr.setBeepFloatRoleMode(mod.filePath != null && StringTools.endsWith(mod.filePath, ".beep"));
 		var decls:Array<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var tIdx = 0;
 		while (tIdx < mod.dataTables.length) {
@@ -85,6 +86,7 @@ class TsLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		TsLowerExpr.setBeepFloatRoleMode(prevBeepF32);
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -302,16 +304,20 @@ class TsLowerControlAndDecl {
 			case TAbstract(fn, params, underlying):
 				if (fn == "String" || fn == "Int" || fn == "Float" || fn == "Bool" || fn == "UInt") {
 					true;
-				} else if ((fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1) {
+				} else if ((fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray" || fn == "std.ReadOnlySlice" || fn == "ReadOnlySlice") && params.length == 1) {
 					isIrTypeComparable(params[0], view, visited);
+				} else if (fn == "std.ReadOnlyInt32View" || fn == "ReadOnlyInt32View") {
+					true;
 				} else {
 					isIrTypeComparable(underlying, view, visited);
 				}
 			case TClass(fn, params):
 				if (fn == "String" || fn == "std.String") {
 					true;
-				} else if ((fn == "Array" || fn == "std.Array" || fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray") && params.length == 1) {
+				} else if ((fn == "Array" || fn == "std.Array" || fn == "haxe.ds.ReadOnlyArray" || fn == "std.ReadOnlyArray" || fn == "ReadOnlyArray" || fn == "std.ReadOnlySlice" || fn == "ReadOnlySlice") && params.length == 1) {
 					isIrTypeComparable(params[0], view, visited);
+				} else if (fn == "std.ReadOnlyInt32View" || fn == "ReadOnlyInt32View") {
+					true;
 				} else if (containsString(visited, fn)) {
 					false;
 				} else {
@@ -941,6 +947,9 @@ class TsLowerControlAndDecl {
 							lowered = CoreAst.mkExpr(EExt(TENonNullAssert(lowered)), activeRetType, value.span);
 						}
 					}
+					if (activeRetIrType != null && TsLowerExpr.isFloat32(activeRetIrType, FRNone)) {
+						lowered = TsLowerExpr.maybeWrapFround(lowered, lowered.ty, value.span);
+					}
 					SReturn(lowered, expr.span);
 				} else {
 					SReturn(null, expr.span);
@@ -951,6 +960,8 @@ class TsLowerControlAndDecl {
 				SContinue(expr.span);
 			case EMeta(_, inner):
 				lowerStmt(inner, ctx);
+			case ECall(callee, _) if (TsLowerExpr.isVmOnlyIntrinsicCall(callee) != null):
+				SBlock([], expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
 				var loweredLhs = ctx.lowerExpr(lhs);
 				var loweredRhs = ctx.lowerExpr(rhs);
@@ -960,6 +971,9 @@ class TsLowerControlAndDecl {
 						case EExt(TENonNullAssert(_)): loweredRhs;
 						case _: CoreAst.mkExpr(EExt(TENonNullAssert(loweredRhs)), lhsNonNullTy, rhs.span);
 					};
+				}
+				if (TsLowerExpr.isFloat32(lhs.ty, expr.floatRole)) {
+					loweredRhs = TsLowerExpr.maybeWrapFround(loweredRhs, loweredLhs.ty, expr.span);
 				}
 				SAssign(loweredLhs, null, loweredRhs, expr.span);
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
@@ -977,11 +991,36 @@ class TsLowerControlAndDecl {
 					case BOUShr: TBUShr;
 					case _: null;
 				};
-				SAssign(ctx.lowerExpr(lhs), mapped, ctx.lowerExpr(rhs), expr.span);
+				var lExpr = ctx.lowerExpr(lhs);
+				var rExpr = ctx.lowerExpr(rhs);
+				var isArith = switch (innerOp) {
+					case BOAdd | BOSub | BOMul | BODiv | BOMod: true;
+					case _: false;
+				};
+				if (isArith && mapped != null && (TsLowerExpr.isFloat32(lhs.ty, expr.floatRole) || TsLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
+					var wrapped = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(mapped, lExpr, rExpr), lExpr.ty, expr.span), lExpr.ty, expr.span);
+					SAssign(lExpr, null, wrapped, expr.span);
+				} else {
+					SAssign(lExpr, mapped, rExpr, expr.span);
+				}
 			case EUnOp(UOIncrement, _, operand):
-				SAssign(ctx.lowerExpr(operand), TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
+				var opExpr = ctx.lowerExpr(operand);
+				if (TsLowerExpr.isFloat32(expr.ty, expr.floatRole) || TsLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
+					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
+					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBAdd, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
+					SAssign(opExpr, null, next, expr.span);
+				} else {
+					SAssign(opExpr, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
+				}
 			case EUnOp(UODecrement, _, operand):
-				SAssign(ctx.lowerExpr(operand), TBSub, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
+				var opExpr = ctx.lowerExpr(operand);
+				if (TsLowerExpr.isFloat32(expr.ty, expr.floatRole) || TsLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
+					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
+					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBSub, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
+					SAssign(opExpr, null, next, expr.span);
+				} else {
+					SAssign(opExpr, TBSub, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
+				}
 			case _:
 				SExpr(ctx.lowerExpr(expr), expr.span);
 		};
@@ -1008,6 +1047,7 @@ class TsLowerControlAndDecl {
 	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
 		var escapeThis = TsLowerExpr.blockDeclaresThisLocal(stmts);
 		var prevEscapeThis = TsLowerExpr.getEscapeThis();
+		var prevShadowedInout = TsLowerExpr.getShadowedInoutNames().copy();
 		if (escapeThis) {
 			TsLowerExpr.setEscapeThis(true);
 		}
@@ -1016,6 +1056,21 @@ class TsLowerControlAndDecl {
 		var i = 0;
 		while (i < stmts.length) {
 			var s = stmts[i];
+			var unwrappedS = s;
+			while (true) {
+				switch (unwrappedS.kind) {
+					case EMeta(_, inner): unwrappedS = inner;
+					case _: break;
+				}
+			}
+			var isVmOnlyCall = switch (unwrappedS.kind) {
+				case ECall(callee, _): TsLowerExpr.isVmOnlyIntrinsicCall(callee) != null;
+				case _: false;
+			};
+			if (isVmOnlyCall) {
+				i = i + 1;
+				continue;
+			}
 			var lowered = tryLowerVarSwitch(s, ctx);
 			if (lowered != null) {
 				var li = 0;
@@ -1050,6 +1105,7 @@ class TsLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		TsLowerExpr.setShadowedInoutNames(prevShadowedInout);
 		if (escapeThis) {
 			TsLowerExpr.setEscapeThis(prevEscapeThis);
 		}
@@ -1588,6 +1644,12 @@ class TsLowerControlAndDecl {
 	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
 		var loweredTy:Null<TType<TsTyExt>> = ctx.lowerType(v.ty);
 		var loweredInit:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = init != null ? ctx.lowerExpr(init) : null;
+		if (loweredInit != null && TsLowerExpr.isFloat32(v.ty, v.floatRole)) {
+			loweredInit = TsLowerExpr.maybeWrapFround(loweredInit, loweredInit.ty, span);
+		}
+		if (!v.isInout && TsLowerExpr.isInoutLocal(v.name)) {
+			TsLowerExpr.shadowInoutName(v.name);
+		}
 		if (loweredTy != null && loweredInit != null) {
 			if (containsAnyTypeParam(loweredTy)) {
 				loweredTy = null;
@@ -2137,9 +2199,52 @@ class TsLowerControlAndDecl {
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var params = lowerParams(func.args, ctx);
 		var retType = ctx.lowerType(func.retTy);
+		var prevRetType = activeRetType;
+		var prevRetIrType = activeRetIrType;
+		var prevInoutNames = TsLowerExpr.getInoutLocals();
+		var prevInoutIds = TsLowerExpr.getInoutIds();
+		var prevShadowed = TsLowerExpr.getShadowedInoutNames();
+		var paramNames:Array<String> = [];
+		var nextInoutNames:Array<String> = [];
+		var nextInoutIds:Array<Int> = prevInoutIds.copy();
+		var nextShadowed:Array<String> = prevShadowed.copy();
+		var pi = 0;
+		while (pi < func.args.length) {
+			paramNames.push(func.args[pi].name);
+			pi = pi + 1;
+		}
+		var ki = 0;
+		while (ki < prevInoutNames.length) {
+			if (paramNames.indexOf(prevInoutNames[ki]) < 0) {
+				nextInoutNames.push(prevInoutNames[ki]);
+			}
+			ki = ki + 1;
+		}
+		var si = 0;
+		while (si < func.args.length) {
+			var fa = func.args[si];
+			if (fa.isInout) {
+				nextInoutNames.push(fa.name);
+				nextInoutIds.push(fa.id);
+				nextShadowed.remove(fa.name);
+			} else if (nextShadowed.indexOf(fa.name) < 0) {
+				nextShadowed.push(fa.name);
+			}
+			si = si + 1;
+		}
+		activeRetType = retType;
+		activeRetIrType = func.retTy;
+		TsLowerExpr.setInoutLocals(nextInoutNames);
+		TsLowerExpr.setInoutIds(nextInoutIds);
+		TsLowerExpr.setShadowedInoutNames(nextShadowed);
 		var bodyStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = func.body != null
 			? lowerBlockStmts(func.body, ctx)
 			: [];
+		activeRetType = prevRetType;
+		activeRetIrType = prevRetIrType;
+		TsLowerExpr.setInoutLocals(prevInoutNames);
+		TsLowerExpr.setInoutIds(prevInoutIds);
+		TsLowerExpr.setShadowedInoutNames(prevShadowed);
 		var loweredTy = ctx.lowerType(ty);
 		return CoreAst.mkExpr(ELambda(params, retType, TLBBlock(bodyStmts)), loweredTy, span);
 	}
@@ -2170,6 +2275,15 @@ class TsLowerControlAndDecl {
 	}
 
 	static var activeRetType:Null<TType<TsTyExt>> = null;
+	static var activeRetIrType:Null<IrType> = null;
+
+	public static function getActiveRetIrType():Null<IrType> {
+		return activeRetIrType;
+	}
+
+	public static function setActiveRetIrType(ty:Null<IrType>):Void {
+		activeRetIrType = ty;
+	}
 
 	static function isIrExprNullable(expr:IrExpr):Bool {
 		return switch (expr.ty) {
@@ -2204,14 +2318,53 @@ class TsLowerControlAndDecl {
 		var params = lowerParams(func.args, ctx, shouldEscapeThis);
 		var retType = ctx.lowerType(func.retTy);
 		var prevRetType = activeRetType;
+		var prevRetIrType = activeRetIrType;
 		var prevWidened = TsLowerExpr.getWidenedLocals();
+		var prevInout = TsLowerExpr.getInoutLocals();
+		var prevInoutIds = TsLowerExpr.getInoutIds();
+		var prevShadowed = TsLowerExpr.getShadowedInoutNames();
+		var nextInout:Array<String> = [];
+		var nextInoutIds:Array<Int> = [];
+		var ioi = 0;
+		while (ioi < func.args.length) {
+			if (func.args[ioi].isInout) {
+				nextInout.push(func.args[ioi].name);
+				nextInoutIds.push(func.args[ioi].id);
+			}
+			ioi = ioi + 1;
+		}
 		activeRetType = retType;
+		activeRetIrType = func.retTy;
 		TsLowerExpr.setWidenedLocals([]);
+		TsLowerExpr.setInoutLocals(nextInout);
+		TsLowerExpr.setInoutIds(nextInoutIds);
+		TsLowerExpr.setShadowedInoutNames([]);
 		var body:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = func.body != null
 			? lowerBlockStmts(func.body, ctx)
 			: null;
+		if (body != null && body.length > 0 && func.retTy != null && func.retTy != TVoid) {
+			var isVoidRet = switch (retType) {
+				case TTyScalar(TSVoid): true;
+				default: false;
+			};
+			if (!isVoidRet) {
+				var lastIdx = body.length - 1;
+				switch (body[lastIdx]) {
+					case SExpr(tailExpr, tailSpan):
+						var retExpr = TsLowerExpr.isFloat32(func.retTy, FRNone)
+							? TsLowerExpr.maybeWrapFround(tailExpr, retType, tailSpan)
+							: tailExpr;
+						body[lastIdx] = SReturn(retExpr, tailSpan);
+					default:
+				}
+			}
+		}
 		activeRetType = prevRetType;
+		activeRetIrType = prevRetIrType;
 		TsLowerExpr.setWidenedLocals(prevWidened);
+		TsLowerExpr.setInoutLocals(prevInout);
+		TsLowerExpr.setInoutIds(prevInoutIds);
+		TsLowerExpr.setShadowedInoutNames(prevShadowed);
 		if (shouldEscapeThis) {
 			TsLowerExpr.setEscapeThis(prevEscapeThis);
 		}
@@ -2291,10 +2444,11 @@ class TsLowerControlAndDecl {
 		while (i < args.length) {
 			var a = args[i];
 			var paramName = (escapeThis && a.name == "this") ? "_this" : a.name;
+			var loweredTy = ctx.lowerType(a.ty);
 			out.push({
 				name: paramName,
 				label: null,
-				ty: ctx.lowerType(a.ty),
+				ty: a.isInout ? TTyTuple([loweredTy]) : loweredTy,
 				isMutable: a.isMutable,
 				isOptional: false,
 				isInout: a.isInout,

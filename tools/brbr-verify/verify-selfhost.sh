@@ -16,11 +16,11 @@ if [ ! -x "$TSC" ]; then
   TSC="tsc"
 fi
 
-echo "=== [1/3] Building Stage-0 BrbrCli ==="
+echo "=== [1/4] Building Stage-0 BrbrCli ==="
 haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr.js"
 echo "Stage-0 BrbrCli built: $TMPDIR/brbr.js"
 
-echo "=== [2/3] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
+echo "=== [2/4] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
 bun out/typer/run_cli.ts \
   --cp packages/bir/src \
   --cp packages/typer/src \
@@ -55,7 +55,7 @@ TYPER_OUT="$(bun "$TMPDIR/run_typer_tests.ts")"
 echo "$TYPER_OUT"
 echo "$TYPER_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
-echo "=== [3/3] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
+echo "=== [3/4] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
 bun out/typer/run_cli.ts \
   --cp packages/bir/src \
   --cp packages/beep/src \
@@ -127,5 +127,8 @@ run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/b
 run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
 run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts"
 run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
+
+echo "=== [4/4] Verifying Beep -> TS lowering gate ==="
+bash "$REPO_ROOT/tools/brbr-verify/verify-beep-ts.sh"
 
 echo "=== VERIFY SELFHOST OK ==="

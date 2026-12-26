@@ -212,6 +212,12 @@ class TsLowerType {
 				TTyNamed(fullName, "Map", lowerTypeList(params));
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				// JS/TS has no memory-page read-only enforcement; tsc --strict enforces readonly view types.
+				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
+				// JS/TS has no memory-page read-only enforcement; tsc --strict enforces readonly number[].
+				CoreAst.arrayType(CoreAst.int32Type(), true);
 			case _:
 				lowerType(underlying);
 		};
@@ -227,6 +233,12 @@ class TsLowerType {
 				CoreAst.arrayType(lowerType(params[0]), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
+				// JS/TS has no memory-page read-only enforcement; tsc --strict enforces readonly view types.
+				CoreAst.arrayType(lowerType(params[0]), true);
+			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
+				// JS/TS has no memory-page read-only enforcement; tsc --strict enforces readonly number[].
+				CoreAst.arrayType(CoreAst.int32Type(), true);
 			case "haxe.Exception", "Exception":
 				TTyNamed(fullName, "Error", []);
 			case "EReg":
