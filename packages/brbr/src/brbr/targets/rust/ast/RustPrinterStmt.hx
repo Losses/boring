@@ -50,7 +50,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, allowTail:Bool = true):Void {
 		var savedBorrowed:Array<String> = [];
 		var i = 0;
 		while (i < stmts.length) {
@@ -169,7 +169,7 @@ class RustPrinterStmt {
 							for (j in (i + 1)...stmts.length) {
 								newRest.push(substIdentWithExprInStmt(stmts[j], name, aliasSrc.src));
 							}
-							printStmts(w, newRest);
+							printStmts(w, newRest, allowTail);
 							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 							return;
 						}
@@ -184,7 +184,7 @@ class RustPrinterStmt {
 							var lazyInitLine = "let " + name + ": &mut " + lazyTyStr + " = " + lazyName + ".get_or_insert_with(|| " + cloneExprStr + ");";
 							var restLazy:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 							for (j in (i + 1)...stmts.length) restLazy.push(stmts[j]);
-							printStmtsWithLazyInit(w, restLazy, name, lazyInitLine);
+							printStmtsWithLazyInit(w, restLazy, name, lazyInitLine, allowTail);
 							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 							return;
 						}
@@ -212,13 +212,13 @@ class RustPrinterStmt {
 					var s = RustPrinterExpr.shadowBorrowedParams([name]);
 					for (n in s) savedBorrowed.push(n);
 				case SExt(RSLetElse(pattern, _, _)):
-					printStmt(w, stmt, i == stmts.length - 1);
+					printStmt(w, stmt, allowTail && i == stmts.length - 1);
 					var binds:Array<String> = [];
 					RustPrinterExpr.collectPatternBindings(pattern, binds);
 					var s = RustPrinterExpr.shadowBorrowedParams(binds);
 					for (n in s) savedBorrowed.push(n);
 				case _:
-					printStmt(w, stmt, i == stmts.length - 1);
+					printStmt(w, stmt, allowTail && i == stmts.length - 1);
 			}
 			i = i + 1;
 		}
@@ -2343,7 +2343,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function printStmtsWithLazyInit(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String):Void {
+	static function printStmtsWithLazyInit(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String, allowTail:Bool = true):Void {
 		var savedBorrowed:Array<String> = [];
 		var idx = 0;
 		while (idx < stmts.length) {
@@ -2373,7 +2373,7 @@ class RustPrinterStmt {
 						var sh = RustPrinterExpr.shadowBorrowedParams(binds);
 						for (x in sh) savedBorrowed.push(x);
 					case _:
-						printStmt(w, s, idx == stmts.length - 1);
+						printStmt(w, s, allowTail && idx == stmts.length - 1);
 				}
 				idx = idx + 1;
 				continue;
@@ -2450,7 +2450,7 @@ class RustPrinterStmt {
 					w.dedent();
 					w.writeln("}");
 				case _:
-					printStmt(w, s, idx == stmts.length - 1);
+					printStmt(w, s, allowTail && idx == stmts.length - 1);
 			}
 			idx = idx + 1;
 		}

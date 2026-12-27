@@ -2544,7 +2544,7 @@ class RustPrinterExpr {
 		w.writeln("{");
 		w.indent();
 		if (lastTail != null) {
-			RustPrinterStmt.printStmts(w, stmts.slice(0, stmts.length - 1));
+			RustPrinterStmt.printStmts(w, stmts.slice(0, stmts.length - 1), false);
 			w.writeln(printRootExpr(lastTail));
 		} else {
 			RustPrinterStmt.printStmts(w, stmts);
@@ -2586,7 +2586,7 @@ class RustPrinterExpr {
 					var w = new SourceWriter("    ");
 					w.writeln("{");
 					w.indent();
-					RustPrinterStmt.printStmts(w, prefix);
+					RustPrinterStmt.printStmts(w, prefix, false);
 					if (isSomeIdent != null) {
 						w.writeln("if let Some(" + isSomeIdent + ") = " + isSomeIdent + ".clone() " + printBlockExprPromoteLastExpr(thenBranch) + " else " + printBlockExprPromoteLastExpr(elseBranch));
 					} else if (isNoneIdent != null) {
@@ -2624,7 +2624,7 @@ class RustPrinterExpr {
 				var w = new SourceWriter("    ");
 				w.writeln("{");
 				w.indent();
-				RustPrinterStmt.printStmts(w, prefix);
+				RustPrinterStmt.printStmts(w, prefix, false);
 				w.writeln(printRootExpr(promotedTail));
 				w.dedent();
 				w.write("}");
@@ -2649,7 +2649,7 @@ class RustPrinterExpr {
 		var w = new SourceWriter("    ");
 		w.writeln("{");
 		w.indent();
-		RustPrinterStmt.printStmts(w, stmts);
+		RustPrinterStmt.printStmts(w, stmts, tail == null);
 		if (tail != null) {
 			var effTail = tail;
 			while (effTail != null) {
