@@ -30,7 +30,8 @@ typedef SwiftModuleEmitRecord = {
 	moduleName:String,
 	content:String,
 	isTest:Bool,
-	isResident:Bool
+	isResident:Bool,
+	swiftImports:Array<String>
 }
 
 /**
@@ -267,11 +268,30 @@ class SwiftCompiler {
 				anyRuntime = true;
 			}
 
+			var modImports:Array<String> = [];
+			var idi = 0;
+			while (idi < mod.decls.length) {
+				switch (mod.decls[idi]) {
+					case IDClass(cls):
+						var clsImports = SwiftInterop.importNamesOfClass(cls);
+						var ici = 0;
+						while (ici < clsImports.length) {
+							var imp = clsImports[ici];
+							if (imp.length > 0 && modImports.indexOf(imp) < 0) {
+								modImports.push(imp);
+							}
+							ici = ici + 1;
+						}
+					case _:
+				}
+				idi = idi + 1;
+			}
 			records.push({
 				moduleName: mod.name,
 				content: emitted,
 				isTest: hasTestsInMod || isTestModuleFn(mod.name),
-				isResident: isResident || isTestResident
+				isResident: isResident || isTestResident,
+				swiftImports: modImports
 			});
 			mi = mi + 1;
 		}
@@ -816,8 +836,39 @@ class SwiftCompiler {
 		var depMods = packageDeps.modules(ctx);
 		var di = 0;
 		while (di < depMods.length) {
-			header.push("import " + depMods[di]);
+			var depLine = "import " + depMods[di];
+			if (header.indexOf(depLine) < 0) {
+				header.push(depLine);
+			}
 			di = di + 1;
+		}
+		var sii = 0;
+		while (sii < rec.swiftImports.length) {
+			var simpLine = "import " + rec.swiftImports[sii];
+			if (header.indexOf(simpLine) < 0) {
+				header.push(simpLine);
+			}
+			sii = sii + 1;
+		}
+		if (body.indexOf("Fs.") >= 0) {
+			var feGuard = "#if canImport(FoundationEssentials)\nimport FoundationEssentials\n#endif";
+			var fGuard = "#if canImport(Foundation)\nimport Foundation\n#endif";
+			if (header.indexOf(feGuard) < 0) {
+				header.push(feGuard);
+			}
+			if (header.indexOf(fGuard) < 0) {
+				header.push(fGuard);
+			}
+		} else if (
+			header.indexOf("import Foundation") < 0
+			&& (body.indexOf("pow(") >= 0
+				|| body.indexOf("sqrt(") >= 0
+				|| body.indexOf("floor(") >= 0
+				|| body.indexOf("ceil(") >= 0
+				|| body.indexOf("round(") >= 0
+				|| body.indexOf("Foundation.") >= 0)
+		) {
+			header.push("import Foundation");
 		}
 		var content:Array<String> = [];
 		if (header.length > 0) {

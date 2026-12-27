@@ -209,9 +209,16 @@ class SwiftAstPipeline {
 		while (fi < optimized.files.length) {
 			var f = optimized.files[fi];
 			if (f.moduleName != "__extern__") {
+				var body = SwiftPrinterDecl.printFile(f);
+				var modExts = collectAbstractStaticExtensions(prog, function(m:String):Bool {
+					return m == f.moduleName;
+				});
+				if (modExts.length > 0) {
+					body = body + "\n" + modExts.join("\n");
+				}
 				out.push({
 					path: f.outputPath,
-					content: SwiftPrinterDecl.printFile(f)
+					content: body
 				});
 			}
 			fi = fi + 1;
@@ -1302,10 +1309,27 @@ class SwiftAstPipeline {
 			"    let fm = FileManager.default",
 			"    var envMap = ProcessInfo.processInfo.environment",
 			"    if !env.isEmpty {",
-			"      for entry in env { envMap[entry.name] = entry.value }",
+			"      for entry in env {",
+			"        #if os(Windows)",
+			"        if let existingKey = envMap.keys.first(where: { $0.lowercased() == entry.name.lowercased() }) {",
+			"          envMap.removeValue(forKey: existingKey)",
+			"        }",
+			"        #endif",
+			"        envMap[entry.name] = entry.value",
+			"      }",
 			"      proc.environment = envMap",
 			"    }",
 			"    var executable = command",
+			"    if !executable.contains(\"/\") && !executable.contains(\"\\\\\") {",
+			"      #if os(Windows)",
+			"      let cmdLower = command.lowercased()",
+			"      if cmdLower == \"cmd\" || cmdLower == \"cmd.exe\",",
+			"         let comspec = envMap[\"COMSPEC\"] ?? envMap.first(where: { $0.key.lowercased() == \"comspec\" })?.value,",
+			"         fm.fileExists(atPath: comspec) {",
+			"        executable = comspec",
+			"      }",
+			"      #endif",
+			"    }",
 			"    if !executable.contains(\"/\") && !executable.contains(\"\\\\\") {",
 			"      let pathVal = envMap[\"PATH\"] ?? envMap.first(where: { $0.key.lowercased() == \"path\" })?.value ?? \"\"",
 			"      let separator: Character = pathVal.contains(\";\") ? \";\" : \":\"",
@@ -1317,10 +1341,22 @@ class SwiftAstPipeline {
 			"        names.append(command + ext.uppercased())",
 			"      }",
 			"      #endif",
-			"      search: for directory in pathVal.split(separator: separator) {",
+			"      search: for rawDir in pathVal.split(separator: separator) {",
+			"        var dir = rawDir.trimmingCharacters(in: .whitespaces)",
+			"        if dir.count >= 2 && dir.hasPrefix(\"\\\"\") && dir.hasSuffix(\"\\\"\") {",
+			"          dir = String(dir.dropFirst().dropLast())",
+			"        }",
+			"        if dir.isEmpty { continue }",
 			"        for name in names {",
-			"          let candidate = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent(name).path",
+			"          #if os(Windows)",
+			"          let sep = (dir.hasSuffix(\"\\\\\") || dir.hasSuffix(\"/\")) ? \"\" : \"\\\\\"",
+			"          let candidate = dir + sep + name",
+			"          var isDir: ObjCBool = false",
+			"          if fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue { executable = candidate; break search }",
+			"          #else",
+			"          let candidate = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name).path",
 			"          if fm.isExecutableFile(atPath: candidate) { executable = candidate; break search }",
+			"          #endif",
 			"        }",
 			"      }",
 			"    }",
@@ -1554,8 +1590,8 @@ class SwiftAstPipeline {
 			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
 			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Double) -> Double { return Foundation.ceil(x) }",
 			"@inline(__always) public func ceil(_ x: Double) -> Int32 { return Int32(Foundation.ceil(x)) }",
-			"@inline(__always) public func sqrt(_ x: Double) -> Double { return Foundation.sqrt(x) }",
-			"@inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
+			"@_disfavoredOverload @inline(__always) public func sqrt(_ x: Double) -> Double { return Foundation.sqrt(x) }",
+			"@_disfavoredOverload @inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
 			"@_disfavoredOverload @inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
 			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
 			""
@@ -1773,12 +1809,7 @@ class SwiftAstPipeline {
 			lines.push(hashableExts[hei]);
 			hei = hei + 1;
 		}
-		var absStaticExts = collectAbstractStaticExtensions(prog, includeModule);
-		var asi = 0;
-		while (asi < absStaticExts.length) {
-			lines.push(absStaticExts[asi]);
-			asi = asi + 1;
-		}
+		// Abstract static extensions are emitted in their owning module file.
 		return lines;
 	}
 

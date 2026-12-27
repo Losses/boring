@@ -83,6 +83,11 @@ class SwiftInterop {
 		return ARC_MANAGED_RELEASE.indexOf(name) >= 0;
 	}
 
+	/** Returns deduplicated declaration-scoped @:swiftImport module names on a class. */
+	public static function importNamesOfClass(cls:IrClassDecl):Array<String> {
+		return stringParams(cls.meta, IMPORT_META);
+	}
+
 	static function moduleOf(fullName:String):String {
 		var dot = fullName.lastIndexOf(".");
 		return dot < 0 ? fullName : fullName.substr(0, dot);
@@ -333,7 +338,7 @@ class SwiftInterop {
 				var decl:IrTypeDecl = mod.decls[di];
 				switch (decl) {
 					case IDClass(cls) | IDInterface(cls):
-						validateClass(cls, ctx);
+						validateClass(cls, view.symtab, ctx);
 					case IDAbstract(abs):
 						if (IrView.hasMeta(abs.meta, IMPORT_META)) {
 							ctx.error(IMPORT_META + " belongs on a class in the module whose generated file needs the import, not on abstract " + abs.name, abs.span);
@@ -372,7 +377,7 @@ class SwiftInterop {
 		}
 	}
 
-	function validateClass(cls:IrClassDecl, ctx:CompileContext):Void {
+	function validateClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
 		var isExtern = IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN);
 		if (IrView.hasMeta(cls.meta, IMPORT_META)) {
 			if (isExtern) {
@@ -397,31 +402,42 @@ class SwiftInterop {
 		if (!isExtern) {
 			var bi = 0;
 			while (bi < cls.fields.length) {
-				validateFieldBody(cls.fields[bi], ctx);
+				validateFieldBody(cls.fields[bi], symtab, ctx);
 				bi = bi + 1;
 			}
 			var bs = 0;
 			while (bs < cls.statics.length) {
-				validateFieldBody(cls.statics[bs], ctx);
+				validateFieldBody(cls.statics[bs], symtab, ctx);
 				bs = bs + 1;
 			}
 		}
 	}
 
-	static function validateFieldBody(field:IrField, ctx:CompileContext):Void {
+	static function validateFieldBody(field:IrField, symtab:IrSymtab, ctx:CompileContext):Void {
 		switch (field.kind) {
 			case IFKMethod(func):
 				if (func.body != null) {
-					validateExpr(func.body, ctx);
+					validateExpr(func.body, symtab, ctx);
 				}
 			case IFKVar(_, _):
 				if (field.init != null) {
-					validateExpr(field.init, ctx);
+					validateExpr(field.init, symtab, ctx);
 				}
 		}
 	}
 
-	static function validateExpr(expr:Null<IrExpr>, ctx:CompileContext):Void {
+	static function isNullExpr(expr:IrExpr):Bool {
+		var cur = expr;
+		while (true) {
+			switch (cur.kind) {
+				case EConst(ICNull): return true;
+				case ECast(inner, _, _) | EMeta(_, inner): cur = inner;
+				case _: return false;
+			}
+		}
+	}
+
+	static function validateExpr(expr:Null<IrExpr>, symtab:IrSymtab, ctx:CompileContext):Void {
 		if (expr == null) {
 			return;
 		}
@@ -451,65 +467,78 @@ class SwiftInterop {
 						ctx.error("takeRetainedValue is refused by default; pass an explicit ownership annotation", expr.span);
 					}
 				}
-				validateExpr(callee, ctx);
+				if (callee.ty != null) {
+					switch (IrQueries.follow(callee.ty, symtab)) {
+						case TFn(fnArgs, _):
+							var pi = 0;
+							while (pi < fnArgs.length && pi < args.length) {
+								if (isOutParam(fnArgs[pi].ty, symtab) && !isNullExpr(args[pi]) && !isStableLValue(args[pi])) {
+									ctx.error("an out parameter needs a plain local or field", args[pi].span);
+								}
+								pi = pi + 1;
+							}
+						case _:
+					}
+				}
+				validateExpr(callee, symtab, ctx);
 				var ai = 0;
 				while (ai < args.length) {
-					validateExpr(args[ai], ctx);
+					validateExpr(args[ai], symtab, ctx);
 					ai = ai + 1;
 				}
 			case EFunction(func):
 				if (func.body != null) {
-					validateExpr(func.body, ctx);
+					validateExpr(func.body, symtab, ctx);
 				}
 			case EBlock(stmts):
 				var i = 0;
 				while (i < stmts.length) {
-					validateExpr(stmts[i], ctx);
+					validateExpr(stmts[i], symtab, ctx);
 					i = i + 1;
 				}
 			case EVar(_, init):
-				validateExpr(init, ctx);
+				validateExpr(init, symtab, ctx);
 			case EIf(cond, thenBranch, elseBranch):
-				validateExpr(cond, ctx);
-				validateExpr(thenBranch, ctx);
-				validateExpr(elseBranch, ctx);
+				validateExpr(cond, symtab, ctx);
+				validateExpr(thenBranch, symtab, ctx);
+				validateExpr(elseBranch, symtab, ctx);
 			case EWhile(cond, body, _):
-				validateExpr(cond, ctx);
-				validateExpr(body, ctx);
+				validateExpr(cond, symtab, ctx);
+				validateExpr(body, symtab, ctx);
 			case ERangeFor(_, startExpr, endExpr, body):
-				validateExpr(startExpr, ctx);
-				validateExpr(endExpr, ctx);
-				validateExpr(body, ctx);
+				validateExpr(startExpr, symtab, ctx);
+				validateExpr(endExpr, symtab, ctx);
+				validateExpr(body, symtab, ctx);
 			case EReturn(value):
-				validateExpr(value, ctx);
+				validateExpr(value, symtab, ctx);
 			case EThrow(value):
-				validateExpr(value, ctx);
+				validateExpr(value, symtab, ctx);
 			case ECast(inner, _, _):
-				validateExpr(inner, ctx);
+				validateExpr(inner, symtab, ctx);
 			case EMeta(_, inner):
-				validateExpr(inner, ctx);
+				validateExpr(inner, symtab, ctx);
 			case EBinOp(_, lhs, rhs):
-				validateExpr(lhs, ctx);
-				validateExpr(rhs, ctx);
+				validateExpr(lhs, symtab, ctx);
+				validateExpr(rhs, symtab, ctx);
 			case EUnOp(_, _, operand):
-				validateExpr(operand, ctx);
+				validateExpr(operand, symtab, ctx);
 			case EArray(target, index):
-				validateExpr(target, ctx);
-				validateExpr(index, ctx);
+				validateExpr(target, symtab, ctx);
+				validateExpr(index, symtab, ctx);
 			case EArrayDecl(elements):
 				var ei = 0;
 				while (ei < elements.length) {
-					validateExpr(elements[ei], ctx);
+					validateExpr(elements[ei], symtab, ctx);
 					ei = ei + 1;
 				}
 			case ENew(_, _, args):
 				var ni = 0;
 				while (ni < args.length) {
-					validateExpr(args[ni], ctx);
+					validateExpr(args[ni], symtab, ctx);
 					ni = ni + 1;
 				}
 			case EField(target, _, _):
-				validateExpr(target, ctx);
+				validateExpr(target, symtab, ctx);
 			case _:
 		}
 	}

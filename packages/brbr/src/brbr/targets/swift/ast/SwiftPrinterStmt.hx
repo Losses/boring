@@ -15,9 +15,49 @@ class SwiftPrinterStmt {
 		var i = 0;
 		while (i < stmts.length) {
 			var isLast = i == stmts.length - 1;
-			printStmt(w, stmts[i], returnTail && isLast);
+			var s = stmts[i];
+			printStmt(w, s, returnTail && isLast);
+			if (stmtAlwaysTerminates(s)) {
+				break;
+			}
 			i = i + 1;
 		}
+	}
+
+	static function blockAlwaysTerminates(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtAlwaysTerminates(stmts[i])) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtAlwaysTerminates(stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (stmt) {
+			case SReturn(_, _) | SThrow(_, _):
+				true;
+			case SSwitch(subject, cases, defaultArm, _):
+				var ci = 0;
+				while (ci < cases.length) {
+					if (!blockAlwaysTerminates(cases[ci].body)) {
+						return false;
+					}
+					ci = ci + 1;
+				}
+				if (defaultArm != null) {
+					blockAlwaysTerminates(defaultArm);
+				} else {
+					switch (subject.kind) {
+						case ECall(TCTFreeFunc("boringEnumIndex", _), _): true;
+						case _: false;
+					};
+				}
+			case _:
+				false;
+		};
 	}
 
 	public static function printStmt(
