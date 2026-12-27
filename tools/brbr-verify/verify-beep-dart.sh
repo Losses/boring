@@ -8,13 +8,50 @@ HAXE_BIN="${HAXE_BIN:-haxe}"
 BUN_BIN="${BUN_BIN:-bun}"
 DART_BIN="${DART_BIN:-dart}"
 export HOME="${HOME:-/home/losses}"
+PUB_CACHE_DIR="${PUB_CACHE:-$HOME/.pub-cache}"
 
-FIXNUM_DIR="${FIXNUM_DIR:-}"
-if [ -z "$FIXNUM_DIR" ]; then
-  FIXNUM_DIR="$(find "$HOME/.pub-cache/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
-fi
+TMPDIR="$(mktemp -d /tmp/verify-beep-dart-XXXXXX)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+resolve_fixnum_dir() {
+  local dir="${FIXNUM_DIR:-}"
+  if [ -n "$dir" ] && [ -f "$dir/lib/fixnum.dart" ]; then
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  dir="$(find "$PUB_CACHE_DIR/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "$dir" ] && [ -f "$dir/lib/fixnum.dart" ]; then
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  dir="$(find /nix/store -maxdepth 1 -type d -name '*-pub-fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "$dir" ] && [ -f "$dir/lib/fixnum.dart" ]; then
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  # Online fallback for CI runners without a pre-warmed pub cache.
+  local fetch_dir="$TMPDIR/fixnum-fetch"
+  mkdir -p "$fetch_dir"
+  cat > "$fetch_dir/pubspec.yaml" << 'PUBSPEC_EOF'
+name: verify_beep_dart_fixnum_fetch
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+dependencies:
+  fixnum: ^1.1.0
+PUBSPEC_EOF
+  if PUB_CACHE="$PUB_CACHE_DIR" "$DART_BIN" pub get --directory="$fetch_dir" >&2; then
+    dir="$(find "$PUB_CACHE_DIR/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [ -n "$dir" ] && [ -f "$dir/lib/fixnum.dart" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+FIXNUM_DIR="$(resolve_fixnum_dir || true)"
 if [ -z "$FIXNUM_DIR" ] || [ ! -f "$FIXNUM_DIR/lib/fixnum.dart" ]; then
-  echo "error: offline package:fixnum not found in $HOME/.pub-cache/hosted/pub.dev" >&2
+  echo "error: package:fixnum not found in $PUB_CACHE_DIR/hosted/pub.dev or /nix/store, and dart pub get failed" >&2
   exit 1
 fi
 
@@ -45,9 +82,6 @@ write_package_config() {
 }
 EOF
 }
-
-TMPDIR="$(mktemp -d /tmp/verify-beep-dart-XXXXXX)"
-trap 'rm -rf "$TMPDIR"' EXIT
 
 echo "=== [1/4] DartBeepLowerTests (compile + emit Dart sources) ==="
 mkdir -p "$TMPDIR/emit" "$TMPDIR/emit-mixed"

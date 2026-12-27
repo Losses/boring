@@ -52,6 +52,23 @@ class CommonPasses {
 		];
 	}
 
+	/**
+	 * Authoritative consumer table for the shared-module trace guard.
+	 * Derived directly from `orderedPasses()` so expectations stay in one place.
+	 */
+	public static function consumerRows():Array<{module:String, targets:Array<String>}> {
+		var allTargets = ["dart", "kotlin", "rust", "swift", "ts"];
+		var rows:Array<{module:String, targets:Array<String>}> = [];
+		var passes = orderedPasses();
+		var i = 0;
+		while (i < passes.length) {
+			rows.push({module: passes[i].name, targets: allTargets.copy()});
+			i = i + 1;
+		}
+		rows.push({module: "anon-struct", targets: ["dart", "kotlin", "rust", "swift"]});
+		return rows;
+	}
+
 	public static function runAll(program:IrProgram, ctx:CompileContext):CommonPassStats {
 		var view = new IrView(program);
 		var passes = orderedPasses();
