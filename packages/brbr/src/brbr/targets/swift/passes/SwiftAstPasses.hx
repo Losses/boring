@@ -4984,6 +4984,8 @@ class SwiftAstPasses {
 					var outBody = hoistUtf16InStmts(body);
 					var cands = new Array<String>();
 					collectUtf16LenIdents(cond, cands);
+					collectCharCodeAtIdentsInExpr(cond, cands);
+					collectCharCodeAtIdentsInStmts(outBody, cands);
 					var map = new Array<{src:String, tmp:String}>();
 					var prefix = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 					for (name in cands) {
@@ -5174,6 +5176,91 @@ class SwiftAstPasses {
 			if (hit) return true;
 		}
 		return false;
+	}
+
+	static function collectCharCodeAtIdentsInExpr(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, out:Array<String>):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(TCTFreeFunc("boringCharCodeAt", _), args) if (args.length == 2):
+				switch (args[0].kind) {
+					case EIdent(name) if (out.indexOf(name) < 0): out.push(name);
+					case _:
+				}
+				collectCharCodeAtIdentsInExpr(args[1], out);
+			case ECall(TCTStaticMethod("StringTools", "fastCodeAt"), args) if (args.length == 2):
+				switch (args[0].kind) {
+					case EIdent(name) if (out.indexOf(name) < 0): out.push(name);
+					case _:
+				}
+				collectCharCodeAtIdentsInExpr(args[1], out);
+			case ECall(callee, args):
+				switch (callee) {
+					case TCTMethod(r, _): collectCharCodeAtIdentsInExpr(r, out);
+					case TCTClosure(c): collectCharCodeAtIdentsInExpr(c, out);
+					case _:
+				}
+				for (a in args) collectCharCodeAtIdentsInExpr(a, out);
+			case EUnary(_, inner) | ECast(inner, _, _) | EField(inner, _): collectCharCodeAtIdentsInExpr(inner, out);
+			case EBinary(_, l, r) | EIndex(l, r): collectCharCodeAtIdentsInExpr(l, out); collectCharCodeAtIdentsInExpr(r, out);
+			case ECond(c, t, f): collectCharCodeAtIdentsInExpr(c, out); collectCharCodeAtIdentsInExpr(t, out); collectCharCodeAtIdentsInExpr(f, out);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) collectCharCodeAtIdentsInExpr(el, out);
+			case ERecordLit(_, fields):
+				for (fld in fields) collectCharCodeAtIdentsInExpr(fld.value, out);
+			case EBlockExpr(stmts, tail):
+				collectCharCodeAtIdentsInStmts(stmts, out);
+				if (tail != null) collectCharCodeAtIdentsInExpr(tail, out);
+			case EExt(SEForceUnwrap(inner)) | EExt(SEInOut(inner)) | EExt(SETryExpr(_, inner)) | EExt(SEOptionalChain(inner, _)):
+				collectCharCodeAtIdentsInExpr(inner, out);
+			case EExt(SENilCoalesce(l, r)): collectCharCodeAtIdentsInExpr(l, out); collectCharCodeAtIdentsInExpr(r, out);
+			case EExt(SELabeledCall(target, args)):
+				switch (target) {
+					case TCTMethod(r, _): collectCharCodeAtIdentsInExpr(r, out);
+					case TCTClosure(c): collectCharCodeAtIdentsInExpr(c, out);
+					case _:
+				}
+				for (a in args) collectCharCodeAtIdentsInExpr(a.value, out);
+			case _:
+		}
+	}
+
+	static function collectCharCodeAtIdentsInStmts(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, out:Array<String>):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _):
+					if (init != null) collectCharCodeAtIdentsInExpr(init, out);
+				case SExpr(e, _): collectCharCodeAtIdentsInExpr(e, out);
+				case SReturn(e, _) | SThrow(e, _): if (e != null) collectCharCodeAtIdentsInExpr(e, out);
+				case SAssign(lhs, _, rhs, _): collectCharCodeAtIdentsInExpr(lhs, out); collectCharCodeAtIdentsInExpr(rhs, out);
+				case SIf(c, t, e, _):
+					collectCharCodeAtIdentsInExpr(c, out);
+					collectCharCodeAtIdentsInStmts(t, out);
+					if (e != null) collectCharCodeAtIdentsInStmts(e, out);
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					collectCharCodeAtIdentsInExpr(c, out);
+					collectCharCodeAtIdentsInStmts(b, out);
+				case SForIter(_, it, b, _):
+					collectCharCodeAtIdentsInExpr(it, out);
+					collectCharCodeAtIdentsInStmts(b, out);
+				case SForRange(_, st, en, _, b, _):
+					collectCharCodeAtIdentsInExpr(st, out);
+					collectCharCodeAtIdentsInExpr(en, out);
+					collectCharCodeAtIdentsInStmts(b, out);
+				case SSwitch(subj, arms, def, _):
+					collectCharCodeAtIdentsInExpr(subj, out);
+					for (a in arms) {
+						if (a.guard != null) collectCharCodeAtIdentsInExpr(a.guard, out);
+						collectCharCodeAtIdentsInStmts(a.body, out);
+					}
+					if (def != null) collectCharCodeAtIdentsInStmts(def, out);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectCharCodeAtIdentsInStmts(tb, out);
+					collectCharCodeAtIdentsInStmts(cb, out);
+					if (fb != null) collectCharCodeAtIdentsInStmts(fb, out);
+				case SBlock(inner, _): collectCharCodeAtIdentsInStmts(inner, out);
+				case _:
+			}
+		}
 	}
 
 	static function exprMutatesIdent(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {

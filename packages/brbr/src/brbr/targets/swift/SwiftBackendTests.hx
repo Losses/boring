@@ -1230,6 +1230,16 @@ class SwiftBackendTests {
 		for (nhs in notHoisted) brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(nhW, nhs);
 		var nhText = nhW.finish();
 		assert(!contains(nhText, "boringToUtf16"), "hoistUtf16InStmts skips loop that reassigns text: " + nhText);
+		// Reverse while i >= 0 loop calling boringCharCodeAt(digits, i) also hoists
+		var revCond = CoreAst.mkExpr(EBinary(TBGtEq, idxIdent, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), tI32, sp())), CoreAst.boolType(), sp());
+		var revHoisted = brbr.targets.swift.passes.SwiftAstPasses.hoistUtf16InStmts([
+			SWhile(revCond, [SLocal("c", tI32, TMLet, codeCall, sp())], sp())
+		]);
+		var rhW = new brbr.printer.SourceWriter("  ");
+		for (rhs in revHoisted) brbr.targets.swift.ast.SwiftPrinterStmt.printStmt(rhW, rhs);
+		var rhText = rhW.finish();
+		assert(contains(rhText, "boringToUtf16(text)"), "hoistUtf16InStmts hoists reverse while i >= 0 loop: " + rhText);
+		assert(contains(rhText, "boringUtf16At(__u16_"), "hoistUtf16InStmts rewrites boringCharCodeAt in reverse loop: " + rhText);
 
 		// 11. R96B: SEForceUnwrap around ECond with a literal nil branch is stripped
 		var f64 = CoreAst.floatType(64, FloatRole.FRNone);
